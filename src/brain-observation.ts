@@ -14,7 +14,7 @@ import { actionSummary, type RuntimeSnapshot } from './runtime-context.js';
 import { ChatRecord, DEFAULT_TIME_ZONE, observationText, recordOffset, recordTime } from './record.js';
 import { memoriesInView, type SemanticRecall } from './recall.js';
 import type { OnlineActivity } from './app-host.js';
-import { mediaCarriage, type ModelOwner } from './model-config.js';
+import { mediaCarriage } from './model-config.js';
 
 export interface ObservationMessage {
   role: 'observation';
@@ -138,7 +138,7 @@ export function shownRuntimeSnapshot(previous: RuntimeSnapshot | undefined, mess
   return seen.length ? { ...previous, actualActions: [...((previous.actualActions ?? []) as unknown[]), ...seen] } : previous;
 }
 
-/** The runtime state for a model call; thinking is set for a call of the thought under way, whose recollections are then counted. */
+/** The runtime state for a model call; thinking stages fresh recollections to be counted once a turn completes. */
 export function buildRuntimeSnapshot(params: {
   config: Config;
   store: Store;
@@ -146,12 +146,11 @@ export function buildRuntimeSnapshot(params: {
   observations: EnvironmentEvent[];
   contextTokens: number;
   thought: ThoughtContext;
-  broughtToMind: Set<string>;
-  runId: string;
-  owner: ModelOwner;
+  broughtToMind: ReadonlySet<string>;
+  pendingRecalls?: Map<string, number>;
   thinking?: boolean;
 }): RuntimeSnapshot {
-  const { config, store, recall, observations, contextTokens, thought, broughtToMind, runId, owner, thinking = false } = params;
+  const { config, store, recall, observations, contextTokens, thought, broughtToMind, pendingRecalls, thinking = false } = params;
   const recent = store.recent(config.memory.recentEvents);
   const { recalled, development, listed } = memoriesInView(config, store, recall, observations);
   for (const source of [...recent, ...recalled.map(item => item.memory)]) thought.sources.add(source.id);
@@ -184,11 +183,10 @@ export function buildRuntimeSnapshot(params: {
   // Commitments, current activity, pursuits, and development are never selected by probabilistic recall.
   while (estimateTokens(runtime) > contextTokens / 4 && runtime.recentEvents.length) runtime.recentEvents.shift();
   while (estimateTokens(runtime) > contextTokens / 4 && runtime.recalled.length) runtime.recalled.pop();
-  if (thinking) {
-    // Counted once a thought, however many calls it makes, and only for what stayed within the budget.
+  if (thinking && pendingRecalls) {
+    // Staged per prepared request and committed once a turn succeeds, so failed or aborted retries do not inflate counts.
     const fresh = recalled.slice(0, runtime.recalled.length).filter(item => !broughtToMind.has(item.memory.id));
-    for (const item of fresh) broughtToMind.add(item.memory.id);
-    store.noteRecalled('spontaneous', fresh.map(item => ({ id: item.memory.id, similarity: item.similarity })), { runId, ...(owner === 'review' ? { reviewing: true } : {}) });
+    for (const item of fresh) pendingRecalls.set(item.memory.id, item.similarity);
   }
   return runtime;
 }

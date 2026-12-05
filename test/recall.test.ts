@@ -487,3 +487,85 @@ test('memoriesInView unifies cross-platform linked person impressions under one 
     assert.deepEqual(viewBoth.listed.map(m => m.id), [impDC.id]);
   } finally { store.close(); }
 });
+
+test('failed or retried thoughts do not increment memory_recalls until a turn actually succeeds', async () => {
+  const store = new Store(':memory:'); store.bindPlatformAccount('qq_main', { platform: 'qq', accountId: String(900) });
+  const song = remember(store, '日记', '练夜曲的副歌又破音了，有点烦');
+  const recall = new SemanticRecall(embeddingConfig(), store, topics());
+  const f = fixture(undefined, store, recall);
+  const noted = () => store.logs(50).filter(log => log.kind === 'memory_recalled');
+  try {
+    recall.start(); await recall.idle();
+    event(store, '那首夜曲你练得怎么样了');
+    await recall.idle();
+    // Simulate repeated failed thoughts retrying the same pending observation (like a gateway/tool-history error loop).
+    for (let i = 0; i < 3; i++) {
+      f.faux.setResponses([answer('', { stopReason: 'error', errorMessage: 'A tool result is missing its corresponding model action.' })]);
+      await assert.rejects(f.brain.run(store.claim(20)!), /missing its corresponding model action/);
+      store.releaseClaims();
+    }
+    assert.equal(store.recalls(song.id), undefined, 'failed thoughts must not record memory_recalls');
+    assert.equal(noted().length, 0, 'failed thoughts must not log memory_recalled trace entries');
+    // Once a retry finally completes cleanly, the recollection is counted exactly once.
+    f.faux.setResponses([answer('终于好了')]);
+    await f.brain.run(store.claim(20)!);
+    assert.equal(store.recalls(song.id)?.spontaneous, 1);
+    assert.equal(noted().length, 1);
+  } finally { await recall.stop(); store.close(); }
+});
+
+test('4xx-rejected messages and in-flight embeddings are not re-queued on claim, releaseClaims, or acknowledge broadcasts', async () => {
+  const store = new Store(':memory:'); store.bindPlatformAccount('qq_main', { platform: 'qq', accountId: String(900) });
+  let releaseInFlight!: () => void;
+  const inFlightGate = new Promise<void>(resolve => { releaseInFlight = resolve; });
+  let inFlightStarted!: () => void;
+  const inFlightReady = new Promise<void>(resolve => { inFlightStarted = resolve; });
+  const calls: string[][] = [];
+  const embedder: Embedder = {
+    model: 'reject-loop-test',
+    async embed(texts) {
+      calls.push([...texts]);
+      if (texts.some(t => t.includes('SLOW_MSG'))) {
+        inFlightStarted();
+        await inFlightGate;
+      }
+      if (texts.some(t => t.includes('BAD_422'))) {
+        throw Object.assign(new Error('The embedding request failed: HTTP 422.'), { status: 422 });
+      }
+      return texts.map(() => Float32Array.from([1, 0, 0]));
+    },
+  };
+  const recall = new SemanticRecall(embeddingConfig({ model: 'reject-loop-test' }), store, embedder);
+  try {
+    recall.start(); await recall.idle();
+    // 1. A 422-rejected message followed by another actor (evicting it from bursts) must never be retried on claim/releaseClaims/acknowledge.
+    const t0 = Date.now();
+    const bad = store.receive(qqEvent({ key: 'r-bad', kind: 'message', at: t0, text: 'BAD_422 测试', groupId: 100, actorId: 7, payload: {} }, store))!;
+    store.receive(qqEvent({ key: 'r-other', kind: 'message', at: t0 + 1000, text: '另一个人说话', groupId: 100, actorId: 8, payload: {} }, store))!;
+    await recall.idle();
+    const callsAfterFirst = calls.length;
+    const badErrors = () => store.logs(50).filter(log => log.kind === 'recall_error' && (log.data as { eventId?: string }).eventId === bad.id);
+    assert.equal(badErrors().length, 1);
+
+    for (let i = 0; i < 4; i++) {
+      store.claim(20);
+      store.releaseClaims();
+    }
+    store.acknowledge(store.claim(20)!.batchId);
+    await recall.idle();
+    assert.equal(calls.length, callsAfterFirst, '422-rejected message must not trigger new embedding calls on status broadcasts');
+    assert.equal(badErrors().length, 1, '422-rejected message must log recall_error only once');
+
+    // 2. An in-flight message evicted from bursts by another actor must not be duplicated when claim() broadcasts its status.
+    const slow = store.receive(qqEvent({ key: 'r-slow', kind: 'message', at: t0 + 5000, text: 'SLOW_MSG 正在嵌入', groupId: 100, actorId: 7, payload: {} }, store))!;
+    await inFlightReady;
+    store.receive(qqEvent({ key: 'r-evict', kind: 'message', at: t0 + 6000, text: '打断连发', groupId: 100, actorId: 8, payload: {} }, store))!;
+    store.claim(20);
+    store.releaseClaims();
+    releaseInFlight();
+    await recall.idle();
+    const slowCalls = calls.flat().filter(text => text.includes('SLOW_MSG'));
+    assert.equal(slowCalls.length, 1, 'in-flight message must not be re-queued on claim/releaseClaims');
+    assert.equal(recall.queries([slow]).length, 1);
+  } finally { await recall.stop(); store.close(); }
+});

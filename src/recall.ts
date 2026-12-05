@@ -120,11 +120,14 @@ export class SemanticRecall implements SemanticSource {
   private burstVectors = new Map<string, Float32Array>();
   private bursts = new Map<string, { actor: string; lastAt: number; parts: string[]; ids: Set<string> }>();
   private waiting = new Map<string, string>();
+  private inFlight = new Set<string>();
   private embedding?: Promise<void>;
   private indexing?: Promise<void>;
   private reindex = false;
   /** Memories whose text the endpoint rejected wait for a restart rather than holding up the rest. */
   private rejected = new Set<string>();
+  /** Message and burst keys rejected with 4xx; bounded so later status broadcasts never re-queue them. */
+  private rejectedMessages = new Set<string>();
   private pausedUntil = 0;
   private retry?: ReturnType<typeof setTimeout>;
   private unsubscribe?: () => void;
@@ -289,7 +292,19 @@ export class SemanticRecall implements SemanticSource {
         return;
       }
     }
-    if (!event.source?.actor || ownEvent(event) || this.messages.has(event.id) || this.waiting.has(event.id)) return;
+    const burstKey = `${BURST_PREFIX}${event.id}`;
+    if (
+      !event.source?.actor ||
+      ownEvent(event) ||
+      this.messages.has(event.id) ||
+      this.burstVectors.has(event.id) ||
+      this.waiting.has(event.id) ||
+      this.waiting.has(burstKey) ||
+      this.inFlight.has(event.id) ||
+      this.inFlight.has(burstKey) ||
+      this.rejectedMessages.has(event.id) ||
+      this.rejectedMessages.has(burstKey)
+    ) return;
     const faces = event.text.includes('[face ') ? this.emojiNames() : {};
     const own = queryText(event.text, faces, this.config.embedding.selfNames);
     let burstText = '';
@@ -332,6 +347,13 @@ export class SemanticRecall implements SemanticSource {
   private trimMap<K, V>(map: Map<K, V>, max: number) {
     for (const key of map.keys()) { if (map.size <= max) break; map.delete(key); }
   }
+  private trimSet<T>(set: Set<T>, max: number) {
+    for (const key of set) { if (set.size <= max) break; set.delete(key); }
+  }
+  private rejectMessage(key: string) {
+    this.rejectedMessages.add(key);
+    this.trimSet(this.rejectedMessages, KEPT_MESSAGES);
+  }
   private storeQueryVector(key: string, vector: Float32Array) {
     if (key.startsWith(BURST_PREFIX)) {
       this.burstVectors.set(key.slice(BURST_PREFIX.length), vector);
@@ -348,29 +370,39 @@ export class SemanticRecall implements SemanticSource {
   private async embedWaiting() {
     while (this.waiting.size && !this.controller.signal.aborted) {
       const batch = [...this.waiting].slice(0, BATCH);
-      for (const [id] of batch) this.waiting.delete(id);
+      for (const [id] of batch) { this.waiting.delete(id); this.inFlight.add(id); }
       try {
-        const vectors = await this.embedder.embed(batch.map(([, text]) => text), this.controller.signal);
-        batch.forEach(([id], index) => this.storeQueryVector(id, unit(vectors[index]!)));
-      } catch (error) {
-        if (this.rejects(error)) {
-          if (batch.length > 1) {
-            for (const [id, text] of batch) {
-              if (this.controller.signal.aborted) return;
-              try {
-                const [vector] = await this.embedder.embed([text], this.controller.signal);
-                this.storeQueryVector(id, unit(vector!));
-              } catch (itemError) {
-                if (this.rejects(itemError)) { this.store.log('recall_error', { stage: 'message', eventId: this.eventIdFromKey(id), message: errorText(itemError) }); continue; }
-                this.waiting.clear(); this.fail(itemError, { stage: 'message' }); return;
+        try {
+          const vectors = await this.embedder.embed(batch.map(([, text]) => text), this.controller.signal);
+          batch.forEach(([id], index) => this.storeQueryVector(id, unit(vectors[index]!)));
+        } catch (error) {
+          if (this.rejects(error)) {
+            if (batch.length > 1) {
+              for (const [id, text] of batch) {
+                if (this.controller.signal.aborted) return;
+                try {
+                  const [vector] = await this.embedder.embed([text], this.controller.signal);
+                  this.storeQueryVector(id, unit(vector!));
+                } catch (itemError) {
+                  if (this.rejects(itemError)) {
+                    this.rejectMessage(id);
+                    this.store.log('recall_error', { stage: 'message', eventId: this.eventIdFromKey(id), message: errorText(itemError) });
+                    continue;
+                  }
+                  this.waiting.clear(); this.fail(itemError, { stage: 'message' }); return;
+                }
               }
+            } else {
+              const [id] = batch[0]!;
+              this.rejectMessage(id);
+              this.store.log('recall_error', { stage: 'message', eventId: this.eventIdFromKey(id), message: errorText(error) });
             }
-          } else {
-            this.store.log('recall_error', { stage: 'message', eventId: this.eventIdFromKey(batch[0]![0]), message: errorText(error) });
+            continue;
           }
-          continue;
+          this.waiting.clear(); this.fail(error, { stage: 'message' }); return;
         }
-        this.waiting.clear(); this.fail(error, { stage: 'message' }); return;
+      } finally {
+        for (const [id] of batch) this.inFlight.delete(id);
       }
     }
   }
