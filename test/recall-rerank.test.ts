@@ -80,6 +80,13 @@ test('parseSelectedIds and parseDescriptionMap enforce candidate allowlists, lim
     valid,
   );
   assert.deepEqual(descs, { 'm:a1b2c3d4-0000-0000-0000-000000000001': '聊到夜曲副歌 破音时想起' });
+
+  // Line-by-line fallback rescues valid entries when one description contains an unescaped quote.
+  const brokenJson = `{\n  "a1b2c3d4": "聊到"夜曲"破音时想起",\n  "deadbeef": "正常的一句摘要"\n}`;
+  assert.deepEqual(parseDescriptionMap(brokenJson, valid), {
+    'm:a1b2c3d4-0000-0000-0000-000000000001': '聊到"夜曲"破音时想起',
+    'm:deadbeef-0000-0000-0000-000000000002': '正常的一句摘要',
+  });
 });
 
 test('ChatRerankClient posts enable_thinking=false, parses select/describe responses, and surfaces HTTP status errors', async () => {
@@ -133,6 +140,7 @@ test('ChatRerankClient posts enable_thinking=false, parses select/describe respo
     suppliedPeople: ['小红'],
     candidates: [{ memory, people: ['小明'], snippet: '练夜曲的副歌又破音了', similarity: 0.72, source: 'both' }],
     limit: 3,
+    now: Date.UTC(2026, 11, 6, 4, 30, 0),
     timeZone: 'Asia/Shanghai',
   });
   assert.deepEqual(selected.selectedIds, [memory.id]);
@@ -143,7 +151,8 @@ test('ChatRerankClient posts enable_thinking=false, parses select/describe respo
   assert.equal(seen[0]!.body.enable_thinking, false);
   assert.equal(seen[0]!.body.temperature, 0);
   const promptText = (seen[0]!.body.messages as { content: string }[])[1]!.content;
-  assert.match(promptText, /线索: 聊到练歌或夜曲副歌破音时想起/);
+  assert.match(promptText, /当前时间：12-06 12:30/);
+  assert.match(promptText, /摘要: 聊到练歌或夜曲副歌破音时想起/);
   assert.match(promptText, /vec=0\.72\+lex/);
   assert.match(promptText, /已在视野中的发言人印象：小红/);
 
@@ -319,8 +328,8 @@ test('two-stage recall fuses vector + lexical + non-supplied/folded impressions,
     const impA2 = store.writeMemory({ kind: 'impression', title: '折叠住址', content: '小七其实搬去杭州住了，离西湖很近', importance: 3, scope: 'person:qq:user:7', sources: [srcA.id] }, false);
     // Non-supplied impression for non-speaker 8 (mentioned in chat).
     const impB = store.writeMemory({ kind: 'impression', title: '群友B印象', content: '小八最爱聊新番和夜曲', importance: 7, scope: 'person:qq:user:8', sources: [srcB.id] }, false);
-    // Lexical-only hit (different vector topic, matched by unique acronym in description/content).
-    const lexHit = store.writeMemory({ kind: 'experience', title: '缩写梗', content: '大家约好周末去玩XYZZY桌游', description: '聊到XYZZY桌游缩写时想起', importance: 5, sources: [srcA.id] }, false);
+    // Lexical-only hit (different vector topic, matched by unique acronym in description/content), with raw numeric IDs that must not crowd out real names.
+    const lexHit = store.writeMemory({ kind: 'experience', title: '缩写梗', content: '大家约好周末去玩XYZZY桌游', description: '聊到XYZZY桌游缩写时想起', importance: 5, subjects: ['1091418664', '99999999', '桌游局'], sources: [srcA.id] }, false);
     // Habit must NEVER enter Stage-1 candidates.
     const habit = store.writeMemory({ kind: 'habit', title: '习惯', content: '提到XYZZY和夜曲时保持礼貌', importance: 8, sources: [srcA.id] }, false);
     // Vector-strong experience for fallback verification.
@@ -345,6 +354,8 @@ test('two-stage recall fuses vector + lexical + non-supplied/folded impressions,
     assert.equal(candidateIds.has(impB.id), true, 'non-supplied impression of mentioned person should enter Stage-1');
     assert.equal(candidateIds.has(impA2.id), true, 'folded impression should enter Stage-1 via lexical match on 杭州');
     assert.equal(candidateIds.has(lexHit.id), true, 'lexical acronym match should enter Stage-1');
+    assert.deepEqual(req.candidates.find(c => c.memory.id === lexHit.id)?.people, ['桌游局'], 'unresolved bare numeric IDs must not crowd out real names');
+    assert.equal(req.now, t0 + 90_000);
 
     // Promoted folded impression is removed from listed so it is not duplicated in impressionIndex.
     assert.deepEqual(new Set(view.recalled.map(r => r.memory.id)), new Set([impB.id, impA2.id, lexHit.id]));

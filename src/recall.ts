@@ -204,6 +204,7 @@ export class SemanticRecall implements SemanticSource {
         suppliedPeople,
         candidates,
         limit: this.config.embedding.limit,
+        now,
         timeZone: this.config.timeZone,
       }, signal);
       this.rerankFailures = 0;
@@ -297,12 +298,22 @@ export class SemanticRecall implements SemanticSource {
     const addRef = (ref: string) => {
       const clean = ref.startsWith('person:') ? ref.slice('person:'.length) : ref;
       const name = this.store.latestActorName(clean);
-      names.add(name ?? clean.split(':').at(-1) ?? clean);
+      if (name) {
+        names.add(name);
+      } else {
+        const tail = clean.split(':').at(-1) ?? clean;
+        if (!/^\d{5,}$/.test(tail)) names.add(tail);
+      }
     };
     if (memory.scope?.startsWith('person:')) addRef(memory.scope);
     for (const subject of memory.subjects) {
       if (subject.includes(':user:')) addRef(subject);
-      else if ([...subject].length <= 16) names.add(subject);
+      else if (/^\d{5,}$/.test(subject)) {
+        const resolved = this.store.latestActorName(`qq:user:${subject}`);
+        if (resolved) names.add(resolved);
+      } else if ([...subject].length <= 16) {
+        names.add(subject);
+      }
     }
     return [...names];
   }

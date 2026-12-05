@@ -57,6 +57,7 @@ export interface RerankRequest {
   suppliedPeople: string[];
   candidates: RerankCandidate[];
   limit: number;
+  now?: number;
   timeZone?: string;
 }
 
@@ -82,22 +83,26 @@ export interface RecallReranker {
   describe?(items: DescribeItem[], signal?: AbortSignal): Promise<Record<string, string>>;
 }
 
-const RERANK_SYSTEM_PROMPT = `你是数字生命的「自发记忆候选精排过滤器」。
-用户会给出当前聊天上下文（含最近几条前文与「当前消息」），以及 Stage-1 粗筛出的候选记忆（含 ID、类型、日期、人物、标题、可选召回线索与正文命中片段）。
+const RERANK_SYSTEM_PROMPT = `你是数字生命（正文与消息中记作“我”，也是被 @ 或称呼的对象）的自发记忆精排器。
+给定当前时间、聊天上下文（含最近前文与「当前消息」），以及 Stage-1 粗筛出的候选记忆。
+类型含义：E=群聊/私聊经历，N=我的日记，F=我的虚拟日常，U=我的认知理解，I=人物印象。
 
-任务：只挑选与「当前消息」**直接相关、能真实补充背景、共同往事、群梗/缩写含义、或聊到某人时的关键印象**的记忆 ID。
+选入标准（标题、摘要或片段任意一处命中即可，不必全部匹配）：
+1. **直接回应与背景补充**：能直接回答「当前消息」的提问、延续共同往事、解释提到的群梗/外号/缩写/约定，或呼应前文正在聊的具体事件。
+2. **区分“我”与他人**：当对方问关于“我”的事（如我的爱好/经历/住处/和某人的关系/今天干了啥）时，优先选记录**我自己的事**（类型 N/F 或片段中涉及“我”）的记忆；问“今天/最近”时对照当前日期，优先选对应日期的记忆。
+3. **关联人物与互动**：若对方直接问起彼此关系/“还记得我吗”，或结合前文/配图明确在聊某件具体近况，且候选中有该发言人近期的关键经历或共同互动，应选入；若聊到当前未发言的人物，可选入其相关印象（I）或经历。
 
-严格标准：
-1. **宁缺毋滥，宁可返回 [] 也不要塞入无关记忆**：
-   - 普通寒暄、哈哈/表情、单字附和、纯链接/bot提示、或仅因单字/谐音巧合命中的（如“老胡”撞“白胡椒/胡辣汤”、“鱼丸”撞“大肥鱼”），一律不选，直接返回 []。
-   - 仅仅主题勉强沾边、但说的是完全不同的人或完全不同的事，不选。
-2. **善用语境与线索**：结合前文、回复内容、人物称呼、外号、缩写以及正文命中片段判断；若聊到了当前未发言的人物，其相关人物印象（类型 I）可以选入。
-3. **只输出纯 JSON 字符串数组**（如 ["a1b2c3d4"] 或 []），按相关性从高到低排序，最多不超过上限条数，不要输出解释或代码块标记。`;
+过滤标准（以下直接返回 [] 或排除）：
+- 孤立的纯寒暄、附和或情绪感叹词（如“哈哈”“笑死了”“草/我草”“卧槽”“牛逼”“早安”“666”“确实”“好的”），且无前文/配图或具体问题指向的，一律返回 []。
+- 仅因单字/谐音巧合命中、或明显说的是完全不相干的人和事的，不选。
+- 已在常驻视野中提供的发言人印象无需重复选。
 
-const DESCRIBE_SYSTEM_PROMPT = `你是记忆索引线索生成助手。请为每条记忆写一句专门给「快速召回小模型」看的简短召回线索（description）。
+输出要求：只输出纯 JSON 字符串数组（如 ["a1b2c3d4"] 或 []），按相关性从高到低排序，最多不超过上限条数，不要任何解释或代码块。`;
+
+const DESCRIBE_SYSTEM_PROMPT = `你是记忆索引线索生成助手。请为每条记忆写一句专门给「快速召回小模型」看的简短摘要线索（description）。
 
 要求：
-1. 每条 40–90 字（不超过 120 字），单行、高信息密度，专门回答“聊到什么时应该想起这条记忆”。
+1. 每条 40–90 字（不超过 120 字），单行、高信息密度，概括关键事件与实体，不要使用未转义的英文双引号。
 2. 必须保留正文里的关键实体：具体人名/昵称/外号、作品/歌名/番名/地点/店名、缩写/黑话/群梗、具体事件/承诺/偏好。
 3. 严禁编造原文没有的信息，不要写空泛套话（如“记录了一次有趣的聊天”）。
 4. 只输出严格 JSON 对象：{"<id8>": "<description>", ...}，不要 markdown 代码块或额外说明。`;
@@ -112,6 +117,20 @@ function formatMonthDay(ms: number, timeZone = 'Asia/Shanghai'): string {
     if (parts.month && parts.day) return `${parts.month}-${parts.day}`;
   } catch { /* fall through */ }
   return new Date(ms).toISOString().slice(5, 10);
+}
+
+function formatLocalDateTime(ms: number, timeZone = 'Asia/Shanghai'): string {
+  try {
+    const parts = Object.fromEntries(
+      new Intl.DateTimeFormat('en-US', { timeZone, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
+        .formatToParts(ms)
+        .map(part => [part.type, part.value]),
+    );
+    if (parts.month && parts.day && parts.hour && parts.minute) {
+      return `${parts.month}-${parts.day} ${parts.hour === '24' ? '00' : parts.hour}:${parts.minute}`;
+    }
+  } catch { /* fall through */ }
+  return new Date(ms).toISOString().slice(5, 16).replace('T', ' ');
 }
 
 /** Parse a JSON array (or fallback 8-hex tokens) strictly allowlisted against candidate IDs. */
@@ -134,22 +153,35 @@ export function parseSelectedIds(raw: string, valid: ReadonlyMap<string, string>
   return pick(cleaned.match(/\b[0-9a-f]{8}\b/gi) ?? []);
 }
 
-/** Parse a JSON object mapping short 8-hex IDs to clean single-line recall descriptions. */
+/** Parse a JSON object mapping short 8-hex IDs to clean single-line recall descriptions, with per-line fallback when one entry breaks JSON quoting. */
 export function parseDescriptionMap(raw: string, valid: ReadonlyMap<string, string>): Record<string, string> {
   const cleaned = raw.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
   const out: Record<string, string> = {};
+  const record = (rawKey: string, rawVal: string) => {
+    const full = valid.get(rawKey.trim().replace(/^m:/, '').slice(0, 8).toLowerCase());
+    if (!full) return;
+    const desc = safeSlice(rawVal.trim().replace(/[\r\n]+/g, ' '), 160);
+    if (desc) out[full] = desc;
+  };
   try {
     const parsed = JSON.parse(cleaned);
     if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
       for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
-        const full = valid.get(key.trim().replace(/^m:/, '').slice(0, 8).toLowerCase());
-        if (full && typeof value === 'string') {
-          const desc = safeSlice(value.trim().replace(/[\r\n]+/g, ' '), 160);
-          if (desc) out[full] = desc;
-        }
+        if (typeof value === 'string') record(key, value);
       }
+      return out;
     }
-  } catch { /* return partial/empty */ }
+  } catch { /* fallback below */ }
+  for (const line of cleaned.split(/\r?\n/)) {
+    const match = /^\s*"(?:m:)?([0-9a-f]{8})"\s*:\s*"(.+)"\s*,?\s*$/i.exec(line);
+    if (!match) continue;
+    const [, id8, body] = match;
+    try {
+      record(id8!, JSON.parse(`"${body}"`) as string);
+    } catch {
+      record(id8!, body!.replace(/\\"/g, '"'));
+    }
+  }
   return out;
 }
 
@@ -222,14 +254,15 @@ export class ChatRerankClient implements RecallReranker {
         ? (candidate.source === 'both' ? `vec=${candidate.similarity.toFixed(2)}+lex` : `vec=${candidate.similarity.toFixed(2)}`)
         : 'lex';
       const title = safeSlice(memory.title.replace(/[\r\n]+/g, ' '), 60);
-      const desc = memory.description ? `\n  线索: ${safeSlice(memory.description.replace(/[\r\n]+/g, ' '), 140)}` : '';
+      const desc = memory.description ? `\n  摘要: ${safeSlice(memory.description.replace(/[\r\n]+/g, ' '), 140)}` : '';
       const snippet = safeSlice(candidate.snippet.replace(/[\r\n]+/g, ' '), 180);
       return `- ${id8}|${kindChar}|${date}|${people}|${scoreTag}\n  标题: ${title}${desc}\n  片段: ${snippet}`;
     });
+    const nowLine = `当前时间：${formatLocalDateTime(req.now ?? Date.now(), req.timeZone)}\n`;
     const suppliedNote = req.suppliedPeople.length
-      ? `已在视野中的发言人印象：${req.suppliedPeople.join('、')}（这些人的常驻印象已直接提供，无需重复选）\n`
+      ? `已在视野中的发言人印象：${req.suppliedPeople.join('、')}（无需重复选）\n`
       : '';
-    const userPrompt = `最多挑选 ${req.limit} 条。\n${suppliedNote}=== 聊天上下文 ===\n${req.chatContext}\n\n=== 候选记忆 (${candidateLines.length}条) ===\n${candidateLines.join('\n')}`;
+    const userPrompt = `${nowLine}最多挑选 ${req.limit} 条。\n${suppliedNote}=== 聊天上下文 ===\n${req.chatContext}\n\n=== 候选记忆 (${candidateLines.length}条) ===\n${candidateLines.join('\n')}`;
     const { content, inputTokens, cachedTokens } = await this.postChat(RERANK_SYSTEM_PROMPT, userPrompt, 200, this.config.timeoutMs, signal);
     return {
       selectedIds: parseSelectedIds(content, valid, req.limit),
