@@ -768,10 +768,10 @@ test('E2E multi-instance: dual Bilibili accounts isolate cookies, permissions, s
   );
 });
 
-test('E2E ADR-0020 static discovery: all 5 external app packages validate app.json + catalog.json without executing index.mjs', async t => {
-  assert.deepEqual([...APPS].sort(), ['bilibili', 'music', 'searxng', 'voice-tts', 'xiaohongshu']);
+test('E2E ADR-0020 static discovery: all 4 external app packages validate app.json + catalog.json without executing index.mjs', async t => {
+  assert.deepEqual([...APPS].sort(), ['bilibili', 'music', 'voice-tts', 'xiaohongshu']);
 
-  // Build all 5 packages into a fresh directory via packages/build.mjs (exact output/apps/<id>/ layout).
+  // Build all 4 packages into a fresh directory via packages/build.mjs (exact output/apps/<id>/ layout).
   const dir = tempDir(t, 'qiuyue-e2e-static-');
   const appsDir = join(dir, 'apps');
   for (const id of APPS) {
@@ -791,7 +791,7 @@ test('E2E ADR-0020 static discovery: all 5 external app packages validate app.js
   }
 
   const registry = new AppRegistry({ appsDirectory: appsDir });
-  assert.deepEqual(registry.diagnostics(), [], 'all 5 external packages must validate cleanly with zero diagnostics');
+  assert.deepEqual(registry.diagnostics(), [], 'all 4 external packages must validate cleanly with zero diagnostics');
 
   const expectedSpecs: Record<string, {
     category: string;
@@ -818,10 +818,6 @@ test('E2E ADR-0020 static discovery: all 5 external app packages validate app.js
     'voice-tts': {
       category: 'creative',
       ops: ['speak', 'library', 'send'],
-    },
-    searxng: {
-      category: 'utility',
-      ops: ['search'],
     },
   };
 
@@ -866,7 +862,7 @@ test('E2E ADR-0020 static discovery: all 5 external app packages validate app.js
   assert.ok(refs.some(ref => ref.appId === 'bilibili' && ref.instanceId === 'bili_main' && ref.name === 'BILIBILI_COOKIE'));
   assert.ok(refs.some(ref => ref.appId === 'bilibili' && ref.instanceId === 'bili_alt' && ref.name === 'BILIBILI_ALT_COOKIE'));
   assert.ok(refs.some(ref => ref.appId === 'xiaohongshu' && ref.instanceId === 'xhs_alt' && ref.name === 'XHS_ALT_TOKEN'));
-  assert.ok(refs.some(ref => ref.appId === 'searxng' && ref.name === 'SEARXNG_API_KEY'));
+  assert.ok(refs.some(ref => ref.appId === 'music' && ref.name === 'MUSIC_API_TOKEN'));
   assert.ok(refs.some(ref => ref.appId === 'voice-tts' && ref.name === 'VOICE_TTS_API_KEY'));
 
   // Offline permission validation rejects unknown operation names against static catalog.json before importing index.mjs.
@@ -907,17 +903,17 @@ test('E2E ADR-0020 static discovery: all 5 external app packages validate app.js
   }
 });
 
-test('E2E multi-instance hot-reload: dual SearXNG instances isolate endpoints/tokens and hot-reload independently', async t => {
+test('E2E multi-instance hot-reload: dual Music instances isolate endpoints/tokens and hot-reload independently', async t => {
   const hitsA: string[] = [];
   const hitsB: string[] = [];
   const hitsB2: string[] = [];
 
-  const startMockSearch = async (label: string, log: string[]) => {
+  const startMockMusic = async (label: string, log: string[]) => {
     const server = http.createServer((req, res) => {
       log.push(`${req.headers.authorization ?? ''}|${req.url ?? ''}`);
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({
-        results: [{ title: `Hit from ${label}`, url: `https://example.com/${label}`, content: `snippet-${label}` }],
+        result: { songs: [{ id: 1001, name: `Track from ${label}`, ar: [{ name: `Artist ${label}` }] }] },
       }));
     });
     server.listen(0, '127.0.0.1');
@@ -928,11 +924,11 @@ test('E2E multi-instance hot-reload: dual SearXNG instances isolate endpoints/to
     return `http://127.0.0.1:${addr.port}`;
   };
 
-  const urlA = await startMockSearch('A', hitsA);
-  const urlB1 = await startMockSearch('B1', hitsB);
-  const urlB2 = await startMockSearch('B2', hitsB2);
+  const urlA = await startMockMusic('A', hitsA);
+  const urlB1 = await startMockMusic('B1', hitsB);
+  const urlB2 = await startMockMusic('B2', hitsB2);
 
-  const dir = tempDir(t, 'qiuyue-e2e-searxng-');
+  const dir = tempDir(t, 'qiuyue-e2e-music-');
   const appsDir = join(dir, 'apps');
   await installAllPackagedApps(appsDir);
 
@@ -940,22 +936,22 @@ test('E2E multi-instance hot-reload: dual SearXNG instances isolate endpoints/to
   t.after(() => store.close());
 
   const credentials: Record<string, string> = {
-    SEARCH_A_KEY: 'token-alpha',
-    SEARCH_B_KEY: 'token-beta',
+    MUSIC_A_KEY: 'token-alpha',
+    MUSIC_B_KEY: 'token-beta',
   };
 
   let currentApps: Record<string, AppInstanceConfig> = {
-    search_a: {
-      app: 'searxng',
+    music_a: {
+      app: 'music',
       enabled: true,
-      tokenEnv: 'SEARCH_A_KEY',
-      settings: { provider: 'searxng', baseUrl: urlA, requestGapMs: 200 },
+      tokenEnv: 'MUSIC_A_KEY',
+      settings: { customApiBaseUrl: urlA, requestGapMs: 200 },
     },
-    search_b: {
-      app: 'searxng',
+    music_b: {
+      app: 'music',
       enabled: true,
-      tokenEnv: 'SEARCH_B_KEY',
-      settings: { provider: 'searxng', baseUrl: urlB1, requestGapMs: 200 },
+      tokenEnv: 'MUSIC_B_KEY',
+      settings: { customApiBaseUrl: urlB1, requestGapMs: 200 },
     },
   };
 
@@ -984,33 +980,33 @@ test('E2E multi-instance hot-reload: dual SearXNG instances isolate endpoints/to
   const callSearch = async (toolName: string, query: string) => {
     const tool = tools.current().find(item => item.name === toolName);
     assert.ok(tool, `expected tool ${toolName}`);
-    return parseToolResult(await tool.execute(`call-${toolName}`, { query }, new AbortController().signal));
+    return parseToolResult(await tool.execute(`call-${toolName}`, { query, source: 'netease' }, new AbortController().signal));
   };
 
-  const resA = await callSearch('search_a__search', 'vocaloid');
-  const resB = await callSearch('search_b__search', 'synthesizer');
-  assert.equal(resA.result.results[0].title, 'Hit from A');
-  assert.equal(resB.result.results[0].title, 'Hit from B1');
+  const resA = await callSearch('music_a__search', 'vocaloid');
+  const resB = await callSearch('music_b__search', 'synthesizer');
+  assert.equal(resA.result.tracks[0].title, 'Track from A');
+  assert.equal(resB.result.tracks[0].title, 'Track from B1');
   assert.ok(hitsA[0]!.startsWith('Bearer token-alpha|'));
   assert.ok(hitsB[0]!.startsWith('Bearer token-beta|'));
 
-  // Hot-reload only search_b to point at urlB2; search_a remains untouched.
+  // Hot-reload only music_b to point at urlB2; music_a remains untouched.
   currentApps = {
     ...currentApps,
-    search_b: {
-      ...currentApps.search_b!,
-      settings: { provider: 'searxng', baseUrl: urlB2, requestGapMs: 200 },
+    music_b: {
+      ...currentApps.music_b!,
+      settings: { customApiBaseUrl: urlB2, requestGapMs: 200 },
     },
   };
-  const reload = await manager.reload('search_b');
+  const reload = await manager.reload('music_b');
   assert.equal(reload.status, 'done');
-  assert.deepEqual(reload.changed, ['search_b']);
+  assert.deepEqual(reload.changed, ['music_b']);
   assert.equal(reload.restartRequired, false);
 
-  const resA2 = await callSearch('search_a__search', 'still-a');
-  const resB2 = await callSearch('search_b__search', 'now-b2');
-  assert.equal(resA2.result.results[0].title, 'Hit from A');
-  assert.equal(resB2.result.results[0].title, 'Hit from B2');
+  const resA2 = await callSearch('music_a__search', 'still-a');
+  const resB2 = await callSearch('music_b__search', 'now-b2');
+  assert.equal(resA2.result.tracks[0].title, 'Track from A');
+  assert.equal(resB2.result.tracks[0].title, 'Track from B2');
   assert.equal(hitsB2.length, 1);
   assert.ok(hitsB2[0]!.startsWith('Bearer token-beta|'));
 });

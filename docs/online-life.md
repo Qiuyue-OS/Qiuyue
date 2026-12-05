@@ -2,18 +2,18 @@
 
 [Back to README](../README.md) · [简体中文](online-life.zh.md)
 
-Bilibili, Xiaohongshu, Music & Lyrics, Open Web Search, and Custom Voice TTS are optional external apps that the same digital life can use according to its own interests. All five follow **App SDK v3** (`apiVersion: 3`), supplying discovery, reading, local history, multimodal perception, and optional chat sharing; whether to browse during free time, what to remember, and whether to share something with others remain decisions of the single primary thinking process. There are no separate platform AI sessions or forced browsing timers.
+Bilibili, Xiaohongshu, Music & Lyrics, and Custom Voice TTS are optional external apps that the same digital life can use according to its own interests. All four follow **App SDK v3** (`apiVersion: 3`), supplying discovery, reading, local history, multimodal perception, and optional chat sharing; whether to browse during free time, what to remember, and whether to share something with others remain decisions of the single primary thinking process. There are no separate platform AI sessions or forced browsing timers.
 
 ## Enabling external apps
 
-Source packages live under `packages/` (`bilibili`, `xiaohongshu`, `music`, `voice-tts`, `searxng`). All declare `multiInstance: true`, `reload: "hot"`, and `defaultEnabled: false`. (Discord is pre-installed as a built-in app in `src/apps/discord/`; see [Apps](apps.md).) External apps are absent from tools and life activities unless installed and enabled.
+Source packages live under `packages/` (`bilibili`, `xiaohongshu`, `music`, `voice-tts`). All declare `multiInstance: true`, `reload: "hot"`, and `defaultEnabled: false`. (Discord and multi-provider `web-search` are pre-installed built-in apps under `src/apps/`; see [Apps](apps.md).) External apps are absent from tools and life activities unless installed and enabled.
 
 Build external apps into standalone bundles:
 
 ```sh
 npm run build:apps
 # Or build selected packages only:
-npm run build:apps -- xiaohongshu bilibili music searxng voice-tts
+npm run build:apps -- xiaohongshu bilibili music voice-tts
 ```
 
 Each bundle in `output/apps/<id>/` contains `index.mjs`, `app.json`, and `catalog.json` with no runtime dependency on `src/` or sibling packages. Copy the apps you want into `appsDirectory` (default `apps/` beside `config.json`):
@@ -23,13 +23,12 @@ mkdir -p apps
 cp -R output/apps/bilibili apps/
 cp -R output/apps/xiaohongshu apps/
 cp -R output/apps/music apps/
-cp -R output/apps/searxng apps/
 cp -R output/apps/voice-tts apps/
 ```
 
 Existing installations upgrading from legacy configs should run `apps migrate` first ([offline migration](apps.md#offline-migration)) and rebuild both the main project and external apps. Subsequent updates to external apps only require replacing `apps/<id>/` and running a hot reload—no daemon recompile or restart is needed.
 
-On the management page under **Apps**, click **+ Add Instance**, choose **Bilibili**, **Xiaohongshu**, **Music & Lyrics**, **Open Web Search**, or **Voice TTS**, enter an instance ID (such as `bili_main`, `bili_alt`, `xhs_main`, `music_main`, `voice_main`, or `searxng_main`), credential name, and settings, save, and click **Reload**. You can also configure instances directly under `apps` in `config.json` (multiple accounts or endpoints can run side by side):
+On the management page under **Apps**, click **+ Add Instance**, choose **Bilibili**, **Xiaohongshu**, **Music & Lyrics**, or **Voice TTS**, enter an instance ID (such as `bili_main`, `bili_alt`, `xhs_main`, `music_main`, or `voice_main`), credential name, and settings, save, and click **Reload**. You can also configure instances directly under `apps` in `config.json` (multiple accounts or endpoints can run side by side):
 
 ```json
 {
@@ -117,12 +116,13 @@ Optional external app `packages/music/` (`1.0.0`, `defaultEnabled: false`, `mult
 - **30-second audio preview ([ADR-0029](adr/0029-let-a-model-hear-and-watch-what-it-can-and-fold-it-like-an-image.md)):** `music_main__read` records metadata, lyrics, cover URL, and preview availability with a `sourceId`, exposing the 30-second preview clip as `audio 0` via `ctx.media`. Audio-capable models can listen via `view_event_media(id: sourceId, index: 0)` (fetched through `publicFetch` from allowlisted hosts), while prompts and outputs distinguish reading lyrics or hearing a 30-second preview from hearing a full track. Cover art is viewable via `view_event_image`.
 - **Local history & QQ sharing:** `music_main__history` (review-allowed) and `music_main__keep` maintain per-instance local history (up to 200 recent entries + 100 saved tracks, without mutating external music accounts). When a QQ (`snowluma`) instance permits message sending, `music_main__share` sends the song title, artist, and canonical link as one standalone message under [ADR-0008](adr/0008-preserve-unknown-action-outcomes.md) unknown-outcome semantics.
 
-### Open Web Search (`searxng`) and webpage extraction
+### Built-in multi-provider Web Search (`web-search`) and webpage extraction
 
-- **Open Web Search (`packages/searxng/`, `1.0.0`, `defaultEnabled: false`, `multiInstance: true`):** Example instance `searxng_main` (`searxng_main__search`). Multiple instances can run side by side for different backends (for example `searxng_main` and `tavily_main`) alongside built-in singleton `web-search` (`search_web`). Supports four `provider` backends:
-  - `searxng` (default): queries an operator-hosted SearXNG JSON API (`<baseUrl>/search?format=json`, supporting loopback/LAN URLs without following redirects, optional Bearer auth, categories, time ranges, language, and pagination).
-  - `tavily`, `bocha`, `brave`: call each provider's fixed official HTTPS endpoint using the credential named in `tokenEnv` (or `settings.apiKeyEnv`, default `SEARXNG_API_KEY`).
-  - Shares rate limiting, UTC daily request budgets, 403/412/429 cooldowns, and `call.record('search', ...)` provenance with the online-reading packages.
+- **Built-in Web Search (`src/apps/web-search/`, singleton `web-search`, tool `search_web`):** Pre-installed and hot-reloadable with five switchable `settings.provider` backends:
+  - `deepseek` (default): calls `settings.searchUrl` (default `https://api.deepseek.com/v1/tools/search`) through SSRF-protected `publicFetch` with `count`, site names, and publish dates (default credential `DEEPSEEK_API_KEY`).
+  - `searxng`: queries an operator-hosted SearXNG JSON API (`<baseUrl>/search?format=json`, supporting loopback/LAN URLs without following redirects, optional Bearer auth via `SEARXNG_API_KEY`, categories, time ranges, language, and pagination).
+  - `tavily`, `bocha`, `brave`: call each provider's fixed official HTTPS endpoint with recency filtering (plus `news` topic for Tavily and language mapping for Brave), defaulting to `TAVILY_API_KEY`, `BOCHA_API_KEY`, or `BRAVE_API_KEY` (overridable via `tokenEnv` or `settings.searchKeyEnv`).
+  - Enforces rate limiting (`requestGapMs`), UTC daily request budgets (`requestsPerDay`, default `200`), 403/412/429 cooldowns (`cooldownMs`, default 15 minutes), and `call.record('search', ...)` provenance.
 - **Built-in webpage reader (`web-reader` / `read_webpage`):** Fetches public pages via SSRF-protected `publicFetch` and extracts clean Markdown with `@mozilla/readability` + `linkedom` + `turndown`, returning `{ url, title, byline?, siteName?, excerpt?, text, images, totalChars, offset, truncated, nextOffset }` with `offset` pagination, `text/plain` and `application/json` passthrough, and deduplicated public image URLs viewable via `view_event_image(id, url)`.
 
 ### Custom Voice TTS (`voice-tts`)
@@ -135,7 +135,7 @@ Optional external app `packages/voice-tts/` (`1.0.0`, `defaultEnabled: false`, `
 
 ## Tools and continuity
 
-All five external apps ship static `catalog.json` files with bare operation names, which the host qualifies as `<instanceId>__<op>` (for example `bili_main__browse`, `bili_alt__like`, `xhs_main__read`, `music_main__search`, `voice_main__speak`, `searxng_main__search`). Per-instance `tools.allow` / `tools.deny` rules use bare operation names (such as `"deny": ["like"]` on `bili_alt`) and appear in the unified WebUI **Tool Permissions** panel.
+All four external apps ship static `catalog.json` files with bare operation names, which the host qualifies as `<instanceId>__<op>` (for example `bili_main__browse`, `bili_alt__like`, `xhs_main__read`, `music_main__search`, `voice_main__speak`). Per-instance `tools.allow` / `tools.deny` rules use bare operation names (such as `"deny": ["like"]` on `bili_alt`) and appear in the unified WebUI **Tool Permissions** panel.
 
 Core Bilibili and Xiaohongshu operations (`bili_main__share` requires a QQ instance permitting `get_mini_app_ark` plus a message-send operation; `xhs_main__share` requires a QQ instance permitting a message-send operation):
 
@@ -150,7 +150,7 @@ Core Bilibili and Xiaohongshu operations (`bili_main__share` requires a QQ insta
 | `share` | `bili_main__share` | Sign a Bilibili mini-app card via a QQ instance's `get_mini_app_ark` (`call.apps.*`) and send it as a `json` segment to a QQ group or friend as one composite action |
 | `share` | `xhs_main__share` | Send a Xiaohongshu web-share URL (carrying its cached access token) as a standalone message to a QQ group or friend via `call.apps.*` as one composite action |
 
-In addition, `music` exposes `search`, `read`, `history`, `keep`, `share`; `voice-tts` exposes `speak`, `library`, `send`; and `searxng` exposes `search`.
+In addition, `music` exposes `search`, `read`, `history`, `keep`, `share`; `voice-tts` exposes `speak`, `library`, `send`.
 
 Discovery and reading persist standard experience records. Reading offsets and last-confirmed like/favorite state live in SQLite under `app:<instanceId>:*` via `ctx.storage`, surviving reloads and restarts (`apps migrate` automatically moves legacy `plugin:*` keys to the migrated instance). Local history caches keep up to 200 regular entries and 100 favorited entries; evicting old cache entries never unlikes or unfavorites on the remote platform. `platformFavorite` and `platformLike` reflect the last verified remote state and do not poll changes made on other devices. `*_history` is navigation state rather than external social evidence, while cited `sourceId` records follow normal memory retention.
 
@@ -171,7 +171,7 @@ Built-in system instructions state only general perception and action invariants
 
 ## Requests, rate limits, and failure boundaries
 
-Each instance enforces its own rate limits: by default 120 HTTP requests per UTC day (`200` for `music` and `searxng`, `60` for `voice-tts`), with minimum gaps of 1.5 s on Bilibili and 3 s on Xiaohongshu. Budgets and cooldowns persist in SQLite across hot reloads. HTTP 403/412/429 responses or known Bilibili risk-control codes trigger a 15-minute cooldown without automatic retries.
+Each instance enforces its own rate limits: by default 120 HTTP requests per UTC day (`200` for `music` and built-in `web-search`, `60` for `voice-tts`), with minimum gaps of 1.5 s on Bilibili and 3 s on Xiaohongshu. Budgets and cooldowns persist in SQLite across hot reloads. HTTP 403/412/429 responses or known Bilibili risk-control codes trigger a 15-minute cooldown without automatic retries.
 
 Failed content fetches neither create experience records nor advance offsets; failed image attachments leave retrieved body text intact, and missing subtitles or comments are listed explicitly alongside partial content. Bilibili cookies go only to fixed Bilibili API hosts (never short-link or subtitle CDNs), and Xiaohongshu service tokens go only to the configured `baseUrl` without following redirects.
 
@@ -179,6 +179,6 @@ Favorites and likes run through `call.action` under the host's shared action bud
 
 ## Validation and references
 
-`test/online-life.test.ts`, `test/music-plugin.test.ts`, `test/voice-tts.test.ts`, `test/searxng-plugin.test.ts`, and `test/app-e2e-multi-instance.test.ts` cover cross-restart reading offsets, multi-part videos, non-video card filtering, provenance, missing subtitles, login failures, daily budgets, cooldowns, cancellation, URL/SSRF guards, life-wake integration, combined text-and-image delivery, verified likes/favorites, dual Bilibili account isolation with independent `tools.deny`, `call.apps.perform` cross-instance sharing, dual SearXNG hot reload, and [ADR-0020](adr/0020-a-management-page-apart-from-the-daemon.md) static `app.json` + `catalog.json` discovery against bundled `packages/build.mjs` output.
+`test/online-life.test.ts`, `test/music-plugin.test.ts`, `test/voice-tts.test.ts`, `test/web-search-providers.test.ts`, and `test/app-e2e-multi-instance.test.ts` cover cross-restart reading offsets, multi-part videos, non-video card filtering, provenance, missing subtitles, login failures, daily budgets, cooldowns, cancellation, URL/SSRF guards, life-wake integration, combined text-and-image delivery, verified likes/favorites, dual Bilibili account isolation with independent `tools.deny`, `call.apps.perform` cross-instance sharing, multi-provider built-in `web-search` hot reload, dual Music hot reload, and [ADR-0020](adr/0020-a-management-page-apart-from-the-daemon.md) static `app.json` + `catalog.json` discovery against bundled `packages/build.mjs` output.
 
 External API references: [Aurabot Bilibili client](https://github.com/aureth-labs/dsh-aurabot-qq/blob/main/src/bili/api.js) and [xiaohongshu-mcp HTTP API](https://github.com/xpzouying/xiaohongshu-mcp/blob/main/docs/API.md). Architectural foundations: [single attention](adr/0002-single-attention-with-continuous-perception.md), [experience provenance](adr/0005-configurable-life-with-experience-provenance.md), [pursuits across days](adr/0014-pursuits-and-a-life-wake-that-sees-its-own-days.md), [between-thought reload](adr/0021-reload-scoped-plugins-between-thoughts.md), and [unified apps](adr/0031-unify-adapters-and-plugins-as-apps.md).

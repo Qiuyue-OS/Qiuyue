@@ -515,21 +515,8 @@ test('end-to-end offline apps migration converts full legacy config and SQLite s
         allowLocalBaseUrl: false,
       },
     });
-    assert.deepEqual(migrated.apps.searxng_main, {
-      app: 'searxng',
-      enabled: true,
-      tokenEnv: 'SEARXNG_API_KEY',
-      settings: {
-        provider: 'tavily',
-        baseUrl: 'http://127.0.0.1:8080',
-        maxResults: 8,
-        language: 'zh-CN',
-        timeoutMs: 20_000,
-        requestGapMs: 1000,
-        requestsPerDay: 200,
-        cooldownMs: 900_000,
-      },
-    });
+    // Legacy external `searxng` plugin folds directly into built-in `web-search`.
+    assert.equal(migrated.apps.searxng_main, undefined);
 
     // Custom multi-instance app (from static app.json) & custom singleton app
     assert.deepEqual(migrated.apps.custom_feed_main, {
@@ -564,12 +551,19 @@ test('end-to-end offline apps migration converts full legacy config and SQLite s
     });
     assert.deepEqual(migrated.apps['web-search'], {
       app: 'web-search',
-      enabled: false,
-      tokenEnv: 'DEEPSEEK_API_KEY',
+      enabled: true,
+      tokenEnv: 'SEARXNG_API_KEY',
       settings: {
         searchUrl: 'https://api.deepseek.com/v1/tools/search',
-        timeoutMs: 15_000,
+        timeoutMs: 20_000,
         maxBytes: 2_000_000,
+        provider: 'tavily',
+        baseUrl: 'http://127.0.0.1:8080',
+        maxResults: 8,
+        language: 'zh-CN',
+        requestGapMs: 1000,
+        requestsPerDay: 200,
+        cooldownMs: 900_000,
       },
     });
 
@@ -597,7 +591,7 @@ test('end-to-end offline apps migration converts full legacy config and SQLite s
       assert.deepEqual(getSetting('app:xhs_main:history'), [{ id: 'xhs-note-1', title: 'Tea' }]);
       assert.deepEqual(getSetting('app:music_main:history'), [{ id: 'track-1', title: 'Nocturne' }]);
       assert.deepEqual(getSetting('app:voice_main:library'), [{ id: 'clip-1', format: 'ogg' }]);
-      assert.deepEqual(getSetting('app:searxng_main:requests'), { day: '2026-12-01', count: 2, at: 1700000000000 });
+      assert.deepEqual(getSetting('app:web-search:requests'), { day: '2026-12-01', count: 2, at: 1700000000000 });
       assert.deepEqual(getSetting('app:discord_bot:customCache'), { ok: true });
       assert.deepEqual(getSetting('app:qq_main:recent'), ['emoji-1']);
       assert.deepEqual(getSetting('app:qq_main:cached'), { count: 12 });

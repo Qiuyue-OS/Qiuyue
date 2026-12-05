@@ -7,6 +7,7 @@ import {
   type InstanceCredentialHint,
 } from './app-registry.js';
 import { createStaticBuiltinRegistrations } from './apps/index.js';
+import { defaultWebSearchTokenEnv } from './apps/web-search/index.js';
 
 export type CredentialReader = (name: string) => string | undefined;
 export const environmentCredential: CredentialReader = name => process.env[name];
@@ -186,11 +187,15 @@ export function appCredentialReferences(
   const refs = effectiveRegistry.credentialReferences(instances);
   const seen = new Set(refs.map(ref => `${ref.name}\0${ref.appId}\0${ref.instanceId ?? ''}\0${ref.source}\0${ref.field ?? ''}`));
 
-  // Include built-in non-account singletons' default token env fallback (e.g. drawing -> MODEL_API_KEY, web-search -> DEEPSEEK_API_KEY).
-  for (const [appId, fallbackEnv] of Object.entries(SINGLETON_FALLBACK_TOKEN_ENVS)) {
+  // Include built-in non-account singletons' default token env fallback (e.g. drawing -> MODEL_API_KEY, web-search -> provider default).
+  for (const [appId, defaultFallbackEnv] of Object.entries(SINGLETON_FALLBACK_TOKEN_ENVS)) {
     const raw = instances[appId];
     const hint: InstanceCredentialHint | undefined =
       typeof raw === 'boolean' ? { enabled: raw } : (raw ?? undefined);
+    const fallbackEnv =
+      appId === 'web-search'
+        ? defaultWebSearchTokenEnv(hint?.settings?.provider)
+        : defaultFallbackEnv;
     const hasExplicit = refs.some(ref => ref.appId === appId && (ref.instanceId === appId || ref.instanceId === undefined));
     if (!hasExplicit && (hint === undefined || hint.enabled !== false)) {
       const entry: AppCredentialReference = {

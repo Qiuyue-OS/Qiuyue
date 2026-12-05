@@ -73,7 +73,6 @@ function suggestInstanceId(appId, takenSet) {
     xiaohongshu: 'xhs',
     music: 'music',
     'voice-tts': 'voice',
-    searxng: 'searxng',
   };
   const prefix = (prefixMap[appId] ?? appId.replace(/[^a-z0-9]/g, '_')).replace(/_+/g, '_').replace(/^_|_$/g, '').slice(0, 16) || 'app';
   const main = `${prefix}_main`;
@@ -127,11 +126,10 @@ const APP_ZH_META = {
   drawing: ['图像生成 (Drawing)', '通过兼容 OpenAI 的接口异步生成或基于参考图编辑图片（imagen）。'],
   gallery: ['作品画廊 (Gallery)', '持久化管理数字生命自己创作的画作，支持语义/关键词检索与跨平台复用。'],
   'web-reader': ['网页阅读 (Web Reader)', '带 SSRF 防护的公开网页正文 Markdown 提取与分页阅读（read_webpage）。'],
-  'web-search': ['联网搜索 (Web Search)', '通过可配置的搜索接口检索公开网页信息（search_web）。'],
+  'web-search': ['联网搜索 (Web Search)', '可切换后端的公开网页搜索（search_web），支持 DeepSeek、自建 SearXNG、Tavily、博查（Bocha）与 Brave Search，内置限速、日预算与冷却保护。'],
   bilibili: ['B 站', '搜索、查看关注 UP 主动态并阅读视频简介、字幕和评论，分段观看视频，支持登录账号点赞/收藏及转发 QQ 小程序卡片。'],
   xiaohongshu: ['小红书', '通过已登录的 xiaohongshu-mcp 搜索、图文一起阅读、解析短链、分段观看视频笔记，支持原生点赞/收藏并向 QQ 分享链接。'],
   music: ['音乐与歌词', '搜索歌曲与歌手、阅读歌词、维护本地听歌记录，并提供 30 秒音频试听（可选对接自建网易云接口）与 QQ 分享。'],
-  searxng: ['开放联网搜索', '可切换后端的联网搜索应用，支持自建 SearXNG 以及 Tavily、博查（Bocha）、Brave Search 预设。'],
   'voice-tts': ['自定义语音合成 (Voice TTS)', '通过兼容 OpenAI 的 /audio/speech 接口异步合成自定义语音，维护本地语音库，试听后发送到 QQ 或 Telegram。'],
 };
 
@@ -190,8 +188,11 @@ const SCHEMA_ZH_BY_APP = {
     dir: ['作品库目录（可选覆盖）'],
   },
   'web-search': {
-    searchUrl: ['搜索接口 URL'],
-    searchKeyEnv: ['搜索凭据名称（可选回退）'],
+    provider: ['搜索后端', '可选 deepseek（默认）、searxng（自建 JSON API）、tavily、bocha 或 brave。'],
+    searchUrl: ['DeepSeek 搜索接口 URL', '仅 provider 为 deepseek 时使用（公开 HTTP/HTTPS 搜索接口）。'],
+    baseUrl: ['SearXNG 服务地址', '仅 provider 为 searxng 时使用（支持本机或内网地址，不跟随重定向）；tavily、bocha、brave 固定请求官方 HTTPS 接口。'],
+    language: ['默认语言（可选）', '例如 zh-CN 或 en-US（用于 searxng 与 brave）；留空表示不限定语言。'],
+    searchKeyEnv: ['搜索凭据名称（可选回退）', '未设置顶层 tokenEnv 时的回退凭据名；留空按后端默认（DEEPSEEK_API_KEY / SEARXNG_API_KEY / TAVILY_API_KEY / BOCHA_API_KEY / BRAVE_API_KEY）。'],
   },
   bilibili: {
     cookieEnv: ['B 站 Cookie 凭据名称（可选回退）', '优先使用实例顶层 tokenEnv；公开视频可匿名读取，字幕、关注动态、点赞与收藏需登录 Cookie。'],
@@ -205,12 +206,6 @@ const SCHEMA_ZH_BY_APP = {
     country: ['iTunes 曲库地区', '两位大写国家或地区代码（如 CN、JP、US）。'],
     customApiBaseUrl: ['可选自建音乐接口地址', '留空仅使用公开 iTunes Search 与 LRCLIB；可填自建 NetEaseCloudMusicApi 地址（不跟随重定向）。'],
     apiKeyEnv: ['自定义接口凭据名称（可选）', '仅在 customApiBaseUrl 启用 Bearer 鉴权时使用；可由顶层 tokenEnv 覆盖。'],
-  },
-  searxng: {
-    provider: ['搜索后端', '可选 searxng（自建 JSON API）、tavily、bocha 或 brave。'],
-    baseUrl: ['SearXNG 服务地址', '仅 provider 为 searxng 时使用（支持本机或内网地址，不跟随重定向）；其余后端固定请求官方 HTTPS 接口。'],
-    apiKeyEnv: ['搜索 API 凭据名称', '在凭据页保存密钥值；tavily、bocha、brave 必填，searxng 仅在开启 Bearer 鉴权时使用。'],
-    language: ['默认语言（可选）', '例如 zh-CN 或 en-US；留空表示不限定语言。'],
   },
   'voice-tts': {
     baseUrl: ['TTS 接口 Base URL', '兼容 OpenAI 的接口根地址（请求 <baseUrl>/audio/speech），例如 https://api.openai.com/v1 或本地语音网关。'],

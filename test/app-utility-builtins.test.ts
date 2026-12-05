@@ -1264,7 +1264,7 @@ test('web-search calls mock search endpoint with credential from ctx.credential 
           'web-search': {
             app: 'web-search',
             enabled: true,
-            settings: { searchUrl, timeoutMs: 5000, maxBytes: 2_000_000 },
+            settings: { searchUrl, timeoutMs: 5000, maxBytes: 2_000_000, maxResults: 5, requestGapMs: 0 },
           },
         },
       },
@@ -1285,9 +1285,11 @@ test('web-search calls mock search endpoint with credential from ctx.credential 
     const found = parseJsonResult(await searchTool.execute('s1', { query: 'Qiuyue architecture' }));
     assert.ok(thought.sources.has(found.sourceId));
     assert.equal(store.event(found.sourceId)?.kind, 'app:web-search:search');
-    assert.equal(found.result.length, 5);
-    assert.deepEqual(found.result[0], { title: item.title, url: item.url, description: item.summary });
-    assert.equal(found.result[1].description, item.snippet);
+    assert.equal(found.result.provider, 'deepseek');
+    assert.equal(found.result.count, 5);
+    assert.equal(found.result.results.length, 5);
+    assert.deepEqual(found.result.results[0], { title: item.title, url: item.url, description: item.summary });
+    assert.equal(found.result.results[1].description, item.snippet);
     assert.deepEqual(requests[0], {
       method: 'POST',
       url: '/v1/tools/search',
@@ -1369,7 +1371,7 @@ test('web-search calls mock search endpoint with credential from ctx.credential 
         },
       } as AppCall,
     );
-    assert.equal((customResult as any).result[0].title, 'Custom');
+    assert.equal((customResult as any).result.results[0].title, 'Custom');
     assert.equal(requests.at(-1)?.auth, 'Bearer ds-custom-secret');
 
     // Direct WebSearch query length validation & credential warnings helper.

@@ -57,7 +57,7 @@ npm run build
 npm start -- run --config config.json
 ```
 
-如需构建可选外部应用（`bilibili`、`xiaohongshu`、`music`、`voice-tts`、`searxng`）至 `output/apps/<id>/`，执行 `npm run build:apps` 并将所需目录复制到 `apps/`。
+如需构建可选外部应用（`bilibili`、`xiaohongshu`、`music`、`voice-tts`）至 `output/apps/<id>/`，执行 `npm run build:apps` 并将所需目录复制到 `apps/`。
 
 校验会离线检查配置、应用、模型和凭据，不会连接平台或执行外部代码。另开终端，选择一种管理界面：
 
@@ -94,7 +94,7 @@ TypeScript 服务在 Agent 思考期间持续接收事件。内置与外部应�
 
 - [使用指南](docs/usage.zh.md)：模型、凭据、可选能力、TUI、WebUI 与作品库。
 - [应用与账号](docs/apps.zh.md)：内置 QQ / Telegram / Discord / 创作 / 网页应用、外部应用（`npm run build:apps`）、权限、SDK v3 与 `apps migrate`。
-- [外部线上生活](docs/online-life.zh.md)：可选 B 站、小红书、音乐与歌词、开放联网搜索及语音合成接入。
+- [外部线上生活](docs/online-life.zh.md)：可选 B 站、小红书、音乐与歌词、语音合成，以及内置多后端联网搜索与网页阅读说明。
 - [术语表](GLOSSARY.md) · [架构决策](docs/adr/)：领域概念与设计依据。
 - [贡献指南](CONTRIBUTING.md)：Issue、PR 与本地检查，欢迎使用中文或英文参与。
 

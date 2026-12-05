@@ -22,7 +22,12 @@ import {
   drawingCredentialProblems,
   validateDrawingEndpoint,
 } from './apps/drawing/index.js';
-import { DEFAULT_WEB_SEARCH_TOKEN_ENV, webSearchCredentialWarnings } from './apps/web-search/index.js';
+import {
+  defaultWebSearchTokenEnv,
+  validateSearxngBaseUrl,
+  validateWebSearchUrl,
+  webSearchCredentialWarnings,
+} from './apps/web-search/index.js';
 import {
   coreCredentialFields,
   credentialPaths,
@@ -152,16 +157,6 @@ export function resolveDrawingsDirectory(
     : undefined;
   if (galleryDir) return resolve(configBaseDir(config, baseDir), galleryDir);
   return resolveDefaultGalleryDirectory(config, baseDir);
-}
-
-function validateWebSearchUrl(value: unknown): void {
-  let url: URL | undefined;
-  if (typeof value === 'string') {
-    try { url = new URL(value); } catch { /* reported below */ }
-  }
-  if (!url || !['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.hash) {
-    throw new Error('web-search.settings.searchUrl must be an HTTP/HTTPS URL without embedded credentials or a fragment.');
-  }
 }
 
 function readApps(rawApps: unknown, registry: AppRegistry, base: string): Record<string, NormalizedAppInstanceConfig> {
@@ -306,7 +301,9 @@ function readApps(rawApps: unknown, registry: AppRegistry, base: string): Record
       } else if (entry.id === 'drawing') {
         validateDrawingEndpoint(mergedSettings.baseUrl, mergedSettings.model);
       } else if (entry.id === 'web-search') {
-        validateWebSearchUrl(mergedSettings.searchUrl);
+        const provider = typeof mergedSettings.provider === 'string' ? mergedSettings.provider : 'deepseek';
+        if (provider === 'deepseek') validateWebSearchUrl(mergedSettings.searchUrl);
+        else if (provider === 'searxng') validateSearxngBaseUrl(mergedSettings.baseUrl);
       }
     }
 
@@ -367,11 +364,12 @@ export function appCredentials(
         ?? DEFAULT_DRAWING_TOKEN_ENV;
       problems.push(...drawingCredentialProblems({ enabled: true, tokenEnv }, credential));
     } else if (instance.app === 'web-search') {
+      const provider = typeof instance.settings.provider === 'string' ? instance.settings.provider : undefined;
       const tokenEnv =
         instance.tokenEnv
         ?? (typeof instance.settings.searchKeyEnv === 'string' && instance.settings.searchKeyEnv ? instance.settings.searchKeyEnv : undefined)
-        ?? DEFAULT_WEB_SEARCH_TOKEN_ENV;
-      warnings.push(...webSearchCredentialWarnings({ enabled: true, tokenEnv }, credential));
+        ?? defaultWebSearchTokenEnv(provider);
+      warnings.push(...webSearchCredentialWarnings({ enabled: true, provider, tokenEnv }, credential));
     } else if (instance.app === 'telegram') {
       const tokenEnv = instance.tokenEnv ?? 'TELEGRAM_BOT_TOKEN';
       if (!/^[0-9]+:[A-Za-z0-9_-]+$/.test(credential(tokenEnv) ?? '')) {

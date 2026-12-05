@@ -8,7 +8,7 @@ const APP_ID_PATTERN = /^[a-z][a-z0-9-]{0,63}$/;
 const VALID_CATEGORIES = new Set(['chat', 'social', 'creative', 'utility']);
 const VALID_RELOAD_MODES = new Set(['hot', 'restart']);
 
-export const APPS = Object.freeze(['bilibili', 'xiaohongshu', 'music', 'voice-tts', 'searxng']);
+export const APPS = Object.freeze(['bilibili', 'xiaohongshu', 'music', 'voice-tts']);
 
 function isPlainObject(value) {
   return typeof value === 'object' && value !== null && !Array.isArray(value);

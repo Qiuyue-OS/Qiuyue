@@ -191,7 +191,7 @@ npm start -- webui --config config.json
 所有内置与外部平台和能力均由 `config.json` 的四个顶层字段统一管理：`appsDirectory`（默认 `"apps"`）、`appsDataDirectory`（默认 `"data/apps"`）、`appReloadTimeoutMs`（默认 `120000`）与 `apps`。
 
 - **内置预装应用（7 个）：** `snowluma`（QQ，内置实例级 `settings.features: { stickers, faces, qzoneShare }`）、`telegram`、预装 `discord`（支持 64 位 Snowflake `accountId`）、`drawing`、`gallery`、`web-reader` 与 `web-search`。
-- **可选外部应用（5 个）：** `packages/` 下的 `bilibili`、`xiaohongshu`、`music`、`voice-tts` 与 `searxng`。执行 `npm run build:apps` 构建至 `output/apps/<id>/`（含 `index.mjs`、`app.json`、`catalog.json`），再复制到 `apps/<id>/`。
+- **可选外部应用（4 个）：** `packages/` 下的 `bilibili`、`xiaohongshu`、`music` 与 `voice-tts`。执行 `npm run build:apps` 构建至 `output/apps/<id>/`（含 `index.mjs`、`app.json`、`catalog.json`），再复制到 `apps/<id>/`。
 - **离线迁移：** 使用旧版 `adapters`、`plugins`、`extensions`、`web`、`drawing` 或 `snowluma` 顶层键的安装，需先停止常驻进程和管理网页，使用 `npm run dev -- apps migrate --dry-run --config config.json` 预览后执行 `npm run dev -- apps migrate --config config.json`（自动生成 `0600` 备份并完整保留 SQLite 历史），再启动新版。
 
-完整配置、工具命名、权限、App SDK v3 开发与[停机迁移说明](apps.zh.md#offline-migration)见[应用与账号说明](apps.zh.md)；B 站、小红书、音乐与歌词、开放联网搜索及语音合成的安装与使用见[外部线上生活](online-life.zh.md)。
+完整配置、工具命名、权限、App SDK v3 开发与[停机迁移说明](apps.zh.md#offline-migration)见[应用与账号说明](apps.zh.md)；B 站、小红书、音乐与歌词、语音合成以及内置多后端联网搜索的详细说明见[外部线上生活](online-life.zh.md)。

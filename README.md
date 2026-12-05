@@ -57,7 +57,7 @@ npm run build
 npm start -- run --config config.json
 ```
 
-To build optional external apps (`bilibili`, `xiaohongshu`, `music`, `voice-tts`, `searxng`) into `output/apps/<id>/`, run `npm run build:apps` and copy the desired folders into `apps/`.
+To build optional external apps (`bilibili`, `xiaohongshu`, `music`, `voice-tts`) into `output/apps/<id>/`, run `npm run build:apps` and copy the desired folders into `apps/`.
 
 Validation checks configuration, apps, models, and credentials offline without connecting to platforms or executing external code. In a separate terminal, open either management interface:
 
@@ -94,7 +94,7 @@ The TypeScript service keeps receiving events while the Agent thinks. Built-in a
 
 - [Usage guide](docs/usage.md) — models, credentials, optional capabilities, TUI, WebUI, and gallery.
 - [Apps](docs/apps.md) — built-in QQ / Telegram / Discord / creative / web apps, external apps (`npm run build:apps`), permissions, SDK v3, and `apps migrate`.
-- [Online life](docs/online-life.md) — optional Bilibili, Xiaohongshu, Music, SearXNG, and Voice TTS setup.
+- [Online life](docs/online-life.md) — optional Bilibili, Xiaohongshu, Music, and Voice TTS setup, plus built-in web search and webpage reading details.
 - [Glossary](GLOSSARY.md) · [Architecture decisions](docs/adr/) — domain model and design rationale.
 - [Contributing](CONTRIBUTING.md) — issues, pull requests, and local checks. Chinese and English are welcome.
 

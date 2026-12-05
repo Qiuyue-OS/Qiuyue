@@ -33,7 +33,7 @@ Seven first-class apps ship pre-installed in `src/apps/`:
 | `drawing` | `creative` | No | `hot` | No | — (`MODEL_API_KEY`) | Asynchronous text-to-image generation and reference-guided image editing (`imagen`) via OpenAI-compatible endpoints |
 | `gallery` | `creative` | No | `hot` | Yes | — | Persistent gallery (`search_drawings`, `view_drawing`, `update_drawing`), semantic/keyword retrieval, and `drawing:<uuid>` media resolution |
 | `web-reader` | `utility` | No | `hot` | Yes | — | SSRF-protected public webpage extraction (`read_webpage`) as clean Markdown with `offset` pagination and article image URLs |
-| `web-search` | `utility` | No | `hot` | Yes | — (`DEEPSEEK_API_KEY`) | Public web search (`search_web`) via a configurable search endpoint |
+| `web-search` | `utility` | No | `hot` | Yes | — (`DEEPSEEK_API_KEY` / provider default) | Multi-provider public web search (`search_web`) supporting DeepSeek, self-hosted SearXNG, Tavily, Bocha, and Brave Search |
 
 ### `snowluma` (QQ)
 
@@ -83,7 +83,7 @@ These four built-in apps are hot-reloadable singletons (`multiInstance: false`, 
 - **`drawing`** (`defaultEnabled: false`): Exposes `imagen` for asynchronous text-to-image generation (`/images/generations`) and reference-guided editing/generation (`/images/edits`, up to 5 reference images from the gallery or viewable events, optional `aspect_ratio`/`size` and `transparent_background`). Uses `tokenEnv` (default `MODEL_API_KEY`, optional fallback `settings.apiKeyEnv`) and `settings`: `baseUrl`, `model`, `timeoutMs` (default `300000`), `dir` (default `"data/drawings"`). Completed or failed jobs enter the event queue as self-originated `drawing` events and persist into the gallery catalog even when gallery tools are disabled.
 - **`gallery`** (`defaultEnabled: true`): Exposes `search_drawings` (read-only, review-allowed), `view_drawing` (read-only, review-allowed, attaches local image bytes via `call.attachImageData`), and `update_drawing` (including `reference: true` for reusable character/style anchors), plus `resolveMedia` / `mediaPreviewUrl` / `imageViewer` for permanent `drawing:<uuid>` references and revision-checked operator `manage` commands (`update`, `delete`). When `apps.gallery.settings.dir` is omitted, **`gallery` inherits `apps.drawing.settings.dir`** (falling back to `data/drawings`). Disabling `drawing` still leaves `gallery` fully functional for browsing, searching, viewing, and reusing saved works—and serving saved pictures for drawing events.
 - **`web-reader`** (`defaultEnabled: true`): Exposes `read_webpage` (read-only) with SSRF-protected `publicFetch`, `@mozilla/readability` + `linkedom` + `turndown` Markdown extraction, `offset` pagination, plain-text/JSON passthrough, and deduplicated article image URLs for `view_event_image`. Settings: `timeoutMs` (default `15000`), `maxBytes` (default `2000000`).
-- **`web-search`** (`defaultEnabled: true`): Exposes `search_web` (read-only) against `settings.searchUrl` (default `"https://api.deepseek.com/v1/tools/search"`), `timeoutMs` (`15000`), `maxBytes` (`2000000`), using `tokenEnv` (default `DEEPSEEK_API_KEY`, optional fallback `settings.searchKeyEnv`). Without its credential the tool remains visible and reports the missing credential when called, while `validate` emits a warning unless `apps["web-search"]` is disabled.
+- **`web-search`** (`defaultEnabled: true`): Exposes `search_web` (read-only) with switchable `settings.provider` (`"deepseek"` default, `"searxng"`, `"tavily"`, `"bocha"`, or `"brave"`), `maxResults` (default `8`, up to `20`), optional `language`, `timeoutMs` (`15000`), `maxBytes` (`2000000`), `requestGapMs` (`1000`), `requestsPerDay` (`200`), and `cooldownMs` (`900000`). Uses `settings.searchUrl` for `deepseek` (default `"https://api.deepseek.com/v1/tools/search"`), `settings.baseUrl` for self-hosted `searxng` (default `"http://127.0.0.1:8080"`, loopback/LAN allowed, redirects refused), and fixed official HTTPS endpoints for `tavily`/`bocha`/`brave`. Resolves credentials via `tokenEnv` (optional fallback `settings.searchKeyEnv`, defaulting per provider to `DEEPSEEK_API_KEY`, `SEARXNG_API_KEY`, `TAVILY_API_KEY`, `BOCHA_API_KEY`, or `BRAVE_API_KEY`; auth is optional for `searxng`). Without a required credential the tool remains visible and reports the missing credential when called, while `validate` emits a warning unless `apps["web-search"]` is disabled.
 
 ### Canonical conversation and person identity
 
@@ -98,7 +98,7 @@ Conversation identity includes the platform account and excludes the App impleme
 
 ## External optional apps
 
-Five first-party optional external apps live in `packages/`. All target SDK `apiVersion: 3`, default to `defaultEnabled: false`, declare `multiInstance: true` and `reload: "hot"`, and ship static `app.json` and `catalog.json` files:
+Four first-party optional external apps live in `packages/`. All target SDK `apiVersion: 3`, default to `defaultEnabled: false`, declare `multiInstance: true` and `reload: "hot"`, and ship static `app.json` and `catalog.json` files:
 
 | App ID | Category | Account / default credential | Bare operations (e.g. `<instanceId>__<op>`) |
 | --- | --- | --- | --- |
@@ -106,14 +106,13 @@ Five first-party optional external apps live in `packages/`. All target SDK `api
 | `xiaohongshu` | `social` | `xiaohongshu` (optional `accountId`), `XIAOHONGSHU_TOKEN` | `browse`, `read`, `history`, `keep`, `like`, `share` (e.g. `xhs_main__read`, `xhs_main__share`) |
 | `music` | `social` | — (`MUSIC_API_TOKEN` optional for custom NetEase API) | `search`, `read`, `history`, `keep`, `share` (e.g. `music_main__search`) |
 | `voice-tts` | `creative` | — (`VOICE_TTS_API_KEY`) | `speak`, `library`, `send` (e.g. `voice_main__speak`) |
-| `searxng` | `utility` | — (`SEARXNG_API_KEY`) | `search` (e.g. `searxng_main__search`) |
 
-Build all five (or selected IDs) with `npm run build:apps`:
+Build all four (or selected IDs) with `npm run build:apps`:
 
 ```sh
 npm run build:apps
 # Or build specific apps:
-npm run build:apps -- bilibili xiaohongshu music voice-tts searxng
+npm run build:apps -- bilibili xiaohongshu music voice-tts
 ```
 
 `packages/build.mjs` validates each package's `app.json` (`apiVersion: 3`) and `catalog.json`, bundles `index.ts` for Node 24 ESM with esbuild, and writes `output/apps/<id>/` containing:
@@ -129,7 +128,7 @@ mkdir -p apps
 cp -R output/apps/bilibili apps/
 ```
 
-See [Online life](online-life.md) for detailed configuration, multi-account examples, media watching, and operational behavior for all five packages.
+See [Online life](online-life.md) for detailed configuration, multi-account examples, media watching, and operational behavior for all four packages.
 
 ## Static offline contract and traits
 
@@ -329,7 +328,7 @@ Example configuration combining built-in chat apps, multi-account external apps,
 - **Multi-instance apps (`traits.multiInstance: true`):**
   - Instance keys must match `/^[a-z][a-z0-9_]{0,23}$/`, must not contain `__`, must not be `all`, and must explicitly set `"app": "<appId>"` (boolean shorthand is rejected).
   - **Every tool is always namespaced as `<instanceId>__<op>`**, with no single-instance unprefixed exception (so adding a second account later never renames the first account's tools or invalidates working context). Long or non-identifier native operation names fall back deterministically to a 64-character sanitized/SHA-256 form.
-  - Examples: `qq_main__send_group_msg`, `qq_main__search_stickers`, `qq_main__view_face`, `qq_main__share_qzone_post`, `qq_main__read_chat_file`, `telegram_main__sendMessage`, `discord_main__createMessage`, `bili_main__read`, `bili_alt__like`, `xhs_main__share`, `music_main__search`, `voice_main__speak`, `searxng_main__search`.
+  - Examples: `qq_main__send_group_msg`, `qq_main__search_stickers`, `qq_main__view_face`, `qq_main__share_qzone_post`, `qq_main__read_chat_file`, `telegram_main__sendMessage`, `discord_main__createMessage`, `bili_main__read`, `bili_alt__like`, `xhs_main__share`, `music_main__search`, `voice_main__speak`.
 - **Singleton apps (`traits.multiInstance: false`):**
   - The instance key must equal the App ID (`/^[a-z][a-z0-9-]{0,63}$/`), and boolean shorthand (`"gallery": true`) is allowed. Unconfigured singletons declaring `defaultEnabled: true` (`gallery`, `web-reader`, `web-search`) participate automatically with their default settings unless explicitly disabled.
   - Tool names remain unprefixed: `imagen`, `search_drawings`, `view_drawing`, `update_drawing`, `read_webpage`, `search_web`.
@@ -571,7 +570,7 @@ npm run build:apps                                           # Rebuild optional 
 npm start -- validate --config config.json
 ```
 
-If you use optional external apps (`bilibili`, `xiaohongshu`, `music`, `voice-tts`, `searxng`), copy the newly built `output/apps/<id>/` directories into your `appsDirectory` (default `apps/<id>/`; if migration preserved `"plugins"` as `appsDirectory`, update the files there or move them to `apps/` and update `appsDirectory` to `"apps"`). If you had `plugins/discord/`, you can remove it—Discord is now pre-installed in `src/apps/discord/`. Then restart the daemon and management page.
+If you use optional external apps (`bilibili`, `xiaohongshu`, `music`, `voice-tts`), copy the newly built `output/apps/<id>/` directories into your `appsDirectory` (default `apps/<id>/`; if migration preserved `"plugins"` as `appsDirectory`, update the files there or move them to `apps/` and update `appsDirectory` to `"apps"`). If you had `plugins/discord/` or `plugins/searxng/`, you can remove them—Discord is pre-installed in `src/apps/discord/` and SearXNG/Tavily/Bocha/Brave search providers are now built into `src/apps/web-search/`. Then restart the daemon and management page.
 
 ### Safety guarantees
 
@@ -589,7 +588,7 @@ If you use optional external apps (`bilibili`, `xiaohongshu`, `music`, `voice-tt
 | `adapters[]` (`driver: "snowluma"`) or legacy top-level `snowluma` | `apps[id]` (`app: "snowluma"`); `url`/`groups`/`maxStreamBytes` move into `settings`; `<id>-qq-stickers`, `<id>-qq-faces`, and `<id>-qzone-share` fold into `settings.features`; `<id>-snowluma-tools` maps to `enabled` |
 | `adapters[]` (`driver: "telegram"`) | `apps[id]` (`app: "telegram"`); `url`/`receive`/`maxFileBytes` move into `settings`; `adapter-<id>` maps to `enabled` |
 | `plugins.discord` + `extensions.settings.discord` | `apps[settings.instance ?? "discord_main"]` (`app: "discord"`); `accountId` and `tokenEnv` lift to instance top level; `denyTools` converts to `tools.deny` |
-| `plugins.<id>` + `extensions.settings.<id>` | Multi-instance external apps map to canonical keys (`bili_main`, `xhs_main`, `music_main`, `voice_main`, `searxng_main`, or `<app>_main`); singletons keep their App ID |
+| `plugins.<id>` + `extensions.settings.<id>` | Multi-instance external apps map to canonical keys (`bili_main`, `xhs_main`, `music_main`, `voice_main`, or `<app>_main`); singletons keep their App ID (legacy `plugins.searxng` folds into built-in `apps["web-search"]`) |
 | Top-level `drawing` + `plugins.drawing` / `plugins.gallery` | `apps.drawing` and `apps.gallery` (`drawing.apiKeyEnv` lifts to `apps.drawing.tokenEnv`) |
 | Top-level `web` + `plugins["web-reader"]` / `plugins["web-search"]` | `apps["web-reader"]` and `apps["web-search"]` (`web.searchKeyEnv` lifts to `apps["web-search"].tokenEnv`) |
 | `extensions.directory` / `dataDirectory` / `reloadTimeoutMs` | `appsDirectory`, `appsDataDirectory`, `appReloadTimeoutMs` (preserves `"plugins"` / `"data/plugins"` with a warning so existing files keep loading until moved) |
@@ -613,6 +612,6 @@ The standalone management page (`npm start -- webui --config config.json`) manag
 
 - **Offline-safe APIs (ADR-0020):** Backed by `GET /api/apps` (all built-in apps, discovered `appsDirectory` packages, configured instances, and live runtime state), `GET /api/apps/:appId/catalog` (unified static catalog reader for both built-in and external apps), and `POST /api/apps/reload`. The WebUI never imports or executes external `index.mjs` code.
 - **Category filter & instance cards:** Filter by **All / Chat / Social / Creative / Utility**, inspect each instance's live status, `Hot reload` vs `Restart required` badge, bound account, pending edits, and errors, edit settings through schema-generated forms, and trigger per-instance or all-instance hot reloads.
-- **"+ Add Instance" wizard:** Pick any multi-instance app (`snowluma`, `telegram`, `discord`, `bilibili`, `xiaohongshu`, `music`, `voice-tts`, `searxng`, or your own external app), enter an instance ID, optional `accountId`, and `tokenEnv`, and configure settings dynamically from `app.json`'s `configSchema`.
-- **Unified multi-platform Tool Permissions panel:** QQ, Telegram, Discord, Bilibili, Xiaohongshu, Music, Voice TTS, SearXNG, and any other app with `catalog.json` share one permission editor with category filter, read-only filter, search, and bulk allow/deny toggles.
+- **"+ Add Instance" wizard:** Pick any multi-instance app (`snowluma`, `telegram`, `discord`, `bilibili`, `xiaohongshu`, `music`, `voice-tts`, or your own external app), enter an instance ID, optional `accountId`, and `tokenEnv`, and configure settings dynamically from `app.json`'s `configSchema`.
+- **Unified multi-platform Tool Permissions panel:** QQ, Telegram, Discord, Bilibili, Xiaohongshu, Music, Voice TTS, and any other app with `catalog.json` share one permission editor with category filter, read-only filter, search, and bulk allow/deny toggles.
 - **Automatic credential discovery:** The Models & Credentials page automatically aggregates credential references from `tokenEnv`, `traits.account.defaultTokenEnv`, and `credential: true` schema fields across all configured instances without platform-specific hardcoding.

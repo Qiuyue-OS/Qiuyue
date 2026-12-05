@@ -2,18 +2,18 @@
 
 [返回 README](../README.zh.md) · [English](online-life.md)
 
-B 站、小红书、音乐与歌词、开放联网搜索以及自定义语音合成都是同一个数字生命可以按兴趣使用的可选外部应用（App）。这些应用遵循统一的 **App SDK v3**（`apiVersion: 3`），提供发现、阅读、本地记录、媒体感知与按需分享；空闲时是否使用、记住什么、是否与别人分享，仍由主要思考过程决定。没有独立的平台 AI 会话或强制浏览定时器。
+B 站、小红书、音乐与歌词以及自定义语音合成都是同一个数字生命可以按兴趣使用的可选外部应用（App）。这四个应用遵循统一的 **App SDK v3**（`apiVersion: 3`），提供发现、阅读、本地记录、媒体感知与按需分享；空闲时是否使用、记住什么、是否与别人分享，仍由主要思考过程决定。没有独立的平台 AI 会话或强制浏览定时器。
 
 ## 启用
 
-可选外部应用的源码都在 `packages/` 下（`bilibili`、`xiaohongshu`、`music`、`voice-tts`、`searxng`），全部支持多实例（`multiInstance: true`）、可热重载（`reload: "hot"`）且默认关闭（`defaultEnabled: false`）。原外部 Discord 包现已内置预装进 `src/apps/discord/`，配置与权限见[应用与账号说明](apps.zh.md)。这些外部应用不在核心内置清单里，不安装就不会出现在工具或生活活动中。
+可选外部应用的源码都在 `packages/` 下（`bilibili`、`xiaohongshu`、`music`、`voice-tts`），全部支持多实例（`multiInstance: true`）、可热重载（`reload: "hot"`）且默认关闭（`defaultEnabled: false`）。原外部 Discord 包现已内置预装进 `src/apps/discord/`，多后端联网搜索已整合进内置 `src/apps/web-search/`，配置与权限见[应用与账号说明](apps.zh.md)。这些外部应用不在核心内置清单里，不安装就不会出现在工具或生活活动中。
 
 先单独构建外部应用：
 
 ```sh
 npm run build:apps
 # 也可以只构建指定的应用
-npm run build:apps -- xiaohongshu bilibili music searxng voice-tts
+npm run build:apps -- xiaohongshu bilibili music voice-tts
 ```
 
 产物在 `output/apps/<id>/`，每个目录包含 `index.mjs`、`app.json` 与 `catalog.json`，不依赖源码目录或其他应用。将需要的目录复制到 `appsDirectory`（默认是 `config.json` 旁的 `apps/`）。配置文件在项目根目录时，例如：
@@ -23,13 +23,12 @@ mkdir -p apps
 cp -R output/apps/bilibili apps/
 cp -R output/apps/xiaohongshu apps/
 cp -R output/apps/music apps/
-cp -R output/apps/searxng apps/
 cp -R output/apps/voice-tts apps/
 ```
 
 从旧版配置升级的用户请先按[停机迁移说明](apps.zh.md#offline-migration)执行 `apps migrate` 并重编主程序与外部应用。此后安装或更新这些外部应用通常只需替换 `apps/<id>/` 中的文件并热重载，不必改动或重编译主程序。
 
-在管理网页「应用与账号（Apps）」点击 **「+ 添加实例」**，选择 **B 站**、**小红书**、**音乐与歌词**、**开放联网搜索** 或 **自定义语音合成**，填写实例 ID（如 `bili_main`、`bili_alt`、`xhs_main`、`music_main`、`voice_main`、`searxng_main`）、凭据名与设置，保存后点击对应实例的「重载」即可。也可以直接在 `config.json` 的 `apps` 中配置（同一平台支持同时配置多个独立账号或端点实例）：
+在管理网页「应用与账号（Apps）」点击 **「+ 添加实例」**，选择 **B 站**、**小红书**、**音乐与歌词** 或 **自定义语音合成**，填写实例 ID（如 `bili_main`、`bili_alt`、`xhs_main`、`music_main`、`voice_main`）、凭据名与设置，保存后点击对应实例的「重载」即可。也可以直接在 `config.json` 的 `apps` 中配置（同一平台支持同时配置多个独立账号或端点实例）：
 
 ```json
 {
@@ -117,12 +116,13 @@ npm run dev -- apps reload all --config config.json
 - **30 秒音频试听（[ADR-0029](adr/0029-let-a-model-hear-and-watch-what-it-can-and-fold-it-like-an-image.md)）**：`music_main__read` 将歌曲元数据、歌词、封面地址与可用试听信息记为带 `sourceId` 的阅读经历，并通过 `ctx.media` 将 30 秒试听音频暴露为 `audio 0`。支持音频输入的模型可调用 `view_event_media(id: sourceId, index: 0)` 亲自试听 30 秒片段（不支持音频的模型会直接说明且不下载音频）；音频试听地址严格限制在白名单域名并经宿主 `publicFetch` 拉取。提示与返回结构明确区分「看歌词 / 听 30 秒试听」与「听完整首歌」。封面图可通过 `view_event_image` 查看。
 - **本地记录与 QQ 分享**：`music_main__history`（复盘可读）和 `music_main__keep` 仅维护该实例本地的听歌与收藏缓存（最多 200 条普通记录 + 100 条本地收藏，不修改外部音乐账号）。当存在放行发消息权限的 QQ（`snowluma`）实例时，应用通过 `call.apps.*` 提供 `music_main__share`，以单条独立消息发送歌曲名、歌手和规范链接，遵守 [ADR-0008](adr/0008-preserve-unknown-action-outcomes.md) 未知结果语义。
 
-### 开放联网搜索（`searxng`）与网页正文提取
+### 内置多后端联网搜索（`web-search`）与网页正文提取
 
-- **开放联网搜索应用（`packages/searxng/`，1.0.0，默认关闭，支持多实例）**：默认实例名示例 `searxng_main`（工具名 `searxng_main__search`），可为不同后端分别配置多个实例（如 `searxng_main` 与 `tavily_main`），不修改或遮蔽内置单例 `web-search`（`search_web`），两者可共存。支持四种 `provider`：
-  - `searxng`（默认）：调用运营者自托管的 SearXNG JSON API（`<baseUrl>/search?format=json`，支持本机或内网地址，不跟随重定向，可选 Bearer 鉴权，支持分类、时间范围、语言与分页）。
-  - `tavily`、`bocha`、`brave`：固定请求各自官方 HTTPS 接口，凭据名称由实例 `tokenEnv`（或 `settings.apiKeyEnv`，默认 `SEARXNG_API_KEY`）在「模型与凭据」页统一管理。
-  - 与线上阅读应用共用限速、UTC 每日预算、403/412/429 冷却及 `call.record('search', ...)` 经历溯源。
+- **内置联网搜索（`src/apps/web-search/`，单例 `web-search`，工具名 `search_web`）**：内置预装且支持热重载，可在 `settings.provider` 中切换五种后端：
+  - `deepseek`（默认）：经 `publicFetch` 请求 `settings.searchUrl`（默认 `https://api.deepseek.com/v1/tools/search`），支持自定义 `count` 并返回站点名与发布日期（默认凭据 `DEEPSEEK_API_KEY`）。
+  - `searxng`：调用运营者自托管的 SearXNG JSON API（`<baseUrl>/search?format=json`，支持本机或内网地址，不跟随重定向，可选 `SEARXNG_API_KEY` Bearer 鉴权，支持分类、时间范围、语言与分页）。
+  - `tavily`、`bocha`、`brave`：固定请求各自官方 HTTPS 接口，支持时效过滤（Tavily 还支持 `news` 分类，Brave 支持语言映射），默认凭据名依次为 `TAVILY_API_KEY`、`BOCHA_API_KEY`、`BRAVE_API_KEY`（可由顶层 `tokenEnv` 或 `settings.searchKeyEnv` 覆盖）。
+  - 内置请求间隔（`requestGapMs`）、UTC 每日预算（`requestsPerDay`，默认 `200`）、403/412/429 冷却（`cooldownMs`，默认 15 分钟）与 `call.record('search', ...)` 经历溯源。
 - **内置网页阅读（`web-reader` / `read_webpage`）**：继续通过 `publicFetch` 执行完整 SSRF 与重定向防护，使用 `@mozilla/readability` + `linkedom` + `turndown` 提取网页正文为干净 Markdown，返回 `{ url, title, byline?, siteName?, excerpt?, text, images, totalChars, offset, truncated, nextOffset }`，支持 `offset` 分页续读长文，保留 `text/plain` 与 `application/json` 文本直读，并将正文中的去重公开图片地址写入经历载荷，使 `view_event_image(id, url)` 可直接查看网页配图。
 
 ### 自定义语音合成与语音库（`voice-tts`）
@@ -135,7 +135,7 @@ npm run dev -- apps reload all --config config.json
 
 ## 工具与连续性
 
-五个外部应用均声明了静态 `catalog.json` 并在运行时使用简洁的 bare 操作名，由宿主按 `<instanceId>__<op>` 统一加上实例前缀（例如 `bili_main__browse`、`bili_alt__like`、`xhs_main__read`、`music_main__search`、`voice_main__speak`、`searxng_main__search`）。每个实例的 `tools.allow` / `tools.deny` 使用 bare 操作名（如在 `bili_alt` 上设置 `"deny": ["like"]`），可在 WebUI 统一的「接口权限」面板中直接勾选。
+四个外部应用均声明了静态 `catalog.json` 并在运行时使用简洁的 bare 操作名，由宿主按 `<instanceId>__<op>` 统一加上实例前缀（例如 `bili_main__browse`、`bili_alt__like`、`xhs_main__read`、`music_main__search`、`voice_main__speak`）。每个实例的 `tools.allow` / `tools.deny` 使用 bare 操作名（如在 `bili_alt` 上设置 `"deny": ["like"]`），可在 WebUI 统一的「接口权限」面板中直接勾选。
 
 B 站与小红书核心操作如下（B 站另在可用 QQ 实例放行 `get_mini_app_ark` 及至少一个发消息接口时提供 `share`，小红书在 QQ 实例放行至少一个发消息接口时提供 `share`）：
 
@@ -150,7 +150,7 @@ B 站与小红书核心操作如下（B 站另在可用 QQ 实例放行 `get_min
 | `share` | `bili_main__share` | 通过 `call.apps.*` 调用 QQ 实例的 `get_mini_app_ark` 将 B 站视频签发为小程序卡片，再以 `json` 段发到指定 QQ 群或好友；整体记录为单条带对话归属的动作 |
 | `share` | `xhs_main__share` | 通过 `call.apps.*` 把小红书笔记的分享链接单独作为一条消息发到指定 QQ 群或好友，链接带上浏览时私下保存的访问令牌；整体记录为单条带对话归属的动作 |
 
-此外，`music` 暴露 `search`、`read`、`history`、`keep`、`share`（如 `music_main__search`）；`voice-tts` 暴露 `speak`、`library`、`send`（如 `voice_main__speak`）；`searxng` 暴露 `search`（如 `searxng_main__search`）。
+此外，`music` 暴露 `search`、`read`、`history`、`keep`、`share`（如 `music_main__search`）；`voice-tts` 暴露 `speak`、`library`、`send`（如 `voice_main__speak`）。
 
 发现与阅读使用现有经历记录。阅读位置、上次确认的点赞／收藏状态和意图通过 `ctx.storage` 保存在同一 SQLite 的实例专属命名空间 `app:<instanceId>:*` 中，跨重载、重启保留（从旧版迁移时 `apps migrate` 会自动将原有 `plugin:*` 键搬迁到对应实例下）。历史缓存最多 200 条普通记录和 100 条收藏记录；超出时淘汰较旧缓存，不会取消平台点赞或收藏。`platformFavorite` 和 `platformLike` 分别表示上次确认的收藏、点赞状态与时间；在手机等其他客户端的改动不会自动同步到本地列表。收藏筛选只使用 `platformFavorite.saved`，点赞不会自动收藏，也不表示已阅读。`*_history`（如 `bili_main__history`）是导航数据，个人备注不是新的外部证据；记录中的原始 `sourceId` 仍遵循系统的经历保留策略。
 
@@ -173,7 +173,7 @@ QQ 分享继续遵循对象与社交情境，浏览成功不会自动发消息�
 
 ## 请求与失败
 
-每个实例分别限速，默认每日最多 120 个 HTTP 请求（`music` 与 `searxng` 默认 200，`voice-tts` 默认 60），按 UTC 自然日计数。一次阅读可能需要多个请求。默认最小间隔为 B 站 1.5 秒、小红书 3 秒；预算与冷却状态保存在该实例的 SQLite 存储中，重载不会清零。遇到 HTTP 403/412/429 或已知 B 站风控代码，会冷却 15 分钟；不自动重复请求。
+每个实例分别限速，默认每日最多 120 个 HTTP 请求（`music` 与内置 `web-search` 默认 200，`voice-tts` 默认 60），按 UTC 自然日计数。一次阅读可能需要多个请求。默认最小间隔为 B 站 1.5 秒、小红书 3 秒；预算与冷却状态保存在该实例的 SQLite 存储中，重载不会清零。遇到 HTTP 403/412/429 或已知 B 站风控代码，会冷却 15 分钟；不自动重复请求。
 
 正文请求失败不会创建成功阅读记录，也不会推进进度；图片单独加载失败不会抹去已读正文。简介可读而字幕或评论失败时，保存实际获得的部分，并明确列出不可用内容。请求有超时、响应体大小限制和取消支持。B 站凭据只发到其固定接口，不发送到短链或字幕 CDN；小红书服务鉴权只发到运营者配置的服务，不跟随重定向。
 
@@ -183,6 +183,6 @@ QQ 分享继续遵循对象与社交情境，浏览成功不会自动发消息�
 
 ## 验证与参考
 
-`test/online-life.test.ts`、`test/music-plugin.test.ts`、`test/voice-tts.test.ts`、`test/searxng-plugin.test.ts` 与 `test/app-e2e-multi-instance.test.ts` 覆盖跨重启续读、分 P、非视频搜索卡片、来源、缺失字幕、登录失败、请求预算、冷却、取消、URL 限制、自主生活接入、单次图文返回、原生点赞与收藏及回查、双 B 站账号隔离与独立 `tools.deny` 权限、`call.apps.perform` 跨实例分享、双 SearXNG 热重载，以及 [ADR-0020](adr/0020-a-management-page-apart-from-the-daemon.md) 静态 `app.json` + `catalog.json` 离线发现（零代码执行）。测试直接加载 `packages/build.mjs` 的实际打包产物；接口契约测试使用模拟响应，不代表真实账号端到端点赞已验证，也不验证推荐效果。
+`test/online-life.test.ts`、`test/music-plugin.test.ts`、`test/voice-tts.test.ts`、`test/web-search-providers.test.ts` 与 `test/app-e2e-multi-instance.test.ts` 覆盖跨重启续读、分 P、非视频搜索卡片、来源、缺失字幕、登录失败、请求预算、冷却、取消、URL 限制、自主生活接入、单次图文返回、原生点赞与收藏及回查、双 B 站账号隔离与独立 `tools.deny` 权限、`call.apps.perform` 跨实例分享、内置多后端 `web-search` 热重载、双 Music 热重载，以及 [ADR-0020](adr/0020-a-management-page-apart-from-the-daemon.md) 静态 `app.json` + `catalog.json` 离线发现（零代码执行）。测试直接加载 `packages/build.mjs` 的实际打包产物；接口契约测试使用模拟响应，不代表真实账号端到端点赞已验证，也不验证推荐效果。
 
 平台接口参考：[Aurabot B 站实现](https://github.com/aureth-labs/dsh-aurabot-qq/blob/main/src/bili/api.js)、[xiaohongshu-mcp HTTP 接口](https://github.com/xpzouying/xiaohongshu-mcp/blob/main/docs/API.md)。沿用项目的[统一注意力](adr/0002-single-attention-with-continuous-perception.md)、[经历来源](adr/0005-configurable-life-with-experience-provenance.md)、[跨日追求](adr/0014-pursuits-and-a-life-wake-that-sees-its-own-days.md)、[热重载](adr/0021-reload-scoped-plugins-between-thoughts.md)和[统一应用架构](adr/0031-unify-adapters-and-plugins-as-apps.md)决定。

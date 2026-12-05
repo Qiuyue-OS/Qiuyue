@@ -41,13 +41,12 @@ import type { AppManifest } from './app-sdk.js';
 export const LEGACY_CONFIG_KEYS = ['adapters', 'plugins', 'extensions', 'web', 'drawing', 'snowluma'] as const;
 export type LegacyConfigKey = (typeof LEGACY_CONFIG_KEYS)[number];
 
-/** Canonical default instance IDs for the five first-party external multi-instance Apps (design doc §6.2). */
+/** Canonical default instance IDs for the four first-party external multi-instance Apps (ADR-0031). */
 export const CANONICAL_MULTI_INSTANCE_IDS: Readonly<Record<string, string>> = Object.freeze({
   bilibili: 'bili_main',
   xiaohongshu: 'xhs_main',
   music: 'music_main',
   'voice-tts': 'voice_main',
-  searxng: 'searxng_main',
 });
 
 /** Built-in multi-instance Apps. */
@@ -73,7 +72,6 @@ const PACKAGE_CREDENTIAL_FIELDS: Readonly<Record<string, readonly string[]>> = O
   xiaohongshu: ['tokenEnv'],
   music: ['tokenEnv', 'apiKeyEnv'],
   'voice-tts': ['tokenEnv', 'apiKeyEnv'],
-  searxng: ['tokenEnv', 'apiKeyEnv'],
 });
 
 /** Known platform names for duplicate `platform:accountId` validation. */
@@ -832,6 +830,51 @@ export function migrateConfigObject(rawConfig: Record<string, unknown>, options:
     instanceIdMap['web-search'] = 'web-search';
   }
 
+  // Fold legacy external `searxng` plugin into built-in multi-provider `web-search`.
+  const hasLegacySearxng = Object.hasOwn(legacyPlugins, 'searxng') || Object.hasOwn(legacyExtSettings, 'searxng');
+  if (hasLegacySearxng) {
+    consumedPluginKeys.add('searxng');
+    const searxngEnabled = (legacyPlugins.searxng as boolean | undefined) ?? true;
+    const rawSearxng = structuredClone(legacyExtSettings.searxng ?? {}) as Record<string, unknown>;
+    delete rawSearxng.instance;
+    delete rawSearxng.denyTools;
+    const searxngTokenEnv =
+      (typeof rawSearxng.tokenEnv === 'string' && rawSearxng.tokenEnv.trim() ? rawSearxng.tokenEnv.trim() : undefined)
+      ?? (typeof rawSearxng.apiKeyEnv === 'string' && rawSearxng.apiKeyEnv.trim() ? rawSearxng.apiKeyEnv.trim() : undefined);
+    delete rawSearxng.tokenEnv;
+    delete rawSearxng.apiKeyEnv;
+    if (searxngTokenEnv !== undefined && !CREDENTIAL_ENV_PATTERN.test(searxngTokenEnv)) {
+      throw new Error(`Plugin "searxng" credential env "${searxngTokenEnv}" must be an environment variable name.`);
+    }
+
+    const existingSearch = isPlainObject(apps['web-search'])
+      ? (apps['web-search'] as Record<string, unknown>)
+      : undefined;
+    const existingWasEnabled = existingSearch?.enabled === true;
+
+    if (searxngEnabled || !existingSearch) {
+      const mergedSettings: Record<string, unknown> = {
+        ...(isPlainObject(existingSearch?.settings) ? structuredClone(existingSearch.settings) : {}),
+        provider: typeof rawSearxng.provider === 'string' && rawSearxng.provider.trim() ? rawSearxng.provider.trim() : 'searxng',
+        ...rawSearxng,
+      };
+      const folded: Record<string, unknown> = {
+        app: 'web-search',
+        enabled: searxngEnabled,
+        ...(searxngTokenEnv !== undefined ? { tokenEnv: searxngTokenEnv } : {}),
+        ...(Object.keys(mergedSettings).length > 0 ? { settings: mergedSettings } : {}),
+      };
+      apps['web-search'] = folded;
+      usedIds.add('web-search');
+      if (existingWasEnabled && searxngEnabled) {
+        warnings.push(
+          'Legacy external plugin "searxng" was consolidated into built-in "web-search" (its provider and settings now drive search_web).',
+        );
+      }
+    }
+    instanceIdMap.searxng = 'web-search';
+  }
+
   // 7. Migrate remaining external / user plugins (`plugins.<userId>` + `extensions.settings.<userId>`).
   const remainingUserIds = new Set<string>();
   for (const id of Object.keys(legacyPlugins)) {
@@ -1079,6 +1122,9 @@ function resolveTargetInstanceIdForSetting(
   }
   if (oldPluginId === 'discord') {
     return 'discord_main';
+  }
+  if (oldPluginId === 'searxng') {
+    return 'web-search';
   }
   if (Object.hasOwn(CANONICAL_MULTI_INSTANCE_IDS, oldPluginId)) {
     return CANONICAL_MULTI_INSTANCE_IDS[oldPluginId]!;

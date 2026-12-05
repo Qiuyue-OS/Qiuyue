@@ -191,7 +191,7 @@ The catalog is the source of gallery entries. Startup recovers tracked, interrup
 All built-in and external platforms and capabilities live under four top-level keys in `config.json`: `appsDirectory` (default `"apps"`), `appsDataDirectory` (default `"data/apps"`), `appReloadTimeoutMs` (default `120000`), and `apps`.
 
 - **Pre-installed built-in apps (7):** `snowluma` (QQ with per-instance `settings.features: { stickers, faces, qzoneShare }`), `telegram`, pre-installed `discord` (64-bit Snowflake `accountId`), `drawing`, `gallery`, `web-reader`, and `web-search`.
-- **Optional external apps (5):** `bilibili`, `xiaohongshu`, `music`, `voice-tts`, and `searxng` in `packages/`. Build with `npm run build:apps` → `output/apps/<id>/` (`index.mjs`, `app.json`, `catalog.json`) and copy into `apps/<id>/`.
+- **Optional external apps (4):** `bilibili`, `xiaohongshu`, `music`, and `voice-tts` in `packages/`. Build with `npm run build:apps` → `output/apps/<id>/` (`index.mjs`, `app.json`, `catalog.json`) and copy into `apps/<id>/`.
 - **Offline migration:** Existing installations using legacy `adapters`, `plugins`, `extensions`, `web`, `drawing`, or `snowluma` top-level keys must stop the daemon and WebUI, preview with `npm run dev -- apps migrate --dry-run --config config.json`, and run `npm run dev -- apps migrate --config config.json` before starting the new version (creating `0600` backups and preserving SQLite history).
 
-See [Apps](apps.md) for full configuration, tool naming, permissions, SDK v3 authoring, and [offline migration](apps.md#offline-migration); see [Online life](online-life.md) for Bilibili, Xiaohongshu, Music, SearXNG, and Voice TTS setup.
+See [Apps](apps.md) for full configuration, tool naming, permissions, SDK v3 authoring, and [offline migration](apps.md#offline-migration); see [Online life](online-life.md) for Bilibili, Xiaohongshu, Music, Voice TTS, and built-in multi-provider web search details.

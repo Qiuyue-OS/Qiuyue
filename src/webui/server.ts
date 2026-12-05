@@ -24,6 +24,7 @@ import {
 } from '../app-manifest.js';
 import type { AppRegistryEntry } from '../app-registry.js';
 import { BUILTIN_APP_IDS } from '../apps/index.js';
+import { defaultWebSearchTokenEnv } from '../apps/web-search/index.js';
 import { systemInstructions } from '../prompts.js';
 import { ui } from '../ui-language.js';
 import { LiveMirror, ServiceJobs, alive, busyReasons, changedSince, processStartedAt, serviceCommand, serviceState } from './daemon.js';
@@ -109,6 +110,9 @@ function resolveInstanceTokenEnv(
       const value = mergedSettings[field];
       if (typeof value === 'string' && value.trim()) return value.trim();
     }
+  }
+  if (appId === 'web-search') {
+    return defaultWebSearchTokenEnv(mergedSettings.provider);
   }
   return SINGLETON_FALLBACK_TOKENS[appId] ?? null;
 }

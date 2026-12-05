@@ -686,10 +686,10 @@ test('GET /api/apps detects env-only fallback credentials on disabled singletons
       // Remove MODEL_API_KEY from credentials.json so it exists ONLY in process.env
       writeFileSync(join(dir, 'credentials.json'), JSON.stringify({ version: 1, credentials: {}, changes: [] }));
 
-      // Install external searxng (declares schema credential field apiKeyEnv, no traits.account)
-      installExternalPackage(dir, 'searxng', true);
+      // Install external voice-tts (declares schema credential field apiKeyEnv, no traits.account)
+      installExternalPackage(dir, 'voice-tts', true);
 
-      // Create searxng_main without top-level tokenEnv (relies on settings.apiKeyEnv default 'SEARXNG_API_KEY')
+      // Create voice_main without top-level tokenEnv (relies on settings.apiKeyEnv default 'VOICE_TTS_API_KEY')
       const initial = await call('/api/apps');
       assert.equal(initial.status, 200);
       const serialized = JSON.stringify(initial.body);
@@ -713,19 +713,19 @@ test('GET /api/apps detects env-only fallback credentials on disabled singletons
       assert.equal(webSearch.tokenStatus.source, 'environment');
       assert.equal(webSearch.tokenStatus.maskedValue, '••••8765');
 
-      // 2. Create searxng_main without top-level tokenEnv and verify rawTokenEnv vs tokenEnv
+      // 2. Create voice_main without top-level tokenEnv and verify rawTokenEnv vs tokenEnv
       const created = await call('/api/apps/instances', {
         method: 'POST',
-        body: { instanceId: 'searxng_main', app: 'searxng', enabled: true, hash: initial.body.configHash },
+        body: { instanceId: 'voice_main', app: 'voice-tts', enabled: true, hash: initial.body.configHash },
       });
       assert.equal(created.status, 200);
 
       const afterCreate = await call('/api/apps');
-      const searx = afterCreate.body.instances.find((i: any) => i.instanceId === 'searxng_main');
-      assert.equal(searx.tokenEnv, 'SEARXNG_API_KEY');
-      assert.equal(searx.rawTokenEnv, null);
+      const voice = afterCreate.body.instances.find((i: any) => i.instanceId === 'voice_main');
+      assert.equal(voice.tokenEnv, 'VOICE_TTS_API_KEY');
+      assert.equal(voice.rawTokenEnv, null);
 
-      // 3. Render AppsPage + InstanceEditorModal in Preact+linkedom, edit settings.apiKeyEnv -> TAVILY_API_KEY, save,
+      // 3. Render AppsPage + InstanceEditorModal in Preact+linkedom, edit settings.apiKeyEnv -> CUSTOM_TTS_KEY, save,
       //    and verify top-level tokenEnv stays unset (never silently shadowing settings.apiKeyEnv!)
       const { parseHTML } = await import('linkedom');
       const { render } = await import('preact');
@@ -769,24 +769,24 @@ test('GET /api/apps detects env-only fallback credentials on disabled singletons
         lib.setLang('en');
         const root = document.getElementById('root')!;
         render(lib.html`<${AppsPage} />`, root);
-        await waitUntil(() => root.innerHTML.includes('searxng_main'), 'searxng_main card rendered');
+        await waitUntil(() => root.innerHTML.includes('voice_main'), 'voice_main card rendered');
 
-        const searxCard = [...root.querySelectorAll('.app-card')].find((el: any) => el.textContent.includes('searxng_main')) as any;
-        assert.ok(searxCard);
-        const editBtn = [...searxCard.querySelectorAll('button')].find((b: any) => b.textContent.includes('Edit settings')) as any;
+        const voiceCard = [...root.querySelectorAll('.app-card')].find((el: any) => el.textContent.includes('voice_main')) as any;
+        assert.ok(voiceCard);
+        const editBtn = [...voiceCard.querySelectorAll('button')].find((b: any) => b.textContent.includes('Edit settings')) as any;
         assert.ok(editBtn);
         editBtn.click();
         await waitUntil(() => Boolean(root.querySelector('#edit-token-env')), 'InstanceEditorModal opened');
 
         const topTokenInput = root.querySelector('#edit-token-env') as any;
         assert.equal(topTokenInput.value, '', 'top-level tokenEnv input must start empty when rawTokenEnv is null');
-        assert.equal(topTokenInput.getAttribute('placeholder'), 'SEARXNG_API_KEY');
+        assert.equal(topTokenInput.getAttribute('placeholder'), 'VOICE_TTS_API_KEY');
 
-        const apiKeyEnvInput = root.querySelector('#edit-searxng_main-apiKeyEnv') as any;
+        const apiKeyEnvInput = root.querySelector('#edit-voice_main-apiKeyEnv') as any;
         assert.ok(apiKeyEnvInput, 'schema credential field apiKeyEnv rendered');
-        apiKeyEnvInput.value = 'TAVILY_API_KEY';
+        apiKeyEnvInput.value = 'CUSTOM_TTS_KEY';
         apiKeyEnvInput.dispatchEvent(new window.Event('input', { bubbles: true }));
-        await waitUntil(() => root.innerHTML.includes('TAVILY_API_KEY') || Boolean(root.querySelector('#edit-searxng_main-apiKeyEnv')?.closest('.field')?.querySelector('button[title="Reset to default"]')), 'apiKeyEnv input state committed');
+        await waitUntil(() => root.innerHTML.includes('CUSTOM_TTS_KEY') || Boolean(root.querySelector('#edit-voice_main-apiKeyEnv')?.closest('.field')?.querySelector('button[title="Reset to default"]')), 'apiKeyEnv input state committed');
 
         const saveBtn = [...root.querySelectorAll('.modal-foot button')].find((b: any) => b.textContent.includes('Save settings')) as any;
         assert.ok(saveBtn);
@@ -794,13 +794,13 @@ test('GET /api/apps detects env-only fallback credentials on disabled singletons
         await waitUntil(() => !root.querySelector('.modal'), 'InstanceEditorModal saved and closed');
 
         const savedRaw = JSON.parse(readFileSync(configPath, 'utf8'));
-        assert.equal(savedRaw.apps.searxng_main.tokenEnv, undefined, 'top-level tokenEnv must remain unset so it never shadows settings.apiKeyEnv');
-        assert.equal(savedRaw.apps.searxng_main.settings.apiKeyEnv, 'TAVILY_API_KEY');
+        assert.equal(savedRaw.apps.voice_main.tokenEnv, undefined, 'top-level tokenEnv must remain unset so it never shadows settings.apiKeyEnv');
+        assert.equal(savedRaw.apps.voice_main.settings.apiKeyEnv, 'CUSTOM_TTS_KEY');
 
         const afterSave = await call('/api/apps');
-        const updatedSearx = afterSave.body.instances.find((i: any) => i.instanceId === 'searxng_main');
-        assert.equal(updatedSearx.rawTokenEnv, null);
-        assert.equal(updatedSearx.tokenEnv, 'TAVILY_API_KEY');
+        const updatedVoice = afterSave.body.instances.find((i: any) => i.instanceId === 'voice_main');
+        assert.equal(updatedVoice.rawTokenEnv, null);
+        assert.equal(updatedVoice.tokenEnv, 'CUSTOM_TTS_KEY');
       } finally {
         try { render(null, document.getElementById('root')!); } catch { /* ignore */ }
         (globalThis as any).window = prevGlobals.window;

@@ -33,7 +33,7 @@
 | `drawing` | `creative` | 否 | `hot` | 否 | —（`MODEL_API_KEY`） | 基于 OpenAI 兼容接口的异步文生图与参考图编辑（`imagen`） |
 | `gallery` | `creative` | 否 | `hot` | 是 | — | 持久化作品库（`search_drawings`、`view_drawing`、`update_drawing`）、语义/关键词检索与 `drawing:<uuid>` 媒体解析 |
 | `web-reader` | `utility` | 否 | `hot` | 是 | — | 带 SSRF 防护的公开网页正文 Markdown 提取（`read_webpage`），支持 `offset` 分页与正文配图提取 |
-| `web-search` | `utility` | 否 | `hot` | 是 | —（`DEEPSEEK_API_KEY`） | 基于可配置搜索端点的公开联网检索（`search_web`） |
+| `web-search` | `utility` | 否 | `hot` | 是 | —（`DEEPSEEK_API_KEY` / 按后端默认） | 多后端公开联网检索（`search_web`），支持 DeepSeek、自建 SearXNG、Tavily、博查与 Brave Search |
 
 ### `snowluma`（QQ）
 
@@ -83,7 +83,7 @@
 - **`drawing`**（`defaultEnabled: false`）：提供 `imagen` 异步文生图（`/images/generations`）与参考图编辑/再创作（`/images/edits`，最多 5 张来自作品库或事件的参考图，支持可选 `aspect_ratio`/`size` 与 `transparent_background`）。使用 `tokenEnv`（默认 `MODEL_API_KEY`，可选回退 `settings.apiKeyEnv`）与 `settings`：`baseUrl`、`model`、`timeoutMs`（默认 `300000`）、`dir`（默认 `"data/drawings"`）。完成或失败的任务作为自源 `drawing` 事件进入队列，即使停用作品库工具也会写入作品目录。
 - **`gallery`**（`defaultEnabled: true`）：提供 `search_drawings`（只读、复盘可用）、`view_drawing`（只读、复盘可用，通过 `call.attachImageData` 直接附带本地图片字节）与 `update_drawing`（含 `reference: true` 角色/画风参考锚点标记），同时注册 `resolveMedia` / `mediaPreviewUrl` / `imageViewer` 解析永久 `drawing:<uuid>` 引用及带版本校验的运营管理操作（`update`、`delete`）。省略 `apps.gallery.settings.dir` 时，**`gallery` 自动继承 `apps.drawing.settings.dir`**（缺省回退 `data/drawings`）；停用 `drawing` 后仍可正常浏览、检索、查看和复用既有作品。
 - **`web-reader`**（`defaultEnabled: true`）：提供只读 `read_webpage`，经 SSRF 防护的 `publicFetch` 与 `@mozilla/readability` + `linkedom` + `turndown` 提取干净 Markdown，支持 `offset` 分页、纯文本/JSON 直读及可供 `view_event_image` 查看的去重正文图片 URL。设置项：`timeoutMs`（默认 `15000`）、`maxBytes`（默认 `2000000`）。
-- **`web-search`**（`defaultEnabled: true`）：提供只读 `search_web`，请求 `settings.searchUrl`（默认 `"https://api.deepseek.com/v1/tools/search"`），`timeoutMs`（`15000`）、`maxBytes`（`2000000`），凭据名由 `tokenEnv` 指定（默认 `DEEPSEEK_API_KEY`，可选回退 `settings.searchKeyEnv`）。未配置凭据时工具仍保持可见并在调用时返回缺省提示，`validate` 会在启用状态下给出警告。
+- **`web-search`**（`defaultEnabled: true`）：提供只读 `search_web`，支持在 `settings.provider` 中切换 `"deepseek"`（默认）、`"searxng"`（自建 JSON API）、`"tavily"`、`"bocha"` 或 `"brave"`，并提供 `maxResults`（默认 `8`，上限 `20`）、可选 `language`、`timeoutMs`（`15000`）、`maxBytes`（`2000000`）、`requestGapMs`（`1000`）、`requestsPerDay`（`200`）与 `cooldownMs`（`900000`）限流冷却保护。`deepseek` 请求 `settings.searchUrl`（默认 `"https://api.deepseek.com/v1/tools/search"`），`searxng` 请求 `settings.baseUrl`（默认 `"http://127.0.0.1:8080"`，支持本机/内网地址且不跟随重定向），`tavily`/`bocha`/`brave` 固定请求官方 HTTPS 接口。凭据按 `tokenEnv` → `settings.searchKeyEnv` → 后端默认值（`DEEPSEEK_API_KEY` / `SEARXNG_API_KEY` / `TAVILY_API_KEY` / `BOCHA_API_KEY` / `BRAVE_API_KEY`）解析；自建 `searxng` 鉴权可选。缺少必需凭据时工具仍保持可见并在调用时返回缺省提示，`validate` 会在启用状态下给出警告。
 
 ### 规范会话与人物标识
 
@@ -98,7 +98,7 @@
 
 ## 可选外部应用
 
-`packages/` 下提供 5 个官方可选外部应用，全部面向 SDK `apiVersion: 3`，默认关闭（`defaultEnabled: false`），声明 `multiInstance: true` 与 `reload: "hot"`，并附带静态 `app.json` 与 `catalog.json`：
+`packages/` 下提供 4 个官方可选外部应用，全部面向 SDK `apiVersion: 3`，默认关闭（`defaultEnabled: false`），声明 `multiInstance: true` 与 `reload: "hot"`，并附带静态 `app.json` 与 `catalog.json`：
 
 | 应用 ID | 分类 | 账号 / 默认凭据 | Bare 操作名（运行时为 `<instanceId>__<op>`） |
 | --- | --- | --- | --- |
@@ -106,14 +106,13 @@
 | `xiaohongshu` | `social` | `xiaohongshu`（可选 `accountId`），`XIAOHONGSHU_TOKEN` | `browse`、`read`、`history`、`keep`、`like`、`share`（如 `xhs_main__read`、`xhs_main__share`） |
 | `music` | `social` | —（自建网易云接口可选 `MUSIC_API_TOKEN`） | `search`、`read`、`history`、`keep`、`share`（如 `music_main__search`） |
 | `voice-tts` | `creative` | —（`VOICE_TTS_API_KEY`） | `speak`、`library`、`send`（如 `voice_main__speak`） |
-| `searxng` | `utility` | —（`SEARXNG_API_KEY`） | `search`（如 `searxng_main__search`） |
 
 使用 `npm run build:apps` 构建全部或指定包：
 
 ```sh
 npm run build:apps
 # 或只构建指定应用：
-npm run build:apps -- bilibili xiaohongshu music voice-tts searxng
+npm run build:apps -- bilibili xiaohongshu music voice-tts
 ```
 
 `packages/build.mjs` 会校验每个包的 `app.json`（`apiVersion: 3`）与 `catalog.json`，使用 esbuild 将 `index.ts` 打包为 Node 24 ESM 模块，输出到 `output/apps/<id>/`：
@@ -129,7 +128,7 @@ mkdir -p apps
 cp -R output/apps/bilibili apps/
 ```
 
-五个外部应用的详细配置、多账号示例、视频分段观看与运行行为见[外部线上生活](online-life.zh.md)。
+四个外部应用的详细配置、多账号示例、视频分段观看与运行行为见[外部线上生活](online-life.zh.md)。
 
 ## 静态离线契约与特征声明
 
@@ -329,7 +328,7 @@ cp -R output/apps/bilibili apps/
 - **多实例应用（`traits.multiInstance: true`）：**
   - 实例键名须匹配 `/^[a-z][a-z0-9_]{0,23}$/`，不得包含 `__`、不得为 `all`，且必须显式填写 `"app": "<appId>"`（拒绝布尔简写）。
   - **所有工具一律命名为 `<instanceId>__<op>`**，不存在单实例省略前缀的特例（因此日后增加第二个账号绝不会重命名第一个账号的工具或使工作上下文失效）。超长或含非标识符字符的原生操作名会确定性回退为 64 字符清洗/SHA-256 名称。
-  - 示例：`qq_main__send_group_msg`、`qq_main__search_stickers`、`qq_main__view_face`、`qq_main__share_qzone_post`、`qq_main__read_chat_file`、`telegram_main__sendMessage`、`discord_main__createMessage`、`bili_main__read`、`bili_alt__like`、`xhs_main__share`、`music_main__search`、`voice_main__speak`、`searxng_main__search`。
+  - 示例：`qq_main__send_group_msg`、`qq_main__search_stickers`、`qq_main__view_face`、`qq_main__share_qzone_post`、`qq_main__read_chat_file`、`telegram_main__sendMessage`、`discord_main__createMessage`、`bili_main__read`、`bili_alt__like`、`xhs_main__share`、`music_main__search`、`voice_main__speak`。
 - **单例应用（`traits.multiInstance: false`）：**
   - 实例键名必须等于应用 ID（`/^[a-z][a-z0-9-]{0,63}$/`），支持布尔简写（`"gallery": true`）。声明 `defaultEnabled: true` 的单例（`gallery`、`web-reader`、`web-search`）在未显式停用时自动按默认设置启用。
   - 工具名不加前缀：`imagen`、`search_drawings`、`view_drawing`、`update_drawing`、`read_webpage`、`search_web`。
@@ -573,7 +572,7 @@ npm run build:apps                                           # 重新构建可�
 npm start -- validate --config config.json
 ```
 
-如使用了可选外部应用（`bilibili`、`xiaohongshu`、`music`、`voice-tts`、`searxng`），请将新构建的 `output/apps/<id>/` 复制到 `appsDirectory`（默认 `apps/<id>/`；若迁移保留了原 `"plugins"` 目录作为 `appsDirectory`，可直接更新该目录下的文件，或将其移至 `apps/` 并把 `appsDirectory` 改为 `"apps"`）。原外部 `plugins/discord/` 目录可直接移除——Discord 现已内置于 `src/apps/discord/`。完成后重新启动常驻进程与管理网页。
+如使用了可选外部应用（`bilibili`、`xiaohongshu`、`music`、`voice-tts`），请将新构建的 `output/apps/<id>/` 复制到 `appsDirectory`（默认 `apps/<id>/`；若迁移保留了原 `"plugins"` 目录作为 `appsDirectory`，可直接更新该目录下的文件，或将其移至 `apps/` 并把 `appsDirectory` 改为 `"apps"`）。原外部 `plugins/discord/` 与 `plugins/searxng/` 目录可直接移除——Discord 已内置于 `src/apps/discord/`，SearXNG/Tavily/Bocha/Brave 搜索后端已整合进内置 `src/apps/web-search/`。完成后重新启动常驻进程与管理网页。
 
 ### 安全保障
 
@@ -591,7 +590,7 @@ npm start -- validate --config config.json
 | `adapters[]`（`driver: "snowluma"`）或顶层 `snowluma` | `apps[id]`（`app: "snowluma"`）；`url`/`groups`/`maxStreamBytes` 移入 `settings`；`<id>-qq-stickers`、`<id>-qq-faces`、`<id>-qzone-share` 合并进 `settings.features`；`<id>-snowluma-tools` 映射为 `enabled` |
 | `adapters[]`（`driver: "telegram"`） | `apps[id]`（`app: "telegram"`）；`url`/`receive`/`maxFileBytes` 移入 `settings`；`adapter-<id>` 映射为 `enabled` |
 | `plugins.discord` + `extensions.settings.discord` | `apps[settings.instance ?? "discord_main"]`（`app: "discord"`）；`accountId` 与 `tokenEnv` 提升至实例顶层；`denyTools` 转为 `tools.deny` |
-| `plugins.<id>` + `extensions.settings.<id>` | 多实例外部应用映射为规范实例名（`bili_main`、`xhs_main`、`music_main`、`voice_main`、`searxng_main` 或 `<app>_main`）；单例保持应用 ID |
+| `plugins.<id>` + `extensions.settings.<id>` | 多实例外部应用映射为规范实例名（`bili_main`、`xhs_main`、`music_main`、`voice_main` 或 `<app>_main`）；单例保持应用 ID（旧版 `plugins.searxng` 自动折叠进内置 `apps["web-search"]`） |
 | 顶层 `drawing` + `plugins.drawing` / `plugins.gallery` | `apps.drawing` 与 `apps.gallery`（`drawing.apiKeyEnv` 提升为 `apps.drawing.tokenEnv`） |
 | 顶层 `web` + `plugins["web-reader"]` / `plugins["web-search"]` | `apps["web-reader"]` 与 `apps["web-search"]`（`web.searchKeyEnv` 提升为 `apps["web-search"].tokenEnv`） |
 | `extensions.directory` / `dataDirectory` / `reloadTimeoutMs` | `appsDirectory`、`appsDataDirectory`、`appReloadTimeoutMs`（保留 `"plugins"` / `"data/plugins"` 并给出迁移提示，使现有文件在手动搬移前继续可用） |
@@ -615,6 +614,6 @@ npm start -- validate --config config.json
 
 - **离线安全接口（[ADR-0020](adr/0020-a-management-page-apart-from-the-daemon.md)）：** 基于 `GET /api/apps`（汇总全部内置应用、`appsDirectory` 已发现包、已配置实例与实时运行态）、`GET /api/apps/:appId/catalog`（内置与外部统一的静态目录读取接口）与 `POST /api/apps/reload`，WebUI 永不 import 或执行外部 `index.mjs` 代码。
 - **分类筛选与实例卡片：** 支持按**全部 / 聊天 / 线上生活 / 创作 / 工具**筛选，查看每个实例的实时状态、`可热重载` / `需重启生效` 标签、绑定账号、待生效改动与错误信息，通过 Schema 自动生成的表单修改设置并一键热重载单个或全部实例。
-- **「+ 添加实例」向导：** 选择任意多实例应用（`snowluma`、`telegram`、`discord`、`bilibili`、`xiaohongshu`、`music`、`voice-tts`、`searxng` 或自定义外部应用），填写实例 ID、可选 `accountId` 与 `tokenEnv`，并根据 `app.json` 的 `configSchema` 动态填写设置。
-- **跨平台统一「接口权限」面板：** QQ、Telegram、Discord、B 站、小红书、音乐与歌词、自定义语音合成、开放联网搜索及任意带 `catalog.json` 的应用共用同一套权限面板，支持按分类、只读属性、关键词筛选及批量允许/禁用。
+- **「+ 添加实例」向导：** 选择任意多实例应用（`snowluma`、`telegram`、`discord`、`bilibili`、`xiaohongshu`、`music`、`voice-tts` 或自定义外部应用），填写实例 ID、可选 `accountId` 与 `tokenEnv`，并根据 `app.json` 的 `configSchema` 动态填写设置。
+- **跨平台统一「接口权限」面板：** QQ、Telegram、Discord、B 站、小红书、音乐与歌词、自定义语音合成及任意带 `catalog.json` 的应用共用同一套权限面板，支持按分类、只读属性、关键词筛选及批量允许/禁用。
 - **凭据自动聚合：** 「模型与凭据」页自动从所有已配置实例的 `tokenEnv`、`traits.account.defaultTokenEnv` 及 `credential: true` Schema 字段收集凭据引用，无需针对特定平台硬编码。
