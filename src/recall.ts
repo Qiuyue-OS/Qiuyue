@@ -3,9 +3,16 @@ import type { EnvironmentEvent, Memory } from './domain.js';
 import { errorText, ownEvent } from './domain.js';
 import type { RecallMeta, Store } from './store.js';
 import { closestLine, unit, type Embedder, type Line, type SemanticSource } from './embedding.js';
+import { safeSlice, snippetAround, type RecallReranker, type RerankCandidate } from './recall-rerank.js';
 export { EmbeddingClient, type Embedder } from './embedding.js';
+export { ChatRerankClient, type RecallReranker } from './recall-rerank.js';
 
 const BATCH = 10;
+const DESCRIBE_BATCH = 8;
+const STAGE1_VECTOR_FLOOR = 0.45;
+const STAGE1_LEXICAL_LIMIT = 6;
+const CONTEXT_LOOKBACK_MS = 10 * 60_000;
+const CONTEXT_PREV_MESSAGES = 4;
 const KEPT_MESSAGES = 2000;
 const MAX_QUERY_CHARS = 1000;
 const MAX_QUOTED_CHARS = 200;
@@ -97,7 +104,7 @@ function boundedBurstText(parts: readonly string[], maxChars: number): string {
 /** A memory's lines: one diary entry often holds several unrelated things. Headers ending in a colon and very short lines say too little alone. Some entries were written with a literal \n for line breaks. */
 export function memoryLines(memory: Pick<Memory, 'content'>): string[] {
   const lines = memory.content.split(/\r?\n|\\n/).map(line => line.trim()).filter(line => [...line].length >= 8 && !/[:：]$/.test(line));
-  return (lines.length ? lines : [memory.content.trim()]).slice(0, 40).map(line => line.slice(0, 1000));
+  return (lines.length ? lines : [memory.content.trim()]).slice(0, 40).map(line => safeSlice(line, 1000));
 }
 
 /** What a message says, for recall: placeholders for what text cannot carry and mentions go, faces read as their names, and so do the names people call the digital life, which every memory about it would match. */
@@ -123,17 +130,31 @@ export class SemanticRecall implements SemanticSource {
   private inFlight = new Set<string>();
   private embedding?: Promise<void>;
   private indexing?: Promise<void>;
+  private describing?: Promise<void>;
   private reindex = false;
+  private redescribe = false;
   /** Memories whose text the endpoint rejected wait for a restart rather than holding up the rest. */
   private rejected = new Set<string>();
+  /** Memories whose recall description generation failed permanently wait for a restart. */
+  private rejectedDescriptions = new Set<string>();
   /** Message and burst keys rejected with 4xx; bounded so later status broadcasts never re-queue them. */
   private rejectedMessages = new Set<string>();
   private pausedUntil = 0;
+  private rerankPausedUntil = 0;
+  private rerankFailures = 0;
   private retry?: ReturnType<typeof setTimeout>;
+  private describeRetry?: ReturnType<typeof setTimeout>;
   private unsubscribe?: () => void;
   private controller = new AbortController();
-  constructor(private config: Config, private store: Store, private embedder: Embedder, private emojiNames: () => Record<string, string> = () => ({})) {}
+  constructor(
+    private config: Config,
+    private store: Store,
+    private embedder: Embedder,
+    private emojiNames: () => Record<string, string> = () => ({}),
+    private reranker?: RecallReranker,
+  ) {}
   get model() { return this.embedder.model; }
+  get rerankEnabled() { return Boolean(this.reranker && this.config.embedding.rerank?.enabled); }
   async embed(texts: string[], signal?: AbortSignal): Promise<Float32Array[]> { return (await this.embedder.embed(texts, signal)).map(unit); }
   queries(events: EnvironmentEvent[]): Float32Array[] { return events.map(event => this.messages.get(event.id)).filter((vector): vector is Float32Array => vector !== undefined); }
   /** Clear pending burst aggregation buffers (used by historical replay between independent cases). */
@@ -143,18 +164,173 @@ export class SemanticRecall implements SemanticSource {
     for (const { memoryId, line, vector } of this.store.memoryVectors(this.embedder.model)) this.lines.set(memoryId, [...this.lines.get(memoryId) ?? [], { line, vector }]);
     this.unsubscribe = this.store.subscribe(notice => {
       if (notice.kind === 'environment') this.observe(notice.event);
-      if (notice.kind === 'trace' && notice.name === 'memory_written') this.index();
+      if (notice.kind === 'trace' && notice.name === 'memory_written') { this.index(); this.scheduleDescribe(); }
       if (notice.kind === 'trace' && notice.name === 'memory_forgotten') for (const id of (notice.data as { ids?: string[] }).ids ?? []) this.lines.delete(id);
     });
     this.index();
+    this.scheduleDescribe();
   }
-  async stop() { this.unsubscribe?.(); clearTimeout(this.retry); this.controller.abort(); await Promise.allSettled([this.embedding, this.indexing]); }
-  /** Settles once arrived messages and written memories are embedded. */
-  async idle() { while (this.embedding || this.indexing) await Promise.allSettled([this.embedding, this.indexing]); }
-  /** The memories the messages of a thought most call to mind: at most embedding.limit, gated by a per-query adaptive MAD threshold around embedding.threshold, with gentle fading and contextual boosting, capping diary/fiction entries so they do not crowd out experiences. Revised versions and development never come up this way. */
+  async stop() { this.unsubscribe?.(); clearTimeout(this.retry); clearTimeout(this.describeRetry); this.controller.abort(); await Promise.allSettled([this.embedding, this.indexing, this.describing]); }
+  /** Settles once arrived messages and written memories are embedded (and pending descriptions generated). */
+  async idle() { while (this.embedding || this.indexing || this.describing) await Promise.allSettled([this.embedding, this.indexing, this.describing]); }
+  /** The memories the messages of a thought most call to mind: at most embedding.limit, gated at or above embedding.threshold, with gentle fading and contextual boosting, capping diary/fiction entries so they do not crowd out experiences. Revised versions and development never come up this way. */
   recall(events: EnvironmentEvent[], now = Date.now()): Recollection[] {
     const queries = this.recallQueries(events);
     return queries.length ? this.spontaneous(queries, this.store.recallableMeta(), this.config.embedding.threshold, this.config.embedding.limit, this.buildContext(events), now) : [];
+  }
+  /**
+   * Two-stage spontaneous recall (ADR-0009, 2026-12-06):
+   * Stage 1 gathers vector + lexical candidates (including non-supplied impressions);
+   * Stage 2 filters/reranks them with a fast chat model and falls back cleanly to thresholded vector recall on timeout or error.
+   */
+  async recallWithRerank(
+    events: EnvironmentEvent[],
+    suppliedIds: ReadonlySet<string>,
+    suppliedPeople: string[],
+    now = Date.now(),
+    signal?: AbortSignal,
+  ): Promise<Recollection[]> {
+    const reranker = this.reranker;
+    const cfg = this.config.embedding.rerank;
+    if (!reranker || !cfg?.enabled || Date.now() < this.rerankPausedUntil) return this.recall(events, now);
+    const messageEvents = events.filter(event => event.kind === 'message' && !ownEvent(event));
+    if (!messageEvents.length) return [];
+    const candidates = this.stage1Candidates(messageEvents, suppliedIds, cfg.candidates, now);
+    if (!candidates.length) return [];
+    const chatContext = this.buildRerankChatContext(messageEvents);
+    try {
+      const result = await reranker.select({
+        chatContext,
+        suppliedPeople,
+        candidates,
+        limit: this.config.embedding.limit,
+        timeZone: this.config.timeZone,
+      }, signal);
+      this.rerankFailures = 0;
+      const byId = new Map(candidates.map(item => [item.memory.id, item]));
+      const out: Recollection[] = [];
+      for (const id of result.selectedIds) {
+        const picked = byId.get(id);
+        if (!picked) continue;
+        out.push({ memory: picked.memory, line: picked.snippet, similarity: picked.similarity ?? 0 });
+        if (out.length >= this.config.embedding.limit) break;
+      }
+      return out;
+    } catch (error) {
+      if (signal?.aborted) throw error;
+      this.rerankFailures++;
+      if (!this.rejects(error) && this.rerankFailures >= 2) this.rerankPausedUntil = Date.now() + 30_000;
+      this.store.log('recall_error', { stage: 'rerank', message: errorText(error) });
+      return this.recall(events, now);
+    }
+  }
+  private stage1Candidates(events: EnvironmentEvent[], suppliedIds: ReadonlySet<string>, totalCap: number, now: number): RerankCandidate[] {
+    const queries = this.recallQueries(events);
+    const context = this.buildContext(events);
+    const picked = new Map<string, RerankCandidate>();
+    const faces = events.some(event => event.text.includes('[face ')) ? this.emojiNames() : {};
+    const rawQuery = events.map(event => {
+      const own = queryText(event.text, faces, this.config.embedding.selfNames);
+      const quoted = own ? this.quotedText(event, faces) : '';
+      return quoted ? `${quoted} ${own}` : own;
+    }).filter(Boolean).join(' ').trim();
+    const lexicalReserve = rawQuery ? Math.min(STAGE1_LEXICAL_LIMIT, Math.floor(totalCap / 3)) : 0;
+    const vectorCap = Math.max(4, totalCap - lexicalReserve);
+    const scored: { id: string; line: string; similarity: number; adjusted: number }[] = [];
+
+    const addVectorCandidate = (item: { id: string; line: string; similarity: number }) => {
+      if (picked.has(item.id) || picked.size >= totalCap) return;
+      const memory = this.store.memory(item.id);
+      if (!memory || !memory.active) return;
+      picked.set(item.id, {
+        memory,
+        people: this.memoryPeople(memory),
+        snippet: item.line,
+        similarity: item.similarity,
+        source: 'vector',
+      });
+    };
+
+    if (queries.length) {
+      const metadata = this.store.recallableMeta(true);
+      for (const [id, lines] of this.lines) {
+        if (suppliedIds.has(id)) continue;
+        const meta = metadata.get(id);
+        if (!meta) continue;
+        const best = closestLine(queries, lines);
+        const adjusted = best.similarity - fadingPenalty(meta, now) + contextBoost(meta, context);
+        if (adjusted >= STAGE1_VECTOR_FLOOR) scored.push({ id, line: best.line, similarity: best.similarity, adjusted });
+      }
+      scored.sort((a, b) => b.adjusted - a.adjusted || b.similarity - a.similarity);
+      for (const item of scored.slice(0, vectorCap)) addVectorCandidate(item);
+    }
+
+    if (rawQuery) {
+      const lexical = this.store.search(rawQuery, STAGE1_LEXICAL_LIMIT, [], false)
+        .filter(memory => memory.kind !== 'habit' && memory.kind !== 'practice' && !suppliedIds.has(memory.id));
+      for (const memory of lexical) {
+        const existing = picked.get(memory.id);
+        if (existing) {
+          existing.source = 'both';
+        } else if (picked.size < totalCap) {
+          picked.set(memory.id, {
+            memory,
+            people: this.memoryPeople(memory),
+            snippet: snippetAround(memory.content, rawQuery, 160),
+            source: 'lexical',
+          });
+        }
+      }
+    }
+
+    if (picked.size < totalCap && scored.length > vectorCap) {
+      for (const item of scored.slice(vectorCap)) {
+        addVectorCandidate(item);
+        if (picked.size >= totalCap) break;
+      }
+    }
+
+    return [...picked.values()].slice(0, totalCap);
+  }
+  private memoryPeople(memory: Memory): string[] {
+    const names = new Set<string>();
+    const addRef = (ref: string) => {
+      const clean = ref.startsWith('person:') ? ref.slice('person:'.length) : ref;
+      const name = this.store.latestActorName(clean);
+      names.add(name ?? clean.split(':').at(-1) ?? clean);
+    };
+    if (memory.scope?.startsWith('person:')) addRef(memory.scope);
+    for (const subject of memory.subjects) {
+      if (subject.includes(':user:')) addRef(subject);
+      else if ([...subject].length <= 16) names.add(subject);
+    }
+    return [...names];
+  }
+  private formatRerankLine(event: EnvironmentEvent, faces: Record<string, string>): string {
+    const who = ownEvent(event)
+      ? '我'
+      : (event.source?.actorName ?? (event.source?.actor ? this.store.latestActorName(event.source.actor) : undefined) ?? '某人');
+    let text = event.text.replace(/\s+/g, ' ').trim();
+    const quoted = this.quotedText(event, faces);
+    if (quoted) text = `[回复:"${safeSlice(quoted, 50)}"] ${text.replace(/\[Quoted message -?\d+\]/g, '').trim()}`;
+    return `${safeSlice(who, 24)}: ${safeSlice(text, 160)}`;
+  }
+  private buildRerankChatContext(messageEvents: EnvironmentEvent[]): string {
+    const faces = messageEvents.some(event => event.text.includes('[face ')) ? this.emojiNames() : {};
+    const earliestByConv = new Map<string, number>();
+    for (const event of messageEvents) {
+      const conv = event.source?.conversation;
+      if (!conv) continue;
+      earliestByConv.set(conv, Math.min(earliestByConv.get(conv) ?? Infinity, event.at));
+    }
+    const lines: string[] = [];
+    for (const [conv, firstAt] of earliestByConv) {
+      for (const prev of this.store.recentMessages(conv, firstAt, firstAt - CONTEXT_LOOKBACK_MS, CONTEXT_PREV_MESSAGES)) {
+        lines.push(`[前文] ${this.formatRerankLine(prev, faces)}`);
+      }
+    }
+    for (const event of messageEvents) lines.push(`[当前消息] ${this.formatRerankLine(event, faces)}`);
+    return lines.join('\n');
   }
   private recallQueries(events: EnvironmentEvent[]): Float32Array[] {
     const out: Float32Array[] = [];
@@ -221,7 +397,8 @@ export class SemanticRecall implements SemanticSource {
         const adjusted = best.similarity - fadingPenalty(meta, now) + contextBoost(meta, context);
         return { id, ...best, adjusted };
       });
-      const dynThreshold = adaptive ? adaptiveThreshold(scored.map(item => item.similarity), threshold) : threshold;
+      // Never drop below the model's calibrated baseline threshold on short/low-background noise queries.
+      const dynThreshold = adaptive ? Math.max(threshold, adaptiveThreshold(scored.map(item => item.similarity), threshold)) : threshold;
       let top1 = -1;
       for (const item of scored) if (item.adjusted > top1) top1 = item.adjusted;
       for (const item of scored) {
@@ -272,7 +449,7 @@ export class SemanticRecall implements SemanticSource {
     const target = this.store.messageById(conversation, replyId);
     if (!target) return '';
     const targetFaces = target.text.includes('[face ') && !Object.keys(faces).length ? this.emojiNames() : faces;
-    return queryText(target.text, targetFaces, this.config.embedding.selfNames).slice(0, MAX_QUOTED_CHARS);
+    return safeSlice(queryText(target.text, targetFaces, this.config.embedding.selfNames), MAX_QUOTED_CHARS);
   }
   private observe(event: EnvironmentEvent) {
     if (event.kind !== 'message') return;
@@ -332,7 +509,7 @@ export class SemanticRecall implements SemanticSource {
     }
     if (Date.now() < this.pausedUntil) return;
     const quoted = own ? this.quotedText(event, faces) : '';
-    const text = (quoted ? `${quoted} ${own}` : own).slice(0, MAX_QUERY_CHARS);
+    const text = safeSlice(quoted ? `${quoted} ${own}` : own, MAX_QUERY_CHARS);
     let queued = false;
     if ([...text].length >= 2) {
       this.waiting.set(event.id, text);
@@ -433,6 +610,54 @@ export class SemanticRecall implements SemanticSource {
   /** The endpoint refuses this text itself, so retrying it would fail the same way. */
   private rejects(error: unknown) { const status = (error as { status?: number }).status; return status === 400 || status === 413 || status === 422; }
   private retryLater() { clearTimeout(this.retry); this.retry = setTimeout(() => this.index(), 60_000); this.retry.unref?.(); }
+  private scheduleDescribe() {
+    if (!this.reranker?.describe || !this.config.embedding.rerank?.enabled || !this.config.embedding.rerank.generateDescriptions) return;
+    if (this.describing) { this.redescribe = true; return; }
+    this.describing = this.describeMemories().finally(() => {
+      this.describing = undefined;
+      if (this.redescribe) { this.redescribe = false; this.scheduleDescribe(); }
+    });
+  }
+  private retryDescribeLater() { clearTimeout(this.describeRetry); this.describeRetry = setTimeout(() => this.scheduleDescribe(), 60_000); this.describeRetry.unref?.(); }
+  /** Asynchronously backfills rebuildable recall descriptions for active memories that do not have one yet. */
+  private async describeMemories(): Promise<void> {
+    const describe = this.reranker?.describe?.bind(this.reranker);
+    if (!describe) return;
+    while (!this.controller.signal.aborted) {
+      const pending = this.store.memoriesWithoutDescription(this.rejectedDescriptions.size + DESCRIBE_BATCH)
+        .filter(memory => !this.rejectedDescriptions.has(memory.id))
+        .slice(0, DESCRIBE_BATCH);
+      if (!pending.length) return;
+      try {
+        const map = await describe(
+          pending.map(memory => ({
+            id: memory.id,
+            kind: memory.kind,
+            people: this.memoryPeople(memory),
+            title: memory.title,
+            content: memory.content,
+          })),
+          this.controller.signal,
+        );
+        if (this.controller.signal.aborted) return;
+        for (const memory of pending) {
+          const text = map[memory.id];
+          if (text) this.store.saveMemoryDescription(memory.id, text);
+          else this.rejectedDescriptions.add(memory.id);
+        }
+      } catch (error) {
+        if (this.controller.signal.aborted) return;
+        if (this.rejects(error)) {
+          for (const memory of pending) this.rejectedDescriptions.add(memory.id);
+          this.store.log('recall_error', { stage: 'describe', message: errorText(error) });
+          continue;
+        }
+        this.store.log('recall_error', { stage: 'describe', message: errorText(error) });
+        this.retryDescribeLater();
+        return;
+      }
+    }
+  }
   private fail(error: unknown, detail: Record<string, string>) {
     if (this.controller.signal.aborted) return;
     // One failure pauses message embedding for a minute, so an outage logs one error rather than one per message.
@@ -441,22 +666,11 @@ export class SemanticRecall implements SemanticSource {
   }
 }
 
-/**
- * The memories a thought has in view. What is said calls memories to mind, not merely where it is said (ADR-0009); development
- * comes by scope, for the chats and people of the observations, and never by chance (ADR-0012). Cross-platform person links
- * unify impressions across a person's linked accounts under one logical person budget (ADR-0001). A review looks at the chats
- * it lists, so their groups and the people who spoke there count as present. Of what is kept about a person, the entries that
- * matter most come whole, as far as development.personChars reaches, and the others are listed for the thought to read when
- * it needs them (ADR-0026). A replay asks the same of a past moment.
- */
-export function memoriesInView(
+function developmentInView(
   config: Config,
   store: Store,
-  recall: Pick<SemanticRecall, 'recall'> | undefined,
   observations: EnvironmentEvent[],
-  now = Date.now(),
-): { recalled: Recollection[]; development: Memory[]; listed: Memory[] } {
-  const recalled = recall?.recall(observations, now) ?? [];
+): { development: Memory[]; listed: Memory[]; suppliedPeople: string[] } {
   const chats = observations.filter(event => event.kind === 'memory_maintenance').flatMap(event => (event.payload.backlog ?? []) as { conversation: string; since: number; until?: number }[]);
   const present = observations.filter(event => !ownEvent(event)).flatMap(event => event.source?.actor ? [event.source.actor] : []).reverse();
   // The limit is on logical people with impressions supplied; linked cross-platform accounts share one logical person slot and budget (ADR-0001).
@@ -486,5 +700,50 @@ export function memoriesInView(
     }
   }
   const about = (memory: Memory) => memory.scope?.startsWith('person:') ?? false;
-  return { recalled, development: held.filter(memory => !about(memory) || whole.has(memory.id)), listed: held.filter(memory => about(memory) && !whole.has(memory.id)) };
+  const development = held.filter(memory => !about(memory) || whole.has(memory.id));
+  const listed = held.filter(memory => about(memory) && !whole.has(memory.id));
+  const suppliedPeople = [...new Set(
+    development
+      .filter(memory => memory.scope?.startsWith('person:'))
+      .map(memory => store.latestActorName(memory.scope!.slice('person:'.length)) ?? memory.scope!.slice('person:'.length).split(':').at(-1) ?? ''),
+  )].filter(Boolean);
+  return { development, listed, suppliedPeople };
+}
+
+/**
+ * The memories a thought has in view (synchronous vector path). What is said calls memories to mind, not merely where it is said (ADR-0009);
+ * development comes by scope, for the chats and people of the observations, and never by chance (ADR-0012). Cross-platform person links
+ * unify impressions across a person's linked accounts under one logical person budget (ADR-0001).
+ */
+export function memoriesInView(
+  config: Config,
+  store: Store,
+  recall: Pick<SemanticRecall, 'recall'> | undefined,
+  observations: EnvironmentEvent[],
+  now = Date.now(),
+): { recalled: Recollection[]; development: Memory[]; listed: Memory[] } {
+  const recalled = recall?.recall(observations, now) ?? [];
+  const { development, listed } = developmentInView(config, store, observations);
+  return { recalled, development, listed };
+}
+
+/**
+ * Async two-stage memoriesInView: uses Stage-2 reranking when configured on `recall` (allowing non-supplied and folded
+ * impressions to surface when relevant), and falls back to synchronous thresholded vector recall otherwise.
+ */
+export async function memoriesInViewAsync(
+  config: Config,
+  store: Store,
+  recall: Pick<SemanticRecall, 'recall' | 'recallWithRerank' | 'rerankEnabled'> | undefined,
+  observations: EnvironmentEvent[],
+  now = Date.now(),
+  signal?: AbortSignal,
+): Promise<{ recalled: Recollection[]; development: Memory[]; listed: Memory[] }> {
+  const { development, listed, suppliedPeople } = developmentInView(config, store, observations);
+  const suppliedIds = new Set(development.map(memory => memory.id));
+  const recalled = recall?.rerankEnabled
+    ? await recall.recallWithRerank(observations, suppliedIds, suppliedPeople, now, signal)
+    : recall?.recall(observations, now) ?? [];
+  const recalledIds = new Set(recalled.map(item => item.memory.id));
+  return { recalled, development, listed: listed.filter(memory => !recalledIds.has(memory.id)) };
 }

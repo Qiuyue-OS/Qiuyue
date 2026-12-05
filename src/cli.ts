@@ -22,7 +22,7 @@ import { probeModel } from './probe.js';
 import { evalModel } from './eval.js';
 import { Monitor } from './monitor.js';
 import { followDisplay } from './display-client.js';
-import { EmbeddingClient, SemanticRecall } from './recall.js';
+import { ChatRerankClient, EmbeddingClient, SemanticRecall } from './recall.js';
 import { AppHost } from './app-host.js';
 import { AppRegistry } from './app-registry.js';
 import { AppManager, type AppReloadResult } from './app-manager.js';
@@ -165,7 +165,8 @@ async function main() {
     const { replay, cachedEmbedder } = await import('./replay.js');
     const key = new Credentials(credentialPaths(configPath, config.credentialsFile)).get;
     const embedder = cachedEmbedder(new EmbeddingClient(config.embedding, fetch, key), `${casesPath}.vectors.json`);
-    console.log(JSON.stringify(await replay(config.database, config, embedder, JSON.parse(readFileSync(casesPath, 'utf8'))), null, 2));
+    const reranker = config.embedding.rerank?.enabled ? new ChatRerankClient(config.embedding.rerank, fetch, key) : undefined;
+    console.log(JSON.stringify(await replay(config.database, config, embedder, JSON.parse(readFileSync(casesPath, 'utf8')), reranker), null, 2));
     return;
   }
   if (command !== 'run' && command !== 'validate') {
@@ -192,6 +193,9 @@ async function main() {
     const warnings = [...modelWarnings];
     if (config.embedding.enabled && !credentials.get(config.embedding.apiKeyEnv)) {
       problems.push(ui(`Missing ${config.embedding.apiKeyEnv} for embedding.`, `缺少 embedding 所需的 ${config.embedding.apiKeyEnv}。`));
+    }
+    if (config.embedding.enabled && config.embedding.rerank?.enabled && !credentials.get(config.embedding.rerank.apiKeyEnv)) {
+      problems.push(ui(`Missing ${config.embedding.rerank.apiKeyEnv} for embedding.rerank.`, `缺少 embedding.rerank 所需的 ${config.embedding.rerank.apiKeyEnv}。`));
     }
     const appsCheck = appCredentials(config, credentials.get, registry);
     problems.push(...appsCheck.problems);
@@ -228,8 +232,11 @@ async function main() {
   let brain: PiBrain | undefined;
   let reviewer: PiBrain | undefined;
   const host = new AppHost([]);
+  const reranker = config.embedding.enabled && config.embedding.rerank?.enabled
+    ? new ChatRerankClient(config.embedding.rerank, fetch, credentials.get)
+    : undefined;
   const recall = config.embedding.enabled
-    ? new SemanticRecall(config, store, new EmbeddingClient(config.embedding, fetch, credentials.get), () => host.knownEmojiNames())
+    ? new SemanticRecall(config, store, new EmbeddingClient(config.embedding, fetch, credentials.get), () => host.knownEmojiNames(), reranker)
     : undefined;
   const registry = new AppRegistry({
     builtins: createBuiltinAppRegistrations({

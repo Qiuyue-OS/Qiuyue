@@ -73,7 +73,15 @@
     "stickerThreshold": 0.65,
     "stickerLimit": 3,
     "timeoutMs": 15000,
-    "selfNames": []
+    "selfNames": [],
+    "rerank": {
+      "enabled": false,
+      "model": "REPLACE_WITH_A_FAST_CHAT_MODEL",
+      "timeoutMs": 2000,
+      "candidates": 18,
+      "disableThinking": true,
+      "generateDescriptions": true
+    }
   },
   "compaction": {
     "keepRecentTokens": 12000,

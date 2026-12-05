@@ -436,7 +436,9 @@ export class Store {
   noteRecalled(how: 'spontaneous' | 'deliberate', memories: { id: string; similarity?: number }[], detail: { runId?: string; reviewing?: boolean } = {}) { return this.memories.noteRecalled(how, memories, detail); }
   recalls(memoryId: string) { return this.memories.recalls(memoryId); }
   recallableIds() { return this.memories.recallableIds(); }
-  recallableMeta() { return this.memories.recallableMeta(); }
+  recallableMeta(includeImpressions = false) { return this.memories.recallableMeta(includeImpressions); }
+  memoriesWithoutDescription(limit: number) { return this.memories.memoriesWithoutDescription(limit); }
+  saveMemoryDescription(memoryId: string, description: string) { return this.memories.saveMemoryDescription(memoryId, description); }
   searchableIds(historical: boolean) { return this.memories.searchableIds(historical); }
   dropOtherVectors(model: string) { return this.memories.dropOtherVectors(model); }
   memoryVectors(model: string) { return this.memories.memoryVectors(model); }
@@ -476,6 +478,7 @@ export class Store {
   actionById(actionId: string): Action | undefined { return this.conversations.actionById(actionId); }
   actionTriggers(actionId: string) { return this.conversations.actionTriggers(actionId); }
   recentConversationEvents(conversation: string, beforeAt: number, limit: number) { return this.conversations.recentConversationEvents(conversation, beforeAt, limit); }
+  recentMessages(conversation: string, beforeAt: number, sinceAt: number, limit: number) { return this.conversations.recentMessages(conversation, beforeAt, sinceAt, limit); }
   lastSuccessfulAction(kind: string) { return this.conversations.lastSuccessfulAction(kind); }
   lastExperienced(kinds: string[]) { return this.conversations.lastExperienced(kinds); }
   beginAction(key: string, kind: string, args: Record<string, unknown>, sources: string[], triggers: string[] = [], hourlyLimit?: number | null, conversation?: string) { return this.conversations.beginAction(key, kind, args, sources, triggers, hourlyLimit, conversation); }

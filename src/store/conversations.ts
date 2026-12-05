@@ -138,6 +138,12 @@ export class ConversationStore {
     return this.db.prepare(`SELECT * FROM events WHERE ${filter.events} AND status='processed' AND at<=? AND coalesce(json_extract(source,'$.own'),0)=0 ORDER BY at DESC,rowid DESC LIMIT ?`).all(filter.target, beforeAt, limit).reverse().map(readEventRow);
   }
 
+  /** Recent messages in one conversation strictly before a timestamp within a lookback window, for two-stage recall context. */
+  recentMessages(conversation: string, beforeAt: number, sinceAt: number, limit: number): EnvironmentEvent[] {
+    const filter = recordFilter(conversation);
+    return this.db.prepare(`SELECT * FROM events WHERE ${filter.events} AND kind='message' AND at<? AND at>=? ORDER BY at DESC,rowid DESC LIMIT ?`).all(filter.target, beforeAt, sinceAt, limit).reverse().map(readEventRow);
+  }
+
   lastSuccessfulAction(kind: string): Action | undefined {
     const row = this.db.prepare("SELECT * FROM actions WHERE kind=? AND status='success' ORDER BY created_at DESC LIMIT 1").get(kind);
     return row ? readActionRow(row) : undefined;

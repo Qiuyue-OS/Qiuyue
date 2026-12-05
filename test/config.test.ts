@@ -345,7 +345,10 @@ test('embedding is off by default and, when on, needs an endpoint, a model, and 
     const load = (embedding: Record<string, unknown>) => { writeFileSync(path, JSON.stringify({ ...base, embedding })); return loadConfig(path); };
     const on = { enabled: true, baseUrl: 'https://llm.example/v1', model: 'embedder' };
     delete base.embedding;
-    assert.deepEqual(load({}).embedding, { enabled: false, baseUrl: '', model: '', apiKeyEnv: 'MODEL_API_KEY', threshold: 0.65, searchThreshold: 0.55, limit: 3, stickerThreshold: 0.65, stickerLimit: 3, timeoutMs: 15_000, selfNames: [] });
+    assert.deepEqual(load({}).embedding, {
+      enabled: false, baseUrl: '', model: '', apiKeyEnv: 'MODEL_API_KEY', threshold: 0.65, searchThreshold: 0.55, limit: 3, stickerThreshold: 0.65, stickerLimit: 3, timeoutMs: 15_000, selfNames: [],
+      rerank: { enabled: false, baseUrl: '', model: '', apiKeyEnv: 'MODEL_API_KEY', timeoutMs: 2_000, candidates: 18, disableThinking: true, generateDescriptions: true },
+    });
     assert.equal(load({ ...on, selfNames: ['秋月'] }).embedding.selfNames[0], '秋月');
     for (const baseUrl of ['', 'ftp://llm.example', 'https://user:pass@llm.example/v1', 'https://llm.example/v1?key=1']) assert.throws(() => load({ ...on, baseUrl }), /embedding.baseUrl/);
     assert.throws(() => load({ ...on, model: ' ' }), /embedding.model/);
@@ -357,6 +360,20 @@ test('embedding is off by default and, when on, needs an endpoint, a model, and 
     assert.throws(() => load({ ...on, selfNames: [''] }), /selfNames/);
     assert.throws(() => load({ ...on, apiKeyEnv: 'not-a-name' }), /environment variable/);
     assert.throws(() => load({ ...on, enabled: 'yes' }), /boolean/);
+
+    // embedding.rerank inherits baseUrl and apiKeyEnv from embedding and validates its own limits and credentials.
+    const inherited = load({ ...on, apiKeyEnv: 'EMBED_KEY', rerank: { enabled: true, model: 'qwen3.6-flash' } });
+    assert.deepEqual(inherited.embedding.rerank, {
+      enabled: true, baseUrl: 'https://llm.example/v1', model: 'qwen3.6-flash', apiKeyEnv: 'EMBED_KEY', timeoutMs: 2_000, candidates: 18, disableThinking: true, generateDescriptions: true,
+    });
+    const rerankOn = { enabled: true, model: 'qwen3.6-flash' };
+    assert.throws(() => load({ ...on, rerank: 'yes' }), /embedding.rerank must be an object/);
+    for (const baseUrl of ['ftp://llm.example', 'https://user:pass@llm.example/v1', 'https://llm.example/v1?key=1']) assert.throws(() => load({ ...on, rerank: { ...rerankOn, baseUrl } }), /embedding.rerank.baseUrl/);
+    assert.throws(() => load({ ...on, rerank: { ...rerankOn, model: ' ' } }), /embedding.rerank.model/);
+    for (const timeoutMs of [0, -1, 1.5, '2000']) assert.throws(() => load({ ...on, rerank: { ...rerankOn, timeoutMs } }), /embedding.rerank.timeoutMs/);
+    for (const candidates of [3, 41, 10.5, '18']) assert.throws(() => load({ ...on, rerank: { ...rerankOn, candidates } }), /embedding.rerank.candidates/);
+    assert.throws(() => load({ ...on, rerank: { ...rerankOn, apiKeyEnv: 'bad-env' } }), /environment variable/);
+    for (const flag of ['enabled', 'disableThinking', 'generateDescriptions']) assert.throws(() => load({ ...on, rerank: { ...rerankOn, [flag]: 'yes' } }), new RegExp(`embedding.rerank.${flag}`));
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 

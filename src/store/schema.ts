@@ -27,6 +27,8 @@ export const transportEventSql = "(coalesce(json_extract(source,'$.attention'),'
 export const nonEphemeralEventSql = "coalesce(json_extract(source,'$.ephemeral'),0)=0 AND kind!='notice:notify:input_status'";
 /** Parameters: whether life wakes may be claimed, then whether the digital life rests. */
 export const claimableSql = `status='pending' AND (?=1 OR coalesce(json_extract(payload,'$.wakeKind'),'')!='life') AND (?=0 OR NOT (${restHoldsSql}))`;
+/** Memories Stage-1 two-stage retrieval may consider: active non-habit/practice entries, including impressions not currently supplied whole. */
+export const rerankCandidateSql = "active=1 AND kind NOT IN ('habit','practice')";
 /** Memories spontaneous recall may bring up: current ones, apart from development, which is supplied by scope (ADR-0012). */
 export const recallableSql = `active=1 AND kind NOT IN (${developmentKinds.map(kind => `'${kind}'`).join(',')})`;
 /** Internal scheduling events cannot supply external evidence. */
@@ -112,7 +114,7 @@ export interface RevisionReach { withdrawn: { id: string; kind: string; title: s
 export interface DevelopmentLimits { entryChars: number; scopeChars: number; experienceChars?: number }
 /** A memory to go back over, with the stretch of each chat its events come from. */
 export interface Revisit { memory: Memory; spans: { conversation: string; from: number; to: number; events: number }[] }
-export interface MemoryInput { kind: MemoryKind; title: string; content: string; importance: number; subjects?: string[]; sources: string[]; supersedes?: string; scope?: string; fictional?: boolean }
+export interface MemoryInput { kind: MemoryKind; title: string; description?: string; content: string; importance: number; subjects?: string[]; sources: string[]; supersedes?: string; scope?: string; fictional?: boolean }
 /** Local receive times of claimable events: earliest waking, latest of any kind, earliest ambient, and optional earliest urgent (non-unaddressed-group) waking event. */
 export interface PendingTiming { first?: number; last?: number; ambient?: number; urgentFirst?: number }
 export type StoreNotice =
@@ -130,7 +132,7 @@ export function initStoreSchema(db: DatabaseSync, lifeEnabled: boolean) {
     CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS events(id TEXT PRIMARY KEY, source_key TEXT UNIQUE NOT NULL, kind TEXT NOT NULL, at INTEGER NOT NULL, text TEXT NOT NULL, payload TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending', batch_id TEXT, received_at INTEGER, addressed INTEGER NOT NULL DEFAULT 0, source TEXT, conversation_ref TEXT, actor_ref TEXT, ambient_flag INTEGER NOT NULL DEFAULT 0);
     CREATE INDEX IF NOT EXISTS events_pending ON events(status, at);
-    CREATE TABLE IF NOT EXISTS memories(id TEXT PRIMARY KEY, kind TEXT NOT NULL, title TEXT NOT NULL, content TEXT NOT NULL, importance INTEGER NOT NULL, subjects TEXT NOT NULL, conversations_json TEXT NOT NULL, fictional INTEGER NOT NULL, supersedes TEXT, active INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL, scope TEXT);
+    CREATE TABLE IF NOT EXISTS memories(id TEXT PRIMARY KEY, kind TEXT NOT NULL, title TEXT NOT NULL, content TEXT NOT NULL, importance INTEGER NOT NULL, subjects TEXT NOT NULL, conversations_json TEXT NOT NULL, fictional INTEGER NOT NULL, supersedes TEXT, active INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL, scope TEXT, description TEXT);
     CREATE TABLE IF NOT EXISTS sources(owner_id TEXT NOT NULL, source_id TEXT NOT NULL, PRIMARY KEY(owner_id,source_id));
     CREATE INDEX IF NOT EXISTS source_dependents ON sources(source_id);
     CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(id UNINDEXED, title, content, tokenize='trigram');
@@ -157,9 +159,11 @@ export function initStoreSchema(db: DatabaseSync, lifeEnabled: boolean) {
     CREATE TABLE IF NOT EXISTS context_records(id TEXT PRIMARY KEY, at INTEGER NOT NULL, message TEXT NOT NULL, source_ids TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS working_context(id INTEGER PRIMARY KEY CHECK(id=1), identity TEXT NOT NULL, generation INTEGER NOT NULL, data TEXT NOT NULL, updated_at INTEGER NOT NULL);
   `);
-  // Additive column for conditional rest wake watch rules on existing v2 databases (ADR-0016).
+  // Additive columns on existing v2 databases (ADR-0016 watch rules, ADR-0009 recall descriptions).
   const wakeCols = db.prepare("PRAGMA table_info('wakes')").all() as { name: string }[];
   if (!wakeCols.some(col => col.name === 'watch')) db.exec('ALTER TABLE wakes ADD COLUMN watch TEXT');
+  const memoryCols = db.prepare("PRAGMA table_info('memories')").all() as { name: string }[];
+  if (!memoryCols.some(col => col.name === 'description')) db.exec('ALTER TABLE memories ADD COLUMN description TEXT');
   db.exec('CREATE INDEX IF NOT EXISTS event_conversation ON events(conversation_ref,at); CREATE INDEX IF NOT EXISTS event_actor ON events(actor_ref,at); CREATE INDEX IF NOT EXISTS action_conversation ON actions(conversation,created_at)');
   // sentMessage runs for every quoted message and lifeWakesSince once a minute while idle; without these each scanned its whole table.
   db.exec("CREATE INDEX IF NOT EXISTS action_message ON actions(json_extract(result,'$.message_id')) WHERE status='success'; CREATE INDEX IF NOT EXISTS event_wakes ON events(at) WHERE kind='wake'; CREATE INDEX IF NOT EXISTS trace_time ON trace(at)");

@@ -70,6 +70,17 @@ export interface NormalizedAppInstanceConfig extends AppInstanceConfig {
   settings: Record<string, unknown>;
 }
 
+export interface RecallRerankConfig {
+  enabled: boolean;
+  baseUrl: string;
+  model: string;
+  apiKeyEnv: string;
+  timeoutMs: number;
+  candidates: number;
+  disableThinking: boolean;
+  generateDescriptions: boolean;
+}
+
 export interface Config {
   credentialsFile: string;
   uiLanguage: 'en' | 'zh';
@@ -101,8 +112,8 @@ export interface Config {
   compaction: { model?: ModelConfig; contextTokens?: number; keepRecentTokens: number; summaryMaxTokens: number; retries: number; idleRatio: number; idleAfterMs: number };
   memory: { retentionDays: number; recallLimit: number; recentEvents: number; reflectionEveryEvents: number; reflectionMaxHours: number; experienceChars: number; revisitBatch: number };
   development: { entryChars: number; scopeChars: number; personChars: number; people: number; recordLines: number };
-  /** Recall by meaning, through an OpenAI-compatible /embeddings endpoint. */
-  embedding: { enabled: boolean; baseUrl: string; model: string; apiKeyEnv: string; threshold: number; searchThreshold: number; limit: number; stickerThreshold: number; stickerLimit: number; timeoutMs: number; selfNames: string[] };
+  /** Recall by meaning, through an OpenAI-compatible /embeddings endpoint, optionally refined by a fast Stage-2 reranker. */
+  embedding: { enabled: boolean; baseUrl: string; model: string; apiKeyEnv: string; threshold: number; searchThreshold: number; limit: number; stickerThreshold: number; stickerLimit: number; timeoutMs: number; selfNames: string[]; rerank?: RecallRerankConfig };
 }
 
 const ALLOWED_APP_INSTANCE_KEYS = new Set(['app', 'enabled', 'essential', 'accountId', 'tokenEnv', 'tools', 'settings']);
@@ -546,6 +557,17 @@ export function loadConfig(path: string): Config {
       timeoutMs: 15_000,
       selfNames: [],
       ...raw.embedding,
+      rerank: {
+        enabled: false,
+        baseUrl: raw.embedding?.rerank?.baseUrl ?? raw.embedding?.baseUrl ?? '',
+        model: '',
+        apiKeyEnv: raw.embedding?.rerank?.apiKeyEnv ?? raw.embedding?.apiKeyEnv ?? 'MODEL_API_KEY',
+        timeoutMs: 2_000,
+        candidates: 18,
+        disableThinking: true,
+        generateDescriptions: true,
+        ...(isPlainObject(raw.embedding?.rerank) ? raw.embedding.rerank : {}),
+      },
     },
   };
 
@@ -636,6 +658,32 @@ export function loadConfig(path: string): Config {
   }
   if (!Array.isArray(embedding.selfNames) || embedding.selfNames.some(name => typeof name !== 'string' || !name.trim())) {
     throw new Error('embedding.selfNames must be an array of the names people call the digital life.');
+  }
+  if (raw.embedding?.rerank !== undefined && !isPlainObject(raw.embedding.rerank)) {
+    throw new Error('embedding.rerank must be an object.');
+  }
+  const rerank = embedding.rerank!;
+  for (const [key, value] of Object.entries({ enabled: rerank.enabled, disableThinking: rerank.disableThinking, generateDescriptions: rerank.generateDescriptions })) {
+    if (typeof value !== 'boolean') throw new Error(`embedding.rerank.${key} must be a boolean.`);
+  }
+  if (typeof rerank.apiKeyEnv !== 'string' || !CREDENTIAL_ENV_PATTERN.test(rerank.apiKeyEnv)) {
+    throw new Error('Credential settings must be environment variable names.');
+  }
+  if (!Number.isSafeInteger(rerank.timeoutMs) || rerank.timeoutMs <= 0) {
+    throw new Error('embedding.rerank.timeoutMs must be a positive integer.');
+  }
+  if (!Number.isSafeInteger(rerank.candidates) || rerank.candidates < 4 || rerank.candidates > 40) {
+    throw new Error('embedding.rerank.candidates must be an integer from 4 to 40.');
+  }
+  if (rerank.enabled) {
+    let url: URL | undefined;
+    try { url = new URL(rerank.baseUrl); } catch { /* reported below */ }
+    if (!url || !['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) {
+      throw new Error('embedding.rerank.baseUrl must be an HTTP/HTTPS URL without credentials, query parameters, or a fragment, such as https://api.openai.com/v1.');
+    }
+    if (typeof rerank.model !== 'string' || !rerank.model.trim()) {
+      throw new Error('embedding.rerank.model must not be empty.');
+    }
   }
   return config;
 }

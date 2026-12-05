@@ -974,6 +974,7 @@ export class WebUi {
     const usedBy = new Map<string, string[]>();
     const use = (name: unknown, by: string) => { if (typeof name === 'string' && name) usedBy.set(name, [...usedBy.get(name) ?? [], by]); };
     for (const [section, field] of coreCredentialFields) use((config as any)?.[section]?.[field] ?? raw[section]?.[field], section);
+    use(config?.embedding?.rerank?.apiKeyEnv ?? raw.embedding?.rerank?.apiKeyEnv, 'embedding.rerank');
     if (config) {
       for (const owner of ['main', 'review'] as const) {
         const assigned = modelUse(config, owner);

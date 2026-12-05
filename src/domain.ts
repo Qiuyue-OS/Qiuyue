@@ -29,6 +29,8 @@ export interface Memory {
   id: string;
   kind: MemoryKind;
   title: string;
+  /** Optional short recall cue (key people, nicknames, abbreviations, topics) for two-stage recall and lexical search. */
+  description?: string;
   content: string;
   importance: number;
   subjects: string[];

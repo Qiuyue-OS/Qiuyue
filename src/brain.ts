@@ -5,7 +5,7 @@ import { createInitialSystemMessage, getCurrentTools, toToolDeclaration, type As
 import type { Config } from './config.js';
 import { systemInstructions } from './prompts.js';
 import type { Monitor } from './monitor.js';
-import type { EnvironmentEvent, Observation } from './domain.js';
+import type { EnvironmentEvent, Memory, Observation } from './domain.js';
 import { eventChat, ambientEvent, ownEvent } from './domain.js';
 import { Store, digest } from './store.js';
 import { normalizeImageBlocks } from './image.js';
@@ -13,7 +13,7 @@ import { ensureCurrent, FIND_TOOLS, isLookup, type ThoughtContext, type ToolSet 
 import { stillViewer } from './tool-runtime.js';
 import { foldNoopCalls, foldReplies, portableMessages, TokenMeter, toModelMessages, type ContextCheckpoint } from './context.js';
 import { applyRuntimeUpdate, carry, runtimeUpdate, type RuntimeSnapshot } from './runtime-context.js';
-import type { SemanticRecall } from './recall.js';
+import { memoriesInView, memoriesInViewAsync, type Recollection, type SemanticRecall } from './recall.js';
 import {
   buildObservationMessage,
   buildRuntimeSnapshot,
@@ -88,6 +88,8 @@ export class PiBrain implements Brain {
   private broughtToMind = new Set<string>();
   /** Spontaneous recollections staged for the prepared request; committed only after a turn completes cleanly. */
   private pendingRecalls = new Map<string, number>();
+  /** Cached Stage-2 reranked recollections for the current observation set so multi-turn tool loops do not re-call the reranker. */
+  private rerankCache?: { key: string; recalled: Recollection[] };
   private turns = 0;
   private runId = '';
   private observations: EnvironmentEvent[] = [];
@@ -203,7 +205,9 @@ export class PiBrain implements Brain {
         this.display(monitor => monitor.preparingRequest());
         ensureCurrent(store, this.thought, signal);
         this.pendingRecalls.clear();
-        const runtime = this.runtimeContext(true);
+        const memoryView = await this.resolveThinkingMemoryView(signal);
+        ensureCurrent(store, this.thought, signal);
+        const runtime = this.runtimeContext(true, memoryView);
         let messages = [...context.messages];
         // Replies before the newest observation belong to turns already answered; their actions stay, or what she noted when there were none (ADR-0024).
         const latest = messages.findLastIndex(message => message.role === 'observation');
@@ -319,11 +323,27 @@ export class PiBrain implements Brain {
     for (const item of fresh) this.broughtToMind.add(item.id);
     this.store.noteRecalled('spontaneous', fresh, { runId: this.runId, ...(this.owner === 'review' ? { reviewing: true } : {}) });
   }
-  private runtimeContext(thinking = false): RuntimeSnapshot {
+  private async resolveThinkingMemoryView(signal?: AbortSignal) {
+    if (this.owner !== 'main' || !this.recall?.rerankEnabled) return undefined;
+    const key = this.observations.map(event => event.id).join(',');
+    if (this.rerankCache?.key === key) {
+      const active = this.store.activeMemories(this.rerankCache.recalled.map(item => item.memory.id));
+      const recalled = this.rerankCache.recalled.filter(item => active.has(item.memory.id));
+      const { development, listed } = memoriesInView(this.config, this.store, undefined, this.observations);
+      const recalledIds = new Set(recalled.map(item => item.memory.id));
+      return { recalled, development, listed: listed.filter(memory => !recalledIds.has(memory.id)) };
+    }
+    const view = await memoriesInViewAsync(this.config, this.store, this.recall, this.observations, Date.now(), signal);
+    this.rerankCache = { key, recalled: view.recalled };
+    return view;
+  }
+  private runtimeContext(thinking = false, memoryView?: { recalled: Recollection[]; development: Memory[]; listed: Memory[] }): RuntimeSnapshot {
     return buildRuntimeSnapshot({
       config: this.config, store: this.store, recall: this.recall, observations: this.observations,
       contextTokens: this.contextTokens, thought: this.thought, broughtToMind: this.broughtToMind,
-      ...(thinking ? { pendingRecalls: this.pendingRecalls } : {}), thinking,
+      ...(thinking ? { pendingRecalls: this.pendingRecalls } : {}),
+      ...(memoryView ? { memoryView } : {}),
+      thinking,
     });
   }
   private message(observation: Observation) {
@@ -436,7 +456,7 @@ export class PiBrain implements Brain {
     const generation = this.store.settings().generation;
     this.prepare(generation);
     const rollback = this.checkpoint(); this.compactions = []; this.completed = undefined; this.lastAssistant = undefined;
-    this.seen.clear(); this.broughtToMind.clear(); this.pendingRecalls.clear(); this.repeatedCalls.clear(); this.noopCalls.clear(); this.lookupCalls.clear(); this.otherCalls.clear(); this.turns = 0; this.runId = crypto.randomUUID(); this.observations = [...observation.events];
+    this.seen.clear(); this.broughtToMind.clear(); this.pendingRecalls.clear(); this.rerankCache = undefined; this.repeatedCalls.clear(); this.noopCalls.clear(); this.lookupCalls.clear(); this.otherCalls.clear(); this.turns = 0; this.runId = crypto.randomUUID(); this.observations = [...observation.events];
     this.engaged = new Set(observation.events.filter(event => !ownEvent(event) && !ambientEvent(event)).map(eventChat).filter((chat): chat is string => chat !== undefined));
     this.stale.clear(); this.preempted = false;
     this.controller = new AbortController();
@@ -466,14 +486,14 @@ export class PiBrain implements Brain {
       if (outcome === 'interrupted' || !this.keepCompleted(generation)) this.revert(rollback, generation);
       throw error;
     }
-    finally { this.pendingRecalls.clear(); this.finishRequest(undefined, this.preempted || this.controller.signal.aborted); this.display(monitor => monitor.endRun(this.preempted ? 'interrupted' : outcome)); this.agent.clearAllQueues(); this.phase = 'idle'; this.preempted = false; }
+    finally { this.pendingRecalls.clear(); this.rerankCache = undefined; this.finishRequest(undefined, this.preempted || this.controller.signal.aborted); this.display(monitor => monitor.endRun(this.preempted ? 'interrupted' : outcome)); this.agent.clearAllQueues(); this.phase = 'idle'; this.preempted = false; }
   }
 
   /** A memory review runs apart from the conversations, in a working context of its own that starts from runtime state and ends with it; nothing steers into it (ADR-0012). */
   async review(observation: Observation) {
     const generation = this.store.settings().generation;
     this.resetContext(); this.compactions = []; this.lastAssistant = undefined;
-    this.seen.clear(); this.broughtToMind.clear(); this.pendingRecalls.clear(); this.repeatedCalls.clear(); this.noopCalls.clear(); this.lookupCalls.clear(); this.otherCalls.clear(); this.turns = 0; this.runId = crypto.randomUUID(); this.observations = [...observation.events];
+    this.seen.clear(); this.broughtToMind.clear(); this.pendingRecalls.clear(); this.rerankCache = undefined; this.repeatedCalls.clear(); this.noopCalls.clear(); this.lookupCalls.clear(); this.otherCalls.clear(); this.turns = 0; this.runId = crypto.randomUUID(); this.observations = [...observation.events];
     this.engaged = new Set(); this.stale.clear(); this.preempted = false;
     this.controller = new AbortController();
     this.thought = { generation, sources: new Set(), triggers: new Set(), lifeOnly: false, reviewing: true, ...(observation.events.some(event => Array.isArray(event.payload.revisit)) ? { revisiting: true } : {}) };

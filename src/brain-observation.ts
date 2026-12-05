@@ -12,7 +12,7 @@ import type { ThoughtContext, ToolSet } from './tools.js';
 import { estimateTokens, IMAGE_TOKENS, OBSERVATION_PREFIX } from './context.js';
 import { actionSummary, type RuntimeSnapshot } from './runtime-context.js';
 import { ChatRecord, DEFAULT_TIME_ZONE, observationText, recordOffset, recordTime } from './record.js';
-import { memoriesInView, type SemanticRecall } from './recall.js';
+import { memoriesInView, type Recollection, type SemanticRecall } from './recall.js';
 import type { OnlineActivity } from './app-host.js';
 import { mediaCarriage } from './model-config.js';
 
@@ -148,11 +148,12 @@ export function buildRuntimeSnapshot(params: {
   thought: ThoughtContext;
   broughtToMind: ReadonlySet<string>;
   pendingRecalls?: Map<string, number>;
+  memoryView?: { recalled: Recollection[]; development: Memory[]; listed: Memory[] };
   thinking?: boolean;
 }): RuntimeSnapshot {
-  const { config, store, recall, observations, contextTokens, thought, broughtToMind, pendingRecalls, thinking = false } = params;
+  const { config, store, recall, observations, contextTokens, thought, broughtToMind, pendingRecalls, memoryView, thinking = false } = params;
   const recent = store.recent(config.memory.recentEvents);
-  const { recalled, development, listed } = memoriesInView(config, store, recall, observations);
+  const { recalled, development, listed } = memoryView ?? memoriesInView(config, store, recall, observations);
   for (const source of [...recent, ...recalled.map(item => item.memory)]) thought.sources.add(source.id);
   // When each was formed, so a judgment from last night's review reads as that rather than as settled.
   const entries = (kind: MemoryKind) => development.filter(memory => memory.kind === kind).map((memory: Memory) => ({ id: memory.id, scope: memory.scope, title: memory.title, content: memory.content, createdAt: new Date(memory.createdAt).toISOString() }));
@@ -173,7 +174,7 @@ export function buildRuntimeSnapshot(params: {
     activeCommitmentsAndPlans: store.wakes(),
     pursuits: store.pursuits(),
     recentEvents: recent.map(event => ({ id: event.id, kind: event.kind, at: event.at, ...(event.source ? { source: event.source } : {}), text: event.text.slice(0, 400), truncated: event.text.length > 400 })),
-    recalled: recalled.map(({ memory, line }) => ({ ...memory, content: memory.content.slice(0, 2000), truncated: memory.content.length > 2000, matchedLine: line })),
+    recalled: recalled.map(({ memory: { description: _description, ...memory }, line }) => ({ ...memory, content: memory.content.slice(0, 2000), truncated: memory.content.length > 2000, matchedLine: line })),
     actualActions: store.actions(10).map(action => actionSummary(action)),
     myHabits: entries('habit'),
     practices: entries('practice'),

@@ -54,7 +54,7 @@ export function carry(current: RuntimeSnapshot, shown: RuntimeSnapshot, holding:
     view[key] = [...before.filter(item => held.has(item.id)), ...((current[key] ?? []) as Entry[]).filter(item => !ids.has(item.id))];
   }
   // An entry the context already shows whole needs no line in the index of those listed by title.
-  const whole = new Set(((view.impressions ?? []) as Entry[]).map(item => item.id));
+  const whole = new Set([...((view.impressions ?? []) as Entry[]), ...((view.recalled ?? []) as Entry[])].map(item => item.id));
   view.impressionIndex = ((view.impressionIndex ?? []) as Entry[]).filter(item => !whole.has(item.id));
   const actions = new Map(((shown.actualActions ?? []) as Entry[]).map(action => [action.id, action]));
   for (const action of (current.actualActions ?? []) as Entry[]) actions.set(action.id, action);

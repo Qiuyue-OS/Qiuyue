@@ -36,7 +36,9 @@ export function readEvent(db: DatabaseSync, eventId: string): EnvironmentEvent |
 
 export function readMemoryRow(db: DatabaseSync, row: Row): Memory {
   return {
-    id: row.id, kind: row.kind, title: row.title, content: row.content, importance: row.importance,
+    id: row.id, kind: row.kind, title: row.title,
+    ...(row.description ? { description: String(row.description) } : {}),
+    content: row.content, importance: row.importance,
     subjects: parse(row.subjects), conversations: parse(row.conversations_json), fictional: Boolean(row.fictional),
     sources: db.prepare('SELECT source_id FROM sources WHERE owner_id=?').all(row.id).map(item => String(item.source_id)),
     supersedes: row.supersedes ?? undefined, ...(row.scope ? { scope: row.scope } : {}),

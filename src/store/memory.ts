@@ -12,6 +12,7 @@ import {
   parse,
   programEvents,
   recallableSql,
+  rerankCandidateSql,
   restingOnSql,
   type DevelopmentLimits,
   type MemoryInput,
@@ -164,6 +165,10 @@ export class MemoryStore {
    */
   writeMemory(input: MemoryInput, allowFiction: boolean, limits?: DevelopmentLimits, keepDependents = false): Memory {
     if (!input.content.trim() || characters(input.content) > 12_000 || characters(input.title) > 200) throw new Error('Memory content is empty or too long.');
+    const description = typeof input.description === 'string' && input.description.trim()
+      ? input.description.trim().replace(/[\r\n]+/g, ' ').replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, '')
+      : undefined;
+    if (description && characters(description) > 240) throw new Error('Memory description must be at most 240 characters.');
     if (!['experience', 'understanding', 'fiction', 'note'].includes(input.kind) && !isDevelopment(input.kind)) throw new Error('Unknown memory type.');
     if (!Number.isInteger(input.importance) || input.importance < 1 || input.importance > 10) throw new Error('Importance must be between 1 and 10.');
     // A review and a conversation may revise the same version; the later one merges into what the first wrote (ADR-0012).
@@ -198,7 +203,7 @@ export class MemoryStore {
     if (fictional && !allowFiction) throw new Error('Fictional daily life and revisions must retain their fictional sources.');
     const memoryId = makeId('m');
     this.host.transaction(() => {
-      this.db.prepare('INSERT INTO memories(id,kind,title,content,importance,subjects,conversations_json,fictional,supersedes,active,created_at,scope) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)').run(memoryId, input.kind, input.title, input.content, input.importance, json(subjects), json([...conversations]), fictional ? 1 : 0, input.supersedes ?? null, 1, Date.now(), scope ?? null);
+      this.db.prepare('INSERT INTO memories(id,kind,title,content,importance,subjects,conversations_json,fictional,supersedes,active,created_at,scope,description) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)').run(memoryId, input.kind, input.title, input.content, input.importance, json(subjects), json([...conversations]), fictional ? 1 : 0, input.supersedes ?? null, 1, Date.now(), scope ?? null, description ?? null);
       for (const source of sources) this.db.prepare('INSERT INTO sources VALUES (?,?)').run(memoryId, source);
       if (previous) {
         // A correction invalidates dependent interpretations, while preserving their history.
@@ -313,7 +318,7 @@ export class MemoryStore {
     const active = historical ? '' : ' AND active=1';
     for (const row of this.db.prepare(`SELECT * FROM memories WHERE 1=1${active} ORDER BY importance DESC,created_at DESC LIMIT 200`).all()) candidates.set(String(row.id), row);
     for (const { term } of tokens) {
-      for (const row of this.db.prepare(`SELECT * FROM memories WHERE (instr(lower(title),?)>0 OR instr(lower(content),?)>0)${active} LIMIT 100`).all(term, term)) candidates.set(String(row.id), row);
+      for (const row of this.db.prepare(`SELECT * FROM memories WHERE (instr(lower(title),?)>0 OR instr(lower(coalesce(description,'')),?)>0 OR instr(lower(content),?)>0)${active} LIMIT 100`).all(term, term, term)) candidates.set(String(row.id), row);
       for (const row of this.db.prepare(`SELECT * FROM memories WHERE EXISTS (SELECT 1 FROM json_each(subjects) WHERE instr(lower(value),?)>0)${active} LIMIT 100`).all(term)) candidates.set(String(row.id), row);
       if ([...term].length >= 3) for (const row of this.db.prepare(`SELECT m.* FROM memories m JOIN memories_fts f ON f.id=m.id WHERE memories_fts MATCH ?${active} LIMIT 100`).all(`"${term.replaceAll('"', '""')}"`)) candidates.set(String(row.id), row);
     }
@@ -321,7 +326,7 @@ export class MemoryStore {
     const now = Date.now();
     return [...candidates.values()].map(row => {
       const memory = readMemoryRow(this.db, row);
-      const text = `${memory.title} ${memory.content}`.normalize('NFKC').toLowerCase();
+      const text = `${memory.title} ${memory.description ?? ''} ${memory.content}`.normalize('NFKC').toLowerCase();
       const normSubjects = memory.subjects.map(subject => subject.normalize('NFKC').toLowerCase());
       let lexical = 0;
       for (const { term, weight } of tokens) {
@@ -352,9 +357,10 @@ export class MemoryStore {
 
   recallableIds(): Set<string> { return new Set(this.db.prepare(`SELECT id FROM memories WHERE ${recallableSql}`).all().map(row => String(row.id))); }
   /** Metadata used by spontaneous recall for fading and gentle contextual boosting in a single query. */
-  recallableMeta(): Map<string, RecallMeta> {
+  recallableMeta(includeImpressions = false): Map<string, RecallMeta> {
     const out = new Map<string, RecallMeta>();
-    for (const row of this.db.prepare(`SELECT m.id, m.importance, m.created_at, m.subjects, m.conversations_json, coalesce(r.spontaneous,0) AS spontaneous, coalesce(r.deliberate,0) AS deliberate, r.last_at FROM memories m LEFT JOIN memory_recalls r ON r.memory_id=m.id WHERE ${recallableSql}`).all()) {
+    const where = includeImpressions ? rerankCandidateSql : recallableSql;
+    for (const row of this.db.prepare(`SELECT m.id, m.importance, m.created_at, m.subjects, m.conversations_json, coalesce(r.spontaneous,0) AS spontaneous, coalesce(r.deliberate,0) AS deliberate, r.last_at FROM memories m LEFT JOIN memory_recalls r ON r.memory_id=m.id WHERE ${where}`).all()) {
       const id = String(row.id);
       out.set(id, {
         id,
@@ -368,6 +374,17 @@ export class MemoryStore {
       });
     }
     return out;
+  }
+  /** Active non-habit/practice memories lacking a recall description, newest first for responsive background backfill. */
+  memoriesWithoutDescription(limit: number): Memory[] {
+    return this.db.prepare(`SELECT * FROM memories WHERE ${rerankCandidateSql} AND (description IS NULL OR trim(description)='') ORDER BY created_at DESC, rowid DESC LIMIT ?`).all(limit).map(row => readMemoryRow(this.db, row));
+  }
+  /** Persist rebuildable recall metadata for an existing memory without altering its content, provenance, or revision state (ADR-0006). */
+  saveMemoryDescription(memoryId: string, description: string): boolean {
+    const normalized = [...description.trim().replace(/[\r\n]+/g, ' ')].slice(0, 240).join('').replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, '');
+    if (!normalized) return false;
+    const result = this.db.prepare('UPDATE memories SET description=? WHERE id=?').run(normalized, memoryId);
+    return Number(result.changes) > 0;
   }
   searchableIds(historical: boolean): Set<string> { return new Set(this.db.prepare(`SELECT id FROM memories${historical ? '' : ' WHERE active=1'}`).all().map(row => String(row.id))); }
   dropOtherVectors(model: string) { this.db.prepare('DELETE FROM memory_vectors WHERE model!=?').run(model); }

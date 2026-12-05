@@ -5,7 +5,7 @@ import type { Config } from './config.js';
 import type { EnvironmentEvent } from './domain.js';
 import { developmentKinds } from './domain.js';
 import { closestLine, type Embedder, type Line } from './embedding.js';
-import { SemanticRecall, memoriesInView, queryText } from './recall.js';
+import { SemanticRecall, memoriesInViewAsync, queryText, type RecallReranker } from './recall.js';
 import { Store } from './store.js';
 
 /**
@@ -63,16 +63,19 @@ export function cachedEmbedder(inner: Embedder, path: string): Embedder {
  * written, already replaced, or retired by then are set aside. A memory withdrawn together with one it rested on is counted
  * as leaving when that one was replaced. Nothing is printed of what a memory or a message says.
  */
-export async function replay(databasePath: string, config: Config, embedder: Embedder, cases: ReplayCase[]): Promise<ReplayReport> {
+export async function replay(databasePath: string, config: Config, embedder: Embedder, cases: ReplayCase[], reranker?: RecallReranker): Promise<ReplayReport> {
   const live = new DatabaseSync(databasePath, { readOnly: true });
   const store = new Store(':memory:');
-  const recall = new SemanticRecall(config, store, embedder);
+  const replayConfig = reranker && config.embedding.rerank
+    ? { ...config, embedding: { ...config.embedding, rerank: { ...config.embedding.rerank, generateDescriptions: false } } }
+    : config;
+  const recall = new SemanticRecall(replayConfig, store, embedder, undefined, reranker);
   try {
     const memories = live.prepare('SELECT * FROM memories').all();
     const links = live.prepare("SELECT owner_id, source_id FROM sources WHERE owner_id LIKE 'm:%'").all().map(row => [String(row.owner_id), String(row.source_id)] as const);
-    const insert = store.db.prepare('INSERT INTO memories(id,kind,title,content,importance,subjects,conversations_json,fictional,supersedes,active,created_at,scope) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)');
+    const insert = store.db.prepare('INSERT INTO memories(id,kind,title,content,importance,subjects,conversations_json,fictional,supersedes,active,created_at,scope,description) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)');
     store.transaction(() => {
-      for (const row of memories) insert.run(row.id!, row.kind!, row.title!, row.content!, row.importance!, row.subjects!, row.conversations_json!, row.fictional!, row.supersedes ?? null, row.active!, row.created_at!, row.scope ?? null);
+      for (const row of memories) insert.run(row.id!, row.kind!, row.title!, row.content!, row.importance!, row.subjects!, row.conversations_json!, row.fictional!, row.supersedes ?? null, row.active!, row.created_at!, row.scope ?? null, row.description ?? null);
       for (const [owner, source] of links) store.db.prepare('INSERT OR IGNORE INTO sources VALUES (?,?)').run(owner, source);
       const vector = store.db.prepare('INSERT INTO memory_vectors VALUES (?,?,?,?,?)');
       for (const row of live.prepare('SELECT * FROM memory_vectors WHERE model=?').iterate(embedder.model)) vector.run(row.memory_id!, row.chunk!, row.model!, row.line!, row.vector!);
@@ -138,12 +141,14 @@ export async function replay(databasePath: string, config: Config, embedder: Emb
     const clearRecalls = store.db.prepare('DELETE FROM memory_recalls');
     const insertRecall = store.db.prepare('INSERT INTO memory_recalls(memory_id,spontaneous,deliberate,last_at) VALUES (?,?,?,?)');
     const eventRow = live.prepare('SELECT * FROM events WHERE id=?');
+    const prevRows = live.prepare("SELECT * FROM events WHERE conversation_ref=? AND kind='message' AND at<? AND at>=? ORDER BY at DESC,rowid DESC LIMIT 4");
     const results: ReplayResult[] = [];
     const clock = Date.now;
     for (const item of cases) {
       const rows = item.triggers.map(trigger => { const row = eventRow.get(trigger); if (!row) throw new Error(`Case ${item.id}: event ${trigger} does not exist.`); return row; });
       const at = item.at ?? Math.min(...rows.map(row => Number(row.at)));
       store.transaction(() => {
+        store.db.exec('DELETE FROM events');
         for (const row of memories) setHeld.run(heldAt(String(row.id), at) ? 1 : 0, String(row.id));
         clearRecalls.run();
         const history = new Map<string, { spontaneous: number; deliberate: number; lastAt: number }>();
@@ -172,9 +177,19 @@ export async function replay(databasePath: string, config: Config, embedder: Emb
       Date.now = () => at;
       recall.resetBursts();
       try {
+        if (reranker) {
+          const convs = [...new Set(rows.map(row => row.conversation_ref ? String(row.conversation_ref) : '').filter(Boolean))];
+          for (const conv of convs) {
+            const earlierRows = prevRows.all(conv, at, at - 10 * 60_000).reverse();
+            for (const row of earlierRows) {
+              store.db.prepare("INSERT OR IGNORE INTO events(id,source_key,kind,at,text,payload,status,received_at,addressed,source,conversation_ref,actor_ref,ambient_flag) VALUES (?,?,?,?,?,?,'processed',?,?,?,?,?,?)")
+                .run(row.id!, `replay-ctx:${item.id}:${row.id}`, row.kind!, row.at!, row.text!, row.payload!, row.received_at ?? row.at!, row.addressed ?? 0, row.source ?? null, row.conversation_ref ?? null, row.actor_ref ?? null, row.ambient_flag ?? 0);
+            }
+          }
+        }
         const events = rows.map(row => store.receive({ key: `replay:${item.id}:${row.id}`, kind: String(row.kind), at: Number(row.at), text: String(row.text), payload: JSON.parse(String(row.payload)), ...(row.source ? { source: JSON.parse(String(row.source)) } : {}) }, true)).filter((event): event is EnvironmentEvent => event !== undefined);
         await recall.idle();
-        const view = memoriesInView(config, store, recall, events, at);
+        const view = await memoriesInViewAsync(replayConfig, store, recall, events, at);
         const held = new Set(item.gold.flatMap(gold => [...versions(gold)]).filter(memoryId => written.has(memoryId) && heldAt(memoryId, at)));
         const recalled = view.recalled.map(found => found.memory.id);
         const result: ReplayResult = { id: item.id, at, outcome: 'unrecorded', ...(item.did ? { did: item.did } : {}), held: held.size, recalled: recalled.length, other: recalled.filter(memoryId => !held.has(memoryId)).length };

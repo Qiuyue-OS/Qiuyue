@@ -31,7 +31,7 @@ export function buildReviewPrompt(chats: string, noted: string): string {
     sections.push('## Review Scope\nReview recent experiences and revise practices, habits, and impressions of people.');
   }
   sections.push(
-    `## 5. Experiences & Conversation Notes\n- Save experiences that matter in their own right, each telling one thing under a title that names it, and retire entries that no longer hold.${noted ? `\n- Since your last review you kept these in conversation, as they were said: ${noted}. Each had only that moment to go on. As you read the record, check them against it: correct or retire what it does not bear out, and leave what holds as it is.` : ''}`,
+    `## 5. Experiences & Conversation Notes\n- Save experiences that matter in their own right, each telling one thing under a title that names it, and retire entries that no longer hold. When saving or revising an experience or impression, you may include a concise description (30–80 chars of recall cues: people, nicknames, abbreviations, key topics) to help spontaneous recall surface it.${noted ? `\n- Since your last review you kept these in conversation, as they were said: ${noted}. Each had only that moment to go on. As you read the record, check them against it: correct or retire what it does not bear out, and leave what holds as it is.` : ''}`,
   );
   return sections.join('\n\n');
 }
