@@ -218,9 +218,9 @@ export const portableSummaryMessages = portableMessages;
 
 const FOLDED = '[Folded when the thought ended;';
 /** The note left where media was: what it was and, when it came from an event, how to perceive it again. */
-function foldedMedia(block: MediaContent, label: unknown): TextContent {
+function foldedMedia(block: MediaContent, label: unknown, prefix = FOLDED): TextContent {
   const again = typeof label === 'object' && label !== null && (label as TextContent).type === 'text' && labelsEventMedia((label as TextContent).text);
-  return { type: 'text', text: `${FOLDED} it was ${describeMedia(block)}${again ? `; ${EVENT_MEDIA_VIEWER} brings it back` : ''}]` };
+  return { type: 'text', text: `${prefix} it was ${describeMedia(block)}${again ? `; ${EVENT_MEDIA_VIEWER} brings it back` : ''}]` };
 }
 function withoutMediaBytes<T>(content: T[]): T[] {
   return content.some(isMedia) ? content.map((block, index, blocks) => isMedia(block) ? foldedMedia(block, blocks[index - 1]) as T : block) : content;
@@ -312,19 +312,34 @@ export function foldNoopCalls(messages: AgentMessage[], noopCallIds: ReadonlySet
   });
   return { messages: folded, changed };
 }
+/** Total base64 bytes of inline images and media across a message list. */
+export function inlineBinaryBytes(messages: readonly AgentMessage[]): number {
+  let total = 0;
+  for (const message of messages) {
+    if (!Array.isArray(message.content)) continue;
+    for (const block of message.content) {
+      if (block.type === 'image' || isMedia(block)) total += block.data.length;
+    }
+  }
+  return total;
+}
 /**
  * Replace every image in observations and tool results with a note; the label before each names its event and index, or the face it shows.
  * Audio, video and documents go the same way (ADR-0029): their note says what they were, as the label before it says where they came from.
  */
-export function foldImages(messages: AgentMessage[], imageViewer: (label: string) => string | undefined = () => undefined): { messages: AgentMessage[]; changed: number; media: number } {
+export function foldImages(
+  messages: AgentMessage[],
+  imageViewer: (label: string) => string | undefined = () => undefined,
+  prefix = FOLDED,
+): { messages: AgentMessage[]; changed: number; media: number } {
   let changed = 0; let media = 0;
   const folded = messages.map(message => {
-    if ((message.role !== 'observation' && message.role !== 'toolResult') || !message.content.some(block => block.type === 'image' || isMedia(block))) return message;
+    if ((message.role !== 'observation' && message.role !== 'toolResult' && message.role !== 'user') || !Array.isArray(message.content) || !message.content.some(block => block.type === 'image' || isMedia(block))) return message;
     return { ...message, content: message.content.map((block, index, blocks) => {
-      if (isMedia(block)) { media++; return foldedMedia(block, blocks[index - 1]); }
+      if (isMedia(block)) { media++; return foldedMedia(block, blocks[index - 1], prefix); }
       if (block.type !== 'image') return block;
       changed++; const label = blocks[index - 1];
-      return { type: 'text' as const, text: `${FOLDED} view it again with ${label?.type === 'text' && imageViewer(label.text) || 'view_event_image'}]` };
+      return { type: 'text' as const, text: `${prefix} view it again with ${label?.type === 'text' && imageViewer(label.text) || 'view_event_image'}]` };
     }) };
   });
   return { messages: folded as AgentMessage[], changed, media };

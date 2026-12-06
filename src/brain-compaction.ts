@@ -14,6 +14,7 @@ import {
   foldNoopCalls,
   foldReplies,
   foldToolResults,
+  inlineBinaryBytes,
   portableMessages,
   pruneToolResults,
   summaryEnvelope,
@@ -23,6 +24,7 @@ import {
   toModelMessages,
   type TokenMeasurement,
 } from './context.js';
+import { DEFAULT_MAX_REQUEST_IMAGE_BYTES } from './image.js';
 import { runtimeUpdate, type RuntimeSnapshot } from './runtime-context.js';
 import { recordTime } from './record.js';
 import { waitFor } from './async.js';
@@ -115,12 +117,23 @@ export interface CompactionHost {
   recordRequestFinished(request: ModelRequest, response?: AssistantMessage, aborted?: boolean): void;
   notifyCompacting(): void;
   runtimeContext(thinking?: boolean): RuntimeSnapshot;
+  imageViewer?(label: string): string | undefined;
 }
 
 /** LiteLLM's router rejects an oversized request before any provider sees it, in words Pi does not know (2026-12-03). */
 const GATEWAY_OVERFLOW = /ContextWindowExceededError|context window exceeded for given call/i;
+/** HTTP 413 / request body byte-size overflow from gateways, proxies, or providers (distinct from token-window overflow). */
+const PAYLOAD_TOO_LARGE = /^(?:[\w -]+ API error \(413\):|413(?:\s|:|$))|request_too_large|request entity too large|payload too large|entity too large/i;
+const OMITTED_PAYLOAD_TOO_LARGE = '[Omitted after the provider rejected the request size (HTTP 413);';
+
+export function isPayloadTooLarge(message: AssistantMessage): boolean {
+  return message.stopReason === 'error' && PAYLOAD_TOO_LARGE.test(message.errorMessage ?? '');
+}
 function isOverflow(message: AssistantMessage, window: number): boolean {
-  return isContextOverflow(message, window) || message.stopReason === 'error' && GATEWAY_OVERFLOW.test(message.errorMessage ?? '');
+  return isContextOverflow(message, window) || isPayloadTooLarge(message) || message.stopReason === 'error' && GATEWAY_OVERFLOW.test(message.errorMessage ?? '');
+}
+function serializedPayloadBytes(messages: readonly AgentMessage[]): number {
+  return Buffer.byteLength(JSON.stringify(messages), 'utf8');
 }
 
 /** Working-context shrinking, continuity summarization, background idle consolidation, and overflow recovery. */
@@ -181,8 +194,10 @@ export class ContextCompactor {
     let measured = this.host.meter.measure(messages, route);
     const before = measured.tokens;
     if (measured.tokens <= limit) return { messages, measured };
-    this.host.store.archiveContext(messages, [...this.host.getThought().sources]);
     const pruned = pruneToolResults(messages, Math.min(this.host.config.compaction.keepRecentTokens, budget));
+    if (pruned.changed) {
+      this.host.store.archiveContext(messages.filter((message, index) => pruned.messages[index] !== message), [...this.host.getThought().sources]);
+    }
     messages = pruned.messages;
     measured = this.host.meter.measure(messages, route);
     if (pruned.changed) this.host.store.log('context_pruned', { runId: this.host.getRunId(), results: pruned.changed, beforeTokens: before, afterTokens: measured.tokens });
@@ -205,7 +220,15 @@ export class ContextCompactor {
     return { messages, measured };
   }
 
-  async compact(messages: AgentMessage[], budget: number, ownerModel: Model<any>, signal?: AbortSignal, background?: BackgroundCompaction, keepRecentTokens?: number): Promise<AgentMessage[]> {
+  async compact(
+    messages: AgentMessage[],
+    budget: number,
+    ownerModel: Model<any>,
+    signal?: AbortSignal,
+    background?: BackgroundCompaction,
+    keepRecentTokens?: number,
+    options?: { excludeRecent?: boolean },
+  ): Promise<AgentMessage[]> {
     const thought = background?.thought ?? this.host.getThought();
     const meter = background?.meter ?? this.host.meter;
     const runId = background?.runId ?? this.host.getRunId();
@@ -225,11 +248,14 @@ export class ContextCompactor {
     const target = Math.floor(outputLimit * 0.6);
     const instructions = `Internal working context consolidation: Produce a brief continuity summary for the same digital life, aiming for about ${target} tokens (Chinese runs about one token per character); output stops at ${outputLimit}. Summarize only the first ${removed.length} older messages after the system message${pinned.length ? ' and the retained review prompt' : ''}. An existing summary among them is material to condense, not a prefix to keep: the limit covers it too, so merge it in and shorten it, dropping what is settled, superseded, or already saved with remember. Put the most important first; if output stops early, only the end is lost. If recent exchanges follow, use them only to correct outdated judgments; their originals are retained separately. Do not call tools or take external action. Preserve people, times, group or private settings, changes in relationship impressions and their evidence, current topics, unfinished matters, and actual action outcomes. Distinguish reported claims, inferences, fiction, success, failure, and unknown outcomes. Old state may be outdated; follow later runtime_data. Update outdated judgments in existing summaries. Use read_context to retrieve originals when needed; older records include ${ids.slice(-12).join(', ')}. Retain relevant source IDs and necessary ctx: record IDs in the summary.`;
     const directive: Message = { role: 'user', content: instructions, timestamp: Date.now() };
-    // Reuse the complete warm prefix when it fits; the old prefix remains a fallback for oversized new input.
+    // Reuse the complete warm prefix when it fits both token and binary-size limits; drop recent exchanges otherwise.
     let request: AgentMessage[] = [system, ...pinned, ...removed, ...kept, directive];
     const fits = (candidate: AgentMessage[]) => meter.measure(candidate, modelRoute(model)).tokens + summaryLimit + config.limits.contextSafetyTokens <= window;
-    const includedRecentContext = fits(request);
+    let includedRecentContext = !options?.excludeRecent && inlineBinaryBytes(request) <= DEFAULT_MAX_REQUEST_IMAGE_BYTES && fits(request);
     if (!includedRecentContext) request = [system, ...pinned, ...removed, directive];
+    if (options?.excludeRecent && inlineBinaryBytes(request) > 0) {
+      request = foldImages(request, this.host.imageViewer, OMITTED_PAYLOAD_TOO_LARGE).messages;
+    }
     const sized = includedRecentContext || fits(request);
     const requestTokens = sized ? meter.measure(request, modelRoute(model)).tokens : 0;
     const availableOutput = Math.max(outputLimit, window - requestTokens - config.limits.contextSafetyTokens);
@@ -288,6 +314,11 @@ export class ContextCompactor {
       result = text ? replacement(text) : undefined;
       truncated = text !== written;
       failure = result ? '' : text ? 'The continuity summary did not reduce the context or still exceeds the budget.' : `The continuity summary was not generated completely: ${response.errorMessage ?? response.stopReason}`;
+      if (!result && transient && isOverflow(response, window) && (includedRecentContext || inlineBinaryBytes(request) > 0)) {
+        includedRecentContext = false;
+        const reduced = foldImages([system, ...pinned, ...removed, directive], this.host.imageViewer, OMITTED_PAYLOAD_TOO_LARGE).messages;
+        if (fits(reduced)) request = reduced;
+      }
     }
     if (!result && !transient) { result = replacement(setAsideSummary(removed, ids, outputLimit, failure, this.host.config.timeZone)); truncated = false; }
     if (!result) throw new Error(failure);
@@ -303,9 +334,10 @@ export class ContextCompactor {
   }
 
   /**
-   * Recover once from provider context-window overflow or truncated output before any tool call was dispatched.
-   * Silent overflows only reset the meter; error/length overflows drop the failed reply, aggressively prune and
-   * compact older history, and continue once if the context actually shrank (ADR-0008).
+   * Recover once from provider context-window overflow, request-body 413 overflow, or truncated output before any tool
+   * call was dispatched. Silent overflows only reset the meter; HTTP 413 folds inline binary payloads first (preserving
+   * warm text history when binary data dominated the request), and token/text overflows prune and compact older history
+   * before retrying once if the request actually shrank (ADR-0008).
    */
   async recoverOverflow(params: {
     last: AssistantMessage | undefined;
@@ -321,6 +353,7 @@ export class ContextCompactor {
     if (!last || preempted || signal.aborted) return false;
     const { config, store, owner } = this.host;
     const desiredMaxOutput = Math.min(modelUse(config, owner).limits.outputReserveTokens, model.maxTokens);
+    const payloadTooLarge = isPayloadTooLarge(last);
     const overflow = isOverflow(last, window);
     const recoverableLength = !overflow && isRecoverableLength(last, desiredMaxOutput);
     if (!overflow && !recoverableLength) return false;
@@ -334,25 +367,50 @@ export class ContextCompactor {
     const base = current.at(-1) === last ? current.slice(0, -1) : current.slice();
     if (!base.length || base.at(-1)?.role === 'assistant' || base.every(item => item.role === 'system')) return false;
     const before = estimatedContextTokens(base);
+    const beforeBytes = serializedPayloadBytes(base);
     this.host.meter.reset();
-    store.archiveContext(base, [...this.host.getThought().sources]);
-    const pruned = pruneToolResults(base, Math.min(2000, Math.floor(config.compaction.keepRecentTokens / 2)));
-    let shrunk = pruned.messages;
-    const runtime = this.host.runtimeContext(false);
-    const snapshot = runtimeMessage(runtimeUpdate(runtime)!);
-    const candidate = shrunk.slice();
-    const tail = candidate.at(-1);
-    if (!(tail?.role === 'user' && tail.content === snapshot.content)) candidate.push(snapshot);
-    try {
-      shrunk = await this.compact(candidate, budget, model, signal, undefined, 0);
-      this.host.setRuntimeSnapshot(runtime);
-    } catch (error) {
-      if (signal.aborted) throw error;
-      ensureCurrent(store, this.host.getThought(), signal);
+    let shrunk = base;
+    let foldedImages = 0;
+    let foldedMedia = 0;
+    if (payloadTooLarge) {
+      const folded = foldImages(shrunk, this.host.imageViewer, OMITTED_PAYLOAD_TOO_LARGE);
+      shrunk = folded.messages;
+      foldedImages = folded.changed;
+      foldedMedia = folded.media;
+    }
+    const afterFoldBytes = serializedPayloadBytes(shrunk);
+    const binaryDropSufficient = payloadTooLarge && (foldedImages > 0 || foldedMedia > 0) && afterFoldBytes <= beforeBytes * 0.7;
+    if (!binaryDropSufficient) {
+      const pruned = pruneToolResults(shrunk, Math.min(2000, Math.floor(config.compaction.keepRecentTokens / 2)));
+      if (pruned.changed) {
+        store.archiveContext(shrunk.filter((message, index) => pruned.messages[index] !== message), [...this.host.getThought().sources]);
+      }
+      shrunk = pruned.messages;
+      const runtime = this.host.runtimeContext(false);
+      const snapshot = runtimeMessage(runtimeUpdate(runtime)!);
+      const candidate = shrunk.slice();
+      const tail = candidate.at(-1);
+      if (!(tail?.role === 'user' && tail.content === snapshot.content)) candidate.push(snapshot);
+      try {
+        shrunk = await this.compact(candidate, budget, model, signal, undefined, 0, { excludeRecent: payloadTooLarge });
+        this.host.setRuntimeSnapshot(runtime);
+      } catch (error) {
+        if (signal.aborted) throw error;
+        ensureCurrent(store, this.host.getThought(), signal);
+      }
     }
     const after = estimatedContextTokens(shrunk);
-    if (after >= before) return false;
-    store.log('context_overflow_recovered', { runId: this.host.getRunId(), owner, reason: overflow ? 'overflow' : 'length', errorMessage: last.errorMessage, beforeTokens: before, afterTokens: after });
+    const afterBytes = serializedPayloadBytes(shrunk);
+    if (after >= before && (!payloadTooLarge || afterBytes >= beforeBytes)) return false;
+    store.log('context_overflow_recovered', {
+      runId: this.host.getRunId(),
+      owner,
+      reason: payloadTooLarge ? 'payload_too_large' : overflow ? 'overflow' : 'length',
+      errorMessage: last.errorMessage,
+      beforeTokens: before,
+      afterTokens: after,
+      ...(payloadTooLarge ? { beforeBytes, afterBytes, ...(foldedImages ? { foldedImages } : {}), ...(foldedMedia ? { foldedMedia } : {}) } : {}),
+    });
     applyShrunk(shrunk);
     await continueRun();
     return true;
@@ -392,8 +450,10 @@ export class ContextCompactor {
     this.background = job;
     job.promise = (async () => {
       ensureCurrent(store, job.thought, job.controller.signal);
-      store.archiveContext(original, [...job.thought.sources]);
       const pruned = pruneToolResults(original, Math.min(config.compaction.keepRecentTokens, budget));
+      if (pruned.changed) {
+        store.archiveContext(original.filter((message, index) => pruned.messages[index] !== message), [...job.thought.sources]);
+      }
       if (job.meter.measure(pruned.messages, modelRoute(model)).tokens <= limit) {
         this.background = undefined;
         meter.reset();

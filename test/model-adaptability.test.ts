@@ -40,7 +40,7 @@ import { getSnowlumaCatalog } from '../src/apps/snowluma/catalog.js';
 import { makeTestAppInstance } from './helpers.js';
 import { ActionNotDispatchedError } from '../src/platform.js';
 import { probeModel } from '../src/probe.js';
-import { config, createTools, event, fixture, textMsg } from './helpers.js';
+import { config, createTools, event, fixture, qqEvent, textMsg } from './helpers.js';
 
 const baseCustom: ModelConfig = {
   provider: 'my-gateway',
@@ -548,6 +548,213 @@ test('PiBrain recovers from a LiteLLM gateway rejecting an oversized request bef
     await f.brain.run(f.store.claim(10)!);
     assert.equal(f.store.event(evt.id)?.status, 'processed');
     assert.ok(f.store.logs(50).some(log => log.kind === 'context_overflow_recovered' && (log.data as any).reason === 'overflow'));
+  } finally { f.store.close(); }
+});
+
+test('PiBrain recovers from HTTP 413 Request Entity Too Large on image observations without resending images or bloating context_records', async () => {
+  // High-entropy ~45 KB JPEG so 2-4 images dominate the request payload bytes over the fixture's system+text context.
+  const rawPx = Buffer.allocUnsafe(300 * 300 * 3);
+  let rng = 123456789 >>> 0;
+  for (let i = 0; i < rawPx.length; i += 4) {
+    rng = (Math.imul(rng, 1664525) + 1013904223) >>> 0;
+    rawPx[i] = rng & 255;
+    if (i + 1 < rawPx.length) rawPx[i + 1] = (rng >>> 8) & 255;
+    if (i + 2 < rawPx.length) rawPx[i + 2] = (rng >>> 16) & 255;
+    if (i + 3 < rawPx.length) rawPx[i + 3] = (rng >>> 24) & 255;
+  }
+  const sampleJpeg = await sharp(rawPx, { raw: { width: 300, height: 300, channels: 3 } }).jpeg({ quality: 90 }).toBuffer();
+  const imageApp = defineApp({
+    apiVersion: 3,
+    id: 'test-photos',
+    name: 'Test Photos',
+    version: '1.0.0',
+    setup(ctx) {
+      ctx.images(evt => {
+        const count = Number((evt.payload as { photoCount?: number }).photoCount ?? 0);
+        return Array.from({ length: count }, (_, idx) => ({
+          label: `The following is image ${idx} from #${evt.id.slice(2, 10)}`,
+          autoView: true,
+          load: async () => ({ data: sampleJpeg, mimeType: 'image/jpeg' }),
+        }));
+      });
+    },
+  });
+  const f = fixture(undefined, undefined, undefined, () => [imageApp]);
+  f.cfg.compaction.keepRecentTokens = 200;
+  f.cfg.compaction.retries = 1;
+  try {
+    // Seed prior working context so older history exists (as in live runs).
+    event(f.store, 'Earlier chat message before the photos');
+    f.faux.setResponses([answer('Noted earlier chat.')]);
+    await f.brain.run(f.store.claim(10)!);
+
+    const rejected413 = '413: {"message":"litellm.APIError: APIError: OpenAIException - Request Entity Too Large\\n\\nLiteLLM: model group \'gemini-4-hydrogen\' failed with the error above and no fallback model group was found for it.","type":"invalid_request_error","param":null,"code":"413"}';
+    const photoEvt = f.store.receive(qqEvent({
+      key: 'photo-burst-1',
+      kind: 'message',
+      at: Date.now(),
+      text: '[image][image][image][image] 真好看吧',
+      groupId: 100,
+      actorId: 7,
+      payload: { photoCount: 4 },
+    }, f.store))!;
+
+    let calls = 0;
+    f.faux.setResponses([
+      context => {
+        calls++;
+        const imgs = context.messages.flatMap(m => Array.isArray(m.content) ? m.content.filter(b => b.type === 'image') : []);
+        assert.equal(imgs.length, 4);
+        return { ...answer(''), stopReason: 'error', errorMessage: rejected413 } as AssistantMessage;
+      },
+      context => {
+        calls++;
+        // Recovery must retry the thought directly with folded image placeholders (not a compaction call carrying raw images).
+        const lastText = JSON.stringify(context.messages.at(-1)?.content ?? '');
+        assert.doesNotMatch(lastText, /^"Internal working context consolidation:/);
+        const imgs = context.messages.flatMap(m => Array.isArray(m.content) ? m.content.filter(b => b.type === 'image') : []);
+        assert.equal(imgs.length, 0, '413 retry must fold inline images');
+        assert.match(JSON.stringify(context.messages), /view_event_image/);
+        return answer('Recovered cleanly after 413');
+      },
+    ]);
+
+    await f.brain.run(f.store.claim(10)!);
+    assert.equal(calls, 2);
+    assert.equal(f.store.event(photoEvt.id)?.status, 'processed');
+    const recovered = f.store.logs(50).find(log => log.kind === 'context_overflow_recovered');
+    assert.ok(recovered, 'expected context_overflow_recovered trace entry');
+    assert.equal((recovered.data as any).reason, 'payload_too_large');
+    assert.equal((recovered.data as any).foldedImages, 4);
+
+    // If a 413 retry still fails, failed retries must not archive raw image observations into context_records.
+    const beforeRecords = Number((f.store.db.prepare('SELECT count(*) AS n FROM context_records').get() as { n: number }).n);
+    const stuckEvt = f.store.receive(qqEvent({
+      key: 'photo-burst-stuck',
+      kind: 'message',
+      at: Date.now() + 1000,
+      text: '[image] still rejected',
+      groupId: 100,
+      actorId: 7,
+      payload: { photoCount: 2 },
+    }, f.store))!;
+    f.faux.setResponses([
+      { ...answer(''), stopReason: 'error', errorMessage: rejected413 } as AssistantMessage,
+      { ...answer(''), stopReason: 'error', errorMessage: rejected413 } as AssistantMessage,
+    ]);
+    await assert.rejects(f.brain.run(f.store.claim(10)!), /413/);
+    const afterRecords = Number((f.store.db.prepare('SELECT count(*) AS n FROM context_records').get() as { n: number }).n);
+    assert.equal(afterRecords, beforeRecords, 'failed 413 thought must not bloat context_records');
+    assert.equal(f.store.event(stuckEvt.id)?.status, 'processing');
+  } finally { f.store.close(); }
+});
+
+test('PiBrain proactively compresses multi-image requests to stay within total inline image byte budget', async () => {
+  // Generate 4 deterministic high-entropy 1400x1800 JPEGs (~1.0-1.3 MB raw each, passing single-image cap but >5 MB base64 combined).
+  const noisyPhotos = await Promise.all(
+    [1, 2, 3, 4].map(async seed => {
+      const w = 1400, h = 1800;
+      const raw = Buffer.allocUnsafe(w * h * 3);
+      let state = seed * 2654435761 >>> 0;
+      for (let i = 0; i < raw.length; i += 4) {
+        state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+        raw[i] = state & 255;
+        if (i + 1 < raw.length) raw[i + 1] = (state >>> 8) & 255;
+        if (i + 2 < raw.length) raw[i + 2] = (state >>> 16) & 255;
+        if (i + 3 < raw.length) raw[i + 3] = (state >>> 24) & 255;
+      }
+      return sharp(raw, { raw: { width: w, height: h, channels: 3 } }).jpeg({ quality: 85 }).toBuffer();
+    }),
+  );
+  const rawCombinedBase64 = noisyPhotos.reduce((sum, buf) => sum + buf.toString('base64').length, 0);
+  assert.ok(rawCombinedBase64 > 4_000_000, `expected fixture photos > 4 MB base64, got ${rawCombinedBase64}`);
+
+  const tinyPng = await sharp({ create: { width: 32, height: 32, channels: 3, background: { r: 20, g: 180, b: 90 } } }).png().toBuffer();
+  const tinyB64 = tinyPng.toString('base64');
+
+  const photoApp = defineApp({
+    apiVersion: 3,
+    id: 'test-hi-res',
+    name: 'Test Hi-Res',
+    version: '1.0.0',
+    setup(ctx) {
+      ctx.images(evt => {
+        const indices = (evt.payload as { photoIndices?: number[] }).photoIndices ?? [];
+        return indices.map((idx, pos) => ({
+          label: `The following is image ${pos} from #${evt.id.slice(2, 10)}`,
+          autoView: true,
+          load: async () => idx === -1
+            ? { data: tinyPng, mimeType: 'image/png' }
+            : { data: noisyPhotos[idx]!, mimeType: 'image/jpeg' },
+        }));
+      });
+    },
+  });
+  const f = fixture(undefined, undefined, undefined, () => [photoApp]);
+  f.cfg.limits.maxImages = 8;
+  try {
+    const evt = f.store.receive(qqEvent({
+      key: 'hi-res-burst',
+      kind: 'message',
+      at: Date.now(),
+      text: '[image][image][image][image][image]',
+      groupId: 100,
+      actorId: 7,
+      payload: { photoIndices: [0, 1, 2, 3, -1] },
+    }, f.store))!;
+    let seenImages = 0;
+    let totalImageB64 = 0;
+    let sawTinyUntouched = false;
+    f.faux.setResponses([
+      context => {
+        const imgs = context.messages.flatMap(m => Array.isArray(m.content) ? m.content.filter(b => b.type === 'image') : []);
+        seenImages = imgs.length;
+        for (const img of imgs) {
+          if (img.type === 'image') {
+            totalImageB64 += img.data.length;
+            if (img.data === tinyB64) sawTinyUntouched = true;
+          }
+        }
+        return answer('Saw all 5 photos cleanly.');
+      },
+    ]);
+    await f.brain.run(f.store.claim(10)!);
+    assert.equal(f.store.event(evt.id)?.status, 'processed');
+    assert.equal(seenImages, 5, 'all 5 images must remain visible to the model');
+    assert.ok(totalImageB64 <= 2_800_000, `total inline image base64 ${totalImageB64} exceeded 2,800,000 byte budget`);
+    assert.equal(sawTinyUntouched, true, 'small images below fair share should stay untouched');
+    assert.ok(f.store.logs(50).some(log => log.kind === 'context_images_resized'));
+  } finally { f.store.close(); }
+});
+
+test('PiBrain recovers from pure-text HTTP 413 by excluding the rejected recent tail during compaction', async () => {
+  const f = fixture();
+  f.cfg.compaction.keepRecentTokens = 200;
+  f.cfg.compaction.retries = 0;
+  try {
+    for (let i = 0; i < 2; i++) {
+      event(f.store, `Old topic ${i}: ` + 'detail '.repeat(120));
+      f.faux.setResponses([answer(call('qq_main__send_group_msg', { group_id: 100, message: textMsg(`Reply ${i}: ` + 'history '.repeat(120)) }))]);
+      await f.brain.run(f.store.claim(10)!);
+    }
+    const rejected413 = '413: {"message":"litellm.APIError: APIError: OpenAIException - Request Entity Too Large","type":"invalid_request_error","param":null,"code":"413"}';
+    const marker = 'UNIQUE_REJECTED_TAIL_MARKER_413';
+    const evt = event(f.store, `${marker} ` + 'word '.repeat(80));
+    f.faux.setResponses([
+      { ...answer(''), stopReason: 'error', errorMessage: rejected413 } as AssistantMessage,
+      context => {
+        assert.match(String(context.messages.at(-1)?.content), /^Internal working context consolidation:/);
+        assert.doesNotMatch(JSON.stringify(context.messages), new RegExp(marker), '413 compaction must exclude the rejected recent tail');
+        return answer('Compacted old topics without resending rejected tail.');
+      },
+      context => {
+        assert.match(JSON.stringify(context.messages), /Compacted old topics without resending rejected tail/);
+        return answer('Recovered after pure-text 413');
+      },
+    ]);
+    await f.brain.run(f.store.claim(10)!);
+    assert.equal(f.store.event(evt.id)?.status, 'processed');
+    assert.ok(f.store.logs(50).some(log => log.kind === 'context_overflow_recovered' && (log.data as any).reason === 'payload_too_large'));
   } finally { f.store.close(); }
 });
 

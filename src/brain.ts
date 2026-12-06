@@ -8,7 +8,7 @@ import type { Monitor } from './monitor.js';
 import type { EnvironmentEvent, Memory, Observation } from './domain.js';
 import { eventChat, ambientEvent, ownEvent } from './domain.js';
 import { Store, digest } from './store.js';
-import { normalizeImageBlocks } from './image.js';
+import { DEFAULT_MAX_REQUEST_IMAGE_BYTES, fitRequestImages, normalizeImageBlocks } from './image.js';
 import { ensureCurrent, FIND_TOOLS, isLookup, type ThoughtContext, type ToolSet } from './tools.js';
 import { stillViewer } from './tool-runtime.js';
 import { foldNoopCalls, foldReplies, portableMessages, TokenMeter, toModelMessages, type ContextCheckpoint } from './context.js';
@@ -157,6 +157,7 @@ export class PiBrain implements Brain {
       recordRequestFinished: (request, response, aborted) => this.recordRequestFinished(request, response, aborted),
       notifyCompacting: () => this.display(monitor => monitor.requestStarted('compacting')),
       runtimeContext: thinking => this.runtimeContext(thinking),
+      imageViewer: label => this.tools.plugins.imageViewer(label) ?? stillViewer(label),
     });
     const initialThinking = initialThinkingLevel(model, use.thinking.thinkingLevel ?? 'off');
     const mergeUsers = shouldMergeConsecutiveUsers(use.thinking, model);
@@ -226,6 +227,12 @@ export class PiBrain implements Brain {
         const update = runtimeUpdate(view, shown);
         if (update) messages.push(runtimeMessage(update));
         this.runtimeSnapshot = view;
+        const fitted = await fitRequestImages(messages, DEFAULT_MAX_REQUEST_IMAGE_BYTES, currentModel, signal);
+        if (fitted.changed) {
+          messages = fitted.messages;
+          store.log('context_images_resized', { runId: this.runId, owner, beforeBytes: fitted.beforeBytes, afterBytes: fitted.afterBytes, resized: fitted.resized });
+        }
+        ensureCurrent(store, this.thought, signal);
         const { budget } = this.budget(currentModel);
         const route = modelRoute(currentModel);
         // Main thoughts use the full budget while idle compaction runs separately.

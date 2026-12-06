@@ -1,4 +1,5 @@
 import sharp, { type Metadata } from 'sharp';
+import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import type { Api, ImageContent, Model, TextContent } from '@earendil-works/pi-ai';
 
 export interface ResolvedImageLimits {
@@ -12,6 +13,8 @@ const DEFAULT_MAX_WIDTH = 2000;
 const DEFAULT_MAX_HEIGHT = 2000;
 /** ~3.5 MB raw stays under ~4.67 MB base64, safely below Anthropic's 5 MB base64 image limit. */
 const DEFAULT_MAX_BYTES = 3_500_000;
+/** Keep total inline base64 images per model request comfortably below common 4-5 MB gateway/proxy HTTP body limits. */
+export const DEFAULT_MAX_REQUEST_IMAGE_BYTES = 2_800_000;
 const DEFAULT_JPEG_QUALITY = 80;
 const PASS_THROUGH_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp']);
 
@@ -20,13 +23,28 @@ function normalizeMime(mimeType: string): string {
   return clean === 'image/jpg' ? 'image/jpeg' : clean || 'image/jpeg';
 }
 
-export function resolveImageResizeOptions(model?: Pick<Model<Api>, 'inputLimits'>): ResolvedImageLimits {
+export function resolveImageResizeOptions(
+  model?: Pick<Model<Api>, 'inputLimits'>,
+  override?: Partial<ResolvedImageLimits>,
+): ResolvedImageLimits {
   const resize = model?.inputLimits?.images?.resize;
+  const clampMax = (base: number, a?: number, b?: number) => {
+    let out = base;
+    if (a && a > 0) out = Math.min(out, a);
+    if (b && b > 0) out = Math.min(out, b);
+    return out;
+  };
+  const baseQuality = resize?.jpegQuality && resize.jpegQuality >= 20 && resize.jpegQuality <= 100
+    ? resize.jpegQuality
+    : DEFAULT_JPEG_QUALITY;
+  const jpegQuality = override?.jpegQuality && override.jpegQuality >= 20 && override.jpegQuality <= 100
+    ? Math.min(baseQuality, override.jpegQuality)
+    : baseQuality;
   return {
-    maxWidth: resize?.maxWidth && resize.maxWidth > 0 ? Math.min(resize.maxWidth, DEFAULT_MAX_WIDTH) : DEFAULT_MAX_WIDTH,
-    maxHeight: resize?.maxHeight && resize.maxHeight > 0 ? Math.min(resize.maxHeight, DEFAULT_MAX_HEIGHT) : DEFAULT_MAX_HEIGHT,
-    maxBytes: resize?.maxBytes && resize.maxBytes > 0 ? Math.min(resize.maxBytes, DEFAULT_MAX_BYTES) : DEFAULT_MAX_BYTES,
-    jpegQuality: resize?.jpegQuality && resize.jpegQuality >= 20 && resize.jpegQuality <= 100 ? resize.jpegQuality : DEFAULT_JPEG_QUALITY,
+    maxWidth: clampMax(DEFAULT_MAX_WIDTH, resize?.maxWidth, override?.maxWidth),
+    maxHeight: clampMax(DEFAULT_MAX_HEIGHT, resize?.maxHeight, override?.maxHeight),
+    maxBytes: clampMax(DEFAULT_MAX_BYTES, resize?.maxBytes, override?.maxBytes),
+    jpegQuality,
   };
 }
 
@@ -186,10 +204,11 @@ export async function prepareModelImage(
   input: Buffer | Uint8Array,
   mimeType: string,
   model?: Pick<Model<Api>, 'inputLimits'>,
+  override?: Partial<ResolvedImageLimits>,
 ): Promise<PreparedImage> {
   const data = Buffer.isBuffer(input) ? input : Buffer.from(input);
   const mime = normalizeMime(mimeType);
-  const limits = resolveImageResizeOptions(model);
+  const limits = resolveImageResizeOptions(model, override);
 
   let meta: Metadata;
   try {
@@ -217,7 +236,7 @@ export async function prepareModelImage(
   }
 
   const qualities = [...new Set([limits.jpegQuality, 70, 55, 40])].filter(q => q <= limits.jpegQuality);
-  const scales = [1, 0.75, 0.5, 0.35];
+  const scales = [1, 0.75, 0.5, 0.35, 0.25];
 
   if (animated) {
     try {
@@ -283,4 +302,83 @@ export async function normalizeImageBlocks(
     }),
   );
   return { content: next, changed };
+}
+
+/**
+ * Keep total inline base64 images across a model request (single batch, steered observations, and tool results)
+ * within `maxTotalBase64Bytes`. Images below their water-filled fair share stay untouched; larger ones are
+ * recompressed to fit without mutating existing message objects.
+ */
+export async function fitRequestImages(
+  messages: AgentMessage[],
+  maxTotalBase64Bytes = DEFAULT_MAX_REQUEST_IMAGE_BYTES,
+  model?: Pick<Model<Api>, 'inputLimits'>,
+  signal?: AbortSignal,
+): Promise<{ messages: AgentMessage[]; changed: boolean; beforeBytes: number; afterBytes: number; resized: number }> {
+  const slots: { msgIndex: number; blockIndex: number; block: ImageContent; b64Len: number }[] = [];
+  let beforeBytes = 0;
+  for (let msgIndex = 0; msgIndex < messages.length; msgIndex++) {
+    const content = messages[msgIndex]!.content;
+    if (!Array.isArray(content)) continue;
+    for (let blockIndex = 0; blockIndex < content.length; blockIndex++) {
+      const block = content[blockIndex]!;
+      if (block.type !== 'image') continue;
+      const b64Len = block.data.length;
+      beforeBytes += b64Len;
+      slots.push({ msgIndex, blockIndex, block, b64Len });
+    }
+  }
+  if (!slots.length || beforeBytes <= maxTotalBase64Bytes) {
+    return { messages, changed: false, beforeBytes, afterBytes: beforeBytes, resized: 0 };
+  }
+
+  // Water-fill budget allocation: keep small images (stickers/faces) untouched and split remaining budget among large ones.
+  const sorted = [...slots].sort((a, b) => a.b64Len - b.b64Len);
+  let remaining = maxTotalBase64Bytes;
+  let left = sorted.length;
+  let perLargeBase64 = Math.floor(remaining / left);
+  const toCompress = new Set<typeof slots[number]>();
+  for (let i = 0; i < sorted.length; i++) {
+    const item = sorted[i]!;
+    const fair = Math.floor(remaining / left);
+    if (item.b64Len <= fair) {
+      remaining -= item.b64Len;
+      left--;
+    } else {
+      perLargeBase64 = Math.max(24_000, fair);
+      for (let j = i; j < sorted.length; j++) toCompress.add(sorted[j]!);
+      break;
+    }
+  }
+
+  const targetRawBytes = Math.max(16_000, Math.floor(perLargeBase64 * 0.75) - 1024);
+  const dimCap = targetRawBytes <= 100_000 ? 768 : targetRawBytes <= 250_000 ? 1024 : targetRawBytes <= 600_000 ? 1280 : DEFAULT_MAX_WIDTH;
+  const overrides: Partial<ResolvedImageLimits> = { maxWidth: dimCap, maxHeight: dimCap, maxBytes: targetRawBytes };
+
+  const replacements = new Map<number, Map<number, ImageContent>>();
+  let afterBytes = beforeBytes;
+  let resized = 0;
+  for (const slot of toCompress) {
+    signal?.throwIfAborted();
+    const raw = Buffer.from(slot.block.data, 'base64');
+    const prepared = await prepareModelImage(raw, slot.block.mimeType, model, overrides);
+    const nextB64 = prepared.data.toString('base64');
+    if (nextB64.length >= slot.b64Len) continue;
+    afterBytes -= slot.b64Len - nextB64.length;
+    resized++;
+    let byBlock = replacements.get(slot.msgIndex);
+    if (!byBlock) replacements.set(slot.msgIndex, byBlock = new Map());
+    byBlock.set(slot.blockIndex, { type: 'image', data: nextB64, mimeType: prepared.mimeType });
+  }
+
+  if (!resized) return { messages, changed: false, beforeBytes, afterBytes: beforeBytes, resized: 0 };
+  const nextMessages = messages.map((message, msgIndex) => {
+    const byBlock = replacements.get(msgIndex);
+    if (!byBlock || !Array.isArray(message.content)) return message;
+    return {
+      ...message,
+      content: message.content.map((block, blockIndex) => byBlock.get(blockIndex) ?? block),
+    } as AgentMessage;
+  });
+  return { messages: nextMessages, changed: true, beforeBytes, afterBytes, resized };
 }
