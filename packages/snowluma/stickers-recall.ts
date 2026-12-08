@@ -1,7 +1,32 @@
-import { errorText, type EnvironmentEvent } from '../../domain.js';
-import { closestLine, unit, type Line, type SemanticSource } from '../../embedding.js';
-import { adaptiveThreshold } from '../../recall.js';
+import {
+  closestLine,
+  errorText,
+  unit,
+  type AppEvent,
+  type EnvironmentEvent,
+  type Line,
+} from '../../src/app-sdk.js';
 import type { StickerSearchResult, StickerStore } from './stickers-store.js';
+
+export interface StickerSemanticSource {
+  readonly model: string;
+  embed(texts: string[], signal?: AbortSignal): Promise<Float32Array[]>;
+  queries(events: EnvironmentEvent[]): Float32Array[];
+}
+
+const ADAPTIVE_MIN_MEMORIES = 20;
+const ADAPTIVE_Z = 2.6;
+const ADAPTIVE_DROP = 0.09;
+const ADAPTIVE_RISE = 0.03;
+
+function adaptiveThreshold(similarities: number[], baseline: number): number {
+  if (similarities.length < ADAPTIVE_MIN_MEMORIES) return baseline;
+  const sorted = [...similarities].sort((a, b) => a - b);
+  const median = sorted[Math.floor(sorted.length / 2)]!;
+  const deviations = sorted.map(value => Math.abs(value - median)).sort((a, b) => a - b);
+  const mad = (deviations[Math.floor(deviations.length / 2)]! * 1.4826) || 0.04;
+  return Math.max(baseline - ADAPTIVE_DROP, Math.min(baseline + ADAPTIVE_RISE, median + ADAPTIVE_Z * mad));
+}
 
 const ADAPTIVE_MIN_STICKERS = 20;
 const ADAPTIVE_TOP_GAP = 0.09;
@@ -59,7 +84,7 @@ export class StickerRecall {
   constructor(
     config: Partial<StickerEmbeddingConfig>,
     private readonly saved: StickerStore,
-    private readonly semantics: SemanticSource,
+    private readonly semantics: StickerSemanticSource,
   ) {
     this.config = {
       stickerThreshold: config.stickerThreshold ?? DEFAULT_STICKER_EMBEDDING_CONFIG.stickerThreshold,
@@ -73,8 +98,8 @@ export class StickerRecall {
     for (const { emojiId, desc, line, vector } of this.saved.stickerVectors(this.semantics.model)) {
       this.stickers.set(emojiId, { desc, lines: [...this.stickers.get(emojiId)?.lines ?? [], { line, vector }] });
     }
-    this.unsubscribe = this.saved.store.subscribe(notice => {
-      if (notice.kind === 'action' && this.saved.changed(notice.action)) this.index();
+    this.unsubscribe = this.saved.subscribeActions(action => {
+      if (this.saved.changed(action)) this.index();
     });
     this.index();
   }
@@ -99,8 +124,8 @@ export class StickerRecall {
     };
   }
 
-  suggestions(events: readonly EnvironmentEvent[], exclude: ReadonlySet<string> = new Set(), now = Date.now()): StickerSuggestion[] {
-    const queries = this.semantics.queries([...events]);
+  suggestions(events: readonly (EnvironmentEvent | AppEvent)[], exclude: ReadonlySet<string> = new Set(), now = Date.now()): StickerSuggestion[] {
+    const queries = this.semantics.queries([...events] as EnvironmentEvent[]);
     if (!queries.length || !this.stickers.size) return [];
     const recent = this.saved.recentStickerUses(STICKER_COOLDOWN_WINDOW_MS, now);
     const entries = [...this.stickers.entries()];
@@ -212,7 +237,7 @@ export class StickerRecall {
         }
       } catch (error) {
         if (this.controller.signal.aborted) return;
-        this.saved.store.log('recall_error', { stage: 'sticker', emojiId, message: errorText(error) });
+        this.saved.logError('sticker', emojiId, errorText(error));
         const status = (error as { status?: number }).status;
         if (status === 400 || status === 413 || status === 422) {
           this.rejected.add(`${emojiId}:${desc}`);

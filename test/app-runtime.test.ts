@@ -2160,3 +2160,139 @@ test('explicitly configured instances default to enabled while defaultEnabled go
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('SDK v3 host capabilities expose timeZone, http, isolated history + subscription cleanup, semantics, and ADR-0008 recordAction', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'qiuyue-sdk-v3-caps-'));
+  const store = new Store(':memory:');
+  store.setSetting('legacy_cache', { warmed: true });
+  const host = new AppHost();
+  const seenUrls: string[] = [];
+  const seenSubA: string[] = [];
+  const seenSubB: string[] = [];
+  let ctxA!: Parameters<Parameters<typeof defineApp>[0]['setup']>[0];
+  let ctxB!: Parameters<Parameters<typeof defineApp>[0]['setup']>[0];
+
+  const makeCapApp = (capture: (ctx: typeof ctxA) => void, bucket: string[]) =>
+    defineApp({
+      id: 'cap-chat',
+      apiVersion: 3,
+      traits: { multiInstance: true, account: { platform: 'cap', required: true } },
+      setup(ctx) {
+        capture(ctx);
+        ctx.catalog({
+          version: '1.0',
+          actions: [
+            { name: 'post', readOnly: false, inputSchema: { type: 'object', properties: { text: { type: 'string' } } } },
+          ],
+          execute: async () => ({ ok: true }),
+        });
+        ctx.history.subscribeActions(action => { bucket.push(action.kind); });
+      },
+    });
+
+  const fakeSemantics = {
+    model: 'test-embed-v1',
+    embed: async (texts: string[]) => texts.map((_, i) => new Float32Array([i + 1, 0])),
+    queries: () => [new Float32Array([1, 0])],
+  };
+  const fakeFetch = async (url: string) => {
+    seenUrls.push(url);
+    return { data: Buffer.from('ok'), type: 'image/png', url };
+  };
+
+  try {
+    const instA = await createAppInstance({
+      instanceId: 'cap_a',
+      definition: makeCapApp(c => { ctxA = c; }, seenSubA),
+      settings: {},
+      permissions: { allow: '*', deny: [] },
+      account: { platform: 'cap', accountId: '101' },
+      directory: dir,
+      dataDirectory: join(dir, 'cap_a'),
+      store,
+      credential: () => undefined,
+      host,
+      timeZone: 'America/New_York',
+      actionsPerHour: 3,
+      semantics: fakeSemantics,
+      embedding: { threshold: 0.7, searchThreshold: 0.6, stickerThreshold: 0.65, stickerLimit: 4 },
+      fetchUrl: fakeFetch as any,
+    });
+    const instB = await createAppInstance({
+      instanceId: 'cap_b',
+      definition: makeCapApp(c => { ctxB = c; }, seenSubB),
+      settings: {},
+      permissions: { allow: '*', deny: [] },
+      account: { platform: 'cap', accountId: '202' },
+      directory: dir,
+      dataDirectory: join(dir, 'cap_b'),
+      store,
+      credential: () => undefined,
+      host,
+      timeZone: 'Asia/Tokyo',
+    });
+    host.install([instA, instB]);
+    await host.start();
+
+    assert.equal(ctxA.timeZone, 'America/New_York');
+    assert.equal(ctxB.timeZone, 'Asia/Tokyo');
+    assert.deepEqual(ctxA.history.legacySetting('legacy_cache'), { warmed: true });
+    const httpRes = await ctxA.http.fetch('https://example.com/a.png', { maxBytes: 1024, timeoutMs: 1000 });
+    assert.equal(httpRes.data.toString(), 'ok');
+    assert.deepEqual(seenUrls, ['https://example.com/a.png']);
+    assert.equal(ctxA.semantics?.model, 'test-embed-v1');
+    assert.equal(ctxA.semantics?.config.stickerLimit, 4);
+    assert.equal((await ctxA.semantics!.embed(['hello']))[0]![0], 1);
+    assert.equal(ctxB.semantics, undefined);
+
+    store.bindPlatformAccount('cap_a', { platform: 'cap', accountId: '101' });
+    store.bindPlatformAccount('cap_b', { platform: 'cap', accountId: '202' });
+    let dispatches = 0;
+    const first = await ctxA.recordAction('post', { text: 'hi' }, async () => { dispatches++; return { message_id: 77 }; }, { key: 'post-hi', conversation: 'cap:101:group:1' });
+    assert.equal(first.outcome.status, 'success');
+    assert.equal(first.reused, false);
+    const dup = await ctxA.recordAction('post', { text: 'hi' }, async () => { dispatches++; return { message_id: 88 }; }, { key: 'post-hi', conversation: 'cap:101:group:1' });
+    assert.equal(dup.reused, true);
+    assert.equal(dup.outcome.id, first.outcome.id);
+    assert.equal(dispatches, 1);
+    assert.equal(ctxA.history.hasSentMessage(77), true);
+    assert.equal(ctxB.history.hasSentMessage(77), false);
+
+    // Pre-dispatch ActionNotDispatchedError -> definite failed (ADR-0008), does not consume budget
+    const preFail = await ctxA.recordAction('post', { text: 'pre-fail' }, async () => {
+      throw new ActionNotDispatchedError('validation failed before network send');
+    });
+    assert.equal(preFail.outcome.status, 'failed');
+
+    // Post-dispatch transport error -> unknown outcome preserved (ADR-0008), consumes budget slot #2
+    const unknown = await ctxA.recordAction('post', { text: 'timeout' }, async () => {
+      throw new Error('socket hang up');
+    });
+    assert.equal(unknown.outcome.status, 'unknown');
+
+    // Budget exhausted (actionsPerHour: 3)
+    await assert.rejects(
+      ctxA.recordAction('post', { text: 'fourth' }, async () => ({ message_id: 99 })),
+      /rate limit/,
+    );
+
+    // Cross-instance history isolation
+    await ctxB.recordAction('post', { text: 'from-b' }, async () => ({ message_id: 200 }));
+    assert.ok(ctxA.history.actions().every(a => a.kind.startsWith('cap_a__') || a.kind.startsWith('app:cap_a:')));
+    assert.ok(ctxB.history.actions().every(a => a.kind.startsWith('cap_b__') || a.kind.startsWith('app:cap_b:')));
+    assert.equal(ctxB.history.actions({ operations: ['post'], status: 'success' }).length, 1);
+    assert.ok(seenSubA.length > 0 && seenSubA.every(kind => kind.includes('cap_a')));
+    assert.ok(seenSubB.length > 0 && seenSubB.every(kind => kind.includes('cap_b')));
+
+    // Subscription auto-cleanup on stop()
+    const countBeforeStop = seenSubB.length;
+    await instB.stop();
+    const { action: afterStop } = store.beginAction('cap-b-after', 'cap_b__post', { text: 'late' }, []);
+    store.finishAction(afterStop.id, 'success', { message_id: 201 });
+    assert.equal(seenSubB.length, countBeforeStop, 'subscribeActions listener must unsubscribe automatically on stop()');
+    await instA.stop();
+  } finally {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

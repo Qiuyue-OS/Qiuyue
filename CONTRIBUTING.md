@@ -27,10 +27,20 @@ Use the Node.js version specified in `.nvmrc`, then run the same checks as CI fr
 ```bash
 nvm use
 npm ci
-npm run sync:snowluma
 npm run check
 npm test
 npm run build
+npm run build:apps
+```
+
+To also check and test the optional isolated QQ (`snowluma`) package under `packages/snowluma/` (not part of default `npm ci`; see [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)):
+
+```bash
+npm --prefix packages/snowluma install
+npm --prefix packages/snowluma run sync
+npm --prefix packages/snowluma run check
+npm --prefix packages/snowluma run build
+npx tsx --test packages/snowluma/test/*.test.ts
 ```
 
 Run tests relevant to your change before the full checks. If you cannot complete a check, state the command, reason, and impact in the PR. Update generated API catalogs through the repository's synchronization scripts and check for unrelated changes.

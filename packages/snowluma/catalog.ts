@@ -1,16 +1,17 @@
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import type { TSchema } from 'typebox';
-import type {
-  AppCatalogAction,
-  AppCatalogFile,
-  AppCatalogSource,
-  AppPermissions,
-  JsonSchema,
-} from '../../app-sdk.js';
-import { formatAppToolName, permitsOperation, validateAppCatalog } from '../../app-manifest.js';
-import { conversationRef } from '../../identity.js';
-import { sanitizeToolSchema } from '../../schema.js';
+import {
+  conversationRef,
+  formatAppToolName,
+  permitsOperation,
+  sanitizeToolSchema,
+  validateAppCatalog,
+  type AppCatalogAction,
+  type AppCatalogFile,
+  type AppCatalogSource,
+  type AppPermissions,
+  type JsonSchema,
+} from '../../src/app-sdk.js';
 
 export interface SnowlumaActionDefinition {
   name: string;
@@ -18,7 +19,7 @@ export interface SnowlumaActionDefinition {
   summary?: string;
   readOnly: boolean;
   stream?: boolean;
-  inputSchema: TSchema;
+  inputSchema: JsonSchema;
   invariants: string[];
   returns?: string;
   returnsSchema?: Record<string, unknown>;
@@ -102,12 +103,19 @@ const forwardNewsItem = {
 };
 
 // Upstream definitions are local dependencies under their own license, not project source.
-// Both src/apps/snowluma/ and dist/apps/snowluma/ resolve this default to the checkout's ignored cache directory.
+// Resolves default catalog from sibling catalog.json, AppLoader snapshot parent, or checkout's ignored .qiuyue-cache/snowluma/.
 const catalogs = new Map<string, SnowlumaRawCatalog>();
 
 export function defaultSnowlumaCatalogPath(): string {
-  return process.env.QIUYUE_SNOWLUMA_CATALOG
-    || fileURLToPath(new URL('../../../.qiuyue-cache/snowluma/catalog.json', import.meta.url));
+  if (process.env.QIUYUE_SNOWLUMA_CATALOG) return process.env.QIUYUE_SNOWLUMA_CATALOG;
+  const sibling = fileURLToPath(new URL('./catalog.json', import.meta.url));
+  if (existsSync(sibling)) return sibling;
+  const cachePath = fileURLToPath(new URL('../../.qiuyue-cache/snowluma/catalog.json', import.meta.url));
+  if (existsSync(cachePath)) return cachePath;
+  // Also handle snapshot execution inside `<appsDir>/snowluma/.qiuyue-cache/<uuid>/index.mjs`
+  const appDirCatalog = fileURLToPath(new URL('../../catalog.json', import.meta.url));
+  if (existsSync(appDirCatalog)) return appDirCatalog;
+  return cachePath;
 }
 
 export function clearSnowlumaCatalogCache(): void {
@@ -141,7 +149,7 @@ export function getSnowlumaCatalog(file = defaultSnowlumaCatalogPath()): Snowlum
     rawText = readFileSync(file, 'utf8');
   } catch (error) {
     throw new Error(
-      'Cannot read the local SnowLuma catalog. See THIRD_PARTY_NOTICES.md, then run npm run sync:snowluma for permitted local use, or set QIUYUE_SNOWLUMA_CATALOG to an existing catalog file.',
+      'Cannot read the local SnowLuma catalog. See THIRD_PARTY_NOTICES.md and packages/snowluma/README.md, then run npm --prefix packages/snowluma run sync for permitted local use, or set QIUYUE_SNOWLUMA_CATALOG to an existing catalog file.',
       { cause: error },
     );
   }
@@ -204,7 +212,7 @@ export function normalizeSnowlumaActionSchema(action: Pick<SnowlumaActionDefinit
     }
   }
   const normalized = changed ? { ...schema, properties: nextProps } : action.inputSchema;
-  return sanitizeToolSchema(normalized as TSchema) as JsonSchema;
+  return sanitizeToolSchema(normalized as any) as JsonSchema;
 }
 
 export function normalizeSnowlumaCatalogSource(rawSource: Record<string, unknown>): AppCatalogSource {
@@ -372,7 +380,7 @@ export function buildSnowlumaCatalogActions(
             description: `Description of the image as actually seen and its suitable emotional or conversational use, set with ${q('modify_custom_face')} once the save succeeds`,
           },
         },
-      } as TSchema) as JsonSchema;
+      } as any) as JsonSchema;
     }
 
     const extraUsage = usageNotes[action.name];

@@ -1,4 +1,4 @@
-import type { AppManifest } from '../../app-sdk.js';
+import type { AppManifest } from '../../src/app-sdk.js';
 
 export interface SnowlumaFeatures {
   stickers: boolean;

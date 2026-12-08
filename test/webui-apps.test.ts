@@ -16,6 +16,7 @@ import { contextIdentity } from '../src/brain.js';
 import { LifeRuntime } from '../src/runtime.js';
 import { Store } from '../src/store.js';
 import { handleControl, serveControl } from '../src/control.js';
+import { createMockQqRegistration, installStaticMockQqApp } from './mock-qq-app.js';
 
 const token = 'apps-phase5-test-token-0123456789';
 const packagesDir = fileURLToPath(new URL('../packages/', import.meta.url));
@@ -30,9 +31,22 @@ async function withAppsPage(
   configMutator?: (base: Record<string, any>) => Record<string, any>,
 ) {
   const dir = mkdtempSync(join(tmpdir(), 'qiuyue-webui-apps-'));
+  installStaticMockQqApp(join(dir, 'apps'));
   const base = JSON.parse(readFileSync(new URL('../config.example.json', import.meta.url), 'utf8'));
   base.apps.discord_main.enabled = false;
-  base.apps.qq_main.enabled = true;
+  base.apps.qq_main = {
+    app: 'snowluma',
+    enabled: true,
+    accountId: '123456789',
+    tokenEnv: 'SNOWLUMA_TOKEN',
+    tools: { allow: '*', deny: [] },
+    settings: {
+      url: 'ws://127.0.0.1:3001',
+      groups: [],
+      maxStreamBytes: 32_000_000,
+      features: { stickers: true, faces: true, qzoneShare: true },
+    },
+  };
   writeFileSync(join(dir, base.personaFile), 'Qiuyue, a thoughtful digital life.\n');
   const finalConfig = configMutator ? configMutator(base) : base;
   const configPath = join(dir, 'config.json');
@@ -114,7 +128,7 @@ test('GET /api/apps lists built-in + external templates and instances without ex
   assert.equal(body.appReloadTimeoutMs, 120_000);
   assert.ok(typeof body.configHash === 'string' && body.configHash.length === 64);
 
-  // Templates include all 7 built-ins + 2 valid external apps
+  // Templates include all 6 built-ins + 3 valid external apps (mock snowluma, bilibili, voice-tts)
   const templateIds = body.templates.map((tpl: any) => tpl.id);
   for (const id of ['snowluma', 'telegram', 'discord', 'drawing', 'gallery', 'web-reader', 'web-search', 'bilibili', 'voice-tts']) {
     assert.ok(templateIds.includes(id), `template ${id} discovered`);
@@ -134,7 +148,7 @@ test('GET /api/apps lists built-in + external templates and instances without ex
   // Configured instances + auto-enabled unconfigured singletons (`gallery` omitted below!)
   const qq = body.instances.find((i: any) => i.instanceId === 'qq_main');
   assert.equal(qq.appId, 'snowluma');
-  assert.equal(qq.origin, 'builtin');
+  assert.equal(qq.origin, 'external');
   assert.equal(qq.category, 'chat');
   assert.equal(qq.enabled, true);
   assert.equal(qq.essential, true);
@@ -400,15 +414,17 @@ test('POST /api/apps/reload enforces offline 409 and returns structured hot vs r
   const social = { execute: async () => ({}) };
   const registry = new AppRegistry({
     appsDirectory: cfg.appsDirectory,
-    builtins: createBuiltinAppRegistrations({
-      store,
-      host,
-      snowluma: { social },
-      embedding: cfg.embedding,
-      defaultGalleryDir: () => resolveDefaultGalleryDirectory(cfg),
-      timeZone: cfg.timeZone,
-      actionsPerHour: cfg.limits.actionsPerHour,
-    }),
+    builtins: [
+      ...createBuiltinAppRegistrations({
+        store,
+        host,
+        embedding: cfg.embedding,
+        defaultGalleryDir: () => resolveDefaultGalleryDirectory(cfg),
+        timeZone: cfg.timeZone,
+        actionsPerHour: cfg.limits.actionsPerHour,
+      }),
+      createMockQqRegistration({ social }),
+    ],
   });
   const thought = { generation: 0, sources: new Set<string>(), triggers: new Set<string>(), lifeOnly: false };
   const tools = createTools(cfg, store, () => thought, undefined, host);

@@ -527,6 +527,22 @@ test('gallery inherits drawing dir by default, supports explicit dir override, a
       directory: dir,
       dataDirectory: join(dir, 'data/apps/gallery'),
       signal: new AbortController().signal,
+      timeZone: 'Asia/Shanghai',
+      http: {
+        fetch: async () => { throw new Error('unexpected http.fetch'); },
+        fetchImage: async () => { throw new Error('unexpected http.fetchImage'); },
+      },
+      history: {
+        event: () => undefined,
+        messageById: () => undefined,
+        hasSentMessage: () => false,
+        latestConversationMessage: () => undefined,
+        lastSuccessfulAction: () => undefined,
+        actions: () => [],
+        subscribeActions: () => () => {},
+        legacySetting: (_k, fb) => fb,
+      },
+      recordAction: async () => { throw new Error('unexpected recordAction'); },
       credential: () => undefined,
       log: () => {},
       storage: { get: () => undefined, set: () => {} },
@@ -1029,6 +1045,22 @@ test('drawing resolves credentials via ctx.tokenEnv/apiKeyEnv/MODEL_API_KEY and 
       directory: tmpdir(),
       dataDirectory: tmpdir(),
       signal: new AbortController().signal,
+      timeZone: 'Asia/Shanghai',
+      http: {
+        fetch: async () => { throw new Error('unexpected http.fetch'); },
+        fetchImage: async () => { throw new Error('unexpected http.fetchImage'); },
+      },
+      history: {
+        event: () => undefined,
+        messageById: () => undefined,
+        hasSentMessage: () => false,
+        latestConversationMessage: () => undefined,
+        lastSuccessfulAction: () => undefined,
+        actions: () => [],
+        subscribeActions: () => () => {},
+        legacySetting: <T>(_k: string, fb?: T) => fb,
+      },
+      recordAction: async () => { throw new Error('unexpected recordAction'); },
       credential: (name: string) => (name === 'INSTANCE_IMAGE_TOKEN' ? 'tok-from-ctx' : undefined),
       log: () => {},
       storage: { get: <T>(_k: string, fb?: T) => fb, set: () => {} },
@@ -1332,6 +1364,22 @@ test('web-search calls mock search endpoint with credential from ctx.credential 
       directory: dir,
       dataDirectory: join(dir, 'data/apps/web-search'),
       signal: new AbortController().signal,
+      timeZone: 'Asia/Shanghai',
+      http: {
+        fetch: async () => { throw new Error('unexpected http.fetch'); },
+        fetchImage: async () => { throw new Error('unexpected http.fetchImage'); },
+      },
+      history: {
+        event: () => undefined,
+        messageById: () => undefined,
+        hasSentMessage: () => false,
+        latestConversationMessage: () => undefined,
+        lastSuccessfulAction: () => undefined,
+        actions: () => [],
+        subscribeActions: () => () => {},
+        legacySetting: (_k, fb) => fb,
+      },
+      recordAction: async () => { throw new Error('unexpected recordAction'); },
       credential: name => secrets[name],
       log: () => {},
       storage: { get: () => undefined, set: () => {} },
@@ -1389,7 +1437,7 @@ test('web-search calls mock search endpoint with credential from ctx.credential 
   }
 });
 
-test('createStaticBuiltinRegistrations registers all 7 built-in apps offline with valid catalogs', () => {
+test('createStaticBuiltinRegistrations registers all 6 built-in apps offline with valid catalogs', () => {
   const registry = new AppRegistry({ builtins: createStaticBuiltinRegistrations() });
   assert.deepEqual(registry.diagnostics(), []);
   assert.deepEqual(

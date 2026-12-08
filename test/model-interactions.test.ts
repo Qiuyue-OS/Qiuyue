@@ -88,13 +88,13 @@ test('a deferred tool is asked for, declared in place without changing the reque
       assert.deepEqual(request.body.generation_config, { thinking_level: 'medium', thinking_summaries: 'auto', max_output_tokens: 8192 });
       // The tool that loads the others is the API's client-side tool search; the deferred ones are listed in the instructions and not declared.
       assert.deepEqual([declared(request, 'find_tools').type, declared(request, 'find_tools').execution], ['tool_search', 'client']);
-      assert.match(request.body.system_instruction, /Tools loaded on demand\.[^\n]*\n(- [^\n]+\n)*- qq_main__get_group_honor_info: 获取群荣誉信息/);
+      assert.match(request.body.system_instruction, /Tools loaded on demand\.[^\n]*\n(- [^\n]+\n)*- qq_main__get_group_honor_info: Fetch QQ group honor info\./);
       assert.equal(declared(request, 'qq_main__get_group_honor_info'), undefined);
       for (const name of ['qq_main__send_group_msg', 'set_activity', 'remember']) assert.equal(declared(request, name).type, 'function', name);
       // The instructions name an activity's tools, and a model calls what it is told of by name, so those are declared from the start.
-      assert.match(request.body.system_instruction, /Available tools: qq_main__set_group_sign/);
-      assert.equal(declared(request, 'qq_main__set_group_sign').type, 'function');
-      assert.doesNotMatch(request.body.system_instruction, /- qq_main__set_group_sign:/);
+      assert.match(request.body.system_instruction, /Available tools: qq_main__set_self_longnick/);
+      assert.equal(declared(request, 'qq_main__set_self_longnick').type, 'function');
+      assert.doesNotMatch(request.body.system_instruction, /- qq_main__set_self_longnick:/);
       // Loading leaves the request's tool list, and so the cached prefix, as it was.
       assert.deepEqual(request.body.tools, requests[0]!.body.tools);
       assert.equal(request.body.input[0].type, 'user_input');
@@ -256,23 +256,26 @@ test('tools wait to be asked for only under a model that can take them mid-conve
     assert.match(plain.current().find(item => item.name === 'find_tools')!.description, /Every tool is already callable/);
 
     cfg.model = interactionsModel;
+    cfg.apps.qq_main!.enabled = false;
+    cfg.apps.discord_main!.enabled = true;
+    cfg.apps.discord_main!.accountId = '900000000000000001';
     const tools = createTools(cfg, store, { execute: async () => ({}) }, thoughtContext);
     const waiting = names(tools.deferred());
-    assert.ok(tools.loading.enabled && waiting.length > 150 && waiting.every(name => name.startsWith('qq_main__')));
+    assert.ok(tools.loading.enabled && waiting.length >= 20 && waiting.every(name => name.startsWith('discord_main__')));
     assert.deepEqual(names(tools.declared()), names(tools.current()).filter(name => !waiting.includes(name)));
-    assert.equal(tools.deferred().find(item => item.name === 'qq_main__get_group_honor_info')!.summary, '获取群荣誉信息');
+    assert.ok(tools.deferred().find(item => item.name === 'discord_main__crosspostMessage')?.summary);
     const find = async (set: typeof tools, asked: string[]) => JSON.parse(((await set.current().find(item => item.name === 'find_tools')!.execute('find', { names: asked })).content[0] as { text: string }).text);
-    const answer = await find(tools, ['get_group_honor_info', 'qq_main__send_group_msg']);
-    assert.deepEqual(answer.tools.map((item: any) => [item.name, item.status]), [['qq_main__get_group_honor_info', 'loaded'], ['qq_main__send_group_msg', 'available']]);
+    const answer = await find(tools, ['crosspostMessage', 'discord_main__createMessage']);
+    assert.deepEqual(answer.tools.map((item: any) => [item.name, item.status]), [['discord_main__crosspostMessage', 'loaded'], ['discord_main__createMessage', 'available']]);
     assert.match(answer.note, /callable from your next step/);
-    assert.equal((await find(tools, ['qq_main__get_group_honor_info'])).tools[0].status, 'available');
-    assert.ok(names(tools.declared()).includes('qq_main__get_group_honor_info'));
+    assert.equal((await find(tools, ['discord_main__crosspostMessage'])).tools[0].status, 'available');
+    assert.ok(names(tools.declared()).includes('discord_main__crosspostMessage'));
     // The list in the instructions does not change as tools are loaded, or the prompt would.
     assert.deepEqual(names(tools.deferred()), waiting);
-    assert.deepEqual([tools.loading.add('qq_main__get_group_info'), tools.loading.add('qq_main__get_group_info'), tools.loading.add('remember'), tools.loading.add('nothing')], [true, false, false, false]);
+    assert.deepEqual([tools.loading.add('discord_main__deleteUserReaction'), tools.loading.add('discord_main__deleteUserReaction'), tools.loading.add('remember'), tools.loading.add('nothing')], [true, false, false, false]);
     // A restored context has loaded what it declares; a new one, nothing.
-    tools.loading.restore(['remember', 'qq_main__get_group_member_list', 'gone']);
-    assert.deepEqual(names(tools.declared()).filter(name => waiting.includes(name)), ['qq_main__get_group_member_list']);
+    tools.loading.restore(['remember', 'discord_main__deleteAllReactions', 'gone']);
+    assert.deepEqual(names(tools.declared()).filter(name => waiting.includes(name)), ['discord_main__deleteAllReactions']);
     tools.loading.restore([]);
     assert.equal(names(tools.declared()).some(name => waiting.includes(name)), false);
 
@@ -327,10 +330,26 @@ test('Pi\'s transports declare a loaded tool in place for Anthropic and OpenAI R
   geminiCfg.model = { ...base, id: 'gemini-4-pro', api: 'google-generative-ai' };
   const store = new Store(':memory:');
   try {
-    const tools = createTools(geminiCfg, store, { execute: async () => ({}) }, () => ({ generation: 0, sources: new Set<string>(), triggers: new Set<string>(), lifeOnly: false }));
+    const host = new AppHost();
+    const bigCatalog = defineApp({
+      id: 'bigcat',
+      apiVersion: 3,
+      traits: { multiInstance: true, account: { platform: 'big', required: true } },
+      setup(ctx) {
+        const actions = Array.from({ length: 180 }, (_, i) => ({
+          name: i === 0 ? 'send_msg' : `op_${i}`,
+          summary: `Operation ${i}`,
+          readOnly: i > 0,
+          inputSchema: { type: 'object', properties: {} },
+        }));
+        ctx.catalog({ version: '1.0', actions, frequent: ['send_msg'], execute: async () => ({}) });
+      },
+    });
+    host.install([makeTestAppInstance(bigCatalog, { instanceId: 'big_main', account: { platform: 'big', accountId: '1' }, store, host })]);
+    const tools = createTools(geminiCfg, store, { execute: async () => ({}) }, () => ({ generation: 0, sources: new Set<string>(), triggers: new Set<string>(), lifeOnly: false }), undefined, host);
     assert.equal(tools.loading.enabled, true);
     assert.ok(tools.declared().length < 128 && tools.deferred().length > 150);
-    assert.equal(tools.loading.add('qq_main__get_group_info'), true);
-    assert.ok(tools.declared().some(item => item.name === 'qq_main__get_group_info'));
+    assert.equal(tools.loading.add('big_main__op_42'), true);
+    assert.ok(tools.declared().some(item => item.name === 'big_main__op_42'));
   } finally { store.close(); }
 });

@@ -4,7 +4,7 @@ import { dirname, join } from 'node:path';
 import { APPS, packageApp } from '../packages/build.mjs';
 import type { AppHost } from '../src/app-host.js';
 import type { AppInstanceEntryConfig, AppsRuntimeConfig } from '../src/app-manager.js';
-import type { SnowLumaClientLike, SnowlumaClientFactoryOptions } from '../src/apps/snowluma/index.js';
+import type { MockQqClientLike, MockQqClientFactoryOptions } from './mock-qq-app.js';
 
 export const PACKAGED_APP_IDS: readonly string[] = APPS;
 
@@ -222,7 +222,7 @@ export function asToolsHost(host: AppHost): any {
 export function makeMockSnowlumaClientFactory(
   handler: (instanceId: string, action: string, params: Record<string, unknown>) => Promise<unknown>,
 ) {
-  return (options: SnowlumaClientFactoryOptions): SnowLumaClientLike => {
+  return (options: MockQqClientFactoryOptions): MockQqClientLike => {
     let connected = false;
     return {
       get isConnected() { return connected; },

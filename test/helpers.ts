@@ -4,9 +4,12 @@ import { AppHost, createAppInstanceSync, type AppRuntimeInstance } from '../src/
 import { AppRegistry } from '../src/app-registry.js';
 import type { AppDefinition, AppPublishEvent } from '../src/app-sdk.js';
 import { createBuiltinAppRegistrations, type BuiltinAppRuntimeDeps } from '../src/apps/index.js';
-import { getSnowlumaCatalog } from '../src/apps/snowluma/catalog.js';
-import { normalizeSnowlumaEvent } from '../src/apps/snowluma/client.js';
-import { createSnowlumaApp } from '../src/apps/snowluma/index.js';
+import {
+  MOCK_QQ_ACTION_NAMES,
+  createMockQqApp,
+  createMockQqRegistration,
+  normalizeMockQqEvent,
+} from './mock-qq-app.js';
 import { loadConfig, resolveDefaultGalleryDirectory } from '../src/config.js';
 import { conversationRef, personRef } from '../src/identity.js';
 import { Store } from '../src/store.js';
@@ -26,9 +29,19 @@ export function config() {
   // Prompt-pressure fixtures must not depend on the length of the editable example persona.
   value.persona = 'Qiuyue, a virtual singer with her own interests and daily life.';
   value.apps.discord_main!.enabled = false;
-  value.apps.qq_main!.enabled = true;
-  value.apps.qq_main!.accountId = '900';
-  value.apps.qq_main!.settings.groups = [100, 200];
+  value.apps.qq_main = {
+    app: 'snowluma',
+    enabled: true,
+    accountId: '900',
+    tokenEnv: 'SNOWLUMA_TOKEN',
+    tools: { allow: '*', deny: [] },
+    settings: {
+      url: 'ws://127.0.0.1:3001',
+      groups: [100, 200],
+      maxStreamBytes: 32_000_000,
+      features: { stickers: true, faces: true, qzoneShare: true },
+    },
+  };
   value.apps['web-reader']!.enabled = false;
   value.apps['web-search']!.enabled = false;
   value.limits.tickMs = 10000;
@@ -152,7 +165,7 @@ export function fixture(
         instances.push(
           createAppInstanceSync({
             instanceId: 'qq_main',
-            definition: createSnowlumaApp({
+            definition: createMockQqApp({
               store,
               social: adapter,
               semantics: recall,
@@ -252,7 +265,7 @@ export function normalizeQqInbound(
   sent: (id: number) => boolean = () => false,
   instanceId = 'qq_main',
 ): InboundEvent | undefined {
-  const published = normalizeSnowlumaEvent(raw, accountId, sent);
+  const published = normalizeMockQqEvent(raw, accountId, sent);
   if (!published) return undefined;
   return toPublishedInboundEvent(published, { platform: 'qq', accountId }, instanceId);
 }
@@ -294,17 +307,19 @@ export function createPlugins(
   extraDeps?: Partial<BuiltinAppRuntimeDeps>,
 ): AppHost {
   const host = new AppHost();
-  const registrations = createBuiltinAppRegistrations({
-    store,
-    host,
-    semantics,
-    embedding: cfg.embedding,
-    timeZone: cfg.timeZone,
-    actionsPerHour: cfg.limits.actionsPerHour,
-    defaultGalleryDir: () => resolveDefaultGalleryDirectory(cfg),
-    ...(social ? { snowluma: { social } } : {}),
-    ...extraDeps,
-  });
+  const registrations = [
+    ...createBuiltinAppRegistrations({
+      store,
+      host,
+      semantics,
+      embedding: cfg.embedding,
+      timeZone: cfg.timeZone,
+      actionsPerHour: cfg.limits.actionsPerHour,
+      defaultGalleryDir: () => resolveDefaultGalleryDirectory(cfg),
+      ...extraDeps,
+    }),
+    createMockQqRegistration(social ? { social } : {}),
+  ];
   const registry = new AppRegistry({ builtins: registrations });
   const regById = new Map(registrations.map(reg => [reg.manifest.id, reg]));
   const instances: AppRuntimeInstance[] = [];
@@ -357,7 +372,7 @@ export function createTools(
 /** Record a native fixture action with its canonical account and conversation. */
 export function beginAction(store: Store, ...values: Parameters<Store['beginAction']>) {
   let [key, kind, args, sources, triggers, limit, conversation] = values;
-  if (getSnowlumaCatalog().actions.some(action => action.name === kind) || kind === 'share_qzone_post' || kind === 'share_qzone_feed') {
+  if (MOCK_QQ_ACTION_NAMES.has(kind) || kind === 'share_qzone_post' || kind === 'share_qzone_feed') {
     kind = `qq_main__${kind}`;
   }
   if (!conversation && kind.startsWith('qq_main__') && (args.group_id != null || args.user_id != null)) {

@@ -18,6 +18,7 @@ import { AppRegistry } from '../src/app-registry.js';
 import { createBuiltinAppRegistrations } from '../src/apps/index.js';
 import { DrawingLibrary } from '../src/apps/gallery/store.js';
 import { Store } from '../src/store.js';
+import { installStaticMockQqApp } from './mock-qq-app.js';
 
 const cliUrl = new URL('../src/cli.ts', import.meta.url).pathname;
 
@@ -62,9 +63,7 @@ test('config.example.json loads cleanly and validates unified apps, multi-instan
   assert.equal(example.apps.discord_main?.accountId, '1234567890123456789');
   assert.equal(example.apps.telegram_main?.app, 'telegram');
   assert.equal(example.apps.telegram_main?.enabled, false);
-  assert.equal(example.apps.qq_main?.app, 'snowluma');
-  assert.equal(example.apps.qq_main?.enabled, false);
-  assert.equal(example.apps.qq_main?.accountId, '123456789');
+  assert.equal(example.apps.qq_main, undefined);
   assert.equal(example.apps.gallery?.enabled, true);
   assert.equal(example.apps['web-reader']?.enabled, true);
   assert.equal(example.apps['web-search']?.enabled, true);
@@ -74,6 +73,15 @@ test('config.example.json loads cleanly and validates unified apps, multi-instan
     const base = JSON.parse(readFileSync(examplePath, 'utf8'));
     writeFileSync(join(dir, base.personaFile), 'Qiuyue');
     const appsDir = join(dir, 'apps');
+    installStaticMockQqApp(appsDir);
+    const qqBase = {
+      app: 'snowluma',
+      enabled: false,
+      accountId: '123456789',
+      tokenEnv: 'SNOWLUMA_TOKEN',
+      tools: { allow: '*', deny: [] },
+      settings: { url: 'ws://127.0.0.1:3001', groups: [100], maxStreamBytes: 32_000_000, features: { stickers: true, faces: true, qzoneShare: true } },
+    };
     const extDir = join(appsDir, 'demo-ext');
     mkdirSync(extDir, { recursive: true });
     // ADR-0020: loadConfig must NEVER execute external index.mjs!
@@ -115,7 +123,7 @@ test('config.example.json loads cleanly and validates unified apps, multi-instan
     const ok = load({
       apps: {
         ...base.apps,
-        qq_main: { ...base.apps.qq_main, tools: { allow: '*', deny: ['delete_msg', 'share_qzone_post', 'view_face'] } },
+        qq_main: { ...qqBase, tools: { allow: '*', deny: ['delete_msg', 'share_qzone_post', 'view_face'] } },
         discord_main: {
           app: 'discord',
           enabled: true,
@@ -176,7 +184,7 @@ test('config.example.json loads cleanly and validates unified apps, multi-instan
     }));
 
     // Static catalog.json tools.allow / tools.deny validation (both built-in and external)
-    assert.throws(() => load({ apps: { qq_main: { ...base.apps.qq_main, tools: { allow: ['not_a_real_op'], deny: [] } } } }), /Unknown operation/);
+    assert.throws(() => load({ apps: { qq_main: { ...qqBase, tools: { allow: ['not_a_real_op'], deny: [] } } } }), /Unknown operation/);
     assert.throws(() => load({ apps: { demo_1: { app: 'demo-ext', accountId: '987654321', tools: { allow: '*', deny: ['unknown_ext_op'] } } } }), /Unknown operation/);
 
     // configSchema validation & credential env var pattern
@@ -193,6 +201,7 @@ test('CLI apps migrate --config converts legacy configs with loadConfig verifica
   const dir = mkdtempSync(join(tmpdir(), 'qiuyue-cli-migrate-'));
   try {
     const example = JSON.parse(readFileSync(new URL('../config.example.json', import.meta.url), 'utf8'));
+    installStaticMockQqApp(join(dir, 'apps'));
     writeFileSync(join(dir, 'persona.md'), 'Qiuyue');
     const dbPath = join(dir, 'data', 'life.sqlite');
     mkdirSync(join(dir, 'data'), { recursive: true });

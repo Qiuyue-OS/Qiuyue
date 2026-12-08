@@ -12,12 +12,12 @@ A locally hosted digital life with a persistent persona and memory:
 - **Autonomous socializing:** Treats incoming messages as environmental perceptions, deciding on its own when to chime in, react, send images, or stay silent—and preempts unfinished thoughts when new replies arrive.
 - **Grounded growth:** Builds on the operator's core persona through independent reviews, learning group norms, expression habits, and impressions from real interaction evidence without self-reinforcing loops.
 - **Personal life:** Carries pursuits across days, spends quiet stretches browsing online feeds, communities, and the web or curating its own drawing gallery, and schedules its own sleep and rest.
-- **Unified native apps:** Ships pre-installed apps for Discord, Telegram, optional QQ (SnowLuma, with consolidated stickers, system faces, and Qzone sharing), drawing, gallery, and web tools alongside hot-reloadable external apps (`npm run build:apps`)—all sharing one contract, per-instance credentials, and operation permissions.
+- **Unified native apps:** Ships 6 pre-installed built-in apps (`discord`, `telegram`, `drawing`, `gallery`, `web-reader`, `web-search`) alongside optional external apps (`npm run build:apps`, plus isolated optional packages such as [`packages/snowluma/`](packages/snowluma/))—all sharing one contract, per-instance credentials, and operation permissions.
 - **Local control:** Separates social requests from runtime management, with a live TUI and standalone WebUI for status, unified Apps & accounts management, separate thinking/review/compaction models, and provenance-aware memory editing.
 
 ## Quick start
 
-The steps below use Discord through the built-in `discord` app (official Gateway v10 & REST API v10). For Telegram, optional QQ (`snowluma`, requires a local catalog sync), multiple accounts, or optional external apps (`npm run build:apps`), see [Apps](docs/apps.md). Existing installations upgrading from legacy configs should follow the [offline migration instructions](docs/apps.md#offline-migration) (`apps migrate`) before starting the new version.
+The steps below use Discord through the built-in `discord` app (official Gateway v10 & REST API v10). For Telegram, multiple accounts, or optional external apps (`npm run build:apps`, including isolated optional QQ via [`packages/snowluma/`](packages/snowluma/) outside default `npm ci`), see [Apps](docs/apps.md). Existing installations upgrading from legacy configs should follow the [offline migration instructions](docs/apps.md#offline-migration) (`apps migrate`) before starting the new version.
 
 ### 1. Prepare the environment
 
@@ -40,7 +40,7 @@ npm run dev -- models openai
 
 Replace `openai` with your provider when listing models, then edit:
 
-- **`config.json`:** Set `apps.discord_main.accountId` to your Discord bot's 64-bit Snowflake ID string and fill in `model.provider` / `model.id`. Set `personaFile` to `persona.md`. Optionally restrict observed servers with `apps.discord_main.settings.allowGuildIds` (empty observes all joined servers; DMs are always observed). To use Telegram or optional QQ (`snowluma`) instead, enable `apps.telegram_main` or `apps.qq_main` (see [Apps](docs/apps.md)). `uiLanguage` defaults to `"en"` (set `"zh"` for a Chinese management interface).
+- **`config.json`:** Set `apps.discord_main.accountId` to your Discord bot's 64-bit Snowflake ID string and fill in `model.provider` / `model.id`. Set `personaFile` to `persona.md`. Optionally restrict observed servers with `apps.discord_main.settings.allowGuildIds` (empty observes all joined servers; DMs are always observed). To use Telegram instead, enable `apps.telegram_main`; for optional external apps (such as QQ via `packages/snowluma/`), see [Apps](docs/apps.md). `uiLanguage` defaults to `"en"` (set `"zh"` for a Chinese management interface).
 - **`persona.md`:** Describe the identity, personality, and initial preferences you want the digital life to have (see [`persona.example.en.md`](persona.example.en.md) for an English template or [`persona.example.md`](persona.example.md) for Chinese).
 - **`credentials.json`:** Fill in the values under `credentials`, keeping `version` and `changes`: `MODEL_API_KEY`, `DISCORD_BOT_TOKEN` (or `TELEGRAM_BOT_TOKEN` / `SNOWLUMA_TOKEN` when enabling Telegram / QQ), `DEEPSEEK_API_KEY` for web search, and optionally `WEBUI_TOKEN` for management-page login. External environment variables take precedence; `.env` files are not read.
 
@@ -113,4 +113,4 @@ Thanks to the following projects and their contributors for the ideas and design
 
 ## License
 
-[MIT](LICENSE) for this project's original code. The SnowLuma SDK and locally prepared API catalog retain their [upstream licenses](THIRD_PARTY_NOTICES.md).
+[MIT](LICENSE) for this project's original code. Core installation (`npm ci`) excludes `@snowluma/sdk`; optional external dependencies and locally prepared API catalogs retain their [upstream licenses](THIRD_PARTY_NOTICES.md).

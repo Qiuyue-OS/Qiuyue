@@ -20,11 +20,13 @@ import { conversationRef, personRef } from './identity.js';
 import {
   ActionNotDispatchedError,
   definitelyFailed,
+  isActionNotDispatched,
   nativeErrorResult,
   type NativeActionDefinition,
 } from './platform.js';
+import type { SemanticSource } from './embedding.js';
 import type { ActivityPrompt } from './prompts.js';
-import type { ChatRecordFormatter } from './record-format.js';
+import { DEFAULT_TIME_ZONE, type ChatRecordFormatter } from './record-format.js';
 import { sanitizeToolSchema } from './schema.js';
 import { digest, type Store } from './store.js';
 import {
@@ -39,7 +41,7 @@ import {
   type ToolMedia,
   type ToolRuntime,
 } from './tool-runtime.js';
-import { fetchImage } from './web.js';
+import { fetchImage, publicFetch } from './web.js';
 import type {
   AppAccount,
   AppActionResult,
@@ -56,6 +58,8 @@ import type {
   AppNativeCatalog,
   AppPermissions,
   AppPublishEvent,
+  AppSemantics,
+  AppSemanticsConfig,
   AppTool,
   EventMedia,
   ResolvedMedia,
@@ -160,6 +164,11 @@ export interface CreateAppInstanceOptions {
   readonly credential: CredentialReader;
   readonly setupSignal?: AbortSignal;
   readonly host?: AppHost;
+  readonly semantics?: SemanticSource;
+  readonly embedding?: Partial<AppSemanticsConfig>;
+  readonly timeZone?: string;
+  readonly actionsPerHour?: number | null;
+  readonly fetchUrl?: typeof publicFetch;
   readonly onCleanup?: () => void;
 }
 
@@ -313,7 +322,24 @@ function buildAppInstanceCore(options: CreateAppInstanceOptions) {
   const timers: { ms: number; run: (signal: AbortSignal) => void | Promise<void>; timer?: ReturnType<typeof setInterval>; busy: boolean }[] = [];
   const startHooks: (() => void | Promise<void>)[] = [];
   const disposeHooks: (() => void | Promise<void>)[] = [];
+  const storeSubscriptions = new Set<() => void>();
   let startHooksRan = false;
+  const hostFetch = options.fetchUrl ?? publicFetch;
+  const timeZone = options.timeZone ?? DEFAULT_TIME_ZONE;
+  const actionsPerHour = options.actionsPerHour ?? null;
+  const semantics: AppSemantics | undefined = options.semantics
+    ? {
+        model: options.semantics.model,
+        config: Object.freeze({
+          threshold: options.embedding?.threshold ?? 0.65,
+          searchThreshold: options.embedding?.searchThreshold ?? 0.55,
+          stickerThreshold: options.embedding?.stickerThreshold ?? 0.65,
+          stickerLimit: options.embedding?.stickerLimit ?? 3,
+        }),
+        embed: (texts, signal) => options.semantics!.embed(texts, signal),
+        queries: events => options.semantics!.queries(events as EnvironmentEvent[]),
+      }
+    : undefined;
 
   const registeredTools: RegisteredTool[] = [];
   const registeredToolsByBare = new Map<string, RegisteredTool>();
@@ -400,6 +426,10 @@ function buildAppInstanceCore(options: CreateAppInstanceOptions) {
           timer.timer = undefined;
         }
       }
+      for (const unsubscribe of storeSubscriptions) {
+        try { unsubscribe(); } catch { /* ignore listener cleanup error */ }
+      }
+      storeSubscriptions.clear();
       const errors: unknown[] = [];
       try {
         try {
@@ -427,6 +457,17 @@ function buildAppInstanceCore(options: CreateAppInstanceOptions) {
       }
     })());
 
+  const resolveConversationArg = (conversation: { type: 'private' | 'group' | 'channel' | 'thread'; id: string } | string): string | undefined => {
+    if (typeof conversation === 'string') return conversation;
+    if (!account) return undefined;
+    return conversationRef(account, conversation.type, conversation.id);
+  };
+  const ownsActionKind = (kind: string): boolean => (
+    traits.multiInstance
+      ? kind.startsWith(`${instanceId}__`)
+      : registeredToolsByName.has(kind) || boundCatalogs.some(cat => cat.operations.has(kind))
+  );
+
   const context: AppContext = {
     appId: definition.id,
     instanceId,
@@ -436,6 +477,7 @@ function buildAppInstanceCore(options: CreateAppInstanceOptions) {
     permissions: frozenPermissions,
     directory,
     dataDirectory,
+    timeZone,
     signal: controller.signal,
     credential: name => credential(name),
     log,
@@ -448,6 +490,97 @@ function buildAppInstanceCore(options: CreateAppInstanceOptions) {
         assertActive();
         store.setSetting(storageKey(key), value);
       },
+    },
+    http: {
+      fetch: (url, fetchOptions) => hostFetch(url, fetchOptions),
+      fetchImage: (url, signal) => fetchImage(url, signal, hostFetch),
+    },
+    history: {
+      event: idOrRef => {
+        if (state === 'stopped') throw new Error(`App instance "${instanceId}" is stopped.`);
+        try {
+          return store.event(store.resolve(idOrRef)) as AppEvent | undefined;
+        } catch {
+          return undefined;
+        }
+      },
+      messageById: (conversation, messageId) => {
+        if (state === 'stopped') throw new Error(`App instance "${instanceId}" is stopped.`);
+        const ref = resolveConversationArg(conversation);
+        return ref ? (store.messageById(ref, messageId) as AppEvent | undefined) : undefined;
+      },
+      hasSentMessage: messageId => {
+        if (state === 'stopped') throw new Error(`App instance "${instanceId}" is stopped.`);
+        return account ? store.sentMessage(messageId, account) : false;
+      },
+      latestConversationMessage: conversation => {
+        if (state === 'stopped') throw new Error(`App instance "${instanceId}" is stopped.`);
+        const ref = resolveConversationArg(conversation);
+        return ref ? store.latestGroupMessage(ref) : undefined;
+      },
+      lastSuccessfulAction: operation => {
+        if (state === 'stopped') throw new Error(`App instance "${instanceId}" is stopped.`);
+        return store.lastSuccessfulAction(formatAppToolName(instanceId, operation, traits.multiInstance));
+      },
+      actions: (filter = {}) => {
+        if (state === 'stopped') throw new Error(`App instance "${instanceId}" is stopped.`);
+        const kinds = filter.operations?.length
+          ? filter.operations.map(op => formatAppToolName(instanceId, op, traits.multiInstance))
+          : undefined;
+        const prefix = traits.multiInstance ? `${instanceId}__` : undefined;
+        const singletonKinds = !traits.multiInstance ? [...registeredToolsByName.keys()] : undefined;
+        return store.queryActions({
+          ...(kinds ? { kinds } : prefix ? { kindPrefix: prefix } : { kinds: singletonKinds ?? [] }),
+          ...(filter.status !== undefined ? { status: filter.status } : {}),
+          ...(filter.since !== undefined ? { since: filter.since } : {}),
+          ...(filter.until !== undefined ? { until: filter.until } : {}),
+          ...(filter.limit !== undefined ? { limit: filter.limit } : {}),
+          ...(filter.order !== undefined ? { order: filter.order } : {}),
+        });
+      },
+      subscribeActions: listener => {
+        if (state === 'stopped' || state === 'stopping') return () => {};
+        const off = store.subscribe(notice => {
+          if (notice.kind === 'action' && ownsActionKind(notice.action.kind)) {
+            listener(notice.action);
+          }
+        });
+        const wrapped = () => {
+          storeSubscriptions.delete(wrapped);
+          off();
+        };
+        storeSubscriptions.add(wrapped);
+        return wrapped;
+      },
+      legacySetting: <T = unknown>(key: string, fallback?: T): T | undefined => {
+        if (state === 'stopped') throw new Error(`App instance "${instanceId}" is stopped.`);
+        return structuredClone(store.setting<T | undefined>(key, fallback));
+      },
+    },
+    ...(semantics ? { semantics } : {}),
+    recordAction: async (operation, args, dispatch, actionOptions = {}) => {
+      assertActive();
+      const kind = formatAppToolName(instanceId, operation, traits.multiInstance);
+      const key = actionOptions.key ?? `${kind}:${crypto.randomUUID()}`;
+      const attempt = store.beginAction(key, kind, args, [], [], actionsPerHour, actionOptions.conversation);
+      if (attempt.fresh) {
+        let dispatched = false;
+        const callSignal = actionOptions.signal
+          ? AbortSignal.any([controller.signal, actionOptions.signal])
+          : controller.signal;
+        try {
+          callSignal.throwIfAborted();
+          dispatched = true;
+          const result = await dispatch(callSignal);
+          store.finishAction(attempt.action.id, 'success', result, actionOptions.conversation);
+        } catch (error) {
+          const status = !dispatched || isActionNotDispatched(error) || definitelyFailed(error, operation)
+            ? 'failed'
+            : 'unknown';
+          store.finishAction(attempt.action.id, status, nativeErrorResult(error), actionOptions.conversation);
+        }
+      }
+      return { outcome: receipt(store.actionById(attempt.action.id)!), reused: !attempt.fresh };
     },
     tool: tool => {
       assertStaged();

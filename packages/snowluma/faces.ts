@@ -1,7 +1,5 @@
 import { inflateRawSync } from 'node:zlib';
-import type { AppEvent } from '../../app-sdk.js';
-import { emojiLabel } from '../../record-format.js';
-import { publicFetch } from '../../web.js';
+import { emojiLabel, type AppEvent, type AppHttpClient } from '../../src/app-sdk.js';
 
 /** A QQ system face as SnowLuma's catalog lists it; url is an archive holding its pictures. */
 export interface Face {
@@ -67,7 +65,9 @@ export class FaceCatalog {
   constructor(
     private readonly storage: FaceStorage,
     private readonly fetchSysFaces: (signal?: AbortSignal) => Promise<unknown>,
-    private readonly request: typeof publicFetch = publicFetch,
+    private readonly request: AppHttpClient['fetch'] = () => {
+      throw new Error('HTTP client is not configured for FaceCatalog.');
+    },
   ) {}
 
   known(): Record<string, Face> {

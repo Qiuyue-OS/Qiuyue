@@ -1,9 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { deflateRawSync } from 'node:zlib';
 import { WebSocketServer } from 'ws';
 import { SnowLumaApiError } from '@snowluma/sdk';
@@ -13,16 +14,17 @@ import {
   validateAccountId,
   validateAppManifest,
   validateSettings,
-} from '../src/app-manifest.js';
-import { AppRegistry } from '../src/app-registry.js';
-import { AppHost } from '../src/app-host.js';
-import { AppManager, type AppsRuntimeConfig } from '../src/app-manager.js';
-import { projectActionDisplay, projectEventDisplay } from '../src/display-message.js';
-import type { Embedder } from '../src/embedding.js';
-import { SemanticRecall } from '../src/recall.js';
-import { ChatRecord } from '../src/record.js';
-import { Store, eventRef } from '../src/store.js';
-import { ToolRuntime, loadEventMedia, type ThoughtContext } from '../src/tool-runtime.js';
+} from '../../../src/app-manifest.js';
+import { loadExternalAppModule } from '../../../src/app-loader.js';
+import { AppRegistry } from '../../../src/app-registry.js';
+import { AppHost } from '../../../src/app-host.js';
+import { AppManager, type AppsRuntimeConfig } from '../../../src/app-manager.js';
+import { projectActionDisplay, projectEventDisplay } from '../../../src/display-message.js';
+import type { Embedder } from '../../../src/embedding.js';
+import { SemanticRecall } from '../../../src/recall.js';
+import { ChatRecord } from '../../../src/record.js';
+import { Store, eventRef } from '../../../src/store.js';
+import { ToolRuntime, loadEventMedia, type ThoughtContext } from '../../../src/tool-runtime.js';
 import {
   SNOWLUMA_MANIFEST,
   SnowLumaActionError,
@@ -42,9 +44,9 @@ import {
   unzip,
   type SnowLumaClientLike,
   type SnowlumaAppDeps,
-} from '../src/apps/snowluma/index.js';
-import { config as makeBaseConfig } from './helpers.js';
-import { embeddingConfig, topics } from './embedding-helpers.js';
+} from '../index.js';
+import { config as makeBaseConfig } from './snowluma-fixture.js';
+import { embeddingConfig, topics } from '../../../test/embedding-helpers.js';
 
 const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4]);
 
@@ -338,7 +340,7 @@ test('loadSnowlumaStaticCatalog & AppRegistry support offline discovery, custom 
     const offlineReg = new AppRegistry({ builtins: [createSnowlumaRegistration({ catalogFile: missing })] });
     assert.equal(offlineReg.get('snowluma')?.catalog, undefined);
     assert.equal(offlineReg.diagnostics().length, 0);
-    assert.throws(() => getSnowlumaCatalog(missing), /npm run sync:snowluma.*QIUYUE_SNOWLUMA_CATALOG/);
+    assert.throws(() => getSnowlumaCatalog(missing), /npm --prefix packages\/snowluma run sync.*QIUYUE_SNOWLUMA_CATALOG/);
 
     // Custom synthetic catalog outside checkout loads cleanly and filters frequent to present actions.
     const custom = join(dir, 'catalog.json');
@@ -1524,13 +1526,20 @@ test('media hooks, read_chat_file, display projection, encodeMedia, and strict z
       `base64://${PNG.toString('base64')}`,
     );
 
-    // Static import hygiene: src/apps/snowluma/** has zero imports from src/adapters/*, src/plugins/*, or packages/*.
-    const snowlumaDir = new URL('../src/apps/snowluma/', import.meta.url);
+    // Static import hygiene (ADR-0032): packages/snowluma/*.ts may ONLY import ../../src/app-sdk.js, @snowluma/sdk, node:*, and relative ./*.js.
+    const snowlumaDir = new URL('../', import.meta.url);
     const files = readdirSync(snowlumaDir).filter(name => name.endsWith('.ts'));
     assert.ok(files.length >= 9);
     for (const file of files) {
       const content = readFileSync(new URL(file, snowlumaDir), 'utf8');
-      assert.doesNotMatch(content, /from\s+['"][^'"]*(?:\/adapters\/|\/plugins\/|\/packages\/)/, `${file} must not import legacy adapters/plugins`);
+      for (const match of content.matchAll(/from\s+['"]([^'"]+)['"]/g)) {
+        const spec = match[1]!;
+        const allowed = spec === '../../src/app-sdk.js'
+          || spec === '@snowluma/sdk'
+          || spec.startsWith('node:')
+          || spec.startsWith('./');
+        assert.ok(allowed, `${file} has forbidden non-SDK import "${spec}"`);
+      }
     }
   } finally {
     await h.cleanup();
@@ -1653,6 +1662,22 @@ test('view_face delegates binary PNG attachment to call.attachImageData when pro
     directory: '.',
     dataDirectory: '.',
     signal: controller.signal,
+    timeZone: 'Asia/Shanghai',
+    http: {
+      fetch: async () => { throw new Error('unexpected http.fetch'); },
+      fetchImage: async () => { throw new Error('unexpected http.fetchImage'); },
+    },
+    history: {
+      event: () => undefined,
+      messageById: () => undefined,
+      hasSentMessage: () => false,
+      latestConversationMessage: () => undefined,
+      lastSuccessfulAction: () => undefined,
+      actions: () => [],
+      subscribeActions: () => () => {},
+      legacySetting: <T = unknown>(_k: string, fb?: T) => fb,
+    },
+    recordAction: async () => { throw new Error('unexpected recordAction'); },
     credential: () => undefined,
     log: () => {},
     storage: {
@@ -1709,5 +1734,49 @@ test('view_face delegates binary PNG attachment to call.attachImageData when pro
     assert.deepEqual(Buffer.from(attached[0]!.data), PNG);
   } finally {
     for (const dispose of disposes) await dispose();
+  }
+});
+
+test('packaged output/apps/snowluma discovers offline as external App (ADR-0020) and loads cleanly via AppLoader snapshot', async () => {
+  const builtDir = fileURLToPath(new URL('../../../output/apps/snowluma/', import.meta.url));
+  const pkgNodeModules = fileURLToPath(new URL('../node_modules/', import.meta.url));
+  assert.ok(existsSync(join(builtDir, 'index.mjs')), 'run npm --prefix packages/snowluma run build before this test');
+  assert.ok(existsSync(join(builtDir, 'app.json')));
+  assert.ok(existsSync(join(builtDir, 'catalog.json')));
+
+  const tempRoot = mkdtempSync(join(tmpdir(), 'qiuyue-snowluma-ext-'));
+  try {
+    const appsDir = join(tempRoot, 'apps');
+    const targetDir = join(appsDir, 'snowluma');
+    mkdirSync(targetDir, { recursive: true });
+    for (const file of ['app.json', 'catalog.json', 'index.mjs', 'package.json']) {
+      cpSync(join(builtDir, file), join(targetDir, file));
+    }
+    symlinkSync(pkgNodeModules, join(targetDir, 'node_modules'), 'dir');
+
+    // Offline static discovery must see snowluma as external without executing index.mjs.
+    const registry = new AppRegistry({ appsDirectory: appsDir });
+    const entry = registry.get('snowluma');
+    assert.ok(entry);
+    assert.equal(entry.origin, 'external');
+    assert.equal(entry.manifest.apiVersion, 3);
+    assert.equal(entry.manifest.defaultInstancePrefix, 'qq');
+    assert.ok((entry.catalog?.actions.length ?? 0) > 150);
+
+    // Ensure @snowluma/sdk is NOT vendored into index.mjs.
+    const bundleSource = readFileSync(join(targetDir, 'index.mjs'), 'utf8');
+    assert.match(bundleSource, /from\s+["']@snowluma\/sdk["']/);
+
+    // AppLoader snapshots index.mjs into .qiuyue-cache/<uuid>/ and resolves @snowluma/sdk upward from targetDir/node_modules/.
+    const loaded = await loadExternalAppModule('snowluma', targetDir, new AbortController().signal);
+    try {
+      assert.equal(loaded.definition.id, 'snowluma');
+      assert.equal(loaded.definition.apiVersion, 3);
+      assert.equal(typeof loaded.definition.setup, 'function');
+    } finally {
+      loaded.cleanup();
+    }
+  } finally {
+    rmSync(tempRoot, { recursive: true, force: true });
   }
 });

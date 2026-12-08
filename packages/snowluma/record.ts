@@ -1,22 +1,25 @@
 import { fromCQString } from '@snowluma/sdk';
-import type { Action, EnvironmentEvent } from '../../domain.js';
-import { parsePersonRef, personRef, requireConversationRef } from '../../identity.js';
-import { eventRef } from '../../store.js';
 import {
   DEFAULT_TIME_ZONE,
   RECORD_QUOTE_LIMIT,
   actionOperation,
   clipRecordText,
   emojiLabel,
+  eventRef,
+  parsePersonRef,
+  personRef,
   recordClock,
   recordDay,
   recordDetails,
   recordOffset,
+  requireConversationRef,
+  type Action,
   type ChatRecordContext,
   type ChatRecordFormatter,
   type ChatRecordPage,
   type ChatRecordSession,
-} from '../../record-format.js';
+  type EnvironmentEvent,
+} from '../../src/app-sdk.js';
 import { formatQqJsonCardSummary, parseQqJsonCard } from './display.js';
 import { qqFileKind, qqFileName } from './files.js';
 

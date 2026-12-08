@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { SnowLumaActionError as SnowLumaApiError } from '../src/apps/snowluma/client.js';
-import { deferred, fixture } from './helpers.js';
+import { SnowLumaActionError as SnowLumaApiError } from '../client.js';
+import { deferred, fixture } from './snowluma-fixture.js';
 
 const post = (tid: string) => ({ cell_common: { feed_id: tid }, cell_operation: { share_outside: { share_access_resource: { resource_id: `v2_${tid}`, busi_id: 'qzone_feed' } } }, cell_feed_transfer: `transfer-${tid}` });
 // The card is sent as the exact text Qzone signed, escapes included.

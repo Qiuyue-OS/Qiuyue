@@ -131,28 +131,6 @@
         "maxFileBytes": 50000000
       }
     },
-    "qq_main": {
-      "app": "snowluma",
-      "enabled": false,
-      "accountId": "123456789",
-      "tokenEnv": "SNOWLUMA_TOKEN",
-      "tools": {
-        "allow": "*",
-        "deny": []
-      },
-      "settings": {
-        "url": "ws://127.0.0.1:3001",
-        "groups": [
-          123456789
-        ],
-        "maxStreamBytes": 32000000,
-        "features": {
-          "stickers": true,
-          "faces": true,
-          "qzoneShare": true
-        }
-      }
-    },
     "drawing": {
       "app": "drawing",
       "enabled": false,

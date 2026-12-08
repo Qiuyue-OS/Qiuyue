@@ -135,7 +135,7 @@ test('credential discovery covers core fields, built-in apps, and external SDK v
     ...base,
     apps: {
       ...base.apps,
-      qq_alt: { app: 'snowluma', enabled: false, accountId: '987654321', tokenEnv: 'QQ_ALT_TOKEN' },
+      discord_alt: { app: 'discord', enabled: false, accountId: '987654321012345678', tokenEnv: 'DISCORD_ALT_TOKEN' },
       ext_one: { app: 'ext-media', enabled: true, settings: { apiKeyEnv: 'EXT_ONE_API_KEY' } },
       ext_two: { app: 'ext-media', enabled: false, tokenEnv: 'EXT_TWO_TOKEN', settings: { secondarySecretEnv: 'EXT_TWO_SECONDARY' } },
     },
@@ -149,8 +149,7 @@ test('credential discovery covers core fields, built-in apps, and external SDK v
   for (const expected of [
     'MODEL_API_KEY',
     'WEBUI_TOKEN',
-    'SNOWLUMA_TOKEN',
-    'QQ_ALT_TOKEN',
+    'DISCORD_ALT_TOKEN',
     'TELEGRAM_BOT_TOKEN',
     'DISCORD_BOT_TOKEN',
     'DEEPSEEK_API_KEY',

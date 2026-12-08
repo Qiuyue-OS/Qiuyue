@@ -1,11 +1,14 @@
 /**
- * Unified registry entry point for all 7 built-in Apps (`src/apps/*`).
+ * Unified registry entry point for all 6 built-in Apps (`src/apps/*`).
  *
  * - `createStaticBuiltinRegistrations()` exposes pure offline manifests and static catalogs
  *   for `AppRegistry` (used by `validate`, `config.ts`, `inspectConfig`, and WebUI without
  *   requiring runtime dependencies or executing external code, ADR-0020).
- * - `createBuiltinAppRegistrations(deps)` wires all 7 built-in Apps with host runtime
+ * - `createBuiltinAppRegistrations(deps)` wires all 6 built-in Apps with host runtime
  *   dependencies (`store`, `host`, `semantics`, `embedding`, `image`, `defaultGalleryDir`, etc.).
+ *
+ * Optional QQ (`snowluma`) lives outside `src/apps/` in `packages/snowluma/` with its own
+ * isolated package manifest so core installation carries zero `@snowluma/sdk` dependency (ADR-0032).
  */
 import { fileURLToPath } from 'node:url';
 import type { AppManifest } from '../app-sdk.js';
@@ -22,15 +25,6 @@ import type { ChatRecordFormatter } from '../record-format.js';
 import type { Store } from '../store.js';
 import type { ThoughtContext, ToolExtensions } from '../tool-runtime.js';
 import type { fetchImage, publicFetch } from '../web.js';
-import {
-  SNOWLUMA_MANIFEST,
-  createSnowlumaRegistration,
-  loadSnowlumaStaticCatalog,
-  snowlumaChatRecordFormatter,
-  snowlumaDisplayProjector,
-  type SnowlumaAppDeps,
-  type StickerEmbeddingConfig,
-} from './snowluma/index.js';
 import {
   TELEGRAM_MANIFEST,
   createTelegramRegistration,
@@ -75,7 +69,6 @@ import {
 export const BUILTIN_APP_IDS = [
   'discord',
   'telegram',
-  'snowluma',
   'drawing',
   'gallery',
   'web-reader',
@@ -87,7 +80,6 @@ export type BuiltinAppId = (typeof BUILTIN_APP_IDS)[number];
 export const BUILTIN_APP_MANIFESTS: Readonly<Record<BuiltinAppId, AppManifest>> = Object.freeze({
   discord: DISCORD_MANIFEST,
   telegram: TELEGRAM_MANIFEST,
-  snowluma: SNOWLUMA_MANIFEST,
   drawing: DRAWING_MANIFEST,
   gallery: GALLERY_MANIFEST,
   'web-reader': WEB_READER_MANIFEST,
@@ -98,7 +90,6 @@ export const BUILTIN_APP_MANIFESTS: Readonly<Record<BuiltinAppId, AppManifest>> 
 export const builtinDisplayProjectors: readonly DisplayProjector[] = [
   discordDisplayProjector,
   telegramDisplayProjector,
-  snowlumaDisplayProjector,
 ];
 
 /** Project an outgoing action across the given display projectors (defaulting to built-in chat apps). */
@@ -119,33 +110,24 @@ export function outgoingMessage(
 export const builtinRecordFormatters: readonly ChatRecordFormatter[] = [
   discordChatRecordFormatter,
   telegramChatRecordFormatter,
-  snowlumaChatRecordFormatter,
 ];
 
 export {
-  SNOWLUMA_MANIFEST,
   TELEGRAM_MANIFEST,
   DISCORD_MANIFEST,
   DRAWING_MANIFEST,
   GALLERY_MANIFEST,
   WEB_READER_MANIFEST,
   WEB_SEARCH_MANIFEST,
-  createSnowlumaRegistration,
   createTelegramRegistration,
   createDiscordRegistration,
   createDrawingRegistration,
   createGalleryRegistration,
   createWebReaderRegistration,
   createWebSearchRegistration,
-  loadSnowlumaStaticCatalog,
   loadTelegramStaticCatalog,
   loadDiscordStaticCatalog,
 };
-
-export interface StaticBuiltinRegistrationsOptions {
-  /** Optional override path for the cached SnowLuma catalog JSON file. */
-  readonly snowlumaCatalogFile?: string;
-}
 
 function staticOnlyDefinition(id: BuiltinAppId): () => never {
   return () => {
@@ -159,9 +141,7 @@ function staticOnlyDefinition(id: BuiltinAppId): () => never {
  * Pure offline built-in registrations for `AppRegistry` (ADR-0020).
  * Reads only static manifests and static JSON catalogs; requires zero runtime dependencies.
  */
-export function createStaticBuiltinRegistrations(
-  options: StaticBuiltinRegistrationsOptions = {},
-): BuiltinAppRegistration[] {
+export function createStaticBuiltinRegistrations(): BuiltinAppRegistration[] {
   return [
     {
       manifest: DISCORD_MANIFEST,
@@ -174,12 +154,6 @@ export function createStaticBuiltinRegistrations(
       catalog: () => loadTelegramStaticCatalog(),
       definition: staticOnlyDefinition('telegram'),
       directory: fileURLToPath(new URL('./telegram/', import.meta.url)),
-    },
-    {
-      manifest: SNOWLUMA_MANIFEST,
-      catalog: () => loadSnowlumaStaticCatalog(options.snowlumaCatalogFile),
-      definition: staticOnlyDefinition('snowluma'),
-      directory: fileURLToPath(new URL('./snowluma/', import.meta.url)),
     },
     {
       manifest: DRAWING_MANIFEST,
@@ -204,9 +178,11 @@ export function createStaticBuiltinRegistrations(
   ];
 }
 
-export interface BuiltinAppEmbeddingDeps extends Partial<StickerEmbeddingConfig> {
+export interface BuiltinAppEmbeddingDeps {
   /** Cosine similarity threshold for semantic gallery search (defaults to `0.55`). */
   readonly searchThreshold?: number;
+  readonly stickerThreshold?: number;
+  readonly stickerLimit?: number;
 }
 
 export interface BuiltinAppImageDeps {
@@ -220,9 +196,9 @@ export interface BuiltinAppRuntimeDeps {
   readonly store: Store;
   /** Optional `AppHost` (or `ToolExtensions` subset) for event image lookup and dynamic `isDrawingEnabled` detection. */
   readonly host?: AppHost | Pick<ToolExtensions, 'images'>;
-  /** Optional semantic embedding source shared by `snowluma` sticker recall and `gallery` hybrid recall. */
+  /** Optional semantic embedding source for `gallery` hybrid recall. */
   readonly semantics?: SemanticSource;
-  /** Optional embedding thresholds/limits shared by `snowluma` stickers and `gallery` search. */
+  /** Optional embedding thresholds/limits for `gallery` search. */
   readonly embedding?: BuiltinAppEmbeddingDeps;
   /** Optional image generation / reference-image lookup overrides for `drawing`. */
   readonly image?: BuiltinAppImageDeps;
@@ -236,17 +212,14 @@ export interface BuiltinAppRuntimeDeps {
   readonly isDrawingEnabled?: () => boolean;
   /** Optional shared SSRF-protected fetcher override (for tests). */
   readonly fetchUrl?: typeof publicFetch;
-  /** Optional callback invoked when a SnowLuma event is published. */
-  readonly onEvent?: () => void;
-  /** Optional IANA timezone for formatting forwarded QQ messages. */
+  /** Optional IANA timezone metadata. */
   readonly timeZone?: string;
-  /** Optional hourly action limit for secondary SnowLuma sticker descriptions. */
+  /** Optional hourly action limit metadata. */
   readonly actionsPerHour?: number | null;
   /** Optional callbacks invoked when `drawing` or `gallery` start their controllers. */
   readonly onDrawingReady?: (controller: DrawingController) => void;
   readonly onGalleryReady?: (controller: GalleryController) => void;
   /** Optional per-app fine-grained overrides. */
-  readonly snowluma?: Partial<SnowlumaAppDeps>;
   readonly telegram?: Partial<TelegramAppDeps>;
   readonly discord?: Partial<DiscordAppDeps>;
   readonly drawing?: Partial<DrawingAppDeps>;
@@ -260,20 +233,9 @@ function isAppHost(host: AppHost | Pick<ToolExtensions, 'images'> | undefined): 
 }
 
 /**
- * Build full runtime registrations for all 7 built-in Apps wired to host dependencies.
+ * Build full runtime registrations for all 6 built-in Apps wired to host dependencies.
  */
 export function createBuiltinAppRegistrations(deps: BuiltinAppRuntimeDeps): BuiltinAppRegistration[] {
-  const snowlumaDeps: SnowlumaAppDeps = {
-    store: deps.store,
-    ...(deps.semantics ? { semantics: deps.semantics } : {}),
-    ...(deps.embedding ? { embedding: deps.embedding } : {}),
-    ...(deps.fetchUrl ? { fetchUrl: deps.fetchUrl } : {}),
-    ...(deps.onEvent ? { onEvent: deps.onEvent } : {}),
-    ...(deps.timeZone !== undefined ? { timeZone: deps.timeZone } : {}),
-    ...(deps.actionsPerHour !== undefined ? { actionsPerHour: deps.actionsPerHour } : {}),
-    ...deps.snowluma,
-  };
-
   const telegramDeps: TelegramAppDeps = {
     store: deps.store,
     ...deps.telegram,
@@ -327,10 +289,6 @@ export function createBuiltinAppRegistrations(deps: BuiltinAppRuntimeDeps): Buil
   return [
     createDiscordRegistration(discordDeps),
     createTelegramRegistration(telegramDeps),
-    {
-      ...createSnowlumaRegistration(snowlumaDeps),
-      directory: fileURLToPath(new URL('./snowluma/', import.meta.url)),
-    },
     {
       ...createDrawingRegistration(drawingDeps),
       directory: fileURLToPath(new URL('./drawing/', import.meta.url)),

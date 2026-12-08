@@ -59,7 +59,7 @@ class GenericChatRecordSession implements ChatRecordSession {
     const people = [...this.people].map(([ref, name]) => `${name}=${ref}`).join(', ');
     const tz = this.ctx.timeZone ?? DEFAULT_TIME_ZONE;
     const offset = recordOffset(page.last ?? Date.now(), tz);
-    return `Conversation: ${this.ctx.conversation}. People: ${people || 'none'}; "me" is you. Times are ${offset}. #xxxxxxxx refs can be cited as sources and opened with read_event or view_event_image.`;
+    return `Conversation: ${this.ctx.conversation}. People: ${people || 'none'}; "me" is you. Times are ${offset} (${tz}). #xxxxxxxx refs can be cited as sources and opened with read_event or view_event_image.`;
   }
   render(events: EnvironmentEvent[], actions: Action[], today = ''): ChatRecordPage {
     const tz = this.ctx.timeZone ?? DEFAULT_TIME_ZONE;

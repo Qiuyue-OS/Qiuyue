@@ -20,6 +20,7 @@ import { callControl, handleControl, serveControl } from '../src/control.js';
 import type { CredentialReader } from '../src/credentials.js';
 import type { SocialAdapter } from '../src/platform.js';
 import { deferred, event, fixture } from './helpers.js';
+import { createMockQqRegistration, installStaticMockQqApp } from './mock-qq-app.js';
 
 function harness(readCredentials?: () => CredentialReader, adapter?: SocialAdapter, extraApps?: Record<string, any>) {
   const dir = mkdtempSync(join(tmpdir(), 'qiuyue-reload-'));
@@ -46,15 +47,17 @@ function harness(readCredentials?: () => CredentialReader, adapter?: SocialAdapt
   };
   const registry = new AppRegistry({
     appsDirectory,
-    builtins: createBuiltinAppRegistrations({
-      store: f.store,
-      host: f.plugins,
-      snowluma: { social },
-      embedding: f.cfg.embedding,
-      defaultGalleryDir: () => drawingDir,
-      timeZone: f.cfg.timeZone,
-      actionsPerHour: f.cfg.limits.actionsPerHour,
-    }),
+    builtins: [
+      ...createBuiltinAppRegistrations({
+        store: f.store,
+        host: f.plugins,
+        embedding: f.cfg.embedding,
+        defaultGalleryDir: () => drawingDir,
+        timeZone: f.cfg.timeZone,
+        actionsPerHour: f.cfg.limits.actionsPerHour,
+      }),
+      createMockQqRegistration({ social }),
+    ],
   });
   const runtime = new LifeRuntime(f.cfg, f.store, f.brain, f.reviewer);
   const manager = new AppManager({
@@ -784,6 +787,7 @@ test('management socket reports actual loaded versions and completes asynchronou
 
 test('the reload CLI waits for completion and exits unsuccessfully when the running version is kept', async () => {
   const h = harness();
+  installStaticMockQqApp(h.cfg.appsDirectory);
   const socket = join(h.dir, 'control.sock');
   const configPath = join(h.dir, 'config.json');
   writeFileSync(join(h.dir, 'persona.md'), h.cfg.persona);

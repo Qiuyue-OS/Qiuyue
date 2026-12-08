@@ -81,7 +81,7 @@ test('completed conversations keep received and sent content visible while tool 
     const text = () => timeline.render(80).map(plainText).join('\n');
     assert.match(text(), /qq:900:group:100 \/ 阿岚/);
     assert.match(text(), /今晚还练琴吗？/);
-    assert.match(text(), /Qiuyue → Group 100.*Sent/);
+    assert.match(text(), /Qiuyue → qq:900:group:100.*Sent/);
     assert.match(text(), /练呀，今天练后半段。\[Image\]/);
     assert.ok(!text().includes('RAW_TOOL_RESULT'));
     assert.ok(!text().includes('MODEL_TEXT_NOT_SENT'));
@@ -93,7 +93,7 @@ test('completed conversations keep received and sent content visible while tool 
     model.expanded.clear(); assert.match(text(), /练呀，今天练后半段。/);
     // Reconstructing history after a daemon restart still uses the confirmed action, not tool output.
     const restarted = new Monitor(config(), store);
-    try { model.apply(restarted.snapshot()); assert.match(text(), /Qiuyue → Group 100.*Sent/); assert.match(text(), /练呀，今天练后半段。/); }
+    try { model.apply(restarted.snapshot()); assert.match(text(), /Qiuyue → qq:900:group:100.*Sent/); assert.match(text(), /练呀，今天练后半段。/); }
     finally { restarted.close(); }
   } finally { monitor.close(); store.close(); }
 });
@@ -187,7 +187,7 @@ test('conversation view keeps triggers, queued observations, tool details and un
     release.resolve(); await running; model.apply(monitor.snapshot());
     rendered = text();
     assert.match(rendered, /1 unknown/);
-    assert.match(rendered, /Qiuyue → Group 100.*Unknown/);
+    assert.match(rendered, /Qiuyue → qq:900:group:100.*Unknown/);
     assert.match(rendered, /VISIBLE_MESSAGE_BODY/);
     assert.ok(!rendered.includes('MODEL_OUTPUT_NOT_SENT'));
     assert.ok(!rendered.includes('"group_id"'));

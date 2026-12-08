@@ -21,7 +21,45 @@ export {
   isNativeApiError,
   nativeErrorResult,
 } from './platform.js';
-export type { ChatRecordFormatter } from './record-format.js';
+export { formatAppToolName, permitsOperation, validateAppCatalog } from './app-manifest.js';
+export {
+  conversationRef,
+  parseConversationRef,
+  personRef,
+  parsePersonRef,
+  requireConversationRef,
+} from './identity.js';
+export { errorText, isHeartbeat } from './domain.js';
+export {
+  DEFAULT_TIME_ZONE,
+  RECORD_QUOTE_LIMIT,
+  actionOperation,
+  clipRecordText,
+  emojiLabel,
+  recordClock,
+  recordDay,
+  recordDetails,
+  recordOffset,
+} from './record-format.js';
+export { displayImageUrl, type DisplayProjector } from './display-message.js';
+export { digest, eventRef } from './store/schema.js';
+export { sanitizeToolSchema } from './schema.js';
+export { closestLine, unit, type Line, type SemanticSource } from './embedding.js';
+export { ui } from './ui-language.js';
+export type { Action, EnvironmentEvent } from './domain.js';
+export type {
+  ActionDisplayProjection,
+  DisplayImageUrlResolver,
+  DisplayMessage,
+  DisplayMessagePart,
+  EventDisplayProjection,
+} from './display-message.js';
+export type {
+  ChatRecordContext,
+  ChatRecordFormatter,
+  ChatRecordPage,
+  ChatRecordSession,
+} from './record-format.js';
 export type { ConversationType, EventSource } from './identity.js';
 
 export type JsonSchema = { type?: string | readonly string[]; [key: string]: unknown };
@@ -346,6 +384,61 @@ export interface AppActivity {
   currentValue?: { tool: string; read: (args: Record<string, unknown>) => unknown };
 }
 
+/** SSRF-protected public HTTP response returned by `AppHttpClient`. */
+export interface AppHttpResponse {
+  readonly data: Buffer;
+  readonly type: string;
+  readonly url: string;
+}
+
+/** Host SSRF-protected HTTP helpers supplied on `AppContext.http`. */
+export interface AppHttpClient {
+  fetch(
+    url: string,
+    options: { maxBytes: number; timeoutMs: number; signal?: AbortSignal; headers?: Record<string, string>; method?: 'GET' | 'POST'; body?: string },
+  ): Promise<AppHttpResponse>;
+  fetchImage(url: string, signal?: AbortSignal): Promise<AppHttpResponse>;
+}
+
+/** Filter parameters for `AppHistory.actions(...)`, scoped strictly to the calling App Instance. */
+export interface AppActionQuery {
+  readonly operations?: readonly string[];
+  readonly status?: Action['status'];
+  readonly since?: number;
+  readonly until?: number;
+  readonly limit?: number;
+  readonly order?: 'asc' | 'desc';
+}
+
+/** Read-only scoped queries over persisted events and this instance's recorded actions (`AppContext.history`). */
+export interface AppHistory {
+  event(idOrRef: string): AppEvent | undefined;
+  messageById(conversation: { type: ConversationType; id: string } | string, messageId: string | number): AppEvent | undefined;
+  hasSentMessage(messageId: string | number): boolean;
+  latestConversationMessage(conversation: { type: ConversationType; id: string } | string): number | undefined;
+  lastSuccessfulAction(operation: string): Action | undefined;
+  actions(filter?: AppActionQuery): Action[];
+  subscribeActions(listener: (action: Action) => void): () => void;
+  /** Read-only lookup of a legacy host setting key (e.g. migrating pre-App shared caches). */
+  legacySetting<T = unknown>(key: string, fallback?: T): T | undefined;
+}
+
+/** Threshold and limit configuration shared from the host's `embedding` section. */
+export interface AppSemanticsConfig {
+  readonly threshold: number;
+  readonly searchThreshold: number;
+  readonly stickerThreshold: number;
+  readonly stickerLimit: number;
+}
+
+/** Optional host semantic embedding capability supplied on `AppContext.semantics` when `embedding.enabled` is true. */
+export interface AppSemantics {
+  readonly model: string;
+  readonly config: AppSemanticsConfig;
+  embed(texts: string[], signal?: AbortSignal): Promise<Float32Array[]>;
+  queries(events: readonly AppEvent[]): Float32Array[];
+}
+
 /** Unified runtime context supplied to `AppDefinition.setup(ctx)`. */
 export interface AppContext {
   readonly appId: string;
@@ -357,6 +450,8 @@ export interface AppContext {
   readonly directory: string;
   /** Instance-isolated data directory: `<appsDataDirectory>/<instanceId>`. */
   readonly dataDirectory: string;
+  /** Host IANA time zone configured for observation/record formatting (e.g. `'Asia/Shanghai'`). */
+  readonly timeZone: string;
   readonly signal: AbortSignal;
 
   credential(name: string): string | undefined;
@@ -365,6 +460,22 @@ export interface AppContext {
     get<T = unknown>(key: string, fallback?: T): T | undefined;
     set(key: string, value: unknown): void;
   };
+  /** SSRF-protected public HTTP fetch helpers. */
+  readonly http: AppHttpClient;
+  /** Read-only scoped queries over persisted events and this instance's recorded actions. */
+  readonly history: AppHistory;
+  /** Present when the host has semantic embeddings enabled (`embedding.enabled: true`). */
+  readonly semantics?: AppSemantics;
+  /**
+   * Record and execute a secondary external write owned by this instance under the shared
+   * action ledger, hourly action budget, deduplication, and ADR-0008 unknown-outcome rules.
+   */
+  recordAction(
+    operation: string,
+    args: Record<string, unknown>,
+    dispatch: (signal: AbortSignal) => Promise<unknown>,
+    options?: { key?: string; signal?: AbortSignal; conversation?: string },
+  ): Promise<AppActionResult>;
 
   // 1. Capabilities (freely composable; host enforces namespacing and permissions from traits)
   tool(tool: AppTool): void;

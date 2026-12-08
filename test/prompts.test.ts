@@ -117,10 +117,13 @@ test('built-in system prompt and example persona preserve prompt markers and ren
 test('adapter platform notes are injected dynamically, deduplicated, and kept literal', async () => {
   const store = new Store(':memory:');
   try {
-    const qqOnly = config();
-    const qqHost = createPlugins(qqOnly, store, { execute: async () => ({}) }, undefined, () => undefined);
-    assert.ok(qqHost.platformNotes().some(note => note.includes('SnowLuma')));
-    assert.ok(!qqHost.platformNotes().some(note => note.includes('Telegram')));
+    const dcOnly = config();
+    dcOnly.apps.qq_main!.enabled = false;
+    dcOnly.apps.discord_main!.enabled = true;
+    dcOnly.apps.discord_main!.accountId = '1234567890123456789';
+    const dcHost = createPlugins(dcOnly, store, undefined, undefined, () => 'discord-test-token');
+    assert.ok(dcHost.platformNotes().some(note => note.includes('Discord')));
+    assert.ok(!dcHost.platformNotes().some(note => note.includes('Telegram')));
 
     const tgOnly = config();
     tgOnly.apps.qq_main!.enabled = false;
@@ -128,7 +131,7 @@ test('adapter platform notes are injected dynamically, deduplicated, and kept li
     tgOnly.apps.telegram_main!.accountId = '42';
     const tgHost = createPlugins(tgOnly, store, undefined, undefined, () => '42:test');
     assert.ok(tgHost.platformNotes().some(note => note.includes('Telegram')));
-    assert.ok(!tgHost.platformNotes().some(note => note.includes('SnowLuma')));
+    assert.ok(!tgHost.platformNotes().some(note => note.includes('Discord')));
 
     // Deduplication and literal rendering (no {{persona}} expansion inside platform notes).
     const host = new AppHost();
@@ -143,7 +146,7 @@ test('adapter platform notes are injected dynamically, deduplicated, and kept li
     await instC.stop();
     host.install([instA, instB, instC]);
     assert.deepEqual(host.platformNotes(), ['Note for {{persona}}.', 'Shared note.']);
-    const rendered = systemInstructions(qqOnly, [], [], host.platformNotes());
+    const rendered = systemInstructions(dcOnly, [], [], host.platformNotes());
     assert.ok(rendered.includes('## Platform Notes'));
     assert.ok(rendered.includes('- Note for {{persona}}.'));
     assert.ok(!rendered.includes('Disabled note.'));

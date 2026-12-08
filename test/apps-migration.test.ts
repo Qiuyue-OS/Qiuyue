@@ -920,8 +920,9 @@ test('pure migrateConfigObject, dryRun preview, config.example.json compatibilit
   assert.equal(converted.changed, false);
   assert.equal(hasLegacyConfigKeys(converted.config), false);
   validateMigratedConfigShape(converted.config);
-  assert.equal((converted.config.apps as Record<string, any>).qq_main.app, 'snowluma');
-  assert.equal((converted.config.apps as Record<string, any>).qq_main.accountId, '123456789');
+  assert.equal((converted.config.apps as Record<string, any>).discord_main.app, 'discord');
+  assert.equal((converted.config.apps as Record<string, any>).discord_main.accountId, '1234567890123456789');
+  assert.equal((converted.config.apps as Record<string, any>).qq_main, undefined);
   assert.equal((converted.config.apps as Record<string, any>).drawing.enabled, false);
   assert.equal((converted.config.apps as Record<string, any>).drawing.tokenEnv, 'MODEL_API_KEY');
   assert.equal((converted.config.apps as Record<string, any>).gallery, true);

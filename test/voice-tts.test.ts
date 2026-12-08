@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { AppHost } from '../src/app-host.js';
 import { AppManager } from '../src/app-manager.js';
 import { AppRegistry } from '../src/app-registry.js';
-import { createSnowlumaRegistration } from '../src/apps/snowluma/index.js';
+import { createMockQqRegistration } from './mock-qq-app.js';
 import { createTelegramRegistration } from '../src/apps/telegram/index.js';
 import { createTools, forReview } from '../src/tools.js';
 import { Store } from '../src/store.js';
@@ -503,7 +503,7 @@ test('voice-tts send resolves voice:<uuid> via ctx.resolveMedia to QQ & Telegram
 
   const qqSent: { action: string; args: Record<string, unknown> }[] = [];
   let failQqNext = false;
-  const snowlumaReg = createSnowlumaRegistration({
+  const snowlumaReg = createMockQqRegistration({
     store,
     createClient: makeMockSnowlumaClientFactory(async (_inst, action, params) => {
       qqSent.push({ action, args: params });

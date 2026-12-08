@@ -8,12 +8,13 @@ import {
 import {
   ActionNotDispatchedError,
   NativeApiError,
+  conversationRef,
+  digest,
+  errorText,
+  isHeartbeat,
   type AppContext,
   type AppPublishEvent,
-} from '../../app-sdk.js';
-import { errorText, isHeartbeat } from '../../domain.js';
-import { conversationRef } from '../../identity.js';
-import { digest, type Store } from '../../store.js';
+} from '../../src/app-sdk.js';
 import type { SnowlumaActionDefinition } from './catalog.js';
 import type { SnowlumaSettings } from './manifest.js';
 
@@ -177,7 +178,6 @@ export interface SnowLumaConnectionOptions {
   readonly settings: SnowlumaSettings;
   readonly actionsByName: ReadonlyMap<string, SnowlumaActionDefinition>;
   readonly client: SnowLumaClientLike;
-  readonly store?: Store;
   readonly onEvent?: () => void;
 }
 
@@ -195,13 +195,13 @@ export class SnowLumaConnection {
   private anchors = new Map<number, number | undefined>();
 
   constructor(private readonly options: SnowLumaConnectionOptions) {
-    const { client, ctx, accountId, store, onEvent } = options;
+    const { client, ctx, accountId, onEvent } = options;
     client.onEvent(raw => {
       if (this.closing || !this.verified) return;
       const event = normalizeSnowlumaEvent(
         raw,
         accountId,
-        id => store?.sentMessage(id, { platform: 'qq', accountId }) ?? false,
+        id => ctx.history.hasSentMessage(id),
       );
       if (!event) return;
       try {
@@ -242,12 +242,11 @@ export class SnowLumaConnection {
   }
 
   private captureAnchors(): void {
-    const { settings, store, accountId } = this.options;
-    if (!store) return;
+    const { settings, ctx, accountId } = this.options;
     for (const group of settings.groups) {
       this.anchors.set(
         group,
-        store.latestGroupMessage(conversationRef({ platform: 'qq', accountId }, 'group', String(group))),
+        ctx.history.latestConversationMessage(conversationRef({ platform: 'qq', accountId }, 'group', String(group))),
       );
     }
   }
@@ -280,7 +279,7 @@ export class SnowLumaConnection {
   }
 
   private async verifyAndRecover(stale: () => boolean): Promise<void> {
-    const { client, ctx, accountId, settings, store, onEvent } = this.options;
+    const { client, ctx, accountId, settings, onEvent } = this.options;
     const login = await client.getLoginInfo();
     if (stale()) return;
     if (String(login.user_id) !== accountId) {
@@ -317,7 +316,7 @@ export class SnowLumaConnection {
             const event = normalizeSnowlumaEvent(
               { ...message, post_type: 'message', self_id: Number(accountId), group_id: groupId },
               accountId,
-              id => store?.sentMessage(id, { platform: 'qq', accountId }) ?? false,
+              id => ctx.history.hasSentMessage(id),
             );
             if (event) ctx.publish(event);
           }

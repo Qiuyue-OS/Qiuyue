@@ -259,6 +259,10 @@ async function main() {
     readConfig: () => (activeConfig = loadConfig(configPath)),
     credential: credentials.get,
     readCredentials: () => new Credentials(credentials.paths).get,
+    ...(recall ? { semantics: recall } : {}),
+    embedding: config.embedding,
+    timeZone: config.timeZone,
+    actionsPerHour: config.limits.actionsPerHour,
   });
   const monitor = new Monitor(config, store, 2000, credentials.get, {
     projectors: () => host.displayProjectors(),

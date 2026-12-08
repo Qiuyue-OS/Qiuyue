@@ -11,7 +11,7 @@ import { join } from 'node:path';
 import { AppHost } from '../src/app-host.js';
 import { AppManager } from '../src/app-manager.js';
 import { AppRegistry } from '../src/app-registry.js';
-import { createSnowlumaRegistration } from '../src/apps/snowluma/index.js';
+import { createMockQqRegistration } from './mock-qq-app.js';
 import { Store } from '../src/store.js';
 import { createTools, forReview } from '../src/tools.js';
 import type { ThoughtContext } from '../src/tool-runtime.js';
@@ -125,7 +125,7 @@ async function setupMusicHarness(
     },
   });
 
-  const snowlumaReg = createSnowlumaRegistration({
+  const snowlumaReg = createMockQqRegistration({
     store,
     createClient: makeMockSnowlumaClientFactory(async (_inst, action, params) => {
       if (qqExecute) return qqExecute(action, params);

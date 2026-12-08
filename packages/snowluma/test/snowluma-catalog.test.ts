@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-const moduleUrl = new URL('../src/apps/snowluma/catalog.ts', import.meta.url).href;
+const moduleUrl = new URL('../catalog.ts', import.meta.url).href;
 function load(file: string, cwd: string) {
   return spawnSync(process.execPath, ['--import', import.meta.resolve('tsx'), '--input-type=module', '--eval',
     `const { getSnowlumaCatalog } = await import(${JSON.stringify(moduleUrl)}); const { actions: snowlumaCatalog, source: snowlumaCatalogSource } = getSnowlumaCatalog(); console.log(JSON.stringify({ names: snowlumaCatalog.map(action => action.name), source: snowlumaCatalogSource }));`],
@@ -31,7 +31,7 @@ test('a missing local catalog reports the preparation step instead of using a bu
   try {
     const result = load(join(dir, 'missing.json'), tmpdir());
     assert.notEqual(result.status, 0);
-    assert.match(result.stderr, /npm run sync:snowluma/);
+    assert.match(result.stderr, /npm --prefix packages\/snowluma run sync/);
     assert.match(result.stderr, /QIUYUE_SNOWLUMA_CATALOG/);
     assert.equal(result.stdout, '');
   } finally { rmSync(dir, { recursive: true, force: true }); }

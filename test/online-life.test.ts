@@ -15,7 +15,7 @@ import { PlatformNetwork, ReadingHistory, canShareInChat, chatShareTarget, netwo
 import { AppHost } from '../src/app-host.js';
 import { AppManager, type AppInstanceConfig } from '../src/app-manager.js';
 import { AppRegistry } from '../src/app-registry.js';
-import { createSnowlumaRegistration } from '../src/apps/snowluma/index.js';
+import { createMockQqRegistration } from './mock-qq-app.js';
 import { PiBrain } from '../src/brain.js';
 import { Store } from '../src/store.js';
 import { createTools, forReview } from '../src/tools.js';
@@ -218,7 +218,7 @@ async function createBrainFixture(
 
   const store = new Store(':memory:');
   const sent: { instance: string; kind: string; args: Record<string, unknown> }[] = [];
-  const snowlumaReg = createSnowlumaRegistration({
+  const snowlumaReg = createMockQqRegistration({
     store,
     createClient: makeMockSnowlumaClientFactory(async (inst, action, args) => {
       sent.push({ instance: inst, kind: action, args });

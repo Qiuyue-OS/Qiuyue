@@ -11,7 +11,7 @@ import { AppHost } from '../src/app-host.js';
 import { AppManager, type AppInstanceConfig } from '../src/app-manager.js';
 import { AppRegistry } from '../src/app-registry.js';
 import { createDiscordRegistration } from '../src/apps/discord/index.js';
-import { createSnowlumaRegistration } from '../src/apps/snowluma/index.js';
+import { createMockQqRegistration } from './mock-qq-app.js';
 import { Store } from '../src/store.js';
 import { ToolRuntime, type ThoughtContext } from '../src/tool-runtime.js';
 import { createTools } from '../src/tools.js';
@@ -566,7 +566,7 @@ test('E2E multi-instance: dual Bilibili accounts isolate cookies, permissions, s
   const registry = new AppRegistry({
     appsDirectory: appsDir,
     builtins: [
-      createSnowlumaRegistration({
+      createMockQqRegistration({
         createClient: makeMockSnowlumaClientFactory(async (instanceId, action, params) => {
           qqCalls.push({ instanceId, action, params });
           if (action === 'get_mini_app_ark') return { data: signedCard };

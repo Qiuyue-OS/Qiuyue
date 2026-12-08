@@ -7,7 +7,115 @@ import { hasLegacyConfigKeys, migrateConfigObject } from './apps-migration.js';
 import { conversationRef, parseConversationRef, personRef, validateSource, type EventSource } from './identity.js';
 import { nativeToolName } from './platform.js';
 import { actionFingerprint, digest } from './store.js';
-import { normalizeSnowlumaEvent } from './apps/snowluma/client.js';
+import { isHeartbeat } from './domain.js';
+import type { AppPublishEvent } from './app-sdk.js';
+
+function unescapeCq(value: string, inParam: boolean): string {
+  const base = value.replaceAll('&#91;', '[').replaceAll('&#93;', ']');
+  return (inParam ? base.replaceAll('&#44;', ',') : base).replaceAll('&amp;', '&');
+}
+
+/** Minimal pure OneBot v11 CQ-code parser for offline pre-v2 database migration (zero SDK dependency). */
+function parseLegacyCqMessage(raw: string): { type: string; data: Record<string, string> }[] {
+  const segments: { type: string; data: Record<string, string> }[] = [];
+  const pattern = /\[CQ:([a-zA-Z0-9_.-]+)((?:,[^,\]]*=[^\]]*)*)\]/g;
+  let last = 0;
+  for (const match of raw.matchAll(pattern)) {
+    const start = match.index ?? 0;
+    if (start > last) segments.push({ type: 'text', data: { text: unescapeCq(raw.slice(last, start), false) } });
+    const data: Record<string, string> = {};
+    const params = match[2] ?? '';
+    for (const part of params.split(',').slice(1)) {
+      const eq = part.indexOf('=');
+      if (eq > 0) data[part.slice(0, eq)] = unescapeCq(part.slice(eq + 1), true);
+    }
+    segments.push({ type: match[1]!, data });
+    last = start + match[0].length;
+  }
+  if (last < raw.length) segments.push({ type: 'text', data: { text: unescapeCq(raw.slice(last), false) } });
+  return segments;
+}
+
+/** Normalize a legacy OneBot v11 event row during offline pre-v2 identity migration. */
+function normalizeLegacyOneBotEvent(
+  raw: Record<string, any>,
+  accountId: string,
+  sent: (id: number) => boolean,
+): AppPublishEvent | undefined {
+  if (raw.self_id == null || String(raw.self_id) !== accountId || typeof raw.post_type !== 'string' || !raw.post_type) {
+    return undefined;
+  }
+  const isMessage = raw.post_type === 'message' || raw.post_type === 'message_sent';
+  const optionalId = (value: unknown) =>
+    value != null && Number.isSafeInteger(Number(value)) && Number(value) > 0 ? Number(value) : undefined;
+  const groupId = optionalId(raw.group_id);
+  const actorId = optionalId(raw.notice_type === 'notify' && raw.sub_type === 'poke' ? raw.sender_id ?? raw.user_id : raw.user_id);
+  const segments = !isMessage ? [] : typeof raw.message === 'string' ? parseLegacyCqMessage(raw.message) : raw.message;
+  const message = Array.isArray(segments) ? segments : [];
+  const text = message.map((segment: any) => {
+    if (segment.type === 'text') return String(segment.data?.text ?? '');
+    if (segment.type === 'at') return `[@${segment.data?.qq}]`;
+    if (segment.type === 'reply') return `[Quoted message ${segment.data?.id}]`;
+    if (segment.type === 'face') return `[face ${segment.data?.id}]`;
+    return `[${segment.type}]`;
+  }).join('') || String(raw.raw_message ?? raw.notice_type ?? raw.request_type ?? raw.meta_event_type ?? raw.post_type);
+  const eventType = raw.notice_type ?? raw.request_type ?? raw.meta_event_type;
+  const kind = isMessage
+    ? 'message'
+    : [raw.post_type, eventType, raw.sub_type ?? ''].filter(value => value !== undefined).join(':');
+  const self = (value: unknown) => value != null && String(value) === accountId;
+  const byAnother = raw.operator_id != null && Number(raw.operator_id) > 0 && !self(raw.operator_id);
+  const own = (self(actorId) && !byAnother) || raw.post_type === 'message_sent';
+  const type: 'group' | 'private' = groupId !== undefined && raw.message_type !== 'private' ? 'group' : 'private';
+  const peer = type === 'private' && kind === 'notice:notify:poke'
+    ? [raw.user_id, raw.target_id, raw.sender_id].find(id => id != null && Number(id) > 0 && !self(id))
+    : undefined;
+  const target = type === 'group' ? groupId : raw.post_type === 'message_sent' ? raw.target_id ?? actorId : peer ?? actorId;
+  const addressed = kind.startsWith('notice:')
+    ? (self(raw.target_id) && !own) || (self(raw.user_id) && raw.operator_id != null && !self(raw.operator_id))
+    : kind === 'message' && !own && (
+        type === 'private'
+        || message.some((segment: any) =>
+          (segment.type === 'at' && self(segment.data?.qq))
+          || (segment.type === 'reply' && sent(Number(segment.data?.id))),
+        )
+      );
+  const ambient = kind === 'notice:notify:input_status'
+    || kind.startsWith('notice:group_msg_emoji_like:')
+    || (kind === 'notice:notify:poke' && own);
+  const attention: AppPublishEvent['attention'] = isHeartbeat(kind) ? 'transport' : ambient ? 'ambient' : 'normal';
+  const conversationName = typeof raw.group_name === 'string' && raw.group_name ? raw.group_name : undefined;
+  const messageId = kind === 'message' && raw.message_id != null ? String(raw.message_id) : undefined;
+  const ephemeral = kind === 'notice:notify:input_status' ? true : undefined;
+  const hasConversation = target !== undefined && (kind === 'message' || kind.startsWith('notice:') || (groupId !== undefined && kind === 'perception_gap'));
+  const conversationKey = raw.message_type !== 'private' && groupId !== undefined
+    ? `group:${groupId}`
+    : actorId === undefined
+      ? undefined
+      : `private:${actorId}`;
+  const key = isMessage && raw.message_id != null && conversationKey !== undefined
+    ? `${conversationKey}:message:${raw.message_id}`
+    : `${isMessage ? 'message' : raw.post_type}:${digest(raw)}`;
+  const actorName = typeof raw.sender?.card === 'string' && raw.sender.card
+    ? raw.sender.card
+    : typeof raw.sender?.nickname === 'string' && raw.sender.nickname
+      ? raw.sender.nickname
+      : undefined;
+  return {
+    key,
+    kind,
+    at: Number.isFinite(Number(raw.time)) ? Number(raw.time) * 1000 : Date.now(),
+    text,
+    payload: isMessage ? { ...raw, message } : { ...raw },
+    own,
+    addressed,
+    attention,
+    ...(actorId !== undefined ? { actor: String(actorId), ...(actorName !== undefined ? { actorName } : {}) } : {}),
+    ...(messageId !== undefined ? { messageId } : {}),
+    ...(ephemeral ? { ephemeral } : {}),
+    ...(hasConversation ? { conversation: { type, id: String(target) }, ...(conversationName ? { conversationName } : {}) } : {}),
+  };
+}
 
 interface IdentityAccount {
   id: string;
@@ -176,7 +284,7 @@ function convertDatabase(db: DatabaseSync, accounts: IdentityAccount[], configur
         notice_type: payload.notice_type ?? (kind.startsWith('notice:') ? kind.split(':')[1] : undefined),
         sub_type: payload.sub_type ?? kind.split(':')[2],
       };
-      const normalized = normalizeSnowlumaEvent(raw, account.accountId, messageId => {
+      const normalized = normalizeLegacyOneBotEvent(raw, account.accountId, messageId => {
         const prefix = `${account.id}__`;
         return !!db.prepare("SELECT 1 FROM actions WHERE status='success' AND json_extract(result,'$.message_id')=? AND ((instr(kind,'__')=0 AND instr(kind,':')=0) OR substr(kind,1,?)=?) LIMIT 1").get(messageId, prefix.length, prefix);
       });

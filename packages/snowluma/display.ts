@@ -1,16 +1,14 @@
 import { fromCQString } from '@snowluma/sdk';
-import type {
-  AppDisplayProjector,
-  AppEvent,
-} from '../../app-sdk.js';
 import {
   displayImageUrl,
+  ui,
+  type AppDisplayProjector,
+  type AppEvent,
   type DisplayImageUrlResolver,
   type DisplayMessage,
   type DisplayMessagePart,
   type DisplayProjector,
-} from '../../display-message.js';
-import { ui } from '../../ui-language.js';
+} from '../../src/app-sdk.js';
 
 const SEND_OPERATIONS = new Set(['send_group_msg', 'send_private_msg', 'send_msg']);
 

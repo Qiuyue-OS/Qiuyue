@@ -1,25 +1,29 @@
+import { mkdirSync } from 'node:fs';
+import { join } from 'node:path';
 import { fromCQString } from '@snowluma/sdk';
 import {
   ActionNotDispatchedError,
+  clipRecordText,
   definitelyFailed,
   defineApp,
+  errorText,
+  eventRef,
+  formatAppToolName,
   nativeErrorResult,
+  parseConversationRef,
+  permitsOperation,
   type AppActivity,
+  type AppCatalogFile,
   type AppContext,
   type AppDefinition,
   type AppEvent,
   type AppEventImage,
+  type AppHttpClient,
+  type AppManifest,
+  type EnvironmentEvent,
   type EventMedia,
-} from '../../app-sdk.js';
-import { formatAppToolName, permitsOperation } from '../../app-manifest.js';
-import type { BuiltinAppRegistration } from '../../app-registry.js';
-import { errorText, type EnvironmentEvent } from '../../domain.js';
-import type { SemanticSource } from '../../embedding.js';
-import { parseConversationRef } from '../../identity.js';
-import type { SocialAdapter } from '../../platform.js';
-import { clipRecordText } from '../../record-format.js';
-import { eventRef, type Store } from '../../store.js';
-import { fetchImage, preferJpeg, publicFetch } from '../../web.js';
+  type SemanticSource,
+} from '../../src/app-sdk.js';
 import {
   SNOWLUMA_FREQUENT_ACTIONS,
   SNOWLUMA_SOCIAL_ACTIONS,
@@ -95,9 +99,11 @@ import {
 } from './stickers-recall.js';
 import {
   StickerStore,
+  createIsolatedStickerBackend,
   type StickerAccountRef,
   type StickerSearchItem,
   type StickerSearchResult,
+  type StickerStoreBackend,
 } from './stickers-store.js';
 
 export {
@@ -167,29 +173,54 @@ export {
   type StickerSuggestion,
 };
 
+export interface SnowlumaSocialMock {
+  execute(operation: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<unknown>;
+}
+
 export interface SnowlumaAppDeps {
-  /** Host Store for sticker receipts/vectors, quote verification, file lookup, and warm face cache. */
-  readonly store?: Store;
-  /** Host SemanticSource for sticker vector indexing and spontaneous recommendations. */
+  /** Optional custom sticker database path (defaults to `<ctx.dataDirectory>/stickers.sqlite`). */
+  readonly stickerDbPath?: string;
+  /** Optional legacy/test Store override for isolated unit tests. */
+  readonly store?: any;
+  /** Optional semantic source override (defaults to `ctx.semantics`). */
   readonly semantics?: SemanticSource;
-  /** Optional embedding thresholds/limits for sticker recall. */
+  /** Optional embedding thresholds/limits override (defaults to `ctx.semantics?.config`). */
   readonly embedding?: Partial<StickerEmbeddingConfig>;
   /** Optional WebSocket client factory (for tests or custom transports). */
   readonly createClient?: (options: SnowlumaClientFactoryOptions) => SnowLumaClientLike;
-  /** Optional direct SocialAdapter mock for isolated in-memory tests and evals (bypasses WebSocket lifecycle). */
-  readonly social?: SocialAdapter;
-  /** Optional HTTP fetcher for chat media, files, and system face archives. */
-  readonly fetchUrl?: typeof publicFetch;
+  /** Optional direct mock executor for isolated in-memory tests (bypasses WebSocket lifecycle). */
+  readonly social?: SnowlumaSocialMock;
+  /** Optional HTTP fetcher override (defaults to `ctx.http.fetch`). */
+  readonly fetchUrl?: AppHttpClient['fetch'];
   /** Optional override path for the local SnowLuma catalog JSON file. */
   readonly catalogFile?: string;
   /** Optional fallback resolver for per-instance `tokenEnv`. */
   readonly tokenEnvFor?: (instanceId: string) => string | undefined;
-  /** Optional callback notified when a SnowLuma event is published. */
+  /** Optional callback notified when a SnowLuma event is published (for tests). */
   readonly onEvent?: () => void;
-  /** Optional IANA timezone for formatting forwarded messages (defaults to Asia/Shanghai). */
+  /** Optional IANA timezone override (defaults to `ctx.timeZone`). */
   readonly timeZone?: string;
-  /** Optional hourly action limit applied to secondary `modify_custom_face` describe actions. */
+  /** Optional hourly action limit override (in-memory tests without ctx.recordAction budget). */
   readonly actionsPerHour?: number | null;
+}
+
+/** Qzone's CDN (*.qpic.cn) picks the format from t=: 8 gives AVIF and 5 WebP, which QQ rejects on upload. */
+function preferJpeg(url: string): string {
+  let host: string;
+  try { host = new URL(url).hostname; } catch { return url; }
+  if (!/(^|\.)qpic\.cn$/.test(host)) return url;
+  const [base = '', ...fragment] = url.split('#');
+  const query = base.indexOf('?');
+  if (query < 0) return url;
+  const params = base.slice(query + 1).split('&').filter(param => !/^t=/.test(param));
+  return [base.slice(0, query + 1) + params.join('&'), ...fragment].join('#');
+}
+
+const IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
+async function fetchImageVia(fetchUrl: AppHttpClient['fetch'], url: string, signal?: AbortSignal) {
+  const image = await fetchUrl(preferJpeg(url), { timeoutMs: 10_000, maxBytes: 5_000_000, signal });
+  if (!IMAGE_TYPES.has(image.type)) throw new Error('Unsupported image format.');
+  return image;
 }
 
 type Segment = { type: string; data?: Record<string, unknown> };
@@ -295,12 +326,13 @@ export function createSnowlumaApp(deps: SnowlumaAppDeps = {}): AppDefinition {
       const accountId = ctx.account.accountId;
       const settings = resolveSnowlumaSettings(ctx.settings);
       const { features } = settings;
-      const fetchUrl = deps.fetchUrl ?? publicFetch;
+      const fetchUrl: AppHttpClient['fetch'] = deps.fetchUrl ?? ctx.http.fetch;
+      const timeZone = deps.timeZone ?? ctx.timeZone;
       const rawCatalog = getSnowlumaCatalog(deps.catalogFile);
       const actionsByName = new Map(rawCatalog.actions.map(action => [action.name, action]));
       const allows = (operation: string) => actionsByName.has(operation) && permitsOperation(ctx.permissions, operation);
 
-      const tokenEnv = (ctx as { tokenEnv?: string }).tokenEnv
+      const tokenEnv = ctx.tokenEnv
         ?? deps.tokenEnvFor?.(ctx.instanceId)
         ?? SNOWLUMA_MANIFEST.traits?.account?.defaultTokenEnv
         ?? 'SNOWLUMA_TOKEN';
@@ -327,30 +359,46 @@ export function createSnowlumaApp(deps: SnowlumaAppDeps = {}): AppDefinition {
               reconnect: settings.reconnect,
               requestTimeoutMs: settings.requestTimeoutMs,
             }),
-            store: deps.store,
             onEvent: deps.onEvent,
           });
 
       // Consolidated QQ companion feature state (all guarded strictly by `settings.features`).
-      const stickerStore = features.stickers && deps.store
-        ? new StickerStore(deps.store, { instanceId: ctx.instanceId, accountId })
-        : undefined;
-      const stickerRecall = features.stickers && stickerStore && deps.semantics
-        ? new StickerRecall(deps.embedding ?? {}, stickerStore, deps.semantics)
+      // Uses an isolated `stickers.sqlite` inside `ctx.dataDirectory` + read-only `ctx.history` (or legacy test `deps.store`).
+      let stickerStore: StickerStore | undefined;
+      if (features.stickers) {
+        if (deps.store) {
+          stickerStore = new StickerStore(deps.store, { instanceId: ctx.instanceId, accountId });
+        } else {
+          const dbPath = deps.stickerDbPath ?? (() => {
+            mkdirSync(ctx.dataDirectory, { recursive: true });
+            return join(ctx.dataDirectory, 'stickers.sqlite');
+          })();
+          const backend: StickerStoreBackend = createIsolatedStickerBackend(dbPath, ctx.history, ctx.log);
+          stickerStore = new StickerStore(backend, { instanceId: ctx.instanceId, accountId });
+        }
+      }
+      const activeSemantics = deps.semantics ?? ctx.semantics;
+      const stickerRecall = features.stickers && stickerStore && activeSemantics
+        ? new StickerRecall(
+            {
+              ...(ctx.semantics?.config ?? {}),
+              ...(deps.embedding ?? {}),
+            },
+            stickerStore,
+            activeSemantics,
+          )
         : undefined;
 
       const faceCatalog = features.faces
         ? new FaceCatalog(
             {
               get: () => {
-                if (deps.store) {
-                  const existing = deps.store.setting<Record<string, Face>>('faces', {});
-                  if (existing && Object.keys(existing).length > 0) return existing;
-                }
-                return ctx.storage.get<Record<string, Face>>('faces', {}) ?? {};
+                const scoped = ctx.storage.get<Record<string, Face>>('faces', {}) ?? {};
+                if (Object.keys(scoped).length > 0) return scoped;
+                const legacy = ctx.history.legacySetting<Record<string, Face>>('faces', {});
+                return legacy && Object.keys(legacy).length > 0 ? legacy : {};
               },
               set: faces => {
-                if (deps.store) deps.store.setSetting('faces', faces);
                 try { ctx.storage.set('faces', faces); } catch { /* staged/stopped */ }
               },
             },
@@ -373,51 +421,47 @@ export function createSnowlumaApp(deps: SnowlumaAppDeps = {}): AppDefinition {
         const failInstruction = `The sticker is saved, but its description was not set; describe it with ${modToolName} if you still want to.`;
         const unknownInstruction = `The sticker is saved, but whether its description was set is unknown; check ${q('fetch_custom_face_detail')} before describing it again with ${modToolName}.`;
 
-        if (!deps.store) {
-          try {
-            await connection.execute('modify_custom_face', modArgs, signal);
-            return { outcome: 'success' };
-          } catch (error) {
-            const status = definitelyFailed(error, 'modify_custom_face') ? 'failed' : 'unknown';
-            return {
-              outcome: status,
-              error: nativeErrorResult(error),
-              instruction: status === 'unknown' ? unknownInstruction : failInstruction,
-            };
-          }
-        }
-
         try {
-          const attempt = deps.store.beginAction(
-            `${modToolName}:${crypto.randomUUID()}`,
-            modToolName,
-            modArgs,
-            [],
-            [],
-            deps.actionsPerHour ?? null,
-          );
-          if (attempt.fresh) {
-            let dispatched = false;
-            try {
-              signal.throwIfAborted();
-              dispatched = true;
-              const result = await connection.execute('modify_custom_face', modArgs, signal);
-              deps.store.finishAction(attempt.action.id, 'success', result);
-            } catch (error) {
-              const status = !dispatched || definitelyFailed(error, 'modify_custom_face') ? 'failed' : 'unknown';
-              deps.store.finishAction(attempt.action.id, status, nativeErrorResult(error));
-            }
-          }
-          const finalAction = deps.store.actionById(attempt.action.id)!;
-          if (finalAction.status === 'success') {
-            return { actionId: finalAction.id, outcome: 'success', ...(!attempt.fresh ? { reused: true } : {}) };
+          const { outcome, reused } = deps.actionsPerHour !== undefined && deps.store
+            ? await (async () => {
+                const attempt = deps.store.beginAction(
+                  `${modToolName}:${crypto.randomUUID()}`,
+                  modToolName,
+                  modArgs,
+                  [],
+                  [],
+                  deps.actionsPerHour ?? null,
+                );
+                if (attempt.fresh) {
+                  let dispatched = false;
+                  try {
+                    signal.throwIfAborted();
+                    dispatched = true;
+                    const result = await connection.execute('modify_custom_face', modArgs, signal);
+                    deps.store.finishAction(attempt.action.id, 'success', result);
+                  } catch (error) {
+                    const status = !dispatched || definitelyFailed(error, 'modify_custom_face') ? 'failed' : 'unknown';
+                    deps.store.finishAction(attempt.action.id, status, nativeErrorResult(error));
+                  }
+                }
+                const saved = deps.store.actionById(attempt.action.id)!;
+                return { outcome: { id: saved.id, status: saved.status, result: saved.result }, reused: !attempt.fresh };
+              })()
+            : await ctx.recordAction(
+                'modify_custom_face',
+                modArgs,
+                actionSignal => connection.execute('modify_custom_face', modArgs, actionSignal),
+                { signal },
+              );
+          if (outcome.status === 'success') {
+            return { actionId: outcome.id, outcome: 'success', ...(reused ? { reused: true } : {}) };
           }
           return {
-            actionId: finalAction.id,
-            outcome: finalAction.status,
-            reused: !attempt.fresh,
-            error: finalAction.result,
-            instruction: finalAction.status === 'unknown' ? unknownInstruction : failInstruction,
+            actionId: outcome.id,
+            outcome: outcome.status,
+            reused,
+            error: outcome.result,
+            instruction: outcome.status === 'unknown' ? unknownInstruction : failInstruction,
           };
         } catch (error) {
           return {
@@ -429,10 +473,9 @@ export function createSnowlumaApp(deps: SnowlumaAppDeps = {}): AppDefinition {
       };
 
       const knownMessage = (messageId: string, args: Record<string, unknown>): boolean => {
-        if (!deps.store) return true;
         const chat = snowlumaChat(args, accountId);
-        return Boolean(chat && deps.store.messageById(chat, messageId))
-          || deps.store.sentMessage(messageId, { platform: 'qq', accountId });
+        return Boolean(chat && ctx.history.messageById(chat, messageId))
+          || ctx.history.hasSentMessage(messageId);
       };
 
       /** The bytes of a QQ file message. Signed URLs expire, so ask SnowLuma for a current URL first when allowed. */
@@ -566,10 +609,7 @@ export function createSnowlumaApp(deps: SnowlumaAppDeps = {}): AppDefinition {
             }
           }
 
-          if (
-            deps.store
-            && unchangedProfileAction(operation, normalizedArgs, deps.store.lastSuccessfulAction(q(operation))?.args)
-          ) {
+          if (unchangedProfileAction(operation, normalizedArgs, ctx.history.lastSuccessfulAction(operation)?.args)) {
             return { unchanged: true, note: 'Already set to this value; no change needed.' };
           }
 
@@ -577,7 +617,7 @@ export function createSnowlumaApp(deps: SnowlumaAppDeps = {}): AppDefinition {
 
           if (operation === 'get_forward_msg') {
             const faceNames = faceCatalog ? faceCatalog.knownNames() : {};
-            const transcript = formatForwardMessages(value, faceNames, deps.timeZone);
+            const transcript = formatForwardMessages(value, faceNames, timeZone);
             if (transcript && value && typeof value === 'object' && !Array.isArray(value)) {
               return { ...(value as Record<string, unknown>), transcript };
             }
@@ -622,8 +662,7 @@ export function createSnowlumaApp(deps: SnowlumaAppDeps = {}): AppDefinition {
           required: ['id'],
         },
         execute: async (args: { id: string; name?: string; index?: number; offset?: number }, call) => {
-          if (!deps.store) throw new Error('Event store is unavailable for reading chat file attachments.');
-          const event = deps.store.event(deps.store.resolve(args.id));
+          const event = ctx.history.event(args.id);
           if (!event) throw new Error('The experience does not exist or has been deleted.');
           if (
             (event.source?.instance && event.source.instance !== ctx.instanceId)
@@ -796,8 +835,7 @@ export function createSnowlumaApp(deps: SnowlumaAppDeps = {}): AppDefinition {
             }
             let listed: QzoneFeed | undefined;
             if (args.source !== undefined) {
-              if (!deps.store) throw new ActionNotDispatchedError('Event store is unavailable to resolve source.');
-              const event = deps.store.event(deps.store.resolve(args.source));
+              const event = ctx.history.event(args.source);
               if (!event) throw new ActionNotDispatchedError('The experience does not exist or has been deleted.');
               listed = findFeed(event.payload.result, args.tid);
               if (!listed) throw new ActionNotDispatchedError('That post does not appear in the event.');
@@ -916,7 +954,7 @@ export function createSnowlumaApp(deps: SnowlumaAppDeps = {}): AppDefinition {
                 unavailable: `Image ${index} (card preview) in ${ref} could not be read; url: ${previewUrl}`,
                 autoView: false,
                 load: async signal => {
-                  const image = await fetchImage(previewUrl, signal, fetchUrl);
+                  const image = await fetchImageVia(fetchUrl, previewUrl, signal);
                   return { data: image.data, mimeType: image.type };
                 },
               };
@@ -959,7 +997,7 @@ export function createSnowlumaApp(deps: SnowlumaAppDeps = {}): AppDefinition {
               autoView: true,
               load: async signal => {
                 if (typeof url !== 'string') return undefined;
-                const image = await fetchSegment(event, segment, address => fetchImage(address, signal, fetchUrl), signal);
+                const image = await fetchSegment(event, segment, address => fetchImageVia(fetchUrl, address, signal), signal);
                 return { data: image.data, mimeType: image.type };
               },
             };
@@ -1093,6 +1131,7 @@ export function createSnowlumaApp(deps: SnowlumaAppDeps = {}): AppDefinition {
           stickerRecall?.stop(),
           connection.close(),
         ]);
+        stickerStore?.close();
         const errors = results
           .filter((item): item is PromiseRejectedResult => item.status === 'rejected')
           .map(item => item.reason);
@@ -1103,11 +1142,18 @@ export function createSnowlumaApp(deps: SnowlumaAppDeps = {}): AppDefinition {
   });
 }
 
-/** Built-in registration bundle for `AppRegistry` (offline-safe static manifest + catalog, lazy definition). */
-export function createSnowlumaRegistration(deps: SnowlumaAppDeps = {}): BuiltinAppRegistration {
+/** Static + lazy registration descriptor (for local tests wiring `AppRegistry` directly). */
+export function createSnowlumaRegistration(deps: SnowlumaAppDeps = {}): {
+  readonly manifest: AppManifest;
+  readonly catalog: () => AppCatalogFile | undefined;
+  readonly definition: () => AppDefinition;
+} {
   return {
     manifest: SNOWLUMA_MANIFEST,
     catalog: () => loadSnowlumaStaticCatalog(deps.catalogFile),
     definition: () => createSnowlumaApp(deps),
   };
 }
+
+/** Default App SDK v3 external entrypoint (`index.mjs`). */
+export default createSnowlumaApp();

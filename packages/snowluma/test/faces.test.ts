@@ -1,16 +1,16 @@
-import { qqEvent } from './helpers.js';
+import { qqEvent } from './snowluma-fixture.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { deflateRawSync } from 'node:zlib';
 import { fauxAssistantMessage as answer, fauxToolCall as call } from '@earendil-works/pi-ai';
-import { FaceCatalog, unzip, type Face } from '../src/apps/snowluma/faces.js';
-import { createSnowlumaApp } from '../src/apps/snowluma/index.js';
-import { Store } from '../src/store.js';
-import { AppHost } from '../src/app-host.js';
-import { defineApp } from '../src/app-sdk.js';
-import { createPlugins, deferred, event, fixture, makeTestAppInstance, normalizeQqInbound } from './helpers.js';
-import { SemanticRecall } from '../src/recall.js';
-import { embeddingConfig, topics } from './embedding-helpers.js';
+import { FaceCatalog, unzip, type Face } from '../faces.js';
+import { createSnowlumaApp } from '../index.js';
+import { Store } from '../../../src/store.js';
+import { AppHost } from '../../../src/app-host.js';
+import { defineApp } from '../../../src/app-sdk.js';
+import { createPlugins, deferred, event, fixture, makeTestAppInstance, normalizeQqInbound } from './snowluma-fixture.js';
+import { SemanticRecall } from '../../../src/recall.js';
+import { embeddingConfig, topics } from '../../../test/embedding-helpers.js';
 
 const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
 /** A zip archive laid out as QQ's face resources are, with each file stored or deflated. */
@@ -85,7 +85,7 @@ test('observations name faces and reactions and show each face once a thought, a
     assert.equal(observed.split('QQ system face 277 汪汪, as it looks:').length, 2);
     assert.deepEqual(pictured, ['424', '277']);
     assert.equal(catalogs.length, 1);
-    assert.deepEqual(f.store.setting<Record<string, Face>>('faces')[424], { name: '续标识', url: urls[424] });
+    assert.deepEqual(f.store.setting<Record<string, Face>>('app:qq_main:faces')[424], { name: '续标识', url: urls[424] });
     // Folded when the thought ends, each picture points back to view_face.
     const context = JSON.stringify(f.brain.agent.state.messages);
     assert.doesNotMatch(context, /"type":"image"/);

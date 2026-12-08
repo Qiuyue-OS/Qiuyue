@@ -18,8 +18,7 @@ import { loadExternalAppModule } from '../src/app-loader.js';
 import { compactCatalogSchema } from '../src/app-native.js';
 import { ToolRuntime, type ThoughtContext } from '../src/tool-runtime.js';
 import { createTelegramApp, loadTelegramStaticCatalog, TelegramClient, TELEGRAM_MANIFEST } from '../src/apps/telegram/index.js';
-import { createSnowlumaApp, SNOWLUMA_MANIFEST } from '../src/apps/snowluma/index.js';
-import { getSnowlumaCatalog } from '../src/apps/snowluma/catalog.js';
+import { MOCK_QQ_CATALOG, MOCK_QQ_MANIFEST, createMockQqApp } from './mock-qq-app.js';
 import { createGalleryApp } from '../src/apps/gallery/index.js';
 import { DrawingLibrary } from '../src/apps/gallery/store.js';
 import { ActionNotDispatchedError, definitelyFailed, isActionNotDispatched, isNativeApiError, NativeApiError, nativeErrorResult, nativeToolName } from '../src/platform.js';
@@ -91,17 +90,11 @@ test('Telegram catalog covers every declared API member, with native nested para
   assert.deepEqual(compact.properties.choice.const, { title: 'literal', description: 'data' });
 });
 
-test('one host exposes every SnowLuma and Telegram operation and routes each account without parameter loss', async () => {
-  const server = createServer(); const ws = new WebSocketServer({ server });
-  const sent: any[] = [];
-  ws.on('connection', socket => socket.on('message', bytes => {
-    const request = JSON.parse(bytes.toString()); sent.push(request);
-    if (request.action === 'set_diy_online_status') {
-      socket.send(JSON.stringify({ status: 'failed', retcode: 100, wording: 'set status fail', data: null, echo: request.echo })); return;
-    }
-    socket.send(JSON.stringify({ status: 'ok', retcode: 0, echo: request.echo, data: request.action === 'get_login_info' ? { user_id: 900 } : { message_id: -24, extra: { preserved: true } } }));
-  }));
-  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+test('one host exposes every QQ mock and Telegram operation and routes each account without parameter loss', async () => {
+  const sent: { action: string; params: Record<string, unknown> }[] = [];
+  class MockQqApiError extends NativeApiError {
+    override definitelyFailed(): boolean { return true; }
+  }
   const calls: { operation: string; args: any }[] = [];
   const tgFetcher = (async (url: string, init?: RequestInit) => {
     const operation = String(url).split('/').at(-1)!; const args = JSON.parse(String(init?.body)); calls.push({ operation, args });
@@ -112,10 +105,20 @@ test('one host exposes every SnowLuma and Telegram operation and routes each acc
   const store = new Store(':memory:');
   const host = new AppHost();
   const qqInstance = await createAppInstance({
-    definition: createSnowlumaApp({ store }),
+    definition: createMockQqApp({
+      social: {
+        execute: async (action, params) => {
+          sent.push({ action, params });
+          if (action === 'set_diy_online_status') {
+            throw new MockQqApiError({ status: 'failed', retcode: 100, wording: 'set status fail', data: null }, 'set status fail');
+          }
+          return { message_id: -24, extra: { preserved: true } };
+        },
+      },
+    }),
     instanceId: 'qq_main',
     account: { platform: 'qq', accountId: '900' },
-    settings: { ...(SNOWLUMA_MANIFEST.defaults as Record<string, unknown>), url: `ws://127.0.0.1:${(server.address() as any).port}`, groups: [] },
+    settings: { ...(MOCK_QQ_MANIFEST.defaults as Record<string, unknown>), groups: [] },
     permissions: { allow: '*', deny: [] },
     directory: dir,
     dataDirectory: join(dir, 'qq_main'),
@@ -127,13 +130,13 @@ test('one host exposes every SnowLuma and Telegram operation and routes each acc
   host.install([qqInstance, tgBuilt.instance]);
   try {
     const h = bind(store, host); await host.start();
-    for (const action of getSnowlumaCatalog().actions) assert.ok(h.tools.some(tool => tool.name === `qq_main__${action.name}`), action.name);
+    for (const action of MOCK_QQ_CATALOG.actions) assert.ok(h.tools.some(tool => tool.name === `qq_main__${action.name}`), action.name);
     for (const action of telegramCatalog.actions) assert.ok(h.tools.some(tool => tool.name === `tg_main__${action.name}`), action.name);
     const qqArgs = { group_id: 100, message: [{ type: 'text', data: { text: 'qq' } }], auto_escape: false };
     const qqRes = await h.run('qq_main__send_group_msg', qqArgs);
     assert.equal(qqRes.outcome.status, 'success');
     assert.equal(qqRes.outcome.result.message_id, -24);
-    assert.deepEqual(sent.find(item => item.action === 'send_group_msg').params, qqArgs);
+    assert.deepEqual(sent.find(item => item.action === 'send_group_msg')?.params, qqArgs);
     const args = { chat_id: '@example_channel', text: 'telegram', reply_parameters: { message_id: 12, quote: 'nested' }, disable_notification: true };
     const result = await h.run('tg_main__sendMessage', args);
     assert.equal(result.outcome.status, 'success'); assert.deepEqual(result.outcome.result.extra, { preserved: true });
@@ -147,8 +150,6 @@ test('one host exposes every SnowLuma and Telegram operation and routes each acc
     assert.notEqual(nativeToolName('first', 'deleteMessage'), nativeToolName('second', 'deleteMessage'));
   } finally {
     await host.stop(); store.close(); rmSync(dir, { recursive: true, force: true });
-    for (const socket of ws.clients) socket.terminate();
-    await new Promise<void>(resolve => ws.close(() => server.close(() => resolve())));
   }
 });
 

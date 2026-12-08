@@ -1,18 +1,18 @@
-import { beginAction, createPlugins, deferred, event, fixture, makeTestAppInstance, qqEvent, textMsg } from './helpers.js';
+import { beginAction, createPlugins, deferred, event, fixture, makeTestAppInstance, qqEvent, textMsg } from './snowluma-fixture.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { fauxAssistantMessage as answer, fauxToolCall as call } from '@earendil-works/pi-ai';
-import { SnowLumaActionError as SnowLumaApiError } from '../src/apps/snowluma/client.js';
-import { Store, eventRef } from '../src/store.js';
-import { SemanticRecall } from '../src/recall.js';
-import { StickerStore } from '../src/apps/snowluma/stickers-store.js';
-import { StickerRecall, stickerCooldownPenalty, stickerLines } from '../src/apps/snowluma/stickers-recall.js';
-import { createSnowlumaApp } from '../src/apps/snowluma/index.js';
-import { findSnowlumaAction } from '../src/apps/snowluma/catalog.js';
-import { isLookup } from '../src/tools.js';
-import type { Embedder } from '../src/embedding.js';
-import { sanitizeToolSchema } from '../src/schema.js';
-import { topics, embeddingConfig } from './embedding-helpers.js';
+import { SnowLumaActionError as SnowLumaApiError } from '../client.js';
+import { Store, eventRef } from '../../../src/store.js';
+import { SemanticRecall } from '../../../src/recall.js';
+import { StickerStore } from '../stickers-store.js';
+import { StickerRecall, stickerCooldownPenalty, stickerLines } from '../stickers-recall.js';
+import { createSnowlumaApp } from '../index.js';
+import { findSnowlumaAction } from '../catalog.js';
+import { isLookup } from '../../../src/tools.js';
+import type { Embedder } from '../../../src/embedding.js';
+import { sanitizeToolSchema } from '../../../src/schema.js';
+import { topics, embeddingConfig } from '../../../test/embedding-helpers.js';
 
 const stickerAction = (store: Store, kind: string, args: Record<string, unknown>, result: unknown = null) => {
   const { action } = beginAction(store, crypto.randomUUID(), kind, args, []);
@@ -469,4 +469,20 @@ test('sticker suggestions apply adaptive MAD threshold on large collections and 
     store.db.prepare('UPDATE actions SET created_at=? WHERE id=?').run(now - 65 * MIN, sent.id);
     assert.deepEqual(recall.suggestions([msg], new Set(), now).map(item => item.emojiId), ['target-a', 'target-b']);
   } finally { await Promise.all([recall.stop(), semantics.stop()]); store.close(); }
+});
+
+test('named QQ sticker ledgers and vectors remain separate for two accounts', () => {
+  const store = new Store(':memory:');
+  try {
+    const a = new StickerStore(store, { instanceId: 'one', accountId: '100001' }); const b = new StickerStore(store, { instanceId: 'two', accountId: '100002' });
+    for (const [instance, desc] of [['one', 'Happy'], ['two', 'Sleepy']]) {
+      for (const [operation, args, result] of [['add_custom_face', { file: 'image' }, { emoji_id: 'same-id' }], ['modify_custom_face', { emoji_id: 'same-id', desc }, {}]] as const) {
+        const { action } = store.beginAction(`${instance}:${operation}`, `${instance}__${operation}`, args, []); store.finishAction(action.id, 'success', result);
+      }
+    }
+    assert.deepEqual(a.savedStickers(), [{ emojiId: 'same-id', desc: 'Happy' }]); assert.deepEqual(b.savedStickers(), [{ emojiId: 'same-id', desc: 'Sleepy' }]);
+    a.saveStickerVectors('same-id', 'model', 'Happy', [{ line: 'Happy', vector: new Float32Array([1, 0]) }]);
+    b.saveStickerVectors('same-id', 'model', 'Sleepy', [{ line: 'Sleepy', vector: new Float32Array([0, 1]) }]);
+    assert.equal(a.stickerVectors('model')[0]!.line, 'Happy'); assert.equal(b.stickerVectors('model')[0]!.line, 'Sleepy');
+  } finally { store.close(); }
 });

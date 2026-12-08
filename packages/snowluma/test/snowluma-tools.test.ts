@@ -1,17 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Compile } from 'typebox/compile';
-import { SnowLumaActionError as SnowLumaApiError } from '../src/apps/snowluma/client.js';
+import { SnowLumaActionError as SnowLumaApiError } from '../client.js';
 import { fauxAssistantMessage as answer, fauxToolCall as call, getCurrentTools } from '@earendil-works/pi-ai';
-import { findSnowlumaAction, getSnowlumaCatalog, SNOWLUMA_FREQUENT_ACTIONS } from '../src/apps/snowluma/catalog.js';
-import { permitsOperation } from '../src/app-manifest.js';
-import { sanitizeToolSchema } from '../src/schema.js';
-import { loadConfig } from '../src/config.js';
-import { Store } from '../src/store.js';
-import { config, createPlugins, event, fixture, qqEvent, textMsg } from './helpers.js';
+import { findSnowlumaAction, getSnowlumaCatalog, loadSnowlumaStaticCatalog, SNOWLUMA_FREQUENT_ACTIONS } from '../catalog.js';
+import { permitsOperation } from '../../../src/app-manifest.js';
+import { sanitizeToolSchema } from '../../../src/schema.js';
+import { loadConfig } from '../../../src/config.js';
+import { Store } from '../../../src/store.js';
+import { config, createPlugins, event, fixture, qqEvent, textMsg } from './snowluma-fixture.js';
 
 const unsupportedActions = ['unsupported_test_action', '.compatibility_action'];
 const snowlumaCatalog = getSnowlumaCatalog().actions;
@@ -379,8 +379,20 @@ test('large native results are retained with provenance and can be read in chunk
 test('configuration validates native permissions', () => {
   const dir = mkdtempSync(join(tmpdir(), 'qiuyue-native-config-'));
   const path = join(dir, 'config.json');
-  const raw = JSON.parse(readFileSync(new URL('../config.example.json', import.meta.url), 'utf8'));
-  writeFileSync(join(dir, raw.personaFile), readFileSync(new URL('../persona.example.md', import.meta.url)));
+  const raw = JSON.parse(readFileSync(new URL('../../../config.example.json', import.meta.url), 'utf8'));
+  const appDir = join(dir, 'apps', 'snowluma');
+  mkdirSync(appDir, { recursive: true });
+  copyFileSync(new URL('../app.json', import.meta.url), join(appDir, 'app.json'));
+  writeFileSync(join(appDir, 'catalog.json'), JSON.stringify(loadSnowlumaStaticCatalog()));
+  raw.apps.qq_main = {
+    app: 'snowluma',
+    enabled: false,
+    accountId: '123456789',
+    tokenEnv: 'SNOWLUMA_TOKEN',
+    tools: { allow: '*', deny: [] },
+    settings: { url: 'ws://127.0.0.1:3001', groups: [100] },
+  };
+  writeFileSync(join(dir, raw.personaFile), readFileSync(new URL('../../../persona.example.md', import.meta.url)));
   try {
     writeFileSync(path, JSON.stringify(raw)); assert.equal(loadConfig(path).apps.qq_main!.tools.allow, '*');
     raw.apps.qq_main.settings.groups = []; writeFileSync(path, JSON.stringify(raw)); assert.deepEqual(loadConfig(path).apps.qq_main!.settings.groups, []);
@@ -397,8 +409,8 @@ test('configuration validates native permissions', () => {
 test('usage budgets default to unlimited, support explicit caps, and reject invalid values', () => {
   const dir = mkdtempSync(join(tmpdir(), 'qiuyue-budget-config-'));
   const path = join(dir, 'config.json');
-  const raw = JSON.parse(readFileSync(new URL('../config.example.json', import.meta.url), 'utf8'));
-  writeFileSync(join(dir, raw.personaFile), readFileSync(new URL('../persona.example.md', import.meta.url)));
+  const raw = JSON.parse(readFileSync(new URL('../../../config.example.json', import.meta.url), 'utf8'));
+  writeFileSync(join(dir, raw.personaFile), readFileSync(new URL('../../../persona.example.md', import.meta.url)));
   const load = () => { writeFileSync(path, JSON.stringify(raw)); return loadConfig(path); };
   try {
     delete raw.limits.modelCallsPerDay; delete raw.limits.actionsPerHour;

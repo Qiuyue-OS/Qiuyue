@@ -36,7 +36,7 @@ import { compactCatalogSchema } from '../src/app-native.js';
 import { AppHost } from '../src/app-host.js';
 import { defineApp } from '../src/app-sdk.js';
 import { loadTelegramStaticCatalog } from '../src/apps/telegram/catalog.js';
-import { getSnowlumaCatalog } from '../src/apps/snowluma/catalog.js';
+import { loadDiscordStaticCatalog } from '../src/apps/discord/catalog.js';
 import { makeTestAppInstance } from './helpers.js';
 import { ActionNotDispatchedError } from '../src/platform.js';
 import { probeModel } from '../src/probe.js';
@@ -204,14 +204,14 @@ test('sanitizeToolSchema resolves recursive $ref cycles, strips additionalProper
   assert.equal(unionObj.properties.markup.type, 'object');
   Compile(unionObj);
 
-  // Every SnowLuma (212) and Telegram (187) schema compiles cleanly with zero $ref / additionalProperties: true / array type / untyped props.
+  // Every built-in Discord and Telegram catalog schema compiles cleanly with zero $ref / additionalProperties: true / array type / untyped props.
   const audit = (schema: any, name: string) => {
     const text = JSON.stringify(schema);
     assert.doesNotMatch(text, /"\$ref":/, name);
     assert.doesNotMatch(text, /"additionalProperties":true/, name);
     Compile(schema);
   };
-  for (const action of getSnowlumaCatalog().actions) audit(sanitizeToolSchema(action.inputSchema), action.name);
+  for (const action of loadDiscordStaticCatalog().actions) audit(sanitizeToolSchema(compactCatalogSchema(action.inputSchema)), action.name);
   for (const action of loadTelegramStaticCatalog().actions) audit(sanitizeToolSchema(compactCatalogSchema(action.inputSchema)), action.name);
 });
 

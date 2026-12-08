@@ -8,11 +8,12 @@ import { migrateIdentities } from '../src/identity-migration.js';
 import { loadConfig } from '../src/config.js';
 import { Store, actionFingerprint } from '../src/store.js';
 import { LifeReader } from '../src/webui/reader.js';
-import { StickerStore } from '../src/apps/snowluma/stickers-store.js';
 import { normalizeQqInbound } from './helpers.js';
+import { installStaticMockQqApp } from './mock-qq-app.js';
 
 function fixture() {
   const dir = mkdtempSync(join(tmpdir(), 'qiuyue-identities-'));
+  installStaticMockQqApp(join(dir, 'apps'));
   const configPath = join(dir, 'config.json'); const path = join(dir, 'life.sqlite');
   const { apps: _a, appsDirectory: _ad, appsDataDirectory: _add, appReloadTimeoutMs: _ar, ...raw } = JSON.parse(readFileSync(new URL('../config.example.json', import.meta.url), 'utf8'));
   raw.snowluma = { selfId: 100001, groups: [100], tools: { allow: '*', deny: ['delete_msg'] } };
@@ -71,7 +72,8 @@ test('offline migration preserves provenance, receipts and deduplication, and re
       assert.equal(store.beginAction('retry', 'qq_main__send_group_msg', { group_id: 100, message: 'done' }, [], ['e:one']).action.id, 'a:done');
       assert.equal(store.beginAction('pending', 'qq_main__send_private_msg', { user_id: 7, message: 'later' }, []).action.id, 'a:pending');
       assert.equal(store.actionById('a:pending')!.status, 'pending');
-      assert.deepEqual(new StickerStore(store, { instanceId: 'qq_main', accountId: config.apps.qq_main!.accountId! }).savedStickers(), [{ emojiId: 'saved', desc: 'Happy' }]);
+      assert.equal(store.actionById('a:sticker')!.kind, 'qq_main__add_custom_face');
+      assert.equal(store.actionById('a:description')!.kind, 'qq_main__modify_custom_face');
       assert.equal(store.wakes()[0]!.id, 'w:one');
       assert.ok(store.db.prepare("SELECT 1 FROM sources WHERE owner_id='w:one' AND source_id='m:one'").get());
       assert.ok(store.db.prepare("SELECT 1 FROM tombstones WHERE source_key='forgotten-native-key'").get());
@@ -165,19 +167,4 @@ test('older databases receive missing scheduling and identity columns in the off
       assert.equal(store.actionById('a:unknown')!.conversation, 'qq:100001:group:100');
     } finally { store.close(); }
   } finally { f.close(); }
-});
-test('named QQ sticker ledgers and vectors remain separate for two accounts', () => {
-  const store = new Store(':memory:');
-  try {
-    const a = new StickerStore(store, { instanceId: 'one', accountId: '100001' }); const b = new StickerStore(store, { instanceId: 'two', accountId: '100002' });
-    for (const [instance, desc] of [['one', 'Happy'], ['two', 'Sleepy']]) {
-      for (const [operation, args, result] of [['add_custom_face', { file: 'image' }, { emoji_id: 'same-id' }], ['modify_custom_face', { emoji_id: 'same-id', desc }, {}]] as const) {
-        const { action } = store.beginAction(`${instance}:${operation}`, `${instance}__${operation}`, args, []); store.finishAction(action.id, 'success', result);
-      }
-    }
-    assert.deepEqual(a.savedStickers(), [{ emojiId: 'same-id', desc: 'Happy' }]); assert.deepEqual(b.savedStickers(), [{ emojiId: 'same-id', desc: 'Sleepy' }]);
-    a.saveStickerVectors('same-id', 'model', 'Happy', [{ line: 'Happy', vector: new Float32Array([1, 0]) }]);
-    b.saveStickerVectors('same-id', 'model', 'Sleepy', [{ line: 'Sleepy', vector: new Float32Array([0, 1]) }]);
-    assert.equal(a.stickerVectors('model')[0]!.line, 'Happy'); assert.equal(b.stickerVectors('model')[0]!.line, 'Sleepy');
-  } finally { store.close(); }
 });

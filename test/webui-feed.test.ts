@@ -1,11 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { displayImageUrl } from '../src/display-message.js';
-import { snowlumaMessageParts } from '../src/apps/snowluma/display.js';
 import { outgoingMessage } from '../src/apps/index.js';
 import { Monitor } from '../src/monitor.js';
 import { Store } from '../src/store.js';
-import { config, normalizeQqInbound } from './helpers.js';
+import { config } from './helpers.js';
 import { feedItems as browserFeedItems, presentItem as browserPresentItem, imageUrl } from '../src/webui/public/feed-model.js';
 
 // The page's modules are plain JavaScript; what they return is asserted below, not typed.
@@ -18,16 +17,45 @@ test('live and restored messages retain ordered text, quotes and image URLs with
   const cfg = config(), store = new Store(':memory:');
   const monitor = new Monitor(cfg, store, 2000, name => name === cfg.model.apiKeyEnv ? 'display-secret' : undefined);
   try {
-    const event = store.receive(normalizeQqInbound({ self_id: 900, post_type: 'message', message_type: 'group', group_id: 100, group_name: 'Rain club', user_id: 7, sender: { nickname: 'Lin' }, message_id: 42, message: [
-      { type: 'reply', data: { id: 11 } }, { type: 'text', data: { text: 'Look at this display-secret' } },
-      { type: 'image', data: { url: 'https://example.com/photo.png', file: 'base64://private-image-bytes', summary: 'Rain outside' } },
-    ] }, cfg.apps.qq_main!.accountId)!)!;
+    const event = store.receive({
+      key: 'discord:disp:1',
+      kind: 'message',
+      at: Date.now(),
+      text: 'Look at this display-secret',
+      source: {
+        platform: 'discord',
+        accountId: '900000000000000001',
+        instance: 'discord_main',
+        conversation: 'discord:900000000000000001:channel:100',
+        conversationType: 'channel',
+        conversationName: 'Rain club',
+        actor: 'discord:user:7',
+        actorName: 'Lin',
+        messageId: '42',
+        own: false,
+        addressed: true,
+        attention: 'normal',
+      },
+      payload: {
+        t: 'MESSAGE_CREATE',
+        d: {
+          id: '42',
+          channel_id: '100',
+          content: 'Look at this display-secret',
+          author: { id: '7', username: 'Lin' },
+          referenced_message: { id: '11', content: 'Earlier note' },
+          attachments: [
+            { id: 'att1', filename: 'photo.png', content_type: 'image/png', url: 'https://cdn.discordapp.com/attachments/1/2/photo.png', proxy_url: 'base64://private-image-bytes' },
+          ],
+        },
+      },
+    })!;
     const project = (view: Monitor) => view.snapshot().items.find(entry => entry.id === event.id)!;
     const live = project(monitor);
     assert.equal(live.sender, 'Lin'); assert.equal(live.sourceName, 'Rain club');
     assert.equal(live.message?.direction, 'incoming');
     assert.deepEqual(live.message?.parts.map(part => part.kind), ['reply', 'text', 'image']);
-    assert.equal(live.message?.parts[2]?.url, 'https://example.com/photo.png');
+    assert.equal(live.message?.parts[2]?.url, 'https://cdn.discordapp.com/attachments/1/2/photo.png');
     assert.equal(live.message?.parts[1]?.text, 'Look at this <REDACTED>');
     assert.ok(!JSON.stringify(live).includes('private-image-bytes'));
     const restored = new Monitor(cfg, store, 2000, name => name === cfg.model.apiKeyEnv ? 'display-secret' : undefined);
@@ -38,7 +66,7 @@ test('live and restored messages retain ordered text, quotes and image URLs with
 test('outgoing messages preserve unknown and failed outcomes in the browser projection', () => {
   const cfg = config(), store = new Store(':memory:'), monitor = new Monitor(cfg, store);
   try {
-    const action = store.beginAction('send', 'qq_main__send_group_msg', { group_id: 100, message: 'Hello [CQ:image,file=https://example.com/a.png]' }, []).action;
+    const action = store.beginAction('send', 'tg_main__sendPhoto', { chat_id: -100123, caption: 'Hello', photo: 'https://example.com/a.png' }, []).action;
     for (const state of ['pending', 'unknown', 'failed', 'success'] as const) {
       if (state !== 'pending') store.finishAction(action.id, state, {});
       const view = presentItem(monitor.snapshot().items.find(entry => entry.id === action.id));
@@ -55,9 +83,9 @@ test('media projections reject local files, executable URLs, embedded credential
   }
   assert.equal(imageUrl('/api/gallery/drawing%3Aabc-123/image'), '/api/gallery/drawing%3Aabc-123/image');
   assert.equal(displayImageUrl('drawing:abc-123'), '/api/gallery/drawing%3Aabc-123/image');
-  assert.deepEqual(snowlumaMessageParts([{ type: 'image', data: { file: 'base64://hidden' } }]), [{ kind: 'image', text: '', url: undefined }]);
   assert.equal(outgoingMessage('telegram_main__sendMessage', { text: 'Hello' })?.parts[0]?.text, 'Hello');
-  assert.equal(outgoingMessage('qq_main__get_msg', { message: 'Not a send' }), undefined);
+  assert.equal(outgoingMessage('discord_main__createMessage', { channel_id: '100', content: 'Hi Discord' })?.parts[0]?.text, 'Hi Discord');
+  assert.equal(outgoingMessage('telegram_main__getMe', { message: 'Not a send' }), undefined);
 });
 
 test('the feed uses occurrence time, keeps failures visible, and filters routine records without losing details', () => {

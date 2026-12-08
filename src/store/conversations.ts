@@ -149,6 +149,48 @@ export class ConversationStore {
     return row ? readActionRow(row) : undefined;
   }
 
+  /** Filtered read-only query over recorded actions, scoped by explicit `kinds` or `kindPrefix`. */
+  queryActions(filter: {
+    kinds?: readonly string[];
+    kindPrefix?: string;
+    status?: Action['status'];
+    since?: number;
+    until?: number;
+    limit?: number;
+    order?: 'asc' | 'desc';
+  }): Action[] {
+    const clauses: string[] = [];
+    const params: (string | number)[] = [];
+    if (filter.kinds !== undefined) {
+      if (filter.kinds.length === 0) return [];
+      clauses.push(`kind IN (${filter.kinds.map(() => '?').join(',')})`);
+      params.push(...filter.kinds);
+    } else if (filter.kindPrefix !== undefined) {
+      clauses.push('substr(kind, 1, ?) = ?');
+      params.push(filter.kindPrefix.length, filter.kindPrefix);
+    }
+    if (filter.status !== undefined) {
+      clauses.push('status = ?');
+      params.push(filter.status);
+    }
+    if (filter.since !== undefined) {
+      clauses.push('created_at >= ?');
+      params.push(filter.since);
+    }
+    if (filter.until !== undefined) {
+      clauses.push('created_at <= ?');
+      params.push(filter.until);
+    }
+    const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
+    const dir = filter.order === 'asc' ? 'ASC' : 'DESC';
+    const limitSql = filter.limit !== undefined ? ' LIMIT ?' : '';
+    if (filter.limit !== undefined) params.push(Math.max(0, Math.floor(filter.limit)));
+    return this.db
+      .prepare(`SELECT * FROM actions ${where} ORDER BY created_at ${dir}, rowid ${dir}${limitSql}`)
+      .all(...params)
+      .map(readActionRow);
+  }
+
   /** Latest time each experience kind was recorded; read-only tool calls leave an experience but no action. */
   lastExperienced(kinds: string[]): Record<string, number> {
     if (!kinds.length) return {};

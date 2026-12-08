@@ -186,12 +186,12 @@ npm start -- webui --config config.json
 
 所有内置与外部平台和能力均由 `config.json` 的四个顶层字段统一管理：`appsDirectory`（默认 `"apps"`）、`appsDataDirectory`（默认 `"data/apps"`）、`appReloadTimeoutMs`（默认 `120000`）与 `apps`。
 
-- **内置预装应用（7 个）：** `snowluma`（QQ，内置实例级 `settings.features: { stickers, faces, qzoneShare }`）、`telegram`、预装 `discord`（支持 64 位 Snowflake `accountId`）、`drawing`、`gallery`、`web-reader` 与 `web-search`。
-- **可选外部应用（4 个）：** `packages/` 下的 `bilibili`、`xiaohongshu`、`music` 与 `voice-tts`。执行 `npm run build:apps` 构建至 `output/apps/<id>/`（含 `index.mjs`、`app.json`、`catalog.json`），再复制到 `apps/<id>/`。
-- **离线迁移：** 使用旧版 `adapters`、`plugins`、`extensions`、`web`、`drawing` 或 `snowluma` 顶层键的安装，需先停止常驻进程和管理网页，使用 `npm run dev -- apps migrate --dry-run --config config.json` 预览后执行 `npm run dev -- apps migrate --config config.json`（自动生成 `0600` 备份并完整保留 SQLite 历史），再启动新版。
+- **内置预装应用（6 个）：** `discord`（支持 64 位 Snowflake `accountId`）、`telegram`、`drawing`、`gallery`、`web-reader` 与 `web-search`。
+- **可选外部应用：** `packages/` 下的 `bilibili`、`xiaohongshu`、`music` 与 `voice-tts`（执行 `npm run build:apps` 构建至 `output/apps/<id>/` 后复制到 `apps/<id>/`），以及不随默认 `npm ci` 安装的独立可选 QQ 包 [`packages/snowluma/`](../packages/snowluma/)（[ADR-0032](adr/0032-extract-snowluma-as-optional-external-app.md)）。
+- **离线迁移：** 使用旧版 `adapters`、`plugins`、`extensions`、`web`、`drawing` 或 `snowluma` 顶层键的安装，需先停止常驻进程和管理网页（如迁移包含 `snowluma` 的旧配置，请先安装 `apps/snowluma/`），使用 `npm run dev -- apps migrate --dry-run --config config.json` 预览后执行 `npm run dev -- apps migrate --config config.json`（自动生成 `0600` 备份并完整保留 SQLite 历史），再启动新版。
 
 完整配置、工具命名、权限、App SDK v3 开发与[停机迁移说明](apps.zh.md#offline-migration)见[应用与账号说明](apps.zh.md)；B 站、小红书、音乐与歌词、语音合成以及内置多后端联网搜索的详细说明见[外部线上生活](online-life.zh.md)。
 
 ## 可选 SnowLuma 接口目录
 
-仅在启用可选 `snowluma`（QQ）实例时需要：`npm run sync:snowluma` 将固定版本的 QQ 接口目录及其许可保存到 Git 忽略的 `.qiuyue-cache/snowluma/`。SDK 或目录源码版本变化后需要重新同步；也可用 `QIUYUE_SNOWLUMA_CATALOG` 指定另行准备的目录文件。构建产物不会包含它。仅使用 Discord 或 Telegram 的配置（以及离线 `models eval`）均不需要准备该目录。
+仅在主动安装独立外部 QQ 包 [`packages/snowluma/`](../packages/snowluma/) 时需要：执行 `npm --prefix packages/snowluma install && npm --prefix packages/snowluma run sync && npm --prefix packages/snowluma run build`，在该包内隔离安装 `@snowluma/sdk`、将固定版本的 QQ 接口目录及其许可保存到 Git 忽略的 `.qiuyue-cache/snowluma/` 并构建 `output/apps/snowluma/`。也可用 `QIUYUE_SNOWLUMA_CATALOG` 指定另行准备的目录文件。默认 `npm ci`、仅使用 Discord 或 Telegram 的配置以及离线 `models eval` 均不需要 `@snowluma/sdk` 或该目录。

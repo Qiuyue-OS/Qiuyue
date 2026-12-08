@@ -136,7 +136,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
   const ids = requested.length
     ? requested
     : readdirSync(root, { withFileTypes: true })
-        .filter(entry => entry.isDirectory() && existsSync(join(root, entry.name, 'app.json')))
+        .filter(entry => entry.isDirectory() && entry.name !== 'snowluma' && existsSync(join(root, entry.name, 'app.json')))
         .map(entry => entry.name)
         .sort((a, b) => {
           const ia = APPS.indexOf(a);

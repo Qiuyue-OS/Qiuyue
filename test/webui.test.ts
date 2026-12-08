@@ -51,8 +51,9 @@ async function page(work: (call: (path: string, init?: { method?: string; body?:
 
 test('optional app forms and credentials come from manifests even offline, without importing user code', () => page(async (call, dir) => {
   const absent = await call('/api/apps');
-  assert.ok(absent.body.ids.includes('qq_main'));
-  assert.ok(absent.body.ids.includes('snowluma'));
+  assert.ok(absent.body.ids.includes('discord_main'));
+  assert.ok(absent.body.ids.includes('discord'));
+  assert.ok(!absent.body.ids.includes('snowluma'));
   assert.ok(!absent.body.ids.includes('video-reader'));
   assert.ok(!absent.body.ids.includes('notes-feed'));
   assert.ok(!(await call('/api/secrets')).body.entries.some((entry: any) => entry.name === 'VIDEO_READER_COOKIE'));
@@ -213,7 +214,7 @@ test('a configuration is saved only whole, valid, and against the version it was
   const before = readFileSync(join(dir, 'config.json'), 'utf8');
   const invalid = await call('/api/config', {
     method: 'PUT',
-    body: { raw: { ...raw, apps: { ...raw.apps, qq_main: { ...raw.apps.qq_main, accountId: '0' } } }, hash: loaded.body.hash },
+    body: { raw: { ...raw, apps: { ...raw.apps, discord_main: { ...raw.apps.discord_main, accountId: '0' } } }, hash: loaded.body.hash },
   });
   assert.equal(invalid.status, 400);
   assert.match(invalid.body.error, /accountId/);
@@ -369,25 +370,16 @@ test('the working context identity follows the persona, prompt, and tools, while
         discord_main: { ...base.apps.discord_main, tools: { allow: '*', deny: [...base.apps.discord_main.tools.deny, 'createReaction'] } },
       },
     }), original);
-    const withQq = { ...base, apps: { ...base.apps, discord_main: { ...base.apps.discord_main, enabled: false }, qq_main: { ...base.apps.qq_main, enabled: true } } };
-    const qqOriginal = identity(withQq);
+    const withTg = { ...base, apps: { ...base.apps, discord_main: { ...base.apps.discord_main, enabled: false }, telegram_main: { ...base.apps.telegram_main, enabled: true } } };
+    const tgOriginal = identity(withTg);
+    assert.notEqual(tgOriginal, original);
     assert.notEqual(identity({
-      ...withQq,
+      ...withTg,
       apps: {
-        ...withQq.apps,
-        qq_main: {
-          ...withQq.apps.qq_main,
-          settings: { ...withQq.apps.qq_main.settings, features: { ...withQq.apps.qq_main.settings.features, faces: false } },
-        },
+        ...withTg.apps,
+        telegram_main: { ...withTg.apps.telegram_main, tools: { allow: '*', deny: ['sendSticker'] } },
       },
-    }), qqOriginal);
-    assert.notEqual(identity({
-      ...withQq,
-      apps: {
-        ...withQq.apps,
-        qq_main: { ...withQq.apps.qq_main, tools: { allow: '*', deny: ['send_poke'] } },
-      },
-    }), qqOriginal);
+    }), tgOriginal);
     writeFileSync(join(dir, base.personaFile), 'Qiuyue, changed');
     assert.notEqual(identity(base), original);
     assert.ok(!inspectConfig(loadConfig(path)).apps.includes('drawing'), 'drawing stays disabled in default config');
@@ -460,13 +452,11 @@ test('capabilities show daemon versions and schema, and apply saved settings thr
   writeFileSync(path, JSON.stringify(rawCfg, null, 2) + '\n');
   const cfg = loadConfig(path), store = new Store(cfg.database);
   const host = new AppHost();
-  const social = { execute: async () => ({}) };
   const registry = new AppRegistry({
     appsDirectory: cfg.appsDirectory,
     builtins: createBuiltinAppRegistrations({
       store,
       host,
-      snowluma: { social },
       embedding: cfg.embedding,
       defaultGalleryDir: () => resolveDefaultGalleryDirectory(cfg),
       timeZone: cfg.timeZone,
@@ -555,14 +545,12 @@ test('gallery APIs browse offline, authenticate images, and send versioned edits
   writeFileSync(path, JSON.stringify(rawCfg, null, 2) + '\n');
   const cfg = loadConfig(path), store = new Store(cfg.database);
   const host = new AppHost();
-  const social = { execute: async () => ({}) };
   const galleryDir = resolveDrawingsDirectory(cfg);
   const registry = new AppRegistry({
     appsDirectory: cfg.appsDirectory,
     builtins: createBuiltinAppRegistrations({
       store,
       host,
-      snowluma: { social },
       embedding: cfg.embedding,
       defaultGalleryDir: () => resolveDefaultGalleryDirectory(cfg),
       timeZone: cfg.timeZone,

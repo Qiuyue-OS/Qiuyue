@@ -38,12 +38,12 @@ function currentSchema(schema) {
   }
   return result;
 }
-const sdk = JSON.parse(await readFile(new URL('../node_modules/@snowluma/sdk/package.json', import.meta.url), 'utf8'));
+const sdk = JSON.parse(await readFile(new URL('./node_modules/@snowluma/sdk/package.json', import.meta.url), 'utf8'));
 const result = {
   source: { repository: 'https://github.com/SnowLuma/SnowLuma', commit, sdkVersion: sdk.version, catalog: 'packages/mcp/src/generated/catalog.json' },
   actions: actions.map(({ name, category, summary, readOnly, stream, inputSchema, invariants, returns, returnsSchema, examples }) => ({ name, category, summary, readOnly, ...(stream ? { stream } : {}), inputSchema: currentSchema(inputSchema), invariants, returns: returns?.replaceAll('等级别名', '等级'), returnsSchema: currentSchema(returnsSchema), examples })).sort((a, b) => a.name.localeCompare(b.name, 'en')),
 };
-const directory = new URL('../.qiuyue-cache/snowluma/', import.meta.url);
+const directory = new URL('../../.qiuyue-cache/snowluma/', import.meta.url);
 await mkdir(directory, { recursive: true });
 await writeFile(new URL('LICENSE', directory), license);
 await writeFile(new URL('catalog.json', directory), JSON.stringify(result, null, 2) + '\n');

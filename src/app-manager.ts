@@ -19,7 +19,10 @@ import type {
   AppDefinition,
   AppPermissions,
   AppReloadMode,
+  AppSemanticsConfig,
 } from './app-sdk.js';
+import type { SemanticSource } from './embedding.js';
+import type { publicFetch } from './web.js';
 import {
   assertValidInstanceId,
   assertValidSettings,
@@ -118,6 +121,11 @@ export interface AppManagerOptions {
   readonly readConfig?: () => AppsRuntimeConfig;
   readonly credential?: CredentialReader;
   readonly readCredentials?: () => CredentialReader;
+  readonly semantics?: SemanticSource;
+  readonly embedding?: Partial<AppSemanticsConfig>;
+  readonly timeZone?: string;
+  readonly actionsPerHour?: number | null;
+  readonly fetchUrl?: typeof publicFetch;
 }
 
 interface ResolvedInstancePlan {
@@ -151,6 +159,11 @@ export class AppManager {
   private readonly readConfig: () => AppsRuntimeConfig;
   private readonly credential: CredentialReader;
   private readonly readCredentials: () => CredentialReader;
+  private readonly semantics?: SemanticSource;
+  private readonly embedding?: Partial<AppSemanticsConfig>;
+  private readonly timeZone?: string;
+  private readonly actionsPerHour?: number | null;
+  private readonly fetchUrl?: typeof publicFetch;
 
   private readonly installed = new Map<string, InstalledRecord>();
   private readonly errors = new Map<string, string>();
@@ -171,6 +184,11 @@ export class AppManager {
     this.readConfig = options.readConfig ?? (() => structuredClone(this.config));
     this.credential = options.credential ?? environmentCredential;
     this.readCredentials = options.readCredentials ?? (() => this.credential);
+    this.semantics = options.semantics;
+    this.embedding = options.embedding;
+    this.timeZone = options.timeZone;
+    this.actionsPerHour = options.actionsPerHour;
+    this.fetchUrl = options.fetchUrl;
   }
 
   /** Connect the thought-boundary maintenance gate (e.g. `LifeRuntime`), working-context refresh callback, and optional prompt preview callback. */
@@ -438,6 +456,11 @@ export class AppManager {
       credential,
       setupSignal: signal,
       host: this.host,
+      ...(this.semantics ? { semantics: this.semantics } : {}),
+      ...(this.embedding ? { embedding: this.embedding } : {}),
+      ...(this.timeZone !== undefined ? { timeZone: this.timeZone } : {}),
+      ...(this.actionsPerHour !== undefined ? { actionsPerHour: this.actionsPerHour } : {}),
+      ...(this.fetchUrl ? { fetchUrl: this.fetchUrl } : {}),
       onCleanup,
     });
 

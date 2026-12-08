@@ -23,13 +23,12 @@
 
 ## 内置预装应用
 
-`src/apps/` 下预装了 7 个第一公民内置应用：
+`src/apps/` 下预装了 6 个第一公民内置应用（[ADR-0032](adr/0032-extract-snowluma-as-optional-external-app.md)）：
 
 | 应用 ID | 分类 | 多实例 | 重载方式 | 默认启用 | 账号与默认凭据 | 简介 |
 | --- | --- | --- | --- | --- | --- | --- |
 | `discord` | `chat` | 是 | `restart` | 否 | `discord`（`^[1-9][0-9]{16,20}$`），`DISCORD_BOT_TOKEN` | Discord 机器人，接入官方 Gateway v10 与 REST API v10（64 位 Snowflake `accountId`，44 个原生 REST 操作） |
 | `telegram` | `chat` | 是 | `restart` | 否 | `telegram`（`^[1-9][0-9]{0,19}$`），`TELEGRAM_BOT_TOKEN` | Telegram Bot API HTTP、multipart 文件上传与可选长轮询（完整覆盖 `@grammyjs/types` 5.0.0 的 187 个 `ApiMethods`） |
-| `snowluma` | `chat` | 是 | `restart` | 否 | `qq`（`^[1-9][0-9]{4,15}$`），`SNOWLUMA_TOKEN`（可选） | 可选 QQ 应用，通过 `@snowluma/sdk` 2.4.0 WebSocket 接入，使用本地同步接口目录，并整合 `stickers` / `faces` / `qzoneShare` 伴生能力 |
 | `drawing` | `creative` | 否 | `hot` | 否 | —（`MODEL_API_KEY`） | 基于 OpenAI 兼容接口的异步文生图与参考图编辑（`imagen`） |
 | `gallery` | `creative` | 否 | `hot` | 是 | — | 持久化作品库（`search_drawings`、`view_drawing`、`update_drawing`）、语义/关键词检索与 `drawing:<uuid>` 媒体解析 |
 | `web-reader` | `utility` | 否 | `hot` | 是 | — | 带 SSRF 防护的公开网页正文 Markdown 提取（`read_webpage`），支持 `offset` 分页与正文配图提取 |
@@ -52,29 +51,6 @@
 - **媒体与上传：** 原生字符串可直接使用 file ID、URL 或 `attach://` 引用；接受 `InputFile` 的参数支持 `{ "file": "/absolute/path/picture.png", "filename": "picture.png", "contentType": "image/png" }` 本地上传（含 `media` 数组内），且永久 `drawing:<uuid>` 引用会自动解析为 multipart 上传，同时在动作账本中保留简短 ID。下载收到的照片、图片文档、贴纸缩略图、语音、音频、视频或 PDF 需要启用 `getFile` 权限；含 bot token 的下载地址不会离开应用内部。
 - **轮询与 Webhook：** 长轮询在推进已保存 offset 前先持久化每条更新，并订阅目录声明的全部更新类型。`getUpdates`、`setWebhook`、`deleteWebhook`、`close` 与 `logOut` 与轮询串行化执行；已存在 webhook 时会暂停轮询直至调用 `deleteWebhook`；`receive: "manual"` 由显式 `getUpdates` 拉取；调用 `close` 或 `logOut` 后停止拉取直至常驻进程重启。
 - **精简声明：** Telegram 工具声明默认省略重复参数长文以节省上下文；调用 `find_tools({"names":["telegram_main__sendMessage"]})` 可读取完整参数说明。
-
-### `snowluma`（QQ，可选）
-
-通过官方 `@snowluma/sdk` 2.4.0 WebSocket 客户端连接 QQ 账号（流式接口受 `settings.maxStreamBytes` 限制，默认 `32000000`）。在 `config.example.json` 中默认关闭。
-
-- **目录来源：** 使用本地准备的 212 个规范操作目录，固定对齐 SnowLuma 提交 `e44e4ced17c5911b9aa9db449ba29f2d9e567d2a`（19 个高频操作预先声明，其余按 [ADR-0023](adr/0023-load-seldom-used-tools-on-demand.md) 通过 `find_tools` 按需加载）。`npm ci` 只安装 `@snowluma/sdk`，不会启动 SnowLuma 服务端。执行 `npm run sync:snowluma` 在本地生成 `.qiuyue-cache/snowluma/`（或通过 `QIUYUE_SNOWLUMA_CATALOG` 指向现成目录文件）。未启用任何 `snowluma` 实例的配置既不需要运行 SnowLuma 服务，也不需要该目录缓存。许可说明见[第三方许可](../THIRD_PARTY_NOTICES.md)。
-- **设置项（`settings`）：** `url`（`ws://` 或 `wss://`，默认 `"ws://127.0.0.1:3001"`）、`groups`（断线重连后补查历史的群号列表，不限制实时推送感知）、`maxStreamBytes`（默认 `32000000`）、`requestTimeoutMs`（默认 `20000`）、`reconnect`（默认 `true`）、`maxMediaBytes`（默认 `12000000`）与 `features`。
-- **聊天文本文件：** 提供只读、复盘可用的 `<instanceId>__read_chat_file`，按需读取上限 256 KB 的 UTF-8 纯文本与代码附件。
-- **整合伴生能力（`settings.features`）：** QQ 伴生功能直接内聚在每个 `snowluma` 实例下，不再拆分为顶层条目：
-
-```json
-"features": {
-  "stickers": true,
-  "faces": true,
-  "qzoneShare": true
-}
-```
-
-| 开关 | 默认值 | 实例内行为 |
-| --- | --- | --- |
-| `stickers` | `true` | 为 `add_custom_face` 增加可选 `desc`（同时需要启用 `modify_custom_face`），提供复盘可用的 `<instanceId>__search_stickers`，维护按账号隔离的表情向量索引与防复读推荐（`embedding.stickerThreshold` / `stickerLimit`），并在聊天记录中附注表情说明。关闭后保留已有回执与 `sticker_vectors`。 |
-| `faces` | `true` | 提供复盘可用的 `<instanceId>__view_face`，解析系统表情名称，并在未缓存时自动通过 `fetch_sys_faces` 补查表情图片。关闭后保留已缓存名称，原生贴表情工具不受影响。 |
-| `qzoneShare` | `true` | 提供 `<instanceId>__share_qzone_post`（[ADR-0013](adr/0013-share-qzone-posts-through-qzone-share-service.md)），同时受 `get_qzone_share_ark` 与目标会话发消息权限（`send_group_msg` 或 `send_private_msg`）门控。 |
 
 ### `drawing`、`gallery`、`web-reader` 与 `web-search`
 
@@ -129,6 +105,36 @@ cp -R output/apps/bilibili apps/
 ```
 
 四个外部应用的详细配置、多账号示例、视频分段观看与运行行为见[外部线上生活](online-life.zh.md)。
+
+### `snowluma`（QQ，独立可选外部包）
+
+基于 SnowLuma 的 QQ 接入已拆分为独立外部应用包 [`packages/snowluma/`](../packages/snowluma/)，拥有独立的 `package.json`（[ADR-0032](adr/0032-extract-snowluma-as-optional-external-app.md)）。默认的 `npm ci` 与 `npm run build:apps` **不会**安装 `@snowluma/sdk` 或构建 `snowluma`，`config.example.json` 也不再预置 `qq_main`。
+
+- **安装、同步与构建：** 详见 [`packages/snowluma/README.md`](../packages/snowluma/README.md) 与 [`THIRD_PARTY_NOTICES.md`](../THIRD_PARTY_NOTICES.md)：
+  ```sh
+  npm --prefix packages/snowluma install
+  npm --prefix packages/snowluma run sync
+  npm --prefix packages/snowluma run build
+  ```
+  将 `output/apps/snowluma/` 复制到 `apps/snowluma/`，再执行 `npm --prefix apps/snowluma install --omit=dev`（产物保持 `@snowluma/sdk` 为外部依赖，不内联打包源码）。
+- **身份与记忆延续：** 已有 QQ 运营者升级时，只需安装 `apps/snowluma/` 并保留原有的 `apps.qq_main` 键名与 `accountId`，即可完整延续 `life.sqlite` 中的历史记录与长期记忆。派生表情向量保存在按实例隔离的 `<appsDataDirectory>/<instanceId>/stickers.sqlite`。
+- **整合伴生能力（`settings.features`）：** `{ "stickers": true, "faces": true, "qzoneShare": true }`，并附带只读 `<instanceId>__read_chat_file`（UTF-8 文本/代码附件，上限 256 KB）。重载模式为 `"restart"`。
+
+```json
+"qq_main": {
+  "app": "snowluma",
+  "enabled": true,
+  "accountId": "123456789",
+  "tokenEnv": "SNOWLUMA_TOKEN",
+  "tools": { "allow": "*", "deny": [] },
+  "settings": {
+    "url": "ws://127.0.0.1:3001",
+    "groups": [100],
+    "maxStreamBytes": 32000000,
+    "features": { "stickers": true, "faces": true, "qzoneShare": true }
+  }
+}
+```
 
 ## 静态离线契约与特征声明
 
@@ -564,7 +570,9 @@ npm start -- apps reload all --config config.json
 
 ```sh
 npm ci
-npm run sync:snowluma                                        # 仅在使用 SnowLuma (QQ) 时需要
+# 仅在迁移包含 SnowLuma (QQ) 的旧配置时，先构建并安装 apps/snowluma/（详见 packages/snowluma/README.md）：
+# npm --prefix packages/snowluma install && npm --prefix packages/snowluma run sync && npm --prefix packages/snowluma run build
+# mkdir -p apps && cp -R output/apps/snowluma apps/ && npm --prefix apps/snowluma install --omit=dev
 npm run dev -- apps migrate --dry-run --config config.json   # 预览转换结果并离线校验，不写盘
 npm run dev -- apps migrate --config config.json             # 生成私有备份并执行原子迁移
 npm run build
