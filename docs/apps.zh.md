@@ -27,17 +27,35 @@
 
 | 应用 ID | 分类 | 多实例 | 重载方式 | 默认启用 | 账号与默认凭据 | 简介 |
 | --- | --- | --- | --- | --- | --- | --- |
-| `snowluma` | `chat` | 是 | `restart` | 否 | `qq`（`^[1-9][0-9]{4,15}$`），`SNOWLUMA_TOKEN` | 通过官方 `@snowluma/sdk` 2.4.0 WebSocket 接入 QQ，提供完整原生接口目录，并内置整合 `stickers` / `faces` / `qzoneShare` 伴生能力 |
+| `discord` | `chat` | 是 | `restart` | 否 | `discord`（`^[1-9][0-9]{16,20}$`），`DISCORD_BOT_TOKEN` | Discord 机器人，接入官方 Gateway v10 与 REST API v10（64 位 Snowflake `accountId`，44 个原生 REST 操作） |
 | `telegram` | `chat` | 是 | `restart` | 否 | `telegram`（`^[1-9][0-9]{0,19}$`），`TELEGRAM_BOT_TOKEN` | Telegram Bot API HTTP、multipart 文件上传与可选长轮询（完整覆盖 `@grammyjs/types` 5.0.0 的 187 个 `ApiMethods`） |
-| `discord` | `chat` | 是 | `restart` | 否 | `discord`（`^[1-9][0-9]{16,20}$`），`DISCORD_BOT_TOKEN` | 预装 Discord 机器人，接入 Gateway v10 与 REST API v10（64 位 Snowflake `accountId`，44 个原生 REST 操作） |
+| `snowluma` | `chat` | 是 | `restart` | 否 | `qq`（`^[1-9][0-9]{4,15}$`），`SNOWLUMA_TOKEN`（可选） | 可选 QQ 应用，通过 `@snowluma/sdk` 2.4.0 WebSocket 接入，使用本地同步接口目录，并整合 `stickers` / `faces` / `qzoneShare` 伴生能力 |
 | `drawing` | `creative` | 否 | `hot` | 否 | —（`MODEL_API_KEY`） | 基于 OpenAI 兼容接口的异步文生图与参考图编辑（`imagen`） |
 | `gallery` | `creative` | 否 | `hot` | 是 | — | 持久化作品库（`search_drawings`、`view_drawing`、`update_drawing`）、语义/关键词检索与 `drawing:<uuid>` 媒体解析 |
 | `web-reader` | `utility` | 否 | `hot` | 是 | — | 带 SSRF 防护的公开网页正文 Markdown 提取（`read_webpage`），支持 `offset` 分页与正文配图提取 |
 | `web-search` | `utility` | 否 | `hot` | 是 | —（`DEEPSEEK_API_KEY` / 按后端默认） | 多后端公开联网检索（`search_web`），支持 DeepSeek、自建 SearXNG、Tavily、博查与 Brave Search |
 
-### `snowluma`（QQ）
+### `discord`
 
-通过官方 `@snowluma/sdk` 2.4.0 WebSocket 客户端连接 QQ 账号（流式接口受 `settings.maxStreamBytes` 限制，默认 `32000000`）。
+预装于 `src/apps/discord/`（`config.example.json` 的默认示例），使用 Node 24 内置 `fetch` 与 `WebSocket` 接入 Discord Gateway v10 与 REST API v10。
+
+- **账号身份：** 接受 Discord 64 位 Snowflake `accountId` 字符串（`^[1-9][0-9]{16,20}$`），并在启动时通过 `GET /users/@me` 与 Gateway `READY` 双重核验机器人身份后才开放工具调用与事件接收。
+- **接口目录：** 暴露 44 个原生 Discord REST API v10 操作（`src/apps/discord/catalog.json`，MIT）。16 个高频操作（`createMessage`、`getChannelMessages`、`getChannelMessage`、`editMessage`、`deleteMessage`、`createReaction`、`deleteOwnReaction`、`getReactions`、`triggerTypingIndicator`、`getChannel`、`getUser`、`getCurrentUser`、`getGuild`、`getGuildChannels`、`createDm`、`createThreadFromMessage`）预先声明，其余子区、置顶、服务器、成员、表情、贴纸、身份组与 Webhook 操作通过 `find_tools` 按需加载（[ADR-0023](adr/0023-load-seldom-used-tools-on-demand.md)）。
+- **设置项：** `apiBaseUrl`（默认 `"https://discord.com/api/v10"`）、`gatewayUrl`（默认 `"wss://gateway.discord.gg/?v=10&encoding=json"`）、`intents`（`0`–`131071`，默认 `65025`，覆盖服务器、消息、反应、输入状态与 `MESSAGE_CONTENT`）、`allowGuildIds`（可选服务器 Snowflake 白名单；留空感知全部服务器，私信始终感知）与 `maxFileBytes`（默认 `25000000`）。
+- **事件与媒体：** 处理 `MESSAGE_CREATE`/`UPDATE`/`DELETE`、反应（`ambient`）与 `TYPING_START`（`ambient` + `ephemeral`）；支持含 `files: ["drawing:<uuid>"]` 与 `voice:<uuid>` 的 multipart 附件上传、WebUI/TUI 展示投影，以及通过 `ctx.images` 与 `ctx.media` 感知 Discord CDN 图片、音频、视频与 PDF。
+
+### `telegram`
+
+通过 HTTP、multipart 上传与可选长轮询接入 Telegram Bot，完整暴露由 MIT 许可 `@grammyjs/types` 5.0.0 生成的全部 187 个 `ApiMethods`（`src/apps/telegram/catalog.json`，可通过 `npm run sync:telegram` 重新生成）。
+
+- **设置项：** `url`（默认 `"https://api.telegram.org"`）、`receive`（`"polling"` 或 `"manual"`，默认 `"polling"`）、`maxFileBytes`（默认 `50000000`）及可选 `pollTimeoutSeconds`（`0`–`60`，默认 `30`）。
+- **媒体与上传：** 原生字符串可直接使用 file ID、URL 或 `attach://` 引用；接受 `InputFile` 的参数支持 `{ "file": "/absolute/path/picture.png", "filename": "picture.png", "contentType": "image/png" }` 本地上传（含 `media` 数组内），且永久 `drawing:<uuid>` 引用会自动解析为 multipart 上传，同时在动作账本中保留简短 ID。下载收到的照片、图片文档、贴纸缩略图、语音、音频、视频或 PDF 需要启用 `getFile` 权限；含 bot token 的下载地址不会离开应用内部。
+- **轮询与 Webhook：** 长轮询在推进已保存 offset 前先持久化每条更新，并订阅目录声明的全部更新类型。`getUpdates`、`setWebhook`、`deleteWebhook`、`close` 与 `logOut` 与轮询串行化执行；已存在 webhook 时会暂停轮询直至调用 `deleteWebhook`；`receive: "manual"` 由显式 `getUpdates` 拉取；调用 `close` 或 `logOut` 后停止拉取直至常驻进程重启。
+- **精简声明：** Telegram 工具声明默认省略重复参数长文以节省上下文；调用 `find_tools({"names":["telegram_main__sendMessage"]})` 可读取完整参数说明。
+
+### `snowluma`（QQ，可选）
+
+通过官方 `@snowluma/sdk` 2.4.0 WebSocket 客户端连接 QQ 账号（流式接口受 `settings.maxStreamBytes` 限制，默认 `32000000`）。在 `config.example.json` 中默认关闭。
 
 - **目录来源：** 使用本地准备的 212 个规范操作目录，固定对齐 SnowLuma 提交 `e44e4ced17c5911b9aa9db449ba29f2d9e567d2a`（19 个高频操作预先声明，其余按 [ADR-0023](adr/0023-load-seldom-used-tools-on-demand.md) 通过 `find_tools` 按需加载）。`npm ci` 只安装 `@snowluma/sdk`，不会启动 SnowLuma 服务端。执行 `npm run sync:snowluma` 在本地生成 `.qiuyue-cache/snowluma/`（或通过 `QIUYUE_SNOWLUMA_CATALOG` 指向现成目录文件）。未启用任何 `snowluma` 实例的配置既不需要运行 SnowLuma 服务，也不需要该目录缓存。许可说明见[第三方许可](../THIRD_PARTY_NOTICES.md)。
 - **设置项（`settings`）：** `url`（`ws://` 或 `wss://`，默认 `"ws://127.0.0.1:3001"`）、`groups`（断线重连后补查历史的群号列表，不限制实时推送感知）、`maxStreamBytes`（默认 `32000000`）、`requestTimeoutMs`（默认 `20000`）、`reconnect`（默认 `true`）、`maxMediaBytes`（默认 `12000000`）与 `features`。
@@ -57,24 +75,6 @@
 | `stickers` | `true` | 为 `add_custom_face` 增加可选 `desc`（同时需要启用 `modify_custom_face`），提供复盘可用的 `<instanceId>__search_stickers`，维护按账号隔离的表情向量索引与防复读推荐（`embedding.stickerThreshold` / `stickerLimit`），并在聊天记录中附注表情说明。关闭后保留已有回执与 `sticker_vectors`。 |
 | `faces` | `true` | 提供复盘可用的 `<instanceId>__view_face`，解析系统表情名称，并在未缓存时自动通过 `fetch_sys_faces` 补查表情图片。关闭后保留已缓存名称，原生贴表情工具不受影响。 |
 | `qzoneShare` | `true` | 提供 `<instanceId>__share_qzone_post`（[ADR-0013](adr/0013-share-qzone-posts-through-qzone-share-service.md)），同时受 `get_qzone_share_ark` 与目标会话发消息权限（`send_group_msg` 或 `send_private_msg`）门控。 |
-
-### `telegram`
-
-通过 HTTP、multipart 上传与可选长轮询接入 Telegram Bot，完整暴露由 MIT 许可 `@grammyjs/types` 5.0.0 生成的全部 187 个 `ApiMethods`（`src/apps/telegram/catalog.json`，可通过 `npm run sync:telegram` 重新生成）。
-
-- **设置项：** `url`（默认 `"https://api.telegram.org"`）、`receive`（`"polling"` 或 `"manual"`，默认 `"polling"`）、`maxFileBytes`（默认 `50000000`）及可选 `pollTimeoutSeconds`（`0`–`60`，默认 `30`）。
-- **媒体与上传：** 原生字符串可直接使用 file ID、URL 或 `attach://` 引用；接受 `InputFile` 的参数支持 `{ "file": "/absolute/path/picture.png", "filename": "picture.png", "contentType": "image/png" }` 本地上传（含 `media` 数组内），且永久 `drawing:<uuid>` 引用会自动解析为 multipart 上传，同时在动作账本中保留简短 ID。下载收到的照片、图片文档、贴纸缩略图、语音、音频、视频或 PDF 需要启用 `getFile` 权限；含 bot token 的下载地址不会离开应用内部。
-- **轮询与 Webhook：** 长轮询在推进已保存 offset 前先持久化每条更新，并订阅目录声明的全部更新类型。`getUpdates`、`setWebhook`、`deleteWebhook`、`close` 与 `logOut` 与轮询串行化执行；已存在 webhook 时会暂停轮询直至调用 `deleteWebhook`；`receive: "manual"` 由显式 `getUpdates` 拉取；调用 `close` 或 `logOut` 后停止拉取直至常驻进程重启。
-- **精简声明：** Telegram 工具声明默认省略重复参数长文以节省上下文；调用 `find_tools({"names":["telegram_main__sendMessage"]})` 可读取完整参数说明。
-
-### `discord`
-
-预装于 `src/apps/discord/`，与 `snowluma`、`telegram` 处于同等地位，使用 Node 24 内置 `fetch` 与 `WebSocket` 接入 Discord Gateway v10 与 REST API v10。
-
-- **账号身份：** 接受 Discord 64 位 Snowflake `accountId` 字符串（`^[1-9][0-9]{16,20}$`），并在启动时通过 `GET /users/@me` 与 Gateway `READY` 双重核验机器人身份后才开放工具调用与事件接收。
-- **接口目录：** 暴露 44 个原生 Discord REST API v10 操作（`src/apps/discord/catalog.json`，MIT）。16 个高频操作（`createMessage`、`getChannelMessages`、`getChannelMessage`、`editMessage`、`deleteMessage`、`createReaction`、`deleteOwnReaction`、`getReactions`、`triggerTypingIndicator`、`getChannel`、`getUser`、`getCurrentUser`、`getGuild`、`getGuildChannels`、`createDm`、`createThreadFromMessage`）预先声明，其余子区、置顶、服务器、成员、表情、贴纸、身份组与 Webhook 操作通过 `find_tools` 按需加载（[ADR-0023](adr/0023-load-seldom-used-tools-on-demand.md)）。
-- **设置项：** `apiBaseUrl`（默认 `"https://discord.com/api/v10"`）、`gatewayUrl`（默认 `"wss://gateway.discord.gg/?v=10&encoding=json"`）、`intents`（`0`–`131071`，默认 `65025`，覆盖服务器、消息、反应、输入状态与 `MESSAGE_CONTENT`）、`allowGuildIds`（可选服务器 Snowflake 白名单；留空感知全部服务器，私信始终感知）与 `maxFileBytes`（默认 `25000000`）。
-- **事件与媒体：** 处理 `MESSAGE_CREATE`/`UPDATE`/`DELETE`、反应（`ambient`）与 `TYPING_START`（`ambient` + `ephemeral`）；支持含 `files: ["drawing:<uuid>"]` 的 multipart 附件上传、WebUI/TUI 展示投影，以及通过 `ctx.images` 与 `ctx.media` 感知 Discord CDN 图片、音频、视频与 PDF。
 
 ### `drawing`、`gallery`、`web-reader` 与 `web-search`
 

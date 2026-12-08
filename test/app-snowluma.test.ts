@@ -228,7 +228,10 @@ test('SNOWLUMA_MANIFEST declares valid SDK v3 traits, QQ accountIdPattern, defau
     accountIdPattern: '^[1-9][0-9]{4,15}$',
     required: true,
     defaultTokenEnv: 'SNOWLUMA_TOKEN',
+    tokenOptional: true,
   });
+  assert.equal(validated.defaultInstancePrefix, 'qq');
+  assert.deepEqual(validated.extraOperations, ['read_chat_file', 'search_stickers', 'view_face', 'share_qzone_post']);
 
   // Valid QQ account IDs (5 to 16 digits) pass; malformed IDs fail.
   assert.equal(validateAccountId('10000', traits.account!), '10000');

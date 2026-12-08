@@ -94,7 +94,7 @@
     {
       "name": "send",
       "category": "sharing",
-      "summary": "Send a saved voice:<uuid> clip to a QQ group/private chat or Telegram chat.",
+      "summary": "Send a saved voice:<uuid> clip to a Discord channel, Telegram chat, or QQ group/private chat.",
       "readOnly": false,
       "inputSchema": {
         "type": "object",
@@ -107,16 +107,22 @@
           "platform": {
             "type": "string",
             "enum": [
-              "qq",
-              "telegram"
+              "discord",
+              "telegram",
+              "qq"
             ],
-            "description": "Optional platform disambiguator (qq or telegram)"
+            "description": "Optional platform disambiguator (discord, telegram, or qq)"
           },
           "instance": {
             "type": "string",
             "minLength": 1,
             "maxLength": 64,
             "description": "Optional chat app instance ID when multiple instances on that platform are enabled"
+          },
+          "channel_id": {
+            "type": "string",
+            "pattern": "^[1-9][0-9]{16,20}$",
+            "description": "Target Discord channel, thread, or DM channel ID (Snowflake)"
           },
           "group_id": {
             "type": "integer",
@@ -149,7 +155,7 @@
           "caption": {
             "type": "string",
             "maxLength": 1024,
-            "description": "Optional Telegram voice caption"
+            "description": "Optional message caption (Discord content / Telegram caption)"
           }
         },
         "required": [

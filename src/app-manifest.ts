@@ -32,6 +32,7 @@ export interface ResolvedAppAccountTrait {
   readonly accountIdPattern?: string;
   readonly required: boolean;
   readonly defaultTokenEnv?: string;
+  readonly tokenOptional?: boolean;
 }
 
 export interface ResolvedAppTraits {
@@ -144,6 +145,7 @@ export function resolveAppTraits(manifest: Pick<AppManifest, 'traits'>): Resolve
         ...(traits.account.accountIdPattern !== undefined ? { accountIdPattern: traits.account.accountIdPattern } : {}),
         required: traits.account.required ?? true,
         ...(traits.account.defaultTokenEnv !== undefined ? { defaultTokenEnv: traits.account.defaultTokenEnv } : {}),
+        ...(traits.account.tokenOptional !== undefined ? { tokenOptional: traits.account.tokenOptional } : {}),
       }
     : undefined;
   const essential = traits?.essential ?? (account !== undefined && reload === 'restart');
@@ -181,6 +183,9 @@ function validateSchemaStructure(schema: unknown, label: string): void {
     try { new RegExp(schema.pattern); } catch (error) {
       throw new Error(`${label}.pattern is not a valid RegExp: ${error instanceof Error ? error.message : String(error)}`);
     }
+  }
+  if (schema.format !== undefined && typeof schema.format !== 'string') {
+    throw new Error(`${label}.format must be a string.`);
   }
   if (schema.properties !== undefined) {
     if (!isPlainObject(schema.properties)) throw new Error(`${label}.properties must be an object.`);
@@ -239,6 +244,25 @@ export function validateAppManifest(value: unknown, expectedId?: string): AppMan
     if (typeof value.catalogFile !== 'string') throw new Error(`App "${id}".catalogFile must be a string.`);
     validateSafeRelativePath(value.catalogFile, `App "${id}".catalogFile`);
   }
+  if (value.defaultInstancePrefix !== undefined) {
+    if (
+      typeof value.defaultInstancePrefix !== 'string'
+      || value.defaultInstancePrefix.includes('__')
+      || !/^[a-z][a-z0-9_]{0,15}$/.test(value.defaultInstancePrefix)
+    ) {
+      throw new Error(`App "${id}".defaultInstancePrefix must match /^[a-z][a-z0-9_]{0,15}$/ without "__".`);
+    }
+  }
+  let extraOperations: string[] | undefined;
+  if (value.extraOperations !== undefined) {
+    if (
+      !Array.isArray(value.extraOperations)
+      || value.extraOperations.some(item => typeof item !== 'string' || !item.trim() || item.length > 512)
+    ) {
+      throw new Error(`App "${id}".extraOperations must be an array of non-empty operation names (<= 512 chars).`);
+    }
+    extraOperations = [...new Set(value.extraOperations as string[])];
+  }
   if (value.defaultEnabled !== undefined && typeof value.defaultEnabled !== 'boolean') {
     throw new Error(`App "${id}".defaultEnabled must be a boolean.`);
   }
@@ -281,11 +305,15 @@ export function validateAppManifest(value: unknown, expectedId?: string): AppMan
           throw new Error(`App "${id}".traits.account.defaultTokenEnv must use environment variable name syntax.`);
         }
       }
+      if (rawAccount.tokenOptional !== undefined && typeof rawAccount.tokenOptional !== 'boolean') {
+        throw new Error(`App "${id}".traits.account.tokenOptional must be a boolean.`);
+      }
       account = {
         platform: rawAccount.platform,
         ...(rawAccount.accountIdPattern !== undefined ? { accountIdPattern: rawAccount.accountIdPattern } : {}),
         ...(rawAccount.required !== undefined ? { required: rawAccount.required } : {}),
         ...(rawAccount.defaultTokenEnv !== undefined ? { defaultTokenEnv: rawAccount.defaultTokenEnv } : {}),
+        ...(rawAccount.tokenOptional !== undefined ? { tokenOptional: rawAccount.tokenOptional } : {}),
       };
     }
     traits = {
@@ -316,6 +344,8 @@ export function validateAppManifest(value: unknown, expectedId?: string): AppMan
     ...(value.apiVersionLabel !== undefined ? { apiVersionLabel: value.apiVersionLabel as string } : {}),
     ...(value.contextVersion !== undefined ? { contextVersion: value.contextVersion as string } : {}),
     ...(value.catalogFile !== undefined ? { catalogFile: value.catalogFile as string } : {}),
+    ...(value.defaultInstancePrefix !== undefined ? { defaultInstancePrefix: value.defaultInstancePrefix as string } : {}),
+    ...(extraOperations !== undefined ? { extraOperations } : {}),
     ...(value.defaultEnabled !== undefined ? { defaultEnabled: value.defaultEnabled as boolean } : {}),
     ...(traits !== undefined ? { traits } : {}),
     ...(value.defaults !== undefined ? { defaults: value.defaults as Record<string, unknown> } : {}),
@@ -485,6 +515,17 @@ function validateAgainstSchema(schema: JsonSchema, value: unknown, path: string,
         errors.push(`${path} must match pattern /${schema.pattern}/.`);
       }
     }
+    if (schema.format === 'ws-url') {
+      let parsed: URL | undefined;
+      try {
+        parsed = new URL(value);
+      } catch {
+        errors.push(`${path} must be a valid ws:// or wss:// URL.`);
+      }
+      if (parsed && (!['ws:', 'wss:'].includes(parsed.protocol) || parsed.username || parsed.password || parsed.search || parsed.hash)) {
+        errors.push(`${path} must use ws:// or wss:// without embedded credentials, query parameters, or a fragment.`);
+      }
+    }
   }
 
   if (typeof value === 'number' && Number.isFinite(value)) {
@@ -585,6 +626,23 @@ function validateAgainstSchema(schema: JsonSchema, value: unknown, path: string,
       errors.push(`${path} must not match disallowed schema.`);
     }
   }
+}
+
+/** Recursively merge plain-object `defaults` with user-supplied `raw` settings (arrays and primitives override directly). */
+export function mergeSettingsDefaults(
+  defaults?: Readonly<Record<string, unknown>>,
+  raw?: Readonly<Record<string, unknown>>,
+): Record<string, unknown> {
+  const merged: Record<string, unknown> = defaults ? structuredClone(defaults) : {};
+  if (!raw) return merged;
+  for (const [key, value] of Object.entries(raw)) {
+    if (value === undefined) continue;
+    const base = merged[key];
+    merged[key] = isPlainObject(base) && isPlainObject(value)
+      ? mergeSettingsDefaults(base, value)
+      : structuredClone(value);
+  }
+  return merged;
 }
 
 /** Validate an App instance's `settings` object against `manifest.configSchema`. */

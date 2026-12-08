@@ -5,6 +5,7 @@ import {
   assertValidInstanceId,
   assertValidSettings,
   manifestCredentialFields,
+  mergeSettingsDefaults,
   normalizeToolPermissions,
   validateAccountId,
   validateToolPermissions,
@@ -13,7 +14,6 @@ import { AppRegistry } from './app-registry.js';
 import type { AppInstanceConfig, AppInstanceEntryConfig, AppsRuntimeConfig } from './app-manager.js';
 import { LEGACY_CONFIG_KEYS } from './apps-migration.js';
 import { createStaticBuiltinRegistrations } from './apps/index.js';
-import { DEFAULT_SNOWLUMA_FEATURES, validateSnowlumaUrl } from './apps/snowluma/manifest.js';
 import { validateTelegramApiUrl } from './apps/telegram/client.js';
 import { validateApiBaseUrl as validateDiscordApiUrl, validateGatewayUrl as validateDiscordGatewayUrl } from './apps/discord/index.js';
 import {
@@ -117,12 +117,6 @@ export interface Config {
 }
 
 const ALLOWED_APP_INSTANCE_KEYS = new Set(['app', 'enabled', 'essential', 'accountId', 'tokenEnv', 'tools', 'settings']);
-export const SNOWLUMA_EXTRA_OPERATIONS: ReadonlySet<string> = new Set([
-  'read_chat_file',
-  'search_stickers',
-  'view_face',
-  'share_qzone_post',
-]);
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -263,21 +257,12 @@ function readApps(rawApps: unknown, registry: AppRegistry, base: string): Record
 
     const tools = normalizeToolPermissions(obj.tools);
     if (entry.catalog) {
-      validateToolPermissions(tools, entry.catalog, entry.id === 'snowluma' ? SNOWLUMA_EXTRA_OPERATIONS : undefined);
+      const extraOps = entry.manifest.extraOperations ? new Set(entry.manifest.extraOperations) : undefined;
+      validateToolPermissions(tools, entry.catalog, extraOps);
     }
 
     const rawSettings = (obj.settings as Record<string, unknown> | undefined) ?? {};
-    const mergedSettings: Record<string, unknown> = {
-      ...structuredClone(entry.manifest.defaults ?? {}),
-      ...structuredClone(rawSettings),
-    };
-
-    if (entry.id === 'snowluma' && isPlainObject(rawSettings.features)) {
-      mergedSettings.features = {
-        ...DEFAULT_SNOWLUMA_FEATURES,
-        ...structuredClone(rawSettings.features),
-      };
-    }
+    const mergedSettings = mergeSettingsDefaults(entry.manifest.defaults, rawSettings);
 
     if (entry.manifest.configSchema) {
       if (enabled) {
@@ -304,8 +289,7 @@ function readApps(rawApps: unknown, registry: AppRegistry, base: string): Record
     }
 
     if (enabled) {
-      if (entry.id === 'snowluma') validateSnowlumaUrl(mergedSettings.url);
-      else if (entry.id === 'telegram') validateTelegramApiUrl(typeof mergedSettings.url === 'string' ? mergedSettings.url : '');
+      if (entry.id === 'telegram') validateTelegramApiUrl(typeof mergedSettings.url === 'string' ? mergedSettings.url : '');
       else if (entry.id === 'discord') {
         validateDiscordApiUrl(typeof mergedSettings.apiBaseUrl === 'string' ? mergedSettings.apiBaseUrl : '');
         validateDiscordGatewayUrl(typeof mergedSettings.gatewayUrl === 'string' ? mergedSettings.gatewayUrl : '');
@@ -391,10 +375,10 @@ export function appCredentials(
       if (!credential(tokenEnv)?.trim()) {
         problems.push(ui(`Missing credential ${tokenEnv} for ${instanceId}.`, `缺少 ${instanceId} 所需的凭据 ${tokenEnv}。`));
       }
-    } else if (instance.app !== 'snowluma') {
+    } else {
       const regEntry = effectiveRegistry.get(instance.app);
       const tokenEnv = instance.tokenEnv ?? regEntry?.traits.account?.defaultTokenEnv;
-      if (regEntry?.traits.account?.required && tokenEnv && !credential(tokenEnv)) {
+      if (regEntry?.traits.account?.required && !regEntry.traits.account.tokenOptional && tokenEnv && !credential(tokenEnv)) {
         warnings.push(ui(`Missing credential ${tokenEnv} for ${instanceId}.`, `缺少 ${instanceId} 所需的凭据 ${tokenEnv}。`));
       }
     }

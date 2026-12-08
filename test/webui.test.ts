@@ -366,19 +366,28 @@ test('the working context identity follows the persona, prompt, and tools, while
       ...base,
       apps: {
         ...base.apps,
+        discord_main: { ...base.apps.discord_main, tools: { allow: '*', deny: [...base.apps.discord_main.tools.deny, 'createReaction'] } },
+      },
+    }), original);
+    const withQq = { ...base, apps: { ...base.apps, discord_main: { ...base.apps.discord_main, enabled: false }, qq_main: { ...base.apps.qq_main, enabled: true } } };
+    const qqOriginal = identity(withQq);
+    assert.notEqual(identity({
+      ...withQq,
+      apps: {
+        ...withQq.apps,
         qq_main: {
-          ...base.apps.qq_main,
-          settings: { ...base.apps.qq_main.settings, features: { ...base.apps.qq_main.settings.features, faces: false } },
+          ...withQq.apps.qq_main,
+          settings: { ...withQq.apps.qq_main.settings, features: { ...withQq.apps.qq_main.settings.features, faces: false } },
         },
       },
-    }), original);
+    }), qqOriginal);
     assert.notEqual(identity({
-      ...base,
+      ...withQq,
       apps: {
-        ...base.apps,
-        qq_main: { ...base.apps.qq_main, tools: { allow: '*', deny: ['send_poke'] } },
+        ...withQq.apps,
+        qq_main: { ...withQq.apps.qq_main, tools: { allow: '*', deny: ['send_poke'] } },
       },
-    }), original);
+    }), qqOriginal);
     writeFileSync(join(dir, base.personaFile), 'Qiuyue, changed');
     assert.notEqual(identity(base), original);
     assert.ok(!inspectConfig(loadConfig(path)).apps.includes('drawing'), 'drawing stays disabled in default config');
@@ -445,7 +454,11 @@ test('the capabilities page discovers external apps without importing them in th
 }));
 
 test('capabilities show daemon versions and schema, and apply saved settings through a tracked reload', () => page(async (call, dir) => {
-  const path = join(dir, 'config.json'), cfg = loadConfig(path), store = new Store(cfg.database);
+  const path = join(dir, 'config.json');
+  const rawCfg = JSON.parse(readFileSync(path, 'utf8'));
+  rawCfg.apps.discord_main.enabled = false;
+  writeFileSync(path, JSON.stringify(rawCfg, null, 2) + '\n');
+  const cfg = loadConfig(path), store = new Store(cfg.database);
   const host = new AppHost();
   const social = { execute: async () => ({}) };
   const registry = new AppRegistry({
@@ -536,7 +549,11 @@ test('capabilities show daemon versions and schema, and apply saved settings thr
 }));
 
 test('gallery APIs browse offline, authenticate images, and send versioned edits only through the active app', () => page(async (call, dir, port) => {
-  const path = join(dir, 'config.json'), cfg = loadConfig(path), store = new Store(cfg.database);
+  const path = join(dir, 'config.json');
+  const rawCfg = JSON.parse(readFileSync(path, 'utf8'));
+  rawCfg.apps.discord_main.enabled = false;
+  writeFileSync(path, JSON.stringify(rawCfg, null, 2) + '\n');
+  const cfg = loadConfig(path), store = new Store(cfg.database);
   const host = new AppHost();
   const social = { execute: async () => ({}) };
   const galleryDir = resolveDrawingsDirectory(cfg);
@@ -724,13 +741,18 @@ test('the page probes a model endpoint using managed credentials and returns cap
   }
 }));
 
-test('app catalog API serves built-in app catalogs and keeps /api/adapters and /api/snowluma compatible', () => page(async call => {
+test('app catalog API serves built-in app catalogs via unified /api/apps route and removes legacy /api/snowluma', () => page(async call => {
+  const dc = await call('/api/apps/discord/catalog');
+  assert.equal(dc.status, 200);
+  assert.ok(Array.isArray(dc.body.actions) && dc.body.actions.some((a: any) => a.name === 'createMessage'));
   const tg = await call('/api/apps/telegram/catalog');
   assert.equal(tg.status, 200);
   assert.ok(Array.isArray(tg.body.actions) && tg.body.actions.some((a: any) => a.name === 'sendMessage'));
   const tgAlias = await call('/api/adapters/telegram/catalog');
   assert.equal(tgAlias.status, 200);
   assert.ok(Array.isArray(tgAlias.body.actions) && tgAlias.body.actions.some((a: any) => a.name === 'sendMessage'));
+  const removed = await call('/api/snowluma');
+  assert.equal(removed.status, 404);
   const unknown = await call('/api/apps/unknown-driver/catalog');
   assert.equal(unknown.status, 404);
 }));

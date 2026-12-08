@@ -3,14 +3,14 @@ import { defineApp, type AppCall, type AppContext, type AppManifest, type MediaL
 import manifestJson from './app.json' with { type: 'json' };
 import {
   PlatformNetwork,
-  canShareInQq,
-  qqShareChat,
-  qqShareParameters,
-  qqShareTarget,
+  canShareInChat,
+  chatShareChat,
+  chatShareParameters,
+  chatShareTarget,
   resolveCredentialEnv,
   type AppStorage,
+  type ChatShareArgs,
   type NetworkSettings,
-  type QqShareArgs,
 } from '../online-reading/index.js';
 
 const manifest = manifestJson as AppManifest;
@@ -532,22 +532,23 @@ export class MusicClient {
     };
   }
 
-  async share(args: { id: string } & QqShareArgs, call: AppCall) {
-    const { instance, operation, target, chat } = qqShareTarget(call.apps, args);
+  async share(args: { id: string } & ChatShareArgs, call: AppCall) {
+    const resolved = chatShareTarget(call.apps, args);
+    const { instance, operation, target, chat } = resolved;
     const parsed = parseMusicId(args.id);
     if (!parsed) throw new Error(`Pass a track ID from ${this.toolPrefix}__search / ${this.toolPrefix}__read (such as itunes:123456 or netease:123456) or a track URL.`);
     const canonicalId = `${parsed.source}:${parsed.rawId}`;
     const entry = this.history.get(canonicalId) ?? await this.lookupTrack({ id: canonicalId }, call.signal);
     const shareText = `${entry.title} - ${entry.artist}\n${entry.url}`;
     const { outcome, reused } = await call.apps.perform('share', { instance, ...target, id: entry.id }, async dispatch => {
-      const receipt = await dispatch(instance, operation, { ...target, message: [{ type: 'text', data: { text: shareText } }] }) as Record<string, unknown> | null;
-      const messageId = typeof receipt?.message_id === 'number' ? receipt.message_id : undefined;
+      const receipt = await dispatch(instance, operation, resolved.formatTextPayload(shareText)) as Record<string, unknown> | null;
+      const messageId = resolved.extractMessageId(receipt);
       return { ...(messageId === undefined ? {} : { message_id: messageId }), receipt, id: entry.id, title: entry.title, artist: entry.artist, url: entry.url, instance };
     }, { target: chat });
     if (outcome.status !== 'success') {
       throw new Error(JSON.stringify({ actionId: outcome.id, outcome: outcome.status, reused, error: outcome.result, instruction: 'Use inspect_actions to check the action record.' }));
     }
-    const saved = (outcome.result ?? {}) as { message_id?: number; receipt?: unknown; url?: string };
+    const saved = (outcome.result ?? {}) as { message_id?: string | number; receipt?: unknown; url?: string };
     const summary = {
       id: entry.id, title: entry.title, artist: entry.artist, url: saved.url ?? entry.url,
       instance, ...target, actionId: outcome.id, reused,
@@ -659,14 +660,14 @@ export function setup(ctx: AppContext) {
     name: 'share',
     experienceKind: 'share',
     stale: true,
-    available: apps => canShareInQq(apps),
-    chatTarget: (args, apps) => qqShareChat(apps, args),
-    description: 'Share a song link into a QQ group or private chat as one standalone message (title, artist, and canonical link). Specify a track id or URL and exactly one of group_id or user_id; omit instance when only one QQ app instance can send. Share only songs you actually checked, and send any personal comment as a separate chat message.',
+    available: apps => canShareInChat(apps),
+    chatTarget: (args, apps) => chatShareChat(apps, args),
+    description: 'Share a song link into a Discord channel, Telegram chat, or QQ group/private chat as one standalone message (title, artist, and canonical link). Specify a track id or URL and exactly one of channel_id (Discord), chat_id (Telegram), group_id (QQ group), or user_id (QQ private); omit instance when only one matching chat app instance can send. Share only songs you actually checked, and send any personal comment as a separate chat message.',
     parameters: {
       type: 'object',
       properties: {
         id: { type: 'string', minLength: 1, maxLength: 500, description: 'Track ID (itunes:... or netease:...) or Apple Music / NetEase song URL' },
-        ...qqShareParameters,
+        ...chatShareParameters,
       },
       required: ['id'],
       additionalProperties: false,

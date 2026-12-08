@@ -40,7 +40,7 @@ export interface VoiceTtsSettings {
 
 export interface VoiceUseRecord {
   actionId: string;
-  platform: 'qq' | 'telegram';
+  platform: 'discord' | 'telegram' | 'qq';
   instance: string;
   target: string;
   status: 'pending' | 'success' | 'failed' | 'unknown';
@@ -327,8 +327,9 @@ function scrubSecret(message: string, secret: string | undefined): string {
 
 export interface VoiceSendArgs {
   voiceId: string;
-  platform?: 'qq' | 'telegram';
+  platform?: 'discord' | 'telegram' | 'qq';
   instance?: string;
+  channel_id?: string;
   group_id?: number;
   user_id?: number;
   chat_id?: number | string;
@@ -337,9 +338,9 @@ export interface VoiceSendArgs {
 }
 
 export interface ResolvedVoiceTarget {
-  platform: 'qq' | 'telegram';
+  platform: 'discord' | 'telegram' | 'qq';
   instance: string;
-  operation: 'send_group_msg' | 'send_private_msg' | 'sendVoice';
+  operation: 'createMessage' | 'sendVoice' | 'send_group_msg' | 'send_private_msg';
   targetFields: Record<string, unknown>;
   chat: UserChatTarget;
   targetLabel: string;
@@ -347,32 +348,47 @@ export interface ResolvedVoiceTarget {
 
 export function canSendVoice(apps: AppInspector): boolean {
   return apps.list().some(item =>
-    (item.platform === 'qq' && (apps.allowed(item.instanceId, 'send_group_msg') || apps.allowed(item.instanceId, 'send_private_msg')))
-    || (item.platform === 'telegram' && apps.allowed(item.instanceId, 'sendVoice')),
+    (item.platform === 'discord' && apps.allowed(item.instanceId, 'createMessage'))
+    || (item.platform === 'telegram' && apps.allowed(item.instanceId, 'sendVoice'))
+    || (item.platform === 'qq' && (apps.allowed(item.instanceId, 'send_group_msg') || apps.allowed(item.instanceId, 'send_private_msg'))),
   );
 }
 
+const VOICE_PLATFORM_LABELS: Readonly<Record<'discord' | 'telegram' | 'qq', string>> = {
+  discord: 'Discord',
+  telegram: 'Telegram',
+  qq: 'QQ',
+};
+
 /** Resolve and validate the target chat + app instance + permission for `send`. */
 export function resolveVoiceTarget(apps: AppInspector, args: VoiceSendArgs): ResolvedVoiceTarget {
-  const targetCount = Number(args.group_id !== undefined) + Number(args.user_id !== undefined) + Number(args.chat_id !== undefined);
+  const targetCount =
+    Number(args.channel_id !== undefined)
+    + Number(args.group_id !== undefined)
+    + Number(args.user_id !== undefined)
+    + Number(args.chat_id !== undefined);
   if (targetCount !== 1) {
-    throw new Error('Specify exactly one target: group_id (QQ group), user_id (QQ private), or chat_id (Telegram).');
+    throw new Error('Specify exactly one target: channel_id (Discord), chat_id (Telegram), group_id (QQ group), or user_id (QQ private).');
   }
+  const isDiscord = args.channel_id !== undefined;
   const isTelegram = args.chat_id !== undefined;
-  const platform: 'qq' | 'telegram' = isTelegram ? 'telegram' : 'qq';
+  const platform: 'discord' | 'telegram' | 'qq' = isDiscord ? 'discord' : isTelegram ? 'telegram' : 'qq';
   if (args.platform && args.platform !== platform) {
     throw new Error(`Target field conflicts with platform "${args.platform}".`);
   }
-  const operation: ResolvedVoiceTarget['operation'] = isTelegram
-    ? 'sendVoice'
-    : args.group_id !== undefined
-      ? 'send_group_msg'
-      : 'send_private_msg';
+  const operation: ResolvedVoiceTarget['operation'] = isDiscord
+    ? 'createMessage'
+    : isTelegram
+      ? 'sendVoice'
+      : args.group_id !== undefined
+        ? 'send_group_msg'
+        : 'send_private_msg';
+  const label = VOICE_PLATFORM_LABELS[platform];
 
   let instance: string;
   if (args.instance !== undefined) {
     const account = apps.list({ platform }).find(item => item.instanceId === args.instance);
-    if (!account) throw new Error(`${platform === 'qq' ? 'QQ' : 'Telegram'} app instance ${args.instance} is not available.`);
+    if (!account) throw new Error(`${label} app instance ${args.instance} is not available.`);
     if (!apps.allowed(account.instanceId, operation)) {
       throw new Error(`The operator has not enabled ${operation} on ${account.instanceId}.`);
     }
@@ -380,12 +396,24 @@ export function resolveVoiceTarget(apps: AppInspector, args: VoiceSendArgs): Res
   } else {
     const eligible = apps.list({ platform }).filter(item => apps.allowed(item.instanceId, operation));
     if (eligible.length > 1) {
-      throw new Error(`Multiple ${platform === 'qq' ? 'QQ' : 'Telegram'} app instances can send voice (${eligible.map(item => item.instanceId).join(', ')}); specify instance.`);
+      throw new Error(`Multiple ${label} app instances can send voice (${eligible.map(item => item.instanceId).join(', ')}); specify instance.`);
     }
     if (!eligible[0]) {
-      throw new Error(`No ${platform === 'qq' ? 'QQ' : 'Telegram'} app instance has ${operation} enabled.`);
+      throw new Error(`No ${label} app instance has ${operation} enabled.`);
     }
     instance = eligible[0].instanceId;
+  }
+
+  if (isDiscord) {
+    const channelId = args.channel_id!;
+    return {
+      platform: 'discord',
+      instance,
+      operation: 'createMessage',
+      targetFields: { channel_id: channelId },
+      chat: { instance, type: 'channel', id: channelId },
+      targetLabel: `discord:${channelId}`,
+    };
   }
 
   if (isTelegram) {
@@ -855,6 +883,14 @@ export class VoiceTtsService {
       async (dispatch, signal) => {
         signal.throwIfAborted();
         if (!existsSync(path)) throw new Error(`Voice clip ${clip.id} audio file is missing.`);
+        if (resolved.platform === 'discord') {
+          const receipt = await dispatch(resolved.instance, 'createMessage', {
+            ...resolved.targetFields,
+            files: [clip.id],
+            ...(args.caption !== undefined ? { content: args.caption } : {}),
+          });
+          return { voiceId: clip.id, platform: 'discord', instance: resolved.instance, ...resolved.targetFields, receipt };
+        }
         if (resolved.platform === 'qq') {
           const receipt = await dispatch(resolved.instance, resolved.operation, {
             ...resolved.targetFields,
@@ -985,18 +1021,19 @@ export function setup(ctx: AppContext) {
     endsThought: true,
     available: apps => canSendVoice(apps),
     chatTarget: (args, apps) => voiceSendChat(apps, args),
-    description: `Send a saved voice:<uuid> clip from ${toolRef('library')} to a QQ group/private chat or Telegram chat. Specify exactly one of group_id (QQ group), user_id (QQ private), or chat_id (Telegram). Omit instance when only one matching chat app instance is available.`,
+    description: `Send a saved voice:<uuid> clip from ${toolRef('library')} to a Discord channel, Telegram chat, or QQ group/private chat. Specify exactly one of channel_id (Discord), chat_id (Telegram), group_id (QQ group), or user_id (QQ private). Omit instance when only one matching chat app instance is available.`,
     parameters: {
       type: 'object',
       properties: {
         voiceId: { type: 'string', pattern: VOICE_ID_PATTERN.source, description: `Saved voice:<uuid> ID from ${toolRef('speak')} or ${toolRef('library')}` },
-        platform: { type: 'string', enum: ['qq', 'telegram'], description: 'Optional platform disambiguator (qq or telegram)' },
+        platform: { type: 'string', enum: ['discord', 'telegram', 'qq'], description: 'Optional platform disambiguator (discord, telegram, or qq)' },
         instance: { type: 'string', minLength: 1, maxLength: 64, description: 'Optional chat app instance ID when multiple instances on that platform are enabled' },
-        group_id: { type: 'integer', minimum: 1, description: 'Target QQ group ID' },
-        user_id: { type: 'integer', minimum: 1, description: 'Target QQ friend user ID' },
+        channel_id: { type: 'string', pattern: '^[1-9][0-9]{16,20}$', description: 'Target Discord channel, thread, or DM channel ID (Snowflake)' },
         chat_id: { anyOf: [{ type: 'integer' }, { type: 'string', minLength: 1, maxLength: 128 }], description: 'Target Telegram chat ID or @username' },
         message_thread_id: { type: 'integer', minimum: 1, description: 'Optional Telegram forum topic ID' },
-        caption: { type: 'string', maxLength: 1024, description: 'Optional Telegram voice caption' },
+        group_id: { type: 'integer', minimum: 1, description: 'Target QQ group ID' },
+        user_id: { type: 'integer', minimum: 1, description: 'Target QQ friend user ID' },
+        caption: { type: 'string', maxLength: 1024, description: 'Optional message caption (Discord content / Telegram caption)' },
       },
       required: ['voiceId'],
       additionalProperties: false,

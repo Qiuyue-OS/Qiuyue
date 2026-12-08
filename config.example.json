@@ -100,8 +100,40 @@
   "appsDataDirectory": "data/apps",
   "appReloadTimeoutMs": 120000,
   "apps": {
+    "discord_main": {
+      "app": "discord",
+      "accountId": "1234567890123456789",
+      "tokenEnv": "DISCORD_BOT_TOKEN",
+      "tools": {
+        "allow": "*",
+        "deny": [
+          "bulkDeleteMessages",
+          "modifyChannel",
+          "createWebhook"
+        ]
+      },
+      "settings": {
+        "intents": 65025,
+        "allowGuildIds": []
+      }
+    },
+    "telegram_main": {
+      "app": "telegram",
+      "enabled": false,
+      "accountId": "1000000002",
+      "tokenEnv": "TELEGRAM_BOT_TOKEN",
+      "tools": {
+        "allow": "*",
+        "deny": []
+      },
+      "settings": {
+        "receive": "polling",
+        "maxFileBytes": 50000000
+      }
+    },
     "qq_main": {
       "app": "snowluma",
+      "enabled": false,
       "accountId": "123456789",
       "tokenEnv": "SNOWLUMA_TOKEN",
       "tools": {
@@ -119,38 +151,6 @@
           "faces": true,
           "qzoneShare": true
         }
-      }
-    },
-    "telegram_main": {
-      "app": "telegram",
-      "enabled": false,
-      "accountId": "1000000002",
-      "tokenEnv": "TELEGRAM_BOT_TOKEN",
-      "tools": {
-        "allow": "*",
-        "deny": []
-      },
-      "settings": {
-        "receive": "polling",
-        "maxFileBytes": 50000000
-      }
-    },
-    "discord_main": {
-      "app": "discord",
-      "enabled": false,
-      "accountId": "1234567890123456789",
-      "tokenEnv": "DISCORD_BOT_TOKEN",
-      "tools": {
-        "allow": "*",
-        "deny": [
-          "bulkDeleteMessages",
-          "modifyChannel",
-          "createWebhook"
-        ]
-      },
-      "settings": {
-        "intents": 65025,
-        "allowGuildIds": []
       }
     },
     "drawing": {

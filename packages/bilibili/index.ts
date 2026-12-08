@@ -5,15 +5,15 @@ import {
   registerOnlineReading,
   PlatformNetwork,
   ReadingHistory,
-  canShareInQq,
-  qqShareChat,
-  qqShareParameters,
-  qqShareTarget,
+  canShareInChat,
+  chatShareChat,
+  chatShareParameters,
+  chatShareTarget,
   resolveCredentialEnv,
   type AppStorage,
+  type ChatShareArgs,
   type NetworkSettings,
   type OnlineReader,
-  type QqShareArgs,
   type ReadingEntry,
   type ReadingItem,
 } from '../online-reading/index.js';
@@ -64,17 +64,17 @@ export function extractBilibiliMiniAppCard(response: unknown): string {
   let card: string;
   if (typeof value === 'string') {
     card = value;
-    try { parsed = JSON.parse(value); } catch { throw new Error('SnowLuma returned invalid JSON for the Bilibili mini-app card.'); }
+    try { parsed = JSON.parse(value); } catch { throw new Error('QQ app returned invalid JSON for the Bilibili mini-app card.'); }
   } else if (value && typeof value === 'object' && !Array.isArray(value)) {
     parsed = value;
     card = JSON.stringify(value);
   } else {
-    throw new Error('SnowLuma returned no Bilibili mini-app card.');
+    throw new Error('QQ app returned no Bilibili mini-app card.');
   }
   const object = parsed as { config?: { token?: unknown }; meta?: { detail_1?: { qqdocurl?: unknown } } };
   if (typeof object.config?.token !== 'string' || !object.config.token) throw new Error('Bilibili mini-app card is missing its QQ signature token.');
   if (typeof object.meta?.detail_1?.qqdocurl !== 'string' || !object.meta.detail_1.qqdocurl) {
-    throw new Error('SnowLuma get_mini_app_ark returned a card without qqdocurl; patch SnowLuma get_mini_app_ark to send verType=3 and webURL (field 17) so the card opens in the release mini-app.');
+    throw new Error('QQ app get_mini_app_ark returned a card without qqdocurl; ensure get_mini_app_ark sends verType=3 and webURL (field 17) so the card opens in the release mini-app.');
   }
   return card;
 }
@@ -259,8 +259,10 @@ export class BilibiliReader implements OnlineReader {
     }
     return reference;
   }
-  async share(args: { input: string } & QqShareArgs, call: AppCall) {
-    const { instance, operation, target, chat } = qqShareTarget(call.apps, args, cardSigning);
+  async share(args: { input: string } & ChatShareArgs, call: AppCall) {
+    const resolved = chatShareTarget(call.apps, args);
+    const { platform, instance, operation, target, chat } = resolved;
+    const useQqCard = platform === 'qq' && cardSigning.every(need => call.apps.allowed(instance, need));
     const reference = await this.resolveReference(args.input, call.signal);
     let prefetched: ReadingItem | undefined;
     let bvid = reference.bvid;
@@ -272,31 +274,36 @@ export class BilibiliReader implements OnlineReader {
     }
     const actionArgs = { instance, ...target, id: bvid, ...(reference.part ? { part: reference.part } : {}) };
     const { outcome, reused } = await call.apps.perform('share', actionArgs, async (dispatch, signal) => {
-      let video: ReadingItem | undefined = prefetched ?? this.history.get(bvid);
-      let aid = Number(video?.locator?.aid);
-      if (!video || !Number.isSafeInteger(aid) || aid <= 0 || !video.title || !video.cover) {
-        const data = await this.signed('/x/web-interface/wbi/view', { bvid }, signal);
-        const fetched = this.item(data);
-        if (fetched.id !== bvid) throw new Error('Bilibili returned a different video.');
-        aid = Number(fetched.locator?.aid);
-        if (!Number.isSafeInteger(aid) || aid <= 0) throw new Error('Bilibili returned an invalid video aid.');
-        if (!fetched.cover) throw new Error('Bilibili video has no cover image URL for card sharing.');
-        video = fetched;
-        this.history.discover([fetched]);
-      }
       const webUrl = `https://www.bilibili.com/video/${bvid}${reference.part ? `?p=${reference.part}` : ''}`;
-      const jumpUrl = `pages/video/video?avid=${aid}&bvid=${bvid}`;
-      const desc = text(video.description || video.author || video.title, 200);
-      const ark = await call.apps.query(instance, 'get_mini_app_ark', {
-        type: 'bili', title: video.title, desc, pic_url: video.cover, jump_url: jumpUrl, web_url: webUrl,
-      });
-      const card = extractBilibiliMiniAppCard(ark);
-      const receipt = await dispatch(instance, operation, { ...target, message: [{ type: 'json', data: { data: card } }] }) as Record<string, unknown> | null;
-      const messageId = typeof receipt?.message_id === 'number' ? receipt.message_id : undefined;
-      return { ...(messageId === undefined ? {} : { message_id: messageId }), receipt, id: bvid, title: video.title, url: webUrl, instance, card };
+      let video: ReadingItem | undefined = prefetched ?? this.history.get(bvid);
+      if (useQqCard) {
+        let aid = Number(video?.locator?.aid);
+        if (!video || !Number.isSafeInteger(aid) || aid <= 0 || !video.title || !video.cover) {
+          const data = await this.signed('/x/web-interface/wbi/view', { bvid }, signal);
+          const fetched = this.item(data);
+          if (fetched.id !== bvid) throw new Error('Bilibili returned a different video.');
+          aid = Number(fetched.locator?.aid);
+          if (!Number.isSafeInteger(aid) || aid <= 0) throw new Error('Bilibili returned an invalid video aid.');
+          if (!fetched.cover) throw new Error('Bilibili video has no cover image URL for card sharing.');
+          video = fetched;
+          this.history.discover([fetched]);
+        }
+        const jumpUrl = `pages/video/video?avid=${aid}&bvid=${bvid}`;
+        const desc = text(video.description || video.author || video.title, 200);
+        const ark = await call.apps.query(instance, 'get_mini_app_ark', {
+          type: 'bili', title: video.title, desc, pic_url: video.cover, jump_url: jumpUrl, web_url: webUrl,
+        });
+        const card = extractBilibiliMiniAppCard(ark);
+        const receipt = await dispatch(instance, operation, { ...target, message: [{ type: 'json', data: { data: card } }] }) as Record<string, unknown> | null;
+        const messageId = resolved.extractMessageId(receipt);
+        return { ...(messageId === undefined ? {} : { message_id: messageId }), receipt, id: bvid, title: video.title, url: webUrl, instance, card };
+      }
+      const receipt = await dispatch(instance, operation, resolved.formatTextPayload(webUrl)) as Record<string, unknown> | null;
+      const messageId = resolved.extractMessageId(receipt);
+      return { ...(messageId === undefined ? {} : { message_id: messageId }), receipt, id: bvid, title: video?.title ?? '', url: webUrl, instance };
     }, { target: chat });
     if (outcome.status !== 'success') throw new Error(JSON.stringify({ actionId: outcome.id, outcome: outcome.status, reused, error: outcome.result, instruction: 'Use inspect_actions to check the action record.' }));
-    const saved = (outcome.result ?? {}) as { message_id?: number; receipt?: unknown; id?: string; title?: string; url?: string };
+    const saved = (outcome.result ?? {}) as { message_id?: string | number; receipt?: unknown; id?: string; title?: string; url?: string };
     const summary = {
       id: saved.id ?? bvid, title: saved.title ?? '', url: saved.url ?? `https://www.bilibili.com/video/${bvid}`,
       instance, ...target, actionId: outcome.id, reused,
@@ -434,14 +441,14 @@ export function setup(ctx: AppContext) {
     name: 'share',
     experienceKind: 'share',
     stale: true,
-    available: apps => canShareInQq(apps, cardSigning),
-    chatTarget: (args, apps) => qqShareChat(apps, args, cardSigning),
-    description: 'Share a Bilibili video into a QQ group or private chat as a Bilibili mini-app card (signed via SnowLuma get_mini_app_ark and sent as a json card). Pass a BV/av ID, video URL, or b23.tv link, and specify exactly one of group_id or user_id; omit instance when only one QQ app instance is available. Share only videos you actually read or saw, choosing a fitting audience and timing. If you want to add a brief reaction alongside the card, send a separate chat message.',
+    available: apps => canShareInChat(apps),
+    chatTarget: (args, apps) => chatShareChat(apps, args),
+    description: 'Share a Bilibili video into a Discord channel, Telegram chat, or QQ group/private chat as one standalone message (canonical link on Discord/Telegram, or a signed mini-app card on QQ when get_mini_app_ark is enabled, otherwise canonical link). Pass a BV/av ID, video URL, or b23.tv link, and specify exactly one of channel_id (Discord), chat_id (Telegram), group_id (QQ group), or user_id (QQ private); omit instance when only one matching chat app instance can send. Share only videos you actually read or saw, choosing a fitting audience and timing. If you want to add a brief reaction alongside it, send a separate chat message.',
     parameters: {
       type: 'object',
       properties: {
         input: { type: 'string', minLength: 1, maxLength: 2000, description: 'Bilibili BV/av ID, video URL, or b23.tv link' },
-        ...qqShareParameters,
+        ...chatShareParameters,
       },
       required: ['input'],
       additionalProperties: false,
@@ -449,9 +456,9 @@ export function setup(ctx: AppContext) {
     execute: (args, call) => reader.share(args, call),
   });
   ctx.activity({
-    activity: 'Share a Bilibili video in QQ as a mini-app card',
+    activity: 'Share a Bilibili video in a chat',
     tools: ['share'],
-    instructions: `When sharing a Bilibili video in a QQ group or private chat, prefer ${toolRef('share')} so it arrives as a Bilibili mini-app card rather than only a plain link. Share only videos you actually read or saw, choosing a fitting audience and timing; if you want to add a brief reaction, send it separately with your chat message tool. Keep sharing occasional and natural rather than routine.`,
+    instructions: `When sharing a Bilibili video in a chat (Discord, Telegram, or QQ), prefer ${toolRef('share')} so it sends a clean canonical standalone link (or a signed Bilibili mini-app card on QQ when supported). Share only videos you actually read or saw, choosing a fitting audience and timing; if you want to add a brief reaction, send it separately with your chat message tool. Keep sharing occasional and natural rather than routine.`,
   });
 }
 

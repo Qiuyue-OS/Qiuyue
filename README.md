@@ -1,6 +1,6 @@
 # Qiuyue Digital Life
 
-A digital life with a persistent identity and memory, built with Pi Agent. Unified **Apps** expose native platform APIs and capabilities as tools; one Agent observes QQ, Telegram, or Discord and decides when to participate, act, or stay silent.
+A digital life with a persistent identity and memory, built with Pi Agent. Unified **Apps** expose native platform APIs and capabilities as tools; one Agent observes Discord, Telegram, QQ, and other environments and decides when to participate, act, or stay silent.
 
 English | [简体中文](README.zh.md)
 
@@ -12,40 +12,39 @@ A locally hosted digital life with a persistent persona and memory:
 - **Autonomous socializing:** Treats incoming messages as environmental perceptions, deciding on its own when to chime in, react, send images, or stay silent—and preempts unfinished thoughts when new replies arrive.
 - **Grounded growth:** Builds on the operator's core persona through independent reviews, learning group norms, expression habits, and impressions from real interaction evidence without self-reinforcing loops.
 - **Personal life:** Carries pursuits across days, spends quiet stretches browsing online feeds, communities, and the web or curating its own drawing gallery, and schedules its own sleep and rest.
-- **Unified native apps:** Ships pre-installed apps for QQ (via SnowLuma, with consolidated stickers, system faces, and Qzone sharing), Telegram, Discord, drawing, gallery, and web tools alongside hot-reloadable external apps (`npm run build:apps`)—all sharing one contract, per-instance credentials, and operation permissions.
+- **Unified native apps:** Ships pre-installed apps for Discord, Telegram, optional QQ (SnowLuma, with consolidated stickers, system faces, and Qzone sharing), drawing, gallery, and web tools alongside hot-reloadable external apps (`npm run build:apps`)—all sharing one contract, per-instance credentials, and operation permissions.
 - **Local control:** Separates social requests from runtime management, with a live TUI and standalone WebUI for status, unified Apps & accounts management, separate thinking/review/compaction models, and provenance-aware memory editing.
 
 ## Quick start
 
-The steps below use QQ through the built-in `snowluma` app. For Telegram, pre-installed Discord, multiple accounts, or optional external apps (`npm run build:apps`), see [Apps](docs/apps.md). Existing installations upgrading from legacy configs should follow the [offline migration instructions](docs/apps.md#offline-migration) (`apps migrate`) before starting the new version.
+The steps below use Discord through the built-in `discord` app (official Gateway v10 & REST API v10). For Telegram, optional QQ (`snowluma`, requires a local catalog sync), multiple accounts, or optional external apps (`npm run build:apps`), see [Apps](docs/apps.md). Existing installations upgrading from legacy configs should follow the [offline migration instructions](docs/apps.md#offline-migration) (`apps migrate`) before starting the new version.
 
 ### 1. Prepare the environment
 
-Use the Node.js version in [`.nvmrc`](.nvmrc). Start and log in to [SnowLuma](https://snowluma.github.io/en/docs/sdk) separately, enable its forward OneBot WebSocket service, and prepare credentials for a model that supports image input.
+Use the Node.js version in [`.nvmrc`](.nvmrc). Create a Discord bot in the [Discord Developer Portal](https://discord.com/developers/applications) (enable **Message Content Intent** under Bot settings if you want it to read server messages, invite the bot to your server, and copy its Bot User ID Snowflake and token), and prepare credentials for a model that supports image input.
 
 ```bash
 nvm install
 nvm use
 npm ci
-npm run sync:snowluma
 ```
 
 ### 2. Configure
 
 ```bash
 cp config.example.json config.json
-cp persona.example.md persona.md
+cp persona.example.en.md persona.md
 install -m 600 credentials.example.json credentials.json
 npm run dev -- models openai
 ```
 
 Replace `openai` with your provider when listing models, then edit:
 
-- **`config.json`:** Set `apps.qq_main.settings.url`, the logged-in QQ account as a decimal string in `apps.qq_main.accountId`, and `model.provider` / `model.id`. Set `personaFile` to `persona.md`. `apps.qq_main.settings.groups` selects groups for history recovery; it can be empty and does not restrict live events. (Enable `apps.telegram_main` or `apps.discord_main` instead if using Telegram or Discord.) `uiLanguage` defaults to `"en"` (set `"zh"` for a Chinese management interface).
+- **`config.json`:** Set `apps.discord_main.accountId` to your Discord bot's 64-bit Snowflake ID string and fill in `model.provider` / `model.id`. Set `personaFile` to `persona.md`. Optionally restrict observed servers with `apps.discord_main.settings.allowGuildIds` (empty observes all joined servers; DMs are always observed). To use Telegram or optional QQ (`snowluma`) instead, enable `apps.telegram_main` or `apps.qq_main` (see [Apps](docs/apps.md)). `uiLanguage` defaults to `"en"` (set `"zh"` for a Chinese management interface).
 - **`persona.md`:** Describe the identity, personality, and initial preferences you want the digital life to have (see [`persona.example.en.md`](persona.example.en.md) for an English template or [`persona.example.md`](persona.example.md) for Chinese).
-- **`credentials.json`:** Fill in the values under `credentials`, keeping `version` and `changes`: `MODEL_API_KEY`, `SNOWLUMA_TOKEN` (or `TELEGRAM_BOT_TOKEN` / `DISCORD_BOT_TOKEN` for Telegram / Discord), `DEEPSEEK_API_KEY` for web search, and optionally `WEBUI_TOKEN` for management-page login. External environment variables take precedence; `.env` files are not read.
+- **`credentials.json`:** Fill in the values under `credentials`, keeping `version` and `changes`: `MODEL_API_KEY`, `DISCORD_BOT_TOKEN` (or `TELEGRAM_BOT_TOKEN` / `SNOWLUMA_TOKEN` when enabling Telegram / QQ), `DEEPSEEK_API_KEY` for web search, and optionally `WEBUI_TOKEN` for management-page login. External environment variables take precedence; `.env` files are not read.
 
-> The example allows all SnowLuma APIs and sets no limits on model calls or actions. Adjust `apps.qq_main.tools` and `limits` before starting. Autonomous life is off by default.
+> The example denies `bulkDeleteMessages`, `modifyChannel`, and `createWebhook` on `discord_main`, allows other Discord APIs, and sets no limits on model calls or actions. Adjust `apps.discord_main.tools` and `limits` before starting. Autonomous life is off by default.
 
 Optional models, semantic recall, image generation, and autonomous life are covered in the [usage guide](docs/usage.md).
 
@@ -75,9 +74,9 @@ Use `npm start -- help` for CLI commands such as `status`, `apps list`, `apps re
 
 ```mermaid
 flowchart LR
-  QQ["QQ (SnowLuma)"] --> AP["Unified Apps"]
+  DC["Discord Gateway & REST"] --> AP["Unified Apps"]
   TG["Telegram Bot API"] --> AP
-  DC["Discord Gateway & REST"] --> AP
+  QQ["QQ (Optional)"] --> AP
   EXT["External Apps"] --> AP
   AP --> DB[(SQLite)]
   DB --> RT["Perception and scheduling"]
@@ -93,7 +92,7 @@ The TypeScript service keeps receiving events while the Agent thinks. Built-in a
 ## Documentation
 
 - [Usage guide](docs/usage.md) — models, credentials, optional capabilities, TUI, WebUI, and gallery.
-- [Apps](docs/apps.md) — built-in QQ / Telegram / Discord / creative / web apps, external apps (`npm run build:apps`), permissions, SDK v3, and `apps migrate`.
+- [Apps](docs/apps.md) — built-in Discord / Telegram / optional QQ / creative / web apps, external apps (`npm run build:apps`), permissions, SDK v3, and `apps migrate`.
 - [Online life](docs/online-life.md) — optional Bilibili, Xiaohongshu, Music, and Voice TTS setup, plus built-in web search and webpage reading details.
 - [Glossary](GLOSSARY.md) · [Architecture decisions](docs/adr/) — domain model and design rationale.
 - [Contributing](CONTRIBUTING.md) — issues, pull requests, and local checks. Chinese and English are welcome.

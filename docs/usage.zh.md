@@ -4,7 +4,6 @@
 
 完成 README 中的首次启动后，按需要查阅以下配置与管理说明。
 
-- [SnowLuma 接口目录](#snowluma-接口目录)
 - [凭据与界面语言](#凭据与界面语言)
 - [模型](#模型)
 - [可选能力](#可选能力)
@@ -13,14 +12,11 @@
 - [管理网页](#管理网页)
 - [作品库](#作品库)
 - [应用与迁移](#应用与迁移)
-
-## SnowLuma 接口目录
-
-`npm run sync:snowluma` 将固定版本的 QQ 接口目录及其许可保存到 Git 忽略的 `.qiuyue-cache/snowluma/`。SDK 或目录源码版本变化后需要重新同步。开发命令、测试和编译后的程序读取这个本地目录；也可用 `QIUYUE_SNOWLUMA_CATALOG` 指定另行准备的目录文件。构建产物不会包含它。未启用 `snowluma` 应用实例的配置（例如仅使用 Telegram 或 Discord）不需要准备该目录。
+- [可选 SnowLuma 接口目录](#可选-snowluma-接口目录)
 
 ## 凭据与界面语言
 
-在 `credentials.json` 的 `credentials` 对象中填写 `MODEL_API_KEY`、已启用聊天应用的平台凭据（SnowLuma 按需填写 `SNOWLUMA_TOKEN`，Telegram 用 `TELEGRAM_BOT_TOKEN`，Discord 用 `DISCORD_BOT_TOKEN`），以及内置联网搜索用的 `DEEPSEEK_API_KEY`、管理网页用的 `WEBUI_TOKEN`；保留示例中的 `version` 和 `changes`。`credentialsFile` 默认指向配置旁的 `credentials.json`，可设为绝对路径放在仓库外。文件仍是明文，以 `0600` 权限保护。读取顺序为：外部环境变量 → 凭据文件；空的外部变量或文件中的 `null` 会停用该凭据。模型与 `embedding` 中的 `apiKeyEnv`、各 `apps.<instanceId>` 上的实例 `tokenEnv`，以及应用 Schema 中标记了 `credential: true` 的字段（如 `searchKeyEnv`）都是凭据名称，切勿直接填入密钥值。程序不再读取 `.env`。中文界面请在 `config.json` 设置 `uiLanguage: "zh"`，`timeZone` 可设为任意 IANA 时区（默认 `"Asia/Shanghai"`），用于观察时间戳、每日调用预算与生活日历提示；修改后重启常驻进程和查看界面。
+在 `credentials.json` 的 `credentials` 对象中填写 `MODEL_API_KEY`、已启用聊天应用的平台凭据（Discord 用 `DISCORD_BOT_TOKEN`，Telegram 用 `TELEGRAM_BOT_TOKEN`，启用可选 QQ 时按需填写 `SNOWLUMA_TOKEN`），以及内置联网搜索用的 `DEEPSEEK_API_KEY`、管理网页用的 `WEBUI_TOKEN`；保留示例中的 `version` 和 `changes`。`credentialsFile` 默认指向配置旁的 `credentials.json`，可设为绝对路径放在仓库外。文件仍是明文，以 `0600` 权限保护。读取顺序为：外部环境变量 → 凭据文件；空的外部变量或文件中的 `null` 会停用该凭据。模型与 `embedding` 中的 `apiKeyEnv`、各 `apps.<instanceId>` 上的实例 `tokenEnv`，以及应用 Schema 中标记了 `credential: true` 的字段（如 `searchKeyEnv`）都是凭据名称，切勿直接填入密钥值。程序不再读取 `.env`。中文界面请在 `config.json` 设置 `uiLanguage: "zh"`，`timeZone` 可设为任意 IANA 时区（默认 `"Asia/Shanghai"`），用于观察时间戳、每日调用预算与生活日历提示；修改后重启常驻进程和查看界面。
 
 ## 模型
 
@@ -195,3 +191,7 @@ npm start -- webui --config config.json
 - **离线迁移：** 使用旧版 `adapters`、`plugins`、`extensions`、`web`、`drawing` 或 `snowluma` 顶层键的安装，需先停止常驻进程和管理网页，使用 `npm run dev -- apps migrate --dry-run --config config.json` 预览后执行 `npm run dev -- apps migrate --config config.json`（自动生成 `0600` 备份并完整保留 SQLite 历史），再启动新版。
 
 完整配置、工具命名、权限、App SDK v3 开发与[停机迁移说明](apps.zh.md#offline-migration)见[应用与账号说明](apps.zh.md)；B 站、小红书、音乐与歌词、语音合成以及内置多后端联网搜索的详细说明见[外部线上生活](online-life.zh.md)。
+
+## 可选 SnowLuma 接口目录
+
+仅在启用可选 `snowluma`（QQ）实例时需要：`npm run sync:snowluma` 将固定版本的 QQ 接口目录及其许可保存到 Git 忽略的 `.qiuyue-cache/snowluma/`。SDK 或目录源码版本变化后需要重新同步；也可用 `QIUYUE_SNOWLUMA_CATALOG` 指定另行准备的目录文件。构建产物不会包含它。仅使用 Discord 或 Telegram 的配置（以及离线 `models eval`）均不需要准备该目录。

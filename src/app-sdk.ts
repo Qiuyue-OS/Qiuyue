@@ -38,6 +38,8 @@ export interface AppAccountTrait {
   required?: boolean;
   /** Default credential environment variable name for this platform account. */
   defaultTokenEnv?: string;
+  /** Whether the account endpoint may operate without a configured credential token (e.g. local unauthenticated server). */
+  tokenOptional?: boolean;
 }
 
 /** Declarative runtime traits governing instantiation, reloadability, startup criticality, and identity. */
@@ -85,6 +87,10 @@ export interface AppManifest {
   contextVersion?: string;
   /** Optional relative path to static catalog JSON file (e.g. 'catalog.json'). */
   catalogFile?: string;
+  /** Optional suggested prefix when naming new multi-instance entries (e.g. 'qq', 'bili'). */
+  defaultInstancePrefix?: string;
+  /** Optional non-catalog operation names registered via ctx.tool() that are valid in tools.allow/deny. */
+  extraOperations?: string[];
   defaultEnabled?: boolean;
   traits?: AppTraits;
   defaults?: Record<string, unknown>;

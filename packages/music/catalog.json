@@ -140,7 +140,7 @@
     {
       "name": "share",
       "category": "sharing",
-      "summary": "Share a song link into a QQ group or private chat as one standalone message.",
+      "summary": "Share a song link into a Discord channel, Telegram chat, or QQ chat as one standalone message.",
       "readOnly": false,
       "inputSchema": {
         "type": "object",
@@ -151,21 +151,53 @@
             "maxLength": 500,
             "description": "Track ID (itunes:... or netease:...) or Apple Music / NetEase song URL"
           },
+          "platform": {
+            "type": "string",
+            "enum": [
+              "discord",
+              "telegram",
+              "qq"
+            ],
+            "description": "Optional platform disambiguator (discord, telegram, or qq)"
+          },
+          "channel_id": {
+            "type": "string",
+            "pattern": "^[1-9][0-9]{16,20}$",
+            "description": "Target Discord channel, thread, or DM channel ID (Snowflake)"
+          },
+          "chat_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128
+              }
+            ],
+            "description": "Target Telegram chat ID or @username"
+          },
+          "message_thread_id": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Optional Telegram forum topic ID (only valid with chat_id)"
+          },
           "group_id": {
             "type": "integer",
             "minimum": 1,
-            "description": "Target QQ group ID; specify exactly one of group_id or user_id"
+            "description": "Target QQ group ID"
           },
           "user_id": {
             "type": "integer",
             "minimum": 1,
-            "description": "Target QQ friend user ID; specify exactly one of group_id or user_id"
+            "description": "Target QQ friend user ID"
           },
           "instance": {
             "type": "string",
             "minLength": 1,
             "maxLength": 64,
-            "description": "QQ app instance ID (optional when only one QQ app instance can send the share)"
+            "description": "Chat app instance ID (optional when only one matching instance can send the share)"
           }
         },
         "required": [

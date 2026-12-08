@@ -73,9 +73,9 @@ import {
 } from './web-search/index.js';
 
 export const BUILTIN_APP_IDS = [
-  'snowluma',
-  'telegram',
   'discord',
+  'telegram',
+  'snowluma',
   'drawing',
   'gallery',
   'web-reader',
@@ -85,9 +85,9 @@ export const BUILTIN_APP_IDS = [
 export type BuiltinAppId = (typeof BUILTIN_APP_IDS)[number];
 
 export const BUILTIN_APP_MANIFESTS: Readonly<Record<BuiltinAppId, AppManifest>> = Object.freeze({
-  snowluma: SNOWLUMA_MANIFEST,
-  telegram: TELEGRAM_MANIFEST,
   discord: DISCORD_MANIFEST,
+  telegram: TELEGRAM_MANIFEST,
+  snowluma: SNOWLUMA_MANIFEST,
   drawing: DRAWING_MANIFEST,
   gallery: GALLERY_MANIFEST,
   'web-reader': WEB_READER_MANIFEST,
@@ -96,9 +96,9 @@ export const BUILTIN_APP_MANIFESTS: Readonly<Record<BuiltinAppId, AppManifest>> 
 
 /** Built-in display projectors for historical and live records across built-in chat apps. */
 export const builtinDisplayProjectors: readonly DisplayProjector[] = [
-  snowlumaDisplayProjector,
-  telegramDisplayProjector,
   discordDisplayProjector,
+  telegramDisplayProjector,
+  snowlumaDisplayProjector,
 ];
 
 /** Project an outgoing action across the given display projectors (defaulting to built-in chat apps). */
@@ -117,9 +117,9 @@ export function outgoingMessage(
 
 /** Built-in conversation record formatters for chat platforms shipped with the runtime. */
 export const builtinRecordFormatters: readonly ChatRecordFormatter[] = [
-  snowlumaChatRecordFormatter,
-  telegramChatRecordFormatter,
   discordChatRecordFormatter,
+  telegramChatRecordFormatter,
+  snowlumaChatRecordFormatter,
 ];
 
 export {
@@ -164,10 +164,10 @@ export function createStaticBuiltinRegistrations(
 ): BuiltinAppRegistration[] {
   return [
     {
-      manifest: SNOWLUMA_MANIFEST,
-      catalog: () => loadSnowlumaStaticCatalog(options.snowlumaCatalogFile),
-      definition: staticOnlyDefinition('snowluma'),
-      directory: fileURLToPath(new URL('./snowluma/', import.meta.url)),
+      manifest: DISCORD_MANIFEST,
+      catalog: () => loadDiscordStaticCatalog(),
+      definition: staticOnlyDefinition('discord'),
+      directory: fileURLToPath(new URL('./discord/', import.meta.url)),
     },
     {
       manifest: TELEGRAM_MANIFEST,
@@ -176,10 +176,10 @@ export function createStaticBuiltinRegistrations(
       directory: fileURLToPath(new URL('./telegram/', import.meta.url)),
     },
     {
-      manifest: DISCORD_MANIFEST,
-      catalog: () => loadDiscordStaticCatalog(),
-      definition: staticOnlyDefinition('discord'),
-      directory: fileURLToPath(new URL('./discord/', import.meta.url)),
+      manifest: SNOWLUMA_MANIFEST,
+      catalog: () => loadSnowlumaStaticCatalog(options.snowlumaCatalogFile),
+      definition: staticOnlyDefinition('snowluma'),
+      directory: fileURLToPath(new URL('./snowluma/', import.meta.url)),
     },
     {
       manifest: DRAWING_MANIFEST,
@@ -325,12 +325,12 @@ export function createBuiltinAppRegistrations(deps: BuiltinAppRuntimeDeps): Buil
   };
 
   return [
+    createDiscordRegistration(discordDeps),
+    createTelegramRegistration(telegramDeps),
     {
       ...createSnowlumaRegistration(snowlumaDeps),
       directory: fileURLToPath(new URL('./snowluma/', import.meta.url)),
     },
-    createTelegramRegistration(telegramDeps),
-    createDiscordRegistration(discordDeps),
     {
       ...createDrawingRegistration(drawingDeps),
       directory: fileURLToPath(new URL('./drawing/', import.meta.url)),

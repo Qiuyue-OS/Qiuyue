@@ -64,17 +64,17 @@ const stateBadge = (inst, daemonRunning) => {
 
 const permitted = tools => name => !(tools?.deny ?? []).includes(name) && (tools?.allow === '*' || (tools?.allow ?? []).includes(name));
 
-function suggestInstanceId(appId, takenSet) {
+function suggestInstanceId(appId, takenSet, manifest) {
   const prefixMap = {
-    snowluma: 'qq',
-    telegram: 'telegram',
     discord: 'discord',
+    telegram: 'telegram',
     bilibili: 'bili',
     xiaohongshu: 'xhs',
     music: 'music',
     'voice-tts': 'voice',
   };
-  const prefix = (prefixMap[appId] ?? appId.replace(/[^a-z0-9]/g, '_')).replace(/_+/g, '_').replace(/^_|_$/g, '').slice(0, 16) || 'app';
+  const rawPrefix = manifest?.defaultInstancePrefix ?? prefixMap[appId] ?? appId.replace(/[^a-z0-9]/g, '_');
+  const prefix = rawPrefix.replace(/_+/g, '_').replace(/^_|_$/g, '').slice(0, 16) || 'app';
   const main = `${prefix}_main`;
   if (!takenSet.has(main) && INSTANCE_ID_RE.test(main) && !main.includes('__')) return main;
   for (let i = 2; i < 100; i++) {
@@ -127,10 +127,10 @@ const APP_ZH_META = {
   gallery: ['作品画廊 (Gallery)', '持久化管理数字生命自己创作的画作，支持语义/关键词检索与跨平台复用。'],
   'web-reader': ['网页阅读 (Web Reader)', '带 SSRF 防护的公开网页正文 Markdown 提取与分页阅读（read_webpage）。'],
   'web-search': ['联网搜索 (Web Search)', '可切换后端的公开网页搜索（search_web），支持 DeepSeek、自建 SearXNG、Tavily、博查（Bocha）与 Brave Search，内置限速、日预算与冷却保护。'],
-  bilibili: ['B 站', '搜索、查看关注 UP 主动态并阅读视频简介、字幕和评论，分段观看视频，支持登录账号点赞/收藏及转发 QQ 小程序卡片。'],
-  xiaohongshu: ['小红书', '通过已登录的 xiaohongshu-mcp 搜索、图文一起阅读、解析短链、分段观看视频笔记，支持原生点赞/收藏并向 QQ 分享链接。'],
-  music: ['音乐与歌词', '搜索歌曲与歌手、阅读歌词、维护本地听歌记录，并提供 30 秒音频试听（可选对接自建网易云接口）与 QQ 分享。'],
-  'voice-tts': ['自定义语音合成 (Voice TTS)', '通过兼容 OpenAI 的 /audio/speech 接口异步合成自定义语音，维护本地语音库，试听后发送到 QQ 或 Telegram。'],
+  bilibili: ['B 站', '搜索、查看关注 UP 主动态并阅读视频简介、字幕和评论，分段观看视频，支持登录账号点赞/收藏及分享到 Discord、Telegram 或 QQ。'],
+  xiaohongshu: ['小红书', '通过已登录的 xiaohongshu-mcp 搜索、图文一起阅读、解析短链、分段观看视频笔记，支持原生点赞/收藏并向 Discord、Telegram 或 QQ 分享链接。'],
+  music: ['音乐与歌词', '搜索歌曲与歌手、阅读歌词、维护本地听歌记录，并提供 30 秒音频试听（可选对接自建网易云接口）与跨平台聊天分享。'],
+  'voice-tts': ['自定义语音合成 (Voice TTS)', '通过兼容 OpenAI 的 /audio/speech 接口异步合成自定义语音，维护本地语音库，试听后发送到 Discord、Telegram 或 QQ。'],
 };
 
 function localizeApp(appId, name, description) {
@@ -166,6 +166,7 @@ const SCHEMA_ZH_BY_APP = {
   snowluma: {
     url: ['SnowLuma WebSocket 地址', 'SnowLuma OneBot 服务端 WebSocket 地址（ws:// 或 wss://，不含凭据、查询参数或锚点）。'],
     groups: ['历史补查群号列表', '仅用于重连后补查群消息历史，可留空，不限制实时事件接收。'],
+    features: ['QQ 伴生能力'],
   },
   telegram: {
     url: ['Telegram API 地址'],
@@ -230,7 +231,8 @@ function localizedSchemaMeta(appId, key, prop, parentKey) {
     if (featureMap[key]) return { title: featureMap[key][0], description: featureMap[key][1] };
   }
   if (key === 'features' && prop?.type === 'object') {
-    return { title: t(prop.title ?? 'Features', 'QQ 伴生能力'), description: prop.description ?? '' };
+    const zhFeat = SCHEMA_ZH_BY_APP[appId]?.features;
+    return { title: t(prop.title ?? 'Features', zhFeat?.[0] ?? '功能开关'), description: zhFeat?.[1] ? t(prop.description ?? '', zhFeat[1]) : (prop.description ?? '') };
   }
   const zh = SCHEMA_ZH_BY_APP[appId]?.[key] ?? SCHEMA_ZH_COMMON[key];
   return {
@@ -755,7 +757,7 @@ function AddInstanceModal({ templates, takenIds, initialAppId, secretMap, config
   const [selectedAppId, setSelectedAppId] = useState(() => initialAppId && multiTemplates.some(x => x.id === initialAppId) ? initialAppId : (multiTemplates[0]?.id ?? ''));
   const template = multiTemplates.find(tpl => tpl.id === selectedAppId) ?? multiTemplates[0];
 
-  const [instanceId, setInstanceId] = useState(() => template ? suggestInstanceId(template.id, takenIds) : '');
+  const [instanceId, setInstanceId] = useState(() => template ? suggestInstanceId(template.id, takenIds, template.manifest) : '');
   const [enabled, setEnabled] = useState(true);
   const [accountId, setAccountId] = useState('');
   const [tokenEnv, setTokenEnv] = useState(() => template?.traits?.account?.defaultTokenEnv ?? '');
@@ -767,7 +769,7 @@ function AddInstanceModal({ templates, takenIds, initialAppId, secretMap, config
   const pickTemplate = nextAppId => {
     const next = multiTemplates.find(tpl => tpl.id === nextAppId);
     setSelectedAppId(nextAppId);
-    setInstanceId(next ? suggestInstanceId(next.id, takenIds) : '');
+    setInstanceId(next ? suggestInstanceId(next.id, takenIds, next.manifest) : '');
     setAccountId('');
     setTokenEnv(next?.traits?.account?.defaultTokenEnv ?? '');
     setEssentialMode('default');
@@ -860,7 +862,7 @@ function AddInstanceModal({ templates, takenIds, initialAppId, secretMap, config
             <div class="field">
               <div class="field-label"><label for="add-instance-id">${t('Instance ID', '实例 ID')} <span class="error">*</span></label></div>
               <input id="add-instance-id" class=${`mono ${idError ? 'invalid' : ''}`} spellcheck="false"
-                value=${instanceId} placeholder="qq_main / bili_main / discord_alt"
+                value=${instanceId} placeholder="discord_main / telegram_main / bili_main"
                 onInput=${event => { setInstanceId(event.currentTarget.value.trim()); setError(''); }} />
               ${idError
                 ? html`<div class="field-help warn">${idError}</div>`
@@ -1248,16 +1250,27 @@ export function AppsPage() {
               <dt>${t('Operations', '工具与权限')}</dt>
               <dd>${permsSummary}</dd>
             </div>
-            ${inst.appId === 'snowluma' && inst.settings?.features ? html`
-              <div>
-                <dt>${t('QQ features', 'QQ 伴生')}</dt>
-                <dd class="row wrap" style="gap:5px">
-                  ${[['stickers', t('Stickers', '表情')], ['faces', t('Faces', '系统表情')], ['qzoneShare', t('Qzone', '空间分享')]].map(([fkey, flabel]) => html`
-                    <${Badge} key=${fkey} kind=${inst.settings.features[fkey] !== false ? 'ok' : ''}>${flabel}: ${inst.settings.features[fkey] !== false ? t('on', '开') : t('off', '关')}<//>
-                  `)}
-                </dd>
-              </div>
-            ` : null}
+            ${(() => {
+              const featureSchema = tpl?.manifest?.configSchema?.properties?.features;
+              const featureProps = featureSchema?.type === 'object' && featureSchema.properties ? featureSchema.properties : null;
+              const rawFeatures = inst.settings?.features;
+              if (!featureProps || !rawFeatures || typeof rawFeatures !== 'object' || Array.isArray(rawFeatures)) return null;
+              const entries = Object.entries(featureProps).filter(([, p]) => p?.type === 'boolean');
+              if (!entries.length) return null;
+              const groupMeta = localizedSchemaMeta(inst.appId, 'features', featureSchema, '');
+              return html`
+                <div>
+                  <dt>${groupMeta.title}</dt>
+                  <dd class="row wrap" style="gap:5px">
+                    ${entries.map(([fkey, fprop]) => {
+                      const fmeta = localizedSchemaMeta(inst.appId, fkey, fprop, 'features');
+                      const isOn = rawFeatures[fkey] !== false;
+                      return html`<${Badge} key=${fkey} kind=${isOn ? 'ok' : ''}>${fmeta.title}: ${isOn ? t('on', '开') : t('off', '关')}<//>`;
+                    })}
+                  </dd>
+                </div>
+              `;
+            })()}
           </dl>
 
           ${inst.error ? html`<p class="note error small" style="margin:8px 0">${inst.error}</p>` : null}

@@ -11,7 +11,7 @@ import { once } from 'node:events';
 import { createModels, fauxAssistantMessage as answer, fauxProvider, fauxToolCall as call } from '@earendil-works/pi-ai';
 import { bilibiliReference } from '../packages/bilibili/index.js';
 import { xiaohongshuReference, xiaohongshuShareLink } from '../packages/xiaohongshu/index.js';
-import { PlatformNetwork, ReadingHistory, networkDefaults, type AppStorage } from '../packages/online-reading/index.js';
+import { PlatformNetwork, ReadingHistory, canShareInChat, chatShareTarget, networkDefaults, type AppStorage } from '../packages/online-reading/index.js';
 import { AppHost } from '../src/app-host.js';
 import { AppManager, type AppInstanceConfig } from '../src/app-manager.js';
 import { AppRegistry } from '../src/app-registry.js';
@@ -968,8 +968,12 @@ test('Bilibili card sharing uses cached aid, validates patched get_mini_app_ark 
   assert.ok(npShare);
   await assert.rejects(npShare.execute('np', { input: video, user_id: 8 }), /send_private_msg/);
 
+  const noArkCalls: { action: string; args: Record<string, unknown> }[] = [];
   const noArk = await createBrainFixture(t, 'bilibili', transport.fetcher, {
-    qqExecute: qqExec,
+    qqExecute: async (_instance, action, args) => {
+      noArkCalls.push({ action, args });
+      return { message_id: 991 };
+    },
     qqInstances: {
       qq_main: {
         app: 'snowluma',
@@ -980,9 +984,28 @@ test('Bilibili card sharing uses cached aid, validates patched get_mini_app_ark 
       },
     },
   });
-  assert.equal(noArk.tools.current().some(item => item.name === 'bili_main__share'), false);
+  noArk.brain.thought.lifeOnly = false;
+  const noArkShare = noArk.tools.current().find(item => item.name === 'bili_main__share')!;
+  assert.ok(noArkShare, 'share stays available and falls back to plain canonical link when get_mini_app_ark is denied');
+  await noArkShare.execute('no-ark', { input: video, group_id: 100 });
+  assert.deepEqual(noArkCalls.map(c => c.action), ['send_group_msg']);
+  assert.deepEqual(noArkCalls[0]!.args.message, [{ type: 'text', data: { text: `https://www.bilibili.com/video/${video}` } }]);
+
+  const noSend = await createBrainFixture(t, 'bilibili', transport.fetcher, {
+    qqExecute: qqExec,
+    qqInstances: {
+      qq_main: {
+        app: 'snowluma',
+        enabled: true,
+        accountId: QQ_MAIN_ID,
+        tools: { allow: '*', deny: ['send_group_msg', 'send_private_msg'] },
+        settings: { features: { stickers: false, faces: false, qzoneShare: false } },
+      },
+    },
+  });
+  assert.equal(noSend.tools.current().some(item => item.name === 'bili_main__share'), false);
   assert.equal(
-    noArk.host.activityPrompts(new Set(noArk.tools.current().map(item => item.name))).some(item => item.tools.includes('bili_main__share')),
+    noSend.host.activityPrompts(new Set(noSend.tools.current().map(item => item.name))).some(item => item.tools.includes('bili_main__share')),
     false,
   );
 });
@@ -1209,4 +1232,38 @@ test('Bilibili following reads subscriptions feed with cursor pagination and req
     await assert.rejects(guest.run('bili_main__following'), /SESSDATA/);
     assert.equal(guestTransport.requests.length, 0);
   } finally { guest.store.close(); }
+});
+
+test('chatShareTarget resolves Discord, Telegram (including forum threads), and QQ targets with strict validation', () => {
+  const inspector = {
+    list: (filter?: { platform?: string; appId?: string }) => {
+      const all = [
+        { instanceId: 'discord_main', appId: 'discord', platform: 'discord', accountId: '1234567890123456789' },
+        { instanceId: 'telegram_main', appId: 'telegram', platform: 'telegram', accountId: '1000000002' },
+        { instanceId: 'qq_main', appId: 'snowluma', platform: 'qq', accountId: '1000000001' },
+      ];
+      return all.filter(item => (!filter?.platform || item.platform === filter.platform) && (!filter?.appId || item.appId === filter.appId));
+    },
+    allowed: (_instanceId: string, operation: string) => ['createMessage', 'sendMessage', 'send_group_msg'].includes(operation),
+  };
+  assert.equal(canShareInChat(inspector), true);
+
+  const dc = chatShareTarget(inspector, { channel_id: '987654321098765432' });
+  assert.equal(dc.platform, 'discord');
+  assert.equal(dc.operation, 'createMessage');
+  assert.deepEqual(dc.chat, { instance: 'discord_main', type: 'channel', id: '987654321098765432' });
+  assert.deepEqual(dc.formatTextPayload('https://example.com'), { channel_id: '987654321098765432', content: 'https://example.com' });
+  assert.equal(dc.extractMessageId({ id: '555555555555555555' }), '555555555555555555');
+
+  const tg = chatShareTarget(inspector, { chat_id: -100123, message_thread_id: 17 });
+  assert.equal(tg.platform, 'telegram');
+  assert.equal(tg.operation, 'sendMessage');
+  assert.deepEqual(tg.chat, { instance: 'telegram_main', type: 'thread', id: '-100123/17' });
+  assert.deepEqual(tg.formatTextPayload('https://example.com'), { chat_id: -100123, message_thread_id: 17, text: 'https://example.com' });
+  assert.equal(tg.extractMessageId({ message_id: 42 }), 42);
+
+  assert.throws(() => chatShareTarget(inspector, { channel_id: '987654321098765432', message_thread_id: 1 }), /message_thread_id/);
+  assert.throws(() => chatShareTarget(inspector, { channel_id: '987654321098765432', chat_id: 1 }), /exactly one/);
+  assert.throws(() => chatShareTarget(inspector, { platform: 'qq', channel_id: '987654321098765432' }), /conflicts with platform/);
+  assert.throws(() => chatShareTarget(inspector, { user_id: 7 }), /send_private_msg/);
 });

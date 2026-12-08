@@ -1,6 +1,6 @@
 # Digital Life
 
-This project concerns a digital life with a unified identity, long-term memory, and continuing state, and its interactions and experiences in QQ group chats, private chats, and other settings.
+This project concerns a digital life with a unified identity, long-term memory, and continuing state, and its interactions and experiences across chat platforms (such as Discord, Telegram, and QQ), private chats, and other settings.
 
 ## Language
 
@@ -17,7 +17,7 @@ A group or private chat that the digital life's current thought has acted in, or
 _Avoid_: the current message awaiting a reply, a per-chat session
 
 **Group Environment**:
-An external social setting that the digital life perceives and participates in; each QQ group is one such setting.
+An external social setting that the digital life perceives and participates in; each server channel, group chat, or forum thread is one such setting.
 _Avoid_: group conversation, group session
 
 **Environment Event**:

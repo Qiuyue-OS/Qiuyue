@@ -4,7 +4,6 @@
 
 After the first-start steps in the README, use this guide for configuration and day-to-day management.
 
-- [SnowLuma catalog](#snowluma-catalog)
 - [Credentials and interface language](#credentials-and-interface-language)
 - [Models](#models)
 - [Optional capabilities](#optional-capabilities)
@@ -13,14 +12,11 @@ After the first-start steps in the README, use this guide for configuration and 
 - [Management page](#management-page)
 - [Gallery](#gallery)
 - [Apps and migration](#apps-and-migration)
-
-## SnowLuma catalog
-
-`npm run sync:snowluma` prepares the pinned QQ API catalog and its license in `.qiuyue-cache/snowluma/`, outside Git. Run it again after changing the SDK or source version. Development commands, tests, and the compiled program read this local catalog; `QIUYUE_SNOWLUMA_CATALOG` can name a separately prepared catalog. Build output does not include it. Configurations without an enabled `snowluma` app instance (such as Telegram-only or Discord-only setups) do not need this catalog.
+- [Optional SnowLuma catalog](#optional-snowluma-catalog)
 
 ## Credentials and interface language
 
-In `credentials.json`, under `credentials`, set `MODEL_API_KEY`, platform credentials for enabled chat apps (`SNOWLUMA_TOKEN` if required by SnowLuma, `TELEGRAM_BOT_TOKEN` for Telegram, `DISCORD_BOT_TOKEN` for Discord), `DEEPSEEK_API_KEY` for built-in web search, and `WEBUI_TOKEN` for the management page. Keep `version` and `changes` as in the example. `credentialsFile` defaults to `credentials.json` beside the configuration; set an absolute path to keep it outside the checkout. The file is plaintext, protected by `0600` permissions. Credentials come from external environment variables first, then this file. An empty external variable or a `null` file entry disables that credential. `apiKeyEnv` (on models and `embedding`), per-instance `tokenEnv` on `apps.<instanceId>`, and optional app-schema `credential: true` fields (such as `searchKeyEnv`) are credential names, never secret values. `.env` files are not read. Set `uiLanguage` to `zh` in `config.json` for Chinese, and `timeZone` to an IANA time zone (default `"Asia/Shanghai"`) to control observation timestamps, daily call budgets, and life calendar cues; restart the daemon and viewers after changing them.
+In `credentials.json`, under `credentials`, set `MODEL_API_KEY`, platform credentials for enabled chat apps (`DISCORD_BOT_TOKEN` for Discord, `TELEGRAM_BOT_TOKEN` for Telegram, or `SNOWLUMA_TOKEN` if required when enabling optional QQ), `DEEPSEEK_API_KEY` for built-in web search, and `WEBUI_TOKEN` for the management page. Keep `version` and `changes` as in the example. `credentialsFile` defaults to `credentials.json` beside the configuration; set an absolute path to keep it outside the checkout. The file is plaintext, protected by `0600` permissions. Credentials come from external environment variables first, then this file. An empty external variable or a `null` file entry disables that credential. `apiKeyEnv` (on models and `embedding`), per-instance `tokenEnv` on `apps.<instanceId>`, and optional app-schema `credential: true` fields (such as `searchKeyEnv`) are credential names, never secret values. `.env` files are not read. Set `uiLanguage` to `zh` in `config.json` for Chinese, and `timeZone` to an IANA time zone (default `"Asia/Shanghai"`) to control observation timestamps, daily call budgets, and life calendar cues; restart the daemon and viewers after changing them.
 
 ## Models
 
@@ -195,3 +191,7 @@ All built-in and external platforms and capabilities live under four top-level k
 - **Offline migration:** Existing installations using legacy `adapters`, `plugins`, `extensions`, `web`, `drawing`, or `snowluma` top-level keys must stop the daemon and WebUI, preview with `npm run dev -- apps migrate --dry-run --config config.json`, and run `npm run dev -- apps migrate --config config.json` before starting the new version (creating `0600` backups and preserving SQLite history).
 
 See [Apps](apps.md) for full configuration, tool naming, permissions, SDK v3 authoring, and [offline migration](apps.md#offline-migration); see [Online life](online-life.md) for Bilibili, Xiaohongshu, Music, Voice TTS, and built-in multi-provider web search details.
+
+## Optional SnowLuma catalog
+
+Only needed when enabling an optional `snowluma` (QQ) instance: `npm run sync:snowluma` prepares the pinned QQ API catalog and its license in `.qiuyue-cache/snowluma/`, outside Git. Run it again after changing the SDK or source version. `QIUYUE_SNOWLUMA_CATALOG` can point to a separately prepared catalog file. Build output does not include it. Discord-only or Telegram-only configurations (and offline `models eval`) do not need this catalog.

@@ -114,7 +114,7 @@ npm run dev -- apps reload all --config config.json
 
 - **公开检索与歌词**：默认使用 iTunes Search API（`itunes.apple.com`）搜索歌曲与歌手，并通过开源公共歌词库 LRCLIB（`lrclib.net`）读取纯文本与带时间戳的歌词；如运营者在实例设置中填写 `customApiBaseUrl`（如自托管 NetEaseCloudMusicApi，不跟随重定向），也支持按 `source: "netease"` 检索和读取网易云歌词与链接，可选通过实例 `tokenEnv`（或 `settings.apiKeyEnv`，默认 `MUSIC_API_TOKEN`）附带 Bearer 鉴权。
 - **30 秒音频试听（[ADR-0029](adr/0029-let-a-model-hear-and-watch-what-it-can-and-fold-it-like-an-image.md)）**：`music_main__read` 将歌曲元数据、歌词、封面地址与可用试听信息记为带 `sourceId` 的阅读经历，并通过 `ctx.media` 将 30 秒试听音频暴露为 `audio 0`。支持音频输入的模型可调用 `view_event_media(id: sourceId, index: 0)` 亲自试听 30 秒片段（不支持音频的模型会直接说明且不下载音频）；音频试听地址严格限制在白名单域名并经宿主 `publicFetch` 拉取。提示与返回结构明确区分「看歌词 / 听 30 秒试听」与「听完整首歌」。封面图可通过 `view_event_image` 查看。
-- **本地记录与 QQ 分享**：`music_main__history`（复盘可读）和 `music_main__keep` 仅维护该实例本地的听歌与收藏缓存（最多 200 条普通记录 + 100 条本地收藏，不修改外部音乐账号）。当存在放行发消息权限的 QQ（`snowluma`）实例时，应用通过 `call.apps.*` 提供 `music_main__share`，以单条独立消息发送歌曲名、歌手和规范链接，遵守 [ADR-0008](adr/0008-preserve-unknown-action-outcomes.md) 未知结果语义。
+- **本地记录与跨平台分享**：`music_main__history`（复盘可读）和 `music_main__keep` 仅维护该实例本地的听歌与收藏缓存（最多 200 条普通记录 + 100 条本地收藏，不修改外部音乐账号）。当存在放行发消息权限的 Discord、Telegram 或 QQ 实例时，应用通过 `call.apps.*` 提供 `music_main__share`，以单条独立消息发送歌曲名、歌手和规范链接（支持 `channel_id`、`chat_id`、`group_id` 或 `user_id`），遵守 [ADR-0008](adr/0008-preserve-unknown-action-outcomes.md) 未知结果语义。
 
 ### 内置多后端联网搜索（`web-search`）与网页正文提取
 
@@ -131,13 +131,13 @@ npm run dev -- apps reload all --config config.json
 
 - **端点与安全**：配置 `baseUrl`、`model`、`voice`、`format`（`mp3` / `ogg` / `wav`）、`speed` 与实例 `tokenEnv`（或 `settings.apiKeyEnv`，默认 `VOICE_TTS_API_KEY`，无需鉴权的本地网关可留空凭据值）。`allowLocalBaseUrl` 默认 `false`（仅允许公网 IP 防止 SSRF）；对接本机或局域网自建网关时显式开启。内置 UTC 每日合成上限（`requestsPerDay`，默认 60）与音频魔数校验。
 - **异步合成与先听再发**：`voice_main__speak` 立即返回 `voice:<uuid>` 并在后台调用 TTS 接口，完成后以 `ready` 观察事件返回并将音频持久保存在该实例专属目录 `data/apps/<instanceId>/` 中。应用通过 `ctx.media` 将合成片段暴露给宿主，支持音频输入的模型可先用 `view_event_media` 试听效果，再自行决定是否发送或仅留存本地。
-- **语音库与跨平台发送**：`voice_main__library`（只读、复盘可读）按关键词或音色检索最多 500 条本地语音片段及其发送历史；`voice_main__send` 通过统一 `call.apps.*` 查找可用的 QQ 或 Telegram 实例，将已保存的 `voice:<uuid>` 发到指定 QQ 群、好友或 Telegram 聊天（含话题 `message_thread_id` 与说明 `caption`），遵循统一动作账本与 [ADR-0008](adr/0008-preserve-unknown-action-outcomes.md) 未知结果语义。
+- **语音库与跨平台发送**：`voice_main__library`（只读、复盘可读）按关键词或音色检索最多 500 条本地语音片段及其发送历史；`voice_main__send` 通过统一 `call.apps.*` 查找可用的 Discord、Telegram 或 QQ 实例，将已保存的 `voice:<uuid>` 发到指定 Discord 频道（`channel_id`）、Telegram 聊天（`chat_id`，含话题 `message_thread_id` 与说明 `caption`）或 QQ 群/好友（`group_id` / `user_id`），遵循统一动作账本与 [ADR-0008](adr/0008-preserve-unknown-action-outcomes.md) 未知结果语义。
 
 ## 工具与连续性
 
 四个外部应用均声明了静态 `catalog.json` 并在运行时使用简洁的 bare 操作名，由宿主按 `<instanceId>__<op>` 统一加上实例前缀（例如 `bili_main__browse`、`bili_alt__like`、`xhs_main__read`、`music_main__search`、`voice_main__speak`）。每个实例的 `tools.allow` / `tools.deny` 使用 bare 操作名（如在 `bili_alt` 上设置 `"deny": ["like"]`），可在 WebUI 统一的「接口权限」面板中直接勾选。
 
-B 站与小红书核心操作如下（B 站另在可用 QQ 实例放行 `get_mini_app_ark` 及至少一个发消息接口时提供 `share`，小红书在 QQ 实例放行至少一个发消息接口时提供 `share`）：
+B 站与小红书核心操作如下（只要存在放行发消息权限的 Discord、Telegram 或 QQ 实例即提供 `share`）：
 
 | Bare 操作 | 示例工具名 | 行为 |
 | --- | --- | --- |
@@ -147,8 +147,8 @@ B 站与小红书核心操作如下（B 站另在可用 QQ 实例放行 `get_min
 | `history` | `bili_main__history` / `xhs_main__history` | 查看本地阅读缓存或 `savedOnly: true` 的收藏缓存，包含原阅读来源及进度；不是平台完整收藏列表 |
 | `keep` | `bili_main__keep` / `xhs_main__keep` | 用 ID 在已登录的平台账号上收藏（`saved: true`）或取消收藏（`saved: false`）；备注只保存在本地 |
 | `like` | `bili_main__like` / `xhs_main__like` | 用已发现或阅读的 ID 在平台账号上点赞（`liked: true`）或取消点赞（`liked: false`）；先查询远端状态，状态已符合时不重复提交 |
-| `share` | `bili_main__share` | 通过 `call.apps.*` 调用 QQ 实例的 `get_mini_app_ark` 将 B 站视频签发为小程序卡片，再以 `json` 段发到指定 QQ 群或好友；整体记录为单条带对话归属的动作 |
-| `share` | `xhs_main__share` | 通过 `call.apps.*` 把小红书笔记的分享链接单独作为一条消息发到指定 QQ 群或好友，链接带上浏览时私下保存的访问令牌；整体记录为单条带对话归属的动作 |
+| `share` | `bili_main__share` | 通过 `call.apps.*` 将 B 站视频作为独立规范链接发送到 Discord、Telegram 或 QQ（若目标 QQ 实例放行了 `get_mini_app_ark`，则优先签发小程序 `json` 卡片） |
+| `share` | `xhs_main__share` | 通过 `call.apps.*` 把小红书笔记的分享链接单独作为一条消息发到 Discord、Telegram 或 QQ，链接带上浏览时私下保存的访问令牌；整体记录为单条带对话归属的动作 |
 
 此外，`music` 暴露 `search`、`read`、`history`、`keep`、`share`（如 `music_main__search`）；`voice-tts` 暴露 `speak`、`library`、`send`（如 `voice_main__speak`）。
 
@@ -158,7 +158,7 @@ B 站与小红书核心操作如下（B 站另在可用 QQ 实例放行 `get_min
 
 有意义的内容由数字生命通过 `remember` 记住，并引用真实阅读来源；跨天想继续做的事使用已有 `update_pursuit`。应用不自动生成偏好，也不把每次浏览都变成长期追求。生活唤醒会看到平台活动及最近实际浏览时间。记忆复盘只能查看平台历史，不能自行刷平台。
 
-QQ 分享继续遵循对象与社交情境，浏览成功不会自动发消息。所有分享类工具均通过统一的 `call.apps.list({ platform: 'qq' })`、`call.apps.allowed(...)` 与 `call.apps.perform(...)` 发现并调用放行权限的 QQ 实例（不区分内置或外部应用；配置多个 QQ 实例时可在参数 `instance` 中指定目标实例）。B 站在启用 QQ 实例且权限放行 `get_mini_app_ark` 与发消息接口时，会优先提供 `share`（如 `bili_main__share`）以 B 站小程序卡片形式转发视频；该能力要求 SnowLuma 的 `get_mini_app_ark` 在 `LightAppSvc.mini_app_share.AdaptShareInfo` 中传入正式版 `verType=3`（字段 13）与 `webURL`（字段 17，对应入参 `web_url`），返回包含签名 `config.token` 与 `meta.detail_1.qqdocurl` 的卡片（若 SnowLuma 未打该补丁，`share` 会在发送前通过 `ActionNotDispatchedError` 拒绝并记录为确定失败，避免发出无法打开的内测版卡片）。小红书官方无 QQ 小程序，且移动 App 分享卡片（`com.tencent.tuwen.lua`）依赖移动端 QQ 互联 OpenSDK 签名，PC/NTQQ 协议端无法签发，因此 `xhs_main__share` 发的是网页版「复制链接」得到的分享链接（`discovery/item/<ID>?source=webshare&xhsshare=pc_web&xsec_token=…&xsec_source=pc_share`），不发卡片。阅读结果里的 `url` 不带访问令牌，别人打开只会落到小红书的 404 页面（桌面网页显示「当前笔记暂时无法浏览」），只用来标识笔记；只带令牌、不带 `xsec_source` 的链接也打不开。两个分享工具都只发链接或卡片本身，数字生命想说的话由它另发一条消息，和群里的人分享链接时一样。原生点赞和收藏按数字生命自己的兴趣选择，会向平台反馈账号行为；具体推荐权重及后续推流由平台决定。当前没有评论、回复或发布工具，也不模拟视频播放时长。
+跨平台分享继续遵循对象与社交情境，浏览成功不会自动发消息。所有分享类工具均通过统一的 `call.apps.list(...)`、`call.apps.allowed(...)` 与 `call.apps.perform(...)` 发现并调用放行权限的 Discord（`createMessage`）、Telegram（`sendMessage`）或 QQ（`send_group_msg` / `send_private_msg`）实例（不区分内置或外部应用；同平台存在多个实例时可在参数 `instance` 中指定目标实例）。发送到 Discord、Telegram 或未放行 `get_mini_app_ark` 的 QQ 实例时，`bili_main__share` 会发送独立的规范链接 `https://www.bilibili.com/video/<bvid>`；若目标 QQ 实例放行了 `get_mini_app_ark`，则优先以 B 站小程序卡片形式转发（要求返回正式版 `verType=3` 与 `webURL` 对应的签名 `config.token` 与 `meta.detail_1.qqdocurl`；若未签名或缺少字段，`share` 会在发送前通过 `ActionNotDispatchedError` 拒绝并记录为确定失败，避免发出无法打开的卡片）。`xhs_main__share` 发送网页版「复制链接」得到的分享链接（`discovery/item/<ID>?source=webshare&xhsshare=pc_web&xsec_token=…&xsec_source=pc_share`）。阅读结果里的 `url` 不带访问令牌，别人打开只会落到小红书的 404 页面（桌面网页显示「当前笔记暂时无法浏览」），只用来标识笔记；只带令牌、不带 `xsec_source` 的链接也打不开。两个分享工具都只发链接或卡片本身，数字生命想说的话由它另发一条消息，和群里的人分享链接时一样。原生点赞和收藏按数字生命自己的兴趣选择，会向平台反馈账号行为；具体推荐权重及后续推流由平台决定。当前没有评论、回复或发布工具，也不模拟视频播放时长。
 
 ## 人设与系统提示词
 

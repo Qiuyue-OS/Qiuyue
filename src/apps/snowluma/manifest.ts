@@ -46,6 +46,8 @@ export const SNOWLUMA_MANIFEST: AppManifest = {
   description: 'Connect a QQ account via SnowLuma OneBot WebSocket API, including consolidated stickers, system faces, and Qzone sharing.',
   category: 'chat',
   apiVersionLabel: 'snowluma-onebot-v11',
+  defaultInstancePrefix: 'qq',
+  extraOperations: ['read_chat_file', 'search_stickers', 'view_face', 'share_qzone_post'],
   defaultEnabled: false,
   traits: {
     multiInstance: true,
@@ -56,6 +58,7 @@ export const SNOWLUMA_MANIFEST: AppManifest = {
       accountIdPattern: '^[1-9][0-9]{4,15}$',
       required: true,
       defaultTokenEnv: 'SNOWLUMA_TOKEN',
+      tokenOptional: true,
     },
   },
   defaults: {
@@ -72,6 +75,7 @@ export const SNOWLUMA_MANIFEST: AppManifest = {
         type: 'string',
         minLength: 6,
         pattern: '^wss?://',
+        format: 'ws-url',
         title: 'SnowLuma WebSocket URL',
         description: 'WebSocket endpoint of the SnowLuma OneBot server (ws:// or wss://, without embedded credentials, query, or hash).',
       },

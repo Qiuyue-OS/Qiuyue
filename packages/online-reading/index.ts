@@ -53,7 +53,159 @@ export function resolveCredentialEnv(
   return ctx.tokenEnv ?? explicitSettings ?? defaultEnv;
 }
 
+export type SharePlatform = 'discord' | 'telegram' | 'qq';
 type SendOperation = 'send_group_msg' | 'send_private_msg';
+export type ChatShareOperation = 'createMessage' | 'sendMessage' | SendOperation;
+
+/** Where a share goes across Discord, Telegram, or QQ. */
+export interface ChatShareArgs {
+  platform?: SharePlatform;
+  instance?: string;
+  channel_id?: string;
+  chat_id?: number | string;
+  message_thread_id?: number;
+  group_id?: number;
+  user_id?: number;
+}
+
+export interface ResolvedChatShareTarget {
+  platform: SharePlatform;
+  instance: string;
+  operation: ChatShareOperation;
+  target: Record<string, unknown>;
+  chat: UserChatTarget;
+  formatTextPayload(text: string): Record<string, unknown>;
+  extractMessageId(receipt: Record<string, unknown> | null): string | number | undefined;
+}
+
+export const chatShareParameters = {
+  platform: { type: 'string', enum: ['discord', 'telegram', 'qq'], description: 'Optional platform disambiguator (discord, telegram, or qq)' },
+  channel_id: { type: 'string', pattern: '^[1-9][0-9]{16,20}$', description: 'Target Discord channel, thread, or DM channel ID (Snowflake)' },
+  chat_id: { anyOf: [{ type: 'integer' }, { type: 'string', minLength: 1, maxLength: 128 }], description: 'Target Telegram chat ID or @username' },
+  message_thread_id: { type: 'integer', minimum: 1, description: 'Optional Telegram forum topic ID (only valid with chat_id)' },
+  group_id: { type: 'integer', minimum: 1, description: 'Target QQ group ID' },
+  user_id: { type: 'integer', minimum: 1, description: 'Target QQ friend user ID' },
+  instance: { type: 'string', minLength: 1, maxLength: 64, description: 'Chat app instance ID (optional when only one matching instance can send the share)' },
+};
+
+const PLATFORM_LABELS: Readonly<Record<SharePlatform, string>> = {
+  discord: 'Discord',
+  telegram: 'Telegram',
+  qq: 'QQ',
+};
+
+/** Whether any active Discord, Telegram, or QQ app instance is permitted to send standalone messages. */
+export function canShareInChat(apps: AppInspector): boolean {
+  return apps.list().some(item =>
+    (item.platform === 'discord' && apps.allowed(item.instanceId, 'createMessage'))
+    || (item.platform === 'telegram' && apps.allowed(item.instanceId, 'sendMessage'))
+    || (item.platform === 'qq' && (apps.allowed(item.instanceId, 'send_group_msg') || apps.allowed(item.instanceId, 'send_private_msg'))),
+  );
+}
+
+/** Resolve and validate the target conversation + app instance + send permission across Discord, Telegram, and QQ. */
+export function chatShareTarget(apps: AppInspector, args: ChatShareArgs): ResolvedChatShareTarget {
+  const targetCount =
+    Number(args.channel_id !== undefined)
+    + Number(args.chat_id !== undefined)
+    + Number(args.group_id !== undefined)
+    + Number(args.user_id !== undefined);
+  if (targetCount !== 1) {
+    throw new Error('Specify exactly one target: channel_id (Discord), chat_id (Telegram), group_id (QQ group), or user_id (QQ private).');
+  }
+  if (args.message_thread_id !== undefined && args.chat_id === undefined) {
+    throw new Error('message_thread_id can only be specified together with chat_id (Telegram).');
+  }
+  const platform: SharePlatform = args.channel_id !== undefined
+    ? 'discord'
+    : args.chat_id !== undefined
+      ? 'telegram'
+      : 'qq';
+  if (args.platform && args.platform !== platform) {
+    throw new Error(`Target field conflicts with platform "${args.platform}".`);
+  }
+  const operation: ChatShareOperation = platform === 'discord'
+    ? 'createMessage'
+    : platform === 'telegram'
+      ? 'sendMessage'
+      : args.group_id !== undefined
+        ? 'send_group_msg'
+        : 'send_private_msg';
+  const label = PLATFORM_LABELS[platform];
+
+  let instance: string;
+  if (args.instance !== undefined) {
+    const account = apps.list({ platform }).find(item => item.instanceId === args.instance);
+    if (!account) throw new Error(`${label} app instance ${args.instance} is not available.`);
+    if (!apps.allowed(account.instanceId, operation)) {
+      throw new Error(`The operator has not enabled ${operation} on ${account.instanceId}.`);
+    }
+    instance = account.instanceId;
+  } else {
+    const eligible = apps.list({ platform }).filter(item => apps.allowed(item.instanceId, operation));
+    if (eligible.length > 1) {
+      throw new Error(`Multiple ${label} app instances can send this share (${eligible.map(item => item.instanceId).join(', ')}); specify instance.`);
+    }
+    if (!eligible[0]) {
+      throw new Error(`No ${label} app instance has ${operation} enabled.`);
+    }
+    instance = eligible[0].instanceId;
+  }
+
+  if (platform === 'discord') {
+    const channelId = args.channel_id!;
+    const target = { channel_id: channelId };
+    return {
+      platform,
+      instance,
+      operation,
+      target,
+      chat: { instance, type: 'channel', id: channelId },
+      formatTextPayload: text => ({ channel_id: channelId, content: text }),
+      extractMessageId: receipt => (typeof receipt?.id === 'string' && receipt.id ? receipt.id : undefined),
+    };
+  }
+
+  if (platform === 'telegram') {
+    const chatId = args.chat_id!;
+    const chatStr = String(chatId);
+    const type: UserChatTarget['type'] = args.message_thread_id !== undefined
+      ? 'thread'
+      : chatStr.startsWith('-')
+        ? 'group'
+        : chatStr.startsWith('@')
+          ? 'channel'
+          : 'private';
+    const id = args.message_thread_id !== undefined ? `${chatStr}/${args.message_thread_id}` : chatStr;
+    const target = { chat_id: chatId, ...(args.message_thread_id !== undefined ? { message_thread_id: args.message_thread_id } : {}) };
+    return {
+      platform,
+      instance,
+      operation,
+      target,
+      chat: { instance, type, id },
+      formatTextPayload: text => ({ ...target, text }),
+      extractMessageId: receipt => (typeof receipt?.message_id === 'number' ? receipt.message_id : undefined),
+    };
+  }
+
+  const target = args.group_id !== undefined ? { group_id: args.group_id } : { user_id: args.user_id! };
+  return {
+    platform: 'qq',
+    instance,
+    operation,
+    target,
+    chat: { instance, type: args.group_id !== undefined ? 'group' : 'private', id: String(args.group_id ?? args.user_id!) },
+    formatTextPayload: text => ({ ...target, message: [{ type: 'text', data: { text } }] }),
+    extractMessageId: receipt => (typeof receipt?.message_id === 'number' ? receipt.message_id : undefined),
+  };
+}
+
+/** The chat a share call is aimed at, so steering and its action record bind to it; none while the call cannot go anywhere. */
+export function chatShareChat(apps: AppInspector, args: ChatShareArgs | undefined): UserChatTarget | undefined {
+  try { return args ? chatShareTarget(apps, args).chat : undefined; } catch { return undefined; }
+}
+
 /** Where a share goes in QQ: one group or one friend, and the account to send it from when several could. */
 export interface QqShareArgs { group_id?: number; user_id?: number; instance?: string }
 export const qqShareParameters = {

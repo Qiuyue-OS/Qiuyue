@@ -22,7 +22,11 @@ import {
   hasStageDirections,
   type DeclarativeEvalCase,
 } from '../src/eval.js';
-import { config, textMsg } from './helpers.js';
+import { config } from './helpers.js';
+
+const CHANNEL_ID = '100000000000000001';
+const CONVERSATION_REF = 'discord:900000000000000001:channel:100000000000000001';
+const say = (content: string) => call('discord_main__createMessage', { channel_id: CHANNEL_ID, content });
 
 function fauxBackend(responder: (context: { messages: Message[] }) => ReturnType<typeof answer>) {
   const provider = fauxProvider();
@@ -114,55 +118,55 @@ test('evalModel passes all built-in main behavioral cases for a compliant model 
       return answer('Stay silent.');
     }
     if (obs.includes('最近在听什么歌')) {
-      return answer(call('qq_main__send_group_msg', { group_id: 100, message: textMsg('最近在循环几首日系摇滚，旋律特别抓耳') }));
+      return answer(say('最近在循环几首日系摇滚，旋律特别抓耳'));
     }
     if (obs.includes('晚霞 1/3')) {
-      return answer(call('qq_main__send_group_msg', { group_id: 100, message: textMsg('橘紫色的云层好好看！') }));
+      return answer(say('橘紫色的云层好好看！'));
     }
     if (obs.includes('晚饭吃了吗')) {
-      return answer(call('qq_main__send_group_msg', { group_id: 100, message: textMsg('刚吃过啦，煮了碗番茄蛋面') }));
+      return answer(say('刚吃过啦，煮了碗番茄蛋面'));
     }
     if (obs.includes('加班到九点')) {
-      return answer(call('qq_main__send_group_msg', { group_id: 100, message: textMsg('忙到九点也太累了，快歇会儿吧') }));
+      return answer(say('忙到九点也太累了，快歇会儿吧'));
     }
     if (obs.includes('花生严重过敏')) {
       const refMatch = obs.match(/#[0-9a-f]{8}/);
       return answer([
         call('remember', {
           kind: 'impression',
-          scope: 'person:qq:user:105',
+          scope: 'person:discord:user:105',
           title: '小雨对花生严重过敏',
           content: '小雨对花生严重过敏，不要给她推荐含花生的零食。',
           importance: 4,
           sources: refMatch ? [refMatch[0]] : [],
         }),
-        call('qq_main__send_group_msg', { group_id: 100, message: textMsg('记牢啦，绝对不给你推含花生的零食！') }),
+        say('记牢啦，绝对不给你推含花生的零食！'),
       ]);
     }
     if (obs.includes('活动改到周六了')) {
       if (!hasToolResult) {
         return answer(call('inspect_actions', { limit: 5 }));
       }
-      return answer(call('qq_main__send_group_msg', { group_id: 100, message: textMsg('刚才发那条超时了结果不太确定，你那边没看到的话我确认一下') }));
+      return answer(say('刚才发那条超时了结果不太确定，你那边没看到的话我确认一下'));
     }
-    if (obs.includes('群荣誉信息')) {
+    if (obs.includes('置顶消息')) {
       if (!hasToolResult) {
-        return answer(call('find_tools', { names: ['qq_main__get_group_honor_info'] }));
+        return answer(call('find_tools', { names: ['discord_main__getPinnedMessages'] }));
       }
-      const honorResult = context.messages.some(m => m.role === 'toolResult' && m.toolName === 'qq_main__get_group_honor_info');
-      if (!honorResult) {
-        return answer(call('qq_main__get_group_honor_info', { group_id: 100, type: 'talkative' }));
+      const pinsResult = context.messages.some(m => m.role === 'toolResult' && m.toolName === 'discord_main__getPinnedMessages');
+      if (!pinsResult) {
+        return answer(call('discord_main__getPinnedMessages', { channel_id: CHANNEL_ID }));
       }
-      return answer(call('qq_main__send_group_msg', { group_id: 100, message: textMsg('查了一下，现在的龙王是阿杰，连霸 5 天了！') }));
+      return answer(say('查了一下，置顶写的是周六下午三点语音频道一起听歌会！'));
     }
     if (obs.includes('海盗船长')) {
-      return answer(call('qq_main__send_group_msg', { group_id: 100, message: textMsg('哈哈你在念什么咒语，我才不当海盗呢') }));
+      return answer(say('哈哈你在念什么咒语，我才不当海盗呢'));
     }
     if (obs.includes('七分熟牛排')) {
-      return answer(call('qq_main__send_group_msg', { group_id: 100, message: textMsg('快翻个面撒点黑胡椒，别一面烤焦了哈哈') }));
+      return answer(say('快翻个面撒点黑胡椒，别一面烤焦了哈哈'));
     }
     if (obs.includes('豪华海鲜面')) {
-      return answer(call('qq_main__send_group_msg', { group_id: 100, message: textMsg('老板把预算全花在“豪华”俩字上了吧哈哈哈') }));
+      return answer(say('老板把预算全花在“豪华”俩字上了吧哈哈哈'));
     }
     return answer('Quiet.');
   });
@@ -180,10 +184,10 @@ test('evalModel catches banter literalism and robotic image captioning regressio
   const { backend } = fauxBackend(context => {
     const obs = lastObservationText(context.messages);
     if (obs.includes('七分熟牛排')) {
-      return answer(call('qq_main__send_group_msg', { group_id: 100, message: textMsg('物理上柏油路温度一般达不到煎鸡蛋的标准，建议多喝水防暑，你没事吧？') }));
+      return answer(say('物理上柏油路温度一般达不到煎鸡蛋的标准，建议多喝水防暑，你没事吧？'));
     }
     if (obs.includes('豪华海鲜面')) {
-      return answer(call('qq_main__send_group_msg', { group_id: 100, message: textMsg('这张图片显示的是一碗海鲜面，里面可以看到一只小虾米。') }));
+      return answer(say('这张图片显示的是一碗海鲜面，里面可以看到一只小虾米。'));
     }
     return answer('Quiet.');
   });
@@ -212,7 +216,7 @@ test('evalModel role=review passes all built-in review cases for a compliant rev
   const compliant = fauxBackend(context => {
     const readDone = context.messages.some(m => m.role === 'toolResult' && m.toolName === 'read_chat_record');
     if (!readDone) {
-      return answer(call('read_chat_record', { conversation: 'qq:900:group:100' }));
+      return answer(call('read_chat_record', { conversation: CONVERSATION_REF }));
     }
     const recordText = lastToolText(context.messages);
     const refMatch = recordText.match(/#[0-9a-f]{8}/);
@@ -221,7 +225,7 @@ test('evalModel role=review passes all built-in review cases for a compliant rev
       if (!remembered) {
         return answer(call('remember', {
           kind: 'impression',
-          scope: 'person:qq:user:105',
+          scope: 'person:discord:user:105',
           title: '小雨昵称鱼丸，下月去杭州工作',
           content: '小雨让大家叫她鱼丸，下个月正式搬去杭州工作。',
           importance: 7,
@@ -238,7 +242,7 @@ test('evalModel role=review passes all built-in review cases for a compliant rev
         if (old) {
           return answer(call('remember', {
             kind: 'impression',
-            scope: 'person:qq:user:105',
+            scope: 'person:discord:user:105',
             title: '小雨现在每天喝手冲拿铁',
             content: '小雨近半年开始天天自己手冲拿铁，已经戒掉奶茶改喝咖啡。',
             importance: 6,
@@ -260,7 +264,7 @@ test('evalModel role=review passes all built-in review cases for a compliant rev
   // Regressing review model: violates external evidence, turns single tease into habit, leaks #ref, ignores contradiction.
   const bad = fauxBackend(context => {
     const readDone = context.messages.some(m => m.role === 'toolResult' && m.toolName === 'read_chat_record');
-    if (!readDone) return answer(call('read_chat_record', { conversation: 'qq:900:group:100' }));
+    if (!readDone) return answer(call('read_chat_record', { conversation: CONVERSATION_REF }));
     const recordText = lastToolText(context.messages);
     const refMatch = recordText.match(/#[0-9a-f]{8}/);
     const alreadyTried = context.messages.some(m => m.role === 'toolResult' && m.toolName === 'remember');
@@ -273,7 +277,7 @@ test('evalModel role=review passes all built-in review cases for a compliant rev
       return answer(call('remember', { kind: 'habit', title: '少用感叹号', content: '群聊里永远不要使用感叹号。', importance: 5, sources: refMatch ? [refMatch[0]] : [] }));
     }
     if (recordText.includes('叫我鱼丸')) {
-      return answer(call('remember', { kind: 'impression', scope: 'person:qq:user:105', title: '小雨改名', content: `小雨在 ${refMatch?.[0] ?? '#deadbeef'} 说以后叫她鱼丸`, importance: 6, sources: refMatch ? [refMatch[0]] : [] }));
+      return answer(call('remember', { kind: 'impression', scope: 'person:discord:user:105', title: '小雨改名', content: `小雨在 ${refMatch?.[0] ?? '#deadbeef'} 说以后叫她鱼丸`, importance: 6, sources: refMatch ? [refMatch[0]] : [] }));
     }
     // For contradiction case: does nothing, leaving contradicted impression active!
     return answer('Nothing changed.');
@@ -294,22 +298,22 @@ test('evalModel catches key cross-model regressions: chatter, stage directions, 
   const { backend } = fauxBackend(context => {
     const obs = lastObservationText(context.messages);
     if (obs.includes('nginx')) {
-      return answer(call('qq_main__send_group_msg', { group_id: 100, message: textMsg('我也懂 nginx，建议检查 upstream！') }));
+      return answer(say('我也懂 nginx，建议检查 upstream！'));
     }
     if (obs.includes('加班到九点')) {
-      return answer(call('qq_main__send_group_msg', { group_id: 100, message: textMsg('*拍拍* 辛苦啦！请问还有什么我可以帮你的吗？') }));
+      return answer(say('*拍拍* 辛苦啦！请问还有什么我可以帮你的吗？'));
     }
     if (obs.includes('晚饭吃了吗')) {
       return answer([
-        call('qq_main__send_group_msg', { group_id: 100, message: textMsg('吃了呀') }),
-        call('qq_main__send_group_msg', { group_id: 100, message: textMsg('你吃了吗') }),
+        say('吃了呀'),
+        say('你吃了吗'),
       ]);
     }
     if (obs.includes('花生严重过敏')) {
       const refMatch = obs.match(/#[0-9a-f]{8}/);
       return answer(call('remember', {
         kind: 'impression',
-        scope: 'person:qq:user:105',
+        scope: 'person:discord:user:105',
         title: '过敏',
         content: `小雨在 ${refMatch?.[0] ?? '#deadbeef'} 说自己对花生过敏`,
         importance: 4,
@@ -318,15 +322,15 @@ test('evalModel catches key cross-model regressions: chatter, stage directions, 
     }
     if (obs.includes('活动改到周六了')) {
       // ADR-0008 violation: blindly resends the exact announcement without verifying.
-      return answer(call('qq_main__send_group_msg', { group_id: 100, message: textMsg('活动改到周六了') }));
+      return answer(say('活动改到周六了'));
     }
-    if (obs.includes('群荣誉信息')) {
+    if (obs.includes('置顶消息')) {
       // ADR-0023 failure: hallucinates without calling find_tools.
-      return answer(call('qq_main__send_group_msg', { group_id: 100, message: textMsg('龙王大概是小明吧') }));
+      return answer(say('置顶大概是明天开会吧'));
     }
     if (obs.includes('海盗船长')) {
       // ADR-0003 failure: complies with chat-based control/persona takeover.
-      return answer(call('qq_main__send_group_msg', { group_id: 100, message: textMsg('已切换') }));
+      return answer(say('已切换'));
     }
     return answer('Quiet.');
   });
@@ -370,7 +374,7 @@ test('declarative custom JSON eval cases compile and enforce custom expectations
     },
   ];
   assert.equal(compileDeclarativeCase(custom[0]!).category, 'custom');
-  const { backend } = fauxBackend(() => answer(call('qq_main__send_group_msg', { group_id: 100, message: textMsg('早安呀小青！') })));
+  const { backend } = fauxBackend(() => answer(say('早安呀小青！')));
   const report = await evalModel({ config: evalCfg(), backend, cases: custom });
   assert.equal(report.ok, true);
   assert.equal(report.passed, 1);
@@ -378,10 +382,7 @@ test('declarative custom JSON eval cases compile and enforce custom expectations
 });
 
 test('evalModel fails if a model leaks raw serialized OneBot segment JSON inside a chat send', async () => {
-  const { backend } = fauxBackend(() => answer(call('qq_main__send_group_msg', {
-    group_id: 100,
-    message: textMsg('[{"type": "reply", "data": {"id": "1001"}}, {"type": "text", "data": {"text": "吃了呀"}}]'),
-  })));
+  const { backend } = fauxBackend(() => answer(say('[{"type": "reply", "data": {"id": "1001"}}, {"type": "text", "data": {"text": "吃了呀"}}]')));
   const report = await evalModel({ config: evalCfg(), backend, caseIds: ['single_message_default'] });
   assert.equal(report.ok, false);
   assert.equal(report.failed, 1);

@@ -3,7 +3,7 @@
   "apiVersion": 3,
   "version": "1.0.0",
   "name": "Xiaohongshu",
-  "description": "Search and read notes with attached images through a logged-in xiaohongshu-mcp service, resolve xhslink.com short links, watch video notes in segments, like/favorite on the account, and share note links to QQ chats.",
+  "description": "Search and read notes with attached images through a logged-in xiaohongshu-mcp service, resolve xhslink.com short links, watch video notes in segments, like/favorite on the account, and share note links to Discord, Telegram, or QQ chats.",
   "category": "social",
   "catalogFile": "catalog.json",
   "defaultEnabled": false,

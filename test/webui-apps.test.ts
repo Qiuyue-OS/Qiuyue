@@ -31,6 +31,8 @@ async function withAppsPage(
 ) {
   const dir = mkdtempSync(join(tmpdir(), 'qiuyue-webui-apps-'));
   const base = JSON.parse(readFileSync(new URL('../config.example.json', import.meta.url), 'utf8'));
+  base.apps.discord_main.enabled = false;
+  base.apps.qq_main.enabled = true;
   writeFileSync(join(dir, base.personaFile), 'Qiuyue, a thoughtful digital life.\n');
   const finalConfig = configMutator ? configMutator(base) : base;
   const configPath = join(dir, 'config.json');

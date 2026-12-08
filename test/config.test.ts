@@ -57,12 +57,14 @@ test('loadConfig strictly rejects all 6 legacy top-level keys with apps migrate 
 test('config.example.json loads cleanly and validates unified apps, multi-instance IDs, accountIdPattern, uniqueness, configSchema, and static catalogs without running external code (ADR-0020)', () => {
   const examplePath = new URL('../config.example.json', import.meta.url).pathname;
   const example = loadConfig(examplePath);
-  assert.equal(example.apps.qq_main?.app, 'snowluma');
-  assert.equal(example.apps.qq_main?.enabled, true);
-  assert.equal(example.apps.qq_main?.accountId, '123456789');
   assert.equal(example.apps.discord_main?.app, 'discord');
-  assert.equal(example.apps.discord_main?.enabled, false);
+  assert.equal(example.apps.discord_main?.enabled, true);
   assert.equal(example.apps.discord_main?.accountId, '1234567890123456789');
+  assert.equal(example.apps.telegram_main?.app, 'telegram');
+  assert.equal(example.apps.telegram_main?.enabled, false);
+  assert.equal(example.apps.qq_main?.app, 'snowluma');
+  assert.equal(example.apps.qq_main?.enabled, false);
+  assert.equal(example.apps.qq_main?.accountId, '123456789');
   assert.equal(example.apps.gallery?.enabled, true);
   assert.equal(example.apps['web-reader']?.enabled, true);
   assert.equal(example.apps['web-search']?.enabled, true);

@@ -15,9 +15,11 @@ import { Store } from '../src/store.js';
 import type { ThoughtContext } from '../src/tool-runtime.js';
 import {
   assertSafeEndpointUrl,
+  canSendVoice,
   detectAudioFormat,
   measureAudioSeconds,
   parseBaseUrl,
+  resolveVoiceTarget,
   setup as setupVoiceTts,
 } from '../packages/voice-tts/index.js';
 import {
@@ -678,4 +680,38 @@ test('voice-tts send resolves voice:<uuid> via ctx.resolveMedia to QQ & Telegram
   rmSync(audioFile);
   assert.equal(existsSync(audioFile), false);
   await assert.rejects(deniedSend.execute('s6', { voiceId, user_id: 7 }), /does not exist or its audio file is unavailable/);
+});
+
+test('voice-tts target resolution supports Discord channel_id alongside Telegram and QQ', () => {
+  const inspector = {
+    list: (filter?: { platform?: string; appId?: string }) => {
+      const all = [
+        { instanceId: 'discord_main', appId: 'discord', platform: 'discord', accountId: '1234567890123456789' },
+        { instanceId: 'discord_readonly', appId: 'discord', platform: 'discord', accountId: '1234567890123456790' },
+      ];
+      return all.filter(item => (!filter?.platform || item.platform === filter.platform) && (!filter?.appId || item.appId === filter.appId));
+    },
+    allowed: (instanceId: string, operation: string) => instanceId === 'discord_main' && operation === 'createMessage',
+  };
+  assert.equal(canSendVoice(inspector), true);
+  const resolved = resolveVoiceTarget(inspector, {
+    voiceId: 'voice:00000000-0000-4000-8000-000000000001',
+    channel_id: '987654321098765432',
+  });
+  assert.deepEqual(resolved, {
+    platform: 'discord',
+    instance: 'discord_main',
+    operation: 'createMessage',
+    targetFields: { channel_id: '987654321098765432' },
+    chat: { instance: 'discord_main', type: 'channel', id: '987654321098765432' },
+    targetLabel: 'discord:987654321098765432',
+  });
+  assert.throws(
+    () => resolveVoiceTarget(inspector, { voiceId: 'voice:00000000-0000-4000-8000-000000000001', platform: 'telegram', channel_id: '987654321098765432' }),
+    /conflicts with platform/,
+  );
+  assert.throws(
+    () => resolveVoiceTarget(inspector, { voiceId: 'voice:00000000-0000-4000-8000-000000000001', instance: 'discord_readonly', channel_id: '987654321098765432' }),
+    /createMessage/,
+  );
 });

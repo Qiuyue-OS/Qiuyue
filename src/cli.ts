@@ -215,7 +215,6 @@ async function main() {
         enabled: entry.enabled,
         ...(entry.accountId !== undefined ? { accountId: entry.accountId } : {}),
       })),
-      snowlumaConfigured: Object.values(config.apps).some(entry => entry.app === 'snowluma' && entry.enabled),
     }, null, 2));
     if (problems.length) process.exitCode = 1;
     return;

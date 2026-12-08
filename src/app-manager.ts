@@ -23,6 +23,7 @@ import type {
 import {
   assertValidInstanceId,
   assertValidSettings,
+  mergeSettingsDefaults,
   normalizeToolPermissions,
   resolveAppTraits,
   validateAccountId,
@@ -38,13 +39,6 @@ import {
   type ActivityPrompt,
   type AppRuntimeInstance,
 } from './app-host.js';
-
-const SNOWLUMA_EXTRA_OPERATIONS: ReadonlySet<string> = new Set([
-  'read_chat_file',
-  'search_stickers',
-  'view_face',
-  'share_qzone_post',
-]);
 
 export interface AppInstanceConfig {
   /** Target App ID. Optional for singleton apps (defaults to the instance key). */
@@ -277,7 +271,8 @@ export class AppManager {
 
       const permissions = normalizeToolPermissions(obj.tools);
       if (enabled && entry.catalog) {
-        validateToolPermissions(permissions, entry.catalog, entry.id === 'snowluma' ? SNOWLUMA_EXTRA_OPERATIONS : undefined);
+        const extraOps = entry.manifest.extraOperations ? new Set(entry.manifest.extraOperations) : undefined;
+        validateToolPermissions(permissions, entry.catalog, extraOps);
       }
 
       let account: AppAccount | undefined;
@@ -292,7 +287,7 @@ export class AppManager {
         throw new Error(`App "${entry.id}" does not declare an account trait; remove accountId from "${instanceId}".`);
       }
 
-      const settings = { ...entry.manifest.defaults, ...(obj.settings ?? {}) };
+      const settings = mergeSettingsDefaults(entry.manifest.defaults, obj.settings);
       if (enabled && entry.manifest.configSchema) {
         assertValidSettings(entry.manifest.configSchema, settings, `${instanceId}.settings`);
       }

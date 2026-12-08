@@ -25,6 +25,8 @@ export function config() {
   const value = loadConfig(new URL('../config.example.json', import.meta.url).pathname);
   // Prompt-pressure fixtures must not depend on the length of the editable example persona.
   value.persona = 'Qiuyue, a virtual singer with her own interests and daily life.';
+  value.apps.discord_main!.enabled = false;
+  value.apps.qq_main!.enabled = true;
   value.apps.qq_main!.accountId = '900';
   value.apps.qq_main!.settings.groups = [100, 200];
   value.apps['web-reader']!.enabled = false;

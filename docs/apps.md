@@ -27,17 +27,35 @@ Seven first-class apps ship pre-installed in `src/apps/`:
 
 | App ID | Category | Multi-instance | Reload | Default enabled | Account & default credential | Summary |
 | --- | --- | --- | --- | --- | --- | --- |
-| `snowluma` | `chat` | Yes | `restart` | No | `qq` (`^[1-9][0-9]{4,15}$`), `SNOWLUMA_TOKEN` | QQ via official `@snowluma/sdk` 2.4.0 WebSocket client, complete native catalog, and consolidated `stickers` / `faces` / `qzoneShare` features |
+| `discord` | `chat` | Yes | `restart` | No | `discord` (`^[1-9][0-9]{16,20}$`), `DISCORD_BOT_TOKEN` | Discord Bot via official Gateway v10 and REST API v10 (64-bit Snowflake `accountId`, 44 native REST operations) |
 | `telegram` | `chat` | Yes | `restart` | No | `telegram` (`^[1-9][0-9]{0,19}$`), `TELEGRAM_BOT_TOKEN` | Telegram Bot API HTTP, multipart uploads, and optional long polling (all 187 `ApiMethods` from `@grammyjs/types` 5.0.0) |
-| `discord` | `chat` | Yes | `restart` | No | `discord` (`^[1-9][0-9]{16,20}$`), `DISCORD_BOT_TOKEN` | Pre-installed Discord Bot via Gateway v10 and REST API v10 (64-bit Snowflake `accountId`, 44 native REST operations) |
+| `snowluma` | `chat` | Yes | `restart` | No | `qq` (`^[1-9][0-9]{4,15}$`), `SNOWLUMA_TOKEN` (optional) | Optional QQ via `@snowluma/sdk` 2.4.0 WebSocket client, local native catalog, and consolidated `stickers` / `faces` / `qzoneShare` features |
 | `drawing` | `creative` | No | `hot` | No | — (`MODEL_API_KEY`) | Asynchronous text-to-image generation and reference-guided image editing (`imagen`) via OpenAI-compatible endpoints |
 | `gallery` | `creative` | No | `hot` | Yes | — | Persistent gallery (`search_drawings`, `view_drawing`, `update_drawing`), semantic/keyword retrieval, and `drawing:<uuid>` media resolution |
 | `web-reader` | `utility` | No | `hot` | Yes | — | SSRF-protected public webpage extraction (`read_webpage`) as clean Markdown with `offset` pagination and article image URLs |
 | `web-search` | `utility` | No | `hot` | Yes | — (`DEEPSEEK_API_KEY` / provider default) | Multi-provider public web search (`search_web`) supporting DeepSeek, self-hosted SearXNG, Tavily, Bocha, and Brave Search |
 
-### `snowluma` (QQ)
+### `discord`
 
-Connects a QQ account through the official `@snowluma/sdk` 2.4.0 WebSocket client (including streaming operations bounded by `settings.maxStreamBytes`, default `32000000`).
+Pre-installed in `src/apps/discord/` (the default example in `config.example.json`), using Node 24's built-in `fetch` and `WebSocket` to connect to Discord Gateway v10 and REST API v10.
+
+- **Account identity:** Accepts Discord's 64-bit Snowflake `accountId` strings (`^[1-9][0-9]{16,20}$`) and verifies the bot's identity via both `GET /users/@me` and Gateway `READY` before allowing tool dispatch or event ingestion.
+- **Catalog:** Exposes 44 native Discord REST API v10 operations (`src/apps/discord/catalog.json`, MIT). Sixteen frequent operations (`createMessage`, `getChannelMessages`, `getChannelMessage`, `editMessage`, `deleteMessage`, `createReaction`, `deleteOwnReaction`, `getReactions`, `triggerTypingIndicator`, `getChannel`, `getUser`, `getCurrentUser`, `getGuild`, `getGuildChannels`, `createDm`, `createThreadFromMessage`) are declared up front; the remaining thread, pin, guild, member, emoji, sticker, role, and webhook operations load on demand via `find_tools` ([ADR-0023](adr/0023-load-seldom-used-tools-on-demand.md)).
+- **Settings:** `apiBaseUrl` (default `"https://discord.com/api/v10"`), `gatewayUrl` (default `"wss://gateway.discord.gg/?v=10&encoding=json"`), `intents` (`0`–`131071`, default `65025` for guilds, messages, reactions, typing, and `MESSAGE_CONTENT`), `allowGuildIds` (optional Snowflake allowlist; empty observes all guilds, DMs are always observed), and `maxFileBytes` (default `25000000`).
+- **Events and media:** Handles `MESSAGE_CREATE`/`UPDATE`/`DELETE`, reactions (`ambient`), and `TYPING_START` (`ambient` + `ephemeral`). Supports multipart attachment uploads including `files: ["drawing:<uuid>"]` and `voice:<uuid>` via `encodeMedia`, WebUI/TUI display projection, and Discord CDN image/audio/video/PDF perception via `ctx.images` and `ctx.media`.
+
+### `telegram`
+
+Connects a Telegram Bot over HTTP with multipart uploads and optional long polling, exposing all 187 `ApiMethods` members (including aliases) generated from MIT-licensed `@grammyjs/types` 5.0.0 (`src/apps/telegram/catalog.json`; regenerate with `npm run sync:telegram`).
+
+- **Settings:** `url` (default `"https://api.telegram.org"`), `receive` (`"polling"` or `"manual"`, default `"polling"`), `maxFileBytes` (default `50000000`), and optional `pollTimeoutSeconds` (`0`–`60`, default `30`).
+- **Media and uploads:** Native strings keep file IDs, URLs, and `attach://` references. Local files upload where an `InputFile` is accepted using `{ "file": "/absolute/path/picture.png", "filename": "picture.png", "contentType": "image/png" }` (including inside `media` arrays), and permanent `drawing:<uuid>` IDs resolve automatically to multipart uploads while retaining the compact ID in the action ledger. Downloading incoming photos, image documents, sticker thumbnails, voice, audio, video, or PDFs requires `getFile` permission; bot-token URLs stay inside the app.
+- **Polling and webhooks:** Long polling persists each update before advancing the saved offset and requests every update type declared in the catalog. Calls to `getUpdates`, `setWebhook`, `deleteWebhook`, `close`, and `logOut` serialize with polling. An existing webhook suspends polling until `deleteWebhook` is called; `receive: "manual"` leaves updates to explicit `getUpdates` calls. Calling `close` or `logOut` stops dispatch until daemon restart.
+- **Documentation brevity:** Telegram tool declarations omit repeated parameter prose to save context; `find_tools({"names":["telegram_main__sendMessage"]})` returns the full parameter documentation.
+
+### `snowluma` (QQ, optional)
+
+Connects a QQ account through the official `@snowluma/sdk` 2.4.0 WebSocket client (including streaming operations bounded by `settings.maxStreamBytes`, default `32000000`). Disabled by default in `config.example.json`.
 
 - **Catalog provenance:** Uses a user-local catalog of 212 canonical operations pinned to SnowLuma commit `e44e4ced17c5911b9aa9db449ba29f2d9e567d2a` (19 frequent operations declared up front; the rest defer behind `find_tools` under [ADR-0023](adr/0023-load-seldom-used-tools-on-demand.md)). `npm ci` installs `@snowluma/sdk` but does not start the SnowLuma server. Run `npm run sync:snowluma` to prepare `.qiuyue-cache/snowluma/` (or point `QIUYUE_SNOWLUMA_CATALOG` at a separately prepared catalog). A configuration without an enabled `snowluma` instance needs neither a SnowLuma service nor its catalog cache. See [dependency licenses](../THIRD_PARTY_NOTICES.md).
 - **Settings:** `url` (`ws://` or `wss://`, default `"ws://127.0.0.1:3001"`), `groups` (QQ group IDs used for disconnect history recovery; does not restrict live push events), `maxStreamBytes` (default `32000000`), `requestTimeoutMs` (default `20000`), `reconnect` (default `true`), `maxMediaBytes` (default `12000000`), and `features`.
@@ -57,24 +75,6 @@ Connects a QQ account through the official `@snowluma/sdk` 2.4.0 WebSocket clien
 | `stickers` | `true` | Adds optional `desc` to `add_custom_face` (saving a description also requires `modify_custom_face`), exposes review-allowed `<instanceId>__search_stickers`, maintains the per-account sticker vector index and anti-repeat recommendations (`embedding.stickerThreshold` / `stickerLimit`), and annotates chat records. Disabling preserves existing action receipts and `sticker_vectors`. |
 | `faces` | `true` | Exposes review-allowed `<instanceId>__view_face`, resolves system face names, and performs automatic face image lookup (`fetch_sys_faces` when uncached). Disabling preserves cached face names and leaves native reaction tools intact. |
 | `qzoneShare` | `true` | Exposes `<instanceId>__share_qzone_post` ([ADR-0013](adr/0013-share-qzone-posts-through-qzone-share-service.md)), gated by `get_qzone_share_ark` and the target conversation's message-send permission (`send_group_msg` or `send_private_msg`). |
-
-### `telegram`
-
-Connects a Telegram Bot over HTTP with multipart uploads and optional long polling, exposing all 187 `ApiMethods` members (including aliases) generated from MIT-licensed `@grammyjs/types` 5.0.0 (`src/apps/telegram/catalog.json`; regenerate with `npm run sync:telegram`).
-
-- **Settings:** `url` (default `"https://api.telegram.org"`), `receive` (`"polling"` or `"manual"`, default `"polling"`), `maxFileBytes` (default `50000000`), and optional `pollTimeoutSeconds` (`0`–`60`, default `30`).
-- **Media and uploads:** Native strings keep file IDs, URLs, and `attach://` references. Local files upload where an `InputFile` is accepted using `{ "file": "/absolute/path/picture.png", "filename": "picture.png", "contentType": "image/png" }` (including inside `media` arrays), and permanent `drawing:<uuid>` IDs resolve automatically to multipart uploads while retaining the compact ID in the action ledger. Downloading incoming photos, image documents, sticker thumbnails, voice, audio, video, or PDFs requires `getFile` permission; bot-token URLs stay inside the app.
-- **Polling and webhooks:** Long polling persists each update before advancing the saved offset and requests every update type declared in the catalog. Calls to `getUpdates`, `setWebhook`, `deleteWebhook`, `close`, and `logOut` serialize with polling. An existing webhook suspends polling until `deleteWebhook` is called; `receive: "manual"` leaves updates to explicit `getUpdates` calls. Calling `close` or `logOut` stops dispatch until daemon restart.
-- **Documentation brevity:** Telegram tool declarations omit repeated parameter prose to save context; `find_tools({"names":["telegram_main__sendMessage"]})` returns the full parameter documentation.
-
-### `discord`
-
-Pre-installed in `src/apps/discord/` on equal footing with `snowluma` and `telegram`, using Node 24's built-in `fetch` and `WebSocket` to connect to Discord Gateway v10 and REST API v10.
-
-- **Account identity:** Accepts Discord's 64-bit Snowflake `accountId` strings (`^[1-9][0-9]{16,20}$`) and verifies the bot's identity via both `GET /users/@me` and Gateway `READY` before allowing tool dispatch or event ingestion.
-- **Catalog:** Exposes 44 native Discord REST API v10 operations (`src/apps/discord/catalog.json`, MIT). Sixteen frequent operations (`createMessage`, `getChannelMessages`, `getChannelMessage`, `editMessage`, `deleteMessage`, `createReaction`, `deleteOwnReaction`, `getReactions`, `triggerTypingIndicator`, `getChannel`, `getUser`, `getCurrentUser`, `getGuild`, `getGuildChannels`, `createDm`, `createThreadFromMessage`) are declared up front; the remaining thread, pin, guild, member, emoji, sticker, role, and webhook operations load on demand via `find_tools` ([ADR-0023](adr/0023-load-seldom-used-tools-on-demand.md)).
-- **Settings:** `apiBaseUrl` (default `"https://discord.com/api/v10"`), `gatewayUrl` (default `"wss://gateway.discord.gg/?v=10&encoding=json"`), `intents` (`0`–`131071`, default `65025` for guilds, messages, reactions, typing, and `MESSAGE_CONTENT`), `allowGuildIds` (optional Snowflake allowlist; empty observes all guilds, DMs are always observed), and `maxFileBytes` (default `25000000`).
-- **Events and media:** Handles `MESSAGE_CREATE`/`UPDATE`/`DELETE`, reactions (`ambient`), and `TYPING_START` (`ambient` + `ephemeral`). Supports multipart attachment uploads including `files: ["drawing:<uuid>"]` via `encodeMedia`, WebUI/TUI display projection, and Discord CDN image/audio/video/PDF perception via `ctx.images` and `ctx.media`.
 
 ### `drawing`, `gallery`, `web-reader`, and `web-search`
 

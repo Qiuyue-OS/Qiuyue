@@ -1,6 +1,6 @@
 # 秋月·数字生命
 
-基于 Pi Agent 构建的数字生命，拥有持续的人格与记忆。统一的**应用（App）**契约将各平台原生接口与能力暴露为工具；同一个 Agent 感知 QQ、Telegram、Discord 等环境，自主决定何时参与、行动或保持沉默。
+基于 Pi Agent 构建的数字生命，拥有持续的人格与记忆。统一的**应用（App）**契约将各平台原生接口与能力暴露为工具；同一个 Agent 感知 Discord、Telegram、QQ 等环境，自主决定何时参与、行动或保持沉默。
 
 [English](README.md) | 简体中文
 
@@ -12,22 +12,21 @@
 - **自主社交：** 将收到的消息视为环境感知，自己决定搭话、贴表情、发图或保持沉默；正在回复时若对方追发新消息，可即时打断重想。
 - **真实成长：** 在运营者给定的人设基础上，通过独立复盘从真实互动证据中习得群风气、表达习惯与人际印象，避免自我复读导致的幻觉强化。
 - **个人生活：** 拥有跨天推进的日常事项、空闲时的线上冲浪（社交动态、长短视频与图文社区、网页搜索、绘画作品库）以及自主安排的睡眠与休息。
-- **统一原生应用：** 内置预装 QQ（SnowLuma，整合收藏表情、系统表情与空间分享）、Telegram、Discord、绘画、作品库与网页工具，并支持可热重载的外部应用（`npm run build:apps`），共享同一套契约、按实例隔离的凭据与接口权限。
+- **统一原生应用：** 内置预装 Discord、Telegram、可选 QQ（SnowLuma，整合收藏表情、系统表情与空间分享）、绘画、作品库与网页工具，并支持可热重载的外部应用（`npm run build:apps`），共享同一套契约、按实例隔离的凭据与接口权限。
 - **本地可控：** 社交发言与运行管理分离；提供实时 TUI 与独立于主进程的 WebUI，支持统一的应用与账号管理、主思考/复盘/压缩模型分离配置与记忆溯源清理。
 
 ## 快速开始
 
-以下以内置 `snowluma` 应用接入 QQ 为例。Telegram、预装 Discord、多账号或可选外部应用（`npm run build:apps`）见[应用与账号说明](docs/apps.zh.md)；从旧版配置升级请先按[停机迁移说明](docs/apps.zh.md#offline-migration)执行 `apps migrate`，再启动新版。
+以下以内置 `discord` 应用接入 Discord 为例（官方 Gateway v10 与 REST API v10）。Telegram、可选 QQ（`snowluma`，需另行同步本地接口目录）、多账号或可选外部应用（`npm run build:apps`）见[应用与账号说明](docs/apps.zh.md)；从旧版配置升级请先按[停机迁移说明](docs/apps.zh.md#offline-migration)执行 `apps migrate`，再启动新版。
 
 ### 1. 准备环境
 
-使用 [`.nvmrc`](.nvmrc) 指定的 Node.js 版本。另行启动并登录 [SnowLuma](https://snowluma.github.io/en/docs/sdk)，启用正向 OneBot WebSocket 服务，并准备支持图片输入的模型及其凭据。
+使用 [`.nvmrc`](.nvmrc) 指定的 Node.js 版本。在 [Discord Developer Portal](https://discord.com/developers/applications) 创建机器人应用（如需读取服务器频道消息，请在 Bot 设置中开启 **Message Content Intent**，邀请机器人加入服务器，并记录 Bot User ID Snowflake 与令牌），同时准备支持图片输入的模型及其凭据。
 
 ```bash
 nvm install
 nvm use
 npm ci
-npm run sync:snowluma
 ```
 
 ### 2. 配置
@@ -41,11 +40,11 @@ npm run dev -- models openai
 
 查看其他服务商的模型时，将 `openai` 替换为对应名称，然后编辑：
 
-- **`config.json`：** 设置 `apps.qq_main.settings.url`，将 `apps.qq_main.accountId` 设为已登录 QQ 账号的十进制字符串，填写 `model.provider` / `model.id`，将 `personaFile` 改为 `persona.md`。`apps.qq_main.settings.groups` 指定需要补查历史的群，可为空，不限制实时事件。（如使用 Telegram 或 Discord，可改为启用 `apps.telegram_main` 或 `apps.discord_main`。）管理界面默认英文（`"en"`），中文界面可设置 `uiLanguage: "zh"`。
+- **`config.json`：** 将 `apps.discord_main.accountId` 设为 Discord 机器人的 64 位 Snowflake ID 字符串，填写 `model.provider` / `model.id`，将 `personaFile` 改为 `persona.md`。可选设置 `apps.discord_main.settings.allowGuildIds` 限制感知的服务器白名单（留空表示感知全部已加入服务器；私信始终感知）。如需接入 Telegram 或可选 QQ（`snowluma`），改为启用 `apps.telegram_main` 或 `apps.qq_main`（见[应用与账号说明](docs/apps.zh.md)）。管理界面默认英文（`"en"`），中文界面可设置 `uiLanguage: "zh"`。
 - **`persona.md`：** 描述数字生命的身份、性格与初始偏好（中文模板见 [`persona.example.md`](persona.example.md)，英文模板见 [`persona.example.en.md`](persona.example.en.md)）。
-- **`credentials.json`：** 在 `credentials` 中填写凭据值，保留 `version` 和 `changes`：模型用 `MODEL_API_KEY`，SnowLuma 按需填写 `SNOWLUMA_TOKEN`（启用 Telegram / Discord 时对应填写 `TELEGRAM_BOT_TOKEN` / `DISCORD_BOT_TOKEN`），网页搜索用 `DEEPSEEK_API_KEY`，管理网页登录可设置 `WEBUI_TOKEN`。外部环境变量优先于凭据文件，程序不读取 `.env`。
+- **`credentials.json`：** 在 `credentials` 中填写凭据值，保留 `version` 和 `changes`：模型用 `MODEL_API_KEY`，Discord 填写 `DISCORD_BOT_TOKEN`（启用 Telegram / 可选 QQ 时对应填写 `TELEGRAM_BOT_TOKEN` / `SNOWLUMA_TOKEN`），网页搜索用 `DEEPSEEK_API_KEY`，管理网页登录可设置 `WEBUI_TOKEN`。外部环境变量优先于凭据文件，程序不读取 `.env`。
 
-> 示例配置开放了全部 SnowLuma 接口，且不限制模型调用与行动次数。启动前请按需调整 `apps.qq_main.tools` 和 `limits`。自主生活默认关闭。
+> 示例配置默认禁用 `discord_main` 的 `bulkDeleteMessages`、`modifyChannel` 与 `createWebhook`，放行其余 Discord 接口，且不限制模型调用与行动次数。启动前请按需调整 `apps.discord_main.tools` 和 `limits`。自主生活默认关闭。
 
 独立模型、语义记忆、图像生成与自主生活等可选配置见[使用指南](docs/usage.zh.md)。
 
@@ -75,9 +74,9 @@ npm start -- webui --config config.json
 
 ```mermaid
 flowchart LR
-  QQ["QQ (SnowLuma)"] --> AP["统一应用层 (Apps)"]
+  DC["Discord Gateway & REST"] --> AP["统一应用层 (Apps)"]
   TG["Telegram Bot API"] --> AP
-  DC["Discord Gateway & REST"] --> AP
+  QQ["QQ（可选）"] --> AP
   EXT["外部应用"] --> AP
   AP --> DB[(SQLite)]
   DB --> RT["感知与调度"]
@@ -93,7 +92,7 @@ TypeScript 服务在 Agent 思考期间持续接收事件。内置与外部应�
 ## 文档
 
 - [使用指南](docs/usage.zh.md)：模型、凭据、可选能力、TUI、WebUI 与作品库。
-- [应用与账号](docs/apps.zh.md)：内置 QQ / Telegram / Discord / 创作 / 网页应用、外部应用（`npm run build:apps`）、权限、SDK v3 与 `apps migrate`。
+- [应用与账号](docs/apps.zh.md)：内置 Discord / Telegram / 可选 QQ / 创作 / 网页应用、外部应用（`npm run build:apps`）、权限、SDK v3 与 `apps migrate`。
 - [外部线上生活](docs/online-life.zh.md)：可选 B 站、小红书、音乐与歌词、语音合成，以及内置多后端联网搜索与网页阅读说明。
 - [术语表](GLOSSARY.md) · [架构决策](docs/adr/)：领域概念与设计依据。
 - [贡献指南](CONTRIBUTING.md)：Issue、PR 与本地检查，欢迎使用中文或英文参与。

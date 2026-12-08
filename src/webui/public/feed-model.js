@@ -36,6 +36,7 @@ const labels = () => ({
   set_activity: t('Updating her activity', '更新当前活动'),
   schedule_activity: t('Making a plan', '安排之后的事'), finish_activity: t('Wrapping up a plan', '结束一项安排'), update_pursuit: t('Progress on something she cares about', '给持续在做的事记下新进展'), finish_pursuit: t('Closing a pursuit', '结束一件持续在做的事'), retire_memory: t('Setting an old understanding aside', '放下一条不再适用的理解'), inspect_actions: t('Checking what happened', '确认行动的结果'), read_context: t('Revisiting an earlier exchange', '回看之前的思考记录'),
   imagen: t('Creating an image', '创作一张图片'), view_drawing: t('Looking at a drawing', '查看自己的作品'), view_event_image: t('Looking at a picture', '查看聊天图片'),
+  createMessage: t('Sending a message', '发送消息'), createReaction: t('Reacting to a message', '用表情回应消息'), deleteMessage: t('Deleting a message', '删除消息'),
   send_group_msg: t('Sending a message', '发送消息'), send_private_msg: t('Sending a message', '发送消息'), send_msg: t('Sending a message', '发送消息'), sendMessage: t('Sending a message', '发送消息'),
   set_msg_emoji_like: t('Reacting to a message', '用表情回应消息'), send_poke: t('Poking someone', '戳一戳'), group_poke: t('Poking someone', '戳一戳'), friend_poke: t('Poking someone', '戳一戳'),
   delete_msg: t('Recalling a message', '撤回消息'), search_web: t('Searching the web', '查找网上的信息'), read_webpage: t('Reading a page', '阅读网页'),
@@ -58,8 +59,8 @@ export function presentItem(item) {
   let message = item.message;
   // Older daemons still provide readable text and action arguments, without rich media.
   if (!message && item.type === 'environment' && kind === 'message') message = { direction: 'incoming', parts: [{ kind: 'text', text: item.text }] };
-  if (!message && item.type === 'action' && ['send_group_msg', 'send_private_msg', 'send_msg', 'sendMessage'].includes(op)) {
-    const text = typeof data.message === 'string' ? data.message : typeof data.text === 'string' ? data.text : Array.isArray(data.message) ? data.message.map(part => part.type === 'text' ? part.data?.text ?? '' : `[${part.type}]`).join('') : '';
+  if (!message && item.type === 'action' && ['createMessage', 'sendMessage', 'send_group_msg', 'send_private_msg', 'send_msg'].includes(op)) {
+    const text = typeof data.content === 'string' ? data.content : typeof data.message === 'string' ? data.message : typeof data.text === 'string' ? data.text : Array.isArray(data.message) ? data.message.map(part => part.type === 'text' ? part.data?.text ?? '' : `[${part.type}]`).join('') : '';
     message = { direction: 'outgoing', parts: [{ kind: 'text', text }] };
   }
   if (message) {

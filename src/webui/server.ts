@@ -756,7 +756,6 @@ export class WebUi {
     this.on('DELETE', '/api/apps/instances/:instanceId', deleteAppInstanceConfig);
     this.on('GET', '/api/apps/:appId/catalog', ({ params }) => loadCatalog(decoded(params[0]!)));
     this.on('GET', '/api/adapters/:driver/catalog', ({ params }) => loadCatalog(decoded(params[0]!)));
-    this.on('GET', '/api/snowluma', () => loadCatalog('snowluma'));
 
     this.on('GET', '/api/gallery', ({ url }) => {
       const query: DrawingQuery = { limit: 24 };

@@ -5,15 +5,15 @@ import {
   registerOnlineReading,
   PlatformNetwork,
   ReadingHistory,
-  canShareInQq,
-  qqShareChat,
-  qqShareParameters,
-  qqShareTarget,
+  canShareInChat,
+  chatShareChat,
+  chatShareParameters,
+  chatShareTarget,
   resolveCredentialEnv,
   type AppStorage,
+  type ChatShareArgs,
   type NetworkSettings,
   type OnlineReader,
-  type QqShareArgs,
   type ReadingEntry,
   type ReadingItem,
 } from '../online-reading/index.js';
@@ -215,8 +215,9 @@ export class XiaohongshuReader implements OnlineReader {
    * Send a note into a QQ chat as someone sharing it does: its share link, alone in a message. There is no card to sign
    * from a desktop QQ account, and what she says of it is a message of her own.
    */
-  async share(args: { id: string } & QqShareArgs, call: AppCall) {
-    const { instance, operation, target, chat } = qqShareTarget(call.apps, args);
+  async share(args: { id: string } & ChatShareArgs, call: AppCall) {
+    const resolved = chatShareTarget(call.apps, args);
+    const { instance, operation, target, chat } = resolved;
     const reference = await this.resolveReference(args.id, call.signal);
     const entry = this.history.get(reference.id);
     const token = reference.token || entry?.locator?.token;
@@ -224,12 +225,12 @@ export class XiaohongshuReader implements OnlineReader {
     const source = reference.source || entry?.locator?.source || 'pc_share';
     const url = xiaohongshuShareLink(reference.id, token, source);
     const { outcome, reused } = await call.apps.perform('share', { instance, ...target, id: reference.id }, async dispatch => {
-      const receipt = await dispatch(instance, operation, { ...target, message: [{ type: 'text', data: { text: url } }] }) as Record<string, unknown> | null;
-      const messageId = typeof receipt?.message_id === 'number' ? receipt.message_id : undefined;
+      const receipt = await dispatch(instance, operation, resolved.formatTextPayload(url)) as Record<string, unknown> | null;
+      const messageId = resolved.extractMessageId(receipt);
       return { ...(messageId === undefined ? {} : { message_id: messageId }), receipt, id: reference.id, url, instance };
     }, { target: chat });
     if (outcome.status !== 'success') throw new Error(JSON.stringify({ actionId: outcome.id, outcome: outcome.status, reused, error: outcome.result, instruction: 'Use inspect_actions to check the action record.' }));
-    const saved = (outcome.result ?? {}) as { message_id?: number; receipt?: unknown; url?: string };
+    const saved = (outcome.result ?? {}) as { message_id?: string | number; receipt?: unknown; url?: string };
     const summary = {
       id: reference.id, title: entry?.title ?? '', url: saved.url ?? url, instance, ...target, actionId: outcome.id, reused,
       ...(saved.message_id === undefined ? {} : { message_id: saved.message_id }),
@@ -333,14 +334,14 @@ export function setup(ctx: AppContext) {
     name: 'share',
     experienceKind: 'share',
     stale: true,
-    available: apps => canShareInQq(apps),
-    chatTarget: (args, apps) => qqShareChat(apps, args),
-    description: 'Share a Xiaohongshu note into a QQ group or private chat: its share link is sent alone as one message, the way a note arrives when someone shares it. The note URL in browse and read results does not open for anyone else; this link does. Pass the note ID, note URL, or xhslink.com short link, and specify exactly one of group_id or user_id; omit instance when only one QQ app instance can send. Anything you want to say about the note is a separate chat message, before or after this one, or nothing.',
+    available: apps => canShareInChat(apps),
+    chatTarget: (args, apps) => chatShareChat(apps, args),
+    description: 'Share a Xiaohongshu note into a Discord channel, Telegram chat, or QQ group/private chat: its share link is sent alone as one message, the way a note arrives when someone shares it. The note URL in browse and read results does not open for anyone else; this link does. Pass the note ID, note URL, or xhslink.com short link, and specify exactly one of channel_id (Discord), chat_id (Telegram), group_id (QQ group), or user_id (QQ private); omit instance when only one matching chat app instance can send. Anything you want to say about the note is a separate chat message, before or after this one, or nothing.',
     parameters: {
       type: 'object',
       properties: {
         id: { type: 'string', minLength: 1, maxLength: 2000, description: 'Xiaohongshu note ID, note URL, or xhslink.com short link' },
-        ...qqShareParameters,
+        ...chatShareParameters,
       },
       required: ['id'],
       additionalProperties: false,
@@ -348,9 +349,9 @@ export function setup(ctx: AppContext) {
     execute: (args, call) => reader.share(args, call),
   });
   ctx.activity({
-    activity: 'Share a Xiaohongshu note in QQ',
+    activity: 'Share a Xiaohongshu note in a chat',
     tools: ['share'],
-    instructions: `To share a Xiaohongshu note in a QQ group or private chat, use ${toolRef('share')}; do not paste the note URL from browse or read results yourself, since it does not open for others. Share only notes you actually read, choosing a fitting audience and timing; anything you want to say about it goes in your own chat message, sent separately. Keep sharing occasional and natural rather than routine.`,
+    instructions: `To share a Xiaohongshu note in a chat (Discord, Telegram, or QQ), use ${toolRef('share')}; do not paste the note URL from browse or read results yourself, since it does not open for others. Share only notes you actually read, choosing a fitting audience and timing; anything you want to say about it goes in your own chat message, sent separately. Keep sharing occasional and natural rather than routine.`,
   });
 }
 
