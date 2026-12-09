@@ -21,6 +21,7 @@
     "dev": "tsx src/cli.ts",
     "start": "node dist/cli.js",
     "build:apps": "node packages/build.mjs",
+    "app:install": "node scripts/install-app.mjs",
     "sync:telegram": "node scripts/sync-telegram-catalog.mjs"
   },
   "dependencies": {

@@ -1,6 +1,7 @@
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { APPS, packageApp } from '../packages/build.mjs';
 import type { AppHost } from '../src/app-host.js';
 import type { AppInstanceEntryConfig, AppsRuntimeConfig } from '../src/app-manager.js';
@@ -29,7 +30,27 @@ export async function installPackagedApp(appsDirectory: string, id: string): Pro
   return targetDir;
 }
 
-/** Install all 5 external optional Apps into `<appsDirectory>/`. */
+/**
+ * Copy only the static manifest and catalog of a package under `packages/<id>/` plus a throwing
+ * `index.mjs` stub so offline registry/config/migration tests verify zero runtime module execution.
+ */
+export function installStaticPackageApp(appsDirectory: string, id: string): string {
+  const sourceDir = fileURLToPath(new URL(`../packages/${id}/`, import.meta.url));
+  const targetDir = join(appsDirectory, id);
+  mkdirSync(targetDir, { recursive: true });
+  copyFileSync(join(sourceDir, 'app.json'), join(targetDir, 'app.json'));
+  const catalogPath = join(sourceDir, 'catalog.json');
+  if (existsSync(catalogPath)) {
+    copyFileSync(catalogPath, join(targetDir, 'catalog.json'));
+  }
+  writeFileSync(
+    join(targetDir, 'index.mjs'),
+    `throw new Error('Static ${id} test fixture index.mjs must not be executed offline');\n`,
+  );
+  return targetDir;
+}
+
+/** Install all self-contained external optional Apps (those without isolated dependencies) into `<appsDirectory>/`. */
 export async function installAllPackagedApps(appsDirectory: string): Promise<string[]> {
   return Promise.all(PACKAGED_APP_IDS.map(id => installPackagedApp(appsDirectory, id)));
 }

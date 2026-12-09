@@ -13,7 +13,7 @@
 运行时行为差异全部通过静态 `traits`（`multiInstance`、`reload`、`essential`、`account`）声明，而非硬编码驱动白名单。
 
 - [内置预装应用](#内置预装应用)
-- [可选外部应用](#可选外部应用)
+- [可安装应用包（`packages/`）](#可安装应用包packages)
 - [静态离线契约与特征声明](#静态离线契约与特征声明)
 - [配置、工具命名、权限与凭据](#配置工具命名权限与凭据)
 - [使用 App SDK v3 开发应用](#使用-app-sdk-v3-开发应用)
@@ -23,38 +23,14 @@
 
 ## 内置预装应用
 
-`src/apps/` 下预装了 6 个第一公民内置应用（[ADR-0032](adr/0032-extract-snowluma-as-optional-external-app.md)）：
+核心保持平台中立，`src/apps/` 下仅预装 **4** 个可热重载的内置单例应用（[ADR-0033](adr/0033-move-all-chat-apps-to-packages.md)）：
 
-| 应用 ID | 分类 | 多实例 | 重载方式 | 默认启用 | 账号与默认凭据 | 简介 |
+| 应用 ID | 分类 | 多实例 | 重载方式 | 默认启用 | 默认凭据 | 简介 |
 | --- | --- | --- | --- | --- | --- | --- |
-| `discord` | `chat` | 是 | `restart` | 否 | `discord`（`^[1-9][0-9]{16,20}$`），`DISCORD_BOT_TOKEN` | Discord 机器人，接入官方 Gateway v10 与 REST API v10（64 位 Snowflake `accountId`，44 个原生 REST 操作） |
-| `telegram` | `chat` | 是 | `restart` | 否 | `telegram`（`^[1-9][0-9]{0,19}$`），`TELEGRAM_BOT_TOKEN` | Telegram Bot API HTTP、multipart 文件上传与可选长轮询（完整覆盖 `@grammyjs/types` 5.0.0 的 187 个 `ApiMethods`） |
-| `drawing` | `creative` | 否 | `hot` | 否 | —（`MODEL_API_KEY`） | 基于 OpenAI 兼容接口的异步文生图与参考图编辑（`imagen`） |
+| `drawing` | `creative` | 否 | `hot` | 否 | `MODEL_API_KEY` | 基于 OpenAI 兼容接口的异步文生图与参考图编辑（`imagen`） |
 | `gallery` | `creative` | 否 | `hot` | 是 | — | 持久化作品库（`search_drawings`、`view_drawing`、`update_drawing`）、语义/关键词检索与 `drawing:<uuid>` 媒体解析 |
 | `web-reader` | `utility` | 否 | `hot` | 是 | — | 带 SSRF 防护的公开网页正文 Markdown 提取（`read_webpage`），支持 `offset` 分页与正文配图提取 |
-| `web-search` | `utility` | 否 | `hot` | 是 | —（`DEEPSEEK_API_KEY` / 按后端默认） | 多后端公开联网检索（`search_web`），支持 DeepSeek、自建 SearXNG、Tavily、博查与 Brave Search |
-
-### `discord`
-
-预装于 `src/apps/discord/`（`config.example.json` 的默认示例），使用 Node 24 内置 `fetch` 与 `WebSocket` 接入 Discord Gateway v10 与 REST API v10。
-
-- **账号身份：** 接受 Discord 64 位 Snowflake `accountId` 字符串（`^[1-9][0-9]{16,20}$`），并在启动时通过 `GET /users/@me` 与 Gateway `READY` 双重核验机器人身份后才开放工具调用与事件接收。
-- **接口目录：** 暴露 44 个原生 Discord REST API v10 操作（`src/apps/discord/catalog.json`，MIT）。16 个高频操作（`createMessage`、`getChannelMessages`、`getChannelMessage`、`editMessage`、`deleteMessage`、`createReaction`、`deleteOwnReaction`、`getReactions`、`triggerTypingIndicator`、`getChannel`、`getUser`、`getCurrentUser`、`getGuild`、`getGuildChannels`、`createDm`、`createThreadFromMessage`）预先声明，其余子区、置顶、服务器、成员、表情、贴纸、身份组与 Webhook 操作通过 `find_tools` 按需加载（[ADR-0023](adr/0023-load-seldom-used-tools-on-demand.md)）。
-- **设置项：** `apiBaseUrl`（默认 `"https://discord.com/api/v10"`）、`gatewayUrl`（默认 `"wss://gateway.discord.gg/?v=10&encoding=json"`）、`intents`（`0`–`131071`，默认 `65025`，覆盖服务器、消息、反应、输入状态与 `MESSAGE_CONTENT`）、`allowGuildIds`（可选服务器 Snowflake 白名单；留空感知全部服务器，私信始终感知）与 `maxFileBytes`（默认 `25000000`）。
-- **事件与媒体：** 处理 `MESSAGE_CREATE`/`UPDATE`/`DELETE`、反应（`ambient`）与 `TYPING_START`（`ambient` + `ephemeral`）；支持含 `files: ["drawing:<uuid>"]` 与 `voice:<uuid>` 的 multipart 附件上传、WebUI/TUI 展示投影，以及通过 `ctx.images` 与 `ctx.media` 感知 Discord CDN 图片、音频、视频与 PDF。
-
-### `telegram`
-
-通过 HTTP、multipart 上传与可选长轮询接入 Telegram Bot，完整暴露由 MIT 许可 `@grammyjs/types` 5.0.0 生成的全部 187 个 `ApiMethods`（`src/apps/telegram/catalog.json`，可通过 `npm run sync:telegram` 重新生成）。
-
-- **设置项：** `url`（默认 `"https://api.telegram.org"`）、`receive`（`"polling"` 或 `"manual"`，默认 `"polling"`）、`maxFileBytes`（默认 `50000000`）及可选 `pollTimeoutSeconds`（`0`–`60`，默认 `30`）。
-- **媒体与上传：** 原生字符串可直接使用 file ID、URL 或 `attach://` 引用；接受 `InputFile` 的参数支持 `{ "file": "/absolute/path/picture.png", "filename": "picture.png", "contentType": "image/png" }` 本地上传（含 `media` 数组内），且永久 `drawing:<uuid>` 引用会自动解析为 multipart 上传，同时在动作账本中保留简短 ID。下载收到的照片、图片文档、贴纸缩略图、语音、音频、视频或 PDF 需要启用 `getFile` 权限；含 bot token 的下载地址不会离开应用内部。
-- **轮询与 Webhook：** 长轮询在推进已保存 offset 前先持久化每条更新，并订阅目录声明的全部更新类型。`getUpdates`、`setWebhook`、`deleteWebhook`、`close` 与 `logOut` 与轮询串行化执行；已存在 webhook 时会暂停轮询直至调用 `deleteWebhook`；`receive: "manual"` 由显式 `getUpdates` 拉取；调用 `close` 或 `logOut` 后停止拉取直至常驻进程重启。
-- **精简声明：** Telegram 工具声明默认省略重复参数长文以节省上下文；调用 `find_tools({"names":["telegram_main__sendMessage"]})` 可读取完整参数说明。
-
-### `drawing`、`gallery`、`web-reader` 与 `web-search`
-
-这四个内置应用均为可热重载单例（`multiInstance: false`、`reload: "hot"`）：
+| `web-search` | `utility` | 否 | `hot` | 是 | `DEEPSEEK_API_KEY` / 按后端默认 | 多后端公开联网检索（`search_web`），支持 DeepSeek、自建 SearXNG、Tavily、博查与 Brave Search |
 
 - **`drawing`**（`defaultEnabled: false`）：提供 `imagen` 异步文生图（`/images/generations`）与参考图编辑/再创作（`/images/edits`，最多 5 张来自作品库或事件的参考图，支持可选 `aspect_ratio`/`size` 与 `transparent_background`）。使用 `tokenEnv`（默认 `MODEL_API_KEY`，可选回退 `settings.apiKeyEnv`）与 `settings`：`baseUrl`、`model`、`timeoutMs`（默认 `300000`）、`dir`（默认 `"data/drawings"`）。完成或失败的任务作为自源 `drawing` 事件进入队列，即使停用作品库工具也会写入作品目录。
 - **`gallery`**（`defaultEnabled: true`）：提供 `search_drawings`（只读、复盘可用）、`view_drawing`（只读、复盘可用，通过 `call.attachImageData` 直接附带本地图片字节）与 `update_drawing`（含 `reference: true` 角色/画风参考锚点标记），同时注册 `resolveMedia` / `mediaPreviewUrl` / `imageViewer` 解析永久 `drawing:<uuid>` 引用及带版本校验的运营管理操作（`update`、`delete`）。省略 `apps.gallery.settings.dir` 时，**`gallery` 自动继承 `apps.drawing.settings.dir`**（缺省回退 `data/drawings`）；停用 `drawing` 后仍可正常浏览、检索、查看和复用既有作品。
@@ -65,16 +41,43 @@
 
 平台标识符一律使用字符串而非 JavaScript 整数。规范会话引用示例：
 
-- `qq:1000000001:group:1000000004`
+- `discord:1234567890123456789:channel:987654321098765432`
 - `telegram:1000000002:private:1000000003`
 - `telegram:1000000002:thread:-100123%2F17`
-- `discord:1234567890123456789:channel:987654321098765432`
+- `qq:1000000001:group:1000000004`
 
 会话身份包含平台账号而不绑定具体应用实现名。个人发展作用域采用 `conversation:<规范会话引用>`、`person:<platform>:user:<id>` 与 `global`。禁止将已有实例 ID 改绑到其他账号；更换同一平台的接入应用时，保留原数据库、`accountId` 与 `instanceId` 即可延续同一社交关系。
 
-## 可选外部应用
+## 可安装应用包（`packages/`）
 
-`packages/` 下提供 4 个官方可选外部应用，全部面向 SDK `apiVersion: 3`，默认关闭（`defaultEnabled: false`），声明 `multiInstance: true` 与 `reload: "hot"`，并附带静态 `app.json` 与 `catalog.json`：
+所有官方聊天平台应用与线上生活/媒体应用均对称存放在 `packages/` 下，全部面向 App SDK v3（`apiVersion: 3`），默认关闭（`defaultEnabled: false`），声明 `multiInstance: true`，仅导入公开 SDK 接口（及 Node 内置模块和包内隔离依赖），使用同一条命令安装到 `apps/`：
+
+```sh
+npm run app:install -- --list
+npm run app:install -- <id...>
+# 指定自定义 appsDirectory：
+npm run app:install -- <id> --dir /path/to/apps
+```
+
+`scripts/install-app.mjs` 会校验根目录构建依赖（`esbuild`），自动安装 `packages/<id>/` 中声明的独立依赖，在缺失本地接口目录时执行该包的 `sync` 脚本，构建 `output/apps/<id>/`，安全覆写 `<appsDir>/<id>/`（拒绝符号链接、清理旧产物、避免嵌套目录，同时保留 `node_modules/` 与 `.qiuyue-cache/`），并在部署产物声明运行时依赖时自动执行 `npm install --omit=dev`。
+
+### 聊天平台应用
+
+三个聊天平台应用均声明 `category: "chat"`、`multiInstance: true`、`reload: "restart"` 与 `essential: true`：
+
+| 应用 ID | 平台与传输方式 | 账号与默认凭据 | 接口目录与依赖 | 指南 |
+| --- | --- | --- | --- | --- |
+| `discord` | Discord Gateway v10 与 REST API v10（Node 内置 `fetch` / `WebSocket`） | `discord`（`^[1-9][0-9]{16,20}$`），`DISCORD_BOT_TOKEN` | 44 个原生 REST 操作（`packages/discord/catalog.json`，MIT）；无运行时 npm 依赖 | [`packages/discord/README.zh.md`](../packages/discord/README.zh.md) |
+| `telegram` | Telegram Bot API HTTP、multipart 上传与可选长轮询 | `telegram`（`^[1-9][0-9]{0,19}$`），`TELEGRAM_BOT_TOKEN` | `@grammyjs/types` 5.0.0 的全部 187 个 `ApiMethods`（`packages/telegram/catalog.json`，MIT；通过 `npm run sync:telegram` 重新生成）；无运行时 npm 依赖 | [`packages/telegram/README.zh.md`](../packages/telegram/README.zh.md) |
+| `snowluma` | QQ，通过 SnowLuma OneBot v11 正向 WebSocket（`ws://` / `wss://`） | `qq`（`^[1-9][0-9]{4,15}$`），`SNOWLUMA_TOKEN`（回环无鉴权服务可省略） | 本地同步目录 `.qiuyue-cache/snowluma/`（或 `QIUYUE_SNOWLUMA_CATALOG`）；独立 `@snowluma/sdk` 2.4.0 声明在 `packages/snowluma/package.json`（见 [`THIRD_PARTY_NOTICES.md`](../THIRD_PARTY_NOTICES.md)） | [`packages/snowluma/README.zh.md`](../packages/snowluma/README.zh.md) |
+
+- **`discord`：** 启动时通过 `GET /users/@me` 与 Gateway `READY` 双重核验机器人身份。预先声明 16 个高频操作，其余操作通过 `find_tools` 按需加载（[ADR-0023](adr/0023-load-seldom-used-tools-on-demand.md)）。支持 `files: ["drawing:<uuid>"]` / `voice:<uuid>` multipart 上传及 Discord CDN 图片、音频、视频与 PDF 感知。
+- **`telegram`：** 启动时通过 `getMe` 核验身份。长轮询在推进已保存 offset 前先持久化每条更新，并与 `getUpdates`、`setWebhook`、`deleteWebhook`、`close`、`logOut` 串行化。下载媒体需启用 `getFile` 权限，含 Bot Token 的下载地址不会离开应用内部。支持本地 `{ "file", "filename", "contentType" }` 上传与 `drawing:<uuid>` 引用。
+- **`snowluma`：** 打包保持 `@snowluma/sdk` 为外部依赖（不内联源码）。按实例通过 `settings.features` 整合伴生能力（`{ "stickers": true, "faces": true, "qzoneShare": true }`，派生表情向量隔离保存在 `data/apps/<instanceId>/stickers.sqlite`），并附带只读 `<instanceId>__read_chat_file`（UTF-8 文本/代码附件，上限 256 KB）。`groups` 仅用于断线重连后补拉历史消息，不限制实时推送。
+
+### 线上生活与媒体应用
+
+以下四个应用均声明 `multiInstance: true`、`reload: "hot"` 与 `essential: false`（无独立运行时 npm 依赖）：
 
 | 应用 ID | 分类 | 账号 / 默认凭据 | Bare 操作名（运行时为 `<instanceId>__<op>`） |
 | --- | --- | --- | --- |
@@ -83,58 +86,20 @@
 | `music` | `social` | —（自建网易云接口可选 `MUSIC_API_TOKEN`） | `search`、`read`、`history`、`keep`、`share`（如 `music_main__search`） |
 | `voice-tts` | `creative` | —（`VOICE_TTS_API_KEY`） | `speak`、`library`、`send`（如 `voice_main__speak`） |
 
-使用 `npm run build:apps` 构建全部或指定包：
+四个应用的详细配置、多账号示例、视频分段观看与运行行为见[外部线上生活](online-life.zh.md)。
+
+### 仅构建产物不安装（`npm run build:apps`）
+
+如需仅打包到 `output/apps/<id>/` 而不复制到 `apps/`：
 
 ```sh
+# 构建全部自包含应用包（不含独立 package.json 运行时依赖）：
 npm run build:apps
-# 或只构建指定应用：
-npm run build:apps -- bilibili xiaohongshu music voice-tts
+# 按 ID 显式构建指定包（包括含独立依赖的包）：
+npm run build:apps -- discord telegram snowluma bilibili
 ```
 
-`packages/build.mjs` 会校验每个包的 `app.json`（`apiVersion: 3`）与 `catalog.json`，使用 esbuild 将 `index.ts` 打包为 Node 24 ESM 模块，输出到 `output/apps/<id>/`：
-
-- `index.mjs` — 自包含 ES 模块入口
-- `app.json` — 静态清单与特征声明
-- `catalog.json` — 供离线校验与 WebUI 权限面板读取的静态操作目录
-
-安装外部应用时，将 `output/apps/<id>/` 复制到 `appsDirectory`（默认为 `config.json` 旁的 `apps/<id>/`），在 `config.apps` 中添加实例（或在 WebUI「应用与账号 → + 添加实例」创建），再执行 `apps reload <instanceId>`：
-
-```sh
-mkdir -p apps
-cp -R output/apps/bilibili apps/
-```
-
-四个外部应用的详细配置、多账号示例、视频分段观看与运行行为见[外部线上生活](online-life.zh.md)。
-
-### `snowluma`（QQ，独立可选外部包）
-
-基于 SnowLuma 的 QQ 接入已拆分为独立外部应用包 [`packages/snowluma/`](../packages/snowluma/)，拥有独立的 `package.json`（[ADR-0032](adr/0032-extract-snowluma-as-optional-external-app.md)）。默认的 `npm ci` 与 `npm run build:apps` **不会**安装 `@snowluma/sdk` 或构建 `snowluma`，`config.example.json` 也不再预置 `qq_main`。
-
-- **安装、同步与构建：** 详见 [`packages/snowluma/README.md`](../packages/snowluma/README.md) 与 [`THIRD_PARTY_NOTICES.md`](../THIRD_PARTY_NOTICES.md)：
-  ```sh
-  npm --prefix packages/snowluma install
-  npm --prefix packages/snowluma run sync
-  npm --prefix packages/snowluma run build
-  ```
-  将 `output/apps/snowluma/` 复制到 `apps/snowluma/`，再执行 `npm --prefix apps/snowluma install --omit=dev`（产物保持 `@snowluma/sdk` 为外部依赖，不内联打包源码）。
-- **身份与记忆延续：** 已有 QQ 运营者升级时，只需安装 `apps/snowluma/` 并保留原有的 `apps.qq_main` 键名与 `accountId`，即可完整延续 `life.sqlite` 中的历史记录与长期记忆。派生表情向量保存在按实例隔离的 `<appsDataDirectory>/<instanceId>/stickers.sqlite`。
-- **整合伴生能力（`settings.features`）：** `{ "stickers": true, "faces": true, "qzoneShare": true }`，并附带只读 `<instanceId>__read_chat_file`（UTF-8 文本/代码附件，上限 256 KB）。重载模式为 `"restart"`。
-
-```json
-"qq_main": {
-  "app": "snowluma",
-  "enabled": true,
-  "accountId": "123456789",
-  "tokenEnv": "SNOWLUMA_TOKEN",
-  "tools": { "allow": "*", "deny": [] },
-  "settings": {
-    "url": "ws://127.0.0.1:3001",
-    "groups": [100],
-    "maxStreamBytes": 32000000,
-    "features": { "stickers": true, "faces": true, "qzoneShare": true }
-  }
-}
-```
+`packages/build.mjs` 会校验 `app.json`（`apiVersion: 3`）与 `catalog.json`，使用 esbuild 打包为 Node 24 ESM，并在存在 `LICENSE` 文件时一并复制；显式指定自带 `build.mjs` 的包（如 `packages/snowluma/build.mjs`）时会自动委托执行。手动复制到既有目录且避免嵌套时，请使用 `mkdir -p apps/<id> && cp -R output/apps/<id>/. apps/<id>/`（若产物 `package.json` 声明了 `dependencies`，再执行 `npm --prefix apps/<id> install --omit=dev`）。
 
 ## 静态离线契约与特征声明
 
@@ -248,7 +213,7 @@ cp -R output/apps/bilibili apps/
 - `appReloadTimeoutMs`（默认 `120000`，范围 `100`–`900000`）：热重载时等待在途思考、复盘和后台任务排空的最长毫秒数。
 - `apps`：将每个 `instanceId` 映射为 `{ app?, enabled?, essential?, accountId?, tokenEnv?, tools?, settings? }`（单例应用也可简写为 `true`/`false`）。
 
-同时组合内置聊天应用、多账号外部应用与内置单例应用的完整配置示例：
+同时组合已安装聊天应用、多账号线上生活应用与内置单例应用的完整配置示例（配置中引用到的每个包需先通过 `npm run app:install -- <id>` 安装到 `apps/`）：
 
 ```json
 {
@@ -570,17 +535,17 @@ npm start -- apps reload all --config config.json
 
 ```sh
 npm ci
-# 仅在迁移包含 SnowLuma (QQ) 的旧配置时，先构建并安装 apps/snowluma/（详见 packages/snowluma/README.md）：
-# npm --prefix packages/snowluma install && npm --prefix packages/snowluma run sync && npm --prefix packages/snowluma run build
-# mkdir -p apps && cp -R output/apps/snowluma apps/ && npm --prefix apps/snowluma install --omit=dev
+# 先将旧配置实际用到的聊天平台应用安装到 apps/（自定义目录可加 --dir <appsDirectory>）：
+npm run app:install -- discord telegram snowluma
 npm run dev -- apps migrate --dry-run --config config.json   # 预览转换结果并离线校验，不写盘
 npm run dev -- apps migrate --config config.json             # 生成私有备份并执行原子迁移
 npm run build
-npm run build:apps                                           # 重新构建可选外部应用（bilibili、xiaohongshu 等）
+# 如还使用了线上生活/媒体应用，一并更新：
+# npm run app:install -- bilibili xiaohongshu music voice-tts
 npm start -- validate --config config.json
 ```
 
-如使用了可选外部应用（`bilibili`、`xiaohongshu`、`music`、`voice-tts`），请将新构建的 `output/apps/<id>/` 复制到 `appsDirectory`（默认 `apps/<id>/`；若迁移保留了原 `"plugins"` 目录作为 `appsDirectory`，可直接更新该目录下的文件，或将其移至 `apps/` 并把 `appsDirectory` 改为 `"apps"`）。原外部 `plugins/discord/` 与 `plugins/searxng/` 目录可直接移除——Discord 已内置于 `src/apps/discord/`，SearXNG/Tavily/Bocha/Brave 搜索后端已整合进内置 `src/apps/web-search/`。完成后重新启动常驻进程与管理网页。
+`npm run app:install` 只需传入实际使用的应用 ID。若迁移保留了原 `"plugins"` 目录作为 `appsDirectory`，请附加 `--dir plugins`（或将已安装目录移至 `apps/` 并把 `appsDirectory` 改为 `"apps"`）。原 `plugins/searxng/` 可直接移除——SearXNG/Tavily/Bocha/Brave 搜索后端已整合进内置 `src/apps/web-search/`。完成后重新启动常驻进程与管理网页。
 
 ### 安全保障
 

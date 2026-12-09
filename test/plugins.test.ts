@@ -371,8 +371,6 @@ test('built-in app manifests stay consistent across registry discovery, credenti
   assert.deepEqual(registry.list().map(entry => entry.manifest.id), [...BUILTIN_APP_IDS]);
   const names = credentialNames(cfg);
   assert.ok(names.includes(cfg.model.apiKeyEnv));
-  assert.ok(names.includes('DISCORD_BOT_TOKEN'));
-  assert.ok(names.includes('TELEGRAM_BOT_TOKEN'));
   assert.ok(names.includes('DRAWING_API_KEY'));
   assert.ok(names.includes('BRAVE_SEARCH_API_KEY'));
 });

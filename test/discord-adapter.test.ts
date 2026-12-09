@@ -17,7 +17,7 @@ import {
   DISCORD_OPERATIONS,
   createDiscordRegistration,
   type DiscordAppDeps,
-} from '../src/apps/discord/index.js';
+} from '../packages/discord/index.js';
 import { projectActionDisplay, projectEventDisplay } from '../src/display-message.js';
 import { Store } from '../src/store.js';
 import { ToolRuntime, type ThoughtContext } from '../src/tool-runtime.js';

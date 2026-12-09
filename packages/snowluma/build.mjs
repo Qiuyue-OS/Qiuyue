@@ -14,10 +14,11 @@ const repoRoot = resolve(pkgRoot, '../..');
  * `node_modules/@snowluma/sdk` alongside the deployed `apps/snowluma/` folder, and
  * run `npm run sync` here to generate the local catalog + upstream LICENSE.
  */
-export async function buildSnowlumaApp(targetDir = resolve(repoRoot, 'output/apps/snowluma')) {
+export async function buildSnowlumaApp(targetDir = resolve(repoRoot, 'output/apps/snowluma'), options = {}) {
+  const allowMissingCatalog = Boolean(options.allowMissingCatalog);
   const sdkPkg = join(pkgRoot, 'node_modules/@snowluma/sdk/package.json');
   if (!existsSync(sdkPkg)) {
-    throw new Error('Missing @snowluma/sdk. Run "npm --prefix packages/snowluma install" first.');
+    throw new Error('Missing @snowluma/sdk. Run "npm --prefix packages/snowluma install" (or "npm run app:install -- snowluma") first.');
   }
   const manifestPath = join(pkgRoot, 'app.json');
   const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
@@ -26,6 +27,11 @@ export async function buildSnowlumaApp(targetDir = resolve(repoRoot, 'output/app
     ? resolve(process.env.QIUYUE_SNOWLUMA_CATALOG)
     : resolve(repoRoot, '.qiuyue-cache/snowluma/catalog.json');
   const hasCatalog = existsSync(catalogPath);
+  if (!hasCatalog && !allowMissingCatalog) {
+    throw new Error(
+      `Missing local SnowLuma catalog at ${catalogPath}. Run "npm --prefix packages/snowluma run sync" first, set QIUYUE_SNOWLUMA_CATALOG to an existing catalog file, or pass --allow-missing-catalog.`,
+    );
+  }
 
   const result = await build({
     entryPoints: [join(pkgRoot, 'index.ts')],
@@ -83,8 +89,14 @@ export async function buildSnowlumaApp(targetDir = resolve(repoRoot, 'output/app
   return { targetDir, hasCatalog };
 }
 
+export const buildApp = buildSnowlumaApp;
+export default buildSnowlumaApp;
+
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
-  const target = process.argv[2] ? resolve(process.argv[2]) : resolve(repoRoot, 'output/apps/snowluma');
-  const { targetDir, hasCatalog } = await buildSnowlumaApp(target);
-  console.log(`snowluma: ${targetDir}${hasCatalog ? ' (with local catalog.json + LICENSE)' : ' (no local catalog copied; run "npm run sync" first or set QIUYUE_SNOWLUMA_CATALOG)'}`);
+  const args = process.argv.slice(2);
+  const allowMissingCatalog = args.includes('--allow-missing-catalog');
+  const positional = args.filter(arg => !arg.startsWith('--'));
+  const target = positional[0] ? resolve(positional[0]) : resolve(repoRoot, 'output/apps/snowluma');
+  const { targetDir, hasCatalog } = await buildSnowlumaApp(target, { allowMissingCatalog });
+  console.log(`snowluma: ${targetDir}${hasCatalog ? ' (with local catalog.json + LICENSE)' : ' (built without catalog.json via --allow-missing-catalog)'}`);
 }

@@ -13,7 +13,7 @@ import { mediaSeconds, mediaTokens, mp3Seconds, mp4Seconds, pdfPages, type Media
 import { AppHost, createAppInstance } from '../src/app-host.js';
 import { defineApp, type MediaLocation } from '../src/app-sdk.js';
 import { loadExternalAppModule } from '../src/app-loader.js';
-import { createTelegramApp } from '../src/apps/telegram/index.js';
+import { createTelegramApp } from '../packages/telegram/index.js';
 import type { SocialAdapter } from '../src/platform.js';
 import { Store } from '../src/store.js';
 import { clock, loadEventMedia, stillViewer, ToolRuntime, watchEventMedia, watchedLabel, watchVideoStills, type ThoughtContext, type ToolMedia } from '../src/tool-runtime.js';

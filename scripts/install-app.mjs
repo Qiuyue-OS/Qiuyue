@@ -1,0 +1,194 @@
+#!/usr/bin/env node
+/**
+ * Uniform installer for all App SDK v3 packages under `packages/<id>/`.
+ *
+ * Usage:
+ *   npm run app:install -- <id...> [--dir apps] [--allow-missing-catalog]
+ *   npm run app:install -- --list
+ *
+ * For each requested package:
+ *   1. If `packages/<id>/package.json` declares runtime dependencies that are missing, installs them there.
+ *   2. If `packages/<id>/package.json` declares a `sync` script and no catalog is cached yet, runs `sync`.
+ *   3. Builds the package into `output/apps/<id>/` (delegating to `packages/<id>/build.mjs` when present).
+ *   4. Safely updates `<dir>/<id>/` in place without nesting subdirectories, preserving `node_modules` and `.qiuyue-cache`.
+ *   5. If `<dir>/<id>/package.json` declares runtime dependencies whose installed versions are missing/mismatched,
+ *      installs them with `npm install --omit=dev`.
+ */
+import { spawnSync } from 'node:child_process';
+import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const packagesRoot = join(repoRoot, 'packages');
+const APP_ID_PATTERN = /^[a-z][a-z0-9-]{0,63}$/;
+const PRESERVED_DIRS = new Set(['node_modules', '.qiuyue-cache']);
+const npmBin = process.platform === 'win32' ? 'npm.cmd' : 'npm';
+
+function readJsonIfExists(path) {
+  if (!existsSync(path)) return undefined;
+  return JSON.parse(readFileSync(path, 'utf8'));
+}
+
+function dependenciesSatisfied(dir, dependencies) {
+  if (!dependencies || typeof dependencies !== 'object') return true;
+  for (const [name, expected] of Object.entries(dependencies)) {
+    const installed = readJsonIfExists(join(dir, 'node_modules', name, 'package.json'));
+    if (!installed) return false;
+    if (typeof expected === 'string' && /^\d+\.\d+\.\d+/.test(expected) && installed.version !== expected) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function runNpm(args, label) {
+  const result = spawnSync(npmBin, args, { cwd: repoRoot, stdio: 'inherit', env: process.env });
+  if (result.status !== 0) {
+    throw new Error(`${label} failed (exit ${result.status ?? 'signal'}).`);
+  }
+}
+
+function catalogEnvVar(id) {
+  return `QIUYUE_${id.toUpperCase().replaceAll('-', '_')}_CATALOG`;
+}
+
+function availableApps() {
+  return readdirSync(packagesRoot, { withFileTypes: true })
+    .filter(entry => entry.isDirectory() && existsSync(join(packagesRoot, entry.name, 'app.json')))
+    .map(entry => {
+      const manifest = readJsonIfExists(join(packagesRoot, entry.name, 'app.json')) ?? {};
+      const pkg = readJsonIfExists(join(packagesRoot, entry.name, 'package.json'));
+      const isolated = Boolean(pkg?.dependencies && Object.keys(pkg.dependencies).length > 0);
+      return {
+        id: entry.name,
+        category: manifest.category ?? 'utility',
+        name: manifest.name ?? entry.name,
+        isolated,
+      };
+    })
+    .sort((a, b) => a.category.localeCompare(b.category) || a.id.localeCompare(b.id));
+}
+
+/** Build and safely install `packages/<id>/` into `<appsDir>/<id>/` without nested-directory hazards. */
+export async function installApp(id, options = {}) {
+  const appsDir = resolve(options.appsDir ?? join(repoRoot, 'apps'));
+  const outputDir = resolve(options.outputDir ?? join(repoRoot, 'output/apps', id));
+  const allowMissingCatalog = Boolean(options.allowMissingCatalog);
+  const runCommand = options.runNpm ?? runNpm;
+
+  if (typeof id !== 'string' || id === 'all' || !APP_ID_PATTERN.test(id)) {
+    throw new Error(`Invalid app ID "${String(id)}".`);
+  }
+  const sourceDir = join(packagesRoot, id);
+  if (!existsSync(join(sourceDir, 'app.json'))) {
+    const known = availableApps().map(item => item.id).join(', ');
+    throw new Error(`Unknown app package "${id}". Available packages: ${known}`);
+  }
+  if (!existsSync(join(repoRoot, 'node_modules/esbuild/package.json'))) {
+    throw new Error('Root build dependencies are missing. Run "npm ci" in the repository root first.');
+  }
+
+  const pkg = readJsonIfExists(join(sourceDir, 'package.json'));
+  const deps = pkg?.dependencies;
+  if (deps && Object.keys(deps).length > 0 && !dependenciesSatisfied(sourceDir, deps)) {
+    console.log(`[${id}] Installing isolated package dependencies in packages/${id}...`);
+    runCommand(['--prefix', sourceDir, 'install'], `npm --prefix packages/${id} install`);
+  }
+
+  const envVar = catalogEnvVar(id);
+  const explicitCatalog = process.env[envVar] ? resolve(process.env[envVar]) : undefined;
+  const cachedCatalog = join(repoRoot, '.qiuyue-cache', id, 'catalog.json');
+  const bundledCatalog = join(sourceDir, 'catalog.json');
+  const hasCatalog = Boolean(
+    (explicitCatalog && existsSync(explicitCatalog))
+    || existsSync(bundledCatalog)
+    || existsSync(cachedCatalog),
+  );
+  if (!hasCatalog && pkg?.scripts?.sync && !allowMissingCatalog) {
+    console.log(`[${id}] Preparing local API catalog via packages/${id} sync script...`);
+    try {
+      runCommand(['--prefix', sourceDir, 'run', 'sync'], `npm --prefix packages/${id} run sync`);
+    } catch (error) {
+      throw new Error(
+        `${error instanceof Error ? error.message : String(error)} `
+        + `If remote download is unreachable, configure an HTTP(S) proxy or set ${envVar} to an existing local catalog.json.`,
+      );
+    }
+  }
+
+  const { packageApp } = await import(pathToFileURL(join(packagesRoot, 'build.mjs')).href);
+  await packageApp(id, outputDir, { allowMissingCatalog });
+
+  const targetDir = join(appsDir, id);
+  if (existsSync(targetDir)) {
+    const stat = lstatSync(targetDir);
+    if (stat.isSymbolicLink() || !stat.isDirectory()) {
+      throw new Error(`Refusing to overwrite non-directory or symlink target: ${targetDir}`);
+    }
+    for (const entry of readdirSync(targetDir)) {
+      if (PRESERVED_DIRS.has(entry)) continue;
+      rmSync(join(targetDir, entry), { recursive: true, force: true });
+    }
+  } else {
+    mkdirSync(targetDir, { recursive: true });
+  }
+
+  for (const entry of readdirSync(outputDir, { withFileTypes: true })) {
+    if (PRESERVED_DIRS.has(entry.name)) continue;
+    cpSync(join(outputDir, entry.name), join(targetDir, entry.name), { recursive: true, force: true });
+  }
+
+  const deployedPkg = readJsonIfExists(join(targetDir, 'package.json'));
+  const runtimeDeps = deployedPkg?.dependencies;
+  if (runtimeDeps && Object.keys(runtimeDeps).length > 0 && !dependenciesSatisfied(targetDir, runtimeDeps)) {
+    console.log(`[${id}] Installing runtime dependencies in ${targetDir}...`);
+    runCommand(['--prefix', targetDir, 'install', '--omit=dev'], `npm --prefix ${targetDir} install --omit=dev`);
+  }
+
+  return { id, outputDir, targetDir };
+}
+
+function parseArgs(argv) {
+  const ids = [];
+  let appsDir = join(repoRoot, 'apps');
+  let list = false;
+  let allowMissingCatalog = false;
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === '--list' || arg === '-l' || arg === '--help' || arg === '-h') {
+      list = true;
+    } else if (arg === '--allow-missing-catalog') {
+      allowMissingCatalog = true;
+    } else if (arg === '--dir' || arg === '-d') {
+      const next = argv[++i];
+      if (!next) throw new Error(`${arg} requires a directory path.`);
+      appsDir = resolve(next);
+    } else if (arg.startsWith('--dir=')) {
+      appsDir = resolve(arg.slice('--dir='.length));
+    } else if (arg.startsWith('-')) {
+      throw new Error(`Unknown option "${arg}".`);
+    } else {
+      ids.push(arg);
+    }
+  }
+  return { ids, appsDir, list, allowMissingCatalog };
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  const { ids, appsDir, list, allowMissingCatalog } = parseArgs(process.argv.slice(2));
+  if (list || ids.length === 0) {
+    console.log('Usage: npm run app:install -- <app-id...> [--dir apps]\n\nAvailable App packages:');
+    for (const app of availableApps()) {
+      const note = app.isolated ? ' (isolated dependencies)' : '';
+      console.log(`  - ${app.id.padEnd(13)} [${app.category}] ${app.name}${note}`);
+    }
+    process.exit(0);
+  }
+  for (const id of ids) {
+    const { targetDir } = await installApp(id, { appsDir, allowMissingCatalog });
+    const guide = existsSync(join(packagesRoot, id, 'README.md')) ? ` See packages/${id}/README.md.` : '';
+    console.log(`Installed "${id}" to ${targetDir}.${guide}`);
+  }
+  console.log('\nNext: add an instance in config.json (or open WebUI -> Apps -> + Add Instance), then run "npm start -- validate --config config.json".');
+}

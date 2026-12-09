@@ -41,7 +41,7 @@ export {
   recordDetails,
   recordOffset,
 } from './record-format.js';
-export { displayImageUrl, type DisplayProjector } from './display-message.js';
+export { displayImageUrl, displayTextParts, type DisplayProjector } from './display-message.js';
 export { digest, eventRef } from './store/schema.js';
 export { sanitizeToolSchema } from './schema.js';
 export { closestLine, unit, type Line, type SemanticSource } from './embedding.js';

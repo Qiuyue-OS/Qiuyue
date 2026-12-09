@@ -33,7 +33,7 @@ npm run build
 npm run build:apps
 ```
 
-To also check and test the optional isolated QQ (`snowluma`) package under `packages/snowluma/` (not part of default `npm ci`; see [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)):
+All chat and online-life apps live under `packages/` and can be built and installed locally into `apps/` with `npm run app:install -- <id...>`. To also check and test `packages/snowluma/` (which declares isolated dependencies outside root `npm ci`; see [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)):
 
 ```bash
 npm --prefix packages/snowluma install

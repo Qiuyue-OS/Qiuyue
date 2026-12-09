@@ -862,7 +862,7 @@ function AddInstanceModal({ templates, takenIds, initialAppId, secretMap, config
             <div class="field">
               <div class="field-label"><label for="add-instance-id">${t('Instance ID', '实例 ID')} <span class="error">*</span></label></div>
               <input id="add-instance-id" class=${`mono ${idError ? 'invalid' : ''}`} spellcheck="false"
-                value=${instanceId} placeholder="discord_main / telegram_main / bili_main"
+                value=${instanceId} placeholder="discord_main / telegram_main / qq_main"
                 onInput=${event => { setInstanceId(event.currentTarget.value.trim()); setError(''); }} />
               ${idError
                 ? html`<div class="field-help warn">${idError}</div>`

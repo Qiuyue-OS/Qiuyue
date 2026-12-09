@@ -12,6 +12,7 @@ import { createTools } from '../tools.js';
 import { contextIdentity } from '../brain.js';
 import { EmbeddingClient, SemanticRecall } from '../recall.js';
 import { AppHost, createAppInstanceSync, createDisabledAppInstance, type AppRuntimeInstance } from '../app-host.js';
+import { defineApp } from '../app-sdk.js';
 import { createBuiltinAppRegistrations } from '../apps/index.js';
 import { modelReadiness } from '../model.js';
 
@@ -64,7 +65,53 @@ export function inspectConfig(config: Config, credential: CredentialReader = env
       const regEntry = registry.get(entry.app);
       if (!regEntry) continue;
       if (regEntry.origin === 'external') {
-        if (entry.enabled) hasExternalApps = true;
+        if (!entry.enabled) continue;
+        hasExternalApps = true;
+        const staticCatalog = regEntry.catalog;
+        if (!staticCatalog) continue;
+        const account = regEntry.traits.account && entry.accountId
+          ? { platform: regEntry.traits.account.platform, accountId: entry.accountId }
+          : undefined;
+        const catalogNames = new Set(staticCatalog.actions.map(action => action.name));
+        const extraOps = new Set(regEntry.manifest.extraOperations ?? []);
+        const filteredPermissions = {
+          allow: entry.tools.allow === '*'
+            ? '*' as const
+            : entry.tools.allow.filter(name => catalogNames.has(name) || !extraOps.has(name)),
+          deny: entry.tools.deny.filter(name => catalogNames.has(name) || !extraOps.has(name)),
+        };
+        // Project only the validated static catalog without ever importing or executing index.mjs (ADR-0020).
+        const staticDef = defineApp({
+          ...regEntry.manifest,
+          setup(ctx) {
+            ctx.catalog({
+              version: regEntry.manifest.apiVersionLabel ?? regEntry.manifest.version ?? '1.0.0',
+              ...(staticCatalog.source ? { source: staticCatalog.source } : {}),
+              actions: staticCatalog.actions,
+              ...(staticCatalog.frequent ? { frequent: staticCatalog.frequent } : {}),
+              execute: offline,
+            });
+          },
+        });
+        instances.push(
+          createAppInstanceSync({
+            definition: staticDef,
+            instanceId,
+            traits: regEntry.traits,
+            essential: entry.essential,
+            enabled: true,
+            account,
+            tokenEnv: entry.tokenEnv,
+            settings: entry.settings,
+            permissions: filteredPermissions,
+            directory: regEntry.directory ?? config.appsDirectory,
+            dataDirectory: join(config.appsDataDirectory, instanceId),
+            store,
+            credential,
+            host,
+            activate: false,
+          }),
+        );
         continue;
       }
       const dataDirectory = join(config.appsDataDirectory, instanceId);

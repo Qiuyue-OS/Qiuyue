@@ -17,7 +17,8 @@ import { AppManager } from '../src/app-manager.js';
 import { loadExternalAppModule } from '../src/app-loader.js';
 import { compactCatalogSchema } from '../src/app-native.js';
 import { ToolRuntime, type ThoughtContext } from '../src/tool-runtime.js';
-import { createTelegramApp, loadTelegramStaticCatalog, TelegramClient, TELEGRAM_MANIFEST } from '../src/apps/telegram/index.js';
+import { createTelegramApp, loadTelegramStaticCatalog, telegramChatRecordFormatter, TelegramClient, TELEGRAM_MANIFEST } from '../packages/telegram/index.js';
+import { installStaticPackageApp } from './packaged-apps.js';
 import { MOCK_QQ_CATALOG, MOCK_QQ_MANIFEST, createMockQqApp } from './mock-qq-app.js';
 import { createGalleryApp } from '../src/apps/gallery/index.js';
 import { DrawingLibrary } from '../src/apps/gallery/store.js';
@@ -311,6 +312,7 @@ test('an app catalog that names its frequent operations has the others loaded on
 
 test('Telegram-only config and core inspection do not require SnowLuma credentials or a catalog', () => {
   const dir = mkdtempSync(join(tmpdir(), 'qiuyue-telegram-config-'));
+  installStaticPackageApp(join(dir, 'apps'), 'telegram');
   const raw = JSON.parse(readFileSync(new URL('../config.example.json', import.meta.url), 'utf8'));
   raw.personaFile = 'persona.md';
   raw.apps = {
@@ -690,7 +692,7 @@ test('Telegram chat records format replies, media, reactions, echo dedup, and co
     store.finishAction(react.id, 'success', true);
     store.db.prepare('UPDATE actions SET created_at=? WHERE id=?').run(t + 2500, react.id);
 
-    const page = new ChatRecord(store, conv).page(t, 50).text;
+    const page = new ChatRecord(store, conv, {}, undefined, undefined, [telegramChatRecordFormatter]).page(t, 50).text;
     assert.match(page, /^Chat record of group -100555 \(Stargazers\), from 2026-10-28T21:00:00\.000\+08:00:/);
     assert.match(page, /People: Lin=telegram:user:7; "me" is you/);
     assert.match(page, /Lin: \[image\] Look at the sky\n  ↳ me reacted 👍/);
@@ -698,7 +700,7 @@ test('Telegram chat records format replies, media, reactions, echo dedup, and co
     assert.equal(page.match(/So clear tonight!/g)?.length, 1, 'echoed send is not repeated');
     assert.ok(!page.includes('tg_main__sendMessage'), 'concise me: caption instead of raw action JSON');
 
-    const observed = observationText(store, [first], {}, 300);
+    const observed = observationText(store, [first], {}, 300, [telegramChatRecordFormatter]);
     assert.match(observed, /^Group -100555 \(Stargazers\): \[telegram:900:group:-100555\]/);
     assert.match(observed, /\[message_id 101\] Lin\(7\): \[image 0\] Look at the sky/);
   } finally { store.close(); }

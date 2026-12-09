@@ -1,0 +1,73 @@
+{
+  "id": "discord",
+  "apiVersion": 3,
+  "name": "Discord",
+  "version": "1.0.0",
+  "description": "Connect a Discord Bot via Gateway v10 and REST API v10.",
+  "category": "chat",
+  "apiVersionLabel": "discord-rest-v10",
+  "contextVersion": "1",
+  "catalogFile": "catalog.json",
+  "defaultEnabled": false,
+  "traits": {
+    "multiInstance": true,
+    "reload": "restart",
+    "essential": true,
+    "account": {
+      "platform": "discord",
+      "accountIdPattern": "^[1-9][0-9]{16,20}$",
+      "required": true,
+      "defaultTokenEnv": "DISCORD_BOT_TOKEN"
+    }
+  },
+  "defaults": {
+    "apiBaseUrl": "https://discord.com/api/v10",
+    "gatewayUrl": "wss://gateway.discord.gg/?v=10&encoding=json",
+    "intents": 65025,
+    "allowGuildIds": [],
+    "maxFileBytes": 25000000
+  },
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "apiBaseUrl": {
+        "type": "string",
+        "minLength": 1,
+        "format": "http-url",
+        "title": "API Base URL",
+        "description": "Discord REST API v10 base URL (defaults to https://discord.com/api/v10)."
+      },
+      "gatewayUrl": {
+        "type": "string",
+        "minLength": 1,
+        "format": "ws-url-with-query",
+        "title": "Gateway URL",
+        "description": "Discord Gateway v10 WebSocket URL (defaults to wss://gateway.discord.gg/?v=10&encoding=json)."
+      },
+      "intents": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 131071,
+        "title": "Gateway Intents",
+        "description": "Gateway intents bitmask (default 65025: GUILDS + messages/reactions/typing + MESSAGE_CONTENT)."
+      },
+      "allowGuildIds": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "pattern": "^\\d{1,20}$"
+        },
+        "title": "Allowed Guild IDs",
+        "description": "Optional list of guild Snowflake IDs to observe; empty allows all guilds (DMs are always allowed)."
+      },
+      "maxFileBytes": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 104857600,
+        "title": "Max File Bytes",
+        "description": "Maximum upload size in bytes for a single attachment."
+      }
+    }
+  }
+}

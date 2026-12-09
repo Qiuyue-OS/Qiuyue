@@ -3,13 +3,12 @@ import { fileURLToPath } from 'node:url';
 import {
   ActionNotDispatchedError,
   defineApp,
+  permitsOperation,
+  type AppCatalogFile,
   type AppContext,
   type AppDefinition,
   type AppManifest,
-} from '../../app-sdk.js';
-import { permitsOperation } from '../../app-manifest.js';
-import type { BuiltinAppRegistration } from '../../app-registry.js';
-import type { Store } from '../../store.js';
+} from '../../src/app-sdk.js';
 import { loadTelegramStaticCatalog, TELEGRAM_CATALOG_VERSION } from './catalog.js';
 import { documentKind, TelegramClient, validateTelegramApiUrl } from './client.js';
 import { createTelegramDisplayProjector, telegramDisplayProjector, telegramOutgoingMessage } from './display.js';
@@ -29,8 +28,8 @@ export interface TelegramSettings {
 
 export interface TelegramAppDeps {
   readonly fetcher?: typeof fetch;
-  /** Optional Store reference for seamless legacy `adapter:telegram:<accountId>:*` cursor continuity after migration. */
-  readonly store?: Store;
+  /** Optional legacy Store override for `adapter:telegram:<accountId>:*` fallback in isolated tests (runtime uses `ctx.history.legacySetting`). */
+  readonly store?: { setting<T>(key: string, fallback?: T): T | undefined };
   /** Optional default token env override (used when AppContext.tokenEnv is absent in standalone tests). */
   readonly tokenEnv?: string;
   /** Optional per-instance token env resolver (used when AppContext.tokenEnv is absent in standalone tests). */
@@ -75,6 +74,7 @@ export const TELEGRAM_MANIFEST: AppManifest = {
         type: 'string',
         minLength: 1,
         pattern: '^https?://',
+        format: 'http-url',
         title: 'API Base URL',
         description: 'Telegram Bot API base URL (defaults to https://api.telegram.org).',
       },
@@ -190,6 +190,12 @@ export function createTelegramApp(deps?: TelegramAppDeps): AppDefinition {
         if (deps?.store) {
           const legacy = deps.store.setting<T | undefined>(`${legacyPrefix}${key}`, undefined);
           if (legacy !== undefined) return structuredClone(legacy);
+        }
+        try {
+          const legacy = ctx.history.legacySetting<T>(`${legacyPrefix}${key}`);
+          if (legacy !== undefined) return legacy;
+        } catch {
+          /* ignore during shutdown */
         }
         return fallback;
       };
@@ -454,7 +460,12 @@ export function createTelegramApp(deps?: TelegramAppDeps): AppDefinition {
   });
 }
 
-export function createTelegramRegistration(deps?: TelegramAppDeps): BuiltinAppRegistration {
+export function createTelegramRegistration(deps?: TelegramAppDeps): {
+  manifest: AppManifest;
+  catalog: () => AppCatalogFile;
+  definition: () => AppDefinition;
+  directory: string;
+} {
   return {
     manifest: TELEGRAM_MANIFEST,
     catalog: () => loadTelegramStaticCatalog(),

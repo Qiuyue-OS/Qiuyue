@@ -6,7 +6,7 @@ B 站、小红书、音乐与歌词以及自定义语音合成都是同一个数
 
 ## 启用
 
-可选外部应用的源码都在 `packages/` 下（`bilibili`、`xiaohongshu`、`music`、`voice-tts`），全部支持多实例（`multiInstance: true`）、可热重载（`reload: "hot"`）且默认关闭（`defaultEnabled: false`）。原外部 Discord 包现已内置预装进 `src/apps/discord/`，多后端联网搜索已整合进内置 `src/apps/web-search/`，配置与权限见[应用与账号说明](apps.zh.md)。这些外部应用不在核心内置清单里，不安装就不会出现在工具或生活活动中。
+线上生活与媒体应用源码均在 `packages/` 下（`bilibili`、`xiaohongshu`、`music`、`voice-tts`），全部支持多实例（`multiInstance: true`）、可热重载（`reload: "hot"`）且默认关闭（`defaultEnabled: false`），可通过 `npm run app:install -- <id>` 安装到 `apps/`。多后端联网搜索已整合进内置 `src/apps/web-search/`，聊天平台应用（`discord`、`telegram`、`snowluma`）同样位于 `packages/` 下，配置与权限见[应用与账号说明](apps.zh.md)。这些外部应用不在核心内置清单里，不安装就不会出现在工具或生活活动中。
 
 先单独构建外部应用：
 

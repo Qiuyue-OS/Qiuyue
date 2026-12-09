@@ -1,6 +1,6 @@
 import { readFile, stat } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
-import { ActionNotDispatchedError, NativeApiError } from '../../app-sdk.js';
+import { ActionNotDispatchedError, NativeApiError } from '../../src/app-sdk.js';
 
 const MAX_IMAGE_BYTES = 5_000_000;
 const MAX_RESPONSE_BYTES = 32_000_000;

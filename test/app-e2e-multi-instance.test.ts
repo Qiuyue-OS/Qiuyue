@@ -10,7 +10,7 @@ import { ActionNotDispatchedError } from '../src/app-sdk.js';
 import { AppHost } from '../src/app-host.js';
 import { AppManager, type AppInstanceConfig } from '../src/app-manager.js';
 import { AppRegistry } from '../src/app-registry.js';
-import { createDiscordRegistration } from '../src/apps/discord/index.js';
+import { createDiscordRegistration } from '../packages/discord/index.js';
 import { createMockQqRegistration } from './mock-qq-app.js';
 import { Store } from '../src/store.js';
 import { ToolRuntime, type ThoughtContext } from '../src/tool-runtime.js';
@@ -768,10 +768,10 @@ test('E2E multi-instance: dual Bilibili accounts isolate cookies, permissions, s
   );
 });
 
-test('E2E ADR-0020 static discovery: all 4 external app packages validate app.json + catalog.json without executing index.mjs', async t => {
-  assert.deepEqual([...APPS].sort(), ['bilibili', 'music', 'voice-tts', 'xiaohongshu']);
+test('E2E ADR-0020 static discovery: all 6 self-contained external app packages validate app.json + catalog.json without executing index.mjs', async t => {
+  assert.deepEqual([...APPS].sort(), ['bilibili', 'discord', 'music', 'telegram', 'voice-tts', 'xiaohongshu']);
 
-  // Build all 4 packages into a fresh directory via packages/build.mjs (exact output/apps/<id>/ layout).
+  // Build all 6 self-contained packages into a fresh directory via packages/build.mjs (exact output/apps/<id>/ layout).
   const dir = tempDir(t, 'qiuyue-e2e-static-');
   const appsDir = join(dir, 'apps');
   for (const id of APPS) {
@@ -791,32 +791,59 @@ test('E2E ADR-0020 static discovery: all 4 external app packages validate app.js
   }
 
   const registry = new AppRegistry({ appsDirectory: appsDir });
-  assert.deepEqual(registry.diagnostics(), [], 'all 4 external packages must validate cleanly with zero diagnostics');
+  assert.deepEqual(registry.diagnostics(), [], 'all 6 self-contained external packages must validate cleanly with zero diagnostics');
 
   const expectedSpecs: Record<string, {
     category: string;
+    reload: 'hot' | 'restart';
+    essential: boolean;
     accountPlatform?: string;
     defaultTokenEnv?: string;
-    ops: string[];
+    ops?: string[];
+    minOps?: number;
   }> = {
+    discord: {
+      category: 'chat',
+      reload: 'restart',
+      essential: true,
+      accountPlatform: 'discord',
+      defaultTokenEnv: 'DISCORD_BOT_TOKEN',
+      minOps: 40,
+    },
+    telegram: {
+      category: 'chat',
+      reload: 'restart',
+      essential: true,
+      accountPlatform: 'telegram',
+      defaultTokenEnv: 'TELEGRAM_BOT_TOKEN',
+      minOps: 150,
+    },
     bilibili: {
       category: 'social',
+      reload: 'hot',
+      essential: false,
       accountPlatform: 'bilibili',
       defaultTokenEnv: 'BILIBILI_COOKIE',
       ops: ['browse', 'following', 'read', 'history', 'keep', 'like', 'share'],
     },
     xiaohongshu: {
       category: 'social',
+      reload: 'hot',
+      essential: false,
       accountPlatform: 'xiaohongshu',
       defaultTokenEnv: 'XIAOHONGSHU_TOKEN',
       ops: ['browse', 'read', 'history', 'keep', 'like', 'share'],
     },
     music: {
       category: 'social',
+      reload: 'hot',
+      essential: false,
       ops: ['search', 'read', 'history', 'keep', 'share'],
     },
     'voice-tts': {
       category: 'creative',
+      reload: 'hot',
+      essential: false,
       ops: ['speak', 'library', 'send'],
     },
   };
@@ -828,28 +855,38 @@ test('E2E ADR-0020 static discovery: all 4 external app packages validate app.js
     assert.equal(entry.manifest.apiVersion, 3);
     assert.equal(entry.manifest.category, spec.category);
     assert.equal(entry.traits.multiInstance, true);
-    assert.equal(entry.traits.reload, 'hot');
-    assert.equal(entry.traits.essential, false);
+    assert.equal(entry.traits.reload, spec.reload);
+    assert.equal(entry.traits.essential, spec.essential);
     assert.equal(entry.traits.account?.platform, spec.accountPlatform);
     assert.equal(entry.traits.account?.defaultTokenEnv, spec.defaultTokenEnv);
 
     const catalog = registry.catalog(id);
     assert.ok(catalog, `${id} must expose a validated static catalog.json`);
-    assert.deepEqual(
-      catalog.actions.map(action => action.name),
-      spec.ops,
-      `${id} catalog actions must use streamlined bare operation names without redundant prefix`,
-    );
+    if (spec.ops) {
+      assert.deepEqual(
+        catalog.actions.map(action => action.name),
+        spec.ops,
+        `${id} catalog actions must use streamlined bare operation names without redundant prefix`,
+      );
+    } else if (spec.minOps !== undefined) {
+      assert.ok(catalog.actions.length >= spec.minOps, `${id} catalog should expose at least ${spec.minOps} actions`);
+    }
     const opSet = new Set(catalog.actions.map(action => action.name));
     for (const action of catalog.actions) {
-      assert.ok(typeof action.category === 'string' && action.category.trim().length > 0);
-      assert.ok(typeof action.summary === 'string' && action.summary.trim().length > 0);
+      if (spec.ops || action.category !== undefined) {
+        assert.ok(typeof action.category === 'string' && action.category.trim().length > 0);
+      }
+      if (spec.ops || action.summary !== undefined) {
+        assert.ok(typeof action.summary === 'string' && action.summary.trim().length > 0);
+      }
       assert.equal(typeof action.readOnly, 'boolean');
       assert.equal(action.inputSchema.type, 'object');
     }
-    assert.ok(Array.isArray(catalog.frequent));
-    for (const frequent of catalog.frequent) {
-      assert.ok(opSet.has(frequent), `${id} frequent op "${frequent}" must exist in catalog actions`);
+    if (spec.ops || catalog.frequent !== undefined) {
+      assert.ok(Array.isArray(catalog.frequent));
+      for (const frequent of catalog.frequent) {
+        assert.ok(opSet.has(frequent), `${id} frequent op "${frequent}" must exist in catalog actions`);
+      }
     }
   }
 

@@ -1437,15 +1437,14 @@ test('web-search calls mock search endpoint with credential from ctx.credential 
   }
 });
 
-test('createStaticBuiltinRegistrations registers all 6 built-in apps offline with valid catalogs', () => {
+test('createStaticBuiltinRegistrations registers all 4 platform-neutral built-in apps offline', () => {
   const registry = new AppRegistry({ builtins: createStaticBuiltinRegistrations() });
   assert.deepEqual(registry.diagnostics(), []);
   assert.deepEqual(
     registry.list().map(entry => entry.id),
     [...BUILTIN_APP_IDS],
   );
-  assert.ok((registry.get('telegram')?.catalog?.actions.length ?? 0) > 100);
-  assert.ok((registry.get('discord')?.catalog?.actions.length ?? 0) >= 40);
+  assert.equal(BUILTIN_APP_IDS.length, 4);
   for (const id of BUILTIN_APP_IDS) {
     assert.equal(registry.get(id)?.origin, 'builtin');
     assert.equal(registry.get(id)?.manifest.apiVersion, 3);

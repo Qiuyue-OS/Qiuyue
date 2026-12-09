@@ -2,7 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { displayImageUrl } from '../src/display-message.js';
 import { outgoingMessage } from '../src/apps/index.js';
+import { discordDisplayProjector } from '../packages/discord/index.js';
+import { telegramDisplayProjector } from '../packages/telegram/index.js';
 import { Monitor } from '../src/monitor.js';
+
+const chatProjectors = [discordDisplayProjector, telegramDisplayProjector];
 import { Store } from '../src/store.js';
 import { config } from './helpers.js';
 import { feedItems as browserFeedItems, presentItem as browserPresentItem, imageUrl } from '../src/webui/public/feed-model.js';
@@ -15,7 +19,7 @@ const item = (overrides: Record<string, unknown> = {}) => ({ id: 'event', at: 10
 
 test('live and restored messages retain ordered text, quotes and image URLs without carrying image bytes', () => {
   const cfg = config(), store = new Store(':memory:');
-  const monitor = new Monitor(cfg, store, 2000, name => name === cfg.model.apiKeyEnv ? 'display-secret' : undefined);
+  const monitor = new Monitor(cfg, store, 2000, name => name === cfg.model.apiKeyEnv ? 'display-secret' : undefined, { projectors: () => chatProjectors });
   try {
     const event = store.receive({
       key: 'discord:disp:1',
@@ -58,13 +62,13 @@ test('live and restored messages retain ordered text, quotes and image URLs with
     assert.equal(live.message?.parts[2]?.url, 'https://cdn.discordapp.com/attachments/1/2/photo.png');
     assert.equal(live.message?.parts[1]?.text, 'Look at this <REDACTED>');
     assert.ok(!JSON.stringify(live).includes('private-image-bytes'));
-    const restored = new Monitor(cfg, store, 2000, name => name === cfg.model.apiKeyEnv ? 'display-secret' : undefined);
+    const restored = new Monitor(cfg, store, 2000, name => name === cfg.model.apiKeyEnv ? 'display-secret' : undefined, { projectors: () => chatProjectors });
     try { assert.deepEqual(project(restored).message, live.message); } finally { restored.close(); }
   } finally { monitor.close(); store.close(); }
 });
 
 test('outgoing messages preserve unknown and failed outcomes in the browser projection', () => {
-  const cfg = config(), store = new Store(':memory:'), monitor = new Monitor(cfg, store);
+  const cfg = config(), store = new Store(':memory:'), monitor = new Monitor(cfg, store, 2000, () => undefined, { projectors: () => chatProjectors });
   try {
     const action = store.beginAction('send', 'tg_main__sendPhoto', { chat_id: -100123, caption: 'Hello', photo: 'https://example.com/a.png' }, []).action;
     for (const state of ['pending', 'unknown', 'failed', 'success'] as const) {
@@ -83,9 +87,9 @@ test('media projections reject local files, executable URLs, embedded credential
   }
   assert.equal(imageUrl('/api/gallery/drawing%3Aabc-123/image'), '/api/gallery/drawing%3Aabc-123/image');
   assert.equal(displayImageUrl('drawing:abc-123'), '/api/gallery/drawing%3Aabc-123/image');
-  assert.equal(outgoingMessage('telegram_main__sendMessage', { text: 'Hello' })?.parts[0]?.text, 'Hello');
-  assert.equal(outgoingMessage('discord_main__createMessage', { channel_id: '100', content: 'Hi Discord' })?.parts[0]?.text, 'Hi Discord');
-  assert.equal(outgoingMessage('telegram_main__getMe', { message: 'Not a send' }), undefined);
+  assert.equal(outgoingMessage('telegram_main__sendMessage', { text: 'Hello' }, chatProjectors)?.parts[0]?.text, 'Hello');
+  assert.equal(outgoingMessage('discord_main__createMessage', { channel_id: '100', content: 'Hi Discord' }, chatProjectors)?.parts[0]?.text, 'Hi Discord');
+  assert.equal(outgoingMessage('telegram_main__getMe', { message: 'Not a send' }, chatProjectors), undefined);
 });
 
 test('the feed uses occurrence time, keeps failures visible, and filters routine records without losing details', () => {
@@ -110,7 +114,7 @@ test('life event summaries describe structured facts and model prose is never pr
 test('Telegram incoming and outgoing messages project through adapter display hooks, and custom projector URLs are sanitized', () => {
   const cfg = config(), store = new Store(':memory:');
   const monitor = new Monitor(cfg, store, 2000, () => undefined, {
-    projectors: () => [{
+    projectors: () => [...chatProjectors, {
       platform: 'custom',
       projectEvent: event => ({
         sender: 'ExtUser',

@@ -1,7 +1,7 @@
 import { readFile, stat } from 'node:fs/promises';
 import { basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ActionNotDispatchedError, NativeApiError } from '../../app-sdk.js';
+import { ActionNotDispatchedError, NativeApiError } from '../../src/app-sdk.js';
 import { DISCORD_OPERATION_MAP, type DiscordOperationSpec } from './catalog.js';
 
 const USER_AGENT = 'DiscordBot (https://github.com/qiuyue-digital-life, 1.0.0)';

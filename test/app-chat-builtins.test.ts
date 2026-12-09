@@ -2,7 +2,7 @@ import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { once } from 'node:events';
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -19,6 +19,9 @@ import {
   validateSettings,
 } from '../src/app-manifest.js';
 import { AppRegistry } from '../src/app-registry.js';
+import { loadExternalAppModule } from '../src/app-loader.js';
+import { packageApp } from '../packages/build.mjs';
+import { installApp } from '../scripts/install-app.mjs';
 import { AppHost } from '../src/app-host.js';
 import { AppManager, type AppsRuntimeConfig } from '../src/app-manager.js';
 import { projectActionDisplay, projectEventDisplay } from '../src/display-message.js';
@@ -30,7 +33,7 @@ import {
   loadTelegramStaticCatalog,
   TELEGRAM_MANIFEST,
   TelegramClient,
-} from '../src/apps/telegram/index.js';
+} from '../packages/telegram/index.js';
 import {
   createDiscordRegistration,
   DISCORD_API_VERSION,
@@ -38,7 +41,7 @@ import {
   DISCORD_MANIFEST,
   DISCORD_OPERATIONS,
   loadDiscordStaticCatalog,
-} from '../src/apps/discord/index.js';
+} from '../packages/discord/index.js';
 import { config as makeBaseConfig } from './helpers.js';
 
 const DISCORD_MAIN_ID = '1234567890123456789';
@@ -327,7 +330,7 @@ test('TELEGRAM_MANIFEST and DISCORD_MANIFEST plus static catalogs validate offli
   const sendMediaGroup = tgCatalog.actions.find(a => a.name === 'sendMediaGroup')!;
   assert.equal(Check(sendMediaGroup.inputSchema as any, { chat_id: '-100123', media: [{ type: 'photo', media: { file: '/tmp/photo.png' }, caption: 'ok' }] }), true);
   assert.equal(Check(sendMediaGroup.inputSchema as any, { chat_id: '-100123', media: [{ type: 'not_real', media: 'id' }] }), false);
-  assert.equal(loadAppCatalogFromFile(fileURLToPath(new URL('../src/apps/telegram/catalog.json', import.meta.url))).actions.length, 187);
+  assert.equal(loadAppCatalogFromFile(fileURLToPath(new URL('../packages/telegram/catalog.json', import.meta.url))).actions.length, 187);
 
   // Verify static Discord catalog.json matches DISCORD_OPERATIONS & DISCORD_FREQUENT_OPERATIONS
   const dcCatalog = registry.catalog('discord')!;
@@ -337,7 +340,7 @@ test('TELEGRAM_MANIFEST and DISCORD_MANIFEST plus static catalogs validate offli
   assert.deepEqual(dcCatalog.actions.map(a => a.name), DISCORD_OPERATIONS.map(op => op.name));
   assert.deepEqual(dcCatalog.frequent, DISCORD_FREQUENT_OPERATIONS);
   assert.ok(dcCatalog.actions.every(a => typeof a.category === 'string' && a.category.length > 0));
-  assert.equal(loadAppCatalogFromFile(fileURLToPath(new URL('../src/apps/discord/catalog.json', import.meta.url))).actions.length, 44);
+  assert.equal(loadAppCatalogFromFile(fileURLToPath(new URL('../packages/discord/catalog.json', import.meta.url))).actions.length, 44);
   assert.equal(loadDiscordStaticCatalog().actions.length, 44);
   assert.equal(loadTelegramStaticCatalog().actions.length, 187);
 
@@ -380,15 +383,95 @@ test('accountIdPattern accepts 64-bit Discord Snowflakes and valid Telegram IDs,
   }
 });
 
-test('built-in chat apps have zero imports from legacy src/adapters/*, src/plugins/*, or packages/*', () => {
+test('packaged chat apps (discord and telegram) strictly import only app-sdk, node:*, and relative modules', () => {
+  const importPattern = /(?:import|export)\s+(?:type\s+)?(?:[\s\S]*?\s+from\s+)?['"]([^'"]+)['"]|import\(\s*['"]([^'"]+)['"]\s*\)/g;
   for (const dirName of ['telegram', 'discord']) {
-    const dir = fileURLToPath(new URL(`../src/apps/${dirName}/`, import.meta.url));
+    const dir = fileURLToPath(new URL(`../packages/${dirName}/`, import.meta.url));
     for (const file of readdirSync(dir)) {
       if (!file.endsWith('.ts')) continue;
       const content = readFileSync(join(dir, file), 'utf8');
-      assert.doesNotMatch(content, /from\s+['"][^'"]*(?:adapters|plugins|packages)\//, `${dirName}/${file} must not import legacy paths`);
+      for (const match of content.matchAll(importPattern)) {
+        const spec = match[1] ?? match[2] ?? '';
+        const allowed = spec === '../../src/app-sdk.js' || spec.startsWith('node:') || spec.startsWith('./');
+        assert.ok(allowed, `packages/${dirName}/${file} has disallowed import "${spec}"`);
+      }
     }
   }
+});
+
+test('packageApp builds discord and telegram as external SDK v3 bundles that discover offline and load cleanly', async t => {
+  const dir = makeTempDir('qiuyue-chat-pkg-');
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const appsDir = join(dir, 'apps');
+
+  for (const id of ['discord', 'telegram']) {
+    const outDir = join(appsDir, id);
+    await packageApp(id, outDir);
+    assert.ok(existsSync(join(outDir, 'index.mjs')), `${id}/index.mjs missing`);
+    assert.ok(existsSync(join(outDir, 'app.json')), `${id}/app.json missing`);
+    assert.ok(existsSync(join(outDir, 'catalog.json')), `${id}/catalog.json missing`);
+    if (id === 'telegram') {
+      assert.ok(existsSync(join(outDir, 'LICENSE')), 'telegram/LICENSE must be preserved in packaged output');
+    }
+  }
+
+  const registry = new AppRegistry({ appsDirectory: appsDir });
+  assert.deepEqual(registry.diagnostics(), []);
+  for (const id of ['discord', 'telegram']) {
+    const entry = registry.get(id);
+    assert.ok(entry, `${id} should be discovered`);
+    assert.equal(entry.origin, 'external');
+    assert.equal(entry.manifest.apiVersion, 3);
+    assert.equal(entry.manifest.category, 'chat');
+    assert.equal(entry.traits.multiInstance, true);
+    assert.equal(entry.traits.reload, 'restart');
+    assert.equal(entry.traits.essential, true);
+
+    const loaded = await loadExternalAppModule(id, join(appsDir, id), new AbortController().signal);
+    try {
+      assert.equal(loaded.definition.id, id);
+      assert.equal(loaded.definition.apiVersion, 3);
+      assert.equal(typeof loaded.definition.setup, 'function');
+    } finally {
+      loaded.cleanup();
+    }
+  }
+});
+
+test('installApp safely installs and overwrites in place, cleans stale files, preserves caches, and rejects symlinks', async t => {
+  const dir = makeTempDir('qiuyue-install-app-');
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const appsDir = join(dir, 'apps');
+
+  const first = await installApp('telegram', { appsDir, outputDir: join(dir, 'output', 'telegram') });
+  const targetDir = first.targetDir;
+  assert.equal(targetDir, join(appsDir, 'telegram'));
+  assert.ok(existsSync(join(targetDir, 'index.mjs')));
+  assert.ok(existsSync(join(targetDir, 'app.json')));
+  assert.ok(existsSync(join(targetDir, 'catalog.json')));
+  assert.ok(existsSync(join(targetDir, 'LICENSE')));
+
+  // Seed a stale file alongside preserved runtime directories.
+  writeFileSync(join(targetDir, 'stale.txt'), 'remove-me');
+  mkdirSync(join(targetDir, 'node_modules', 'dummy'), { recursive: true });
+  writeFileSync(join(targetDir, 'node_modules', 'dummy', 'marker.txt'), 'keep-nm');
+  mkdirSync(join(targetDir, '.qiuyue-cache', 'snap'), { recursive: true });
+  writeFileSync(join(targetDir, '.qiuyue-cache', 'snap', 'marker.txt'), 'keep-cache');
+
+  // Re-installing over an existing directory must stay flat (no telegram/telegram/), clean stale files, and preserve caches.
+  await installApp('telegram', { appsDir, outputDir: join(dir, 'output', 'telegram') });
+  assert.equal(existsSync(join(targetDir, 'telegram')), false, 're-install must not nest apps/telegram/telegram');
+  assert.equal(existsSync(join(targetDir, 'stale.txt')), false, 're-install must remove stale files');
+  assert.equal(readFileSync(join(targetDir, 'node_modules', 'dummy', 'marker.txt'), 'utf8'), 'keep-nm');
+  assert.equal(readFileSync(join(targetDir, '.qiuyue-cache', 'snap', 'marker.txt'), 'utf8'), 'keep-cache');
+
+  // Symlink target directory must be refused cleanly.
+  const realDir = join(dir, 'outside');
+  mkdirSync(realDir, { recursive: true });
+  const linkTarget = join(appsDir, 'discord');
+  symlinkSync(realDir, linkTarget, 'dir');
+  assert.equal(lstatSync(linkTarget).isSymbolicLink(), true);
+  await assert.rejects(() => installApp('discord', { appsDir, outputDir: join(dir, 'output', 'discord') }), /symlink/i);
 });
 
 // ============================================================================

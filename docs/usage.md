@@ -12,7 +12,7 @@ After the first-start steps in the README, use this guide for configuration and 
 - [Management page](#management-page)
 - [Gallery](#gallery)
 - [Apps and migration](#apps-and-migration)
-- [Optional SnowLuma catalog](#optional-snowluma-catalog)
+- [SnowLuma catalog](#snowluma-catalog)
 
 ## Credentials and interface language
 
@@ -186,12 +186,12 @@ The catalog is the source of gallery entries. Startup recovers tracked, interrup
 
 All built-in and external platforms and capabilities live under four top-level keys in `config.json`: `appsDirectory` (default `"apps"`), `appsDataDirectory` (default `"data/apps"`), `appReloadTimeoutMs` (default `120000`), and `apps`.
 
-- **Pre-installed built-in apps (6):** `discord` (64-bit Snowflake `accountId`), `telegram`, `drawing`, `gallery`, `web-reader`, and `web-search`.
-- **Optional external apps:** `bilibili`, `xiaohongshu`, `music`, and `voice-tts` in `packages/` (build with `npm run build:apps` → `output/apps/<id>/` and copy into `apps/<id>/`), plus the isolated optional QQ package [`packages/snowluma/`](../packages/snowluma/) with its own `package.json` outside default `npm ci` ([ADR-0032](adr/0032-extract-snowluma-as-optional-external-app.md)).
-- **Offline migration:** Existing installations using legacy `adapters`, `plugins`, `extensions`, `web`, `drawing`, or `snowluma` top-level keys must stop the daemon and WebUI (install `apps/snowluma/` first if migrating a legacy `snowluma` config), preview with `npm run dev -- apps migrate --dry-run --config config.json`, and run `npm run dev -- apps migrate --config config.json` before starting the new version (creating `0600` backups and preserving SQLite history).
+- **Pre-installed built-in apps (4):** `drawing`, `gallery`, `web-reader`, and `web-search` ([ADR-0033](adr/0033-move-all-chat-apps-to-packages.md)).
+- **Installable app packages (`packages/`):** Chat platforms (`discord`, `telegram`, `snowluma`) and online-life/media apps (`bilibili`, `xiaohongshu`, `music`, `voice-tts`). Install any combination into `apps/` with `npm run app:install -- <id...>` (use `--list` to inspect all packages; `--dir <path>` for a custom `appsDirectory`). `packages/snowluma/` isolates its `@snowluma/sdk` dependency and local API catalog outside root `package.json` ([ADR-0032](adr/0032-extract-snowluma-as-optional-external-app.md)).
+- **Offline migration:** Existing installations using legacy `adapters`, `plugins`, `extensions`, `web`, `drawing`, or `snowluma` top-level keys must stop the daemon and WebUI, install whichever chat packages (`discord`, `telegram`, `snowluma`) the legacy config references into `apps/`, preview with `npm run dev -- apps migrate --dry-run --config config.json`, and run `npm run dev -- apps migrate --config config.json` before starting the new version (creating `0600` backups and preserving SQLite history).
 
 See [Apps](apps.md) for full configuration, tool naming, permissions, SDK v3 authoring, and [offline migration](apps.md#offline-migration); see [Online life](online-life.md) for Bilibili, Xiaohongshu, Music, Voice TTS, and built-in multi-provider web search details.
 
-## Optional SnowLuma catalog
+## SnowLuma catalog
 
-Only needed if you opt in to the isolated external `snowluma` (QQ) package under [`packages/snowluma/`](../packages/snowluma/): run `npm --prefix packages/snowluma install && npm --prefix packages/snowluma run sync && npm --prefix packages/snowluma run build` to install `@snowluma/sdk` privately inside that package, prepare the pinned QQ API catalog and its license in `.qiuyue-cache/snowluma/` (outside Git), and build `output/apps/snowluma/`. `QIUYUE_SNOWLUMA_CATALOG` can point to a separately prepared catalog file. Default `npm ci`, Discord-only or Telegram-only configurations, and offline `models eval` require neither `@snowluma/sdk` nor this catalog.
+Only needed when using the `snowluma` (QQ) package under [`packages/snowluma/`](../packages/snowluma/): `npm run app:install -- snowluma` installs `@snowluma/sdk` privately inside that package, downloads the pinned QQ API catalog and its license into gitignored `.qiuyue-cache/snowluma/`, builds `output/apps/snowluma/`, and deploys it safely into `apps/snowluma/`. Set `QIUYUE_SNOWLUMA_CATALOG` to reuse an existing local catalog file (see [`packages/snowluma/README.md`](../packages/snowluma/README.md)). Default `npm ci`, other chat platforms, and offline `models eval` require neither `@snowluma/sdk` nor this catalog.

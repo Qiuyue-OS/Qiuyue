@@ -40,7 +40,7 @@ const actions = methods.map(({ name, summary }) => {
   return { name, summary, inputSchema, readOnly: name.startsWith('get') && name !== 'getUpdates', invariants: name === 'getUpdates' ? ['Calling getUpdates controls the update offset and may acknowledge pending updates. The adapter serializes it with background polling.'] : [] };
 });
 const result = { source: { name: '@grammyjs/types', repository: 'https://github.com/grammyjs/types', package: '@grammyjs/types', version: pkg.version, license: 'MIT', coverage: 'Every ApiMethods member in @grammyjs/types 5.0.0, including deprecated aliases.' }, definitions: Object.fromEntries(Object.entries(definitions).sort(([a], [b]) => a.localeCompare(b, 'en'))), actions };
-mkdirSync(new URL('../src/apps/telegram/', import.meta.url), { recursive: true });
-writeFileSync(new URL('../src/apps/telegram/LICENSE', import.meta.url), readFileSync(new URL('../node_modules/@grammyjs/types/LICENSE', import.meta.url)));
-writeFileSync(new URL('../src/apps/telegram/catalog.json', import.meta.url), JSON.stringify(result, null, 2) + '\n');
+mkdirSync(new URL('../packages/telegram/', import.meta.url), { recursive: true });
+writeFileSync(new URL('../packages/telegram/LICENSE', import.meta.url), readFileSync(new URL('../node_modules/@grammyjs/types/LICENSE', import.meta.url)));
+writeFileSync(new URL('../packages/telegram/catalog.json', import.meta.url), JSON.stringify(result, null, 2) + '\n');
 console.log(`Telegram ${pkg.version}: ${actions.length} native tools.`);

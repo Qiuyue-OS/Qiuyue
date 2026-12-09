@@ -4,6 +4,8 @@ import { AppHost, createAppInstanceSync, type AppRuntimeInstance } from '../src/
 import { AppRegistry } from '../src/app-registry.js';
 import type { AppDefinition, AppPublishEvent } from '../src/app-sdk.js';
 import { createBuiltinAppRegistrations, type BuiltinAppRuntimeDeps } from '../src/apps/index.js';
+import { createDiscordRegistration, DISCORD_MANIFEST } from '../packages/discord/index.js';
+import { createTelegramRegistration, TELEGRAM_MANIFEST } from '../packages/telegram/index.js';
 import {
   MOCK_QQ_ACTION_NAMES,
   createMockQqApp,
@@ -28,7 +30,22 @@ export function config() {
   const value = loadConfig(new URL('../config.example.json', import.meta.url).pathname);
   // Prompt-pressure fixtures must not depend on the length of the editable example persona.
   value.persona = 'Qiuyue, a virtual singer with her own interests and daily life.';
-  value.apps.discord_main!.enabled = false;
+  value.apps.discord_main = {
+    app: 'discord',
+    enabled: false,
+    accountId: '1234567890123456789',
+    tokenEnv: 'DISCORD_BOT_TOKEN',
+    tools: { allow: '*', deny: ['bulkDeleteMessages', 'deleteMessage', 'createWebhook', 'executeWebhook'] },
+    settings: structuredClone(DISCORD_MANIFEST.defaults ?? {}),
+  };
+  value.apps.telegram_main = {
+    app: 'telegram',
+    enabled: false,
+    accountId: '123456789',
+    tokenEnv: 'TELEGRAM_BOT_TOKEN',
+    tools: { allow: '*', deny: ['deleteMessage', 'deleteMessages', 'banChatMember', 'logOut', 'close', 'setWebhook', 'deleteWebhook'] },
+    settings: structuredClone(TELEGRAM_MANIFEST.defaults ?? {}),
+  };
   value.apps.qq_main = {
     app: 'snowluma',
     enabled: true,
@@ -318,6 +335,8 @@ export function createPlugins(
       defaultGalleryDir: () => resolveDefaultGalleryDirectory(cfg),
       ...extraDeps,
     }),
+    createDiscordRegistration({ store }),
+    createTelegramRegistration({ store }),
     createMockQqRegistration(social ? { social } : {}),
   ];
   const registry = new AppRegistry({ builtins: registrations });

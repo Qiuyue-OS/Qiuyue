@@ -1,14 +1,15 @@
 /**
- * Unified registry entry point for all 6 built-in Apps (`src/apps/*`).
+ * Unified registry entry point for the 4 platform-neutral built-in Apps (`src/apps/*`).
  *
- * - `createStaticBuiltinRegistrations()` exposes pure offline manifests and static catalogs
- *   for `AppRegistry` (used by `validate`, `config.ts`, `inspectConfig`, and WebUI without
- *   requiring runtime dependencies or executing external code, ADR-0020).
- * - `createBuiltinAppRegistrations(deps)` wires all 6 built-in Apps with host runtime
- *   dependencies (`store`, `host`, `semantics`, `embedding`, `image`, `defaultGalleryDir`, etc.).
+ * - `createStaticBuiltinRegistrations()` exposes pure offline manifests for `AppRegistry`
+ *   (used by `validate`, `config.ts`, `inspectConfig`, and WebUI without requiring runtime
+ *   dependencies or executing external code, ADR-0020).
+ * - `createBuiltinAppRegistrations(deps)` wires the 4 built-in Apps (`drawing`, `gallery`,
+ *   `web-reader`, `web-search`) with host runtime dependencies.
  *
- * Optional QQ (`snowluma`) lives outside `src/apps/` in `packages/snowluma/` with its own
- * isolated package manifest so core installation carries zero `@snowluma/sdk` dependency (ADR-0032).
+ * All chat platform Apps (`discord`, `telegram`, `snowluma`) and online-life/media Apps
+ * (`bilibili`, `xiaohongshu`, `music`, `voice-tts`) live symmetrically under `packages/`
+ * and install via `npm run app:install -- <id>` (ADR-0033).
  */
 import { fileURLToPath } from 'node:url';
 import type { AppManifest } from '../app-sdk.js';
@@ -25,22 +26,6 @@ import type { ChatRecordFormatter } from '../record-format.js';
 import type { Store } from '../store.js';
 import type { ThoughtContext, ToolExtensions } from '../tool-runtime.js';
 import type { fetchImage, publicFetch } from '../web.js';
-import {
-  TELEGRAM_MANIFEST,
-  createTelegramRegistration,
-  loadTelegramStaticCatalog,
-  telegramChatRecordFormatter,
-  telegramDisplayProjector,
-  type TelegramAppDeps,
-} from './telegram/index.js';
-import {
-  DISCORD_MANIFEST,
-  createDiscordRegistration,
-  loadDiscordStaticCatalog,
-  discordChatRecordFormatter,
-  discordDisplayProjector,
-  type DiscordAppDeps,
-} from './discord/index.js';
 import {
   DRAWING_MANIFEST,
   createDrawingRegistration,
@@ -67,8 +52,6 @@ import {
 } from './web-search/index.js';
 
 export const BUILTIN_APP_IDS = [
-  'discord',
-  'telegram',
   'drawing',
   'gallery',
   'web-reader',
@@ -78,21 +61,16 @@ export const BUILTIN_APP_IDS = [
 export type BuiltinAppId = (typeof BUILTIN_APP_IDS)[number];
 
 export const BUILTIN_APP_MANIFESTS: Readonly<Record<BuiltinAppId, AppManifest>> = Object.freeze({
-  discord: DISCORD_MANIFEST,
-  telegram: TELEGRAM_MANIFEST,
   drawing: DRAWING_MANIFEST,
   gallery: GALLERY_MANIFEST,
   'web-reader': WEB_READER_MANIFEST,
   'web-search': WEB_SEARCH_MANIFEST,
 });
 
-/** Built-in display projectors for historical and live records across built-in chat apps. */
-export const builtinDisplayProjectors: readonly DisplayProjector[] = [
-  discordDisplayProjector,
-  telegramDisplayProjector,
-];
+/** Built-in display projectors; installed chat platform Apps register their own via `ctx.display(...)`. */
+export const builtinDisplayProjectors: readonly DisplayProjector[] = [];
 
-/** Project an outgoing action across the given display projectors (defaulting to built-in chat apps). */
+/** Project an outgoing action across the supplied display projectors. */
 export function outgoingMessage(
   kind: string,
   args: Record<string, unknown>,
@@ -106,27 +84,18 @@ export function outgoingMessage(
   ).message;
 }
 
-/** Built-in conversation record formatters for chat platforms shipped with the runtime. */
-export const builtinRecordFormatters: readonly ChatRecordFormatter[] = [
-  discordChatRecordFormatter,
-  telegramChatRecordFormatter,
-];
+/** Built-in conversation record formatters; installed chat platform Apps register their own via `ctx.recordFormatter(...)`. */
+export const builtinRecordFormatters: readonly ChatRecordFormatter[] = [];
 
 export {
-  TELEGRAM_MANIFEST,
-  DISCORD_MANIFEST,
   DRAWING_MANIFEST,
   GALLERY_MANIFEST,
   WEB_READER_MANIFEST,
   WEB_SEARCH_MANIFEST,
-  createTelegramRegistration,
-  createDiscordRegistration,
   createDrawingRegistration,
   createGalleryRegistration,
   createWebReaderRegistration,
   createWebSearchRegistration,
-  loadTelegramStaticCatalog,
-  loadDiscordStaticCatalog,
 };
 
 function staticOnlyDefinition(id: BuiltinAppId): () => never {
@@ -139,22 +108,10 @@ function staticOnlyDefinition(id: BuiltinAppId): () => never {
 
 /**
  * Pure offline built-in registrations for `AppRegistry` (ADR-0020).
- * Reads only static manifests and static JSON catalogs; requires zero runtime dependencies.
+ * Reads only static manifests; requires zero runtime dependencies.
  */
 export function createStaticBuiltinRegistrations(): BuiltinAppRegistration[] {
   return [
-    {
-      manifest: DISCORD_MANIFEST,
-      catalog: () => loadDiscordStaticCatalog(),
-      definition: staticOnlyDefinition('discord'),
-      directory: fileURLToPath(new URL('./discord/', import.meta.url)),
-    },
-    {
-      manifest: TELEGRAM_MANIFEST,
-      catalog: () => loadTelegramStaticCatalog(),
-      definition: staticOnlyDefinition('telegram'),
-      directory: fileURLToPath(new URL('./telegram/', import.meta.url)),
-    },
     {
       manifest: DRAWING_MANIFEST,
       definition: staticOnlyDefinition('drawing'),
@@ -220,8 +177,6 @@ export interface BuiltinAppRuntimeDeps {
   readonly onDrawingReady?: (controller: DrawingController) => void;
   readonly onGalleryReady?: (controller: GalleryController) => void;
   /** Optional per-app fine-grained overrides. */
-  readonly telegram?: Partial<TelegramAppDeps>;
-  readonly discord?: Partial<DiscordAppDeps>;
   readonly drawing?: Partial<DrawingAppDeps>;
   readonly gallery?: Partial<GalleryAppDeps>;
   readonly webReader?: Partial<WebReaderAppDeps>;
@@ -233,19 +188,9 @@ function isAppHost(host: AppHost | Pick<ToolExtensions, 'images'> | undefined): 
 }
 
 /**
- * Build full runtime registrations for all 6 built-in Apps wired to host dependencies.
+ * Build full runtime registrations for the 4 platform-neutral built-in Apps wired to host dependencies.
  */
 export function createBuiltinAppRegistrations(deps: BuiltinAppRuntimeDeps): BuiltinAppRegistration[] {
-  const telegramDeps: TelegramAppDeps = {
-    store: deps.store,
-    ...deps.telegram,
-  };
-
-  const discordDeps: DiscordAppDeps = {
-    store: deps.store,
-    ...deps.discord,
-  };
-
   const drawingDeps: DrawingAppDeps = {
     store: deps.store,
     ...(deps.baseDir !== undefined ? { baseDir: deps.baseDir } : {}),
@@ -287,8 +232,6 @@ export function createBuiltinAppRegistrations(deps: BuiltinAppRuntimeDeps): Buil
   };
 
   return [
-    createDiscordRegistration(discordDeps),
-    createTelegramRegistration(telegramDeps),
     {
       ...createDrawingRegistration(drawingDeps),
       directory: fileURLToPath(new URL('./drawing/', import.meta.url)),

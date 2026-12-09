@@ -6,7 +6,7 @@ Bilibili, Xiaohongshu, Music & Lyrics, and Custom Voice TTS are optional externa
 
 ## Enabling external apps
 
-Source packages live under `packages/` (`bilibili`, `xiaohongshu`, `music`, `voice-tts`). All declare `multiInstance: true`, `reload: "hot"`, and `defaultEnabled: false`. (Discord and multi-provider `web-search` are pre-installed built-in apps under `src/apps/`; see [Apps](apps.md).) External apps are absent from tools and life activities unless installed and enabled.
+Source packages live under `packages/` (`bilibili`, `xiaohongshu`, `music`, `voice-tts`). All declare `multiInstance: true`, `reload: "hot"`, and `defaultEnabled: false`, and can be installed into `apps/` with `npm run app:install -- <id>`. (Chat platform apps `discord`, `telegram`, and `snowluma` also live under `packages/`, while multi-provider `web-search` is built into `src/apps/web-search/`; see [Apps](apps.md).) External apps are absent from tools and life activities unless installed and enabled.
 
 Build external apps into standalone bundles:
 

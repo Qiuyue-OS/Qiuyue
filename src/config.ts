@@ -14,8 +14,6 @@ import { AppRegistry } from './app-registry.js';
 import type { AppInstanceConfig, AppInstanceEntryConfig, AppsRuntimeConfig } from './app-manager.js';
 import { LEGACY_CONFIG_KEYS } from './apps-migration.js';
 import { createStaticBuiltinRegistrations } from './apps/index.js';
-import { validateTelegramApiUrl } from './apps/telegram/client.js';
-import { validateApiBaseUrl as validateDiscordApiUrl, validateGatewayUrl as validateDiscordGatewayUrl } from './apps/discord/index.js';
 import {
   DEFAULT_DRAWING_DIR,
   DEFAULT_DRAWING_TOKEN_ENV,
@@ -289,11 +287,7 @@ function readApps(rawApps: unknown, registry: AppRegistry, base: string): Record
     }
 
     if (enabled) {
-      if (entry.id === 'telegram') validateTelegramApiUrl(typeof mergedSettings.url === 'string' ? mergedSettings.url : '');
-      else if (entry.id === 'discord') {
-        validateDiscordApiUrl(typeof mergedSettings.apiBaseUrl === 'string' ? mergedSettings.apiBaseUrl : '');
-        validateDiscordGatewayUrl(typeof mergedSettings.gatewayUrl === 'string' ? mergedSettings.gatewayUrl : '');
-      } else if (entry.id === 'drawing') {
+      if (entry.id === 'drawing') {
         validateDrawingEndpoint(mergedSettings.baseUrl, mergedSettings.model);
       } else if (entry.id === 'web-search') {
         const provider = typeof mergedSettings.provider === 'string' ? mergedSettings.provider : 'deepseek';

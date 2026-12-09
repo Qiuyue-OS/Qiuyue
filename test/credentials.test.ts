@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { Credentials, CredentialConflictError, appCredentialReferences, credentialNames, credentialPaths } from '../src/credentials.js';
 import { loadUiLanguage, ui } from '../src/ui-language.js';
 import { loadConfig } from '../src/config.js';
+import { installStaticPackageApp } from './packaged-apps.js';
 
 function fixture(work: (paths: ReturnType<typeof credentialPaths>) => void) {
   const dir = mkdtempSync(join(tmpdir(), 'qiuyue-credentials-'));
@@ -95,6 +96,8 @@ test('credential paths and interface language are ordinary validated configurati
   const dir = dirname(paths.file); const path = join(dir, 'config.json');
   const base = JSON.parse(readFileSync(new URL('../config.example.json', import.meta.url), 'utf8'));
   writeFileSync(join(dir, base.personaFile), 'Test persona');
+  installStaticPackageApp(join(dir, 'apps'), 'discord');
+  installStaticPackageApp(join(dir, 'apps'), 'telegram');
   const load = (extra: object) => { writeFileSync(path, JSON.stringify({ ...base, ...extra })); return loadConfig(path); };
   assert.equal(load({}).credentialsFile, paths.file);
   assert.equal(load({ credentialsFile: 'private/keys.json', uiLanguage: 'zh' }).credentialsFile, join(dir, 'private/keys.json'));
@@ -108,6 +111,8 @@ test('credential discovery covers core fields, built-in apps, and external SDK v
   const path = join(dir, 'config.json');
   const base = JSON.parse(readFileSync(new URL('../config.example.json', import.meta.url), 'utf8'));
   writeFileSync(join(dir, base.personaFile), 'Test persona');
+  installStaticPackageApp(join(dir, 'apps'), 'discord');
+  installStaticPackageApp(join(dir, 'apps'), 'telegram');
 
   const extDir = join(dir, 'apps', 'ext-media');
   mkdirSync(extDir, { recursive: true });
@@ -135,6 +140,8 @@ test('credential discovery covers core fields, built-in apps, and external SDK v
     ...base,
     apps: {
       ...base.apps,
+      discord_main: { app: 'discord', enabled: false, accountId: '1234567890123456789', tokenEnv: 'DISCORD_BOT_TOKEN' },
+      telegram_main: { app: 'telegram', enabled: false, accountId: '123456789', tokenEnv: 'TELEGRAM_BOT_TOKEN' },
       discord_alt: { app: 'discord', enabled: false, accountId: '987654321012345678', tokenEnv: 'DISCORD_ALT_TOKEN' },
       ext_one: { app: 'ext-media', enabled: true, settings: { apiKeyEnv: 'EXT_ONE_API_KEY' } },
       ext_two: { app: 'ext-media', enabled: false, tokenEnv: 'EXT_TWO_TOKEN', settings: { secondarySecretEnv: 'EXT_TWO_SECONDARY' } },

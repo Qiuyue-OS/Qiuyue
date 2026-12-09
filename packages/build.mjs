@@ -8,10 +8,43 @@ const APP_ID_PATTERN = /^[a-z][a-z0-9-]{0,63}$/;
 const VALID_CATEGORIES = new Set(['chat', 'social', 'creative', 'utility']);
 const VALID_RELOAD_MODES = new Set(['hot', 'restart']);
 
-export const APPS = Object.freeze(['bilibili', 'xiaohongshu', 'music', 'voice-tts']);
+export const CHAT_APPS = Object.freeze(['discord', 'telegram', 'snowluma']);
+export const APPS = Object.freeze(['discord', 'telegram', 'bilibili', 'xiaohongshu', 'music', 'voice-tts']);
 
 function isPlainObject(value) {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/** Return true when `packages/<id>/package.json` declares its own runtime npm dependencies. */
+export function hasIsolatedDependencies(id) {
+  const pkgPath = join(root, id, 'package.json');
+  if (!existsSync(pkgPath)) return false;
+  try {
+    const pkg = JSON.parse(readFileSync(pkgPath, 'utf8'));
+    return isPlainObject(pkg.dependencies) && Object.keys(pkg.dependencies).length > 0;
+  } catch {
+    return false;
+  }
+}
+
+/** List all App package IDs present under `packages/` (those carrying `app.json`). */
+export function listPackageApps({ includeIsolated = true } = {}) {
+  const order = [...APPS, ...CHAT_APPS];
+  return readdirSync(root, { withFileTypes: true })
+    .filter(entry =>
+      entry.isDirectory()
+      && existsSync(join(root, entry.name, 'app.json'))
+      && (includeIsolated || !hasIsolatedDependencies(entry.name)),
+    )
+    .map(entry => entry.name)
+    .sort((a, b) => {
+      const ia = order.indexOf(a);
+      const ib = order.indexOf(b);
+      if (ia >= 0 && ib >= 0) return ia - ib;
+      if (ia >= 0) return -1;
+      if (ib >= 0) return 1;
+      return a.localeCompare(b);
+    });
 }
 
 function validateManifestJson(rawText, expectedId) {
@@ -78,14 +111,30 @@ function validateCatalogJson(rawText, label) {
 }
 
 /**
- * Bundle an external SDK v3 App package (`index.mjs`, validated `app.json`, and optional `catalog.json`).
- * When `targetDir` is supplied, writes all bundled artifacts into `targetDir`.
+ * Bundle an external SDK v3 App package (`index.mjs`, validated `app.json`, optional `catalog.json` and `LICENSE`).
+ * Packages that provide their own `packages/<id>/build.mjs` (for isolated external runtime dependencies) are delegated to directly.
  */
-export async function packageApp(id, targetDir) {
+export async function packageApp(id, targetDir, options = {}) {
   if (typeof id !== 'string' || id === 'all' || !APP_ID_PATTERN.test(id)) {
     throw new Error(`Invalid app ID "${String(id)}".`);
   }
   const sourceDir = join(root, id);
+  const customBuilder = join(sourceDir, 'build.mjs');
+  if (existsSync(customBuilder)) {
+    const mod = await import(pathToFileURL(customBuilder).href);
+    const run = mod.buildApp ?? mod.default;
+    if (typeof run !== 'function') {
+      throw new Error(`packages/${id}/build.mjs must export buildApp(targetDir, options).`);
+    }
+    const destination = targetDir ?? resolve(root, '../output/apps', id);
+    await run(destination, options);
+    const files = {};
+    for (const entry of readdirSync(destination, { withFileTypes: true })) {
+      if (entry.isFile()) files[entry.name] = readFileSync(join(destination, entry.name), 'utf8');
+    }
+    return files;
+  }
+
   const manifestPath = join(sourceDir, 'app.json');
   const manifestText = readFileSync(manifestPath, 'utf8');
   const manifest = validateManifestJson(manifestText, id);
@@ -100,12 +149,16 @@ export async function packageApp(id, targetDir) {
     throw new Error(`packages/${id}/app.json declares catalogFile "${manifest.catalogFile}", which does not exist.`);
   }
 
+  const licensePath = join(sourceDir, 'LICENSE');
+  const licenseText = existsSync(licensePath) ? readFileSync(licensePath, 'utf8') : undefined;
+
   const result = await build({
     entryPoints: [join(sourceDir, 'index.ts')],
     bundle: true,
     platform: 'node',
     format: 'esm',
     target: 'node24',
+    external: ['node:*'],
     write: false,
   });
 
@@ -113,6 +166,7 @@ export async function packageApp(id, targetDir) {
     'index.mjs': result.outputFiles[0].text,
     'app.json': manifestText,
     ...(catalogText !== undefined ? { [catalogName]: catalogText } : {}),
+    ...(licenseText !== undefined ? { LICENSE: licenseText } : {}),
   };
 
   if (targetDir) {
@@ -127,28 +181,18 @@ export async function packageApp(id, targetDir) {
   return files;
 }
 
-export async function buildApp(id, directory) {
-  return packageApp(id, directory);
+export async function buildApp(id, directory, options) {
+  return packageApp(id, directory, options);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
-  const requested = process.argv.slice(2);
-  const ids = requested.length
-    ? requested
-    : readdirSync(root, { withFileTypes: true })
-        .filter(entry => entry.isDirectory() && entry.name !== 'snowluma' && existsSync(join(root, entry.name, 'app.json')))
-        .map(entry => entry.name)
-        .sort((a, b) => {
-          const ia = APPS.indexOf(a);
-          const ib = APPS.indexOf(b);
-          if (ia >= 0 && ib >= 0) return ia - ib;
-          if (ia >= 0) return -1;
-          if (ib >= 0) return 1;
-          return a.localeCompare(b);
-        });
+  const args = process.argv.slice(2);
+  const allowMissingCatalog = args.includes('--allow-missing-catalog');
+  const requested = args.filter(arg => !arg.startsWith('--'));
+  const ids = requested.length ? requested : listPackageApps({ includeIsolated: false });
   for (const id of ids) {
     const destination = resolve(root, '../output/apps', id);
-    await packageApp(id, destination);
+    await packageApp(id, destination, { allowMissingCatalog });
     console.log(`${id}: ${destination}`);
   }
 }

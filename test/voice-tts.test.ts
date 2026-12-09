@@ -9,7 +9,7 @@ import { AppHost } from '../src/app-host.js';
 import { AppManager } from '../src/app-manager.js';
 import { AppRegistry } from '../src/app-registry.js';
 import { createMockQqRegistration } from './mock-qq-app.js';
-import { createTelegramRegistration } from '../src/apps/telegram/index.js';
+import { createTelegramRegistration } from '../packages/telegram/index.js';
 import { createTools, forReview } from '../src/tools.js';
 import { Store } from '../src/store.js';
 import type { ThoughtContext } from '../src/tool-runtime.js';

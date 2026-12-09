@@ -200,6 +200,13 @@ async function main() {
     const appsCheck = appCredentials(config, credentials.get, registry);
     problems.push(...appsCheck.problems);
     warnings.push(...appsCheck.warnings);
+    const hasEnabledChat = Object.values(config.apps).some(entry => entry.enabled && registry.get(entry.app)?.manifest.category === 'chat');
+    if (!hasEnabledChat) {
+      warnings.push(ui(
+        'No chat platform app is enabled. Install one with "npm run app:install -- <discord|telegram|snowluma>" and add an instance in config.json (or via WebUI -> Apps -> + Add Instance).',
+        '当前未启用任何聊天平台应用。请先执行 "npm run app:install -- <discord|telegram|snowluma>" 安装，并在 config.json（或 WebUI「应用与账号 → + 添加实例」）中添加并启用实例。',
+      ));
+    }
     if (!config.embedding.enabled) {
       warnings.push(ui('embedding is disabled; thoughts will not recall memories on their own, though recall still works when asked for.', 'embedding 未启用；思考时不会自动想起记忆，主动回忆仍可用。'));
     }

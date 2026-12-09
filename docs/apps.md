@@ -13,7 +13,7 @@ Built-in apps in `src/apps/<appId>/` and operator-installed external apps in `ap
 Runtime differences are declared through static `traits` (`multiInstance`, `reload`, `essential`, `account`) rather than hardcoded driver allowlists.
 
 - [Built-in pre-installed apps](#built-in-pre-installed-apps)
-- [External optional apps](#external-optional-apps)
+- [Installable app packages (`packages/`)](#installable-app-packages-packages)
 - [Static offline contract and traits](#static-offline-contract-and-traits)
 - [Configuration, tool naming, permissions, and credentials](#configuration-tool-naming-permissions-and-credentials)
 - [Authoring apps with App SDK v3](#authoring-apps-with-app-sdk-v3)
@@ -23,38 +23,14 @@ Runtime differences are declared through static `traits` (`multiInstance`, `relo
 
 ## Built-in pre-installed apps
 
-Six first-class apps ship pre-installed in `src/apps/` ([ADR-0032](adr/0032-extract-snowluma-as-optional-external-app.md)):
+The core stays platform-neutral and ships **4** hot-reloadable singleton apps pre-installed in `src/apps/` ([ADR-0033](adr/0033-move-all-chat-apps-to-packages.md)):
 
-| App ID | Category | Multi-instance | Reload | Default enabled | Account & default credential | Summary |
+| App ID | Category | Multi-instance | Reload | Default enabled | Default credential | Summary |
 | --- | --- | --- | --- | --- | --- | --- |
-| `discord` | `chat` | Yes | `restart` | No | `discord` (`^[1-9][0-9]{16,20}$`), `DISCORD_BOT_TOKEN` | Discord Bot via official Gateway v10 and REST API v10 (64-bit Snowflake `accountId`, 44 native REST operations) |
-| `telegram` | `chat` | Yes | `restart` | No | `telegram` (`^[1-9][0-9]{0,19}$`), `TELEGRAM_BOT_TOKEN` | Telegram Bot API HTTP, multipart uploads, and optional long polling (all 187 `ApiMethods` from `@grammyjs/types` 5.0.0) |
-| `drawing` | `creative` | No | `hot` | No | — (`MODEL_API_KEY`) | Asynchronous text-to-image generation and reference-guided image editing (`imagen`) via OpenAI-compatible endpoints |
+| `drawing` | `creative` | No | `hot` | No | `MODEL_API_KEY` | Asynchronous text-to-image generation and reference-guided image editing (`imagen`) via OpenAI-compatible endpoints |
 | `gallery` | `creative` | No | `hot` | Yes | — | Persistent gallery (`search_drawings`, `view_drawing`, `update_drawing`), semantic/keyword retrieval, and `drawing:<uuid>` media resolution |
 | `web-reader` | `utility` | No | `hot` | Yes | — | SSRF-protected public webpage extraction (`read_webpage`) as clean Markdown with `offset` pagination and article image URLs |
-| `web-search` | `utility` | No | `hot` | Yes | — (`DEEPSEEK_API_KEY` / provider default) | Multi-provider public web search (`search_web`) supporting DeepSeek, self-hosted SearXNG, Tavily, Bocha, and Brave Search |
-
-### `discord`
-
-Pre-installed in `src/apps/discord/` (the default example in `config.example.json`), using Node 24's built-in `fetch` and `WebSocket` to connect to Discord Gateway v10 and REST API v10.
-
-- **Account identity:** Accepts Discord's 64-bit Snowflake `accountId` strings (`^[1-9][0-9]{16,20}$`) and verifies the bot's identity via both `GET /users/@me` and Gateway `READY` before allowing tool dispatch or event ingestion.
-- **Catalog:** Exposes 44 native Discord REST API v10 operations (`src/apps/discord/catalog.json`, MIT). Sixteen frequent operations (`createMessage`, `getChannelMessages`, `getChannelMessage`, `editMessage`, `deleteMessage`, `createReaction`, `deleteOwnReaction`, `getReactions`, `triggerTypingIndicator`, `getChannel`, `getUser`, `getCurrentUser`, `getGuild`, `getGuildChannels`, `createDm`, `createThreadFromMessage`) are declared up front; the remaining thread, pin, guild, member, emoji, sticker, role, and webhook operations load on demand via `find_tools` ([ADR-0023](adr/0023-load-seldom-used-tools-on-demand.md)).
-- **Settings:** `apiBaseUrl` (default `"https://discord.com/api/v10"`), `gatewayUrl` (default `"wss://gateway.discord.gg/?v=10&encoding=json"`), `intents` (`0`–`131071`, default `65025` for guilds, messages, reactions, typing, and `MESSAGE_CONTENT`), `allowGuildIds` (optional Snowflake allowlist; empty observes all guilds, DMs are always observed), and `maxFileBytes` (default `25000000`).
-- **Events and media:** Handles `MESSAGE_CREATE`/`UPDATE`/`DELETE`, reactions (`ambient`), and `TYPING_START` (`ambient` + `ephemeral`). Supports multipart attachment uploads including `files: ["drawing:<uuid>"]` and `voice:<uuid>` via `encodeMedia`, WebUI/TUI display projection, and Discord CDN image/audio/video/PDF perception via `ctx.images` and `ctx.media`.
-
-### `telegram`
-
-Connects a Telegram Bot over HTTP with multipart uploads and optional long polling, exposing all 187 `ApiMethods` members (including aliases) generated from MIT-licensed `@grammyjs/types` 5.0.0 (`src/apps/telegram/catalog.json`; regenerate with `npm run sync:telegram`).
-
-- **Settings:** `url` (default `"https://api.telegram.org"`), `receive` (`"polling"` or `"manual"`, default `"polling"`), `maxFileBytes` (default `50000000`), and optional `pollTimeoutSeconds` (`0`–`60`, default `30`).
-- **Media and uploads:** Native strings keep file IDs, URLs, and `attach://` references. Local files upload where an `InputFile` is accepted using `{ "file": "/absolute/path/picture.png", "filename": "picture.png", "contentType": "image/png" }` (including inside `media` arrays), and permanent `drawing:<uuid>` IDs resolve automatically to multipart uploads while retaining the compact ID in the action ledger. Downloading incoming photos, image documents, sticker thumbnails, voice, audio, video, or PDFs requires `getFile` permission; bot-token URLs stay inside the app.
-- **Polling and webhooks:** Long polling persists each update before advancing the saved offset and requests every update type declared in the catalog. Calls to `getUpdates`, `setWebhook`, `deleteWebhook`, `close`, and `logOut` serialize with polling. An existing webhook suspends polling until `deleteWebhook` is called; `receive: "manual"` leaves updates to explicit `getUpdates` calls. Calling `close` or `logOut` stops dispatch until daemon restart.
-- **Documentation brevity:** Telegram tool declarations omit repeated parameter prose to save context; `find_tools({"names":["telegram_main__sendMessage"]})` returns the full parameter documentation.
-
-### `drawing`, `gallery`, `web-reader`, and `web-search`
-
-These four built-in apps are hot-reloadable singletons (`multiInstance: false`, `reload: "hot"`):
+| `web-search` | `utility` | No | `hot` | Yes | `DEEPSEEK_API_KEY` / provider default | Multi-provider public web search (`search_web`) supporting DeepSeek, self-hosted SearXNG, Tavily, Bocha, and Brave Search |
 
 - **`drawing`** (`defaultEnabled: false`): Exposes `imagen` for asynchronous text-to-image generation (`/images/generations`) and reference-guided editing/generation (`/images/edits`, up to 5 reference images from the gallery or viewable events, optional `aspect_ratio`/`size` and `transparent_background`). Uses `tokenEnv` (default `MODEL_API_KEY`, optional fallback `settings.apiKeyEnv`) and `settings`: `baseUrl`, `model`, `timeoutMs` (default `300000`), `dir` (default `"data/drawings"`). Completed or failed jobs enter the event queue as self-originated `drawing` events and persist into the gallery catalog even when gallery tools are disabled.
 - **`gallery`** (`defaultEnabled: true`): Exposes `search_drawings` (read-only, review-allowed), `view_drawing` (read-only, review-allowed, attaches local image bytes via `call.attachImageData`), and `update_drawing` (including `reference: true` for reusable character/style anchors), plus `resolveMedia` / `mediaPreviewUrl` / `imageViewer` for permanent `drawing:<uuid>` references and revision-checked operator `manage` commands (`update`, `delete`). When `apps.gallery.settings.dir` is omitted, **`gallery` inherits `apps.drawing.settings.dir`** (falling back to `data/drawings`). Disabling `drawing` still leaves `gallery` fully functional for browsing, searching, viewing, and reusing saved works—and serving saved pictures for drawing events.
@@ -65,16 +41,43 @@ These four built-in apps are hot-reloadable singletons (`multiInstance: false`, 
 
 Platform identifiers are strings, never JavaScript integers. Examples of canonical conversation references:
 
-- `qq:1000000001:group:1000000004`
+- `discord:1234567890123456789:channel:987654321098765432`
 - `telegram:1000000002:private:1000000003`
 - `telegram:1000000002:thread:-100123%2F17`
-- `discord:1234567890123456789:channel:987654321098765432`
+- `qq:1000000001:group:1000000004`
 
 Conversation identity includes the platform account and excludes the App implementation name. Development scopes use `conversation:<canonical conversation ref>`, `person:<platform>:user:<id>`, and `global`. Reusing an instance ID for a different account is rejected; when switching to another App implementation for the same platform, keep the same database, `accountId`, and `instanceId`.
 
-## External optional apps
+## Installable app packages (`packages/`)
 
-Four first-party optional external apps live in `packages/`. All target SDK `apiVersion: 3`, default to `defaultEnabled: false`, declare `multiInstance: true` and `reload: "hot"`, and ship static `app.json` and `catalog.json` files:
+All first-party chat platform apps and online-life/media apps live symmetrically under `packages/`. Every package targets App SDK v3 (`apiVersion: 3`), defaults to `defaultEnabled: false`, declares `multiInstance: true`, imports only the public SDK surface (plus Node built-ins and any package-local runtime dependencies), and installs into `apps/` with the same command:
+
+```sh
+npm run app:install -- --list
+npm run app:install -- <id...>
+# Target a custom appsDirectory:
+npm run app:install -- <id> --dir /path/to/apps
+```
+
+`scripts/install-app.mjs` checks that root build dependencies (`esbuild`) are installed, installs any package-local `dependencies` inside `packages/<id>/`, runs the package's `sync` script when a required local API catalog is absent, builds `output/apps/<id>/`, updates `<appsDir>/<id>/` safely in place (refusing symlinks, removing stale files without creating nested folders, and preserving `node_modules/` and `.qiuyue-cache/`), and installs runtime dependencies (`npm install --omit=dev`) inside `<appsDir>/<id>/` when declared.
+
+### Chat platforms
+
+All three chat apps declare `category: "chat"`, `multiInstance: true`, `reload: "restart"`, and `essential: true`:
+
+| App ID | Platform & transport | Account & default credential | Catalog & dependencies | Guide |
+| --- | --- | --- | --- | --- |
+| `discord` | Discord Gateway v10 & REST API v10 (built-in `fetch` / `WebSocket`) | `discord` (`^[1-9][0-9]{16,20}$`), `DISCORD_BOT_TOKEN` | 44 native REST operations (`packages/discord/catalog.json`, MIT); no runtime npm dependencies | [`packages/discord/README.md`](../packages/discord/README.md) |
+| `telegram` | Telegram Bot API HTTP, multipart uploads & optional long polling | `telegram` (`^[1-9][0-9]{0,19}$`), `TELEGRAM_BOT_TOKEN` | All 187 `ApiMethods` from `@grammyjs/types` 5.0.0 (`packages/telegram/catalog.json`, MIT; regenerate via `npm run sync:telegram`); no runtime npm dependencies | [`packages/telegram/README.md`](../packages/telegram/README.md) |
+| `snowluma` | QQ via SnowLuma OneBot v11 forward WebSocket (`ws://` / `wss://`) | `qq` (`^[1-9][0-9]{4,15}$`), `SNOWLUMA_TOKEN` (optional if server allows unauthenticated loopback) | Local synced catalog in `.qiuyue-cache/snowluma/` (or `QIUYUE_SNOWLUMA_CATALOG`); isolated `@snowluma/sdk` 2.4.0 declared in `packages/snowluma/package.json` ([`THIRD_PARTY_NOTICES.md`](../THIRD_PARTY_NOTICES.md)) | [`packages/snowluma/README.md`](../packages/snowluma/README.md) |
+
+- **`discord`:** Verifies identity against `accountId` via both `GET /users/@me` and Gateway `READY`. Declares 16 frequent operations up front and defers the rest via `find_tools` ([ADR-0023](adr/0023-load-seldom-used-tools-on-demand.md)). Supports `files: ["drawing:<uuid>"]` / `voice:<uuid>` multipart uploads and Discord CDN image/audio/video/PDF perception.
+- **`telegram`:** Verifies identity via `getMe`. Long polling persists each update before advancing the saved offset and serializes with `getUpdates`, `setWebhook`, `deleteWebhook`, `close`, and `logOut`. Downloading incoming media requires `getFile` permission; bot-token download URLs stay inside the app. Supports local `{ "file", "filename", "contentType" }` uploads and `drawing:<uuid>` references.
+- **`snowluma`:** Keeps `@snowluma/sdk` external (never vendored into `index.mjs`). Consolidates companion capabilities under per-instance `settings.features` (`{ "stickers": true, "faces": true, "qzoneShare": true }`, with derived sticker vectors isolated in `data/apps/<instanceId>/stickers.sqlite`), plus read-only `<instanceId>__read_chat_file` (UTF-8 text/code attachments up to 256 KB). `groups` specifies reconnect history backfill and does not restrict live pushes.
+
+### Online-life & media apps
+
+All four declare `multiInstance: true`, `reload: "hot"`, and `essential: false` (zero isolated runtime npm dependencies):
 
 | App ID | Category | Account / default credential | Bare operations (e.g. `<instanceId>__<op>`) |
 | --- | --- | --- | --- |
@@ -83,58 +86,20 @@ Four first-party optional external apps live in `packages/`. All target SDK `api
 | `music` | `social` | — (`MUSIC_API_TOKEN` optional for custom NetEase API) | `search`, `read`, `history`, `keep`, `share` (e.g. `music_main__search`) |
 | `voice-tts` | `creative` | — (`VOICE_TTS_API_KEY`) | `speak`, `library`, `send` (e.g. `voice_main__speak`) |
 
-Build all four (or selected IDs) with `npm run build:apps`:
-
-```sh
-npm run build:apps
-# Or build specific apps:
-npm run build:apps -- bilibili xiaohongshu music voice-tts
-```
-
-`packages/build.mjs` validates each package's `app.json` (`apiVersion: 3`) and `catalog.json`, bundles `index.ts` for Node 24 ESM with esbuild, and writes `output/apps/<id>/` containing:
-
-- `index.mjs` — self-contained ES module entrypoint
-- `app.json` — static manifest and traits
-- `catalog.json` — static operation catalog for offline validation and WebUI permissions
-
-Install an external app by copying `output/apps/<id>/` into `appsDirectory` (default `apps/<id>/` beside `config.json`), adding an instance under `config.apps` (or using WebUI **Apps → + Add Instance**), and running `apps reload <instanceId>`:
-
-```sh
-mkdir -p apps
-cp -R output/apps/bilibili apps/
-```
-
 See [Online life](online-life.md) for detailed configuration, multi-account examples, media watching, and operational behavior for all four packages.
 
-### `snowluma` (QQ, optional isolated package)
+### Building without installing (`npm run build:apps`)
 
-QQ connectivity via SnowLuma lives in its own isolated external package under [`packages/snowluma/`](../packages/snowluma/) with a separate `package.json` ([ADR-0032](adr/0032-extract-snowluma-as-optional-external-app.md)). Default `npm ci` and `npm run build:apps` do **not** install `@snowluma/sdk` or build `snowluma`, and `config.example.json` omits `qq_main`.
+To build into `output/apps/<id>/` without copying into `apps/`:
 
-- **Install, sync, and build:** See [`packages/snowluma/README.md`](../packages/snowluma/README.md) and [`THIRD_PARTY_NOTICES.md`](../THIRD_PARTY_NOTICES.md):
-  ```sh
-  npm --prefix packages/snowluma install
-  npm --prefix packages/snowluma run sync
-  npm --prefix packages/snowluma run build
-  ```
-  Copy `output/apps/snowluma/` to `apps/snowluma/` and run `npm --prefix apps/snowluma install --omit=dev` (the bundle keeps `@snowluma/sdk` external without vendoring it).
-- **Identity & memory continuity:** Existing QQ operators upgrading from an earlier version preserve their entire `life.sqlite` history and memories by installing `apps/snowluma/` and keeping their existing `apps.qq_main` key and `accountId`. Derived sticker vectors are stored in an isolated `<appsDataDirectory>/<instanceId>/stickers.sqlite` file.
-- **Consolidated `settings.features`:** `{ "stickers": true, "faces": true, "qzoneShare": true }`, plus `<instanceId>__read_chat_file` for UTF-8 text/code chat attachments (up to 256 KB). Reload mode is `"restart"`.
-
-```json
-"qq_main": {
-  "app": "snowluma",
-  "enabled": true,
-  "accountId": "123456789",
-  "tokenEnv": "SNOWLUMA_TOKEN",
-  "tools": { "allow": "*", "deny": [] },
-  "settings": {
-    "url": "ws://127.0.0.1:3001",
-    "groups": [100],
-    "maxStreamBytes": 32000000,
-    "features": { "stickers": true, "faces": true, "qzoneShare": true }
-  }
-}
+```sh
+# Build all self-contained packages (those without isolated package.json dependencies):
+npm run build:apps
+# Build one or more specific packages (including packages with isolated dependencies):
+npm run build:apps -- discord telegram snowluma bilibili
 ```
+
+`packages/build.mjs` validates `app.json` (`apiVersion: 3`) and `catalog.json`, bundles `index.ts` for Node 24 ESM with esbuild, preserves `LICENSE` files when present, and delegates explicit packages with a local `build.mjs` (such as `packages/snowluma/build.mjs`). To copy a built directory manually without nesting into an existing folder, use `mkdir -p apps/<id> && cp -R output/apps/<id>/. apps/<id>/` (and `npm --prefix apps/<id> install --omit=dev` if `output/apps/<id>/package.json` declares `dependencies`).
 
 ## Static offline contract and traits
 
@@ -248,7 +213,7 @@ Four top-level keys in `config.json` govern all built-in and external apps:
 - `appReloadTimeoutMs` (default `120000`, range `100`–`900000`): maximum time in milliseconds to drain active thoughts, reviews, and background work during a hot reload.
 - `apps`: object mapping each `instanceId` to `{ app?, enabled?, essential?, accountId?, tokenEnv?, tools?, settings? }` (or `true`/`false` boolean shorthand for singleton apps).
 
-Example configuration combining built-in chat apps, multi-account external apps, and built-in singletons:
+Example configuration combining installed chat apps, multi-account online-life apps, and built-in singletons (install each referenced package under `apps/` first via `npm run app:install -- <id>`):
 
 ```json
 {
@@ -568,17 +533,17 @@ Stop the daemon and management page (including any systemd user service that wou
 
 ```sh
 npm ci
-# Only if migrating a legacy SnowLuma (QQ) config — install apps/snowluma/ first (see packages/snowluma/README.md):
-# npm --prefix packages/snowluma install && npm --prefix packages/snowluma run sync && npm --prefix packages/snowluma run build
-# mkdir -p apps && cp -R output/apps/snowluma apps/ && npm --prefix apps/snowluma install --omit=dev
+# Install whichever chat platform package(s) your legacy config uses into apps/ (or pass --dir <appsDirectory>):
+npm run app:install -- discord telegram snowluma
 npm run dev -- apps migrate --dry-run --config config.json   # Preview conversion & validate without writing
 npm run dev -- apps migrate --config config.json             # Perform offline migration with backups
 npm run build
-npm run build:apps                                           # Rebuild optional external apps (bilibili, xiaohongshu, etc.)
+# Also update any online-life/media packages you use:
+# npm run app:install -- bilibili xiaohongshu music voice-tts
 npm start -- validate --config config.json
 ```
 
-If you use optional external apps (`bilibili`, `xiaohongshu`, `music`, `voice-tts`), copy the newly built `output/apps/<id>/` directories into your `appsDirectory` (default `apps/<id>/`; if migration preserved `"plugins"` as `appsDirectory`, update the files there or move them to `apps/` and update `appsDirectory` to `"apps"`). If you had `plugins/discord/` or `plugins/searxng/`, you can remove them—Discord is pre-installed in `src/apps/discord/` and SearXNG/Tavily/Bocha/Brave search providers are now built into `src/apps/web-search/`. Then restart the daemon and management page.
+Only pass the package IDs your installation actually uses to `npm run app:install`. If migration preserved `"plugins"` as `appsDirectory`, pass `--dir plugins` (or move installed folders to `apps/` and set `appsDirectory` to `"apps"`). If you had a legacy `plugins/searxng/`, you can remove it—SearXNG/Tavily/Bocha/Brave search providers are built into `src/apps/web-search/`. Then restart the daemon and management page.
 
 ### Safety guarantees
 

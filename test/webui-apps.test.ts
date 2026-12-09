@@ -31,9 +31,26 @@ async function withAppsPage(
   configMutator?: (base: Record<string, any>) => Record<string, any>,
 ) {
   const dir = mkdtempSync(join(tmpdir(), 'qiuyue-webui-apps-'));
+  installExternalPackage(dir, 'discord', true);
+  installExternalPackage(dir, 'telegram', true);
   installStaticMockQqApp(join(dir, 'apps'));
   const base = JSON.parse(readFileSync(new URL('../config.example.json', import.meta.url), 'utf8'));
-  base.apps.discord_main.enabled = false;
+  base.apps.discord_main = {
+    app: 'discord',
+    enabled: false,
+    accountId: '1234567890123456789',
+    tokenEnv: 'DISCORD_BOT_TOKEN',
+    tools: { allow: '*', deny: [] },
+    settings: {},
+  };
+  base.apps.telegram_main = {
+    app: 'telegram',
+    enabled: false,
+    accountId: '123456789',
+    tokenEnv: 'TELEGRAM_BOT_TOKEN',
+    tools: { allow: '*', deny: [] },
+    settings: { receive: 'polling' },
+  };
   base.apps.qq_main = {
     app: 'snowluma',
     enabled: true,
@@ -128,7 +145,7 @@ test('GET /api/apps lists built-in + external templates and instances without ex
   assert.equal(body.appReloadTimeoutMs, 120_000);
   assert.ok(typeof body.configHash === 'string' && body.configHash.length === 64);
 
-  // Templates include all 6 built-ins + 3 valid external apps (mock snowluma, bilibili, voice-tts)
+  // Templates include all 4 built-ins + 5 valid external apps (discord, telegram, mock snowluma, bilibili, voice-tts)
   const templateIds = body.templates.map((tpl: any) => tpl.id);
   for (const id of ['snowluma', 'telegram', 'discord', 'drawing', 'gallery', 'web-reader', 'web-search', 'bilibili', 'voice-tts']) {
     assert.ok(templateIds.includes(id), `template ${id} discovered`);
@@ -185,19 +202,19 @@ test('GET /api/apps/:appId/catalog uniformly serves snowluma, telegram, discord,
   installExternalPackage(dir, 'bilibili', true);
   installExternalPackage(dir, 'xiaohongshu', true);
 
-  // Built-in: snowluma
+  // External chat app: snowluma
   const qq = await call('/api/apps/snowluma/catalog');
   assert.equal(qq.status, 200);
   assert.ok(qq.body.source?.name);
   assert.ok(Array.isArray(qq.body.actions) && qq.body.actions.some((a: any) => a.name === 'send_group_msg'));
   assert.ok(Array.isArray(qq.body.frequent) && qq.body.frequent.includes('send_group_msg'));
 
-  // Built-in: telegram
+  // External chat app: telegram
   const tg = await call('/api/apps/telegram/catalog');
   assert.equal(tg.status, 200);
   assert.ok(Array.isArray(tg.body.actions) && tg.body.actions.some((a: any) => a.name === 'sendMessage'));
 
-  // Built-in: discord
+  // External chat app: discord
   const dc = await call('/api/apps/discord/catalog');
   assert.equal(dc.status, 200);
   assert.equal(dc.body.source?.name, 'Discord REST API');

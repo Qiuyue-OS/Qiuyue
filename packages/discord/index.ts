@@ -2,13 +2,12 @@ import { fileURLToPath } from 'node:url';
 import {
   ActionNotDispatchedError,
   defineApp,
+  type AppCatalogFile,
   type AppContext,
   type AppDefinition,
   type AppManifest,
   type EventMedia,
-} from '../../app-sdk.js';
-import type { BuiltinAppRegistration } from '../../app-registry.js';
-import type { Store } from '../../store.js';
+} from '../../src/app-sdk.js';
 import {
   DISCORD_API_VERSION,
   DISCORD_ENDS_THOUGHT_ACTIONS,
@@ -50,8 +49,8 @@ export interface DiscordAppDeps {
   readonly WebSocketImpl?: typeof WebSocket;
   readonly connectTimeoutMs?: number;
   readonly reconnectBaseDelayMs?: number;
-  /** Optional Store reference for legacy `adapter:discord:<accountId>:*` state fallback after migration. */
-  readonly store?: Store;
+  /** Optional legacy Store override for `adapter:discord:<accountId>:*` fallback in isolated tests (runtime uses `ctx.history.legacySetting`). */
+  readonly store?: { setting<T>(key: string, fallback?: T): T | undefined };
   /** Optional default token env override (used when AppContext.tokenEnv is absent in standalone tests). */
   readonly tokenEnv?: string;
   /** Optional per-instance token env resolver (used when AppContext.tokenEnv is absent in standalone tests). */
@@ -94,12 +93,14 @@ export const DISCORD_MANIFEST: AppManifest = {
       apiBaseUrl: {
         type: 'string',
         minLength: 1,
+        format: 'http-url',
         title: 'API Base URL',
         description: 'Discord REST API v10 base URL (defaults to https://discord.com/api/v10).',
       },
       gatewayUrl: {
         type: 'string',
         minLength: 1,
+        format: 'ws-url-with-query',
         title: 'Gateway URL',
         description: 'Discord Gateway v10 WebSocket URL (defaults to wss://gateway.discord.gg/?v=10&encoding=json).',
       },
@@ -243,6 +244,12 @@ export function createDiscordApp(deps?: DiscordAppDeps): AppDefinition {
         if (deps?.store) {
           const legacy = deps.store.setting<T | undefined>(`${legacyPrefix}${key}`, undefined);
           if (legacy !== undefined) return structuredClone(legacy);
+        }
+        try {
+          const legacy = ctx.history.legacySetting<T>(`${legacyPrefix}${key}`);
+          if (legacy !== undefined) return legacy;
+        } catch {
+          /* ignore during shutdown */
         }
         return fallback;
       };
@@ -615,7 +622,12 @@ export function createDiscordApp(deps?: DiscordAppDeps): AppDefinition {
   });
 }
 
-export function createDiscordRegistration(deps?: DiscordAppDeps): BuiltinAppRegistration {
+export function createDiscordRegistration(deps?: DiscordAppDeps): {
+  manifest: AppManifest;
+  catalog: () => AppCatalogFile;
+  definition: () => AppDefinition;
+  directory: string;
+} {
   return {
     manifest: DISCORD_MANIFEST,
     catalog: () => loadDiscordStaticCatalog(),

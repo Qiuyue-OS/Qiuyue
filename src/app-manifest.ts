@@ -515,15 +515,31 @@ function validateAgainstSchema(schema: JsonSchema, value: unknown, path: string,
         errors.push(`${path} must match pattern /${schema.pattern}/.`);
       }
     }
-    if (schema.format === 'ws-url') {
+    if (schema.format === 'ws-url' || schema.format === 'ws-url-with-query') {
       let parsed: URL | undefined;
       try {
         parsed = new URL(value);
       } catch {
         errors.push(`${path} must be a valid ws:// or wss:// URL.`);
       }
-      if (parsed && (!['ws:', 'wss:'].includes(parsed.protocol) || parsed.username || parsed.password || parsed.search || parsed.hash)) {
-        errors.push(`${path} must use ws:// or wss:// without embedded credentials, query parameters, or a fragment.`);
+      const forbidQuery = schema.format === 'ws-url' && Boolean(parsed?.search);
+      if (parsed && (!['ws:', 'wss:'].includes(parsed.protocol) || parsed.username || parsed.password || forbidQuery || parsed.hash)) {
+        errors.push(
+          schema.format === 'ws-url'
+            ? `${path} must use ws:// or wss:// without embedded credentials, query parameters, or a fragment.`
+            : `${path} must use ws:// or wss:// without embedded credentials or a fragment.`,
+        );
+      }
+    }
+    if (schema.format === 'http-url') {
+      let parsed: URL | undefined;
+      try {
+        parsed = new URL(value);
+      } catch {
+        errors.push(`${path} must be a valid http:// or https:// URL.`);
+      }
+      if (parsed && (!['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password || parsed.search || parsed.hash)) {
+        errors.push(`${path} must use http:// or https:// without embedded credentials, query parameters, or a fragment.`);
       }
     }
   }

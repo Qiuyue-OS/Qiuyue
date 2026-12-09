@@ -23,6 +23,7 @@ import { contextIdentity } from '../src/brain.js';
 import { LifeRuntime } from '../src/runtime.js';
 import { Store } from '../src/store.js';
 import { handleControl, serveControl } from '../src/control.js';
+import { installStaticPackageApp } from './packaged-apps.js';
 
 const token = 'test-token-0123456789';
 
@@ -51,8 +52,9 @@ async function page(work: (call: (path: string, init?: { method?: string; body?:
 
 test('optional app forms and credentials come from manifests even offline, without importing user code', () => page(async (call, dir) => {
   const absent = await call('/api/apps');
-  assert.ok(absent.body.ids.includes('discord_main'));
-  assert.ok(absent.body.ids.includes('discord'));
+  assert.deepEqual([...absent.body.ids].sort(), ['drawing', 'gallery', 'web-reader', 'web-search']);
+  assert.ok(!absent.body.ids.includes('discord'));
+  assert.ok(!absent.body.ids.includes('telegram'));
   assert.ok(!absent.body.ids.includes('snowluma'));
   assert.ok(!absent.body.ids.includes('video-reader'));
   assert.ok(!absent.body.ids.includes('notes-feed'));
@@ -207,6 +209,7 @@ test('the login form accepts a token only in its body and ignores token query st
 }));
 
 test('a configuration is saved only whole, valid, and against the version it was read at, keeping unknown keys and earlier versions', () => page(async (call, dir) => {
+  installStaticPackageApp(join(dir, 'apps'), 'discord');
   const loaded = await call('/api/config');
   assert.equal(loaded.status, 200);
   assert.equal(loaded.body.error, null);
@@ -214,7 +217,7 @@ test('a configuration is saved only whole, valid, and against the version it was
   const before = readFileSync(join(dir, 'config.json'), 'utf8');
   const invalid = await call('/api/config', {
     method: 'PUT',
-    body: { raw: { ...raw, apps: { ...raw.apps, discord_main: { ...raw.apps.discord_main, accountId: '0' } } }, hash: loaded.body.hash },
+    body: { raw: { ...raw, apps: { ...raw.apps, discord_main: { app: 'discord', enabled: true, accountId: '0' } } }, hash: loaded.body.hash },
   });
   assert.equal(invalid.status, 400);
   assert.match(invalid.body.error, /accountId/);
@@ -355,7 +358,11 @@ test('providers start from the endpoints already configured and are checked when
 test('the working context identity follows the persona, prompt, and tools, while preserving continuity across model changes', () => {
   const dir = mkdtempSync(join(tmpdir(), 'qiuyue-identity-'));
   try {
+    installStaticPackageApp(join(dir, 'apps'), 'discord');
+    installStaticPackageApp(join(dir, 'apps'), 'telegram');
     const base = JSON.parse(readFileSync(new URL('../config.example.json', import.meta.url), 'utf8'));
+    base.apps.discord_main = { app: 'discord', enabled: true, accountId: '1234567890123456789', tokenEnv: 'DISCORD_BOT_TOKEN', tools: { allow: '*', deny: ['bulkDeleteMessages'] }, settings: {} };
+    base.apps.telegram_main = { app: 'telegram', enabled: false, accountId: '123456789', tokenEnv: 'TELEGRAM_BOT_TOKEN', tools: { allow: '*', deny: [] }, settings: { receive: 'polling' } };
     writeFileSync(join(dir, base.personaFile), 'Qiuyue');
     const path = join(dir, 'config.json');
     const identity = (raw: typeof base) => { writeFileSync(path, JSON.stringify(raw)); return inspectConfig(loadConfig(path)).identities[0]; };
@@ -447,9 +454,6 @@ test('the capabilities page discovers external apps without importing them in th
 
 test('capabilities show daemon versions and schema, and apply saved settings through a tracked reload', () => page(async (call, dir) => {
   const path = join(dir, 'config.json');
-  const rawCfg = JSON.parse(readFileSync(path, 'utf8'));
-  rawCfg.apps.discord_main.enabled = false;
-  writeFileSync(path, JSON.stringify(rawCfg, null, 2) + '\n');
   const cfg = loadConfig(path), store = new Store(cfg.database);
   const host = new AppHost();
   const registry = new AppRegistry({
@@ -540,9 +544,6 @@ test('capabilities show daemon versions and schema, and apply saved settings thr
 
 test('gallery APIs browse offline, authenticate images, and send versioned edits only through the active app', () => page(async (call, dir, port) => {
   const path = join(dir, 'config.json');
-  const rawCfg = JSON.parse(readFileSync(path, 'utf8'));
-  rawCfg.apps.discord_main.enabled = false;
-  writeFileSync(path, JSON.stringify(rawCfg, null, 2) + '\n');
   const cfg = loadConfig(path), store = new Store(cfg.database);
   const host = new AppHost();
   const galleryDir = resolveDrawingsDirectory(cfg);
@@ -729,7 +730,9 @@ test('the page probes a model endpoint using managed credentials and returns cap
   }
 }));
 
-test('app catalog API serves built-in app catalogs via unified /api/apps route and removes legacy /api/snowluma', () => page(async call => {
+test('app catalog API serves installed app catalogs via unified /api/apps route and removes legacy /api/snowluma', () => page(async (call, dir) => {
+  installStaticPackageApp(join(dir, 'apps'), 'discord');
+  installStaticPackageApp(join(dir, 'apps'), 'telegram');
   const dc = await call('/api/apps/discord/catalog');
   assert.equal(dc.status, 200);
   assert.ok(Array.isArray(dc.body.actions) && dc.body.actions.some((a: any) => a.name === 'createMessage'));

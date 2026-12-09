@@ -1,6 +1,11 @@
 import { readFileSync } from 'node:fs';
-import type { AppCatalogAction, AppCatalogFile, AppCatalogSource, JsonSchema } from '../../app-sdk.js';
-import { validateAppCatalog } from '../../app-manifest.js';
+import {
+  validateAppCatalog,
+  type AppCatalogAction,
+  type AppCatalogFile,
+  type AppCatalogSource,
+  type JsonSchema,
+} from '../../src/app-sdk.js';
 
 interface RawTelegramCatalog {
   source: Record<string, string>;

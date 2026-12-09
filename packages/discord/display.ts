@@ -1,15 +1,13 @@
-import type {
-  AppActionDisplayProjection,
-  AppDisplayMessagePart,
-  AppDisplayProjector,
-  AppEvent,
-  AppEventDisplayProjection,
-} from '../../app-sdk.js';
 import {
   displayImageUrl,
+  type AppActionDisplayProjection,
+  type AppDisplayMessagePart,
+  type AppDisplayProjector,
+  type AppEvent,
+  type AppEventDisplayProjection,
   type DisplayImageUrlResolver,
   type DisplayProjector,
-} from '../../display-message.js';
+} from '../../src/app-sdk.js';
 import { safeDiscordCdnUrl } from './client.js';
 
 function attachmentPart(attachment: any): AppDisplayMessagePart {

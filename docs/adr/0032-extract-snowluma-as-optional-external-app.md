@@ -1,5 +1,7 @@
 # Extract SnowLuma into an optional external app package
 
+> **Amended by [ADR-0033](0033-move-all-chat-apps-to-packages.md):** `discord` and `telegram` were subsequently moved from `src/apps/` into `packages/discord/` and `packages/telegram/` so all chat apps live symmetrically as installable App SDK v3 packages (`npm run app:install -- <id>`), leaving **4** platform-neutral built-in singleton apps in `src/apps/`. The dependency isolation, non-vendored build, isolated `stickers.sqlite`, and App SDK v3 capability decisions below remain unchanged.
+
 ## Context
 
 Under [ADR-0031](0031-unify-adapters-and-plugins-as-apps.md), seven apps shipped pre-installed in `src/apps/`, including `snowluma` (QQ via SnowLuma OneBot WebSocket API). Keeping `snowluma` pre-installed inside the core runtime carried two ongoing problems:

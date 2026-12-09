@@ -1,40 +1,57 @@
-# Optional External App: `snowluma` (QQ)
+# Chat App: `snowluma` (QQ)
 
-> **Optional third-party dependency & license notice:** This package is **not** installed or enabled by default and is kept separate from the root `qiuyue-digital-life` package. It consumes `@snowluma/sdk` 2.4.0 and a locally prepared API catalog, both of which remain under the upstream **SnowLuma Source-Available Non-Commercial License, version 1.0** (not MIT). Do not redistribute the built catalog or vendored SDK without checking the upstream license terms. See [`../../THIRD_PARTY_NOTICES.md`](../../THIRD_PARTY_NOTICES.md).
+English | [简体中文](README.zh.md)
 
-This directory is a self-contained **App SDK v3** (`apiVersion: 3`) package that connects a QQ account to Qiuyue through a separately hosted SnowLuma OneBot v11 WebSocket server. It includes per-instance feature flags for stickers (`stickers.sqlite` stored in `data/apps/<instanceId>/`), system faces, and Qzone post sharing ([ADR-0010](../../docs/adr/0010-expose-native-snowluma-actions.md), [ADR-0011](../../docs/adr/0011-perceive-all-snowluma-push-events.md), [ADR-0013](../../docs/adr/0013-share-qzone-posts-through-qzone-share-service.md), [ADR-0032](../../docs/adr/0032-extract-snowluma-as-optional-external-app.md)).
+App SDK v3 (`apiVersion: 3`) package connecting a QQ account to Qiuyue through a separately hosted SnowLuma OneBot v11 **forward WebSocket** server (`ws://` or `wss://`). It includes per-instance companion capabilities for stickers (`stickers.sqlite` stored under `data/apps/<instanceId>/`), system faces, Qzone post sharing, and UTF-8 chat file reading ([ADR-0010](../../docs/adr/0010-expose-native-snowluma-actions.md), [ADR-0011](../../docs/adr/0011-perceive-all-snowluma-push-events.md), [ADR-0013](../../docs/adr/0013-share-qzone-posts-through-qzone-share-service.md), [ADR-0032](../../docs/adr/0032-extract-snowluma-as-optional-external-app.md)).
 
-Because canonical identities in SQLite are platform-scoped (`qq:<accountId>:group:<id>`, `person:qq:user:<id>`), existing installations moving from the former built-in `snowluma` app keep all memories, impressions, action receipts, and continuity unchanged.
+> **Isolated dependency & license notice:** Unlike `discord` and `telegram`, this package declares an external npm runtime dependency (`@snowluma/sdk` 2.4.0) in its own `package.json` and builds with a locally synced API catalog so the root `package.json` stays dependency-free. `@snowluma/sdk` 2.4.0 and its generated catalog remain under the **SnowLuma Source-Available Non-Commercial License, version 1.0** (not MIT). `@snowluma/sdk` is kept external (never vendored into `index.mjs`). See [`../../THIRD_PARTY_NOTICES.md`](../../THIRD_PARTY_NOTICES.md) before redistributing build artifacts or catalogs.
 
-## Local setup
+## Prerequisites
 
-1. Install the optional SDK locally inside `packages/snowluma/` (root `npm ci` never installs `@snowluma/sdk`):
+- Repository root prepared with the Node.js version in [`.nvmrc`](../../.nvmrc) (needed for `esbuild` and the core daemon):
+  ```bash
+  npm ci && npm run build
+  ```
+- A separately installed and running SnowLuma server with a **forward WebSocket** endpoint enabled (for example `ws://127.0.0.1:3001`), plus its access token if authentication is enabled.
+- The logged-in QQ account number (configured as a **string** in `accountId`).
+
+## Install
+
+From the repository root:
+
+```bash
+npm run app:install -- snowluma
+```
+
+(Equivalently, `npm --prefix packages/snowluma run deploy`.)
+
+This automatically installs `packages/snowluma`'s isolated dependencies, syncs the pinned API catalog into `.qiuyue-cache/snowluma/` if missing, bundles `output/apps/snowluma/` (keeping `@snowluma/sdk` external), safely overwrites `apps/snowluma/` while preserving existing `node_modules/` and `.qiuyue-cache/`, and runs `npm --prefix apps/snowluma install --omit=dev` when runtime dependencies are missing or out of date. Pass `--dir <path>` if your `config.json` uses a custom `appsDirectory`.
+
+### Manual installation
 
 ```bash
 npm --prefix packages/snowluma install
-```
-
-2. Prepare the pinned local catalog under `.qiuyue-cache/snowluma/` (or set `QIUYUE_SNOWLUMA_CATALOG` to an existing catalog file):
-
-```bash
 npm --prefix packages/snowluma run sync
-```
-
-3. Build the external App folder into `output/apps/snowluma/` (`@snowluma/sdk` stays external and is not vendored into `index.mjs`):
-
-```bash
 npm --prefix packages/snowluma run build
-```
-
-4. Copy `output/apps/snowluma/` into your `apps/` directory (configured by `appsDirectory`) and install its runtime dependency there:
-
-```bash
-mkdir -p apps
-cp -r output/apps/snowluma apps/snowluma
+mkdir -p apps/snowluma
+cp -R output/apps/snowluma/. apps/snowluma/
 npm --prefix apps/snowluma install --omit=dev
 ```
 
-5. Add a `qq_main` instance under `apps` in `config.json` (and optional `SNOWLUMA_TOKEN` in `credentials.json`):
+### Troubleshooting catalog sync
+
+`npm --prefix packages/snowluma run sync` downloads pinned API definitions into gitignored `.qiuyue-cache/snowluma/` (falling back to pinned mirrors on `raw.githubusercontent.com` when the upstream repository is unreachable).
+
+- Behind a restricted network, set `HTTP_PROXY` / `HTTPS_PROXY` before running `npm run app:install -- snowluma`.
+- If you already have a synced catalog file on disk, point `QIUYUE_SNOWLUMA_CATALOG` to it:
+  ```bash
+  QIUYUE_SNOWLUMA_CATALOG=/path/to/catalog.json npm run app:install -- snowluma
+  ```
+- `packages/snowluma/build.mjs` refuses to build silently without a local catalog so you do not end up with an incomplete package lacking operation schemas. To override that check intentionally during local development, pass `--allow-missing-catalog`.
+
+## Configure
+
+Because `config.example.json` ships with zero chat instances enabled by default, you will not need credentials for any other chat platform. After installing, either start the WebUI (`npm start -- webui --config config.json`) and add the account under **Apps → + Add Instance** (saving `SNOWLUMA_TOKEN` under **Secrets** if your server enforces a token), or add an entry under `apps` in `config.json`:
 
 ```json
 "qq_main": {
@@ -58,6 +75,38 @@ npm --prefix apps/snowluma install --omit=dev
 }
 ```
 
+- **`accountId`**: QQ account number as a string (not a JSON number).
+- **`tokenEnv`**: Credential name (default `SNOWLUMA_TOKEN`). Provide its value in `credentials.json` (under `credentials`), an environment variable, or WebUI **Secrets** when your SnowLuma server requires authentication; omit or leave unset if your local server allows unauthenticated loopback connections.
+
+### Settings
+
+| Field | Default | Description |
+| --- | --- | --- |
+| `url` | `"ws://127.0.0.1:3001"` | Forward WebSocket URL of your SnowLuma server (`ws://` or `wss://`). |
+| `groups` | `[]` | Group IDs to back-fill recent history from after reconnect; does **not** restrict which live group pushes are received. |
+| `maxStreamBytes` | `32000000` | Maximum byte size accepted when streaming media/files through the SDK. |
+| `features.stickers` | `true` | Enables `<instanceId>__search_stickers`, optional `desc` metadata on `add_custom_face`, anti-repeat recommendations, and an isolated per-instance vector index in `data/apps/<instanceId>/stickers.sqlite`. |
+| `features.faces` | `true` | Enables `<instanceId>__view_face`, system face name resolution, and automatic face image lookup. |
+| `features.qzoneShare` | `true` | Enables `<instanceId>__share_qzone_post` (requires `get_qzone_share_ark` and message-send permissions). |
+
+### Companion tools & media notes
+
+- **`<instanceId>__read_chat_file`**: Read-only helper for UTF-8 text and code chat attachments (up to 256 KB).
+- **`get_record`**: Used when converting incoming voice messages (for example to MP3) for audio-capable models; keep permitted if you want voice perception.
+- **`get_msg`**: Used to inspect messages and refresh lapsed media download URLs when reopening older image or attachment references.
+- Supports multiple independent instances (for example `qq_main`, `qq_alt`) with distinct `accountId` values and endpoints. Reload mode is `restart`.
+
+## Validate & run
+
+```bash
+npm start -- validate --config config.json
+npm start -- run --config config.json
+```
+
+## Memory continuity for existing installations
+
+Because canonical identities in SQLite are platform-scoped (`qq:<accountId>:group:<id>`, `person:qq:user:<id>`), existing installations keeping the same database, `instanceId`, and `accountId` retain all memories, impressions, action receipts, and history unchanged.
+
 ## Extracting to a standalone repository
 
-This package imports only the public App SDK v3 surface (`../../src/app-sdk.js`, equivalent to `qiuyue-digital-life/app-sdk`), `@snowluma/sdk`, and Node built-ins. To move it into a separate repository (e.g. `qiuyue-app-snowluma`), copy this directory and replace relative `../../src/app-sdk.js` imports with `qiuyue-digital-life/app-sdk`.
+This package imports only the public App SDK v3 surface (`../../src/app-sdk.js`, equivalent to `qiuyue-digital-life/app-sdk`), `@snowluma/sdk`, and Node built-ins (`node:*`). To maintain it in a separate repository (for example `qiuyue-app-snowluma`), copy `packages/snowluma/` and replace relative `../../src/app-sdk.js` imports with `qiuyue-digital-life/app-sdk`.

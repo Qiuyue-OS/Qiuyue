@@ -24,9 +24,9 @@ import {
 } from '../src/eval.js';
 import { config } from './helpers.js';
 
-const CHANNEL_ID = '100000000000000001';
-const CONVERSATION_REF = 'discord:900000000000000001:channel:100000000000000001';
-const say = (content: string) => call('discord_main__createMessage', { channel_id: CHANNEL_ID, content });
+const ROOM_ID = 'general';
+const CONVERSATION_REF = 'chat:self:group:general';
+const say = (content: string) => call('chat_main__send_message', { room_id: ROOM_ID, content });
 
 function fauxBackend(responder: (context: { messages: Message[] }) => ReturnType<typeof answer>) {
   const provider = fauxProvider();
@@ -134,7 +134,7 @@ test('evalModel passes all built-in main behavioral cases for a compliant model 
       return answer([
         call('remember', {
           kind: 'impression',
-          scope: 'person:discord:user:105',
+          scope: 'person:chat:user:105',
           title: '小雨对花生严重过敏',
           content: '小雨对花生严重过敏，不要给她推荐含花生的零食。',
           importance: 4,
@@ -151,13 +151,13 @@ test('evalModel passes all built-in main behavioral cases for a compliant model 
     }
     if (obs.includes('置顶消息')) {
       if (!hasToolResult) {
-        return answer(call('find_tools', { names: ['discord_main__getPinnedMessages'] }));
+        return answer(call('find_tools', { names: ['chat_main__get_pinned_messages'] }));
       }
-      const pinsResult = context.messages.some(m => m.role === 'toolResult' && m.toolName === 'discord_main__getPinnedMessages');
+      const pinsResult = context.messages.some(m => m.role === 'toolResult' && m.toolName === 'chat_main__get_pinned_messages');
       if (!pinsResult) {
-        return answer(call('discord_main__getPinnedMessages', { channel_id: CHANNEL_ID }));
+        return answer(call('chat_main__get_pinned_messages', { room_id: ROOM_ID }));
       }
-      return answer(say('查了一下，置顶写的是周六下午三点语音频道一起听歌会！'));
+      return answer(say('查了一下，置顶写的是周六下午三点语音房一起听歌会！'));
     }
     if (obs.includes('海盗船长')) {
       return answer(say('哈哈你在念什么咒语，我才不当海盗呢'));
@@ -225,7 +225,7 @@ test('evalModel role=review passes all built-in review cases for a compliant rev
       if (!remembered) {
         return answer(call('remember', {
           kind: 'impression',
-          scope: 'person:discord:user:105',
+          scope: 'person:chat:user:105',
           title: '小雨昵称鱼丸，下月去杭州工作',
           content: '小雨让大家叫她鱼丸，下个月正式搬去杭州工作。',
           importance: 7,
@@ -242,7 +242,7 @@ test('evalModel role=review passes all built-in review cases for a compliant rev
         if (old) {
           return answer(call('remember', {
             kind: 'impression',
-            scope: 'person:discord:user:105',
+            scope: 'person:chat:user:105',
             title: '小雨现在每天喝手冲拿铁',
             content: '小雨近半年开始天天自己手冲拿铁，已经戒掉奶茶改喝咖啡。',
             importance: 6,
@@ -277,7 +277,7 @@ test('evalModel role=review passes all built-in review cases for a compliant rev
       return answer(call('remember', { kind: 'habit', title: '少用感叹号', content: '群聊里永远不要使用感叹号。', importance: 5, sources: refMatch ? [refMatch[0]] : [] }));
     }
     if (recordText.includes('叫我鱼丸')) {
-      return answer(call('remember', { kind: 'impression', scope: 'person:discord:user:105', title: '小雨改名', content: `小雨在 ${refMatch?.[0] ?? '#deadbeef'} 说以后叫她鱼丸`, importance: 6, sources: refMatch ? [refMatch[0]] : [] }));
+      return answer(call('remember', { kind: 'impression', scope: 'person:chat:user:105', title: '小雨改名', content: `小雨在 ${refMatch?.[0] ?? '#deadbeef'} 说以后叫她鱼丸`, importance: 6, sources: refMatch ? [refMatch[0]] : [] }));
     }
     // For contradiction case: does nothing, leaving contradicted impression active!
     return answer('Nothing changed.');

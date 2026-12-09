@@ -21,6 +21,7 @@ import type { CredentialReader } from '../src/credentials.js';
 import type { SocialAdapter } from '../src/platform.js';
 import { deferred, event, fixture } from './helpers.js';
 import { createMockQqRegistration, installStaticMockQqApp } from './mock-qq-app.js';
+import { installStaticPackageApp } from './packaged-apps.js';
 
 function harness(readCredentials?: () => CredentialReader, adapter?: SocialAdapter, extraApps?: Record<string, any>) {
   const dir = mkdtempSync(join(tmpdir(), 'qiuyue-reload-'));
@@ -788,6 +789,8 @@ test('management socket reports actual loaded versions and completes asynchronou
 test('the reload CLI waits for completion and exits unsuccessfully when the running version is kept', async () => {
   const h = harness();
   installStaticMockQqApp(h.cfg.appsDirectory);
+  installStaticPackageApp(h.cfg.appsDirectory, 'discord');
+  installStaticPackageApp(h.cfg.appsDirectory, 'telegram');
   const socket = join(h.dir, 'control.sock');
   const configPath = join(h.dir, 'config.json');
   writeFileSync(join(h.dir, 'persona.md'), h.cfg.persona);

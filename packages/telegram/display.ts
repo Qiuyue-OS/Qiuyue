@@ -1,12 +1,14 @@
-import type { AppDisplayProjector, AppEvent, AppEventDisplayProjection } from '../../app-sdk.js';
 import {
   displayImageUrl,
   displayTextParts,
+  type AppDisplayProjector,
+  type AppEvent,
+  type AppEventDisplayProjection,
   type DisplayImageUrlResolver,
   type DisplayMessage,
   type DisplayMessagePart,
   type DisplayProjector,
-} from '../../display-message.js';
+} from '../../src/app-sdk.js';
 
 const SEND_OPERATIONS = new Set([
   'sendMessage',

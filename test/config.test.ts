@@ -19,6 +19,7 @@ import { createBuiltinAppRegistrations } from '../src/apps/index.js';
 import { DrawingLibrary } from '../src/apps/gallery/store.js';
 import { Store } from '../src/store.js';
 import { installStaticMockQqApp } from './mock-qq-app.js';
+import { installStaticPackageApp } from './packaged-apps.js';
 
 const cliUrl = new URL('../src/cli.ts', import.meta.url).pathname;
 
@@ -58,11 +59,8 @@ test('loadConfig strictly rejects all 6 legacy top-level keys with apps migrate 
 test('config.example.json loads cleanly and validates unified apps, multi-instance IDs, accountIdPattern, uniqueness, configSchema, and static catalogs without running external code (ADR-0020)', () => {
   const examplePath = new URL('../config.example.json', import.meta.url).pathname;
   const example = loadConfig(examplePath);
-  assert.equal(example.apps.discord_main?.app, 'discord');
-  assert.equal(example.apps.discord_main?.enabled, true);
-  assert.equal(example.apps.discord_main?.accountId, '1234567890123456789');
-  assert.equal(example.apps.telegram_main?.app, 'telegram');
-  assert.equal(example.apps.telegram_main?.enabled, false);
+  assert.equal(example.apps.discord_main, undefined);
+  assert.equal(example.apps.telegram_main, undefined);
   assert.equal(example.apps.qq_main, undefined);
   assert.equal(example.apps.gallery?.enabled, true);
   assert.equal(example.apps['web-reader']?.enabled, true);
@@ -73,6 +71,8 @@ test('config.example.json loads cleanly and validates unified apps, multi-instan
     const base = JSON.parse(readFileSync(examplePath, 'utf8'));
     writeFileSync(join(dir, base.personaFile), 'Qiuyue');
     const appsDir = join(dir, 'apps');
+    installStaticPackageApp(appsDir, 'discord');
+    installStaticPackageApp(appsDir, 'telegram');
     installStaticMockQqApp(appsDir);
     const qqBase = {
       app: 'snowluma',
@@ -560,4 +560,69 @@ test('resolveDrawingsDirectory and resolveDefaultGalleryDirectory avoid double d
       } finally { await manager.stop(); }
     } finally { store.close(); }
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('cli validate succeeds with a warning when no chat platform app is enabled, and declarative manifest URL formats reject unsafe chat URLs', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'qiuyue-validate-neutral-'));
+  try {
+    const base = JSON.parse(readFileSync(new URL('../config.example.json', import.meta.url), 'utf8'));
+    base.personaFile = 'persona.md';
+    base.model = {
+      provider: 'test-provider',
+      id: 'test-vision-model',
+      apiKeyEnv: 'MODEL_API_KEY',
+      api: 'openai-completions',
+      baseUrl: 'https://model.example/v1',
+      input: ['text', 'image'],
+      contextWindow: 131072,
+      maxTokens: 4096,
+    };
+    writeFileSync(join(dir, 'persona.md'), 'Qiuyue');
+    const configPath = join(dir, 'config.json');
+    writeFileSync(configPath, JSON.stringify(base, null, 2));
+    const res = runCli(['validate', '--config', configPath], {
+      MODEL_API_KEY: 'sk-test-key',
+      DEEPSEEK_API_KEY: 'ds-test-key',
+      QIUYUE_UI_LANGUAGE: 'en',
+    });
+    assert.equal(res.status, 0, res.stderr);
+    const parsed = JSON.parse(res.stdout);
+    assert.equal(parsed.valid, true);
+    assert.deepEqual(parsed.problems, []);
+    assert.ok(
+      parsed.warnings.some((w: string) => w.includes('No chat platform app is enabled') && w.includes('npm run app:install')),
+      `expected neutral no-chat warning, got: ${JSON.stringify(parsed.warnings)}`,
+    );
+
+    // Declarative http-url / ws-url-with-query manifest validation on external discord and telegram apps.
+    const appsDir = join(dir, 'apps');
+    installStaticPackageApp(appsDir, 'discord');
+    installStaticPackageApp(appsDir, 'telegram');
+    const writeAndLoad = (apps: Record<string, unknown>) => {
+      writeFileSync(configPath, JSON.stringify({ ...base, apps }));
+      return loadConfig(configPath);
+    };
+    assert.throws(
+      () => writeAndLoad({ tg_main: { app: 'telegram', enabled: true, accountId: '900', settings: { url: 'https://api.telegram.org?x=1' } } }),
+      /http-url|query|url/i,
+    );
+    assert.throws(
+      () => writeAndLoad({ tg_main: { app: 'telegram', enabled: true, accountId: '900', settings: { url: 'https://user:pass@api.telegram.org' } } }),
+      /http-url|credential|url/i,
+    );
+    assert.throws(
+      () => writeAndLoad({ dc_main: { app: 'discord', enabled: true, accountId: '1234567890123456789', settings: { apiBaseUrl: 'https://discord.com/api/v10?foo=bar' } } }),
+      /http-url|query|url/i,
+    );
+    assert.throws(
+      () => writeAndLoad({ dc_main: { app: 'discord', enabled: true, accountId: '1234567890123456789', settings: { gatewayUrl: 'wss://gateway.discord.gg/?v=10#frag' } } }),
+      /ws-url-with-query|fragment|url/i,
+    );
+    const ok = writeAndLoad({
+      dc_main: { app: 'discord', enabled: true, accountId: '1234567890123456789', settings: { gatewayUrl: 'wss://gateway.discord.gg/?v=10&encoding=json' } },
+    });
+    assert.equal(ok.apps.dc_main?.settings.gatewayUrl, 'wss://gateway.discord.gg/?v=10&encoding=json');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

@@ -1780,3 +1780,28 @@ test('packaged output/apps/snowluma discovers offline as external App (ADR-0020)
     rmSync(tempRoot, { recursive: true, force: true });
   }
 });
+
+test('buildSnowlumaApp fails loudly when the local catalog is missing unless allowMissingCatalog is passed', async () => {
+  const { buildSnowlumaApp } = await import('../build.mjs' as string) as {
+    buildSnowlumaApp: (targetDir: string, options?: { allowMissingCatalog?: boolean }) => Promise<{ targetDir: string; hasCatalog: boolean }>;
+  };
+  const tempRoot = mkdtempSync(join(tmpdir(), 'qiuyue-snowluma-build-'));
+  const previous = process.env.QIUYUE_SNOWLUMA_CATALOG;
+  process.env.QIUYUE_SNOWLUMA_CATALOG = join(tempRoot, 'missing-catalog.json');
+  try {
+    await assert.rejects(
+      () => buildSnowlumaApp(join(tempRoot, 'out-fail')),
+      /Missing local SnowLuma catalog.*--allow-missing-catalog/,
+    );
+    const outOk = join(tempRoot, 'out-ok');
+    const built = await buildSnowlumaApp(outOk, { allowMissingCatalog: true });
+    assert.equal(built.hasCatalog, false);
+    assert.ok(existsSync(join(outOk, 'index.mjs')));
+    assert.ok(existsSync(join(outOk, 'app.json')));
+    assert.equal(existsSync(join(outOk, 'catalog.json')), false);
+  } finally {
+    if (previous === undefined) delete process.env.QIUYUE_SNOWLUMA_CATALOG;
+    else process.env.QIUYUE_SNOWLUMA_CATALOG = previous;
+    rmSync(tempRoot, { recursive: true, force: true });
+  }
+});

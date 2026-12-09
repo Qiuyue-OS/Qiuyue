@@ -1,17 +1,20 @@
-import type { Action, EnvironmentEvent } from '../../domain.js';
-import { parsePersonRef, personRef, requireConversationRef } from '../../identity.js';
-import { eventRef } from '../../store.js';
 import {
   RECORD_QUOTE_LIMIT,
   actionOperation,
   clipRecordText,
+  eventRef,
+  parsePersonRef,
+  personRef,
   recordClock,
   recordDay,
+  requireConversationRef,
+  type Action,
   type ChatRecordContext,
   type ChatRecordFormatter,
   type ChatRecordPage,
   type ChatRecordSession,
-} from '../../record-format.js';
+  type EnvironmentEvent,
+} from '../../src/app-sdk.js';
 import { safeDiscordCdnUrl } from './client.js';
 
 type Item = { at: number; event?: EnvironmentEvent; action?: Action };
