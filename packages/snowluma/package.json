@@ -9,7 +9,7 @@
     "node": "^24.22.1 || >=26.12.1"
   },
   "scripts": {
-    "sync": "node sync-catalog.mjs",
+    "sync": "node --use-env-proxy sync-catalog.mjs",
     "build": "node build.mjs",
     "deploy": "node ../../scripts/install-app.mjs snowluma",
     "check": "tsc -p tsconfig.json",

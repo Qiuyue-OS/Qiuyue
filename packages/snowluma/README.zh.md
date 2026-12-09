@@ -25,12 +25,12 @@ npm run app:install -- snowluma
 
 （也可在包内通过 `npm --prefix packages/snowluma run deploy` 触发同一脚本。）
 
-该命令会自动完成以下步骤：检查并安装 `packages/snowluma` 的独立依赖；若本地尚无接口目录则拉取并生成到 `.qiuyue-cache/snowluma/`；构建 `output/apps/snowluma/`（保持 `@snowluma/sdk` 为外部依赖）；安全覆写 `apps/snowluma/`（清理旧产物、避免嵌套目录，同时保留既有 `node_modules/` 与 `.qiuyue-cache/`）；在运行时依赖缺失或版本不匹配时执行 `npm --prefix apps/snowluma install --omit=dev`。如果 `config.json` 自定义了 `appsDirectory`，可附加 `--dir <路径>`。
+该命令会自动完成以下步骤：检查并安装 `packages/snowluma` 的独立依赖；若本地尚无接口目录则拉取并生成到 `.qiuyue-cache/snowluma/`；构建 `output/apps/snowluma/`（保持 `@snowluma/sdk` 为外部依赖）；安全覆写 `apps/snowluma/`（清理旧产物、避免嵌套目录，同时保留既有 `node_modules/` 与 `.qiuyue-cache/`）；在运行时依赖缺失或版本不匹配时执行 `npm --prefix apps/snowluma install --omit=dev`。`packages/snowluma/package-lock.json` 记录了 SDK 的确切版本与完整性哈希，构建时会随 `package.json` 一并复制到安装目录，两处安装取到的都是所记录的包。如果 `config.json` 自定义了 `appsDirectory`，可附加 `--dir <路径>`。
 
 ### 手动分步安装
 
 ```bash
-npm --prefix packages/snowluma install
+npm --prefix packages/snowluma ci
 npm --prefix packages/snowluma run sync
 npm --prefix packages/snowluma run build
 mkdir -p apps/snowluma
@@ -42,7 +42,7 @@ npm --prefix apps/snowluma install --omit=dev
 
 `npm --prefix packages/snowluma run sync` 会将固定版本的接口定义同步到 Git 忽略的 `.qiuyue-cache/snowluma/`（上游仓库不可达时会自动回退到固定的 `raw.githubusercontent.com` 镜像）。
 
-- 若当前网络访问 GitHub Raw 受限，请先配置 `HTTP_PROXY` / `HTTPS_PROXY` 环境变量后再运行 `npm run app:install -- snowluma`。
+- 若当前网络访问 GitHub Raw 受限，请先配置 `HTTPS_PROXY`（或 `HTTP_PROXY`）环境变量，再运行 `npm run app:install -- snowluma` 或 `npm --prefix packages/snowluma run sync`。`sync` 脚本以 `--use-env-proxy` 启动 Node，下载才会走代理；直接执行 `node sync-catalog.mjs` 不会。
 - 若本地已有同步好的目录文件，可通过 `QIUYUE_SNOWLUMA_CATALOG` 直接指定：
   ```bash
   QIUYUE_SNOWLUMA_CATALOG=/path/to/catalog.json npm run app:install -- snowluma

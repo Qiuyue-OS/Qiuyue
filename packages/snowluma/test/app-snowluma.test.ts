@@ -1739,15 +1739,36 @@ test('view_face delegates binary PNG attachment to call.attachImageData when pro
   }
 });
 
-test('packaged output/apps/snowluma discovers offline as external App (ADR-0020) and loads cleanly via AppLoader snapshot', async () => {
-  const builtDir = fileURLToPath(new URL('../../../output/apps/snowluma/', import.meta.url));
+test('the built snowluma package carries the catalog the App declares, discovers offline as an external App (ADR-0020), and loads via AppLoader snapshot', async () => {
+  const { buildSnowlumaApp } = await import('../build.mjs' as string) as {
+    buildSnowlumaApp: (targetDir: string) => Promise<{ targetDir: string; hasCatalog: boolean }>;
+  };
   const pkgNodeModules = fileURLToPath(new URL('../node_modules/', import.meta.url));
-  assert.ok(existsSync(join(builtDir, 'index.mjs')), 'run npm --prefix packages/snowluma run build before this test');
-  assert.ok(existsSync(join(builtDir, 'app.json')));
-  assert.ok(existsSync(join(builtDir, 'catalog.json')));
-
   const tempRoot = mkdtempSync(join(tmpdir(), 'qiuyue-snowluma-ext-'));
   try {
+    const builtDir = join(tempRoot, 'built');
+    await buildSnowlumaApp(builtDir);
+    assert.ok(existsSync(join(builtDir, 'index.mjs')));
+    assert.ok(existsSync(join(builtDir, 'app.json')));
+
+    // Offline discovery reads catalog.json instead of running the App, so the file has to say what the App says.
+    const declared = loadSnowlumaStaticCatalog()!;
+    const written = JSON.parse(readFileSync(join(builtDir, 'catalog.json'), 'utf8'));
+    assert.deepEqual(written.frequent, declared.frequent);
+    assert.ok(written.frequent.includes('set_group_reaction'));
+    assert.deepEqual(written.actions, JSON.parse(JSON.stringify(declared.actions)));
+
+    // The installed package pins what this package pins, integrity hash included.
+    const sourcePkg = JSON.parse(readFileSync(fileURLToPath(new URL('../package.json', import.meta.url)), 'utf8'));
+    const sourceLock = JSON.parse(readFileSync(fileURLToPath(new URL('../package-lock.json', import.meta.url)), 'utf8'));
+    const builtPkg = JSON.parse(readFileSync(join(builtDir, 'package.json'), 'utf8'));
+    const builtLock = JSON.parse(readFileSync(join(builtDir, 'package-lock.json'), 'utf8'));
+    assert.deepEqual(builtPkg.dependencies, sourcePkg.dependencies);
+    assert.deepEqual(builtLock.packages[''].dependencies, builtPkg.dependencies);
+    assert.equal(builtLock.packages['node_modules/@snowluma/sdk'].version, sourcePkg.dependencies['@snowluma/sdk']);
+    assert.match(builtLock.packages['node_modules/@snowluma/sdk'].integrity, /^sha512-/);
+    assert.deepEqual(builtLock.packages['node_modules/@snowluma/sdk'], sourceLock.packages['node_modules/@snowluma/sdk']);
+
     const appsDir = join(tempRoot, 'apps');
     const targetDir = join(appsDir, 'snowluma');
     mkdirSync(targetDir, { recursive: true });

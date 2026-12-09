@@ -25,12 +25,12 @@ npm run app:install -- snowluma
 
 (Equivalently, `npm --prefix packages/snowluma run deploy`.)
 
-This automatically installs `packages/snowluma`'s isolated dependencies, syncs the pinned API catalog into `.qiuyue-cache/snowluma/` if missing, bundles `output/apps/snowluma/` (keeping `@snowluma/sdk` external), safely overwrites `apps/snowluma/` while preserving existing `node_modules/` and `.qiuyue-cache/`, and runs `npm --prefix apps/snowluma install --omit=dev` when runtime dependencies are missing or out of date. Pass `--dir <path>` if your `config.json` uses a custom `appsDirectory`.
+This automatically installs `packages/snowluma`'s isolated dependencies, syncs the pinned API catalog into `.qiuyue-cache/snowluma/` if missing, bundles `output/apps/snowluma/` (keeping `@snowluma/sdk` external), safely overwrites `apps/snowluma/` while preserving existing `node_modules/` and `.qiuyue-cache/`, and runs `npm --prefix apps/snowluma install --omit=dev` when runtime dependencies are missing or out of date. `packages/snowluma/package-lock.json` records the exact SDK version and integrity hash, and the build copies it beside the installed `package.json`, so both installs fetch the recorded package. Pass `--dir <path>` if your `config.json` uses a custom `appsDirectory`.
 
 ### Manual installation
 
 ```bash
-npm --prefix packages/snowluma install
+npm --prefix packages/snowluma ci
 npm --prefix packages/snowluma run sync
 npm --prefix packages/snowluma run build
 mkdir -p apps/snowluma
@@ -42,7 +42,7 @@ npm --prefix apps/snowluma install --omit=dev
 
 `npm --prefix packages/snowluma run sync` downloads pinned API definitions into gitignored `.qiuyue-cache/snowluma/` (falling back to pinned mirrors on `raw.githubusercontent.com` when the upstream repository is unreachable).
 
-- Behind a restricted network, set `HTTP_PROXY` / `HTTPS_PROXY` before running `npm run app:install -- snowluma`.
+- Behind a restricted network, set `HTTPS_PROXY` (or `HTTP_PROXY`) before running `npm run app:install -- snowluma` or `npm --prefix packages/snowluma run sync`. The `sync` script starts Node with `--use-env-proxy` so the download goes through it; running `node sync-catalog.mjs` directly does not.
 - If you already have a synced catalog file on disk, point `QIUYUE_SNOWLUMA_CATALOG` to it:
   ```bash
   QIUYUE_SNOWLUMA_CATALOG=/path/to/catalog.json npm run app:install -- snowluma

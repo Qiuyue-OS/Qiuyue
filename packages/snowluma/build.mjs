@@ -1,10 +1,37 @@
 import { build } from 'esbuild';
-import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const pkgRoot = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(pkgRoot, '../..');
+
+/**
+ * The static projection of a local catalog, produced by the package's own `catalog.ts`.
+ * `catalog.json` is what offline discovery reads without running the App (ADR-0020), so it
+ * has to carry the same frequent operations and normalised schemas the running App declares.
+ */
+async function staticCatalog(catalogPath) {
+  const bundled = await build({
+    entryPoints: [join(pkgRoot, 'catalog.ts')],
+    bundle: true,
+    platform: 'node',
+    format: 'esm',
+    target: 'node24',
+    external: ['node:*'],
+    write: false,
+  });
+  const scratch = mkdtempSync(join(tmpdir(), 'qiuyue-snowluma-catalog-'));
+  try {
+    const file = join(scratch, 'catalog.mjs');
+    writeFileSync(file, bundled.outputFiles[0].text);
+    const { loadSnowlumaStaticCatalog } = await import(pathToFileURL(file).href);
+    return loadSnowlumaStaticCatalog(catalogPath);
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+}
 
 /**
  * Build the optional external `snowluma` SDK v3 App package locally into `targetDir`
@@ -13,6 +40,8 @@ const repoRoot = resolve(pkgRoot, '../..');
  * Keeps `@snowluma/sdk` external (never vendored into `index.mjs`); copy or install
  * `node_modules/@snowluma/sdk` alongside the deployed `apps/snowluma/` folder, and
  * run `npm run sync` here to generate the local catalog + upstream LICENSE.
+ * The deployed `package.json` and `package-lock.json` repeat this package's own pins, so
+ * installing there fetches the same versions and checks the same integrity hashes.
  */
 export async function buildSnowlumaApp(targetDir = resolve(repoRoot, 'output/apps/snowluma'), options = {}) {
   const allowMissingCatalog = Boolean(options.allowMissingCatalog);
@@ -22,6 +51,8 @@ export async function buildSnowlumaApp(targetDir = resolve(repoRoot, 'output/app
   }
   const manifestPath = join(pkgRoot, 'app.json');
   const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
+  const pkg = JSON.parse(readFileSync(join(pkgRoot, 'package.json'), 'utf8'));
+  const lock = JSON.parse(readFileSync(join(pkgRoot, 'package-lock.json'), 'utf8'));
 
   const catalogPath = process.env.QIUYUE_SNOWLUMA_CATALOG
     ? resolve(process.env.QIUYUE_SNOWLUMA_CATALOG)
@@ -46,38 +77,43 @@ export async function buildSnowlumaApp(targetDir = resolve(repoRoot, 'output/app
   mkdirSync(targetDir, { recursive: true });
   writeFileSync(join(targetDir, 'index.mjs'), result.outputFiles[0].text);
   writeFileSync(join(targetDir, 'app.json'), JSON.stringify(manifest, null, 2) + '\n');
+  const deployed = {
+    name: pkg.name,
+    version: manifest.version ?? pkg.version,
+    private: true,
+    type: 'module',
+    dependencies: pkg.dependencies,
+  };
+  writeFileSync(join(targetDir, 'package.json'), JSON.stringify(deployed, null, 2) + '\n');
   writeFileSync(
-    join(targetDir, 'package.json'),
+    join(targetDir, 'package-lock.json'),
     JSON.stringify({
-      name: 'qiuyue-app-snowluma',
-      version: manifest.version ?? '1.0.0',
-      private: true,
-      type: 'module',
-      dependencies: { '@snowluma/sdk': '2.4.0' },
+      ...lock,
+      name: deployed.name,
+      version: deployed.version,
+      packages: {
+        ...lock.packages,
+        '': { name: deployed.name, version: deployed.version, dependencies: deployed.dependencies },
+      },
     }, null, 2) + '\n',
   );
 
   if (hasCatalog) {
     const rawCatalog = JSON.parse(readFileSync(catalogPath, 'utf8'));
-    const frequent = [
-      'send_group_msg', 'send_private_msg', 'get_msg', 'get_forward_msg', 'get_group_msg_history',
-      'get_friend_msg_history', 'delete_msg', 'set_msg_emoji_like', 'send_poke', 'fetch_custom_face',
-      'send_custom_face', 'add_custom_face', 'modify_custom_face', 'get_qzone_feeds', 'like_qzone',
-      'comment_qzone', 'send_qzone_msg', 'get_group_list', 'get_friend_list',
-    ];
-    const actionNames = new Set((rawCatalog.actions ?? []).map(a => a.name));
+    const projected = await staticCatalog(catalogPath);
     const src = rawCatalog.source ?? {};
+    const sdkVersion = src.sdkVersion ?? pkg.dependencies['@snowluma/sdk'];
     const normalized = {
       source: {
         name: src.name ?? 'SnowLuma',
-        version: src.version ?? `${src.sdkVersion ?? '2.4.0'}${src.commit ? ` (${String(src.commit).slice(0, 12)})` : ''}`,
+        version: src.version ?? `${sdkVersion}${src.commit ? ` (${String(src.commit).slice(0, 12)})` : ''}`,
         license: src.license ?? 'SnowLuma Source-Available Non-Commercial License 1.0',
         ...(src.repository ? { url: src.repository } : {}),
         ...(src.commit ? { commit: src.commit } : {}),
         ...(src.sdkVersion ? { sdkVersion: src.sdkVersion } : {}),
       },
-      frequent: frequent.filter(name => actionNames.has(name)),
-      actions: rawCatalog.actions ?? [],
+      ...(projected.frequent ? { frequent: projected.frequent } : {}),
+      actions: projected.actions,
     };
     writeFileSync(join(targetDir, 'catalog.json'), JSON.stringify(normalized, null, 2) + '\n');
     const licensePath = join(dirname(catalogPath), 'LICENSE');

@@ -7,7 +7,8 @@
  *   npm run app:install -- --list
  *
  * For each requested package:
- *   1. If `packages/<id>/package.json` declares runtime dependencies that are missing, installs them there.
+ *   1. If `packages/<id>/package.json` declares runtime dependencies that are missing, installs them there
+ *      (`npm ci` when the package commits a lockfile, so versions and integrity hashes are the recorded ones).
  *   2. If `packages/<id>/package.json` declares a `sync` script and no catalog is cached yet, runs `sync`.
  *   3. Builds the package into `output/apps/<id>/` (delegating to `packages/<id>/build.mjs` when present).
  *   4. Safely updates `<dir>/<id>/` in place without nesting subdirectories, preserving `node_modules` and `.qiuyue-cache`.
@@ -147,7 +148,8 @@ export async function installApp(id, options = {}) {
   const deps = pkg?.dependencies;
   if (deps && Object.keys(deps).length > 0 && !dependenciesSatisfied(sourceDir, deps)) {
     console.log(`[${id}] Installing isolated package dependencies in packages/${id}...`);
-    runCommand(['--prefix', sourceDir, 'install'], `npm --prefix packages/${id} install`);
+    const command = existsSync(join(sourceDir, 'package-lock.json')) ? 'ci' : 'install';
+    runCommand(['--prefix', sourceDir, command], `npm --prefix packages/${id} ${command}`);
   }
 
   const envVar = catalogEnvVar(id);
@@ -166,7 +168,7 @@ export async function installApp(id, options = {}) {
     } catch (error) {
       throw new Error(
         `${error instanceof Error ? error.message : String(error)} `
-        + `If remote download is unreachable, configure an HTTP(S) proxy or set ${envVar} to an existing local catalog.json.`,
+        + `If the download host is unreachable, set HTTPS_PROXY (or HTTP_PROXY) and run this again, or set ${envVar} to an existing local catalog.json.`,
       );
     }
   }
