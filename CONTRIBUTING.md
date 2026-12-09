@@ -36,12 +36,13 @@ npm run build:apps
 All chat and online-life apps live under `packages/` and can be built and installed locally into `apps/` with `npm run app:install -- <id...>`. To also check and test `packages/snowluma/` (which declares isolated dependencies outside root `npm ci`; see [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)):
 
 ```bash
-npm --prefix packages/snowluma install
+npm --prefix packages/snowluma ci
 npm --prefix packages/snowluma run sync
 npm --prefix packages/snowluma run check
-npm --prefix packages/snowluma run build
-npx tsx --test packages/snowluma/test/*.test.ts
+npm --prefix packages/snowluma test
 ```
+
+CI runs the same four commands after the root checks.
 
 Run tests relevant to your change before the full checks. If you cannot complete a check, state the command, reason, and impact in the PR. Update generated API catalogs through the repository's synchronization scripts and check for unrelated changes.
 

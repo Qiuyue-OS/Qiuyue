@@ -9,8 +9,17 @@ jobs:
         with:
           node-version-file: .nvmrc
           cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            packages/snowluma/package-lock.json
       - run: npm ci
       - run: npm run check
       - run: npm test
       - run: npm run build
       - run: npm run build:apps
+      # packages/snowluma keeps its SDK and API catalog out of the root install, so the
+      # root check and test leave it out; check it against its own pinned dependencies.
+      - run: npm --prefix packages/snowluma ci
+      - run: npm --prefix packages/snowluma run sync
+      - run: npm --prefix packages/snowluma run check
+      - run: npm --prefix packages/snowluma test

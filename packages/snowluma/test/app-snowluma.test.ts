@@ -140,12 +140,14 @@ function makeHarness(options: {
   apps: AppsRuntimeConfig['apps'];
   store?: Store;
   deps?: SnowlumaAppDeps;
+  /** Leave the host Store out of the App's deps, as an installed App runs: it gets only what its context offers. */
+  isolated?: boolean;
   credentials?: Record<string, string | undefined>;
 }) {
   const dir = mkdtempSync(join(tmpdir(), 'qiuyue-app-snowluma-'));
   const store = options.store ?? new Store(':memory:');
   const registry = new AppRegistry({
-    builtins: [createSnowlumaRegistration({ store, ...options.deps })],
+    builtins: [createSnowlumaRegistration(options.isolated ? options.deps ?? {} : { store, ...options.deps })],
   });
   const host = new AppHost();
   const apps = Object.fromEntries(
@@ -1110,6 +1112,122 @@ test('search_stickers & StickerRecall fuse semantic/lexical matches, fall back o
     assert.equal(fallback.json.retrieval, 'keywords');
     assert.equal(fallback.json.semanticUnavailable, true);
     assert.equal(fallback.json.items[0]?.emoji_id, 'rain_id');
+  } finally {
+    await semantics.stop();
+    await h.cleanup();
+  }
+});
+
+test('an installed App keeps stickers working from its context alone: collection from ctx.history, vectors in its own stickers.sqlite, describing through ctx.recordAction', async () => {
+  const base = topics('topics');
+  const embedder: Embedder = {
+    model: base.model,
+    embed: (texts, signal) => base.embed(texts.map(t => t.replaceAll('馋嘴', '小笼包')), signal),
+  };
+  const store = new Store(':memory:');
+  const cfg = embeddingConfig();
+  const semantics = new SemanticRecall(cfg, store, embedder);
+  let describeLost = false;
+  const mock = makeMockClient({
+    raw: async (action, params = {}) => {
+      if (action === 'add_custom_face') {
+        assert.equal('desc' in params, false);
+        const file = String(params.file);
+        return { emoji_id: file.includes('rain') ? 'rain_id' : file.includes('bear') ? 'bear_id' : 'food_id' };
+      }
+      if (action === 'modify_custom_face' && describeLost) throw new Error('receipt lost');
+      return null;
+    },
+  });
+  // No Store and no action budget reach the App here, unlike the other sticker tests.
+  const h = makeHarness({
+    store,
+    isolated: true,
+    apps: { qq_main: { app: 'snowluma', accountId: '1000000001' } },
+    deps: { createClient: () => mock.client, semantics, embedding: cfg.embedding },
+  });
+
+  try {
+    semantics.start();
+    await h.manager.start();
+    const vectorFile = join(h.dir, 'data', 'qq_main', 'stickers.sqlite');
+    assert.ok(existsSync(vectorFile), 'the vector cache lives in the instance data directory');
+
+    const saved = await h.runTool('qq_main__add_custom_face', { file: 'https://example.com/food.gif', desc: '少女捧着包子流口水，适合表达想吃小笼包' });
+    assert.equal(saved.json.outcome.status, 'success');
+    assert.equal(saved.json.outcome.result.described.outcome, 'success');
+    await h.runTool('qq_main__add_custom_face', { file: 'https://example.com/rain.gif', desc: '少女在雨里打伞，适合表达天气不好' });
+
+    // Saving and describing are two actions in the host's own record, which is where the collection is read from.
+    const recorded = store.queryActions({ kinds: ['qq_main__add_custom_face', 'qq_main__modify_custom_face'], status: 'success' });
+    assert.equal(recorded.filter(action => action.kind === 'qq_main__add_custom_face').length, 2);
+    assert.equal(recorded.filter(action => action.kind === 'qq_main__modify_custom_face').length, 2);
+
+    // Saving the same sticker again finds the description through ctx.history.
+    const again = await h.runTool('qq_main__add_custom_face', { file: 'https://example.com/food-2.gif', desc: 'Override attempt' });
+    assert.equal(again.json.outcome.result.alreadySaved, true);
+    assert.equal(again.json.outcome.result.desc, '少女捧着包子流口水，适合表达想吃小笼包');
+
+    await semantics.idle();
+    await new Promise(resolve => setTimeout(resolve, 60));
+    const byMeaning = await h.runTool('qq_main__search_stickers', { query: '馋嘴' });
+    assert.equal(byMeaning.json.retrieval, 'hybrid');
+    assert.equal(byMeaning.json.items[0]?.emoji_id, 'food_id');
+    const recent = await h.runTool('qq_main__search_stickers', { limit: 5 });
+    assert.equal(recent.json.retrieval, 'recent');
+    assert.equal(recent.json.total, 2);
+
+    // The vectors went to the App's own file; the host database holds no sticker table.
+    const tables = (file: { prepare(sql: string): { all(): unknown[] } }) =>
+      (file.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'sticker%'").all() as { name: string }[]).map(row => row.name);
+    assert.deepEqual(tables(store.db), []);
+    const { DatabaseSync } = await import('node:sqlite');
+    const vectors = new DatabaseSync(vectorFile, { readOnly: true });
+    try {
+      assert.deepEqual(tables(vectors), ['sticker_vectors']);
+      const ids = (vectors.prepare('SELECT DISTINCT emoji_id FROM sticker_vectors ORDER BY emoji_id').all() as { emoji_id: string }[]).map(row => row.emoji_id);
+      assert.deepEqual(ids, ['food_id', 'rain_id']);
+    } finally {
+      vectors.close();
+    }
+
+    // A describe whose outcome is unknown stays unknown and is not sent again (ADR-0008).
+    describeLost = true;
+    const lost = await h.runTool('qq_main__add_custom_face', { file: 'https://example.com/bear.gif', desc: 'Sleepy bear' });
+    assert.equal(lost.json.outcome.status, 'success');
+    assert.equal(lost.json.outcome.result.described.outcome, 'unknown');
+    const describesBefore = mock.calls.filter(call => call.action === 'modify_custom_face').length;
+    const retried = await h.runTool('qq_main__add_custom_face', { file: 'https://example.com/bear-2.gif', desc: 'Sleepy bear' });
+    assert.equal(retried.json.outcome.result.described.outcome, 'unknown');
+    assert.equal(retried.json.outcome.result.described.reused, true);
+    assert.equal(mock.calls.filter(call => call.action === 'modify_custom_face').length, describesBefore);
+
+    // Sending a saved sticker shows in the chat record by its description and starts its cooldown.
+    const hungry = store.receive({
+      key: 'hungry-isolated',
+      kind: 'message',
+      at: Date.now(),
+      text: '好想吃小笼包',
+      payload: { message: [{ type: 'text', data: { text: '好想吃小笼包' } }] },
+      source: {
+        platform: 'qq',
+        accountId: '1000000001',
+        instance: 'qq_main',
+        conversation: 'qq:1000000001:group:50002',
+        conversationType: 'group',
+        actor: 'qq:user:20001',
+        own: false,
+        addressed: false,
+        attention: 'normal',
+      },
+    })!;
+    await semantics.idle();
+    assert.ok(h.host.observation([hungry], h.thought).join('\n').includes('food_id'));
+    const sent = await h.runTool('qq_main__send_custom_face', { group_id: 50001, emoji_id: 'food_id' });
+    assert.equal(sent.json.outcome.status, 'success');
+    assert.equal(h.host.observation([hungry], h.thought).join('\n').includes('food_id'), false);
+    const recordText = new ChatRecord(store, 'qq:1000000001:group:50001', {}, undefined, undefined, h.host.recordFormatters()).page(0, 50).text;
+    assert.match(recordText, /me: \[saved sticker: 少女捧着包子流口水/);
   } finally {
     await semantics.stop();
     await h.cleanup();
