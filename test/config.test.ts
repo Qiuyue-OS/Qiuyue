@@ -150,7 +150,17 @@ test('config.example.json loads cleanly and validates unified apps, multi-instan
 
     // Invalid apps top-level shape / unknown app ID
     for (const apps of [null, [], 'gallery', false]) assert.throws(() => load({ apps }), /apps must be an object/);
-    assert.throws(() => load({ apps: { ghost: { app: 'no-such-app' } } }), /Unknown app "no-such-app"/);
+    assert.throws(() => load({ apps: { ghost: { app: 'no-such-app' } } }), /Unknown app "no-such-app" referenced by apps\.ghost\. No app with this ID is built in or installed in /);
+    // An App that ships under packages/ but is not installed says how to install it, into this configuration's apps directory.
+    assert.throws(
+      () => load({ apps: { music_main: { app: 'music', enabled: false } } }),
+      error => error instanceof Error
+        && error.message.includes('Unknown app "music" referenced by apps.music_main.')
+        && error.message.includes(`npm run app:install -- music --dir ${appsDir}`)
+        && error.message.includes('docs/apps.md'),
+    );
+    // A retired App names the built-in one that replaced it.
+    assert.throws(() => load({ apps: { searxng_main: { app: 'searxng' } } }), /Unknown app "searxng" referenced by apps\.searxng_main\. .*merged into the built-in "web-search" app.*settings\.provider/);
     assert.throws(() => load({ apps: { gallery: 'yes' } }), /boolean.*object/);
 
     // Singleton vs multiInstance ID checks

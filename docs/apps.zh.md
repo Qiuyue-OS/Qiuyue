@@ -18,6 +18,7 @@
 - [配置、工具命名、权限与凭据](#配置工具命名权限与凭据)
 - [使用 App SDK v3 开发应用](#使用-app-sdk-v3-开发应用)
 - [命令行、热重载与控制接口](#命令行热重载与控制接口)
+- [升级既有安装](#upgrading-an-installation)
 - [停机迁移](#offline-migration)
 - [管理网页（WebUI）](#管理网页webui)
 
@@ -525,6 +526,31 @@ npm start -- apps reload all --config config.json
 5. **仍需重启常驻进程的情形：** `traits.reload: "restart"` 类应用（`snowluma`、`telegram`、`discord`）、核心配置（人格、系统提示词、模型、数据库路径、`appsDirectory`、`appsDataDirectory`）、内置源码重编译，或外部应用 `node_modules` 依赖更新。
 
 <a id="offline-migration"></a>
+
+<a id="upgrading-an-installation"></a>
+
+## 升级既有安装
+
+已经使用 `apps` 的配置无需迁移，但应用的存放位置有两处变化，启动新构建前需要先处理。`loadConfig()` 遇到既非内置、也未安装的应用实例会直接停止（实例已禁用也一样），报错中会给出下面的命令。
+
+**聊天应用改为应用包。** `discord`、`telegram`、`snowluma` 不再内置。请先停止常驻进程与管理网页，再安装 `config.apps` 引用到的每一个：
+
+```sh
+npm ci
+npm run app:install -- snowluma        # 按实际使用选择 discord、telegram、snowluma；应用目录不是 apps/ 时加 --dir <appsDirectory>
+npm run build
+npm start -- validate --config config.json
+```
+
+`snowluma` 有独立的依赖与 API 目录，安装脚本会从 npm 仓库和固定版本的 SnowLuma 源码获取；该主机无法直连网络时请参阅 [`packages/snowluma/README.zh.md`](../packages/snowluma/README.zh.md)。会话与人物标识、动作类型以及 Telegram、Discord 的游标均保持不变。SnowLuma 的表情检索索引从 `life.sqlite` 移到 `<appsDataDirectory>/<instanceId>/stickers.sqlite`，在新位置从空开始。
+
+**`searxng` 并入 `web-search`。** `apps/searxng/` 移除后，`"app": "searxng"` 的实例将无法加载。请改用内置单例，并删除旧目录：
+
+```json
+"web-search": { "tokenEnv": "SEARXNG_API_KEY", "settings": { "provider": "searxng", "baseUrl": "http://127.0.0.1:8080" } }
+```
+
+`provider` 可取 `"searxng"`、`"tavily"`、`"bocha"` 或 `"brave"`；其余设置项名称不变，只有凭据名从 `settings.apiKeyEnv` 改到 `tokenEnv`。`search_web` 同一时间只由一个提供方应答，因此若原先在用 DeepSeek 搜索，它会被替换。
 
 ## 停机迁移
 

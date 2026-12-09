@@ -18,6 +18,7 @@ Runtime differences are declared through static `traits` (`multiInstance`, `relo
 - [Configuration, tool naming, permissions, and credentials](#configuration-tool-naming-permissions-and-credentials)
 - [Authoring apps with App SDK v3](#authoring-apps-with-app-sdk-v3)
 - [CLI, hot reload, and control operations](#cli-hot-reload-and-control-operations)
+- [Upgrading an installation](#upgrading-an-installation)
 - [Offline migration](#offline-migration)
 - [WebUI management](#webui-management)
 
@@ -523,6 +524,29 @@ For `traits.reload: "hot"` apps:
 3. **Atomic swap & credential refresh:** Candidate instances start, bindings swap together, old tool references are revoked, and replacement instances reread credentials from `credentialsFile` / environment variables. A drain timeout or startup failure rolls back cleanly and resumes the previous instance.
 4. **Working context:** Changes that keep tool declarations, effective activity instructions, and `contextVersion` unchanged preserve working context; changes to any of those start a fresh working context while retaining memory, events, pursuits, and commitments.
 5. **Restarts still required for:** `traits.reload: "restart"` apps (`snowluma`, `telegram`, `discord`), core configuration (persona, system prompt, model, database, `appsDirectory`, `appsDataDirectory`), built-in source rebuilds, or updated npm dependencies inside an external app's `node_modules`.
+
+## Upgrading an installation
+
+A configuration that already uses `apps` needs no migration, but two changes to where apps live need a step before the new build starts. `loadConfig()` stops on any instance whose app is neither built in nor installed, including a disabled one, and the error names the command below.
+
+**Chat apps are packages.** `discord`, `telegram`, and `snowluma` are no longer built in. Stop the daemon and management page, then install each one your `config.apps` refers to:
+
+```sh
+npm ci
+npm run app:install -- snowluma        # whichever of discord, telegram, snowluma you use; add --dir <appsDirectory> if it is not apps/
+npm run build
+npm start -- validate --config config.json
+```
+
+`snowluma` has its own dependencies and API catalog, which the installer fetches from the npm registry and the pinned SnowLuma source; see [`packages/snowluma/README.md`](../packages/snowluma/README.md) when that host has no direct network access. Conversation and person references, action kinds, and Telegram and Discord cursors are unchanged. SnowLuma's sticker search index moves from `life.sqlite` to `<appsDataDirectory>/<instanceId>/stickers.sqlite` and starts empty there.
+
+**`searxng` is part of `web-search`.** An instance with `"app": "searxng"` no longer loads once `apps/searxng/` is gone. Replace it with the built-in singleton and delete the old directory:
+
+```json
+"web-search": { "tokenEnv": "SEARXNG_API_KEY", "settings": { "provider": "searxng", "baseUrl": "http://127.0.0.1:8080" } }
+```
+
+`provider` is `"searxng"`, `"tavily"`, `"bocha"`, or `"brave"`; the other settings keep their names, except that the credential name moves from `settings.apiKeyEnv` to `tokenEnv`. Only one provider answers `search_web` at a time, so this replaces DeepSeek search if that was in use.
 
 ## Offline migration
 

@@ -204,7 +204,7 @@ function readApps(rawApps: unknown, registry: AppRegistry, base: string): Record
       throw new Error(
         discoveryError
           ? `App "${appId}" referenced by apps.${instanceId} failed discovery: ${discoveryError}`
-          : `Unknown app "${appId}" referenced by apps.${instanceId}.`,
+          : `Unknown app "${appId}" referenced by apps.${instanceId}. ${registry.missingHint(appId)}`,
       );
     }
 

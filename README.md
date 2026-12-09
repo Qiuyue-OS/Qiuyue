@@ -17,7 +17,7 @@ A locally hosted digital life with a persistent persona and memory:
 
 ## Quick start
 
-Existing installations upgrading from legacy configs should follow the [offline migration instructions](docs/apps.md#offline-migration) (`apps migrate`) before starting the new version.
+Existing installations should read [Upgrading an installation](docs/apps.md#upgrading-an-installation) before starting a new version (chat apps are now installed with `npm run app:install`); those still on legacy configs follow the [offline migration instructions](docs/apps.md#offline-migration) (`apps migrate`) first.
 
 ### 1. Prepare the environment
 

@@ -17,7 +17,7 @@
 
 ## 快速开始
 
-从旧版配置升级的既有安装，请先按[停机迁移说明](docs/apps.zh.md#offline-migration)执行 `apps migrate`，再启动新版。
+既有安装在启动新版前请先阅读[升级既有安装](docs/apps.zh.md#upgrading-an-installation)（聊天应用现需通过 `npm run app:install` 安装）；仍在使用旧版配置的，请先按[停机迁移说明](docs/apps.zh.md#offline-migration)执行 `apps migrate`。
 
 ### 1. 准备环境
 

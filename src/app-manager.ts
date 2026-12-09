@@ -261,7 +261,7 @@ export class AppManager {
         fingerprint: baseFingerprint,
         validationError: regError
           ? `App "${requestedAppId}" failed discovery: ${regError}`
-          : `Unknown app "${requestedAppId}" referenced by instance "${instanceId}".`,
+          : `Unknown app "${requestedAppId}" referenced by instance "${instanceId}". ${this.registry.missingHint(requestedAppId)}`,
       };
     }
 

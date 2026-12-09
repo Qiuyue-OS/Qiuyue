@@ -4,8 +4,9 @@
  * Strictly static (ADR-0020): discovers and validates `app.json` and `catalog.json`
  * without ever importing or executing external `index.mjs` code.
  */
-import { readdirSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, readdirSync } from 'node:fs';
+import { isAbsolute, join, relative, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import type { AppCatalogFile, AppDefinition, AppManifest } from './app-sdk.js';
 import {
   CREDENTIAL_ENV_PATTERN,
@@ -69,6 +70,13 @@ export interface InstanceCredentialHint {
 }
 
 const SKIPPED_DIRS = new Set(['node_modules', '.qiuyue-cache', '.git']);
+
+/** The checkout this code runs from; `src/` and the built `dist/` both sit one level below it. */
+const CHECKOUT = resolve(fileURLToPath(new URL('..', import.meta.url)));
+/** Apps that no longer exist under their old ID, and where an instance of each goes now. */
+const RETIRED_APPS: Readonly<Record<string, string>> = {
+  searxng: 'The "searxng" app was merged into the built-in "web-search" app: remove this instance and set apps["web-search"] with settings.provider ("searxng", "tavily", "bocha", or "brave") and the same settings, with the credential name in tokenEnv. See "Upgrading an installation" in docs/apps.md.',
+};
 
 /** Discover candidate external app directories under `appsDirectory` without reading or importing code. */
 export function discoverExternalAppDirs(appsDirectory: string): string[] {
@@ -246,6 +254,23 @@ export class AppRegistry {
 
   error(appId: string): string | undefined {
     return this.externalErrors.get(appId)?.error ?? this.builtinErrors.get(appId)?.error;
+  }
+
+  /**
+   * What an operator can do about a configured App that is neither built in nor installed: an App that ships in this
+   * checkout under `packages/` only needs installing, and a retired one names its replacement. Reads no App code (ADR-0020).
+   */
+  missingHint(appId: string): string {
+    if (RETIRED_APPS[appId]) return RETIRED_APPS[appId]!;
+    const where = this.appsDirectory ? ` in ${this.appsDirectory}` : '';
+    if (!validAppId(appId) || !existsSync(join(CHECKOUT, 'packages', appId, 'app.json'))) {
+      return `No app with this ID is built in or installed${where}.`;
+    }
+    // The installer's default target is `apps/` in the checkout; anywhere else has to be named.
+    const target = this.appsDirectory ? resolve(this.appsDirectory) : join(CHECKOUT, 'apps');
+    const inside = relative(CHECKOUT, target);
+    const custom = target === join(CHECKOUT, 'apps') ? '' : ` --dir ${inside && !inside.startsWith('..') && !isAbsolute(inside) ? inside : target}`;
+    return `It is an optional package of this checkout that is not installed${where}: run \`npm run app:install -- ${appId}${custom}\` in ${CHECKOUT} and start again. See "Upgrading an installation" in docs/apps.md.`;
   }
 
   /** Retrieve the static catalog for an App without executing any external code (ADR-0020). */
