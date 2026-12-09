@@ -1722,6 +1722,7 @@ test('view_face delegates binary PNG attachment to call.attachImageData when pro
         apps: {
           list: () => [],
           allowed: () => true,
+          chatTarget: () => undefined,
           query: async () => null,
           action: async () => { throw new Error('unexpected apps.action'); },
           perform: async () => { throw new Error('unexpected apps.perform'); },

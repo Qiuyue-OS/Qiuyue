@@ -160,7 +160,8 @@ export function chatShareTarget(apps: AppInspector, args: ChatShareArgs): Resolv
       instance,
       operation,
       target,
-      chat: { instance, type: 'channel', id: channelId },
+      // The Discord App knows whether this ID is a channel, a thread, or a DM; a bare ID does not say.
+      chat: apps.chatTarget(instance, operation, target) ?? { instance, type: 'channel', id: channelId },
       formatTextPayload: text => ({ channel_id: channelId, content: text }),
       extractMessageId: receipt => (typeof receipt?.id === 'string' && receipt.id ? receipt.id : undefined),
     };
@@ -183,7 +184,8 @@ export function chatShareTarget(apps: AppInspector, args: ChatShareArgs): Resolv
       instance,
       operation,
       target,
-      chat: { instance, type, id },
+      // The Telegram App knows the chat's kind and resolves @aliases; the guess above stands in until it has seen the chat.
+      chat: apps.chatTarget(instance, operation, target) ?? { instance, type, id },
       formatTextPayload: text => ({ ...target, text }),
       extractMessageId: receipt => (typeof receipt?.message_id === 'number' ? receipt.message_id : undefined),
     };
@@ -195,7 +197,7 @@ export function chatShareTarget(apps: AppInspector, args: ChatShareArgs): Resolv
     instance,
     operation,
     target,
-    chat: { instance, type: args.group_id !== undefined ? 'group' : 'private', id: String(args.group_id ?? args.user_id!) },
+    chat: apps.chatTarget(instance, operation, target) ?? { instance, type: args.group_id !== undefined ? 'group' : 'private', id: String(args.group_id ?? args.user_id!) },
     formatTextPayload: text => ({ ...target, message: [{ type: 'text', data: { text } }] }),
     extractMessageId: receipt => (typeof receipt?.message_id === 'number' ? receipt.message_id : undefined),
   };

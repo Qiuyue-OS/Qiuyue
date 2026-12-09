@@ -1415,6 +1415,105 @@ test('call.apps.{list, allowed, query, action, perform} and ADR-0008 cross-realm
   }
 });
 
+test('one App sending through another resolves the chat as the sending App does and honours observe-only (ADR-0030)', async () => {
+  const dir = makeTempDir();
+  const store = new Store(':memory:');
+  try {
+    const sent: Record<string, unknown>[] = [];
+    const chatDef = defineApp({
+      id: 'chat-platform',
+      apiVersion: 3,
+      traits: { multiInstance: true, reload: 'restart', account: { platform: 'discord', required: true } },
+      setup(ctx) {
+        ctx.catalog({
+          version: 'discord-v1',
+          actions: [{
+            name: 'createMessage',
+            summary: 'Send a message',
+            readOnly: false,
+            inputSchema: { type: 'object', properties: { channel_id: { type: 'string' }, content: { type: 'string' } }, required: ['channel_id'] },
+          }],
+          // Only the chat App knows that this channel ID is a DM.
+          conversation: (_op, args) => typeof args.channel_id === 'string'
+            ? { type: args.channel_id === 'dm1' ? 'private' : 'channel', id: args.channel_id }
+            : undefined,
+          execute: async (_op, args) => { sent.push(args); return { id: `m-${sent.length}` }; },
+        });
+      },
+    });
+    const sharerDef = defineApp({
+      id: 'bilibili',
+      apiVersion: 3,
+      traits: { multiInstance: true, reload: 'hot' },
+      setup(ctx) {
+        ctx.tool({
+          name: 'share',
+          description: 'Share through the chat App, aimed at the chat it resolves',
+          parameters: { type: 'object', properties: { channel_id: { type: 'string' } }, required: ['channel_id'] },
+          chatTarget: (args, apps) => apps.chatTarget('discord_main', 'createMessage', { channel_id: args.channel_id }),
+          execute: async (args, call) => call.apps.perform('share_video', { channel_id: args.channel_id }, dispatch =>
+            dispatch('discord_main', 'createMessage', { channel_id: args.channel_id, content: 'https://example.com/v' })),
+        });
+        ctx.tool({
+          name: 'blind_send',
+          description: 'Send through the chat App without declaring a chat',
+          parameters: { type: 'object', properties: { channel_id: { type: 'string' } }, required: ['channel_id'] },
+          execute: async (args, call) => call.apps.action('discord_main', 'createMessage', { channel_id: args.channel_id, content: 'hi' }),
+        });
+        ctx.tool({
+          name: 'where',
+          description: 'Ask where a send would go',
+          parameters: { type: 'object', properties: { channel_id: { type: 'string' } }, required: ['channel_id'] },
+          readOnly: true,
+          execute: async (args, call) => ({ chat: call.apps.chatTarget('discord_main', 'createMessage', { channel_id: args.channel_id }) ?? null }),
+        });
+      },
+    });
+
+    const host = new AppHost();
+    const base = { settings: {}, directory: dir, store, credential: () => undefined, host };
+    const discord = await createAppInstance({ ...base, definition: chatDef, instanceId: 'discord_main', account: { platform: 'discord', accountId: '900' }, permissions: { allow: '*', deny: [] }, dataDirectory: join(dir, 'data', 'discord_main') });
+    const bili = await createAppInstance({ ...base, definition: sharerDef, instanceId: 'bili_main', dataDirectory: join(dir, 'data', 'bili_main') });
+    await discord.start();
+    await bili.start();
+    host.install([discord, bili]);
+
+    const config = makeBaseConfig();
+    config.policies = { conversations: { 'discord:900:private:dm1': { mode: 'observe-only' } }, ignoredActors: [] };
+    const thought = makeThought(store);
+    const runtime = new ToolRuntime(config, store, () => thought, host);
+    const boundTools = host.bind(runtime)([]);
+    const invoke = async (name: string, args: Record<string, unknown>) => {
+      const res = await boundTools.find(t => t.name === name)!.execute('call', args);
+      return JSON.parse((res.content[0] as { text: string }).text);
+    };
+
+    // The sharing tool is aimed at the chat the chat App resolves, which is what the conversation policy is matched against.
+    assert.deepEqual((await invoke('bili_main__where', { channel_id: 'dm1' })).chat, { instance: 'discord_main', type: 'private', id: 'dm1' });
+    assert.equal(host.chatTarget('bili_main__share', { channel_id: 'dm1' }), 'discord:900:private:dm1');
+    assert.equal(host.chatTarget('bili_main__share', { channel_id: 'c1' }), 'discord:900:channel:c1');
+    assert.equal(host.operationChatTarget('discord_main', 'noSuchOperation', { channel_id: 'dm1' }), undefined);
+
+    // A tool that declares no chat cannot send into an observe-only conversation through another App either.
+    const blocked = await invoke('bili_main__blind_send', { channel_id: 'dm1' });
+    assert.equal(blocked.outcome.status, 'failed');
+    assert.match(JSON.stringify(blocked.outcome), /Blocked by operator conversation policy.*discord:900:private:dm1.*observe-only/);
+    const blockedShare = await invoke('bili_main__share', { channel_id: 'dm1' });
+    assert.equal(blockedShare.outcome.status, 'failed');
+    assert.equal(sent.length, 0);
+
+    // Other conversations are unaffected.
+    assert.equal((await invoke('bili_main__blind_send', { channel_id: 'c1' })).outcome.status, 'success');
+    assert.equal((await invoke('bili_main__share', { channel_id: 'c1' })).outcome.status, 'success');
+    assert.deepEqual(sent.map(item => item.channel_id), ['c1', 'c1']);
+    const shareAction = store.actions().find(action => action.kind === 'app:bili_main:share_video' && action.status === 'success')!;
+    assert.equal(shareAction.conversation, 'discord:900:channel:c1');
+  } finally {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 // ============================================================================
 // 9. ADR-0029 multimodal media, images, publish, display, recordFormatter & scoped storage
 // ============================================================================

@@ -411,7 +411,7 @@ export function resolveVoiceTarget(apps: AppInspector, args: VoiceSendArgs): Res
       instance,
       operation: 'createMessage',
       targetFields: { channel_id: channelId },
-      chat: { instance, type: 'channel', id: channelId },
+      chat: apps.chatTarget(instance, 'createMessage', { channel_id: channelId }) ?? { instance, type: 'channel', id: channelId },
       targetLabel: `discord:${channelId}`,
     };
   }
@@ -427,18 +427,19 @@ export function resolveVoiceTarget(apps: AppInspector, args: VoiceSendArgs): Res
           ? 'channel'
           : 'private';
     const id = args.message_thread_id !== undefined ? `${chatStr}/${args.message_thread_id}` : chatStr;
+    const targetFields = { chat_id: chatId, ...(args.message_thread_id !== undefined ? { message_thread_id: args.message_thread_id } : {}) };
     return {
       platform: 'telegram',
       instance,
       operation: 'sendVoice',
-      targetFields: { chat_id: chatId, ...(args.message_thread_id !== undefined ? { message_thread_id: args.message_thread_id } : {}) },
-      chat: { instance, type, id },
+      targetFields,
+      chat: apps.chatTarget(instance, 'sendVoice', targetFields) ?? { instance, type, id },
       targetLabel: `telegram:${id}`,
     };
   }
 
   const targetFields = args.group_id !== undefined ? { group_id: args.group_id } : { user_id: args.user_id! };
-  const chat: UserChatTarget = {
+  const chat: UserChatTarget = apps.chatTarget(instance, operation, targetFields) ?? {
     instance,
     type: args.group_id !== undefined ? 'group' : 'private',
     id: String(args.group_id ?? args.user_id!),

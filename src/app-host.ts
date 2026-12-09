@@ -15,8 +15,8 @@ import { toToolDeclaration } from '@earendil-works/pi-ai';
 import { waitFor } from './async.js';
 import type { CredentialReader } from './credentials.js';
 import type { DisplayProjector } from './display-message.js';
-import { errorText, type Action, type EnvironmentEvent, type MemoryKind } from './domain.js';
-import { conversationRef, personRef } from './identity.js';
+import { conversationPolicyMode, errorText, type Action, type EnvironmentEvent, type MemoryKind } from './domain.js';
+import { conversationRef, parseConversationRef, personRef } from './identity.js';
 import {
   ActionNotDispatchedError,
   definitelyFailed,
@@ -854,6 +854,7 @@ function buildAppInstanceCore(options: CreateAppInstanceOptions) {
   const makeInspector = (): AppInspector => ({
     list: filter => hostRef?.listInstances(filter) ?? [],
     allowed: (targetInstanceId, operation) => hostRef?.operationAllowed(targetInstanceId, operation) ?? false,
+    chatTarget: (targetInstanceId, operation, parameters) => hostRef?.operationChatTarget(targetInstanceId, operation, parameters),
   });
 
   const resolveUserTarget = (target: UserChatTarget | undefined): string | undefined => {
@@ -1051,6 +1052,10 @@ function buildAppInstanceCore(options: CreateAppInstanceOptions) {
         allowed: (targetInstanceId, operation) => {
           check();
           return inspector.allowed(targetInstanceId, operation);
+        },
+        chatTarget: (targetInstanceId, operation, parameters) => {
+          check();
+          return inspector.chatTarget(targetInstanceId, operation, parameters);
         },
         query: async (targetInstanceId, operation, parameters) => {
           check();
@@ -1622,6 +1627,16 @@ export class AppHost implements ToolExtensions {
     return this.get(instanceId)?.operationToolName(operation);
   }
 
+  /** The chat an instance's own operation addresses with these arguments, as that App resolves it. */
+  operationChatTarget(instanceId: string, operation: string, args: Record<string, unknown>): UserChatTarget | undefined {
+    const instance = this.get(instanceId);
+    if (!instance || !instance.enabled()) return undefined;
+    const toolName = instance.operationToolName(operation);
+    const conversation = toolName ? instance.chatTarget(toolName, args) : undefined;
+    const ref = conversation ? parseConversationRef(conversation) : undefined;
+    return ref ? { instance: instanceId, type: ref.type, id: ref.id } : undefined;
+  }
+
   /** Execute a read-only cross-instance query via `call.apps.query(...)`. */
   async queryOperation(
     instanceId: string,
@@ -1670,6 +1685,14 @@ export class AppHost implements ToolExtensions {
       throw new ActionNotDispatchedError(`The operator has not enabled "${operation}" on "${instanceId}".`);
     }
     const toolName = instance.operationToolName(operation)!;
+    // An observe-only conversation takes no outgoing action however the send reaches it (ADR-0030): one App sending
+    // through another is checked here against the chat the sending App itself resolves, whatever the calling tool declared.
+    if (!instance.operationReadOnly(operation)) {
+      const conversation = instance.chatTarget(toolName, args);
+      if (conversation && conversationPolicyMode(runtime.config.policies, conversation) === 'observe-only') {
+        throw new ActionNotDispatchedError(`Blocked by operator conversation policy: ${conversation} is configured as observe-only, so outgoing social actions there are not permitted.`);
+      }
+    }
     const resolvedArgs = this.resolveMedia(args, toolName) as Record<string, unknown>;
     if (instance.nativeDefinition(toolName)) {
       return {

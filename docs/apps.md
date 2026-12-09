@@ -422,7 +422,7 @@ An `AppTool` may declare:
 - `readOnly: true` (forbids SDK actions) and `review: true` (exposes a `readOnly: true` tool to memory review; tools are unavailable to review by default).
 - `defer: true` and `documentation()` to defer seldom-used tools behind `find_tools` ([ADR-0023](adr/0023-load-seldom-used-tools-on-demand.md)). Tools listed by an active `ctx.activity` are never deferred.
 - `experienceKind` mapping `call.record(kind, ...)` to the last actual experience timestamp shown in life wakes.
-- Dynamic chat-action hooks (only on non-`readOnly` tools): `available(apps)` to gate visibility on active peer instances and permissions, `chatTarget(args, apps)` returning `{ instance, type, id }` for steering and action records, `stale: true` (requires `chatTarget`) to skip when a newer addressed message arrived in that conversation, and `endsThought: true` for terminal social actions.
+- Dynamic chat-action hooks (only on non-`readOnly` tools): `available(apps)` to gate visibility on active peer instances and permissions, `chatTarget(args, apps)` returning `{ instance, type, id }` for steering, conversation policy, and action records (a tool that sends through a chat instance returns `apps.chatTarget(instanceId, operation, args)`, which is that app's own answer), `stale: true` (requires `chatTarget`) to skip when a newer addressed message arrived in that conversation, and `endsThought: true` for terminal social actions.
 
 Inside `execute(args, call)`, `AppCall` provides (valid only during the tool call):
 
@@ -434,9 +434,12 @@ Inside `execute(args, call)`, `AppCall` provides (valid only during the tool cal
 - **Cross-instance calls (`call.apps.*`)** — discover and invoke peer app instances with zero built-in/external distinction:
   - `call.apps.list(filter?)` (`{ platform?, appId? }`) → `readonly AppInstanceInfo[]` (`instanceId`, `appId`, `platform?`, `accountId?`)
   - `call.apps.allowed(instanceId, operation)` → `boolean`
+  - `call.apps.chatTarget(instanceId, operation, args)` → the `{ instance, type, id }` a peer instance's own operation addresses with these arguments, or `undefined` when it cannot tell. Only the chat app knows that a Discord channel ID is a DM or which chat a Telegram `@alias` names
   - `call.apps.query(instanceId, operation, args)` → read-only query against a peer instance under operator permissions
   - `call.apps.action(instanceId, operation, args)` → recorded external action against a peer instance
   - `call.apps.perform(kind, args, run, options?)` → records one composite action keyed by stable `args`, lets `run(dispatch, signal)` prepare via queries, and dispatches at most one peer operation (with optional `{ target?: UserChatTarget }`). Used by `bilibili`, `xiaohongshu`, `music`, `voice-tts`, and `snowluma`'s `share_qzone_post`.
+
+A write dispatched through `call.apps.action` or `call.apps.perform` is checked against `policies.conversations` using the chat the target instance resolves: an `observe-only` conversation refuses it before dispatch and the action records as `failed`, whatever `chatTarget` the calling tool declared ([ADR-0030](adr/0030-conversation-action-policies-and-ignored-actors.md)).
 
 ### Preserving unknown action outcomes (ADR-0008)
 

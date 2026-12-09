@@ -692,8 +692,15 @@ test('voice-tts target resolution supports Discord channel_id alongside Telegram
       return all.filter(item => (!filter?.platform || item.platform === filter.platform) && (!filter?.appId || item.appId === filter.appId));
     },
     allowed: (instanceId: string, operation: string) => instanceId === 'discord_main' && operation === 'createMessage',
+    chatTarget: (instance: string, _operation: string, args: Record<string, unknown>) =>
+      args.channel_id === '876543210987654321' ? { instance, type: 'private' as const, id: '876543210987654321' } : undefined,
   };
   assert.equal(canSendVoice(inspector), true);
+  // A DM the Discord App knows is addressed as that private chat, not as a channel.
+  assert.deepEqual(
+    resolveVoiceTarget(inspector, { voiceId: 'voice:00000000-0000-4000-8000-000000000001', channel_id: '876543210987654321' }).chat,
+    { instance: 'discord_main', type: 'private', id: '876543210987654321' },
+  );
   const resolved = resolveVoiceTarget(inspector, {
     voiceId: 'voice:00000000-0000-4000-8000-000000000001',
     channel_id: '987654321098765432',

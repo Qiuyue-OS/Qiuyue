@@ -1245,8 +1245,17 @@ test('chatShareTarget resolves Discord, Telegram (including forum threads), and 
       return all.filter(item => (!filter?.platform || item.platform === filter.platform) && (!filter?.appId || item.appId === filter.appId));
     },
     allowed: (_instanceId: string, operation: string) => ['createMessage', 'sendMessage', 'send_group_msg'].includes(operation),
+    // What the sending App knows about a chat: one Discord ID is a DM, one Telegram alias is a channel it has seen.
+    chatTarget: (instance: string, _operation: string, args: Record<string, unknown>) =>
+      args.channel_id === '876543210987654321' ? { instance, type: 'private' as const, id: '876543210987654321' }
+        : args.chat_id === '@clouds' ? { instance, type: 'channel' as const, id: '-100987' }
+          : undefined,
   };
   assert.equal(canShareInChat(inspector), true);
+
+  // The sending App's own answer wins over what a bare ID suggests, so policy and the action record see the real chat.
+  assert.deepEqual(chatShareTarget(inspector, { channel_id: '876543210987654321' }).chat, { instance: 'discord_main', type: 'private', id: '876543210987654321' });
+  assert.deepEqual(chatShareTarget(inspector, { chat_id: '@clouds' }).chat, { instance: 'telegram_main', type: 'channel', id: '-100987' });
 
   const dc = chatShareTarget(inspector, { channel_id: '987654321098765432' });
   assert.equal(dc.platform, 'discord');

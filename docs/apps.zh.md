@@ -422,7 +422,7 @@ export default defineApp({
 - `readOnly: true`（禁止执行写入动作）与 `review: true`（允许记忆复盘调用该只读工具；工具默认不对复盘开放）。
 - `defer: true` 与 `documentation()`：将低频工具后置到 `find_tools` 按需加载（[ADR-0023](adr/0023-load-seldom-used-tools-on-demand.md)）。处于活动状态的 `ctx.activity` 所列出的工具永不后置。
 - `experienceKind`：将 `call.record(kind, ...)` 关联到生活唤醒展示的最近实际执行时间。
-- 聊天动作动态钩子（仅限非 `readOnly` 工具）：`available(apps)` 按对端实例与权限动态控制可见性、`chatTarget(args, apps)` 返回 `{ instance, type, id }` 用于抢占转向与动作归属、`stale: true`（需配合 `chatTarget`）在目标会话收到新点名消息时跳过过期发送、`endsThought: true` 在社交动作成功后结束当轮思考。
+- 聊天动作动态钩子（仅限非 `readOnly` 工具）：`available(apps)` 按对端实例与权限动态控制可见性、`chatTarget(args, apps)` 返回 `{ instance, type, id }` 用于抢占转向、会话策略与动作归属（经由聊天实例发送的工具应返回 `apps.chatTarget(instanceId, operation, args)`，即该聊天应用自己的解析结果）、`stale: true`（需配合 `chatTarget`）在目标会话收到新点名消息时跳过过期发送、`endsThought: true` 在社交动作成功后结束当轮思考。
 
 在 `execute(args, call)` 内，`AppCall`（仅在当次调用期间有效）提供：
 
@@ -434,9 +434,12 @@ export default defineApp({
 - **跨实例调用（`call.apps.*`）**—— 零内置/外部区分地发现并调用对端实例：
   - `call.apps.list(filter?)`（`{ platform?, appId? }`）→ `readonly AppInstanceInfo[]`（`instanceId`、`appId`、`platform?`、`accountId?`）
   - `call.apps.allowed(instanceId, operation)` → `boolean`
+  - `call.apps.chatTarget(instanceId, operation, args)` → 对端实例自身操作在这组参数下指向的 `{ instance, type, id }`，无法判断时为 `undefined`。只有聊天应用知道某个 Discord 频道 ID 其实是私信、某个 Telegram `@别名` 对应哪个会话
   - `call.apps.query(instanceId, operation, args)` → 在运营者权限下调用对端只读查询
   - `call.apps.action(instanceId, operation, args)` → 调用对端写操作并记入动作账本
   - `call.apps.perform(kind, args, run, options?)` → 以稳定 `args` 记录单条组合动作，允许 `run(dispatch, signal)` 先执行查询准备并最多派发一次对端写操作（可选 `{ target?: UserChatTarget }`）。由 `bilibili`、`xiaohongshu`、`music`、`voice-tts` 及 `snowluma` 的 `share_qzone_post` 共用。
+
+经 `call.apps.action` 或 `call.apps.perform` 派发的写操作，会按目标实例解析出的会话对照 `policies.conversations` 检查：`observe-only` 会话在派发前即被拒绝，动作记为 `failed`，与调用方工具声明的 `chatTarget` 无关（[ADR-0030](adr/0030-conversation-action-policies-and-ignored-actors.md)）。
 
 ### 保留未知动作结果（ADR-0008）
 

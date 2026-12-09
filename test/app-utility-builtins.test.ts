@@ -576,6 +576,7 @@ test('gallery inherits drawing dir by default, supports explicit dir override, a
       apps: {
         list: () => [],
         allowed: () => false,
+        chatTarget: () => undefined,
         query: async () => undefined,
         action: async () => { throw new Error('unused'); },
         perform: async () => { throw new Error('unused'); },
@@ -1416,6 +1417,7 @@ test('web-search calls mock search endpoint with credential from ctx.credential 
         apps: {
           list: () => [],
           allowed: () => false,
+          chatTarget: () => undefined,
           query: async () => undefined,
           action: async () => { throw new Error('unused'); },
           perform: async () => { throw new Error('unused'); },

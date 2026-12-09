@@ -317,6 +317,12 @@ export interface AppInstanceInfo {
 export interface AppInspector {
   list(filter?: { platform?: string; appId?: string }): readonly AppInstanceInfo[];
   allowed(instanceId: string, operation: string): boolean;
+  /**
+   * The chat an instance's own operation addresses with these arguments, as that App resolves it (a Discord DM or
+   * thread behind a channel ID, a Telegram alias or topic). A tool that sends through another instance declares this
+   * as its `chatTarget`, so steering, stale checks, conversation policy, and the action record bind to the same chat.
+   */
+  chatTarget(instanceId: string, operation: string, args: Record<string, unknown>): UserChatTarget | undefined;
 }
 
 /** Execution context passed to an `AppTool.execute` callback. */
