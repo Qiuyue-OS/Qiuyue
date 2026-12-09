@@ -134,7 +134,8 @@ export interface ChatRecordContext {
   readonly faces: Record<string, string>;
   readonly observed?: { limit: number };
   readonly actionCaption?: (action: Action) => string | undefined;
-  readonly timeZone?: string;
+  /** The zone record times are written in; pass it to recordDay/recordClock. */
+  readonly timeZone: string;
 }
 
 export interface ChatRecordSession {

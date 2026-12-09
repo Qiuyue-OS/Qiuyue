@@ -269,6 +269,7 @@ async function main() {
     ...(recall ? { semantics: recall } : {}),
     embedding: config.embedding,
     timeZone: config.timeZone,
+    uiLanguage: config.uiLanguage,
     actionsPerHour: config.limits.actionsPerHour,
   });
   const monitor = new Monitor(config, store, 2000, credentials.get, {

@@ -5,7 +5,7 @@ import { once } from 'node:events';
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Check } from 'typebox/value';
 import { WebSocketServer, type WebSocket as WsSocket } from 'ws';
 import {
@@ -42,7 +42,7 @@ import {
   DISCORD_OPERATIONS,
   loadDiscordStaticCatalog,
 } from '../packages/discord/index.js';
-import { config as makeBaseConfig } from './helpers.js';
+import { config as makeBaseConfig, toPublishedInboundEvent } from './helpers.js';
 
 const DISCORD_MAIN_ID = '1234567890123456789';
 const DISCORD_ALT_ID = '2345678901234567890';
@@ -435,6 +435,34 @@ test('packageApp builds discord and telegram as external SDK v3 bundles that dis
     } finally {
       loaded.cleanup();
     }
+  }
+});
+
+test('installed discord and telegram bundles write chat records in the configured time zone', async t => {
+  const dir = makeTempDir('qiuyue-chat-zone-');
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  // 12:59 UTC is 08:59 in New York and 20:59 in the default Asia/Shanghai.
+  const at = Date.parse('2026-10-01T12:59:00Z');
+  const cases = [
+    { id: 'discord', formatter: 'discordChatRecordFormatter', accountId: DISCORD_MAIN_ID, conversation: { type: 'channel' as const, id: '3456789012345678901' } },
+    { id: 'telegram', formatter: 'telegramChatRecordFormatter', accountId: '777000111', conversation: { type: 'group' as const, id: '-100123' } },
+  ];
+  for (const item of cases) {
+    // An installed bundle carries its own copy of the SDK, so nothing the host holds in module state reaches it.
+    const outDir = join(dir, item.id);
+    await packageApp(item.id, outDir);
+    const bundle = await import(pathToFileURL(join(outDir, 'index.mjs')).href);
+    const store = new Store(':memory:', false, 'America/New_York');
+    t.after(() => store.close());
+    const event = store.receive(toPublishedInboundEvent({
+      key: `${item.id}-zone`, kind: 'message', at, text: 'Morning check-in', actor: '42', actorName: 'Ming', messageId: '9001', conversation: item.conversation,
+    }, { platform: item.id, accountId: item.accountId }, `${item.id}_main`), true)!;
+    const record = new ChatRecord(store, event.source!.conversation!, {}, undefined, undefined, [bundle[item.formatter]], 'America/New_York');
+    const page = record.page(at - 60_000, 10).text;
+    assert.match(page, /^— 2026-10-01 —$/m, `${item.id} date line`);
+    assert.match(page, /^08:59:00 .*Morning check-in/m, `${item.id} clock`);
+    assert.doesNotMatch(page, /20:59:00/, `${item.id} must not fall back to the default zone`);
+    assert.match(page, /Times are -04:00 \(America\/New_York\)\./);
   }
 });
 

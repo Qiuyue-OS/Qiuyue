@@ -396,6 +396,7 @@ export default defineApp({
 | `ctx.permissions` | 当前实例规范化后的 `{ allow, deny }` 操作权限 |
 | `ctx.directory`、`ctx.dataDirectory` | 应用包目录与实例专属持久化目录（`<appsDataDirectory>/<instanceId>`） |
 | `ctx.signal` | 实例生命周期 `AbortSignal`，重载或停机时触发中止 |
+| `ctx.timeZone`、`ctx.uiLanguage` | 运营者配置的 IANA `timeZone` 与界面语言（`'en'` 或 `'zh'`）。已安装的应用打包时自带一份 SDK，宿主保存在模块状态里的值传不进去，这两项请从这里读取 |
 | `ctx.credential(name)` | 按优先级从环境变量或 `credentialsFile` 读取具名凭据；切勿打印或持久化其明文 |
 | `ctx.log(level, message)` | 写入带应用标识的运行追踪日志（`'info' \| 'warn' \| 'error'`） |
 | `ctx.storage.get(key, fallback?)`、`set(key, value)` | 作用域隔离在 `app:<instanceId>:*` 的 SQLite JSON 状态，跨重载与停用保留（写入需在激活后进行） |
@@ -408,7 +409,7 @@ export default defineApp({
 | `ctx.images(event => AppEventImage[])` | 为观察与 `view_event_image` 提供按需加载图片 |
 | `ctx.media(event => EventMedia[])` | 为原生多模态感知列出 `voice`、`audio`、`video` 或 `document` 媒体（[ADR-0029](adr/0029-let-a-model-hear-and-watch-what-it-can-and-fold-it-like-an-image.md)） |
 | `ctx.display(projector)` | 为 WebUI 与 TUI 提供纯数据消息投影，宿主会对返回的 URL 执行安全清洗 |
-| `ctx.recordFormatter(formatter)` | 格式化该平台的规范聊天记录行 |
+| `ctx.recordFormatter(formatter)` | 格式化该平台的规范聊天记录行。时间用 `recordDay(at, context.timeZone)` 与 `recordClock(at, context.timeZone)` 书写，时区参数必填 |
 | `ctx.encodeMedia(encoder)` | 将解析后的本地媒体资产（`AppMediaAsset`）编码为平台上传载荷（如 multipart 对象或 `base64://` URI） |
 | `ctx.resolveMedia(resolver)` | 在外发参数中展开应用自有的媒体引用（如 `drawing:<uuid>` 或 `voice:<uuid>`），同时在动作回执中保留简短引用 |
 | `ctx.imageViewer`、`ctx.mediaPreviewUrl`、`ctx.emojiNames`、`ctx.actionCaption`、`ctx.manage` | 折叠图片查看器、浏览器预览地址、平台表情名称、聊天记录动作摘要及仅限运营者调用的 `apps manage` 维护钩子 |

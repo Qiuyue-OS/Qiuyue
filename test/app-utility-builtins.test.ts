@@ -528,6 +528,7 @@ test('gallery inherits drawing dir by default, supports explicit dir override, a
       dataDirectory: join(dir, 'data/apps/gallery'),
       signal: new AbortController().signal,
       timeZone: 'Asia/Shanghai',
+      uiLanguage: 'en',
       http: {
         fetch: async () => { throw new Error('unexpected http.fetch'); },
         fetchImage: async () => { throw new Error('unexpected http.fetchImage'); },
@@ -1046,6 +1047,7 @@ test('drawing resolves credentials via ctx.tokenEnv/apiKeyEnv/MODEL_API_KEY and 
       dataDirectory: tmpdir(),
       signal: new AbortController().signal,
       timeZone: 'Asia/Shanghai',
+      uiLanguage: 'en',
       http: {
         fetch: async () => { throw new Error('unexpected http.fetch'); },
         fetchImage: async () => { throw new Error('unexpected http.fetchImage'); },
@@ -1365,6 +1367,7 @@ test('web-search calls mock search endpoint with credential from ctx.credential 
       dataDirectory: join(dir, 'data/apps/web-search'),
       signal: new AbortController().signal,
       timeZone: 'Asia/Shanghai',
+      uiLanguage: 'en',
       http: {
         fetch: async () => { throw new Error('unexpected http.fetch'); },
         fetchImage: async () => { throw new Error('unexpected http.fetchImage'); },

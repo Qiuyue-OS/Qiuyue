@@ -36,16 +36,21 @@ export {
   actionOperation,
   clipRecordText,
   emojiLabel,
-  recordClock,
-  recordDay,
   recordDetails,
-  recordOffset,
 } from './record-format.js';
+import { recordClock as zonedClock, recordDay as zonedDay, recordOffset as zonedOffset } from './record-format.js';
+/**
+ * Record times for an App's formatters, in the zone the host hands over as `ChatRecordContext.timeZone` or
+ * `AppContext.timeZone`. The zone is required here: an installed App is bundled with its own copy of this module,
+ * so a zone the host holds in module state never reaches it.
+ */
+export const recordClock: (at: number, timeZone: string) => string = zonedClock;
+export const recordDay: (at: number, timeZone: string) => string = zonedDay;
+export const recordOffset: (at: number, timeZone: string) => string = zonedOffset;
 export { displayImageUrl, displayTextParts, type DisplayProjector } from './display-message.js';
 export { digest, eventRef } from './store/schema.js';
 export { sanitizeToolSchema } from './schema.js';
 export { closestLine, unit, type Line, type SemanticSource } from './embedding.js';
-export { ui } from './ui-language.js';
 export type { Action, EnvironmentEvent } from './domain.js';
 export type {
   ActionDisplayProjection,
@@ -452,6 +457,8 @@ export interface AppContext {
   readonly dataDirectory: string;
   /** Host IANA time zone configured for observation/record formatting (e.g. `'Asia/Shanghai'`). */
   readonly timeZone: string;
+  /** The operator's interface language (`uiLanguage`), for labels an App writes for the management page and TUI. */
+  readonly uiLanguage: 'en' | 'zh';
   readonly signal: AbortSignal;
 
   credential(name: string): string | undefined;

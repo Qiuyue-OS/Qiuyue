@@ -124,6 +124,7 @@ export interface AppManagerOptions {
   readonly semantics?: SemanticSource;
   readonly embedding?: Partial<AppSemanticsConfig>;
   readonly timeZone?: string;
+  readonly uiLanguage?: 'en' | 'zh';
   readonly actionsPerHour?: number | null;
   readonly fetchUrl?: typeof publicFetch;
 }
@@ -162,6 +163,7 @@ export class AppManager {
   private readonly semantics?: SemanticSource;
   private readonly embedding?: Partial<AppSemanticsConfig>;
   private readonly timeZone?: string;
+  private readonly uiLanguage?: 'en' | 'zh';
   private readonly actionsPerHour?: number | null;
   private readonly fetchUrl?: typeof publicFetch;
 
@@ -187,6 +189,7 @@ export class AppManager {
     this.semantics = options.semantics;
     this.embedding = options.embedding;
     this.timeZone = options.timeZone;
+    this.uiLanguage = options.uiLanguage;
     this.actionsPerHour = options.actionsPerHour;
     this.fetchUrl = options.fetchUrl;
   }
@@ -459,6 +462,7 @@ export class AppManager {
       ...(this.semantics ? { semantics: this.semantics } : {}),
       ...(this.embedding ? { embedding: this.embedding } : {}),
       ...(this.timeZone !== undefined ? { timeZone: this.timeZone } : {}),
+      ...(this.uiLanguage !== undefined ? { uiLanguage: this.uiLanguage } : {}),
       ...(this.actionsPerHour !== undefined ? { actionsPerHour: this.actionsPerHour } : {}),
       ...(this.fetchUrl ? { fetchUrl: this.fetchUrl } : {}),
       onCleanup,

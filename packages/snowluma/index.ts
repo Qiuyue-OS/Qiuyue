@@ -1092,7 +1092,7 @@ export function createSnowlumaApp(deps: SnowlumaAppDeps = {}): AppDefinition {
       );
 
       // 10. Display projector, chat record formatter, and native media encoder.
-      ctx.display(createSnowlumaDisplayProjector());
+      ctx.display(createSnowlumaDisplayProjector(ctx.uiLanguage));
       ctx.recordFormatter(
         createSnowlumaChatRecordFormatter({
           accountId,

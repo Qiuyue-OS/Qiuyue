@@ -1663,6 +1663,7 @@ test('view_face delegates binary PNG attachment to call.attachImageData when pro
     dataDirectory: '.',
     signal: controller.signal,
     timeZone: 'Asia/Shanghai',
+    uiLanguage: 'en',
     http: {
       fetch: async () => { throw new Error('unexpected http.fetch'); },
       fetchImage: async () => { throw new Error('unexpected http.fetchImage'); },

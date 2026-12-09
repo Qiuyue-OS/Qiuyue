@@ -1,7 +1,6 @@
 import { fromCQString } from '@snowluma/sdk';
 import {
   displayImageUrl,
-  ui,
   type AppDisplayProjector,
   type AppEvent,
   type DisplayImageUrlResolver,
@@ -259,13 +258,15 @@ function projectQqActionFields(
   args: Record<string, unknown>,
   result: unknown,
   imageUrl: DisplayImageUrlResolver,
+  language: 'en' | 'zh',
   conversation?: string,
 ) {
   const message = snowlumaOutgoingMessage(operation, args, imageUrl, result);
+  const zh = language === 'zh';
   const source = args.group_id
-    ? ui(`Group ${args.group_id}`, `群 ${args.group_id}`)
+    ? (zh ? `群 ${args.group_id}` : `Group ${args.group_id}`)
     : args.user_id
-      ? ui(`Private chat ${args.user_id}`, `私聊 ${args.user_id}`)
+      ? (zh ? `私聊 ${args.user_id}` : `Private chat ${args.user_id}`)
       : undefined;
   if (!message && !source && !conversation?.startsWith('qq:')) return;
   return {
@@ -274,15 +275,15 @@ function projectQqActionFields(
   };
 }
 
-/** Create an App SDK v3 display projector scoped to a SnowLuma instance. */
-export function createSnowlumaDisplayProjector(): AppDisplayProjector {
+/** Create an App SDK v3 display projector scoped to a SnowLuma instance; chat labels follow the operator's interface language. */
+export function createSnowlumaDisplayProjector(language: 'en' | 'zh' = 'en'): AppDisplayProjector {
   return {
     platform: 'qq',
     event(event, imageUrl) {
       return projectQqEvent(event, imageUrl);
     },
     action(operation, args, result, imageUrl) {
-      return projectQqActionFields(operation, args, result, imageUrl);
+      return projectQqActionFields(operation, args, result, imageUrl, language);
     },
   };
 }
@@ -299,6 +300,6 @@ export const snowlumaDisplayProjector: DisplayProjector = {
       : action.kind.startsWith('app:')
         ? action.kind.split(':').at(-1) ?? action.kind
         : action.kind;
-    return projectQqActionFields(operation, action.args, action.result, imageUrl, action.conversation);
+    return projectQqActionFields(operation, action.args, action.result, imageUrl, 'en', action.conversation);
   },
 };

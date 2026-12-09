@@ -159,6 +159,7 @@ test('QQ card preview images are numbered with message images, inspectable via v
 
     const session = snowlumaChatRecordFormatter.create({
       store,
+      timeZone: 'Asia/Shanghai',
       conversation: ev.source!.conversation!,
       identity: { platform: 'qq', accountId, type: 'group', id: '100' },
       faces: {},

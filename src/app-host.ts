@@ -167,6 +167,7 @@ export interface CreateAppInstanceOptions {
   readonly semantics?: SemanticSource;
   readonly embedding?: Partial<AppSemanticsConfig>;
   readonly timeZone?: string;
+  readonly uiLanguage?: 'en' | 'zh';
   readonly actionsPerHour?: number | null;
   readonly fetchUrl?: typeof publicFetch;
   readonly onCleanup?: () => void;
@@ -478,6 +479,7 @@ function buildAppInstanceCore(options: CreateAppInstanceOptions) {
     directory,
     dataDirectory,
     timeZone,
+    uiLanguage: options.uiLanguage ?? 'en',
     signal: controller.signal,
     credential: name => credential(name),
     log,

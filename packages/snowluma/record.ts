@@ -131,11 +131,11 @@ class SnowLumaChatRecordSession implements ChatRecordSession {
         lines[line] += `\n  ↳ ${reaction!.text}`;
         continue;
       }
-      if (recordDay(item.at) !== date) {
-        date = recordDay(item.at);
+      if (recordDay(item.at, this.ctx.timeZone) !== date) {
+        date = recordDay(item.at, this.ctx.timeZone);
         lines.push(`— ${date} —`);
       }
-      lines.push(`${recordClock(item.at)} ${reaction ? `${reaction.text} to ${this.target(reaction.messageId, true)}${this.messageId(reaction.messageId)}` : this.line(item)}`);
+      lines.push(`${recordClock(item.at, this.ctx.timeZone)} ${reaction ? `${reaction.text} to ${this.target(reaction.messageId, true)}${this.messageId(reaction.messageId)}` : this.line(item)}`);
       const messageId = item.event?.kind === 'message'
         ? Number(item.event.source?.messageId ?? item.event.payload.message_id)
         : isSend(item.action)

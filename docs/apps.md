@@ -396,6 +396,7 @@ Then enable `"clock": true` (or `{ "app": "clock", "enabled": true, "settings": 
 | `ctx.permissions` | Normalized `{ allow, deny }` operator tool permissions for this instance |
 | `ctx.directory`, `ctx.dataDirectory` | App package directory and persistent per-instance directory (`<appsDataDirectory>/<instanceId>`) |
 | `ctx.signal` | Instance lifetime `AbortSignal`, aborted on reload or shutdown |
+| `ctx.timeZone`, `ctx.uiLanguage` | The operator's IANA `timeZone` and interface language (`'en'` or `'zh'`). An installed app is bundled with its own copy of the SDK, so nothing the host keeps in module state reaches it: take both from here |
 | `ctx.credential(name)` | Reads a named credential from environment variables or `credentialsFile`; never log or store its value |
 | `ctx.log(level, message)` | Writes an app-labelled trace entry (`'info' \| 'warn' \| 'error'`) |
 | `ctx.storage.get(key, fallback?)`, `set(key, value)` | JSON state in SQLite scoped to `app:<instanceId>:*`, preserved across reloads and disables (writes require activation) |
@@ -408,7 +409,7 @@ Then enable `"clock": true` (or `{ "app": "clock", "enabled": true, "settings": 
 | `ctx.images(event => AppEventImage[])` | Supplies lazy-loaded images for observations and `view_event_image` |
 | `ctx.media(event => EventMedia[])` | Lists `voice`, `audio`, `video`, or `document` media for native multimodal perception ([ADR-0029](adr/0029-let-a-model-hear-and-watch-what-it-can-and-fold-it-like-an-image.md)) |
 | `ctx.display(projector)` | Inert message projection (`event` / `action` or `projectEvent` / `projectAction`) for WebUI and TUI; host sanitizes returned URLs |
-| `ctx.recordFormatter(formatter)` | Formats canonical chat record lines for this platform |
+| `ctx.recordFormatter(formatter)` | Formats canonical chat record lines for this platform. Write times with `recordDay(at, context.timeZone)` and `recordClock(at, context.timeZone)`; the zone argument is required |
 | `ctx.encodeMedia(encoder)` | Encodes resolved local media assets (`AppMediaAsset`) into platform upload payloads (e.g. multipart object or `base64://` URI) |
 | `ctx.resolveMedia(resolver)` | Expands app-owned media references (such as `drawing:<uuid>` or `voice:<uuid>`) in outgoing parameters while keeping compact refs in receipts |
 | `ctx.imageViewer`, `ctx.mediaPreviewUrl`, `ctx.emojiNames`, `ctx.actionCaption`, `ctx.manage` | Optional hooks for folded-image viewers, browser-safe preview URLs, platform emoji names, custom chat-record action captions, and operator-only `apps manage` handlers |

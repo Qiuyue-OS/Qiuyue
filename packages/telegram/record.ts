@@ -157,12 +157,12 @@ class TelegramChatRecordSession implements ChatRecordSession {
         lines[line] += `\n  ↳ ${reaction!.text}`;
         continue;
       }
-      if (recordDay(item.at) !== date) {
-        date = recordDay(item.at);
+      if (recordDay(item.at, this.ctx.timeZone) !== date) {
+        date = recordDay(item.at, this.ctx.timeZone);
         lines.push(`— ${date} —`);
       }
       lines.push(
-        `${recordClock(item.at)} ${reaction ? `${reaction.text} to ${this.target(reaction.messageId, true)}${this.messageId(reaction.messageId)}` : this.line(item)}`,
+        `${recordClock(item.at, this.ctx.timeZone)} ${reaction ? `${reaction.text} to ${this.target(reaction.messageId, true)}${this.messageId(reaction.messageId)}` : this.line(item)}`,
       );
       if (item.event?.kind === 'message') {
         const id = item.event.source?.messageId ?? telegramMessageOf(item.event.payload as Record<string, any>)?.message.message_id;
