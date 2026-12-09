@@ -329,7 +329,7 @@ test('two-stage recall fuses vector + lexical + non-supplied/folded impressions,
     // Non-supplied impression for non-speaker 8 (mentioned in chat).
     const impB = store.writeMemory({ kind: 'impression', title: '群友B印象', content: '小八最爱聊新番和夜曲', importance: 7, scope: 'person:qq:user:8', sources: [srcB.id] }, false);
     // Lexical-only hit (different vector topic, matched by unique acronym in description/content), with raw numeric IDs that must not crowd out real names.
-    const lexHit = store.writeMemory({ kind: 'experience', title: '缩写梗', content: '大家约好周末去玩XYZZY桌游', description: '聊到XYZZY桌游缩写时想起', importance: 5, subjects: ['1091418664', '99999999', '桌游局'], sources: [srcA.id] }, false);
+    const lexHit = store.writeMemory({ kind: 'experience', title: '缩写梗', content: '大家约好周末去玩XYZZY桌游', description: '聊到XYZZY桌游缩写时想起', importance: 5, subjects: ['1000000007', '99999999', '桌游局'], sources: [srcA.id] }, false);
     // Habit must NEVER enter Stage-1 candidates.
     const habit = store.writeMemory({ kind: 'habit', title: '习惯', content: '提到XYZZY和夜曲时保持礼貌', importance: 8, sources: [srcA.id] }, false);
     // Vector-strong experience for fallback verification.
