@@ -593,7 +593,7 @@ npm start -- validate --config config.json
 | `adapters[]`（`driver: "snowluma"`）或顶层 `snowluma` | `apps[id]`（`app: "snowluma"`）；`url`/`groups`/`maxStreamBytes` 移入 `settings`；`<id>-qq-stickers`、`<id>-qq-faces`、`<id>-qzone-share` 合并进 `settings.features`；`<id>-snowluma-tools` 映射为 `enabled` |
 | `adapters[]`（`driver: "telegram"`） | `apps[id]`（`app: "telegram"`）；`url`/`receive`/`maxFileBytes` 移入 `settings`；`adapter-<id>` 映射为 `enabled` |
 | `plugins.discord` + `extensions.settings.discord` | `apps[settings.instance ?? "discord_main"]`（`app: "discord"`）；`accountId` 与 `tokenEnv` 提升至实例顶层；`denyTools` 转为 `tools.deny` |
-| `plugins.<id>` + `extensions.settings.<id>` | 多实例外部应用映射为规范实例名（`bili_main`、`xhs_main`、`music_main`、`voice_main` 或 `<app>_main`）；单例保持应用 ID（旧版 `plugins.searxng` 自动折叠进内置 `apps["web-search"]`） |
+| `plugins.<id>` + `extensions.settings.<id>` | 多实例外部应用映射为规范实例名（`bili_main`、`xhs_main`、`music_main`、`voice_main` 或 `<app>_main`）；单例保持应用 ID（启用状态的旧版 `plugins.searxng` 折叠进内置 `apps["web-search"]`：未另行指定时凭据名保持 `SEARXNG_API_KEY`，`denyTools: ["search"]` 转为 `tools.deny: ["search_web"]`；已禁用的则丢弃并给出警告，`web-search` 保持原样） |
 | 顶层 `drawing` + `plugins.drawing` / `plugins.gallery` | `apps.drawing` 与 `apps.gallery`（`drawing.apiKeyEnv` 提升为 `apps.drawing.tokenEnv`） |
 | 顶层 `web` + `plugins["web-reader"]` / `plugins["web-search"]` | `apps["web-reader"]` 与 `apps["web-search"]`（`web.searchKeyEnv` 提升为 `apps["web-search"].tokenEnv`） |
 | `extensions.directory` / `dataDirectory` / `reloadTimeoutMs` | `appsDirectory`、`appsDataDirectory`、`appReloadTimeoutMs`（保留 `"plugins"` / `"data/plugins"` 并给出迁移提示，使现有文件在手动搬移前继续可用） |

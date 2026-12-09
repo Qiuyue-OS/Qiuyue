@@ -945,6 +945,28 @@ test('pure migrateConfigObject, dryRun preview, config.example.json compatibilit
   assert.equal(apps['web-search'].enabled, false);
   assert.equal(apps['web-search'].tokenEnv, 'FALLBACK_SEARCH_KEY');
 
+  // 2b. Legacy searxng plugin: a switched-off plugin leaves built-in search alone (unconfigured web-search stays default-on)
+  const searxngOff = migrateConfigObject({ adapters: [], plugins: { searxng: false }, extensions: { settings: { searxng: { provider: 'tavily' } } } });
+  assert.equal((searxngOff.config.apps as Record<string, any>)['web-search'], undefined);
+  assert.equal((searxngOff.config.apps as Record<string, any>).searxng_main, undefined);
+  assert.ok(searxngOff.warnings.some(item => /"searxng" was disabled.*keeps its current provider/.test(item)));
+  const searxngOffBesideDeepseek = migrateConfigObject({ adapters: [], web: { searchKeyEnv: 'DEEPSEEK_API_KEY' }, plugins: { searxng: false } });
+  assert.deepEqual((searxngOffBesideDeepseek.config.apps as Record<string, any>)['web-search'], { app: 'web-search', enabled: true, tokenEnv: 'DEEPSEEK_API_KEY' });
+  // The plugin read SEARXNG_API_KEY for every provider by default, and its one tool `search` is now `search_web`.
+  const searxngTavily = migrateConfigObject({ adapters: [], plugins: { searxng: true }, extensions: { settings: { searxng: { provider: 'tavily', denyTools: ['search'] } } } });
+  assert.deepEqual((searxngTavily.config.apps as Record<string, any>)['web-search'], {
+    app: 'web-search',
+    enabled: true,
+    tokenEnv: 'SEARXNG_API_KEY',
+    tools: { allow: '*', deny: ['search_web'] },
+    settings: { provider: 'tavily' },
+  });
+  validateMigratedConfigShape(searxngTavily.config);
+  assert.throws(
+    () => migrateConfigObject({ adapters: [], plugins: { searxng: true }, extensions: { settings: { searxng: { denyTools: 'search' } } } }),
+    /searxng\.denyTools must be an array/,
+  );
+
   // 3. Discord invalid instance name sanitization & empty accountId omitted
   const discordSanitized = migrateConfigObject({
     adapters: [],

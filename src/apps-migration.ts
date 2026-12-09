@@ -837,13 +837,22 @@ export function migrateConfigObject(rawConfig: Record<string, unknown>, options:
     const searxngEnabled = (legacyPlugins.searxng as boolean | undefined) ?? true;
     const rawSearxng = structuredClone(legacyExtSettings.searxng ?? {}) as Record<string, unknown>;
     delete rawSearxng.instance;
+    // The plugin's one tool was `search`; denying it now means denying `search_web`.
+    const rawSearxngDeny = rawSearxng.denyTools;
     delete rawSearxng.denyTools;
+    if (rawSearxngDeny !== undefined && (!Array.isArray(rawSearxngDeny) || rawSearxngDeny.some(item => typeof item !== 'string' || !item.trim()))) {
+      throw new Error('Legacy extensions.settings.searxng.denyTools must be an array of non-empty strings.');
+    }
+    const searxngDenied = Array.isArray(rawSearxngDeny) && rawSearxngDeny.some(item => (item as string).trim() === 'search');
+    // The plugin read SEARXNG_API_KEY for every provider unless told otherwise; web-search would look for the
+    // provider's own name (TAVILY_API_KEY, ...), so the credential the operator already stored is named explicitly.
     const searxngTokenEnv =
       (typeof rawSearxng.tokenEnv === 'string' && rawSearxng.tokenEnv.trim() ? rawSearxng.tokenEnv.trim() : undefined)
-      ?? (typeof rawSearxng.apiKeyEnv === 'string' && rawSearxng.apiKeyEnv.trim() ? rawSearxng.apiKeyEnv.trim() : undefined);
+      ?? (typeof rawSearxng.apiKeyEnv === 'string' && rawSearxng.apiKeyEnv.trim() ? rawSearxng.apiKeyEnv.trim() : undefined)
+      ?? 'SEARXNG_API_KEY';
     delete rawSearxng.tokenEnv;
     delete rawSearxng.apiKeyEnv;
-    if (searxngTokenEnv !== undefined && !CREDENTIAL_ENV_PATTERN.test(searxngTokenEnv)) {
+    if (!CREDENTIAL_ENV_PATTERN.test(searxngTokenEnv)) {
       throw new Error(`Plugin "searxng" credential env "${searxngTokenEnv}" must be an environment variable name.`);
     }
 
@@ -852,7 +861,13 @@ export function migrateConfigObject(rawConfig: Record<string, unknown>, options:
       : undefined;
     const existingWasEnabled = existingSearch?.enabled === true;
 
-    if (searxngEnabled || !existingSearch) {
+    // A plugin that was switched off leaves search_web as it is: built-in search stays on its provider (DeepSeek by
+    // default), and nothing is disabled that the operator had not disabled.
+    if (!searxngEnabled) {
+      if (Object.keys(rawSearxng).length > 0) {
+        warnings.push('Legacy external plugin "searxng" was disabled, so its settings were not carried into built-in "web-search"; search_web keeps its current provider.');
+      }
+    } else {
       const mergedSettings: Record<string, unknown> = {
         ...(isPlainObject(existingSearch?.settings) ? structuredClone(existingSearch.settings) : {}),
         provider: typeof rawSearxng.provider === 'string' && rawSearxng.provider.trim() ? rawSearxng.provider.trim() : 'searxng',
@@ -860,13 +875,14 @@ export function migrateConfigObject(rawConfig: Record<string, unknown>, options:
       };
       const folded: Record<string, unknown> = {
         app: 'web-search',
-        enabled: searxngEnabled,
-        ...(searxngTokenEnv !== undefined ? { tokenEnv: searxngTokenEnv } : {}),
-        ...(Object.keys(mergedSettings).length > 0 ? { settings: mergedSettings } : {}),
+        enabled: true,
+        tokenEnv: searxngTokenEnv,
+        ...(searxngDenied ? { tools: { allow: '*', deny: ['search_web'] } } : {}),
+        settings: mergedSettings,
       };
       apps['web-search'] = folded;
       usedIds.add('web-search');
-      if (existingWasEnabled && searxngEnabled) {
+      if (existingWasEnabled) {
         warnings.push(
           'Legacy external plugin "searxng" was consolidated into built-in "web-search" (its provider and settings now drive search_web).',
         );
