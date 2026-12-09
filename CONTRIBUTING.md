@@ -42,7 +42,7 @@ npm --prefix packages/snowluma run check
 npm --prefix packages/snowluma test
 ```
 
-CI runs the same four commands after the root checks.
+CI runs the same four commands in a `snowluma` job of its own, separate from the core `test` job.
 
 Run tests relevant to your change before the full checks. If you cannot complete a check, state the command, reason, and impact in the PR. Update generated API catalogs through the repository's synchronization scripts and check for unrelated changes.
 
