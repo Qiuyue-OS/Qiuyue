@@ -101,6 +101,33 @@ test('the feed uses occurrence time, keeps failures visible, and filters routine
   assert.equal(feedItems(records, { quiet: true })[0].item.text, records[1]!.text);
 });
 
+test('chat leads the feed, what she does annotates it, bookkeeping folds to a mark, and failures stand out', () => {
+  const level = (overrides: Record<string, unknown>) => presentItem(item(overrides)).level;
+  assert.equal(level({}), 'primary');
+  assert.equal(level({ type: 'action', title: 'qq__send_private_msg', text: '{"message":"Hi"}', eventKind: undefined, state: 'unknown' }), 'primary');
+  assert.equal(level({ type: 'tool', title: 'remember', text: '{"content":"A note"}', eventKind: undefined, state: 'done' }), 'secondary');
+  assert.equal(level({ type: 'assistant', text: 'Thinking aloud.', eventKind: undefined, state: 'stop' }), 'secondary');
+  assert.equal(level({ eventKind: 'notice:notify:poke' }), 'secondary');
+  assert.equal(level({ type: 'action', title: 'qq__set_msg_emoji_like', text: '{}', eventKind: undefined, state: 'unknown' }), 'secondary');
+  assert.equal(level({ type: 'run', title: 'Thinking run', eventKind: undefined, state: 'done', summary: '1 actions succeeded' }), 'minor');
+  assert.equal(level({ type: 'system', title: 'model_request_finished', text: '{"status":"aborted"}', eventKind: undefined, state: undefined }), 'minor');
+  assert.equal(level({ type: 'system', title: 'thought_error', text: '{"message":"boom"}', eventKind: undefined, state: 'error' }), 'alert');
+  assert.equal(level({ type: 'run', title: 'Thinking run', eventKind: undefined, state: 'failed' }), 'alert');
+  assert.equal(level({ type: 'action', title: 'qq__set_msg_emoji_like', text: '{}', eventKind: undefined, state: 'failed' }), 'alert');
+  // She reads a tool's failure and carries on, so it stays a note that says it failed.
+  const tool = presentItem(item({ type: 'tool', title: 'recall', text: '{"query":"x"}', eventKind: undefined, state: 'error' }));
+  assert.equal(tool.level, 'secondary'); assert.equal(tool.tone, 'bad');
+
+  const records = [
+    item({ id: 'chat', at: 400 }),
+    item({ id: 'run', at: 300, type: 'run', title: 'Thinking run', eventKind: undefined, state: 'done' }),
+    item({ id: 'error', at: 200, type: 'system', title: 'thought_error', text: '{}', eventKind: undefined, state: 'error' }),
+    item({ id: 'note', at: 100, type: 'tool', title: 'remember', text: '{}', eventKind: undefined, state: 'done' }),
+  ];
+  assert.deepEqual(feedItems(records).map(view => view.item.id), ['chat', 'run', 'error', 'note']);
+  assert.deepEqual(feedItems(records, { compact: true }).map(view => view.item.id), ['chat', 'error', 'note']);
+});
+
 test('life event summaries describe structured facts and model prose is never presented as a sent message', () => {
   const rest = presentItem(item({ eventKind: 'rest_backlog', text: 'While you rested: internal refs', eventData: { chats: [{ conversation: 'qq:900:group:100', messages: 11, notices: 2 }] } }));
   assert.equal(rest.message, undefined); assert.match(rest.text, /1 conversations/);

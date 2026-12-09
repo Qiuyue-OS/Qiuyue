@@ -1,6 +1,6 @@
 import { Badge, Card, duration, html, Modal, t, time, useState } from './lib.js';
 import { Icon } from './icons.js';
-import { feedItems, imageUrl, outcomeLabel } from './feed-model.js';
+import { feedItems, imageUrl, isSettled, outcomeLabel } from './feed-model.js';
 import { ReplayCaptureModal } from './replay-capture.js';
 
 const partLabel = kind => ({ image: t('Image', '图片'), record: t('Voice message', '语音消息'), video: t('Video', '视频'), file: t('File', '文件'), forward: t('Forwarded conversation', '合并转发'), card: t('Shared card', '分享卡片'), face: t('Emoji', '表情'), attachment: t('Attachment', '附件') })[kind] ?? t('Attachment', '附件');
@@ -49,13 +49,24 @@ function MessageContent({ parts, onPreview }) {
   })}</div>`;
 }
 
-function RecordDetails({ item }) {
-  return html`<details class="feed-details"><summary>${t('Record details', '记录详情')}</summary><div class="feed-record-meta">${time(item.at)} · ${item.title}${item.state ? ` · ${item.state}` : ''}</div>
+function RecordBody({ item }) {
+  return html`<div class="feed-record-meta">${time(item.at)} · ${item.title}${item.state ? ` · ${item.state}` : ''}</div>
     ${item.text ? html`<pre class="tl-details">${item.text}</pre>` : null}
-    ${item.details ? html`<pre class="tl-details">${item.details}</pre>` : null}
-  </details>`;
+    ${item.details ? html`<pre class="tl-details">${item.details}</pre>` : null}`;
 }
 
+function RecordDetails({ item }) {
+  return html`<details class="feed-details"><summary>${t('Record details', '记录详情')}</summary><${RecordBody} item=${item} /></details>`;
+}
+
+function Facts({ facts }) {
+  return facts.length ? html`<dl class="feed-facts">${facts.map(fact => html`<div><dt>${fact.label}</dt><dd>${fact.value}</dd></div>`)}</dl>` : null;
+}
+
+/**
+ * Three shapes, by the level the model gives an entry: a chat bubble, a borderless note for what she does
+ * alongside the chat (a failure is the same note on a tinted card), and a one-line mark for bookkeeping.
+ */
 function FeedEntry({ view, onPreview, onSaveReplay }) {
   const [expanded, setExpanded] = useState(false);
   const { item, message } = view;
@@ -64,28 +75,45 @@ function FeedEntry({ view, onPreview, onSaveReplay }) {
   const seed = replaySeedFor(view);
   const timestamp = html`<time dateTime=${new Date(item.at).toISOString()} title=${time(item.at)}>${time(item.at, false)}</time>`;
   const replayBtn = seed ? html`<button type="button" class="feed-replay-btn" onClick=${() => onSaveReplay(seed)} title=${t('Save this moment to your private replay dataset', '将此刻保存为私密回放样本')}><${Icon} name="bookmark" />${t('Save as replay case', '存为回放用例')}</button>` : null;
+  // An ordinary ending needs no badge; only what is unfinished or went wrong is named.
+  const stateBadge = isSettled(view.state) ? null : html`<${Badge} kind=${view.tone}>${outcomeLabel(view.state)}<//>`;
 
-  if (message) return html`<li class=${`feed-entry feed-chat ${outgoing ? 'outgoing' : 'incoming'}`}>
-    <div class="feed-avatar" aria-hidden="true">${outgoing ? html`<${Icon} name="moon" />` : [...view.title][0]}</div>
-    <article class="feed-chat-body" aria-label=${`${view.title} · ${time(item.at)}`}>
-      <header class="feed-message-head"><strong>${view.title}</strong>${view.source ? html`<span class="feed-source">${view.source}</span>` : null}${timestamp}${view.state ? html`<${Badge} kind=${view.tone}>${outcomeLabel(view.state)}<//>` : null}</header>
-      <div class=${`feed-bubble ${view.tone === 'bad' || view.tone === 'warn' ? view.tone : ''}`}>
-        <div class=${long && !expanded ? 'feed-folded' : ''}><${MessageContent} parts=${message.parts} onPreview=${onPreview} /></div>
-        ${long ? html`<button class="feed-more" aria-expanded=${expanded} onClick=${() => setExpanded(!expanded)}>${expanded ? t('Show less', '收起') : t('Read the full message', '展开整条消息')}</button>` : null}
-      </div>
-      <footer class="feed-message-foot">${view.stateLabel ? html`<span class=${`feed-delivery ${view.tone}`}>${item.state === 'success' || item.type === 'environment' ? '✓ ' : ''}${view.stateLabel}</span>` : null}${replayBtn}<${RecordDetails} item=${item} /></footer>
-    </article>
-  </li>`;
+  if (view.level === 'primary') {
+    const sent = outgoing && (item.state === 'success' || item.type === 'environment');
+    return html`<li class=${`feed-entry feed-chat ${outgoing ? 'outgoing' : 'incoming'}`}>
+      <div class="feed-avatar" aria-hidden="true">${outgoing ? html`<${Icon} name="moon" />` : [...view.title][0]}</div>
+      <article class="feed-chat-body" aria-label=${`${view.title} · ${time(item.at)}`}>
+        <header class="feed-message-head"><strong>${view.title}</strong>${view.source ? html`<span class="feed-source">${view.source}</span>` : null}${timestamp}
+          ${sent ? html`<span class="feed-delivery ok" title=${view.stateLabel} aria-label=${view.stateLabel}>✓</span>` : outgoing && view.stateLabel ? html`<span class=${`feed-delivery ${view.tone}`}>${view.stateLabel}</span>` : stateBadge}</header>
+        <div class=${`feed-bubble ${view.tone === 'bad' || view.tone === 'warn' ? view.tone : ''}`}>
+          <div class=${long && !expanded ? 'feed-folded' : ''}><${MessageContent} parts=${message.parts} onPreview=${onPreview} /></div>
+          ${long ? html`<button class="feed-more" aria-expanded=${expanded} onClick=${() => setExpanded(!expanded)}>${expanded ? t('Show less', '收起') : t('Read the full message', '展开整条消息')}</button>` : null}
+        </div>
+        <footer class="feed-actions">${replayBtn}<${RecordDetails} item=${item} /></footer>
+      </article>
+    </li>`;
+  }
 
-  return html`<li class=${`feed-entry feed-event ${view.tone}`}>
-    <div class="feed-event-icon" aria-hidden="true"><${Icon} name=${view.icon} /></div>
-    <article class="feed-event-body">
-      <header class="feed-event-head"><strong>${view.title}</strong>${timestamp}${view.state ? html`<${Badge} kind=${view.tone}>${outcomeLabel(view.state)}<//>` : null}</header>
-      ${view.source ? html`<div class="feed-event-source">${view.source}</div>` : null}
+  if (view.level === 'minor') {
+    const live = ['running', 'streaming'].includes(view.state);
+    const aside = [view.text, ...view.facts.map(fact => `${fact.label} ${fact.value}`), item.durationMs != null ? `${t('took', '用时')} ${duration(item.durationMs)}` : ''].filter(Boolean).join(' · ');
+    return html`<li class=${`feed-entry feed-mark ${view.tone} ${live ? 'live' : ''}`}>
+      <details>
+        <summary><span class="feed-mark-dot" aria-hidden="true"></span><span class="feed-mark-title">${view.title}</span>${aside ? html`<span class="feed-mark-text">${aside}</span>` : null}${live || isSettled(view.state) ? null : html`<span class="feed-mark-state">${outcomeLabel(view.state)}</span>`}${timestamp}</summary>
+        <div class="feed-mark-more">${view.source ? html`<div class="feed-record-meta">${view.source}</div>` : null}<${RecordBody} item=${item} />${replayBtn ? html`<div class="feed-mark-tools">${replayBtn}</div>` : null}</div>
+      </details>
+    </li>`;
+  }
+
+  const alert = view.level === 'alert';
+  return html`<li class=${`feed-entry feed-note ${view.tone} ${alert ? 'alert' : ''}`}>
+    <div class="feed-note-icon" aria-hidden="true"><${Icon} name=${alert ? 'alert' : view.icon} /></div>
+    <article class="feed-note-body">
+      <header class="feed-note-head"><strong>${view.title}</strong>${view.source ? html`<span class="feed-source">${view.source}</span>` : null}${timestamp}${stateBadge}</header>
       ${view.text ? html`<p class=${long && !expanded ? 'feed-prose clamp' : 'feed-prose'}>${view.text}</p>` : null}
       ${long ? html`<button class="feed-more" aria-expanded=${expanded} onClick=${() => setExpanded(!expanded)}>${expanded ? t('Show less', '收起') : t('Read more', '展开内容')}</button>` : null}
-      ${view.facts.length ? html`<dl class="feed-facts">${view.facts.map(fact => html`<div><dt>${fact.label}</dt><dd>${fact.value}</dd></div>`)}</dl>` : null}
-      <footer class="feed-event-foot">${item.durationMs != null ? html`<span>${t('Took', '用时')} ${duration(item.durationMs)}</span>` : null}${replayBtn}<${RecordDetails} item=${item} /></footer>
+      <${Facts} facts=${view.facts} />
+      <footer class="feed-actions">${item.durationMs != null ? html`<span>${t('Took', '用时')} ${duration(item.durationMs)}</span>` : null}${replayBtn}<${RecordDetails} item=${item} /></footer>
     </article>
   </li>`;
 }
@@ -105,7 +133,7 @@ export function ActivityFeed({ items, compact = false, onExpand, connected = fal
   let lastDay;
   return html`<${Card} class=${`activity-feed ${compact ? 'compact' : ''}`} title=${html`<span class="feed-heading"><${Icon} name="pulse" />${title ?? (compact ? t('Recent moments', '最近发生') : t('Live moments', '实时动态'))}</span>`} actions=${compact ? onExpand ? html`<button class="feed-all" onClick=${onExpand}>${t('View all', '查看全部')} <span>↗</span></button>` : null : html`<span class="feed-connection"><span class=${`dot ${connected ? 'ok' : 'warn'}`}></span>${connected ? t('Updating live', '动态实时更新中') : t('Waiting to reconnect', '等待重新连接')}</span>`}>
     ${!compact ? html`<div class="feed-toolbar"><div class="feed-filters" role="group" aria-label=${t('Filter events', '筛选动态')}>${[['all', t('All', '全部动态')], ['messages', t('Conversations', '聊天消息')], ['life', t('Life & thoughts', '生活与思考')], ['system', t('Runtime', '运行状态')]].map(([id, label]) => html`<button class=${filter === id ? 'active' : ''} aria-pressed=${filter === id} onClick=${() => setFilter(id)}>${label}<span>${visible.filter(view => id === 'all' || view.category === id).length}</span></button>`)}</div><label class="check"><input type="checkbox" checked=${quiet} onChange=${event => setQuiet(event.currentTarget.checked)} />${t('Include routine activity', '显示过程记录')}</label></div>
-      <div class="feed-caption"><span>${t('A glimpse of her conversations, thoughts, and everyday life. Click "Save as replay case" on any event to curate your private recall suite.', '看看她听到了什么、回应了什么，又做了些什么。可在任意事件上点击「存为回放用例」积累私密评测集。')}</span><span>${t('Newest first', '最新在前')}</span></div>` : null}
+      <div class="feed-caption"><span>${t('Conversations lead; what she does alongside them sits between, and runtime records fold into one line each. Point at an entry, or open a line, to save it as a replay case.', '聊天是主线，她做的事穿插其间，运行记录各收成一行。把鼠标移到某一条上，或点开某一行，可以「存为回放用例」。')}</span><span>${t('Newest first', '最新在前')}</span></div>` : null}
     ${shown.length ? html`<ol class="moment-feed">${shown.flatMap(view => {
       const day = dayLabel(view.item.at), separate = !compact && day !== lastDay; lastDay = day;
       const entry = html`<${FeedEntry} key=${view.item.id} view=${view} onPreview=${setPreview} onSaveReplay=${setReplaySeed} />`;

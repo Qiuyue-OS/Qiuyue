@@ -31,6 +31,15 @@ export function imageUrl(value) {
 }
 const routine = new Set(['model_request_started', 'model_request_finished', 'context_summary_completed', 'context_pruned', 'context_folded', 'context_budget', 'context_compaction_skipped', 'thought_turns_kept']);
 const alerts = new Set(['error', 'failed', 'unknown', 'interrupted', 'aborted']);
+/** States that need no mention: the entry ended the ordinary way. Every other state is shown on the entry. */
+const settled = new Set(['success', 'done', 'processed', 'accepted', 'stop']);
+export const isSettled = state => !state || settled.has(state);
+/**
+ * How much room an entry takes in the feed. Chat ('primary') is the story being followed; what she does alongside
+ * it annotates the story; the runtime's own bookkeeping only marks time. A failure outranks its kind, except a
+ * tool's: she sees that result and carries on, so it stays a note that says it failed.
+ */
+const levelOf = view => view.tone === 'bad' && view.item.type !== 'tool' ? 'alert' : ['system', 'run', 'observation'].includes(view.item.type) ? 'minor' : 'secondary';
 const labels = () => ({
   remember: t('Keeping a memory', '留下一段记忆'), recall: t('Looking back', '回想过往'), read_event: t('Reading an earlier event', '查看先前的经历'), read_chat_record: t('Catching up on a conversation', '翻看聊天记录'),
   set_activity: t('Updating her activity', '更新当前活动'),
@@ -65,7 +74,7 @@ export function presentItem(item) {
   }
   if (message) {
     const outgoing = message.direction === 'outgoing';
-    return { ...view, category: 'messages', icon: 'chat', title: outgoing ? t('Qiuyue', '秋月') : personLabel(item.sender), message,
+    return { ...view, level: 'primary', category: 'messages', icon: 'chat', title: outgoing ? t('Qiuyue', '秋月') : personLabel(item.sender), message,
       stateLabel: outgoing ? item.type === 'environment' || state === 'success' ? t('Sent', '已发送') : state === 'unknown' ? t('Delivery unconfirmed', '发送结果未确认') : state === 'failed' ? t('Not sent', '发送失败') : t('Sending', '正在发送') : undefined,
       text: message.parts.map(part => part.text).join('') };
   }
@@ -96,7 +105,7 @@ export function presentItem(item) {
   } else if (item.type === 'run' || item.type === 'observation') {
     view.icon = 'spark'; view.quiet = item.type === 'observation';
     view.title = item.type === 'observation' ? t('Reading new events', '读到了新的动态') : state === 'running' ? t('Connecting the dots', '正在想一想') : t('A thought came to a close', '一轮思考告一段落');
-    view.text = item.summary || t('Bringing recent events into the current thought.', '结合刚刚发生的事，想想接下来要做什么。');
+    view.text = item.summary ?? '';
     if (item.eventIds?.length) view.facts.push({ label: t('New events', '相关动态'), value: t(`${item.eventIds.length} events`, `${item.eventIds.length} 条`) });
   } else if (item.type === 'assistant') {
     view.icon = 'writing'; view.title = t('Words from this thought', '这一轮写下的话'); view.text = item.text;
@@ -115,10 +124,12 @@ export function presentItem(item) {
     if (op === 'review_finished') { view.icon = 'memory'; view.text ||= t('Recent experiences have been reviewed.', '最近的经历已经回顾完毕。'); }
   }
   if (alerts.has(state) || /error|stopped|closed/.test(kind ?? '')) { view.quiet = false; view.tone ||= 'warn'; }
+  view.level = levelOf(view);
   return view;
 }
 
 export function feedItems(items, { filter = 'all', quiet = false, compact = false, limit = compact ? 4 : 120 } = {}) {
-  return items.map(presentItem).filter(view => (quiet || !view.quiet) && (filter === 'all' || view.category === filter))
+  // A short digest has no room for bookkeeping; the full feed keeps it as one-line marks.
+  return items.map(presentItem).filter(view => (quiet || !view.quiet) && (filter === 'all' || view.category === filter) && !(compact && view.level === 'minor'))
     .sort((a, b) => b.item.at - a.item.at || b.item.id.localeCompare(a.item.id)).slice(0, limit);
 }
