@@ -60,7 +60,7 @@ npm run app:install -- <id...>
 npm run app:install -- <id> --dir /path/to/apps
 ```
 
-`scripts/install-app.mjs` 会校验根目录构建依赖（`esbuild`），自动安装 `packages/<id>/` 中声明的独立依赖，在缺失本地接口目录时执行该包的 `sync` 脚本，构建 `output/apps/<id>/`，安全覆写 `<appsDir>/<id>/`（拒绝符号链接、清理旧产物、避免嵌套目录，同时保留 `node_modules/` 与 `.qiuyue-cache/`），并在部署产物声明运行时依赖时自动执行 `npm install --omit=dev`。
+`scripts/install-app.mjs` 会校验根目录构建依赖（`esbuild`），自动安装 `packages/<id>/` 中声明的独立依赖，在缺失本地接口目录时执行该包的 `sync` 脚本，构建 `output/apps/<id>/`，安全覆写 `<appsDir>/<id>/`（拒绝符号链接、清理旧产物、避免嵌套目录，同时保留 `node_modules/` 与 `.qiuyue-cache/`），并在部署产物声明运行时依赖时自动执行 `npm install --omit=dev`。`<appsDir>/<id>/` 中除上述两个目录外的内容都会被替换，因此当该目录已有内容却不是同一应用此前的安装，或与 `packages/<id>/`、构建输出目录重叠（例如 `--dir packages`、`--dir output/apps`）时，安装脚本会在构建前直接报错退出。
 
 ### 聊天平台应用
 

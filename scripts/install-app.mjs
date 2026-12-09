@@ -11,12 +11,14 @@
  *   2. If `packages/<id>/package.json` declares a `sync` script and no catalog is cached yet, runs `sync`.
  *   3. Builds the package into `output/apps/<id>/` (delegating to `packages/<id>/build.mjs` when present).
  *   4. Safely updates `<dir>/<id>/` in place without nesting subdirectories, preserving `node_modules` and `.qiuyue-cache`.
+ *      Everything else there is replaced, so the target must be empty or an earlier install of the same App, and
+ *      must not overlap the App's source package or the build output.
  *   5. If `<dir>/<id>/package.json` declares runtime dependencies whose installed versions are missing/mismatched,
  *      installs them with `npm install --omit=dev`.
  */
 import { spawnSync } from 'node:child_process';
-import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync } from 'node:fs';
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -46,6 +48,55 @@ function runNpm(args, label) {
   const result = spawnSync(npmBin, args, { cwd: repoRoot, stdio: 'inherit', env: process.env });
   if (result.status !== 0) {
     throw new Error(`${label} failed (exit ${result.status ?? 'signal'}).`);
+  }
+}
+
+/** The real location of a path whose tail may not exist yet. */
+function realLocation(path) {
+  const missing = [];
+  let current = resolve(path);
+  while (!existsSync(current)) {
+    const parent = dirname(current);
+    if (parent === current) break;
+    missing.unshift(basename(current));
+    current = parent;
+  }
+  return join(realpathSync(current), ...missing);
+}
+
+function contains(parent, child) {
+  const rel = relative(parent, child);
+  return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
+}
+
+/**
+ * Installing replaces what is in the target, so refuse a target that holds something else:
+ * the App's own source, the build it is about to be copied from, or an unrelated directory
+ * that happens to carry the App's name.
+ */
+function assertInstallTarget(id, targetDir, sourceDir, outputDir) {
+  const target = realLocation(targetDir);
+  for (const [other, what] of [[sourceDir, `the source package packages/${id}`], [outputDir, 'the build output directory']]) {
+    const real = realLocation(other);
+    if (contains(real, target) || contains(target, real)) {
+      throw new Error(`Refusing to install "${id}" into ${targetDir}: it overlaps ${what}. Pass --dir with your apps directory (the "appsDirectory" of config.json).`);
+    }
+  }
+  if (!existsSync(targetDir)) return;
+  const stat = lstatSync(targetDir);
+  if (stat.isSymbolicLink() || !stat.isDirectory()) {
+    throw new Error(`Refusing to overwrite non-directory or symlink target: ${targetDir}`);
+  }
+  const replaced = readdirSync(targetDir).filter(entry => !PRESERVED_DIRS.has(entry));
+  if (!replaced.length) return;
+  let installedId;
+  try {
+    installedId = readJsonIfExists(join(targetDir, 'app.json'))?.id;
+  } catch {
+    installedId = undefined;
+  }
+  if (installedId !== id) {
+    throw new Error(`Refusing to install "${id}" into ${targetDir}: the directory has other content and is not an earlier install of this App (no app.json with id "${id}"). Move it away or pass a different --dir.`);
   }
 }
 
@@ -89,6 +140,9 @@ export async function installApp(id, options = {}) {
     throw new Error('Root build dependencies are missing. Run "npm ci" in the repository root first.');
   }
 
+  const targetDir = join(appsDir, id);
+  assertInstallTarget(id, targetDir, sourceDir, outputDir);
+
   const pkg = readJsonIfExists(join(sourceDir, 'package.json'));
   const deps = pkg?.dependencies;
   if (deps && Object.keys(deps).length > 0 && !dependenciesSatisfied(sourceDir, deps)) {
@@ -120,12 +174,7 @@ export async function installApp(id, options = {}) {
   const { packageApp } = await import(pathToFileURL(join(packagesRoot, 'build.mjs')).href);
   await packageApp(id, outputDir, { allowMissingCatalog });
 
-  const targetDir = join(appsDir, id);
   if (existsSync(targetDir)) {
-    const stat = lstatSync(targetDir);
-    if (stat.isSymbolicLink() || !stat.isDirectory()) {
-      throw new Error(`Refusing to overwrite non-directory or symlink target: ${targetDir}`);
-    }
     for (const entry of readdirSync(targetDir)) {
       if (PRESERVED_DIRS.has(entry)) continue;
       rmSync(join(targetDir, entry), { recursive: true, force: true });

@@ -502,6 +502,49 @@ test('installApp safely installs and overwrites in place, cleans stale files, pr
   await assert.rejects(() => installApp('discord', { appsDir, outputDir: join(dir, 'output', 'discord') }), /symlink/i);
 });
 
+test('installApp refuses a target that is not an earlier install of the App, or that is the build it copies from', async t => {
+  const dir = makeTempDir('qiuyue-install-guard-');
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  // A directory that merely shares the App's name (say ~/music with --dir ~) keeps its content.
+  const home = join(dir, 'home');
+  mkdirSync(join(home, 'music', 'albums'), { recursive: true });
+  writeFileSync(join(home, 'music', 'albums', 'song.flac'), 'not-an-app');
+  await assert.rejects(
+    () => installApp('music', { appsDir: home, outputDir: join(dir, 'output', 'music') }),
+    /not an earlier install of this App/,
+  );
+  assert.equal(readFileSync(join(home, 'music', 'albums', 'song.flac'), 'utf8'), 'not-an-app');
+  assert.equal(existsSync(join(dir, 'output', 'music')), false, 'a refused install builds nothing');
+
+  // Another App's install under the requested name is not replaced either.
+  mkdirSync(join(home, 'telegram'));
+  writeFileSync(join(home, 'telegram', 'app.json'), JSON.stringify({ id: 'discord', apiVersion: 3 }));
+  await assert.rejects(
+    () => installApp('telegram', { appsDir: home, outputDir: join(dir, 'output', 'telegram') }),
+    /not an earlier install of this App/,
+  );
+
+  // --dir output/apps would empty the fresh build and then copy from the emptied directory.
+  const output = join(dir, 'output');
+  await assert.rejects(
+    () => installApp('telegram', { appsDir: output, outputDir: join(output, 'telegram') }),
+    /overlaps the build output directory/,
+  );
+  mkdirSync(output, { recursive: true });
+  symlinkSync(output, join(dir, 'linked-output'), 'dir');
+  await assert.rejects(
+    () => installApp('telegram', { appsDir: join(dir, 'linked-output'), outputDir: join(output, 'telegram') }),
+    /overlaps the build output directory/,
+  );
+
+  // Only preserved runtime directories present: nothing would be lost, so the install proceeds.
+  const appsDir = join(dir, 'apps');
+  mkdirSync(join(appsDir, 'telegram', 'node_modules'), { recursive: true });
+  const installed = await installApp('telegram', { appsDir, outputDir: join(output, 'telegram') });
+  assert.ok(existsSync(join(installed.targetDir, 'index.mjs')));
+});
+
 // ============================================================================
 // 2. Telegram built-in App: polling, offset continuity, media, display, record, ADR-0008
 // ============================================================================
