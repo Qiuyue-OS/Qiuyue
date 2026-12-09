@@ -9,6 +9,12 @@ export { ChatRerankClient, type RecallReranker } from './recall-rerank.js';
 
 const BATCH = 10;
 const DESCRIBE_BATCH = 8;
+/** Between description batches, so backfilling a large memory store is a trickle rather than a burst of model calls. */
+const DESCRIBE_GAP_MS = 1000;
+/** Batches in a row the endpoint may refuse outright before the pass stops and waits. */
+const DESCRIBE_REFUSALS = 2;
+const DESCRIBE_RETRY_MS = 60_000;
+const DESCRIBE_RETRY_MAX_MS = 3_600_000;
 const STAGE1_VECTOR_FLOOR = 0.45;
 const STAGE1_LEXICAL_LIMIT = 6;
 const CONTEXT_LOOKBACK_MS = 10 * 60_000;
@@ -144,6 +150,8 @@ export class SemanticRecall implements SemanticSource {
   private rerankFailures = 0;
   private retry?: ReturnType<typeof setTimeout>;
   private describeRetry?: ReturnType<typeof setTimeout>;
+  /** How long a description pass that got nowhere waits before the next; doubles to an hour, and a saved description resets it. */
+  private describeRetryMs = DESCRIBE_RETRY_MS;
   private unsubscribe?: () => void;
   private controller = new AbortController();
   constructor(
@@ -152,6 +160,7 @@ export class SemanticRecall implements SemanticSource {
     private embedder: Embedder,
     private emojiNames: () => Record<string, string> = () => ({}),
     private reranker?: RecallReranker,
+    private describeGapMs = DESCRIBE_GAP_MS,
   ) {}
   get model() { return this.embedder.model; }
   get rerankEnabled() { return Boolean(this.reranker && this.config.embedding.rerank?.enabled); }
@@ -629,45 +638,81 @@ export class SemanticRecall implements SemanticSource {
       if (this.redescribe) { this.redescribe = false; this.scheduleDescribe(); }
     });
   }
-  private retryDescribeLater() { clearTimeout(this.describeRetry); this.describeRetry = setTimeout(() => this.scheduleDescribe(), 60_000); this.describeRetry.unref?.(); }
-  /** Asynchronously backfills rebuildable recall descriptions for active memories that do not have one yet. */
+  private retryDescribeLater() {
+    clearTimeout(this.describeRetry);
+    this.describeRetry = setTimeout(() => this.scheduleDescribe(), this.describeRetryMs);
+    this.describeRetry.unref?.();
+    this.describeRetryMs = Math.min(this.describeRetryMs * 2, DESCRIBE_RETRY_MAX_MS);
+  }
+  /** Wait out the gap between batches; stopping ends the wait at once. */
+  private describeGap(): Promise<void> {
+    const { signal } = this.controller;
+    if (this.describeGapMs <= 0 || signal.aborted) return Promise.resolve();
+    return new Promise(resolve => {
+      const done = () => { clearTimeout(timer); signal.removeEventListener('abort', done); resolve(); };
+      const timer = setTimeout(done, this.describeGapMs);
+      signal.addEventListener('abort', done, { once: true });
+    });
+  }
+  /**
+   * Asynchronously backfills rebuildable recall descriptions for active memories that do not have one yet, a batch at a
+   * time with a gap between. A pass that gets nowhere stops and comes back later, less and less often: a reply that
+   * describes nothing, a failed call, or the endpoint refusing batch after batch must not walk the whole store.
+   */
   private async describeMemories(): Promise<void> {
     const describe = this.reranker?.describe?.bind(this.reranker);
     if (!describe) return;
-    while (!this.controller.signal.aborted) {
+    let refusals = 0;
+    for (let first = true; !this.controller.signal.aborted; first = false) {
       const pending = this.store.memoriesWithoutDescription(this.rejectedDescriptions.size + DESCRIBE_BATCH)
         .filter(memory => !this.rejectedDescriptions.has(memory.id))
         .slice(0, DESCRIBE_BATCH);
       if (!pending.length) return;
+      if (!first) { await this.describeGap(); if (this.controller.signal.aborted) return; }
       try {
-        const map = await describe(
-          pending.map(memory => ({
-            id: memory.id,
-            kind: memory.kind,
-            people: this.memoryPeople(memory),
-            title: memory.title,
-            content: memory.content,
-          })),
-          this.controller.signal,
-        );
+        const outcome = await this.describeBatch(describe, pending);
         if (this.controller.signal.aborted) return;
-        for (const memory of pending) {
-          const text = map[memory.id];
-          if (text) this.store.saveMemoryDescription(memory.id, text);
-          else this.rejectedDescriptions.add(memory.id);
-        }
+        if (outcome.saved) { refusals = 0; this.describeRetryMs = DESCRIBE_RETRY_MS; continue; }
+        // Nothing usable came back. Memories the endpoint refused are set aside; anything else may work on a later asking.
+        if (outcome.refused && ++refusals < DESCRIBE_REFUSALS) continue;
+        if (!outcome.refused) this.store.log('recall_error', { stage: 'describe', message: `The reply described none of the ${pending.length} memories asked about.` });
       } catch (error) {
         if (this.controller.signal.aborted) return;
-        if (this.rejects(error)) {
-          for (const memory of pending) this.rejectedDescriptions.add(memory.id);
-          this.store.log('recall_error', { stage: 'describe', message: errorText(error) });
-          continue;
-        }
         this.store.log('recall_error', { stage: 'describe', message: errorText(error) });
-        this.retryDescribeLater();
-        return;
       }
+      this.retryDescribeLater();
+      return;
     }
+  }
+  /**
+   * Describe one batch and save what comes back. When the endpoint refuses the batch itself (400, 413, 422), each memory
+   * is asked about on its own, so one it will not take does not cost the others theirs; that one waits for a restart.
+   */
+  private async describeBatch(describe: NonNullable<RecallReranker['describe']>, batch: Memory[]): Promise<{ saved: number; refused: boolean }> {
+    let map: Record<string, string>;
+    try {
+      map = await describe(batch.map(memory => ({ id: memory.id, kind: memory.kind, people: this.memoryPeople(memory), title: memory.title, content: memory.content })), this.controller.signal);
+    } catch (error) {
+      if (this.controller.signal.aborted || !this.rejects(error)) throw error;
+      if (batch.length === 1) {
+        this.rejectedDescriptions.add(batch[0]!.id);
+        this.store.log('recall_error', { stage: 'describe', memoryId: batch[0]!.id, message: errorText(error) });
+        return { saved: 0, refused: true };
+      }
+      let saved = 0;
+      for (const memory of batch) {
+        await this.describeGap();
+        if (this.controller.signal.aborted) break;
+        saved += (await this.describeBatch(describe, [memory])).saved;
+      }
+      return { saved, refused: true };
+    }
+    if (this.controller.signal.aborted) return { saved: 0, refused: false };
+    let saved = 0;
+    for (const memory of batch) if (map[memory.id] && this.store.saveMemoryDescription(memory.id, map[memory.id]!)) saved++;
+    // What a reply that described the others left out will not come on a second asking either.
+    if (saved) for (const memory of batch) if (!map[memory.id]) this.rejectedDescriptions.add(memory.id);
+    return { saved, refused: false };
   }
   private fail(error: unknown, detail: Record<string, string>) {
     if (this.controller.signal.aborted) return;

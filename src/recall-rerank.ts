@@ -133,9 +133,14 @@ function formatLocalDateTime(ms: number, timeZone = 'Asia/Shanghai'): string {
   return new Date(ms).toISOString().slice(5, 16).replace('T', ' ');
 }
 
-/** Parse a JSON array (or fallback 8-hex tokens) strictly allowlisted against candidate IDs. */
-export function parseSelectedIds(raw: string, valid: ReadonlyMap<string, string>, limit: number): string[] {
+/**
+ * Parse a JSON array (or fallback 8-hex tokens) strictly allowlisted against candidate IDs.
+ * Returns undefined when the reply is not a selection at all: empty, or neither an array nor text naming a candidate.
+ * Only an array, `[]` included, says that nothing is relevant.
+ */
+export function parseSelectedIds(raw: string, valid: ReadonlyMap<string, string>, limit: number): string[] | undefined {
   const cleaned = raw.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
+  if (!cleaned) return undefined;
   const pick = (items: Iterable<string>) => {
     const out: string[] = [];
     for (const item of items) {
@@ -150,7 +155,8 @@ export function parseSelectedIds(raw: string, valid: ReadonlyMap<string, string>
     const parsed = JSON.parse(cleaned);
     if (Array.isArray(parsed)) return pick(parsed.map(item => String(item)));
   } catch { /* fallback below */ }
-  return pick(cleaned.match(/\b[0-9a-f]{8}\b/gi) ?? []);
+  const named = pick(cleaned.match(/\b[0-9a-f]{8}\b/gi) ?? []);
+  return named.length ? named : undefined;
 }
 
 /** Parse a JSON object mapping short 8-hex IDs to clean single-line recall descriptions, with per-line fallback when one entry breaks JSON quoting. */
@@ -264,8 +270,11 @@ export class ChatRerankClient implements RecallReranker {
       : '';
     const userPrompt = `${nowLine}最多挑选 ${req.limit} 条。\n${suppliedNote}=== 聊天上下文 ===\n${req.chatContext}\n\n=== 候选记忆 (${candidateLines.length}条) ===\n${candidateLines.join('\n')}`;
     const { content, inputTokens, cachedTokens } = await this.postChat(RERANK_SYSTEM_PROMPT, userPrompt, 200, this.config.timeoutMs, signal);
+    const selectedIds = parseSelectedIds(content, valid, req.limit);
+    // An empty or unreadable reply (reasoning that used up the output, a refusal, prose) is a failed call, not "nothing relevant".
+    if (!selectedIds) throw new Error(`The rerank reply was not a selection: ${content.trim() ? JSON.stringify(safeSlice(content.trim(), 80)) : 'empty content'}.`);
     return {
-      selectedIds: parseSelectedIds(content, valid, req.limit),
+      selectedIds,
       latencyMs: Math.round(performance.now() - started),
       ...(inputTokens === undefined ? {} : { inputTokens }),
       ...(cachedTokens === undefined ? {} : { cachedTokens }),

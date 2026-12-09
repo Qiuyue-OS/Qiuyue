@@ -72,6 +72,11 @@ test('parseSelectedIds and parseDescriptionMap enforce candidate allowlists, lim
     ['m:a1b2c3d4-0000-0000-0000-000000000001', 'm:deadbeef-0000-0000-0000-000000000002'],
   );
   assert.deepEqual(parseSelectedIds('[]', valid, 3), []);
+  // Only an array says "nothing relevant": an empty reply or prose naming no candidate is not a selection at all.
+  assert.equal(parseSelectedIds('', valid, 3), undefined);
+  assert.equal(parseSelectedIds('  \n', valid, 3), undefined);
+  assert.equal(parseSelectedIds('我需要先想一想这些记忆和聊天的关系', valid, 3), undefined);
+  assert.deepEqual(parseSelectedIds('["a1b2c3d4", "dead', valid, 3), ['m:a1b2c3d4-0000-0000-0000-000000000001'], 'a reply cut off mid-array keeps what it had named');
   // Regex fallback when model emits prose instead of strict JSON.
   assert.deepEqual(parseSelectedIds('最相关的是 deadbeef 和 99999999', valid, 3), ['m:deadbeef-0000-0000-0000-000000000002']);
 
@@ -378,6 +383,103 @@ test('two-stage recall fuses vector + lexical + non-supplied/folded impressions,
     const fallback3 = await memoriesInViewAsync(cfg, store, recall, [msg], t0 + 94_000);
     assert.deepEqual(fallback3.recalled.map(r => r.memory.id), [song.id]);
     assert.equal(calls.length, callsAfterTrip, 'circuit breaker must skip reranker during cooldown');
+  } finally { await recall.stop(); store.close(); }
+});
+
+test('a rerank reply that is not a selection fails the call, so recall falls back to vectors instead of going silent', async () => {
+  const memory = {
+    id: 'm:a1b2c3d4-1111-2222-3333-444444444444', kind: 'experience' as const, title: '练夜曲', content: '练夜曲的副歌又破音了',
+    importance: 6, subjects: [], conversations: [], fictional: false, active: true, createdAt: Date.UTC(2026, 11, 5, 12, 0, 0), sources: [],
+  };
+  const request = {
+    chatContext: '[当前消息] 小红: 夜曲练得怎么样', suppliedPeople: [], limit: 3,
+    candidates: [{ memory, people: [], snippet: '练夜曲的副歌又破音了', similarity: 0.72, source: 'vector' as const }],
+  };
+  // What an endpoint returns when reasoning used up max_tokens, when it refuses, and when it ignores the format.
+  for (const message of [{ content: '' }, { content: null }, {}, { content: '这些记忆都需要再想想' }]) {
+    const client = new ChatRerankClient(
+      { enabled: true, baseUrl: 'https://rerank.example/v1', model: 'qwen3.6-flash', apiKeyEnv: 'RERANK_KEY', timeoutMs: 2_000, candidates: 18, disableThinking: true, generateDescriptions: false },
+      (async () => new Response(JSON.stringify({ choices: [{ message, finish_reason: 'length' }] }), { status: 200, headers: { 'Content-Type': 'application/json' } })) as typeof fetch,
+      () => 'secret-token',
+    );
+    await assert.rejects(client.select(request), /The rerank reply was not a selection/);
+  }
+
+  // Through SemanticRecall: the failed call is logged, the vector path answers, and two in a row open the breaker.
+  const store = new Store(':memory:');
+  store.bindPlatformAccount('qq_main', { platform: 'qq', accountId: String(900) });
+  const cfg = rerankConfig({ generateDescriptions: false });
+  let calls = 0;
+  const client = new ChatRerankClient(
+    { ...cfg.embedding.rerank!, baseUrl: 'https://rerank.example/v1', apiKeyEnv: 'RERANK_KEY' },
+    (async () => { calls++; return new Response(JSON.stringify({ choices: [{ message: { content: '' } }] }), { status: 200, headers: { 'Content-Type': 'application/json' } }); }) as typeof fetch,
+    () => 'secret-token',
+  );
+  const recall = new SemanticRecall(cfg, store, topics(), undefined, client);
+  try {
+    const t0 = Date.UTC(2026, 11, 6, 4, 0, 0);
+    const src = store.receive(qqEvent({ key: 'src', kind: 'message', at: t0, text: '练歌', groupId: 100, actorId: 7, payload: { sender: { nickname: '小七' } } }, store), true)!;
+    const song = store.writeMemory({ kind: 'experience', title: '练夜曲', content: '昨天练夜曲的副歌又破音了', importance: 6, sources: [src.id] }, false);
+    recall.start();
+    const msg = store.receive(qqEvent({ key: 'ask', kind: 'message', at: t0 + 60_000, text: '夜曲练得怎么样了', groupId: 100, actorId: 7, payload: { sender: { nickname: '小七' } } }, store), true)!;
+    await recall.idle();
+    assert.deepEqual(recall.recall([msg], t0 + 61_000).map(item => item.memory.id), [song.id], 'the vector path recalls this memory');
+
+    const errors = () => store.logs(50).filter(log => log.kind === 'recall_error' && (log.data as { stage?: string }).stage === 'rerank');
+    assert.deepEqual((await recall.recallWithRerank([msg], new Set(), [], t0 + 61_000)).map(item => item.memory.id), [song.id]);
+    assert.equal(errors().length, 1);
+    assert.match(String((errors()[0]!.data as { message: string }).message), /not a selection: empty content/);
+    assert.deepEqual((await recall.recallWithRerank([msg], new Set(), [], t0 + 62_000)).map(item => item.memory.id), [song.id]);
+    const afterTrip = calls;
+    assert.deepEqual((await recall.recallWithRerank([msg], new Set(), [], t0 + 63_000)).map(item => item.memory.id), [song.id]);
+    assert.equal(calls, afterTrip, 'the breaker skips the reranker while it is open');
+  } finally { await recall.stop(); store.close(); }
+});
+
+test('description backfill backs off on a reply that describes nothing, and asks one by one when the endpoint refuses a batch', async () => {
+  const store = new Store(':memory:');
+  store.bindPlatformAccount('qq_main', { platform: 'qq', accountId: String(900) });
+  const cfg = rerankConfig({ generateDescriptions: true });
+  const batches: DescribeItem[][] = [];
+  let mode: 'unparsable' | 'refuse-bad' = 'unparsable';
+  const reranker: RecallReranker = {
+    model: 'qwen3.6-flash',
+    async select() { return { selectedIds: [], latencyMs: 1 }; },
+    async describe(items) {
+      batches.push(items);
+      if (mode === 'unparsable') return {};
+      if (items.some(item => item.title === '坏记录')) throw Object.assign(new Error('HTTP 422'), { status: 422 });
+      return Object.fromEntries(items.map(item => [item.id, `线索：${item.title}`]));
+    },
+  };
+  const describeErrors = () => store.logs(100).filter(log => log.kind === 'recall_error' && (log.data as { stage?: string }).stage === 'describe');
+  const src = event(store, '来源消息');
+  const good = Array.from({ length: 11 }, (_, index) => store.writeMemory({ kind: 'experience', title: `记忆${index}`, content: `第${index}件事`, importance: 5, sources: [src.id] }, false));
+  const bad = store.writeMemory({ kind: 'experience', title: '坏记录', content: '会触发422', importance: 5, sources: [src.id] }, false);
+
+  // A reply that describes nothing: one call, one log line, nothing set aside, and the pass stops instead of walking the store.
+  let recall = new SemanticRecall(cfg, store, topics(), undefined, reranker, 0);
+  try {
+    recall.start();
+    await recall.idle();
+    assert.equal(batches.length, 1);
+    assert.equal(batches[0]!.length, 8);
+    assert.equal(describeErrors().length, 1);
+    assert.match(String((describeErrors()[0]!.data as { message: string }).message), /described none of the 8 memories/);
+    assert.equal(store.memoriesWithoutDescription(50).length, 12);
+  } finally { await recall.stop(); }
+
+  // A refused batch is asked about one memory at a time: the others get theirs, and only the refused one is set aside.
+  mode = 'refuse-bad';
+  batches.length = 0;
+  recall = new SemanticRecall(cfg, store, topics(), undefined, reranker, 0);
+  try {
+    recall.start();
+    await recall.idle();
+    for (const memory of good) assert.equal(store.memory(memory.id)?.description, `线索：${memory.title}`);
+    assert.equal(store.memory(bad.id)?.description, undefined);
+    assert.deepEqual(batches.filter(items => items.some(item => item.id === bad.id)).map(items => items.length), [8, 1], 'the refused memory is sent in its batch and once alone');
+    assert.equal(describeErrors().filter(log => (log.data as { memoryId?: string }).memoryId === bad.id).length, 1);
   } finally { await recall.stop(); store.close(); }
 });
 
