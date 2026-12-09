@@ -40,6 +40,7 @@ const sections = () => [
     { path: 'limits.maxMedia', type: 'int', label: t('Voice messages per observation', '每次观察的语音数'), help: t('Heard unasked by a model that takes audio; 0 leaves every one to be played on request.', '支持音频的模型会自动听到；0 表示全部改为按需播放。') },
     { path: 'limits.maxMediaBytes', type: 'int', label: t('Largest audio or video, or part of a long video (bytes)', '单个音视频或长视频每段的大小上限（字节）') },
     { path: 'limits.maxMediaSeconds', type: 'int', label: t('Longest audio or video, or part of a long video (seconds)', '单个音视频或长视频每段的时长上限（秒）') },
+    { path: 'limits.maxVideoStills', type: 'int', label: t('Stills per part of a video', '视频每段的静帧数'), help: t('Shown in place of a video to a model that takes none, at least 3 seconds apart; 0 shows none.', '模型不收视频时改看静帧，相隔至少 3 秒；0 表示不给静帧。') },
     { path: 'limits.contextTokens', type: 'int', label: t('Context window used (tokens)', '使用的上下文窗口（tokens）') },
     { path: 'limits.outputReserveTokens', type: 'int', label: t('Output reserve (tokens)', '输出预留（tokens）') },
     { path: 'limits.contextSafetyTokens', type: 'int', label: t('Safety margin (tokens)', '安全余量（tokens）') },

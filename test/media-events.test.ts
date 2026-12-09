@@ -248,13 +248,17 @@ test('the bytes of media are never archived, and a measured context holding medi
 test('media limits are set by the operator, and no voice messages unasked is a valid choice', () => {
   const example = new URL('../config.example.json', import.meta.url).pathname;
   const loaded = loadConfig(example);
-  assert.deepEqual([loaded.limits.maxMedia, loaded.limits.maxMediaBytes, loaded.limits.maxMediaSeconds], [4, 12_000_000, 300]);
+  assert.deepEqual([loaded.limits.maxMedia, loaded.limits.maxMediaBytes, loaded.limits.maxMediaSeconds, loaded.limits.maxVideoStills], [4, 12_000_000, 300, 16]);
   const dir = mkdtempSync(join(tmpdir(), 'qiuyue-media-config-'));
   try {
     const base = JSON.parse(readFileSync(example, 'utf8')); writeFileSync(join(dir, base.personaFile), 'Qiuyue');
     const withLimits = (limits: Record<string, number>) => { const path = join(dir, 'config.json'); writeFileSync(path, JSON.stringify({ ...base, limits })); return loadConfig(path).limits; };
     assert.equal(withLimits({ maxMedia: 0 }).maxMedia, 0);
     assert.throws(() => withLimits({ maxMedia: -1 }), /maxMedia must be a non-negative integer/);
+    // A configuration written before stills had a limit of their own gets the default, whatever its maxImages; none at all is a valid choice.
+    assert.equal(withLimits({ maxImages: 8 }).maxVideoStills, 16);
+    assert.equal(withLimits({ maxVideoStills: 0 }).maxVideoStills, 0);
+    assert.throws(() => withLimits({ maxVideoStills: 2.5 }), /maxVideoStills must be a non-negative integer/);
     assert.throws(() => withLimits({ maxMediaBytes: 0 }), /maxMediaBytes must be a positive integer/);
     assert.throws(() => withLimits({ maxMediaSeconds: 1.5 }), /maxMediaSeconds must be a positive integer/);
   } finally { rmSync(dir, { recursive: true, force: true }); }
@@ -455,8 +459,8 @@ test('an external app lists the media in what it recorded and nowhere else, and 
   await assert.rejects(clip!.locate!(), /not active|stopped/i);
 });
 
-test('stills of a video are spread over a part as long as the limits allow, a few seconds apart, as many as maxImages', async () => {
-  const limits = { maxMediaBytes: 1_000_000, maxMediaSeconds: 300, maxImages: 8 };
+test('stills of a video are spread over a part as long as the limits allow, a few seconds apart, as many as maxVideoStills', async () => {
+  const limits = { maxMediaBytes: 1_000_000, maxMediaSeconds: 300, maxVideoStills: 8 };
   const asked: { input: VideoInput; times: number[] }[] = [];
   const stills: StillTaker = async (input, at) => {
     const times = Array.from({ length: at.count }, (_, i) => Math.round((at.start + at.every * i) * 10) / 10);
@@ -468,16 +472,20 @@ test('stills of a video are spread over a part as long as the limits allow, a fe
   assert.deepEqual(asked[0]!.input, { url: 'https://8.8.8.8/clip.mp4', headers: { Referer: 'https://example.com/' } });
   assert.deepEqual(asked[0]!.times, [15, 52.5, 90, 127.5, 165, 202.5, 240, 277.5]);
   assert.deepEqual(first.part, { from: 0, to: 300, of: 1099 }); assert.equal(first.every, 37.5);
-  // The last part is as long as what remains; a short video shows a still every three seconds at most; ten at most are taken.
+  // The last part is as long as what remains; a short video shows a still every three seconds at most.
   assert.deepEqual((await watchVideoStills(limits, long.source, { from: 1000, stills })).part, { from: 1000, to: 1099, of: 1099 });
   assert.equal((await watchVideoStills(limits, locatedVideo({ seconds: 7 }).source, { stills })).stills.length, 2);
-  assert.equal((await watchVideoStills({ ...limits, maxImages: 40 }, long.source, { stills })).stills.length, 10);
+  // The limit is its own, whatever an observation may carry in images; stills never take more than a quarter of the context.
+  const many = await watchVideoStills({ ...limits, maxVideoStills: 40 }, long.source, { stills });
+  assert.equal(many.stills.length, 40); assert.equal(many.every, 7.5);
+  assert.equal((await watchVideoStills({ ...limits, maxVideoStills: 40, contextTokens: 100_000 }, long.source, { stills })).stills.length, 12);
+  assert.equal((await watchVideoStills({ ...limits, maxVideoStills: 40, contextTokens: 4000 }, long.source, { stills })).stills.length, 1);
   // A video its platform hands over whole is fetched whole and its stills taken from its bytes, with its length read from them.
   const whole = await watchVideoStills(limits, { kind: 'video', load: async () => ({ data: mp4(1000, 60_000), mimeType: 'video/mp4' }) }, { stills });
   assert.ok('data' in asked.at(-1)!.input); assert.deepEqual(whole.part, { from: 0, to: 60, of: 60 });
   // Refused before anything is taken.
   const before = asked.length;
-  await assert.rejects(watchVideoStills({ ...limits, maxImages: 0 }, long.source, { stills }), /maxImages is 0/);
+  await assert.rejects(watchVideoStills({ ...limits, maxVideoStills: 0 }, long.source, { stills }), /maxVideoStills is 0/);
   await assert.rejects(watchVideoStills(limits, long.source, { from: 1099, stills }), /from must be under 1099/);
   await assert.rejects(watchVideoStills(limits, locatedVideo({ url: 'http://10.0.0.1/clip.mp4' }).source, { stills }), /local, private network/);
   await assert.rejects(watchVideoStills(limits, { kind: 'video', bytes: 2_000_000, load: async () => { throw new Error('fetched'); } }, { stills }), /at most 1\.0 MB/);
@@ -515,7 +523,7 @@ test('a model that takes no video is shown stills of it, which fold to a pointer
     const view = () => tools.current().find(tool => tool.name === 'view_event_media')!.execute('view', { id: clip.id });
     tools.perceiveWith({ api: 'anthropic-messages', input: ['text', 'image'] } as never);
     const shown = (await view()).content as any[];
-    const count = Math.min(cfg.limits.maxImages, 6);
+    const count = Math.min(cfg.limits.maxVideoStills, 6);
     assert.equal(shown[0].text, `Video 0 from event ${clip.id}, 0:00 to 0:20 of 0:20, to its end; shown as ${count} stills, one every ${Math.round(20 / count)}s, without motion or sound, as the model you are thinking with takes no video`);
     assert.equal(shown.length, 1 + count * 2);
     assert.match(shown[1].text, new RegExp(`^Still at 0:0\\d of video 0 from event ${clip.id}$`));

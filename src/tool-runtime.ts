@@ -7,6 +7,7 @@ import { ActionNotDispatchedError, definitelyFailed, nativeErrorResult, nativeTo
 import type { EventMedia, MediaLocation } from './app-sdk.js';
 import { fetchImage, publicFetch, publicTarget } from './web.js';
 import { mediaModality, mediaSeconds, mediaTokens, pdfPages, type ContentBlock, type MediaContent, type MediaModality } from './media.js';
+import { IMAGE_TOKENS } from './context.js';
 import { cutVideo, videoStills, type StillTaker, type VideoCutter, type VideoInput, type VideoStill } from './media-cut.js';
 
 export interface AdapterInfo {
@@ -127,16 +128,17 @@ export const stillViewer = (label: string) => /^Still at [\d:]+ of video \d+ fro
 /** Stills of a part of a video, from and to seconds into it, and how far apart they were taken. */
 export interface VideoStills { stills: VideoStill[]; part: { from: number; to: number; of?: number }; every: number }
 /**
- * Frames of a part of a video, for a model that takes images and no video: up to `limits.maxImages` of them (at most 10)
- * spread over a part as long as `maxMediaSeconds`, a few seconds apart at least. They show what is on screen, without
- * motion or sound.
+ * Frames of a part of a video, for a model that takes images and no video: up to `limits.maxVideoStills` of them,
+ * spread over a part as long as `maxMediaSeconds`, a few seconds apart at least, and no more than a quarter of the
+ * context holds. They show what is on screen, without motion or sound.
  */
-export async function watchVideoStills(limits: MediaLimits & { maxImages: number }, source: ToolMedia, options: { from?: number; signal?: AbortSignal; stills?: StillTaker } = {}): Promise<VideoStills> {
+export async function watchVideoStills(limits: MediaLimits & { maxVideoStills: number }, source: ToolMedia, options: { from?: number; signal?: AbortSignal; stills?: StillTaker } = {}): Promise<VideoStills> {
   const { from = 0, signal, stills = videoStills } = options;
   if (source.missingReason) throw new Error(source.missingReason);
   if (source.kind !== 'video') throw new Error(`Stills are taken of a video, not of this ${source.kind}.`);
-  const count = Math.min(limits.maxImages, 10);
-  if (count < 1) throw new Error('limits.maxImages is 0, so no stills of a video can be shown.');
+  if (limits.maxVideoStills < 1) throw new Error('limits.maxVideoStills is 0, so no stills of a video can be shown.');
+  // As for a document: one tool result must not crowd out the rest of the context.
+  const count = limits.contextTokens === undefined ? limits.maxVideoStills : Math.min(limits.maxVideoStills, Math.max(1, Math.floor(limits.contextTokens / 4 / IMAGE_TOKENS)));
   const within = AbortSignal.any([AbortSignal.timeout(180_000), ...(signal ? [signal] : [])]);
   let input: VideoInput; let total: number | undefined;
   if (source.locate) {

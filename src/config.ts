@@ -106,7 +106,7 @@ export interface Config {
   review?: { model?: ModelConfig; limits?: { contextTokens?: number; outputReserveTokens?: number } };
   /** freeTime: a quiet stretch, drawn between quietMinMs and quietMaxMs each time, offers a life wake at least gapMs from any other, at most perDay a day (ADR-0015). */
   life: { enabled: boolean; allowFiction: boolean; minWakeMs: number; freeTime: { enabled: boolean; quietMinMs: number; quietMaxMs: number; gapMs: number; perDay: number } };
-  limits: { batchSize: number; debounceMs: number; maxDelayMs: number; groupDebounceMs?: number; groupMaxDelayMs?: number; ambientDelayMs: number; maxPreemptions: number; tickMs: number; modelCallsPerDay: number | null; actionsPerHour: number | null; runTimeoutMs: number | null; maxTurnsPerRun: number | null; maxImages: number; maxMedia: number; maxMediaBytes: number; maxMediaSeconds: number; contextTokens: number; outputReserveTokens: number; contextSafetyTokens: number };
+  limits: { batchSize: number; debounceMs: number; maxDelayMs: number; groupDebounceMs?: number; groupMaxDelayMs?: number; ambientDelayMs: number; maxPreemptions: number; tickMs: number; modelCallsPerDay: number | null; actionsPerHour: number | null; runTimeoutMs: number | null; maxTurnsPerRun: number | null; maxImages: number; maxMedia: number; maxMediaBytes: number; maxMediaSeconds: number; maxVideoStills: number; contextTokens: number; outputReserveTokens: number; contextSafetyTokens: number };
   compaction: { model?: ModelConfig; contextTokens?: number; keepRecentTokens: number; summaryMaxTokens: number; retries: number; idleRatio: number; idleAfterMs: number };
   memory: { retentionDays: number; recallLimit: number; recentEvents: number; reflectionEveryEvents: number; reflectionMaxHours: number; experienceChars: number; revisitBatch: number };
   development: { entryChars: number; scopeChars: number; personChars: number; people: number; recordLines: number };
@@ -490,6 +490,7 @@ export function loadConfig(path: string): Config {
       maxMedia: 4,
       maxMediaBytes: 12_000_000,
       maxMediaSeconds: 300,
+      maxVideoStills: 16,
       contextTokens: 262144,
       outputReserveTokens: 32768,
       contextSafetyTokens: 2048,
@@ -565,7 +566,7 @@ export function loadConfig(path: string): Config {
     }
   }
 
-  const { modelCallsPerDay, actionsPerHour, runTimeoutMs, maxTurnsPerRun, debounceMs, groupDebounceMs, groupMaxDelayMs, maxPreemptions, maxMedia, ...runLimits } = config.limits;
+  const { modelCallsPerDay, actionsPerHour, runTimeoutMs, maxTurnsPerRun, debounceMs, groupDebounceMs, groupMaxDelayMs, maxPreemptions, maxMedia, maxVideoStills, ...runLimits } = config.limits;
   for (const [key, value] of Object.entries({ modelCallsPerDay, actionsPerHour, runTimeoutMs, maxTurnsPerRun })) {
     if (value !== null && (!Number.isSafeInteger(value) || value <= 0)) throw new Error(`${key} must be a positive integer or null (unlimited).`);
   }
@@ -574,6 +575,7 @@ export function loadConfig(path: string): Config {
   if (groupMaxDelayMs !== undefined && (!Number.isSafeInteger(groupMaxDelayMs) || groupMaxDelayMs <= 0)) throw new Error('groupMaxDelayMs must be a positive integer.');
   if (!Number.isSafeInteger(maxPreemptions) || maxPreemptions < 0) throw new Error('maxPreemptions must be a non-negative integer; 0 turns preemption off.');
   if (!Number.isSafeInteger(maxMedia) || maxMedia < 0) throw new Error('maxMedia must be a non-negative integer; 0 leaves every voice message to be played on request.');
+  if (!Number.isSafeInteger(maxVideoStills) || maxVideoStills < 0) throw new Error('maxVideoStills must be a non-negative integer; 0 shows no stills of a video to a model that takes none.');
 
   const { enabled: _freeTime, ...freeTime } = config.life.freeTime;
   const { revisitBatch, reflectionMaxHours, ...memory } = config.memory;

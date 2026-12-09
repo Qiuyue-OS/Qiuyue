@@ -87,6 +87,7 @@ export interface AppTestRuntimeConfig extends AppsRuntimeConfig {
     maxMedia: number;
     maxMediaBytes: number;
     maxMediaSeconds: number;
+    maxVideoStills: number;
     contextTokens: number;
     outputReserveTokens: number;
     contextSafetyTokens: number;
@@ -176,6 +177,7 @@ export function makeAppTestConfig(overrides: {
       maxMedia: 4,
       maxMediaBytes: 12_000_000,
       maxMediaSeconds: 300,
+      maxVideoStills: 16,
       contextTokens: 262_144,
       outputReserveTokens: 32_768,
       contextSafetyTokens: 2048,
