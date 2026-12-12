@@ -437,7 +437,8 @@ export class Store {
   recalls(memoryId: string) { return this.memories.recalls(memoryId); }
   recallableIds() { return this.memories.recallableIds(); }
   recallableMeta(includeImpressions = false) { return this.memories.recallableMeta(includeImpressions); }
-  memoriesWithoutDescription(limit: number) { return this.memories.memoriesWithoutDescription(limit); }
+  pendingDescriptionIds(limit: number) { return this.memories.pendingDescriptionIds(limit); }
+  memoriesWithoutDescription(limit: number, ids?: string[]) { return this.memories.memoriesWithoutDescription(limit, ids); }
   saveMemoryDescription(memoryId: string, description: string) { return this.memories.saveMemoryDescription(memoryId, description); }
   searchableIds(historical: boolean) { return this.memories.searchableIds(historical); }
   dropOtherVectors(model: string) { return this.memories.dropOtherVectors(model); }

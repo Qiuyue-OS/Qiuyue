@@ -483,6 +483,77 @@ test('description backfill backs off on a reply that describes nothing, and asks
   } finally { await recall.stop(); store.close(); }
 });
 
+test('description backfill revalidates after the gap and before each single retry, and honors intervening edits', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const store = new Store(':memory:');
+  const make = (title: string) => store.writeMemory({ kind: 'experience', title, content: title, importance: 5, sources: [event(store, title).id] }, false);
+  const removed = make('removed'), revised = make('revised'), manual = make('manual'), keep = make('keep');
+  for (let i = 0; i < 8; i++) make('first' + i);
+  const calls: string[][] = [];
+  const recall = new SemanticRecall(rerankConfig(), store, topics(), undefined, {
+    model: 'test',
+    async select() { return { selectedIds: [], latencyMs: 1 }; },
+    async describe(items) {
+      calls.push(items.map(item => item.title));
+      if (calls.length === 2) throw Object.assign(new Error('retry separately'), { status: 422 });
+      return Object.fromEntries(items.map(item => [item.id, 'automatic']));
+    },
+  });
+  const turn = () => new Promise(resolve => setImmediate(resolve));
+  try {
+    recall.start(); await turn();
+    assert.equal(calls[0]!.length, 8);
+    store.forget(removed.id);
+    t.mock.timers.tick(1000); await turn();
+    assert.deepEqual(calls[1], ['keep', 'manual', 'revised']);
+    store.writeMemory({ kind: 'experience', title: 'new', content: 'new version', description: 'ready', importance: 5, sources: revised.sources, supersedes: revised.id }, false);
+    assert.ok(store.saveMemoryDescription(manual.id, 'manual description'));
+    for (let i = 0; i < 3; i++) { t.mock.timers.tick(1000); await turn(); }
+    await recall.idle();
+    assert.deepEqual(calls.slice(2), [['keep']]);
+    assert.equal(store.memory(keep.id)?.description, 'automatic');
+    assert.equal(store.saveMemoryDescription(manual.id, 'late reply'), false);
+    assert.equal(store.memory(manual.id)?.description, 'manual description');
+    assert.equal(store.saveMemoryDescription(revised.id, 'late reply'), false);
+    assert.equal(store.memory(revised.id)?.description, undefined);
+  } finally { await recall.stop(); store.close(); }
+});
+
+test('memory writes share a single description retry timer, including ones arriving during the failed call', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const store = new Store(':memory:');
+  const src = event(store);
+  const write = () => store.writeMemory({ kind: 'experience', title: 'title', content: 'test', importance: 5, sources: [src.id] }, false);
+  let calls = 0;
+  const recall = new SemanticRecall(rerankConfig(), store, topics(), undefined, {
+    model: 'test',
+    async select() { return { selectedIds: [], latencyMs: 1 }; },
+    async describe(items) {
+      calls++;
+      if (calls === 1) { write(); throw new Error('offline'); }
+      if (calls === 2) return {};
+      return Object.fromEntries(items.map(item => [item.id, 'ready']));
+    },
+  }, 0);
+  try {
+    write(); recall.start(); await recall.idle();
+    write(); write(); await recall.idle();
+    t.mock.timers.tick(59_999); await recall.idle();
+    assert.equal(calls, 1);
+    t.mock.timers.tick(1); await recall.idle();
+    assert.equal(calls, 2);
+    write(); t.mock.timers.tick(119_999); await recall.idle();
+    assert.equal(calls, 2);
+    t.mock.timers.tick(1); await recall.idle();
+    assert.equal(calls, 3);
+    assert.equal(store.memoriesWithoutDescription(10).length, 0);
+    write(); await recall.idle();
+    assert.equal(calls, 4);
+    t.mock.timers.tick(3_600_000); await recall.idle();
+    assert.equal(calls, 4);
+  } finally { await recall.stop(); store.close(); }
+});
+
 test('background description backfill populates missing descriptions on start and memory_written, and skips 4xx-rejected items', async () => {
   const store = new Store(':memory:');
   store.bindPlatformAccount('qq_main', { platform: 'qq', accountId: String(900) });

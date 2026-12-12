@@ -46,6 +46,7 @@ export interface RecallMeta {
 }
 
 const wordSegmenter = new Intl.Segmenter('zh-CN', { granularity: 'word' });
+const needsDescriptionSql = `${rerankCandidateSql} AND (description IS NULL OR trim(description)='')`;
 /** High-frequency Chinese single-char particles/pronouns that pollute substring matching when left alone. */
 const cjkParticles = new Set([...'的了着过地得之吗呢吧啊呀哦嗯嘛啦呗哈是在我你他她它这那就都也和与或把被让给']);
 const isPureHan = (value: string) => /^\p{Script=Han}+$/u.test(value);
@@ -376,14 +377,18 @@ export class MemoryStore {
     return out;
   }
   /** Active non-habit/practice memories lacking a recall description, newest first for responsive background backfill. */
-  memoriesWithoutDescription(limit: number): Memory[] {
-    return this.db.prepare(`SELECT * FROM memories WHERE ${rerankCandidateSql} AND (description IS NULL OR trim(description)='') ORDER BY created_at DESC, rowid DESC LIMIT ?`).all(limit).map(row => readMemoryRow(this.db, row));
+  pendingDescriptionIds(limit: number): string[] {
+    return this.db.prepare(`SELECT id FROM memories WHERE ${needsDescriptionSql} ORDER BY created_at DESC, rowid DESC LIMIT ?`).all(limit).map(row => String(row.id));
+  }
+  memoriesWithoutDescription(limit: number, ids?: string[]): Memory[] {
+    const filter = ids ? 'AND id IN (SELECT value FROM json_each(?))' : '';
+    return this.db.prepare(`SELECT * FROM memories WHERE ${needsDescriptionSql} ${filter} ORDER BY created_at DESC, rowid DESC LIMIT ?`).all(...(ids ? [json(ids)] : []), limit).map(row => readMemoryRow(this.db, row));
   }
   /** Persist rebuildable recall metadata for an existing memory without altering its content, provenance, or revision state (ADR-0006). */
   saveMemoryDescription(memoryId: string, description: string): boolean {
     const normalized = [...description.trim().replace(/[\r\n]+/g, ' ')].slice(0, 240).join('').replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, '');
     if (!normalized) return false;
-    const result = this.db.prepare('UPDATE memories SET description=? WHERE id=?').run(normalized, memoryId);
+    const result = this.db.prepare(`UPDATE memories SET description=? WHERE id=? AND ${needsDescriptionSql}`).run(normalized, memoryId);
     return Number(result.changes) > 0;
   }
   searchableIds(historical: boolean): Set<string> { return new Set(this.db.prepare(`SELECT id FROM memories${historical ? '' : ' WHERE active=1'}`).all().map(row => String(row.id))); }

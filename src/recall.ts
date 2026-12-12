@@ -632,15 +632,19 @@ export class SemanticRecall implements SemanticSource {
   private retryLater() { clearTimeout(this.retry); this.retry = setTimeout(() => this.index(), 60_000); this.retry.unref?.(); }
   private scheduleDescribe() {
     if (!this.reranker?.describe || !this.config.embedding.rerank?.enabled || !this.config.embedding.rerank.generateDescriptions) return;
+    // A single pending retry owns the next pass, including writes arriving during or after a failed call.
+    if (this.controller.signal.aborted || this.describeRetry !== undefined) return;
     if (this.describing) { this.redescribe = true; return; }
-    this.describing = this.describeMemories().finally(() => {
+    this.describing = Promise.resolve().then(() => this.describeMemories()).finally(() => {
       this.describing = undefined;
       if (this.redescribe) { this.redescribe = false; this.scheduleDescribe(); }
     });
   }
   private retryDescribeLater() {
-    clearTimeout(this.describeRetry);
-    this.describeRetry = setTimeout(() => this.scheduleDescribe(), this.describeRetryMs);
+    this.describeRetry = setTimeout(() => {
+      this.describeRetry = undefined;
+      this.scheduleDescribe();
+    }, this.describeRetryMs);
     this.describeRetry.unref?.();
     this.describeRetryMs = Math.min(this.describeRetryMs * 2, DESCRIBE_RETRY_MAX_MS);
   }
@@ -664,18 +668,19 @@ export class SemanticRecall implements SemanticSource {
     if (!describe) return;
     let refusals = 0;
     for (let first = true; !this.controller.signal.aborted; first = false) {
-      const pending = this.store.memoriesWithoutDescription(this.rejectedDescriptions.size + DESCRIBE_BATCH)
-        .filter(memory => !this.rejectedDescriptions.has(memory.id))
+      const pending = this.store.pendingDescriptionIds(this.rejectedDescriptions.size + DESCRIBE_BATCH)
+        .filter(id => !this.rejectedDescriptions.has(id))
         .slice(0, DESCRIBE_BATCH);
       if (!pending.length) return;
       if (!first) { await this.describeGap(); if (this.controller.signal.aborted) return; }
       try {
         const outcome = await this.describeBatch(describe, pending);
         if (this.controller.signal.aborted) return;
+        if (!outcome) continue;
         if (outcome.saved) { refusals = 0; this.describeRetryMs = DESCRIBE_RETRY_MS; continue; }
         // Nothing usable came back. Memories the endpoint refused are set aside; anything else may work on a later asking.
         if (outcome.refused && ++refusals < DESCRIBE_REFUSALS) continue;
-        if (!outcome.refused) this.store.log('recall_error', { stage: 'describe', message: `The reply described none of the ${pending.length} memories asked about.` });
+        if (!outcome.refused) this.store.log('recall_error', { stage: 'describe', message: `The reply described none of the ${outcome.asked} memories asked about.` });
       } catch (error) {
         if (this.controller.signal.aborted) return;
         this.store.log('recall_error', { stage: 'describe', message: errorText(error) });
@@ -688,7 +693,10 @@ export class SemanticRecall implements SemanticSource {
    * Describe one batch and save what comes back. When the endpoint refuses the batch itself (400, 413, 422), each memory
    * is asked about on its own, so one it will not take does not cost the others theirs; that one waits for a restart.
    */
-  private async describeBatch(describe: NonNullable<RecallReranker['describe']>, batch: Memory[]): Promise<{ saved: number; refused: boolean }> {
+  private async describeBatch(describe: NonNullable<RecallReranker['describe']>, ids: string[]): Promise<{ saved: number; refused: boolean; asked: number } | undefined> {
+    // Queue only IDs. The gap before a batch (and each single-item retry) can span a deletion, revision or manual description.
+    const batch = this.store.memoriesWithoutDescription(ids.length, ids);
+    if (!batch.length) return;
     let map: Record<string, string>;
     try {
       map = await describe(batch.map(memory => ({ id: memory.id, kind: memory.kind, people: this.memoryPeople(memory), title: memory.title, content: memory.content })), this.controller.signal);
@@ -697,22 +705,23 @@ export class SemanticRecall implements SemanticSource {
       if (batch.length === 1) {
         this.rejectedDescriptions.add(batch[0]!.id);
         this.store.log('recall_error', { stage: 'describe', memoryId: batch[0]!.id, message: errorText(error) });
-        return { saved: 0, refused: true };
+        return { saved: 0, refused: true, asked: 1 };
       }
       let saved = 0;
-      for (const memory of batch) {
+      for (const { id } of batch) {
         await this.describeGap();
         if (this.controller.signal.aborted) break;
-        saved += (await this.describeBatch(describe, [memory])).saved;
+        saved += (await this.describeBatch(describe, [id]))?.saved ?? 0;
       }
-      return { saved, refused: true };
+      return { saved, refused: true, asked: batch.length };
     }
-    if (this.controller.signal.aborted) return { saved: 0, refused: false };
+    if (this.controller.signal.aborted) return;
     let saved = 0;
     for (const memory of batch) if (map[memory.id] && this.store.saveMemoryDescription(memory.id, map[memory.id]!)) saved++;
     // What a reply that described the others left out will not come on a second asking either.
     if (saved) for (const memory of batch) if (!map[memory.id]) this.rejectedDescriptions.add(memory.id);
-    return { saved, refused: false };
+    if (!saved && !this.store.memoriesWithoutDescription(1, ids).length) return;
+    return { saved, refused: false, asked: batch.length };
   }
   private fail(error: unknown, detail: Record<string, string>) {
     if (this.controller.signal.aborted) return;
