@@ -187,7 +187,7 @@ test('a plan or pursuit that ended before the period leaves with what it had in 
     assert.equal(store.retain(90, now), 2);
     assert.equal(store.event(planned!.id), undefined); assert.equal(store.event(pursued!.id), undefined);
     assert.ok(store.event(underWay!.id)); assert.ok(store.event(remembered!.id));
-    assert.deepEqual(store.wakes().map(wake => wake.id), [open.id]); assert.deepEqual(store.pastLifePlans(8).map(wake => wake.id), [recent.id]);
+    assert.deepEqual(store.wakes().map(wake => wake.id), [open.id]); assert.deepEqual(store.pastLifePlans(0, 8).map(wake => wake.id), [recent.id]);
     assert.equal(Number(store.db.prepare('SELECT count(*) AS n FROM pursuits').get()!.n), 0);
     assert.equal(Number(store.db.prepare('SELECT count(*) AS n FROM sources WHERE owner_id IN (?,?)').get(ended.id, pursuit.id)!.n), 0);
     assert.ok(!store.logs().some(log => log.kind === 'old')); assert.ok(store.logs().some(log => log.kind === 'new')); assert.equal(store.dailyCalls(now), 1);

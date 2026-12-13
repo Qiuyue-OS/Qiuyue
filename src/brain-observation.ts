@@ -4,7 +4,7 @@ import type { Config } from './config.js';
 import { isMedia, mediaTokens, type ContentBlock } from './media.js';
 import { loadEventMedia, mediaLabel } from './tool-runtime.js';
 import { eventRef } from './store.js';
-import type { EnvironmentEvent, Memory, MemoryKind, Observation } from './domain.js';
+import type { EnvironmentEvent, Memory, MemoryKind, Observation, Wake } from './domain.js';
 import { parseConversationRef } from './identity.js';
 import type { Store } from './store.js';
 import { prepareModelImage } from './image.js';
@@ -53,8 +53,9 @@ export function localTime(at: number, timeZone = DEFAULT_TIME_ZONE) {
   return `${parts.year}-${parts.month}-${parts.day} ${parts.weekday} ${parts.hour === '24' ? '00' : parts.hour}:${parts.minute}`;
 }
 
-/** A day of life runs from 05:00 local time, so staying up past midnight does not start the next one. */
-export const lifeDay = (at: number, timeZone = DEFAULT_TIME_ZONE) => localTime(at - 5 * 3_600_000, timeZone).slice(0, 10);
+/** The date and weekday of the day of life holding `at`. A day of life runs from 05:00 local time, so staying up past midnight does not start the next one. */
+const lifeDayLabel = (at: number, timeZone = DEFAULT_TIME_ZONE) => localTime(at - 5 * 3_600_000, timeZone).slice(0, -6);
+export const lifeDay = (at: number, timeZone = DEFAULT_TIME_ZONE) => lifeDayLabel(at, timeZone).slice(0, 10);
 
 const SOUTHERN_ZONE_PREFIXES = ['Australia/', 'Antarctica/', 'Pacific/Auckland', 'Pacific/Chatham', 'Pacific/Fiji', 'America/Argentina/', 'America/Sao_Paulo', 'America/Santiago', 'America/Montevideo', 'America/Asuncion', 'Africa/Johannesburg'];
 const FIXED_DATE_MARKERS: Record<string, string> = {
@@ -249,13 +250,31 @@ export function buildOnlineLife(config: Config, store: Store, tools: ToolSet): s
   return `Online activities available for your own life, with when you last did each. Life activities can be actual online activities like these, not only fictional daily life.\n${JSON.stringify(status)}`;
 }
 
-/** What a life wake sees of its own days: the local time, how recent plans went, what happens to come to mind, and what it can actually do online. */
+/** Days before today whose plans a life wake sees, enough for a routine repeated day after day to show (ADR-0014). */
+const PLAN_DAYS = 3;
+/** A bound on the plans shown should a day hold unusually many. */
+const PLAN_LIMIT = 60;
+
+/** Plans in time order, one line for each day of life; a plan scheduled again for the same time shows once, as done if it was ever done. */
+function planDays(plans: Wake[], today: string, timeZone: string): string {
+  const days = new Map<string, Map<string, { at: number; title: string; done: boolean }>>();
+  for (const wake of plans) {
+    const day = lifeDayLabel(wake.dueAt, timeZone);
+    const entries = days.get(day) ?? days.set(day, new Map()).get(day)!;
+    const key = `${wake.dueAt} ${wake.title}`;
+    entries.set(key, { at: wake.dueAt, title: wake.title, done: Boolean(entries.get(key)?.done) || wake.status === 'done' });
+  }
+  return [...days].map(([day, entries]) => `${day.startsWith(today) ? 'Today, ' : ''}${day}: ${[...entries.values()].map(plan => `${localTime(plan.at, timeZone).slice(-5)} ${plan.title}${plan.done ? '' : ' (cancelled)'}`).join('; ')}`).join('\n');
+}
+
+/** What a life wake sees of its own days: the local time, how its plans of the past few days went, what happens to come to mind, and what it can actually do online. */
 export function buildLifeContext(params: { config: Config; store: Store; tools: ToolSet; thought: ThoughtContext; now?: number }): string {
   const { config, store, tools, thought, now = Date.now() } = params;
   const tz = config.timeZone;
   const today = lifeDay(now, tz); const hour = Number(localParts(now, tz).hour);
   const parts = [`Local time: ${localTime(now, tz)} (${tz}).`];
-  const plans = store.pastLifePlans(8);
+  const earliest = lifeDay(now - PLAN_DAYS * 86_400_000, tz);
+  const plans = store.pastLifePlans(now - (PLAN_DAYS + 1) * 86_400_000, PLAN_LIMIT).filter(wake => lifeDay(wake.dueAt, tz) >= earliest);
   const firstToday = !plans.some(wake => lifeDay(wake.dueAt, tz) === today);
   if (firstToday) {
     parts.push('This is your first life wake today. Sketch the day loosely: two or three things of different lengths, with no need to fill every hour or to finish them all.');
@@ -267,7 +286,7 @@ export function buildLifeContext(params: { config: Config; store: Store; tools: 
     const commitmentText = upcomingCommitments.length ? ` Upcoming commitments within 48h: ${upcomingCommitments.join('; ')}.` : '';
     parts.push(`Calendar context (for awareness only): ${cues.date} (${cues.weekday}, ${cues.season}${markerText}).${commitmentText}`);
   }
-  if (plans.length) parts.push(`Your recent life plans, latest first. Vary your days rather than repeating the same few things:\n${JSON.stringify(plans.map(wake => ({ title: wake.title, at: localTime(wake.dueAt, tz), status: wake.status })))}`);
+  if (plans.length) parts.push(`Your life plans from the past ${PLAN_DAYS} days and today, by day. Vary your days rather than repeating the same few things:\n${planDays(plans, today, tz)}`);
   if (!store.pursuits().length) parts.push('You have no pursuits under way.');
   if (config.life.allowFiction) parts.push('Now and then, fictional daily life brings what you did not plan: the weather turns, a shop is closed, something breaks, something catches your eye. It can change your mood and plans.');
   const diary = store.lastMemoryAt('note');

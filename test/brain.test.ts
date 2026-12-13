@@ -254,7 +254,7 @@ test('a model completing an activity with completed records the canonical done s
     ]);
     await f.brain.run(f.store.claim(10)!);
     assert.equal(f.store.wakes().length, 0);
-    assert.equal(f.store.pastLifePlans(1)[0]?.status, 'done');
+    assert.equal(f.store.pastLifePlans(0, 1)[0]?.status, 'done');
   } finally { f.store.close(); }
 });
 
@@ -332,6 +332,33 @@ test('a life wake sees the local weekday, how recent plans went, and something t
     assert.ok(prompt.includes('The day the steamer shop closed') && prompt.includes('Teases me about buns'));
     assert.ok(prompt.includes('fictional daily life brings what you did not plan') && prompt.includes("today's diary"));
     assert.ok(request.includes('Save fictional daily life with remember as fiction'));
+  } finally { f.store.close(); }
+});
+
+test('a life wake sees its plans of the past three days and today, one line a day, so a daily routine shows', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-10-29T13:30:00Z') }); // Thursday 21:30 in Asia/Shanghai
+  const f = fixture();
+  try {
+    f.store.setSetting('lifeEnabled', true);
+    const plan = (title: string, at: string, status: 'done' | 'cancelled') => f.store.finishWake(f.store.schedule(title, 'life', Date.parse(at)).id, status);
+    plan('Too long ago', '2026-10-25T14:00:00Z', 'done'); // Sunday 22:00, four days back
+    plan('Buns at the corner shop', '2026-10-26T01:00:00Z', 'done');
+    plan('Walk the boardwalk', '2026-10-26T07:00:00Z', 'cancelled');
+    plan('Buns at the corner shop', '2026-10-27T01:00:00Z', 'done');
+    plan('Stayed up drawing', '2026-10-27T17:30:00Z', 'done'); // Wednesday 01:30 still belongs to Tuesday
+    // Scheduled again for the same time, then done.
+    plan('Get up', '2026-10-29T01:30:00Z', 'cancelled'); plan('Get up', '2026-10-29T01:30:00Z', 'cancelled'); plan('Get up', '2026-10-29T01:30:00Z', 'done');
+    let prompt = '';
+    f.faux.setResponses([context => { prompt = JSON.stringify(context.messages.findLast(message => JSON.stringify(message).includes('New environment observations'))); return answer('Rest'); }]);
+    f.store.schedule('Free time', 'life', Date.now()); f.store.enqueueDue(); await f.brain.run(f.store.claim(10)!);
+    const plans = (JSON.parse(prompt) as { content: { text?: string }[] }).content.flatMap(item => item.text?.split('\n\n') ?? []).find(text => text.startsWith('Your life plans'))!;
+    assert.equal(plans, [
+      'Your life plans from the past 3 days and today, by day. Vary your days rather than repeating the same few things:',
+      '2026-10-26 Monday: 09:00 Buns at the corner shop; 15:00 Walk the boardwalk (cancelled)',
+      '2026-10-27 Tuesday: 09:00 Buns at the corner shop; 01:30 Stayed up drawing',
+      'Today, 2026-10-29 Thursday: 09:30 Get up',
+    ].join('\n'));
+    assert.ok(!prompt.includes('first life wake today'));
   } finally { f.store.close(); }
 });
 
