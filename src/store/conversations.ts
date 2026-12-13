@@ -192,10 +192,11 @@ export class ConversationStore {
       .map(readActionRow);
   }
 
-  /** Latest time each experience kind was recorded; read-only tool calls leave an experience but no action. */
+  /** Latest time each kind was experienced: a read-only tool call leaves an event but no action, and an external action a successful entry in the ledger but no event. */
   lastExperienced(kinds: string[]): Record<string, number> {
     if (!kinds.length) return {};
-    const rows = this.db.prepare(`SELECT kind, max(at) AS at FROM events WHERE kind IN (${kinds.map(() => '?').join(',')}) GROUP BY kind`).all(...kinds);
+    const marks = kinds.map(() => '?').join(',');
+    const rows = this.db.prepare(`SELECT kind, max(at) AS at FROM (SELECT kind, at FROM events WHERE kind IN (${marks}) UNION ALL SELECT kind, created_at AS at FROM actions WHERE status='success' AND kind IN (${marks})) GROUP BY kind`).all(...kinds, ...kinds);
     return Object.fromEntries(rows.map(row => [String(row.kind), Number(row.at)]));
   }
 

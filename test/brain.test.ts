@@ -267,6 +267,11 @@ test('life wakes show when available online activities were last done, other obs
     f.store.finishAction(signature.action.id, 'success', {});
     const status = beginAction(f.store, 'status', "qq_main__set_diy_online_status", { face_id: 1, wording: 'Humming along' }, []);
     f.store.finishAction(status.action.id, 'success', {});
+    // A native action leaves no event, so only the action ledger knows it was done; a failed one was not.
+    const post = beginAction(f.store, 'post', 'qq_main__send_qzone_msg', { content: 'A doodle' }, []);
+    f.store.finishAction(post.action.id, 'success', { tid: 'p1' });
+    const like = beginAction(f.store, 'like', 'qq_main__like_qzone', { tid: 'p0' }, []);
+    f.store.finishAction(like.action.id, 'failed', { error: 'rejected' });
     const diary = f.store.writeMemory({ kind: 'note', title: 'Today', content: 'A quiet day', importance: 3, sources: [feeds.id] }, false);
     const prompts: string[] = [];
     const observed = (messages: unknown[]) => JSON.stringify(messages.findLast(message => JSON.stringify(message).includes('New environment observations')));
@@ -279,6 +284,10 @@ test('life wakes show when available online activities were last done, other obs
     assert.ok(prompts[1]!.includes('Practicing a new song') && prompts[1]!.includes('Humming along'));
     assert.ok(prompts[1]!.includes(new Date(diary.createdAt).toISOString()));
     assert.ok(prompts[1]!.includes('Post to your Qzone') && prompts[1]!.includes('Share a light moment or find in a quiet group chat') && !prompts[1]!.includes('Look things up or read online'));
+    const online = (JSON.parse(prompts[1]!) as { content: { type: string; text?: string }[] }).content.flatMap(item => item.text?.split('\n\n') ?? []).find(text => text.startsWith('Online activities'))!;
+    const lastDone = new Map((JSON.parse(online.slice(online.indexOf('\n') + 1)) as { activity: string; lastDone: string }[]).map(item => [item.activity, item.lastDone]));
+    assert.equal(lastDone.get('Post to your Qzone'), new Date(post.action.createdAt).toISOString());
+    assert.equal(lastDone.get("Browse friends' Qzone feeds"), '2026-10-27T12:00:00.000Z');
     assert.ok(prompts[1]!.includes('Group chats right now: 100: just active.'));
   } finally { f.store.close(); }
 });

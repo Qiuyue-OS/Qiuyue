@@ -233,9 +233,10 @@ export function buildOnlineLife(config: Config, store: Store, tools: ToolSet): s
   const available = new Set(tools.current().map(tool => tool.name));
   const activities = tools.plugins.activities(onlineActivities, available);
   if (!activities.length) return;
+  // A native action records no event; its success is in the action ledger under the tool's own name.
   const experienceKinds = (tool: string): string[] => {
     const kind = tools.plugins.experienceKind(tool);
-    return kind.startsWith('app:') ? [kind, `adapter:${kind.slice(4)}`] : [kind];
+    return [...new Set([tool, kind, ...(kind.startsWith('app:') ? [`adapter:${kind.slice(4)}`] : [])])];
   };
   const last = store.lastExperienced(activities.flatMap(item => item.tools.flatMap(experienceKinds)));
   const status = activities.map(({ activity, tools: activityTools, memoryKind, currentValue }) => {
