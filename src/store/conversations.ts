@@ -11,6 +11,7 @@ import {
   readLatestSender,
   recordFilter,
 } from './queries.js';
+import { withoutForgottenQuotes } from './quotes.js';
 import { actionFingerprint, json, makeId, parse, REVIEW_BACKLOG_CAP, REVIEW_LOOKBACK_MS, type StoreNotice } from './schema.js';
 import { dayStartMs, DEFAULT_TIME_ZONE } from '../record-format.js';
 
@@ -215,7 +216,9 @@ export class ConversationStore {
       }
       if (hourlyLimit != null && this.hourlyActions() >= hourlyLimit) throw new Error('The external action rate limit has been reached.');
       const actionId = makeId('a');
-      this.db.prepare('INSERT INTO actions(id,action_key,fingerprint,kind,args,source_ids,status,result,created_at,conversation) VALUES (?,?,?,?,?,?,?,?,?,?)').run(actionId, key, fingerprint, kind, json(args), json(sources), 'pending', null, Date.now(), conversation ?? null);
+      // The fingerprint keeps the call as made; the ledger keeps it without the words of a forgotten message it quotes.
+      const kept = withoutForgottenQuotes(this.db, conversation, args) ?? args;
+      this.db.prepare('INSERT INTO actions(id,action_key,fingerprint,kind,args,source_ids,status,result,created_at,conversation) VALUES (?,?,?,?,?,?,?,?,?,?)').run(actionId, key, fingerprint, kind, json(kept), json(sources), 'pending', null, Date.now(), conversation ?? null);
       for (const trigger of triggers) this.db.prepare('INSERT OR IGNORE INTO action_triggers VALUES (?,?)').run(actionId, trigger);
       const action = readActionRow(this.db.prepare('SELECT * FROM actions WHERE id=?').get(actionId)!);
       this.host.notify({ kind: 'action', action }); return { action, fresh: true };
@@ -223,9 +226,11 @@ export class ConversationStore {
   }
 
   finishAction(actionId: string, status: Action['status'], result: unknown, conversation?: string) {
-    const existing = this.db.prepare('SELECT result FROM actions WHERE id=?').get(actionId);
-    const redacted = existing?.result && parse<{ redacted?: boolean }>(existing.result).redacted;
-    this.db.prepare('UPDATE actions SET status=?,result=?,conversation=coalesce(?,conversation) WHERE id=?').run(status, json(redacted ? { redacted: true } : result), conversation ?? null, actionId);
+    const existing = this.db.prepare('SELECT args,result,conversation FROM actions WHERE id=?').get(actionId);
+    const redacted = existing?.result && parse<{ redacted?: boolean }>(existing.result)?.redacted;
+    const chat = conversation ?? (existing?.conversation == null ? undefined : String(existing.conversation));
+    const kept = redacted ? { redacted: true } : withoutForgottenQuotes(this.db, chat, result, existing ? parse<unknown>(existing.args) : undefined) ?? result;
+    this.db.prepare('UPDATE actions SET status=?,result=?,conversation=coalesce(?,conversation) WHERE id=?').run(status, json(kept), conversation ?? null, actionId);
     this.host.log('action_result', { id: actionId, status });
     const action = this.actionById(actionId); if (action) this.host.notify({ kind: 'action', action });
   }

@@ -174,7 +174,16 @@ export class SemanticRecall implements SemanticSource {
     this.unsubscribe = this.store.subscribe(notice => {
       if (notice.kind === 'environment') this.observe(notice.event);
       if (notice.kind === 'trace' && notice.name === 'memory_written') { this.index(); this.scheduleDescribe(); }
-      if (notice.kind === 'trace' && notice.name === 'memory_forgotten') for (const id of (notice.data as { ids?: string[] }).ids ?? []) this.lines.delete(id);
+      if (notice.kind === 'trace' && notice.name === 'memory_forgotten') {
+        const { ids = [], redactedReplies = [] } = notice.data as { ids?: string[]; redactedReplies?: string[] };
+        for (const id of [...ids, ...redactedReplies]) {
+          this.lines.delete(id); this.messages.delete(id);
+          this.waiting.delete(id); this.inFlight.delete(id);
+        }
+        // A burst vector may contain a fragment other than the one naming it.
+        this.bursts.clear(); this.burstVectors.clear();
+        for (const queue of [this.waiting, this.inFlight]) for (const key of queue.keys()) if (key.startsWith(BURST_PREFIX)) queue.delete(key);
+      }
     });
     this.index();
     this.scheduleDescribe();
@@ -217,11 +226,12 @@ export class SemanticRecall implements SemanticSource {
         timeZone: this.config.timeZone,
       }, signal);
       this.rerankFailures = 0;
+      const active = this.store.activeMemories(result.selectedIds);
       const byId = new Map(candidates.map(item => [item.memory.id, item]));
       const out: Recollection[] = [];
       for (const id of result.selectedIds) {
         const picked = byId.get(id);
-        if (!picked) continue;
+        if (!picked || !active.has(id)) continue;
         out.push({ memory: picked.memory, line: picked.snippet, similarity: picked.similarity ?? 0 });
         if (out.length >= this.config.embedding.limit) break;
       }
@@ -552,6 +562,7 @@ export class SemanticRecall implements SemanticSource {
     this.trimSet(this.rejectedMessages, KEPT_MESSAGES);
   }
   private storeQueryVector(key: string, vector: Float32Array) {
+    if (!this.inFlight.has(key)) return; // Forgotten while embedding.
     if (key.startsWith(BURST_PREFIX)) {
       this.burstVectors.set(key.slice(BURST_PREFIX.length), vector);
       this.trimMap(this.burstVectors, KEPT_MESSAGES);
@@ -562,7 +573,7 @@ export class SemanticRecall implements SemanticSource {
   }
   private eventIdFromKey(key: string) { return key.startsWith(BURST_PREFIX) ? key.slice(BURST_PREFIX.length) : key; }
   private drain() {
-    this.embedding ??= this.embedWaiting().finally(() => { this.embedding = undefined; if (this.waiting.size) this.drain(); });
+    this.embedding ??= this.embedWaiting().finally(() => { this.embedding = undefined; if (this.waiting.size && !this.controller.signal.aborted) this.drain(); });
   }
   private async embedWaiting() {
     while (this.waiting.size && !this.controller.signal.aborted) {
@@ -577,6 +588,7 @@ export class SemanticRecall implements SemanticSource {
             if (batch.length > 1) {
               for (const [id, text] of batch) {
                 if (this.controller.signal.aborted) return;
+                if (!this.inFlight.has(id)) continue;
                 try {
                   const [vector] = await this.embedder.embed([text], this.controller.signal);
                   this.storeQueryVector(id, unit(vector!));
@@ -609,13 +621,16 @@ export class SemanticRecall implements SemanticSource {
   }
   /** Embeds memories not yet embedded, until caught up, stopped, or awaiting an endpoint retry. */
   private async indexMemories(): Promise<void> {
-    while (!this.controller.signal.aborted) {
+    nextMemory: while (!this.controller.signal.aborted) {
       const memory = this.store.unindexedMemories(this.embedder.model, this.rejected.size + 1).find(item => !this.rejected.has(item.id));
       if (!memory) return;
       const lines = memoryLines(memory);
       try {
         const vectors: Float32Array[] = [];
-        for (let start = 0; start < lines.length; start += BATCH) vectors.push(...await this.embedder.embed(lines.slice(start, start + BATCH).map(line => `${memory.title}：${line}`), this.controller.signal));
+        for (let start = 0; start < lines.length; start += BATCH) {
+          if (start && !this.store.memory(memory.id)) continue nextMemory;
+          vectors.push(...await this.embedder.embed(lines.slice(start, start + BATCH).map(line => `${memory.title}：${line}`), this.controller.signal));
+        }
         const entries = lines.map((line, index) => ({ line, vector: unit(vectors[index]!) }));
         if (this.controller.signal.aborted) return;
         if (this.store.saveMemoryVectors(memory.id, this.embedder.model, entries)) this.lines.set(memory.id, entries);

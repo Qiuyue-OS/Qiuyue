@@ -508,6 +508,12 @@ test('a Discord reply brings the images it quotes, named after the event that ho
     assert.deepEqual(harness.host.images(reply!).map(image => [image.label, image.viewLabel, image.priority]), [[`${name} (quoted in event ${reply!.id})`, name, 'quoted']]);
     assert.deepEqual(harness.host.images(oldReply!).map(image => image.label), [`Discord image 0 (old.png) from message m99 (quoted in event ${oldReply!.id})`]);
     assert.deepEqual(harness.host.images(ownReply!), []);
+    store.forget(held!.id);
+    const after = store.event(reply!.id)!;
+    assert.deepEqual(harness.host.images(after), []);
+    assert.doesNotMatch(JSON.stringify(after), /sky.png|look/);
+    assert.deepEqual(projectEventDisplay(after, harness.host.displayProjectors()).message?.parts, [{ kind: 'text', text: 'what is it' }]);
+    assert.equal(harness.host.images(oldReply!).length, 1, 'never received is not forgotten');
   } finally {
     await harness.manager.stop();
     store.close();

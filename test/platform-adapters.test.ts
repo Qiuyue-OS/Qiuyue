@@ -443,6 +443,11 @@ test('a Telegram reply brings the picture it quotes, named after the event that 
     assert.equal((await quoted[0]!.load())!.mimeType, 'image/png');
     assert.deepEqual(host.images(oldReply!).map(image => image.label), [`Telegram photo from message 99 (quoted in event ${oldReply!.id})`]);
     assert.deepEqual(host.images(ownReply!), []);
+    store.forget(held!.id);
+    const after = store.event(reply!.id)!;
+    assert.deepEqual(host.images(after), []);
+    assert.doesNotMatch(JSON.stringify(after), /sky_file|sky/);
+    assert.equal(host.images(oldReply!).length, 1, 'never received is not forgotten');
   } finally { await host.stop(); store.close(); built.cleanupDir(); }
 });
 

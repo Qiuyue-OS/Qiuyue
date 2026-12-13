@@ -29,6 +29,7 @@ import {
   type StoreNotice,
 } from './store/schema.js';
 import { readActionRow, readEvent, readEventRow } from './store/queries.js';
+import { admitted } from './store/quotes.js';
 import { MemoryStore, type RecallMeta } from './store/memory.js';
 import { ConversationStore } from './store/conversations.js';
 import { PersonLinkStore, type PersonLink } from './store/person-links.js';
@@ -187,6 +188,10 @@ export class Store {
     if ((input.kind === 'message' || input.kind.startsWith('notice:') || input.kind.startsWith('request:')) && !input.source) throw new Error('Platform events require a canonical source.');
     processed ||= isHeartbeat(input.kind) || input.source?.attention === 'transport';
     if (this.db.prepare('SELECT 1 FROM tombstones WHERE source_key=?').get(input.key)) return;
+    // A forgotten message is not taken back, nor kept as the copy a reply carries (ADR-0003).
+    const kept = admitted(this.db, input);
+    if (!kept) return;
+    input = kept;
     const eventId = makeId('e'); const receivedAt = Date.now();
     const result = this.db.prepare('INSERT OR IGNORE INTO events(id,source_key,kind,at,text,payload,status,received_at,addressed,source,conversation_ref,actor_ref,ambient_flag) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)').run(eventId, input.key, input.kind, input.at, input.text, json(input.payload), processed ? 'processed' : 'pending', receivedAt, Number(input.source?.addressed ?? false), input.source ? json(input.source) : null, input.source?.conversation ?? null, input.source?.actor ?? null, Number(input.source?.attention === 'ambient'));
     if (!result.changes) return;
@@ -208,6 +213,10 @@ export class Store {
   }
   private eventsStarting(digits: string): string[] { return this.db.prepare('SELECT id FROM events WHERE id>=? AND id<? LIMIT 2').all(`e:${digits}`, `e:${digits}~`).map(row => String(row.id)); }
   event(eventId: string): EnvironmentEvent | undefined { return readEvent(this.db, eventId); }
+  /** The event as the store holds it now, or none once forgotten: a claim can predate a forget that rewrote or removed it. */
+  current(event: EnvironmentEvent): EnvironmentEvent | undefined {
+    return readEvent(this.db, event.id) ?? (this.db.prepare('SELECT 1 FROM tombstones WHERE source_key=?').get(event.key) ? undefined : event);
+  }
   /** A review's prompt is perceived by the review alone, which has it as its observation (ADR-0012). */
   recent(limit: number): EnvironmentEvent[] { return this.db.prepare(`SELECT * FROM events WHERE status='processed' AND NOT ${transportEventSql} AND kind!='memory_maintenance' ORDER BY at DESC LIMIT ?`).all(limit).reverse().map(readEventRow); }
   private watchMatchedIds(now = Date.now()): Set<string> {

@@ -2,6 +2,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { isDevelopment, type EnvironmentEvent, type LifeSettings, type Memory, type MemoryKind, type Pursuit, type Wake } from '../domain.js';
 import { parseConversationRef, parsePersonRef } from '../identity.js';
 import { readEvent, readMemory, readMemoryRow } from './queries.js';
+import { forgottenMarker, messageCopies, sentMessageIds, withoutForgottenQuotes } from './quotes.js';
 import {
   carriesEvidence,
   characters,
@@ -410,8 +411,16 @@ export class MemoryStore {
     });
   }
 
-  /** What forgetting a record takes with it: evidence, dependent memories, and plans/pursuits/activity that had any of it in view (ADR-0003, ADR-0017). */
+  /**
+   * What forgetting a record takes with it: evidence, dependent memories, and plans/pursuits/activity that had any of it
+   * in view (ADR-0003, ADR-0017). A forgotten message goes with its other deliveries; replies quoting it stay, without
+   * their copy of it, but what rests on them goes, since it may hold the quoted words.
+   */
   forgetPlan(root: string): string[] {
+    return this.forgetting(root).selected;
+  }
+
+  private forgetting(root: string) {
     if (!this.memory(root) && !readEvent(this.db, root)) throw new Error('Record does not exist.');
     const selected = new Set<string>([root]);
     const sourcesOf = this.db.prepare('SELECT source_id FROM sources WHERE owner_id=?'); const ownersOf = this.db.prepare('SELECT owner_id FROM sources WHERE source_id=?');
@@ -420,6 +429,8 @@ export class MemoryStore {
       const owner = ancestors.pop()!; if (!carriesEvidence(owner)) continue;
       for (const row of sourcesOf.all(owner)) { const source = String(row.source_id); if (!selected.has(source)) { selected.add(source); ancestors.push(source); } }
     }
+    const copies = messageCopies(this.db, selected);
+    for (const id of copies.deliveries) selected.add(id);
     const resting = (from: string[]) => {
       const dependents = [...from];
       while (dependents.length) for (const row of ownersOf.all(dependents.pop()!)) {
@@ -427,19 +438,26 @@ export class MemoryStore {
         if (carriesEvidence(child) && !selected.has(child)) { selected.add(child); dependents.push(child); }
       }
     };
-    resting([...selected]);
-    const inView = [...new Set([...selected].flatMap(item => ownersOf.all(item).map(row => String(row.owner_id))))].filter(owner => !selected.has(owner));
+    const reached = () => [...selected, ...copies.replies.keys()];
+    resting(reached());
+    const inView = [...new Set(reached().flatMap(item => ownersOf.all(item).map(row => String(row.owner_id))))].filter(owner => !selected.has(owner));
     for (const owner of inView) selected.add(owner);
     resting(inView);
-    return [...selected];
+    return { selected: [...selected], messages: copies.byChat, replies: copies.replies };
   }
 
   forget(root: string): string[] {
-    const selected = this.forgetPlan(root);
-    this.host.transaction(() => {
+    return this.host.transaction(() => {
+      const { selected, messages, replies } = this.forgetting(root);
+      const tombstone = this.db.prepare('INSERT OR IGNORE INTO tombstones VALUES (?)');
+      for (const [id, payload] of replies) this.db.prepare('UPDATE events SET payload=? WHERE id=?').run(json(payload), id);
       for (const selectedId of selected) {
         const event = readEvent(this.db, selectedId);
-        if (event) this.db.prepare('INSERT OR IGNORE INTO tombstones VALUES (?)').run(event.key);
+        if (event) {
+          tombstone.run(event.key);
+          const marker = forgottenMarker(event);
+          if (marker) tombstone.run(marker);
+        }
         this.db.prepare('DELETE FROM sources WHERE owner_id=? OR source_id=?').run(selectedId, selectedId);
         this.db.prepare('DELETE FROM memories WHERE id=?').run(selectedId);
         this.db.prepare('DELETE FROM events WHERE id=?').run(selectedId);
@@ -447,14 +465,31 @@ export class MemoryStore {
         this.db.prepare('DELETE FROM pursuits WHERE id=?').run(selectedId);
         if (selectedId === 'state:activity') this.host.setSetting('activity', '');
       }
-      // Action results can contain the original message text; retain only outcome metadata.
-      const chosen = new Set(selected); const citing: string[] = [];
-      for (const row of this.db.prepare('SELECT id,source_ids FROM actions').iterate()) if (parse<string[]>(row.source_ids).some(x => chosen.has(x))) citing.push(String(row.id));
-      for (const actionId of citing) this.db.prepare("UPDATE actions SET args='{}',result=?,source_ids='[]' WHERE id=?").run(json({ redacted: true }), actionId);
+      this.forgetInActions(new Set([...selected, ...replies.keys()]), messages);
       this.db.exec('DELETE FROM working_context; DELETE FROM context_records;');
-      this.host.bumpGeneration(); this.host.log('memory_forgotten', { ids: selected });
+      this.host.bumpGeneration(); this.host.log('memory_forgotten', { ids: selected, ...(replies.size ? { redactedReplies: [...replies.keys()] } : {}) });
+      return selected;
     });
-    return selected;
+  }
+
+  /**
+   * The action ledger holds words too. An action citing a forgotten record, or that sent a forgotten message, keeps only
+   * its status and fingerprint; one that quoted a forgotten message keeps its own words and outcome without the quote.
+   */
+  private forgetInActions(chosen: Set<string>, messages: Map<string, Set<string>>) {
+    const redacted = new Set<string>();
+    for (const row of this.db.prepare('SELECT id,source_ids FROM actions').iterate()) if (parse<string[]>(row.source_ids).some(x => chosen.has(x))) redacted.add(String(row.id));
+    const inChat = this.db.prepare('SELECT id,args,result FROM actions WHERE conversation=?');
+    const rewrite = this.db.prepare('UPDATE actions SET args=?,result=? WHERE id=?');
+    for (const [chat, ids] of messages) for (const row of [...inChat.iterate(chat)]) {
+      const id = String(row.id);
+      if (redacted.has(id)) continue;
+      const args = parse<Record<string, unknown>>(row.args), result = row.result == null ? null : parse<unknown>(row.result);
+      if (sentMessageIds(result).some(sent => ids.has(sent))) { redacted.add(id); continue; }
+      const keptArgs = withoutForgottenQuotes(this.db, chat, args), keptResult = withoutForgottenQuotes(this.db, chat, result, args);
+      if (keptArgs || keptResult) rewrite.run(keptArgs ? json(keptArgs) : String(row.args), keptResult ? json(keptResult) : row.result ?? null, id);
+    }
+    for (const actionId of redacted) this.db.prepare("UPDATE actions SET args='{}',result=?,source_ids='[]' WHERE id=?").run(json({ redacted: true }), actionId);
   }
 
   revisitDue(limit: number, experienceChars: number, now = Date.now()): Revisit[] {
