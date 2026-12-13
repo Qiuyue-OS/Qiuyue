@@ -6,6 +6,7 @@ import {
   type AppContext,
   type AppDefinition,
   type AppManifest,
+  type AppEventImage,
   type EventMedia,
 } from '../../src/app-sdk.js';
 import {
@@ -19,6 +20,7 @@ import { DiscordRestClient, safeDiscordCdnUrl, validateApiBaseUrl } from './clie
 import { createDiscordDisplayProjector, discordDisplay, discordDisplayProjector } from './display.js';
 import { DiscordGatewayClient, validateGatewayUrl } from './gateway.js';
 import { discordChatRecordFormatter } from './record.js';
+import { discordAttachmentId, localDiscordReply, matchesDiscordQuote } from './message.js';
 
 export {
   DISCORD_API_VERSION,
@@ -502,8 +504,9 @@ export function createDiscordApp(deps?: DiscordAppDeps): AppDefinition {
       ctx.images(event => {
         const activeClient = client;
         const data = (event.payload as { d?: any } | null)?.d;
-        if (!Array.isArray(data?.attachments) || !activeClient) return [];
-        return data.attachments
+        if (!data || !activeClient) return [];
+        /** A message's images, numbered as its record line numbers them and named after the event that brought them. */
+        const picturesOf = (message: Record<string, any>) => (Array.isArray(message.attachments) ? message.attachments : [])
           .filter(
             (att: any) =>
               typeof att?.content_type === 'string'
@@ -512,9 +515,27 @@ export function createDiscordApp(deps?: DiscordAppDeps): AppDefinition {
           )
           .slice(0, 10)
           .map((att: any, idx: number) => ({
-            label: `Discord image ${idx} (${String(att.filename ?? 'image')}) from event ${event.id}`,
+            dedupKey: message.id == null ? undefined : JSON.stringify([message.id, discordAttachmentId(att)]),
+            what: `Discord image ${idx} (${String(att.filename ?? 'image')})`,
             load: (signal: AbortSignal) => activeClient.fetchAttachmentImage(String(att.url ?? att.proxy_url), signal),
           }));
+        const images: AppEventImage[] = picturesOf(data).map(({ what, dedupKey, load }) => {
+          const label = `${what} from event ${event.id}`;
+          return { label, viewLabel: label, dedupKey, load };
+        });
+        const quoted = data.referenced_message;
+        if (event.source?.own || quoted?.id == null || !localDiscordReply(data) || String(quoted.author?.id) === accountId) return images;
+        const held = event.source?.conversation
+          ? ctx.history.messageById(event.source.conversation, String(quoted.id))
+          : undefined;
+        if (held?.source?.own) return images;
+        const matching = held && matchesDiscordQuote(held.payload, quoted);
+        for (const { what, dedupKey, load } of picturesOf(quoted)) {
+          const name = matching ? `${what} from event ${held.id}` : `${what} from message ${quoted.id}`;
+          const label = `${name} (quoted in event ${event.id})`;
+          images.push({ label, viewLabel: matching ? name : label, dedupKey, priority: 'quoted', load });
+        }
+        return images;
       });
 
       ctx.media(event => {

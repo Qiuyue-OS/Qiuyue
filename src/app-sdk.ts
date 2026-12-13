@@ -224,8 +224,11 @@ export interface AppPublishEvent {
 export interface AppEventImage {
   label: string;
   viewLabel?: string;
+  /** Stable message/attachment identity within this conversation; not shown to the model. */
+  dedupKey?: string;
   autoView?: boolean;
-  priority?: 'primary' | 'message';
+  /** 'primary' pictures are seen first, then a message's own images ('message'), then those of a message it quotes ('quoted'). */
+  priority?: 'primary' | 'message' | 'quoted';
   unavailable?: string;
   deferred?: string;
   missingReason?: string;

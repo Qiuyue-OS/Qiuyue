@@ -1306,6 +1306,7 @@ function buildAppInstanceCore(options: CreateAppInstanceOptions) {
           return items.map(img => ({
             label: img.label,
             ...(img.viewLabel !== undefined ? { viewLabel: img.viewLabel } : {}),
+            ...(img.dedupKey !== undefined ? { dedupKey: JSON.stringify([instanceId, event.source?.conversation ?? event.id, img.dedupKey]) } : {}),
             autoView: img.autoView ?? true,
             priority: img.priority ?? 'message',
             unavailable: img.unavailable ?? 'This image is unavailable; its appearance has not been perceived.',

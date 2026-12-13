@@ -330,21 +330,33 @@ export async function buildObservationMessage(params: {
   // App-produced pictures are seen before incoming chat images, within the same context budget.
   const eventImages = observation.events.flatMap(event => tools.plugins.images(event).filter(image => image.autoView));
   const orderedImages = [
-    ...eventImages.filter(image => (image.priority ?? 'primary') !== 'message'),
+    ...eventImages.filter(image => (image.priority ?? 'primary') === 'primary'),
     ...eventImages.filter(image => image.priority === 'message'),
+    ...eventImages.filter(image => image.priority === 'quoted'),
   ];
   const seenFaces = new Set<string>();
+  // A quoted message's image is the same image as when that message brought it; one observation shows it once.
+  const seenImages = new Set<string>();
   for (const image of orderedImages) {
     if (image.label.startsWith('QQ system face ')) {
       if (seenFaces.has(image.label)) continue;
       seenFaces.add(image.label);
     }
-    if (!fits()) { if (image.deferred) content.push({ type: 'text', text: image.deferred }); continue; }
+    const key = image.dedupKey ?? image.viewLabel;
+    if (key !== undefined && seenImages.has(key)) continue;
+    if (!fits()) {
+      // Another copy of a picture left for later would be left for later too; say so once.
+      if (image.deferred) content.push({ type: 'text', text: image.deferred });
+      if (key !== undefined) seenImages.add(key);
+      continue;
+    }
     let picture;
     try { picture = await image.load(signal); } catch { signal.throwIfAborted(); }
     if (!picture) { count--; if (image.unavailable) content.push({ type: 'text', text: image.unavailable }); continue; }
     const prepared = await prepareModelImage(picture.data, picture.mimeType, model);
     content.push({ type: 'text', text: image.label }, { type: 'image', data: prepared.data.toString('base64'), mimeType: prepared.mimeType });
+    // A later copy can have a working download even if the first copy failed.
+    if (key !== undefined) seenImages.add(key);
     image.onShown?.();
   }
   return {

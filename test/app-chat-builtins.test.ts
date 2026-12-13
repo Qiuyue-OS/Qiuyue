@@ -784,7 +784,7 @@ test('Telegram App runs via AppManager/AppHost with strict namespacing, legacy o
   const recordPage = new ChatRecord(store, conv, {}, undefined, undefined, host.recordFormatters()).page(0, 50).text;
   assert.match(recordPage, /Chat record of group -100555 \(Stargazers\)/);
   assert.match(recordPage, /Lin: \[image\] @qiuyue_tg_bot Look at the sky/);
-  assert.match(recordPage, /me: \[reply to #\w{8} \(Lin\)\] So clear tonight!/);
+  assert.match(recordPage, /me: \[reply to #\w{8} \(Lin: \[image\] @qiuyue_tg_bot Look at the sky\)\] So clear tonight!/);
 
   // ADR-0008 error handling & token redaction
   const countBeforeMissing = sendRequests;

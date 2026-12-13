@@ -166,11 +166,17 @@ class SnowLumaChatRecordSession implements ChatRecordSession {
     }
   }
 
-  /** quote adds the start of the message, for a reaction shown apart from it. */
+  /**
+   * quote adds the start of the message, for a reaction shown apart from it or a quote of it, without the quote it
+   * makes itself. Its images keep their numbers in that message, as view_event_image counts them.
+   */
   private target(messageId: number, quote = false): string {
     const event = this.ctx.store.messageById(this.ctx.conversation, messageId);
     if (event && qqActor(event) !== this.selfId) {
-      const text = quote ? this.segments(Array.isArray(event.payload.message) ? event.payload.message : event.text).replace(/\s+/g, ' ') : '';
+      const message = Array.isArray(event.payload.message)
+        ? event.payload.message.filter((segment: { type?: string }) => segment?.type !== 'reply')
+        : event.text;
+      const text = quote ? this.segments(message).replace(/\s+/g, ' ') : '';
       return `${eventRef(event.id)} (${this.name(qqActor(event) ?? 0)}${text ? `: ${text.length > RECORD_QUOTE_LIMIT ? `${text.slice(0, RECORD_QUOTE_LIMIT)}…` : text}` : ''})`;
     }
     if (event) return 'my message';
@@ -231,7 +237,7 @@ class SnowLumaChatRecordSession implements ChatRecordSession {
       switch (segment.type) {
         case 'text': return String(data.text ?? '');
         case 'at': return data.qq === 'all' ? '@all ' : `@${this.name(Number(data.qq))} `;
-        case 'reply': return `[reply to ${this.target(Number(data.id))}] `;
+        case 'reply': return `[reply to ${this.target(Number(data.id), true)}] `;
         case 'image': {
           const image = this.ctx.observed ? `image ${images++}` : 'image';
           return data.summary && data.summary !== '[图片]' ? `[${image} ${data.summary}]` : `[${image}]`;

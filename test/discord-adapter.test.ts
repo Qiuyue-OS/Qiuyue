@@ -20,6 +20,7 @@ import {
 } from '../packages/discord/index.js';
 import { projectActionDisplay, projectEventDisplay } from '../src/display-message.js';
 import { Store } from '../src/store.js';
+import { observationText } from '../src/record.js';
 import { ToolRuntime, type ThoughtContext } from '../src/tool-runtime.js';
 import { makeAppTestConfig } from './packaged-apps.js';
 
@@ -475,6 +476,113 @@ test('built-in Discord events map canonical conversations, addressing, ambient/e
     await harness.manager.stop();
     store.close();
   }
+});
+
+test('a Discord reply brings the images it quotes, named after the event that holds them when there is one', async t => {
+  const mock = await createMockDiscordServer(t);
+  const store = new Store(':memory:');
+  const harness = makeDiscordHarness(store, mock, { token: BOT_TOKEN, settings: { allowGuildIds: ['1001'] } });
+  try {
+    await harness.manager.start();
+    mock.dispatch('GUILD_CREATE', { id: '1001', channels: [{ id: '2001', type: 0, name: 'general' }] });
+    const sky = { id: 'p1', filename: 'sky.png', content_type: 'image/png', url: 'https://cdn.discordapp.com/attachments/1/2/sky.png' };
+    const original = { id: 'm10', channel_id: '2001', guild_id: '1001', content: 'look', author: { id: '4001', username: 'alice' }, attachments: [sky] };
+    mock.dispatch('MESSAGE_CREATE', original);
+    mock.dispatch('MESSAGE_CREATE', {
+      id: 'm11', channel_id: '2001', guild_id: '1001', content: 'what is it', author: { id: '4002', username: 'bob' },
+      message_reference: { message_id: 'm10' }, referenced_message: original,
+    });
+    mock.dispatch('MESSAGE_CREATE', {
+      id: 'm12', channel_id: '2001', guild_id: '1001', content: 'and this', author: { id: '4002', username: 'bob' },
+      message_reference: { message_id: 'm99' }, referenced_message: { id: 'm99', content: '', author: { id: '4003' }, attachments: [{ ...sky, filename: 'old.png' }] },
+    });
+    mock.dispatch('MESSAGE_CREATE', {
+      id: 'm13', channel_id: '2001', guild_id: '1001', content: 'yours', author: { id: '4002', username: 'bob' },
+      message_reference: { message_id: 'm98' }, referenced_message: { id: 'm98', content: '', author: { id: BOT_ID }, attachments: [sky] },
+    });
+    await waitFor(() => allEvents(store).some(ev => ev.source?.messageId === 'm13'));
+    const byMsg = (id: string) => allEvents(store).find(ev => ev.kind === 'message' && ev.source?.messageId === id)!;
+    const [held, reply, oldReply, ownReply] = ['m10', 'm11', 'm12', 'm13'].map(byMsg);
+    const name = `Discord image 0 (sky.png) from event ${held!.id}`;
+    assert.deepEqual(harness.host.images(held!).map(image => [image.label, image.viewLabel, image.priority]), [[name, name, 'message']]);
+    assert.deepEqual(harness.host.images(reply!).map(image => [image.label, image.viewLabel, image.priority]), [[`${name} (quoted in event ${reply!.id})`, name, 'quoted']]);
+    assert.deepEqual(harness.host.images(oldReply!).map(image => image.label), [`Discord image 0 (old.png) from message m99 (quoted in event ${oldReply!.id})`]);
+    assert.deepEqual(harness.host.images(ownReply!), []);
+  } finally {
+    await harness.manager.stop();
+    store.close();
+  }
+});
+
+test('Discord renders a reply from its edited snapshot, not the older message-create event', async t => {
+  const mock = await createMockDiscordServer(t);
+  const store = new Store(':memory:');
+  const harness = makeDiscordHarness(store, mock, { token: BOT_TOKEN });
+  try {
+    await harness.manager.start();
+    const image = { id: 'p1', filename: 'sky.png', content_type: 'image/png', url: 'https://cdn.discordapp.com/attachments/1/2/sky.png' };
+    const original = { id: 'm10', channel_id: '2001', content: 'sunrise', author: { id: '4001', username: 'alice' }, attachments: [image] };
+    const edited = { ...original, content: 'sunset', edited_timestamp: '2026-12-01T12:01:00.000Z', attachments: [{ ...image, id: 'p2', url: 'https://cdn.discordapp.com/attachments/1/3/sky.png' }] };
+    const reply = { id: 'm11', channel_id: '2001', content: 'nice', author: { id: '4002' }, message_reference: { message_id: 'm10' }, referenced_message: edited };
+    mock.dispatch('MESSAGE_CREATE', original);
+    mock.dispatch('MESSAGE_UPDATE', edited);
+    mock.dispatch('MESSAGE_CREATE', reply);
+    mock.dispatch('MESSAGE_CREATE', { ...reply, id: 'm12' });
+    mock.dispatch('MESSAGE_CREATE', { ...reply, id: 'm13', referenced_message: null });
+    mock.dispatch('MESSAGE_CREATE', { ...reply, id: 'm14', message_reference: { message_id: 'm10', channel_id: '3001' } });
+    await waitFor(() => allEvents(store).some(ev => ev.source?.messageId === 'm14'));
+    const byId = (id: string) => allEvents(store).find(ev => ev.kind === 'message' && ev.source?.messageId === id)!;
+    const line = observationText(store, [byId('m11')], {}, 300, harness.host.recordFormatters());
+    assert.match(line, /reply to message m10 \(alice\(4001\): sunset \[image: sky.png\]\)/);
+    assert.doesNotMatch(line, /sunrise/);
+    const picture = (id: string) => harness.host.images(byId(id))[0]!;
+    assert.match(picture('m11').label, /from message m10 \(quoted in event /);
+    assert.notEqual(picture('m10').dedupKey, picture('m11').dedupKey);
+    assert.equal(picture('m11').dedupKey, picture('m12').dedupKey);
+    for (const id of ['m13', 'm14']) {
+      assert.doesNotMatch(observationText(store, [byId(id)], {}, 300, harness.host.recordFormatters()), /sunrise|sunset/);
+      assert.deepEqual(harness.host.images(byId(id)), []);
+      assert.ok(!projectEventDisplay(byId(id), harness.host.displayProjectors()).message?.parts.some(part => part.kind === 'reply'));
+    }
+  } finally { await harness.manager.stop(); store.close(); }
+});
+
+test('Discord still names the held event when a reply quotes it after a link preview or a thread was added', async t => {
+  const mock = await createMockDiscordServer(t);
+  const store = new Store(':memory:');
+  const harness = makeDiscordHarness(store, mock, { token: BOT_TOKEN });
+  try {
+    await harness.manager.start();
+    const image = { id: 'p1', filename: 'sky.png', content_type: 'image/png', url: 'https://cdn.discordapp.com/attachments/1/2/sky.png' };
+    const original = { id: 'm20', channel_id: '2001', content: 'look https://example.com', flags: 0, embeds: [], author: { id: '4001', username: 'alice' }, attachments: [image] };
+    // Discord unfurls the link in a MESSAGE_UPDATE that is not an edit, and sets HAS_THREAD when a thread starts from it.
+    const current = { ...original, flags: 1 << 5, embeds: [{ title: 'Example', description: 'A page' }], edited_timestamp: null };
+    mock.dispatch('MESSAGE_CREATE', original);
+    mock.dispatch('MESSAGE_CREATE', { id: 'm21', channel_id: '2001', content: 'nice', author: { id: '4002' }, message_reference: { message_id: 'm20' }, referenced_message: current });
+    await waitFor(() => allEvents(store).some(ev => ev.source?.messageId === 'm21'));
+    const byId = (id: string) => allEvents(store).find(ev => ev.kind === 'message' && ev.source?.messageId === id)!;
+    const held = byId('m20');
+    assert.match(observationText(store, [byId('m21')], {}, 300, harness.host.recordFormatters()), new RegExp(`reply to #${held.id.slice(2, 10)}`));
+    const name = `Discord image 0 (sky.png) from event ${held.id}`;
+    assert.deepEqual(harness.host.images(byId('m21')).map(image => image.viewLabel), [name]);
+  } finally { await harness.manager.stop(); store.close(); }
+});
+
+test('Discord does not name the held event for a message without words whose embed has changed since', async t => {
+  const mock = await createMockDiscordServer(t);
+  const store = new Store(':memory:');
+  const harness = makeDiscordHarness(store, mock, { token: BOT_TOKEN });
+  try {
+    await harness.manager.start();
+    const original = { id: 'm30', channel_id: '2001', content: '', embeds: [{ title: 'Old title' }], author: { id: '4001', username: 'alice' }, attachments: [] };
+    mock.dispatch('MESSAGE_CREATE', original);
+    mock.dispatch('MESSAGE_CREATE', { id: 'm31', channel_id: '2001', content: 'nice', author: { id: '4002' }, message_reference: { message_id: 'm30' }, referenced_message: { ...original, embeds: [{ title: 'New title' }] } });
+    await waitFor(() => allEvents(store).some(ev => ev.source?.messageId === 'm31'));
+    const reply = allEvents(store).find(ev => ev.kind === 'message' && ev.source?.messageId === 'm31')!;
+    const line = observationText(store, [reply], {}, 300, harness.host.recordFormatters());
+    assert.match(line, /reply to message m30 \(alice\(4001\): \[embed: New title\]\)/);
+    assert.doesNotMatch(line, /Old title/);
+  } finally { await harness.manager.stop(); store.close(); }
 });
 
 test('built-in Discord REST v10 catalog, multipart drawing:<uuid> uploads, and ADR-0008 failed vs unknown classification', async t => {

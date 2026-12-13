@@ -9,6 +9,7 @@ import {
   type DisplayMessagePart,
   type DisplayProjector,
 } from '../../src/app-sdk.js';
+import { telegramMessageOf, telegramReply } from './message.js';
 
 const SEND_OPERATIONS = new Set([
   'sendMessage',
@@ -20,17 +21,6 @@ const SEND_OPERATIONS = new Set([
   'sendVoice',
   'sendAudio',
 ]);
-
-function telegramNativeMessage(payload: Record<string, any>): Record<string, any> | undefined {
-  const message =
-    payload.message
-    ?? payload.edited_message
-    ?? payload.channel_post
-    ?? payload.edited_channel_post
-    ?? payload.business_message
-    ?? payload.edited_business_message;
-  return message && typeof message === 'object' && !Array.isArray(message) ? message : undefined;
-}
 
 export function telegramOutgoingMessage(
   kind: string,
@@ -50,20 +40,16 @@ export function telegramOutgoingMessage(
 
 function projectTelegramEvent(event: AppEvent): AppEventDisplayProjection | undefined {
   if (event.source?.platform !== 'telegram') return undefined;
-  const nativeMessage = telegramNativeMessage(event.payload as Record<string, any>);
+  const nativeMessage = telegramMessageOf(event.payload)?.message;
   const sourceName =
     event.source.conversationName
     || (typeof nativeMessage?.chat?.title === 'string' ? nativeMessage.chat.title : undefined);
   let message: DisplayMessage | undefined;
   if (event.kind === 'message') {
     const parts: DisplayMessagePart[] = [];
-    if (nativeMessage?.reply_to_message) {
-      const snippet = String(
-        nativeMessage.reply_to_message.text
-        ?? nativeMessage.reply_to_message.caption
-        ?? nativeMessage.reply_to_message.message_id
-        ?? '',
-      );
+    const quoted = telegramReply(nativeMessage);
+    if (quoted) {
+      const snippet = String(nativeMessage?.quote?.text || quoted.text || quoted.caption || quoted.message_id);
       parts.push({ kind: 'reply', text: snippet.slice(0, 120) });
     }
     const text =

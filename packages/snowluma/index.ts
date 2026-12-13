@@ -935,9 +935,11 @@ export function createSnowlumaApp(deps: SnowlumaAppDeps = {}): AppDefinition {
       });
 
       // 8. Images: chat images, image files, QQ card previews (preserving exact record indices), plus optional system faces.
-      ctx.images(event => {
-        const ref = eventRef(event.id);
-        const messageImages: AppEventImage[] = segmentsOf(event)
+      /** A message's own images, numbered as its record line numbers them. quotedIn names the message quoting it. */
+      const messageImagesOf = (event: AppEvent, quotedIn?: string): AppEventImage[] => {
+        const ref = `${eventRef(event.id)}${quotedIn ? ` (quoted in ${quotedIn})` : ''}`;
+        const priority = quotedIn ? 'quoted' : 'message';
+        return segmentsOf(event)
           .filter(segment =>
             segment.type === 'image'
             || (segment.type === 'file' && qqFileKind(qqFileName(segment.data))?.kind === 'image')
@@ -947,7 +949,7 @@ export function createSnowlumaApp(deps: SnowlumaAppDeps = {}): AppDefinition {
             if (segment.type === 'json') {
               const previewUrl = parseQqJsonCard(segment.data?.data)!.previewUrl!;
               return {
-                priority: 'message',
+                priority,
                 label: `The following is image ${index} from ${ref} (card preview); url: ${previewUrl}`,
                 viewLabel: `Image ${index} (card preview) from event ${event.id}`,
                 deferred: `Image ${index} (card preview) from ${ref} was not loaded; use view_event_image to view it; url: ${previewUrl}`,
@@ -965,7 +967,7 @@ export function createSnowlumaApp(deps: SnowlumaAppDeps = {}): AppDefinition {
               const size = Number(data.file_size ?? data.size);
               const as = `, sent as the file ${name}`;
               return {
-                priority: 'message',
+                priority,
                 label: `The following is image ${index} from ${ref}${as}`,
                 viewLabel: `Image ${index} from event ${event.id}`,
                 deferred: `Image ${index} from ${ref}${as}, was not loaded due to the context limit; use view_event_image to view it`,
@@ -986,7 +988,7 @@ export function createSnowlumaApp(deps: SnowlumaAppDeps = {}): AppDefinition {
             const url = segment.data?.url;
             const from = typeof url === 'string' ? `; url: ${url}` : '';
             return {
-              priority: 'message',
+              priority,
               label: `The following is image ${index} from ${ref}${saved}${from}`,
               viewLabel: `Image ${index} from event ${event.id}`,
               deferred: `Image ${index} from ${ref}${saved} was not loaded due to the context limit; use view_event_image to view it${from}`,
@@ -1002,8 +1004,24 @@ export function createSnowlumaApp(deps: SnowlumaAppDeps = {}): AppDefinition {
               },
             };
           });
+      };
+      /**
+       * The images of the message a message quotes, seen after everything else, since a quote shows only the quoted
+       * message's reference and opening text. Their numbers stay those of the quoted message (view_event_image counts them).
+       */
+      const quotedImagesOf = (event: AppEvent): AppEventImage[] => {
+        if (event.source?.own || !event.source?.conversation) return [];
+        const id = segmentsOf(event).find(segment => segment.type === 'reply')?.data?.id;
+        if (id == null || id === '') return [];
+        const quoted = ctx.history.messageById(event.source.conversation, String(id));
+        if (!quoted || quoted.id === event.id || quoted.source?.own) return [];
+        return messageImagesOf(quoted, eventRef(event.id)).filter(image => image.autoView);
+      };
+      ctx.images(event => {
+        const messageImages = messageImagesOf(event);
+        const quotedImages = quotedImagesOf(event);
 
-        if (!features.faces || !faceCatalog) return messageImages;
+        if (!features.faces || !faceCatalog) return [...messageImages, ...quotedImages];
 
         const knownFaces = faceCatalog.known();
         const hasWarmFaces = Object.keys(knownFaces).length > 0;
@@ -1026,7 +1044,7 @@ export function createSnowlumaApp(deps: SnowlumaAppDeps = {}): AppDefinition {
           }),
         }));
 
-        return [...messageImages, ...faceImages];
+        return [...messageImages, ...faceImages, ...quotedImages];
       });
 
       // 9. Multimodal media (ADR-0029): voice (AMR/SILK -> MP3), video, and audio/video/PDF files.

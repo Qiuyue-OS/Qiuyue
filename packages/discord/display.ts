@@ -9,6 +9,7 @@ import {
   type DisplayProjector,
 } from '../../src/app-sdk.js';
 import { safeDiscordCdnUrl } from './client.js';
+import { localDiscordReply } from './message.js';
 
 function attachmentPart(attachment: any): AppDisplayMessagePart {
   const type = typeof attachment?.content_type === 'string' ? attachment.content_type.toLowerCase() : '';
@@ -29,7 +30,7 @@ function projectDiscordEvent(event: AppEvent): AppEventDisplayProjection | undef
 
   if (event.kind === 'message' && data && typeof data === 'object') {
     const parts: AppDisplayMessagePart[] = [];
-    if (data.referenced_message) {
+    if (data.referenced_message && localDiscordReply(data)) {
       const snippet = String(data.referenced_message.content ?? data.referenced_message.id ?? '');
       parts.push({ kind: 'reply', text: snippet.slice(0, 120) });
     }

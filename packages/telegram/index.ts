@@ -7,12 +7,14 @@ import {
   type AppCatalogFile,
   type AppContext,
   type AppDefinition,
+  type AppEventImage,
   type AppManifest,
 } from '../../src/app-sdk.js';
 import { loadTelegramStaticCatalog, TELEGRAM_CATALOG_VERSION } from './catalog.js';
 import { documentKind, TelegramClient, validateTelegramApiUrl } from './client.js';
 import { createTelegramDisplayProjector, telegramDisplayProjector, telegramOutgoingMessage } from './display.js';
 import { telegramChatRecordFormatter } from './record.js';
+import { matchesTelegramQuote, telegramMessageOf, telegramPicture, telegramReply } from './message.js';
 
 export { loadTelegramStaticCatalog, TELEGRAM_CATALOG_VERSION } from './catalog.js';
 export { documentKind, TelegramClient, validateTelegramApiUrl } from './client.js';
@@ -371,21 +373,32 @@ export function createTelegramApp(deps?: TelegramAppDeps): AppDefinition {
         const activeClient = client;
         if (!activeClient || !permitsOperation(ctx.permissions, 'getFile')) return [];
         const payload = event.payload as Record<string, any>;
-        const data =
-          payload.message
-          ?? payload.edited_message
-          ?? payload.channel_post
-          ?? payload.edited_channel_post
-          ?? payload.business_message
-          ?? payload.edited_business_message
-          ?? payload.callback_query?.message;
-        const photo = data?.photo?.at(-1);
-        const media = photo ?? (data?.document?.mime_type?.startsWith('image/') ? data.document : undefined) ?? data?.sticker?.thumbnail;
-        if (!media?.file_id) return [];
-        return [{
-          label: `Telegram ${photo ? 'photo' : data?.document ? 'image document' : 'sticker thumbnail'} from event ${event.id}`,
-          load: signal => activeClient.image(media.file_id, signal),
-        }];
+        const data = telegramMessageOf(payload)?.message ?? payload.callback_query?.message;
+        const images: AppEventImage[] = [];
+        const own = telegramPicture(data);
+        if (own) {
+          const label = `${own.what} from event ${event.id}`;
+          images.push({ label, viewLabel: label, dedupKey: own.dedupKey, load: signal => activeClient.image(own.fileId, signal) });
+        }
+        const quoted = telegramReply(data);
+        if (event.source?.own || !quoted || String(quoted.from?.id) === accountId) return images;
+        const picture = telegramPicture(quoted);
+        if (!picture) return images;
+        const held = event.source?.conversation
+          ? ctx.history.messageById(event.source.conversation, String(quoted.message_id))
+          : undefined;
+        if (held?.source?.own) return images;
+        const matching = held && matchesTelegramQuote(held.payload, quoted);
+        const name = matching ? `${picture.what} from event ${held.id}` : `${picture.what} from message ${quoted.message_id}`;
+        const label = `${name} (quoted in event ${event.id})`;
+        images.push({
+          label,
+          viewLabel: matching ? name : label,
+          dedupKey: picture.dedupKey,
+          priority: 'quoted',
+          load: signal => activeClient.image(picture.fileId, signal),
+        });
+        return images;
       });
 
       // Telegram's own formats, Ogg Opus for a voice message and MP4 for a video, are ones a model takes (ADR-0029).
@@ -393,13 +406,8 @@ export function createTelegramApp(deps?: TelegramAppDeps): AppDefinition {
         const activeClient = client;
         if (!activeClient || !permitsOperation(ctx.permissions, 'getFile')) return [];
         const payload = event.payload as Record<string, any>;
-        const data =
-          payload.message
-          ?? payload.edited_message
-          ?? payload.channel_post
-          ?? payload.edited_channel_post
-          ?? payload.business_message
-          ?? payload.edited_business_message;
+        const data = telegramMessageOf(payload)?.message;
+        if (!data) return [];
         const found = data?.voice
           ? { kind: 'voice' as const, file: data.voice, type: 'audio/ogg' }
           : data?.audio

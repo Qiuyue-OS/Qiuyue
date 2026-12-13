@@ -16,6 +16,7 @@ import {
   type EnvironmentEvent,
 } from '../../src/app-sdk.js';
 import { documentKind } from './client.js';
+import { matchesTelegramQuote, telegramMessageOf, telegramReply } from './message.js';
 
 type Item = { at: number; event?: EnvironmentEvent; action?: Action };
 
@@ -40,14 +41,6 @@ const SEND_OPERATIONS = new Set([
 ]);
 
 const isSend = (action?: Action) => !!action && SEND_OPERATIONS.has(actionOperation(action));
-
-function telegramMessageOf(payload: Record<string, any>): { kind: string; message: Record<string, any> } | undefined {
-  for (const kind of ['message', 'edited_message', 'channel_post', 'edited_channel_post', 'business_message', 'edited_business_message'] as const) {
-    const value = payload[kind];
-    if (value && typeof value === 'object' && !Array.isArray(value)) return { kind, message: value as Record<string, any> };
-  }
-  return undefined;
-}
 
 function telegramReactionsText(reactions: unknown): string {
   if (!Array.isArray(reactions) || !reactions.length) return '';
@@ -192,22 +185,23 @@ class TelegramChatRecordSession implements ChatRecordSession {
     return undefined;
   }
 
-  private target(messageId: string, quote = false, fallbackReply?: Record<string, any>): string {
+  private target(messageId: string, quote = false, snapshot?: Record<string, any>, selected?: string): string {
     const event = this.ctx.store.messageById(this.ctx.conversation, messageId);
-    if (event && !event.source?.own) {
+    if (event?.source?.own || String(snapshot?.from?.id) === this.ctx.identity.accountId) return 'my message';
+    if (event && (!snapshot || matchesTelegramQuote(event.payload, snapshot))) {
       const actorId = telegramActorId(event);
       const who = actorId ? this.name(actorId, event.source?.actorName) : 'someone';
-      const body = quote ? this.messageBody(event).replace(/\s+/g, ' ') : '';
+      const body = quote ? this.messageBody(event, false, selected).replace(/\s+/g, ' ') : '';
       return `${eventRef(event.id)} (${who}${body ? `: ${body.length > RECORD_QUOTE_LIMIT ? `${body.slice(0, RECORD_QUOTE_LIMIT)}…` : body}` : ''})`;
     }
-    if (event) return 'my message';
-    if (this.ctx.store.sentMessage(messageId, requireConversationRef(this.ctx.conversation))) return 'my message';
-    if (fallbackReply) {
-      const from = fallbackReply.from;
+    if (!snapshot?.from && this.ctx.store.sentMessage(messageId, requireConversationRef(this.ctx.conversation))) return 'my message';
+    if (snapshot) {
+      const from = snapshot.from;
       const who = from?.id != null
         ? this.name(String(from.id), [from.first_name, from.last_name].filter(Boolean).join(' ') || from.username)
         : undefined;
-      const snippet = String(fallbackReply.text ?? fallbackReply.caption ?? '').replace(/\s+/g, ' ');
+      // A message the record does not hold has no event to count its images in, so its marks go unnumbered.
+      const snippet = this.contentParts(snapshot, false, selected).join(' ').replace(/\s+/g, ' ');
       if (who || snippet) {
         const clipped = snippet.length > RECORD_QUOTE_LIMIT ? `${snippet.slice(0, RECORD_QUOTE_LIMIT)}…` : snippet;
         return `message ${messageId} (${[who, clipped].filter(Boolean).join(': ')})`;
@@ -220,29 +214,41 @@ class TelegramChatRecordSession implements ChatRecordSession {
     return this.ctx.observed && id ? ` [message_id ${id}]` : '';
   }
 
-  private messageBody(event: EnvironmentEvent): string {
+  /**
+   * withQuote shows the message a message quotes, with the start of it; a quoted message is shown without its own
+   * quote, so that start goes to what it says.
+   */
+  private messageBody(event: EnvironmentEvent, withQuote = true, selected?: string): string {
     const found = telegramMessageOf(event.payload as Record<string, any>);
     if (!found) return event.text;
     const { kind, message } = found;
     const parts: string[] = [];
     if (kind.startsWith('edited_')) parts.push('(edited)');
-    if (message.reply_to_message?.message_id != null) {
-      parts.push(`[reply to ${this.target(String(message.reply_to_message.message_id), false, message.reply_to_message)}]`);
+    const quoted = withQuote && telegramReply(message);
+    if (quoted) {
+      parts.push(`[reply to ${this.target(String(quoted.message_id), true, quoted, message.quote?.text)}]`);
     }
-    if (message.photo) parts.push(this.ctx.observed ? '[image 0]' : '[image]');
+    parts.push(...this.contentParts(message, Boolean(this.ctx.observed), selected));
+    return parts.join(' ').trim() || event.text;
+  }
+
+  /** What a message holds and says; numbered marks name what view_event_image and view_event_media count in its event. */
+  private contentParts(message: Record<string, any>, numbered: boolean, selected?: string): string[] {
+    const parts: string[] = [];
+    if (message.photo) parts.push(numbered ? '[image 0]' : '[image]');
     else if (message.sticker) parts.push(`[sticker${message.sticker.emoji ? ` ${message.sticker.emoji}` : ''}]`);
     else if (message.animation) parts.push('[animation]');
     // An observation numbers what view_event_media can play; a message holds one such thing (ADR-0029).
-    else if (message.video) parts.push(this.ctx.observed ? '[video 0]' : '[video]');
-    else if (message.video_note) parts.push(this.ctx.observed ? '[video 0, a video note]' : '[video note]');
-    else if (message.voice) parts.push(this.ctx.observed ? '[voice 0]' : '[voice]');
-    else if (message.audio) parts.push(`[audio${this.ctx.observed ? ' 0' : ''}${message.audio.title ? ` ${message.audio.title}` : ''}]`);
+    else if (message.video) parts.push(numbered ? '[video 0]' : '[video]');
+    else if (message.video_note) parts.push(numbered ? '[video 0, a video note]' : '[video note]');
+    else if (message.voice) parts.push(numbered ? '[voice 0]' : '[voice]');
+    else if (message.audio) parts.push(`[audio${numbered ? ' 0' : ''}${message.audio.title ? ` ${message.audio.title}` : ''}]`);
     else if (message.document) {
       parts.push(
         `[file${message.document.file_name ? ` ${message.document.file_name}` : ''}${
-          this.ctx.observed && String(message.document.mime_type ?? '').startsWith('image/')
+          numbered && String(message.document.mime_type ?? '').startsWith('image/')
             ? ', image 0'
-            : this.ctx.observed && documentKind(message.document)
+            : numbered && documentKind(message.document)
               ? `, ${documentKind(message.document)} 0`
               : ''
         }]`,
@@ -250,8 +256,9 @@ class TelegramChatRecordSession implements ChatRecordSession {
     } else if (message.location) parts.push('[location]');
     else if (message.poll) parts.push(`[poll${message.poll.question ? ` ${message.poll.question}` : ''}]`);
     const text = typeof message.text === 'string' ? message.text : typeof message.caption === 'string' ? message.caption : '';
-    if (text) parts.push(text);
-    return parts.join(' ').trim() || event.text;
+    if (typeof selected === 'string' && selected.trim()) parts.push(selected);
+    else if (text) parts.push(text);
+    return parts;
   }
 
   private line(item: Item): string {
@@ -280,8 +287,12 @@ class TelegramChatRecordSession implements ChatRecordSession {
     if (caption !== undefined) return caption;
     const args = action.args;
     const kind = actionOperation(action);
-    const replyId = (args.reply_parameters as { message_id?: unknown } | undefined)?.message_id ?? args.reply_to_message_id;
-    const reply = replyId != null ? `[reply to ${this.target(String(replyId))}] ` : '';
+    const params = args.reply_parameters as { message_id?: unknown; chat_id?: unknown; quote?: string } | undefined;
+    const replyId = params?.message_id ?? args.reply_to_message_id;
+    const sameChat = params?.chat_id == null || String(params.chat_id) === this.ctx.identity.id.split('/')[0];
+    const reply = replyId == null ? '' : sameChat
+      ? `[reply to ${this.target(String(replyId), true, undefined, params?.quote)}] `
+      : `[reply to message ${replyId} in another chat] `;
     const captionText = typeof args.caption === 'string' && args.caption ? ` ${clipRecordText(args.caption)}` : '';
     if (kind === 'sendMessage') return `me: ${reply}${clipRecordText(String(args.text ?? ''))}`;
     if (kind === 'sendPhoto') return `me: ${reply}[image]${captionText}`;

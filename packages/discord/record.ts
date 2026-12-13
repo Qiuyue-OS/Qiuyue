@@ -16,6 +16,7 @@ import {
   type EnvironmentEvent,
 } from '../../src/app-sdk.js';
 import { safeDiscordCdnUrl } from './client.js';
+import { localDiscordReply, matchesDiscordQuote } from './message.js';
 
 type Item = { at: number; event?: EnvironmentEvent; action?: Action };
 
@@ -182,20 +183,21 @@ class DiscordChatRecordSession implements ChatRecordSession {
     return undefined;
   }
 
-  private target(messageId: string, quote = false, fallbackReply?: Record<string, any>): string {
+  private target(messageId: string, quote = false, snapshot?: Record<string, any>): string {
     const event = this.ctx.store.messageById(this.ctx.conversation, messageId);
-    if (event && !event.source?.own) {
+    if (event?.source?.own || String(snapshot?.author?.id) === this.ctx.identity.accountId) return 'my message';
+    if (event && (!snapshot || matchesDiscordQuote(event.payload, snapshot))) {
       const actorId = discordActorId(event);
       const who = actorId ? this.name(actorId, event.source?.actorName) : 'someone';
-      const body = quote ? this.messageBody(event).replace(/\s+/g, ' ') : '';
+      const body = quote ? this.messageBody(event, false).replace(/\s+/g, ' ') : '';
       return `${eventRef(event.id)} (${who}${body ? `: ${body.length > RECORD_QUOTE_LIMIT ? `${body.slice(0, RECORD_QUOTE_LIMIT)}…` : body}` : ''})`;
     }
-    if (event) return 'my message';
     if (this.ctx.store.sentMessage(messageId, requireConversationRef(this.ctx.conversation))) return 'my message';
-    if (fallbackReply) {
-      const author = fallbackReply.author;
+    if (snapshot) {
+      const author = snapshot.author;
       const who = author?.id != null ? this.name(String(author.id), author.global_name || author.username) : undefined;
-      const snippet = String(fallbackReply.content ?? '').replace(/\s+/g, ' ');
+      // A message the record does not hold has no event to count its attachments in, so its marks go unnumbered.
+      const snippet = this.contentParts(snapshot, false).join(' ').replace(/\s+/g, ' ');
       if (who || snippet) {
         const clipped = snippet.length > RECORD_QUOTE_LIMIT ? `${snippet.slice(0, RECORD_QUOTE_LIMIT)}…` : snippet;
         return `message ${messageId} (${[who, clipped].filter(Boolean).join(': ')})`;
@@ -208,14 +210,26 @@ class DiscordChatRecordSession implements ChatRecordSession {
     return this.ctx.observed && id ? ` [message_id ${id}]` : '';
   }
 
-  private messageBody(event: EnvironmentEvent): string {
+  /**
+   * withQuote shows the message a message quotes, with the start of it; a quoted message is shown without its own
+   * quote, so that start goes to what it says.
+   */
+  private messageBody(event: EnvironmentEvent, withQuote = true): string {
     const data = discordPayloadData(event.payload as Record<string, any>);
     if (!data) return event.text;
     const parts: string[] = [];
     const refId = data.referenced_message?.id ?? data.message_reference?.message_id;
-    if (refId != null) {
-      parts.push(`[reply to ${this.target(String(refId), false, data.referenced_message)}]`);
+    if (withQuote && refId != null) {
+      const target = localDiscordReply(data) ? this.target(String(refId), true, data.referenced_message) : `message ${refId}`;
+      parts.push(`[reply to ${target}]`);
     }
+    parts.push(...this.contentParts(data, Boolean(this.ctx.observed)));
+    return parts.join(' ').trim() || event.text;
+  }
+
+  /** What a message holds and says; numbered marks name what view_event_image and view_event_media count in its event. */
+  private contentParts(data: Record<string, any>, numbered: boolean): string[] {
+    const parts: string[] = [];
     const content = typeof data.content === 'string' ? data.content.trim() : '';
     if (content) parts.push(content);
 
@@ -228,14 +242,14 @@ class DiscordChatRecordSession implements ChatRecordSession {
         const name = typeof att?.filename === 'string' && att.filename ? att.filename : 'file';
         const onCdn = Boolean(safeDiscordCdnUrl(att?.url ?? att?.proxy_url));
         if (IMAGE_MIMES.has(rawType)) {
-          parts.push(this.ctx.observed && onCdn ? `[image ${imageIdx++}: ${name}]` : `[image: ${name}]`);
+          parts.push(numbered && onCdn ? `[image ${imageIdx++}: ${name}]` : `[image: ${name}]`);
         } else if (rawType.startsWith('audio/')) {
           const kind = isVoice ? 'voice' : 'audio';
-          parts.push(this.ctx.observed && onCdn ? `[${kind} ${mediaIdx++}: ${name}]` : `[${kind}: ${name}]`);
+          parts.push(numbered && onCdn ? `[${kind} ${mediaIdx++}: ${name}]` : `[${kind}: ${name}]`);
         } else if (rawType.startsWith('video/')) {
-          parts.push(this.ctx.observed && onCdn ? `[video ${mediaIdx++}: ${name}]` : `[video: ${name}]`);
+          parts.push(numbered && onCdn ? `[video ${mediaIdx++}: ${name}]` : `[video: ${name}]`);
         } else if (rawType === 'application/pdf') {
-          parts.push(this.ctx.observed && onCdn ? `[document ${mediaIdx++}: ${name}]` : `[file: ${name}]`);
+          parts.push(numbered && onCdn ? `[document ${mediaIdx++}: ${name}]` : `[file: ${name}]`);
         } else {
           parts.push(`[file: ${name}]`);
         }
@@ -251,7 +265,7 @@ class DiscordChatRecordSession implements ChatRecordSession {
       const title = [first?.title, first?.description].filter(Boolean).join(' — ');
       parts.push(title ? `[embed: ${String(title).slice(0, 200)}]` : '[embed]');
     }
-    return parts.join(' ').trim() || event.text;
+    return parts;
   }
 
   private line(item: Item): string {
@@ -283,7 +297,9 @@ class DiscordChatRecordSession implements ChatRecordSession {
     const kind = actionOperation(action);
     if (kind === 'createMessage') {
       const refId = (args.message_reference as { message_id?: unknown } | undefined)?.message_id;
-      const reply = refId != null ? `[reply to ${this.target(String(refId))}] ` : '';
+      const reply = refId == null ? '' : localDiscordReply(args)
+        ? `[reply to ${this.target(String(refId), true)}] `
+        : `[reply to message ${refId}] `;
       const parts: string[] = [];
       if (typeof args.content === 'string' && args.content) parts.push(clipRecordText(args.content));
       if (Array.isArray(args.files) && args.files.length) {

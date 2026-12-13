@@ -23,7 +23,8 @@ import { MOCK_QQ_CATALOG, MOCK_QQ_MANIFEST, createMockQqApp } from './mock-qq-ap
 import { createGalleryApp } from '../src/apps/gallery/index.js';
 import { DrawingLibrary } from '../src/apps/gallery/store.js';
 import { ActionNotDispatchedError, definitelyFailed, isActionNotDispatched, isNativeApiError, NativeApiError, nativeErrorResult, nativeToolName } from '../src/platform.js';
-import { ChatRecord } from '../src/record.js';
+import { ChatRecord, observationText } from '../src/record.js';
+import { projectEventDisplay } from '../src/display-message.js';
 import { spawnSync } from 'node:child_process';
 
 const telegramCatalog = loadTelegramStaticCatalog();
@@ -413,6 +414,125 @@ test('native media reaches image perception without exposing token URLs', async 
   } finally { await host.stop(); store.close(); built.cleanupDir(); }
 });
 
+test('a Telegram reply brings the picture it quotes, named after the event that holds it when there is one', async () => {
+  const store = new Store(':memory:');
+  const date = Math.floor(Date.now() / 1000);
+  const chat = { id: 7, type: 'private' };
+  const photo = { message_id: 5, chat, from: { id: 7 }, date, photo: [{ file_id: 'sky_file', width: 40, height: 40 }], caption: 'sky' };
+  const updates = [
+    { update_id: 60, message: photo },
+    { update_id: 61, message: { message_id: 6, chat, from: { id: 7 }, date, text: 'what is this', reply_to_message: photo } },
+    { update_id: 62, message: { message_id: 7, chat, from: { id: 7 }, date, text: 'and this', reply_to_message: { message_id: 99, chat, from: { id: 8 }, date, photo: [{ file_id: 'old_file', width: 40, height: 40 }] } } },
+    { update_id: 63, message: { message_id: 8, chat, from: { id: 7 }, date, text: 'yours', reply_to_message: { message_id: 3, chat, from: { id: 900 }, date, photo: [{ file_id: 'mine_file', width: 40, height: 40 }] } } },
+  ];
+  const host = new AppHost();
+  const built = await makeTelegramInstance(store, host, (async url => {
+    const value = String(url); if (value.includes('/file/bot')) return new Response(new Uint8Array([1, 2, 3]), { headers: { 'content-type': 'image/png' } });
+    const method = value.split('/').at(-1);
+    return response(method === 'getMe' ? { id: 900 } : method === 'getWebhookInfo' ? { url: '' } : method === 'getFile' ? { file_id: 'f', file_path: 'photos/file_1.png' } : updates);
+  }) as typeof fetch);
+  host.install([built.instance]);
+  try {
+    const h = bind(store, host); await host.start(); await h.run('tg_main__getUpdates');
+    const messages = store.claim(10)!.events.filter(event => event.kind === 'message');
+    const [held, reply, oldReply, ownReply] = [5, 6, 7, 8].map(id => messages.find(event => event.source?.messageId === String(id))!);
+    assert.deepEqual(host.images(held!).map(image => [image.label, image.viewLabel, image.priority]), [[`Telegram photo from event ${held!.id}`, `Telegram photo from event ${held!.id}`, 'message']]);
+    const quoted = host.images(reply!);
+    assert.equal(quoted[0]!.dedupKey, host.images(held!)[0]!.dedupKey);
+    assert.deepEqual(quoted.map(image => [image.label, image.viewLabel, image.priority]), [[`Telegram photo from event ${held!.id} (quoted in event ${reply!.id})`, `Telegram photo from event ${held!.id}`, 'quoted']]);
+    assert.equal((await quoted[0]!.load())!.mimeType, 'image/png');
+    assert.deepEqual(host.images(oldReply!).map(image => image.label), [`Telegram photo from message 99 (quoted in event ${oldReply!.id})`]);
+    assert.deepEqual(host.images(ownReply!), []);
+  } finally { await host.stop(); store.close(); built.cleanupDir(); }
+});
+
+test('Telegram quotes keep the selected excerpt and snapshot together across edits and chat-local message IDs', async () => {
+  const store = new Store(':memory:');
+  const date = Math.floor(Date.now() / 1000) - 20;
+  const chat = { id: -100555, type: 'supergroup' };
+  const original = { message_id: 5, chat, from: { id: 7, first_name: 'Lin' }, date, photo: [{ file_id: 'early' }], caption: 'early sky, then the sunrise' };
+  const edited = { ...original, edit_date: date + 2, photo: [{ file_id: 'late' }], caption: 'noon clouds' };
+  const reply = { message_id: 6, chat, from: { id: 8 }, date: date + 1, text: 'pretty', reply_to_message: original };
+  const updates = [
+    { update_id: 70, message: original },
+    { update_id: 71, message: reply },
+    { update_id: 72, edited_message: edited },
+    { update_id: 73, message: { ...reply, message_id: 7, date: date + 3, reply_to_message: edited, quote: { text: 'noon', position: 0 } } },
+    { update_id: 74, message: { ...reply, message_id: 8, quote: { text: 'the sunrise', position: 16, is_manual: true } } },
+    { update_id: 75, message: { ...reply, message_id: 9, reply_to_message: { ...original, chat: { ...chat, id: -100888 } } } },
+  ];
+  const host = new AppHost();
+  const built = await makeTelegramInstance(store, host, (async url => {
+    const method = String(url).split('/').at(-1);
+    return response(method === 'getMe' ? { id: 900 } : method === 'getWebhookInfo' ? { url: '' } : updates);
+  }) as typeof fetch);
+  host.install([built.instance]);
+  try {
+    const h = bind(store, host); await host.start(); await h.run('tg_main__getUpdates');
+    const conv = 'telegram:900:group:-100555';
+    const byId = (id: number) => store.messageById(conv, id)!;
+    const observed = (id: number) => observationText(store, [byId(id)], {}, 300, host.recordFormatters());
+    assert.match(observed(6), /reply to message 5 \(Lin\(7\): \[image\] early sky, then the sunrise\)/);
+    assert.doesNotMatch(observed(6), /noon/);
+    assert.match(host.images(byId(6))[0]!.label, /from message 5 \(quoted in event /);
+    assert.match(observed(7), /reply to #\w{8} \(Lin\(7\): .*\[image 0\] noon\)/);
+    assert.match(observed(8), /\[image\] the sunrise\)/);
+    assert.doesNotMatch(observed(8), /early sky|noon/);
+    const projected = (id: number) => projectEventDisplay(byId(id), host.displayProjectors()).message?.parts.find(part => part.kind === 'reply')?.text;
+    assert.equal(projected(8), 'the sunrise');
+    assert.equal(projected(9), undefined);
+    assert.doesNotMatch(observed(9), /early sky|noon/);
+    assert.deepEqual(host.images(byId(9)), []);
+    const outgoing = (key: string, params: Record<string, unknown>) => {
+      const action = store.beginAction(key, 'tg_main__sendMessage', { chat_id: chat.id, text: key, reply_parameters: { message_id: 5, ...params } }, [], [], null, conv).action;
+      store.finishAction(action.id, 'success', { message_id: 10 });
+      return new ChatRecord(store, conv, {}, undefined, undefined, host.recordFormatters()).page(0, 30).text.split('\n').find(line => line.endsWith(key))!;
+    };
+    assert.match(outgoing('same chat', { quote: 'clouds' }), /\[image\] clouds\)/);
+    assert.doesNotMatch(outgoing('other chat', { chat_id: -100888 }), /noon|#\w{8}|Lin/);
+  } finally { await host.stop(); store.close(); built.cleanupDir(); }
+});
+
+test('Telegram quoted pictures use their source and attachment, not the quoting event, for the observation budget', async () => {
+  const { buildObservationMessage } = await import('../src/brain-observation.js');
+  const { createTools } = await import('../src/tools.js');
+  const { fauxProvider } = await import('@earendil-works/pi-ai');
+  const store = new Store(':memory:');
+  const date = Math.floor(Date.now() / 1000) - 15;
+  const files: string[] = [];
+  const updates = ['expired', 'renewed', 'renewed', 'renewed', 'new-version', 'another-chat', 'last'].map((file, i) => {
+    const chat = { id: file === 'another-chat' ? 8 : 7, type: 'private' };
+    const photo = [{ file_id: file, file_unique_id: file === 'new-version' ? 'replacement' : 'cloud' }];
+    return { update_id: 80 + i, message: {
+      chat, message_id: 10 + i, date: date + i, from: { id: chat.id }, text: 'pretty',
+      reply_to_message: { message_id: file === 'last' ? 2 : 1, chat, from: { id: chat.id }, date, photo },
+    } };
+  });
+  const host = new AppHost();
+  const built = await makeTelegramInstance(store, host, (async (url, init) => {
+    const value = String(url);
+    if (value.includes('/file/bot')) return new Response(new Uint8Array([1, 2, 3]), { headers: { 'content-type': 'image/png' } });
+    const method = value.split('/').at(-1);
+    if (method === 'getFile') {
+      const file = JSON.parse(String(init?.body)).file_id;
+      files.push(file);
+      return response(file === 'expired' ? {} : { file_id: file, file_path: 'photos/file_1.png' });
+    }
+    return response(method === 'getMe' ? { id: 900 } : method === 'getWebhookInfo' ? { url: '' } : updates);
+  }) as typeof fetch);
+  host.install([built.instance]);
+  try {
+    const h = bind(store, host); await host.start(); await h.run('tg_main__getUpdates');
+    const cfg = config(); cfg.limits.maxImages = 4;
+    const result = await buildObservationMessage({
+      store, config: cfg, tools: createTools(cfg, store, () => h.thought, undefined, host), thought: h.thought,
+      observation: store.claim(20)!, contextTokens: 64_000, signal: new AbortController().signal, model: fauxProvider().getModel(),
+    });
+    assert.deepEqual(files, ['expired', 'renewed', 'new-version', 'another-chat', 'last']);
+    assert.equal(result.content.filter(part => part.type === 'image').length, 4);
+  } finally { await host.stop(); store.close(); built.cleanupDir(); }
+});
+
 test('messages on another platform recall the same memories and review finds canonical impressions', async () => {
   const { SemanticRecall } = await import('../src/recall.js');
   const store = new Store(':memory:'); const cfg = config(); cfg.apps = {};
@@ -662,7 +782,6 @@ test('drawing:<uuid> resolves to a Telegram multipart upload and records gallery
 });
 
 test('Telegram chat records format replies, media, reactions, echo dedup, and conversation names cleanly', async () => {
-  const { observationText } = await import('../src/record.js');
   const store = new Store(':memory:');
   const conv = 'telegram:900:group:-100555';
   const t = Date.parse('2026-10-28T13:00:00Z');
@@ -696,7 +815,7 @@ test('Telegram chat records format replies, media, reactions, echo dedup, and co
     assert.match(page, /^Chat record of group -100555 \(Stargazers\), from 2026-10-28T21:00:00\.000\+08:00:/);
     assert.match(page, /People: Lin=telegram:user:7; "me" is you/);
     assert.match(page, /Lin: \[image\] Look at the sky\n  ↳ me reacted 👍/);
-    assert.match(page, /me: \[reply to #\w{8} \(Lin\)\] So clear tonight!\n  ↳ Lin reacted ✨/);
+    assert.match(page, /me: \[reply to #\w{8} \(Lin: \[image\] Look at the sky\)\] So clear tonight!\n  ↳ Lin reacted ✨/);
     assert.equal(page.match(/So clear tonight!/g)?.length, 1, 'echoed send is not repeated');
     assert.ok(!page.includes('tg_main__sendMessage'), 'concise me: caption instead of raw action JSON');
 

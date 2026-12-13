@@ -68,11 +68,60 @@ test('an observation shows QQ events as rich chat-record lines, with QQ numbers,
     await f.brain.run(f.store.claim(10)!);
     const time = '\\d\\d:\\d\\d:\\d\\d';
     assert.match(observed, new RegExp(`^Private chat with 地铁\\(7\\): \\[qq:900:private:7\\]\\n${time} ${eventRef(typing.id)} 地铁\\(7\\) is typing\\nGroup 100: \\[qq:900:group:100\\]\\n`, 'm'));
-    assert.match(observed, new RegExp(`^${time} ${eventRef(image.id)} \\[message_id 41\\] 地铁\\(7\\): \\[reply to ${eventRef(tea.id)} \\(寒火\\(8\\)\\)\\] \\[image 0 \\[动画表情\\]\\]$`, 'm'));
+    assert.match(observed, new RegExp(`^${time} ${eventRef(image.id)} \\[message_id 41\\] 地铁\\(7\\): \\[reply to ${eventRef(tea.id)} \\(寒火\\(8\\): Tea at five\\)\\] \\[image 0 \\[动画表情\\]\\]$`, 'm'));
     assert.match(observed, new RegExp(`^${time} 地铁\\(7\\) reacted \\[emoji 424 续标识\\] to ${eventRef(tea.id)} \\(寒火\\(8\\): Tea at five\\) \\[message_id 40\\]$`, 'm'));
     assert.match(observed, new RegExp(`^${time} ${eventRef(card.id)} \\[notice:group_card:\\] 地铁\\(7\\) \\{"card_new":"地铁","card_old":"地下铁"\\}$`, 'm'));
     assert.doesNotMatch(observed, /— \d{4}-\d\d-\d\d —|"segments"|"sender"/);
     assert.ok(observed.includes(`Image 0 in ${eventRef(image.id)} could not be read; url: http://127.0.0.1/sticker.png`));
+  } finally { f.store.close(); }
+});
+
+test('a quote shows the start of the quoted message, and its images are seen once with the quote', async () => {
+  const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
+  const fetched: string[] = [];
+  const f = fixture(undefined, undefined, undefined, (store, cfg, { social, host }) => [
+    makeTestAppInstance(createSnowlumaApp({
+      store,
+      social,
+      fetchUrl: async url => { fetched.push(url); return { data: PNG, type: 'image/png', url }; },
+    }), {
+      instanceId: 'qq_main',
+      account: { platform: 'qq', accountId: '900' },
+      settings: cfg.apps.qq_main!.settings,
+      store,
+      host,
+    }),
+  ]);
+  const receive = (actorId: number, messageId: number, message: unknown[]) =>
+    f.store.receive(qqEvent({ key: crypto.randomUUID(), kind: 'message', at: Date.now(), text: '', groupId: 100, actorId, payload: { message_type: 'group', message_id: messageId, sender: { nickname: actorId === 8 ? '寒火' : '地铁' }, message } }, f.store))!;
+  const observe = async () => {
+    let seen: { text: string; images: number } = { text: '', images: 0 };
+    f.faux.setResponses([context => {
+      const blocks = context.messages.findLast(message => JSON.stringify(message).includes('New environment observations'))!.content as { type: string; text?: string }[];
+      seen = { text: blocks.filter(block => block.type === 'text').map(block => block.text).join('\n'), images: blocks.filter(block => block.type === 'image').length };
+      return answer('Quiet');
+    }]);
+    await f.brain.run(f.store.claim(10)!);
+    return seen;
+  };
+  try {
+    const photo = receive(8, 50, [{ type: 'text', data: { text: '看' } }, { type: 'image', data: { url: 'http://127.0.0.1/cat.png' } }]);
+    f.store.acknowledge(f.store.claim(10)!.batchId);
+    const question = receive(7, 51, [{ type: 'reply', data: { id: '50' } }, { type: 'text', data: { text: '这是啥' } }]);
+    const later = await observe();
+    assert.match(later.text, new RegExp(`\\[reply to ${eventRef(photo.id)} \\(寒火\\(8\\): 看\\[image 0\\]\\)\\] 这是啥`));
+    assert.ok(later.text.includes(`The following is image 0 from ${eventRef(photo.id)} (quoted in ${eventRef(question.id)}); url: http://127.0.0.1/cat.png`));
+    assert.equal(later.images, 1);
+    assert.deepEqual(fetched, ['http://127.0.0.1/cat.png']);
+
+    fetched.length = 0;
+    const again = receive(8, 52, [{ type: 'image', data: { url: 'http://127.0.0.1/dog.png' } }]);
+    receive(7, 53, [{ type: 'reply', data: { id: '52' } }, { type: 'text', data: { text: '哈哈' } }]);
+    const together = await observe();
+    assert.ok(together.text.includes(`The following is image 0 from ${eventRef(again.id)}; url: http://127.0.0.1/dog.png`));
+    assert.doesNotMatch(together.text, /quoted in/);
+    assert.equal(together.images, 1);
+    assert.deepEqual(fetched, ['http://127.0.0.1/dog.png']);
   } finally { f.store.close(); }
 });
 
@@ -99,7 +148,7 @@ test('the QQ chat record shows everyone in order, folds echoes and reactions int
     assert.match(text, /People: 寒火=qq:user:7, 地铁=qq:user:8; "me" is you/);
     assert.match(text, new RegExp(`21:00:00 ${eventRef(joke.id)} 寒火: 地铁以前叫地下高铁\\n  ↳ 地铁 reacted \\[emoji 424\\]\\n  ↳ me reacted \\[emoji 66\\]\\n`));
     assert.equal(text.match(/emoji 66/g)?.length, 1);
-    assert.match(text, new RegExp(`21:00:02 me: \\[reply to ${eventRef(joke.id)} \\(寒火\\)\\] 听着就跑得好累\\n  ↳ 地铁 reacted \\[emoji 76\\]`));
+    assert.match(text, new RegExp(`21:00:02 me: \\[reply to ${eventRef(joke.id)} \\(寒火: 地铁以前叫地下高铁\\)\\] 听着就跑得好累\\n  ↳ 地铁 reacted \\[emoji 76\\]`));
     assert.match(text, /地铁 recalled their message #\w{8} \(地铁\)/);
     assert.match(text, /寒火 拍了拍 me的头/);
     assert.equal(text.match(/听着就跑得好累/g)?.length, 1);

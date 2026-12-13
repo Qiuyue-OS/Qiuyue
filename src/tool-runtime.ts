@@ -29,11 +29,13 @@ export interface ToolImage {
   label: string;
   /** Optional alternate label used when viewed explicitly via view_event_image; defaults to label. */
   viewLabel?: string;
+  /** App- and conversation-scoped identity for this observation, independent of how a quote is labelled. */
+  dedupKey?: string;
   unavailable: string;
   deferred: string;
   autoView: boolean;
-  /** Plugin-produced pictures ('primary', default) are seen before incoming chat images ('message'). */
-  priority?: 'primary' | 'message';
+  /** Plugin-produced pictures ('primary', default) are seen before incoming chat images ('message'), and those before images of a quoted message ('quoted'). */
+  priority?: 'primary' | 'message' | 'quoted';
   /** If set, explicit lookup via resolveEventImage fails synchronously with this reason (e.g. missing URL). */
   missingReason?: string;
   load(signal?: AbortSignal): { data: Buffer; mimeType: string } | undefined | Promise<{ data: Buffer; mimeType: string } | undefined>;
