@@ -11,9 +11,25 @@ import { describeMedia, isMedia } from './media.js';
 import { projectActionDisplay, projectEventDisplay, type DisplayMessage, type DisplayProjector, type MediaPreviewResolver } from './display-message.js';
 import { builtinDisplayProjectors } from './apps/index.js';
 
+export type EmbodimentPhase = 'idle' | 'thinking' | 'acting' | 'resting' | 'paused' | 'reviewing';
+
+export interface EmbodimentState {
+  phase: EmbodimentPhase;
+  activity: string;
+  resting: boolean;
+  paused: boolean;
+  lifeEnabled: boolean;
+  at: number;
+}
+
+export type EmbodimentStateInput =
+  | EmbodimentPhase
+  | (Partial<Omit<EmbodimentState, 'at'>> & { at?: number });
+
 export interface DisplayItem {
   id: string; at: number;
   type: 'environment' | 'observation' | 'assistant' | 'tool' | 'action' | 'system' | 'run';
+  kind?: 'embodiment';
   title: string; text: string; state?: string; details?: string; source?: string;
   sender?: string; actionKind?: string;
   quiet?: boolean; runId?: string;
@@ -21,6 +37,7 @@ export interface DisplayItem {
   startedAt?: number; durationMs?: number; summary?: string;
   sourceName?: string; message?: DisplayMessage;
   eventData?: Record<string, unknown>;
+  embodiment?: EmbodimentState;
 }
 export interface DisplayStatus {
   model: string; connection: string; phase: string; paused: boolean; lifeEnabled: boolean;
@@ -79,6 +96,9 @@ export class Monitor {
   private assistantId?: string;
   private contextTokens?: number;
   private inputBudget?: number;
+  private reviewing = false;
+  private explicitEmbodiment?: Partial<Omit<EmbodimentState, 'at'>>;
+  private lastEmbodiment!: EmbodimentState;
   private readonly secrets: string[];
   private readonly extraProjectors?: () => readonly DisplayProjector[];
   private readonly previewUrl?: MediaPreviewResolver;
@@ -93,6 +113,7 @@ export class Monitor {
     this.extraProjectors = display?.projectors;
     this.previewUrl = display?.previewUrl;
     this.loadHistory();
+    this.lastEmbodiment = this.computeEmbodiment();
     this.disconnect = store.subscribe(notice => this.onStore(notice));
   }
   private allProjectors(): readonly DisplayProjector[] {
@@ -172,10 +193,83 @@ export class Monitor {
     if (item) this.pending.set(item.id, item);
     if (!this.timer) this.timer = setTimeout(() => this.flush(), 50);
   }
+  private computeEmbodiment(now = Date.now(), override = this.explicitEmbodiment): EmbodimentState {
+    const settings = this.store.settings();
+    const lifeEnabled = override?.lifeEnabled ?? settings.lifeEnabled;
+    const storeResting = this.store.resting(now);
+    const effectivePaused = override?.paused ?? (override?.phase === 'paused' ? true : settings.paused);
+    const effectiveResting = override?.resting ?? (override?.phase === 'resting' ? true : storeResting);
+    const derivedPhase: EmbodimentPhase = effectivePaused
+      ? 'paused'
+      : (this.busy?.stage === 'tool' || this.runningTools.size > 0)
+        ? 'acting'
+        : this.busy
+          ? 'thinking'
+          : this.reviewing
+            ? 'reviewing'
+            : effectiveResting
+              ? 'resting'
+              : 'idle';
+    const phase = override?.phase ?? derivedPhase;
+    const activity = String(this.safe(override?.activity ?? settings.activity));
+    return { phase, activity, resting: effectiveResting, paused: effectivePaused, lifeEnabled, at: now };
+  }
+  private sameEmbodiment(a: EmbodimentState, b: EmbodimentState): boolean {
+    return a.phase === b.phase
+      && a.activity === b.activity
+      && a.resting === b.resting
+      && a.paused === b.paused
+      && a.lifeEnabled === b.lifeEnabled;
+  }
+  private syncEmbodiment(at = Date.now(), live = true): EmbodimentState {
+    const next = this.computeEmbodiment(at);
+    if (this.sameEmbodiment(this.lastEmbodiment, next)) return { ...this.lastEmbodiment };
+    this.lastEmbodiment = next;
+    if (live) {
+      this.put({
+        id: 'embodiment:state',
+        at: next.at,
+        type: 'system',
+        kind: 'embodiment',
+        eventKind: 'embodiment',
+        title: 'embodiment',
+        state: next.phase,
+        text: this.describe(next),
+        quiet: true,
+        eventData: { ...next },
+        embodiment: { ...next },
+      }, true);
+    }
+    return { ...next };
+  }
+  /** Current normalized embodiment snapshot (`idle` | `thinking` | `acting` | `resting` | `paused` | `reviewing`). */
+  currentEmbodiment(): EmbodimentState {
+    const next = this.computeEmbodiment();
+    if (this.sameEmbodiment(this.lastEmbodiment, next)) return { ...this.lastEmbodiment };
+    return next;
+  }
+  /**
+   * Synchronize or explicitly update the embodiment lifecycle state, emitting a deduplicated
+   * display item (`kind: 'embodiment'`) only when the normalized state changes.
+   */
+  embodimentState(input?: EmbodimentStateInput): EmbodimentState {
+    if (input === undefined) {
+      this.explicitEmbodiment = undefined;
+      return this.syncEmbodiment();
+    }
+    if (typeof input === 'string') {
+      this.explicitEmbodiment = { phase: input };
+      return this.syncEmbodiment();
+    }
+    const { at, ...rest } = input;
+    this.explicitEmbodiment = Object.keys(rest).length > 0 ? { ...rest } : undefined;
+    return this.syncEmbodiment(at ?? Date.now());
+  }
   flush() {
     if (this.timer) clearTimeout(this.timer); this.timer = undefined;
     const updates = [...this.pending.values()]; this.pending.clear();
     for (const item of updates) this.put(item);
+    this.syncEmbodiment();
     if (this.statusDirty) { this.statusDirty = false; this.send({ type: 'status', status: this.status() }); }
   }
   private refresh() { this.statusDirty = true; this.queue(); }
@@ -222,6 +316,8 @@ export class Monitor {
     const detail = data as Record<string, unknown>;
     // A review has a working context and budget of its own; the status shows the conversations'.
     if (name === 'context_budget' && (detail.owner ?? 'main') === 'main') { this.contextTokens = Number(detail.tokens); this.inputBudget = Number(detail.inputBudget); }
+    if (name === 'review_started') this.reviewing = true;
+    if (name === 'review_finished' || name === 'review_stopped') this.reviewing = false;
     if (live && name === 'connection_opened') this.connection = ui('Connected', '已连接');
     if (live && (name === 'connection_closed' || name === 'connection_error')) this.connection = ui('Disconnected', '已断开');
     if (!['context_budget', 'action_result', 'thought_turn_completed', 'observation_dispatched', 'observation_entered'].includes(name)) this.put({ id: `trace:${id}`, at, type: 'system', title: name, text: this.describe(data), state: name.includes('error') ? 'error' : undefined }, live);
@@ -247,16 +343,20 @@ export class Monitor {
   private onStore(notice: StoreNotice) {
     if (notice.kind === 'environment') this.environment(notice.event);
     if (notice.kind === 'action') this.action(notice.action);
+    if (notice.kind === 'state') this.explicitEmbodiment = undefined;
     if (notice.kind === 'trace') {
       if (notice.name === 'memory_forgotten') {
         // Old deltas must not resurrect explicitly forgotten content after a reconnect.
         if (this.timer) clearTimeout(this.timer); this.timer = undefined;
         this.pending.clear(); this.items.clear(); this.itemBytes.clear(); this.totalItemBytes = 0; this.ring = []; this.ringBytes = 0;
         this.replayFloor = ++this.seq; this.assistantId = undefined; this.busy = undefined; this.runId = undefined; this.runningTools.clear(); this.runActions.clear();
+        this.reviewing = false; this.explicitEmbodiment = undefined;
         // The snapshot carries the status. A status event sent ahead of it would skip a sequence number, and a viewer would drop the connection as a gap.
         this.statusDirty = false;
-        this.loadHistory(); this.broadcast(this.snapshot(ui('Memory forgotten; display cache cleared.', '记忆已遗忘，展示缓存已清除。'))); return;
+        this.loadHistory(); this.lastEmbodiment = this.computeEmbodiment();
+        this.broadcast(this.snapshot(ui('Memory forgotten; display cache cleared.', '记忆已遗忘，展示缓存已清除。'))); return;
       }
+      if (notice.name === 'review_started' || notice.name === 'review_finished' || notice.name === 'review_stopped') this.explicitEmbodiment = undefined;
       this.trace(notice.id, notice.at, notice.name, notice.data);
     }
     this.refresh();
@@ -265,12 +365,12 @@ export class Monitor {
     this.runId = runId; this.generation = this.store.settings().generation; this.assistantId = undefined;
     const now = Date.now();
     this.busy = { stage: 'preparing', since: now, stageSince: now, runId, requestCount: 0, completedTools: 0 };
-    this.runningTools.clear(); this.runActions.clear();
+    this.runningTools.clear(); this.runActions.clear(); this.explicitEmbodiment = undefined;
     this.put({ id: `run:${runId}`, at: now, type: 'run', title: ui('Thinking run', '本轮思考'), text: this.observationText(observation),
       state: 'running', runId, observationId: observation.batchId, eventIds: observation.events.map(event => event.id),
       details: this.describe(observation.events.map(event => ({ id: event.id, kind: event.kind, source: event.source?.conversation ?? event.source?.actor, text: event.text }))),
     });
-    this.observation(observation); this.refresh();
+    this.observation(observation); this.syncEmbodiment(now); this.refresh();
   }
   private observationText(observation: Observation) {
     // Ambient signals accompany the events that wake a thought; lead with those waking events.
@@ -293,7 +393,8 @@ export class Monitor {
   }
   private stage(stage: BusyStage, tool?: string) {
     if (!this.busy || (this.busy.stage === stage && this.busy.tool === tool)) return;
-    this.busy = { ...this.busy, stage, stageSince: Date.now(), tool }; this.refresh();
+    this.explicitEmbodiment = undefined;
+    this.busy = { ...this.busy, stage, stageSince: Date.now(), tool }; this.syncEmbodiment(); this.refresh();
   }
   preparingRequest() { this.stage('preparing'); }
   requestStarted(stage: 'waiting' | 'compacting' = 'waiting') {
@@ -336,7 +437,9 @@ export class Monitor {
       this.flush();
       if (event.type === 'tool_execution_end') this.runningTools.delete(event.toolCallId); else this.runningTools.set(event.toolCallId, event.toolName);
       const running = [...this.runningTools.values()].at(-1);
+      this.explicitEmbodiment = undefined;
       if (running) this.stage('tool', running); else this.stage('preparing');
+      this.syncEmbodiment();
       const id = `tool:${event.toolCallId}`; const old = this.items.get(id);
       const now = Date.now();
       const startedAt = event.type === 'tool_execution_start' ? now : old?.startedAt;
@@ -366,7 +469,7 @@ export class Monitor {
       this.put({ ...run, state: outcome === 'done' ? unknown ? 'unknown' : failed ? 'failed' : 'done' : outcome,
         durationMs: Math.max(0, Date.now() - this.busy.since), summary: `${result} · ${ui(`${this.busy.requestCount ?? 0} model requests · ${this.busy.completedTools ?? 0} tools`, `${this.busy.requestCount ?? 0} 次模型请求 · ${this.busy.completedTools ?? 0} 次工具`)}` });
     }
-    this.busy = undefined; this.runningTools.clear(); this.runActions.clear(); this.runId = undefined; this.refresh();
+    this.busy = undefined; this.runningTools.clear(); this.runActions.clear(); this.runId = undefined; this.explicitEmbodiment = undefined; this.syncEmbodiment(); this.refresh();
   }
   close() { this.flush(); this.disconnect(); this.listeners.clear(); if (this.timer) clearTimeout(this.timer); }
 }

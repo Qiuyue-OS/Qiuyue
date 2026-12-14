@@ -65,6 +65,9 @@ test('CLI help renders Qiuyue OS branding and new offline OS subcommands (EN and
   const enConfig = writeMinimalConfig(join(dir, 'en'), { uiLanguage: 'en' });
   const enHelp = await captureCli(['--help', '--config', enConfig]);
   assert.match(enHelp, /Qiuyue OS/);
+  assert.match(enHelp, /tasks \[list\]/);
+  assert.match(enHelp, /tasks cancel <thought\|review\|compaction>/);
+  assert.match(enHelp, /apps jobs/);
   assert.match(enHelp, /backup inspect/);
   assert.match(enHelp, /restore <dir> \[--dry-run\] \[--yes\]/);
   assert.match(enHelp, /apps install/);
@@ -75,6 +78,9 @@ test('CLI help renders Qiuyue OS branding and new offline OS subcommands (EN and
   const zhConfig = writeMinimalConfig(join(dir, 'zh'), { uiLanguage: 'zh' });
   const zhHelp = await captureCli(['--help', '--config', zhConfig]);
   assert.match(zhHelp, /秋月 OS/);
+  assert.match(zhHelp, /tasks \[list\]/);
+  assert.match(zhHelp, /tasks cancel <thought\|review\|compaction>/);
+  assert.match(zhHelp, /apps jobs/);
   assert.match(zhHelp, /backup inspect/);
   assert.match(zhHelp, /restore/);
 
@@ -263,4 +269,37 @@ test('CLI tui command passes residentDisplayName(config) as identityName to runT
   assert.equal(calls[0]!.identityName, 'Lin Cheng');
   assert.equal(calls[1]!.identityName, 'Digital Life');
   assert.equal(calls[2]!.identityName, '数字生命');
+});
+
+test('CLI tasks routes through control client offline (list snapshot + cancel guard)', async t => {
+  const dir = makeTempDir('qiuyue-cli-tasks-');
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  const configPath = writeMinimalConfig(dir, { uiLanguage: 'en' });
+  const config = loadConfig(configPath);
+  const store = new Store(config.database, false, config.timeZone);
+  store.close();
+
+  const snapshot = JSON.parse(await captureCli(['tasks', '--config', configPath])) as {
+    running: boolean;
+    thought: { active: boolean };
+    review: { active: boolean };
+    compaction: { active: boolean };
+    appJobs: unknown[];
+  };
+  assert.equal(snapshot.running, false);
+  assert.equal(snapshot.thought.active, false);
+  assert.equal(snapshot.review.active, false);
+  assert.equal(snapshot.compaction.active, false);
+  assert.deepEqual(snapshot.appJobs, []);
+
+  const listed = JSON.parse(await captureCli(['tasks', 'list', '--config', configPath])) as {
+    running: boolean;
+  };
+  assert.equal(listed.running, false);
+
+  await assert.rejects(
+    () => captureCli(['tasks', 'cancel', 'thought', '--config', configPath]),
+    /running daemon/i,
+  );
 });

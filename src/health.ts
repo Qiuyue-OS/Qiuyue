@@ -33,6 +33,25 @@ export interface AgingMemoryItem {
   ageDays: number;
 }
 
+export interface HealthAppInstanceSummary {
+  instanceId: string;
+  appId: string;
+  state: 'running' | 'disabled' | 'failed' | 'unloaded';
+  reload: 'hot' | 'restart';
+  restartRequired: boolean;
+  essential: boolean;
+  failures?: number;
+  error?: string | null;
+}
+
+export interface HealthAppsReport {
+  total: number;
+  running: number;
+  failed: number;
+  restartRequired: number;
+  items: HealthAppInstanceSummary[];
+}
+
 export interface HealthReport {
   ok: boolean;
   checkedAt: string;
@@ -73,6 +92,7 @@ export interface HealthReport {
     oldestCreatedAt: number | null;
     items: AgingMemoryItem[];
   };
+  apps?: HealthAppsReport;
   warnings: string[];
 }
 
@@ -82,6 +102,8 @@ export interface HealthOptions {
   scopeWarningRatio?: number;
   /** Minimum age in days for 0-recall aging memories; defaults to 14. */
   agingDays?: number;
+  /** Optional live App instance health snapshots supplied by the running daemon. */
+  apps?: readonly HealthAppInstanceSummary[];
 }
 
 /**
@@ -207,10 +229,45 @@ export function inspectHealth(config: Config, store: Store, options: HealthOptio
     warnings.push(`${Number(agingStats.n)} active memory record(s) older than ${agingDays} days have 0 recalls.`);
   }
 
+  let appsReport: HealthAppsReport | undefined;
+  let essentialAppFailed = false;
+  if (options.apps !== undefined) {
+    const items: HealthAppInstanceSummary[] = options.apps.map(app => ({
+      instanceId: app.instanceId,
+      appId: app.appId,
+      state: app.state,
+      reload: app.reload,
+      restartRequired: app.restartRequired,
+      essential: app.essential,
+      ...(app.failures !== undefined ? { failures: app.failures } : {}),
+      ...(app.error !== undefined ? { error: app.error } : {}),
+    }));
+    let running = 0;
+    let failed = 0;
+    let restartRequired = 0;
+    for (const app of items) {
+      if (app.state === 'running') running++;
+      if (app.state === 'failed') {
+        failed++;
+        if (app.essential) essentialAppFailed = true;
+        warnings.push(`App instance ${app.instanceId} (${app.appId})${app.essential ? ' [essential]' : ''} is in failed state${app.error ? `: ${app.error}` : ''}.`);
+      }
+      if (app.restartRequired) {
+        restartRequired++;
+        warnings.push(`App instance ${app.instanceId} (${app.appId}) requires a daemon restart to apply changes.`);
+      }
+      if (app.failures !== undefined && app.failures > 0) {
+        warnings.push(`App instance ${app.instanceId} (${app.appId}) recorded ${app.failures} background job failure(s).`);
+      }
+    }
+    appsReport = { total: items.length, running, failed, restartRequired, items };
+  }
+
   const ok = unknownCount === 0
     && !scopesNearCap.some(scope => scope.ratio >= 0.95)
     && !(pendingBacklog.waking > 0 && pendingBacklog.oldestPendingAgeMs >= 300_000)
-    && rejectedMemoryIds.length === 0;
+    && rejectedMemoryIds.length === 0
+    && !essentialAppFailed;
 
   return {
     ok,
@@ -242,6 +299,7 @@ export function inspectHealth(config: Config, store: Store, options: HealthOptio
       oldestCreatedAt: agingStats.oldest == null ? null : Number(agingStats.oldest),
       items: agingItems,
     },
+    ...(appsReport ? { apps: appsReport } : {}),
     warnings,
   };
 }

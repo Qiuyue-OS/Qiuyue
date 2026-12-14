@@ -5,16 +5,21 @@ import { dirname } from 'node:path';
 import { Store } from './store.js';
 import { canonicalLinkPair, normalizePersonRef } from './store/person-links.js';
 import type { Config } from './config.js';
-import type { LifeRuntime } from './runtime.js';
+import { inspectOfflineTasks, type KernelAppJobSummary, type KernelTaskTarget, type LifeRuntime } from './runtime.js';
 import { errorText, isDevelopment } from './domain.js';
 import type { DisplayCursor, Monitor } from './monitor.js';
 import { createBackup } from './backup.js';
-import { inspectHealth } from './health.js';
+import { inspectHealth, type HealthAppInstanceSummary } from './health.js';
 
 export interface ControlRequest { args: string[]; yes?: boolean; cursor?: DisplayCursor }
-export interface ControlContext { config?: Config; configPath?: string }
+export interface ControlContext {
+  config?: Config;
+  configPath?: string;
+  appJobs?: () => readonly KernelAppJobSummary[];
+  appHealth?: () => readonly HealthAppInstanceSummary[];
+}
 /** The management commands the daemon, or the store without one, answers. */
-export const controlCommands = ['status', 'logs', 'pause', 'resume', 'life', 'memory', 'person', 'apps', 'backup', 'health'];
+export const controlCommands = ['status', 'logs', 'pause', 'resume', 'life', 'memory', 'person', 'apps', 'backup', 'health', 'tasks'];
 export type ControlServer = Server & { closeClients(): void };
 
 function parseBackupArgs(args: string[]): { out?: string; keep?: number } {
@@ -48,7 +53,24 @@ export function handleControl(store: Store, request: ControlRequest, runtime?: L
   if (command === 'logs') return store.logs();
   if (command === 'health') {
     if (!context?.config) throw new Error('Health inspection requires configuration context.');
-    return inspectHealth(context.config, store);
+    const appHealth = context.appHealth?.();
+    return inspectHealth(context.config, store, appHealth !== undefined ? { apps: appHealth } : undefined);
+  }
+  if (command === 'tasks') {
+    if (sub === undefined || sub === 'list') {
+      if (rest.length > 0) throw new Error('Usage: tasks [list] | tasks cancel <thought|review|compaction>');
+      const appJobs = context?.appJobs?.();
+      return runtime ? runtime.inspectTasks(appJobs) : inspectOfflineTasks(store, appJobs);
+    }
+    if (sub === 'cancel') {
+      const target = rest[0];
+      if (!target || rest.length > 1 || !['thought', 'review', 'compaction'].includes(target)) {
+        throw new Error('Usage: tasks cancel <thought|review|compaction>');
+      }
+      if (!runtime) throw new Error('Task cancellation requires a running daemon.');
+      return runtime.cancelTask(target as KernelTaskTarget);
+    }
+    throw new Error('Usage: tasks [list] | tasks cancel <thought|review|compaction>');
   }
   if (command === 'backup') {
     if (!context?.config || !context.configPath) throw new Error('Backup requires configuration and configPath context.');

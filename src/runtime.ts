@@ -6,6 +6,105 @@ import { recordTime } from './record.js';
 import { waitFor } from './async.js';
 
 export interface FreeTimeView { now: number; heardAt: number; quietMs: number; lifeWakes: { at: number; freeTime: boolean }[]; plans: Wake[] }
+
+/** Duck-typed summary of an App background or periodic job (merged into kernel task snapshots). */
+export interface KernelAppJobSummary {
+  readonly instanceId: string;
+  readonly appId: string;
+  readonly kind: 'background' | 'every' | (string & {});
+  readonly label: string;
+  readonly running: boolean;
+  readonly runs: number;
+  readonly failures: number;
+  readonly lastStartedAt?: number;
+  readonly lastFinishedAt?: number;
+  readonly lastError?: string;
+}
+
+export type KernelTaskTarget = 'thought' | 'review' | 'compaction';
+
+export interface KernelTaskCancelResult {
+  target: KernelTaskTarget;
+  cancelled: boolean;
+}
+
+export interface KernelTaskNextWake {
+  id: string;
+  title: string;
+  kind: Wake['kind'];
+  dueAt: number;
+  rest: boolean;
+}
+
+export interface KernelTaskSnapshot {
+  checkedAt: string;
+  running: boolean;
+  paused: boolean;
+  lifeEnabled: boolean;
+  maintenance: boolean;
+  retryAfter: number | null;
+  thought: {
+    active: boolean;
+    startedAt: number | null;
+    streaming: boolean;
+  };
+  review: {
+    active: boolean;
+    kind: 'review' | 'revisit' | null;
+    startedAt: number | null;
+  };
+  compaction: {
+    active: boolean;
+    startedAt: number | null;
+  };
+  rest: {
+    resting: boolean;
+    restingSince: number | null;
+    nextWake: KernelTaskNextWake | null;
+  };
+  queue: {
+    waking: number;
+    ambient: number;
+    processing: number;
+  };
+  appJobs: KernelAppJobSummary[];
+}
+
+/** Build a kernel task snapshot directly from the store when no daemon runtime is attached. */
+export function inspectOfflineTasks(store: Store, appJobs?: readonly KernelAppJobSummary[], now = Date.now()): KernelTaskSnapshot {
+  const settings = store.settings();
+  const resting = store.resting(now);
+  const restingSince = resting ? store.setting<number | null>('restingSince', null) : null;
+  const pendingWakes = store.wakes().filter(wake => wake.status === 'pending' && (wake.kind !== 'life' || settings.lifeEnabled));
+  const restWake = resting ? pendingWakes.find(wake => wake.rest && wake.dueAt > now) : undefined;
+  const chosenWake = restWake ?? pendingWakes[0];
+  const nextWake: KernelTaskNextWake | null = chosenWake
+    ? { id: chosenWake.id, title: chosenWake.title, kind: chosenWake.kind, dueAt: chosenWake.dueAt, rest: Boolean(chosenWake.rest) }
+    : null;
+  const queueRow = store.db.prepare(`SELECT
+    sum(CASE WHEN status='pending' AND ambient_flag=0 THEN 1 ELSE 0 END) AS waking,
+    sum(CASE WHEN status='pending' AND ambient_flag=1 THEN 1 ELSE 0 END) AS ambient,
+    sum(CASE WHEN status='processing' THEN 1 ELSE 0 END) AS processing
+    FROM events WHERE status IN ('pending', 'processing')`).get()!;
+  return {
+    checkedAt: new Date(now).toISOString(),
+    running: false,
+    paused: settings.paused,
+    lifeEnabled: settings.lifeEnabled,
+    maintenance: false,
+    retryAfter: null,
+    thought: { active: false, startedAt: null, streaming: false },
+    review: { active: false, kind: null, startedAt: null },
+    compaction: { active: false, startedAt: null },
+    rest: { resting, restingSince, nextWake },
+    queue: {
+      waking: Number(queueRow.waking ?? 0),
+      ambient: Number(queueRow.ambient ?? 0),
+      processing: Number(queueRow.processing ?? 0),
+    },
+    appJobs: appJobs ? appJobs.map(job => ({ ...job })) : [],
+  };
+}
 /** A quiet stretch offers free time unless the digital life rests, another life wake is near, or the day's free time is spent (ADR-0015). */
 export function freeTimeDue({ now, heardAt, quietMs, lifeWakes, plans }: FreeTimeView, { gapMs, perDay }: Config['life']['freeTime']): boolean {
   if (now - heardAt < quietMs || plans.some(wake => wake.rest && wake.status === 'pending')) return false;
@@ -43,6 +142,9 @@ export class LifeRuntime {
   private consolidating?: Promise<void>;
   private consolidationGeneration = -1;
   private consolidated = false;
+  private activeThought?: { startedAt: number; cancelled: boolean };
+  private activeReview?: { kind: 'review' | 'revisit'; startedAt: number; cancelled: boolean };
+  private activeCompaction?: { startedAt: number; cancelled: boolean };
   private settledAt = 0;
   private ticking = false;
   private retryAfter = 0;
@@ -79,7 +181,7 @@ export class LifeRuntime {
     try {
       const settings = this.store.settings();
       if (settings.paused || (this.work && settings.generation !== this.brain.thought.generation)
-        || (this.consolidating && settings.generation !== this.consolidationGeneration)) this.brain.abort();
+        || (this.consolidating && !this.activeCompaction?.cancelled && settings.generation !== this.consolidationGeneration)) this.brain.abort();
       if (settings.paused || (this.reviewing && settings.generation !== this.reviewer!.thought.generation)) this.reviewer?.abort();
       if (settings.paused) return;
       const now = Date.now();
@@ -115,15 +217,21 @@ export class LifeRuntime {
           this.store.log('runtime_error', { message: errorText(error) }); this.store.releaseBatch(observation.batchId);
         });
       } else {
+        const thoughtState = { startedAt: Date.now(), cancelled: false };
+        this.activeThought = thoughtState;
         const timeout = this.config.limits.runTimeoutMs === null ? undefined : setTimeout(() => this.brain.abort(), this.config.limits.runTimeoutMs);
         this.work = this.brain.run(observation).catch(error => {
           // A thought the operator's change ended did not fail: its events are observed again at once, with nothing to wait out.
           const now = this.store.settings();
-          if (now.paused || now.generation !== settings.generation) { this.store.log('thought_interrupted', { message: errorText(error) }); return; }
+          if (thoughtState.cancelled || now.paused || now.generation !== settings.generation) {
+            this.store.log('thought_interrupted', { message: errorText(error), ...(thoughtState.cancelled ? { reason: 'task_cancelled' } : {}) });
+            return;
+          }
           this.store.log('thought_error', { message: errorText(error) }); this.retryAfter = Date.now() + 30_000;
         }).finally(() => {
           if (timeout !== undefined) clearTimeout(timeout);
           this.store.releaseClaims(); this.work = undefined;
+          if (this.activeThought === thoughtState) this.activeThought = undefined;
           this.settledAt = Date.now(); this.consolidated = false;
         });
       }
@@ -156,7 +264,7 @@ export class LifeRuntime {
     this.store.setSetting('reflectionWatermark', count);
     this.store.setSetting('notedReviewedAt', now);
     this.store.setSetting('lastReviewAt', now);
-    if (event) this.review(reviewer, event);
+    if (event) this.review(reviewer, event, 'review');
   }
   /**
    * Going back over old memories is done once (ADR-0028): batch follows batch in any quiet moment with no review under way, and
@@ -180,14 +288,19 @@ export class LifeRuntime {
     const text = `Time to go back over memories you wrote a while ago, apart from your conversations: new messages go to them as usual, and nothing you do here reaches anyone. A memory is written in the moment, before you know what will matter. It may tell several things at once, hold something you got wrong, or have in it something lasting about a person that you have since stopped keeping. Going back with the record beside it is how you find out. For each memory below, read it with recall and its id, and read the chat it rests on with read_chat_record from the time given. Then leave it as you would want to find it later. Where the record shows something other than what it says, correct it, keeping who said what, and in what order, as the record has it. Where it tells several separate things, keep each one worth keeping as an experience of its own, under a title that names it and with the events of that thing as its sources, which a review always gives, never the memory it came from: supersede the old memory with one of them, write the others as new, and let go of what is not worth keeping. Where it holds something lasting that you do not already keep, save that as an entry about the person or the group: who a nickname or a running joke means, where someone lives or studies, what someone asked of you, what you told someone about yourself, how a group does things. Say the lasting thing itself in a sentence, one thing to an entry. The occasion stays in the experience, and one occasion shows what happened once, not what someone always does. runtime_data shows what you already keep about the people and chats concerned. A memory that is right and tells one thing needs nothing. The record is what happened: what it does not show stays unknown, and what you felt is yours to keep.\nMemories to go back over:\n${listed}`;
     const ids = due.map(({ memory }) => memory.id);
     const event = this.store.receive({ key: `revisit:${now}`, kind: 'memory_maintenance', at: now, text, payload: { revisit: ids, backlog: due.flatMap(({ spans }) => spans.map(span => ({ conversation: span.conversation, since: span.from, until: span.to }))) } }, true);
-    if (event) this.review(reviewer, event, () => { this.store.markRevisited(ids); this.store.log('revisit_finished', { memories: ids }); this.revisitAfter = 0; });
+    if (event) this.review(reviewer, event, 'revisit', () => { this.store.markRevisited(ids); this.store.log('revisit_finished', { memories: ids }); this.revisitAfter = 0; });
   }
   /** Run one review beside the thoughts. What it read and saved before stopping stays; the next reads on from there. */
-  private review(reviewer: Brain, event: EnvironmentEvent, finished?: () => void) {
+  private review(reviewer: Brain, event: EnvironmentEvent, kind: 'review' | 'revisit', finished?: () => void) {
+    const reviewState = { kind, startedAt: Date.now(), cancelled: false };
+    this.activeReview = reviewState;
     const timeout = this.config.limits.runTimeoutMs === null ? undefined : setTimeout(() => reviewer.abort(), this.config.limits.runTimeoutMs);
-    this.reviewing = reviewer.review({ batchId: `review:${event.id}`, events: [event] }).then(finished).catch(error => { this.store.log('review_stopped', { message: errorText(error) }); }).finally(() => {
+    this.reviewing = reviewer.review({ batchId: `review:${event.id}`, events: [event] }).then(finished).catch(error => {
+      this.store.log('review_stopped', { message: errorText(error), ...(reviewState.cancelled ? { reason: 'task_cancelled' } : {}) });
+    }).finally(() => {
       if (timeout !== undefined) clearTimeout(timeout);
       this.reviewing = undefined;
+      if (this.activeReview === reviewState) this.activeReview = undefined;
       // What it handed on comes to the conversations together, so revisions that one plan cites start one thought rather than one each.
       try { this.store.noticeRevisions(reviewer.thought.handedOn ?? []); } catch (error) { this.store.log('runtime_error', { message: errorText(error) }); }
     });
@@ -242,10 +355,73 @@ export class LifeRuntime {
   }
   /** Compact an oversized working context once per idle period, so a later observation does not wait for it. */
   private consolidate() {
+    const compactionState = { startedAt: Date.now(), cancelled: false };
     this.consolidated = true; this.consolidationGeneration = this.store.settings().generation;
-    this.consolidating = this.brain.consolidate().catch(error => { this.store.log('consolidation_stopped', { message: errorText(error) }); }).finally(() => {
+    this.activeCompaction = compactionState;
+    this.consolidating = this.brain.consolidate().catch(error => {
+      this.store.log('consolidation_stopped', { message: errorText(error), ...(compactionState.cancelled ? { reason: 'task_cancelled' } : {}) });
+    }).finally(() => {
       this.consolidating = undefined;
+      if (this.activeCompaction === compactionState) this.activeCompaction = undefined;
     });
+  }
+  /** Inspect active kernel tasks, rest state, event queue, and optional App background jobs. */
+  inspectTasks(appJobs?: readonly KernelAppJobSummary[], now = Date.now()): KernelTaskSnapshot {
+    const base = inspectOfflineTasks(this.store, appJobs, now);
+    const thoughtActive = Boolean(this.work || this.activeThought);
+    const reviewActive = Boolean(this.reviewing || this.activeReview);
+    const compactionActive = Boolean(this.consolidating || this.activeCompaction);
+    return {
+      ...base,
+      running: this.started && !this.stopped,
+      maintenance: this.maintenance,
+      retryAfter: this.retryAfter > now ? this.retryAfter : null,
+      thought: {
+        active: thoughtActive,
+        startedAt: thoughtActive ? (this.activeThought?.startedAt ?? null) : null,
+        streaming: thoughtActive && this.brain.streaming,
+      },
+      review: {
+        active: reviewActive,
+        kind: reviewActive ? (this.activeReview?.kind ?? null) : null,
+        startedAt: reviewActive ? (this.activeReview?.startedAt ?? null) : null,
+      },
+      compaction: {
+        active: compactionActive,
+        startedAt: compactionActive ? (this.activeCompaction?.startedAt ?? null) : null,
+      },
+    };
+  }
+  /** Administrative cancellation of one active kernel task (ADR-0003). Never marks unknown actions failed (ADR-0008). */
+  cancelTask(target: KernelTaskTarget): KernelTaskCancelResult {
+    if (target === 'thought') {
+      if (!this.work && !this.activeThought) return { target, cancelled: false };
+      if (this.activeThought) this.activeThought.cancelled = true;
+      this.brain.abort();
+      this.store.log('control', { command: 'tasks.cancel', target });
+      return { target, cancelled: true };
+    }
+    if (target === 'review') {
+      if ((!this.reviewing && !this.activeReview) || !this.reviewer) return { target, cancelled: false };
+      if (this.activeReview) this.activeReview.cancelled = true;
+      this.reviewer.abort();
+      this.store.log('control', { command: 'tasks.cancel', target });
+      return { target, cancelled: true };
+    }
+    if (target === 'compaction') {
+      if (!this.consolidating && !this.activeCompaction) return { target, cancelled: false };
+      if (this.activeCompaction) this.activeCompaction.cancelled = true;
+      const brain = this.brain as Brain & { cancelCompaction?: () => void };
+      if (typeof brain.cancelCompaction === 'function') {
+        brain.cancelCompaction();
+      } else {
+        if (this.activeThought) this.activeThought.cancelled = true;
+        this.brain.abort();
+      }
+      this.store.log('control', { command: 'tasks.cancel', target });
+      return { target, cancelled: true };
+    }
+    throw new Error(`Unknown task target: ${String(target)}. Use thought, review, or compaction.`);
   }
   async idle() { await this.work; await this.steering; await this.reviewing; await this.consolidating; }
   /** Perception writes directly to the store. Only dispatch pauses while both brains and housekeeping drain. */
