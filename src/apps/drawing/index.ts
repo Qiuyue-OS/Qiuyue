@@ -520,7 +520,7 @@ export class Drawings {
     const refLine = references?.length ? `\nReferenced images: ${references.map(formatReference).join('; ')}` : '';
     const text =
       failure === undefined
-        ? `Your generated image ${id} is ready; it follows as an image. Its description was: ${prompt}${refLine}\nTo send or use it, put ${id} where an image file goes: the file of an image segment in send_group_msg or send_private_msg, an entry of images in send_qzone_msg, or the file of add_custom_face.`
+        ? `Your generated image ${id} is ready; it follows as an image. Its description was: ${prompt}${refLine}\nTo send or use it, pass ${id} wherever an installed app accepts an image reference or file attachment.`
         : `Your image ${id} could not be generated: ${failure}\nIts description was: ${prompt}${refLine}`;
     const data = {
       drawingId: id,
@@ -684,7 +684,7 @@ const referenceImageSchema: JsonSchema = {
       type: 'string',
       minLength: 1,
       maxLength: 2000,
-      description: 'Exact image URL present in event, such as a Qzone post, note, or sticker detail',
+      description: 'Exact image URL present in event, such as a feed post, webpage, note, or sticker detail',
     },
   },
 };

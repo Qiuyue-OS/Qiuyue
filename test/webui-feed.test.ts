@@ -9,11 +9,12 @@ import { Monitor } from '../src/monitor.js';
 const chatProjectors = [discordDisplayProjector, telegramDisplayProjector];
 import { Store } from '../src/store.js';
 import { config } from './helpers.js';
-import { feedItems as browserFeedItems, presentItem as browserPresentItem, imageUrl } from '../src/webui/public/feed-model.js';
+import { feedItems as browserFeedItems, getIdentityName, presentItem as browserPresentItem, imageUrl, setIdentityName } from '../src/webui/public/feed-model.js';
+import { setLang } from '../src/webui/public/lib.js';
 
 // The page's modules are plain JavaScript; what they return is asserted below, not typed.
 const feedItems = browserFeedItems as (records: unknown[], options?: Record<string, unknown>) => any[];
-const presentItem = browserPresentItem as (item: unknown) => any;
+const presentItem = browserPresentItem as (item: unknown, options?: Record<string, unknown>) => any;
 
 const item = (overrides: Record<string, unknown> = {}) => ({ id: 'event', at: 100, type: 'environment', title: 'Received', text: 'Hello', eventKind: 'message', state: 'processed', ...overrides });
 
@@ -192,4 +193,34 @@ test('Telegram incoming and outgoing messages project through adapter display ho
     assert.equal(customItem.message?.parts[2]?.url, undefined);
     assert.equal(customItem.message?.parts[3]?.url, '/api/gallery/drawing%3Aabc-123/image');
   } finally { monitor.close(); store.close(); }
+});
+
+test('outgoing messages in feed-model use configured resident display name or neutral fallback instead of hardcoded character name', () => {
+  const outgoingAction = item({ type: 'action', title: 'discord_main__createMessage', text: '{"content":"Hello"}', eventKind: undefined, state: 'success' });
+  const prevDocument = (globalThis as Record<string, unknown>).document;
+  (globalThis as Record<string, unknown>).document = { documentElement: { lang: 'en' } };
+  try {
+    setIdentityName('');
+    setLang('en');
+    assert.equal(getIdentityName(), 'Digital Life');
+    assert.equal(presentItem(outgoingAction).title, 'Digital Life');
+
+    setLang('zh');
+    assert.equal(getIdentityName(), '数字生命');
+    assert.equal(presentItem(outgoingAction).title, '数字生命');
+
+    setIdentityName('Lin Cheng');
+    assert.equal(getIdentityName(), 'Lin Cheng');
+    assert.equal(presentItem(outgoingAction).title, 'Lin Cheng');
+    assert.equal(feedItems([outgoingAction])[0].title, 'Lin Cheng');
+
+    // Per-call override takes precedence over module state.
+    assert.equal(presentItem(outgoingAction, { identityName: '林澄' }).title, '林澄');
+    assert.equal(feedItems([outgoingAction], { identityName: '林澄' })[0].title, '林澄');
+  } finally {
+    setIdentityName('');
+    setLang('en');
+    if (prevDocument === undefined) delete (globalThis as Record<string, unknown>).document;
+    else (globalThis as Record<string, unknown>).document = prevDocument;
+  }
 });

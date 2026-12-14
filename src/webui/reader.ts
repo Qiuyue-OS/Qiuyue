@@ -480,7 +480,7 @@ export class LifeReader {
     }, { items: [], total: 0, nextOffset: null, countsByKind: {}, activeTotal: 0, historicalTotal: 0, scopes: [] });
   }
 
-  /** Diary timeline of Qiuyue's `note` memories, ordered newest first with lightweight source previews. */
+  /** Diary timeline of the digital life's `note` memories, ordered newest first with lightweight source previews. */
   diary(query: DiaryQuery = {}) {
     return this.read(db => {
       const includeFiction = query.includeFiction !== false;

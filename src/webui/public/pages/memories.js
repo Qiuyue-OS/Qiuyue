@@ -19,7 +19,8 @@ function FoldedMarkdown({ text, limit = 560 }) {
   `;
 }
 
-function DiaryTimeline({ onInspect, onAction, version }) {
+function DiaryTimeline({ onInspect, onAction, version, identityName }) {
+  const residentName = identityName || t('Digital Life', '数字生命');
   const [query, setQuery] = useState('');
   const [search, setSearch] = useState('');
   const [includeFiction, setIncludeFiction] = useState(true);
@@ -73,8 +74,8 @@ function DiaryTimeline({ onInspect, onAction, version }) {
     ${!data ? html`<${Loading} state=${state} />` : !data.items.length ? html`
       <${Card}>
         <${EmptyState} icon=${html`<${Icon} name="diary" />`}
-          title=${search ? t('No matching diary entries', '没有找到匹配的日记') : t('Her journal is quiet so far', '她的日记本暂时还是空白')}
-          description=${search ? t('Try another keyword or include historical revisions.', '换个关键词，或勾选包含历史版本。') : t('Long-form reflections and notes Qiuyue writes for herself will gather here chronologically.', '秋月写下的长篇日记与随笔，会按时间顺序收纳在这里。')} />
+          title=${search ? t('No matching diary entries', '没有找到匹配的日记') : t('The journal is quiet so far', '日记本暂时还是空白')}
+          description=${search ? t('Try another keyword or include historical revisions.', '换个关键词，或勾选包含历史版本。') : t(`Long-form reflections and notes written by ${residentName} will gather here chronologically.`, `${residentName}写下的长篇日记与随笔，会按时间顺序收纳在这里。`)} />
       <//>` : html`
       <div class="diary-timeline">
         ${grouped.map(([day, entries]) => html`
@@ -127,7 +128,8 @@ function DiaryTimeline({ onInspect, onAction, version }) {
   </div>`;
 }
 
-function PeopleDirectory({ onInspect, onAction, onCaptureReplay, onChanged, daemonRunning, version }) {
+function PeopleDirectory({ onInspect, onAction, onCaptureReplay, onChanged, daemonRunning, version, identityName }) {
+  const residentName = identityName || t('Digital Life', '数字生命');
   const [query, setQuery] = useState('');
   const [selectedRef, setSelectedRef] = useState(null);
   const [linkTarget, setLinkTarget] = useState('');
@@ -189,7 +191,7 @@ function PeopleDirectory({ onInspect, onAction, onCaptureReplay, onChanged, daem
       ${!directory.data ? html`<${Loading} state=${directory} />` : !people.length ? html`
         <${EmptyState} compact icon=${html`<${Icon} name="people" />`}
           title=${t('No people found', '没有找到人物')}
-          description=${t('Impressions and social interactions from chats appear here automatically.', '聊天互动与她对大家的印象会自动汇总到这里。')} />` : html`
+          description=${t('Impressions and social interactions from chats appear here automatically.', '聊天互动与对大家的印象会自动汇总到这里。')} />` : html`
         <div class="people-items" role="listbox" aria-label=${t('People directory', '人物列表')}>
           ${people.map(person => {
             const capRatio = person.scopeCharsLimit ? Math.min(1, person.scopeCharsUsed / person.scopeCharsLimit) : 0;
@@ -216,7 +218,7 @@ function PeopleDirectory({ onInspect, onAction, onCaptureReplay, onChanged, daem
     </aside>
 
     <section class="people-detail-panel stack">
-      ${!selectedRef ? html`<${Card}><${EmptyState} icon=${html`<${Icon} name="people" />`} title=${t('Select a person', '选择一位人物')} description=${t('Inspect impressions, folded index titles, related experiences, and recent conversations.', '查看秋月对 TA 的印象、折叠索引、相关经历与近期互动。')} /><//>`
+      ${!selectedRef ? html`<${Card}><${EmptyState} icon=${html`<${Icon} name="people" />`} title=${t('Select a person', '选择一位人物')} description=${t(`Inspect ${residentName}'s impressions, folded index titles, related experiences, and recent conversations.`, `查看${residentName}对 TA 的印象、折叠索引、相关经历与近期互动。`)} /><//>`
         : !profile ? html`<${Loading} state=${detail} />` : html`
         <${Card} class="person-hero-card">
           <div class="person-hero">
@@ -497,16 +499,18 @@ export function MemoriesPage({ overview, subtab }) {
   const openAction = (type, entry) => { setInspectId(null); setActionDialog({ type, entry }); };
   const finishAction = () => { setActionDialog(null); bump(); };
 
+  const identityName = overview?.identityName || t('Digital Life', '数字生命');
+
   return html`
     <${PageHeader} title=${t('Memories & people', '记忆与人物')} eyebrow="MEMORY ARCHIVE"
-      description=${t('Read her journal, browse the people she knows, and inspect provenance across every active or historical memory.', '翻阅她的日记随笔、查看她认识的朋友，并按溯源链检索每一条生效与历史记忆。')} />
+      description=${t('Read the journal, browse known people, and inspect provenance across every active or historical memory.', '翻阅日记随笔、查看认识的朋友，并按溯源链检索每一条生效与历史记忆。')} />
     <${Tabs} value=${tab} onChange=${setTab} tabs=${[
       ['diary', t('Diary timeline', '日记时间轴')],
       ['people', t('People & impressions', '人物与印象')],
       ['all', t('All memories', '全部记忆')],
     ]} />
-    ${tab === 'diary' ? html`<${DiaryTimeline} onInspect=${setInspectId} onAction=${openAction} version=${version} />` : null}
-    ${tab === 'people' ? html`<${PeopleDirectory} onInspect=${setInspectId} onAction=${openAction} onCaptureReplay=${setReplaySeed} onChanged=${bump} daemonRunning=${Boolean(overview?.daemon?.running)} version=${version} />` : null}
+    ${tab === 'diary' ? html`<${DiaryTimeline} onInspect=${setInspectId} onAction=${openAction} version=${version} identityName=${identityName} />` : null}
+    ${tab === 'people' ? html`<${PeopleDirectory} onInspect=${setInspectId} onAction=${openAction} onCaptureReplay=${setReplaySeed} onChanged=${bump} daemonRunning=${Boolean(overview?.daemon?.running)} version=${version} identityName=${identityName} />` : null}
     ${tab === 'all' ? html`<${AllMemoriesExplorer} onInspect=${setInspectId} onAction=${openAction} version=${version} />` : null}
 
     ${inspectId ? html`<${MemoryDetailModal} id=${inspectId} onClose=${() => setInspectId(null)} onSelectMemory=${setInspectId} onAction=${openAction} />` : null}

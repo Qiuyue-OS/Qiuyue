@@ -81,7 +81,7 @@ test('completed conversations keep received and sent content visible while tool 
     const text = () => timeline.render(80).map(plainText).join('\n');
     assert.match(text(), /qq:900:group:100 \/ 阿岚/);
     assert.match(text(), /今晚还练琴吗？/);
-    assert.match(text(), /Qiuyue → qq:900:group:100.*Sent/);
+    assert.match(text(), /Digital Life → qq:900:group:100.*Sent/);
     assert.match(text(), /练呀，今天练后半段。\[Image\]/);
     assert.ok(!text().includes('RAW_TOOL_RESULT'));
     assert.ok(!text().includes('MODEL_TEXT_NOT_SENT'));
@@ -91,9 +91,13 @@ test('completed conversations keep received and sent content visible while tool 
     const output = [...model.items.values()].find(item => item.type === 'assistant')!;
     model.toggle(output.id); assert.match(text(), /MODEL_TEXT_NOT_SENT/);
     model.expanded.clear(); assert.match(text(), /练呀，今天练后半段。/);
+    // Configured resident display name replaces the neutral fallback on outgoing actions.
+    model.identityName = 'Lin Cheng';
+    assert.match(text(), /Lin Cheng → qq:900:group:100.*Sent/);
+    model.identityName = undefined;
     // Reconstructing history after a daemon restart still uses the confirmed action, not tool output.
     const restarted = new Monitor(config(), store);
-    try { model.apply(restarted.snapshot()); assert.match(text(), /Qiuyue → qq:900:group:100.*Sent/); assert.match(text(), /练呀，今天练后半段。/); }
+    try { model.apply(restarted.snapshot()); assert.match(text(), /Digital Life → qq:900:group:100.*Sent/); assert.match(text(), /练呀，今天练后半段。/); }
     finally { restarted.close(); }
   } finally { monitor.close(); store.close(); }
 });
@@ -187,7 +191,7 @@ test('conversation view keeps triggers, queued observations, tool details and un
     release.resolve(); await running; model.apply(monitor.snapshot());
     rendered = text();
     assert.match(rendered, /1 unknown/);
-    assert.match(rendered, /Qiuyue → qq:900:group:100.*Unknown/);
+    assert.match(rendered, /Digital Life → qq:900:group:100.*Unknown/);
     assert.match(rendered, /VISIBLE_MESSAGE_BODY/);
     assert.ok(!rendered.includes('MODEL_OUTPUT_NOT_SENT'));
     assert.ok(!rendered.includes('"group_id"'));
@@ -244,9 +248,10 @@ test('interactive TUI scrolls, follows output, confirms controls and detaches wi
   const store = new Store(':memory:'); const monitor = new Monitor(config(), store);
   const server = await serveControl(path, request => handleControl(store, request), monitor);
   const terminal = new TestTerminal();
-  const session = createTui(path, terminal);
+  const session = createTui(path, terminal, { identityName: 'Lin Cheng' });
   try {
     await waitFor(() => session.model.connected, 'TUI connection');
+    await waitFor(() => session.tui.getScreenLines().some(line => plainText(line).includes('Qiuyue OS') && plainText(line).includes('Lin Cheng')), 'Qiuyue OS header with resident name');
     store.log('connection_opened', {});
     for (let index = 0; index < 35; index++) { event(store, `Message ${index}`, 100); store.acknowledge(store.claim(1)!.batchId); }
     monitor.flush();
@@ -310,6 +315,7 @@ test('interface language defaults to English and supports Chinese for monitoring
         assert.ok(snapshot.items.some(item => item.title.includes(title!)));
         const model = new DisplayModel(); model.apply(snapshot);
         assert.ok(model.note.includes(note!));
+        assert.equal(model.residentName, language === 'zh' ? '数字生命' : 'Digital Life');
         assert.ok(new Timeline(model).render(100).some(line => plainText(line).includes(state!)));
         const preview = handleControl(store, { args: ['memory', 'forget', [...model.items.keys()][0]!] }) as { message: string };
         assert.match(preview.message, language === 'zh' ? /此操作/ : /This also deletes/);

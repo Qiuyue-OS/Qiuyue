@@ -3,6 +3,14 @@ import { api, Card, ConfigField, failed, html, Loading, PageHeader, SaveBar, t, 
 
 /** The configuration sections that have no page of their own; apps, accounts, and model endpoints live on theirs. */
 const sections = () => [
+  ['identity', t('Identity', '主体身份'), [
+    {
+      path: 'identity.name',
+      label: t('Display name', '数字生命显示名'),
+      placeholder: t('Digital Life', '数字生命'),
+      help: t('Display name shown for this digital life in WebUI and TUI (at most 80 characters). Leave empty for the default label; core persona stays in personaFile.', '用于在 WebUI 与 TUI 中展示当前数字生命的名称（最多 80 字）。留空则使用默认称呼；核心人设仍在人格文件中维护。'),
+    },
+  ]],
   ['apps', t('Apps runtime', '应用运行目录'), [
     { path: 'appsDirectory', label: t('External apps directory', '外部应用目录'), placeholder: 'apps', help: t('Directory containing operator-installed external apps (each in apps/<appId>/ with app.json, optional catalog.json, and index.mjs).', '存放外部应用包的目录（每个应用位于 apps/<appId>/，含 app.json、可选 catalog.json 与 index.mjs）。') },
     { path: 'appsDataDirectory', label: t('App data directory', '应用数据目录'), placeholder: 'data/apps', help: t('Base directory for per-instance isolated storage (data/apps/<instanceId>/).', '各应用实例的隔离数据根目录（按实例存放在 data/apps/<instanceId>/）。') },
@@ -108,10 +116,10 @@ function RawEditor({ form }) {
   <//>`;
 }
 
-export function ConfigPage() {
+export function ConfigPage({ refresh }) {
   const form = useConfigDraft();
   const [tab, setTab] = useState('form');
-  const [section, setSection] = useState('apps');
+  const [section, setSection] = useState('identity');
   if (!form.state.data) return html`<${Loading} state=${form.state} />`;
   const all = sections();
   return html`
@@ -140,5 +148,5 @@ export function ConfigPage() {
       <div>${all.map(([id, title, fields]) => html`<section key=${id} hidden=${section !== id}><${Card} title=${title}><div class="fields">${[...fields].sort((a, b) => Number(b.type === 'bool') - Number(a.type === 'bool')).map(field => html`<${ConfigField} key=${field.path} form=${form} ...${field} />`)}</div><//></section>`)}</div>
     </div>
     <div hidden=${Boolean(form.raw) && tab !== 'raw'}><${RawEditor} form=${form} /></div>
-    <${SaveBar} form=${form} />`;
+    <${SaveBar} form=${form} onSaved=${() => refresh?.()} />`;
 }

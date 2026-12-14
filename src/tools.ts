@@ -59,7 +59,7 @@ export function createTools(config: Config, store: Store, context: () => Thought
   const withPlugins = plugins.bind(runtime);
   const builtins: AgentTool[] = [
     {
-      name: 'view_event_image', label: 'view_event_image', description: 'View an image in an original event. Use index (starting at 0) for an image in a message, or index 0 for a generated image in a drawing event; use url for an image URL in any other event, such as a Qzone post in a tool result. Specify exactly one. Only read an image URL actually present in that event.',
+      name: 'view_event_image', label: 'view_event_image', description: 'View an image in an original event. Use index (starting at 0) for an image in a message, or index 0 for a generated image in a drawing event; use url for an image URL in any other event, such as a feed post or webpage in a tool result. Specify exactly one. Only read an image URL actually present in that event.',
       parameters: Type.Object({ id: string('Event ID', 100), index: Type.Optional(Type.Integer({ minimum: 0 })), url: Type.Optional(string('Image URL as it appears in the event', 2000)) }), replay: 'never', executionMode: 'sequential',
       execute: async (_callId, args: any, signal) => {
         ensureCurrent(store, context(), signal);
@@ -112,7 +112,7 @@ export function createTools(config: Config, store: Store, context: () => Thought
       const text = JSON.stringify(event); const offset = args.offset ?? 0;
       return { id: event.id, text: text.slice(offset, offset + 8000), nextOffset: offset + 8000 < text.length ? offset + 8000 : null };
     }),
-    tool('recall', `Search for long-term understandings, important experiences, or personal notes${recall ? ', by meaning and by exact words such as names or QQ numbers' : ''}; historical versions are available. Or read without searching: id reads one memory in full, such as one runtime_data lists by title, and scope reads everything you keep in one place, person:<canonical person ref> for all you know of someone.`, Type.Object({ query: Type.Optional(Type.String({ maxLength: 500 })), id: Type.Optional(string('ID of one memory to read in full', 100)), scope: Type.Optional(string('person:<canonical person ref>, conversation:<canonical conversation ref>, or global', 1024)), subjects: Type.Optional(Type.Array(Type.String())), historical: Type.Optional(Type.Boolean()) }), async (args, signal) => {
+    tool('recall', `Search for long-term understandings, important experiences, or personal notes${recall ? ', by meaning and by exact words such as names, handles, or account IDs' : ''}; historical versions are available. Or read without searching: id reads one memory in full, such as one runtime_data lists by title, and scope reads everything you keep in one place, person:<canonical person ref> for all you know of someone.`, Type.Object({ query: Type.Optional(Type.String({ maxLength: 500 })), id: Type.Optional(string('ID of one memory to read in full', 100)), scope: Type.Optional(string('person:<canonical person ref>, conversation:<canonical conversation ref>, or global', 1024)), subjects: Type.Optional(Type.Array(Type.String())), historical: Type.Optional(Type.Boolean()) }), async (args, signal) => {
       const one = args.id ? store.memory(args.id) : undefined;
       if (args.id && !one) throw new Error('That memory does not exist or has been forgotten.');
       if (!args.id && !args.scope && !args.query?.trim()) throw new Error('Give a query to search for, an id to read, or a scope to read.');
@@ -189,8 +189,8 @@ export function createTools(config: Config, store: Store, context: () => Thought
       at: string('ISO time with timezone, for example 2026-10-28T09:00:00+08:00', 100),
       rest: Type.Optional(Type.Boolean({ description: 'You rest until this activity, as when going to sleep or taking a nap: no free-time wake comes before it, and group chat reaches you only where someone mentions, replies to, or pokes you, or matches watch' })),
       watch: Type.Optional(Type.Object({
-        people: Type.Optional(Type.Array(string('Canonical person reference (e.g. qq:user:12345)', 256), { maxItems: 10 })),
-        conversations: Type.Optional(Type.Array(string('Canonical conversation reference (e.g. qq:900:group:100)', 512), { maxItems: 10 })),
+        people: Type.Optional(Type.Array(string('Canonical person reference (format <platform>:user:<id>)', 256), { maxItems: 10 })),
+        conversations: Type.Optional(Type.Array(string('Canonical conversation reference (format <platform>:<account>:<type>:<id>)', 512), { maxItems: 10 })),
         keywords: Type.Optional(Type.Array(string('Case-insensitive keyword or phrase to wake early for', 60), { maxItems: 10 })),
       }, { description: 'Optional conditional wake rules while rest=true: wake early when an incoming non-own event matches any listed person, conversation, or keyword' })),
     }), args => {

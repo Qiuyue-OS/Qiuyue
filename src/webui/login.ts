@@ -7,14 +7,14 @@ export function loginPage(failed: boolean, tokenEnv: string) {
 <html lang="${ui('en', 'zh')}">
 <head>
   <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>${ui('Sign in · Qiuyue', '登录 · 秋月管理')}</title>
+  <title>${ui('Sign in · Qiuyue OS', '登录 · 秋月 OS')}</title>
   <link rel="icon" type="image/svg+xml" href="/app/favicon.svg">
   <link rel="stylesheet" href="/app/style.css">
   <script type="module" src="/app/login.js"></script>
 </head>
 <body class="login-page">
   <header class="login-header">
-    <div class="login-brand"><span class="login-brand-mark" aria-hidden="true">☾</span><div>${ui('Qiuyue', '秋月')}<small>DIGITAL LIFE</small></div></div>
+    <div class="login-brand"><span class="login-brand-mark" aria-hidden="true">☾</span><div>${ui('Qiuyue OS', '秋月 OS')}<small>DIGITAL LIFE OS</small></div></div>
     <span class="login-header-label">${ui('Management', '管理入口')}</span>
   </header>
   <main class="login-main">
@@ -22,15 +22,15 @@ export function loginPage(failed: boolean, tokenEnv: string) {
       <section class="login-scene" aria-labelledby="login-scene-title">
         <div class="eyebrow">A SPACE FOR EVERYDAY LIFE</div>
         <div class="login-illustration" aria-hidden="true"><div class="login-orbit"></div><div class="login-orbit inner"></div><div class="login-moon"></div><span class="login-star star-one">✦</span><span class="login-star star-two">✧</span><i class="login-satellite"></i></div>
-        <div class="login-scene-copy"><h2 id="login-scene-title">${ui('A familiar place.<br>A continuing life.', '与秋月的日常，<br>从这里继续。')}</h2>
-          <p>${ui('Follow her days, shape her world,<br>and make room for what comes next.', '看看她的近况，调整生活的细节，<br>也为新的故事留一点空间。')}</p>
+        <div class="login-scene-copy"><h2 id="login-scene-title">${ui('A familiar place.<br>A continuing life.', '与数字生命的日常，<br>从这里继续。')}</h2>
+          <p>${ui('Follow a continuing life, shape its world,<br>and make room for what comes next.', '看看近况，调整生活的细节，<br>也为新的故事留一点空间。')}</p>
         </div>
         <div class="login-scene-foot">${ui('Live · Memories · Analytics · Workbench · Models', '动态 · 记忆 · 分析 · 工作台 · 模型')}</div>
       </section>
       <section class="login-panel" aria-labelledby="login-title">
         <div class="eyebrow">WELCOME BACK</div>
-        <h1 id="login-title">${ui('Sign in to Qiuyue', '登录管理台')}</h1>
-        <p class="login-intro">${ui('Enter your access token to continue.', '使用访问令牌，进入秋月的管理空间。')}</p>
+        <h1 id="login-title">${ui('Sign in to Qiuyue OS', '登录秋月 OS')}</h1>
+        <p class="login-intro">${ui('Enter your access token to continue.', '使用访问令牌，进入数字生命管理空间。')}</p>
         <form action="/login" method="post" class="login-form">
           <label for="login-token">${ui('Access token', '访问令牌')}</label>
           <div class="login-token-wrap"><input id="login-token" name="token" type="password" autocomplete="current-password" required maxlength="4096" spellcheck="false" autocapitalize="none" placeholder="${ui('Paste your access token', '粘贴你的访问令牌')}" aria-invalid="${failed}" aria-describedby="login-token-hint${failed ? ' login-error' : ''}">
@@ -49,6 +49,6 @@ export function loginPage(failed: boolean, tokenEnv: string) {
       </section>
     </div>
   </main>
-  <footer class="login-footer">QIUYUE <span aria-hidden="true">/</span> ${ui('A digital life, day by day.', '日常有续，故事未完。')}</footer>
+  <footer class="login-footer">QIUYUE OS <span aria-hidden="true">/</span> ${ui('A digital life, day by day.', '日常有续，故事未完。')}</footer>
 </body></html>`;
 }

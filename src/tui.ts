@@ -74,6 +74,7 @@ const markdownTheme = (theme: TuiTheme): MarkdownTheme => ({
 /** The same packet reducer is used for snapshots, live updates and reconnect replay. */
 export class DisplayModel {
   readonly theme = new TuiTheme();
+  identityName?: string;
   items = new Map<string, DisplayItem>();
   status?: DisplayStatus;
   connected = false;
@@ -85,14 +86,27 @@ export class DisplayModel {
   unseen = 0;
   showDetails = false;
   selectionOrder: string[] = [];
+  constructor(identityName?: string) {
+    this.identityName = identityName?.trim() || undefined;
+  }
+  get residentName(): string {
+    return this.identityName || ui('Digital Life', '数字生命');
+  }
+  private adoptIdentity(status: DisplayStatus | undefined) {
+    const candidate = (status as { identityName?: unknown } | undefined)?.identityName;
+    if (typeof candidate === 'string' && candidate.trim()) {
+      this.identityName = candidate.trim();
+    }
+  }
   apply(packet: DisplayPacket, following = true) {
     if (packet.type === 'ready') return;
     if (following) this.unseen = 0;
     if (packet.type === 'snapshot') {
       this.items = new Map(packet.items.map(item => [item.id, item])); this.status = packet.status;
+      this.adoptIdentity(packet.status);
       this.expanded.clear(); this.selected = undefined; this.unseen = 0;
       if (packet.reason) this.note = packet.reason;
-    } else if (packet.change.type === 'status') this.status = packet.change.status;
+    } else if (packet.change.type === 'status') { this.status = packet.change.status; this.adoptIdentity(packet.change.status); }
     else {
       if (!following && !this.items.has(packet.change.item.id)) this.unseen++;
       this.items.set(packet.change.item.id, packet.change.item);
@@ -121,7 +135,7 @@ export class DisplayModel {
 export class Timeline implements Component {
   private rows = new Map<number, string>();
   private markdown = new Map<string, Markdown>();
-  private cache = new Map<string, { item: DisplayItem; width: number; selected: boolean; expanded: boolean; detailed: boolean; lines: string[] }>();
+  private cache = new Map<string, { item: DisplayItem; width: number; selected: boolean; expanded: boolean; detailed: boolean; residentName: string; lines: string[] }>();
   constructor(readonly model: DisplayModel) {}
   invalidate() { this.cache.clear(); for (const markdown of this.markdown.values()) markdown.invalidate(); }
   rowOf(id: string) { for (const [row, itemId] of this.rows) if (id === itemId) return row; return undefined; }
@@ -138,7 +152,7 @@ export class Timeline implements Component {
       const destination = item.source ?? (args.group_id ? ui(`Group ${args.group_id}`, `群 ${args.group_id}`) : args.user_id ? ui(`Private ${args.user_id}`, `私聊 ${args.user_id}`) : '');
       const name = item.type === 'environment'
         ? item.sender ? `${item.source ?? ''} / ${item.sender}` : item.title.replace(/^(?:Received|Recorded|收到|已记录) · /, '')
-        : `${ui('Qiuyue', '秋月')}${destination ? ` → ${destination}` : ''}${sentMessage ? '' : ` · ${toolLabel(actionKind(item))}`}`;
+        : `${plainText(this.model.residentName)}${destination ? ` → ${destination}` : ''}${sentMessage ? '' : ` · ${toolLabel(actionKind(item))}`}`;
       const stateText = item.type === 'action' ? sentMessage && item.state === 'success' ? ui('Sent', '已发送') : stateLabel ?? item.state ?? ''
         : ['pending', 'processing'].includes(item.state ?? '') ? stateLabel : '';
       // Wrap outcome labels so a long destination or a narrow terminal cannot hide uncertainty.
@@ -201,9 +215,10 @@ export class Timeline implements Component {
       const selected = this.model.selected === item.id; const expanded = this.model.showDetails || this.model.expanded.has(item.id);
       // Packets replace an item object whenever it changes, so identity is a sufficient cache key;
       // this keeps spinner frames from re-wrapping the whole timeline.
+      const residentName = this.model.residentName;
       let cached = this.cache.get(item.id);
-      if (cached?.item !== item || cached.width !== width || cached.selected !== selected || cached.expanded !== expanded || cached.detailed !== this.model.showDetails) {
-        cached = { item, width, selected, expanded, detailed: this.model.showDetails, lines: this.renderItem(item, width, selected, expanded) };
+      if (cached?.item !== item || cached.width !== width || cached.selected !== selected || cached.expanded !== expanded || cached.detailed !== this.model.showDetails || cached.residentName !== residentName) {
+        cached = { item, width, selected, expanded, detailed: this.model.showDetails, residentName, lines: this.renderItem(item, width, selected, expanded) };
         this.cache.set(item.id, cached);
       }
       lines.push(...cached.lines);
@@ -324,9 +339,12 @@ export class ActivityLine implements Component {
   }
 }
 
+export interface TuiOptions {
+  identityName?: string;
+}
 export interface TuiSession { tui: TuiAltScreen; model: DisplayModel; close(): void }
-export function createTui(path: string, terminal: Terminal = new ProcessTerminal()): TuiSession {
-  const model = new DisplayModel();
+export function createTui(path: string, terminal: Terminal = new ProcessTerminal(), options?: TuiOptions): TuiSession {
+  const model = new DisplayModel(options?.identityName);
   const { accent, success, warning } = model.theme;
   const tui = new TuiAltScreen(terminal, true, undefined, { mouse: true, scrollToEndIndicator: () => ui(`↓ ${model.unseen} new · Ctrl+End to follow`, `↓ 新增 ${model.unseen} 条 · Ctrl+End 跟随`) });
   const timeline = new Timeline(model);
@@ -341,7 +359,8 @@ export function createTui(path: string, terminal: Terminal = new ProcessTerminal
     const connection = !model.connected ? warning(ui('! Daemon disconnected · Reconnecting', '! 常驻进程断开 · 自动重连中'))
       : s ? (['Connected', '已连接'].includes(s.connection) ? success : warning)(`● ${s.connection}`) : dim(ui('Waiting for status', '等待状态'));
     const health = [connection, ...(model.connected && s ? [s.paused ? warning(ui('Paused · Still receiving', '整体暂停 · 仍在接收')) : dim(ui(`Autonomous life ${s.lifeEnabled ? 'on' : 'off'}`, `自主生活 ${s.lifeEnabled ? '开' : '关'}`))] : [])];
-    return [inset(`${accent('☾')} ${bold(ui('Qiuyue', '秋月'))}  ${dim(ui('Management terminal', '管理终端'))}${width >= 90 && s ? dim(` · ${s.model}`) : ''}`, width),
+    const resident = model.identityName ? ` · ${plainText(model.identityName)}` : '';
+    return [inset(`${accent('☾')} ${bold(ui('Qiuyue OS', '秋月 OS'))}  ${dim(`${ui('Management terminal', '管理终端')}${resident}`)}${width >= 90 && s ? dim(` · ${s.model}`) : ''}`, width),
       ...new Text(health.join(dim(' · ')), gutter(width), 0).render(width), ''];
   } };
   const input = new CommandInput(model.theme, () => Math.min(5, Math.max(1, terminal.rows - 14)));
@@ -459,9 +478,9 @@ export function createTui(path: string, terminal: Terminal = new ProcessTerminal
   return { tui, model, close };
 }
 
-export function runTui(path: string) {
+export function runTui(path: string, options?: TuiOptions) {
   if (!process.stdin.isTTY || !process.stdout.isTTY) throw new Error('The TUI requires an interactive terminal; use logs --follow for redirected output.');
-  const session = createTui(path);
+  const session = createTui(path, new ProcessTerminal(), options);
   const stop = () => { session.close(); process.off('SIGINT', stop); process.off('SIGTERM', stop); };
   process.on('SIGINT', stop); process.on('SIGTERM', stop);
 }

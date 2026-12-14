@@ -1,4 +1,7 @@
 {
+  "identity": {
+    "name": "Lin Cheng"
+  },
   "credentialsFile": "credentials.json",
   "uiLanguage": "en",
   "timeZone": "Asia/Shanghai",

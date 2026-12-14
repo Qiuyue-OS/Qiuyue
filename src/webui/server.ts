@@ -4,7 +4,7 @@ import { closeSync, existsSync, openSync, readFileSync, readSync, statSync } fro
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { dirname, extname, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createConfigAppRegistry, loadConfig, webuiSettings, type Config } from '../config.js';
+import { createConfigAppRegistry, loadConfig, residentDisplayName, webuiSettings, type Config } from '../config.js';
 import { modelReadiness, modelUse } from '../model.js';
 import { probeModel } from '../probe.js';
 import { builtinEvalCases, builtinReviewEvalCases, evalModel } from '../eval.js';
@@ -229,6 +229,13 @@ export class WebUi {
     let raw: Record<string, any> = {};
     try { raw = this.files.raw(); return { raw, config: loadConfig(this.files.configPath) }; } catch (error) { return { raw, error: errorText(error) }; }
   }
+  private identityName(config?: Config, raw?: Record<string, any>): string {
+    if (config) return residentDisplayName(config);
+    const uiLanguage: 'en' | 'zh' = raw?.uiLanguage === 'zh' ? 'zh' : 'en';
+    const candidate = isPlainObject(raw?.identity) && typeof raw.identity.name === 'string' ? raw.identity.name.trim() : '';
+    const name = candidate && [...candidate].length <= 80 ? candidate : undefined;
+    return residentDisplayName({ uiLanguage, ...(name !== undefined ? { identity: { name } } : {}) });
+  }
   /** Only the daemon changes her state (ADR-0020): with none running the page refuses rather than open the life database itself. */
   private async control(args: string[], yes = false) {
     try { return await callControl(this.paths.socket, { args, yes }); }
@@ -270,7 +277,9 @@ export class WebUi {
       let status: unknown = null;
       if (running) { try { status = await callControl(this.paths.socket, { args: ['status'] }); } catch { /* the live view says why */ } }
       return {
-        lang: config?.uiLanguage ?? 'en', configPath: this.files.configPath,
+        lang: config?.uiLanguage ?? 'en',
+        identityName: this.identityName(config, raw),
+        configPath: this.files.configPath,
         config: { valid: Boolean(config), error },
         daemon: { running, pid: running ? daemon.pid : undefined, startedAt, changed: changedSince(startedAt, { config: this.files.configPath, persona: (() => { try { return this.files.personaPath(raw); } catch { return undefined; } })(), prompt: this.files.promptPath(raw), credentials: this.files.credentials().paths.file }) },
         service: settings.service ? { unit: settings.service, ...await serviceState(settings.service) } : null,
@@ -323,11 +332,18 @@ export class WebUi {
 
     this.on('GET', '/api/config', () => {
       const text = this.files.configText();
-      let raw: unknown = null;
+      let raw: Record<string, any> | null = null;
       try { raw = this.files.raw(); } catch { /* the raw editor shows the text to repair */ }
       const { config, error } = raw ? this.current() : { config: undefined, error: 'The configuration is not valid JSON.' };
       const { persona: _persona, systemPrompt: _prompt, ...effective } = config ?? ({} as Partial<Config>);
-      return { text, hash: hash(text), raw, effective: config ? effective : null, error: error ?? null };
+      return {
+        text,
+        hash: hash(text),
+        raw,
+        effective: config ? effective : null,
+        identityName: this.identityName(config, raw ?? undefined),
+        error: error ?? null,
+      };
     });
     this.on('POST', '/api/config/check', ({ body }) => {
       try { const config = this.files.check(body.raw); return { valid: true, context: this.continuity(config) }; }
@@ -335,7 +351,7 @@ export class WebUi {
     });
     this.on('PUT', '/api/config', ({ body }) => {
       const config = this.files.saveConfig(body.raw, body.hash);
-      return { hash: hash(this.files.configText()), context: this.continuity(config) };
+      return { hash: hash(this.files.configText()), identityName: residentDisplayName(config), context: this.continuity(config) };
     });
     this.on('GET', '/api/history/:kind', ({ params }) => this.files.history(this.kind(params[0]!)));
     this.on('GET', '/api/history/:kind/:id', ({ params }) => ({ text: this.files.version(this.kind(params[0]!), params[1]!) }));

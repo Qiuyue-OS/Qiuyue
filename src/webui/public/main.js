@@ -1,6 +1,7 @@
 import { Fragment, render } from 'preact';
 import { api, Badge, html, setLang, t, Toasts, useEffect, useState } from './lib.js';
 import { Appearance } from './appearance.js';
+import { setIdentityName } from './feed-model.js';
 import { Icon } from './icons.js';
 import { Overview } from './pages/overview.js';
 import { MemoriesPage } from './pages/memories.js';
@@ -87,6 +88,9 @@ function App({ initial }) {
   }, []);
 
   const refresh = () => api('/api/overview').then(setOverview, () => {});
+  useEffect(() => {
+    setIdentityName(overview.identityName);
+  }, [overview.identityName]);
   // A tab nobody is looking at asks nothing; it catches up when it is shown again.
   useEffect(() => {
     const timer = setInterval(() => { if (!document.hidden) refresh(); }, 5000);
@@ -107,7 +111,7 @@ function App({ initial }) {
     <aside class="side">
       <a class="brand" href="#/overview">
         <span class="brand-moon" aria-hidden="true"></span>
-        <span>${t('Qiuyue', '秋月')}<small>QUIET MOON WORKBENCH</small></span>
+        <span>${t('Qiuyue OS', '秋月 OS')}<small>DIGITAL LIFE OS</small></span>
       </a>
       <nav aria-label=${t('Main navigation', '主导航')}>
         ${groups.map(group => html`<${Fragment} key=${group.label}>
@@ -124,6 +128,7 @@ function App({ initial }) {
             <span class=${`dot ${daemon.running ? (paused ? 'warn' : live.connected ? 'ok' : 'warn') : 'bad'}`}></span>
             <strong>${!daemon.running ? t('Daemon stopped', '服务未运行') : paused ? t('Paused', '思考已暂停') : t('Daemon running', '服务运行中')}</strong>
           </div>
+          ${overview.identityName ? html`<span class="side-muted">${t('Identity', '当前主体')} · ${overview.identityName}</span>` : null}
           <span class="side-muted">${live.connected ? t('Live telemetry connected', '实时动态流已连接') : t('Read-only database view', '数据库只读视图可用')}</span>
           ${pending || !overview.config.valid ? html`<div class="row wrap" style="margin-top:6px">
             ${pending ? html`<a href="#/overview"><${Badge} kind="warn">${t('Restart needed', '待重启')}<//></a>` : null}
@@ -136,7 +141,7 @@ function App({ initial }) {
     <div class="workspace">
       <header class="topbar">
         <div class="breadcrumb">
-          <span class="crumb-root">${t('Qiuyue', '秋月')}</span>
+          <span class="crumb-root">${t('Qiuyue OS', '秋月 OS')}</span>
           <span class="crumb-sep">/</span>
           <span class="crumb-group">${current.group}</span>
           <span class="crumb-sep">/</span>
@@ -161,6 +166,7 @@ function App({ initial }) {
 const root = document.getElementById('app');
 api('/api/overview').then(initial => {
   setLang(initial.lang);
-  document.title = t('Qiuyue · Operator Workbench', '秋月 · 运营工作台');
+  setIdentityName(initial.identityName);
+  document.title = t('Qiuyue OS · Operator Workbench', '秋月 OS · 系统工作台');
   render(html`<${App} initial=${initial} />`, root);
 }, error => { root.textContent = error.message; });

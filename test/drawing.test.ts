@@ -88,7 +88,10 @@ test('imagen generates an image apart from the thought and returns an observatio
     const event = observation.events[0]!;
     const data = parseDrawingEvent(event)!;
     assert.deepEqual([isDrawingEvent(event.kind), data.drawingId, data.sources, data.error], [true, started.drawingId, ['e:asked'], undefined]);
-    assert.match(event.text, new RegExp(`put ${started.drawingId} where an image file goes`));
+    assert.match(event.text, new RegExp(`pass ${started.drawingId} wherever an installed app accepts an image reference or file attachment`));
+    assert.doesNotMatch(event.text, /send_group_msg|send_private_msg|send_qzone_msg|add_custom_face/);
+    const imagenTool = f.tools.current().find(tool => tool.name === 'imagen')!;
+    assert.doesNotMatch(JSON.stringify(imagenTool.parameters), /Qzone/);
     assert.deepEqual(f.store.setting('app:drawing:drawingsUnderWay', {}), {});
     f.faux.setResponses([context => {
       const content = JSON.stringify(context.messages);

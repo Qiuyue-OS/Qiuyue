@@ -9,6 +9,7 @@ import {
   conversationPolicyMode,
   isIgnoredActor,
   loadConfig,
+  residentDisplayName,
   resolveDefaultGalleryDirectory,
   resolveDrawingsDirectory,
 } from '../src/config.js';
@@ -59,6 +60,8 @@ test('loadConfig strictly rejects all 6 legacy top-level keys with apps migrate 
 test('config.example.json loads cleanly and validates unified apps, multi-instance IDs, accountIdPattern, uniqueness, configSchema, and static catalogs without running external code (ADR-0020)', () => {
   const examplePath = new URL('../config.example.json', import.meta.url).pathname;
   const example = loadConfig(examplePath);
+  assert.equal(example.identity?.name, 'Lin Cheng');
+  assert.equal(residentDisplayName(example), 'Lin Cheng');
   assert.equal(example.apps.discord_main, undefined);
   assert.equal(example.apps.telegram_main, undefined);
   assert.equal(example.apps.qq_main, undefined);
@@ -632,6 +635,53 @@ test('cli validate succeeds with a warning when no chat platform app is enabled,
       dc_main: { app: 'discord', enabled: true, accountId: '1234567890123456789', settings: { gatewayUrl: 'wss://gateway.discord.gg/?v=10&encoding=json' } },
     });
     assert.equal(ok.apps.dc_main?.settings.gatewayUrl, 'wss://gateway.discord.gg/?v=10&encoding=json');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('identity config validates optional resident display name without breaking legacy configs and residentDisplayName falls back by language', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'qiuyue-identity-config-'));
+  try {
+    const base = JSON.parse(readFileSync(new URL('../config.example.json', import.meta.url), 'utf8'));
+    writeFileSync(join(dir, base.personaFile), 'Lin Cheng');
+    const path = join(dir, 'config.json');
+    const load = (raw: Record<string, unknown>) => {
+      writeFileSync(path, JSON.stringify(raw));
+      return loadConfig(path);
+    };
+
+    // Omitting identity keeps full backward compatibility and falls back by uiLanguage.
+    const { identity: _omitted, ...withoutIdentity } = base;
+    const enDefault = load({ ...withoutIdentity, uiLanguage: 'en' });
+    assert.equal(enDefault.identity, undefined);
+    assert.equal(residentDisplayName(enDefault), 'Digital Life');
+
+    const zhDefault = load({ ...withoutIdentity, uiLanguage: 'zh' });
+    assert.equal(zhDefault.identity, undefined);
+    assert.equal(residentDisplayName(zhDefault), '数字生命');
+
+    // Empty identity object is valid and uses fallback.
+    const emptyObj = load({ ...withoutIdentity, identity: {}, uiLanguage: 'en' });
+    assert.deepEqual(emptyObj.identity, {});
+    assert.equal(residentDisplayName(emptyObj), 'Digital Life');
+
+    // Valid name is trimmed and accepted up to 80 characters.
+    const trimmed = load({ ...withoutIdentity, identity: { name: '  林澄  ' }, uiLanguage: 'en' });
+    assert.deepEqual(trimmed.identity, { name: '林澄' });
+    assert.equal(residentDisplayName(trimmed), '林澄');
+
+    const maxLen = 'a'.repeat(80);
+    assert.equal(load({ ...withoutIdentity, identity: { name: maxLen } }).identity?.name, maxLen);
+
+    // Invalid shapes, empty/oversized names, and unknown keys are rejected.
+    for (const bad of [null, [], 'Lin Cheng', 42, true]) {
+      assert.throws(() => load({ ...withoutIdentity, identity: bad }), /identity must be an object/);
+    }
+    assert.throws(() => load({ ...withoutIdentity, identity: { name: 'Lin', extra: true } }), /Unknown identity\.extra/);
+    for (const badName of ['', '   ', null, 123, false, [], 'a'.repeat(81), '中'.repeat(81)]) {
+      assert.throws(() => load({ ...withoutIdentity, identity: { name: badName } }), /identity\.name must be a non-empty string/);
+    }
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

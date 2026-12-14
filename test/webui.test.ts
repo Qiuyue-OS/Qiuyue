@@ -169,6 +169,8 @@ test('the login page loads its styling and appearance before authentication, wit
     assert.ok(!response.headers.get('content-type')?.includes('text/html'), path);
     assert.ok(!(await response.text()).includes(token), path);
   }
+  assert.match(login.body, /Qiuyue OS/);
+  assert.match(login.body, /DIGITAL LIFE OS/);
   assert.match(login.body, /WEBUI_TOKEN/);
   assert.match(login.body, /credentials\.json/);
   assert.ok(!login.body.includes('.env'));
@@ -784,4 +786,52 @@ test('the page runs isolated behavioral eval cases against a model endpoint via 
     server.closeAllConnections();
     await new Promise<void>(resolve => server.close(() => resolve()));
   }
+}));
+
+test('overview and config APIs surface identityName and validate identity.name edits', () => page(async (call, dir) => {
+  // Default config.example.json ships with identity.name = "Lin Cheng".
+  const overview = await call('/api/overview');
+  assert.equal(overview.status, 200);
+  assert.equal(overview.body.identityName, 'Lin Cheng');
+
+  const cfg = await call('/api/config');
+  assert.equal(cfg.status, 200);
+  assert.equal(cfg.body.identityName, 'Lin Cheng');
+
+  // Updating identity.name trims and updates overview/config immediately.
+  const updated = await call('/api/config', {
+    method: 'PUT',
+    body: { raw: { ...cfg.body.raw, identity: { name: '  Nana  ' } }, hash: cfg.body.hash },
+  });
+  assert.equal(updated.status, 200);
+  assert.equal(updated.body.identityName, 'Nana');
+  assert.equal((await call('/api/overview')).body.identityName, 'Nana');
+  assert.equal((await call('/api/config')).body.identityName, 'Nana');
+
+  // Removing identity keeps configs valid and falls back by uiLanguage.
+  const { identity: _removed, ...withoutIdentity } = cfg.body.raw;
+  const clearedEn = await call('/api/config', {
+    method: 'PUT',
+    body: { raw: { ...withoutIdentity, uiLanguage: 'en' }, hash: updated.body.hash },
+  });
+  assert.equal(clearedEn.status, 200);
+  assert.equal(clearedEn.body.identityName, 'Digital Life');
+  assert.equal((await call('/api/overview')).body.identityName, 'Digital Life');
+
+  const clearedZh = await call('/api/config', {
+    method: 'PUT',
+    body: { raw: { ...withoutIdentity, uiLanguage: 'zh' }, hash: clearedEn.body.hash },
+  });
+  assert.equal(clearedZh.status, 200);
+  assert.equal(clearedZh.body.identityName, '数字生命');
+  assert.equal((await call('/api/overview')).body.identityName, '数字生命');
+
+  // Invalid identity payloads are rejected cleanly.
+  for (const bad of [{ name: '' }, { name: '   ' }, { name: 'x'.repeat(81) }, { unknown: true }]) {
+    const checked = await call('/api/config/check', { method: 'POST', body: { raw: { ...withoutIdentity, identity: bad } } });
+    assert.equal(checked.body.valid, false);
+    const put = await call('/api/config', { method: 'PUT', body: { raw: { ...withoutIdentity, identity: bad }, hash: clearedZh.body.hash } });
+    assert.equal(put.status, 400);
+  }
+  assert.ok(loadConfig(join(dir, 'config.json')));
 }));

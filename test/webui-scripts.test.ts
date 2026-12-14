@@ -42,8 +42,28 @@ test('Apps page replaces legacy plugins.js and removes raw adapters editor from 
 
   const configSrc = readFileSync(join(publicDir, 'pages/config.js'), 'utf8');
   assert.doesNotMatch(configSrc, /path:\s*['"]adapters['"]/, 'legacy raw adapters JSON editor must be removed from config.js');
+  assert.match(configSrc, /path:\s*['"]identity\.name['"]/);
   assert.match(configSrc, /appsDirectory/);
   assert.match(configSrc, /appsDataDirectory/);
   assert.match(configSrc, /appReloadTimeoutMs/);
   assert.match(configSrc, /#\/apps/);
+});
+
+test('WebUI chrome uses Qiuyue OS brand and decouples resident display name from hardcoded character copy', () => {
+  const indexHtml = readFileSync(join(publicDir, 'index.html'), 'utf8');
+  assert.match(indexHtml, /<title>Qiuyue OS/);
+
+  const mainSrc = readFileSync(join(publicDir, 'main.js'), 'utf8');
+  assert.match(mainSrc, /Qiuyue OS/);
+  assert.match(mainSrc, /秋月 OS/);
+  assert.match(mainSrc, /DIGITAL LIFE OS/);
+  assert.match(mainSrc, /setIdentityName/);
+
+  const feedSrc = readFileSync(join(publicDir, 'feed-model.js'), 'utf8');
+  assert.doesNotMatch(feedSrc, /['"]Qiuyue['"]|['"]秋月['"]/);
+  assert.match(feedSrc, /export function setIdentityName/);
+
+  const memoriesSrc = readFileSync(join(publicDir, 'pages/memories.js'), 'utf8');
+  assert.doesNotMatch(memoriesSrc, /Qiuyue|秋月/);
+  assert.match(memoriesSrc, /identityName/);
 });

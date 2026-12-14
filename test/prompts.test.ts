@@ -6,6 +6,8 @@ import { builtinSystemPrompt, checkSystemPrompt, systemInstructions } from '../s
 import { AppHost } from '../src/app-host.js';
 import { defineApp } from '../src/app-sdk.js';
 import { Store } from '../src/store.js';
+import { createTools } from '../src/tools.js';
+import type { SemanticRecall } from '../src/recall.js';
 import { config, createPlugins, event, fixture, makeTestAppInstance } from './helpers.js';
 
 test('activity instructions are literal additions to built-in and custom templates', () => {
@@ -112,6 +114,27 @@ test('built-in system prompt and example persona preserve prompt markers and ren
   // Platform-specific guidance must come from enabled adapters rather than being hardcoded in system.md.
   assert.ok(!builtinSystemPrompt.includes('SnowLuma'));
   assert.ok(!builtinSystemPrompt.includes('Telegram upload objects'));
+  assert.ok(!builtinSystemPrompt.includes('view_face'));
+  assert.ok(!builtinSystemPrompt.includes('14/452'));
+  assert.ok(!builtinSystemPrompt.includes('微笑'));
+  assert.ok(!builtinSystemPrompt.includes('Qzone'));
+  assert.ok(!builtinSystemPrompt.includes('Qiuyue'));
+  assert.ok(builtinSystemPrompt.includes('connected apps'));
+
+  // Core tool descriptions stay platform-neutral (no Qzone or QQ-only wording).
+  const store = new Store(':memory:');
+  try {
+    const thought = { generation: 0, sources: new Set<string>(), triggers: new Set<string>(), lifeOnly: false };
+    const tools = createTools(config(), store, () => thought, {} as SemanticRecall).current();
+    const viewImage = tools.find(tool => tool.name === 'view_event_image')!;
+    assert.match(viewImage.description, /feed post or webpage in a tool result/);
+    assert.doesNotMatch(viewImage.description, /Qzone/);
+    const recallTool = tools.find(tool => tool.name === 'recall')!;
+    assert.match(recallTool.description, /names, handles, or account IDs/);
+    assert.doesNotMatch(recallTool.description, /QQ numbers/);
+  } finally {
+    store.close();
+  }
 });
 
 test('adapter platform notes are injected dynamically, deduplicated, and kept literal', async () => {

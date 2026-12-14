@@ -79,7 +79,13 @@ export interface RecallRerankConfig {
   generateDescriptions: boolean;
 }
 
+export interface IdentityConfig {
+  name?: string;
+}
+
 export interface Config {
+  /** Optional display identity for the resident digital life (decoupled from the Qiuyue OS brand). */
+  identity?: IdentityConfig;
   credentialsFile: string;
   uiLanguage: 'en' | 'zh';
   /** IANA timezone used for chat records, life rhythm, and daily call budgets (default Asia/Shanghai). */
@@ -115,9 +121,33 @@ export interface Config {
 }
 
 const ALLOWED_APP_INSTANCE_KEYS = new Set(['app', 'enabled', 'essential', 'accountId', 'tokenEnv', 'tools', 'settings']);
+const MAX_IDENTITY_NAME_CHARS = 80;
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/** Display name of the running digital life, decoupled from the Qiuyue OS brand. */
+export function residentDisplayName(config: Pick<Config, 'identity' | 'uiLanguage'>): string {
+  const name = typeof config.identity?.name === 'string' ? config.identity.name.trim() : '';
+  return name || (config.uiLanguage === 'zh' ? '数字生命' : 'Digital Life');
+}
+
+function readIdentity(raw: unknown): IdentityConfig | undefined {
+  if (raw === undefined) return undefined;
+  if (!isPlainObject(raw)) throw new Error('identity must be an object.');
+  for (const key of Object.keys(raw)) {
+    if (key !== 'name') throw new Error(`Unknown identity.${key}.`);
+  }
+  if (raw.name === undefined) return {};
+  if (typeof raw.name !== 'string') {
+    throw new Error(`identity.name must be a non-empty string (at most ${MAX_IDENTITY_NAME_CHARS} characters).`);
+  }
+  const name = raw.name.trim();
+  if (!name || [...name].length > MAX_IDENTITY_NAME_CHARS) {
+    throw new Error(`identity.name must be a non-empty string (at most ${MAX_IDENTITY_NAME_CHARS} characters).`);
+  }
+  return { name };
 }
 
 /** Build an offline-safe static AppRegistry (built-ins + external `appsDirectory`, zero code execution per ADR-0020). */
@@ -437,8 +467,10 @@ export function loadConfig(path: string): Config {
 
   const registry = createConfigAppRegistry(appsDirectory);
   const apps = readApps(raw.apps, registry, base);
+  const identity = readIdentity(raw.identity);
 
   const config: Config = {
+    ...(identity === undefined ? {} : { identity }),
     credentialsFile: credentialPaths(path, raw.credentialsFile).file,
     uiLanguage: raw.uiLanguage ?? 'en',
     timeZone: raw.timeZone ?? DEFAULT_TIME_ZONE,

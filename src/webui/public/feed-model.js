@@ -1,5 +1,13 @@
 import { t } from './lib.js';
 
+let configuredIdentityName = '';
+export function setIdentityName(name) {
+  configuredIdentityName = typeof name === 'string' ? name.trim() : '';
+}
+export function getIdentityName() {
+  return configuredIdentityName || t('Digital Life', '数字生命');
+}
+
 const object = value => value && typeof value === 'object' && !Array.isArray(value) ? value : {};
 export function parseDetails(value) { try { return object(JSON.parse(value)); } catch { return {}; } }
 const str = value => typeof value === 'string' || typeof value === 'number' ? String(value) : '';
@@ -58,12 +66,13 @@ const labels = () => ({
 });
 
 /** Both feeds share this projection; raw records remain available only in their disclosure. */
-export function presentItem(item) {
+export function presentItem(item, options) {
   const data = parseDetails(item.text);
   const event = object(item.eventData);
   const kind = item.eventKind ?? item.title;
   const op = operation(item.actionKind ?? item.title);
   const state = item.type === 'system' && ['error', 'aborted'].includes(data.status) ? data.status : item.state;
+  const identityName = (typeof options?.identityName === 'string' && options.identityName.trim()) || getIdentityName();
   const view = { item, category: 'life', icon: 'spark', title: item.title, text: '', state, tone: outcomeKind(state), source: conversationLabel(item.source, item.sourceName), quiet: Boolean(item.quiet), facts: [] };
   let message = item.message;
   // Older daemons still provide readable text and action arguments, without rich media.
@@ -74,7 +83,7 @@ export function presentItem(item) {
   }
   if (message) {
     const outgoing = message.direction === 'outgoing';
-    return { ...view, level: 'primary', category: 'messages', icon: 'chat', title: outgoing ? t('Qiuyue', '秋月') : personLabel(item.sender), message,
+    return { ...view, level: 'primary', category: 'messages', icon: 'chat', title: outgoing ? identityName : personLabel(item.sender), message,
       stateLabel: outgoing ? item.type === 'environment' || state === 'success' ? t('Sent', '已发送') : state === 'unknown' ? t('Delivery unconfirmed', '发送结果未确认') : state === 'failed' ? t('Not sent', '发送失败') : t('Sending', '正在发送') : undefined,
       text: message.parts.map(part => part.text).join('') };
   }
@@ -128,8 +137,9 @@ export function presentItem(item) {
   return view;
 }
 
-export function feedItems(items, { filter = 'all', quiet = false, compact = false, limit = compact ? 4 : 120 } = {}) {
+export function feedItems(items, { filter = 'all', quiet = false, compact = false, limit = compact ? 4 : 120, identityName } = {}) {
   // A short digest has no room for bookkeeping; the full feed keeps it as one-line marks.
-  return items.map(presentItem).filter(view => (quiet || !view.quiet) && (filter === 'all' || view.category === filter) && !(compact && view.level === 'minor'))
+  const opts = identityName ? { identityName } : undefined;
+  return items.map(item => presentItem(item, opts)).filter(view => (quiet || !view.quiet) && (filter === 'all' || view.category === filter) && !(compact && view.level === 'minor'))
     .sort((a, b) => b.item.at - a.item.at || b.item.id.localeCompare(a.item.id)).slice(0, limit);
 }
