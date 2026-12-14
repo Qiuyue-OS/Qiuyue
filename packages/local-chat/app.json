@@ -1,0 +1,83 @@
+{
+  "id": "local-chat",
+  "apiVersion": 3,
+  "name": "Local Chat",
+  "version": "1.0.0",
+  "description": "Direct local social chat channel for talking with the digital life via CLI or WebUI without an external chat platform (ordinary social requests, not runtime control; ADR-0003).",
+  "category": "chat",
+  "apiVersionLabel": "local-chat-v1",
+  "contextVersion": "1",
+  "catalogFile": "catalog.json",
+  "defaultInstancePrefix": "local",
+  "defaultEnabled": false,
+  "traits": {
+    "multiInstance": true,
+    "reload": "hot",
+    "essential": false,
+    "account": {
+      "platform": "local",
+      "accountIdPattern": "^[a-zA-Z0-9_-]{1,32}$",
+      "required": true,
+      "tokenOptional": true
+    }
+  },
+  "provides": [
+    "messaging.sendText",
+    "messaging.sendLink",
+    "messaging.sendMedia",
+    "messaging.sendVoice"
+  ],
+  "views": [
+    {
+      "id": "messages",
+      "title": "Local Chat",
+      "titleZh": "本地对话",
+      "description": "Direct local social conversations (ordinary social requests, ADR-0003).",
+      "descriptionZh": "本地直接社交对话记录（普通社交请求，非运行控制，ADR-0003）。",
+      "layout": "list",
+      "manageCommand": "view"
+    }
+  ],
+  "defaults": {
+    "defaultRoom": "main",
+    "defaultSenderId": "owner",
+    "defaultSenderName": "User",
+    "maxHistory": 200
+  },
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "defaultRoom": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 64,
+        "pattern": "^[a-zA-Z0-9_-]{1,64}$",
+        "title": "Default Room ID",
+        "description": "Default local room ID used when room_id or roomId is omitted (default: main)."
+      },
+      "defaultSenderId": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 64,
+        "pattern": "^[a-zA-Z0-9_-]{1,64}$",
+        "title": "Default Sender ID",
+        "description": "Default social actor ID for incoming local messages when senderId is omitted (default: owner)."
+      },
+      "defaultSenderName": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 64,
+        "title": "Default Sender Name",
+        "description": "Default display name for incoming local messages when senderName is omitted (default: User)."
+      },
+      "maxHistory": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 5000,
+        "title": "Max Stored Messages",
+        "description": "Maximum number of recent local chat messages retained in app storage (default: 200)."
+      }
+    }
+  }
+}

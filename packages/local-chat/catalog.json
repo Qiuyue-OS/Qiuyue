@@ -1,0 +1,146 @@
+{
+  "source": {
+    "name": "Qiuyue OS Local Chat",
+    "version": "1.0.0",
+    "license": "MIT"
+  },
+  "frequent": [
+    "send_message",
+    "list_messages"
+  ],
+  "actions": [
+    {
+      "name": "send_message",
+      "category": "messages",
+      "summary": "Send a message to a local chat room (defaults to settings.defaultRoom). Supports text, media references (drawing:<uuid>, voice:<uuid>), and replies (reply_to).",
+      "readOnly": false,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "room_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "pattern": "^[a-zA-Z0-9_-]{1,64}$",
+            "description": "Target local room ID (defaults to settings.defaultRoom)."
+          },
+          "text": {
+            "type": "string",
+            "maxLength": 4000,
+            "description": "Message text content (up to 4000 characters)."
+          },
+          "media": {
+            "type": "array",
+            "maxItems": 10,
+            "description": "Optional media references (e.g. drawing:<uuid>, voice:<uuid>) resolved through the host media pipeline.",
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "description": "Media reference (drawing:<uuid>, voice:<uuid>) or URI."
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "ref": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 200
+                    },
+                    "filename": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 255
+                    },
+                    "mimeType": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 128
+                    },
+                    "bytes": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "path": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 1000
+                    }
+                  },
+                  "required": [
+                    "mimeType"
+                  ],
+                  "additionalProperties": false
+                }
+              ]
+            }
+          },
+          "reply_to": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "description": "Optional message ID being replied to."
+          }
+        },
+        "additionalProperties": false
+      },
+      "invariants": [
+        "Provide non-empty text or at least one media item.",
+        "Pass drawing:<uuid> or voice:<uuid> in media to share saved gallery drawings or voice clips.",
+        "Omitting room_id sends to the instance's configured defaultRoom."
+      ],
+      "examples": [
+        {
+          "summary": "Send a text reply to the default local room",
+          "params": {
+            "text": "Good evening! I just finished reading."
+          }
+        },
+        {
+          "summary": "Share a gallery drawing in a specific local room",
+          "params": {
+            "room_id": "study",
+            "text": "Here is the sketch I drew earlier.",
+            "media": [
+              "drawing:11111111-2222-3333-4444-555555555555"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "list_messages",
+      "category": "messages",
+      "summary": "List recent messages in a local chat room in chronological order (defaults to settings.defaultRoom).",
+      "readOnly": true,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "room_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "pattern": "^[a-zA-Z0-9_-]{1,64}$",
+            "description": "Local room ID to read (defaults to settings.defaultRoom)."
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 200,
+            "description": "Maximum number of recent messages to return (default 50, max 200)."
+          }
+        },
+        "additionalProperties": false
+      },
+      "examples": [
+        {
+          "summary": "Read the latest 20 messages from the default local room",
+          "params": {
+            "limit": 20
+          }
+        }
+      ]
+    }
+  ]
+}
