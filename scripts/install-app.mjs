@@ -18,7 +18,21 @@
  *      installs them with `npm install --omit=dev`.
  */
 import { spawnSync } from 'node:child_process';
-import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync } from 'node:fs';
+import { createHash, randomUUID } from 'node:crypto';
+import {
+  chmodSync,
+  cpSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -26,11 +40,144 @@ const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const packagesRoot = join(repoRoot, 'packages');
 const APP_ID_PATTERN = /^[a-z][a-z0-9-]{0,63}$/;
 const PRESERVED_DIRS = new Set(['node_modules', '.qiuyue-cache']);
+const INTEGRITY_SKIPPED_TOP_LEVEL_DIRS = new Set(['node_modules', '.qiuyue-cache', '.git']);
+export const APPS_LOCKFILE_NAME = '.qiuyue-apps.lock.json';
+const VALID_LOCK_SOURCE_KINDS = new Set(['builtin-package', 'local', 'archive', 'git']);
 const npmBin = process.platform === 'win32' ? 'npm.cmd' : 'npm';
+
+function isPlainObject(value) {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function lstatIfExists(path) {
+  try {
+    return lstatSync(path);
+  } catch (error) {
+    if (error && typeof error === 'object' && error.code === 'ENOENT') return undefined;
+    throw error;
+  }
+}
 
 function readJsonIfExists(path) {
   if (!existsSync(path)) return undefined;
   return JSON.parse(readFileSync(path, 'utf8'));
+}
+
+function readRegularJsonIfExists(path) {
+  const stat = lstatIfExists(path);
+  if (!stat) return undefined;
+  if (stat.isSymbolicLink() || !stat.isFile()) {
+    throw new Error(`Expected regular file, got symlink or non-file: ${path}`);
+  }
+  return JSON.parse(readFileSync(path, 'utf8'));
+}
+
+function compareCodeUnits(a, b) {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+function collectAppIntegrityFiles(directory, prefix = '') {
+  const entries = readdirSync(join(directory, prefix), { withFileTypes: true })
+    .sort((a, b) => compareCodeUnits(a.name, b.name));
+  const files = [];
+  for (const entry of entries) {
+    if (prefix === '' && INTEGRITY_SKIPPED_TOP_LEVEL_DIRS.has(entry.name)) continue;
+    const relPath = prefix ? `${prefix}/${entry.name}` : entry.name;
+    if (entry.isSymbolicLink()) {
+      throw new Error(`App directory contains symbolic link: ${relPath}`);
+    }
+    if (entry.isDirectory()) {
+      files.push(...collectAppIntegrityFiles(directory, relPath));
+    } else if (entry.isFile()) {
+      files.push(relPath);
+    } else {
+      throw new Error(`App directory contains non-regular file: ${relPath}`);
+    }
+  }
+  return files;
+}
+
+/** Compute deterministic SHA-256 integrity over sorted non-preserved files in an installed App directory. */
+export function computeAppIntegrity(directory) {
+  const stat = lstatIfExists(directory);
+  if (!stat || stat.isSymbolicLink() || !stat.isDirectory()) {
+    throw new Error(`App directory must be a regular directory: ${directory}`);
+  }
+  const files = collectAppIntegrityFiles(directory);
+  const hash = createHash('sha256');
+  for (const relPath of files) {
+    const data = readFileSync(join(directory, relPath));
+    hash.update(relPath, 'utf8').update('\0').update(String(data.length)).update('\0').update(data).update('\0');
+  }
+  return `sha256:${hash.digest('hex')}`;
+}
+
+function readAppsLockfile(appsDir) {
+  const lockPath = join(appsDir, APPS_LOCKFILE_NAME);
+  const stat = lstatIfExists(lockPath);
+  if (!stat) return { version: 1, apps: {} };
+  if (stat.isSymbolicLink() || !stat.isFile()) {
+    throw new Error(`Apps lockfile must be a regular file: ${lockPath}`);
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(readFileSync(lockPath, 'utf8'));
+  } catch (error) {
+    throw new Error(`Invalid JSON in ${lockPath}: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  if (!isPlainObject(parsed) || parsed.version !== 1 || !isPlainObject(parsed.apps)) {
+    throw new Error(`Invalid apps lockfile schema in ${lockPath}: expected { version: 1, apps: {} }.`);
+  }
+  const apps = {};
+  for (const [key, entry] of Object.entries(parsed.apps)) {
+    if (key === 'all' || !APP_ID_PATTERN.test(key) || !isPlainObject(entry) || entry.id !== key) {
+      throw new Error(`Invalid lockfile entry "${key}" in ${lockPath}.`);
+    }
+    if (
+      !isPlainObject(entry.source)
+      || typeof entry.source.kind !== 'string'
+      || !VALID_LOCK_SOURCE_KINDS.has(entry.source.kind)
+      || typeof entry.source.ref !== 'string'
+      || !entry.source.ref.trim()
+    ) {
+      throw new Error(`Invalid lockfile source for "${key}" in ${lockPath}.`);
+    }
+    if (typeof entry.installedAt !== 'string' || typeof entry.integrity !== 'string' || !entry.integrity) {
+      throw new Error(`Invalid lockfile metadata for "${key}" in ${lockPath}.`);
+    }
+    apps[key] = entry;
+  }
+  return { version: 1, apps };
+}
+
+function writeAppsLockfile(appsDir, lockfile) {
+  const resolvedDir = resolve(appsDir);
+  if (existsSync(resolvedDir)) {
+    if (!statSync(resolvedDir).isDirectory()) {
+      throw new Error(`Apps directory is not a directory: ${resolvedDir}`);
+    }
+  } else {
+    mkdirSync(resolvedDir, { recursive: true });
+  }
+  const lockPath = join(resolvedDir, APPS_LOCKFILE_NAME);
+  const existingStat = lstatIfExists(lockPath);
+  if (existingStat && (existingStat.isSymbolicLink() || !existingStat.isFile())) {
+    throw new Error(`Refusing to overwrite non-regular or symlink lockfile: ${lockPath}`);
+  }
+  const sortedApps = {};
+  for (const key of Object.keys(lockfile.apps).sort(compareCodeUnits)) {
+    sortedApps[key] = lockfile.apps[key];
+  }
+  const payload = JSON.stringify({ version: 1, apps: sortedApps }, null, 2) + '\n';
+  const tempPath = join(resolvedDir, `.${APPS_LOCKFILE_NAME}.${randomUUID()}.tmp`);
+  try {
+    writeFileSync(tempPath, payload, { mode: 0o600, flag: 'wx' });
+    chmodSync(tempPath, 0o600);
+    renameSync(tempPath, lockPath);
+  } finally {
+    rmSync(tempPath, { force: true });
+  }
+  return lockPath;
 }
 
 function dependenciesSatisfied(dir, dependencies) {
@@ -83,16 +230,22 @@ function assertInstallTarget(id, targetDir, sourceDir, outputDir) {
       throw new Error(`Refusing to install "${id}" into ${targetDir}: it overlaps ${what}. Pass --dir with your apps directory (the "appsDirectory" of config.json).`);
     }
   }
-  if (!existsSync(targetDir)) return;
-  const stat = lstatSync(targetDir);
+  const stat = lstatIfExists(targetDir);
+  if (!stat) return;
   if (stat.isSymbolicLink() || !stat.isDirectory()) {
     throw new Error(`Refusing to overwrite non-directory or symlink target: ${targetDir}`);
+  }
+  for (const preserved of PRESERVED_DIRS) {
+    const preservedStat = lstatIfExists(join(targetDir, preserved));
+    if (preservedStat && (preservedStat.isSymbolicLink() || !preservedStat.isDirectory())) {
+      throw new Error(`Refusing to install "${id}" into ${targetDir}: preserved entry "${preserved}" is a symlink or non-directory.`);
+    }
   }
   const replaced = readdirSync(targetDir).filter(entry => !PRESERVED_DIRS.has(entry));
   if (!replaced.length) return;
   let installedId;
   try {
-    installedId = readJsonIfExists(join(targetDir, 'app.json'))?.id;
+    installedId = readRegularJsonIfExists(join(targetDir, 'app.json'))?.id;
   } catch {
     installedId = undefined;
   }
@@ -143,6 +296,7 @@ export async function installApp(id, options = {}) {
 
   const targetDir = join(appsDir, id);
   assertInstallTarget(id, targetDir, sourceDir, outputDir);
+  if (existsSync(appsDir)) readAppsLockfile(appsDir);
 
   const pkg = readJsonIfExists(join(sourceDir, 'package.json'));
   const deps = pkg?.dependencies;
@@ -190,14 +344,34 @@ export async function installApp(id, options = {}) {
     cpSync(join(outputDir, entry.name), join(targetDir, entry.name), { recursive: true, force: true });
   }
 
-  const deployedPkg = readJsonIfExists(join(targetDir, 'package.json'));
+  const deployedPkg = readRegularJsonIfExists(join(targetDir, 'package.json'));
   const runtimeDeps = deployedPkg?.dependencies;
-  if (runtimeDeps && Object.keys(runtimeDeps).length > 0 && !dependenciesSatisfied(targetDir, runtimeDeps)) {
+  if (
+    !options.skipNpmInstall
+    && runtimeDeps
+    && Object.keys(runtimeDeps).length > 0
+    && !dependenciesSatisfied(targetDir, runtimeDeps)
+  ) {
     console.log(`[${id}] Installing runtime dependencies in ${targetDir}...`);
     runCommand(['--prefix', targetDir, 'install', '--omit=dev'], `npm --prefix ${targetDir} install --omit=dev`);
   }
 
-  return { id, outputDir, targetDir };
+  const manifest = readRegularJsonIfExists(join(targetDir, 'app.json')) ?? {};
+  const integrity = computeAppIntegrity(targetDir);
+  const lockEntry = {
+    id,
+    ...(typeof manifest.name === 'string' ? { name: manifest.name } : {}),
+    ...(typeof manifest.version === 'string' ? { version: manifest.version } : {}),
+    ...(typeof manifest.category === 'string' ? { category: manifest.category } : {}),
+    source: { kind: 'builtin-package', ref: id },
+    installedAt: typeof options.now === 'function' ? options.now() : new Date().toISOString(),
+    integrity,
+  };
+  const lockfile = readAppsLockfile(appsDir);
+  lockfile.apps[id] = lockEntry;
+  writeAppsLockfile(appsDir, lockfile);
+
+  return { id, outputDir, targetDir, lockEntry };
 }
 
 function parseArgs(argv) {

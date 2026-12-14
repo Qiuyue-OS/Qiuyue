@@ -3,12 +3,14 @@ import { Credentials, credentialPaths } from './credentials.js';
 import { ui, loadUiLanguage } from './ui-language.js';
 import { parseArgs } from 'node:util';
 import { dirname, resolve } from 'node:path';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { builtinModels } from '@earendil-works/pi-ai/providers/all';
 import {
   appCredentials,
   createConfigAppRegistry,
   loadConfig,
+  residentDisplayName,
   resolveDefaultGalleryDirectory,
 } from './config.js';
 import { Store } from './store.js';
@@ -28,9 +30,40 @@ import { AppRegistry } from './app-registry.js';
 import { AppManager, type AppReloadResult } from './app-manager.js';
 import { createBuiltinAppRegistrations } from './apps/index.js';
 
-async function main() {
+export interface CliDeps {
+  readonly runTui?: (socketPath: string, options?: { identityName?: string }) => void;
+  readonly log?: (text: string) => void;
+}
+
+const OFFLINE_APP_PKG_SUBCOMMANDS = new Set(['install', 'upgrade', 'remove', 'packages']);
+
+function resolveOfflineAppsDir(configPath: string, explicitDir?: string): string {
+  if (explicitDir !== undefined) return resolve(explicitDir);
+  try {
+    return loadConfig(configPath).appsDirectory;
+  } catch {
+    if (existsSync(configPath)) {
+      try {
+        const raw = JSON.parse(readFileSync(configPath, 'utf8')) as { appsDirectory?: unknown };
+        if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+          const rawDir = typeof raw.appsDirectory === 'string' && raw.appsDirectory.trim()
+            ? raw.appsDirectory.trim()
+            : 'apps';
+          return resolve(dirname(configPath), rawDir);
+        }
+      } catch {
+        // Fall through to default ./apps when config.json cannot be parsed.
+      }
+    }
+    return resolve('apps');
+  }
+}
+
+export async function runCli(argv: readonly string[] = process.argv.slice(2), deps: CliDeps = {}) {
   process.umask(0o077);
+  const print = deps.log ?? ((text: string) => console.log(text));
   const { values, positionals } = parseArgs({
+    args: [...argv],
     allowPositionals: true,
     options: {
       config: { type: 'string', default: 'config.json' },
@@ -38,6 +71,9 @@ async function main() {
       case: { type: 'string' },
       out: { type: 'string' },
       keep: { type: 'string' },
+      dir: { type: 'string', short: 'd' },
+      'allow-missing-catalog': { type: 'boolean', default: false },
+      force: { type: 'boolean', default: false },
       'dry-run': { type: 'boolean', default: false },
       yes: { type: 'boolean', default: false },
       follow: { type: 'boolean', default: false },
@@ -47,24 +83,138 @@ async function main() {
   const configPath = resolve(values.config!);
   loadUiLanguage(configPath);
   const command = values.help ? 'help' : positionals[0] ?? 'help';
+  const subcommand = positionals[1];
+  const isOfflineAppPkg = command === 'apps' && subcommand !== undefined && OFFLINE_APP_PKG_SUBCOMMANDS.has(subcommand);
+
   if (command === 'help') {
-    console.log(ui(
-      `qiuyue-digital-life\n\n  npm run dev -- <command> --config config.json\n\n  run                     Start the single daemon\n  apps migrate [--dry-run]  Migrate legacy adapters/plugins configuration and settings offline\n  identities migrate      Migrate v1 platform identities offline\n  validate                Check configuration, apps, model, and credentials (offline)\n  models [provider]       List Pi models and image support\n  models probe [role]     Probe model/gateway capabilities (main, review, or compaction)\n  models eval [role]      Run isolated behavioral regression suite (main or review; --cases <file> --case <id>)\n  status | logs | health  Inspect continuing state, logs, or runtime/memory health\n  backup [--out <dir>] [--keep <N>]  Create an online hot backup (excludes credentialsFile)\n  apps list               Inspect configured/running app instances and pending changes\n  apps status             Inspect full app manager status, discovered apps, and diagnostics\n  apps reload [ID|all]    Reload hot-reloadable app instances without restarting the daemon\n  tui                     Connect to the live terminal (exiting does not stop the daemon)\n  webui                   Serve the management web page (a process apart from the daemon)\n  logs --follow           Subscribe to live NDJSON display events\n  pause | resume          Pause or resume the digital life\n  life on | life off      Enable or disable autonomous life\n  memory search <query>   Search memories and personal notes\n  memory show <ID>        Inspect a memory and its sources\n  memory correct <ID> <content>  Correct a memory while retaining versions\n  memory retire <ID> [ID...]  Retire active habits, practices, or impressions while keeping history\n  memory forget <ID>      Preview deletion; add --yes to proceed\n  person link <A> <B>     Link two cross-platform person refs as the same person\n  person unlink <A> <B>   Remove a cross-platform person link\n  person list [ref]       List cross-platform person links (or linked refs for one person)\n  replay <cases.json>     Ask of past moments what memory a thought would have had in view (reads the database only)\n\nRestart after changing core configuration or restart-required apps. The limits.modelCallsPerDay budget follows the configured timeZone calendar day (default Asia/Shanghai).`,
-      `qiuyue-digital-life\n\n  npm run dev -- <命令> --config config.json\n\n  run                     启动唯一常驻主体\n  apps migrate [--dry-run]  停机将旧版 adapters/plugins 配置与存储迁移为统一 apps 格式\n  identities migrate      停机迁移早期平台标识\n  validate                离线检查配置、应用、模型与凭据是否就绪\n  models [provider]       列出Pi模型及图片能力\n  models probe [角色]     探测模型与网关能力（main、review 或 compaction）\n  models eval [角色]      运行隔离的行为回归评测（main 或 review；支持 --cases <文件> --case <ID>）\n  status | logs | health  查看持续状态、运行记录或健康诊断\n  backup [--out <目录>] [--keep <N>]  创建在线热备份（严格排除凭据文件）\n  apps list               查看已配置/运行中的应用实例及待应用修改\n  apps status             查看完整应用管理器状态、已发现应用与诊断信息\n  apps reload [ID|all]    在不重启常驻进程的情况下热重载可热重载的应用实例\n  tui                     连接实时终端（退出不停止主体）\n  webui                   启动管理网页（独立于常驻进程）\n  logs --follow           订阅实时 NDJSON 展示事件\n  pause | resume          整体暂停/恢复\n  life on | life off      开关自主生活\n  memory search <查询>    检索记忆及个人笔记\n  memory show <ID>        查看记忆及来源\n  memory correct <ID> <内容>  修正并保留版本\n  memory retire <ID> [ID...]  停用当前习惯、惯例或印象（保留历史与来源）\n  memory forget <ID>      预览删除范围；追加 --yes 执行\n  person link <A> <B>     关联两个跨平台人物标识为同一人\n  person unlink <A> <B>   解除跨平台人物标识关联\n  person list [ref]       查看跨平台人物关联列表（或指定人物的关联组）\n  replay <cases.json>     回放过去的时刻，看当时的思考能看到哪些记忆（只读数据库）\n\n修改核心配置或需重启类应用后请重启常驻进程。limits.modelCallsPerDay 预算按配置的 timeZone 自然日计算（默认 Asia/Shanghai）。`,
+    print(ui(
+      `Qiuyue OS (qiuyue-digital-life)\n\n  npm run dev -- <command> --config config.json\n\n  run                     Start the single daemon\n  apps migrate [--dry-run]  Migrate legacy adapters/plugins configuration and settings offline\n  apps install <source...> [--dir <dir>] [--allow-missing-catalog]  Install App packages (ID, local dir, .tgz, or git URL)\n  apps upgrade [ID...|all] [--dir <dir>]  Upgrade installed App packages from their recorded sources\n  apps remove <ID> [--dir <dir>] [--force]  Remove an installed App package (preserves data/apps/ and SQLite)\n  apps packages [--dir <dir>]  List installed App packages (with integrity checks) and available packages\n  identities migrate      Migrate v1 platform identities offline\n  validate                Check configuration, apps, model, and credentials (offline)\n  models [provider]       List Pi models and image support\n  models probe [role]     Probe model/gateway capabilities (main, review, or compaction)\n  models eval [role]      Run isolated behavioral regression suite (main or review; --cases <file> --case <id>)\n  status | logs | health  Inspect continuing state, logs, or runtime/memory health\n  backup [--out <dir>] [--keep <N>]  Create an online Life Snapshot hot backup (excludes credentialsFile)\n  backup inspect <dir>    Inspect and verify a Life Snapshot offline\n  restore <dir> [--dry-run] [--yes]  Preview or restore a Life Snapshot offline (never touches credentialsFile)\n  apps list               Inspect configured/running app instances and pending changes\n  apps status             Inspect full app manager status, discovered apps, and diagnostics\n  apps reload [ID|all]    Reload hot-reloadable app instances without restarting the daemon\n  tui                     Connect to the live terminal (exiting does not stop the daemon)\n  webui                   Serve the management web page (a process apart from the daemon)\n  logs --follow           Subscribe to live NDJSON display events\n  pause | resume          Pause or resume the digital life\n  life on | life off      Enable or disable autonomous life\n  memory search <query>   Search memories and personal notes\n  memory show <ID>        Inspect a memory and its sources\n  memory correct <ID> <content>  Correct a memory while retaining versions\n  memory retire <ID> [ID...]  Retire active habits, practices, or impressions while keeping history\n  memory forget <ID>      Preview deletion; add --yes to proceed\n  person link <A> <B>     Link two cross-platform person refs as the same person\n  person unlink <A> <B>   Remove a cross-platform person link\n  person list [ref]       List cross-platform person links (or linked refs for one person)\n  replay <cases.json>     Ask of past moments what memory a thought would have had in view (reads the database only)\n\nRestart after changing core configuration or restart-required apps. The limits.modelCallsPerDay budget follows the configured timeZone calendar day (default Asia/Shanghai).`,
+      `秋月 OS (qiuyue-digital-life)\n\n  npm run dev -- <命令> --config config.json\n\n  run                     启动唯一常驻主体\n  apps migrate [--dry-run]  停机将旧版 adapters/plugins 配置与存储迁移为统一 apps 格式\n  apps install <来源...> [--dir <目录>] [--allow-missing-catalog]  安装应用包（内置包 ID、本地目录、.tgz 或 Git 地址）\n  apps upgrade [ID...|all] [--dir <目录>]  按记录来源升级已安装的应用包\n  apps remove <ID> [--dir <目录>] [--force]  卸载已安装的应用包（保留 data/apps/ 与 SQLite 历史）\n  apps packages [--dir <目录>]  查看已安装应用包（含完整性校验）与可安装官方包列表\n  identities migrate      停机迁移早期平台标识\n  validate                离线检查配置、应用、模型与凭据是否就绪\n  models [provider]       列出Pi模型及图片能力\n  models probe [角色]     探测模型与网关能力（main、review 或 compaction）\n  models eval [角色]      运行隔离的行为回归评测（main 或 review；支持 --cases <文件> --case <ID>）\n  status | logs | health  查看持续状态、运行记录或健康诊断\n  backup [--out <目录>] [--keep <N>]  创建在线生命快照热备份（严格排除凭据文件）\n  backup inspect <目录>   离线检查并校验生命快照\n  restore <目录> [--dry-run] [--yes]  离线预览或恢复生命快照（绝不修改凭据文件）\n  apps list               查看已配置/运行中的应用实例及待应用修改\n  apps status             查看完整应用管理器状态、已发现应用与诊断信息\n  apps reload [ID|all]    在不重启常驻进程的情况下热重载可热重载的应用实例\n  tui                     连接实时终端（退出不停止主体）\n  webui                   启动管理网页（独立于常驻进程）\n  logs --follow           订阅实时 NDJSON 展示事件\n  pause | resume          整体暂停/恢复\n  life on | life off      开关自主生活\n  memory search <查询>    检索记忆及个人笔记\n  memory show <ID>        查看记忆及来源\n  memory correct <ID> <内容>  修正并保留版本\n  memory retire <ID> [ID...]  停用当前习惯、惯例或印象（保留历史与来源）\n  memory forget <ID>      预览删除范围；追加 --yes 执行\n  person link <A> <B>     关联两个跨平台人物标识为同一人\n  person unlink <A> <B>   解除跨平台人物标识关联\n  person list [ref]       查看跨平台人物关联列表（或指定人物的关联组）\n  replay <cases.json>     回放过去的时刻，看当时的思考能看到哪些记忆（只读数据库）\n\n修改核心配置或需重启类应用后请重启常驻进程。limits.modelCallsPerDay 预算按配置的 timeZone 自然日计算（默认 Asia/Shanghai）。`,
     ));
     return;
   }
-  if (command === 'models' && positionals[1] !== 'probe' && positionals[1] !== 'eval') {
-    console.log(JSON.stringify(builtinModels().getModels(positionals[1]).map(model => ({ provider: model.provider, id: model.id, input: model.input })), null, 2));
+  if (values.dir !== undefined && !isOfflineAppPkg) {
+    throw new Error('--dir is only available for apps install, apps upgrade, apps remove, and apps packages.');
+  }
+  if (values['allow-missing-catalog'] && !(command === 'apps' && (subcommand === 'install' || subcommand === 'upgrade'))) {
+    throw new Error('--allow-missing-catalog is only available for apps install and apps upgrade.');
+  }
+  if (values.force && !(command === 'apps' && subcommand === 'remove')) {
+    throw new Error('--force is only available for apps remove.');
+  }
+  if (values.follow && command !== 'logs') {
+    throw new Error('--follow is only available for logs.');
+  }
+  if ((values.out !== undefined || values.keep !== undefined) && !(command === 'backup' && subcommand !== 'inspect')) {
+    throw new Error('--out and --keep are only available for backup.');
+  }
+  if (values['dry-run'] && !(command === 'restore' || (command === 'apps' && subcommand === 'migrate'))) {
+    throw new Error('--dry-run is only available for apps migrate and restore.');
+  }
+  if (command === 'models' && subcommand !== 'probe' && subcommand !== 'eval') {
+    print(JSON.stringify(builtinModels().getModels(subcommand).map(model => ({ provider: model.provider, id: model.id, input: model.input })), null, 2));
     return;
   }
-  // Before loading the configuration, so the page and offline migrations still open when configuration needs migration or repair.
+  // Before loading the configuration, so the page, snapshots, package management, and offline migrations work even without a loaded config.
   if (command === 'webui') {
     const { runWebUi } = await import('./webui/server.js');
     await runWebUi(configPath);
     return;
   }
-  if (command === 'apps' && positionals[1] === 'migrate') {
+  if (command === 'backup' && subcommand === 'inspect') {
+    const snapshotDir = positionals[2];
+    if (!snapshotDir) {
+      throw new Error(ui('backup inspect requires a snapshot directory path.', 'backup inspect 需要快照目录路径。'));
+    }
+    const { inspectBackup } = await import('./backup.js');
+    print(JSON.stringify(inspectBackup(resolve(snapshotDir)), null, 2));
+    return;
+  }
+  if (command === 'restore') {
+    const snapshotDir = positionals[1];
+    if (!snapshotDir) {
+      throw new Error(ui('restore requires a snapshot directory path.', 'restore 需要快照目录路径。'));
+    }
+    const { restoreBackup } = await import('./backup.js');
+    const resolvedSnapshot = resolve(snapshotDir);
+    if (values['dry-run']) {
+      const plan = restoreBackup(resolvedSnapshot, configPath, { dryRun: true });
+      print(JSON.stringify(plan, null, 2));
+      return;
+    }
+    if (!values.yes) {
+      const plan = restoreBackup(resolvedSnapshot, configPath, { dryRun: true });
+      print(JSON.stringify({
+        ...plan,
+        message: ui(
+          'Preview only. Review the restore plan above, then re-run with --yes to restore this Life Snapshot.',
+          '仅预览未执行。请核对上方恢复计划后，追加 --yes 执行生命快照恢复。',
+        ),
+      }, null, 2));
+      return;
+    }
+    const result = restoreBackup(resolvedSnapshot, configPath, { dryRun: false });
+    print(JSON.stringify(result, null, 2));
+    return;
+  }
+  if (isOfflineAppPkg) {
+    const appsDir = resolveOfflineAppsDir(configPath, values.dir);
+    if (subcommand === 'install') {
+      const sources = positionals.slice(2);
+      if (sources.length === 0) {
+        throw new Error(ui(
+          'apps install requires at least one package ID, local path, .tgz archive, or git URL.',
+          'apps install 至少需要一个应用包 ID、本地目录、.tgz 压缩包或 Git 地址。',
+        ));
+      }
+      const { installAppPackage } = await import('./app-pkg.js');
+      const installed = [];
+      for (const source of sources) {
+        installed.push(await installAppPackage(source, {
+          appsDir,
+          allowMissingCatalog: values['allow-missing-catalog'] === true,
+        }));
+      }
+      print(JSON.stringify({ appsDir, installed }, null, 2));
+      return;
+    }
+    if (subcommand === 'upgrade') {
+      const rawTargets = positionals.slice(2);
+      const targets = rawTargets.length === 0 ? 'all' : rawTargets;
+      const { upgradeAppPackages } = await import('./app-pkg.js');
+      const report = await upgradeAppPackages(targets, {
+        appsDir,
+        allowMissingCatalog: values['allow-missing-catalog'] === true,
+      });
+      print(JSON.stringify({ appsDir, ...report }, null, 2));
+      if (report.failed.length > 0) process.exitCode = 1;
+      return;
+    }
+    if (subcommand === 'remove') {
+      const appId = positionals[2];
+      if (!appId || positionals.length > 3) {
+        throw new Error(ui('apps remove requires exactly one app ID.', 'apps remove 需要且仅接受一个应用 ID。'));
+      }
+      const { removeAppPackage } = await import('./app-pkg.js');
+      const result = removeAppPackage(appId, {
+        appsDir,
+        ...(existsSync(configPath) ? { configPath } : {}),
+        force: values.force === true,
+      });
+      print(JSON.stringify(result, null, 2));
+      return;
+    }
+    if (subcommand === 'packages') {
+      const { listAvailableBuiltinPackages, listInstalledPackages } = await import('./app-pkg.js');
+      print(JSON.stringify({
+        appsDir,
+        installed: listInstalledPackages(appsDir),
+        available: listAvailableBuiltinPackages(),
+      }, null, 2));
+      return;
+    }
+  }
+  if (command === 'apps' && subcommand === 'migrate') {
     const { migrateToApps } = await import('./apps-migration.js');
     const result = await migrateToApps(configPath, {
       dryRun: values['dry-run'] === true,
@@ -72,15 +222,14 @@ async function main() {
         loadConfig(candidatePath);
       },
     });
-    console.log(JSON.stringify(result, null, 2));
+    print(JSON.stringify(result, null, 2));
     return;
   }
-  if (command === 'identities' && positionals[1] === 'migrate') {
+  if (command === 'identities' && subcommand === 'migrate') {
     const { migrateIdentities } = await import('./identity-migration.js');
-    console.log(JSON.stringify(await migrateIdentities(configPath)));
+    print(JSON.stringify(await migrateIdentities(configPath)));
     return;
   }
-  if (values['dry-run']) throw new Error('--dry-run is only available for apps migrate.');
 
   const config = loadConfig(configPath);
   if (command === 'models' && positionals[1] === 'probe') {
@@ -118,12 +267,10 @@ async function main() {
     return;
   }
   if (command === 'tui') {
-    const { runTui } = await import('./tui.js');
-    runTui(config.socket);
+    const launchTui = deps.runTui ?? (await import('./tui.js')).runTui;
+    launchTui(config.socket, { identityName: residentDisplayName(config) });
     return;
   }
-  if (values.follow && command !== 'logs') throw new Error('--follow is only available for logs.');
-  if ((values.out !== undefined || values.keep !== undefined) && command !== 'backup') throw new Error('--out and --keep are only available for backup.');
   if (command === 'logs' && values.follow) {
     let lastConnection = '';
     const stop = followDisplay(config.socket, packet => {
@@ -341,4 +488,15 @@ async function main() {
   }
 }
 
-main().catch(error => { console.error(errorText(error)); process.exitCode = 1; });
+function isMainModule(): boolean {
+  if (!process.argv[1]) return false;
+  try {
+    return realpathSync(fileURLToPath(import.meta.url)) === realpathSync(resolve(process.argv[1]));
+  } catch {
+    return import.meta.url === pathToFileURL(resolve(process.argv[1])).href;
+  }
+}
+
+if (isMainModule()) {
+  runCli().catch(error => { console.error(errorText(error)); process.exitCode = 1; });
+}

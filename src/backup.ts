@@ -1,23 +1,42 @@
 import { randomBytes } from 'node:crypto';
 import {
   chmodSync,
+  closeSync,
   copyFileSync,
   existsSync,
+  fsyncSync,
   lstatSync,
   mkdirSync,
+  openSync,
   readdirSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
   statSync,
   writeFileSync,
 } from 'node:fs';
-import { basename, dirname, join, relative, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { loadAppManifestFromDir } from './app-manifest.js';
+import { discoverExternalAppDirs } from './app-registry.js';
+import { BUILTIN_APP_IDS } from './apps/index.js';
 import { resolveDrawingsDirectory, type Config } from './config.js';
 import type { Store } from './store.js';
 
-export interface BackupManifest {
+export interface InstalledAppInventoryEntry {
+  id: string;
+  version?: string;
+  category?: string;
+}
+
+export interface BackupAppsDataSummary {
+  instances: string[];
+  count: number;
+  bytes: number;
+}
+
+export interface BackupManifestV1 {
   version: 1;
   createdAt: string;
   configFile: string;
@@ -27,15 +46,103 @@ export interface BackupManifest {
   excluded: string[];
 }
 
+export interface BackupManifest {
+  version: 2;
+  createdAt: string;
+  configFile: string;
+  database: { file: string; bytes: number; method: 'vacuum-into' };
+  files: string[];
+  drawings: { count: number; bytes: number };
+  appsData: BackupAppsDataSummary;
+  installedApps: InstalledAppInventoryEntry[];
+  excluded: string[];
+}
+
+export type AnyBackupManifest = BackupManifestV1 | BackupManifest;
+
 export interface BackupResult {
   backupDir: string;
   manifest: BackupManifest;
   pruned: string[];
 }
 
+export interface BackupInspection {
+  snapshotDir: string;
+  version: 1 | 2;
+  createdAt: string;
+  manifest: AnyBackupManifest;
+  databasePath: string;
+  databaseBytes: number;
+  integrityOk: true;
+  files: string[];
+  drawings: { count: number; bytes: number };
+  appsData: BackupAppsDataSummary;
+  installedApps: InstalledAppInventoryEntry[];
+}
+
+export interface RestoreOptions {
+  dryRun?: boolean;
+  preBackupDir?: string;
+  now?: Date;
+}
+
+export interface RestorePlannedFile {
+  source: string;
+  target: string;
+}
+
+export interface RestorePlan {
+  dryRun: true;
+  snapshotDir: string;
+  version: 1 | 2;
+  createdAt: string;
+  configPath: string;
+  targetDatabase: string;
+  targetDatabaseExists: boolean;
+  targetConfigExists: boolean;
+  targetAppsDirectory: string;
+  files: RestorePlannedFile[];
+  drawings: { targetDir: string; count: number; bytes: number };
+  appsData: { targetDir: string; instances: string[]; count: number; bytes: number };
+  installedApps: InstalledAppInventoryEntry[];
+  missingApps: string[];
+  warnings: string[];
+  excluded: string[];
+}
+
+export interface RestoreResult {
+  dryRun: false;
+  restored: true;
+  snapshotDir: string;
+  version: 1 | 2;
+  createdAt: string;
+  configPath: string;
+  targetDatabase: string;
+  targetAppsDirectory: string;
+  safetyBackupDir?: string;
+  files: RestorePlannedFile[];
+  drawings: { targetDir: string; count: number; bytes: number };
+  appsData: { targetDir: string; instances: string[]; count: number; bytes: number };
+  installedApps: InstalledAppInventoryEntry[];
+  missingApps: string[];
+  warnings: string[];
+  excluded: string[];
+  integrityOk: true;
+}
+
 const BACKUP_DIR_PATTERN = /^backup-\d{8}T\d{6}-\d{3}-[0-9a-f]{6}$/;
+const BUILTIN_APP_ID_SET = new Set<string>(BUILTIN_APP_IDS);
+const SQLITE_FILE_PATTERN = /\.(?:sqlite|sqlite3|db)$/i;
+const SQLITE_SIDECAR_PATTERN = /(?:\.(?:sqlite|sqlite3|db)-(?:wal|shm|journal)|-(?:wal|shm))$/i;
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
 
 function formatBackupStamp(now: Date): string {
+  if (!Number.isFinite(now.getTime())) {
+    throw new Error('Invalid backup timestamp.');
+  }
   const iso = now.toISOString(); // YYYY-MM-DDTHH:mm:ss.sssZ
   return `${iso.slice(0, 4)}${iso.slice(5, 7)}${iso.slice(8, 10)}T${iso.slice(11, 13)}${iso.slice(14, 16)}${iso.slice(17, 19)}-${iso.slice(20, 23)}`;
 }
@@ -44,18 +151,55 @@ function isSensitiveFilename(name: string): boolean {
   return /^(?:credentials(?:\.[^/]+)?\.json|\.env(?:\..+)?)$/i.test(name);
 }
 
-function createCredentialGuard(credentialsFile: string): (candidate: string) => boolean {
-  const resolvedCred = resolve(credentialsFile);
-  let realCred = resolvedCred;
-  try { if (existsSync(resolvedCred)) realCred = realpathSync(resolvedCred); } catch { /* ignore */ }
+function isSqliteFile(name: string): boolean {
+  return SQLITE_FILE_PATTERN.test(name);
+}
+
+function isSqliteSidecar(name: string): boolean {
+  return SQLITE_SIDECAR_PATTERN.test(name);
+}
+
+function isSafePathSegment(segment: string): boolean {
+  return Boolean(
+    segment
+    && segment !== '.'
+    && segment !== '..'
+    && !segment.includes('/')
+    && !segment.includes('\\')
+    && !segment.includes('\0'),
+  );
+}
+
+function validateSafeRelativePath(filePath: string, label: string): string[] {
+  if (typeof filePath !== 'string' || !filePath.trim() || filePath.includes('\0') || filePath.includes('\\') || isAbsolute(filePath)) {
+    throw new Error(`${label} must be a safe relative path without path traversal or absolute prefix.`);
+  }
+  const segments = filePath.split('/');
+  if (segments.some(seg => !isSafePathSegment(seg))) {
+    throw new Error(`${label} contains invalid path segments ("${filePath}").`);
+  }
+  return segments;
+}
+
+function createCredentialGuard(credentialsFiles: string | readonly string[]): (candidate: string) => boolean {
+  const inputs = typeof credentialsFiles === 'string' ? [credentialsFiles] : credentialsFiles;
+  const protectedPaths = new Set<string>();
+  for (const credFile of inputs) {
+    if (!credFile) continue;
+    const resolvedCred = resolve(credFile);
+    protectedPaths.add(resolvedCred);
+    try {
+      if (existsSync(resolvedCred)) protectedPaths.add(realpathSync(resolvedCred));
+    } catch { /* ignore */ }
+  }
   return (candidate: string) => {
     const resolved = resolve(candidate);
-    if (resolved === resolvedCred || resolved === realCred) return true;
+    if (protectedPaths.has(resolved)) return true;
     if (isSensitiveFilename(basename(resolved))) return true;
     try {
       if (existsSync(resolved)) {
         const real = realpathSync(resolved);
-        if (real === resolvedCred || real === realCred || isSensitiveFilename(basename(real))) return true;
+        if (protectedPaths.has(real) || isSensitiveFilename(basename(real))) return true;
       }
     } catch { /* ignore */ }
     return false;
@@ -64,7 +208,132 @@ function createCredentialGuard(credentialsFile: string): (candidate: string) => 
 
 function isSubPath(parent: string, child: string): boolean {
   const rel = relative(resolve(parent), resolve(child));
-  return rel === '' || (!rel.startsWith('..') && !rel.startsWith('/'));
+  if (rel === '') return true;
+  return rel !== '..' && !rel.startsWith(`..${sep}`) && !rel.startsWith('../') && !isAbsolute(rel);
+}
+
+function isSameOrInside(parent: string, child: string): boolean {
+  if (isSubPath(parent, child)) return true;
+  try {
+    if (existsSync(parent) && existsSync(child)) {
+      return isSubPath(realpathSync(parent), realpathSync(child));
+    }
+  } catch { /* ignore */ }
+  return false;
+}
+
+function ensurePrivateDir(dir: string, rootBoundary?: string): void {
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  chmodSync(dir, 0o700);
+  if (rootBoundary) {
+    const boundary = resolve(rootBoundary);
+    let cursor = resolve(dir);
+    while (cursor !== boundary && isSubPath(boundary, cursor)) {
+      chmodSync(cursor, 0o700);
+      const parent = dirname(cursor);
+      if (parent === cursor) break;
+      cursor = parent;
+    }
+    if (existsSync(boundary)) chmodSync(boundary, 0o700);
+  }
+}
+
+function ensurePrivateSubdir(dir: string, exclusiveBase: string): void {
+  const resolvedDir = resolve(dir);
+  const resolvedBase = resolve(exclusiveBase);
+  mkdirSync(resolvedDir, { recursive: true, mode: 0o700 });
+  let cursor = resolvedDir;
+  while (cursor !== resolvedBase && isSubPath(resolvedBase, cursor)) {
+    chmodSync(cursor, 0o700);
+    const parent = dirname(cursor);
+    if (parent === cursor) break;
+    cursor = parent;
+  }
+}
+
+function assertNoSymlinkBetween(baseDir: string, targetPath: string, label: string): void {
+  const resolvedBase = resolve(baseDir);
+  const resolvedTarget = resolve(targetPath);
+  if (!isSubPath(resolvedBase, resolvedTarget)) {
+    throw new Error(`${label} escapes base directory ("${targetPath}").`);
+  }
+  if (existsSync(resolvedBase)) {
+    const baseStat = lstatSync(resolvedBase);
+    if (baseStat.isSymbolicLink() || !baseStat.isDirectory()) {
+      throw new Error(`Refusing to traverse symbolic link or non-directory base: ${resolvedBase}`);
+    }
+  }
+  const rel = relative(resolvedBase, resolvedTarget);
+  if (!rel) return;
+  const segments = rel.split(sep).filter(Boolean);
+  let cursor = resolvedBase;
+  for (let i = 0; i < segments.length; i++) {
+    cursor = join(cursor, segments[i]!);
+    let stat;
+    try {
+      stat = lstatSync(cursor);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+      throw error;
+    }
+    if (stat.isSymbolicLink()) {
+      throw new Error(`Refusing to traverse symbolic link for ${label}: ${cursor}`);
+    }
+    if (i < segments.length - 1 && !stat.isDirectory()) {
+      throw new Error(`Expected directory along path for ${label}: ${cursor}`);
+    }
+  }
+}
+
+function resolveTargetInsideBase(configBase: string, rawPath: string, label: string, allowBaseItself = false): string {
+  if (typeof rawPath !== 'string' || !rawPath.trim() || rawPath.includes('\0')) {
+    throw new Error(`Invalid ${label} path.`);
+  }
+  const resolvedBase = resolve(configBase);
+  const target = resolve(resolvedBase, rawPath.trim());
+  if (!isSubPath(resolvedBase, target) || (!allowBaseItself && target === resolvedBase)) {
+    throw new Error(`${label} ("${rawPath}") escapes target directory "${resolvedBase}".`);
+  }
+  return target;
+}
+
+function vacuumSqliteFile(src: string, dest: string): void {
+  const db = new DatabaseSync(src);
+  try {
+    db.exec('PRAGMA busy_timeout=5000');
+    db.prepare('VACUUM INTO ?').run(dest);
+  } finally {
+    db.close();
+  }
+  chmodSync(dest, 0o600);
+}
+
+function verifySqliteIntegrity(dbPath: string, label: string, requireNonEmpty = false): void {
+  const stat = lstatSync(dbPath);
+  if (stat.isSymbolicLink() || !stat.isFile()) {
+    throw new Error(`${label} must be a regular file: ${dbPath}`);
+  }
+  if (requireNonEmpty && stat.size === 0) {
+    throw new Error(`${label} is empty and cannot be verified: ${dbPath}`);
+  }
+  let db: DatabaseSync | undefined;
+  try {
+    db = new DatabaseSync(dbPath, { readOnly: true });
+    const rows = db.prepare('PRAGMA integrity_check').all() as { integrity_check?: unknown }[];
+    if (rows.length !== 1 || rows[0]?.integrity_check !== 'ok') {
+      const detail = rows.map(row => String(row.integrity_check ?? '')).filter(Boolean).join('; ');
+      throw new Error(`${label} failed SQLite integrity check${detail ? `: ${detail}` : ''}.`);
+    }
+  } catch (error) {
+    if (error instanceof Error && error.message.includes('failed SQLite integrity check')) {
+      throw error;
+    }
+    throw new Error(
+      `${label} failed SQLite integrity check: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  } finally {
+    db?.close();
+  }
 }
 
 function copyDrawingsRecursive(
@@ -78,17 +347,23 @@ function copyDrawingsRecursive(
   let count = 0;
   let bytes = 0;
   const walk = (currentSrc: string, currentDest: string) => {
-    for (const entry of readdirSync(currentSrc)) {
+    for (const entry of readdirSync(currentSrc).sort()) {
+      if (!isSafePathSegment(entry)) continue;
       const from = join(currentSrc, entry);
       if (isCredential(from)) continue;
-      const stat = lstatSync(from);
+      let stat;
+      try {
+        stat = lstatSync(from);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
+        throw error;
+      }
       if (stat.isSymbolicLink()) continue;
       const to = join(currentDest, entry);
       if (stat.isDirectory()) {
-        mkdirSync(to, { recursive: true, mode: 0o700 });
         walk(from, to);
       } else if (stat.isFile()) {
-        mkdirSync(currentDest, { recursive: true, mode: 0o700 });
+        ensurePrivateDir(currentDest, destDir);
         copyFileSync(from, to);
         chmodSync(to, 0o600);
         count++;
@@ -98,6 +373,100 @@ function copyDrawingsRecursive(
   };
   walk(srcDir, destDir);
   return { count, bytes };
+}
+
+function copyAppsDataRecursive(
+  srcDir: string,
+  destDir: string,
+  isCredential: (path: string) => boolean,
+): BackupAppsDataSummary {
+  if (!existsSync(srcDir)) return { instances: [], count: 0, bytes: 0 };
+  const rootStat = lstatSync(srcDir);
+  if (!rootStat.isDirectory() || rootStat.isSymbolicLink()) return { instances: [], count: 0, bytes: 0 };
+
+  const instances: string[] = [];
+  let totalCount = 0;
+  let totalBytes = 0;
+
+  for (const instanceName of readdirSync(srcDir).sort()) {
+    if (!isSafePathSegment(instanceName)) continue;
+    const instanceSrc = join(srcDir, instanceName);
+    if (isCredential(instanceSrc)) continue;
+    const instanceStat = lstatSync(instanceSrc);
+    if (instanceStat.isSymbolicLink() || !instanceStat.isDirectory()) continue;
+
+    let instanceCount = 0;
+    const walk = (currentSrc: string, currentDest: string) => {
+      for (const entry of readdirSync(currentSrc).sort()) {
+        if (!isSafePathSegment(entry)) continue;
+        if (isSqliteSidecar(entry)) continue;
+        const from = join(currentSrc, entry);
+        if (isCredential(from)) continue;
+        let stat;
+        try {
+          stat = lstatSync(from);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
+          throw error;
+        }
+        if (stat.isSymbolicLink()) continue;
+        const to = join(currentDest, entry);
+        if (stat.isDirectory()) {
+          walk(from, to);
+        } else if (stat.isFile()) {
+          ensurePrivateDir(currentDest, destDir);
+          if (isSqliteFile(entry)) {
+            vacuumSqliteFile(from, to);
+            totalBytes += statSync(to).size;
+          } else {
+            copyFileSync(from, to);
+            chmodSync(to, 0o600);
+            totalBytes += stat.size;
+          }
+          instanceCount++;
+          totalCount++;
+        }
+      }
+    };
+
+    walk(instanceSrc, join(destDir, instanceName));
+    if (instanceCount > 0) {
+      instances.push(instanceName);
+    }
+  }
+
+  return { instances, count: totalCount, bytes: totalBytes };
+}
+
+/** Statically scan external `appsDirectory` (`app.json` only, never executing external app code per ADR-0020). */
+function scanInstalledApps(appsDir: string): InstalledAppInventoryEntry[] {
+  if (!existsSync(appsDir)) return [];
+  const rootStat = lstatSync(appsDir);
+  if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) return [];
+
+  const installed: InstalledAppInventoryEntry[] = [];
+  for (const appId of discoverExternalAppDirs(appsDir)) {
+    if (BUILTIN_APP_ID_SET.has(appId)) continue;
+    const appDir = join(appsDir, appId);
+    let dirStat;
+    try {
+      dirStat = lstatSync(appDir);
+    } catch {
+      continue;
+    }
+    if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) continue;
+    try {
+      const manifest = loadAppManifestFromDir(appDir, appId);
+      installed.push({
+        id: manifest.id,
+        ...(manifest.version !== undefined ? { version: manifest.version } : {}),
+        ...(manifest.category !== undefined ? { category: manifest.category } : {}),
+      });
+    } catch {
+      // Malformed or incomplete app.json is skipped cleanly without failing backup/restore.
+    }
+  }
+  return installed;
 }
 
 function copySafeFile(src: string, dest: string, isCredential: (path: string) => boolean): boolean {
@@ -110,9 +479,37 @@ function copySafeFile(src: string, dest: string, isCredential: (path: string) =>
   return true;
 }
 
+function copyFileAtomicPrivate(src: string, dest: string): void {
+  const dir = dirname(dest);
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const temp = join(dir, `.${basename(dest)}.restore-${randomBytes(4).toString('hex')}.tmp`);
+  try {
+    copyFileSync(src, temp);
+    chmodSync(temp, 0o600);
+    const fd = openSync(temp, 'r');
+    try {
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
+    renameSync(temp, dest);
+    chmodSync(dest, 0o600);
+  } finally {
+    rmSync(temp, { force: true });
+  }
+}
+
+function removeSqliteSidecars(dbPath: string): void {
+  for (const suffix of ['-wal', '-shm', '-journal'] as const) {
+    rmSync(`${dbPath}${suffix}`, { force: true });
+  }
+}
+
 /**
- * Create an online-safe hot backup using SQLite `VACUUM INTO`, plus drawings/, config.json,
- * personaFile, and optional systemPromptFile. Strictly excludes credentialsFile.
+ * Create an online-safe hot Life Snapshot (v2) using SQLite `VACUUM INTO`, plus config.json,
+ * personaFile, optional systemPromptFile, drawings/, appsDataDirectory (`apps-data/` with
+ * WAL-safe `VACUUM INTO` for `.sqlite`/`.db` files), and static `installedApps` inventory.
+ * Strictly excludes credentialsFile and sensitive secret files.
  */
 export function createBackup(
   configPath: string,
@@ -127,41 +524,47 @@ export function createBackup(
   const resolvedConfigPath = resolve(configPath);
   const configBase = dirname(resolvedConfigPath);
   const drawingsDir = resolveDrawingsDirectory(config, configBase);
+  const appsDataDir = resolve(configBase, config.appsDataDirectory);
+  const appsDir = resolve(configBase, config.appsDirectory);
   const rootDir = resolve(destDir ?? join(configBase, 'data', 'backups'));
-  if (existsSync(drawingsDir) && isSubPath(drawingsDir, rootDir)) {
+  if (isSameOrInside(drawingsDir, rootDir)) {
     throw new Error('Backup destination directory must not be inside drawing.dir.');
   }
-  const isCredential = createCredentialGuard(config.credentialsFile);
+  if (isSameOrInside(appsDataDir, rootDir)) {
+    throw new Error('Backup destination directory must not be inside appsDataDirectory.');
+  }
+  if (existsSync(rootDir) && lstatSync(rootDir).isSymbolicLink()) {
+    throw new Error(`Backup destination directory must not be a symbolic link: ${rootDir}`);
+  }
+  const isCredential = createCredentialGuard(resolve(configBase, config.credentialsFile));
   mkdirSync(rootDir, { recursive: true, mode: 0o700 });
 
   const now = new Date();
   const folderName = `backup-${formatBackupStamp(now)}-${randomBytes(3).toString('hex')}`;
   const backupDir = join(rootDir, folderName);
-  mkdirSync(backupDir, { recursive: true, mode: 0o700 });
+  ensurePrivateDir(backupDir);
 
   try {
     const dbDest = join(backupDir, 'life.sqlite');
     if (store) {
       store.db.prepare('VACUUM INTO ?').run(dbDest);
+      chmodSync(dbDest, 0o600);
     } else {
-      if (config.database === ':memory:' || !existsSync(config.database)) {
+      const dbSource = config.database === ':memory:' ? ':memory:' : resolve(configBase, config.database);
+      if (dbSource === ':memory:' || !existsSync(dbSource)) {
         throw new Error(`Database file does not exist: ${config.database}`);
       }
-      const db = new DatabaseSync(config.database);
-      try {
-        db.exec('PRAGMA busy_timeout=5000');
-        db.prepare('VACUUM INTO ?').run(dbDest);
-      } finally {
-        db.close();
-      }
+      vacuumSqliteFile(dbSource, dbDest);
     }
-    chmodSync(dbDest, 0o600);
     const dbBytes = statSync(dbDest).size;
 
     const files: string[] = [];
     let rawConfig: Record<string, unknown> = {};
     if (existsSync(resolvedConfigPath) && !isCredential(resolvedConfigPath)) {
-      try { rawConfig = JSON.parse(readFileSync(resolvedConfigPath, 'utf8')) as Record<string, unknown>; } catch { /* copy raw file below */ }
+      try {
+        const parsed = JSON.parse(readFileSync(resolvedConfigPath, 'utf8'));
+        if (isPlainObject(parsed)) rawConfig = parsed;
+      } catch { /* copy raw file below */ }
       if (copySafeFile(resolvedConfigPath, join(backupDir, 'config.json'), isCredential)) {
         files.push('config.json');
       }
@@ -170,8 +573,9 @@ export function createBackup(
     if (typeof rawConfig.personaFile === 'string' && rawConfig.personaFile.trim()) {
       const personaSrc = resolve(configBase, rawConfig.personaFile);
       const personaName = basename(personaSrc);
-      const relDest = join('persona', personaName);
-      if (copySafeFile(personaSrc, join(backupDir, relDest), isCredential)) {
+      const relDest = `persona/${personaName}`;
+      if (copySafeFile(personaSrc, join(backupDir, 'persona', personaName), isCredential)) {
+        chmodSync(join(backupDir, 'persona'), 0o700);
         files.push(relDest);
       }
     }
@@ -179,25 +583,31 @@ export function createBackup(
     if (typeof rawConfig.systemPromptFile === 'string' && rawConfig.systemPromptFile.trim()) {
       const promptSrc = resolve(configBase, rawConfig.systemPromptFile);
       const promptName = basename(promptSrc);
-      const relDest = join('system-prompt', promptName);
-      if (copySafeFile(promptSrc, join(backupDir, relDest), isCredential)) {
+      const relDest = `system-prompt/${promptName}`;
+      if (copySafeFile(promptSrc, join(backupDir, 'system-prompt', promptName), isCredential)) {
+        chmodSync(join(backupDir, 'system-prompt'), 0o700);
         files.push(relDest);
       }
     }
 
     const drawings = copyDrawingsRecursive(drawingsDir, join(backupDir, 'drawings'), isCredential);
+    const appsData = copyAppsDataRecursive(appsDataDir, join(backupDir, 'apps-data'), isCredential);
+    const installedApps = scanInstalledApps(appsDir);
 
     const manifest: BackupManifest = {
-      version: 1,
+      version: 2,
       createdAt: now.toISOString(),
       configFile: basename(resolvedConfigPath),
       database: { file: 'life.sqlite', bytes: dbBytes, method: 'vacuum-into' },
       files,
       drawings,
+      appsData,
+      installedApps,
       excluded: ['credentialsFile'],
     };
     const manifestPath = join(backupDir, 'manifest.json');
     writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n', { mode: 0o600 });
+    chmodSync(manifestPath, 0o600);
 
     const pruned: string[] = [];
     if (keepCount !== undefined) {
@@ -216,5 +626,1056 @@ export function createBackup(
   } catch (error) {
     rmSync(backupDir, { recursive: true, force: true });
     throw error;
+  }
+}
+
+function isNonNegInt(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+}
+
+function parseManifest(raw: unknown): AnyBackupManifest {
+  if (!isPlainObject(raw)) {
+    throw new Error('Invalid snapshot manifest.json: expected a JSON object.');
+  }
+  const version = raw.version;
+  if (version !== 1 && version !== 2) {
+    throw new Error(`Unsupported snapshot manifest version: ${String(version)} (expected 1 or 2).`);
+  }
+  if (typeof raw.createdAt !== 'string' || !raw.createdAt.trim()) {
+    throw new Error('Invalid snapshot manifest.json: createdAt must be a non-empty string.');
+  }
+  if (typeof raw.configFile !== 'string' || !isSafePathSegment(raw.configFile)) {
+    throw new Error('Invalid snapshot manifest.json: configFile must be a safe filename.');
+  }
+  if (!isPlainObject(raw.database)) {
+    throw new Error('Invalid snapshot manifest.json: database must be an object.');
+  }
+  if (typeof raw.database.file !== 'string' || !isSafePathSegment(raw.database.file)) {
+    throw new Error('Invalid snapshot manifest.json: database.file must be a safe filename.');
+  }
+  if (isSensitiveFilename(raw.database.file)) {
+    throw new Error('Invalid snapshot manifest.json: database.file cannot be a credential filename.');
+  }
+  if (!isNonNegInt(raw.database.bytes) || raw.database.method !== 'vacuum-into') {
+    throw new Error('Invalid snapshot manifest.json: database metadata is invalid.');
+  }
+  if (!Array.isArray(raw.files) || raw.files.some(item => typeof item !== 'string')) {
+    throw new Error('Invalid snapshot manifest.json: files must be an array of relative file paths.');
+  }
+  const files = raw.files as string[];
+  const seenSlots = new Set<string>();
+  for (const rel of files) {
+    const segments = validateSafeRelativePath(rel, 'manifest.files entry');
+    const slot = segments.length === 1 && segments[0] === 'config.json'
+      ? 'config'
+      : segments.length === 2 && segments[0] === 'persona'
+        ? 'persona'
+        : segments.length === 2 && segments[0] === 'system-prompt'
+          ? 'system-prompt'
+          : undefined;
+    if (!slot) {
+      throw new Error(`Unsupported or unsafe entry in manifest.files: "${rel}".`);
+    }
+    if (seenSlots.has(slot)) {
+      throw new Error(`Duplicate ${slot} entry in manifest.files: "${rel}".`);
+    }
+    seenSlots.add(slot);
+    if (isSensitiveFilename(segments[segments.length - 1]!)) {
+      throw new Error(`Snapshot manifest.files must not contain credential file "${rel}".`);
+    }
+  }
+
+  if (!isPlainObject(raw.drawings) || !isNonNegInt(raw.drawings.count) || !isNonNegInt(raw.drawings.bytes)) {
+    throw new Error('Invalid snapshot manifest.json: drawings summary is invalid.');
+  }
+  if (!Array.isArray(raw.excluded) || raw.excluded.some(item => typeof item !== 'string')) {
+    throw new Error('Invalid snapshot manifest.json: excluded must be an array of strings.');
+  }
+
+  if (version === 1) {
+    return {
+      version: 1,
+      createdAt: raw.createdAt,
+      configFile: raw.configFile,
+      database: { file: raw.database.file, bytes: raw.database.bytes, method: 'vacuum-into' },
+      files: [...files],
+      drawings: { count: raw.drawings.count, bytes: raw.drawings.bytes },
+      excluded: [...(raw.excluded as string[])],
+    };
+  }
+
+  if (
+    !isPlainObject(raw.appsData)
+    || !Array.isArray(raw.appsData.instances)
+    || raw.appsData.instances.some(item => typeof item !== 'string' || !isSafePathSegment(item))
+    || !isNonNegInt(raw.appsData.count)
+    || !isNonNegInt(raw.appsData.bytes)
+  ) {
+    throw new Error('Invalid snapshot manifest.json: appsData summary is invalid.');
+  }
+  if (!Array.isArray(raw.installedApps)) {
+    throw new Error('Invalid snapshot manifest.json: installedApps must be an array.');
+  }
+  const installedApps: InstalledAppInventoryEntry[] = [];
+  for (const item of raw.installedApps) {
+    if (!isPlainObject(item) || typeof item.id !== 'string' || !isSafePathSegment(item.id)) {
+      throw new Error('Invalid snapshot manifest.json: installedApps entries must have a valid string id.');
+    }
+    if (item.version !== undefined && typeof item.version !== 'string') {
+      throw new Error(`Invalid snapshot manifest.json: installedApps["${item.id}"].version must be a string.`);
+    }
+    if (item.category !== undefined && typeof item.category !== 'string') {
+      throw new Error(`Invalid snapshot manifest.json: installedApps["${item.id}"].category must be a string.`);
+    }
+    installedApps.push({
+      id: item.id,
+      ...(item.version !== undefined ? { version: item.version } : {}),
+      ...(item.category !== undefined ? { category: item.category } : {}),
+    });
+  }
+
+  return {
+    version: 2,
+    createdAt: raw.createdAt,
+    configFile: raw.configFile,
+    database: { file: raw.database.file, bytes: raw.database.bytes, method: 'vacuum-into' },
+    files: [...files],
+    drawings: { count: raw.drawings.count, bytes: raw.drawings.bytes },
+    appsData: {
+      instances: [...(raw.appsData.instances as string[])],
+      count: raw.appsData.count,
+      bytes: raw.appsData.bytes,
+    },
+    installedApps,
+    excluded: [...(raw.excluded as string[])],
+  };
+}
+
+function inspectSnapshotTree(
+  rootDir: string,
+  label: string,
+  options: { checkSqliteIntegrity?: boolean; expectInstances?: boolean } = {},
+): { instances: string[]; count: number; bytes: number } {
+  if (!existsSync(rootDir)) {
+    return { instances: [], count: 0, bytes: 0 };
+  }
+  const rootStat = lstatSync(rootDir);
+  if (rootStat.isSymbolicLink()) {
+    throw new Error(`Snapshot ${label} directory must not be a symbolic link: ${rootDir}`);
+  }
+  if (!rootStat.isDirectory()) {
+    throw new Error(`Snapshot ${label} must be a directory: ${rootDir}`);
+  }
+
+  const instances: string[] = [];
+  let count = 0;
+  let bytes = 0;
+
+  const walk = (currentDir: string, depth: number): number => {
+    let localFiles = 0;
+    for (const entry of readdirSync(currentDir).sort()) {
+      if (!isSafePathSegment(entry)) {
+        throw new Error(`Snapshot ${label} contains unsafe path segment "${entry}".`);
+      }
+      const fullPath = join(currentDir, entry);
+      if (!isSubPath(rootDir, fullPath)) {
+        throw new Error(`Snapshot ${label} entry escapes snapshot directory: ${fullPath}`);
+      }
+      const stat = lstatSync(fullPath);
+      if (stat.isSymbolicLink()) {
+        throw new Error(`Snapshot ${label} must not contain symbolic links: ${fullPath}`);
+      }
+      if (isSensitiveFilename(entry)) {
+        throw new Error(`Snapshot ${label} must not contain credential file: ${fullPath}`);
+      }
+      if (stat.isDirectory()) {
+        const subFiles = walk(fullPath, depth + 1);
+        if (options.expectInstances && depth === 0 && subFiles > 0) {
+          instances.push(entry);
+        }
+        localFiles += subFiles;
+      } else if (stat.isFile()) {
+        if (options.expectInstances && depth === 0) {
+          throw new Error(`Snapshot ${label} must contain per-instance subdirectories, not top-level file: ${fullPath}`);
+        }
+        if (options.checkSqliteIntegrity && isSqliteSidecar(entry)) {
+          throw new Error(`Snapshot ${label} must not contain transient SQLite sidecar file: ${fullPath}`);
+        }
+        if (options.checkSqliteIntegrity && isSqliteFile(entry)) {
+          verifySqliteIntegrity(fullPath, `Snapshot ${label} database "${relative(rootDir, fullPath)}"`);
+        }
+        localFiles++;
+        count++;
+        bytes += stat.size;
+      } else {
+        throw new Error(`Snapshot ${label} contains unsupported non-regular entry: ${fullPath}`);
+      }
+    }
+    return localFiles;
+  };
+
+  walk(rootDir, 0);
+  return { instances, count, bytes };
+}
+
+/**
+ * Validate a Life Snapshot directory offline without mutating disk:
+ * checks symlink refusal, manifest schema (v1 or v2), `life.sqlite` `PRAGMA integrity_check`,
+ * path-traversal/credential-file guards on `files`, `drawings/`, and `apps-data/`,
+ * and integrity checks on any SQLite databases inside `apps-data/`.
+ */
+export function inspectBackup(snapshotDir: string): BackupInspection {
+  if (typeof snapshotDir !== 'string' || !snapshotDir.trim() || snapshotDir.includes('\0')) {
+    throw new Error('Snapshot directory path must be a non-empty string.');
+  }
+  const resolvedSnapshotDir = resolve(snapshotDir);
+  if (!existsSync(resolvedSnapshotDir)) {
+    throw new Error(`Snapshot directory does not exist: ${resolvedSnapshotDir}`);
+  }
+  const dirStat = lstatSync(resolvedSnapshotDir);
+  if (dirStat.isSymbolicLink()) {
+    throw new Error(`Snapshot directory must not be a symbolic link: ${resolvedSnapshotDir}`);
+  }
+  if (!dirStat.isDirectory()) {
+    throw new Error(`Snapshot path is not a directory: ${resolvedSnapshotDir}`);
+  }
+
+  const manifestPath = join(resolvedSnapshotDir, 'manifest.json');
+  if (!existsSync(manifestPath)) {
+    throw new Error(`Snapshot is missing manifest.json: ${manifestPath}`);
+  }
+  const manifestStat = lstatSync(manifestPath);
+  if (manifestStat.isSymbolicLink() || !manifestStat.isFile()) {
+    throw new Error(`Snapshot manifest.json must be a regular file: ${manifestPath}`);
+  }
+  let rawManifest: unknown;
+  try {
+    rawManifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
+  } catch (error) {
+    throw new Error(`Invalid JSON in snapshot manifest.json: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  const manifest = parseManifest(rawManifest);
+
+  const databasePath = join(resolvedSnapshotDir, manifest.database.file);
+  if (!isSubPath(resolvedSnapshotDir, databasePath) || !existsSync(databasePath)) {
+    throw new Error(`Snapshot is missing database file: ${databasePath}`);
+  }
+  verifySqliteIntegrity(databasePath, `Snapshot database "${manifest.database.file}"`, true);
+  const databaseBytes = statSync(databasePath).size;
+
+  for (const rel of manifest.files) {
+    const full = join(resolvedSnapshotDir, ...rel.split('/'));
+    assertNoSymlinkBetween(resolvedSnapshotDir, full, `snapshot file "${rel}"`);
+    if (!existsSync(full)) {
+      throw new Error(`Snapshot is missing file listed in manifest: ${rel}`);
+    }
+    const stat = lstatSync(full);
+    if (stat.isSymbolicLink() || !stat.isFile()) {
+      throw new Error(`Snapshot entry must be a regular file: ${rel}`);
+    }
+  }
+
+  const drawingsTree = inspectSnapshotTree(join(resolvedSnapshotDir, 'drawings'), 'drawings');
+  const appsDataTree = manifest.version === 2
+    ? inspectSnapshotTree(join(resolvedSnapshotDir, 'apps-data'), 'apps-data', {
+        checkSqliteIntegrity: true,
+        expectInstances: true,
+      })
+    : { instances: [], count: 0, bytes: 0 };
+
+  return {
+    snapshotDir: resolvedSnapshotDir,
+    version: manifest.version,
+    createdAt: manifest.createdAt,
+    manifest,
+    databasePath,
+    databaseBytes,
+    integrityOk: true,
+    files: [...manifest.files],
+    drawings: { count: drawingsTree.count, bytes: drawingsTree.bytes },
+    appsData: {
+      instances: appsDataTree.instances,
+      count: appsDataTree.count,
+      bytes: appsDataTree.bytes,
+    },
+    installedApps: manifest.version === 2 ? manifest.installedApps.map(entry => ({ ...entry })) : [],
+  };
+}
+
+function resolveRawDrawingsPath(rawConfig: Record<string, unknown>): string {
+  const apps = isPlainObject(rawConfig.apps) ? rawConfig.apps : undefined;
+  const gallery = apps && isPlainObject(apps.gallery) ? apps.gallery : undefined;
+  const gallerySettings = gallery && isPlainObject(gallery.settings) ? gallery.settings : undefined;
+  if (typeof gallerySettings?.dir === 'string' && gallerySettings.dir.trim()) {
+    return gallerySettings.dir.trim();
+  }
+  const drawing = apps && isPlainObject(apps.drawing) ? apps.drawing : undefined;
+  const drawingSettings = drawing && isPlainObject(drawing.settings) ? drawing.settings : undefined;
+  if (typeof drawingSettings?.dir === 'string' && drawingSettings.dir.trim()) {
+    return drawingSettings.dir.trim();
+  }
+  const legacyDrawing = isPlainObject(rawConfig.drawing) ? rawConfig.drawing : undefined;
+  if (typeof legacyDrawing?.dir === 'string' && legacyDrawing.dir.trim()) {
+    return legacyDrawing.dir.trim();
+  }
+  return 'data/drawings';
+}
+
+function resolveRawAppsDataPath(rawConfig: Record<string, unknown>): string {
+  if (typeof rawConfig.appsDataDirectory === 'string' && rawConfig.appsDataDirectory.trim()) {
+    return rawConfig.appsDataDirectory.trim();
+  }
+  return 'data/apps';
+}
+
+function resolveRawAppsDir(rawConfig: Record<string, unknown>, configBase: string): string {
+  if (typeof rawConfig.appsDirectory === 'string' && rawConfig.appsDirectory.trim()) {
+    return resolve(configBase, rawConfig.appsDirectory.trim());
+  }
+  return resolve(configBase, 'apps');
+}
+
+function resolveRawDatabasePath(rawConfig: Record<string, unknown>): string {
+  if (typeof rawConfig.database === 'string' && rawConfig.database.trim()) {
+    const trimmed = rawConfig.database.trim();
+    if (trimmed === ':memory:') {
+      throw new Error('Cannot restore a snapshot into an in-memory database (":memory:").');
+    }
+    return trimmed;
+  }
+  return 'data/life.sqlite';
+}
+
+function collectReferencedAppIds(
+  rawConfig: Record<string, unknown>,
+  installedApps: readonly InstalledAppInventoryEntry[],
+): string[] {
+  const ids = new Set<string>();
+  if (isPlainObject(rawConfig.apps)) {
+    for (const [instanceId, entry] of Object.entries(rawConfig.apps)) {
+      if (typeof entry === 'boolean') {
+        ids.add(instanceId);
+      } else if (isPlainObject(entry)) {
+        const appId = typeof entry.app === 'string' && entry.app.trim() ? entry.app.trim() : instanceId;
+        ids.add(appId);
+      }
+    }
+  }
+  for (const entry of installedApps) {
+    ids.add(entry.id);
+  }
+  return [...ids].sort();
+}
+
+function checkDaemonStopped(dbPath: string): { corruptTargetWarning?: string } {
+  if (!existsSync(dbPath)) return {};
+  const stat = lstatSync(dbPath);
+  if (stat.isSymbolicLink()) {
+    throw new Error(`Refusing to restore over symbolic link database: ${dbPath}`);
+  }
+  if (!stat.isFile()) {
+    throw new Error(`Target database path is not a regular file: ${dbPath}`);
+  }
+  let db: DatabaseSync | undefined;
+  try {
+    db = new DatabaseSync(dbPath, { readOnly: true });
+    db.exec('PRAGMA busy_timeout=2000');
+    const hasSettings = Boolean(
+      db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='settings'").get(),
+    );
+    if (!hasSettings) return {};
+    const row = db.prepare("SELECT value FROM settings WHERE key='daemon'").get() as { value?: unknown } | undefined;
+    if (!row || row.value === undefined) return {};
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(String(row.value));
+    } catch {
+      throw new Error('Invalid daemon lease in target database; inspect it before restoring.');
+    }
+    const pid = isPlainObject(parsed) ? parsed.pid : undefined;
+    if (typeof pid !== 'number' || !Number.isSafeInteger(pid) || pid <= 0) {
+      throw new Error('Invalid daemon lease in target database; inspect it before restoring.');
+    }
+    try {
+      process.kill(pid, 0);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === 'ESRCH') return {};
+      if (code === 'EPERM') {
+        throw new Error(`Stop the daemon (PID ${pid}) before restoring a snapshot.`);
+      }
+      throw error;
+    }
+    throw new Error(`Stop the daemon (PID ${pid}) before restoring a snapshot.`);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    if (
+      message.includes('Stop the daemon')
+      || message.includes('Invalid daemon lease')
+      || message.includes('Refusing to restore')
+    ) {
+      throw error;
+    }
+    if (/not a database|malformed/i.test(message)) {
+      return {
+        corruptTargetWarning: `Existing target database "${dbPath}" could not be read as SQLite (${message}); proceeding with restore.`,
+      };
+    }
+    throw error;
+  } finally {
+    db?.close();
+  }
+}
+
+function clearDaemonLeaseInStagedDb(stagedDbPath: string): void {
+  let hasLease = false;
+  const probe = new DatabaseSync(stagedDbPath, { readOnly: true });
+  try {
+    const hasSettings = Boolean(
+      probe.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='settings'").get(),
+    );
+    if (hasSettings) {
+      hasLease = Boolean(probe.prepare("SELECT 1 FROM settings WHERE key='daemon'").get());
+    }
+  } finally {
+    probe.close();
+  }
+  if (!hasLease) return;
+
+  const db = new DatabaseSync(stagedDbPath);
+  try {
+    db.exec('PRAGMA busy_timeout=5000');
+    db.prepare("DELETE FROM settings WHERE key='daemon'").run();
+    const modeRow = db.prepare('PRAGMA journal_mode').get() as { journal_mode?: unknown } | undefined;
+    if (String(modeRow?.journal_mode ?? '').toLowerCase() === 'wal') {
+      db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
+    }
+  } finally {
+    db.close();
+  }
+  removeSqliteSidecars(stagedDbPath);
+}
+
+function createPreRestoreSafetyBackup(params: {
+  configPath: string;
+  configBase: string;
+  existingRawConfig?: Record<string, unknown>;
+  fallbackRawConfig: Record<string, unknown>;
+  targetDatabase: string;
+  preBackupRoot: string;
+  isCredential: (path: string) => boolean;
+  now: Date;
+}): string {
+  const {
+    configPath,
+    configBase,
+    existingRawConfig,
+    fallbackRawConfig,
+    targetDatabase,
+    preBackupRoot,
+    isCredential,
+    now,
+  } = params;
+  const activeRaw = existingRawConfig ?? fallbackRawConfig;
+  const existingDbPath = existingRawConfig
+    ? resolve(configBase, typeof existingRawConfig.database === 'string' && existingRawConfig.database.trim() && existingRawConfig.database.trim() !== ':memory:' ? existingRawConfig.database.trim() : 'data/life.sqlite')
+    : targetDatabase;
+  const drawingsDir = resolve(configBase, resolveRawDrawingsPath(activeRaw));
+  const appsDataDir = resolve(configBase, resolveRawAppsDataPath(activeRaw));
+  const appsDir = resolveRawAppsDir(activeRaw, configBase);
+
+  if (isSameOrInside(drawingsDir, preBackupRoot)) {
+    throw new Error('Pre-restore backup directory must not be inside drawing.dir.');
+  }
+  if (isSameOrInside(appsDataDir, preBackupRoot)) {
+    throw new Error('Pre-restore backup directory must not be inside appsDataDirectory.');
+  }
+  if (existsSync(preBackupRoot) && lstatSync(preBackupRoot).isSymbolicLink()) {
+    throw new Error(`Pre-restore backup directory must not be a symbolic link: ${preBackupRoot}`);
+  }
+
+  mkdirSync(preBackupRoot, { recursive: true, mode: 0o700 });
+  const safetyDir = join(preBackupRoot, `pre-restore-${formatBackupStamp(now)}-${randomBytes(3).toString('hex')}`);
+  ensurePrivateDir(safetyDir);
+
+  try {
+    let dbBytes: number | undefined;
+    const dbSource = existsSync(existingDbPath)
+      ? existingDbPath
+      : existsSync(targetDatabase)
+        ? targetDatabase
+        : undefined;
+    if (dbSource && !isCredential(dbSource)) {
+      const dbStat = lstatSync(dbSource);
+      if (dbStat.isFile() && !dbStat.isSymbolicLink()) {
+        const dbDest = join(safetyDir, 'life.sqlite');
+        try {
+          vacuumSqliteFile(dbSource, dbDest);
+          dbBytes = statSync(dbDest).size;
+        } catch {
+          // If the existing DB is corrupt, preserve raw bytes for forensics without blocking recovery.
+          rmSync(dbDest, { force: true });
+          copyFileSync(dbSource, join(safetyDir, 'life.sqlite.corrupt'));
+          chmodSync(join(safetyDir, 'life.sqlite.corrupt'), 0o600);
+        }
+      }
+    }
+
+    const files: string[] = [];
+    if (existsSync(configPath) && !isCredential(configPath)) {
+      if (copySafeFile(configPath, join(safetyDir, 'config.json'), isCredential)) {
+        files.push('config.json');
+      }
+    }
+    if (typeof activeRaw.personaFile === 'string' && activeRaw.personaFile.trim()) {
+      const personaSrc = resolve(configBase, activeRaw.personaFile);
+      const personaName = basename(personaSrc);
+      if (copySafeFile(personaSrc, join(safetyDir, 'persona', personaName), isCredential)) {
+        chmodSync(join(safetyDir, 'persona'), 0o700);
+        files.push(`persona/${personaName}`);
+      }
+    }
+    if (typeof activeRaw.systemPromptFile === 'string' && activeRaw.systemPromptFile.trim()) {
+      const promptSrc = resolve(configBase, activeRaw.systemPromptFile);
+      const promptName = basename(promptSrc);
+      if (copySafeFile(promptSrc, join(safetyDir, 'system-prompt', promptName), isCredential)) {
+        chmodSync(join(safetyDir, 'system-prompt'), 0o700);
+        files.push(`system-prompt/${promptName}`);
+      }
+    }
+
+    const drawings = copyDrawingsRecursive(drawingsDir, join(safetyDir, 'drawings'), isCredential);
+    const appsData = copyAppsDataRecursive(appsDataDir, join(safetyDir, 'apps-data'), isCredential);
+    const installedApps = scanInstalledApps(appsDir);
+
+    if (dbBytes !== undefined) {
+      const manifest: BackupManifest = {
+        version: 2,
+        createdAt: now.toISOString(),
+        configFile: basename(configPath),
+        database: { file: 'life.sqlite', bytes: dbBytes, method: 'vacuum-into' },
+        files,
+        drawings,
+        appsData,
+        installedApps,
+        excluded: ['credentialsFile'],
+      };
+      const manifestPath = join(safetyDir, 'manifest.json');
+      writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n', { mode: 0o600 });
+      chmodSync(manifestPath, 0o600);
+    } else {
+      const metaPath = join(safetyDir, 'pre-restore-meta.json');
+      writeFileSync(
+        metaPath,
+        JSON.stringify(
+          {
+            kind: 'pre-restore-safety-backup',
+            createdAt: now.toISOString(),
+            configFile: basename(configPath),
+            files,
+            drawings,
+            appsData,
+            installedApps,
+            excluded: ['credentialsFile'],
+          },
+          null,
+          2,
+        ) + '\n',
+        { mode: 0o600 },
+      );
+      chmodSync(metaPath, 0o600);
+    }
+
+    return safetyDir;
+  } catch (error) {
+    rmSync(safetyDir, { recursive: true, force: true });
+    throw error;
+  }
+}
+
+/** Pre-flight symlink check on a target tree so restore refuses before mutating any file. */
+function assertNoSymlinksInTargetTree(
+  dir: string,
+  isCredential: (path: string) => boolean,
+  label: string,
+): void {
+  if (!existsSync(dir)) return;
+  const rootStat = lstatSync(dir);
+  if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
+    throw new Error(`Refusing to modify symbolic link or non-directory target ${label}: ${dir}`);
+  }
+  for (const entry of readdirSync(dir)) {
+    const full = join(dir, entry);
+    if (isCredential(full)) continue;
+    const stat = lstatSync(full);
+    if (stat.isSymbolicLink()) {
+      throw new Error(`Refusing to modify symbolic link in target ${label}: ${full}`);
+    }
+    if (stat.isDirectory()) {
+      assertNoSymlinksInTargetTree(full, isCredential, label);
+    }
+  }
+}
+
+/** Remove stale files inside a target directory without ever touching protected credential files. */
+function cleanDirectoryPreservingCredentials(
+  dir: string,
+  isCredential: (path: string) => boolean,
+): boolean {
+  if (!existsSync(dir)) return true;
+  const rootStat = lstatSync(dir);
+  if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
+    throw new Error(`Refusing to clean symbolic link or non-directory target: ${dir}`);
+  }
+  let allRemoved = true;
+  for (const entry of readdirSync(dir)) {
+    const full = join(dir, entry);
+    if (isCredential(full)) {
+      allRemoved = false;
+      continue;
+    }
+    const stat = lstatSync(full);
+    if (stat.isSymbolicLink()) {
+      throw new Error(`Refusing to modify symbolic link in target directory: ${full}`);
+    }
+    if (stat.isDirectory()) {
+      const emptied = cleanDirectoryPreservingCredentials(full, isCredential);
+      if (emptied) {
+        rmSync(full, { recursive: true, force: true });
+      } else {
+        allRemoved = false;
+      }
+    } else {
+      rmSync(full, { force: true });
+    }
+  }
+  return allRemoved;
+}
+
+function restoreTree(
+  srcDir: string,
+  destDir: string,
+  configBase: string,
+  isCredential: (path: string) => boolean,
+  options: { verifySqlite?: boolean; label: string },
+): { instances: string[]; count: number; bytes: number } {
+  if (!existsSync(srcDir)) {
+    return { instances: [], count: 0, bytes: 0 };
+  }
+  assertNoSymlinkBetween(configBase, destDir, options.label);
+  if (existsSync(destDir)) {
+    cleanDirectoryPreservingCredentials(destDir, isCredential);
+  }
+  ensurePrivateSubdir(destDir, configBase);
+
+  const instances: string[] = [];
+  let count = 0;
+  let bytes = 0;
+
+  const walk = (currentSrc: string, currentDest: string, depth: number): number => {
+    let localFiles = 0;
+    for (const entry of readdirSync(currentSrc).sort()) {
+      if (!isSafePathSegment(entry)) {
+        throw new Error(`Unsafe segment "${entry}" in snapshot ${options.label}.`);
+      }
+      const from = join(currentSrc, entry);
+      const fromStat = lstatSync(from);
+      if (fromStat.isSymbolicLink()) {
+        throw new Error(`Refusing to restore symbolic link from snapshot ${options.label}: ${from}`);
+      }
+      const to = join(currentDest, entry);
+      if (!isSubPath(destDir, to)) {
+        throw new Error(`Restored ${options.label} path escapes target directory: ${to}`);
+      }
+      if (isCredential(to) || isSensitiveFilename(entry)) {
+        throw new Error(`Refusing to overwrite protected credential file: ${to}`);
+      }
+      assertNoSymlinkBetween(configBase, to, options.label);
+      if (fromStat.isDirectory()) {
+        ensurePrivateDir(to, destDir);
+        const subFiles = walk(from, to, depth + 1);
+        if (depth === 0 && subFiles > 0) {
+          instances.push(entry);
+        }
+        localFiles += subFiles;
+      } else if (fromStat.isFile()) {
+        if (options.verifySqlite && isSqliteSidecar(entry)) continue;
+        ensurePrivateDir(currentDest, destDir);
+        if (options.verifySqlite && isSqliteFile(entry)) {
+          removeSqliteSidecars(to);
+          copyFileAtomicPrivate(from, to);
+          verifySqliteIntegrity(to, `Restored ${options.label} database "${relative(destDir, to)}"`);
+        } else {
+          copyFileAtomicPrivate(from, to);
+        }
+        localFiles++;
+        count++;
+        bytes += statSync(to).size;
+      }
+    }
+    return localFiles;
+  };
+
+  walk(srcDir, destDir, 0);
+  return { instances, count, bytes };
+}
+
+/**
+ * Preview or perform an offline Life Snapshot restore (supports both v1 and v2 manifests).
+ * - Never touches, overwrites, or deletes `credentialsFile`.
+ * - Refuses to run while a live daemon holds the target DB lease or another restore lock exists.
+ * - Verifies `PRAGMA integrity_check` before AND after restoring `life.sqlite`.
+ * - When `dryRun: true`, returns a complete `RestorePlan` without mutating disk.
+ * - When `dryRun` is false, creates a pre-restore safety backup if target DB or config already exist.
+ */
+export function restoreBackup(
+  snapshotDir: string,
+  configPath: string,
+  options: RestoreOptions & { dryRun: true },
+): RestorePlan;
+export function restoreBackup(
+  snapshotDir: string,
+  configPath: string,
+  options?: RestoreOptions & { dryRun?: false },
+): RestoreResult;
+export function restoreBackup(
+  snapshotDir: string,
+  configPath: string,
+  options?: RestoreOptions,
+): RestorePlan | RestoreResult;
+export function restoreBackup(
+  snapshotDir: string,
+  configPath: string,
+  options: RestoreOptions = {},
+): RestorePlan | RestoreResult {
+  if (typeof configPath !== 'string' || !configPath.trim() || configPath.includes('\0')) {
+    throw new Error('Target configPath must be a non-empty file path.');
+  }
+  const now = options.now ?? new Date();
+  if (!Number.isFinite(now.getTime())) {
+    throw new Error('options.now must be a valid Date.');
+  }
+
+  const inspection = inspectBackup(snapshotDir);
+  const resolvedConfigPath = resolve(configPath);
+  const configBase = dirname(resolvedConfigPath);
+  if (isSensitiveFilename(basename(resolvedConfigPath))) {
+    throw new Error(`Target configPath must not point to a credential file: ${resolvedConfigPath}`);
+  }
+  assertNoSymlinkBetween(configBase, resolvedConfigPath, 'configPath');
+
+  let snapshotRawConfig: Record<string, unknown> = {};
+  if (inspection.files.includes('config.json')) {
+    const snapConfigPath = join(inspection.snapshotDir, 'config.json');
+    try {
+      const parsed = JSON.parse(readFileSync(snapConfigPath, 'utf8'));
+      if (!isPlainObject(parsed)) {
+        throw new Error('Snapshot config.json must contain a JSON object.');
+      }
+      snapshotRawConfig = parsed;
+    } catch (error) {
+      throw new Error(
+        `Invalid JSON in snapshot config.json: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+  }
+
+  const targetConfigExists = existsSync(resolvedConfigPath);
+  let existingRawConfig: Record<string, unknown> | undefined;
+  if (targetConfigExists) {
+    const stat = lstatSync(resolvedConfigPath);
+    if (stat.isSymbolicLink() || !stat.isFile()) {
+      throw new Error(`Target configPath must be a regular file: ${resolvedConfigPath}`);
+    }
+    try {
+      const parsed = JSON.parse(readFileSync(resolvedConfigPath, 'utf8'));
+      if (isPlainObject(parsed)) existingRawConfig = parsed;
+    } catch {
+      // Broken existing config.json is allowed; restoring is a valid recovery path.
+    }
+  }
+
+  const effectiveConfigForPaths = Object.keys(snapshotRawConfig).length > 0
+    ? snapshotRawConfig
+    : (existingRawConfig ?? {});
+
+  const protectedCredPaths = [resolve(configBase, 'credentials.json')];
+  if (typeof existingRawConfig?.credentialsFile === 'string' && existingRawConfig.credentialsFile.trim()) {
+    protectedCredPaths.push(resolve(configBase, existingRawConfig.credentialsFile.trim()));
+  }
+  if (typeof snapshotRawConfig.credentialsFile === 'string' && snapshotRawConfig.credentialsFile.trim()) {
+    protectedCredPaths.push(resolve(configBase, snapshotRawConfig.credentialsFile.trim()));
+  }
+  const isCredential = createCredentialGuard(protectedCredPaths);
+  if (isCredential(resolvedConfigPath)) {
+    throw new Error(`Refusing to overwrite protected credential file: ${resolvedConfigPath}`);
+  }
+
+  const targetDatabase = resolveTargetInsideBase(
+    configBase,
+    resolveRawDatabasePath(effectiveConfigForPaths),
+    'database',
+  );
+  if (isCredential(targetDatabase)) {
+    throw new Error(`Refusing to overwrite protected credential file with database: ${targetDatabase}`);
+  }
+  assertNoSymlinkBetween(configBase, targetDatabase, 'database');
+  if (resolve(targetDatabase) === resolve(inspection.databasePath)) {
+    throw new Error('Target database path must not be the same file as the snapshot database.');
+  }
+
+  const targetDrawingsDir = resolveTargetInsideBase(
+    configBase,
+    resolveRawDrawingsPath(effectiveConfigForPaths),
+    'drawings directory',
+  );
+  const targetAppsDataDir = resolveTargetInsideBase(
+    configBase,
+    resolveRawAppsDataPath(effectiveConfigForPaths),
+    'appsDataDirectory',
+  );
+  const targetAppsDir = resolveRawAppsDir(effectiveConfigForPaths, configBase);
+
+  for (const [dirLabel, dirPath] of [
+    ['drawings directory', targetDrawingsDir],
+    ['appsDataDirectory', targetAppsDataDir],
+  ] as const) {
+    assertNoSymlinkBetween(configBase, dirPath, dirLabel);
+    if (isSameOrInside(dirPath, targetDatabase) || isSameOrInside(dirPath, resolvedConfigPath)) {
+      throw new Error(`Target ${dirLabel} ("${dirPath}") must not contain config.json or database.`);
+    }
+    if (isSameOrInside(dirPath, inspection.snapshotDir)) {
+      throw new Error(`Snapshot directory must not reside inside target ${dirLabel} ("${dirPath}").`);
+    }
+  }
+  if (existsSync(join(inspection.snapshotDir, 'drawings'))) {
+    assertNoSymlinksInTargetTree(targetDrawingsDir, isCredential, 'drawings directory');
+  }
+  if (inspection.version === 2 && existsSync(join(inspection.snapshotDir, 'apps-data'))) {
+    assertNoSymlinksInTargetTree(targetAppsDataDir, isCredential, 'appsDataDirectory');
+  }
+
+  const plannedFiles: RestorePlannedFile[] = [
+    { source: inspection.manifest.database.file, target: targetDatabase },
+  ];
+  for (const rel of inspection.files) {
+    let target: string;
+    if (rel === 'config.json') {
+      target = resolvedConfigPath;
+    } else if (rel.startsWith('persona/')) {
+      const rawPersona = typeof snapshotRawConfig.personaFile === 'string' && snapshotRawConfig.personaFile.trim()
+        ? snapshotRawConfig.personaFile.trim()
+        : basename(rel);
+      target = resolveTargetInsideBase(configBase, rawPersona, 'personaFile');
+    } else if (rel.startsWith('system-prompt/')) {
+      const rawPrompt = typeof snapshotRawConfig.systemPromptFile === 'string' && snapshotRawConfig.systemPromptFile.trim()
+        ? snapshotRawConfig.systemPromptFile.trim()
+        : basename(rel);
+      target = resolveTargetInsideBase(configBase, rawPrompt, 'systemPromptFile');
+    } else {
+      throw new Error(`Unsupported file entry in snapshot: "${rel}".`);
+    }
+    if (isCredential(target)) {
+      throw new Error(`Refusing to overwrite protected credential file: ${target}`);
+    }
+    assertNoSymlinkBetween(configBase, target, rel);
+    plannedFiles.push({ source: rel, target });
+  }
+
+  const warnings: string[] = [];
+
+  // Check active daemon lease on target database (and existing configured database if different).
+  const targetDatabaseExists = existsSync(targetDatabase);
+  const leaseCheck = checkDaemonStopped(targetDatabase);
+  if (leaseCheck.corruptTargetWarning) warnings.push(leaseCheck.corruptTargetWarning);
+
+  let existingDbPath: string | undefined;
+  if (existingRawConfig && typeof existingRawConfig.database === 'string' && existingRawConfig.database.trim() && existingRawConfig.database.trim() !== ':memory:') {
+    const candidate = resolve(configBase, existingRawConfig.database.trim());
+    if (candidate !== targetDatabase) {
+      existingDbPath = candidate;
+      const existingLease = checkDaemonStopped(candidate);
+      if (existingLease.corruptTargetWarning) warnings.push(existingLease.corruptTargetWarning);
+    }
+  }
+
+  const lockPath = `${targetDatabase}.restore.lock`;
+  for (const activeLock of [lockPath, `${targetDatabase}.identities.lock`, `${targetDatabase}.apps-migrate.lock`]) {
+    if (existsSync(activeLock)) {
+      throw new Error(`Another offline operation is already in progress (${activeLock}).`);
+    }
+  }
+
+  // Static check of missing external apps in target appsDirectory (ADR-0020: JSON-only, zero code execution).
+  const targetInstalled = scanInstalledApps(targetAppsDir);
+  const availableApps = new Set<string>([...BUILTIN_APP_IDS, ...targetInstalled.map(app => app.id)]);
+  const referencedApps = collectReferencedAppIds(effectiveConfigForPaths, inspection.installedApps);
+  const missingApps = referencedApps.filter(appId => !availableApps.has(appId));
+  if (missingApps.length > 0) {
+    warnings.push(
+      `Missing external app(s) in ${targetAppsDir}: ${missingApps.join(', ')}. Install them before starting the daemon (e.g. npm run app:install -- ${missingApps.join(' ')}).`,
+    );
+  }
+
+  const effectiveCredFile = typeof effectiveConfigForPaths.credentialsFile === 'string' && effectiveConfigForPaths.credentialsFile.trim()
+    ? resolve(configBase, effectiveConfigForPaths.credentialsFile.trim())
+    : resolve(configBase, 'credentials.json');
+  if (!existsSync(effectiveCredFile)) {
+    warnings.push(
+      `Credentials file (${effectiveCredFile}) is not included in snapshots and does not exist at target yet; configure credentials before starting the daemon.`,
+    );
+  }
+
+  if (options.dryRun) {
+    return {
+      dryRun: true,
+      snapshotDir: inspection.snapshotDir,
+      version: inspection.version,
+      createdAt: inspection.createdAt,
+      configPath: resolvedConfigPath,
+      targetDatabase,
+      targetDatabaseExists,
+      targetConfigExists,
+      targetAppsDirectory: targetAppsDir,
+      files: plannedFiles,
+      drawings: {
+        targetDir: targetDrawingsDir,
+        count: inspection.drawings.count,
+        bytes: inspection.drawings.bytes,
+      },
+      appsData: {
+        targetDir: targetAppsDataDir,
+        instances: [...inspection.appsData.instances],
+        count: inspection.appsData.count,
+        bytes: inspection.appsData.bytes,
+      },
+      installedApps: inspection.installedApps.map(entry => ({ ...entry })),
+      missingApps,
+      warnings,
+      excluded: [...inspection.manifest.excluded],
+    };
+  }
+
+  // Non-dry-run: acquire exclusive restore lock before mutating any file on disk.
+  const preBackupRoot = resolve(options.preBackupDir ?? join(configBase, 'data', 'backups'));
+  const needsSafetyBackup = targetDatabaseExists || targetConfigExists || Boolean(existingDbPath && existsSync(existingDbPath));
+  if (needsSafetyBackup && isSameOrInside(inspection.snapshotDir, preBackupRoot)) {
+    throw new Error('Pre-restore backup directory must not be inside the snapshot being restored.');
+  }
+
+  const dbParentDir = dirname(targetDatabase);
+  ensurePrivateSubdir(dbParentDir, configBase);
+  let lockFd: number | undefined;
+  let stagedDbPath: string | undefined;
+  try {
+    try {
+      lockFd = openSync(lockPath, 'wx', 0o600);
+      writeFileSync(lockFd, JSON.stringify({ pid: process.pid, startedAt: now.toISOString(), snapshotDir: inspection.snapshotDir }) + '\n');
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
+        throw new Error(`Another restore is already in progress (${lockPath}).`);
+      }
+      throw error;
+    }
+
+    // Re-check daemon lease after acquiring the restore lock to eliminate TOCTOU races.
+    checkDaemonStopped(targetDatabase);
+    if (existingDbPath) checkDaemonStopped(existingDbPath);
+
+    let safetyBackupDir: string | undefined;
+    if (needsSafetyBackup) {
+      safetyBackupDir = createPreRestoreSafetyBackup({
+        configPath: resolvedConfigPath,
+        configBase,
+        ...(existingRawConfig ? { existingRawConfig } : {}),
+        fallbackRawConfig: snapshotRawConfig,
+        targetDatabase,
+        preBackupRoot,
+        isCredential,
+        now,
+      });
+    }
+
+    // Stage life.sqlite in target directory, strip any snapshot-time daemon lease, verify integrity,
+    // remove stale target -wal/-shm sidecars, then atomically replace targetDatabase.
+    stagedDbPath = join(dbParentDir, `.${basename(targetDatabase)}.restore-${randomBytes(4).toString('hex')}.tmp`);
+    copyFileSync(inspection.databasePath, stagedDbPath);
+    chmodSync(stagedDbPath, 0o600);
+    clearDaemonLeaseInStagedDb(stagedDbPath);
+    verifySqliteIntegrity(stagedDbPath, 'Staged restored database', true);
+    const stagedFd = openSync(stagedDbPath, 'r');
+    try {
+      fsyncSync(stagedFd);
+    } finally {
+      closeSync(stagedFd);
+    }
+
+    removeSqliteSidecars(targetDatabase);
+    renameSync(stagedDbPath, targetDatabase);
+    stagedDbPath = undefined;
+    chmodSync(targetDatabase, 0o600);
+
+    // Restore config.json, personaFile, and systemPromptFile atomically with 0600 mode.
+    for (const item of plannedFiles) {
+      if (item.target === targetDatabase) continue;
+      const srcPath = join(inspection.snapshotDir, ...item.source.split('/'));
+      ensurePrivateSubdir(dirname(item.target), configBase);
+      copyFileAtomicPrivate(srcPath, item.target);
+    }
+
+    // Restore drawings/ and (for v2 snapshots) apps-data/.
+    const drawingsSrc = join(inspection.snapshotDir, 'drawings');
+    const restoredDrawings = existsSync(drawingsSrc)
+      ? restoreTree(drawingsSrc, targetDrawingsDir, configBase, isCredential, { label: 'drawings' })
+      : { instances: [], count: 0, bytes: 0 };
+
+    const appsDataSrc = join(inspection.snapshotDir, 'apps-data');
+    const restoredAppsData = inspection.version === 2 && existsSync(appsDataSrc)
+      ? restoreTree(appsDataSrc, targetAppsDataDir, configBase, isCredential, {
+          label: 'apps-data',
+          verifySqlite: true,
+        })
+      : { instances: [], count: 0, bytes: 0 };
+
+    // Final integrity check on restored database before releasing lock.
+    verifySqliteIntegrity(targetDatabase, 'Restored database', true);
+
+    return {
+      dryRun: false,
+      restored: true,
+      snapshotDir: inspection.snapshotDir,
+      version: inspection.version,
+      createdAt: inspection.createdAt,
+      configPath: resolvedConfigPath,
+      targetDatabase,
+      targetAppsDirectory: targetAppsDir,
+      ...(safetyBackupDir !== undefined ? { safetyBackupDir } : {}),
+      files: plannedFiles,
+      drawings: {
+        targetDir: targetDrawingsDir,
+        count: restoredDrawings.count,
+        bytes: restoredDrawings.bytes,
+      },
+      appsData: {
+        targetDir: targetAppsDataDir,
+        instances: restoredAppsData.instances,
+        count: restoredAppsData.count,
+        bytes: restoredAppsData.bytes,
+      },
+      installedApps: inspection.installedApps.map(entry => ({ ...entry })),
+      missingApps,
+      warnings,
+      excluded: [...inspection.manifest.excluded],
+      integrityOk: true,
+    };
+  } finally {
+    if (stagedDbPath) {
+      removeSqliteSidecars(stagedDbPath);
+      rmSync(stagedDbPath, { force: true });
+    }
+    if (lockFd !== undefined) {
+      closeSync(lockFd);
+      rmSync(lockPath, { force: true });
+    }
   }
 }
