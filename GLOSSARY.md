@@ -1,12 +1,16 @@
 # Digital Life
 
-This project concerns a digital life with a unified identity, long-term memory, and continuing state, and its interactions and experiences across chat platforms (such as Discord, Telegram, and QQ), private chats, and other settings.
+Qiuyue OS is a local-first Digital Life Operating System that hosts a digital life with a unified identity, long-term memory, and continuing state across social, online-life, creative, and external environments—including chat platforms (such as Discord, Telegram, and QQ), private chats, content feeds, web tools, and custom Apps.
 
 ## Language
 
 **Agent**:
-The system's sole acting subject, with its own identity, persona, memory, and continuing state. Its experiences across group chats belong to the same subject.
+The system's sole acting subject, with its own identity, persona, memory, and continuing state. Its experiences across group chats and connected Apps belong to the same subject.
 _Avoid_: one Agent per group, group chatbot instance
+
+**Kernel**:
+The platform-neutral operating-system runtime (Qiuyue OS) that hosts one unified Agent, providing canonical identity, evidence-backed memory and recall, single-attention cognitive scheduling, working-context continuity, action-outcome accounting, conversation policies, App hosting, and snapshot backup/restore. The Kernel is the local runtime infrastructure, distinct from the resident Agent configured via `persona.md`; hosting multiple digital lives runs separate isolated OS instances rather than sharing one Kernel.
+_Avoid_: the character itself, a platform-specific bot core, a multi-Agent shared runtime
 
 **Attention**:
 What the digital life currently prioritizes and focuses its thinking on; there is only one primary focus of attention at a time.
@@ -189,7 +193,7 @@ The ability of newly arriving information to influence the digital life's next j
 _Avoid_: receiving messages only after a reply finishes
 
 **Operator**:
-The person responsible for managing the digital life's operation, configuration, and state. This management identity is distinct from their social identity in group chats.
+The person responsible for administering Qiuyue OS and managing the resident digital life's operation, configuration, installed Apps, policies, and state through the local management shell (WebUI, TUI, or CLI). This management identity is distinct from their social identity in group chats and external environments.
 _Avoid_: a group member whose every statement must be obeyed
 
 **Agent Pause**:
@@ -201,7 +205,7 @@ A request made by someone in a group or private chat that the digital life decid
 _Avoid_: an automatically effective management command
 
 **App**:
-A self-contained platform or capability package installed for the digital life, supplying its tools, observations, media hooks, and lifecycle work under one contract. Built-in apps and operator-installed external apps follow the same contract with no privilege distinction, expressing operational differences through declarative traits rather than separate runtime categories.
+A self-contained user-space platform or capability package running on Qiuyue OS, supplying tools, observations, media hooks, and lifecycle work to the digital life under one App SDK v3 contract. Pre-installed system singletons and operator-installed external packages follow the same contract with no privilege distinction, expressing operational differences through declarative traits rather than separate runtime categories.
 _Avoid_: platform adapter, plugin, built-in driver, a model tool
 
 **App Instance**:
@@ -227,3 +231,7 @@ _Avoid_: muting event perception, persona instruction to ignore a group
 **Person Link**:
 An operator-confirmed equivalence between canonical person references across different platforms or accounts, allowing impressions and recall to recognize the same contact under one unified Agent without guessing identity from display names.
 _Avoid_: automatic cross-platform profile merging, overwriting platform IDs
+
+**Life Snapshot**:
+A portable, integrity-verified backup of a digital life's local state—capturing the SQLite life database, configuration, persona, custom system prompt, gallery drawings, per-instance App data directories, and a static inventory of installed Apps—while strictly excluding `credentialsFile` and secret values. It enables safe backup, migration, and offline restoration without leaking credentials.
+_Avoid_: a raw directory copy containing secrets, a database-only dump that omits App data or persona

@@ -42,12 +42,13 @@ npm --prefix packages/snowluma run check
 npm --prefix packages/snowluma test
 ```
 
-CI does not run these: it covers the core only, so that it does not depend on the SnowLuma SDK or catalog source staying available. Run them yourself when a change touches `packages/snowluma/` or the App SDK surface it uses.
+CI does not run these: it covers the Qiuyue OS core kernel only, so that it does not depend on the SnowLuma SDK or catalog source staying available. Run them yourself when a change touches `packages/snowluma/` or the App SDK surface it uses.
 
 Run tests relevant to your change before the full checks. If you cannot complete a check, state the command, reason, and impact in the PR. Update generated API catalogs through the repository's synchronization scripts and check for unrelated changes.
 
 ## Review priorities
 
+- Keep the Qiuyue OS kernel strictly platform-neutral and character-neutral ([ADR-0033](docs/adr/0033-move-all-chat-apps-to-packages.md), [ADR-0034](docs/adr/0034-digital-life-operating-system-architecture.md)). Do not introduce chat-platform-specific branches, SDK dependencies, or hardcoded resident character names into the core kernel, prompts, or tools; platform integrations belong in App SDK v3 packages under `packages/`.
 - Preserve the Agent's unified identity, memory, and continuing state. Interactions across groups and platform accounts follow the existing domain model.
 - Preserve the boundary between runtime management and social requests. Follow the relevant ADRs for pause behavior, configuration, and control of the core persona.
 - Preserve unknown action outcomes. A timeout, cancellation, or restart does not prove failure and must not cause blind retries of external actions.

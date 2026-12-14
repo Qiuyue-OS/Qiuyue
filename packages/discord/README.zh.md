@@ -2,11 +2,11 @@
 
 [English](README.md) | 简体中文
 
-基于 App SDK v3（`apiVersion: 3`）的 Discord 聊天平台应用，直接使用 Node 内置 `fetch` 与 `WebSocket` 连接 Discord Gateway v10 和 REST API v10。
+基于 App SDK v3（`apiVersion: 3`）的 Discord 聊天平台应用，将 Discord 机器人接入秋月 OS，直接使用 Node 内置 `fetch` 与 `WebSocket` 连接 Discord Gateway v10 和 REST API v10。
 
 ## 前置准备
 
-- 在仓库根目录使用 [`.nvmrc`](../../.nvmrc) 指定的 Node.js 版本完成基础依赖安装与核心构建：
+- 在仓库根目录使用 [`.nvmrc`](../../.nvmrc) 指定的 Node.js 版本完成秋月 OS 内核依赖安装与构建：
   ```bash
   npm ci && npm run build
   ```

@@ -2,31 +2,32 @@
 
 [返回 README](../README.zh.md) · [English](online-life.md)
 
-B 站、小红书、音乐与歌词以及自定义语音合成都是同一个数字生命可以按兴趣使用的可选外部应用（App）。这四个应用遵循统一的 **App SDK v3**（`apiVersion: 3`），提供发现、阅读、本地记录、媒体感知与按需分享；空闲时是否使用、记住什么、是否与别人分享，仍由主要思考过程决定。没有独立的平台 AI 会话或强制浏览定时器。
+B 站（`bilibili`）、小红书（`xiaohongshu`）、音乐与歌词（`music`）以及自定义语音合成（`voice-tts`）是秋月 OS 提供的官方**生活与媒体应用（Life & Media Apps）**，与内置系统应用（`web-reader`、`web-search`、`drawing`、`gallery`）共同运行在 OS 应用层（[ADR-0034](adr/0034-digital-life-operating-system-architecture.md)）。这四个应用遵循统一的 **App SDK v3**（`apiVersion: 3`），提供发现、阅读、本地记录、媒体感知与按需分享；空闲时是否使用、记住什么、是否与别人分享，仍由单一主思考过程自主决定。没有独立的平台 AI 会话或强制浏览定时器。
 
-## 启用
+## 安装与启用
 
-线上生活与媒体应用源码均在 `packages/` 下（`bilibili`、`xiaohongshu`、`music`、`voice-tts`），全部支持多实例（`multiInstance: true`）、可热重载（`reload: "hot"`）且默认关闭（`defaultEnabled: false`），可通过 `npm run app:install -- <id>` 安装到 `apps/`。多后端联网搜索已整合进内置 `src/apps/web-search/`，聊天平台应用（`discord`、`telegram`、`snowluma`）同样位于 `packages/` 下，配置与权限见[应用与账号说明](apps.zh.md)。这些外部应用不在核心内置清单里，不安装就不会出现在工具或生活活动中。
+官方生活与媒体应用源码均位于 `packages/` 下（`bilibili`、`xiaohongshu`、`music`、`voice-tts`），全部声明 `multiInstance: true`、`reload: "hot"` 且默认关闭（`defaultEnabled: false`）。多后端联网搜索属于内置系统应用 `src/apps/web-search/`，聊天平台应用（`discord`、`telegram`、`snowluma`）同样位于 `packages/` 下，配置与权限见[应用与账号说明](apps.zh.md)。这些外部应用包未安装并启用时不会出现在工具或生活活动中。
 
-先单独构建外部应用：
-
-```sh
-npm run build:apps
-# 也可以只构建指定的应用
-npm run build:apps -- xiaohongshu bilibili music voice-tts
-```
-
-产物在 `output/apps/<id>/`，每个目录包含 `index.mjs`、`app.json` 与 `catalog.json`，不依赖源码目录或其他应用。将需要的目录复制到 `appsDirectory`（默认是 `config.json` 旁的 `apps/`）。配置文件在项目根目录时，例如：
+推荐使用统一安装命令按需安装到 `appsDirectory`（默认是 `config.json` 旁的 `apps/`）：
 
 ```sh
-mkdir -p apps
-cp -R output/apps/bilibili apps/
-cp -R output/apps/xiaohongshu apps/
-cp -R output/apps/music apps/
-cp -R output/apps/voice-tts apps/
+npm run app:install -- bilibili xiaohongshu music voice-tts
+# 或仅安装需要的包（自定义 appsDirectory 时附加 --dir <路径>）：
+npm run app:install -- bilibili music
 ```
 
-从旧版配置升级的用户请先按[停机迁移说明](apps.zh.md#offline-migration)执行 `apps migrate` 并重编主程序与外部应用。此后安装或更新这些外部应用通常只需替换 `apps/<id>/` 中的文件并热重载，不必改动或重编译主程序。
+如需手动构建并复制，也可直接运行 `npm run build:apps`：
+
+```sh
+npm run build:apps -- bilibili xiaohongshu music voice-tts
+mkdir -p apps/bilibili apps/xiaohongshu apps/music apps/voice-tts
+cp -R output/apps/bilibili/. apps/bilibili/
+cp -R output/apps/xiaohongshu/. apps/xiaohongshu/
+cp -R output/apps/music/. apps/music/
+cp -R output/apps/voice-tts/. apps/voice-tts/
+```
+
+产物位于 `output/apps/<id>/`，每个目录包含 `index.mjs`、`app.json` 与 `catalog.json`，不依赖源码目录或其他应用。从旧版配置升级的用户请先按[停机迁移说明](apps.zh.md#offline-migration)执行 `apps migrate` 并重编主程序与外部应用。此后安装或更新这些应用包只需重新运行 `npm run app:install -- <id>`（或替换 `apps/<id>/`）并热重载，不必改动或重编译主程序。
 
 在管理网页「应用与账号（Apps）」点击 **「+ 添加实例」**，选择 **B 站**、**小红书**、**音乐与歌词** 或 **自定义语音合成**，填写实例 ID（如 `bili_main`、`bili_alt`、`xhs_main`、`music_main`、`voice_main`）、凭据名与设置，保存后点击对应实例的「重载」即可。也可以直接在 `config.json` 的 `apps` 中配置（同一平台支持同时配置多个独立账号或端点实例）：
 
@@ -185,4 +186,4 @@ B 站与小红书核心操作如下（只要存在放行发消息权限的 Disco
 
 `test/online-life.test.ts`、`test/music-plugin.test.ts`、`test/voice-tts.test.ts`、`test/web-search-providers.test.ts` 与 `test/app-e2e-multi-instance.test.ts` 覆盖跨重启续读、分 P、非视频搜索卡片、来源、缺失字幕、登录失败、请求预算、冷却、取消、URL 限制、自主生活接入、单次图文返回、原生点赞与收藏及回查、双 B 站账号隔离与独立 `tools.deny` 权限、`call.apps.perform` 跨实例分享、内置多后端 `web-search` 热重载、双 Music 热重载，以及 [ADR-0020](adr/0020-a-management-page-apart-from-the-daemon.md) 静态 `app.json` + `catalog.json` 离线发现（零代码执行）。测试直接加载 `packages/build.mjs` 的实际打包产物；接口契约测试使用模拟响应，不代表真实账号端到端点赞已验证，也不验证推荐效果。
 
-平台接口参考：[Aurabot B 站实现](https://github.com/aureth-labs/dsh-aurabot-qq/blob/main/src/bili/api.js)、[xiaohongshu-mcp HTTP 接口](https://github.com/xpzouying/xiaohongshu-mcp/blob/main/docs/API.md)。沿用项目的[统一注意力](adr/0002-single-attention-with-continuous-perception.md)、[经历来源](adr/0005-configurable-life-with-experience-provenance.md)、[跨日追求](adr/0014-pursuits-and-a-life-wake-that-sees-its-own-days.md)、[热重载](adr/0021-reload-scoped-plugins-between-thoughts.md)和[统一应用架构](adr/0031-unify-adapters-and-plugins-as-apps.md)决定。
+平台接口参考：[Aurabot B 站实现](https://github.com/aureth-labs/dsh-aurabot-qq/blob/main/src/bili/api.js)、[xiaohongshu-mcp HTTP 接口](https://github.com/xpzouying/xiaohongshu-mcp/blob/main/docs/API.md)。沿用项目的[统一注意力](adr/0002-single-attention-with-continuous-perception.md)、[经历来源](adr/0005-configurable-life-with-experience-provenance.md)、[跨日追求](adr/0014-pursuits-and-a-life-wake-that-sees-its-own-days.md)、[热重载](adr/0021-reload-scoped-plugins-between-thoughts.md)、[统一应用架构](adr/0031-unify-adapters-and-plugins-as-apps.md)与[秋月 OS 架构](adr/0034-digital-life-operating-system-architecture.md)决定。

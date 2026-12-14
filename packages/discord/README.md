@@ -2,11 +2,11 @@
 
 English | [简体中文](README.zh.md)
 
-App SDK v3 (`apiVersion: 3`) package connecting a Discord bot to Qiuyue over Discord Gateway v10 and REST API v10 using Node's built-in `fetch` and `WebSocket`.
+App SDK v3 (`apiVersion: 3`) package connecting a Discord bot to Qiuyue OS over Discord Gateway v10 and REST API v10 using Node's built-in `fetch` and `WebSocket`.
 
 ## Prerequisites
 
-- Repository root prepared with the Node.js version in [`.nvmrc`](../../.nvmrc):
+- Repository root prepared with the Node.js version in [`.nvmrc`](../../.nvmrc) (Qiuyue OS kernel dependencies and build):
   ```bash
   npm ci && npm run build
   ```

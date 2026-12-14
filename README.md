@@ -1,19 +1,19 @@
-# Qiuyue Digital Life
+# Qiuyue OS
 
-A platform-neutral digital life core with a persistent identity and memory, built with Pi Agent. Unified **Apps** expose native messaging platform APIs and capabilities as tools; one Agent observes whichever platforms you connect and decides when to participate, act, or stay silent.
+A local-first **Digital Life Operating System** built with Pi Agent. Qiuyue OS provides a platform-neutral kernel for persistent identity, evidence-backed memory, single-attention cognitive scheduling, and unified **Apps**; you define the resident digital life in `persona.md` and connect whichever chat, online-life, creative, or utility environments you choose.
 
 English | [简体中文](README.zh.md)
 
 ## What it is
 
-A locally hosted digital life with a persistent persona and memory:
+**Qiuyue OS** is the local operating-system runtime; the **digital life (Agent)** defined in `persona.md` is the resident living on it. One OS instance hosts one unified Agent across every connected environment ([ADR-0001](docs/adr/0001-one-agent-across-group-environments.md), [ADR-0034](docs/adr/0034-digital-life-operating-system-architecture.md)):
 
-- **One soul:** Shares a single identity, memory, and ongoing activity across platforms, group chats, and private chats, keeping a unified persona everywhere.
-- **Autonomous socializing:** Treats incoming messages as environmental perceptions, deciding on its own when to chime in, react, send images, or stay silent—and preempts unfinished thoughts when new replies arrive.
-- **Grounded growth:** Builds on the operator's core persona through independent reviews, learning group norms, expression habits, and impressions from real interaction evidence without self-reinforcing loops.
+- **One soul across worlds:** Shares a single identity, long-term memory, and continuing state across platforms, group chats, private chats, and external feeds.
+- **Autonomous socializing:** Treats incoming events as environmental perceptions, deciding on its own when to chime in, react, send images, or stay silent—and preempts unfinished thoughts when new addressed replies arrive.
+- **Grounded growth:** Builds on the operator's core persona through independent memory reviews, learning group norms, expression habits, and impressions from real external evidence without self-reinforcing loops.
 - **Personal life:** Carries pursuits across days, spends quiet stretches browsing online feeds, communities, and the web or curating its own drawing gallery, and schedules its own sleep and rest.
-- **Unified native apps:** Ships a neutral core with 4 built-in singleton apps (`drawing`, `gallery`, `web-reader`, `web-search`). All chat platform apps (`discord`, `telegram`, `snowluma`) and optional online-life/media apps (`bilibili`, `xiaohongshu`, `music`, `voice-tts`) live symmetrically under [`packages/`](packages/) and install via one command (`npm run app:install -- <id>`), sharing one SDK v3 contract, per-instance credentials, and operation permissions.
-- **Local control:** Separates social requests from runtime management, with a live TUI and standalone WebUI for status, unified Apps & accounts management, separate thinking/review/compaction models, and provenance-aware memory editing.
+- **Layered App ecosystem:** Pairs a platform-neutral kernel and 4 pre-installed system apps (`drawing`, `gallery`, `web-reader`, `web-search`) with symmetrically packaged chat (`discord`, `telegram`, `snowluma`) and online-life/media (`bilibili`, `xiaohongshu`, `music`, `voice-tts`) apps under [`packages/`](packages/), installed via `npm run app:install -- <id>` under one zero-privilege-gap App SDK v3 contract.
+- **Local management shell:** Strictly separates runtime control from social requests, offering a live TUI, a process-isolated WebUI, and a local CLI for unified apps & accounts, separate thinking/review/compaction models, conversation policies, backups, and provenance-aware memory editing.
 
 ## Quick start
 
@@ -29,7 +29,7 @@ nvm use
 npm ci
 ```
 
-### 2. Configure the core
+### 2. Configure the kernel and resident
 
 ```bash
 cp config.example.json config.json
@@ -40,11 +40,11 @@ npm run dev -- models openai
 
 Replace `openai` with your provider when listing models, then edit:
 
-- **`config.json`:** Fill in `model.provider` / `model.id` and set `personaFile` to `persona.md`. `config.example.json` enables only core utility/creative apps and leaves chat platforms unconfigured until you install the one(s) you want. `uiLanguage` defaults to `"en"` (set `"zh"` for a Chinese management interface).
-- **`persona.md`:** Describe the identity, personality, and initial preferences you want the digital life to have (see [`persona.example.en.md`](persona.example.en.md) for English or [`persona.example.md`](persona.example.md) for Chinese).
+- **`config.json`:** Fill in `model.provider` / `model.id`, set `personaFile` to `persona.md`, and optionally set `identity.name` to your resident's display name for TUI/WebUI chrome. `config.example.json` enables only pre-installed system apps and leaves chat platforms unconfigured until you install the one(s) you want. `uiLanguage` defaults to `"en"` (set `"zh"` for a Chinese management interface).
+- **`persona.md`:** Describe the identity, personality, and initial preferences of the digital life running on Qiuyue OS (see [`persona.example.en.md`](persona.example.en.md) for English or [`persona.example.md`](persona.example.md) for Chinese).
 - **`credentials.json`:** Fill in values under `credentials`, keeping `version` and `changes`: `MODEL_API_KEY`, `DEEPSEEK_API_KEY` for built-in web search (if enabled), and optionally `WEBUI_TOKEN` for management-page login. External environment variables take precedence; `.env` files are not read.
 
-Optional models, semantic recall, image generation, and autonomous life are covered in the [usage guide](docs/usage.md).
+Optional models, semantic recall, image generation, conversation policies, and autonomous life are covered in the [operations guide](docs/usage.md).
 
 ### 3. Install one or more chat apps
 
@@ -78,34 +78,44 @@ npm start -- webui --config config.json
 
 The management page defaults to `http://127.0.0.1:8848`. Log in with the `WEBUI_TOKEN` value, or the temporary token printed at startup if none is configured. Exiting either interface leaves the daemon running.
 
-Use `npm start -- help` for CLI commands such as `status`, `apps list`, `apps reload`, `pause`, `resume`, and memory management. Core configuration and restart-required chat apps require a daemon restart; see the [usage guide](docs/usage.md) for daily operation.
+Use `npm start -- help` for CLI commands such as `status`, `apps list`, `apps reload`, `backup`, `pause`, `resume`, and memory management. Core kernel configuration and restart-required chat apps require a daemon restart; see the [operations guide](docs/usage.md) for daily operation.
 
 ## How it works
 
 ```mermaid
 flowchart LR
-  DC["Discord"] --> AP["Unified Apps"]
-  TG["Telegram"] --> AP
-  QQ["QQ (SnowLuma)"] --> AP
-  EXT["Other Apps"] --> AP
-  AP --> DB[(SQLite)]
-  DB --> RT["Perception and scheduling"]
-  RT --> PI["Single Pi Agent"]
-  PI -->|Memory and continuing state| DB
-  PI --> Tools["Actions and receipts"]
-  Tools --> AP
-  CLI["Local management"] --> RT
+  subgraph Apps["App Layer (User Space)"]
+    CHAT["Chat Apps: Discord · Telegram · QQ"]
+    LIFE["Life & Media: Bilibili · Xiaohongshu · Music · Voice TTS"]
+    SYS["System Apps: Drawing · Gallery · Web Reader · Web Search"]
+  end
+
+  subgraph Kernel["Digital Life Kernel"]
+    SCHED["Perception, Policies & Cognitive Scheduler"]
+    AGENT["Single Unified Agent (Pi + persona.md)"]
+    MEM[("SQLite: Memory, Context & Action Ledger")]
+    SCHED --> AGENT
+    AGENT --> MEM
+    MEM --> SCHED
+  end
+
+  subgraph Shell["Management Shell (Control Plane)"]
+    CTRL["Process-Isolated WebUI · Live TUI · Local CLI"]
+  end
+
+  Apps <-->|"Events, Media & Actions (SDK v3)"| Kernel
+  Shell -->|"Control Socket & Read-Only Views (ADR-0003/0020)"| Kernel
 ```
 
-The TypeScript service keeps receiving events while the Agent thinks. Built-in and installed apps share one contract: multi-instance apps expose permitted operations as `<instanceId>__<operation>` with native parameters unchanged, each instance's `tools` controls permissions, and catalogs remain searchable and readable at runtime.
+Qiuyue OS runs three cleanly separated layers ([ADR-0034](docs/adr/0034-digital-life-operating-system-architecture.md)): **user-space Apps** connect external worlds and capabilities over App SDK v3 (`<instanceId>__<operation>` with per-instance credentials and permissions); the **Digital Life Kernel** maintains continuous perception, single-attention scheduling, memory, and action receipts for one unified Agent; and the **Management Shell** controls the kernel locally without mixing administrative commands into chats or executing external app code in the WebUI.
 
 ## Documentation
 
-- [Usage guide](docs/usage.md) — models, credentials, optional capabilities, TUI, WebUI, and gallery.
-- [Apps](docs/apps.md) — built-in singletons, installable chat and online-life apps (`npm run app:install`), permissions, SDK v3, and `apps migrate`.
-- [Online life](docs/online-life.md) — Bilibili, Xiaohongshu, Music, and Voice TTS setup, plus built-in web search and webpage reading details.
-- [Glossary](GLOSSARY.md) · [Architecture decisions](docs/adr/) — domain model and design rationale.
-- [Contributing](CONTRIBUTING.md) — issues, pull requests, and local checks. Chinese and English are welcome.
+- [Operations guide](docs/usage.md) — kernel configuration, models, credentials, memory, policies, TUI, WebUI, backups, and gallery.
+- [Apps](docs/apps.md) — OS App Layer, pre-installed system apps, installable packages (`npm run app:install`), permissions, SDK v3, and `apps migrate`.
+- [Online life](docs/online-life.md) — first-party Life & Media Apps (`bilibili`, `xiaohongshu`, `music`, `voice-tts`) plus built-in web search and webpage reading.
+- [Glossary](GLOSSARY.md) · [Architecture decisions](docs/adr/) — domain model and design rationale, including [ADR-0034 (Qiuyue OS Architecture)](docs/adr/0034-digital-life-operating-system-architecture.md).
+- [Contributing](CONTRIBUTING.md) — issues, pull requests, kernel neutrality guidelines, and local checks. Chinese and English are welcome.
 
 ## Acknowledgments and inspiration
 
@@ -123,4 +133,4 @@ Thanks to the following projects and their contributors for the ideas and design
 
 ## License
 
-[MIT](LICENSE) for this project's original code. Core installation (`npm ci`) contains no chat platform SDKs; per-package isolated dependencies and API catalogs retain their [upstream licenses](THIRD_PARTY_NOTICES.md).
+[MIT](LICENSE) for this project's original code. Core kernel installation (`npm ci`) contains no chat platform SDKs; per-package isolated dependencies and API catalogs retain their [upstream licenses](THIRD_PARTY_NOTICES.md).

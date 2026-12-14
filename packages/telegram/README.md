@@ -2,11 +2,11 @@
 
 English | [简体中文](README.zh.md)
 
-App SDK v3 (`apiVersion: 3`) package connecting a Telegram Bot to Qiuyue via the Telegram Bot API over HTTP, supporting multipart file uploads and optional long polling.
+App SDK v3 (`apiVersion: 3`) package connecting a Telegram Bot to Qiuyue OS via the Telegram Bot API over HTTP, supporting multipart file uploads and optional long polling.
 
 ## Prerequisites
 
-- Repository root prepared with the Node.js version in [`.nvmrc`](../../.nvmrc):
+- Repository root prepared with the Node.js version in [`.nvmrc`](../../.nvmrc) (Qiuyue OS kernel dependencies and build):
   ```bash
   npm ci && npm run build
   ```

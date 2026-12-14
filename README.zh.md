@@ -1,19 +1,19 @@
-# 秋月·数字生命
+# 秋月 OS（Qiuyue OS）
 
-基于 Pi Agent 构建的平台中立数字生命核心，拥有持续的人格与记忆。统一的**应用（App）**契约将各聊天平台原生接口与能力暴露为工具；同一个 Agent 感知你接入的任意平台环境，自主决定何时参与、行动或保持沉默。
+基于 Pi Agent 构建的本地优先**数字生命操作系统**。秋月 OS 提供平台中立的核心内核，承载持续身份、可溯源长期记忆、单一注意力认知调度与统一**应用（Apps）**层；你在 `persona.md` 中定义运行于其上的数字生命个体，并按需接入聊天平台、线上生活、创作或工具环境。
 
 [English](README.md) | 简体中文
 
 ## 它是什么
 
-一个常驻本地、拥有持续人格与记忆的数字生命：
+**秋月 OS** 是本地运行的操作系统基础设施，通过 `persona.md` 定义的**数字生命（Agent）**则是生活在其上的唯一主体。一个 OS 实例跨所有接入环境托管同一个统一主体（[ADR-0001](docs/adr/0001-one-agent-across-group-environments.md)、[ADR-0034](docs/adr/0034-digital-life-operating-system-architecture.md)）：
 
-- **单一灵魂：** 跨不同平台、群聊与私聊共享同一个身份、记忆与正在进行的活动，在所有对话中保持完整统一的人格。
-- **自主社交：** 将收到的消息视为环境感知，自己决定搭话、贴表情、发图或保持沉默；正在回复时若对方追发新消息，可即时打断重想。
-- **真实成长：** 在运营者给定的人设基础上，通过独立复盘从真实互动证据中习得群风气、表达习惯与人际印象，避免自我复读导致的幻觉强化。
-- **个人生活：** 拥有跨天推进的日常事项、空闲时的线上冲浪（社交动态、长短视频与图文社区、网页搜索、绘画作品库）以及自主安排的睡眠与休息。
-- **统一原生应用：** 核心保持平台中立，仅预装 4 个内置单例应用（`drawing`、`gallery`、`web-reader`、`web-search`）。所有聊天平台应用（`discord`、`telegram`、`snowluma`）与线上生活/媒体应用（`bilibili`、`xiaohongshu`、`music`、`voice-tts`）均对称存放在 [`packages/`](packages/) 下，使用统一命令 `npm run app:install -- <id>` 按需安装，共享同一套 App SDK v3 契约、按实例隔离的凭据与接口权限。
-- **本地可控：** 社交发言与运行管理分离；提供实时 TUI 与独立于主进程的 WebUI，支持统一的应用与账号管理、主思考/复盘/压缩模型分离配置与记忆溯源清理。
+- **跨世界单一主体：** 在不同平台、群聊、私聊与外部动态之间共享同一身份、长期记忆与持续状态，始终保持完整统一的人格。
+- **自主社交：** 将收到的事件视为环境感知，自主决定何时搭话、贴表情、发图或保持沉默；正在回复时若对方追发新消息，可即时打断重想。
+- **真实成长：** 在运营者给定的人设基础上，通过独立记忆复盘从真实外部证据中习得群风气、表达习惯与人际印象，避免自我复读导致的幻觉强化。
+- **个人生活：** 拥有跨天推进的日常事项、空闲时的线上冲浪（社交动态、长短视频与图文社区、音乐、网页搜索、绘画作品库）以及自主安排的睡眠与休息。
+- **分层应用生态：** 平台中立内核仅预装 4 个系统单例应用（`drawing`、`gallery`、`web-reader`、`web-search`）。聊天平台应用（`discord`、`telegram`、`snowluma`）与线上生活/媒体应用（`bilibili`、`xiaohongshu`、`music`、`voice-tts`）对称存放在 [`packages/`](packages/) 下，通过 `npm run app:install -- <id>` 按需安装，共享零特权差的 App SDK v3 契约、按实例隔离的凭据与接口权限。
+- **本地管理界面：** 社交发言与运行管理严格分离；提供实时 TUI、独立于主进程的 WebUI 与本地 CLI，统一管理应用与账号、主思考/复盘/压缩分离模型、会话策略、热备份与记忆溯源清理。
 
 ## 快速开始
 
@@ -29,7 +29,7 @@ nvm use
 npm ci
 ```
 
-### 2. 配置核心
+### 2. 配置内核与数字生命
 
 ```bash
 cp config.example.json config.json
@@ -40,11 +40,11 @@ npm run dev -- models openai
 
 查看其他服务商的模型时，将 `openai` 替换为对应名称，然后编辑：
 
-- **`config.json`：** 填写 `model.provider` / `model.id`，将 `personaFile` 改为 `persona.md`。`config.example.json` 仅启用核心工具与创作应用，不预置任何聊天平台实例，待下一步按需安装后添加。管理界面默认英文（`"en"`），中文界面可设置 `uiLanguage: "zh"`。
-- **`persona.md`：** 描述数字生命的身份、性格与初始偏好（中文模板见 [`persona.example.md`](persona.example.md)，英文模板见 [`persona.example.en.md`](persona.example.en.md)）。
+- **`config.json`：** 填写 `model.provider` / `model.id`，将 `personaFile` 改为 `persona.md`，并可按需设置 `identity.name` 作为 TUI/WebUI 界面中显示的个体名称。`config.example.json` 仅启用预装系统应用，不预置任何聊天平台实例，待下一步按需安装后添加。管理界面默认英文（`"en"`），中文界面可设置 `uiLanguage: "zh"`。
+- **`persona.md`：** 描述运行在秋月 OS 上的数字生命的身份、性格与初始偏好（中文模板见 [`persona.example.md`](persona.example.md)，英文模板见 [`persona.example.en.md`](persona.example.en.md)）。
 - **`credentials.json`：** 在 `credentials` 中填写凭据值，保留 `version` 和 `changes`：模型用 `MODEL_API_KEY`，内置网页搜索用 `DEEPSEEK_API_KEY`（若启用），管理网页登录可设置 `WEBUI_TOKEN`。外部环境变量优先于凭据文件，程序不读取 `.env`。
 
-独立模型、语义记忆、图像生成与自主生活等可选配置见[使用指南](docs/usage.zh.md)。
+独立模型、语义记忆、图像生成、会话策略与自主生活等可选配置见[运维与使用指南](docs/usage.zh.md)。
 
 ### 3. 安装聊天平台应用
 
@@ -78,34 +78,44 @@ npm start -- webui --config config.json
 
 管理网页默认位于 `http://127.0.0.1:8848`。使用 `WEBUI_TOKEN` 的值登录；未配置时，使用启动日志中打印的临时令牌。退出管理界面不会停止常驻进程。
 
-执行 `npm start -- help` 查看 `status`、`apps list`、`apps reload`、`pause`、`resume` 和记忆管理等命令。修改核心配置或需重启类聊天应用后需重启常驻进程；日常操作见[使用指南](docs/usage.zh.md)。
+执行 `npm start -- help` 查看 `status`、`apps list`、`apps reload`、`backup`、`pause`、`resume` 和记忆管理等命令。修改核心内核配置或需重启类聊天应用后需重启常驻进程；日常运维见[运维与使用指南](docs/usage.zh.md)。
 
 ## 工作原理
 
 ```mermaid
 flowchart LR
-  DC["Discord"] --> AP["统一应用层 (Apps)"]
-  TG["Telegram"] --> AP
-  QQ["QQ (SnowLuma)"] --> AP
-  EXT["其他应用"] --> AP
-  AP --> DB[(SQLite)]
-  DB --> RT["感知与调度"]
-  RT --> PI["单一 Pi Agent"]
-  PI -->|记忆与持续状态| DB
-  PI --> Tools["行动与回执"]
-  Tools --> AP
-  CLI["本地管理"] --> RT
+  subgraph Apps["应用层（用户态 / User Space）"]
+    CHAT["聊天应用：Discord · Telegram · QQ"]
+    LIFE["生活与媒体：B 站 · 小红书 · 音乐 · 语音合成"]
+    SYS["系统单例应用：绘画 · 作品库 · 网页阅读 · 联网搜索"]
+  end
+
+  subgraph Kernel["数字生命内核（Digital Life Kernel）"]
+    SCHED["连续感知、会话策略与认知调度"]
+    AGENT["单一统一 Agent（Pi + persona.md）"]
+    MEM[("SQLite：长期记忆、工作上下文与动作账本")]
+    SCHED --> AGENT
+    AGENT --> MEM
+    MEM --> SCHED
+  end
+
+  subgraph Shell["管理界面（控制面 / Control Plane）"]
+    CTRL["独立 WebUI · 实时 TUI · 本地 CLI"]
+  end
+
+  Apps <-->|"事件、媒体与动作（App SDK v3）"| Kernel
+  Shell -->|"控制套接字与只读视图（ADR-0003/0020）"| Kernel
 ```
 
-TypeScript 服务在 Agent 思考期间持续接收事件。内置与已安装应用遵循同一套契约：多实例应用统一按 `<instanceId>__<operation>` 暴露已放行接口并保持原生参数不变，各实例的 `tools` 控制可用权限，接口目录可在运行时搜索和查阅。
+秋月 OS 由清晰隔离的三层构成（[ADR-0034](docs/adr/0034-digital-life-operating-system-architecture.md)）：**用户态应用层（Apps）**通过 App SDK v3 将外部世界与能力接入系统（多实例统一采用 `<instanceId>__<operation>` 命名空间，按实例隔离凭据与权限）；**数字生命内核**为唯一统一 Agent 提供连续感知、单一注意力调度、长期记忆与动作回执；**本地管理界面**仅通过控制套接字和只读视图管理内核，既不把控制指令混入社交聊天，也绝不在 WebUI 中执行外部应用代码。
 
 ## 文档
 
-- [使用指南](docs/usage.zh.md)：模型、凭据、可选能力、TUI、WebUI 与作品库。
-- [应用与账号](docs/apps.zh.md)：内置单例应用、可安装聊天与线上生活应用（`npm run app:install`）、权限、SDK v3 与 `apps migrate`。
-- [外部线上生活](docs/online-life.zh.md)：B 站、小红书、音乐与歌词、语音合成，以及内置多后端联网搜索与网页阅读说明。
-- [术语表](GLOSSARY.md) · [架构决策](docs/adr/)：领域概念与设计依据。
-- [贡献指南](CONTRIBUTING.md)：Issue、PR 与本地检查，欢迎使用中文或英文参与。
+- [运维与使用指南](docs/usage.zh.md)：内核配置、模型、凭据、记忆、会话策略、TUI、WebUI、备份与作品库。
+- [应用与账号](docs/apps.zh.md)：OS 应用层、内置系统应用、可安装应用包（`npm run app:install`）、权限、SDK v3 与 `apps migrate`。
+- [外部线上生活](docs/online-life.zh.md)：官方生活与媒体应用（`bilibili`、`xiaohongshu`、`music`、`voice-tts`），以及内置联网搜索与网页阅读说明。
+- [术语表](GLOSSARY.md) · [架构决策](docs/adr/)：领域模型与设计依据，含 [ADR-0034（秋月 OS 架构）](docs/adr/0034-digital-life-operating-system-architecture.md)。
+- [贡献指南](CONTRIBUTING.md)：Issue、PR、内核中立性准则与本地检查，欢迎使用中文或英文参与。
 
 ## 思路参考与感谢
 
@@ -123,4 +133,4 @@ TypeScript 服务在 Agent 思考期间持续接收事件。内置与已安装�
 
 ## 许可证
 
-本项目原创代码采用 [MIT](LICENSE) 许可。默认核心安装（`npm ci`）不包含任何聊天平台 SDK；独立包内的隔离依赖与接口目录保留各自的[上游许可](THIRD_PARTY_NOTICES.md)。
+本项目原创代码采用 [MIT](LICENSE) 许可。默认核心内核安装（`npm ci`）不包含任何聊天平台 SDK；独立包内的隔离依赖与接口目录保留各自的[上游许可](THIRD_PARTY_NOTICES.md)。

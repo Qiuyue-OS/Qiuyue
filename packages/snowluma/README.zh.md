@@ -2,13 +2,13 @@
 
 [English](README.md) | 简体中文
 
-基于 App SDK v3（`apiVersion: 3`）的 QQ 聊天平台应用，通过独立部署的 SnowLuma OneBot v11 **正向 WebSocket** 服务端（`ws://` 或 `wss://`）接入秋月，内置按实例隔离的收藏表情索引（`data/apps/<instanceId>/stickers.sqlite`）、系统表情查看、QQ 空间分享与 UTF-8 群聊文本文件读取能力（[ADR-0010](../../docs/adr/0010-expose-native-snowluma-actions.md)、[ADR-0011](../../docs/adr/0011-perceive-all-snowluma-push-events.md)、[ADR-0013](../../docs/adr/0013-share-qzone-posts-through-qzone-share-service.md)、[ADR-0032](../../docs/adr/0032-extract-snowluma-as-optional-external-app.md)）。
+基于 App SDK v3（`apiVersion: 3`）的 QQ 聊天平台应用，通过独立部署的 SnowLuma OneBot v11 **正向 WebSocket** 服务端（`ws://` 或 `wss://`）接入秋月 OS，内置按实例隔离的收藏表情索引（`data/apps/<instanceId>/stickers.sqlite`）、系统表情查看、QQ 空间分享与 UTF-8 群聊文本文件读取能力（[ADR-0010](../../docs/adr/0010-expose-native-snowluma-actions.md)、[ADR-0011](../../docs/adr/0011-perceive-all-snowluma-push-events.md)、[ADR-0013](../../docs/adr/0013-share-qzone-posts-through-qzone-share-service.md)、[ADR-0032](../../docs/adr/0032-extract-snowluma-as-optional-external-app.md)）。
 
-> **独立依赖与许可说明：** 本包在自身的 `package.json` 中声明了运行时依赖 `@snowluma/sdk` 2.4.0，并在构建时结合本地同步的接口目录生成产物，因此不会进入根目录 `package.json`。`@snowluma/sdk` 2.4.0 及其生成的接口目录沿用上游 **SnowLuma Source-Available Non-Commercial License, version 1.0**（非 MIT）。打包时 `@snowluma/sdk` 保持外部引用，不会内联进 `index.mjs`。如需再分发构建产物或目录，请先阅读 [`../../THIRD_PARTY_NOTICES.md`](../../THIRD_PARTY_NOTICES.md)。
+> **独立依赖与许可说明：** 本包在自身的 `package.json` 中声明了运行时依赖 `@snowluma/sdk` 2.4.0，并在构建时结合本地同步的接口目录生成产物，因此不会进入秋月 OS 核心内核的根目录 `package.json`。`@snowluma/sdk` 2.4.0 及其生成的接口目录沿用上游 **SnowLuma Source-Available Non-Commercial License, version 1.0**（非 MIT）。打包时 `@snowluma/sdk` 保持外部引用，不会内联进 `index.mjs`。如需再分发构建产物或目录，请先阅读 [`../../THIRD_PARTY_NOTICES.md`](../../THIRD_PARTY_NOTICES.md)。
 
 ## 前置准备
 
-- 在仓库根目录使用 [`.nvmrc`](../../.nvmrc) 指定的 Node.js 版本完成基础依赖安装与核心构建（打包需要根目录的 `esbuild`）：
+- 在仓库根目录使用 [`.nvmrc`](../../.nvmrc) 指定的 Node.js 版本完成基础依赖安装与秋月 OS 内核构建（打包需要根目录的 `esbuild`）：
   ```bash
   npm ci && npm run build
   ```
@@ -91,9 +91,10 @@ npm --prefix apps/snowluma install --omit=dev
 
 ### 伴生工具与媒体说明
 
-- **`<instanceId>__read_chat_file`**：只读辅助工具，用于读取 UTF-8 文本与代码类聊天附件（上限 256 KB）。
-- **`get_record`**：为支持音频的模型转换收到的语音消息（如转 MP3）；如需语音感知请保持放行。
-- **`get_msg`**：用于查询单条消息，以及在旧图片或附件下载链接过期时刷新媒体链接。
+- **`<instanceId>__read_chat_file`**：只读、复盘可用的辅助工具，用于读取 UTF-8 文本与代码类聊天附件（`[file notes.txt, text]`，上限 256 KB）；文件下载地址通过 `get_group_file_url` / `get_private_file_url` 获取，压缩包与 Office 文档等二进制文件在聊天记录中保留文件名。
+- **`get_record` 与 `fetch_ptt_text`**：`get_record` 由 SnowLuma 服务端将收到的 QQ 语音转为 MP3 供支持音频的模型直接听（需保持放行且服务端安装音频转换工具，转换失败会在观察行注明）；不收音频的模型在启用 `fetch_ptt_text` 时仍可查看语音转写。
+- **`get_msg`**：用于查询单条消息并在旧图片/视频下载链接过期时（QQ 链接通常一天内失效）刷新媒体地址，请保持放行。
+- **富文本卡片与合并转发**：Ark/JSON 卡片会在聊天记录中展开标题、摘要与链接，封面可通过 `view_event_image` 按需查看；合并转发消息（`get_forward_msg`）会按 `timeZone` 展开为可读记录。
 - 支持多实例并行（如 `qq_main`、`qq_alt`），各实例独立配置 `accountId` 与服务地址。重载模式为 `restart`。
 
 ## 校验与启动

@@ -2,15 +2,21 @@
 
 [返回 README](../README.zh.md) · [English](apps.md)
 
-同一个 Agent 跨所有平台共享唯一的人格、长期记忆、跨日追求、持续状态与动作账本（[ADR-0001](adr/0001-one-agent-across-group-environments.md)）。本项目不再将聊天通道与功能扩展拆分为两套独立的“平台适配器（adapter）”与“插件（plugin）”，而是将所有平台和能力包统一为第一公民 **`App`（应用）** 与 **`App Instance`（应用实例）** 模型（[ADR-0031](adr/0031-unify-adapters-and-plugins-as-apps.md)、[术语表](../GLOSSARY.md)）。
+**应用层（用户态 / User Space）**负责将秋月 OS 中的唯一统一 Agent 连接到外部世界与各类能力，同时保持核心内核严格平台中立（[ADR-0001](adr/0001-one-agent-across-group-environments.md)、[ADR-0031](adr/0031-unify-adapters-and-plugins-as-apps.md)、[ADR-0033](adr/0033-move-all-chat-apps-to-packages.md)、[ADR-0034](adr/0034-digital-life-operating-system-architecture.md)、[术语表](../GLOSSARY.md)）。
 
-`src/apps/<appId>/` 中的内置应用与 `apps/<appId>/`（由 `appsDirectory` 配置）中由运营者安装的外部应用遵循**完全相同的契约**，无任何特权区分：
+秋月 OS 将运行时职责划分为清晰的三层边界：
 
-- **应用（App）：** 由静态清单（`app.json`，`apiVersion: 3`）、可选静态接口目录（`catalog.json`）与可执行 `AppDefinition` 入口（外部应用为 `index.mjs`）组成的自包含平台或能力包。
+1. **数字生命内核（`src/` 核心运行时）：** 提供平台中立的统一身份、长期记忆、连续感知、单一注意力调度、工作上下文、动作账本、会话策略与快照备份，不包含任何聊天或外部平台逻辑。
+2. **预装系统单例应用（`src/apps/`，4 个）：** `drawing`、`gallery`、`web-reader` 与 `web-search`——随 OS 预装、平台中立且可热重载的系统单例应用。
+3. **已安装应用包（`packages/` → `apps/`）：** 官方聊天应用包（`discord`、`telegram`、`snowluma`）、生活与媒体应用包（`bilibili`、`xiaohongshu`、`music`、`voice-tts`），以及安装到 `appsDirectory` 的任意自定义 App SDK v3 应用包。
+
+`src/apps/<appId>/` 中的预装系统应用与 `apps/<appId>/`（由 `appsDirectory` 配置）中由运营者安装的应用包遵循**完全相同的 App SDK v3 契约**，无任何特权区分：
+
+- **应用（App）：** 由静态清单（`app.json`，`apiVersion: 3`）、可选静态接口目录（`catalog.json`）与可执行 `AppDefinition` 入口（外部应用为 `index.mjs`）组成的用户态自包含平台或能力包。
 - **应用实例（App Instance）：** 某个应用的一份具名配置与运行实体（例如 `qq_main`、`telegram_main`、`discord_main`、`bili_main`、`bili_alt` 或 `drawing`）。多实例应用可同时运行多个独立账号或端点，拥有各自独立的工具命名空间与 `data/apps/<instanceId>/` 数据目录；单例应用只有一个键名等于应用 ID 的实例。
 - **平台账号（Platform Account）：** 由声明了 `traits.account` 的应用实例承载的外部平台身份。任一已启用实例配置 `accountId` 时，宿主会跨所有已配置实例强制校验**全局 `${platform}:${accountId}` 唯一性**（即使由不同应用实现访问同一平台也同样生效）；规范会话与人物标识均独立于具体应用实现。
 
-运行时行为差异全部通过静态 `traits`（`multiInstance`、`reload`、`essential`、`account`）声明，而非硬编码驱动白名单。
+运行时行为差异全部通过静态 `traits`（`multiInstance`、`reload`、`essential`、`account`）声明，而非硬编码运行时分类。
 
 - [内置预装应用](#内置预装应用)
 - [可安装应用包（`packages/`）](#可安装应用包packages)
@@ -24,7 +30,7 @@
 
 ## 内置预装应用
 
-核心保持平台中立，`src/apps/` 下仅预装 **4** 个可热重载的内置单例应用（[ADR-0033](adr/0033-move-all-chat-apps-to-packages.md)）：
+秋月 OS 内核保持平台中立，`src/apps/` 下仅预装 **4** 个可热重载的系统单例应用（[ADR-0033](adr/0033-move-all-chat-apps-to-packages.md)）：
 
 | 应用 ID | 分类 | 多实例 | 重载方式 | 默认启用 | 默认凭据 | 简介 |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -452,7 +458,7 @@ export default defineApp({
 
 ### 编写原生聊天平台应用（`ctx.catalog`）
 
-外部聊天或社交平台应用可采用与内置 `snowluma`、`telegram`、`discord` 完全一致的 `ctx.catalog` + `ctx.publish` + `ctx.onStart` 模式：
+自定义聊天或社交平台应用可采用与 `packages/` 下官方聊天应用包（`snowluma`、`telegram`、`discord`）完全一致的 `ctx.catalog` + `ctx.publish` + `ctx.onStart` 模式：
 
 ```js
 import { defineApp } from 'qiuyue-digital-life/app-sdk';
@@ -525,8 +531,6 @@ npm start -- apps reload all --config config.json
 4. **工作上下文延续：** 工具声明、生效活动指令与 `contextVersion` 未变时延续现有工作上下文；任一变化则开启新工作上下文，同时完整保留长期记忆、事件、跨日追求与未完成承诺。
 5. **仍需重启常驻进程的情形：** `traits.reload: "restart"` 类应用（`snowluma`、`telegram`、`discord`）、核心配置（人格、系统提示词、模型、数据库路径、`appsDirectory`、`appsDataDirectory`）、内置源码重编译，或外部应用 `node_modules` 依赖更新。
 
-<a id="offline-migration"></a>
-
 <a id="upgrading-an-installation"></a>
 
 ## 升级既有安装
@@ -552,9 +556,11 @@ npm start -- validate --config config.json
 
 `provider` 可取 `"searxng"`、`"tavily"`、`"bocha"` 或 `"brave"`；其余设置项名称不变，只有凭据名从 `settings.apiKeyEnv` 改到 `tokenEnv`。`search_web` 同一时间只由一个提供方应答，因此若原先在用 DeepSeek 搜索，它会被替换。
 
+<a id="offline-migration"></a>
+
 ## 停机迁移
 
-`loadConfig()` 严格拒绝旧版顶层键（`adapters`、`plugins`、`extensions`、`web`、`drawing`、`snowluma`），并提示执行 `apps migrate --config <path>`。常驻进程不保留任何旧版配置兼容分支。
+秋月 OS 已退役早期将聊天通道与扩展拆分为「平台适配器（`adapters`）」「插件（`plugins` / `extensions`）」以及顶层 `web`/`drawing`/`snowluma` 段的旧结构，全面统一为应用层模型（[ADR-0031](adr/0031-unify-adapters-and-plugins-as-apps.md)）。`loadConfig()` 严格拒绝旧版顶层键（`adapters`、`plugins`、`extensions`、`web`、`drawing`、`snowluma`），并提示执行 `apps migrate --config <path>`。常驻进程不保留任何旧版配置兼容分支。
 
 > [!NOTE]
 > 数据库仍处于 SQLite `user_version` 1 的旧安装，必须先执行 `npm run dev -- identities migrate --config config.json`，再运行 `apps migrate`。
@@ -613,7 +619,7 @@ npm start -- validate --config config.json
 
 ## 管理网页（WebUI）
 
-独立管理网页（`npm start -- webui --config config.json`）通过统一的**「应用与账号」（Apps）**页面管理全部内置与外部应用，取代了原「能力与插件」页以及「运行配置」中的原始 `adapters` JSON 编辑框：
+独立于主进程的管理界面（`npm start -- webui --config config.json`）通过统一的**「应用与账号」（Apps）**页面管理全部预装系统应用与已安装应用包：
 
 - **离线安全接口（[ADR-0020](adr/0020-a-management-page-apart-from-the-daemon.md)）：** 基于 `GET /api/apps`（汇总全部内置应用、`appsDirectory` 已发现包、已配置实例与实时运行态）、`GET /api/apps/:appId/catalog`（内置与外部统一的静态目录读取接口）与 `POST /api/apps/reload`，WebUI 永不 import 或执行外部 `index.mjs` 代码。
 - **分类筛选与实例卡片：** 支持按**全部 / 聊天 / 线上生活 / 创作 / 工具**筛选，查看每个实例的实时状态、`可热重载` / `需重启生效` 标签、绑定账号、待生效改动与错误信息，通过 Schema 自动生成的表单修改设置并一键热重载单个或全部实例。

@@ -2,31 +2,32 @@
 
 [Back to README](../README.md) · [简体中文](online-life.zh.md)
 
-Bilibili, Xiaohongshu, Music & Lyrics, and Custom Voice TTS are optional external apps that the same digital life can use according to its own interests. All four follow **App SDK v3** (`apiVersion: 3`), supplying discovery, reading, local history, multimodal perception, and optional chat sharing; whether to browse during free time, what to remember, and whether to share something with others remain decisions of the single primary thinking process. There are no separate platform AI sessions or forced browsing timers.
+Bilibili (`bilibili`), Xiaohongshu (`xiaohongshu`), Music & Lyrics (`music`), and Custom Voice TTS (`voice-tts`) are first-party **Life & Media Apps** on Qiuyue OS, running alongside the pre-installed system apps (`web-reader`, `web-search`, `drawing`, `gallery`) in the OS App Layer ([ADR-0034](adr/0034-digital-life-operating-system-architecture.md)). All four target **App SDK v3** (`apiVersion: 3`), supplying discovery, reading, local history, multimodal perception, and optional chat sharing; whether to browse during free time, what to remember, and whether to share something with others remain decisions of the single primary thinking process. There are no separate platform AI sessions or forced browsing timers.
 
-## Enabling external apps
+## Enabling Life & Media Apps
 
-Source packages live under `packages/` (`bilibili`, `xiaohongshu`, `music`, `voice-tts`). All declare `multiInstance: true`, `reload: "hot"`, and `defaultEnabled: false`, and can be installed into `apps/` with `npm run app:install -- <id>`. (Chat platform apps `discord`, `telegram`, and `snowluma` also live under `packages/`, while multi-provider `web-search` is built into `src/apps/web-search/`; see [Apps](apps.md).) External apps are absent from tools and life activities unless installed and enabled.
+Source packages live under `packages/` (`bilibili`, `xiaohongshu`, `music`, `voice-tts`). All declare `multiInstance: true`, `reload: "hot"`, and `defaultEnabled: false`. (Chat platform apps `discord`, `telegram`, and `snowluma` also live under `packages/`, while multi-provider `web-search` is a pre-installed system app in `src/apps/web-search/`; see [Apps](apps.md).) Installed app packages stay absent from tools and life activities unless installed and enabled.
 
-Build external apps into standalone bundles:
-
-```sh
-npm run build:apps
-# Or build selected packages only:
-npm run build:apps -- xiaohongshu bilibili music voice-tts
-```
-
-Each bundle in `output/apps/<id>/` contains `index.mjs`, `app.json`, and `catalog.json` with no runtime dependency on `src/` or sibling packages. Copy the apps you want into `appsDirectory` (default `apps/` beside `config.json`):
+Install whichever Life & Media Apps you want into `appsDirectory` (default `apps/` beside `config.json`) with one command:
 
 ```sh
-mkdir -p apps
-cp -R output/apps/bilibili apps/
-cp -R output/apps/xiaohongshu apps/
-cp -R output/apps/music apps/
-cp -R output/apps/voice-tts apps/
+npm run app:install -- bilibili xiaohongshu music voice-tts
+# Or install selected packages only (pass --dir <path> for a custom appsDirectory):
+npm run app:install -- bilibili music
 ```
 
-Existing installations upgrading from legacy configs should run `apps migrate` first ([offline migration](apps.md#offline-migration)) and rebuild both the main project and external apps. Subsequent updates to external apps only require replacing `apps/<id>/` and running a hot reload—no daemon recompile or restart is needed.
+If you prefer a manual build and copy without using the installer:
+
+```sh
+npm run build:apps -- bilibili xiaohongshu music voice-tts
+mkdir -p apps/bilibili apps/xiaohongshu apps/music apps/voice-tts
+cp -R output/apps/bilibili/. apps/bilibili/
+cp -R output/apps/xiaohongshu/. apps/xiaohongshu/
+cp -R output/apps/music/. apps/music/
+cp -R output/apps/voice-tts/. apps/voice-tts/
+```
+
+Each bundle in `output/apps/<id>/` contains `index.mjs`, `app.json`, and `catalog.json` with no runtime dependency on `src/` or sibling packages. Existing installations upgrading from legacy configs should run `apps migrate` first ([offline migration](apps.md#offline-migration)) and rebuild both the main project and external apps. Subsequent updates to Life & Media Apps only require re-running `npm run app:install -- <id>` (or replacing `apps/<id>/`) and triggering a hot reload—no daemon recompile or restart is needed.
 
 On the management page under **Apps**, click **+ Add Instance**, choose **Bilibili**, **Xiaohongshu**, **Music & Lyrics**, or **Voice TTS**, enter an instance ID (such as `bili_main`, `bili_alt`, `xhs_main`, `music_main`, or `voice_main`), credential name, and settings, save, and click **Reload**. You can also configure instances directly under `apps` in `config.json` (multiple accounts or endpoints can run side by side):
 
@@ -181,4 +182,4 @@ Favorites and likes run through `call.action` under the host's shared action bud
 
 `test/online-life.test.ts`, `test/music-plugin.test.ts`, `test/voice-tts.test.ts`, `test/web-search-providers.test.ts`, and `test/app-e2e-multi-instance.test.ts` cover cross-restart reading offsets, multi-part videos, non-video card filtering, provenance, missing subtitles, login failures, daily budgets, cooldowns, cancellation, URL/SSRF guards, life-wake integration, combined text-and-image delivery, verified likes/favorites, dual Bilibili account isolation with independent `tools.deny`, `call.apps.perform` cross-instance sharing, multi-provider built-in `web-search` hot reload, dual Music hot reload, and [ADR-0020](adr/0020-a-management-page-apart-from-the-daemon.md) static `app.json` + `catalog.json` discovery against bundled `packages/build.mjs` output.
 
-External API references: [Aurabot Bilibili client](https://github.com/aureth-labs/dsh-aurabot-qq/blob/main/src/bili/api.js) and [xiaohongshu-mcp HTTP API](https://github.com/xpzouying/xiaohongshu-mcp/blob/main/docs/API.md). Architectural foundations: [single attention](adr/0002-single-attention-with-continuous-perception.md), [experience provenance](adr/0005-configurable-life-with-experience-provenance.md), [pursuits across days](adr/0014-pursuits-and-a-life-wake-that-sees-its-own-days.md), [between-thought reload](adr/0021-reload-scoped-plugins-between-thoughts.md), and [unified apps](adr/0031-unify-adapters-and-plugins-as-apps.md).
+External API references: [Aurabot Bilibili client](https://github.com/aureth-labs/dsh-aurabot-qq/blob/main/src/bili/api.js) and [xiaohongshu-mcp HTTP API](https://github.com/xpzouying/xiaohongshu-mcp/blob/main/docs/API.md). Architectural foundations: [single attention](adr/0002-single-attention-with-continuous-perception.md), [experience provenance](adr/0005-configurable-life-with-experience-provenance.md), [pursuits across days](adr/0014-pursuits-and-a-life-wake-that-sees-its-own-days.md), [between-thought reload](adr/0021-reload-scoped-plugins-between-thoughts.md), [unified apps](adr/0031-unify-adapters-and-plugins-as-apps.md), and [Qiuyue OS architecture](adr/0034-digital-life-operating-system-architecture.md).

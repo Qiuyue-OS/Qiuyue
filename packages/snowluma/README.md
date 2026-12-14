@@ -2,13 +2,13 @@
 
 English | [简体中文](README.zh.md)
 
-App SDK v3 (`apiVersion: 3`) package connecting a QQ account to Qiuyue through a separately hosted SnowLuma OneBot v11 **forward WebSocket** server (`ws://` or `wss://`). It includes per-instance companion capabilities for stickers (`stickers.sqlite` stored under `data/apps/<instanceId>/`), system faces, Qzone post sharing, and UTF-8 chat file reading ([ADR-0010](../../docs/adr/0010-expose-native-snowluma-actions.md), [ADR-0011](../../docs/adr/0011-perceive-all-snowluma-push-events.md), [ADR-0013](../../docs/adr/0013-share-qzone-posts-through-qzone-share-service.md), [ADR-0032](../../docs/adr/0032-extract-snowluma-as-optional-external-app.md)).
+App SDK v3 (`apiVersion: 3`) package connecting a QQ account to Qiuyue OS through a separately hosted SnowLuma OneBot v11 **forward WebSocket** server (`ws://` or `wss://`). It includes per-instance companion capabilities for stickers (`stickers.sqlite` stored under `data/apps/<instanceId>/`), system faces, Qzone post sharing, and UTF-8 chat file reading ([ADR-0010](../../docs/adr/0010-expose-native-snowluma-actions.md), [ADR-0011](../../docs/adr/0011-perceive-all-snowluma-push-events.md), [ADR-0013](../../docs/adr/0013-share-qzone-posts-through-qzone-share-service.md), [ADR-0032](../../docs/adr/0032-extract-snowluma-as-optional-external-app.md)).
 
-> **Isolated dependency & license notice:** Unlike `discord` and `telegram`, this package declares an external npm runtime dependency (`@snowluma/sdk` 2.4.0) in its own `package.json` and builds with a locally synced API catalog so the root `package.json` stays dependency-free. `@snowluma/sdk` 2.4.0 and its generated catalog remain under the **SnowLuma Source-Available Non-Commercial License, version 1.0** (not MIT). `@snowluma/sdk` is kept external (never vendored into `index.mjs`). See [`../../THIRD_PARTY_NOTICES.md`](../../THIRD_PARTY_NOTICES.md) before redistributing build artifacts or catalogs.
+> **Isolated dependency & license notice:** Unlike `discord` and `telegram`, this package declares an external npm runtime dependency (`@snowluma/sdk` 2.4.0) in its own `package.json` and builds with a locally synced API catalog so the Qiuyue OS core kernel's root `package.json` stays dependency-free. `@snowluma/sdk` 2.4.0 and its generated catalog remain under the **SnowLuma Source-Available Non-Commercial License, version 1.0** (not MIT). `@snowluma/sdk` is kept external (never vendored into `index.mjs`). See [`../../THIRD_PARTY_NOTICES.md`](../../THIRD_PARTY_NOTICES.md) before redistributing build artifacts or catalogs.
 
 ## Prerequisites
 
-- Repository root prepared with the Node.js version in [`.nvmrc`](../../.nvmrc) (needed for `esbuild` and the core daemon):
+- Repository root prepared with the Node.js version in [`.nvmrc`](../../.nvmrc) (needed for `esbuild` and the Qiuyue OS kernel daemon):
   ```bash
   npm ci && npm run build
   ```
@@ -91,9 +91,10 @@ Because `config.example.json` ships with zero chat instances enabled by default,
 
 ### Companion tools & media notes
 
-- **`<instanceId>__read_chat_file`**: Read-only helper for UTF-8 text and code chat attachments (up to 256 KB).
-- **`get_record`**: Used when converting incoming voice messages (for example to MP3) for audio-capable models; keep permitted if you want voice perception.
-- **`get_msg`**: Used to inspect messages and refresh lapsed media download URLs when reopening older image or attachment references.
+- **`<instanceId>__read_chat_file`**: Read-only, review-allowed helper for UTF-8 text and code chat attachments (`[file notes.txt, text]`, up to 256 KB); download URLs are resolved through `get_group_file_url` / `get_private_file_url`, while binary files such as archives or Office documents remain filenames in the chat record.
+- **`get_record` & `fetch_ptt_text`**: `get_record` converts incoming QQ voice messages to MP3 on the SnowLuma server for audio-capable models (keep it enabled and ensure the SnowLuma server has its audio converter installed; conversion failures are surfaced in the observation line). Non-audio models can still inspect voice messages with `fetch_ptt_text` when enabled.
+- **`get_msg`**: Refreshes lapsed image/video download URLs (QQ media URLs typically expire within a day) when reopening older references; keep permitted.
+- **Rich cards & forwards**: Ark/JSON rich cards render their title, summary, and URL directly in chat records with on-demand cover viewing via `view_event_image`, and forwarded messages (`get_forward_msg`) expand into readable transcripts using `timeZone`.
 - Supports multiple independent instances (for example `qq_main`, `qq_alt`) with distinct `accountId` values and endpoints. Reload mode is `restart`.
 
 ## Validate & run

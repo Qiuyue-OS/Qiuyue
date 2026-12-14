@@ -1,22 +1,21 @@
-# 使用指南
+# 秋月 OS 系统运维手册
 
 [返回 README](../README.zh.md) · [English](usage.md)
 
-完成 README 中的首次启动后，按需要查阅以下配置与管理说明。
+完成 [README](../README.zh.md) 中的首次启动后，使用本运维手册配置与管理**秋月 OS**：内核配置与凭据、多模型路由、记忆与召回、认知调度与会话策略、终端与网页管理、作品库维护以及应用包管理（[ADR-0034](adr/0034-digital-life-operating-system-architecture.md)）。
 
-- [凭据与界面语言](#凭据与界面语言)
+- [内核设置、凭据与界面语言](#内核设置凭据与界面语言)
 - [模型](#模型)
-- [可选能力](#可选能力)
+- [记忆、调度与策略](#记忆调度与策略)
 - [人设与系统提示词](#人设与系统提示词)
 - [终端管理](#终端管理)
 - [管理网页](#管理网页)
 - [作品库](#作品库)
 - [应用与迁移](#应用与迁移)
-- [SnowLuma 接口目录](#snowluma-接口目录)
 
-## 凭据与界面语言
+## 内核设置、凭据与界面语言
 
-在 `credentials.json` 的 `credentials` 对象中填写 `MODEL_API_KEY`、已启用聊天应用的平台凭据（Discord 用 `DISCORD_BOT_TOKEN`，Telegram 用 `TELEGRAM_BOT_TOKEN`，启用可选 QQ 时按需填写 `SNOWLUMA_TOKEN`），以及内置联网搜索用的 `DEEPSEEK_API_KEY`、管理网页用的 `WEBUI_TOKEN`；保留示例中的 `version` 和 `changes`。`credentialsFile` 默认指向配置旁的 `credentials.json`，可设为绝对路径放在仓库外。文件仍是明文，以 `0600` 权限保护。读取顺序为：外部环境变量 → 凭据文件；空的外部变量或文件中的 `null` 会停用该凭据。模型与 `embedding` 中的 `apiKeyEnv`、各 `apps.<instanceId>` 上的实例 `tokenEnv`，以及应用 Schema 中标记了 `credential: true` 的字段（如 `searchKeyEnv`）都是凭据名称，切勿直接填入密钥值。程序不再读取 `.env`。中文界面请在 `config.json` 设置 `uiLanguage: "zh"`，`timeZone` 可设为任意 IANA 时区（默认 `"Asia/Shanghai"`），用于观察时间戳、每日调用预算与生活日历提示；修改后重启常驻进程和查看界面。
+在 `credentials.json` 的 `credentials` 对象中填写 `MODEL_API_KEY`、已启用聊天应用的平台凭据（Discord 用 `DISCORD_BOT_TOKEN`，Telegram 用 `TELEGRAM_BOT_TOKEN`，启用可选 QQ 时按需填写 `SNOWLUMA_TOKEN`），以及内置联网搜索用的 `DEEPSEEK_API_KEY`、管理网页用的 `WEBUI_TOKEN`；保留示例中的 `version` 和 `changes`。`credentialsFile` 默认指向配置旁的 `credentials.json`，可设为绝对路径放在仓库外。文件仍是明文，以 `0600` 权限保护。读取顺序为：外部环境变量 → 凭据文件；空的外部变量或文件中的 `null` 会停用该凭据。模型与 `embedding` 中的 `apiKeyEnv`、各 `apps.<instanceId>` 上的实例 `tokenEnv`，以及应用 Schema 中标记了 `credential: true` 的字段（如 `searchKeyEnv`）都是凭据名称，切勿直接填入密钥值。程序不再读取 `.env`。在 `config.json` 中，可按需设置 `identity.name` 以在 TUI 和 WebUI 中区分显示数字生命个体名称与秋月 OS 平台标识；中文界面设置 `uiLanguage: "zh"`，`timeZone` 可设为任意 IANA 时区（默认 `"Asia/Shanghai"`），用于观察时间戳、每日调用预算与生活日历提示；修改后重启常驻进程和查看界面。
 
 ## 模型
 
@@ -55,7 +54,11 @@
 
 模型能直接听音频、看视频或读 PDF 时，在 `input` 中声明：在 `"text"`、`"image"` 之外加上 `"audio"`、`"video"` 或 `"pdf"`（[ADR-0029](adr/0029-let-a-model-hear-and-watch-what-it-can-and-fold-it-like-an-image.md)）。这些媒体只通过 `google-generative-ai`、`google-vertex` 和 `google-interactions` 发送，其他 API 上这样配置会被拒绝。Pi 的内置目录给所有模型都只标了 text 和 image，因此内置 Gemini 模型也可以填写 `input`，它会替换目录中的列表。只声明在自己的线路上验证过的能力，因为网关可能丢掉模型本身支持的内容。不具备该能力的模型（包括独立的复盘或压缩模型）会在媒体的位置读到一行文字，例如 `(12s audio omitted: model does not support audio)`。
 
-QQ、Telegram 与 Discord 的语音消息会随观察一起送给支持音频的模型直接听（在 QQ 上，不收音频的模型在启用 `fetch_ptt_text` 时仍可查看语音转写）。视频、音频文件和 PDF 在消息行里带编号（如 `[video 0]`、`[file paper.pdf, document 0]`），由数字生命通过 `view_event_media` 按需观看、收听或阅读；PDF 需要 `input` 里有 `"pdf"`。Discord CDN 的图片、音频、视频和 PDF 附件同样接入统一的 `view_event_image` 与 `view_event_media` 链路。以文件形式发送的图片会像普通图片一样被看到，超过 5 MB 的改为通过 `view_event_image` 按需查看；动图 GIF 与动态 WebP 会自动采样为多帧拼图，让视觉模型看到动态过程。QQ Ark/JSON 卡片会在聊天记录中展开标题、摘要与链接，封面可通过 `view_event_image` 按需查看；QQ 合并转发（`get_forward_msg`）会按 `timeZone` 展开为可读记录。QQ 中的纯 UTF-8 文本与代码文件（`[file notes.txt, text]`）可通过只读、复盘可用的 `<instanceId>__read_chat_file` 工具按需阅读（上限 256 KB）；QQ 文件下载地址通过 `get_group_file_url` 或 `get_private_file_url` 获取，而压缩包、Office 文档等其他二进制文件仍只显示文件名。会占用超过 `limits.contextTokens` 四分之一的文档会被拒绝。QQ 图片和视频消息自带的地址一天内就会失效，回看较早的图片或视频时会通过 `get_msg` 重新读取该消息以取得新地址，因此该操作需要保持启用。QQ 语音由 SnowLuma 服务端通过 `get_record` 转成 MP3，因此该操作需要保持启用，且服务端要装有音频转换工具；转换失败时，该行会注明语音无法读取。Telegram 需要启用 `getFile`。`limits.maxMedia`（默认 4）是一次观察自动附带的语音条数，设为 0 则全部改为按需播放；超过 `limits.maxMediaBytes`（默认 12000000）或长于 `limits.maxMediaSeconds`（默认 300）的媒体不会取给模型；例外是应用能给出播放地址的视频（如 B 站、小红书视频），会在这两个上限内分段观看：每段注明在哪里结束，`view_event_media` 带上 `from` 即可接着看。分段由 `ffmpeg` 剪出，常驻进程的 `PATH` 里需要有它；没有时，这类视频只有能整段放下才能看。如果当前思考用的模型不收视频（例如用 Claude 模型的复盘），改为看这一段的静帧：最多 `limits.maxVideoStills` 张（默认 16，设为 0 则不给静帧），相隔至少 3 秒，且不超过 `limits.contextTokens` 的四分之一，没有动态和声音。模型不收的音频和文档不会去取。媒体字节不会写入数据库。
+已接入聊天应用的语音消息会随观察一起送给支持音频的模型直接听。视频、音频文件和 PDF 在消息行里带编号（如 `[video 0]`、`[file paper.pdf, document 0]`），由数字生命通过 `view_event_media` 按需观看、收听或阅读（PDF 需在 `input` 中声明 `"pdf"`）。以文件形式发送的图片会像普通图片一样被看到，超过 5 MB 的改为通过 `view_event_image` 按需查看；动图 GIF 与动态 WebP 会自动采样为多帧拼图，让视觉模型看到动态过程。会占用超过 `limits.contextTokens` 四分之一的文档会被拒绝；模型不支持的音频或文档不会拉取，原始媒体字节不会写入 SQLite。
+
+内核层面的媒体传输限额对所有应用统一生效：`limits.maxMedia`（默认 `4`）控制一次观察自动附带的语音条数（设为 `0` 则全部改为按需播放）；超过 `limits.maxMediaBytes`（默认 `12000000`）或长于 `limits.maxMediaSeconds`（默认 `300`）的媒体不会整段拉取。例外是应用提供流地址的视频（如 B 站、小红书），会在两项上限内分段观看：每段注明起止时间，`view_event_media` 带上 `from` 即可续看。分段由常驻进程 `PATH` 中的 `ffmpeg` 无重编码剪切；缺少 `ffmpeg` 时，仅能观看整段放得下的视频。如果当前思考模型不支持视频（例如使用纯图像模型的复盘），系统改为提取静帧：最多 `limits.maxVideoStills` 张（默认 `16`，设为 `0` 不提供），相隔至少 3 秒且不超过 `limits.contextTokens` 的四分之一，并注明无动态与声音。
+
+各聊天平台专属的媒体感知钩子、附件阅读工具、链接刷新规则及所需原生权限（例如 Telegram 的 `getFile`、Discord CDN 附件处理，或 SnowLuma 的 `get_record`、`get_msg`、`fetch_ptt_text`、`get_forward_msg`、Ark 富文本卡片与 `<instanceId>__read_chat_file`）详见对应聊天应用包指南：[`packages/discord/README.zh.md`](../packages/discord/README.zh.md)、[`packages/telegram/README.zh.md`](../packages/telegram/README.zh.md) 与 [`packages/snowluma/README.zh.md`](../packages/snowluma/README.zh.md)。
 
 ### 按需加载工具
 
@@ -73,7 +76,7 @@ QQ、Telegram 与 Discord 的语音消息会随观察一起送给支持音频的
 
 管理页的「模型」支持三种用途、继承开关、预算、连接测试与能力探测。修改后重启生效；修改模型配置会平滑交接现有主工作上下文，只有修改指令、账号或工具集时才会新建工作上下文，记忆和持续状态始终保留。「状态总览 → 模型用量」分别展示最近 24 小时主思考、复盘及两者压缩的用量。所有尝试共用每日调用上限，每次重试只计一次。缺少的用量和旧记录的用途标为未知，SDK 中的零费用不代表免费。
 
-## 可选能力
+## 记忆、调度与策略
 
 ### 语义记忆 (`embedding`)
 
@@ -126,7 +129,7 @@ QQ、Telegram 与 Discord 的语音消息会随观察一起送给支持音频的
 | `apps reload [ID\|all]` | 在思考间隙热重载可热重载的应用实例，无需重启常驻进程 |
 | `apps migrate [--dry-run]` | 停机一次性将旧版 `adapters`/`plugins`/`extensions` 配置迁移为统一 `apps` 格式 |
 | `status` / `logs` / `health` | 查看持续状态、运行记录或运行/记忆健康诊断 |
-| `backup [--out <目录>] [--keep <N>]` | 创建基于 SQLite `VACUUM INTO` 的在线热备份（含作品库、配置与提示词，严格排除凭据文件） |
+| `backup [--out <目录>] [--keep <N>]` | 创建 Life Snapshot 在线热备份（SQLite `VACUUM INTO`、作品库、按实例应用数据、配置、提示词与静态已安装应用清单，严格排除凭据文件） |
 | `pause` / `resume` | 暂停或恢复数字生命 |
 | `life on` / `life off` | 开启或关闭自主生活 |
 | `memory search <查询>` | 搜索记忆和个人笔记 |
@@ -178,20 +181,17 @@ npm start -- webui --config config.json
 
 ## 作品库
 
-管理页面的「作品库」展示自己生成的图片，支持搜索、日期/来源/标签筛选、收藏、归档、下载和删除。生成成功即保存原图和创作信息，不依赖发送成功；关闭 `apps.drawing` 后仍可使用旧作。`gallery` 是默认开启、可单独热重载的内置单例应用，默认继承 `apps.drawing.settings.dir`（缺省为 `data/drawings`，亦可在 `apps.gallery.settings.dir` 显式覆写）。模型使用 `search_drawings` 查找、`view_drawing` 看图、`update_drawing` 整理（含 `reference: true` 标记可复用的设定图或风格参考锚点），再把原来的 `drawing:<uuid>` 交给发送、空间、Discord 附件或表情工具。提示词与实际画面描述分开记录，语义检索复用 embedding，接口不可用时回退关键词。
+管理页面的「作品库」展示自己生成的图片，支持搜索、日期/来源/标签筛选、收藏、归档、下载和删除。生成成功即保存原图和创作信息，不依赖发送成功；关闭 `apps.drawing` 后仍可使用旧作。`gallery` 是默认开启、可单独热重载的内置单例应用，默认继承 `apps.drawing.settings.dir`（缺省为 `data/drawings`，亦可在 `apps.gallery.settings.dir` 显式覆写）。模型使用 `search_drawings` 查找、`view_drawing` 看图、`update_drawing` 整理（含 `reference: true` 标记可复用的设定图或风格参考锚点），再把永久引用 `drawing:<uuid>` 交给任意支持图片或媒体附件的已安装应用工具（如聊天附件、动态分享或表情收藏）。提示词与实际画面描述分开记录，语义检索复用 embedding，接口不可用时回退关键词。
 
 图库条目以目录记录为准。启动时恢复已跟踪的中断生成任务和未完成的删除操作，不再导入旧事件或未登记的图片文件；已有目录记录和原图继续可用。归档可恢复；删除会永久清除图片、缩略图和搜索索引，并在历史中保留已删除状态。服务停止时仍可浏览和下载，修改需要服务和 `gallery` 应用运行。`apps.gallery: false` 停用图库工具和索引，不删除作品。新增内置代码需要重新构建并重启一次，之后可用 `apps reload gallery` 应用开关与设置变更。
 
 ## 应用与迁移
 
-所有内置与外部平台和能力均由 `config.json` 的四个顶层字段统一管理：`appsDirectory`（默认 `"apps"`）、`appsDataDirectory`（默认 `"data/apps"`）、`appReloadTimeoutMs`（默认 `120000`）与 `apps`。
+所有预装系统应用与已安装应用包均由 `config.json` 的四个顶层字段统一管理：`appsDirectory`（默认 `"apps"`）、`appsDataDirectory`（默认 `"data/apps"`）、`appReloadTimeoutMs`（默认 `120000`）与 `apps`。
 
-- **内置预装应用（4 个）：** `drawing`、`gallery`、`web-reader` 与 `web-search`（[ADR-0033](adr/0033-move-all-chat-apps-to-packages.md)）。
-- **可安装应用包（`packages/`）：** 聊天平台（`discord`、`telegram`、`snowluma`）与线上生活/媒体应用（`bilibili`、`xiaohongshu`、`music`、`voice-tts`），统一执行 `npm run app:install -- <id...>` 安装到 `apps/`（可用 `--list` 查看全部包，自定义目录加 `--dir <路径>`）。`packages/snowluma/` 在包内独立管理 `@snowluma/sdk` 与本地接口目录，不进入根目录 `package.json`（[ADR-0032](adr/0032-extract-snowluma-as-optional-external-app.md)）。
+- **预装系统单例应用（`src/apps/`，4 个）：** `drawing`、`gallery`、`web-reader` 与 `web-search`（[ADR-0033](adr/0033-move-all-chat-apps-to-packages.md)）。
+- **可安装应用包（`packages/`）：** 聊天平台（`discord`、`telegram`、`snowluma`）与生活/媒体应用（`bilibili`、`xiaohongshu`、`music`、`voice-tts`），统一执行 `npm run app:install -- <id...>` 安装到 `apps/`（可用 `--list` 查看全部包，自定义目录加 `--dir <路径>`）。
+- **各平台接入指南与 SnowLuma 目录：** 平台配置、权限与媒体详情见 [`packages/discord/README.zh.md`](../packages/discord/README.zh.md)、[`packages/telegram/README.zh.md`](../packages/telegram/README.zh.md) 与 [`packages/snowluma/README.zh.md`](../packages/snowluma/README.zh.md)（包含 `snowluma` 独立 `@snowluma/sdk` 依赖及 `.qiuyue-cache/snowluma/` / `QIUYUE_SNOWLUMA_CATALOG` 本地目录同步说明；默认 `npm ci`、其他聊天平台以及离线 `models eval` 均不需要上述组件，见 [ADR-0032](adr/0032-extract-snowluma-as-optional-external-app.md) 与 [`THIRD_PARTY_NOTICES.md`](../THIRD_PARTY_NOTICES.md)）。
 - **离线迁移：** 使用旧版 `adapters`、`plugins`、`extensions`、`web`、`drawing` 或 `snowluma` 顶层键的安装，需先停止常驻进程和管理网页，使用 `npm run app:install -- <id...>` 安装旧配置引用到的聊天平台应用（`discord`、`telegram`、`snowluma`），用 `npm run dev -- apps migrate --dry-run --config config.json` 预览后执行 `npm run dev -- apps migrate --config config.json`（自动生成 `0600` 备份并完整保留 SQLite 历史），再启动新版。
 
 完整配置、工具命名、权限、App SDK v3 开发与[停机迁移说明](apps.zh.md#offline-migration)见[应用与账号说明](apps.zh.md)；B 站、小红书、音乐与歌词、语音合成以及内置多后端联网搜索的详细说明见[外部线上生活](online-life.zh.md)。
-
-## SnowLuma 接口目录
-
-仅在安装 `snowluma`（QQ）应用包 [`packages/snowluma/`](../packages/snowluma/) 时需要：执行 `npm run app:install -- snowluma` 会在该包内独立安装 `@snowluma/sdk`、将固定版本的 QQ 接口目录及其许可保存到 Git 忽略的 `.qiuyue-cache/snowluma/`、构建 `output/apps/snowluma/` 并安全安装到 `apps/snowluma/`。也可用 `QIUYUE_SNOWLUMA_CATALOG` 指定已有的本地目录文件（详见 [`packages/snowluma/README.zh.md`](../packages/snowluma/README.zh.md)）。默认 `npm ci`、其他聊天平台以及离线 `models eval` 均不需要 `@snowluma/sdk` 或该目录。

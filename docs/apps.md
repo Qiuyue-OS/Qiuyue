@@ -2,15 +2,21 @@
 
 [Back to README](../README.md) · [简体中文](apps.zh.md)
 
-One Agent owns the persona, long-term memory, pursuits, continuing state, and action ledger across every platform ([ADR-0001](adr/0001-one-agent-across-group-environments.md)). Rather than splitting chat transports and capabilities into separate "platform adapters" and "plugins", Qiuyue unifies all platforms and capability packages under a single first-class **`App`** and **`App Instance`** model ([ADR-0031](adr/0031-unify-adapters-and-plugins-as-apps.md), [Glossary](../GLOSSARY.md)).
+The **App Layer (User Space)** is how Qiuyue OS connects its single unified Agent to external worlds and capabilities while keeping the core kernel strictly platform-neutral ([ADR-0001](adr/0001-one-agent-across-group-environments.md), [ADR-0031](adr/0031-unify-adapters-and-plugins-as-apps.md), [ADR-0033](adr/0033-move-all-chat-apps-to-packages.md), [ADR-0034](adr/0034-digital-life-operating-system-architecture.md), [Glossary](../GLOSSARY.md)).
 
-Built-in apps in `src/apps/<appId>/` and operator-installed external apps in `apps/<appId>/` (configured by `appsDirectory`) implement the **exact same contract** with zero privilege distinction:
+Qiuyue OS separates runtime responsibilities into three clear tiers:
 
-- **App:** A self-contained platform or capability package described by a static manifest (`app.json`, `apiVersion: 3`), an optional static operation catalog (`catalog.json`), and an executable `AppDefinition` entrypoint (`index.mjs` for external apps).
+1. **Digital Life Kernel (`src/` core runtime):** Platform-neutral identity, long-term memory, continuous perception, single-attention scheduling, working context, action ledger, conversation policies, and snapshot backup—containing no chat or external platform logic.
+2. **Pre-installed system apps (`src/apps/`, 4 singletons):** `drawing`, `gallery`, `web-reader`, and `web-search`—platform-neutral, hot-reloadable singleton apps bundled with the OS.
+3. **Installed app packages (`packages/` → `apps/`):** First-party chat apps (`discord`, `telegram`, `snowluma`), Life & Media apps (`bilibili`, `xiaohongshu`, `music`, `voice-tts`), and any operator-authored App SDK v3 package installed into `appsDirectory`.
+
+Pre-installed system apps in `src/apps/<appId>/` and installed packages in `apps/<appId>/` implement the **exact same App SDK v3 contract** with zero privilege distinction:
+
+- **App:** A self-contained user-space platform or capability package described by a static manifest (`app.json`, `apiVersion: 3`), an optional static operation catalog (`catalog.json`), and an executable `AppDefinition` entrypoint (`index.mjs` for external apps).
 - **App Instance:** A named configuration and running entity of an App (for example `qq_main`, `telegram_main`, `discord_main`, `bili_main`, `bili_alt`, or `drawing`). Multi-instance apps can run multiple independent accounts or endpoints at once under separate tool namespaces and isolated `data/apps/<instanceId>/` directories; singleton apps have one instance whose key equals the App ID.
 - **Platform Account:** An external platform identity carried by any App Instance whose manifest declares `traits.account`. Whenever an enabled instance configures `accountId`, the host enforces **global `${platform}:${accountId}` uniqueness** across all configured instances—even across different apps targeting the same platform—and canonical conversations and contacts remain independent of which App implementation accesses them.
 
-Runtime differences are declared through static `traits` (`multiInstance`, `reload`, `essential`, `account`) rather than hardcoded driver allowlists.
+Runtime differences are declared through static `traits` (`multiInstance`, `reload`, `essential`, `account`) rather than hardcoded runtime categories.
 
 - [Built-in pre-installed apps](#built-in-pre-installed-apps)
 - [Installable app packages (`packages/`)](#installable-app-packages-packages)
@@ -24,7 +30,7 @@ Runtime differences are declared through static `traits` (`multiInstance`, `relo
 
 ## Built-in pre-installed apps
 
-The core stays platform-neutral and ships **4** hot-reloadable singleton apps pre-installed in `src/apps/` ([ADR-0033](adr/0033-move-all-chat-apps-to-packages.md)):
+The Qiuyue OS kernel stays platform-neutral and ships **4** hot-reloadable system singleton apps pre-installed in `src/apps/` ([ADR-0033](adr/0033-move-all-chat-apps-to-packages.md)):
 
 | App ID | Category | Multi-instance | Reload | Default enabled | Default credential | Summary |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -452,7 +458,7 @@ All external writes through `call.action` and `call.apps.*` share the host's act
 
 ### Writing a native platform app (`ctx.catalog`)
 
-External chat or platform apps use the same `ctx.catalog` + `ctx.publish` + `ctx.onStart` pattern as built-in `snowluma`, `telegram`, and `discord`:
+Custom chat or platform apps use the same `ctx.catalog` + `ctx.publish` + `ctx.onStart` pattern as the first-party chat packages under `packages/` (`snowluma`, `telegram`, and `discord`):
 
 ```js
 import { defineApp } from 'qiuyue-digital-life/app-sdk';
@@ -550,7 +556,7 @@ npm start -- validate --config config.json
 
 ## Offline migration
 
-`loadConfig()` strictly rejects legacy top-level keys (`adapters`, `plugins`, `extensions`, `web`, `drawing`, `snowluma`) and directs the operator to run `apps migrate --config <path>`. The daemon carries zero legacy compatibility branches.
+Qiuyue OS retired the earlier split between separate platform "adapters", "plugins", "extensions", and top-level `web`/`drawing`/`snowluma` sections in favor of the unified App Layer ([ADR-0031](adr/0031-unify-adapters-and-plugins-as-apps.md)). `loadConfig()` strictly rejects legacy top-level keys (`adapters`, `plugins`, `extensions`, `web`, `drawing`, `snowluma`) and directs the operator to run `apps migrate --config <path>`. The daemon carries zero legacy compatibility branches.
 
 > [!NOTE]
 > Installations still on SQLite database `user_version` 1 must run `npm run dev -- identities migrate --config config.json` first before running `apps migrate`.
@@ -609,7 +615,7 @@ Stop all processes, retain the migrated files separately, move aside any `-wal` 
 
 ## WebUI management
 
-The standalone management page (`npm start -- webui --config config.json`) manages all built-in and external apps through the unified **Apps** (**应用与账号**) page, replacing both the former Capabilities/Plugins page and the raw `adapters` JSON editor in Configuration:
+The process-isolated management shell (`npm start -- webui --config config.json`) manages all pre-installed system apps and installed packages through the unified **Apps** (**应用与账号**) page:
 
 - **Offline-safe APIs (ADR-0020):** Backed by `GET /api/apps` (all built-in apps, discovered `appsDirectory` packages, configured instances, and live runtime state), `GET /api/apps/:appId/catalog` (unified static catalog reader for both built-in and external apps), and `POST /api/apps/reload`. The WebUI never imports or executes external `index.mjs` code.
 - **Category filter & instance cards:** Filter by **All / Chat / Social / Creative / Utility**, inspect each instance's live status, `Hot reload` vs `Restart required` badge, bound account, pending edits, and errors, edit settings through schema-generated forms, and trigger per-instance or all-instance hot reloads.
