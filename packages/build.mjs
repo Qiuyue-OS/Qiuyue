@@ -5,11 +5,29 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const root = dirname(fileURLToPath(import.meta.url));
 const APP_ID_PATTERN = /^[a-z][a-z0-9-]{0,63}$/;
-const VALID_CATEGORIES = new Set(['chat', 'social', 'creative', 'utility']);
+const VALID_CATEGORIES = new Set([
+  'chat',
+  'social',
+  'creative',
+  'utility',
+  'embodiment',
+  'sense',
+  'workspace',
+  'bridge',
+]);
 const VALID_RELOAD_MODES = new Set(['hot', 'restart']);
 
-export const CHAT_APPS = Object.freeze(['discord', 'telegram', 'snowluma']);
-export const APPS = Object.freeze(['discord', 'telegram', 'bilibili', 'xiaohongshu', 'music', 'voice-tts']);
+export const CHAT_APPS = Object.freeze(['discord', 'telegram', 'snowluma', 'local-chat']);
+export const APPS = Object.freeze([
+  'discord',
+  'telegram',
+  'local-chat',
+  'bilibili',
+  'xiaohongshu',
+  'music',
+  'voice-tts',
+  'mcp-bridge',
+]);
 
 function isPlainObject(value) {
   return typeof value === 'object' && value !== null && !Array.isArray(value);

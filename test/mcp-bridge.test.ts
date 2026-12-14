@@ -1,0 +1,1546 @@
+import test, { type TestContext } from 'node:test';
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import { once } from 'node:events';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { setTimeout as delay } from 'node:timers/promises';
+import { build as esbuild } from 'esbuild';
+import {
+  ActionNotDispatchedError,
+  isActionNotDispatched,
+} from '../src/app-sdk.js';
+import {
+  loadAppCatalogFromDir,
+  loadAppManifestFromDir,
+  manifestCredentialFields,
+  mergeSettingsDefaults,
+  validateSettings,
+} from '../src/app-manifest.js';
+import { AppHost, createAppInstance } from '../src/app-host.js';
+import { AppManager } from '../src/app-manager.js';
+import { AppRegistry } from '../src/app-registry.js';
+import { Store } from '../src/store.js';
+import { createTools, forReview } from '../src/tools.js';
+import type { ThoughtContext } from '../src/tool-runtime.js';
+import mcpBridgeApp, {
+  MAX_RETURN_TEXT_CHARS,
+  assertSafeMcpEndpointUrl,
+  isPublicIpAddress,
+  parseMcpEndpointUrl,
+  parseSseJsonRpcResponse,
+  resolveMcpCredentialEnv,
+} from '../packages/mcp-bridge/index.js';
+import { asToolsHost, makeAppTestConfig } from './packaged-apps.js';
+
+const PACKAGE_DIR = fileURLToPath(new URL('../packages/mcp-bridge/', import.meta.url));
+
+let cachedBundle: Promise<Record<string, string>> | undefined;
+
+async function buildMcpBridgeBundle(): Promise<Record<string, string>> {
+  cachedBundle ??= (async () => {
+    const manifestText = readFileSync(join(PACKAGE_DIR, 'app.json'), 'utf8');
+    const catalogText = readFileSync(join(PACKAGE_DIR, 'catalog.json'), 'utf8');
+    const built = await esbuild({
+      entryPoints: [join(PACKAGE_DIR, 'index.ts')],
+      bundle: true,
+      platform: 'node',
+      format: 'esm',
+      target: 'node24',
+      external: ['node:*'],
+      write: false,
+    });
+    return {
+      'app.json': manifestText,
+      'catalog.json': catalogText,
+      'index.mjs': built.outputFiles[0]!.text,
+    };
+  })();
+  return cachedBundle;
+}
+
+async function installMcpBridgeBundle(appsDir: string): Promise<string> {
+  const files = await buildMcpBridgeBundle();
+  const dest = join(appsDir, 'mcp-bridge');
+  mkdirSync(dest, { recursive: true });
+  for (const [name, content] of Object.entries(files)) {
+    writeFileSync(join(dest, name), content);
+  }
+  return dest;
+}
+
+function makeTempDir(t: TestContext, prefix = 'qiuyue-mcp-bridge-'): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+function makeThought(store: Store): ThoughtContext {
+  return {
+    generation: store.settings().generation,
+    sources: new Set(),
+    triggers: new Set(),
+    lifeOnly: false,
+  };
+}
+
+function jsonOf(result: { content: { type: string; text?: string }[] }): any {
+  const block = result.content.find(item => item.type === 'text');
+  return JSON.parse(block?.text ?? 'null');
+}
+
+function isPidAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'EPERM';
+  }
+}
+
+// ============================================================================
+// 1. Static manifest, catalog, import hygiene, and offline discovery validation
+// ============================================================================
+
+test('mcp-bridge static manifest, catalog, configSchema, import hygiene, and opt-in review gates validate cleanly', async t => {
+  const manifest = loadAppManifestFromDir(PACKAGE_DIR, 'mcp-bridge');
+  assert.equal(manifest.id, 'mcp-bridge');
+  assert.equal(manifest.apiVersion, 3);
+  assert.equal(manifest.name, 'MCP Bridge');
+  assert.equal(manifest.version, '1.0.0');
+  assert.equal(manifest.category, 'bridge');
+  assert.equal(manifest.defaultEnabled, false);
+  assert.equal(manifest.catalogFile, 'catalog.json');
+  assert.equal(manifest.defaultInstancePrefix, 'mcp');
+  assert.deepEqual(manifest.traits, { multiInstance: true, reload: 'hot', essential: false });
+  assert.deepEqual(manifest.permissions, { history: 'none' });
+  assert.deepEqual(manifest.views, [
+    {
+      id: 'tools',
+      title: 'MCP Tools & Calls',
+      titleZh: 'MCP 工具与调用',
+      description: 'Cached remote MCP tools and recent bridged invocations.',
+      descriptionZh: '缓存的远端 MCP 工具目录与近期桥接调用记录。',
+      layout: 'list',
+      manageCommand: 'view',
+    },
+  ]);
+
+  const { catalog } = loadAppCatalogFromDir(PACKAGE_DIR, manifest);
+  assert.ok(catalog);
+  assert.deepEqual(
+    catalog.actions.map(action => ({ name: action.name, readOnly: action.readOnly })),
+    [
+      { name: 'list_tools', readOnly: true },
+      { name: 'call_tool', readOnly: false },
+      { name: 'list_resources', readOnly: true },
+      { name: 'read_resource', readOnly: true },
+    ],
+  );
+  assert.deepEqual(manifestCredentialFields(manifest), ['apiKeyEnv']);
+
+  // Validate settings schema strictly
+  assert.ok(manifest.configSchema);
+  assert.equal(validateSettings(manifest.configSchema, mergeSettingsDefaults(manifest.defaults)).valid, true);
+  assert.equal(
+    validateSettings(
+      manifest.configSchema,
+      mergeSettingsDefaults(manifest.defaults, {
+        transport: 'http',
+        endpoint: 'https://mcp.example.com/rpc',
+        apiKeyEnv: 'MCP_API_KEY',
+        timeoutMs: 15_000,
+        requestsPerDay: 500,
+      }),
+    ).valid,
+    true,
+  );
+  assert.equal(
+    validateSettings(
+      manifest.configSchema,
+      mergeSettingsDefaults(manifest.defaults, { endpoint: 'file:///etc/passwd' }),
+    ).valid,
+    false,
+  );
+  assert.equal(
+    validateSettings(
+      manifest.configSchema,
+      mergeSettingsDefaults(manifest.defaults, { endpoint: 'https://user:pass@mcp.example.com/rpc' }),
+    ).valid,
+    false,
+  );
+  assert.equal(
+    validateSettings(
+      manifest.configSchema,
+      mergeSettingsDefaults(manifest.defaults, { endpoint: 'https://mcp.example.com/rpc?token=1' }),
+    ).valid,
+    false,
+  );
+  assert.equal(
+    validateSettings(
+      manifest.configSchema,
+      mergeSettingsDefaults(manifest.defaults, { apiKeyEnv: 'bad-env-name' }),
+    ).valid,
+    false,
+  );
+  assert.equal(
+    validateSettings(
+      manifest.configSchema,
+      mergeSettingsDefaults(manifest.defaults, { timeoutMs: 500 }),
+    ).valid,
+    false,
+  );
+  assert.equal(
+    validateSettings(
+      manifest.configSchema,
+      mergeSettingsDefaults(manifest.defaults, { requestsPerDay: 0 }),
+    ).valid,
+    false,
+  );
+  assert.equal(
+    validateSettings(
+      manifest.configSchema,
+      { ...mergeSettingsDefaults(manifest.defaults), unknownExtra: true },
+    ).valid,
+    false,
+  );
+
+  // Enforce strict zero-dependency SDK-only import boundary on packages/mcp-bridge/index.ts
+  const source = readFileSync(join(PACKAGE_DIR, 'index.ts'), 'utf8');
+  const importSpecifiers = [...source.matchAll(/from\s+['"]([^'"]+)['"]/g)].map(match => match[1]!);
+  assert.ok(importSpecifiers.length > 0);
+  for (const spec of importSpecifiers) {
+    const allowed = spec.startsWith('node:') || spec === '../../src/app-sdk.js' || spec === './app.json' || spec === './catalog.json';
+    assert.equal(allowed, true, `Unexpected import "${spec}" in packages/mcp-bridge/index.ts`);
+  }
+
+  // Verify credential env fallback order
+  assert.equal(resolveMcpCredentialEnv({ tokenEnv: 'FALLBACK_TOKEN' }, 'EXPLICIT_KEY'), 'EXPLICIT_KEY');
+  assert.equal(resolveMcpCredentialEnv({ tokenEnv: 'FALLBACK_TOKEN' }, ''), 'FALLBACK_TOKEN');
+  assert.equal(resolveMcpCredentialEnv({ tokenEnv: undefined }, ''), undefined);
+
+  // Verify bundled installation via AppRegistry + AppManager (opt-in + namespaced tools + review tool gating)
+  const dir = makeTempDir(t);
+  const appsDir = join(dir, 'apps');
+  await installMcpBridgeBundle(appsDir);
+
+  const registry = new AppRegistry({ appsDirectory: appsDir });
+  assert.deepEqual(registry.diagnostics(), []);
+  const entry = registry.get('mcp-bridge');
+  assert.ok(entry);
+  assert.equal(entry.manifest.category, 'bridge');
+  assert.deepEqual(entry.manifest.permissions, { history: 'none' });
+
+  const store = new Store(':memory:');
+  t.after(() => store.close());
+
+  // Absent from config.apps -> not instantiated (opt-in)
+  const emptyCfg = makeAppTestConfig({ appsDirectory: appsDir, appsDataDirectory: join(dir, 'data-empty'), apps: {} });
+  const emptyHost = new AppHost();
+  const emptyMgr = new AppManager({ config: emptyCfg, registry, host: emptyHost, store });
+  await emptyMgr.start();
+  assert.equal(emptyHost.listInstances().length, 0);
+  await emptyMgr.stop();
+
+  // Enabled -> namespaced tools load, only read-only tools are exposed to memory review
+  const cfg = makeAppTestConfig({
+    appsDirectory: appsDir,
+    appsDataDirectory: join(dir, 'data-enabled'),
+    apps: { mcp_main: { app: 'mcp-bridge', enabled: true } },
+  });
+  const host = new AppHost();
+  const mgr = new AppManager({ config: cfg, registry, host, store });
+  await mgr.start();
+  t.after(async () => { await mgr.stop(); });
+
+  const thought = makeThought(store);
+  const tools = createTools(cfg as any, store, () => thought, undefined, asToolsHost(host));
+  const review = forReview(tools);
+  const names = tools.current().map(item => item.name);
+  const reviewNames = review.current().map(item => item.name);
+
+  assert.ok(names.includes('mcp_main__list_tools'));
+  assert.ok(names.includes('mcp_main__call_tool'));
+  assert.ok(names.includes('mcp_main__list_resources'));
+  assert.ok(names.includes('mcp_main__read_resource'));
+
+  assert.ok(reviewNames.includes('mcp_main__list_tools'));
+  assert.ok(reviewNames.includes('mcp_main__list_resources'));
+  assert.ok(reviewNames.includes('mcp_main__read_resource'));
+  assert.equal(reviewNames.includes('mcp_main__call_tool'), false);
+});
+
+// ============================================================================
+// 2. SSRF protection, SSE parsing, and URL hygiene unit tests
+// ============================================================================
+
+test('SSRF validation blocks loopback/private hosts by default and always blocks metadata, bad schemes, and DNS rebinding', async () => {
+  assert.throws(() => parseMcpEndpointUrl(''), err => err instanceof ActionNotDispatchedError && isActionNotDispatched(err));
+  assert.throws(() => parseMcpEndpointUrl('file:///etc/passwd'), err => isActionNotDispatched(err));
+  assert.throws(() => parseMcpEndpointUrl('https://user:pass@mcp.example.com/mcp'), err => isActionNotDispatched(err));
+  assert.throws(() => parseMcpEndpointUrl('https://mcp.example.com/mcp?api_key=1'), err => isActionNotDispatched(err));
+  assert.throws(() => parseMcpEndpointUrl('https://mcp.example.com/mcp#frag'), err => isActionNotDispatched(err));
+
+  assert.equal(isPublicIpAddress('93.184.216.34'), true);
+  assert.equal(isPublicIpAddress('2606:2800:220:1:248:1893:25c8:1946'), true);
+  assert.equal(isPublicIpAddress('127.0.0.1'), false);
+  assert.equal(isPublicIpAddress('10.0.0.1'), false);
+  assert.equal(isPublicIpAddress('172.16.0.1'), false);
+  assert.equal(isPublicIpAddress('192.168.1.10'), false);
+  assert.equal(isPublicIpAddress('::1'), false);
+  assert.equal(isPublicIpAddress('fc00::1'), false);
+  assert.equal(isPublicIpAddress('2001:db8::1'), false);
+
+  await assert.rejects(
+    assertSafeMcpEndpointUrl('http://127.0.0.1:8787/mcp', false),
+    err => isActionNotDispatched(err) && /allowLocalEndpoint/.test(err.message),
+  );
+  await assert.rejects(
+    assertSafeMcpEndpointUrl('http://10.1.2.3:8787/mcp', false),
+    err => isActionNotDispatched(err) && /allowLocalEndpoint/.test(err.message),
+  );
+  await assert.rejects(
+    assertSafeMcpEndpointUrl('http://[::1]:8787/mcp', false),
+    err => isActionNotDispatched(err) && /allowLocalEndpoint/.test(err.message),
+  );
+  await assert.rejects(
+    assertSafeMcpEndpointUrl('https://rebind.example/mcp', false, undefined, async () => [{ address: '127.0.0.1', family: 4 }]),
+    err => isActionNotDispatched(err) && /allowLocalEndpoint/.test(err.message),
+  );
+
+  // Always blocked even with allowLocalEndpoint: true
+  await assert.rejects(assertSafeMcpEndpointUrl('http://169.254.169.254/latest', true), err => isActionNotDispatched(err));
+  await assert.rejects(assertSafeMcpEndpointUrl('http://0.0.0.0:8080/mcp', true), err => isActionNotDispatched(err));
+  await assert.rejects(assertSafeMcpEndpointUrl('http://[fe80::1]:8080/mcp', true), err => isActionNotDispatched(err));
+  await assert.rejects(assertSafeMcpEndpointUrl('http://[::ffff:169.254.169.254]/mcp', true), err => isActionNotDispatched(err));
+  await assert.rejects(assertSafeMcpEndpointUrl('http://[64:ff9b::169.254.169.254]/mcp', true), err => isActionNotDispatched(err));
+
+  // Public IP & explicitly allowed loopback pass
+  const publicUrl = await assertSafeMcpEndpointUrl('https://mcp.example/mcp', false, undefined, async () => [{ address: '93.184.216.34', family: 4 }]);
+  assert.equal(publicUrl.href, 'https://mcp.example/mcp');
+  const localUrl = await assertSafeMcpEndpointUrl('http://127.0.0.1:8787/mcp', true);
+  assert.equal(localUrl.href, 'http://127.0.0.1:8787/mcp');
+
+  // SSE framing parser handles notifications + multi-line data + matching id
+  const sseBody = [
+    ': keepalive',
+    'event: message',
+    'data: {"jsonrpc":"2.0","method":"notifications/progress","params":{"progress":1}}',
+    '',
+    'event: message',
+    'data: {"jsonrpc":"2.0",',
+    'data: "id":7,"result":{"ok":true}}',
+    '',
+  ].join('\n');
+  const parsed = parseSseJsonRpcResponse(sseBody, 7);
+  assert.deepEqual(parsed, { jsonrpc: '2.0', id: 7, result: { ok: true } });
+  assert.throws(() => parseSseJsonRpcResponse('data: {"jsonrpc":"2.0","id":99,"result":{}}\n\n', 7), /without a JSON-RPC response/);
+});
+
+// ============================================================================
+// 3. Real in-process HTTP MCP server: initialize, SSE, read-only vs action ledger,
+//    ADR-0008 timeout -> unknown (deduplicated), denyTools -> failed, SSRF, view
+// ============================================================================
+
+test('HTTP MCP bridge enforces SSRF, auth, initialize, read-only vs action ledger, ADR-0008 unknown outcomes, denyTools, truncation, and manage view', async t => {
+  const secretToken = 'mcp-super-secret-bearer-token-987654';
+  const sessionId = 'mcp-session-abc-123';
+  const seenRequests: {
+    method: string;
+    auth?: string;
+    sessionId?: string;
+    params?: any;
+  }[] = [];
+  let mutatingDispatches = 0;
+  let timeoutDispatches = 0;
+  let redirectMode = false;
+
+  const server = http.createServer(async (req, res) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(Buffer.from(chunk));
+    const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    seenRequests.push({
+      method: body.method,
+      auth: req.headers.authorization,
+      sessionId: typeof req.headers['mcp-session-id'] === 'string' ? req.headers['mcp-session-id'] : undefined,
+      params: body.params,
+    });
+
+    if (redirectMode) {
+      res.writeHead(302, { Location: 'http://169.254.169.254/latest/meta-data/' });
+      res.end();
+      return;
+    }
+
+    if (req.headers.authorization !== `Bearer ${secretToken}`) {
+      res.writeHead(401, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: `Invalid bearer token ${secretToken}` }));
+      return;
+    }
+
+    if (body.method === 'initialize') {
+      res.writeHead(200, {
+        'Content-Type': 'application/json',
+        'Mcp-Session-Id': sessionId,
+      });
+      res.end(JSON.stringify({
+        jsonrpc: '2.0',
+        id: body.id,
+        result: {
+          protocolVersion: '2025-03-26',
+          capabilities: { tools: {}, resources: {} },
+          serverInfo: { name: 'mock-http-mcp', version: '0.1.0' },
+        },
+      }));
+      return;
+    }
+
+    if (body.method === 'notifications/initialized') {
+      res.writeHead(202);
+      res.end();
+      return;
+    }
+
+    if (body.method === 'tools/list') {
+      res.writeHead(200, {
+        'Content-Type': 'application/json',
+        'Mcp-Session-Id': sessionId,
+      });
+      res.end(JSON.stringify({
+        jsonrpc: '2.0',
+        id: body.id,
+        result: {
+          tools: [
+            {
+              name: 'read_weather',
+              description: 'Read current weather report',
+              annotations: { readOnlyHint: true },
+              inputSchema: { type: 'object', properties: { city: { type: 'string' } }, required: ['city'] },
+            },
+            {
+              name: 'lookup_doc',
+              description: 'Lookup long documentation (operator-marked read-only)',
+              inputSchema: { type: 'object', properties: { topic: { type: 'string' } } },
+            },
+            {
+              name: 'create_ticket',
+              description: 'Create an external ticket (mutating)',
+              annotations: { readOnlyHint: false },
+              inputSchema: { type: 'object', properties: { title: { type: 'string' } }, required: ['title'] },
+            },
+            {
+              name: 'slow_deploy',
+              description: 'Slow mutating action that times out',
+              inputSchema: { type: 'object', properties: { env: { type: 'string' } } },
+            },
+            {
+              name: 'drop_database',
+              description: 'Dangerous denied tool',
+              inputSchema: { type: 'object', properties: {} },
+            },
+          ],
+        },
+      }));
+      return;
+    }
+
+    if (body.method === 'tools/call') {
+      const toolName = body.params?.name;
+      const toolArgs = body.params?.arguments ?? {};
+      if (toolName === 'read_weather') {
+        // Respond via Streamable HTTP SSE framing to exercise SSE parser!
+        res.writeHead(200, {
+          'Content-Type': 'text/event-stream',
+          'Mcp-Session-Id': sessionId,
+        });
+        res.write(`event: message\ndata: ${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/progress', params: { step: 1 } })}\n\n`);
+        res.write(`event: message\ndata: ${JSON.stringify({
+          jsonrpc: '2.0',
+          id: body.id,
+          result: {
+            content: [{ type: 'text', text: `Sunny 22C in ${toolArgs.city}` }],
+            isError: false,
+          },
+        })}\n\n`);
+        res.end();
+        return;
+      }
+      if (toolName === 'lookup_doc') {
+        const huge = `DOC_HEADER:${'x'.repeat(MAX_RETURN_TEXT_CHARS + 2500)}:DOC_TAIL`;
+        res.writeHead(200, { 'Content-Type': 'application/json', 'Mcp-Session-Id': sessionId });
+        res.end(JSON.stringify({
+          jsonrpc: '2.0',
+          id: body.id,
+          result: { content: [{ type: 'text', text: huge }], isError: false },
+        }));
+        return;
+      }
+      if (toolName === 'create_ticket') {
+        mutatingDispatches++;
+        res.writeHead(200, { 'Content-Type': 'application/json', 'Mcp-Session-Id': sessionId });
+        res.end(JSON.stringify({
+          jsonrpc: '2.0',
+          id: body.id,
+          result: {
+            content: [{ type: 'text', text: `Created ticket #${mutatingDispatches}: ${toolArgs.title}` }],
+            structuredContent: { ticketId: mutatingDispatches, title: toolArgs.title },
+            isError: false,
+          },
+        }));
+        return;
+      }
+      if (toolName === 'slow_deploy') {
+        timeoutDispatches++;
+        // Exceed client timeoutMs (1000ms) so request times out AFTER dispatch.
+        await delay(1_600);
+        if (!res.writableEnded) {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ jsonrpc: '2.0', id: body.id, result: { content: [{ type: 'text', text: 'late' }] } }));
+        }
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ jsonrpc: '2.0', id: body.id, error: { code: -32601, message: `Unknown tool ${toolName}` } }));
+      return;
+    }
+
+    if (body.method === 'resources/list') {
+      res.writeHead(200, { 'Content-Type': 'application/json', 'Mcp-Session-Id': sessionId });
+      res.end(JSON.stringify({
+        jsonrpc: '2.0',
+        id: body.id,
+        result: {
+          resources: [
+            { uri: 'memo://guide/intro', name: 'Intro Guide', mimeType: 'text/markdown' },
+          ],
+        },
+      }));
+      return;
+    }
+
+    if (body.method === 'resources/read') {
+      res.writeHead(200, { 'Content-Type': 'application/json', 'Mcp-Session-Id': sessionId });
+      res.end(JSON.stringify({
+        jsonrpc: '2.0',
+        id: body.id,
+        result: {
+          contents: [
+            { uri: body.params?.uri, mimeType: 'text/markdown', text: '# Welcome\nHello from MCP resource.' },
+          ],
+        },
+      }));
+      return;
+    }
+
+    res.writeHead(404);
+    res.end();
+  });
+
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const port = (server.address() as { port: number }).port;
+  t.after(async () => {
+    await new Promise<void>(resolve => server.close(() => resolve()));
+  });
+
+  const dir = makeTempDir(t);
+  const appsDir = join(dir, 'apps');
+  await installMcpBridgeBundle(appsDir);
+  const registry = new AppRegistry({ appsDirectory: appsDir });
+
+  // Part A: SSRF refusal when allowLocalEndpoint === false (default) -> 0 HTTP requests sent!
+  {
+    const ssrfStore = new Store(':memory:');
+    t.after(() => ssrfStore.close());
+    const ssrfCfg = makeAppTestConfig({
+      appsDirectory: appsDir,
+      appsDataDirectory: join(dir, 'data-ssrf'),
+      apps: {
+        mcp_ssrf: {
+          app: 'mcp-bridge',
+          enabled: true,
+          tokenEnv: 'MCP_SECRET_TOKEN',
+          settings: {
+            transport: 'http',
+            endpoint: `http://127.0.0.1:${port}/mcp`,
+            allowLocalEndpoint: false,
+          },
+        },
+      },
+    });
+    const ssrfHost = new AppHost();
+    const ssrfMgr = new AppManager({
+      config: ssrfCfg,
+      registry,
+      host: ssrfHost,
+      store: ssrfStore,
+      credential: name => (name === 'MCP_SECRET_TOKEN' ? secretToken : undefined),
+    });
+    await ssrfMgr.start();
+    t.after(async () => { await ssrfMgr.stop(); });
+
+    const thought = makeThought(ssrfStore);
+    const tools = createTools(ssrfCfg as any, ssrfStore, () => thought, undefined, asToolsHost(ssrfHost));
+    const listTool = tools.current().find(item => item.name === 'mcp_ssrf__list_tools')!;
+    const callTool = tools.current().find(item => item.name === 'mcp_ssrf__call_tool')!;
+
+    await assert.rejects(
+      () => listTool.execute('c1', {}),
+      err => isActionNotDispatched(err) && /allowLocalEndpoint/.test(err.message),
+    );
+    const callRes = jsonOf(await callTool.execute('c2', { name: 'create_ticket', arguments: { title: 'blocked' } }));
+    assert.equal(callRes.outcome, 'failed');
+    assert.equal(ssrfStore.actionById(callRes.actionId)?.status, 'failed');
+    assert.equal(seenRequests.length, 0, 'SSRF guard must block before any HTTP request or credential leaves the host');
+  }
+
+  // Part B: Full HTTP MCP flow with allowLocalEndpoint: true
+  const store = new Store(':memory:');
+  t.after(() => store.close());
+  const cfg = makeAppTestConfig({
+    appsDirectory: appsDir,
+    appsDataDirectory: join(dir, 'data-http'),
+    apps: {
+      mcp_http: {
+        app: 'mcp-bridge',
+        enabled: true,
+        tokenEnv: 'MCP_FALLBACK_TOKEN',
+        settings: {
+          transport: 'http',
+          endpoint: `http://127.0.0.1:${port}/mcp`,
+          allowLocalEndpoint: true,
+          allowTools: ['read_weather', 'lookup_doc', 'create_ticket', 'slow_deploy', 'drop_database'],
+          denyTools: ['drop_database'], // deny MUST win over allow!
+          readOnlyTools: ['lookup_doc'],
+          timeoutMs: 1_000,
+          requestsPerDay: 50,
+        },
+      },
+    },
+  });
+  const host = new AppHost();
+  const mgr = new AppManager({
+    config: cfg,
+    registry,
+    host,
+    store,
+    credential: name => (name === 'MCP_FALLBACK_TOKEN' ? secretToken : undefined),
+  });
+  await mgr.start();
+  t.after(async () => { await mgr.stop(); });
+
+  const thought = makeThought(store);
+  const tools = createTools(cfg as any, store, () => thought, undefined, asToolsHost(host));
+  const invoke = async (name: string, args: Record<string, unknown> = {}) => {
+    const tool = tools.current().find(item => item.name === name)!;
+    assert.ok(tool, `Expected tool ${name}`);
+    return jsonOf(await tool.execute('call', args));
+  };
+
+  // 1. list_tools triggers initialize + notifications/initialized + tools/list, filters denyTools, resolves readOnly
+  const listed = await invoke('mcp_http__list_tools', {});
+  assert.equal(listed.cached, false);
+  assert.deepEqual(
+    listed.tools.map((item: any) => ({ name: item.name, readOnly: item.readOnly })),
+    [
+      { name: 'read_weather', readOnly: true },
+      { name: 'lookup_doc', readOnly: true },
+      { name: 'create_ticket', readOnly: false },
+      { name: 'slow_deploy', readOnly: false },
+    ],
+  );
+  assert.equal(listed.tools.some((item: any) => item.name === 'drop_database'), false, 'denyTools must win over allowTools');
+  assert.equal(seenRequests[0]?.method, 'initialize');
+  assert.equal(seenRequests[1]?.method, 'notifications/initialized');
+  assert.equal(seenRequests[2]?.method, 'tools/list');
+  assert.equal(seenRequests[2]?.sessionId, sessionId);
+  assert.equal(seenRequests[2]?.auth, `Bearer ${secretToken}`);
+
+  // Cached list_tools (refresh: false) does not hit HTTP server
+  const countBeforeCached = seenRequests.length;
+  const cachedList = await invoke('mcp_http__list_tools', { refresh: false });
+  assert.equal(cachedList.cached, true);
+  assert.equal(cachedList.tools.length, 4);
+  assert.equal(seenRequests.length, countBeforeCached);
+
+  // 2. Read-only call_tool via cached annotations.readOnlyHint === true (SSE response) -> mcp_read provenance, no action ledger row
+  const weather = await invoke('mcp_http__call_tool', { name: 'read_weather', arguments: { city: 'Tokyo' } });
+  assert.equal(weather.readOnly, true);
+  assert.equal(weather.text, 'Sunny 22C in Tokyo');
+  assert.equal(weather.truncated, false);
+  assert.ok(weather.sourceId);
+  assert.equal(store.event(weather.sourceId)?.kind, 'app:mcp_http:mcp_read');
+  assert.equal(store.queryActions({ kindPrefix: 'app:mcp_http:' }).length, 0);
+
+  // 3. Operator-marked readOnlyTools + huge output truncation with full sourceId provenance
+  const doc = await invoke('mcp_http__call_tool', { name: 'lookup_doc', arguments: { topic: 'arch' } });
+  assert.equal(doc.readOnly, true);
+  assert.equal(doc.truncated, true);
+  assert.equal(doc.text.length, MAX_RETURN_TEXT_CHARS);
+  assert.match(doc.note, new RegExp(doc.sourceId));
+  const storedDocEvent = store.event(doc.sourceId);
+  assert.ok(storedDocEvent);
+  const storedDocText = (storedDocEvent.payload as any).result.text as string;
+  assert.ok(storedDocText.includes('DOC_TAIL'), 'Full text must be preserved in recorded sourceId event');
+  assert.ok(storedDocText.length > MAX_RETURN_TEXT_CHARS);
+
+  // 4. Mutating call_tool runs through kernel action ledger
+  const ticket = await invoke('mcp_http__call_tool', { name: 'create_ticket', arguments: { title: 'Fix bridge' } });
+  assert.equal(ticket.readOnly, false);
+  assert.equal(ticket.outcome, 'success');
+  assert.equal(ticket.reused, false);
+  assert.equal(mutatingDispatches, 1);
+  assert.ok(ticket.actionId);
+  assert.ok(ticket.sourceId);
+  assert.equal(store.actionById(ticket.actionId)?.status, 'success');
+  assert.equal(store.actionById(ticket.actionId)?.kind, 'app:mcp_http:mcp_call');
+  assert.equal(store.event(ticket.sourceId)?.kind, 'app:mcp_http:mcp_call');
+
+  // 5. ADR-0008: timeout AFTER dispatch stays 'unknown' and blocks blind retry!
+  const timedOut = await invoke('mcp_http__call_tool', { name: 'slow_deploy', arguments: { env: 'prod' } });
+  assert.equal(timedOut.readOnly, false);
+  assert.equal(timedOut.outcome, 'unknown');
+  assert.equal(timedOut.reused, false);
+  assert.equal(timeoutDispatches, 1);
+  assert.equal(store.actionById(timedOut.actionId)?.status, 'unknown');
+
+  // Retrying the exact same mutating call MUST reuse the unknown ledger outcome and NOT re-dispatch!
+  const retryUnknown = await invoke('mcp_http__call_tool', { name: 'slow_deploy', arguments: { env: 'prod' } });
+  assert.equal(retryUnknown.outcome, 'unknown');
+  assert.equal(retryUnknown.reused, true);
+  assert.equal(retryUnknown.actionId, timedOut.actionId);
+  assert.equal(timeoutDispatches, 1, 'ADR-0008: unknown action must never be blindly retried');
+
+  // 6. Pre-dispatch denyTools refusal -> definite 'failed' in action ledger, 0 server calls!
+  const countBeforeDeny = seenRequests.length;
+  const denied = await invoke('mcp_http__call_tool', { name: 'drop_database', arguments: {} });
+  assert.equal(denied.outcome, 'failed');
+  assert.equal(denied.reused, false);
+  assert.equal(store.actionById(denied.actionId)?.status, 'failed');
+  assert.match(JSON.stringify(denied.error), /denyTools/);
+  assert.equal(seenRequests.length, countBeforeDeny, 'Denied remote tool must never reach MCP server');
+
+  // Non-allowlisted tool -> also definite 'failed' before dispatch!
+  const notAllowed = await invoke('mcp_http__call_tool', { name: 'unlisted_tool', arguments: {} });
+  assert.equal(notAllowed.outcome, 'failed');
+  assert.equal(store.actionById(notAllowed.actionId)?.status, 'failed');
+  assert.match(JSON.stringify(notAllowed.error), /allowTools/);
+  assert.equal(seenRequests.length, countBeforeDeny);
+
+  // 7. Read-only resources/list & resources/read with provenance
+  const resList = await invoke('mcp_http__list_resources', {});
+  assert.equal(resList.resources.length, 1);
+  assert.equal(resList.resources[0].uri, 'memo://guide/intro');
+  const resRead = await invoke('mcp_http__read_resource', { uri: 'memo://guide/intro' });
+  assert.equal(resRead.uri, 'memo://guide/intro');
+  assert.match(resRead.text, /Hello from MCP resource/);
+  assert.equal(store.event(resRead.sourceId)?.kind, 'app:mcp_http:mcp_resource');
+
+  // 8. Redirects are refused (never followed)
+  redirectMode = true;
+  await assert.rejects(
+    () => tools.current().find(item => item.name === 'mcp_http__list_resources')!.execute('redir', {}),
+    /redirected/i,
+  );
+  redirectMode = false;
+
+  // 9. Declarative WebUI manage('view') returns cached tools + recent call summaries, never secrets
+  const viewAll = host.manage('mcp_http', 'view', {}) as any;
+  assert.equal(viewAll.transport, 'http');
+  assert.equal(viewAll.tools.length, 4);
+  assert.ok(viewAll.recentCalls.length >= 6);
+  assert.ok(viewAll.items.some((item: any) => item.id === 'tool:read_weather' && item.meta.includes('read-only')));
+  assert.ok(viewAll.items.some((item: any) => item.id === 'tool:create_ticket' && item.meta.includes('action')));
+  assert.ok(viewAll.items.some((item: any) => item.title.includes('slow_deploy (unknown)')));
+  assert.ok(viewAll.items.some((item: any) => item.title.includes('drop_database (failed)')));
+  assert.equal(JSON.stringify(viewAll).includes(secretToken), false, 'Secrets must never appear in manage(view) output');
+
+  const viewFiltered = host.manage('mcp_http', 'view', { query: 'slow_deploy', limit: 5, offset: 0 }) as any;
+  assert.ok(viewFiltered.items.length >= 1);
+  assert.ok(viewFiltered.items.every((item: any) => `${item.id} ${item.title} ${item.subtitle ?? ''} ${item.meta ?? ''}`.toLowerCase().includes('slow_deploy')));
+});
+
+// ============================================================================
+// 4. Real Node stdio mock MCP subprocess + clean onDispose termination
+// ============================================================================
+
+test('stdio MCP bridge spawns shell-free subprocess, supports list_tools/call_tool/read_resource, and terminates child cleanly on dispose', async t => {
+  const dir = makeTempDir(t);
+  const appsDir = join(dir, 'apps');
+  await installMcpBridgeBundle(appsDir);
+
+  const serverScript = join(dir, 'mock-stdio-mcp.mjs');
+  writeFileSync(
+    serverScript,
+    `
+import readline from 'node:readline';
+
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+const send = msg => process.stdout.write(JSON.stringify(msg) + '\\n');
+let writes = 0;
+
+rl.on('line', line => {
+  const trimmed = line.trim();
+  if (!trimmed) return;
+  let req;
+  try { req = JSON.parse(trimmed); } catch { return; }
+  if (req.id === undefined) return; // notification
+
+  if (req.method === 'initialize') {
+    send({
+      jsonrpc: '2.0',
+      id: req.id,
+      result: {
+        protocolVersion: '2025-03-26',
+        capabilities: { tools: {}, resources: {} },
+        serverInfo: { name: 'mock-stdio-mcp', version: '1.0.0' },
+      },
+    });
+    return;
+  }
+
+  if (req.method === 'tools/list') {
+    send({
+      jsonrpc: '2.0',
+      id: req.id,
+      result: {
+        tools: [
+          {
+            name: 'server_info',
+            description: 'Return subprocess PID and env token check',
+            annotations: { readOnlyHint: true },
+            inputSchema: { type: 'object', properties: {} },
+          },
+          {
+            name: 'append_log',
+            description: 'Mutating stdio action',
+            inputSchema: { type: 'object', properties: { line: { type: 'string' } }, required: ['line'] },
+          },
+        ],
+      },
+    });
+    return;
+  }
+
+  if (req.method === 'tools/call') {
+    const { name, arguments: args = {} } = req.params ?? {};
+    if (name === 'server_info') {
+      send({
+        jsonrpc: '2.0',
+        id: req.id,
+        result: {
+          content: [{ type: 'text', text: JSON.stringify({ pid: process.pid, hasEnv: Boolean(process.env.STDIO_TEST_KEY) }) }],
+          isError: false,
+        },
+      });
+      return;
+    }
+    if (name === 'append_log') {
+      writes++;
+      send({
+        jsonrpc: '2.0',
+        id: req.id,
+        result: {
+          content: [{ type: 'text', text: 'wrote #' + writes + ': ' + String(args.line ?? '') }],
+          isError: false,
+        },
+      });
+      return;
+    }
+    send({ jsonrpc: '2.0', id: req.id, error: { code: -32601, message: 'Unknown tool: ' + name } });
+    return;
+  }
+
+  if (req.method === 'resources/list') {
+    send({
+      jsonrpc: '2.0',
+      id: req.id,
+      result: { resources: [{ uri: 'stdio://notes/readme', name: 'Readme', mimeType: 'text/plain' }] },
+    });
+    return;
+  }
+
+  if (req.method === 'resources/read') {
+    send({
+      jsonrpc: '2.0',
+      id: req.id,
+      result: {
+        contents: [{ uri: req.params?.uri, mimeType: 'text/plain', text: 'Stdio resource body ok.' }],
+      },
+    });
+    return;
+  }
+
+  send({ jsonrpc: '2.0', id: req.id, error: { code: -32601, message: 'Method not found' } });
+});
+`,
+  );
+
+  const registry = new AppRegistry({ appsDirectory: appsDir });
+  const store = new Store(':memory:');
+  t.after(() => store.close());
+
+  const cfg = makeAppTestConfig({
+    appsDirectory: appsDir,
+    appsDataDirectory: join(dir, 'data-stdio'),
+    apps: {
+      mcp_stdio: {
+        app: 'mcp-bridge',
+        enabled: true,
+        settings: {
+          transport: 'stdio',
+          command: process.execPath,
+          args: [serverScript],
+          apiKeyEnv: 'STDIO_TEST_KEY',
+          timeoutMs: 10_000,
+          requestsPerDay: 50,
+        },
+      },
+    },
+  });
+
+  const host = new AppHost();
+  const mgr = new AppManager({
+    config: cfg,
+    registry,
+    host,
+    store,
+    credential: name => (name === 'STDIO_TEST_KEY' ? 'scoped-stdio-token' : undefined),
+  });
+  await mgr.start();
+  let stopped = false;
+  t.after(async () => {
+    if (!stopped) await mgr.stop();
+  });
+
+  const thought = makeThought(store);
+  const tools = createTools(cfg as any, store, () => thought, undefined, asToolsHost(host));
+  const invoke = async (name: string, args: Record<string, unknown> = {}) => {
+    const tool = tools.current().find(item => item.name === name)!;
+    assert.ok(tool);
+    return jsonOf(await tool.execute('call', args));
+  };
+
+  const listed = await invoke('mcp_stdio__list_tools', {});
+  assert.deepEqual(
+    listed.tools.map((item: any) => ({ name: item.name, readOnly: item.readOnly })),
+    [
+      { name: 'server_info', readOnly: true },
+      { name: 'append_log', readOnly: false },
+    ],
+  );
+
+  const info = await invoke('mcp_stdio__call_tool', { name: 'server_info', arguments: {} });
+  assert.equal(info.readOnly, true);
+  const parsedInfo = JSON.parse(info.text) as { pid: number; hasEnv: boolean };
+  assert.ok(Number.isSafeInteger(parsedInfo.pid) && parsedInfo.pid > 0);
+  assert.equal(parsedInfo.hasEnv, true);
+  assert.equal(isPidAlive(parsedInfo.pid), true);
+
+  const appended = await invoke('mcp_stdio__call_tool', { name: 'append_log', arguments: { line: 'hello stdio' } });
+  assert.equal(appended.readOnly, false);
+  assert.equal(appended.outcome, 'success');
+  assert.equal(appended.text, 'wrote #1: hello stdio');
+  assert.equal(store.actionById(appended.actionId)?.status, 'success');
+
+  const resList = await invoke('mcp_stdio__list_resources', {});
+  assert.equal(resList.resources[0].uri, 'stdio://notes/readme');
+  const resRead = await invoke('mcp_stdio__read_resource', { uri: 'stdio://notes/readme' });
+  assert.equal(resRead.text, 'Stdio resource body ok.');
+  assert.equal(store.event(resRead.sourceId)?.kind, 'app:mcp_stdio:mcp_resource');
+
+  // Clean disposal must terminate the stdio child process without leaking!
+  await mgr.stop();
+  stopped = true;
+  let dead = false;
+  for (let i = 0; i < 40; i++) {
+    if (!isPidAlive(parsedInfo.pid)) {
+      dead = true;
+      break;
+    }
+    await delay(50);
+  }
+  assert.equal(dead, true, `Expected stdio child PID ${parsedInfo.pid} to exit cleanly on dispose`);
+});
+
+// ============================================================================
+// 5. Kernel ctx.quota('mcp_requests', ...) enforcement & history:none isolation
+// ============================================================================
+
+test('mcp-bridge enforces requestsPerDay via kernel ctx.quota and preserves history:none permission boundary', async t => {
+  let rpcCount = 0;
+  const server = http.createServer(async (req, res) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(Buffer.from(chunk));
+    const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    if (body.method === 'initialize') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ jsonrpc: '2.0', id: body.id, result: { protocolVersion: '2025-03-26', capabilities: {} } }));
+      return;
+    }
+    if (body.method === 'notifications/initialized') {
+      res.writeHead(202);
+      res.end();
+      return;
+    }
+    rpcCount++;
+    if (body.method === 'tools/list') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({
+        jsonrpc: '2.0',
+        id: body.id,
+        result: {
+          tools: [
+            { name: 'ping', description: 'Read-only ping', annotations: { readOnlyHint: true }, inputSchema: { type: 'object', properties: {} } },
+            { name: 'mutate', description: 'Mutating op', inputSchema: { type: 'object', properties: {} } },
+          ],
+        },
+      }));
+      return;
+    }
+    if (body.method === 'tools/call') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({
+        jsonrpc: '2.0',
+        id: body.id,
+        result: { content: [{ type: 'text', text: `ok:${body.params?.name}` }] },
+      }));
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const port = (server.address() as { port: number }).port;
+  t.after(async () => {
+    await new Promise<void>(resolve => server.close(() => resolve()));
+  });
+
+  const dir = makeTempDir(t);
+  const appsDir = join(dir, 'apps');
+  await installMcpBridgeBundle(appsDir);
+  const registry = new AppRegistry({ appsDirectory: appsDir });
+  const store = new Store(':memory:');
+  t.after(() => store.close());
+
+  const cfg = makeAppTestConfig({
+    appsDirectory: appsDir,
+    appsDataDirectory: join(dir, 'data-quota'),
+    apps: {
+      mcp_quota: {
+        app: 'mcp-bridge',
+        enabled: true,
+        settings: {
+          transport: 'http',
+          endpoint: `http://127.0.0.1:${port}/mcp`,
+          allowLocalEndpoint: true,
+          requestsPerDay: 2,
+          timeoutMs: 5_000,
+        },
+      },
+    },
+  });
+  const host = new AppHost();
+  const mgr = new AppManager({ config: cfg, registry, host, store });
+  await mgr.start();
+  t.after(async () => { await mgr.stop(); });
+
+  const thought = makeThought(store);
+  const tools = createTools(cfg as any, store, () => thought, undefined, asToolsHost(host));
+  const listTool = tools.current().find(item => item.name === 'mcp_quota__list_tools')!;
+  const callTool = tools.current().find(item => item.name === 'mcp_quota__call_tool')!;
+
+  // 1st quota unit: list_tools
+  const listed = jsonOf(await listTool.execute('q1', {}));
+  assert.equal(listed.tools.length, 2);
+  // 2nd quota unit: read-only call_tool
+  const pinged = jsonOf(await callTool.execute('q2', { name: 'ping', arguments: {} }));
+  assert.equal(pinged.text, 'ok:ping');
+  assert.equal(rpcCount, 2);
+
+  // Kernel ctx.quota('mcp_requests') persisted state in SQLite under app:mcp_quota:__quota:mcp_requests
+  const quotaState = store.setting<{ timestamps?: number[] }>('app:mcp_quota:__quota:mcp_requests');
+  assert.equal(quotaState?.timestamps?.length, 2);
+
+  // 3rd call (read-only) -> refused by quota BEFORE hitting server!
+  await assert.rejects(
+    () => callTool.execute('q3', { name: 'ping', arguments: {} }),
+    err => isActionNotDispatched(err) && /quota/i.test(err.message),
+  );
+  assert.equal(rpcCount, 2);
+
+  // 4th call (mutating) -> refused by quota BEFORE dispatch, recorded as 'failed' (NOT 'unknown')!
+  const blockedMutate = jsonOf(await callTool.execute('q4', { name: 'mutate', arguments: {} }));
+  assert.equal(blockedMutate.outcome, 'failed');
+  assert.equal(store.actionById(blockedMutate.actionId)?.status, 'failed');
+  assert.match(JSON.stringify(blockedMutate.error), /quota/i);
+  assert.equal(rpcCount, 2);
+
+  // Verify permissions.history = "none" is strictly enforced by AppHost on mcp-bridge's manifest
+  let probedHistoryError: unknown;
+  const probeDef = {
+    ...mcpBridgeApp,
+    setup(ctx: Parameters<typeof mcpBridgeApp.setup>[0]) {
+      mcpBridgeApp.setup(ctx);
+      ctx.onStart(() => {
+        try {
+          ctx.history.actions();
+        } catch (error) {
+          probedHistoryError = error;
+        }
+      });
+    },
+  };
+  const probeInstance = await createAppInstance({
+    definition: probeDef,
+    instanceId: 'mcp_probe',
+    settings: mergeSettingsDefaults(mcpBridgeApp.defaults),
+    directory: dir,
+    dataDirectory: join(dir, 'data-probe'),
+    store,
+    credential: () => undefined,
+  });
+  await probeInstance.start();
+  await probeInstance.stop();
+  assert.ok(probedHistoryError instanceof Error);
+  assert.match(probedHistoryError.message, /permissions\.history = "none"/);
+});
+
+// ============================================================================
+// 6. JSON-RPC error classification (-32602 failed vs -32603 unknown), pagination,
+//    and stdio timeout ADR-0008 unknown-outcome behavior
+// ============================================================================
+
+test('JSON-RPC error codes classify definite protocol errors as failed and internal errors as unknown, and tools/list paginates cleanly', async t => {
+  const server = http.createServer(async (req, res) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(Buffer.from(chunk));
+    const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    if (body.method === 'initialize') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ jsonrpc: '2.0', id: body.id, result: { protocolVersion: '2025-03-26', capabilities: {} } }));
+      return;
+    }
+    if (body.method === 'notifications/initialized') {
+      res.writeHead(204);
+      res.end();
+      return;
+    }
+    if (body.method === 'tools/list') {
+      if (!body.params?.cursor) {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          jsonrpc: '2.0',
+          id: body.id,
+          result: {
+            tools: [{ name: 'page1_tool', description: 'First page', inputSchema: { type: 'object', properties: {} } }],
+            nextCursor: 'page-2',
+          },
+        }));
+      } else {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          jsonrpc: '2.0',
+          id: body.id,
+          result: {
+            tools: [{ name: 'page2_tool', description: 'Second page', inputSchema: { type: 'object', properties: {} } }],
+          },
+        }));
+      }
+      return;
+    }
+    if (body.method === 'tools/call') {
+      if (body.params?.name === 'page1_tool') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          jsonrpc: '2.0',
+          id: body.id,
+          error: { code: -32602, message: 'Invalid params: missing required field' },
+        }));
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({
+        jsonrpc: '2.0',
+        id: body.id,
+        error: { code: -32603, message: 'Upstream database write timed out internally' },
+      }));
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const port = (server.address() as { port: number }).port;
+  t.after(async () => {
+    await new Promise<void>(resolve => server.close(() => resolve()));
+  });
+
+  const dir = makeTempDir(t);
+  const appsDir = join(dir, 'apps');
+  await installMcpBridgeBundle(appsDir);
+  const registry = new AppRegistry({ appsDirectory: appsDir });
+  const store = new Store(':memory:');
+  t.after(() => store.close());
+
+  const cfg = makeAppTestConfig({
+    appsDirectory: appsDir,
+    appsDataDirectory: join(dir, 'data-rpc'),
+    apps: {
+      mcp_rpc: {
+        app: 'mcp-bridge',
+        enabled: true,
+        settings: {
+          transport: 'http',
+          endpoint: `http://127.0.0.1:${port}/mcp`,
+          allowLocalEndpoint: true,
+          timeoutMs: 5_000,
+        },
+      },
+    },
+  });
+  const host = new AppHost();
+  const mgr = new AppManager({ config: cfg, registry, host, store });
+  await mgr.start();
+  t.after(async () => { await mgr.stop(); });
+
+  const thought = makeThought(store);
+  const tools = createTools(cfg as any, store, () => thought, undefined, asToolsHost(host));
+  const listTool = tools.current().find(item => item.name === 'mcp_rpc__list_tools')!;
+  const callTool = tools.current().find(item => item.name === 'mcp_rpc__call_tool')!;
+
+  // Pagination fetches both pages seamlessly
+  const listed = jsonOf(await listTool.execute('p1', {}));
+  assert.deepEqual(listed.tools.map((item: any) => item.name), ['page1_tool', 'page2_tool']);
+
+  // -32602 Invalid params -> definite 'failed'
+  const invalidParams = jsonOf(await callTool.execute('e1', { name: 'page1_tool', arguments: {} }));
+  assert.equal(invalidParams.outcome, 'failed');
+  assert.equal(store.actionById(invalidParams.actionId)?.status, 'failed');
+
+  // -32603 Internal error -> conservative ADR-0008 'unknown'
+  const internalErr = jsonOf(await callTool.execute('e2', { name: 'page2_tool', arguments: {} }));
+  assert.equal(internalErr.outcome, 'unknown');
+  assert.equal(store.actionById(internalErr.actionId)?.status, 'unknown');
+});
+
+// ============================================================================
+// 7. Stdio subprocess crash preserves ADR-0008 unknown outcome AND cleanly
+//    re-runs initialize + notifications/initialized on the respawned subprocess
+// ============================================================================
+
+test('stdio subprocess crash preserves ADR-0008 unknown outcome and re-initializes strict MCP server on restart', async t => {
+  const dir = makeTempDir(t);
+  const appsDir = join(dir, 'apps');
+  await installMcpBridgeBundle(appsDir);
+
+  const strictServerScript = join(dir, 'strict-stdio-mcp.mjs');
+  writeFileSync(
+    strictServerScript,
+    `
+import readline from 'node:readline';
+
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+const send = msg => process.stdout.write(JSON.stringify(msg) + '\\n');
+let initialized = false;
+let initializedNotified = false;
+
+rl.on('line', line => {
+  const trimmed = line.trim();
+  if (!trimmed) return;
+  let req;
+  try { req = JSON.parse(trimmed); } catch { return; }
+
+  if (req.method === 'notifications/initialized') {
+    initializedNotified = true;
+    return;
+  }
+  if (req.id === undefined) return;
+
+  if (req.method === 'initialize') {
+    initialized = true;
+    send({
+      jsonrpc: '2.0',
+      id: req.id,
+      result: {
+        protocolVersion: '2025-03-26',
+        capabilities: { tools: {} },
+        serverInfo: { name: 'strict-stdio-mcp', version: '1.0.0' },
+      },
+    });
+    return;
+  }
+
+  // Strictly enforce MCP initialization lifecycle on every fresh process!
+  if (!initialized) {
+    send({
+      jsonrpc: '2.0',
+      id: req.id,
+      error: { code: -32002, message: 'Server not initialized before ' + String(req.method) },
+    });
+    return;
+  }
+
+  if (req.method === 'tools/list') {
+    send({
+      jsonrpc: '2.0',
+      id: req.id,
+      result: {
+        tools: [
+          {
+            name: 'whoami',
+            description: 'Report PID and init flags',
+            annotations: { readOnlyHint: true },
+            inputSchema: { type: 'object', properties: {} },
+          },
+          {
+            name: 'crash_mid_call',
+            description: 'Mutating call that crashes subprocess mid-flight',
+            inputSchema: { type: 'object', properties: { tag: { type: 'string' } } },
+          },
+          {
+            name: 'write_after_restart',
+            description: 'Mutating call that succeeds after respawn',
+            inputSchema: { type: 'object', properties: { note: { type: 'string' } } },
+          },
+        ],
+      },
+    });
+    return;
+  }
+
+  if (req.method === 'tools/call') {
+    const { name, arguments: args = {} } = req.params ?? {};
+    if (name === 'whoami') {
+      send({
+        jsonrpc: '2.0',
+        id: req.id,
+        result: {
+          content: [{ type: 'text', text: JSON.stringify({ pid: process.pid, initialized, initializedNotified }) }],
+          isError: false,
+        },
+      });
+      return;
+    }
+    if (name === 'crash_mid_call') {
+      process.stderr.write('simulated crash during mutating call\\n');
+      process.exit(1);
+    }
+    if (name === 'write_after_restart') {
+      send({
+        jsonrpc: '2.0',
+        id: req.id,
+        result: {
+          content: [{ type: 'text', text: 'saved:' + String(args.note ?? '') + '@' + String(process.pid) }],
+          isError: false,
+        },
+      });
+      return;
+    }
+    send({ jsonrpc: '2.0', id: req.id, error: { code: -32601, message: 'Unknown tool' } });
+    return;
+  }
+
+  send({ jsonrpc: '2.0', id: req.id, error: { code: -32601, message: 'Method not found' } });
+});
+`,
+  );
+
+  const registry = new AppRegistry({ appsDirectory: appsDir });
+  const store = new Store(':memory:');
+  t.after(() => store.close());
+
+  const cfg = makeAppTestConfig({
+    appsDirectory: appsDir,
+    appsDataDirectory: join(dir, 'data-stdio-crash'),
+    apps: {
+      mcp_crash: {
+        app: 'mcp-bridge',
+        enabled: true,
+        settings: {
+          transport: 'stdio',
+          command: process.execPath,
+          args: [strictServerScript],
+          timeoutMs: 5_000,
+          requestsPerDay: 50,
+        },
+      },
+    },
+  });
+  const host = new AppHost();
+  const mgr = new AppManager({ config: cfg, registry, host, store });
+  await mgr.start();
+  let stopped = false;
+  t.after(async () => {
+    if (!stopped) await mgr.stop();
+  });
+
+  const thought = makeThought(store);
+  const tools = createTools(cfg as any, store, () => thought, undefined, asToolsHost(host));
+  const invoke = async (name: string, args: Record<string, unknown> = {}) => {
+    const tool = tools.current().find(item => item.name === name)!;
+    assert.ok(tool);
+    return jsonOf(await tool.execute('call', args));
+  };
+
+  // Initial handshake on child #1
+  const listed1 = await invoke('mcp_crash__list_tools', {});
+  assert.equal(listed1.tools.length, 3);
+  const who1 = JSON.parse((await invoke('mcp_crash__call_tool', { name: 'whoami', arguments: {} })).text) as {
+    pid: number;
+    initialized: boolean;
+    initializedNotified: boolean;
+  };
+  assert.equal(who1.initialized, true);
+  assert.equal(who1.initializedNotified, true);
+
+  // Mid-call crash on mutating tool MUST preserve ADR-0008 'unknown' outcome!
+  const crashed = await invoke('mcp_crash__call_tool', { name: 'crash_mid_call', arguments: { tag: 'tx-1' } });
+  assert.equal(crashed.outcome, 'unknown');
+  assert.equal(crashed.reused, false);
+  assert.equal(store.actionById(crashed.actionId)?.status, 'unknown');
+
+  // Repeating identical crashed call MUST reuse 'unknown' without re-dispatching!
+  const crashedRetry = await invoke('mcp_crash__call_tool', { name: 'crash_mid_call', arguments: { tag: 'tx-1' } });
+  assert.equal(crashedRetry.outcome, 'unknown');
+  assert.equal(crashedRetry.reused, true);
+  assert.equal(crashedRetry.actionId, crashed.actionId);
+
+  // Next call respawns child #2 AND MUST re-run initialize + notifications/initialized before calling the tool!
+  const who2 = JSON.parse((await invoke('mcp_crash__call_tool', { name: 'whoami', arguments: {} })).text) as {
+    pid: number;
+    initialized: boolean;
+    initializedNotified: boolean;
+  };
+  assert.notEqual(who2.pid, who1.pid, 'Expected a freshly spawned stdio child PID after crash');
+  assert.equal(who2.initialized, true);
+  assert.equal(who2.initializedNotified, true);
+
+  // Subsequent mutating call on the newly initialized child succeeds cleanly
+  const afterRestart = await invoke('mcp_crash__call_tool', { name: 'write_after_restart', arguments: { note: 'recovered' } });
+  assert.equal(afterRestart.outcome, 'success');
+  assert.equal(afterRestart.text, `saved:recovered@${who2.pid}`);
+  assert.equal(store.actionById(afterRestart.actionId)?.status, 'success');
+
+  await mgr.stop();
+  stopped = true;
+  let dead = false;
+  for (let i = 0; i < 40; i++) {
+    if (!isPidAlive(who2.pid)) {
+      dead = true;
+      break;
+    }
+    await delay(50);
+  }
+  assert.equal(dead, true, `Expected respawned stdio child PID ${who2.pid} to exit cleanly on dispose`);
+});
+
+// ============================================================================
+// 8. Recursive secret scrubbing on nested JSON-RPC error.data
+// ============================================================================
+
+test('JSON-RPC error.data recursively scrubs Bearer credentials from nested objects, arrays, and keys', async t => {
+  const secretToken = 'mcp-nested-secret-xyz-424242';
+  const server = http.createServer(async (req, res) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(Buffer.from(chunk));
+    const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    if (body.method === 'initialize') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ jsonrpc: '2.0', id: body.id, result: { protocolVersion: '2025-03-26', capabilities: {} } }));
+      return;
+    }
+    if (body.method === 'notifications/initialized') {
+      res.writeHead(204);
+      res.end();
+      return;
+    }
+    if (body.method === 'tools/call') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({
+        jsonrpc: '2.0',
+        id: body.id,
+        error: {
+          code: -32602,
+          message: `Invalid request using ${secretToken}`,
+          data: {
+            nested: {
+              header: `Authorization: Bearer ${secretToken}`,
+              items: [`echo:${secretToken}`, 123, true],
+            },
+            [`key_${secretToken}`]: `val_${secretToken}`,
+          },
+        },
+      }));
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const port = (server.address() as { port: number }).port;
+  t.after(async () => {
+    await new Promise<void>(resolve => server.close(() => resolve()));
+  });
+
+  const dir = makeTempDir(t);
+  const appsDir = join(dir, 'apps');
+  await installMcpBridgeBundle(appsDir);
+  const registry = new AppRegistry({ appsDirectory: appsDir });
+  const store = new Store(':memory:');
+  t.after(() => store.close());
+
+  const cfg = makeAppTestConfig({
+    appsDirectory: appsDir,
+    appsDataDirectory: join(dir, 'data-scrub'),
+    apps: {
+      mcp_scrub: {
+        app: 'mcp-bridge',
+        enabled: true,
+        settings: {
+          transport: 'http',
+          endpoint: `http://127.0.0.1:${port}/mcp`,
+          allowLocalEndpoint: true,
+          apiKeyEnv: 'MCP_NESTED_SECRET',
+          timeoutMs: 5_000,
+        },
+      },
+    },
+  });
+  const host = new AppHost();
+  const mgr = new AppManager({
+    config: cfg,
+    registry,
+    host,
+    store,
+    credential: name => (name === 'MCP_NESTED_SECRET' ? secretToken : undefined),
+  });
+  await mgr.start();
+  t.after(async () => { await mgr.stop(); });
+
+  const thought = makeThought(store);
+  const tools = createTools(cfg as any, store, () => thought, undefined, asToolsHost(host));
+  const callTool = tools.current().find(item => item.name === 'mcp_scrub__call_tool')!;
+
+  const res = jsonOf(await callTool.execute('s1', { name: 'failing_tool', arguments: {} }));
+  assert.equal(res.outcome, 'failed');
+
+  const serializedRes = JSON.stringify(res);
+  const serializedLedger = JSON.stringify(store.actionById(res.actionId));
+  const serializedView = JSON.stringify(host.manage('mcp_scrub', 'view', {}));
+
+  assert.equal(serializedRes.includes(secretToken), false, 'Secret must be scrubbed from nested error.data in tool result');
+  assert.equal(serializedLedger.includes(secretToken), false, 'Secret must be scrubbed from nested error.data in action ledger');
+  assert.equal(serializedView.includes(secretToken), false, 'Secret must be scrubbed from manage(view) output');
+  assert.ok(serializedRes.includes('<REDACTED>'));
+  assert.equal(res.error.data.nested.header, 'Authorization: Bearer <REDACTED>');
+  assert.equal(res.error.data.nested.items[0], 'echo:<REDACTED>');
+  assert.equal(res.error.data['key_<REDACTED>'], 'val_<REDACTED>');
+});
+
+

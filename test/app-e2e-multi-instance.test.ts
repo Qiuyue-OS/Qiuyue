@@ -768,10 +768,10 @@ test('E2E multi-instance: dual Bilibili accounts isolate cookies, permissions, s
   );
 });
 
-test('E2E ADR-0020 static discovery: all 6 self-contained external app packages validate app.json + catalog.json without executing index.mjs', async t => {
-  assert.deepEqual([...APPS].sort(), ['bilibili', 'discord', 'music', 'telegram', 'voice-tts', 'xiaohongshu']);
+test('E2E ADR-0020 static discovery: all 8 self-contained external app packages validate app.json + catalog.json without executing index.mjs', async t => {
+  assert.deepEqual([...APPS].sort(), ['bilibili', 'discord', 'local-chat', 'mcp-bridge', 'music', 'telegram', 'voice-tts', 'xiaohongshu']);
 
-  // Build all 6 self-contained packages into a fresh directory via packages/build.mjs (exact output/apps/<id>/ layout).
+  // Build all 8 self-contained packages into a fresh directory via packages/build.mjs (exact output/apps/<id>/ layout).
   const dir = tempDir(t, 'qiuyue-e2e-static-');
   const appsDir = join(dir, 'apps');
   for (const id of APPS) {
@@ -791,7 +791,7 @@ test('E2E ADR-0020 static discovery: all 6 self-contained external app packages 
   }
 
   const registry = new AppRegistry({ appsDirectory: appsDir });
-  assert.deepEqual(registry.diagnostics(), [], 'all 6 self-contained external packages must validate cleanly with zero diagnostics');
+  assert.deepEqual(registry.diagnostics(), [], 'all 8 self-contained external packages must validate cleanly with zero diagnostics');
 
   const expectedSpecs: Record<string, {
     category: string;
@@ -817,6 +817,13 @@ test('E2E ADR-0020 static discovery: all 6 self-contained external app packages 
       accountPlatform: 'telegram',
       defaultTokenEnv: 'TELEGRAM_BOT_TOKEN',
       minOps: 150,
+    },
+    'local-chat': {
+      category: 'chat',
+      reload: 'hot',
+      essential: false,
+      accountPlatform: 'local',
+      ops: ['send_message', 'list_messages'],
     },
     bilibili: {
       category: 'social',
@@ -845,6 +852,12 @@ test('E2E ADR-0020 static discovery: all 6 self-contained external app packages 
       reload: 'hot',
       essential: false,
       ops: ['speak', 'library', 'send'],
+    },
+    'mcp-bridge': {
+      category: 'bridge',
+      reload: 'hot',
+      essential: false,
+      ops: ['list_tools', 'call_tool', 'list_resources', 'read_resource'],
     },
   };
 

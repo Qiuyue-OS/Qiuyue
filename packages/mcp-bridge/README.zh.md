@@ -1,0 +1,113 @@
+# 桥接应用：`mcp-bridge`
+
+[English](README.md) | 简体中文
+
+基于 App SDK v3（`apiVersion: 3`）的官方 MCP（Model Context Protocol）桥接应用，将外部 MCP 服务器（支持 **Streamable HTTP** 与 **stdio 子进程** JSON-RPC 2.0 传输）封装为受治理的秋月 OS 应用实例——确保外部 MCP 工具不会绕过内核权限、每日配额、动作账本或 [ADR-0008](../../docs/adr/0008-preserve-unknown-action-outcomes.md) 未知结果保障。
+
+## 前置准备
+
+- 在仓库根目录使用 [`.nvmrc`](../../.nvmrc) 指定的 Node.js 版本完成依赖安装与构建：
+  ```bash
+  npm ci && npm run build
+  ```
+- 准备以下任一目标服务：
+  - 可访问的 MCP Streamable HTTP 端点（`http://` 或 `https://`），或
+  - 本地可执行的 MCP stdio 服务命令与参数列表。
+
+## 安装
+
+在仓库根目录执行：
+
+```bash
+npm run app:install -- mcp-bridge
+```
+
+如果 `config.json` 自定义了 `appsDirectory`，可附加 `--dir <路径>`。
+
+## 配置
+
+`mcp-bridge` 支持多实例（`defaultInstancePrefix: "mcp"`）、热重载（`reload: "hot"`）、非关键隔离（`essential: false`），且默认不启用（`defaultEnabled: false`）。每个远端 MCP 服务使用独立实例名与工具命名空间（`<instanceId>__<op>`）。
+
+### Streamable HTTP 配置示例
+
+```json
+"mcp_docs": {
+  "app": "mcp-bridge",
+  "enabled": true,
+  "settings": {
+    "transport": "http",
+    "endpoint": "https://mcp.example.com/mcp",
+    "allowLocalEndpoint": false,
+    "apiKeyEnv": "MCP_DOCS_API_KEY",
+    "allowTools": [],
+    "denyTools": ["delete_project"],
+    "readOnlyTools": ["search_docs"],
+    "timeoutMs": 30000,
+    "requestsPerDay": 200
+  }
+}
+```
+
+在管理网页的 **凭据** 页面（或 `credentials.json` / 环境变量）保存 `MCP_DOCS_API_KEY`；也可留空 `apiKeyEnv` 并改用实例顶层 `tokenEnv`。无需鉴权的服务两者留空即可。
+
+### Stdio 子进程配置示例
+
+```json
+"mcp_local": {
+  "app": "mcp-bridge",
+  "enabled": true,
+  "settings": {
+    "transport": "stdio",
+    "command": "node",
+    "args": ["/path/to/mcp-server.mjs"],
+    "allowTools": ["get_status", "create_note"],
+    "denyTools": [],
+    "readOnlyTools": ["get_status"],
+    "timeoutMs": 30000,
+    "requestsPerDay": 200
+  }
+}
+```
+
+### 设置项说明
+
+| 字段 | 默认值 | 说明 |
+| --- | --- | --- |
+| `transport` | `"http"` | 传输方式：`"http"`（Streamable HTTP JSON-RPC 2.0，支持 `application/json` 与 `text/event-stream` SSE 响应）或 `"stdio"`（按行分隔的 JSON-RPC 子进程）。 |
+| `endpoint` | `""` | HTTP/HTTPS MCP 端点地址（`transport` 为 `"http"` 时使用；禁止内嵌凭据、查询参数与锚点）。 |
+| `allowLocalEndpoint` | `false` | SSRF 防护开关。默认关闭（仅允许公网 IP）；接入本机（`127.0.0.1` / `::1`）或内网 MCP HTTP 服务时需显式开启。链路本地 / 云元数据（`169.254.0.0/16`、`fe80::/10`）、未指定地址与组播地址始终禁止访问。 |
+| `command` | `""` | `stdio` 传输的可执行程序名或路径。始终以 `shell: false` 直接启动，绝不经由 shell 解析。 |
+| `args` | `[]` | `stdio` 传输传递给 `command` 的参数数组（无 shell 插值）。 |
+| `allowTools` | `[]` | 可选远端 MCP 工具白名单；留空表示允许所有未被拒绝的远端工具。 |
+| `denyTools` | `[]` | 始终在派发前拒绝的远端 MCP 工具名列表（拒绝规则始终优先于白名单）。 |
+| `readOnlyTools` | `[]` | 由运维显式声明为只读的远端 MCP 工具名列表（与远端声明的 `annotations.readOnlyHint === true` 共同生效）。 |
+| `timeoutMs` | `30000` | 单次 JSON-RPC 请求超时毫秒数（`1000`–`300000`）。 |
+| `requestsPerDay` | `200` | 滚动 24 小时请求上限（`1`–`10000`），通过内核 `ctx.quota('mcp_requests', ...)` 强制执行。 |
+| `apiKeyEnv` | `""` | 可选凭据环境变量名，用于 HTTP `Authorization: Bearer <token>` 请求头（及 stdio 子进程的单一环境变量注入）；留空时回退至实例 `tokenEnv`。 |
+
+## 暴露的工具
+
+每个实例暴露 4 个带命名空间前缀的操作（`<instanceId>__<op>`）：
+
+| 操作名 | 只读 | 记忆回顾可用 | 行为说明 |
+| --- | --- | --- | --- |
+| `list_tools` | 是 | 是 | 调用 `tools/list`，按 `allowTools`/`denyTools` 过滤并刷新 `ctx.storage` 缓存，返回工具名、描述、有效只读标识与 `inputSchema`。 |
+| `call_tool` | 否 | 否 | 按 `name` 与 `arguments` 调用远端 MCP 工具。被拒绝或不在白名单中的工具在派发前即以 `ActionNotDispatchedError` 拒绝（账本记为 `failed`）；已确认只读的工具直接执行并通过 `call.record('mcp_read', ...)` 保留溯源；其余一切写操作或未标注副作用的工具均经由 `call.action('mcp_call', ...)` 纳入动作账本与 ADR-0008 未知结果保护。 |
+| `list_resources` | 是 | 是 | 通过 `resources/list` 列出远端只读资源（支持分页 `cursor`）。 |
+| `read_resource` | 是 | 是 | 通过 `resources/read` 读取远端只读资源，并以 `call.record('mcp_resource', ...)` 保留溯源。 |
+
+## 安全与治理保障
+
+- **禁止读取聊天历史：** 清单静态声明 `"permissions": { "history": "none" }`，桥接实例无法访问对话历史或其他应用的动作记录。
+- **ADR-0008 未知结果保留：** 对于写操作或未明确只读的远端工具，派发后的超时、断连、进程异常退出、HTTP 5xx/429 或响应解析失败均保留为 `unknown` 状态，绝不盲目重试；派发前的策略拒绝、SSRF 拦截、配置缺失或配额耗尽则抛出 `ActionNotDispatchedError` 并记为 `failed`。
+- **SSRF 与重定向防护：** HTTP 传输在发送请求头或凭据前校验每个解析目标 IP，禁用重定向（`redirect: "manual"`），并将单次响应体大小限制在 4 MiB 以内。
+- **零僵尸子进程：** stdio 子进程以 `shell: false` 启动，在 `onDispose` / 热重载时先发 `SIGTERM`，超时后自动回退 `SIGKILL` 清理。
+- **只读声明式 WebUI 视图：** 声明只读 `tools` 视图（`manage('view')`），仅从 `ctx.storage` 展示缓存工具列表与近期调用摘要，绝不暴露凭据或触发远端调用（[ADR-0020](../../docs/adr/0020-a-management-page-apart-from-the-daemon.md)）。
+- **大输出截断与完整溯源：** 超长文本在即时工具返回中干净截断，同时通过 `sourceId` 在事件存储中保留完整内容以供 `read_event` 按偏移读取。
+
+## 校验与启动
+
+```bash
+npm start -- validate --config config.json
+npm start -- run --config config.json
+```

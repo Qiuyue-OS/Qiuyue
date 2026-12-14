@@ -1,0 +1,162 @@
+{
+  "id": "mcp-bridge",
+  "apiVersion": 3,
+  "version": "1.0.0",
+  "name": "MCP Bridge",
+  "description": "Governed Model Context Protocol (MCP) JSON-RPC 2.0 bridge supporting Streamable HTTP and stdio subprocess servers under Qiuyue OS permissions, SSRF guards, daily quotas, action ledger, and ADR-0008 unknown-outcome preservation.",
+  "category": "bridge",
+  "catalogFile": "catalog.json",
+  "defaultInstancePrefix": "mcp",
+  "defaultEnabled": false,
+  "contextVersion": "1",
+  "traits": {
+    "multiInstance": true,
+    "reload": "hot",
+    "essential": false
+  },
+  "permissions": {
+    "history": "none"
+  },
+  "views": [
+    {
+      "id": "tools",
+      "title": "MCP Tools & Calls",
+      "titleZh": "MCP 工具与调用",
+      "description": "Cached remote MCP tools and recent bridged invocations.",
+      "descriptionZh": "缓存的远端 MCP 工具目录与近期桥接调用记录。",
+      "layout": "list",
+      "manageCommand": "view"
+    }
+  ],
+  "defaults": {
+    "transport": "http",
+    "endpoint": "",
+    "allowLocalEndpoint": false,
+    "command": "",
+    "args": [],
+    "allowTools": [],
+    "denyTools": [],
+    "readOnlyTools": [],
+    "timeoutMs": 30000,
+    "requestsPerDay": 200,
+    "apiKeyEnv": ""
+  },
+  "configSchema": {
+    "type": "object",
+    "properties": {
+      "transport": {
+        "type": "string",
+        "enum": [
+          "http",
+          "stdio"
+        ],
+        "title": "Transport",
+        "description": "MCP transport protocol: Streamable HTTP JSON-RPC ('http') or local stdio subprocess ('stdio')."
+      },
+      "endpoint": {
+        "type": "string",
+        "maxLength": 1000,
+        "anyOf": [
+          {
+            "const": ""
+          },
+          {
+            "type": "string",
+            "format": "http-url"
+          }
+        ],
+        "title": "MCP HTTP endpoint URL",
+        "description": "HTTP/HTTPS MCP JSON-RPC 2.0 endpoint URL (used when transport is 'http'; must not include embedded credentials, query parameters, or fragments)."
+      },
+      "allowLocalEndpoint": {
+        "type": "boolean",
+        "title": "Allow loopback / LAN HTTP endpoint",
+        "description": "Off by default (public IPs only for SSRF protection); enable explicitly for loopback or private-network MCP HTTP servers."
+      },
+      "command": {
+        "type": "string",
+        "maxLength": 500,
+        "title": "Stdio command executable",
+        "description": "Executable name or path for stdio MCP servers (executed directly with shell: false; never shell-interpolated)."
+      },
+      "args": {
+        "type": "array",
+        "maxItems": 64,
+        "items": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "title": "Stdio command arguments",
+        "description": "Argument vector passed directly to the stdio executable without shell parsing."
+      },
+      "allowTools": {
+        "type": "array",
+        "maxItems": 200,
+        "items": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "title": "Allowed remote MCP tools",
+        "description": "Optional allowlist of remote MCP tool names. Empty allows all non-denied remote tools."
+      },
+      "denyTools": {
+        "type": "array",
+        "maxItems": 200,
+        "items": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "title": "Denied remote MCP tools",
+        "description": "Remote MCP tool names always refused before dispatch (deny always wins over allow)."
+      },
+      "readOnlyTools": {
+        "type": "array",
+        "maxItems": 200,
+        "items": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "title": "Operator-declared read-only remote tools",
+        "description": "Remote MCP tool names explicitly declared read-only by the operator, in addition to tools advertising MCP annotations.readOnlyHint = true."
+      },
+      "timeoutMs": {
+        "type": "integer",
+        "minimum": 1000,
+        "maximum": 300000,
+        "title": "Request timeout (ms)",
+        "description": "Per-request JSON-RPC timeout in milliseconds (1000 to 300000)."
+      },
+      "requestsPerDay": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 10000,
+        "title": "Daily request cap",
+        "description": "Maximum MCP requests per rolling 24-hour window enforced through kernel quota."
+      },
+      "apiKeyEnv": {
+        "type": "string",
+        "pattern": "^(?:|[A-Za-z_][A-Za-z0-9_]*)$",
+        "credential": true,
+        "title": "MCP Bearer credential name",
+        "description": "Optional credential environment variable name for HTTP Authorization: Bearer headers (falls back to instance tokenEnv; leave empty for unauthenticated servers)."
+      }
+    },
+    "required": [
+      "transport",
+      "endpoint",
+      "allowLocalEndpoint",
+      "command",
+      "args",
+      "allowTools",
+      "denyTools",
+      "readOnlyTools",
+      "timeoutMs",
+      "requestsPerDay",
+      "apiKeyEnv"
+    ],
+    "additionalProperties": false
+  }
+}

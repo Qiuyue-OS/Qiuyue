@@ -1,0 +1,95 @@
+{
+  "source": {
+    "name": "MCP Bridge App",
+    "version": "1.0.0",
+    "license": "MIT"
+  },
+  "frequent": [
+    "list_tools",
+    "call_tool",
+    "list_resources",
+    "read_resource"
+  ],
+  "actions": [
+    {
+      "name": "list_tools",
+      "category": "discovery",
+      "summary": "Discover permitted remote MCP tools via tools/list, refresh the local cache, and return their descriptions, read-only flags, and input schemas.",
+      "readOnly": true,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "refresh": {
+            "type": "boolean",
+            "description": "Fetch a fresh tool list from the remote MCP server (default true; pass false to return cached tools when available)"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "call_tool",
+      "category": "execution",
+      "summary": "Invoke a permitted remote MCP tool by name and arguments. Confirmed read-only tools record provenance via mcp_read; mutating or unannotated tools run through the OS action ledger under ADR-0008 unknown-outcome guarantees.",
+      "readOnly": false,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256,
+            "description": "Exact remote MCP tool name from list_tools"
+          },
+          "arguments": {
+            "type": "object",
+            "description": "JSON object of arguments passed to the remote MCP tool (default {})"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "list_resources",
+      "category": "resources",
+      "summary": "List available read-only resources from the remote MCP server via resources/list.",
+      "readOnly": true,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "cursor": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512,
+            "description": "Optional pagination cursor returned by a previous list_resources call"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "read_resource",
+      "category": "resources",
+      "summary": "Read a remote MCP resource by URI via resources/read and persist provenance via mcp_resource.",
+      "readOnly": true,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "uri": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2048,
+            "description": "Resource URI returned by list_resources"
+          }
+        },
+        "required": [
+          "uri"
+        ],
+        "additionalProperties": false
+      }
+    }
+  ]
+}
