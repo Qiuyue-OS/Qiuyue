@@ -133,6 +133,7 @@
         "timeoutMs": 15000,
         "maxBytes": 2000000
       }
-    }
+    },
+    "workspace": true
   }
 }

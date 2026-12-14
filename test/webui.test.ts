@@ -52,7 +52,7 @@ async function page(work: (call: (path: string, init?: { method?: string; body?:
 
 test('optional app forms and credentials come from manifests even offline, without importing user code', () => page(async (call, dir) => {
   const absent = await call('/api/apps');
-  assert.deepEqual([...absent.body.ids].sort(), ['drawing', 'gallery', 'web-reader', 'web-search']);
+  assert.deepEqual([...absent.body.ids].sort(), ['drawing', 'gallery', 'web-reader', 'web-search', 'workspace']);
   assert.ok(!absent.body.ids.includes('discord'));
   assert.ok(!absent.body.ids.includes('telegram'));
   assert.ok(!absent.body.ids.includes('snowluma'));

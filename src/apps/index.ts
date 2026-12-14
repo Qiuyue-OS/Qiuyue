@@ -1,11 +1,11 @@
 /**
- * Unified registry entry point for the 4 platform-neutral built-in Apps (`src/apps/*`).
+ * Unified registry entry point for the 5 platform-neutral built-in Apps (`src/apps/*`).
  *
  * - `createStaticBuiltinRegistrations()` exposes pure offline manifests for `AppRegistry`
  *   (used by `validate`, `config.ts`, `inspectConfig`, and WebUI without requiring runtime
  *   dependencies or executing external code, ADR-0020).
- * - `createBuiltinAppRegistrations(deps)` wires the 4 built-in Apps (`drawing`, `gallery`,
- *   `web-reader`, `web-search`) with host runtime dependencies.
+ * - `createBuiltinAppRegistrations(deps)` wires the 5 built-in Apps (`drawing`, `gallery`,
+ *   `web-reader`, `web-search`, `workspace`) with host runtime dependencies.
  *
  * All chat platform Apps (`discord`, `telegram`, `snowluma`) and online-life/media Apps
  * (`bilibili`, `xiaohongshu`, `music`, `voice-tts`) live symmetrically under `packages/`
@@ -50,12 +50,19 @@ import {
   createWebSearchRegistration,
   type WebSearchAppDeps,
 } from './web-search/index.js';
+import {
+  WORKSPACE_MANIFEST,
+  createWorkspaceRegistration,
+  type WorkspaceAppDeps,
+  type WorkspaceStore,
+} from './workspace/index.js';
 
 export const BUILTIN_APP_IDS = [
   'drawing',
   'gallery',
   'web-reader',
   'web-search',
+  'workspace',
 ] as const;
 
 export type BuiltinAppId = (typeof BUILTIN_APP_IDS)[number];
@@ -65,6 +72,7 @@ export const BUILTIN_APP_MANIFESTS: Readonly<Record<BuiltinAppId, AppManifest>> 
   gallery: GALLERY_MANIFEST,
   'web-reader': WEB_READER_MANIFEST,
   'web-search': WEB_SEARCH_MANIFEST,
+  workspace: WORKSPACE_MANIFEST,
 });
 
 /** Built-in display projectors; installed chat platform Apps register their own via `ctx.display(...)`. */
@@ -92,10 +100,12 @@ export {
   GALLERY_MANIFEST,
   WEB_READER_MANIFEST,
   WEB_SEARCH_MANIFEST,
+  WORKSPACE_MANIFEST,
   createDrawingRegistration,
   createGalleryRegistration,
   createWebReaderRegistration,
   createWebSearchRegistration,
+  createWorkspaceRegistration,
 };
 
 function staticOnlyDefinition(id: BuiltinAppId): () => never {
@@ -131,6 +141,11 @@ export function createStaticBuiltinRegistrations(): BuiltinAppRegistration[] {
       manifest: WEB_SEARCH_MANIFEST,
       definition: staticOnlyDefinition('web-search'),
       directory: fileURLToPath(new URL('./web-search/', import.meta.url)),
+    },
+    {
+      manifest: WORKSPACE_MANIFEST,
+      definition: staticOnlyDefinition('workspace'),
+      directory: fileURLToPath(new URL('./workspace/', import.meta.url)),
     },
   ];
 }
@@ -173,14 +188,16 @@ export interface BuiltinAppRuntimeDeps {
   readonly timeZone?: string;
   /** Optional hourly action limit metadata. */
   readonly actionsPerHour?: number | null;
-  /** Optional callbacks invoked when `drawing` or `gallery` start their controllers. */
+  /** Optional callbacks invoked when `drawing`, `gallery`, or `workspace` start their controllers. */
   readonly onDrawingReady?: (controller: DrawingController) => void;
   readonly onGalleryReady?: (controller: GalleryController) => void;
+  readonly onWorkspaceReady?: (store: WorkspaceStore) => void;
   /** Optional per-app fine-grained overrides. */
   readonly drawing?: Partial<DrawingAppDeps>;
   readonly gallery?: Partial<GalleryAppDeps>;
   readonly webReader?: Partial<WebReaderAppDeps>;
   readonly webSearch?: Partial<WebSearchAppDeps>;
+  readonly workspace?: Partial<WorkspaceAppDeps>;
 }
 
 function isAppHost(host: AppHost | Pick<ToolExtensions, 'images'> | undefined): host is AppHost {
@@ -188,7 +205,7 @@ function isAppHost(host: AppHost | Pick<ToolExtensions, 'images'> | undefined): 
 }
 
 /**
- * Build full runtime registrations for the 4 platform-neutral built-in Apps wired to host dependencies.
+ * Build full runtime registrations for the 5 platform-neutral built-in Apps wired to host dependencies.
  */
 export function createBuiltinAppRegistrations(deps: BuiltinAppRuntimeDeps): BuiltinAppRegistration[] {
   const drawingDeps: DrawingAppDeps = {
@@ -231,6 +248,11 @@ export function createBuiltinAppRegistrations(deps: BuiltinAppRuntimeDeps): Buil
     ...deps.webSearch,
   };
 
+  const workspaceDeps: WorkspaceAppDeps = {
+    ...(deps.onWorkspaceReady ? { onReady: deps.onWorkspaceReady } : {}),
+    ...deps.workspace,
+  };
+
   return [
     {
       ...createDrawingRegistration(drawingDeps),
@@ -247,6 +269,10 @@ export function createBuiltinAppRegistrations(deps: BuiltinAppRuntimeDeps): Buil
     {
       ...createWebSearchRegistration(webSearchDeps),
       directory: fileURLToPath(new URL('./web-search/', import.meta.url)),
+    },
+    {
+      ...createWorkspaceRegistration(workspaceDeps),
+      directory: fileURLToPath(new URL('./workspace/', import.meta.url)),
     },
   ];
 }

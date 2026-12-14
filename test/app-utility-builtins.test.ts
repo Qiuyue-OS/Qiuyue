@@ -1442,14 +1442,14 @@ test('web-search calls mock search endpoint with credential from ctx.credential 
   }
 });
 
-test('createStaticBuiltinRegistrations registers all 4 platform-neutral built-in apps offline', () => {
+test('createStaticBuiltinRegistrations registers all 5 platform-neutral built-in apps offline', () => {
   const registry = new AppRegistry({ builtins: createStaticBuiltinRegistrations() });
   assert.deepEqual(registry.diagnostics(), []);
   assert.deepEqual(
     registry.list().map(entry => entry.id),
     [...BUILTIN_APP_IDS],
   );
-  assert.equal(BUILTIN_APP_IDS.length, 4);
+  assert.equal(BUILTIN_APP_IDS.length, 5);
   for (const id of BUILTIN_APP_IDS) {
     assert.equal(registry.get(id)?.origin, 'builtin');
     assert.equal(registry.get(id)?.manifest.apiVersion, 3);
