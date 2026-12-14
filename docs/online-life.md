@@ -2,7 +2,7 @@
 
 [Back to README](../README.md) · [简体中文](online-life.zh.md)
 
-Bilibili (`bilibili`), Xiaohongshu (`xiaohongshu`), Music & Lyrics (`music`), and Custom Voice TTS (`voice-tts`) are first-party **Life & Media Apps** on Qiuyue OS, running alongside the pre-installed system apps (`web-reader`, `web-search`, `drawing`, `gallery`) in the OS App Layer ([ADR-0034](adr/0034-digital-life-operating-system-architecture.md)). All four target **App SDK v3** (`apiVersion: 3`), supplying discovery, reading, local history, multimodal perception, and optional chat sharing; whether to browse during free time, what to remember, and whether to share something with others remain decisions of the single primary thinking process. There are no separate platform AI sessions or forced browsing timers.
+Bilibili (`bilibili`), Xiaohongshu (`xiaohongshu`), Music & Lyrics (`music`), and Custom Voice TTS (`voice-tts`) are first-party **Life & Media Apps** on Qiuyue OS, running alongside the 5 pre-installed system apps (`web-reader`, `web-search`, `drawing`, `gallery`, `workspace`) in the OS App Layer ([ADR-0034](adr/0034-digital-life-operating-system-architecture.md)). All four target **App SDK v3** (`apiVersion: 3`), supplying discovery, reading, local history, multimodal perception, declarative read-only WebUI views, and optional chat sharing via standard `messaging.*` capabilities (`messaging.sendLink` / `messaging.sendVoice`, working seamlessly across `local-chat`, `discord`, `telegram`, and `snowluma`); whether to browse during free time, what to remember, and whether to share something with others remain decisions of the single primary thinking process. There are no separate platform AI sessions or forced browsing timers.
 
 ## Enabling Life & Media Apps
 

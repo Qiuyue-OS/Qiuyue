@@ -11,9 +11,9 @@ English | [简体中文](README.zh.md)
 - **One soul across worlds:** Shares a single identity, long-term memory, and continuing state across platforms, group chats, private chats, and external feeds.
 - **Autonomous socializing:** Treats incoming events as environmental perceptions, deciding on its own when to chime in, react, send images, or stay silent—and preempts unfinished thoughts when new addressed replies arrive.
 - **Grounded growth:** Builds on the operator's core persona through independent memory reviews, learning group norms, expression habits, and impressions from real external evidence without self-reinforcing loops.
-- **Personal life:** Carries pursuits across days, spends quiet stretches browsing online feeds, communities, and the web or curating its own drawing gallery, and schedules its own sleep and rest.
-- **Layered App ecosystem:** Pairs a platform-neutral kernel and 4 pre-installed system apps (`drawing`, `gallery`, `web-reader`, `web-search`) with symmetrically packaged chat (`discord`, `telegram`, `snowluma`) and online-life/media (`bilibili`, `xiaohongshu`, `music`, `voice-tts`) apps under [`packages/`](packages/), installed via `npm run app:install -- <id>` under one zero-privilege-gap App SDK v3 contract.
-- **Local management shell:** Strictly separates runtime control from social requests, offering a live TUI, a process-isolated WebUI, and a local CLI for unified apps & accounts, separate thinking/review/compaction models, conversation policies, backups, and provenance-aware memory editing.
+- **Personal life:** Carries pursuits across days, keeps personal notes and drafts in its own `workspace`, spends quiet stretches browsing online feeds, communities, and the web or curating its drawing gallery, and schedules its own sleep and rest.
+- **Layered App ecosystem:** Pairs a platform-neutral kernel and **5** pre-installed system apps (`drawing`, `gallery`, `web-reader`, `web-search`, `workspace`) with installable packages under [`packages/`](packages/)—chat (`local-chat`, `discord`, `telegram`, `snowluma`), online-life/media (`bilibili`, `xiaohongshu`, `music`, `voice-tts`), and governed MCP bridge (`mcp-bridge`)—managed via `apps install|upgrade|remove|packages` (or `npm run app:install -- <id>`) under one zero-privilege-gap App SDK v3 contract with declarative `provides`/`requires` capabilities and least-privilege manifest `permissions`.
+- **Local management shell:** Strictly separates runtime control from social requests, offering a live TUI, a process-isolated WebUI (with declarative read-only app views, kernel task monitor, app health, and Life Snapshot v2 backup summaries), and a local CLI for unified apps & accounts, separate thinking/review/compaction models, conversation policies, `backup`/`restore`, and provenance-aware memory editing.
 
 ## Quick start
 
@@ -46,17 +46,19 @@ Replace `openai` with your provider when listing models, then edit:
 
 Optional models, semantic recall, image generation, conversation policies, and autonomous life are covered in the [operations guide](docs/usage.md).
 
-### 3. Install one or more chat apps
+### 3. Install one or more chat or bridge apps
 
-Install whichever chat platform app(s) you want into `apps/` with `npm run app:install -- <id>` (run `npm run app:install -- --list` to see all available packages):
+Install whichever package(s) you want into `apps/` via `npm run app:install -- <id>` or `npm run dev -- apps install <source...>` (supports first-party package IDs, local directories, `.tgz` archives, and Git URLs; run `npm run app:install -- --list` or `npm run dev -- apps packages` to list available and installed packages):
 
-| App ID | Platform | Setup & configuration guide | Notes |
+| App ID | Platform / Role | Setup & configuration guide | Notes |
 | --- | --- | --- | --- |
+| `local-chat` | Local social chat (CLI & WebUI) | [`packages/local-chat/README.md`](packages/local-chat/README.md) | Zero external credentials (`tokenOptional: true`); talk directly via CLI/WebUI as ordinary social requests ([ADR-0003](docs/adr/0003-separate-runtime-control-from-social-requests.md)) |
 | `discord` | Discord (Gateway v10 & REST API v10) | [`packages/discord/README.md`](packages/discord/README.md) | Self-contained bundle; uses `DISCORD_BOT_TOKEN` |
 | `telegram` | Telegram (Bot API HTTP & polling) | [`packages/telegram/README.md`](packages/telegram/README.md) | Self-contained bundle; uses `TELEGRAM_BOT_TOKEN` |
 | `snowluma` | QQ (SnowLuma OneBot v11 WebSocket) | [`packages/snowluma/README.md`](packages/snowluma/README.md) | Installs isolated `@snowluma/sdk` dependency and local API catalog outside root `package.json`; optional `SNOWLUMA_TOKEN` |
+| `mcp-bridge` | Governed MCP Bridge (HTTP / stdio) | [`packages/mcp-bridge/README.md`](packages/mcp-bridge/README.md) | Wraps external MCP JSON-RPC 2.0 servers under SSRF guards, quotas, `permissions.history: "none"`, and ADR-0008 action ledger |
 
-You can also connect any custom App SDK v3 package (see [Apps](docs/apps.md)). After installing, add your account instance either via the WebUI (**Apps → + Add Instance** and **Secrets**) or directly in `config.json` and `credentials.json` following the platform guide above.
+Online-life/media packages (`bilibili`, `xiaohongshu`, `music`, `voice-tts`) and custom App SDK v3 packages install the exact same way (see [Apps](docs/apps.md) and [Online life](docs/online-life.md)). After installing, add your instance either via the WebUI (**Apps → + Add Instance** and **Secrets**) or directly in `config.json` and `credentials.json` following the package guide above.
 
 > Review `tools.allow` / `tools.deny` and `limits` before connecting live chats. Autonomous life is off by default.
 
@@ -78,41 +80,41 @@ npm start -- webui --config config.json
 
 The management page defaults to `http://127.0.0.1:8848`. Log in with the `WEBUI_TOKEN` value, or the temporary token printed at startup if none is configured. Exiting either interface leaves the daemon running.
 
-Use `npm start -- help` for CLI commands such as `status`, `apps list`, `apps reload`, `backup`, `pause`, `resume`, and memory management. Core kernel configuration and restart-required chat apps require a daemon restart; see the [operations guide](docs/usage.md) for daily operation.
+Use `npm start -- help` for CLI commands such as `status`, `tasks`, `apps install|upgrade|remove|packages|list|jobs|reload`, `backup`, `restore`, `pause`, `resume`, and memory management. Core kernel configuration and restart-required chat apps require a daemon restart; see the [operations guide](docs/usage.md) for daily operation.
 
 ## How it works
 
 ```mermaid
 flowchart LR
   subgraph Apps["App Layer (User Space)"]
-    CHAT["Chat Apps: Discord · Telegram · QQ"]
-    LIFE["Life & Media: Bilibili · Xiaohongshu · Music · Voice TTS"]
-    SYS["System Apps: Drawing · Gallery · Web Reader · Web Search"]
+    CHAT["Chat Apps: Local Chat · Discord · Telegram · QQ"]
+    LIFE["Life, Media & Bridge: Bilibili · Xiaohongshu · Music · Voice TTS · MCP Bridge"]
+    SYS["System Apps: Drawing · Gallery · Web Reader · Web Search · Workspace"]
   end
 
   subgraph Kernel["Digital Life Kernel"]
-    SCHED["Perception, Policies & Cognitive Scheduler"]
+    SCHED["Perception, Policies, Tasks & Cognitive Scheduler"]
     AGENT["Single Unified Agent (Pi + persona.md)"]
-    MEM[("SQLite: Memory, Context & Action Ledger")]
+    MEM[("SQLite: Memory, Context, Quotas & Action Ledger")]
     SCHED --> AGENT
     AGENT --> MEM
     MEM --> SCHED
   end
 
   subgraph Shell["Management Shell (Control Plane)"]
-    CTRL["Process-Isolated WebUI · Live TUI · Local CLI"]
+    CTRL["Process-Isolated WebUI (Declarative Views & Tasks) · Live TUI · Local CLI"]
   end
 
-  Apps <-->|"Events, Media & Actions (SDK v3)"| Kernel
+  Apps <-->|"SDK v3 (Capabilities, Permissions, Events, Media & Actions)"| Kernel
   Shell -->|"Control Socket & Read-Only Views (ADR-0003/0020)"| Kernel
 ```
 
-Qiuyue OS runs three cleanly separated layers ([ADR-0034](docs/adr/0034-digital-life-operating-system-architecture.md)): **user-space Apps** connect external worlds and capabilities over App SDK v3 (`<instanceId>__<operation>` with per-instance credentials and permissions); the **Digital Life Kernel** maintains continuous perception, single-attention scheduling, memory, and action receipts for one unified Agent; and the **Management Shell** controls the kernel locally without mixing administrative commands into chats or executing external app code in the WebUI.
+Qiuyue OS runs three cleanly separated layers ([ADR-0034](docs/adr/0034-digital-life-operating-system-architecture.md)): **user-space Apps** connect external worlds and capabilities over App SDK v3 (`<instanceId>__<operation>`, declarative `provides`/`requires` capabilities, least-privilege `permissions`, and static read-only WebUI `views`); the **Digital Life Kernel** maintains continuous perception, single-attention scheduling, task inspection, memory, quotas, Life Snapshot v2 backups, and action receipts for one unified Agent; and the **Management Shell** controls the kernel locally without mixing administrative commands into chats or executing external app code in the WebUI.
 
 ## Documentation
 
-- [Operations guide](docs/usage.md) — kernel configuration, models, credentials, memory, policies, TUI, WebUI, backups, and gallery.
-- [Apps](docs/apps.md) — OS App Layer, pre-installed system apps, installable packages (`npm run app:install`), permissions, SDK v3, and `apps migrate`.
+- [Operations guide](docs/usage.md) — kernel configuration (`identity.name`), models, credentials, memory, policies, Life Snapshot v2 (`backup`/`restore`), `tasks`, TUI, WebUI (declarative views, local-chat bridge, task monitor, embodiment phase), and gallery.
+- [Apps](docs/apps.md) — OS App Layer, 5 pre-installed system apps (including `workspace`), installable packages (`local-chat`, `discord`, `telegram`, `snowluma`, `mcp-bridge`, Life & Media), `apps install|upgrade|remove|packages|jobs`, capabilities (`provides`/`requires`), manifest `permissions`, declarative `views`, SDK v3, and `apps migrate`.
 - [Online life](docs/online-life.md) — first-party Life & Media Apps (`bilibili`, `xiaohongshu`, `music`, `voice-tts`) plus built-in web search and webpage reading.
 - [Glossary](GLOSSARY.md) · [Architecture decisions](docs/adr/) — domain model and design rationale, including [ADR-0034 (Qiuyue OS Architecture)](docs/adr/0034-digital-life-operating-system-architecture.md).
 - [Contributing](CONTRIBUTING.md) — issues, pull requests, kernel neutrality guidelines, and local checks. Chinese and English are welcome.

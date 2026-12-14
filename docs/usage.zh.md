@@ -124,12 +124,18 @@
 
 | 命令 | 用途 |
 | --- | --- |
-| `validate` | 离线检查配置、应用（`settings`、`accountIdPattern`、`tools`）、模型与凭据 |
-| `apps list` / `apps status` | 查看已配置/运行中的应用实例、待应用修改、已发现应用与诊断信息 |
+| `validate` | 离线检查配置、应用（`settings`、`accountIdPattern`、`tools`、`provides`/`requires`、`permissions`、`views`）、模型与凭据 |
+| `apps install <来源...>` | 离线安装应用包（官方包 ID、本地目录、`.tgz`/`.tar.gz` 压缩包或 Git 地址，写入 `.qiuyue-apps.lock.json`） |
+| `apps upgrade [ID\|all]` / `apps remove <ID>` | 按记录来源升级已安装包，或卸载包代码（完整保留 `data/apps/` 与 SQLite 历史） |
+| `apps packages` | 查看已安装应用包（含 SHA-256 完整性校验）与官方可安装包列表 |
+| `apps list` / `apps status` / `apps jobs` | 查看已配置/运行中的应用实例、待应用修改、诊断信息及运行中/定时的后台应用任务 |
 | `apps reload [ID\|all]` | 在思考间隙热重载可热重载的应用实例，无需重启常驻进程 |
 | `apps migrate [--dry-run]` | 停机一次性将旧版 `adapters`/`plugins`/`extensions` 配置迁移为统一 `apps` 格式 |
-| `status` / `logs` / `health` | 查看持续状态、运行记录或运行/记忆健康诊断 |
-| `backup [--out <目录>] [--keep <N>]` | 创建 Life Snapshot 在线热备份（SQLite `VACUUM INTO`、作品库、按实例应用数据、配置、提示词与静态已安装应用清单，严格排除凭据文件） |
+| `status` / `logs` / `health` | 查看持续状态、实时/历史运行记录（含 `embodiment` 状态项）或运行、记忆与应用健康诊断 |
+| `tasks [list]` / `tasks cancel <thought\|review\|compaction>` | 查看当前内核任务、事件队列、休息/唤醒状态与后台应用任务，或取消正在运行的内核任务 |
+| `backup [--out <目录>] [--keep <N>]` | 创建 Life Snapshot v2 在线热备份（SQLite `VACUUM INTO`、作品库、WAL 安全的按实例 `appsDataDirectory`、配置、提示词与静态 `installedApps` 清单，严格排除凭据文件） |
+| `backup inspect <目录>` | 离线检查并校验生命快照（支持 `v1` 与 `v2`）且不修改磁盘 |
+| `restore <目录> [--dry-run] [--yes]` | 离线预览（`--dry-run` 或省略 `--yes`）或执行（`--yes`）带租约检查的生命快照恢复（目标存在时先做安全备份、清理 `-wal`/`-shm`、复核 `PRAGMA integrity_check`、提示缺失应用包，且绝不触碰凭据文件） |
 | `pause` / `resume` | 暂停或恢复数字生命 |
 | `life on` / `life off` | 开启或关闭自主生活 |
 | `memory search <查询>` | 搜索记忆和个人笔记 |
@@ -137,6 +143,24 @@
 | `person link\|unlink\|list` | 管理由运营者确认的跨平台人物标识关联 |
 
 执行 `npm start -- help` 可查看全部命令，包括记忆修正和删除。修改核心配置或需重启类应用（`snowluma`、`telegram`、`discord`）后需重启常驻进程。
+
+### 生命快照备份与离线恢复
+
+`backup` 会生成便携、可校验的 **Life Snapshot v2** 目录，包含 `manifest.json`、`life.sqlite`（`VACUUM INTO`）、`config.json`、`personaFile`、`systemPromptFile`、`drawings/`、按实例备份的 `apps-data/`（对其中的 SQLite 如 `stickers.sqlite` 同样采用 WAL 安全备份），以及静态扫描的 `installedApps` 清单——同时**严格排除 `credentialsFile` 与任何密钥明文**。
+
+```bash
+npm start -- backup --keep 5 --config config.json
+npm start -- backup inspect data/backups/<快照目录> --config config.json
+# 先停止常驻进程，预览恢复计划后再追加 --yes 执行：
+npm start -- restore data/backups/<快照目录> --dry-run --config config.json
+npm start -- restore data/backups/<快照目录> --yes --config config.json
+```
+
+`restore` 在写入磁盘前会校验快照的 `PRAGMA integrity_check` 并拒绝在常驻进程持有 SQLite 租约时执行；若目标已有配置或数据库，会先自动创建恢复前安全备份，替换 `life.sqlite` 前清理陈旧 `-wal`/`-shm` 伴生文件，恢复后复核数据库完整性，列出恢复后配置引用但尚未安装的应用包，且**绝不**覆盖或删除 `credentialsFile`。同时向后兼容 `v1` 与 `v2` 快照清单。
+
+### 具身状态遥测
+
+内核会通过监控事件流输出规范化、去重后的生命周期阶段事件（`idle`、`thinking`、`acting`、`resting`、`paused`、`reviewing`，条目类型 `kind: "embodiment"`、`id: "embodiment:state"`），可通过 `npm start -- logs --follow --config config.json` 订阅，并在 WebUI 总览页展示为实时**状态（Phase）**徽章，同时可供外部具身或浮层客户端消费而无需轮询数据库。
 
 ### 回放记忆
 
@@ -168,10 +192,10 @@ npm start -- tui --config config.json
 npm start -- webui --config config.json
 ```
 
-用网页完成同样的管理：实时状态和时间线、健康诊断与热备份、暂停与自主生活开关、配置与会话策略、统一应用/账号与全平台接口权限、记忆/日记/人物（含跨平台人物关联）、人格文件与数字生命自己的发展、系统提示词、模型供应商与费用/用量分析、离线评测与记忆回放，以及单独存储的凭据。它独立于常驻进程运行，永不执行外部应用代码（[ADR-0020](adr/0020-a-management-page-apart-from-the-daemon.md)），常驻进程重启时网页不断开；配置需要迁移或修复时也能打开网页处理。
+用网页完成同样的管理：实时状态、具身阶段遥测与时间线；内核任务监控（`GET /api/tasks`、`POST /api/tasks/cancel`）、应用运行健康与 Life Snapshot v2 热备份；暂停与自主生活开关；配置（含 `identity.name`、限额与会话策略）；统一应用/账号（8 种 OS 分类、能力/权限徽章、声明式只读应用视图、`local-chat` 社交桥接与全平台接口权限）；记忆/日记/人物（含跨平台人物关联）；人格文件与数字生命自己的发展；系统提示词；模型供应商与费用/用量分析；离线评测与记忆回放；以及单独存储的凭据。它独立于常驻进程运行，永不执行外部应用代码（[ADR-0020](adr/0020-a-management-page-apart-from-the-daemon.md)），常驻进程重启时网页不断开；配置需要迁移或修复时也能打开网页处理。
 
 - **访问：** 监听 `webui.host`:`webui.port`（默认 `127.0.0.1:8848`）；从其他机器访问请用 SSH 隧道，例如 `ssh -L 8848:127.0.0.1:8848 <服务器>`。将 `webui.tokenEnv` 指定的凭据值（默认名称 `WEBUI_TOKEN`）粘贴到登录框；凭据名称本身不是令牌。如果未配置令牌，每次启动会在终端或服务日志中打印临时令牌，将它粘贴到登录框即可。URL 查询参数中的令牌不再用于登录。
-- **外观与分区：** 九个分区按三组组织整个工作台：总览与动态、记忆与人物（日记时间轴、含跨平台关联的人物目录与全量记忆检索）、作品画廊、人格与提示词（人格、成长与系统提示词）、用量与缓存（24 小时 / 7 天 / 30 天用量与缓存命中率趋势，单价可选保存在 `data/webui/pricing.json`）、评测与诊断（只读健康诊断与在线热备份、`main`/`review` 行为评测及 `data/webui/eval-history.json` 历史对比、以及 `data/webui/replay-drafts.json` 回放样本草稿）、模型与凭据、**应用与账号（Apps）**（取代原「能力与插件」页并移除运行配置中的原始 `adapters` JSON 编辑框，提供全部 / 聊天 / 线上生活 / 创作 / 工具分类筛选、**「+ 添加实例」**动态向导，以及跨 QQ、Telegram、Discord、B 站、小红书、音乐等所有平台的统一**「接口权限」**勾选面板）、运行配置。右上角「主题色」提供六组预设、自定义 HEX 颜色，以及浅色、深色、跟随系统三种显示模式；偏好保存在当前浏览器，立即生效，无需重启。时长字段可切换毫秒、秒、分钟、小时输入，保存时统一换算为毫秒。
+- **外观与分区：** 九个分区按三组组织整个工作台：总览与动态（含实时具身**状态**徽章：`idle` / `thinking` / `acting` / `resting` / `paused` / `reviewing`）、记忆与人物（日记时间轴、含跨平台关联的人物目录与全量记忆检索）、作品画廊、人格与提示词（人格、成长与系统提示词）、用量与缓存（24 小时 / 7 天 / 30 天用量与缓存命中率趋势，单价可选保存在 `data/webui/pricing.json`）、评测与诊断（只读健康诊断、实时**应用运行健康**、支持取消在途思考/复盘/压缩的**内核任务监控**、展示 `appsData` 与 `installedApps` 统计的 **Life Snapshot v2** 在线热备份、`main`/`review` 行为评测及 `data/webui/eval-history.json` 历史对比、以及 `data/webui/replay-drafts.json` 回放样本草稿）、模型与凭据、**应用与账号（Apps）**（支持全部 8 种 OS 分类——全部 / 聊天 / 线上生活 / 创作 / 工具 / 工作区 / 具身 / 感知 / 桥接、能力与权限徽章、**「+ 添加实例」**动态向导、经 `GET /api/apps/:instanceId/view/:viewId` 安全渲染声明式只读应用视图的**「查看内容」**弹窗、面向 `local-chat` 且经 `POST /api/apps/:instanceId/local-chat` 发送普通社交消息并显式标注非运行控制的本地对话输入框（[ADR-0003](adr/0003-separate-runtime-control-from-social-requests.md)），以及跨平台统一**「接口权限」**勾选面板）、运行配置（含个体显示名 `identity.name`）。右上角「主题色」提供六组预设、自定义 HEX 颜色，以及浅色、深色、跟随系统三种显示模式；偏好保存在当前浏览器，立即生效，无需重启。时长字段可切换毫秒、秒、分钟、小时输入，保存时统一换算为毫秒。
 - **保存：** 每次保存都按常驻进程的方式校验配置；如果文件在网页读取后被其他地方改过，会拒绝保存；配置、人格和提示词的历史版本保存在 `data/webui/history`。凭据不保存旧值，只在凭据文件中记录最近 100 次变更的名称、时间和操作。可热重载应用的设置可在「应用与账号」页通过「重载」应用，需重启类应用（`snowluma`、`telegram`、`discord`）和核心设置仍在重启常驻进程后生效。网页显示实际运行版本、待应用修改与重载结果，并提示是否延续工作上下文：修改人格、系统提示词、模型、账号或工具集会让工作上下文重新开始。
 - **系统提示词：** 保存时写入 `config.json` 旁的 `system-prompt.md`（不在 git 中），并设置 `systemPromptFile`；不设置时使用内置提示词。内置提示词在你保存之后有更新时，网页会提示。
 - **重启：** 把 `webui.service` 设为常驻进程的 systemd 用户服务名（例如 `qiuyue-digital-life.service`），就能在网页上启动、停止和重启它。重启可以等到没有思考和记忆整理在进行时再执行。
@@ -189,9 +213,9 @@ npm start -- webui --config config.json
 
 所有预装系统应用与已安装应用包均由 `config.json` 的四个顶层字段统一管理：`appsDirectory`（默认 `"apps"`）、`appsDataDirectory`（默认 `"data/apps"`）、`appReloadTimeoutMs`（默认 `120000`）与 `apps`。
 
-- **预装系统单例应用（`src/apps/`，4 个）：** `drawing`、`gallery`、`web-reader` 与 `web-search`（[ADR-0033](adr/0033-move-all-chat-apps-to-packages.md)）。
-- **可安装应用包（`packages/`）：** 聊天平台（`discord`、`telegram`、`snowluma`）与生活/媒体应用（`bilibili`、`xiaohongshu`、`music`、`voice-tts`），统一执行 `npm run app:install -- <id...>` 安装到 `apps/`（可用 `--list` 查看全部包，自定义目录加 `--dir <路径>`）。
-- **各平台接入指南与 SnowLuma 目录：** 平台配置、权限与媒体详情见 [`packages/discord/README.zh.md`](../packages/discord/README.zh.md)、[`packages/telegram/README.zh.md`](../packages/telegram/README.zh.md) 与 [`packages/snowluma/README.zh.md`](../packages/snowluma/README.zh.md)（包含 `snowluma` 独立 `@snowluma/sdk` 依赖及 `.qiuyue-cache/snowluma/` / `QIUYUE_SNOWLUMA_CATALOG` 本地目录同步说明；默认 `npm ci`、其他聊天平台以及离线 `models eval` 均不需要上述组件，见 [ADR-0032](adr/0032-extract-snowluma-as-optional-external-app.md) 与 [`THIRD_PARTY_NOTICES.md`](../THIRD_PARTY_NOTICES.md)）。
+- **预装系统单例应用（`src/apps/`，5 个）：** `drawing`、`gallery`、`web-reader`、`web-search` 与 `workspace`（[ADR-0033](adr/0033-move-all-chat-apps-to-packages.md)、[ADR-0034](adr/0034-digital-life-operating-system-architecture.md)）。
+- **可安装应用包（`packages/`）：** 聊天平台（`local-chat`、`discord`、`telegram`、`snowluma`）、生活/媒体应用（`bilibili`、`xiaohongshu`、`music`、`voice-tts`）与受控 MCP 桥接（`mcp-bridge`），可通过 `apps install|upgrade|remove|packages` 或 `npm run app:install -- <id...>` 管理（可用 `--list` 查看全部包，自定义目录加 `--dir <路径>`）。
+- **应用包指南与 SnowLuma 目录：** 接入配置、权限与媒体详情见 [`packages/local-chat/README.zh.md`](../packages/local-chat/README.zh.md)、[`packages/discord/README.zh.md`](../packages/discord/README.zh.md)、[`packages/telegram/README.zh.md`](../packages/telegram/README.zh.md)、[`packages/snowluma/README.zh.md`](../packages/snowluma/README.zh.md) 与 [`packages/mcp-bridge/README.zh.md`](../packages/mcp-bridge/README.zh.md)（包含 `snowluma` 独立 `@snowluma/sdk` 依赖及 `.qiuyue-cache/snowluma/` / `QIUYUE_SNOWLUMA_CATALOG` 本地目录同步说明；默认 `npm ci`、其他聊天平台以及离线 `models eval` 均不需要上述组件，见 [ADR-0032](adr/0032-extract-snowluma-as-optional-external-app.md) 与 [`THIRD_PARTY_NOTICES.md`](../THIRD_PARTY_NOTICES.md)）。
 - **离线迁移：** 使用旧版 `adapters`、`plugins`、`extensions`、`web`、`drawing` 或 `snowluma` 顶层键的安装，需先停止常驻进程和管理网页，使用 `npm run app:install -- <id...>` 安装旧配置引用到的聊天平台应用（`discord`、`telegram`、`snowluma`），用 `npm run dev -- apps migrate --dry-run --config config.json` 预览后执行 `npm run dev -- apps migrate --config config.json`（自动生成 `0600` 备份并完整保留 SQLite 历史），再启动新版。
 
 完整配置、工具命名、权限、App SDK v3 开发与[停机迁移说明](apps.zh.md#offline-migration)见[应用与账号说明](apps.zh.md)；B 站、小红书、音乐与歌词、语音合成以及内置多后端联网搜索的详细说明见[外部线上生活](online-life.zh.md)。

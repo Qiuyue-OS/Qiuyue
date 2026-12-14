@@ -6,9 +6,9 @@
 
 秋月 OS 将运行时职责划分为清晰的三层边界：
 
-1. **数字生命内核（`src/` 核心运行时）：** 提供平台中立的统一身份、长期记忆、连续感知、单一注意力调度、工作上下文、动作账本、会话策略与快照备份，不包含任何聊天或外部平台逻辑。
-2. **预装系统单例应用（`src/apps/`，4 个）：** `drawing`、`gallery`、`web-reader` 与 `web-search`——随 OS 预装、平台中立且可热重载的系统单例应用。
-3. **已安装应用包（`packages/` → `apps/`）：** 官方聊天应用包（`discord`、`telegram`、`snowluma`）、生活与媒体应用包（`bilibili`、`xiaohongshu`、`music`、`voice-tts`），以及安装到 `appsDirectory` 的任意自定义 App SDK v3 应用包。
+1. **数字生命内核（`src/` 核心运行时）：** 提供平台中立的统一身份、长期记忆、连续感知、单一注意力调度、内核任务监控、工作上下文、动作账本、配额、会话策略与生命快照 v2 备份/恢复，不包含任何聊天或外部平台逻辑。
+2. **预装系统单例应用（`src/apps/`，5 个）：** `drawing`、`gallery`、`web-reader`、`web-search` 与 `workspace`——随 OS 预装、平台中立且可热重载的系统单例应用。
+3. **已安装应用包（`packages/` → `apps/`）：** 官方聊天应用包（`local-chat`、`discord`、`telegram`、`snowluma`）、生活与媒体应用包（`bilibili`、`xiaohongshu`、`music`、`voice-tts`）、受控桥接应用包（`mcp-bridge`），以及安装到 `appsDirectory` 的任意自定义 App SDK v3 应用包。
 
 `src/apps/<appId>/` 中的预装系统应用与 `apps/<appId>/`（由 `appsDirectory` 配置）中由运营者安装的应用包遵循**完全相同的 App SDK v3 契约**，无任何特权区分：
 
@@ -30,7 +30,7 @@
 
 ## 内置预装应用
 
-秋月 OS 内核保持平台中立，`src/apps/` 下仅预装 **4** 个可热重载的系统单例应用（[ADR-0033](adr/0033-move-all-chat-apps-to-packages.md)）：
+秋月 OS 内核保持平台中立，`src/apps/` 下预装 **5** 个可热重载的系统单例应用（[ADR-0033](adr/0033-move-all-chat-apps-to-packages.md)、[ADR-0034](adr/0034-digital-life-operating-system-architecture.md)）：
 
 | 应用 ID | 分类 | 多实例 | 重载方式 | 默认启用 | 默认凭据 | 简介 |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -38,16 +38,19 @@
 | `gallery` | `creative` | 否 | `hot` | 是 | — | 持久化作品库（`search_drawings`、`view_drawing`、`update_drawing`）、语义/关键词检索与 `drawing:<uuid>` 媒体解析 |
 | `web-reader` | `utility` | 否 | `hot` | 是 | — | 带 SSRF 防护的公开网页正文 Markdown 提取（`read_webpage`），支持 `offset` 分页与正文配图提取 |
 | `web-search` | `utility` | 否 | `hot` | 是 | `DEEPSEEK_API_KEY` / 按后端默认 | 多后端公开联网检索（`search_web`），支持 DeepSeek、自建 SearXNG、Tavily、博查与 Brave Search |
+| `workspace` | `workspace` | 否 | `hot` | 是 | — | 隔离个人工作区（`workspace_list`、`workspace_read`、`workspace_write`、`workspace_delete`），存放 Markdown/文本/JSON/CSV 笔记、草稿与跨日追求资料，并暴露只读 WebUI `files` 视图 |
 
 - **`drawing`**（`defaultEnabled: false`）：提供 `imagen` 异步文生图（`/images/generations`）与参考图编辑/再创作（`/images/edits`，最多 5 张来自作品库或事件的参考图，支持可选 `aspect_ratio`/`size` 与 `transparent_background`）。使用 `tokenEnv`（默认 `MODEL_API_KEY`，可选回退 `settings.apiKeyEnv`）与 `settings`：`baseUrl`、`model`、`timeoutMs`（默认 `300000`）、`dir`（默认 `"data/drawings"`）。完成或失败的任务作为自源 `drawing` 事件进入队列，即使停用作品库工具也会写入作品目录。
 - **`gallery`**（`defaultEnabled: true`）：提供 `search_drawings`（只读、复盘可用）、`view_drawing`（只读、复盘可用，通过 `call.attachImageData` 直接附带本地图片字节）与 `update_drawing`（含 `reference: true` 角色/画风参考锚点标记），同时注册 `resolveMedia` / `mediaPreviewUrl` / `imageViewer` 解析永久 `drawing:<uuid>` 引用及带版本校验的运营管理操作（`update`、`delete`）。省略 `apps.gallery.settings.dir` 时，**`gallery` 自动继承 `apps.drawing.settings.dir`**（缺省回退 `data/drawings`）；停用 `drawing` 后仍可正常浏览、检索、查看和复用既有作品。
 - **`web-reader`**（`defaultEnabled: true`）：提供只读 `read_webpage`，经 SSRF 防护的 `publicFetch` 与 `@mozilla/readability` + `linkedom` + `turndown` 提取干净 Markdown，支持 `offset` 分页、纯文本/JSON 直读及可供 `view_event_image` 查看的去重正文图片 URL。设置项：`timeoutMs`（默认 `15000`）、`maxBytes`（默认 `2000000`）。
 - **`web-search`**（`defaultEnabled: true`）：提供只读 `search_web`，支持在 `settings.provider` 中切换 `"deepseek"`（默认）、`"searxng"`（自建 JSON API）、`"tavily"`、`"bocha"` 或 `"brave"`，并提供 `maxResults`（默认 `8`，上限 `20`）、可选 `language`、`timeoutMs`（`15000`）、`maxBytes`（`2000000`）、`requestGapMs`（`1000`）、`requestsPerDay`（`200`）与 `cooldownMs`（`900000`）限流冷却保护。`deepseek` 请求 `settings.searchUrl`（默认 `"https://api.deepseek.com/v1/tools/search"`），`searxng` 请求 `settings.baseUrl`（默认 `"http://127.0.0.1:8080"`，支持本机/内网地址且不跟随重定向），`tavily`/`bocha`/`brave` 固定请求官方 HTTPS 接口。凭据按 `tokenEnv` → `settings.searchKeyEnv` → 后端默认值（`DEEPSEEK_API_KEY` / `SEARXNG_API_KEY` / `TAVILY_API_KEY` / `BOCHA_API_KEY` / `BRAVE_API_KEY`）解析；自建 `searxng` 鉴权可选。缺少必需凭据时工具仍保持可见并在调用时返回缺省提示，`validate` 会在启用状态下给出警告。
+- **`workspace`**（`defaultEnabled: true`）：提供 `workspace_list`（只读、复盘可用）、`workspace_read`（只读、复盘可用，分页读取 UTF-8 文本并返回 `sourceId`）、`workspace_write`（支持 `overwrite` 与 `append`）与 `workspace_delete`（自动清理空子目录）。所有 `.md`、`.txt`、`.json`、`.csv` 文件严格隔离在 `data/apps/workspace/` 内（禁止符号链接、`..` 与点文件，最大路径深度 4，默认限额 `maxFileBytes: 131072`、`maxFiles: 500`、`maxTotalBytes: 20971520`），并声明只读 WebUI `files` 视图（`manage('view')` 与 `manage('read')`）。
 
 ### 规范会话与人物标识
 
 平台标识符一律使用字符串而非 JavaScript 整数。规范会话引用示例：
 
+- `local:default:private:main`
 - `discord:1234567890123456789:channel:987654321098765432`
 - `telegram:1000000002:private:1000000003`
 - `telegram:1000000002:thread:-100123%2F17`
@@ -57,53 +60,64 @@
 
 ## 可安装应用包（`packages/`）
 
-所有官方聊天平台应用与线上生活/媒体应用均对称存放在 `packages/` 下，全部面向 App SDK v3（`apiVersion: 3`），默认关闭（`defaultEnabled: false`），声明 `multiInstance: true`，仅导入公开 SDK 接口（及 Node 内置模块和包内隔离依赖），使用同一条命令安装到 `apps/`：
+所有官方聊天平台应用、线上生活/媒体应用与桥接应用均对称存放在 `packages/` 下，全部面向 App SDK v3（`apiVersion: 3`），默认关闭（`defaultEnabled: false`），声明 `multiInstance: true`，仅导入公开 SDK 接口（及 Node 内置模块和包内隔离依赖），可通过 OS 包管理器（`apps install`）或 `npm run app:install` 安装到 `apps/`：
 
 ```sh
+npm start -- apps packages --config config.json
+npm start -- apps install local-chat discord --config config.json
+# 同样支持本地目录、.tgz/.tar.gz 压缩包或 Git 地址：
+npm start -- apps install ./my-app https://example.com/app.git --dir /path/to/apps
+# 安装 packages/ 下官方包的快捷方式：
 npm run app:install -- --list
-npm run app:install -- <id...>
-# 指定自定义 appsDirectory：
-npm run app:install -- <id> --dir /path/to/apps
+npm run app:install -- <id...> [--dir /path/to/apps]
 ```
 
-`scripts/install-app.mjs` 会校验根目录构建依赖（`esbuild`），自动安装 `packages/<id>/` 中声明的独立依赖（包内提交了锁文件时使用 `npm ci`），在缺失本地接口目录时执行该包的 `sync` 脚本，构建 `output/apps/<id>/`，安全覆写 `<appsDir>/<id>/`（拒绝符号链接、清理旧产物、避免嵌套目录，同时保留 `node_modules/` 与 `.qiuyue-cache/`），并在部署产物声明运行时依赖时自动执行 `npm install --omit=dev`。`<appsDir>/<id>/` 中除上述两个目录外的内容都会被替换，因此当该目录已有内容却不是同一应用此前的安装，或与 `packages/<id>/`、构建输出目录重叠（例如 `--dir packages`、`--dir output/apps`）时，安装脚本会在构建前直接报错退出。
+`apps install` 与 `scripts/install-app.mjs` 均会离线静态校验 `app.json` 与 `catalog.json`（永不执行外部代码，[ADR-0020](adr/0020-a-management-page-apart-from-the-daemon.md)），在需要源码构建时检查根目录 `esbuild`，安装 `packages/<id>/` 声明的独立依赖（存在锁文件时使用 `npm ci`），缺失本地接口目录时自动执行 `sync`，安全覆写 `<appsDir>/<id>/`（拒绝符号链接、路径穿越、遮蔽内置 ID 及目录重叠，同时保留 `node_modules/` 与 `.qiuyue-cache/`），声明运行时依赖时执行 `npm install --omit=dev`，并将安装来源与确定性 SHA-256 完整性哈希写入 `<appsDir>/.qiuyue-apps.lock.json`（权限 `0600`）。
 
 ### 聊天平台应用
 
-三个聊天平台应用均声明 `category: "chat"`、`multiInstance: true`、`reload: "restart"` 与 `essential: true`：
+四个聊天平台应用均声明 `category: "chat"`、`multiInstance: true` 及标准消息能力 `provides: ["messaging.sendText", "messaging.sendLink", "messaging.sendMedia", "messaging.sendVoice"]`：
 
-| 应用 ID | 平台与传输方式 | 账号与默认凭据 | 接口目录与依赖 | 指南 |
-| --- | --- | --- | --- | --- |
-| `discord` | Discord Gateway v10 与 REST API v10（Node 内置 `fetch` / `WebSocket`） | `discord`（`^[1-9][0-9]{16,20}$`），`DISCORD_BOT_TOKEN` | 44 个原生 REST 操作（`packages/discord/catalog.json`，MIT）；无运行时 npm 依赖 | [`packages/discord/README.zh.md`](../packages/discord/README.zh.md) |
-| `telegram` | Telegram Bot API HTTP、multipart 上传与可选长轮询 | `telegram`（`^[1-9][0-9]{0,19}$`），`TELEGRAM_BOT_TOKEN` | `@grammyjs/types` 5.0.0 的全部 187 个 `ApiMethods`（`packages/telegram/catalog.json`，MIT；通过 `npm run sync:telegram` 重新生成）；无运行时 npm 依赖 | [`packages/telegram/README.zh.md`](../packages/telegram/README.zh.md) |
-| `snowluma` | QQ，通过 SnowLuma OneBot v11 正向 WebSocket（`ws://` / `wss://`） | `qq`（`^[1-9][0-9]{4,15}$`），`SNOWLUMA_TOKEN`（回环无鉴权服务可省略） | 本地同步目录 `.qiuyue-cache/snowluma/`（或 `QIUYUE_SNOWLUMA_CATALOG`）；独立 `@snowluma/sdk` 2.4.0 声明在 `packages/snowluma/package.json`（见 [`THIRD_PARTY_NOTICES.md`](../THIRD_PARTY_NOTICES.md)） | [`packages/snowluma/README.zh.md`](../packages/snowluma/README.zh.md) |
+| 应用 ID | 平台与传输方式 | 重载 / 关键 | 账号与默认凭据 | 接口目录与依赖 | 指南 |
+| --- | --- | --- | --- | --- | --- |
+| `local-chat` | 本地社交对话（CLI 与 WebUI `manage('send')` / `manage('view')`） | `hot` / `false` | `local`（`^[a-zA-Z0-9_-]{1,32}$`），`tokenOptional: true`（无需外部凭据） | 2 个原生操作（`send_message`、`list_messages`，MIT）与只读 WebUI `messages` 视图；无运行时 npm 依赖 | [`packages/local-chat/README.zh.md`](../packages/local-chat/README.zh.md) |
+| `discord` | Discord Gateway v10 与 REST API v10（Node 内置 `fetch` / `WebSocket`） | `restart` / `true` | `discord`（`^[1-9][0-9]{16,20}$`），`DISCORD_BOT_TOKEN` | 44 个原生 REST 操作（`packages/discord/catalog.json`，MIT）；无运行时 npm 依赖 | [`packages/discord/README.zh.md`](../packages/discord/README.zh.md) |
+| `telegram` | Telegram Bot API HTTP、multipart 上传与可选长轮询 | `restart` / `true` | `telegram`（`^[1-9][0-9]{0,19}$`），`TELEGRAM_BOT_TOKEN` | `@grammyjs/types` 5.0.0 的全部 187 个 `ApiMethods`（`packages/telegram/catalog.json`，MIT；通过 `npm run sync:telegram` 重新生成）；无运行时 npm 依赖 | [`packages/telegram/README.zh.md`](../packages/telegram/README.zh.md) |
+| `snowluma` | QQ，通过 SnowLuma OneBot v11 正向 WebSocket（`ws://` / `wss://`） | `restart` / `true` | `qq`（`^[1-9][0-9]{4,15}$`），`SNOWLUMA_TOKEN`（回环无鉴权服务可省略） | 本地同步目录 `.qiuyue-cache/snowluma/`（或 `QIUYUE_SNOWLUMA_CATALOG`）；独立 `@snowluma/sdk` 2.4.0 声明在 `packages/snowluma/package.json`（见 [`THIRD_PARTY_NOTICES.md`](../THIRD_PARTY_NOTICES.md)） | [`packages/snowluma/README.zh.md`](../packages/snowluma/README.zh.md) |
 
+- **`local-chat`：** 无需任何外部聊天平台账号即可在本地直接对话，将房间映射为规范私聊（`local:<accountId>:private:<roomId>`）。经 CLI（`apps manage <id> send`）或 WebUI **本地对话**抽屉发送的消息严格属于普通**社交请求**，绝非运行控制指令（[ADR-0003](adr/0003-separate-runtime-control-from-social-requests.md)）。支持 `drawing:<uuid>` / `voice:<uuid>` 媒体引用及跨应用能力分享。
 - **`discord`：** 启动时通过 `GET /users/@me` 与 Gateway `READY` 双重核验机器人身份。预先声明 16 个高频操作，其余操作通过 `find_tools` 按需加载（[ADR-0023](adr/0023-load-seldom-used-tools-on-demand.md)）。支持 `files: ["drawing:<uuid>"]` / `voice:<uuid>` multipart 上传及 Discord CDN 图片、音频、视频与 PDF 感知。
 - **`telegram`：** 启动时通过 `getMe` 核验身份。长轮询在推进已保存 offset 前先持久化每条更新，并与 `getUpdates`、`setWebhook`、`deleteWebhook`、`close`、`logOut` 串行化。下载媒体需启用 `getFile` 权限，含 Bot Token 的下载地址不会离开应用内部。支持本地 `{ "file", "filename", "contentType" }` 上传与 `drawing:<uuid>` 引用。
 - **`snowluma`：** 打包保持 `@snowluma/sdk` 为外部依赖（不内联源码）。按实例通过 `settings.features` 整合伴生能力（`{ "stickers": true, "faces": true, "qzoneShare": true }`，派生表情向量隔离保存在 `data/apps/<instanceId>/stickers.sqlite`），并附带只读 `<instanceId>__read_chat_file`（UTF-8 文本/代码附件，上限 256 KB）。`groups` 仅用于断线重连后补拉历史消息，不限制实时推送。
 
 ### 线上生活与媒体应用
 
-以下四个应用均声明 `multiInstance: true`、`reload: "hot"` 与 `essential: false`（无独立运行时 npm 依赖）：
+以下四个应用均声明 `multiInstance: true`、`reload: "hot"` 与 `essential: false`（无独立运行时 npm 依赖），通过 `requires` 消费标准 `messaging.*` 能力，并暴露声明式只读 WebUI `views`：
 
-| 应用 ID | 分类 | 账号 / 默认凭据 | Bare 操作名（运行时为 `<instanceId>__<op>`） |
-| --- | --- | --- | --- |
-| `bilibili` | `social` | `bilibili`（可选 `accountId`），`BILIBILI_COOKIE` | `browse`、`following`、`read`、`history`、`keep`、`like`、`share`（如 `bili_main__read`、`bili_alt__like`） |
-| `xiaohongshu` | `social` | `xiaohongshu`（可选 `accountId`），`XIAOHONGSHU_TOKEN` | `browse`、`read`、`history`、`keep`、`like`、`share`（如 `xhs_main__read`、`xhs_main__share`） |
-| `music` | `social` | —（自建网易云接口可选 `MUSIC_API_TOKEN`） | `search`、`read`、`history`、`keep`、`share`（如 `music_main__search`） |
-| `voice-tts` | `creative` | —（`VOICE_TTS_API_KEY`） | `speak`、`library`、`send`（如 `voice_main__speak`） |
+| 应用 ID | 分类 | 依赖能力 / WebUI 视图 | 账号 / 默认凭据 | Bare 操作名（运行时为 `<instanceId>__<op>`） |
+| --- | --- | --- | --- | --- |
+| `bilibili` | `social` | `messaging.sendLink` · `history`（`cards`） | `bilibili`（可选 `accountId`），`BILIBILI_COOKIE` | `browse`、`following`、`read`、`history`、`keep`、`like`、`share`（如 `bili_main__read`、`bili_alt__like`） |
+| `xiaohongshu` | `social` | `messaging.sendLink` · `history`（`cards`） | `xiaohongshu`（可选 `accountId`），`XIAOHONGSHU_TOKEN` | `browse`、`read`、`history`、`keep`、`like`、`share`（如 `xhs_main__read`、`xhs_main__share`） |
+| `music` | `social` | `messaging.sendLink` · `library`（`cards`） | —（自建网易云接口可选 `MUSIC_API_TOKEN`） | `search`、`read`、`history`、`keep`、`share`（如 `music_main__search`） |
+| `voice-tts` | `creative` | `messaging.sendVoice` · `library`（`audio`） | —（`VOICE_TTS_API_KEY`） | `speak`、`library`、`send`（如 `voice_main__speak`） |
 
 四个应用的详细配置、多账号示例、视频分段观看与运行行为见[外部线上生活](online-life.zh.md)。
+
+### 桥接应用
+
+| 应用 ID | 分类 | 传输与治理机制 | 权限 / WebUI 视图 | Bare 操作名（`<instanceId>__<op>`） | 指南 |
+| --- | --- | --- | --- | --- | --- |
+| `mcp-bridge` | `bridge` | Streamable HTTP JSON-RPC 2.0（SSE/会话、SSRF 与重定向防护）或无 Shell `stdio` 子进程；`reload: "hot"`、`essential: false`、内核 `ctx.quota('mcp_requests')`、ADR-0008 动作账本 | `permissions: { history: "none" }` · `tools`（`list`） | `list_tools`、`call_tool`、`list_resources`、`read_resource` | [`packages/mcp-bridge/README.zh.md`](../packages/mcp-bridge/README.zh.md) |
 
 ### 仅构建产物不安装（`npm run build:apps`）
 
 如需仅打包到 `output/apps/<id>/` 而不复制到 `apps/`：
 
 ```sh
-# 构建全部自包含应用包（不含独立 package.json 运行时依赖）：
+# 构建全部 8 个自包含应用包（discord、telegram、local-chat、bilibili、xiaohongshu、music、voice-tts、mcp-bridge）：
 npm run build:apps
 # 按 ID 显式构建指定包（包括含独立依赖的包）：
-npm run build:apps -- discord telegram snowluma bilibili
+npm run build:apps -- local-chat discord telegram snowluma mcp-bridge
 ```
 
 `packages/build.mjs` 会校验 `app.json`（`apiVersion: 3`）与 `catalog.json`，使用 esbuild 打包为 Node 24 ESM，并在存在 `LICENSE` 文件时一并复制；显式指定自带 `build.mjs` 的包（如 `packages/snowluma/build.mjs`）时会自动委托执行。手动复制到既有目录且避免嵌套时，请使用 `mkdir -p apps/<id> && cp -R output/apps/<id>/. apps/<id>/`（若产物 `package.json` 声明了 `dependencies`，再执行 `npm --prefix apps/<id> install --omit=dev`）。
@@ -168,8 +182,17 @@ npm run build:apps -- discord telegram snowluma bilibili
 
 - `id` 必须与目录名一致，匹配 `/^[a-z][a-z0-9-]{0,63}$/` 且不能为 `all`；外部应用不得遮蔽内置应用 ID。
 - `apiVersion` 必须为 `3`。
-- `category` 取值为 `"chat"`、`"social"`、`"creative"` 或 `"utility"`。
+- `category` 取值为 8 种 OS 分类之一：`"chat"`、`"social"`、`"creative"`、`"utility"`、`"embodiment"`、`"sense"`、`"workspace"` 或 `"bridge"`。
 - `catalogFile` 若设置，必须是应用目录内的安全相对路径（禁止 `..`、前导 `/`、反斜杠或符号链接）。
+- `provides` / `requires` 声明可选能力 ID，须匹配 `/^[a-z][a-zA-Z0-9._-]{0,63}$/`（如 `"messaging.sendLink"`、`"messaging.sendVoice"`）。
+- `permissions` 声明可选的最小权限边界，声明后由宿主在运行时强制执行：
+  - `network?: string[]`：限制 `ctx.http.fetch` / `ctx.http.fetchImage` 允许访问的目标主机（精确域名、`"*.domain.com"` 或 `"loopback"`）。
+  - `history?: "none" | "self"`：`"none"` 禁用 `ctx.history.*`；`"self"` 允许实例作用域内的只读历史查询。
+  - `peerCapabilities?: string[]`：限制可通过 `call.apps.invokeCapability` 调用的对端能力 ID。
+  - `credentials?: string[]`：限制 `ctx.credential(name)` 可读取的凭据变量名（实例自身的 `ctx.tokenEnv` 始终放行）。
+  - 省略 `permissions` 时保持向后兼容的非限制行为。
+- `views` 声明可选的静态只读 WebUI 视图（`{ id, title, titleZh?, description?, descriptionZh?, layout: "list" | "grid" | "audio" | "cards", manageCommand }`），通过 `GET /api/apps/:instanceId/view/:viewId` 渲染而永不在 `webui` 中执行应用代码（[ADR-0020](adr/0020-a-management-page-apart-from-the-daemon.md)）。
+- `defaultInstancePrefix` 为 WebUI 添加实例向导提供默认前缀建议（如 `"local"`、`"mcp"`）；`extraOperations` 声明由 `ctx.tool()` 注册的非目录操作名，供 `tools.allow`/`tools.deny` 离线校验。
 - `configSchema.properties` 中标注 `"credential": true` 的顶层字符串属性声明凭据**环境变量/键名**（绝不填密钥明文），供凭据自动发现与脱敏使用。
 - 加载时以静态 `app.json` 为准：若可执行模块同时声明了清单字段或 `traits`，必须与 `app.json` 一致。
 
@@ -180,7 +203,7 @@ npm run build:apps -- discord telegram snowluma bilibili
 | `multiInstance` | `boolean` | `false` | 为 `true` 时，`config.apps` 可声明任意数量具名实例，且**所有工具强制命名为 `<instanceId>__<op>`**；为 `false` 时，实例键名必须等于应用 ID，工具名不加前缀。 |
 | `reload` | `'hot' \| 'restart'` | `'hot'` | `'hot'` 允许通过 `apps reload` 在思考间隙热重载（[ADR-0021](adr/0021-reload-scoped-plugins-between-thoughts.md)）；`'restart'` 标记持有持久连接、长轮询或独占消费流的应用（`snowluma`、`telegram`、`discord`），拒绝热重载以避免新旧实例争抢事件流。 |
 | `essential` | `boolean` | 声明 `account` 且 `reload === 'restart'` 时默认 `true`，否则 `false` | 为 `true` 时，实例启动失败会干净中止常驻进程启动，避免在缺失主社交账号的情况下继续运行并意外重置工作上下文；为 `false` 时，启动错误隔离在该实例内。可在 `config.json` 按实例覆写 `essential`。 |
-| `account` | `{ platform, accountIdPattern?, required?, defaultTokenEnv? }` | `undefined` | 将实例绑定到外部平台身份。`required` 默认 `true`（`bilibili`、`xiaohongshu` 等支持匿名/登录双模的应用设为 `false`）。已启用实例填写 `accountId` 时，`${platform}:${accountId}` 全局必须唯一。 |
+| `account` | `{ platform, accountIdPattern?, required?, defaultTokenEnv?, tokenOptional? }` | `undefined` | 将实例绑定到外部或本地平台身份。`required` 默认 `true`（`bilibili`、`xiaohongshu` 等支持匿名/登录双模的应用设为 `false`）；`tokenOptional: true` 标记无需凭据的本地账号（如 `local-chat`）。已启用实例填写 `accountId` 时，`${platform}:${accountId}` 全局必须唯一。 |
 
 ### `catalog.json`
 
@@ -296,7 +319,8 @@ npm run build:apps -- discord telegram snowluma bilibili
         "timeoutMs": 15000,
         "maxBytes": 2000000
       }
-    }
+    },
+    "workspace": true
   }
 }
 ```
@@ -308,8 +332,8 @@ npm run build:apps -- discord telegram snowluma bilibili
   - **所有工具一律命名为 `<instanceId>__<op>`**，不存在单实例省略前缀的特例（因此日后增加第二个账号绝不会重命名第一个账号的工具或使工作上下文失效）。超长或含非标识符字符的原生操作名会确定性回退为 64 字符清洗/SHA-256 名称。
   - 示例：`qq_main__send_group_msg`、`qq_main__search_stickers`、`qq_main__view_face`、`qq_main__share_qzone_post`、`qq_main__read_chat_file`、`telegram_main__sendMessage`、`discord_main__createMessage`、`bili_main__read`、`bili_alt__like`、`xhs_main__share`、`music_main__search`、`voice_main__speak`。
 - **单例应用（`traits.multiInstance: false`）：**
-  - 实例键名必须等于应用 ID（`/^[a-z][a-z0-9-]{0,63}$/`），支持布尔简写（`"gallery": true`）。声明 `defaultEnabled: true` 的单例（`gallery`、`web-reader`、`web-search`）在未显式停用时自动按默认设置启用。
-  - 工具名不加前缀：`imagen`、`search_drawings`、`view_drawing`、`update_drawing`、`read_webpage`、`search_web`。
+  - 实例键名必须等于应用 ID（`/^[a-z][a-z0-9-]{0,63}$/`），支持布尔简写（`"gallery": true`、`"workspace": true`）。声明 `defaultEnabled: true` 的单例（`gallery`、`web-reader`、`web-search`、`workspace`）在未显式停用时自动按默认设置启用。
+  - 工具名不加前缀：`imagen`、`search_drawings`、`view_drawing`、`update_drawing`、`read_webpage`、`search_web`、`workspace_list`、`workspace_read`、`workspace_write`、`workspace_delete`。
 
 ### 操作权限（`tools.allow` 与 `tools.deny`）
 
@@ -409,6 +433,8 @@ export default defineApp({
 | `ctx.storage.get(key, fallback?)`、`set(key, value)` | 作用域隔离在 `app:<instanceId>:*` 的 SQLite JSON 状态，跨重载与停用保留（写入需在激活后进行） |
 | `ctx.tool(tool)` | 注册自定义工具；`traits.multiInstance` 为 `true` 时，bare `name` 自动加上 `<instanceId>__` 前缀 |
 | `ctx.catalog(catalog)` | 注册完整原生操作目录（`version`、`source?`、`actions`、`frequent?`、`staleActions?`、`endsThoughtActions?`、`promptNotes?`、`execute`、`conversation?`） |
+| `ctx.capability(name, handler)` | 注册与 `manifest.provides` 对应的声明式跨应用能力处理器（`description?`、`allowed?(permissions)`、`chatTarget?(args)`、`execute(args, call)`，如 `messaging.sendText`、`messaging.sendLink`、`messaging.sendMedia`、`messaging.sendVoice`） |
+| `ctx.quota(name, options)` | 获取基于 `ctx.storage`（`__quota:<name>`）的内核托管持久配额句柄，支持滚动 `limit`/`windowMs`、可选 `minGapMs` 与 `cooldownMs`（`check`、`consume`、`cooldown`、`status`） |
 | `ctx.activity(activity)` | 注册生活唤醒活动与可选稳定指令 `instructions`（多实例应用中的 bare 工具名会自动补齐实例前缀） |
 | `ctx.promptNote(note)` | 实例启用期间向系统提示词追加简短平台/协议说明 |
 | `ctx.publish(event)` | 发布环境事件：传入 `origin: 'self' \| 'external'` 生成应用作用域观察（`app:<instanceId>:<kind>`），或在绑定账号的实例上省略 `origin` 发布规范平台事件（`message`、`notice:*`、`request:*` 等） |
@@ -419,8 +445,8 @@ export default defineApp({
 | `ctx.recordFormatter(formatter)` | 格式化该平台的规范聊天记录行。时间用 `recordDay(at, context.timeZone)` 与 `recordClock(at, context.timeZone)` 书写，时区参数必填 |
 | `ctx.encodeMedia(encoder)` | 将解析后的本地媒体资产（`AppMediaAsset`）编码为平台上传载荷（如 multipart 对象或 `base64://` URI） |
 | `ctx.resolveMedia(resolver)` | 在外发参数中展开应用自有的媒体引用（如 `drawing:<uuid>` 或 `voice:<uuid>`），同时在动作回执中保留简短引用 |
-| `ctx.imageViewer`、`ctx.mediaPreviewUrl`、`ctx.emojiNames`、`ctx.actionCaption`、`ctx.manage` | 折叠图片查看器、浏览器预览地址、平台表情名称、聊天记录动作摘要及仅限运营者调用的 `apps manage` 维护钩子 |
-| `ctx.onStart`、`ctx.every`、`ctx.background`、`ctx.onDispose` | 宿主托管生命周期钩子：激活排空后执行一次 `onStart`、`every` 执行不重叠周期任务、`background` 跟踪带 `AbortSignal` 的异步任务、`onDispose` 按逆序等待清理完成 |
+| `ctx.imageViewer`、`ctx.mediaPreviewUrl`、`ctx.emojiNames`、`ctx.actionCaption`、`ctx.manage` | 折叠图片查看器、浏览器预览地址、平台表情名称、聊天记录动作摘要及仅限运营者调用的 `apps manage` 维护钩子（含供静态 `manifest.views` 调用的只读 `manage('view', args)`，返回 `{ items, total }`） |
+| `ctx.onStart`、`ctx.every`、`ctx.background`、`ctx.onDispose` | 宿主托管生命周期钩子：激活排空后执行一次 `onStart`、`every(ms, work, label?)` 执行不重叠周期任务、`background(work, label?)` 跟踪带 `AbortSignal` 的异步任务（可在 `apps jobs` 与 `tasks` 中观测）、`onDispose` 按逆序等待清理完成 |
 
 ### 工具执行（`AppTool` 与 `AppCall`）
 
@@ -438,15 +464,18 @@ export default defineApp({
 - `await call.attachImages(sourceId, urls)`：随 JSON 结果一并下载并附上图片块；每个 URL 必须出现在同次调用 `call.record` 保存的载荷中。宿主强制执行 SSRF 检查、MIME 校验、单图 5 MB、总计 12 MB 及单次最多 `min(limits.maxImages, 20)` 张限制，返回 `{ attached, failed, omitted }`。
 - `call.attachImageData(label, { data, mimeType })`：直接向工具结果附加本地二进制图片块，无需将数 MB Base64 序列化进 JSON 文本（供 `gallery` 的 `view_drawing` 与 `snowluma` 的 `view_face` 使用）。
 - `call.action(kind, args, dispatch)`：在发出外部写操作前先写入动作账本，统一执行每小时动作限额与去重，返回 `{ outcome: { id, status, result }, reused }`。
-- **跨实例调用（`call.apps.*`）**—— 零内置/外部区分地发现并调用对端实例：
+- **跨实例调用与能力协议（`call.apps.*`）**—— 零内置/外部区分地发现并调用对端实例：
   - `call.apps.list(filter?)`（`{ platform?, appId? }`）→ `readonly AppInstanceInfo[]`（`instanceId`、`appId`、`platform?`、`accountId?`）
   - `call.apps.allowed(instanceId, operation)` → `boolean`
   - `call.apps.chatTarget(instanceId, operation, args)` → 对端实例自身操作在这组参数下指向的 `{ instance, type, id }`，无法判断时为 `undefined`。只有聊天应用知道某个 Discord 频道 ID 其实是私信、某个 Telegram `@别名` 对应哪个会话
+  - `call.apps.providers(capability)` → `readonly AppCapabilityProviderInfo[]`，返回已启用且在运营者 `tools.allow`/`deny` 下允许提供该能力的对端实例列表
+  - `call.apps.capabilityTarget(instanceId, capability, args)` → 对端能力提供者通过 `chatTarget(args)` 解析出的目标会话 `{ instance, type, id }`
+  - `call.apps.invokeCapability(instanceId, capability, args, options?)` → 按能力 ID 调用对端实例的 `ctx.capability(...)` 处理器，自动校验调用方 `permissions.peerCapabilities`、在派发前执行 [ADR-0030](adr/0030-conversation-action-policies-and-ignored-actors.md) `observe-only` 策略检查并记入共享 [ADR-0008](adr/0008-preserve-unknown-action-outcomes.md) 动作账本（供 `bilibili`、`xiaohongshu`、`music` 与 `voice-tts` 向任意放行聊天应用含 `local-chat`、`discord`、`telegram`、`snowluma` 分享）
   - `call.apps.query(instanceId, operation, args)` → 在运营者权限下调用对端只读查询
   - `call.apps.action(instanceId, operation, args)` → 调用对端写操作并记入动作账本
-  - `call.apps.perform(kind, args, run, options?)` → 以稳定 `args` 记录单条组合动作，允许 `run(dispatch, signal)` 先执行查询准备并最多派发一次对端写操作（可选 `{ target?: UserChatTarget }`）。由 `bilibili`、`xiaohongshu`、`music`、`voice-tts` 及 `snowluma` 的 `share_qzone_post` 共用。
+  - `call.apps.perform(kind, args, run, options?)` → 以稳定 `args` 记录单条组合动作，允许 `run(dispatch, signal)` 先执行查询准备并最多派发一次对端写操作（可选 `{ target?: UserChatTarget }`）。
 
-经 `call.apps.action` 或 `call.apps.perform` 派发的写操作，会按目标实例解析出的会话对照 `policies.conversations` 检查：`observe-only` 会话在派发前即被拒绝，动作记为 `failed`，与调用方工具声明的 `chatTarget` 无关（[ADR-0030](adr/0030-conversation-action-policies-and-ignored-actors.md)）。
+经 `call.apps.action`、`call.apps.perform` 或 `call.apps.invokeCapability` 派发的写操作，会按目标实例解析出的会话对照 `policies.conversations` 检查：`observe-only` 会话在派发前即被拒绝，动作记为 `failed`，与调用方工具声明的 `chatTarget` 无关（[ADR-0030](adr/0030-conversation-action-policies-and-ignored-actors.md)）。
 
 ### 保留未知动作结果（ADR-0008）
 
@@ -509,17 +538,27 @@ export default defineApp({
 
 ```sh
 npm start -- validate --config config.json
+npm start -- apps packages --config config.json
+npm start -- apps install local-chat discord --config config.json
+npm start -- apps upgrade all --config config.json
+npm start -- apps remove local-chat --config config.json
 npm start -- apps list --config config.json
 npm start -- apps status --config config.json
+npm start -- apps jobs --config config.json
 npm start -- apps reload clock --config config.json
 npm start -- apps reload all --config config.json
 ```
 
-- **`validate`**：离线校验配置、所有已启用内置与外部应用（`settings` 与 `configSchema`、`accountIdPattern`、`tools.allow`/`deny` 与 `catalog.json`、全局账号唯一性、凭据）、模型与预算，不建立网络连接、不执行外部代码。
+- **`validate`**：离线校验配置、所有已启用内置与外部应用（`settings` 与 `configSchema`、`accountIdPattern`、`tools.allow`/`deny` 与 `catalog.json`、`provides`/`requires`、`permissions`、`views`、全局账号唯一性、凭据）、模型与预算，不建立网络连接、不执行外部代码。
+- **`apps packages [--dir <目录>]`**：静态列出 `appsDirectory` 中已安装应用包（合并 `.qiuyue-apps.lock.json` 来源记录与 SHA-256 `integrityOk` 校验结果）及 `packages/` 下全部官方可安装包。
+- **`apps install <来源...> [--dir <目录>] [--allow-missing-catalog]`**：支持从官方包 ID、本地目录、`.tgz`/`.tar.gz` 压缩包（拦截路径穿越与符号链接）或 Git 地址安装一个或多个应用包，并写入 `.qiuyue-apps.lock.json`（权限 `0600`）。
+- **`apps upgrade [ID...|all] [--dir <目录>] [--allow-missing-catalog]`**：按锁文件记录的来源升级指定或全部已安装包（对锁文件之前的官方包自动回退到 `packages/<id>`）。
+- **`apps remove <ID> [--dir <目录>] [--force]`**：删除 `<appsDir>/<ID>/` 下的包代码并更新锁文件（若 `config.json` 中仍有已启用实例引用该应用，未传 `--force` 时会拒绝卸载）；绝不删除 `data/apps/<instanceId>/` 或 SQLite 历史。
 - **`apps list`**：列出所有已配置、运行中、已停用或异常的实例，包含来源（`builtin`/`external`）、版本、分类、`reload` 模式、`restartRequired`、`essential`、绑定账号、待生效修改与错误信息。
 - **`apps status`**：完整管理器快照，包含实例状态、已发现应用包、注册表诊断、待重启实例与 `lastReload`。
+- **`apps jobs`**：查看各应用运行中与定时调度的后台任务（`background` / `every`），含执行次数、失败次数、起止时间与最近错误。
 - **`apps reload [instanceId|all]`**：在思考间隙热重载指定 `reload: "hot"` 实例（或全部可热重载实例），失败时以非零退出码返回；若目标是 `reload: "restart"` 实例则返回 `status: "restart_required"` 而不中断连接；`apps reload all` 会重载全部可热重载实例，并在 `skippedRestartRequired` 中列出有改动的需重启实例。
-- 其他控制套接字子命令（`apps prompts`、`apps notes`、`apps manage <instanceId> <command> [json]`）供 WebUI 提示词预览与内置运营维护操作（如作品库带版本校验的 `update` / `delete`）使用。
+- 其他控制套接字子命令（`apps prompts`、`apps notes`、`apps manage <instanceId> <command> [json]`）供 WebUI 提示词预览、声明式只读视图（`view`）、本地对话发送（`send`）及内置运营维护操作（如作品库带版本校验的 `update` / `delete`、工作区 `read`）使用。
 
 ### 热重载生命周期
 
@@ -621,8 +660,9 @@ npm start -- validate --config config.json
 
 独立于主进程的管理界面（`npm start -- webui --config config.json`）通过统一的**「应用与账号」（Apps）**页面管理全部预装系统应用与已安装应用包：
 
-- **离线安全接口（[ADR-0020](adr/0020-a-management-page-apart-from-the-daemon.md)）：** 基于 `GET /api/apps`（汇总全部内置应用、`appsDirectory` 已发现包、已配置实例与实时运行态）、`GET /api/apps/:appId/catalog`（内置与外部统一的静态目录读取接口）与 `POST /api/apps/reload`，WebUI 永不 import 或执行外部 `index.mjs` 代码。
-- **分类筛选与实例卡片：** 支持按**全部 / 聊天 / 线上生活 / 创作 / 工具**筛选，查看每个实例的实时状态、`可热重载` / `需重启生效` 标签、绑定账号、待生效改动与错误信息，通过 Schema 自动生成的表单修改设置并一键热重载单个或全部实例。
-- **「+ 添加实例」向导：** 选择任意多实例应用（`snowluma`、`telegram`、`discord`、`bilibili`、`xiaohongshu`、`music`、`voice-tts` 或自定义外部应用），填写实例 ID、可选 `accountId` 与 `tokenEnv`，并根据 `app.json` 的 `configSchema` 动态填写设置。
-- **跨平台统一「接口权限」面板：** QQ、Telegram、Discord、B 站、小红书、音乐与歌词、自定义语音合成及任意带 `catalog.json` 的应用共用同一套权限面板，支持按分类、只读属性、关键词筛选及批量允许/禁用。
+- **离线安全接口（[ADR-0020](adr/0020-a-management-page-apart-from-the-daemon.md)）：** 基于 `GET /api/apps`（汇总全部内置应用、`appsDirectory` 已发现包及其静态 `provides`/`requires`/`permissions`/`views`、已配置实例与实时运行态）、`GET /api/apps/:appId/catalog`（内置与外部统一的静态目录读取接口）、`GET /api/apps/:instanceId/view/:viewId`（按清单锁定只读视图，仅透传白名单查询参数给 `apps manage`）、`POST /api/apps/:instanceId/local-chat`（面向已启用 `local-chat` 实例的鉴权同源社交发送接口，严格遵守 ADR-0003）与 `POST /api/apps/reload`，WebUI 永不 import 或执行外部 `index.mjs` 代码。
+- **8 分类筛选、能力/权限徽章与实例卡片：** 支持按**全部 / 聊天 / 线上生活 / 创作 / 工具 / 工作区 / 具身 / 感知 / 桥接**筛选，查看每个实例的实时状态、`可热重载` / `需重启生效` 标签、绑定账号、声明的 `provides`/`requires` 能力与 `permissions`、待生效改动与错误信息，通过 Schema 自动生成的表单修改设置并一键热重载单个或全部实例。
+- **声明式应用视图弹窗与本地对话抽屉：** 声明了静态 `views` 的运行中实例（如 `workspace`、`local-chat`、`mcp-bridge`、`bilibili`、`xiaohongshu`、`music` 与 `voice-tts`）提供「查看内容」按钮，安全渲染 `list`、`cards`、`grid` 或 `audio` 视图并支持搜索刷新；对 `local-chat` 实例额外内嵌显式标注为普通社交通道（非运行控制）的本地对话输入框。
+- **「+ 添加实例」向导：** 选择任意多实例应用（`local-chat`、`snowluma`、`telegram`、`discord`、`bilibili`、`xiaohongshu`、`music`、`voice-tts`、`mcp-bridge` 或自定义外部应用），填写实例 ID、可选 `accountId` 与 `tokenEnv`，并根据 `app.json` 的 `configSchema` 动态填写设置。
+- **跨平台统一「接口权限」面板：** 本地对话、QQ、Telegram、Discord、B 站、小红书、音乐与歌词、自定义语音合成、MCP Bridge 及任意带 `catalog.json` 的应用共用同一套权限面板，支持按分类、只读属性、关键词筛选及批量允许/禁用。
 - **凭据自动聚合：** 「模型与凭据」页自动从所有已配置实例的 `tokenEnv`、`traits.account.defaultTokenEnv` 及 `credential: true` Schema 字段收集凭据引用，无需针对特定平台硬编码。

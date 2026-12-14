@@ -34,25 +34,25 @@ We formalize Qiuyue as a **local-first Digital Life Operating System (`Qiuyue OS
 ```mermaid
 flowchart LR
   subgraph Apps["App Layer (User Space)"]
-    SYS["System Singletons (src/apps/): drawing · gallery · web-reader · web-search"]
-    PKG["Installed Packages (apps/): chat · social · creative · utility"]
+    SYS["System Singletons (src/apps/): drawing · gallery · web-reader · web-search · workspace"]
+    PKG["Installed Packages (apps/): chat · social · creative · utility · bridge · workspace · sense · embodiment"]
   end
 
   subgraph Kernel["Digital Life Kernel"]
     ID["Unified Identity & Person Links"]
     MEM["Evidence-Backed Memory & Recall"]
-    SCHED["Single-Attention Cognitive Scheduler"]
+    SCHED["Single-Attention Scheduler & Task Inspector"]
     CTX["Working Context & Multi-Model Routing"]
-    ACT["Action Ledger (ADR-0008) & Policies (ADR-0030)"]
-    SNAP["Life Snapshot Backup & Restore"]
+    ACT["Action Ledger (ADR-0008), Quotas & Policies (ADR-0030)"]
+    SNAP["Life Snapshot v2 Backup & Restore"]
   end
 
   subgraph Shell["Management Shell (Control Plane)"]
     UI["Process-Isolated WebUI (ADR-0020) · Live TUI · Local Control CLI"]
   end
 
-  Apps <-->|"App SDK v3 (Events, Media, Tools, Actions)"| Kernel
-  Shell -->|"Control Socket & Read-Only Views (ADR-0003)"| Kernel
+  Apps <-->|"App SDK v3 (Capabilities, Permissions, Events, Media, Actions)"| Kernel
+  Shell -->|"Control Socket, Declarative Views & Read-Only DB (ADR-0003)"| Kernel
 ```
 
 #### Layer 1 — Digital Life Kernel (`src/` core runtime)
@@ -64,43 +64,49 @@ The kernel owns the persistent cognitive and safety invariants of the digital li
 - **Single-attention cognitive scheduler:** Continuous non-blocking event perception, debouncing, engaged-conversation preemption and boundary steering, self-directed wake-ups, free-time wakes, and rest with optional conditional watch cues ([ADR-0002](0002-single-attention-with-continuous-perception.md), [ADR-0014](0014-pursuits-and-a-life-wake-that-sees-its-own-days.md), [ADR-0015](0015-offer-free-time-when-chats-go-quiet-and-let-rest-be-chosen.md), [ADR-0016](0016-hold-group-chat-while-resting.md)).
 - **Working-context continuity & multi-model routing:** Persisted working context across restarts and model handoffs, background prefix compaction, independent model assignments for primary thinking, memory review, and compaction, native multimodal perception, and deferred on-demand tool loading ([ADR-0004](0004-persist-continuity-beyond-model-context.md), [ADR-0023](0023-load-seldom-used-tools-on-demand.md), [ADR-0024](0024-keep-what-happened-in-the-working-context.md), [ADR-0029](0029-let-a-model-hear-and-watch-what-it-can-and-fold-it-like-an-image.md)).
 - **Action ledger & unknown-outcome guarantees:** Shared hourly budgets, deduplication, and strict `success` / `failed` / `unknown` outcome preservation so timeouts, cancellations, or restarts never trigger blind retries of external actions ([ADR-0008](0008-preserve-unknown-action-outcomes.md)).
-- **Operator conversation policies:** Per-conversation `normal`, `addressed-only`, and `observe-only` boundaries plus `ignoredActors`, enforcing dispatch and outgoing-action limits while keeping unified event perception intact ([ADR-0030](0030-conversation-action-policies-and-ignored-actors.md)).
-- **Life Snapshot backup & restore:** Consistent, integrity-verified snapshots of the digital life's full local state—SQLite life database (`VACUUM INTO`), configuration, persona, custom system prompt, gallery drawings, per-instance app data (`appsDataDirectory`, including WAL-safe SQLite backups), and a static inventory of installed apps—strictly excluding `credentialsFile` and secret values, paired with lease-checked offline restoration.
+- **Operator conversation policies:** Per-conversation `normal`, `addressed-only`, and `observe-only` boundaries plus `ignoredActors`, enforcing dispatch and outgoing-action limits (including cross-app capability invocations) while keeping unified event perception intact ([ADR-0030](0030-conversation-action-policies-and-ignored-actors.md)).
+- **Kernel task inspection, app telemetry, and embodiment stream:** Structured inspection and cancellation of active kernel tasks (`thought`, `review`, `compaction`), per-App background/periodic job tracking (`apps jobs`), per-instance health reporting in `health`, kernel-managed persistent quotas (`ctx.quota`), and normalized embodiment lifecycle telemetry (`idle` | `thinking` | `acting` | `resting` | `paused` | `reviewing`) over the live monitor stream.
+- **Life Snapshot backup & restore:** Consistent, integrity-verified snapshots (Snapshot v2) of the digital life's full local state—SQLite life database (`VACUUM INTO`), configuration, persona, custom system prompt, gallery drawings, per-instance app data (`appsDataDirectory`, including WAL-safe SQLite backups), and a static inventory of installed apps—strictly excluding `credentialsFile` and secret values, paired with lease-checked offline inspection (`backup inspect`) and restoration (`restore`).
 
 #### Layer 2 — App Layer (User Space)
 
-Everything that connects the digital life to external worlds or provides domain capabilities lives in user space above the kernel:
+Everything that connects the digital life to external worlds or provides domain capabilities lives in user space above the kernel across eight `AppCategory` values (`chat`, `social`, `creative`, `utility`, `embodiment`, `sense`, `workspace`, `bridge`):
 
-- **Uniform zero-privilege-gap App SDK v3 contract ([ADR-0031](0031-unify-adapters-and-plugins-as-apps.md), [ADR-0033](0033-move-all-chat-apps-to-packages.md)):** The 4 platform-neutral pre-installed system singletons (`drawing`, `gallery`, `web-reader`, `web-search` in `src/apps/`) and all operator-installed external packages (`packages/` → `apps/`, including chat apps `discord`, `telegram`, `snowluma`, online-life/media apps `bilibili`, `xiaohongshu`, `music`, `voice-tts`, and custom third-party apps) implement the exact same static manifest (`app.json`, `apiVersion: 3`), optional `catalog.json`, and `AppDefinition` contract with no privilege distinction.
-- **Strict per-instance isolation:** Multi-instance apps enforce `<instanceId>__<op>` tool namespacing, global `${platform}:${accountId}` uniqueness, isolated SQLite storage (`app:<instanceId>:*`), isolated data directories (`data/apps/<instanceId>/`), per-instance credentials (`tokenEnv`), per-instance `tools.allow`/`tools.deny` permissions, and between-thought hot reload for `traits.reload: "hot"` apps ([ADR-0021](0021-reload-scoped-plugins-between-thoughts.md)).
-- **Package management:** Multi-source installation (first-party packages, local directories, archives, Git URLs), static manifest/catalog validation prior to installation, lockfile provenance and SHA-256 integrity verification, upgrades, and non-destructive uninstallation that removes only package code under `apps/<appId>/` while preserving `data/apps/<instanceId>/` and SQLite history.
-- **Planned user-space extensions (subsequent waves):**
-  - *Declarative capability protocols (`provides`/`requires`)* so apps discover and invoke cross-app capabilities by typed protocol rather than hardcoding peer platform or operation names.
-  - *Least-privilege manifest permissions* declared statically in `app.json` (scoping network, filesystem, history, and cross-app access) so offline validation and the WebUI can audit app capabilities without executing app code.
+- **Uniform zero-privilege-gap App SDK v3 contract ([ADR-0031](0031-unify-adapters-and-plugins-as-apps.md), [ADR-0033](0033-move-all-chat-apps-to-packages.md)):** The 5 platform-neutral pre-installed system singletons (`drawing`, `gallery`, `web-reader`, `web-search`, and `workspace` in `src/apps/`) and all operator-installed external packages (`packages/` → `apps/`, including chat apps `discord`, `telegram`, `snowluma`, `local-chat`, online-life/media apps `bilibili`, `xiaohongshu`, `music`, `voice-tts`, governed bridge `mcp-bridge`, and custom third-party apps) implement the exact same static manifest (`app.json`, `apiVersion: 3`), optional `catalog.json`, and `AppDefinition` contract with no privilege distinction.
+- **Strict per-instance isolation:** Multi-instance apps enforce `<instanceId>__<op>` tool namespacing, global `${platform}:${accountId}` uniqueness, isolated SQLite storage (`app:<instanceId>:*`), isolated data directories (`data/apps/<instanceId>/`), per-instance credentials (`tokenEnv`, or `tokenOptional: true` for credential-free local apps), per-instance `tools.allow`/`tools.deny` permissions, and between-thought hot reload for `traits.reload: "hot"` apps ([ADR-0021](0021-reload-scoped-plugins-between-thoughts.md)).
+- **Declarative capability protocols (`provides`/`requires`):** Apps declare standard capability IDs in `app.json`, register handlers via `ctx.capability(...)`, and discover/invoke peer capabilities via `call.apps.providers(...)` and `call.apps.invokeCapability(...)` (for example `messaging.sendText`, `messaging.sendLink`, `messaging.sendMedia`, and `messaging.sendVoice` across all four chat apps), enforcing `permissions.peerCapabilities`, [ADR-0030](0030-conversation-action-policies-and-ignored-actors.md) policies before dispatch, and the shared [ADR-0008](0008-preserve-unknown-action-outcomes.md) action ledger.
+- **Least-privilege manifest `permissions`:** Optional static permission declarations in `app.json` (`network`, `history`, `peerCapabilities`, `credentials`) are audited offline by `validate`/WebUI and enforced at runtime on `ctx.http`, `ctx.history`, `call.apps.invokeCapability`, and `ctx.credential` (omitting `permissions` preserves backward-compatible behavior).
+- **Declarative read-only WebUI `views`:** Apps declare static `views` (`list` | `grid` | `audio` | `cards`) bound to read-only `ctx.manage('view', ...)` handlers so the management shell renders app content safely without ever executing external app code in the WebUI process.
+- **Package management:** Multi-source installation (`apps install` from first-party package IDs, local directories, `.tgz`/`.tar.gz` archives, or Git URLs, alongside `npm run app:install`), static manifest/catalog validation prior to installation, `.qiuyue-apps.lock.json` provenance and SHA-256 integrity verification (`apps packages`), upgrades (`apps upgrade`), and non-destructive uninstallation (`apps remove`) that deletes only package code under `apps/<appId>/` while preserving `data/apps/<instanceId>/` and SQLite history.
 
 #### Layer 3 — Management Shell (Control Plane)
 
 All operator control lives in a dedicated local control plane strictly separated from social requests ([ADR-0003](0003-separate-runtime-control-from-social-requests.md)):
 
-- **Process-isolated WebUI ([ADR-0020](0020-a-management-page-apart-from-the-daemon.md)):** Runs apart from the daemon, stays available across daemon restarts or config errors, inspects only static `app.json` and `catalog.json` files (never importing or executing external app code), never writes `life.sqlite` directly, and talks to the daemon strictly over the local control socket and read-only DB views.
+- **Process-isolated WebUI ([ADR-0020](0020-a-management-page-apart-from-the-daemon.md)):** Runs apart from the daemon, stays available across daemon restarts or config errors, inspects only static `app.json` and `catalog.json` files (never importing or executing external app code), never writes `life.sqlite` directly, and talks to the daemon strictly over the local control socket and read-only DB views. Renders capability/permission badges, declarative read-only App views (`GET /api/apps/:instanceId/view/:viewId`), an explicit ADR-0003 social bridge for `local-chat` (`POST /api/apps/:instanceId/local-chat`), the Kernel Tasks & App Health diagnostics panels (`GET /api/tasks`, `POST /api/tasks/cancel`, `GET /api/health`), Life Snapshot v2 backup summaries, and live embodiment phase badges.
 - **Live TUI:** Conversation-first live terminal workbench that attaches to and detaches from the daemon without stopping it.
-- **Local control-socket CLI:** Scriptable administrative commands (`validate`, `run`, `status`, `health`, `backup`, `apps`, `pause`/`resume`, `life`, `memory`, `person`, `models`, `replay`) enforcing the same control boundary and credential separation.
+- **Local control-socket CLI:** Scriptable administrative commands (`validate`, `run`, `status`, `logs`, `health`, `tasks`, `backup`, `backup inspect`, `restore`, `apps install|upgrade|remove|packages|list|status|jobs|reload|migrate`, `pause`/`resume`, `life`, `memory`, `person`, `models`, `replay`) enforcing the same control boundary and credential separation.
 
-### 3. Phased Evolution (Wave 1 vs. Subsequent Waves)
+### 3. Phased Evolution (Waves 1–3 Implemented)
 
-Qiuyue OS evolves incrementally without breaking existing installations or misrepresenting planned features as shipped:
+Qiuyue OS rolled out incrementally across three waves without breaking existing installations:
 
-- **Wave 1 (Foundations):**
-  - Establish Qiuyue OS architecture, glossary definitions (`Kernel`, `Life Snapshot`, refined `Operator` and `App`), and aligned English/Chinese documentation.
-  - Decouple OS branding (`Qiuyue OS`) from the resident digital life's display name (`identity.name`) across configuration, WebUI, and TUI, and remove residual platform-specific hints from core prompts and tools.
-  - Upgrade backups to **Life Snapshot v2** (`appsDataDirectory` WAL-safe backup, static `installedApps` inventory, strict `credentialsFile` exclusion) alongside a safe offline `inspectBackup`/`restoreBackup` engine.
-  - Build the **App Package Manager** foundation (`src/app-pkg.ts` + `.qiuyue-apps.lock.json` provenance and SHA-256 integrity tracking, multi-source install, upgrade, and safe non-destructive removal) while preserving `npm run app:install` compatibility.
-- **Subsequent Waves (Planned — not yet shipped in Wave 1):**
-  - Declarative capability protocols (`provides`/`requires`) in `app.json` and `AppSDK`.
-  - Least-privilege manifest permission declarations and runtime enforcement.
-  - First-party `local-chat` app (direct local interaction without an external chat platform), MCP bridge app(s), and declarative schema-driven WebUI views (preserving [ADR-0020](0020-a-management-page-apart-from-the-daemon.md) zero external code execution in `webui`).
+- **Wave 1 — OS Foundations:**
+  - Formalized Qiuyue OS architecture (ADR-0034), glossary definitions (`Kernel`, `Life Snapshot`, refined `Operator` and `App`), and aligned English/Chinese documentation.
+  - Decoupled OS branding (`Qiuyue OS`) from the resident digital life's display name (`identity.name`) across configuration, WebUI, and TUI, and removed residual platform-specific hints from core prompts and tools.
+  - Upgraded backups to **Life Snapshot v2** (`appsDataDirectory` WAL-safe backup, static `installedApps` inventory, strict `credentialsFile` exclusion) with offline `backup inspect` and `restore --dry-run/--yes`.
+  - Shipped the **App Package Manager** (`src/app-pkg.ts`, `.qiuyue-apps.lock.json` provenance and SHA-256 integrity checks, CLI `apps install|upgrade|remove|packages`, preserving `npm run app:install` compatibility).
+- **Wave 2 — Kernel & App Layer OS Primitives:**
+  - Extended `app.json` and App SDK v3 with 8 `AppCategory` values, declarative capability protocols (`provides`/`requires`, `ctx.capability`, `call.apps.providers`, `call.apps.invokeCapability`), least-privilege `permissions` enforcement, kernel-managed `ctx.quota`, and static declarative WebUI `views`.
+  - Migrated first-party chat apps (`discord`, `telegram`, `snowluma`) to provide `messaging.*` capabilities and online-life/media apps (`bilibili`, `xiaohongshu`, `music`, `voice-tts`) to consume them and expose read-only `manage('view')` views.
+  - Added kernel task inspection and cancellation (`tasks`, `tasks cancel`), per-App background job inspection (`apps jobs`), live app health in `health`, and the normalized embodiment phase stream on `Monitor`.
+  - Added the 5th pre-installed platform-neutral built-in singleton app: **`workspace`** (Personal Workspace for isolated Markdown/text/JSON/CSV notes, drafts, and pursuit files).
+- **Wave 3 — User-Space Ecosystem & WebUI OS Shell:**
+  - Added the first-party **`local-chat`** App package (`packages/local-chat/`) for credential-free local social conversations strictly obeying [ADR-0003](0003-separate-runtime-control-from-social-requests.md).
+  - Added the governed **`mcp-bridge`** App package (`packages/mcp-bridge/`) wrapping Streamable HTTP and shell-free stdio MCP JSON-RPC 2.0 servers under SSRF/redirect guards, `permissions.history: "none"`, `ctx.quota`, and [ADR-0008](0008-preserve-unknown-action-outcomes.md) action-ledger semantics.
+  - Upgraded the standalone WebUI Management Shell with 8-category filtering, capability/permission badges, declarative App view modals, the `local-chat` social composer, Kernel Tasks / App Health cards, Life Snapshot v2 backup summaries, and live embodiment phase telemetry.
 
-User-facing guides (`README*.md`, `docs/usage*.md`, `docs/apps*.md`, `docs/online-life*.md`) document only implemented behavior and must not claim planned Wave 2–3 capabilities as currently shipped.
+User-facing guides (`README*.md`, `docs/usage*.md`, `docs/apps*.md`, `docs/online-life*.md`) remain strictly aligned with shipped behavior.
 
 ## Preserved Architectural Invariants
 
@@ -114,4 +120,4 @@ User-facing guides (`README*.md`, `docs/usage*.md`, `docs/apps*.md`, `docs/onlin
 
 - **Clear contributor contract:** Kernel PRs can be reviewed against explicit platform-neutrality and OS-layering rules, while platform and capability integrations evolve cleanly in `packages/` under App SDK v3.
 - **Clean operator mental model:** Operators distinguish administering **Qiuyue OS** (models, policies, installed Apps, Life Snapshots) from curating the **resident digital life** (`persona.md`, `identity.name`, memories, gallery), and know that hosting multiple digital lives means running separate isolated OS instances.
-- **Honest incremental rollout:** Separating Wave 1 foundations from planned Wave 2–3 extensions keeps the architecture coherent while keeping user guides strictly accurate to what is shipped.
+- **Honest incremental rollout:** Separating Waves 1–3 foundations into clean vertical milestones kept existing installations unbroken while bringing Qiuyue OS from core neutrality to a full user-space ecosystem and declarative management shell.

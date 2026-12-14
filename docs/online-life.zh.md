@@ -2,7 +2,7 @@
 
 [返回 README](../README.zh.md) · [English](online-life.md)
 
-B 站（`bilibili`）、小红书（`xiaohongshu`）、音乐与歌词（`music`）以及自定义语音合成（`voice-tts`）是秋月 OS 提供的官方**生活与媒体应用（Life & Media Apps）**，与内置系统应用（`web-reader`、`web-search`、`drawing`、`gallery`）共同运行在 OS 应用层（[ADR-0034](adr/0034-digital-life-operating-system-architecture.md)）。这四个应用遵循统一的 **App SDK v3**（`apiVersion: 3`），提供发现、阅读、本地记录、媒体感知与按需分享；空闲时是否使用、记住什么、是否与别人分享，仍由单一主思考过程自主决定。没有独立的平台 AI 会话或强制浏览定时器。
+B 站（`bilibili`）、小红书（`xiaohongshu`）、音乐与歌词（`music`）以及自定义语音合成（`voice-tts`）是秋月 OS 提供的官方**生活与媒体应用（Life & Media Apps）**，与 5 个内置系统应用（`web-reader`、`web-search`、`drawing`、`gallery`、`workspace`）共同运行在 OS 应用层（[ADR-0034](adr/0034-digital-life-operating-system-architecture.md)）。这四个应用遵循统一的 **App SDK v3**（`apiVersion: 3`），提供发现、阅读、本地记录、媒体感知、声明式只读 WebUI 视图，以及通过标准 `messaging.*` 能力协议（`messaging.sendLink` / `messaging.sendVoice`，支持 `local-chat`、`discord`、`telegram` 与 `snowluma`）的按需分享；空闲时是否使用、记住什么、是否与别人分享，仍由单一主思考过程自主决定。没有独立的平台 AI 会话或强制浏览定时器。
 
 ## 安装与启用
 
