@@ -3,6 +3,7 @@ import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { closeSync, existsSync, openSync, readFileSync, readSync, statSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { dirname, extname, resolve, sep } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { createConfigAppRegistry, loadConfig, residentDisplayName, webuiSettings, type Config } from '../config.js';
 import { modelReadiness, modelUse } from '../model.js';
@@ -10,11 +11,16 @@ import { probeModel } from '../probe.js';
 import { builtinEvalCases, builtinReviewEvalCases, evalModel } from '../eval.js';
 import { callControl } from '../control.js';
 import { canonicalLinkPair } from '../store/person-links.js';
+import { readSetting } from '../store/queries.js';
 import { errorText } from '../domain.js';
 import type { ActivityPrompt } from '../app-host.js';
 import type { AppManagerStatus, AppReloadResult } from '../app-manager.js';
+import type { HealthAppsReport } from '../health.js';
+import type { KernelTaskNextWake, KernelTaskSnapshot, KernelTaskTarget } from '../runtime.js';
 import {
   CREDENTIAL_ENV_PATTERN,
+  MANAGE_COMMAND_PATTERN,
+  VIEW_ID_PATTERN,
   assertValidInstanceId,
   formatAppToolName,
   manifestCredentialFields,
@@ -73,6 +79,23 @@ function tail(path: string, lines: number, bytes = 256_000) {
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+const INSTANCE_PATH_ID_RE = /^[a-z][a-z0-9_-]{0,63}$/;
+const KERNEL_TASK_TARGETS = new Set<KernelTaskTarget>(['thought', 'review', 'compaction']);
+const DAEMON_OFFLINE_CODES = new Set(['ENOENT', 'ECONNREFUSED']);
+
+function isDaemonOfflineError(error: unknown): boolean {
+  return DAEMON_OFFLINE_CODES.has((error as NodeJS.ErrnoException | null)?.code ?? '');
+}
+
+function isHealthAppsReport(value: unknown): value is HealthAppsReport {
+  return isPlainObject(value)
+    && typeof value.total === 'number'
+    && typeof value.running === 'number'
+    && typeof value.failed === 'number'
+    && typeof value.restartRequired === 'number'
+    && Array.isArray(value.items);
 }
 
 const SINGLETON_FALLBACK_TOKENS: Readonly<Record<string, string>> = Object.freeze({
@@ -310,7 +333,40 @@ export class WebUi {
     });
     this.on('GET', '/api/pricing', () => this.pricing.read());
     this.on('PUT', '/api/pricing', ({ body }) => this.pricing.save(body));
-    this.on('GET', '/api/health', () => this.reader.health(this.current().config));
+    this.on('GET', '/api/health', async () => {
+      const report = this.reader.health(this.current().config);
+      try {
+        const liveHealth = await callControl(this.paths.socket, { args: ['health'] });
+        if (isPlainObject(liveHealth) && isHealthAppsReport(liveHealth.apps)) {
+          const apps = liveHealth.apps;
+          const essentialFailed = apps.items.some(item => item.state === 'failed' && item.essential);
+          const status = essentialFailed
+            ? 'bad'
+            : (apps.failed > 0 || apps.restartRequired > 0) && report.status === 'ok'
+              ? 'warn'
+              : report.status;
+          return { ...report, status, apps };
+        }
+      } catch {
+        // Offline or legacy daemon without live app health: keep read-only SQLite health report.
+      }
+      return report;
+    });
+    this.on('GET', '/api/tasks', async () => {
+      try {
+        return await callControl(this.paths.socket, { args: ['tasks'] });
+      } catch (error) {
+        if (isDaemonOfflineError(error)) return this.readOfflineTasks();
+        throw error;
+      }
+    });
+    this.on('POST', '/api/tasks/cancel', ({ body }) => {
+      const target = isPlainObject(body) ? body.target : undefined;
+      if (typeof target !== 'string' || !KERNEL_TASK_TARGETS.has(target as KernelTaskTarget)) {
+        throw new HttpError(400, 'target must be one of "thought", "review", or "compaction".');
+      }
+      return this.control(['tasks', 'cancel', target]);
+    });
     this.on('POST', '/api/backup', ({ body }) => {
       const args = ['backup'];
       if (body.out !== undefined && body.out !== null && String(body.out).trim() !== '') {
@@ -411,6 +467,10 @@ export class WebUi {
         manifest: entry.manifest,
         traits: entry.traits,
         category: entry.manifest.category ?? 'utility',
+        provides: entry.manifest.provides ?? [],
+        requires: entry.manifest.requires ?? [],
+        permissions: entry.manifest.permissions ?? null,
+        views: entry.manifest.views ?? [],
         hasCatalog: Boolean(entry.catalog),
         catalogActionCount: entry.catalog?.actions.length ?? 0,
         catalogSource: entry.catalog?.source ?? null,
@@ -567,6 +627,10 @@ export class WebUi {
           settings,
           rawSettings,
           traits,
+          provides: regEntry?.manifest.provides ?? [],
+          requires: regEntry?.manifest.requires ?? [],
+          permissions: regEntry?.manifest.permissions ?? null,
+          views: regEntry?.manifest.views ?? [],
           hasCatalog,
           catalogActionCount,
           allowedOperationCount,
@@ -763,6 +827,164 @@ export class WebUi {
       };
     };
 
+    const resolveStaticInstance = (rawInstanceId: string | undefined) => {
+      if (!rawInstanceId || rawInstanceId === 'all' || rawInstanceId.includes('__') || !INSTANCE_PATH_ID_RE.test(rawInstanceId)) {
+        throw new HttpError(400, 'Invalid app instance ID.');
+      }
+      const { raw, config } = this.current();
+      const appsDir = config?.appsDirectory ?? resolve(dirname(this.files.configPath), typeof raw.appsDirectory === 'string' && raw.appsDirectory.trim() ? raw.appsDirectory : 'apps');
+      // Strictly static discovery (`app.json` only — ADR-0020: never executes external app code).
+      const registry = createConfigAppRegistry(appsDir);
+      const rawAppsObj: Record<string, unknown> = isPlainObject(raw.apps) ? raw.apps : {};
+      const cfgEntry = config?.apps[rawInstanceId];
+      let appId: string | undefined;
+      let enabled = false;
+
+      if (cfgEntry) {
+        appId = cfgEntry.app;
+        enabled = cfgEntry.enabled;
+      } else if (Object.hasOwn(rawAppsObj, rawInstanceId)) {
+        const rawEntry = rawAppsObj[rawInstanceId];
+        if (typeof rawEntry === 'boolean') {
+          appId = rawInstanceId;
+          enabled = rawEntry;
+        } else if (isPlainObject(rawEntry)) {
+          appId = typeof rawEntry.app === 'string' && rawEntry.app.trim() ? rawEntry.app.trim() : rawInstanceId;
+          enabled = typeof rawEntry.enabled === 'boolean' ? rawEntry.enabled : true;
+        } else {
+          appId = rawInstanceId;
+          enabled = false;
+        }
+      } else {
+        const singleton = registry.get(rawInstanceId);
+        if (singleton && !singleton.traits.multiInstance && singleton.manifest.defaultEnabled === true) {
+          appId = singleton.id;
+          enabled = true;
+        }
+      }
+
+      if (!appId) throw new HttpError(404, `Unknown app instance "${rawInstanceId}".`);
+      const entry = registry.get(appId);
+      if (!entry) throw new HttpError(404, `Unknown app "${appId}" for instance "${rawInstanceId}".`);
+      return { instanceId: rawInstanceId, appId: entry.id, enabled, entry };
+    };
+
+    const viewAppInstance = async ({ params, url }: { params: string[]; url: URL }) => {
+      const instanceId = decoded(params[0]!);
+      const viewId = decoded(params[1]!);
+      if (!instanceId) throw new HttpError(400, 'Invalid app instance ID.');
+      if (!viewId || !VIEW_ID_PATTERN.test(viewId)) throw new HttpError(400, 'Invalid view ID.');
+      if (url.searchParams.has('command') || url.searchParams.has('manageCommand')) {
+        throw new HttpError(400, 'Arbitrary management commands are not allowed; views use only manifest-declared commands.');
+      }
+
+      const { entry } = resolveStaticInstance(instanceId);
+      const view = (entry.manifest.views ?? []).find(candidate => candidate.id === viewId);
+      if (!view) throw new HttpError(404, `View "${viewId}" is not declared by app "${entry.id}".`);
+      if (!MANAGE_COMMAND_PATTERN.test(view.manageCommand)) {
+        throw new HttpError(400, `Invalid manifest manageCommand for view "${viewId}".`);
+      }
+
+      const viewArgs: Record<string, unknown> = {};
+      if (url.searchParams.has('query')) {
+        const query = url.searchParams.get('query') ?? '';
+        if (query.length > 200 || query.includes('\0')) throw new HttpError(400, 'Invalid query parameter.');
+        if (query) viewArgs.query = query;
+      }
+      if (url.searchParams.has('limit')) {
+        const rawLimit = url.searchParams.get('limit') ?? '';
+        const limit = Number(rawLimit);
+        if (!rawLimit.trim() || !Number.isSafeInteger(limit) || limit < 1 || limit > 200) {
+          throw new HttpError(400, 'limit must be an integer between 1 and 200.');
+        }
+        viewArgs.limit = limit;
+      }
+      if (url.searchParams.has('offset')) {
+        const rawOffset = url.searchParams.get('offset') ?? '';
+        const offset = Number(rawOffset);
+        if (!rawOffset.trim() || !Number.isSafeInteger(offset) || offset < 0 || offset > 100_000) {
+          throw new HttpError(400, 'offset must be a non-negative integer (<= 100000).');
+        }
+        viewArgs.offset = offset;
+      }
+      if (url.searchParams.has('id')) {
+        const id = url.searchParams.get('id') ?? '';
+        if (id.length > 256 || id.includes('\0')) throw new HttpError(400, 'Invalid id parameter.');
+        if (id) viewArgs.id = id;
+      }
+      if (url.searchParams.has('roomId')) {
+        const roomId = url.searchParams.get('roomId') ?? '';
+        if (roomId.length > 64 || /[\0\r\n]/.test(roomId)) throw new HttpError(400, 'Invalid roomId parameter.');
+        if (roomId) viewArgs.roomId = roomId;
+      }
+
+      try {
+        const data = await callControl(this.paths.socket, {
+          args: ['apps', 'manage', instanceId, view.manageCommand, JSON.stringify(viewArgs)],
+        });
+        return { instanceId, appId: entry.id, view, data };
+      } catch (error) {
+        if (isDaemonOfflineError(error)) {
+          throw new HttpError(
+            503,
+            'The daemon is offline. Start the daemon to inspect live app views. / 常驻进程当前未运行，请先启动常驻进程以查看应用内容。',
+          );
+        }
+        throw error;
+      }
+    };
+
+    /**
+     * Local Chat social send bridge (ADR-0003):
+     * Forwards an ordinary social message into an enabled `local-chat` App instance via daemon control
+     * (`apps manage <instanceId> send <json>`). Messages sent here are social requests, NEVER runtime control.
+     */
+    const sendLocalChat = async ({ params, body }: { params: string[]; body: any }) => {
+      const instanceId = decoded(params[0]!);
+      if (!instanceId) throw new HttpError(400, 'Invalid app instance ID.');
+      const { entry, enabled } = resolveStaticInstance(instanceId);
+      if (entry.id !== 'local-chat') {
+        throw new HttpError(400, `App instance "${instanceId}" (${entry.id}) is not a local-chat instance.`);
+      }
+      if (!enabled) {
+        throw new HttpError(409, `Local Chat instance "${instanceId}" is disabled.`);
+      }
+      if (!isPlainObject(body)) throw new HttpError(400, 'Request body must be a JSON object.');
+      if (typeof body.text !== 'string') throw new HttpError(400, 'Message text is required.');
+      const text = body.text.trim();
+      if (!text) throw new HttpError(400, 'Message text cannot be blank.');
+      if ([...text].length > 4000) throw new HttpError(400, 'Message text must be at most 4000 characters.');
+
+      const payload: Record<string, string> = { text };
+      for (const [field, maxLen, pattern] of [
+        ['roomId', 64, /^[a-zA-Z0-9_-]{1,64}$/],
+        ['senderId', 64, /^[a-zA-Z0-9_-]{1,64}$/],
+        ['senderName', 64, null],
+      ] as const) {
+        if (body[field] === undefined || body[field] === null) continue;
+        if (typeof body[field] !== 'string') throw new HttpError(400, `${field} must be a string.`);
+        const value = body[field].trim();
+        if (value.length > maxLen || /[\0\r\n]/.test(value) || (value && pattern && !pattern.test(value))) {
+          throw new HttpError(400, `Invalid ${field}.`);
+        }
+        if (value) payload[field] = value;
+      }
+
+      try {
+        return await callControl(this.paths.socket, {
+          args: ['apps', 'manage', instanceId, 'send', JSON.stringify(payload)],
+        });
+      } catch (error) {
+        if (isDaemonOfflineError(error)) {
+          throw new HttpError(
+            503,
+            'The daemon is offline. Start the daemon to send messages through Local Chat. / 常驻进程当前未运行，请先启动常驻进程后再发送本地对话消息。',
+          );
+        }
+        throw error;
+      }
+    };
+
     this.on('GET', '/api/apps', listApps);
     this.on('GET', '/api/plugins', listApps);
     this.on('POST', '/api/apps/reload', reloadApps);
@@ -771,6 +993,8 @@ export class WebUi {
     this.on('PUT', '/api/apps/instances/:instanceId', updateAppInstanceConfig);
     this.on('DELETE', '/api/apps/instances/:instanceId', deleteAppInstanceConfig);
     this.on('GET', '/api/apps/:appId/catalog', ({ params }) => loadCatalog(decoded(params[0]!)));
+    this.on('GET', '/api/apps/:instanceId/view/:viewId', viewAppInstance);
+    this.on('POST', '/api/apps/:instanceId/local-chat', sendLocalChat);
     this.on('GET', '/api/adapters/:driver/catalog', ({ params }) => loadCatalog(decoded(params[0]!)));
 
     this.on('GET', '/api/gallery', ({ url }) => {
@@ -954,6 +1178,68 @@ export class WebUi {
   private kind(value: string): HistoryKind {
     if (!(historyKinds as string[]).includes(value)) throw new HttpError(404, 'Unknown history.');
     return value as HistoryKind;
+  }
+  /** Read-only offline fallback for `GET /api/tasks` when the daemon is stopped (ADR-0020: never writes life.sqlite). */
+  private readOfflineTasks(now = Date.now()): KernelTaskSnapshot {
+    const { config } = this.current();
+    const fallback: KernelTaskSnapshot = {
+      checkedAt: new Date(now).toISOString(),
+      running: false,
+      paused: false,
+      lifeEnabled: Boolean(config?.life.enabled),
+      maintenance: false,
+      retryAfter: null,
+      thought: { active: false, startedAt: null, streaming: false },
+      review: { active: false, kind: null, startedAt: null },
+      compaction: { active: false, startedAt: null },
+      rest: { resting: false, restingSince: null, nextWake: null },
+      queue: { waking: 0, ambient: 0, processing: 0 },
+      appJobs: [],
+    };
+    if (!existsSync(this.paths.database)) return fallback;
+    let db: DatabaseSync | undefined;
+    try {
+      db = new DatabaseSync(this.paths.database, { readOnly: true });
+      if (Number(db.prepare('PRAGMA user_version').get()?.user_version) !== 2) return fallback;
+      db.exec('PRAGMA busy_timeout=2000');
+      const paused = Boolean(readSetting<boolean>(db, 'paused') ?? false);
+      const lifeEnabled = Boolean(readSetting<boolean>(db, 'lifeEnabled') ?? config?.life.enabled ?? false);
+      const pendingWakes = db
+        .prepare("SELECT id, title, kind, due_at, rest FROM wakes WHERE status='pending' ORDER BY due_at")
+        .all()
+        .map(row => ({
+          id: String(row.id),
+          title: String(row.title),
+          kind: String(row.kind) as KernelTaskNextWake['kind'],
+          dueAt: Number(row.due_at),
+          rest: Boolean(row.rest),
+        }))
+        .filter(wake => wake.kind !== 'life' || lifeEnabled);
+      const restWake = lifeEnabled ? pendingWakes.find(wake => wake.rest && wake.dueAt > now) : undefined;
+      const resting = Boolean(restWake);
+      const restingSince = resting ? (readSetting<number | null>(db, 'restingSince') ?? null) : null;
+      const nextWake: KernelTaskNextWake | null = restWake ?? pendingWakes[0] ?? null;
+      const queueRow = db.prepare(`SELECT
+        sum(CASE WHEN status='pending' AND ambient_flag=0 THEN 1 ELSE 0 END) AS waking,
+        sum(CASE WHEN status='pending' AND ambient_flag=1 THEN 1 ELSE 0 END) AS ambient,
+        sum(CASE WHEN status='processing' THEN 1 ELSE 0 END) AS processing
+        FROM events WHERE status IN ('pending', 'processing')`).get();
+      return {
+        ...fallback,
+        paused,
+        lifeEnabled,
+        rest: { resting, restingSince, nextWake },
+        queue: {
+          waking: Number(queueRow?.waking ?? 0),
+          ambient: Number(queueRow?.ambient ?? 0),
+          processing: Number(queueRow?.processing ?? 0),
+        },
+      };
+    } catch {
+      return fallback;
+    } finally {
+      db?.close();
+    }
   }
   private drawingDirectory() {
     let dir = 'data/drawings';

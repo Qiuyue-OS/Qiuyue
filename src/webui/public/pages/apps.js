@@ -6,6 +6,8 @@ import {
   ContextNote,
   EmptyState,
   failed,
+  formatBytes,
+  fullDate,
   html,
   Loading,
   Modal,
@@ -22,7 +24,7 @@ import {
 } from '../lib.js';
 
 const INSTANCE_ID_RE = /^[a-z][a-z0-9_]{0,23}$/;
-const CATEGORIES = ['all', 'chat', 'social', 'creative', 'utility'];
+const CATEGORIES = ['all', 'chat', 'social', 'creative', 'utility', 'workspace', 'embodiment', 'sense', 'bridge'];
 
 const categoryLabel = cat => ({
   all: t('All', '全部'),
@@ -30,6 +32,10 @@ const categoryLabel = cat => ({
   social: t('Social', '线上生活'),
   creative: t('Creative', '创作'),
   utility: t('Utility', '工具'),
+  workspace: t('Workspace', '工作区'),
+  embodiment: t('Embodiment', '具身'),
+  sense: t('Sense', '感知'),
+  bridge: t('Bridge', '桥接'),
 })[cat] ?? cat;
 
 const categoryIcon = cat => ({
@@ -37,6 +43,10 @@ const categoryIcon = cat => ({
   social: 'social',
   creative: 'creative',
   utility: 'utility',
+  workspace: 'diary',
+  embodiment: 'persona',
+  sense: 'pulse',
+  bridge: 'connection',
 })[cat] ?? 'apps';
 
 const stateBadge = (inst, daemonRunning) => {
@@ -72,6 +82,8 @@ function suggestInstanceId(appId, takenSet, manifest) {
     xiaohongshu: 'xhs',
     music: 'music',
     'voice-tts': 'voice',
+    'local-chat': 'local',
+    'mcp-bridge': 'mcp',
   };
   const rawPrefix = manifest?.defaultInstancePrefix ?? prefixMap[appId] ?? appId.replace(/[^a-z0-9]/g, '_');
   const prefix = rawPrefix.replace(/_+/g, '_').replace(/^_|_$/g, '').slice(0, 16) || 'app';
@@ -131,6 +143,9 @@ const APP_ZH_META = {
   xiaohongshu: ['小红书', '通过已登录的 xiaohongshu-mcp 搜索、图文一起阅读、解析短链、分段观看视频笔记，支持原生点赞/收藏并向 Discord、Telegram 或 QQ 分享链接。'],
   music: ['音乐与歌词', '搜索歌曲与歌手、阅读歌词、维护本地听歌记录，并提供 30 秒音频试听（可选对接自建网易云接口）与跨平台聊天分享。'],
   'voice-tts': ['自定义语音合成 (Voice TTS)', '通过兼容 OpenAI 的 /audio/speech 接口异步合成自定义语音，维护本地语音库，试听后发送到 Discord、Telegram 或 QQ。'],
+  workspace: ['个人工作区 (Workspace)', '隔离的持久化个人工作区，供数字生命保存与整理 Markdown 笔记、草稿、学习笔记本与跨天持续事项文件。'],
+  'local-chat': ['本地对话 (Local Chat)', '无需外部聊天平台即可在本地直接与数字生命展开普通社交对话，支持跨应用分享与本地声明式视图交互（ADR-0003）。'],
+  'mcp-bridge': ['MCP 桥接 (MCP Bridge)', '将外部 MCP 服务端（Streamable HTTP 或 stdio 子进程）封装为受管应用实例，统一执行工具权限、配额与 ADR-0008 行动账本规则。'],
 };
 
 function localizeApp(appId, name, description) {
@@ -218,6 +233,28 @@ const SCHEMA_ZH_BY_APP = {
     timeoutMs: ['单次合成超时（毫秒）'],
     requestsPerDay: ['每日合成次数上限（UTC）'],
     allowLocalBaseUrl: ['允许访问本机 / 内网 TTS 网关', '默认关闭（仅允许公网 IP 防护 SSRF）；对接本机或局域网语音网关时显式开启。'],
+  },
+  workspace: {
+    maxFileBytes: ['单文件最大字节数', '工作区单个 UTF-8 文件允许的最大字节数（默认 131072）。'],
+    maxFiles: ['最大文件数量', '工作区允许保存的文件总数上限（默认 500）。'],
+    maxTotalBytes: ['工作区总容量上限（字节）', '工作区所有文件合并占用的最大字节数（默认 20971520）。'],
+  },
+  'local-chat': {
+    defaultRoom: ['默认房间 ID', '未显式指定 roomId 时使用的默认本地会话房间名。'],
+    defaultSenderId: ['默认发送者 ID', '通过本地管理桥接发送普通社交消息时的默认发送者标识。'],
+    defaultSenderName: ['默认发送者昵称', '通过本地管理桥接发送普通社交消息时的默认显示名称。'],
+    maxHistory: ['本地保留消息条数', '单个实例在本地存储中保留的最近消息上限。'],
+  },
+  'mcp-bridge': {
+    transport: ['传输协议', '可选 http（Streamable HTTP）或 stdio（本地子进程，禁用 shell 拼接）。'],
+    endpoint: ['MCP HTTP 地址', '远端 MCP JSON-RPC 接口 URL（仅 http 模式使用）。'],
+    allowLocalEndpoint: ['允许本机 / 内网地址', '默认关闭以防 SSRF；连接本机或局域网 MCP 服务时显式开启。'],
+    command: ['启动命令（stdio）', '本地子进程可执行文件路径或命令名（仅 stdio 模式使用，不经由 shell）。'],
+    args: ['命令参数（stdio）', '传递给子进程的命令行参数列表。'],
+    allowTools: ['允许的远端工具白名单', '留空表示允许所有未被拒绝的远端 MCP 工具。'],
+    denyTools: ['拒绝的远端工具黑名单', '命中黑名单的工具在发出前即被拒绝（优先级高于白名单）。'],
+    readOnlyTools: ['声明为只读的远端工具', '除远端 readOnlyHint 外，由运营者显式标记为只读的工具名列表。'],
+    apiKeyEnv: ['MCP API 凭据名称（可选）', '用于 Bearer 鉴权的凭据变量名，可由顶层 tokenEnv 覆盖。'],
   },
 };
 
@@ -933,6 +970,295 @@ function AddInstanceModal({ templates, takenIds, initialAppId, secretMap, config
   <//>`;
 }
 
+function safeExternalUrl(value) {
+  if (typeof value !== 'string' || !value.trim()) return '';
+  try {
+    const parsed = new URL(value);
+    if (['http:', 'https:'].includes(parsed.protocol) && !parsed.username && !parsed.password) return parsed.href;
+  } catch { /* ignore unsupported URLs */ }
+  return '';
+}
+
+function formatPermissionSummary(permissions) {
+  if (!permissions || typeof permissions !== 'object') return [];
+  const items = [];
+  if (Array.isArray(permissions.network)) {
+    const text = permissions.network.length ? permissions.network.join(', ') : t('none', '无');
+    items.push({ key: 'network', label: t('network', '网络'), value: text, strict: permissions.network.length === 0 });
+  }
+  if (typeof permissions.history === 'string') {
+    const labelVal = permissions.history === 'none' ? t('none', '禁止') : permissions.history;
+    items.push({ key: 'history', label: t('history', '历史'), value: labelVal, strict: permissions.history === 'none' });
+  }
+  if (Array.isArray(permissions.peerCapabilities)) {
+    const text = permissions.peerCapabilities.length ? permissions.peerCapabilities.join(', ') : t('none', '无');
+    items.push({ key: 'peers', label: t('peers', '跨应用'), value: text, strict: permissions.peerCapabilities.length === 0 });
+  }
+  if (Array.isArray(permissions.credentials)) {
+    const text = permissions.credentials.length ? permissions.credentials.join(', ') : t('self only', '仅自身');
+    items.push({ key: 'credentials', label: t('creds', '凭据'), value: text, strict: permissions.credentials.length === 0 });
+  }
+  return items;
+}
+
+/** Compact scannable Capabilities (`provides` / `requires`) & Permissions audit strip (static manifest metadata, ADR-0020). */
+function CapabilityPermissionBadges({ provides = [], requires = [], permissions = null, compact = false }) {
+  const permItems = formatPermissionSummary(permissions);
+  if (!provides.length && !requires.length && !permItems.length) return null;
+
+  return html`<div class=${`app-audit-strip ${compact ? 'is-compact' : ''}`}>
+    ${provides.length ? html`<div class="app-audit-row">
+      <span class="app-audit-label">${t('Provides', '提供能力')}</span>
+      <div class="app-audit-chips">
+        ${provides.map(cap => html`<span key=${cap} class="os-chip provide mono" title=${cap}>${cap}</span>`)}
+      </div>
+    </div>` : null}
+    ${requires.length ? html`<div class="app-audit-row">
+      <span class="app-audit-label">${t('Requires', '依赖能力')}</span>
+      <div class="app-audit-chips">
+        ${requires.map(cap => html`<span key=${cap} class="os-chip require mono" title=${cap}>${cap}</span>`)}
+      </div>
+    </div>` : null}
+    ${permItems.length ? html`<div class="app-audit-row">
+      <span class="app-audit-label">${t('Permissions', '权限边界')}</span>
+      <div class="app-audit-chips">
+        ${permItems.map(item => html`<span key=${item.key} class=${`os-chip perm ${item.strict ? 'perm-strict' : ''}`} title=${`${item.label}: ${item.value}`}>
+          <strong>${item.label}:</strong> ${item.value}
+        </span>`)}
+      </div>
+    </div>` : null}
+  </div>`;
+}
+
+function formatViewTimestamp(value) {
+  if (value === undefined || value === null || value === '') return '';
+  if (typeof value === 'number' && Number.isFinite(value)) return fullDate(value);
+  const parsed = Date.parse(String(value));
+  return Number.isFinite(parsed) ? fullDate(parsed) : String(value);
+}
+
+/** Declarative App View modal (`GET /api/apps/:instanceId/view/:viewId`, ADR-0020) + Local Chat social composer (ADR-0003). */
+function AppViewModal({ instance, onClose }) {
+  const views = instance.views ?? [];
+  const isLocalChat = instance.appId === 'local-chat';
+  const defaultRoom = typeof instance.settings?.defaultRoom === 'string' && instance.settings.defaultRoom.trim()
+    ? instance.settings.defaultRoom.trim()
+    : 'main';
+  const defaultSenderName = typeof instance.settings?.defaultSenderName === 'string' ? instance.settings.defaultSenderName : '';
+
+  const [activeViewId, setActiveViewId] = useState(() => views[0]?.id ?? '');
+  const [queryInput, setQueryInput] = useState('');
+  const [appliedQuery, setAppliedQuery] = useState('');
+  const [roomInput, setRoomInput] = useState(defaultRoom);
+  const [appliedRoom, setAppliedRoom] = useState(isLocalChat ? defaultRoom : '');
+  const [senderName, setSenderName] = useState(defaultSenderName);
+  const [messageText, setMessageText] = useState('');
+  const [sending, setSending] = useState(false);
+  const [sendError, setSendError] = useState('');
+
+  const activeView = views.find(v => v.id === activeViewId) ?? views[0];
+
+  const viewState = useAsync(() => {
+    if (!activeView) return Promise.resolve(null);
+    const params = new URLSearchParams({ limit: '50' });
+    if (appliedQuery.trim()) params.set('query', appliedQuery.trim());
+    if (isLocalChat && appliedRoom.trim()) params.set('roomId', appliedRoom.trim());
+    return api(`/api/apps/${encodeURIComponent(instance.instanceId)}/view/${encodeURIComponent(activeView.id)}?${params.toString()}`);
+  }, [instance.instanceId, activeView?.id, appliedQuery, appliedRoom, isLocalChat]);
+
+  const payload = viewState.data?.data;
+  const items = Array.isArray(payload?.items) ? payload.items : [];
+  const total = typeof payload?.total === 'number' ? payload.total : items.length;
+  const totalBytes = typeof payload?.totalBytes === 'number' ? payload.totalBytes : null;
+  const rooms = isLocalChat && Array.isArray(payload?.rooms) ? payload.rooms.filter(r => typeof r === 'string' && r) : [];
+  const composerRoom = (() => {
+    const candidate = roomInput.trim();
+    return candidate && candidate !== '*' ? candidate : defaultRoom;
+  })();
+
+  const viewTitle = activeView ? t(activeView.title, activeView.titleZh ?? activeView.title) : t('App view', '应用视图');
+  const viewDescription = activeView ? t(activeView.description ?? '', activeView.descriptionZh ?? activeView.description ?? '') : '';
+
+  const applyFilter = event => {
+    event?.preventDefault();
+    setAppliedQuery(queryInput.trim());
+    if (isLocalChat) setAppliedRoom(roomInput.trim() || defaultRoom);
+  };
+
+  const sendLocalMessage = async event => {
+    event?.preventDefault();
+    const text = messageText.trim();
+    if (!text) {
+      setSendError(t('Enter a message before sending.', '请输入消息内容后再发送。'));
+      return;
+    }
+    setSending(true);
+    setSendError('');
+    const targetRoom = composerRoom;
+    try {
+      await api(`/api/apps/${encodeURIComponent(instance.instanceId)}/local-chat`, {
+        method: 'POST',
+        body: {
+          text,
+          ...(targetRoom ? { roomId: targetRoom } : {}),
+          ...(senderName.trim() ? { senderName: senderName.trim() } : {}),
+        },
+      });
+      setMessageText('');
+      toast(t('Message sent to local chat.', '消息已发送到本地对话。'), 'ok');
+      if (appliedRoom !== '*' && targetRoom !== appliedRoom) setAppliedRoom(targetRoom);
+      else await viewState.reload();
+    } catch (err) {
+      setSendError(err.message);
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const renderItem = item => {
+    const href = safeExternalUrl(item.url);
+    const stamp = formatViewTimestamp(item.createdAt ?? item.updatedAt);
+    const layout = activeView?.layout ?? 'list';
+
+    if (layout === 'audio') {
+      return html`<article key=${item.id} class="app-view-item app-view-audio-item">
+        <div class="row between wrap" style="gap:8px">
+          <div class="row" style="gap:8px;min-width:0;flex:1">
+            <span class="app-view-audio-icon" aria-hidden="true"><${Icon} name="play" /></span>
+            <strong class="app-view-item-title">${item.title || item.id}</strong>
+          </div>
+          ${stamp ? html`<span class="muted small mono nowrap">${stamp}</span>` : null}
+        </div>
+        ${item.subtitle ? html`<div class="small muted">${item.subtitle}</div>` : null}
+        <div class="row wrap small" style="gap:6px">
+          ${item.meta ? html`<${Badge}>${item.meta}<//>` : null}
+          ${item.mediaRef ? html`<span class="os-chip mono">${item.mediaRef}</span>` : null}
+        </div>
+        ${href ? html`<audio class="app-view-audio-player" controls preload="none" src=${href}></audio>` : null}
+      </article>`;
+    }
+
+    if (layout === 'cards' || layout === 'grid') {
+      return html`<article key=${item.id} class=${`app-view-item app-view-${layout}-item`}>
+        <div class="row between wrap" style="gap:6px;align-items:flex-start">
+          <strong class="app-view-item-title">${item.title || item.id}</strong>
+          ${href ? html`<a class="button ghost tiny" href=${href} target="_blank" rel="noopener noreferrer">${t('Open ↗', '打开 ↗')}</a>` : null}
+        </div>
+        ${item.subtitle ? html`<div class="small muted app-view-item-sub">${item.subtitle}</div>` : null}
+        <div class="row between wrap small muted app-view-item-foot">
+          <span>${item.meta || ''}</span>
+          ${stamp ? html`<span class="mono nowrap">${stamp}</span>` : null}
+        </div>
+      </article>`;
+    }
+
+    return html`<article key=${item.id} class="app-view-item app-view-list-item">
+      <div class="row between wrap" style="gap:8px;align-items:flex-start">
+        <div style="min-width:0;flex:1">
+          <div class="row wrap" style="gap:6px">
+            <strong class="app-view-item-title">${item.title || item.id}</strong>
+            ${item.mediaRef ? html`<span class="os-chip mono">${item.mediaRef}</span>` : null}
+          </div>
+          ${item.subtitle ? html`<div class="small muted app-view-item-sub">${item.subtitle}</div>` : null}
+        </div>
+        <div class="row wrap" style="gap:6px;flex:none">
+          ${stamp ? html`<span class="muted small mono nowrap">${stamp}</span>` : null}
+          ${href ? html`<a class="button ghost tiny" href=${href} target="_blank" rel="noopener noreferrer">${t('Open ↗', '打开 ↗')}</a>` : null}
+        </div>
+      </div>
+      ${item.meta ? html`<div class="small muted mono app-view-item-meta">${item.meta}</div>` : null}
+    </article>`;
+  };
+
+  return html`<${Modal} wide
+    title=${`${instance.name} (${instance.instanceId}) · ${viewTitle}`}
+    onClose=${onClose}
+    footer=${html`
+      <span class="muted small spacer">
+        ${t(`Declarative read-only view (${activeView?.layout ?? 'list'}) · ADR-0020`, `声明式只读视图（${activeView?.layout ?? 'list'}）· ADR-0020`)}
+      </span>
+      <button type="button" class="ghost" disabled=${viewState.loading} onClick=${viewState.reload}>
+        <${Icon} name="refresh" />${t('Refresh', '刷新')}
+      </button>
+      <button type="button" class="primary" onClick=${onClose}>${t('Close', '关闭')}</button>
+    `}>
+    ${views.length > 1 ? html`<div class="segmented" role="tablist" aria-label=${t('App views', '应用视图')}>
+      ${views.map(v => html`<button key=${v.id} type="button" role="tab" aria-selected=${v.id === activeView?.id}
+        class=${v.id === activeView?.id ? 'active' : ''}
+        onClick=${() => setActiveViewId(v.id)}>
+        ${t(v.title, v.titleZh ?? v.title)}
+      </button>`)}
+    </div>` : null}
+
+    ${viewDescription ? html`<p class="muted small">${viewDescription}</p>` : null}
+
+    <form class="row wrap app-view-toolbar" onSubmit=${applyFilter}>
+      <div class="search-field" style="flex:1;min-width:180px">
+        <${Icon} name="search" />
+        <input type="search" value=${queryInput}
+          placeholder=${t('Search items…', '搜索条目…')}
+          onInput=${event => setQueryInput(event.currentTarget.value)} />
+      </div>
+      ${isLocalChat ? html`<input type="text" class="mono app-view-room-input" value=${roomInput}
+        placeholder=${t('Room ID or *', '房间 ID 或 *')} aria-label=${t('Room ID', '房间 ID')}
+        onInput=${event => setRoomInput(event.currentTarget.value)} />` : null}
+      <button type="submit" class="ghost tiny">${t('Filter', '筛选')}</button>
+      ${appliedQuery ? html`<button type="button" class="ghost tiny" onClick=${() => { setQueryInput(''); setAppliedQuery(''); }}>${t('Clear', '清除')}</button>` : null}
+      <div class="row wrap small muted" style="gap:6px">
+        <${Badge} kind="info">${t(`${total} items`, `共 ${total} 条`)}<//>
+        ${totalBytes !== null ? html`<${Badge}>${formatBytes(totalBytes)}<//>` : null}
+      </div>
+    </form>
+
+    ${isLocalChat && rooms.length ? html`<div class="kind-pills" role="group" aria-label=${t('Local chat rooms', '本地对话房间')}>
+      <button type="button" class=${`kind-pill ${appliedRoom === '*' ? 'active' : ''}`}
+        onClick=${() => { setRoomInput('*'); setAppliedRoom('*'); }}>
+        ${t('All rooms (*)', '全部房间 (*)')}
+      </button>
+      ${rooms.map(r => html`<button key=${r} type="button" class=${`kind-pill mono ${appliedRoom === r ? 'active' : ''}`}
+        onClick=${() => { setRoomInput(r); setAppliedRoom(r); }}>
+        ${r}
+      </button>`)}
+    </div>` : null}
+
+    ${isLocalChat ? html`<form class="local-chat-composer" onSubmit=${sendLocalMessage}>
+      <div class="row between wrap" style="gap:8px;margin-bottom:8px">
+        <${Badge} kind="info">${t('Social channel · Ordinary social requests, not runtime control', '社交通道 · 普通社交消息，非运行控制')}<//>
+        <span class="muted small mono">${t('Target room:', '发送房间:')} ${composerRoom}</span>
+      </div>
+      ${sendError ? html`<p class="note error small" style="margin-bottom:8px">${sendError}</p>` : null}
+      <div class="local-chat-composer-fields">
+        <input type="text" value=${senderName} placeholder=${t('Sender name (optional)', '发送者昵称（可选）')}
+          aria-label=${t('Sender name', '发送者昵称')}
+          onInput=${event => setSenderName(event.currentTarget.value)} />
+        <textarea rows="2" value=${messageText}
+          placeholder=${t('Write a local social message… (Ctrl/Cmd+Enter to send)', '输入本地社交消息…（Ctrl/Cmd+Enter 发送）')}
+          aria-label=${t('Local chat message', '本地对话消息')}
+          onInput=${event => { setMessageText(event.currentTarget.value); if (sendError) setSendError(''); }}
+          onKeyDown=${event => { if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') sendLocalMessage(event); }}></textarea>
+      </div>
+      <div class="row between wrap" style="margin-top:8px">
+        <span class="muted small">${t('Published as an ordinary social message event (ADR-0003); respects pause and conversation policies.', '作为普通社交消息事件发布（ADR-0003）；受思考暂停与会话策略约束。')}</span>
+        <button type="submit" class="primary tiny" disabled=${sending || !messageText.trim()}>
+          ${sending ? t('Sending…', '发送中…') : t('Send message', '发送消息')}
+        </button>
+      </div>
+    </form>` : null}
+
+    ${!viewState.data && (viewState.loading || viewState.error) ? html`<${Loading} state=${viewState} />` : !items.length ? html`
+      <${EmptyState} compact icon=${html`<${Icon} name=${categoryIcon(instance.category)} />`}
+        title=${appliedQuery ? t('No matching items', '没有匹配的条目') : t('No items recorded yet', '暂无内容记录')}
+        description=${appliedQuery
+          ? t('Try another search term or clear the filter.', '尝试其他关键词或清除筛选条件。')
+          : isLocalChat
+            ? t('Send a social message above to start a direct local conversation.', '在上方发送一条本地社交消息即可开始对话。')
+            : t('Items saved by this app instance will appear here automatically.', '该应用实例保存的数据条目会在此展示。')} />` : html`
+      <div class=${`app-view-container layout-${activeView?.layout ?? 'list'}`}>
+        ${items.map(renderItem)}
+      </div>`}
+  <//>`;
+}
+
 function DeleteInstanceModal({ instance, configHash, onClose, onDeleted }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -985,9 +1311,10 @@ export function AppsPage() {
   const [editing, setEditing] = useState(null); // { instance, initialError? }
   const [addingAppId, setAddingAppId] = useState(null); // string | '' (open wizard) | null
   const [permInstance, setPermInstance] = useState(null);
+  const [viewingInstance, setViewingInstance] = useState(null);
   const [deleting, setDeleting] = useState(null);
 
-  const modalOpen = Boolean(editing || addingAppId !== null || permInstance || deleting);
+  const modalOpen = Boolean(editing || addingAppId !== null || permInstance || viewingInstance || deleting);
 
   useEffect(() => {
     const timer = setInterval(() => {
@@ -1014,7 +1341,8 @@ export function AppsPage() {
   const secretEntries = secrets.data?.entries ?? [];
   const secretMap = new Map(secretEntries.map(entry => [entry.name, entry]));
 
-  const countsByCategory = { all: instances.length, chat: 0, social: 0, creative: 0, utility: 0 };
+  const countsByCategory = Object.fromEntries(CATEGORIES.map(cat => [cat, 0]));
+  countsByCategory.all = instances.length;
   for (const inst of instances) {
     if (countsByCategory[inst.category] !== undefined) countsByCategory[inst.category]++;
   }
@@ -1028,9 +1356,12 @@ export function AppsPage() {
       inst.appId,
       inst.name,
       inst.description,
+      inst.category,
       inst.account?.platform,
       inst.account?.accountId,
       inst.tokenEnv,
+      ...(inst.provides ?? []),
+      ...(inst.requires ?? []),
     ].some(part => typeof part === 'string' && part.toLowerCase().includes(needle));
   });
 
@@ -1226,6 +1557,8 @@ export function AppsPage() {
 
           ${inst.description ? html`<p class="muted small clamp" style="margin:6px 0 8px">${inst.description}</p>` : null}
 
+          <${CapabilityPermissionBadges} provides=${inst.provides} requires=${inst.requires} permissions=${inst.permissions} />
+
           <dl class="app-meta-list">
             ${inst.traits?.account || inst.account ? html`
               <div>
@@ -1286,6 +1619,11 @@ export function AppsPage() {
                 <${Icon} name="shield" />${t('Tool permissions', '接口权限')}
               </button>
             ` : null}
+            ${data.daemonRunning && inst.state === 'running' && inst.views?.length && !inst.removedFromConfig ? html`
+              <button type="button" class="ghost tiny" onClick=${() => setViewingInstance(inst)}>
+                <${Icon} name="diary" />${t('View', '查看内容')}
+              </button>
+            ` : null}
             ${canHotReloadCard ? html`
               <button type="button" class="ghost tiny" disabled=${reloadingTarget !== null} onClick=${() => handleReload(inst.instanceId)}>
                 <${Icon} name="refresh" />${reloadingTarget === inst.instanceId ? t('Reloading…', '重载中…') : t('Hot-reload', '热重载')}
@@ -1329,6 +1667,7 @@ export function AppsPage() {
               </div>
             </div>
             <p class="small muted clamp" style="margin:6px 0 10px">${tpl.manifest.description || t('No description provided.', '暂无说明。')}</p>
+            <${CapabilityPermissionBadges} compact provides=${tpl.provides ?? tpl.manifest?.provides} requires=${tpl.requires ?? tpl.manifest?.requires} permissions=${tpl.permissions ?? tpl.manifest?.permissions} />
             ${tpl.catalogError ? html`<p class="note error small" style="margin:0 0 8px">${tpl.catalogError}</p>` : null}
             <div class="row between wrap" style="margin-top:auto">
               <span class="small muted">
@@ -1377,6 +1716,10 @@ export function AppsPage() {
       configHash=${data.configHash}
       onClose=${() => setPermInstance(null)}
       onSaved=${reloadAllData} />` : null}
+
+    ${viewingInstance ? html`<${AppViewModal}
+      instance=${viewingInstance}
+      onClose=${() => setViewingInstance(null)} />` : null}
 
     ${deleting ? html`<${DeleteInstanceModal}
       instance=${deleting}

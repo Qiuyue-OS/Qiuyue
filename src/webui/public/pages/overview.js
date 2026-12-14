@@ -5,6 +5,22 @@ import { ReplayCaptureModal } from '../replay-capture.js';
 
 const reasonLabel = reason => ({ thinking: t('a thought is under way', '正在思考'), reviewing: t('a memory review is under way', '正在整理记忆（review）'), calling: t('a model call is starting', '正在发起模型调用'), unknown: t('her state could not be read', '暂时读不到她的状态') })[reason] ?? reason;
 const fileLabel = name => ({ config: 'config.json', persona: t('persona file', '人格文件'), prompt: t('system prompt file', '系统提示词文件'), credentials: t('credentials', '凭据文件') })[name] ?? name;
+const phaseLabel = phase => ({
+  idle: t('Idle', '空闲'),
+  thinking: t('Thinking', '思考中'),
+  acting: t('Acting', '执行行动'),
+  resting: t('Resting', '休息中'),
+  paused: t('Paused', '已暂停'),
+  reviewing: t('Reviewing', '记忆复盘'),
+})[phase] ?? phase;
+const phaseTone = phase => ({
+  idle: '',
+  thinking: 'info',
+  acting: 'accent',
+  resting: 'warn',
+  paused: 'warn',
+  reviewing: 'info',
+})[phase] ?? '';
 
 function recentActions(actions, liveItems) {
   const live = new Map(liveItems.map(item => [item.id, item]));
@@ -105,6 +121,30 @@ export function Overview({ overview, live, refresh }) {
   const busy = display.busy;
   const available = daemon.running && live.connected;
   const totalMemories = Object.values(overview.counts ?? {}).reduce((a, b) => a + b, 0);
+  const embodimentItem = (live.items ?? []).find(item => item.kind === 'embodiment' || item.id === 'embodiment:state');
+  const livePhase = available
+    ? (embodimentItem?.embodiment?.phase ?? (embodimentItem?.kind === 'embodiment' ? embodimentItem.state : undefined) ?? display.embodimentPhase)
+    : undefined;
+  const isResting = Boolean(
+    embodimentItem?.embodiment?.resting
+    || (lifeEnabled && (status.wakes ?? []).some(wake => wake.rest && wake.status === 'pending' && wake.dueAt > Date.now())),
+  );
+  const kernelPhase = !daemon.running
+    ? null
+    : livePhase
+      ?? (paused
+        ? 'paused'
+        : busy?.stage === 'tool'
+          ? 'acting'
+          : busy
+            ? 'thinking'
+            : overview.activity?.reviewing
+              ? 'reviewing'
+              : isResting
+                ? 'resting'
+                : live.connected
+                  ? 'idle'
+                  : null);
 
   return html`
     <${PageHeader} title=${t('Overview & live', '状态总览与动态')} eyebrow="QUIET MOON · OBSERVATORY" description=${t('The present moment, her continuing state, and live observations.', '她的此刻、正在继续的生活，以及实时流动的观察与行动。')}>
@@ -128,6 +168,7 @@ export function Overview({ overview, live, refresh }) {
             <${Badge} kind=${!daemon.running ? 'bad' : !live.connected ? 'warn' : paused ? 'warn' : 'ok'}>
               ${!daemon.running ? t('Service stopped', '服务未运行') : !live.connected ? t('Reconnecting', '正在重新连接') : paused ? t('Thinking paused', '思考已暂停') : display.phase ?? t('Active', '运行中')}
             <//>
+            ${kernelPhase ? html`<${Badge} kind=${phaseTone(kernelPhase)}><span class="phase-dot"></span>${t('Phase', '状态')}: ${phaseLabel(kernelPhase)}<//>` : null}
             <${Badge}>${lifeEnabled ? t('Autonomous life on', '自主生活已开启') : t('Autonomous life off', '自主生活已关闭')}<//>
             <button class="link small" disabled=${!available} onClick=${() => control(['life', lifeEnabled ? 'off' : 'on'])}>${lifeEnabled ? t('Turn off', '关闭') : t('Turn on', '开启')}</button>
           </div>

@@ -323,7 +323,7 @@ function HotBackupModal({ onClose, onDone }) {
 
   return html`<${Modal} title=${t('Create online hot backup', '创建在线热备份')} onClose=${() => { if (!busy) onClose(); }}
     footer=${html`<button class="ghost" disabled=${busy} onClick=${onClose}>${t('Cancel', '取消')}</button><button class="primary" disabled=${busy} onClick=${run}>${busy ? t('Backing up…', '备份中…') : t('Create backup now', '立即创建热备份')}</button>`}>
-    <p class="note ok">${t('Runs SQLite VACUUM INTO through the running daemon without stopping thoughts, and copies config.json, persona, prompt, and drawings.', '通过常驻进程执行 SQLite VACUUM INTO（无需停机），并一并备份 config.json、人格、提示词与作品库图片。')}</p>
+    <p class="note ok">${t('Creates a Life Snapshot v2 via SQLite VACUUM INTO without stopping thoughts, including config.json, persona, prompt, drawings, per-instance app data, and installed app inventory.', '通过常驻进程执行 SQLite VACUUM INTO 创建 Life Snapshot v2（无需停机），包含 config.json、人格、提示词、作品库、应用实例数据与已安装应用清单。')}</p>
     <p class="note warn">${t('Security boundary: credentialsFile and secret files are strictly excluded from every backup archive.', '安全边界：凭据文件（credentialsFile）与密钥会被严格排除，不会进入任何备份目录。')}</p>
     <div class="fields" style="margin-top:0">
       <div class="field wide">
@@ -338,8 +338,188 @@ function HotBackupModal({ onClose, onDone }) {
   <//>`;
 }
 
+const taskTargetLabel = target => ({
+  thought: t('Thought', '当前思考'),
+  review: t('Memory review', '记忆复盘'),
+  compaction: t('Context compaction', '上下文压缩'),
+})[target] ?? target;
+
+const appHealthBadge = state => ({
+  running: { kind: 'ok', label: t('Running', '运行中') },
+  failed: { kind: 'bad', label: t('Failed', '异常') },
+  disabled: { kind: '', label: t('Disabled', '已停用') },
+  unloaded: { kind: 'warn', label: t('Unloaded', '未加载') },
+})[state] ?? { kind: '', label: state };
+
+function KernelTasksCard({ tasksState }) {
+  const [confirmTarget, setConfirmTarget] = useState(null);
+  const [cancelling, setCancelling] = useState(false);
+
+  const tasks = tasksState.data;
+  const cancelTask = async () => {
+    if (!confirmTarget) return;
+    setCancelling(true);
+    try {
+      const result = await api('/api/tasks/cancel', { method: 'POST', body: { target: confirmTarget } });
+      toast(
+        result?.cancelled
+          ? t(`Cancelled active ${confirmTarget} task.`, `已请求取消正在执行的 ${taskTargetLabel(confirmTarget)} 任务。`)
+          : t(`No active ${confirmTarget} task was running.`, `当前没有正在运行的 ${taskTargetLabel(confirmTarget)} 任务。`),
+        result?.cancelled ? 'ok' : 'info',
+      );
+      setConfirmTarget(null);
+      await tasksState.reload();
+    } catch (error) {
+      failed(error);
+    } finally {
+      setCancelling(false);
+    }
+  };
+
+  if (!tasks) return html`<${Loading} state=${tasksState} />`;
+
+  const thought = tasks.thought ?? { active: false, startedAt: null, streaming: false };
+  const review = tasks.review ?? { active: false, kind: null, startedAt: null };
+  const compaction = tasks.compaction ?? { active: false, startedAt: null };
+  const rest = tasks.rest ?? { resting: false, restingSince: null, nextWake: null };
+  const queue = tasks.queue ?? { waking: 0, ambient: 0, processing: 0 };
+  const appJobs = Array.isArray(tasks.appJobs) ? tasks.appJobs : [];
+  const canCancel = Boolean(tasks.running);
+
+  const taskRows = [
+    {
+      id: 'thought',
+      title: t('Primary thought', '主思考循环'),
+      active: Boolean(thought.active),
+      startedAt: thought.startedAt,
+      detail: thought.active
+        ? (thought.streaming ? t('Streaming output', '流式输出中') : t('In progress', '正在思考'))
+        : t('Idle', '空闲'),
+    },
+    {
+      id: 'review',
+      title: t('Memory review', '记忆复盘'),
+      active: Boolean(review.active),
+      startedAt: review.startedAt,
+      detail: review.active
+        ? (review.kind === 'revisit' ? t('Revisit pass', '旧记忆重访中') : t('Review pass', '复盘整理中'))
+        : t('Idle', '空闲'),
+    },
+    {
+      id: 'compaction',
+      title: t('Context compaction', '上下文压缩'),
+      active: Boolean(compaction.active),
+      startedAt: compaction.startedAt,
+      detail: compaction.active ? t('Compacting prefix', '后台压缩中') : t('Idle', '空闲'),
+    },
+  ];
+
+  return html`<${Card}
+    title=${t('Kernel tasks & background jobs', '内核任务与后台作业')}
+    subtitle=${t('Inspect cognitive tasks, rest schedule, pending event queues, and per-app background jobs.', '查看内核认知任务、休息状态、待处理事件队列与各应用后台作业。')}
+    actions=${html`
+      <${Badge} kind=${tasks.running ? 'ok' : ''}>${tasks.running ? t('Kernel live', '内核在线') : t('Offline snapshot', '离线快照')}<//>
+      ${tasks.paused ? html`<${Badge} kind="warn">${t('Paused', '已暂停')}<//>` : null}
+      ${tasks.maintenance ? html`<${Badge} kind="info">${t('Maintenance', '维护中')}<//>` : null}
+      <button class="ghost tiny" disabled=${tasksState.loading} onClick=${tasksState.reload}>${t('Refresh', '刷新')}</button>
+    `}>
+    <div class="kernel-task-grid">
+      ${taskRows.map(task => html`<div key=${task.id} class=${`kernel-task-tile ${task.active ? 'is-active' : ''}`}>
+        <div class="row between wrap" style="gap:6px">
+          <strong class="small">${task.title}</strong>
+          <${Badge} kind=${task.active ? 'info' : ''}>${task.active ? t('Active', '执行中') : t('Idle', '空闲')}<//>
+        </div>
+        <div class="small muted">${task.detail}${task.active && task.startedAt ? ` · ${duration(Date.now() - task.startedAt)}` : ''}</div>
+        <div class="row between" style="margin-top:auto">
+          <span class="mono small muted">${task.active && task.startedAt ? time(task.startedAt, false) : '—'}</span>
+          <button type="button" class="ghost tiny danger"
+            disabled=${!canCancel || !task.active}
+            title=${!canCancel ? t('Start the daemon to cancel tasks', '请先启动常驻进程') : !task.active ? t('Task is idle', '任务当前空闲') : t(`Cancel ${task.id}`, `取消${task.title}`)}
+            onClick=${() => setConfirmTarget(task.id)}>
+            ${t('Cancel', '取消')}
+          </button>
+        </div>
+      </div>`)}
+    </div>
+
+    <div class="kernel-meta-strip">
+      <div class="kernel-meta-box">
+        <span class="kernel-meta-label">${t('Rest & next wake', '休息与下次唤醒')}</span>
+        <div class="row wrap small" style="gap:6px">
+          <${Badge} kind=${rest.resting ? 'warn' : 'ok'}>${rest.resting ? t('Resting', '休息中') : t('Awake', '清醒')}<//>
+          ${rest.resting && rest.restingSince ? html`<span class="muted">${t('since', '始于')} ${duration(Date.now() - rest.restingSince)}</span>` : null}
+          ${rest.nextWake ? html`<span class="muted">· ${t('Next:', '下次:')} <strong>${rest.nextWake.title}</strong> (${time(rest.nextWake.dueAt, false)})</span>` : html`<span class="muted">· ${t('No wake scheduled', '无待执行唤醒')}</span>`}
+        </div>
+      </div>
+      <div class="kernel-meta-box">
+        <span class="kernel-meta-label">${t('Event queue', '内核事件队列')}</span>
+        <div class="row wrap small mono" style="gap:8px">
+          <span>${t('waking', '唤醒')}: <strong>${number(queue.waking)}</strong></span>
+          <span>${t('ambient', '环境')}: <strong>${number(queue.ambient)}</strong></span>
+          <span>${t('processing', '处理中')}: <strong>${number(queue.processing)}</strong></span>
+          ${tasks.retryAfter ? html`<${Badge} kind="warn">${t('retry at', '重试于')} ${time(tasks.retryAfter, false)}<//>` : null}
+        </div>
+      </div>
+    </div>
+
+    <div class="kernel-jobs-section">
+      <div class="row between wrap" style="margin-bottom:8px">
+        <h3 style="margin:0">${t('App background jobs', '应用后台作业')} (${appJobs.length})</h3>
+      </div>
+      ${appJobs.length ? html`<div class="table-wrap" style="margin-top:0">
+        <table class="table small">
+          <thead>
+            <tr>
+              <th>${t('Instance / Job', '实例 / 作业')}</th>
+              <th>${t('Kind', '类型')}</th>
+              <th>${t('State', '状态')}</th>
+              <th>${t('Runs / Failures', '运行 / 失败')}</th>
+              <th>${t('Last run & error', '最近运行与错误')}</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${appJobs.map((job, idx) => html`<tr key=${`${job.instanceId}:${job.kind}:${job.label}:${idx}`}>
+              <td>
+                <div class="mono"><strong>${job.instanceId}</strong> <span class="muted">(${job.appId})</span></div>
+                <div class="small muted">${job.label || '—'}</div>
+              </td>
+              <td class="nowrap"><${Badge}>${job.kind}<//></td>
+              <td class="nowrap"><${Badge} kind=${job.running ? 'info' : job.failures > 0 ? 'warn' : 'ok'}>${job.running ? t('Running', '运行中') : t('Idle', '空闲')}<//></td>
+              <td class="mono nowrap">
+                ${number(job.runs)} / <span class=${job.failures > 0 ? 'error' : 'muted'}>${number(job.failures)}</span>
+              </td>
+              <td>
+                <div class="mono small muted">${job.lastFinishedAt ? fullDate(job.lastFinishedAt) : job.lastStartedAt ? fullDate(job.lastStartedAt) : '—'}</div>
+                ${job.lastError ? html`<div class="small error">${job.lastError}</div>` : null}
+              </td>
+            </tr>`)}
+          </tbody>
+        </table>
+      </div>` : html`<p class="muted small" style="margin:0">${tasks.running ? t('No app background or periodic jobs registered.', '当前没有注册的应用后台或周期作业。') : t('Start the daemon to inspect live per-app background jobs.', '启动常驻进程后可查看各应用的实时后台作业。')}</p>`}
+    </div>
+
+    ${confirmTarget ? html`<${Modal}
+      title=${t(`Cancel active ${confirmTarget} task?`, `取消正在运行的${taskTargetLabel(confirmTarget)}任务？`)}
+      onClose=${() => { if (!cancelling) setConfirmTarget(null); }}
+      footer=${html`
+        <button class="ghost" disabled=${cancelling} onClick=${() => setConfirmTarget(null)}>${t('Keep running', '继续运行')}</button>
+        <button class="danger" disabled=${cancelling} onClick=${cancelTask}>${cancelling ? t('Cancelling…', '取消中…') : t('Confirm cancel', '确认取消')}</button>
+      `}>
+      <p>${t(
+        `This aborts the currently active "${confirmTarget}" kernel task cleanly via administrative control (ADR-0003).`,
+        `此操作将通过本地管理控制接口中止当前正在进行的「${taskTargetLabel(confirmTarget)}」内核任务（ADR-0003）。`,
+      )}</p>
+      <p class="note warn">${t(
+        'Any external action already dispatched keeps its recorded outcome (including unknown under ADR-0008) and is never assumed failed.',
+        '已发出的外部行动会保留其原始状态（包括 ADR-0008 的 unknown 未确认状态），绝不会假定失败或盲目重试。',
+      )}</p>
+    <//>` : null}
+  <//>`;
+}
+
 function HealthDiagnostics({ daemonRunning }) {
   const state = useAsync(() => api('/api/health'));
+  const tasksState = useAsync(() => api('/api/tasks'));
   const [inspectMemoryId, setInspectMemoryId] = useState(null);
   const [backupOpen, setBackupOpen] = useState(false);
   const [lastBackup, setLastBackup] = useState(null);
@@ -358,6 +538,11 @@ function HealthDiagnostics({ daemonRunning }) {
     ? data.embeddingIndex.indexedCount / data.embeddingIndex.recallableTotal
     : 1;
 
+  const recheckAll = () => Promise.all([state.reload(), tasksState.reload()]);
+  const appsHealth = data.apps;
+  const backupAppsData = lastBackup?.manifest?.appsData;
+  const backupInstalledApps = Array.isArray(lastBackup?.manifest?.installedApps) ? lastBackup.manifest.installedApps : null;
+
   return html`<div class="stack">
     <div class=${`note ${bannerTone} alert-banner`}>
       <${Icon} name=${data.status === 'ok' ? 'health' : 'alert'} />
@@ -367,20 +552,66 @@ function HealthDiagnostics({ daemonRunning }) {
       </div>
       <div class="row wrap">
         <button class="primary tiny" disabled=${!daemonRunning} title=${daemonRunning ? '' : t('Start the daemon to run an online hot backup', '请先启动常驻进程以执行在线热备份')} onClick=${() => setBackupOpen(true)}>${t('Hot backup…', '在线热备份…')}</button>
-        <button class="ghost tiny" disabled=${state.loading} onClick=${state.reload}>${t('Re-check', '重新检查')}</button>
+        <button class="ghost tiny" disabled=${state.loading || tasksState.loading} onClick=${recheckAll}>${t('Re-check', '重新检查')}</button>
       </div>
     </div>
 
     ${lastBackup ? html`<${Card} title=${t('Latest hot backup manifest', '最近一次热备份清单')}
       subtitle=${html`<span class="mono">${lastBackup.backupDir}</span>`}
-      actions=${html`<${Badge} kind="ok">VACUUM INTO<//><button class="ghost tiny" onClick=${() => setLastBackup(null)}>${t('Dismiss', '收起')}</button>`}>
+      actions=${html`
+        ${lastBackup.manifest?.version ? html`<${Badge} kind="info">${t(`Snapshot v${lastBackup.manifest.version}`, `快照 v${lastBackup.manifest.version}`)}<//>` : null}
+        <${Badge} kind="ok">VACUUM INTO<//>
+        <button class="ghost tiny" onClick=${() => setLastBackup(null)}>${t('Dismiss', '收起')}</button>
+      `}>
       <div class="mem-facts-grid">
         <div><span>${t('Database snapshot', '数据库快照')}</span><strong>${lastBackup.manifest?.database?.file} · ${formatBytes(lastBackup.manifest?.database?.bytes)}</strong></div>
         <div><span>${t('Gallery drawings', '作品库备份')}</span><strong>${t(`${lastBackup.manifest?.drawings?.count ?? 0} files`, `${lastBackup.manifest?.drawings?.count ?? 0} 个文件`)} · ${formatBytes(lastBackup.manifest?.drawings?.bytes ?? 0)}</strong></div>
+        ${backupAppsData ? html`<div>
+          <span>${t('App instance data (Snapshot v2)', '应用实例数据（Snapshot v2）')}</span>
+          <strong>${t(`${backupAppsData.instances?.length ?? 0} instances · ${backupAppsData.count ?? 0} files`, `${backupAppsData.instances?.length ?? 0} 个实例 · ${backupAppsData.count ?? 0} 个文件`)} · ${formatBytes(backupAppsData.bytes ?? 0)}</strong>
+          ${backupAppsData.instances?.length ? html`<span class="mono small muted">${backupAppsData.instances.join(', ')}</span>` : null}
+        </div>` : null}
+        ${backupInstalledApps ? html`<div>
+          <span>${t('Installed apps inventory (Snapshot v2)', '已安装应用清单（Snapshot v2）')}</span>
+          <strong>${t(`${backupInstalledApps.length} installed app(s)`, `共 ${backupInstalledApps.length} 个已安装应用`)}</strong>
+          ${backupInstalledApps.length ? html`<span class="mono small muted">${backupInstalledApps.map(a => a.version ? `${a.id}@${a.version}` : a.id).join(', ')}</span>` : null}
+        </div>` : null}
         <div><span>${t('Operator files included', '包含配置文件')}</span><span class="mono small">${(lastBackup.manifest?.files ?? []).join(', ') || '—'}</span></div>
         <div><span>${t('Strictly excluded', '严格排除项')}</span><span class="mono small">${(lastBackup.manifest?.excluded ?? []).join(', ') || 'credentialsFile'}</span></div>
       </div>
       ${lastBackup.pruned?.length ? html`<p class="muted small" style="margin:10px 0 0">${t(`Rotated & pruned ${lastBackup.pruned.length} older backup(s).`, `已按保留策略清理 ${lastBackup.pruned.length} 份旧备份。`)}</p>` : null}
+    <//>` : null}
+
+    <${KernelTasksCard} tasksState=${tasksState} />
+
+    ${appsHealth ? html`<${Card}
+      title=${t('App runtime health', '应用运行健康状态')}
+      subtitle=${t('Live per-instance state reported by the running daemon.', '运行中常驻进程回报的各应用实例健康状态。')}
+      actions=${html`
+        <${Badge} kind="ok">${appsHealth.running} / ${appsHealth.total} ${t('running', '运行中')}<//>
+        ${appsHealth.failed > 0 ? html`<${Badge} kind="bad">${appsHealth.failed} ${t('failed', '异常')}<//>` : null}
+        ${appsHealth.restartRequired > 0 ? html`<${Badge} kind="warn">${appsHealth.restartRequired} ${t('restart required', '待重启')}<//>` : null}
+        <a class="button ghost tiny" href="#/apps">${t('Manage apps ↗', '管理应用 ↗')}</a>
+      `}>
+      ${appsHealth.items?.length ? html`<div class="compact-list">
+        ${appsHealth.items.map(app => {
+          const badge = appHealthBadge(app.state);
+          return html`<div key=${app.instanceId} class="compact-list-item">
+            <div class="row between wrap" style="gap:8px">
+              <span class="row wrap small" style="gap:6px">
+                <strong class="mono">${app.instanceId}</strong>
+                <span class="muted mono">(${app.appId})</span>
+                <${Badge} kind=${badge.kind}>${badge.label}<//>
+                <${Badge}>${app.reload}<//>
+                ${app.essential ? html`<${Badge} kind="info">${t('essential', '核心')}<//>` : null}
+                ${app.restartRequired ? html`<${Badge} kind="warn">${t('restart required', '需重启')}<//>` : null}
+                ${app.failures > 0 ? html`<${Badge} kind="warn">${t(`${app.failures} job failure(s)`, `${app.failures} 次作业失败`)}<//>` : null}
+              </span>
+            </div>
+            ${app.error ? html`<div class="small error" style="margin-top:4px">${app.error}</div>` : null}
+          </div>`;
+        })}
+      </div>` : html`<p class="muted small" style="margin:0">${t('No app instances reported.', '暂无应用实例记录。')}</p>`}
     <//>` : null}
 
     <div class="stats">
