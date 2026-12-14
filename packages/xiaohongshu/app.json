@@ -18,6 +18,20 @@
       "defaultTokenEnv": "XIAOHONGSHU_TOKEN"
     }
   },
+  "requires": [
+    "messaging.sendLink"
+  ],
+  "views": [
+    {
+      "id": "history",
+      "title": "Xiaohongshu Reading History",
+      "titleZh": "小红书浏览与收藏缓存",
+      "description": "Locally cached Xiaohongshu notes, reading history, and saved items.",
+      "descriptionZh": "本地缓存的小红书笔记、浏览记录与收藏条目。",
+      "layout": "cards",
+      "manageCommand": "view"
+    }
+  ],
   "defaults": {
     "timeoutMs": 60000,
     "requestGapMs": 3000,

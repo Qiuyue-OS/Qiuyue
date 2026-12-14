@@ -3,12 +3,14 @@ import { fileURLToPath } from 'node:url';
 import {
   ActionNotDispatchedError,
   defineApp,
+  parseConversationRef,
   permitsOperation,
   type AppCatalogFile,
   type AppContext,
   type AppDefinition,
   type AppEventImage,
   type AppManifest,
+  type UserChatTarget,
 } from '../../src/app-sdk.js';
 import { loadTelegramStaticCatalog, TELEGRAM_CATALOG_VERSION } from './catalog.js';
 import { documentKind, TelegramClient, validateTelegramApiUrl } from './client.js';
@@ -63,6 +65,7 @@ export const TELEGRAM_MANIFEST: AppManifest = {
       defaultTokenEnv: 'TELEGRAM_BOT_TOKEN',
     },
   },
+  provides: ['messaging.sendText', 'messaging.sendLink', 'messaging.sendMedia', 'messaging.sendVoice'],
   defaults: {
     url: 'https://api.telegram.org',
     receive: 'polling',
@@ -365,6 +368,140 @@ export function createTelegramApp(deps?: TelegramAppDeps): AppDefinition {
           ? { file: media.path, ...(media.filename ? { filename: media.filename } : {}), contentType: media.mimeType }
           : `base64://${Buffer.from(media.data).toString('base64')}`,
       );
+
+      const resolveCapabilityTarget = (
+        args: Record<string, unknown>,
+      ): { targetFields: Record<string, unknown>; chatTarget: UserChatTarget } | undefined => {
+        let chatId: number | string | undefined;
+        let threadId: number | undefined;
+        let parsedType: UserChatTarget['type'] | undefined;
+        if (args.chat_id !== undefined && (typeof args.chat_id === 'number' || (typeof args.chat_id === 'string' && args.chat_id.trim()))) {
+          chatId = typeof args.chat_id === 'string' ? args.chat_id.trim() : args.chat_id;
+          if (typeof args.message_thread_id === 'number' && Number.isSafeInteger(args.message_thread_id) && args.message_thread_id > 0) {
+            threadId = args.message_thread_id;
+          }
+        } else if (typeof args.conversation === 'string' && args.conversation.trim()) {
+          const parsed = parseConversationRef(args.conversation.trim());
+          if (!parsed || parsed.platform !== 'telegram' || parsed.accountId !== accountId || !parsed.id) return undefined;
+          parsedType = parsed.type;
+          let rawChat = parsed.id;
+          if (parsed.type === 'thread') {
+            const slash = parsed.id.lastIndexOf('/');
+            if (slash > 0) {
+              const maybeThread = Number(parsed.id.slice(slash + 1));
+              if (Number.isSafeInteger(maybeThread) && maybeThread > 0) {
+                rawChat = parsed.id.slice(0, slash);
+                threadId = maybeThread;
+              }
+            }
+          }
+          const asNum = /^-?\d+$/.test(rawChat) ? Number(rawChat) : NaN;
+          chatId = Number.isSafeInteger(asNum) ? asNum : rawChat;
+        }
+        if (chatId === undefined) return undefined;
+        const targetFields: Record<string, unknown> = {
+          chat_id: chatId,
+          ...(threadId !== undefined ? { message_thread_id: threadId } : {}),
+        };
+        const rawStr = String(chatId);
+        const resolvedChat = rawStr.startsWith('@')
+          ? (readState<string>(`alias:${rawStr.toLowerCase()}`, rawStr) ?? rawStr)
+          : rawStr;
+        if (threadId !== undefined) {
+          return { targetFields, chatTarget: { instance: ctx.instanceId, type: 'thread', id: `${resolvedChat}/${threadId}` } };
+        }
+        const known = readState<'private' | 'group' | 'channel'>(`chat:${resolvedChat}`);
+        const type: UserChatTarget['type'] = known
+          ?? parsedType
+          ?? (resolvedChat.startsWith('-') ? 'group' : resolvedChat.startsWith('@') ? 'channel' : /^[1-9][0-9]*$/.test(resolvedChat) ? 'private' : 'group');
+        return { targetFields, chatTarget: { instance: ctx.instanceId, type, id: resolvedChat } };
+      };
+      const requireTelegramTarget = (args: Record<string, unknown>) => {
+        const resolved = resolveCapabilityTarget(args);
+        if (!resolved) {
+          throw new ActionNotDispatchedError('Telegram messaging capability requires chat_id or a matching telegram conversation ref.');
+        }
+        return resolved.targetFields;
+      };
+
+      ctx.capability?.('messaging.sendText', {
+        description: 'Send a text message to a Telegram chat, channel, or forum topic.',
+        allowed: perms => permitsOperation(perms, 'sendMessage'),
+        chatTarget: args => resolveCapabilityTarget(args)?.chatTarget,
+        execute: async (args, capCall) => {
+          const targetFields = requireTelegramTarget(args);
+          const text = typeof args.text === 'string' && args.text.trim() ? args.text : undefined;
+          if (!text) throw new ActionNotDispatchedError('messaging.sendText requires a non-empty text string.');
+          return capCall.dispatch('sendMessage', { ...targetFields, text });
+        },
+      });
+      ctx.capability?.('messaging.sendLink', {
+        description: 'Send a link (with optional title or text) to a Telegram chat, channel, or forum topic.',
+        allowed: perms => permitsOperation(perms, 'sendMessage'),
+        chatTarget: args => resolveCapabilityTarget(args)?.chatTarget,
+        execute: async (args, capCall) => {
+          const targetFields = requireTelegramTarget(args);
+          const explicitText = typeof args.text === 'string' && args.text.trim() ? args.text : undefined;
+          const url = typeof args.url === 'string' && args.url.trim() ? args.url.trim() : undefined;
+          const title = typeof args.title === 'string' && args.title.trim() ? args.title.trim() : undefined;
+          const text = explicitText ?? (url ? (title ? `${title}\n${url}` : url) : undefined);
+          if (!text) throw new ActionNotDispatchedError('messaging.sendLink requires url or text.');
+          return capCall.dispatch('sendMessage', { ...targetFields, text });
+        },
+      });
+      ctx.capability?.('messaging.sendMedia', {
+        description: 'Send a media reference (image, audio, video, or document) to a Telegram chat.',
+        allowed: perms =>
+          permitsOperation(perms, 'sendPhoto')
+          || permitsOperation(perms, 'sendDocument')
+          || permitsOperation(perms, 'sendAudio')
+          || permitsOperation(perms, 'sendVideo'),
+        chatTarget: args => resolveCapabilityTarget(args)?.chatTarget,
+        execute: async (args, capCall) => {
+          const targetFields = requireTelegramTarget(args);
+          const mediaRef = typeof args.mediaRef === 'string' && args.mediaRef.trim() ? args.mediaRef.trim() : undefined;
+          if (!mediaRef) throw new ActionNotDispatchedError('messaging.sendMedia requires a non-empty mediaRef.');
+          const caption = typeof args.caption === 'string' && args.caption.trim() ? args.caption : undefined;
+          const mediaType = typeof args.mediaType === 'string' ? args.mediaType : undefined;
+          let operation = 'sendDocument';
+          let field = 'document';
+          if (mediaType === 'image' || (!mediaType && mediaRef.startsWith('drawing:') && capCall.allowed('sendPhoto'))) {
+            operation = 'sendPhoto';
+            field = 'photo';
+          } else if (mediaType === 'audio') {
+            operation = 'sendAudio';
+            field = 'audio';
+          } else if (mediaType === 'video') {
+            operation = 'sendVideo';
+            field = 'video';
+          }
+          return capCall.dispatch(operation, {
+            ...targetFields,
+            [field]: mediaRef,
+            ...(caption !== undefined ? { caption } : {}),
+          });
+        },
+      });
+      ctx.capability?.('messaging.sendVoice', {
+        description: 'Send a voice clip reference (with optional duration and caption) to a Telegram chat.',
+        allowed: perms => permitsOperation(perms, 'sendVoice'),
+        chatTarget: args => resolveCapabilityTarget(args)?.chatTarget,
+        execute: async (args, capCall) => {
+          const targetFields = requireTelegramTarget(args);
+          const mediaRef = typeof args.mediaRef === 'string' && args.mediaRef.trim() ? args.mediaRef.trim() : undefined;
+          if (!mediaRef) throw new ActionNotDispatchedError('messaging.sendVoice requires a non-empty mediaRef.');
+          const caption = typeof args.caption === 'string' && args.caption.trim() ? args.caption : undefined;
+          const duration = typeof args.durationSeconds === 'number' && Number.isFinite(args.durationSeconds) && args.durationSeconds > 0
+            ? Math.max(1, Math.round(args.durationSeconds))
+            : undefined;
+          return capCall.dispatch('sendVoice', {
+            ...targetFields,
+            voice: mediaRef,
+            ...(duration !== undefined ? { duration } : {}),
+            ...(caption !== undefined ? { caption } : {}),
+          });
+        },
+      });
 
       ctx.display(createTelegramDisplayProjector(ctx.instanceId));
       ctx.recordFormatter(telegramChatRecordFormatter);

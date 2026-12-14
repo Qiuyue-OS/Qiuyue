@@ -5,8 +5,10 @@ import { isIP } from 'node:net';
 import { join } from 'node:path';
 import {
   defineApp,
+  parseConversationRef,
   type AppCall,
   type AppContext,
+  type AppDeclarativeViewData,
   type AppEvent,
   type AppInspector,
   type AppManifest,
@@ -40,7 +42,7 @@ export interface VoiceTtsSettings {
 
 export interface VoiceUseRecord {
   actionId: string;
-  platform: 'discord' | 'telegram' | 'qq';
+  platform: string;
   instance: string;
   target: string;
   status: 'pending' | 'success' | 'failed' | 'unknown';
@@ -327,7 +329,8 @@ function scrubSecret(message: string, secret: string | undefined): string {
 
 export interface VoiceSendArgs {
   voiceId: string;
-  platform?: 'discord' | 'telegram' | 'qq';
+  conversation?: string;
+  platform?: string;
   instance?: string;
   channel_id?: string;
   group_id?: number;
@@ -338,15 +341,19 @@ export interface VoiceSendArgs {
 }
 
 export interface ResolvedVoiceTarget {
-  platform: 'discord' | 'telegram' | 'qq';
+  platform: string;
   instance: string;
-  operation: 'createMessage' | 'sendVoice' | 'send_group_msg' | 'send_private_msg';
+  operation: 'createMessage' | 'sendVoice' | 'send_group_msg' | 'send_private_msg' | 'messaging.sendVoice';
+  viaCapability?: boolean;
   targetFields: Record<string, unknown>;
-  chat: UserChatTarget;
+  chat?: UserChatTarget;
   targetLabel: string;
 }
 
 export function canSendVoice(apps: AppInspector): boolean {
+  if (typeof apps.providers === 'function' && apps.providers('messaging.sendVoice').length > 0) {
+    return true;
+  }
   return apps.list().some(item =>
     (item.platform === 'discord' && apps.allowed(item.instanceId, 'createMessage'))
     || (item.platform === 'telegram' && apps.allowed(item.instanceId, 'sendVoice'))
@@ -360,23 +367,97 @@ const VOICE_PLATFORM_LABELS: Readonly<Record<'discord' | 'telegram' | 'qq', stri
   qq: 'QQ',
 };
 
-/** Resolve and validate the target chat + app instance + permission for `send`. */
+/** Resolve and validate the target chat + app instance + permission for `send` via capability discovery or legacy fields. */
 export function resolveVoiceTarget(apps: AppInspector, args: VoiceSendArgs): ResolvedVoiceTarget {
   const targetCount =
-    Number(args.channel_id !== undefined)
+    Number(args.conversation !== undefined)
+    + Number(args.channel_id !== undefined)
     + Number(args.group_id !== undefined)
     + Number(args.user_id !== undefined)
     + Number(args.chat_id !== undefined);
   if (targetCount !== 1) {
-    throw new Error('Specify exactly one target: channel_id (Discord), chat_id (Telegram), group_id (QQ group), or user_id (QQ private).');
+    throw new Error('Specify exactly one target: conversation, channel_id (Discord), chat_id (Telegram), group_id (QQ group), or user_id (QQ private).');
   }
+
+  const providers = typeof apps.providers === 'function' ? apps.providers('messaging.sendVoice') : [];
+  const providerSet = new Set(providers.map(item => item.instanceId));
+
+  // Universal capability path: supports ANY chat app providing `messaging.sendVoice`.
+  if (args.conversation !== undefined) {
+    const conv = args.conversation.trim();
+    if (!conv) throw new Error('conversation must not be blank.');
+    const parsed = parseConversationRef(conv);
+    if (args.platform && parsed && args.platform !== parsed.platform) {
+      throw new Error(`Target conversation conflicts with platform "${args.platform}".`);
+    }
+
+    const buildCapabilityTarget = (provider: (typeof providers)[number]): ResolvedVoiceTarget => {
+      const targetFields = { conversation: conv };
+      const chat = apps.capabilityTarget?.(provider.instanceId, 'messaging.sendVoice', targetFields)
+        ?? (parsed ? { instance: provider.instanceId, type: parsed.type, id: parsed.id } : undefined);
+      return {
+        platform: provider.platform ?? parsed?.platform ?? args.platform ?? provider.appId,
+        instance: provider.instanceId,
+        operation: 'messaging.sendVoice',
+        viaCapability: true,
+        targetFields,
+        ...(chat ? { chat } : {}),
+        targetLabel: conv,
+      };
+    };
+
+    if (args.instance !== undefined) {
+      const provider = providers.find(item => item.instanceId === args.instance);
+      if (provider) {
+        if (parsed && provider.platform && provider.platform !== parsed.platform) {
+          throw new Error(`Conversation platform "${parsed.platform}" does not match app instance ${args.instance} (${provider.platform}).`);
+        }
+        if (parsed && provider.accountId && provider.accountId !== parsed.accountId) {
+          throw new Error(`Conversation account "${parsed.accountId}" does not match app instance ${args.instance} (${provider.accountId}).`);
+        }
+        return buildCapabilityTarget(provider);
+      }
+      if (parsed?.platform === 'qq' && (parsed.type === 'group' || parsed.type === 'private') && /^[1-9]\d*$/.test(parsed.id)) {
+        return resolveVoiceTarget(apps, {
+          ...args,
+          conversation: undefined,
+          ...(parsed.type === 'group' ? { group_id: Number(parsed.id) } : { user_id: Number(parsed.id) }),
+        });
+      }
+      throw new Error(`Chat app instance ${args.instance} is not available or does not provide messaging.sendVoice.`);
+    }
+
+    const eligible = parsed
+      ? providers.filter(item =>
+          item.platform === parsed.platform && (!item.accountId || item.accountId === parsed.accountId),
+        )
+      : args.platform
+        ? providers.filter(item => item.platform === args.platform)
+        : providers;
+
+    if (eligible.length > 1) {
+      throw new Error(`Multiple chat app instances can send voice (${eligible.map(item => item.instanceId).join(', ')}); specify instance.`);
+    }
+    if (eligible[0]) {
+      return buildCapabilityTarget(eligible[0]);
+    }
+    if (parsed?.platform === 'qq' && (parsed.type === 'group' || parsed.type === 'private') && /^[1-9]\d*$/.test(parsed.id)) {
+      return resolveVoiceTarget(apps, {
+        ...args,
+        conversation: undefined,
+        ...(parsed.type === 'group' ? { group_id: Number(parsed.id) } : { user_id: Number(parsed.id) }),
+      });
+    }
+    throw new Error(`No chat app instance providing messaging.sendVoice matches conversation "${conv}".`);
+  }
+
   const isDiscord = args.channel_id !== undefined;
   const isTelegram = args.chat_id !== undefined;
   const platform: 'discord' | 'telegram' | 'qq' = isDiscord ? 'discord' : isTelegram ? 'telegram' : 'qq';
   if (args.platform && args.platform !== platform) {
     throw new Error(`Target field conflicts with platform "${args.platform}".`);
   }
-  const operation: ResolvedVoiceTarget['operation'] = isDiscord
+  const operation: 'createMessage' | 'sendVoice' | 'send_group_msg' | 'send_private_msg' = isDiscord
     ? 'createMessage'
     : isTelegram
       ? 'sendVoice'
@@ -385,16 +466,31 @@ export function resolveVoiceTarget(apps: AppInspector, args: VoiceSendArgs): Res
         : 'send_private_msg';
   const label = VOICE_PLATFORM_LABELS[platform];
 
+  const platformInstances = new Map<string, { instanceId: string }>();
+  for (const provider of providers) {
+    if (provider.platform === platform) platformInstances.set(provider.instanceId, provider);
+  }
+  for (const item of apps.list({ platform })) {
+    if (!platformInstances.has(item.instanceId)) platformInstances.set(item.instanceId, item);
+  }
+
+  const instanceAllowedForTarget = (instanceId: string): boolean => {
+    if (providerSet.has(instanceId)) {
+      return platform === 'qq' ? apps.allowed(instanceId, operation) : true;
+    }
+    return apps.allowed(instanceId, operation);
+  };
+
   let instance: string;
   if (args.instance !== undefined) {
-    const account = apps.list({ platform }).find(item => item.instanceId === args.instance);
+    const account = platformInstances.get(args.instance);
     if (!account) throw new Error(`${label} app instance ${args.instance} is not available.`);
-    if (!apps.allowed(account.instanceId, operation)) {
+    if (!instanceAllowedForTarget(account.instanceId)) {
       throw new Error(`The operator has not enabled ${operation} on ${account.instanceId}.`);
     }
     instance = account.instanceId;
   } else {
-    const eligible = apps.list({ platform }).filter(item => apps.allowed(item.instanceId, operation));
+    const eligible = [...platformInstances.values()].filter(item => instanceAllowedForTarget(item.instanceId));
     if (eligible.length > 1) {
       throw new Error(`Multiple ${label} app instances can send voice (${eligible.map(item => item.instanceId).join(', ')}); specify instance.`);
     }
@@ -404,14 +500,20 @@ export function resolveVoiceTarget(apps: AppInspector, args: VoiceSendArgs): Res
     instance = eligible[0].instanceId;
   }
 
+  const viaCapability = providerSet.has(instance);
+
   if (isDiscord) {
     const channelId = args.channel_id!;
+    const targetFields = { channel_id: channelId };
     return {
       platform: 'discord',
       instance,
       operation: 'createMessage',
-      targetFields: { channel_id: channelId },
-      chat: apps.chatTarget(instance, 'createMessage', { channel_id: channelId }) ?? { instance, type: 'channel', id: channelId },
+      ...(viaCapability ? { viaCapability: true } : {}),
+      targetFields,
+      chat: (viaCapability ? apps.capabilityTarget?.(instance, 'messaging.sendVoice', targetFields) : undefined)
+        ?? apps.chatTarget(instance, 'createMessage', targetFields)
+        ?? { instance, type: 'channel', id: channelId },
       targetLabel: `discord:${channelId}`,
     };
   }
@@ -432,22 +534,28 @@ export function resolveVoiceTarget(apps: AppInspector, args: VoiceSendArgs): Res
       platform: 'telegram',
       instance,
       operation: 'sendVoice',
+      ...(viaCapability ? { viaCapability: true } : {}),
       targetFields,
-      chat: apps.chatTarget(instance, 'sendVoice', targetFields) ?? { instance, type, id },
+      chat: (viaCapability ? apps.capabilityTarget?.(instance, 'messaging.sendVoice', targetFields) : undefined)
+        ?? apps.chatTarget(instance, 'sendVoice', targetFields)
+        ?? { instance, type, id },
       targetLabel: `telegram:${id}`,
     };
   }
 
   const targetFields = args.group_id !== undefined ? { group_id: args.group_id } : { user_id: args.user_id! };
-  const chat: UserChatTarget = apps.chatTarget(instance, operation, targetFields) ?? {
-    instance,
-    type: args.group_id !== undefined ? 'group' : 'private',
-    id: String(args.group_id ?? args.user_id!),
-  };
+  const chat: UserChatTarget = (viaCapability ? apps.capabilityTarget?.(instance, 'messaging.sendVoice', targetFields) : undefined)
+    ?? apps.chatTarget(instance, operation, targetFields)
+    ?? {
+      instance,
+      type: args.group_id !== undefined ? 'group' : 'private',
+      id: String(args.group_id ?? args.user_id!),
+    };
   return {
     platform: 'qq',
     instance,
     operation,
+    ...(viaCapability ? { viaCapability: true } : {}),
     targetFields,
     chat,
     targetLabel: `qq:${chat.type}:${chat.id}`,
@@ -832,6 +940,29 @@ export class VoiceTtsService {
     };
   }
 
+  /** Read-only declarative WebUI view projection from local voice library storage. */
+  viewLibrary(args: { query?: string; voice?: string; limit?: number; offset?: number } = {}): AppDeclarativeViewData {
+    const limit = typeof args.limit === 'number' && Number.isSafeInteger(args.limit) && args.limit > 0 ? Math.min(args.limit, 100) : 50;
+    const offset = typeof args.offset === 'number' && Number.isSafeInteger(args.offset) && args.offset >= 0 ? args.offset : 0;
+    const listed = this.listLibrary({
+      ...(typeof args.query === 'string' ? { query: args.query } : {}),
+      ...(typeof args.voice === 'string' ? { voice: args.voice } : {}),
+      limit,
+      offset,
+    });
+    return {
+      items: listed.items.map(item => ({
+        id: item.voiceId,
+        title: item.text.slice(0, 120),
+        subtitle: `${item.voice} · ${item.format}${item.durationSeconds !== undefined ? ` · ${item.durationSeconds}s` : ''}`,
+        meta: `${item.model} · ${item.bytes}B · sent ${item.useCount}x`,
+        mediaRef: item.voiceId,
+        createdAt: item.createdAt,
+      })),
+      total: listed.total,
+    };
+  }
+
   /** Expose synthesized audio on `app:<instanceId>:ready` events so models can listen via `view_event_media` (ADR-0029). */
   eventMedia(event: AppEvent): EventMedia[] {
     if (event.kind !== this.readyKind) return [];
@@ -878,37 +1009,49 @@ export class VoiceTtsService {
       ...(args.caption !== undefined ? { caption: args.caption } : {}),
     };
 
-    const { outcome, reused } = await call.apps.perform(
-      'send',
-      recordedArgs,
-      async (dispatch, signal) => {
-        signal.throwIfAborted();
-        if (!existsSync(path)) throw new Error(`Voice clip ${clip.id} audio file is missing.`);
-        if (resolved.platform === 'discord') {
-          const receipt = await dispatch(resolved.instance, 'createMessage', {
+    const { outcome, reused } = resolved.viaCapability && typeof call.apps.invokeCapability === 'function'
+      ? await call.apps.invokeCapability(
+          resolved.instance,
+          'messaging.sendVoice',
+          {
             ...resolved.targetFields,
-            files: [clip.id],
-            ...(args.caption !== undefined ? { content: args.caption } : {}),
-          });
-          return { voiceId: clip.id, platform: 'discord', instance: resolved.instance, ...resolved.targetFields, receipt };
-        }
-        if (resolved.platform === 'qq') {
-          const receipt = await dispatch(resolved.instance, resolved.operation, {
-            ...resolved.targetFields,
-            message: [{ type: 'record', data: { file: clip.id } }],
-          });
-          return { voiceId: clip.id, platform: 'qq', instance: resolved.instance, ...resolved.targetFields, receipt };
-        }
-        const receipt = await dispatch(resolved.instance, 'sendVoice', {
-          ...resolved.targetFields,
-          voice: clip.id,
-          ...(clip.durationSeconds !== undefined ? { duration: Math.max(1, Math.round(clip.durationSeconds)) } : {}),
-          ...(args.caption !== undefined ? { caption: args.caption } : {}),
-        });
-        return { voiceId: clip.id, platform: 'telegram', instance: resolved.instance, ...resolved.targetFields, receipt };
-      },
-      { target: resolved.chat },
-    );
+            mediaRef: clip.id,
+            ...(clip.durationSeconds !== undefined ? { durationSeconds: clip.durationSeconds } : {}),
+            ...(args.caption !== undefined ? { caption: args.caption } : {}),
+          },
+          { actionKind: 'send', actionArgs: recordedArgs },
+        )
+      : await call.apps.perform(
+          'send',
+          recordedArgs,
+          async (dispatch, signal) => {
+            signal.throwIfAborted();
+            if (!existsSync(path)) throw new Error(`Voice clip ${clip.id} audio file is missing.`);
+            if (resolved.platform === 'discord') {
+              const receipt = await dispatch(resolved.instance, 'createMessage', {
+                ...resolved.targetFields,
+                files: [clip.id],
+                ...(args.caption !== undefined ? { content: args.caption } : {}),
+              });
+              return { voiceId: clip.id, platform: 'discord', instance: resolved.instance, ...resolved.targetFields, receipt };
+            }
+            if (resolved.platform === 'qq') {
+              const receipt = await dispatch(resolved.instance, resolved.operation, {
+                ...resolved.targetFields,
+                message: [{ type: 'record', data: { file: clip.id } }],
+              });
+              return { voiceId: clip.id, platform: 'qq', instance: resolved.instance, ...resolved.targetFields, receipt };
+            }
+            const receipt = await dispatch(resolved.instance, 'sendVoice', {
+              ...resolved.targetFields,
+              voice: clip.id,
+              ...(clip.durationSeconds !== undefined ? { duration: Math.max(1, Math.round(clip.durationSeconds)) } : {}),
+              ...(args.caption !== undefined ? { caption: args.caption } : {}),
+            });
+            return { voiceId: clip.id, platform: 'telegram', instance: resolved.instance, ...resolved.targetFields, receipt };
+          },
+          { target: resolved.chat },
+        );
 
     if (!this.ctx.signal.aborted) {
       try {
@@ -941,6 +1084,9 @@ export class VoiceTtsService {
       }));
     }
 
+    const receiptValue = resolved.viaCapability
+      ? (outcome.result ?? null)
+      : ((outcome.result as { receipt?: unknown } | null)?.receipt ?? null);
     const summary = {
       voiceId: clip.id,
       platform: resolved.platform,
@@ -948,7 +1094,7 @@ export class VoiceTtsService {
       ...resolved.targetFields,
       actionId: outcome.id,
       reused,
-      receipt: (outcome.result as { receipt?: unknown } | null)?.receipt ?? null,
+      receipt: receiptValue,
     };
     const recorded = call.record('send', summary);
     return { sourceId: recorded.sourceId, outcome: 'success', ...summary };
@@ -1022,19 +1168,20 @@ export function setup(ctx: AppContext) {
     endsThought: true,
     available: apps => canSendVoice(apps),
     chatTarget: (args, apps) => voiceSendChat(apps, args),
-    description: `Send a saved voice:<uuid> clip from ${toolRef('library')} to a Discord channel, Telegram chat, or QQ group/private chat. Specify exactly one of channel_id (Discord), chat_id (Telegram), group_id (QQ group), or user_id (QQ private). Omit instance when only one matching chat app instance is available.`,
+    description: `Send a saved voice:<uuid> clip from ${toolRef('library')} to any connected chat app supporting messaging.sendVoice. Specify exactly one target: conversation (canonical ref), channel_id (Discord), chat_id (Telegram), group_id (QQ group), or user_id (QQ private). Omit instance when only one matching chat app instance is available.`,
     parameters: {
       type: 'object',
       properties: {
         voiceId: { type: 'string', pattern: VOICE_ID_PATTERN.source, description: `Saved voice:<uuid> ID from ${toolRef('speak')} or ${toolRef('library')}` },
-        platform: { type: 'string', enum: ['discord', 'telegram', 'qq'], description: 'Optional platform disambiguator (discord, telegram, or qq)' },
-        instance: { type: 'string', minLength: 1, maxLength: 64, description: 'Optional chat app instance ID when multiple instances on that platform are enabled' },
+        conversation: { type: 'string', minLength: 1, maxLength: 256, description: 'Canonical conversation reference (e.g. "<platform>:<accountId>:<type>:<id>") for any chat app providing messaging.sendVoice' },
+        platform: { type: 'string', minLength: 1, maxLength: 64, description: 'Optional platform disambiguator (e.g. discord, telegram, qq, or another chat app platform)' },
+        instance: { type: 'string', minLength: 1, maxLength: 64, description: 'Optional chat app instance ID when multiple instances can send voice' },
         channel_id: { type: 'string', pattern: '^[1-9][0-9]{16,20}$', description: 'Target Discord channel, thread, or DM channel ID (Snowflake)' },
         chat_id: { anyOf: [{ type: 'integer' }, { type: 'string', minLength: 1, maxLength: 128 }], description: 'Target Telegram chat ID or @username' },
         message_thread_id: { type: 'integer', minimum: 1, description: 'Optional Telegram forum topic ID' },
         group_id: { type: 'integer', minimum: 1, description: 'Target QQ group ID' },
         user_id: { type: 'integer', minimum: 1, description: 'Target QQ friend user ID' },
-        caption: { type: 'string', maxLength: 1024, description: 'Optional message caption (Discord content / Telegram caption)' },
+        caption: { type: 'string', maxLength: 1024, description: 'Optional message caption' },
       },
       required: ['voiceId'],
       additionalProperties: false,
@@ -1047,6 +1194,8 @@ export function setup(ctx: AppContext) {
     tools: ['speak', 'library', 'send'],
     instructions: `When a short spoken message fits the moment or someone asks for a voice clip and you want to, synthesize it with ${toolRef('speak')}, listen back when your model supports audio, and decide whether to send it with ${toolRef('send')}.`,
   });
+
+  ctx.manage?.('view', args => service.viewLibrary(args));
 }
 
 export default defineApp({ ...manifest, apiVersion: 3, setup });

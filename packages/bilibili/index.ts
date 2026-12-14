@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { defineApp, type AppCall, type AppContext, type AppManifest, type MediaLocation } from '../../src/app-sdk.js';
+import { defineApp, parseConversationRef, type AppCall, type AppContext, type AppManifest, type MediaLocation } from '../../src/app-sdk.js';
 import manifestJson from './app.json' with { type: 'json' };
 import {
   registerOnlineReading,
@@ -10,6 +10,7 @@ import {
   chatShareParameters,
   chatShareTarget,
   resolveCredentialEnv,
+  sendChatLink,
   type AppStorage,
   type ChatShareArgs,
   type NetworkSettings,
@@ -261,8 +262,25 @@ export class BilibiliReader implements OnlineReader {
   }
   async share(args: { input: string } & ChatShareArgs, call: AppCall) {
     const resolved = chatShareTarget(call.apps, args);
-    const { platform, instance, operation, target, chat } = resolved;
-    const useQqCard = platform === 'qq' && cardSigning.every(need => call.apps.allowed(instance, need));
+    const { platform, instance, target, chat } = resolved;
+    let qqCardTarget: { operation: 'send_group_msg' | 'send_private_msg'; fields: Record<string, unknown> } | undefined;
+    if (platform === 'qq' && cardSigning.every(need => call.apps.allowed(instance, need))) {
+      if (target.group_id !== undefined) {
+        qqCardTarget = { operation: 'send_group_msg', fields: { group_id: target.group_id } };
+      } else if (target.user_id !== undefined) {
+        qqCardTarget = { operation: 'send_private_msg', fields: { user_id: target.user_id } };
+      } else if (typeof target.conversation === 'string') {
+        const parsed = parseConversationRef(target.conversation);
+        if (parsed?.platform === 'qq' && parsed.type === 'group' && /^[1-9]\d*$/.test(parsed.id)) {
+          qqCardTarget = { operation: 'send_group_msg', fields: { group_id: Number(parsed.id) } };
+        } else if (parsed?.platform === 'qq' && parsed.type === 'private' && /^[1-9]\d*$/.test(parsed.id)) {
+          qqCardTarget = { operation: 'send_private_msg', fields: { user_id: Number(parsed.id) } };
+        }
+      }
+      if (qqCardTarget && !call.apps.allowed(instance, qqCardTarget.operation)) {
+        qqCardTarget = undefined;
+      }
+    }
     const reference = await this.resolveReference(args.input, call.signal);
     let prefetched: ReadingItem | undefined;
     let bvid = reference.bvid;
@@ -272,11 +290,13 @@ export class BilibiliReader implements OnlineReader {
       bvid = prefetched.id;
       this.history.discover([prefetched]);
     }
+    const webUrl = `https://www.bilibili.com/video/${bvid}${reference.part ? `?p=${reference.part}` : ''}`;
     const actionArgs = { instance, ...target, id: bvid, ...(reference.part ? { part: reference.part } : {}) };
-    const { outcome, reused } = await call.apps.perform('share', actionArgs, async (dispatch, signal) => {
-      const webUrl = `https://www.bilibili.com/video/${bvid}${reference.part ? `?p=${reference.part}` : ''}`;
-      let video: ReadingItem | undefined = prefetched ?? this.history.get(bvid);
-      if (useQqCard) {
+    const cachedVideo: ReadingItem | undefined = prefetched ?? this.history.get(bvid);
+
+    if (qqCardTarget) {
+      const { outcome, reused } = await call.apps.perform('share', actionArgs, async (dispatch, signal) => {
+        let video = cachedVideo;
         let aid = Number(video?.locator?.aid);
         if (!video || !Number.isSafeInteger(aid) || aid <= 0 || !video.title || !video.cover) {
           const data = await this.signed('/x/web-interface/wbi/view', { bvid }, signal);
@@ -294,21 +314,34 @@ export class BilibiliReader implements OnlineReader {
           type: 'bili', title: video.title, desc, pic_url: video.cover, jump_url: jumpUrl, web_url: webUrl,
         });
         const card = extractBilibiliMiniAppCard(ark);
-        const receipt = await dispatch(instance, operation, { ...target, message: [{ type: 'json', data: { data: card } }] }) as Record<string, unknown> | null;
+        const receipt = await dispatch(instance, qqCardTarget!.operation, {
+          ...qqCardTarget!.fields,
+          message: [{ type: 'json', data: { data: card } }],
+        }) as Record<string, unknown> | null;
         const messageId = resolved.extractMessageId(receipt);
         return { ...(messageId === undefined ? {} : { message_id: messageId }), receipt, id: bvid, title: video.title, url: webUrl, instance, card };
-      }
-      const receipt = await dispatch(instance, operation, resolved.formatTextPayload(webUrl)) as Record<string, unknown> | null;
-      const messageId = resolved.extractMessageId(receipt);
-      return { ...(messageId === undefined ? {} : { message_id: messageId }), receipt, id: bvid, title: video?.title ?? '', url: webUrl, instance };
-    }, { target: chat });
+      }, { target: chat });
+      if (outcome.status !== 'success') throw new Error(JSON.stringify({ actionId: outcome.id, outcome: outcome.status, reused, error: outcome.result, instruction: 'Use inspect_actions to check the action record.' }));
+      const saved = (outcome.result ?? {}) as { message_id?: string | number; receipt?: unknown; id?: string; title?: string; url?: string };
+      const summary = {
+        id: saved.id ?? bvid, title: saved.title ?? '', url: saved.url ?? webUrl,
+        instance, ...target, actionId: outcome.id, reused,
+        ...(saved.message_id === undefined ? {} : { message_id: saved.message_id }),
+        receipt: saved.receipt ?? null,
+      };
+      const recorded = call.record('share', summary);
+      return { sourceId: recorded.sourceId, outcome: 'success', ...summary };
+    }
+
+    const { outcome, reused } = await sendChatLink(call, resolved, { url: webUrl }, actionArgs);
     if (outcome.status !== 'success') throw new Error(JSON.stringify({ actionId: outcome.id, outcome: outcome.status, reused, error: outcome.result, instruction: 'Use inspect_actions to check the action record.' }));
-    const saved = (outcome.result ?? {}) as { message_id?: string | number; receipt?: unknown; id?: string; title?: string; url?: string };
+    const receiptObj = outcome.result && typeof outcome.result === 'object' ? (outcome.result as Record<string, unknown>) : null;
+    const messageId = resolved.extractMessageId(receiptObj);
     const summary = {
-      id: saved.id ?? bvid, title: saved.title ?? '', url: saved.url ?? `https://www.bilibili.com/video/${bvid}`,
+      id: bvid, title: cachedVideo?.title ?? '', url: webUrl,
       instance, ...target, actionId: outcome.id, reused,
-      ...(saved.message_id === undefined ? {} : { message_id: saved.message_id }),
-      receipt: saved.receipt ?? null,
+      ...(messageId === undefined ? {} : { message_id: messageId }),
+      receipt: outcome.result ?? null,
     };
     const recorded = call.record('share', summary);
     return { sourceId: recorded.sourceId, outcome: 'success', ...summary };
@@ -443,7 +476,7 @@ export function setup(ctx: AppContext) {
     stale: true,
     available: apps => canShareInChat(apps),
     chatTarget: (args, apps) => chatShareChat(apps, args),
-    description: 'Share a Bilibili video into a Discord channel, Telegram chat, or QQ group/private chat as one standalone message (canonical link on Discord/Telegram, or a signed mini-app card on QQ when get_mini_app_ark is enabled, otherwise canonical link). Pass a BV/av ID, video URL, or b23.tv link, and specify exactly one of channel_id (Discord), chat_id (Telegram), group_id (QQ group), or user_id (QQ private); omit instance when only one matching chat app instance can send. Share only videos you actually read or saw, choosing a fitting audience and timing. If you want to add a brief reaction alongside it, send a separate chat message.',
+    description: 'Share a Bilibili video into any connected chat app supporting messaging.sendLink as one standalone message (canonical link, or a signed mini-app card on QQ when get_mini_app_ark is enabled). Pass a BV/av ID, video URL, or b23.tv link, and specify exactly one target: conversation (canonical ref), channel_id (Discord), chat_id (Telegram), group_id (QQ group), or user_id (QQ private); omit instance when only one matching chat app instance can send. Share only videos you actually read or saw, choosing a fitting audience and timing. If you want to add a brief reaction alongside it, send a separate chat message.',
     parameters: {
       type: 'object',
       properties: {
@@ -458,7 +491,7 @@ export function setup(ctx: AppContext) {
   ctx.activity({
     activity: 'Share a Bilibili video in a chat',
     tools: ['share'],
-    instructions: `When sharing a Bilibili video in a chat (Discord, Telegram, or QQ), prefer ${toolRef('share')} so it sends a clean canonical standalone link (or a signed Bilibili mini-app card on QQ when supported). Share only videos you actually read or saw, choosing a fitting audience and timing; if you want to add a brief reaction, send it separately with your chat message tool. Keep sharing occasional and natural rather than routine.`,
+    instructions: `When sharing a Bilibili video in a chat, prefer ${toolRef('share')} so it sends a clean canonical standalone link (or a signed Bilibili mini-app card on QQ when supported). Share only videos you actually read or saw, choosing a fitting audience and timing; if you want to add a brief reaction, send it separately with your chat message tool. Keep sharing occasional and natural rather than routine.`,
   });
 }
 

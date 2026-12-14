@@ -1,9 +1,12 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import {
   ActionNotDispatchedError,
+  parseConversationRef,
   type AppActionResult,
   type AppCall,
   type AppContext,
+  type AppDeclarativeViewData,
+  type AppDeclarativeViewItem,
   type AppInspector,
   type MediaLocation,
   type UserChatTarget,
@@ -53,12 +56,14 @@ export function resolveCredentialEnv(
   return ctx.tokenEnv ?? explicitSettings ?? defaultEnv;
 }
 
-export type SharePlatform = 'discord' | 'telegram' | 'qq';
+export type SharePlatform = string;
+type LegacySharePlatform = 'discord' | 'telegram' | 'qq';
 type SendOperation = 'send_group_msg' | 'send_private_msg';
 export type ChatShareOperation = 'createMessage' | 'sendMessage' | SendOperation;
 
-/** Where a share goes across Discord, Telegram, or QQ. */
+/** Where a share goes across any chat app providing `messaging.sendLink` (or legacy Discord/Telegram/QQ fields). */
 export interface ChatShareArgs {
+  conversation?: string;
   platform?: SharePlatform;
   instance?: string;
   channel_id?: string;
@@ -71,15 +76,28 @@ export interface ChatShareArgs {
 export interface ResolvedChatShareTarget {
   platform: SharePlatform;
   instance: string;
-  operation: ChatShareOperation;
+  operation: ChatShareOperation | 'messaging.sendLink';
+  capability?: 'messaging.sendLink';
+  viaCapability?: boolean;
   target: Record<string, unknown>;
-  chat: UserChatTarget;
+  chat?: UserChatTarget;
   formatTextPayload(text: string): Record<string, unknown>;
   extractMessageId(receipt: Record<string, unknown> | null): string | number | undefined;
 }
 
 export const chatShareParameters = {
-  platform: { type: 'string', enum: ['discord', 'telegram', 'qq'], description: 'Optional platform disambiguator (discord, telegram, or qq)' },
+  conversation: {
+    type: 'string',
+    minLength: 1,
+    maxLength: 256,
+    description: 'Canonical conversation reference (e.g. "<platform>:<accountId>:<type>:<id>") for any chat app providing messaging.sendLink',
+  },
+  platform: {
+    type: 'string',
+    minLength: 1,
+    maxLength: 64,
+    description: 'Optional platform disambiguator (e.g. discord, telegram, qq, or another chat app platform)',
+  },
   channel_id: { type: 'string', pattern: '^[1-9][0-9]{16,20}$', description: 'Target Discord channel, thread, or DM channel ID (Snowflake)' },
   chat_id: { anyOf: [{ type: 'integer' }, { type: 'string', minLength: 1, maxLength: 128 }], description: 'Target Telegram chat ID or @username' },
   message_thread_id: { type: 'integer', minimum: 1, description: 'Optional Telegram forum topic ID (only valid with chat_id)' },
@@ -88,14 +106,28 @@ export const chatShareParameters = {
   instance: { type: 'string', minLength: 1, maxLength: 64, description: 'Chat app instance ID (optional when only one matching instance can send the share)' },
 };
 
-const PLATFORM_LABELS: Readonly<Record<SharePlatform, string>> = {
+const PLATFORM_LABELS: Readonly<Record<LegacySharePlatform, string>> = {
   discord: 'Discord',
   telegram: 'Telegram',
   qq: 'QQ',
 };
 
-/** Whether any active Discord, Telegram, or QQ app instance is permitted to send standalone messages. */
+function extractGenericMessageId(receipt: Record<string, unknown> | null): string | number | undefined {
+  if (!receipt || typeof receipt !== 'object') return undefined;
+  if (typeof receipt.message_id === 'number' || (typeof receipt.message_id === 'string' && receipt.message_id)) {
+    return receipt.message_id;
+  }
+  if ((typeof receipt.id === 'string' && receipt.id) || typeof receipt.id === 'number') {
+    return receipt.id;
+  }
+  return undefined;
+}
+
+/** Whether any active chat app instance provides `messaging.sendLink` (or legacy chat send operations). */
 export function canShareInChat(apps: AppInspector): boolean {
+  if (typeof apps.providers === 'function' && apps.providers('messaging.sendLink').length > 0) {
+    return true;
+  }
   return apps.list().some(item =>
     (item.platform === 'discord' && apps.allowed(item.instanceId, 'createMessage'))
     || (item.platform === 'telegram' && apps.allowed(item.instanceId, 'sendMessage'))
@@ -103,20 +135,98 @@ export function canShareInChat(apps: AppInspector): boolean {
   );
 }
 
-/** Resolve and validate the target conversation + app instance + send permission across Discord, Telegram, and QQ. */
+/** Resolve and validate the target conversation + app instance + permission via capability discovery or legacy fields. */
 export function chatShareTarget(apps: AppInspector, args: ChatShareArgs): ResolvedChatShareTarget {
   const targetCount =
-    Number(args.channel_id !== undefined)
+    Number(args.conversation !== undefined)
+    + Number(args.channel_id !== undefined)
     + Number(args.chat_id !== undefined)
     + Number(args.group_id !== undefined)
     + Number(args.user_id !== undefined);
   if (targetCount !== 1) {
-    throw new Error('Specify exactly one target: channel_id (Discord), chat_id (Telegram), group_id (QQ group), or user_id (QQ private).');
+    throw new Error('Specify exactly one target: conversation, channel_id (Discord), chat_id (Telegram), group_id (QQ group), or user_id (QQ private).');
   }
   if (args.message_thread_id !== undefined && args.chat_id === undefined) {
     throw new Error('message_thread_id can only be specified together with chat_id (Telegram).');
   }
-  const platform: SharePlatform = args.channel_id !== undefined
+
+  const providers = typeof apps.providers === 'function' ? apps.providers('messaging.sendLink') : [];
+  const providerSet = new Set(providers.map(item => item.instanceId));
+
+  // Universal capability path: works with ANY chat app providing `messaging.sendLink`.
+  if (args.conversation !== undefined) {
+    const conv = args.conversation.trim();
+    if (!conv) throw new Error('conversation must not be blank.');
+    const parsed = parseConversationRef(conv);
+    if (args.platform && parsed && args.platform !== parsed.platform) {
+      throw new Error(`Target conversation conflicts with platform "${args.platform}".`);
+    }
+
+    const buildCapabilityResult = (provider: (typeof providers)[number]): ResolvedChatShareTarget => {
+      const target = { conversation: conv };
+      const chat = apps.capabilityTarget?.(provider.instanceId, 'messaging.sendLink', target)
+        ?? (parsed ? { instance: provider.instanceId, type: parsed.type, id: parsed.id } : undefined);
+      return {
+        platform: provider.platform ?? parsed?.platform ?? args.platform ?? provider.appId,
+        instance: provider.instanceId,
+        operation: 'messaging.sendLink',
+        capability: 'messaging.sendLink',
+        viaCapability: true,
+        target,
+        ...(chat ? { chat } : {}),
+        formatTextPayload: text => ({ conversation: conv, text }),
+        extractMessageId: extractGenericMessageId,
+      };
+    };
+
+    if (args.instance !== undefined) {
+      const provider = providers.find(item => item.instanceId === args.instance);
+      if (provider) {
+        if (parsed && provider.platform && provider.platform !== parsed.platform) {
+          throw new Error(`Conversation platform "${parsed.platform}" does not match app instance ${args.instance} (${provider.platform}).`);
+        }
+        if (parsed && provider.accountId && provider.accountId !== parsed.accountId) {
+          throw new Error(`Conversation account "${parsed.accountId}" does not match app instance ${args.instance} (${provider.accountId}).`);
+        }
+        return buildCapabilityResult(provider);
+      }
+      // Fallback for legacy instances (such as mock QQ fixtures without ctx.capability).
+      if (parsed?.platform === 'qq' && (parsed.type === 'group' || parsed.type === 'private') && /^[1-9]\d*$/.test(parsed.id)) {
+        return chatShareTarget(apps, {
+          instance: args.instance,
+          platform: args.platform,
+          ...(parsed.type === 'group' ? { group_id: Number(parsed.id) } : { user_id: Number(parsed.id) }),
+        });
+      }
+      throw new Error(`Chat app instance ${args.instance} is not available or does not provide messaging.sendLink.`);
+    }
+
+    const eligible = parsed
+      ? providers.filter(item =>
+          item.platform === parsed.platform && (!item.accountId || item.accountId === parsed.accountId),
+        )
+      : args.platform
+        ? providers.filter(item => item.platform === args.platform)
+        : providers;
+
+    if (eligible.length > 1) {
+      throw new Error(`Multiple chat app instances can send this share (${eligible.map(item => item.instanceId).join(', ')}); specify instance.`);
+    }
+    if (eligible[0]) {
+      return buildCapabilityResult(eligible[0]);
+    }
+    // Fallback for legacy QQ instances when no capability provider matched.
+    if (parsed?.platform === 'qq' && (parsed.type === 'group' || parsed.type === 'private') && /^[1-9]\d*$/.test(parsed.id)) {
+      return chatShareTarget(apps, {
+        platform: args.platform,
+        ...(parsed.type === 'group' ? { group_id: Number(parsed.id) } : { user_id: Number(parsed.id) }),
+      });
+    }
+    throw new Error(`No chat app instance providing messaging.sendLink matches conversation "${conv}".`);
+  }
+
+  // Legacy platform target fields (`channel_id`, `chat_id`, `group_id`, `user_id`), preferring capability dispatch when provided.
+  const platform: LegacySharePlatform = args.channel_id !== undefined
     ? 'discord'
     : args.chat_id !== undefined
       ? 'telegram'
@@ -133,16 +243,33 @@ export function chatShareTarget(apps: AppInspector, args: ChatShareArgs): Resolv
         : 'send_private_msg';
   const label = PLATFORM_LABELS[platform];
 
+  const platformInstances = new Map<string, { instanceId: string }>();
+  for (const provider of providers) {
+    if (provider.platform === platform) platformInstances.set(provider.instanceId, provider);
+  }
+  for (const item of apps.list({ platform })) {
+    if (!platformInstances.has(item.instanceId)) platformInstances.set(item.instanceId, item);
+  }
+
+  const instanceAllowedForTarget = (instanceId: string): boolean => {
+    if (providerSet.has(instanceId)) {
+      // On QQ, messaging.sendLink is advertised when either group or private send is allowed;
+      // check the specific operation so denying send_private_msg still blocks private targets clearly.
+      return platform === 'qq' ? apps.allowed(instanceId, operation) : true;
+    }
+    return apps.allowed(instanceId, operation);
+  };
+
   let instance: string;
   if (args.instance !== undefined) {
-    const account = apps.list({ platform }).find(item => item.instanceId === args.instance);
+    const account = platformInstances.get(args.instance);
     if (!account) throw new Error(`${label} app instance ${args.instance} is not available.`);
-    if (!apps.allowed(account.instanceId, operation)) {
+    if (!instanceAllowedForTarget(account.instanceId)) {
       throw new Error(`The operator has not enabled ${operation} on ${account.instanceId}.`);
     }
     instance = account.instanceId;
   } else {
-    const eligible = apps.list({ platform }).filter(item => apps.allowed(item.instanceId, operation));
+    const eligible = [...platformInstances.values()].filter(item => instanceAllowedForTarget(item.instanceId));
     if (eligible.length > 1) {
       throw new Error(`Multiple ${label} app instances can send this share (${eligible.map(item => item.instanceId).join(', ')}); specify instance.`);
     }
@@ -152,6 +279,8 @@ export function chatShareTarget(apps: AppInspector, args: ChatShareArgs): Resolv
     instance = eligible[0].instanceId;
   }
 
+  const viaCapability = providerSet.has(instance);
+
   if (platform === 'discord') {
     const channelId = args.channel_id!;
     const target = { channel_id: channelId };
@@ -159,9 +288,11 @@ export function chatShareTarget(apps: AppInspector, args: ChatShareArgs): Resolv
       platform,
       instance,
       operation,
+      ...(viaCapability ? { viaCapability: true, capability: 'messaging.sendLink' as const } : {}),
       target,
-      // The Discord App knows whether this ID is a channel, a thread, or a DM; a bare ID does not say.
-      chat: apps.chatTarget(instance, operation, target) ?? { instance, type: 'channel', id: channelId },
+      chat: (viaCapability ? apps.capabilityTarget?.(instance, 'messaging.sendLink', target) : undefined)
+        ?? apps.chatTarget(instance, operation, target)
+        ?? { instance, type: 'channel', id: channelId },
       formatTextPayload: text => ({ channel_id: channelId, content: text }),
       extractMessageId: receipt => (typeof receipt?.id === 'string' && receipt.id ? receipt.id : undefined),
     };
@@ -183,9 +314,11 @@ export function chatShareTarget(apps: AppInspector, args: ChatShareArgs): Resolv
       platform,
       instance,
       operation,
+      ...(viaCapability ? { viaCapability: true, capability: 'messaging.sendLink' as const } : {}),
       target,
-      // The Telegram App knows the chat's kind and resolves @aliases; the guess above stands in until it has seen the chat.
-      chat: apps.chatTarget(instance, operation, target) ?? { instance, type, id },
+      chat: (viaCapability ? apps.capabilityTarget?.(instance, 'messaging.sendLink', target) : undefined)
+        ?? apps.chatTarget(instance, operation, target)
+        ?? { instance, type, id },
       formatTextPayload: text => ({ ...target, text }),
       extractMessageId: receipt => (typeof receipt?.message_id === 'number' ? receipt.message_id : undefined),
     };
@@ -196,11 +329,43 @@ export function chatShareTarget(apps: AppInspector, args: ChatShareArgs): Resolv
     platform: 'qq',
     instance,
     operation,
+    ...(viaCapability ? { viaCapability: true, capability: 'messaging.sendLink' as const } : {}),
     target,
-    chat: apps.chatTarget(instance, operation, target) ?? { instance, type: args.group_id !== undefined ? 'group' : 'private', id: String(args.group_id ?? args.user_id!) },
+    chat: (viaCapability ? apps.capabilityTarget?.(instance, 'messaging.sendLink', target) : undefined)
+      ?? apps.chatTarget(instance, operation, target)
+      ?? { instance, type: args.group_id !== undefined ? 'group' : 'private', id: String(args.group_id ?? args.user_id!) },
     formatTextPayload: text => ({ ...target, message: [{ type: 'text', data: { text } }] }),
     extractMessageId: receipt => (typeof receipt?.message_id === 'number' ? receipt.message_id : undefined),
   };
+}
+
+/** Dispatch a link share through `messaging.sendLink` capability when provided, falling back to native operations for legacy apps. */
+export function sendChatLink(
+  call: AppCall,
+  resolved: ResolvedChatShareTarget,
+  payload: { url: string; title?: string; text?: string },
+  actionArgs: Record<string, unknown>,
+): Promise<AppActionResult> {
+  if (resolved.viaCapability && typeof call.apps.invokeCapability === 'function') {
+    return call.apps.invokeCapability(
+      resolved.instance,
+      'messaging.sendLink',
+      {
+        ...resolved.target,
+        url: payload.url,
+        ...(payload.title !== undefined ? { title: payload.title } : {}),
+        ...(payload.text !== undefined ? { text: payload.text } : {}),
+      },
+      { actionKind: 'share', actionArgs },
+    );
+  }
+  const body = payload.text ?? payload.url;
+  return call.apps.perform(
+    'share',
+    actionArgs,
+    dispatch => dispatch(resolved.instance, resolved.operation as ChatShareOperation, resolved.formatTextPayload(body)),
+    { target: resolved.chat },
+  );
 }
 
 /** The chat a share call is aimed at, so steering and its action record bind to it; none while the call cannot go anywhere. */
@@ -347,6 +512,41 @@ export class ReadingHistory {
     return { items: entries.slice(offset, offset + 20).map(({ locator: _, ...item }) => item), nextOffset: offset + 20 < entries.length ? offset + 20 : null,
       scope: 'Local reading cache, not a full or live account favorites or likes listing. platformFavorite and platformLike are the last confirmed account states.' };
   }
+  /** Read-only declarative WebUI view projection (never exposes private `locator` tokens). */
+  view(args: { savedOnly?: boolean; query?: string; limit?: number; offset?: number } = {}): AppDeclarativeViewData {
+    const savedOnly = args.savedOnly === true;
+    const query = typeof args.query === 'string' ? args.query.trim().toLowerCase() : '';
+    const offset = typeof args.offset === 'number' && Number.isSafeInteger(args.offset) && args.offset >= 0 ? args.offset : 0;
+    const limit = typeof args.limit === 'number' && Number.isSafeInteger(args.limit) && args.limit > 0 ? Math.min(args.limit, 100) : 50;
+    const filtered = this.entries()
+      .filter(item => !savedOnly || item.platformFavorite?.saved)
+      .filter(item => {
+        if (!query) return true;
+        const hay = `${item.id}\n${item.title}\n${item.author}\n${item.description ?? ''}\n${item.note ?? ''}`.toLowerCase();
+        return hay.includes(query);
+      })
+      .sort((a, b) => (b.readAt ?? b.discoveredAt) - (a.readAt ?? a.discoveredAt));
+    const items: AppDeclarativeViewItem[] = filtered.slice(offset, offset + limit).map(item => {
+      const metaParts = [
+        item.category,
+        item.noteType,
+        item.durationSeconds !== undefined ? `${item.durationSeconds}s` : undefined,
+        item.platformFavorite?.saved ? 'Saved' : undefined,
+        item.platformLike?.liked ? 'Liked' : undefined,
+        item.note,
+      ].filter((part): part is string => typeof part === 'string' && part.length > 0);
+      return {
+        id: item.id,
+        title: item.title || item.id,
+        ...(item.author ? { subtitle: item.author } : {}),
+        ...(metaParts.length ? { meta: metaParts.join(' · ') } : {}),
+        url: item.url,
+        ...(item.cover ? { mediaRef: item.cover } : {}),
+        createdAt: new Date(item.readAt ?? item.discoveredAt).toISOString(),
+      };
+    });
+    return { items, total: filtered.length };
+  }
 }
 
 export function registerOnlineReading(ctx: AppContext, reader: OnlineReader, descriptions: { browse: string; read: string; activity: string; browseGuidance?: string }) {
@@ -427,4 +627,5 @@ export function registerOnlineReading(ctx: AppContext, reader: OnlineReader, des
       return { ...receipt, localUpdated: true, local: history.keep(id, saved, note, receipt.collectionId) };
     },
   });
+  ctx.manage?.('view', args => history.view(args));
 }

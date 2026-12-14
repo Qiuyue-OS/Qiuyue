@@ -47,17 +47,25 @@ import type {
   AppActionResult,
   AppActivity,
   AppCall,
+  AppCapabilityCall,
+  AppCapabilityHandler,
+  AppCapabilityProviderInfo,
   AppContext,
   AppDefinition,
   AppDisplayProjector,
   AppEvent,
   AppEventImage,
   AppInspector,
+  AppInstanceHealth,
   AppInstanceInfo,
+  AppJobInfo,
   AppMediaAsset,
   AppNativeCatalog,
   AppPermissions,
   AppPublishEvent,
+  AppQuota,
+  AppQuotaOptions,
+  AppQuotaStatus,
   AppSemantics,
   AppSemanticsConfig,
   AppTool,
@@ -66,7 +74,10 @@ import type {
   UserChatTarget,
 } from './app-sdk.js';
 import {
+  CAPABILITY_ID_PATTERN,
+  MANAGE_COMMAND_PATTERN,
   formatAppToolName,
+  matchesNetworkPermission,
   normalizeToolPermissions,
   permitsOperation,
   resolveAppTraits,
@@ -77,6 +88,7 @@ import { bindNativeCatalog, type BoundNativeCatalog } from './app-native.js';
 
 export type { ActivityPrompt } from './prompts.js';
 export type { AdapterInfo, PluginTool } from './tool-runtime.js';
+export type { AppCapabilityProviderInfo, AppInstanceHealth, AppJobInfo } from './app-sdk.js';
 
 export interface OnlineActivity extends AppActivity {
   memoryKind?: MemoryKind;
@@ -88,6 +100,29 @@ export const encodeBase64Uri: MediaEncoder = media => `base64://${media.data.toS
 
 const LOCAL_KIND_PATTERN = /^[a-z][a-z0-9_-]{0,63}$/;
 const TOOL_NAME_PATTERN = /^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/;
+const QUOTA_NAME_PATTERN = /^[a-zA-Z0-9._-]{1,120}$/;
+const MAX_FINISHED_BG_JOBS = 20;
+const MAX_EVERY_BACKOFF_MS = 300_000;
+
+interface TrackedJob {
+  readonly kind: 'background' | 'every';
+  readonly label: string;
+  running: boolean;
+  runs: number;
+  failures: number;
+  consecutiveFailures: number;
+  nextAllowedAt: number;
+  lastStartedAt?: number;
+  lastFinishedAt?: number;
+  lastError?: string;
+}
+
+interface StoredQuotaState {
+  timestamps?: number[];
+  lastAt?: number | null;
+  cooldownUntil?: number | null;
+  cooldownReason?: string;
+}
 
 interface RegisteredTool {
   readonly bareName: string;
@@ -118,6 +153,14 @@ export interface AppRuntimeInstance {
   nativeExecute(toolName: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<unknown>;
   hasOperation(operation: string): boolean;
   executeCustomOperation(operation: string, args: Record<string, unknown>, runtime: ToolRuntime, signal: AbortSignal, readOnlyOnly: boolean): Promise<unknown>;
+  capabilities(): readonly AppCapabilityProviderInfo[];
+  hasCapability(capability: string): boolean;
+  capabilityAllowed(capability: string): boolean;
+  capabilityChatTarget(capability: string, args: Record<string, unknown>): UserChatTarget | undefined;
+  executeCapability(capability: string, args: Record<string, unknown>, call: AppCapabilityCall): Promise<unknown>;
+  jobs(): AppJobInfo[];
+  jobFailures(): number;
+  lastJobError(): string | undefined;
   buildTools(runtime: ToolRuntime): PluginTool[];
   reviewTools(): readonly string[];
   chatActions(): readonly string[];
@@ -255,6 +298,14 @@ export function createDisabledAppInstance(options: {
     nativeExecute: async () => { throw new ActionNotDispatchedError(`App instance "${options.instanceId}" is disabled.`); },
     hasOperation: () => false,
     executeCustomOperation: async () => { throw new ActionNotDispatchedError(`App instance "${options.instanceId}" is disabled.`); },
+    capabilities: () => [],
+    hasCapability: () => false,
+    capabilityAllowed: () => false,
+    capabilityChatTarget: () => undefined,
+    executeCapability: async () => { throw new ActionNotDispatchedError(`App instance "${options.instanceId}" is disabled.`); },
+    jobs: () => [],
+    jobFailures: () => 0,
+    lastJobError: () => undefined,
     buildTools: () => [],
     reviewTools: () => [],
     chatActions: () => [],
@@ -320,12 +371,27 @@ function buildAppInstanceCore(options: CreateAppInstanceOptions) {
   let hostRef: AppHost | undefined = options.host;
 
   const work = new Set<Promise<void>>();
-  const timers: { ms: number; run: (signal: AbortSignal) => void | Promise<void>; timer?: ReturnType<typeof setInterval>; busy: boolean }[] = [];
+  const timers: {
+    ms: number;
+    run: (signal: AbortSignal) => void | Promise<void>;
+    timer?: ReturnType<typeof setInterval>;
+    busy: boolean;
+    job: TrackedJob;
+  }[] = [];
+  const backgroundJobs: TrackedJob[] = [];
+  let bgJobSeq = 0;
+  let totalJobFailures = 0;
+  let lastJobErr: string | undefined;
   const startHooks: (() => void | Promise<void>)[] = [];
   const disposeHooks: (() => void | Promise<void>)[] = [];
   const storeSubscriptions = new Set<() => void>();
   let startHooksRan = false;
   const hostFetch = options.fetchUrl ?? publicFetch;
+  const manifestPerms = definition.permissions;
+  const allowedNetwork = manifestPerms?.network;
+  const historyDenied = manifestPerms?.history === 'none';
+  const allowedPeerCapabilities = manifestPerms?.peerCapabilities;
+  const allowedCredentials = manifestPerms?.credentials;
   const timeZone = options.timeZone ?? DEFAULT_TIME_ZONE;
   const actionsPerHour = options.actionsPerHour ?? null;
   const semantics: AppSemantics | undefined = options.semantics
@@ -346,6 +412,7 @@ function buildAppInstanceCore(options: CreateAppInstanceOptions) {
   const registeredToolsByBare = new Map<string, RegisteredTool>();
   const registeredToolsByName = new Map<string, RegisteredTool>();
   const boundCatalogs: BoundNativeCatalog[] = [];
+  const capabilities = new Map<string, AppCapabilityHandler>();
   const rawActivities: AppActivity[] = [];
   const notes: string[] = [];
   const observations: ((events: readonly AppEvent[]) => string[])[] = [];
@@ -363,6 +430,7 @@ function buildAppInstanceCore(options: CreateAppInstanceOptions) {
   }[] = [];
   const actionCaptions: ((action: Action) => string | undefined)[] = [];
   let manageHandler: ((command: string, args: Record<string, any>) => unknown) | undefined;
+  const manageCommands = new Map<string, (args: Record<string, any>) => unknown>();
 
   const assertActive = () => {
     if (state !== 'active') throw new Error(`App instance "${instanceId}" is not active.`);
@@ -382,19 +450,102 @@ function buildAppInstanceCore(options: CreateAppInstanceOptions) {
     }
   };
 
-  const trackBackground = (run: (signal: AbortSignal) => void | Promise<void>): Promise<void> => {
+  const assertNetworkAllowed = (rawUrl: string): void => {
+    if (allowedNetwork === undefined) return;
+    let parsed: URL;
+    try {
+      parsed = new URL(rawUrl);
+    } catch {
+      throw new Error(`Permission denied: invalid URL "${rawUrl}" for app instance "${instanceId}".`);
+    }
+    if (!matchesNetworkPermission(parsed, allowedNetwork)) {
+      throw new Error(
+        `Permission denied: app instance "${instanceId}" is not permitted to access network host "${parsed.hostname}" (manifest permissions.network).`,
+      );
+    }
+  };
+  const guardedFetch: typeof publicFetch = async (url, fetchOptions) => {
+    assertNetworkAllowed(url);
+    const response = await hostFetch(url, fetchOptions);
+    if (response?.url) assertNetworkAllowed(response.url);
+    return response;
+  };
+  const assertHistoryAllowed = (): void => {
+    if (historyDenied) {
+      throw new Error(
+        `Permission denied: app instance "${instanceId}" declares permissions.history = "none" and cannot access ctx.history.`,
+      );
+    }
+  };
+
+  const pruneFinishedBackgroundJobs = () => {
+    let finishedCount = 0;
+    for (let i = backgroundJobs.length - 1; i >= 0; i--) {
+      if (!backgroundJobs[i]!.running) {
+        finishedCount++;
+        if (finishedCount > MAX_FINISHED_BG_JOBS) {
+          backgroundJobs.splice(i, 1);
+        }
+      }
+    }
+  };
+
+  const trackBackground = (
+    run: (signal: AbortSignal) => void | Promise<void>,
+    label?: string,
+    existingJob?: TrackedJob,
+    backoffBaseMs?: number,
+  ): Promise<void> => {
     assertActive();
     if (suspended) throw new Error(`App instance "${instanceId}" is quiesced for reload.`);
+    const job: TrackedJob = existingJob ?? {
+      kind: 'background',
+      label: (typeof label === 'string' && label.trim()) || run.name || `background#${++bgJobSeq}`,
+      running: false,
+      runs: 0,
+      failures: 0,
+      consecutiveFailures: 0,
+      nextAllowedAt: 0,
+    };
+    if (!existingJob) {
+      backgroundJobs.push(job);
+    }
+    job.running = true;
+    job.runs++;
+    job.lastStartedAt = Date.now();
     const task = Promise.resolve()
       .then(() => {
         controller.signal.throwIfAborted();
         return run(controller.signal);
       })
+      .then(() => {
+        job.consecutiveFailures = 0;
+        job.nextAllowedAt = 0;
+        job.lastFinishedAt = Date.now();
+      })
       .catch(error => {
-        if (!controller.signal.aborted) log('error', errorText(error));
+        job.lastFinishedAt = Date.now();
+        if (!controller.signal.aborted) {
+          const message = errorText(error);
+          job.failures++;
+          job.consecutiveFailures++;
+          job.lastError = message;
+          totalJobFailures++;
+          lastJobErr = message;
+          if (backoffBaseMs !== undefined) {
+            const delayMs = Math.min(
+              backoffBaseMs * Math.pow(2, Math.min(job.consecutiveFailures, 6)),
+              MAX_EVERY_BACKOFF_MS,
+            );
+            job.nextAllowedAt = Date.now() + delayMs;
+          }
+          log('error', message);
+        }
       })
       .finally(() => {
+        job.running = false;
         work.delete(task);
+        if (!existingJob) pruneFinishedBackgroundJobs();
       });
     work.add(task);
     return task;
@@ -403,9 +554,10 @@ function buildAppInstanceCore(options: CreateAppInstanceOptions) {
   const scheduleTimers = () => {
     for (const timer of timers) {
       timer.timer = setInterval(() => {
-        if (timer.busy || suspended || state !== 'active') return;
+        if (timer.busy || suspended || state !== 'active' || controller.signal.aborted) return;
+        if (timer.job.nextAllowedAt > 0 && Date.now() < timer.job.nextAllowedAt) return;
         timer.busy = true;
-        void trackBackground(timer.run).finally(() => {
+        void trackBackground(timer.run, undefined, timer.job, !essential ? timer.ms : undefined).finally(() => {
           timer.busy = false;
         });
       }, timer.ms);
@@ -481,7 +633,17 @@ function buildAppInstanceCore(options: CreateAppInstanceOptions) {
     timeZone,
     uiLanguage: options.uiLanguage ?? 'en',
     signal: controller.signal,
-    credential: name => credential(name),
+    credential: name => {
+      if (allowedCredentials !== undefined) {
+        const ownToken = tokenEnv !== undefined && name === tokenEnv;
+        if (!ownToken && !allowedCredentials.includes(name)) {
+          throw new Error(
+            `Permission denied: app instance "${instanceId}" is not permitted to read credential "${name}" (manifest permissions.credentials).`,
+          );
+        }
+      }
+      return credential(name);
+    },
     log,
     storage: {
       get: <T = unknown>(key: string, fallback?: T): T | undefined => {
@@ -494,11 +656,12 @@ function buildAppInstanceCore(options: CreateAppInstanceOptions) {
       },
     },
     http: {
-      fetch: (url, fetchOptions) => hostFetch(url, fetchOptions),
-      fetchImage: (url, signal) => fetchImage(url, signal, hostFetch),
+      fetch: (url, fetchOptions) => guardedFetch(url, fetchOptions),
+      fetchImage: (url, signal) => fetchImage(url, signal, guardedFetch),
     },
     history: {
       event: idOrRef => {
+        assertHistoryAllowed();
         if (state === 'stopped') throw new Error(`App instance "${instanceId}" is stopped.`);
         try {
           return store.event(store.resolve(idOrRef)) as AppEvent | undefined;
@@ -507,24 +670,29 @@ function buildAppInstanceCore(options: CreateAppInstanceOptions) {
         }
       },
       messageById: (conversation, messageId) => {
+        assertHistoryAllowed();
         if (state === 'stopped') throw new Error(`App instance "${instanceId}" is stopped.`);
         const ref = resolveConversationArg(conversation);
         return ref ? (store.messageById(ref, messageId) as AppEvent | undefined) : undefined;
       },
       hasSentMessage: messageId => {
+        assertHistoryAllowed();
         if (state === 'stopped') throw new Error(`App instance "${instanceId}" is stopped.`);
         return account ? store.sentMessage(messageId, account) : false;
       },
       latestConversationMessage: conversation => {
+        assertHistoryAllowed();
         if (state === 'stopped') throw new Error(`App instance "${instanceId}" is stopped.`);
         const ref = resolveConversationArg(conversation);
         return ref ? store.latestGroupMessage(ref) : undefined;
       },
       lastSuccessfulAction: operation => {
+        assertHistoryAllowed();
         if (state === 'stopped') throw new Error(`App instance "${instanceId}" is stopped.`);
         return store.lastSuccessfulAction(formatAppToolName(instanceId, operation, traits.multiInstance));
       },
       actions: (filter = {}) => {
+        assertHistoryAllowed();
         if (state === 'stopped') throw new Error(`App instance "${instanceId}" is stopped.`);
         const kinds = filter.operations?.length
           ? filter.operations.map(op => formatAppToolName(instanceId, op, traits.multiInstance))
@@ -541,6 +709,7 @@ function buildAppInstanceCore(options: CreateAppInstanceOptions) {
         });
       },
       subscribeActions: listener => {
+        assertHistoryAllowed();
         if (state === 'stopped' || state === 'stopping') return () => {};
         const off = store.subscribe(notice => {
           if (notice.kind === 'action' && ownsActionKind(notice.action.kind)) {
@@ -555,6 +724,7 @@ function buildAppInstanceCore(options: CreateAppInstanceOptions) {
         return wrapped;
       },
       legacySetting: <T = unknown>(key: string, fallback?: T): T | undefined => {
+        assertHistoryAllowed();
         if (state === 'stopped') throw new Error(`App instance "${instanceId}" is stopped.`);
         return structuredClone(store.setting<T | undefined>(key, fallback));
       },
@@ -648,6 +818,170 @@ function buildAppInstanceCore(options: CreateAppInstanceOptions) {
       });
       boundCatalogs.push(bound);
       for (const note of bound.promptNotes) notes.push(note);
+    },
+    capability: (name, handler) => {
+      assertStaged();
+      if (typeof name !== 'string' || !CAPABILITY_ID_PATTERN.test(name)) {
+        throw new Error(`Invalid capability name "${String(name)}" in app instance "${instanceId}".`);
+      }
+      if (!handler || typeof handler !== 'object' || typeof handler.execute !== 'function') {
+        throw new Error(`Capability "${name}" in app instance "${instanceId}" requires an execute(args, call) function.`);
+      }
+      if (handler.description !== undefined && typeof handler.description !== 'string') {
+        throw new Error(`Capability "${name}" description must be a string.`);
+      }
+      if (handler.allowed !== undefined && typeof handler.allowed !== 'function') {
+        throw new Error(`Capability "${name}" allowed must be a function.`);
+      }
+      if (handler.chatTarget !== undefined && typeof handler.chatTarget !== 'function') {
+        throw new Error(`Capability "${name}" chatTarget must be a function.`);
+      }
+      if (capabilities.has(name)) {
+        throw new Error(`Duplicate capability "${name}" in app instance "${instanceId}".`);
+      }
+      capabilities.set(name, handler);
+    },
+    quota: (name: string, quotaOptions: AppQuotaOptions): AppQuota => {
+      if (state === 'stopped') throw new Error(`App instance "${instanceId}" is stopped.`);
+      if (typeof name !== 'string' || !QUOTA_NAME_PATTERN.test(name)) {
+        throw new Error(`Invalid quota name "${String(name)}" in app instance "${instanceId}".`);
+      }
+      if (!quotaOptions || !Number.isSafeInteger(quotaOptions.limit) || quotaOptions.limit < 1) {
+        throw new Error(`Quota "${name}" limit must be a positive integer.`);
+      }
+      if (!Number.isSafeInteger(quotaOptions.windowMs) || quotaOptions.windowMs < 1) {
+        throw new Error(`Quota "${name}" windowMs must be a positive integer.`);
+      }
+      if (quotaOptions.minGapMs !== undefined && (!Number.isSafeInteger(quotaOptions.minGapMs) || quotaOptions.minGapMs < 0)) {
+        throw new Error(`Quota "${name}" minGapMs must be a non-negative integer.`);
+      }
+      if (quotaOptions.cooldownMs !== undefined && (!Number.isSafeInteger(quotaOptions.cooldownMs) || quotaOptions.cooldownMs < 1)) {
+        throw new Error(`Quota "${name}" cooldownMs must be a positive integer.`);
+      }
+      const key = `__quota:${name}`;
+      const { limit, windowMs, minGapMs = 0, cooldownMs = 60_000 } = quotaOptions;
+
+      const readQuota = (now: number) => {
+        const raw = context.storage.get<StoredQuotaState>(key);
+        const timestamps = Array.isArray(raw?.timestamps)
+          ? raw.timestamps
+              .filter((ts): ts is number => typeof ts === 'number' && Number.isFinite(ts) && ts > now - windowMs)
+              .sort((a, b) => a - b)
+          : [];
+        const lastAt = typeof raw?.lastAt === 'number' && Number.isFinite(raw.lastAt)
+          ? raw.lastAt
+          : (timestamps.length ? timestamps[timestamps.length - 1]! : null);
+        const cooldownActive = typeof raw?.cooldownUntil === 'number' && Number.isFinite(raw.cooldownUntil) && now < raw.cooldownUntil;
+        const cooldownUntil = cooldownActive ? raw!.cooldownUntil! : null;
+        const cooldownReason = cooldownActive && typeof raw?.cooldownReason === 'string' ? raw.cooldownReason : undefined;
+        return { timestamps, lastAt, cooldownUntil, cooldownReason };
+      };
+
+      const computeStatus = (snapshot: ReturnType<typeof readQuota>, now: number): AppQuotaStatus => {
+        const used = snapshot.timestamps.length;
+        const remaining = Math.max(0, limit - used);
+        const resetAt = used > 0 ? snapshot.timestamps[0]! + windowMs : null;
+        if (snapshot.cooldownUntil !== null && now < snapshot.cooldownUntil) {
+          return {
+            name,
+            allowed: false,
+            reason: 'cooldown',
+            retryAfterMs: snapshot.cooldownUntil - now,
+            used,
+            limit,
+            remaining,
+            windowMs,
+            resetAt,
+            lastAt: snapshot.lastAt,
+            cooldownUntil: snapshot.cooldownUntil,
+            ...(snapshot.cooldownReason !== undefined ? { cooldownReason: snapshot.cooldownReason } : {}),
+          };
+        }
+        if (used >= limit) {
+          return {
+            name,
+            allowed: false,
+            reason: 'limit',
+            retryAfterMs: Math.max(1, (snapshot.timestamps[0]! + windowMs) - now),
+            used,
+            limit,
+            remaining: 0,
+            windowMs,
+            resetAt,
+            lastAt: snapshot.lastAt,
+            cooldownUntil: null,
+          };
+        }
+        if (minGapMs > 0 && snapshot.lastAt !== null && now < snapshot.lastAt + minGapMs) {
+          return {
+            name,
+            allowed: false,
+            reason: 'min_gap',
+            retryAfterMs: (snapshot.lastAt + minGapMs) - now,
+            used,
+            limit,
+            remaining,
+            windowMs,
+            resetAt,
+            lastAt: snapshot.lastAt,
+            cooldownUntil: null,
+          };
+        }
+        return {
+          name,
+          allowed: true,
+          retryAfterMs: 0,
+          used,
+          limit,
+          remaining,
+          windowMs,
+          resetAt,
+          lastAt: snapshot.lastAt,
+          cooldownUntil: null,
+        };
+      };
+
+      const inspect = (now = Date.now()): AppQuotaStatus => computeStatus(readQuota(now), now);
+
+      return {
+        check: inspect,
+        status: inspect,
+        consume: (now = Date.now()): AppQuotaStatus => {
+          const snapshot = readQuota(now);
+          const current = computeStatus(snapshot, now);
+          if (!current.allowed) return current;
+          const timestamps = [...snapshot.timestamps, now];
+          const nextState: StoredQuotaState = { timestamps, lastAt: now, cooldownUntil: null };
+          context.storage.set(key, nextState);
+          return {
+            name,
+            allowed: true,
+            retryAfterMs: 0,
+            used: timestamps.length,
+            limit,
+            remaining: Math.max(0, limit - timestamps.length),
+            windowMs,
+            resetAt: timestamps[0]! + windowMs,
+            lastAt: now,
+            cooldownUntil: null,
+          };
+        },
+        cooldown: (now = Date.now(), reason?: string): AppQuotaStatus => {
+          const snapshot = readQuota(now);
+          const cooldownUntil = now + cooldownMs;
+          const nextState: StoredQuotaState = {
+            timestamps: snapshot.timestamps,
+            lastAt: snapshot.lastAt,
+            cooldownUntil,
+            ...(reason !== undefined ? { cooldownReason: reason } : {}),
+          };
+          context.storage.set(key, nextState);
+          return computeStatus(
+            { timestamps: snapshot.timestamps, lastAt: snapshot.lastAt, cooldownUntil, cooldownReason: reason },
+            now,
+          );
+        },
+      };
     },
     activity: activity => {
       assertStaged();
@@ -794,26 +1128,48 @@ function buildAppInstanceCore(options: CreateAppInstanceOptions) {
       if (typeof formatter !== 'function') throw new Error('actionCaption requires a function.');
       actionCaptions.push(formatter);
     },
-    manage: handler => {
+    manage: ((
+      commandOrHandler: string | ((command: string, args: Record<string, any>) => unknown),
+      handler?: (args: Record<string, any>) => unknown,
+    ) => {
       assertStaged();
-      if (typeof handler !== 'function') throw new Error('manage requires a function.');
-      manageHandler = handler;
-    },
+      if (typeof commandOrHandler === 'string') {
+        if (!MANAGE_COMMAND_PATTERN.test(commandOrHandler) || typeof handler !== 'function') {
+          throw new Error(`Invalid manage command "${commandOrHandler}" in app instance "${instanceId}".`);
+        }
+        if (manageCommands.has(commandOrHandler)) {
+          throw new Error(`Duplicate manage command "${commandOrHandler}" in app instance "${instanceId}".`);
+        }
+        manageCommands.set(commandOrHandler, handler);
+        return;
+      }
+      if (typeof commandOrHandler !== 'function') throw new Error('manage requires a function.');
+      manageHandler = commandOrHandler;
+    }) as NonNullable<AppContext['manage']>,
     onStart: hook => {
       assertStaged();
       if (typeof hook !== 'function') throw new Error('onStart requires a function.');
       startHooks.push(hook);
     },
-    every: (ms, run) => {
+    every: (ms, run, label) => {
       assertStaged();
       if (!Number.isSafeInteger(ms) || ms < 100 || ms > 2_147_483_647 || typeof run !== 'function') {
         throw new Error('every requires a function and an integer interval from 100 to 2147483647 ms.');
       }
-      timers.push({ ms, run, busy: false });
+      const job: TrackedJob = {
+        kind: 'every',
+        label: (typeof label === 'string' && label.trim()) || run.name || `every:${ms}ms#${timers.length + 1}`,
+        running: false,
+        runs: 0,
+        failures: 0,
+        consecutiveFailures: 0,
+        nextAllowedAt: 0,
+      };
+      timers.push({ ms, run, busy: false, job });
     },
-    background: run => {
+    background: (run, label) => {
       if (typeof run !== 'function') throw new Error('background requires a function.');
-      void trackBackground(run);
+      void trackBackground(run, label);
     },
     onDispose: cleanup => {
       assertStaged();
@@ -851,10 +1207,12 @@ function buildAppInstanceCore(options: CreateAppInstanceOptions) {
     return cat?.definition(toolName)?.name;
   };
 
-  const makeInspector = (): AppInspector => ({
+  const makeInspector = (): Required<AppInspector> => ({
     list: filter => hostRef?.listInstances(filter) ?? [],
     allowed: (targetInstanceId, operation) => hostRef?.operationAllowed(targetInstanceId, operation) ?? false,
     chatTarget: (targetInstanceId, operation, parameters) => hostRef?.operationChatTarget(targetInstanceId, operation, parameters),
+    providers: capability => hostRef?.listCapabilityProviders(capability) ?? [],
+    capabilityTarget: (targetInstanceId, capability, parameters) => hostRef?.capabilityChatTarget(targetInstanceId, capability, parameters),
   });
 
   const resolveUserTarget = (target: UserChatTarget | undefined): string | undefined => {
@@ -1057,6 +1415,14 @@ function buildAppInstanceCore(options: CreateAppInstanceOptions) {
           check();
           return inspector.chatTarget(targetInstanceId, operation, parameters);
         },
+        providers: capability => {
+          check();
+          return inspector.providers(capability);
+        },
+        capabilityTarget: (targetInstanceId, capability, parameters) => {
+          check();
+          return inspector.capabilityTarget(targetInstanceId, capability, parameters);
+        },
         query: async (targetInstanceId, operation, parameters) => {
           check();
           if (!hostRef) throw new ActionNotDispatchedError('AppHost is not attached.');
@@ -1104,6 +1470,27 @@ function buildAppInstanceCore(options: CreateAppInstanceOptions) {
             }
           }
           return { outcome: receipt(store.actionById(attempt.action.id)!), reused: !attempt.fresh };
+        },
+        invokeCapability: async (targetInstanceId, capability, parameters, invokeOptions): Promise<AppActionResult> => {
+          write();
+          if (typeof capability !== 'string' || !CAPABILITY_ID_PATTERN.test(capability)) {
+            throw new ActionNotDispatchedError(`Invalid capability identifier "${String(capability)}".`);
+          }
+          if (allowedPeerCapabilities !== undefined && !allowedPeerCapabilities.includes(capability)) {
+            throw new ActionNotDispatchedError(
+              `Permission denied: app instance "${instanceId}" is not permitted to invoke peer capability "${capability}" (manifest permissions.peerCapabilities).`,
+            );
+          }
+          if (!hostRef) throw new ActionNotDispatchedError('AppHost is not attached.');
+          if (invokeOptions?.actionKind !== undefined && (typeof invokeOptions.actionKind !== 'string' || !LOCAL_KIND_PATTERN.test(invokeOptions.actionKind))) {
+            throw new ActionNotDispatchedError('An action kind must be a local identifier.');
+          }
+          return hostRef.executeCapability(targetInstanceId, capability, parameters, runtime, combined, {
+            callerInstanceId: instanceId,
+            callerAppId: definition.id,
+            ...(invokeOptions?.actionKind ? { actionKind: `app:${instanceId}:${invokeOptions.actionKind}` } : {}),
+            ...(invokeOptions?.actionArgs ? { actionArgs: invokeOptions.actionArgs } : {}),
+          });
         },
       },
     };
@@ -1224,6 +1611,82 @@ function buildAppInstanceCore(options: CreateAppInstanceOptions) {
       }
       return executeToolEntry(entry, args, runtime, signal);
     },
+    capabilities: () => {
+      const items: AppCapabilityProviderInfo[] = [];
+      for (const [capability, handler] of capabilities) {
+        let allowed = true;
+        if (handler.allowed) {
+          try {
+            allowed = Boolean(handler.allowed(frozenPermissions));
+          } catch (error) {
+            log('error', errorText(error));
+            allowed = false;
+          }
+        }
+        if (!allowed) continue;
+        items.push({
+          instanceId,
+          appId: definition.id,
+          ...(account ? { platform: account.platform, accountId: account.accountId } : {}),
+          capability,
+          ...(handler.description !== undefined ? { description: handler.description } : {}),
+        });
+      }
+      return items;
+    },
+    hasCapability: capability => capabilities.has(capability),
+    capabilityAllowed: capability => {
+      const handler = capabilities.get(capability);
+      if (!handler) return false;
+      if (!handler.allowed) return true;
+      try {
+        return Boolean(handler.allowed(frozenPermissions));
+      } catch (error) {
+        log('error', errorText(error));
+        return false;
+      }
+    },
+    capabilityChatTarget: (capability, args) => {
+      const handler = capabilities.get(capability);
+      if (!handler?.chatTarget) return undefined;
+      try {
+        const target = handler.chatTarget(args);
+        if (!target || typeof target.id !== 'string' || !target.id) return undefined;
+        return { ...target, instance: target.instance || instanceId };
+      } catch (error) {
+        log('error', errorText(error));
+        return undefined;
+      }
+    },
+    executeCapability: async (capability, args, capCall) => {
+      assertActive();
+      const handler = capabilities.get(capability);
+      if (!handler) {
+        throw new ActionNotDispatchedError(`App instance "${instanceId}" does not provide capability "${capability}".`);
+      }
+      const allowed = handler.allowed ? Boolean(handler.allowed(frozenPermissions)) : true;
+      if (!allowed) {
+        throw new ActionNotDispatchedError(`The operator has not enabled capability "${capability}" on "${instanceId}".`);
+      }
+      return handler.execute(args, capCall);
+    },
+    jobs: () => {
+      const format = (job: TrackedJob): AppJobInfo => ({
+        instanceId,
+        appId: definition.id,
+        kind: job.kind,
+        label: job.label,
+        running: job.running,
+        runs: job.runs,
+        failures: job.failures,
+        ...(job.lastStartedAt !== undefined ? { lastStartedAt: job.lastStartedAt } : {}),
+        ...(job.lastFinishedAt !== undefined ? { lastFinishedAt: job.lastFinishedAt } : {}),
+        ...(job.lastError !== undefined ? { lastError: job.lastError } : {}),
+      });
+      return [...timers.map(timer => format(timer.job)), ...backgroundJobs.map(format)];
+    },
+    jobFailures: () => totalJobFailures,
+    lastJobError: () => lastJobErr,
     buildTools: runtime => {
       const customTools: PluginTool[] = registeredTools.map(entry => {
         const insertBefore = entry.tool.insertBefore
@@ -1387,7 +1850,16 @@ function buildAppInstanceCore(options: CreateAppInstanceOptions) {
       }
       return undefined;
     },
-    ...(manageHandler ? { manage: (command: string, args: Record<string, any>) => manageHandler!(command, args) } : {}),
+    ...(manageHandler || manageCommands.size > 0
+      ? {
+          manage: (command: string, args: Record<string, any>) => {
+            const named = manageCommands.get(command);
+            if (named) return named(args);
+            if (manageHandler) return manageHandler(command, args);
+            throw new Error(`Unknown management command "${command}" on app instance "${instanceId}".`);
+          },
+        }
+      : {}),
     trackedConversations: currentStore => (account ? currentStore.activeConversations(account, ['group', 'thread'], 10) : []),
     start: async () => {
       if (state !== 'staged' && !(state === 'active' && !startHooksRan)) {
@@ -1636,6 +2108,131 @@ export class AppHost implements ToolExtensions {
     const conversation = toolName ? instance.chatTarget(toolName, args) : undefined;
     const ref = conversation ? parseConversationRef(conversation) : undefined;
     return ref ? { instance: instanceId, type: ref.type, id: ref.id } : undefined;
+  }
+
+  /** List all background and periodic jobs tracked across installed App Instances. */
+  listJobs(): AppJobInfo[] {
+    return this.instances.flatMap(instance => instance.jobs());
+  }
+
+  /** Per-instance runtime health summary across installed App Instances. */
+  appHealth(): AppInstanceHealth[] {
+    return this.instances.map(instance => ({
+      instanceId: instance.instanceId,
+      appId: instance.appId,
+      state: instance.enabled() ? 'running' : 'disabled',
+      reload: instance.traits.reload,
+      restartRequired: false,
+      essential: instance.essential,
+      failures: instance.jobFailures(),
+      error: instance.lastJobError() ?? null,
+    }));
+  }
+
+  /** Enabled App Instances providing `capability` whose handler exists and passes `allowed(permissions)`. */
+  listCapabilityProviders(capability: string): AppCapabilityProviderInfo[] {
+    return this.instances
+      .filter(item => item.enabled())
+      .flatMap(item => item.capabilities().filter(info => info.capability === capability));
+  }
+
+  /** Resolve the chat target addressed by an instance's capability handler. */
+  capabilityChatTarget(instanceId: string, capability: string, args: Record<string, unknown>): UserChatTarget | undefined {
+    const instance = this.get(instanceId);
+    if (!instance || !instance.enabled()) return undefined;
+    return instance.capabilityChatTarget(capability, args);
+  }
+
+  /** Resolve canonical conversation ref for an instance's capability call (for ADR-0030 policy and ledger). */
+  capabilityConversation(instanceId: string, capability: string, args: Record<string, unknown>): string | undefined {
+    const instance = this.get(instanceId);
+    if (!instance || !instance.enabled()) return undefined;
+    const target = instance.capabilityChatTarget(capability, args);
+    if (target) {
+      const targetInst = target.instance === instanceId ? instance : this.get(target.instance);
+      if (targetInst?.account) {
+        return conversationRef(targetInst.account, target.type, target.id);
+      }
+      if (instance.account) {
+        return conversationRef(instance.account, target.type, target.id);
+      }
+    }
+    if (typeof args.conversation === 'string' && parseConversationRef(args.conversation)) {
+      return args.conversation;
+    }
+    return undefined;
+  }
+
+  /**
+   * Execute a cross-instance capability invocation via `call.apps.invokeCapability(...)`.
+   * Enforces ADR-0030 `observe-only` policies BEFORE dispatch and preserves ADR-0008 unknown outcomes.
+   */
+  async executeCapability(
+    instanceId: string,
+    capability: string,
+    args: Record<string, unknown>,
+    runtime: ToolRuntime,
+    signal: AbortSignal,
+    meta: { callerInstanceId: string; callerAppId: string; actionKind?: string; actionArgs?: Record<string, unknown> },
+  ): Promise<AppActionResult> {
+    const thought = runtime.context();
+    const actionKind = meta.actionKind ?? `cap:${instanceId}:${capability}`;
+    const recordedArgs = meta.actionArgs ?? args;
+    const targetConversation = this.capabilityConversation(instanceId, capability, args);
+    const attempt = runtime.store.beginAction(
+      `${actionKind}:${crypto.randomUUID()}`,
+      actionKind,
+      recordedArgs,
+      [...thought.sources],
+      [...thought.triggers],
+      runtime.config.limits.actionsPerHour,
+      targetConversation,
+    );
+    if (attempt.fresh) {
+      let entered = false;
+      let dispatchedOp: string | undefined;
+      try {
+        runtime.check(signal);
+        const targetInstance = this.get(instanceId);
+        if (!targetInstance || !targetInstance.enabled()) {
+          throw new ActionNotDispatchedError(`App instance "${instanceId}" is unavailable or disabled.`);
+        }
+        if (!targetInstance.hasCapability(capability)) {
+          throw new ActionNotDispatchedError(`App instance "${instanceId}" does not provide capability "${capability}".`);
+        }
+        if (!targetInstance.capabilityAllowed(capability)) {
+          throw new ActionNotDispatchedError(`The operator has not enabled capability "${capability}" on "${instanceId}".`);
+        }
+        const conversation = targetConversation ?? this.capabilityConversation(instanceId, capability, args);
+        if (conversation && conversationPolicyMode(runtime.config.policies, conversation) === 'observe-only') {
+          throw new ActionNotDispatchedError(
+            `Blocked by operator conversation policy: ${conversation} is configured as observe-only, so outgoing social actions there are not permitted.`,
+          );
+        }
+        const capSignal = AbortSignal.any([targetInstance.signal, signal]);
+        const capCall: AppCapabilityCall = {
+          signal: capSignal,
+          callerInstanceId: meta.callerInstanceId,
+          callerAppId: meta.callerAppId,
+          allowed: operation => targetInstance.operationAllowed(operation),
+          query: (operation, params) => this.queryOperation(instanceId, operation, params, runtime, capSignal),
+          dispatch: async (operation, params) => {
+            runtime.check(capSignal);
+            const prepared = this.prepareDispatch(instanceId, operation, params, runtime);
+            dispatchedOp = operation;
+            return prepared.run(capSignal);
+          },
+          resolveMedia: value => this.resolveMedia(value),
+        };
+        entered = true;
+        const result = await targetInstance.executeCapability(capability, args, capCall);
+        runtime.store.finishAction(attempt.action.id, 'success', result, conversation);
+      } catch (error) {
+        const status = !entered || definitelyFailed(error, dispatchedOp ?? capability) ? 'failed' : 'unknown';
+        runtime.store.finishAction(attempt.action.id, status, nativeErrorResult(error), targetConversation);
+      }
+    }
+    return { outcome: receipt(runtime.store.actionById(attempt.action.id)!), reused: !attempt.fresh };
   }
 
   /** Execute a read-only cross-instance query via `call.apps.query(...)`. */

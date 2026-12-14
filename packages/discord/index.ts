@@ -2,12 +2,15 @@ import { fileURLToPath } from 'node:url';
 import {
   ActionNotDispatchedError,
   defineApp,
+  parseConversationRef,
+  permitsOperation,
   type AppCatalogFile,
   type AppContext,
   type AppDefinition,
   type AppManifest,
   type AppEventImage,
   type EventMedia,
+  type UserChatTarget,
 } from '../../src/app-sdk.js';
 import {
   DISCORD_API_VERSION,
@@ -81,6 +84,7 @@ export const DISCORD_MANIFEST: AppManifest = {
       defaultTokenEnv: 'DISCORD_BOT_TOKEN',
     },
   },
+  provides: ['messaging.sendText', 'messaging.sendLink', 'messaging.sendMedia', 'messaging.sendVoice'],
   defaults: {
     apiBaseUrl: 'https://discord.com/api/v10',
     gatewayUrl: 'wss://gateway.discord.gg/?v=10&encoding=json',
@@ -497,6 +501,91 @@ export function createDiscordApp(deps?: DiscordAppDeps): AppDefinition {
           ? { file: media.path, ...(media.filename ? { filename: media.filename } : {}), contentType: media.mimeType }
           : { dataBase64: Buffer.from(media.data).toString('base64'), filename: media.filename ?? 'upload.bin', contentType: media.mimeType },
       );
+
+      const resolveCapabilityTarget = (args: Record<string, unknown>): { channelId: string; chatTarget: UserChatTarget } | undefined => {
+        let channelId: string | undefined;
+        let parsedType: CachedChannel['type'] | undefined;
+        if (typeof args.channel_id === 'string' && args.channel_id.trim()) {
+          channelId = args.channel_id.trim();
+        } else if (typeof args.conversation === 'string' && args.conversation.trim()) {
+          const parsed = parseConversationRef(args.conversation.trim());
+          if (!parsed || parsed.platform !== 'discord' || parsed.accountId !== accountId || !parsed.id) return undefined;
+          channelId = parsed.id;
+          parsedType = parsed.type;
+        }
+        if (!channelId) return undefined;
+        const cached = channelCache.get(channelId) ?? readState<CachedChannel>(`channel:${channelId}`);
+        return {
+          channelId,
+          chatTarget: { instance: ctx.instanceId, type: cached?.type ?? parsedType ?? 'channel', id: channelId },
+        };
+      };
+      const requireCapabilityChannelId = (args: Record<string, unknown>): string => {
+        const resolved = resolveCapabilityTarget(args);
+        if (!resolved) {
+          throw new ActionNotDispatchedError('Discord messaging capability requires channel_id or a matching discord conversation ref.');
+        }
+        return resolved.channelId;
+      };
+      const canCreateMessage = (perms: AppContext['permissions']) => permitsOperation(perms, 'createMessage');
+
+      ctx.capability?.('messaging.sendText', {
+        description: 'Send a text message to a Discord channel, thread, or DM.',
+        allowed: canCreateMessage,
+        chatTarget: args => resolveCapabilityTarget(args)?.chatTarget,
+        execute: async (args, capCall) => {
+          const channelId = requireCapabilityChannelId(args);
+          const text = typeof args.text === 'string' && args.text.trim() ? args.text : undefined;
+          if (!text) throw new ActionNotDispatchedError('messaging.sendText requires a non-empty text string.');
+          return capCall.dispatch('createMessage', { channel_id: channelId, content: text });
+        },
+      });
+      ctx.capability?.('messaging.sendLink', {
+        description: 'Send a link (with optional title or text) to a Discord channel, thread, or DM.',
+        allowed: canCreateMessage,
+        chatTarget: args => resolveCapabilityTarget(args)?.chatTarget,
+        execute: async (args, capCall) => {
+          const channelId = requireCapabilityChannelId(args);
+          const explicitText = typeof args.text === 'string' && args.text.trim() ? args.text : undefined;
+          const url = typeof args.url === 'string' && args.url.trim() ? args.url.trim() : undefined;
+          const title = typeof args.title === 'string' && args.title.trim() ? args.title.trim() : undefined;
+          const content = explicitText ?? (url ? (title ? `${title}\n${url}` : url) : undefined);
+          if (!content) throw new ActionNotDispatchedError('messaging.sendLink requires url or text.');
+          return capCall.dispatch('createMessage', { channel_id: channelId, content });
+        },
+      });
+      ctx.capability?.('messaging.sendMedia', {
+        description: 'Send a media reference (with optional caption) to a Discord channel, thread, or DM.',
+        allowed: canCreateMessage,
+        chatTarget: args => resolveCapabilityTarget(args)?.chatTarget,
+        execute: async (args, capCall) => {
+          const channelId = requireCapabilityChannelId(args);
+          const mediaRef = typeof args.mediaRef === 'string' && args.mediaRef.trim() ? args.mediaRef.trim() : undefined;
+          if (!mediaRef) throw new ActionNotDispatchedError('messaging.sendMedia requires a non-empty mediaRef.');
+          const caption = typeof args.caption === 'string' && args.caption.trim() ? args.caption : undefined;
+          return capCall.dispatch('createMessage', {
+            channel_id: channelId,
+            files: [mediaRef],
+            ...(caption !== undefined ? { content: caption } : {}),
+          });
+        },
+      });
+      ctx.capability?.('messaging.sendVoice', {
+        description: 'Send a voice clip reference (with optional caption) to a Discord channel, thread, or DM.',
+        allowed: canCreateMessage,
+        chatTarget: args => resolveCapabilityTarget(args)?.chatTarget,
+        execute: async (args, capCall) => {
+          const channelId = requireCapabilityChannelId(args);
+          const mediaRef = typeof args.mediaRef === 'string' && args.mediaRef.trim() ? args.mediaRef.trim() : undefined;
+          if (!mediaRef) throw new ActionNotDispatchedError('messaging.sendVoice requires a non-empty mediaRef.');
+          const caption = typeof args.caption === 'string' && args.caption.trim() ? args.caption : undefined;
+          return capCall.dispatch('createMessage', {
+            channel_id: channelId,
+            files: [mediaRef],
+            ...(caption !== undefined ? { content: caption } : {}),
+          });
+        },
+      });
 
       ctx.display(createDiscordDisplayProjector(ctx.instanceId));
       ctx.recordFormatter(discordChatRecordFormatter);

@@ -13,6 +13,20 @@
     "reload": "hot",
     "essential": false
   },
+  "requires": [
+    "messaging.sendLink"
+  ],
+  "views": [
+    {
+      "id": "library",
+      "title": "Music History & Favorites",
+      "titleZh": "音乐记录与收藏",
+      "description": "Locally discovered tracks, lyrics lookups, and favorite songs.",
+      "descriptionZh": "本地探索过的曲目、歌词记录与收藏歌单。",
+      "layout": "cards",
+      "manageCommand": "view"
+    }
+  ],
   "defaults": {
     "country": "CN",
     "customApiBaseUrl": "",

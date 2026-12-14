@@ -1,5 +1,13 @@
 import { isIP } from 'node:net';
-import { defineApp, type AppCall, type AppContext, type AppManifest, type MediaLocation } from '../../src/app-sdk.js';
+import {
+  defineApp,
+  type AppCall,
+  type AppContext,
+  type AppDeclarativeViewData,
+  type AppDeclarativeViewItem,
+  type AppManifest,
+  type MediaLocation,
+} from '../../src/app-sdk.js';
 import manifestJson from './app.json' with { type: 'json' };
 import {
   PlatformNetwork,
@@ -8,6 +16,7 @@ import {
   chatShareParameters,
   chatShareTarget,
   resolveCredentialEnv,
+  sendChatLink,
   type AppStorage,
   type ChatShareArgs,
   type NetworkSettings,
@@ -182,6 +191,40 @@ export class MusicHistory {
       nextOffset: offset + 20 < filtered.length ? offset + 20 : null,
       scope: 'Local music discovery and favorites cache only; does not sync with any external music account.',
     };
+  }
+  /** Read-only declarative WebUI view projection from local music storage. */
+  view(args: { favoritesOnly?: boolean; query?: string; limit?: number; offset?: number } = {}): AppDeclarativeViewData {
+    const favoritesOnly = args.favoritesOnly === true;
+    const query = typeof args.query === 'string' ? args.query.trim().toLowerCase() : '';
+    const offset = typeof args.offset === 'number' && Number.isSafeInteger(args.offset) && args.offset >= 0 ? args.offset : 0;
+    const limit = typeof args.limit === 'number' && Number.isSafeInteger(args.limit) && args.limit > 0 ? Math.min(args.limit, 100) : 50;
+    const filtered = this.entries()
+      .filter(item => !favoritesOnly || item.saved)
+      .filter(item => {
+        if (!query) return true;
+        const hay = `${item.id}\n${item.title}\n${item.artist}\n${item.album ?? ''}\n${item.note ?? ''}`.toLowerCase();
+        return hay.includes(query);
+      })
+      .sort((a, b) => (b.readAt ?? b.savedAt ?? b.discoveredAt) - (a.readAt ?? a.savedAt ?? a.discoveredAt));
+    const items: AppDeclarativeViewItem[] = filtered.slice(offset, offset + limit).map(track => {
+      const subtitle = track.album ? `${track.artist} · ${track.album}` : track.artist;
+      const metaParts = [
+        track.saved ? 'Favorite' : undefined,
+        track.source,
+        track.durationSeconds !== undefined ? `${track.durationSeconds}s` : undefined,
+        track.note,
+      ].filter((part): part is string => typeof part === 'string' && part.length > 0);
+      return {
+        id: track.id,
+        title: track.title,
+        subtitle,
+        ...(metaParts.length ? { meta: metaParts.join(' · ') } : {}),
+        url: track.url,
+        ...(track.cover ? { mediaRef: track.cover } : {}),
+        createdAt: new Date(track.readAt ?? track.savedAt ?? track.discoveredAt).toISOString(),
+      };
+    });
+    return { items, total: filtered.length };
   }
 }
 
@@ -534,26 +577,28 @@ export class MusicClient {
 
   async share(args: { id: string } & ChatShareArgs, call: AppCall) {
     const resolved = chatShareTarget(call.apps, args);
-    const { instance, operation, target, chat } = resolved;
+    const { instance, target } = resolved;
     const parsed = parseMusicId(args.id);
     if (!parsed) throw new Error(`Pass a track ID from ${this.toolPrefix}__search / ${this.toolPrefix}__read (such as itunes:123456 or netease:123456) or a track URL.`);
     const canonicalId = `${parsed.source}:${parsed.rawId}`;
     const entry = this.history.get(canonicalId) ?? await this.lookupTrack({ id: canonicalId }, call.signal);
     const shareText = `${entry.title} - ${entry.artist}\n${entry.url}`;
-    const { outcome, reused } = await call.apps.perform('share', { instance, ...target, id: entry.id }, async dispatch => {
-      const receipt = await dispatch(instance, operation, resolved.formatTextPayload(shareText)) as Record<string, unknown> | null;
-      const messageId = resolved.extractMessageId(receipt);
-      return { ...(messageId === undefined ? {} : { message_id: messageId }), receipt, id: entry.id, title: entry.title, artist: entry.artist, url: entry.url, instance };
-    }, { target: chat });
+    const { outcome, reused } = await sendChatLink(
+      call,
+      resolved,
+      { url: entry.url, title: `${entry.title} - ${entry.artist}`, text: shareText },
+      { instance, ...target, id: entry.id },
+    );
     if (outcome.status !== 'success') {
       throw new Error(JSON.stringify({ actionId: outcome.id, outcome: outcome.status, reused, error: outcome.result, instruction: 'Use inspect_actions to check the action record.' }));
     }
-    const saved = (outcome.result ?? {}) as { message_id?: string | number; receipt?: unknown; url?: string };
+    const receiptObj = outcome.result && typeof outcome.result === 'object' ? (outcome.result as Record<string, unknown>) : null;
+    const messageId = resolved.extractMessageId(receiptObj);
     const summary = {
-      id: entry.id, title: entry.title, artist: entry.artist, url: saved.url ?? entry.url,
+      id: entry.id, title: entry.title, artist: entry.artist, url: entry.url,
       instance, ...target, actionId: outcome.id, reused,
-      ...(saved.message_id === undefined ? {} : { message_id: saved.message_id }),
-      receipt: saved.receipt ?? null,
+      ...(messageId === undefined ? {} : { message_id: messageId }),
+      receipt: outcome.result ?? null,
     };
     const recorded = call.record('share', summary);
     return { sourceId: recorded.sourceId, outcome: 'success', ...summary };
@@ -662,7 +707,7 @@ export function setup(ctx: AppContext) {
     stale: true,
     available: apps => canShareInChat(apps),
     chatTarget: (args, apps) => chatShareChat(apps, args),
-    description: 'Share a song link into a Discord channel, Telegram chat, or QQ group/private chat as one standalone message (title, artist, and canonical link). Specify a track id or URL and exactly one of channel_id (Discord), chat_id (Telegram), group_id (QQ group), or user_id (QQ private); omit instance when only one matching chat app instance can send. Share only songs you actually checked, and send any personal comment as a separate chat message.',
+    description: 'Share a song link into any connected chat app supporting messaging.sendLink as one standalone message (title, artist, and canonical link). Specify a track id or URL and exactly one target: conversation (canonical ref), channel_id (Discord), chat_id (Telegram), group_id (QQ group), or user_id (QQ private); omit instance when only one matching chat app instance can send. Share only songs you actually checked, and send any personal comment as a separate chat message.',
     parameters: {
       type: 'object',
       properties: {
@@ -688,10 +733,12 @@ export function setup(ctx: AppContext) {
   });
 
   ctx.activity({
-    activity: 'Share a song link in QQ',
+    activity: 'Share a song link in a chat',
     tools: ['share'],
     instructions: `When a song genuinely fits a conversation or reminds you of a friend, use ${toolRef('share')} to send the song link cleanly as its own message; send any thoughts about it in a separate chat message. Keep sharing occasional and natural.`,
   });
+
+  ctx.manage?.('view', args => client.history.view(args));
 }
 
 export default defineApp({ ...manifest, apiVersion: 3, setup });

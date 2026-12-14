@@ -6,6 +6,7 @@
  */
 import { createHash } from 'node:crypto';
 import { lstatSync, readFileSync, realpathSync } from 'node:fs';
+import { isIP } from 'node:net';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import type {
   AppAccountTrait,
@@ -13,7 +14,11 @@ import type {
   AppCatalogFile,
   AppCatalogSource,
   AppCategory,
+  AppDeclarativeView,
+  AppDeclarativeViewLayout,
+  AppHistoryPermission,
   AppManifest,
+  AppManifestPermissions,
   AppPermissions,
   AppReloadMode,
   AppTraits,
@@ -24,8 +29,84 @@ export const APP_ID_PATTERN = /^[a-z][a-z0-9-]{0,63}$/;
 export const MULTI_INSTANCE_ID_PATTERN = /^[a-z][a-z0-9_]{0,23}$/;
 export const PLATFORM_ID_PATTERN = /^[a-z][a-z0-9_-]{0,63}$/;
 export const CREDENTIAL_ENV_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
-export const VALID_APP_CATEGORIES: readonly AppCategory[] = ['chat', 'social', 'creative', 'utility'];
+export const CAPABILITY_ID_PATTERN = /^[a-z][a-zA-Z0-9._-]{0,63}$/;
+export const VIEW_ID_PATTERN = /^[a-z][a-z0-9_-]{0,63}$/;
+export const MANAGE_COMMAND_PATTERN = /^[a-z][a-z0-9._-]{0,63}$/;
+export const VALID_APP_CATEGORIES: readonly AppCategory[] = [
+  'chat',
+  'social',
+  'creative',
+  'utility',
+  'embodiment',
+  'sense',
+  'workspace',
+  'bridge',
+];
 export const VALID_RELOAD_MODES: readonly AppReloadMode[] = ['hot', 'restart'];
+export const VALID_HISTORY_PERMISSIONS: readonly AppHistoryPermission[] = ['none', 'self'];
+export const VALID_VIEW_LAYOUTS: readonly AppDeclarativeViewLayout[] = ['list', 'grid', 'audio', 'cards'];
+
+const HOSTNAME_PATTERN = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/i;
+const WILDCARD_DOMAIN_PATTERN = /^\*\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/i;
+const ALLOWED_PERMISSION_KEYS = new Set(['network', 'history', 'peerCapabilities', 'credentials']);
+const ALLOWED_VIEW_KEYS = new Set(['id', 'title', 'titleZh', 'description', 'descriptionZh', 'layout', 'manageCommand']);
+
+function normalizeNetworkPattern(raw: unknown, label: string): string {
+  if (typeof raw !== 'string') {
+    throw new Error(`${label} entries must be host strings (exact host, "*.domain.com", or "loopback").`);
+  }
+  const trimmed = raw.trim().toLowerCase().replace(/\.$/, '');
+  if (!trimmed || trimmed.length > 255 || /\s|[/\\?#]/.test(trimmed)) {
+    throw new Error(`${label} contains invalid network host pattern "${raw}".`);
+  }
+  if (trimmed === 'loopback') return 'loopback';
+  const unbracketed = trimmed.startsWith('[') && trimmed.endsWith(']') ? trimmed.slice(1, -1) : trimmed;
+  if (isIP(unbracketed) !== 0) return unbracketed;
+  if (WILDCARD_DOMAIN_PATTERN.test(trimmed) || HOSTNAME_PATTERN.test(trimmed)) {
+    return trimmed;
+  }
+  throw new Error(`${label} contains invalid network host pattern "${raw}": use an exact host, "*.domain.com", or "loopback".`);
+}
+
+function isLoopbackHost(host: string): boolean {
+  if (host === 'localhost' || host === '::1' || host === '0:0:0:0:0:0:0:1') return true;
+  if (host === '::ffff:127.0.0.1' || host === '::ffff:7f00:1') return true;
+  return isIP(host) === 4 && host.startsWith('127.');
+}
+
+/** Check whether a URL or hostname is allowed by a manifest's `permissions.network` allowlist. */
+export function matchesNetworkPermission(urlOrHost: string | URL, patterns: readonly string[]): boolean {
+  let rawHost: string;
+  if (urlOrHost instanceof URL) {
+    rawHost = urlOrHost.hostname;
+  } else if (urlOrHost.includes('://')) {
+    try {
+      rawHost = new URL(urlOrHost).hostname;
+    } catch {
+      return false;
+    }
+  } else {
+    rawHost = urlOrHost;
+  }
+  const host = rawHost.replace(/^\[|\]$/g, '').toLowerCase().replace(/\.$/, '');
+  if (!host) return false;
+
+  for (const rawPattern of patterns) {
+    const pattern = rawPattern.trim().toLowerCase().replace(/\.$/, '');
+    if (!pattern) continue;
+    if (pattern === 'loopback') {
+      if (isLoopbackHost(host)) return true;
+      continue;
+    }
+    if (pattern.startsWith('*.')) {
+      const suffix = pattern.slice(1); // e.g. ".domain.com"
+      if (host.endsWith(suffix) && host.length > suffix.length) return true;
+      continue;
+    }
+    if (host === pattern) return true;
+  }
+  return false;
+}
 
 export interface ResolvedAppAccountTrait {
   readonly platform: string;
@@ -324,6 +405,134 @@ export function validateAppManifest(value: unknown, expectedId?: string): AppMan
     };
   }
 
+  let provides: string[] | undefined;
+  if (value.provides !== undefined) {
+    if (
+      !Array.isArray(value.provides)
+      || value.provides.some(item => typeof item !== 'string' || !CAPABILITY_ID_PATTERN.test(item))
+    ) {
+      throw new Error(`App "${id}".provides must be an array of capability IDs matching /^[a-z][a-zA-Z0-9._-]{0,63}$/.`);
+    }
+    provides = [...new Set(value.provides as string[])];
+  }
+
+  let requires: string[] | undefined;
+  if (value.requires !== undefined) {
+    if (
+      !Array.isArray(value.requires)
+      || value.requires.some(item => typeof item !== 'string' || !CAPABILITY_ID_PATTERN.test(item))
+    ) {
+      throw new Error(`App "${id}".requires must be an array of capability IDs matching /^[a-z][a-zA-Z0-9._-]{0,63}$/.`);
+    }
+    requires = [...new Set(value.requires as string[])];
+  }
+
+  let manifestPermissions: AppManifestPermissions | undefined;
+  if (value.permissions !== undefined) {
+    if (!isPlainObject(value.permissions)) {
+      throw new Error(`App "${id}".permissions must be an object.`);
+    }
+    const rawPerm = value.permissions;
+    for (const key of Object.keys(rawPerm)) {
+      if (!ALLOWED_PERMISSION_KEYS.has(key)) {
+        throw new Error(`App "${id}".permissions contains unknown field "${key}".`);
+      }
+    }
+    let network: string[] | undefined;
+    if (rawPerm.network !== undefined) {
+      if (!Array.isArray(rawPerm.network)) {
+        throw new Error(`App "${id}".permissions.network must be an array of host patterns.`);
+      }
+      network = [...new Set(rawPerm.network.map(entry => normalizeNetworkPattern(entry, `App "${id}".permissions.network`)))];
+    }
+    let history: AppHistoryPermission | undefined;
+    if (rawPerm.history !== undefined) {
+      if (typeof rawPerm.history !== 'string' || !(VALID_HISTORY_PERMISSIONS as readonly string[]).includes(rawPerm.history)) {
+        throw new Error(`App "${id}".permissions.history must be one of ${VALID_HISTORY_PERMISSIONS.join(', ')}.`);
+      }
+      history = rawPerm.history as AppHistoryPermission;
+    }
+    let peerCapabilities: string[] | undefined;
+    if (rawPerm.peerCapabilities !== undefined) {
+      if (
+        !Array.isArray(rawPerm.peerCapabilities)
+        || rawPerm.peerCapabilities.some(item => typeof item !== 'string' || !CAPABILITY_ID_PATTERN.test(item))
+      ) {
+        throw new Error(`App "${id}".permissions.peerCapabilities must be an array of capability IDs matching /^[a-z][a-zA-Z0-9._-]{0,63}$/.`);
+      }
+      peerCapabilities = [...new Set(rawPerm.peerCapabilities as string[])];
+    }
+    let credentials: string[] | undefined;
+    if (rawPerm.credentials !== undefined) {
+      if (
+        !Array.isArray(rawPerm.credentials)
+        || rawPerm.credentials.some(item => typeof item !== 'string' || !CREDENTIAL_ENV_PATTERN.test(item))
+      ) {
+        throw new Error(`App "${id}".permissions.credentials must be an array of environment variable names.`);
+      }
+      credentials = [...new Set(rawPerm.credentials as string[])];
+    }
+    manifestPermissions = {
+      ...(network !== undefined ? { network } : {}),
+      ...(history !== undefined ? { history } : {}),
+      ...(peerCapabilities !== undefined ? { peerCapabilities } : {}),
+      ...(credentials !== undefined ? { credentials } : {}),
+    };
+  }
+
+  let views: AppDeclarativeView[] | undefined;
+  if (value.views !== undefined) {
+    if (!Array.isArray(value.views)) {
+      throw new Error(`App "${id}".views must be an array of view descriptors.`);
+    }
+    const seenViewIds = new Set<string>();
+    views = value.views.map((rawView, index) => {
+      const viewLabel = `App "${id}".views[${index}]`;
+      if (!isPlainObject(rawView)) {
+        throw new Error(`${viewLabel} must be an object.`);
+      }
+      for (const key of Object.keys(rawView)) {
+        if (!ALLOWED_VIEW_KEYS.has(key)) {
+          throw new Error(`${viewLabel} contains unknown field "${key}".`);
+        }
+      }
+      if (typeof rawView.id !== 'string' || !VIEW_ID_PATTERN.test(rawView.id)) {
+        throw new Error(`${viewLabel}.id must match /^[a-z][a-z0-9_-]{0,63}$/.`);
+      }
+      if (seenViewIds.has(rawView.id)) {
+        throw new Error(`App "${id}".views contains duplicate view id "${rawView.id}".`);
+      }
+      seenViewIds.add(rawView.id);
+      if (typeof rawView.title !== 'string' || !rawView.title.trim() || rawView.title.length > 120) {
+        throw new Error(`${viewLabel}.title must be a non-empty string of at most 120 characters.`);
+      }
+      if (rawView.titleZh !== undefined && (typeof rawView.titleZh !== 'string' || !rawView.titleZh.trim() || rawView.titleZh.length > 120)) {
+        throw new Error(`${viewLabel}.titleZh must be a non-empty string of at most 120 characters.`);
+      }
+      if (rawView.description !== undefined && (typeof rawView.description !== 'string' || rawView.description.length > 500)) {
+        throw new Error(`${viewLabel}.description must be a string of at most 500 characters.`);
+      }
+      if (rawView.descriptionZh !== undefined && (typeof rawView.descriptionZh !== 'string' || rawView.descriptionZh.length > 500)) {
+        throw new Error(`${viewLabel}.descriptionZh must be a string of at most 500 characters.`);
+      }
+      if (typeof rawView.layout !== 'string' || !(VALID_VIEW_LAYOUTS as readonly string[]).includes(rawView.layout)) {
+        throw new Error(`${viewLabel}.layout must be one of ${VALID_VIEW_LAYOUTS.join(', ')}.`);
+      }
+      if (typeof rawView.manageCommand !== 'string' || !MANAGE_COMMAND_PATTERN.test(rawView.manageCommand)) {
+        throw new Error(`${viewLabel}.manageCommand must match /^[a-z][a-z0-9._-]{0,63}$/.`);
+      }
+      return {
+        id: rawView.id,
+        title: rawView.title.trim(),
+        ...(rawView.titleZh !== undefined ? { titleZh: rawView.titleZh.trim() } : {}),
+        ...(rawView.description !== undefined ? { description: rawView.description } : {}),
+        ...(rawView.descriptionZh !== undefined ? { descriptionZh: rawView.descriptionZh } : {}),
+        layout: rawView.layout as AppDeclarativeViewLayout,
+        manageCommand: rawView.manageCommand,
+      };
+    });
+  }
+
   if (value.defaults !== undefined && !isPlainObject(value.defaults)) {
     throw new Error(`App "${id}".defaults must be an object.`);
   }
@@ -348,6 +557,10 @@ export function validateAppManifest(value: unknown, expectedId?: string): AppMan
     ...(extraOperations !== undefined ? { extraOperations } : {}),
     ...(value.defaultEnabled !== undefined ? { defaultEnabled: value.defaultEnabled as boolean } : {}),
     ...(traits !== undefined ? { traits } : {}),
+    ...(provides !== undefined ? { provides } : {}),
+    ...(requires !== undefined ? { requires } : {}),
+    ...(manifestPermissions !== undefined ? { permissions: manifestPermissions } : {}),
+    ...(views !== undefined ? { views } : {}),
     ...(value.defaults !== undefined ? { defaults: value.defaults as Record<string, unknown> } : {}),
     ...(value.configSchema !== undefined ? { configSchema: value.configSchema as JsonSchema } : {}),
   };

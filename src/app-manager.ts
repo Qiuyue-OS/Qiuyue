@@ -17,10 +17,13 @@ import type {
   AppAccount,
   AppCategory,
   AppDefinition,
+  AppInstanceHealth,
+  AppJobInfo,
   AppPermissions,
   AppReloadMode,
   AppSemanticsConfig,
 } from './app-sdk.js';
+export type { AppInstanceHealth, AppJobInfo } from './app-sdk.js';
 import type { SemanticSource } from './embedding.js';
 import type { publicFetch } from './web.js';
 import {
@@ -216,6 +219,10 @@ export class AppManager {
     if (sub === 'status') {
       if (target !== undefined) throw new Error('Usage: apps status');
       return this.status();
+    }
+    if (sub === 'jobs') {
+      if (target !== undefined) throw new Error('Usage: apps jobs');
+      return this.listJobs();
     }
     if (sub === 'prompts') {
       if (target !== undefined) throw new Error('Usage: apps prompts');
@@ -610,6 +617,30 @@ export class AppManager {
         ...(running?.sourceHash !== undefined ? { sourceHash: running.sourceHash } : {}),
         pending,
         error: this.errors.get(instanceId) ?? desiredPlan?.validationError ?? sourceError ?? null,
+      };
+    });
+  }
+
+  /** All background and periodic jobs currently tracked across running App Instances. */
+  listJobs(): AppJobInfo[] {
+    return this.host.listJobs();
+  }
+
+  /** Per-instance health summary (compatible with kernel health reporting & control telemetry). */
+  appHealth(): AppInstanceHealth[] {
+    return this.list().map(item => {
+      const running = this.installed.get(item.instanceId)?.instance;
+      const failures = running ? running.jobFailures() : (item.state === 'failed' ? 1 : 0);
+      const error = item.error ?? running?.lastJobError() ?? null;
+      return {
+        instanceId: item.instanceId,
+        appId: item.appId,
+        state: item.state,
+        reload: item.reload,
+        restartRequired: item.reload === 'restart' && item.pending,
+        essential: item.essential,
+        failures,
+        error,
       };
     });
   }

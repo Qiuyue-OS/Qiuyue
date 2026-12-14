@@ -19,6 +19,20 @@
       "defaultTokenEnv": "BILIBILI_COOKIE"
     }
   },
+  "requires": [
+    "messaging.sendLink"
+  ],
+  "views": [
+    {
+      "id": "history",
+      "title": "Bilibili Reading History",
+      "titleZh": "B站浏览与收藏缓存",
+      "description": "Locally cached Bilibili videos, watch progress, and favorited items.",
+      "descriptionZh": "本地缓存的 B 站视频、观看进度与收藏条目。",
+      "layout": "cards",
+      "manageCommand": "view"
+    }
+  ],
   "defaults": {
     "timeoutMs": 20000,
     "requestGapMs": 1500,

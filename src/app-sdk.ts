@@ -68,8 +68,50 @@ export type {
 export type { ConversationType, EventSource } from './identity.js';
 
 export type JsonSchema = { type?: string | readonly string[]; [key: string]: unknown };
-export type AppCategory = 'chat' | 'social' | 'creative' | 'utility';
+export type AppCategory = 'chat' | 'social' | 'creative' | 'utility' | 'embodiment' | 'sense' | 'workspace' | 'bridge';
 export type AppReloadMode = 'hot' | 'restart';
+export type AppHistoryPermission = 'none' | 'self';
+export type AppDeclarativeViewLayout = 'list' | 'grid' | 'audio' | 'cards';
+
+/** Optional static least-privilege permissions declared in `app.json`. Omitting `permissions` keeps legacy unrestricted behavior. */
+export interface AppManifestPermissions {
+  /** Allowed destination hosts for `ctx.http.fetch` / `fetchImage`: exact hostname, `*.domain.com`, or `'loopback'`. */
+  network?: string[];
+  /** Scoped read-only history access (`'none'` blocks `ctx.history.*`; `'self'` allows scoped access). */
+  history?: AppHistoryPermission;
+  /** Allowed cross-app capability IDs this app may invoke via `call.apps.invokeCapability`. */
+  peerCapabilities?: string[];
+  /** Allowed credential environment variable names for `ctx.credential(name)` (instance's own `ctx.tokenEnv` is always permitted). */
+  credentials?: string[];
+}
+
+/** Static read-only WebUI view descriptor declared in `app.json` (ADR-0020: zero external code execution in WebUI). */
+export interface AppDeclarativeView {
+  id: string;
+  title: string;
+  titleZh?: string;
+  description?: string;
+  descriptionZh?: string;
+  layout: AppDeclarativeViewLayout;
+  manageCommand: string;
+}
+
+/** Standard item shape returned by read-only `manage('view', ...)` handlers for declarative WebUI views. */
+export interface AppDeclarativeViewItem {
+  id: string;
+  title: string;
+  subtitle?: string;
+  meta?: string;
+  url?: string;
+  mediaRef?: string;
+  createdAt?: number | string;
+}
+
+/** Standard payload returned by read-only `manage('view', ...)` handlers. */
+export interface AppDeclarativeViewData {
+  items: AppDeclarativeViewItem[];
+  total: number;
+}
 
 /** Declares an external platform identity bound to an App Instance. */
 export interface AppAccountTrait {
@@ -136,6 +178,14 @@ export interface AppManifest {
   extraOperations?: string[];
   defaultEnabled?: boolean;
   traits?: AppTraits;
+  /** Capability IDs provided by this app via `ctx.capability(...)` (e.g. `"messaging.sendLink"`). */
+  provides?: string[];
+  /** Optional/declared peer capability IDs this app can consume via `call.apps.providers` / `invokeCapability`. */
+  requires?: string[];
+  /** Optional least-privilege permissions enforced by the host when declared. */
+  permissions?: AppManifestPermissions;
+  /** Optional static read-only WebUI view descriptors rendered without executing app code (ADR-0020). */
+  views?: AppDeclarativeView[];
   defaults?: Record<string, unknown>;
   configSchema?: JsonSchema;
 }
@@ -316,7 +366,108 @@ export interface AppInstanceInfo {
   readonly accountId?: string;
 }
 
-/** Read-only inspector over currently active App Instances and their operation permissions. */
+/** Public descriptor of an enabled App Instance providing a declared capability via `ctx.capability(...)`. */
+export interface AppCapabilityProviderInfo {
+  readonly instanceId: string;
+  readonly appId: string;
+  readonly platform?: string;
+  readonly accountId?: string;
+  readonly capability: string;
+  readonly description?: string;
+}
+
+/** Execution context passed to an `AppCapabilityHandler.execute` callback. */
+export interface AppCapabilityCall {
+  readonly signal: AbortSignal;
+  readonly callerInstanceId: string;
+  readonly callerAppId: string;
+  /** Execute one of this provider instance's own native or custom operations (enforcing permissions, ADR-0030 policy, and media resolution). */
+  dispatch(operation: string, args: Record<string, unknown>): Promise<unknown>;
+  /** Execute one of this provider instance's own read-only operations. */
+  query(operation: string, args: Record<string, unknown>): Promise<unknown>;
+  /** Check whether an operation is currently allowed on this provider instance. */
+  allowed(operation: string): boolean;
+  /** Resolve local media references (such as `voice:<uuid>` or `drawing:<uuid>`) through the host. */
+  resolveMedia(value: unknown): unknown;
+}
+
+/** Cross-app capability handler registered via `ctx.capability(name, handler)`. */
+export interface AppCapabilityHandler {
+  description?: string;
+  /** Dynamic gate against operator `tools.allow`/`deny` permissions on this instance (defaults to true). */
+  allowed?(permissions: AppPermissions): boolean;
+  /** Resolve the target chat conversation for ADR-0030 policy enforcement, steering, stale checks, and action records. */
+  chatTarget?(args: Record<string, unknown>): UserChatTarget | undefined;
+  execute(args: Record<string, unknown>, call: AppCapabilityCall): unknown | Promise<unknown>;
+}
+
+/** Configuration for a kernel-managed persistent quota (`ctx.quota`). */
+export interface AppQuotaOptions {
+  readonly limit: number;
+  readonly windowMs: number;
+  readonly minGapMs?: number;
+  readonly cooldownMs?: number;
+}
+
+/** Snapshot returned by `AppQuota.check / consume / cooldown / status`. */
+export interface AppQuotaStatus {
+  readonly name: string;
+  readonly allowed: boolean;
+  readonly reason?: 'cooldown' | 'limit' | 'min_gap';
+  readonly retryAfterMs: number;
+  readonly used: number;
+  readonly limit: number;
+  readonly remaining: number;
+  readonly windowMs: number;
+  readonly resetAt: number | null;
+  readonly lastAt: number | null;
+  readonly cooldownUntil: number | null;
+  readonly cooldownReason?: string;
+}
+
+/** Kernel-managed persistent quota handle backed by `ctx.storage` (`__quota:<name>`). */
+export interface AppQuota {
+  check(now?: number): AppQuotaStatus;
+  consume(now?: number): AppQuotaStatus;
+  cooldown(now?: number, reason?: string): AppQuotaStatus;
+  status(now?: number): AppQuotaStatus;
+}
+
+/** Telemetry summary for a background or periodic App job (`AppHost.listJobs()` / `AppManager.listJobs()`). */
+export interface AppJobInfo {
+  readonly instanceId: string;
+  readonly appId: string;
+  readonly kind: 'background' | 'every';
+  readonly label: string;
+  readonly running: boolean;
+  readonly runs: number;
+  readonly failures: number;
+  readonly lastStartedAt?: number;
+  readonly lastFinishedAt?: number;
+  readonly lastError?: string;
+}
+
+/** Per-instance health summary (`AppHost.appHealth()` / `AppManager.appHealth()`). */
+export interface AppInstanceHealth {
+  readonly instanceId: string;
+  readonly appId: string;
+  readonly state: 'running' | 'disabled' | 'failed' | 'unloaded';
+  readonly reload: AppReloadMode;
+  readonly restartRequired: boolean;
+  readonly essential: boolean;
+  readonly failures: number;
+  readonly error: string | null;
+}
+
+/** Options when invoking a cross-app capability via `call.apps.invokeCapability(...)`. */
+export interface AppCapabilityInvokeOptions {
+  /** Optional local action kind (recorded under `app:<callerInstanceId>:<actionKind>` instead of `cap:<target>:<capability>`). */
+  readonly actionKind?: string;
+  /** Optional stable arguments stored in the action ledger (defaults to the capability args). */
+  readonly actionArgs?: Record<string, unknown>;
+}
+
+/** Read-only inspector over currently active App Instances, capabilities, and their operation permissions. */
 export interface AppInspector {
   list(filter?: { platform?: string; appId?: string }): readonly AppInstanceInfo[];
   allowed(instanceId: string, operation: string): boolean;
@@ -326,6 +477,10 @@ export interface AppInspector {
    * as its `chatTarget`, so steering, stale checks, conversation policy, and the action record bind to the same chat.
    */
   chatTarget(instanceId: string, operation: string, args: Record<string, unknown>): UserChatTarget | undefined;
+  /** Enabled App Instances providing `capability` whose capability handler exists and passes `allowed(permissions)`. */
+  providers?(capability: string): readonly AppCapabilityProviderInfo[];
+  /** Resolve the chat conversation addressed by an instance's capability call, as that provider resolves it. */
+  capabilityTarget?(instanceId: string, capability: string, args: Record<string, unknown>): UserChatTarget | undefined;
 }
 
 /** Execution context passed to an `AppTool.execute` callback. */
@@ -354,6 +509,17 @@ export interface AppCall {
       args: Record<string, unknown>,
       run: (dispatch: (instanceId: string, operation: string, params: Record<string, unknown>) => Promise<unknown>, signal: AbortSignal) => Promise<unknown>,
       options?: { target?: UserChatTarget },
+    ): Promise<AppActionResult>;
+    /**
+     * Invoke a peer App Instance's declared capability by capability ID.
+     * Enforces manifest `permissions.peerCapabilities`, ADR-0030 `observe-only` conversation policies
+     * BEFORE dispatch, and records under the shared action ledger with ADR-0008 unknown-outcome preservation.
+     */
+    invokeCapability?(
+      instanceId: string,
+      capability: string,
+      args: Record<string, unknown>,
+      options?: AppCapabilityInvokeOptions,
     ): Promise<AppActionResult>;
   };
 }
@@ -496,6 +662,10 @@ export interface AppContext {
   // 1. Capabilities (freely composable; host enforces namespacing and permissions from traits)
   tool(tool: AppTool): void;
   catalog(catalog: AppNativeCatalog): void;
+  /** Register a declarative cross-app capability handler (e.g. `"messaging.sendLink"`, `"messaging.sendVoice"`). */
+  capability?(name: string, handler: AppCapabilityHandler): void;
+  /** Obtain a kernel-managed persistent quota handle backed by `ctx.storage` (`__quota:<name>`). */
+  quota?(name: string, options: AppQuotaOptions): AppQuota;
   activity(activity: AppActivity): void;
   promptNote(note: string): void;
 
@@ -520,12 +690,15 @@ export interface AppContext {
   /** Optional hook formatting a custom caption for an action in chat records. */
   actionCaption?(formatter: (action: Action) => string | undefined): void;
   /** Optional operator-only management command handler (dispatched by daemon control; never exposed as a model tool). */
-  manage?(handler: (command: string, args: Record<string, any>) => unknown): void;
+  manage?: {
+    (handler: (command: string, args: Record<string, any>) => unknown): void;
+    (command: string, handler: (args: Record<string, any>) => unknown): void;
+  };
 
   // 3. Lifecycle and background work
   onStart(work: () => void | Promise<void>): void;
-  every(ms: number, work: (signal: AbortSignal) => void | Promise<void>): void;
-  background(work: (signal: AbortSignal) => void | Promise<void>): void;
+  every(ms: number, work: (signal: AbortSignal) => void | Promise<void>, label?: string): void;
+  background(work: (signal: AbortSignal) => void | Promise<void>, label?: string): void;
   onDispose(cleanup: () => void | Promise<void>): void;
 }
 

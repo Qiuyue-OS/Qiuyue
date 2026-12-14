@@ -247,6 +247,11 @@ export class AppRegistry {
     return [...builtins, ...externals];
   }
 
+  /** Offline discovery of apps whose static `app.json` declares `provides` containing `capability`. */
+  findByCapability(capability: string): AppRegistryEntry[] {
+    return this.list().filter(entry => entry.manifest.provides?.includes(capability) === true);
+  }
+
   /** All isolated discovery diagnostics (conflicts, malformed `app.json`, malformed `catalog.json`). */
   diagnostics(): AppDiscoveryDiagnostic[] {
     return [...this.builtinErrors.values(), ...this.externalErrors.values()];

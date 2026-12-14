@@ -19,6 +19,12 @@
       "defaultTokenEnv": "TELEGRAM_BOT_TOKEN"
     }
   },
+  "provides": [
+    "messaging.sendText",
+    "messaging.sendLink",
+    "messaging.sendMedia",
+    "messaging.sendVoice"
+  ],
   "defaults": {
     "url": "https://api.telegram.org",
     "receive": "polling",

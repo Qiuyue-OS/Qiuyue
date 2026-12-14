@@ -20,6 +20,12 @@
       "defaultTokenEnv": "DISCORD_BOT_TOKEN"
     }
   },
+  "provides": [
+    "messaging.sendText",
+    "messaging.sendLink",
+    "messaging.sendMedia",
+    "messaging.sendVoice"
+  ],
   "defaults": {
     "apiBaseUrl": "https://discord.com/api/v10",
     "gatewayUrl": "wss://gateway.discord.gg/?v=10&encoding=json",

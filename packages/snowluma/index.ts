@@ -20,9 +20,11 @@ import {
   type AppEventImage,
   type AppHttpClient,
   type AppManifest,
+  type AppPermissions,
   type EnvironmentEvent,
   type EventMedia,
   type SemanticSource,
+  type UserChatTarget,
 } from '../../src/app-sdk.js';
 import {
   SNOWLUMA_FREQUENT_ACTIONS,
@@ -76,12 +78,17 @@ import {
   DEFAULT_SNOWLUMA_REQUEST_TIMEOUT_MS,
   DEFAULT_SNOWLUMA_SETTINGS,
   DEFAULT_SNOWLUMA_URL,
-  SNOWLUMA_MANIFEST,
+  SNOWLUMA_MANIFEST as BASE_SNOWLUMA_MANIFEST,
   resolveSnowlumaSettings,
   validateSnowlumaUrl,
   type SnowlumaFeatures,
   type SnowlumaSettings,
 } from './manifest.js';
+
+export const SNOWLUMA_MANIFEST: AppManifest = {
+  ...BASE_SNOWLUMA_MANIFEST,
+  provides: ['messaging.sendText', 'messaging.sendLink', 'messaging.sendMedia', 'messaging.sendVoice'],
+};
 import { findFeed, ownFeed, qzoneCard, type QzoneExecutor, type QzoneFeed } from './qzone-share.js';
 import {
   createSnowlumaChatRecordFormatter,
@@ -119,7 +126,6 @@ export {
   FaceCatalog,
   MAX_CHAT_TEXT_FILE_BYTES,
   SNOWLUMA_FREQUENT_ACTIONS,
-  SNOWLUMA_MANIFEST,
   SNOWLUMA_SOCIAL_ACTIONS,
   SnowLumaActionError,
   SnowLumaConnection,
@@ -1109,7 +1115,7 @@ export function createSnowlumaApp(deps: SnowlumaAppDeps = {}): AppDefinition {
         }),
       );
 
-      // 10. Display projector, chat record formatter, and native media encoder.
+      // 10. Display projector, chat record formatter, native media encoder, and declarative messaging capabilities.
       ctx.display(createSnowlumaDisplayProjector(ctx.uiLanguage));
       ctx.recordFormatter(
         createSnowlumaChatRecordFormatter({
@@ -1119,6 +1125,120 @@ export function createSnowlumaApp(deps: SnowlumaAppDeps = {}): AppDefinition {
         }),
       );
       ctx.encodeMedia(asset => `base64://${Buffer.from(asset.data).toString('base64')}`);
+
+      const resolveQqCapTarget = (
+        args: Record<string, unknown>,
+      ): { operation: 'send_group_msg' | 'send_private_msg'; targetFields: Record<string, unknown>; chatTarget: UserChatTarget } | undefined => {
+        const hasGroup = args.group_id !== undefined;
+        const hasUser = args.user_id !== undefined;
+        if (hasGroup && hasUser) return undefined;
+        if (hasGroup) {
+          if (typeof args.group_id !== 'number' || !Number.isSafeInteger(args.group_id) || args.group_id <= 0) return undefined;
+          return {
+            operation: 'send_group_msg',
+            targetFields: { group_id: args.group_id },
+            chatTarget: { instance: ctx.instanceId, type: 'group', id: String(args.group_id) },
+          };
+        }
+        if (hasUser) {
+          if (typeof args.user_id !== 'number' || !Number.isSafeInteger(args.user_id) || args.user_id <= 0) return undefined;
+          return {
+            operation: 'send_private_msg',
+            targetFields: { user_id: args.user_id },
+            chatTarget: { instance: ctx.instanceId, type: 'private', id: String(args.user_id) },
+          };
+        }
+        if (typeof args.conversation === 'string' && args.conversation.trim()) {
+          const parsed = parseConversationRef(args.conversation.trim());
+          if (!parsed || parsed.platform !== 'qq' || parsed.accountId !== accountId) return undefined;
+          if (parsed.type === 'group' && /^[1-9]\d*$/.test(parsed.id)) {
+            return {
+              operation: 'send_group_msg',
+              targetFields: { group_id: Number(parsed.id) },
+              chatTarget: { instance: ctx.instanceId, type: 'group', id: parsed.id },
+            };
+          }
+          if (parsed.type === 'private' && /^[1-9]\d*$/.test(parsed.id)) {
+            return {
+              operation: 'send_private_msg',
+              targetFields: { user_id: Number(parsed.id) },
+              chatTarget: { instance: ctx.instanceId, type: 'private', id: parsed.id },
+            };
+          }
+        }
+        return undefined;
+      };
+      const requireQqTarget = (args: Record<string, unknown>) => {
+        const resolved = resolveQqCapTarget(args);
+        if (!resolved) {
+          throw new ActionNotDispatchedError('QQ messaging capability requires group_id, user_id, or a matching qq conversation ref.');
+        }
+        return resolved;
+      };
+      const canSendQq = (perms: AppPermissions) =>
+        (actionsByName.has('send_group_msg') && permitsOperation(perms, 'send_group_msg'))
+        || (actionsByName.has('send_private_msg') && permitsOperation(perms, 'send_private_msg'));
+
+      ctx.capability?.('messaging.sendText', {
+        description: 'Send a text message to a QQ group or private chat.',
+        allowed: canSendQq,
+        chatTarget: args => resolveQqCapTarget(args)?.chatTarget,
+        execute: async (args, capCall) => {
+          const target = requireQqTarget(args);
+          const text = typeof args.text === 'string' && args.text.trim() ? args.text : undefined;
+          if (!text) throw new ActionNotDispatchedError('messaging.sendText requires a non-empty text string.');
+          return capCall.dispatch(target.operation, {
+            ...target.targetFields,
+            message: [{ type: 'text', data: { text } }],
+          });
+        },
+      });
+      ctx.capability?.('messaging.sendLink', {
+        description: 'Send a link (with optional title or text) to a QQ group or private chat.',
+        allowed: canSendQq,
+        chatTarget: args => resolveQqCapTarget(args)?.chatTarget,
+        execute: async (args, capCall) => {
+          const target = requireQqTarget(args);
+          const explicitText = typeof args.text === 'string' && args.text.trim() ? args.text : undefined;
+          const url = typeof args.url === 'string' && args.url.trim() ? args.url.trim() : undefined;
+          const title = typeof args.title === 'string' && args.title.trim() ? args.title.trim() : undefined;
+          const text = explicitText ?? (url ? (title ? `${title}\n${url}` : url) : undefined);
+          if (!text) throw new ActionNotDispatchedError('messaging.sendLink requires url or text.');
+          return capCall.dispatch(target.operation, {
+            ...target.targetFields,
+            message: [{ type: 'text', data: { text } }],
+          });
+        },
+      });
+      ctx.capability?.('messaging.sendMedia', {
+        description: 'Send a media reference (image, audio, or video) to a QQ group or private chat.',
+        allowed: canSendQq,
+        chatTarget: args => resolveQqCapTarget(args)?.chatTarget,
+        execute: async (args, capCall) => {
+          const target = requireQqTarget(args);
+          const mediaRef = typeof args.mediaRef === 'string' && args.mediaRef.trim() ? args.mediaRef.trim() : undefined;
+          if (!mediaRef) throw new ActionNotDispatchedError('messaging.sendMedia requires a non-empty mediaRef.');
+          const caption = typeof args.caption === 'string' && args.caption.trim() ? args.caption : undefined;
+          const segType = args.mediaType === 'video' ? 'video' : args.mediaType === 'audio' ? 'record' : 'image';
+          const message: Record<string, unknown>[] = [{ type: segType, data: { file: mediaRef } }];
+          if (caption) message.push({ type: 'text', data: { text: caption } });
+          return capCall.dispatch(target.operation, { ...target.targetFields, message });
+        },
+      });
+      ctx.capability?.('messaging.sendVoice', {
+        description: 'Send a voice clip reference to a QQ group or private chat.',
+        allowed: canSendQq,
+        chatTarget: args => resolveQqCapTarget(args)?.chatTarget,
+        execute: async (args, capCall) => {
+          const target = requireQqTarget(args);
+          const mediaRef = typeof args.mediaRef === 'string' && args.mediaRef.trim() ? args.mediaRef.trim() : undefined;
+          if (!mediaRef) throw new ActionNotDispatchedError('messaging.sendVoice requires a non-empty mediaRef.');
+          return capCall.dispatch(target.operation, {
+            ...target.targetFields,
+            message: [{ type: 'record', data: { file: mediaRef } }],
+          });
+        },
+      });
       if (features.faces && faceCatalog) {
         ctx.imageViewer?.(label => (label.startsWith(FACE_CAPTION) ? q('view_face') : undefined));
         ctx.emojiNames?.({
