@@ -194,6 +194,46 @@ test('ChatRerankClient posts enable_thinking=false, parses select/describe respo
   );
 });
 
+test('direct DeepSeek Flash uses the selective prompt and the official thinking switch', async () => {
+  const memory = {
+    id: 'm:a1b2c3d4-1111-2222-3333-444444444444', kind: 'experience' as const, title: '排练', content: '周五七点排练',
+    importance: 6, subjects: [], conversations: [], fictional: false, active: true, createdAt: 1000, sources: [],
+  };
+  const req: RerankRequest = {
+    chatContext: '[当前消息] 小红: 周五几点排练？', suppliedPeople: [], limit: 4,
+    candidates: [{ memory, people: [], snippet: memory.content, source: 'lexical' }],
+  };
+  const config = rerankConfig({ baseUrl: 'https://api.deepseek.com/v1/', model: 'deepseek-flash' }).embedding.rerank!;
+  const seen: { messages: { content: string }[]; thinking?: unknown; enable_thinking?: boolean }[] = [];
+  const send: typeof fetch = async (_url, init) => {
+    seen.push(JSON.parse(String(init?.body)));
+    return Response.json({ choices: [{ message: { content: '["a1b2c3d4"]' } }] });
+  };
+  const client = new ChatRerankClient(config, send);
+  assert.deepEqual((await client.select(req)).selectedIds, [memory.id]);
+  await client.describe([{ ...memory, people: [] }]);
+  const system = (index: number) => seen[index]!.messages[0]!.content;
+  assert.match(system(0), /最少一组记忆/);
+  assert.match(system(1), /记忆索引线索/);
+  for (const body of seen) {
+    assert.deepEqual(body.thinking, { type: 'disabled' });
+    assert.equal('enable_thinking' in body, false);
+  }
+
+  await new ChatRerankClient({ ...config, disableThinking: false, model: 'deepseek-v4-flash' }, send).select(req);
+  assert.equal(system(2), system(0));
+  assert.equal('thinking' in seen[2]!, false);
+  assert.equal('enable_thinking' in seen[2]!, false);
+
+  // A gateway can expose the same model name with its own request dialect.
+  await new ChatRerankClient({ ...config, baseUrl: 'https://gateway.example/v1' }, send).select(req);
+  await new ChatRerankClient(rerankConfig().embedding.rerank!, send).select(req);
+  assert.equal(system(3), system(4));
+  assert.notEqual(system(3), system(0));
+  assert.equal(seen[3]!.enable_thinking, false);
+  assert.equal('thinking' in seen[3]!, false);
+});
+
 test('Store supports optional memory descriptions, v1->v2 migration, description search, and ADR-0003 forget cleanup', () => {
   const dir = mkdtempSync(join(tmpdir(), 'qiuyue-desc-migration-'));
   const dbPath = join(dir, 'life.sqlite');
