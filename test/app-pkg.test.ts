@@ -231,7 +231,7 @@ test('installAppPackage installs local directories safely, never executes app co
   );
 });
 
-test('installAppPackage bundles index.ts via esbuild and runs npm install --omit=dev for declared dependencies', async t => {
+test('installAppPackage bundles index.ts via esbuild and runs npm install --omit=dev --ignore-scripts for declared dependencies', async t => {
   const dir = makeTempDir('qiuyue-pkg-ts-');
   t.after(() => rmSync(dir, { recursive: true, force: true }));
 
@@ -266,7 +266,7 @@ test('installAppPackage bundles index.ts via esbuild and runs npm install --omit
   assert.ok(existsSync(join(result.targetDir, 'index.mjs')));
   assert.match(readFileSync(join(result.targetDir, 'index.mjs'), 'utf8'), /TS Demo/);
   assert.equal(calls.length, 1);
-  assert.deepEqual(calls[0]!.args, ['--prefix', result.targetDir, 'install', '--omit=dev']);
+  assert.deepEqual(calls[0]!.args, ['--prefix', result.targetDir, 'install', '--omit=dev', '--ignore-scripts']);
 
   const listed = listInstalledPackages(appsDir);
   assert.equal(listed.length, 1);
@@ -346,7 +346,17 @@ test('installAppPackage installs valid .tgz and .tar.gz archives and rejects tra
   const pack1 = spawnSync('tar', ['-czf', nestedTgz, '-C', staging, 'package'], { encoding: 'utf8' });
   assert.equal(pack1.status, 0, pack1.stderr);
 
-  const res1 = await installAppPackage(nestedTgz, { appsDir });
+  const tarCalls: Array<readonly string[]> = [];
+  const tarSpy: CommandRunner = (command, args, opts) => {
+    if (command === 'tar') tarCalls.push([...args]);
+    const res = spawnSync(command, args, { cwd: opts?.cwd, env: opts?.env, encoding: 'utf8' });
+    return { status: res.status, stdout: res.stdout ?? '', stderr: res.stderr ?? '', ...(res.error ? { error: res.error } : {}) };
+  };
+  const res1 = await installAppPackage(nestedTgz, { appsDir, runCommand: tarSpy });
+  const extractCall = tarCalls.find(args => args.includes('-xzf'));
+  assert.ok(extractCall, 'expected tar extraction call');
+  assert.ok(extractCall.includes('--no-same-owner'));
+  assert.ok(extractCall.includes('--no-same-permissions'));
   assert.equal(res1.id, 'archive-nested');
   assert.equal(res1.source.kind, 'archive');
   assert.equal(res1.source.ref, nestedTgz);
@@ -506,6 +516,22 @@ test('installAppPackage installs from mocked git URLs and blocks credentials or 
   await assert.rejects(
     () => installAppPackage('git+https://example.com/org/app.git#--upload-pack=evil', { appsDir, runCommand: mockGitRunner }),
     /Invalid git ref/i,
+  );
+  await assert.rejects(
+    () => installAppPackage('ssh://-oProxyCommand=evil@example.com/org/app.git', { appsDir, runCommand: mockGitRunner }),
+    /starting with "-"/i,
+  );
+  await assert.rejects(
+    () => installAppPackage('ssh://%2doProxyCommand=evil@example.com/org/app.git', { appsDir, runCommand: mockGitRunner }),
+    /starting with "-"/i,
+  );
+  await assert.rejects(
+    () => installAppPackage('ssh://git@-oProxyCommand=evil/org/app.git', { appsDir, runCommand: mockGitRunner }),
+    /starting with "-"/i,
+  );
+  await assert.rejects(
+    () => installAppPackage('ssh://git@%2dexample.com/org/app.git', { appsDir, runCommand: mockGitRunner }),
+    /starting with "-"/i,
   );
   assert.equal(seenCalls.length, 2, 'rejected git URLs must never invoke git');
 });

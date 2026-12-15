@@ -80,6 +80,7 @@ export interface LocalChatMediaItem {
 export interface LocalChatMessage {
   readonly id: string;
   readonly roomId: string;
+  readonly conversation?: string;
   readonly direction: 'incoming' | 'outgoing';
   readonly senderId: string;
   readonly senderName: string;
@@ -87,6 +88,7 @@ export interface LocalChatMessage {
   readonly at: number;
   readonly replyTo?: string;
   readonly media?: readonly LocalChatMediaItem[];
+  readonly trackedInHistory?: boolean;
 }
 
 export interface LocalChatManageSendResult {
@@ -515,13 +517,135 @@ export function createLocalChatApp(): AppDefinition {
       const settings = resolveSettings(ctx.settings);
       const staticCatalog = loadLocalChatStaticCatalog();
 
-      const readMessages = (): LocalChatMessage[] => {
+      const pendingOutgoingIds = new Set<string>();
+
+      const readRawMessages = (): LocalChatMessage[] => {
         const stored = ctx.storage.get<LocalChatMessage[]>('messages', []);
         return Array.isArray(stored) ? stored : [];
       };
 
+      const messageConversation = (msg: LocalChatMessage): string =>
+        typeof msg.conversation === 'string' && msg.conversation
+          ? msg.conversation
+          : conversationRef(account, 'private', msg.roomId);
+
+      const hasHistoryEntry = (msg: LocalChatMessage, conversation: string): boolean | undefined => {
+        const history = ctx.history;
+        if (!history) return undefined;
+        if (msg.direction === 'incoming') {
+          if (typeof history.messageById !== 'function') return undefined;
+          return history.messageById(conversation, msg.id) !== undefined;
+        }
+        if (typeof history.hasSentMessage !== 'function') return undefined;
+        return history.hasSentMessage(msg.id);
+      };
+
+      // Reconcile cached messages against canonical Store history so forgotten/redacted records
+      // are removed from responses and physically erased from ctx.storage (ADR-0003).
+      // Only entries previously observed in history (`trackedInHistory === true`) are pruned so
+      // isolated unit-test stubs with an empty/mocked ctx.history retain in-memory messages.
+      const readMessages = (persist = true): LocalChatMessage[] => {
+        const stored = readRawMessages();
+        if (stored.length === 0 || !ctx.history) return stored;
+        let changed = false;
+        const kept: LocalChatMessage[] = [];
+        for (const msg of stored) {
+          const conversation = messageConversation(msg);
+          const exists = hasHistoryEntry(msg, conversation);
+          if (msg.trackedInHistory === true) {
+            if (exists === false) {
+              pendingOutgoingIds.delete(msg.id);
+              changed = true;
+              continue;
+            }
+            if (msg.conversation !== conversation) {
+              kept.push({ ...msg, conversation });
+              changed = true;
+            } else {
+              kept.push(msg);
+            }
+            continue;
+          }
+          if (exists === true) {
+            pendingOutgoingIds.delete(msg.id);
+            kept.push({ ...msg, conversation, trackedInHistory: true });
+            changed = true;
+          } else {
+            kept.push(msg);
+          }
+        }
+        if (persist && changed) {
+          ctx.storage.set('messages', kept);
+        }
+        return kept;
+      };
+
+      const markOutgoingTracked = (messageId: string): void => {
+        if (!pendingOutgoingIds.delete(messageId) || ctx.signal.aborted) return;
+        let stored: LocalChatMessage[];
+        try {
+          stored = readRawMessages();
+        } catch {
+          return;
+        }
+        let changed = false;
+        const next = stored.map(msg => {
+          if (msg.direction !== 'outgoing' || msg.id !== messageId || msg.trackedInHistory === true) {
+            return msg;
+          }
+          changed = true;
+          return { ...msg, conversation: messageConversation(msg), trackedInHistory: true };
+        });
+        if (changed) {
+          try {
+            ctx.storage.set('messages', next);
+          } catch {
+            // Instance stopped or not yet active; lazy reconciliation on the next read will promote it.
+          }
+        }
+      };
+
+      const scheduleOutgoingTrackConfirm = (messageId: string, attempt = 0): void => {
+        if (!pendingOutgoingIds.has(messageId) || ctx.signal.aborted || attempt >= 8) {
+          pendingOutgoingIds.delete(messageId);
+          return;
+        }
+        queueMicrotask(() => {
+          if (!pendingOutgoingIds.has(messageId) || ctx.signal.aborted) {
+            pendingOutgoingIds.delete(messageId);
+            return;
+          }
+          try {
+            if (ctx.history?.hasSentMessage?.(messageId)) {
+              markOutgoingTracked(messageId);
+              return;
+            }
+          } catch {
+            pendingOutgoingIds.delete(messageId);
+            return;
+          }
+          scheduleOutgoingTrackConfirm(messageId, attempt + 1);
+        });
+      };
+
+      ctx.history?.subscribeActions?.(action => {
+        if (action.status !== 'success' || !isPlainObject(action.result)) return;
+        const rawId = action.result.message_id ?? action.result.id;
+        if (typeof rawId === 'string' && pendingOutgoingIds.has(rawId)) {
+          markOutgoingTracked(rawId);
+        }
+      });
+
+      ctx.onStart?.(() => {
+        readMessages();
+      });
+
+      ctx.onDispose?.(() => {
+        pendingOutgoingIds.clear();
+      });
+
       const appendMessage = (message: LocalChatMessage): void => {
-        const current = readMessages();
+        const current = readMessages(false);
         const next = [...current, message];
         const trimmed = next.length > settings.maxHistory ? next.slice(next.length - settings.maxHistory) : next;
         ctx.storage.set('messages', trimmed);
@@ -581,6 +705,7 @@ export function createLocalChatApp(): AppDefinition {
             const entry: LocalChatMessage = {
               id: messageId,
               roomId,
+              conversation,
               direction: 'outgoing',
               senderId: accountId,
               senderName: 'Digital Life',
@@ -590,6 +715,10 @@ export function createLocalChatApp(): AppDefinition {
               ...(media.length ? { media } : {}),
             };
             appendMessage(entry);
+            if (typeof ctx.history?.hasSentMessage === 'function') {
+              pendingOutgoingIds.add(messageId);
+              scheduleOutgoingTrackConfirm(messageId);
+            }
             return {
               ok: true,
               id: messageId,
@@ -794,16 +923,6 @@ export function createLocalChatApp(): AppDefinition {
         const at = Date.now();
         const conversation = conversationRef(account, 'private', roomId);
 
-        appendMessage({
-          id: messageId,
-          roomId,
-          direction: 'incoming',
-          senderId,
-          senderName,
-          text: trimmedText,
-          at,
-        });
-
         ctx.publish({
           key: `msg:${messageId}`,
           kind: 'message',
@@ -825,6 +944,19 @@ export function createLocalChatApp(): AppDefinition {
           own: false,
           addressed: true,
           attention: 'normal',
+        });
+
+        const trackedInHistory = Boolean(ctx.history?.messageById?.(conversation, messageId));
+        appendMessage({
+          id: messageId,
+          roomId,
+          conversation,
+          direction: 'incoming',
+          senderId,
+          senderName,
+          text: trimmedText,
+          at,
+          ...(trackedInHistory ? { trackedInHistory: true } : {}),
         });
 
         return { ok: true, messageId, roomId, conversation };

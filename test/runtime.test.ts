@@ -14,7 +14,7 @@ for (const deadline of [null, 50]) {
     const store = new Store(':memory:'); const release = deferred(); let aborts = 0;
     const brain: Brain = {
       streaming: true, thought: { generation: 0, sources: new Set(), triggers: new Set(), lifeOnly: false },
-      run: async () => { await release.promise; }, review: async () => {}, steer: async () => false, consolidate: async () => {}, abort: () => { aborts++; },
+      run: async () => { await release.promise; }, review: async () => {}, steer: async () => false, consolidate: async () => {}, abort: () => { aborts++; }, cancelCompaction: () => false, cancelThought: () => {},
     };
     const runtime = new LifeRuntime(cfg, store, brain);
     try {
@@ -41,7 +41,7 @@ test('a failed whole run releases its observations and waits thirty seconds befo
       if (++calls === 1) throw new Error('Model request failed');
       store.acknowledge(observation.batchId);
     },
-    review: async () => {}, steer: async () => false, consolidate: async () => {}, abort: () => {},
+    review: async () => {}, steer: async () => false, consolidate: async () => {}, abort: () => {}, cancelCompaction: () => false, cancelThought: () => {},
   };
   const runtime = new LifeRuntime(cfg, store, brain);
   try {
@@ -65,7 +65,7 @@ test('maintenance waits for the thought and parallel review, saves arrivals, and
   const brain: Brain = {
     streaming: true, thought: thought(),
     run: async observation => { thoughts++; await thinking.promise; store.acknowledge(observation.batchId); },
-    review: async () => {}, steer: async () => false, consolidate: async () => {}, abort: () => {},
+    review: async () => {}, steer: async () => false, consolidate: async () => {}, abort: () => {}, cancelCompaction: () => false, cancelThought: () => {},
   };
   const reviewer: Brain = { ...brain, review: async () => { reviews++; await reviewing.promise; } };
   const runtime = new LifeRuntime(cfg, store, brain, reviewer);
@@ -90,7 +90,7 @@ test('a burst starts one thought after the environment goes quiet, and a busy en
   const brain: Brain = {
     streaming: true, thought: thought(),
     run: async observation => { runs.push(observation.events.map(item => item.text)); store.acknowledge(observation.batchId); },
-    review: async () => {}, steer: async () => false, consolidate: async () => {}, abort: () => {},
+    review: async () => {}, steer: async () => false, consolidate: async () => {}, abort: () => {}, cancelCompaction: () => false, cancelThought: () => {},
   };
   const runtime = new LifeRuntime(cfg, store, brain);
   const step = async (ms: number) => { t.mock.timers.tick(ms); await runtime.tick(); await flush(); };
@@ -116,7 +116,7 @@ test('ambient events ride along with other events and never start or steer a tho
     streaming: true, thought: thought(),
     run: async observation => { runs.push(kinds(observation.events)); await release.promise; store.acknowledge(observation.batchId); },
     review: async () => {}, steer: async observation => { steers.push(kinds(observation.events)); store.acknowledge(observation.batchId); return true; },
-    consolidate: async () => {}, abort: () => {},
+    consolidate: async () => {}, abort: () => {}, cancelCompaction: () => false, cancelThought: () => {},
   };
   const typing = () => store.receive(qqEvent({ key: crypto.randomUUID(), kind: 'notice:notify:input_status', at: Date.now(), actorId: 7, text: 'notify', payload: { status_text: 'typing' } }, store))!;
   const runtime = new LifeRuntime(cfg, store, brain);
@@ -147,7 +147,7 @@ test('idle consolidation runs beside new thoughts and is not restarted while sti
     run: async observation => { runs++; store.acknowledge(observation.batchId); },
     review: async () => {}, steer: async () => false,
     consolidate: () => { consolidations++; return new Promise<void>((resolve, reject) => { finishConsolidation = resolve; stopConsolidation = () => reject(new Error('Yielded to a new event')); }); },
-    abort: () => { aborts++; stopConsolidation(); },
+    abort: () => { aborts++; stopConsolidation(); }, cancelCompaction: () => false, cancelThought: () => {},
   };
   const runtime = new LifeRuntime(cfg, store, brain);
   const step = async (ms: number) => { t.mock.timers.tick(ms); await runtime.tick(); await flush(); };
@@ -167,7 +167,7 @@ test('maintenance drains background compaction before changing bindings while re
   const brain: Brain = {
     streaming: true, thought: thought(),
     run: async observation => { runs++; store.acknowledge(observation.batchId); }, review: async () => {}, steer: async () => false,
-    consolidate: async () => { started = true; await release.promise; }, abort: () => release.resolve(),
+    consolidate: async () => { started = true; await release.promise; }, abort: () => release.resolve(), cancelCompaction: () => false, cancelThought: () => {},
   };
   const runtime = new LifeRuntime(cfg, store, brain);
   try {
@@ -184,7 +184,7 @@ test('pause cancels background compaction even when no foreground thought is run
   const cfg = config(); const store = new Store(':memory:'); const release = deferred(); let aborts = 0;
   const brain: Brain = {
     streaming: false, thought: thought(), run: async () => { assert.fail('paused events must not start a thought'); }, review: async () => {}, steer: async () => false,
-    consolidate: () => release.promise, abort: () => { aborts++; release.resolve(); },
+    consolidate: () => release.promise, abort: () => { aborts++; release.resolve(); }, cancelCompaction: () => false, cancelThought: () => {},
   };
   const runtime = new LifeRuntime(cfg, store, brain);
   try {
@@ -202,7 +202,7 @@ test('a quiet stretch, its length drawn afresh each time, offers free time when 
   const brain: Brain = {
     streaming: true, thought: thought(),
     run: async observation => { runs.push(observation.events.map(item => item.payload)); store.acknowledge(observation.batchId); },
-    review: async () => {}, steer: async () => false, consolidate: async () => {}, abort: () => {},
+    review: async () => {}, steer: async () => false, consolidate: async () => {}, abort: () => {}, cancelCompaction: () => false, cancelThought: () => {},
   };
   const runtime = new LifeRuntime(cfg, store, brain, undefined, () => draws.shift() ?? 0);
   const step = async (ms: number) => { t.mock.timers.tick(ms); await runtime.tick(); await flush(); };
@@ -236,7 +236,7 @@ test('rest marked on a planned wake holds free time back until that wake comes o
   const brain: Brain = {
     streaming: true, thought: thought(),
     run: async observation => { runs.push(observation.events.map(item => item.payload)); store.acknowledge(observation.batchId); },
-    review: async () => {}, steer: async () => false, consolidate: async () => {}, abort: () => {},
+    review: async () => {}, steer: async () => false, consolidate: async () => {}, abort: () => {}, cancelCompaction: () => false, cancelThought: () => {},
   };
   const runtime = new LifeRuntime(cfg, store, brain, undefined, () => 0);
   const step = async (ms: number) => { t.mock.timers.tick(ms); await runtime.tick(); await flush(); };
@@ -270,7 +270,7 @@ test('a rest holds group chat not addressed to her until a thought starts, and i
       for (const item of observation.events) if (item.kind === 'rest_backlog') notes.push(item.payload);
       store.acknowledge(observation.batchId);
     },
-    review: async () => {}, steer: async () => false, consolidate: async () => {}, abort: () => {},
+    review: async () => {}, steer: async () => false, consolidate: async () => {}, abort: () => {}, cancelCompaction: () => false, cancelThought: () => {},
   };
   const runtime = new LifeRuntime(cfg, store, brain);
   const step = async (ms: number) => { t.mock.timers.tick(ms); await runtime.tick(); await flush(); await runtime.idle(); };
@@ -314,7 +314,7 @@ for (const trigger of ['mention', 'reply', 'private', 'poke', 'commitment'] as c
     const brain: Brain = {
       streaming: true, thought: thought(),
       run: async observation => { runs.push(observation); store.acknowledge(observation.batchId); },
-      review: async () => {}, steer: async () => false, consolidate: async () => {}, abort: () => {},
+      review: async () => {}, steer: async () => false, consolidate: async () => {}, abort: () => {}, cancelCompaction: () => false, cancelThought: () => {},
     };
     const runtime = new LifeRuntime(cfg, store, brain);
     try {
@@ -361,7 +361,7 @@ test('a failed waking thought keeps its backlog for retry, including after runti
       if (runs.length === 1) throw new Error('Model unavailable');
       store.acknowledge(observation.batchId);
     },
-    review: async () => {}, steer: async () => false, consolidate: async () => {}, abort: () => {},
+    review: async () => {}, steer: async () => false, consolidate: async () => {}, abort: () => {}, cancelCompaction: () => false, cancelThought: () => {},
   };
   let runtime = new LifeRuntime(cfg, store, brain);
   try {
@@ -390,7 +390,7 @@ test('a life wake waiting out a thought during rest does not steer held chat ear
     streaming: true, thought: thought(),
     run: async observation => { runs.push(observation.events.map(item => item.kind)); if (runs.length === 1) await release.promise; store.acknowledge(observation.batchId); },
     review: async () => {}, steer: async observation => { steers.push(observation.events.map(item => item.kind)); store.acknowledge(observation.batchId); return true; },
-    consolidate: async () => {}, abort: () => {},
+    consolidate: async () => {}, abort: () => {}, cancelCompaction: () => false, cancelThought: () => {},
   };
   const runtime = new LifeRuntime(cfg, store, brain);
   try {
@@ -418,7 +418,7 @@ test('a life wake starts a thought of its own: it waits out a running thought an
     streaming: true, thought: thought(),
     run: async observation => { runs.push(observation.events.map(item => item.kind)); if (runs.length === 1) await release.promise; store.acknowledge(observation.batchId); },
     review: async () => {}, steer: async observation => { steers.push(observation.events.map(item => item.kind)); store.acknowledge(observation.batchId); return true; },
-    consolidate: async () => {}, abort: () => {},
+    consolidate: async () => {}, abort: () => {}, cancelCompaction: () => false, cancelThought: () => {},
   };
   const runtime = new LifeRuntime(cfg, store, brain);
   const step = async (ms: number) => { t.mock.timers.tick(ms); await runtime.tick(); await flush(); };
@@ -449,7 +449,7 @@ test('memory forget and correct through control abort both main brain and review
   let brainAborts = 0; let reviewAborts = 0;
   const stub = (onAbort: () => void): Brain => ({
     streaming: false, thought: thought(),
-    run: async () => {}, review: async () => {}, steer: async () => false, consolidate: async () => {}, abort: onAbort,
+    run: async () => {}, review: async () => {}, steer: async () => false, consolidate: async () => {}, abort: onAbort, cancelCompaction: () => false, cancelThought: () => {},
   });
   const runtime = new LifeRuntime(cfg, store, stub(() => { brainAborts++; }), stub(() => { reviewAborts++; }));
   try {
@@ -474,7 +474,7 @@ test('tiered debounce holds unaddressed group chatter longer while addressed and
   const brain: Brain = {
     streaming: true, thought: thought(),
     run: async observation => { runs.push(observation.events.map(item => item.text)); store.acknowledge(observation.batchId); },
-    review: async () => {}, steer: async () => false, consolidate: async () => {}, abort: () => {},
+    review: async () => {}, steer: async () => false, consolidate: async () => {}, abort: () => {}, cancelCompaction: () => false, cancelThought: () => {},
   };
   const runtime = new LifeRuntime(cfg, store, brain);
   const step = async (ms: number) => { t.mock.timers.tick(ms); await runtime.tick(); await flush(); };
@@ -518,7 +518,7 @@ test('conditional wake watch during rest wakes early on matching person, convers
   const brain: Brain = {
     streaming: true, thought: thought(),
     run: async observation => { runs.push(observation.events.map(item => item.kind === 'message' ? item.text : item.kind)); store.acknowledge(observation.batchId); },
-    review: async () => {}, steer: async () => false, consolidate: async () => {}, abort: () => {},
+    review: async () => {}, steer: async () => false, consolidate: async () => {}, abort: () => {}, cancelCompaction: () => false, cancelThought: () => {},
   };
   const runtime = new LifeRuntime(cfg, store, brain);
   const step = async (ms: number) => { t.mock.timers.tick(ms); await runtime.tick(); await flush(); await runtime.idle(); };
@@ -579,7 +579,7 @@ test('conversation policies and ignoredActors persist events (ADR-0011) while co
   const brain: Brain = {
     streaming: true, thought: thought(),
     run: async observation => { runs.push(observation.events.map(item => item.text)); store.acknowledge(observation.batchId); },
-    review: async () => {}, steer: async () => false, consolidate: async () => {}, abort: () => {},
+    review: async () => {}, steer: async () => false, consolidate: async () => {}, abort: () => {}, cancelCompaction: () => false, cancelThought: () => {},
   };
   const runtime = new LifeRuntime(cfg, store, brain);
   const step = async (ms: number) => { t.mock.timers.tick(ms); await runtime.tick(); await flush(); await runtime.idle(); };
@@ -621,7 +621,7 @@ test('memory review counts substantive events (excluding ambient), supports refl
   const brain: Brain = {
     streaming: true, thought: thought(),
     run: async observation => { store.acknowledge(observation.batchId); },
-    review: async () => {}, steer: async () => false, consolidate: async () => {}, abort: () => {},
+    review: async () => {}, steer: async () => false, consolidate: async () => {}, abort: () => {}, cancelCompaction: () => false, cancelThought: () => {},
   };
   const reviewer: Brain = {
     ...brain,

@@ -32,6 +32,7 @@ export const CREDENTIAL_ENV_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
 export const CAPABILITY_ID_PATTERN = /^[a-z][a-zA-Z0-9._-]{0,63}$/;
 export const VIEW_ID_PATTERN = /^[a-z][a-z0-9_-]{0,63}$/;
 export const MANAGE_COMMAND_PATTERN = /^[a-z][a-z0-9._-]{0,63}$/;
+export const VIEW_MANAGE_COMMAND_PATTERN = /^(?:view|read)(?:[._-][a-z0-9][a-z0-9._-]{0,58})?$/;
 export const VALID_APP_CATEGORIES: readonly AppCategory[] = [
   'chat',
   'social',
@@ -518,8 +519,8 @@ export function validateAppManifest(value: unknown, expectedId?: string): AppMan
       if (typeof rawView.layout !== 'string' || !(VALID_VIEW_LAYOUTS as readonly string[]).includes(rawView.layout)) {
         throw new Error(`${viewLabel}.layout must be one of ${VALID_VIEW_LAYOUTS.join(', ')}.`);
       }
-      if (typeof rawView.manageCommand !== 'string' || !MANAGE_COMMAND_PATTERN.test(rawView.manageCommand)) {
-        throw new Error(`${viewLabel}.manageCommand must match /^[a-z][a-z0-9._-]{0,63}$/.`);
+      if (typeof rawView.manageCommand !== 'string' || !VIEW_MANAGE_COMMAND_PATTERN.test(rawView.manageCommand)) {
+        throw new Error(`${viewLabel}.manageCommand must match ${VIEW_MANAGE_COMMAND_PATTERN} (only read-only "view" or "read" commands are allowed).`);
       }
       return {
         id: rawView.id,

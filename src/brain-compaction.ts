@@ -143,9 +143,12 @@ export class ContextCompactor {
 
   get hasReadySummary(): boolean { return Boolean(this.background?.summary); }
 
-  cancelBackground() {
-    this.background?.controller.abort();
+  cancelBackground(): boolean {
+    const job = this.background;
+    if (!job) return false;
+    job.controller.abort();
     this.background = undefined;
+    return true;
   }
 
   private matchesBackground(job: BackgroundCompaction, messages: AgentMessage[]): boolean {

@@ -446,7 +446,7 @@ test('POST /api/apps/reload enforces offline 409 and returns structured hot vs r
   const thought = { generation: 0, sources: new Set<string>(), triggers: new Set<string>(), lifeOnly: false };
   const tools = createTools(cfg, store, () => thought, undefined, host);
   let identity = contextIdentity(cfg, tools);
-  const brain = { thought, streaming: false, run: async () => {}, review: async () => {}, steer: async () => false, consolidate: async () => {}, abort: () => {} };
+  const brain = { thought, streaming: false, run: async () => {}, review: async () => {}, steer: async () => false, consolidate: async () => {}, abort: () => {}, cancelCompaction: () => false, cancelThought: () => {} };
   const runtime = new LifeRuntime(cfg, store, brain, brain);
   const manager = new AppManager({
     config: cfg,

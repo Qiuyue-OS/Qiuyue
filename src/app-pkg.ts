@@ -596,6 +596,24 @@ function parseGitSource(raw: string): ParsedGitSource {
   if (!parsed.hostname) {
     throw new Error(`Git URL "${raw}" is missing a hostname.`);
   }
+  if (parsed.protocol === 'ssh:') {
+    let decodedUser: string;
+    let decodedHost: string;
+    try {
+      decodedUser = decodeURIComponent(parsed.username);
+      decodedHost = decodeURIComponent(parsed.hostname);
+    } catch {
+      throw new Error(`Invalid git SSH URL authority in "${raw}".`);
+    }
+    if (
+      decodedUser.startsWith('-')
+      || parsed.username.startsWith('-')
+      || decodedHost.startsWith('-')
+      || parsed.hostname.startsWith('-')
+    ) {
+      throw new Error(`Git SSH URL "${raw}" must not have a username or hostname starting with "-".`);
+    }
+  }
   if (parsed.search) {
     throw new Error('Git URLs must not include query parameters.');
   }
@@ -873,8 +891,8 @@ async function installFromVerifiedDirectory(
     && !dependenciesSatisfied(targetDir, runtimeDeps)
   ) {
     const runCommand = options.runCommand ?? defaultRunCommand;
-    const res = runCommand(NPM_BIN, ['--prefix', targetDir, 'install', '--omit=dev'], { cwd: targetDir });
-    assertCommandSucceeded(res, `npm --prefix ${targetDir} install --omit=dev`);
+    const res = runCommand(NPM_BIN, ['--prefix', targetDir, 'install', '--omit=dev', '--ignore-scripts'], { cwd: targetDir });
+    assertCommandSucceeded(res, `npm --prefix ${targetDir} install --omit=dev --ignore-scripts`);
     installedDependencies = true;
   }
 
@@ -1006,7 +1024,7 @@ async function installFromArchive(
 
     validateTarEntries(listRes.stdout, verboseRes.stdout, archivePath, tempDir);
 
-    const extractRes = runCommand('tar', ['-xzf', archivePath, '-C', tempDir]);
+    const extractRes = runCommand('tar', ['--no-same-owner', '--no-same-permissions', '-xzf', archivePath, '-C', tempDir]);
     assertCommandSucceeded(extractRes, `tar -xzf ${archivePath}`);
 
     assertExtractedTreeSafe(tempDir);

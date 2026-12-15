@@ -472,7 +472,7 @@ test('capabilities show daemon versions and schema, and apply saved settings thr
   const thought = { generation: 0, sources: new Set<string>(), triggers: new Set<string>(), lifeOnly: false };
   const tools = createTools(cfg, store, () => thought, undefined, host);
   let identity = contextIdentity(cfg, tools);
-  const brain = { thought, streaming: false, run: async () => {}, review: async () => {}, steer: async () => false, consolidate: async () => {}, abort: () => {} };
+  const brain = { thought, streaming: false, run: async () => {}, review: async () => {}, steer: async () => false, consolidate: async () => {}, abort: () => {}, cancelCompaction: () => false, cancelThought: () => {} };
   const runtime = new LifeRuntime(cfg, store, brain, brain);
   const manager = new AppManager({
     config: cfg,
@@ -560,7 +560,7 @@ test('gallery APIs browse offline, authenticate images, and send versioned edits
       actionsPerHour: cfg.limits.actionsPerHour,
     }),
   });
-  const brain = { thought: { generation: 0, sources: new Set<string>(), triggers: new Set<string>(), lifeOnly: false }, streaming: false, run: async () => {}, review: async () => {}, steer: async () => false, consolidate: async () => {}, abort: () => {} };
+  const brain = { thought: { generation: 0, sources: new Set<string>(), triggers: new Set<string>(), lifeOnly: false }, streaming: false, run: async () => {}, review: async () => {}, steer: async () => false, consolidate: async () => {}, abort: () => {}, cancelCompaction: () => false, cancelThought: () => {} };
   const runtime = new LifeRuntime(cfg, store, brain, brain);
   const manager = new AppManager({
     config: cfg,

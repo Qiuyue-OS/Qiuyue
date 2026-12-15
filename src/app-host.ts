@@ -59,6 +59,7 @@ import type {
   AppInstanceHealth,
   AppInstanceInfo,
   AppJobInfo,
+  AppManageOptions,
   AppMediaAsset,
   AppNativeCatalog,
   AppPermissions,
@@ -182,7 +183,7 @@ export interface AppRuntimeInstance {
   emojiNames(events?: EnvironmentEvent[], signal?: AbortSignal): Record<string, string> | Promise<Record<string, string>>;
   knownEmojiNames(): Record<string, string>;
   actionCaption(action: Action): string | undefined;
-  manage?(command: string, args: Record<string, any>): unknown;
+  manage?(command: string, args: Record<string, any>, readOnlyOnly?: boolean): unknown;
   trackedConversations(store: Store): string[];
   decorateTool?(tool: AgentTool, runtime: ToolRuntime): AgentTool;
   start(): Promise<void>;
@@ -390,6 +391,7 @@ function buildAppInstanceCore(options: CreateAppInstanceOptions) {
   const manifestPerms = definition.permissions;
   const allowedNetwork = manifestPerms?.network;
   const historyDenied = manifestPerms?.history === 'none';
+  const historySelfOnly = manifestPerms?.history === 'self';
   const allowedPeerCapabilities = manifestPerms?.peerCapabilities;
   const allowedCredentials = manifestPerms?.credentials;
   const timeZone = options.timeZone ?? DEFAULT_TIME_ZONE;
@@ -430,7 +432,7 @@ function buildAppInstanceCore(options: CreateAppInstanceOptions) {
   }[] = [];
   const actionCaptions: ((action: Action) => string | undefined)[] = [];
   let manageHandler: ((command: string, args: Record<string, any>) => unknown) | undefined;
-  const manageCommands = new Map<string, (args: Record<string, any>) => unknown>();
+  const manageCommands = new Map<string, { handler: (args: Record<string, any>) => unknown; readOnly: boolean }>();
 
   const assertActive = () => {
     if (state !== 'active') throw new Error(`App instance "${instanceId}" is not active.`);
@@ -450,6 +452,14 @@ function buildAppInstanceCore(options: CreateAppInstanceOptions) {
     }
   };
 
+  const checkNetworkUrl = (parsed: URL): void => {
+    if (allowedNetwork === undefined) return;
+    if (!matchesNetworkPermission(parsed, allowedNetwork)) {
+      throw new Error(
+        `Permission denied: app instance "${instanceId}" is not permitted to access network host "${parsed.hostname}" (manifest permissions.network).`,
+      );
+    }
+  };
   const assertNetworkAllowed = (rawUrl: string): void => {
     if (allowedNetwork === undefined) return;
     let parsed: URL;
@@ -458,15 +468,18 @@ function buildAppInstanceCore(options: CreateAppInstanceOptions) {
     } catch {
       throw new Error(`Permission denied: invalid URL "${rawUrl}" for app instance "${instanceId}".`);
     }
-    if (!matchesNetworkPermission(parsed, allowedNetwork)) {
-      throw new Error(
-        `Permission denied: app instance "${instanceId}" is not permitted to access network host "${parsed.hostname}" (manifest permissions.network).`,
-      );
-    }
+    checkNetworkUrl(parsed);
   };
   const guardedFetch: typeof publicFetch = async (url, fetchOptions) => {
     assertNetworkAllowed(url);
-    const response = await hostFetch(url, fetchOptions);
+    const callerCheck = fetchOptions.checkUrl;
+    const checkUrl = allowedNetwork !== undefined
+      ? (parsed: URL) => {
+          checkNetworkUrl(parsed);
+          callerCheck?.(parsed);
+        }
+      : callerCheck;
+    const response = await hostFetch(url, checkUrl ? { ...fetchOptions, checkUrl } : fetchOptions);
     if (response?.url) assertNetworkAllowed(response.url);
     return response;
   };
@@ -477,6 +490,28 @@ function buildAppInstanceCore(options: CreateAppInstanceOptions) {
       );
     }
   };
+  const ownsHistoryEvent = (event: EnvironmentEvent): boolean => {
+    if (event.kind.startsWith(`app:${instanceId}:`)) return true;
+    if (event.source?.instance === instanceId) {
+      return !account || (event.source.platform === account.platform && event.source.accountId === account.accountId);
+    }
+    return Boolean(account && event.source?.platform === account.platform && event.source.accountId === account.accountId);
+  };
+  const ownsConversationRef = (ref: string): boolean => {
+    if (!account) return false;
+    try {
+      const parsed = parseConversationRef(ref);
+      return Boolean(parsed && parsed.platform === account.platform && parsed.accountId === account.accountId);
+    } catch {
+      return false;
+    }
+  };
+  const isScopedSettingKey = (key: string): boolean => (
+    typeof key === 'string' && (
+      key.startsWith(`app:${instanceId}:`)
+      || (account !== undefined && key.startsWith(`adapter:${account.platform}:${account.accountId}:`))
+    )
+  );
 
   const pruneFinishedBackgroundJobs = () => {
     let finishedCount = 0;
@@ -664,7 +699,10 @@ function buildAppInstanceCore(options: CreateAppInstanceOptions) {
         assertHistoryAllowed();
         if (state === 'stopped') throw new Error(`App instance "${instanceId}" is stopped.`);
         try {
-          return store.event(store.resolve(idOrRef)) as AppEvent | undefined;
+          const found = store.event(store.resolve(idOrRef));
+          if (!found) return undefined;
+          if (historySelfOnly && !ownsHistoryEvent(found)) return undefined;
+          return found as AppEvent;
         } catch {
           return undefined;
         }
@@ -673,7 +711,8 @@ function buildAppInstanceCore(options: CreateAppInstanceOptions) {
         assertHistoryAllowed();
         if (state === 'stopped') throw new Error(`App instance "${instanceId}" is stopped.`);
         const ref = resolveConversationArg(conversation);
-        return ref ? (store.messageById(ref, messageId) as AppEvent | undefined) : undefined;
+        if (!ref || (historySelfOnly && !ownsConversationRef(ref))) return undefined;
+        return store.messageById(ref, messageId) as AppEvent | undefined;
       },
       hasSentMessage: messageId => {
         assertHistoryAllowed();
@@ -684,7 +723,8 @@ function buildAppInstanceCore(options: CreateAppInstanceOptions) {
         assertHistoryAllowed();
         if (state === 'stopped') throw new Error(`App instance "${instanceId}" is stopped.`);
         const ref = resolveConversationArg(conversation);
-        return ref ? store.latestGroupMessage(ref) : undefined;
+        if (!ref || (historySelfOnly && !ownsConversationRef(ref))) return undefined;
+        return store.latestGroupMessage(ref);
       },
       lastSuccessfulAction: operation => {
         assertHistoryAllowed();
@@ -726,6 +766,11 @@ function buildAppInstanceCore(options: CreateAppInstanceOptions) {
       legacySetting: <T = unknown>(key: string, fallback?: T): T | undefined => {
         assertHistoryAllowed();
         if (state === 'stopped') throw new Error(`App instance "${instanceId}" is stopped.`);
+        if (historySelfOnly && !isScopedSettingKey(key)) {
+          throw new Error(
+            `Permission denied: app instance "${instanceId}" declares permissions.history = "self" and cannot read unscoped setting "${key}".`,
+          );
+        }
         return structuredClone(store.setting<T | undefined>(key, fallback));
       },
     },
@@ -1131,16 +1176,26 @@ function buildAppInstanceCore(options: CreateAppInstanceOptions) {
     manage: ((
       commandOrHandler: string | ((command: string, args: Record<string, any>) => unknown),
       handler?: (args: Record<string, any>) => unknown,
+      manageOptions?: AppManageOptions,
     ) => {
       assertStaged();
       if (typeof commandOrHandler === 'string') {
         if (!MANAGE_COMMAND_PATTERN.test(commandOrHandler) || typeof handler !== 'function') {
           throw new Error(`Invalid manage command "${commandOrHandler}" in app instance "${instanceId}".`);
         }
+        if (manageOptions !== undefined && (typeof manageOptions !== 'object' || manageOptions === null || Array.isArray(manageOptions))) {
+          throw new Error(`Invalid manage options for command "${commandOrHandler}" in app instance "${instanceId}".`);
+        }
+        if (manageOptions?.readOnly !== undefined && typeof manageOptions.readOnly !== 'boolean') {
+          throw new Error(`Invalid readOnly option for manage command "${commandOrHandler}" in app instance "${instanceId}".`);
+        }
         if (manageCommands.has(commandOrHandler)) {
           throw new Error(`Duplicate manage command "${commandOrHandler}" in app instance "${instanceId}".`);
         }
-        manageCommands.set(commandOrHandler, handler);
+        const readOnly = manageOptions?.readOnly === undefined
+          ? (commandOrHandler === 'view' || commandOrHandler === 'read')
+          : manageOptions.readOnly;
+        manageCommands.set(commandOrHandler, { handler, readOnly });
         return;
       }
       if (typeof commandOrHandler !== 'function') throw new Error('manage requires a function.');
@@ -1327,7 +1382,7 @@ function buildAppInstanceCore(options: CreateAppInstanceOptions) {
         const delivery = { attached: [] as string[], failed: [] as { url: string; error: string }[], omitted: unique.slice(selected.length) };
         const results = await Promise.all(
           selected.map(async url => {
-            try { return { url, image: await fetchImage(url, combined) }; }
+            try { return { url, image: await fetchImage(url, combined, undefined, allowedNetwork !== undefined ? checkNetworkUrl : undefined) }; }
             catch { check(); return { url }; }
           }),
         );
@@ -1852,10 +1907,20 @@ function buildAppInstanceCore(options: CreateAppInstanceOptions) {
     },
     ...(manageHandler || manageCommands.size > 0
       ? {
-          manage: (command: string, args: Record<string, any>) => {
+          manage: (command: string, args: Record<string, any>, readOnlyOnly = false) => {
             const named = manageCommands.get(command);
-            if (named) return named(args);
-            if (manageHandler) return manageHandler(command, args);
+            if (named) {
+              if (readOnlyOnly && !named.readOnly) {
+                throw new Error(`Manage command "${command}" on "${instanceId}" is not read-only.`);
+              }
+              return named.handler(args);
+            }
+            if (manageHandler) {
+              if (readOnlyOnly) {
+                throw new Error(`Manage command "${command}" on "${instanceId}" is not read-only.`);
+              }
+              return manageHandler(command, args);
+            }
             throw new Error(`Unknown management command "${command}" on app instance "${instanceId}".`);
           },
         }
@@ -1995,12 +2060,12 @@ export class AppHost implements ToolExtensions {
     return this.instances.filter(item => item.enabled()).map(item => item.instanceId);
   }
 
-  manage(instanceId: string, command: string, args: Record<string, any>): unknown {
+  manage(instanceId: string, command: string, args: Record<string, any>, readOnlyOnly = false): unknown {
     const instance = this.get(instanceId);
     if (this.stopping || !instance || !instance.enabled() || !instance.manage) {
       throw new Error(`App instance "${instanceId}" is unavailable for management.`);
     }
-    return instance.manage(command, args);
+    return instance.manage(command, args, readOnlyOnly);
   }
 
   get(instanceId: string): AppRuntimeInstance | undefined {

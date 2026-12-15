@@ -233,13 +233,21 @@ export class AppManager {
       return this.host.platformNotes();
     }
     if (sub === 'manage') {
-      const [command, payload] = rest;
-      if (!target || !command || rest.length > 2) throw new Error('Usage: apps manage <instanceId> <command> [json]');
+      const manageArgs = args.slice(1);
+      let readOnlyOnly = false;
+      if (manageArgs[0] === '--read-only') {
+        readOnlyOnly = true;
+        manageArgs.shift();
+      }
+      const [instanceId, command, payload, ...extra] = manageArgs;
+      if (!instanceId || !command || extra.length > 0) {
+        throw new Error('Usage: apps manage [--read-only] <instanceId> <command> [json]');
+      }
       const parsed = payload ? JSON.parse(payload) : {};
       if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
         throw new Error('Management arguments must be a JSON object.');
       }
-      return this.host.manage(target, command, parsed as Record<string, any>);
+      return this.host.manage(instanceId, command, parsed as Record<string, any>, readOnlyOnly);
     }
     if (sub === 'reload') {
       if (rest.length > 0) throw new Error('Usage: apps reload [instanceId|all]');

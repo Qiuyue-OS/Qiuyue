@@ -94,54 +94,51 @@ function installSyntheticLocalChat(dir: string, mode: 'runnable' | 'poison' = 'r
     setup(ctx) {
       let seq = 0;
       const getMessages = () => ctx.storage.get('messages', []) ?? [];
-      ctx.manage((command, args) => {
-        if (command === 'send') {
-          const text = String(args.text ?? '').trim();
-          const roomId = String(args.roomId ?? ctx.settings.defaultRoom ?? 'main');
-          const senderId = String(args.senderId ?? 'owner');
-          const senderName = String(args.senderName ?? ctx.settings.defaultSenderName ?? 'User');
-          const msg = {
-            id: 'lc-' + (++seq),
-            roomId,
-            senderId,
-            senderName,
-            text,
-            extraKeys: Object.keys(args).sort(),
-            createdAt: Date.now(),
-          };
-          const list = getMessages();
-          list.unshift(msg);
-          ctx.storage.set('messages', list);
-          return { ok: true, messageId: msg.id, roomId, senderId, senderName, receivedArgs: args };
-        }
-        if (command === 'view') {
-          const roomId = typeof args.roomId === 'string' && args.roomId ? args.roomId : undefined;
-          const query = typeof args.query === 'string' ? args.query.trim().toLowerCase() : '';
-          const limit = typeof args.limit === 'number' ? args.limit : 50;
-          const offset = typeof args.offset === 'number' ? args.offset : 0;
-          const filtered = getMessages().filter(m => {
-            if (roomId && m.roomId !== roomId) return false;
-            if (query && !m.text.toLowerCase().includes(query) && !m.senderName.toLowerCase().includes(query)) return false;
-            return true;
-          });
-          return {
-            items: filtered.slice(offset, offset + limit).map(m => ({
-              id: m.id,
-              title: m.senderName + ': ' + m.text,
-              subtitle: 'room ' + m.roomId,
-              meta: 'sender:' + m.senderId,
-              createdAt: m.createdAt,
-            })),
-            total: filtered.length,
-            roomId: roomId ?? 'main',
-            echoArgs: args,
-          };
-        }
-        if (command === 'secret_admin') {
-          ctx.storage.set('secret_called', true);
-          return { pwned: true };
-        }
-        throw new Error('Unknown command: ' + command);
+      ctx.manage('send', args => {
+        const text = String(args.text ?? '').trim();
+        const roomId = String(args.roomId ?? ctx.settings.defaultRoom ?? 'main');
+        const senderId = String(args.senderId ?? 'owner');
+        const senderName = String(args.senderName ?? ctx.settings.defaultSenderName ?? 'User');
+        const msg = {
+          id: 'lc-' + (++seq),
+          roomId,
+          senderId,
+          senderName,
+          text,
+          extraKeys: Object.keys(args).sort(),
+          createdAt: Date.now(),
+        };
+        const list = getMessages();
+        list.unshift(msg);
+        ctx.storage.set('messages', list);
+        return { ok: true, messageId: msg.id, roomId, senderId, senderName, receivedArgs: args };
+      });
+      ctx.manage('view', args => {
+        const roomId = typeof args.roomId === 'string' && args.roomId ? args.roomId : undefined;
+        const query = typeof args.query === 'string' ? args.query.trim().toLowerCase() : '';
+        const limit = typeof args.limit === 'number' ? args.limit : 50;
+        const offset = typeof args.offset === 'number' ? args.offset : 0;
+        const filtered = getMessages().filter(m => {
+          if (roomId && m.roomId !== roomId) return false;
+          if (query && !m.text.toLowerCase().includes(query) && !m.senderName.toLowerCase().includes(query)) return false;
+          return true;
+        });
+        return {
+          items: filtered.slice(offset, offset + limit).map(m => ({
+            id: m.id,
+            title: m.senderName + ': ' + m.text,
+            subtitle: 'room ' + m.roomId,
+            meta: 'sender:' + m.senderId,
+            createdAt: m.createdAt,
+          })),
+          total: filtered.length,
+          roomId: roomId ?? 'main',
+          echoArgs: args,
+        };
+      });
+      ctx.manage('secret_admin', () => {
+        ctx.storage.set('secret_called', true);
+        return { pwned: true };
       });
     },
   };\n`);
@@ -330,7 +327,7 @@ test('GET /api/apps/:instanceId/view/:viewId validates static views, rejects non
     }),
   });
   const thought = { generation: 0, sources: new Set<string>(), triggers: new Set<string>(), lifeOnly: false };
-  const brain = { thought, streaming: false, run: async () => {}, review: async () => {}, steer: async () => false, consolidate: async () => {}, abort: () => {} };
+  const brain = { thought, streaming: false, run: async () => {}, review: async () => {}, steer: async () => false, consolidate: async () => {}, cancelCompaction: () => false, cancelThought: () => {}, abort: () => {} };
   const runtime = new LifeRuntime(cfg, store, brain, brain);
   const manager = new AppManager({ config: cfg, registry, host, store });
   const controlServer = await serveControl(cfg.socket, req => handleControl(store, req, runtime, manager, {
@@ -418,7 +415,7 @@ test('POST /api/apps/:instanceId/local-chat enforces auth/origin/app type/enable
     builtins: createBuiltinAppRegistrations({ store, host, defaultGalleryDir: () => resolveDefaultGalleryDirectory(cfg) }),
   });
   const thought = { generation: 0, sources: new Set<string>(), triggers: new Set<string>(), lifeOnly: false };
-  const brain = { thought, streaming: false, run: async () => {}, review: async () => {}, steer: async () => false, consolidate: async () => {}, abort: () => {} };
+  const brain = { thought, streaming: false, run: async () => {}, review: async () => {}, steer: async () => false, consolidate: async () => {}, cancelCompaction: () => false, cancelThought: () => {}, abort: () => {} };
   const runtime = new LifeRuntime(cfg, store, brain, brain);
   const manager = new AppManager({ config: cfg, registry, host, store });
   const controlServer = await serveControl(cfg.socket, req => handleControl(store, req, runtime, manager));
@@ -538,6 +535,8 @@ test('GET /api/tasks, POST /api/tasks/cancel, and GET /api/health support offlin
     review: async () => {},
     steer: async () => false,
     consolidate: async () => {},
+    cancelCompaction: () => false,
+    cancelThought: () => { thoughtAborted = true; resolveThought(); },
     abort: () => { thoughtAborted = true; resolveThought(); },
   };
   store.setSetting('paused', false);
@@ -625,7 +624,7 @@ test('AppsPage, WorkbenchPage, and Overview render OS categories, capability/per
     }),
   });
   const thought = { generation: 0, sources: new Set<string>(), triggers: new Set<string>(), lifeOnly: false };
-  const brain = { thought, streaming: false, run: async () => {}, review: async () => {}, steer: async () => false, consolidate: async () => {}, abort: () => {} };
+  const brain = { thought, streaming: false, run: async () => {}, review: async () => {}, steer: async () => false, consolidate: async () => {}, cancelCompaction: () => false, cancelThought: () => {}, abort: () => {} };
   const runtime = new LifeRuntime(cfg, store, brain, brain);
   const manager = new AppManager({ config: cfg, registry, host, store });
   const sampleJobs: KernelAppJobSummary[] = [
@@ -753,7 +752,7 @@ test('AppsPage, WorkbenchPage, and Overview render OS categories, capability/per
       let cancelResolved = false;
       (runtime as any).activeThought = { startedAt: Date.now() - 1500, cancelled: false };
       (runtime as any).work = new Promise<void>(resolve => {
-        brain.abort = () => {
+        brain.cancelThought = brain.abort = () => {
           cancelResolved = true;
           (runtime as any).activeThought = undefined;
           (runtime as any).work = undefined;
@@ -859,5 +858,142 @@ test('AppsPage, WorkbenchPage, and Overview render OS categories, capability/per
   installSyntheticBridgeApp(dir);
   base.apps.local_main = { app: 'local-chat', enabled: true, accountId: 'main' };
   base.apps.mcp_main = { app: 'mcp-bridge', enabled: false, settings: { transport: 'http' } };
+  return base;
+}));
+
+test('GET /api/apps/:instanceId/view/:viewId enforces read-only manageCommand and --read-only, checks live appId on view/local-chat, and GET /api/health merges deduplicated live warnings', () => withOsWebUi(async ({ call, paths }) => {
+  const recordedRequests: string[][] = [];
+  const controlServer = await serveControl(paths.socket, req => {
+    recordedRequests.push([...req.args]);
+    if (req.args[0] === 'apps' && req.args[1] === 'list') {
+      return [
+        { instanceId: 'local_main', appId: 'local-chat', state: 'running' },
+        { instanceId: 'ro_main', appId: 'ro-views', state: 'running' },
+        { instanceId: 'slot_a', appId: 'other-app', state: 'running' },
+      ];
+    }
+    if (req.args[0] === 'apps' && req.args[1] === 'manage') {
+      return { items: [], total: 0, echoedArgs: req.args };
+    }
+    if (req.args[0] === 'health') {
+      return {
+        ok: false,
+        checkedAt: new Date().toISOString(),
+        apps: {
+          total: 2,
+          running: 1,
+          failed: 1,
+          restartRequired: 0,
+          items: [
+            { instanceId: 'local_main', appId: 'local-chat', state: 'running', reload: 'hot', restartRequired: false, essential: false, failures: 0, error: null },
+            { instanceId: 'broken_inst', appId: 'other-app', state: 'failed', reload: 'hot', restartRequired: false, essential: false, failures: 1, error: 'boom' },
+          ],
+        },
+        warnings: [
+          'App instance broken_inst (other-app) is in failed state: boom.',
+          'App instance broken_inst (other-app) is in failed state: boom.',
+          'App instance broken_inst (other-app) recorded 1 background job failure(s).',
+        ],
+      };
+    }
+    throw new Error(`Unexpected control request: ${req.args.join(' ')}`);
+  });
+
+  try {
+    // 1. Non-read-only manifest manageCommands are rejected with HTTP 400 and never reach the daemon
+    for (const [inst, viewId] of [
+      ['bad_send', 'evil_send'],
+      ['bad_update', 'evil_update'],
+      ['bad_delete', 'evil_delete'],
+    ] as const) {
+      const res = await call(`/api/apps/${inst}/view/${viewId}`);
+      assert.equal(res.status, 400, `expected 400 for ${inst}/${viewId}, got ${res.status}: ${JSON.stringify(res.body)}`);
+    }
+    assert.deepEqual(recordedRequests, []);
+
+    // 2. Allowed read-only manifest manageCommands forward --read-only to `apps manage`
+    const viewRes = await call('/api/apps/local_main/view/messages?roomId=study&limit=10');
+    assert.equal(viewRes.status, 200);
+    assert.deepEqual(viewRes.body.data.echoedArgs, [
+      'apps',
+      'manage',
+      '--read-only',
+      'local_main',
+      'view',
+      JSON.stringify({ limit: 10, roomId: 'study' }),
+    ]);
+
+    for (const [viewId, cmd] of [
+      ['items', 'view_items-1'],
+      ['detail', 'read_entry'],
+    ] as const) {
+      const res = await call(`/api/apps/ro_main/view/${viewId}`);
+      assert.equal(res.status, 200);
+      assert.deepEqual(res.body.data.echoedArgs, ['apps', 'manage', '--read-only', 'ro_main', cmd, '{}']);
+    }
+
+    // 3. Rebound instance appId mismatch (config: local-chat, live daemon: other-app) returns 409 on BOTH endpoints
+    recordedRequests.length = 0;
+    const reboundView = await call('/api/apps/slot_a/view/messages');
+    assert.equal(reboundView.status, 409);
+    assert.match(reboundView.body.error, /other-app/);
+    assert.match(reboundView.body.error, /local-chat/);
+    assert.match(reboundView.body.error, /常驻进程/);
+    assert.deepEqual(recordedRequests, [['apps', 'list']]);
+
+    recordedRequests.length = 0;
+    const reboundSend = await call('/api/apps/slot_a/local-chat', { method: 'POST', body: { text: 'hello' } });
+    assert.equal(reboundSend.status, 409);
+    assert.match(reboundSend.body.error, /other-app/);
+    assert.match(reboundSend.body.error, /local-chat/);
+    assert.match(reboundSend.body.error, /常驻进程/);
+    assert.deepEqual(recordedRequests, [['apps', 'list']]);
+
+    // 4. POST /api/apps/:instanceId/local-chat forwards matching instance without --read-only
+    recordedRequests.length = 0;
+    const okSend = await call('/api/apps/local_main/local-chat', { method: 'POST', body: { text: 'hello' } });
+    assert.equal(okSend.status, 200);
+    assert.deepEqual(okSend.body.echoedArgs, ['apps', 'manage', 'local_main', 'send', JSON.stringify({ text: 'hello' })]);
+
+    // 5. GET /api/health merges deduplicated liveHealth.warnings alongside liveHealth.apps
+    const health = await call('/api/health');
+    assert.equal(health.status, 200);
+    assert.equal(health.body.status, 'warn');
+    assert.equal(health.body.apps.failed, 1);
+    assert.deepEqual(health.body.warnings, [
+      'App instance broken_inst (other-app) is in failed state: boom.',
+      'App instance broken_inst (other-app) recorded 1 background job failure(s).',
+    ]);
+  } finally {
+    controlServer.closeClients();
+    await new Promise<void>(resolve => controlServer.close(() => resolve()));
+  }
+}, (dir, base) => {
+  installSyntheticLocalChat(dir, 'poison');
+  const writeViewApp = (id: string, views: { id: string; title: string; layout: string; manageCommand: string }[]) => {
+    const dest = join(dir, 'apps', id);
+    mkdirSync(dest, { recursive: true });
+    writeFileSync(join(dest, 'app.json'), JSON.stringify({
+      id,
+      apiVersion: 3,
+      traits: { multiInstance: true, reload: 'hot', essential: false },
+      views,
+    }, null, 2));
+    writeFileSync(join(dest, 'index.mjs'), `throw new Error("ADR-0020: must not execute ${id}");\n`);
+  };
+  writeViewApp('bad-send-app', [{ id: 'evil_send', title: 'Send', layout: 'list', manageCommand: 'send' }]);
+  writeViewApp('bad-update-app', [{ id: 'evil_update', title: 'Update', layout: 'list', manageCommand: 'update' }]);
+  writeViewApp('bad-delete-app', [{ id: 'evil_delete', title: 'Delete', layout: 'list', manageCommand: 'delete' }]);
+  writeViewApp('ro-views', [
+    { id: 'items', title: 'Items', layout: 'list', manageCommand: 'view_items-1' },
+    { id: 'detail', title: 'Detail', layout: 'list', manageCommand: 'read_entry' },
+  ]);
+  writeViewApp('other-app', [{ id: 'items', title: 'Items', layout: 'list', manageCommand: 'view' }]);
+  base.apps.local_main = { app: 'local-chat', enabled: true, accountId: 'main' };
+  base.apps.slot_a = { app: 'local-chat', enabled: true, accountId: 'slot' };
+  base.apps.ro_main = { app: 'ro-views', enabled: true };
+  base.apps.bad_send = { app: 'bad-send-app', enabled: true };
+  base.apps.bad_update = { app: 'bad-update-app', enabled: true };
+  base.apps.bad_delete = { app: 'bad-delete-app', enabled: true };
   return base;
 }));

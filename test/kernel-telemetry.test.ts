@@ -3,8 +3,9 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fauxAssistantMessage as answer, fauxText, fauxThinking } from '@earendil-works/pi-ai';
+import { fauxAssistantMessage as answer, fauxText, fauxThinking, fauxToolCall as call, toToolDeclaration, type Message } from '@earendil-works/pi-ai';
 import type { Brain } from '../src/brain.js';
+import { estimateTokens, textTokens } from '../src/context.js';
 import {
   LifeRuntime,
   type KernelAppJobSummary,
@@ -31,7 +32,7 @@ import {
 import { DisplayModel, Timeline } from '../src/tui.js';
 import { Store } from '../src/store.js';
 import { feedItems as browserFeedItems, presentItem as browserPresentItem } from '../src/webui/public/feed-model.js';
-import { beginAction, config, deferred, event, qqEvent } from './helpers.js';
+import { beginAction, config, deferred, event, fixture, qqEvent, textMsg } from './helpers.js';
 
 const flush = () => new Promise(resolve => setImmediate(resolve));
 const thought = () => ({ generation: 0, sources: new Set<string>(), triggers: new Set<string>(), lifeOnly: false });
@@ -74,6 +75,8 @@ test('LifeRuntime.inspectTasks reports idle, resting, queue counts, maintenance,
     review: async () => {},
     steer: async () => false,
     consolidate: async () => { await compactionGate.promise; },
+    cancelCompaction: () => false,
+    cancelThought: () => {},
     abort: () => {},
   };
   const reviewer: Brain = {
@@ -238,6 +241,8 @@ test('LifeRuntime.inspectTasks reports revisit kind and retryAfter backoff windo
     review: async () => {},
     steer: async () => false,
     consolidate: async () => {},
+    cancelCompaction: () => false,
+    cancelThought: () => {},
     abort: () => {},
   };
   const reviewer: Brain = {
@@ -302,22 +307,37 @@ test('LifeRuntime.cancelTask cleanly aborts thought, review, or compaction indep
 
   const store = new Store(':memory:');
   let brainAborts = 0;
+  let thoughtCancels = 0;
   let reviewAborts = 0;
   let compactionCancels = 0;
+  let compactionRunning = false;
 
   let rejectThought!: (error: Error) => void;
   let rejectReview!: (error: Error) => void;
   let rejectCompaction!: (error: Error) => void;
 
-  const brain: Brain & { cancelCompaction(): void } = {
+  const brain: Brain = {
     streaming: true,
     thought: thought(),
     run: () => new Promise<void>((_resolve, reject) => { rejectThought = reject; }),
     review: async () => {},
     steer: async () => false,
-    consolidate: () => new Promise<void>((_resolve, reject) => { rejectCompaction = reject; }),
-    abort: () => { brainAborts++; rejectThought?.(new Error('Aborted thought')); },
-    cancelCompaction: () => { compactionCancels++; rejectCompaction?.(new Error('Aborted compaction')); },
+    consolidate: () => new Promise<void>((_resolve, reject) => {
+      compactionRunning = true;
+      rejectCompaction = error => { compactionRunning = false; reject(error); };
+    }),
+    cancelCompaction: () => {
+      if (!compactionRunning) return false;
+      compactionCancels++;
+      rejectCompaction(new Error('Aborted compaction'));
+      return true;
+    },
+    cancelThought: () => { thoughtCancels++; rejectThought?.(new Error('Aborted thought')); },
+    abort: () => {
+      brainAborts++;
+      if (compactionRunning) rejectCompaction(new Error('Aborted compaction'));
+      rejectThought?.(new Error('Aborted thought'));
+    },
   };
   const reviewer: Brain = {
     streaming: true,
@@ -326,6 +346,8 @@ test('LifeRuntime.cancelTask cleanly aborts thought, review, or compaction indep
     review: () => new Promise<void>((_resolve, reject) => { rejectReview = reject; }),
     steer: async () => false,
     consolidate: async () => {},
+    cancelCompaction: () => false,
+    cancelThought: () => { reviewAborts++; rejectReview?.(new Error('Aborted review')); },
     abort: () => { reviewAborts++; rejectReview?.(new Error('Aborted review')); },
   };
 
@@ -343,6 +365,7 @@ test('LifeRuntime.cancelTask cleanly aborts thought, review, or compaction indep
     assert.deepEqual(runtime.cancelTask('compaction'), { target: 'compaction', cancelled: true });
     await flush();
     assert.equal(compactionCancels, 1);
+    assert.equal(thoughtCancels, 0);
     assert.equal(brainAborts, 0);
     assert.equal(reviewAborts, 0);
     assert.equal(runtime.inspectTasks().compaction.active, false);
@@ -362,7 +385,8 @@ test('LifeRuntime.cancelTask cleanly aborts thought, review, or compaction indep
     // Cancel ONLY thought -> review keeps running, no thought_error, no retryAfter, unknown action preserved.
     assert.deepEqual(runtime.cancelTask('thought'), { target: 'thought', cancelled: true });
     await flush();
-    assert.equal(brainAborts, 1);
+    assert.equal(thoughtCancels, 1);
+    assert.equal(brainAborts, 0);
     assert.equal(reviewAborts, 0);
     assert.equal(runtime.inspectTasks().thought.active, false);
     assert.equal(runtime.inspectTasks().review.active, true);
@@ -384,34 +408,148 @@ test('LifeRuntime.cancelTask cleanly aborts thought, review, or compaction indep
   }
 });
 
-test('LifeRuntime.cancelTask(compaction) falls back to brain.abort cleanly when Brain has no cancelCompaction hook', async () => {
-  const cfg = config();
-  cfg.compaction.idleAfterMs = 0;
-  const store = new Store(':memory:');
-  let aborts = 0;
-  let rejectCompaction!: (error: Error) => void;
-  const brain: Brain = {
-    streaming: false,
-    thought: thought(),
-    run: async () => {},
-    review: async () => {},
-    steer: async () => false,
-    consolidate: () => new Promise<void>((_resolve, reject) => { rejectCompaction = reject; }),
-    abort: () => { aborts++; rejectCompaction?.(new Error('Compaction aborted')); },
+test('LifeRuntime.cancelTask cancels active compaction and concurrent thought independently on PiBrain', async () => {
+  const isSummary = (messages: Message[]) =>
+    messages.at(-1)?.role === 'user'
+    && typeof messages.at(-1)?.content === 'string'
+    && (messages.at(-1)!.content as string).startsWith('Internal working context consolidation:');
+
+  const makeIdleBrain = async () => {
+    const f = fixture();
+    f.cfg.life.freeTime.enabled = false;
+    f.cfg.compaction.idleAfterMs = 0;
+    f.cfg.limits.debounceMs = 0;
+    f.cfg.limits.maxDelayMs = 0;
+    f.cfg.apps.qq_main!.tools = { allow: ['send_group_msg', 'send_private_msg', 'set_group_reaction', 'group_poke', 'get_msg', 'get_group_member_info'], deny: [] };
+    f.cfg.apps.gallery!.enabled = false;
+    f.restart();
+    f.cfg.limits.outputReserveTokens = 4096;
+    const fixed = textTokens(f.brain.agent.state.systemPrompt) + estimateTokens(f.tools.current().map(toToolDeclaration));
+    f.cfg.limits.contextTokens = f.cfg.limits.outputReserveTokens + f.cfg.limits.contextSafetyTokens + Math.ceil((fixed + 700) / 0.7);
+    f.cfg.compaction.keepRecentTokens = 200;
+    f.cfg.compaction.summaryMaxTokens = 512;
+    f.cfg.compaction.retries = 0;
+
+    event(f.store, 'Initial long message');
+    f.faux.setResponses([answer(call('qq_main__send_group_msg', { group_id: 100, message: textMsg(`${'old working fact '.repeat(600)}Judgment anchor.`) }))]);
+    await f.brain.run(f.store.claim(20)!);
+    event(f.store, 'Second short message', 200);
+    f.faux.setResponses([answer('Short reply')]);
+    await f.brain.run(f.store.claim(20)!);
+    f.cfg.limits.contextTokens += 600;
+    f.cfg.compaction.idleRatio = 0.75;
+    return f;
   };
-  const runtime = new LifeRuntime(cfg, store, brain);
+
+  // Case 1: cancelTask('compaction') stops only active compaction; concurrent thought finishes cleanly.
+  const f1 = await makeIdleBrain();
+  const rt1 = new LifeRuntime(f1.cfg, f1.store, f1.brain);
+  const compEntered1 = deferred();
+  const compRelease1 = deferred();
+  const thoughtEntered1 = deferred();
+  const thoughtRelease1 = deferred();
+  let compAborted1 = false;
+  let thoughtAborted1 = false;
   try {
-    runtime.start();
+    assert.equal(f1.brain.cancelCompaction(), false);
+    f1.faux.setResponses([
+      async (context, options) => {
+        assert.ok(isSummary(context.messages));
+        options?.signal?.addEventListener('abort', () => { compAborted1 = true; compRelease1.resolve(); }, { once: true });
+        compEntered1.resolve();
+        await compRelease1.promise;
+        return answer('Cancelled compaction summary');
+      },
+      async (context, options) => {
+        assert.ok(!isSummary(context.messages));
+        options?.signal?.addEventListener('abort', () => { thoughtAborted1 = true; thoughtRelease1.resolve(); }, { once: true });
+        thoughtEntered1.resolve();
+        await thoughtRelease1.promise;
+        return answer('Thought survives compaction cancel');
+      },
+    ]);
+    rt1.start();
+    await compEntered1.promise;
+    const msg1 = event(f1.store, 'Concurrent thought while compacting');
+    await rt1.tick();
+    await thoughtEntered1.promise;
+
+    assert.equal(rt1.inspectTasks().compaction.active, true);
+    assert.equal(rt1.inspectTasks().thought.active, true);
+    assert.deepEqual(rt1.cancelTask('compaction'), { target: 'compaction', cancelled: true });
+    // Duplicate cancellation returns false and does not clobber task_cancelled status.
+    assert.deepEqual(rt1.cancelTask('compaction'), { target: 'compaction', cancelled: false });
     await flush();
-    assert.equal(runtime.inspectTasks().compaction.active, true);
-    assert.deepEqual(runtime.cancelTask('compaction'), { target: 'compaction', cancelled: true });
-    await runtime.idle();
-    assert.equal(aborts, 1);
-    assert.equal(runtime.inspectTasks().compaction.active, false);
-    assert.equal(runtime.inspectTasks().retryAfter, null);
+    assert.equal(compAborted1, true);
+    assert.equal(thoughtAborted1, false);
+    assert.equal(rt1.inspectTasks().thought.active, true);
+
+    thoughtRelease1.resolve();
+    await rt1.idle();
+    assert.equal(rt1.inspectTasks().compaction.active, false);
+    assert.equal(rt1.inspectTasks().thought.active, false);
+    assert.equal(f1.store.event(msg1.id)?.status, 'processed');
+    assert.ok(f1.store.logs(100).some(log => log.kind === 'consolidation_stopped' && (log.data as any).reason === 'task_cancelled'));
+    assert.ok(!f1.store.logs(100).some(log => log.kind === 'thought_interrupted'));
   } finally {
-    await runtime.stop();
-    store.close();
+    compRelease1.resolve();
+    thoughtRelease1.resolve();
+    await rt1.stop();
+    f1.store.close();
+  }
+
+  // Case 2: cancelTask('thought') stops only active thought; concurrent compaction finishes cleanly.
+  const f2 = await makeIdleBrain();
+  const rt2 = new LifeRuntime(f2.cfg, f2.store, f2.brain);
+  const compEntered2 = deferred();
+  const compRelease2 = deferred();
+  const thoughtEntered2 = deferred();
+  const thoughtRelease2 = deferred();
+  let compAborted2 = false;
+  let thoughtAborted2 = false;
+  try {
+    f2.faux.setResponses([
+      async (context, options) => {
+        assert.ok(isSummary(context.messages));
+        options?.signal?.addEventListener('abort', () => { compAborted2 = true; compRelease2.resolve(); }, { once: true });
+        compEntered2.resolve();
+        await compRelease2.promise;
+        return answer('Compaction survives thought cancel');
+      },
+      async (context, options) => {
+        assert.ok(!isSummary(context.messages));
+        options?.signal?.addEventListener('abort', () => { thoughtAborted2 = true; thoughtRelease2.resolve(); }, { once: true });
+        thoughtEntered2.resolve();
+        await thoughtRelease2.promise;
+        return answer('Cancelled thought');
+      },
+    ]);
+    rt2.start();
+    await compEntered2.promise;
+    const msg2 = event(f2.store, 'Thought to cancel while compacting');
+    await rt2.tick();
+    await thoughtEntered2.promise;
+
+    assert.deepEqual(rt2.cancelTask('thought'), { target: 'thought', cancelled: true });
+    thoughtRelease2.resolve();
+    for (let i = 0; i < 20 && rt2.inspectTasks().thought.active; i++) await flush();
+    assert.equal(thoughtAborted2, true);
+    assert.equal(compAborted2, false);
+    assert.equal(rt2.inspectTasks().thought.active, false);
+    assert.equal(rt2.inspectTasks().compaction.active, true);
+    assert.equal(f2.store.event(msg2.id)?.status, 'pending');
+
+    compRelease2.resolve();
+    await rt2.idle();
+    assert.equal(rt2.inspectTasks().compaction.active, false);
+    assert.ok(f2.store.logs(100).some(log => log.kind === 'thought_interrupted' && (log.data as any).reason === 'task_cancelled'));
+    assert.ok(!f2.store.logs(100).some(log => log.kind === 'consolidation_stopped'));
+    assert.match(JSON.stringify(f2.brain.agent.state.messages), /Compaction survives thought cancel/);
+  } finally {
+    compRelease2.resolve();
+    thoughtRelease2.resolve();
+    await rt2.stop();
+    f2.store.close();
   }
 });
 
@@ -478,6 +616,8 @@ test('ControlServer handles tasks, tasks list, tasks cancel, and health with app
     review: async () => {},
     steer: async () => false,
     consolidate: async () => {},
+    cancelCompaction: () => false,
+    cancelThought: () => { aborts++; rejectThought?.(new Error('Cancelled via control')); },
     abort: () => { aborts++; rejectThought?.(new Error('Cancelled via control')); },
   };
   const runtime = new LifeRuntime(cfg, store, brain);

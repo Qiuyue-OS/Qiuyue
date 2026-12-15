@@ -795,9 +795,13 @@ test('operator manage("view") and manage("read") expose safe read-only browsing 
     assert.equal(previewByPath.content, '{"topic":"astronomy"}');
     assert.equal(previewByPath.truncated, false);
 
+    // Named view/read handlers succeed under read-only enforcement.
+    assert.ok(harness.host.manage('workspace', 'view', {}, true));
+    assert.equal((harness.host.manage('workspace', 'read', { path: 'data/plan.json' }, true) as { id: string }).id, 'data/plan.json');
+
     // Mutating or unknown manage commands are strictly rejected.
-    assert.throws(() => harness.host.manage('workspace', 'write', { path: 'x.md', content: 'no' }), /Unknown workspace management command/);
-    assert.throws(() => harness.host.manage('workspace', 'delete', { path: 'notes/journal.md' }), /Unknown workspace management command/);
+    assert.throws(() => harness.host.manage('workspace', 'write', { path: 'x.md', content: 'no' }), /Unknown management command "write"/);
+    assert.throws(() => harness.host.manage('workspace', 'delete', { path: 'notes/journal.md' }), /Unknown management command "delete"/);
     assert.throws(() => harness.host.manage('workspace', 'read', {}), /path or id is required/);
     assert.throws(() => harness.host.manage('workspace', 'read', { path: '../config.json' }), /traversal|must not contain/);
   } finally {

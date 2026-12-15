@@ -619,6 +619,12 @@ export interface AppSemantics {
   queries(events: readonly AppEvent[]): Float32Array[];
 }
 
+/** Options when registering a named operator management command via `ctx.manage(command, handler, options)`. */
+export interface AppManageOptions {
+  /** Whether this command is safe for read-only invocation (`apps manage --read-only`). Defaults to `true` only for `"view"` and `"read"`. */
+  readonly readOnly?: boolean;
+}
+
 /** Unified runtime context supplied to `AppDefinition.setup(ctx)`. */
 export interface AppContext {
   readonly appId: string;
@@ -692,7 +698,7 @@ export interface AppContext {
   /** Optional operator-only management command handler (dispatched by daemon control; never exposed as a model tool). */
   manage?: {
     (handler: (command: string, args: Record<string, any>) => unknown): void;
-    (command: string, handler: (args: Record<string, any>) => unknown): void;
+    (command: string, handler: (args: Record<string, any>) => unknown, options?: AppManageOptions): void;
   };
 
   // 3. Lifecycle and background work

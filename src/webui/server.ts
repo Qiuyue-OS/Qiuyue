@@ -21,6 +21,7 @@ import {
   CREDENTIAL_ENV_PATTERN,
   MANAGE_COMMAND_PATTERN,
   VIEW_ID_PATTERN,
+  VIEW_MANAGE_COMMAND_PATTERN,
   assertValidInstanceId,
   formatAppToolName,
   manifestCredentialFields,
@@ -345,7 +346,14 @@ export class WebUi {
             : (apps.failed > 0 || apps.restartRequired > 0) && report.status === 'ok'
               ? 'warn'
               : report.status;
-          return { ...report, status, apps };
+          const existingWarnings = Array.isArray((report as { warnings?: unknown }).warnings)
+            ? ((report as { warnings?: unknown }).warnings as unknown[]).filter((item): item is string => typeof item === 'string')
+            : [];
+          const liveWarnings = Array.isArray(liveHealth.warnings)
+            ? liveHealth.warnings.filter((item): item is string => typeof item === 'string')
+            : [];
+          const warnings = [...new Set([...existingWarnings, ...liveWarnings])];
+          return { ...report, status, apps, warnings };
         }
       } catch {
         // Offline or legacy daemon without live app health: keep read-only SQLite health report.
@@ -865,8 +873,27 @@ export class WebUi {
 
       if (!appId) throw new HttpError(404, `Unknown app instance "${rawInstanceId}".`);
       const entry = registry.get(appId);
-      if (!entry) throw new HttpError(404, `Unknown app "${appId}" for instance "${rawInstanceId}".`);
+      if (!entry) {
+        const regError = registry.error(appId);
+        if (regError) throw new HttpError(400, `Invalid manifest for app "${appId}": ${regError}`);
+        throw new HttpError(404, `Unknown app "${appId}" for instance "${rawInstanceId}".`);
+      }
       return { instanceId: rawInstanceId, appId: entry.id, enabled, entry };
+    };
+
+    const assertLiveInstanceApp = async (instanceId: string, expectedAppId: string): Promise<void> => {
+      const liveList = await callControl(this.paths.socket, { args: ['apps', 'list'] });
+      if (!Array.isArray(liveList)) return;
+      const live = liveList.find(
+        (item): item is { instanceId: string; appId: string } =>
+          isPlainObject(item) && item.instanceId === instanceId && typeof item.appId === 'string',
+      );
+      if (live && live.appId !== expectedAppId) {
+        throw new HttpError(
+          409,
+          `App instance "${instanceId}" is running as "${live.appId}", which does not match configured app "${expectedAppId}". Reload or restart the daemon before retrying. / 应用实例 "${instanceId}" 当前正以 "${live.appId}" 运行，与配置中的应用 "${expectedAppId}" 不一致；请先重载或重启常驻进程后再试。`,
+        );
+      }
     };
 
     const viewAppInstance = async ({ params, url }: { params: string[]; url: URL }) => {
@@ -881,8 +908,11 @@ export class WebUi {
       const { entry } = resolveStaticInstance(instanceId);
       const view = (entry.manifest.views ?? []).find(candidate => candidate.id === viewId);
       if (!view) throw new HttpError(404, `View "${viewId}" is not declared by app "${entry.id}".`);
-      if (!MANAGE_COMMAND_PATTERN.test(view.manageCommand)) {
-        throw new HttpError(400, `Invalid manifest manageCommand for view "${viewId}".`);
+      if (!MANAGE_COMMAND_PATTERN.test(view.manageCommand) || !VIEW_MANAGE_COMMAND_PATTERN.test(view.manageCommand)) {
+        throw new HttpError(
+          400,
+          `Manifest manageCommand "${view.manageCommand}" for view "${viewId}" is not an allowed read-only command. / 视图 "${viewId}" 声明的 manageCommand "${view.manageCommand}" 不是允许的只读命令。`,
+        );
       }
 
       const viewArgs: Record<string, unknown> = {};
@@ -919,8 +949,9 @@ export class WebUi {
       }
 
       try {
+        await assertLiveInstanceApp(instanceId, entry.id);
         const data = await callControl(this.paths.socket, {
-          args: ['apps', 'manage', instanceId, view.manageCommand, JSON.stringify(viewArgs)],
+          args: ['apps', 'manage', '--read-only', instanceId, view.manageCommand, JSON.stringify(viewArgs)],
         });
         return { instanceId, appId: entry.id, view, data };
       } catch (error) {
@@ -971,6 +1002,7 @@ export class WebUi {
       }
 
       try {
+        await assertLiveInstanceApp(instanceId, entry.id);
         return await callControl(this.paths.socket, {
           args: ['apps', 'manage', instanceId, 'send', JSON.stringify(payload)],
         });

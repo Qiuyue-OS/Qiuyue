@@ -29,10 +29,15 @@ export async function publicTarget(url: URL, signal: AbortSignal): Promise<{ add
   return addresses[0]!;
 }
 
-export async function publicFetch(input: string, options: { maxBytes: number; timeoutMs: number; signal?: AbortSignal; headers?: Record<string, string>; method?: 'GET' | 'POST'; body?: string }, redirects = 0): Promise<{ data: Buffer; type: string; url: string }> {
+export async function publicFetch(
+  input: string,
+  options: { maxBytes: number; timeoutMs: number; signal?: AbortSignal; headers?: Record<string, string>; method?: 'GET' | 'POST'; body?: string; checkUrl?: (url: URL) => void },
+  redirects = 0,
+): Promise<{ data: Buffer; type: string; url: string }> {
   const signal = AbortSignal.any([AbortSignal.timeout(options.timeoutMs), ...(options.signal ? [options.signal] : [])]);
   const url = new URL(input);
   if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || redirects > 4) throw new Error('Only public HTTP/HTTPS URLs are allowed, with at most four redirects.');
+  options.checkUrl?.(url);
   const target = await publicTarget(url, signal);
   const result = await new Promise<{ data: Buffer; type: string; redirect?: string }>((resolve, reject) => {
     const request = (url.protocol === 'https:' ? httpsRequest : httpRequest)(url, {
@@ -78,8 +83,13 @@ export function preferJpeg(url: string): string {
   const params = base.slice(query + 1).split('&').filter(param => !/^t=/.test(param));
   return [base.slice(0, query + 1) + params.join('&'), ...fragment].join('#');
 }
-export async function fetchImage(url: string, signal?: AbortSignal, fetchUrl: typeof publicFetch = publicFetch) {
-  const image = await fetchUrl(preferJpeg(url), { timeoutMs: 10_000, maxBytes: 5_000_000, signal });
+export async function fetchImage(
+  url: string,
+  signal?: AbortSignal,
+  fetchUrl: typeof publicFetch = publicFetch,
+  checkUrl?: (url: URL) => void,
+) {
+  const image = await fetchUrl(preferJpeg(url), { timeoutMs: 10_000, maxBytes: 5_000_000, signal, ...(checkUrl ? { checkUrl } : {}) });
   if (!['image/png', 'image/jpeg', 'image/webp', 'image/gif'].includes(image.type)) throw new Error('Unsupported image format.');
   return image;
 }

@@ -34,6 +34,11 @@ export interface Brain {
   review(observation: Observation): Promise<void>;
   steer(observation: Observation): Promise<boolean>;
   consolidate(): Promise<void>;
+  /** Cancel only the active background compaction without interrupting an active thought (ADR-0002 / ADR-0034). */
+  cancelCompaction(): boolean;
+  /** Cancel only the active primary thought, leaving independent background compaction intact (ADR-0002 / ADR-0034). */
+  cancelThought(): void;
+  /** Abort both the active thought and any background compaction (pause, deletion, shutdown). */
   abort(): void;
 }
 
@@ -285,7 +290,9 @@ export class PiBrain implements Brain {
   /** A preempted thought takes no more steering while it winds down. */
   get streaming() { return this.agent.state.isStreaming && !this.preempted; }
   private display(update: (monitor: Monitor) => void) { if (this.monitor) { try { update(this.monitor); } catch {} } }
-  abort() { this.compactor.cancelBackground(); this.controller.abort(); this.agent.abort(); }
+  cancelCompaction(): boolean { return this.compactor.cancelBackground(); }
+  cancelThought() { this.controller.abort(); this.agent.abort(); }
+  abort() { this.compactor.cancelBackground(); this.cancelThought(); }
   private instructions() { return systemInstructions(this.config, this.activityPrompts(), this.tools.deferred(), this.tools.plugins.platformNotes()); }
   /** Read-only management preview, using this brain's actual tool permissions. */
   activityPrompts() { return this.tools.plugins.activityPrompts(new Set(this.tools.current().map(tool => tool.name))); }

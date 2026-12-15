@@ -397,7 +397,7 @@ export class LifeRuntime {
     if (target === 'thought') {
       if (!this.work && !this.activeThought) return { target, cancelled: false };
       if (this.activeThought) this.activeThought.cancelled = true;
-      this.brain.abort();
+      this.brain.cancelThought();
       this.store.log('control', { command: 'tasks.cancel', target });
       return { target, cancelled: true };
     }
@@ -410,13 +410,12 @@ export class LifeRuntime {
     }
     if (target === 'compaction') {
       if (!this.consolidating && !this.activeCompaction) return { target, cancelled: false };
-      if (this.activeCompaction) this.activeCompaction.cancelled = true;
-      const brain = this.brain as Brain & { cancelCompaction?: () => void };
-      if (typeof brain.cancelCompaction === 'function') {
-        brain.cancelCompaction();
-      } else {
-        if (this.activeThought) this.activeThought.cancelled = true;
-        this.brain.abort();
+      const compaction = this.activeCompaction;
+      const wasCancelled = compaction?.cancelled ?? false;
+      if (compaction) compaction.cancelled = true;
+      if (!this.brain.cancelCompaction()) {
+        if (compaction) compaction.cancelled = wasCancelled;
+        return { target, cancelled: false };
       }
       this.store.log('control', { command: 'tasks.cancel', target });
       return { target, cancelled: true };

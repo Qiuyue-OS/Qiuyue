@@ -6,7 +6,9 @@ import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   defineApp,
+  type AppContext,
   type AppDefinition,
+  type AppNativeCatalog,
   type ResolvedMedia,
 } from '../src/app-sdk.js';
 import {
@@ -31,9 +33,11 @@ import {
   LOCAL_CHAT_FREQUENT_OPERATIONS,
   LOCAL_CHAT_MANIFEST,
   LOCAL_CHAT_STALE_ACTIONS,
+  createLocalChatApp,
   createLocalChatRegistration,
   loadLocalChatStaticCatalog,
   type LocalChatManageSendResult,
+  type LocalChatMessage,
   type LocalChatViewResult,
 } from '../packages/local-chat/index.js';
 import {
@@ -850,4 +854,234 @@ test('local-chat honors ADR-0030 observe-only policies: perceives incoming messa
   const openView = host.manage('local_main', 'view', { roomId: 'open' }) as LocalChatViewResult;
   assert.equal(openView.total, 1);
   assert.equal(openView.items[0]!.title, 'Open room reply');
+});
+
+// ============================================================================
+// 5. ADR-0003 memory forget hygiene (reconciling & physically erasing ctx.storage)
+// ============================================================================
+
+test('local-chat drops and physically erases forgotten incoming events, memory-linked events, and redacted outgoing replies (ADR-0003)', async t => {
+  const dir = makeTempDir(t, 'qiuyue-local-forget-');
+  const store = new Store(':memory:');
+  t.after(() => store.close());
+
+  const callerApp: BuiltinAppRegistration = {
+    manifest: { id: 'forget-cap-caller', apiVersion: 3 },
+    definition: () => defineApp({
+      id: 'forget-cap-caller',
+      apiVersion: 3,
+      setup(ctx) {
+        ctx.tool({
+          name: 'cap_send',
+          description: 'Invoke messaging.sendText directly',
+          parameters: {
+            type: 'object',
+            properties: {
+              room_id: { type: 'string' },
+              text: { type: 'string' },
+            },
+            required: ['text'],
+          },
+          execute: (args: Record<string, unknown>, call) =>
+            call.apps.invokeCapability!('local_main', 'messaging.sendText', args),
+        });
+      },
+    }),
+  };
+
+  const cfg = makeAppTestConfig({
+    appsDirectory: join(dir, 'apps'),
+    appsDataDirectory: join(dir, 'data'),
+    apps: {
+      local_main: {
+        app: 'local-chat',
+        enabled: true,
+        accountId: 'desk',
+        settings: { defaultRoom: 'main' },
+      },
+      'forget-cap-caller': { app: 'forget-cap-caller', enabled: true },
+    },
+  });
+
+  const registry = new AppRegistry({
+    builtins: [createLocalChatRegistration(), callerApp],
+  });
+  const host = new AppHost();
+  const manager = new AppManager({ config: cfg, registry, host, store });
+  await manager.start();
+  t.after(() => manager.stop());
+
+  const h = bindAppHost(store, host);
+
+  const keepIn = host.manage('local_main', 'send', { text: 'Keep this ordinary greeting' }) as LocalChatManageSendResult;
+  const secretIn = host.manage('local_main', 'send', { roomId: 'secret_room', text: 'Top secret passcode ALPHA-999' }) as LocalChatManageSendResult;
+  const memIn = host.manage('local_main', 'send', { text: 'Memory-linked secret BETA-888' }) as LocalChatManageSendResult;
+
+  const events = allEvents(store);
+  const evSecret = events.find(e => e.source?.messageId === secretIn.messageId)!;
+  const evMem = events.find(e => e.source?.messageId === memIn.messageId)!;
+  assert.ok(evSecret && evMem);
+
+  const linkedMemory = store.writeMemory({
+    kind: 'experience',
+    title: 'Sensitive detail',
+    content: 'Heard BETA-888',
+    importance: 5,
+    sources: [evMem.id],
+    subjects: ['local:user:owner'],
+  }, false);
+
+  // Send direct and capability-dispatched outgoing replies citing evSecret (without reading view/list first).
+  h.thought.sources.add(evSecret.id);
+  const secretOut = await h.run('local_main__send_message', {
+    room_id: 'secret_room',
+    text: 'Direct reply echoing ALPHA-999',
+    reply_to: secretIn.messageId,
+  });
+  assert.equal(secretOut.outcome.status, 'success');
+  const secretOutId = secretOut.outcome.result.message_id as string;
+
+  const secretCapOut = await h.run('cap_send', {
+    room_id: 'secret_room',
+    text: 'Capability reply echoing ALPHA-999',
+  });
+  assert.equal(secretCapOut.outcome.status, 'success');
+  const secretCapOutId = secretCapOut.outcome.result.message_id as string;
+
+  // Send an unrelated outgoing message that must remain intact.
+  h.thought.sources.clear();
+  const keepOut = await h.run('local_main__send_message', { text: 'Unrelated kept reply' });
+  assert.equal(keepOut.outcome.status, 'success');
+  const keepOutId = keepOut.outcome.result.message_id as string;
+
+  const storedBefore = store.setting<LocalChatMessage[]>('app:local_main:messages', []);
+  assert.equal(storedBefore.length, 6);
+  for (const id of [keepIn.messageId, secretIn.messageId, memIn.messageId, secretOutId, secretCapOutId, keepOutId]) {
+    const entry = storedBefore.find(m => m.id === id);
+    assert.ok(entry, `expected ${id} in ctx.storage`);
+    assert.equal(entry.trackedInHistory, true, `expected ${id} to be trackedInHistory before any read`);
+  }
+
+  // 1. Forget the incoming event -> deletes evSecret and redacts both replying actions.
+  store.forget(evSecret.id);
+  h.thought.generation = store.settings().generation;
+
+  const secretListed = await h.run('local_main__list_messages', { room_id: 'secret_room' });
+  assert.equal(secretListed.result.total, 0);
+  assert.deepEqual(secretListed.result.messages, []);
+
+  // Raw ctx.storage must physically erase the forgotten incoming message and both redacted replies.
+  const storedAfterEventForget = store.setting<LocalChatMessage[]>('app:local_main:messages', []);
+  const serializedAfterEventForget = JSON.stringify(storedAfterEventForget);
+  assert.equal(storedAfterEventForget.length, 3);
+  assert.ok(!serializedAfterEventForget.includes('ALPHA-999'));
+  assert.ok(!serializedAfterEventForget.includes(secretIn.messageId));
+  assert.ok(!serializedAfterEventForget.includes(secretOutId));
+  assert.ok(!serializedAfterEventForget.includes(secretCapOutId));
+  assert.ok(!serializedAfterEventForget.includes('secret_room'));
+
+  const viewAfterEventForget = host.manage('local_main', 'view', { roomId: '*' }) as LocalChatViewResult;
+  assert.equal(viewAfterEventForget.total, 3);
+  assert.deepEqual(viewAfterEventForget.rooms, ['main']);
+  assert.ok(!JSON.stringify(viewAfterEventForget).includes('ALPHA-999'));
+
+  // 2. Forget the derived memory -> cascades to evMem; calling manage('view') first also prunes & persists.
+  store.forget(linkedMemory.id);
+  h.thought.generation = store.settings().generation;
+
+  const viewAfterMemoryForget = host.manage('local_main', 'view', { roomId: '*' }) as LocalChatViewResult;
+  assert.equal(viewAfterMemoryForget.total, 2);
+  assert.deepEqual(viewAfterMemoryForget.items.map(item => item.id), [keepOutId, keepIn.messageId]);
+  assert.ok(!JSON.stringify(viewAfterMemoryForget).includes('BETA-888'));
+
+  const storedAfterMemoryForget = store.setting<LocalChatMessage[]>('app:local_main:messages', []);
+  assert.equal(storedAfterMemoryForget.length, 2);
+  assert.ok(!JSON.stringify(storedAfterMemoryForget).includes('BETA-888'));
+  assert.ok(!JSON.stringify(storedAfterMemoryForget).includes(memIn.messageId));
+
+  const mainListed = await h.run('local_main__list_messages', { room_id: 'main' });
+  assert.equal(mainListed.result.total, 2);
+  assert.deepEqual(mainListed.result.messages.map((m: any) => m.id), [keepIn.messageId, keepOutId]);
+});
+
+test('local-chat keeps untracked messages on an empty stub ctx.history and promotes lazily once observed', async () => {
+  const backing = new Map<string, unknown>();
+  const controller = new AbortController();
+  const knownEvents = new Set<string>();
+  const manageHandlers = new Map<string, (args: Record<string, any>) => unknown>();
+  let registeredCatalog: AppNativeCatalog | undefined;
+
+  const stubCtx = {
+    appId: 'local-chat',
+    instanceId: 'local_stub',
+    account: { platform: 'local', accountId: 'stub' },
+    settings: { defaultRoom: 'main' },
+    permissions: { allow: '*', deny: [] },
+    directory: '/tmp',
+    dataDirectory: '/tmp',
+    timeZone: 'UTC',
+    uiLanguage: 'en',
+    signal: controller.signal,
+    credential: () => undefined,
+    log: () => {},
+    storage: {
+      get: <T = unknown>(key: string, fallback?: T) => (backing.has(key) ? structuredClone(backing.get(key)) as T : fallback),
+      set: (key: string, value: unknown) => { backing.set(key, structuredClone(value)); },
+    },
+    http: { fetch: async () => { throw new Error('unused'); }, fetchImage: async () => { throw new Error('unused'); } },
+    history: {
+      event: () => undefined,
+      messageById: (_conv: unknown, messageId: string | number) =>
+        knownEvents.has(String(messageId)) ? ({ id: 'e:stub', kind: 'message', at: 0, text: '', payload: {} }) : undefined,
+      hasSentMessage: () => false,
+      latestConversationMessage: () => undefined,
+      lastSuccessfulAction: () => undefined,
+      actions: () => [],
+      subscribeActions: () => () => {},
+      legacySetting: () => undefined,
+    },
+    recordAction: async () => { throw new Error('unused'); },
+    tool: () => {},
+    catalog: (cat: AppNativeCatalog) => { registeredCatalog = cat; },
+    capability: () => {},
+    activity: () => {},
+    promptNote: () => {},
+    publish: () => {},
+    observe: () => {},
+    images: () => {},
+    media: () => {},
+    display: () => {},
+    recordFormatter: () => {},
+    encodeMedia: () => {},
+    resolveMedia: () => {},
+    manage: (cmd: string, fn: (args: Record<string, any>) => unknown) => { manageHandlers.set(cmd, fn); },
+    onStart: () => {},
+    every: () => {},
+    background: () => {},
+    onDispose: () => {},
+  } as unknown as AppContext;
+
+  await createLocalChatApp().setup(stubCtx);
+  const sendManage = manageHandlers.get('send')!;
+  const viewManage = manageHandlers.get('view')!;
+
+  const incoming = sendManage({ text: 'stub incoming' }) as LocalChatManageSendResult;
+  await registeredCatalog!.execute('send_message', { text: 'stub outgoing' }, controller.signal);
+  await new Promise(resolve => setImmediate(resolve));
+
+  // Empty stub history never confirmed persistence -> both messages remain intact.
+  const view1 = viewManage({}) as LocalChatViewResult;
+  assert.equal(view1.total, 2);
+
+  // Once observed in history on a read, incoming is lazily promoted and then pruned when removed.
+  knownEvents.add(incoming.messageId);
+  assert.equal((viewManage({}) as LocalChatViewResult).total, 2);
+  assert.equal((backing.get('messages') as LocalChatMessage[]).find(m => m.id === incoming.messageId)?.trackedInHistory, true);
+
+  knownEvents.delete(incoming.messageId);
+  const view2 = viewManage({}) as LocalChatViewResult;
+  assert.equal(view2.total, 1);
+  assert.equal(view2.items[0]!.title, 'stub outgoing');
+  assert.equal((backing.get('messages') as LocalChatMessage[]).length, 1);
+  controller.abort();
 });

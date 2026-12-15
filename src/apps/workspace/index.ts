@@ -1003,15 +1003,8 @@ export function createWorkspaceApp(deps?: WorkspaceAppDeps): AppDefinition {
           'You have a personal workspace for persistent Markdown, text, JSON, and CSV files. Use it to write notes, keep study notebooks, draft ideas, or organize material for pursuits that continue across days. Use clear relative paths (such as notes/..., drafts/..., or pursuits/...). Workspace files complement long-term memory rather than replacing it; cite the returned sourceId in remember when distilling something worth keeping in memory.',
       });
 
-      ctx.manage?.((command, args) => {
-        if (command === 'view') {
-          return workspace.view(args ?? {});
-        }
-        if (command === 'read') {
-          return workspace.manageRead(args ?? {});
-        }
-        throw new Error(`Unknown workspace management command "${command}". Supported read-only commands: view, read.`);
-      });
+      ctx.manage?.('view', args => workspace.view(args ?? {}), { readOnly: true });
+      ctx.manage?.('read', args => workspace.manageRead(args ?? {}), { readOnly: true });
 
       ctx.onStart(() => {
         deps?.onReady?.(workspace);

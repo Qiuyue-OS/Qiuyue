@@ -820,3 +820,118 @@ test('restoreBackup recovers cleanly when existing target database is corrupted 
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('restoreBackup refuses pre-restore safety backup overlap with target drawings or appsDataDirectory before mutating anything', () => {
+  const { dir, configPath, cfg } = setupWorkspace();
+  const store = new Store(cfg.database, false);
+  const ev = event(store, 'Baseline before overlap test');
+  store.writeMemory({ kind: 'note', title: 'Original', content: 'Must stay intact.', importance: 5, sources: [ev.id] }, false);
+  const baseSnap = createBackup(configPath, cfg, join(dir, 'source-backups'), undefined, store);
+  store.close();
+
+  const cloneSnapWithPatch = (name: string, patch: Record<string, unknown>): string => {
+    const copyDir = join(dir, `snap-${name}`);
+    mkdirSync(copyDir, { recursive: true });
+    for (const rel of collectFiles(baseSnap.backupDir)) {
+      const dest = join(copyDir, rel);
+      mkdirSync(join(dest, '..'), { recursive: true });
+      writeFileSync(dest, readFileSync(join(baseSnap.backupDir, rel)));
+    }
+    const snapCfg = JSON.parse(readFileSync(join(copyDir, 'config.json'), 'utf8'));
+    Object.assign(snapCfg, patch);
+    writeFileSync(join(copyDir, 'config.json'), JSON.stringify(snapCfg));
+    return copyDir;
+  };
+
+  try {
+    const defaultPreBackupRoot = join(dir, 'data', 'backups');
+    const originalConfigBytes = readFileSync(configPath, 'utf8');
+
+    // 1. Snapshot points appsDataDirectory directly at the default safety backup dir (data/backups).
+    const appsOverlapSnap = cloneSnapWithPatch('apps-overlap', { appsDataDirectory: 'data/backups' });
+    assert.throws(
+      () => restoreBackup(appsOverlapSnap, configPath),
+      /overlap with target appsDataDirectory/i,
+    );
+    assert.equal(existsSync(defaultPreBackupRoot), false, 'must not create safety backup directory on overlap');
+    assert.equal(existsSync(`${cfg.database}.restore.lock`), false, 'must not leave restore lock behind');
+    assert.equal(readFileSync(configPath, 'utf8'), originalConfigBytes);
+
+    // 2. Snapshot points drawing.dir strictly above a custom preBackupDir.
+    const customPreBackup = join(dir, 'data', 'custom-draw', 'backups');
+    const drawingsOverlapSnap = cloneSnapWithPatch('drawings-overlap', {
+      apps: { drawing: { app: 'drawing', enabled: false, settings: { dir: 'data/custom-draw' } } },
+    });
+    assert.throws(
+      () => restoreBackup(drawingsOverlapSnap, configPath, { preBackupDir: customPreBackup }),
+      /overlap with target drawings directory/i,
+    );
+    assert.equal(existsSync(customPreBackup), false, 'must not create custom safety backup directory on overlap');
+    assert.equal(existsSync(`${cfg.database}.restore.lock`), false);
+    assert.equal(readFileSync(configPath, 'utf8'), originalConfigBytes);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('restoreBackup rejects escaping fallback personaFile/systemPromptFile when existing config.json is missing or corrupt', () => {
+  const outer = mkdtempSync(join(tmpdir(), 'qiuyue-fallback-outer-'));
+  const outsideSecret = join(outer, 'outside-secret.txt');
+  writeFileSync(outsideSecret, 'TOP_SECRET_OUTSIDE_CONFIG_BASE');
+
+  const { dir: srcDir, configPath: srcConfigPath, cfg: srcCfg } = setupWorkspace();
+  const srcStore = new Store(srcCfg.database, false);
+  event(srcStore, 'Snapshot event');
+  const baseSnap = createBackup(srcConfigPath, srcCfg, join(srcDir, 'backups'), undefined, srcStore);
+  srcStore.close();
+
+  const makeEscapingSnap = (name: string, field: 'personaFile' | 'systemPromptFile'): string => {
+    const copyDir = join(outer, `snap-${name}`);
+    mkdirSync(copyDir, { recursive: true });
+    for (const rel of collectFiles(baseSnap.backupDir)) {
+      if (rel.startsWith('persona/') || rel.startsWith('system-prompt/')) continue;
+      const dest = join(copyDir, rel);
+      mkdirSync(join(dest, '..'), { recursive: true });
+      writeFileSync(dest, readFileSync(join(baseSnap.backupDir, rel)));
+    }
+    const manifest = JSON.parse(readFileSync(join(copyDir, 'manifest.json'), 'utf8'));
+    manifest.files = manifest.files.filter((entry: string) => entry === 'config.json');
+    writeFileSync(join(copyDir, 'manifest.json'), JSON.stringify(manifest));
+    const snapCfg = JSON.parse(readFileSync(join(copyDir, 'config.json'), 'utf8'));
+    snapCfg[field] = '../outside-secret.txt';
+    writeFileSync(join(copyDir, 'config.json'), JSON.stringify(snapCfg));
+    return copyDir;
+  };
+
+  try {
+    for (const [mode, field] of [
+      ['corrupt', 'personaFile'],
+      ['missing', 'systemPromptFile'],
+    ] as const) {
+      const targetBase = join(outer, `target-${mode}-${field}`);
+      mkdirSync(join(targetBase, 'data'), { recursive: true });
+      const targetDb = join(targetBase, 'data', 'life.sqlite');
+      const existingStore = new Store(targetDb, false);
+      existingStore.close();
+      const targetConfig = join(targetBase, 'config.json');
+      if (mode === 'corrupt') writeFileSync(targetConfig, '{corrupt json');
+      const preBackupDir = join(targetBase, 'pre-backups');
+      const snap = makeEscapingSnap(`${mode}-${field}`, field);
+
+      assert.throws(
+        () => restoreBackup(snap, targetConfig, { preBackupDir }),
+        /escapes target directory/i,
+      );
+      assert.equal(existsSync(preBackupDir), false, 'escaping fallback path must not produce a safety backup');
+      assert.equal(existsSync(`${targetDb}.restore.lock`), false);
+      if (mode === 'corrupt') {
+        assert.equal(readFileSync(targetConfig, 'utf8'), '{corrupt json');
+      } else {
+        assert.equal(existsSync(targetConfig), false);
+      }
+    }
+  } finally {
+    rmSync(outer, { recursive: true, force: true });
+    rmSync(srcDir, { recursive: true, force: true });
+  }
+});

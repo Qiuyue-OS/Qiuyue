@@ -1076,7 +1076,26 @@ function createPreRestoreSafetyBackup(params: {
     isCredential,
     now,
   } = params;
+  const usingFallback = existingRawConfig === undefined;
   const activeRaw = existingRawConfig ?? fallbackRawConfig;
+  const resolvedBase = resolve(configBase);
+  const resolveOptionalBackupFile = (rawPath: unknown, label: string): string | undefined => {
+    if (typeof rawPath !== 'string' || !rawPath.trim()) return undefined;
+    if (rawPath.includes('\0')) {
+      throw new Error(`Invalid pre-restore ${label} path.`);
+    }
+    const trimmed = rawPath.trim();
+    const candidate = resolve(resolvedBase, trimmed);
+    if (usingFallback) {
+      if (!isSubPath(resolvedBase, candidate) || candidate === resolvedBase) {
+        throw new Error(`Pre-restore fallback ${label} ("${trimmed}") escapes target directory "${resolvedBase}".`);
+      }
+      assertNoSymlinkBetween(resolvedBase, candidate, `Pre-restore fallback ${label}`);
+    }
+    return candidate;
+  };
+  const personaSrc = resolveOptionalBackupFile(activeRaw.personaFile, 'personaFile');
+  const promptSrc = resolveOptionalBackupFile(activeRaw.systemPromptFile, 'systemPromptFile');
   const existingDbPath = existingRawConfig
     ? resolve(configBase, typeof existingRawConfig.database === 'string' && existingRawConfig.database.trim() && existingRawConfig.database.trim() !== ':memory:' ? existingRawConfig.database.trim() : 'data/life.sqlite')
     : targetDatabase;
@@ -1127,16 +1146,14 @@ function createPreRestoreSafetyBackup(params: {
         files.push('config.json');
       }
     }
-    if (typeof activeRaw.personaFile === 'string' && activeRaw.personaFile.trim()) {
-      const personaSrc = resolve(configBase, activeRaw.personaFile);
+    if (personaSrc) {
       const personaName = basename(personaSrc);
       if (copySafeFile(personaSrc, join(safetyDir, 'persona', personaName), isCredential)) {
         chmodSync(join(safetyDir, 'persona'), 0o700);
         files.push(`persona/${personaName}`);
       }
     }
-    if (typeof activeRaw.systemPromptFile === 'string' && activeRaw.systemPromptFile.trim()) {
-      const promptSrc = resolve(configBase, activeRaw.systemPromptFile);
+    if (promptSrc) {
       const promptName = basename(promptSrc);
       if (copySafeFile(promptSrc, join(safetyDir, 'system-prompt', promptName), isCredential)) {
         chmodSync(join(safetyDir, 'system-prompt'), 0o700);
@@ -1559,8 +1576,16 @@ export function restoreBackup(
   // Non-dry-run: acquire exclusive restore lock before mutating any file on disk.
   const preBackupRoot = resolve(options.preBackupDir ?? join(configBase, 'data', 'backups'));
   const needsSafetyBackup = targetDatabaseExists || targetConfigExists || Boolean(existingDbPath && existsSync(existingDbPath));
-  if (needsSafetyBackup && isSameOrInside(inspection.snapshotDir, preBackupRoot)) {
-    throw new Error('Pre-restore backup directory must not be inside the snapshot being restored.');
+  if (needsSafetyBackup) {
+    if (isSameOrInside(inspection.snapshotDir, preBackupRoot)) {
+      throw new Error('Pre-restore backup directory must not be inside the snapshot being restored.');
+    }
+    if (isSameOrInside(targetDrawingsDir, preBackupRoot) || isSameOrInside(preBackupRoot, targetDrawingsDir)) {
+      throw new Error(`Pre-restore backup directory ("${preBackupRoot}") must not overlap with target drawings directory ("${targetDrawingsDir}").`);
+    }
+    if (isSameOrInside(targetAppsDataDir, preBackupRoot) || isSameOrInside(preBackupRoot, targetAppsDataDir)) {
+      throw new Error(`Pre-restore backup directory ("${preBackupRoot}") must not overlap with target appsDataDirectory ("${targetAppsDataDir}").`);
+    }
   }
 
   const dbParentDir = dirname(targetDatabase);
