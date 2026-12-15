@@ -23,6 +23,8 @@ import { loadAppManifestFromDir } from './app-manifest.js';
 import { discoverExternalAppDirs } from './app-registry.js';
 import { BUILTIN_APP_IDS } from './apps/index.js';
 import { resolveDrawingsDirectory, type Config } from './config.js';
+import { rejectCredentialHeaders } from './model-config.js';
+import { lockDatabase } from './store/database-lock.js';
 import type { Store } from './store.js';
 
 export interface InstalledAppInventoryEntry {
@@ -187,12 +189,20 @@ function validateSafeRelativePath(filePath: string, label: string): string[] {
 function createCredentialGuard(credentialsFiles: string | readonly string[]): (candidate: string) => boolean {
   const inputs = typeof credentialsFiles === 'string' ? [credentialsFiles] : credentialsFiles;
   const protectedPaths = new Set<string>();
+  const protectedFiles = new Set<string>();
+  const identity = (path: string) => {
+    const stat = statSync(path, { bigint: true });
+    return `${stat.dev}:${stat.ino}`;
+  };
   for (const credFile of inputs) {
     if (!credFile) continue;
     const resolvedCred = resolve(credFile);
     protectedPaths.add(resolvedCred);
     try {
-      if (existsSync(resolvedCred)) protectedPaths.add(realpathSync(resolvedCred));
+      if (existsSync(resolvedCred)) {
+        protectedPaths.add(realpathSync(resolvedCred));
+        protectedFiles.add(identity(resolvedCred));
+      }
     } catch { /* ignore */ }
   }
   return (candidate: string) => {
@@ -202,7 +212,7 @@ function createCredentialGuard(credentialsFiles: string | readonly string[]): (c
     try {
       if (existsSync(resolved)) {
         const real = realpathSync(resolved);
-        if (protectedPaths.has(real) || isSensitiveFilename(basename(real))) return true;
+        if (protectedPaths.has(real) || isSensitiveFilename(basename(real)) || protectedFiles.has(identity(real))) return true;
       }
     } catch { /* ignore */ }
     return false;
@@ -653,6 +663,15 @@ function removeSqliteSidecars(dbPath: string): void {
   }
 }
 
+function checkSnapshotConfig(raw: Record<string, unknown>) {
+  for (const section of [raw, raw.review, raw.compaction]) {
+    if (isPlainObject(section) && isPlainObject(section.model)) rejectCredentialHeaders(section.model.headers);
+  }
+  if (raw.credentialsFile !== undefined && (typeof raw.credentialsFile !== 'string' || !raw.credentialsFile.trim())) {
+    throw new Error('Cannot determine credentialsFile for this snapshot.');
+  }
+}
+
 /**
  * Create an online-safe hot Life Snapshot (v2) using SQLite `VACUUM INTO`, plus config.json,
  * personaFile, optional systemPromptFile, drawings/, appsDataDirectory (`apps-data/` with
@@ -684,7 +703,24 @@ export function createBackup(
   if (existsSync(rootDir) && lstatSync(rootDir).isSymbolicLink()) {
     throw new Error(`Backup destination directory must not be a symbolic link: ${rootDir}`);
   }
-  const isCredential = createCredentialGuard(resolve(configBase, config.credentialsFile));
+  // A running daemon may still hold the old configuration after an operator edit.
+  // Guard both credential paths, and copy exactly the bytes we checked.
+  if (!lstatSync(resolvedConfigPath).isFile()) throw new Error('Backup requires a regular configuration file.');
+  const configText = readFileSync(resolvedConfigPath, 'utf8');
+  let rawConfig: Record<string, unknown>;
+  try {
+    const parsed = JSON.parse(configText);
+    if (!isPlainObject(parsed)) throw new Error();
+    rawConfig = parsed;
+  } catch { throw new Error('Cannot back up invalid configuration. Repair config.json first.'); }
+  checkSnapshotConfig(rawConfig);
+  const isCredential = createCredentialGuard([
+    resolve(configBase, config.credentialsFile),
+    resolve(configBase, typeof rawConfig.credentialsFile === 'string' ? rawConfig.credentialsFile : 'credentials.json'),
+  ]);
+  if (isCredential(resolvedConfigPath) || isCredential(config.database)) {
+    throw new Error('Cannot back up a configuration or database that overlaps a credential file.');
+  }
   mkdirSync(rootDir, { recursive: true, mode: 0o700 });
 
   const now = new Date();
@@ -706,17 +742,8 @@ export function createBackup(
     }
     const dbBytes = statSync(dbDest).size;
 
-    const files: string[] = [];
-    let rawConfig: Record<string, unknown> = {};
-    if (existsSync(resolvedConfigPath) && !isCredential(resolvedConfigPath)) {
-      try {
-        const parsed = JSON.parse(readFileSync(resolvedConfigPath, 'utf8'));
-        if (isPlainObject(parsed)) rawConfig = parsed;
-      } catch { /* copy raw file below */ }
-      if (copySafeFile(resolvedConfigPath, join(backupDir, 'config.json'), isCredential)) {
-        files.push('config.json');
-      }
-    }
+    const files = ['config.json'];
+    writeFileSync(join(backupDir, 'config.json'), configText, { mode: 0o600 });
 
     if (typeof rawConfig.personaFile === 'string' && rawConfig.personaFile.trim()) {
       const personaSrc = resolve(configBase, rawConfig.personaFile);
@@ -740,6 +767,9 @@ export function createBackup(
 
     const drawings = copyDrawingsRecursive(drawingsDir, join(backupDir, 'drawings'), isCredential);
     const appsData = copyAppsDataRecursive(appsDataDir, join(backupDir, 'apps-data'), isCredential);
+    if (readFileSync(resolvedConfigPath, 'utf8') !== configText) {
+      throw new Error('Configuration changed during backup. Retry with the current configuration.');
+    }
     const installedApps = scanInstalledApps(appsDir);
 
     const manifest: BackupManifest = {
@@ -899,10 +929,22 @@ function parseManifest(raw: unknown): AnyBackupManifest {
   };
 }
 
+function readSnapshotConfig(snapshotDir: string): Record<string, unknown> {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(readFileSync(join(snapshotDir, 'config.json'), 'utf8'));
+  } catch {
+    throw new Error('Invalid JSON in snapshot config.json.');
+  }
+  if (!isPlainObject(parsed)) throw new Error('Snapshot config.json must contain a JSON object.');
+  checkSnapshotConfig(parsed);
+  return parsed;
+}
+
 function inspectSnapshotTree(
   rootDir: string,
   label: string,
-  options: { checkSqliteIntegrity?: boolean; expectInstances?: boolean } = {},
+  options: { checkSqliteIntegrity?: boolean; expectInstances?: boolean; credentialPath?: string } = {},
 ): { instances: string[]; count: number; bytes: number } {
   if (!existsSync(rootDir)) {
     return { instances: [], count: 0, bytes: 0 };
@@ -933,7 +975,7 @@ function inspectSnapshotTree(
       if (stat.isSymbolicLink()) {
         throw new Error(`Snapshot ${label} must not contain symbolic links: ${fullPath}`);
       }
-      if (isSensitiveFilename(entry)) {
+      if (isSensitiveFilename(entry) || fullPath === options.credentialPath) {
         throw new Error(`Snapshot ${label} must not contain credential file: ${fullPath}`);
       }
       if (stat.isDirectory()) {
@@ -1028,7 +1070,21 @@ export function inspectBackup(snapshotDir: string): BackupInspection {
     }
   }
 
-  const drawingsTree = inspectSnapshotTree(join(resolvedSnapshotDir, 'drawings'), 'drawings');
+  // Older hot backups could include a newly configured credential path under a
+  // different file name. Map it into the portable tree without opening the original.
+  const raw = manifest.files.includes('config.json') ? readSnapshotConfig(resolvedSnapshotDir) : {};
+  const credentialPath = (source: string, subtree: string) => {
+    const file = typeof raw.credentialsFile === 'string' ? raw.credentialsFile : 'credentials.json';
+    if (isAbsolute(source) !== isAbsolute(file)) return undefined;
+    const sourceRoot = resolve(resolvedSnapshotDir, source);
+    const credential = resolve(resolvedSnapshotDir, file);
+    if (!isSubPath(sourceRoot, credential)) return undefined;
+    const rel = relative(sourceRoot, credential);
+    return join(resolvedSnapshotDir, subtree, rel);
+  };
+  const drawingsTree = inspectSnapshotTree(join(resolvedSnapshotDir, 'drawings'), 'drawings', {
+    credentialPath: credentialPath(resolveRawDrawingsPath(raw), 'drawings'),
+  });
   if (drawingsTree.count !== manifest.drawings.count || drawingsTree.bytes !== manifest.drawings.bytes) {
     throw new Error(
       `Snapshot drawings mismatch: manifest declares ${manifest.drawings.count} file(s) (${manifest.drawings.bytes} bytes), found ${drawingsTree.count} file(s) (${drawingsTree.bytes} bytes).`,
@@ -1038,6 +1094,7 @@ export function inspectBackup(snapshotDir: string): BackupInspection {
     ? inspectSnapshotTree(join(resolvedSnapshotDir, 'apps-data'), 'apps-data', {
         checkSqliteIntegrity: true,
         expectInstances: true,
+        credentialPath: credentialPath(resolveRawAppsDataPath(raw), 'apps-data'),
       })
     : { instances: [], count: 0, bytes: 0 };
   if (manifest.version === 2) {
@@ -1761,21 +1818,7 @@ export function restoreBackup(
   assertAncestorsAreDirectories(resolvedConfigPath, 'configPath');
   assertNoSymlinkBetween(configBase, resolvedConfigPath, 'configPath');
 
-  let snapshotRawConfig: Record<string, unknown> = {};
-  if (inspection.files.includes('config.json')) {
-    const snapConfigPath = join(inspection.snapshotDir, 'config.json');
-    try {
-      const parsed = JSON.parse(readFileSync(snapConfigPath, 'utf8'));
-      if (!isPlainObject(parsed)) {
-        throw new Error('Snapshot config.json must contain a JSON object.');
-      }
-      snapshotRawConfig = parsed;
-    } catch (error) {
-      throw new Error(
-        `Invalid JSON in snapshot config.json: ${error instanceof Error ? error.message : String(error)}`,
-      );
-    }
-  }
+  const snapshotRawConfig = inspection.files.includes('config.json') ? readSnapshotConfig(inspection.snapshotDir) : {};
 
   const targetConfigExists = existsSync(resolvedConfigPath);
   let existingRawConfig: Record<string, unknown> | undefined;
@@ -1792,16 +1835,17 @@ export function restoreBackup(
     }
   }
 
+  if (existingRawConfig) checkSnapshotConfig(existingRawConfig);
   const effectiveConfigForPaths = Object.keys(snapshotRawConfig).length > 0
     ? snapshotRawConfig
     : (existingRawConfig ?? {});
 
   const protectedCredPaths = [resolve(configBase, 'credentials.json')];
   if (typeof existingRawConfig?.credentialsFile === 'string' && existingRawConfig.credentialsFile.trim()) {
-    protectedCredPaths.push(resolve(configBase, existingRawConfig.credentialsFile.trim()));
+    protectedCredPaths.push(resolve(configBase, existingRawConfig.credentialsFile));
   }
   if (typeof snapshotRawConfig.credentialsFile === 'string' && snapshotRawConfig.credentialsFile.trim()) {
-    protectedCredPaths.push(resolve(configBase, snapshotRawConfig.credentialsFile.trim()));
+    protectedCredPaths.push(resolve(configBase, snapshotRawConfig.credentialsFile));
   }
   const isCredential = createCredentialGuard(protectedCredPaths);
   if (isCredential(resolvedConfigPath)) {
@@ -2061,19 +2105,13 @@ export function restoreBackup(
   // Non-dry-run: acquire exclusive restore lock before mutating any file on disk.
   const dbParentDir = dirname(targetDatabase);
   ensurePrivateSubdir(dbParentDir, configBase);
-  let lockFd: number | undefined;
+  const unlock = lockDatabase(targetDatabase, 'restore');
+  let unlockExisting: (() => void) | undefined;
   let stagedDbPath: string | undefined;
   try {
-    try {
-      lockFd = openSync(lockPath, 'wx', 0o600);
-      writeFileSync(lockFd, JSON.stringify({ pid: process.pid, startedAt: now.toISOString(), snapshotDir: inspection.snapshotDir }) + '\n');
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
-        throw new Error(`Another restore is already in progress (${lockPath}).`);
-      }
-      throw error;
+    if (existingDbPath && existsSync(dirname(existingDbPath))) {
+      unlockExisting = lockDatabase(existingDbPath, 'restore');
     }
-
     // Re-check daemon lease after acquiring the restore lock to eliminate TOCTOU races.
     checkDaemonStopped(targetDatabase);
     if (existingDbPath) checkDaemonStopped(existingDbPath);
@@ -2177,13 +2215,13 @@ export function restoreBackup(
       integrityOk: true,
     };
   } finally {
-    if (stagedDbPath) {
-      removeSqliteSidecars(stagedDbPath);
-      rmSync(stagedDbPath, { force: true });
-    }
-    if (lockFd !== undefined) {
-      closeSync(lockFd);
-      rmSync(lockPath, { force: true });
+    try {
+      if (stagedDbPath) {
+        removeSqliteSidecars(stagedDbPath);
+        rmSync(stagedDbPath, { force: true });
+      }
+    } finally {
+      try { unlockExisting?.(); } finally { unlock(); }
     }
   }
 }

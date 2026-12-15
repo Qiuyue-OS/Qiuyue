@@ -146,7 +146,11 @@ Run `npm start -- help` for all commands, including memory correction and deleti
 
 ### Life Snapshot backup and offline restore
 
-`backup` writes a portable, integrity-verified **Life Snapshot v2** directory containing `manifest.json`, `life.sqlite` (`VACUUM INTO`), `config.json`, `personaFile`, `systemPromptFile`, `drawings/`, per-instance `apps-data/` (using WAL-safe SQLite backups for per-instance databases such as `stickers.sqlite`), and a static `installedApps` inventory—while **strictly excluding `credentialsFile` and secret values**.
+`backup` writes a portable, integrity-verified **Life Snapshot v2** directory containing `manifest.json`, `life.sqlite` (`VACUUM INTO`), `config.json`, `personaFile`, `systemPromptFile`, `drawings/`, per-instance `apps-data/` (using WAL-safe SQLite backups for per-instance databases such as `stickers.sqlite`), and a static `installedApps` inventory.
+
+Hot backups exclude credential files named by both the running and on-disk configurations. Retry if the configuration changes during backup. Use `apiKeyEnv` for model authentication. Validation and backup reject common sensitive headers including `Authorization`, `X-Api-Key` and `Cookie`. Keep secrets out of custom headers, other configuration fields and app data. Treat snapshots as private data.
+
+Startup and offline writes are blocked during a restore. Retry once it finishes. If a crash leaves `<database>.restore.lock`, check the recorded process and the database state and confirm no operation is active before removing the stale lock.
 
 ```bash
 npm start -- backup --keep 5 --config config.json

@@ -1,6 +1,6 @@
 import { DatabaseSync } from 'node:sqlite';
-import { mkdirSync, existsSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { mkdirSync, statSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import { validateSource, type ConversationType, type PlatformIdentity } from './identity.js';
 import { conversationPolicyMode, isHeartbeat, isIgnoredActor, type Action, type EnvironmentEvent, type LifeSettings, type Memory, type MemoryKind, type PoliciesConfig, type Pursuit, type RestWatch, type Wake } from './domain.js';
@@ -29,6 +29,7 @@ import {
   type StoreNotice,
 } from './store/schema.js';
 import { readActionRow, readEvent, readEventRow } from './store/queries.js';
+import { lockDatabase } from './store/database-lock.js';
 import { admitted } from './store/quotes.js';
 import { MemoryStore, type RecallMeta } from './store/memory.js';
 import { ConversationStore } from './store/conversations.js';
@@ -51,6 +52,8 @@ export {
 
 export class Store {
   readonly db: DatabaseSync;
+  private readonly file: string;
+  private readonly opened?: { dev: bigint; ino: bigint };
   private listeners = new Set<(notice: StoreNotice) => void>();
   private notices: StoreNotice[] = [];
   private readonly memories: MemoryStore;
@@ -58,10 +61,14 @@ export class Store {
   private readonly personLinks: PersonLinkStore;
 
   constructor(path: string, lifeEnabled = false, private timeZone = DEFAULT_TIME_ZONE) {
-    if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-    if (path !== ':memory:' && existsSync(`${path}.identities.lock`)) throw new Error('Identity migration is in progress.');
-    this.db = new DatabaseSync(path);
-    initStoreSchema(this.db, lifeEnabled);
+    this.file = path === ':memory:' ? path : resolve(path);
+    if (this.file !== ':memory:') mkdirSync(dirname(this.file), { recursive: true, mode: 0o700 });
+    const unlock = lockDatabase(this.file, 'open');
+    try {
+      this.db = new DatabaseSync(this.file);
+      if (this.file !== ':memory:') this.opened = statSync(this.file, { bigint: true });
+      initStoreSchema(this.db, lifeEnabled);
+    } finally { unlock(); }
     this.memories = new MemoryStore(this);
     this.personLinks = new PersonLinkStore(this);
     this.conversations = new ConversationStore({
@@ -105,6 +112,18 @@ export class Store {
   }
   setSetting(key: string, value: unknown) { this.db.prepare('INSERT INTO settings VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run(key, json(value)); this.notify({ kind: 'state' }); }
   acquireDaemon(): () => void {
+    const unlock = lockDatabase(this.file, 'acquire lease');
+    try {
+      if (this.opened) {
+        const current = statSync(this.file, { bigint: true });
+        if (current.dev !== this.opened.dev || current.ino !== this.opened.ino) {
+          throw new Error('Database was replaced during startup. Reopen it before acquiring the daemon lease.');
+        }
+      }
+      return this.claimLease();
+    } finally { unlock(); }
+  }
+  private claimLease(): () => void {
     const owner = crypto.randomUUID();
     this.transaction(() => {
       const row = this.db.prepare("SELECT value FROM settings WHERE key='daemon'").get();

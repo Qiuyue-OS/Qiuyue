@@ -185,6 +185,7 @@ export async function migrateIdentities(configPath: string) {
     // The config and database parent already exist for a deployed life. A new install needs no database conversion.
     if (existsSync(dirname(config.database))) {
       lock = openSync(lockPath, 'wx', 0o600);
+      if (existsSync(config.database + '.restore.lock')) throw new Error('A database open or offline restore is in progress.');
     }
     if (existsSync(config.database)) {
       db = new DatabaseSync(config.database);

@@ -30,3 +30,4 @@ system-prompt.md.*.tmp
 *.pre-apps-migration.*
 *.apps-migrate-*.tmp
 *.apps-migrate.lock
+*.restore.lock

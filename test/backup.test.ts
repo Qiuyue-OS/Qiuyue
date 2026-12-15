@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   existsSync,
+  linkSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -1793,4 +1794,62 @@ test('restoreBackup checks active daemon lease on default data/life.sqlite when 
     rmSync(dir, { recursive: true, force: true });
     rmSync(targetRoot, { recursive: true, force: true });
   }
+});
+
+test('restore excludes daemon opens, pending lease claims and offline writes for the whole replacement', async () => {
+  const { dir, configPath, cfg } = setupWorkspace();
+  const store = new Store(cfg.database);
+  const lock = cfg.database + '.restore.lock';
+  try {
+    const snap = createBackup(configPath, cfg, undefined, undefined, store);
+    writeFileSync(lock, 'restore in progress');
+    assert.throws(() => new Store(cfg.database), /restore is already in progress/);
+    assert.throws(() => store.acquireDaemon(), /restore is already in progress/);
+    await assert.rejects(requestControl(cfg, { args: ['pause'] }, configPath), /restore is already in progress/);
+    assert.equal(readFileSync(lock, 'utf8'), 'restore in progress');
+    rmSync(lock);
+    restoreBackup(snap.backupDir, configPath);
+    assert.throws(() => store.acquireDaemon(), /replaced/);
+    const reopened = new Store(cfg.database);
+    try { reopened.acquireDaemon()(); } finally { reopened.close(); }
+  } finally { store.close(); rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('hot backup excludes both running and edited credentials paths and refuses inline model secrets', () => {
+  const { dir, configPath, cfg } = setupWorkspace({ customCredentialsFile: 'operator.json' });
+  const store = new Store(cfg.database);
+  try {
+    const raw = JSON.parse(readFileSync(configPath, 'utf8'));
+    const instance = join(cfg.appsDataDirectory, 'configuration');
+    mkdirSync(instance, { recursive: true });
+    const newFile = join(instance, 'tokens.json');
+    writeFileSync(newFile, readFileSync(cfg.credentialsFile), { mode: 0o600 });
+    linkSync(newFile, join(instance, 'alias.json'));
+    raw.credentialsFile = 'data/apps/configuration/tokens.json';
+    raw.personaFile = 'operator.json';
+    writeFileSync(configPath, JSON.stringify(raw));
+    assert.equal(loadConfig(configPath).credentialsFile, newFile);
+    const { backupDir } = createBackup(configPath, cfg, undefined, undefined, store);
+    assert.ok(!existsSync(join(backupDir, 'apps-data/configuration/tokens.json')));
+    assert.ok(!existsSync(join(backupDir, 'apps-data/configuration/alias.json')));
+    assert.ok(!existsSync(join(backupDir, 'persona/operator.json')));
+    assert.equal(inspectBackup(backupDir).version, 2);
+
+    mkdirSync(join(backupDir, 'apps-data/configuration'), { recursive: true });
+    writeFileSync(join(backupDir, 'apps-data/configuration/tokens.json'), 'old synthetic credentials');
+    assert.throws(() => inspectBackup(backupDir), /credential file/);
+
+    for (const header of ['X-Api-Key', 'Authorization', 'x-auth-token', 'coOKie']) {
+      for (const section of [raw, raw.review, raw.compaction]) {
+        const previous = section.model;
+        section.model = { ...raw.model, headers: { [header]: 'synthetic' } };
+        writeFileSync(configPath, JSON.stringify(raw));
+        assert.throws(() => loadConfig(configPath), /apiKeyEnv/);
+        assert.throws(() => createBackup(configPath, cfg, undefined, undefined, store), /apiKeyEnv/);
+        section.model = previous;
+      }
+    }
+    writeFileSync(configPath, '{broken');
+    assert.throws(() => createBackup(configPath, cfg, undefined, undefined, store), /invalid configuration/);
+  } finally { store.close(); rmSync(dir, { recursive: true, force: true }); }
 });

@@ -1347,6 +1347,7 @@ export async function migrateApps(configPath: string, options: MigrateAppsOption
         ? `${databasePath}.apps-migrate.lock`
         : `${resolvedConfigPath}.apps-migrate.lock`;
       lockFd = openSync(lockPath, 'wx', 0o600);
+      if (existsSync(databasePath + '.restore.lock')) throw new Error('A database open or offline restore is in progress.');
     }
 
     const dbExists = existsSync(databasePath);

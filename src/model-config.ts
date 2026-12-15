@@ -273,6 +273,17 @@ export function independentModelUses(config: ModelSystemConfig) {
   return Boolean(config.review?.model || Object.keys(config.review?.limits ?? {}).length || config.compaction.model || config.compaction.contextTokens !== undefined);
 }
 
+/** Configuration and its snapshots are portable. Authentication belongs in the credential store. */
+export function rejectCredentialHeaders(headers: unknown) {
+  if (!headers || typeof headers !== 'object') return;
+  for (const name of Object.keys(headers)) {
+    const key = name.toLowerCase().replace(/[^a-z0-9]/g, '');
+    if (/(?:authorization|apikey|token|secret|password|cookie|credential|subscriptionkey|accesskey|signature)$/.test(key)) {
+      throw new Error('model.headers cannot contain authentication credentials. Use apiKeyEnv with the credentials file or environment.');
+    }
+  }
+}
+
 export function validateModelConfig(config: ModelConfig) {
   for (const field of ['id', 'provider', 'apiKeyEnv'] as const) if (typeof config[field] !== 'string' || !config[field].trim()) throw new Error(`model.${field} must not be empty.`);
   if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(config.apiKeyEnv)) throw new Error('model.apiKeyEnv must be a credential name.');
@@ -300,6 +311,7 @@ export function validateModelConfig(config: ModelConfig) {
   }
   if (config.cacheRetention !== undefined && !cacheRetentions.includes(config.cacheRetention)) throw new Error(`model.cacheRetention must be one of ${cacheRetentions.join(', ')}.`);
   if (config.headers !== undefined) {
+    rejectCredentialHeaders(config.headers);
     if (!config.headers || typeof config.headers !== 'object' || Array.isArray(config.headers) || Object.entries(config.headers).some(([key, value]) => !key.trim() || typeof value !== 'string')) {
       throw new Error('model.headers must map non-empty header names to strings.');
     }

@@ -146,7 +146,11 @@
 
 ### 生命快照备份与离线恢复
 
-`backup` 会生成便携、可校验的 **Life Snapshot v2** 目录，包含 `manifest.json`、`life.sqlite`（`VACUUM INTO`）、`config.json`、`personaFile`、`systemPromptFile`、`drawings/`、按实例备份的 `apps-data/`（对其中的 SQLite 如 `stickers.sqlite` 同样采用 WAL 安全备份），以及静态扫描的 `installedApps` 清单——同时**严格排除 `credentialsFile` 与任何密钥明文**。
+`backup` 会生成便携、可校验的 **Life Snapshot v2** 目录，包含 `manifest.json`、`life.sqlite`（`VACUUM INTO`）、`config.json`、`personaFile`、`systemPromptFile`、`drawings/`、按实例备份的 `apps-data/`（对其中的 SQLite 如 `stickers.sqlite` 同样采用 WAL 安全备份），以及静态扫描的 `installedApps` 清单。
+
+热备份会排除运行配置和磁盘配置中指定的凭据文件。如果配置在备份过程中改变，请重新备份。模型认证信息应通过 `apiKeyEnv` 引用。配置校验和备份会拒绝 `Authorization`、`X-Api-Key`、`Cookie` 等常用敏感请求头。不要把密钥写入自定义请求头、其他配置字段或应用数据。请将快照作为私有数据保管。
+
+恢复期间，启动和离线写入会因数据库锁被拒绝。等恢复结束后再重试。若进程异常退出后留下 `<数据库路径>.restore.lock`，请先核对锁文件中的进程信息及数据库状态，确认没有活动操作后再清理遗留锁。
 
 ```bash
 npm start -- backup --keep 5 --config config.json
