@@ -1069,33 +1069,60 @@ class McpHttpTransport implements McpRpcTransport {
     }
 
     if (response.status < 200 || response.status >= 300) {
-      const rawError = await response.readText(32_768, timeoutSignal).catch(() => '');
-      const trimmedError = rawError.trim();
+      const mayBeDefiniteHttpFailure = DEFINITE_HTTP_FAILURE_STATUSES.has(response.status);
+      const readLimit = mayBeDefiniteHttpFailure && expectResponse ? MAX_RESPONSE_BYTES : 32_768;
+      let rawError = '';
+      let bodyReadFailed = false;
+      try {
+        rawError = await response.readText(readLimit, timeoutSignal);
+      } catch {
+        bodyReadFailed = true;
+      }
       if (response.status === 404 && this.sessionId) {
         this.resetSession();
       }
-      if (DEFINITE_HTTP_FAILURE_STATUSES.has(response.status) && expectResponse && trimmedError.startsWith('{')) {
-        let parsed: unknown;
+      const trimmedError = rawError.trim();
+      const errorContentType = (response.header('content-type') ?? '').toLowerCase();
+      const looksLikeJson = trimmedError.startsWith('{') || trimmedError.startsWith('[') || errorContentType.includes('json');
+      let parsedError: unknown;
+      let hasParsedError = false;
+      let malformedJsonError = false;
+      if (!bodyReadFailed && looksLikeJson && trimmedError.length > 0) {
         try {
-          parsed = JSON.parse(trimmedError);
+          parsedError = JSON.parse(trimmedError);
+          hasParsedError = true;
         } catch {
-          parsed = undefined;
-        }
-        if (
-          isPlainObject(parsed)
-          && ('jsonrpc' in parsed || ('id' in parsed && ('result' in parsed || 'error' in parsed)))
-        ) {
-          // Inspect JSON-RPC evidence before letting HTTP 400 classify -32603 or contradictory payloads as failed (ADR-0008).
-          unwrapJsonRpcResponse(parsed as JsonRpcResponse, (payload as JsonRpcRequest).id, secret);
-          throw new Error(`MCP server returned HTTP ${response.status} with a JSON-RPC result body.`);
+          malformedJsonError = true;
         }
       }
-      const cleanError = scrubSecret(trimmedError, secret, 300);
+      if (
+        mayBeDefiniteHttpFailure
+        && expectResponse
+        && hasParsedError
+        && isPlainObject(parsedError)
+        && ('jsonrpc' in parsedError || ('id' in parsedError && ('result' in parsedError || 'error' in parsedError)))
+      ) {
+        // Inspect JSON-RPC evidence before letting HTTP 400 classify -32603 or contradictory payloads as failed (ADR-0008).
+        unwrapJsonRpcResponse(parsedError as JsonRpcResponse, (payload as JsonRpcRequest).id, secret);
+        throw new Error(`MCP server returned HTTP ${response.status} with a JSON-RPC result body.`);
+      }
+      let cleanError: string;
+      if (bodyReadFailed) {
+        cleanError = 'response body could not be read completely';
+      } else if (hasParsedError) {
+        // Scrub parsed JSON recursively so double-escaped secrets inside nested JSON error messages (e.g. HTTP 500) cannot survive.
+        cleanError = scrubSecret(JSON.stringify(scrubSecretValueLossless(parsedError, secret)) ?? '', secret, 300);
+      } else if (malformedJsonError && secretNeedles(secret).length > 0) {
+        cleanError = 'malformed JSON error body';
+      } else {
+        cleanError = scrubSecret(trimmedError, secret, 300);
+      }
       const hint = (response.status === 401 || response.status === 403) && this.credentialEnv
         ? ` (check credential ${this.credentialEnv})`
         : '';
       const message = `MCP HTTP error ${response.status}${cleanError ? `: ${cleanError}` : ''}${hint}`;
-      if (DEFINITE_HTTP_FAILURE_STATUSES.has(response.status)) {
+      // Never classify a 4xx as definite failed when its body could not be read completely or contained truncated JSON (ADR-0008).
+      if (mayBeDefiniteHttpFailure && !(expectResponse && (bodyReadFailed || malformedJsonError))) {
         throw new NativeApiError({ httpStatus: response.status, message }, message, 'failed');
       }
       throw new Error(message);
@@ -2372,6 +2399,8 @@ export class McpBridgeService {
             text: fullFormatted.text,
             content: fullFormatted.content,
             ...(fullFormatted.structuredContent !== undefined ? { structuredContent: fullFormatted.structuredContent } : {}),
+            ...(fullFormatted.truncated ? { truncated: true } : {}),
+            totalChars: fullFormatted.totalChars,
           };
         } catch (error) {
           rethrowScrubbedError(error, secret);
@@ -2421,20 +2450,32 @@ export class McpBridgeService {
       { origin: 'external' },
     );
 
+    const hasStoredContent = Array.isArray(storedOutcome.content) && storedOutcome.content.length > 0;
+    const hasStoredStructured = storedOutcome.structuredContent !== undefined;
     const returned = formatMcpCallResult(
       {
         isError: storedOutcome.isError === true,
-        content: Array.isArray(storedOutcome.content)
+        content: hasStoredContent
           ? storedOutcome.content
-          : typeof storedOutcome.text === 'string' && storedOutcome.text
+          : !hasStoredStructured && typeof storedOutcome.text === 'string' && storedOutcome.text
             ? [{ type: 'text', text: storedOutcome.text }]
             : [],
-        ...(storedOutcome.structuredContent !== undefined ? { structuredContent: storedOutcome.structuredContent } : {}),
+        ...(hasStoredStructured ? { structuredContent: storedOutcome.structuredContent } : {}),
       },
       secret,
       MAX_RETURN_TEXT_CHARS,
       recorded.sourceId,
     );
+    const storedTotalChars = typeof storedOutcome.totalChars === 'number' && Number.isFinite(storedOutcome.totalChars)
+      ? storedOutcome.totalChars
+      : returned.totalChars;
+    if (storedTotalChars > returned.totalChars) {
+      returned.totalChars = storedTotalChars;
+    }
+    if (storedOutcome.truncated === true || returned.truncated) {
+      returned.truncated = true;
+      returned.note = `Output truncated to ${MAX_RETURN_TEXT_CHARS} characters (total ${returned.totalChars}). Use read_event with id "${recorded.sourceId}" and offset to read more.`;
+    }
 
     this.recordRecentCall({
       tool: rawName,

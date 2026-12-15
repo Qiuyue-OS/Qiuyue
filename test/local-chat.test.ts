@@ -1479,3 +1479,22 @@ test('local-chat list_messages(limit=1) reading only an outgoing reply merges it
   assert.equal(JSON.stringify(store.db.prepare('SELECT * FROM actions').all()).includes(secretText), false);
   assert.equal(JSON.stringify(store.setting<LocalChatMessage[]>('app:local_main:messages', [])).includes(secretText), false);
 });
+
+test('Store.sentMessageSources without conversation matches account prefix literally and case-sensitively (no SQLite LIKE wildcard leak)', () => {
+  const store = new Store(':memory:');
+  try {
+    const ev1 = store.receive({ key: 'k:1', kind: 'wake', at: 1, text: 'one', payload: {} }, true)!;
+    const evX = store.receive({ key: 'k:x', kind: 'wake', at: 2, text: 'x', payload: {} }, true)!;
+    const evU = store.receive({ key: 'k:u', kind: 'wake', at: 3, text: 'u', payload: {} }, true)!;
+    for (const [acct, ev] of [['desk_1', ev1], ['deskX1', evX], ['DESK_1', evU]] as const) {
+      const conv = `local:${acct}:private:main`;
+      const attempt = store.beginAction(`send:${acct}`, 'local__send', {}, [ev.id], [], null, conv);
+      store.finishAction(attempt.action.id, 'success', { message_id: 'shared-msg-1' }, conv);
+    }
+    assert.deepEqual(store.sentMessageSources('shared-msg-1', { platform: 'local', accountId: 'desk_1' }), [ev1.id]);
+    assert.deepEqual(store.sentMessageSources('shared-msg-1', { platform: 'local', accountId: 'deskX1' }), [evX.id]);
+    assert.deepEqual(store.sentMessageSources('shared-msg-1', { platform: 'local', accountId: 'DESK_1' }), [evU.id]);
+  } finally {
+    store.close();
+  }
+});

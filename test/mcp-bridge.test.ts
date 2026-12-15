@@ -3069,6 +3069,36 @@ test('MCP preserves 5,000-char structuredContent losslessly, scrubs JSON-escaped
         res.end(JSON.stringify({ error: 'unauthorized' }));
         return;
       }
+      if (name === 'http400_large_internal') {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ jsonrpc: '2.0', id: body.id, error: { code: -32603, message: 'large internal', data: 'D'.repeat(35_000) } }));
+        return;
+      }
+      if (name === 'http400_truncated_json') {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end('{"jsonrpc":"2.0","id":1,"error":{"code":-32603');
+        return;
+      }
+      if (name === 'http400_abrupt_drop') {
+        res.writeHead(400, { 'Content-Type': 'application/json', 'Content-Length': '500' });
+        res.write('{"jsonrpc":"2.0","id":1');
+        res.destroy();
+        return;
+      }
+      if (name === 'http500_nested_secret') {
+        res.writeHead(500, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          jsonrpc: '2.0',
+          id: body.id,
+          error: { code: -32603, message: JSON.stringify({ synthetic: quotedSecret }) },
+        }));
+        return;
+      }
+      if (name === 'huge_structured_write') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ jsonrpc: '2.0', id: body.id, result: { content: [], structuredContent: { body: 'B'.repeat(201_000) } } }));
+        return;
+      }
     }
     res.writeHead(404);
     res.end();
@@ -3130,25 +3160,53 @@ test('MCP preserves 5,000-char structuredContent losslessly, scrubs JSON-escaped
   assert.equal(lr.truncated, false);
   assert.equal(lr.structuredContent.body.length, 5_000);
 
-  // M3: JSON-stringified compat text and unknown fallback block containing quoted secret are scrubbed.
+  // M3: Check decoded text/summary strings and parsed persisted fields (not double-stringified JSON) plus <REDACTED> presence.
+  const doubleEscapedSecret = JSON.stringify(escapedSecret).slice(1, -1);
+  const assertNoSecret = (label: string, text: string) => {
+    assert.equal(text.includes(quotedSecret), false, `${label} leaked raw secret`);
+    assert.equal(text.includes(escapedSecret), false, `${label} leaked JSON-escaped secret`);
+    assert.equal(text.includes(doubleEscapedSecret), false, `${label} leaked double-escaped secret`);
+  };
   currentThought = makeThought(store);
   const dw = jsonOf(await callTool.execute('dw', { name: 'dual_write', arguments: {} }));
   currentThought = makeThought(store);
   const dr = jsonOf(await callTool.execute('dr', { name: 'dual_read', arguments: {} }));
-  const view = host.manage('mcp_r4', 'view', {});
-  for (const [label, blob] of Object.entries({
-    dw: JSON.stringify(dw),
-    dr: JSON.stringify(dr),
-    view: JSON.stringify(view),
-    actions: JSON.stringify(store.db.prepare('SELECT * FROM actions').all()),
-    events: JSON.stringify(store.db.prepare('SELECT * FROM events').all()),
-  })) {
-    assert.equal(blob.includes(quotedSecret), false, `${label} leaked raw secret`);
-    assert.equal(blob.includes(escapedSecret), false, `${label} leaked JSON-escaped secret`);
+  const view = host.manage('mcp_r4', 'view', {}) as any;
+  assert.ok(dw.text.includes('<REDACTED>'));
+  assert.ok(dr.text.includes('<REDACTED>'));
+  assert.ok(String(dr.content[0].text).includes('<REDACTED>'));
+  assert.ok(String(dr.content[1].summary).includes('<REDACTED>'));
+  assert.equal(JSON.parse(dr.content[0].text).token, '<REDACTED>');
+  assertNoSecret('dw.text', dw.text);
+  assertNoSecret('dr.text', dr.text);
+  assertNoSecret('dr.content[0].text', String(dr.content[0].text));
+  assertNoSecret('dr.content[1].summary', String(dr.content[1].summary));
+  for (const row of store.db.prepare('SELECT result FROM actions WHERE result IS NOT NULL').all() as Array<{ result: string }>) {
+    assertNoSecret('action.result.raw', row.result);
+    const parsed = JSON.parse(row.result);
+    if (typeof parsed?.text === 'string') assertNoSecret('action.result.text', parsed.text);
+    if (typeof parsed?.message === 'string') assertNoSecret('action.result.message', parsed.message);
+  }
+  for (const row of store.db.prepare('SELECT text, payload FROM events WHERE text IS NOT NULL').all() as Array<{ text: string; payload: string }>) {
+    assertNoSecret('event.text', row.text);
+    const parsedPayload = JSON.parse(row.payload);
+    if (typeof parsedPayload?.result?.text === 'string') assertNoSecret('event.payload.result.text', parsedPayload.result.text);
+  }
+  for (const item of (view.recentCalls ?? [])) {
+    if (typeof item.preview === 'string') assertNoSecret('view.recent.preview', item.preview);
+    if (typeof item.error === 'string') assertNoSecret('view.recent.error', item.error);
   }
 
-  // M4: HTTP 400 with -32603, contradictory, or result-only JSON-RPC stays unknown and blocks repeat dispatch.
-  for (const name of ['http400_internal', 'http400_contradictory', 'http400_result_only', 'http500_invalid_params']) {
+  // M4 + R5 #1: HTTP 400 with -32603, contradictory, result-only, >32 KiB -32603, truncated JSON, or dropped stream stays unknown and blocks repeats.
+  for (const name of [
+    'http400_internal',
+    'http400_contradictory',
+    'http400_result_only',
+    'http400_large_internal',
+    'http400_truncated_json',
+    'http400_abrupt_drop',
+    'http500_invalid_params',
+  ]) {
     currentThought = makeThought(store);
     const first = jsonOf(await callTool.execute(`m4_1_${name}`, { name, arguments: { k: 1 } }));
     assert.equal(first.outcome, 'unknown', `expected ${name} -> unknown, got ${JSON.stringify(first)}`);
@@ -3156,7 +3214,7 @@ test('MCP preserves 5,000-char structuredContent losslessly, scrubs JSON-escaped
     const second = jsonOf(await callTool.execute(`m4_2_${name}`, { name, arguments: { k: 1 } }));
     assert.equal(second.outcome, 'unknown');
     assert.equal(second.reused, true);
-    assert.equal(dispatches.get(name), 1);
+    assert.equal(dispatches.get(name), 1, `${name} must not re-dispatch`);
   }
   // Definite JSON-RPC -32602 on HTTP 400 and plain REST HTTP 401 remain failed.
   for (const name of ['http400_invalid_params', 'http401_rest']) {
@@ -3164,4 +3222,40 @@ test('MCP preserves 5,000-char structuredContent losslessly, scrubs JSON-escaped
     const res = jsonOf(await callTool.execute(`m4_f_${name}`, { name, arguments: {} }));
     assert.equal(res.outcome, 'failed', `expected ${name} -> failed, got ${JSON.stringify(res)}`);
   }
+
+  // R5 #2: HTTP 500 JSON-RPC error whose error.message contains JSON-stringified quoted secret stays unknown and leaks nothing.
+  currentThought = makeThought(store);
+  const nested500 = jsonOf(await callTool.execute('m4_500_nested', { name: 'http500_nested_secret', arguments: {} }));
+  assert.equal(nested500.outcome, 'unknown');
+  const nestedMsg = String(nested500.error?.message ?? '');
+  assertNoSecret('nested500.error.message', nestedMsg);
+  const stored500 = store.actionById(nested500.actionId)?.result as any;
+  assertNoSecret('stored500.message', String(stored500?.message ?? ''));
+  const viewAfter500 = host.manage('mcp_r4', 'view', {}) as any;
+  for (const item of (viewAfter500.recentCalls ?? [])) {
+    if (typeof item.error === 'string') assertNoSecret('viewAfter500.error', item.error);
+  }
+
+  // R5 #3: >200,000-char pure structuredContent write preserves 8,000-char preview, truncated=true, totalChars, and note on fresh & reused receipts.
+  const triggerEv = store.receive({ key: 'trig:huge', kind: 'wake', at: Date.now(), text: 'run', payload: {} }, true)!;
+  currentThought = makeThought(store);
+  currentThought.triggers.add(triggerEv.id);
+  const huge1 = jsonOf(await callTool.execute('huge_1', { name: 'huge_structured_write', arguments: {} }));
+  assert.equal(huge1.outcome, 'success');
+  assert.equal(huge1.reused, false);
+  assert.equal(huge1.truncated, true);
+  assert.equal(huge1.text.length, MAX_RETURN_TEXT_CHARS);
+  assert.ok(huge1.totalChars > 201_000, `expected totalChars > 201000, got ${huge1.totalChars}`);
+  assert.match(String(huge1.note ?? ''), /read_event/);
+
+  currentThought = makeThought(store);
+  currentThought.triggers.add(triggerEv.id);
+  const huge2 = jsonOf(await callTool.execute('huge_2', { name: 'huge_structured_write', arguments: {} }));
+  assert.equal(huge2.outcome, 'success');
+  assert.equal(huge2.reused, true);
+  assert.equal(huge2.truncated, true);
+  assert.equal(huge2.text.length, MAX_RETURN_TEXT_CHARS);
+  assert.ok(huge2.totalChars > 201_000);
+  assert.match(String(huge2.note ?? ''), /read_event/);
+  assert.equal(dispatches.get('huge_structured_write'), 1);
 });

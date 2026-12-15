@@ -118,8 +118,8 @@ export class ConversationStore {
           ? this.db.prepare("SELECT source_ids FROM actions WHERE status='success' AND (json_extract(result,'$.message_id')=? OR json_extract(result,'$.message_id')=?) AND conversation=?").all(numericId, String(messageId), conversation)
           : this.db.prepare("SELECT source_ids FROM actions WHERE status='success' AND json_extract(result,'$.message_id')=? AND conversation=?").all(String(messageId), conversation))
       : (Number.isFinite(numericId)
-          ? this.db.prepare("SELECT source_ids FROM actions WHERE status='success' AND (json_extract(result,'$.message_id')=? OR json_extract(result,'$.message_id')=?) AND conversation LIKE ?").all(numericId, String(messageId), `${accountPrefix}%`)
-          : this.db.prepare("SELECT source_ids FROM actions WHERE status='success' AND json_extract(result,'$.message_id')=? AND conversation LIKE ?").all(String(messageId), `${accountPrefix}%`));
+          ? this.db.prepare("SELECT source_ids FROM actions WHERE status='success' AND (json_extract(result,'$.message_id')=? OR json_extract(result,'$.message_id')=?) AND instr(conversation, ?)=1").all(numericId, String(messageId), accountPrefix)
+          : this.db.prepare("SELECT source_ids FROM actions WHERE status='success' AND json_extract(result,'$.message_id')=? AND instr(conversation, ?)=1").all(String(messageId), accountPrefix));
     const sources = new Set<string>();
     for (const row of rows as Array<{ source_ids?: unknown }>) {
       if (typeof row.source_ids !== 'string') continue;
