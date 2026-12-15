@@ -2353,8 +2353,13 @@ export class AppHost implements ToolExtensions {
       throw new ActionNotDispatchedError(`The operator has not enabled "${operation}" on "${instanceId}".`);
     }
     const toolName = instance.operationToolName(operation)!;
-    if (instance.nativeDefinition(toolName)) {
-      return runtime.query(toolName, args, signal);
+    const nativeDef = instance.nativeDefinition(toolName);
+    if (nativeDef) {
+      const result = await runtime.query(toolName, args, signal);
+      if (nativeDef.recordResult === false) {
+        runtime.citeEventIds(instanceId, instance.account, result);
+      }
+      return result;
     }
     const result = await instance.executeCustomOperation(operation, args, runtime, signal, true);
     runtime.check(signal);
@@ -2377,6 +2382,11 @@ export class AppHost implements ToolExtensions {
     }
     if (!instance.operationAllowed(operation)) {
       throw new ActionNotDispatchedError(`The operator has not enabled "${operation}" on "${instanceId}".`);
+    }
+    if (instance.operationReadOnly(operation)) {
+      throw new ActionNotDispatchedError(
+        `Operation "${operation}" on "${instanceId}" is read-only; use apps.query instead of apps.action or apps.perform.`,
+      );
     }
     const toolName = instance.operationToolName(operation)!;
     // An observe-only conversation takes no outgoing action however the send reaches it (ADR-0030): one App sending
@@ -2410,6 +2420,11 @@ export class AppHost implements ToolExtensions {
   ): Promise<AppActionResult> {
     const thought = runtime.context();
     const targetInstance = this.get(instanceId);
+    if (targetInstance?.hasOperation(operation) && targetInstance.operationReadOnly(operation)) {
+      throw new ActionNotDispatchedError(
+        `Operation "${operation}" on "${instanceId}" is read-only; use apps.query instead of apps.action.`,
+      );
+    }
     const actionKind = targetInstance?.operationToolName(operation) ?? `${instanceId}__${operation}`;
     const targetConversation = targetInstance?.chatTarget(actionKind, args);
     const attempt = runtime.store.beginAction(

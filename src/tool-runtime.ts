@@ -350,6 +350,34 @@ export class ToolRuntime {
     this.context().sources.add(event.id);
     return { sourceId: event.id, result };
   }
+  /** Register host-verified canonical `e:...` event IDs referenced by a `recordResult: false` query into active `thought.sources` (ADR-0003). */
+  citeEventIds(instanceId: string, account: { readonly platform: string; readonly accountId: string } | undefined, value: unknown): void {
+    const context = this.context();
+    const seen = new Set<object>();
+    const ownsEvent = (event: EnvironmentEvent): boolean => (
+      event.kind.startsWith(`app:${instanceId}:`)
+      || (event.source?.instance === instanceId
+        ? !account || (event.source.platform === account.platform && event.source.accountId === account.accountId)
+        : Boolean(account && event.source?.platform === account.platform && event.source.accountId === account.accountId))
+    );
+    const visit = (node: unknown, depth: number) => {
+      if (depth > 8 || node === null || typeof node !== 'object' || seen.has(node)) return;
+      seen.add(node);
+      if (Array.isArray(node)) {
+        for (const item of node) visit(item, depth + 1);
+        return;
+      }
+      for (const [key, item] of Object.entries(node as Record<string, unknown>)) {
+        if (key === 'event_id' && typeof item === 'string' && item.startsWith('e:')) {
+          const event = this.store.event(item);
+          if (event && ownsEvent(event)) context.sources.add(event.id);
+        } else {
+          visit(item, depth + 1);
+        }
+      }
+    };
+    visit(value, 0);
+  }
   async query(name: string, args: Record<string, unknown>, signal?: AbortSignal) {
     this.check(signal);
     if (!this.allowed(name)) throw new Error('The operator has not enabled this native interface.');

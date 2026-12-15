@@ -1271,3 +1271,142 @@ test('local-chat list_messages skips duplicate tool event recording, exposes can
     false,
   );
 });
+
+test('local-chat list_messages registers verified event_id into thought.sources (normal, truncated, cross-app query) and apps.action/perform reject readOnly (ADR-0003)', async t => {
+  const dir = makeTempDir(t, 'qiuyue-local-sources-');
+  const store = new Store(':memory:');
+  t.after(() => store.close());
+
+  const peerDef = defineApp({
+    id: 'peer-probe',
+    name: 'Peer Probe',
+    version: '1.0.0',
+    apiVersion: 3,
+    setup(ctx) {
+      ctx.tool({
+        name: 'probe_query',
+        description: 'Query local_main list_messages',
+        parameters: { type: 'object', properties: { room_id: { type: 'string' } } },
+        readOnly: true,
+        execute: async (args: { room_id?: string }, call) => call.apps.query('local_main', 'list_messages', args),
+      });
+      ctx.tool({
+        name: 'probe_action',
+        description: 'Attempt apps.action on readOnly list_messages',
+        parameters: { type: 'object', properties: {} },
+        execute: async (_args, call) => call.apps.action('local_main', 'list_messages', {}),
+      });
+      ctx.tool({
+        name: 'probe_perform',
+        description: 'Attempt apps.perform on readOnly list_messages',
+        parameters: { type: 'object', properties: {} },
+        execute: async (_args, call) => call.apps.perform('read_bypass', {}, dispatch => dispatch('local_main', 'list_messages', {})),
+      });
+    },
+  });
+
+  const cfg = makeAppTestConfig({
+    appsDirectory: join(dir, 'apps'),
+    appsDataDirectory: join(dir, 'data'),
+    apps: {
+      local_main: {
+        app: 'local-chat',
+        enabled: true,
+        accountId: 'desk',
+        settings: { defaultRoom: 'main' },
+      },
+      'peer-probe': true,
+    },
+  });
+  const host = new AppHost();
+  const manager = new AppManager({
+    config: cfg,
+    registry: new AppRegistry({
+      builtins: [
+        createLocalChatRegistration(),
+        {
+          manifest: {
+            id: 'peer-probe',
+            name: 'Peer Probe',
+            version: '1.0.0',
+            apiVersion: 3,
+            category: 'utility',
+            traits: { multiInstance: false, reload: 'hot' },
+          },
+          definition: peerDef,
+        },
+      ],
+    }),
+    host,
+    store,
+  });
+  await manager.start();
+  t.after(() => manager.stop());
+
+  const secretText = 'HIDDEN-7788-SECRET';
+  const keepText = 'KEEP-1122-MSG';
+  const secretIn = host.manage('local_main', 'send', { roomId: 'main', text: secretText }) as LocalChatManageSendResult;
+  const keepIn = host.manage('local_main', 'send', { roomId: 'main', text: keepText }) as LocalChatManageSendResult;
+  // Push secretIn well past recent 30 events using another room.
+  for (let i = 0; i < 34; i++) {
+    host.manage('local_main', 'send', { roomId: 'other', text: `filler-${i}-${'x'.repeat(400)}` });
+  }
+  const evSecret = allEvents(store).find(e => e.source?.messageId === secretIn.messageId)!;
+  const evKeep = allEvents(store).find(e => e.source?.messageId === keepIn.messageId)!;
+  const evOtherFirst = allEvents(store).find(e => e.text.startsWith('filler-0-'))!;
+  assert.ok(evSecret && evKeep && evOtherFirst);
+
+  // 1. Fresh thought reads old room via list_messages -> event_ids enter thought.sources, so reply + activity + wake cascade on forget.
+  let thought = makeThought(store);
+  const runtimeCfg = makeBaseConfig();
+  runtimeCfg.apps = {};
+  const tools = createTools(runtimeCfg, store, () => thought, undefined, host);
+  const runTool = async (name: string, args: Record<string, unknown> = {}) => {
+    const tool = tools.current().find(item => item.name === name);
+    assert.ok(tool, `tool ${name} not found`);
+    return parseJsonToolResult(await tool.execute('t', args) as any);
+  };
+
+  assert.equal(thought.sources.size, 0);
+  const listed = await runTool('local_main__list_messages', { room_id: 'main', limit: 10 });
+  assert.equal(listed.sourceId, undefined);
+  assert.equal(thought.sources.has(evSecret.id), true);
+  assert.equal(thought.sources.has(evKeep.id), true);
+
+  // Send reply without reply_to; record activity & wake sharing thought.sources.
+  const replyRes = await runTool('local_main__send_message', { room_id: 'main', text: `Replying to ${secretText}` });
+  assert.equal(replyRes.outcome.status, 'success');
+  await runTool('set_activity', { activity: `Thinking about ${secretText}` });
+  const wakeAt = new Date(Date.now() + 60 * 60 * 1000).toISOString();
+  const wakeRes = await runTool('schedule_activity', { title: `Follow up on ${secretText}`, kind: 'commitment', at: wakeAt });
+  assert.ok(wakeRes.id || wakeRes.wake?.id);
+
+  // 2. Truncated (>12,000 chars) list_messages also registers event_ids into thought.sources.
+  thought = makeThought(store);
+  const truncated = await runTool('local_main__list_messages', { room_id: 'other', limit: 50 });
+  assert.equal(truncated.truncated, true);
+  assert.equal(thought.sources.has(evOtherFirst.id), true);
+
+  // 3. Cross-app call.apps.query populates thought.sources; apps.action & apps.perform reject readOnly without executing/storing result.
+  thought = makeThought(store);
+  const queried = await runTool('probe_query', { room_id: 'main' });
+  assert.ok(Array.isArray(queried.messages));
+  assert.equal(thought.sources.has(evSecret.id), true);
+
+  const actionsBefore = store.db.prepare('SELECT id FROM actions').all().length;
+  await assert.rejects(() => runTool('probe_action', {}), /read-only/i);
+  assert.equal(store.db.prepare('SELECT id FROM actions').all().length, actionsBefore);
+
+  const performRes = await runTool('probe_perform', {});
+  assert.equal(performRes.outcome.status, 'failed');
+  assert.match(JSON.stringify(performRes.outcome.result), /read-only/i);
+  assert.equal(JSON.stringify(performRes).includes(secretText), false);
+
+  // 4. Forgetting evSecret cascades to activity, wake, reply action, and local-chat outgoing cache while leaving evKeep intact.
+  store.forget(evSecret.id);
+  assert.equal(store.setting<string>('activity', ''), '');
+  assert.equal(JSON.stringify(store.db.prepare('SELECT * FROM wakes').all()).includes(secretText), false);
+  assert.equal(JSON.stringify(store.db.prepare('SELECT * FROM actions').all()).includes(secretText), false);
+  assert.equal(JSON.stringify(store.setting<LocalChatMessage[]>('app:local_main:messages', [])).includes(secretText), false);
+  assert.equal(store.event(evKeep.id)?.text, keepText);
+});

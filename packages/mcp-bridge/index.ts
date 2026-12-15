@@ -205,6 +205,14 @@ function assertValidMcpCallResult(rawResult: unknown): Record<string, unknown> &
   if (!isPlainObject(rawResult) || !Array.isArray(rawResult.content)) {
     throw new Error('MCP server returned a malformed tools/call result (expected an object with a content array).');
   }
+  if (rawResult.isError !== undefined && typeof rawResult.isError !== 'boolean') {
+    throw new Error('MCP server returned a malformed tools/call result (isError must be a boolean).');
+  }
+  for (const block of rawResult.content) {
+    if (!isPlainObject(block) || typeof block.type !== 'string' || block.type.length === 0) {
+      throw new Error('MCP server returned a malformed tools/call result (each content entry must be an object with a non-empty type).');
+    }
+  }
   return rawResult as Record<string, unknown> & { content: unknown[] };
 }
 
@@ -553,13 +561,30 @@ function unwrapJsonRpcResponse(response: JsonRpcResponse, expectedId: number, se
   if (!isPlainObject(response)) {
     throw new Error('MCP server returned a non-object JSON-RPC response.');
   }
+  if (response.jsonrpc !== '2.0') {
+    throw new Error('MCP server returned a JSON-RPC response without jsonrpc "2.0".');
+  }
   if (response.id !== expectedId) {
     throw new Error(`MCP server returned mismatched JSON-RPC id (expected ${expectedId}).`);
   }
-  if (response.error !== undefined && response.error !== null) {
-    const errObj = isPlainObject(response.error) ? response.error : { code: -32603, message: String(response.error) };
-    const code = typeof errObj.code === 'number' && Number.isFinite(errObj.code) ? errObj.code : -32603;
-    const rawMsg = typeof errObj.message === 'string' && errObj.message.trim() ? errObj.message : `JSON-RPC error ${code}`;
+  const hasError = response.error !== undefined && response.error !== null;
+  const hasResult = Object.hasOwn(response, 'result') && response.result !== undefined;
+  if (hasError && hasResult) {
+    throw new Error('Malformed JSON-RPC response: contains both result and error.');
+  }
+  if (hasError) {
+    if (
+      !isPlainObject(response.error)
+      || typeof response.error.code !== 'number'
+      || !Number.isFinite(response.error.code)
+      || typeof response.error.message !== 'string'
+    ) {
+      throw new Error('Malformed JSON-RPC response: error must be an object with numeric code and string message.');
+    }
+    const errObj = response.error as Record<string, unknown>;
+    const code = errObj.code as number;
+    const message = errObj.message as string;
+    const rawMsg = message.trim() ? message : `JSON-RPC error ${code}`;
     const cleanMsg = scrubSecret(rawMsg, secret);
     const outcome: 'failed' | 'unknown' = DEFINITE_JSONRPC_FAILURE_CODES.has(code) ? 'failed' : 'unknown';
     const detail: Record<string, unknown> = { code, message: cleanMsg };
@@ -568,7 +593,7 @@ function unwrapJsonRpcResponse(response: JsonRpcResponse, expectedId: number, se
     }
     throw new NativeApiError(detail, `MCP JSON-RPC error (${code}): ${cleanMsg}`, outcome);
   }
-  if (!('result' in response)) {
+  if (!hasResult) {
     throw new Error('Malformed JSON-RPC response: missing result and error.');
   }
   return response.result;
@@ -1798,7 +1823,9 @@ function formatMcpCallResult(
 
   let structuredContent: unknown;
   if (valid.structuredContent !== undefined) {
-    const serialized = scrubSecret(JSON.stringify(valid.structuredContent), secret, MAX_STORED_TEXT_CHARS);
+    // Scrub raw object keys and strings BEFORE JSON.stringify so secrets containing quotes/backslashes cannot evade matching via JSON escaping.
+    const scrubbedStructured = scrubSecretValue(valid.structuredContent, secret);
+    const serialized = scrubSecret(JSON.stringify(scrubbedStructured), secret, MAX_STORED_TEXT_CHARS);
     if (!text) {
       totalChars = serialized.length;
       if (serialized.length > maxTextChars) {

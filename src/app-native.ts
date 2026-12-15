@@ -272,6 +272,7 @@ export function bindNativeCatalog(options: BindNativeCatalogOptions): BoundNativ
           if (entry.definition.readOnly) {
             const queried = await runtime.query(entry.toolName, validated, signal);
             if (entry.definition.recordResult === false) {
+              runtime.citeEventIds(instanceId, account, queried);
               const serialized = JSON.stringify({ result: queried });
               if (serialized.length > 12_000) {
                 const preview = (JSON.stringify(queried) ?? 'null').slice(0, 12_000);

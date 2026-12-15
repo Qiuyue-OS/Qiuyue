@@ -2865,3 +2865,133 @@ test('MCP bridge blocks mismatched-id echo, secret nextCursor, legacy cached_too
   assert.equal(JSON.stringify(store.db.prepare('SELECT * FROM actions').all()).includes(secretToken), false);
   assert.equal(JSON.stringify(store.db.prepare('SELECT * FROM events').all()).includes(secretToken), false);
 });
+
+test('contradictory MCP envelopes stay unknown and quoted secrets in structuredContent are scrubbed before JSON serialization', async t => {
+  const quotedSecret = 'sk-quoted-"a\\b"-9999-token';
+  const dispatches = new Map<string, number>();
+
+  const server = http.createServer(async (req, res) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(Buffer.from(chunk));
+    const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    if (body.method === 'initialize') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ jsonrpc: '2.0', id: body.id, result: { protocolVersion: '2025-03-26', capabilities: {} } }));
+      return;
+    }
+    if (body.method === 'notifications/initialized') {
+      res.writeHead(202);
+      res.end();
+      return;
+    }
+    if (body.method === 'tools/call') {
+      const name = String(body.params?.name ?? '');
+      dispatches.set(name, (dispatches.get(name) ?? 0) + 1);
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      const rawEnvelopes: Record<string, unknown> = {
+        both_result_and_error: { jsonrpc: '2.0', id: body.id, result: { content: [] }, error: { code: -32602, message: 'invalid' } },
+        bad_version: { jsonrpc: '1.0', id: body.id, result: { content: [] } },
+        string_is_error: { jsonrpc: '2.0', id: body.id, result: { content: [], isError: 'true' } },
+        null_block: { jsonrpc: '2.0', id: body.id, result: { content: [null] } },
+        empty_block: { jsonrpc: '2.0', id: body.id, result: { content: [{}] } },
+        bad_error_shape: { jsonrpc: '2.0', id: body.id, error: 'not-an-object' },
+        missing_error_msg: { jsonrpc: '2.0', id: body.id, error: { code: -32602 } },
+        definite_reject: { jsonrpc: '2.0', id: body.id, error: { code: -32602, message: 'bad params' } },
+        quoted_write: { jsonrpc: '2.0', id: body.id, result: { content: [], structuredContent: { token: quotedSecret, nested: { [quotedSecret]: true } } } },
+        quoted_read: { jsonrpc: '2.0', id: body.id, result: { content: [], structuredContent: { token: quotedSecret } } },
+      };
+      res.end(JSON.stringify(rawEnvelopes[name] ?? { jsonrpc: '2.0', id: body.id, result: { content: [] } }));
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const port = (server.address() as { port: number }).port;
+  t.after(async () => { await new Promise<void>(resolve => server.close(() => resolve())); });
+
+  const dir = makeTempDir(t, 'qiuyue-mcp-r3-');
+  const appsDir = join(dir, 'apps');
+  await installMcpBridgeBundle(appsDir);
+  const store = new Store(':memory:');
+  t.after(() => store.close());
+
+  const cfg = makeAppTestConfig({
+    appsDirectory: appsDir,
+    appsDataDirectory: join(dir, 'data'),
+    apps: {
+      mcp_r3: {
+        app: 'mcp-bridge',
+        enabled: true,
+        settings: {
+          transport: 'http',
+          endpoint: `http://127.0.0.1:${port}/mcp`,
+          allowLocalEndpoint: true,
+          apiKeyEnv: 'MCP_R3_SECRET',
+          readOnlyTools: ['quoted_read'],
+          timeoutMs: 5_000,
+        },
+      },
+    },
+  });
+  const host = new AppHost();
+  const mgr = new AppManager({
+    config: cfg,
+    registry: new AppRegistry({ appsDirectory: appsDir }),
+    host,
+    store,
+    credential: name => (name === 'MCP_R3_SECRET' ? quotedSecret : undefined),
+  });
+  await mgr.start();
+  t.after(async () => { await mgr.stop(); });
+
+  let currentThought = makeThought(store);
+  const tools = createTools(cfg as any, store, () => currentThought, undefined, asToolsHost(host));
+  const callTool = tools.current().find(item => item.name === 'mcp_r3__call_tool')!;
+
+  // Contradictory/malformed envelopes -> unknown and NOT re-dispatched without shared trigger.
+  for (const name of [
+    'both_result_and_error',
+    'bad_version',
+    'string_is_error',
+    'null_block',
+    'empty_block',
+    'bad_error_shape',
+    'missing_error_msg',
+  ]) {
+    currentThought = makeThought(store);
+    const first = jsonOf(await callTool.execute(`c1_${name}`, { name, arguments: { x: 1 } }));
+    assert.equal(first.outcome, 'unknown', `expected ${name} to be unknown, got ${JSON.stringify(first)}`);
+    assert.equal(dispatches.get(name), 1);
+
+    currentThought = makeThought(store);
+    const second = jsonOf(await callTool.execute(`c2_${name}`, { name, arguments: { x: 1 } }));
+    assert.equal(second.outcome, 'unknown');
+    assert.equal(second.reused, true);
+    assert.equal(dispatches.get(name), 1);
+  }
+
+  // Clean -32602 JSON-RPC error still classifies as definite failed.
+  currentThought = makeThought(store);
+  const rejected = jsonOf(await callTool.execute('c_reject', { name: 'definite_reject', arguments: {} }));
+  assert.equal(rejected.outcome, 'failed');
+
+  // Quoted secret in structuredContent is scrubbed on both write and read-only paths.
+  currentThought = makeThought(store);
+  const qWrite = jsonOf(await callTool.execute('c_qw', { name: 'quoted_write', arguments: {} }));
+  assert.equal(qWrite.outcome, 'success');
+  currentThought = makeThought(store);
+  const qRead = jsonOf(await callTool.execute('c_qr', { name: 'quoted_read', arguments: {} }));
+  const escaped = JSON.stringify(quotedSecret).slice(1, -1);
+  for (const [label, blob] of Object.entries({
+    qWrite: JSON.stringify(qWrite),
+    qRead: JSON.stringify(qRead),
+    actions: JSON.stringify(store.db.prepare('SELECT * FROM actions').all()),
+    events: JSON.stringify(store.db.prepare('SELECT * FROM events').all()),
+  })) {
+    assert.equal(blob.includes(quotedSecret), false, `${label} leaked raw quoted secret`);
+    assert.equal(blob.includes(escaped), false, `${label} leaked JSON-escaped quoted secret`);
+    assert.ok(blob.includes('<REDACTED>'), `${label} should contain <REDACTED>`);
+  }
+});
