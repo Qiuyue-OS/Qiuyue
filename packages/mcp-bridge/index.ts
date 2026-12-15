@@ -159,10 +159,87 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-function scrubSecret(message: string, secret: string | undefined, maxChars = 400): string {
+const MIN_SCRUB_SECRET_LENGTH = 4;
+
+function normalizedSecret(secret: string | undefined): string | undefined {
   const trimmed = secret?.trim();
-  const clean = trimmed && trimmed.length >= 4 ? message.replaceAll(trimmed, '<REDACTED>') : message;
+  return trimmed && trimmed.length >= MIN_SCRUB_SECRET_LENGTH ? trimmed : undefined;
+}
+
+function scrubSecret(message: string, secret: string | undefined, maxChars = 400): string {
+  const needle = normalizedSecret(secret);
+  const clean = needle ? message.replaceAll(needle, '<REDACTED>') : message;
   return clean.length > maxChars ? `${clean.slice(0, maxChars)}…` : clean;
+}
+
+function containsSecret(value: string, secret: string | undefined): boolean {
+  const needle = normalizedSecret(secret);
+  return needle !== undefined && value.includes(needle);
+}
+
+function containsSecretValue(value: unknown, secret: string | undefined, seen = new Set<object>()): boolean {
+  const needle = normalizedSecret(secret);
+  if (needle === undefined || value === undefined || value === null) return false;
+  if (typeof value === 'string') return value.includes(needle);
+  if (typeof value !== 'object') return false;
+  if (seen.has(value)) return false;
+  seen.add(value);
+  const maybeToJson = (value as { toJSON?: unknown }).toJSON;
+  if (typeof maybeToJson === 'function') {
+    try {
+      if (containsSecretValue(maybeToJson.call(value), needle, seen)) return true;
+    } catch {
+      // Ignore toJSON errors and continue inspecting enumerable own entries below.
+    }
+  }
+  if (Array.isArray(value)) {
+    return value.some(item => containsSecretValue(item, needle, seen));
+  }
+  for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
+    if (key.includes(needle) || containsSecretValue(item, needle, seen)) return true;
+  }
+  return false;
+}
+
+function assertValidMcpCallResult(rawResult: unknown): Record<string, unknown> & { content: unknown[] } {
+  if (!isPlainObject(rawResult) || !Array.isArray(rawResult.content)) {
+    throw new Error('MCP server returned a malformed tools/call result (expected an object with a content array).');
+  }
+  return rawResult as Record<string, unknown> & { content: unknown[] };
+}
+
+function rethrowScrubbedError(error: unknown, secret: string | undefined): never {
+  const needle = normalizedSecret(secret);
+  if (!needle) throw error;
+  const rawMessage = errorText(error);
+  const hasSecretInMessage = rawMessage.includes(needle);
+  if (isActionNotDispatched(error)) {
+    if (hasSecretInMessage) {
+      throw new ActionNotDispatchedError(scrubSecret(rawMessage, needle));
+    }
+    throw error;
+  }
+  if (isNativeApiError(error)) {
+    const hasSecretInResponse = containsSecretValue(error.response, needle);
+    if (hasSecretInMessage || hasSecretInResponse) {
+      let outcome: 'failed' | 'unknown' = 'unknown';
+      try {
+        if (error.definitelyFailed() === true) outcome = 'failed';
+      } catch {
+        outcome = 'unknown';
+      }
+      throw new NativeApiError(
+        hasSecretInResponse ? scrubSecretValue(error.response, needle) : error.response,
+        hasSecretInMessage ? scrubSecret(rawMessage, needle) : rawMessage,
+        outcome,
+      );
+    }
+    throw error;
+  }
+  if (hasSecretInMessage) {
+    throw new Error(scrubSecret(rawMessage, needle));
+  }
+  throw error;
 }
 
 function parseIpv6Groups(address: string): number[] | undefined {
@@ -477,7 +554,7 @@ function unwrapJsonRpcResponse(response: JsonRpcResponse, expectedId: number, se
     throw new Error('MCP server returned a non-object JSON-RPC response.');
   }
   if (response.id !== expectedId) {
-    throw new Error(`MCP server returned mismatched JSON-RPC id (expected ${expectedId}, got ${String(response.id)}).`);
+    throw new Error(`MCP server returned mismatched JSON-RPC id (expected ${expectedId}).`);
   }
   if (response.error !== undefined && response.error !== null) {
     const errObj = isPlainObject(response.error) ? response.error : { code: -32603, message: String(response.error) };
@@ -1546,8 +1623,11 @@ export class McpClient {
       await this.ensureInitialized(signal);
     } catch (error) {
       // Handshake failed before tools/call was ever sent -> definite pre-dispatch failure (ADR-0008).
-      if (isActionNotDispatched(error)) throw error;
-      throw new ActionNotDispatchedError(`MCP initialize failed before calling "${name}": ${errorText(error)}`);
+      if (isActionNotDispatched(error)) rethrowScrubbedError(error, this.readSecret());
+      const secret = this.readSecret();
+      throw new ActionNotDispatchedError(
+        `MCP initialize failed before calling "${scrubSecret(name, secret, 512)}": ${scrubSecret(errorText(error), secret)}`,
+      );
     }
     try {
       return await this.transport.request('tools/call', { name, arguments: args }, signal);
@@ -1584,6 +1664,9 @@ export class McpClient {
       }))
       .filter(item => item.uri);
     const nextCursor = typeof result.nextCursor === 'string' && result.nextCursor.trim() ? result.nextCursor : null;
+    if (nextCursor && containsSecret(nextCursor, secret)) {
+      throw new Error('MCP server returned a nextCursor containing a configured credential; refusing to expose it.');
+    }
     return { resources, nextCursor };
   }
 
@@ -1705,31 +1788,17 @@ function formatMcpCallResult(
   maxTextChars: number,
   sourceIdForNote?: string,
 ): FormattedMcpContent {
-  if (!isPlainObject(rawResult)) {
-    const rawStr = scrubSecret(String(rawResult ?? ''), secret, MAX_STORED_TEXT_CHARS);
-    const truncated = rawStr.length > maxTextChars;
-    const text = truncated ? rawStr.slice(0, maxTextChars) : rawStr;
-    return {
-      isError: false,
-      text,
-      content: text ? [{ type: 'text', text }] : [],
-      truncated,
-      totalChars: rawStr.length,
-      ...(truncated && sourceIdForNote
-        ? { note: `Output truncated to ${maxTextChars} characters (total ${rawStr.length}). Use read_event with id "${sourceIdForNote}" and offset to read more.` }
-        : {}),
-    };
-  }
+  const valid = assertValidMcpCallResult(rawResult);
 
-  const isError = rawResult.isError === true;
-  const sanitized = sanitizeContentBlocks(rawResult.content, secret, maxTextChars);
+  const isError = valid.isError === true;
+  const sanitized = sanitizeContentBlocks(valid.content, secret, maxTextChars);
   let text = sanitized.textParts.join('\n');
   let totalChars = sanitized.totalChars;
   let truncated = sanitized.truncated;
 
   let structuredContent: unknown;
-  if (rawResult.structuredContent !== undefined) {
-    const serialized = scrubSecret(JSON.stringify(rawResult.structuredContent), secret, MAX_STORED_TEXT_CHARS);
+  if (valid.structuredContent !== undefined) {
+    const serialized = scrubSecret(JSON.stringify(valid.structuredContent), secret, MAX_STORED_TEXT_CHARS);
     if (!text) {
       totalChars = serialized.length;
       if (serialized.length > maxTextChars) {
@@ -1891,23 +1960,73 @@ export class McpBridgeService {
     }
   }
 
+  private assertNoSecretInArgs(secret: string | undefined, ...values: unknown[]): void {
+    const needle = normalizedSecret(secret);
+    if (!needle) return;
+    for (const value of values) {
+      if (value === undefined) continue;
+      if (containsSecretValue(value, needle)) {
+        throw new ActionNotDispatchedError(
+          'Refusing to dispatch MCP request whose arguments contain a configured credential.',
+        );
+      }
+      try {
+        const serialized = JSON.stringify(value);
+        if (typeof serialized === 'string' && serialized.includes(needle)) {
+          throw new ActionNotDispatchedError(
+            'Refusing to dispatch MCP request whose arguments contain a configured credential.',
+          );
+        }
+      } catch (error) {
+        if (isActionNotDispatched(error)) throw error;
+      }
+    }
+  }
+
+  private scrubCachedTool(tool: CachedMcpTool, secret: string | undefined): CachedMcpTool {
+    return {
+      name: typeof tool.name === 'string' ? scrubSecret(tool.name, secret, 512) : '',
+      description: typeof tool.description === 'string' ? scrubSecret(tool.description, secret, 4_000) : '',
+      readOnlyHint: tool.readOnlyHint === true,
+      inputSchema: isPlainObject(tool.inputSchema)
+        ? (scrubSecretValue(tool.inputSchema, secret) as Record<string, unknown>)
+        : { type: 'object', properties: {} },
+    };
+  }
+
   private getCachedToolsState(): CachedMcpToolsState | undefined {
     const raw = this.ctx.storage.get<CachedMcpToolsState>('cached_tools');
     if (!raw || !Array.isArray(raw.tools)) return undefined;
-    return raw;
+    const secret = this.readSecret();
+    if (!normalizedSecret(secret) || !containsSecretValue(raw, secret)) return raw;
+    const scrubbed: CachedMcpToolsState = {
+      updatedAt: raw.updatedAt,
+      ...(typeof raw.serverName === 'string' && raw.serverName
+        ? { serverName: scrubSecret(raw.serverName, secret, 512) }
+        : {}),
+      ...(typeof raw.serverVersion === 'string' && raw.serverVersion
+        ? { serverVersion: scrubSecret(raw.serverVersion, secret, 256) }
+        : {}),
+      tools: raw.tools
+        .filter(isPlainObject)
+        .map(tool => this.scrubCachedTool(tool as unknown as CachedMcpTool, secret)),
+    };
+    if (JSON.stringify(scrubbed) !== JSON.stringify(raw) && !this.ctx.signal.aborted) {
+      try {
+        this.ctx.storage.set('cached_tools', scrubbed);
+      } catch {
+        // Ignore best-effort write-back failure when storage is read-only or instance is stopping.
+      }
+    }
+    return scrubbed;
   }
 
   private saveCachedTools(tools: CachedMcpTool[]): CachedMcpToolsState {
     const secret = this.readSecret();
     const info = this.client.getServerInfo();
-    const scrubbedTools: CachedMcpTool[] = tools.slice(0, MAX_CACHED_TOOLS).map(tool => ({
-      name: scrubSecret(tool.name, secret, 512),
-      description: scrubSecret(tool.description, secret, 4_000),
-      readOnlyHint: tool.readOnlyHint === true,
-      inputSchema: isPlainObject(tool.inputSchema)
-        ? (scrubSecretValue(tool.inputSchema, secret) as Record<string, unknown>)
-        : { type: 'object', properties: {} },
-    }));
+    const scrubbedTools: CachedMcpTool[] = tools
+      .slice(0, MAX_CACHED_TOOLS)
+      .map(tool => this.scrubCachedTool(tool, secret));
     const state: CachedMcpToolsState = {
       updatedAt: Date.now(),
       ...(info.name ? { serverName: scrubSecret(info.name, secret, 512) } : {}),
@@ -1920,7 +2039,27 @@ export class McpBridgeService {
 
   private getRecentCalls(): RecentMcpCall[] {
     const raw = this.ctx.storage.get<RecentMcpCall[]>('recent_calls', []);
-    return Array.isArray(raw) ? raw : [];
+    if (!Array.isArray(raw)) return [];
+    const secret = this.readSecret();
+    if (!normalizedSecret(secret) || !containsSecretValue(raw, secret)) return raw;
+    const scrubbed = raw.map(entry => {
+      if (!isPlainObject(entry)) return entry;
+      const item = entry as RecentMcpCall;
+      return {
+        ...item,
+        tool: typeof item.tool === 'string' ? scrubSecret(item.tool, secret, 512) : '',
+        ...(typeof item.preview === 'string' ? { preview: scrubSecret(item.preview, secret, 200) } : {}),
+        ...(typeof item.error === 'string' ? { error: scrubSecret(item.error, secret, 240) } : {}),
+      };
+    });
+    if (JSON.stringify(scrubbed) !== JSON.stringify(raw) && !this.ctx.signal.aborted) {
+      try {
+        this.ctx.storage.set('recent_calls', scrubbed);
+      } catch {
+        // Ignore best-effort write-back failure when storage is read-only or instance is stopping.
+      }
+    }
+    return scrubbed;
   }
 
   private recordRecentCall(entry: Omit<RecentMcpCall, 'id' | 'at'>): void {
@@ -2017,6 +2156,7 @@ export class McpBridgeService {
   /** Discover remote MCP tools (`tools/list`), apply operator allow/deny filters, and refresh cache in `ctx.storage`. */
   async listTools(args: { refresh?: boolean } = {}, call: AppCall) {
     const refresh = args.refresh !== false;
+    const secret = this.readSecret();
     const cached = this.getCachedToolsState();
     let state: CachedMcpToolsState;
     let usedCache = false;
@@ -2025,11 +2165,15 @@ export class McpBridgeService {
       state = cached;
       usedCache = true;
     } else {
-      await this.preflightTransport(call.signal);
-      this.consumeQuota();
-      const fetched = await this.client.listTools(call.signal);
-      call.signal.throwIfAborted();
-      state = this.saveCachedTools(fetched);
+      try {
+        await this.preflightTransport(call.signal);
+        this.consumeQuota();
+        const fetched = await this.client.listTools(call.signal);
+        call.signal.throwIfAborted();
+        state = this.saveCachedTools(fetched);
+      } catch (error) {
+        rethrowScrubbedError(error, secret);
+      }
     }
 
     const visible = state.tools
@@ -2059,28 +2203,38 @@ export class McpBridgeService {
     const rawName = typeof args.name === 'string' ? args.name.trim() : '';
     const toolArgs: Record<string, unknown> = isPlainObject(args.arguments) ? args.arguments : {};
     const secret = this.readSecret();
+    this.assertNoSecretInArgs(secret, args.name, args.arguments);
 
     // Confirmed read-only path (ONLY when tool is explicitly allowed AND confirmed read-only).
     if (rawName && this.isRemoteToolAllowed(rawName) && this.isRemoteToolReadOnly(rawName)) {
-      await this.preflightTransport(call.signal);
-      this.consumeQuota();
-      const rawResult = await this.client.callTool(rawName, toolArgs, call.signal);
-      call.signal.throwIfAborted();
+      let rawResult: unknown;
+      let fullFormatted: FormattedMcpContent;
+      let recorded: { sourceId: string };
+      let returned: FormattedMcpContent;
+      try {
+        await this.preflightTransport(call.signal);
+        this.consumeQuota();
+        rawResult = await this.client.callTool(rawName, toolArgs, call.signal);
+        call.signal.throwIfAborted();
 
-      const fullFormatted = formatMcpCallResult(rawResult, secret, MAX_STORED_TEXT_CHARS);
-      const recorded = call.record(
-        'mcp_read',
-        {
-          tool: rawName,
-          arguments: toolArgs,
-          isError: fullFormatted.isError,
-          text: fullFormatted.text,
-          content: fullFormatted.content,
-          ...(fullFormatted.structuredContent !== undefined ? { structuredContent: fullFormatted.structuredContent } : {}),
-        },
-        { origin: 'external' },
-      );
-      const returned = formatMcpCallResult(rawResult, secret, MAX_RETURN_TEXT_CHARS, recorded.sourceId);
+        assertValidMcpCallResult(rawResult);
+        fullFormatted = formatMcpCallResult(rawResult, secret, MAX_STORED_TEXT_CHARS);
+        recorded = call.record(
+          'mcp_read',
+          {
+            tool: rawName,
+            arguments: toolArgs,
+            isError: fullFormatted.isError,
+            text: fullFormatted.text,
+            content: fullFormatted.content,
+            ...(fullFormatted.structuredContent !== undefined ? { structuredContent: fullFormatted.structuredContent } : {}),
+          },
+          { origin: 'external' },
+        );
+        returned = formatMcpCallResult(rawResult, secret, MAX_RETURN_TEXT_CHARS, recorded.sourceId);
+      } catch (error) {
+        rethrowScrubbedError(error, secret);
+      }
 
       this.recordRecentCall({
         tool: rawName,
@@ -2110,26 +2264,31 @@ export class McpBridgeService {
       'mcp_call',
       { tool: rawName, arguments: toolArgs },
       async signal => {
-        // Strict pre-dispatch policy, config, SSRF, and quota gates (throw ActionNotDispatchedError -> 'failed').
-        this.assertRemoteToolAllowed(rawName);
-        if (args.arguments !== undefined && !isPlainObject(args.arguments)) {
-          throw new ActionNotDispatchedError('MCP tool arguments must be a JSON object.');
-        }
-        await this.preflightTransport(signal);
-        this.consumeQuota();
-        if (signal.aborted) {
-          throw new ActionNotDispatchedError('MCP tool call aborted before dispatch.');
-        }
+        try {
+          // Strict pre-dispatch policy, config, SSRF, and quota gates (throw ActionNotDispatchedError -> 'failed').
+          this.assertRemoteToolAllowed(rawName);
+          if (args.arguments !== undefined && !isPlainObject(args.arguments)) {
+            throw new ActionNotDispatchedError('MCP tool arguments must be a JSON object.');
+          }
+          await this.preflightTransport(signal);
+          this.consumeQuota();
+          if (signal.aborted) {
+            throw new ActionNotDispatchedError('MCP tool call aborted before dispatch.');
+          }
 
-        const rawResult = await this.client.callTool(rawName, toolArgs, signal);
-        const fullFormatted = formatMcpCallResult(rawResult, secret, MAX_STORED_TEXT_CHARS);
-        return {
-          tool: rawName,
-          isError: fullFormatted.isError,
-          text: fullFormatted.text,
-          content: fullFormatted.content,
-          ...(fullFormatted.structuredContent !== undefined ? { structuredContent: fullFormatted.structuredContent } : {}),
-        };
+          const rawResult = await this.client.callTool(rawName, toolArgs, signal);
+          assertValidMcpCallResult(rawResult);
+          const fullFormatted = formatMcpCallResult(rawResult, secret, MAX_STORED_TEXT_CHARS);
+          return {
+            tool: rawName,
+            isError: fullFormatted.isError,
+            text: fullFormatted.text,
+            content: fullFormatted.content,
+            ...(fullFormatted.structuredContent !== undefined ? { structuredContent: fullFormatted.structuredContent } : {}),
+          };
+        } catch (error) {
+          rethrowScrubbedError(error, secret);
+        }
       },
     );
 
@@ -2146,13 +2305,16 @@ export class McpBridgeService {
         error: errSummary,
       });
 
+      const scrubbedError = containsSecretValue(outcome.result, secret)
+        ? scrubSecretValue(outcome.result, secret)
+        : outcome.result;
       return {
         tool: rawName,
         readOnly: false,
         actionId: outcome.id,
         outcome: outcome.status,
         reused,
-        error: outcome.result,
+        error: scrubbedError,
         warning: outcome.status === 'unknown'
           ? 'The remote MCP tool outcome is unknown (timeout, disconnect, or parse failure after dispatch). Do not blindly retry; verify remote state first (ADR-0008).'
           : 'The remote MCP tool call failed before completing.',
@@ -2217,37 +2379,51 @@ export class McpBridgeService {
 
   /** List read-only resources from the remote MCP server (`resources/list`). */
   async listResources(args: { cursor?: string } = {}, call: AppCall) {
-    await this.preflightTransport(call.signal);
-    this.consumeQuota();
-    const cursor = typeof args.cursor === 'string' && args.cursor.trim() ? args.cursor.trim() : undefined;
-    const result = await this.client.listResources(cursor, call.signal);
-    call.signal.throwIfAborted();
-    return result;
+    const secret = this.readSecret();
+    this.assertNoSecretInArgs(secret, args.cursor);
+    try {
+      await this.preflightTransport(call.signal);
+      this.consumeQuota();
+      const cursor = typeof args.cursor === 'string' && args.cursor.trim() ? args.cursor.trim() : undefined;
+      const result = await this.client.listResources(cursor, call.signal);
+      call.signal.throwIfAborted();
+      return result;
+    } catch (error) {
+      rethrowScrubbedError(error, secret);
+    }
   }
 
   /** Read a remote MCP resource (`resources/read`) and persist provenance via `call.record('mcp_resource', ...)`. */
   async readResource(args: { uri: string }, call: AppCall) {
+    const secret = this.readSecret();
+    this.assertNoSecretInArgs(secret, args.uri);
     const uri = typeof args.uri === 'string' ? args.uri.trim() : '';
     if (!uri) {
       throw new ActionNotDispatchedError('Resource uri must not be empty.');
     }
-    await this.preflightTransport(call.signal);
-    this.consumeQuota();
-    const rawResult = await this.client.readResource(uri, call.signal);
-    call.signal.throwIfAborted();
+    let fullFormatted: ReturnType<typeof formatMcpResourceResult>;
+    let recorded: { sourceId: string };
+    let returned: ReturnType<typeof formatMcpResourceResult>;
+    try {
+      await this.preflightTransport(call.signal);
+      this.consumeQuota();
+      const rawResult = await this.client.readResource(uri, call.signal);
+      call.signal.throwIfAborted();
 
-    const secret = this.readSecret();
-    const fullFormatted = formatMcpResourceResult(uri, rawResult, secret, MAX_STORED_TEXT_CHARS);
-    const recorded = call.record(
-      'mcp_resource',
-      {
-        uri: fullFormatted.uri,
-        contents: fullFormatted.contents,
-        text: fullFormatted.text,
-      },
-      { origin: 'external' },
-    );
-    const returned = formatMcpResourceResult(uri, rawResult, secret, MAX_RETURN_TEXT_CHARS, recorded.sourceId);
+      fullFormatted = formatMcpResourceResult(uri, rawResult, secret, MAX_STORED_TEXT_CHARS);
+      recorded = call.record(
+        'mcp_resource',
+        {
+          uri: fullFormatted.uri,
+          contents: fullFormatted.contents,
+          text: fullFormatted.text,
+        },
+        { origin: 'external' },
+      );
+      returned = formatMcpResourceResult(uri, rawResult, secret, MAX_RETURN_TEXT_CHARS, recorded.sourceId);
+    } catch (error) {
+      rethrowScrubbedError(error, secret);
+    }
 
     this.recordRecentCall({
       tool: `resource:${fullFormatted.uri}`,

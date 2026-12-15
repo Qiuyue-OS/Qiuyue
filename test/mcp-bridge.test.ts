@@ -2439,7 +2439,7 @@ test('MCP metadata, cached_tools, embedded resource URIs, and resource endpoints
   const listed = await run('mcp_h7__list_tools', {});
   const called = await run('mcp_h7__call_tool', { name: 'fetch_doc', arguments: {} });
   const resList = await run('mcp_h7__list_resources', {});
-  const resRead = await run('mcp_h7__read_resource', { uri: `memo://doc/${secretToken}` });
+  const resRead = await run('mcp_h7__read_resource', { uri: 'memo://doc/public' });
 
   const cached = store.setting('app:mcp_h7:cached_tools');
   const recent = store.setting('app:mcp_h7:recent_calls');
@@ -2567,4 +2567,301 @@ test('slow DNS resolution exceeding timeoutMs aborts promptly as failed pre-disp
   assert.equal(store.actionById(rpcRes.actionId)?.status, 'failed');
   assert.ok(rpcElapsed < 3_000, `Expected postJsonRpc DNS timeout near 1000ms, took ${rpcElapsed}ms`);
   assert.equal(toolCallHits, 0);
+});
+
+test('malformed tools/call results record unknown and block un-triggered repeats, while empty content: [] succeeds (H6, ADR-0008)', async t => {
+  const dispatches = new Map<string, number>();
+  const payloads: Record<string, unknown> = {
+    res_null: null,
+    res_empty_obj: {},
+    res_primitive: 'ok',
+    res_array: [],
+    res_missing_content: { structuredContent: { ok: true } },
+    res_empty_content: { content: [] },
+    ro_null: null,
+    ro_empty_obj: {},
+  };
+
+  const server = http.createServer(async (req, res) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(Buffer.from(chunk));
+    const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    if (body.method === 'initialize') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ jsonrpc: '2.0', id: body.id, result: { protocolVersion: '2025-03-26', capabilities: {} } }));
+      return;
+    }
+    if (body.method === 'notifications/initialized') {
+      res.writeHead(202);
+      res.end();
+      return;
+    }
+    if (body.method === 'tools/call') {
+      const name = String(body.params?.name ?? '');
+      dispatches.set(name, (dispatches.get(name) ?? 0) + 1);
+      if (name in payloads) {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ jsonrpc: '2.0', id: body.id, result: payloads[name] }));
+        return;
+      }
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const port = (server.address() as { port: number }).port;
+  t.after(async () => { await new Promise<void>(resolve => server.close(() => resolve())); });
+
+  const dir = makeTempDir(t, 'qiuyue-mcp-h6-shape-');
+  const appsDir = join(dir, 'apps');
+  await installMcpBridgeBundle(appsDir);
+  const store = new Store(':memory:');
+  t.after(() => store.close());
+
+  const cfg = makeAppTestConfig({
+    appsDirectory: appsDir,
+    appsDataDirectory: join(dir, 'data'),
+    apps: {
+      mcp_h6_shape: {
+        app: 'mcp-bridge',
+        enabled: true,
+        settings: {
+          transport: 'http',
+          endpoint: `http://127.0.0.1:${port}/mcp`,
+          allowLocalEndpoint: true,
+          readOnlyTools: ['ro_null', 'ro_empty_obj'],
+          timeoutMs: 5_000,
+        },
+      },
+    },
+  });
+  const host = new AppHost();
+  const mgr = new AppManager({ config: cfg, registry: new AppRegistry({ appsDirectory: appsDir }), host, store });
+  await mgr.start();
+  t.after(async () => { await mgr.stop(); });
+
+  // Return a fresh ThoughtContext with distinct empty triggers on every call (no shared trigger).
+  let currentThought = makeThought(store);
+  const tools = createTools(cfg as any, store, () => currentThought, undefined, asToolsHost(host));
+  const callTool = tools.current().find(item => item.name === 'mcp_h6_shape__call_tool')!;
+
+  for (const name of ['res_null', 'res_empty_obj', 'res_primitive', 'res_array', 'res_missing_content']) {
+    currentThought = makeThought(store);
+    const first = jsonOf(await callTool.execute(`c1_${name}`, { name, arguments: { k: 1 } }));
+    assert.equal(first.outcome, 'unknown', `expected ${name} to record unknown, got ${JSON.stringify(first)}`);
+    assert.equal(first.reused, false);
+    assert.equal(store.actionById(first.actionId)?.status, 'unknown');
+    assert.equal(dispatches.get(name), 1);
+
+    // Repeat with no shared trigger -> must reuse unknown outcome and NOT re-dispatch.
+    currentThought = makeThought(store);
+    const second = jsonOf(await callTool.execute(`c2_${name}`, { name, arguments: { k: 1 } }));
+    assert.equal(second.outcome, 'unknown');
+    assert.equal(second.reused, true);
+    assert.equal(second.actionId, first.actionId);
+    assert.equal(dispatches.get(name), 1, `${name} must not re-dispatch without resolving unknown outcome`);
+  }
+
+  // Valid empty content array still records success.
+  currentThought = makeThought(store);
+  const emptyOk = jsonOf(await callTool.execute('c_empty_ok', { name: 'res_empty_content', arguments: {} }));
+  assert.equal(emptyOk.outcome, 'success');
+  assert.equal(emptyOk.text, '');
+  assert.deepEqual(emptyOk.content, []);
+  assert.equal(store.actionById(emptyOk.actionId)?.status, 'success');
+  assert.equal(dispatches.get('res_empty_content'), 1);
+
+  // Read-only malformed results also reject cleanly with a plain Error (not ActionNotDispatchedError) and record no mcp_read event.
+  const eventsBeforeRo = store.db.prepare('SELECT id FROM events').all().length;
+  for (const name of ['ro_null', 'ro_empty_obj']) {
+    await assert.rejects(
+      () => callTool.execute(`ro_${name}`, { name, arguments: {} }),
+      err => err instanceof Error && !isActionNotDispatched(err) && /malformed tools\/call result/i.test(err.message),
+    );
+  }
+  assert.equal(store.db.prepare('SELECT id FROM events').all().length, eventsBeforeRo);
+});
+
+test('MCP bridge blocks mismatched-id echo, secret nextCursor, legacy cached_tools/recent_calls, and outgoing secret arguments (H7)', async t => {
+  const secretToken = 'sk-mcp-r2-secret-1a2b3c4d5e6f';
+  let requestCount = 0;
+
+  const server = http.createServer(async (req, res) => {
+    requestCount++;
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(Buffer.from(chunk));
+    const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    if (body.method === 'initialize') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ jsonrpc: '2.0', id: body.id, result: { protocolVersion: '2025-03-26', capabilities: { tools: {}, resources: {} } } }));
+      return;
+    }
+    if (body.method === 'notifications/initialized') {
+      res.writeHead(202);
+      res.end();
+      return;
+    }
+    if (body.method === 'tools/call' && body.params?.name === 'mismatch_id') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ jsonrpc: '2.0', id: `echo-${secretToken}`, result: { content: [] } }));
+      return;
+    }
+    if (body.method === 'resources/list') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({
+        jsonrpc: '2.0',
+        id: body.id,
+        result: {
+          resources: [{ uri: 'memo://doc/safe', name: 'Safe Doc' }],
+          nextCursor: `cursor-${secretToken}`,
+        },
+      }));
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const port = (server.address() as { port: number }).port;
+  t.after(async () => { await new Promise<void>(resolve => server.close(() => resolve())); });
+
+  const dir = makeTempDir(t, 'qiuyue-mcp-h7-r2-');
+  const appsDir = join(dir, 'apps');
+  await installMcpBridgeBundle(appsDir);
+  const store = new Store(':memory:');
+  t.after(() => store.close());
+
+  const cfg = makeAppTestConfig({
+    appsDirectory: appsDir,
+    appsDataDirectory: join(dir, 'data'),
+    apps: {
+      mcp_h7_r2: {
+        app: 'mcp-bridge',
+        enabled: true,
+        settings: {
+          transport: 'http',
+          endpoint: `http://127.0.0.1:${port}/mcp`,
+          allowLocalEndpoint: true,
+          apiKeyEnv: 'MCP_H7_R2_SECRET',
+          readOnlyTools: ['ro_search'],
+          timeoutMs: 5_000,
+        },
+      },
+    },
+  });
+  const host = new AppHost();
+  const mgr = new AppManager({
+    config: cfg,
+    registry: new AppRegistry({ appsDirectory: appsDir }),
+    host,
+    store,
+    credential: name => (name === 'MCP_H7_R2_SECRET' ? secretToken : undefined),
+  });
+  await mgr.start();
+  t.after(async () => { await mgr.stop(); });
+
+  const thought = makeThought(store);
+  const tools = createTools(cfg as any, store, () => thought, undefined, asToolsHost(host));
+  const toolByName = (name: string) => {
+    const found = tools.current().find(item => item.name === name);
+    assert.ok(found, `expected tool ${name}`);
+    return found;
+  };
+
+  // 1. Outgoing arguments containing the configured secret are rejected BEFORE dispatch, ledger, or events.
+  const forbiddenCalls: [string, Record<string, unknown>][] = [
+    ['mcp_h7_r2__call_tool', { name: 'write_op', arguments: { note: `Bearer ${secretToken}` } }],
+    ['mcp_h7_r2__call_tool', { name: 'write_op', arguments: { nested: { [`k_${secretToken}`]: 'v' } } }],
+    ['mcp_h7_r2__call_tool', { name: `tool_${secretToken}`, arguments: {} }],
+    ['mcp_h7_r2__call_tool', { name: 'ro_search', arguments: { q: secretToken } }],
+    ['mcp_h7_r2__read_resource', { uri: `memo://doc/${secretToken}` }],
+    ['mcp_h7_r2__list_resources', { cursor: `cur-${secretToken}` }],
+  ];
+  for (const [toolName, args] of forbiddenCalls) {
+    await assert.rejects(
+      () => toolByName(toolName).execute(`forbid_${toolName}`, args),
+      err => isActionNotDispatched(err) && /configured credential/i.test(err.message) && !err.message.includes(secretToken),
+      `expected ${toolName} with secret arg to be rejected pre-dispatch without leaking secret`,
+    );
+  }
+  assert.equal(requestCount, 0, 'transport must never be called when outgoing arguments contain the secret');
+  assert.equal(store.queryActions({ kindPrefix: 'app:mcp_h7_r2:' }).length, 0);
+  assert.equal(store.db.prepare('SELECT id FROM events').all().length, 0);
+  assert.deepEqual(store.setting('app:mcp_h7_r2:recent_calls', []), []);
+
+  // 2. Pre-seeded legacy un-scrubbed cached_tools is scrubbed on list_tools({ refresh: false }) and persisted back.
+  const legacyTimestamp = 1_700_000_000_000;
+  const seedLegacyCache = () => {
+    store.setSetting('app:mcp_h7_r2:cached_tools', {
+      updatedAt: legacyTimestamp,
+      serverName: `legacy-srv-${secretToken}`,
+      serverVersion: `0.1-${secretToken}`,
+      tools: [
+        {
+          name: `legacy_tool_${secretToken}`,
+          description: `Uses ${secretToken}`,
+          readOnlyHint: false,
+          inputSchema: {
+            type: 'object',
+            properties: {
+              [`hdr_${secretToken}`]: { type: 'string', default: secretToken },
+            },
+          },
+        },
+      ],
+    });
+  };
+  seedLegacyCache();
+  const cachedRes = jsonOf(await toolByName('mcp_h7_r2__list_tools').execute('cached_list', { refresh: false }));
+  assert.equal(cachedRes.cached, true);
+  assert.equal(requestCount, 0);
+  const persistedAfterList = store.setting<any>('app:mcp_h7_r2:cached_tools');
+  assert.equal(persistedAfterList.updatedAt, legacyTimestamp);
+  for (const [label, value] of Object.entries({ cachedRes, persistedAfterList })) {
+    const serialized = JSON.stringify(value);
+    assert.equal(serialized.includes(secretToken), false, `${label} must not contain raw secret`);
+    assert.ok(serialized.includes('<REDACTED>'), `${label} should contain <REDACTED>`);
+  }
+
+  // 3. Pre-seeded legacy un-scrubbed cached_tools and recent_calls are scrubbed on manage('view') and persisted back.
+  seedLegacyCache();
+  store.setSetting('app:mcp_h7_r2:recent_calls', [
+    {
+      id: 'rc-legacy-1',
+      tool: `legacy_${secretToken}`,
+      mode: 'read',
+      status: 'failed',
+      at: legacyTimestamp,
+      preview: `prev-${secretToken}`,
+      error: `err-${secretToken}`,
+    },
+  ]);
+  const viewRes = host.manage('mcp_h7_r2', 'view', {});
+  const persistedCacheAfterView = store.setting<any>('app:mcp_h7_r2:cached_tools');
+  const persistedRecentAfterView = store.setting<any>('app:mcp_h7_r2:recent_calls');
+  for (const [label, value] of Object.entries({ viewRes, persistedCacheAfterView, persistedRecentAfterView })) {
+    const serialized = JSON.stringify(value);
+    assert.equal(serialized.includes(secretToken), false, `${label} must not contain raw secret`);
+    assert.ok(serialized.includes('<REDACTED>'), `${label} should contain <REDACTED>`);
+  }
+
+  // 4. Mismatched JSON-RPC id containing the secret leaves zero trace in tool return, action ledger, recent_calls, or view.
+  const mismatchRes = jsonOf(await toolByName('mcp_h7_r2__call_tool').execute('mismatch', { name: 'mismatch_id', arguments: {} }));
+  assert.equal(mismatchRes.outcome, 'unknown');
+  const mismatchAction = store.actionById(mismatchRes.actionId);
+  assert.equal(mismatchAction?.status, 'unknown');
+  const mismatchView = host.manage('mcp_h7_r2', 'view', {});
+  for (const [label, value] of Object.entries({ mismatchRes, mismatchAction, mismatchView })) {
+    assert.equal(JSON.stringify(value).includes(secretToken), false, `${label} must not contain secret echoed in mismatched id`);
+  }
+
+  // 5. resources/list returning nextCursor containing the secret is rejected without exposing it.
+  await assert.rejects(
+    () => toolByName('mcp_h7_r2__list_resources').execute('list_res_secret_cursor', {}),
+    err => err instanceof Error && /nextCursor/i.test(err.message) && !err.message.includes(secretToken),
+  );
+  assert.equal(JSON.stringify(store.db.prepare('SELECT * FROM actions').all()).includes(secretToken), false);
+  assert.equal(JSON.stringify(store.db.prepare('SELECT * FROM events').all()).includes(secretToken), false);
 });

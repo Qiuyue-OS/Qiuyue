@@ -8,6 +8,7 @@ export interface NativeActionDefinition {
   category?: string;
   inputSchema: TSchema;
   readOnly: boolean;
+  recordResult?: boolean;
   stream?: boolean;
   invariants: string[];
   returns?: string;

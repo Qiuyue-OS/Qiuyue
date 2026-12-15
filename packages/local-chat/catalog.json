@@ -114,6 +114,7 @@
       "category": "messages",
       "summary": "List recent messages in a local chat room in chronological order (defaults to settings.defaultRoom).",
       "readOnly": true,
+      "recordResult": false,
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -133,6 +134,9 @@
         },
         "additionalProperties": false
       },
+      "invariants": [
+        "Returns live messages directly from local chat history without recording a duplicate tool event; cite each incoming message's event_id when saving memories."
+      ],
       "examples": [
         {
           "summary": "Read the latest 20 messages from the default local room",

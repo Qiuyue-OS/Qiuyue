@@ -150,6 +150,9 @@ export function bindNativeCatalog(options: BindNativeCatalogOptions): BoundNativ
     if (typeof action.readOnly !== 'boolean') {
       throw new Error(`Catalog operation "${action.name}" in "${instanceId}" must declare boolean readOnly.`);
     }
+    if (action.recordResult !== undefined && typeof action.recordResult !== 'boolean') {
+      throw new Error(`Catalog operation "${action.name}" in "${instanceId}" must declare boolean recordResult when provided.`);
+    }
     actionNames.add(action.name);
   }
 
@@ -180,6 +183,7 @@ export function bindNativeCatalog(options: BindNativeCatalogOptions): BoundNativ
       ...(action.category !== undefined ? { category: action.category } : {}),
       inputSchema: action.inputSchema as TSchema,
       readOnly: action.readOnly,
+      ...(action.recordResult !== undefined ? { recordResult: action.recordResult } : {}),
       ...(action.stream !== undefined ? { stream: action.stream } : {}),
       invariants: action.invariants ? [...action.invariants] : [],
       ...(action.returns !== undefined ? { returns: action.returns } : {}),
@@ -267,6 +271,24 @@ export function bindNativeCatalog(options: BindNativeCatalogOptions): BoundNativ
           const validated = validateNativeCatalogArgs(entry.toolName, entry.schema, args);
           if (entry.definition.readOnly) {
             const queried = await runtime.query(entry.toolName, validated, signal);
+            if (entry.definition.recordResult === false) {
+              const serialized = JSON.stringify({ result: queried });
+              if (serialized.length > 12_000) {
+                const preview = (JSON.stringify(queried) ?? 'null').slice(0, 12_000);
+                return {
+                  content: [{
+                    type: 'text',
+                    text: JSON.stringify({
+                      truncated: true,
+                      preview,
+                      note: 'Result truncated to 12000 characters. Request a smaller limit or narrower filter to read more.',
+                    }),
+                  }],
+                  details: {},
+                };
+              }
+              return { content: [{ type: 'text', text: serialized }], details: {} };
+            }
             const recorded = runtime.record(`app:${instanceId}:${entry.operation}`, queried);
             const serialized = JSON.stringify(recorded);
             if (serialized.length > 12_000) {

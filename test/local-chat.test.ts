@@ -171,6 +171,7 @@ test('local-chat static manifest, catalog, accountIdPattern, settings schema, an
   assert.deepEqual(catalogFromDisk.frequent, LOCAL_CHAT_FREQUENT_OPERATIONS);
   assert.equal(catalogFromDisk.actions[0]!.readOnly, false);
   assert.equal(catalogFromDisk.actions[1]!.readOnly, true);
+  assert.equal(catalogFromDisk.actions[1]!.recordResult, false);
   assert.deepEqual(LOCAL_CHAT_STALE_ACTIONS, ['send_message']);
   assert.deepEqual(LOCAL_CHAT_ENDS_THOUGHT_ACTIONS, ['send_message']);
 
@@ -1169,4 +1170,104 @@ test('local-chat immediately purges forgotten messages from storage on store.for
   assert.equal(afterRestart.length, 1);
   assert.equal(afterRestart[0]!.id, keepIn.messageId);
   assert.ok(!JSON.stringify(afterRestart).includes('DELTA-'));
+});
+
+test('local-chat list_messages skips duplicate tool event recording, exposes canonical event_id, and leaves zero trace after store.forget() (H9, ADR-0003)', async t => {
+  const dir = makeTempDir(t, 'qiuyue-local-h9-');
+  const store = new Store(':memory:');
+  t.after(() => store.close());
+
+  const cfg = makeAppTestConfig({
+    appsDirectory: join(dir, 'apps'),
+    appsDataDirectory: join(dir, 'data'),
+    apps: {
+      local_main: {
+        app: 'local-chat',
+        enabled: true,
+        accountId: 'desk',
+        settings: { defaultRoom: 'main' },
+      },
+    },
+  });
+  const host = new AppHost();
+  const manager = new AppManager({
+    config: cfg,
+    registry: new AppRegistry({ builtins: [createLocalChatRegistration()] }),
+    host,
+    store,
+  });
+  await manager.start();
+  t.after(() => manager.stop());
+
+  const h = bindAppHost(store, host);
+  const secretText = 'Top secret phrase OMEGA-4242';
+  const keepText = 'Ordinary keepable hello';
+
+  const secretIn = host.manage('local_main', 'send', { text: secretText }) as LocalChatManageSendResult;
+  const keepIn = host.manage('local_main', 'send', { text: keepText }) as LocalChatManageSendResult;
+
+  const eventsBefore = allEvents(store);
+  const evSecret = eventsBefore.find(e => e.source?.messageId === secretIn.messageId)!;
+  const evKeep = eventsBefore.find(e => e.source?.messageId === keepIn.messageId)!;
+  assert.ok(evSecret && evKeep);
+
+  const outRes = await h.run('local_main__send_message', { text: 'Kept outgoing note' });
+  assert.equal(outRes.outcome.status, 'success');
+  const outMsgId = outRes.outcome.result.message_id as string;
+
+  const listed = await h.run('local_main__list_messages', { limit: 10 });
+  assert.equal(listed.sourceId, undefined);
+  assert.equal('sourceId' in listed, false);
+  assert.equal(
+    allEvents(store).some(e => e.kind === 'app:local_main:list_messages'),
+    false,
+    'list_messages must not record a duplicate app:local_main:list_messages event',
+  );
+
+  const listedSecret = listed.result.messages.find((m: any) => m.id === secretIn.messageId);
+  const listedKeep = listed.result.messages.find((m: any) => m.id === keepIn.messageId);
+  const listedOut = listed.result.messages.find((m: any) => m.id === outMsgId);
+  assert.ok(listedSecret && listedKeep && listedOut);
+  assert.equal(listedSecret.event_id, evSecret.id);
+  assert.equal(listedKeep.event_id, evKeep.id);
+  assert.equal(listedOut.event_id, undefined);
+
+  const savedMemory = store.writeMemory({
+    kind: 'experience',
+    title: 'Saved from local_main list_messages',
+    content: `User mentioned ${secretText}`,
+    importance: 5,
+    sources: [listedSecret.event_id],
+    subjects: ['local:user:owner'],
+  }, false);
+  assert.ok(store.memory(savedMemory.id));
+
+  store.forget(evSecret.id);
+
+  assert.equal(store.event(evSecret.id), undefined);
+  assert.equal(store.memory(savedMemory.id), undefined);
+  assert.deepEqual(store.search('OMEGA-4242', 10, [], true), []);
+  assert.equal(store.recallableIds().has(savedMemory.id), false);
+
+  const storedMessages = store.setting<LocalChatMessage[]>('app:local_main:messages', []);
+  assert.equal(JSON.stringify(storedMessages).includes('OMEGA-4242'), false);
+  assert.equal(JSON.stringify(allEvents(store)).includes('OMEGA-4242'), false);
+  assert.equal(JSON.stringify(store.db.prepare('SELECT * FROM events').all()).includes('OMEGA-4242'), false);
+  assert.equal(JSON.stringify(store.db.prepare('SELECT * FROM memories').all()).includes('OMEGA-4242'), false);
+  assert.equal(
+    store.db.prepare("SELECT id FROM events WHERE kind = 'app:local_main:list_messages'").all().length,
+    0,
+  );
+
+  // Unrelated message remains intact.
+  assert.equal(store.event(evKeep.id)?.text, keepText);
+  h.thought.generation = store.settings().generation;
+  const listedAfter = await h.run('local_main__list_messages', { limit: 10 });
+  assert.equal(listedAfter.sourceId, undefined);
+  assert.deepEqual(listedAfter.result.messages.map((m: any) => m.id), [keepIn.messageId, outMsgId]);
+  assert.equal(listedAfter.result.messages[0].event_id, evKeep.id);
+  assert.equal(
+    allEvents(store).some(e => e.kind === 'app:local_main:list_messages'),
+    false,
+  );
 });

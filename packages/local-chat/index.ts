@@ -761,24 +761,31 @@ export function createLocalChatApp(): AppDefinition {
             if (typeof limit !== 'number' || !Number.isSafeInteger(limit) || limit < 1 || limit > 200) {
               throw new ActionNotDispatchedError('limit must be an integer between 1 and 200.');
             }
+            const conversation = conversationRef(account, 'private', roomId);
             const all = readMessages().filter(item => item.roomId === roomId);
             const slice = all.slice(-limit);
             return {
               room_id: roomId,
-              conversation: conversationRef(account, 'private', roomId),
+              conversation,
               total: all.length,
-              messages: slice.map(msg => ({
-                id: msg.id,
-                room_id: msg.roomId,
-                direction: msg.direction,
-                sender_id: msg.senderId,
-                sender_name: msg.senderName,
-                text: msg.text,
-                at: msg.at,
-                created_at: new Date(msg.at).toISOString(),
-                ...(msg.replyTo ? { reply_to: msg.replyTo } : {}),
-                ...(msg.media?.length ? { media: msg.media } : {}),
-              })),
+              messages: slice.map(msg => {
+                const canonicalEvent = msg.direction === 'incoming'
+                  ? ctx.history?.messageById?.(conversation, msg.id)
+                  : undefined;
+                return {
+                  id: msg.id,
+                  ...(canonicalEvent ? { event_id: canonicalEvent.id } : {}),
+                  room_id: msg.roomId,
+                  direction: msg.direction,
+                  sender_id: msg.senderId,
+                  sender_name: msg.senderName,
+                  text: msg.text,
+                  at: msg.at,
+                  created_at: new Date(msg.at).toISOString(),
+                  ...(msg.replyTo ? { reply_to: msg.replyTo } : {}),
+                  ...(msg.media?.length ? { media: msg.media } : {}),
+                };
+              }),
             };
           }
 

@@ -205,6 +205,8 @@ export interface AppCatalogAction {
   category?: string;
   summary?: string;
   readOnly: boolean;
+  /** When `false` on a `readOnly` action, return the query result directly without copying it into a separate `events` row (default `true`). */
+  recordResult?: boolean;
   stream?: boolean;
   inputSchema: JsonSchema;
   invariants?: string[];

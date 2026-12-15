@@ -631,6 +631,9 @@ export function validateAppCatalog(value: unknown, label = 'catalog.json'): AppC
         throw new Error(`${label}.actions["${raw.name}"].${key} must be a string.`);
       }
     }
+    if (raw.recordResult !== undefined && typeof raw.recordResult !== 'boolean') {
+      throw new Error(`${label}.actions["${raw.name}"].recordResult must be a boolean.`);
+    }
     if (raw.stream !== undefined && typeof raw.stream !== 'boolean') {
       throw new Error(`${label}.actions["${raw.name}"].stream must be a boolean.`);
     }
