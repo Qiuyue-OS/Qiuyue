@@ -231,7 +231,7 @@ npm run build:apps -- local-chat discord telegram snowluma mcp-bridge
 
 - `source` 记录上游来源信息（`name`、`version`，可选 `license` 与 `url`）。
 - `frequent` 列出预先声明的 bare 操作名；其余操作在支持的模型上按需后置到 `find_tools`（[ADR-0023](adr/0023-load-seldom-used-tools-on-demand.md)）。
-- `actions` 声明每个操作的 `name`、`readOnly`、`inputSchema`（`type: "object"`），以及可选 `category`、`summary`、`stream`、`invariants`、`returns`、`returnsSchema` 与 `examples`。
+- `actions` 声明每个操作的 `name`、`readOnly`、`inputSchema`（`type: "object"`），以及可选 `recordResult`（布尔值，默认 `true`；在 `readOnly` 操作上设为 `false` 可直接返回实时查询结果，不再复制写入独立的 `events` 记录）、`category`、`summary`、`stream`、`invariants`、`returns`、`returnsSchema` 与 `examples`。
 - 离线 `validate` 与 WebUI「接口权限」面板均直接读取 `catalog.json`，无需执行应用代码。
 
 ## 配置、工具命名、权限与凭据
@@ -553,7 +553,7 @@ npm start -- apps reload all --config config.json
 - **`apps packages [--dir <目录>]`**：静态列出 `appsDirectory` 中已安装应用包（合并 `.qiuyue-apps.lock.json` 来源记录与 SHA-256 `integrityOk` 校验结果）及 `packages/` 下全部官方可安装包。
 - **`apps install <来源...> [--dir <目录>] [--allow-missing-catalog]`**：支持从官方包 ID、本地目录、`.tgz`/`.tar.gz` 压缩包（拦截路径穿越与符号链接）或 Git 地址安装一个或多个应用包，并写入 `.qiuyue-apps.lock.json`（权限 `0600`）。
 - **`apps upgrade [ID...|all] [--dir <目录>] [--allow-missing-catalog]`**：按锁文件记录的来源升级指定或全部已安装包（对锁文件之前的官方包自动回退到 `packages/<id>`）。
-- **`apps remove <ID> [--dir <目录>] [--force]`**：删除 `<appsDir>/<ID>/` 下的包代码并更新锁文件（若 `config.json` 中仍有已启用实例引用该应用，未传 `--force` 时会拒绝卸载）；绝不删除 `data/apps/<instanceId>/` 或 SQLite 历史。
+- **`apps remove <ID> [--dir <目录>] [--force]`**：删除 `<appsDir>/<ID>/` 下的包代码并更新锁文件（若 `config.json` 中仍有任何实例——含已停用实例——引用该应用，未传 `--force` 时会拒绝卸载，因为启动时会解析所有已配置应用）；绝不删除 `data/apps/<instanceId>/` 或 SQLite 历史。
 - **`apps list`**：列出所有已配置、运行中、已停用或异常的实例，包含来源（`builtin`/`external`）、版本、分类、`reload` 模式、`restartRequired`、`essential`、绑定账号、待生效修改与错误信息。
 - **`apps status`**：完整管理器快照，包含实例状态、已发现应用包、注册表诊断、待重启实例与 `lastReload`。
 - **`apps jobs`**：查看各应用运行中与定时调度的后台任务（`background` / `every`），含执行次数、失败次数、起止时间与最近错误。

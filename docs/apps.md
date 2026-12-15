@@ -231,7 +231,7 @@ Multi-operation and permission-managed apps ship `catalog.json` alongside `app.j
 
 - `source` records upstream provenance (`name`, `version`, optional `license` and `url`).
 - `frequent` lists bare operation names declared up front; remaining catalog actions defer behind `find_tools` where supported ([ADR-0023](adr/0023-load-seldom-used-tools-on-demand.md)).
-- `actions` declares each operation's `name`, `readOnly`, `inputSchema` (`type: "object"`), and optional `category`, `summary`, `stream`, `invariants`, `returns`, `returnsSchema`, and `examples`.
+- `actions` declares each operation's `name`, `readOnly`, `inputSchema` (`type: "object"`), and optional `recordResult` (boolean, default `true`; set `false` on `readOnly` actions to return live query results directly without duplicating them into a separate `events` row), `category`, `summary`, `stream`, `invariants`, `returns`, `returnsSchema`, and `examples`.
 - Both offline `validate` and the WebUI **Tool Permissions** panel read `catalog.json` directly without running app code.
 
 ## Configuration, tool naming, permissions, and credentials
@@ -553,7 +553,7 @@ npm start -- apps reload all --config config.json
 - **`apps packages [--dir <dir>]`**: Statically lists every installed package under `appsDirectory` merged with `.qiuyue-apps.lock.json` provenance and SHA-256 `integrityOk` verification, alongside all available first-party packages under `packages/`.
 - **`apps install <source...> [--dir <dir>] [--allow-missing-catalog]`**: Installs one or more packages from first-party package IDs, local directories, `.tgz`/`.tar.gz` archives (validated against path traversal and symlinks), or Git URLs, updating `.qiuyue-apps.lock.json` (mode `0600`).
 - **`apps upgrade [ID...|all] [--dir <dir>] [--allow-missing-catalog]`**: Re-installs specified or all installed packages from their recorded lockfile sources (falling back to first-party `packages/<id>` if installed pre-lockfile).
-- **`apps remove <ID> [--dir <dir>] [--force]`**: Removes package code under `<appsDir>/<ID>/` and its lockfile entry (refusing when an enabled instance in `config.json` still references `<ID>` unless `--force` is passed). Never deletes `data/apps/<instanceId>/` or SQLite history.
+- **`apps remove <ID> [--dir <dir>] [--force]`**: Removes package code under `<appsDir>/<ID>/` and its lockfile entry (refusing when any instance in `config.json`—including disabled ones—still references `<ID>` unless `--force` is passed, since startup resolves every configured app). Never deletes `data/apps/<instanceId>/` or SQLite history.
 - **`apps list`**: Lists every configured, running, disabled, or failed instance with origin (`builtin`/`external`), version, category, `reload` mode, `restartRequired`, `essential`, account binding, pending changes, and errors.
 - **`apps status`**: Full manager snapshot including instances, discovered app packages, registry diagnostics, pending `restartRequired` instances, and `lastReload`.
 - **`apps jobs`**: Inspects running and scheduled (`background` / `every`) per-App jobs with run counts, failure counts, timestamps, and last errors.
