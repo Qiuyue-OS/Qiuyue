@@ -155,7 +155,6 @@ export function buildRuntimeSnapshot(params: {
   const { config, store, recall, observations, contextTokens, thought, broughtToMind, pendingRecalls, memoryView, thinking = false } = params;
   const recent = store.recent(config.memory.recentEvents);
   const { recalled, development, listed } = memoryView ?? memoriesInView(config, store, recall, observations);
-  for (const source of [...recent, ...recalled.map(item => item.memory)]) thought.sources.add(source.id);
   // When each was formed, so a judgment from last night's review reads as that rather than as settled.
   const entries = (kind: MemoryKind) => development.filter(memory => memory.kind === kind).map((memory: Memory) => ({ id: memory.id, scope: memory.scope, title: memory.title, content: memory.content, createdAt: new Date(memory.createdAt).toISOString() }));
   const runtime = {
@@ -185,6 +184,11 @@ export function buildRuntimeSnapshot(params: {
   // Commitments, current activity, pursuits, and development are never selected by probabilistic recall.
   while (estimateTokens(runtime) > contextTokens / 4 && runtime.recentEvents.length) runtime.recentEvents.shift();
   while (estimateTokens(runtime) > contextTokens / 4 && runtime.recalled.length) runtime.recalled.pop();
+  // Plans and actions must be withdrawn or redacted when a memory in view is forgotten (ADR-0017).
+  for (const entry of runtime.recentEvents) thought.sources.add(entry.id);
+  for (const entry of runtime.recalled) thought.sources.add(entry.id);
+  for (const entry of development) thought.sources.add(entry.id);
+  for (const entry of listed) thought.sources.add(entry.id);
   if (thinking && pendingRecalls) {
     // Staged per prepared request and committed once a turn succeeds, so failed or aborted retries do not inflate counts.
     const fresh = recalled.slice(0, runtime.recalled.length).filter(item => !broughtToMind.has(item.memory.id));

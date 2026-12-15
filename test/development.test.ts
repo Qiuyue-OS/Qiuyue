@@ -606,6 +606,7 @@ test('a review schedules only commitments, and hands on together, once it ends, 
     const where = f.store.writeMemory({ kind: 'impression', title: 'P7', content: 'Lives in Beijing', importance: 5, scope: "person:qq:user:7", sources: [said.id] }, false);
     const style = f.store.writeMemory({ kind: 'habit', title: 'Short replies', content: 'Short replies', importance: 5, sources: [said.id] }, false);
     const tone = f.store.writeMemory({ kind: 'practice', title: 'Tildes', content: 'Friends end lines with ~', importance: 4, sources: [said.id] }, false);
+    const unseen = f.store.writeMemory({ kind: 'understanding', title: 'Weather', content: 'Sunny', importance: 3, sources: [said.id] }, false);
     // A plan cites what was in view when it was set, so one plan can cite several memories a review revises.
     f.store.schedule('Visit P7 in Beijing', 'commitment', Date.now() + 86_400_000, [where.id, style.id]);
     const at = new Date(Date.now() + 3_600_000).toISOString();
@@ -620,13 +621,15 @@ test('a review schedules only commitments, and hands on together, once it ends, 
           call('remember', { kind: 'impression', title: 'P7', content: 'Lives in Wuhan now', importance: 6, scope: "person:qq:user:7", sources: [said.id], supersedes: where.id }),
           call('remember', { kind: 'habit', title: 'Short replies', content: 'Short replies, longer in private', importance: 5, sources: [said.id], supersedes: style.id }),
           call('remember', { kind: 'practice', title: 'Tildes', content: 'Friends end lines with ~ or ～', importance: 4, sources: [said.id], supersedes: tone.id }),
+          call('remember', { kind: 'understanding', title: 'Weather', content: 'Cloudy', importance: 3, sources: [said.id], supersedes: unseen.id }),
         ]);
       },
       context => {
-        const [impression, habit, practice] = results(context.messages as Message[]).slice(-3);
+        const [impression, habit, practice, weather] = results(context.messages as Message[]).slice(-4);
         assert.match(JSON.stringify(impression), /cites.*Visit P7 in Beijing.*citesHandedOn.*when this review ends/);
         assert.match(JSON.stringify(habit), /citesHandedOn/);
-        assert.doesNotMatch(JSON.stringify(practice), /citesHandedOn/);
+        assert.match(JSON.stringify(practice), /cites.*Send P7 the photo I promised.*citesHandedOn/);
+        assert.doesNotMatch(JSON.stringify(weather), /citesHandedOn/);
         // Nothing reaches the conversations while the review goes on.
         assert.equal(f.store.pending(), 0);
         return answer('Reviewed');
@@ -634,10 +637,13 @@ test('a review schedules only commitments, and hands on together, once it ends, 
     ]);
     runtime.start(); await runtime.idle();
     assert.deepEqual(f.store.wakes().map(wake => wake.title).sort(), ['Send P7 the photo I promised', 'Visit P7 in Beijing']);
-    // The two revisions the plan cites come as one event that names the plan once; the third, cited by nothing, does not come at all.
+    // The new commitment saw the practice too. The unsurfaced understanding is still unrelated.
     const handed = f.store.claim(20)!.events;
     assert.deepEqual(handed.map(item => item.kind), ['memory_revision']);
-    assert.match(handed[0]!.text, /^Understandings were revised outside your thoughts: m:\S+ replaces m:\S+; m:\S+ replaces m:\S+\. What is under way cites them: /);
+    assert.match(handed[0]!.text, /^Understandings were revised outside your thoughts: (m:\S+ replaces m:\S+; ){2}m:\S+ replaces m:\S+\. What is under way cites them: /);
+    for (const memory of [where, style, tone]) assert.ok(handed[0]!.text.includes(memory.id));
+    assert.ok(!handed[0]!.text.includes(unseen.id));
+    assert.equal(handed[0]!.text.split('Send P7 the photo I promised').length - 1, 1);
     assert.equal(handed[0]!.text.split('Visit P7 in Beijing').length - 1, 1);
     assert.equal(f.faux.state.callCount, 0);
   } finally { await runtime.stop(); f.store.close(); }

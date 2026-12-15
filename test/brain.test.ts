@@ -307,8 +307,10 @@ test('life wakes report per-group quiet duration for configured groups with hist
     let prompt = '';
     f.faux.setResponses([context => { prompt = JSON.stringify(context.messages.findLast(message => JSON.stringify(message).includes('New environment observations'))); return answer('Quiet'); }]);
     await f.brain.run(f.store.claim(10)!);
-    assert.ok(prompt.includes('Group chats right now: 100 (Tech): quiet 18m; 200 (Food): quiet 4h48m; 300 (Archive): quiet 5d.'));
-    assert.ok(!prompt.includes('400'));
+    const lines = (JSON.parse(prompt) as { content: { text?: string }[] }).content.flatMap(item => item.text?.split('\n') ?? []);
+    assert.deepEqual(lines.filter(line => line.startsWith('Group chats right now:')), [
+      'Group chats right now: 100 (Tech): quiet 18m; 200 (Food): quiet 4h48m; 300 (Archive): quiet 5d.',
+    ]);
   } finally { f.store.close(); }
 });
 
@@ -899,5 +901,40 @@ test('schedule_activity supports watch on rest wakes and rejects watch without r
     assert.equal(wakes.length, 1);
     assert.equal(wakes[0]!.rest, true);
     assert.deepEqual(wakes[0]!.watch, { people: ['qq:user:7'], keywords: ['concert'] });
+  } finally { f.store.close(); }
+});
+
+test('A forgotten impression cannot reappear through a commitment', async () => {
+  const f = fixture();
+  try {
+    const src = event(f.store, 'My favorite city is ERASE_MARKER.');
+    const imp = f.store.writeMemory({
+      kind: 'impression', title: 'Favorite city', content: 'ERASE_MARKER', importance: 9,
+      scope: 'person:qq:user:7', sources: [src.id],
+    }, false);
+    for (let i = 0; i < f.cfg.memory.recentEvents + 5; i++) event(f.store, 'filler ' + i);
+    f.store.acknowledge(f.store.claim(100)!.batchId);
+    event(f.store, 'Please remind me about my favorite city tomorrow');
+    f.faux.setResponses([ctx => {
+      const text = JSON.stringify(ctx);
+      assert.ok(text.includes(imp.id) && !text.includes(src.id));
+      const city = text.match(/ERASE_MARKER/)?.[0];
+      assert.ok(city);
+      return answer(call('schedule_activity', {
+        kind: 'commitment', at: new Date(Date.now() + 86400000).toISOString(), title: 'remind about ' + city,
+      }));
+    }, answer('Done')]);
+    await f.brain.run(f.store.claim(100)!);
+    assert.ok(JSON.stringify(f.store.wakes()).includes('ERASE_MARKER'));
+    assert.ok(f.store.forget(imp.id).includes(src.id));
+    event(f.store, 'Hello');
+    let next: string | undefined;
+    f.faux.setResponses([ctx => { next = JSON.stringify(ctx); return answer('Hi'); }]);
+    await f.brain.run(f.store.claim(100)!);
+    assert.ok(next);
+    assert.deepEqual({
+      presentInCommitment: JSON.stringify(f.store.wakes()).includes('ERASE_MARKER'),
+      presentInNextRequest: next.includes('ERASE_MARKER'),
+    }, { presentInCommitment: false, presentInNextRequest: false });
   } finally { f.store.close(); }
 });
