@@ -1889,6 +1889,9 @@ test('the built snowluma package carries the catalog the App declares, discovers
     const builtPkg = JSON.parse(readFileSync(join(builtDir, 'package.json'), 'utf8'));
     const builtLock = JSON.parse(readFileSync(join(builtDir, 'package-lock.json'), 'utf8'));
     assert.deepEqual(builtPkg.dependencies, sourcePkg.dependencies);
+    assert.deepEqual(builtPkg.overrides, sourcePkg.overrides);
+    assert.equal(builtPkg.overrides['@snowluma/sdk'].ws, '$ws');
+    assert.equal(builtLock.packages['node_modules/ws'].version, builtPkg.dependencies.ws);
     assert.deepEqual(builtLock.packages[''].dependencies, builtPkg.dependencies);
     assert.equal(builtLock.packages['node_modules/@snowluma/sdk'].version, sourcePkg.dependencies['@snowluma/sdk']);
     assert.match(builtLock.packages['node_modules/@snowluma/sdk'].integrity, /^sha512-/);
@@ -2111,7 +2114,6 @@ test('installApp("snowluma") stages atomically with --omit=dev --ignore-scripts 
   const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as {
     dependencies: Record<string, string>;
   };
-  const sdkVersion = pkg.dependencies['@snowluma/sdk']!;
   const realAppsDir = join(dir, 'real-apps');
   const snowCalls: string[][] = [];
 
@@ -2125,11 +2127,11 @@ test('installApp("snowluma") stages atomically with --omit=dev --ignore-scripts 
       assert.match(basename(prefix), /^\.snowluma\.staging-[0-9a-f]{8}$/);
       assert.ok(args.includes('--omit=dev'));
       assert.ok(args.includes('--ignore-scripts'));
-      mkdirSync(join(prefix, 'node_modules', '@snowluma', 'sdk'), { recursive: true });
-      writeFileSync(
-        join(prefix, 'node_modules', '@snowluma', 'sdk', 'package.json'),
-        JSON.stringify({ name: '@snowluma/sdk', version: sdkVersion }),
-      );
+      for (const [name, version] of Object.entries(pkg.dependencies)) {
+        const dependency = join(prefix, 'node_modules', name);
+        mkdirSync(dependency, { recursive: true });
+        writeFileSync(join(dependency, 'package.json'), JSON.stringify({ name, version }));
+      }
     },
   });
   assert.equal(snowCalls.length, 1);

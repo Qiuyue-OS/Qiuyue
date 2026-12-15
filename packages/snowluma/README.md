@@ -4,7 +4,7 @@ English | [简体中文](README.zh.md)
 
 App SDK v3 (`apiVersion: 3`) package connecting a QQ account to Qiuyue OS through a separately hosted SnowLuma OneBot v11 **forward WebSocket** server (`ws://` or `wss://`). It includes per-instance companion capabilities for stickers (`stickers.sqlite` stored under `data/apps/<instanceId>/`), system faces, Qzone post sharing, and UTF-8 chat file reading ([ADR-0010](../../docs/adr/0010-expose-native-snowluma-actions.md), [ADR-0011](../../docs/adr/0011-perceive-all-snowluma-push-events.md), [ADR-0013](../../docs/adr/0013-share-qzone-posts-through-qzone-share-service.md), [ADR-0032](../../docs/adr/0032-extract-snowluma-as-optional-external-app.md)).
 
-> **Isolated dependency & license notice:** Unlike `discord` and `telegram`, this package declares an external npm runtime dependency (`@snowluma/sdk` 2.4.0) in its own `package.json` and builds with a locally synced API catalog so the Qiuyue OS core kernel's root `package.json` stays dependency-free. `@snowluma/sdk` 2.4.0 and its generated catalog remain under the **SnowLuma Source-Available Non-Commercial License, version 1.0** (not MIT). `@snowluma/sdk` is kept external (never vendored into `index.mjs`). See [`../../THIRD_PARTY_NOTICES.md`](../../THIRD_PARTY_NOTICES.md) before redistributing build artifacts or catalogs.
+> npm marks `@snowluma/sdk` 2.4.0 as unsupported. Both the source package and the deployed App override its WebSocket dependency to `ws` 8.23.2. Run `npm run app:install -- snowluma` again after upgrading. The SDK and locally generated catalog remain under the upstream non-commercial license. See [third-party notices](../../THIRD_PARTY_NOTICES.md) for distribution limits.
 
 ## Prerequisites
 

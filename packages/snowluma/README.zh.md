@@ -4,7 +4,7 @@
 
 基于 App SDK v3（`apiVersion: 3`）的 QQ 聊天平台应用，通过独立部署的 SnowLuma OneBot v11 **正向 WebSocket** 服务端（`ws://` 或 `wss://`）接入秋月 OS，内置按实例隔离的收藏表情索引（`data/apps/<instanceId>/stickers.sqlite`）、系统表情查看、QQ 空间分享与 UTF-8 群聊文本文件读取能力（[ADR-0010](../../docs/adr/0010-expose-native-snowluma-actions.md)、[ADR-0011](../../docs/adr/0011-perceive-all-snowluma-push-events.md)、[ADR-0013](../../docs/adr/0013-share-qzone-posts-through-qzone-share-service.md)、[ADR-0032](../../docs/adr/0032-extract-snowluma-as-optional-external-app.md)）。
 
-> **独立依赖与许可说明：** 本包在自身的 `package.json` 中声明了运行时依赖 `@snowluma/sdk` 2.4.0，并在构建时结合本地同步的接口目录生成产物，因此不会进入秋月 OS 核心内核的根目录 `package.json`。`@snowluma/sdk` 2.4.0 及其生成的接口目录沿用上游 **SnowLuma Source-Available Non-Commercial License, version 1.0**（非 MIT）。打包时 `@snowluma/sdk` 保持外部引用，不会内联进 `index.mjs`。如需再分发构建产物或目录，请先阅读 [`../../THIRD_PARTY_NOTICES.md`](../../THIRD_PARTY_NOTICES.md)。
+> npm 已将 `@snowluma/sdk` 2.4.0 标为停止支持。本应用在源码包和安装目录中都将其 WebSocket 依赖固定为 `ws` 8.23.2。升级后请重新执行 `npm run app:install -- snowluma`。SDK 和本地生成的目录适用上游非商业许可，分发限制见[第三方声明](../../THIRD_PARTY_NOTICES.md)。
 
 ## 前置准备
 

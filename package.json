@@ -1,6 +1,6 @@
 {
   "name": "qiuyue-digital-life",
-  "version": "0.1.0",
+  "version": "0.1.0-rc.1",
   "description": "Qiuyue OS — a Digital Life Operating System hosting a single digital life with cross-platform single attention, evidence-backed long-term memory, and unified Apps.",
   "keywords": [
     "digital-life",
@@ -59,11 +59,11 @@
     "tsx": "^4.20.0",
     "typescript": "^5.9.0",
     "typescript-json-schema": "0.68.0",
-    "ws": "8.22.0"
+    "ws": "8.23.2"
   },
   "overrides": {
     "typescript-json-schema": {
-      "glob": "14.0.3"
+      "glob": "14.0.9"
     }
   }
 }

@@ -16,6 +16,12 @@
     "test": "tsx --test test/*.test.ts"
   },
   "dependencies": {
-    "@snowluma/sdk": "2.4.0"
+    "@snowluma/sdk": "2.4.0",
+    "ws": "8.23.2"
+  },
+  "overrides": {
+    "@snowluma/sdk": {
+      "ws": "$ws"
+    }
   }
 }

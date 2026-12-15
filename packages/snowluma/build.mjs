@@ -83,6 +83,7 @@ export async function buildSnowlumaApp(targetDir = resolve(repoRoot, 'output/app
     private: true,
     type: 'module',
     dependencies: pkg.dependencies,
+    overrides: pkg.overrides,
   };
   writeFileSync(join(targetDir, 'package.json'), JSON.stringify(deployed, null, 2) + '\n');
   writeFileSync(
