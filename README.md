@@ -1,6 +1,6 @@
 # Qiuyue OS
 
-A local-first **Digital Life Operating System** built with Pi Agent. Qiuyue OS provides a platform-neutral kernel for persistent identity, evidence-backed memory, single-attention cognitive scheduling, and unified **Apps**; you define the resident digital life in `persona.md` and connect whichever chat, online-life, creative, or utility environments you choose.
+A **Digital Life Operating System**. Qiuyue OS hosts a single digital life with **one stream of attention across platforms** and **evidence-backed long-term memory**; you define the resident in `persona.md` and plug in whichever chat, online-life, creative, or utility environments you choose through unified **Apps**.
 
 English | [简体中文](README.zh.md)
 

@@ -1,16 +1,18 @@
 {
   "name": "qiuyue-digital-life",
   "version": "0.1.0",
-  "description": "Qiuyue OS — a local-first Digital Life Operating System with persistent identity, evidence-backed memory, single-attention cognitive scheduling, and unified App SDK v3 packages.",
+  "description": "Qiuyue OS — a Digital Life Operating System hosting a single digital life with cross-platform single attention, evidence-backed long-term memory, and unified Apps.",
   "keywords": [
     "digital-life",
     "digital-life-os",
     "qiuyue-os",
     "ai-agent",
-    "pi-agent",
-    "local-first",
+    "autonomous-agent",
+    "single-attention",
     "long-term-memory",
-    "app-sdk"
+    "cross-platform",
+    "app-sdk",
+    "mcp"
   ],
   "private": true,
   "license": "MIT",

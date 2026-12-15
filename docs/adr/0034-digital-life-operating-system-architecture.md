@@ -17,15 +17,15 @@ At this point, the system is no longer a chat-platform bot framework or a single
 1. **OS vs. resident conflation:** Documentation, UI chrome, and prompts still conflated "Qiuyue" (the runtime platform) with the resident digital life configured by the operator's `persona.md`, and residual platform-specific hints lingered in platform-neutral core prompts and tools.
 2. **No explicit three-layer boundary:** Core runtime responsibilities, user-space apps, and local management surfaces had evolved organically without one unifying operating-system contract naming what belongs in the kernel versus user space versus the control plane.
 3. **Incomplete portability and package lifecycle:** Hot backups did not capture per-instance app data (`appsDataDirectory`) or an offline inventory of installed apps with verified offline restoration, and external app installation lacked provenance tracking, integrity checks, upgrades, and safe non-destructive removal.
-4. **No explicit roadmap boundary for next-stage OS primitives:** Future user-space capabilities (declarative cross-app capability protocols, least-privilege manifest permissions, local-first chat without an external platform, MCP bridges, and declarative WebUI views) need a coherent architectural home without compromising existing invariants or prematurely claiming unimplemented capabilities as shipped.
+4. **No explicit roadmap boundary for next-stage OS primitives:** Future user-space capabilities (declarative cross-app capability protocols, least-privilege manifest permissions, built-in local chat without an external platform, MCP bridges, and declarative WebUI views) need a coherent architectural home without compromising existing invariants or prematurely claiming unimplemented capabilities as shipped.
 
 ## Decision
 
-We formalize Qiuyue as a **local-first Digital Life Operating System (`Qiuyue OS`)** structured into three explicit layers, with a clear distinction between the operating system and the digital life running on it.
+We formalize Qiuyue as a **Digital Life Operating System (`Qiuyue OS`)** structured into three explicit layers, with a clear distinction between the operating system and the digital life running on it.
 
 ### 1. Qiuyue OS vs. the Resident Digital Life
 
-- **Qiuyue OS (the Operating System)** is the local-first runtime platform that provides identity continuity, memory, cognitive scheduling, context continuity, action safety, App hosting, and operator control. It is strictly platform-neutral and character-neutral.
+- **Qiuyue OS (the Operating System)** is the local runtime platform that provides identity continuity, memory, cognitive scheduling, context continuity, action safety, App hosting, and operator control. It is strictly platform-neutral and character-neutral.
 - **The Resident / Agent (the Digital Life)** is the sole acting subject hosted on the OS, defined by the operator's `persona.md` and optional display identity (`identity.name`), developing its own habits, practices, impressions, pursuits, and long-term memories through experience ([ADR-0012](0012-self-maintained-development-alongside-the-operator-persona.md), [Glossary](../../GLOSSARY.md)).
 - **One Kernel Instance, One Unified Agent ([ADR-0001](0001-one-agent-across-group-environments.md)):** One Qiuyue OS kernel instance hosts exactly one unified Agent with one persona, one memory store, one primary attention stream, and one continuing state across all connected Apps and external worlds. Multi-life deployments run as **separate isolated OS profiles/instances** (distinct `config.json`, `persona.md`, SQLite database, `appsDataDirectory`, and control socket)—never by multiplexing multiple Agents inside a single shared kernel database.
 
