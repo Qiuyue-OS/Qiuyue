@@ -1302,6 +1302,17 @@ function assertPreBackupRootSafe(params: {
   }
 }
 
+function resolveExistingDatabasePath(
+  existingRawConfig: Record<string, unknown> | undefined,
+  configBase: string,
+): string | undefined {
+  if (!existingRawConfig) return undefined;
+  const rawDb = typeof existingRawConfig.database === 'string' ? existingRawConfig.database.trim() : '';
+  if (rawDb === ':memory:') return undefined;
+  // Match loadConfig's default (`data/life.sqlite`) when `database` is omitted so cross-path restore checks its live lease too.
+  return resolve(configBase, rawDb || 'data/life.sqlite');
+}
+
 function createPreRestoreSafetyBackup(params: {
   configPath: string;
   configBase: string;
@@ -1350,9 +1361,7 @@ function createPreRestoreSafetyBackup(params: {
   };
   const personaSrc = resolveOptionalBackupFile(activeRaw.personaFile, 'personaFile');
   const promptSrc = resolveOptionalBackupFile(activeRaw.systemPromptFile, 'systemPromptFile');
-  const existingDbPath = existingRawConfig
-    ? resolve(configBase, typeof existingRawConfig.database === 'string' && existingRawConfig.database.trim() && existingRawConfig.database.trim() !== ':memory:' ? existingRawConfig.database.trim() : 'data/life.sqlite')
-    : targetDatabase;
+  const existingDbPath = resolveExistingDatabasePath(existingRawConfig, configBase) ?? targetDatabase;
   const drawingsDir = resolve(configBase, resolveRawDrawingsPath(activeRaw));
   const appsDataDir = resolve(configBase, resolveRawAppsDataPath(activeRaw));
   const appsDir = resolveRawAppsDir(activeRaw, configBase);
@@ -1959,13 +1968,11 @@ export function restoreBackup(
   if (leaseCheck.corruptTargetWarning) warnings.push(leaseCheck.corruptTargetWarning);
 
   let existingDbPath: string | undefined;
-  if (existingRawConfig && typeof existingRawConfig.database === 'string' && existingRawConfig.database.trim() && existingRawConfig.database.trim() !== ':memory:') {
-    const candidate = resolve(configBase, existingRawConfig.database.trim());
-    if (candidate !== targetDatabase) {
-      existingDbPath = candidate;
-      const existingLease = checkDaemonStopped(candidate);
-      if (existingLease.corruptTargetWarning) warnings.push(existingLease.corruptTargetWarning);
-    }
+  const resolvedExistingDb = resolveExistingDatabasePath(existingRawConfig, configBase);
+  if (resolvedExistingDb && resolvedExistingDb !== targetDatabase) {
+    existingDbPath = resolvedExistingDb;
+    const existingLease = checkDaemonStopped(resolvedExistingDb);
+    if (existingLease.corruptTargetWarning) warnings.push(existingLease.corruptTargetWarning);
   }
 
   const lockPath = `${targetDatabase}.restore.lock`;

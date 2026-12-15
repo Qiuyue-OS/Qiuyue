@@ -1387,3 +1387,82 @@ export async function packageApp(id, outputDir) {
   assert.equal(existsSync(validatedStagedDir), false);
   assertV1Intact();
 });
+
+test('scripts/install-app.mjs prefers live src/app-manifest.ts over stale dist/ and rejects invalid manifest permissions without dist/', async t => {
+  const dir = makeTempDir('qiuyue-script-src-manifest-');
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  const fakeRepo = join(dir, 'repo');
+  mkdirSync(join(fakeRepo, 'scripts'), { recursive: true });
+  mkdirSync(join(fakeRepo, 'src'), { recursive: true });
+  mkdirSync(join(fakeRepo, 'dist'), { recursive: true });
+  mkdirSync(join(fakeRepo, 'packages', 'demo'), { recursive: true });
+  symlinkSync(resolve('node_modules'), join(fakeRepo, 'node_modules'), 'dir');
+  copyFileSync(resolve('scripts/install-app.mjs'), join(fakeRepo, 'scripts/install-app.mjs'));
+  copyFileSync(resolve('src/app-manifest.ts'), join(fakeRepo, 'src/app-manifest.ts'));
+  // Simulate a stale pre-upgrade dist/app-manifest.js that rejects category: "bridge".
+  writeFileSync(
+    join(fakeRepo, 'dist', 'app-manifest.js'),
+    `export function loadAppManifestFromDir() { throw new Error('STALE DIST: invalid category "bridge"'); }
+export function loadAppCatalogFromDir() { return undefined; }
+`,
+  );
+
+  writeFileSync(
+    join(fakeRepo, 'packages', 'demo', 'app.json'),
+    JSON.stringify({ id: 'demo', apiVersion: 3, name: 'Demo', version: '1.0.0', category: 'bridge' }),
+  );
+  const buildSpecPath = join(dir, 'build-spec.json');
+  writeFileSync(
+    join(fakeRepo, 'packages', 'build.mjs'),
+    `import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+export async function packageApp(id, outputDir) {
+  const spec = JSON.parse(readFileSync(${JSON.stringify(buildSpecPath)}, 'utf8'));
+  rmSync(outputDir, { recursive: true, force: true });
+  mkdirSync(outputDir, { recursive: true });
+  writeFileSync(join(outputDir, 'app.json'), JSON.stringify(spec.manifest));
+  writeFileSync(join(outputDir, 'index.mjs'), \`export default { version: \${JSON.stringify(spec.manifest.version)} };\\n\`);
+}
+`,
+  );
+
+  const scriptMod = (await import(pathToFileURL(join(fakeRepo, 'scripts/install-app.mjs')).href)) as {
+    installApp: (id: string, opts?: Record<string, unknown>) => Promise<{ targetDir: string }>;
+  };
+  const appsDir = join(dir, 'apps');
+  const targetDir = join(appsDir, 'demo');
+
+  // 1. Stale dist/ must be ignored when live src/app-manifest.ts is present: category "bridge" succeeds.
+  writeFileSync(
+    buildSpecPath,
+    JSON.stringify({ manifest: { id: 'demo', apiVersion: 3, name: 'Demo', version: '1.0.0', category: 'bridge' } }),
+  );
+  await scriptMod.installApp('demo', { appsDir, allowMissingCatalog: true, now: () => '2026-12-15T00:00:00.000Z' });
+  assert.equal(JSON.parse(readFileSync(join(targetDir, 'app.json'), 'utf8')).version, '1.0.0');
+
+  // 2. Without dist/, live src/app-manifest.ts rejects invalid permissions.history: "read" before swap, keeping v1.0.0.
+  rmSync(join(fakeRepo, 'dist'), { recursive: true, force: true });
+  writeFileSync(
+    buildSpecPath,
+    JSON.stringify({
+      manifest: {
+        id: 'demo',
+        apiVersion: 3,
+        name: 'Demo',
+        version: '2.0.0',
+        category: 'bridge',
+        permissions: { history: 'read' },
+      },
+    }),
+  );
+  await assert.rejects(
+    () => scriptMod.installApp('demo', { appsDir, allowMissingCatalog: true }),
+    /permissions\.history/i,
+  );
+  assert.equal(JSON.parse(readFileSync(join(targetDir, 'app.json'), 'utf8')).version, '1.0.0');
+  assert.deepEqual(
+    readdirSync(appsDir).filter(name => name.includes('.staging-') || name.includes('.backup-')),
+    [],
+  );
+});

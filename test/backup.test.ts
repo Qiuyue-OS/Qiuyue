@@ -1746,3 +1746,51 @@ test('restoreBackup rejects preBackupRoot whose deepest existing ancestor symlin
     rmSync(targetRoot, { recursive: true, force: true });
   }
 });
+
+test('restoreBackup checks active daemon lease on default data/life.sqlite when existing config omits database and snapshot targets another path', () => {
+  const { dir, configPath, cfg } = setupWorkspace();
+  const store = new Store(cfg.database, false);
+  event(store, 'Cross-path lease baseline');
+  const snap = createBackup(configPath, cfg, join(dir, 'backups'), undefined, store);
+  store.close();
+
+  const targetRoot = mkdtempSync(join(tmpdir(), 'qiuyue-default-db-lease-'));
+  try {
+    const patchedSnap = join(targetRoot, 'snap');
+    for (const rel of collectFiles(snap.backupDir)) {
+      const dest = join(patchedSnap, rel);
+      mkdirSync(join(dest, '..'), { recursive: true });
+      writeFileSync(dest, readFileSync(join(snap.backupDir, rel)));
+    }
+    const snapCfg = JSON.parse(readFileSync(join(patchedSnap, 'config.json'), 'utf8'));
+    snapCfg.database = 'data/imported.sqlite';
+    writeFileSync(join(patchedSnap, 'config.json'), JSON.stringify(snapCfg));
+
+    const targetDir = join(targetRoot, 'target');
+    mkdirSync(join(targetDir, 'data'), { recursive: true });
+    const targetConfig = join(targetDir, 'config.json');
+    // Omit `database` so loadConfig resolves default `data/life.sqlite`.
+    writeFileSync(targetConfig, JSON.stringify({ personaFile: 'persona.md' }));
+    writeFileSync(join(targetDir, 'persona.md'), 'existing-persona');
+
+    const defaultDb = join(targetDir, 'data', 'life.sqlite');
+    const liveStore = new Store(defaultDb, false);
+    const release = liveStore.acquireDaemon();
+    try {
+      assert.throws(() => restoreBackup(patchedSnap, targetConfig, { dryRun: true }), /running|daemon|lease/i);
+      assert.throws(() => restoreBackup(patchedSnap, targetConfig), /running|daemon|lease/i);
+      assert.equal(existsSync(join(targetDir, 'data', 'imported.sqlite')), false);
+      assert.equal(readFileSync(join(targetDir, 'persona.md'), 'utf8'), 'existing-persona');
+    } finally {
+      release();
+      liveStore.close();
+    }
+
+    // Once released, dryRun succeeds and real restore backs up default DB while restoring imported.sqlite.
+    const plan = restoreBackup(patchedSnap, targetConfig, { dryRun: true });
+    assert.equal(plan.dryRun, true);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+    rmSync(targetRoot, { recursive: true, force: true });
+  }
+});

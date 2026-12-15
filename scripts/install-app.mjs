@@ -434,14 +434,27 @@ function validateStagedFallback(stagingDir, id, { allowMissingCatalog }) {
   validateCatalogFallback(catalog, cursor);
 }
 
-async function validateStagedDir(stagingDir, id, { allowMissingCatalog }) {
+async function loadManifestValidator() {
+  // Always prefer live `src/app-manifest.ts` (supported directly via Node 24 type stripping) so a stale `dist/`
+  // build from before an upgrade cannot reject new manifest categories or silently accept invalid fields.
+  const srcManifestPath = join(repoRoot, 'src', 'app-manifest.ts');
+  if (existsSync(srcManifestPath)) {
+    return await import(pathToFileURL(srcManifestPath).href);
+  }
   const distManifestPath = join(repoRoot, 'dist', 'app-manifest.js');
   if (existsSync(distManifestPath)) {
-    const { loadAppManifestFromDir, loadAppCatalogFromDir } = await import(pathToFileURL(distManifestPath).href);
-    const manifest = loadAppManifestFromDir(stagingDir, id);
+    return await import(pathToFileURL(distManifestPath).href);
+  }
+  return undefined;
+}
+
+async function validateStagedDir(stagingDir, id, { allowMissingCatalog }) {
+  const validator = await loadManifestValidator();
+  if (validator) {
+    const manifest = validator.loadAppManifestFromDir(stagingDir, id);
     const catalogRel = manifest.catalogFile ?? 'catalog.json';
     if (!allowMissingCatalog || lstatIfExists(join(stagingDir, ...catalogRel.split('/')))) {
-      loadAppCatalogFromDir(stagingDir, manifest);
+      validator.loadAppCatalogFromDir(stagingDir, manifest);
     }
     return;
   }
