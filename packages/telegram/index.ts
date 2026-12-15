@@ -280,7 +280,7 @@ export function createTelegramApp(deps?: TelegramAppDeps): AppDefinition {
             payload: update,
             ...(chat ? { conversation: { type, id: thread === undefined ? String(chat.id) : `${chat.id}/${thread}` }, ...(conversationName ? { conversationName } : {}) } : {}),
             ...(actor ? { actor: String(actor.id), actorName: [actor.first_name, actor.last_name].filter(Boolean).join(' ') || actor.username } : {}),
-            ...(isMessage && message?.message_id != null ? { messageId: String(message.message_id) } : {}),
+            ...((isMessage || kind === 'callback_query') && message?.message_id != null ? { messageId: String(message.message_id) } : {}),
             own,
             addressed,
             attention: own || ['message_reaction', 'message_reaction_count'].includes(kind) ? 'ambient' : 'normal',
@@ -334,7 +334,7 @@ export function createTelegramApp(deps?: TelegramAppDeps): AppDefinition {
         endsThoughtActions: TELEGRAM_SOCIAL_ACTIONS,
         promptNotes: [
           'Telegram upload objects ({"file": ...}) refer to local files on this host.',
-          'Use getChat to resolve an unknown chat before sending.',
+          'getUpdates publishes events and returns only update IDs. Use getChat to resolve an unknown chat before sending.',
         ],
         conversation: (_operation, args) => {
           if (args.chat_id === undefined) return undefined;
@@ -354,7 +354,11 @@ export function createTelegramApp(deps?: TelegramAppDeps): AppDefinition {
             pollAbort?.abort();
             return serial(async () => {
               const result = await activeClient.call(operation, args, signal);
-              if (operation === 'getUpdates') persist(result);
+              if (operation === 'getUpdates') {
+                persist(result);
+                // The canonical events carry the updates. The ledger only needs the receipt.
+                return result.map((update: { update_id: number }) => ({ update_id: update.update_id }));
+              }
               if (operation === 'setWebhook') webhook = !!args.url;
               if (operation === 'deleteWebhook') webhook = false;
               if (operation === 'close' || operation === 'logOut') {

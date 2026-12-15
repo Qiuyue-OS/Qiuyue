@@ -475,6 +475,21 @@ export function createDiscordApp(deps?: DiscordAppDeps): AppDefinition {
           const cached = channelCache.get(args.channel_id) ?? readState<CachedChannel>(`channel:${args.channel_id}`);
           return { type: cached?.type ?? 'channel', id: args.channel_id };
         },
+        messageReferences: (operation, args, item) => {
+          if (!['getChannelMessage', 'getChannelMessages', 'getPinnedMessages'].includes(operation)) return [];
+          const refs: { type: CachedChannel['type']; id: string; messageId: string }[] = [];
+          let channel = args.channel_id;
+          for (let message = item as any; typeof message?.id === 'string'; message = message.referenced_message) {
+            channel = message.channel_id ?? channel;
+            if (typeof channel !== 'string') break;
+            // REST can omit guild_id and the gateway cache may have changed. A channel
+            // snowflake denotes the same chat regardless of its earlier classification.
+            for (const type of ['channel', 'thread', 'private', 'group'] as const) {
+              refs.push({ type, id: channel, messageId: message.id });
+            }
+          }
+          return refs;
+        },
         execute: async (operation, args, signal) => {
           if (!ready || !client) {
             throw new ActionNotDispatchedError('Discord app is not connected or account identity has not been verified.');

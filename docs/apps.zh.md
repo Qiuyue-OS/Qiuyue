@@ -432,7 +432,7 @@ export default defineApp({
 | `ctx.log(level, message)` | 写入带应用标识的运行追踪日志（`'info' \| 'warn' \| 'error'`） |
 | `ctx.storage.get(key, fallback?)`、`set(key, value)` | 作用域隔离在 `app:<instanceId>:*` 的 SQLite JSON 状态，跨重载与停用保留（写入需在激活后进行） |
 | `ctx.tool(tool)` | 注册自定义工具；`traits.multiInstance` 为 `true` 时，bare `name` 自动加上 `<instanceId>__` 前缀 |
-| `ctx.catalog(catalog)` | 注册完整原生操作目录（`version`、`source?`、`actions`、`frequent?`、`staleActions?`、`endsThoughtActions?`、`promptNotes?`、`execute`、`conversation?`） |
+| `ctx.catalog(catalog)` | 注册完整原生操作目录（`version`、`source?`、`actions`、`frequent?`、`staleActions?`、`endsThoughtActions?`、`promptNotes?`、`execute`、`conversation?`、`messageReferences?`） |
 | `ctx.capability(name, handler)` | 注册与 `manifest.provides` 对应的声明式跨应用能力处理器（`description?`、`allowed?(permissions)`、`chatTarget?(args)`、`execute(args, call)`，如 `messaging.sendText`、`messaging.sendLink`、`messaging.sendMedia`、`messaging.sendVoice`） |
 | `ctx.quota(name, options)` | 获取基于 `ctx.storage`（`__quota:<name>`）的内核托管持久配额句柄，支持滚动 `limit`/`windowMs`、可选 `minGapMs` 与 `cooldownMs`（`check`、`consume`、`cooldown`、`status`） |
 | `ctx.activity(activity)` | 注册生活唤醒活动与可选稳定指令 `instructions`（多实例应用中的 bare 工具名会自动补齐实例前缀） |
@@ -476,6 +476,10 @@ export default defineApp({
   - `call.apps.perform(kind, args, run, options?)` → 以稳定 `args` 记录单条组合动作，允许 `run(dispatch, signal)` 先执行查询准备并最多派发一次对端写操作（可选 `{ target?: UserChatTarget }`）。
 
 经 `call.apps.action`、`call.apps.perform` 或 `call.apps.invokeCapability` 派发的写操作，会按目标实例解析出的会话对照 `policies.conversations` 检查：`observe-only` 会话在派发前即被拒绝，动作记为 `failed`，与调用方工具声明的 `chatTarget` 无关（[ADR-0030](adr/0030-conversation-action-policies-and-ignored-actors.md)）。
+
+原生操作的 `conversation()` 对尚未确定类型的目标返回 `{ possibleTypes, id? }`。只要目标可能受只读策略限制，发送就会被拒绝。Telegram 可以先调用 `getChat` 确认账号、群或频道，再发送。手动调用 `getUpdates` 时，正文留在事件中，回执仅含更新编号。
+
+历史查询可通过 `messageReferences(operation, args, item)` 为单条结果或列表中的每一项返回 `{ type, id, messageId }` 数组，包括嵌入的引用。主机按平台账号隔离这些来源。遗忘消息会删除包含它的整页查询快照及依赖记忆。后续查询会过滤相应条目，单条命中时返回 `null`。
 
 ### 保留未知动作结果（ADR-0008）
 

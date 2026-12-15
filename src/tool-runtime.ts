@@ -344,9 +344,12 @@ export class ToolRuntime {
   jsonTool(name: string, description: string, parameters: TSchema, execute: (args: any, signal?: AbortSignal) => Promise<unknown> | unknown): AgentTool {
     return this.tool(name, description, parameters, async (args, signal) => jsonResult(await execute(args, signal)));
   }
-  record(kind: string, result: unknown, origin?: 'self' | 'external') {
+  record(kind: string, result: unknown, origin?: 'self' | 'external', messageRefs?: { conversation: string; messageId: string }[]) {
     this.check();
-    const event = this.store.receive({ key: `tool:${crypto.randomUUID()}`, kind, at: Date.now(), text: JSON.stringify(result), payload: { result, ...(origin ? { origin } : {}) } }, true)!;
+    const event = this.store.receive({
+      key: `tool:${crypto.randomUUID()}`, kind, at: Date.now(), text: JSON.stringify(result),
+      payload: { result, ...(origin ? { origin } : {}), ...(messageRefs?.length ? { messageRefs } : {}) },
+    }, true)!;
     this.context().sources.add(event.id);
     return { sourceId: event.id, result };
   }

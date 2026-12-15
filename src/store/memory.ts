@@ -2,6 +2,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { isDevelopment, type EnvironmentEvent, type LifeSettings, type Memory, type MemoryKind, type Pursuit, type Wake } from '../domain.js';
 import { parseConversationRef, parsePersonRef } from '../identity.js';
 import { readEvent, readMemory, readMemoryRow } from './queries.js';
+import { legacyUpdateReceipts } from './legacy-messages.js';
 import { forgottenMarker, messageCopies, sentMessageIds, withoutForgottenQuotes } from './quotes.js';
 import {
   carriesEvidence,
@@ -477,7 +478,7 @@ export class MemoryStore {
    * its status and fingerprint; one that quoted a forgotten message keeps its own words and outcome without the quote.
    */
   private forgetInActions(chosen: Set<string>, messages: Map<string, Set<string>>) {
-    const redacted = new Set<string>();
+    const redacted = new Set(legacyUpdateReceipts(this.db, messages));
     for (const row of this.db.prepare('SELECT id,source_ids FROM actions').iterate()) if (parse<string[]>(row.source_ids).some(x => chosen.has(x))) redacted.add(String(row.id));
     const inChat = this.db.prepare('SELECT id,args,result FROM actions WHERE conversation=?');
     const rewrite = this.db.prepare('UPDATE actions SET args=?,result=? WHERE id=?');

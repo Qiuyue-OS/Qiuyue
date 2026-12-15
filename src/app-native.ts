@@ -84,6 +84,7 @@ export interface BindNativeCatalogOptions {
   readonly permissions?: AppPermissions;
   readonly isActive: () => boolean;
   readonly lifetimeSignal: AbortSignal;
+  readonly isForgotten?: (conversation: string, messageId: string) => boolean;
   /**
    * When true (default), validate every entry in `permissions` against `catalog.actions`.
    * Set to false when the caller validates permissions across the combined set of catalog + custom tools.
@@ -248,13 +249,26 @@ export function bindNativeCatalog(options: BindNativeCatalogOptions): BoundNativ
     return status === undefined || status === 'success';
   };
 
+  const references = (operation: string, args: Record<string, unknown>, item: unknown) =>
+    account && catalog.messageReferences
+      ? catalog.messageReferences(operation, args, item).map(ref => ({
+          conversation: conversationRef(account, ref.type, ref.id), messageId: ref.messageId,
+        }))
+      : [];
+
   const executeEntry = async (entry: BoundNativeOperation, args: Record<string, unknown>, signal?: AbortSignal): Promise<unknown> => {
     if (!isActive() || !allowedOperation(entry.operation)) {
       throw new ActionNotDispatchedError(`App instance "${instanceId}" is inactive or operation "${entry.operation}" is disabled.`);
     }
     const validated = validateNativeCatalogArgs(entry.toolName, entry.schema, args);
     const combined = AbortSignal.any([lifetimeSignal, ...(signal ? [signal] : [])]);
-    return catalog.execute(entry.operation, validated, combined);
+    const result = await catalog.execute(entry.operation, validated, combined);
+    const { isForgotten } = options;
+    if (!entry.definition.readOnly || !catalog.messageReferences || !isForgotten) return result;
+    // Filter before returning even to another App. A remote history API can still return deleted local evidence.
+    const keep = (item: unknown) => !references(entry.operation, validated, item)
+      .some(ref => isForgotten(ref.conversation, ref.messageId));
+    return Array.isArray(result) ? result.filter(keep) : keep(result) ? result : null;
   };
 
   const execute = async (toolName: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<unknown> => {
@@ -306,7 +320,10 @@ export function bindNativeCatalog(options: BindNativeCatalogOptions): BoundNativ
               }
               return { content: [{ type: 'text', text: serialized }], details: {} };
             }
-            const recorded = runtime.record(`app:${instanceId}:${entry.operation}`, queried);
+            const refs = catalog.messageReferences
+              ? (Array.isArray(queried) ? queried : [queried]).flatMap(item => references(entry.operation, validated, item))
+              : undefined;
+            const recorded = runtime.record(`app:${instanceId}:${entry.operation}`, queried, undefined, refs);
             const serialized = JSON.stringify(recorded);
             if (serialized.length > 12_000) {
               const preview = (JSON.stringify(queried) ?? 'null').slice(0, 12_000);

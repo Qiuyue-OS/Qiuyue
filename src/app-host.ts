@@ -879,6 +879,7 @@ function buildAppInstanceCore(options: CreateAppInstanceOptions) {
         permissions,
         isActive: () => state === 'active',
         lifetimeSignal: controller.signal,
+        isForgotten: (chat, id) => store.isMessageForgotten(chat, id),
         validatePermissions: false,
       });
       boundCatalogs.push(bound);

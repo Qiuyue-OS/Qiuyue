@@ -996,3 +996,40 @@ test('Telegram guards uncached numeric targets, aliases, topics and cross-App di
     assert.deepEqual(sent, ['sendMessage', 'sendMessage']);
   } finally { await host.stop(); store.close(); built.cleanupDir(); }
 });
+
+test('Telegram forgetting removes callback copies, suppresses replay and cleans legacy receipts without retrying unknown actions', async () => {
+  const store = new Store(':memory:');
+  const host = new AppHost();
+  const message = { date: Math.floor(Date.now() / 1000), chat: { id: -100123, type: 'supergroup' }, message_id: 12, from: { id: 88 }, text: 'ERASE_MARKER' };
+  const updates = [{ update_id: 55, message }, { update_id: 56, callback_query: { id: 'btn', from: { id: 77 }, message } }];
+  const built = await makeTelegramInstance(store, host, async url => {
+    const method = String(url).split('/').at(-1);
+    return response(method === 'getMe' ? { id: 900, username: 'example_bot' } : method === 'getWebhookInfo' ? { url: '' } : updates);
+  });
+  host.install([built.instance]);
+  try {
+    await host.start();
+    const { run, thought } = bind(store, host);
+    const receipt = await run('tg_main__getUpdates', { timeout: 0, offset: 55 });
+    assert.deepEqual(store.actionById(receipt.outcome.id)?.result, [{ update_id: 55 }, { update_id: 56 }]);
+    const events = store.claim(20)!.events;
+    const source = events.find(e => e.kind === 'message')!;
+    const callback = events.find(e => e.kind === 'notice:callback_query')!;
+    assert.equal(callback.source?.messageId, '12');
+    store.db.prepare("UPDATE events SET source=json_remove(source,'$.messageId') WHERE id=?").run(callback.id);
+    store.bindPlatformAccount('tg_other', { platform: 'telegram', accountId: '901' });
+    const legacy = store.beginAction('legacy', 'tg_main__getUpdates', { offset: 9 }, []).action;
+    const other = store.beginAction('other', 'tg_other__getUpdates', { offset: 9 }, []).action;
+    store.finishAction(legacy.id, 'unknown', updates);
+    store.finishAction(other.id, 'success', updates);
+    assert.ok(store.forget(source.id).includes(callback.id));
+    assert.deepEqual(store.actionById(legacy.id)?.result, { redacted: true });
+    assert.equal(store.actionById(legacy.id)?.status, 'unknown');
+    assert.equal(store.beginAction('retry', 'tg_main__getUpdates', { offset: 9 }, []).action.id, legacy.id);
+    assert.deepEqual(store.actionById(other.id)?.result, updates);
+    thought.generation = store.settings().generation;
+    for (const update of updates) update.update_id += 100;
+    await run('tg_main__getUpdates', { timeout: 0, offset: 155 });
+    assert.equal(store.db.prepare("SELECT count(*) AS n FROM events WHERE instr(payload,'ERASE_MARKER')").get()!.n, 0);
+  } finally { await host.stop(); store.close(); built.cleanupDir(); }
+});

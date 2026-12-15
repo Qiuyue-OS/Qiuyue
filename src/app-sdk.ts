@@ -244,6 +244,9 @@ export interface AppNativeCatalog {
     | { type: ConversationType; id: string }
     | { possibleTypes: readonly ConversationType[]; id?: string }
     | undefined;
+  /** Identify the messages carried by one read result or by one item in a list of results. */
+  messageReferences?(operation: string, args: Record<string, unknown>, item: unknown):
+    readonly { type: ConversationType; id: string; messageId: string }[];
 }
 
 export interface AppEvent {

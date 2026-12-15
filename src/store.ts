@@ -30,7 +30,7 @@ import {
 } from './store/schema.js';
 import { readActionRow, readEvent, readEventRow } from './store/queries.js';
 import { lockDatabase } from './store/database-lock.js';
-import { admitted } from './store/quotes.js';
+import { admitted, isMessageForgotten } from './store/quotes.js';
 import { MemoryStore, type RecallMeta } from './store/memory.js';
 import { ConversationStore } from './store/conversations.js';
 import { PersonLinkStore, type PersonLink } from './store/person-links.js';
@@ -79,6 +79,7 @@ export class Store {
     });
   }
   close() { this.db.close(); }
+  isMessageForgotten(chat: string, id: string) { return isMessageForgotten(this.db, chat, id); }
   bindPlatformAccount(instance: string, identity: PlatformIdentity) {
     this.transaction(() => {
       const accounts = this.setting<Record<string, PlatformIdentity>>('platformAccounts', {});

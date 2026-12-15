@@ -1,6 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { EnvironmentEvent } from '../domain.js';
 import { parseConversationRef } from '../identity.js';
+import { legacyHistoryCopies } from './legacy-messages.js';
 import { readEvent, readEventRow } from './queries.js';
 import { digest, json } from './schema.js';
 
@@ -23,7 +24,7 @@ const bodyOf = (payload: Body): Body | undefined =>
 
 /** The platform's ID of the message an event delivers; an edit is delivered under another key but names the same message. */
 export function nativeMessage(event: Entry): { chat: string; id: string } | undefined {
-  if (event.kind !== 'message' && event.kind !== 'notice:message_update') return;
+  if (!['message', 'notice:message_update', 'notice:callback_query'].includes(event.kind)) return;
   const chat = event.source?.conversation;
   const body = bodyOf(event.payload);
   const id = event.source?.messageId ?? event.payload.message_id ?? body?.message_id ?? body?.id;
@@ -31,6 +32,10 @@ export function nativeMessage(event: Entry): { chat: string; id: string } | unde
 }
 
 const markerOf = (chat: string, id: string) => 'forgotten-message:' + digest([chat, id]);
+
+export function isMessageForgotten(db: DatabaseSync, chat: string, id: string): boolean {
+  return !!db.prepare('SELECT 1 FROM tombstones WHERE source_key=?').get(markerOf(chat, id));
+}
 
 /** The tombstone key that keeps a forgotten message, and copies of it, out of the store. */
 export function forgottenMarker(event: Entry): string | undefined {
@@ -126,6 +131,17 @@ export function messageCopies(db: DatabaseSync, selected: Iterable<string>) {
       if (id && ids.has(id)) deliveries.add(event.id);
       else if (quoteIds(event.payload).some(target => ids.has(target))) replies.set(event.id, withoutQuotesOf(event.payload, id => ids.has(id)));
     }
+  }
+  if (byChat.size) {
+    // A snapshot is a single piece of evidence, even if it contains a whole page.
+    // Remove the snapshot and its dependents, leaving unrelated original events intact.
+    const snapshots = db.prepare(`SELECT id,json_extract(payload,'$.messageRefs') AS refs FROM events
+      WHERE kind GLOB 'app:*' AND json_type(payload,'$.messageRefs')='array'`);
+    for (const row of snapshots.iterate()) {
+      const refs: { conversation: string; messageId: string }[] = JSON.parse(String(row.refs));
+      if (refs.some(ref => byChat.get(ref.conversation)?.has(ref.messageId))) deliveries.add(String(row.id));
+    }
+    for (const id of legacyHistoryCopies(db, byChat)) deliveries.add(id);
   }
   return { byChat, deliveries, replies };
 }

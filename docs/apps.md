@@ -432,7 +432,7 @@ Then enable `"clock": true` (or `{ "app": "clock", "enabled": true, "settings": 
 | `ctx.log(level, message)` | Writes an app-labelled trace entry (`'info' \| 'warn' \| 'error'`) |
 | `ctx.storage.get(key, fallback?)`, `set(key, value)` | JSON state in SQLite scoped to `app:<instanceId>:*`, preserved across reloads and disables (writes require activation) |
 | `ctx.tool(tool)` | Registers a custom tool; bare `name` is auto-namespaced as `<instanceId>__<name>` when `traits.multiInstance` is `true` |
-| `ctx.catalog(catalog)` | Registers a complete native operation catalog (`version`, `source?`, `actions`, `frequent?`, `staleActions?`, `endsThoughtActions?`, `promptNotes?`, `execute`, `conversation?`) |
+| `ctx.catalog(catalog)` | Registers a complete native operation catalog (`version`, `source?`, `actions`, `frequent?`, `staleActions?`, `endsThoughtActions?`, `promptNotes?`, `execute`, `conversation?`, `messageReferences?`) |
 | `ctx.capability(name, handler)` | Registers a declarative cross-app capability handler (`description?`, `allowed?(permissions)`, `chatTarget?(args)`, `execute(args, call)`) matching `manifest.provides` (such as `messaging.sendText`, `messaging.sendLink`, `messaging.sendMedia`, `messaging.sendVoice`) |
 | `ctx.quota(name, options)` | Returns a kernel-managed persistent quota handle backed by `ctx.storage` (`__quota:<name>`) enforcing rolling `limit`/`windowMs`, optional `minGapMs`, and `cooldownMs` (`check`, `consume`, `cooldown`, `status`) |
 | `ctx.activity(activity)` | Contributes a life-wake activity and optional stable `instructions` (bare tool names are auto-qualified for multi-instance apps) |
@@ -476,6 +476,10 @@ Inside `execute(args, call)`, `AppCall` provides (valid only during the tool cal
   - `call.apps.perform(kind, args, run, options?)` → records one composite action keyed by stable `args`, lets `run(dispatch, signal)` prepare via queries, and dispatches at most one peer operation (with optional `{ target?: UserChatTarget }`).
 
 A write dispatched through `call.apps.action`, `call.apps.perform`, or `call.apps.invokeCapability` is checked against `policies.conversations` using the chat the target instance resolves: an `observe-only` conversation refuses it before dispatch and the action records as `failed`, whatever `chatTarget` the calling tool declared ([ADR-0030](adr/0030-conversation-action-policies-and-ignored-actors.md)).
+
+For a target of uncertain type, a native catalog's `conversation()` returns `{ possibleTypes, id? }`. A write is blocked whenever an observe-only policy might apply. Telegram can use `getChat` to resolve the chat before sending. Manual `getUpdates` publishes the full events and returns only update IDs.
+
+History queries can use `messageReferences(operation, args, item)` to return an array of `{ type, id, messageId }` for each result or list item, including embedded quotes. The host scopes these references to the platform account. Forgetting a message removes the entire query snapshot containing it and any dependent memories. Subsequent queries omit affected items or return `null` for a single match.
 
 ### Preserving unknown action outcomes (ADR-0008)
 

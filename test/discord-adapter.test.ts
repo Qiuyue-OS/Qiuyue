@@ -756,3 +756,62 @@ test('built-in Discord app exposes static SDK v3 manifest/catalog/credentials, e
     store.close();
   }
 });
+
+test('Discord forget removes history snapshots and their memories, and filters future reads', async t => {
+  const mock = await createMockDiscordServer(t);
+  const store = new Store(':memory:');
+  const harness = makeDiscordHarness(store, mock, { token: BOT_TOKEN });
+  try {
+    await harness.manager.start();
+    const h = harness.bind();
+    const msg = {
+      id: '111222333444555666', channel_id: '222333444555666777', guild_id: '123123123123123123',
+      content: 'BLUEBIRDMARKER', author: { id: '500111111111111111', username: 'tester' },
+    };
+    const keep = { ...msg, id: '111222333444555667', content: 'unrelated' };
+    const quoted = { ...keep, id: '111222333444555668', referenced_message: msg };
+    mock.state.restOverride = req => {
+      const path = '/api/v10/channels/' + msg.channel_id;
+      if (req.path === path + '/messages/' + msg.id) return { status: 200, body: msg };
+      if (req.path === path + '/messages' || req.path === path + '/pins') return { status: 200, body: [msg, keep, quoted] };
+      return null;
+    };
+    mock.dispatch('MESSAGE_CREATE', msg);
+    const findOriginal = () => allEvents(store).find(ev => ev.source?.messageId === msg.id);
+    await waitFor(() => Boolean(findOriginal()));
+    const original = findOriginal()!;
+    h.thought.sources.add(original.id);
+    h.thought.triggers.add(original.id);
+    const { sourceId, result } = await h.run('discord_main__getChannelMessage', {
+      channel_id: msg.channel_id, message_id: msg.id,
+    });
+    assert.equal(result.content, msg.content);
+    assert.ok(sourceId);
+    store.writeMemory({
+      kind: 'experience', title: 'blue bird', content: 'remembered BLUEBIRDMARKER',
+      importance: 5, sources: [sourceId],
+    }, false);
+    const args = { channel_id: msg.channel_id };
+    const batch = await h.run('discord_main__getChannelMessages', args);
+    assert.equal(batch.result.length, 3);
+    const legacy = h.runtime.record('app:discord_main:getPinnedMessages', [quoted]);
+    store.bindPlatformAccount('discord_other', { platform: 'discord', accountId: '222222222222222222' });
+    const other = h.runtime.record('app:discord_other:getChannelMessage', msg);
+    const removed = store.forget(original.id);
+    for (const id of [original.id, sourceId, batch.sourceId, legacy.sourceId]) {
+      assert.ok(removed.includes(id), id);
+      assert.equal(store.event(id), undefined);
+    }
+    assert.ok(store.event(other.sourceId));
+    assert.equal(store.search(msg.content).length, 0);
+    h.thought.generation = store.settings().generation;
+    h.thought.sources.clear();
+    assert.equal((await h.run('discord_main__getChannelMessage', { ...args, message_id: msg.id })).result, null);
+    for (const op of ['getChannelMessages', 'getPinnedMessages']) {
+      assert.deepEqual((await h.run('discord_main__' + op, args)).result, [keep]);
+    }
+  } finally {
+    await harness.manager.stop();
+    store.close();
+  }
+});
