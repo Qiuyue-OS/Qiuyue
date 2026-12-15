@@ -360,23 +360,38 @@ export class ToolRuntime {
         ? !account || (event.source.platform === account.platform && event.source.accountId === account.accountId)
         : Boolean(account && event.source?.platform === account.platform && event.source.accountId === account.accountId))
     );
-    const visit = (node: unknown, depth: number) => {
+    const visit = (node: unknown, depth: number, conversation?: string) => {
       if (depth > 8 || node === null || typeof node !== 'object' || seen.has(node)) return;
       seen.add(node);
       if (Array.isArray(node)) {
-        for (const item of node) visit(item, depth + 1);
+        for (const item of node) visit(item, depth + 1, conversation);
         return;
       }
-      for (const [key, item] of Object.entries(node as Record<string, unknown>)) {
+      const record = node as Record<string, unknown>;
+      const nextConversation = typeof record.conversation === 'string' && record.conversation
+        ? record.conversation
+        : conversation;
+      if (
+        account
+        && record.direction === 'outgoing'
+        && (typeof record.id === 'string' || typeof record.id === 'number')
+      ) {
+        for (const sourceId of this.store.sentMessageSources(record.id, account, nextConversation)) {
+          if (sourceId.startsWith('e:') ? this.store.event(sourceId) : sourceId.startsWith('m:') ? this.store.memory(sourceId) : false) {
+            context.sources.add(sourceId);
+          }
+        }
+      }
+      for (const [key, item] of Object.entries(record)) {
         if (key === 'event_id' && typeof item === 'string' && item.startsWith('e:')) {
           const event = this.store.event(item);
           if (event && ownsEvent(event)) context.sources.add(event.id);
         } else {
-          visit(item, depth + 1);
+          visit(item, depth + 1, nextConversation);
         }
       }
     };
-    visit(value, 0);
+    visit(value, 0, undefined);
   }
   async query(name: string, args: Record<string, unknown>, signal?: AbortSignal) {
     this.check(signal);

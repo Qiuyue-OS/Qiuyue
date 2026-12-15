@@ -166,21 +166,34 @@ function normalizedSecret(secret: string | undefined): string | undefined {
   return trimmed && trimmed.length >= MIN_SCRUB_SECRET_LENGTH ? trimmed : undefined;
 }
 
-function scrubSecret(message: string, secret: string | undefined, maxChars = 400): string {
+function secretNeedles(secret: string | undefined): readonly string[] {
   const needle = normalizedSecret(secret);
-  const clean = needle ? message.replaceAll(needle, '<REDACTED>') : message;
+  if (!needle) return [];
+  const escaped = JSON.stringify(needle).slice(1, -1);
+  return escaped !== needle ? [escaped, needle] : [needle];
+}
+
+function scrubSecretText(message: string, secret: string | undefined): string {
+  let clean = message;
+  for (const needle of secretNeedles(secret)) {
+    clean = clean.replaceAll(needle, '<REDACTED>');
+  }
+  return clean;
+}
+
+function scrubSecret(message: string, secret: string | undefined, maxChars = 400): string {
+  const clean = scrubSecretText(message, secret);
   return clean.length > maxChars ? `${clean.slice(0, maxChars)}…` : clean;
 }
 
 function containsSecret(value: string, secret: string | undefined): boolean {
-  const needle = normalizedSecret(secret);
-  return needle !== undefined && value.includes(needle);
+  return secretNeedles(secret).some(needle => value.includes(needle));
 }
 
 function containsSecretValue(value: unknown, secret: string | undefined, seen = new Set<object>()): boolean {
   const needle = normalizedSecret(secret);
   if (needle === undefined || value === undefined || value === null) return false;
-  if (typeof value === 'string') return value.includes(needle);
+  if (typeof value === 'string') return containsSecret(value, needle);
   if (typeof value !== 'object') return false;
   if (seen.has(value)) return false;
   seen.add(value);
@@ -196,7 +209,7 @@ function containsSecretValue(value: unknown, secret: string | undefined, seen = 
     return value.some(item => containsSecretValue(item, needle, seen));
   }
   for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
-    if (key.includes(needle) || containsSecretValue(item, needle, seen)) return true;
+    if (containsSecret(key, needle) || containsSecretValue(item, needle, seen)) return true;
   }
   return false;
 }
@@ -555,6 +568,27 @@ function scrubSecretValue(value: unknown, secret: string | undefined, depth = 0)
     out[scrubSecret(key, secret, 200)] = scrubSecretValue(item, secret, depth + 1);
   }
   return out;
+}
+
+/** Losslessly scrub secrets from raw keys and strings without applying per-field length or depth truncation. */
+function scrubSecretValueLossless(value: unknown, secret: string | undefined, seen = new Set<object>()): unknown {
+  if (secretNeedles(secret).length === 0) return value;
+  if (typeof value === 'string') return scrubSecretText(value, secret);
+  if (value === null || typeof value !== 'object') return value;
+  if (seen.has(value)) return value;
+  seen.add(value);
+  try {
+    if (Array.isArray(value)) {
+      return value.map(item => scrubSecretValueLossless(item, secret, seen));
+    }
+    const out: Record<string, unknown> = {};
+    for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
+      out[scrubSecretText(key, secret)] = scrubSecretValueLossless(item, secret, seen);
+    }
+    return out;
+  } finally {
+    seen.delete(value);
+  }
 }
 
 function unwrapJsonRpcResponse(response: JsonRpcResponse, expectedId: number, secret: string | undefined): unknown {
@@ -1036,14 +1070,31 @@ class McpHttpTransport implements McpRpcTransport {
 
     if (response.status < 200 || response.status >= 300) {
       const rawError = await response.readText(32_768, timeoutSignal).catch(() => '');
-      const cleanError = scrubSecret(rawError.trim(), secret, 300);
+      const trimmedError = rawError.trim();
+      if (response.status === 404 && this.sessionId) {
+        this.resetSession();
+      }
+      if (DEFINITE_HTTP_FAILURE_STATUSES.has(response.status) && expectResponse && trimmedError.startsWith('{')) {
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(trimmedError);
+        } catch {
+          parsed = undefined;
+        }
+        if (
+          isPlainObject(parsed)
+          && ('jsonrpc' in parsed || ('id' in parsed && ('result' in parsed || 'error' in parsed)))
+        ) {
+          // Inspect JSON-RPC evidence before letting HTTP 400 classify -32603 or contradictory payloads as failed (ADR-0008).
+          unwrapJsonRpcResponse(parsed as JsonRpcResponse, (payload as JsonRpcRequest).id, secret);
+          throw new Error(`MCP server returned HTTP ${response.status} with a JSON-RPC result body.`);
+        }
+      }
+      const cleanError = scrubSecret(trimmedError, secret, 300);
       const hint = (response.status === 401 || response.status === 403) && this.credentialEnv
         ? ` (check credential ${this.credentialEnv})`
         : '';
       const message = `MCP HTTP error ${response.status}${cleanError ? `: ${cleanError}` : ''}${hint}`;
-      if (response.status === 404 && this.sessionId) {
-        this.resetSession();
-      }
       if (DEFINITE_HTTP_FAILURE_STATUSES.has(response.status)) {
         throw new NativeApiError({ httpStatus: response.status, message }, message, 'failed');
       }
@@ -1797,7 +1848,7 @@ function sanitizeContentBlocks(rawContent: unknown, secret: string | undefined, 
       continue;
     }
 
-    const fallbackText = takeText(JSON.stringify(item));
+    const fallbackText = takeText(JSON.stringify(scrubSecretValueLossless(item, secret)));
     if (fallbackText) {
       textParts.push(fallbackText);
       blocks.push({ type: scrubSecret(type, secret, 200), summary: fallbackText });
@@ -1823,26 +1874,35 @@ function formatMcpCallResult(
 
   let structuredContent: unknown;
   if (valid.structuredContent !== undefined) {
-    // Scrub raw object keys and strings BEFORE JSON.stringify so secrets containing quotes/backslashes cannot evade matching via JSON escaping.
-    const scrubbedStructured = scrubSecretValue(valid.structuredContent, secret);
-    const serialized = scrubSecret(JSON.stringify(scrubbedStructured), secret, MAX_STORED_TEXT_CHARS);
-    if (!text) {
-      totalChars = serialized.length;
-      if (serialized.length > maxTextChars) {
-        text = serialized.slice(0, maxTextChars);
+    // Losslessly scrub raw object keys and strings before JSON.stringify so escaped secrets cannot survive
+    // and legitimate fields longer than scrubSecretValue's 2,000-char cache cap are not silently truncated.
+    const scrubbedStructured = scrubSecretValueLossless(valid.structuredContent, secret);
+    const rawSerialized = JSON.stringify(scrubbedStructured);
+    if (rawSerialized !== undefined) {
+      const cleaned = scrubSecretText(rawSerialized, secret);
+      const exceedsStoredCap = cleaned.length > MAX_STORED_TEXT_CHARS;
+      const serialized = exceedsStoredCap ? `${cleaned.slice(0, MAX_STORED_TEXT_CHARS)}…` : cleaned;
+      if (exceedsStoredCap) {
         truncated = true;
+      }
+      if (!text) {
+        totalChars = cleaned.length;
+        if (serialized.length > maxTextChars) {
+          text = serialized.slice(0, maxTextChars);
+          truncated = true;
+        } else {
+          text = serialized;
+        }
+      }
+      if (!exceedsStoredCap && cleaned.length <= maxTextChars) {
+        try {
+          structuredContent = JSON.parse(cleaned);
+        } catch {
+          structuredContent = cleaned;
+        }
       } else {
-        text = serialized;
+        truncated = true;
       }
-    }
-    if (serialized.length <= maxTextChars) {
-      try {
-        structuredContent = JSON.parse(serialized);
-      } catch {
-        structuredContent = serialized;
-      }
-    } else {
-      truncated = true;
     }
   }
 

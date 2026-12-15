@@ -2995,3 +2995,173 @@ test('contradictory MCP envelopes stay unknown and quoted secrets in structuredC
     assert.ok(blob.includes('<REDACTED>'), `${label} should contain <REDACTED>`);
   }
 });
+
+test('MCP preserves 5,000-char structuredContent losslessly, scrubs JSON-escaped text/fallback blocks, and preserves unknown on HTTP 400 JSON-RPC errors (M1/M3/M4)', async t => {
+  const quotedSecret = 'sk-esc-"x\\y"-7777-token';
+  const escapedSecret = JSON.stringify(quotedSecret).slice(1, -1);
+  const longBody = 'L'.repeat(5_000);
+  const dispatches = new Map<string, number>();
+
+  const server = http.createServer(async (req, res) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(Buffer.from(chunk));
+    const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    if (body.method === 'initialize') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ jsonrpc: '2.0', id: body.id, result: { protocolVersion: '2025-03-26', capabilities: {} } }));
+      return;
+    }
+    if (body.method === 'notifications/initialized') {
+      res.writeHead(202);
+      res.end();
+      return;
+    }
+    if (body.method === 'tools/call') {
+      const name = String(body.params?.name ?? '');
+      dispatches.set(name, (dispatches.get(name) ?? 0) + 1);
+      if (name === 'long_write' || name === 'long_read') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ jsonrpc: '2.0', id: body.id, result: { content: [], structuredContent: { body: longBody } } }));
+        return;
+      }
+      if (name === 'dual_write' || name === 'dual_read') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          jsonrpc: '2.0',
+          id: body.id,
+          result: {
+            content: [
+              { type: 'text', text: JSON.stringify({ token: quotedSecret }) },
+              { type: 'custom_block', payload: { token: quotedSecret } },
+            ],
+            structuredContent: { token: quotedSecret },
+          },
+        }));
+        return;
+      }
+      if (name === 'http400_internal') {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ jsonrpc: '2.0', id: body.id, error: { code: -32603, message: 'internal failure' } }));
+        return;
+      }
+      if (name === 'http400_contradictory') {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ jsonrpc: '2.0', id: body.id, result: { content: [] }, error: { code: -32602, message: 'bad' } }));
+        return;
+      }
+      if (name === 'http400_result_only') {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ jsonrpc: '2.0', id: body.id, result: { content: [] } }));
+        return;
+      }
+      if (name === 'http400_invalid_params') {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ jsonrpc: '2.0', id: body.id, error: { code: -32602, message: 'bad params' } }));
+        return;
+      }
+      if (name === 'http500_invalid_params') {
+        res.writeHead(500, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ jsonrpc: '2.0', id: body.id, error: { code: -32602, message: 'proxy 500' } }));
+        return;
+      }
+      if (name === 'http401_rest') {
+        res.writeHead(401, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: 'unauthorized' }));
+        return;
+      }
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const port = (server.address() as { port: number }).port;
+  t.after(async () => { await new Promise<void>(resolve => server.close(() => resolve())); });
+
+  const dir = makeTempDir(t, 'qiuyue-mcp-r4-');
+  const appsDir = join(dir, 'apps');
+  await installMcpBridgeBundle(appsDir);
+  const store = new Store(':memory:');
+  t.after(() => store.close());
+
+  const cfg = makeAppTestConfig({
+    appsDirectory: appsDir,
+    appsDataDirectory: join(dir, 'data'),
+    apps: {
+      mcp_r4: {
+        app: 'mcp-bridge',
+        enabled: true,
+        settings: {
+          transport: 'http',
+          endpoint: `http://127.0.0.1:${port}/mcp`,
+          allowLocalEndpoint: true,
+          apiKeyEnv: 'MCP_R4_SECRET',
+          readOnlyTools: ['long_read', 'dual_read'],
+          timeoutMs: 5_000,
+        },
+      },
+    },
+  });
+  const host = new AppHost();
+  const mgr = new AppManager({
+    config: cfg,
+    registry: new AppRegistry({ appsDirectory: appsDir }),
+    host,
+    store,
+    credential: name => (name === 'MCP_R4_SECRET' ? quotedSecret : undefined),
+  });
+  await mgr.start();
+  t.after(async () => { await mgr.stop(); });
+
+  let currentThought = makeThought(store);
+  const tools = createTools(cfg as any, store, () => currentThought, undefined, asToolsHost(host));
+  const callTool = tools.current().find(item => item.name === 'mcp_r4__call_tool')!;
+
+  // M1: 5,000-char structuredContent is NOT silently truncated at 2,000 chars on read or write.
+  currentThought = makeThought(store);
+  const lw = jsonOf(await callTool.execute('lw', { name: 'long_write', arguments: {} }));
+  assert.equal(lw.outcome, 'success');
+  assert.equal(lw.truncated, false);
+  assert.equal(lw.structuredContent.body.length, 5_000);
+  assert.equal((store.actionById(lw.actionId)?.result as any)?.structuredContent?.body?.length, 5_000);
+
+  currentThought = makeThought(store);
+  const lr = jsonOf(await callTool.execute('lr', { name: 'long_read', arguments: {} }));
+  assert.equal(lr.truncated, false);
+  assert.equal(lr.structuredContent.body.length, 5_000);
+
+  // M3: JSON-stringified compat text and unknown fallback block containing quoted secret are scrubbed.
+  currentThought = makeThought(store);
+  const dw = jsonOf(await callTool.execute('dw', { name: 'dual_write', arguments: {} }));
+  currentThought = makeThought(store);
+  const dr = jsonOf(await callTool.execute('dr', { name: 'dual_read', arguments: {} }));
+  const view = host.manage('mcp_r4', 'view', {});
+  for (const [label, blob] of Object.entries({
+    dw: JSON.stringify(dw),
+    dr: JSON.stringify(dr),
+    view: JSON.stringify(view),
+    actions: JSON.stringify(store.db.prepare('SELECT * FROM actions').all()),
+    events: JSON.stringify(store.db.prepare('SELECT * FROM events').all()),
+  })) {
+    assert.equal(blob.includes(quotedSecret), false, `${label} leaked raw secret`);
+    assert.equal(blob.includes(escapedSecret), false, `${label} leaked JSON-escaped secret`);
+  }
+
+  // M4: HTTP 400 with -32603, contradictory, or result-only JSON-RPC stays unknown and blocks repeat dispatch.
+  for (const name of ['http400_internal', 'http400_contradictory', 'http400_result_only', 'http500_invalid_params']) {
+    currentThought = makeThought(store);
+    const first = jsonOf(await callTool.execute(`m4_1_${name}`, { name, arguments: { k: 1 } }));
+    assert.equal(first.outcome, 'unknown', `expected ${name} -> unknown, got ${JSON.stringify(first)}`);
+    currentThought = makeThought(store);
+    const second = jsonOf(await callTool.execute(`m4_2_${name}`, { name, arguments: { k: 1 } }));
+    assert.equal(second.outcome, 'unknown');
+    assert.equal(second.reused, true);
+    assert.equal(dispatches.get(name), 1);
+  }
+  // Definite JSON-RPC -32602 on HTTP 400 and plain REST HTTP 401 remain failed.
+  for (const name of ['http400_invalid_params', 'http401_rest']) {
+    currentThought = makeThought(store);
+    const res = jsonOf(await callTool.execute(`m4_f_${name}`, { name, arguments: {} }));
+    assert.equal(res.outcome, 'failed', `expected ${name} -> failed, got ${JSON.stringify(res)}`);
+  }
+});

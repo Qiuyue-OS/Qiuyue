@@ -1410,3 +1410,72 @@ test('local-chat list_messages registers verified event_id into thought.sources 
   assert.equal(JSON.stringify(store.setting<LocalChatMessage[]>('app:local_main:messages', [])).includes(secretText), false);
   assert.equal(store.event(evKeep.id)?.text, keepText);
 });
+
+test('local-chat list_messages(limit=1) reading only an outgoing reply merges its verified send-action sources into thought.sources (H1, ADR-0003)', async t => {
+  const dir = makeTempDir(t, 'qiuyue-local-out-sources-');
+  const store = new Store(':memory:');
+  t.after(() => store.close());
+
+  const cfg = makeAppTestConfig({
+    appsDirectory: join(dir, 'apps'),
+    appsDataDirectory: join(dir, 'data'),
+    apps: {
+      local_main: {
+        app: 'local-chat',
+        enabled: true,
+        accountId: 'desk',
+        settings: { defaultRoom: 'main' },
+      },
+    },
+  });
+  const host = new AppHost();
+  const manager = new AppManager({
+    config: cfg,
+    registry: new AppRegistry({ builtins: [createLocalChatRegistration()] }),
+    host,
+    store,
+  });
+  await manager.start();
+  t.after(() => manager.stop());
+
+  const secretText = 'SECOND-HOP-9911';
+  const incoming = host.manage('local_main', 'send', { roomId: 'main', text: secretText }) as LocalChatManageSendResult;
+  const evE = allEvents(store).find(e => e.source?.messageId === incoming.messageId)!;
+  assert.ok(evE);
+
+  // Thought 1: read E via list_messages and send outgoing reply A containing E's text.
+  let thought = makeThought(store);
+  const runtimeCfg = makeBaseConfig();
+  runtimeCfg.apps = {};
+  const tools = createTools(runtimeCfg, store, () => thought, undefined, host);
+  const runTool = async (name: string, args: Record<string, unknown> = {}) => {
+    const tool = tools.current().find(item => item.name === name);
+    assert.ok(tool, `tool ${name} not found`);
+    return parseJsonToolResult(await tool.execute('t', args) as any);
+  };
+
+  await runTool('local_main__list_messages', { room_id: 'main', limit: 10 });
+  assert.equal(thought.sources.has(evE.id), true);
+  const replyA = await runTool('local_main__send_message', { room_id: 'main', text: `Reply A quoting ${secretText}` });
+  assert.equal(replyA.outcome.status, 'success');
+
+  // Thought 2 (completely fresh empty sources): read ONLY outgoing A (limit=1, E is NOT in the page).
+  thought = makeThought(store);
+  const onlyA = await runTool('local_main__list_messages', { room_id: 'main', limit: 1 });
+  assert.equal(onlyA.result.messages.length, 1);
+  assert.equal(onlyA.result.messages[0].direction, 'outgoing');
+  assert.equal(thought.sources.has(evE.id), true, 'verified source_ids of outgoing A must merge into thought.sources');
+
+  await runTool('set_activity', { activity: `Activity referencing ${secretText}` });
+  const wakeAt = new Date(Date.now() + 60 * 60 * 1000).toISOString();
+  await runTool('schedule_activity', { title: `Reminder referencing ${secretText}`, kind: 'commitment', at: wakeAt });
+  const replyB = await runTool('local_main__send_message', { room_id: 'main', text: `Reply B referencing ${secretText}` });
+  assert.equal(replyB.outcome.status, 'success');
+
+  // Forgetting E must erase activity, wake, both actions A & B, and both cached outgoing messages.
+  store.forget(evE.id);
+  assert.equal(store.setting<string>('activity', ''), '');
+  assert.equal(JSON.stringify(store.db.prepare('SELECT * FROM wakes').all()).includes(secretText), false);
+  assert.equal(JSON.stringify(store.db.prepare('SELECT * FROM actions').all()).includes(secretText), false);
+  assert.equal(JSON.stringify(store.setting<LocalChatMessage[]>('app:local_main:messages', [])).includes(secretText), false);
+});

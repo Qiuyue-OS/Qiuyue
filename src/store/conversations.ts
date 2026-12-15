@@ -106,6 +106,30 @@ export class ConversationStore {
       : !!this.db.prepare("SELECT 1 FROM actions WHERE status='success' AND json_extract(result,'$.message_id')=? AND conversation LIKE ? LIMIT 1").get(String(messageId), prefix);
   }
 
+  /** Return canonical `source_ids` recorded on successful send actions matching a sent message ID within `account` (and optional `conversation`). */
+  sentMessageSources(messageId: string | number, account: PlatformIdentity, conversation?: string): string[] {
+    const accountPrefix = `${account.platform}:${encodeURIComponent(account.accountId)}:`;
+    if (conversation !== undefined && !conversation.startsWith(accountPrefix)) {
+      return [];
+    }
+    const numericId = Number(messageId);
+    const rows = conversation !== undefined
+      ? (Number.isFinite(numericId)
+          ? this.db.prepare("SELECT source_ids FROM actions WHERE status='success' AND (json_extract(result,'$.message_id')=? OR json_extract(result,'$.message_id')=?) AND conversation=?").all(numericId, String(messageId), conversation)
+          : this.db.prepare("SELECT source_ids FROM actions WHERE status='success' AND json_extract(result,'$.message_id')=? AND conversation=?").all(String(messageId), conversation))
+      : (Number.isFinite(numericId)
+          ? this.db.prepare("SELECT source_ids FROM actions WHERE status='success' AND (json_extract(result,'$.message_id')=? OR json_extract(result,'$.message_id')=?) AND conversation LIKE ?").all(numericId, String(messageId), `${accountPrefix}%`)
+          : this.db.prepare("SELECT source_ids FROM actions WHERE status='success' AND json_extract(result,'$.message_id')=? AND conversation LIKE ?").all(String(messageId), `${accountPrefix}%`));
+    const sources = new Set<string>();
+    for (const row of rows as Array<{ source_ids?: unknown }>) {
+      if (typeof row.source_ids !== 'string') continue;
+      for (const id of parse<string[]>(row.source_ids)) {
+        if (typeof id === 'string' && id) sources.add(id);
+      }
+    }
+    return [...sources];
+  }
+
   latestSender(person: string) { return readLatestSender(this.db, person); }
   latestActorName(person: string) { return readLatestActorName(this.db, person); }
   conversationName(conversation: string) { return readConversationName(this.db, conversation); }

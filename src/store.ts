@@ -478,6 +478,7 @@ export class Store {
   conversationMatches(conversation: string, limit: number, match: { query?: string; person?: string }) { return this.conversations.conversationMatches(conversation, limit, match); }
   messageById(conversation: string, messageId: string | number) { return this.conversations.messageById(conversation, messageId); }
   sentMessage(messageId: string | number, account: PlatformIdentity) { return this.conversations.sentMessage(messageId, account); }
+  sentMessageSources(messageId: string | number, account: PlatformIdentity, conversation?: string) { return this.conversations.sentMessageSources(messageId, account, conversation); }
   latestSender(person: string) { return this.conversations.latestSender(person); }
   latestActorName(person: string) { return this.conversations.latestActorName(person); }
   conversationName(conversation: string) { return this.conversations.conversationName(conversation); }
