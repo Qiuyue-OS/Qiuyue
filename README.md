@@ -38,7 +38,7 @@
 **Qiuyue OS** is the operating-system runtime; the **digital life (Agent)** defined in `persona.md` is the resident living on it. One instance hosts one unified Agent across every connected environment:
 
 - **One soul across worlds:** Shares one identity, long-term memory, and continuing state across platforms, chats, and external feeds.
-- **Single stream of attention:** Decides on its own when to reply, react, send images, or stay silent—and interrupts unfinished thoughts when new addressed messages arrive.
+- **Single stream of attention:** Events from every connected App flow into one stream, letting the resident decide on its own when to respond, act, or stay quiet—and interrupt unfinished thoughts when new addressed events arrive.
 - **Grounded growth:** Reviews real external interactions to learn habits, group norms, and impressions without self-reinforcing loops.
 - **Personal life:** Carries multi-day pursuits, keeps notes in a private workspace, browses or draws during quiet stretches, and schedules its own rest.
 - **Pluggable App ecosystem:** Includes 5 built-in system apps plus optional packages for chat, media, MCP bridges, and custom apps under one permission-scoped App SDK (see [Apps](docs/apps.md)).
@@ -52,7 +52,7 @@
   <img src="docs/assets/architecture-en-light.svg" alt="Qiuyue OS architecture: App Layer (User Space), Digital Life Kernel, and Management Shell (Control Plane)" width="100%" />
 </picture>
 
-User-space Apps connect external worlds and capabilities over the App SDK, the kernel maintains one attention stream and evidence-backed memory for the single resident, and the management shell controls the runtime solely through the control socket without mixing admin commands into chat or running external app code in the WebUI.
+Apps connect external worlds and capabilities over the App SDK; the kernel maintains the single resident's attention stream and evidence-backed memory; the management shell handles runtime control over a separate control socket.
 
 ## Meet Qiuyue
 
