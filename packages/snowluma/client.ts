@@ -39,20 +39,53 @@ export interface SnowlumaClientFactoryOptions {
   readonly requestTimeoutMs: number;
 }
 
+const rejectedUpload = /^highway upload error_code=921 \(cmdId=100[34] chunk=([1-9]\d*)\/\1 offset=0 segRetCode=0\)$/;
+
 /** Preserve the native error envelope and distinguish a confirmed rejection from an unknown outcome (ADR-0008). */
 export class SnowLumaActionError extends NativeApiError {
   readonly retcode: number;
   readonly wording?: string;
-  constructor(response: SnowLumaApiError['response'], private operation?: string) {
+  private readonly remoteSource: boolean;
+  private readonly singleImage: boolean;
+
+  constructor(response: SnowLumaApiError['response'], private readonly operation?: string, args?: Record<string, unknown>) {
     super(response, response.wording || `SnowLuma API failed with retcode ${response.retcode}`);
     this.retcode = response.retcode;
     this.wording = response.wording;
+    this.remoteSource = typeof args?.file === 'string' && /^https?:\/\//i.test(args.file);
+    this.singleImage = Array.isArray(args?.message) && args.message.length === 1 && args.message[0]?.type === 'image';
   }
+
   override definitelyFailed(action?: string): boolean {
-    // Use the native operation, even when the host dispatches an instance-prefixed tool name.
+    if ([400, 401, 403, 1400, 1401, 1403].includes(this.retcode)) return true;
+    // Retcode 100 is also used for lost receipts. Match only an explicit refusal or
+    // a pre-send failure for the native operation, even when the host names another tool.
+    const { status, data } = this.response as SnowLumaApiError['response'];
+    if (status !== 'failed' || this.retcode !== 100 || data !== null || !this.wording) return false;
     const op = this.operation ?? (action?.includes('__') ? action.slice(action.indexOf('__') + 2) : action);
-    return [400, 401, 403, 1400, 1401, 1403].includes(this.retcode)
-      || (op === 'set_diy_online_status' && this.retcode === 100 && this.wording === 'set status fail');
+    const wording = this.wording;
+    switch (op) {
+      case 'set_diy_online_status':
+        return wording === 'set status fail';
+      case 'add_custom_face':
+        // Both the source download and the upload POST can throw "fetch failed".
+        return this.remoteSource && wording === 'HTTP download failed: 400';
+      case 'send_custom_face':
+        return wording === 'custom face is not in the saved sticker list' || rejectedUpload.test(wording);
+      case 'send_private_msg':
+        return wording === 'send private message rejected: result=16 err=发送失败，请先添加对方为好友'
+          || (this.singleImage && rejectedUpload.test(wording));
+      case 'set_group_reaction':
+        return wording === 'message not found or not a group message'
+          || wording === 'OIDB error 65018 on 0x9082_1: 群消息不存在'
+          || wording === 'OIDB error 65002 on 0x9082_1: 已经设置过该表情'
+          || wording === 'OIDB error 65003 on 0x9082_2: 未设置过该表情';
+      case 'set_qzone_public_like':
+        return wording === '空友动态缺少 cell_common.union_id，请使用推荐列表或详情返回的完整动态'
+          || wording === '空友点赞目标缺少 like_key';
+      default:
+        return false;
+    }
   }
 }
 
@@ -373,7 +406,7 @@ export class SnowLumaConnection {
     } catch (error) {
       // Keep SDK-specific errors inside this app; the host sees a structured NativeApiError (ADR-0008).
       if (error instanceof SnowLumaApiError) {
-        throw new SnowLumaActionError(error.response, action.name);
+        throw new SnowLumaActionError(error.response, action.name, args);
       }
       throw error;
     }

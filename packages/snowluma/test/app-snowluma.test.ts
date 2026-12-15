@@ -518,6 +518,11 @@ test('real SnowLuma WebSocket client handles connect, history recovery, push eve
         socket.send(JSON.stringify({ status: 'failed', retcode: 100, wording: 'set status fail', data: null, echo: req.echo }));
         return;
       }
+      if (req.action === 'add_custom_face') {
+        const wording = req.params.file.endsWith('ambiguous.png') ? 'fetch failed' : 'HTTP download failed: 400';
+        socket.send(JSON.stringify({ status: 'failed', retcode: 100, wording, data: null, echo: req.echo }));
+        return;
+      }
       if (req.action === 'group_poke' && req.params?.user_id === 403) {
         socket.send(JSON.stringify({ status: 'failed', retcode: 1403, wording: 'Permission denied', data: null, echo: req.echo }));
         return;
@@ -659,6 +664,17 @@ test('real SnowLuma WebSocket client handles connect, history recovery, push eve
       message: [{ type: 'text', data: { text: 'uncertain' } }],
     });
     assert.equal(sendUncertain.json.outcome.status, 'unknown');
+
+    // Only an explicit source download rejection proves that the sticker upload never started.
+    const addSticker = (file: string) => h.runTool('qq_main__add_custom_face', { file });
+    const rejected = await addSticker('https://example.org/rejected.png');
+    assert.equal(rejected.json.outcome.status, 'failed');
+    const ambiguous = 'https://example.org/ambiguous.png';
+    const uncertain = await addSticker(ambiguous);
+    assert.equal(uncertain.json.outcome.status, 'unknown');
+    assert.equal(uncertain.json.outcome.result.wording, 'fetch failed');
+    assert.equal((await addSticker(ambiguous)).json.outcome.status, 'unknown');
+    assert.equal(received.filter(r => r.action === 'add_custom_face' && r.params.file === ambiguous).length, 1);
 
     // get_forward_msg preserves native messages array and appends formatted transcript with face names.
     const fwd = await h.runTool('qq_main__get_forward_msg', { id: 'fwd-1' });
