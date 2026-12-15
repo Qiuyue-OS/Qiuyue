@@ -4,6 +4,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   statSync,
@@ -11,7 +12,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import test from 'node:test';
 import { gzipSync } from 'node:zlib';
 import { installApp } from '../scripts/install-app.mjs';
@@ -266,7 +267,15 @@ test('installAppPackage bundles index.ts via esbuild and runs npm install --omit
   assert.ok(existsSync(join(result.targetDir, 'index.mjs')));
   assert.match(readFileSync(join(result.targetDir, 'index.mjs'), 'utf8'), /TS Demo/);
   assert.equal(calls.length, 1);
-  assert.deepEqual(calls[0]!.args, ['--prefix', result.targetDir, 'install', '--omit=dev', '--ignore-scripts']);
+  assert.equal(calls[0]!.args[0], '--prefix');
+  assert.equal(dirname(calls[0]!.args[1]!), appsDir);
+  assert.match(basename(calls[0]!.args[1]!), /^\.ts-demo\.staging-[0-9a-f]{8}$/);
+  assert.deepEqual(calls[0]!.args.slice(2), ['install', '--omit=dev', '--ignore-scripts']);
+  assert.ok(existsSync(join(result.targetDir, 'node_modules', 'fake-dep', 'package.json')));
+  assert.deepEqual(
+    readdirSync(appsDir).filter(name => /staging-|backup-/.test(name)),
+    [],
+  );
 
   const listed = listInstalledPackages(appsDir);
   assert.equal(listed.length, 1);
@@ -793,4 +802,142 @@ test('scripts/install-app.mjs and src/app-pkg.ts share 100% consistent lockfile 
   assert.equal(pkgRes.source.kind, 'builtin-package');
   assert.equal(pkgRes.source.ref, 'music');
   assert.equal(listInstalledPackages(appsDir)[0]!.integrityOk, true);
+});
+
+test('installAppPackage stages upgrades atomically, re-runs npm install when dependency ranges change, and rolls back cleanly on failure', async t => {
+  const dir = makeTempDir('qiuyue-pkg-atomic-');
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  const appsDir = join(dir, 'apps');
+  const srcDir = join(dir, 'widget-src');
+  const targetDir = join(appsDir, 'widget');
+  const lockPath = join(appsDir, APPS_LOCKFILE_NAME);
+  const noTempDirs = () =>
+    assert.deepEqual(
+      readdirSync(appsDir).filter(name => name.includes('.staging-') || name.includes('.backup-')),
+      [],
+    );
+
+  // 1. Install v1.0.0 with a caret dependency range.
+  writeSampleApp(srcDir, {
+    id: 'widget',
+    name: 'Widget',
+    version: '1.0.0',
+    dependencies: { 'dep-a': '^1.0.0' },
+    extraFiles: { 'old.txt': 'v1-only\n' },
+  });
+  let npmCalls = 0;
+  const installV1Runner: CommandRunner = (_cmd, args) => {
+    npmCalls++;
+    const prefix = args[args.indexOf('--prefix') + 1]!;
+    mkdirSync(join(prefix, 'node_modules', 'dep-a'), { recursive: true });
+    writeFileSync(join(prefix, 'node_modules', 'dep-a', 'package.json'), JSON.stringify({ name: 'dep-a', version: '1.0.0' }));
+    writeFileSync(join(prefix, 'node_modules', 'dep-a', 'marker.txt'), 'dep-a-v1');
+    return { status: 0, stdout: 'ok\n', stderr: '' };
+  };
+  await installAppPackage(srcDir, { appsDir, runCommand: installV1Runner, now: () => '2026-12-15T00:00:00.000Z' });
+  assert.equal(npmCalls, 1);
+  mkdirSync(join(targetDir, '.qiuyue-cache'), { recursive: true });
+  writeFileSync(join(targetDir, '.qiuyue-cache', 'state.json'), 'cache-v1');
+  noTempDirs();
+
+  // 2. Reinstall with unchanged dependencies skips npm install and preserves runtime dirs.
+  writeSampleApp(srcDir, {
+    id: 'widget',
+    name: 'Widget',
+    version: '1.0.1',
+    dependencies: { 'dep-a': '^1.0.0' },
+    extraFiles: { 'old.txt': 'v1-only\n' },
+  });
+  const skippedRes = await installAppPackage(srcDir, {
+    appsDir,
+    runCommand: () => {
+      throw new Error('npm install must be skipped when dependencies are unchanged and satisfied');
+    },
+    now: () => '2026-12-15T01:00:00.000Z',
+  });
+  assert.equal(skippedRes.installedDependencies, false);
+  noTempDirs();
+
+  const lockBeforeFailure = readFileSync(lockPath, 'utf8');
+  const manifestBeforeFailure = readFileSync(join(targetDir, 'app.json'), 'utf8');
+  const indexBeforeFailure = readFileSync(join(targetDir, 'index.mjs'), 'utf8');
+
+  // 3. Upgrade to v2.0.0 with a changed caret range fails during npm install -> full rollback.
+  rmSync(join(srcDir, 'old.txt'));
+  writeSampleApp(srcDir, {
+    id: 'widget',
+    name: 'Widget',
+    version: '2.0.0',
+    dependencies: { 'dep-a': '^2.0.0' },
+    extraFiles: { 'new.txt': 'v2-only\n' },
+  });
+  let observedDuringNpm = false;
+  const failingRunner: CommandRunner = (_cmd, args) => {
+    npmCalls++;
+    const prefix = args[args.indexOf('--prefix') + 1]!;
+    assert.notEqual(prefix, targetDir);
+    assert.equal(dirname(prefix), appsDir);
+    assert.match(basename(prefix), /^\.widget\.staging-[0-9a-f]{8}$/);
+    // Hidden staging directory must be ignored by listInstalledPackages while install is in flight.
+    assert.deepEqual(listInstalledPackages(appsDir).map(item => item.id), ['widget']);
+    assert.equal(readFileSync(join(targetDir, 'app.json'), 'utf8'), manifestBeforeFailure);
+    assert.equal(readFileSync(join(targetDir, 'node_modules', 'dep-a', 'marker.txt'), 'utf8'), 'dep-a-v1');
+    // Simulate npm partially writing node_modules before failing.
+    mkdirSync(join(prefix, 'node_modules', 'dep-a'), { recursive: true });
+    writeFileSync(join(prefix, 'node_modules', 'dep-a', 'marker.txt'), 'half-written');
+    assert.equal(readFileSync(lockPath, 'utf8'), lockBeforeFailure);
+    observedDuringNpm = true;
+    return { status: 1, stdout: '', stderr: 'registry timeout' };
+  };
+  await assert.rejects(
+    () => installAppPackage(srcDir, { appsDir, runCommand: failingRunner, now: () => '2026-12-15T02:00:00.000Z' }),
+    /registry timeout/,
+  );
+  assert.equal(observedDuringNpm, true, 'changing a caret dependency range must trigger npm install');
+  assert.equal(npmCalls, 2);
+
+  // Previous working version, node_modules, .qiuyue-cache, and lockfile remain intact with zero leftover temp dirs.
+  assert.equal(readFileSync(join(targetDir, 'app.json'), 'utf8'), manifestBeforeFailure);
+  assert.equal(readFileSync(join(targetDir, 'index.mjs'), 'utf8'), indexBeforeFailure);
+  assert.equal(readFileSync(join(targetDir, 'old.txt'), 'utf8'), 'v1-only\n');
+  assert.equal(existsSync(join(targetDir, 'new.txt')), false);
+  assert.equal(readFileSync(join(targetDir, 'node_modules', 'dep-a', 'marker.txt'), 'utf8'), 'dep-a-v1');
+  assert.equal(readFileSync(join(targetDir, '.qiuyue-cache', 'state.json'), 'utf8'), 'cache-v1');
+  assert.equal(readFileSync(lockPath, 'utf8'), lockBeforeFailure);
+  const listedAfterRollback = listInstalledPackages(appsDir);
+  assert.equal(listedAfterRollback.length, 1);
+  assert.equal(listedAfterRollback[0]!.integrityOk, true);
+  noTempDirs();
+
+  // 4. Fresh install failing during npm install leaves no target dir, lockfile entry, or temp dirs.
+  const freshSrc = join(dir, 'fresh-fail-src');
+  writeSampleApp(freshSrc, { id: 'fresh-fail', dependencies: { 'dep-x': '1.0.0' } });
+  await assert.rejects(
+    () => installAppPackage(freshSrc, { appsDir, runCommand: () => ({ status: 1, stdout: '', stderr: 'offline' }) }),
+    /offline/,
+  );
+  assert.equal(existsSync(join(appsDir, 'fresh-fail')), false);
+  assert.equal(readFileSync(lockPath, 'utf8'), lockBeforeFailure);
+  noTempDirs();
+
+  // 5. Retrying the v2.0.0 upgrade when npm succeeds swaps atomically and updates lockfile.
+  const installV2Runner: CommandRunner = (_cmd, args) => {
+    npmCalls++;
+    const prefix = args[args.indexOf('--prefix') + 1]!;
+    mkdirSync(join(prefix, 'node_modules', 'dep-a'), { recursive: true });
+    writeFileSync(join(prefix, 'node_modules', 'dep-a', 'package.json'), JSON.stringify({ name: 'dep-a', version: '2.0.0' }));
+    writeFileSync(join(prefix, 'node_modules', 'dep-a', 'marker.txt'), 'dep-a-v2');
+    return { status: 0, stdout: 'ok\n', stderr: '' };
+  };
+  const upgraded = await installAppPackage(srcDir, { appsDir, runCommand: installV2Runner, now: () => '2026-12-15T03:00:00.000Z' });
+  assert.equal(upgraded.installedDependencies, true);
+  assert.equal(upgraded.manifest.version, '2.0.0');
+  assert.equal(existsSync(join(targetDir, 'old.txt')), false);
+  assert.equal(readFileSync(join(targetDir, 'new.txt'), 'utf8'), 'v2-only\n');
+  assert.equal(readFileSync(join(targetDir, 'node_modules', 'dep-a', 'marker.txt'), 'utf8'), 'dep-a-v2');
+  assert.equal(readFileSync(join(targetDir, '.qiuyue-cache', 'state.json'), 'utf8'), 'cache-v1');
+  assert.equal(readAppsLockfile(appsDir).apps.widget?.version, '2.0.0');
+  assert.equal(listInstalledPackages(appsDir)[0]!.integrityOk, true);
+  noTempDirs();
 });

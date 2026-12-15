@@ -862,6 +862,11 @@ export function inspectBackup(snapshotDir: string): BackupInspection {
   }
   verifySqliteIntegrity(databasePath, `Snapshot database "${manifest.database.file}"`, true);
   const databaseBytes = statSync(databasePath).size;
+  if (databaseBytes !== manifest.database.bytes) {
+    throw new Error(
+      `Snapshot database "${manifest.database.file}" size mismatch: manifest declares ${manifest.database.bytes} bytes, found ${databaseBytes} bytes.`,
+    );
+  }
 
   for (const rel of manifest.files) {
     const full = join(resolvedSnapshotDir, ...rel.split('/'));
@@ -876,12 +881,34 @@ export function inspectBackup(snapshotDir: string): BackupInspection {
   }
 
   const drawingsTree = inspectSnapshotTree(join(resolvedSnapshotDir, 'drawings'), 'drawings');
+  if (drawingsTree.count !== manifest.drawings.count || drawingsTree.bytes !== manifest.drawings.bytes) {
+    throw new Error(
+      `Snapshot drawings mismatch: manifest declares ${manifest.drawings.count} file(s) (${manifest.drawings.bytes} bytes), found ${drawingsTree.count} file(s) (${drawingsTree.bytes} bytes).`,
+    );
+  }
   const appsDataTree = manifest.version === 2
     ? inspectSnapshotTree(join(resolvedSnapshotDir, 'apps-data'), 'apps-data', {
         checkSqliteIntegrity: true,
         expectInstances: true,
       })
     : { instances: [], count: 0, bytes: 0 };
+  if (manifest.version === 2) {
+    if (appsDataTree.count !== manifest.appsData.count || appsDataTree.bytes !== manifest.appsData.bytes) {
+      throw new Error(
+        `Snapshot apps-data mismatch: manifest declares ${manifest.appsData.count} file(s) (${manifest.appsData.bytes} bytes), found ${appsDataTree.count} file(s) (${appsDataTree.bytes} bytes).`,
+      );
+    }
+    const expectedInstances = [...manifest.appsData.instances].sort();
+    const actualInstances = [...appsDataTree.instances].sort();
+    if (
+      expectedInstances.length !== actualInstances.length
+      || expectedInstances.some((name, index) => name !== actualInstances[index])
+    ) {
+      throw new Error(
+        `Snapshot apps-data instances mismatch: manifest declares [${expectedInstances.join(', ')}], found [${actualInstances.join(', ')}].`,
+      );
+    }
+  }
 
   return {
     snapshotDir: resolvedSnapshotDir,
@@ -1234,6 +1261,27 @@ function assertNoSymlinksInTargetTree(
   }
 }
 
+/** Return true if `dir` exists as a directory and contains at least one non-credential file entry. */
+function hasNonCredentialFiles(
+  dir: string,
+  isCredential: (path: string) => boolean,
+): boolean {
+  if (!existsSync(dir)) return false;
+  const rootStat = lstatSync(dir);
+  if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) return false;
+  for (const entry of readdirSync(dir)) {
+    const full = join(dir, entry);
+    if (isCredential(full)) continue;
+    const stat = lstatSync(full);
+    if (stat.isDirectory()) {
+      if (hasNonCredentialFiles(full, isCredential)) return true;
+    } else {
+      return true;
+    }
+  }
+  return false;
+}
+
 /** Remove stale files inside a target directory without ever touching protected credential files. */
 function cleanDirectoryPreservingCredentials(
   dir: string,
@@ -1465,10 +1513,28 @@ export function restoreBackup(
       throw new Error(`Snapshot directory must not reside inside target ${dirLabel} ("${dirPath}").`);
     }
   }
-  if (existsSync(join(inspection.snapshotDir, 'drawings'))) {
+  if (
+    inspection.version === 2
+    && (isSameOrInside(targetDrawingsDir, targetAppsDataDir) || isSameOrInside(targetAppsDataDir, targetDrawingsDir))
+  ) {
+    throw new Error(
+      `Target drawings directory ("${targetDrawingsDir}") must not overlap with target appsDataDirectory ("${targetAppsDataDir}").`,
+    );
+  }
+  const drawingsSrc = join(inspection.snapshotDir, 'drawings');
+  const hasDrawingsSrc = existsSync(drawingsSrc);
+  const willClearEmptyDrawings = !hasDrawingsSrc && inspection.manifest.drawings.count === 0;
+  if (hasDrawingsSrc || (willClearEmptyDrawings && existsSync(targetDrawingsDir))) {
     assertNoSymlinksInTargetTree(targetDrawingsDir, isCredential, 'drawings directory');
   }
-  if (inspection.version === 2 && existsSync(join(inspection.snapshotDir, 'apps-data'))) {
+  const appsDataSrc = join(inspection.snapshotDir, 'apps-data');
+  const hasAppsDataSrc = existsSync(appsDataSrc);
+  const willClearEmptyAppsData =
+    inspection.manifest.version === 2 && !hasAppsDataSrc && inspection.manifest.appsData.count === 0;
+  if (
+    inspection.manifest.version === 2
+    && (hasAppsDataSrc || (willClearEmptyAppsData && existsSync(targetAppsDataDir)))
+  ) {
     assertNoSymlinksInTargetTree(targetAppsDataDir, isCredential, 'appsDataDirectory');
   }
 
@@ -1497,6 +1563,31 @@ export function restoreBackup(
     }
     assertNoSymlinkBetween(configBase, target, rel);
     plannedFiles.push({ source: rel, target });
+  }
+
+  const managedDirs: ReadonlyArray<readonly [string, string]> = inspection.version === 2
+    ? [
+        ['drawings directory', targetDrawingsDir],
+        ['appsDataDirectory', targetAppsDataDir],
+      ]
+    : [['drawings directory', targetDrawingsDir]];
+  const seenPlannedTargets = new Map<string, string>();
+  for (const item of plannedFiles) {
+    const resolvedTarget = resolve(item.target);
+    const existingSource = seenPlannedTargets.get(resolvedTarget);
+    if (existingSource !== undefined) {
+      throw new Error(
+        `Conflicting restore destination "${resolvedTarget}": both "${existingSource}" and "${item.source}" resolve to the same target path.`,
+      );
+    }
+    seenPlannedTargets.set(resolvedTarget, item.source);
+    for (const [dirLabel, dirPath] of managedDirs) {
+      if (isSameOrInside(dirPath, resolvedTarget) || isSameOrInside(resolvedTarget, dirPath)) {
+        throw new Error(
+          `Restore destination for "${item.source}" ("${resolvedTarget}") must not overlap with target ${dirLabel} ("${dirPath}").`,
+        );
+      }
+    }
   }
 
   const warnings: string[] = [];
@@ -1575,7 +1666,12 @@ export function restoreBackup(
 
   // Non-dry-run: acquire exclusive restore lock before mutating any file on disk.
   const preBackupRoot = resolve(options.preBackupDir ?? join(configBase, 'data', 'backups'));
-  const needsSafetyBackup = targetDatabaseExists || targetConfigExists || Boolean(existingDbPath && existsSync(existingDbPath));
+  const needsSafetyBackup =
+    targetDatabaseExists
+    || targetConfigExists
+    || Boolean(existingDbPath && existsSync(existingDbPath))
+    || hasNonCredentialFiles(targetDrawingsDir, isCredential)
+    || (inspection.version === 2 && hasNonCredentialFiles(targetAppsDataDir, isCredential));
   if (needsSafetyBackup) {
     if (isSameOrInside(inspection.snapshotDir, preBackupRoot)) {
       throw new Error('Pre-restore backup directory must not be inside the snapshot being restored.');
@@ -1648,19 +1744,27 @@ export function restoreBackup(
       copyFileAtomicPrivate(srcPath, item.target);
     }
 
-    // Restore drawings/ and (for v2 snapshots) apps-data/.
-    const drawingsSrc = join(inspection.snapshotDir, 'drawings');
-    const restoredDrawings = existsSync(drawingsSrc)
-      ? restoreTree(drawingsSrc, targetDrawingsDir, configBase, isCredential, { label: 'drawings' })
-      : { instances: [], count: 0, bytes: 0 };
+    // Restore drawings/ and (for v2 snapshots) apps-data/, clearing stale files when rolling back to an empty snapshot tree.
+    let restoredDrawings: { instances: string[]; count: number; bytes: number } = { instances: [], count: 0, bytes: 0 };
+    if (hasDrawingsSrc) {
+      restoredDrawings = restoreTree(drawingsSrc, targetDrawingsDir, configBase, isCredential, { label: 'drawings' });
+    } else if (willClearEmptyDrawings && existsSync(targetDrawingsDir)) {
+      assertNoSymlinkBetween(configBase, targetDrawingsDir, 'drawings directory');
+      cleanDirectoryPreservingCredentials(targetDrawingsDir, isCredential);
+    }
 
-    const appsDataSrc = join(inspection.snapshotDir, 'apps-data');
-    const restoredAppsData = inspection.version === 2 && existsSync(appsDataSrc)
-      ? restoreTree(appsDataSrc, targetAppsDataDir, configBase, isCredential, {
+    let restoredAppsData: { instances: string[]; count: number; bytes: number } = { instances: [], count: 0, bytes: 0 };
+    if (inspection.manifest.version === 2) {
+      if (hasAppsDataSrc) {
+        restoredAppsData = restoreTree(appsDataSrc, targetAppsDataDir, configBase, isCredential, {
           label: 'apps-data',
           verifySqlite: true,
-        })
-      : { instances: [], count: 0, bytes: 0 };
+        });
+      } else if (willClearEmptyAppsData && existsSync(targetAppsDataDir)) {
+        assertNoSymlinkBetween(configBase, targetAppsDataDir, 'appsDataDirectory');
+        cleanDirectoryPreservingCredentials(targetAppsDataDir, isCredential);
+      }
+    }
 
     // Final integrity check on restored database before releasing lock.
     verifySqliteIntegrity(targetDatabase, 'Restored database', true);

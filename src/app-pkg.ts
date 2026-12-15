@@ -15,7 +15,7 @@
  * Strictly shell-free: external commands (`tar`, `git`, `npm`) always run via `spawnSync` with argument arrays.
  */
 import { spawnSync } from 'node:child_process';
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import {
   chmodSync,
   copyFileSync,
@@ -431,6 +431,19 @@ function readPackageJsonIfRegular(dir: string): PackageJsonDeps | undefined {
     return { dependencies: deps };
   }
   return {};
+}
+
+function dependenciesEqual(
+  a?: Readonly<Record<string, string>>,
+  b?: Readonly<Record<string, string>>,
+): boolean {
+  const aEntries = a ? Object.entries(a) : [];
+  const bEntries = b ? Object.entries(b) : [];
+  if (aEntries.length !== bEntries.length) return false;
+  for (const [name, version] of aEntries) {
+    if (!b || !Object.hasOwn(b, name) || b[name] !== version) return false;
+  }
+  return true;
 }
 
 function dependenciesSatisfied(dir: string, dependencies?: Readonly<Record<string, string>>): boolean {
@@ -862,38 +875,107 @@ async function installFromVerifiedDirectory(
     bundledFromTypeScript = true;
   }
 
-  // 6. Replace non-preserved files in `<appsDir>/<appId>/` flat in place.
+  // 6. Stage into a hidden same-filesystem sibling directory, install dependencies, and swap atomically.
   const existingTarget = lstatIfExists(targetDir);
+  let depsChanged = true;
   if (existingTarget) {
-    for (const entry of readdirSync(targetDir)) {
-      if (PRESERVED_DIRS.has(entry)) continue;
-      rmSync(join(targetDir, entry), { recursive: true, force: true });
+    try {
+      const existingPkg = readPackageJsonIfRegular(targetDir);
+      depsChanged = !dependenciesEqual(existingPkg?.dependencies, runtimeDeps);
+    } catch {
+      depsChanged = true;
     }
-  } else {
-    mkdirSync(targetDir, { recursive: true });
   }
 
-  for (const relPath of filesToCopy) {
-    const destPath = join(targetDir, relPath);
-    mkdirSync(dirname(destPath), { recursive: true });
-    copyFileSync(join(resolvedSourceDir, relPath), destPath);
-  }
-  if (bundledEntryCode !== undefined) {
-    writeFileSync(join(targetDir, 'index.mjs'), bundledEntryCode, 'utf8');
-  }
+  mkdirSync(resolvedAppsDir, { recursive: true });
+  const swapId = randomBytes(4).toString('hex');
+  const stagingDir = join(resolvedAppsDir, `.${manifest.id}.staging-${swapId}`);
+  const backupDir = join(resolvedAppsDir, `.${manifest.id}.backup-${swapId}`);
+  mkdirSync(stagingDir, { mode: 0o755 });
 
-  // 7. Install isolated runtime dependencies if declared and unsatisfied.
+  const movedPreserved: string[] = [];
+  let movedTargetToBackup = false;
+  let swappedIntoPlace = false;
   let installedDependencies = false;
-  if (
-    !options.skipNpmInstall
-    && runtimeDeps
-    && runtimeDepNames.length > 0
-    && !dependenciesSatisfied(targetDir, runtimeDeps)
-  ) {
-    const runCommand = options.runCommand ?? defaultRunCommand;
-    const res = runCommand(NPM_BIN, ['--prefix', targetDir, 'install', '--omit=dev', '--ignore-scripts'], { cwd: targetDir });
-    assertCommandSucceeded(res, `npm --prefix ${targetDir} install --omit=dev --ignore-scripts`);
-    installedDependencies = true;
+
+  try {
+    for (const relPath of filesToCopy) {
+      const destPath = join(stagingDir, relPath);
+      mkdirSync(dirname(destPath), { recursive: true });
+      copyFileSync(join(resolvedSourceDir, relPath), destPath);
+    }
+    if (bundledEntryCode !== undefined) {
+      writeFileSync(join(stagingDir, 'index.mjs'), bundledEntryCode, 'utf8');
+    }
+
+    // 7. Install isolated runtime dependencies inside stagingDir before moving existing node_modules,
+    // so a failed or interrupted npm install never leaves the previous installation's node_modules mutated.
+    const needsNpmInstall =
+      !options.skipNpmInstall
+      && Boolean(runtimeDeps)
+      && runtimeDepNames.length > 0
+      && (depsChanged || !existingTarget || !dependenciesSatisfied(targetDir, runtimeDeps));
+    if (needsNpmInstall) {
+      const runCommand = options.runCommand ?? defaultRunCommand;
+      const res = runCommand(NPM_BIN, ['--prefix', stagingDir, 'install', '--omit=dev', '--ignore-scripts'], { cwd: stagingDir });
+      assertCommandSucceeded(res, `npm --prefix ${stagingDir} install --omit=dev --ignore-scripts`);
+      installedDependencies = true;
+    }
+
+    if (existingTarget) {
+      for (const dirName of PRESERVED_DIRS) {
+        if (dirName === 'node_modules' && installedDependencies) continue;
+        const origPreserved = join(targetDir, dirName);
+        if (!lstatIfExists(origPreserved)) continue;
+        renameSync(origPreserved, join(stagingDir, dirName));
+        movedPreserved.push(dirName);
+      }
+    }
+
+    if (existingTarget) {
+      renameSync(targetDir, backupDir);
+      movedTargetToBackup = true;
+    }
+    renameSync(stagingDir, targetDir);
+    swappedIntoPlace = true;
+    if (movedTargetToBackup) {
+      rmSync(backupDir, { recursive: true, force: true });
+    }
+  } catch (error) {
+    if (!swappedIntoPlace) {
+      let targetAvailable = !movedTargetToBackup;
+      if (movedTargetToBackup && lstatIfExists(backupDir) && !lstatIfExists(targetDir)) {
+        try {
+          renameSync(backupDir, targetDir);
+          targetAvailable = true;
+        } catch {
+          targetAvailable = false;
+        }
+      }
+      let allPreservedRestored = true;
+      for (const dirName of movedPreserved) {
+        const stagedPreserved = join(stagingDir, dirName);
+        if (!lstatIfExists(stagedPreserved)) continue;
+        const origPreserved = join(targetDir, dirName);
+        if (targetAvailable && !lstatIfExists(origPreserved)) {
+          try {
+            renameSync(stagedPreserved, origPreserved);
+          } catch {
+            allPreservedRestored = false;
+          }
+        } else {
+          allPreservedRestored = false;
+        }
+      }
+      if (allPreservedRestored) {
+        try {
+          rmSync(stagingDir, { recursive: true, force: true });
+        } catch {
+          // Best-effort cleanup; preserve the original install error.
+        }
+      }
+    }
+    throw error;
   }
 
   // 8. Compute deterministic integrity digest and atomically update `.qiuyue-apps.lock.json` (mode 0600).
