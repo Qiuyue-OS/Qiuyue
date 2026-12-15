@@ -115,6 +115,7 @@ export interface ResolvedAppAccountTrait {
   readonly required: boolean;
   readonly defaultTokenEnv?: string;
   readonly tokenOptional?: boolean;
+  readonly tokenFormat?: AppAccountTrait['tokenFormat'];
 }
 
 export interface ResolvedAppTraits {
@@ -228,6 +229,7 @@ export function resolveAppTraits(manifest: Pick<AppManifest, 'traits'>): Resolve
         required: traits.account.required ?? true,
         ...(traits.account.defaultTokenEnv !== undefined ? { defaultTokenEnv: traits.account.defaultTokenEnv } : {}),
         ...(traits.account.tokenOptional !== undefined ? { tokenOptional: traits.account.tokenOptional } : {}),
+        ...(traits.account.tokenFormat !== undefined ? { tokenFormat: traits.account.tokenFormat } : {}),
       }
     : undefined;
   const essential = traits?.essential ?? (account !== undefined && reload === 'restart');
@@ -390,12 +392,16 @@ export function validateAppManifest(value: unknown, expectedId?: string): AppMan
       if (rawAccount.tokenOptional !== undefined && typeof rawAccount.tokenOptional !== 'boolean') {
         throw new Error(`App "${id}".traits.account.tokenOptional must be a boolean.`);
       }
+      if (rawAccount.tokenFormat !== undefined && rawAccount.tokenFormat !== 'non-empty' && rawAccount.tokenFormat !== 'id-token') {
+        throw new Error(`App "${id}".traits.account.tokenFormat must be non-empty or id-token.`);
+      }
       account = {
         platform: rawAccount.platform,
         ...(rawAccount.accountIdPattern !== undefined ? { accountIdPattern: rawAccount.accountIdPattern } : {}),
         ...(rawAccount.required !== undefined ? { required: rawAccount.required } : {}),
         ...(rawAccount.defaultTokenEnv !== undefined ? { defaultTokenEnv: rawAccount.defaultTokenEnv } : {}),
         ...(rawAccount.tokenOptional !== undefined ? { tokenOptional: rawAccount.tokenOptional } : {}),
+        ...(rawAccount.tokenFormat !== undefined ? { tokenFormat: rawAccount.tokenFormat } : {}),
       };
     }
     traits = {

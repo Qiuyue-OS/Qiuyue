@@ -125,6 +125,8 @@ export interface AppAccountTrait {
   defaultTokenEnv?: string;
   /** Whether the account endpoint may operate without a configured credential token (e.g. local unauthenticated server). */
   tokenOptional?: boolean;
+  /** Reject missing or malformed tokens during static validation. id-token uses a decimal ID, a colon and a URL-safe token. */
+  tokenFormat?: 'non-empty' | 'id-token';
 }
 
 /** Declarative runtime traits governing instantiation, reloadability, startup criticality, and identity. */

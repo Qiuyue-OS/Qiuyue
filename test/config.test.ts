@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   LEGACY_CONFIG_KEYS,
+  appCredentials,
   conversationPolicyMode,
   isIgnoredActor,
   loadConfig,
@@ -699,4 +700,34 @@ test('identity config validates optional resident display name without breaking 
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('static credential checks follow the installed account trait and never load App code', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'qiuyue-credential-traits-'));
+  try {
+    const apps = join(dir, 'apps');
+    const tg = installStaticPackageApp(apps, 'telegram');
+    installStaticPackageApp(apps, 'discord');
+    const file = join(dir, 'config.json');
+    const raw = JSON.parse(readFileSync(new URL('../config.example.json', import.meta.url), 'utf8'));
+    raw.apps = {
+      tg: { app: 'telegram', enabled: true, accountId: '900', tokenEnv: 'CUSTOM_TOKEN' },
+      dc: { app: 'discord', enabled: true, accountId: '123456789012345678' },
+    };
+    writeFileSync(file, JSON.stringify(raw));
+    writeFileSync(join(dir, raw.personaFile), 'Resident');
+    const cfg = loadConfig(file);
+    const check = (value: string) => appCredentials(cfg, name => name === 'CUSTOM_TOKEN' ? value : ' ').problems;
+    assert.ok(check('invalid').some(p => p.includes('CUSTOM_TOKEN')));
+    assert.ok(check('900:valid').some(p => p.includes('DISCORD_BOT_TOKEN')));
+    assert.ok(!check('900:valid').some(p => p.includes('CUSTOM_TOKEN')));
+    const manifestFile = join(tg, 'app.json');
+    const manifest = JSON.parse(readFileSync(manifestFile, 'utf8'));
+    manifest.traits.account.tokenFormat = 'non-empty';
+    writeFileSync(manifestFile, JSON.stringify(manifest));
+    assert.ok(!check('opaque').some(p => p.includes('CUSTOM_TOKEN')));
+    manifest.traits.account.tokenFormat = 'invalid';
+    writeFileSync(manifestFile, JSON.stringify(manifest));
+    assert.ok(appCredentials(cfg).warnings.some(p => p.includes('tokenFormat')));
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });

@@ -63,6 +63,7 @@ export const TELEGRAM_MANIFEST: AppManifest = {
       accountIdPattern: '^[1-9][0-9]{0,19}$',
       required: true,
       defaultTokenEnv: 'TELEGRAM_BOT_TOKEN',
+      tokenFormat: 'id-token',
     },
   },
   provides: ['messaging.sendText', 'messaging.sendLink', 'messaging.sendMedia', 'messaging.sendVoice'],

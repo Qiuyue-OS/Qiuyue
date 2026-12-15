@@ -82,6 +82,7 @@ export const DISCORD_MANIFEST: AppManifest = {
       accountIdPattern: '^[1-9][0-9]{16,20}$',
       required: true,
       defaultTokenEnv: 'DISCORD_BOT_TOKEN',
+      tokenFormat: 'non-empty',
     },
   },
   provides: ['messaging.sendText', 'messaging.sendLink', 'messaging.sendMedia', 'messaging.sendVoice'],

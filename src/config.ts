@@ -390,20 +390,17 @@ export function appCredentials(
         ?? (typeof instance.settings.searchKeyEnv === 'string' && instance.settings.searchKeyEnv ? instance.settings.searchKeyEnv : undefined)
         ?? defaultWebSearchTokenEnv(provider);
       warnings.push(...webSearchCredentialWarnings({ enabled: true, provider, tokenEnv }, credential));
-    } else if (instance.app === 'telegram') {
-      const tokenEnv = instance.tokenEnv ?? 'TELEGRAM_BOT_TOKEN';
-      if (!/^[0-9]+:[A-Za-z0-9_-]+$/.test(credential(tokenEnv) ?? '')) {
-        problems.push(ui(`Missing or invalid credential ${tokenEnv} for ${instanceId}.`, `缺少或无效的 ${instanceId} 凭据 ${tokenEnv}。`));
-      }
-    } else if (instance.app === 'discord') {
-      const tokenEnv = instance.tokenEnv ?? 'DISCORD_BOT_TOKEN';
-      if (!credential(tokenEnv)?.trim()) {
-        problems.push(ui(`Missing credential ${tokenEnv} for ${instanceId}.`, `缺少 ${instanceId} 所需的凭据 ${tokenEnv}。`));
-      }
     } else {
-      const regEntry = effectiveRegistry.get(instance.app);
-      const tokenEnv = instance.tokenEnv ?? regEntry?.traits.account?.defaultTokenEnv;
-      if (regEntry?.traits.account?.required && !regEntry.traits.account.tokenOptional && tokenEnv && !credential(tokenEnv)) {
+      const account = effectiveRegistry.get(instance.app)?.traits.account;
+      const tokenEnv = instance.tokenEnv ?? account?.defaultTokenEnv;
+      if (!account || !tokenEnv) continue;
+      const token = credential(tokenEnv);
+      if (!token && account.tokenOptional) continue;
+      if (account.tokenFormat === 'id-token' && !/^[0-9]+:[A-Za-z0-9_-]+$/.test(token ?? '')) {
+        problems.push(ui(`Missing or invalid credential ${tokenEnv} for ${instanceId}.`, `缺少或无效的 ${instanceId} 凭据 ${tokenEnv}。`));
+      } else if (account.tokenFormat === 'non-empty' && !token?.trim()) {
+        problems.push(ui(`Missing credential ${tokenEnv} for ${instanceId}.`, `缺少 ${instanceId} 所需的凭据 ${tokenEnv}。`));
+      } else if (!account.tokenFormat && account.required && !token) {
         warnings.push(ui(`Missing credential ${tokenEnv} for ${instanceId}.`, `缺少 ${instanceId} 所需的凭据 ${tokenEnv}。`));
       }
     }
