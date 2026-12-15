@@ -949,3 +949,50 @@ test('bundled cross-realm native errors classify definitelyFailed and preserve r
   assert.equal(definitelyFailed(new ThrowingClassifierError('boom')), false);
   assert.deepEqual(nativeErrorResult(new Error('plain error')), { message: 'plain error' });
 });
+
+test('Telegram guards uncached numeric targets, aliases, topics and cross-App dispatch before sending', async () => {
+  const store = new Store(':memory:');
+  const host = new AppHost();
+  const sent: string[] = [];
+  const chat = { id: -100123, type: 'supergroup', username: 'example_group' };
+  const built = await makeTelegramInstance(store, host, async url => {
+    const method = String(url).split('/').at(-1)!;
+    if (method === 'getMe') return response({ id: 900, username: 'example_bot' });
+    if (method === 'getWebhookInfo') return response({ url: '' });
+    if (method === 'getChat') return response(chat);
+    sent.push(method);
+    return response({ message_id: 999, chat });
+  });
+  host.install([built.instance]);
+  try {
+    await host.start();
+    const { run, runtime } = bind(store, host);
+    const send = (chat_id: number | string, message_thread_id?: number) => ({
+      chat_id, text: 'first send', ...(message_thread_id ? { message_thread_id } : {}),
+    });
+    for (const pattern of ['*', 'group', 'telegram:900:channel:*', 'telegram:900:group:-100123']) {
+      runtime.config.policies = { conversations: { [pattern]: { mode: 'observe-only' } }, ignoredActors: [] };
+      for (const target of [chat.id, '-100123', '@Example_Group']) {
+        await assert.rejects(run('tg_main__sendMessage', send(target)), /observe-only/);
+        assert.throws(() => host.prepareDispatch('tg_main', 'sendMessage', send(target), runtime), /observe-only/);
+      }
+    }
+    runtime.config.policies = { conversations: { 'telegram:900:thread:-100123%2F9': { mode: 'observe-only' } }, ignoredActors: [] };
+    for (const target of [chat.id, '@example_group']) {
+      await assert.rejects(run('tg_main__sendMessage', send(target, 9)), /observe-only/);
+    }
+    assert.deepEqual(sent, []);
+    assert.deepEqual(store.actions(), []);
+    const blocked = await host.executeActionOperation('tg_main', 'sendMessage', send('@example_group', 9), runtime, new AbortController().signal);
+    assert.equal(blocked.outcome.status, 'failed');
+    assert.match(JSON.stringify(blocked.outcome.result), /observe-only/);
+    assert.deepEqual(sent, []);
+    await run('tg_main__getChat', { chat_id: '@example_group' });
+    await assert.rejects(run('tg_main__sendMessage', send('@Example_Group', 9)), /observe-only/);
+    runtime.config.policies.conversations = { '*': { mode: 'observe-only' }, 'telegram:900:group:-100123': { mode: 'normal' } };
+    assert.equal((await run('tg_main__sendMessage', send('@Example_Group'))).outcome.status, 'success');
+    runtime.config.policies.conversations = { 'telegram:901:group:*': { mode: 'observe-only' } };
+    assert.equal((await run('tg_main__sendMessage', send(-200123))).outcome.status, 'success');
+    assert.deepEqual(sent, ['sendMessage', 'sendMessage']);
+  } finally { await host.stop(); store.close(); built.cleanupDir(); }
+});

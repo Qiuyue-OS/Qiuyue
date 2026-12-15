@@ -15,7 +15,7 @@ import { toToolDeclaration } from '@earendil-works/pi-ai';
 import { waitFor } from './async.js';
 import type { CredentialReader } from './credentials.js';
 import type { DisplayProjector } from './display-message.js';
-import { conversationPolicyMode, errorText, type Action, type EnvironmentEvent, type MemoryKind } from './domain.js';
+import { conversationPolicyMode, errorText, type PoliciesConfig, type Action, type EnvironmentEvent, type MemoryKind } from './domain.js';
 import { conversationRef, parseConversationRef, personRef } from './identity.js';
 import {
   ActionNotDispatchedError,
@@ -166,7 +166,7 @@ export interface AppRuntimeInstance {
   reviewTools(): readonly string[];
   chatActions(): readonly string[];
   staleActions(): readonly string[];
-  chatTarget(toolName: string, args: unknown): string | undefined;
+  chatTarget(toolName: string, args: unknown, policies?: PoliciesConfig): string | undefined;
   endsThought(toolName: string, details: unknown): boolean;
   experienceKind(toolName: string): string | undefined;
   activities(): readonly OnlineActivity[];
@@ -1802,7 +1802,7 @@ function buildAppInstanceCore(options: CreateAppInstanceOptions) {
     reviewTools: () => reviewToolsList,
     chatActions: () => chatActionsList,
     staleActions: () => staleActionsList,
-    chatTarget: (toolName, args) => {
+    chatTarget: (toolName, args, policies) => {
       const custom = registeredToolsByName.get(toolName);
       if (custom?.tool.chatTarget) {
         try { return resolveUserTarget(custom.tool.chatTarget(args, makeInspector())); }
@@ -1810,8 +1810,14 @@ function buildAppInstanceCore(options: CreateAppInstanceOptions) {
       }
       const catalog = findCatalogByTool(toolName);
       if (catalog) {
-        try { return catalog.chatTarget(toolName, (args ?? {}) as Record<string, unknown>); }
-        catch (error) { log('error', errorText(error)); return undefined; }
+        try { return catalog.chatTarget(toolName, (args ?? {}) as Record<string, unknown>, policies); }
+        catch (error) {
+          if (policies && Object.values(policies.conversations).some(rule => rule.mode === 'observe-only')) {
+            throw new ActionNotDispatchedError(`Cannot verify conversation policy: ${errorText(error)}`);
+          }
+          log('error', errorText(error));
+          return undefined;
+        }
       }
       return undefined;
     },
@@ -2392,7 +2398,7 @@ export class AppHost implements ToolExtensions {
     // An observe-only conversation takes no outgoing action however the send reaches it (ADR-0030): one App sending
     // through another is checked here against the chat the sending App itself resolves, whatever the calling tool declared.
     if (!instance.operationReadOnly(operation)) {
-      const conversation = instance.chatTarget(toolName, args);
+      const conversation = instance.chatTarget(toolName, args, runtime.config.policies);
       if (conversation && conversationPolicyMode(runtime.config.policies, conversation) === 'observe-only') {
         throw new ActionNotDispatchedError(`Blocked by operator conversation policy: ${conversation} is configured as observe-only, so outgoing social actions there are not permitted.`);
       }

@@ -332,16 +332,20 @@ export function createTelegramApp(deps?: TelegramAppDeps): AppDefinition {
         actions: catalog.actions,
         staleActions: TELEGRAM_SOCIAL_ACTIONS,
         endsThoughtActions: TELEGRAM_SOCIAL_ACTIONS,
-        promptNotes: ['Telegram upload objects ({"file": ...}) refer to local files on this host.'],
+        promptNotes: [
+          'Telegram upload objects ({"file": ...}) refer to local files on this host.',
+          'Use getChat to resolve an unknown chat before sending.',
+        ],
         conversation: (_operation, args) => {
           if (args.chat_id === undefined) return undefined;
-          const target = String(args.chat_id);
-          const chat = target.startsWith('@') ? (readState<string>(`alias:${target.toLowerCase()}`, target) ?? target) : target;
+          const target = String(args.chat_id).trim();
+          const chat = /^-?[0-9]+$/.test(target) ? BigInt(target).toString() : readState<string>(`alias:${target.toLowerCase()}`);
           const topic = args.message_thread_id ?? args.direct_messages_topic_id;
+          if (!chat) return { possibleTypes: topic === undefined ? ['group', 'channel'] : ['thread'] };
           if (topic !== undefined) return { type: 'thread', id: `${chat}/${topic}` };
           const known = readState<'private' | 'group' | 'channel'>(`chat:${chat}`);
           const type = known ?? (/^[1-9][0-9]*$/.test(chat) ? 'private' : undefined);
-          return type ? { type, id: chat } : undefined;
+          return type ? { type, id: chat } : { possibleTypes: ['group', 'channel'], id: chat };
         },
         execute: async (operation, args, signal) => {
           if (!ready || !client) throw new ActionNotDispatchedError('Telegram account has not been verified.');

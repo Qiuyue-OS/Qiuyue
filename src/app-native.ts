@@ -18,6 +18,7 @@ import {
   permitsOperation,
   validateToolPermissions,
 } from './app-manifest.js';
+import { conversationPolicyMode, type PoliciesConfig } from './domain.js';
 import { conversationRef } from './identity.js';
 import {
   ActionNotDispatchedError,
@@ -108,7 +109,7 @@ export interface BoundNativeCatalog {
   definitionByOp(operation: string): NativeActionDefinition | undefined;
   allowed(toolName: string): boolean;
   allowedOperation(operation: string): boolean;
-  chatTarget(toolName: string, args: Record<string, unknown>): string | undefined;
+  chatTarget(toolName: string, args: Record<string, unknown>, policies?: PoliciesConfig): string | undefined;
   endsThought(toolName: string, details: unknown): boolean;
   execute(toolName: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<unknown>;
   executeOperation(operation: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<unknown>;
@@ -217,12 +218,27 @@ export function bindNativeCatalog(options: BindNativeCatalogOptions): BoundNativ
     return entry !== undefined && permitsOperation(permissions, entry.operation);
   };
 
-  const chatTarget = (toolName: string, args: Record<string, unknown>): string | undefined => {
+  const chatTarget = (toolName: string, args: Record<string, unknown>, policies?: PoliciesConfig): string | undefined => {
     if (!account || !catalog.conversation) return undefined;
     const entry = operations.get(toolName);
     if (!entry) return undefined;
     const chat = catalog.conversation(entry.operation, args);
-    return chat ? conversationRef(account, chat.type, chat.id) : undefined;
+    if (!chat) return undefined;
+    if (!('possibleTypes' in chat)) return conversationRef(account, chat.type, chat.id);
+    // An unknown alias might name any chat of this account. A numeric ID narrows
+    // the check to the effective policy for each candidate type (ADR-0030).
+    const blocked = chat.possibleTypes.some(type => {
+      if (chat.id !== undefined) return conversationPolicyMode(policies, conversationRef(account, type, chat.id)) === 'observe-only';
+      return Object.entries(policies?.conversations ?? {}).some(([pattern, rule]) => {
+        if (rule.mode !== 'observe-only') return false;
+        if (pattern === '*' || pattern === type) return true;
+        const parts = pattern.split(':');
+        return parts.length === 4 && [account.platform, encodeURIComponent(account.accountId), type]
+          .every((part, i) => parts[i] === '*' || parts[i] === part);
+      });
+    });
+    if (blocked) throw new ActionNotDispatchedError('Unresolved conversation may be observe-only. Resolve the chat before sending.');
+    return undefined;
   };
 
   const endsThought = (toolName: string, details: unknown): boolean => {
@@ -308,6 +324,13 @@ export function bindNativeCatalog(options: BindNativeCatalogOptions): BoundNativ
               };
             }
             return { content: [{ type: 'text', text: serialized }], details: {} };
+          }
+          const { policies } = runtime.config;
+          if (Object.values(policies?.conversations ?? {}).some(rule => rule.mode === 'observe-only')) {
+            const target = chatTarget(entry.toolName, validated, policies);
+            if (conversationPolicyMode(policies, target) === 'observe-only') {
+              throw new ActionNotDispatchedError(`Blocked by operator conversation policy: ${target} is observe-only.`);
+            }
           }
           const result = await runtime.action(
             entry.toolName,

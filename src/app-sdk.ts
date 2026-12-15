@@ -239,7 +239,11 @@ export interface AppNativeCatalog {
   /** Brief platform-specific parameter or protocol notes injected into system instructions while enabled. */
   promptNotes?: string[];
   execute(operation: string, args: Record<string, unknown>, signal: AbortSignal): Promise<unknown>;
-  conversation?(operation: string, args: Record<string, unknown>): { type: ConversationType; id: string } | undefined;
+  /** Return possibleTypes when a write targets a chat whose exact identity is still unknown. */
+  conversation?(operation: string, args: Record<string, unknown>):
+    | { type: ConversationType; id: string }
+    | { possibleTypes: readonly ConversationType[]; id?: string }
+    | undefined;
 }
 
 export interface AppEvent {
