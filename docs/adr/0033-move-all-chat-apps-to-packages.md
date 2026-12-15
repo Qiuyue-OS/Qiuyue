@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted. Amends [ADR-0031](0031-unify-adapters-and-plugins-as-apps.md) and [ADR-0032](0032-extract-snowluma-as-optional-external-app.md).
+Accepted. Amends [ADR-0031](0031-unify-adapters-and-plugins-as-apps.md) and [ADR-0032](0032-extract-snowluma-as-optional-external-app.md); amended by [ADR-0034](0034-digital-life-operating-system-architecture.md).
 
 ## Context
 
@@ -18,7 +18,7 @@ Following the pure-neutral-core adapter model (similar to Koishi), **all** chat 
 
 ### 1. Four platform-neutral built-in singleton apps
 
-`src/apps/` retains only **4** platform-neutral, hot-reloadable singleton apps (`BUILTIN_APP_IDS`):
+`src/apps/` retains only **4** platform-neutral, hot-reloadable singleton apps (`BUILTIN_APP_IDS`) (*amended by [ADR-0034](0034-digital-life-operating-system-architecture.md), which added `workspace` as a 5th platform-neutral built-in singleton*):
 
 - `drawing` (creative, `defaultEnabled: false`)
 - `gallery` (creative, `defaultEnabled: true`)
