@@ -95,22 +95,28 @@ test('activity guidance names the correct adapter account and filters its unavai
   } finally { store.close(); }
 });
 
-test('built-in system prompt and example persona preserve prompt markers and render cleanly', () => {
+test('built-in system prompt and example personas preserve prompt markers and render cleanly', () => {
   checkSystemPrompt(builtinSystemPrompt);
-  const examplePersona = readFileSync(new URL('../persona.example.md', import.meta.url), 'utf8');
-  const baseCfg = { ...config(), persona: examplePersona, systemPrompt: undefined };
-  const withoutFiction = systemInstructions({ ...baseCfg, life: { ...baseCfg.life, allowFiction: false } });
-  const withFiction = systemInstructions({ ...baseCfg, life: { ...baseCfg.life, allowFiction: true } });
+  for (const [file, heading] of [
+    ['persona.example.md', '# Identity and World'],
+    ['persona.example.zh.md', '# 身份与世界观'],
+  ] as const) {
+    const examplePersona = readFileSync(new URL(`../${file}`, import.meta.url), 'utf8');
+    assert.ok(examplePersona.includes(heading), file);
+    const baseCfg = { ...config(), persona: examplePersona, systemPrompt: undefined };
+    const withoutFiction = systemInstructions({ ...baseCfg, life: { ...baseCfg.life, allowFiction: false } });
+    const withFiction = systemInstructions({ ...baseCfg, life: { ...baseCfg.life, allowFiction: true } });
 
-  for (const rendered of [withoutFiction, withFiction]) {
-    assert.ok(rendered.includes(examplePersona));
-    assert.ok(!rendered.includes('{{persona}}'));
-    assert.ok(!rendered.includes('<!-- current-context -->'));
-    assert.ok(!rendered.includes('<!-- allow-fiction -->'));
-    assert.ok(!rendered.includes('<!-- /allow-fiction -->'));
+    for (const rendered of [withoutFiction, withFiction]) {
+      assert.ok(rendered.includes(examplePersona));
+      assert.ok(!rendered.includes('{{persona}}'));
+      assert.ok(!rendered.includes('<!-- current-context -->'));
+      assert.ok(!rendered.includes('<!-- allow-fiction -->'));
+      assert.ok(!rendered.includes('<!-- /allow-fiction -->'));
+    }
+    assert.ok(!withoutFiction.includes('Save fictional daily life with remember as fiction'));
+    assert.ok(withFiction.includes('Save fictional daily life with remember as fiction'));
   }
-  assert.ok(!withoutFiction.includes('Save fictional daily life with remember as fiction'));
-  assert.ok(withFiction.includes('Save fictional daily life with remember as fiction'));
   // Platform-specific guidance must come from enabled adapters rather than being hardcoded in system.md.
   assert.ok(!builtinSystemPrompt.includes('SnowLuma'));
   assert.ok(!builtinSystemPrompt.includes('Telegram upload objects'));

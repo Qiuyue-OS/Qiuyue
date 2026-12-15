@@ -63,7 +63,7 @@
     </td>
     <td valign="middle">
       <p><strong>秋月</strong>是本项目的看板娘与同名角色——一位活泼的虚拟女歌手，也是这套操作系统最初为之构建的参考角色。</p>
-      <p>内核本身保持人设中立。参考内置模板（<a href="persona.example.md"><code>persona.example.md</code></a>、<a href="persona.example.en.md"><code>persona.example.en.md</code></a>）编辑 <code>persona.md</code> 与 <code>identity.name</code> 即可自定义角色；数据库与接入应用在 <code>config.json</code> 中单独配置（见<a href="#快速开始">快速开始</a>）。</p>
+      <p>内核本身保持人设中立。参考内置模板（<a href="persona.example.zh.md"><code>persona.example.zh.md</code></a>、<a href="persona.example.md"><code>persona.example.md</code></a>）编辑 <code>persona.md</code> 与 <code>identity.name</code> 即可自定义角色；数据库与接入应用在 <code>config.json</code> 中单独配置（见<a href="#快速开始">快速开始</a>）。</p>
     </td>
   </tr>
 </table>
@@ -78,7 +78,7 @@
    nvm install && nvm use
    npm ci
    cp config.example.json config.json
-   cp persona.example.md persona.md
+   cp persona.example.zh.md persona.md
    install -m 600 credentials.example.json credentials.json
    ```
 

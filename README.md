@@ -63,7 +63,7 @@ Apps connect external worlds and capabilities over the App SDK; the kernel maint
     </td>
     <td valign="middle">
       <p><strong>Qiuyue</strong> is the project's mascot and namesake—a cheerful virtual singer and the original character this OS was built for.</p>
-      <p>The kernel itself stays persona-neutral. Edit <code>persona.md</code> and <code>identity.name</code> to define your own resident (starter templates: <a href="persona.example.en.md"><code>persona.example.en.md</code></a>, <a href="persona.example.md"><code>persona.example.md</code></a>); the database and enabled Apps are configured separately in <code>config.json</code> (see <a href="#quick-start">Quick start</a>).</p>
+      <p>The kernel itself stays persona-neutral. Edit <code>persona.md</code> and <code>identity.name</code> to define your own resident (starter templates: <a href="persona.example.md"><code>persona.example.md</code></a>, <a href="persona.example.zh.md"><code>persona.example.zh.md</code></a>); the database and enabled Apps are configured separately in <code>config.json</code> (see <a href="#quick-start">Quick start</a>).</p>
     </td>
   </tr>
 </table>
@@ -78,7 +78,7 @@ Requires the Node.js version in [`.nvmrc`](.nvmrc) and credentials for a model t
    nvm install && nvm use
    npm ci
    cp config.example.json config.json
-   cp persona.example.en.md persona.md
+   cp persona.example.md persona.md
    install -m 600 credentials.example.json credentials.json
    ```
 

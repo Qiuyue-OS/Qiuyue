@@ -301,8 +301,8 @@ test('quick start uses the edited persona.md even while both starter templates e
   try {
     const path = join(dir, 'config.json');
     writeFileSync(path, readFileSync(new URL('../config.example.json', import.meta.url)));
-    writeFileSync(join(dir, 'persona.example.md'), 'Starter');
-    writeFileSync(join(dir, 'persona.example.en.md'), 'English starter');
+    writeFileSync(join(dir, 'persona.example.md'), 'English starter');
+    writeFileSync(join(dir, 'persona.example.zh.md'), '中文示例');
     assert.throws(() => loadConfig(path), /persona\.md/);
     writeFileSync(join(dir, 'persona.md'), 'Custom resident');
     assert.equal(loadConfig(path).persona, 'Custom resident');
