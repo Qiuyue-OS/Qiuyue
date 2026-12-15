@@ -476,7 +476,7 @@ function buildAppInstanceCore(options: CreateAppInstanceOptions) {
     const checkUrl = allowedNetwork !== undefined
       ? (parsed: URL) => {
           checkNetworkUrl(parsed);
-          callerCheck?.(parsed);
+          callerCheck?.(new URL(parsed.href));
         }
       : callerCheck;
     const response = await hostFetch(url, checkUrl ? { ...fetchOptions, checkUrl } : fetchOptions);
@@ -729,14 +729,19 @@ function buildAppInstanceCore(options: CreateAppInstanceOptions) {
       lastSuccessfulAction: operation => {
         assertHistoryAllowed();
         if (state === 'stopped') throw new Error(`App instance "${instanceId}" is stopped.`);
-        return store.lastSuccessfulAction(formatAppToolName(instanceId, operation, traits.multiInstance));
+        const kind = formatAppToolName(instanceId, operation, traits.multiInstance);
+        if (!ownsActionKind(kind)) return undefined;
+        return store.lastSuccessfulAction(kind);
       },
       actions: (filter = {}) => {
         assertHistoryAllowed();
         if (state === 'stopped') throw new Error(`App instance "${instanceId}" is stopped.`);
         const kinds = filter.operations?.length
-          ? filter.operations.map(op => formatAppToolName(instanceId, op, traits.multiInstance))
+          ? filter.operations
+              .map(op => formatAppToolName(instanceId, op, traits.multiInstance))
+              .filter(ownsActionKind)
           : undefined;
+        if (kinds && kinds.length === 0) return [];
         const prefix = traits.multiInstance ? `${instanceId}__` : undefined;
         const singletonKinds = !traits.multiInstance ? [...registeredToolsByName.keys()] : undefined;
         return store.queryActions({
@@ -754,6 +759,21 @@ function buildAppInstanceCore(options: CreateAppInstanceOptions) {
         const off = store.subscribe(notice => {
           if (notice.kind === 'action' && ownsActionKind(notice.action.kind)) {
             listener(notice.action);
+          }
+        });
+        const wrapped = () => {
+          storeSubscriptions.delete(wrapped);
+          off();
+        };
+        storeSubscriptions.add(wrapped);
+        return wrapped;
+      },
+      subscribeForgotten: listener => {
+        assertHistoryAllowed();
+        if (state === 'stopped' || state === 'stopping') return () => {};
+        const off = store.subscribe(notice => {
+          if (notice.kind === 'trace' && notice.name === 'memory_forgotten') {
+            listener();
           }
         });
         const wrapped = () => {
@@ -2060,10 +2080,21 @@ export class AppHost implements ToolExtensions {
     return this.instances.filter(item => item.enabled()).map(item => item.instanceId);
   }
 
-  manage(instanceId: string, command: string, args: Record<string, any>, readOnlyOnly = false): unknown {
+  manage(
+    instanceId: string,
+    command: string,
+    args: Record<string, any>,
+    readOnlyOnly = false,
+    expectedAppId?: string,
+  ): unknown {
     const instance = this.get(instanceId);
     if (this.stopping || !instance || !instance.enabled() || !instance.manage) {
       throw new Error(`App instance "${instanceId}" is unavailable for management.`);
+    }
+    if (expectedAppId !== undefined && instance.appId !== expectedAppId) {
+      throw new Error(
+        `App instance "${instanceId}" is running as "${instance.appId}", which does not match expected app "${expectedAppId}". Reload or restart the daemon before retrying.`,
+      );
     }
     return instance.manage(command, args, readOnlyOnly);
   }

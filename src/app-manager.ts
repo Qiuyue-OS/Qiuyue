@@ -235,19 +235,28 @@ export class AppManager {
     if (sub === 'manage') {
       const manageArgs = args.slice(1);
       let readOnlyOnly = false;
-      if (manageArgs[0] === '--read-only') {
-        readOnlyOnly = true;
-        manageArgs.shift();
+      let expectedAppId: string | undefined;
+      while (manageArgs[0] === '--read-only' || manageArgs[0] === '--expect-app') {
+        const flag = manageArgs.shift();
+        if (flag === '--read-only') {
+          readOnlyOnly = true;
+        } else {
+          const next = manageArgs.shift();
+          if (!next) {
+            throw new Error('Usage: apps manage [--read-only] [--expect-app <appId>] <instanceId> <command> [json]');
+          }
+          expectedAppId = next;
+        }
       }
       const [instanceId, command, payload, ...extra] = manageArgs;
       if (!instanceId || !command || extra.length > 0) {
-        throw new Error('Usage: apps manage [--read-only] <instanceId> <command> [json]');
+        throw new Error('Usage: apps manage [--read-only] [--expect-app <appId>] <instanceId> <command> [json]');
       }
       const parsed = payload ? JSON.parse(payload) : {};
       if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
         throw new Error('Management arguments must be a JSON object.');
       }
-      return this.host.manage(instanceId, command, parsed as Record<string, any>, readOnlyOnly);
+      return this.host.manage(instanceId, command, parsed as Record<string, any>, readOnlyOnly, expectedAppId);
     }
     if (sub === 'reload') {
       if (rest.length > 0) throw new Error('Usage: apps reload [instanceId|all]');

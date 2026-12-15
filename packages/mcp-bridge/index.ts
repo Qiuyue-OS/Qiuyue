@@ -476,7 +476,7 @@ function unwrapJsonRpcResponse(response: JsonRpcResponse, expectedId: number, se
   if (!isPlainObject(response)) {
     throw new Error('MCP server returned a non-object JSON-RPC response.');
   }
-  if (response.id !== undefined && response.id !== expectedId) {
+  if (response.id !== expectedId) {
     throw new Error(`MCP server returned mismatched JSON-RPC id (expected ${expectedId}, got ${String(response.id)}).`);
   }
   if (response.error !== undefined && response.error !== null) {
@@ -877,13 +877,18 @@ class McpHttpTransport implements McpRpcTransport {
     signal: AbortSignal,
     expectResponse: boolean,
   ): Promise<unknown> {
+    const timeoutSignal = AbortSignal.any([
+      AbortSignal.timeout(this.settings.timeoutMs),
+      signal,
+      this.ctx.signal,
+    ]);
     const target = await resolveSafeMcpEndpoint(
       this.settings.endpoint,
       this.settings.allowLocalEndpoint,
-      signal,
+      timeoutSignal,
       this.lookupHost,
     );
-    if (signal.aborted || this.ctx.signal.aborted) {
+    if (timeoutSignal.aborted) {
       throw new ActionNotDispatchedError('MCP HTTP request aborted before dispatch.');
     }
 
@@ -896,11 +901,6 @@ class McpHttpTransport implements McpRpcTransport {
       ...(secret ? { Authorization: `Bearer ${secret}` } : {}),
     };
 
-    const timeoutSignal = AbortSignal.any([
-      AbortSignal.timeout(this.settings.timeoutMs),
-      signal,
-      this.ctx.signal,
-    ]);
     const bodyText = JSON.stringify(payload);
 
     let response: HttpRpcResponse;
@@ -948,9 +948,13 @@ class McpHttpTransport implements McpRpcTransport {
       throw new Error(message);
     }
 
-    if (!expectResponse || response.status === 202 || response.status === 204) {
+    if (!expectResponse) {
       await response.close();
       return undefined;
+    }
+    if (response.status === 202 || response.status === 204) {
+      await response.close();
+      throw new Error(`MCP server returned HTTP ${response.status} without a JSON-RPC response body.`);
     }
 
     const contentType = (response.header('content-type') ?? '').toLowerCase();
@@ -1419,7 +1423,10 @@ export class McpClient {
   private initPromise: Promise<void> | undefined;
   private serverInfo: { name?: string; version?: string } = {};
 
-  constructor(private readonly transport: McpRpcTransport) {}
+  constructor(
+    private readonly transport: McpRpcTransport,
+    private readonly readSecret: () => string | undefined = () => undefined,
+  ) {}
 
   getServerInfo(): { name?: string; version?: string } {
     return { ...this.serverInfo };
@@ -1452,9 +1459,10 @@ export class McpClient {
       );
       const activeGeneration = this.transport.sessionGeneration();
       if (isPlainObject(result) && isPlainObject(result.serverInfo)) {
+        const secret = this.readSecret();
         this.serverInfo = {
-          ...(typeof result.serverInfo.name === 'string' ? { name: result.serverInfo.name } : {}),
-          ...(typeof result.serverInfo.version === 'string' ? { version: result.serverInfo.version } : {}),
+          ...(typeof result.serverInfo.name === 'string' ? { name: scrubSecret(result.serverInfo.name, secret, 512) } : {}),
+          ...(typeof result.serverInfo.version === 'string' ? { version: scrubSecret(result.serverInfo.version, secret, 256) } : {}),
         };
       }
       try {
@@ -1507,18 +1515,19 @@ export class McpClient {
       if (!isPlainObject(result) || !Array.isArray(result.tools)) {
         throw new Error('MCP server returned an invalid tools/list result.');
       }
+      const secret = this.readSecret();
       for (const raw of result.tools) {
         if (!isPlainObject(raw) || typeof raw.name !== 'string' || !raw.name.trim()) continue;
-        const name = raw.name.trim();
-        if (seenNames.has(name)) continue;
+        const name = scrubSecret(raw.name.trim(), secret, 512);
+        if (!name || seenNames.has(name)) continue;
         seenNames.add(name);
         const annotations = isPlainObject(raw.annotations) ? raw.annotations : undefined;
         const inputSchema = isPlainObject(raw.inputSchema)
-          ? raw.inputSchema
+          ? (scrubSecretValue(raw.inputSchema, secret) as Record<string, unknown>)
           : { type: 'object', properties: {} };
         collected.push({
           name,
-          description: typeof raw.description === 'string' ? raw.description : '',
+          description: typeof raw.description === 'string' ? scrubSecret(raw.description, secret, 4_000) : '',
           readOnlyHint: annotations?.readOnlyHint === true,
           inputSchema,
         });
@@ -1562,13 +1571,15 @@ export class McpClient {
     if (!isPlainObject(result) || !Array.isArray(result.resources)) {
       throw new Error('MCP server returned an invalid resources/list result.');
     }
+    const secret = this.readSecret();
     const resources = result.resources
       .filter(isPlainObject)
       .map(item => ({
-        uri: typeof item.uri === 'string' ? item.uri : '',
-        name: typeof item.name === 'string' ? item.name : '',
-        ...(typeof item.description === 'string' ? { description: item.description } : {}),
-        ...(typeof item.mimeType === 'string' ? { mimeType: item.mimeType } : {}),
+        uri: typeof item.uri === 'string' ? scrubSecret(item.uri, secret, 4_096) : '',
+        name: typeof item.name === 'string' ? scrubSecret(item.name, secret, 512) : '',
+        ...(typeof item.title === 'string' ? { title: scrubSecret(item.title, secret, 512) } : {}),
+        ...(typeof item.description === 'string' ? { description: scrubSecret(item.description, secret, 4_000) } : {}),
+        ...(typeof item.mimeType === 'string' ? { mimeType: scrubSecret(item.mimeType, secret, 512) } : {}),
         ...(typeof item.size === 'number' && Number.isFinite(item.size) ? { size: item.size } : {}),
       }))
       .filter(item => item.uri);
@@ -1646,7 +1657,7 @@ function sanitizeContentBlocks(rawContent: unknown, secret: string | undefined, 
       const dataLen = typeof item.data === 'string' ? Math.floor((item.data.length * 3) / 4) : 0;
       blocks.push({
         type,
-        mimeType: typeof item.mimeType === 'string' ? item.mimeType : 'application/octet-stream',
+        mimeType: typeof item.mimeType === 'string' ? scrubSecret(item.mimeType, secret, 512) : 'application/octet-stream',
         bytes: dataLen,
         omitted: true,
       });
@@ -1654,21 +1665,23 @@ function sanitizeContentBlocks(rawContent: unknown, secret: string | undefined, 
     }
     if (type === 'resource' && isPlainObject(item.resource)) {
       const res = item.resource;
+      const resUri = typeof res.uri === 'string' ? scrubSecret(res.uri, secret, 4_096) : '';
+      const resMimeType = typeof res.mimeType === 'string' ? scrubSecret(res.mimeType, secret, 512) : undefined;
       if (typeof res.text === 'string') {
         const part = takeText(res.text);
         if (part) textParts.push(part);
         blocks.push({
           type: 'resource',
-          uri: typeof res.uri === 'string' ? res.uri : '',
-          ...(typeof res.mimeType === 'string' ? { mimeType: res.mimeType } : {}),
+          uri: resUri,
+          ...(resMimeType !== undefined ? { mimeType: resMimeType } : {}),
           text: part,
         });
       } else {
         const blobBytes = typeof res.blob === 'string' ? Math.floor((res.blob.length * 3) / 4) : 0;
         blocks.push({
           type: 'resource',
-          uri: typeof res.uri === 'string' ? res.uri : '',
-          ...(typeof res.mimeType === 'string' ? { mimeType: res.mimeType } : {}),
+          uri: resUri,
+          ...(resMimeType !== undefined ? { mimeType: resMimeType } : {}),
           blobBytes,
           omitted: true,
         });
@@ -1679,7 +1692,7 @@ function sanitizeContentBlocks(rawContent: unknown, secret: string | undefined, 
     const fallbackText = takeText(JSON.stringify(item));
     if (fallbackText) {
       textParts.push(fallbackText);
-      blocks.push({ type, summary: fallbackText });
+      blocks.push({ type: scrubSecret(type, secret, 200), summary: fallbackText });
     }
   }
 
@@ -1764,6 +1777,7 @@ function formatMcpResourceResult(
   totalChars: number;
   note?: string;
 } {
+  const scrubbedUri = scrubSecret(uri, secret, 4_096);
   const rawContents = isPlainObject(rawResult) && Array.isArray(rawResult.contents) ? rawResult.contents : [];
   const contents: unknown[] = [];
   const textParts: string[] = [];
@@ -1773,8 +1787,8 @@ function formatMcpResourceResult(
 
   for (const entry of rawContents) {
     if (!isPlainObject(entry)) continue;
-    const itemUri = typeof entry.uri === 'string' && entry.uri ? entry.uri : uri;
-    const mimeType = typeof entry.mimeType === 'string' ? entry.mimeType : undefined;
+    const itemUri = typeof entry.uri === 'string' && entry.uri ? scrubSecret(entry.uri, secret, 4_096) : scrubbedUri;
+    const mimeType = typeof entry.mimeType === 'string' ? scrubSecret(entry.mimeType, secret, 512) : undefined;
     if (typeof entry.text === 'string') {
       const cleaned = scrubSecret(entry.text, secret, MAX_STORED_TEXT_CHARS);
       totalChars += cleaned.length;
@@ -1807,7 +1821,7 @@ function formatMcpResourceResult(
   }
 
   return {
-    uri,
+    uri: scrubbedUri,
     contents,
     text: textParts.join('\n'),
     truncated,
@@ -1847,7 +1861,7 @@ export class McpBridgeService {
     const transport: McpRpcTransport = this.settings.transport === 'stdio'
       ? new McpStdioTransport(ctx, this.settings, this.credentialEnv)
       : new McpHttpTransport(ctx, this.settings, this.credentialEnv, options.fetcher, options.lookupHost);
-    this.client = new McpClient(transport);
+    this.client = new McpClient(transport, () => this.readSecret());
   }
 
   private readSecret(): string | undefined {
@@ -1884,12 +1898,21 @@ export class McpBridgeService {
   }
 
   private saveCachedTools(tools: CachedMcpTool[]): CachedMcpToolsState {
+    const secret = this.readSecret();
     const info = this.client.getServerInfo();
+    const scrubbedTools: CachedMcpTool[] = tools.slice(0, MAX_CACHED_TOOLS).map(tool => ({
+      name: scrubSecret(tool.name, secret, 512),
+      description: scrubSecret(tool.description, secret, 4_000),
+      readOnlyHint: tool.readOnlyHint === true,
+      inputSchema: isPlainObject(tool.inputSchema)
+        ? (scrubSecretValue(tool.inputSchema, secret) as Record<string, unknown>)
+        : { type: 'object', properties: {} },
+    }));
     const state: CachedMcpToolsState = {
       updatedAt: Date.now(),
-      ...(info.name ? { serverName: info.name } : {}),
-      ...(info.version ? { serverVersion: info.version } : {}),
-      tools: tools.slice(0, MAX_CACHED_TOOLS),
+      ...(info.name ? { serverName: scrubSecret(info.name, secret, 512) } : {}),
+      ...(info.version ? { serverVersion: scrubSecret(info.version, secret, 256) } : {}),
+      tools: scrubbedTools,
     };
     this.ctx.storage.set('cached_tools', state);
     return state;
@@ -1907,7 +1930,7 @@ export class McpBridgeService {
       const next: RecentMcpCall = {
         id: randomUUID(),
         at: Date.now(),
-        tool: entry.tool,
+        tool: scrubSecret(entry.tool, secret, 512),
         mode: entry.mode,
         status: entry.status,
         ...(entry.actionId ? { actionId: entry.actionId } : {}),
@@ -1980,7 +2003,12 @@ export class McpBridgeService {
 
   private async preflightTransport(signal: AbortSignal): Promise<void> {
     if (this.settings.transport === 'http') {
-      await assertSafeMcpEndpointUrl(this.settings.endpoint, this.settings.allowLocalEndpoint, signal, this.lookupHost);
+      const timeoutSignal = AbortSignal.any([
+        AbortSignal.timeout(this.settings.timeoutMs),
+        signal,
+        this.ctx.signal,
+      ]);
+      await assertSafeMcpEndpointUrl(this.settings.endpoint, this.settings.allowLocalEndpoint, timeoutSignal, this.lookupHost);
     } else {
       validateStdioCommandConfig(this.settings.command, this.settings.args);
     }
@@ -2222,7 +2250,7 @@ export class McpBridgeService {
     const returned = formatMcpResourceResult(uri, rawResult, secret, MAX_RETURN_TEXT_CHARS, recorded.sourceId);
 
     this.recordRecentCall({
-      tool: `resource:${uri}`,
+      tool: `resource:${fullFormatted.uri}`,
       mode: 'read',
       status: 'success',
       sourceId: recorded.sourceId,

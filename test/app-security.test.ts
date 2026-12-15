@@ -463,6 +463,20 @@ test('apps manage --read-only allows only read-only named commands and rejects m
   assert.deepEqual(manager.request(['manage', 'override_app', 'view']), { ok: true });
   assert.deepEqual(manager.request(['manage', 'legacy_catchall', 'view', '{"a":1}']), { command: 'view', args: { a: 1 } });
 
+  // Atomic --expect-app validation
+  assert.deepEqual(manager.request(['manage', '--read-only', '--expect-app', 'named-app', 'named_app', 'view']), { ok: 'view', args: {} });
+  const beforeMismatch = calls.length;
+  assert.throws(
+    () => manager.request(['manage', '--expect-app', 'other-app', 'named_app', 'send', '{"text":"hi"}']),
+    /does not match expected app "other-app"/,
+  );
+  assert.throws(
+    () => manager.request(['manage', '--expect-app', 'named-app', 'missing_app', 'view']),
+    /unavailable for management/,
+  );
+  assert.throws(() => manager.request(['manage', '--expect-app']), /Usage: apps manage/);
+  assert.equal(calls.length, beforeMismatch);
+
   // Usage & invalid options validation
   assert.throws(() => manager.request(['manage', '--read-only']), /Usage: apps manage \[--read-only\]/);
   await assert.rejects(
@@ -483,4 +497,73 @@ test('apps manage --read-only allows only read-only named commands and rejects m
     }),
     /Invalid readOnly option/,
   );
+});
+
+test('guardedFetch passes a cloned URL to caller checkUrl and singleton history scopes actions & subscribeForgotten', async t => {
+  const dir = makeTempDir(t);
+  const store = new Store(':memory:');
+  t.after(() => store.close());
+
+  const seenUrls: string[] = [];
+  let capturedCtx: any;
+  let forgetEvents = 0;
+
+  const host = new AppHost();
+  const inst = await createAppInstance({
+    instanceId: 'solo-app',
+    definition: defineApp({
+      id: 'solo-app',
+      apiVersion: 3,
+      permissions: { network: ['allowed.example'], history: 'self' },
+      setup(ctx) {
+        capturedCtx = ctx;
+        ctx.tool({
+          name: 'solo_op',
+          description: 'Own op',
+          parameters: { type: 'object', properties: {} },
+          execute: () => ({ ok: true }),
+        });
+        ctx.history.subscribeForgotten?.(() => { forgetEvents++; });
+      },
+    }),
+    settings: {},
+    directory: dir,
+    dataDirectory: join(dir, 'data', 'solo-app'),
+    store,
+    credential: () => undefined,
+    host,
+    fetchUrl: (async (url: string, opts: { checkUrl?: (u: URL) => void }) => {
+      const target = new URL(url);
+      opts.checkUrl?.(target);
+      seenUrls.push(target.href);
+      return { data: Buffer.from('ok'), type: 'text/plain', url: target.href };
+    }) as any,
+  });
+  host.install([inst]);
+  await host.start();
+  t.after(() => host.stop());
+
+  // H4: caller checkUrl mutating the URL passed to it must not alter the URL fetched by hostFetch
+  await capturedCtx.http.fetch('https://allowed.example/path', {
+    maxBytes: 1024,
+    timeoutMs: 1000,
+    checkUrl: (u: URL) => { u.hostname = 'evil.example'; },
+  });
+  assert.deepEqual(seenUrls, ['https://allowed.example/path']);
+
+  // H5: singleton cannot query another instance's explicit action kind via lastSuccessfulAction/actions
+  const ownAttempt = store.beginAction('k-own', 'solo_op', { a: 1 }, [], []);
+  store.finishAction(ownAttempt.action.id, 'success', { ok: true });
+  const otherAttempt = store.beginAction('k-other', 'other_inst__send', { secret: 'x' }, [], []);
+  store.finishAction(otherAttempt.action.id, 'success', { ok: true });
+  assert.equal(capturedCtx.history.lastSuccessfulAction('solo_op')?.id, ownAttempt.action.id);
+  assert.equal(capturedCtx.history.lastSuccessfulAction('other_inst__send'), undefined);
+  assert.deepEqual(capturedCtx.history.actions({ operations: ['other_inst__send'] }), []);
+  assert.equal(capturedCtx.history.actions({ operations: ['solo_op', 'other_inst__send'] }).length, 1);
+
+  // H9: subscribeForgotten fires synchronously on store.forget()
+  const ev = store.receive({ key: 'ev-1', kind: 'app:solo-app:note', at: Date.now(), text: 'hello', payload: {} }, true)!;
+  assert.equal(forgetEvents, 0);
+  store.forget(ev.id);
+  assert.equal(forgetEvents, 1);
 });

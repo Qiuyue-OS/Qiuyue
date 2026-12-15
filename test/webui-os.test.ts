@@ -865,14 +865,22 @@ test('GET /api/apps/:instanceId/view/:viewId enforces read-only manageCommand an
   const recordedRequests: string[][] = [];
   const controlServer = await serveControl(paths.socket, req => {
     recordedRequests.push([...req.args]);
-    if (req.args[0] === 'apps' && req.args[1] === 'list') {
-      return [
-        { instanceId: 'local_main', appId: 'local-chat', state: 'running' },
-        { instanceId: 'ro_main', appId: 'ro-views', state: 'running' },
-        { instanceId: 'slot_a', appId: 'other-app', state: 'running' },
-      ];
-    }
     if (req.args[0] === 'apps' && req.args[1] === 'manage') {
+      const rest = req.args.slice(2);
+      while (rest[0] === '--read-only' || rest[0] === '--expect-app') {
+        const flag = rest.shift();
+        if (flag === '--expect-app') {
+          const expectedApp = rest.shift();
+          const instIdx = rest[0] === '--read-only' ? 1 : 0;
+          const targetInst = rest[instIdx];
+          if (targetInst === 'slot_a' && expectedApp !== 'other-app') {
+            throw new Error(`App instance "slot_a" is running as "other-app", which does not match expected app "${expectedApp}". Reload or restart the daemon before retrying.`);
+          }
+          if (targetInst === 'missing_inst') {
+            throw new Error(`App instance "missing_inst" is unavailable for management.`);
+          }
+        }
+      }
       return { items: [], total: 0, echoedArgs: req.args };
     }
     if (req.args[0] === 'health') {
@@ -911,13 +919,15 @@ test('GET /api/apps/:instanceId/view/:viewId enforces read-only manageCommand an
     }
     assert.deepEqual(recordedRequests, []);
 
-    // 2. Allowed read-only manifest manageCommands forward --read-only to `apps manage`
+    // 2. Allowed read-only manifest manageCommands forward --read-only and --expect-app atomically
     const viewRes = await call('/api/apps/local_main/view/messages?roomId=study&limit=10');
     assert.equal(viewRes.status, 200);
     assert.deepEqual(viewRes.body.data.echoedArgs, [
       'apps',
       'manage',
       '--read-only',
+      '--expect-app',
+      'local-chat',
       'local_main',
       'view',
       JSON.stringify({ limit: 10, roomId: 'study' }),
@@ -929,17 +939,17 @@ test('GET /api/apps/:instanceId/view/:viewId enforces read-only manageCommand an
     ] as const) {
       const res = await call(`/api/apps/ro_main/view/${viewId}`);
       assert.equal(res.status, 200);
-      assert.deepEqual(res.body.data.echoedArgs, ['apps', 'manage', '--read-only', 'ro_main', cmd, '{}']);
+      assert.deepEqual(res.body.data.echoedArgs, ['apps', 'manage', '--read-only', '--expect-app', 'ro-views', 'ro_main', cmd, '{}']);
     }
 
-    // 3. Rebound instance appId mismatch (config: local-chat, live daemon: other-app) returns 409 on BOTH endpoints
+    // 3. Rebound instance appId mismatch returns 409 in a single atomic `apps manage --expect-app` call
     recordedRequests.length = 0;
     const reboundView = await call('/api/apps/slot_a/view/messages');
     assert.equal(reboundView.status, 409);
     assert.match(reboundView.body.error, /other-app/);
     assert.match(reboundView.body.error, /local-chat/);
     assert.match(reboundView.body.error, /常驻进程/);
-    assert.deepEqual(recordedRequests, [['apps', 'list']]);
+    assert.equal(recordedRequests.length, 1);
 
     recordedRequests.length = 0;
     const reboundSend = await call('/api/apps/slot_a/local-chat', { method: 'POST', body: { text: 'hello' } });
@@ -947,13 +957,13 @@ test('GET /api/apps/:instanceId/view/:viewId enforces read-only manageCommand an
     assert.match(reboundSend.body.error, /other-app/);
     assert.match(reboundSend.body.error, /local-chat/);
     assert.match(reboundSend.body.error, /常驻进程/);
-    assert.deepEqual(recordedRequests, [['apps', 'list']]);
+    assert.equal(recordedRequests.length, 1);
 
-    // 4. POST /api/apps/:instanceId/local-chat forwards matching instance without --read-only
+    // 4. POST /api/apps/:instanceId/local-chat forwards --expect-app without --read-only
     recordedRequests.length = 0;
     const okSend = await call('/api/apps/local_main/local-chat', { method: 'POST', body: { text: 'hello' } });
     assert.equal(okSend.status, 200);
-    assert.deepEqual(okSend.body.echoedArgs, ['apps', 'manage', 'local_main', 'send', JSON.stringify({ text: 'hello' })]);
+    assert.deepEqual(okSend.body.echoedArgs, ['apps', 'manage', '--expect-app', 'local-chat', 'local_main', 'send', JSON.stringify({ text: 'hello' })]);
 
     // 5. GET /api/health merges deduplicated liveHealth.warnings alongside liveHealth.apps
     const health = await call('/api/health');

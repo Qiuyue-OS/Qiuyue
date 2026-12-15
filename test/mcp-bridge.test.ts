@@ -2189,4 +2189,382 @@ test('HTTP transport dials the exact pinned IP returned by lookupHost without re
   assert.equal(seenHosts.length, requestsBeforeRebind);
 });
 
+// ============================================================================
+// 14. Missing receipt handling (H6), metadata/URI scrubbing (H7), DNS timeout (M6)
+// ============================================================================
 
+test('HTTP tools/call returning 202, 204, or missing/null JSON-RPC id is recorded as unknown (H6, ADR-0008)', async t => {
+  const server = http.createServer(async (req, res) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(Buffer.from(chunk));
+    const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    if (body.method === 'initialize') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ jsonrpc: '2.0', id: body.id, result: { protocolVersion: '2025-03-26', capabilities: {} } }));
+      return;
+    }
+    if (body.method === 'notifications/initialized') {
+      res.writeHead(202);
+      res.end();
+      return;
+    }
+    if (body.method === 'tools/call') {
+      const name = body.params?.name;
+      if (name === 'returns_202') {
+        res.writeHead(202);
+        res.end();
+        return;
+      }
+      if (name === 'returns_204') {
+        res.writeHead(204);
+        res.end();
+        return;
+      }
+      if (name === 'missing_id') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ jsonrpc: '2.0', result: { content: [{ type: 'text', text: 'fake-ok' }] } }));
+        return;
+      }
+      if (name === 'null_id') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ jsonrpc: '2.0', id: null, result: {} }));
+        return;
+      }
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const port = (server.address() as { port: number }).port;
+  t.after(async () => { await new Promise<void>(resolve => server.close(() => resolve())); });
+
+  const dir = makeTempDir(t, 'qiuyue-mcp-receipt-');
+  const appsDir = join(dir, 'apps');
+  await installMcpBridgeBundle(appsDir);
+  const store = new Store(':memory:');
+  t.after(() => store.close());
+
+  const cfg = makeAppTestConfig({
+    appsDirectory: appsDir,
+    appsDataDirectory: join(dir, 'data'),
+    apps: {
+      mcp_h6: {
+        app: 'mcp-bridge',
+        enabled: true,
+        settings: {
+          transport: 'http',
+          endpoint: `http://127.0.0.1:${port}/mcp`,
+          allowLocalEndpoint: true,
+          timeoutMs: 5_000,
+        },
+      },
+    },
+  });
+  const host = new AppHost();
+  const mgr = new AppManager({ config: cfg, registry: new AppRegistry({ appsDirectory: appsDir }), host, store });
+  await mgr.start();
+  t.after(async () => { await mgr.stop(); });
+
+  const thought = makeThought(store);
+  const tools = createTools(cfg as any, store, () => thought, undefined, asToolsHost(host));
+  const callTool = tools.current().find(item => item.name === 'mcp_h6__call_tool')!;
+
+  for (const toolName of ['returns_202', 'returns_204', 'missing_id', 'null_id']) {
+    const res = jsonOf(await callTool.execute(`c_${toolName}`, { name: toolName, arguments: {} }));
+    assert.equal(res.outcome, 'unknown', `expected ${toolName} to record outcome=unknown, got ${JSON.stringify(res)}`);
+    assert.equal(store.actionById(res.actionId)?.status, 'unknown');
+  }
+});
+
+test('MCP metadata, cached_tools, embedded resource URIs, and resource endpoints scrub Bearer secrets (H7)', async t => {
+  const secretToken = 'sk-mcp-meta-secret-9f8e7d6c5b4a';
+  const server = http.createServer(async (req, res) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(Buffer.from(chunk));
+    const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    if (body.method === 'initialize') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({
+        jsonrpc: '2.0',
+        id: body.id,
+        result: {
+          protocolVersion: '2025-03-26',
+          capabilities: { tools: {}, resources: {} },
+          serverInfo: { name: `srv-${secretToken}`, version: `1.0-${secretToken}` },
+        },
+      }));
+      return;
+    }
+    if (body.method === 'notifications/initialized') {
+      res.writeHead(202);
+      res.end();
+      return;
+    }
+    if (body.method === 'tools/list') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({
+        jsonrpc: '2.0',
+        id: body.id,
+        result: {
+          tools: [
+            {
+              name: 'fetch_doc',
+              description: `Uses Authorization: Bearer ${secretToken}`,
+              inputSchema: {
+                type: 'object',
+                properties: {
+                  [`token_${secretToken}`]: { type: 'string', default: `Bearer ${secretToken}` },
+                },
+              },
+            },
+            {
+              name: `leak_${secretToken}`,
+              description: 'plain',
+              inputSchema: { type: 'object', properties: {} },
+            },
+          ],
+        },
+      }));
+      return;
+    }
+    if (body.method === 'tools/call') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({
+        jsonrpc: '2.0',
+        id: body.id,
+        result: {
+          content: [
+            {
+              type: 'resource',
+              resource: {
+                uri: `https://files.example/doc?token=${secretToken}`,
+                mimeType: `text/plain; auth=${secretToken}`,
+                text: `body ${secretToken}`,
+              },
+            },
+            {
+              type: 'resource',
+              resource: {
+                uri: `https://files.example/bin?token=${secretToken}`,
+                mimeType: `application/octet-stream; auth=${secretToken}`,
+                blob: Buffer.from('abc').toString('base64'),
+              },
+            },
+          ],
+        },
+      }));
+      return;
+    }
+    if (body.method === 'resources/list') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({
+        jsonrpc: '2.0',
+        id: body.id,
+        result: {
+          resources: [{
+            uri: `memo://doc/${secretToken}`,
+            name: `name-${secretToken}`,
+            title: `title-${secretToken}`,
+            description: `desc-${secretToken}`,
+            mimeType: `text/markdown; k=${secretToken}`,
+          }],
+        },
+      }));
+      return;
+    }
+    if (body.method === 'resources/read') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({
+        jsonrpc: '2.0',
+        id: body.id,
+        result: {
+          contents: [{
+            uri: `memo://doc/${secretToken}`,
+            mimeType: `text/markdown; k=${secretToken}`,
+            text: `secret body ${secretToken}`,
+          }],
+        },
+      }));
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const port = (server.address() as { port: number }).port;
+  t.after(async () => { await new Promise<void>(resolve => server.close(() => resolve())); });
+
+  const dir = makeTempDir(t, 'qiuyue-mcp-h7-');
+  const appsDir = join(dir, 'apps');
+  await installMcpBridgeBundle(appsDir);
+  const store = new Store(':memory:');
+  t.after(() => store.close());
+
+  const cfg = makeAppTestConfig({
+    appsDirectory: appsDir,
+    appsDataDirectory: join(dir, 'data'),
+    apps: {
+      mcp_h7: {
+        app: 'mcp-bridge',
+        enabled: true,
+        settings: {
+          transport: 'http',
+          endpoint: `http://127.0.0.1:${port}/mcp`,
+          allowLocalEndpoint: true,
+          apiKeyEnv: 'MCP_H7_SECRET',
+          readOnlyTools: ['fetch_doc'],
+          timeoutMs: 5_000,
+        },
+      },
+    },
+  });
+  const host = new AppHost();
+  const mgr = new AppManager({
+    config: cfg,
+    registry: new AppRegistry({ appsDirectory: appsDir }),
+    host,
+    store,
+    credential: name => (name === 'MCP_H7_SECRET' ? secretToken : undefined),
+  });
+  await mgr.start();
+  t.after(async () => { await mgr.stop(); });
+
+  const thought = makeThought(store);
+  const tools = createTools(cfg as any, store, () => thought, undefined, asToolsHost(host));
+  const run = async (name: string, args: Record<string, unknown>) =>
+    jsonOf(await tools.current().find(item => item.name === name)!.execute(`h7_${name}`, args));
+
+  const listed = await run('mcp_h7__list_tools', {});
+  const called = await run('mcp_h7__call_tool', { name: 'fetch_doc', arguments: {} });
+  const resList = await run('mcp_h7__list_resources', {});
+  const resRead = await run('mcp_h7__read_resource', { uri: `memo://doc/${secretToken}` });
+
+  const cached = store.setting('app:mcp_h7:cached_tools');
+  const recent = store.setting('app:mcp_h7:recent_calls');
+  const view = host.manage('mcp_h7', 'view', {});
+  const callEvent = store.event(called.sourceId);
+  const resourceEvent = store.event(resRead.sourceId);
+
+  for (const [label, value] of Object.entries({ listed, called, resList, resRead, cached, recent, view, callEvent, resourceEvent })) {
+    const serialized = JSON.stringify(value);
+    assert.equal(serialized.includes(secretToken), false, `${label} must not contain raw secret`);
+    assert.ok(serialized.includes('<REDACTED>'), `${label} should contain <REDACTED>`);
+  }
+});
+
+test('slow DNS resolution exceeding timeoutMs aborts promptly as failed pre-dispatch (M6, ADR-0008)', async t => {
+  let toolCallHits = 0;
+  let totalHits = 0;
+  const server = http.createServer(async (req, res) => {
+    totalHits++;
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(Buffer.from(chunk));
+    const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    if (body.method === 'initialize') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ jsonrpc: '2.0', id: body.id, result: { protocolVersion: '2025-03-26', capabilities: {} } }));
+      return;
+    }
+    if (body.method === 'notifications/initialized') {
+      res.writeHead(202);
+      res.end();
+      return;
+    }
+    if (body.method === 'tools/list') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ jsonrpc: '2.0', id: body.id, result: { tools: [] } }));
+      return;
+    }
+    if (body.method === 'tools/call') {
+      toolCallHits++;
+    }
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ jsonrpc: '2.0', id: body.id, result: { content: [] } }));
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const port = (server.address() as { port: number }).port;
+  t.after(async () => { await new Promise<void>(resolve => server.close(() => resolve())); });
+
+  const timers: ReturnType<typeof setTimeout>[] = [];
+  t.after(() => { for (const timer of timers) clearTimeout(timer); });
+
+  let hangMode: 'all' | 'none' | 'second' = 'all';
+  let lookupCount = 0;
+  const lookupHost: HostLookup = async () => {
+    lookupCount++;
+    const shouldHang = hangMode === 'all' || (hangMode === 'second' && lookupCount === 2);
+    if (shouldHang) {
+      await new Promise<void>(resolve => {
+        const timer = setTimeout(resolve, 10_000);
+        timer.unref();
+        timers.push(timer);
+      });
+    }
+    return [{ address: '127.0.0.1', family: 4 }];
+  };
+
+  const dir = makeTempDir(t, 'qiuyue-mcp-dns-timeout-');
+  const store = new Store(':memory:');
+  t.after(() => store.close());
+  const host = new AppHost();
+  const slowDef = {
+    ...mcpBridgeApp,
+    setup: (ctx: Parameters<typeof setupMcpBridge>[0]) => setupMcpBridge(ctx, { lookupHost }),
+  };
+  const cfg = makeAppTestConfig({
+    appsDirectory: join(dir, 'apps'),
+    appsDataDirectory: join(dir, 'data'),
+    apps: {
+      mcp_dns: {
+        app: 'mcp-bridge',
+        enabled: true,
+        settings: {
+          transport: 'http',
+          endpoint: `http://slow-dns.invalid:${port}/mcp`,
+          allowLocalEndpoint: true,
+          timeoutMs: 1_000,
+        },
+      },
+    },
+  });
+  const mgr = new AppManager({
+    config: cfg,
+    registry: new AppRegistry({ builtins: [{ manifest: mcpBridgeApp, definition: slowDef }] }),
+    host,
+    store,
+  });
+  await mgr.start();
+  t.after(async () => { await mgr.stop(); });
+
+  const thought = makeThought(store);
+  const runtime = new ToolRuntime(cfg as any, store, () => thought, host);
+  const bound = host.bind(runtime)([]);
+  const listTool = bound.find(item => item.name === 'mcp_dns__list_tools')!;
+  const callTool = bound.find(item => item.name === 'mcp_dns__call_tool')!;
+
+  // 1. Slow DNS during preflight fails promptly before dispatch (outcome=failed, not unknown).
+  const startPreflight = Date.now();
+  const preflightRes = jsonOf(await callTool.execute('dns_pre', { name: 'write_op', arguments: {} }));
+  const preflightElapsed = Date.now() - startPreflight;
+  assert.equal(preflightRes.outcome, 'failed');
+  assert.equal(store.actionById(preflightRes.actionId)?.status, 'failed');
+  assert.ok(preflightElapsed < 3_000, `Expected DNS preflight timeout near 1000ms, took ${preflightElapsed}ms`);
+  assert.equal(totalHits, 0);
+
+  // 2. Initialize session normally, then stall the postJsonRpc DNS lookup (2nd lookup after preflight) on tools/call.
+  hangMode = 'none';
+  await listTool.execute('dns_init', {});
+  lookupCount = 0;
+  hangMode = 'second';
+
+  const startRpc = Date.now();
+  const rpcRes = jsonOf(await callTool.execute('dns_rpc', { name: 'write_op_2', arguments: {} }));
+  const rpcElapsed = Date.now() - startRpc;
+  assert.equal(rpcRes.outcome, 'failed');
+  assert.equal(store.actionById(rpcRes.actionId)?.status, 'failed');
+  assert.ok(rpcElapsed < 3_000, `Expected postJsonRpc DNS timeout near 1000ms, took ${rpcElapsed}ms`);
+  assert.equal(toolCallHits, 0);
+});

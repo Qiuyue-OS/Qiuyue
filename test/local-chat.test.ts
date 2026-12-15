@@ -1073,15 +1073,100 @@ test('local-chat keeps untracked messages on an empty stub ctx.history and promo
   const view1 = viewManage({}) as LocalChatViewResult;
   assert.equal(view1.total, 2);
 
-  // Once observed in history on a read, incoming is lazily promoted and then pruned when removed.
+  // Once observed in history on a read, history is confirmed real: incoming is lazily promoted,
+  // the unbacked outgoing entry is pruned, and removing incoming prunes it as well.
   knownEvents.add(incoming.messageId);
-  assert.equal((viewManage({}) as LocalChatViewResult).total, 2);
+  const promotedView = viewManage({}) as LocalChatViewResult;
+  assert.equal(promotedView.total, 1);
+  assert.equal(promotedView.items[0]!.id, incoming.messageId);
   assert.equal((backing.get('messages') as LocalChatMessage[]).find(m => m.id === incoming.messageId)?.trackedInHistory, true);
 
   knownEvents.delete(incoming.messageId);
   const view2 = viewManage({}) as LocalChatViewResult;
-  assert.equal(view2.total, 1);
-  assert.equal(view2.items[0]!.title, 'stub outgoing');
-  assert.equal((backing.get('messages') as LocalChatMessage[]).length, 1);
+  assert.equal(view2.total, 0);
+  assert.equal((backing.get('messages') as LocalChatMessage[]).length, 0);
   controller.abort();
+});
+
+test('local-chat immediately purges forgotten messages from storage on store.forget() and prunes pre-flag legacy entries (ADR-0003)', async t => {
+  const dir = makeTempDir(t, 'qiuyue-local-forget-now-');
+  const store = new Store(':memory:');
+  t.after(() => store.close());
+
+  const makeManager = () => {
+    const cfg = makeAppTestConfig({
+      appsDirectory: join(dir, 'apps'),
+      appsDataDirectory: join(dir, 'data'),
+      apps: {
+        local_main: {
+          app: 'local-chat',
+          enabled: true,
+          accountId: 'desk',
+          settings: { defaultRoom: 'main' },
+        },
+      },
+    });
+    const host = new AppHost();
+    const manager = new AppManager({
+      config: cfg,
+      registry: new AppRegistry({ builtins: [createLocalChatRegistration()] }),
+      host,
+      store,
+    });
+    return { host, manager };
+  };
+
+  const first = makeManager();
+  await first.manager.start();
+  const h = bindAppHost(store, first.host);
+
+  const keepIn = first.host.manage('local_main', 'send', { text: 'Keep immediately' }) as LocalChatManageSendResult;
+  const secretIn = first.host.manage('local_main', 'send', { text: 'Immediate secret GAMMA-777' }) as LocalChatManageSendResult;
+  const evSecret = allEvents(store).find(e => e.source?.messageId === secretIn.messageId)!;
+  assert.ok(evSecret);
+
+  h.thought.sources.add(evSecret.id);
+  const secretOut = await h.run('local_main__send_message', { text: 'Reply leaking GAMMA-777' });
+  assert.equal(secretOut.outcome.status, 'success');
+
+  // Forget and inspect raw storage IMMEDIATELY without calling list_messages or manage('view').
+  store.forget(evSecret.id);
+  const afterForget = store.setting<LocalChatMessage[]>('app:local_main:messages', []);
+  assert.equal(afterForget.length, 1);
+  assert.equal(afterForget[0]!.id, keepIn.messageId);
+  assert.ok(!JSON.stringify(afterForget).includes('GAMMA-777'));
+  await first.manager.stop();
+
+  // Seed pre-flag legacy entries (no trackedInHistory) ahead of the backed entry; restarting
+  // discovers real history on the backed entry and prunes both unbacked legacy rows on onStart().
+  store.setSetting('app:local_main:messages', [
+    {
+      id: 'lmsg_legacy_in',
+      roomId: 'main',
+      direction: 'incoming',
+      senderId: 'owner',
+      senderName: 'User',
+      text: 'Legacy forgotten incoming DELTA-111',
+      at: Date.now() - 2_000,
+    },
+    {
+      id: 'lmsg_legacy_out',
+      roomId: 'main',
+      direction: 'outgoing',
+      senderId: 'desk',
+      senderName: 'Digital Life',
+      text: 'Legacy forgotten outgoing DELTA-222',
+      at: Date.now() - 1_000,
+    },
+    ...afterForget,
+  ]);
+
+  const second = makeManager();
+  await second.manager.start();
+  t.after(() => second.manager.stop());
+
+  const afterRestart = store.setting<LocalChatMessage[]>('app:local_main:messages', []);
+  assert.equal(afterRestart.length, 1);
+  assert.equal(afterRestart[0]!.id, keepIn.messageId);
+  assert.ok(!JSON.stringify(afterRestart).includes('DELTA-'));
 });

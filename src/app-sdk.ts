@@ -599,6 +599,8 @@ export interface AppHistory {
   lastSuccessfulAction(operation: string): Action | undefined;
   actions(filter?: AppActionQuery): Action[];
   subscribeActions(listener: (action: Action) => void): () => void;
+  /** Subscribe to explicit memory/event forget events so an App can immediately purge derived local caches (ADR-0003). */
+  subscribeForgotten?(listener: () => void): () => void;
   /** Read-only lookup of a legacy host setting key (e.g. migrating pre-App shared caches). */
   legacySetting<T = unknown>(key: string, fallback?: T): T | undefined;
 }

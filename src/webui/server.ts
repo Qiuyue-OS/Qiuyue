@@ -881,19 +881,12 @@ export class WebUi {
       return { instanceId: rawInstanceId, appId: entry.id, enabled, entry };
     };
 
-    const assertLiveInstanceApp = async (instanceId: string, expectedAppId: string): Promise<void> => {
-      const liveList = await callControl(this.paths.socket, { args: ['apps', 'list'] });
-      if (!Array.isArray(liveList)) return;
-      const live = liveList.find(
-        (item): item is { instanceId: string; appId: string } =>
-          isPlainObject(item) && item.instanceId === instanceId && typeof item.appId === 'string',
-      );
-      if (live && live.appId !== expectedAppId) {
-        throw new HttpError(
-          409,
-          `App instance "${instanceId}" is running as "${live.appId}", which does not match configured app "${expectedAppId}". Reload or restart the daemon before retrying. / 应用实例 "${instanceId}" 当前正以 "${live.appId}" 运行，与配置中的应用 "${expectedAppId}" 不一致；请先重载或重启常驻进程后再试。`,
-        );
+    const rethrowManageConflict = (error: unknown): never => {
+      const message = errorText(error);
+      if (message.includes('does not match expected app') || message.includes('is unavailable for management')) {
+        throw new HttpError(409, `${message} / 请先重载或重启常驻进程后再试。`);
       }
+      throw error;
     };
 
     const viewAppInstance = async ({ params, url }: { params: string[]; url: URL }) => {
@@ -949,9 +942,8 @@ export class WebUi {
       }
 
       try {
-        await assertLiveInstanceApp(instanceId, entry.id);
         const data = await callControl(this.paths.socket, {
-          args: ['apps', 'manage', '--read-only', instanceId, view.manageCommand, JSON.stringify(viewArgs)],
+          args: ['apps', 'manage', '--read-only', '--expect-app', entry.id, instanceId, view.manageCommand, JSON.stringify(viewArgs)],
         });
         return { instanceId, appId: entry.id, view, data };
       } catch (error) {
@@ -961,7 +953,7 @@ export class WebUi {
             'The daemon is offline. Start the daemon to inspect live app views. / 常驻进程当前未运行，请先启动常驻进程以查看应用内容。',
           );
         }
-        throw error;
+        rethrowManageConflict(error);
       }
     };
 
@@ -1002,9 +994,8 @@ export class WebUi {
       }
 
       try {
-        await assertLiveInstanceApp(instanceId, entry.id);
         return await callControl(this.paths.socket, {
-          args: ['apps', 'manage', instanceId, 'send', JSON.stringify(payload)],
+          args: ['apps', 'manage', '--expect-app', entry.id, instanceId, 'send', JSON.stringify(payload)],
         });
       } catch (error) {
         if (isDaemonOfflineError(error)) {
@@ -1013,7 +1004,7 @@ export class WebUi {
             'The daemon is offline. Start the daemon to send messages through Local Chat. / 常驻进程当前未运行，请先启动常驻进程后再发送本地对话消息。',
           );
         }
-        throw error;
+        rethrowManageConflict(error);
       }
     };
 

@@ -518,6 +518,7 @@ export function createLocalChatApp(): AppDefinition {
       const staticCatalog = loadLocalChatStaticCatalog();
 
       const pendingOutgoingIds = new Set<string>();
+      let hasRealHistory = false;
 
       const readRawMessages = (): LocalChatMessage[] => {
         const stored = ctx.storage.get<LocalChatMessage[]>('messages', []);
@@ -534,24 +535,32 @@ export function createLocalChatApp(): AppDefinition {
         if (!history) return undefined;
         if (msg.direction === 'incoming') {
           if (typeof history.messageById !== 'function') return undefined;
-          return history.messageById(conversation, msg.id) !== undefined;
+          const exists = history.messageById(conversation, msg.id) !== undefined;
+          if (exists) hasRealHistory = true;
+          return exists;
         }
         if (typeof history.hasSentMessage !== 'function') return undefined;
-        return history.hasSentMessage(msg.id);
+        const exists = history.hasSentMessage(msg.id);
+        if (exists) hasRealHistory = true;
+        return exists;
       };
 
       // Reconcile cached messages against canonical Store history so forgotten/redacted records
       // are removed from responses and physically erased from ctx.storage (ADR-0003).
-      // Only entries previously observed in history (`trackedInHistory === true`) are pruned so
-      // isolated unit-test stubs with an empty/mocked ctx.history retain in-memory messages.
+      // Until ctx.history confirms real backing state (via a hit, action event, or forget notice),
+      // untracked entries are retained so isolated unit-test stubs with an empty history still work.
       const readMessages = (persist = true): LocalChatMessage[] => {
         const stored = readRawMessages();
         if (stored.length === 0 || !ctx.history) return stored;
+        // Probe all entries first so a confirmed row later in the list flips hasRealHistory
+        // before deciding whether earlier legacy untracked rows are missing/forgotten.
+        const checked = stored.map(msg => {
+          const conversation = messageConversation(msg);
+          return { msg, conversation, exists: hasHistoryEntry(msg, conversation) };
+        });
         let changed = false;
         const kept: LocalChatMessage[] = [];
-        for (const msg of stored) {
-          const conversation = messageConversation(msg);
-          const exists = hasHistoryEntry(msg, conversation);
+        for (const { msg, conversation, exists } of checked) {
           if (msg.trackedInHistory === true) {
             if (exists === false) {
               pendingOutgoingIds.delete(msg.id);
@@ -570,6 +579,8 @@ export function createLocalChatApp(): AppDefinition {
             pendingOutgoingIds.delete(msg.id);
             kept.push({ ...msg, conversation, trackedInHistory: true });
             changed = true;
+          } else if (exists === false && !pendingOutgoingIds.has(msg.id) && hasRealHistory) {
+            changed = true;
           } else {
             kept.push(msg);
           }
@@ -581,6 +592,7 @@ export function createLocalChatApp(): AppDefinition {
       };
 
       const markOutgoingTracked = (messageId: string): void => {
+        hasRealHistory = true;
         if (!pendingOutgoingIds.delete(messageId) || ctx.signal.aborted) return;
         let stored: LocalChatMessage[];
         try {
@@ -630,9 +642,20 @@ export function createLocalChatApp(): AppDefinition {
 
       ctx.history?.subscribeActions?.(action => {
         if (action.status !== 'success' || !isPlainObject(action.result)) return;
+        hasRealHistory = true;
         const rawId = action.result.message_id ?? action.result.id;
         if (typeof rawId === 'string' && pendingOutgoingIds.has(rawId)) {
           markOutgoingTracked(rawId);
+        }
+      });
+
+      const offForgotten = ctx.history?.subscribeForgotten?.(() => {
+        hasRealHistory = true;
+        if (ctx.signal.aborted) return;
+        try {
+          readMessages(true);
+        } catch {
+          // Instance may be initializing or stopping; onStart / next read will reconcile.
         }
       });
 
@@ -641,6 +664,7 @@ export function createLocalChatApp(): AppDefinition {
       });
 
       ctx.onDispose?.(() => {
+        offForgotten?.();
         pendingOutgoingIds.clear();
       });
 
@@ -947,6 +971,7 @@ export function createLocalChatApp(): AppDefinition {
         });
 
         const trackedInHistory = Boolean(ctx.history?.messageById?.(conversation, messageId));
+        if (trackedInHistory) hasRealHistory = true;
         appendMessage({
           id: messageId,
           roomId,
