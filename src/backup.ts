@@ -15,6 +15,7 @@ import {
   rmSync,
   statSync,
   writeFileSync,
+  type Stats,
 } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -251,6 +252,52 @@ function ensurePrivateSubdir(dir: string, exclusiveBase: string): void {
   }
 }
 
+function lstatIfExists(targetPath: string): Stats | undefined {
+  try {
+    return lstatSync(targetPath);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+    throw error;
+  }
+}
+
+function assertAncestorsAreDirectories(targetPath: string, label: string): void {
+  let cursor = dirname(resolve(targetPath));
+  while (true) {
+    let stat: Stats;
+    try {
+      stat = lstatSync(cursor);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === 'ENOENT' || code === 'ENOTDIR') {
+        const parent = dirname(cursor);
+        if (parent === cursor) break;
+        cursor = parent;
+        continue;
+      }
+      throw error;
+    }
+    if (stat.isSymbolicLink()) {
+      let resolvedStat: Stats;
+      try {
+        resolvedStat = statSync(cursor);
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code === 'ENOENT' || code === 'ENOTDIR') {
+          throw new Error(`Expected directory ancestor for ${label}: ${cursor}`);
+        }
+        throw error;
+      }
+      if (!resolvedStat.isDirectory()) {
+        throw new Error(`Expected directory ancestor for ${label}: ${cursor}`);
+      }
+    } else if (!stat.isDirectory()) {
+      throw new Error(`Expected directory ancestor for ${label}: ${cursor}`);
+    }
+    break;
+  }
+}
+
 function assertNoSymlinkBetween(baseDir: string, targetPath: string, label: string): void {
   const resolvedBase = resolve(baseDir);
   const resolvedTarget = resolve(targetPath);
@@ -340,25 +387,39 @@ function copyDrawingsRecursive(
   srcDir: string,
   destDir: string,
   isCredential: (path: string) => boolean,
+  options: { strict?: boolean; label?: string } = {},
 ): { count: number; bytes: number } {
-  if (!existsSync(srcDir)) return { count: 0, bytes: 0 };
-  const rootStat = lstatSync(srcDir);
-  if (!rootStat.isDirectory() || rootStat.isSymbolicLink()) return { count: 0, bytes: 0 };
+  const strict = Boolean(options.strict);
+  const label = options.label ?? 'drawings directory';
+  const rootStat = lstatIfExists(srcDir);
+  if (!rootStat) return { count: 0, bytes: 0 };
+  if (!rootStat.isDirectory() || rootStat.isSymbolicLink()) {
+    if (strict) {
+      throw new Error(`Refusing to back up symbolic link or non-directory ${label}: ${srcDir}`);
+    }
+    return { count: 0, bytes: 0 };
+  }
   let count = 0;
   let bytes = 0;
   const walk = (currentSrc: string, currentDest: string) => {
     for (const entry of readdirSync(currentSrc).sort()) {
-      if (!isSafePathSegment(entry)) continue;
+      if (!isSafePathSegment(entry)) {
+        if (strict) throw new Error(`Refusing to back up unsafe path segment in ${label}: ${entry}`);
+        continue;
+      }
       const from = join(currentSrc, entry);
       if (isCredential(from)) continue;
-      let stat;
+      let stat: Stats;
       try {
         stat = lstatSync(from);
       } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
+        if (!strict && (error as NodeJS.ErrnoException).code === 'ENOENT') continue;
         throw error;
       }
-      if (stat.isSymbolicLink()) continue;
+      if (stat.isSymbolicLink()) {
+        if (strict) throw new Error(`Refusing to back up symbolic link in ${label}: ${from}`);
+        continue;
+      }
       const to = join(currentDest, entry);
       if (stat.isDirectory()) {
         walk(from, to);
@@ -368,6 +429,8 @@ function copyDrawingsRecursive(
         chmodSync(to, 0o600);
         count++;
         bytes += stat.size;
+      } else if (strict) {
+        throw new Error(`Refusing to back up non-regular entry in ${label}: ${from}`);
       }
     }
   };
@@ -379,52 +442,93 @@ function copyAppsDataRecursive(
   srcDir: string,
   destDir: string,
   isCredential: (path: string) => boolean,
+  options: { includeRootFiles?: boolean; rootFilesDestDir?: string; strict?: boolean; label?: string } = {},
 ): BackupAppsDataSummary {
-  if (!existsSync(srcDir)) return { instances: [], count: 0, bytes: 0 };
-  const rootStat = lstatSync(srcDir);
-  if (!rootStat.isDirectory() || rootStat.isSymbolicLink()) return { instances: [], count: 0, bytes: 0 };
+  const strict = Boolean(options.strict);
+  const label = options.label ?? 'appsDataDirectory';
+  const rootStat = lstatIfExists(srcDir);
+  if (!rootStat) return { instances: [], count: 0, bytes: 0 };
+  if (!rootStat.isDirectory() || rootStat.isSymbolicLink()) {
+    if (strict) {
+      throw new Error(`Refusing to back up symbolic link or non-directory ${label}: ${srcDir}`);
+    }
+    return { instances: [], count: 0, bytes: 0 };
+  }
 
   const instances: string[] = [];
   let totalCount = 0;
   let totalBytes = 0;
 
+  const copyEntryFile = (entry: string, from: string, statSize: number, currentDest: string, baseDest = destDir, countInSummary = true) => {
+    const to = join(currentDest, entry);
+    ensurePrivateDir(currentDest, baseDest);
+    let writtenBytes = statSize;
+    if (isSqliteFile(entry)) {
+      vacuumSqliteFile(from, to);
+      writtenBytes = statSync(to).size;
+    } else {
+      copyFileSync(from, to);
+      chmodSync(to, 0o600);
+    }
+    if (countInSummary) {
+      totalBytes += writtenBytes;
+      totalCount++;
+    }
+  };
+
   for (const instanceName of readdirSync(srcDir).sort()) {
-    if (!isSafePathSegment(instanceName)) continue;
+    if (!isSafePathSegment(instanceName)) {
+      if (strict) throw new Error(`Refusing to back up unsafe path segment in ${label}: ${instanceName}`);
+      continue;
+    }
     const instanceSrc = join(srcDir, instanceName);
     if (isCredential(instanceSrc)) continue;
     const instanceStat = lstatSync(instanceSrc);
-    if (instanceStat.isSymbolicLink() || !instanceStat.isDirectory()) continue;
+    if (instanceStat.isSymbolicLink()) {
+      if (strict) throw new Error(`Refusing to back up symbolic link in ${label}: ${instanceSrc}`);
+      continue;
+    }
+    if (instanceStat.isFile()) {
+      if (!options.includeRootFiles) continue;
+      if (isSqliteSidecar(instanceName)) continue;
+      const rootDest = options.rootFilesDestDir ?? destDir;
+      copyEntryFile(instanceName, instanceSrc, instanceStat.size, rootDest, rootDest, options.rootFilesDestDir === undefined);
+      continue;
+    }
+    if (!instanceStat.isDirectory()) {
+      if (strict) throw new Error(`Refusing to back up non-regular entry in ${label}: ${instanceSrc}`);
+      continue;
+    }
 
     let instanceCount = 0;
     const walk = (currentSrc: string, currentDest: string) => {
       for (const entry of readdirSync(currentSrc).sort()) {
-        if (!isSafePathSegment(entry)) continue;
+        if (!isSafePathSegment(entry)) {
+          if (strict) throw new Error(`Refusing to back up unsafe path segment in ${label}: ${entry}`);
+          continue;
+        }
         if (isSqliteSidecar(entry)) continue;
         const from = join(currentSrc, entry);
         if (isCredential(from)) continue;
-        let stat;
+        let stat: Stats;
         try {
           stat = lstatSync(from);
         } catch (error) {
-          if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
+          if (!strict && (error as NodeJS.ErrnoException).code === 'ENOENT') continue;
           throw error;
         }
-        if (stat.isSymbolicLink()) continue;
+        if (stat.isSymbolicLink()) {
+          if (strict) throw new Error(`Refusing to back up symbolic link in ${label}: ${from}`);
+          continue;
+        }
         const to = join(currentDest, entry);
         if (stat.isDirectory()) {
           walk(from, to);
         } else if (stat.isFile()) {
-          ensurePrivateDir(currentDest, destDir);
-          if (isSqliteFile(entry)) {
-            vacuumSqliteFile(from, to);
-            totalBytes += statSync(to).size;
-          } else {
-            copyFileSync(from, to);
-            chmodSync(to, 0o600);
-            totalBytes += stat.size;
-          }
+          copyEntryFile(entry, from, stat.size, currentDest);
           instanceCount++;
-          totalCount++;
+        } else if (strict) {
+          throw new Error(`Refusing to back up non-regular entry in ${label}: ${from}`);
         }
       }
     };
@@ -1083,12 +1187,66 @@ function clearDaemonLeaseInStagedDb(stagedDbPath: string): void {
   removeSqliteSidecars(stagedDbPath);
 }
 
+function assertPreBackupRootSafe(params: {
+  preBackupRoot: string;
+  snapshotDir?: string;
+  drawingsDir: string;
+  appsDataDir: string;
+  targetDrawingsDir: string;
+  targetAppsDataDir?: string;
+  isV2: boolean;
+}): void {
+  const {
+    preBackupRoot,
+    snapshotDir,
+    drawingsDir,
+    appsDataDir,
+    targetDrawingsDir,
+    targetAppsDataDir,
+    isV2,
+  } = params;
+  if (snapshotDir && isSameOrInside(snapshotDir, preBackupRoot)) {
+    throw new Error('Pre-restore backup directory must not be inside the snapshot being restored.');
+  }
+  if (isSameOrInside(targetDrawingsDir, preBackupRoot) || isSameOrInside(preBackupRoot, targetDrawingsDir)) {
+    throw new Error(
+      `Pre-restore backup directory ("${preBackupRoot}") must not overlap with target drawings directory ("${targetDrawingsDir}").`,
+    );
+  }
+  if (
+    isV2
+    && targetAppsDataDir !== undefined
+    && (isSameOrInside(targetAppsDataDir, preBackupRoot) || isSameOrInside(preBackupRoot, targetAppsDataDir))
+  ) {
+    throw new Error(
+      `Pre-restore backup directory ("${preBackupRoot}") must not overlap with target appsDataDirectory ("${targetAppsDataDir}").`,
+    );
+  }
+  if (isSameOrInside(drawingsDir, preBackupRoot)) {
+    throw new Error('Pre-restore backup directory must not be inside drawing.dir.');
+  }
+  if (isSameOrInside(appsDataDir, preBackupRoot)) {
+    throw new Error('Pre-restore backup directory must not be inside appsDataDirectory.');
+  }
+  assertAncestorsAreDirectories(preBackupRoot, 'pre-restore backup directory');
+  const preStat = lstatIfExists(preBackupRoot);
+  if (preStat?.isSymbolicLink()) {
+    throw new Error(`Pre-restore backup directory must not be a symbolic link: ${preBackupRoot}`);
+  }
+  if (preStat && !preStat.isDirectory()) {
+    throw new Error(`Pre-restore backup directory is not a directory: ${preBackupRoot}`);
+  }
+}
+
 function createPreRestoreSafetyBackup(params: {
   configPath: string;
   configBase: string;
   existingRawConfig?: Record<string, unknown>;
   fallbackRawConfig: Record<string, unknown>;
   targetDatabase: string;
+  targetDrawingsDir: string;
+  targetAppsDataDir?: string;
+  isV2: boolean;
   preBackupRoot: string;
   isCredential: (path: string) => boolean;
   now: Date;
@@ -1099,6 +1257,9 @@ function createPreRestoreSafetyBackup(params: {
     existingRawConfig,
     fallbackRawConfig,
     targetDatabase,
+    targetDrawingsDir,
+    targetAppsDataDir,
+    isV2,
     preBackupRoot,
     isCredential,
     now,
@@ -1129,16 +1290,17 @@ function createPreRestoreSafetyBackup(params: {
   const drawingsDir = resolve(configBase, resolveRawDrawingsPath(activeRaw));
   const appsDataDir = resolve(configBase, resolveRawAppsDataPath(activeRaw));
   const appsDir = resolveRawAppsDir(activeRaw, configBase);
+  const resolvedTargetDrawingsDir = resolve(targetDrawingsDir);
+  const resolvedTargetAppsDataDir = targetAppsDataDir !== undefined ? resolve(targetAppsDataDir) : undefined;
 
-  if (isSameOrInside(drawingsDir, preBackupRoot)) {
-    throw new Error('Pre-restore backup directory must not be inside drawing.dir.');
-  }
-  if (isSameOrInside(appsDataDir, preBackupRoot)) {
-    throw new Error('Pre-restore backup directory must not be inside appsDataDirectory.');
-  }
-  if (existsSync(preBackupRoot) && lstatSync(preBackupRoot).isSymbolicLink()) {
-    throw new Error(`Pre-restore backup directory must not be a symbolic link: ${preBackupRoot}`);
-  }
+  assertPreBackupRootSafe({
+    preBackupRoot,
+    drawingsDir,
+    appsDataDir,
+    targetDrawingsDir: resolvedTargetDrawingsDir,
+    ...(resolvedTargetAppsDataDir !== undefined ? { targetAppsDataDir: resolvedTargetAppsDataDir } : {}),
+    isV2,
+  });
 
   mkdirSync(preBackupRoot, { recursive: true, mode: 0o700 });
   const safetyDir = join(preBackupRoot, `pre-restore-${formatBackupStamp(now)}-${randomBytes(3).toString('hex')}`);
@@ -1188,8 +1350,42 @@ function createPreRestoreSafetyBackup(params: {
       }
     }
 
-    const drawings = copyDrawingsRecursive(drawingsDir, join(safetyDir, 'drawings'), isCredential);
-    const appsData = copyAppsDataRecursive(appsDataDir, join(safetyDir, 'apps-data'), isCredential);
+    const drawings = copyDrawingsRecursive(drawingsDir, join(safetyDir, 'drawings'), isCredential, {
+      strict: true,
+      label: 'drawings directory',
+    });
+    const appsData = copyAppsDataRecursive(appsDataDir, join(safetyDir, 'apps-data'), isCredential, {
+      includeRootFiles: true,
+      rootFilesDestDir: join(safetyDir, 'apps-data-root-files'),
+      strict: true,
+      label: 'appsDataDirectory',
+    });
+    let targetDrawings: { count: number; bytes: number } | undefined;
+    if (
+      resolvedTargetDrawingsDir !== drawingsDir
+      && hasNonCredentialFiles(resolvedTargetDrawingsDir, isCredential)
+    ) {
+      targetDrawings = copyDrawingsRecursive(
+        resolvedTargetDrawingsDir,
+        join(safetyDir, 'target-drawings'),
+        isCredential,
+        { strict: true, label: 'target drawings directory' },
+      );
+    }
+    let targetAppsData: BackupAppsDataSummary | undefined;
+    if (
+      isV2
+      && resolvedTargetAppsDataDir !== undefined
+      && resolvedTargetAppsDataDir !== appsDataDir
+      && hasNonCredentialFiles(resolvedTargetAppsDataDir, isCredential)
+    ) {
+      targetAppsData = copyAppsDataRecursive(
+        resolvedTargetAppsDataDir,
+        join(safetyDir, 'target-apps-data'),
+        isCredential,
+        { includeRootFiles: true, strict: true, label: 'target appsDataDirectory' },
+      );
+    }
     const installedApps = scanInstalledApps(appsDir);
 
     if (dbBytes !== undefined) {
@@ -1219,6 +1415,8 @@ function createPreRestoreSafetyBackup(params: {
             files,
             drawings,
             appsData,
+            ...(targetDrawings !== undefined ? { targetDrawings } : {}),
+            ...(targetAppsData !== undefined ? { targetAppsData } : {}),
             installedApps,
             excluded: ['credentialsFile'],
           },
@@ -1427,6 +1625,7 @@ export function restoreBackup(
   if (isSensitiveFilename(basename(resolvedConfigPath))) {
     throw new Error(`Target configPath must not point to a credential file: ${resolvedConfigPath}`);
   }
+  assertAncestorsAreDirectories(resolvedConfigPath, 'configPath');
   assertNoSymlinkBetween(configBase, resolvedConfigPath, 'configPath');
 
   let snapshotRawConfig: Record<string, unknown> = {};
@@ -1524,7 +1723,26 @@ export function restoreBackup(
   const drawingsSrc = join(inspection.snapshotDir, 'drawings');
   const hasDrawingsSrc = existsSync(drawingsSrc);
   const willClearEmptyDrawings = !hasDrawingsSrc && inspection.manifest.drawings.count === 0;
-  if (hasDrawingsSrc || (willClearEmptyDrawings && existsSync(targetDrawingsDir))) {
+  const willModifyDrawings = hasDrawingsSrc || (willClearEmptyDrawings && existsSync(targetDrawingsDir));
+  if (inspection.version === 1 && willModifyDrawings) {
+    if (isSameOrInside(targetDrawingsDir, targetAppsDataDir)) {
+      throw new Error(
+        `Target drawings directory ("${targetDrawingsDir}") must not equal or contain target appsDataDirectory ("${targetAppsDataDir}") during a v1 restore.`,
+      );
+    }
+    if (existingRawConfig) {
+      const existingAppsDataDir = resolve(configBase, resolveRawAppsDataPath(existingRawConfig));
+      if (
+        resolve(existingAppsDataDir) !== resolve(targetAppsDataDir)
+        && isSameOrInside(targetDrawingsDir, existingAppsDataDir)
+      ) {
+        throw new Error(
+          `Target drawings directory ("${targetDrawingsDir}") must not equal or contain existing appsDataDirectory ("${existingAppsDataDir}") during a v1 restore.`,
+        );
+      }
+    }
+  }
+  if (willModifyDrawings) {
     assertNoSymlinksInTargetTree(targetDrawingsDir, isCredential, 'drawings directory');
   }
   const appsDataSrc = join(inspection.snapshotDir, 'apps-data');
@@ -1571,16 +1789,35 @@ export function restoreBackup(
         ['appsDataDirectory', targetAppsDataDir],
       ]
     : [['drawings directory', targetDrawingsDir]];
-  const seenPlannedTargets = new Map<string, string>();
+  const seenPlannedTargets: Array<{ source: string; target: string }> = [];
   for (const item of plannedFiles) {
     const resolvedTarget = resolve(item.target);
-    const existingSource = seenPlannedTargets.get(resolvedTarget);
-    if (existingSource !== undefined) {
-      throw new Error(
-        `Conflicting restore destination "${resolvedTarget}": both "${existingSource}" and "${item.source}" resolve to the same target path.`,
-      );
+    for (const prev of seenPlannedTargets) {
+      if (prev.target === resolvedTarget) {
+        throw new Error(
+          `Conflicting restore destination "${resolvedTarget}": both "${prev.source}" and "${item.source}" resolve to the same target path.`,
+        );
+      }
+      if (isSameOrInside(prev.target, resolvedTarget) || isSameOrInside(resolvedTarget, prev.target)) {
+        throw new Error(
+          `Conflicting restore destination "${resolvedTarget}": "${item.source}" and "${prev.source}" ("${prev.target}") overlap as ancestor/descendant paths.`,
+        );
+      }
     }
-    seenPlannedTargets.set(resolvedTarget, item.source);
+    seenPlannedTargets.push({ source: item.source, target: resolvedTarget });
+    assertAncestorsAreDirectories(resolvedTarget, `"${item.source}"`);
+    const leafStat = lstatIfExists(resolvedTarget);
+    if (leafStat) {
+      if (leafStat.isSymbolicLink()) {
+        throw new Error(`Refusing to overwrite symbolic link for "${item.source}": ${resolvedTarget}`);
+      }
+      if (leafStat.isDirectory()) {
+        throw new Error(`Restore destination for "${item.source}" is an existing directory: ${resolvedTarget}`);
+      }
+      if (!leafStat.isFile()) {
+        throw new Error(`Restore destination for "${item.source}" is not a regular file: ${resolvedTarget}`);
+      }
+    }
     for (const [dirLabel, dirPath] of managedDirs) {
       if (isSameOrInside(dirPath, resolvedTarget) || isSameOrInside(resolvedTarget, dirPath)) {
         throw new Error(
@@ -1634,6 +1871,28 @@ export function restoreBackup(
     );
   }
 
+  const safetyRawConfig = existingRawConfig ?? snapshotRawConfig;
+  const safetyDrawingsDir = resolve(configBase, resolveRawDrawingsPath(safetyRawConfig));
+  const safetyAppsDataDir = resolve(configBase, resolveRawAppsDataPath(safetyRawConfig));
+  const preBackupRoot = resolve(options.preBackupDir ?? join(configBase, 'data', 'backups'));
+  const needsSafetyBackup =
+    targetDatabaseExists
+    || targetConfigExists
+    || Boolean(existingDbPath && existsSync(existingDbPath))
+    || hasNonCredentialFiles(targetDrawingsDir, isCredential)
+    || (inspection.version === 2 && hasNonCredentialFiles(targetAppsDataDir, isCredential));
+  if (needsSafetyBackup) {
+    assertPreBackupRootSafe({
+      preBackupRoot,
+      snapshotDir: inspection.snapshotDir,
+      drawingsDir: safetyDrawingsDir,
+      appsDataDir: safetyAppsDataDir,
+      targetDrawingsDir,
+      ...(inspection.version === 2 ? { targetAppsDataDir } : {}),
+      isV2: inspection.version === 2,
+    });
+  }
+
   if (options.dryRun) {
     return {
       dryRun: true,
@@ -1665,25 +1924,6 @@ export function restoreBackup(
   }
 
   // Non-dry-run: acquire exclusive restore lock before mutating any file on disk.
-  const preBackupRoot = resolve(options.preBackupDir ?? join(configBase, 'data', 'backups'));
-  const needsSafetyBackup =
-    targetDatabaseExists
-    || targetConfigExists
-    || Boolean(existingDbPath && existsSync(existingDbPath))
-    || hasNonCredentialFiles(targetDrawingsDir, isCredential)
-    || (inspection.version === 2 && hasNonCredentialFiles(targetAppsDataDir, isCredential));
-  if (needsSafetyBackup) {
-    if (isSameOrInside(inspection.snapshotDir, preBackupRoot)) {
-      throw new Error('Pre-restore backup directory must not be inside the snapshot being restored.');
-    }
-    if (isSameOrInside(targetDrawingsDir, preBackupRoot) || isSameOrInside(preBackupRoot, targetDrawingsDir)) {
-      throw new Error(`Pre-restore backup directory ("${preBackupRoot}") must not overlap with target drawings directory ("${targetDrawingsDir}").`);
-    }
-    if (isSameOrInside(targetAppsDataDir, preBackupRoot) || isSameOrInside(preBackupRoot, targetAppsDataDir)) {
-      throw new Error(`Pre-restore backup directory ("${preBackupRoot}") must not overlap with target appsDataDirectory ("${targetAppsDataDir}").`);
-    }
-  }
-
   const dbParentDir = dirname(targetDatabase);
   ensurePrivateSubdir(dbParentDir, configBase);
   let lockFd: number | undefined;
@@ -1711,6 +1951,9 @@ export function restoreBackup(
         ...(existingRawConfig ? { existingRawConfig } : {}),
         fallbackRawConfig: snapshotRawConfig,
         targetDatabase,
+        targetDrawingsDir,
+        ...(inspection.version === 2 ? { targetAppsDataDir } : {}),
+        isV2: inspection.version === 2,
         preBackupRoot,
         isCredential,
         now,

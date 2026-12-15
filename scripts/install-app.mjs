@@ -11,14 +11,15 @@
  *      (`npm ci` when the package commits a lockfile, so versions and integrity hashes are the recorded ones).
  *   2. If `packages/<id>/package.json` declares a `sync` script and no catalog is cached yet, runs `sync`.
  *   3. Builds the package into `output/apps/<id>/` (delegating to `packages/<id>/build.mjs` when present).
- *   4. Safely updates `<dir>/<id>/` in place without nesting subdirectories, preserving `node_modules` and `.qiuyue-cache`.
- *      Everything else there is replaced, so the target must be empty or an earlier install of the same App, and
- *      must not overlap the App's source package or the build output.
- *   5. If `<dir>/<id>/package.json` declares runtime dependencies whose installed versions are missing/mismatched,
- *      installs them with `npm install --omit=dev`.
+ *   4. Safely stages `<dir>/<id>/` in a hidden sibling directory and swaps it atomically without nesting
+ *      subdirectories, preserving `node_modules` and `.qiuyue-cache` (rolling back on any failure, including
+ *      lockfile write failures). Everything else there is replaced, so the target must be empty or an earlier
+ *      install of the same App, and must not overlap the App's source package or the build output.
+ *   5. If the staged `package.json` declares runtime dependencies that changed or are missing/mismatched,
+ *      installs them inside the staging directory with `npm install --omit=dev --ignore-scripts` before swap.
  */
 import { spawnSync } from 'node:child_process';
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import {
   chmodSync,
   cpSync,
@@ -180,10 +181,27 @@ function writeAppsLockfile(appsDir, lockfile) {
   return lockPath;
 }
 
+function dependenciesEqual(a, b) {
+  const aObj = isPlainObject(a) ? a : undefined;
+  const bObj = isPlainObject(b) ? b : undefined;
+  const aEntries = aObj ? Object.entries(aObj) : [];
+  const bEntries = bObj ? Object.entries(bObj) : [];
+  if (aEntries.length !== bEntries.length) return false;
+  for (const [name, version] of aEntries) {
+    if (!bObj || !Object.hasOwn(bObj, name) || bObj[name] !== version) return false;
+  }
+  return true;
+}
+
 function dependenciesSatisfied(dir, dependencies) {
   if (!dependencies || typeof dependencies !== 'object') return true;
   for (const [name, expected] of Object.entries(dependencies)) {
-    const installed = readJsonIfExists(join(dir, 'node_modules', name, 'package.json'));
+    let installed;
+    try {
+      installed = readJsonIfExists(join(dir, 'node_modules', name, 'package.json'));
+    } catch {
+      return false;
+    }
     if (!installed) return false;
     if (typeof expected === 'string' && /^\d+\.\d+\.\d+/.test(expected) && installed.version !== expected) {
       return false;
@@ -330,48 +348,150 @@ export async function installApp(id, options = {}) {
   const { packageApp } = await import(pathToFileURL(join(packagesRoot, 'build.mjs')).href);
   await packageApp(id, outputDir, { allowMissingCatalog });
 
-  if (existsSync(targetDir)) {
-    for (const entry of readdirSync(targetDir)) {
-      if (PRESERVED_DIRS.has(entry)) continue;
-      rmSync(join(targetDir, entry), { recursive: true, force: true });
+  const existingTarget = lstatIfExists(targetDir);
+  let existingDeps;
+  let existingDepsValid = false;
+  if (existingTarget) {
+    try {
+      const existingPkg = readRegularJsonIfExists(join(targetDir, 'package.json'));
+      if (existingPkg === undefined || (isPlainObject(existingPkg) && (existingPkg.dependencies === undefined || isPlainObject(existingPkg.dependencies)))) {
+        existingDeps = existingPkg?.dependencies;
+        existingDepsValid = true;
+      }
+    } catch {
+      existingDepsValid = false;
     }
-  } else {
-    mkdirSync(targetDir, { recursive: true });
   }
 
-  for (const entry of readdirSync(outputDir, { withFileTypes: true })) {
-    if (PRESERVED_DIRS.has(entry.name)) continue;
-    cpSync(join(outputDir, entry.name), join(targetDir, entry.name), { recursive: true, force: true });
+  mkdirSync(appsDir, { recursive: true });
+  const swapId = randomBytes(4).toString('hex');
+  const stagingDir = join(appsDir, `.${id}.staging-${swapId}`);
+  const backupDir = join(appsDir, `.${id}.backup-${swapId}`);
+  mkdirSync(stagingDir, { mode: 0o755 });
+
+  const movedPreserved = [];
+  let movedTargetToBackup = false;
+  let swappedIntoPlace = false;
+  let installedDependencies = false;
+  let lockEntry;
+
+  try {
+    for (const entry of readdirSync(outputDir, { withFileTypes: true })) {
+      if (PRESERVED_DIRS.has(entry.name)) continue;
+      cpSync(join(outputDir, entry.name), join(stagingDir, entry.name), {
+        recursive: true,
+        force: true,
+        verbatimSymlinks: true,
+      });
+    }
+
+    const deployedPkg = readRegularJsonIfExists(join(stagingDir, 'package.json'));
+    if (deployedPkg !== undefined && !isPlainObject(deployedPkg)) {
+      throw new Error(`package.json must be a JSON object: ${join(stagingDir, 'package.json')}`);
+    }
+    const runtimeDeps = deployedPkg?.dependencies;
+    if (runtimeDeps !== undefined && !isPlainObject(runtimeDeps)) {
+      throw new Error(`package.json dependencies must be an object: ${join(stagingDir, 'package.json')}`);
+    }
+    const depsChanged = !existingTarget || !existingDepsValid || !dependenciesEqual(existingDeps, runtimeDeps);
+    const needsNpmInstall =
+      !options.skipNpmInstall
+      && Boolean(runtimeDeps)
+      && Object.keys(runtimeDeps).length > 0
+      && (depsChanged || !existingTarget || !dependenciesSatisfied(targetDir, runtimeDeps));
+    if (needsNpmInstall) {
+      console.log(`[${id}] Installing runtime dependencies in ${stagingDir}...`);
+      runCommand(
+        ['--prefix', stagingDir, 'install', '--omit=dev', '--ignore-scripts'],
+        `npm --prefix ${stagingDir} install --omit=dev --ignore-scripts`,
+      );
+      installedDependencies = true;
+    }
+
+    if (existingTarget) {
+      for (const dirName of PRESERVED_DIRS) {
+        if (dirName === 'node_modules' && installedDependencies) continue;
+        const origPreserved = join(targetDir, dirName);
+        if (!lstatIfExists(origPreserved)) continue;
+        renameSync(origPreserved, join(stagingDir, dirName));
+        movedPreserved.push(dirName);
+      }
+      renameSync(targetDir, backupDir);
+      movedTargetToBackup = true;
+    }
+
+    renameSync(stagingDir, targetDir);
+    swappedIntoPlace = true;
+
+    const manifest = readRegularJsonIfExists(join(targetDir, 'app.json')) ?? {};
+    const integrity = computeAppIntegrity(targetDir);
+    lockEntry = {
+      id,
+      ...(typeof manifest.name === 'string' ? { name: manifest.name } : {}),
+      ...(typeof manifest.version === 'string' ? { version: manifest.version } : {}),
+      ...(typeof manifest.category === 'string' ? { category: manifest.category } : {}),
+      source: { kind: 'builtin-package', ref: id },
+      installedAt: typeof options.now === 'function' ? options.now() : new Date().toISOString(),
+      integrity,
+    };
+    const lockfile = readAppsLockfile(appsDir);
+    lockfile.apps[id] = lockEntry;
+    writeAppsLockfile(appsDir, lockfile);
+  } catch (error) {
+    let stagedBack = !swappedIntoPlace;
+    if (swappedIntoPlace && lstatIfExists(targetDir) && !lstatIfExists(stagingDir)) {
+      try {
+        renameSync(targetDir, stagingDir);
+        stagedBack = true;
+      } catch {
+        stagedBack = false;
+      }
+    }
+    if (stagedBack) {
+      let targetAvailable = !movedTargetToBackup;
+      if (movedTargetToBackup && lstatIfExists(backupDir) && !lstatIfExists(targetDir)) {
+        try {
+          renameSync(backupDir, targetDir);
+          targetAvailable = true;
+        } catch {
+          targetAvailable = false;
+        }
+      }
+      let allPreservedRestored = true;
+      for (const dirName of movedPreserved) {
+        const stagedPreserved = join(stagingDir, dirName);
+        if (!lstatIfExists(stagedPreserved)) continue;
+        const origPreserved = join(targetDir, dirName);
+        if (targetAvailable && !lstatIfExists(origPreserved)) {
+          try {
+            renameSync(stagedPreserved, origPreserved);
+          } catch {
+            allPreservedRestored = false;
+          }
+        } else {
+          allPreservedRestored = false;
+        }
+      }
+      if (allPreservedRestored) {
+        try {
+          rmSync(stagingDir, { recursive: true, force: true });
+        } catch {
+          // Best-effort cleanup; preserve the original install error.
+        }
+      }
+    }
+    throw error;
   }
 
-  const deployedPkg = readRegularJsonIfExists(join(targetDir, 'package.json'));
-  const runtimeDeps = deployedPkg?.dependencies;
-  if (
-    !options.skipNpmInstall
-    && runtimeDeps
-    && Object.keys(runtimeDeps).length > 0
-    && !dependenciesSatisfied(targetDir, runtimeDeps)
-  ) {
-    console.log(`[${id}] Installing runtime dependencies in ${targetDir}...`);
-    runCommand(['--prefix', targetDir, 'install', '--omit=dev'], `npm --prefix ${targetDir} install --omit=dev`);
+  if (movedTargetToBackup) {
+    try {
+      rmSync(backupDir, { recursive: true, force: true });
+    } catch {
+      // Best-effort cleanup after lockfile commit.
+    }
   }
 
-  const manifest = readRegularJsonIfExists(join(targetDir, 'app.json')) ?? {};
-  const integrity = computeAppIntegrity(targetDir);
-  const lockEntry = {
-    id,
-    ...(typeof manifest.name === 'string' ? { name: manifest.name } : {}),
-    ...(typeof manifest.version === 'string' ? { version: manifest.version } : {}),
-    ...(typeof manifest.category === 'string' ? { category: manifest.category } : {}),
-    source: { kind: 'builtin-package', ref: id },
-    installedAt: typeof options.now === 'function' ? options.now() : new Date().toISOString(),
-    integrity,
-  };
-  const lockfile = readAppsLockfile(appsDir);
-  lockfile.apps[id] = lockEntry;
-  writeAppsLockfile(appsDir, lockfile);
-
-  return { id, outputDir, targetDir, lockEntry };
+  return { id, outputDir, targetDir, lockEntry, installedDependencies };
 }
 
 function parseArgs(argv) {

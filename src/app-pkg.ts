@@ -8,7 +8,7 @@
  *   - Local `.tgz` / `.tar.gz` archives (strict pre-extract path traversal & symlink/hardlink rejection + post-extract scan)
  *   - Git URLs (`git+https://...`, `https://...git`, `ssh://...`) via shallow `git clone --depth 1`
  * - Provenance & integrity ledger (`<appsDir>/.qiuyue-apps.lock.json`, atomic mode `0600`)
- * - Safe uninstallation (`removeAppPackage`) that protects active config instances and NEVER deletes `data/apps/` or SQLite
+ * - Safe uninstallation (`removeAppPackage`) that protects referenced config instances (including disabled ones) and NEVER deletes `data/apps/` or SQLite
  * - Upgrade & static listing (`upgradeAppPackages`, `listInstalledPackages`, `listAvailableBuiltinPackages`)
  *
  * Strictly ADR-0020 compliant: never imports or executes external App code (`index.mjs`/`index.js`).
@@ -158,11 +158,11 @@ export interface ConfiguredAppEntryHint {
 export interface RemoveAppPackageOptions {
   /** Target apps directory. If omitted and `configPath` is set, derived from `config.json`'s `appsDirectory`. */
   readonly appsDir?: string;
-  /** Path to `config.json` to inspect for active/enabled instances referencing `appId`. */
+  /** Path to `config.json` to inspect for instances referencing `appId` (including disabled ones). */
   readonly configPath?: string;
   /** Pre-loaded `config.apps` map (checked instead of reading `configPath` when supplied). */
   readonly configuredApps?: Readonly<Record<string, boolean | ConfiguredAppEntryHint>>;
-  /** Allow removing an app even when enabled instance(s) in config still reference it. */
+  /** Allow removing an app even when instance(s) in config still reference it. */
   readonly force?: boolean;
   /** Checkout root fallback when neither `appsDir` nor `configPath` is provided. */
   readonly repoRoot?: string;
@@ -172,6 +172,7 @@ export interface RemoveAppPackageResult {
   readonly id: string;
   readonly removedDir: string;
   readonly removedLockEntry: boolean;
+  /** All configured instances referencing this app, including disabled ones (name retained for compatibility). */
   readonly activeInstances: string[];
 }
 
@@ -897,6 +898,7 @@ async function installFromVerifiedDirectory(
   let movedTargetToBackup = false;
   let swappedIntoPlace = false;
   let installedDependencies = false;
+  let lockEntry!: AppLockEntry;
 
   try {
     for (const relPath of filesToCopy) {
@@ -938,11 +940,34 @@ async function installFromVerifiedDirectory(
     }
     renameSync(stagingDir, targetDir);
     swappedIntoPlace = true;
-    if (movedTargetToBackup) {
-      rmSync(backupDir, { recursive: true, force: true });
-    }
+
+    // 8. Compute deterministic integrity digest and atomically update `.qiuyue-apps.lock.json` (mode 0600)
+    // before removing `backupDir`, so any failure rolls back the swapped package cleanly.
+    const integrity = computeAppIntegrity(targetDir);
+    const installedAt = (options.now ?? (() => new Date().toISOString()))();
+    lockEntry = {
+      id: manifest.id,
+      ...(manifest.name !== undefined ? { name: manifest.name } : {}),
+      ...(manifest.version !== undefined ? { version: manifest.version } : {}),
+      ...(manifest.category !== undefined ? { category: manifest.category } : {}),
+      source: recordedSource,
+      installedAt,
+      integrity,
+    };
+    const lockfile = readAppsLockfile(resolvedAppsDir);
+    lockfile.apps[manifest.id] = lockEntry;
+    writeAppsLockfile(resolvedAppsDir, lockfile);
   } catch (error) {
-    if (!swappedIntoPlace) {
+    let stagedBack = !swappedIntoPlace;
+    if (swappedIntoPlace && lstatIfExists(targetDir) && !lstatIfExists(stagingDir)) {
+      try {
+        renameSync(targetDir, stagingDir);
+        stagedBack = true;
+      } catch {
+        stagedBack = false;
+      }
+    }
+    if (stagedBack) {
       let targetAvailable = !movedTargetToBackup;
       if (movedTargetToBackup && lstatIfExists(backupDir) && !lstatIfExists(targetDir)) {
         try {
@@ -978,21 +1003,13 @@ async function installFromVerifiedDirectory(
     throw error;
   }
 
-  // 8. Compute deterministic integrity digest and atomically update `.qiuyue-apps.lock.json` (mode 0600).
-  const integrity = computeAppIntegrity(targetDir);
-  const installedAt = (options.now ?? (() => new Date().toISOString()))();
-  const lockEntry: AppLockEntry = {
-    id: manifest.id,
-    ...(manifest.name !== undefined ? { name: manifest.name } : {}),
-    ...(manifest.version !== undefined ? { version: manifest.version } : {}),
-    ...(manifest.category !== undefined ? { category: manifest.category } : {}),
-    source: recordedSource,
-    installedAt,
-    integrity,
-  };
-  const lockfile = readAppsLockfile(resolvedAppsDir);
-  lockfile.apps[manifest.id] = lockEntry;
-  writeAppsLockfile(resolvedAppsDir, lockfile);
+  if (movedTargetToBackup) {
+    try {
+      rmSync(backupDir, { recursive: true, force: true });
+    } catch {
+      // Best-effort cleanup after lockfile commit.
+    }
+  }
 
   return {
     id: manifest.id,
@@ -1171,6 +1188,7 @@ interface InstallAppScriptModule {
     outputDir: string;
     targetDir: string;
     lockEntry: AppLockEntry;
+    installedDependencies?: boolean;
   }>;
 }
 
@@ -1222,7 +1240,7 @@ async function installFromBuiltinPackage(
       source: installed.lockEntry.source,
       lockEntry: installed.lockEntry,
       bundledFromTypeScript: true,
-      installedDependencies,
+      installedDependencies: installed.installedDependencies ?? installedDependencies,
     };
   }
 
@@ -1265,30 +1283,29 @@ export async function installAppPackage(
   }
 }
 
-function findActiveInstancesForApp(
+function findReferencedInstancesForApp(
   appId: string,
   configuredApps: Readonly<Record<string, unknown>>,
 ): string[] {
-  const active: string[] = [];
+  const referenced: string[] = [];
   for (const [instanceId, rawEntry] of Object.entries(configuredApps)) {
     if (typeof rawEntry === 'boolean') {
-      if (rawEntry && instanceId === appId) active.push(instanceId);
+      if (instanceId === appId) referenced.push(instanceId);
       continue;
     }
     if (!isPlainObject(rawEntry)) continue;
     const entryApp = typeof rawEntry.app === 'string' && rawEntry.app.trim() ? rawEntry.app.trim() : instanceId;
-    const enabled = typeof rawEntry.enabled === 'boolean' ? rawEntry.enabled : true;
-    if (enabled && entryApp === appId) {
-      active.push(instanceId);
+    if (entryApp === appId) {
+      referenced.push(instanceId);
     }
   }
-  return active.sort(compareCodeUnits);
+  return referenced.sort(compareCodeUnits);
 }
 
 /**
  * Safely uninstall `<appsDir>/<appId>/` and remove its entry from `.qiuyue-apps.lock.json`.
  *
- * Refuses to remove apps still referenced by enabled instances in `config.json` unless `force: true`.
+ * Refuses to remove apps still referenced by any instance in `config.json` (including disabled ones) unless `force: true`.
  * NEVER deletes `data/apps/<instanceId>/` or SQLite history.
  */
 export function removeAppPackage(
@@ -1365,10 +1382,10 @@ export function removeAppPackage(
   }
 
   const appsMap = options.configuredApps ?? parsedConfigApps;
-  const activeInstances = appsMap ? findActiveInstancesForApp(appId, appsMap) : [];
+  const activeInstances = appsMap ? findReferencedInstancesForApp(appId, appsMap) : [];
   if (activeInstances.length > 0 && !options.force) {
     throw new Error(
-      `Refusing to remove app "${appId}": still enabled by instance(s) ${activeInstances.join(', ')}. Disable or remove them in config.json first, or pass force: true.`,
+      `Refusing to remove app "${appId}": still referenced by instance(s) ${activeInstances.join(', ')} in config.json. Remove those entries from config.json first (even disabled instances must resolve an installed app at startup), or pass force: true.`,
     );
   }
 

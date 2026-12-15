@@ -218,10 +218,10 @@ test('CLI apps install, apps packages, apps upgrade, and apps remove respect con
   assert.equal(upgraded.upgraded.length, 1);
   assert.equal(upgraded.upgraded[0]!.manifest.version, '1.2.0');
 
-  // 4. `apps remove memo --config <path>` refuses because `memo` is enabled in config.json
+  // 4. `apps remove memo --config <path>` refuses because `memo` is referenced in config.json
   await assert.rejects(
     () => captureCli(['apps', 'remove', 'memo', '--config', configPath]),
-    /still enabled by instance\(s\) memo/,
+    /still referenced by instance\(s\) memo in config\.json/,
   );
   assert.ok(existsSync(join(appsDir, 'memo', 'app.json')));
 

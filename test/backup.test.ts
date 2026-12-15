@@ -1205,17 +1205,66 @@ test('restoreBackup rejects overlapping restore destinations in both dryRun and 
       assert.equal(existsSync(caseDir), false, `must not create target dir on rejected ${name}`);
     }
 
-    // v1 does not touch appsDataDirectory, so matching drawings & appsDataDirectory stays allowed,
-    // while personaFile inside drawings is still rejected.
-    const v1SameDirs = makePatchedSnap(
-      'v1-same-dirs',
+    // v1 still clears/overwrites targetDrawingsDir, so drawings equal to or containing
+    // appsDataDirectory (snapshot or existing) must be rejected; drawings strictly inside
+    // appsDataDirectory stays allowed, while personaFile inside drawings is still rejected.
+    for (const [name, mutate] of [
+      [
+        'v1-same-dirs',
+        (c: Record<string, any>) => {
+          c.apps.drawing.settings.dir = 'data/shared';
+          c.appsDataDirectory = 'data/shared';
+        },
+      ],
+      [
+        'v1-apps-inside-drawings',
+        (c: Record<string, any>) => {
+          c.apps.drawing.settings.dir = 'data/drawings';
+          c.appsDataDirectory = 'data/drawings/apps';
+        },
+      ],
+    ] as const) {
+      const snap = makePatchedSnap(name, mutate, 1);
+      const caseDir = join(targetRoot, name);
+      const caseConfig = join(caseDir, 'config.json');
+      assert.throws(() => restoreBackup(snap, caseConfig, { dryRun: true }), /equal or contain target appsDataDirectory/i, `dryRun: ${name}`);
+      assert.throws(() => restoreBackup(snap, caseConfig), /equal or contain target appsDataDirectory/i, `restore: ${name}`);
+      assert.equal(existsSync(caseDir), false);
+    }
+
+    // v1 must also refuse wiping a different existingRawConfig appsDataDirectory.
+    const v1ExistingAppsSnap = makePatchedSnap(
+      'v1-existing-apps',
       c => {
-        c.apps.drawing.settings.dir = 'data/shared';
-        c.appsDataDirectory = 'data/shared';
+        c.apps.drawing.settings.dir = 'data/legacy-apps';
+        c.appsDataDirectory = 'data/other-apps';
       },
       1,
     );
-    assert.equal(restoreBackup(v1SameDirs, join(targetRoot, 'v1-ok', 'config.json'), { dryRun: true }).version, 1);
+    const v1ExistingDir = join(targetRoot, 'v1-existing-target');
+    mkdirSync(join(v1ExistingDir, 'data', 'legacy-apps', 'qq'), { recursive: true });
+    writeFileSync(join(v1ExistingDir, 'data', 'legacy-apps', 'qq', 'keep.txt'), 'safe');
+    const v1ExistingConfig = join(v1ExistingDir, 'config.json');
+    writeFileSync(v1ExistingConfig, JSON.stringify({ appsDataDirectory: 'data/legacy-apps' }));
+    assert.throws(
+      () => restoreBackup(v1ExistingAppsSnap, v1ExistingConfig, { dryRun: true }),
+      /equal or contain existing appsDataDirectory/i,
+    );
+    assert.throws(
+      () => restoreBackup(v1ExistingAppsSnap, v1ExistingConfig),
+      /equal or contain existing appsDataDirectory/i,
+    );
+    assert.equal(readFileSync(join(v1ExistingDir, 'data', 'legacy-apps', 'qq', 'keep.txt'), 'utf8'), 'safe');
+
+    const v1DrawingsInsideApps = makePatchedSnap(
+      'v1-drawings-inside-apps',
+      c => {
+        c.apps.drawing.settings.dir = 'data/apps/drawings';
+        c.appsDataDirectory = 'data/apps';
+      },
+      1,
+    );
+    assert.equal(restoreBackup(v1DrawingsInsideApps, join(targetRoot, 'v1-ok', 'config.json'), { dryRun: true }).version, 1);
 
     const v1PersonaInDrawings = makePatchedSnap(
       'v1-persona-in-drawings',
@@ -1304,6 +1353,172 @@ test('restoreBackup creates a pre-restore safety backup when only drawings or (f
     const resCredOnly = restoreBackup(v2Snap.backupDir, join(credOnly, 'config.json'));
     assert.equal(resCredOnly.safetyBackupDir, undefined);
     assert.equal(readFileSync(join(credOnly, 'data', 'drawings', 'credentials.json'), 'utf8'), '{"secret":"stay"}');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+    rmSync(targetRoot, { recursive: true, force: true });
+  }
+});
+
+test('restoreBackup safety backup covers distinct target dirs, backs up root-level apps-data files, and aborts on strict backup errors', () => {
+  const { dir, configPath, cfg } = setupWorkspace();
+  rmSync(join(dir, 'data', 'drawings'), { recursive: true, force: true });
+  rmSync(join(dir, 'data', 'apps'), { recursive: true, force: true });
+  // Confirm normal createBackup still ignores root-level regular files in appsDataDirectory.
+  mkdirSync(join(dir, 'data', 'apps'), { recursive: true });
+  writeFileSync(join(dir, 'data', 'apps', 'ignored-in-normal-snap.txt'), 'skip');
+  const store = new Store(cfg.database, false);
+  event(store, 'Empty v2 baseline');
+  const emptyV2 = createBackup(configPath, cfg, join(dir, 'backups'), undefined, store);
+  store.close();
+  assert.equal(emptyV2.manifest.appsData.count, 0);
+
+  const targetRoot = mkdtempSync(join(tmpdir(), 'qiuyue-safety-targets-'));
+  try {
+    // 1. Existing config points to data/new-drawings and data/new-apps, while snapshot targets data/drawings and data/apps.
+    const moved = join(targetRoot, 'moved');
+    const movedConfig = join(moved, 'config.json');
+    mkdirSync(join(moved, 'data', 'new-drawings'), { recursive: true });
+    mkdirSync(join(moved, 'data', 'new-apps', 'current'), { recursive: true });
+    mkdirSync(join(moved, 'data', 'drawings'), { recursive: true });
+    mkdirSync(join(moved, 'data', 'apps', 'workspace'), { recursive: true });
+    writeFileSync(
+      movedConfig,
+      JSON.stringify({
+        appsDataDirectory: 'data/new-apps',
+        drawing: { dir: 'data/new-drawings' },
+      }),
+    );
+    writeFileSync(join(moved, 'data', 'new-drawings', 'active.png'), 'active-drawing');
+    writeFileSync(join(moved, 'data', 'new-apps', 'current', 'state.json'), '{"cur":1}');
+    writeFileSync(join(moved, 'data', 'new-apps', 'active-root.txt'), 'active-root');
+    writeFileSync(join(moved, 'data', 'drawings', 'doomed.png'), 'doomed-drawing');
+    writeFileSync(join(moved, 'data', 'drawings', 'credentials.json'), '{"secret":"no"}');
+    writeFileSync(join(moved, 'data', 'apps', 'workspace', 'notes.md'), 'important-notes');
+    writeFileSync(join(moved, 'data', 'apps', 'doomed-root.txt'), 'doomed-root');
+    writeFileSync(join(moved, 'data', 'apps', 'credentials.json'), '{"secret":"no"}');
+
+    const res = restoreBackup(emptyV2.backupDir, movedConfig, { preBackupDir: join(moved, 'pre') });
+    assert.ok(res.safetyBackupDir);
+    assert.equal(readFileSync(join(res.safetyBackupDir, 'drawings', 'active.png'), 'utf8'), 'active-drawing');
+    assert.equal(readFileSync(join(res.safetyBackupDir, 'apps-data', 'current', 'state.json'), 'utf8'), '{"cur":1}');
+    assert.equal(readFileSync(join(res.safetyBackupDir, 'apps-data-root-files', 'active-root.txt'), 'utf8'), 'active-root');
+    assert.equal(readFileSync(join(res.safetyBackupDir, 'target-drawings', 'doomed.png'), 'utf8'), 'doomed-drawing');
+    assert.equal(existsSync(join(res.safetyBackupDir, 'target-drawings', 'credentials.json')), false);
+    assert.equal(readFileSync(join(res.safetyBackupDir, 'target-apps-data', 'workspace', 'notes.md'), 'utf8'), 'important-notes');
+    assert.equal(readFileSync(join(res.safetyBackupDir, 'target-apps-data', 'doomed-root.txt'), 'utf8'), 'doomed-root');
+    assert.equal(existsSync(join(res.safetyBackupDir, 'target-apps-data', 'credentials.json')), false);
+    const meta = JSON.parse(readFileSync(join(res.safetyBackupDir, 'pre-restore-meta.json'), 'utf8'));
+    assert.equal(meta.targetDrawings.count, 1);
+    assert.equal(meta.targetAppsData.count, 2);
+    assert.deepEqual(meta.targetAppsData.instances, ['workspace']);
+    assert.equal(existsSync(join(moved, 'data', 'apps', 'doomed-root.txt')), false);
+    assert.equal(existsSync(join(moved, 'data', 'apps', 'workspace', 'notes.md')), false);
+
+    // 2. Same appsDataDirectory with a root-level regular file: copied to apps-data-root-files/ (keeping apps-data/
+    // compatible with inspectBackup's expectInstances invariant) without duplicating target-apps-data/.
+    const sameDir = join(targetRoot, 'same');
+    mkdirSync(join(sameDir, 'data', 'apps'), { recursive: true });
+    writeFileSync(join(sameDir, 'data', 'apps', 'top-level.txt'), 'keep-in-safety');
+    const sameRes = restoreBackup(emptyV2.backupDir, join(sameDir, 'config.json'), { preBackupDir: join(sameDir, 'pre') });
+    assert.ok(sameRes.safetyBackupDir);
+    assert.equal(readFileSync(join(sameRes.safetyBackupDir, 'apps-data-root-files', 'top-level.txt'), 'utf8'), 'keep-in-safety');
+    assert.equal(existsSync(join(sameRes.safetyBackupDir, 'target-apps-data')), false);
+    assert.equal(existsSync(join(sameDir, 'data', 'apps', 'top-level.txt')), false);
+
+    // 3. Symlink inside existing-config appsDataDirectory aborts safety backup before mutating target.
+    const badLink = join(targetRoot, 'bad-link');
+    const badConfig = join(badLink, 'config.json');
+    const outside = join(targetRoot, 'outside.txt');
+    writeFileSync(outside, 'outside');
+    mkdirSync(join(badLink, 'data', 'new-apps'), { recursive: true });
+    mkdirSync(join(badLink, 'data', 'apps', 'ws'), { recursive: true });
+    writeFileSync(badConfig, JSON.stringify({ appsDataDirectory: 'data/new-apps' }));
+    symlinkSync(outside, join(badLink, 'data', 'new-apps', 'escape-link'));
+    writeFileSync(join(badLink, 'data', 'apps', 'ws', 'keep.txt'), 'untouched');
+    const badPre = join(badLink, 'pre');
+    assert.throws(() => restoreBackup(emptyV2.backupDir, badConfig, { preBackupDir: badPre }), /symbolic link/i);
+    assert.equal(readFileSync(join(badLink, 'data', 'apps', 'ws', 'keep.txt'), 'utf8'), 'untouched');
+    assert.equal(existsSync(join(badLink, 'data', 'life.sqlite')), false);
+    assert.deepEqual(existsSync(badPre) ? readdirSync(badPre) : [], []);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+    rmSync(targetRoot, { recursive: true, force: true });
+  }
+});
+
+test('restoreBackup dryRun catches ancestor/descendant plannedFiles, directory leaves, file ancestors, and preBackupRoot overlaps', () => {
+  const { dir, configPath, cfg } = setupWorkspace();
+  const store = new Store(cfg.database, false);
+  event(store, 'Preflight baseline');
+  const baseSnap = createBackup(configPath, cfg, join(dir, 'backups'), undefined, store);
+  store.close();
+
+  const makeSnap = (name: string, mutate: (c: Record<string, any>) => void): string => {
+    const copyDir = join(dir, `snap-${name}`);
+    mkdirSync(copyDir, { recursive: true });
+    for (const rel of collectFiles(baseSnap.backupDir)) {
+      const dest = join(copyDir, rel);
+      mkdirSync(join(dest, '..'), { recursive: true });
+      writeFileSync(dest, readFileSync(join(baseSnap.backupDir, rel)));
+    }
+    const snapCfg = JSON.parse(readFileSync(join(copyDir, 'config.json'), 'utf8'));
+    mutate(snapCfg);
+    writeFileSync(join(copyDir, 'config.json'), JSON.stringify(snapCfg));
+    return copyDir;
+  };
+
+  const targetRoot = mkdtempSync(join(tmpdir(), 'qiuyue-preflight-'));
+  try {
+    // 1. plannedFiles ancestor/descendant overlap (including against targetDatabase)
+    for (const [name, mutate] of [
+      ['file-ancestor', (c: Record<string, any>) => { c.personaFile = 'notes'; c.systemPromptFile = 'notes/system.md'; }],
+      ['db-ancestor', (c: Record<string, any>) => { c.database = 'data/life'; c.personaFile = 'data/life/persona.md'; }],
+    ] as const) {
+      const snap = makeSnap(name, mutate);
+      const caseConfig = join(targetRoot, name, 'config.json');
+      assert.throws(() => restoreBackup(snap, caseConfig, { dryRun: true }), /ancestor\/descendant|Conflicting restore destination/i, name);
+      assert.throws(() => restoreBackup(snap, caseConfig), /ancestor\/descendant|Conflicting restore destination/i, name);
+    }
+
+    // 2. Existing directory leaf for planned file and target database
+    const dirLeaf = join(targetRoot, 'dir-leaf');
+    mkdirSync(join(dirLeaf, 'persona.md'), { recursive: true });
+    assert.throws(() => restoreBackup(baseSnap.backupDir, join(dirLeaf, 'config.json'), { dryRun: true }), /existing directory/i);
+    assert.throws(() => restoreBackup(baseSnap.backupDir, join(dirLeaf, 'config.json')), /existing directory/i);
+
+    const dbDirLeaf = join(targetRoot, 'db-dir-leaf');
+    mkdirSync(join(dbDirLeaf, 'data', 'life.sqlite'), { recursive: true });
+    assert.throws(() => restoreBackup(baseSnap.backupDir, join(dbDirLeaf, 'config.json'), { dryRun: true }), /existing directory/i);
+    assert.throws(() => restoreBackup(baseSnap.backupDir, join(dbDirLeaf, 'config.json')), /existing directory/i);
+
+    // 3. Existing non-directory strict ancestor (inside configBase and above configBase)
+    const fileAnc = join(targetRoot, 'file-anc');
+    mkdirSync(fileAnc, { recursive: true });
+    writeFileSync(join(fileAnc, 'blocker'), 'not-a-dir');
+    const nestedPersonaSnap = makeSnap('nested-persona', c => { c.personaFile = 'blocker/persona.md'; });
+    assert.throws(() => restoreBackup(nestedPersonaSnap, join(fileAnc, 'config.json'), { dryRun: true }), /Expected directory/i);
+    assert.throws(() => restoreBackup(nestedPersonaSnap, join(fileAnc, 'config.json')), /Expected directory/i);
+
+    const aboveConfig = join(fileAnc, 'blocker', 'nested', 'config.json');
+    assert.throws(() => restoreBackup(baseSnap.backupDir, aboveConfig, { dryRun: true }), /Expected directory ancestor/i);
+    assert.throws(() => restoreBackup(baseSnap.backupDir, aboveConfig), /Expected directory ancestor/i);
+
+    // 4. preBackupRoot overlaps caught in dryRun (snapshotDir, target dirs, and existing-config dirs)
+    const preCase = join(targetRoot, 'pre-case');
+    mkdirSync(join(preCase, 'data', 'existing-apps'), { recursive: true });
+    mkdirSync(join(preCase, 'data', 'existing-draw'), { recursive: true });
+    const preConfig = join(preCase, 'config.json');
+    writeFileSync(preConfig, JSON.stringify({ appsDataDirectory: 'data/existing-apps', drawing: { dir: 'data/existing-draw' } }));
+    for (const [preBackupDir, pattern] of [
+      [join(baseSnap.backupDir, 'nested'), /inside the snapshot/i],
+      [join(preCase, 'data', 'drawings', 'bak'), /overlap with target drawings directory/i],
+      [join(preCase, 'data', 'apps', 'bak'), /overlap with target appsDataDirectory/i],
+      [join(preCase, 'data', 'existing-draw', 'bak'), /inside drawing\.dir/i],
+      [join(preCase, 'data', 'existing-apps', 'bak'), /inside appsDataDirectory/i],
+    ] as const) {
+      assert.throws(() => restoreBackup(baseSnap.backupDir, preConfig, { dryRun: true, preBackupDir }), pattern);
+      assert.throws(() => restoreBackup(baseSnap.backupDir, preConfig, { preBackupDir }), pattern);
+    }
   } finally {
     rmSync(dir, { recursive: true, force: true });
     rmSync(targetRoot, { recursive: true, force: true });

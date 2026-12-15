@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import {
+  copyFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -12,7 +13,8 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { basename, dirname, join } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import test from 'node:test';
 import { gzipSync } from 'node:zlib';
 import { installApp } from '../scripts/install-app.mjs';
@@ -699,14 +701,14 @@ test('removeAppPackage enforces config protection, validates targets, updates lo
   assert.throws(() => removeAppPackage('../notes', { appsDir }), /Invalid app ID/);
   assert.throws(() => removeAppPackage('drawing', { appsDir }), /built-in/i);
 
-  // Refuse while enabled instance references `notes`
+  // Refuse while any instance (enabled or disabled) references `notes`
   assert.throws(
     () => removeAppPackage('notes', { configPath }),
-    /still enabled by instance\(s\) notes_main/,
+    /still referenced by instance\(s\) notes_backup, notes_main in config\.json\. Remove those entries from config\.json first \(even disabled instances must resolve an installed app at startup\), or pass force: true\./,
   );
   assert.ok(existsSync(join(appsDir, 'notes', 'app.json')));
 
-  // Disable instance in config -> removal succeeds without force
+  // Disabling the instance is NOT enough: disabled instances are still resolved at startup
   writeFileSync(
     configPath,
     JSON.stringify({
@@ -715,6 +717,21 @@ test('removeAppPackage enforces config protection, validates targets, updates lo
       apps: {
         notes_main: { app: 'notes', enabled: false },
       },
+    }),
+  );
+  assert.throws(
+    () => removeAppPackage('notes', { configPath }),
+    /still referenced by instance\(s\) notes_main in config\.json/,
+  );
+  assert.ok(existsSync(join(appsDir, 'notes', 'app.json')));
+
+  // Removing the instance entry from config -> removal succeeds without force
+  writeFileSync(
+    configPath,
+    JSON.stringify({
+      appsDirectory: 'apps',
+      appsDataDirectory: 'data/apps',
+      apps: {},
     }),
   );
   const removed = removeAppPackage('notes', { configPath });
@@ -729,16 +746,29 @@ test('removeAppPackage enforces config protection, validates targets, updates lo
   assert.equal(readFileSync(join(instanceDataDir, 'state.json'), 'utf8'), '{"saved":true}\n');
   assert.equal(readFileSync(join(dataDir, 'life.sqlite'), 'utf8'), 'sqlite-bytes');
 
-  // Re-install and test boolean singleton protection and `force: true` with an implicitly enabled instance (`{ app: 'notes' }`)
+  // Re-install and test boolean singleton (true and false) protection and `force: true`
   await installAppPackage(srcDir, { appsDir });
   assert.throws(
     () => removeAppPackage('notes', { appsDir, configuredApps: { notes: true } }),
-    /still enabled by instance\(s\) notes/,
+    /still referenced by instance\(s\) notes in config\.json/,
+  );
+  assert.throws(
+    () => removeAppPackage('notes', { appsDir, configuredApps: { notes: false } }),
+    /still referenced by instance\(s\) notes in config\.json/,
   );
   assert.throws(
     () => removeAppPackage('notes', { appsDir, configuredApps: { notes_implicit: { app: 'notes' } } }),
-    /still enabled by instance\(s\) notes_implicit/,
+    /still referenced by instance\(s\) notes_implicit in config\.json/,
   );
+  const forcedDisabled = removeAppPackage('notes', {
+    appsDir,
+    configuredApps: { notes: false },
+    force: true,
+  });
+  assert.deepEqual(forcedDisabled.activeInstances, ['notes']);
+  assert.equal(existsSync(join(appsDir, 'notes')), false);
+
+  await installAppPackage(srcDir, { appsDir });
   const forced = removeAppPackage('notes', {
     appsDir,
     configuredApps: { notes_implicit: { app: 'notes' } },
@@ -940,4 +970,307 @@ test('installAppPackage stages upgrades atomically, re-runs npm install when dep
   assert.equal(readAppsLockfile(appsDir).apps.widget?.version, '2.0.0');
   assert.equal(listInstalledPackages(appsDir)[0]!.integrityOk, true);
   noTempDirs();
+});
+
+test('installAppPackage keeps backupDir until lockfile commit and rolls back upgrades and fresh installs on lockfile failure', async t => {
+  const dir = makeTempDir('qiuyue-pkg-lock-rollback-');
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  const appsDir = join(dir, 'apps');
+  const srcDir = join(dir, 'widget-src');
+  const targetDir = join(appsDir, 'widget');
+  const lockPath = join(appsDir, APPS_LOCKFILE_NAME);
+  const noTempDirs = () =>
+    assert.deepEqual(
+      readdirSync(appsDir).filter(name => name.includes('.staging-') || name.includes('.backup-')),
+      [],
+    );
+
+  // 1. Fresh install failing after swap when lockfile becomes a directory removes targetDir cleanly.
+  writeSampleApp(srcDir, { id: 'widget', version: '1.0.0', extraFiles: { 'old.txt': 'v1\n' } });
+  await assert.rejects(
+    () =>
+      installAppPackage(srcDir, {
+        appsDir,
+        now: () => {
+          assert.equal(existsSync(join(targetDir, 'app.json')), true, 'swap should already have occurred before lockfile write');
+          mkdirSync(lockPath);
+          return '2026-12-15T00:00:00.000Z';
+        },
+      }),
+    /must be a regular file/i,
+  );
+  assert.equal(existsSync(targetDir), false);
+  noTempDirs();
+  rmSync(lockPath, { recursive: true, force: true });
+
+  // 2. Install v1.0.0 with preserved node_modules and .qiuyue-cache.
+  await installAppPackage(srcDir, { appsDir, now: () => '2026-12-15T01:00:00.000Z' });
+  mkdirSync(join(targetDir, 'node_modules', 'dep-a'), { recursive: true });
+  writeFileSync(join(targetDir, 'node_modules', 'dep-a', 'marker.txt'), 'nm-v1');
+  mkdirSync(join(targetDir, '.qiuyue-cache'), { recursive: true });
+  writeFileSync(join(targetDir, '.qiuyue-cache', 'state.json'), 'cache-v1');
+  const lockV1 = readFileSync(lockPath, 'utf8');
+
+  // 3. Upgrade to v2.0.0 fails during lockfile commit -> restores backupDir AND moved preserved dirs.
+  rmSync(join(srcDir, 'old.txt'));
+  writeSampleApp(srcDir, { id: 'widget', version: '2.0.0', extraFiles: { 'new.txt': 'v2\n' } });
+  let sawBackupDuringCommit = false;
+  await assert.rejects(
+    () =>
+      installAppPackage(srcDir, {
+        appsDir,
+        now: () => {
+          assert.equal(JSON.parse(readFileSync(join(targetDir, 'app.json'), 'utf8')).version, '2.0.0');
+          sawBackupDuringCommit = readdirSync(appsDir).some(name => /^\.widget\.backup-[0-9a-f]{8}$/.test(name));
+          writeFileSync(lockPath, '{corrupt-json');
+          return '2026-12-15T02:00:00.000Z';
+        },
+      }),
+    /Invalid JSON/i,
+  );
+  assert.equal(sawBackupDuringCommit, true, 'backupDir must be retained until lockfile commit finishes');
+  assert.equal(JSON.parse(readFileSync(join(targetDir, 'app.json'), 'utf8')).version, '1.0.0');
+  assert.equal(readFileSync(join(targetDir, 'old.txt'), 'utf8'), 'v1\n');
+  assert.equal(existsSync(join(targetDir, 'new.txt')), false);
+  assert.equal(readFileSync(join(targetDir, 'node_modules', 'dep-a', 'marker.txt'), 'utf8'), 'nm-v1');
+  assert.equal(readFileSync(join(targetDir, '.qiuyue-cache', 'state.json'), 'utf8'), 'cache-v1');
+  noTempDirs();
+
+  // 4. Upgrade with freshly installed node_modules failing at lockfile commit keeps v1 node_modules from backupDir.
+  writeFileSync(lockPath, lockV1);
+  writeSampleApp(srcDir, {
+    id: 'widget',
+    version: '3.0.0',
+    dependencies: { 'dep-a': '^2.0.0' },
+  });
+  await assert.rejects(
+    () =>
+      installAppPackage(srcDir, {
+        appsDir,
+        runCommand: (_cmd, args) => {
+          const prefix = args[args.indexOf('--prefix') + 1]!;
+          mkdirSync(join(prefix, 'node_modules', 'dep-a'), { recursive: true });
+          writeFileSync(join(prefix, 'node_modules', 'dep-a', 'marker.txt'), 'nm-v3');
+          return { status: 0, stdout: '', stderr: '' };
+        },
+        now: () => {
+          rmSync(lockPath, { force: true });
+          mkdirSync(lockPath);
+          return '2026-12-15T03:00:00.000Z';
+        },
+      }),
+    /must be a regular file/i,
+  );
+  assert.equal(JSON.parse(readFileSync(join(targetDir, 'app.json'), 'utf8')).version, '1.0.0');
+  assert.equal(readFileSync(join(targetDir, 'node_modules', 'dep-a', 'marker.txt'), 'utf8'), 'nm-v1');
+  assert.equal(readFileSync(join(targetDir, '.qiuyue-cache', 'state.json'), 'utf8'), 'cache-v1');
+  noTempDirs();
+});
+
+test('scripts/install-app.mjs uses atomic staging, --ignore-scripts, order-independent dependenciesEqual, and rolls back on failure', async t => {
+  const dir = makeTempDir('qiuyue-script-atomic-');
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  const fakeRepo = join(dir, 'repo');
+  mkdirSync(join(fakeRepo, 'scripts'), { recursive: true });
+  mkdirSync(join(fakeRepo, 'packages', 'demo', 'node_modules', 'dep-a'), { recursive: true });
+  mkdirSync(join(fakeRepo, 'packages', 'demo', 'node_modules', 'dep-b'), { recursive: true });
+  symlinkSync(resolve('node_modules'), join(fakeRepo, 'node_modules'), 'dir');
+  copyFileSync(resolve('scripts/install-app.mjs'), join(fakeRepo, 'scripts/install-app.mjs'));
+
+  writeFileSync(
+    join(fakeRepo, 'packages', 'demo', 'app.json'),
+    JSON.stringify({ id: 'demo', apiVersion: 3, name: 'Demo', version: '1.0.0', category: 'utility' }),
+  );
+  writeFileSync(join(fakeRepo, 'packages', 'demo', 'package.json'), JSON.stringify({ name: 'demo', version: '1.0.0' }));
+  writeFileSync(join(fakeRepo, 'packages', 'demo', 'node_modules', 'dep-a', 'package.json'), JSON.stringify({ name: 'dep-a', version: '1.0.0' }));
+  writeFileSync(join(fakeRepo, 'packages', 'demo', 'node_modules', 'dep-b', 'package.json'), JSON.stringify({ name: 'dep-b', version: '1.0.0' }));
+
+  const buildSpecPath = join(dir, 'build-spec.json');
+  writeFileSync(
+    join(fakeRepo, 'packages', 'build.mjs'),
+    `import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+export async function packageApp(id, outputDir) {
+  const spec = JSON.parse(readFileSync(${JSON.stringify(buildSpecPath)}, 'utf8'));
+  rmSync(outputDir, { recursive: true, force: true });
+  mkdirSync(outputDir, { recursive: true });
+  writeFileSync(join(outputDir, 'app.json'), JSON.stringify({ id, apiVersion: 3, name: 'Demo', version: spec.version, category: 'utility' }));
+  writeFileSync(join(outputDir, 'index.mjs'), \`export default { version: \${JSON.stringify(spec.version)} };\\n\`);
+  if (spec.dependencies !== undefined) {
+    writeFileSync(join(outputDir, 'package.json'), JSON.stringify({ name: id, version: spec.version, dependencies: spec.dependencies }));
+  }
+  for (const [name, content] of Object.entries(spec.extra ?? {})) {
+    writeFileSync(join(outputDir, name), content);
+  }
+}
+`,
+  );
+
+  const scriptMod = (await import(pathToFileURL(join(fakeRepo, 'scripts/install-app.mjs')).href)) as {
+    installApp: (id: string, opts?: Record<string, unknown>) => Promise<{
+      targetDir: string;
+      lockEntry: { source: { kind: string; ref: string }; version?: string };
+      installedDependencies?: boolean;
+    }>;
+  };
+  const appsDir = join(dir, 'apps');
+  const targetDir = join(appsDir, 'demo');
+  const lockPath = join(appsDir, APPS_LOCKFILE_NAME);
+  const noTempDirs = () =>
+    assert.deepEqual(
+      readdirSync(appsDir).filter(name => name.includes('.staging-') || name.includes('.backup-')),
+      [],
+    );
+
+  // 1. Fresh install via installAppPackage bridge runs npm --prefix <stagingDir> install --omit=dev --ignore-scripts.
+  writeFileSync(
+    buildSpecPath,
+    JSON.stringify({
+      version: '1.0.0',
+      dependencies: { 'dep-a': '^1.0.0', 'dep-b': '^1.0.0' },
+      extra: { 'old.txt': 'v1' },
+    }),
+  );
+  const seenNpmArgs: Array<readonly string[]> = [];
+  const first = await installAppPackage('demo', {
+    repoRoot: fakeRepo,
+    appsDir,
+    now: () => '2026-12-15T00:00:00.000Z',
+    runCommand: (_cmd, args) => {
+      seenNpmArgs.push(args);
+      const prefix = args[args.indexOf('--prefix') + 1]!;
+      assert.notEqual(prefix, targetDir);
+      assert.match(basename(prefix), /^\.demo\.staging-[0-9a-f]{8}$/);
+      assert.ok(args.includes('--omit=dev'));
+      assert.ok(args.includes('--ignore-scripts'));
+      for (const dep of ['dep-a', 'dep-b']) {
+        mkdirSync(join(prefix, 'node_modules', dep), { recursive: true });
+        writeFileSync(join(prefix, 'node_modules', dep, 'package.json'), JSON.stringify({ name: dep, version: '1.0.0' }));
+        writeFileSync(join(prefix, 'node_modules', dep, 'marker.txt'), `${dep}-v1`);
+      }
+      return { status: 0, stdout: '', stderr: '' };
+    },
+  });
+  assert.equal(seenNpmArgs.length, 1);
+  assert.deepEqual(first.source, { kind: 'builtin-package', ref: 'demo' });
+  assert.equal(first.installedDependencies, true);
+  mkdirSync(join(targetDir, '.qiuyue-cache'), { recursive: true });
+  writeFileSync(join(targetDir, '.qiuyue-cache', 'state.json'), 'cache-v1');
+  noTempDirs();
+
+  // 2. Reinstall with reordered identical dependencies skips npm install and preserves runtime dirs.
+  writeFileSync(
+    buildSpecPath,
+    JSON.stringify({
+      version: '1.0.1',
+      dependencies: { 'dep-b': '^1.0.0', 'dep-a': '^1.0.0' },
+      extra: { 'old.txt': 'v1' },
+    }),
+  );
+  const second = await installAppPackage('demo', {
+    repoRoot: fakeRepo,
+    appsDir,
+    now: () => '2026-12-15T01:00:00.000Z',
+    runCommand: () => {
+      throw new Error('npm install must be skipped for reordered equal dependencies');
+    },
+  });
+  assert.equal(second.installedDependencies, false);
+  assert.equal(readFileSync(join(targetDir, 'node_modules', 'dep-a', 'marker.txt'), 'utf8'), 'dep-a-v1');
+  assert.equal(readFileSync(join(targetDir, '.qiuyue-cache', 'state.json'), 'utf8'), 'cache-v1');
+  noTempDirs();
+
+  // 3. Changed caret range triggering a failing npm install leaves v1.0.1 intact.
+  const lockBeforeFail = readFileSync(lockPath, 'utf8');
+  writeFileSync(
+    buildSpecPath,
+    JSON.stringify({
+      version: '2.0.0',
+      dependencies: { 'dep-a': '^2.0.0', 'dep-b': '^1.0.0' },
+      extra: { 'new.txt': 'v2' },
+    }),
+  );
+  await assert.rejects(
+    () =>
+      scriptMod.installApp('demo', {
+        appsDir,
+        runNpm: (args: string[]) => {
+          assert.ok(args.includes('--ignore-scripts'));
+          assert.match(basename(args[args.indexOf('--prefix') + 1]!), /^\.demo\.staging-[0-9a-f]{8}$/);
+          assert.equal(JSON.parse(readFileSync(join(targetDir, 'app.json'), 'utf8')).version, '1.0.1');
+          throw new Error('npm failed');
+        },
+      }),
+    /npm failed/,
+  );
+  assert.equal(JSON.parse(readFileSync(join(targetDir, 'app.json'), 'utf8')).version, '1.0.1');
+  assert.equal(existsSync(join(targetDir, 'new.txt')), false);
+  assert.equal(readFileSync(join(targetDir, 'old.txt'), 'utf8'), 'v1');
+  assert.equal(readFileSync(join(targetDir, 'node_modules', 'dep-a', 'marker.txt'), 'utf8'), 'dep-a-v1');
+  assert.equal(readFileSync(lockPath, 'utf8'), lockBeforeFail);
+  noTempDirs();
+
+  // 4. Lockfile commit failure after swap rolls back targetDir, backupDir, and moved preserved dirs.
+  writeFileSync(
+    buildSpecPath,
+    JSON.stringify({
+      version: '1.0.2',
+      dependencies: { 'dep-a': '^1.0.0', 'dep-b': '^1.0.0' },
+      extra: { 'new.txt': 'v102' },
+    }),
+  );
+  let sawBackup = false;
+  await assert.rejects(
+    () =>
+      scriptMod.installApp('demo', {
+        appsDir,
+        now: () => {
+          sawBackup = readdirSync(appsDir).some(name => /^\.demo\.backup-[0-9a-f]{8}$/.test(name));
+          writeFileSync(lockPath, '{broken');
+          return '2026-12-15T02:00:00.000Z';
+        },
+      }),
+    /Invalid JSON/i,
+  );
+  assert.equal(sawBackup, true);
+  assert.equal(JSON.parse(readFileSync(join(targetDir, 'app.json'), 'utf8')).version, '1.0.1');
+  assert.equal(existsSync(join(targetDir, 'new.txt')), false);
+  assert.equal(readFileSync(join(targetDir, 'node_modules', 'dep-a', 'marker.txt'), 'utf8'), 'dep-a-v1');
+  assert.equal(readFileSync(join(targetDir, '.qiuyue-cache', 'state.json'), 'utf8'), 'cache-v1');
+  noTempDirs();
+  writeFileSync(lockPath, lockBeforeFail);
+
+  // 5. Real checkout first-party `installApp('snowluma', ...)` also stages atomically with --ignore-scripts.
+  const realAppsDir = join(dir, 'real-apps');
+  const snowCalls: string[][] = [];
+  const snowRes = await installApp('snowluma', {
+    appsDir: realAppsDir,
+    outputDir: join(dir, 'out', 'snowluma'),
+    allowMissingCatalog: true,
+    runNpm: (args: string[]) => {
+      snowCalls.push(args);
+      const prefix = args[args.indexOf('--prefix') + 1]!;
+      assert.match(basename(prefix), /^\.snowluma\.staging-[0-9a-f]{8}$/);
+      assert.ok(args.includes('--omit=dev'));
+      assert.ok(args.includes('--ignore-scripts'));
+      mkdirSync(join(prefix, 'node_modules', '@snowluma', 'sdk'), { recursive: true });
+      writeFileSync(
+        join(prefix, 'node_modules', '@snowluma', 'sdk', 'package.json'),
+        JSON.stringify({ name: '@snowluma/sdk', version: '2.4.0' }),
+      );
+    },
+  });
+  assert.equal(snowCalls.length, 1);
+  assert.equal(snowRes.installedDependencies, true);
+  const snowRepeat = await installApp('snowluma', {
+    appsDir: realAppsDir,
+    outputDir: join(dir, 'out', 'snowluma'),
+    allowMissingCatalog: true,
+    runNpm: () => {
+      throw new Error('snowluma repeat install should skip npm when deps match and are satisfied');
+    },
+  });
+  assert.equal(snowRepeat.installedDependencies, false);
 });
