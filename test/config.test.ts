@@ -60,6 +60,7 @@ test('loadConfig strictly rejects all 6 legacy top-level keys with apps migrate 
 test('config.example.json loads cleanly and validates unified apps, multi-instance IDs, accountIdPattern, uniqueness, configSchema, and static catalogs without running external code (ADR-0020)', () => {
   const examplePath = new URL('../config.example.json', import.meta.url).pathname;
   const example = loadConfig(examplePath);
+  assert.equal(example.persona, readFileSync(new URL('../persona.example.md', import.meta.url), 'utf8'));
   assert.equal(example.identity?.name, 'Lin Cheng');
   assert.equal(residentDisplayName(example), 'Lin Cheng');
   assert.equal(example.apps.discord_main, undefined);
@@ -291,6 +292,19 @@ test('context budgets use tokens with validated reserves and bounded compaction 
     assert.throws(() => load({ ...base, compaction: { ...base.compaction, summaryMaxTokens: 40000 } }), /summaryMaxTokens/);
     assert.throws(() => load({ ...base, compaction: { ...base.compaction, retries: 4 } }), /retries/);
     assert.equal(load({ ...base, compaction: { ...base.compaction, retries: 0 } }).compaction.retries, 0);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('quick start uses the edited persona.md even while both starter templates exist', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'qiuyue-quick-start-'));
+  try {
+    const path = join(dir, 'config.json');
+    writeFileSync(path, readFileSync(new URL('../config.example.json', import.meta.url)));
+    writeFileSync(join(dir, 'persona.example.md'), 'Starter');
+    writeFileSync(join(dir, 'persona.example.en.md'), 'English starter');
+    assert.throws(() => loadConfig(path), /persona\.md/);
+    writeFileSync(join(dir, 'persona.md'), 'Custom resident');
+    assert.equal(loadConfig(path).persona, 'Custom resident');
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 

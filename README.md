@@ -82,7 +82,7 @@ Requires the Node.js version in [`.nvmrc`](.nvmrc) and credentials for a model t
    install -m 600 credentials.example.json credentials.json
    ```
 
-   Set `model.provider` and `model.id` in `config.json` (run `npm run dev -- models <provider>` to list models), describe your resident in `persona.md`, and put `MODEL_API_KEY` in `credentials.json`.
+   Set `model.provider` and `model.id` in `config.json` (run `npm run dev -- models <provider>` to list models), describe your resident in `persona.md` (the default `personaFile`), and put `MODEL_API_KEY` in `credentials.json`.
 
 2. **Install a chat or bridge app** (for example, [`local-chat`](packages/local-chat/README.md) requires no external credentials):
 

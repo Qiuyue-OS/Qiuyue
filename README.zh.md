@@ -82,7 +82,7 @@
    install -m 600 credentials.example.json credentials.json
    ```
 
-   在 `config.json` 中填写 `model.provider` 与 `model.id`（可用 `npm run dev -- models <provider>` 查看模型），在 `persona.md` 中编写角色设定，并在 `credentials.json` 中填入 `MODEL_API_KEY`。
+   在 `config.json` 中填写 `model.provider` 与 `model.id`（可用 `npm run dev -- models <provider>` 查看模型），在 `personaFile` 默认指向的 `persona.md` 中编写角色设定，并在 `credentials.json` 中填入 `MODEL_API_KEY`。
 
 2. **安装聊天或桥接应用**（例如 [`local-chat`](packages/local-chat/README.zh.md) 无需任何外部凭据）：
 

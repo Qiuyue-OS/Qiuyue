@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { dirname, resolve } from 'node:path';
 import {
   CREDENTIAL_ENV_PATTERN,
@@ -427,7 +428,10 @@ export function loadConfig(path: string): Config {
   if (typeof raw.personaFile !== 'string' || !raw.personaFile.trim()) {
     throw new Error('The personaFile configuration must be a non-empty file path.');
   }
-  const persona = readFileSync(resolve(base, raw.personaFile), 'utf8');
+  // Inspect the bundled example without ever reading an operator's private persona.
+  // A copied configuration always uses its declared path, including a missing-file error.
+  const bundledExample = resolve(path) === fileURLToPath(new URL('../config.example.json', import.meta.url));
+  const persona = readFileSync(resolve(base, bundledExample && raw.personaFile === 'persona.md' ? 'persona.example.md' : raw.personaFile), 'utf8');
 
   for (const field of ['review', 'compaction'] as const) {
     if (raw[field] !== undefined && (!raw[field] || typeof raw[field] !== 'object' || Array.isArray(raw[field]))) {

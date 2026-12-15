@@ -244,7 +244,7 @@ test('the persona and the system prompt are checked before saving, and the opera
   const persona = await call('/api/persona');
   assert.equal((await call('/api/persona', { method: 'PUT', body: { text: '  \n', hash: persona.body.hash } })).status, 400);
   assert.equal((await call('/api/persona', { method: 'PUT', body: { text: 'Qiuyue, who likes snow.\r\n', hash: persona.body.hash } })).status, 200);
-  assert.equal(readFileSync(join(dir, 'persona.example.md'), 'utf8'), 'Qiuyue, who likes snow.\n');
+  assert.equal(readFileSync(join(dir, 'persona.md'), 'utf8'), 'Qiuyue, who likes snow.\n');
   assert.equal((await call('/api/history/persona')).body.length, 2);
 
   const prompt = await call('/api/prompt');
