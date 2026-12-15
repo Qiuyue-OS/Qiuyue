@@ -1,19 +1,72 @@
-# 秋月 OS（Qiuyue OS）
+<div align="center">
 
-**数字生命操作系统**。秋月 OS 在所有接入环境间托管同一个数字生命，赋予其**跨平台的单一注意力**与**可溯源长期记忆**；你在 `persona.md` 中定义生活在其上的个体，再通过统一**应用（Apps）**层按需接入聊天平台、线上生活、创作或工具环境。
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/hero-dark.svg" />
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/hero-light.svg" />
+  <img src="docs/assets/hero-light.svg" alt="秋月 OS（Qiuyue OS）— 数字生命操作系统" width="100%" />
+</picture>
 
-[English](README.md) | 简体中文
+<br />
+<br />
+
+[![Checks](https://github.com/dixiatielu/Qiuyue/actions/workflows/ci.yml/badge.svg)](https://github.com/dixiatielu/Qiuyue/actions/workflows/ci.yml)
+[![Node](https://img.shields.io/badge/Node-%5E24.22.1%20%7C%20%3E%3D26.12.1-315f4b)](.nvmrc)
+[![TypeScript](https://img.shields.io/badge/TypeScript-5-213d33)](tsconfig.json)
+[![License: MIT](https://img.shields.io/badge/License-MIT-b88637)](LICENSE)
+
+<p>
+  <strong>数字生命操作系统。</strong><br />
+  在所有接入环境间托管同一个数字生命，赋予其<strong>跨平台的单一注意力</strong>与<strong>可溯源长期记忆</strong>——在 <code>persona.md</code> 中定义个体，再通过统一<strong>应用（Apps）</strong>层按需接入你想连接的世界。
+</p>
+
+<p>
+  <a href="README.md">English</a> · <strong>简体中文</strong>
+  &nbsp;&nbsp;|&nbsp;&nbsp;
+  <a href="#它是什么">它是什么</a> ·
+  <a href="#工作原理">工作原理</a> ·
+  <a href="#认识秋月">认识秋月</a> ·
+  <a href="#快速开始">快速开始</a> ·
+  <a href="#文档">文档</a>
+</p>
+
+</div>
+
+---
 
 ## 它是什么
 
-**秋月 OS** 是本地运行的操作系统基础设施，通过 `persona.md` 定义的**数字生命（Agent）**则是生活在其上的唯一主体。一个 OS 实例跨所有接入环境托管同一个统一主体（[ADR-0001](docs/adr/0001-one-agent-across-group-environments.md)、[ADR-0034](docs/adr/0034-digital-life-operating-system-architecture.md)）：
+**秋月 OS（Qiuyue OS）**是承载运行的操作系统基础设施，通过 `persona.md` 定义的**数字生命（Agent）**则是生活在其上的唯一主体。一个 OS 实例跨所有接入环境托管同一个统一主体（[ADR-0001](docs/adr/0001-one-agent-across-group-environments.md)、[ADR-0034](docs/adr/0034-digital-life-operating-system-architecture.md)）：
 
 - **跨世界单一主体：** 在不同平台、群聊、私聊与外部动态之间共享同一身份、长期记忆与持续状态，始终保持完整统一的人格。
 - **自主社交：** 将收到的事件视为环境感知，自主决定何时搭话、贴表情、发图或保持沉默；正在回复时若对方追发新消息，可即时打断重想。
 - **真实成长：** 在运营者给定的人设基础上，通过独立记忆复盘从真实外部证据中习得群风气、表达习惯与人际印象，避免自我复读导致的幻觉强化。
 - **个人生活：** 拥有跨天推进的日常事项、独立维护个人笔记与草稿的 `workspace` 工作区、空闲时的线上冲浪（社交动态、长短视频与图文社区、音乐、网页搜索、绘画作品库）以及自主安排的睡眠与休息。
-- **分层应用生态：** 平台中立内核预装 **5** 个系统单例应用（`drawing`、`gallery`、`web-reader`、`web-search`、`workspace`）；[`packages/`](packages/) 下提供可安装聊天应用（`local-chat`、`discord`、`telegram`、`snowluma`）、线上生活/媒体应用（`bilibili`、`xiaohongshu`、`music`、`voice-tts`）与受控 MCP 桥接应用（`mcp-bridge`），通过 `apps install|upgrade|remove|packages`（或 `npm run app:install -- <id>`）管理，共享零特权差的 App SDK v3 契约、声明式 `provides`/`requires` 能力协议与最小权限清单 `permissions`。
-- **本地管理界面：** 社交发言与运行管理严格分离；提供实时 TUI、独立于主进程的 WebUI（含声明式只读应用视图、内核任务监控、应用健康诊断与生命快照 v2 备份摘要）与本地 CLI，统一管理应用与账号、主思考/复盘/压缩分离模型、会话策略、`backup`/`restore` 生命快照与记忆溯源清理。
+- **分层应用生态：** 平台中立内核预装 **5** 个系统单例应用（`drawing`、`gallery`、`web-reader`、`web-search`、`workspace`）；[`packages/`](packages/) 下提供可安装聊天应用（`local-chat`、`discord`、`telegram`、`snowluma`）、线上生活/媒体应用（`bilibili`、`xiaohongshu`、`music`、`voice-tts`）与受控 MCP 桥接应用（`mcp-bridge`），也支持接入聊天与媒体之外的任意自定义应用；均通过 `apps install|upgrade|remove|packages`（或 `npm run app:install -- <id>`）管理，共享零特权差的 App SDK 契约、声明式 `provides`/`requires` 能力协议与最小权限清单 `permissions`。
+- **隔离管理界面：** 社交发言与运行管理严格分离；提供实时 TUI、独立于主进程的 WebUI（含声明式只读应用视图、内核任务监控、应用健康诊断与生命快照备份摘要）与本地 CLI，统一管理应用与账号、主思考/复盘/压缩分离模型、会话策略、`backup`/`restore` 生命快照与记忆溯源清理。
+
+## 工作原理
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/architecture-zh-dark.svg" />
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/architecture-zh-light.svg" />
+  <img src="docs/assets/architecture-zh-light.svg" alt="秋月 OS 架构图：应用层（用户态）、数字生命内核与管理外壳（控制面）" width="100%" />
+</picture>
+
+秋月 OS 由清晰隔离的三层构成（[ADR-0034](docs/adr/0034-digital-life-operating-system-architecture.md)）：**用户态应用层（Apps）**通过 App SDK 将外部世界与能力接入系统（`<instanceId>__<operation>` 命名空间、声明式 `provides`/`requires` 能力协议、最小权限 `permissions` 与静态只读 WebUI `views`），自定义应用也以同一方式接入；**数字生命内核**为唯一统一 Agent 提供连续感知、单一注意力调度、任务监控、长期记忆、配额、生命快照与动作回执；**管理外壳（控制面）**仅通过控制套接字和只读视图管理内核，既不把控制指令混入社交聊天，也绝不在 WebUI 中执行外部应用代码。
+
+## 认识秋月
+
+<table>
+  <tr>
+    <td align="center" valign="middle" width="230">
+      <img src="docs/assets/qiuyue-mascot.png" alt="秋月 OS 看板娘：秋月" width="195" />
+    </td>
+    <td valign="middle">
+      <p><strong>秋月</strong>是本项目的看板娘与同名角色——一位活泼温暖的 15 岁虚拟女歌手，戴着金色弯月小桂花发卡与挂脖耳机、包上挂着笑脸小小笼包挂件，在各个接入的世界里共享同一份记忆与日常。她是这套操作系统最初为之构建的参考角色。</p>
+      <p><strong>居住在系统里的个体完全由你定义。</strong>秋月 OS 内核本身保持人设中立，仓库内置可直接改写的入门模板（<a href="persona.example.md"><code>persona.example.md</code></a> 与 <a href="persona.example.en.md"><code>persona.example.en.md</code></a>）；只需替换 <code>persona.md</code> 与 <code>identity.name</code>，即可托管任意属于你的数字生命。</p>
+    </td>
+  </tr>
+</table>
 
 ## 快速开始
 
@@ -58,7 +111,7 @@ npm run dev -- models openai
 | `snowluma` | QQ（SnowLuma OneBot v11 WebSocket） | [`packages/snowluma/README.zh.md`](packages/snowluma/README.zh.md) | 在包内独立安装 `@snowluma/sdk` 与本地接口目录，不进入根目录 `package.json`；按需配置 `SNOWLUMA_TOKEN` |
 | `mcp-bridge` | 受控 MCP 桥接（HTTP / stdio） | [`packages/mcp-bridge/README.zh.md`](packages/mcp-bridge/README.zh.md) | 将外部 MCP JSON-RPC 2.0 服务纳入 SSRF 防护、内核配额、`permissions.history: "none"` 与 ADR-0008 动作账本治理 |
 
-线上生活/媒体应用包（`bilibili`、`xiaohongshu`、`music`、`voice-tts`）与自定义 App SDK v3 应用包均以同样方式安装（见[应用与账号说明](docs/apps.zh.md)与[外部线上生活](docs/online-life.zh.md)）。安装完成后，可在 WebUI（**应用与账号 → + 添加实例** 与 **凭据**）中向导式添加，或按对应包指南编辑 `config.json` 与 `credentials.json`。
+线上生活/媒体应用包（`bilibili`、`xiaohongshu`、`music`、`voice-tts`）与自定义 App SDK 应用包均以同样方式安装（见[应用与账号说明](docs/apps.zh.md)与[外部线上生活](docs/online-life.zh.md)）。安装完成后，可在 WebUI（**应用与账号 → + 添加实例** 与 **凭据**）中向导式添加，或按对应包指南编辑 `config.json` 与 `credentials.json`。
 
 > 接入真实聊天环境前，请按需检查各实例的 `tools.allow` / `tools.deny` 与 `limits`。自主生活默认关闭。
 
@@ -82,39 +135,10 @@ npm start -- webui --config config.json
 
 执行 `npm start -- help` 查看 `status`、`tasks`、`apps install|upgrade|remove|packages|list|jobs|reload`、`backup`、`restore`、`pause`、`resume` 和记忆管理等命令。修改核心内核配置或需重启类聊天应用后需重启常驻进程；日常运维见[运维与使用指南](docs/usage.zh.md)。
 
-## 工作原理
-
-```mermaid
-flowchart LR
-  subgraph Apps["应用层（用户态 / User Space）"]
-    CHAT["聊天应用：本地对话 · Discord · Telegram · QQ"]
-    LIFE["生活、媒体与桥接：B 站 · 小红书 · 音乐 · 语音合成 · MCP Bridge"]
-    SYS["系统单例应用：绘画 · 作品库 · 网页阅读 · 联网搜索 · 个人工作区"]
-  end
-
-  subgraph Kernel["数字生命内核（Digital Life Kernel）"]
-    SCHED["连续感知、会话策略、任务监控与认知调度"]
-    AGENT["单一统一 Agent（Pi + persona.md）"]
-    MEM[("SQLite：长期记忆、工作上下文、配额与动作账本")]
-    SCHED --> AGENT
-    AGENT --> MEM
-    MEM --> SCHED
-  end
-
-  subgraph Shell["管理界面（控制面 / Control Plane）"]
-    CTRL["独立 WebUI（声明式视图与任务监控）· 实时 TUI · 本地 CLI"]
-  end
-
-  Apps <-->|"App SDK v3（能力协议、最小权限、事件、媒体与动作）"| Kernel
-  Shell -->|"控制套接字与只读视图（ADR-0003/0020）"| Kernel
-```
-
-秋月 OS 由清晰隔离的三层构成（[ADR-0034](docs/adr/0034-digital-life-operating-system-architecture.md)）：**用户态应用层（Apps）**通过 App SDK v3 将外部世界与能力接入系统（`<instanceId>__<operation>` 命名空间、声明式 `provides`/`requires` 能力协议、最小权限 `permissions` 与静态只读 WebUI `views`）；**数字生命内核**为唯一统一 Agent 提供连续感知、单一注意力调度、任务监控、长期记忆、配额、生命快照 v2 与动作回执；**本地管理界面**仅通过控制套接字和只读视图管理内核，既不把控制指令混入社交聊天，也绝不在 WebUI 中执行外部应用代码。
-
 ## 文档
 
-- [运维与使用指南](docs/usage.zh.md)：内核配置（`identity.name`）、模型、凭据、记忆、会话策略、生命快照 v2（`backup`/`restore`）、`tasks`、TUI、WebUI（声明式视图、本地社交桥接、内核任务监控、具身状态遥测）与作品库。
-- [应用与账号](docs/apps.zh.md)：OS 应用层、5 个内置系统应用（含 `workspace`）、可安装应用包（`local-chat`、`discord`、`telegram`、`snowluma`、`mcp-bridge` 与线上生活/媒体）、`apps install|upgrade|remove|packages|jobs`、能力协议（`provides`/`requires`）、最小权限 `permissions`、声明式 `views`、SDK v3 与 `apps migrate`。
+- [运维与使用指南](docs/usage.zh.md)：内核配置（`identity.name`）、模型、凭据、记忆、会话策略、生命快照（`backup`/`restore`）、`tasks`、TUI、WebUI（声明式视图、本地社交桥接、内核任务监控、具身状态遥测）与作品库。
+- [应用与账号](docs/apps.zh.md)：OS 应用层、5 个内置系统应用（含 `workspace`）、可安装应用包（`local-chat`、`discord`、`telegram`、`snowluma`、`mcp-bridge` 与线上生活/媒体）、`apps install|upgrade|remove|packages|jobs`、能力协议（`provides`/`requires`）、最小权限 `permissions`、声明式 `views`、App SDK 与 `apps migrate`。
 - [外部线上生活](docs/online-life.zh.md)：官方生活与媒体应用（`bilibili`、`xiaohongshu`、`music`、`voice-tts`），以及内置联网搜索与网页阅读说明。
 - [术语表](GLOSSARY.md) · [架构决策](docs/adr/)：领域模型与设计依据，含 [ADR-0034（秋月 OS 架构）](docs/adr/0034-digital-life-operating-system-architecture.md)。
 - [贡献指南](CONTRIBUTING.md)：Issue、PR、内核中立性准则与本地检查，欢迎使用中文或英文参与。
@@ -132,6 +156,8 @@ flowchart LR
 - [MaiBot](https://github.com/MaiM-with-u/MaiBot) 与 [AstrBot](https://docs.astrbot.app/use/skills.html)：表情资源、社交工具使用，以及技能与插件的职责划分。
 - [Aurabot](https://github.com/aureth-labs/dsh-aurabot-qq) 与 [qq-bridge](https://github.com/Derpyu520/qq-bridge)：聊天表达、主动参与、线上活动与插件设计。
 - [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)：Token 预算、工具结果裁剪与上下文压缩。
+
+README 中的 SVG 图表文字已使用 [Outfit](https://github.com/Outfitio/Outfit-Fonts)、[Plus Jakarta Sans](https://github.com/tokotype/PlusJakartaSans)、[JetBrains Mono](https://github.com/JetBrains/JetBrainsMono) 与 [Noto Sans CJK SC](https://github.com/notofonts/noto-cjk)（SIL OFL）转为纯矢量路径。
 
 ## 许可证
 
