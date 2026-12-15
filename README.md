@@ -10,7 +10,7 @@
 <br />
 
 [![Checks](https://github.com/dixiatielu/Qiuyue/actions/workflows/ci.yml/badge.svg)](https://github.com/dixiatielu/Qiuyue/actions/workflows/ci.yml)
-[![Node](https://img.shields.io/badge/Node-%5E24.22.1%20%7C%20%3E%3D26.12.1-315f4b)](.nvmrc)
+[![Node](https://img.shields.io/badge/Node-%5E24.22.1%20%7C%7C%20%3E%3D26.12.1-315f4b)](.nvmrc)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5-213d33)](tsconfig.json)
 [![License: MIT](https://img.shields.io/badge/License-MIT-b88637)](LICENSE)
 
@@ -41,7 +41,7 @@
 - **Autonomous socializing:** Treats incoming events as environmental perceptions, deciding on its own when to chime in, react, send images, or stay silent—and preempts unfinished thoughts when new addressed replies arrive.
 - **Grounded growth:** Builds on the operator's core persona through independent memory reviews, learning group norms, expression habits, and impressions from real external evidence without self-reinforcing loops.
 - **Personal life:** Carries pursuits across days, keeps personal notes and drafts in its own `workspace`, spends quiet stretches browsing online feeds, communities, and the web or curating its drawing gallery, and schedules its own sleep and rest.
-- **Layered App ecosystem:** Pairs a platform-neutral kernel and **5** pre-installed system apps (`drawing`, `gallery`, `web-reader`, `web-search`, `workspace`) with installable packages under [`packages/`](packages/)—chat (`local-chat`, `discord`, `telegram`, `snowluma`), online-life/media (`bilibili`, `xiaohongshu`, `music`, `voice-tts`), and governed MCP bridge (`mcp-bridge`)—plus any custom apps beyond chat and media, all managed via `apps install|upgrade|remove|packages` (or `npm run app:install -- <id>`) under one zero-privilege-gap App SDK contract with declarative `provides`/`requires` capabilities and least-privilege manifest `permissions`.
+- **Layered App ecosystem:** Pairs a platform-neutral kernel and **5** pre-installed system apps (`drawing`, `gallery`, `web-reader`, `web-search`, `workspace`) with installable packages under [`packages/`](packages/)—chat (`local-chat`, `discord`, `telegram`, `snowluma`), online-life/media (`bilibili`, `xiaohongshu`, `music`, `voice-tts`), and governed MCP bridge (`mcp-bridge`)—plus any custom apps beyond chat and media, all managed via `apps install|upgrade|remove|packages` (or `npm run app:install -- <id>` for packages under `packages/`) under one zero-privilege-gap App SDK contract with declarative `provides`/`requires` capabilities and least-privilege manifest `permissions`.
 - **Isolated management shell:** Strictly separates runtime control from social requests, offering a live TUI, a process-isolated WebUI (with declarative read-only app views, kernel task monitor, app health, and Life Snapshot backup summaries), and a local CLI for unified apps & accounts, separate thinking/review/compaction models, conversation policies, `backup`/`restore`, and provenance-aware memory editing.
 
 ## How it works
@@ -63,7 +63,7 @@ Qiuyue OS runs three cleanly separated layers ([ADR-0034](docs/adr/0034-digital-
     </td>
     <td valign="middle">
       <p><strong>Qiuyue</strong> is the project's mascot and namesake—a bright, warm 15-year-old virtual singer with her crescent-moon hairpin, headphones, and a tiny smiling xiaolongbao charm, carrying one continuous memory and daily life across every connected world. She is the original character this OS was built for.</p>
-      <p><strong>Your resident is yours to define.</strong> The Qiuyue OS kernel stays persona-neutral and ships with ready-to-edit starter templates (<a href="persona.example.en.md"><code>persona.example.en.md</code></a> and <a href="persona.example.md"><code>persona.example.md</code></a>). Edit <code>persona.md</code> and <code>identity.name</code> to give any digital life its own voice, memory, and Apps.</p>
+      <p><strong>Your resident is yours to define.</strong> The Qiuyue OS kernel stays persona-neutral and ships with ready-to-edit starter templates (<a href="persona.example.en.md"><code>persona.example.en.md</code></a> and <a href="persona.example.md"><code>persona.example.md</code></a>). Edit <code>persona.md</code> and <code>identity.name</code> to customize your resident's identity and display name; the database and enabled Apps are configured separately in <code>config.json</code> (see <a href="#quick-start">Quick start</a>).</p>
     </td>
   </tr>
 </table>

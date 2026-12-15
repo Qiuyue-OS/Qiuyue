@@ -10,7 +10,7 @@
 <br />
 
 [![Checks](https://github.com/dixiatielu/Qiuyue/actions/workflows/ci.yml/badge.svg)](https://github.com/dixiatielu/Qiuyue/actions/workflows/ci.yml)
-[![Node](https://img.shields.io/badge/Node-%5E24.22.1%20%7C%20%3E%3D26.12.1-315f4b)](.nvmrc)
+[![Node](https://img.shields.io/badge/Node-%5E24.22.1%20%7C%7C%20%3E%3D26.12.1-315f4b)](.nvmrc)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5-213d33)](tsconfig.json)
 [![License: MIT](https://img.shields.io/badge/License-MIT-b88637)](LICENSE)
 
@@ -35,13 +35,13 @@
 
 ## 它是什么
 
-**秋月 OS（Qiuyue OS）**是承载运行的操作系统基础设施，通过 `persona.md` 定义的**数字生命（Agent）**则是生活在其上的唯一主体。一个 OS 实例跨所有接入环境托管同一个统一主体（[ADR-0001](docs/adr/0001-one-agent-across-group-environments.md)、[ADR-0034](docs/adr/0034-digital-life-operating-system-architecture.md)）：
+<strong>秋月 OS（Qiuyue OS）</strong>是承载运行的操作系统基础设施，通过 `persona.md` 定义的<strong>数字生命（Agent）</strong>则是生活在其上的唯一主体。一个 OS 实例跨所有接入环境托管同一个统一主体（[ADR-0001](docs/adr/0001-one-agent-across-group-environments.md)、[ADR-0034](docs/adr/0034-digital-life-operating-system-architecture.md)）：
 
 - **跨世界单一主体：** 在不同平台、群聊、私聊与外部动态之间共享同一身份、长期记忆与持续状态，始终保持完整统一的人格。
 - **自主社交：** 将收到的事件视为环境感知，自主决定何时搭话、贴表情、发图或保持沉默；正在回复时若对方追发新消息，可即时打断重想。
 - **真实成长：** 在运营者给定的人设基础上，通过独立记忆复盘从真实外部证据中习得群风气、表达习惯与人际印象，避免自我复读导致的幻觉强化。
 - **个人生活：** 拥有跨天推进的日常事项、独立维护个人笔记与草稿的 `workspace` 工作区、空闲时的线上冲浪（社交动态、长短视频与图文社区、音乐、网页搜索、绘画作品库）以及自主安排的睡眠与休息。
-- **分层应用生态：** 平台中立内核预装 **5** 个系统单例应用（`drawing`、`gallery`、`web-reader`、`web-search`、`workspace`）；[`packages/`](packages/) 下提供可安装聊天应用（`local-chat`、`discord`、`telegram`、`snowluma`）、线上生活/媒体应用（`bilibili`、`xiaohongshu`、`music`、`voice-tts`）与受控 MCP 桥接应用（`mcp-bridge`），也支持接入聊天与媒体之外的任意自定义应用；均通过 `apps install|upgrade|remove|packages`（或 `npm run app:install -- <id>`）管理，共享零特权差的 App SDK 契约、声明式 `provides`/`requires` 能力协议与最小权限清单 `permissions`。
+- **分层应用生态：** 平台中立内核预装 **5** 个系统单例应用（`drawing`、`gallery`、`web-reader`、`web-search`、`workspace`）；[`packages/`](packages/) 下提供可安装聊天应用（`local-chat`、`discord`、`telegram`、`snowluma`）、线上生活/媒体应用（`bilibili`、`xiaohongshu`、`music`、`voice-tts`）与受控 MCP 桥接应用（`mcp-bridge`），也支持接入聊天与媒体之外的任意自定义应用；均通过 `apps install|upgrade|remove|packages`（仓库内置包也可用 `npm run app:install -- <id>`）管理，共享零特权差的 App SDK 契约、声明式 `provides`/`requires` 能力协议与最小权限清单 `permissions`。
 - **隔离管理界面：** 社交发言与运行管理严格分离；提供实时 TUI、独立于主进程的 WebUI（含声明式只读应用视图、内核任务监控、应用健康诊断与生命快照备份摘要）与本地 CLI，统一管理应用与账号、主思考/复盘/压缩分离模型、会话策略、`backup`/`restore` 生命快照与记忆溯源清理。
 
 ## 工作原理
@@ -52,7 +52,7 @@
   <img src="docs/assets/architecture-zh-light.svg" alt="秋月 OS 架构图：应用层（用户态）、数字生命内核与管理外壳（控制面）" width="100%" />
 </picture>
 
-秋月 OS 由清晰隔离的三层构成（[ADR-0034](docs/adr/0034-digital-life-operating-system-architecture.md)）：**用户态应用层（Apps）**通过 App SDK 将外部世界与能力接入系统（`<instanceId>__<operation>` 命名空间、声明式 `provides`/`requires` 能力协议、最小权限 `permissions` 与静态只读 WebUI `views`），自定义应用也以同一方式接入；**数字生命内核**为唯一统一 Agent 提供连续感知、单一注意力调度、任务监控、长期记忆、配额、生命快照与动作回执；**管理外壳（控制面）**仅通过控制套接字和只读视图管理内核，既不把控制指令混入社交聊天，也绝不在 WebUI 中执行外部应用代码。
+秋月 OS 由清晰隔离的三层构成（[ADR-0034](docs/adr/0034-digital-life-operating-system-architecture.md)）：<strong>用户态应用层（Apps）</strong>通过 App SDK 将外部世界与能力接入系统（`<instanceId>__<operation>` 命名空间、声明式 `provides`/`requires` 能力协议、最小权限 `permissions` 与静态只读 WebUI `views`），自定义应用也以同一方式接入；**数字生命内核**为唯一统一 Agent 提供连续感知、单一注意力调度、任务监控、长期记忆、配额、生命快照与动作回执；<strong>管理外壳（控制面）</strong>仅通过控制套接字和只读视图管理内核，既不把控制指令混入社交聊天，也绝不在 WebUI 中执行外部应用代码。
 
 ## 认识秋月
 
@@ -63,7 +63,7 @@
     </td>
     <td valign="middle">
       <p><strong>秋月</strong>是本项目的看板娘与同名角色——一位活泼温暖的 15 岁虚拟女歌手，戴着金色弯月小桂花发卡与挂脖耳机、包上挂着笑脸小小笼包挂件，在各个接入的世界里共享同一份记忆与日常。她是这套操作系统最初为之构建的参考角色。</p>
-      <p><strong>居住在系统里的个体完全由你定义。</strong>秋月 OS 内核本身保持人设中立，仓库内置可直接改写的入门模板（<a href="persona.example.md"><code>persona.example.md</code></a> 与 <a href="persona.example.en.md"><code>persona.example.en.md</code></a>）；只需替换 <code>persona.md</code> 与 <code>identity.name</code>，即可托管任意属于你的数字生命。</p>
+      <p><strong>居住在系统里的个体完全由你定义。</strong>秋月 OS 内核本身保持人设中立，仓库内置可直接改写的入门模板（<a href="persona.example.md"><code>persona.example.md</code></a> 与 <a href="persona.example.en.md"><code>persona.example.en.md</code></a>）；只需替换 <code>persona.md</code> 与 <code>identity.name</code> 即可自定义角色身份与显示名，数据库与接入应用则在 <code>config.json</code> 中单独配置（见<a href="#快速开始">快速开始</a>）。</p>
     </td>
   </tr>
 </table>
