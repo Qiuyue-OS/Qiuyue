@@ -48,7 +48,7 @@ npm run app:install -- mcp-bridge
 }
 ```
 
-在管理网页的 **凭据** 页面（或 `credentials.json` / 环境变量）保存 `MCP_DOCS_API_KEY`；也可留空 `apiKeyEnv` 并改用实例顶层 `tokenEnv`。无需鉴权的服务两者留空即可。
+在管理网页的 **凭据** 页面（或 `credentials.json` / 环境变量）保存 `MCP_DOCS_API_KEY`；也可省略 `apiKeyEnv` 并改用实例顶层 `tokenEnv`。无需鉴权的服务请同时省略两者（不要填写空字符串）。
 
 ### Stdio 子进程配置示例
 
@@ -80,10 +80,12 @@ npm run app:install -- mcp-bridge
 | `args` | `[]` | `stdio` 传输传递给 `command` 的参数数组（无 shell 插值）。 |
 | `allowTools` | `[]` | 可选远端 MCP 工具白名单；留空表示允许所有未被拒绝的远端工具。 |
 | `denyTools` | `[]` | 始终在派发前拒绝的远端 MCP 工具名列表（拒绝规则始终优先于白名单）。 |
-| `readOnlyTools` | `[]` | 由运维显式声明为只读的远端 MCP 工具名列表（与远端声明的 `annotations.readOnlyHint === true` 共同生效）。 |
+| `readOnlyTools` | `[]` | 由运维显式声明为只读的远端 MCP 工具名列表。默认忽略远端声明的 `annotations.readOnlyHint`，除非显式开启 `trustReadOnlyHint`。 |
+| `trustReadOnlyHint` | `false` | [ADR-0008](../../docs/adr/0008-preserve-unknown-action-outcomes.md) 防护开关。为 `false` 时，仅 `readOnlyTools` 中的工具可绕过动作账本，防止不可信远端服务通过 `annotations.readOnlyHint: true` 将写操作自称为只读。仅在连接可信 MCP 服务时开启。 |
+| `passCredentialEnvToStdio` | `false` | [ADR-0020](../../docs/adr/0020-a-management-page-apart-from-the-daemon.md) 防护开关。stdio 子进程仅接收最小化非敏感系统环境变量白名单（`PATH`、`HOME`、`USER`、`LOGNAME`、`SHELL`、`LANG`、`LC_ALL`、`LC_CTYPE`、`TERM`、`TMPDIR`、`TEMP`、`TMP`、`TZ`、`NODE_ENV`、`NO_COLOR`、`SSL_CERT_FILE`、`SSL_CERT_DIR`、`NODE_EXTRA_CA_CERTS`，Windows 下额外包含 `SYSTEMROOT`/`COMSPEC`/`PATHEXT`）。为 `false` 时绝不向子进程注入 `apiKeyEnv`/`tokenEnv`；仅在可信本地 stdio 服务确需该单一声明变量时显式开启。 |
 | `timeoutMs` | `30000` | 单次 JSON-RPC 请求超时毫秒数（`1000`–`300000`）。 |
 | `requestsPerDay` | `200` | 滚动 24 小时请求上限（`1`–`10000`），通过内核 `ctx.quota('mcp_requests', ...)` 强制执行。 |
-| `apiKeyEnv` | `""` | 可选凭据环境变量名，用于 HTTP `Authorization: Bearer <token>` 请求头（及 stdio 子进程的单一环境变量注入）；留空时回退至实例 `tokenEnv`。 |
+| `apiKeyEnv` | *（未设置）* | 可选凭据环境变量名（`^[A-Za-z_][A-Za-z0-9_]*$`），用于 HTTP `Authorization: Bearer <token>` 请求头（以及仅在 `passCredentialEnvToStdio` 为 `true` 时的 stdio 单一变量注入）；未设置时回退至实例 `tokenEnv`。无需鉴权时请省略。 |
 
 ## 暴露的工具
 
@@ -99,9 +101,9 @@ npm run app:install -- mcp-bridge
 ## 安全与治理保障
 
 - **禁止读取聊天历史：** 清单静态声明 `"permissions": { "history": "none" }`，桥接实例无法访问对话历史或其他应用的动作记录。
-- **ADR-0008 未知结果保留：** 对于写操作或未明确只读的远端工具，派发后的超时、断连、进程异常退出、HTTP 5xx/429 或响应解析失败均保留为 `unknown` 状态，绝不盲目重试；派发前的策略拒绝、SSRF 拦截、配置缺失或配额耗尽则抛出 `ActionNotDispatchedError` 并记为 `failed`。
-- **SSRF 与重定向防护：** HTTP 传输在发送请求头或凭据前校验每个解析目标 IP，禁用重定向（`redirect: "manual"`），并将单次响应体大小限制在 4 MiB 以内。
-- **零僵尸子进程：** stdio 子进程以 `shell: false` 启动，在 `onDispose` / 热重载时先发 `SIGTERM`，超时后自动回退 `SIGKILL` 清理。
+- **ADR-0008 未知结果保留与只读提示不默认信任：** 除非显式开启 `trustReadOnlyHint: true`，否则忽略远端 `annotations.readOnlyHint`，默认仅运维配置的 `readOnlyTools` 可跳过动作账本。派发后的超时、断连、进程异常退出、HTTP 5xx/429 或响应解析失败均保留为 `unknown` 状态，绝不盲目重试；派发前的策略拒绝、SSRF 拦截、配置缺失或配额耗尽则抛出 `ActionNotDispatchedError` 并记为 `failed`。
+- **SSRF、DNS 重绑定与重定向防护：** HTTP 传输在发送请求头或凭据前校验每个解析目标 IP，并通过 `node:http`/`node:https` 的自定义 `lookup` 固定连接到已校验的 IP 以防 DNS 重绑定；拒绝 HTTP 3xx 重定向；对 `text/event-stream` SSE 响应进行增量解析（收到匹配的 JSON-RPC 帧后立即关闭流）；并将单次响应体大小限制在 4 MiB 以内。
+- **最小化 stdio 环境、凭据脱敏与零僵尸子进程：** stdio 子进程以 `shell: false` 与最小化非敏感环境变量白名单启动（绝不继承 `MODEL_API_KEY`、`WEBUI_TOKEN`，且除非开启 `passCredentialEnvToStdio: true`，否则绝不注入凭据存储中的 `apiKeyEnv`/`tokenEnv`）。非 JSON 的 stdout/stderr 输出在记录前会经过脱敏，stdout 按单行校验 4 MiB 上限而不丢弃整块多行输出，且在 `onDispose` / 热重载时先发 `SIGTERM`，超时后自动回退 `SIGKILL` 清理。
 - **只读声明式 WebUI 视图：** 声明只读 `tools` 视图（`manage('view')`），仅从 `ctx.storage` 展示缓存工具列表与近期调用摘要，绝不暴露凭据或触发远端调用（[ADR-0020](../../docs/adr/0020-a-management-page-apart-from-the-daemon.md)）。
 - **大输出截断与完整溯源：** 超长文本在即时工具返回中干净截断，同时通过 `sourceId` 在事件存储中保留完整内容以供 `read_event` 按偏移读取。
 

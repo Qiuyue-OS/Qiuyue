@@ -94,7 +94,7 @@
     {
       "name": "send",
       "category": "sharing",
-      "summary": "Send a saved voice:<uuid> clip to a Discord channel, Telegram chat, or QQ group/private chat.",
+      "summary": "Send a saved voice:<uuid> clip to any connected chat app supporting messaging.sendVoice.",
       "readOnly": false,
       "inputSchema": {
         "type": "object",
@@ -104,20 +104,23 @@
             "pattern": "^voice:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$",
             "description": "Saved voice:<uuid> ID from speak or library"
           },
+          "conversation": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256,
+            "description": "Canonical conversation reference (e.g. \"<platform>:<accountId>:<type>:<id>\") for any chat app providing messaging.sendVoice"
+          },
           "platform": {
             "type": "string",
-            "enum": [
-              "discord",
-              "telegram",
-              "qq"
-            ],
-            "description": "Optional platform disambiguator (discord, telegram, or qq)"
+            "minLength": 1,
+            "maxLength": 64,
+            "description": "Optional platform disambiguator (e.g. discord, telegram, qq, or another chat app platform)"
           },
           "instance": {
             "type": "string",
             "minLength": 1,
             "maxLength": 64,
-            "description": "Optional chat app instance ID when multiple instances on that platform are enabled"
+            "description": "Optional chat app instance ID when multiple instances can send voice"
           },
           "channel_id": {
             "type": "string",

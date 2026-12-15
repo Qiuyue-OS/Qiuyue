@@ -1,6 +1,8 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { lookup } from 'node:dns/promises';
+import { request as httpRequest, type ClientRequest, type IncomingMessage } from 'node:http';
+import { request as httpsRequest } from 'node:https';
 import { isIP } from 'node:net';
 import {
   ActionNotDispatchedError,
@@ -44,9 +46,11 @@ export interface McpBridgeSettings {
   allowTools: string[];
   denyTools: string[];
   readOnlyTools: string[];
+  trustReadOnlyHint: boolean;
+  passCredentialEnvToStdio: boolean;
   timeoutMs: number;
   requestsPerDay: number;
-  apiKeyEnv: string;
+  apiKeyEnv?: string;
 }
 
 export interface CachedMcpTool {
@@ -129,6 +133,27 @@ interface FormattedMcpContent {
 
 const DEFINITE_JSONRPC_FAILURE_CODES = new Set([-32700, -32600, -32601, -32602]);
 const DEFINITE_HTTP_FAILURE_STATUSES = new Set([400, 401, 403, 404, 405, 422]);
+const SAFE_STDIO_ENV_KEYS: readonly string[] = [
+  'PATH',
+  'HOME',
+  'USER',
+  'LOGNAME',
+  'SHELL',
+  'LANG',
+  'LC_ALL',
+  'LC_CTYPE',
+  'TERM',
+  'TMPDIR',
+  'TEMP',
+  'TMP',
+  'TZ',
+  'NODE_ENV',
+  'NO_COLOR',
+  'SSL_CERT_FILE',
+  'SSL_CERT_DIR',
+  'NODE_EXTRA_CA_CERTS',
+];
+const WINDOWS_STDIO_ENV_KEYS: readonly string[] = ['SYSTEMROOT', 'COMSPEC', 'PATHEXT'];
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -273,13 +298,19 @@ export function parseMcpEndpointUrl(endpoint: string): URL {
   return url;
 }
 
-/** Verify the MCP HTTP endpoint passes SSRF policy before dispatching any request or credential. */
-export async function assertSafeMcpEndpointUrl(
+export interface ResolvedMcpEndpoint {
+  url: URL;
+  address: string;
+  family: 4 | 6;
+}
+
+/** Resolve and verify the MCP HTTP endpoint against SSRF policy, returning a single pinned IP target to eliminate DNS rebinding. */
+export async function resolveSafeMcpEndpoint(
   endpoint: string,
   allowLocalEndpoint: boolean,
   signal?: AbortSignal,
   lookupHost: HostLookup = lookup,
-): Promise<URL> {
+): Promise<ResolvedMcpEndpoint> {
   const url = parseMcpEndpointUrl(endpoint);
   const host = url.hostname.replace(/^\[|\]$/g, '');
   if (signal?.aborted) {
@@ -289,10 +320,22 @@ export async function assertSafeMcpEndpointUrl(
   if (isIP(host)) {
     addresses = [{ address: host, family: isIP(host) }];
   } else {
+    let onAbort: (() => void) | undefined;
+    const aborted = signal
+      ? new Promise<never>((_resolve, reject) => {
+          onAbort = () => reject(new ActionNotDispatchedError('MCP request aborted before dispatch.'));
+          signal.addEventListener('abort', onAbort, { once: true });
+        })
+      : undefined;
     try {
-      addresses = await lookupHost(host, { all: true });
+      addresses = aborted
+        ? await Promise.race([lookupHost(host, { all: true }), aborted])
+        : await lookupHost(host, { all: true });
     } catch (error) {
+      if (isActionNotDispatched(error)) throw error;
       throw new ActionNotDispatchedError(`mcp-bridge endpoint host "${host}" could not be resolved: ${errorText(error)}`);
+    } finally {
+      if (signal && onAbort) signal.removeEventListener('abort', onAbort);
     }
   }
   if (signal?.aborted) {
@@ -301,6 +344,7 @@ export async function assertSafeMcpEndpointUrl(
   if (!addresses.length) {
     throw new ActionNotDispatchedError(`mcp-bridge endpoint host "${host}" resolved to no IP addresses.`);
   }
+  let pinned: { address: string; family: 4 | 6 } | undefined;
   for (const item of addresses) {
     if (isLinkLocalOrBlockedAlways(item.address)) {
       throw new ActionNotDispatchedError(
@@ -312,8 +356,25 @@ export async function assertSafeMcpEndpointUrl(
         'mcp-bridge endpoint resolves to a loopback or private network address; enable allowLocalEndpoint explicitly for local MCP servers.',
       );
     }
+    const detected = isIP(item.address);
+    const family = item.family === 4 || item.family === 6 ? item.family : detected;
+    if (family !== 4 && family !== 6) {
+      throw new ActionNotDispatchedError(`mcp-bridge endpoint host "${host}" resolved to an invalid IP address.`);
+    }
+    pinned ??= { address: item.address, family };
   }
-  return url;
+  return { url, address: pinned!.address, family: pinned!.family };
+}
+
+/** Verify the MCP HTTP endpoint passes SSRF policy before dispatching any request or credential. */
+export async function assertSafeMcpEndpointUrl(
+  endpoint: string,
+  allowLocalEndpoint: boolean,
+  signal?: AbortSignal,
+  lookupHost: HostLookup = lookup,
+): Promise<URL> {
+  const resolved = await resolveSafeMcpEndpoint(endpoint, allowLocalEndpoint, signal, lookupHost);
+  return resolved.url;
 }
 
 /** Resolve optional Bearer credential environment variable name (`settings.apiKeyEnv`, fallback to `ctx.tokenEnv`). */
@@ -323,13 +384,51 @@ export function resolveMcpCredentialEnv(ctx: Pick<AppContext, 'tokenEnv'>, apiKe
   return explicit ?? fallback;
 }
 
-/** Parse a Streamable HTTP `text/event-stream` response body to find the matching JSON-RPC 2.0 response frame. */
-export function parseSseJsonRpcResponse(body: string, expectedId: number): JsonRpcResponse {
-  const events = body.split(/\r?\n\r?\n/);
-  let matched: JsonRpcResponse | undefined;
-  let lastParseError: string | undefined;
+/** Incremental SSE (`text/event-stream`) parser returning the matching JSON-RPC 2.0 response frame as soon as its event terminates. */
+class SseJsonRpcParser {
+  private buffer = '';
+  private lastParseError: string | undefined;
+  private readonly decoder = new TextDecoder('utf-8');
 
-  for (const rawEvent of events) {
+  constructor(private readonly expectedId: number) {}
+
+  push(chunk: Uint8Array): JsonRpcResponse | undefined {
+    this.buffer += this.decoder.decode(chunk, { stream: true });
+    return this.drain(false);
+  }
+
+  finish(): JsonRpcResponse {
+    this.buffer += this.decoder.decode();
+    const matched = this.drain(true);
+    if (matched) return matched;
+    if (this.lastParseError) {
+      throw new Error(`Malformed JSON inside MCP SSE stream: ${this.lastParseError}`);
+    }
+    throw new Error(`MCP SSE stream ended without a JSON-RPC response for request id ${this.expectedId}.`);
+  }
+
+  private drain(flush: boolean): JsonRpcResponse | undefined {
+    const separator = /\r?\n\r?\n/g;
+    let cursor = 0;
+    let match: RegExpExecArray | null;
+    while ((match = separator.exec(this.buffer)) !== null) {
+      const rawEvent = this.buffer.slice(cursor, match.index);
+      cursor = match.index + match[0].length;
+      const parsed = this.parseEvent(rawEvent);
+      if (parsed) return parsed;
+    }
+    if (cursor > 0) {
+      this.buffer = this.buffer.slice(cursor);
+    }
+    if (flush && this.buffer) {
+      const rawEvent = this.buffer;
+      this.buffer = '';
+      return this.parseEvent(rawEvent);
+    }
+    return undefined;
+  }
+
+  private parseEvent(rawEvent: string): JsonRpcResponse | undefined {
     const dataLines: string[] = [];
     for (const line of rawEvent.split(/\r?\n/)) {
       if (!line || line.startsWith(':')) continue;
@@ -338,25 +437,25 @@ export function parseSseJsonRpcResponse(body: string, expectedId: number): JsonR
         dataLines.push(value.startsWith(' ') ? value.slice(1) : value);
       }
     }
-    if (!dataLines.length) continue;
+    if (!dataLines.length) return undefined;
     const payload = dataLines.join('\n').trim();
-    if (!payload || payload === '[DONE]') continue;
+    if (!payload || payload === '[DONE]') return undefined;
     try {
       const parsed = JSON.parse(payload) as unknown;
-      if (isPlainObject(parsed) && parsed.id === expectedId && ('result' in parsed || 'error' in parsed)) {
-        matched = parsed as JsonRpcResponse;
-        break;
+      if (isPlainObject(parsed) && parsed.id === this.expectedId && ('result' in parsed || 'error' in parsed)) {
+        return parsed as JsonRpcResponse;
       }
     } catch (error) {
-      lastParseError = errorText(error);
+      this.lastParseError = errorText(error);
     }
+    return undefined;
   }
+}
 
-  if (matched) return matched;
-  if (lastParseError) {
-    throw new Error(`Malformed JSON inside MCP SSE stream: ${lastParseError}`);
-  }
-  throw new Error(`MCP SSE stream ended without a JSON-RPC response for request id ${expectedId}.`);
+/** Parse a Streamable HTTP `text/event-stream` response body to find the matching JSON-RPC 2.0 response frame. */
+export function parseSseJsonRpcResponse(body: string, expectedId: number): JsonRpcResponse {
+  const parser = new SseJsonRpcParser(expectedId);
+  return parser.push(Buffer.from(body, 'utf8')) ?? parser.finish();
 }
 
 function scrubSecretValue(value: unknown, secret: string | undefined, depth = 0): unknown {
@@ -416,6 +515,8 @@ function normalizeSettings(raw: Readonly<Record<string, unknown>>): McpBridgeSet
       ? raw.requestsPerDay
       : 200;
 
+  const apiKeyEnv = typeof raw.apiKeyEnv === 'string' && raw.apiKeyEnv.trim() ? raw.apiKeyEnv.trim() : undefined;
+
   return {
     transport,
     endpoint: typeof raw.endpoint === 'string' ? raw.endpoint.trim() : '',
@@ -425,9 +526,11 @@ function normalizeSettings(raw: Readonly<Record<string, unknown>>): McpBridgeSet
     allowTools: strArray(raw.allowTools),
     denyTools: strArray(raw.denyTools),
     readOnlyTools: strArray(raw.readOnlyTools),
+    trustReadOnlyHint: raw.trustReadOnlyHint === true,
+    passCredentialEnvToStdio: raw.passCredentialEnvToStdio === true,
     timeoutMs,
     requestsPerDay,
-    apiKeyEnv: typeof raw.apiKeyEnv === 'string' ? raw.apiKeyEnv.trim() : '',
+    ...(apiKeyEnv !== undefined ? { apiKeyEnv } : {}),
   };
 }
 
@@ -452,7 +555,262 @@ interface McpRpcTransport {
   dispose(): Promise<void>;
 }
 
-/** Zero-dependency MCP Streamable HTTP JSON-RPC 2.0 transport with SSRF, redirect, size, and timeout guards. */
+interface HttpRpcResponse {
+  status: number;
+  header(name: string): string | undefined;
+  readText(maxBytes: number, signal: AbortSignal): Promise<string>;
+  readSse(expectedId: number, maxBytes: number, signal: AbortSignal): Promise<JsonRpcResponse>;
+  close(): Promise<void>;
+}
+
+function wrapIncomingMessage(req: ClientRequest, res: IncomingMessage): HttpRpcResponse {
+  res.pause();
+  let closed = false;
+  let ended = false;
+  let earlyClosed = false;
+  let intentionallyClosed = false;
+  let hasStreamError = false;
+  let streamError: unknown;
+
+  const closeSync = () => {
+    if (closed) return;
+    closed = true;
+    intentionallyClosed = true;
+    if (!res.destroyed) res.destroy();
+    if (!req.destroyed) req.destroy();
+  };
+
+  // Keep error/end/close listeners attached immediately so no microtask gap can drop events or leak unhandled 'error'.
+  res.on('error', err => {
+    if (intentionallyClosed) return;
+    hasStreamError = true;
+    streamError = err;
+  });
+  res.once('end', () => {
+    ended = true;
+  });
+  res.once('close', () => {
+    earlyClosed = true;
+  });
+
+  const consume = <T>(
+    signal: AbortSignal,
+    maxBytes: number,
+    onChunk: (chunk: Uint8Array) => T | undefined,
+    onEnd: () => T,
+  ): Promise<T> => new Promise<T>((resolve, reject) => {
+    if (signal.aborted) {
+      closeSync();
+      reject(new Error('MCP HTTP response stream timed out or aborted.'));
+      return;
+    }
+    if (hasStreamError) {
+      closeSync();
+      reject(streamError);
+      return;
+    }
+    if (ended) {
+      try {
+        resolve(onEnd());
+      } catch (err) {
+        reject(err);
+      }
+      return;
+    }
+    if (earlyClosed) {
+      reject(new Error('MCP HTTP response stream closed prematurely before completion.'));
+      return;
+    }
+
+    let settled = false;
+    let total = 0;
+
+    const cleanup = () => {
+      res.off('data', handleData);
+      res.off('end', handleEnd);
+      res.off('close', handleClose);
+      res.off('error', handleError);
+      signal.removeEventListener('abort', handleAbort);
+    };
+    const succeed = (value: T, keepAlive: boolean) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      if (!keepAlive) closeSync();
+      resolve(value);
+    };
+    const fail = (err: unknown) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      closeSync();
+      reject(err);
+    };
+    const handleAbort = () => {
+      fail(new Error('MCP HTTP response stream timed out or aborted.'));
+    };
+    const handleError = (err: unknown) => {
+      if (intentionallyClosed || settled) return;
+      fail(signal.aborted ? new Error('MCP HTTP response stream timed out or aborted.') : err);
+    };
+    const handleData = (rawChunk: Buffer | string) => {
+      if (settled) return;
+      const chunk = typeof rawChunk === 'string' ? Buffer.from(rawChunk, 'utf8') : rawChunk;
+      total += chunk.byteLength;
+      if (total > maxBytes) {
+        fail(new Error(`MCP HTTP response exceeded the ${maxBytes} byte safety limit.`));
+        return;
+      }
+      try {
+        const result = onChunk(chunk);
+        if (result !== undefined) {
+          succeed(result, false);
+        }
+      } catch (err) {
+        fail(err);
+      }
+    };
+    const handleEnd = () => {
+      ended = true;
+      if (settled) return;
+      try {
+        succeed(onEnd(), true);
+      } catch (err) {
+        fail(err);
+      }
+    };
+    const handleClose = () => {
+      if (settled || ended || intentionallyClosed) return;
+      fail(
+        signal.aborted
+          ? new Error('MCP HTTP response stream timed out or aborted.')
+          : new Error('MCP HTTP response stream closed prematurely before completion.'),
+      );
+    };
+
+    res.on('data', handleData);
+    res.once('end', handleEnd);
+    res.once('close', handleClose);
+    res.on('error', handleError);
+    signal.addEventListener('abort', handleAbort, { once: true });
+    res.resume();
+  });
+
+  return {
+    status: res.statusCode ?? 0,
+    header: name => {
+      const value = res.headers[name.toLowerCase()];
+      return Array.isArray(value) ? value.join(', ') : value;
+    },
+    readText: (maxBytes, signal) => {
+      const chunks: Uint8Array[] = [];
+      return consume(
+        signal,
+        maxBytes,
+        chunk => {
+          chunks.push(chunk);
+          return undefined;
+        },
+        () => Buffer.concat(chunks).toString('utf8'),
+      );
+    },
+    readSse: (expectedId, maxBytes, signal) => {
+      const parser = new SseJsonRpcParser(expectedId);
+      return consume(signal, maxBytes, chunk => parser.push(chunk), () => parser.finish());
+    },
+    close: async () => {
+      closeSync();
+    },
+  };
+}
+
+function wrapFetchResponse(response: Response): HttpRpcResponse {
+  let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+  const close = async () => {
+    if (reader) {
+      const active = reader;
+      reader = undefined;
+      await active.cancel().catch(() => {});
+      try {
+        active.releaseLock();
+      } catch {
+        // Reader lock already released.
+      }
+    } else {
+      await response.body?.cancel().catch(() => {});
+    }
+  };
+
+  const consume = async <T>(
+    signal: AbortSignal,
+    maxBytes: number,
+    onChunk: (chunk: Uint8Array) => T | undefined,
+    onEnd: () => T,
+  ): Promise<T> => {
+    if (signal.aborted) {
+      await close();
+      throw new Error('MCP HTTP response stream timed out or aborted.');
+    }
+    if (!response.body) {
+      return onEnd();
+    }
+    reader = response.body.getReader();
+    let total = 0;
+    let abortReject: ((err: Error) => void) | undefined;
+    const onAbort = () => {
+      void close();
+      abortReject?.(new Error('MCP HTTP response stream timed out or aborted.'));
+    };
+    const abortPromise = new Promise<never>((_resolve, reject) => {
+      abortReject = reject;
+      signal.addEventListener('abort', onAbort, { once: true });
+    });
+    abortPromise.catch(() => {});
+    try {
+      while (true) {
+        if (signal.aborted) {
+          throw new Error('MCP HTTP response stream timed out or aborted.');
+        }
+        const next = await Promise.race([reader.read(), abortPromise]);
+        if (next.done) break;
+        total += next.value.byteLength;
+        if (total > maxBytes) {
+          throw new Error(`MCP HTTP response exceeded the ${maxBytes} byte safety limit.`);
+        }
+        const matched = onChunk(next.value);
+        if (matched !== undefined) return matched;
+      }
+      return onEnd();
+    } finally {
+      signal.removeEventListener('abort', onAbort);
+      await close();
+    }
+  };
+
+  return {
+    status: response.status,
+    header: name => response.headers.get(name) ?? undefined,
+    readText: (maxBytes, signal) => {
+      const chunks: Uint8Array[] = [];
+      return consume(
+        signal,
+        maxBytes,
+        chunk => {
+          chunks.push(chunk);
+          return undefined;
+        },
+        () => Buffer.concat(chunks).toString('utf8'),
+      );
+    },
+    readSse: (expectedId, maxBytes, signal) => {
+      const parser = new SseJsonRpcParser(expectedId);
+      return consume(signal, maxBytes, chunk => parser.push(chunk), () => parser.finish());
+    },
+    close,
+  };
+}
+
+/** Zero-dependency MCP Streamable HTTP JSON-RPC 2.0 transport with pinned-IP SSRF, redirect, size, and timeout guards. */
 class McpHttpTransport implements McpRpcTransport {
   private nextId = 1;
   private generation = 0;
@@ -463,7 +821,7 @@ class McpHttpTransport implements McpRpcTransport {
     private readonly ctx: AppContext,
     private readonly settings: McpBridgeSettings,
     private readonly credentialEnv: string | undefined,
-    private readonly fetcher: typeof fetch = fetch,
+    private readonly fetcher: typeof fetch | undefined = undefined,
     private readonly lookupHost: HostLookup = lookup,
   ) {}
 
@@ -473,12 +831,53 @@ class McpHttpTransport implements McpRpcTransport {
     return value || undefined;
   }
 
+  private sendPinnedHttpRequest(
+    target: ResolvedMcpEndpoint,
+    headers: Record<string, string>,
+    body: Buffer,
+    signal: AbortSignal,
+  ): Promise<HttpRpcResponse> {
+    return new Promise<HttpRpcResponse>((resolve, reject) => {
+      let settled = false;
+      const req = (target.url.protocol === 'https:' ? httpsRequest : httpRequest)(
+        target.url,
+        {
+          method: 'POST',
+          headers: {
+            ...headers,
+            'Accept-Encoding': 'identity',
+            'Content-Length': String(body.byteLength),
+          },
+          signal,
+          lookup: (_hostname, lookupOptions, callback) => {
+            if (lookupOptions.all) callback(null, [{ address: target.address, family: target.family }]);
+            else callback(null, target.address, target.family);
+          },
+        },
+        res => {
+          if (settled) {
+            res.destroy();
+            return;
+          }
+          settled = true;
+          resolve(wrapIncomingMessage(req, res));
+        },
+      );
+      req.on('error', err => {
+        if (settled) return;
+        settled = true;
+        reject(err);
+      });
+      req.end(body);
+    });
+  }
+
   private async postJsonRpc(
     payload: JsonRpcRequest | JsonRpcNotification,
     signal: AbortSignal,
     expectResponse: boolean,
   ): Promise<unknown> {
-    const url = await assertSafeMcpEndpointUrl(
+    const target = await resolveSafeMcpEndpoint(
       this.settings.endpoint,
       this.settings.allowLocalEndpoint,
       signal,
@@ -502,33 +901,39 @@ class McpHttpTransport implements McpRpcTransport {
       signal,
       this.ctx.signal,
     ]);
+    const bodyText = JSON.stringify(payload);
 
-    let response: Response;
+    let response: HttpRpcResponse;
     try {
-      response = await this.fetcher(url.href, {
-        method: 'POST',
-        redirect: 'manual',
-        headers,
-        body: JSON.stringify(payload),
-        signal: timeoutSignal,
-      });
+      if (this.fetcher) {
+        const fetched = await this.fetcher(target.url.href, {
+          method: 'POST',
+          redirect: 'manual',
+          headers,
+          body: bodyText,
+          signal: timeoutSignal,
+        });
+        response = wrapFetchResponse(fetched);
+      } else {
+        response = await this.sendPinnedHttpRequest(target, headers, Buffer.from(bodyText, 'utf8'), timeoutSignal);
+      }
     } catch (error) {
       const msg = scrubSecret(errorText(error), secret);
       throw new Error(`MCP HTTP request failed after dispatch: ${msg}`);
     }
 
     if (response.status >= 300 && response.status < 400) {
-      await response.body?.cancel().catch(() => {});
+      await response.close();
       throw new Error(`MCP HTTP endpoint redirected (HTTP ${response.status}); redirects are disabled for SSRF and credential safety.`);
     }
 
-    const returnedSession = response.headers.get('mcp-session-id')?.trim();
+    const returnedSession = response.header('mcp-session-id')?.trim();
     if (returnedSession) {
       this.sessionId = returnedSession;
     }
 
-    if (!response.ok) {
-      const rawError = await this.readTextBounded(response, timeoutSignal, 32_768).catch(() => '');
+    if (response.status < 200 || response.status >= 300) {
+      const rawError = await response.readText(32_768, timeoutSignal).catch(() => '');
       const cleanError = scrubSecret(rawError.trim(), secret, 300);
       const hint = (response.status === 401 || response.status === 403) && this.credentialEnv
         ? ` (check credential ${this.credentialEnv})`
@@ -544,20 +949,29 @@ class McpHttpTransport implements McpRpcTransport {
     }
 
     if (!expectResponse || response.status === 202 || response.status === 204) {
-      await response.body?.cancel().catch(() => {});
+      await response.close();
       return undefined;
     }
 
-    const bodyText = await this.readTextBounded(response, timeoutSignal, MAX_RESPONSE_BYTES);
-    const contentType = (response.headers.get('content-type') ?? '').toLowerCase();
+    const contentType = (response.header('content-type') ?? '').toLowerCase();
     const requestId = (payload as JsonRpcRequest).id;
 
     let rpcResponse: JsonRpcResponse;
     if (contentType.includes('text/event-stream')) {
-      rpcResponse = parseSseJsonRpcResponse(bodyText, requestId);
-    } else {
       try {
-        rpcResponse = JSON.parse(bodyText) as JsonRpcResponse;
+        rpcResponse = await response.readSse(requestId, MAX_RESPONSE_BYTES, timeoutSignal);
+      } catch (error) {
+        throw new Error(scrubSecret(errorText(error), secret));
+      }
+    } else {
+      let responseBody: string;
+      try {
+        responseBody = await response.readText(MAX_RESPONSE_BYTES, timeoutSignal);
+      } catch (error) {
+        throw new Error(scrubSecret(errorText(error), secret));
+      }
+      try {
+        rpcResponse = JSON.parse(responseBody) as JsonRpcResponse;
       } catch (error) {
         throw new Error(`MCP HTTP endpoint returned invalid JSON: ${scrubSecret(errorText(error), secret)}`);
       }
@@ -568,31 +982,6 @@ class McpHttpTransport implements McpRpcTransport {
       this.protocolVersion = result.protocolVersion;
     }
     return result;
-  }
-
-  private async readTextBounded(response: Response, signal: AbortSignal, maxBytes: number): Promise<string> {
-    const reader = response.body?.getReader();
-    if (!reader) return '';
-    const chunks: Uint8Array[] = [];
-    let total = 0;
-    try {
-      while (true) {
-        if (signal.aborted) {
-          throw new Error('MCP HTTP response stream timed out or aborted.');
-        }
-        const next = await reader.read();
-        if (next.done) break;
-        total += next.value.byteLength;
-        if (total > maxBytes) {
-          throw new Error(`MCP HTTP response exceeded the ${maxBytes} byte safety limit.`);
-        }
-        chunks.push(next.value);
-      }
-    } finally {
-      await reader.cancel().catch(() => {});
-      reader.releaseLock();
-    }
-    return Buffer.concat(chunks).toString('utf8');
   }
 
   async request(method: string, params: Record<string, unknown> | undefined, signal: AbortSignal): Promise<unknown> {
@@ -648,6 +1037,8 @@ class McpStdioTransport implements McpRpcTransport {
   private starting: Promise<ChildProcessWithoutNullStreams> | undefined;
   private pending = new Map<number, PendingStdioRequest>();
   private stdoutBuffer = '';
+  private stdoutBufferBytes = 0;
+  private droppingOversizedStdoutLine = false;
   private stderrTail = '';
   private disposed = false;
 
@@ -664,8 +1055,19 @@ class McpStdioTransport implements McpRpcTransport {
   }
 
   private buildChildEnv(): NodeJS.ProcessEnv {
-    const env: NodeJS.ProcessEnv = { ...process.env };
-    if (this.credentialEnv) {
+    const env: NodeJS.ProcessEnv = {};
+    for (const key of SAFE_STDIO_ENV_KEYS) {
+      const value = process.env[key];
+      if (value !== undefined) env[key] = value;
+    }
+    if (process.platform === 'win32') {
+      for (const key of WINDOWS_STDIO_ENV_KEYS) {
+        const value = process.env[key];
+        if (value !== undefined) env[key] = value;
+      }
+    }
+    // ADR-0020: never export credential-store values to the child environment unless explicitly opted in.
+    if (this.settings.passCredentialEnvToStdio && this.credentialEnv) {
       const secret = this.readSecret();
       if (secret) env[this.credentialEnv] = secret;
     }
@@ -714,6 +1116,8 @@ class McpStdioTransport implements McpRpcTransport {
       }
 
       this.stdoutBuffer = '';
+      this.stdoutBufferBytes = 0;
+      this.droppingOversizedStdoutLine = false;
       this.stderrTail = '';
 
       proc.stdin.on('error', () => {
@@ -722,7 +1126,9 @@ class McpStdioTransport implements McpRpcTransport {
 
       proc.stderr.setEncoding('utf8');
       proc.stderr.on('data', (chunk: string) => {
-        this.stderrTail = (this.stderrTail + chunk).slice(-MAX_STDERR_CHARS);
+        const combined = this.stderrTail + chunk;
+        const scrubbed = scrubSecret(combined, this.readSecret(), combined.length + 1024);
+        this.stderrTail = scrubbed.slice(-MAX_STDERR_CHARS);
       });
 
       proc.stdout.setEncoding('utf8');
@@ -770,21 +1176,48 @@ class McpStdioTransport implements McpRpcTransport {
   }
 
   private handleStdoutChunk(proc: ChildProcessWithoutNullStreams, chunk: string): void {
-    this.stdoutBuffer += chunk;
-    if (Buffer.byteLength(this.stdoutBuffer, 'utf8') > MAX_RESPONSE_BYTES) {
-      this.stdoutBuffer = '';
-      this.ctx.log('warn', 'MCP stdio stdout line exceeded safety buffer limit and was dropped.');
-      return;
-    }
+    let cursor = 0;
+    while (cursor < chunk.length) {
+      const newlineIndex = chunk.indexOf('\n', cursor);
+      if (newlineIndex === -1) {
+        if (this.droppingOversizedStdoutLine) return;
+        const rest = chunk.slice(cursor);
+        const restBytes = Buffer.byteLength(rest, 'utf8');
+        if (this.stdoutBufferBytes + restBytes > MAX_RESPONSE_BYTES) {
+          this.stdoutBuffer = '';
+          this.stdoutBufferBytes = 0;
+          this.droppingOversizedStdoutLine = true;
+          this.ctx.log('warn', 'MCP stdio stdout line exceeded safety buffer limit and was dropped.');
+          return;
+        }
+        this.stdoutBuffer += rest;
+        this.stdoutBufferBytes += restBytes;
+        return;
+      }
 
-    let newlineIndex = this.stdoutBuffer.indexOf('\n');
-    while (newlineIndex !== -1) {
-      const rawLine = this.stdoutBuffer.slice(0, newlineIndex).replace(/\r$/, '').trim();
-      this.stdoutBuffer = this.stdoutBuffer.slice(newlineIndex + 1);
+      const segment = chunk.slice(cursor, newlineIndex);
+      cursor = newlineIndex + 1;
+
+      if (this.droppingOversizedStdoutLine) {
+        this.droppingOversizedStdoutLine = false;
+        continue;
+      }
+
+      const segmentBytes = Buffer.byteLength(segment, 'utf8');
+      if (this.stdoutBufferBytes + segmentBytes > MAX_RESPONSE_BYTES) {
+        this.stdoutBuffer = '';
+        this.stdoutBufferBytes = 0;
+        this.ctx.log('warn', 'MCP stdio stdout line exceeded safety buffer limit and was dropped.');
+        continue;
+      }
+
+      const combined = this.stdoutBuffer ? this.stdoutBuffer + segment : segment;
+      this.stdoutBuffer = '';
+      this.stdoutBufferBytes = 0;
+      const rawLine = combined.replace(/\r$/, '').trim();
       if (rawLine) {
         this.handleLine(proc, rawLine);
       }
-      newlineIndex = this.stdoutBuffer.indexOf('\n');
     }
   }
 
@@ -793,7 +1226,7 @@ class McpStdioTransport implements McpRpcTransport {
     try {
       parsed = JSON.parse(line);
     } catch {
-      this.ctx.log('warn', `Ignored non-JSON stdout line from MCP stdio server: ${line.slice(0, 160)}`);
+      this.ctx.log('warn', `Ignored non-JSON stdout line from MCP stdio server: ${scrubSecret(line, this.readSecret(), 160)}`);
       return;
     }
     if (!isPlainObject(parsed)) return;
@@ -1491,9 +1924,14 @@ export class McpBridgeService {
     }
   }
 
-  /** Whether a remote MCP tool is confirmed read-only via operator `readOnlyTools` or cached `annotations.readOnlyHint === true`. */
+  private isCachedToolReadOnly(tool: CachedMcpTool): boolean {
+    return this.readOnlySet.has(tool.name) || (this.settings.trustReadOnlyHint && tool.readOnlyHint);
+  }
+
+  /** Whether a remote MCP tool is confirmed read-only via operator `readOnlyTools` (or cached `annotations.readOnlyHint === true` only when `trustReadOnlyHint` is enabled). */
   isRemoteToolReadOnly(name: string): boolean {
     if (this.readOnlySet.has(name)) return true;
+    if (!this.settings.trustReadOnlyHint) return false;
     const cached = this.getCachedToolsState();
     const found = cached?.tools.find(item => item.name === name);
     return found?.readOnlyHint === true;
@@ -1571,7 +2009,7 @@ export class McpBridgeService {
       .map(tool => ({
         name: tool.name,
         description: tool.description,
-        readOnly: tool.readOnlyHint || this.readOnlySet.has(tool.name),
+        readOnly: this.isCachedToolReadOnly(tool),
         inputSchema: tool.inputSchema,
       }));
 
@@ -1824,7 +2262,7 @@ export class McpBridgeService {
       .map(tool => ({
         name: tool.name,
         description: tool.description,
-        readOnly: tool.readOnlyHint || this.readOnlySet.has(tool.name),
+        readOnly: this.isCachedToolReadOnly(tool),
       }));
 
     const recentCalls = this.getRecentCalls();
@@ -1917,7 +2355,7 @@ export function setup(ctx: AppContext, options?: McpBridgeServiceOptions) {
     readOnly: false,
     experienceKind: 'mcp_call',
     description:
-      `Invoke a permitted remote MCP tool by name and JSON arguments. Confirmed read-only tools record provenance via mcp_read; mutating or unannotated tools run through the OS action ledger under ADR-0008 unknown-outcome guarantees (do not blindly retry unknown outcomes).`,
+      `Invoke a permitted remote MCP tool by name and JSON arguments. Operator-declared read-only tools (and tools with annotations.readOnlyHint when trustReadOnlyHint is enabled) record provenance via mcp_read; all other tools run through the OS action ledger under ADR-0008 unknown-outcome guarantees (do not blindly retry unknown outcomes).`,
     parameters: {
       type: 'object',
       properties: {
@@ -1984,7 +2422,7 @@ export function setup(ctx: AppContext, options?: McpBridgeServiceOptions) {
     activity: `Use bridged MCP tools and resources (${ctx.instanceId})`,
     tools: ['list_tools', 'call_tool', 'list_resources', 'read_resource'],
     instructions:
-      `Inspect available remote MCP tools with ${toolRef('list_tools')} before calling ${toolRef('call_tool')}. Mutating or unannotated remote tools run through the OS action ledger: if an outcome is unknown, verify remote state before repeating the action.`,
+      `Inspect available remote MCP tools with ${toolRef('list_tools')} before calling ${toolRef('call_tool')}. Remote tools not marked read-only run through the OS action ledger: if an outcome is unknown, verify remote state before repeating the action.`,
   });
 
   ctx.manage?.('view', args => service.view(args ?? {}));

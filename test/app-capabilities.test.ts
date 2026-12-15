@@ -5,6 +5,7 @@ import { once } from 'node:events';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import { WebSocketServer, type WebSocket as WsSocket } from 'ws';
 import {
@@ -21,6 +22,7 @@ import {
 } from '../src/app-sdk.js';
 import {
   VALID_APP_CATEGORIES,
+  loadAppManifestFromDir,
   matchesNetworkPermission,
   validateAppManifest,
 } from '../src/app-manifest.js';
@@ -32,7 +34,6 @@ import { createTools } from '../src/tools.js';
 import { ToolRuntime, type ThoughtContext } from '../src/tool-runtime.js';
 import { createDiscordRegistration, DISCORD_MANIFEST } from '../packages/discord/index.js';
 import { createTelegramRegistration, TELEGRAM_MANIFEST } from '../packages/telegram/index.js';
-import { createSnowlumaRegistration, SNOWLUMA_MANIFEST } from '../packages/snowluma/index.js';
 import {
   asToolsHost,
   installPackagedApp,
@@ -283,9 +284,13 @@ test('AppManifest validates all 8 OS categories, provides/requires, permissions,
     registry.findByCapability('messaging.sendVoice').map(e => e.id).sort(),
     ['discord', 'snowluma', 'telegram'],
   );
+  const snowlumaManifest = loadAppManifestFromDir(
+    fileURLToPath(new URL('../packages/snowluma/', import.meta.url)),
+    'snowluma',
+  );
   assert.deepEqual(DISCORD_MANIFEST.provides, ['messaging.sendText', 'messaging.sendLink', 'messaging.sendMedia', 'messaging.sendVoice']);
   assert.deepEqual(TELEGRAM_MANIFEST.provides, ['messaging.sendText', 'messaging.sendLink', 'messaging.sendMedia', 'messaging.sendVoice']);
-  assert.deepEqual(SNOWLUMA_MANIFEST.provides, ['messaging.sendText', 'messaging.sendLink', 'messaging.sendMedia', 'messaging.sendVoice']);
+  assert.deepEqual(snowlumaManifest.provides, ['messaging.sendText', 'messaging.sendLink', 'messaging.sendMedia', 'messaging.sendVoice']);
 
   for (const id of ['bilibili', 'xiaohongshu', 'music']) {
     const entry = registry.get(id)!;
@@ -527,10 +532,11 @@ test('providers() filters out disabled instances and capability handlers rejecte
 });
 
 // ============================================================================
-// 3. First-party chat apps (Discord, Telegram, SnowLuma) capability registration
+// 3. First-party chat apps (Discord, Telegram) capability registration
+//    (SnowLuma runtime capability coverage lives in packages/snowluma/test/app-snowluma.test.ts)
 // ============================================================================
 
-test('Discord, Telegram, and SnowLuma register messaging capabilities supporting both canonical conversation refs and legacy targets', async t => {
+test('Discord and Telegram register messaging capabilities supporting both canonical conversation refs and legacy targets', async t => {
   const dir = makeTempDir(t, 'qiuyue-chat-caps-');
   const store = new Store(':memory:');
   t.after(() => store.close());
@@ -552,17 +558,6 @@ test('Discord, Telegram, and SnowLuma register messaging capabilities supporting
       if (method === 'getWebhookInfo') return new Response(JSON.stringify({ ok: true, result: { url: '' } }), { headers: { 'content-type': 'application/json' } });
       return new Response(JSON.stringify({ ok: true, result: { message_id: 700 + tgCalls.length, chat: { id: -100123, type: 'supergroup' } } }), { headers: { 'content-type': 'application/json' } });
     }) as typeof fetch,
-  });
-
-  const qqCalls: { operation: string; args: Record<string, unknown> }[] = [];
-  const snowlumaReg = createSnowlumaRegistration({
-    store,
-    social: {
-      async execute(operation, args) {
-        qqCalls.push({ operation, args });
-        return { message_id: 800 + qqCalls.length };
-      },
-    },
   });
 
   const callerDef = defineApp({
@@ -601,17 +596,10 @@ test('Discord, Telegram, and SnowLuma register messaging capabilities supporting
         tokenEnv: 'TG_TOKEN',
         settings: { receive: 'manual' },
       },
-      qq_main: {
-        app: 'snowluma',
-        enabled: true,
-        accountId: '1000000001',
-        settings: { features: { stickers: false, faces: false, qzoneShare: false } },
-      },
       'cap-caller': { app: 'cap-caller', enabled: true },
     },
   });
 
-  // Skip SnowLuma live test only if local snowluma catalog is absent; test Discord + Telegram regardless.
   const DISCORD_ID = '1234567890123456789';
   const DISCORD_TOKEN = 'DISCORD_CAP_TEST_TOKEN';
   const discordPosts: { path: string; contentType: string; body: string }[] = [];
@@ -670,14 +658,11 @@ test('Discord, Telegram, and SnowLuma register messaging capabilities supporting
     },
   };
 
-  const hasSnowlumaCatalog = Boolean(snowlumaReg.catalog());
   const builtins: BuiltinAppRegistration[] = [
     tgReg,
     createDiscordRegistration({ connectTimeoutMs: 5000 }),
     { manifest: { id: 'cap-caller', apiVersion: 3 }, definition: callerDef },
   ];
-  if (hasSnowlumaCatalog) builtins.push(snowlumaReg);
-  else delete cfg.apps.qq_main;
 
   const registry = new AppRegistry({ builtins });
   const host = new AppHost();
@@ -737,31 +722,6 @@ test('Discord, Telegram, and SnowLuma register messaging capabilities supporting
   }));
   assert.equal(tgLink.outcome.status, 'success');
   assert.deepEqual(tgCalls.at(-1), { method: 'sendMessage', body: { chat_id: -100123, text: 'Example\nhttps://example.com' } });
-
-  if (hasSnowlumaCatalog) {
-    // SnowLuma via canonical conversation ref
-    const qqLink = parseJsonToolResult(await invokeTool.execute('q1', {
-      instance: 'qq_main',
-      capability: 'messaging.sendLink',
-      payload: { conversation: 'qq:1000000001:group:555', url: 'https://example.com/v' },
-    }));
-    assert.equal(qqLink.outcome.status, 'success');
-    assert.deepEqual(qqCalls.at(-1), {
-      operation: 'send_group_msg',
-      args: { group_id: 555, message: [{ type: 'text', data: { text: 'https://example.com/v' } }] },
-    });
-
-    // SnowLuma via legacy user_id for voice
-    const qqVoice = parseJsonToolResult(await invokeTool.execute('q2', {
-      instance: 'qq_main',
-      capability: 'messaging.sendVoice',
-      payload: { user_id: 777, mediaRef: 'sample:voice' },
-    }));
-    assert.equal(qqVoice.outcome.status, 'success');
-    assert.equal(qqCalls.at(-1)!.operation, 'send_private_msg');
-    assert.equal(qqCalls.at(-1)!.args.user_id, 777);
-    assert.match(String((qqCalls.at(-1)!.args.message as any)[0].data.file), /^base64:\/\//);
-  }
 });
 
 // ============================================================================

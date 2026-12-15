@@ -37,9 +37,10 @@
     "allowTools": [],
     "denyTools": [],
     "readOnlyTools": [],
+    "trustReadOnlyHint": false,
+    "passCredentialEnvToStdio": false,
     "timeoutMs": 30000,
-    "requestsPerDay": 200,
-    "apiKeyEnv": ""
+    "requestsPerDay": 200
   },
   "configSchema": {
     "type": "object",
@@ -120,7 +121,17 @@
           "maxLength": 256
         },
         "title": "Operator-declared read-only remote tools",
-        "description": "Remote MCP tool names explicitly declared read-only by the operator, in addition to tools advertising MCP annotations.readOnlyHint = true."
+        "description": "Remote MCP tool names explicitly declared read-only by the operator. Remote annotations.readOnlyHint is ignored by default unless trustReadOnlyHint is enabled."
+      },
+      "trustReadOnlyHint": {
+        "type": "boolean",
+        "title": "Trust remote annotations.readOnlyHint",
+        "description": "Off by default (ADR-0008). When false, only tools listed in readOnlyTools bypass the OS action ledger; remote server annotations.readOnlyHint = true is ignored so untrusted servers cannot self-certify mutating tools as read-only. Enable only for trusted MCP servers."
+      },
+      "passCredentialEnvToStdio": {
+        "type": "boolean",
+        "title": "Forward declared credential env to stdio subprocess",
+        "description": "Off by default (ADR-0020). Stdio subprocesses receive only a minimal non-secret environment allowlist and never receive apiKeyEnv/tokenEnv from the credential store unless this option is explicitly enabled for a trusted local stdio server."
       },
       "timeoutMs": {
         "type": "integer",
@@ -138,10 +149,10 @@
       },
       "apiKeyEnv": {
         "type": "string",
-        "pattern": "^(?:|[A-Za-z_][A-Za-z0-9_]*)$",
+        "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
         "credential": true,
-        "title": "MCP Bearer credential name",
-        "description": "Optional credential environment variable name for HTTP Authorization: Bearer headers (falls back to instance tokenEnv; leave empty for unauthenticated servers)."
+        "title": "MCP credential name",
+        "description": "Optional credential environment variable name for HTTP Authorization: Bearer headers (falls back to instance tokenEnv; leave unset for unauthenticated servers). For stdio subprocesses, forwarded only when passCredentialEnvToStdio is true."
       }
     },
     "required": [
@@ -153,9 +164,10 @@
       "allowTools",
       "denyTools",
       "readOnlyTools",
+      "trustReadOnlyHint",
+      "passCredentialEnvToStdio",
       "timeoutMs",
-      "requestsPerDay",
-      "apiKeyEnv"
+      "requestsPerDay"
     ],
     "additionalProperties": false
   }

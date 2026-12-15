@@ -151,7 +151,7 @@
     {
       "name": "share",
       "category": "sharing",
-      "summary": "Share a Bilibili video into a Discord channel, Telegram chat, or QQ chat (canonical link, or signed mini-app card on QQ when supported).",
+      "summary": "Share a Bilibili video into any connected chat app supporting messaging.sendLink (canonical link, or signed mini-app card on QQ when supported).",
       "readOnly": false,
       "inputSchema": {
         "type": "object",
@@ -162,14 +162,17 @@
             "maxLength": 2000,
             "description": "Bilibili BV/av ID, video URL, or b23.tv link"
           },
+          "conversation": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256,
+            "description": "Canonical conversation reference (e.g. \"<platform>:<accountId>:<type>:<id>\") for any chat app providing messaging.sendLink"
+          },
           "platform": {
             "type": "string",
-            "enum": [
-              "discord",
-              "telegram",
-              "qq"
-            ],
-            "description": "Optional platform disambiguator (discord, telegram, or qq)"
+            "minLength": 1,
+            "maxLength": 64,
+            "description": "Optional platform disambiguator (e.g. discord, telegram, qq, or another chat app platform)"
           },
           "channel_id": {
             "type": "string",

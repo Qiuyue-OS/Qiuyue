@@ -48,7 +48,7 @@ Pass `--dir <path>` if your `config.json` uses a custom `appsDirectory`.
 }
 ```
 
-Save `MCP_DOCS_API_KEY` on the WebUI **Credentials** page (or in `credentials.json` / environment variables), or omit `apiKeyEnv` and set instance-level `tokenEnv`. Leave both empty for unauthenticated servers.
+Save `MCP_DOCS_API_KEY` on the WebUI **Credentials** page (or in `credentials.json` / environment variables), or omit `apiKeyEnv` and set instance-level `tokenEnv`. Omit both for unauthenticated servers (do not pass an empty string).
 
 ### Stdio subprocess example
 
@@ -80,10 +80,12 @@ Save `MCP_DOCS_API_KEY` on the WebUI **Credentials** page (or in `credentials.js
 | `args` | `[]` | Argument string array passed directly to `command` when `transport` is `"stdio"`. |
 | `allowTools` | `[]` | Optional allowlist of remote MCP tool names. Empty allows all non-denied remote tools. |
 | `denyTools` | `[]` | Remote MCP tool names always refused before dispatch (`denyTools` always wins over `allowTools`). |
-| `readOnlyTools` | `[]` | Remote MCP tool names explicitly declared read-only by the operator, in addition to tools advertising `annotations.readOnlyHint === true`. |
+| `readOnlyTools` | `[]` | Remote MCP tool names explicitly declared read-only by the operator. Remote `annotations.readOnlyHint` is ignored by default unless `trustReadOnlyHint` is enabled. |
+| `trustReadOnlyHint` | `false` | [ADR-0008](../../docs/adr/0008-preserve-unknown-action-outcomes.md) safeguard. When `false`, only tools listed in `readOnlyTools` bypass the OS action ledger, so untrusted remote servers cannot self-certify mutating tools as read-only via `annotations.readOnlyHint: true`. Enable only for trusted MCP servers. |
+| `passCredentialEnvToStdio` | `false` | [ADR-0020](../../docs/adr/0020-a-management-page-apart-from-the-daemon.md) safeguard. Stdio subprocesses receive only a minimal allowlist of non-secret system environment variables (`PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, `LANG`, `LC_ALL`, `LC_CTYPE`, `TERM`, `TMPDIR`, `TEMP`, `TMP`, `TZ`, `NODE_ENV`, `NO_COLOR`, `SSL_CERT_FILE`, `SSL_CERT_DIR`, `NODE_EXTRA_CA_CERTS`, plus `SYSTEMROOT`/`COMSPEC`/`PATHEXT` on Windows). When `false`, `apiKeyEnv`/`tokenEnv` is never injected into stdio subprocesses; enable only when a trusted local stdio server requires that single declared variable. |
 | `timeoutMs` | `30000` | Per-request timeout in milliseconds (`1000`–`300000`). |
 | `requestsPerDay` | `200` | Rolling 24-hour request cap (`1`–`10000`) enforced through kernel `ctx.quota('mcp_requests', ...)`. |
-| `apiKeyEnv` | `""` | Optional credential variable name for `Authorization: Bearer <token>` on HTTP (and scoped single-variable env injection for stdio); falls back to instance `tokenEnv`. |
+| `apiKeyEnv` | *(unset)* | Optional credential variable name (`^[A-Za-z_][A-Za-z0-9_]*$`) for `Authorization: Bearer <token>` on HTTP (and single-variable env injection for stdio only when `passCredentialEnvToStdio` is `true`); falls back to instance `tokenEnv`. Omit when unauthenticated. |
 
 ## Exposed Tools
 
@@ -99,9 +101,9 @@ Every instance exposes 4 namespaced operations (`<instanceId>__<op>`):
 ## Security & Governance Guarantees
 
 - **Zero chat history access:** Manifest declares `"permissions": { "history": "none" }`, so the bridge cannot read conversation history or other apps' actions.
-- **ADR-0008 unknown-outcome preservation:** For mutating or unannotated remote tools, timeouts, disconnects, process crashes, HTTP 5xx/429 responses, or malformed responses after dispatch stay `unknown` in the shared action ledger and are never blindly retried. Pre-dispatch policy refusals, SSRF rejections, missing config, and quota exhaustion throw `ActionNotDispatchedError` and record `failed`.
-- **SSRF & redirect defense:** HTTP transport validates every target address before sending headers or credentials, blocks redirects (`redirect: "manual"`), and caps response size at 4 MiB.
-- **No leaked subprocesses:** Stdio servers spawn with `shell: false` and terminate cleanly on `onDispose` / hot reload (`SIGTERM` with `SIGKILL` fallback).
+- **ADR-0008 unknown-outcome preservation & untrusted hints:** Remote `annotations.readOnlyHint` is ignored unless `trustReadOnlyHint: true`, so only operator-approved `readOnlyTools` bypass the action ledger by default. Timeouts, disconnects, process crashes, HTTP 5xx/429 responses, or malformed responses after dispatch stay `unknown` in the shared action ledger and are never blindly retried. Pre-dispatch policy refusals, SSRF rejections, missing config, and quota exhaustion throw `ActionNotDispatchedError` and record `failed`.
+- **SSRF, DNS-rebinding & redirect defense:** HTTP transport validates every resolved IP before sending headers or credentials, connects via `node:http`/`node:https` with a custom `lookup` pinned to the verified IP to prevent DNS rebinding, refuses HTTP 3xx redirects, parses `text/event-stream` SSE responses incrementally (closing the stream immediately once the matching JSON-RPC frame arrives), and caps response size at 4 MiB.
+- **Minimal stdio environment, secret scrubbing & clean disposal:** Stdio servers spawn with `shell: false` and a minimal non-secret environment allowlist (never inheriting `MODEL_API_KEY`, `WEBUI_TOKEN`, or credential-file secrets unless `passCredentialEnvToStdio: true` is set for the single declared credential). Non-JSON stdout/stderr output is scrubbed before logging, stdout framing enforces the 4 MiB cap per line rather than per chunk, and child processes terminate cleanly on `onDispose` / hot reload (`SIGTERM` with `SIGKILL` fallback).
 - **Safe WebUI view:** Declares the read-only `tools` view (`manage('view')`) showing cached remote tools and recent call summaries from `ctx.storage`—never secrets or live remote calls ([ADR-0020](../../docs/adr/0020-a-management-page-apart-from-the-daemon.md)).
 - **Bounded outputs with full provenance:** Oversized text outputs truncate cleanly in tool responses while retaining full recorded content under `sourceId` for `read_event`.
 

@@ -61,6 +61,7 @@ export const SNOWLUMA_MANIFEST: AppManifest = {
       tokenOptional: true,
     },
   },
+  provides: ['messaging.sendText', 'messaging.sendLink', 'messaging.sendMedia', 'messaging.sendVoice'],
   defaults: {
     url: DEFAULT_SNOWLUMA_SETTINGS.url,
     groups: [...DEFAULT_SNOWLUMA_SETTINGS.groups],

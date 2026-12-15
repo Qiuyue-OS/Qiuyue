@@ -17,6 +17,7 @@ import {
 } from '../../../src/app-manifest.js';
 import { loadExternalAppModule } from '../../../src/app-loader.js';
 import { AppRegistry } from '../../../src/app-registry.js';
+import { defineApp, type ResolvedMedia } from '../../../src/app-sdk.js';
 import { AppHost } from '../../../src/app-host.js';
 import { AppManager, type AppsRuntimeConfig } from '../../../src/app-manager.js';
 import { projectActionDisplay, projectEventDisplay } from '../../../src/display-message.js';
@@ -236,6 +237,12 @@ test('SNOWLUMA_MANIFEST declares valid SDK v3 traits, QQ accountIdPattern, defau
   });
   assert.equal(validated.defaultInstancePrefix, 'qq');
   assert.deepEqual(validated.extraOperations, ['read_chat_file', 'search_stickers', 'view_face', 'share_qzone_post']);
+  assert.deepEqual(validated.provides, ['messaging.sendText', 'messaging.sendLink', 'messaging.sendMedia', 'messaging.sendVoice']);
+  const staticManifest = validateAppManifest(
+    JSON.parse(readFileSync(new URL('../app.json', import.meta.url), 'utf8')),
+    'snowluma',
+  );
+  assert.deepEqual(validated.provides, staticManifest.provides);
 
   // Valid QQ account IDs (5 to 16 digits) pass; malformed IDs fail.
   assert.equal(validateAccountId('10000', traits.account!), '10000');
@@ -1945,4 +1952,142 @@ test('buildSnowlumaApp fails loudly when the local catalog is missing unless all
     else process.env.QIUYUE_SNOWLUMA_CATALOG = previous;
     rmSync(tempRoot, { recursive: true, force: true });
   }
+});
+
+test('snowluma registers messaging capabilities supporting both canonical conversation refs and legacy targets', async t => {
+  const byteRate = 32_000;
+  const sampleWav = Buffer.alloc(44 + byteRate);
+  sampleWav.write('RIFF', 0, 'latin1');
+  sampleWav.writeUInt32LE(36 + byteRate, 4);
+  sampleWav.write('WAVE', 8, 'latin1');
+  sampleWav.write('fmt ', 12, 'latin1');
+  sampleWav.writeUInt32LE(16, 16);
+  sampleWav.writeUInt16LE(1, 20);
+  sampleWav.writeUInt16LE(1, 22);
+  sampleWav.writeUInt32LE(16_000, 24);
+  sampleWav.writeUInt32LE(byteRate, 28);
+  sampleWav.writeUInt16LE(2, 32);
+  sampleWav.writeUInt16LE(16, 34);
+  sampleWav.write('data', 36, 'latin1');
+  sampleWav.writeUInt32LE(byteRate, 40);
+
+  const dir = mkdtempSync(join(tmpdir(), 'qiuyue-snowluma-caps-'));
+  const store = new Store(':memory:');
+  t.after(() => {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  const qqCalls: { operation: string; args: Record<string, unknown> }[] = [];
+  const snowlumaReg = createSnowlumaRegistration({
+    store,
+    social: {
+      async execute(operation, args) {
+        qqCalls.push({ operation, args });
+        return { message_id: 800 + qqCalls.length };
+      },
+    },
+  });
+  const callerDef = defineApp({
+    id: 'cap-caller',
+    apiVersion: 3,
+    setup(ctx) {
+      ctx.resolveMedia(ref => (ref === 'sample:voice'
+        ? { data: sampleWav, mimeType: 'audio/wav', filename: 'sample.wav' } satisfies ResolvedMedia
+        : undefined));
+      ctx.tool({
+        name: 'invoke',
+        description: 'Invoke a peer capability',
+        parameters: {
+          type: 'object',
+          properties: {
+            instance: { type: 'string' },
+            capability: { type: 'string' },
+            payload: { type: 'object' },
+          },
+          required: ['instance', 'capability', 'payload'],
+        },
+        execute: (args: { instance: string; capability: string; payload: Record<string, unknown> }, call) =>
+          call.apps.invokeCapability!(args.instance, args.capability, args.payload),
+      });
+    },
+  });
+
+  const registry = new AppRegistry({
+    builtins: [
+      snowlumaReg,
+      { manifest: { id: 'cap-caller', apiVersion: 3 }, definition: callerDef },
+    ],
+  });
+  const host = new AppHost();
+  const runtimeCfg: AppsRuntimeConfig = {
+    appsDirectory: join(dir, 'apps'),
+    appsDataDirectory: join(dir, 'data'),
+    appReloadTimeoutMs: 15_000,
+    apps: {
+      qq_main: {
+        app: 'snowluma',
+        enabled: true,
+        accountId: '1000000001',
+        settings: { features: { stickers: false, faces: false, qzoneShare: false } },
+      },
+      'cap-caller': { app: 'cap-caller', enabled: true },
+    },
+  };
+  const manager = new AppManager({ config: runtimeCfg, registry, host, store });
+  await manager.start();
+  t.after(() => manager.stop());
+
+  for (const cap of ['messaging.sendText', 'messaging.sendLink', 'messaging.sendMedia', 'messaging.sendVoice']) {
+    assert.ok(host.listCapabilityProviders(cap).some(p => p.instanceId === 'qq_main'), `expected qq_main to provide ${cap}`);
+  }
+
+  const baseCfg = makeBaseConfig();
+  baseCfg.apps = {};
+  const thought: ThoughtContext = {
+    generation: store.settings().generation,
+    sources: new Set(),
+    triggers: new Set(),
+    lifeOnly: false,
+    reviewing: false,
+  };
+  const runtime = new ToolRuntime(baseCfg, store, () => thought, host);
+  const invokeTool = host.bind(runtime)([]).find(item => item.name === 'invoke')!;
+  const parse = (res: { content: { type: string; text?: string }[] }) =>
+    JSON.parse(res.content.find(block => block.type === 'text')?.text ?? '{}');
+
+  // Canonical conversation ref for messaging.sendLink
+  const qqLink = parse(await invokeTool.execute('q1', {
+    instance: 'qq_main',
+    capability: 'messaging.sendLink',
+    payload: { conversation: 'qq:1000000001:group:555', url: 'https://example.com/v' },
+  }));
+  assert.equal(qqLink.outcome.status, 'success');
+  assert.deepEqual(qqCalls.at(-1), {
+    operation: 'send_group_msg',
+    args: { group_id: 555, message: [{ type: 'text', data: { text: 'https://example.com/v' } }] },
+  });
+
+  // Legacy user_id for messaging.sendVoice with mediaRef resolution
+  const qqVoice = parse(await invokeTool.execute('q2', {
+    instance: 'qq_main',
+    capability: 'messaging.sendVoice',
+    payload: { user_id: 777, mediaRef: 'sample:voice' },
+  }));
+  assert.equal(qqVoice.outcome.status, 'success');
+  assert.equal(qqCalls.at(-1)!.operation, 'send_private_msg');
+  assert.equal(qqCalls.at(-1)!.args.user_id, 777);
+  assert.match(String((qqCalls.at(-1)!.args.message as any)[0].data.file), /^base64:\/\//);
+
+  // Canonical conversation ref for messaging.sendText
+  const qqText = parse(await invokeTool.execute('q3', {
+    instance: 'qq_main',
+    capability: 'messaging.sendText',
+    payload: { conversation: 'qq:1000000001:private:777', text: 'Hello QQ' },
+  }));
+  assert.equal(qqText.outcome.status, 'success');
+  assert.deepEqual(qqCalls.at(-1), {
+    operation: 'send_private_msg',
+    args: { user_id: 777, message: [{ type: 'text', data: { text: 'Hello QQ' } }] },
+  });
 });

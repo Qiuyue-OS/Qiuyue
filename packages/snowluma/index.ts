@@ -78,17 +78,12 @@ import {
   DEFAULT_SNOWLUMA_REQUEST_TIMEOUT_MS,
   DEFAULT_SNOWLUMA_SETTINGS,
   DEFAULT_SNOWLUMA_URL,
-  SNOWLUMA_MANIFEST as BASE_SNOWLUMA_MANIFEST,
+  SNOWLUMA_MANIFEST,
   resolveSnowlumaSettings,
   validateSnowlumaUrl,
   type SnowlumaFeatures,
   type SnowlumaSettings,
 } from './manifest.js';
-
-export const SNOWLUMA_MANIFEST: AppManifest = {
-  ...BASE_SNOWLUMA_MANIFEST,
-  provides: ['messaging.sendText', 'messaging.sendLink', 'messaging.sendMedia', 'messaging.sendVoice'],
-};
 import { findFeed, ownFeed, qzoneCard, type QzoneExecutor, type QzoneFeed } from './qzone-share.js';
 import {
   createSnowlumaChatRecordFormatter,
@@ -126,6 +121,7 @@ export {
   FaceCatalog,
   MAX_CHAT_TEXT_FILE_BYTES,
   SNOWLUMA_FREQUENT_ACTIONS,
+  SNOWLUMA_MANIFEST,
   SNOWLUMA_SOCIAL_ACTIONS,
   SnowLumaActionError,
   SnowLumaConnection,

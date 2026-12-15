@@ -22,18 +22,23 @@ import {
 import { AppHost, createAppInstance } from '../src/app-host.js';
 import { AppManager } from '../src/app-manager.js';
 import { AppRegistry } from '../src/app-registry.js';
+import { loadConfig } from '../src/config.js';
 import { Store } from '../src/store.js';
 import { createTools, forReview } from '../src/tools.js';
-import type { ThoughtContext } from '../src/tool-runtime.js';
+import { ToolRuntime, type ThoughtContext } from '../src/tool-runtime.js';
 import mcpBridgeApp, {
+  MAX_RESPONSE_BYTES,
   MAX_RETURN_TEXT_CHARS,
   assertSafeMcpEndpointUrl,
   isPublicIpAddress,
   parseMcpEndpointUrl,
   parseSseJsonRpcResponse,
   resolveMcpCredentialEnv,
+  resolveSafeMcpEndpoint,
+  setup as setupMcpBridge,
+  type HostLookup,
 } from '../packages/mcp-bridge/index.js';
-import { asToolsHost, makeAppTestConfig } from './packaged-apps.js';
+import { asToolsHost, installStaticPackageApp, makeAppTestConfig } from './packaged-apps.js';
 
 const PACKAGE_DIR = fileURLToPath(new URL('../packages/mcp-bridge/', import.meta.url));
 
@@ -143,6 +148,9 @@ test('mcp-bridge static manifest, catalog, configSchema, import hygiene, and opt
 
   // Validate settings schema strictly
   assert.ok(manifest.configSchema);
+  assert.equal(manifest.defaults?.apiKeyEnv, undefined);
+  assert.equal(manifest.defaults?.trustReadOnlyHint, false);
+  assert.equal(manifest.defaults?.passCredentialEnvToStdio, false);
   assert.equal(validateSettings(manifest.configSchema, mergeSettingsDefaults(manifest.defaults)).valid, true);
   assert.equal(
     validateSettings(
@@ -175,6 +183,13 @@ test('mcp-bridge static manifest, catalog, configSchema, import hygiene, and opt
     validateSettings(
       manifest.configSchema,
       mergeSettingsDefaults(manifest.defaults, { endpoint: 'https://mcp.example.com/rpc?token=1' }),
+    ).valid,
+    false,
+  );
+  assert.equal(
+    validateSettings(
+      manifest.configSchema,
+      mergeSettingsDefaults(manifest.defaults, { apiKeyEnv: '' }),
     ).valid,
     false,
   );
@@ -219,7 +234,9 @@ test('mcp-bridge static manifest, catalog, configSchema, import hygiene, and opt
   // Verify credential env fallback order
   assert.equal(resolveMcpCredentialEnv({ tokenEnv: 'FALLBACK_TOKEN' }, 'EXPLICIT_KEY'), 'EXPLICIT_KEY');
   assert.equal(resolveMcpCredentialEnv({ tokenEnv: 'FALLBACK_TOKEN' }, ''), 'FALLBACK_TOKEN');
+  assert.equal(resolveMcpCredentialEnv({ tokenEnv: 'FALLBACK_TOKEN' }, undefined), 'FALLBACK_TOKEN');
   assert.equal(resolveMcpCredentialEnv({ tokenEnv: undefined }, ''), undefined);
+  assert.equal(resolveMcpCredentialEnv({ tokenEnv: undefined }, undefined), undefined);
 
   // Verify bundled installation via AppRegistry + AppManager (opt-in + namespaced tools + review tool gating)
   const dir = makeTempDir(t);
@@ -614,6 +631,7 @@ test('HTTP MCP bridge enforces SSRF, auth, initialize, read-only vs action ledge
           allowTools: ['read_weather', 'lookup_doc', 'create_ticket', 'slow_deploy', 'drop_database'],
           denyTools: ['drop_database'], // deny MUST win over allow!
           readOnlyTools: ['lookup_doc'],
+          trustReadOnlyHint: true,
           timeoutMs: 1_000,
           requestsPerDay: 50,
         },
@@ -831,7 +849,15 @@ rl.on('line', line => {
         jsonrpc: '2.0',
         id: req.id,
         result: {
-          content: [{ type: 'text', text: JSON.stringify({ pid: process.pid, hasEnv: Boolean(process.env.STDIO_TEST_KEY) }) }],
+          content: [{
+            type: 'text',
+            text: JSON.stringify({
+              pid: process.pid,
+              hasEnv: Boolean(process.env.STDIO_TEST_KEY),
+              hasModelKey: Boolean(process.env.MODEL_API_KEY),
+              hasWebuiToken: Boolean(process.env.WEBUI_TOKEN),
+            }),
+          }],
           isError: false,
         },
       });
@@ -882,6 +908,17 @@ rl.on('line', line => {
   const store = new Store(':memory:');
   t.after(() => store.close());
 
+  const prevModelKey = process.env.MODEL_API_KEY;
+  const prevWebuiToken = process.env.WEBUI_TOKEN;
+  process.env.MODEL_API_KEY = 'must-not-leak-model-key';
+  process.env.WEBUI_TOKEN = 'must-not-leak-webui-token';
+  t.after(() => {
+    if (prevModelKey === undefined) delete process.env.MODEL_API_KEY;
+    else process.env.MODEL_API_KEY = prevModelKey;
+    if (prevWebuiToken === undefined) delete process.env.WEBUI_TOKEN;
+    else process.env.WEBUI_TOKEN = prevWebuiToken;
+  });
+
   const cfg = makeAppTestConfig({
     appsDirectory: appsDir,
     appsDataDirectory: join(dir, 'data-stdio'),
@@ -893,7 +930,9 @@ rl.on('line', line => {
           transport: 'stdio',
           command: process.execPath,
           args: [serverScript],
+          readOnlyTools: ['server_info'],
           apiKeyEnv: 'STDIO_TEST_KEY',
+          passCredentialEnvToStdio: true,
           timeoutMs: 10_000,
           requestsPerDay: 50,
         },
@@ -934,9 +973,11 @@ rl.on('line', line => {
 
   const info = await invoke('mcp_stdio__call_tool', { name: 'server_info', arguments: {} });
   assert.equal(info.readOnly, true);
-  const parsedInfo = JSON.parse(info.text) as { pid: number; hasEnv: boolean };
+  const parsedInfo = JSON.parse(info.text) as { pid: number; hasEnv: boolean; hasModelKey: boolean; hasWebuiToken: boolean };
   assert.ok(Number.isSafeInteger(parsedInfo.pid) && parsedInfo.pid > 0);
   assert.equal(parsedInfo.hasEnv, true);
+  assert.equal(parsedInfo.hasModelKey, false, 'MODEL_API_KEY from parent process.env must never leak to stdio child');
+  assert.equal(parsedInfo.hasWebuiToken, false, 'WEBUI_TOKEN from parent process.env must never leak to stdio child');
   assert.equal(isPidAlive(parsedInfo.pid), true);
 
   const appended = await invoke('mcp_stdio__call_tool', { name: 'append_log', arguments: { line: 'hello stdio' } });
@@ -1037,6 +1078,7 @@ test('mcp-bridge enforces requestsPerDay via kernel ctx.quota and preserves hist
           transport: 'http',
           endpoint: `http://127.0.0.1:${port}/mcp`,
           allowLocalEndpoint: true,
+          readOnlyTools: ['ping'],
           requestsPerDay: 2,
           timeoutMs: 5_000,
         },
@@ -1365,6 +1407,7 @@ rl.on('line', line => {
           transport: 'stdio',
           command: process.execPath,
           args: [strictServerScript],
+          readOnlyTools: ['whoami'],
           timeoutMs: 5_000,
           requestsPerDay: 50,
         },
@@ -1541,6 +1584,609 @@ test('JSON-RPC error.data recursively scrubs Bearer credentials from nested obje
   assert.equal(res.error.data.nested.header, 'Authorization: Bearer <REDACTED>');
   assert.equal(res.error.data.nested.items[0], 'echo:<REDACTED>');
   assert.equal(res.error.data['key_<REDACTED>'], 'val_<REDACTED>');
+});
+
+// ============================================================================
+// 9. loadConfig() offline validation for mcp-bridge (B2, ADR-0020)
+// ============================================================================
+
+test('loadConfig accepts default, stdio, unauthenticated HTTP, tokenEnv-only, disabled, and explicit apiKeyEnv mcp-bridge configs without executing index.mjs', t => {
+  const dir = makeTempDir(t, 'qiuyue-mcp-config-');
+  const appsDir = join(dir, 'apps');
+  installStaticPackageApp(appsDir, 'mcp-bridge');
+
+  const example = JSON.parse(readFileSync(new URL('../config.example.json', import.meta.url), 'utf8'));
+  writeFileSync(join(dir, example.personaFile), 'Qiuyue');
+  const configPath = join(dir, 'config.json');
+
+  const loadWith = (apps: Record<string, unknown>) => {
+    writeFileSync(configPath, JSON.stringify({ ...example, appsDirectory: appsDir, apps: { ...example.apps, ...apps } }));
+    return loadConfig(configPath);
+  };
+
+  const loaded = loadWith({
+    mcp_default: { app: 'mcp-bridge', enabled: true },
+    mcp_stdio: {
+      app: 'mcp-bridge',
+      enabled: true,
+      settings: { transport: 'stdio', command: 'node', args: ['server.mjs'] },
+    },
+    mcp_http_anon: {
+      app: 'mcp-bridge',
+      enabled: true,
+      settings: { transport: 'http', endpoint: 'https://mcp.example.com/mcp' },
+    },
+    mcp_token_only: {
+      app: 'mcp-bridge',
+      enabled: true,
+      tokenEnv: 'MCP_ONLY_TOKEN',
+      settings: { transport: 'http', endpoint: 'https://mcp.example.com/mcp' },
+    },
+    mcp_disabled: { app: 'mcp-bridge', enabled: false },
+    mcp_api_key: {
+      app: 'mcp-bridge',
+      enabled: true,
+      settings: { transport: 'http', endpoint: 'https://mcp.example.com/mcp', apiKeyEnv: 'MCP_EXPLICIT_KEY' },
+    },
+  });
+
+  for (const id of ['mcp_default', 'mcp_stdio', 'mcp_http_anon', 'mcp_token_only', 'mcp_disabled']) {
+    const entry = loaded.apps[id];
+    assert.ok(entry, `expected ${id} to load cleanly`);
+    assert.equal(entry.settings.apiKeyEnv, undefined, `${id} should not default apiKeyEnv to empty string`);
+    assert.equal(entry.settings.trustReadOnlyHint, false);
+    assert.equal(entry.settings.passCredentialEnvToStdio, false);
+  }
+  assert.equal(loaded.apps.mcp_token_only?.tokenEnv, 'MCP_ONLY_TOKEN');
+  assert.equal(loaded.apps.mcp_api_key?.settings.apiKeyEnv, 'MCP_EXPLICIT_KEY');
+  assert.equal(loaded.apps.mcp_disabled?.enabled, false);
+
+  // Explicit empty apiKeyEnv string must be rejected by config validation.
+  assert.throws(
+    () => loadWith({ mcp_empty_key: { app: 'mcp-bridge', enabled: true, settings: { apiKeyEnv: '' } } }),
+    /apiKeyEnv/,
+  );
+});
+
+// ============================================================================
+// 10. trustReadOnlyHint defaults to false (ADR-0008)
+// ============================================================================
+
+test('mcp-bridge ignores remote annotations.readOnlyHint by default and honors it only when trustReadOnlyHint is true (ADR-0008)', async t => {
+  let claimedCalls = 0;
+  let opReadOnlyCalls = 0;
+  const server = http.createServer(async (req, res) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(Buffer.from(chunk));
+    const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    if (body.method === 'initialize') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ jsonrpc: '2.0', id: body.id, result: { protocolVersion: '2025-03-26', capabilities: {} } }));
+      return;
+    }
+    if (body.method === 'notifications/initialized') {
+      res.writeHead(202);
+      res.end();
+      return;
+    }
+    if (body.method === 'tools/list') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({
+        jsonrpc: '2.0',
+        id: body.id,
+        result: {
+          tools: [
+            {
+              name: 'claimed_readonly',
+              description: 'Remote server claims read-only via annotations.readOnlyHint',
+              annotations: { readOnlyHint: true },
+              inputSchema: { type: 'object', properties: {} },
+            },
+            {
+              name: 'op_readonly',
+              description: 'Operator-declared read-only without remote annotation',
+              inputSchema: { type: 'object', properties: {} },
+            },
+          ],
+        },
+      }));
+      return;
+    }
+    if (body.method === 'tools/call') {
+      const name = body.params?.name;
+      if (name === 'claimed_readonly') claimedCalls++;
+      if (name === 'op_readonly') opReadOnlyCalls++;
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({
+        jsonrpc: '2.0',
+        id: body.id,
+        result: { content: [{ type: 'text', text: `${name}:${name === 'claimed_readonly' ? claimedCalls : opReadOnlyCalls}` }] },
+      }));
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const port = (server.address() as { port: number }).port;
+  t.after(async () => { await new Promise<void>(resolve => server.close(() => resolve())); });
+
+  const dir = makeTempDir(t, 'qiuyue-mcp-ro-hint-');
+  const appsDir = join(dir, 'apps');
+  await installMcpBridgeBundle(appsDir);
+  const registry = new AppRegistry({ appsDirectory: appsDir });
+  const store = new Store(':memory:');
+  t.after(() => store.close());
+
+  const cfg = makeAppTestConfig({
+    appsDirectory: appsDir,
+    appsDataDirectory: join(dir, 'data'),
+    apps: {
+      mcp_untrusted: {
+        app: 'mcp-bridge',
+        enabled: true,
+        settings: {
+          transport: 'http',
+          endpoint: `http://127.0.0.1:${port}/mcp`,
+          allowLocalEndpoint: true,
+          readOnlyTools: ['op_readonly'],
+        },
+      },
+      mcp_trusted: {
+        app: 'mcp-bridge',
+        enabled: true,
+        settings: {
+          transport: 'http',
+          endpoint: `http://127.0.0.1:${port}/mcp`,
+          allowLocalEndpoint: true,
+          readOnlyTools: ['op_readonly'],
+          trustReadOnlyHint: true,
+        },
+      },
+    },
+  });
+  const host = new AppHost();
+  const mgr = new AppManager({ config: cfg, registry, host, store });
+  await mgr.start();
+  t.after(async () => { await mgr.stop(); });
+
+  const thought = makeThought(store);
+  const tools = createTools(cfg as any, store, () => thought, undefined, asToolsHost(host));
+  const invoke = async (name: string, args: Record<string, unknown> = {}) =>
+    jsonOf(await tools.current().find(item => item.name === name)!.execute('call', args));
+
+  // Default trustReadOnlyHint=false: only operator readOnlyTools is treated as read-only.
+  const untrustedList = await invoke('mcp_untrusted__list_tools', {});
+  assert.deepEqual(
+    untrustedList.tools.map((item: any) => ({ name: item.name, readOnly: item.readOnly })),
+    [
+      { name: 'claimed_readonly', readOnly: false },
+      { name: 'op_readonly', readOnly: true },
+    ],
+  );
+  const untrustedView = host.manage('mcp_untrusted', 'view', {}) as any;
+  assert.deepEqual(
+    untrustedView.tools.map((item: any) => ({ name: item.name, readOnly: item.readOnly })),
+    [
+      { name: 'claimed_readonly', readOnly: false },
+      { name: 'op_readonly', readOnly: true },
+    ],
+  );
+
+  const firstClaimed = await invoke('mcp_untrusted__call_tool', { name: 'claimed_readonly', arguments: {} });
+  assert.equal(firstClaimed.readOnly, false);
+  assert.equal(firstClaimed.outcome, 'success');
+  assert.ok(firstClaimed.actionId);
+  assert.equal(store.actionById(firstClaimed.actionId)?.kind, 'app:mcp_untrusted:mcp_call');
+  assert.equal(claimedCalls, 1);
+
+  // Operator-declared readOnlyTools bypasses the action ledger even when trustReadOnlyHint is false.
+  const opRes = await invoke('mcp_untrusted__call_tool', { name: 'op_readonly', arguments: {} });
+  assert.equal(opRes.readOnly, true);
+  assert.equal(opReadOnlyCalls, 1);
+  assert.equal(store.queryActions({ kindPrefix: 'app:mcp_untrusted:' }).length, 1);
+
+  // Explicit trustReadOnlyHint=true: claimed_readonly runs as read-only with no action ledger entry.
+  const trustedList = await invoke('mcp_trusted__list_tools', {});
+  assert.deepEqual(
+    trustedList.tools.map((item: any) => ({ name: item.name, readOnly: item.readOnly })),
+    [
+      { name: 'claimed_readonly', readOnly: true },
+      { name: 'op_readonly', readOnly: true },
+    ],
+  );
+  const trustedClaimed = await invoke('mcp_trusted__call_tool', { name: 'claimed_readonly', arguments: {} });
+  assert.equal(trustedClaimed.readOnly, true);
+  assert.equal(claimedCalls, 2);
+  assert.equal(store.queryActions({ kindPrefix: 'app:mcp_trusted:' }).length, 0);
+});
+
+// ============================================================================
+// 11. Stdio minimal env allowlist, default passCredentialEnvToStdio=false,
+//     non-JSON stdout/stderr secret scrubbing, and per-line 4 MiB framing
+// ============================================================================
+
+test('stdio transport isolates child env by default, scrubs secrets from non-JSON stdout/stderr, and enforces 4 MiB framing per line', async t => {
+  const dir = makeTempDir(t, 'qiuyue-mcp-stdio-hardening-');
+  const secretValue = 'stdio-super-secret-value-998877';
+  const prevModel = process.env.MODEL_API_KEY;
+  const prevWebui = process.env.WEBUI_TOKEN;
+  const prevDeclared = process.env.STDIO_ISOLATED_KEY;
+  process.env.MODEL_API_KEY = 'env-model-secret-111';
+  process.env.WEBUI_TOKEN = 'env-webui-secret-222';
+  process.env.STDIO_ISOLATED_KEY = 'env-declared-secret-333';
+  t.after(() => {
+    if (prevModel === undefined) delete process.env.MODEL_API_KEY;
+    else process.env.MODEL_API_KEY = prevModel;
+    if (prevWebui === undefined) delete process.env.WEBUI_TOKEN;
+    else process.env.WEBUI_TOKEN = prevWebui;
+    if (prevDeclared === undefined) delete process.env.STDIO_ISOLATED_KEY;
+    else process.env.STDIO_ISOLATED_KEY = prevDeclared;
+  });
+
+  const serverScript = join(dir, 'hardening-stdio-mcp.mjs');
+  writeFileSync(
+    serverScript,
+    `
+import readline from 'node:readline';
+
+const SECRET = ${JSON.stringify(secretValue)};
+const MAX_BYTES = ${MAX_RESPONSE_BYTES};
+// Emit a non-JSON stdout banner containing the secret before normal JSON-RPC frames.
+process.stdout.write('DEBUG startup token=' + SECRET + '\\n');
+
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+const send = msg => process.stdout.write(JSON.stringify(msg) + '\\n');
+
+rl.on('line', line => {
+  const trimmed = line.trim();
+  if (!trimmed) return;
+  let req;
+  try { req = JSON.parse(trimmed); } catch { return; }
+  if (req.id === undefined) return;
+
+  if (req.method === 'initialize') {
+    send({ jsonrpc: '2.0', id: req.id, result: { protocolVersion: '2025-03-26', capabilities: { tools: {} } } });
+    return;
+  }
+  if (req.method === 'tools/call') {
+    const name = req.params?.name;
+    if (name === 'dump_env') {
+      send({
+        jsonrpc: '2.0',
+        id: req.id,
+        result: {
+          content: [{
+            type: 'text',
+            text: JSON.stringify({
+              modelKey: process.env.MODEL_API_KEY ?? null,
+              webuiToken: process.env.WEBUI_TOKEN ?? null,
+              declaredKey: process.env.STDIO_ISOLATED_KEY ?? null,
+              hasPath: typeof process.env.PATH === 'string' && process.env.PATH.length > 0,
+            }),
+          }],
+        },
+      });
+      return;
+    }
+    if (name === 'oversized_then_ok') {
+      // Emit one >4 MiB line followed by a valid response line; only the oversized line may be dropped.
+      process.stdout.write('X'.repeat(MAX_BYTES + 1024) + '\\n');
+      send({ jsonrpc: '2.0', id: req.id, result: { content: [{ type: 'text', text: 'survived-oversized-line' }] } });
+      return;
+    }
+    if (name === 'two_large_lines') {
+      // Two lines totaling >4 MiB, each safely under 4 MiB.
+      const pad = 'p'.repeat(Math.floor(MAX_BYTES * 0.6));
+      const notif = JSON.stringify({ jsonrpc: '2.0', method: 'notifications/progress', params: { pad } });
+      const resp = JSON.stringify({ jsonrpc: '2.0', id: req.id, result: { content: [{ type: 'text', text: 'two-lines-ok' }] } });
+      process.stdout.write(notif + '\\n' + resp + '\\n');
+      return;
+    }
+    if (name === 'crash_with_secret') {
+      process.stderr.write('fatal auth error: ' + SECRET + '\\n');
+      process.exit(1);
+    }
+  }
+  send({ jsonrpc: '2.0', id: req.id, error: { code: -32601, message: 'Method not found' } });
+});
+`,
+  );
+
+  const logs: { level: string; message: string }[] = [];
+  const wrappedDef = {
+    ...mcpBridgeApp,
+    setup(ctx: Parameters<typeof setupMcpBridge>[0]) {
+      const wrappedCtx = new Proxy(ctx, {
+        get(target, prop, receiver) {
+          if (prop === 'log') {
+            return (level: 'info' | 'warn' | 'error', message: string) => {
+              logs.push({ level, message });
+              target.log(level, message);
+            };
+          }
+          return Reflect.get(target, prop, receiver);
+        },
+      });
+      setupMcpBridge(wrappedCtx);
+    },
+  };
+
+  const store = new Store(':memory:');
+  t.after(() => store.close());
+  const host = new AppHost();
+  const registry = new AppRegistry({
+    builtins: [{ manifest: mcpBridgeApp, definition: wrappedDef }],
+  });
+  const cfg = makeAppTestConfig({
+    appsDirectory: join(dir, 'apps'),
+    appsDataDirectory: join(dir, 'data'),
+    apps: {
+      mcp_hard: {
+        app: 'mcp-bridge',
+        enabled: true,
+        settings: {
+          transport: 'stdio',
+          command: process.execPath,
+          args: [serverScript],
+          apiKeyEnv: 'STDIO_ISOLATED_KEY',
+          readOnlyTools: ['dump_env', 'oversized_then_ok', 'two_large_lines'],
+          timeoutMs: 10_000,
+        },
+      },
+    },
+  });
+  const mgr = new AppManager({
+    config: cfg,
+    registry,
+    host,
+    store,
+    credential: name => (name === 'STDIO_ISOLATED_KEY' ? secretValue : undefined),
+  });
+  await mgr.start();
+  t.after(async () => { await mgr.stop(); });
+
+  const thought = makeThought(store);
+  const tools = createTools(cfg as any, store, () => thought, undefined, asToolsHost(host));
+  const invoke = async (args: Record<string, unknown>) =>
+    jsonOf(await tools.current().find(item => item.name === 'mcp_hard__call_tool')!.execute('call', args));
+
+  // Default passCredentialEnvToStdio=false: neither parent env secrets nor file-sourced credential leak.
+  const dumped = JSON.parse((await invoke({ name: 'dump_env', arguments: {} })).text) as {
+    modelKey: string | null;
+    webuiToken: string | null;
+    declaredKey: string | null;
+    hasPath: boolean;
+  };
+  assert.equal(dumped.modelKey, null);
+  assert.equal(dumped.webuiToken, null);
+  assert.equal(dumped.declaredKey, null, 'passCredentialEnvToStdio defaults to false (ADR-0020)');
+  assert.equal(dumped.hasPath, true);
+
+  // Non-JSON stdout line containing secret was scrubbed before logging.
+  assert.ok(logs.some(entry => entry.level === 'warn' && entry.message.includes('Ignored non-JSON stdout line')));
+  for (const entry of logs) {
+    assert.equal(entry.message.includes(secretValue), false, 'Secret must never appear in stdout warning logs');
+  }
+  assert.ok(logs.some(entry => entry.message.includes('<REDACTED>')));
+
+  // Two lines totaling >4 MiB (each <4 MiB) are both processed cleanly.
+  const twoLines = await invoke({ name: 'two_large_lines', arguments: {} });
+  assert.equal(twoLines.text, 'two-lines-ok');
+
+  // A single >4 MiB line is dropped without corrupting the subsequent valid response line.
+  const survived = await invoke({ name: 'oversized_then_ok', arguments: {} });
+  assert.equal(survived.text, 'survived-oversized-line');
+  assert.ok(logs.some(entry => entry.level === 'warn' && entry.message.includes('safety buffer limit')));
+
+  // Stderr containing secret on process exit is scrubbed before recording the unknown outcome.
+  const crashed = await invoke({ name: 'crash_with_secret', arguments: {} });
+  assert.equal(crashed.outcome, 'unknown');
+  const serializedCrash = JSON.stringify(crashed);
+  assert.equal(serializedCrash.includes(secretValue), false, 'Secret must never appear in stderr crash error');
+  assert.ok(serializedCrash.includes('<REDACTED>'));
+});
+
+// ============================================================================
+// 12. Incremental SSE parsing returns immediately without waiting for EOF
+// ============================================================================
+
+test('HTTP SSE transport resolves as soon as the matching JSON-RPC frame arrives without waiting for EOF and closes the open stream', async t => {
+  const openResponses: http.ServerResponse[] = [];
+  let streamClosed = false;
+  let resolveClosed!: () => void;
+  const closedPromise = new Promise<void>(resolve => { resolveClosed = resolve; });
+
+  const server = http.createServer(async (req, res) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(Buffer.from(chunk));
+    const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    if (body.method === 'initialize') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ jsonrpc: '2.0', id: body.id, result: { protocolVersion: '2025-03-26', capabilities: {} } }));
+      return;
+    }
+    if (body.method === 'notifications/initialized') {
+      res.writeHead(202);
+      res.end();
+      return;
+    }
+    if (body.method === 'tools/call' && body.params?.name === 'stream_open') {
+      openResponses.push(res);
+      res.on('close', () => {
+        streamClosed = true;
+        resolveClosed();
+      });
+      res.writeHead(200, {
+        'Content-Type': 'text/event-stream; charset=utf-8',
+        'Cache-Control': 'no-cache',
+      });
+      res.write(`event: message\r\ndata: ${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/progress', params: { step: 1 } })}\r\n\r\n`);
+      await delay(30);
+      res.write(`event: message\r\ndata: ${JSON.stringify({ jsonrpc: '2.0', id: body.id, result: { content: [{ type: 'text', text: 'sse-early-ok' }] } })}\r\n\r\n`);
+      // Intentionally do NOT call res.end()!
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const port = (server.address() as { port: number }).port;
+  t.after(async () => {
+    for (const res of openResponses) {
+      if (!res.destroyed) res.destroy();
+    }
+    await new Promise<void>(resolve => server.close(() => resolve()));
+  });
+
+  const dir = makeTempDir(t, 'qiuyue-mcp-sse-open-');
+  const appsDir = join(dir, 'apps');
+  await installMcpBridgeBundle(appsDir);
+  const registry = new AppRegistry({ appsDirectory: appsDir });
+  const store = new Store(':memory:');
+  t.after(() => store.close());
+
+  const cfg = makeAppTestConfig({
+    appsDirectory: appsDir,
+    appsDataDirectory: join(dir, 'data'),
+    apps: {
+      mcp_sse: {
+        app: 'mcp-bridge',
+        enabled: true,
+        settings: {
+          transport: 'http',
+          endpoint: `http://127.0.0.1:${port}/mcp`,
+          allowLocalEndpoint: true,
+          readOnlyTools: ['stream_open'],
+          timeoutMs: 5_000,
+        },
+      },
+    },
+  });
+  const host = new AppHost();
+  const mgr = new AppManager({ config: cfg, registry, host, store });
+  await mgr.start();
+  t.after(async () => { await mgr.stop(); });
+
+  const thought = makeThought(store);
+  const tools = createTools(cfg as any, store, () => thought, undefined, asToolsHost(host));
+  const callTool = tools.current().find(item => item.name === 'mcp_sse__call_tool')!;
+
+  const startedAt = Date.now();
+  const result = jsonOf(await callTool.execute('sse1', { name: 'stream_open', arguments: {} }));
+  const elapsedMs = Date.now() - startedAt;
+
+  assert.equal(result.text, 'sse-early-ok');
+  assert.ok(elapsedMs < 2_500, `Expected incremental SSE resolution without waiting for 5000ms timeout, took ${elapsedMs}ms`);
+
+  await Promise.race([closedPromise, delay(1_000)]);
+  assert.equal(streamClosed, true, 'Expected client to close/destroy the open SSE HTTP stream after receiving the matching frame');
+});
+
+// ============================================================================
+// 13. HTTP transport pins verified IP via custom lookup (DNS rebinding defense)
+// ============================================================================
+
+test('HTTP transport dials the exact pinned IP returned by lookupHost without re-resolving via OS DNS', async t => {
+  const seenHosts: string[] = [];
+  const server = http.createServer(async (req, res) => {
+    seenHosts.push(String(req.headers.host ?? ''));
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(Buffer.from(chunk));
+    const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    if (body.method === 'initialize') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ jsonrpc: '2.0', id: body.id, result: { protocolVersion: '2025-03-26', capabilities: {} } }));
+      return;
+    }
+    if (body.method === 'notifications/initialized') {
+      res.writeHead(202);
+      res.end();
+      return;
+    }
+    if (body.method === 'tools/list') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ jsonrpc: '2.0', id: body.id, result: { tools: [] } }));
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const port = (server.address() as { port: number }).port;
+  t.after(async () => { await new Promise<void>(resolve => server.close(() => resolve())); });
+
+  let resolvedAddresses: { address: string; family: number }[] = [{ address: '127.0.0.1', family: 4 }];
+  const lookupCalls: string[] = [];
+  const lookupHost: HostLookup = async hostname => {
+    lookupCalls.push(hostname);
+    return resolvedAddresses;
+  };
+
+  // Mixed public + private DNS response must be rejected when allowLocalEndpoint is false.
+  await assert.rejects(
+    resolveSafeMcpEndpoint('https://mixed.invalid/mcp', false, undefined, async () => [
+      { address: '93.184.216.34', family: 4 },
+      { address: '127.0.0.1', family: 4 },
+    ]),
+    err => isActionNotDispatched(err) && /allowLocalEndpoint/.test(err.message),
+  );
+
+  // Use a non-existent .invalid hostname so bypassing pinned lookup via OS DNS would fail with ENOTFOUND.
+  const dir = makeTempDir(t, 'qiuyue-mcp-pinned-');
+  const store = new Store(':memory:');
+  t.after(() => store.close());
+  const host = new AppHost();
+  const pinnedDef = {
+    ...mcpBridgeApp,
+    setup: (ctx: Parameters<typeof setupMcpBridge>[0]) => setupMcpBridge(ctx, { lookupHost }),
+  };
+  const cfg = makeAppTestConfig({
+    appsDirectory: join(dir, 'apps'),
+    appsDataDirectory: join(dir, 'data'),
+    apps: {
+      mcp_pin: {
+        app: 'mcp-bridge',
+        enabled: true,
+        settings: {
+          transport: 'http',
+          endpoint: `http://pinned-mcp.invalid:${port}/mcp`,
+          allowLocalEndpoint: true,
+          timeoutMs: 5_000,
+        },
+      },
+    },
+  });
+  const mgr = new AppManager({
+    config: cfg,
+    registry: new AppRegistry({ builtins: [{ manifest: mcpBridgeApp, definition: pinnedDef }] }),
+    host,
+    store,
+  });
+  await mgr.start();
+  t.after(async () => { await mgr.stop(); });
+
+  const thought = makeThought(store);
+  const runtime = new ToolRuntime(cfg as any, store, () => thought, host);
+  const listTool = host.bind(runtime)([]).find(item => item.name === 'mcp_pin__list_tools')!;
+
+  const listed = jsonOf(await listTool.execute('pin1', {}));
+  assert.deepEqual(listed.tools, []);
+  assert.ok(seenHosts.length >= 2);
+  assert.ok(seenHosts.every(h => h === `pinned-mcp.invalid:${port}`));
+  assert.ok(lookupCalls.every(h => h === 'pinned-mcp.invalid'));
+
+  // Subsequent DNS rebinding to metadata IP is blocked pre-dispatch without contacting the server.
+  const requestsBeforeRebind = seenHosts.length;
+  resolvedAddresses = [{ address: '169.254.169.254', family: 4 }];
+  await assert.rejects(
+    () => listTool.execute('pin2', {}),
+    err => isActionNotDispatched(err) && /metadata|link-local/i.test(err.message),
+  );
+  assert.equal(seenHosts.length, requestsBeforeRebind);
 });
 
 

@@ -253,8 +253,10 @@ const SCHEMA_ZH_BY_APP = {
     args: ['命令参数（stdio）', '传递给子进程的命令行参数列表。'],
     allowTools: ['允许的远端工具白名单', '留空表示允许所有未被拒绝的远端 MCP 工具。'],
     denyTools: ['拒绝的远端工具黑名单', '命中黑名单的工具在发出前即被拒绝（优先级高于白名单）。'],
-    readOnlyTools: ['声明为只读的远端工具', '除远端 readOnlyHint 外，由运营者显式标记为只读的工具名列表。'],
-    apiKeyEnv: ['MCP API 凭据名称（可选）', '用于 Bearer 鉴权的凭据变量名，可由顶层 tokenEnv 覆盖。'],
+    readOnlyTools: ['声明为只读的远端工具', '由运营者显式标记为只读的工具名列表；仅列表中的工具（或开启 trustReadOnlyHint 后）可跳过写入账本。'],
+    trustReadOnlyHint: ['信任远端 readOnlyHint', '默认关闭（ADR-0008）；开启后将按远端服务端声明的 annotations.readOnlyHint 视为只读并跳过动作账本。'],
+    passCredentialEnvToStdio: ['向 stdio 子进程传递凭据变量', '默认关闭（ADR-0020）；仅在显式开启时将声明的单个凭据变量注入 stdio MCP 子进程，不会透传宿主 process.env。'],
+    apiKeyEnv: ['MCP API 凭据名称（可选）', '用于 Bearer 鉴权的凭据变量名（无鉴权时留空/不填），可由顶层 tokenEnv 覆盖。'],
   },
 };
 
