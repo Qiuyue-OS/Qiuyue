@@ -272,6 +272,182 @@ function assertInstallTarget(id, targetDir, sourceDir, outputDir) {
   }
 }
 
+function validateCatalogFallback(value, label) {
+  if (!isPlainObject(value)) throw new Error(`${label} must be a JSON object.`);
+  if (value.source !== undefined) {
+    if (!isPlainObject(value.source)) throw new Error(`${label}.source must be an object.`);
+    if (typeof value.source.name !== 'string' || !value.source.name.trim()) {
+      throw new Error(`${label}.source.name must be a non-empty string.`);
+    }
+    if (typeof value.source.version !== 'string' || !value.source.version.trim()) {
+      throw new Error(`${label}.source.version must be a non-empty string.`);
+    }
+    if (value.source.license !== undefined && typeof value.source.license !== 'string') {
+      throw new Error(`${label}.source.license must be a string.`);
+    }
+    if (value.source.url !== undefined && typeof value.source.url !== 'string') {
+      throw new Error(`${label}.source.url must be a string.`);
+    }
+  }
+  if (!Array.isArray(value.actions)) {
+    throw new Error(`${label}.actions must be an array.`);
+  }
+  const seen = new Set();
+  for (let i = 0; i < value.actions.length; i++) {
+    const raw = value.actions[i];
+    if (!isPlainObject(raw)) throw new Error(`${label}.actions[${i}] must be an object.`);
+    if (typeof raw.name !== 'string' || !raw.name.trim() || raw.name.length > 512) {
+      throw new Error(`${label}.actions[${i}].name must be a non-empty string of at most 512 characters.`);
+    }
+    if (seen.has(raw.name)) {
+      throw new Error(`${label} contains duplicate action "${raw.name}".`);
+    }
+    seen.add(raw.name);
+    if (typeof raw.readOnly !== 'boolean') {
+      throw new Error(`${label}.actions["${raw.name}"].readOnly must be a boolean.`);
+    }
+    if (!isPlainObject(raw.inputSchema) || raw.inputSchema.type !== 'object') {
+      throw new Error(`${label}.actions["${raw.name}"].inputSchema must be an object schema with type: "object".`);
+    }
+    for (const key of ['category', 'summary', 'returns']) {
+      if (raw[key] !== undefined && typeof raw[key] !== 'string') {
+        throw new Error(`${label}.actions["${raw.name}"].${key} must be a string.`);
+      }
+    }
+    if (raw.recordResult !== undefined && typeof raw.recordResult !== 'boolean') {
+      throw new Error(`${label}.actions["${raw.name}"].recordResult must be a boolean.`);
+    }
+    if (raw.stream !== undefined && typeof raw.stream !== 'boolean') {
+      throw new Error(`${label}.actions["${raw.name}"].stream must be a boolean.`);
+    }
+    if (raw.invariants !== undefined && (!Array.isArray(raw.invariants) || raw.invariants.some(item => typeof item !== 'string'))) {
+      throw new Error(`${label}.actions["${raw.name}"].invariants must be an array of strings.`);
+    }
+    if (raw.returnsSchema !== undefined && !isPlainObject(raw.returnsSchema)) {
+      throw new Error(`${label}.actions["${raw.name}"].returnsSchema must be an object.`);
+    }
+    if (raw.examples !== undefined) {
+      if (
+        !Array.isArray(raw.examples)
+        || raw.examples.some(
+          ex => !isPlainObject(ex) || typeof ex.summary !== 'string' || !isPlainObject(ex.params) || (ex.notes !== undefined && typeof ex.notes !== 'string'),
+        )
+      ) {
+        throw new Error(`${label}.actions["${raw.name}"].examples must be an array of { summary, params, notes? }.`);
+      }
+    }
+  }
+  if (value.frequent !== undefined) {
+    if (!Array.isArray(value.frequent) || value.frequent.some(item => typeof item !== 'string')) {
+      throw new Error(`${label}.frequent must be an array of action names.`);
+    }
+    for (const name of value.frequent) {
+      if (!seen.has(name)) {
+        throw new Error(`${label}.frequent references unknown action "${name}".`);
+      }
+    }
+  }
+}
+
+function validateStagedFallback(stagingDir, id, { allowMissingCatalog }) {
+  const manifestPath = join(stagingDir, 'app.json');
+  const manifestStat = lstatIfExists(manifestPath);
+  if (!manifestStat || manifestStat.isSymbolicLink() || !manifestStat.isFile()) {
+    throw new Error(`App manifest must be a regular file: ${manifestPath}`);
+  }
+  let manifest;
+  try {
+    manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
+  } catch (error) {
+    throw new Error(`Invalid JSON in ${manifestPath}: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  if (!isPlainObject(manifest)) {
+    throw new Error(`App manifest for "${id}" must be a JSON object.`);
+  }
+  if (typeof manifest.id !== 'string' || manifest.id === 'all' || !APP_ID_PATTERN.test(manifest.id)) {
+    throw new Error(`App manifest id "${String(manifest.id)}" must match /^[a-z][a-z0-9-]{0,63}$/ and not be "all".`);
+  }
+  if (manifest.id !== id) {
+    throw new Error(`App manifest id "${manifest.id}" does not match expected app directory "${id}".`);
+  }
+  if (manifest.apiVersion !== 3) {
+    throw new Error(`App "${id}" must declare apiVersion: 3 (got ${String(manifest.apiVersion)}).`);
+  }
+  for (const key of ['name', 'version', 'description', 'apiVersionLabel', 'contextVersion']) {
+    if (manifest[key] !== undefined && typeof manifest[key] !== 'string') {
+      throw new Error(`App "${id}".${key} must be a string.`);
+    }
+  }
+  if (manifest.catalogFile !== undefined) {
+    if (
+      typeof manifest.catalogFile !== 'string'
+      || !manifest.catalogFile.trim()
+      || manifest.catalogFile.includes('\0')
+      || manifest.catalogFile.includes('\\')
+      || isAbsolute(manifest.catalogFile)
+      || manifest.catalogFile.split('/').some(seg => seg === '.' || seg === '..' || seg === '')
+    ) {
+      throw new Error(`App "${id}".catalogFile must be a canonical relative path without ".", "..", or empty segments.`);
+    }
+  }
+  const hasEntry = ['index.mjs', 'index.js'].some(name => {
+    const stat = lstatIfExists(join(stagingDir, name));
+    return Boolean(stat && !stat.isSymbolicLink() && stat.isFile());
+  });
+  if (!hasEntry) {
+    throw new Error(`App "${id}" in ${stagingDir} is missing an entrypoint (expected index.mjs or index.js).`);
+  }
+
+  const catalogRel = manifest.catalogFile ?? 'catalog.json';
+  const segments = catalogRel.split('/');
+  let cursor = stagingDir;
+  let catalogMissing = false;
+  for (let i = 0; i < segments.length; i++) {
+    cursor = join(cursor, segments[i]);
+    const stat = lstatIfExists(cursor);
+    if (!stat) {
+      catalogMissing = true;
+      break;
+    }
+    if (stat.isSymbolicLink()) {
+      throw new Error(`Catalog path "${catalogRel}" must not traverse symbolic links.`);
+    }
+    if (i < segments.length - 1 && !stat.isDirectory()) {
+      throw new Error(`Catalog path "${catalogRel}" has a non-directory parent segment.`);
+    }
+    if (i === segments.length - 1 && !stat.isFile()) {
+      throw new Error(`App catalog must be a regular file: ${cursor}`);
+    }
+  }
+  if (catalogMissing) {
+    if (!allowMissingCatalog && manifest.catalogFile) {
+      throw new Error(`App "${id}" is missing declared catalogFile "${manifest.catalogFile}".`);
+    }
+    return;
+  }
+  let catalog;
+  try {
+    catalog = JSON.parse(readFileSync(cursor, 'utf8'));
+  } catch (error) {
+    throw new Error(`Invalid JSON in ${cursor}: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  validateCatalogFallback(catalog, cursor);
+}
+
+async function validateStagedDir(stagingDir, id, { allowMissingCatalog }) {
+  const distManifestPath = join(repoRoot, 'dist', 'app-manifest.js');
+  if (existsSync(distManifestPath)) {
+    const { loadAppManifestFromDir, loadAppCatalogFromDir } = await import(pathToFileURL(distManifestPath).href);
+    const manifest = loadAppManifestFromDir(stagingDir, id);
+    const catalogRel = manifest.catalogFile ?? 'catalog.json';
+    if (!allowMissingCatalog || lstatIfExists(join(stagingDir, ...catalogRel.split('/')))) {
+      loadAppCatalogFromDir(stagingDir, manifest);
+    }
+    return;
+  }
+  validateStagedFallback(stagingDir, id, { allowMissingCatalog });
+}
+
 function catalogEnvVar(id) {
   return `QIUYUE_${id.toUpperCase().replaceAll('-', '_')}_CATALOG`;
 }
@@ -383,6 +559,12 @@ export async function installApp(id, options = {}) {
         force: true,
         verbatimSymlinks: true,
       });
+    }
+
+    if (typeof options.validateStaged === 'function') {
+      await options.validateStaged(stagingDir);
+    } else {
+      await validateStagedDir(stagingDir, id, { allowMissingCatalog });
     }
 
     const deployedPkg = readRegularJsonIfExists(join(stagingDir, 'package.json'));

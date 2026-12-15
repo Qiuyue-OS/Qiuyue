@@ -1524,3 +1524,225 @@ test('restoreBackup dryRun catches ancestor/descendant plannedFiles, directory l
     rmSync(targetRoot, { recursive: true, force: true });
   }
 });
+
+test('SQLite sidecar skipping only ignores paired regular sidecar files, preserving notes-wal/, foo-wal, and orphan.sqlite-wal', () => {
+  const { dir, configPath, cfg } = setupWorkspace();
+  const wsDir = join(dir, 'data', 'apps', 'workspace');
+  mkdirSync(join(wsDir, 'notes-wal'), { recursive: true });
+  mkdirSync(join(wsDir, 'dir.sqlite-wal'), { recursive: true });
+  writeFileSync(join(wsDir, 'notes-wal', 'note.md'), 'keep directory named notes-wal');
+  writeFileSync(join(wsDir, 'dir.sqlite-wal', 'inside.txt'), 'keep directory with sqlite-wal suffix');
+  writeFileSync(join(wsDir, 'foo-wal'), 'keep bare foo-wal file');
+  writeFileSync(join(wsDir, 'orphan.sqlite-wal'), 'keep orphaned sqlite-wal without base db');
+  const stickersPath = join(wsDir, 'stickers.sqlite');
+  const stickersDb = new DatabaseSync(stickersPath);
+  stickersDb.exec("CREATE TABLE stickers(id TEXT PRIMARY KEY); INSERT INTO stickers VALUES ('s1');");
+  stickersDb.close();
+  writeFileSync(`${stickersPath}-wal`, 'TRANSIENT_PAIRED_WAL');
+
+  const store = new Store(cfg.database, false);
+  event(store, 'Sidecar precision baseline');
+  const snap = createBackup(configPath, cfg, join(dir, 'backups'), undefined, store);
+  store.close();
+
+  const targetRoot = mkdtempSync(join(tmpdir(), 'qiuyue-sidecar-precision-'));
+  try {
+    // 1. createBackup preserves notes-wal/, dir.sqlite-wal/, foo-wal, orphan.sqlite-wal, and skips paired stickers.sqlite-wal.
+    const snapWs = join(snap.backupDir, 'apps-data', 'workspace');
+    assert.equal(readFileSync(join(snapWs, 'notes-wal', 'note.md'), 'utf8'), 'keep directory named notes-wal');
+    assert.equal(readFileSync(join(snapWs, 'dir.sqlite-wal', 'inside.txt'), 'utf8'), 'keep directory with sqlite-wal suffix');
+    assert.equal(readFileSync(join(snapWs, 'foo-wal'), 'utf8'), 'keep bare foo-wal file');
+    assert.equal(readFileSync(join(snapWs, 'orphan.sqlite-wal'), 'utf8'), 'keep orphaned sqlite-wal without base db');
+    assert.equal(existsSync(join(snapWs, 'stickers.sqlite')), true);
+    assert.equal(existsSync(join(snapWs, 'stickers.sqlite-wal')), false);
+
+    // 2. inspectBackup succeeds on the snapshot and rejects a manually planted paired sidecar.
+    const inspected = inspectBackup(snap.backupDir);
+    assert.equal(inspected.integrityOk, true);
+    const poisonedSnap = join(targetRoot, 'poisoned-snap');
+    for (const rel of collectFiles(snap.backupDir)) {
+      const dest = join(poisonedSnap, rel);
+      mkdirSync(join(dest, '..'), { recursive: true });
+      writeFileSync(dest, readFileSync(join(snap.backupDir, rel)));
+    }
+    writeFileSync(join(poisonedSnap, 'apps-data', 'workspace', 'stickers.sqlite-wal'), 'PLANTED');
+    assert.throws(() => inspectBackup(poisonedSnap), /transient SQLite sidecar/i);
+
+    // 3. restoreBackup + createPreRestoreSafetyBackup preserve legitimate -wal entries and skip paired sidecars (nested and root).
+    const restoreDir = join(targetRoot, 'restore');
+    const existingWs = join(restoreDir, 'data', 'apps', 'workspace');
+    mkdirSync(join(existingWs, 'notes-wal'), { recursive: true });
+    writeFileSync(join(existingWs, 'notes-wal', 'note.md'), 'old-note');
+    writeFileSync(join(existingWs, 'foo-wal'), 'old-foo');
+    writeFileSync(join(existingWs, 'orphan.sqlite-wal'), 'old-orphan');
+    const oldStickers = new DatabaseSync(join(existingWs, 'stickers.sqlite'));
+    oldStickers.exec('CREATE TABLE t(x INT);');
+    oldStickers.close();
+    writeFileSync(join(existingWs, 'stickers.sqlite-wal'), 'OLD_PAIRED_WAL');
+    writeFileSync(join(restoreDir, 'data', 'apps', 'root-wal'), 'old-root-wal');
+    const rootDb = new DatabaseSync(join(restoreDir, 'data', 'apps', 'root.sqlite'));
+    rootDb.exec('CREATE TABLE t(x INT);');
+    rootDb.close();
+    writeFileSync(join(restoreDir, 'data', 'apps', 'root.sqlite-wal'), 'OLD_ROOT_PAIRED_WAL');
+
+    const res = restoreBackup(snap.backupDir, join(restoreDir, 'config.json'), { preBackupDir: join(restoreDir, 'pre') });
+    assert.ok(res.safetyBackupDir);
+    const safetyWs = join(res.safetyBackupDir, 'apps-data', 'workspace');
+    assert.equal(readFileSync(join(safetyWs, 'notes-wal', 'note.md'), 'utf8'), 'old-note');
+    assert.equal(readFileSync(join(safetyWs, 'foo-wal'), 'utf8'), 'old-foo');
+    assert.equal(readFileSync(join(safetyWs, 'orphan.sqlite-wal'), 'utf8'), 'old-orphan');
+    assert.equal(existsSync(join(safetyWs, 'stickers.sqlite-wal')), false);
+    assert.equal(readFileSync(join(res.safetyBackupDir, 'apps-data-root-files', 'root-wal'), 'utf8'), 'old-root-wal');
+    assert.equal(existsSync(join(res.safetyBackupDir, 'apps-data-root-files', 'root.sqlite-wal')), false);
+
+    assert.equal(readFileSync(join(existingWs, 'notes-wal', 'note.md'), 'utf8'), 'keep directory named notes-wal');
+    assert.equal(readFileSync(join(existingWs, 'foo-wal'), 'utf8'), 'keep bare foo-wal file');
+    assert.equal(readFileSync(join(existingWs, 'orphan.sqlite-wal'), 'utf8'), 'keep orphaned sqlite-wal without base db');
+    assert.equal(existsSync(join(existingWs, 'stickers.sqlite-wal')), false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+    rmSync(targetRoot, { recursive: true, force: true });
+  }
+});
+
+test('restoreBackup safety backup preserves distinct existing targetDatabase and distinct/standalone plannedFiles targets', () => {
+  const { dir, configPath, cfg } = setupWorkspace();
+  const store = new Store(cfg.database, false);
+  event(store, 'Snapshot baseline');
+  const snap = createBackup(configPath, cfg, join(dir, 'backups'), undefined, store);
+  store.close();
+
+  const targetRoot = mkdtempSync(join(tmpdir(), 'qiuyue-safety-distinct-'));
+  try {
+    // 1. Both existingDbPath (A) and targetDatabase (B) exist, plus distinct persona/systemPrompt targets.
+    const bothDir = join(targetRoot, 'both');
+    mkdirSync(join(bothDir, 'data'), { recursive: true });
+    const dbA = new DatabaseSync(join(bothDir, 'data', 'active.sqlite'));
+    dbA.exec("CREATE TABLE marker(v TEXT); INSERT INTO marker VALUES ('db-a');");
+    dbA.close();
+    const dbB = new DatabaseSync(join(bothDir, 'data', 'life.sqlite'));
+    dbB.exec("CREATE TABLE marker(v TEXT); INSERT INTO marker VALUES ('db-b');");
+    dbB.close();
+    writeFileSync(join(bothDir, 'active-persona.md'), 'active-persona');
+    writeFileSync(join(bothDir, 'active-prompt.md'), 'active-prompt');
+    writeFileSync(join(bothDir, 'persona.md'), 'doomed-persona');
+    writeFileSync(join(bothDir, 'system-prompt.md'), 'doomed-prompt');
+    writeFileSync(
+      join(bothDir, 'config.json'),
+      JSON.stringify({ database: 'data/active.sqlite', personaFile: 'active-persona.md', systemPromptFile: 'active-prompt.md' }),
+    );
+
+    const bothRes = restoreBackup(snap.backupDir, join(bothDir, 'config.json'), { preBackupDir: join(bothDir, 'pre') });
+    assert.ok(bothRes.safetyBackupDir);
+    assert.equal(inspectBackup(bothRes.safetyBackupDir).integrityOk, true);
+    const checkDbA = new DatabaseSync(join(bothRes.safetyBackupDir, 'life.sqlite'), { readOnly: true });
+    const checkDbB = new DatabaseSync(join(bothRes.safetyBackupDir, 'target-database', 'life.sqlite'), { readOnly: true });
+    try {
+      assert.equal((checkDbA.prepare('SELECT v FROM marker').get() as { v: string }).v, 'db-a');
+      assert.equal((checkDbB.prepare('SELECT v FROM marker').get() as { v: string }).v, 'db-b');
+    } finally {
+      checkDbA.close();
+      checkDbB.close();
+    }
+    assert.equal(fileMode(join(bothRes.safetyBackupDir, 'target-database')), 0o700);
+    assert.equal(fileMode(join(bothRes.safetyBackupDir, 'target-database', 'life.sqlite')), 0o600);
+    assert.equal(readFileSync(join(bothRes.safetyBackupDir, 'persona', 'active-persona.md'), 'utf8'), 'active-persona');
+    assert.equal(readFileSync(join(bothRes.safetyBackupDir, 'system-prompt', 'active-prompt.md'), 'utf8'), 'active-prompt');
+    assert.equal(readFileSync(join(bothRes.safetyBackupDir, 'target-files', 'persona', 'persona.md'), 'utf8'), 'doomed-persona');
+    assert.equal(readFileSync(join(bothRes.safetyBackupDir, 'target-files', 'system-prompt', 'system-prompt.md'), 'utf8'), 'doomed-prompt');
+    assert.equal(fileMode(join(bothRes.safetyBackupDir, 'target-files')), 0o700);
+    assert.equal(fileMode(join(bothRes.safetyBackupDir, 'target-files', 'persona', 'persona.md')), 0o600);
+
+    // 2. Corrupt existingDbPath (A) + valid targetDatabase (B) records targetDatabase and targetFiles in pre-restore-meta.json.
+    const corruptDir = join(targetRoot, 'corrupt');
+    mkdirSync(join(corruptDir, 'data'), { recursive: true });
+    writeFileSync(join(corruptDir, 'data', 'active.sqlite'), 'not-a-sqlite-db');
+    const corruptTargetB = new DatabaseSync(join(corruptDir, 'data', 'life.sqlite'));
+    corruptTargetB.exec("CREATE TABLE marker(v TEXT); INSERT INTO marker VALUES ('db-b-only');");
+    corruptTargetB.close();
+    writeFileSync(join(corruptDir, 'persona.md'), 'doomed-persona-2');
+    writeFileSync(join(corruptDir, 'config.json'), JSON.stringify({ database: 'data/active.sqlite', personaFile: 'other.md' }));
+
+    const corruptRes = restoreBackup(snap.backupDir, join(corruptDir, 'config.json'), { preBackupDir: join(corruptDir, 'pre') });
+    assert.ok(corruptRes.safetyBackupDir);
+    assert.equal(readFileSync(join(corruptRes.safetyBackupDir, 'life.sqlite.corrupt'), 'utf8'), 'not-a-sqlite-db');
+    const corruptMeta = JSON.parse(readFileSync(join(corruptRes.safetyBackupDir, 'pre-restore-meta.json'), 'utf8'));
+    assert.equal(corruptMeta.targetDatabase.file, 'target-database/life.sqlite');
+    assert.equal(corruptMeta.targetDatabase.method, 'vacuum-into');
+    assert.deepEqual(corruptMeta.targetFiles, ['target-files/persona/persona.md']);
+
+    // 3. NO DB, config, drawings, or appsData exist — only a planned file (persona.md) exists; triggers safety backup.
+    const onlyPersonaDir = join(targetRoot, 'only-persona');
+    mkdirSync(onlyPersonaDir, { recursive: true });
+    writeFileSync(join(onlyPersonaDir, 'persona.md'), 'standalone-persona');
+    const onlyPersonaRes = restoreBackup(snap.backupDir, join(onlyPersonaDir, 'config.json'), {
+      preBackupDir: join(onlyPersonaDir, 'pre'),
+    });
+    assert.ok(onlyPersonaRes.safetyBackupDir);
+    assert.equal(readFileSync(join(onlyPersonaRes.safetyBackupDir, 'persona', 'persona.md'), 'utf8'), 'standalone-persona');
+
+    // 4. Snapshot without personaFile in config.json (and no DB/config/drawings/appsData) stores standalone persona under target-files/.
+    const bareSnap = join(targetRoot, 'bare-snap');
+    for (const rel of collectFiles(snap.backupDir)) {
+      if (rel === 'config.json') continue;
+      const dest = join(bareSnap, rel);
+      mkdirSync(join(dest, '..'), { recursive: true });
+      writeFileSync(dest, readFileSync(join(snap.backupDir, rel)));
+    }
+    const bareManifest = JSON.parse(readFileSync(join(snap.backupDir, 'manifest.json'), 'utf8'));
+    bareManifest.files = bareManifest.files.filter((f: string) => f !== 'config.json');
+    writeFileSync(join(bareSnap, 'manifest.json'), JSON.stringify(bareManifest));
+
+    const bareTarget = join(targetRoot, 'bare-target');
+    mkdirSync(bareTarget, { recursive: true });
+    writeFileSync(join(bareTarget, 'persona.md'), 'bare-standalone-persona');
+    writeFileSync(join(bareTarget, 'system-prompt.md'), 'bare-standalone-prompt');
+    const bareRes = restoreBackup(bareSnap, join(bareTarget, 'config.json'), { preBackupDir: join(bareTarget, 'pre') });
+    assert.ok(bareRes.safetyBackupDir);
+    assert.equal(readFileSync(join(bareRes.safetyBackupDir, 'target-files', 'persona', 'persona.md'), 'utf8'), 'bare-standalone-persona');
+    assert.equal(readFileSync(join(bareRes.safetyBackupDir, 'target-files', 'system-prompt', 'system-prompt.md'), 'utf8'), 'bare-standalone-prompt');
+    const bareMeta = JSON.parse(readFileSync(join(bareRes.safetyBackupDir, 'pre-restore-meta.json'), 'utf8'));
+    assert.deepEqual(bareMeta.targetFiles, ['target-files/persona/persona.md', 'target-files/system-prompt/system-prompt.md']);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+    rmSync(targetRoot, { recursive: true, force: true });
+  }
+});
+
+test('restoreBackup rejects preBackupRoot whose deepest existing ancestor symlinks into drawings before mkdirSync', () => {
+  const { dir, configPath, cfg } = setupWorkspace();
+  const store = new Store(cfg.database, false);
+  event(store, 'Symlink preBackup baseline');
+  const snap = createBackup(configPath, cfg, join(dir, 'backups'), undefined, store);
+  store.close();
+
+  const targetRoot = mkdtempSync(join(tmpdir(), 'qiuyue-prebackup-symlink-'));
+  try {
+    const patchedSnap = join(targetRoot, 'snap');
+    for (const rel of collectFiles(snap.backupDir)) {
+      const dest = join(patchedSnap, rel);
+      mkdirSync(join(dest, '..'), { recursive: true });
+      writeFileSync(dest, readFileSync(join(snap.backupDir, rel)));
+    }
+    const snapCfg = JSON.parse(readFileSync(join(patchedSnap, 'config.json'), 'utf8'));
+    snapCfg.database = 'db/life.sqlite';
+    snapCfg.apps.drawing.settings.dir = 'drawings';
+    snapCfg.appsDataDirectory = 'apps-data';
+    writeFileSync(join(patchedSnap, 'config.json'), JSON.stringify(snapCfg));
+
+    const caseDir = join(targetRoot, 'case');
+    mkdirSync(join(caseDir, 'drawings'), { recursive: true });
+    writeFileSync(join(caseDir, 'drawings', 'existing.png'), 'keep');
+    symlinkSync(join(caseDir, 'drawings'), join(caseDir, 'data'), 'dir');
+
+    const targetConfig = join(caseDir, 'config.json');
+    assert.equal(existsSync(join(caseDir, 'data', 'backups')), false);
+    assert.throws(() => restoreBackup(patchedSnap, targetConfig, { dryRun: true }), /overlap with target drawings directory/i);
+    assert.throws(() => restoreBackup(patchedSnap, targetConfig), /overlap with target drawings directory/i);
+    assert.equal(existsSync(join(caseDir, 'drawings', 'backups')), false, 'must not create backups dir inside drawings');
+    assert.equal(existsSync(join(caseDir, 'db')), false, 'must not create db dir on rejected restore');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+    rmSync(targetRoot, { recursive: true, force: true });
+  }
+});

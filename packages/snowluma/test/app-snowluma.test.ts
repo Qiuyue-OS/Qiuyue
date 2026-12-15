@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { basename, join, resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { deflateRawSync } from 'node:zlib';
 import { WebSocketServer } from 'ws';
 import { SnowLumaApiError } from '@snowluma/sdk';
@@ -2090,4 +2090,66 @@ test('snowluma registers messaging capabilities supporting both canonical conver
     operation: 'send_private_msg',
     args: { user_id: 777, message: [{ type: 'text', data: { text: 'Hello QQ' } }] },
   });
+});
+
+test('installApp("snowluma") stages atomically with --omit=dev --ignore-scripts and skips repeat npm install when deps are satisfied', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'qiuyue-snowluma-install-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  const installerUrl = pathToFileURL(
+    resolve(fileURLToPath(import.meta.url), '../../../../scripts/install-app.mjs'),
+  ).href;
+  const { installApp } = (await import(installerUrl)) as {
+    installApp: (id: string, options?: {
+      appsDir?: string;
+      outputDir?: string;
+      allowMissingCatalog?: boolean;
+      runNpm?: (args: string[], label: string) => void;
+    }) => Promise<{ installedDependencies: boolean; targetDir: string }>;
+  };
+
+  const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as {
+    dependencies: Record<string, string>;
+  };
+  const sdkVersion = pkg.dependencies['@snowluma/sdk']!;
+  const realAppsDir = join(dir, 'real-apps');
+  const snowCalls: string[][] = [];
+
+  const snowRes = await installApp('snowluma', {
+    appsDir: realAppsDir,
+    outputDir: join(dir, 'out', 'snowluma'),
+    allowMissingCatalog: true,
+    runNpm: args => {
+      snowCalls.push(args);
+      const prefix = args[args.indexOf('--prefix') + 1]!;
+      assert.match(basename(prefix), /^\.snowluma\.staging-[0-9a-f]{8}$/);
+      assert.ok(args.includes('--omit=dev'));
+      assert.ok(args.includes('--ignore-scripts'));
+      mkdirSync(join(prefix, 'node_modules', '@snowluma', 'sdk'), { recursive: true });
+      writeFileSync(
+        join(prefix, 'node_modules', '@snowluma', 'sdk', 'package.json'),
+        JSON.stringify({ name: '@snowluma/sdk', version: sdkVersion }),
+      );
+    },
+  });
+  assert.equal(snowCalls.length, 1);
+  assert.equal(snowRes.installedDependencies, true);
+  assert.deepEqual(
+    readdirSync(realAppsDir).filter(name => name.includes('.staging-') || name.includes('.backup-')),
+    [],
+  );
+
+  const snowRepeat = await installApp('snowluma', {
+    appsDir: realAppsDir,
+    outputDir: join(dir, 'out', 'snowluma'),
+    allowMissingCatalog: true,
+    runNpm: () => {
+      throw new Error('snowluma repeat install should skip npm when deps match and are satisfied');
+    },
+  });
+  assert.equal(snowRepeat.installedDependencies, false);
+  assert.deepEqual(
+    readdirSync(realAppsDir).filter(name => name.includes('.staging-') || name.includes('.backup-')),
+    [],
+  );
 });

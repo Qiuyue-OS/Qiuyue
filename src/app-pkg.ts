@@ -1182,6 +1182,7 @@ interface InstallAppScriptModule {
       skipNpmInstall?: boolean;
       now?: () => string;
       runNpm?: (args: string[], label: string) => void;
+      validateStaged?: (stagedDir: string) => void | Promise<void>;
     },
   ) => Promise<{
     id: string;
@@ -1221,6 +1222,15 @@ async function installFromBuiltinPackage(
         }
       : undefined;
 
+    const validateInstalledDir = (dir: string) => {
+      const manifest = loadAppManifestFromDir(dir, id);
+      const catalogRel = manifest.catalogFile ?? 'catalog.json';
+      if (!options.allowMissingCatalog || lstatIfExists(join(dir, ...catalogRel.split('/')))) {
+        loadAppCatalogFromDir(dir, manifest);
+      }
+      return manifest;
+    };
+
     const installed = await mod.installApp(id, {
       appsDir,
       ...(options.outputDir !== undefined ? { outputDir: options.outputDir } : {}),
@@ -1228,10 +1238,12 @@ async function installFromBuiltinPackage(
       ...(options.skipNpmInstall !== undefined ? { skipNpmInstall: options.skipNpmInstall } : {}),
       ...(options.now !== undefined ? { now: options.now } : {}),
       ...(bridgedRunNpm !== undefined ? { runNpm: bridgedRunNpm } : {}),
+      validateStaged: stagedDir => {
+        validateInstalledDir(stagedDir);
+      },
     });
 
-    const manifest = loadAppManifestFromDir(installed.targetDir, id);
-    loadAppCatalogFromDir(installed.targetDir, manifest);
+    const manifest = validateInstalledDir(installed.targetDir);
 
     return {
       id,

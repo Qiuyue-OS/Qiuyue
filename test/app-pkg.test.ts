@@ -1241,36 +1241,149 @@ export async function packageApp(id, outputDir) {
   assert.equal(readFileSync(join(targetDir, '.qiuyue-cache', 'state.json'), 'utf8'), 'cache-v1');
   noTempDirs();
   writeFileSync(lockPath, lockBeforeFail);
+});
 
-  // 5. Real checkout first-party `installApp('snowluma', ...)` also stages atomically with --ignore-scripts.
-  const realAppsDir = join(dir, 'real-apps');
-  const snowCalls: string[][] = [];
-  const snowRes = await installApp('snowluma', {
-    appsDir: realAppsDir,
-    outputDir: join(dir, 'out', 'snowluma'),
-    allowMissingCatalog: true,
-    runNpm: (args: string[]) => {
-      snowCalls.push(args);
+test('scripts/install-app.mjs and installAppPackage validate staged app.json and catalog.json before swapping or locking', async t => {
+  const dir = makeTempDir('qiuyue-script-validate-');
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  const fakeRepo = join(dir, 'repo');
+  mkdirSync(join(fakeRepo, 'scripts'), { recursive: true });
+  mkdirSync(join(fakeRepo, 'packages', 'demo', 'node_modules', 'dep-a'), { recursive: true });
+  symlinkSync(resolve('node_modules'), join(fakeRepo, 'node_modules'), 'dir');
+  copyFileSync(resolve('scripts/install-app.mjs'), join(fakeRepo, 'scripts/install-app.mjs'));
+
+  writeFileSync(
+    join(fakeRepo, 'packages', 'demo', 'app.json'),
+    JSON.stringify({ id: 'demo', apiVersion: 3, name: 'Demo', version: '1.0.0', category: 'utility' }),
+  );
+  writeFileSync(join(fakeRepo, 'packages', 'demo', 'package.json'), JSON.stringify({ name: 'demo', version: '1.0.0' }));
+  writeFileSync(join(fakeRepo, 'packages', 'demo', 'node_modules', 'dep-a', 'package.json'), JSON.stringify({ name: 'dep-a', version: '1.0.0' }));
+
+  const buildSpecPath = join(dir, 'build-spec.json');
+  writeFileSync(
+    join(fakeRepo, 'packages', 'build.mjs'),
+    `import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+export async function packageApp(id, outputDir) {
+  const spec = JSON.parse(readFileSync(${JSON.stringify(buildSpecPath)}, 'utf8'));
+  rmSync(outputDir, { recursive: true, force: true });
+  mkdirSync(outputDir, { recursive: true });
+  writeFileSync(join(outputDir, 'app.json'), JSON.stringify(spec.manifest ?? { id, apiVersion: 3, name: 'Demo', version: spec.version, category: 'utility' }));
+  if (!spec.omitEntry) {
+    writeFileSync(join(outputDir, 'index.mjs'), \`export default { version: \${JSON.stringify(spec.version)} };\\n\`);
+  }
+  if (spec.dependencies !== undefined) {
+    writeFileSync(join(outputDir, 'package.json'), JSON.stringify({ name: id, version: spec.version, dependencies: spec.dependencies }));
+  }
+  if (spec.catalog !== undefined) {
+    writeFileSync(join(outputDir, 'catalog.json'), JSON.stringify(spec.catalog));
+  }
+}
+`,
+  );
+
+  const scriptMod = (await import(pathToFileURL(join(fakeRepo, 'scripts/install-app.mjs')).href)) as {
+    installApp: (id: string, opts?: Record<string, unknown>) => Promise<{ targetDir: string }>;
+  };
+  const appsDir = join(dir, 'apps');
+  const targetDir = join(appsDir, 'demo');
+  const lockPath = join(appsDir, APPS_LOCKFILE_NAME);
+  const validCatalog = {
+    actions: [{ name: 'ping', readOnly: true, recordResult: false, inputSchema: { type: 'object', properties: {} } }],
+  };
+  const invalidCatalog = {
+    actions: [{ name: 'ping', readOnly: true, recordResult: 'false', inputSchema: { type: 'object', properties: {} } }],
+  };
+
+  // Install valid 1.0.0 baseline
+  writeFileSync(
+    buildSpecPath,
+    JSON.stringify({ version: '1.0.0', dependencies: { 'dep-a': '^1.0.0' }, catalog: validCatalog }),
+  );
+  await installAppPackage('demo', {
+    repoRoot: fakeRepo,
+    appsDir,
+    now: () => '2026-12-15T00:00:00.000Z',
+    runCommand: (_cmd, args) => {
       const prefix = args[args.indexOf('--prefix') + 1]!;
-      assert.match(basename(prefix), /^\.snowluma\.staging-[0-9a-f]{8}$/);
-      assert.ok(args.includes('--omit=dev'));
-      assert.ok(args.includes('--ignore-scripts'));
-      mkdirSync(join(prefix, 'node_modules', '@snowluma', 'sdk'), { recursive: true });
-      writeFileSync(
-        join(prefix, 'node_modules', '@snowluma', 'sdk', 'package.json'),
-        JSON.stringify({ name: '@snowluma/sdk', version: '2.4.0' }),
-      );
+      mkdirSync(join(prefix, 'node_modules', 'dep-a'), { recursive: true });
+      writeFileSync(join(prefix, 'node_modules', 'dep-a', 'package.json'), JSON.stringify({ name: 'dep-a', version: '1.0.0' }));
+      writeFileSync(join(prefix, 'node_modules', 'dep-a', 'marker.txt'), 'dep-v1');
+      return { status: 0, stdout: '', stderr: '' };
     },
   });
-  assert.equal(snowCalls.length, 1);
-  assert.equal(snowRes.installedDependencies, true);
-  const snowRepeat = await installApp('snowluma', {
-    appsDir: realAppsDir,
-    outputDir: join(dir, 'out', 'snowluma'),
-    allowMissingCatalog: true,
-    runNpm: () => {
-      throw new Error('snowluma repeat install should skip npm when deps match and are satisfied');
-    },
-  });
-  assert.equal(snowRepeat.installedDependencies, false);
+  mkdirSync(join(targetDir, '.qiuyue-cache'), { recursive: true });
+  writeFileSync(join(targetDir, '.qiuyue-cache', 'state.json'), 'cache-v1');
+  const lockBefore = readFileSync(lockPath, 'utf8');
+  const catalogBefore = readFileSync(join(targetDir, 'catalog.json'), 'utf8');
+
+  const assertV1Intact = () => {
+    assert.equal(JSON.parse(readFileSync(join(targetDir, 'app.json'), 'utf8')).version, '1.0.0');
+    assert.equal(readFileSync(join(targetDir, 'catalog.json'), 'utf8'), catalogBefore);
+    assert.equal(readFileSync(join(targetDir, 'node_modules', 'dep-a', 'marker.txt'), 'utf8'), 'dep-v1');
+    assert.equal(readFileSync(join(targetDir, '.qiuyue-cache', 'state.json'), 'utf8'), 'cache-v1');
+    assert.equal(readFileSync(lockPath, 'utf8'), lockBefore);
+    assert.deepEqual(
+      readdirSync(appsDir).filter(name => name.includes('.staging-') || name.includes('.backup-')),
+      [],
+    );
+  };
+
+  // 1. Built-in fallback validator (fakeRepo has no dist/app-manifest.js) rejects recordResult: "false" before npm/swap.
+  writeFileSync(
+    buildSpecPath,
+    JSON.stringify({ version: '2.0.0', dependencies: { 'dep-a': '^2.0.0' }, catalog: invalidCatalog }),
+  );
+  await assert.rejects(
+    () =>
+      scriptMod.installApp('demo', {
+        appsDir,
+        runNpm: () => {
+          throw new Error('npm install must not run when staged catalog validation fails');
+        },
+      }),
+    /recordResult must be a boolean/i,
+  );
+  assertV1Intact();
+
+  // 2. installAppPackage bridge passes validateStaged and still validates present catalog.json even when allowMissingCatalog is true.
+  await assert.rejects(
+    () =>
+      installAppPackage('demo', {
+        repoRoot: fakeRepo,
+        appsDir,
+        allowMissingCatalog: true,
+        runCommand: () => {
+          throw new Error('npm install must not run when staged catalog validation fails');
+        },
+      }),
+    /recordResult must be a boolean/i,
+  );
+  assertV1Intact();
+
+  // 3. Explicit async validateStaged callback rejects before swap and preserves v1.0.0.
+  writeFileSync(
+    buildSpecPath,
+    JSON.stringify({ version: '2.0.1', dependencies: { 'dep-a': '^2.0.0' }, catalog: validCatalog }),
+  );
+  let validatedStagedDir: string | undefined;
+  await assert.rejects(
+    () =>
+      scriptMod.installApp('demo', {
+        appsDir,
+        validateStaged: async (stagedDir: string) => {
+          validatedStagedDir = stagedDir;
+          assert.match(basename(stagedDir), /^\.demo\.staging-[0-9a-f]{8}$/);
+          throw new Error('custom staged validation rejected');
+        },
+        runNpm: () => {
+          throw new Error('npm install must not run when validateStaged throws');
+        },
+      }),
+    /custom staged validation rejected/,
+  );
+  assert.ok(validatedStagedDir);
+  assert.equal(existsSync(validatedStagedDir), false);
+  assertV1Intact();
 });
