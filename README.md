@@ -35,14 +35,14 @@
 
 ## What it is
 
-**Qiuyue OS** is the operating-system runtime; the **digital life (Agent)** defined in `persona.md` is the resident living on it. One OS instance hosts one unified Agent across every connected environment ([ADR-0001](docs/adr/0001-one-agent-across-group-environments.md), [ADR-0034](docs/adr/0034-digital-life-operating-system-architecture.md)):
+**Qiuyue OS** is the operating-system runtime; the **digital life (Agent)** defined in `persona.md` is the resident living on it. One instance hosts one unified Agent across every connected environment:
 
-- **One soul across worlds:** Shares a single identity, long-term memory, and continuing state across platforms, group chats, private chats, and external feeds.
-- **Autonomous socializing:** Treats incoming events as environmental perceptions, deciding on its own when to chime in, react, send images, or stay silent—and preempts unfinished thoughts when new addressed replies arrive.
-- **Grounded growth:** Builds on the operator's core persona through independent memory reviews, learning group norms, expression habits, and impressions from real external evidence without self-reinforcing loops.
-- **Personal life:** Carries pursuits across days, keeps personal notes and drafts in its own `workspace`, spends quiet stretches browsing online feeds, communities, and the web or curating its drawing gallery, and schedules its own sleep and rest.
-- **Layered App ecosystem:** Pairs a platform-neutral kernel and **5** pre-installed system apps (`drawing`, `gallery`, `web-reader`, `web-search`, `workspace`) with installable packages under [`packages/`](packages/)—chat (`local-chat`, `discord`, `telegram`, `snowluma`), online-life/media (`bilibili`, `xiaohongshu`, `music`, `voice-tts`), and governed MCP bridge (`mcp-bridge`)—plus any custom apps beyond chat and media, all managed via `apps install|upgrade|remove|packages` (or `npm run app:install -- <id>` for packages under `packages/`) under one zero-privilege-gap App SDK contract with declarative `provides`/`requires` capabilities and least-privilege manifest `permissions`.
-- **Isolated management shell:** Strictly separates runtime control from social requests, offering a live TUI, a process-isolated WebUI (with declarative read-only app views, kernel task monitor, app health, and Life Snapshot backup summaries), and a local CLI for unified apps & accounts, separate thinking/review/compaction models, conversation policies, `backup`/`restore`, and provenance-aware memory editing.
+- **One soul across worlds:** Shares one identity, long-term memory, and continuing state across platforms, chats, and external feeds.
+- **Single stream of attention:** Decides on its own when to reply, react, send images, or stay silent—and interrupts unfinished thoughts when new addressed messages arrive.
+- **Grounded growth:** Reviews real external interactions to learn habits, group norms, and impressions without self-reinforcing loops.
+- **Personal life:** Carries multi-day pursuits, keeps notes in a private workspace, browses or draws during quiet stretches, and schedules its own rest.
+- **Pluggable App ecosystem:** Includes 5 built-in system apps plus optional packages for chat, media, MCP bridges, and custom apps under one permission-scoped App SDK (see [Apps](docs/apps.md)).
+- **Isolated management shell:** Keeps runtime control separate from chat via a process-isolated WebUI, live TUI, and local CLI, with backups and provenance-aware memory editing (see [Operations guide](docs/usage.md)).
 
 ## How it works
 
@@ -52,7 +52,7 @@
   <img src="docs/assets/architecture-en-light.svg" alt="Qiuyue OS architecture: App Layer (User Space), Digital Life Kernel, and Management Shell (Control Plane)" width="100%" />
 </picture>
 
-Qiuyue OS runs three cleanly separated layers ([ADR-0034](docs/adr/0034-digital-life-operating-system-architecture.md)): **user-space Apps** connect external worlds and capabilities over the App SDK (`<instanceId>__<operation>`, declarative `provides`/`requires` capabilities, least-privilege `permissions`, and static read-only WebUI `views`), and custom apps join the exact same stream; the **Digital Life Kernel** maintains continuous perception, single-attention scheduling, task inspection, memory, quotas, Life Snapshot backups, and action receipts for one unified Agent; and the **Management Shell** controls the kernel through the control socket without mixing administrative commands into chats or executing external app code in the WebUI.
+User-space Apps connect external worlds and capabilities over the App SDK, the kernel maintains one attention stream and evidence-backed memory for the single resident, and the management shell controls the runtime solely through the control socket without mixing admin commands into chat or running external app code in the WebUI.
 
 ## Meet Qiuyue
 
@@ -62,103 +62,71 @@ Qiuyue OS runs three cleanly separated layers ([ADR-0034](docs/adr/0034-digital-
       <img src="docs/assets/qiuyue-mascot.png" alt="Qiuyue, the mascot of Qiuyue OS" width="195" />
     </td>
     <td valign="middle">
-      <p><strong>Qiuyue</strong> is the project's mascot and namesake—a bright, warm 15-year-old virtual singer with her crescent-moon hairpin, headphones, and a tiny smiling xiaolongbao charm, carrying one continuous memory and daily life across every connected world. She is the original character this OS was built for.</p>
-      <p><strong>Your resident is yours to define.</strong> The Qiuyue OS kernel stays persona-neutral and ships with ready-to-edit starter templates (<a href="persona.example.en.md"><code>persona.example.en.md</code></a> and <a href="persona.example.md"><code>persona.example.md</code></a>). Edit <code>persona.md</code> and <code>identity.name</code> to customize your resident's identity and display name; the database and enabled Apps are configured separately in <code>config.json</code> (see <a href="#quick-start">Quick start</a>).</p>
+      <p><strong>Qiuyue</strong> is the project's mascot and namesake—a cheerful virtual singer and the original character this OS was built for.</p>
+      <p>The kernel itself stays persona-neutral. Edit <code>persona.md</code> and <code>identity.name</code> to define your own resident (starter templates: <a href="persona.example.en.md"><code>persona.example.en.md</code></a>, <a href="persona.example.md"><code>persona.example.md</code></a>); the database and enabled Apps are configured separately in <code>config.json</code> (see <a href="#quick-start">Quick start</a>).</p>
     </td>
   </tr>
 </table>
 
 ## Quick start
 
-Existing installations should read [Upgrading an installation](docs/apps.md#upgrading-an-installation) before starting a new version (chat apps are now installed with `npm run app:install`); those still on legacy configs follow the [offline migration instructions](docs/apps.md#offline-migration) (`apps migrate`) first.
+Requires the Node.js version in [`.nvmrc`](.nvmrc) and credentials for a model that supports image input.
 
-### 1. Prepare the environment
+1. **Install and initialize configuration:**
 
-Use the Node.js version in [`.nvmrc`](.nvmrc) and prepare credentials for a model that supports image input.
+   ```bash
+   nvm install && nvm use
+   npm ci
+   cp config.example.json config.json
+   cp persona.example.en.md persona.md
+   install -m 600 credentials.example.json credentials.json
+   ```
 
-```bash
-nvm install
-nvm use
-npm ci
-```
+   Set `model.provider` and `model.id` in `config.json` (run `npm run dev -- models <provider>` to list models), describe your resident in `persona.md`, and put `MODEL_API_KEY` in `credentials.json`.
 
-### 2. Configure the kernel and resident
+2. **Install a chat or bridge app** (for example, [`local-chat`](packages/local-chat/README.md) requires no external credentials):
 
-```bash
-cp config.example.json config.json
-cp persona.example.en.md persona.md
-install -m 600 credentials.example.json credentials.json
-npm run dev -- models openai
-```
+   ```bash
+   npm run app:install -- local-chat
+   ```
 
-Replace `openai` with your provider when listing models, then edit:
+   Other official packages: [`discord`](packages/discord/README.md) · [`telegram`](packages/telegram/README.md) · [`snowluma`](packages/snowluma/README.md) (QQ) · [`mcp-bridge`](packages/mcp-bridge/README.md), plus Life & Media packages (`npm run app:install -- --list`). External or custom sources use `apps install`; see [Apps](docs/apps.md) and add your instance in WebUI (**Apps → + Add Instance**) or `config.json`.
 
-- **`config.json`:** Fill in `model.provider` / `model.id`, set `personaFile` to `persona.md`, and optionally set `identity.name` to your resident's display name for TUI/WebUI chrome. `config.example.json` enables only pre-installed system apps and leaves chat platforms unconfigured until you install the one(s) you want. `uiLanguage` defaults to `"en"` (set `"zh"` for a Chinese management interface).
-- **`persona.md`:** Describe the identity, personality, and initial preferences of the digital life running on Qiuyue OS (see [`persona.example.en.md`](persona.example.en.md) for English or [`persona.example.md`](persona.example.md) for Chinese).
-- **`credentials.json`:** Fill in values under `credentials`, keeping `version` and `changes`: `MODEL_API_KEY`, `DEEPSEEK_API_KEY` for built-in web search (if enabled), and optionally `WEBUI_TOKEN` for management-page login. External environment variables take precedence; `.env` files are not read.
+3. **Validate, build, and run:**
 
-Optional models, semantic recall, image generation, conversation policies, and autonomous life are covered in the [operations guide](docs/usage.md).
+   ```bash
+   npm run dev -- validate --config config.json
+   npm run build
+   npm start -- run --config config.json
+   ```
 
-### 3. Install one or more chat or bridge apps
+   In a separate terminal, open the management interface (`npm start -- webui --config config.json` at `http://127.0.0.1:8848`, or `npm start -- tui --config config.json`). Autonomous life is off by default; run `npm start -- help` for all CLI commands.
 
-Install whichever package(s) you want into `apps/` via `npm run app:install -- <id>` or `npm run dev -- apps install <source...>` (supports first-party package IDs, local directories, `.tgz` archives, and Git URLs; run `npm run app:install -- --list` or `npm run dev -- apps packages` to list available and installed packages):
-
-| App ID | Platform / Role | Setup & configuration guide | Notes |
-| --- | --- | --- | --- |
-| `local-chat` | Local social chat (CLI & WebUI) | [`packages/local-chat/README.md`](packages/local-chat/README.md) | Zero external credentials (`tokenOptional: true`); talk directly via CLI/WebUI as ordinary social requests ([ADR-0003](docs/adr/0003-separate-runtime-control-from-social-requests.md)) |
-| `discord` | Discord (Gateway v10 & REST API v10) | [`packages/discord/README.md`](packages/discord/README.md) | Self-contained bundle; uses `DISCORD_BOT_TOKEN` |
-| `telegram` | Telegram (Bot API HTTP & polling) | [`packages/telegram/README.md`](packages/telegram/README.md) | Self-contained bundle; uses `TELEGRAM_BOT_TOKEN` |
-| `snowluma` | QQ (SnowLuma OneBot v11 WebSocket) | [`packages/snowluma/README.md`](packages/snowluma/README.md) | Installs isolated `@snowluma/sdk` dependency and local API catalog outside root `package.json`; optional `SNOWLUMA_TOKEN` |
-| `mcp-bridge` | Governed MCP Bridge (HTTP / stdio) | [`packages/mcp-bridge/README.md`](packages/mcp-bridge/README.md) | Wraps external MCP JSON-RPC 2.0 servers under SSRF guards, quotas, `permissions.history: "none"`, and ADR-0008 action ledger |
-
-Online-life/media packages (`bilibili`, `xiaohongshu`, `music`, `voice-tts`) and custom App SDK packages install the exact same way (see [Apps](docs/apps.md) and [Online life](docs/online-life.md)). After installing, add your instance either via the WebUI (**Apps → + Add Instance** and **Secrets**) or directly in `config.json` and `credentials.json` following the package guide above.
-
-> Review `tools.allow` / `tools.deny` and `limits` before connecting live chats. Autonomous life is off by default.
-
-### 4. Validate, build, and run
-
-```bash
-npm run dev -- validate --config config.json
-npm run build
-npm start -- run --config config.json
-```
-
-Validation checks configuration, apps, models, and credentials offline without connecting to platforms or executing external code (it succeeds with a warning if no chat app is enabled yet). In a separate terminal, open either management interface:
-
-```bash
-npm start -- tui --config config.json
-# Or open the management page:
-npm start -- webui --config config.json
-```
-
-The management page defaults to `http://127.0.0.1:8848`. Log in with the `WEBUI_TOKEN` value, or the temporary token printed at startup if none is configured. Exiting either interface leaves the daemon running.
-
-Use `npm start -- help` for CLI commands such as `status`, `tasks`, `apps install|upgrade|remove|packages|list|jobs|reload`, `backup`, `restore`, `pause`, `resume`, and memory management. Core kernel configuration and restart-required chat apps require a daemon restart; see the [operations guide](docs/usage.md) for daily operation.
+> Existing installations: see [Upgrading an installation](docs/apps.md#upgrading-an-installation) and [offline migration](docs/apps.md#offline-migration).
 
 ## Documentation
 
-- [Operations guide](docs/usage.md) — kernel configuration (`identity.name`), models, credentials, memory, policies, Life Snapshot (`backup`/`restore`), `tasks`, TUI, WebUI (declarative views, local-chat bridge, task monitor, embodiment phase), and gallery.
-- [Apps](docs/apps.md) — OS App Layer, 5 pre-installed system apps (including `workspace`), installable packages (`local-chat`, `discord`, `telegram`, `snowluma`, `mcp-bridge`, Life & Media), `apps install|upgrade|remove|packages|jobs`, capabilities (`provides`/`requires`), manifest `permissions`, declarative `views`, App SDK, and `apps migrate`.
-- [Online life](docs/online-life.md) — first-party Life & Media Apps (`bilibili`, `xiaohongshu`, `music`, `voice-tts`) plus built-in web search and webpage reading.
-- [Glossary](GLOSSARY.md) · [Architecture decisions](docs/adr/) — domain model and design rationale, including [ADR-0034 (Qiuyue OS Architecture)](docs/adr/0034-digital-life-operating-system-architecture.md).
-- [Contributing](CONTRIBUTING.md) — issues, pull requests, kernel neutrality guidelines, and local checks. Chinese and English are welcome.
+- [Operations guide](docs/usage.md) — configuration, models, credentials, memory, backups, TUI, and WebUI.
+- [Apps](docs/apps.md) — built-in apps, installable packages, permissions, App SDK, and migration.
+- [Online life](docs/online-life.md) — Bilibili, Xiaohongshu, music, voice TTS, and built-in web tools.
+- [Contributing](CONTRIBUTING.md) — issues, pull requests, kernel neutrality, and local checks (English and Chinese welcome).
 
-## Acknowledgments and inspiration
+## Acknowledgments
 
-Thanks to the following projects and their contributors for the ideas and design references explored in our [research notes](docs/research/):
+Thanks to the following projects and their contributors for ideas and inspiration:
 
-- [Letta / MemGPT](https://github.com/letta-ai/letta) and [Letta Code](https://github.com/letta-ai/letta-code): external memory, memory consolidation, and context compaction.
-- [Koishi](https://github.com/koishijs/koishi): plugin composition and lifecycle, configuration schemas, platform adapters, and testing tools.
-- [Pi](https://github.com/earendil-works/pi): the embedded Agent runtime used by this project, tool interfaces, and on-demand skill loading.
-- [OpenClaw](https://github.com/openclaw/openclaw): layered memory, saving memories before compaction, and skill organization.
-- [Generative Agents](https://arxiv.org/abs/2304.03442): experience-based reflection, memory importance, and continuing plans.
-- [Mem0](https://github.com/mem0ai/mem0), [Graphiti](https://github.com/getzep/graphiti), and [Hindsight](https://github.com/vectorize-io/hindsight): memory organization, hybrid retrieval, and associations between experiences.
-- [MaiBot](https://github.com/MaiM-with-u/MaiBot) and [AstrBot](https://docs.astrbot.app/use/skills.html): sticker resources, social tool use, and the separation of skills and plugins.
-- [Aurabot](https://github.com/aureth-labs/dsh-aurabot-qq) and [qq-bridge](https://github.com/Derpyu520/qq-bridge): conversational expression, proactive participation, online activities, and plugin design.
-- [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness): token budgeting, tool-result pruning, and context compaction.
+- [Letta / MemGPT](https://github.com/letta-ai/letta) & [Letta Code](https://github.com/letta-ai/letta-code) — external memory, consolidation, and compaction.
+- [Koishi](https://github.com/koishijs/koishi) — plugin lifecycle, configuration schemas, and platform adapters.
+- [Pi](https://github.com/earendil-works/pi) — embedded Agent runtime used by this project, tool interfaces, and skills.
+- [OpenClaw](https://github.com/openclaw/openclaw) — layered memory, pre-compaction saving, and skill organization.
+- [Generative Agents](https://arxiv.org/abs/2304.03442) — reflection, memory importance, and continuing plans.
+- [Mem0](https://github.com/mem0ai/mem0), [Graphiti](https://github.com/getzep/graphiti) & [Hindsight](https://github.com/vectorize-io/hindsight) — memory organization and hybrid retrieval.
+- [MaiBot](https://github.com/MaiM-with-u/MaiBot) & [AstrBot](https://docs.astrbot.app/use/skills.html) — social tool use, stickers, and skill/plugin separation.
+- [Aurabot](https://github.com/aureth-labs/dsh-aurabot-qq) & [qq-bridge](https://github.com/Derpyu520/qq-bridge) — proactive participation and online activities.
+- [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) — token budgeting and tool-result pruning.
 
-The README SVG diagrams outline text using [Outfit](https://github.com/Outfitio/Outfit-Fonts), [Plus Jakarta Sans](https://github.com/tokotype/PlusJakartaSans), [JetBrains Mono](https://github.com/JetBrains/JetBrainsMono), and [Noto Sans CJK SC](https://github.com/notofonts/noto-cjk) (SIL OFL).
+README SVG diagrams outline text using [Outfit](https://github.com/Outfitio/Outfit-Fonts), [Plus Jakarta Sans](https://github.com/tokotype/PlusJakartaSans), [JetBrains Mono](https://github.com/JetBrains/JetBrainsMono), and [Noto Sans CJK SC](https://github.com/notofonts/noto-cjk) (SIL OFL).
 
 ## License
 
-[MIT](LICENSE) for this project's original code. Core kernel installation (`npm ci`) contains no chat platform SDKs; per-package isolated dependencies and API catalogs retain their [upstream licenses](THIRD_PARTY_NOTICES.md).
+[MIT](LICENSE) for original code. Default installation (`npm ci`) contains no chat platform SDKs; per-package isolated dependencies retain their [upstream licenses](THIRD_PARTY_NOTICES.md).
