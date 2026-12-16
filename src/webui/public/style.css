@@ -374,6 +374,14 @@ button.active-chip {
   align-items: center;
   gap: 16px;
   border-bottom: 1px solid var(--line);
+}
+/* A filter on the top bar itself would confine the fixed appearance dialog to the bar. */
+.topbar::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
   background: color-mix(in srgb, var(--panel) 88%, transparent);
   backdrop-filter: blur(12px);
 }

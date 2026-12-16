@@ -1,6 +1,18 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { parseHTML } from 'linkedom';
 import { APPEARANCE_KEY, DEFAULT_APPEARANCE, normalizeColor, normalizeAppearance, themeTokens, contrastRatio, readAppearance, saveAppearance } from '../src/webui/public/theme.js';
+
+test('the top bar does not trap the fixed appearance dialog with a backdrop filter', () => {
+  const css = readFileSync(new URL('../src/webui/public/style.css', import.meta.url), 'utf8');
+  const { document } = parseHTML(`<style>${css}</style>`);
+  const rules = document.querySelector('style')!.sheet!.cssRules;
+  const topbarRules = Array.from(rules).filter((rule): rule is CSSStyleRule =>
+    'selectorText' in rule && rule.selectorText === '.topbar');
+  assert.ok(topbarRules.length);
+  for (const { style } of topbarRules) assert.equal(style.getPropertyValue('backdrop-filter') || 'none', 'none');
+});
 
 test('appearance accepts HEX colors and rejects CSS or malformed stored values', () => {
   assert.equal(normalizeColor(' abc '), '#AABBCC');
