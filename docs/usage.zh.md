@@ -82,6 +82,8 @@
 
 如需让数字生命按大家正在聊的内容想起记忆，将 `enabled` 设为 `true`，并把 `baseUrl` 和 `model` 指向兼容 OpenAI 的 embeddings 接口。自动回忆结合了语义相似度、淡忘加权、当前会话/参与者上下文增强与 45 秒短连发聚合。各个阈值都取决于模型：`threshold`（消息让它想起什么）、`searchThreshold`（主动 `recall` 时的几个关键词，得分通常更低）和 `stickerThreshold`（描述与大家所说相符的已存 QQ 表情，最多 `stickerLimit` 个，配合自适应阈值、防复读冷却以及在 `snowluma` 实例启用 `settings.features.stickers` 时的主动检索工具 `<instanceId>__search_stickers`）分别按 `qwen3-vl-embedding` 校准为 `0.65`、`0.55` 和 `0.65`，其他模型需要自行校准。在 `selfNames` 中列出别人对数字生命的称呼，避免一条消息因为提到它就匹配上所有提到它的记忆。不启用时，思考不会自动想起记忆，而主动调用 `recall` 仍支持基于 `Intl.Segmenter` 的中文与分词检索。
 
+将 `embedding.rerank.enabled` 设为 `true` 可对自动回忆的候选记忆做二次精排：填写 `model`（若使用与向量接口不同的兼容 OpenAI 聊天接口，可同时指定 `baseUrl` 与 `apiKeyEnv`，否则默认继承 `embedding`）。所有聊天精排模型共用同一份记忆挑选提示词。`disableThinking` 为 `true`（默认）时，请求默认发送 `enable_thinking: false`（`api.deepseek.com` 默认发送 `thinking: { "type": "disabled" }`）；如果所用网关需要另一种字段，可将 `thinkingFormat` 显式设为 `"thinking"` 或 `"enable_thinking"`。精排会向该接口发送近期聊天上下文和候选记忆片段；开启 `generateDescriptions` 后，后台还会向同一接口发送缺少摘要的记忆正文以补写摘要。
+
 记忆复盘在累计达到 `memory.reflectionEveryEvents` 条实质性已处理事件（排除环境/连接类事件），或距上次复盘超过 `memory.reflectionMaxHours`（默认 `24` 小时）且存在未读实质聊天记录时触发，并对每个会话采用有界的 7 天回看窗口，避免暂停期间静默漏掉复盘范围。
 
 ### 图像生成 (`apps.drawing`)

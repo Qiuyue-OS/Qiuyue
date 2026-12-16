@@ -69,6 +69,9 @@ export interface NormalizedAppInstanceConfig extends AppInstanceConfig {
   settings: Record<string, unknown>;
 }
 
+/** Request-body field used by chat rerankers when `disableThinking` is true. */
+export type RerankThinkingFormat = 'enable_thinking' | 'thinking';
+
 export interface RecallRerankConfig {
   enabled: boolean;
   baseUrl: string;
@@ -77,6 +80,8 @@ export interface RecallRerankConfig {
   timeoutMs: number;
   candidates: number;
   disableThinking: boolean;
+  /** Override the thinking-disable field (`enable_thinking: false` vs `thinking: { type: "disabled" }`). */
+  thinkingFormat?: RerankThinkingFormat;
   generateDescriptions: boolean;
 }
 
@@ -678,6 +683,9 @@ export function loadConfig(path: string): Config {
   const rerank = embedding.rerank!;
   for (const [key, value] of Object.entries({ enabled: rerank.enabled, disableThinking: rerank.disableThinking, generateDescriptions: rerank.generateDescriptions })) {
     if (typeof value !== 'boolean') throw new Error(`embedding.rerank.${key} must be a boolean.`);
+  }
+  if (rerank.thinkingFormat !== undefined && rerank.thinkingFormat !== 'enable_thinking' && rerank.thinkingFormat !== 'thinking') {
+    throw new Error('embedding.rerank.thinkingFormat must be "enable_thinking" or "thinking".');
   }
   if (typeof rerank.apiKeyEnv !== 'string' || !CREDENTIAL_ENV_PATTERN.test(rerank.apiKeyEnv)) {
     throw new Error('Credential settings must be environment variable names.');

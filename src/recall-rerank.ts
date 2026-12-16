@@ -1,4 +1,4 @@
-import type { RecallRerankConfig } from './config.js';
+import type { RecallRerankConfig, RerankThinkingFormat } from './config.js';
 import type { CredentialReader } from './credentials.js';
 import type { Memory } from './domain.js';
 import { tokenizeSearchTerms } from './store/memory.js';
@@ -186,14 +186,15 @@ export function parseDescriptionMap(raw: string, valid: ReadonlyMap<string, stri
 
 /** OpenAI-compatible fast chat model client for Stage-2 recall reranking and background description backfill. */
 export class ChatRerankClient implements RecallReranker {
-  private readonly directDeepSeek: boolean;
+  private readonly thinkingFormat: RerankThinkingFormat;
 
   constructor(
     private readonly config: RecallRerankConfig,
     private readonly request: typeof fetch = fetch,
     private readonly credential: CredentialReader = environmentCredential,
   ) {
-    this.directDeepSeek = new URL(config.baseUrl).hostname === 'api.deepseek.com';
+    this.thinkingFormat = config.thinkingFormat
+      ?? (new URL(config.baseUrl).hostname === 'api.deepseek.com' ? 'thinking' : 'enable_thinking');
   }
 
   get model() { return this.config.model; }
@@ -216,8 +217,8 @@ export class ChatRerankClient implements RecallReranker {
       temperature: 0,
     };
     if (this.config.disableThinking) {
-      // The official API ignores enable_thinking and can spend the entire selection budget on reasoning.
-      if (this.directDeepSeek) body.thinking = { type: 'disabled' };
+      // Some endpoints expect thinking: { type: "disabled" } rather than enable_thinking: false.
+      if (this.thinkingFormat === 'thinking') body.thinking = { type: 'disabled' };
       else body.enable_thinking = false;
     }
     const response = await this.request(`${this.config.baseUrl.replace(/\/+$/, '')}/chat/completions`, {

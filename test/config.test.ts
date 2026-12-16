@@ -413,6 +413,9 @@ test('embedding is off by default and, when on, needs an endpoint, a model, and 
     for (const candidates of [3, 41, 10.5, '18']) assert.throws(() => load({ ...on, rerank: { ...rerankOn, candidates } }), /embedding.rerank.candidates/);
     assert.throws(() => load({ ...on, rerank: { ...rerankOn, apiKeyEnv: 'bad-env' } }), /environment variable/);
     for (const flag of ['enabled', 'disableThinking', 'generateDescriptions']) assert.throws(() => load({ ...on, rerank: { ...rerankOn, [flag]: 'yes' } }), new RegExp(`embedding.rerank.${flag}`));
+    assert.equal(load({ ...on, rerank: { ...rerankOn, thinkingFormat: 'thinking' } }).embedding.rerank?.thinkingFormat, 'thinking');
+    assert.equal(load({ ...on, rerank: { ...rerankOn, thinkingFormat: 'enable_thinking' } }).embedding.rerank?.thinkingFormat, 'enable_thinking');
+    for (const thinkingFormat of ['deepseek', 'auto', '', null, true]) assert.throws(() => load({ ...on, rerank: { ...rerankOn, thinkingFormat } }), /embedding\.rerank\.thinkingFormat/);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 

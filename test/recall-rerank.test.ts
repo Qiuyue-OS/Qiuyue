@@ -232,6 +232,21 @@ test('all chat rerankers share the selection prompt while keeping endpoint think
   assert.equal(system(4), system(0));
   assert.equal(seen[3]!.enable_thinking, false);
   assert.equal('thinking' in seen[3]!, false);
+
+  // Explicit thinkingFormat overrides the host default in both directions, for both select and describe.
+  const customGateway = new ChatRerankClient({ ...config, baseUrl: 'https://gateway.example/v1', model: 'fast-model', thinkingFormat: 'thinking' }, send);
+  await customGateway.select(req);
+  await customGateway.describe([{ ...memory, people: [] }]);
+  for (const body of seen.slice(5, 7)) {
+    assert.deepEqual(body.thinking, { type: 'disabled' });
+    assert.equal('enable_thinking' in body, false);
+  }
+  await new ChatRerankClient({ ...config, thinkingFormat: 'enable_thinking' }, send).select(req);
+  assert.equal(seen[7]!.enable_thinking, false);
+  assert.equal('thinking' in seen[7]!, false);
+  await new ChatRerankClient({ ...config, baseUrl: 'https://gateway.example/v1', thinkingFormat: 'thinking', disableThinking: false }, send).select(req);
+  assert.equal('thinking' in seen[8]!, false);
+  assert.equal('enable_thinking' in seen[8]!, false);
 });
 
 test('Store supports optional memory descriptions, v1->v2 migration, description search, and ADR-0003 forget cleanup', () => {
