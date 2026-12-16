@@ -1146,8 +1146,10 @@ textarea.invalid, [aria-invalid=true] { border-color: var(--bad); }
 .purpose-value { font-size: 22px; font-weight: 650; margin: 10px 0 6px; }
 .purpose-value small { font-size: 12px; font-weight: 400; }
 
-.price-input { max-width: 110px; padding: 6px 8px; }
+.price-input { min-width: 100px; max-width: 110px; padding: 6px 8px; }
+.price-source { margin-top: 4px; gap: 4px 8px; }
 .pricing-add { margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--line); }
+.pricing-add input { flex: 1 1 220px; }
 
 /* ==========================================================================
    Eval, Replay & Health Workbench
@@ -2053,6 +2055,14 @@ button.feed-more { background: none; border: 0; box-shadow: none; padding: 6px 0
 }
 
 @media (max-width: 980px) {
+  .pricing-rates, .pricing-rates tbody { display: block; }
+  .pricing-rates thead { display: none; }
+  .pricing-rates tr { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; padding: 12px; }
+  .pricing-rates tr + tr { border-top: 1px solid var(--line); }
+  .pricing-rates td { padding: 0; border: 0; }
+  .pricing-rates td:first-child, .pricing-rates td:last-child { grid-column: 1 / -1; }
+  .pricing-rates td[data-label]::before { content: attr(data-label); display: block; color: var(--muted); margin-bottom: 4px; }
+  .pricing-rates .price-input { min-width: 0; max-width: none; }
   .editor-layout, .grid2, .overview-grid, .eval-history-grid, .people-split, .diary-day-group { grid-template-columns: 1fr; }
   .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .purpose-grid, .plugin-grid, .apps-grid, .eval-case-grid, .kernel-task-grid, .kernel-meta-strip { grid-template-columns: 1fr; }
@@ -2079,6 +2089,8 @@ button.feed-more { background: none; border: 0; box-shadow: none; padding: 6px 0
 }
 
 @media (max-width: 680px) {
+  .pricing-add input { flex-basis: 100%; }
+  .pricing-add button { flex: 1; }
   .shell { display: block; }
   .side { position: static; height: auto; padding: 14px 14px 10px; overflow: visible; border-right: 0; border-bottom: 1px solid var(--side-line); }
   .brand { margin-bottom: 10px; padding: 0 4px 10px; font-size: 17px; }

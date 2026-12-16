@@ -59,17 +59,29 @@ export class ProviderProfiles {
 const trimmed = (url: string) => url.replace(/\/+$/, '');
 /** The model IDs an endpoint offers, from its /models listing. */
 export async function remoteModels(profile: ProviderProfile, request: typeof fetch = fetch, credential: CredentialReader = environmentCredential): Promise<string[]> {
+  const entries = await remoteModelEntries(profile, request, credential);
+  return entries.map(item => item.id).sort();
+}
+
+export interface RemoteModelEntry {
+  id: string;
+  pricing?: Record<string, unknown>;
+  model_info?: Record<string, unknown>;
+  currency?: string;
+}
+
+/** Keep optional prices on the server. The model picker only exposes IDs. */
+export async function remoteModelEntries(profile: ProviderProfile, request: typeof fetch, credential: CredentialReader, signal = AbortSignal.timeout(15_000)): Promise<RemoteModelEntry[]> {
   checkProfile(profile);
   const key = credential(profile.apiKeyEnv);
   if (profile.api === 'google-generative-ai' || profile.api === 'google-interactions') {
     // Match the generation adapter: baseUrl already includes the API version (usually /v1beta).
     const url = new URL(`${trimmed(profile.baseUrl)}/models`);
     const headers = key ? { 'x-goog-api-key': key } : undefined;
-    const models = new Set<string>();
+    const models = new Map<string, RemoteModelEntry>();
     const pages = new Set<string>();
-    const signal = AbortSignal.timeout(15_000);
     while (true) {
-      const response = await request(url.href, { headers, signal });
+      const response = await request(url.href, { headers, signal, redirect: 'error' });
       if (!response.ok) throw new Error(`The model list could not be read: HTTP ${response.status} from ${url}.`);
       const body = await response.json() as { models?: { name?: unknown; supportedGenerationMethods?: string[] }[]; nextPageToken?: string };
       if (!Array.isArray(body.models)) throw new Error(`${url} did not return a model list.`);
@@ -77,9 +89,9 @@ export async function remoteModels(profile: ProviderProfile, request: typeof fet
         if (typeof item?.name !== 'string' || !item.name) continue;
         if (item.supportedGenerationMethods && !item.supportedGenerationMethods.includes('generateContent') && !item.supportedGenerationMethods.includes('streamGenerateContent')) continue;
         const id = item.name.replace(/^models\//, '');
-        if (id) models.add(id);
+        if (id) models.set(id, { ...item, id });
       }
-      if (!body.nextPageToken) return [...models].sort();
+      if (!body.nextPageToken) return [...models.values()];
       if (pages.has(body.nextPageToken)) throw new Error('The model list repeated a page token.');
       pages.add(body.nextPageToken);
       url.searchParams.set('pageToken', body.nextPageToken);
@@ -92,11 +104,11 @@ export async function remoteModels(profile: ProviderProfile, request: typeof fet
   const urls = base.endsWith('/v1') ? [`${base}/models`] : [`${base}/models`, `${base}/v1/models`];
   let failure = '';
   for (const url of urls) {
-    const response = await request(url, { headers, signal: AbortSignal.timeout(15_000) });
+    const response = await request(url, { headers, signal, redirect: 'error' });
     if (!response.ok) { failure = `HTTP ${response.status} from ${url}`; continue; }
-    const body = await response.json() as { data?: { id?: unknown }[] };
+    const body = await response.json() as { data?: RemoteModelEntry[] };
     if (!Array.isArray(body?.data)) { failure = `${url} did not return a model list.`; continue; }
-    return body.data.map(item => String(item.id)).filter(Boolean).sort();
+    return body.data.filter(item => typeof item?.id === 'string' && item.id);
   }
   throw new Error(`The model list could not be read: ${failure}.`);
 }

@@ -169,10 +169,22 @@ function CacheHitChart({ series, cacheHealth }) {
   <//>`;
 }
 
+function priceSource(quote) {
+  return quote.source === 'provider' ? t('Provider', '供应商报价') : t('OpenRouter estimate', 'OpenRouter 参考价');
+}
+
+function lookupError(error) {
+  if (error === 'unavailable') return t('Catalog unavailable. Try again later.', '暂时无法读取价格目录，请稍后重试。');
+  if (error === 'ambiguous') return t('Multiple matches. Use the full model ID.', '匹配到多个模型，请填写完整模型 ID。');
+  return t('No matching rate. Check the model ID or enter rates manually.', '未找到单价，请核对模型 ID 或手动填写。');
+}
+
 function PricingEditor({ pricingState, observedModels, onSaved }) {
   const [draft, setDraft] = useState(null);
   const [newKey, setNewKey] = useState('');
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState('');
+  const [quotes, setQuotes] = useState({});
+  const [failures, setFailures] = useState([]);
 
   useEffect(() => {
     if (pricingState.data) setDraft(structuredClone(pricingState.data));
@@ -181,10 +193,65 @@ function PricingEditor({ pricingState, observedModels, onSaved }) {
   if (!draft) return html`<${Loading} state=${pricingState} />`;
 
   const keys = Object.keys(draft.models).sort();
-  const missingObserved = observedModels.filter(key => !(key in draft.models));
+  const missingObserved = observedModels.filter(key =>
+    !Object.hasOwn(draft.models, key) && !Object.hasOwn(draft.models, key.slice(key.indexOf('/') + 1)));
+  const usd = draft.currency === 'USD';
+  const fields = [
+    ['input', t('Input / 1M', '未缓存输入 / 1M')],
+    ['cacheRead', t('Cache read / 1M', '缓存读 / 1M')],
+    ['cacheWrite', t('Cache write / 1M', '缓存写 / 1M')],
+    ['output', t('Output / 1M', '输出 / 1M')],
+  ];
+
+  const changeCurrency = event => {
+    const currency = event.currentTarget.value;
+    if (keys.length && !confirm(t('Changing currency does not convert the amounts. Continue?', '切换币种不会换算已有单价，确定继续吗？'))) {
+      event.currentTarget.value = draft.currency;
+      return;
+    }
+    setDraft({ ...draft, currency });
+    setQuotes({});
+    setFailures([]);
+  };
+
+  const lookup = async models => {
+    setBusy('lookup');
+    setFailures([]);
+    try {
+      const { results } = await api('/api/pricing/lookup', { method: 'POST', body: { models } });
+      const next = { ...draft.models };
+      const sources = { ...quotes };
+      for (const result of results) {
+        const { key, rate } = result;
+        if (!rate) continue;
+        const row = Object.hasOwn(draft.models, key) && draft.models[key];
+        const previous = row && (Object.hasOwn(pricingState.data.models, key) || Object.values(row).some(Boolean)) ? row : undefined;
+        const updated = {
+          input: rate.input,
+          cacheRead: rate.cacheRead ?? previous?.cacheRead ?? rate.input,
+          cacheWrite: rate.cacheWrite ?? previous?.cacheWrite ?? rate.input,
+          output: rate.output,
+        };
+        if (previous && fields.some(([field]) => updated[field] !== previous[field])) {
+          const prompt = t(
+            `Replace rates for ${key} with ${priceSource(result)}?\nInput ${updated.input} · Cache read ${updated.cacheRead} · Cache write ${updated.cacheWrite} · Output ${updated.output} (USD / 1M)`,
+            `用${priceSource(result)}替换 ${key} 的单价？\n输入 ${updated.input} · 缓存读 ${updated.cacheRead} · 缓存写 ${updated.cacheWrite} · 输出 ${updated.output}（USD / 百万 tokens）`);
+          if (!confirm(prompt)) continue;
+        }
+        next[key] = updated;
+        sources[key] = { ...result, hadPrevious: Boolean(previous) };
+        if (key === newKey.trim()) setNewKey('');
+      }
+      setDraft({ ...draft, models: next });
+      setQuotes(sources);
+      setFailures(results.filter(item => item.error));
+    } catch (error) { failed(error); }
+    finally { setBusy(''); }
+  };
 
   const setRate = (modelKey, field, raw) => {
     const val = raw === '' ? 0 : Number(raw);
+    if (quotes[modelKey]) setQuotes({ ...quotes, [modelKey]: undefined });
     setDraft(prev => ({
       ...prev,
       models: {
@@ -198,6 +265,7 @@ function PricingEditor({ pricingState, observedModels, onSaved }) {
     const clean = key.trim();
     if (!clean) return;
     if (clean in draft.models) { toast(t('Model already listed.', '该模型已在列表中。')); return; }
+    setFailures(failures.filter(item => item.key !== clean));
     setDraft(prev => ({
       ...prev,
       models: { ...prev.models, [clean]: { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 } },
@@ -206,6 +274,8 @@ function PricingEditor({ pricingState, observedModels, onSaved }) {
   };
 
   const removeModel = key => {
+    setQuotes({ ...quotes, [key]: undefined });
+    setFailures(failures.filter(item => item.key !== key));
     setDraft(prev => {
       const next = { ...prev.models };
       delete next[key];
@@ -214,60 +284,78 @@ function PricingEditor({ pricingState, observedModels, onSaved }) {
   };
 
   const save = async () => {
-    setBusy(true);
+    setBusy('save');
     try {
       const saved = await api('/api/pricing', { method: 'PUT', body: draft });
       pricingState.set(saved);
       toast(t('Pricing rates saved to data/webui/pricing.json.', '计费单价已保存到 data/webui/pricing.json。'), 'ok');
       onSaved?.();
     } catch (error) { failed(error); }
-    finally { setBusy(false); }
+    finally { setBusy(''); }
   };
 
   const dirty = JSON.stringify(draft) !== JSON.stringify(pricingState.data);
 
   return html`<div class="stack">
     <${Card} title=${t('Per-1M token pricing rates', '模型计费单价（每百万 tokens）')}
-      subtitle=${t('Stored locally in data/webui/pricing.json for operator cost estimates; never read by the daemon.', '仅保存在本地 data/webui/pricing.json 用于费用估算，常驻进程不会读取。')}
+      subtitle=${t('Look up provider rates first, then OpenRouter by model ID. Review and save locally for cost estimates.', '优先获取供应商报价，缺失时按模型名匹配 OpenRouter 参考价。核对后保存到本地，仅用于费用估算。')}
       actions=${html`
-        <select aria-label=${t('Currency', '币种')} value=${draft.currency} onChange=${event => setDraft({ ...draft, currency: event.currentTarget.value })}>
+        <select aria-label=${t('Currency', '币种')} disabled=${!!busy} value=${draft.currency} onChange=${changeCurrency}>
           ${['USD', 'CNY', 'EUR', 'GBP'].map(c => html`<option key=${c} value=${c}>${c}</option>`)}
         </select>
-        <button class="primary" disabled=${busy || !dirty} onClick=${save}>${busy ? t('Saving…', '保存中…') : t('Save rates', '保存单价')}</button>`}>
+        <button class="primary" disabled=${!!busy || !dirty} onClick=${save}>${busy === 'save' ? t('Saving…', '保存中…') : t('Save rates', '保存单价')}</button>`}>
+
+      ${!usd ? html`<div class="note warn" style="margin-bottom:16px">${t('Automatic lookup requires USD. Other currencies use manual rates.', '自动获取仅支持 USD，其他币种请手动填写。')}</div>` : null}
 
       ${missingObserved.length ? html`<div class="note" style="margin-bottom:16px">
-        <div class="row wrap">
-          <span class="small">${t('Models seen in usage without rates:', '用量中出现但尚未设置单价的模型：')}</span>
-          ${missingObserved.map(key => html`<button key=${key} type="button" class="ghost tiny mono" onClick=${() => addModel(key)}>+ ${key}</button>`)}
+        <div class="row between wrap">
+          <div class="row wrap">
+            <span class="small">${t('Models seen in usage without rates:', '用量中出现但尚未设置单价的模型：')}</span>
+            ${missingObserved.map(key => html`<button key=${key} type="button" class="ghost tiny mono" disabled=${!!busy} onClick=${() => addModel(key)}>+ ${key}</button>`)}
+          </div>
+          <button type="button" disabled=${!!busy || !usd} onClick=${() => lookup(missingObserved)}>${t('Fill missing rates', '自动补齐单价')}</button>
         </div>
       </div>` : null}
 
-      ${keys.length ? html`<div class="table-wrap" style="margin-top:0"><table class="table small">
+      ${busy === 'lookup' ? html`<p class="muted small" role="status">${t('Looking up rates…', '正在获取单价…')}</p>` : null}
+      ${failures.length ? html`<div class="note warn" role="status" style="margin-bottom:16px">
+        ${failures.map(item => html`<div key=${item.key}><strong class="mono">${item.key}</strong> · ${lookupError(item.error)}</div>`)}
+      </div>` : null}
+
+      ${keys.length ? html`<div class="table-wrap" style="margin-top:0"><table class="table small pricing-rates">
         <thead><tr>
           <th>${t('Provider / model', '供应商 / 模型')}</th>
-          <th>${t('Input / 1M', '未缓存输入 / 1M')}</th>
-          <th>${t('Cache read / 1M', '缓存读 / 1M')}</th>
-          <th>${t('Cache write / 1M', '缓存写 / 1M')}</th>
-          <th>${t('Output / 1M', '输出 / 1M')}</th>
+          ${fields.map(([field, label]) => html`<th key=${field}>${label}</th>`)}
           <th></th>
         </tr></thead>
         <tbody>${keys.map(key => {
           const rate = draft.models[key];
+          const quote = Object.hasOwn(quotes, key) && quotes[key];
           return html`<tr key=${key}>
-            <td class="mono"><strong>${key}</strong></td>
-            ${['input', 'cacheRead', 'cacheWrite', 'output'].map(field => html`<td key=${field}>
-              <input type="number" min="0" step="0.001" class="price-input mono" value=${rate[field]} onInput=${event => setRate(key, field, event.currentTarget.value)} />
+            <td><strong class="mono">${key}</strong>
+              ${quote ? html`<div class="row wrap small muted price-source">
+                <${Badge} kind=${quote.source === 'provider' ? 'ok' : 'info'}>${priceSource(quote)}<//>
+                ${quote.source === 'openrouter' ? html`<span class="mono">${quote.modelId}</span>` : null}
+              </div>` : null}
+            </td>
+            ${fields.map(([field, label]) => html`<td key=${field} data-label=${label}>
+              <input type="number" aria-label=${key + ' · ' + label} min="0" step="0.000001" class="price-input mono" disabled=${!!busy} value=${rate[field]} onInput=${event => setRate(key, field, event.currentTarget.value)} />
+              ${quote && quote.rate[field] == null ? html`<div class="muted small">${quote.hadPrevious ? t('Kept previous rate', '缺价，沿用原值') : t('Uses input rate', '缺价，按输入价估算')}</div>` : null}
             </td>`)}
-            <td><button type="button" class="ghost tiny danger" onClick=${() => removeModel(key)}>${t('Remove', '删除')}</button></td>
+            <td class="nowrap">
+              <button type="button" class="ghost tiny" disabled=${!!busy || !usd} onClick=${() => lookup([key])}>${t('Fetch rate', '获取单价')}</button>
+              <button type="button" class="ghost tiny danger" disabled=${!!busy} onClick=${() => removeModel(key)}>${t('Remove', '删除')}</button>
+            </td>
           </tr>`;
         })}</tbody>
       </table></div>` : html`<${EmptyState} compact icon=${html`<${Icon} name="analytics" />`}
         title=${t('No model pricing configured', '尚未配置模型单价')}
-        description=${t('Add a "provider/model" key below to enable cost estimates across trends and top requests.', '在下方添加「供应商/模型」单价即可在趋势图与高开销请求表中估算费用。')} />`}
+        description=${t('Enter a model name or provider/model below to fetch a quote or enter rates manually.', '在下方输入模型名或「供应商/模型」，即可自动获取或手动填写单价。')} />`}
 
       <form class="row wrap pricing-add" onSubmit=${event => { event.preventDefault(); addModel(newKey); }}>
-        <input class="mono" style="flex:1;min-width:220px" value=${newKey} placeholder="anthropic/claude-sonnet-4-5" onInput=${event => setNewKey(event.currentTarget.value)} spellcheck="false" />
-        <button type="submit">${t('Add model rate', '添加模型单价')}</button>
+        <input class="mono" aria-label=${t('Model ID or provider/model', '模型 ID 或供应商/模型')} disabled=${!!busy} maxlength="200" value=${newKey} placeholder="anthropic/claude-sonnet-4-5" onInput=${event => setNewKey(event.currentTarget.value)} spellcheck="false" />
+        <button type="button" disabled=${!!busy || !usd || !newKey.trim()} onClick=${() => lookup([newKey.trim()])}>${t('Fetch rate', '获取单价')}</button>
+        <button type="submit" disabled=${!!busy || !newKey.trim()}>${t('Add manually', '手动添加')}</button>
       </form>
     <//>
   </div>`;

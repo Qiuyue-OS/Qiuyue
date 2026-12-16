@@ -38,6 +38,7 @@ import { LiveMirror, ServiceJobs, alive, busyReasons, changedSince, processStart
 import { ConflictError, OperatorFiles, hash, historyKinds, type HistoryKind } from './files.js';
 import { inspectConfig } from './inspect.js';
 import { ProviderProfiles, catalog, remoteModels, testEmbedding, testModel, type ProviderProfile } from './providers.js';
+import { lookupPricing } from './pricing-lookup.js';
 import { LifeReader, type AnalyticsWindow } from './reader.js';
 import { EvalHistoryStore, PricingStore, ReplayDraftStore, toReplayCases } from './workbench.js';
 import { loginPage } from './login.js';
@@ -333,6 +334,10 @@ export class WebUi {
       return this.reader.modelUsage(Date.now(), { window, pricing: this.pricing.read() });
     });
     this.on('GET', '/api/pricing', () => this.pricing.read());
+    this.on('POST', '/api/pricing/lookup', ({ body }) => {
+      const raw = this.files.raw();
+      return lookupPricing(body?.models, raw, this.providers.list(raw), this.files.credentials().get);
+    });
     this.on('PUT', '/api/pricing', ({ body }) => this.pricing.save(body));
     this.on('GET', '/api/health', async () => {
       const report = this.reader.health(this.current().config);

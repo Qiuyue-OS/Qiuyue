@@ -207,6 +207,12 @@ npm start -- webui --config config.json
 - **凭据：** 网页会自动发现核心模型、embedding、WebUI 与所有已配置应用实例声明的凭据（`tokenEnv`、`traits.account.defaultTokenEnv` 以及 Schema 中的 `credential: true` 字段），展示掩码和来源；外部环境提供的凭据只读，新值只写入 `credentialsFile`。连接测试按与常驻进程相同的优先级读取最新文件；可热重载应用的凭据可通过重载对应实例生效，需重启类应用与核心模块的凭据仍需重启常驻进程，修改网页登录令牌还需重启管理网页。
 - **供应商：** 网页把供应商端点保存在 `data/webui/providers.json`；选用某个供应商时，会把它的地址、API 和密钥变量复制到当前选择的主思考、复盘、压缩模型，或 `embedding`、`apps.drawing`。常驻进程只读 `config.json`。
 
+### 模型计费单价
+
+在「用量与缓存 → 计费单价」中，点「自动补齐单价」可补齐当前时间范围内缺价的模型，也可以为单个模型点「获取单价」。网页优先读取已配置供应商 `/models` 列表中的 OpenRouter `pricing` 或 LiteLLM `model_info` 单价。没有可用报价时，网页会匿名下载 [OpenRouter 目录](https://openrouter.ai/docs/guides/overview/models)，在本地匹配模型 ID。
+
+美元基础价可能与实际账单不同。缺少缓存价格时沿用原值，新行按输入价估算。核对每百万 tokens 的价格后，点「保存单价」更新本地估算。其他币种需手动填写。
+
 ## 作品库
 
 管理页面的「作品库」展示自己生成的图片，支持搜索、日期/来源/标签筛选、收藏、归档、下载和删除。生成成功即保存原图和创作信息，不依赖发送成功；关闭 `apps.drawing` 后仍可使用旧作。`gallery` 是默认开启、可单独热重载的内置单例应用，默认继承 `apps.drawing.settings.dir`（缺省为 `data/drawings`，亦可在 `apps.gallery.settings.dir` 显式覆写）。模型使用 `search_drawings` 查找、`view_drawing` 看图、`update_drawing` 整理（含 `reference: true` 标记可复用的设定图或风格参考锚点），再把永久引用 `drawing:<uuid>` 交给任意支持图片或媒体附件的已安装应用工具（如聊天附件、动态分享或表情收藏）。提示词与实际画面描述分开记录，语义检索复用 embedding，接口不可用时回退关键词。

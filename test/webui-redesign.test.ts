@@ -256,6 +256,44 @@ test('memories explorer, provenance chains, diary timeline, and people aggregati
   assert.equal((await call('/api/people/%E0%A4%A')).status, 400);
 }));
 
+test('pricing lookup uses saved providers and returns a preview without changing cost estimates', () => withWebUi(async ({ call, dir, dbPath }) => {
+  seedRichDatabase(dbPath);
+  const requests: (string | undefined)[] = [];
+  const provider = createServer((req, res) => {
+    requests.push(req.headers.authorization);
+    res.end(JSON.stringify({ data: [{
+      id: 'claude-sonnet-4-5', pricing: { prompt: '0.000003', completion: '0.000015', input_cache_read: '0.0000003', input_cache_write: '0.00000375' },
+      private: 'never return provider metadata',
+    }] }));
+  });
+  provider.listen(0, '127.0.0.1');
+  await once(provider, 'listening');
+  try {
+    const baseUrl = `http://127.0.0.1:${(provider.address() as AddressInfo).port}/v1`;
+    writeFileSync(join(dir, 'credentials.json'), JSON.stringify({ version: 1, credentials: { PRICING_TEST_KEY: 'local-test-key' }, changes: [] }));
+    const profile = { id: 'test', name: 'anthropic', api: 'openai-completions', baseUrl, apiKeyEnv: 'PRICING_TEST_KEY' };
+    assert.equal((await call('/api/providers', { method: 'PUT', body: { providers: [profile] } })).status, 200);
+    const key = 'anthropic/claude-sonnet-4-5';
+    const path = '/api/pricing/lookup';
+    const init = { method: 'POST', body: { models: [key], provider: { ...profile, baseUrl: 'https://ignored.example' } } };
+    assert.equal((await call(path, { ...init, headers: { Authorization: '' } })).status, 401);
+    assert.equal((await call(path, { ...init, headers: { Origin: 'http://evil.example' } })).status, 403);
+    assert.equal((await call(path, { method: 'POST', body: { models: [] } })).status, 400);
+    const preview = await call(path, init);
+    assert.equal(preview.status, 200);
+    assert.deepEqual(requests, ['Bearer local-test-key']);
+    const rate = { input: 3, cacheRead: 0.3, cacheWrite: 3.75, output: 15 };
+    assert.deepEqual(preview.body, { currency: 'USD', results: [{ key, source: 'provider', modelId: 'claude-sonnet-4-5', rate }] });
+    assert.equal(existsSync(join(dir, 'data/webui/pricing.json')), false);
+    assert.equal((await call('/api/model-usage?window=7d')).body.cost, null);
+    await call('/api/pricing', { method: 'PUT', body: { currency: 'USD', models: { [key]: preview.body.results[0]!.rate } } });
+    assert.equal((await call('/api/model-usage?window=7d')).body.cost.coveredCalls, 5);
+  } finally {
+    provider.closeAllConnections();
+    provider.close();
+  }
+}));
+
 test('cost analytics computes 24h/7d/30d series, cache-hit drop warnings, purpose breakdown, and pricing.json estimates', () => withWebUi(async ({ call, dir, dbPath }) => {
   seedRichDatabase(dbPath);
 

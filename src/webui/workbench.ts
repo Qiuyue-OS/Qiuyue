@@ -18,7 +18,7 @@ export interface PricingConfig {
 
 const DEFAULT_PRICING: PricingConfig = { currency: 'USD', models: {} };
 
-function checkRate(name: string, field: string, value: unknown): number {
+export function checkRate(name: string, field: string, value: unknown): number {
   const num = Number(value);
   if (!Number.isFinite(num) || num < 0 || num > 1_000_000) {
     throw new Error(`Pricing for ${name}.${field} must be a non-negative number (per 1M tokens).`);
