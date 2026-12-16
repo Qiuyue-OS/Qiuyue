@@ -54,7 +54,7 @@ const labels = () => ({
   schedule_activity: t('Making a plan', '安排之后的事'), finish_activity: t('Wrapping up a plan', '结束一项安排'), update_pursuit: t('Progress on something she cares about', '给持续在做的事记下新进展'), finish_pursuit: t('Closing a pursuit', '结束一件持续在做的事'), retire_memory: t('Setting an old understanding aside', '放下一条不再适用的理解'), inspect_actions: t('Checking what happened', '确认行动的结果'), read_context: t('Revisiting an earlier exchange', '回看之前的思考记录'),
   imagen: t('Creating an image', '创作一张图片'), view_drawing: t('Looking at a drawing', '查看自己的作品'), view_event_image: t('Looking at a picture', '查看聊天图片'),
   createMessage: t('Sending a message', '发送消息'), createReaction: t('Reacting to a message', '用表情回应消息'), deleteMessage: t('Deleting a message', '删除消息'),
-  send_group_msg: t('Sending a message', '发送消息'), send_private_msg: t('Sending a message', '发送消息'), send_msg: t('Sending a message', '发送消息'), sendMessage: t('Sending a message', '发送消息'),
+  send_group_msg: t('Sending a message', '发送消息'), send_private_msg: t('Sending a message', '发送消息'), send_msg: t('Sending a message', '发送消息'), sendMessage: t('Sending a message', '发送消息'), send_message: t('Sending a message', '发送消息'),
   set_msg_emoji_like: t('Reacting to a message', '用表情回应消息'), send_poke: t('Poking someone', '戳一戳'), group_poke: t('Poking someone', '戳一戳'), friend_poke: t('Poking someone', '戳一戳'),
   delete_msg: t('Recalling a message', '撤回消息'), search_web: t('Searching the web', '查找网上的信息'), read_webpage: t('Reading a page', '阅读网页'),
   model_request_started: t('Waiting for the model', '正在等待模型'), model_request_finished: t('Model request finished', '模型调用结束'),
@@ -77,7 +77,7 @@ export function presentItem(item, options) {
   let message = item.message;
   // Older daemons still provide readable text and action arguments, without rich media.
   if (!message && item.type === 'environment' && kind === 'message') message = { direction: 'incoming', parts: [{ kind: 'text', text: item.text }] };
-  if (!message && item.type === 'action' && ['createMessage', 'sendMessage', 'send_group_msg', 'send_private_msg', 'send_msg'].includes(op)) {
+  if (!message && item.type === 'action' && ['createMessage', 'sendMessage', 'send_message', 'send_group_msg', 'send_private_msg', 'send_msg'].includes(op)) {
     const text = typeof data.content === 'string' ? data.content : typeof data.message === 'string' ? data.message : typeof data.text === 'string' ? data.text : Array.isArray(data.message) ? data.message.map(part => part.type === 'text' ? part.data?.text ?? '' : `[${part.type}]`).join('') : '';
     message = { direction: 'outgoing', parts: [{ kind: 'text', text }] };
   }
@@ -113,8 +113,22 @@ export function presentItem(item, options) {
     } else { view.title = t('A new event', '有了新的动态'); view.text = Object.keys(data).length ? '' : item.text; }
   } else if (item.type === 'run' || item.type === 'observation') {
     view.icon = 'spark'; view.quiet = item.type === 'observation';
-    view.title = item.type === 'observation' ? t('Reading new events', '读到了新的动态') : state === 'running' ? t('Connecting the dots', '正在想一想') : t('A thought came to a close', '一轮思考告一段落');
-    view.text = item.summary ?? '';
+    const silent = item.type === 'run' && state === 'done' && item.actionCount === 0;
+    view.title = item.type === 'observation'
+      ? t('Reading new events', '读到了新的动态')
+      : state === 'running'
+        ? t('Connecting the dots', '正在想一想')
+        : state === 'error' || state === 'failed'
+          ? t('Thought ended with an error', '本轮思考出现错误')
+          : state === 'unknown'
+            ? t('Thought ended with unconfirmed outcome', '本轮思考存在未确认结果')
+            : state === 'interrupted' || state === 'aborted'
+              ? t('Thought was interrupted', '本轮思考已中断')
+              : silent
+                ? t('Chose not to reply', '本次选择不回复')
+                : t('A thought came to a close', '一轮思考告一段落');
+    if (silent) view.tone = '';
+    view.text = item.summary ?? (silent ? t('No external action taken', '未采取对外行动') : '');
     if (item.eventIds?.length) view.facts.push({ label: t('New events', '相关动态'), value: t(`${item.eventIds.length} events`, `${item.eventIds.length} 条`) });
   } else if (item.type === 'assistant') {
     view.icon = 'writing'; view.title = t('Words from this thought', '这一轮写下的话'); view.text = item.text;

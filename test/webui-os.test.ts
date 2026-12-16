@@ -729,6 +729,10 @@ test('AppsPage, WorkbenchPage, and Overview render OS categories, capability/per
         ? '社交通道 · 普通社交消息，非运行控制'
         : 'Social channel · Ordinary social requests, not runtime control';
       await waitUntil(() => root.innerHTML.includes(adr0003Copy), `${lang}: ADR-0003 social channel badge rendered`);
+      // Both starter room pills (main and lounge) and dual-room walkthrough render immediately.
+      const pillTexts = [...root.querySelectorAll('.kind-pill')].map((el: any) => el.textContent.trim());
+      assert.ok(pillTexts.includes('main') && pillTexts.includes('lounge'), `${lang}: starter two-room pills rendered`);
+      assert.ok(root.querySelector('.local-chat-guide'), `${lang}: dual-room walkthrough rendered`);
 
       // Compose and send a local social message via the modal composer -> refreshes declarative view!
       const msgBox = root.querySelector('.local-chat-composer textarea') as any;
@@ -837,6 +841,67 @@ test('AppsPage, WorkbenchPage, and Overview render OS categories, capability/per
       await waitUntil(() => root.innerHTML.includes(phaseExpected), `${lang}: Overview embodiment phase badge rendered`);
       render(null, root);
       await waitUntil(() => root.innerHTML === '', `${lang}: Overview unmounted`);
+
+      // 4. Overview: First-run onboarding card, Local chat shortcut, and explicit silent reply-status strip
+      render(
+        lib.html`<${Overview}
+          overview=${{
+            config: { valid: true },
+            configPath: 'config.json',
+            daemon: { running: true, pid: process.pid, startedAt: nowAt - 10_000, changed: [] },
+            service: null,
+            live: { connected: true, message: '' },
+            status: { paused: false, lifeEnabled: false, wakes: [], pursuits: [], actions: [] },
+            busy: [],
+            activity: { reviewing: undefined, lastTrace: undefined },
+            counts: {},
+            context: { continues: true },
+            onboarding: {
+              configExists: true,
+              configValid: true,
+              personaExists: true,
+              credentialsExists: true,
+              modelConfigured: true,
+              modelKeyEnv: 'MODEL_API_KEY',
+              modelKeySet: true,
+              modelReady: true,
+              modelProblem: null,
+              localChatInstalled: true,
+              localChatError: null,
+              localChatInstances: [{ instanceId: 'local_main', enabled: true, accountId: 'main', defaultRoom: 'main', defaultSenderName: 'User' }],
+              localChatViews: [{ id: 'messages', title: 'Messages', titleZh: '对话记录', layout: 'list' }],
+              hasEnabledLocalChat: true,
+              hasEnabledChat: true,
+              hasEvents: false,
+              ready: true,
+            },
+            job: null,
+          }}
+          live=${{
+            connected: true,
+            message: '',
+            status: {
+              paused: false,
+              lifeEnabled: false,
+              phase: 'Idle',
+              modelCallsToday: 1,
+              actionsThisHour: 0,
+              pendingEvents: 0,
+              lastRun: { id: 'r-quiet', at: nowAt - 1000, state: 'done', actionCount: 0 },
+            },
+            items: [],
+          }}
+          refresh=${() => {}} />`,
+        root,
+      );
+      await waitUntil(
+        () => Boolean(root.querySelector('.onboarding-card'))
+          && Boolean(root.querySelector('.hero-shortcut-primary'))
+          && root.innerHTML.includes(lang === 'zh' ? '本次选择不回复' : 'Chose not to reply'),
+        `${lang}: Overview rendered onboarding card, local-chat shortcut, and silent status strip`,
+      );
+      render(null, root);
+      await waitUntil(() => root.innerHTML === '', `${lang}: Overview onboarding unmounted`);
     }
   } finally {
     try { render(null, document.getElementById('root')!); } catch { /* ignore */ }

@@ -67,6 +67,11 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2), de
     allowPositionals: true,
     options: {
       config: { type: 'string', default: 'config.json' },
+      lang: { type: 'string' },
+      name: { type: 'string' },
+      provider: { type: 'string' },
+      model: { type: 'string' },
+      'no-local-chat': { type: 'boolean', default: false },
       cases: { type: 'string' },
       case: { type: 'string' },
       out: { type: 'string' },
@@ -88,8 +93,10 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2), de
 
   if (command === 'help') {
     print(ui(
-      `Qiuyue OS (qiuyue-digital-life)\n\n  npm run dev -- <command> --config config.json\n\n  run                     Start the single daemon\n  apps migrate [--dry-run]  Migrate legacy adapters/plugins configuration and settings offline\n  apps install <source...> [--dir <dir>] [--allow-missing-catalog]  Install App packages (ID, local dir, .tgz, or git URL)\n  apps upgrade [ID...|all] [--dir <dir>]  Upgrade installed App packages from their recorded sources\n  apps remove <ID> [--dir <dir>] [--force]  Remove an installed App package (preserves data/apps/ and SQLite)\n  apps packages [--dir <dir>]  List installed App packages (with integrity checks) and available packages\n  identities migrate      Migrate v1 platform identities offline\n  validate                Check configuration, apps, model, and credentials (offline)\n  models [provider]       List Pi models and image support\n  models probe [role]     Probe model/gateway capabilities (main, review, or compaction)\n  models eval [role]      Run isolated behavioral regression suite (main or review; --cases <file> --case <id>)\n  status | logs | health  Inspect continuing state, logs, or runtime/memory health\n  tasks [list]            Inspect active kernel tasks, queues, and background app jobs\n  tasks cancel <thought|review|compaction>  Cancel an active kernel task\n  backup [--out <dir>] [--keep <N>]  Create an online Life Snapshot hot backup (excludes credentialsFile)\n  backup inspect <dir>    Inspect and verify a Life Snapshot offline\n  restore <dir> [--dry-run] [--yes]  Preview or restore a Life Snapshot offline (never touches credentialsFile)\n  apps list               Inspect configured/running app instances and pending changes\n  apps status             Inspect full app manager status, discovered apps, and diagnostics\n  apps jobs               Inspect running and scheduled background app jobs\n  apps reload [ID|all]    Reload hot-reloadable app instances without restarting the daemon\n  tui                     Connect to the live terminal (exiting does not stop the daemon)\n  webui                   Serve the management web page (a process apart from the daemon)\n  logs --follow           Subscribe to live NDJSON display events\n  pause | resume          Pause or resume the digital life\n  life on | life off      Enable or disable autonomous life\n  memory search <query>   Search memories and personal notes\n  memory show <ID>        Inspect a memory and its sources\n  memory correct <ID> <content>  Correct a memory while retaining versions\n  memory retire <ID> [ID...]  Retire active habits, practices, or impressions while keeping history\n  memory forget <ID>      Preview deletion; add --yes to proceed\n  person link <A> <B>     Link two cross-platform person refs as the same person\n  person unlink <A> <B>   Remove a cross-platform person link\n  person list [ref]       List cross-platform person links (or linked refs for one person)\n  replay <cases.json>     Ask of past moments what memory a thought would have had in view (reads the database only)\n\nRestart after changing core configuration or restart-required apps. The limits.modelCallsPerDay budget follows the configured timeZone calendar day (default Asia/Shanghai).`,
-      `秋月 OS (qiuyue-digital-life)\n\n  npm run dev -- <命令> --config config.json\n\n  run                     启动唯一常驻主体\n  apps migrate [--dry-run]  停机将旧版 adapters/plugins 配置与存储迁移为统一 apps 格式\n  apps install <来源...> [--dir <目录>] [--allow-missing-catalog]  安装应用包（内置包 ID、本地目录、.tgz 或 Git 地址）\n  apps upgrade [ID...|all] [--dir <目录>]  按记录来源升级已安装的应用包\n  apps remove <ID> [--dir <目录>] [--force]  卸载已安装的应用包（保留 data/apps/ 与 SQLite 历史）\n  apps packages [--dir <目录>]  查看已安装应用包（含完整性校验）与可安装官方包列表\n  identities migrate      停机迁移早期平台标识\n  validate                离线检查配置、应用、模型与凭据是否就绪\n  models [provider]       列出Pi模型及图片能力\n  models probe [角色]     探测模型与网关能力（main、review 或 compaction）\n  models eval [角色]      运行隔离的行为回归评测（main 或 review；支持 --cases <文件> --case <ID>）\n  status | logs | health  查看持续状态、运行记录或健康诊断\n  tasks [list]            查看当前内核任务、事件队列与后台应用任务\n  tasks cancel <thought|review|compaction>  取消正在运行的内核任务\n  backup [--out <目录>] [--keep <N>]  创建在线生命快照热备份（严格排除凭据文件）\n  backup inspect <目录>   离线检查并校验生命快照\n  restore <目录> [--dry-run] [--yes]  离线预览或恢复生命快照（绝不修改凭据文件）\n  apps list               查看已配置/运行中的应用实例及待应用修改\n  apps status             查看完整应用管理器状态、已发现应用与诊断信息\n  apps jobs               查看运行中与定时调度的后台应用任务\n  apps reload [ID|all]    在不重启常驻进程的情况下热重载可热重载的应用实例\n  tui                     连接实时终端（退出不停止主体）\n  webui                   启动管理网页（独立于常驻进程）\n  logs --follow           订阅实时 NDJSON 展示事件\n  pause | resume          整体暂停/恢复\n  life on | life off      开关自主生活\n  memory search <查询>    检索记忆及个人笔记\n  memory show <ID>        查看记忆及来源\n  memory correct <ID> <内容>  修正并保留版本\n  memory retire <ID> [ID...]  停用当前习惯、惯例或印象（保留历史与来源）\n  memory forget <ID>      预览删除范围；追加 --yes 执行\n  person link <A> <B>     关联两个跨平台人物标识为同一人\n  person unlink <A> <B>   解除跨平台人物标识关联\n  person list [ref]       查看跨平台人物关联列表（或指定人物的关联组）\n  replay <cases.json>     回放过去的时刻，看当时的思考能看到哪些记忆（只读数据库）\n\n修改核心配置或需重启类应用后请重启常驻进程。limits.modelCallsPerDay 预算按配置的 timeZone 自然日计算（默认 Asia/Shanghai）。`,
+      `Qiuyue OS (qiuyue-digital-life)\n\n  npm run dev -- <command> --config config.json\n\n  init [--lang en|zh] [--name <name>] [--provider <p>] [--model <m>] [--no-local-chat] [--force]  Create starter config, persona, 0600 credentials, and install local-chat
+  run                     Start the single daemon\n  apps migrate [--dry-run]  Migrate legacy adapters/plugins configuration and settings offline\n  apps install <source...> [--dir <dir>] [--allow-missing-catalog]  Install App packages (ID, local dir, .tgz, or git URL)\n  apps upgrade [ID...|all] [--dir <dir>]  Upgrade installed App packages from their recorded sources\n  apps remove <ID> [--dir <dir>] [--force]  Remove an installed App package (preserves data/apps/ and SQLite)\n  apps packages [--dir <dir>]  List installed App packages (with integrity checks) and available packages\n  identities migrate      Migrate v1 platform identities offline\n  validate                Check configuration, apps, model, and credentials (offline)\n  models [provider]       List Pi models and image support\n  models probe [role]     Probe model/gateway capabilities (main, review, or compaction)\n  models eval [role]      Run isolated behavioral regression suite (main or review; --cases <file> --case <id>)\n  status | logs | health  Inspect continuing state, logs, or runtime/memory health\n  tasks [list]            Inspect active kernel tasks, queues, and background app jobs\n  tasks cancel <thought|review|compaction>  Cancel an active kernel task\n  backup [--out <dir>] [--keep <N>]  Create an online Life Snapshot hot backup (excludes credentialsFile)\n  backup inspect <dir>    Inspect and verify a Life Snapshot offline\n  restore <dir> [--dry-run] [--yes]  Preview or restore a Life Snapshot offline (never touches credentialsFile)\n  apps list               Inspect configured/running app instances and pending changes\n  apps status             Inspect full app manager status, discovered apps, and diagnostics\n  apps jobs               Inspect running and scheduled background app jobs\n  apps reload [ID|all]    Reload hot-reloadable app instances without restarting the daemon\n  tui                     Connect to the live terminal (exiting does not stop the daemon)\n  webui                   Serve the management web page (a process apart from the daemon)\n  logs --follow           Subscribe to live NDJSON display events\n  pause | resume          Pause or resume the digital life\n  life on | life off      Enable or disable autonomous life\n  memory search <query>   Search memories and personal notes\n  memory show <ID>        Inspect a memory and its sources\n  memory correct <ID> <content>  Correct a memory while retaining versions\n  memory retire <ID> [ID...]  Retire active habits, practices, or impressions while keeping history\n  memory forget <ID>      Preview deletion; add --yes to proceed\n  person link <A> <B>     Link two cross-platform person refs as the same person\n  person unlink <A> <B>   Remove a cross-platform person link\n  person list [ref]       List cross-platform person links (or linked refs for one person)\n  replay <cases.json>     Ask of past moments what memory a thought would have had in view (reads the database only)\n\nRestart after changing core configuration or restart-required apps. The limits.modelCallsPerDay budget follows the configured timeZone calendar day (default Asia/Shanghai).`,
+      `秋月 OS (qiuyue-digital-life)\n\n  npm run dev -- <命令> --config config.json\n\n  init [--lang en|zh] [--name <名称>] [--provider <厂商>] [--model <模型>] [--no-local-chat] [--force]  一键生成初始配置、人设与 0600 凭据文件，并安装启用 local-chat
+  run                     启动唯一常驻主体\n  apps migrate [--dry-run]  停机将旧版 adapters/plugins 配置与存储迁移为统一 apps 格式\n  apps install <来源...> [--dir <目录>] [--allow-missing-catalog]  安装应用包（内置包 ID、本地目录、.tgz 或 Git 地址）\n  apps upgrade [ID...|all] [--dir <目录>]  按记录来源升级已安装的应用包\n  apps remove <ID> [--dir <目录>] [--force]  卸载已安装的应用包（保留 data/apps/ 与 SQLite 历史）\n  apps packages [--dir <目录>]  查看已安装应用包（含完整性校验）与可安装官方包列表\n  identities migrate      停机迁移早期平台标识\n  validate                离线检查配置、应用、模型与凭据是否就绪\n  models [provider]       列出Pi模型及图片能力\n  models probe [角色]     探测模型与网关能力（main、review 或 compaction）\n  models eval [角色]      运行隔离的行为回归评测（main 或 review；支持 --cases <文件> --case <ID>）\n  status | logs | health  查看持续状态、运行记录或健康诊断\n  tasks [list]            查看当前内核任务、事件队列与后台应用任务\n  tasks cancel <thought|review|compaction>  取消正在运行的内核任务\n  backup [--out <目录>] [--keep <N>]  创建在线生命快照热备份（严格排除凭据文件）\n  backup inspect <目录>   离线检查并校验生命快照\n  restore <目录> [--dry-run] [--yes]  离线预览或恢复生命快照（绝不修改凭据文件）\n  apps list               查看已配置/运行中的应用实例及待应用修改\n  apps status             查看完整应用管理器状态、已发现应用与诊断信息\n  apps jobs               查看运行中与定时调度的后台应用任务\n  apps reload [ID|all]    在不重启常驻进程的情况下热重载可热重载的应用实例\n  tui                     连接实时终端（退出不停止主体）\n  webui                   启动管理网页（独立于常驻进程）\n  logs --follow           订阅实时 NDJSON 展示事件\n  pause | resume          整体暂停/恢复\n  life on | life off      开关自主生活\n  memory search <查询>    检索记忆及个人笔记\n  memory show <ID>        查看记忆及来源\n  memory correct <ID> <内容>  修正并保留版本\n  memory retire <ID> [ID...]  停用当前习惯、惯例或印象（保留历史与来源）\n  memory forget <ID>      预览删除范围；追加 --yes 执行\n  person link <A> <B>     关联两个跨平台人物标识为同一人\n  person unlink <A> <B>   解除跨平台人物标识关联\n  person list [ref]       查看跨平台人物关联列表（或指定人物的关联组）\n  replay <cases.json>     回放过去的时刻，看当时的思考能看到哪些记忆（只读数据库）\n\n修改核心配置或需重启类应用后请重启常驻进程。limits.modelCallsPerDay 预算按配置的 timeZone 自然日计算（默认 Asia/Shanghai）。`,
     ));
     return;
   }
@@ -99,8 +106,14 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2), de
   if (values['allow-missing-catalog'] && !(command === 'apps' && (subcommand === 'install' || subcommand === 'upgrade'))) {
     throw new Error('--allow-missing-catalog is only available for apps install and apps upgrade.');
   }
-  if (values.force && !(command === 'apps' && subcommand === 'remove')) {
-    throw new Error('--force is only available for apps remove.');
+  if (values.force && command !== 'init' && !(command === 'apps' && subcommand === 'remove')) {
+    throw new Error('--force is only available for init and apps remove.');
+  }
+  if (
+    command !== 'init'
+    && (values.lang !== undefined || values.name !== undefined || values.provider !== undefined || values.model !== undefined || values['no-local-chat'])
+  ) {
+    throw new Error('--lang, --name, --provider, --model, and --no-local-chat are only available for init.');
   }
   if (values.follow && command !== 'logs') {
     throw new Error('--follow is only available for logs.');
@@ -115,7 +128,24 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2), de
     print(JSON.stringify(builtinModels().getModels(subcommand).map(model => ({ provider: model.provider, id: model.id, input: model.input })), null, 2));
     return;
   }
-  // Before loading the configuration, so the page, snapshots, package management, and offline migrations work even without a loaded config.
+  // Before loading the configuration, so initialization, the page, snapshots, package management, and offline migrations work even without a loaded config.
+  if (command === 'init') {
+    if (values.lang !== undefined && values.lang !== 'en' && values.lang !== 'zh') {
+      throw new Error(`Unsupported --lang "${values.lang}". Use "en" or "zh".`);
+    }
+    const { initializeInstallation } = await import('./init.js');
+    const result = await initializeInstallation({
+      configPath,
+      ...(values.lang !== undefined ? { lang: values.lang } : {}),
+      ...(values.name !== undefined ? { name: values.name } : {}),
+      ...(values.provider !== undefined ? { provider: values.provider } : {}),
+      ...(values.model !== undefined ? { model: values.model } : {}),
+      installLocalChat: !values['no-local-chat'],
+      force: values.force === true,
+    });
+    print(JSON.stringify(result, null, 2));
+    return;
+  }
   if (command === 'webui') {
     const { runWebUi } = await import('./webui/server.js');
     await runWebUi(configPath);
@@ -350,8 +380,8 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2), de
     const hasEnabledChat = Object.values(config.apps).some(entry => entry.enabled && registry.get(entry.app)?.manifest.category === 'chat');
     if (!hasEnabledChat) {
       warnings.push(ui(
-        'No chat platform app is enabled. Install one with "npm run app:install -- <discord|telegram|snowluma>" and add an instance in config.json (or via WebUI -> Apps -> + Add Instance).',
-        '当前未启用任何聊天平台应用。请先执行 "npm run app:install -- <discord|telegram|snowluma>" 安装，并在 config.json（或 WebUI「应用与账号 → + 添加实例」）中添加并启用实例。',
+        'No chat platform app is enabled. Install one with "npm run app:install -- <local-chat|discord|telegram|snowluma>" and add an instance in config.json (or via WebUI -> Apps -> + Add Instance).',
+        '当前未启用任何聊天平台应用。请先执行 "npm run app:install -- <local-chat|discord|telegram|snowluma>" 安装，并在 config.json（或 WebUI「应用与账号 → + 添加实例」）中添加并启用实例。',
       ));
     }
     if (!config.embedding.enabled) {

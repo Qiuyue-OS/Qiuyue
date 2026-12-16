@@ -72,25 +72,25 @@
 
 需要 [`.nvmrc`](.nvmrc) 指定的 Node.js 版本，以及支持图片输入的模型凭据。
 
-1. **安装依赖并初始化配置：**
+1. **安装依赖并一键初始化：**
 
    ```bash
    nvm install && nvm use
    npm ci
-   cp config.example.json config.json
-   cp persona.example.zh.md persona.md
-   install -m 600 credentials.example.json credentials.json
+   npm run dev -- init --lang zh --config config.json
    ```
 
-   在 `config.json` 中填写 `model.provider` 与 `model.id`（可用 `npm run dev -- models <provider>` 查看模型），在 `personaFile` 默认指向的 `persona.md` 中编写角色设定，并在 `credentials.json` 中填入 `MODEL_API_KEY`。
+   该命令会生成 `config.json`、`persona.md` 与 `0600` 权限的 `credentials.json`（自动跳过已存在文件），并默认安装启用 [`local-chat`](packages/local-chat/README.zh.md)（`local_main` 实例），无需任何外部平台账号即可先在本地体验对话（支持 `--name` / `--provider` / `--model` 预设参数，或用 `--no-local-chat` 跳过安装）。
 
-2. **安装聊天或桥接应用**（例如 [`local-chat`](packages/local-chat/README.zh.md) 无需任何外部凭据）：
+   在 `config.json` 中填写 `model.provider` 与 `model.id`（可用 `npm run dev -- models <provider>` 查看模型），在 `persona.md` 中编写角色设定，并在 `credentials.json` 中填入 `MODEL_API_KEY`——也可以直接打开 WebUI 在**模型与凭据**页面中配置。
+
+2. **可选——安装其他聊天或桥接应用：**
 
    ```bash
-   npm run app:install -- local-chat
+   npm run app:install -- discord
    ```
 
-   其他官方包：[`discord`](packages/discord/README.zh.md) · [`telegram`](packages/telegram/README.zh.md) · [`snowluma`](packages/snowluma/README.zh.md)（QQ）· [`mcp-bridge`](packages/mcp-bridge/README.zh.md)，以及生活与媒体应用包（`npm run app:install -- --list`）。外部或自定义来源请使用 `apps install`；详情见[应用与账号](docs/apps.zh.md)，安装后在 WebUI（**应用与账号 → + 添加实例**）或 `config.json` 中添加实例。
+   官方应用包：[`local-chat`](packages/local-chat/README.zh.md) · [`discord`](packages/discord/README.zh.md) · [`telegram`](packages/telegram/README.zh.md) · [`snowluma`](packages/snowluma/README.zh.md)（QQ）· [`mcp-bridge`](packages/mcp-bridge/README.zh.md)，以及生活与媒体应用包（`npm run app:install -- --list`）。外部或自定义来源请使用 `apps install`；详情见[应用与账号](docs/apps.zh.md)，安装后在 WebUI（**应用与账号 → + 添加实例**）或 `config.json` 中添加实例。
 
 3. **校验、构建与启动：**
 
@@ -100,7 +100,7 @@
    npm start -- run --config config.json
    ```
 
-   另开终端打开管理界面（`npm start -- webui --config config.json`，默认 `http://127.0.0.1:8848`；或 `npm start -- tui --config config.json`）。自主生活默认关闭，全部 CLI 命令见 `npm start -- help`。
+   另开终端打开管理界面（`npm start -- webui --config config.json`，默认 `http://127.0.0.1:8848`；或 `npm start -- tui --config config.json`），在**状态总览**中点击**本地对话**即可开始交流（自主生活默认关闭，全部 CLI 命令见 `npm start -- help`）。
 
 > 既有安装升级与迁移请见[升级既有安装](docs/apps.zh.md#upgrading-an-installation)与[停机迁移说明](docs/apps.zh.md#offline-migration)。
 

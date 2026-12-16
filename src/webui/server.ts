@@ -33,6 +33,13 @@ import type { AppRegistryEntry } from '../app-registry.js';
 import { BUILTIN_APP_IDS } from '../apps/index.js';
 import { defaultWebSearchTokenEnv } from '../apps/web-search/index.js';
 import { systemInstructions } from '../prompts.js';
+import {
+  DEFAULT_LOCAL_CHAT_APP_ID,
+  ensureLocalChatSetup,
+  initializeInstallation,
+  isPlaceholderModelId,
+  summarizeLocalChatInstances,
+} from '../init.js';
 import { ui } from '../ui-language.js';
 import { LiveMirror, ServiceJobs, alive, busyReasons, changedSince, processStartedAt, serviceCommand, serviceState } from './daemon.js';
 import { ConflictError, OperatorFiles, hash, historyKinds, type HistoryKind } from './files.js';
@@ -249,10 +256,14 @@ export class WebUi {
     const database = resolve(base, raw.database ?? 'data/life.sqlite');
     return { database, socket: resolve(base, raw.socket ?? 'data/control.sock'), log: resolve(dirname(database), 'runtime.log') };
   }
-  private current(): { raw: Record<string, any>; config?: Config; error?: string } {
+  private current(): { raw: Record<string, any>; config?: Config; configHash?: string; error?: string } {
     // A file that is not even JSON still opens the page, whose editor is where it gets repaired.
     let raw: Record<string, any> = {};
-    try { raw = this.files.raw(); return { raw, config: loadConfig(this.files.configPath) }; } catch (error) { return { raw, error: errorText(error) }; }
+    try {
+      const text = this.files.configText();
+      raw = this.files.raw(text);
+      return { raw, config: loadConfig(this.files.configPath), configHash: hash(text) };
+    } catch (error) { return { raw, error: errorText(error) }; }
   }
   private identityName(config?: Config, raw?: Record<string, any>): string {
     if (config) return residentDisplayName(config);
@@ -294,24 +305,81 @@ export class WebUi {
   }
   private register() {
     this.on('GET', '/api/overview', async () => {
-      const { raw, config, error } = this.current();
+      const { raw, config, configHash, error } = this.current();
       const settings = webuiSettings(raw);
       const daemon = this.reader.daemon();
       const running = daemon !== undefined && alive(daemon.pid);
       const startedAt = running ? processStartedAt(daemon.pid) : undefined;
       let status: unknown = null;
       if (running) { try { status = await callControl(this.paths.socket, { args: ['status'] }); } catch { /* the live view says why */ } }
+      const activity = this.reader.activity();
+      const counts = this.reader.counts();
+      const context = config ? this.continuity(config) : null;
+      const personaFile = (() => { try { return this.files.personaPath(raw); } catch { return undefined; } })();
+      const credentials = this.files.credentials();
+      const onboarding = this.onboardingSummary(raw, config, {
+        daemonRunning: running,
+        personaPath: personaFile,
+        credentials,
+        context,
+        activity,
+        counts,
+      });
       return {
-        lang: config?.uiLanguage ?? 'en',
+        lang: config?.uiLanguage ?? (raw.uiLanguage === 'zh' ? 'zh' : 'en'),
         identityName: this.identityName(config, raw),
         configPath: this.files.configPath,
-        config: { valid: Boolean(config), error },
-        daemon: { running, pid: running ? daemon.pid : undefined, startedAt, changed: changedSince(startedAt, { config: this.files.configPath, persona: (() => { try { return this.files.personaPath(raw); } catch { return undefined; } })(), prompt: this.files.promptPath(raw), credentials: this.files.credentials().paths.file }) },
+        config: { valid: Boolean(config), hash: configHash, error },
+        daemon: { running, pid: running ? daemon.pid : undefined, startedAt, changed: changedSince(startedAt, { config: this.files.configPath, persona: personaFile, prompt: this.files.promptPath(raw), credentials: credentials.paths.file }) },
         service: settings.service ? { unit: settings.service, ...await serviceState(settings.service) } : null,
         live: { connected: this.mirror.connected, message: this.mirror.message },
-        status, busy: busyReasons(this.mirror, this.reader), activity: this.reader.activity(), counts: this.reader.counts(),
-        context: config ? this.continuity(config) : null, job: this.jobs.job ?? null,
+        status, busy: busyReasons(this.mirror, this.reader), activity, counts,
+        context, onboarding, job: this.jobs.job ?? null,
       };
+    });
+    this.on('POST', '/api/onboarding/init', async ({ body }) => {
+      if (existsSync(this.files.configPath)) {
+        throw new HttpError(409, 'config.json already exists.');
+      }
+      const rawLang = isPlainObject(body) && body.lang !== undefined ? body.lang : 'en';
+      if (rawLang !== 'en' && rawLang !== 'zh') {
+        throw new HttpError(400, 'lang must be "en" or "zh".');
+      }
+      const rawName = isPlainObject(body) && typeof body.name === 'string' && body.name.trim()
+        ? body.name.trim()
+        : undefined;
+      const installLocalChat = !(isPlainObject(body) && body.installLocalChat === false);
+      const result = await initializeInstallation({
+        configPath: this.files.configPath,
+        lang: rawLang,
+        ...(rawName !== undefined ? { name: rawName } : {}),
+        installLocalChat,
+      });
+      this.inspected = undefined;
+      return result;
+    });
+    this.on('POST', '/api/onboarding/local-chat', async ({ body }) => {
+      if (!existsSync(this.files.configPath)) {
+        throw new HttpError(409, 'config.json does not exist yet. Initialize starter files first.');
+      }
+      const baseHash = isPlainObject(body) && typeof body.hash === 'string' ? body.hash : undefined;
+      const result = await ensureLocalChatSetup({
+        configPath: this.files.configPath,
+        ...(baseHash !== undefined ? { hash: baseHash } : {}),
+      });
+      this.inspected = undefined;
+      const daemon = this.reader.daemon();
+      const daemonRunning = daemon !== undefined && alive(daemon.pid);
+      let reload: AppReloadResult | null = null;
+      let reloadError: string | null = null;
+      if (daemonRunning) {
+        try {
+          reload = await callControl(this.paths.socket, { args: ['apps', 'reload', result.instanceId] }) as AppReloadResult;
+        } catch (err) {
+          reloadError = errorText(err);
+        }
+      }
+      return { ...result, daemonRunning, reload, reloadError };
     });
     this.on('POST', '/api/control', ({ body }) => {
       const args = body.args;
@@ -402,7 +470,7 @@ export class WebUi {
     this.on('GET', '/api/config', () => {
       const text = this.files.configText();
       let raw: Record<string, any> | null = null;
-      try { raw = this.files.raw(); } catch { /* the raw editor shows the text to repair */ }
+      try { raw = this.files.raw(text); } catch { /* the raw editor shows the text to repair */ }
       const { config, error } = raw ? this.current() : { config: undefined, error: 'The configuration is not valid JSON.' };
       const { persona: _persona, systemPrompt: _prompt, ...effective } = config ?? ({} as Partial<Config>);
       return {
@@ -1289,6 +1357,80 @@ export class WebUi {
       if (['ENOENT', 'ECONNREFUSED'].includes((error as NodeJS.ErrnoException).code ?? '')) throw new HttpError(409, 'Start the daemon with the gallery app to organize works. Browsing remains available.');
       throw error;
     }
+  }
+  /** Read-only first-run readiness summary; inspects manifests statically and never reveals secrets (ADR-0020). */
+  private onboardingSummary(
+    raw: Record<string, any>,
+    config: Config | undefined,
+    info: {
+      daemonRunning: boolean;
+      personaPath: string | undefined;
+      credentials: ReturnType<OperatorFiles['credentials']>;
+      context: ReturnType<WebUi['continuity']> | null;
+      activity: ReturnType<LifeReader['activity']>;
+      counts: Record<string, number>;
+    },
+  ) {
+    const configExists = existsSync(this.files.configPath);
+    const personaExists = Boolean(info.personaPath && existsSync(info.personaPath));
+    const credentialsExists = existsSync(info.credentials.paths.file);
+    const mainModel = config ? modelUse(config, 'main').thinking : (isPlainObject(raw.model) ? raw.model : {});
+    const modelConfigured = !isPlaceholderModelId(mainModel?.id);
+    const modelKeyEnv = typeof mainModel?.apiKeyEnv === 'string' && mainModel.apiKeyEnv.trim()
+      ? mainModel.apiKeyEnv.trim()
+      : 'MODEL_API_KEY';
+    const modelKeySet = Boolean(info.credentials.get(modelKeyEnv));
+    const modelProblems = info.context?.models?.problems ?? [];
+    const modelReady = Boolean(config && modelConfigured && modelKeySet && modelProblems.length === 0);
+
+    const baseDir = dirname(this.files.configPath);
+    const appsDir = config?.appsDirectory ?? resolve(
+      baseDir,
+      typeof raw.appsDirectory === 'string' && raw.appsDirectory.trim() ? raw.appsDirectory.trim() : 'apps',
+    );
+    const registry = createConfigAppRegistry(appsDir);
+    const localChatEntry = registry.get(DEFAULT_LOCAL_CHAT_APP_ID);
+    const localChatInstalled = Boolean(localChatEntry);
+    const localChatInstances = summarizeLocalChatInstances(config?.apps ?? raw.apps, registry);
+    const hasEnabledLocalChat = localChatInstalled && localChatInstances.some(inst => inst.enabled);
+
+    const rawApps: Record<string, unknown> = isPlainObject(config?.apps)
+      ? config!.apps
+      : isPlainObject(raw.apps)
+        ? raw.apps
+        : {};
+    const hasEnabledChat = Object.entries(rawApps).some(([instanceId, entry]) => {
+      if (typeof entry === 'boolean') return entry && registry.get(instanceId)?.manifest.category === 'chat';
+      if (!isPlainObject(entry)) return false;
+      const enabled = typeof entry.enabled === 'boolean' ? entry.enabled : true;
+      if (!enabled) return false;
+      const appId = typeof entry.app === 'string' && entry.app.trim() ? entry.app.trim() : instanceId;
+      return registry.get(appId)?.manifest.category === 'chat';
+    });
+
+    const hasMemory = Object.values(info.counts).some(count => count > 0);
+    const hasEvents = Boolean(info.activity.lastTrace) || hasMemory || this.reader.recentEvents(1).length > 0;
+    const ready = Boolean(config && personaExists && modelReady && hasEnabledChat && info.daemonRunning);
+
+    return {
+      configExists,
+      configValid: Boolean(config),
+      personaExists,
+      credentialsExists,
+      modelConfigured,
+      modelKeyEnv,
+      modelKeySet,
+      modelReady,
+      modelProblem: modelProblems[0] ?? null,
+      localChatInstalled,
+      localChatError: localChatInstalled ? null : (registry.error(DEFAULT_LOCAL_CHAT_APP_ID) ?? null),
+      localChatInstances,
+      localChatViews: localChatEntry?.manifest.views ?? [],
+      hasEnabledLocalChat,
+      hasEnabledChat,
+      hasEvents,
+      ready,
+    };
   }
   /** What a saved persona or prompt means for the next start. */
   private after() {

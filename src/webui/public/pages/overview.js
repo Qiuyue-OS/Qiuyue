@@ -2,6 +2,8 @@ import { ago, api, Badge, Card, ContextNote, duration, EmptyState, failed, html,
 import { Icon } from '../icons.js';
 import { ActivityFeed } from '../activity-feed.js';
 import { ReplayCaptureModal } from '../replay-capture.js';
+import { computeOverallReplyStatus } from '../reply-status.js';
+import { AppViewModal, notifyAppReload } from './apps.js';
 
 const reasonLabel = reason => ({ thinking: t('a thought is under way', '正在思考'), reviewing: t('a memory review is under way', '正在整理记忆（review）'), calling: t('a model call is starting', '正在发起模型调用'), unknown: t('her state could not be read', '暂时读不到她的状态') })[reason] ?? reason;
 const fileLabel = name => ({ config: 'config.json', persona: t('persona file', '人格文件'), prompt: t('system prompt file', '系统提示词文件'), credentials: t('credentials', '凭据文件') })[name] ?? name;
@@ -105,8 +107,174 @@ function StoredRecentEvents({ onExpand }) {
   <//>`;
 }
 
+function OnboardingCard({ overview, refresh, onOpenLocalChat, onDismiss }) {
+  const onboarding = overview.onboarding;
+  const [busyAction, setBusyAction] = useState('');
+  const [setupError, setSetupError] = useState('');
+  if (!onboarding) return null;
+
+  const filesOk = Boolean(onboarding.configExists && onboarding.configValid && onboarding.personaExists);
+  const modelOk = Boolean(onboarding.modelReady);
+  const localChatOk = Boolean(onboarding.hasEnabledLocalChat);
+  const chatOk = Boolean(onboarding.hasEnabledChat);
+  const daemonOk = Boolean(overview.daemon?.running);
+  // Keep the selected profile a single literal argument when pasted into a POSIX shell.
+  const path = overview.configPath || 'config.json';
+  const configFile = /^[a-zA-Z0-9_./-]+$/.test(path) ? path : `'${path.replaceAll("'", "'\\''")}'`;
+  const initCmd = t(`npm run dev -- init --config ${configFile}`, `npm run dev -- init --lang zh --config ${configFile}`);
+  const runCmd = `npm run dev -- run --config ${configFile}`;
+
+  const copyCommand = async cmd => {
+    try {
+      await navigator.clipboard?.writeText(cmd);
+      toast(t('Command copied.', '命令已复制。'), 'ok');
+    } catch {
+      toast(cmd, 'info');
+    }
+  };
+
+  const runInit = async lang => {
+    setBusyAction(`init:${lang}`);
+    setSetupError('');
+    try {
+      await api('/api/onboarding/init', { method: 'POST', body: { lang, installLocalChat: true } });
+      toast(lang === 'zh' ? '已生成初始配置并启用本地对话。' : 'Starter files created and local-chat enabled.', 'ok');
+      await refresh?.();
+    } catch (err) {
+      setSetupError(err.message);
+    } finally {
+      setBusyAction('');
+    }
+  };
+
+  const setupLocalChat = async () => {
+    setBusyAction('local-chat');
+    setSetupError('');
+    try {
+      const result = await api('/api/onboarding/local-chat', { method: 'POST', body: { hash: overview.config.hash } });
+      if (result?.reloadError) {
+        toast(t(`local-chat enabled (${result.instanceId}); hot-reload note: ${result.reloadError}`, `已启用本地对话（${result.instanceId}）；热重载提示：${result.reloadError}`), 'warn');
+      } else if (result.reload) {
+        notifyAppReload(result.reload);
+      } else {
+        toast(t('Local chat settings saved. Start the daemon to chat.', '已保存本地对话配置，启动常驻进程后即可聊天。'), 'info');
+      }
+      await refresh?.();
+    } catch (err) {
+      setSetupError(err.message);
+    } finally {
+      setBusyAction('');
+    }
+  };
+
+  const doneCount = [filesOk, modelOk, chatOk, daemonOk].filter(Boolean).length;
+  return html`<${Card}
+    class="onboarding-card"
+    title=${html`<span class="feed-heading"><${Icon} name="spark" />${t('First-run setup', '首次使用引导')}</span>`}
+    subtitle=${onboarding.ready
+      ? t('Everything is running. Open Local Chat to try a two-room conversation right away.', '基础环境已就绪，点击「打开本地对话」即可立刻体验双房间聊天。')
+      : t('Complete these steps to start chatting locally — no Discord, Telegram, or QQ account needed.', '按以下步骤即可在本地开始对话，无需先申请 Discord、Telegram 或 QQ 账号。')}
+    actions=${html`
+      <${Badge} kind=${onboarding.ready ? 'ok' : 'info'}>${doneCount} / 4<//>
+      <button type="button" class="ghost tiny" onClick=${onDismiss}>${t('Hide', '收起')}</button>
+    `}>
+    ${setupError ? html`<p class="note error small" style="margin:0 0 10px">${setupError}</p>` : null}
+    <ol class="onboarding-steps">
+      <li class=${`onboarding-step ${filesOk ? 'is-done' : ''}`}>
+        <span class="onboarding-step-num">${filesOk ? '✓' : '1'}</span>
+        <div class="onboarding-step-body">
+          <strong>${t('Starter files', '初始配置与人设')}</strong>
+          <div class="small muted">
+            ${filesOk
+              ? t('config.json, persona.md, and credentials.json are in place.', 'config.json、人设文件与凭据文件已就绪。')
+              : !onboarding.configExists
+                ? t('Create starter config.json, persona.md, 0600 credentials.json, and local-chat.', '生成初始 config.json、persona.md、0600 权限凭据文件并安装本地对话。')
+                : t('config.json exists but could not be loaded cleanly.', 'config.json 已存在，但当前无法正常加载。')}
+          </div>
+          ${!onboarding.configExists ? html`<div class="onboarding-cmd"><code>${initCmd}</code><button type="button" class="ghost tiny" onClick=${() => copyCommand(initCmd)}><${Icon} name="copy" />${t('Copy', '复制')}</button></div>` : null}
+        </div>
+        <div class="onboarding-step-actions">
+          ${filesOk ? html`<${Badge} kind="ok">${t('Done', '已完成')}<//>` : !onboarding.configExists ? html`
+            <button type="button" class="primary tiny" disabled=${Boolean(busyAction)} onClick=${() => runInit('zh')}>${busyAction === 'init:zh' ? '初始化中…' : '初始化（中文）'}</button>
+            <button type="button" class="ghost tiny" disabled=${Boolean(busyAction)} onClick=${() => runInit('en')}>${busyAction === 'init:en' ? 'Initializing…' : 'Initialize (EN)'}</button>
+          ` : html`<a class="button ghost tiny" href="#/config">${t('Fix config', '去修复')}</a>`}
+        </div>
+      </li>
+      <li class=${`onboarding-step ${modelOk ? 'is-done' : ''}`}>
+        <span class="onboarding-step-num">${modelOk ? '✓' : '2'}</span>
+        <div class="onboarding-step-body">
+          <strong>${t('Model & API key', '模型与密钥')}</strong>
+          <div class="small muted">
+            ${modelOk
+              ? t('Model and credentials are configured.', '模型与 API 密钥均已配置完成。')
+              : !onboarding.modelConfigured
+                ? t('Choose a vision-capable model ID (still using the example placeholder).', '请选择一个支持图片的模型 ID（当前仍是示例占位符）。')
+                : !onboarding.modelKeySet
+                  ? t(`Add ${onboarding.modelKeyEnv} in Models & keys (stored with 0600 permissions).`, `请在「模型与凭据」中填入 ${onboarding.modelKeyEnv}（以 0600 权限本地保存）。`)
+                  : onboarding.modelProblem || t('Review model configuration before starting.', '启动前请检查模型配置。')}
+          </div>
+        </div>
+        <div class="onboarding-step-actions">
+          ${modelOk ? html`<${Badge} kind="ok">${t('Done', '已完成')}<//>` : html`<a class=${`button tiny ${filesOk ? 'primary' : 'ghost'}`} href="#/models">${t('Configure model', '去配置模型')}</a>`}
+        </div>
+      </li>
+      <li class=${`onboarding-step ${chatOk ? 'is-done' : ''}`}>
+        <span class="onboarding-step-num">${chatOk ? '✓' : '3'}</span>
+        <div class="onboarding-step-body">
+          <strong>${t('Local chat', '本地对话通道')}</strong>
+          <div class="small muted">
+            ${localChatOk
+              ? t('local-chat is installed and enabled (includes main & lounge starter rooms).', 'local-chat 已安装并启用（内置 main 与 lounge 两个示例房间）。')
+              : chatOk
+                ? t('Another chat app is enabled; you can still add local-chat for offline testing.', '已启用其他聊天应用；如需本地测试也可随时开启 local-chat。')
+                : onboarding.localChatError
+                  ? onboarding.localChatError
+                  : onboarding.localChatInstalled
+                    ? t('local-chat is installed — enable an instance to start chatting.', 'local-chat 已安装，启用一个实例即可开始对话。')
+                    : t('Install and enable local-chat (no external credentials required).', '安装并启用 local-chat（无需任何外部平台凭据）。')}
+          </div>
+        </div>
+        <div class="onboarding-step-actions">
+          ${localChatOk
+            ? html`<${Badge} kind="ok">${t('Done', '已完成')}<//>`
+            : filesOk && !onboarding.localChatError
+              ? html`<button type="button" class=${`tiny ${chatOk ? 'ghost' : 'primary'}`} disabled=${Boolean(busyAction)} onClick=${setupLocalChat}>
+                  ${busyAction === 'local-chat'
+                    ? t('Setting up…', '配置中…')
+                    : onboarding.localChatInstalled
+                      ? t('Enable local-chat', '启用本地对话')
+                      : t('Install & enable', '安装并启用')}
+                </button>`
+              : html`<a class="button ghost tiny" href="#/apps">${t('Open Apps', '前往应用页')}</a>`}
+        </div>
+      </li>
+      <li class=${`onboarding-step ${daemonOk ? 'is-done' : ''}`}>
+        <span class="onboarding-step-num">${daemonOk ? '✓' : '4'}</span>
+        <div class="onboarding-step-body">
+          <strong>${t('Start & say hello', '启动并开始第一次对话')}</strong>
+          <div class="small muted">
+            ${daemonOk
+              ? t('Daemon is running. Open Local Chat to send your first message.', '常驻进程已在运行，打开本地对话即可发第一条消息。')
+              : t('Start the daemon in a terminal, then open Local Chat here.', '在终端启动常驻进程后，即可直接在此打开本地对话。')}
+          </div>
+          ${!daemonOk ? html`<div class="onboarding-cmd"><code>${runCmd}</code><button type="button" class="ghost tiny" onClick=${() => copyCommand(runCmd)}><${Icon} name="copy" />${t('Copy', '复制')}</button></div>` : null}
+        </div>
+        <div class="onboarding-step-actions">
+          ${daemonOk && localChatOk
+            ? html`<button type="button" class="primary tiny" onClick=${onOpenLocalChat}><${Icon} name="chat" />${t('Open local chat', '打开本地对话')}</button>`
+            : daemonOk
+              ? html`<a class="button ghost tiny" href="#/apps">${t('Open Apps', '前往应用页')}</a>`
+              : html`<${Badge} kind="warn">${t('Waiting', '待启动')}<//>`}
+        </div>
+      </li>
+    </ol>
+  <//>`;
+}
+
 export function Overview({ overview, live, refresh }) {
   const [tab, setTab] = useState('now');
+  const [hideOnboarding, setHideOnboarding] = useState(false);
+  const [localChatOpen, setLocalChatOpen] = useState(false);
   const status = overview.status ?? {};
   const display = live.status ?? {};
   const daemon = overview.daemon;
@@ -146,12 +314,36 @@ export function Overview({ overview, live, refresh }) {
                   ? 'idle'
                   : null);
 
+  const onboarding = overview.onboarding;
+  const primaryLocalChat = onboarding?.localChatInstalled
+    ? (onboarding.localChatInstances?.find(inst => inst.enabled) ?? null)
+    : null;
+  const localChatInstance = primaryLocalChat ? {
+    instanceId: primaryLocalChat.instanceId,
+    appId: 'local-chat',
+    name: t('Local Chat', '本地对话'),
+    category: 'chat',
+    enabled: primaryLocalChat.enabled,
+    accountId: primaryLocalChat.accountId,
+    account: primaryLocalChat.accountId ? { platform: 'local', accountId: primaryLocalChat.accountId } : null,
+    settings: {
+      defaultRoom: primaryLocalChat.defaultRoom || 'main',
+      defaultSenderName: primaryLocalChat.defaultSenderName || '',
+    },
+    views: onboarding?.localChatViews?.length
+      ? onboarding.localChatViews
+      : [{ id: 'messages', title: 'Messages', titleZh: '对话记录', layout: 'list' }],
+  } : null;
+  const showOnboarding = Boolean(onboarding && !hideOnboarding && (!onboarding.ready || !onboarding.hasEvents));
+  const replyStatus = computeOverallReplyStatus({ overview, live });
+  const showReplyStrip = ['error', 'paused', 'thinking', 'received', 'silent', 'unknown', 'interrupted'].includes(replyStatus.kind);
+
   return html`
     <${PageHeader} title=${t('Overview & live', '状态总览与动态')} eyebrow="QUIET MOON · OBSERVATORY" description=${t('The present moment, her continuing state, and live observations.', '她的此刻、正在继续的生活，以及实时流动的观察与行动。')}>
       <button class=${paused ? 'primary' : ''} disabled=${!available} onClick=${() => control([paused ? 'resume' : 'pause'])}>${paused ? t('Resume thinking', '恢复思考') : t('Pause thinking', '暂停思考')}</button>
       <${ServiceControls} overview=${overview} refresh=${refresh} />
     <//>
-    ${!overview.config.valid ? html`<p class="note error">${t('The configuration does not load: ', '配置无法加载：')}${overview.config.error} — <a href="#/config">${t('fix it', '去修复')}</a></p>` : null}
+    ${!overview.config.valid && (!overview.onboarding || overview.onboarding.configExists || hideOnboarding) ? html`<p class="note error">${t('The configuration does not load: ', '配置无法加载：')}${overview.config.error} — <a href="#/config">${t('fix it', '去修复')}</a></p>` : null}
     ${daemon.running && daemon.changed.length ? html`<div class="note warn"><div>${t('Changed since the daemon started: ', '常驻进程启动后修改过：')}${daemon.changed.map(fileLabel).join('、')}${t('. A restart puts them to use.', '。重启后生效。')}</div><${ContextNote} context=${overview.context} /></div>` : null}
     <${JobNote} job=${overview.job} />
 
@@ -162,6 +354,7 @@ export function Overview({ overview, live, refresh }) {
     ]} />
 
     <div hidden=${tab !== 'now'} class="stack">
+      ${showOnboarding ? html`<${OnboardingCard} overview=${overview} refresh=${refresh} onOpenLocalChat=${() => setLocalChatOpen(true)} onDismiss=${() => setHideOnboarding(true)} />` : null}
       <section class="activity-hero">
         <div class="hero-copy">
           <div class="row wrap">
@@ -180,7 +373,13 @@ export function Overview({ overview, live, refresh }) {
               : paused
                 ? t('Thinking and automatic wakes are paused; incoming environment events continue to be saved.', '思考与自动唤醒已暂停；收到的环境事件仍会持续记录。')
                 : t('No thought or memory review is currently in flight.', '当前没有正在进行的思考或记忆整理。')}</p>
+          ${showReplyStrip ? html`<div class=${`reply-status-strip tone-${replyStatus.tone || 'neutral'}`} data-reply-kind=${replyStatus.kind}>
+            <span class=${`dot ${replyStatus.tone === 'muted' ? '' : replyStatus.tone}`}></span>
+            <strong>${replyStatus.label}</strong>
+            <span class="small muted">${replyStatus.detail}</span>
+          </div>` : null}
           <div class="hero-shortcuts">
+            ${localChatInstance ? html`<button type="button" class="hero-shortcut-primary" disabled=${!daemon.running} title=${daemon.running ? t('Open Local Chat', '打开本地对话') : t('Start the daemon first', '请先启动常驻进程')} onClick=${() => setLocalChatOpen(true)}><${Icon} name="chat" />${t('Local chat', '本地对话')}</button>` : null}
             <a href="#/apps"><${Icon} name="apps" />${t('Apps & accounts', '应用与账号')}</a>
             <a href="#/memories/diary"><${Icon} name="diary" />${t('Diary timeline', '翻阅日记')}</a>
             <a href="#/memories/people"><${Icon} name="people" />${t('People & impressions', '人物图鉴')}</a>
@@ -221,5 +420,6 @@ export function Overview({ overview, live, refresh }) {
     </div>
 
     ${tab === 'timeline' ? html`<${ActivityFeed} items=${live.items} connected=${live.connected} />` : null}
-    <div hidden=${tab !== 'logs'}><${Logs} /></div>`;
+    <div hidden=${tab !== 'logs'}><${Logs} /></div>
+    ${localChatOpen && localChatInstance ? html`<${AppViewModal} instance=${localChatInstance} overview=${overview} live=${live} refresh=${refresh} onClose=${() => setLocalChatOpen(false)} />` : null}`;
 }

@@ -33,17 +33,23 @@ export interface DisplayItem {
   title: string; text: string; state?: string; details?: string; source?: string;
   sender?: string; actionKind?: string;
   quiet?: boolean; runId?: string;
-  eventKind?: string; eventIds?: string[]; observationId?: string; receivedAt?: number;
+  eventKind?: string; eventIds?: string[]; messageId?: string; observationId?: string; receivedAt?: number;
   startedAt?: number; durationMs?: number; summary?: string;
+  actionCount?: number;
   sourceName?: string; message?: DisplayMessage;
   eventData?: Record<string, unknown>;
   embodiment?: EmbodimentState;
+}
+export interface DisplayLastRun {
+  id: string; at: number; state: string; actionCount: number;
+  eventIds?: string[]; summary?: string; durationMs?: number;
 }
 export interface DisplayStatus {
   model: string; connection: string; phase: string; paused: boolean; lifeEnabled: boolean;
   pendingEvents: number; modelCallsToday: number; actionsThisHour: number; activity: string;
   contextTokens?: number; inputBudget?: number; contextLimit: number;
   busy?: DisplayBusy;
+  lastRun?: DisplayLastRun;
 }
 export type BusyStage = 'preparing' | 'compacting' | 'waiting' | 'thinking' | 'writing' | 'calling' | 'tool';
 /** What the current thinking run is doing; `since` is when the run started. */
@@ -91,6 +97,7 @@ export class Monitor {
   private runningTools = new Map<string, string>();
   private runId?: string;
   private runActions = new Map<string, Action['status']>();
+  private lastRun?: DisplayLastRun;
   private generation = 0;
   private conversationNames = new Map<string, { name: string | undefined; until: number }>();
   private assistantId?: string;
@@ -146,6 +153,7 @@ export class Monitor {
       phase: this.busy ? busyLabel(this.busy) : ui('Idle', '空闲'), busy: this.busy, ...this.store.settings(), pendingEvents: this.store.pending(),
       modelCallsToday: this.store.dailyCalls(), actionsThisHour: this.store.hourlyActions(),
       contextTokens: this.contextTokens, inputBudget: this.inputBudget, contextLimit: this.config.limits.contextTokens,
+      ...(this.lastRun ? { lastRun: this.lastRun } : {}),
     }) as DisplayStatus;
   }
   private cursor(): DisplayCursor { return { instanceId: this.instanceId, seq: this.seq }; }
@@ -283,7 +291,7 @@ export class Monitor {
       title: `${event.status === 'processed' ? ui('Recorded', '已记录') : ui('Received', '收到')} · ${source}${projected.sender ? ` · ${projected.sender}` : ''}`,
       text: event.text, state: event.status === 'processing' && previous?.state === 'accepted' ? 'accepted' : event.status,
       runId: event.status === 'pending' ? undefined : previous?.runId,
-      eventKind: event.kind, receivedAt: event.receivedAt ?? event.at,
+      eventKind: event.kind, messageId: event.source?.messageId, receivedAt: event.receivedAt ?? event.at,
       sourceName: projected.sourceName ?? (event.source?.conversation ? this.conversationName(event.source.conversation) : undefined),
       message: projected.message,
       eventData: Object.keys(eventData).length ? eventData : undefined,
@@ -320,7 +328,9 @@ export class Monitor {
     if (name === 'review_finished' || name === 'review_stopped') this.reviewing = false;
     if (live && name === 'connection_opened') this.connection = ui('Connected', '已连接');
     if (live && (name === 'connection_closed' || name === 'connection_error')) this.connection = ui('Disconnected', '已断开');
-    if (!['context_budget', 'action_result', 'thought_turn_completed', 'observation_dispatched', 'observation_entered'].includes(name)) this.put({ id: `trace:${id}`, at, type: 'system', title: name, text: this.describe(data), state: name.includes('error') ? 'error' : undefined }, live);
+    // The runtime logs thought_error just after the failed run ends, before starting another.
+    const runId = live && name === 'thought_error' && this.lastRun?.state === 'error' ? this.lastRun.id : undefined;
+    if (!['context_budget', 'action_result', 'thought_turn_completed', 'observation_dispatched', 'observation_entered'].includes(name)) this.put({ id: `trace:${id}`, at, type: 'system', title: name, runId, text: this.describe(data), state: name.includes('error') ? 'error' : undefined }, live);
   }
   private loadHistory() {
     const history = this.store.visibleHistory();
@@ -349,7 +359,7 @@ export class Monitor {
         // Old deltas must not resurrect explicitly forgotten content after a reconnect.
         if (this.timer) clearTimeout(this.timer); this.timer = undefined;
         this.pending.clear(); this.items.clear(); this.itemBytes.clear(); this.totalItemBytes = 0; this.ring = []; this.ringBytes = 0;
-        this.replayFloor = ++this.seq; this.assistantId = undefined; this.busy = undefined; this.runId = undefined; this.runningTools.clear(); this.runActions.clear();
+        this.replayFloor = ++this.seq; this.assistantId = undefined; this.busy = undefined; this.runId = undefined; this.runningTools.clear(); this.runActions.clear(); this.lastRun = undefined;
         this.reviewing = false; this.explicitEmbodiment = undefined;
         // The snapshot carries the status. A status event sent ahead of it would skip a sequence number, and a viewer would drop the connection as a gap.
         this.statusDirty = false;
@@ -466,8 +476,19 @@ export class Monitor {
       const failed = actions.filter(state => state === 'failed').length;
       const success = actions.filter(state => state === 'success').length;
       const result = actions.length ? ui(`${success} actions succeeded${failed ? ` · ${failed} failed` : ''}${unknown ? ` · ${unknown} unknown` : ''}`, `${success} 次行动成功${failed ? ` · ${failed} 次失败` : ''}${unknown ? ` · ${unknown} 次结果未知` : ''}`) : ui('No external action', '未采取对外行动');
-      this.put({ ...run, state: outcome === 'done' ? unknown ? 'unknown' : failed ? 'failed' : 'done' : outcome,
-        durationMs: Math.max(0, Date.now() - this.busy.since), summary: `${result} · ${ui(`${this.busy.requestCount ?? 0} model requests · ${this.busy.completedTools ?? 0} tools`, `${this.busy.requestCount ?? 0} 次模型请求 · ${this.busy.completedTools ?? 0} 次工具`)}` });
+      const finalState = outcome === 'done' ? unknown ? 'unknown' : failed ? 'failed' : 'done' : outcome;
+      const durationMs = Math.max(0, Date.now() - this.busy.since);
+      const summary = `${result} · ${ui(`${this.busy.requestCount ?? 0} model requests · ${this.busy.completedTools ?? 0} tools`, `${this.busy.requestCount ?? 0} 次模型请求 · ${this.busy.completedTools ?? 0} 次工具`)}`;
+      this.put({ ...run, state: finalState, actionCount: actions.length, durationMs, summary });
+      this.lastRun = {
+        id: run.runId ?? this.runId!,
+        at: Date.now(),
+        state: finalState,
+        actionCount: actions.length,
+        ...(run.eventIds?.length ? { eventIds: [...run.eventIds] } : {}),
+        summary,
+        durationMs,
+      };
     }
     this.busy = undefined; this.runningTools.clear(); this.runActions.clear(); this.runId = undefined; this.explicitEmbodiment = undefined; this.syncEmbodiment(); this.refresh();
   }

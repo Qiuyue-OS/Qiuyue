@@ -87,10 +87,17 @@ function App({ initial }) {
     return () => removeEventListener('hashchange', change);
   }, []);
 
-  const refresh = () => api('/api/overview').then(setOverview, () => {});
+  const refresh = () => api('/api/overview').then(next => {
+    if (next?.lang) setLang(next.lang);
+    setOverview(next);
+  }, () => {});
   useEffect(() => {
+    if (overview.lang) {
+      setLang(overview.lang);
+      document.title = t('Qiuyue OS · Operator Workbench', '秋月 OS · 系统工作台');
+    }
     setIdentityName(overview.identityName);
-  }, [overview.identityName]);
+  }, [overview.lang, overview.identityName]);
   // A tab nobody is looking at asks nothing; it catches up when it is shown again.
   useEffect(() => {
     const timer = setInterval(() => { if (!document.hidden) refresh(); }, 5000);

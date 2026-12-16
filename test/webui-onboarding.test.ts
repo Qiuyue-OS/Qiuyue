@@ -1,0 +1,133 @@
+import assert from 'node:assert/strict';
+import test, { type TestContext } from 'node:test';
+import { setImmediate } from 'node:timers/promises';
+import { parseHTML } from 'linkedom';
+import { render } from 'preact';
+import { act } from 'preact/test-utils';
+import { html, Toasts } from '../src/webui/public/lib.js';
+import { AppViewModal } from '../src/webui/public/pages/apps.js';
+import { Overview } from '../src/webui/public/pages/overview.js';
+
+const instance = {
+  appId: 'local-chat', instanceId: 'local_main',
+  views: [{ id: 'messages', title: 'Messages', layout: 'list' }],
+};
+const incoming = {
+  id: 'e:1', type: 'environment', eventKind: 'message', source: 'local:default:private:main',
+  state: 'processed', at: 100, text: 'hello',
+};
+const live = { connected: true, status: {}, items: [incoming] };
+const overview = {
+  configPath: "/profiles/Pat's test/$profile.json",
+  config: { valid: true, hash: 'current-version' },
+  daemon: { running: true, changed: [] }, activity: {}, status: {}, counts: {},
+  onboarding: { configValid: true, configExists: true, personaExists: true, modelReady: true },
+};
+
+function mount(t: TestContext) {
+  const { window, document } = parseHTML('<html><body><main></main></body></html>');
+  const root = document.querySelector('main')!;
+  const globals = { document, window, addEventListener() {}, removeEventListener() {} };
+  const previous = Object.keys(globals).map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const);
+  Object.assign(globalThis, globals);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  t.after(() => {
+    render(null, root);
+    for (const [key, descriptor] of previous) {
+      if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+      else Reflect.deleteProperty(globalThis, key);
+    }
+  });
+  const show = async (page: ReturnType<typeof html>) => {
+    await act(() => { render(html`<div>${page}<${Toasts} /></div>`, root); });
+    await act(() => setImmediate());
+  };
+  const click = async (text: string) => {
+    const button = [...root.querySelectorAll('button')].find(b => b.textContent?.trim() === text);
+    assert.ok(button, `Expected button: ${text}`);
+    await act(async () => { button.click(); await setImmediate(); });
+  };
+  return { root, show, click };
+}
+
+test('first-run commands target the active configuration and quote shell metacharacters', async t => {
+  const { root, show } = mount(t);
+  const empty = { ...overview, daemon: { running: false, changed: [] }, onboarding: { configExists: false } };
+  await show(html`<${Overview} overview=${empty} live=${live} />`);
+  const commands = [...root.querySelectorAll('.onboarding-cmd code')].map(node => node.textContent);
+  const path = "'/profiles/Pat'\\''s test/$profile.json'";
+  assert.deepEqual(commands, [`npm run dev -- init --config ${path}`, `npm run dev -- run --config ${path}`]);
+});
+
+test('setup sends the displayed version and reports a failed reload even on HTTP 200', async t => {
+  const { root, show, click } = mount(t);
+  const requests: unknown[] = [];
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    requests.push([url, JSON.parse(String(init.body))]);
+    return Response.json({ instanceId: 'local_main', daemonRunning: true, reload: { status: 'failed', error: 'could not load package' } });
+  });
+  await show(html`<${Overview} overview=${overview} live=${live} />`);
+  await click('Install & enable');
+  assert.deepEqual(requests, [['/api/onboarding/local-chat', { hash: overview.config.hash }]]);
+  assert.equal(root.querySelector('.toast.error')?.textContent, 'could not load package');
+  assert.equal(root.querySelector('.toast.ok'), null);
+});
+
+test('local chat shows the restart requirement when hot reload cannot activate the instance', async t => {
+  const { root, show, click } = mount(t);
+  t.mock.method(globalThis, 'fetch', async (url: string) => url === '/api/apps/reload'
+    ? Response.json({ status: 'restart_required', reason: 'Restart to activate' })
+    : Response.json({ error: 'Unavailable' }, { status: 409 }));
+  await show(html`<${AppViewModal} instance=${instance} overview=${overview} live=${live} />`);
+  await click('Hot-reload');
+  assert.equal(root.querySelector('.toast.info')?.textContent, 'Restart to activate');
+  assert.equal(root.querySelector('.toast.ok'), null);
+});
+
+test('unrelated live status updates do not cancel a pending refresh of the chat history', async t => {
+  const { root, show } = mount(t);
+  let reads = 0;
+  t.mock.method(globalThis, 'fetch', async () => Response.json({
+    data: { items: ++reads === 1 ? [] : [{ id: 'reply', title: 'New reply', meta: 'outgoing · room:main' }] },
+  }));
+  const chat = (stream: unknown) => show(html`<${AppViewModal} instance=${instance} overview=${overview} live=${stream} />`);
+  await chat(live);
+  const replied = { ...live, items: [incoming, {
+    id: 'a:1', type: 'action', source: incoming.source, actionKind: 'local_main__send_message', state: 'success', at: 120,
+  }] };
+  await chat(replied);
+  t.mock.timers.tick(100);
+  await chat({ ...replied, status: { pendingEvents: 0 } });
+  await act(async () => { t.mock.timers.tick(300); await setImmediate(); });
+  assert.equal(root.querySelector('.app-view-item-title')?.textContent, 'New reply');
+  assert.equal(reads, 2);
+});
+
+test('a chat send waits for the matching server event and stays acknowledged after eviction', async t => {
+  const { root, show } = mount(t);
+  const sent = { messageId: 'm-new', roomId: 'main', conversation: incoming.source };
+  t.mock.method(globalThis, 'fetch', async (url: string) => url.endsWith('/local-chat')
+    ? Response.json(sent)
+    : Response.json({ data: { items: [] } }));
+  const chat = (items: unknown[]) => show(html`<${AppViewModal} instance=${instance} overview=${overview} live=${{ ...live, items }} />`);
+  const kind = () => root.querySelector('.local-chat-status')?.getAttribute('data-reply-kind');
+  const old = { type: 'run', runId: 'old', eventIds: [incoming.id], at: 120, state: 'done', actionCount: 0 };
+  await chat([incoming, old]);
+  assert.equal(kind(), 'silent');
+  const field = root.querySelector<HTMLTextAreaElement>('.local-chat-composer textarea')!;
+  const Event = field.ownerDocument.defaultView!.Event;
+  await act(() => {
+    field.value = 'hello again';
+    field.dispatchEvent(new Event('input'));
+  });
+  await act(async () => {
+    root.querySelector('form.local-chat-composer')!.dispatchEvent(new Event('submit', { cancelable: true }));
+    await setImmediate();
+  });
+  assert.equal(kind(), 'received');
+  const message = { ...incoming, at: 200, id: 'e:2', messageId: sent.messageId };
+  await chat([message, { ...old, at: 250, runId: 'new', eventIds: [message.id] }]);
+  assert.equal(kind(), 'silent');
+  await chat([]);
+  assert.equal(kind(), 'idle');
+});

@@ -1,4 +1,5 @@
 import { Icon } from '../icons.js';
+import { computeRoomReplyStatus, hasChatReceipt } from '../reply-status.js';
 import {
   api,
   Badge,
@@ -20,6 +21,7 @@ import {
   useAsync,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from '../lib.js';
 
@@ -1039,14 +1041,32 @@ function formatViewTimestamp(value) {
   return Number.isFinite(parsed) ? fullDate(parsed) : String(value);
 }
 
+export function notifyAppReload(result) {
+  if (result.status === 'done') {
+    const count = result.changed?.length ?? 0;
+    toast(
+      count > 0
+        ? t(`Hot-reloaded ${count} instance(s): ${result.changed.join(', ')}.`, `已热重载 ${count} 个实例：${result.changed.join('、')}。`)
+        : t('Hot-reload complete; all hot-reloadable apps are up to date.', '热重载完成，所有支持热重载的应用已是最新状态。'),
+      'ok',
+    );
+  } else if (result.status === 'restart_required') {
+    toast(result.reason ?? t('This instance requires a daemon restart.', '该实例需要重启常驻进程才能生效。'), 'info');
+  } else {
+    toast(result.error ?? t('Reload failed.', '热重载失败。'), 'error');
+  }
+}
+
 /** Declarative App View modal (`GET /api/apps/:instanceId/view/:viewId`, ADR-0020) + Local Chat social composer (ADR-0003). */
-function AppViewModal({ instance, onClose }) {
+export function AppViewModal({ instance, onClose, live, overview, refresh, onReloaded }) {
   const views = instance.views ?? [];
   const isLocalChat = instance.appId === 'local-chat';
   const defaultRoom = typeof instance.settings?.defaultRoom === 'string' && instance.settings.defaultRoom.trim()
     ? instance.settings.defaultRoom.trim()
     : 'main';
+  const secondaryRoom = defaultRoom === 'lounge' ? 'study' : 'lounge';
   const defaultSenderName = typeof instance.settings?.defaultSenderName === 'string' ? instance.settings.defaultSenderName : '';
+  const accountId = instance.account?.accountId ?? instance.accountId ?? 'default';
 
   const [activeViewId, setActiveViewId] = useState(() => views[0]?.id ?? '');
   const [queryInput, setQueryInput] = useState('');
@@ -1057,6 +1077,9 @@ function AppViewModal({ instance, onClose }) {
   const [messageText, setMessageText] = useState('');
   const [sending, setSending] = useState(false);
   const [sendError, setSendError] = useState('');
+  const [lastSentByRoom, setLastSentByRoom] = useState({});
+  const [resuming, setResuming] = useState(false);
+  const [reloadingInstance, setReloadingInstance] = useState(false);
 
   const activeView = views.find(v => v.id === activeViewId) ?? views[0];
 
@@ -1073,18 +1096,110 @@ function AppViewModal({ instance, onClose }) {
   const total = typeof payload?.total === 'number' ? payload.total : items.length;
   const totalBytes = typeof payload?.totalBytes === 'number' ? payload.totalBytes : null;
   const rooms = isLocalChat && Array.isArray(payload?.rooms) ? payload.rooms.filter(r => typeof r === 'string' && r) : [];
+  const roomOptions = isLocalChat
+    ? [...new Set([defaultRoom, secondaryRoom, ...rooms, ...(appliedRoom && appliedRoom !== '*' ? [appliedRoom] : [])])]
+    : [];
   const composerRoom = (() => {
     const candidate = roomInput.trim();
     return candidate && candidate !== '*' ? candidate : defaultRoom;
   })();
 
+  // Auto-refresh Local Chat messages when the live SSE stream receives a local-chat event or a run settles.
+  const liveSignature = useMemo(() => {
+    if (!isLocalChat || !live) return '';
+    const prefix = `local:${accountId}:private:`;
+    const parts = [];
+    for (const item of live.items ?? []) {
+      if (!item) continue;
+      if (typeof item.source === 'string' && item.source.startsWith(prefix)) {
+        parts.push(`${item.id}:${item.state ?? ''}:${item.at ?? 0}`);
+      } else if (item.type === 'run' && item.state && item.state !== 'running') {
+        parts.push(`${item.id}:${item.state}:${item.actionCount ?? ''}`);
+      }
+    }
+    const lastRun = live.status?.lastRun;
+    if (lastRun?.id) parts.push(`lr:${lastRun.id}:${lastRun.state ?? ''}:${lastRun.actionCount ?? ''}`);
+    return parts.slice(-12).join('|');
+  }, [isLocalChat, live, accountId]);
+
+  const hasLive = Boolean(live);
+  const prevSignatureRef = useRef(null);
+  useEffect(() => {
+    if (!isLocalChat || !hasLive) return;
+    if (prevSignatureRef.current === null) {
+      prevSignatureRef.current = liveSignature;
+      return;
+    }
+    if (liveSignature === prevSignatureRef.current) return;
+    prevSignatureRef.current = liveSignature;
+    const timer = setTimeout(() => { viewState.reload(); }, 250);
+    return () => clearTimeout(timer);
+  }, [isLocalChat, hasLive, liveSignature, viewState.reload]);
+
+  // Once a receipt is visible, it must stay acknowledged even after history is filtered or evicted.
+  useEffect(() => {
+    const seen = Object.values(lastSentByRoom).filter(sent => hasChatReceipt(sent, live?.items, items));
+    if (!seen.length) return;
+    setLastSentByRoom(prev => {
+      const next = { ...prev };
+      for (const sent of seen) if (next[sent.roomId] === sent) delete next[sent.roomId];
+      return next;
+    });
+  }, [lastSentByRoom, live?.items, items]);
+
+  const replyStatus = isLocalChat && (overview?.daemon || live || sendError)
+    ? computeRoomReplyStatus({
+      overview,
+      live,
+      instance,
+      roomId: appliedRoom === '*' ? '*' : composerRoom,
+      viewItems: items,
+      lastSent: lastSentByRoom[composerRoom],
+      sendError,
+    })
+    : null;
+
   const viewTitle = activeView ? t(activeView.title, activeView.titleZh ?? activeView.title) : t('App view', '应用视图');
   const viewDescription = activeView ? t(activeView.description ?? '', activeView.descriptionZh ?? activeView.description ?? '') : '';
+
+  const selectRoom = nextRoom => {
+    setRoomInput(nextRoom);
+    setAppliedRoom(nextRoom);
+    if (sendError) setSendError('');
+  };
 
   const applyFilter = event => {
     event?.preventDefault();
     setAppliedQuery(queryInput.trim());
     if (isLocalChat) setAppliedRoom(roomInput.trim() || defaultRoom);
+  };
+
+  const handleResume = async () => {
+    setResuming(true);
+    try {
+      await api('/api/control', { method: 'POST', body: { args: ['resume'] } });
+      toast(t('Thinking resumed.', '已恢复思考。'), 'ok');
+      refresh?.();
+    } catch (err) {
+      failed(err);
+    } finally {
+      setResuming(false);
+    }
+  };
+
+  const handleHotReloadInstance = async () => {
+    setReloadingInstance(true);
+    try {
+      const result = await api('/api/apps/reload', { method: 'POST', body: { target: instance.instanceId } });
+      notifyAppReload(result);
+      if (result.status === 'done') await viewState.reload();
+      onReloaded?.();
+      refresh?.();
+    } catch (err) {
+      failed(err);
+    } finally {
+      setReloadingInstance(false);
+    }
   };
 
   const sendLocalMessage = async event => {
@@ -1098,7 +1213,7 @@ function AppViewModal({ instance, onClose }) {
     setSendError('');
     const targetRoom = composerRoom;
     try {
-      await api(`/api/apps/${encodeURIComponent(instance.instanceId)}/local-chat`, {
+      const response = await api(`/api/apps/${encodeURIComponent(instance.instanceId)}/local-chat`, {
         method: 'POST',
         body: {
           text,
@@ -1107,6 +1222,14 @@ function AppViewModal({ instance, onClose }) {
         },
       });
       setMessageText('');
+      if (response?.messageId) setLastSentByRoom(prev => ({
+        ...prev,
+        [targetRoom]: {
+          roomId: targetRoom,
+          messageId: response.messageId,
+          conversation: response.conversation,
+        },
+      }));
       toast(t('Message sent to local chat.', '消息已发送到本地对话。'), 'ok');
       if (appliedRoom !== '*' && targetRoom !== appliedRoom) setAppliedRoom(targetRoom);
       else await viewState.reload();
@@ -1154,14 +1277,19 @@ function AppViewModal({ instance, onClose }) {
       </article>`;
     }
 
-    return html`<article key=${item.id} class="app-view-item app-view-list-item">
+    const isOutgoing = isLocalChat && typeof item.meta === 'string' && /^outgoing\b/.test(item.meta.trim());
+    const displaySubtitle = isOutgoing && item.subtitle === 'Digital Life' && overview?.identityName
+      ? overview.identityName
+      : item.subtitle;
+
+    return html`<article key=${item.id} class=${`app-view-item app-view-list-item${isLocalChat ? (isOutgoing ? ' is-outgoing' : ' is-incoming') : ''}`}>
       <div class="row between wrap" style="gap:8px;align-items:flex-start">
         <div style="min-width:0;flex:1">
           <div class="row wrap" style="gap:6px">
             <strong class="app-view-item-title">${item.title || item.id}</strong>
             ${item.mediaRef ? html`<span class="os-chip mono">${item.mediaRef}</span>` : null}
           </div>
-          ${item.subtitle ? html`<div class="small muted app-view-item-sub">${item.subtitle}</div>` : null}
+          ${displaySubtitle ? html`<div class="small muted app-view-item-sub">${displaySubtitle}</div>` : null}
         </div>
         <div class="row wrap" style="gap:6px;flex:none">
           ${stamp ? html`<span class="muted small mono nowrap">${stamp}</span>` : null}
@@ -1212,15 +1340,31 @@ function AppViewModal({ instance, onClose }) {
       </div>
     </form>
 
-    ${isLocalChat && rooms.length ? html`<div class="kind-pills" role="group" aria-label=${t('Local chat rooms', '本地对话房间')}>
-      <button type="button" class=${`kind-pill ${appliedRoom === '*' ? 'active' : ''}`}
-        onClick=${() => { setRoomInput('*'); setAppliedRoom('*'); }}>
-        ${t('All rooms (*)', '全部房间 (*)')}
-      </button>
-      ${rooms.map(r => html`<button key=${r} type="button" class=${`kind-pill mono ${appliedRoom === r ? 'active' : ''}`}
-        onClick=${() => { setRoomInput(r); setAppliedRoom(r); }}>
-        ${r}
-      </button>`)}
+    ${isLocalChat && roomOptions.length ? html`<div class="local-chat-rooms">
+      <div class="kind-pills" role="group" aria-label=${t('Local chat rooms', '本地对话房间')}>
+        <button type="button" class=${`kind-pill ${appliedRoom === '*' ? 'active' : ''}`}
+          onClick=${() => selectRoom('*')}>
+          ${t('All rooms (*)', '全部房间 (*)')}
+        </button>
+        ${roomOptions.map(r => html`<button key=${r} type="button" class=${`kind-pill mono ${appliedRoom === r ? 'active' : ''}`}
+          onClick=${() => selectRoom(r)}>
+          ${r}
+        </button>`)}
+      </div>
+      <span class="muted small">${t('All rooms share one continuous memory and attention stream.', '不同房间共享同一套记忆与单一注意力流。')}</span>
+    </div>` : null}
+
+    ${replyStatus ? html`<div class=${`local-chat-status tone-${replyStatus.tone || 'neutral'}`} role="status" aria-live="polite" data-reply-kind=${replyStatus.kind}>
+      <div class="row wrap" style="gap:8px;min-width:0">
+        <span class=${`dot ${replyStatus.tone === 'muted' ? '' : replyStatus.tone}`}></span>
+        <strong>${replyStatus.label}</strong>
+        <span class="small">${replyStatus.detail}</span>
+      </div>
+      ${replyStatus.kind === 'paused' && overview?.daemon?.running && live?.connected !== false ? html`
+        <button type="button" class="primary tiny" disabled=${resuming} onClick=${handleResume}>
+          ${resuming ? t('Resuming…', '恢复中…') : t('Resume thinking', '恢复思考')}
+        </button>
+      ` : null}
     </div>` : null}
 
     ${isLocalChat ? html`<form class="local-chat-composer" onSubmit=${sendLocalMessage}>
@@ -1247,7 +1391,29 @@ function AppViewModal({ instance, onClose }) {
       </div>
     </form>` : null}
 
-    ${!viewState.data && (viewState.loading || viewState.error) ? html`<${Loading} state=${viewState} />` : !items.length ? html`
+    ${isLocalChat ? html`<details class="local-chat-guide" open=${!appliedQuery && !viewState.loading && !viewState.error && total === 0}>
+      <summary>${t('Try the two-room walkthrough', '首次体验：双房间 4 步试玩')}</summary>
+      <ol class="small">
+        <li>${t(`Say hello in "${defaultRoom}" and share one small detail (for example, your favorite drink).`, `先在「${defaultRoom}」打个招呼，随便告诉她一个小细节（比如喜欢的饮品）。`)}</li>
+        <li>${t(`Switch to "${secondaryRoom}" and ask a follow-up — she shares one memory across both rooms.`, `切换到「${secondaryRoom}」继续追问，验证两个房间共享同一段连续记忆。`)}</li>
+        <li>${t('Pause thinking from Overview, send a message to see it saved while paused, then click Resume thinking.', '在总览页点「暂停思考」后发一条消息，确认消息已保存并处于暂停状态，再点「恢复思考」。')}</li>
+        <li>${t('Open ', '前往 ')}<a href="#/memories/all" onClick=${onClose}>${t('Memories & people', '记忆与人物')}</a>${t(' to inspect or forget what was remembered.', ' 查看或遗忘刚才留下的记忆。')}</li>
+      </ol>
+    </details>` : null}
+
+    ${!viewState.data && viewState.error && isLocalChat && viewState.error.status === 409 && overview?.daemon?.running ? html`
+      <div class="card error-card">
+        <div class="row between wrap" style="gap:8px">
+          <p class="error" style="margin:0">${viewState.error.message}</p>
+          <div class="row" style="gap:6px">
+            <button type="button" class="primary tiny" disabled=${reloadingInstance} onClick=${handleHotReloadInstance}>
+              <${Icon} name="refresh" />${reloadingInstance ? t('Reloading…', '重载中…') : t('Hot-reload', '热重载生效')}
+            </button>
+            <button type="button" class="ghost tiny" onClick=${viewState.reload}>${t('Retry', '重试')}</button>
+          </div>
+        </div>
+      </div>
+    ` : !viewState.data && (viewState.loading || viewState.error) ? html`<${Loading} state=${viewState} />` : !items.length ? html`
       <${EmptyState} compact icon=${html`<${Icon} name=${categoryIcon(instance.category)} />`}
         title=${appliedQuery ? t('No matching items', '没有匹配的条目') : t('No items recorded yet', '暂无内容记录')}
         description=${appliedQuery
@@ -1302,7 +1468,7 @@ function DeleteInstanceModal({ instance, configHash, onClose, onDeleted }) {
   <//>`;
 }
 
-export function AppsPage() {
+export function AppsPage({ overview, live, refresh, subtab } = {}) {
   const info = useAsync(() => api('/api/apps'));
   const secrets = useAsync(() => api('/api/secrets'));
   const [category, setCategory] = useState('all');
@@ -1315,8 +1481,21 @@ export function AppsPage() {
   const [permInstance, setPermInstance] = useState(null);
   const [viewingInstance, setViewingInstance] = useState(null);
   const [deleting, setDeleting] = useState(null);
+  const openedSubtabRef = useRef('');
 
   const modalOpen = Boolean(editing || addingAppId !== null || permInstance || viewingInstance || deleting);
+
+  useEffect(() => {
+    if (!subtab || !subtab.startsWith('view:')) return;
+    if (openedSubtabRef.current === subtab) return;
+    const targetId = subtab.slice(5);
+    const list = info.data?.instances ?? [];
+    const match = list.find(inst => inst.instanceId === targetId && inst.views?.length && !inst.removedFromConfig);
+    if (!match) return;
+    const loc = localizeApp(match.appId, match.name, match.description);
+    openedSubtabRef.current = subtab;
+    setViewingInstance({ ...match, name: loc.name, description: loc.description });
+  }, [subtab, info.data]);
 
   useEffect(() => {
     const timer = setInterval(() => {
@@ -1412,19 +1591,7 @@ export function AppsPage() {
     try {
       const result = await api('/api/apps/reload', { method: 'POST', body: { target } });
       setLastReloadResult(result);
-      if (result.status === 'done') {
-        const count = result.changed?.length ?? 0;
-        toast(
-          count > 0
-            ? t(`Hot-reloaded ${count} instance(s): ${result.changed.join(', ')}.`, `已热重载 ${count} 个实例：${result.changed.join('、')}。`)
-            : t('Hot-reload complete; all hot-reloadable apps are up to date.', '热重载完成，所有支持热重载的应用已是最新状态。'),
-          'ok',
-        );
-      } else if (result.status === 'restart_required') {
-        toast(result.reason ?? t('This instance requires a daemon restart.', '该实例需要重启常驻进程才能生效。'), 'info');
-      } else {
-        toast(result.error ?? t('Reload failed.', '热重载失败。'), 'error');
-      }
+      notifyAppReload(result);
       await info.reload();
     } catch (err) {
       failed(err);
@@ -1721,6 +1888,10 @@ export function AppsPage() {
 
     ${viewingInstance ? html`<${AppViewModal}
       instance=${viewingInstance}
+      overview=${overview}
+      live=${live}
+      refresh=${refresh}
+      onReloaded=${reloadAllData}
       onClose=${() => setViewingInstance(null)} />` : null}
 
     ${deleting ? html`<${DeleteInstanceModal}

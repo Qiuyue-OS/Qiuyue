@@ -72,25 +72,25 @@ Apps connect external worlds and capabilities over the App SDK; the kernel maint
 
 Requires the Node.js version in [`.nvmrc`](.nvmrc) and credentials for a model that supports image input.
 
-1. **Install and initialize configuration:**
+1. **Install dependencies and initialize starter files:**
 
    ```bash
    nvm install && nvm use
    npm ci
-   cp config.example.json config.json
-   cp persona.example.md persona.md
-   install -m 600 credentials.example.json credentials.json
+   npm run dev -- init --config config.json
    ```
 
-   Set `model.provider` and `model.id` in `config.json` (run `npm run dev -- models <provider>` to list models), describe your resident in `persona.md` (the default `personaFile`), and put `MODEL_API_KEY` in `credentials.json`.
+   This creates `config.json`, `persona.md`, and a `0600` `credentials.json` (skipping any existing files), installs [`local-chat`](packages/local-chat/README.md), and enables a `local_main` instance so you can try chatting locally without external platform credentials (pass `--lang zh` for the Chinese starter template, `--name` / `--provider` / `--model` to preset values, or `--no-local-chat` to skip).
 
-2. **Install a chat or bridge app** (for example, [`local-chat`](packages/local-chat/README.md) requires no external credentials):
+   Set `model.provider` and `model.id` in `config.json` (run `npm run dev -- models <provider>` to list models), describe your resident in `persona.md`, and put `MODEL_API_KEY` in `credentials.json` — or configure both visually in WebUI (**Models & keys**).
+
+2. **Optional — install other chat or bridge apps:**
 
    ```bash
-   npm run app:install -- local-chat
+   npm run app:install -- discord
    ```
 
-   Other official packages: [`discord`](packages/discord/README.md) · [`telegram`](packages/telegram/README.md) · [`snowluma`](packages/snowluma/README.md) (QQ) · [`mcp-bridge`](packages/mcp-bridge/README.md), plus Life & Media packages (`npm run app:install -- --list`). External or custom sources use `apps install`; see [Apps](docs/apps.md) and add your instance in WebUI (**Apps → + Add Instance**) or `config.json`.
+   Official packages: [`local-chat`](packages/local-chat/README.md) · [`discord`](packages/discord/README.md) · [`telegram`](packages/telegram/README.md) · [`snowluma`](packages/snowluma/README.md) (QQ) · [`mcp-bridge`](packages/mcp-bridge/README.md), plus Life & Media packages (`npm run app:install -- --list`). External or custom sources use `apps install`; see [Apps](docs/apps.md) and add your instance in WebUI (**Apps → + Add Instance**) or `config.json`.
 
 3. **Validate, build, and run:**
 
@@ -100,7 +100,7 @@ Requires the Node.js version in [`.nvmrc`](.nvmrc) and credentials for a model t
    npm start -- run --config config.json
    ```
 
-   In a separate terminal, open the management interface (`npm start -- webui --config config.json` at `http://127.0.0.1:8848`, or `npm start -- tui --config config.json`). Autonomous life is off by default; run `npm start -- help` for all CLI commands.
+   In a separate terminal, open the management interface (`npm start -- webui --config config.json` at `http://127.0.0.1:8848`, or `npm start -- tui --config config.json`) and click **Local chat** on the Overview page to start talking (autonomous life is off by default; run `npm start -- help` for all CLI commands).
 
 > Existing installations: see [Upgrading an installation](docs/apps.md#upgrading-an-installation) and [offline migration](docs/apps.md#offline-migration).
 

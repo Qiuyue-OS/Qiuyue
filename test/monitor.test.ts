@@ -342,3 +342,45 @@ test('a replay larger than the slow-viewer limit still reaches the viewer that a
     assert.equal(ready, true);
   } finally { server.closeClients(); await new Promise<void>(resolve => server.close(() => resolve())); rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('Monitor records structured actionCount and lastRun on endRun and clears lastRun after forget', () => {
+  const cfg = config(); const store = new Store(':memory:'); const monitor = new Monitor(cfg, store);
+  try {
+    const incoming = event(store, 'quiet-hello');
+    const obs = { batchId: 'b1', at: Date.now(), events: [incoming] };
+    monitor.startRun('r-silent', obs);
+    monitor.endRun('done');
+
+    const snap = monitor.snapshot();
+    const runItem = snap.items.find(item => item.id === 'run:r-silent');
+    assert.equal(runItem?.state, 'done');
+    assert.equal(runItem?.actionCount, 0);
+    assert.equal(snap.status.lastRun?.id, 'r-silent');
+    assert.equal(snap.status.lastRun?.state, 'done');
+    assert.equal(snap.status.lastRun?.actionCount, 0);
+    assert.deepEqual(snap.status.lastRun?.eventIds, [incoming.id]);
+
+    // ADR-0003: forgetting must also clear cached lastRun metadata.
+    store.forget(incoming.id);
+    assert.equal(monitor.snapshot().status.lastRun, undefined);
+  } finally { monitor.close(); store.close(); }
+});
+
+test('live chat events retain the sender receipt and link thought errors to the failed run', () => {
+  const store = new Store(':memory:');
+  const monitor = new Monitor(config(), store);
+  try {
+    const message = store.receive({
+      key: 'msg:m1', kind: 'message', at: Date.now(), text: 'hello', payload: {},
+      source: {
+        platform: 'local', accountId: 'default', instance: 'local_main', conversation: 'local:default:private:main',
+        conversationType: 'private', actor: 'local:user:owner', messageId: 'm1', own: false, addressed: true, attention: 'normal',
+      },
+    })!;
+    assert.equal(monitor.snapshot().items.find(item => item.id === message.id)?.messageId, 'm1');
+    monitor.startRun('r1', { batchId: 'b1', events: [message] });
+    monitor.endRun('error');
+    store.log('thought_error', { message: 'rate limit' });
+    assert.equal(monitor.snapshot().items.find(item => item.title === 'thought_error')?.runId, 'r1');
+  } finally { monitor.close(); store.close(); }
+});

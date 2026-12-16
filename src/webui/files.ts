@@ -35,8 +35,8 @@ export class OperatorFiles {
     return resolve(this.base, dirname(database), 'webui');
   }
   configText() { return readFileSync(this.configPath, 'utf8'); }
-  raw(): Record<string, any> {
-    const raw = JSON.parse(this.configText());
+  raw(text = this.configText()): Record<string, any> {
+    const raw = JSON.parse(text);
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('The configuration must be a JSON object.');
     return raw;
   }
@@ -59,10 +59,11 @@ export class OperatorFiles {
   private guard(path: string, baseHash?: string) {
     if (baseHash !== undefined && hash(readText(path)) !== baseHash) throw new ConflictError('This file changed on disk after the page loaded it. Reload to see the current version before saving.');
   }
+  guardConfig(baseHash?: string) { this.guard(this.configPath, baseHash); }
   saveConfig(raw: Record<string, any>, baseHash?: string): Config {
-    this.guard(this.configPath, baseHash);
+    this.guardConfig(baseHash);
     const config = this.check(raw);
-    this.replace('config', this.configPath, JSON.stringify(raw, null, 2) + '\n');
+    this.replace('config', this.configPath, JSON.stringify(raw, null, 2) + '\n', baseHash);
     return config;
   }
   personaPath(raw = this.raw()) {
@@ -136,10 +137,11 @@ export class OperatorFiles {
     writeFileSync(join(dir, `${at}-${hash(text).slice(0, 12)}.${kept[kind].ext}`), text, { mode: 0o600 });
     for (const old of this.history(kind).slice(kept[kind].count)) rmSync(join(dir, old.id), { force: true });
   }
-  private replace(kind: HistoryKind, path: string, text: string) {
+  private replace(kind: HistoryKind, path: string, text: string, baseHash?: string) {
     const previous = readText(path);
     if (previous === text) return;
     if (previous) this.snapshot(kind, previous);
+    this.guard(path, baseHash);
     writeAtomic(path, text);
     this.snapshot(kind, text);
   }
