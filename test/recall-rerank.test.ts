@@ -194,7 +194,7 @@ test('ChatRerankClient posts enable_thinking=false, parses select/describe respo
   );
 });
 
-test('direct DeepSeek Flash uses the selective prompt and the official thinking switch', async () => {
+test('all chat rerankers share the selection prompt while keeping endpoint thinking defaults', async () => {
   const memory = {
     id: 'm:a1b2c3d4-1111-2222-3333-444444444444', kind: 'experience' as const, title: '排练', content: '周五七点排练',
     importance: 6, subjects: [], conversations: [], fictional: false, active: true, createdAt: 1000, sources: [],
@@ -225,11 +225,11 @@ test('direct DeepSeek Flash uses the selective prompt and the official thinking 
   assert.equal('thinking' in seen[2]!, false);
   assert.equal('enable_thinking' in seen[2]!, false);
 
-  // A gateway can expose the same model name with its own request dialect.
+  // A gateway can expose the same model name with its own thinking switch, while keeping the shared prompt.
   await new ChatRerankClient({ ...config, baseUrl: 'https://gateway.example/v1' }, send).select(req);
   await new ChatRerankClient(rerankConfig().embedding.rerank!, send).select(req);
-  assert.equal(system(3), system(4));
-  assert.notEqual(system(3), system(0));
+  assert.equal(system(3), system(0));
+  assert.equal(system(4), system(0));
   assert.equal(seen[3]!.enable_thinking, false);
   assert.equal('thinking' in seen[3]!, false);
 });
