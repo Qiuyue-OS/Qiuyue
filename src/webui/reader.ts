@@ -12,6 +12,7 @@ import {
   readMemoryCounts,
   readMemoryDetail,
   readMemoryRow,
+  readModelRequestTraces,
   readScopeName,
   readSetting,
   readTraceRows,
@@ -793,7 +794,7 @@ export class LifeReader {
 
       const startedAtByCall = new Map<string, number>();
       const requests = new Map<string, Record<string, any>>();
-      for (const row of db.prepare("SELECT at, kind, data FROM trace WHERE at>=? AND kind IN ('model_request_started','model_request_finished') ORDER BY id").all(traceLookback)) {
+      for (const row of readModelRequestTraces(db, traceLookback)) {
         const item = safeParse<Record<string, any>>(row.data, {});
         if (typeof item.callId !== 'string') continue;
         if (row.kind === 'model_request_started' && !startedAtByCall.has(item.callId)) {

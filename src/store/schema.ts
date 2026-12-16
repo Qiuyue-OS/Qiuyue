@@ -25,6 +25,8 @@ export const restHoldsSql = "(kind='message' OR kind LIKE 'notice:%') AND json_e
 export const transportEventSql = "(coalesce(json_extract(source,'$.attention'),'')='transport' OR kind='meta_event:heartbeat' OR kind LIKE 'meta_event:heartbeat:%')";
 /** Backward-compatible ephemeral check: prefer canonical source.ephemeral=true, while still matching historical typing rows. */
 export const nonEphemeralEventSql = "coalesce(json_extract(source,'$.ephemeral'),0)=0 AND kind!='notice:notify:input_status'";
+/** Keep the usage query and its partial index on exactly the same trace kinds. */
+export const modelRequestTraceSql = "kind IN ('model_request_started','model_request_finished')";
 /** Parameters: whether life wakes may be claimed, then whether the digital life rests. */
 export const claimableSql = `status='pending' AND (?=1 OR coalesce(json_extract(payload,'$.wakeKind'),'')!='life') AND (?=0 OR NOT (${restHoldsSql}))`;
 /** Memories Stage-1 two-stage retrieval may consider: active non-habit/practice entries, including impressions not currently supplied whole. */
@@ -158,6 +160,13 @@ export function initStoreSchema(db: DatabaseSync, lifeEnabled: boolean) {
     CREATE TABLE IF NOT EXISTS trace(id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, kind TEXT NOT NULL, data TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS context_records(id TEXT PRIMARY KEY, at INTEGER NOT NULL, message TEXT NOT NULL, source_ids TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS working_context(id INTEGER PRIMARY KEY CHECK(id=1), identity TEXT NOT NULL, generation INTEGER NOT NULL, data TEXT NOT NULL, updated_at INTEGER NOT NULL);
+    -- Both the daemon and the read-only WebUI inspect these subsets during a health check.
+    CREATE INDEX IF NOT EXISTS actions_unknown ON actions(created_at) WHERE status='unknown';
+    CREATE INDEX IF NOT EXISTS memories_active ON memories(active);
+    CREATE INDEX IF NOT EXISTS memory_vectors_model ON memory_vectors(model,memory_id,chunk);
+    CREATE INDEX IF NOT EXISTS trace_recall_errors ON trace(id,at,data) WHERE kind='recall_error';
+    -- Keep the small model usage records together, apart from unrelated trace payloads.
+    CREATE INDEX IF NOT EXISTS trace_model_requests ON trace(at,kind,data) WHERE ${modelRequestTraceSql};
   `);
   // Additive columns on existing v2 databases (ADR-0016 watch rules, ADR-0009 recall descriptions).
   const wakeCols = db.prepare("PRAGMA table_info('wakes')").all() as { name: string }[];

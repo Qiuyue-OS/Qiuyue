@@ -1,7 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { developmentKinds, type Action, type EnvironmentEvent, type Memory } from '../domain.js';
 import { parseConversationRef, parsePersonRef, requireConversationRef } from '../identity.js';
-import { nonEphemeralEventSql, parse } from './schema.js';
+import { modelRequestTraceSql, nonEphemeralEventSql, parse } from './schema.js';
 
 type Row = Record<string, any>;
 
@@ -160,11 +160,18 @@ export function readDaemonActivity(db: DatabaseSync, now: number, isAlive: (pid:
   };
 }
 
+/** ORDER BY id makes SQLite scan the entire trace. Read the time range first, then restore
+ * insertion order so a clock adjustment cannot change which request update wins. */
+export function readModelRequestTraces(db: DatabaseSync, since: number) {
+  return db.prepare(`SELECT id, at, kind, data FROM trace WHERE at>=? AND ${modelRequestTraceSql}`).all(since)
+    .sort((a, b) => Number(a.id) - Number(b.id));
+}
+
 /** Each calls row is one charged attempt; turn/summary traces are deliberately not counted again. */
 export function readModelUsage(db: DatabaseSync, now: number) {
   const since = now - 86_400_000;
   const requests = new Map<string, Row>();
-  for (const row of db.prepare("SELECT data FROM trace WHERE at>=? AND kind IN ('model_request_started','model_request_finished') ORDER BY id").all(since)) {
+  for (const row of readModelRequestTraces(db, since)) {
     const item = parse<Row>(row.data);
     if (typeof item.callId === 'string') requests.set(item.callId, item);
   }
