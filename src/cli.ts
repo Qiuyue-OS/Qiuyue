@@ -25,6 +25,7 @@ import { evalModel } from './eval.js';
 import { Monitor } from './monitor.js';
 import { followDisplay } from './display-client.js';
 import { ChatRerankClient, EmbeddingClient, SemanticRecall } from './recall.js';
+import { createSearchReranker } from './search-rerank.js';
 import { AppHost } from './app-host.js';
 import { AppRegistry } from './app-registry.js';
 import { AppManager, type AppReloadResult } from './app-manager.js';
@@ -343,7 +344,9 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2), de
     const key = new Credentials(credentialPaths(configPath, config.credentialsFile)).get;
     const embedder = cachedEmbedder(new EmbeddingClient(config.embedding, fetch, key), `${casesPath}.vectors.json`);
     const reranker = config.embedding.rerank?.enabled ? new ChatRerankClient(config.embedding.rerank, fetch, key) : undefined;
-    console.log(JSON.stringify(await replay(config.database, config, embedder, JSON.parse(readFileSync(casesPath, 'utf8')), reranker), null, 2));
+    const cases = JSON.parse(readFileSync(casesPath, 'utf8'));
+    const report = await replay(config.database, config, embedder, cases, reranker, createSearchReranker(config, key));
+    console.log(JSON.stringify(report, null, 2));
     return;
   }
   if (command !== 'run' && command !== 'validate') {
@@ -373,6 +376,10 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2), de
     }
     if (config.embedding.enabled && config.embedding.rerank?.enabled && !credentials.get(config.embedding.rerank.apiKeyEnv)) {
       problems.push(ui(`Missing ${config.embedding.rerank.apiKeyEnv} for embedding.rerank.`, `缺少 embedding.rerank 所需的 ${config.embedding.rerank.apiKeyEnv}。`));
+    }
+    const search = config.embedding.searchRerank;
+    if (config.embedding.enabled && search?.enabled && !credentials.get(search.apiKeyEnv)) {
+      problems.push(ui(`Missing ${search.apiKeyEnv} for embedding.searchRerank.`, `缺少 embedding.searchRerank 所需的 ${search.apiKeyEnv}。`));
     }
     const appsCheck = appCredentials(config, credentials.get, registry);
     problems.push(...appsCheck.problems);
@@ -419,7 +426,10 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2), de
     ? new ChatRerankClient(config.embedding.rerank, fetch, credentials.get)
     : undefined;
   const recall = config.embedding.enabled
-    ? new SemanticRecall(config, store, new EmbeddingClient(config.embedding, fetch, credentials.get), () => host.knownEmojiNames(), reranker)
+    ? new SemanticRecall(
+      config, store, new EmbeddingClient(config.embedding, fetch, credentials.get),
+      () => host.knownEmojiNames(), reranker, undefined, createSearchReranker(config, credentials.get),
+    )
     : undefined;
   const registry = new AppRegistry({
     builtins: createBuiltinAppRegistrations({

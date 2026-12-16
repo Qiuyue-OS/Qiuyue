@@ -160,7 +160,7 @@ export interface CredentialConfigShape {
   model: { apiKeyEnv: string };
   review?: { model?: { apiKeyEnv: string } };
   compaction?: { model?: { apiKeyEnv: string } };
-  embedding: { apiKeyEnv: string; rerank?: { apiKeyEnv?: string } };
+  embedding: { apiKeyEnv: string; rerank?: { apiKeyEnv?: string }; searchRerank?: { apiKeyEnv?: string } };
   webui: { tokenEnv: string };
   appsDirectory?: string;
   apps?: Record<string, boolean | InstanceCredentialHint>;
@@ -216,7 +216,7 @@ export function appCredentialReferences(
 
 /** Every credential referenced by effective configuration, including model roles, embedding, webui, and all discovered/configured Apps. */
 export function credentialNames(config: CredentialConfigShape, registry?: AppRegistry): string[] {
-  const roles = [config.review?.model?.apiKeyEnv, config.compaction?.model?.apiKeyEnv, config.embedding?.rerank?.apiKeyEnv].filter(
+  const roles = [config.review?.model?.apiKeyEnv, config.compaction?.model?.apiKeyEnv, config.embedding?.rerank?.apiKeyEnv, config.embedding?.searchRerank?.apiKeyEnv].filter(
     (name): name is string => typeof name === 'string' && name.length > 0,
   );
   const core = coreCredentialFields

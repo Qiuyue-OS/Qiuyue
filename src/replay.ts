@@ -7,6 +7,7 @@ import { developmentKinds } from './domain.js';
 import { closestLine, type Embedder, type Line } from './embedding.js';
 import { SemanticRecall, memoriesInViewAsync, queryText, type RecallReranker } from './recall.js';
 import { Store } from './store.js';
+import type { SearchReranker } from './search-rerank.js';
 
 /**
  * A past moment and what should have been in view then. triggers are the events the thought observed. gold names the memories
@@ -63,13 +64,13 @@ export function cachedEmbedder(inner: Embedder, path: string): Embedder {
  * written, already replaced, or retired by then are set aside. A memory withdrawn together with one it rested on is counted
  * as leaving when that one was replaced. Nothing is printed of what a memory or a message says.
  */
-export async function replay(databasePath: string, config: Config, embedder: Embedder, cases: ReplayCase[], reranker?: RecallReranker): Promise<ReplayReport> {
+export async function replay(databasePath: string, config: Config, embedder: Embedder, cases: ReplayCase[], reranker?: RecallReranker, searchReranker?: SearchReranker): Promise<ReplayReport> {
   const live = new DatabaseSync(databasePath, { readOnly: true });
   const store = new Store(':memory:');
   const replayConfig = reranker && config.embedding.rerank
     ? { ...config, embedding: { ...config.embedding, rerank: { ...config.embedding.rerank, generateDescriptions: false } } }
     : config;
-  const recall = new SemanticRecall(replayConfig, store, embedder, undefined, reranker);
+  const recall = new SemanticRecall(replayConfig, store, embedder, undefined, reranker, undefined, searchReranker);
   try {
     const memories = live.prepare('SELECT * FROM memories').all();
     const links = live.prepare("SELECT owner_id, source_id FROM sources WHERE owner_id LIKE 'm:%'").all().map(row => [String(row.owner_id), String(row.source_id)] as const);
@@ -216,7 +217,7 @@ export async function replay(databasePath: string, config: Config, embedder: Emb
     }
     // A failed embedding leaves a thought without recall and says so only in the trace; a replay that went on would count that as memory missed.
     const failed = store.logs(1000).find(log => log.kind === 'recall_error');
-    if (failed) throw new Error(`Embedding failed during the replay, so its results are not kept: ${JSON.stringify(failed.data)}`);
+    if (failed) throw new Error(`Recall failed during the replay, so its results are not kept: ${JSON.stringify(failed.data)}`);
     const outcomes: Record<ReplayOutcome, number> = { supplied: 0, recalled: 0, listed: 0, findable: 0, missed: 0, unrecorded: 0 };
     const byDid: ReplayReport['byDid'] = {};
     for (const result of results) { outcomes[result.outcome]++; if (result.did) (byDid[result.did] ??= {})[result.outcome] = (byDid[result.did]![result.outcome] ?? 0) + 1; }

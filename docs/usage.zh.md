@@ -84,6 +84,8 @@
 
 将 `embedding.rerank.enabled` 设为 `true` 可对自动回忆的候选记忆做二次精排：填写 `model`（若使用与向量接口不同的兼容 OpenAI 聊天接口，可同时指定 `baseUrl` 与 `apiKeyEnv`，否则默认继承 `embedding`）。所有聊天精排模型共用同一份记忆挑选提示词。`disableThinking` 为 `true`（默认）时，请求默认发送 `enable_thinking: false`（`api.deepseek.com` 默认发送 `thinking: { "type": "disabled" }`）；如果所用网关需要另一种字段，可将 `thinkingFormat` 显式设为 `"thinking"` 或 `"enable_thinking"`。精排会向该接口发送近期聊天上下文和候选记忆片段；开启 `generateDescriptions` 后，后台还会向同一接口发送缺少摘要的记忆正文以补写摘要。
 
+要给**主动回忆**加重排，开启 `embedding.enabled` 后在配置中添加 `embedding.searchRerank`：设置 `enabled: true`、完整接口地址 `url`（例如 `https://rerank.example/v1/rerank`）、`model` 以及显式凭据名 `apiKeyEnv`（不会从 `embedding` 继承），然后重启常驻进程。`api` 可选 `"standard"`（默认；扁平 `{ model, query, documents, top_n, return_documents }` 请求并返回 `{ results }`）或 `"dashscope"`（嵌套 `input`/`parameters` 请求并返回 `{ output: { results } }`）。用 `recall` 按文本检索且至少命中两条时，会将查询词、当地日期和最多 `memory.recallLimit` 条融合检索结果（含日期、类型、人物、标题、可选摘要和最多 600 字正文片段）发往该接口，重排只调整顺序。请求失败、结果异常或超时（`timeoutMs` 默认 `2000` 毫秒）时沿用本地顺序，不影响向量检索。`search_reranked` 日志记录候选数、耗时和首条结果是否变化。按 ID 或范围读取会跳过重排；自动回忆和后台摘要仍由 `embedding.rerank` 独立控制。即使已有向量缓存，命令行 `replay` 也会调用已开启的重排服务。
+
 记忆复盘在累计达到 `memory.reflectionEveryEvents` 条实质性已处理事件（排除环境/连接类事件），或距上次复盘超过 `memory.reflectionMaxHours`（默认 `24` 小时）且存在未读实质聊天记录时触发，并对每个会话采用有界的 7 天回看窗口，避免暂停期间静默漏掉复盘范围。
 
 ### 图像生成 (`apps.drawing`)

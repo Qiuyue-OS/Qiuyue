@@ -4,6 +4,7 @@ import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { credentialNames } from '../src/credentials.js';
 import {
   LEGACY_CONFIG_KEYS,
   appCredentials,
@@ -70,6 +71,7 @@ test('config.example.json loads cleanly and validates unified apps, multi-instan
   assert.equal(example.apps.gallery?.enabled, true);
   assert.equal(example.apps['web-reader']?.enabled, true);
   assert.equal(example.apps['web-search']?.enabled, true);
+  assert.equal(example.embedding.searchRerank, undefined);
 
   const dir = mkdtempSync(join(tmpdir(), 'qiuyue-apps-config-'));
   try {
@@ -399,6 +401,33 @@ test('embedding is off by default and, when on, needs an endpoint, a model, and 
     assert.throws(() => load({ ...on, selfNames: [''] }), /selfNames/);
     assert.throws(() => load({ ...on, apiKeyEnv: 'not-a-name' }), /environment variable/);
     assert.throws(() => load({ ...on, enabled: 'yes' }), /boolean/);
+
+    const searchDisabled = load({ ...on, apiKeyEnv: 'EMBED_KEY', searchRerank: { enabled: false } });
+    assert.deepEqual(searchDisabled.embedding.searchRerank, {
+      enabled: false, api: 'standard', url: '', model: '', apiKeyEnv: '', timeoutMs: 2000,
+    });
+    assert.equal(credentialNames(searchDisabled).includes(''), false);
+    const searchOn = { enabled: true, url: 'https://rerank.example/v1/rerank', model: 'reranker-v1', apiKeyEnv: 'SEARCH_RERANK_KEY' };
+    const search = load({ ...on, apiKeyEnv: 'EMBED_KEY', searchRerank: searchOn }).embedding;
+    assert.deepEqual(search.searchRerank, { ...searchOn, api: 'standard', timeoutMs: 2000 });
+    assert.equal(search.rerank?.enabled, false);
+    const dashscopeUrl = 'https://rerank.example/api/v1/services/rerank/text-rerank/text-rerank';
+    assert.deepEqual(
+      load({ ...on, searchRerank: { ...searchOn, api: 'dashscope', url: dashscopeUrl, timeoutMs: 3500 } }).embedding.searchRerank,
+      { ...searchOn, api: 'dashscope', url: dashscopeUrl, timeoutMs: 3500 },
+    );
+    assert.throws(() => load({ ...on, searchRerank: true }), /embedding\.searchRerank must be an object/);
+    assert.throws(() => load({ ...on, searchRerank: { ...searchOn, enabled: 'yes' } }), /searchRerank\.enabled/);
+    for (const api of ['cohere', 'openai', '', null]) assert.throws(() => load({ ...on, searchRerank: { ...searchOn, api } }), /searchRerank\.api/);
+    for (const url of [undefined, '', ' ', 'ftp://rerank.example/rerank', 'https://user:pass@rerank.example/rerank', 'https://rerank.example/rerank?k=1', 'https://rerank.example/rerank#x', ' https://rerank.example/rerank', 42]) {
+      assert.throws(() => load({ ...on, searchRerank: { ...searchOn, url } }), /searchRerank\.url/);
+    }
+    assert.throws(() => load({ ...on, searchRerank: { enabled: false, url: 'ftp://bad.example/rerank' } }), /searchRerank\.url/);
+    for (const model of [undefined, '', ' ', 42]) assert.throws(() => load({ ...on, searchRerank: { ...searchOn, model } }), /searchRerank\.model/);
+    // Never inherit embedding.apiKeyEnv when searchRerank is enabled.
+    for (const apiKeyEnv of [undefined, '', 'not-a-name', 42]) assert.throws(() => load({ ...on, apiKeyEnv: 'EMBED_KEY', searchRerank: { ...searchOn, apiKeyEnv } }), /searchRerank\.apiKeyEnv/);
+    assert.throws(() => load({ ...on, searchRerank: { enabled: false, apiKeyEnv: 'not-a-name' } }), /searchRerank\.apiKeyEnv/);
+    for (const timeoutMs of [0, 1.5, '2000']) assert.throws(() => load({ ...on, searchRerank: { ...searchOn, timeoutMs } }), /searchRerank\.timeoutMs/);
 
     // embedding.rerank inherits baseUrl and apiKeyEnv from embedding and validates its own limits and credentials.
     const inherited = load({ ...on, apiKeyEnv: 'EMBED_KEY', rerank: { enabled: true, model: 'qwen3.6-flash' } });

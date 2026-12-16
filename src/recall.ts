@@ -1,4 +1,5 @@
 import type { Config } from './config.js';
+import { SearchRerankError, type SearchReranker } from './search-rerank.js';
 import type { EnvironmentEvent, Memory } from './domain.js';
 import { errorText, ownEvent } from './domain.js';
 import type { RecallMeta, Store } from './store.js';
@@ -161,6 +162,7 @@ export class SemanticRecall implements SemanticSource {
     private emojiNames: () => Record<string, string> = () => ({}),
     private reranker?: RecallReranker,
     private describeGapMs = DESCRIBE_GAP_MS,
+    private readonly searchReranker?: SearchReranker,
   ) {}
   get model() { return this.embedder.model; }
   get rerankEnabled() { return Boolean(this.reranker && this.config.embedding.rerank?.enabled); }
@@ -390,7 +392,7 @@ export class SemanticRecall implements SemanticSource {
    * which embeddings rarely place first. Text search alone answers when the endpoint cannot be reached.
    */
   async search(query: string, limit: number, subjects: string[] = [], historical = false, signal?: AbortSignal): Promise<(Memory & { matchedLine?: string })[]> {
-    const lexical = this.store.search(query, limit, subjects, historical);
+    signal?.throwIfAborted();
     let semantic: Recollection[] = [];
     if (query.trim() && Date.now() >= this.pausedUntil) {
       try {
@@ -398,11 +400,40 @@ export class SemanticRecall implements SemanticSource {
         semantic = this.closest([unit(vector!)], this.store.searchableIds(historical), this.config.embedding.searchThreshold, limit);
       } catch (error) { signal?.throwIfAborted(); this.fail(error, { stage: 'search' }); }
     }
+    signal?.throwIfAborted();
+    // Read lexical hits after the embedding await so a forgotten memory cannot be sent to the reranker.
+    const lexical = this.store.search(query, limit, subjects, historical);
     // Reciprocal rank fusion needs no common scale between similarity and text scores.
     const scores = new Map<string, number>();
     for (const ids of [semantic.map(item => item.memory.id), lexical.map(memory => memory.id)]) ids.forEach((id, rank) => scores.set(id, (scores.get(id) ?? 0) + 1 / (60 + rank)));
     const found = new Map<string, Memory & { matchedLine?: string }>([...lexical.map(memory => [memory.id, memory] as const), ...semantic.map(({ memory, line }) => [memory.id, { ...memory, matchedLine: line }] as const)]);
-    return [...scores].sort((a, b) => b[1] - a[1]).slice(0, limit).map(([id]) => found.get(id)!);
+    const hits = [...scores].sort((a, b) => b[1] - a[1]).slice(0, limit).map(([id]) => found.get(id)!);
+    if (!this.searchReranker || !query.trim() || hits.length < 2) return hits;
+
+    const pending = signal ? AbortSignal.any([signal, this.controller.signal]) : this.controller.signal;
+    pending.throwIfAborted();
+    let ordered = hits;
+    const started = performance.now();
+    try {
+      const candidates = hits.map(memory => ({ memory, people: this.memoryPeople(memory) }));
+      const order = await this.searchReranker(query.trim(), candidates, pending);
+      pending.throwIfAborted();
+      ordered = order.map(index => hits[index]!);
+    } catch (error) {
+      pending.throwIfAborted();
+      // Do not log provider text or pause embedding and spontaneous recall on a search-only failure.
+      const message = error instanceof SearchRerankError ? error.message : error instanceof Error ? error.name : 'Error';
+      this.store.log('recall_error', { stage: 'search_rerank', message });
+    }
+    if (ordered !== hits) {
+      this.store.log('search_reranked', { candidates: hits.length, firstChanged: ordered[0] !== hits[0], latencyMs: Math.round(performance.now() - started) });
+    }
+    // Forgetting or revising a hit while the request was in flight also affects the fallback order.
+    return ordered.flatMap(hit => {
+      const current = this.store.memory(hit.id);
+      if (!current || (!historical && !current.active)) return [];
+      return hit.matchedLine && hit.content === current.content ? [{ ...current, matchedLine: hit.matchedLine }] : [current];
+    });
   }
   /** Spontaneous recall: per-query adaptive threshold around config.threshold with bounded fading and contextual boost, ranked by margin above that threshold, with at most MAX_SPONTANEOUS_NOTES diary/fiction slots. */
   private spontaneous(

@@ -69,6 +69,22 @@ export interface NormalizedAppInstanceConfig extends AppInstanceConfig {
   settings: Record<string, unknown>;
 }
 
+/** Supported wire formats for deliberate text-search reranking endpoints. */
+export type SearchRerankApi = 'standard' | 'dashscope';
+
+/** Optional rerank endpoint that reorders deliberate text searches independently of spontaneous recall. */
+export interface SearchRerankConfig {
+  enabled: boolean;
+  /** `standard` uses flat `{ model, query, documents, top_n, return_documents }` -> `{ results }`; `dashscope` uses nested `input`/`parameters` -> `{ output: { results } }`. */
+  api: SearchRerankApi;
+  /** Full HTTP/HTTPS rerank endpoint URL (for example `https://api.example.com/v1/rerank`). */
+  url: string;
+  model: string;
+  /** Credential environment variable name; required when enabled and never inherited from `embedding`. */
+  apiKeyEnv: string;
+  timeoutMs: number;
+}
+
 /** Request-body field used by chat rerankers when `disableThinking` is true. */
 export type RerankThinkingFormat = 'enable_thinking' | 'thinking';
 
@@ -123,7 +139,7 @@ export interface Config {
   memory: { retentionDays: number; recallLimit: number; recentEvents: number; reflectionEveryEvents: number; reflectionMaxHours: number; experienceChars: number; revisitBatch: number };
   development: { entryChars: number; scopeChars: number; personChars: number; people: number; recordLines: number };
   /** Recall by meaning, through an OpenAI-compatible /embeddings endpoint, optionally refined by a fast Stage-2 reranker. */
-  embedding: { enabled: boolean; baseUrl: string; model: string; apiKeyEnv: string; threshold: number; searchThreshold: number; limit: number; stickerThreshold: number; stickerLimit: number; timeoutMs: number; selfNames: string[]; rerank?: RecallRerankConfig };
+  embedding: { enabled: boolean; baseUrl: string; model: string; apiKeyEnv: string; threshold: number; searchThreshold: number; limit: number; stickerThreshold: number; stickerLimit: number; timeoutMs: number; selfNames: string[]; rerank?: RecallRerankConfig; searchRerank?: SearchRerankConfig };
 }
 
 const ALLOWED_APP_INSTANCE_KEYS = new Set(['app', 'enabled', 'essential', 'accountId', 'tokenEnv', 'tools', 'settings']);
@@ -679,6 +695,36 @@ export function loadConfig(path: string): Config {
   }
   if (raw.embedding?.rerank !== undefined && !isPlainObject(raw.embedding.rerank)) {
     throw new Error('embedding.rerank must be an object.');
+  }
+  if (raw.embedding?.searchRerank !== undefined) {
+    if (!isPlainObject(raw.embedding.searchRerank)) throw new Error('embedding.searchRerank must be an object.');
+    const search = { enabled: false, api: 'standard' as SearchRerankApi, url: '', model: '', apiKeyEnv: '', timeoutMs: 2_000, ...raw.embedding.searchRerank };
+    if (typeof search.enabled !== 'boolean') throw new Error('embedding.searchRerank.enabled must be a boolean.');
+    if (search.api !== 'standard' && search.api !== 'dashscope') {
+      throw new Error('embedding.searchRerank.api must be "standard" or "dashscope".');
+    }
+    if (!Number.isSafeInteger(search.timeoutMs) || search.timeoutMs <= 0) {
+      throw new Error('embedding.searchRerank.timeoutMs must be a positive integer.');
+    }
+    if (typeof search.url !== 'string') {
+      throw new Error('embedding.searchRerank.url must be an HTTP/HTTPS URL without credentials, query parameters, or a fragment.');
+    }
+    if (search.enabled || search.url !== '') {
+      let url: URL | undefined;
+      if (search.url === search.url.trim()) {
+        try { url = new URL(search.url); } catch { /* reported below */ }
+      }
+      if (!url || !['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) {
+        throw new Error('embedding.searchRerank.url must be an HTTP/HTTPS URL without credentials, query parameters, or a fragment.');
+      }
+    }
+    if (typeof search.model !== 'string' || ((search.enabled || search.model !== '') && !search.model.trim())) {
+      throw new Error('embedding.searchRerank.model must not be empty.');
+    }
+    if (typeof search.apiKeyEnv !== 'string' || ((search.enabled || search.apiKeyEnv !== '') && !CREDENTIAL_ENV_PATTERN.test(search.apiKeyEnv))) {
+      throw new Error('embedding.searchRerank.apiKeyEnv must be an environment variable name.');
+    }
+    embedding.searchRerank = search;
   }
   const rerank = embedding.rerank!;
   for (const [key, value] of Object.entries({ enabled: rerank.enabled, disableThinking: rerank.disableThinking, generateDescriptions: rerank.generateDescriptions })) {
