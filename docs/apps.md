@@ -8,7 +8,7 @@ Qiuyue OS separates runtime responsibilities into three clear tiers:
 
 1. **Digital Life Kernel (`src/` core runtime):** Platform-neutral identity, long-term memory, continuous perception, single-attention scheduling, task inspection, working context, action ledger, quotas, conversation policies, and Life Snapshot v2 backup/restore—containing no chat or external platform logic.
 2. **Pre-installed system apps (`src/apps/`, 5 singletons):** `drawing`, `gallery`, `web-reader`, `web-search`, and `workspace`—platform-neutral, hot-reloadable singleton apps bundled with the OS.
-3. **Installed app packages (`packages/` → `apps/`):** First-party chat apps (`local-chat`, `discord`, `telegram`, `snowluma`), Life & Media apps (`bilibili`, `xiaohongshu`, `music`, `voice-tts`), governed bridge apps (`mcp-bridge`), and any operator-authored App SDK v3 package installed into `appsDirectory`.
+3. **Installed app packages (`packages/` → `apps/`):** First-party chat apps (`local-chat`, `discord`, `telegram`, `qq-bot`), Life & Media apps (`bilibili`, `xiaohongshu`, `rss`, `youtube`, `music`, `voice-tts`), governed bridge apps (`mcp-bridge`), and any operator-authored App SDK v3 package installed into `appsDirectory`.
 
 Pre-installed system apps in `src/apps/<appId>/` and installed packages in `apps/<appId>/` implement the **exact same App SDK v3 contract** with zero privilege distinction:
 
@@ -92,16 +92,18 @@ All four chat apps declare `category: "chat"`, `multiInstance: true`, and `provi
 
 ### Online-life & media apps
 
-All four declare `multiInstance: true`, `reload: "hot"`, and `essential: false` (zero isolated runtime npm dependencies), consume standard `messaging.*` capabilities via `requires`, and expose read-only declarative WebUI `views`:
+All six declare `multiInstance: true`, `reload: "hot"`, and `essential: false` (zero isolated runtime npm dependencies), consume standard `messaging.*` capabilities via `requires`, and expose read-only declarative WebUI `views`:
 
 | App ID | Category | Requires / WebUI view | Account / default credential | Bare operations (e.g. `<instanceId>__<op>`) |
 | --- | --- | --- | --- | --- |
 | `bilibili` | `social` | `messaging.sendLink` · `history` (`cards`) | `bilibili` (optional `accountId`), `BILIBILI_COOKIE` | `browse`, `following`, `read`, `history`, `keep`, `like`, `share` (e.g. `bili_main__read`, `bili_alt__like`) |
 | `xiaohongshu` | `social` | `messaging.sendLink` · `history` (`cards`) | `xiaohongshu` (optional `accountId`), `XIAOHONGSHU_TOKEN` | `browse`, `read`, `history`, `keep`, `like`, `share` (e.g. `xhs_main__read`, `xhs_main__share`) |
+| `rss` | `social` | `messaging.sendLink` · `history` (`cards`) | Public RSS, Atom and JSON Feed URLs, no credentials | `feeds`, `browse`, `read`, `history`, `keep`, `share` |
+| `youtube` | `social` | `messaging.sendLink` · `history` (`cards`) | Public channel IDs and video links, optional `YOUTUBE_API_KEY` for search and comments | `browse`, `read`, `history`, `keep`, `share` |
 | `music` | `social` | `messaging.sendLink` · `library` (`cards`) | — (`MUSIC_API_TOKEN` optional for custom NetEase API) | `search`, `read`, `history`, `keep`, `share` (e.g. `music_main__search`) |
 | `voice-tts` | `creative` | `messaging.sendVoice` · `library` (`audio`) | — (`VOICE_TTS_API_KEY`) | `speak`, `library`, `send` (e.g. `voice_main__speak`) |
 
-See [Online life](online-life.md) for detailed configuration, multi-account examples, media watching, and operational behavior for all four packages.
+Install both readers with `npm run app:install -- rss youtube` or select their offline packages in the desktop app. Add `rss_main` with `settings.feeds` and `yt_main` with `settings.channels`. Neither requires an account. Both keep bookmarks and reading positions locally. YouTube playback is off by default. See [Online life](online-life.md#rss-and-youtube) for a working configuration, tool arguments, optional credentials and playback limits.
 
 ### Bridge apps
 
@@ -114,7 +116,7 @@ See [Online life](online-life.md) for detailed configuration, multi-account exam
 To build into `output/apps/<id>/` without copying into `apps/`:
 
 ```sh
-# Build all 9 self-contained packages (discord, telegram, qq-bot, local-chat, bilibili, xiaohongshu, music, voice-tts, mcp-bridge):
+# Build all 11 self-contained packages, also staged for offline desktop installation
 npm run build:apps
 # Build one or more specific packages:
 npm run build:apps -- local-chat discord telegram qq-bot mcp-bridge
@@ -469,7 +471,7 @@ Inside `execute(args, call)`, `AppCall` provides (valid only during the tool cal
   - `call.apps.chatTarget(instanceId, operation, args)` → the `{ instance, type, id }` a peer instance's own operation addresses with these arguments, or `undefined` when it cannot tell. Only the chat app knows that a Discord channel ID is a DM or which chat a Telegram `@alias` names
   - `call.apps.providers(capability)` → `readonly AppCapabilityProviderInfo[]` listing enabled instances that implement `capability` and currently allow it under operator `tools.allow`/`deny` permissions
   - `call.apps.capabilityTarget(instanceId, capability, args)` → the `{ instance, type, id }` resolved by a capability provider's `chatTarget(args)` hook
-  - `call.apps.invokeCapability(instanceId, capability, args, options?)` → invokes a peer instance's `ctx.capability(...)` handler while enforcing caller `permissions.peerCapabilities`, [ADR-0030](adr/0030-conversation-action-policies-and-ignored-actors.md) `observe-only` policies before dispatch, and the shared [ADR-0008](adr/0008-preserve-unknown-action-outcomes.md) action ledger (used by `bilibili`, `xiaohongshu`, `music`, and `voice-tts` to share into any permitted chat app including `local-chat`, `discord`, `telegram`, and `qq-bot`)
+  - `call.apps.invokeCapability(instanceId, capability, args, options?)` → invokes a peer instance's `ctx.capability(...)` handler while enforcing caller `permissions.peerCapabilities`, [ADR-0030](adr/0030-conversation-action-policies-and-ignored-actors.md) `observe-only` policies before dispatch, and the shared [ADR-0008](adr/0008-preserve-unknown-action-outcomes.md) action ledger (used by `bilibili`, `xiaohongshu`, `rss`, `youtube`, `music`, and `voice-tts` to share into any permitted chat app including `local-chat`, `discord`, `telegram`, and `qq-bot`)
   - `call.apps.query(instanceId, operation, args)` → read-only query against a peer instance under operator permissions
   - `call.apps.action(instanceId, operation, args)` → recorded external action against a peer instance
   - `call.apps.perform(kind, args, run, options?)` → records one composite action keyed by stable `args`, lets `run(dispatch, signal)` prepare via queries, and dispatches at most one peer operation (with optional `{ target?: UserChatTarget }`).
@@ -618,7 +620,7 @@ npm run dev -- apps migrate --dry-run --config config.json   # Preview conversio
 npm run dev -- apps migrate --config config.json             # Perform offline migration with backups
 npm run build
 # Also update any online-life/media packages you use:
-# npm run app:install -- bilibili xiaohongshu music voice-tts
+# npm run app:install -- bilibili xiaohongshu rss youtube music voice-tts
 npm start -- validate --config config.json
 ```
 
@@ -664,7 +666,7 @@ The process-isolated management shell (`npm start -- webui --config config.json`
 
 - **Offline-safe APIs (ADR-0020):** Backed by `GET /api/apps` (all built-in apps, discovered `appsDirectory` packages with static `provides`, `requires`, `permissions`, and `views`, configured instances, and live runtime state), `GET /api/apps/:appId/catalog` (unified static catalog reader for both built-in and external apps), `GET /api/apps/:instanceId/view/:viewId` (manifest-locked read-only declarative view proxy forwarding only allowlisted query params to `apps manage`), `POST /api/apps/:instanceId/local-chat` (authenticated, same-origin social message bridge for enabled `local-chat` instances strictly obeying ADR-0003), and `POST /api/apps/reload`. The WebUI never imports or executes external `index.mjs` code.
 - **8-category filter, capability/permission badges & instance cards:** Filter across **All / Chat / Social / Creative / Utility / Workspace / Embodiment / Sense / Bridge**, inspect each instance's live status, `Hot reload` vs `Restart required` badge, bound account, declared `provides`/`requires` capabilities and `permissions`, pending edits, and errors, edit settings through schema-generated forms, and trigger per-instance or all-instance hot reloads.
-- **Declarative App View modal & Local Chat drawer:** Running instances declaring static `views` (such as `workspace`, `local-chat`, `mcp-bridge`, `bilibili`, `xiaohongshu`, `music`, and `voice-tts`) offer a **View** button rendering `list`, `cards`, `grid`, or `audio` layouts with search/refresh. For `local-chat`, the drawer also provides a social composer explicitly badged as an ordinary social channel (not runtime control).
-- **"+ Add Instance" wizard:** Pick any multi-instance app (`local-chat`, `qq-bot`, `telegram`, `discord`, `bilibili`, `xiaohongshu`, `music`, `voice-tts`, `mcp-bridge`, or your own external app), enter an instance ID, optional `accountId`, and `tokenEnv`, and configure settings dynamically from `app.json`'s `configSchema`.
+- **Declarative App View modal & Local Chat drawer:** Running instances declaring static `views` (such as `workspace`, `local-chat`, `mcp-bridge`, `bilibili`, `xiaohongshu`, `rss`, `youtube`, `music`, and `voice-tts`) offer a **View** button rendering `list`, `cards`, `grid`, or `audio` layouts with search/refresh. For `local-chat`, the drawer also provides a social composer explicitly badged as an ordinary social channel (not runtime control).
+- **"+ Add Instance" wizard:** Pick any multi-instance app (`local-chat`, `qq-bot`, `telegram`, `discord`, `bilibili`, `xiaohongshu`, `rss`, `youtube`, `music`, `voice-tts`, `mcp-bridge`, or your own external app), enter an instance ID, optional `accountId`, and `tokenEnv`, and configure settings dynamically from `app.json`'s `configSchema`.
 - **Unified multi-platform Tool Permissions panel:** Local Chat, QQ, Telegram, Discord, Bilibili, Xiaohongshu, Music, Voice TTS, MCP Bridge, and any other app with `catalog.json` share one permission editor with category filter, read-only filter, search, and bulk allow/deny toggles.
 - **Automatic credential discovery:** The Models & Credentials page automatically aggregates credential references from `tokenEnv`, `traits.account.defaultTokenEnv`, and `credential: true` schema fields across all configured instances without platform-specific hardcoding.

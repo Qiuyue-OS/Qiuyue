@@ -1,0 +1,134 @@
+{
+  "id": "rss",
+  "apiVersion": 3,
+  "version": "1.0.0",
+  "name": "RSS",
+  "description": "Browse RSS, Atom and JSON Feed subscriptions, read public articles in pages, save local bookmarks and share links in chat.",
+  "category": "social",
+  "catalogFile": "catalog.json",
+  "defaultEnabled": false,
+  "defaultInstancePrefix": "rss",
+  "traits": {
+    "multiInstance": true,
+    "reload": "hot",
+    "essential": false
+  },
+  "requires": [
+    "messaging.sendLink"
+  ],
+  "permissions": {
+    "history": "self",
+    "peerCapabilities": [
+      "messaging.sendLink"
+    ],
+    "credentials": []
+  },
+  "views": [
+    {
+      "id": "history",
+      "title": "RSS Reading History",
+      "titleZh": "RSS 订阅与阅读缓存",
+      "description": "Search local history and notes. Include is:saved to show only bookmarks.",
+      "descriptionZh": "搜索本地记录与备注。输入 is:saved 可只看收藏。",
+      "layout": "cards",
+      "manageCommand": "view"
+    }
+  ],
+  "defaults": {
+    "feeds": [],
+    "timeoutMs": 15000,
+    "requestGapMs": 1000,
+    "requestsPerDay": 120,
+    "cooldownMs": 900000,
+    "maxFeedBytes": 2000000,
+    "maxArticleBytes": 2000000
+  },
+  "configSchema": {
+    "type": "object",
+    "properties": {
+      "feeds": {
+        "type": "array",
+        "title": "Public feeds",
+        "description": "Use a different id for each feed. The title and tag are optional.",
+        "maxItems": 50,
+        "uniqueItems": true,
+        "items": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string",
+              "pattern": "^[a-zA-Z0-9_-]{1,48}$"
+            },
+            "title": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 300
+            },
+            "url": {
+              "type": "string",
+              "maxLength": 2000,
+              "pattern": "^https?://[^\\s/@?#\\\\]+(?:[/?#][^\\s\\\\]*)?$",
+              "description": "Public HTTP(S) feed URL without credentials."
+            },
+            "tag": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 80
+            }
+          },
+          "required": [
+            "id",
+            "url"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "timeoutMs": {
+        "type": "integer",
+        "minimum": 1000,
+        "maximum": 120000,
+        "title": "Request timeout (ms)"
+      },
+      "requestGapMs": {
+        "type": "integer",
+        "minimum": 200,
+        "maximum": 60000,
+        "title": "Minimum request gap (ms)"
+      },
+      "requestsPerDay": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 2000,
+        "title": "Requests per rolling 24 hours"
+      },
+      "cooldownMs": {
+        "type": "integer",
+        "minimum": 60000,
+        "maximum": 86400000,
+        "title": "Rate-limit cooldown (ms)"
+      },
+      "maxFeedBytes": {
+        "type": "integer",
+        "minimum": 65536,
+        "maximum": 10000000,
+        "title": "Maximum bytes per feed"
+      },
+      "maxArticleBytes": {
+        "type": "integer",
+        "minimum": 65536,
+        "maximum": 10000000,
+        "title": "Maximum bytes per article"
+      }
+    },
+    "required": [
+      "feeds",
+      "timeoutMs",
+      "requestGapMs",
+      "requestsPerDay",
+      "cooldownMs",
+      "maxFeedBytes",
+      "maxArticleBytes"
+    ],
+    "additionalProperties": false
+  }
+}

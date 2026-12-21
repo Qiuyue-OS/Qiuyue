@@ -8,7 +8,7 @@
 
 1. **数字生命内核（`src/` 核心运行时）：** 提供平台中立的统一身份、长期记忆、连续感知、单一注意力调度、内核任务监控、工作上下文、动作账本、配额、会话策略与生命快照 v2 备份/恢复，不包含任何聊天或外部平台逻辑。
 2. **预装系统单例应用（`src/apps/`，5 个）：** `drawing`、`gallery`、`web-reader`、`web-search` 与 `workspace`——随 OS 预装、平台中立且可热重载的系统单例应用。
-3. **已安装应用包（`packages/` → `apps/`）：** 官方聊天应用包（`local-chat`、`discord`、`telegram`、`snowluma`）、生活与媒体应用包（`bilibili`、`xiaohongshu`、`music`、`voice-tts`）、受控桥接应用包（`mcp-bridge`），以及安装到 `appsDirectory` 的任意自定义 App SDK v3 应用包。
+3. **已安装应用包（`packages/` → `apps/`）：** 官方聊天应用包（`local-chat`、`discord`、`telegram`、`qq-bot`）、生活与媒体应用包（`bilibili`、`xiaohongshu`、`rss`、`youtube`、`music`、`voice-tts`）、受控桥接应用包（`mcp-bridge`），以及安装到 `appsDirectory` 的任意自定义 App SDK v3 应用包。
 
 `src/apps/<appId>/` 中的预装系统应用与 `apps/<appId>/`（由 `appsDirectory` 配置）中由运营者安装的应用包遵循**完全相同的 App SDK v3 契约**，无任何特权区分：
 
@@ -92,16 +92,18 @@ npm run app:install -- <id...> [--dir /path/to/apps]
 
 ### 线上生活与媒体应用
 
-以下四个应用均声明 `multiInstance: true`、`reload: "hot"` 与 `essential: false`（无独立运行时 npm 依赖），通过 `requires` 消费标准 `messaging.*` 能力，并暴露声明式只读 WebUI `views`：
+以下六个应用均声明 `multiInstance: true`、`reload: "hot"` 与 `essential: false`（无独立运行时 npm 依赖），通过 `requires` 消费标准 `messaging.*` 能力，并暴露声明式只读 WebUI `views`：
 
 | 应用 ID | 分类 | 依赖能力 / WebUI 视图 | 账号 / 默认凭据 | Bare 操作名（运行时为 `<instanceId>__<op>`） |
 | --- | --- | --- | --- | --- |
 | `bilibili` | `social` | `messaging.sendLink` · `history`（`cards`） | `bilibili`（可选 `accountId`），`BILIBILI_COOKIE` | `browse`、`following`、`read`、`history`、`keep`、`like`、`share`（如 `bili_main__read`、`bili_alt__like`） |
 | `xiaohongshu` | `social` | `messaging.sendLink` · `history`（`cards`） | `xiaohongshu`（可选 `accountId`），`XIAOHONGSHU_TOKEN` | `browse`、`read`、`history`、`keep`、`like`、`share`（如 `xhs_main__read`、`xhs_main__share`） |
+| `rss` | `social` | `messaging.sendLink` · `history`（`cards`） | 公开的 RSS、Atom 和 JSON Feed 地址，无需凭据 | `feeds`、`browse`、`read`、`history`、`keep`、`share` |
+| `youtube` | `social` | `messaging.sendLink` · `history`（`cards`） | 公开频道 ID 与视频链接，搜索和热评可选配 `YOUTUBE_API_KEY` | `browse`、`read`、`history`、`keep`、`share` |
 | `music` | `social` | `messaging.sendLink` · `library`（`cards`） | —（自建网易云接口可选 `MUSIC_API_TOKEN`） | `search`、`read`、`history`、`keep`、`share`（如 `music_main__search`） |
 | `voice-tts` | `creative` | `messaging.sendVoice` · `library`（`audio`） | —（`VOICE_TTS_API_KEY`） | `speak`、`library`、`send`（如 `voice_main__speak`） |
 
-四个应用的详细配置、多账号示例、视频分段观看与运行行为见[外部线上生活](online-life.zh.md)。
+运行 `npm run app:install -- rss youtube` 安装这两个应用，也可在桌面端选择对应的离线包。添加 `rss_main` 实例并填写 `settings.feeds`，添加 `yt_main` 实例并填写 `settings.channels`。两者均无需账号，收藏和阅读进度保存在本地。YouTube 视频播放默认关闭。配置示例、工具参数、可选凭据与播放限制见[外部线上生活](online-life.zh.md#rss-与-youtube)。
 
 ### 桥接应用
 
@@ -114,7 +116,7 @@ npm run app:install -- <id...> [--dir /path/to/apps]
 如需仅打包到 `output/apps/<id>/` 而不复制到 `apps/`：
 
 ```sh
-# 构建全部 9 个自包含应用包（discord、telegram、qq-bot、local-chat、bilibili、xiaohongshu、music、voice-tts、mcp-bridge）：
+# 构建全部 11 个自包含应用包，桌面端也会预置这些包供离线安装
 npm run build:apps
 # 按 ID 显式构建指定包：
 npm run build:apps -- local-chat discord telegram qq-bot mcp-bridge
@@ -469,7 +471,7 @@ export default defineApp({
   - `call.apps.chatTarget(instanceId, operation, args)` → 对端实例自身操作在这组参数下指向的 `{ instance, type, id }`，无法判断时为 `undefined`。只有聊天应用知道某个 Discord 频道 ID 其实是私信、某个 Telegram `@别名` 对应哪个会话
   - `call.apps.providers(capability)` → `readonly AppCapabilityProviderInfo[]`，返回已启用且在运营者 `tools.allow`/`deny` 下允许提供该能力的对端实例列表
   - `call.apps.capabilityTarget(instanceId, capability, args)` → 对端能力提供者通过 `chatTarget(args)` 解析出的目标会话 `{ instance, type, id }`
-  - `call.apps.invokeCapability(instanceId, capability, args, options?)` → 按能力 ID 调用对端实例的 `ctx.capability(...)` 处理器，自动校验调用方 `permissions.peerCapabilities`、在派发前执行 [ADR-0030](adr/0030-conversation-action-policies-and-ignored-actors.md) `observe-only` 策略检查并记入共享 [ADR-0008](adr/0008-preserve-unknown-action-outcomes.md) 动作账本（供 `bilibili`、`xiaohongshu`、`music` 与 `voice-tts` 向任意放行聊天应用含 `local-chat`、`discord`、`telegram`、`qq-bot` 分享）
+  - `call.apps.invokeCapability(instanceId, capability, args, options?)` → 按能力 ID 调用对端实例的 `ctx.capability(...)` 处理器，自动校验调用方 `permissions.peerCapabilities`、在派发前执行 [ADR-0030](adr/0030-conversation-action-policies-and-ignored-actors.md) `observe-only` 策略检查并记入共享 [ADR-0008](adr/0008-preserve-unknown-action-outcomes.md) 动作账本（供 `bilibili`、`xiaohongshu`、`rss`、`youtube`、`music` 与 `voice-tts` 向任意放行聊天应用含 `local-chat`、`discord`、`telegram`、`qq-bot` 分享）
   - `call.apps.query(instanceId, operation, args)` → 在运营者权限下调用对端只读查询
   - `call.apps.action(instanceId, operation, args)` → 调用对端写操作并记入动作账本
   - `call.apps.perform(kind, args, run, options?)` → 以稳定 `args` 记录单条组合动作，允许 `run(dispatch, signal)` 先执行查询准备并最多派发一次对端写操作（可选 `{ target?: UserChatTarget }`）。
@@ -621,7 +623,7 @@ npm run dev -- apps migrate --dry-run --config config.json   # 预览转换结�
 npm run dev -- apps migrate --config config.json             # 生成私有备份并执行原子迁移
 npm run build
 # 如还使用了线上生活/媒体应用，一并更新：
-# npm run app:install -- bilibili xiaohongshu music voice-tts
+# npm run app:install -- bilibili xiaohongshu rss youtube music voice-tts
 npm start -- validate --config config.json
 ```
 
@@ -667,7 +669,7 @@ npm start -- validate --config config.json
 
 - **离线安全接口（[ADR-0020](adr/0020-a-management-page-apart-from-the-daemon.md)）：** 基于 `GET /api/apps`（汇总全部内置应用、`appsDirectory` 已发现包及其静态 `provides`/`requires`/`permissions`/`views`、已配置实例与实时运行态）、`GET /api/apps/:appId/catalog`（内置与外部统一的静态目录读取接口）、`GET /api/apps/:instanceId/view/:viewId`（按清单锁定只读视图，仅透传白名单查询参数给 `apps manage`）、`POST /api/apps/:instanceId/local-chat`（面向已启用 `local-chat` 实例的鉴权同源社交发送接口，严格遵守 ADR-0003）与 `POST /api/apps/reload`，WebUI 永不 import 或执行外部 `index.mjs` 代码。
 - **8 分类筛选、能力/权限徽章与实例卡片：** 支持按**全部 / 聊天 / 线上生活 / 创作 / 工具 / 工作区 / 具身 / 感知 / 桥接**筛选，查看每个实例的实时状态、`可热重载` / `需重启生效` 标签、绑定账号、声明的 `provides`/`requires` 能力与 `permissions`、待生效改动与错误信息，通过 Schema 自动生成的表单修改设置并一键热重载单个或全部实例。
-- **声明式应用视图弹窗与本地对话抽屉：** 声明了静态 `views` 的运行中实例（如 `workspace`、`local-chat`、`mcp-bridge`、`bilibili`、`xiaohongshu`、`music` 与 `voice-tts`）提供「查看内容」按钮，安全渲染 `list`、`cards`、`grid` 或 `audio` 视图并支持搜索刷新；对 `local-chat` 实例额外内嵌显式标注为普通社交通道（非运行控制）的本地对话输入框。
-- **「+ 添加实例」向导：** 选择任意多实例应用（`local-chat`、`qq-bot`、`telegram`、`discord`、`bilibili`、`xiaohongshu`、`music`、`voice-tts`、`mcp-bridge` 或自定义外部应用），填写实例 ID、可选 `accountId` 与 `tokenEnv`，并根据 `app.json` 的 `configSchema` 动态填写设置。
+- **声明式应用视图弹窗与本地对话抽屉：** 声明了静态 `views` 的运行中实例（如 `workspace`、`local-chat`、`mcp-bridge`、`bilibili`、`xiaohongshu`、`rss`、`youtube`、`music` 与 `voice-tts`）提供「查看内容」按钮，安全渲染 `list`、`cards`、`grid` 或 `audio` 视图并支持搜索刷新；对 `local-chat` 实例额外内嵌显式标注为普通社交通道（非运行控制）的本地对话输入框。
+- **「+ 添加实例」向导：** 选择任意多实例应用（`local-chat`、`qq-bot`、`telegram`、`discord`、`bilibili`、`xiaohongshu`、`rss`、`youtube`、`music`、`voice-tts`、`mcp-bridge` 或自定义外部应用），填写实例 ID、可选 `accountId` 与 `tokenEnv`，并根据 `app.json` 的 `configSchema` 动态填写设置。
 - **跨平台统一「接口权限」面板：** 本地对话、QQ、Telegram、Discord、B 站、小红书、音乐与歌词、自定义语音合成、MCP Bridge 及任意带 `catalog.json` 的应用共用同一套权限面板，支持按分类、只读属性、关键词筛选及批量允许/禁用。
 - **凭据自动聚合：** 「模型与凭据」页自动从所有已配置实例的 `tokenEnv`、`traits.account.defaultTokenEnv` 及 `credential: true` Schema 字段收集凭据引用，无需针对特定平台硬编码。

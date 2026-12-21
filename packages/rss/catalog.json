@@ -1,0 +1,185 @@
+{
+  "source": {
+    "name": "RSS App",
+    "version": "1.0.0",
+    "license": "MIT"
+  },
+  "frequent": [
+    "feeds",
+    "browse",
+    "read",
+    "history",
+    "keep",
+    "share"
+  ],
+  "actions": [
+    {
+      "name": "feeds",
+      "category": "discovery",
+      "summary": "List configured feeds and their last fetch times and errors from local storage.",
+      "readOnly": true,
+      "review": true,
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "browse",
+      "category": "discovery",
+      "summary": "Browse previews from all subscriptions or filter by feed_id, tag and keywords. Open a result with read to get article text.",
+      "readOnly": true,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "feed_id": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9_-]{1,48}$"
+          },
+          "tag": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80
+          },
+          "query": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "read",
+      "category": "reading",
+      "summary": "Read one page by item ID or public article URL. Pass one of input, id or url. Resume automatically, select a character offset or restart. Check warnings for summary-only results. Inspect image URLs with view_event_image and sourceId.",
+      "readOnly": true,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "input": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2000,
+            "description": "Item ID or public article URL"
+          },
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100,
+            "description": "Local item ID from browse, read or history"
+          },
+          "url": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2000,
+            "description": "Public HTTP(S) article URL"
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "restart": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "history",
+      "category": "reading",
+      "summary": "Search local previews, reading positions, bookmarks and notes. Results are navigation aids. Use savedOnly for bookmarks.",
+      "readOnly": true,
+      "review": true,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "savedOnly": {
+            "type": "boolean"
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "keep",
+      "category": "bookmarks",
+      "summary": "Save or remove a local bookmark on a discovered or read item. Optionally write a private note. No external account changes.",
+      "readOnly": false,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100,
+            "description": "Local item ID from browse, read or history"
+          },
+          "saved": {
+            "type": "boolean"
+          },
+          "note": {
+            "type": "string",
+            "maxLength": 1000
+          }
+        },
+        "required": [
+          "id",
+          "saved"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "share",
+      "category": "sharing",
+      "summary": "Send the title and public link of a discovered or read article as one standalone chat message via messaging.sendLink. Use a cached id or input. Send any reaction separately.",
+      "readOnly": false,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100,
+            "description": "Local item ID from browse, read or history"
+          },
+          "input": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2000,
+            "description": "Item ID or public article URL"
+          },
+          "conversation": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256,
+            "description": "Canonical chat reference such as local:default:private:main"
+          },
+          "instance": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "description": "Optional chat app instance ID"
+          }
+        },
+        "required": [
+          "conversation"
+        ],
+        "additionalProperties": false
+      }
+    }
+  ]
+}

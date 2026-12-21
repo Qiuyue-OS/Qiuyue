@@ -769,10 +769,10 @@ test('E2E multi-instance: dual Bilibili accounts isolate cookies, permissions, s
   );
 });
 
-test('E2E ADR-0020 static discovery: all 9 self-contained external app packages validate app.json + catalog.json without executing index.mjs', async t => {
-  assert.deepEqual([...APPS].sort(), ['bilibili', 'discord', 'local-chat', 'mcp-bridge', 'music', 'qq-bot', 'telegram', 'voice-tts', 'xiaohongshu']);
+test('E2E ADR-0020 static discovery: all 11 self-contained external app packages validate app.json + catalog.json without executing index.mjs', async t => {
+  assert.deepEqual([...APPS].sort(), ['bilibili', 'discord', 'local-chat', 'mcp-bridge', 'music', 'qq-bot', 'rss', 'telegram', 'voice-tts', 'xiaohongshu', 'youtube']);
 
-  // Build all 9 self-contained packages into a fresh directory via packages/build.mjs (exact output/apps/<id>/ layout).
+  // Build all self-contained packages into a fresh directory via packages/build.mjs (exact output/apps/<id>/ layout).
   const dir = tempDir(t, 'qiuyue-e2e-static-');
   const appsDir = join(dir, 'apps');
   for (const id of APPS) {
@@ -792,7 +792,7 @@ test('E2E ADR-0020 static discovery: all 9 self-contained external app packages 
   }
 
   const registry = new AppRegistry({ appsDirectory: appsDir });
-  assert.deepEqual(registry.diagnostics(), [], 'all 9 self-contained external packages must validate cleanly with zero diagnostics');
+  assert.deepEqual(registry.diagnostics(), [], 'all self-contained external packages must validate cleanly with zero diagnostics');
 
   const expectedSpecs: Record<string, {
     category: string;
@@ -849,6 +849,18 @@ test('E2E ADR-0020 static discovery: all 9 self-contained external app packages 
       accountPlatform: 'xiaohongshu',
       defaultTokenEnv: 'XIAOHONGSHU_TOKEN',
       ops: ['browse', 'read', 'history', 'keep', 'like', 'share'],
+    },
+    rss: {
+      category: 'social',
+      reload: 'hot',
+      essential: false,
+      ops: ['feeds', 'browse', 'read', 'history', 'keep', 'share'],
+    },
+    youtube: {
+      category: 'social',
+      reload: 'hot',
+      essential: false,
+      ops: ['browse', 'read', 'history', 'keep', 'share'],
     },
     music: {
       category: 'social',

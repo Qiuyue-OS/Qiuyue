@@ -1,0 +1,143 @@
+{
+  "id": "youtube",
+  "apiVersion": 3,
+  "version": "1.0.0",
+  "name": "YouTube",
+  "description": "Browse public channels, read descriptions, chapters and captions, bookmark videos locally and share links. Search, comments and video playback are optional.",
+  "category": "social",
+  "catalogFile": "catalog.json",
+  "defaultEnabled": false,
+  "defaultInstancePrefix": "yt",
+  "traits": {
+    "multiInstance": true,
+    "reload": "hot",
+    "essential": false
+  },
+  "requires": [
+    "messaging.sendLink"
+  ],
+  "permissions": {
+    "history": "self",
+    "peerCapabilities": [
+      "messaging.sendLink"
+    ],
+    "network": [
+      "www.youtube.com",
+      "youtube.com",
+      "www.googleapis.com"
+    ]
+  },
+  "views": [
+    {
+      "id": "history",
+      "title": "YouTube Reading History",
+      "titleZh": "YouTube 观看与收藏缓存",
+      "description": "Search local history and notes. Include is:saved to show only bookmarks.",
+      "descriptionZh": "搜索本地记录与备注。输入 is:saved 可只看收藏。",
+      "layout": "cards",
+      "manageCommand": "view"
+    }
+  ],
+  "defaults": {
+    "channels": [],
+    "apiKeyEnv": "YOUTUBE_API_KEY",
+    "preferredCaptionLangs": [
+      "en",
+      "zh-Hans",
+      "zh-Hant",
+      "ja"
+    ],
+    "enableYtDlp": false,
+    "timeoutMs": 20000,
+    "requestGapMs": 1500,
+    "requestsPerDay": 120,
+    "cooldownMs": 900000
+  },
+  "configSchema": {
+    "type": "object",
+    "properties": {
+      "channels": {
+        "type": "array",
+        "title": "Public YouTube channels",
+        "description": "Use the 24-character UC channel ID, with an optional title.",
+        "maxItems": 50,
+        "uniqueItems": true,
+        "items": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string",
+              "pattern": "^UC[A-Za-z0-9_-]{22}$"
+            },
+            "title": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 300
+            }
+          },
+          "required": [
+            "id"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "apiKeyEnv": {
+        "type": "string",
+        "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
+        "credential": true,
+        "title": "YouTube Data API key name",
+        "description": "Optional credential name for search and public comments. Store its value in Models & Keys or the environment."
+      },
+      "preferredCaptionLangs": {
+        "type": "array",
+        "maxItems": 8,
+        "uniqueItems": true,
+        "items": {
+          "type": "string",
+          "pattern": "^[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*$",
+          "maxLength": 48
+        },
+        "title": "Caption languages in order of preference"
+      },
+      "enableYtDlp": {
+        "type": "boolean",
+        "title": "Allow yt-dlp for video playback",
+        "description": "Only view_event_media invokes yt-dlp from PATH. Install yt-dlp and ffmpeg separately for segmented viewing."
+      },
+      "timeoutMs": {
+        "type": "integer",
+        "minimum": 1000,
+        "maximum": 120000,
+        "title": "Request timeout (ms)"
+      },
+      "requestGapMs": {
+        "type": "integer",
+        "minimum": 200,
+        "maximum": 60000,
+        "title": "Minimum request gap (ms)"
+      },
+      "requestsPerDay": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 2000,
+        "title": "Requests per rolling 24 hours"
+      },
+      "cooldownMs": {
+        "type": "integer",
+        "minimum": 60000,
+        "maximum": 86400000,
+        "title": "Rate-limit cooldown (ms)"
+      }
+    },
+    "required": [
+      "channels",
+      "preferredCaptionLangs",
+      "enableYtDlp",
+      "timeoutMs",
+      "requestGapMs",
+      "requestsPerDay",
+      "cooldownMs"
+    ],
+    "additionalProperties": false
+  }
+}

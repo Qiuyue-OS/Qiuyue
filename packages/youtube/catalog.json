@@ -1,0 +1,166 @@
+{
+  "source": {
+    "name": "YouTube App",
+    "version": "1.0.0",
+    "license": "MIT"
+  },
+  "frequent": [
+    "browse",
+    "read",
+    "history",
+    "keep",
+    "share"
+  ],
+  "actions": [
+    {
+      "name": "browse",
+      "category": "discovery",
+      "summary": "Browse previews from configured public channels. A query searches videos via YouTube Data API v3 and requires an API key. Previews do not play videos.",
+      "readOnly": true,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "read",
+      "category": "reading",
+      "summary": "Read the description, chapters, a page of captions and optional top comments. Pass one of input, id or url. Resume captions automatically or restart. No video has been watched. Use view_event_image with the cover URL or view_event_media with index 0 and this sourceId.",
+      "readOnly": true,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "input": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2000,
+            "description": "Video ID or YouTube watch, shorts or youtu.be URL"
+          },
+          "id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{11}$",
+            "description": "11-character YouTube video ID"
+          },
+          "url": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2000,
+            "description": "YouTube video URL"
+          },
+          "restart": {
+            "type": "boolean"
+          },
+          "comments": {
+            "type": "boolean",
+            "description": "Set false to skip public comments when an API key is configured."
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "history",
+      "category": "reading",
+      "summary": "Search local previews, reading positions, bookmarks and notes. Results are navigation aids. Use savedOnly for bookmarks.",
+      "readOnly": true,
+      "review": true,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "savedOnly": {
+            "type": "boolean"
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "keep",
+      "category": "bookmarks",
+      "summary": "Save or remove a local bookmark on a discovered or read item. Optionally write a private note. No external account changes.",
+      "readOnly": false,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{11}$",
+            "description": "11-character YouTube video ID"
+          },
+          "saved": {
+            "type": "boolean"
+          },
+          "note": {
+            "type": "string",
+            "maxLength": 1000
+          }
+        },
+        "required": [
+          "id",
+          "saved"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "share",
+      "category": "sharing",
+      "summary": "Send one canonical YouTube link via messaging.sendLink. Pass one of input, id or url. Share only what you actually checked, and send any reaction separately.",
+      "readOnly": false,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "input": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2000,
+            "description": "Video ID or YouTube watch, shorts or youtu.be URL"
+          },
+          "id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{11}$",
+            "description": "11-character YouTube video ID"
+          },
+          "url": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2000,
+            "description": "YouTube video URL"
+          },
+          "conversation": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256,
+            "description": "Canonical chat reference such as local:default:private:main"
+          },
+          "instance": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "description": "Optional chat app instance ID"
+          }
+        },
+        "required": [
+          "conversation"
+        ],
+        "additionalProperties": false
+      }
+    }
+  ]
+}

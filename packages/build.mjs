@@ -25,6 +25,8 @@ export const APPS = Object.freeze([
   'local-chat',
   'bilibili',
   'xiaohongshu',
+  'rss',
+  'youtube',
   'music',
   'voice-tts',
   'mcp-bridge',

@@ -2,34 +2,36 @@
 
 [返回 README](../README.zh.md) · [English](online-life.md)
 
-B 站（`bilibili`）、小红书（`xiaohongshu`）、音乐与歌词（`music`）以及自定义语音合成（`voice-tts`）是秋月 OS 提供的官方**生活与媒体应用（Life & Media Apps）**，与 5 个内置系统应用（`web-reader`、`web-search`、`drawing`、`gallery`、`workspace`）共同运行在 OS 应用层（[ADR-0034](adr/0034-digital-life-operating-system-architecture.md)）。这四个应用遵循统一的 **App SDK v3**（`apiVersion: 3`），提供发现、阅读、本地记录、媒体感知、声明式只读 WebUI 视图，以及通过标准 `messaging.*` 能力协议（`messaging.sendLink` / `messaging.sendVoice`，支持 `local-chat`、`discord`、`telegram` 与 `qq-bot`）的按需分享；空闲时是否使用、记住什么、是否与别人分享，仍由单一主思考过程自主决定。没有独立的平台 AI 会话或强制浏览定时器。
+B 站（`bilibili`）、小红书（`xiaohongshu`）、RSS（`rss`）、YouTube（`youtube`）、音乐与歌词（`music`）以及自定义语音合成（`voice-tts`）是秋月 OS 提供的官方**生活与媒体应用（Life & Media Apps）**，与 5 个内置系统应用（`web-reader`、`web-search`、`drawing`、`gallery`、`workspace`）共同运行在 OS 应用层（[ADR-0034](adr/0034-digital-life-operating-system-architecture.md)）。这六个应用遵循统一的 **App SDK v3**（`apiVersion: 3`），提供发现、阅读、本地记录、媒体感知、声明式只读 WebUI 视图，以及通过标准 `messaging.*` 能力协议（`messaging.sendLink` / `messaging.sendVoice`，支持 `local-chat`、`discord`、`telegram` 与 `qq-bot`）的按需分享；空闲时是否使用、记住什么、是否与别人分享，仍由单一主思考过程自主决定。没有独立的平台 AI 会话或强制浏览定时器。
 
 ## 安装与启用
 
-官方生活与媒体应用源码均位于 `packages/` 下（`bilibili`、`xiaohongshu`、`music`、`voice-tts`），全部声明 `multiInstance: true`、`reload: "hot"` 且默认关闭（`defaultEnabled: false`）。多后端联网搜索属于内置系统应用 `src/apps/web-search/`，聊天平台应用（`local-chat`、`discord`、`telegram`、`qq-bot`）同样位于 `packages/` 下，配置与权限见[应用与账号说明](apps.zh.md)。这些外部应用包未安装并启用时不会出现在工具或生活活动中。
+官方生活与媒体应用源码均位于 `packages/` 下（`bilibili`、`xiaohongshu`、`rss`、`youtube`、`music`、`voice-tts`），全部声明 `multiInstance: true`、`reload: "hot"` 且默认关闭（`defaultEnabled: false`）。多后端联网搜索属于内置系统应用 `src/apps/web-search/`，聊天平台应用（`local-chat`、`discord`、`telegram`、`qq-bot`）同样位于 `packages/` 下，配置与权限见[应用与账号说明](apps.zh.md)。这些外部应用包未安装并启用时不会出现在工具或生活活动中。
 
 推荐使用统一安装命令按需安装到 `appsDirectory`（默认是 `config.json` 旁的 `apps/`）：
 
 ```sh
-npm run app:install -- bilibili xiaohongshu music voice-tts
+npm run app:install -- bilibili xiaohongshu rss youtube music voice-tts
 # 或仅安装需要的包（自定义 appsDirectory 时附加 --dir <路径>）：
-npm run app:install -- bilibili music
+npm run app:install -- rss youtube
 ```
 
 如需手动构建并复制，也可直接运行 `npm run build:apps`：
 
 ```sh
-npm run build:apps -- bilibili xiaohongshu music voice-tts
-mkdir -p apps/bilibili apps/xiaohongshu apps/music apps/voice-tts
+npm run build:apps -- bilibili xiaohongshu rss youtube music voice-tts
+mkdir -p apps/bilibili apps/xiaohongshu apps/rss apps/youtube apps/music apps/voice-tts
 cp -R output/apps/bilibili/. apps/bilibili/
 cp -R output/apps/xiaohongshu/. apps/xiaohongshu/
+cp -R output/apps/rss/. apps/rss/
+cp -R output/apps/youtube/. apps/youtube/
 cp -R output/apps/music/. apps/music/
 cp -R output/apps/voice-tts/. apps/voice-tts/
 ```
 
 产物位于 `output/apps/<id>/`，每个目录包含 `index.mjs`、`app.json` 与 `catalog.json`，不依赖源码目录或其他应用。从旧版配置升级的用户请先按[停机迁移说明](apps.zh.md#offline-migration)执行 `apps migrate` 并重编主程序与外部应用。此后安装或更新这些应用包只需重新运行 `npm run app:install -- <id>`（或替换 `apps/<id>/`）并热重载，不必改动或重编译主程序。
 
-在管理网页「应用与账号（Apps）」点击 **「+ 添加实例」**，选择 **B 站**、**小红书**、**音乐与歌词** 或 **自定义语音合成**，填写实例 ID（如 `bili_main`、`bili_alt`、`xhs_main`、`music_main`、`voice_main`）、凭据名与设置，保存后点击对应实例的「重载」即可。也可以直接在 `config.json` 的 `apps` 中配置（同一平台支持同时配置多个独立账号或端点实例）：
+在管理网页「应用与账号（Apps）」点击 **「+ 添加实例」**，选择 **B 站**、**小红书**、**RSS**、**YouTube**、**音乐与歌词** 或 **自定义语音合成**，填写实例 ID（如 `bili_main`、`bili_alt`、`xhs_main`、`rss_main`、`yt_main`、`music_main`、`voice_main`）、所需的凭据名与设置，保存后点击对应实例的「重载」即可。也可以直接在 `config.json` 的 `apps` 中配置（同一平台支持同时配置多个独立账号或端点实例）：
 
 ```json
 {
@@ -76,6 +78,57 @@ npm run dev -- apps reload all --config config.json
 
 卸载时先将对应实例设为 `enabled: false`（或从 `config.apps` 移除）并热重载，再移走 `apps/<id>/` 并执行一次 `apps reload all`。其他应用、聊天账号与记忆系统继续工作。原有经历、SQLite 实例存储与 `data/apps/<instanceId>/` 不会随卸载删除，之后以相同实例 ID 重装仍可续读。
 
+### RSS 与 YouTube
+
+按上方命令安装 `rss` 和 `youtube`，或在桌面端选择预置的离线包。将需要的实例合并到 `config.json` 的 `apps` 中并重载。以下示例订阅了 [arXiv](https://info.arxiv.org/help/rss.html) 和 [Google for Developers](https://www.youtube.com/channel/UC_x5XG1OV2P6uZZ5FSM9Ttw)，无需密钥或 Cookie。
+
+```json
+{
+  "apps": {
+    "rss_main": {
+      "app": "rss",
+      "settings": {
+        "feeds": [
+          { "id": "arxiv_ai", "title": "arXiv AI", "url": "https://rss.arxiv.org/rss/cs.AI", "tag": "research" }
+        ]
+      }
+    },
+    "yt_main": {
+      "app": "youtube",
+      "settings": {
+        "channels": [
+          { "id": "UC_x5XG1OV2P6uZZ5FSM9Ttw", "title": "Google for Developers" }
+        ],
+        "preferredCaptionLangs": ["en", "zh-Hans", "zh-Hant", "ja"],
+        "apiKeyEnv": "YOUTUBE_API_KEY",
+        "enableYtDlp": false
+      }
+    }
+  }
+}
+```
+
+#### RSS 订阅
+
+- `feeds` 默认为 `[]`，可配置最多 50 个公开 HTTP(S) 地址。每个订阅源需要唯一 ID，由 1 至 48 个英文字母、数字、连字符或下划线组成。`title` 和 `tag` 可选。添加订阅源后，RSS 才会出现在空闲活动提示中。`rss_main__feeds` 列出各源的最近拉取时间和错误。
+- `rss_main__browse` 默认检查所有订阅源，可用 `feed_id`、`tag` 和关键词 `query` 筛选。每个 RSS 2.0、Atom 1.0 或 [JSON Feed 1.0/1.1](https://www.jsonfeed.org/version/1.1/) 源最多解析 50 条，浏览结果只包含预览。
+- 给 `rss_main__read` 传入已发现的 `id` 或公开文章 `url`，优先读取源内完整正文。如果只有不足 400 字的摘要，应用会尝试提取原网页正文。如果只能读到摘要，`summaryOnly` 和 `warnings` 会明确说明。每页最多约 9,000 字，再次调用可续读，也可用 `offset` 指定位置或传 `restart: true` 从头读。阅读结果最多包含 12 个图片地址，可用 `sourceId` 和其中一个地址调用 `view_event_image` 查看。
+
+#### YouTube 频道与字幕
+
+- `channels` 默认为 `[]`，最多添加 50 个频道 ID，格式为 `UC` 后接 22 个英文字母、数字、连字符或下划线，可选填标题。`yt_main__browse` 读取各频道的公开 Atom 源 `https://www.youtube.com/feeds/videos.xml?channel_id=<id>`。传入 `query` 时改用 [Data API 搜索](https://developers.google.com/youtube/v3/docs/search/list)，需要密钥。
+- `yt_main__read` 接受 11 位视频 `id` 或 YouTube 观看页（含移动版）、Shorts、`youtu.be` 的 `url`，读取公开元数据、简介、可用章节和带时间戳的字幕。优先选择人工字幕。`preferredCaptionLangs` 最多接受 8 个语言代码，默认值见示例。每次最多读 80 行或约 10,000 字，再次调用续读，传 `restart: true` 可重读。没有可用字幕时会给出警告，字幕进度保持未完成。观看页要求登录时，应用会尝试获取公开的 oEmbed 元数据。如沿用缓存的简介预览，`descriptionSource` 会标为 `cached-preview`。
+- 如需搜索或每次阅读时获取最多 8 条[公开热评](https://developers.google.com/youtube/v3/docs/commentThreads/list)，将 YouTube Data API v3 密钥存入「模型与密钥」或守护进程的环境变量，然后重载实例。`apiKeyEnv` 只填写凭据名。传 `comments: false` 可跳过评论。评论获取失败不影响其余阅读结果。
+- 阅读文字无法看到视频画面或听到声音。可用 `view_event_image` 查看封面。视频播放默认关闭。如需分段观看，请自行安装 `yt-dlp` 和 `ffmpeg` 并确保守护进程的 `PATH` 能找到它们，设置 `enableYtDlp: true` 后重载。详见[观看视频](#观看视频)。
+
+#### 本地记录、分享与请求限制
+
+两个应用都可用 `keep` 传入 `id`、`saved: true` 或 `false` 和可选的 `note` 管理本地收藏。每个实例最多保留 200 条普通记录和 100 条收藏。`history` 和只读的 `view` 命令支持 `query` 搜索与 `savedOnly: true` 筛选。WebUI 卡片视图的搜索框可单独输入 `is:saved`，也可与关键词组合。
+
+有聊天实例放行 `messaging.sendLink` 时才会提供 `share`。传入 `id` 和规范会话地址 `conversation`（如 `local:default:private:main`），可用 `instance` 选择发送账号。RSS 单独发送包含标题和文章链接的消息，YouTube 单独发送规范视频链接。宿主会拦截发往 `observe-only` 会话的请求，已派发动作记入共享账本。结果未知时先通过 `inspect_actions` 核实，再考虑是否重发。
+
+宿主逐跳检查 HTTP 请求的公网地址，最多允许 4 次重定向。RSS 的 `maxFeedBytes` 与 `maxArticleBytes` 各默认限制为 2,000,000 字节。`timeoutMs` / `requestGapMs` 在 RSS 中默认为 15,000 / 1,000，在 YouTube 中默认为 20,000 / 1,500。每个实例默认每滚动 24 小时最多请求 120 次（`requestsPerDay`），遇到 HTTP 429 后冷却 900,000 毫秒（`cooldownMs`），重载不会清零。外部播放工具的网络请求独立于上述应用 HTTP 请求。
+
 ### B 站（`bilibili`）
 
 默认实例名示例为 `bili_main`（多账号可再加 `bili_alt` 等），操作工具名为 `bili_main__browse`、`bili_main__following`、`bili_main__read`、`bili_main__history`、`bili_main__keep`、`bili_main__like`、`bili_main__share`（`bili_alt` 对应 `bili_alt__like` 等）。
@@ -102,8 +155,9 @@ npm run dev -- apps reload all --config config.json
 
 ### 观看视频
 
-两个平台的阅读结果都把视频记为该来源的第 0 个媒体（通过 `ctx.media` 注册）。数字生命调用 `view_event_media`（`id` 为阅读结果的 `sourceId`）时，应用才向平台要当前的播放地址，因为地址会过期：
+B 站、小红书和 YouTube 的阅读结果都把视频记为该来源的第 0 个媒体（通过 `ctx.media` 注册）。数字生命调用 `view_event_media`（`id` 为阅读结果的 `sourceId`）时，应用才向平台要当前的播放地址，因为地址会过期：
 
+- YouTube 需开启 `enableYtDlp: true`。应用用规范观看链接直接调用 `yt-dlp`，不经过 Shell，仅接受 `googlevideo.com` 子域名的 HTTPS 视频流地址。
 - B 站请求 `playurl` 的 HTML5 版本（`qn=16`、`fnval=1`、`platform=html5`），得到一个同时含画面和声音的 360p H.264/AAC MP4，通常每分钟 1.5–3 MB。只接受 B 站自己的视频 CDN，Cookie 不会发给 CDN。
 - 小红书用浏览时私下保存的访问令牌重新读取笔记详情，从带音轨的 MP4 中选最小的一个（通常是 HEVC，约 0.9 Mbit/s，H.264 版本要大 2–3 倍）；无音轨的 `fmp4` 不选。令牌不在时需要先用 `xhs_main__browse` 重新找到这条笔记。
 
@@ -136,7 +190,7 @@ npm run dev -- apps reload all --config config.json
 
 ## 工具与连续性
 
-四个外部应用均声明了静态 `catalog.json` 并在运行时使用简洁的 bare 操作名，由宿主按 `<instanceId>__<op>` 统一加上实例前缀（例如 `bili_main__browse`、`bili_alt__like`、`xhs_main__read`、`music_main__search`、`voice_main__speak`）。每个实例的 `tools.allow` / `tools.deny` 使用 bare 操作名（如在 `bili_alt` 上设置 `"deny": ["like"]`），可在 WebUI 统一的「接口权限」面板中直接勾选。
+六个外部应用均声明了静态 `catalog.json` 并在运行时使用简洁的 bare 操作名，由宿主按 `<instanceId>__<op>` 统一加上实例前缀（例如 `bili_main__browse`、`bili_alt__like`、`xhs_main__read`、`music_main__search`、`voice_main__speak`）。每个实例的 `tools.allow` / `tools.deny` 使用 bare 操作名（如在 `bili_alt` 上设置 `"deny": ["like"]`），可在 WebUI 统一的「接口权限」面板中直接勾选。
 
 B 站与小红书核心操作如下（只要存在放行发消息权限的 Discord、Telegram 或 QQ 实例即提供 `share`）：
 
@@ -159,7 +213,7 @@ B 站与小红书核心操作如下（只要存在放行发消息权限的 Disco
 
 有意义的内容由数字生命通过 `remember` 记住，并引用真实阅读来源；跨天想继续做的事使用已有 `update_pursuit`。应用不自动生成偏好，也不把每次浏览都变成长期追求。生活唤醒会看到平台活动及最近实际浏览时间。记忆复盘只能查看平台历史，不能自行刷平台。
 
-跨平台分享继续遵循对象与社交情境，浏览成功不会自动发消息。所有分享类工具均通过统一的 `call.apps.list(...)`、`call.apps.allowed(...)` 与 `call.apps.perform(...)` 发现并调用放行权限的 Discord（`createMessage`）、Telegram（`sendMessage`）或 QQ（`send_group_msg` / `send_private_msg`）实例（不区分内置或外部应用；同平台存在多个实例时可在参数 `instance` 中指定目标实例）。发送到 Discord、Telegram 或未放行 `get_mini_app_ark` 的 QQ 实例时，`bili_main__share` 会发送独立的规范链接 `https://www.bilibili.com/video/<bvid>`；若目标 QQ 实例放行了 `get_mini_app_ark`，则优先以 B 站小程序卡片形式转发（要求返回正式版 `verType=3` 与 `webURL` 对应的签名 `config.token` 与 `meta.detail_1.qqdocurl`；若未签名或缺少字段，`share` 会在发送前通过 `ActionNotDispatchedError` 拒绝并记录为确定失败，避免发出无法打开的卡片）。`xhs_main__share` 发送网页版「复制链接」得到的分享链接（`discovery/item/<ID>?source=webshare&xhsshare=pc_web&xsec_token=…&xsec_source=pc_share`）。阅读结果里的 `url` 不带访问令牌，别人打开只会落到小红书的 404 页面（桌面网页显示「当前笔记暂时无法浏览」），只用来标识笔记；只带令牌、不带 `xsec_source` 的链接也打不开。两个分享工具都只发链接或卡片本身，数字生命想说的话由它另发一条消息，和群里的人分享链接时一样。原生点赞和收藏按数字生命自己的兴趣选择，会向平台反馈账号行为；具体推荐权重及后续推流由平台决定。当前没有评论、回复或发布工具，也不模拟视频播放时长。
+跨平台分享继续遵循对象与社交情境，浏览成功不会自动发消息。标准的 `messaging.sendLink` 能力支持已放行的本地聊天、Discord、Telegram 和 QQ Bot 实例，可用 `instance` 选择发送账号。发送到 Discord、Telegram 或未放行 `get_mini_app_ark` 的 QQ 实例时，`bili_main__share` 会发送独立的规范链接 `https://www.bilibili.com/video/<bvid>`；若目标 QQ 实例放行了 `get_mini_app_ark`，则优先以 B 站小程序卡片形式转发（要求返回正式版 `verType=3` 与 `webURL` 对应的签名 `config.token` 与 `meta.detail_1.qqdocurl`；若未签名或缺少字段，`share` 会在发送前通过 `ActionNotDispatchedError` 拒绝并记录为确定失败，避免发出无法打开的卡片）。`xhs_main__share` 发送网页版「复制链接」得到的分享链接（`discovery/item/<ID>?source=webshare&xhsshare=pc_web&xsec_token=…&xsec_source=pc_share`）。阅读结果里的 `url` 不带访问令牌，别人打开只会落到小红书的 404 页面（桌面网页显示「当前笔记暂时无法浏览」），只用来标识笔记；只带令牌、不带 `xsec_source` 的链接也打不开。两个分享工具都只发链接或卡片本身，数字生命想说的话由它另发一条消息，和群里的人分享链接时一样。原生点赞和收藏按数字生命自己的兴趣选择，会向平台反馈账号行为；具体推荐权重及后续推流由平台决定。当前没有评论、回复或发布工具，也不模拟视频播放时长。
 
 ## 人设与系统提示词
 
@@ -174,7 +228,7 @@ B 站与小红书核心操作如下（只要存在放行发消息权限的 Disco
 
 ## 请求与失败
 
-每个实例分别限速，默认每日最多 120 个 HTTP 请求（`music` 与内置 `web-search` 默认 200，`voice-tts` 默认 60），按 UTC 自然日计数。一次阅读可能需要多个请求。默认最小间隔为 B 站 1.5 秒、小红书 3 秒；预算与冷却状态保存在该实例的 SQLite 存储中，重载不会清零。遇到 HTTP 403/412/429 或已知 B 站风控代码，会冷却 15 分钟；不自动重复请求。
+RSS 和 YouTube 使用[上文的滚动配额](#本地记录分享与请求限制)。B 站和小红书默认每个 UTC 自然日各允许 120 次请求，最小间隔分别为 1.5 秒和 3 秒。`music` 与内置 `web-search` 的 UTC 每日预算默认为 200 次，`voice-tts` 默认为 60 次。一次阅读可能需要多个请求。预算与冷却状态保存在实例的 SQLite 存储中，重载不会清零。B 站和小红书遇到 HTTP 403/412/429 或已知 B 站风控代码时会冷却 15 分钟，不自动重复请求。
 
 正文请求失败不会创建成功阅读记录，也不会推进进度；图片单独加载失败不会抹去已读正文。简介可读而字幕或评论失败时，保存实际获得的部分，并明确列出不可用内容。请求有超时、响应体大小限制和取消支持。B 站凭据只发到其固定接口，不发送到短链或字幕 CDN；小红书服务鉴权只发到运营者配置的服务，不跟随重定向。
 
@@ -183,6 +237,8 @@ B 站与小红书核心操作如下（只要存在放行发消息权限的 Disco
 点赞也通过 `call.action` 记录并遵循暂停、动作预算与去重。B 站查询 `/x/web-interface/archive/relation`，通过 `/x/web-interface/archive/like` 设置目标状态；小红书从笔记详情读取 `interactInfo.liked`，通过 `/api/v1/feeds/like` 设置目标状态。两个应用都在提交后重新读取确认。丢失回执后再次调用时先查当前状态，已符合目标就只更新本地缓存；仍不符合且存在未知结果时，宿主阻止重复提交。旧成功回执也不能覆盖后来取消的状态。无法确认时返回 `confirmed: false`、`localUpdated: false`，不把请求的目标状态当作成功结果。
 
 ## 验证与参考
+
+`test/rss-app.test.ts` 和 `test/youtube-app.test.ts` 用订阅源、网页、字幕、API 响应样本及模拟视频解析器验证实际打包产物，覆盖本地进度、网络限制、图片引用和聊天策略，不连接真实账号。
 
 `test/online-life.test.ts`、`test/music-plugin.test.ts`、`test/voice-tts.test.ts`、`test/web-search-providers.test.ts` 与 `test/app-e2e-multi-instance.test.ts` 覆盖跨重启续读、分 P、非视频搜索卡片、来源、缺失字幕、登录失败、请求预算、冷却、取消、URL 限制、自主生活接入、单次图文返回、原生点赞与收藏及回查、双 B 站账号隔离与独立 `tools.deny` 权限、`call.apps.perform` 跨实例分享、内置多后端 `web-search` 热重载、双 Music 热重载，以及 [ADR-0020](adr/0020-a-management-page-apart-from-the-daemon.md) 静态 `app.json` + `catalog.json` 离线发现（零代码执行）。测试直接加载 `packages/build.mjs` 的实际打包产物；接口契约测试使用模拟响应，不代表真实账号端到端点赞已验证，也不验证推荐效果。
 
