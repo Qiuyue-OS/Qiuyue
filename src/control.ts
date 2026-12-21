@@ -1,8 +1,8 @@
 import { ui } from './ui-language.js';
 import { createServer, createConnection, type Server, type Socket } from 'node:net';
-import { existsSync, mkdirSync, realpathSync, unlinkSync } from 'node:fs';
+import { existsSync, mkdirSync, unlinkSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
-import { controlEndpoint, isNamedPipe, setPrivateMode } from './platform-io.js';
+import { controlEndpoint, isNamedPipe, sameConfigPath, setPrivateMode } from './platform-io.js';
 import { Store } from './store.js';
 import { canonicalLinkPair, normalizePersonRef } from './store/person-links.js';
 import type { Config } from './config.js';
@@ -44,17 +44,6 @@ function parseBackupArgs(args: string[]): { out?: string; keep?: number } {
     }
   }
   return { ...(out !== undefined ? { out } : {}), ...(keep !== undefined ? { keep } : {}) };
-}
-
-function canonicalPath(path: string): string {
-  const resolved = resolve(path);
-  try { return realpathSync(resolved); } catch { return resolved; }
-}
-
-function sameConfigPath(a: string, b: string): boolean {
-  const ra = canonicalPath(a);
-  const rb = canonicalPath(b);
-  return process.platform === 'win32' ? ra.toLowerCase() === rb.toLowerCase() : ra === rb;
 }
 
 export function handleControl(store: Store, request: ControlRequest, runtime?: LifeRuntime, apps?: { request(args: string[]): unknown }, context?: ControlContext): unknown {

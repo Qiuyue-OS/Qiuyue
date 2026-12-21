@@ -3,17 +3,9 @@ use std::env;
 use std::fs;
 use std::path::Path;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ResolvedProxy {
-    pub system_proxy: Option<String>,
-    pub effective_proxy: Option<String>,
-}
-
 #[derive(Debug, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 struct DesktopSettingsFile {
-    proxy_mode: Option<String>,
-    manual_proxy_url: Option<String>,
     close_to_tray_notice_dismissed: Option<bool>,
 }
 
@@ -186,46 +178,6 @@ pub fn parse_macos_scutil_proxy(output: &str) -> Option<String> {
         return normalize_proxy_url(&format!("http://{http_host}:{http_port}"));
     }
     None
-}
-
-pub fn resolve_proxy_for_data_dir(data_dir: &Path) -> ResolvedProxy {
-    let system_proxy = detect_system_proxy();
-    let settings = fs::read_to_string(data_dir.join("desktop-settings.json"))
-        .ok()
-        .and_then(|text| serde_json::from_str::<DesktopSettingsFile>(&text).ok())
-        .unwrap_or_default();
-
-    let mode = settings.proxy_mode.as_deref().unwrap_or("system");
-    let effective_proxy = match mode {
-        "direct" => None,
-        "manual" => settings
-            .manual_proxy_url
-            .as_deref()
-            .and_then(normalize_proxy_url),
-        _ => system_proxy.clone(),
-    };
-
-    ResolvedProxy {
-        system_proxy,
-        effective_proxy,
-    }
-}
-
-pub fn merged_no_proxy() -> String {
-    let existing = env::var("NO_PROXY")
-        .or_else(|_| env::var("no_proxy"))
-        .unwrap_or_default();
-    let mut parts: Vec<String> = existing
-        .split(',')
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .collect();
-    for host in ["127.0.0.1", "localhost", "::1"] {
-        if !parts.iter().any(|p| p.eq_ignore_ascii_case(host)) {
-            parts.push(host.to_string());
-        }
-    }
-    parts.join(",")
 }
 
 #[cfg(test)]

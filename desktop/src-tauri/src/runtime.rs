@@ -1,5 +1,5 @@
 use crate::paths::LaunchLayout;
-use crate::proxy::{merged_no_proxy, resolve_proxy_for_data_dir};
+use crate::proxy::detect_system_proxy;
 use rand::rngs::OsRng;
 use rand::RngCore;
 use serde::Deserialize;
@@ -69,41 +69,15 @@ impl WebUiSupervisor {
     }
 
     pub fn start(&mut self) -> Result<RunningWebUi, String> {
-        match self.start_with_proxy(true) {
-            Ok(running) => Ok(running),
-            Err(first_err) => {
-                let proxy = resolve_proxy_for_data_dir(&self.layout.data_dir);
-                if proxy.effective_proxy.is_some() {
-                    // If an invalid/unreachable proxy prevented Node boot, retry once directly
-                    // so the user can still reach the settings page to fix proxy configuration.
-                    if let Ok(running) = self.start_with_proxy(false) {
-                        return Ok(running);
-                    }
-                }
-                self.last_error = Some(first_err.clone());
-                Err(first_err)
-            }
-        }
-    }
-
-    fn start_with_proxy(&mut self, enable_proxy: bool) -> Result<RunningWebUi, String> {
         self.stop_gracefully();
         self.last_error = None;
 
         let token = generate_session_token();
-        let proxy = resolve_proxy_for_data_dir(&self.layout.data_dir);
-        let effective_proxy = if enable_proxy {
-            proxy.effective_proxy.clone()
-        } else {
-            None
-        };
-        let no_proxy = merged_no_proxy();
-
+        // The management process installs a reversible proxy dispatcher. Starting
+        // with an environment proxy here would make switching back to direct impossible.
         let mut cmd = Command::new(&self.layout.node_bin);
-        if effective_proxy.is_some() {
-            cmd.arg("--use-env-proxy");
-        }
-        cmd.arg(&self.layout.cli_entry)
+        cmd.arg("--no-use-env-proxy")
+            .arg(&self.layout.cli_entry)
             .arg("webui")
             .arg("--desktop")
             .arg("--managed")
@@ -126,30 +100,14 @@ impl WebUiSupervisor {
         cmd.current_dir(&self.layout.data_dir)
             .env("QIUYUE_DESKTOP_SESSION_TOKEN", &token)
             .env("QIUYUE_WEBUI_READY_JSON", "1")
-            .env("NO_PROXY", &no_proxy)
-            .env("no_proxy", &no_proxy)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
 
-        if let Some(sys) = &proxy.system_proxy {
+        if let Some(sys) = detect_system_proxy() {
             cmd.env("QIUYUE_SYSTEM_PROXY", sys);
         } else {
             cmd.env_remove("QIUYUE_SYSTEM_PROXY");
-        }
-
-        if let Some(eff) = &effective_proxy {
-            cmd.env("HTTP_PROXY", eff)
-                .env("HTTPS_PROXY", eff)
-                .env("http_proxy", eff)
-                .env("https_proxy", eff);
-        } else {
-            cmd.env_remove("HTTP_PROXY")
-                .env_remove("HTTPS_PROXY")
-                .env_remove("ALL_PROXY")
-                .env_remove("http_proxy")
-                .env_remove("https_proxy")
-                .env_remove("all_proxy");
         }
 
         #[cfg(target_os = "windows")]

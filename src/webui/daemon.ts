@@ -1,5 +1,5 @@
 import { execFile, spawn, type ChildProcess } from 'node:child_process';
-import { createWriteStream, existsSync, mkdirSync, realpathSync, type WriteStream } from 'node:fs';
+import { createWriteStream, existsSync, mkdirSync, type WriteStream } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
@@ -7,6 +7,7 @@ import { callControl } from '../control.js';
 import { followDisplay } from '../display-client.js';
 import type { DisplayChange, DisplayItem, DisplayStatus } from '../monitor.js';
 import { errorText } from '../domain.js';
+import { sameConfigPath } from '../platform-io.js';
 import { alive } from './process.js';
 import type { LifeReader } from './reader.js';
 export { alive, changedSince, processStartedAt } from './process.js';
@@ -124,17 +125,6 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-function canonicalPath(path: string): string {
-  const resolved = resolve(path);
-  try { return realpathSync(resolved); } catch { return resolved; }
-}
-
-function samePath(a: string, b: string): boolean {
-  const ra = canonicalPath(a);
-  const rb = canonicalPath(b);
-  return process.platform === 'win32' ? ra.toLowerCase() === rb.toLowerCase() : ra === rb;
-}
-
 /**
  * Cross-platform local child-process daemon supervisor used by the desktop shell,
  * portable distributions, and `webui --managed` without requiring Linux `systemd` (ADR-0020).
@@ -198,6 +188,23 @@ export class ManagedDaemon {
     return next;
   }
 
+  /** Only replace the same running child. A stop, exit, or another restart
+   * while waiting takes precedence over a change to desktop preferences. */
+  restartForProxy(jobs: ServiceJobs): boolean {
+    const child = this.child;
+    if (!child || this.ownedPid() === undefined || this.stateKind !== 'active' || this.closing || jobs.pending) return false;
+    jobs.start('managed', 'restart', 'require-live', undefined, () => this.enqueue(async () => {
+      if (this.closing || this.child !== child || this.ownedPid() === undefined) return;
+      await this.restartInternal();
+    }));
+    return true;
+  }
+
+  private async restartInternal() {
+    await this.stopInternal();
+    if (!this.closing) await this.startInternal();
+  }
+
   command(action: 'start' | 'stop' | 'restart'): Promise<void> {
     return this.enqueue(async () => {
       if (this.closing && action !== 'stop') {
@@ -205,11 +212,7 @@ export class ManagedDaemon {
       }
       if (action === 'start') await this.startInternal();
       else if (action === 'stop') await this.stopInternal();
-      else {
-        await this.stopInternal();
-        if (this.closing) return;
-        await this.startInternal();
-      }
+      else await this.restartInternal();
     });
   }
 
@@ -223,7 +226,7 @@ export class ManagedDaemon {
 
   private statusMatchesThisConfig(status: Record<string, unknown>): boolean {
     if (typeof status.configPath === 'string' && status.configPath.trim()) {
-      return samePath(status.configPath, this.options.configPath);
+      return sameConfigPath(status.configPath, this.options.configPath);
     }
     const expectedPid = this.ownedPid() ?? this.options.readDaemonPid();
     if (typeof status.pid === 'number' && expectedPid !== undefined) {
@@ -379,7 +382,7 @@ export class ManagedDaemon {
           isPlainObject(status)
           && status.pid === child.pid
           && status.ready === true
-          && (typeof status.configPath !== 'string' || samePath(status.configPath, this.options.configPath))
+          && (typeof status.configPath !== 'string' || sameConfigPath(status.configPath, this.options.configPath))
         ) {
           this.stateKind = 'active';
           return;
@@ -527,8 +530,9 @@ export class ServiceJobs {
   job?: ServiceJob;
   private timer?: ReturnType<typeof setTimeout>;
   constructor(private mirror: LiveMirror, private reader: LifeReader, private pollMs = 2000, private command = serviceCommand) {}
-  start(unit: string, action: ServiceJob['action'], whenIdle: boolean, waitMs = 15 * 60_000, runner?: (unit: string, action: 'start' | 'stop' | 'restart') => Promise<void>) {
-    if (this.job && ['waiting', 'running'].includes(this.job.state)) throw new Error('Another restart or stop is already under way.');
+  get pending() { return this.job?.state === 'waiting' || this.job?.state === 'running'; }
+  start(unit: string, action: ServiceJob['action'], whenIdle: boolean | 'require-live', waitMs = 15 * 60_000, runner?: (unit: string, action: 'start' | 'stop' | 'restart') => Promise<void>) {
+    if (this.pending) throw new Error('Another restart or stop is already under way.');
     const now = Date.now();
     this.job = { unit, action, state: 'waiting', startedAt: now, deadline: now + waitMs, waitingFor: [] };
     this.poll(whenIdle, runner ?? this.command);
@@ -540,11 +544,15 @@ export class ServiceJobs {
     this.job = { ...this.job, state: 'cancelled' };
     return this.job;
   }
-  private poll(whenIdle: boolean, runner: (unit: string, action: 'start' | 'stop' | 'restart') => Promise<void>) {
+  private poll(whenIdle: boolean | 'require-live', runner: (unit: string, action: 'start' | 'stop' | 'restart') => Promise<void>) {
     const job = this.job!;
     if (job.state !== 'waiting') return;
     // A database that cannot be read just now says nothing either way: wait on, rather than let the error escape the timer and end this process.
-    try { job.waitingFor = whenIdle ? busyReasons(this.mirror, this.reader) : []; } catch { job.waitingFor = ['unknown']; }
+    try {
+      job.waitingFor = whenIdle === 'require-live' && !this.mirror.status
+        ? ['unknown']
+        : whenIdle ? busyReasons(this.mirror, this.reader) : [];
+    } catch { job.waitingFor = ['unknown']; }
     if (job.waitingFor.length) {
       if (Date.now() >= job.deadline) { job.state = 'failed'; job.message = 'The daemon stayed busy until the deadline; nothing was restarted.'; return; }
       this.timer = setTimeout(() => this.poll(whenIdle, runner), this.pollMs);

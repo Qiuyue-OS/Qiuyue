@@ -30,6 +30,7 @@ Unsigned open-source preview builds trigger standard OS verification prompts on 
 1. **Language & Resident Identity:** Pick English or Chinese and name your digital life. Starter `config.json`, `persona.md`, `credentials.json`, and `local-chat` are prepared automatically.
 2. **Vision-Capable Model & Key:** Choose an image-capable model (Google Gemini, OpenAI, Anthropic Claude, OpenRouter, or a custom OpenAI-compatible vision endpoint), enter your API key, and click **Test connection**.
    - **System proxy:** The desktop app automatically inherits OS system proxies (such as Clash/v2rayN) while bypassing loopback (`127.0.0.1`, `localhost`). You can switch between Follow System, Manual Proxy, and Direct in onboarding or **Configuration**.
+   - New management requests use the new proxy immediately. The desktop client waits up to 15 minutes for its running daemon to become idle before restarting it. You can cancel the wait in **Overview**. A stopped daemon stays stopped. If the wait expires or you cancel it, the daemon picks up the proxy on its next start.
 3. **Wake Up & Chat:** Click **Wake up & start chatting** to start the managed background runtime and open Local Chat immediately.
 
 ## System Tray, Offline Apps & Upgrades
@@ -41,3 +42,4 @@ Unsigned open-source preview builds trigger standard OS verification prompts on 
   - Installed builds store user data in `%APPDATA%\QiuyueOS` (Windows), `~/Library/Application Support/QiuyueOS` (macOS), or `~/.local/share/qiuyue-os` (Linux). Running a newer installer upgrades in place without touching memories or settings.
   - Portable builds detect `portable.flag` and store everything inside sibling `userdata/`.
   - Separate digital lives run in isolated directories via `--data-dir <path>` or separate portable folders ([ADR-0034](adr/0034-digital-life-operating-system-architecture.md)).
+  - Launch at login is set separately for each isolated data directory. If you enabled it in an earlier preview, check the original login item before enabling it for a custom profile. Older entries without a directory argument still launch the default profile. Disable the old entry before moving a portable folder and enable it again from the new location.

@@ -77,9 +77,11 @@ export class OperatorFiles {
     text = normalized(text);
     if (!text.trim()) throw new Error('The persona content in personaFile must not be empty.');
     const path = this.personaPath();
+    if (!baseHash) throw new ConflictError('Reload the persona before saving.');
     this.guard(path, baseHash);
     this.check(this.raw(), { persona: text });
-    this.replace('persona', path, text);
+    this.replace('persona', path, text, baseHash);
+    return hash(text);
   }
   promptPath(raw = this.raw()) { return typeof raw.systemPromptFile === 'string' && raw.systemPromptFile ? resolve(this.base, raw.systemPromptFile) : undefined; }
   get promptBasePath() { return join(this.dataDir, 'prompt-base.md'); }

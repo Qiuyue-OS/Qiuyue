@@ -2,7 +2,7 @@ mod paths;
 mod proxy;
 mod runtime;
 
-use paths::{is_isolated_launch, resolve_launch_layout};
+use paths::{autostart_entry, is_isolated_launch, resolve_launch_layout};
 use proxy::{mark_close_notice_dismissed, read_close_notice_dismissed};
 use runtime::{fetch_daemon_overview, send_pause_toggle, DaemonOverviewSnapshot, WebUiSupervisor};
 use serde::Serialize;
@@ -14,7 +14,7 @@ use tauri::ipc::CapabilityBuilder;
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager, State, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
-use tauri_plugin_autostart::{MacosLauncher, ManagerExt as AutostartExt};
+use tauri_plugin_autostart::ManagerExt as AutostartExt;
 use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 use tauri_plugin_opener::OpenerExt;
 
@@ -40,7 +40,7 @@ fn show_main_window(app: &AppHandle) {
     }
 }
 
-/// Grant our 7 narrow desktop commands strictly to the exact runtime loopback WebUI origin
+/// Grant our 6 narrow desktop commands strictly to the exact runtime loopback WebUI origin
 /// (`http://127.0.0.1:<port>/*`) on the `main` window, with zero raw plugin permissions exposed.
 fn grant_webui_capability(app: &AppHandle, port: u16) -> Result<(), String> {
     let cap = CapabilityBuilder::new(format!("desktop-webui-origin-{port}"))
@@ -50,7 +50,6 @@ fn grant_webui_capability(app: &AppHandle, port: u16) -> Result<(), String> {
         .permission("allow-consume-session-token")
         .permission("allow-open-data-dir")
         .permission("allow-open-external-url")
-        .permission("allow-apply-proxy-settings")
         .permission("allow-get-autostart")
         .permission("allow-set-autostart")
         .permission("allow-quit-app");
@@ -149,26 +148,6 @@ fn open_external_url(app: AppHandle, url: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn apply_proxy_settings(
-    app: AppHandle,
-    window: WebviewWindow,
-    state: State<'_, Arc<AppState>>,
-) -> Result<(), String> {
-    let started = {
-        let mut guard = state
-            .supervisor
-            .lock()
-            .map_err(|_| "State lock poisoned.".to_string())?;
-        guard.start()?
-    };
-    grant_webui_capability(&app, started.port)?;
-    let parsed = Url::parse(&started.login_url).map_err(|e| format!("Invalid WebUI URL: {e}"))?;
-    window
-        .navigate(parsed)
-        .map_err(|e| format!("Failed to reload WebUI after proxy update: {e}"))
-}
-
-#[tauri::command]
 fn get_autostart(app: AppHandle) -> Result<bool, String> {
     app.autolaunch()
         .is_enabled()
@@ -223,16 +202,18 @@ pub fn run() {
     }
 
     builder
-        .plugin(tauri_plugin_autostart::init(
-            MacosLauncher::LaunchAgent,
-            Some(vec![]),
-        ))
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
-        .setup(|app| {
+        .setup(move |app| {
             let resource_dir = app.path().resource_dir().ok();
             let layout = resolve_launch_layout(resource_dir.as_deref())
                 .map_err(|e| std::io::Error::other(e))?;
+            let (name, args) = autostart_entry(
+                &app.package_info().name, &layout.data_dir, layout.portable, isolated,
+            ).map_err(std::io::Error::other)?;
+            app.handle().plugin(
+                tauri_plugin_autostart::Builder::new().app_name(name).args(args).build(),
+            )?;
 
             // Acquire a per-data-dir advisory lock unconditionally so default launches and
             // explicit `--data-dir <default_dir>` launches can never double-manage the same profile.
@@ -478,7 +459,6 @@ pub fn run() {
             consume_session_token,
             open_data_dir,
             open_external_url,
-            apply_proxy_settings,
             get_autostart,
             set_autostart,
             quit_app,

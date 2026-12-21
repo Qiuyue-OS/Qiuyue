@@ -7,7 +7,6 @@ fn main() {
                 "consume_session_token",
                 "open_data_dir",
                 "open_external_url",
-                "apply_proxy_settings",
                 "get_autostart",
                 "set_autostart",
                 "quit_app",

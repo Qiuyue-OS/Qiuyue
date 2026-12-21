@@ -1,6 +1,5 @@
 import { Icon } from './icons.js';
-import { applyDesktopProxySettings, isDesktopShell } from './desktop-bridge.js';
-import { api, Badge, failed, html, setLang, t, toast, useEffect, useMemo, useRef, useState } from './lib.js';
+import { api, Badge, failed, getLang, html, setLang, t, toast, useEffect, useMemo, useRef, useState } from './lib.js';
 
 const WIZARD_STEP_KEY = 'qiuyue_wizard_step';
 
@@ -206,11 +205,9 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
   );
   const currentKeySaved = hasSavedEnvKey && targetMatchesSavedCredential;
   const step2WaitingForSnapshots = Boolean(overview?.onboarding?.configExists) && !modelSnapshotsLoaded;
-  const step2Locked = busy === 'test' || busy === 'save-model' || step2WaitingForSnapshots;
+  const step2Locked = savingProxy || busy === 'test' || busy === 'save-model' || step2WaitingForSnapshots;
 
-  useEffect(() => {
-    setLang(lang);
-  }, [lang]);
+  if (getLang() !== lang) setLang(lang);
 
   const hydrateDraftFromModel = m => {
     if (!m || typeof m !== 'object') return;
@@ -276,13 +273,20 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
     }
   };
 
-  const loadSnapshots = async ({ hydrate = false } = {}) => {
-    const [{ cfg, secrets }, persona] = await Promise.all([
-      loadModelSnapshots({ hydrate }),
-      api('/api/persona').catch(() => null),
-    ]);
-    if (persona) setPersonaSnap(persona);
-    return { cfg, secrets, persona };
+  // Advance the version only together with the visible text, never on a save retry.
+  const loadPersona = async () => {
+    setBusy('persona');
+    setError('');
+    try {
+      const persona = await api('/api/persona');
+      setPersonaSnap(persona);
+      setCustomPersona(persona.text);
+      setShowPersonaEdit(true);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy('');
+    }
   };
 
   const retryLoadModelSnapshots = () => {
@@ -291,9 +295,6 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
 
   useEffect(() => {
     if (!overview?.onboarding?.configExists || hydratedOnceRef.current) return;
-    // Load model/credentials independently of persona so a slow persona fetch cannot delay hydration;
-    // Step 2 stays locked until initial model/secrets load and single draft hydration complete together.
-    void api('/api/persona').then(persona => { if (persona) setPersonaSnap(persona); }).catch(() => {});
     void loadModelSnapshots({ hydrate: true });
   }, [overview?.onboarding?.configExists]);
 
@@ -323,7 +324,6 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
 
   const handleSelectLanguage = nextLang => {
     setWizardLang(nextLang);
-    setLang(nextLang);
     if (!overview?.onboarding?.configExists) {
       if (nextLang === 'zh' && name === 'Lin Cheng') setName('林澄');
       if (nextLang === 'en' && name === '林澄') setName('Lin Cheng');
@@ -425,9 +425,10 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
     setError('');
     try {
       const trimmedName = name.trim();
-      const freshInit = !overview?.onboarding?.configExists;
+      const freshInit = !overview?.onboarding?.configExists && !configSnap;
+      let personaBase = personaSnap;
       if (freshInit) {
-        await api('/api/onboarding/init', {
+        const initialized = await api('/api/onboarding/init', {
           method: 'POST',
           body: {
             lang,
@@ -435,25 +436,39 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
             installLocalChat: true,
           },
         });
-      } else if (configSnap?.raw) {
+        if (showPersonaEdit && initialized.createdPersonaHash) {
+          personaBase = { hash: initialized.createdPersonaHash };
+          setPersonaSnap(personaBase);
+        }
+        const snaps = await loadModelSnapshots({ hydrate: true });
+        if (!snaps.cfg || !snaps.secrets) {
+          setModelSnapshotsLoaded(false);
+          await refresh?.();
+          throw new Error(t('Failed to load newly initialized configuration. Please retry.', '加载初始化配置失败，请重试。'));
+        }
+      } else {
+        if (!configSnap?.raw || !modelSnapshotsLoaded) {
+          throw new Error(t('Reload the configuration before saving.', '请重新加载配置后再保存。'));
+        }
         const nextRaw = {
           ...configSnap.raw,
           uiLanguage: lang,
           identity: { ...(configSnap.raw.identity ?? {}), ...(trimmedName ? { name: trimmedName } : {}) },
         };
-        await api('/api/config', { method: 'PUT', body: { raw: nextRaw, hash: configSnap.hash } });
+        const saved = await api('/api/config', { method: 'PUT', body: { raw: nextRaw, hash: configSnap.hash } });
+        setConfigSnap({ raw: nextRaw, hash: saved.hash });
       }
-      const snaps = await loadSnapshots({ hydrate: freshInit || !hydratedOnceRef.current });
-      if (!snaps.cfg || !snaps.secrets) {
-        setModelSnapshotsLoaded(false);
-        throw new Error(t('Failed to load newly initialized configuration. Please retry.', '加载初始化配置失败，请重试。'));
-      }
-      if (showPersonaEdit && customPersona.trim()) {
-        const pHash = personaSnap?.hash ?? snaps.persona?.hash;
-        await api('/api/persona', {
+      if (showPersonaEdit && customPersona.trim() && customPersona !== personaBase?.text) {
+        if (!personaBase?.hash) {
+          throw new Error(t('A persona already exists. Reload it before editing.', '已有人设文件，请先重新加载再编辑。'));
+        }
+        const text = customPersona.trim() + '\n';
+        const saved = await api('/api/persona', {
           method: 'PUT',
-          body: { text: customPersona.trim() + '\n', hash: pHash },
+          body: { text, hash: personaBase.hash },
         });
+        setPersonaSnap({ text, hash: saved.hash });
+        setCustomPersona(text);
       }
       await refresh?.();
       setStep(2);
@@ -576,14 +591,11 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
         method: 'PUT',
         body: { proxyMode, manualProxyUrl: manualProxyUrl.trim(), preserveCredentials: true },
       });
-      toast(t('Proxy setting saved.', '代理设置已保存。'), 'ok');
-      writeSavedWizardStep(step);
-      if (res?.proxyChanged && isDesktopShell()) {
-        toast(t('Applying network proxy…', '正在应用网络代理…'), 'info');
-        await applyDesktopProxySettings();
-      } else {
-        await refresh?.();
-      }
+      if (res.proxyChanged) bumpDraft();
+      toast(res.proxyRestartScheduled
+        ? t('Proxy saved. The daemon will restart when idle.', '代理已保存，常驻进程将在空闲后重启。')
+        : t('Proxy setting saved.', '代理设置已保存。'), 'ok');
+      await refresh?.();
     } catch (err) {
       failed(err);
     } finally {
@@ -666,13 +678,20 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
         </div>
 
         <div class="wizard-field">
-          <button type="button" class="link small" onClick=${() => setShowPersonaEdit(v => !v)}>
+          <button type="button" class="link small" disabled=${Boolean(busy)} onClick=${() => {
+            if (!showPersonaEdit && !personaSnap && (configSnap || overview?.onboarding?.configExists)) return loadPersona();
+            setShowPersonaEdit(v => !v);
+          }}>
             ${showPersonaEdit
-              ? t('Use built-in starter persona instead', '改用内置示例人设模板')
+              ? t('Skip persona editing', '跳过人设编辑')
               : t('Optionally write a quick custom persona now', '（可选）现在先写几句自定义人设')}
           </button>
           ${showPersonaEdit ? html`
-            <textarea rows="5" value=${customPersona} onInput=${e => setCustomPersona(e.currentTarget.value)} placeholder=${t('Describe who they are, their personality, interests, and speaking style…', '写下 TA 的性格、兴趣爱好、说话风格与日常背景……')}></textarea>
+            <textarea rows="5" disabled=${Boolean(busy)} value=${customPersona} onInput=${e => setCustomPersona(e.currentTarget.value)} placeholder=${t('Describe who they are, their personality, interests, and speaking style…', '写下 TA 的性格、兴趣爱好、说话风格与日常背景……')}></textarea>
+            ${configSnap || overview?.onboarding?.configExists ? html`
+              <button type="button" class="link small" disabled=${Boolean(busy)} onClick=${loadPersona}>
+                ${t('Reload persona and discard draft', '重新加载人设并放弃草稿')}
+              </button>` : null}
           ` : html`
             <div class="small muted">${t('A polished starter persona and local chat room will be prepared automatically.', '会自动为你准备好示例人设与开箱即用的本地双房间聊天环境。')}</div>
           `}
@@ -765,7 +784,7 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
             ${proxyMode === 'manual' ? html`
               <input type="text" style="flex:1;min-width:200px" value=${manualProxyUrl} onInput=${e => setManualProxyUrl(e.currentTarget.value)} placeholder="http://127.0.0.1:7890" />
             ` : null}
-            <button type="button" class="ghost tiny" disabled=${savingProxy} onClick=${handleSaveProxy}>
+            <button type="button" class="ghost tiny" disabled=${step2Locked} onClick=${handleSaveProxy}>
               ${savingProxy ? t('Applying…', '应用中…') : t('Apply proxy', '应用代理')}
             </button>
           </div>` : null}
@@ -778,12 +797,12 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
         ` : null}
 
         <div class="wizard-foot">
-          <button type="button" class="ghost" disabled=${Boolean(busy)} onClick=${() => { setError(''); setStep(1); }}>← ${t('Back', '上一步')}</button>
+          <button type="button" class="ghost" disabled=${Boolean(busy) || savingProxy} onClick=${() => { setError(''); setStep(1); }}>← ${t('Back', '上一步')}</button>
           <div class="row wrap" style="gap:8px">
-            <button type="button" class="ghost" disabled=${Boolean(busy) || step2WaitingForSnapshots} onClick=${handleTestModel}>
+            <button type="button" class="ghost" disabled=${step2Locked} onClick=${handleTestModel}>
               ${busy === 'test' ? t('Testing…', '正在测试连接…') : t('Test connection', '测试连接')}
             </button>
-            <button type="button" class="primary" disabled=${Boolean(busy) || step2WaitingForSnapshots} onClick=${handleStep2Next}>
+            <button type="button" class="primary" disabled=${step2Locked} onClick=${handleStep2Next}>
               ${busy === 'save-model' ? t('Saving…', '保存中…') : t('Save & continue →', '保存并继续 →')}
             </button>
           </div>

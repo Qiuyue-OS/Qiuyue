@@ -8,6 +8,7 @@ import {
   mkdirSync,
   openSync,
   readFileSync,
+  realpathSync,
   renameSync,
   rmSync,
   writeFileSync,
@@ -16,6 +17,17 @@ import { dirname, join, resolve } from 'node:path';
 
 const NAMED_PIPE_RE = /^\\\\[.?]\\pipe\\/i;
 const WINDOWS_RETRYABLE_RENAME_CODES = new Set(['EPERM', 'EBUSY', 'EACCES']);
+
+function canonicalPath(path: string): string {
+  const resolved = resolve(path);
+  try { return realpathSync(resolved); } catch { return resolved; }
+}
+
+export function sameConfigPath(a: string, b: string): boolean {
+  const ra = canonicalPath(a);
+  const rb = canonicalPath(b);
+  return process.platform === 'win32' ? ra.toLowerCase() === rb.toLowerCase() : ra === rb;
+}
 
 export function isNamedPipe(endpoint: string): boolean {
   return NAMED_PIPE_RE.test(endpoint);

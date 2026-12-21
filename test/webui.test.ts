@@ -242,6 +242,7 @@ test('a configuration is saved only whole, valid, and against the version it was
 
 test('the persona and the system prompt are checked before saving, and the operator prompt lives in its own file', () => page(async (call, dir) => {
   const persona = await call('/api/persona');
+  assert.equal((await call('/api/persona', { method: 'PUT', body: { text: 'Unversioned draft' } })).status, 409);
   assert.equal((await call('/api/persona', { method: 'PUT', body: { text: '  \n', hash: persona.body.hash } })).status, 400);
   assert.equal((await call('/api/persona', { method: 'PUT', body: { text: 'Qiuyue, who likes snow.\r\n', hash: persona.body.hash } })).status, 200);
   assert.equal(readFileSync(join(dir, 'persona.md'), 'utf8'), 'Qiuyue, who likes snow.\n');

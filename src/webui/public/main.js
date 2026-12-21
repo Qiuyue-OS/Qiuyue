@@ -1,5 +1,5 @@
 import { Fragment, render } from 'preact';
-import { api, Badge, html, setLang, t, Toasts, useEffect, useState } from './lib.js';
+import { api, Badge, getLang, html, setLang, t, Toasts, useEffect, useState } from './lib.js';
 import { Appearance } from './appearance.js';
 import { isDesktopShell, openDataDir, openExternalUrl } from './desktop-bridge.js';
 import { setIdentityName } from './feed-model.js';
@@ -100,17 +100,15 @@ function App({ initial }) {
   }, []);
 
   const refresh = () => api('/api/overview').then(next => {
-    if (next?.lang) setLang(next.lang);
     setOverview(next);
     return next;
   }, () => {});
+  // While onboarding, the operator's unsaved language takes precedence over polling.
+  if (!wizardActive && overview.lang && overview.lang !== getLang()) setLang(overview.lang);
   useEffect(() => {
-    if (overview.lang) {
-      setLang(overview.lang);
-      document.title = t('Qiuyue OS · Operator Workbench', '秋月 OS · 系统工作台');
-    }
+    document.title = t('Qiuyue OS · Operator Workbench', '秋月 OS · 系统工作台');
     setIdentityName(overview.identityName);
-  }, [overview.lang, overview.identityName]);
+  }, [overview.lang, overview.identityName, wizardActive]);
   // Check GitHub Releases gently once in desktop mode.
   useEffect(() => {
     if (!overview.desktop?.desktop) return;

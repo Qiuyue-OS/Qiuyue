@@ -1,6 +1,7 @@
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
+use sha2::{Digest, Sha256};
 
 #[derive(Debug, Clone)]
 pub struct LaunchLayout {
@@ -80,6 +81,27 @@ pub fn default_os_data_dir() -> PathBuf {
         .or_else(dirs::home_dir)
         .unwrap_or_else(|| PathBuf::from("."))
         .join(app_folder)
+}
+
+/// Keep the original login item for standard installs. An isolated profile needs
+/// both its own OS registration and the same absolute directory after login,
+/// when neither the launch directory nor QIUYUE_DATA_DIR can be assumed.
+pub fn autostart_entry(
+    name: &str,
+    data_dir: &Path,
+    portable: bool,
+    isolated: bool,
+) -> Result<(String, Vec<String>), String> {
+    if !isolated {
+        return Ok((name.to_owned(), Vec::new()));
+    }
+    let path = data_dir.to_str().ok_or("Invalid UTF-8 in the data directory path.")?;
+    let id: String = Sha256::digest(path.as_bytes())[..8].iter().map(|b| format!("{b:02x}")).collect();
+    let mut args = vec![format!("--data-dir={path}")];
+    if portable {
+        args.push("--portable".to_owned());
+    }
+    Ok((format!("{name}-{id}"), args))
 }
 
 /// Resolve relative paths against the original launch working directory so subsequent `cwd`
@@ -264,6 +286,26 @@ pub fn resolve_launch_layout(resource_dir: Option<&Path>) -> Result<LaunchLayout
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn login_items_preserve_each_profile_and_portable_mode() {
+        let dir = env::temp_dir().join("Life A 秋月");
+        let (default, args) = autostart_entry("Qiuyue", &dir, false, false).unwrap();
+        assert_eq!(default, "Qiuyue");
+        assert!(args.is_empty());
+
+        let (a, args) = autostart_entry("Qiuyue", &dir, false, true).unwrap();
+        let parsed = parse_cli_overrides(args);
+        assert_eq!(parsed.data_dir.as_ref(), Some(&dir));
+        assert!(!parsed.portable);
+        let (b, args) = autostart_entry("Qiuyue", &dir.join("other"), true, true).unwrap();
+        let portable = parse_cli_overrides(args);
+        assert_eq!(portable.data_dir, Some(dir.join("other")));
+        assert!(portable.portable);
+        assert_ne!(a, default);
+        assert_ne!(a, b);
+        assert_eq!(a, autostart_entry("Qiuyue", &dir, false, true).unwrap().0);
+    }
 
     #[test]
     fn parses_cli_flags_for_portable_and_data_dir() {

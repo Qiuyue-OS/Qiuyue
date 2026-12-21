@@ -57,6 +57,8 @@ export interface InitLocalChatResult {
 export interface InitResult {
   readonly configPath: string;
   readonly personaPath: string;
+  /** Only a newly created starter can be replaced by a first-run draft without reading an existing file. */
+  readonly createdPersonaHash?: string;
   readonly credentialsPath: string;
   readonly appsDir: string;
   readonly lang: InitLanguage;
@@ -416,6 +418,7 @@ export async function initializeInstallation(options: InitOptions): Promise<Init
   return {
     configPath,
     personaPath,
+    ...(!personaExists ? { createdPersonaHash: hash(personaTemplateText) } : {}),
     credentialsPath,
     appsDir,
     lang,

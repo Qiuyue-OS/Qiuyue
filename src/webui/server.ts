@@ -49,11 +49,13 @@ import {
   ReleaseUpdateChecker,
   buildChildProxyEnv,
   createDesktopRuntimeMeta,
+  desktopProxyController,
   detectFfmpegCached,
   resolveEffectiveProxyUrl,
   sanitizeDesktopSettings,
   sanitizeProxyUrlForDisplay,
   type DesktopRuntimeMeta,
+  type DesktopSettings,
 } from './desktop.js';
 import { ConflictError, OperatorFiles, hash, historyKinds, type HistoryKind } from './files.js';
 import { inspectConfig } from './inspect.js';
@@ -265,6 +267,7 @@ function buildAppInstancePayload(
 }
 
 export interface WebUiOptions {
+  readonly applyProxy?: (url: string | null) => void;
   readonly managed?: boolean;
   readonly desktop?: boolean;
   readonly portable?: boolean;
@@ -303,6 +306,7 @@ export class WebUi {
   readonly updateChecker: ReleaseUpdateChecker;
   private readonly startupTokenEnv?: string;
   private readonly onShutdown?: () => void;
+  private readonly applyProxy?: (url: string | null) => void;
   private routes: { method: string; pattern: RegExp; handler: Handler }[] = [];
   private inspected?: { key: string; result: ReturnType<typeof inspectConfig> };
   private page?: { html: string; csp: string };
@@ -324,6 +328,8 @@ export class WebUi {
       ...(options.systemProxyUrl !== undefined ? { systemProxyUrl: options.systemProxyUrl } : {}),
     });
     this.desktopSettings = new DesktopSettingsStore(this.desktopMeta.dataDir);
+    this.applyProxy = options.applyProxy;
+    this.applyProxy?.(this.proxyFor(this.desktopSettings.read()));
     this.updateChecker = options.updateChecker ?? new ReleaseUpdateChecker(this.desktopMeta.version);
     this.startupTokenEnv = options.tokenEnv;
     this.onShutdown = options.onShutdown;
@@ -337,7 +343,7 @@ export class WebUi {
         readDaemonPid: () => this.reader.daemon()?.pid,
         spawnEnv: () => {
           const settings = this.desktopSettings.read();
-          const effective = resolveEffectiveProxyUrl(settings, this.desktopMeta.systemProxyUrl);
+          const effective = this.proxyFor(settings);
           const built = buildChildProxyEnv(process.env, effective, this.managementTokenEnvNames());
           if (this.desktopMeta.bundledAppsDir) {
             built.env.QIUYUE_BUNDLED_APPS_DIR = this.desktopMeta.bundledAppsDir;
@@ -409,6 +415,9 @@ export class WebUi {
       models: result.models,
     };
   }
+  private proxyFor(settings: DesktopSettings) {
+    return resolveEffectiveProxyUrl(settings, this.desktopMeta.systemProxyUrl, {});
+  }
   private desktopInfoPayload() {
     const { systemProxyUrl: _hiddenSystemProxy, ...publicMeta } = this.desktopMeta;
     const settings = this.desktopSettings.read();
@@ -424,7 +433,7 @@ export class WebUi {
       effectiveProxyHasCredentials: boolean;
     } | null = null;
     if (managedOrDesktop) {
-      const effectiveRaw = resolveEffectiveProxyUrl(settings, this.desktopMeta.systemProxyUrl);
+      const effectiveRaw = this.proxyFor(settings);
       const sysSan = sanitizeProxyUrlForDisplay(this.desktopMeta.systemProxyUrl);
       const effSan = sanitizeProxyUrlForDisplay(effectiveRaw);
       proxy = {
@@ -508,7 +517,7 @@ export class WebUi {
     this.on('PUT', '/api/desktop/settings', ({ body }) => {
       if (!isPlainObject(body)) throw new HttpError(400, 'Desktop settings payload must be a JSON object.');
       const before = this.desktopSettings.read();
-      const beforeProxy = resolveEffectiveProxyUrl(before, this.desktopMeta.systemProxyUrl);
+      const beforeProxy = this.proxyFor(before);
       const next = this.desktopSettings.update({
         ...(body.proxyMode !== undefined ? { proxyMode: body.proxyMode as 'system' | 'manual' | 'direct' } : {}),
         ...(body.manualProxyUrl !== undefined ? { manualProxyUrl: body.manualProxyUrl as string } : {}),
@@ -516,10 +525,17 @@ export class WebUi {
         ...(body.closeToTrayNoticeDismissed !== undefined ? { closeToTrayNoticeDismissed: body.closeToTrayNoticeDismissed as boolean } : {}),
         preserveCredentials: body.preserveCredentials !== false,
       });
-      const afterProxy = resolveEffectiveProxyUrl(next, this.desktopMeta.systemProxyUrl);
+      const afterProxy = this.proxyFor(next);
+      const proxyChanged = before.proxyMode !== next.proxyMode || beforeProxy !== afterProxy;
+      let proxyRestartScheduled = false;
+      if (this.desktopMeta.desktop && beforeProxy !== afterProxy) {
+        this.applyProxy?.(afterProxy);
+        proxyRestartScheduled = this.managedDaemon?.restartForProxy(this.jobs) ?? false;
+      }
       return {
         ...this.desktopInfoPayload(),
-        proxyChanged: before.proxyMode !== next.proxyMode || beforeProxy !== afterProxy,
+        proxyChanged,
+        proxyRestartScheduled,
       };
     });
     this.on('GET', '/api/desktop/updates', ({ url }) => {
@@ -812,7 +828,10 @@ export class WebUi {
     this.on('GET', '/api/history/:kind/:id', ({ params }) => ({ text: this.files.version(this.kind(params[0]!), params[1]!) }));
 
     this.on('GET', '/api/persona', () => this.files.persona());
-    this.on('PUT', '/api/persona', ({ body }) => { this.files.savePersona(String(body.text ?? ''), body.hash); return this.after(); });
+    this.on('PUT', '/api/persona', ({ body }) => {
+      const savedHash = this.files.savePersona(String(body.text ?? ''), body.hash);
+      return { ...this.after(), hash: savedHash };
+    });
     this.on('GET', '/api/prompt', () => this.files.prompt());
     this.on('PUT', '/api/prompt', ({ body }) => { this.files.savePrompt(String(body.text ?? ''), body.hash); return this.after(); });
     this.on('DELETE', '/api/prompt', () => { this.files.resetPrompt(); return this.after(); });
@@ -2025,6 +2044,7 @@ export async function runWebUi(configPath: string, options: RunWebUiOptions = {}
   };
 
   app = new WebUi(configPath, token, WebUi.paths(configPath), {
+    ...(options.desktop ? { applyProxy: desktopProxyController() } : {}),
     managed: options.managed === true || options.desktop === true,
     desktop: options.desktop === true,
     portable: options.portable === true,

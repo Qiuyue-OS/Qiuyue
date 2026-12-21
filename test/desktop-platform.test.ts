@@ -15,12 +15,14 @@ import {
   resolveNpmInvocation,
 } from '../src/platform-io.js';
 import { Store } from '../src/store.js';
-import { ManagedDaemon } from '../src/webui/daemon.js';
+import { ManagedDaemon, ServiceJobs, type LiveMirror } from '../src/webui/daemon.js';
+import type { LifeReader } from '../src/webui/reader.js';
 import {
   DesktopSettingsStore,
   ReleaseUpdateChecker,
   buildChildProxyEnv,
   compareSemver,
+  desktopProxyController,
   resolveEffectiveProxyUrl,
   sanitizeProxyUrlForDisplay,
   validateProxyUrl,
@@ -145,6 +147,8 @@ test('DesktopSettingsStore restricts proxy protocols to Node 24 supported scheme
     assert.throws(() => validateProxyUrl('socks4a://127.0.0.1:1080'), /Unsupported proxy protocol/);
     assert.throws(() => validateProxyUrl('socks5h://127.0.0.1:1080'), /Unsupported proxy protocol/);
     assert.throws(() => validateProxyUrl('http://127.0.0.1:7890?secret=1'), /query parameters/);
+    assert.throws(() => store.update({ manualProxyUrl: 'http://127.0.0.1:7890/path' }), /include a path/);
+    assert.throws(() => store.update({ manualProxyUrl: 'http://user:%zz@localhost:7890' }), /percent encoding/);
     assert.throws(() => store.update({ proxyMode: 'manual', manualProxyUrl: '' }), /requires a proxy URL/);
 
     const updated = store.update({ proxyMode: 'manual', manualProxyUrl: 'http://alice:super-secret@127.0.0.1:7890/' });
@@ -383,12 +387,39 @@ test('ManagedDaemon enforces readiness, never kills unowned lease PIDs, handles 
     assert.equal(daemon.state().ActiveState, 'active');
     assert.match(readFileSync(logPath, 'utf8'), /fake daemon listening/);
 
+    const mirror = { status: undefined } as unknown as LiveMirror;
+    const reader = { activity: () => ({}) } as unknown as LifeReader;
+    const jobs = new ServiceJobs(mirror, reader, 10);
+    try {
+      const first = daemon.state().MainPID;
+      assert.equal(daemon.restartForProxy(jobs), true);
+      assert.deepEqual(jobs.job?.waitingFor, ['unknown']);
+      mirror.status = { busy: { stage: 'thinking', since: 0 } } as LiveMirror['status'];
+      await new Promise(done => setTimeout(done, 40));
+      assert.deepEqual(jobs.job?.waitingFor, ['thinking']);
+      assert.equal(daemon.state().MainPID, first);
+      assert.equal(daemon.restartForProxy(jobs), false, 'preserve an existing job');
+      mirror.status = {} as LiveMirror['status'];
+      for (let i = 0; i < 200 && jobs.job?.state !== 'done'; i++) {
+        await new Promise(done => setTimeout(done, 30));
+      }
+      assert.equal(jobs.job?.state, 'done');
+      assert.equal(daemon.state().ActiveState, 'active');
+      assert.notEqual(daemon.state().MainPID, first);
+      mirror.status = undefined;
+      const stop = jobs.start('managed', 'stop', 'require-live');
+      assert.equal(daemon.restartForProxy(jobs), false);
+      assert.equal(jobs.job, stop);
+      jobs.cancel();
+    } finally { jobs.close(); }
+
     const restartPromise = daemon.command('restart');
     await new Promise(resolve => setTimeout(resolve, 40));
     await daemon.close();
     await restartPromise.catch(() => {});
     assert.equal(daemon.state().ActiveState, 'inactive');
     assert.equal(daemon.state().MainPID, '0');
+    assert.equal(daemon.restartForProxy(jobs), false, 'a settings change never starts a stopped child');
   } finally {
     await daemon.close();
     rmSync(dir, { recursive: true, force: true });
@@ -438,6 +469,8 @@ test('ManagedDaemon rejects shared-socket conflicts and unready pre-existing dae
     readyA = true;
     await daemonA.start();
     assert.equal(daemonA.state().ActiveState, 'active');
+    assert.equal(daemonA.restartForProxy(new ServiceJobs({} as LiveMirror, {} as LifeReader)), false,
+      'proxy changes must not restart a daemon owned by another process');
 
     await assert.rejects(() => daemonB.start(), /already serving this control socket/i);
     assert.equal(daemonB.state().ActiveState, 'failed');
@@ -928,6 +961,62 @@ test('installAppPackage strips custom management token env vars from external to
   } finally {
     if (prevAlt === undefined) delete process.env.ALT_MGMT_TOKEN;
     else process.env.ALT_MGMT_TOKEN = prevAlt;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('desktop switches WebUI network routes without relaunching or starting a stopped daemon', async () => {
+  const dir = tempDir('qiuyue-proxy-');
+  const config = join(dir, 'config.json');
+  const original = { ...process.env };
+  const apply = desktopProxyController();
+  const proxy = createHttpServer();
+  const connections: string[] = [];
+  proxy.on('connect', (req, socket) => {
+    connections.push(req.url!);
+    socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
+  });
+  await new Promise<void>(done => proxy.listen(0, '127.0.0.1', done));
+  const proxyUrl = 'http://127.0.0.1:' + (proxy.address() as { port: number }).port;
+  delete process.env.NO_PROXY;
+  delete process.env.no_proxy;
+  const app = new WebUi(config, 'proxy-test', WebUi.paths(config), {
+    desktop: true, systemProxyUrl: proxyUrl, applyProxy: apply,
+  });
+  const server = await app.listen('127.0.0.1', 0);
+  const base = 'http://127.0.0.1:' + (server.address() as { port: number }).port;
+  const update = async (proxyMode: string, manualProxyUrl = '') => {
+    const res = await fetch(base + '/api/desktop/settings', {
+      method: 'PUT',
+      headers: { Authorization: 'Bearer proxy-test', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ proxyMode, manualProxyUrl, autoStartDaemon: true }),
+    });
+    assert.equal(res.status, 200);
+    assert.equal((await res.json() as any).proxyRestartScheduled, false);
+    assert.equal(app.managedDaemon?.state().ActiveState, 'inactive');
+  };
+  try {
+    await assert.rejects(fetch('https://proxy-check.invalid/', { signal: AbortSignal.timeout(3000) }));
+    assert.deepEqual(connections, ['proxy-check.invalid:443']);
+    await update('manual', 'http://127.0.0.1:1');
+    assert.equal(process.env.HTTPS_PROXY, 'http://127.0.0.1:1');
+    await update('direct');
+    assert.equal(process.env.HTTPS_PROXY, undefined);
+    await update('system');
+    assert.equal(process.env.HTTPS_PROXY, proxyUrl);
+    await assert.rejects(fetch('https://proxy-check.invalid/', { signal: AbortSignal.timeout(3000) }));
+    assert.equal(connections.length, 2, 'loopback settings requests bypass the proxy');
+  } finally {
+    apply(null);
+    for (const key of new Set([...Object.keys(process.env), ...Object.keys(original)])) {
+      if (!/^(http|https|all|no)_proxy$/i.test(key)) continue;
+      if (original[key] === undefined) delete process.env[key];
+      else process.env[key] = original[key];
+    }
+    await app.closeAsync();
+    server.closeAllConnections();
+    await new Promise<void>(done => server.close(() => done()));
+    await new Promise<void>(done => proxy.close(() => done()));
     rmSync(dir, { recursive: true, force: true });
   }
 });

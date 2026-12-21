@@ -1,4 +1,5 @@
 import { existsSync, readFileSync } from 'node:fs';
+import { setGlobalProxyFromEnv } from 'node:http';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { errorText } from '../domain.js';
@@ -111,8 +112,15 @@ export function validateProxyUrl(raw: string): string {
   if (!parsed.hostname) {
     throw new Error('Proxy URL must include a hostname.');
   }
-  if (parsed.search || parsed.hash) {
+  if (trimmed.includes('?') || trimmed.includes('#')) {
     throw new Error('Proxy URL must not include query parameters or fragments.');
+  }
+  if (parsed.pathname && parsed.pathname !== '/') throw new Error('Proxy URL must not include a path.');
+  try {
+    decodeURIComponent(parsed.username);
+    decodeURIComponent(parsed.password);
+  } catch {
+    throw new Error('Invalid percent encoding in proxy credentials.');
   }
   return parsed.href.replace(/\/$/, '');
 }
@@ -190,6 +198,8 @@ export function buildChildProxyEnv(
   const mergedNoProxy = [...new Set([...existingNoProxy, ...LOOPBACK_NO_PROXY])].join(',');
   env.NO_PROXY = mergedNoProxy;
   env.no_proxy = mergedNoProxy;
+  delete env.ALL_PROXY;
+  delete env.all_proxy;
 
   if (effectiveProxyUrl) {
     env.HTTP_PROXY = effectiveProxyUrl;
@@ -201,11 +211,25 @@ export function buildChildProxyEnv(
 
   delete env.HTTP_PROXY;
   delete env.HTTPS_PROXY;
-  delete env.ALL_PROXY;
   delete env.http_proxy;
   delete env.https_proxy;
-  delete env.all_proxy;
   return { env, useEnvProxy: false };
+}
+
+/** Installed only in the desktop WebUI process. Restoring before each switch
+ * keeps direct mode independent of every previously selected proxy. */
+export function desktopProxyController() {
+  let restore: (() => void) | undefined;
+  return (proxy: string | null) => {
+    const { env } = buildChildProxyEnv(process.env, proxy);
+    restore?.();
+    restore = proxy ? setGlobalProxyFromEnv(env) : undefined;
+    // Keep subprocesses such as bundled npm on the same route as WebUI requests.
+    for (const key of ['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY', 'http_proxy', 'https_proxy', 'all_proxy', 'no_proxy']) {
+      if (env[key] === undefined) delete process.env[key];
+      else process.env[key] = env[key];
+    }
+  };
 }
 
 export class DesktopSettingsStore {
@@ -433,10 +457,8 @@ export function createDesktopRuntimeMeta(options: {
     ? resolve(options.bundledAppsDir)
     : resolveBundledAppsDir(repoRoot) ?? null;
   const sysProxyRaw = options.systemProxyUrl ?? process.env.QIUYUE_SYSTEM_PROXY ?? null;
-  let systemProxyUrl: string | null = null;
-  if (sysProxyRaw) {
-    try { systemProxyUrl = validateProxyUrl(sysProxyRaw) || null; } catch { systemProxyUrl = null; }
-  }
+  // Capture the original system route before a manual selection updates process.env.
+  const systemProxyUrl = resolveEffectiveProxyUrl(DEFAULT_SETTINGS, sysProxyRaw);
   return {
     desktop: Boolean(options.desktop),
     managed: Boolean(options.managed || options.desktop),

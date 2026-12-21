@@ -1,6 +1,5 @@
 import { Icon } from '../icons.js';
 import {
-  applyDesktopProxySettings,
   getDesktopAutostart,
   isDesktopShell,
   openDataDir,
@@ -154,13 +153,10 @@ function DesktopEnvironmentCard({ overview, refresh }) {
         method: 'PUT',
         body: { proxyMode, manualProxyUrl: manualProxyUrl.trim(), autoStartDaemon, preserveCredentials: true },
       });
-      toast(t('Desktop settings saved.', '桌面端设置已保存。'), 'ok');
-      if (res?.proxyChanged && inShell) {
-        toast(t('Applying updated network proxy…', '正在重新应用网络代理…'), 'info');
-        await applyDesktopProxySettings();
-      } else {
-        await refresh?.();
-      }
+      toast(res.proxyRestartScheduled
+        ? t('Proxy saved. The daemon will restart when idle. See Overview for progress.', '代理已保存，常驻进程将在空闲后重启。可在总览查看进度。')
+        : t('Desktop settings saved.', '桌面端设置已保存。'), 'ok');
+      await refresh?.();
     } catch (err) {
       failed(err);
     } finally {

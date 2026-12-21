@@ -31,10 +31,6 @@ export async function openExternalUrl(url) {
   window.open(url, '_blank', 'noopener,noreferrer');
 }
 
-export async function applyDesktopProxySettings() {
-  return invokeDesktop('apply_proxy_settings');
-}
-
 export async function getDesktopAutostart() {
   const result = await invokeDesktop('get_autostart');
   return Boolean(result);
