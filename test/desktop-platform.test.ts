@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer as createHttpServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import test from 'node:test';
@@ -539,7 +540,19 @@ test('POST /api/onboarding/model prevents partial writes on config 409, schema 4
     assert.equal(readFileSync(configPath, 'utf8'), cfgBefore409);
     assert.equal(readFileSync(credPath, 'utf8'), credsBefore);
 
-    // 4. Valid save updates both files together and returns the fresh config hash + secrets.
+    // 4. Missing hash or missing secretRevision must be rejected without touching disk.
+    const noHashRes = await fetch(`${base}/api/onboarding/model`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        model: { ...example.model, id: 'changed-without-hash' },
+        secretRevision: secSnap.revision,
+      }),
+    });
+    assert.equal(noHashRes.status, 400);
+    assert.equal(readFileSync(configPath, 'utf8'), cfgBefore409);
+
+    // 5. Valid save updates both files together and returns the fresh config hash + secrets.
     const okRes = await fetch(`${base}/api/onboarding/model`, {
       method: 'POST',
       headers,
@@ -555,10 +568,178 @@ test('POST /api/onboarding/model prevents partial writes on config 409, schema 4
     assert.equal(saved.config.raw.model.baseUrl, 'https://endpoint-b.example/v1');
     assert.ok(saved.config.hash && saved.config.hash !== cfgSnap.hash);
     assert.match(readFileSync(credPath, 'utf8'), /key-for-endpoint-b/);
+
+    // 6. Blank-key reuse when another session disables the key must reject (409 on stale rev, 400 on fresh rev) without editing config.json.
+    const cfgBeforeBlank = readFileSync(configPath, 'utf8');
+    const disableRes = await fetch(`${base}/api/secrets`, {
+      method: 'PUT',
+      headers,
+      body: JSON.stringify({ name: 'CUSTOM_VISION_API_KEY', value: null, revision: saved.secrets.revision }),
+    });
+    assert.equal(disableRes.status, 200);
+    const disabledSecrets = await disableRes.json() as any;
+
+    const blankStaleRev = await fetch(`${base}/api/onboarding/model`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        model: { ...saved.config.raw.model, id: 'new-model-id' },
+        hash: saved.config.hash,
+        secretRevision: saved.secrets.revision,
+      }),
+    });
+    assert.equal(blankStaleRev.status, 409);
+    assert.equal(readFileSync(configPath, 'utf8'), cfgBeforeBlank);
+
+    const blankDisabledKey = await fetch(`${base}/api/onboarding/model`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        model: { ...saved.config.raw.model, id: 'new-model-id' },
+        hash: saved.config.hash,
+        secretRevision: disabledSecrets.revision,
+      }),
+    });
+    assert.equal(blankDisabledKey.status, 400);
+    assert.equal(readFileSync(configPath, 'utf8'), cfgBeforeBlank);
+
+    // 7. Blank-key reuse when credentials.json is corrupt must fail BEFORE mutating config.json.
+    writeFileSync(credPath, '{ broken json', 'utf8');
+    const blankCorruptCreds = await fetch(`${base}/api/onboarding/model`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        model: { ...saved.config.raw.model, id: 'corrupt-creds-id' },
+        hash: saved.config.hash,
+        secretRevision: disabledSecrets.revision,
+      }),
+    });
+    assert.ok(blankCorruptCreds.status >= 400);
+    assert.equal(readFileSync(configPath, 'utf8'), cfgBeforeBlank);
   } finally {
     await app.closeAsync();
     server.closeAllConnections();
     await new Promise<void>(resolveClose => server.close(() => resolveClose()));
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('POST /api/test/model and /api/onboarding/model block stale tabs and mismatched apiKeyEnv from sending keys to the wrong custom endpoint (R02)', async () => {
+  const dir = tempDir('qiuyue-r02-isolation-');
+  const configPath = join(dir, 'config.json');
+  writeFileSync(join(dir, 'persona.md'), 'Test persona\n');
+
+  let endpointAHits = 0;
+  const endpointAServer = createHttpServer((_req, res) => {
+    endpointAHits += 1;
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ choices: [{ message: { content: 'ok' } }] }));
+  });
+  await new Promise<void>(resolveListen => endpointAServer.listen(0, '127.0.0.1', () => resolveListen()));
+  const endpointAPort = (endpointAServer.address() as { port: number }).port;
+  const endpointAUrl = `http://127.0.0.1:${endpointAPort}/v1`;
+
+  const example = JSON.parse(readFileSync(new URL('../config.example.json', import.meta.url), 'utf8'));
+  example.personaFile = 'persona.md';
+  example.model = {
+    provider: 'custom-vision',
+    id: 'vision-a',
+    api: 'openai-completions',
+    baseUrl: endpointAUrl,
+    input: ['text', 'image'],
+    contextWindow: 128000,
+    maxTokens: 8192,
+    apiKeyEnv: 'CUSTOM_VISION_API_KEY',
+  };
+  writeFileSync(configPath, JSON.stringify(example, null, 2) + '\n');
+
+  const token = 'test-r02-token';
+  const app = new WebUi(configPath, token, WebUi.paths(configPath), { desktop: true, managed: true });
+  const server = await app.listen('127.0.0.1', 0);
+  const addr = server.address() as { port: number };
+  const base = `http://127.0.0.1:${addr.port}`;
+  const headers = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
+
+  try {
+    // Seed key for endpoint A
+    const initSec = await (await fetch(`${base}/api/secrets`, { headers })).json() as any;
+    await fetch(`${base}/api/secrets`, {
+      method: 'PUT',
+      headers,
+      body: JSON.stringify({ name: 'CUSTOM_VISION_API_KEY', value: 'key-for-a', revision: initSec.revision }),
+    });
+    // Tab 1 captures snapshot on Endpoint A
+    const tab1Cfg = await (await fetch(`${base}/api/config`, { headers })).json() as any;
+    const tab1Sec = await (await fetch(`${base}/api/secrets`, { headers })).json() as any;
+
+    // Tab 2 switches to Endpoint B with B's key and saves
+    const tab2Save = await fetch(`${base}/api/onboarding/model`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        model: { ...example.model, baseUrl: 'https://endpoint-b.example/v1' },
+        hash: tab1Cfg.hash,
+        apiKey: 'key-for-b',
+        secretRevision: tab1Sec.revision,
+      }),
+    });
+    assert.equal(tab2Save.status, 200);
+
+    // 1. Stale Tab 1 clicks Test connection for Endpoint A with blank key -> MUST get 409 and send 0 requests to A.
+    const staleTest = await fetch(`${base}/api/test/model`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        model: example.model,
+        requireVision: true,
+        configHash: tab1Cfg.hash,
+        secretRevision: tab1Sec.revision,
+      }),
+    });
+    assert.equal(staleTest.status, 409);
+    assert.equal(endpointAHits, 0, 'Endpoint A must receive ZERO requests from stale Tab 1');
+
+    // 2. Imported config using OTHER_CUSTOM_KEY for Endpoint A while CUSTOM_VISION_API_KEY holds B's key:
+    //    blank-key test and blank-key save targeting CUSTOM_VISION_API_KEY must BOTH fail with 409 and send 0 requests to A.
+    const importedRaw = {
+      ...example,
+      model: { ...example.model, baseUrl: endpointAUrl, apiKeyEnv: 'OTHER_CUSTOM_KEY' },
+    };
+    writeFileSync(configPath, JSON.stringify(importedRaw, null, 2) + '\n');
+    const freshCfg = await (await fetch(`${base}/api/config`, { headers })).json() as any;
+    const freshSec = await (await fetch(`${base}/api/secrets`, { headers })).json() as any;
+    const cfgBeforeMismatch = readFileSync(configPath, 'utf8');
+
+    const mismatchTest = await fetch(`${base}/api/test/model`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        model: { ...example.model, baseUrl: endpointAUrl, apiKeyEnv: 'CUSTOM_VISION_API_KEY' },
+        requireVision: true,
+        configHash: freshCfg.hash,
+        secretRevision: freshSec.revision,
+      }),
+    });
+    assert.equal(mismatchTest.status, 409);
+    assert.equal(endpointAHits, 0, 'Endpoint A must receive ZERO requests when apiKeyEnv mismatches saved config');
+
+    const mismatchSave = await fetch(`${base}/api/onboarding/model`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        model: { ...example.model, baseUrl: endpointAUrl, apiKeyEnv: 'CUSTOM_VISION_API_KEY' },
+        hash: freshCfg.hash,
+        secretRevision: freshSec.revision,
+      }),
+    });
+    assert.equal(mismatchSave.status, 409);
+    assert.equal(readFileSync(configPath, 'utf8'), cfgBeforeMismatch);
+  } finally {
+    await app.closeAsync();
+    server.closeAllConnections();
+    await new Promise<void>(resolveClose => server.close(() => resolveClose()));
+    endpointAServer.closeAllConnections();
+    await new Promise<void>(resolveClose => endpointAServer.close(() => resolveClose()));
     rmSync(dir, { recursive: true, force: true });
   }
 });

@@ -111,6 +111,32 @@ function isDaemonOfflineError(error: unknown): boolean {
   return DAEMON_OFFLINE_CODES.has((error as NodeJS.ErrnoException | null)?.code ?? '');
 }
 
+function normalizeModelBaseUrl(url: unknown): string {
+  const trimmed = typeof url === 'string' ? url.trim() : '';
+  if (!trimmed) return '';
+  try {
+    const parsed = new URL(trimmed);
+    const pathname = parsed.pathname.replace(/\/+$/, '');
+    return `${parsed.protocol.toLowerCase()}//${parsed.host.toLowerCase()}${pathname}`;
+  } catch {
+    return trimmed.replace(/\/+$/, '').toLowerCase();
+  }
+}
+
+function customModelMatchesSaved(savedModel: unknown, candidateModel: unknown): boolean {
+  if (!isPlainObject(savedModel) || !isPlainObject(candidateModel)) return false;
+  if (!savedModel.api || !savedModel.baseUrl) return false;
+  const savedUrl = normalizeModelBaseUrl(savedModel.baseUrl);
+  const candidateUrl = normalizeModelBaseUrl(candidateModel.baseUrl);
+  if (!savedUrl || savedUrl !== candidateUrl) return false;
+  const savedProvider = typeof savedModel.provider === 'string' ? savedModel.provider.trim() : '';
+  const candidateProvider = typeof candidateModel.provider === 'string' ? candidateModel.provider.trim() : '';
+  if (!savedProvider || savedProvider !== candidateProvider) return false;
+  const savedEnv = typeof savedModel.apiKeyEnv === 'string' ? savedModel.apiKeyEnv.trim() : '';
+  const candidateEnv = typeof candidateModel.apiKeyEnv === 'string' ? candidateModel.apiKeyEnv.trim() : '';
+  return Boolean(savedEnv) && savedEnv === candidateEnv;
+}
+
 function isHealthAppsReport(value: unknown): value is HealthAppsReport {
   return isPlainObject(value)
     && typeof value.total === 'number'
@@ -553,23 +579,33 @@ export class WebUi {
       if (!isPlainObject(body) || !isPlainObject(body.model)) {
         throw new HttpError(400, 'model configuration object is required.');
       }
-      const baseHash = typeof body.hash === 'string' ? body.hash : undefined;
+      const baseHash = typeof body.hash === 'string' && body.hash.trim() ? body.hash.trim() : undefined;
+      if (!baseHash) {
+        throw new HttpError(400, 'Reload the configuration before saving.');
+      }
       const apiKey = typeof body.apiKey === 'string' ? body.apiKey.trim() : '';
-      const secretRevision = typeof body.secretRevision === 'string' ? body.secretRevision : undefined;
+      const secretRevision = typeof body.secretRevision === 'string' && body.secretRevision.trim()
+        ? body.secretRevision.trim()
+        : undefined;
+      if (!secretRevision) {
+        throw new HttpError(400, 'Reload the credential list before saving.');
+      }
 
-      // Validate config version and full candidate config BEFORE touching either file.
+      // 1. Validate config version and full candidate config BEFORE touching either file.
       this.files.guardConfig(baseHash);
       const raw = this.files.raw();
       const nextRaw = { ...raw, model: body.model };
       const validated = this.files.check(nextRaw);
 
-      // Validate credentials revision and writability BEFORE touching either file.
-      const creds = apiKey ? this.files.credentials() : undefined;
+      // 2. Always load & validate credentials.json BEFORE writing config.json — even on the
+      // blank-key reuse path — so corrupt credentials, stale revisions, disabled keys, or
+      // mismatched custom-endpoint bindings fail cleanly without mutating config.json (R02/R05).
+      const creds = this.files.credentials();
       const keyName = validated.model.apiKeyEnv;
-      if (apiKey && creds) {
-        if (!secretRevision) {
-          throw new HttpError(400, 'Reload the credential list before saving.');
-        }
+      if (secretRevision !== creds.revision) {
+        throw new CredentialConflictError('Credentials changed since this page loaded. Reload before saving.');
+      }
+      if (apiKey) {
         const existingEntry = creds.list([keyName]).find(entry => entry.name === keyName);
         if (existingEntry?.source === 'environment') {
           throw new HttpError(400, `${keyName} is managed by the external environment; change it there and restart.`);
@@ -577,13 +613,17 @@ export class WebUi {
         if (/[\r\n\0]/.test(apiKey)) {
           throw new HttpError(400, 'A credential must be a non-empty single line.');
         }
-        if (secretRevision !== creds.revision) {
-          throw new CredentialConflictError('Credentials changed since this page loaded. Reload before saving.');
+      } else {
+        if (!creds.get(keyName)) {
+          throw new HttpError(400, `${keyName} is not set. Enter an API key before saving.`);
+        }
+        if (validated.model.api && validated.model.baseUrl && !customModelMatchesSaved(raw.model, validated.model)) {
+          throw new ConflictError('Saved custom endpoint or credential binding changed. Enter the API key for this endpoint.');
         }
       }
 
       this.files.saveConfig(nextRaw, baseHash);
-      if (apiKey && creds && secretRevision) {
+      if (apiKey) {
         const writtenHash = hash(this.files.configText());
         try {
           creds.set(keyName, apiKey, secretRevision);
@@ -1469,9 +1509,31 @@ export class WebUi {
     this.on('POST', '/api/providers/models', ({ body }) => { return remoteModels(body.provider as ProviderProfile, fetch, this.files.credentials().get).then(models => ({ models })); });
     this.on('GET', '/api/catalog', ({ url }) => catalog(url.searchParams.get('provider') ?? undefined));
     this.on('POST', '/api/test/model', ({ body }) => {
-      const baseCred = this.files.credentials().get;
       const ephemeralKey = typeof body.apiKey === 'string' && body.apiKey.trim() ? body.apiKey.trim() : undefined;
       const targetEnv = typeof body.model?.apiKeyEnv === 'string' && body.model.apiKeyEnv.trim() ? body.model.apiKeyEnv.trim() : undefined;
+      const configHash = typeof body.configHash === 'string' ? body.configHash : undefined;
+      const secretRevision = typeof body.secretRevision === 'string' ? body.secretRevision : undefined;
+
+      // When optimistic-concurrency tokens are provided (e.g. onboarding wizard reusing a saved key),
+      // reject stale tabs or mismatched custom endpoint/credential bindings BEFORE sending any outbound request (R02).
+      if (configHash !== undefined) {
+        this.files.guardConfig(configHash);
+      }
+      const creds = this.files.credentials();
+      if (secretRevision !== undefined && secretRevision !== creds.revision) {
+        throw new CredentialConflictError('Credentials changed since this page loaded. Reload before testing.');
+      }
+      if (!ephemeralKey && (configHash !== undefined || secretRevision !== undefined)) {
+        if (isPlainObject(body.model) && body.model.api && body.model.baseUrl) {
+          let raw: Record<string, any> = {};
+          try { raw = this.files.raw(); } catch { /* handled below */ }
+          if (!customModelMatchesSaved(raw.model, body.model)) {
+            throw new ConflictError('Saved custom endpoint or credential binding changed. Reload or enter the API key for this endpoint.');
+          }
+        }
+      }
+
+      const baseCred = creds.get;
       const credential = ephemeralKey && targetEnv
         ? (name: string) => (name === targetEnv ? ephemeralKey : baseCred(name))
         : baseCred;
