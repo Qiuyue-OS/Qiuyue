@@ -736,13 +736,13 @@ test('POST /api/test/model and /api/onboarding/model block stale tabs and mismat
     assert.equal(readFileSync(configPath, 'utf8'), cfgBeforeMismatch);
 
     // 3. Built-in catalog model (no `api` field) with gateway baseUrl override:
-    //    stripping baseUrl (switching to official OpenAI domain) while reusing OPENAI_API_KEY MUST return 409
-    //    without touching disk or sending requests, whereas keeping the same gateway baseUrl succeeds.
+    //    stripping baseUrl (switching to official OpenAI domain) while reusing the gateway key MUST return 409
+    //    without touching disk or sending requests, whereas keeping the same gateway baseUrl + apiKeyEnv succeeds.
     const gatewaySeedSec = await (await fetch(`${base}/api/secrets`, { headers })).json() as any;
     await fetch(`${base}/api/secrets`, {
       method: 'PUT',
       headers,
-      body: JSON.stringify({ name: 'OPENAI_API_KEY', value: 'gateway-only-openai-key', revision: gatewaySeedSec.revision }),
+      body: JSON.stringify({ name: 'TEST_GATEWAY_OPENAI_KEY', value: 'gateway-only-openai-key', revision: gatewaySeedSec.revision }),
     });
     const builtinGatewayRaw = {
       ...example,
@@ -750,7 +750,7 @@ test('POST /api/test/model and /api/onboarding/model block stale tabs and mismat
         provider: 'openai',
         id: 'gpt-4',
         baseUrl: endpointAUrl,
-        apiKeyEnv: 'OPENAI_API_KEY',
+        apiKeyEnv: 'TEST_GATEWAY_OPENAI_KEY',
       },
     };
     writeFileSync(configPath, JSON.stringify(builtinGatewayRaw, null, 2) + '\n');
@@ -762,7 +762,7 @@ test('POST /api/test/model and /api/onboarding/model block stale tabs and mismat
       method: 'POST',
       headers,
       body: JSON.stringify({
-        model: { provider: 'openai', id: 'gpt-4.1-mini', apiKeyEnv: 'OPENAI_API_KEY' },
+        model: { provider: 'openai', id: 'gpt-4.1-mini', apiKeyEnv: 'TEST_GATEWAY_OPENAI_KEY' },
         requireVision: true,
         configHash: gwCfg.hash,
         secretRevision: gwSec.revision,
@@ -774,7 +774,7 @@ test('POST /api/test/model and /api/onboarding/model block stale tabs and mismat
       method: 'POST',
       headers,
       body: JSON.stringify({
-        model: { provider: 'openai', id: 'gpt-4.1-mini', apiKeyEnv: 'OPENAI_API_KEY' },
+        model: { provider: 'openai', id: 'gpt-4.1-mini', apiKeyEnv: 'TEST_GATEWAY_OPENAI_KEY' },
         hash: gwCfg.hash,
         secretRevision: gwSec.revision,
       }),
@@ -786,7 +786,7 @@ test('POST /api/test/model and /api/onboarding/model block stale tabs and mismat
       method: 'POST',
       headers,
       body: JSON.stringify({
-        model: { provider: 'openai', id: 'gpt-4.1-mini', baseUrl: endpointAUrl, apiKeyEnv: 'OPENAI_API_KEY' },
+        model: { provider: 'openai', id: 'gpt-4.1-mini', baseUrl: endpointAUrl, apiKeyEnv: 'TEST_GATEWAY_OPENAI_KEY' },
         hash: gwCfg.hash,
         secretRevision: gwSec.revision,
       }),
@@ -795,6 +795,45 @@ test('POST /api/test/model and /api/onboarding/model block stale tabs and mismat
     const savedGw = await preservedGwSave.json() as any;
     assert.equal(savedGw.config.raw.model.id, 'gpt-4.1-mini');
     assert.equal(savedGw.config.raw.model.baseUrl, endpointAUrl);
+    assert.equal(savedGw.config.raw.model.apiKeyEnv, 'TEST_GATEWAY_OPENAI_KEY');
+
+    // 4. Switching away to Google (saving), then returning to official OpenAI with blank key MUST return 409
+    //    because TEST_GATEWAY_OPENAI_KEY was bound to gateway A, not official OpenAI.
+    const switchToGoogle = await fetch(`${base}/api/onboarding/model`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        model: { provider: 'google', id: 'gemini-2.5-flash', apiKeyEnv: 'TEST_GOOGLE_KEY' },
+        hash: savedGw.config.hash,
+        apiKey: 'google-test-key',
+        secretRevision: savedGw.secrets.revision,
+      }),
+    });
+    assert.equal(switchToGoogle.status, 200, await switchToGoogle.clone().text());
+    const googleSaved = await switchToGoogle.json() as any;
+
+    const roundtripOfficialTest = await fetch(`${base}/api/test/model`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        model: { provider: 'openai', id: 'gpt-4.1-mini', apiKeyEnv: 'TEST_GATEWAY_OPENAI_KEY' },
+        requireVision: true,
+        configHash: googleSaved.config.hash,
+        secretRevision: googleSaved.secrets.revision,
+      }),
+    });
+    assert.equal(roundtripOfficialTest.status, 409);
+
+    const roundtripOfficialSave = await fetch(`${base}/api/onboarding/model`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        model: { provider: 'openai', id: 'gpt-4.1-mini', apiKeyEnv: 'TEST_GATEWAY_OPENAI_KEY' },
+        hash: googleSaved.config.hash,
+        secretRevision: googleSaved.secrets.revision,
+      }),
+    });
+    assert.equal(roundtripOfficialSave.status, 409);
   } finally {
     await app.closeAsync();
     server.closeAllConnections();

@@ -135,14 +135,18 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
   const [personaSnap, setPersonaSnap] = useState(null);
   const [secretsSnap, setSecretsSnap] = useState(null);
 
-  // Step 2: vision model & credentials
+  // Step 2: vision model & credentials (all effective target fields live in visible draft state)
   const [presetId, setPresetId] = useState('google');
   const [catalogModels, setCatalogModels] = useState([]);
   const [modelId, setModelId] = useState('gemini-2.5-flash');
+  const [builtinBaseUrl, setBuiltinBaseUrl] = useState('');
   const [customBaseUrl, setCustomBaseUrl] = useState('https://dashscope.aliyuncs.com/compatible-mode/v1');
   const [customProviderName, setCustomProviderName] = useState('custom-vision');
+  const [activeApiKeyEnv, setActiveApiKeyEnv] = useState('GEMINI_API_KEY');
   const [apiKey, setApiKey] = useState('');
   const [testResult, setTestResult] = useState(null);
+  const [modelSnapshotsLoaded, setModelSnapshotsLoaded] = useState(() => !overview?.onboarding?.configExists);
+  const [snapshotLoadError, setSnapshotLoadError] = useState('');
 
   // Proxy helper inside Step 2 (reads sanitized display fields only)
   const desktopProxy = overview?.desktop?.proxy;
@@ -185,62 +189,71 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
     ? configSnap.raw.model
     : null;
 
-  const savedCustomBaseUrl = useMemo(() => {
-    if (!savedModel?.api || !savedModel?.baseUrl) return '';
-    return normalizeBaseUrl(savedModel.baseUrl);
-  }, [savedModel]);
+  const effectiveProvider = preset.custom ? (customProviderName.trim() || 'custom-vision') : preset.provider;
+  const effectiveBaseUrl = preset.custom ? normalizeBaseUrl(customBaseUrl) : normalizeBaseUrl(builtinBaseUrl);
+  const effectiveApi = preset.custom ? 'openai-completions' : '';
+  const hasSavedEnvKey = Boolean(savedKeyMap.get(activeApiKeyEnv));
 
-  const savedCustomProvider = useMemo(() => {
-    if (!savedModel?.api) return '';
-    return String(savedModel.provider ?? '').trim();
-  }, [savedModel]);
-
-  const savedCustomApiKeyEnv = useMemo(() => {
-    if (!savedModel?.api) return '';
-    return String(savedModel.apiKeyEnv ?? '').trim();
-  }, [savedModel]);
-
-  // Preserve an existing built-in catalog model's gateway baseUrl override when staying on the same provider (R02).
-  const preservedBuiltinBaseUrl = useMemo(() => {
-    if (preset.custom || !savedModel || savedModel.api || !savedModel.baseUrl) return '';
-    return savedModel.provider === preset.provider ? String(savedModel.baseUrl).trim() : '';
-  }, [preset.custom, preset.provider, savedModel]);
-
-  const hasSavedEnvKey = Boolean(savedKeyMap.get(preset.apiKeyEnv));
-  // Never reuse a saved key when the target endpoint, provider, or apiKeyEnv binding changed (R02).
-  const targetMatchesSavedCredential = preset.custom
-    ? (
-      Boolean(savedCustomBaseUrl)
-      && normalizeBaseUrl(customBaseUrl) === savedCustomBaseUrl
-      && (customProviderName.trim() || 'custom-vision') === (savedCustomProvider || 'custom-vision')
-      && savedCustomApiKeyEnv === preset.apiKeyEnv
-    )
-    : !(
-      savedModel
-      && String(savedModel.apiKeyEnv ?? '').trim() === preset.apiKeyEnv
-      && !preservedBuiltinBaseUrl
-      && (Boolean(savedModel.api) || Boolean(savedModel.baseUrl) || (Boolean(savedModel.provider) && savedModel.provider !== preset.provider))
-    );
+  // Blank-key reuse is ONLY permitted when the saved model on disk is already bound to this
+  // exact (provider, baseUrl, api, apiKeyEnv) target — matching the server's exact invariant (R02).
+  const targetMatchesSavedCredential = Boolean(
+    savedModel
+    && String(savedModel.provider ?? '').trim() === effectiveProvider
+    && String(savedModel.apiKeyEnv ?? '').trim() === activeApiKeyEnv
+    && String(savedModel.api ?? '').trim() === effectiveApi
+    && normalizeBaseUrl(savedModel.baseUrl) === effectiveBaseUrl,
+  );
   const currentKeySaved = hasSavedEnvKey && targetMatchesSavedCredential;
+  const step2WaitingForSnapshots = Boolean(overview?.onboarding?.configExists) && !modelSnapshotsLoaded;
+  const step2Locked = busy === 'test' || busy === 'save-model' || step2WaitingForSnapshots;
 
   useEffect(() => {
     setLang(lang);
   }, [lang]);
 
-  const loadModelSnapshots = async () => {
-    const [cfg, secrets] = await Promise.all([
-      api('/api/config').catch(() => null),
-      api('/api/secrets').catch(() => null),
-    ]);
-    if (cfg) setConfigSnap(cfg);
-    if (secrets) {
+  const hydrateDraftFromModel = m => {
+    if (!m || typeof m !== 'object') return;
+    const savedEnv = typeof m.apiKeyEnv === 'string' && m.apiKeyEnv.trim() ? m.apiKeyEnv.trim() : '';
+    if (m.api && m.baseUrl) {
+      setPresetId('custom');
+      setBuiltinBaseUrl('');
+      setCustomBaseUrl(String(m.baseUrl));
+      if (m.provider) setCustomProviderName(String(m.provider));
+      setActiveApiKeyEnv(savedEnv || 'CUSTOM_VISION_API_KEY');
+      if (m.id && !String(m.id).startsWith('REPLACE_WITH_')) setModelId(String(m.id));
+    } else {
+      const matched = VISION_PRESETS.find(item => !item.custom && item.provider === m.provider);
+      if (matched) {
+        setPresetId(matched.id);
+        setBuiltinBaseUrl(typeof m.baseUrl === 'string' && m.baseUrl.trim() ? m.baseUrl.trim() : '');
+        setActiveApiKeyEnv(savedEnv || matched.apiKeyEnv);
+        if (m.id && !String(m.id).startsWith('REPLACE_WITH_')) setModelId(String(m.id));
+      }
+    }
+  };
+
+  const loadModelSnapshots = async ({ hydrate = false } = {}) => {
+    setSnapshotLoadError('');
+    try {
+      const [cfg, secrets] = await Promise.all([
+        api('/api/config'),
+        api('/api/secrets'),
+      ]);
+      setConfigSnap(cfg);
       setSecretsSnap(secrets);
-      // If credentials rotated in another session, invalidate any prior saved-key test verification (R07).
+      if (hydrate && !modelActivityRef.current) {
+        hydrateDraftFromModel(cfg?.raw?.model);
+      }
+      setModelSnapshotsLoaded(true);
+      // If credentials rotated in another session, invalidate any prior verified badge (R07).
       setTestResult(prev => (
         prev && prev.secretRevision != null && prev.secretRevision !== secrets.revision ? null : prev
       ));
+      return { cfg, secrets };
+    } catch (err) {
+      setSnapshotLoadError(err?.message ?? String(err));
+      return { cfg: null, secrets: null };
     }
-    return { cfg, secrets };
   };
 
   const loadSnapshots = async () => {
@@ -252,29 +265,16 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
     return { cfg, secrets, persona };
   };
 
+  const retryLoadModelSnapshots = () => {
+    void loadModelSnapshots({ hydrate: draftSeqRef.current === 0 });
+  };
+
   useEffect(() => {
     if (!overview?.onboarding?.configExists) return;
-    const mountSeq = draftSeqRef.current;
-    // Load model/credentials independently of persona so a slow persona fetch cannot delay hydration,
-    // and never overwrite the form if the user already started editing or testing (R07).
+    // Load model/credentials independently of persona so a slow persona fetch cannot delay hydration;
+    // Step 2 stays locked until initial model/secrets load and draft hydration complete together.
     void api('/api/persona').then(persona => { if (persona) setPersonaSnap(persona); }).catch(() => {});
-    void loadModelSnapshots().then(({ cfg }) => {
-      if (draftSeqRef.current !== mountSeq || modelActivityRef.current) return;
-      const m = cfg?.raw?.model;
-      if (!m || typeof m !== 'object') return;
-      if (m.api && m.baseUrl) {
-        setPresetId('custom');
-        setCustomBaseUrl(String(m.baseUrl));
-        if (m.provider) setCustomProviderName(String(m.provider));
-        if (m.id && !String(m.id).startsWith('REPLACE_WITH_')) setModelId(String(m.id));
-      } else {
-        const matched = VISION_PRESETS.find(item => !item.custom && item.provider === m.provider);
-        if (matched) {
-          setPresetId(matched.id);
-          if (m.id && !String(m.id).startsWith('REPLACE_WITH_')) setModelId(String(m.id));
-        }
-      }
-    });
+    void loadModelSnapshots({ hydrate: draftSeqRef.current === 0 });
   }, [overview?.onboarding?.configExists]);
 
   useEffect(() => {
@@ -311,11 +311,14 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
   };
 
   const handleSelectPreset = nextId => {
-    if (busy === 'test' || busy === 'save-model') return;
+    if (step2Locked) return;
     const next = VISION_PRESETS.find(item => item.id === nextId);
     if (!next) return;
     setPresetId(next.id);
     setModelId(next.defaultModel);
+    // Explicitly clear any preserved gateway URL and reset to the chosen preset's standard credential name.
+    setBuiltinBaseUrl('');
+    setActiveApiKeyEnv(next.apiKeyEnv);
     if (next.baseUrl) setCustomBaseUrl(next.baseUrl);
     // Clear transient key & prior test result so one provider's key is never sent to another.
     setApiKey('');
@@ -324,6 +327,7 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
 
   const handleCustomBaseUrlInput = value => {
     setCustomBaseUrl(value);
+    setActiveApiKeyEnv(preset.apiKeyEnv);
     setApiKey('');
     bumpDraft();
   };
@@ -370,15 +374,13 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
         input: ['text', 'image'],
         contextWindow: preserved.contextWindow ?? 128000,
         maxTokens: preserved.maxTokens ?? 8192,
-        apiKeyEnv: preset.apiKeyEnv,
+        apiKeyEnv: activeApiKeyEnv,
       };
     }
     // Strip custom-model-only capabilities & provider-specific overrides so switching
-    // from a custom model (e.g. with `reasoning: false`) to a built-in catalog model always validates cleanly (R06),
-    // while preserving an existing gateway baseUrl override when upgrading within the same built-in provider (R02).
-    const keepBuiltinBaseUrl = !preserved.api && preserved.provider === preset.provider && typeof preserved.baseUrl === 'string' && preserved.baseUrl.trim()
-      ? preserved.baseUrl.trim()
-      : undefined;
+    // from a custom model (e.g. with `reasoning: false`) to a built-in catalog model always validates cleanly (R06).
+    // Only keep a gateway baseUrl when it is explicitly in the visible draft state (`builtinBaseUrl`).
+    const visibleGatewayUrl = builtinBaseUrl.trim();
     delete preserved.api;
     delete preserved.baseUrl;
     delete preserved.input;
@@ -393,8 +395,8 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
       ...preserved,
       provider: preset.provider,
       id: trimmedId,
-      ...(keepBuiltinBaseUrl ? { baseUrl: keepBuiltinBaseUrl } : {}),
-      apiKeyEnv: preset.apiKeyEnv,
+      ...(visibleGatewayUrl ? { baseUrl: visibleGatewayUrl } : {}),
+      apiKeyEnv: activeApiKeyEnv,
     };
   };
 
@@ -524,6 +526,13 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
       });
       if (saved?.config) setConfigSnap(saved.config);
       if (saved?.secrets) setSecretsSnap(saved.secrets);
+      // Bind any inline-key verification on this draft to the newly saved credential revision so
+      // subsequent external credential rotations automatically invalidate the verified badge (R07).
+      setTestResult(prev => (
+        prev && prev.ok && prev.seq === draftSeqRef.current
+          ? { ...prev, secretRevision: saved?.secrets?.revision ?? prev.secretRevision }
+          : prev
+      ));
       if (trimmedKey) setApiKey('');
       await refresh?.();
       setStep(3);
@@ -656,9 +665,17 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
         <h1>${t('Connect a vision-capable model', '连接支持视觉的模型')}</h1>
         <p class="muted">${t('Qiuyue OS requires a model that supports image input so your digital life can see photos, stickers, and its own drawings.', '秋月 OS 需要支持图片输入的模型，这样数字生命才能看懂照片、表情包和自己画的画。')}</p>
 
+        ${step2WaitingForSnapshots ? html`
+          <p class=${`note small ${snapshotLoadError ? 'error' : 'info'}`} style="margin:0 0 12px">
+            ${snapshotLoadError
+              ? html`${t('Failed to load existing model settings:', '加载当前模型配置失败：')} ${snapshotLoadError} <button type="button" class="link small" onClick=${retryLoadModelSnapshots}>${t('Retry', '重试')}</button>`
+              : t('Loading current model and credential settings…', '正在加载当前模型与凭据配置…')}
+          </p>
+        ` : null}
+
         <div class="preset-grid">
           ${VISION_PRESETS.map(item => html`
-            <button key=${item.id} type="button" disabled=${busy === 'test' || busy === 'save-model'} class=${`preset-tile ${presetId === item.id ? 'is-selected' : ''}`} onClick=${() => handleSelectPreset(item.id)}>
+            <button key=${item.id} type="button" disabled=${step2Locked} class=${`preset-tile ${presetId === item.id ? 'is-selected' : ''}`} onClick=${() => handleSelectPreset(item.id)}>
               <strong>${t(item.labelEn, item.labelZh)}</strong>
               <span class="small muted">${t(item.hintEn, item.hintZh)}</span>
             </button>
@@ -669,36 +686,36 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
           ${preset.custom ? html`
             <div class="wizard-field">
               <label for="wizard-base-url">${t('API Base URL', '接口地址（Base URL）')}</label>
-              <input id="wizard-base-url" type="url" disabled=${busy === 'test' || busy === 'save-model'} value=${customBaseUrl} onInput=${e => handleCustomBaseUrlInput(e.currentTarget.value)} placeholder="https://api.example.com/v1" />
+              <input id="wizard-base-url" type="url" disabled=${step2Locked} value=${customBaseUrl} onInput=${e => handleCustomBaseUrlInput(e.currentTarget.value)} placeholder="https://api.example.com/v1" />
             </div>
             <div class="wizard-field">
               <label for="wizard-provider-name">${t('Provider label', '服务商标识')}</label>
-              <input id="wizard-provider-name" type="text" disabled=${busy === 'test' || busy === 'save-model'} value=${customProviderName} onInput=${e => handleCustomProviderInput(e.currentTarget.value)} placeholder="custom-vision" />
+              <input id="wizard-provider-name" type="text" disabled=${step2Locked} value=${customProviderName} onInput=${e => handleCustomProviderInput(e.currentTarget.value)} placeholder="custom-vision" />
             </div>
           ` : null}
 
           <div class="wizard-field">
             <label for="wizard-model-id">${t('Vision model ID', '视觉模型 ID')}</label>
             ${!preset.custom && catalogModels.length > 0 ? html`
-              <select id="wizard-model-id" disabled=${busy === 'test' || busy === 'save-model'} value=${modelId} onChange=${e => handleModelIdChange(e.currentTarget.value)}>
+              <select id="wizard-model-id" disabled=${step2Locked} value=${modelId} onChange=${e => handleModelIdChange(e.currentTarget.value)}>
                 ${catalogModels.map(item => html`<option key=${item.id} value=${item.id}>${item.id}${item.reasoning ? ' · reasoning' : ''}</option>`)}
               </select>
             ` : html`
-              <input id="wizard-model-id" type="text" disabled=${busy === 'test' || busy === 'save-model'} value=${modelId} onInput=${e => handleModelIdChange(e.currentTarget.value)} placeholder=${preset.defaultModel} />
+              <input id="wizard-model-id" type="text" disabled=${step2Locked} value=${modelId} onInput=${e => handleModelIdChange(e.currentTarget.value)} placeholder=${preset.defaultModel} />
             `}
           </div>
 
           <div class="wizard-field">
             <label for="wizard-api-key">
-              ${t('API key', 'API 密钥')} <span class="mono small muted">(${preset.apiKeyEnv})</span>
+              ${t('API key', 'API 密钥')} <span class="mono small muted">(${activeApiKeyEnv})</span>
               ${currentKeySaved ? html` <${Badge} kind="ok">${t('Saved', '已保存')}<//>` : null}
             </label>
-            <input id="wizard-api-key" type="password" autocomplete="off" spellcheck="false" disabled=${busy === 'test' || busy === 'save-model'} value=${apiKey} onInput=${e => handleApiKeyInput(e.currentTarget.value)} placeholder=${currentKeySaved ? t('Leave blank to keep existing key', '留空保持已保存的密钥不变') : preset.keyPlaceholder} />
+            <input id="wizard-api-key" type="password" autocomplete="off" spellcheck="false" disabled=${step2Locked} value=${apiKey} onInput=${e => handleApiKeyInput(e.currentTarget.value)} placeholder=${currentKeySaved ? t('Leave blank to keep existing key', '留空保持已保存的密钥不变') : preset.keyPlaceholder} />
             <div class="small muted">
               ${hasSavedEnvKey && !targetMatchesSavedCredential
-                ? t('Endpoint changed — enter the API key for this endpoint (previous endpoint key will not be reused).', '接口地址或服务商已变更，请填写新接口的 API 密钥（不会自动复用旧地址的密钥）。')
-                : preservedBuiltinBaseUrl
-                  ? t(`Keeping existing gateway URL: ${preservedBuiltinBaseUrl}`, `已保留当前网关地址：${preservedBuiltinBaseUrl}`)
+                ? t('Endpoint or provider changed — enter the API key for this endpoint (existing key will not be reused).', '接口地址或服务商已变更，请填写新接口的 API 密钥（不会自动复用旧密钥）。')
+                : (!preset.custom && builtinBaseUrl)
+                  ? t(`Keeping existing gateway URL: ${builtinBaseUrl}`, `已保留当前网关地址：${builtinBaseUrl}`)
                   : t('Stored locally in credentials.json with restricted permissions; never included in backups.', '以受限权限本地保存在 credentials.json 中，绝不会被打包进备份快照。')}
             </div>
           </div>
@@ -738,10 +755,10 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
         <div class="wizard-foot">
           <button type="button" class="ghost" disabled=${Boolean(busy)} onClick=${() => { setError(''); setStep(1); }}>← ${t('Back', '上一步')}</button>
           <div class="row wrap" style="gap:8px">
-            <button type="button" class="ghost" disabled=${Boolean(busy)} onClick=${handleTestModel}>
+            <button type="button" class="ghost" disabled=${Boolean(busy) || step2WaitingForSnapshots} onClick=${handleTestModel}>
               ${busy === 'test' ? t('Testing…', '正在测试连接…') : t('Test connection', '测试连接')}
             </button>
-            <button type="button" class="primary" disabled=${Boolean(busy)} onClick=${handleStep2Next}>
+            <button type="button" class="primary" disabled=${Boolean(busy) || step2WaitingForSnapshots} onClick=${handleStep2Next}>
               ${busy === 'save-model' ? t('Saving…', '保存中…') : t('Save & continue →', '保存并继续 →')}
             </button>
           </div>
@@ -768,7 +785,7 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
         </div>
 
         <div class="wizard-foot">
-          <button type="button" class="ghost" disabled=${Boolean(busy)} onClick=${() => { setError(''); setStep(2); }}>← ${t('Back', '上一步')}</button>
+          <button type="button" class="ghost" disabled=${Boolean(busy)} onClick=${() => { setError(''); void loadModelSnapshots(); setStep(2); }}>← ${t('Back', '上一步')}</button>
           <button type="button" class="primary" disabled=${Boolean(busy)} onClick=${handleWakeAndChat}>
             <${Icon} name="chat" />
             ${busy === 'wake' ? t('Waking up…', '正在唤醒…') : t('Wake up & start chatting', '唤醒 TA 并开始对话')}

@@ -124,39 +124,17 @@ function normalizeModelBaseUrl(url: unknown): string {
 }
 
 function modelTargetAllowsCredentialReuse(savedModel: unknown, candidateModel: unknown): boolean {
-  if (!isPlainObject(candidateModel)) return false;
-  const candidateUrl = normalizeModelBaseUrl(candidateModel.baseUrl);
+  if (!isPlainObject(savedModel) || !isPlainObject(candidateModel)) return false;
+  const savedProvider = typeof savedModel.provider === 'string' ? savedModel.provider.trim() : '';
   const candidateProvider = typeof candidateModel.provider === 'string' ? candidateModel.provider.trim() : '';
+  const savedEnv = typeof savedModel.apiKeyEnv === 'string' ? savedModel.apiKeyEnv.trim() : '';
   const candidateEnv = typeof candidateModel.apiKeyEnv === 'string' ? candidateModel.apiKeyEnv.trim() : '';
-  const candidateIsCustom = Boolean(candidateModel.api || candidateUrl);
-
-  const savedObj = isPlainObject(savedModel) ? savedModel : undefined;
-  const savedUrl = normalizeModelBaseUrl(savedObj?.baseUrl);
-  const savedProvider = typeof savedObj?.provider === 'string' ? savedObj.provider.trim() : '';
-  const savedEnv = typeof savedObj?.apiKeyEnv === 'string' ? savedObj.apiKeyEnv.trim() : '';
-
-  // Any model with a custom API or custom baseUrl override may only reuse a saved credential
-  // when the saved model on disk already binds the exact same baseUrl, provider, and apiKeyEnv.
-  if (candidateIsCustom) {
-    return Boolean(
-      savedObj
-      && savedUrl
-      && savedUrl === candidateUrl
-      && savedProvider
-      && savedProvider === candidateProvider
-      && savedEnv
-      && savedEnv === candidateEnv,
-    );
-  }
-
-  // Built-in catalog models without a baseUrl override must not silently reuse a credential
-  // currently bound on disk to a custom gateway baseUrl, custom API, or different provider.
-  if (savedObj && savedEnv && savedEnv === candidateEnv) {
-    if (savedUrl || savedObj.api) return false;
-    if (savedProvider && savedProvider !== candidateProvider) return false;
-  }
-
-  return true;
+  if (!savedProvider || savedProvider !== candidateProvider) return false;
+  if (!savedEnv || savedEnv !== candidateEnv) return false;
+  const savedApi = typeof savedModel.api === 'string' ? savedModel.api.trim() : '';
+  const candidateApi = typeof candidateModel.api === 'string' ? candidateModel.api.trim() : '';
+  if (savedApi !== candidateApi) return false;
+  return normalizeModelBaseUrl(savedModel.baseUrl) === normalizeModelBaseUrl(candidateModel.baseUrl);
 }
 
 function isHealthAppsReport(value: unknown): value is HealthAppsReport {
