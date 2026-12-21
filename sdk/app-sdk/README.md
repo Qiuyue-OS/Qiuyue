@@ -1,0 +1,56 @@
+# `qiuyue-app-sdk`
+
+App SDK v3 (`apiVersion: 3`) TypeScript types and zero-dependency stateless runtime helpers for building **Qiuyue OS** Apps.
+
+## Install
+
+```bash
+npm install qiuyue-app-sdk
+```
+
+Keep `qiuyue-app-sdk` in `dependencies` when distributing a source-installable Qiuyue OS App (for example via `qiuyue apps install git+https://...`). It has **zero** transitive npm dependencies and uses only Node.js built-in modules (`node:crypto`).
+
+## Quick Example
+
+```ts
+import { defineApp } from 'qiuyue-app-sdk';
+
+export default defineApp({
+  id: 'hello-world',
+  apiVersion: 3,
+  name: 'Hello World',
+  version: '0.1.0',
+  category: 'utility',
+  setup(ctx) {
+    ctx.tool({
+      name: 'say_hello',
+      description: 'Return a friendly greeting.',
+      readOnly: true,
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          name: { type: 'string', description: 'Person to greet.' },
+        },
+        required: ['name'],
+      },
+      execute(args) {
+        return { greeting: `Hello, ${String(args.name)}!` };
+      },
+    });
+  },
+});
+```
+
+## Exports
+
+- **App authoring:** `defineApp`, `AppDefinition`, `AppManifest`, `AppContext`, `AppTool`, `AppCall`, `AppNativeCatalog`, `AppCapabilityHandler`, `AppQuota`, `AppDeclarativeView`, `AppDeclarativeViewData`, `AppDeclarativeViewItem`
+- **Action outcome errors (ADR-0008):** `ActionNotDispatchedError`, `NativeApiError`, `isActionNotDispatched`, `isNativeApiError`, `definitelyFailed`, `nativeErrorResult`
+- **Canonical identity (ADR-0001):** `conversationRef`, `parseConversationRef`, `requireConversationRef`, `personRef`, `parsePersonRef`, `validateSource`
+- **Catalog & permissions:** `formatAppToolName`, `permitsOperation`, `validateAppCatalog`, `sanitizeToolSchema`
+- **Chat records & display:** `recordClock`, `recordDay`, `recordOffset`, `recordDetails`, `clipRecordText`, `emojiLabel`, `actionOperation`, `displayImageUrl`, `displayTextParts`, `sanitizeDisplayMessage`, `eventRef`, `digest`
+- **Semantic vector helpers:** `unit`, `closestLine`, `Line`, `SemanticSource`
+
+## License
+
+MIT
