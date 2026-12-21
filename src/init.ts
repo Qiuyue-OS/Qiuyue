@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { chmodSync, existsSync, linkSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { validInstanceId } from './app-manifest.js';
 import { installAppPackage } from './app-pkg.js';
 import type { AppRegistry } from './app-registry.js';
 import { createConfigAppRegistry, loadConfig } from './config.js';
@@ -15,7 +16,6 @@ export const DEFAULT_MODEL_PLACEHOLDER = 'REPLACE_WITH_A_VISION_MODEL_FROM_MODEL
 
 const DEFAULT_REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const DEFAULT_ZH_IDENTITY_NAME = '林澄';
-const INSTANCE_ID_RE = /^[a-z][a-z0-9_-]{0,63}$/;
 
 export type InitLanguage = 'en' | 'zh';
 
@@ -146,11 +146,12 @@ export function summarizeLocalChatInstances(
   registry?: AppRegistry,
 ): LocalChatInstanceSummary[] {
   if (!isPlainObject(rawApps)) return [];
+  const multiInstance = registry?.get(DEFAULT_LOCAL_CHAT_APP_ID)?.traits.multiInstance ?? true;
   const defaults = defaultLocalChatSettings(registry);
   const result: LocalChatInstanceSummary[] = [];
   for (const [instanceId, rawEntry] of Object.entries(rawApps)) {
     if (typeof rawEntry === 'boolean') {
-      if (instanceId !== DEFAULT_LOCAL_CHAT_APP_ID) continue;
+      if (multiInstance || instanceId !== DEFAULT_LOCAL_CHAT_APP_ID) continue;
       result.push({
         instanceId,
         enabled: rawEntry,
@@ -165,6 +166,7 @@ export function summarizeLocalChatInstances(
       ? rawEntry.app.trim()
       : instanceId;
     if (appId !== DEFAULT_LOCAL_CHAT_APP_ID) continue;
+    if (!validInstanceId(instanceId, DEFAULT_LOCAL_CHAT_APP_ID, multiInstance)) continue;
     const enabled = typeof rawEntry.enabled === 'boolean' ? rawEntry.enabled : true;
     const accountId = typeof rawEntry.accountId === 'string' && rawEntry.accountId.trim()
       ? rawEntry.accountId.trim()
@@ -191,12 +193,12 @@ function buildDefaultLocalChatEntry(accountId = DEFAULT_LOCAL_CHAT_ACCOUNT_ID): 
 }
 
 function pickLocalChatInstanceId(rawApps: Record<string, unknown>): string {
-  if (!Object.hasOwn(rawApps, DEFAULT_LOCAL_CHAT_INSTANCE_ID)) {
+  if (validInstanceId(DEFAULT_LOCAL_CHAT_INSTANCE_ID, DEFAULT_LOCAL_CHAT_APP_ID, true) && !Object.hasOwn(rawApps, DEFAULT_LOCAL_CHAT_INSTANCE_ID)) {
     return DEFAULT_LOCAL_CHAT_INSTANCE_ID;
   }
   for (let i = 2; i < 100; i++) {
     const candidate = `${DEFAULT_LOCAL_CHAT_INSTANCE_ID}_${i}`;
-    if (INSTANCE_ID_RE.test(candidate) && !Object.hasOwn(rawApps, candidate)) {
+    if (validInstanceId(candidate, DEFAULT_LOCAL_CHAT_APP_ID, true) && !Object.hasOwn(rawApps, candidate)) {
       return candidate;
     }
   }
@@ -455,6 +457,7 @@ export async function ensureLocalChatSetup(options: EnsureLocalChatOptions): Pro
   const installApp: LocalChatInstallFn = options.installApp ?? ((source, opts) => installAppPackage(source, opts));
 
   const { installedNow, registry } = await ensureLocalChatInstalled(appsDir, repoRoot, installApp);
+  const multiInstance = registry.get(DEFAULT_LOCAL_CHAT_APP_ID)?.traits.multiInstance ?? true;
   const currentApps: Record<string, unknown> = isPlainObject(raw.apps) ? { ...raw.apps } : {};
   const existingInstances = summarizeLocalChatInstances(currentApps, registry);
 
@@ -484,6 +487,9 @@ export async function ensureLocalChatSetup(options: EnsureLocalChatOptions): Pro
       ? { ...prev, app: DEFAULT_LOCAL_CHAT_APP_ID, enabled: true, accountId: targetAccountId }
       : buildDefaultLocalChatEntry(targetAccountId);
   } else {
+    if (multiInstance && typeof currentApps[DEFAULT_LOCAL_CHAT_APP_ID] === 'boolean') {
+      delete currentApps[DEFAULT_LOCAL_CHAT_APP_ID];
+    }
     targetId = pickLocalChatInstanceId(currentApps);
     currentApps[targetId] = buildDefaultLocalChatEntry(targetAccountId);
   }

@@ -4,9 +4,13 @@ import type { Memory } from './domain.js';
 import { safeSlice, sanitizeUnicode, snippetAround } from './recall-rerank.js';
 import { recordDay } from './record-format.js';
 
-const kinds: Record<Memory['kind'], string> = {
+const kindsZh: Record<Memory['kind'], string> = {
   experience: '经历', note: '我的日记', fiction: '虚构', understanding: '理解',
   impression: '人物印象', habit: '个人习惯', practice: '惯例',
+};
+const kindsEn: Record<Memory['kind'], string> = {
+  experience: 'experience', note: 'diary note', fiction: 'fiction', understanding: 'understanding',
+  impression: 'impression', habit: 'personal habit', practice: 'practice',
 };
 
 /** Only locally constructed messages may be written to the recall trace. */
@@ -34,17 +38,23 @@ function orderOf(payload: unknown, count: number, api: SearchRerankApi): number[
 export function createSearchReranker(config: Config, credential: CredentialReader, request: typeof fetch = fetch): SearchReranker | undefined {
   const settings = config.embedding.searchRerank;
   if (!config.embedding.enabled || !settings?.enabled) return undefined;
+  const zh = config.uiLanguage === 'zh';
+  const kinds = zh ? kindsZh : kindsEn;
+  const peopleSep = zh ? '、' : ', ';
   return async (query, candidates, signal) => {
     const key = credential(settings.apiKeyEnv);
     if (!key) throw new SearchRerankError('Missing search rerank credential.');
     const documents = candidates.map(({ memory, people }) => {
       const text = memory.content.length <= 600 ? memory.content : memory.matchedLine ?? snippetAround(memory.content, query, 600);
       return sanitizeUnicode([
-        recordDay(memory.createdAt, config.timeZone), kinds[memory.fictional ? 'fiction' : memory.kind], safeSlice(people.join('、'), 100),
+        recordDay(memory.createdAt, config.timeZone), kinds[memory.fictional ? 'fiction' : memory.kind], safeSlice(people.join(peopleSep), 100),
         memory.title, memory.description, safeSlice(text, 600),
       ].filter(Boolean).join(' | '));
     });
-    const datedQuery = `今天是${recordDay(Date.now(), config.timeZone)}。\n${safeSlice(query, 500)}`;
+    const day = recordDay(Date.now(), config.timeZone);
+    const datedQuery = zh
+      ? `今天是${day}。\n${safeSlice(query, 500)}`
+      : `Today is ${day}.\n${safeSlice(query, 500)}`;
     const body = settings.api === 'dashscope'
       ? { model: settings.model, input: { query: datedQuery, documents }, parameters: { top_n: documents.length, return_documents: false } }
       : { model: settings.model, query: datedQuery, documents, top_n: documents.length, return_documents: false };

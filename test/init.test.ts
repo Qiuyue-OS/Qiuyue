@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import type { AddressInfo } from 'node:net';
 import { loadConfig } from '../src/config.js';
 import { runCli } from '../src/cli.js';
-import { ensureLocalChatSetup, initializeInstallation, type LocalChatInstallFn } from '../src/init.js';
+import { ensureLocalChatSetup, initializeInstallation, summarizeLocalChatInstances, type LocalChatInstallFn } from '../src/init.js';
 import { WebUi } from '../src/webui/server.js';
 import { ConflictError } from '../src/webui/files.js';
 
@@ -234,6 +234,40 @@ test('ensureLocalChatSetup installs, adds, re-enables, and stays idempotent', as
     const reenabled = await ensureLocalChatSetup({ configPath, installApp: fakeInstaller(calls) });
     assert.equal(reenabled.changed, true);
     assert.equal(JSON.parse(readFileSync(configPath, 'utf8')).apps.local_main.enabled, true);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('summarizeLocalChatInstances enforces multi-instance ID rules and ensureLocalChatSetup replaces boolean shorthand cleanly', async () => {
+  const summary = summarizeLocalChatInstances({
+    'local-chat': true,
+    'local-bad': { app: 'local-chat', enabled: true, accountId: 'a' },
+    all: { app: 'local-chat', enabled: true, accountId: 'b' },
+    local__dup: { app: 'local-chat', enabled: true, accountId: 'c' },
+    a123456789012345678901234: { app: 'local-chat', enabled: true, accountId: 'd' },
+    local_ok: { app: 'local-chat', enabled: true, accountId: 'e' },
+  });
+  assert.deepEqual(summary.map(item => item.instanceId), ['local_ok']);
+
+  const dir = makeTempDir();
+  const configPath = join(dir, 'config.json');
+  const calls: string[] = [];
+  try {
+    await initializeInstallation({ configPath, installLocalChat: false });
+    const raw = JSON.parse(readFileSync(configPath, 'utf8'));
+    raw.apps['local-chat'] = false;
+    writeFileSync(configPath, JSON.stringify(raw, null, 2) + '\n');
+
+    const fixed = await ensureLocalChatSetup({ configPath, installApp: fakeInstaller(calls) });
+    assert.equal(fixed.changed, true);
+    assert.equal(fixed.instanceId, 'local_main');
+
+    const saved = JSON.parse(readFileSync(configPath, 'utf8'));
+    assert.equal(Object.hasOwn(saved.apps, 'local-chat'), false);
+    assert.equal(saved.apps.local_main.app, 'local-chat');
+    assert.equal(saved.apps.local_main.enabled, true);
+    assert.equal(loadConfig(configPath).apps.local_main?.enabled, true);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

@@ -103,3 +103,24 @@ test('built-in model pricing prefers its explicit gateway and key even without a
   assert.deepEqual(requests, [['https://gateway.example/v1/models', 'Bearer CUSTOM_KEY-secret']]);
   assert.deepEqual(results, [{ key: 'openai/gpt-4o', source: 'provider', modelId: 'gpt-4o', rate: { input: 2, output: 8 } }]);
 });
+
+test('pricing normalizes any Claude family and legacy 3.x minor versions without mangling 8-digit dates or float tails', async () => {
+  const keys = [
+    'anthropic/claude-fable-5-1',
+    'anthropic/claude-3-5-sonnet',
+    'anthropic/claude-sonnet-4-20250514',
+    'anthropic/claude-sonnet-4-20250515',
+  ];
+  const { results } = await lookupPricing(keys, {}, [], () => undefined, async () => Response.json({ data: [
+    { id: 'anthropic/claude-fable-5.1', pricing: { prompt: '0.00000057', completion: '0.0000029' } },
+    { id: 'anthropic/claude-3.5-sonnet', pricing: { prompt: '0.000003', completion: '0.000015' } },
+    { id: 'anthropic/claude-sonnet-4-20250514', pricing: { prompt: '0.000003', completion: '0.000015' } },
+    { id: 'anthropic/claude-sonnet-4.20250515', pricing: { prompt: '0.000003', completion: '0.000015' } },
+  ] }));
+  assert.deepEqual(results, [
+    { key: 'anthropic/claude-fable-5-1', source: 'openrouter', modelId: 'anthropic/claude-fable-5.1', rate: { input: 0.57, output: 2.9 } },
+    { key: 'anthropic/claude-3-5-sonnet', source: 'openrouter', modelId: 'anthropic/claude-3.5-sonnet', rate: { input: 3, output: 15 } },
+    { key: 'anthropic/claude-sonnet-4-20250514', source: 'openrouter', modelId: 'anthropic/claude-sonnet-4-20250514', rate: { input: 3, output: 15 } },
+    { key: 'anthropic/claude-sonnet-4-20250515', error: 'not_found' },
+  ]);
+});

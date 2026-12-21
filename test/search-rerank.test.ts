@@ -60,12 +60,12 @@ test('standard search reranking reorders only fused deliberate results, preservi
     assert.equal(body.model, 'reranker-v1');
     assert.equal(body.top_n, 2);
     assert.equal(body.return_documents, false);
-    assert.match(body.query, /^今天是\d{4}-\d{2}-\d{2}。\n夜曲$/);
+    assert.match(body.query, /^Today is \d{4}-\d{2}-\d{2}\.\n夜曲$/);
     assert.equal(body.documents.length, 2);
     assert.ok(!JSON.stringify(body).includes(asked.text));
     for (const [index, memory] of hits.entries()) {
       const doc = body.documents[1 - index];
-      assert.ok(doc.includes(memory.title) && doc.includes(memory.description!) && doc.includes(memory.content) && doc.includes('小林'));
+      assert.ok(doc.includes(' | experience | ') && doc.includes(memory.title) && doc.includes(memory.description!) && doc.includes(memory.content) && doc.includes('小林'));
       assert.ok(!doc.includes(memory.id) && !doc.includes(memory.sources[0]!));
       assert.equal(memory.matchedLine, memory.content);
       assert.deepEqual(memory.sources, store.memory(memory.id)!.sources);
@@ -87,10 +87,15 @@ test('standard search reranking reorders only fused deliberate results, preservi
   } finally { await recall.stop(); store.close(); }
 });
 
-test('dashscope search reranking uses the nested request and response format', async () => {
+test('dashscope search reranking uses the nested request and response format and honors uiLanguage', async () => {
   const store = new Store(':memory:');
-  const a = seed(store, '甲', 9), b = seed(store, '乙', 4);
+  const a = store.writeMemory({
+    kind: 'experience', title: '甲', content: '甲练习夜曲，记录今天的进度。', importance: 9,
+    description: '甲的演奏', subjects: ['小林', '阿明'], sources: [event(store, 'unrelated source 甲').id],
+  }, false);
+  const b = seed(store, '乙', 4);
   const cfg = config({ api: 'dashscope', url: dashscopeUrl, model: 'qwen3-rerank' });
+  cfg.uiLanguage = 'zh';
   const posts: { url: string; body: any }[] = [];
   const rerank = createSearchReranker(cfg, () => 'secret', async (url, init) => {
     posts.push({ url: String(url), body: JSON.parse(String(init?.body)) });
@@ -106,6 +111,7 @@ test('dashscope search reranking uses the nested request and response format', a
     assert.deepEqual(posts[0]!.body.parameters, { top_n: 2, return_documents: false });
     assert.match(posts[0]!.body.input.query, /^今天是\d{4}-\d{2}-\d{2}。\n夜曲$/);
     assert.equal(posts[0]!.body.input.documents.length, 2);
+    assert.ok(posts[0]!.body.input.documents.some((doc: string) => doc.includes(' | 经历 | 小林、阿明 | ')));
   } finally { await recall.stop(); store.close(); }
 });
 

@@ -37,10 +37,11 @@ function quote(entry: RemoteModelEntry): Quote | undefined {
   } catch { return undefined; }
 }
 
-// Anthropic uses e.g. claude-opus-5-5 where OpenRouter uses claude-opus-5.5.
-// Keep other suffixes (including dates, :free and :batch) significant.
+// Anthropic uses e.g. claude-opus-5-5, claude-fable-5-1, or claude-3-5-sonnet where OpenRouter uses dots.
+// Restrict minor versions to 1-2 digits so 8-digit release dates (e.g. claude-sonnet-4-20250514) stay distinct;
+// keep other suffixes (including dates, :free and :batch) significant.
 function publicId(id: string) {
-  return id.toLowerCase().replace(/\b(claude-(?:opus|sonnet|haiku)-\d+)-(\d)(?=$|[-:])/, '$1.$2');
+  return id.toLowerCase().replace(/\b(claude-(?:[a-z]+-\d+|\d+))-(\d{1,2})(?=$|[-:])/, '$1.$2');
 }
 
 function publicQuote(key: string, model: string, entries: RemoteModelEntry[]): LookupResult {
