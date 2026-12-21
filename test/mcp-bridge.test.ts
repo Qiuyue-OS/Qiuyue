@@ -149,6 +149,11 @@ test('mcp-bridge static manifest, catalog, configSchema, import hygiene, and opt
   // Validate settings schema strictly
   assert.ok(manifest.configSchema);
   assert.equal(manifest.defaults?.apiKeyEnv, undefined);
+  assert.equal(manifest.defaults?.allowedResourceUriPrefixes, undefined);
+  for (const [prefixes, valid] of [[[], true], [['memo://guide/'], true], [[''], false], [['  '], false], ['memo:', false]] as const) {
+    assert.equal(validateSettings(manifest.configSchema,
+      mergeSettingsDefaults(manifest.defaults, { allowedResourceUriPrefixes: prefixes })).valid, valid);
+  }
   assert.equal(manifest.defaults?.trustReadOnlyHint, false);
   assert.equal(manifest.defaults?.passCredentialEnvToStdio, false);
   assert.equal(validateSettings(manifest.configSchema, mergeSettingsDefaults(manifest.defaults)).valid, true);
@@ -497,6 +502,16 @@ test('HTTP MCP bridge enforces SSRF, auth, initialize, read-only vs action ledge
       if (toolName === 'create_ticket') {
         mutatingDispatches++;
         res.writeHead(200, { 'Content-Type': 'application/json', 'Mcp-Session-Id': sessionId });
+        if (toolArgs.title === 'partial') {
+          res.end(JSON.stringify({
+            jsonrpc: '2.0', id: body.id,
+            result: {
+              isError: true, content: [{ type: 'text', text: 'partial progress' }],
+              structuredContent: { step: 1, [secretToken]: secretToken },
+            },
+          }));
+          return;
+        }
         res.end(JSON.stringify({
           jsonrpc: '2.0',
           id: body.id,
@@ -531,6 +546,7 @@ test('HTTP MCP bridge enforces SSRF, auth, initialize, read-only vs action ledge
         result: {
           resources: [
             { uri: 'memo://guide/intro', name: 'Intro Guide', mimeType: 'text/markdown' },
+            { uri: 'memo://private/log', name: 'Private log' },
           ],
         },
       }));
@@ -545,6 +561,7 @@ test('HTTP MCP bridge enforces SSRF, auth, initialize, read-only vs action ledge
         result: {
           contents: [
             { uri: body.params?.uri, mimeType: 'text/markdown', text: '# Welcome\nHello from MCP resource.' },
+            ...(body.params?.uri === 'memo://guide/mixed' ? [{ uri: 'memo://private/log', text: 'private' }] : []),
           ],
         },
       }));
@@ -583,6 +600,7 @@ test('HTTP MCP bridge enforces SSRF, auth, initialize, read-only vs action ledge
             transport: 'http',
             endpoint: `http://127.0.0.1:${port}/mcp`,
             allowLocalEndpoint: false,
+            allowedResourceUriPrefixes: [],
           },
         },
       },
@@ -602,6 +620,11 @@ test('HTTP MCP bridge enforces SSRF, auth, initialize, read-only vs action ledge
     const tools = createTools(ssrfCfg as any, ssrfStore, () => thought, undefined, asToolsHost(ssrfHost));
     const listTool = tools.current().find(item => item.name === 'mcp_ssrf__list_tools')!;
     const callTool = tools.current().find(item => item.name === 'mcp_ssrf__call_tool')!;
+    const read = tools.current().find(item => item.name === 'mcp_ssrf__read_resource')!;
+    await assert.rejects(
+      () => read.execute('empty-allowlist', { uri: 'memo://guide/intro' }),
+      err => isActionNotDispatched(err) && /allowedResourceUriPrefixes/.test(err.message),
+    );
 
     await assert.rejects(
       () => listTool.execute('c1', {}),
@@ -631,6 +654,7 @@ test('HTTP MCP bridge enforces SSRF, auth, initialize, read-only vs action ledge
           allowTools: ['read_weather', 'lookup_doc', 'create_ticket', 'slow_deploy', 'drop_database'],
           denyTools: ['drop_database'], // deny MUST win over allow!
           readOnlyTools: ['lookup_doc'],
+          allowedResourceUriPrefixes: ['memo://guide/', 'file:///srv/public/'],
           trustReadOnlyHint: true,
           timeoutMs: 1_000,
           requestsPerDay: 50,
@@ -649,7 +673,7 @@ test('HTTP MCP bridge enforces SSRF, auth, initialize, read-only vs action ledge
   await mgr.start();
   t.after(async () => { await mgr.stop(); });
 
-  const thought = makeThought(store);
+  let thought = makeThought(store);
   const tools = createTools(cfg as any, store, () => thought, undefined, asToolsHost(host));
   const invoke = async (name: string, args: Record<string, unknown> = {}) => {
     const tool = tools.current().find(item => item.name === name)!;
@@ -716,6 +740,50 @@ test('HTTP MCP bridge enforces SSRF, auth, initialize, read-only vs action ledge
   assert.equal(store.actionById(ticket.actionId)?.kind, 'app:mcp_http:mcp_call');
   assert.equal(store.event(ticket.sourceId)?.kind, 'app:mcp_http:mcp_call');
 
+  // A protocol reply can describe partial execution. Preserve the receipt, never retry it blindly.
+  const partialArgs = { name: 'create_ticket', arguments: { title: 'partial' } };
+  thought = makeThought(store);
+  thought.triggers.add(ticket.sourceId);
+  const partial = await invoke('mcp_http__call_tool', partialArgs);
+  assert.equal(partial.outcome, 'unknown');
+  assert.equal(partial.reused, false);
+  assert.equal(partial.sourceId, undefined);
+  assert.match(partial.warning, /isError: true.*do not blindly retry.*verify remote state/i);
+  assert.doesNotMatch(partial.warning, /timeout/i);
+  const receipt = store.actionById(partial.actionId)!;
+  assert.equal(receipt.status, 'unknown');
+  const { details } = receipt.result as any;
+  assert.equal(details.protocol, 'replied');
+  assert.equal(details.toolError, true);
+  assert.equal(details.verification, 'unverified');
+  assert.equal(details.tool, partialArgs.name);
+  assert.equal(details.text, 'partial progress');
+  assert.deepEqual(details.content, [{ type: 'text', text: 'partial progress' }]);
+  assert.equal(details.structuredContent.step, 1);
+  assert.equal(details.truncated, false);
+  assert.equal(details.totalChars, details.text.length);
+  assert.equal(JSON.stringify([partial, receipt]).includes(secretToken), false);
+  thought = makeThought(store);
+  const repeated = await invoke('mcp_http__call_tool', partialArgs);
+  assert.equal(repeated.actionId, partial.actionId);
+  assert.equal(repeated.outcome, 'unknown');
+  assert.equal(repeated.reused, true);
+  assert.equal(repeated.warning, partial.warning);
+  assert.equal(mutatingDispatches, 2, 'one successful ticket and one partial ticket');
+
+  store.resolveUnknownAction({ actionId: partial.actionId, status: 'success', reasonCode: 'confirmed_remote_effect', evidence: 'private ticket log' });
+  thought = makeThought(store);
+  thought.triggers.add(ticket.sourceId);
+  const confirmed = await invoke('mcp_http__call_tool', partialArgs);
+  assert.equal(confirmed.reused, true);
+  assert.equal(confirmed.outcome, 'success');
+  assert.equal(confirmed.resolvedByOperator, true);
+  assert.equal(confirmed.reasonCode, 'confirmed_remote_effect');
+  assert.equal(confirmed.content, undefined, 'no fabricated remote response');
+  assert.equal(confirmed.sourceId, undefined);
+  assert.doesNotMatch(JSON.stringify(confirmed), /private ticket log/);
+  assert.equal(mutatingDispatches, 2);
+
   // 5. ADR-0008: timeout AFTER dispatch stays 'unknown' and blocks blind retry!
   const timedOut = await invoke('mcp_http__call_tool', { name: 'slow_deploy', arguments: { env: 'prod' } });
   assert.equal(timedOut.readOnly, false);
@@ -755,6 +823,25 @@ test('HTTP MCP bridge enforces SSRF, auth, initialize, read-only vs action ledge
   assert.equal(resRead.uri, 'memo://guide/intro');
   assert.match(resRead.text, /Hello from MCP resource/);
   assert.equal(store.event(resRead.sourceId)?.kind, 'app:mcp_http:mcp_resource');
+  const beforeReadDenial = seenRequests.length;
+  const beforeEvents = store.db.prepare('SELECT count(*) AS n FROM events').get()!.n;
+  for (const uri of ['memo://private/one', 'memo://guidebook/intro', 'file:///srv/public/../private', 'file:///srv/public/%2E%2e/private']) {
+    await assert.rejects(
+      () => invoke('mcp_http__read_resource', { uri }),
+      err => isActionNotDispatched(err) && /allowedResourceUriPrefixes/.test(err.message),
+    );
+  }
+  assert.equal(seenRequests.length, beforeReadDenial);
+  assert.equal(store.db.prepare('SELECT count(*) AS n FROM events').get()!.n, beforeEvents);
+  const recentRead = (host.manage('mcp_http', 'view', {}) as any).recentCalls[0];
+  assert.equal(recentRead.mode, 'read');
+  assert.equal(recentRead.status, 'failed');
+  assert.match(recentRead.error, /before dispatch/i);
+  await assert.rejects(
+    () => invoke('mcp_http__read_resource', { uri: 'memo://guide/mixed' }),
+    err => err instanceof Error && !isActionNotDispatched(err) && /outside allowedResourceUriPrefixes/.test(err.message),
+  );
+  assert.equal(store.db.prepare('SELECT count(*) AS n FROM events').get()!.n, beforeEvents);
 
   // 8. Redirects are refused (never followed)
   redirectMode = true;
@@ -865,6 +952,12 @@ rl.on('line', line => {
     }
     if (name === 'append_log') {
       writes++;
+      if (args.line === 'partial') {
+        send({ jsonrpc: '2.0', id: req.id, result: {
+          content: [{ type: 'text', text: 'partial progress' }], isError: true,
+        } });
+        return;
+      }
       send({
         jsonrpc: '2.0',
         id: req.id,
@@ -954,7 +1047,7 @@ rl.on('line', line => {
     if (!stopped) await mgr.stop();
   });
 
-  const thought = makeThought(store);
+  let thought = makeThought(store);
   const tools = createTools(cfg as any, store, () => thought, undefined, asToolsHost(host));
   const invoke = async (name: string, args: Record<string, unknown> = {}) => {
     const tool = tools.current().find(item => item.name === name)!;
@@ -985,6 +1078,21 @@ rl.on('line', line => {
   assert.equal(appended.outcome, 'success');
   assert.equal(appended.text, 'wrote #1: hello stdio');
   assert.equal(store.actionById(appended.actionId)?.status, 'success');
+  const partialArgs = { name: 'append_log', arguments: { line: 'partial' } };
+  const partial = await invoke('mcp_stdio__call_tool', partialArgs);
+  assert.equal(partial.outcome, 'unknown');
+  assert.equal(partial.error.details.toolError, true);
+  assert.equal(partial.error.details.text, 'partial progress');
+  assert.equal(store.actionById(partial.actionId)?.status, 'unknown');
+  thought = makeThought(store);
+  const repeated = await invoke('mcp_stdio__call_tool', partialArgs);
+  assert.equal(repeated.outcome, 'unknown');
+  assert.equal(repeated.reused, true);
+  assert.equal(repeated.actionId, partial.actionId);
+  const next = await invoke('mcp_stdio__call_tool', { name: 'append_log', arguments: { line: 'next' } });
+  assert.equal(next.text, 'wrote #3: next', 'the partial write reached the subprocess exactly once');
+  const rejected = await invoke('mcp_stdio__call_tool', { name: 'missing', arguments: {} });
+  assert.equal(rejected.outcome, 'failed', '-32601 is a definite protocol refusal');
 
   const resList = await invoke('mcp_stdio__list_resources', {});
   assert.equal(resList.resources[0].uri, 'stdio://notes/readme');

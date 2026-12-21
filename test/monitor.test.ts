@@ -155,6 +155,151 @@ test('bounded replay restores missed events, detects gaps and never replays forg
   } finally { monitor.close(); store.close(); }
 });
 
+test('a reentrant replay freezes its ready cursor and drains later changes once in order', () => {
+  const store = new Store(':memory:'); const monitor = new Monitor(config(), store);
+  try {
+    const cursor = monitor.snapshot().cursor;
+    monitor.embodimentState('thinking');
+    const packets: DisplayPacket[] = [];
+    const stop = monitor.subscribe(cursor, packet => {
+      packets.push(packet);
+      if (packet.type === 'event' && packet.cursor.seq === 1) monitor.embodimentState('acting');
+      if (packet.type === 'ready') monitor.embodimentState('resting');
+      if (packet.type === 'event' && packet.cursor.seq === 2) monitor.embodimentState('idle');
+    });
+    monitor.embodimentState('reviewing'); stop();
+    assert.deepEqual(packets.map(p => `${p.type}:${p.cursor.seq}`), ['event:1', 'ready:1', 'event:2', 'event:3', 'event:4', 'event:5']);
+  } finally { monitor.close(); store.close(); }
+});
+
+test('forget during replay discards both the old ring and changes staged by the callback', () => {
+  const store = new Store(':memory:'); const monitor = new Monitor(config(), store);
+  try {
+    const cursor = monitor.snapshot().cursor;
+    event(store, 'retained'); monitor.flush();
+    const erased = event(store, 'private-replay-marker'); monitor.flush();
+    const packets: DisplayPacket[] = [];
+    monitor.subscribe(cursor, packet => {
+      packets.push(packet);
+      if (packet.type === 'event' && packet.cursor.seq === 1) {
+        monitor.embodimentState({ phase: 'acting', activity: 'private-staged-marker' });
+        store.forget(erased.id);
+      }
+    })();
+    assert.deepEqual(packets.map(p => `${p.type}:${p.cursor.seq}`), ['event:1', 'snapshot:6', 'ready:6']);
+    assert.doesNotMatch(JSON.stringify(packets), /private-(replay|staged)-marker/);
+  } finally { monitor.close(); store.close(); }
+});
+
+test('an asynchronous observer forgets in-flight replay and can unsubscribe while waiting', async () => {
+  const store = new Store(':memory:'); const monitor = new Monitor(config(), store);
+  const release = deferred();
+  try {
+    const cursor = monitor.snapshot().cursor;
+    event(store, 'retained'); monitor.flush();
+    const erased = event(store, 'private-async-marker'); monitor.flush();
+    const packets: DisplayPacket[] = [];
+    monitor.subscribe(cursor, async packet => {
+      packets.push(packet);
+      if (packet.type === 'event') await release.promise;
+    });
+    const stopped: DisplayPacket[] = [];
+    monitor.subscribe(cursor, async packet => { stopped.push(packet); await release.promise; })();
+    store.forget(erased.id); release.resolve();
+    await waitFor(() => packets.at(-1)?.type === 'ready');
+    assert.deepEqual(packets.map(p => `${p.type}:${p.cursor.seq}`), ['event:1', 'snapshot:5', 'ready:5']);
+    assert.doesNotMatch(JSON.stringify(packets), /private-async-marker/);
+    assert.equal(stopped.length, 1);
+  } finally { release.resolve(); monitor.close(); store.close(); }
+});
+
+test('a forget during staged delivery invalidates the rest and all concurrent live deliveries', () => {
+  const store = new Store(':memory:'); const monitor = new Monitor(config(), store);
+  try {
+    const erased = event(store, 'to delete'); const cursor = monitor.snapshot().cursor;
+    const packets: DisplayPacket[] = [];
+    monitor.subscribe(cursor, packet => {
+      packets.push(packet);
+      if (packet.type === 'ready') {
+        monitor.embodimentState('thinking');
+        monitor.embodimentState({ phase: 'acting', activity: 'staged-marker' });
+      } else if (packet.type === 'event') store.forget(erased.id);
+    })();
+    assert.deepEqual(packets.map(p => p.type), ['ready', 'event', 'snapshot']);
+    assert.doesNotMatch(JSON.stringify(packets), /staged-marker|to delete/);
+
+    const live: DisplayPacket[] = [];
+    monitor.subscribe(undefined, packet => {
+      if (packet.type === 'event' && packet.change.type === 'item' && packet.change.item.type === 'environment') store.forget(packet.change.item.id);
+    });
+    monitor.subscribe(undefined, packet => live.push(packet));
+    event(store, 'private-live-marker');
+    assert.equal(live.at(-1)?.type, 'snapshot');
+    assert.doesNotMatch(JSON.stringify(live), /private-live-marker/);
+  } finally { monitor.close(); store.close(); }
+});
+
+test('forget from a run or resolution callback cannot publish stale observations or queued store notices', () => {
+  const store = new Store(':memory:'); const monitor = new Monitor(config(), store);
+  try {
+    const incoming = event(store, 'private-run-marker');
+    const packets: DisplayPacket[] = [];
+    const stop = monitor.subscribe(undefined, packet => {
+      packets.push(packet);
+      if (packet.type === 'event' && packet.change.type === 'item' && packet.change.item.type === 'run') store.forget(incoming.id);
+    });
+    monitor.startRun('run-id', { batchId: 'batch-id', events: [incoming] });
+    stop();
+    const clean = packets.findLastIndex(p => p.type === 'snapshot');
+    assert.ok(clean > 0);
+    assert.doesNotMatch(JSON.stringify([packets.slice(clean), monitor.snapshot()]), /private-run-marker/);
+
+    const source = event(store, 'private-source-marker');
+    const { action } = store.beginAction('key', 'send', { text: 'private-action-marker' }, [source.id]);
+    store.finishAction(action.id, 'unknown', { message: 'private-receipt-marker' });
+    packets.length = 0;
+    monitor.subscribe(undefined, packet => {
+      packets.push(packet);
+      if (packet.type === 'event' && packet.change.type === 'item' && packet.change.item.title === 'action_resolved') store.forget(source.id);
+    });
+    store.resolveUnknownAction({ actionId: action.id, status: 'success', reasonCode: 'confirmed_remote_effect', evidence: 'private-evidence-marker' });
+    const reset = packets.findLastIndex(p => p.type === 'snapshot');
+    assert.ok(reset > 0);
+    assert.doesNotMatch(JSON.stringify([packets.slice(reset), monitor.snapshot()]), /private-\w+-marker/);
+  } finally { monitor.close(); store.close(); }
+});
+
+test('staging overflow replaces missed changes with one current snapshot and resumes live delivery', () => {
+  const store = new Store(':memory:'); const monitor = new Monitor(config(), store);
+  try {
+    const packets: DisplayPacket[] = [];
+    monitor.subscribe(undefined, packet => {
+      packets.push(packet);
+      if (packets.length === 1) for (let n = 0; n < 520; n++) monitor.embodimentState(n % 2 ? 'acting' : 'thinking');
+    });
+    monitor.embodimentState('idle');
+    assert.deepEqual(packets.map(p => `${p.type}:${p.cursor.seq}`), ['snapshot:0', 'snapshot:520', 'ready:520', 'event:521']);
+    const reset = packets[1]!;
+    assert.ok(reset.type === 'snapshot' && reset.items.some(item => item.embodiment?.phase === 'acting'));
+  } finally { monitor.close(); store.close(); }
+});
+
+test('the initial snapshot includes embodiment even after count and byte eviction or forget', () => {
+  const store = new Store(':memory:'); const monitor = new Monitor(config(), store);
+  try {
+    const phase = () => monitor.snapshot().items.find(item => item.id === 'embodiment:state')?.embodiment?.phase;
+    assert.equal(phase(), 'idle');
+    monitor.embodimentState('acting');
+    const first = event(store, 'first');
+    for (let n = 0; n < 220; n++) event(store, `line ${n}`);
+    assert.equal(phase(), 'acting');
+    for (let n = 0; n < 20; n++) event(store, `${n}` + 'x'.repeat(31_000));
+    assert.equal(phase(), 'acting');
+    store.forget(first.id);
+    assert.equal(phase(), 'idle');
+  } finally { monitor.close(); store.close(); }
+});
+
 test('a forget reaches connected viewers as the next packet, a snapshot, so they do not see a gap', () => {
   const store = new Store(':memory:'); const monitor = new Monitor(config(), store);
   const packets: DisplayPacket[] = []; monitor.subscribe(undefined, packet => packets.push(packet));

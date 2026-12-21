@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, unlinkSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { controlEndpoint, isNamedPipe, sameConfigPath, setPrivateMode } from './platform-io.js';
 import { Store } from './store.js';
+import { credentialNames, Credentials } from './credentials.js';
 import { canonicalLinkPair, normalizePersonRef } from './store/person-links.js';
 import type { Config } from './config.js';
 import { inspectOfflineTasks, type KernelAppJobSummary, type KernelTaskTarget, type LifeRuntime } from './runtime.js';
@@ -12,7 +13,7 @@ import type { DisplayCursor, Monitor } from './monitor.js';
 import { createBackup } from './backup.js';
 import { inspectHealth, type HealthAppInstanceSummary } from './health.js';
 
-export interface ControlRequest { args: string[]; yes?: boolean; cursor?: DisplayCursor }
+export interface ControlRequest { args: string[]; yes?: boolean; cursor?: DisplayCursor; operator?: 'cli' | 'webui' }
 export interface ControlContext {
   config?: Config;
   configPath?: string;
@@ -22,7 +23,7 @@ export interface ControlContext {
   daemonReady?: () => boolean;
 }
 /** The management commands the daemon, or the store without one, answers. */
-export const controlCommands = ['status', 'logs', 'pause', 'resume', 'life', 'memory', 'person', 'apps', 'backup', 'health', 'tasks'];
+export const controlCommands = ['status', 'logs', 'pause', 'resume', 'life', 'memory', 'person', 'apps', 'backup', 'health', 'tasks', 'actions'];
 export type ControlServer = Server & { closeClients(): void };
 
 function parseBackupArgs(args: string[]): { out?: string; keep?: number } {
@@ -44,6 +45,39 @@ function parseBackupArgs(args: string[]): { out?: string; keep?: number } {
     }
   }
   return { ...(out !== undefined ? { out } : {}), ...(keep !== undefined ? { keep } : {}) };
+}
+
+export function actionSecrets(config?: Config, credentials = config && new Credentials({ file: config.credentialsFile })) {
+  if (!credentials) return [];
+  return credentials.list(config ? credentialNames(config) : [])
+    .map(item => credentials.get(item.name)).filter((secret): secret is string => Boolean(secret));
+}
+
+export function actionPage(limit = '20', offset = '0') {
+  if (!/^\d+$/.test(limit) || !/^\d+$/.test(offset)) throw new Error('Action limit and offset must be integers.');
+  return { limit: Number(limit), offset: Number(offset) };
+}
+
+function handleActions(store: Store, request: ControlRequest, config?: Config) {
+  const [, sub, ...rest] = request.args;
+  const usage = 'Usage: actions unknown [--limit N] [--offset N] | actions show <id> | actions resolve <id> --status <success|failed> --reason <code> --evidence <reference>';
+  const actionId = sub === 'unknown' ? undefined : rest.shift();
+  const allowed = sub === 'unknown' ? ['--limit', '--offset'] : sub === 'resolve' ? ['--status', '--reason', '--evidence'] : [];
+  const options = new Map<string, string>();
+  for (let i = 0; i < rest.length; i += 2) {
+    const flag = rest[i]!, value = rest[i + 1];
+    if (!allowed.includes(flag) || value === undefined || options.has(flag)) throw new Error(usage);
+    options.set(flag, value);
+  }
+  const secrets = actionSecrets(config);
+  if (sub === 'unknown') return store.listUnknownActions(actionPage(options.get('--limit'), options.get('--offset')), secrets);
+  if (!actionId) throw new Error(usage);
+  if (sub === 'show') return store.inspectActionRedacted(actionId, secrets) ?? null;
+  if (sub !== 'resolve' || options.size !== 3) throw new Error(usage);
+  return store.resolveUnknownAction({
+    actionId, status: options.get('--status')!, reasonCode: options.get('--reason')!, evidence: options.get('--evidence')!,
+    operator: request.operator === 'webui' ? 'webui' : 'cli',
+  }, secrets);
 }
 
 export function handleControl(store: Store, request: ControlRequest, runtime?: LifeRuntime, apps?: { request(args: string[]): unknown }, context?: ControlContext): unknown {
@@ -73,6 +107,7 @@ export function handleControl(store: Store, request: ControlRequest, runtime?: L
     return base;
   }
   if (command === 'logs') return store.logs();
+  if (command === 'actions') return handleActions(store, request, context?.config);
   if (command === 'health') {
     if (!context?.config) throw new Error('Health inspection requires configuration context.');
     const appHealth = context.appHealth?.();
@@ -252,6 +287,8 @@ export function callControl(path: string, request: ControlRequest): Promise<unkn
   const endpoint = controlEndpoint(path);
   return new Promise((resolve, reject) => {
     const socket = createConnection(endpoint); let output = '';
+    // Large action receipts can split a multibyte character across chunks.
+    socket.setEncoding('utf8');
     const timeoutMs = request.args[0] === 'apps' && request.args[1] === 'reload'
       ? 910_000
       : request.args[0] === 'backup'

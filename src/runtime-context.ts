@@ -1,4 +1,5 @@
 import type { Action } from './domain.js';
+import type { Store } from './store.js';
 
 /** Provenance and deduplication metadata stay in SQLite, available through inspect_actions(id). */
 export function actionSummary(action: Action, previewLength = 2000) {
@@ -10,6 +11,26 @@ export function actionSummary(action: Action, previewLength = 2000) {
 }
 
 export type RuntimeSnapshot = Record<string, unknown>;
+
+/** At most ten older unresolved attempts accompany the recent window. Already
+ * shown unknowns still receive a correction when they fall outside both windows. */
+export function runtimeActions(store: Store, shown?: RuntimeSnapshot) {
+  const recent = store.actions(10);
+  const ids = new Set(recent.map(action => action.id));
+  const unresolved = store.queryActions({ status: 'unknown', limit: 20 })
+    .filter(action => !ids.has(action.id)).slice(0, 10);
+  const previous = (shown?.actualActions ?? []) as Pick<Action, 'id' | 'status'>[];
+  for (const action of previous) if (action.status === 'unknown') ids.add(action.id);
+  // Use only the public status and reason. A resolution is not a remote receipt.
+  const resolutions = store.actionResolutionSummaries([...ids]);
+  const resolved = new Set(resolutions.map(action => action.id));
+  return [
+    ...recent.filter(action => !resolved.has(action.id)).map(action => actionSummary(action)),
+    ...unresolved.map(action => actionSummary(action, 240)),
+    ...resolutions,
+  ];
+}
+
 type Entry = { id: string };
 type ArrayUpdate = { upsert: Entry[]; removedIds: string[] };
 const collections = new Set(['recentEvents', 'recalled', 'actualActions', 'activeCommitmentsAndPlans', 'pursuits', 'myHabits', 'practices', 'impressions', 'impressionIndex']);

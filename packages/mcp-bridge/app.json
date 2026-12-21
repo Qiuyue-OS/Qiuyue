@@ -121,7 +121,19 @@
           "maxLength": 256
         },
         "title": "Operator-declared read-only remote tools",
-        "description": "Remote MCP tool names explicitly declared read-only by the operator. Remote annotations.readOnlyHint is ignored by default unless trustReadOnlyHint is enabled."
+        "description": "Only declare verified read-only tools. For desktop, clipboard, or file access, restrict allowTools, readOnlyTools and allowedResourceUriPrefixes explicitly."
+      },
+      "allowedResourceUriPrefixes": {
+        "type": "array",
+        "maxItems": 200,
+        "items": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096,
+          "pattern": "^\\S+$"
+        },
+        "title": "Allowed resource URI prefixes",
+        "description": "Limit resources/read to case-sensitive URI prefixes such as memo://guide/. Omit for unrestricted reads. An empty list denies all reads. Restrict this and readOnlyTools for desktop, clipboard, and file servers."
       },
       "trustReadOnlyHint": {
         "type": "boolean",

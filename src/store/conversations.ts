@@ -12,7 +12,7 @@ import {
   recordFilter,
 } from './queries.js';
 import { withoutForgottenQuotes } from './quotes.js';
-import { actionFingerprint, json, makeId, parse, REVIEW_BACKLOG_CAP, REVIEW_LOOKBACK_MS, type StoreNotice } from './schema.js';
+import { actionFingerprint, characters, json, makeId, parse, REVIEW_BACKLOG_CAP, REVIEW_LOOKBACK_MS, type StoreNotice } from './schema.js';
 import { dayStartMs, DEFAULT_TIME_ZONE } from '../record-format.js';
 
 export interface StoreConversationHost {
@@ -20,6 +20,112 @@ export interface StoreConversationHost {
   transaction<T>(work: () => T): T;
   notify(notice: StoreNotice): void;
   log(kind: string, data: unknown): void;
+}
+
+export interface UnknownActionQuery { limit?: number; offset?: number; kind?: string; conversation?: string }
+export interface ActionResolutionInput {
+  actionId: string;
+  status: string;
+  reasonCode: string;
+  evidence: string;
+  operator?: string;
+}
+export const actionResolutionConflict = 'Action does not exist or is no longer unknown. Only unknown actions can be resolved.';
+const resolutionReasons = {
+  success: ['confirmed_remote_effect', 'duplicate_already_applied'],
+  failed: ['confirmed_no_remote_effect', 'rejected_by_remote_before_effect'],
+};
+
+export function validateActionResolution(input: ActionResolutionInput) {
+  const { actionId, status, reasonCode, evidence, operator = 'cli' } = input;
+  if (typeof actionId !== 'string' || !actionId.trim()) throw new Error('An action ID is required.');
+  if (status !== 'success' && status !== 'failed') throw new Error('Resolution status must be success or failed.');
+  if (!resolutionReasons[status].includes(reasonCode)) throw new Error('Invalid reason code for this outcome. Choose ' + resolutionReasons[status].join(' or ') + '.');
+  if (typeof evidence !== 'string' || !evidence.trim() || characters(evidence) > 1000) throw new Error('Verification evidence must be 1–1000 characters.');
+  if (typeof operator !== 'string' || !operator.trim() || characters(operator) > 64) throw new Error('Operator must be 1–64 characters.');
+  return { actionId, status, reasonCode, evidence: evidence.trim(), operator: operator.trim() } as const;
+}
+
+// Receipts can predate an App's credential filters. Redact structured fields,
+// serialized payloads, authorization headers and configured values on inspection.
+const sensitiveField = /token|api[_-]?key|authorization|passw(?:or)?d|secret|cookie|credential|private[_-]?key|session[_-]?key|^(?:key|ticket|skey|pskey|bkn)$/i;
+function redactText(text: string, secrets: readonly string[]) {
+  for (const value of secrets) if (value) text = text.replaceAll(value, '[redacted]');
+  return text
+    .replace(/\b(?:Bearer|Basic)\s+[^\s"',;]+/gi, '[redacted]')
+    .replace(/(\b(?:[\w-]*token|api[_-]?key|authorization|password|secret|cookie)["']?\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s,;&]+)/gi, '$1[redacted]')
+    .replace(/(:\/\/)[^/\s@]+@/g, '$1[redacted]@');
+}
+function redactPayload(value: unknown, secrets: readonly string[], depth = 0): unknown {
+  if (depth > 32) return '[redacted]';
+  if (typeof value === 'string') {
+    if (/^\s*[\[{]/.test(value)) {
+      try {
+        const parsed = JSON.parse(value);
+        const clean = json(redactPayload(parsed, secrets, depth + 1));
+        // Preserve an untouched receipt byte-for-byte, including whitespace and escapes.
+        return clean === json(parsed) ? value : clean;
+      } catch { /* plain text */ }
+    }
+    return redactText(value, secrets);
+  }
+  if (Array.isArray(value)) return value.map(item => redactPayload(item, secrets, depth + 1));
+  if (!value || typeof value !== 'object') return value;
+  return Object.fromEntries(Object.entries(value).map(([key, item]) =>
+    [redactText(key, secrets), sensitiveField.test(key) ? '[redacted]' : redactPayload(item, secrets, depth + 1)]));
+}
+
+export function actionPageBounds(limit = 20, offset = 0) {
+  if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) throw new Error('Action limit must be an integer from 1 to 100.');
+  if (!Number.isSafeInteger(offset) || offset < 0) throw new Error('Action offset must be a nonnegative integer.');
+  return { limit, offset };
+}
+
+/** Shared by the control plane and the read-only WebUI. Never return full arguments on a list page. */
+export function readUnknownActions(db: DatabaseSync, query: UnknownActionQuery = {}, secrets: readonly string[] = []) {
+  const { kind, conversation } = query;
+  const { limit, offset } = actionPageBounds(query.limit, query.offset);
+  const filters = ["status='unknown'"];
+  const params: string[] = [];
+  if (kind !== undefined) { filters.push('kind=?'); params.push(kind); }
+  if (conversation !== undefined) { filters.push('conversation=?'); params.push(conversation); }
+  const where = filters.join(' AND ');
+  const total = Number(db.prepare('SELECT count(*) AS n FROM actions WHERE ' + where).get(...params)!.n);
+  const items = db.prepare('SELECT id,kind,conversation,created_at,result FROM actions WHERE ' + where + ' ORDER BY created_at DESC,rowid DESC LIMIT ? OFFSET ?')
+    .all(...params, limit, offset).map(row => {
+      const result = row.result ? parse<{ message?: unknown; reason?: unknown; error?: unknown } | null>(row.result) : null;
+      const message = result?.message ?? result?.reason ?? result?.error;
+      const resultSummary = typeof message === 'string' ? redactText(message, secrets).slice(0, 240) : 'Outcome unconfirmed';
+      const chat = row.conversation ? String(row.conversation) : undefined;
+      const name = chat && readConversationName(db, chat);
+      return {
+        id: String(row.id), kind: String(row.kind), status: 'unknown' as const, createdAt: Number(row.created_at), resultSummary,
+        ...(chat ? { conversation: redactText(chat, secrets) } : {}),
+        ...(name ? { conversationName: redactText(name, secrets) } : {}),
+      };
+    });
+  return { items, total, limit, offset };
+}
+
+export function readActionDetail(db: DatabaseSync, actionId: string, secrets: readonly string[] = []) {
+  const action = readActionById(db, actionId);
+  if (!action) return;
+  const triggerEventIds = db.prepare('SELECT event_id FROM action_triggers WHERE action_id=? ORDER BY rowid').all(actionId).map(row => String(row.event_id));
+  // A read-only viewer may open an older v2 database before the daemon adds the table.
+  const hasAudit = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='action_resolutions'").get();
+  const resolutions = hasAudit ? db.prepare('SELECT * FROM action_resolutions WHERE action_id=? ORDER BY resolved_at,rowid').all(actionId).map(row => ({
+    id: String(row.id), actionId, beforeStatus: String(row.before_status), afterStatus: String(row.after_status),
+    reasonCode: String(row.reason_code), resolvedAt: Number(row.resolved_at), operator: redactText(String(row.operator), secrets),
+    evidence: redactText(String(row.evidence), secrets),
+  })) : [];
+  const { key: _key, ...visible } = action;
+  return {
+    action: {
+      ...visible, args: redactPayload(action.args, secrets), result: redactPayload(action.result, secrets),
+      ...(action.conversation ? { conversation: redactText(action.conversation, secrets) } : {}),
+    },
+    triggerEventIds, resolutions,
+  };
 }
 
 /** Conversation records, activity queries, action ledger (ADR-0008), and rate/call budgets. */
@@ -98,30 +204,31 @@ export class ConversationStore {
     return row ? readEventRow(row) : undefined;
   }
 
-  sentMessage(messageId: string | number, account: PlatformIdentity): boolean {
+  private sentReceipts(messageId: string | number, account: PlatformIdentity, conversation?: string) {
+    const prefix = `${account.platform}:${encodeURIComponent(account.accountId)}:`;
+    if (conversation !== undefined && !conversation.startsWith(prefix)) return [];
+    const target = conversation === undefined ? 'instr(a.conversation, ?)=1' : 'a.conversation=?';
     const numericId = Number(messageId);
-    const prefix = `${account.platform}:${encodeURIComponent(account.accountId)}:%`;
-    return Number.isFinite(numericId)
-      ? !!this.db.prepare("SELECT 1 FROM actions WHERE status='success' AND (json_extract(result,'$.message_id')=? OR json_extract(result,'$.message_id')=?) AND conversation LIKE ? LIMIT 1").get(numericId, String(messageId), prefix)
-      : !!this.db.prepare("SELECT 1 FROM actions WHERE status='success' AND json_extract(result,'$.message_id')=? AND conversation LIKE ? LIMIT 1").get(String(messageId), prefix);
+    const params = [String(messageId), Number.isFinite(numericId) ? numericId : null, conversation ?? prefix];
+    // Preserve the indexed lookup for normal receipts. Only an audited success
+    // authorizes reading a message ID inside an original, unconfirmed response.
+    return this.db.prepare(`SELECT a.source_ids FROM actions a
+      WHERE a.status='success' AND json_extract(a.result,'$.message_id') IN (?,?) AND ${target}
+      UNION ALL
+      SELECT a.source_ids FROM action_resolutions r JOIN actions a ON a.id=r.action_id
+      WHERE r.after_status='success' AND a.status='success'
+        AND json_extract(a.result,'$.originalResult.message_id') IN (?,?) AND ${target}`)
+      .all(...params, ...params);
+  }
+
+  sentMessage(messageId: string | number, account: PlatformIdentity): boolean {
+    return this.sentReceipts(messageId, account).length > 0;
   }
 
   /** Return canonical `source_ids` recorded on successful send actions matching a sent message ID within `account` (and optional `conversation`). */
   sentMessageSources(messageId: string | number, account: PlatformIdentity, conversation?: string): string[] {
-    const accountPrefix = `${account.platform}:${encodeURIComponent(account.accountId)}:`;
-    if (conversation !== undefined && !conversation.startsWith(accountPrefix)) {
-      return [];
-    }
-    const numericId = Number(messageId);
-    const rows = conversation !== undefined
-      ? (Number.isFinite(numericId)
-          ? this.db.prepare("SELECT source_ids FROM actions WHERE status='success' AND (json_extract(result,'$.message_id')=? OR json_extract(result,'$.message_id')=?) AND conversation=?").all(numericId, String(messageId), conversation)
-          : this.db.prepare("SELECT source_ids FROM actions WHERE status='success' AND json_extract(result,'$.message_id')=? AND conversation=?").all(String(messageId), conversation))
-      : (Number.isFinite(numericId)
-          ? this.db.prepare("SELECT source_ids FROM actions WHERE status='success' AND (json_extract(result,'$.message_id')=? OR json_extract(result,'$.message_id')=?) AND instr(conversation, ?)=1").all(numericId, String(messageId), accountPrefix)
-          : this.db.prepare("SELECT source_ids FROM actions WHERE status='success' AND json_extract(result,'$.message_id')=? AND instr(conversation, ?)=1").all(String(messageId), accountPrefix));
     const sources = new Set<string>();
-    for (const row of rows as Array<{ source_ids?: unknown }>) {
+    for (const row of this.sentReceipts(messageId, account, conversation)) {
       if (typeof row.source_ids !== 'string') continue;
       for (const id of parse<string[]>(row.source_ids)) {
         if (typeof id === 'string' && id) sources.add(id);
@@ -151,6 +258,38 @@ export class ConversationStore {
 
   actions(limit = 20): Action[] { return readActions(this.db, limit); }
   actionById(actionId: string): Action | undefined { return readActionById(this.db, actionId); }
+  listUnknownActions(query?: UnknownActionQuery, secrets?: readonly string[]) { return readUnknownActions(this.db, query, secrets); }
+  inspectActionRedacted(actionId: string, secrets?: readonly string[]) { return readActionDetail(this.db, actionId, secrets); }
+
+  /** Only the audit table can attest to an operator decision. Never trust a tool's own result for this. */
+  actionResolutionSummaries(ids: string[]) {
+    if (!ids.length) return [];
+    return this.db.prepare(`SELECT a.id,a.kind,a.created_at,a.status,r.reason_code FROM actions a
+      JOIN action_resolutions r ON r.action_id=a.id AND r.after_status=a.status WHERE a.id IN (SELECT value FROM json_each(?))`)
+      .all(json(ids)).map(row => ({
+        id: String(row.id), kind: String(row.kind), createdAt: Number(row.created_at),
+        status: row.status as 'success' | 'failed', resolvedByOperator: true, reasonCode: String(row.reason_code),
+      }));
+  }
+
+  resolveUnknownAction(input: ActionResolutionInput, secrets: readonly string[] = []) {
+    const { actionId, status, reasonCode, evidence, operator } = validateActionResolution(input);
+    return this.host.transaction(() => {
+      const row = this.db.prepare("SELECT result FROM actions WHERE id=? AND status='unknown'").get(actionId);
+      const receipt = row?.result ? parse<unknown>(row.result) : null;
+      const redacted = receipt && typeof receipt === 'object' && 'redacted' in receipt && receipt.redacted === true;
+      const resolution = { id: makeId('resolution'), afterStatus: status, reasonCode, resolvedAt: Date.now(), operator: redactText(operator, secrets) };
+      const result = redacted ? { redacted: true } : { originalResult: redactPayload(receipt, secrets), resolution };
+      const updated = this.db.prepare("UPDATE actions SET status=?,result=? WHERE id=? AND status='unknown'").run(status, json(result), actionId);
+      if (updated.changes !== 1) throw new Error(actionResolutionConflict);
+      this.db.prepare("INSERT INTO action_resolutions(id,action_id,before_status,after_status,reason_code,evidence,operator,resolved_at) VALUES (?,?,'unknown',?,?,?,?,?)")
+        .run(resolution.id, actionId, status, reasonCode, redacted ? '[redacted]' : redactText(evidence, secrets), resolution.operator, resolution.resolvedAt);
+      this.host.log('action_resolved', { actionId, beforeStatus: 'unknown', afterStatus: status, reasonCode, operator: resolution.operator });
+      const action = this.actionById(actionId)!;
+      this.host.notify({ kind: 'action', action });
+      return { actionId, status, resolution };
+    });
+  }
 
   /** Processed non-own events that triggered a completed action, in chronological order. */
   actionTriggers(actionId: string): EnvironmentEvent[] {
@@ -255,7 +394,11 @@ export class ConversationStore {
     const redacted = existing?.result && parse<{ redacted?: boolean }>(existing.result)?.redacted;
     const chat = conversation ?? (existing?.conversation == null ? undefined : String(existing.conversation));
     const kept = redacted ? { redacted: true } : withoutForgottenQuotes(this.db, chat, result, existing ? parse<unknown>(existing.args) : undefined) ?? result;
-    this.db.prepare('UPDATE actions SET status=?,result=?,conversation=coalesce(?,conversation) WHERE id=?').run(status, json(kept), conversation ?? null, actionId);
+    // A late callback must not overwrite an audited resolution.
+    const updated = this.db.prepare(`UPDATE actions SET status=?,result=?,conversation=coalesce(?,conversation)
+      WHERE id=? AND NOT EXISTS (SELECT 1 FROM action_resolutions WHERE action_id=actions.id)`)
+      .run(status, json(kept), conversation ?? null, actionId);
+    if (!updated.changes) return;
     this.host.log('action_result', { id: actionId, status });
     const action = this.actionById(actionId); if (action) this.host.notify({ kind: 'action', action });
   }

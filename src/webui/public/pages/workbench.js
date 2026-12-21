@@ -517,6 +517,132 @@ function KernelTasksCard({ tasksState }) {
   <//>`;
 }
 
+function ActionDetailModal({ id, daemonRunning, onClose, onRefresh }) {
+  const path = `/api/actions/${encodeURIComponent(id)}`;
+  const detail = useAsync(() => api(path), [id]);
+  const [reasonCode, setReasonCode] = useState('');
+  const [evidence, setEvidence] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+  const decisions = [
+    ['confirmed_remote_effect', 'success', t('Remote effect confirmed', '已确认远端生效')],
+    ['duplicate_already_applied', 'success', t('Duplicate request, already applied', '重复请求，先前已生效')],
+    ['confirmed_no_remote_effect', 'failed', t('No effect now or later', '已确认未生效且不会延迟生效')],
+    ['rejected_by_remote_before_effect', 'failed', t('Remote rejected before any effect', '远端已在生效前拒绝请求')],
+  ];
+  const status = decisions.find(([code]) => code === reasonCode)?.[1];
+  const action = detail.data?.action;
+  const unresolved = action?.status === 'unknown';
+  const canSave = unresolved && daemonRunning && !saving && !detail.loading && status && evidence.trim() && [...evidence].length <= 1000;
+  const resolve = async () => {
+    if (!canSave) return;
+    setSaving(true); setError('');
+    try {
+      await api(path + '/resolve', { method: 'POST', body: { status, reasonCode, evidence: evidence.trim() } });
+      setEvidence(''); setReasonCode('');
+      toast(t('Resolution recorded. No request was resent.', '已记录核实结果，未重发请求。'), 'ok');
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      // A lost control reply may follow a committed decision. Read back before allowing another submission.
+      await Promise.all([detail.reload(), onRefresh()]);
+      setSaving(false);
+    }
+  };
+  const close = () => { if (!saving) onClose(); };
+  return html`<${Modal} title=${t('Action details and verification', '行动详情与核实')} onClose=${close} wide
+    footer=${html`<button class="ghost" disabled=${saving} onClick=${close}>${t('Close', '关闭')}</button>
+      ${unresolved ? html`<button class="primary" disabled=${!canSave} onClick=${resolve}>
+        ${saving ? t('Recording…', '记录中…') : t('Record verified outcome', '确认结案')}
+      </button>` : null}`}>
+    ${error ? html`<p class="note error" role="alert">${error}</p>` : null}
+    ${!action ? html`<${Loading} state=${detail} />` : html`<div class="stack">
+      <div style="overflow-wrap:anywhere">
+        <div class="row wrap"><${Badge} kind=${unresolved ? 'warn' : action.status === 'success' ? 'ok' : 'bad'}>${action.status}<//>
+          <strong class="mono">${action.kind}</strong><span class="small muted">${fullDate(action.createdAt)}</span></div>
+        <div class="small mono muted">${action.id}</div>
+        ${action.conversation ? html`<div class="small">${action.conversation}</div>` : null}
+        <div class="small muted">${t('Trigger events', '触发事件')} · ${detail.data.triggerEventIds.join(', ') || '—'}</div>
+      </div>
+      <details open>
+        <summary>${t('Arguments and recorded receipt', '请求参数与已记录的收据')}</summary>
+        <pre class="small mono" tabindex="0" style="white-space:pre-wrap;overflow-wrap:anywhere;max-height:clamp(110px,16vh,220px);overflow:auto;border:1px solid var(--line);padding:10px;border-radius:8px;margin:8px 0 0">${JSON.stringify({ args: action.args, result: action.result }, null, 2)}</pre>
+      </details>
+      ${detail.data.resolutions.map(entry => html`<div key=${entry.id} class="compact-list-item">
+        <strong>${t('Resolution audit', '结案审计')}</strong>
+        <div class="small mono">${entry.beforeStatus} → ${entry.afterStatus} · ${entry.reasonCode}</div>
+        <div class="small muted">${fullDate(entry.resolvedAt)} · ${entry.operator} · ${entry.id}</div>
+        <div class="small pre" style="overflow-wrap:anywhere">${entry.evidence}</div>
+      </div>`)}
+      ${unresolved ? html`<div>
+        <div class="note warn" style="margin-bottom:14px">${t(
+          'Verify the outcome externally before resolving. This will not resend the request. If any effect occurred or could still occur, never select failed. Leave uncertain outcomes open.',
+          '仅在已通过外部渠道核实结果后操作，不会自动重发请求。部分生效或可能延迟生效时，严禁选择 failed。无法确认时请保留未结案状态。'
+        )}</div>
+        ${!daemonRunning ? html`<p class="small muted">${t('Start the daemon or use CLI actions resolve offline.', '请启动常驻进程，或使用 CLI 的 actions resolve 命令离线结案。')}</p>` : null}
+        <div class="fields">
+          <div class="field wide">
+            <div class="field-label"><label for="action-reason">${t('Verified outcome and reason', '核实结果与原因')}</label></div>
+            <select id="action-reason" value=${reasonCode} disabled=${saving || !daemonRunning} onChange=${e => setReasonCode(e.currentTarget.value)}>
+              <option value="">${t('Select only after verification…', '核实后请选择…')}</option>
+              ${decisions.map(([code, outcome, label]) => html`<option key=${code} value=${code}>${outcome} · ${label}</option>`)}
+            </select>
+            ${reasonCode ? html`<div class="field-help mono">${reasonCode}</div>` : null}
+          </div>
+          <div class="field wide">
+            <div class="field-label"><label for="action-evidence">${t('Evidence reference', '证据引用')}</label><span>${[...evidence].length} / 1000</span></div>
+            <textarea id="action-evidence" rows="3" value=${evidence} disabled=${saving || !daemonRunning}
+              placeholder=${t('Remote log or verification ticket ID. Omit credentials and private message text.', '请填写远端日志或人工核验编号，勿粘贴凭据或私聊正文。')}
+              onInput=${e => setEvidence(e.currentTarget.value)}></textarea>
+          </div>
+        </div>
+      </div>` : null}
+    </div>`}
+  <//>`;
+}
+
+function UnknownActionsCard({ summary, daemonRunning, onRefresh }) {
+  const [offset, setOffset] = useState(0);
+  const [selected, setSelected] = useState(null);
+  const [lookup, setLookup] = useState('');
+  const limit = 20;
+  const page = useAsync(() => offset
+    ? api(`/api/actions/unknown?limit=${limit}&offset=${offset}`)
+    : Promise.resolve({ items: summary.items.slice(0, limit), total: summary.count, offset }), [offset, summary]);
+  const data = page.data?.offset === offset ? page.data : null;
+  useEffect(() => {
+    if (offset && summary.count <= offset) setOffset(Math.max(0, Math.ceil(summary.count / limit) - 1) * limit);
+  }, [summary.count, offset]);
+  return html`<${Card} title=${t('Unresolved unknown actions', '未确认外部行动')}
+    subtitle=${t('Check the remote state before repeating any action.', '请先核实远端状态，切勿盲目重试。')}>
+    ${!data ? html`<${Loading} state=${page} />` : data.items.length ? html`<div class="compact-list">
+      ${data.items.map(action => html`<div key=${action.id} class="compact-list-item">
+        <div class="row between wrap">
+          <span class="row wrap"><${Badge} kind="bad">unknown<//><strong class="mono small">${action.kind}</strong></span>
+          <span class="muted small mono">${fullDate(action.createdAt)}</span>
+        </div>
+        <div class="small muted" style="margin-top:4px;overflow-wrap:anywhere">${action.conversationName ?? action.conversation ?? '—'} · ${action.resultSummary}</div>
+        <div class="row between wrap">
+          <button class="link mono small" onClick=${() => setSelected(action.id)}>${action.id}</button>
+          <button class="ghost tiny" onClick=${() => setSelected(action.id)}>${t('Verify and resolve…', '核实并结案…')}</button>
+        </div>
+      </div>`)}
+    </div>` : html`<${EmptyState} compact icon=${html`<${Icon} name="eval" />`}
+      title=${t('No unresolved unknown actions', '没有未确认的外部行动')} />`}
+    ${offset || data?.total > limit ? html`<div class="row between">
+      <button class="ghost tiny" disabled=${!offset || page.loading} onClick=${() => setOffset(offset - limit)}>${t('Previous', '上一页')}</button>
+      <span class="muted small">${data ? `${offset + 1}–${offset + data.items.length} / ${data.total}` : ''}</span>
+      <button class="ghost tiny" disabled=${!data || offset + limit >= data.total || page.loading} onClick=${() => setOffset(offset + limit)}>${t('Next', '下一页')}</button>
+    </div>` : null}
+    <form class="row wrap" style="margin-top:12px" onSubmit=${e => { e.preventDefault(); if (lookup.trim()) setSelected(lookup.trim()); }}>
+      <input class="spacer mono small" aria-label=${t('Action ID', '行动 ID')} placeholder=${t('Action ID', '行动 ID')} value=${lookup} onInput=${e => setLookup(e.currentTarget.value)} />
+      <button class="ghost tiny" type="submit" disabled=${!lookup.trim()}>${t('View audit', '查看审计')}</button>
+    </form>
+    ${selected ? html`<${ActionDetailModal} key=${selected} id=${selected} daemonRunning=${daemonRunning}
+      onClose=${() => setSelected(null)} onRefresh=${onRefresh} />` : null}
+  <//>`;
+}
+
 function HealthDiagnostics({ daemonRunning }) {
   const state = useAsync(() => api('/api/health'));
   const tasksState = useAsync(() => api('/api/tasks'));
@@ -650,20 +776,7 @@ function HealthDiagnostics({ daemonRunning }) {
         </div>` : html`<p class="muted small">${t('No active development scopes recorded.', '尚无活跃的发展作用域。')}</p>`}
       <//>
 
-      <${Card} title=${t('Unresolved unknown actions', '未确认外部行动')} subtitle=${t('Actions whose remote outcome was interrupted or timed out (ADR-0008).', '因超时或中断导致外部结果未确认的行动记录（ADR-0008）。')}>
-        ${data.unknownActions.items.length ? html`<div class="compact-list">
-          ${data.unknownActions.items.map(action => html`<div key=${action.id} class="compact-list-item">
-            <div class="row between wrap">
-              <span class="row wrap"><${Badge} kind="bad">unknown<//><strong class="mono small">${action.kind}</strong></span>
-              <span class="muted small mono">${fullDate(action.createdAt)}</span>
-            </div>
-            <div class="small muted" style="margin-top:4px">${action.conversationName ?? action.conversation ?? '—'} · ${action.resultSummary}</div>
-            <div class="mono small muted">${action.id}</div>
-          </div>`)}
-        </div>` : html`<${EmptyState} compact icon=${html`<${Icon} name="eval" />`}
-          title=${t('No unresolved unknown actions', '没有未确认的外部行动')}
-          description=${t('Every recorded external action has a confirmed outcome.', '所有已记录的外部行动均有明确结果。')} />`}
-      <//>
+      <${UnknownActionsCard} summary=${data.unknownActions} daemonRunning=${daemonRunning} onRefresh=${state.reload} />
     </div>
 
     <div class="grid2">

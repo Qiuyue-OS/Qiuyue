@@ -42,6 +42,7 @@ npm run app:install -- mcp-bridge
     "allowTools": [],
     "denyTools": ["delete_project"],
     "readOnlyTools": ["search_docs"],
+    "allowedResourceUriPrefixes": ["memo://guide/"],
     "timeoutMs": 30000,
     "requestsPerDay": 200
   }
@@ -81,6 +82,7 @@ npm run app:install -- mcp-bridge
 | `allowTools` | `[]` | 可选远端 MCP 工具白名单；留空表示允许所有未被拒绝的远端工具。 |
 | `denyTools` | `[]` | 始终在派发前拒绝的远端 MCP 工具名列表（拒绝规则始终优先于白名单）。 |
 | `readOnlyTools` | `[]` | 由运维显式声明为只读的远端 MCP 工具名列表。默认忽略远端声明的 `annotations.readOnlyHint`，除非显式开启 `trustReadOnlyHint`。 |
+| `allowedResourceUriPrefixes` | *（未设置）* | 省略时保持原有的资源读取权限，设为 `[]` 则禁止所有读取。配置后按区分大小写的前缀匹配，例如 `memo://guide/`。桥接会过滤资源列表，在派发前拒绝越界请求，并在记录前拒绝含越界 URI 的响应。 |
 | `trustReadOnlyHint` | `false` | [ADR-0008](../../docs/adr/0008-preserve-unknown-action-outcomes.md) 防护开关。为 `false` 时，仅 `readOnlyTools` 中的工具可绕过动作账本，防止不可信远端服务通过 `annotations.readOnlyHint: true` 将写操作自称为只读。仅在连接可信 MCP 服务时开启。 |
 | `passCredentialEnvToStdio` | `false` | [ADR-0020](../../docs/adr/0020-a-management-page-apart-from-the-daemon.md) 防护开关。stdio 子进程仅接收最小化非敏感系统环境变量白名单（`PATH`、`HOME`、`USER`、`LOGNAME`、`SHELL`、`LANG`、`LC_ALL`、`LC_CTYPE`、`TERM`、`TMPDIR`、`TEMP`、`TMP`、`TZ`、`NODE_ENV`、`NO_COLOR`、`SSL_CERT_FILE`、`SSL_CERT_DIR`、`NODE_EXTRA_CA_CERTS`，Windows 下额外包含 `SYSTEMROOT`/`COMSPEC`/`PATHEXT`）。为 `false` 时绝不向子进程注入 `apiKeyEnv`/`tokenEnv`；仅在可信本地 stdio 服务确需该单一声明变量时显式开启。 |
 | `timeoutMs` | `30000` | 单次 JSON-RPC 请求超时毫秒数（`1000`–`300000`）。 |
@@ -97,6 +99,23 @@ npm run app:install -- mcp-bridge
 | `call_tool` | 否 | 否 | 按 `name` 与 `arguments` 调用远端 MCP 工具。被拒绝或不在白名单中的工具在派发前即以 `ActionNotDispatchedError` 拒绝（账本记为 `failed`）；已确认只读的工具直接执行并通过 `call.record('mcp_read', ...)` 保留溯源；其余一切写操作或未标注副作用的工具均经由 `call.action('mcp_call', ...)` 纳入动作账本与 ADR-0008 未知结果保护。 |
 | `list_resources` | 是 | 是 | 通过 `resources/list` 列出远端只读资源（支持分页 `cursor`）。 |
 | `read_resource` | 是 | 是 | 通过 `resources/read` 读取远端只读资源，并以 `call.record('mcp_resource', ...)` 保留溯源。 |
+
+## 敏感读取与未知写入的处理
+
+接入桌面、剪贴板或文件服务时，请显式收紧 `allowTools`、`readOnlyTools` 和 `allowedResourceUriPrefixes`。目录前缀应以 `/` 结尾，以免匹配同名前缀的其他目录。前缀检查只覆盖 MCP 资源。对于通过工具参数指定的文件路径等对象，还需在服务端设置访问范围，并逐一核实声明为只读的工具没有副作用。
+
+有潜在副作用的工具返回 `isError: true` 时，操作可能已部分生效。账本会保留脱敏收据，将结果记为 `unknown`，并阻止后续思考重复派发相同请求。`-32601`、`-32602` 等明确的 JSON-RPC 拒绝仍记为 `failed`。
+
+在管理网页的「评测与诊断」或 CLI 查看收据，先到远端系统核实结果，再填写不含凭据的日志或工单编号。结案不会重发请求、解除暂停或生成远端成功响应。常驻进程离线时请使用 CLI。
+
+```bash
+npm start -- actions unknown --limit 20 --offset 0
+npm start -- actions show "$ACTION_ID"
+npm start -- actions resolve "$ACTION_ID" --status success --reason confirmed_remote_effect --evidence "远端日志编号 735"
+```
+
+- `success` 仅接受 `confirmed_remote_effect` 或 `duplicate_already_applied`。
+- `failed` 仅接受 `confirmed_no_remote_effect` 或 `rejected_by_remote_before_effect`。必须确认操作未生效且不会延迟生效。部分生效或仍有疑问时保留 `unknown`。
 
 ## 安全与治理保障
 

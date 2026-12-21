@@ -1,6 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { isDevelopment, type EnvironmentEvent, type LifeSettings, type Memory, type MemoryKind, type Pursuit, type Wake } from '../domain.js';
-import { parseConversationRef, parsePersonRef } from '../identity.js';
+import { conversationRef, parseConversationRef, parsePersonRef, type PlatformIdentity } from '../identity.js';
 import { readEvent, readMemory, readMemoryRow } from './queries.js';
 import { legacyUpdateReceipts } from './legacy-messages.js';
 import { forgottenMarker, messageCopies, sentMessageIds, withoutForgottenQuotes } from './quotes.js';
@@ -8,6 +8,7 @@ import {
   carriesEvidence,
   characters,
   entryTitle,
+  eventRef,
   json,
   listItems,
   makeId,
@@ -450,6 +451,10 @@ export class MemoryStore {
   forget(root: string): string[] {
     return this.host.transaction(() => {
       const { selected, messages, replies } = this.forgetting(root);
+      const chosen = new Set([...selected, ...replies.keys()]);
+      // An operator may cite another record in the evidence even if it was
+      // never in the thought's sources. Remove the note, not the audit trail.
+      this.forgetEvidence(chosen);
       const tombstone = this.db.prepare('INSERT OR IGNORE INTO tombstones VALUES (?)');
       for (const [id, payload] of replies) this.db.prepare('UPDATE events SET payload=? WHERE id=?').run(json(payload), id);
       for (const selectedId of selected) {
@@ -466,11 +471,58 @@ export class MemoryStore {
         this.db.prepare('DELETE FROM pursuits WHERE id=?').run(selectedId);
         if (selectedId === 'state:activity') this.host.setSetting('activity', '');
       }
-      this.forgetInActions(new Set([...selected, ...replies.keys()]), messages);
+      this.forgetInActions(chosen, messages);
       this.db.exec('DELETE FROM working_context; DELETE FROM context_records;');
       this.host.bumpGeneration(); this.host.log('memory_forgotten', { ids: selected, ...(replies.size ? { redactedReplies: [...replies.keys()] } : {}) });
       return selected;
     });
+  }
+
+  private forgetEvidence(chosen: Set<string>) {
+    if (!this.db.prepare("SELECT 1 FROM action_resolutions WHERE evidence!='[redacted]' LIMIT 1").get()) return;
+    const references = [...chosen].flatMap(id => id.startsWith('e:') ? [id, eventRef(id)] : [id]);
+    const ids = json([...chosen]);
+    // Also cover verbatim quotations without a record ID. For short phrases
+    // require a quotation or exact match so a single letter cannot erase every audit.
+    const texts = this.db.prepare(`SELECT text FROM events WHERE id IN (SELECT value FROM json_each(?))
+      UNION SELECT content FROM memories WHERE id IN (SELECT value FROM json_each(?))`).all(ids, ids);
+    const short: string[] = [];
+    for (const row of texts) {
+      const text = String(row.text).trim();
+      if (!text || characters(text) > 1000) continue;
+      if (text.length >= 8) references.push(text);
+      else {
+        short.push(text);
+        references.push(`"${text}"`, `'${text}'`, `“${text}”`, `「${text}」`);
+      }
+    }
+    this.db.prepare(`UPDATE action_resolutions SET evidence='[redacted]'
+      WHERE evidence!='[redacted]' AND (evidence IN (SELECT value FROM json_each(?))
+        OR EXISTS (SELECT 1 FROM json_each(?) WHERE instr(evidence,value)>0))`).run(json(short), json(references));
+  }
+
+  /** Old Telegram getUpdates calls lack a conversation on the action itself.
+   * legacyUpdateReceipts handles bare arrays. Resolutions nest the same array. */
+  private forgetResolvedUpdates(messages: Map<string, Set<string>>, redacted: Set<string>) {
+    if (!messages.size) return;
+    const accounts = this.host.setting<Record<string, PlatformIdentity>>('platformAccounts', {});
+    const rows = this.db.prepare(`SELECT a.id,a.kind,body.value FROM action_resolutions r JOIN actions a ON a.id=r.action_id,
+      json_tree(a.result,'$.originalResult') AS body
+      WHERE a.kind GLOB '*__getUpdates' AND json_type(a.result,'$.originalResult')='array'
+      AND body.type='object' AND json_extract(body.value,'$.chat.id') IS NOT NULL`);
+    for (const row of rows.iterate()) {
+      const account = accounts[String(row.kind).slice(0, -'__getUpdates'.length)];
+      if (account?.platform !== 'telegram') continue;
+      const body = parse<Record<string, any>>(row.value);
+      const topic = body.message_thread_id ?? body.direct_messages_topic?.topic_id;
+      const type = topic != null ? 'thread' : body.chat.type === 'private' ? 'private' : body.chat.type === 'channel' ? 'channel' : 'group';
+      const id = topic != null ? `${body.chat.id}/${topic}` : String(body.chat.id);
+      if (!id || id.length > 256) continue;
+      const ids = messages.get(conversationRef(account, type, id));
+      for (let item = body; ids && item; item = item.reply_to_message) {
+        if (ids.has(String(item.message_id))) redacted.add(String(row.id));
+      }
+    }
   }
 
   /**
@@ -479,18 +531,30 @@ export class MemoryStore {
    */
   private forgetInActions(chosen: Set<string>, messages: Map<string, Set<string>>) {
     const redacted = new Set(legacyUpdateReceipts(this.db, messages));
+    this.forgetResolvedUpdates(messages, redacted);
     for (const row of this.db.prepare('SELECT id,source_ids FROM actions').iterate()) if (parse<string[]>(row.source_ids).some(x => chosen.has(x))) redacted.add(String(row.id));
-    const inChat = this.db.prepare('SELECT id,args,result FROM actions WHERE conversation=?');
+    for (const row of this.db.prepare('SELECT action_id FROM action_triggers WHERE event_id IN (SELECT value FROM json_each(?))').iterate(json([...chosen]))) redacted.add(String(row.action_id));
+    const inChat = this.db.prepare(`SELECT id,args,result,EXISTS(SELECT 1 FROM action_resolutions WHERE action_id=actions.id) AS resolved
+      FROM actions WHERE conversation=?`);
     const rewrite = this.db.prepare('UPDATE actions SET args=?,result=? WHERE id=?');
+    const clearEvidence = this.db.prepare("UPDATE action_resolutions SET evidence='[redacted]' WHERE action_id=?");
     for (const [chat, ids] of messages) for (const row of [...inChat.iterate(chat)]) {
       const id = String(row.id);
       if (redacted.has(id)) continue;
       const args = parse<Record<string, unknown>>(row.args), result = row.result == null ? null : parse<unknown>(row.result);
-      if (sentMessageIds(result).some(sent => ids.has(sent))) { redacted.add(id); continue; }
-      const keptArgs = withoutForgottenQuotes(this.db, chat, args), keptResult = withoutForgottenQuotes(this.db, chat, result, args);
-      if (keptArgs || keptResult) rewrite.run(keptArgs ? json(keptArgs) : String(row.args), keptResult ? json(keptResult) : row.result ?? null, id);
+      const wrapper = row.resolved && result && typeof result === 'object' && 'originalResult' in result ? result : undefined;
+      const receipt = wrapper ? wrapper.originalResult : result;
+      if (sentMessageIds(receipt).some(sent => ids.has(sent))) { redacted.add(id); continue; }
+      const keptArgs = withoutForgottenQuotes(this.db, chat, args), keptResult = withoutForgottenQuotes(this.db, chat, receipt, args);
+      if (keptArgs || keptResult) {
+        rewrite.run(keptArgs ? json(keptArgs) : String(row.args), keptResult ? json(wrapper ? { ...wrapper, originalResult: keptResult } : keptResult) : row.result ?? null, id);
+        clearEvidence.run(id);
+      }
     }
-    for (const actionId of redacted) this.db.prepare("UPDATE actions SET args='{}',result=?,source_ids='[]' WHERE id=?").run(json({ redacted: true }), actionId);
+    for (const actionId of redacted) {
+      this.db.prepare("UPDATE actions SET args='{}',result=?,source_ids='[]' WHERE id=?").run(json({ redacted: true }), actionId);
+      clearEvidence.run(actionId);
+    }
   }
 
   revisitDue(limit: number, experienceChars: number, now = Date.now()): Revisit[] {

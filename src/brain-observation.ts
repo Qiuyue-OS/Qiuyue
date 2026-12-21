@@ -10,7 +10,7 @@ import type { Store } from './store.js';
 import { prepareModelImage } from './image.js';
 import type { ThoughtContext, ToolSet } from './tools.js';
 import { estimateTokens, IMAGE_TOKENS, OBSERVATION_PREFIX } from './context.js';
-import { actionSummary, type RuntimeSnapshot } from './runtime-context.js';
+import { actionSummary, runtimeActions, type RuntimeSnapshot } from './runtime-context.js';
 import { ChatRecord, DEFAULT_TIME_ZONE, observationText, recordOffset, recordTime } from './record.js';
 import { memoriesInView, type Recollection, type SemanticRecall } from './recall.js';
 import type { OnlineActivity } from './app-host.js';
@@ -132,7 +132,8 @@ export function runtimeMessage(data: RuntimeSnapshot): Message {
 export function shownRuntimeSnapshot(previous: RuntimeSnapshot | undefined, messages: AgentMessage[], runtime: RuntimeSnapshot): RuntimeSnapshot | undefined {
   if (!previous) return;
   const known = new Set(((previous.actualActions ?? []) as { id: string }[]).map(action => action.id));
-  const fresh = (runtime.actualActions as { id: string }[]).filter(action => !known.has(action.id));
+  // A tool result naming the attempt may predate the operator's verification.
+  const fresh = (runtime.actualActions as { id: string; resolvedByOperator?: boolean }[]).filter(action => !known.has(action.id) && !action.resolvedByOperator);
   if (!fresh.length) return previous;
   const results = messages.flatMap(message => message.role === 'toolResult' ? message.content.flatMap(block => block.type === 'text' ? [block.text] : []) : []);
   const seen = fresh.filter(action => results.some(text => text.includes(action.id)));
@@ -143,6 +144,7 @@ export function shownRuntimeSnapshot(previous: RuntimeSnapshot | undefined, mess
 export function buildRuntimeSnapshot(params: {
   config: Config;
   store: Store;
+  shown?: RuntimeSnapshot;
   recall?: SemanticRecall;
   observations: EnvironmentEvent[];
   contextTokens: number;
@@ -175,7 +177,7 @@ export function buildRuntimeSnapshot(params: {
     pursuits: store.pursuits(),
     recentEvents: recent.map(event => ({ id: event.id, kind: event.kind, at: event.at, ...(event.source ? { source: event.source } : {}), text: event.text.slice(0, 400), truncated: event.text.length > 400 })),
     recalled: recalled.map(({ memory: { description: _description, ...memory }, line }) => ({ ...memory, content: memory.content.slice(0, 2000), truncated: memory.content.length > 2000, matchedLine: line })),
-    actualActions: store.actions(10).map(action => actionSummary(action)),
+    actualActions: runtimeActions(store, params.shown),
     myHabits: entries('habit'),
     practices: entries('practice'),
     impressions: entries('impression'),

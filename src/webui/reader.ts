@@ -20,6 +20,7 @@ import {
   type UsageGroup,
 } from '../store/queries.js';
 import { nonEphemeralEventSql, parse, transportEventSql } from '../store/schema.js';
+import { actionPageBounds, readActionDetail, readUnknownActions, type UnknownActionQuery } from '../store/conversations.js';
 import { estimateUsageCost, type PricingConfig } from './workbench.js';
 
 export type AnalyticsWindow = '24h' | '7d' | '30d';
@@ -1050,8 +1051,24 @@ export class LifeReader {
     }, emptyUsageReport(now, window, pricing));
   }
 
+  listUnknownActions(query: UnknownActionQuery = {}, secrets?: readonly string[]) {
+    return this.read(db => {
+      // A concurrent resolution must not change the count between the two SELECTs.
+      db.exec('BEGIN');
+      try { return readUnknownActions(db, query, secrets); } finally { db.exec('COMMIT'); }
+    }, { items: [], total: 0, ...actionPageBounds(query.limit, query.offset) });
+  }
+
+  actionDetail(id: string, secrets?: readonly string[]) {
+    return this.read(db => {
+      // The receipt, triggers and audit must come from the same read snapshot.
+      db.exec('BEGIN');
+      try { return readActionDetail(db, id, secrets); } finally { db.exec('COMMIT'); }
+    }, undefined);
+  }
+
   /** Read-only health inspection of life.sqlite: DB size, scopeCaps, unknown actions, unindexed/rejected embeddings, 0-recall aging experiences, pending backlog. */
-  health(config?: Config, now = Date.now()): HealthReport {
+  health(config?: Config, now = Date.now(), secrets?: readonly string[]): HealthReport {
     const scopeLimit = config?.development.scopeChars ?? 2000;
     const embeddingEnabled = Boolean(config?.embedding.enabled);
     const embeddingModel = config?.embedding.model || null;
@@ -1103,15 +1120,7 @@ export class LifeReader {
       const criticalCount = scopes.filter(s => s.ratio >= 0.9).length;
 
       // 3. Unresolved unknown actions (ADR-0008)
-      const unknownRows = db.prepare("SELECT id, kind, conversation, created_at, result FROM actions WHERE status='unknown' ORDER BY created_at DESC LIMIT 30").all();
-      const unknownCount = Number(db.prepare("SELECT count(*) AS n FROM actions WHERE status='unknown'").get()?.n ?? 0);
-      const unknownItems = unknownRows.map(row => {
-        const conversation = row.conversation ? String(row.conversation) : undefined;
-        const conversationName = conversation ? readConversationName(db, conversation) : undefined;
-        const parsed = row.result ? safeParse<Record<string, any>>(row.result, {}) : {};
-        const resultSummary = String(parsed.reason ?? parsed.message ?? parsed.error ?? (row.result ? String(row.result).slice(0, 160) : 'Outcome unconfirmed'));
-        return { id: String(row.id), kind: String(row.kind), ...(conversation ? { conversation } : {}), ...(conversationName ? { conversationName } : {}), createdAt: Number(row.created_at), resultSummary };
-      });
+      const { total: unknownCount, items: unknownItems } = readUnknownActions(db, { limit: 30 }, secrets);
 
       // 4. Unindexed & rejected memories
       const recallableRows = db.prepare(`SELECT id, kind, title, created_at FROM memories WHERE active=1 AND kind NOT IN (${developmentKinds.map(() => '?').join(',')}) ORDER BY created_at DESC`).all(...developmentKinds);

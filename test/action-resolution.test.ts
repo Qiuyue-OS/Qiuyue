@@ -1,0 +1,451 @@
+import assert from 'node:assert/strict';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test, { type TestContext } from 'node:test';
+import { fauxAssistantMessage as answer, type Message } from '@earendil-works/pi-ai';
+import { eventRef, Store, type StoreNotice } from '../src/store.js';
+import { runtimeActions } from '../src/runtime-context.js';
+import { runCli } from '../src/cli.js';
+import { loadConfig } from '../src/config.js';
+import { callControl, handleControl, serveControl, type ControlRequest } from '../src/control.js';
+import { LifeReader } from '../src/webui/reader.js';
+import { WebUi } from '../src/webui/server.js';
+import { event, fixture, toPublishedInboundEvent } from './helpers.js';
+
+const verified = { status: 'success', reasonCode: 'confirmed_remote_effect', evidence: 'Remote log R-429', operator: 'cli' };
+const rejected = { status: 'failed', reasonCode: 'rejected_by_remote_before_effect', evidence: 'Rejection ticket R-547', operator: 'webui' };
+const chat = 'chat:self:group:general';
+
+function unknown(store: Store, key: string, sources: string[] = [], triggers: string[] = [], result: unknown = { message: 'Connection lost' }) {
+  const { action } = store.beginAction(key, 'send', { text: key }, sources, triggers, null, chat);
+  store.finishAction(action.id, 'unknown', result);
+  return action;
+}
+
+test('unknown list is stable, paginated and filterable, and inspection redacts nested credentials and shows triggers', () => {
+  const store = new Store(':memory:');
+  try {
+    const source = event(store);
+    const first = unknown(store, 'first');
+    const second = unknown(store, 'second');
+    const { action } = store.beginAction('secret-key', 'update', {
+      headers: { Authorization: 'Bearer private-credential' }, config: '{"password":"private-pass"}', payload: 'safe',
+    }, [source.id], [source.id]);
+    store.finishAction(action.id, 'unknown', { message: 'Bearer private-header', token: 'private-token', nested: [{ apiKey: 'private-api-key' }] });
+    store.beginAction('pending', 'send', { text: 'next' }, []);
+    const page = store.listUnknownActions({ limit: 1, offset: 1 });
+    assert.equal(page.total, 3);
+    assert.deepEqual(page.items.map(item => item.id), [second.id]);
+    assert.deepEqual(store.listUnknownActions({ kind: 'send', conversation: chat }).items.map(item => item.id), [second.id, first.id]);
+    assert.deepEqual(store.listUnknownActions({ offset: 3 }).items, []);
+    assert.throws(() => store.listUnknownActions({ limit: 0 }), /limit/i);
+    assert.throws(() => store.listUnknownActions({ offset: -1 }), /offset/i);
+    assert.equal(store.inspectActionRedacted('missing'), undefined);
+    const detail = store.inspectActionRedacted(action.id)!;
+    assert.deepEqual(detail.triggerEventIds, [source.id]);
+    assert.deepEqual(detail.resolutions, []);
+    assert.match(JSON.stringify(detail), /safe/);
+    assert.doesNotMatch(JSON.stringify([store.listUnknownActions(), detail]), /private-|secret-key/);
+    store.resolveUnknownAction({ actionId: action.id, ...verified });
+    assert.doesNotMatch(JSON.stringify(store.actionById(action.id)?.result), /private-/);
+  } finally { store.close(); }
+});
+
+test('verified outcomes preserve receipts and identity, change deduplication only as confirmed, and survive trace pruning and restart', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'action-audit-'));
+  const path = join(dir, 'life.sqlite');
+  let store = new Store(path);
+  try {
+    const source = event(store);
+    const receipt = { message: 'Incomplete', details: { protocol: 'replied', toolError: true, text: 'partial progress', raw: '{  "ref": 42 }\n' } };
+    const applied = unknown(store, 'apply', [source.id], [source.id], receipt);
+    const refused = unknown(store, 'refuse', [source.id], [source.id]);
+    assert.equal(store.beginAction('different', 'send', refused.args, []).fresh, false);
+    store.setSetting('paused', true);
+    const settings = store.settings(), pending = store.pending(), wakes = store.wakes();
+    const notices: StoreNotice[] = [];
+    store.subscribe(notice => notices.push(notice));
+    const done = store.resolveUnknownAction({ actionId: applied.id, ...verified });
+    store.resolveUnknownAction({ actionId: refused.id, ...rejected });
+    assert.equal(store.listUnknownActions().total, 0);
+    assert.deepEqual(store.settings(), settings);
+    assert.equal(store.pending(), pending);
+    assert.deepEqual(store.wakes(), wakes);
+    assert.deepEqual(notices.map(n => n.kind === 'trace' ? n.name : n.kind), ['action_resolved', 'action', 'action_resolved', 'action']);
+    assert.doesNotMatch(JSON.stringify([notices, store.logs()]), /R-429|R-547/);
+    const settled = store.actionById(applied.id)!;
+    assert.deepEqual(settled, { ...applied, status: 'success', result: { originalResult: receipt, resolution: done.resolution } });
+    assert.deepEqual(store.beginAction('same-trigger', 'send', applied.args, [], [source.id]), { action: settled, fresh: false });
+    assert.equal(store.beginAction('different', 'send', refused.args, [], [source.id]).fresh, true);
+    store.finishAction(applied.id, 'failed', { message: 'Late callback' });
+    assert.deepEqual(store.actionById(applied.id), settled);
+    store.retain(1, Date.now() + 2 * 86_400_000);
+    assert.deepEqual(store.logs(), []);
+    store.close(); store = new Store(path);
+    const detail = store.inspectActionRedacted(applied.id)!;
+    assert.deepEqual(detail.triggerEventIds, [source.id]);
+    assert.deepEqual(detail.resolutions, [{ ...done.resolution, actionId: applied.id, beforeStatus: 'unknown', evidence: verified.evidence }]);
+    assert.equal(store.inspectActionRedacted(refused.id)?.resolutions[0]?.afterStatus, 'failed');
+    assert.deepEqual(store.actionById(applied.id), settled);
+  } finally { store.close(); rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('resolution rejects ambiguous and incompatible reasons, invalid evidence and operators, and every non-unknown status', () => {
+  const store = new Store(':memory:');
+  try {
+    const action = unknown(store, 'open');
+    const resolve = (overrides: Partial<typeof verified>) => store.resolveUnknownAction({ actionId: action.id, ...verified, ...overrides });
+    for (const reasonCode of ['timeout', 'not_found', 'retryable', 'partial_effect', rejected.reasonCode, 'toString']) assert.throws(() => resolve({ reasonCode }), /reason/i);
+    for (const evidence of ['', '   ', '🌙'.repeat(1001)]) assert.throws(() => resolve({ evidence }), /evidence/i);
+    for (const operator of ['', ' ', 'a'.repeat(65)]) assert.throws(() => resolve({ operator }), /operator/i);
+    for (const status of ['pending', 'unknown', 'toString']) assert.throws(() => resolve({ status }), /status/i);
+    assert.throws(() => resolve({ status: 'failed' }), /reason/i);
+    assert.equal(store.actionById(action.id)?.status, 'unknown');
+    assert.deepEqual(store.inspectActionRedacted(action.id)?.resolutions, []);
+    const pending = store.beginAction('pending', 'send', { text: 'pending' }, []).action;
+    const failed = unknown(store, 'failed');
+    store.resolveUnknownAction({ actionId: failed.id, ...rejected, reasonCode: 'confirmed_no_remote_effect' });
+    resolve({ reasonCode: 'duplicate_already_applied', evidence: '🌙'.repeat(1000) });
+    for (const actionId of [pending.id, action.id, failed.id, 'missing']) {
+      assert.throws(() => store.resolveUnknownAction({ actionId, ...verified }), /only unknown/i);
+    }
+    assert.deepEqual(store.actionById(pending.id), pending);
+    assert.equal(store.db.prepare('SELECT count(*) AS n FROM action_resolutions').get()!.n, 2);
+  } finally { store.close(); }
+});
+
+test('a failed audit or trace insert rolls back the outcome, audit and all notifications', () => {
+  const store = new Store(':memory:');
+  try {
+    const { id } = unknown(store, 'blocked');
+    const before = store.actionById(id);
+    const notices: StoreNotice[] = [];
+    store.subscribe(notice => notices.push(notice));
+    for (const table of ['action_resolutions', 'trace']) {
+      store.db.exec(`CREATE TRIGGER prohibit BEFORE INSERT ON ${table} BEGIN SELECT RAISE(ABORT,'cannot record'); END`);
+      assert.throws(() => store.resolveUnknownAction({ actionId: id, ...verified }), /cannot record/);
+      store.db.exec('DROP TRIGGER prohibit');
+      assert.deepEqual(store.actionById(id), before);
+      assert.deepEqual(store.inspectActionRedacted(id)?.resolutions, []);
+      assert.deepEqual(notices, []);
+    }
+  } finally { store.close(); }
+});
+
+test('forget clears evidence for sources, triggers, and references in private notes, preserving audit metadata and pre-existing redaction', () => {
+  const store = new Store(':memory:');
+  try {
+    const source = event(store, 'private marker');
+    const memory = store.writeMemory({ kind: 'note', title: 'source', content: source.text, importance: 4, sources: [source.id] }, false);
+    const cited = unknown(store, 'cited', [memory.id]);
+    const trigger = unknown(store, 'trigger', [], [source.id]);
+    const already = unknown(store, 'already', [source.id]);
+    const pending = store.beginAction('pending', 'send', { text: source.text }, [source.id]).action;
+    const separate = unknown(store, 'separate');
+    const reference = unknown(store, 'reference');
+    const short = unknown(store, 'short');
+    const quoted = unknown(store, 'quoted');
+    for (const action of [cited, trigger, separate]) store.resolveUnknownAction({ actionId: action.id, ...verified });
+    store.resolveUnknownAction({ actionId: reference.id, ...verified, evidence: 'See ' + memory.id });
+    store.resolveUnknownAction({ actionId: short.id, ...verified, evidence: 'See ' + eventRef(source.id) });
+    store.resolveUnknownAction({ actionId: quoted.id, ...verified, evidence: 'Log excerpt “' + source.text + '”' });
+    const before = store.inspectActionRedacted(cited.id)!.resolutions[0];
+    store.forget(memory.id);
+    store.recover();
+    for (const action of [already, pending]) store.resolveUnknownAction({ actionId: action.id, ...rejected });
+    for (const action of [cited, trigger, already, pending]) assert.deepEqual(store.actionById(action.id)?.result, { redacted: true });
+    for (const action of [cited, trigger, already, pending, reference, short, quoted]) {
+      assert.equal(store.inspectActionRedacted(action.id)?.resolutions[0]?.evidence, '[redacted]');
+    }
+    assert.deepEqual(store.inspectActionRedacted(cited.id)?.resolutions, [{ ...before, evidence: '[redacted]' }]);
+    assert.equal(store.inspectActionRedacted(separate.id)?.resolutions[0]?.evidence, verified.evidence);
+  } finally { store.close(); }
+});
+
+test('forget still finds sent messages and quotes inside a resolved original receipt', () => {
+  const store = new Store(':memory:');
+  try {
+    const source = store.receive(toPublishedInboundEvent({
+      key: crypto.randomUUID(), kind: 'message', text: 'private text', conversation: { type: 'group', id: 'general' },
+      messageId: '42', payload: {},
+    }, { platform: 'chat', accountId: 'self' }, 'sample'))!;
+    const sent = unknown(store, 'sent', [], [], { message_id: 42, text: source.text });
+    const quote = unknown(store, 'quote', [], [], { message_id: 55, reply_to_message: { message_id: 42, text: source.text } });
+    const imitation = unknown(store, 'imitation', [], [], { message_id: 42, text: source.text, originalResult: {}, resolution: {} });
+    for (const action of [sent, quote]) store.resolveUnknownAction({ actionId: action.id, ...verified });
+    store.forget(source.id);
+    assert.deepEqual(store.actionById(sent.id)?.result, { redacted: true });
+    assert.deepEqual(store.actionById(imitation.id)?.result, { redacted: true });
+    assert.deepEqual((store.actionById(quote.id)?.result as any).originalResult, { message_id: 55 });
+    for (const action of [sent, quote]) assert.equal(store.inspectActionRedacted(action.id)?.resolutions[0]?.evidence, '[redacted]');
+  } finally { store.close(); }
+});
+
+test('only audited successful sends can supply a nested message ID and its original sources', () => {
+  const store = new Store(':memory:');
+  const account = { platform: 'chat', accountId: 'self' };
+  try {
+    const source = event(store);
+    const sent = unknown(store, 'sent', [source.id], [], { message_id: 45 });
+    const rejectedSend = unknown(store, 'rejected', [source.id], [], { message_id: 47 });
+    const { action } = store.beginAction('imitation', 'send', { text: 'other' }, [], [], null, chat);
+    store.finishAction(action.id, 'success', { originalResult: { message_id: 46 }, resolution: {} });
+    assert.equal(store.sentMessage(45, account), false);
+    store.resolveUnknownAction({ actionId: sent.id, ...verified });
+    store.resolveUnknownAction({ actionId: rejectedSend.id, ...rejected });
+    assert.equal(store.sentMessage('45', account), true);
+    assert.equal(store.sentMessage(45, { ...account, accountId: 'other' }), false);
+    assert.deepEqual(store.sentMessageSources('45', account, chat), [source.id]);
+    assert.deepEqual(store.sentMessageSources(45, account, 'chat:self:group:other'), []);
+    assert.equal(store.sentMessage(46, account), false);
+    assert.equal(store.sentMessage(47, account), false);
+    store.forget(source.id);
+    assert.equal(store.sentMessage(45, account), false);
+  } finally { store.close(); }
+});
+
+test('forget follows legacy getUpdates arrays inside resolved receipts and respects the Telegram account', () => {
+  const store = new Store(':memory:');
+  try {
+    const account = { platform: 'telegram', accountId: '900' };
+    store.bindPlatformAccount('tg_main', account);
+    store.bindPlatformAccount('tg_other', { ...account, accountId: '901' });
+    const source = store.receive(toPublishedInboundEvent({
+      key: crypto.randomUUID(), kind: 'message', text: 'legacy marker', conversation: { type: 'group', id: '15' },
+      messageId: '42', payload: {},
+    }, account, 'tg_main'))!;
+    const receipt = [{ update_id: 7, message: { chat: { type: 'group', id: 15 }, message_id: 42, text: source.text } }];
+    const [main, other] = ['tg_main', 'tg_other'].map(instance => {
+      const { action } = store.beginAction(instance, instance + '__getUpdates', {}, []);
+      store.finishAction(action.id, 'unknown', receipt);
+      store.resolveUnknownAction({ actionId: action.id, ...verified });
+      return action.id;
+    });
+    store.forget(source.id);
+    assert.deepEqual(store.actionById(main!)?.result, { redacted: true });
+    assert.equal(store.inspectActionRedacted(main!)?.resolutions[0]?.evidence, '[redacted]');
+    assert.deepEqual((store.actionById(other!)?.result as any).originalResult, receipt);
+    assert.equal(store.inspectActionRedacted(other!)?.resolutions[0]?.evidence, verified.evidence);
+  } finally { store.close(); }
+});
+
+test('runtime snapshots bound older unresolved summaries and never trust a tool-supplied resolution', () => {
+  const store = new Store(':memory:');
+  try {
+    for (let n = 0; n < 13; n++) unknown(store, 'older-' + n, [], [], { text: 'x'.repeat(10000) });
+    for (let n = 0; n < 10; n++) {
+      const { action } = store.beginAction('new-' + n, 'send', { n }, []);
+      store.finishAction(action.id, 'success', { originalResult: null, resolution: { reasonCode: 'confirmed_remote_effect' } });
+    }
+    const snapshot = runtimeActions(store);
+    assert.equal(snapshot.length, 20);
+    assert.equal(new Set(snapshot.map(item => item.id)).size, 20);
+    assert.equal(snapshot.filter(item => item.status === 'unknown').length, 10);
+    assert.ok(!snapshot.some(item => 'resolvedByOperator' in item));
+    assert.ok(JSON.stringify(snapshot).length < 10000);
+  } finally { store.close(); }
+});
+
+test('after restart the next runtime_data delta refreshes shown unknowns beyond ten newer actions without private evidence', async () => {
+  const f = fixture();
+  const updates = (messages: Message[]) => messages.flatMap(message =>
+    message.role === 'user' && typeof message.content === 'string' && message.content.startsWith('<runtime_data>')
+      ? [JSON.parse(message.content.slice('<runtime_data>'.length, message.content.lastIndexOf('</runtime_data>')))] : []);
+  try {
+    const older = unknown(f.store, 'old');
+    const another = unknown(f.store, 'another');
+    for (let n = 0; n < 12; n++) {
+      const { action } = f.store.beginAction('new-' + n, 'send', { n }, []);
+      f.store.finishAction(action.id, 'success', { ok: true });
+    }
+    event(f.store, 'Before verification');
+    f.faux.setResponses([context => {
+      const snapshot = updates(context.messages).at(-1);
+      assert.equal(snapshot.format, 'snapshot');
+      assert.equal(snapshot.actualActions.length, 12);
+      assert.equal(snapshot.actualActions.find((a: any) => a.id === older.id).status, 'unknown');
+      return answer('Wait for verification');
+    }]);
+    await f.brain.run(f.store.claim(10)!);
+    f.restart();
+    f.store.resolveUnknownAction({ actionId: older.id, ...verified, operator: 'private-name' });
+    f.store.resolveUnknownAction({ actionId: another.id, ...rejected });
+    assert.equal(f.store.pending(), 0);
+    event(f.store, 'After verification');
+    f.faux.setResponses([context => {
+      const delta = updates(context.messages).at(-1);
+      assert.equal(delta.format, 'delta');
+      assert.equal(delta.actualActions.upsert.length, 2);
+      for (const [action, decision] of [[older, verified], [another, rejected]] as const) {
+        assert.deepEqual(delta.actualActions.upsert.find((a: any) => a.id === action.id), {
+          id: action.id, kind: action.kind, createdAt: action.createdAt, status: decision.status,
+          resolvedByOperator: true, reasonCode: decision.reasonCode,
+        });
+      }
+      assert.doesNotMatch(JSON.stringify(context.messages), /R-429|R-547|private-name/);
+      return answer('Noted');
+    }]);
+    await f.brain.run(f.store.claim(10)!);
+    event(f.store, 'No new outcomes');
+    f.faux.setResponses([context => {
+      assert.equal(updates(context.messages).filter(update => update.actualActions).length, 2);
+      return answer('No change');
+    }]);
+    await f.brain.run(f.store.claim(10)!);
+    assert.deepEqual(f.sent, []);
+  } finally { f.store.close(); }
+});
+
+function managementFixture(t: TestContext) {
+  const dir = mkdtempSync(join(tmpdir(), 'action-control-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const configPath = join(dir, 'config.json');
+  const raw = JSON.parse(readFileSync(new URL('../config.example.json', import.meta.url), 'utf8'));
+  writeFileSync(join(dir, raw.personaFile), 'Test persona');
+  writeFileSync(configPath, JSON.stringify(raw));
+  const config = loadConfig(configPath);
+  const secret = 'private-credential-value';
+  writeFileSync(config.credentialsFile, JSON.stringify({ version: 1, credentials: { TEST_ACTION_SECRET: secret }, changes: [] }));
+  return { config, configPath, secret };
+}
+
+test('the offline CLI lists, inspects and resolves under the lease, and restricts action flags and reasons', async t => {
+  const { config, configPath, secret } = managementFixture(t);
+  const store = new Store(config.database);
+  const first = unknown(store, 'first', [], [], { message: 'No receipt ' + secret });
+  unknown(store, 'next');
+  store.setSetting('paused', true);
+  store.close();
+  const cli = async (...args: string[]) => {
+    let output = '';
+    await runCli(['--config', configPath, ...args], { log: text => { output = text; } });
+    return output;
+  };
+  const help = await cli('help');
+  for (const name of ['actions unknown', 'actions show', 'actions resolve', verified.reasonCode, rejected.reasonCode]) assert.ok(help.includes(name));
+  for (const flag of ['--status', '--reason', '--evidence', '--limit', '--offset']) {
+    await assert.rejects(cli('status', flag, 'input'), /only available for actions/);
+  }
+  await assert.rejects(cli('actions', 'show', first.id, '--evidence', 'input'), /only available for actions resolve/);
+  await assert.rejects(cli('actions', 'unknown', '--limit', '1.5'), /integer/);
+  await assert.rejects(cli('actions', 'resolve', first.id, '--status', 'failed', '--reason', 'timeout', '--evidence', 'unverified'), /reason code/i);
+  const page = JSON.parse(await cli('actions', 'unknown', '--limit', '1', '--offset', '1'));
+  assert.equal(page.total, 2);
+  assert.deepEqual(page.items.map((item: any) => item.id), [first.id]);
+  assert.doesNotMatch(JSON.stringify(page), /private-credential-value/);
+  assert.doesNotMatch(await cli('actions', 'show', first.id), /private-credential-value/);
+  const result = JSON.parse(await cli('actions', 'resolve', first.id, '--status', 'success', '--reason', verified.reasonCode, '--evidence', verified.evidence));
+  assert.equal(result.status, 'success');
+  const detail = JSON.parse(await cli('actions', 'show', first.id));
+  assert.equal(detail.resolutions[0].operator, 'cli');
+  assert.equal(detail.resolutions[0].evidence, verified.evidence);
+  assert.doesNotMatch(JSON.stringify(detail), /private-credential-value/);
+  const reopened = new Store(config.database);
+  try {
+    assert.equal(reopened.settings().paused, true);
+    assert.equal(reopened.setting('daemon', null), null);
+    assert.doesNotMatch(JSON.stringify(reopened.actionById(first.id)), /private-credential-value/);
+  } finally { reopened.close(); }
+});
+
+test('the management socket preserves large multibyte receipts across stream chunks', async t => {
+  const { config } = managementFixture(t);
+  const store = new Store(config.database);
+  const socket = await serveControl(config.socket, request => handleControl(store, request));
+  try {
+    const text = '核实🌙'.repeat(35000);
+    const { id } = unknown(store, 'large', [], [], { text });
+    const inspected = await callControl(config.socket, { args: ['actions', 'show', id] }) as any;
+    assert.ok(inspected.action.result.text === text, 'the entire receipt must round-trip unchanged');
+  } finally {
+    socket.closeClients();
+    await new Promise<void>(resolve => socket.close(() => resolve()));
+    store.close();
+  }
+});
+
+test('legacy read-only inspection works before a writer adds the audit table', t => {
+  const { config } = managementFixture(t);
+  const store = new Store(config.database);
+  try {
+    const action = unknown(store, 'legacy');
+    store.db.exec('DROP TABLE action_resolutions');
+    const reader = new LifeReader(config.database);
+    assert.equal(reader.listUnknownActions().total, 1);
+    assert.deepEqual(reader.actionDetail(action.id)?.resolutions, []);
+    assert.equal(store.db.prepare("SELECT 1 FROM sqlite_master WHERE name='action_resolutions'").get(), undefined);
+  } finally { store.close(); }
+});
+
+async function webFixture(t: TestContext) {
+  const { config, configPath, secret } = managementFixture(t);
+  const store = new Store(config.database);
+  const token = 'private-test-webui-bearer';
+  const web = new WebUi(configPath, token, WebUi.paths(configPath));
+  const server = await web.listen('127.0.0.1', 0);
+  const url = 'http://127.0.0.1:' + (server.address() as AddressInfo).port;
+  const request = async (path: string, body?: unknown) => {
+    const response = await fetch(url + path, {
+      headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+      ...(body ? { method: 'POST', body: JSON.stringify(body) } : {}),
+    });
+    return { status: response.status, body: await response.json() as any };
+  };
+  const commands: ControlRequest[] = [];
+  let daemon: Awaited<ReturnType<typeof serveControl>> | undefined;
+  const start = async () => {
+    daemon = await serveControl(config.socket, req => {
+      if (req.args[0] === 'actions') commands.push(req);
+      return handleControl(store, req, undefined, undefined, { config, configPath });
+    });
+  };
+  t.after(async () => {
+    web.close(); server.closeAllConnections(); server.close();
+    if (daemon) { daemon.closeClients(); await new Promise<void>(resolve => daemon!.close(() => resolve())); }
+    store.close();
+  });
+  return { store, request, commands, start, secret, url, token };
+}
+
+test('WebUI reads only, rejects offline writes, and forwards verified resolution exactly once through the daemon while paused', async t => {
+  const { store, request, commands, start, secret } = await webFixture(t);
+  const action = unknown(store, 'web', [], [], { message: 'Lost ' + secret, cookie: 'private-cookie' });
+  store.setSetting('paused', true);
+  const path = '/api/actions/' + encodeURIComponent(action.id);
+  const list = await request('/api/actions/unknown?limit=1&offset=0');
+  assert.equal(list.status, 200);
+  assert.equal(list.body.total, 1);
+  assert.equal(list.body.items[0].id, action.id);
+  const before = await request(path);
+  assert.equal(before.status, 200);
+  assert.equal(before.body.action.status, 'unknown');
+  assert.doesNotMatch(JSON.stringify([before, list, await request('/api/health')]), /private-credential-value|private-cookie/);
+  assert.equal((await request('/api/actions/missing')).status, 404);
+  assert.equal((await request('/api/actions/unknown?limit=-1')).status, 400);
+  const offline = await request(path + '/resolve', rejected);
+  assert.equal(offline.status, 409);
+  assert.match(offline.body.error, /CLI/);
+  assert.equal(store.actionById(action.id)?.status, 'unknown');
+  assert.deepEqual(store.inspectActionRedacted(action.id)?.resolutions, []);
+  await start();
+  assert.equal((await request(path + '/resolve', { ...rejected, reasonCode: 'not_found' })).status, 400);
+  assert.equal((await request(path + '/resolve', { ...rejected, evidence: {} })).status, 400);
+  assert.equal(commands.length, 0);
+  const response = await request(path + '/resolve', { ...rejected, operator: 'spoofed' });
+  assert.equal(response.status, 200);
+  assert.equal(response.body.status, 'failed');
+  const after = await request(path);
+  assert.equal(after.body.resolutions[0].operator, 'webui');
+  assert.equal(after.body.resolutions[0].evidence, rejected.evidence);
+  assert.equal((await request('/api/actions/unknown')).body.total, 0);
+  assert.deepEqual(commands, [{
+    args: ['actions', 'resolve', action.id, '--status', 'failed', '--reason', rejected.reasonCode, '--evidence', rejected.evidence],
+    operator: 'webui',
+  }]);
+  assert.equal(store.settings().paused, true);
+  assert.equal(store.pending(), 0);
+  assert.equal((await request(path + '/resolve', verified)).status, 409);
+  assert.equal(store.inspectActionRedacted(action.id)?.resolutions.length, 1);
+});

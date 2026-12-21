@@ -10,7 +10,8 @@ import { createConfigAppRegistry, loadConfig, residentDisplayName, webuiSettings
 import { modelReadiness, modelUse } from '../model.js';
 import { probeModel } from '../probe.js';
 import { builtinEvalCases, builtinReviewEvalCases, evalModel } from '../eval.js';
-import { callControl } from '../control.js';
+import { actionPage, actionSecrets, callControl } from '../control.js';
+import { actionResolutionConflict, validateActionResolution } from '../store/conversations.js';
 import { canonicalLinkPair } from '../store/person-links.js';
 import { readSetting } from '../store/queries.js';
 import { errorText } from '../domain.js';
@@ -741,8 +742,38 @@ export class WebUi {
       return lookupPricing(body?.models, raw, this.providers.list(raw), this.files.credentials().get);
     });
     this.on('PUT', '/api/pricing', ({ body }) => this.pricing.save(body));
+    const receiptSecrets = (config = this.current().config) => [...actionSecrets(config, this.files.credentials()), this.token];
+    this.on('GET', '/api/actions/unknown', ({ url }) => {
+      const page = actionPage(url.searchParams.get('limit') ?? undefined, url.searchParams.get('offset') ?? undefined);
+      return this.reader.listUnknownActions(page, receiptSecrets());
+    });
+    this.on('GET', '/api/actions/:id', ({ params }) => {
+      const id = decoded(params[0]!);
+      if (!id) throw new HttpError(400, 'Invalid action ID.');
+      const detail = this.reader.actionDetail(id, receiptSecrets());
+      if (!detail) throw new HttpError(404, 'Action not found.');
+      return detail;
+    });
+    this.on('POST', '/api/actions/:id/resolve', async ({ params, body }) => {
+      const id = decoded(params[0]!);
+      if (!id) throw new HttpError(400, 'Invalid action ID.');
+      const { status, reasonCode, evidence } = validateActionResolution({
+        actionId: id, status: body?.status, reasonCode: body?.reasonCode, evidence: body?.evidence, operator: 'webui',
+      });
+      try {
+        return await callControl(this.paths.socket, {
+          args: ['actions', 'resolve', id, '--status', status, '--reason', reasonCode, '--evidence', evidence],
+          operator: 'webui',
+        });
+      } catch (error) {
+        if (isDaemonOfflineError(error)) throw new HttpError(409, ui('The daemon is offline. Start it or use the CLI actions resolve command offline.', '常驻进程未运行，请先启动或使用 CLI 的 actions resolve 命令离线结案。'));
+        if (error instanceof Error && error.message === actionResolutionConflict) throw new HttpError(409, error.message);
+        throw error;
+      }
+    });
     this.on('GET', '/api/health', async () => {
-      const report = this.reader.health(this.current().config);
+      const { config } = this.current();
+      const report = this.reader.health(config, Date.now(), receiptSecrets(config));
       try {
         const liveHealth = await callControl(this.paths.socket, { args: ['health'] });
         if (isPlainObject(liveHealth) && isHealthAppsReport(liveHealth.apps)) {

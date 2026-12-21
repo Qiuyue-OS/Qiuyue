@@ -32,7 +32,7 @@ import { readActionRow, readEvent, readEventRow } from './store/queries.js';
 import { lockDatabase } from './store/database-lock.js';
 import { admitted, isMessageForgotten } from './store/quotes.js';
 import { MemoryStore, type RecallMeta } from './store/memory.js';
-import { ConversationStore } from './store/conversations.js';
+import { ConversationStore, type ActionResolutionInput, type UnknownActionQuery } from './store/conversations.js';
 import { PersonLinkStore, type PersonLink } from './store/person-links.js';
 
 export {
@@ -56,6 +56,7 @@ export class Store {
   private readonly opened?: { dev: bigint; ino: bigint };
   private listeners = new Set<(notice: StoreNotice) => void>();
   private notices: StoreNotice[] = [];
+  private forgetEpoch = 0;
   private readonly memories: MemoryStore;
   private readonly conversations: ConversationStore;
   private readonly personLinks: PersonLinkStore;
@@ -95,14 +96,34 @@ export class Store {
     try { value = work(); this.db.exec('COMMIT'); }
     catch (error) { this.db.exec('ROLLBACK'); this.notices.length = start; throw error; }
     const committed = this.notices.splice(start);
-    for (const notice of committed) this.notify(notice);
+    const epoch = this.forgetEpoch;
+    for (const notice of committed) this.notify(notice, epoch);
     return value;
   }
   subscribe(listener: (notice: StoreNotice) => void) { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; }
-  private notify(notice: StoreNotice) {
+  private notify(notice: StoreNotice, epoch = this.forgetEpoch) {
     if (this.db.isTransaction) { this.notices.push(notice); return; }
+    if (notice.kind === 'trace' && notice.name === 'memory_forgotten') this.forgetEpoch++;
     // Observability must never turn a committed operation into a failed action.
-    for (const listener of this.listeners) { try { listener(notice); } catch {} }
+    for (const listener of this.listeners) {
+      try {
+        // Another listener may have forgotten a source since this notice was
+        // queued or since the previous listener ran. Only send the surviving record.
+        if (epoch !== this.forgetEpoch) {
+          if (notice.kind === 'action') {
+            const action = this.actionById(notice.action.id);
+            if (!action) return;
+            notice = { kind: 'action', action };
+          } else if (notice.kind === 'environment') {
+            const event = this.event(notice.event.id);
+            if (!event) return;
+            notice = { kind: 'environment', event };
+          }
+          epoch = this.forgetEpoch;
+        }
+        listener(notice);
+      } catch {}
+    }
   }
   setting<T>(key: string): T;
   setting<T>(key: string, fallback: T): T;
@@ -334,7 +355,7 @@ export class Store {
       this.db.prepare(`UPDATE events SET status='processed',batch_id=NULL WHERE status IN ('pending','processing') AND ${transportEventSql}`).run();
       this.releaseClaims();
       const pending = this.db.prepare("SELECT id FROM actions WHERE status='pending'").all();
-      this.db.prepare("UPDATE actions SET status='unknown',result=? WHERE status='pending'").run(json({ reason: 'Process interrupted; the remote outcome is unconfirmed' }));
+      this.db.prepare("UPDATE actions SET status='unknown',result=CASE WHEN json_extract(result,'$.redacted')=1 THEN result ELSE ? END WHERE status='pending'").run(json({ reason: 'Process interrupted; the remote outcome is unconfirmed' }));
       for (const row of pending) this.notify({ kind: 'action', action: this.actionById(String(row.id))! });
       if (this.db.prepare("SELECT kind FROM trace WHERE kind IN ('review_started','review_finished','review_stopped') ORDER BY id DESC LIMIT 1").get()?.kind === 'review_started') this.log('review_stopped', { message: 'Process interrupted' });
       this.notify({ kind: 'state' });
@@ -508,6 +529,10 @@ export class Store {
   action(row: Record<string, any>): Action { return readActionRow(row); }
   actions(limit = 20): Action[] { return this.conversations.actions(limit); }
   actionById(actionId: string): Action | undefined { return this.conversations.actionById(actionId); }
+  listUnknownActions(query?: UnknownActionQuery, secrets?: readonly string[]) { return this.conversations.listUnknownActions(query, secrets); }
+  inspectActionRedacted(actionId: string, secrets?: readonly string[]) { return this.conversations.inspectActionRedacted(actionId, secrets); }
+  resolveUnknownAction(input: ActionResolutionInput, secrets?: readonly string[]) { return this.conversations.resolveUnknownAction(input, secrets); }
+  actionResolutionSummaries(ids: string[]) { return this.conversations.actionResolutionSummaries(ids); }
   actionTriggers(actionId: string) { return this.conversations.actionTriggers(actionId); }
   recentConversationEvents(conversation: string, beforeAt: number, limit: number) { return this.conversations.recentConversationEvents(conversation, beforeAt, limit); }
   recentMessages(conversation: string, beforeAt: number, sinceAt: number, limit: number) { return this.conversations.recentMessages(conversation, beforeAt, sinceAt, limit); }

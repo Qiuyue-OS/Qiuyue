@@ -355,7 +355,7 @@ export class PiBrain implements Brain {
     return buildRuntimeSnapshot({
       config: this.config, store: this.store, recall: this.recall, observations: this.observations,
       contextTokens: this.contextTokens, thought: this.thought, broughtToMind: this.broughtToMind,
-      ...(thinking ? { pendingRecalls: this.pendingRecalls } : {}),
+      ...(thinking ? { pendingRecalls: this.pendingRecalls, shown: this.runtimeSnapshot } : {}),
       ...(memoryView ? { memoryView } : {}),
       thinking,
     });

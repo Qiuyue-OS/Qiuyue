@@ -42,6 +42,7 @@ Pass `--dir <path>` if your `config.json` uses a custom `appsDirectory`.
     "allowTools": [],
     "denyTools": ["delete_project"],
     "readOnlyTools": ["search_docs"],
+    "allowedResourceUriPrefixes": ["memo://guide/"],
     "timeoutMs": 30000,
     "requestsPerDay": 200
   }
@@ -81,6 +82,7 @@ Save `MCP_DOCS_API_KEY` on the WebUI **Credentials** page (or in `credentials.js
 | `allowTools` | `[]` | Optional allowlist of remote MCP tool names. Empty allows all non-denied remote tools. |
 | `denyTools` | `[]` | Remote MCP tool names always refused before dispatch (`denyTools` always wins over `allowTools`). |
 | `readOnlyTools` | `[]` | Remote MCP tool names explicitly declared read-only by the operator. Remote `annotations.readOnlyHint` is ignored by default unless `trustReadOnlyHint` is enabled. |
+| `allowedResourceUriPrefixes` | *(unset)* | Omit to keep unrestricted resource reads. Set `[]` to deny all reads. Otherwise only case-sensitive prefixes such as `memo://guide/` are allowed. The bridge filters listings and rejects out-of-scope requests before dispatch and out-of-scope URIs in replies before recording. |
 | `trustReadOnlyHint` | `false` | [ADR-0008](../../docs/adr/0008-preserve-unknown-action-outcomes.md) safeguard. When `false`, only tools listed in `readOnlyTools` bypass the OS action ledger, so untrusted remote servers cannot self-certify mutating tools as read-only via `annotations.readOnlyHint: true`. Enable only for trusted MCP servers. |
 | `passCredentialEnvToStdio` | `false` | [ADR-0020](../../docs/adr/0020-a-management-page-apart-from-the-daemon.md) safeguard. Stdio subprocesses receive only a minimal allowlist of non-secret system environment variables (`PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, `LANG`, `LC_ALL`, `LC_CTYPE`, `TERM`, `TMPDIR`, `TEMP`, `TMP`, `TZ`, `NODE_ENV`, `NO_COLOR`, `SSL_CERT_FILE`, `SSL_CERT_DIR`, `NODE_EXTRA_CA_CERTS`, plus `SYSTEMROOT`/`COMSPEC`/`PATHEXT` on Windows). When `false`, `apiKeyEnv`/`tokenEnv` is never injected into stdio subprocesses; enable only when a trusted local stdio server requires that single declared variable. |
 | `timeoutMs` | `30000` | Per-request timeout in milliseconds (`1000`–`300000`). |
@@ -97,6 +99,23 @@ Every instance exposes 4 namespaced operations (`<instanceId>__<op>`):
 | `call_tool` | No | No | Invokes a remote MCP tool by `name` + `arguments`. Denied or non-allowlisted tools fail before dispatch (`ActionNotDispatchedError` -> ledger `failed`). Confirmed read-only tools run directly with `call.record('mcp_read', ...)`. All other tools execute through `call.action('mcp_call', ...)` under the kernel action ledger and ADR-0008 unknown-outcome guarantees. |
 | `list_resources` | Yes | Yes | Lists remote MCP resources via `resources/list` (with optional pagination `cursor`). |
 | `read_resource` | Yes | Yes | Reads a remote MCP resource via `resources/read` and records provenance via `call.record('mcp_resource', ...)`. |
+
+## Sensitive reads and uncertain writes
+
+For desktop, clipboard and file servers, explicitly narrow `allowTools`, `readOnlyTools` and `allowedResourceUriPrefixes`. End directory prefixes with `/` to keep sibling paths out. The prefix check covers MCP resources. Restrict file paths and other arguments to named tools on the server as well. Verify that each tool declared read-only has no side effects.
+
+When a potentially mutating tool returns `isError: true`, it may have completed part of the operation. The ledger keeps the redacted response as `unknown` and blocks an identical request across thoughts. Definite JSON-RPC rejections such as `-32601` and `-32602` remain `failed`.
+
+Use the WebUI Workbench or the CLI to inspect the receipt. Verify the effect in the remote system before resolving it. Record a log or ticket reference without credentials. Resolution never sends a request, resumes the agent or supplies a remote success payload. Use the CLI when the daemon is offline.
+
+```bash
+npm start -- actions unknown --limit 20 --offset 0
+npm start -- actions show "$ACTION_ID"
+npm start -- actions resolve "$ACTION_ID" --status success --reason confirmed_remote_effect --evidence "Remote log entry 735"
+```
+
+- `success` requires `confirmed_remote_effect` or `duplicate_already_applied`.
+- `failed` requires `confirmed_no_remote_effect` or `rejected_by_remote_before_effect`. Verify that no effect occurred and none can occur later. Leave partial or uncertain effects `unknown`.
 
 ## Security & Governance Guarantees
 

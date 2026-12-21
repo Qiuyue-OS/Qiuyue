@@ -153,6 +153,13 @@ export function initStoreSchema(db: DatabaseSync, lifeEnabled: boolean) {
     CREATE TABLE IF NOT EXISTS actions(id TEXT PRIMARY KEY, action_key TEXT UNIQUE NOT NULL, fingerprint TEXT NOT NULL, kind TEXT NOT NULL, args TEXT NOT NULL, source_ids TEXT NOT NULL, status TEXT NOT NULL, result TEXT, created_at INTEGER NOT NULL, conversation TEXT);
     CREATE INDEX IF NOT EXISTS action_fingerprint ON actions(fingerprint,status);
     CREATE TABLE IF NOT EXISTS action_triggers(action_id TEXT NOT NULL, event_id TEXT NOT NULL, PRIMARY KEY(action_id,event_id));
+    CREATE TABLE IF NOT EXISTS action_resolutions(
+      id TEXT PRIMARY KEY, action_id TEXT NOT NULL, before_status TEXT NOT NULL, after_status TEXT NOT NULL,
+      reason_code TEXT NOT NULL, evidence TEXT NOT NULL, operator TEXT NOT NULL, resolved_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS action_resolutions_action ON action_resolutions(action_id,resolved_at);
+    CREATE INDEX IF NOT EXISTS action_resolved_message ON actions(json_extract(result,'$.originalResult.message_id'))
+      WHERE status='success' AND json_extract(result,'$.originalResult.message_id') IS NOT NULL;
     CREATE TABLE IF NOT EXISTS calls(id TEXT PRIMARY KEY, at INTEGER NOT NULL, run_id TEXT NOT NULL);
     CREATE INDEX IF NOT EXISTS calls_time ON calls(at);
     CREATE INDEX IF NOT EXISTS actions_time ON actions(created_at);

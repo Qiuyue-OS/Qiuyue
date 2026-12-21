@@ -46,6 +46,8 @@ export interface McpBridgeSettings {
   allowTools: string[];
   denyTools: string[];
   readOnlyTools: string[];
+  /** Omit for compatibility. For desktop, clipboard and file servers restrict both this and readOnlyTools. */
+  allowedResourceUriPrefixes?: string[];
   trustReadOnlyHint: boolean;
   passCredentialEnvToStdio: boolean;
   timeoutMs: number;
@@ -662,6 +664,9 @@ function normalizeSettings(raw: Readonly<Record<string, unknown>>): McpBridgeSet
     allowTools: strArray(raw.allowTools),
     denyTools: strArray(raw.denyTools),
     readOnlyTools: strArray(raw.readOnlyTools),
+    ...(raw.allowedResourceUriPrefixes !== undefined
+      ? { allowedResourceUriPrefixes: strArray(raw.allowedResourceUriPrefixes) }
+      : {}),
     trustReadOnlyHint: raw.trustReadOnlyHint === true,
     passCredentialEnvToStdio: raw.passCredentialEnvToStdio === true,
     timeoutMs,
@@ -2391,8 +2396,15 @@ export class McpBridgeService {
           }
 
           const rawResult = await this.client.callTool(rawName, toolArgs, signal);
-          assertValidMcpCallResult(rawResult);
           const fullFormatted = formatMcpCallResult(rawResult, secret, MAX_STORED_TEXT_CHARS);
+          if (fullFormatted.isError) {
+            // A tool may have made partial progress before reporting its error (ADR-0008).
+            const message = 'The remote MCP tool returned isError: true. Its side effects are unverified.';
+            const details = {
+              protocol: 'replied', toolError: true, verification: 'unverified', tool: rawName, ...fullFormatted,
+            };
+            throw new NativeApiError({ message, details }, message, 'unknown');
+          }
           return {
             tool: rawName,
             isError: fullFormatted.isError,
@@ -2409,6 +2421,8 @@ export class McpBridgeService {
     );
 
     if (outcome.status !== 'success') {
+      const details = isPlainObject(outcome.result) && isPlainObject(outcome.result.details) ? outcome.result.details : undefined;
+      const toolError = outcome.status === 'unknown' && details?.toolError === true;
       const errSummary = isPlainObject(outcome.result) && typeof outcome.result.message === 'string'
         ? outcome.result.message
         : JSON.stringify(outcome.result);
@@ -2418,11 +2432,16 @@ export class McpBridgeService {
         status: outcome.status === 'failed' ? 'failed' : 'unknown',
         actionId: outcome.id,
         reused,
+        ...(toolError ? { isError: true } : {}),
         error: errSummary,
       });
 
-      const scrubbedError = containsSecretValue(outcome.result, secret)
-        ? scrubSecretValue(outcome.result, secret)
+      // Keep the full bounded receipt in the ledger, including on later reuses.
+      const error = toolError && JSON.stringify(details).length > MAX_RETURN_TEXT_CHARS
+        ? { message: errSummary, details: {
+            protocol: 'replied', toolError: true, verification: 'unverified', tool: rawName,
+            text: String(details.text ?? '').slice(0, MAX_RETURN_TEXT_CHARS), truncated: true, totalChars: details.totalChars,
+          } }
         : outcome.result;
       return {
         tool: rawName,
@@ -2430,14 +2449,26 @@ export class McpBridgeService {
         actionId: outcome.id,
         outcome: outcome.status,
         reused,
-        error: scrubbedError,
-        warning: outcome.status === 'unknown'
-          ? 'The remote MCP tool outcome is unknown (timeout, disconnect, or parse failure after dispatch). Do not blindly retry; verify remote state first (ADR-0008).'
-          : 'The remote MCP tool call failed before completing.',
+        error: containsSecretValue(error, secret) ? scrubSecretValue(error, secret) : error,
+        warning: toolError
+          ? 'The remote MCP tool returned isError: true. Side effects may have occurred. Do not blindly retry. Verify remote state first (ADR-0008).'
+          : outcome.status === 'unknown'
+            ? 'The remote MCP tool outcome is unknown. Do not blindly retry. Verify remote state first (ADR-0008).'
+            : 'The remote MCP tool call failed before completing.',
       };
     }
 
     const storedOutcome = isPlainObject(outcome.result) ? outcome.result : { text: String(outcome.result ?? ''), content: [] };
+    if (storedOutcome.redacted === true || isPlainObject(storedOutcome.resolution)) {
+      // An operator can confirm the effect, but cannot supply the remote tool's response.
+      this.recordRecentCall({ tool: rawName, mode: 'action', status: 'success', actionId: outcome.id, reused });
+      return {
+        tool: rawName, readOnly: false, actionId: outcome.id, outcome: 'success' as const, reused,
+        ...(isPlainObject(storedOutcome.resolution)
+          ? { resolvedByOperator: true, reasonCode: storedOutcome.resolution.reasonCode }
+          : { redacted: true }),
+      };
+    }
     const recorded = call.record(
       'mcp_call',
       {
@@ -2505,6 +2536,19 @@ export class McpBridgeService {
     };
   }
 
+  private resourceAllowed(uri: string): boolean {
+    const prefixes = this.settings.allowedResourceUriPrefixes;
+    if (prefixes === undefined) return true;
+    if (!prefixes.some(prefix => uri.startsWith(prefix))) return false;
+    // A literal prefix alone would permit paths like file:///public/%2e%2e/private.
+    try {
+      const path = decodeURIComponent(uri.split(/[?#]/, 1)[0]!);
+      return !path.split(/[\\/]/).includes('..') && !/[\u0000-\u001f]/.test(path);
+    } catch {
+      return false;
+    }
+  }
+
   /** List read-only resources from the remote MCP server (`resources/list`). */
   async listResources(args: { cursor?: string } = {}, call: AppCall) {
     const secret = this.readSecret();
@@ -2515,7 +2559,8 @@ export class McpBridgeService {
       const cursor = typeof args.cursor === 'string' && args.cursor.trim() ? args.cursor.trim() : undefined;
       const result = await this.client.listResources(cursor, call.signal);
       call.signal.throwIfAborted();
-      return result;
+      return { ...result, resources: result.resources.filter(item =>
+        isPlainObject(item) && typeof item.uri === 'string' && this.resourceAllowed(item.uri)) };
     } catch (error) {
       rethrowScrubbedError(error, secret);
     }
@@ -2529,6 +2574,11 @@ export class McpBridgeService {
     if (!uri) {
       throw new ActionNotDispatchedError('Resource uri must not be empty.');
     }
+    if (!this.resourceAllowed(uri)) {
+      const message = 'MCP resource read refused before dispatch by allowedResourceUriPrefixes.';
+      this.recordRecentCall({ tool: 'resource:(denied)', mode: 'read', status: 'failed', error: message });
+      throw new ActionNotDispatchedError(message);
+    }
     let fullFormatted: ReturnType<typeof formatMcpResourceResult>;
     let recorded: { sourceId: string };
     let returned: ReturnType<typeof formatMcpResourceResult>;
@@ -2538,6 +2588,11 @@ export class McpBridgeService {
       const rawResult = await this.client.readResource(uri, call.signal);
       call.signal.throwIfAborted();
 
+      if (this.settings.allowedResourceUriPrefixes !== undefined && isPlainObject(rawResult)
+          && Array.isArray(rawResult.contents) && rawResult.contents.some(item =>
+            isPlainObject(item) && typeof item.uri === 'string' && item.uri && !this.resourceAllowed(item.uri))) {
+        throw new Error('MCP resource response includes a URI outside allowedResourceUriPrefixes.');
+      }
       fullFormatted = formatMcpResourceResult(uri, rawResult, secret, MAX_STORED_TEXT_CHARS);
       recorded = call.record(
         'mcp_resource',
