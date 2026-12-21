@@ -1131,36 +1131,18 @@ export function createQqBotApp(deps?: QqBotAppDeps): AppDefinition {
           const mediaRef = typeof args.mediaRef === 'string' && args.mediaRef.trim() ? args.mediaRef.trim() : undefined;
           if (!mediaRef) throw new ActionNotDispatchedError('messaging.sendVoice requires a non-empty mediaRef.');
 
-          // Pin reply context and verify passive/proactive eligibility ONCE before transcoding or uploading bytes.
-          const pinnedPassive = preparePassiveAndProactive(target.operation, target.targetFields, { reserveSeq: false });
-          const pinnedMsgId = typeof pinnedPassive.msg_id === 'string' && pinnedPassive.msg_id.trim()
-            ? pinnedPassive.msg_id.trim()
-            : undefined;
+          // Verify passive/proactive eligibility BEFORE resolving or transcoding audio (e.g. silkEncoder),
+          // then delegate through the single atomic two-step media_ref send path so reply-mode selection
+          // (passive or proactive) and msg_seq reservation occur once before any external upload.
+          preparePassiveAndProactive(target.operation, target.targetFields, { reserveSeq: false });
 
           const resolved = capCall.resolveMedia(mediaRef);
           const { fileType, media } = await client.prepareVoiceUpload(resolved, capCall.signal);
-          const uploaded = await capCall.dispatch(uploadOp, {
-            ...target.targetFields,
-            file_type: fileType,
-            file_data: media.bytes.toString('base64'),
-            srv_send_msg: false,
-          }) as { file_info?: unknown } | undefined;
-          const fileInfo = typeof uploaded?.file_info === 'string' && uploaded.file_info.trim()
-            ? uploaded.file_info.trim()
-            : undefined;
-          if (!fileInfo) {
-            throw new NativeApiError(
-              { message: 'QQ Bot voice media upload completed without file_info; outcome is unknown.' },
-              'QQ Bot voice media upload completed without file_info; outcome is unknown.',
-              'unknown',
-            );
-          }
           const caption = typeof args.caption === 'string' && args.caption.trim() ? args.caption.trim() : undefined;
           return capCall.dispatch(target.operation, {
             ...target.targetFields,
-            ...(pinnedMsgId ? { msg_id: pinnedMsgId } : {}),
-            msg_type: 7,
-            media: { file_info: fileInfo },
+            media_ref: `data:${media.mimeType};base64,${media.bytes.toString('base64')}`,
+            media_file_type: fileType,
             ...(caption ? { content: caption } : {}),
           });
         },

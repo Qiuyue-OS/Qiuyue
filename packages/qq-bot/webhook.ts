@@ -172,7 +172,11 @@ export class QqBotWebhookServer {
         try {
           await this.options.onDispatch(eventName, payload.d, typeof payload.s === 'number' ? payload.s : null, payload.id);
         } catch (error) {
-          this.options.onLog?.('error', `QQ Bot webhook dispatch failed: ${error instanceof Error ? error.message : String(error)}`);
+          try {
+            this.options.onLog?.('error', `QQ Bot webhook dispatch failed: ${error instanceof Error ? error.message : String(error)}`);
+          } catch {
+            /* ignore logging errors so HTTP 500 failure ACK still sends */
+          }
           sendJson(res, 500, { op: 12, d: 1, error: 'Dispatch failed' });
           return;
         }
@@ -194,7 +198,11 @@ export class QqBotWebhookServer {
         if (!res.headersSent) {
           sendJson(res, 500, { error: 'Internal webhook handler error' });
         }
-        this.options.onLog?.('error', `QQ Bot webhook error: ${error instanceof Error ? error.message : String(error)}`);
+        try {
+          this.options.onLog?.('error', `QQ Bot webhook error: ${error instanceof Error ? error.message : String(error)}`);
+        } catch {
+          /* ignore */
+        }
       });
     });
     this.server = server;

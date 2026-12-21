@@ -62,6 +62,14 @@ export class QqBotGatewayClient {
 
   constructor(private readonly options: QqBotGatewayOptions) {}
 
+  private safeLog(level: 'info' | 'warn' | 'error', message: string) {
+    try {
+      this.options.onLog?.(level, message);
+    } catch {
+      /* never let diagnostic logging crash gateway recovery */
+    }
+  }
+
   private clearHandshakeTimer() {
     if (this.handshakeTimer) {
       clearTimeout(this.handshakeTimer);
@@ -96,7 +104,7 @@ export class QqBotGatewayClient {
 
   private sendHeartbeat() {
     if (this.awaitingAck) {
-      this.options.onLog?.('warn', 'QQ Bot gateway heartbeat ACK missed; reconnecting.');
+      this.safeLog('warn', 'QQ Bot gateway heartbeat ACK missed; reconnecting.');
       this.clearHeartbeat();
       try {
         this.socket?.close(4000, 'Heartbeat timeout');
@@ -160,7 +168,7 @@ export class QqBotGatewayClient {
       const err = error instanceof Error ? error : new Error(String(error));
       if (!this.readyResolved) onFail?.(err);
       else {
-        this.options.onLog?.('warn', `QQ Bot gateway preparation failed: ${err.message}`);
+        this.safeLog('warn', `QQ Bot gateway preparation failed: ${err.message}`);
         this.scheduleReconnect();
       }
       return;
@@ -199,7 +207,7 @@ export class QqBotGatewayClient {
       if (!this.readyResolved) {
         onFail?.(new Error(message));
       } else {
-        this.options.onLog?.('warn', `${message} Scheduling reconnect.`);
+        this.safeLog('warn', `${message} Scheduling reconnect.`);
         this.scheduleReconnect();
       }
     }, handshakeTimeoutMs);
@@ -213,25 +221,34 @@ export class QqBotGatewayClient {
       if (socketAborted) return;
       socketAborted = true;
       const err = error instanceof Error ? error : new Error(String(error));
-      this.options.onLog?.(
-        'error',
-        `QQ Bot gateway dispatch failed for ${eventName}: ${err.message}; reconnecting to resume from seq ${this.seq ?? 'null'}.`,
-      );
       if (this.socket === ws) {
         this.clearHeartbeat();
         this.clearHandshakeTimer();
         this.socket = undefined;
-        this.options.onStateChange?.(false);
+        try {
+          this.options.onStateChange?.(false);
+        } catch {
+          /* ignore */
+        }
         try {
           ws.close(4000, 'Dispatch failed');
         } catch {
           /* ignore */
         }
+        this.safeLog(
+          'error',
+          `QQ Bot gateway dispatch failed for ${eventName}: ${err.message}; reconnecting to resume from seq ${this.seq ?? 'null'}.`,
+        );
         if (!this.readyResolved) {
           onFail?.(err);
         } else {
           this.scheduleReconnect();
         }
+      } else {
+        this.safeLog(
+          'error',
+          `QQ Bot gateway dispatch failed for ${eventName}: ${err.message}.`,
+        );
       }
     };
 
@@ -436,7 +453,7 @@ export class QqBotGatewayClient {
       if (FATAL_CLOSE_CODES.has(code)) {
         this.closed = true;
         const message = `QQ Bot gateway closed with fatal code ${code} (check AppID, AppSecret, and granted intents).`;
-        this.options.onLog?.('error', message);
+        this.safeLog('error', message);
         this.options.onFatalClose?.(code, message);
         if (!this.readyResolved) onFail?.(new Error(message));
         return;
@@ -449,13 +466,13 @@ export class QqBotGatewayClient {
         if (!this.options.tokenManager.supportsRefresh || this.consecutiveAuthFailures > MAX_CONSECUTIVE_AUTH_FAILURES) {
           this.closed = true;
           const message = `QQ Bot gateway authentication failed (code 4004) after ${this.consecutiveAuthFailures} attempt(s); stopping reconnect.`;
-          this.options.onLog?.('error', message);
+          this.safeLog('error', message);
           this.options.onFatalClose?.(code, message);
           if (!this.readyResolved) onFail?.(new Error(message));
           return;
         }
         this.options.tokenManager.invalidate();
-        this.options.onLog?.('warn', `QQ Bot gateway auth failed (code 4004, attempt ${this.consecutiveAuthFailures}/${MAX_CONSECUTIVE_AUTH_FAILURES}); refreshing token and reconnecting.`);
+        this.safeLog('warn', `QQ Bot gateway auth failed (code 4004, attempt ${this.consecutiveAuthFailures}/${MAX_CONSECUTIVE_AUTH_FAILURES}); refreshing token and reconnecting.`);
         if (!this.readyResolved) {
           this.scheduleReconnect(onReady, onFail);
         } else {
@@ -472,7 +489,7 @@ export class QqBotGatewayClient {
         onFail?.(new Error(`QQ Bot gateway closed before READY (code ${code}).`));
         return;
       }
-      this.options.onLog?.('warn', `QQ Bot gateway disconnected (code ${code}); scheduling reconnect.`);
+      this.safeLog('warn', `QQ Bot gateway disconnected (code ${code}); scheduling reconnect.`);
       this.scheduleReconnect();
     });
   }

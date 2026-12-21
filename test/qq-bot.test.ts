@@ -1328,6 +1328,7 @@ test('QQ Bot Gateway recovers from initial & post-READY 4004/4006/4009, enforces
   });
 
   let fatalCode: number | null = null;
+  let logThrows = true;
   const acceptedEvents: string[] = [];
   const gw = new QqBotGatewayClient({
     resolveGatewayUrl: async () => `ws://127.0.0.1:${port}/ws`,
@@ -1336,8 +1337,12 @@ test('QQ Bot Gateway recovers from initial & post-READY 4004/4006/4009, enforces
     connectTimeoutMs: 250,
     reconnectBaseDelayMs: 15,
     onDispatch: eventName => {
-      if (eventName === 'THROW_EVENT') throw new Error('transient store failure');
+      if (eventName === 'THROW_EVENT') throw new Error('SQLITE_FULL');
       acceptedEvents.push(eventName);
+    },
+    onLog: () => {
+      // R3-01: simulate SQLite log failure coinciding with dispatch failure; must never crash or prevent resume!
+      if (logThrows) throw new Error('SQLITE_FULL in logger');
     },
     onFatalClose: code => {
       fatalCode = code;
@@ -1370,4 +1375,87 @@ test('QQ Bot Gateway recovers from initial & post-READY 4004/4006/4009, enforces
   assert.equal(receivedFrames[4]?.frame.op, 2);
   assert.equal(receivedFrames[4]?.frame.d.token, 'QQBot oauth_tok_3');
   assert.equal(fatalCode, 4014);
+});
+
+test('QQ Bot voice send prepares reply mode once before upload and does not adopt messages arriving mid-upload', async t => {
+  // R3-02: Voice capability reserves reply mode ONCE before upload — an incoming message during upload does NOT hijack an initially proactive voice send
+  let voiceUploadArrived: (() => void) | undefined;
+  let releaseVoiceUpload: (() => void) | undefined;
+  const slowUploadMock = await createMockQqBotServer(t);
+  const voiceDir = makeTempDir(t, 'qiuyue-qqbot-voice-r3-');
+  const voiceStore = new Store(join(voiceDir, 'life.sqlite'));
+  const voiceHost = new AppHost();
+  const voiceRegistry = new AppRegistry({
+    appsDirectory: join(voiceDir, 'apps'),
+    builtins: [
+      makeQqBotRegistration({
+        connectTimeoutMs: 5000,
+        fetcher: async (input, init) => {
+          const urlStr = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+          if (urlStr.includes('/v2/groups/GRP_PROACTIVE/files')) {
+            voiceUploadArrived?.();
+            await new Promise<void>(resolve => { releaseVoiceUpload = resolve; });
+          }
+          return fetch(input, init);
+        },
+      }),
+      makeMediaHelperRegistration(),
+    ],
+  });
+  const voiceManager = new AppManager({
+    config: {
+      appsDirectory: join(voiceDir, 'apps'),
+      appsDataDirectory: join(voiceDir, 'data'),
+      appReloadTimeoutMs: 5000,
+      apps: {
+        'test-media-helper': { app: 'test-media-helper', enabled: true, settings: {}, tools: { allow: '*', deny: [] } },
+        qqbot_voice: {
+          app: 'qq-bot',
+          enabled: true,
+          accountId: APP_ID,
+          tokenEnv: 'QQ_BOT_SECRET',
+          settings: {
+            receive: 'websocket',
+            apiBaseUrl: slowUploadMock.baseUrl,
+            tokenUrl: slowUploadMock.tokenUrl,
+            allowProactive: true,
+          },
+          tools: { allow: '*', deny: [] },
+        },
+      },
+    },
+    registry: voiceRegistry,
+    host: voiceHost,
+    store: voiceStore,
+    credential: name => (name === 'QQ_BOT_SECRET' ? APP_SECRET : undefined),
+  });
+  await voiceManager.start();
+  t.after(async () => {
+    await voiceManager.stop();
+    voiceStore.close();
+  });
+
+  const { run: runVoice } = bindTools(voiceStore, voiceHost);
+  const uploadStarted = new Promise<void>(resolve => { voiceUploadArrived = resolve; });
+  const voicePromise = runVoice('invoke_cap', {
+    instanceId: 'qqbot_voice',
+    capability: 'messaging.sendVoice',
+    args: { conversation: `qqbot:${APP_ID}:group:GRP_PROACTIVE`, mediaRef: 'voice:silk-1' },
+  });
+  await uploadStarted;
+  // Deliver an unrelated group message WHILE upload is in flight!
+  slowUploadMock.dispatch('GROUP_AT_MESSAGE_CREATE', {
+    id: 'late_msg_during_upload',
+    group_openid: 'GRP_PROACTIVE',
+    content: 'unrelated message',
+    timestamp: new Date().toISOString(),
+    author: { member_openid: 'U_LATE' },
+  }, 2);
+  await waitUntil(() => (voiceStore.db.prepare('SELECT COUNT(*) AS n FROM events').get() as { n: number }).n === 1);
+  releaseVoiceUpload?.();
+  const voiceResult = await voicePromise;
+  assert.equal(voiceResult.outcome.status, 'success');
+  const voiceSentBody = JSON.parse(slowUploadMock.requests.filter(r => r.path === '/v2/groups/GRP_PROACTIVE/messages').at(-1)!.bodyText);
+  assert.equal(voiceSentBody.msg_id, undefined, 'initially proactive voice send must not hijack a message arriving mid-upload');
+  assert.equal(voiceSentBody.msg_seq, undefined);
 });
