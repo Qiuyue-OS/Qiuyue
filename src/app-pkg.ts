@@ -128,7 +128,7 @@ export interface InstallAppPackageOptions {
   readonly repoRoot?: string;
   /** Optional build output directory override for first-party package builds. */
   readonly outputDir?: string;
-  /** Forwarded to first-party packages (e.g. `snowluma`) when catalog is intentionally omitted. */
+  /** Forwarded to first-party packages when a static catalog is intentionally omitted. */
   readonly allowMissingCatalog?: boolean;
   /** Optional expected app ID check (used by `upgradeAppPackages` to prevent upstream ID hijacking). */
   readonly expectedId?: string;

@@ -1,0 +1,159 @@
+{
+  "id": "qq-bot",
+  "apiVersion": 3,
+  "name": "QQ Bot",
+  "version": "1.0.0",
+  "description": "Connect a Tencent Official QQ Bot (or QQ Bot API v2 compatible gateway) across QQ Groups, C2C private chats, and QQ Guilds via WebSocket or Ed25519 Webhook.",
+  "category": "chat",
+  "apiVersionLabel": "qq-bot-openapi-v2",
+  "contextVersion": "1",
+  "catalogFile": "catalog.json",
+  "defaultInstancePrefix": "qqbot",
+  "defaultEnabled": false,
+  "traits": {
+    "multiInstance": true,
+    "reload": "restart",
+    "essential": true,
+    "account": {
+      "platform": "qqbot",
+      "accountIdPattern": "^[0-9]{5,20}$",
+      "required": true,
+      "defaultTokenEnv": "QQ_BOT_SECRET",
+      "tokenFormat": "non-empty"
+    }
+  },
+  "provides": [
+    "messaging.sendText",
+    "messaging.sendLink",
+    "messaging.sendMedia",
+    "messaging.sendVoice"
+  ],
+  "defaults": {
+    "receive": "websocket",
+    "sandbox": false,
+    "authMode": "oauth2",
+    "apiBaseUrl": "",
+    "tokenUrl": "https://bots.qq.com/app/getAppAccessToken",
+    "gatewayUrl": "",
+    "intents": 1107301379,
+    "webhookHost": "127.0.0.1",
+    "webhookPort": 8090,
+    "webhookPath": "/webhook",
+    "allowProactive": true,
+    "passiveWindowMs": 300000,
+    "allowGuildIds": [],
+    "maxFileBytes": 20000000,
+    "silkEncoder": [],
+    "nonSilkVoiceFallback": "file"
+  },
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "receive": {
+        "type": "string",
+        "enum": ["websocket", "webhook"],
+        "title": "Event Reception Mode",
+        "description": "Use \"websocket\" for outbound Gateway v2 long connection (default) or \"webhook\" for local HTTP callback with Ed25519 verification."
+      },
+      "sandbox": {
+        "type": "boolean",
+        "title": "Sandbox Environment",
+        "description": "When true and apiBaseUrl is empty, use Tencent's sandbox OpenAPI endpoint (https://sandbox.api.sgroup.qq.com)."
+      },
+      "authMode": {
+        "type": "string",
+        "enum": ["oauth2", "static"],
+        "title": "Authentication Mode",
+        "description": "Use \"oauth2\" (default) to exchange AppID + AppSecret at tokenUrl for a QQBot access_token, or \"static\" for compatible gateways accepting a direct token."
+      },
+      "apiBaseUrl": {
+        "type": "string",
+        "title": "OpenAPI Base URL",
+        "description": "Optional HTTP/HTTPS base URL override (defaults to https://api.sgroup.qq.com or sandbox URL when sandbox=true)."
+      },
+      "tokenUrl": {
+        "type": "string",
+        "minLength": 1,
+        "format": "http-url",
+        "title": "Access Token URL",
+        "description": "OAuth2 access token endpoint (defaults to https://bots.qq.com/app/getAppAccessToken)."
+      },
+      "gatewayUrl": {
+        "type": "string",
+        "title": "Gateway WebSocket URL Override",
+        "description": "Optional ws:// or wss:// URL override for WebSocket mode; leave empty to resolve via GET /gateway."
+      },
+      "intents": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 2147483647,
+        "title": "Gateway Intents",
+        "description": "Gateway intents bitmask (default 1107301379: GUILDS + GUILD_MEMBERS + GUILD_MESSAGE_REACTIONS + DIRECT_MESSAGE + GROUP_AND_C2C_EVENT + PUBLIC_GUILD_MESSAGES)."
+      },
+      "webhookHost": {
+        "type": "string",
+        "minLength": 1,
+        "title": "Webhook Bind Host",
+        "description": "Local bind address for webhook mode (defaults to 127.0.0.1 behind a reverse proxy or tunnel)."
+      },
+      "webhookPort": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 65535,
+        "title": "Webhook Bind Port",
+        "description": "Local TCP port for webhook mode (defaults to 8090)."
+      },
+      "webhookPath": {
+        "type": "string",
+        "minLength": 1,
+        "pattern": "^/",
+        "title": "Webhook Path",
+        "description": "HTTP POST callback path for webhook mode (defaults to /webhook)."
+      },
+      "allowProactive": {
+        "type": "boolean",
+        "title": "Allow Proactive Messages",
+        "description": "Allow sending messages without an active passive msg_id (default true). Set false to protect monthly proactive quotas."
+      },
+      "passiveWindowMs": {
+        "type": "integer",
+        "minimum": 1000,
+        "maximum": 3600000,
+        "title": "Passive Reply Window (ms)",
+        "description": "Maximum age in milliseconds for automatically backfilling the latest received msg_id (default 300000 / 5 minutes)."
+      },
+      "allowGuildIds": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "pattern": "^[0-9A-Za-z_-]{1,64}$"
+        },
+        "title": "Allowed Guild IDs",
+        "description": "Optional list of QQ Guild IDs to observe; empty allows all guilds (Group and C2C chats are always observed)."
+      },
+      "maxFileBytes": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 104857600,
+        "title": "Max File Bytes",
+        "description": "Maximum upload size in bytes for a single attachment or rich media file."
+      },
+      "silkEncoder": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "minLength": 1
+        },
+        "title": "Optional SILK Encoder Command",
+        "description": "Optional shell-free argv command to transcode non-SILK audio into SILK for messaging.sendVoice (supports {input} and {output} placeholders)."
+      },
+      "nonSilkVoiceFallback": {
+        "type": "string",
+        "enum": ["file", "error"],
+        "title": "Non-SILK Voice Fallback",
+        "description": "When messaging.sendVoice receives non-SILK audio and no silkEncoder is configured: \"file\" sends it as a file attachment (file_type=4), \"error\" rejects before dispatch."
+      }
+    }
+  }
+}

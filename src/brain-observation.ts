@@ -360,14 +360,9 @@ export async function buildObservationMessage(params: {
     ...eventImages.filter(image => image.priority === 'message'),
     ...eventImages.filter(image => image.priority === 'quoted'),
   ];
-  const seenFaces = new Set<string>();
-  // A quoted message's image is the same image as when that message brought it; one observation shows it once.
+  // A quoted message's image or repeated platform image sharing the same dedupKey is shown once per observation.
   const seenImages = new Set<string>();
   for (const image of orderedImages) {
-    if (image.label.startsWith('QQ system face ')) {
-      if (seenFaces.has(image.label)) continue;
-      seenFaces.add(image.label);
-    }
     const key = image.dedupKey ?? image.viewLabel;
     if (key !== undefined && seenImages.has(key)) continue;
     if (!fits()) {

@@ -54,7 +54,7 @@ Platform identifiers are strings, never JavaScript integers. Examples of canonic
 - `discord:1234567890123456789:channel:987654321098765432`
 - `telegram:1000000002:private:1000000003`
 - `telegram:1000000002:thread:-100123%2F17`
-- `qq:1000000001:group:1000000004`
+- `qqbot:102030405:group:GRP_OPENID_1`
 
 Conversation identity includes the platform account and excludes the App implementation name. Development scopes use `conversation:<canonical conversation ref>`, `person:<platform>:user:<id>`, and `global`. Reusing an instance ID for a different account is rejected; when switching to another App implementation for the same platform, keep the same database, `accountId`, and `instanceId`.
 
@@ -83,12 +83,12 @@ All four chat apps declare `category: "chat"`, `multiInstance: true`, and `provi
 | `local-chat` | Local social chat via CLI & WebUI (`manage('send')` / `manage('view')`) | `hot` / `false` | `local` (`^[a-zA-Z0-9_-]{1,32}$`), `tokenOptional: true` (no credentials needed) | 2 native operations (`send_message`, `list_messages`, MIT) + read-only WebUI `messages` view; no runtime npm dependencies | [`packages/local-chat/README.md`](../packages/local-chat/README.md) |
 | `discord` | Discord Gateway v10 & REST API v10 (built-in `fetch` / `WebSocket`) | `restart` / `true` | `discord` (`^[1-9][0-9]{16,20}$`), `DISCORD_BOT_TOKEN` | 44 native REST operations (`packages/discord/catalog.json`, MIT); no runtime npm dependencies | [`packages/discord/README.md`](../packages/discord/README.md) |
 | `telegram` | Telegram Bot API HTTP, multipart uploads & optional long polling | `restart` / `true` | `telegram` (`^[1-9][0-9]{0,19}$`), `TELEGRAM_BOT_TOKEN` | All 187 `ApiMethods` from `@grammyjs/types` 5.0.0 (`packages/telegram/catalog.json`, MIT; regenerate via `npm run sync:telegram`); no runtime npm dependencies | [`packages/telegram/README.md`](../packages/telegram/README.md) |
-| `snowluma` | QQ via SnowLuma OneBot v11 forward WebSocket (`ws://` / `wss://`) | `restart` / `true` | `qq` (`^[1-9][0-9]{4,15}$`), `SNOWLUMA_TOKEN` (optional if server allows unauthenticated loopback) | Local synced catalog in `.qiuyue-cache/snowluma/` (or `QIUYUE_SNOWLUMA_CATALOG`); isolated `@snowluma/sdk` 2.4.0 declared in `packages/snowluma/package.json` ([`THIRD_PARTY_NOTICES.md`](../THIRD_PARTY_NOTICES.md)) | [`packages/snowluma/README.md`](../packages/snowluma/README.md) |
+| `qq-bot` | Tencent Official QQ Bot OpenAPI v2 (WebSocket Gateway or Ed25519 Webhook; compatible gateways supported) | `restart` / `true` | `qqbot` (`^[0-9]{5,20}$`), `QQ_BOT_SECRET` | 60 native REST operations covering QQ Groups, C2C private chats, and QQ Guilds (`packages/qq-bot/catalog.json`, MIT); no runtime npm dependencies | [`packages/qq-bot/README.md`](../packages/qq-bot/README.md) |
 
 - **`local-chat`:** Enables direct local conversations without an external platform account, mapping rooms to canonical private chats (`local:<accountId>:private:<roomId>`). Messages sent through CLI (`apps manage <id> send`) or the WebUI **Local Chat** drawer are strictly ordinary **social requests**, never runtime control ([ADR-0003](adr/0003-separate-runtime-control-from-social-requests.md)). Supports `drawing:<uuid>` and `voice:<uuid>` media references and peer-app capability sharing.
 - **`discord`:** Verifies identity against `accountId` via both `GET /users/@me` and Gateway `READY`. Declares 16 frequent operations up front and defers the rest via `find_tools` ([ADR-0023](adr/0023-load-seldom-used-tools-on-demand.md)). Supports `files: ["drawing:<uuid>"]` / `voice:<uuid>` multipart uploads and Discord CDN image/audio/video/PDF perception.
 - **`telegram`:** Verifies identity via `getMe`. Long polling persists each update before advancing the saved offset and serializes with `getUpdates`, `setWebhook`, `deleteWebhook`, `close`, and `logOut`. Downloading incoming media requires `getFile` permission; bot-token download URLs stay inside the app. Supports local `{ "file", "filename", "contentType" }` uploads and `drawing:<uuid>` references.
-- **`snowluma`:** Keeps `@snowluma/sdk` external (never vendored into `index.mjs`). Consolidates companion capabilities under per-instance `settings.features` (`{ "stickers": true, "faces": true, "qzoneShare": true }`, with derived sticker vectors isolated in `data/apps/<instanceId>/stickers.sqlite`), plus read-only `<instanceId>__read_chat_file` (UTF-8 text/code attachments up to 256 KB). `groups` specifies reconnect history backfill and does not restrict live pushes.
+- **`qq-bot`:** Connects Tencent's official QQ Bot OpenAPI (and compatible QQ Bot API v2 gateways) using `accountId` (AppID) and `tokenEnv` (AppSecret, default `QQ_BOT_SECRET`) via OAuth2 `getAppAccessToken` or optional `authMode: "static"`. Supports outbound WebSocket Gateway (default) and local Ed25519 Webhook callback (`receive: "webhook"`), automatic passive `msg_id` backfilling with persisted monotonic `msg_seq`, rich media uploads (`file_data` / multipart `file_image`), and optional shell-free `silkEncoder` voice transcoding. Coexists cleanly alongside third-party `platform: "qq"` apps (such as an externally installed standalone `qiuyue-app-snowluma`).
 
 ### Online-life & media apps
 
@@ -114,13 +114,13 @@ See [Online life](online-life.md) for detailed configuration, multi-account exam
 To build into `output/apps/<id>/` without copying into `apps/`:
 
 ```sh
-# Build all 8 self-contained packages (discord, telegram, local-chat, bilibili, xiaohongshu, music, voice-tts, mcp-bridge):
+# Build all 9 self-contained packages (discord, telegram, qq-bot, local-chat, bilibili, xiaohongshu, music, voice-tts, mcp-bridge):
 npm run build:apps
-# Build one or more specific packages (including packages with isolated dependencies):
-npm run build:apps -- local-chat discord telegram snowluma mcp-bridge
+# Build one or more specific packages:
+npm run build:apps -- local-chat discord telegram qq-bot mcp-bridge
 ```
 
-`packages/build.mjs` validates `app.json` (`apiVersion: 3`) and `catalog.json`, bundles `index.ts` for Node 24 ESM with esbuild, preserves `LICENSE` files when present, and delegates explicit packages with a local `build.mjs` (such as `packages/snowluma/build.mjs`). To copy a built directory manually without nesting into an existing folder, use `mkdir -p apps/<id> && cp -R output/apps/<id>/. apps/<id>/` (and `npm --prefix apps/<id> install --omit=dev` if `output/apps/<id>/package.json` declares `dependencies`).
+`packages/build.mjs` validates `app.json` (`apiVersion: 3`) and `catalog.json`, bundles `index.ts` for Node 24 ESM with esbuild, preserves `LICENSE` files when present, and delegates explicit packages with a local `build.mjs` when provided. To copy a built directory manually without nesting into an existing folder, use `mkdir -p apps/<id> && cp -R output/apps/<id>/. apps/<id>/` (and `npm --prefix apps/<id> install --omit=dev` if `output/apps/<id>/package.json` declares `dependencies`).
 
 ## Static offline contract and traits
 
@@ -201,7 +201,7 @@ Rules enforced on `app.json`:
 | Trait | Type | Default | Runtime semantics |
 | --- | --- | --- | --- |
 | `multiInstance` | `boolean` | `false` | When `true`, `config.apps` may declare any number of named instances and **all tools are strictly namespaced as `<instanceId>__<op>`**. When `false`, the instance key must equal the App ID and tool names remain unprefixed. |
-| `reload` | `'hot' \| 'restart'` | `'hot'` | `'hot'` allows between-thought reload via `apps reload` ([ADR-0021](adr/0021-reload-scoped-plugins-between-thoughts.md)). `'restart'` marks apps with persistent connections, long polling, or exclusive update streams (`snowluma`, `telegram`, `discord`), refusing hot reload so overlapping consumers cannot compete for updates. |
+| `reload` | `'hot' \| 'restart'` | `'hot'` | `'hot'` allows between-thought reload via `apps reload` ([ADR-0021](adr/0021-reload-scoped-plugins-between-thoughts.md)). `'restart'` marks apps with persistent connections, long polling, or exclusive update streams (`qq-bot`, `telegram`, `discord`), refusing hot reload so overlapping consumers cannot compete for updates. |
 | `essential` | `boolean` | `true` when `account` is set and `reload === 'restart'`; otherwise `false` | When `true`, startup failure aborts daemon boot cleanly instead of continuing with a missing primary social account and resetting working context. When `false`, startup errors stay isolated to that instance. Operators can override `essential` per instance in `config.json`. |
 | `account` | `{ platform, accountIdPattern?, required?, defaultTokenEnv?, tokenOptional?, tokenFormat? }` | `undefined` | Binds an instance to an external or local platform identity. `required` defaults to `true` (set `false` for dual anonymous/logged-in apps like `bilibili` and `xiaohongshu`); `tokenOptional: true` marks credential-free accounts such as `local-chat`. When `accountId` is present on an enabled instance, `${platform}:${accountId}` must be globally unique across all instances. Use `tokenFormat` to require a nonblank value (`non-empty`) or a decimal ID followed by a colon and a URL-safe token (`id-token`) during static validation. |
 
@@ -251,16 +251,15 @@ Example configuration combining installed chat apps, multi-account online-life a
   "appsDataDirectory": "data/apps",
   "appReloadTimeoutMs": 120000,
   "apps": {
-    "qq_main": {
-      "app": "snowluma",
-      "accountId": "1000000001",
-      "tokenEnv": "SNOWLUMA_TOKEN",
+    "qqbot_main": {
+      "app": "qq-bot",
+      "accountId": "102030405",
+      "tokenEnv": "QQ_BOT_SECRET",
       "tools": { "allow": "*", "deny": [] },
       "settings": {
-        "url": "ws://127.0.0.1:3001",
-        "groups": [123456789],
-        "maxStreamBytes": 32000000,
-        "features": { "stickers": true, "faces": true, "qzoneShare": true }
+        "receive": "websocket",
+        "sandbox": false,
+        "allowProactive": true
       }
     },
     "telegram_main": {
@@ -341,7 +340,7 @@ Every instance accepts `tools: { allow, deny }`, using **bare** operation names 
 
 - `allow`: `"*"` (default) or an array of permitted bare operation names.
 - `deny`: array of denied bare operation names. `deny` always wins over `allow`.
-- When an app provides `catalog.json`, `loadConfig()` and `validate` reject unknown operation names offline (for `snowluma`, `read_chat_file`, `search_stickers`, `view_face`, and `share_qzone_post` are also recognized).
+- When an app provides `catalog.json`, `loadConfig()` and `validate` reject unknown operation names offline (plus any non-catalog tool names declared in `manifest.extraOperations`).
 - `allow: "*"` includes destructive, administrative, paid, and connection-management operations; narrow `allow` or add operations to `deny` before starting. Tool availability also depends on platform-side account permissions.
 
 ### Per-instance credentials (`tokenEnv`)
@@ -350,7 +349,7 @@ Set `tokenEnv` on any instance to name the credential key in `credentials.json` 
 
 ## Authoring apps with App SDK v3
 
-The public App SDK v3 contract lives in [`src/app-sdk.ts`](../src/app-sdk.ts) and is exported as `qiuyue-digital-life/app-sdk` after `npm run build`. Both built-in apps (`src/apps/*`) and external apps (`apps/<appId>/`) use the same `defineApp` and `AppContext` interface.
+The public App SDK v3 contract lives in [`sdk/app-sdk/`](../sdk/app-sdk/) (`qiuyue-app-sdk`, zero external runtime dependencies) and is re-exported by [`src/app-sdk.ts`](../src/app-sdk.ts) (`qiuyue-digital-life/app-sdk`). Both built-in apps (`src/apps/*`), first-party packages (`packages/*`), and standalone third-party apps use the same `defineApp` and `AppContext` interface.
 
 ### Minimal external app example
 
@@ -462,7 +461,7 @@ Inside `execute(args, call)`, `AppCall` provides (valid only during the tool cal
 - `call.signal` and `call.reviewing`.
 - `call.record(kind, result, options?)`: persists an experience record (`app:<instanceId>:<kind>`) and returns `{ sourceId, result }` so `read_event` and `remember` can cite it after context compaction.
 - `await call.attachImages(sourceId, urls)`: downloads and attaches actual images alongside JSON output. Each URL must appear in the payload stored by `call.record` in the same invocation. Host enforces SSRF checks, MIME validation, 5 MB per image, 12 MB total, and `min(limits.maxImages, 20)` images per call; returns `{ attached, failed, omitted }`.
-- `call.attachImageData(label, { data, mimeType })`: attaches a local binary image block directly to the tool response without serializing megabytes of base64 into JSON text (used by `gallery`'s `view_drawing` and `snowluma`'s `view_face`).
+- `call.attachImageData(label, { data, mimeType })`: attaches a local binary image block directly to the tool response without serializing megabytes of base64 into JSON text (used by `gallery`'s `view_drawing`).
 - `call.action(kind, args, dispatch)`: records an external write before dispatch, enforces the shared hourly action budget and deduplication, and returns `{ outcome: { id, status, result }, reused }`.
 - **Cross-instance calls & capability protocol (`call.apps.*`)** — discover and invoke peer app instances with zero built-in/external distinction:
   - `call.apps.list(filter?)` (`{ platform?, appId? }`) → `readonly AppInstanceInfo[]` (`instanceId`, `appId`, `platform?`, `accountId?`)
@@ -470,7 +469,7 @@ Inside `execute(args, call)`, `AppCall` provides (valid only during the tool cal
   - `call.apps.chatTarget(instanceId, operation, args)` → the `{ instance, type, id }` a peer instance's own operation addresses with these arguments, or `undefined` when it cannot tell. Only the chat app knows that a Discord channel ID is a DM or which chat a Telegram `@alias` names
   - `call.apps.providers(capability)` → `readonly AppCapabilityProviderInfo[]` listing enabled instances that implement `capability` and currently allow it under operator `tools.allow`/`deny` permissions
   - `call.apps.capabilityTarget(instanceId, capability, args)` → the `{ instance, type, id }` resolved by a capability provider's `chatTarget(args)` hook
-  - `call.apps.invokeCapability(instanceId, capability, args, options?)` → invokes a peer instance's `ctx.capability(...)` handler while enforcing caller `permissions.peerCapabilities`, [ADR-0030](adr/0030-conversation-action-policies-and-ignored-actors.md) `observe-only` policies before dispatch, and the shared [ADR-0008](adr/0008-preserve-unknown-action-outcomes.md) action ledger (used by `bilibili`, `xiaohongshu`, `music`, and `voice-tts` to share into any permitted chat app including `local-chat`, `discord`, `telegram`, and `snowluma`)
+  - `call.apps.invokeCapability(instanceId, capability, args, options?)` → invokes a peer instance's `ctx.capability(...)` handler while enforcing caller `permissions.peerCapabilities`, [ADR-0030](adr/0030-conversation-action-policies-and-ignored-actors.md) `observe-only` policies before dispatch, and the shared [ADR-0008](adr/0008-preserve-unknown-action-outcomes.md) action ledger (used by `bilibili`, `xiaohongshu`, `music`, and `voice-tts` to share into any permitted chat app including `local-chat`, `discord`, `telegram`, and `qq-bot`)
   - `call.apps.query(instanceId, operation, args)` → read-only query against a peer instance under operator permissions
   - `call.apps.action(instanceId, operation, args)` → recorded external action against a peer instance
   - `call.apps.perform(kind, args, run, options?)` → records one composite action keyed by stable `args`, lets `run(dispatch, signal)` prepare via queries, and dispatches at most one peer operation (with optional `{ target?: UserChatTarget }`).
@@ -491,7 +490,7 @@ All external writes through `call.action` and `call.apps.*` share the host's act
 
 ### Writing a native platform app (`ctx.catalog`)
 
-Custom chat or platform apps use the same `ctx.catalog` + `ctx.publish` + `ctx.onStart` pattern as the first-party chat packages under `packages/` (`snowluma`, `telegram`, and `discord`):
+Custom chat or platform apps use the same `ctx.catalog` + `ctx.publish` + `ctx.onStart` pattern as the first-party chat packages under `packages/` (`qq-bot`, `telegram`, and `discord`):
 
 ```js
 import { defineApp } from 'qiuyue-digital-life/app-sdk';
@@ -572,22 +571,22 @@ For `traits.reload: "hot"` apps:
 2. **Drain at thought boundary:** New thought, steering, and review dispatch pauses while chat perception continues saving incoming events. In-flight thoughts, reviews, background tasks, and background compaction drain within `appReloadTimeoutMs`.
 3. **Atomic swap & credential refresh:** Candidate instances start, bindings swap together, old tool references are revoked, and replacement instances reread credentials from `credentialsFile` / environment variables. A drain timeout or startup failure rolls back cleanly and resumes the previous instance.
 4. **Working context:** Changes that keep tool declarations, effective activity instructions, and `contextVersion` unchanged preserve working context; changes to any of those start a fresh working context while retaining memory, events, pursuits, and commitments.
-5. **Restarts still required for:** `traits.reload: "restart"` apps (`snowluma`, `telegram`, `discord`), core configuration (persona, system prompt, model, database, `appsDirectory`, `appsDataDirectory`), built-in source rebuilds, or updated npm dependencies inside an external app's `node_modules`.
+5. **Restarts still required for:** `traits.reload: "restart"` apps (`qq-bot`, `telegram`, `discord`), core configuration (persona, system prompt, model, database, `appsDirectory`, `appsDataDirectory`), built-in source rebuilds, or updated npm dependencies inside an external app's `node_modules`.
 
 ## Upgrading an installation
 
 A configuration that already uses `apps` needs no migration, but two changes to where apps live need a step before the new build starts. `loadConfig()` stops on any instance whose app is neither built in nor installed, including a disabled one, and the error names the command below.
 
-**Chat apps are packages.** `discord`, `telegram`, and `snowluma` are no longer built in. Stop the daemon and management page, then install each one your `config.apps` refers to:
+**Chat apps are packages (and SnowLuma is now an external third-party app).** `discord`, `telegram`, and `qq-bot` ship under `packages/` and are installed with `npm run app:install -- <id>`. `snowluma` is no longer included in the main repository ([ADR-0035](adr/0035-remove-snowluma-and-add-official-qq-bot.md)); operators continuing to use SnowLuma install the standalone third-party `qiuyue-app-snowluma` package via `apps install <path-or-git-url>`, while official QQ Bot deployments use `npm run app:install -- qq-bot`:
 
 ```sh
 npm ci
-npm run app:install -- snowluma        # whichever of discord, telegram, snowluma you use; add --dir <appsDirectory> if it is not apps/
+npm run app:install -- discord telegram qq-bot   # install whichever first-party chat apps you use; add --dir <appsDirectory> if not apps/
 npm run build
 npm start -- validate --config config.json
 ```
 
-`snowluma` has its own dependencies and API catalog, which the installer fetches from the npm registry and the pinned SnowLuma source; see [`packages/snowluma/README.md`](../packages/snowluma/README.md) when that host has no direct network access. Conversation and person references, action kinds, and Telegram and Discord cursors are unchanged. SnowLuma's sticker search index moves from `life.sqlite` to `<appsDataDirectory>/<instanceId>/stickers.sqlite` and starts empty there.
+Conversation and person references, action kinds, and Telegram and Discord cursors are unchanged. Existing SnowLuma users installing standalone `qiuyue-app-snowluma` retain their `platform: "qq"` history and can run official `qq-bot` (`platform: "qqbot"`) side-by-side.
 
 **`searxng` is part of `web-search`.** An instance with `"app": "searxng"` no longer loads once `apps/searxng/` is gone. Replace it with the built-in singleton and delete the old directory:
 
@@ -611,7 +610,9 @@ Stop the daemon and management page (including any systemd user service that wou
 ```sh
 npm ci
 # Install whichever chat platform package(s) your legacy config uses into apps/ (or pass --dir <appsDirectory>):
-npm run app:install -- discord telegram snowluma
+npm run app:install -- discord telegram
+# If migrating a legacy SnowLuma configuration, install standalone third-party qiuyue-app-snowluma first:
+# npm start -- apps install /path/to/qiuyue-app-snowluma/dist
 npm run dev -- apps migrate --dry-run --config config.json   # Preview conversion & validate without writing
 npm run dev -- apps migrate --config config.json             # Perform offline migration with backups
 npm run build
@@ -663,6 +664,6 @@ The process-isolated management shell (`npm start -- webui --config config.json`
 - **Offline-safe APIs (ADR-0020):** Backed by `GET /api/apps` (all built-in apps, discovered `appsDirectory` packages with static `provides`, `requires`, `permissions`, and `views`, configured instances, and live runtime state), `GET /api/apps/:appId/catalog` (unified static catalog reader for both built-in and external apps), `GET /api/apps/:instanceId/view/:viewId` (manifest-locked read-only declarative view proxy forwarding only allowlisted query params to `apps manage`), `POST /api/apps/:instanceId/local-chat` (authenticated, same-origin social message bridge for enabled `local-chat` instances strictly obeying ADR-0003), and `POST /api/apps/reload`. The WebUI never imports or executes external `index.mjs` code.
 - **8-category filter, capability/permission badges & instance cards:** Filter across **All / Chat / Social / Creative / Utility / Workspace / Embodiment / Sense / Bridge**, inspect each instance's live status, `Hot reload` vs `Restart required` badge, bound account, declared `provides`/`requires` capabilities and `permissions`, pending edits, and errors, edit settings through schema-generated forms, and trigger per-instance or all-instance hot reloads.
 - **Declarative App View modal & Local Chat drawer:** Running instances declaring static `views` (such as `workspace`, `local-chat`, `mcp-bridge`, `bilibili`, `xiaohongshu`, `music`, and `voice-tts`) offer a **View** button rendering `list`, `cards`, `grid`, or `audio` layouts with search/refresh. For `local-chat`, the drawer also provides a social composer explicitly badged as an ordinary social channel (not runtime control).
-- **"+ Add Instance" wizard:** Pick any multi-instance app (`local-chat`, `snowluma`, `telegram`, `discord`, `bilibili`, `xiaohongshu`, `music`, `voice-tts`, `mcp-bridge`, or your own external app), enter an instance ID, optional `accountId`, and `tokenEnv`, and configure settings dynamically from `app.json`'s `configSchema`.
+- **"+ Add Instance" wizard:** Pick any multi-instance app (`local-chat`, `qq-bot`, `telegram`, `discord`, `bilibili`, `xiaohongshu`, `music`, `voice-tts`, `mcp-bridge`, or your own external app), enter an instance ID, optional `accountId`, and `tokenEnv`, and configure settings dynamically from `app.json`'s `configSchema`.
 - **Unified multi-platform Tool Permissions panel:** Local Chat, QQ, Telegram, Discord, Bilibili, Xiaohongshu, Music, Voice TTS, MCP Bridge, and any other app with `catalog.json` share one permission editor with category filter, read-only filter, search, and bulk allow/deny toggles.
 - **Automatic credential discovery:** The Models & Credentials page automatically aggregates credential references from `tokenEnv`, `traits.account.defaultTokenEnv`, and `credential: true` schema fields across all configured instances without platform-specific hardcoding.

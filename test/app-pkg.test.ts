@@ -800,10 +800,11 @@ test('scripts/install-app.mjs and src/app-pkg.ts share 100% consistent lockfile 
 
   const available = listAvailableBuiltinPackages();
   const ids = available.map(item => item.id);
-  for (const expected of ['discord', 'telegram', 'snowluma', 'bilibili', 'xiaohongshu', 'music', 'voice-tts']) {
+  for (const expected of ['discord', 'telegram', 'qq-bot', 'local-chat', 'bilibili', 'xiaohongshu', 'music', 'voice-tts', 'mcp-bridge']) {
     assert.ok(ids.includes(expected), `expected first-party package "${expected}"`);
   }
-  assert.equal(available.find(item => item.id === 'snowluma')?.isolatedDependencies, true);
+  assert.equal(ids.includes('snowluma'), false, 'snowluma must no longer ship as a first-party package in the main repo');
+  assert.equal(available.find(item => item.id === 'qq-bot')?.isolatedDependencies, false);
   assert.equal(available.find(item => item.id === 'music')?.isolatedDependencies, false);
 
   // 1. Install via scripts/install-app.mjs directly

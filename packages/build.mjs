@@ -17,10 +17,11 @@ const VALID_CATEGORIES = new Set([
 ]);
 const VALID_RELOAD_MODES = new Set(['hot', 'restart']);
 
-export const CHAT_APPS = Object.freeze(['discord', 'telegram', 'snowluma', 'local-chat']);
+export const CHAT_APPS = Object.freeze(['discord', 'telegram', 'qq-bot', 'local-chat']);
 export const APPS = Object.freeze([
   'discord',
   'telegram',
+  'qq-bot',
   'local-chat',
   'bilibili',
   'xiaohongshu',

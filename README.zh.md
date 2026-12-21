@@ -90,7 +90,7 @@
    npm run app:install -- discord
    ```
 
-   官方应用包：[`local-chat`](packages/local-chat/README.zh.md) · [`discord`](packages/discord/README.zh.md) · [`telegram`](packages/telegram/README.zh.md) · [`snowluma`](packages/snowluma/README.zh.md)（QQ）· [`mcp-bridge`](packages/mcp-bridge/README.zh.md)，以及生活与媒体应用包（`npm run app:install -- --list`）。外部或自定义来源请使用 `apps install`；详情见[应用与账号](docs/apps.zh.md)，安装后在 WebUI（**应用与账号 → + 添加实例**）或 `config.json` 中添加实例。
+   官方应用包：[`local-chat`](packages/local-chat/README.zh.md) · [`discord`](packages/discord/README.zh.md) · [`telegram`](packages/telegram/README.zh.md) · [`qq-bot`](packages/qq-bot/README.zh.md)（QQ 官方机器人）· [`mcp-bridge`](packages/mcp-bridge/README.zh.md)，以及生活与媒体应用包（`npm run app:install -- --list`）。外部或自定义来源请使用 `apps install`；详情见[应用与账号](docs/apps.zh.md)，安装后在 WebUI（**应用与账号 → + 添加实例**）或 `config.json` 中添加实例。
 
 3. **校验、构建与启动：**
 

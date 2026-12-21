@@ -134,7 +134,7 @@ function formatMsHint(ms) {
 }
 
 const APP_ZH_META = {
-  snowluma: ['QQ (SnowLuma)', '通过 SnowLuma OneBot WebSocket 接入 QQ 账号，内置整合收藏表情、系统表情与空间分享。'],
+  'qq-bot': ['QQ 官方机器人 (QQ Bot)', '通过腾讯官方 QQ 机器人开放平台 API（WebSocket 长连接或 Ed25519 Webhook 回调，兼容第三方 QQ Bot 网关）接入 QQ 群聊、单聊与频道。'],
   telegram: ['Telegram', '通过 Telegram Bot API HTTP、文件上传与可选长轮询接入机器人账号。'],
   discord: ['Discord', '通过 Discord Gateway v10 与 REST API v10 接入机器人账号。'],
   drawing: ['图像生成 (Drawing)', '通过兼容 OpenAI 的接口异步生成或基于参考图编辑图片（imagen）。'],
@@ -180,10 +180,22 @@ const SCHEMA_ZH_COMMON = {
 };
 
 const SCHEMA_ZH_BY_APP = {
-  snowluma: {
-    url: ['SnowLuma WebSocket 地址', 'SnowLuma OneBot 服务端 WebSocket 地址（ws:// 或 wss://，不含凭据、查询参数或锚点）。'],
-    groups: ['历史补查群号列表', '仅用于重连后补查群消息历史，可留空，不限制实时事件接收。'],
-    features: ['QQ 伴生能力'],
+  'qq-bot': {
+    receive: ['事件接收方式', 'websocket 为官方长连接（默认，免公网 IP）；webhook 为本地 HTTP 回调监听（Ed25519 验签，配合反代或隧道使用）。'],
+    sandbox: ['沙箱环境', '开启后默认请求腾讯官方沙箱接口（sandbox.api.sgroup.qq.com）；显式填写 apiBaseUrl 时以 apiBaseUrl 为准。'],
+    authMode: ['鉴权模式', 'oauth2（默认）使用 AppID + AppSecret 向 tokenUrl 换取 QQBot access_token；static 将凭据直接作为静态鉴权令牌发送，兼容无 OAuth2 交换的本地网关。'],
+    apiBaseUrl: ['OpenAPI 根地址', '腾讯官方 QQ Bot OpenAPI 地址（正式环境默认 https://api.sgroup.qq.com，沙箱默认 https://sandbox.api.sgroup.qq.com），也可填兼容网关地址。'],
+    tokenUrl: ['Access Token 换票地址', '默认 https://bots.qq.com/app/getAppAccessToken（oauth2 模式使用）。'],
+    gatewayUrl: ['WebSocket Gateway 地址（可选覆盖）', '留空时自动调用 GET /gateway 获取接入点；配置兼容网关时可显式指定 ws:// 或 wss:// 地址。'],
+    intents: ['Gateway Intents 位掩码', '事件订阅位掩码（默认订阅 QQ 群与单聊 C2C + 频道公域消息与表情表态）。'],
+    webhookHost: ['Webhook 监听主机', '仅 receive="webhook" 时使用，默认 127.0.0.1（推荐通过反代或隧道暴露 HTTPS）。'],
+    webhookPort: ['Webhook 监听端口', '仅 receive="webhook" 时使用，默认 8090。'],
+    webhookPath: ['Webhook 回调路径', '仅 receive="webhook" 时使用，默认 /webhook。'],
+    allowProactive: ['允许主动消息', '开启（默认）后在无有效被动 msg_id 时允许发送主动消息；关闭后无有效被动窗口将拒绝发送以防消耗月度主动额度。'],
+    passiveWindowMs: ['被动回复有效窗口（毫秒）', '自动回填最近收到的 msg_id 的最大时间窗口（默认 300000 毫秒 / 5 分钟）。'],
+    allowGuildIds: ['允许感知的频道 ID 白名单', '留空表示感知全部已加入频道；群聊与单聊不受此白名单限制。'],
+    silkEncoder: ['可选 SILK 语音转码命令（参数数组）', '非 SILK 音频通过 messaging.sendVoice 发送时的无 shell 转码命令（如 ["ffmpeg-to-silk", "{input}", "{output}"]）；留空时不执行外部转码。'],
+    nonSilkVoiceFallback: ['非 SILK 语音降级策略', '未配置转码命令或转码失败时：file 降级为普通音频文件（file_type=4）发送，error 明确报错提示需要 SILK。'],
   },
   telegram: {
     url: ['Telegram API 地址'],
@@ -262,15 +274,7 @@ const SCHEMA_ZH_BY_APP = {
   },
 };
 
-function localizedSchemaMeta(appId, key, prop, parentKey) {
-  if (parentKey === 'features') {
-    const featureMap = {
-      stickers: [t('Stickers', '收藏表情'), t('Enable add_custom_face description enhancement, search_stickers, vector recall, and chat annotations.', '启用 add_custom_face 描述增强、search_stickers、表情向量检索与聊天标注。')],
-      faces: [t('System Faces', 'QQ 系统表情'), t('Enable view_face, system face name resolution, and automatic face image lookup.', '启用 view_face、系统表情名称解析与自动补图。')],
-      qzoneShare: [t('Qzone Share', 'QQ 空间分享'), t('Enable share_qzone_post for sharing Qzone posts as signed QQ cards.', '启用 share_qzone_post，将空间动态作为签名卡片分享至聊天。')],
-    };
-    if (featureMap[key]) return { title: featureMap[key][0], description: featureMap[key][1] };
-  }
+function localizedSchemaMeta(appId, key, prop, _parentKey) {
   if (key === 'features' && prop?.type === 'object') {
     const zhFeat = SCHEMA_ZH_BY_APP[appId]?.features;
     return { title: t(prop.title ?? 'Features', zhFeat?.[0] ?? '功能开关'), description: zhFeat?.[1] ? t(prop.description ?? '', zhFeat[1]) : (prop.description ?? '') };

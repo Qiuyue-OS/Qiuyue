@@ -663,9 +663,9 @@ test('AppsPage, ConfigPage, and ModelsPage render cleanly in both English and Ch
       const qqEditBtn = [...qqCard.querySelectorAll('button')].find((b: any) => b.textContent.includes(editLabel)) as any;
       assert.ok(qqEditBtn, `${lang}: found qq_main edit button`);
       qqEditBtn.click();
-      await waitUntil(() => root.innerHTML.includes(lang === 'zh' ? 'QQ 伴生能力' : 'QQ Companion Features'), `${lang}: snowluma features fieldset rendered`);
-      assert.ok(root.innerHTML.includes(lang === 'zh' ? '收藏表情' : 'Stickers'), `${lang}: stickers toggle rendered`);
-      assert.ok(root.innerHTML.includes(lang === 'zh' ? 'QQ 空间分享' : 'Qzone Share'), `${lang}: qzoneShare toggle rendered`);
+      await waitUntil(() => root.innerHTML.includes(lang === 'zh' ? '功能开关' : 'QQ Companion Features'), `${lang}: third-party features fieldset rendered`);
+      assert.ok(root.innerHTML.includes('Stickers'), `${lang}: stickers toggle rendered from external app.json schema`);
+      assert.ok(root.innerHTML.includes('Qzone Share'), `${lang}: qzoneShare toggle rendered from external app.json schema`);
 
       // Close edit modal, open "+ Add instance" wizard
       (root.querySelector('.modal button[aria-label]') as any)?.click();

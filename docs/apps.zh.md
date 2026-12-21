@@ -54,7 +54,7 @@
 - `discord:1234567890123456789:channel:987654321098765432`
 - `telegram:1000000002:private:1000000003`
 - `telegram:1000000002:thread:-100123%2F17`
-- `qq:1000000001:group:1000000004`
+- `qqbot:102030405:group:GRP_OPENID_1`
 
 会话身份包含平台账号而不绑定具体应用实现名。个人发展作用域采用 `conversation:<规范会话引用>`、`person:<platform>:user:<id>` 与 `global`。禁止将已有实例 ID 改绑到其他账号；更换同一平台的接入应用时，保留原数据库、`accountId` 与 `instanceId` 即可延续同一社交关系。
 
@@ -83,12 +83,12 @@ npm run app:install -- <id...> [--dir /path/to/apps]
 | `local-chat` | 本地社交对话（CLI 与 WebUI `manage('send')` / `manage('view')`） | `hot` / `false` | `local`（`^[a-zA-Z0-9_-]{1,32}$`），`tokenOptional: true`（无需外部凭据） | 2 个原生操作（`send_message`、`list_messages`，MIT）与只读 WebUI `messages` 视图；无运行时 npm 依赖 | [`packages/local-chat/README.zh.md`](../packages/local-chat/README.zh.md) |
 | `discord` | Discord Gateway v10 与 REST API v10（Node 内置 `fetch` / `WebSocket`） | `restart` / `true` | `discord`（`^[1-9][0-9]{16,20}$`），`DISCORD_BOT_TOKEN` | 44 个原生 REST 操作（`packages/discord/catalog.json`，MIT）；无运行时 npm 依赖 | [`packages/discord/README.zh.md`](../packages/discord/README.zh.md) |
 | `telegram` | Telegram Bot API HTTP、multipart 上传与可选长轮询 | `restart` / `true` | `telegram`（`^[1-9][0-9]{0,19}$`），`TELEGRAM_BOT_TOKEN` | `@grammyjs/types` 5.0.0 的全部 187 个 `ApiMethods`（`packages/telegram/catalog.json`，MIT；通过 `npm run sync:telegram` 重新生成）；无运行时 npm 依赖 | [`packages/telegram/README.zh.md`](../packages/telegram/README.zh.md) |
-| `snowluma` | QQ，通过 SnowLuma OneBot v11 正向 WebSocket（`ws://` / `wss://`） | `restart` / `true` | `qq`（`^[1-9][0-9]{4,15}$`），`SNOWLUMA_TOKEN`（回环无鉴权服务可省略） | 本地同步目录 `.qiuyue-cache/snowluma/`（或 `QIUYUE_SNOWLUMA_CATALOG`）；独立 `@snowluma/sdk` 2.4.0 声明在 `packages/snowluma/package.json`（见 [`THIRD_PARTY_NOTICES.md`](../THIRD_PARTY_NOTICES.md)） | [`packages/snowluma/README.zh.md`](../packages/snowluma/README.zh.md) |
+| `qq-bot` | 腾讯官方 QQ 机器人 OpenAPI v2（WebSocket 长连接或 Ed25519 Webhook 回调，兼容第三方 QQ Bot 网关） | `restart` / `true` | `qqbot`（`^[0-9]{5,20}$`），`QQ_BOT_SECRET` | 覆盖 QQ 群聊、单聊 C2C 与频道的 60 个原生 REST 操作（`packages/qq-bot/catalog.json`，MIT）；无运行时 npm 依赖 | [`packages/qq-bot/README.zh.md`](../packages/qq-bot/README.zh.md) |
 
 - **`local-chat`：** 无需任何外部聊天平台账号即可在本地直接对话，将房间映射为规范私聊（`local:<accountId>:private:<roomId>`）。经 CLI（`apps manage <id> send`）或 WebUI **本地对话**抽屉发送的消息严格属于普通**社交请求**，绝非运行控制指令（[ADR-0003](adr/0003-separate-runtime-control-from-social-requests.md)）。支持 `drawing:<uuid>` / `voice:<uuid>` 媒体引用及跨应用能力分享。
 - **`discord`：** 启动时通过 `GET /users/@me` 与 Gateway `READY` 双重核验机器人身份。预先声明 16 个高频操作，其余操作通过 `find_tools` 按需加载（[ADR-0023](adr/0023-load-seldom-used-tools-on-demand.md)）。支持 `files: ["drawing:<uuid>"]` / `voice:<uuid>` multipart 上传及 Discord CDN 图片、音频、视频与 PDF 感知。
 - **`telegram`：** 启动时通过 `getMe` 核验身份。长轮询在推进已保存 offset 前先持久化每条更新，并与 `getUpdates`、`setWebhook`、`deleteWebhook`、`close`、`logOut` 串行化。下载媒体需启用 `getFile` 权限，含 Bot Token 的下载地址不会离开应用内部。支持本地 `{ "file", "filename", "contentType" }` 上传与 `drawing:<uuid>` 引用。
-- **`snowluma`：** 打包保持 `@snowluma/sdk` 为外部依赖（不内联源码）。按实例通过 `settings.features` 整合伴生能力（`{ "stickers": true, "faces": true, "qzoneShare": true }`，派生表情向量隔离保存在 `data/apps/<instanceId>/stickers.sqlite`），并附带只读 `<instanceId>__read_chat_file`（UTF-8 文本/代码附件，上限 256 KB）。`groups` 仅用于断线重连后补拉历史消息，不限制实时推送。
+- **`qq-bot`：** 使用 `accountId`（AppID）与 `tokenEnv`（AppSecret，默认 `QQ_BOT_SECRET`）对接腾讯官方 QQ 机器人开放平台（及兼容 QQ Bot API v2 的网关），支持 OAuth2 `getAppAccessToken` 换票刷新与可选 `authMode: "static"`、WebSocket 长连接（默认）与本地 Ed25519 Webhook 回调（`receive: "webhook"`）、自动被动 `msg_id` 回填与持久化递增 `msg_seq`、富媒体上传（`file_data` / multipart `file_image`）及可选无 shell 的 `silkEncoder` 语音转码。独立使用 `platform: "qqbot"`，可与外部安装的第三方 `platform: "qq"` 应用（如独立仓库 `qiuyue-app-snowluma`）无冲突并存。
 
 ### 线上生活与媒体应用
 
@@ -114,13 +114,13 @@ npm run app:install -- <id...> [--dir /path/to/apps]
 如需仅打包到 `output/apps/<id>/` 而不复制到 `apps/`：
 
 ```sh
-# 构建全部 8 个自包含应用包（discord、telegram、local-chat、bilibili、xiaohongshu、music、voice-tts、mcp-bridge）：
+# 构建全部 9 个自包含应用包（discord、telegram、qq-bot、local-chat、bilibili、xiaohongshu、music、voice-tts、mcp-bridge）：
 npm run build:apps
-# 按 ID 显式构建指定包（包括含独立依赖的包）：
-npm run build:apps -- local-chat discord telegram snowluma mcp-bridge
+# 按 ID 显式构建指定包：
+npm run build:apps -- local-chat discord telegram qq-bot mcp-bridge
 ```
 
-`packages/build.mjs` 会校验 `app.json`（`apiVersion: 3`）与 `catalog.json`，使用 esbuild 打包为 Node 24 ESM，并在存在 `LICENSE` 文件时一并复制；显式指定自带 `build.mjs` 的包（如 `packages/snowluma/build.mjs`）时会自动委托执行。手动复制到既有目录且避免嵌套时，请使用 `mkdir -p apps/<id> && cp -R output/apps/<id>/. apps/<id>/`（若产物 `package.json` 声明了 `dependencies`，再执行 `npm --prefix apps/<id> install --omit=dev`）。
+`packages/build.mjs` 会校验 `app.json`（`apiVersion: 3`）与 `catalog.json`，使用 esbuild 打包为 Node 24 ESM，并在存在 `LICENSE` 文件时一并复制；显式指定自带 `build.mjs` 的包时会自动委托执行。手动复制到既有目录且避免嵌套时，请使用 `mkdir -p apps/<id> && cp -R output/apps/<id>/. apps/<id>/`（若产物 `package.json` 声明了 `dependencies`，再执行 `npm --prefix apps/<id> install --omit=dev`）。
 
 ## 静态离线契约与特征声明
 
@@ -201,7 +201,7 @@ npm run build:apps -- local-chat discord telegram snowluma mcp-bridge
 | 特征 | 类型 | 默认值 | 运行时语义 |
 | --- | --- | --- | --- |
 | `multiInstance` | `boolean` | `false` | 为 `true` 时，`config.apps` 可声明任意数量具名实例，且**所有工具强制命名为 `<instanceId>__<op>`**；为 `false` 时，实例键名必须等于应用 ID，工具名不加前缀。 |
-| `reload` | `'hot' \| 'restart'` | `'hot'` | `'hot'` 允许通过 `apps reload` 在思考间隙热重载（[ADR-0021](adr/0021-reload-scoped-plugins-between-thoughts.md)）；`'restart'` 标记持有持久连接、长轮询或独占消费流的应用（`snowluma`、`telegram`、`discord`），拒绝热重载以避免新旧实例争抢事件流。 |
+| `reload` | `'hot' \| 'restart'` | `'hot'` | `'hot'` 允许通过 `apps reload` 在思考间隙热重载（[ADR-0021](adr/0021-reload-scoped-plugins-between-thoughts.md)）；`'restart'` 标记持有持久连接、长轮询或独占消费流的应用（`qq-bot`、`telegram`、`discord`），拒绝热重载以避免新旧实例争抢事件流。 |
 | `essential` | `boolean` | 声明 `account` 且 `reload === 'restart'` 时默认 `true`，否则 `false` | 为 `true` 时，实例启动失败会干净中止常驻进程启动，避免在缺失主社交账号的情况下继续运行并意外重置工作上下文；为 `false` 时，启动错误隔离在该实例内。可在 `config.json` 按实例覆写 `essential`。 |
 | `account` | `{ platform, accountIdPattern?, required?, defaultTokenEnv?, tokenOptional?, tokenFormat? }` | `undefined` | 将实例绑定到外部或本地平台身份。`required` 默认 `true`（`bilibili`、`xiaohongshu` 等支持匿名/登录双模的应用设为 `false`）；`tokenOptional: true` 标记无需凭据的本地账号（如 `local-chat`）。已启用实例填写 `accountId` 时，`${platform}:${accountId}` 全局必须唯一。 静态校验可通过 `tokenFormat` 要求非空值（`non-empty`）或数字 ID、冒号和 URL 安全令牌（`id-token`）。 |
 
@@ -251,16 +251,15 @@ npm run build:apps -- local-chat discord telegram snowluma mcp-bridge
   "appsDataDirectory": "data/apps",
   "appReloadTimeoutMs": 120000,
   "apps": {
-    "qq_main": {
-      "app": "snowluma",
-      "accountId": "1000000001",
-      "tokenEnv": "SNOWLUMA_TOKEN",
+    "qqbot_main": {
+      "app": "qq-bot",
+      "accountId": "102030405",
+      "tokenEnv": "QQ_BOT_SECRET",
       "tools": { "allow": "*", "deny": [] },
       "settings": {
-        "url": "ws://127.0.0.1:3001",
-        "groups": [123456789],
-        "maxStreamBytes": 32000000,
-        "features": { "stickers": true, "faces": true, "qzoneShare": true }
+        "receive": "websocket",
+        "sandbox": false,
+        "allowProactive": true
       }
     },
     "telegram_main": {
@@ -341,7 +340,7 @@ npm run build:apps -- local-chat discord telegram snowluma mcp-bridge
 
 - `allow`：`default` 为 `"*"` 或允许的 bare 操作名数组。
 - `deny`：拒绝的 bare 操作名数组，`deny` 始终优先于 `allow`。
-- 应用提供 `catalog.json` 时，`loadConfig()` 与 `validate` 会离线拦截未知操作名（对于 `snowluma`，同时识别伴生操作 `read_chat_file`、`search_stickers`、`view_face` 与 `share_qzone_post`）。
+- 应用提供 `catalog.json` 时，`loadConfig()` 与 `validate` 会离线拦截未知操作名（同时识别清单 `extraOperations` 中声明的非目录自定义操作）。
 - `allow: "*"` 包含删除、管理、付费及连接控制类接口，启动前请按需收窄 `allow` 或加入 `deny`。接口实际是否可用还取决于平台侧账号权限。
 
 ### 按实例隔离凭据（`tokenEnv`）
@@ -350,7 +349,7 @@ npm run build:apps -- local-chat discord telegram snowluma mcp-bridge
 
 ## 使用 App SDK v3 开发应用
 
-公共 App SDK v3 契约定义在 [`src/app-sdk.ts`](../src/app-sdk.ts)，执行 `npm run build` 后导出为 `qiuyue-digital-life/app-sdk`。内置应用（`src/apps/*`）与外部应用（`apps/<appId>/`）使用完全相同的 `defineApp` 与 `AppContext` 接口。
+公共 App SDK v3 契约定义在独立零依赖子包 [`sdk/app-sdk/`](../sdk/app-sdk/)（`qiuyue-app-sdk`）中，并由 [`src/app-sdk.ts`](../src/app-sdk.ts)（`qiuyue-digital-life/app-sdk`）统一重导出。内置应用（`src/apps/*`）、官方应用包（`packages/*`）与外部独立第三方应用共用完全相同的 `defineApp` 与 `AppContext` 接口。
 
 ### 最小外部应用示例
 
@@ -462,7 +461,7 @@ export default defineApp({
 - `call.signal` 与 `call.reviewing`。
 - `call.record(kind, result, options?)`：持久化经历记录（`app:<instanceId>:<kind>`）并返回 `{ sourceId, result }`，供上下文压缩后通过 `read_event` 读取或在 `remember` 中引用。
 - `await call.attachImages(sourceId, urls)`：随 JSON 结果一并下载并附上图片块；每个 URL 必须出现在同次调用 `call.record` 保存的载荷中。宿主强制执行 SSRF 检查、MIME 校验、单图 5 MB、总计 12 MB 及单次最多 `min(limits.maxImages, 20)` 张限制，返回 `{ attached, failed, omitted }`。
-- `call.attachImageData(label, { data, mimeType })`：直接向工具结果附加本地二进制图片块，无需将数 MB Base64 序列化进 JSON 文本（供 `gallery` 的 `view_drawing` 与 `snowluma` 的 `view_face` 使用）。
+- `call.attachImageData(label, { data, mimeType })`：直接向工具结果附加本地二进制图片块，无需将数 MB Base64 序列化进 JSON 文本（供 `gallery` 的 `view_drawing` 使用）。
 - `call.action(kind, args, dispatch)`：在发出外部写操作前先写入动作账本，统一执行每小时动作限额与去重，返回 `{ outcome: { id, status, result }, reused }`。
 - **跨实例调用与能力协议（`call.apps.*`）**—— 零内置/外部区分地发现并调用对端实例：
   - `call.apps.list(filter?)`（`{ platform?, appId? }`）→ `readonly AppInstanceInfo[]`（`instanceId`、`appId`、`platform?`、`accountId?`）
@@ -470,7 +469,7 @@ export default defineApp({
   - `call.apps.chatTarget(instanceId, operation, args)` → 对端实例自身操作在这组参数下指向的 `{ instance, type, id }`，无法判断时为 `undefined`。只有聊天应用知道某个 Discord 频道 ID 其实是私信、某个 Telegram `@别名` 对应哪个会话
   - `call.apps.providers(capability)` → `readonly AppCapabilityProviderInfo[]`，返回已启用且在运营者 `tools.allow`/`deny` 下允许提供该能力的对端实例列表
   - `call.apps.capabilityTarget(instanceId, capability, args)` → 对端能力提供者通过 `chatTarget(args)` 解析出的目标会话 `{ instance, type, id }`
-  - `call.apps.invokeCapability(instanceId, capability, args, options?)` → 按能力 ID 调用对端实例的 `ctx.capability(...)` 处理器，自动校验调用方 `permissions.peerCapabilities`、在派发前执行 [ADR-0030](adr/0030-conversation-action-policies-and-ignored-actors.md) `observe-only` 策略检查并记入共享 [ADR-0008](adr/0008-preserve-unknown-action-outcomes.md) 动作账本（供 `bilibili`、`xiaohongshu`、`music` 与 `voice-tts` 向任意放行聊天应用含 `local-chat`、`discord`、`telegram`、`snowluma` 分享）
+  - `call.apps.invokeCapability(instanceId, capability, args, options?)` → 按能力 ID 调用对端实例的 `ctx.capability(...)` 处理器，自动校验调用方 `permissions.peerCapabilities`、在派发前执行 [ADR-0030](adr/0030-conversation-action-policies-and-ignored-actors.md) `observe-only` 策略检查并记入共享 [ADR-0008](adr/0008-preserve-unknown-action-outcomes.md) 动作账本（供 `bilibili`、`xiaohongshu`、`music` 与 `voice-tts` 向任意放行聊天应用含 `local-chat`、`discord`、`telegram`、`qq-bot` 分享）
   - `call.apps.query(instanceId, operation, args)` → 在运营者权限下调用对端只读查询
   - `call.apps.action(instanceId, operation, args)` → 调用对端写操作并记入动作账本
   - `call.apps.perform(kind, args, run, options?)` → 以稳定 `args` 记录单条组合动作，允许 `run(dispatch, signal)` 先执行查询准备并最多派发一次对端写操作（可选 `{ target?: UserChatTarget }`）。
@@ -491,7 +490,7 @@ export default defineApp({
 
 ### 编写原生聊天平台应用（`ctx.catalog`）
 
-自定义聊天或社交平台应用可采用与 `packages/` 下官方聊天应用包（`snowluma`、`telegram`、`discord`）完全一致的 `ctx.catalog` + `ctx.publish` + `ctx.onStart` 模式：
+自定义聊天或社交平台应用可采用与 `packages/` 下官方聊天应用包（`qq-bot`、`telegram`、`discord`）完全一致的 `ctx.catalog` + `ctx.publish` + `ctx.onStart` 模式：
 
 ```js
 import { defineApp } from 'qiuyue-digital-life/app-sdk';
@@ -572,7 +571,7 @@ npm start -- apps reload all --config config.json
 2. **思考边界排空：** 暂停派发新的思考、转向与记忆复盘，同时聊天感知照常接收并落库事件；在 `appReloadTimeoutMs` 内等待在途思考、复盘、后台任务与后台压缩完成。
 3. **原子切换与凭据刷新：** 启动候选实例，原子替换绑定并吊销旧工具引用，新实例从 `credentialsFile` / 环境变量重新读取最新凭据。排空超时或启动失败时干净回滚并恢复原实例。
 4. **工作上下文延续：** 工具声明、生效活动指令与 `contextVersion` 未变时延续现有工作上下文；任一变化则开启新工作上下文，同时完整保留长期记忆、事件、跨日追求与未完成承诺。
-5. **仍需重启常驻进程的情形：** `traits.reload: "restart"` 类应用（`snowluma`、`telegram`、`discord`）、核心配置（人格、系统提示词、模型、数据库路径、`appsDirectory`、`appsDataDirectory`）、内置源码重编译，或外部应用 `node_modules` 依赖更新。
+5. **仍需重启常驻进程的情形：** `traits.reload: "restart"` 类应用（`qq-bot`、`telegram`、`discord`）、核心配置（人格、系统提示词、模型、数据库路径、`appsDirectory`、`appsDataDirectory`）、内置源码重编译，或外部应用 `node_modules` 依赖更新。
 
 <a id="upgrading-an-installation"></a>
 
@@ -580,16 +579,16 @@ npm start -- apps reload all --config config.json
 
 已经使用 `apps` 的配置无需迁移，但应用的存放位置有两处变化，启动新构建前需要先处理。`loadConfig()` 遇到既非内置、也未安装的应用实例会直接停止（实例已禁用也一样），报错中会给出下面的命令。
 
-**聊天应用改为应用包。** `discord`、`telegram`、`snowluma` 不再内置。请先停止常驻进程与管理网页，再安装 `config.apps` 引用到的每一个：
+**聊天应用改为应用包（且 SnowLuma 已剥离为独立第三方应用）。** `discord`、`telegram` 与 `qq-bot` 位于 `packages/` 下，通过 `npm run app:install -- <id>` 安装；`snowluma` 不再包含于主仓库中（[ADR-0035](adr/0035-remove-snowluma-and-add-official-qq-bot.md)），仍需使用 SnowLuma 的用户可通过 `apps install <路径或 Git 地址>` 安装独立的第三方 `qiuyue-app-snowluma` 仓库，接入腾讯官方 QQ 机器人则使用 `npm run app:install -- qq-bot`：
 
 ```sh
 npm ci
-npm run app:install -- snowluma        # 按实际使用选择 discord、telegram、snowluma；应用目录不是 apps/ 时加 --dir <appsDirectory>
+npm run app:install -- discord telegram qq-bot   # 按实际使用选择官方聊天应用；应用目录不是 apps/ 时加 --dir <appsDirectory>
 npm run build
 npm start -- validate --config config.json
 ```
 
-`snowluma` 有独立的依赖与 API 目录，安装脚本会从 npm 仓库和固定版本的 SnowLuma 源码获取；该主机无法直连网络时请参阅 [`packages/snowluma/README.zh.md`](../packages/snowluma/README.zh.md)。会话与人物标识、动作类型以及 Telegram、Discord 的游标均保持不变。SnowLuma 的表情检索索引从 `life.sqlite` 移到 `<appsDataDirectory>/<instanceId>/stickers.sqlite`，在新位置从空开始。
+会话与人物标识、动作类型以及 Telegram、Discord 的游标均保持不变。原有 SnowLuma 用户安装独立的 `qiuyue-app-snowluma` 包即可完整保留 `platform: "qq"` 历史记录，也可与官方 `qq-bot`（`platform: "qqbot"`）无冲突并行运行。
 
 **`searxng` 并入 `web-search`。** `apps/searxng/` 移除后，`"app": "searxng"` 的实例将无法加载。请改用内置单例，并删除旧目录：
 
@@ -614,8 +613,10 @@ npm start -- validate --config config.json
 
 ```sh
 npm ci
-# 先将旧配置实际用到的聊天平台应用安装到 apps/（自定义目录可加 --dir <appsDirectory>）：
-npm run app:install -- discord telegram snowluma
+# 先将旧配置实际用到的官方聊天平台应用安装到 apps/（自定义目录可加 --dir <appsDirectory>）：
+npm run app:install -- discord telegram
+# 如旧配置包含 SnowLuma，请先从外部独立仓库安装第三方 qiuyue-app-snowluma：
+# npm start -- apps install /path/to/qiuyue-app-snowluma/dist
 npm run dev -- apps migrate --dry-run --config config.json   # 预览转换结果并离线校验，不写盘
 npm run dev -- apps migrate --config config.json             # 生成私有备份并执行原子迁移
 npm run build
@@ -667,6 +668,6 @@ npm start -- validate --config config.json
 - **离线安全接口（[ADR-0020](adr/0020-a-management-page-apart-from-the-daemon.md)）：** 基于 `GET /api/apps`（汇总全部内置应用、`appsDirectory` 已发现包及其静态 `provides`/`requires`/`permissions`/`views`、已配置实例与实时运行态）、`GET /api/apps/:appId/catalog`（内置与外部统一的静态目录读取接口）、`GET /api/apps/:instanceId/view/:viewId`（按清单锁定只读视图，仅透传白名单查询参数给 `apps manage`）、`POST /api/apps/:instanceId/local-chat`（面向已启用 `local-chat` 实例的鉴权同源社交发送接口，严格遵守 ADR-0003）与 `POST /api/apps/reload`，WebUI 永不 import 或执行外部 `index.mjs` 代码。
 - **8 分类筛选、能力/权限徽章与实例卡片：** 支持按**全部 / 聊天 / 线上生活 / 创作 / 工具 / 工作区 / 具身 / 感知 / 桥接**筛选，查看每个实例的实时状态、`可热重载` / `需重启生效` 标签、绑定账号、声明的 `provides`/`requires` 能力与 `permissions`、待生效改动与错误信息，通过 Schema 自动生成的表单修改设置并一键热重载单个或全部实例。
 - **声明式应用视图弹窗与本地对话抽屉：** 声明了静态 `views` 的运行中实例（如 `workspace`、`local-chat`、`mcp-bridge`、`bilibili`、`xiaohongshu`、`music` 与 `voice-tts`）提供「查看内容」按钮，安全渲染 `list`、`cards`、`grid` 或 `audio` 视图并支持搜索刷新；对 `local-chat` 实例额外内嵌显式标注为普通社交通道（非运行控制）的本地对话输入框。
-- **「+ 添加实例」向导：** 选择任意多实例应用（`local-chat`、`snowluma`、`telegram`、`discord`、`bilibili`、`xiaohongshu`、`music`、`voice-tts`、`mcp-bridge` 或自定义外部应用），填写实例 ID、可选 `accountId` 与 `tokenEnv`，并根据 `app.json` 的 `configSchema` 动态填写设置。
+- **「+ 添加实例」向导：** 选择任意多实例应用（`local-chat`、`qq-bot`、`telegram`、`discord`、`bilibili`、`xiaohongshu`、`music`、`voice-tts`、`mcp-bridge` 或自定义外部应用），填写实例 ID、可选 `accountId` 与 `tokenEnv`，并根据 `app.json` 的 `configSchema` 动态填写设置。
 - **跨平台统一「接口权限」面板：** 本地对话、QQ、Telegram、Discord、B 站、小红书、音乐与歌词、自定义语音合成、MCP Bridge 及任意带 `catalog.json` 的应用共用同一套权限面板，支持按分类、只读属性、关键词筛选及批量允许/禁用。
 - **凭据自动聚合：** 「模型与凭据」页自动从所有已配置实例的 `tokenEnv`、`traits.account.defaultTokenEnv` 及 `credential: true` Schema 字段收集凭据引用，无需针对特定平台硬编码。

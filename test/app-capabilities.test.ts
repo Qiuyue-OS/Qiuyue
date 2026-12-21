@@ -270,7 +270,7 @@ test('AppManifest validates all 8 OS categories, provides/requires, permissions,
   // Offline static discovery of first-party packages' provides / requires / views without executing index.mjs (ADR-0020)
   const dir = makeTempDir(t, 'qiuyue-static-os-meta-');
   const appsDir = join(dir, 'apps');
-  for (const id of ['discord', 'telegram', 'snowluma', 'bilibili', 'xiaohongshu', 'music', 'voice-tts']) {
+  for (const id of ['discord', 'telegram', 'qq-bot', 'bilibili', 'xiaohongshu', 'music', 'voice-tts']) {
     installStaticPackageApp(appsDir, id);
   }
   const registry = new AppRegistry({ appsDirectory: appsDir });
@@ -278,19 +278,19 @@ test('AppManifest validates all 8 OS categories, provides/requires, permissions,
 
   assert.deepEqual(
     registry.findByCapability('messaging.sendLink').map(e => e.id).sort(),
-    ['discord', 'snowluma', 'telegram'],
+    ['discord', 'qq-bot', 'telegram'],
   );
   assert.deepEqual(
     registry.findByCapability('messaging.sendVoice').map(e => e.id).sort(),
-    ['discord', 'snowluma', 'telegram'],
+    ['discord', 'qq-bot', 'telegram'],
   );
-  const snowlumaManifest = loadAppManifestFromDir(
-    fileURLToPath(new URL('../packages/snowluma/', import.meta.url)),
-    'snowluma',
+  const qqBotManifest = loadAppManifestFromDir(
+    fileURLToPath(new URL('../packages/qq-bot/', import.meta.url)),
+    'qq-bot',
   );
   assert.deepEqual(DISCORD_MANIFEST.provides, ['messaging.sendText', 'messaging.sendLink', 'messaging.sendMedia', 'messaging.sendVoice']);
   assert.deepEqual(TELEGRAM_MANIFEST.provides, ['messaging.sendText', 'messaging.sendLink', 'messaging.sendMedia', 'messaging.sendVoice']);
-  assert.deepEqual(snowlumaManifest.provides, ['messaging.sendText', 'messaging.sendLink', 'messaging.sendMedia', 'messaging.sendVoice']);
+  assert.deepEqual(qqBotManifest.provides, ['messaging.sendText', 'messaging.sendLink', 'messaging.sendMedia', 'messaging.sendVoice']);
 
   for (const id of ['bilibili', 'xiaohongshu', 'music']) {
     const entry = registry.get(id)!;
