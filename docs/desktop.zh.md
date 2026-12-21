@@ -8,10 +8,10 @@
 
 | 平台 | 标准安装包（推荐） | 免安装便携版（U 盘 / 无安装权限） |
 | --- | --- | --- |
-| **Windows (x64)** | `Qiuyue OS_*-setup.exe` | `QiuyueOS-*-win-x64-portable.zip` |
-| **macOS (Apple Silicon / M 系列)** | `Qiuyue OS_*_aarch64.dmg` | `QiuyueOS-*-macos-arm64-portable.tar.gz` |
-| **macOS (Intel)** | `Qiuyue OS_*_x64.dmg` | `QiuyueOS-*-macos-x64-portable.tar.gz` |
-| **Linux (x64)** | `*.AppImage` / `*.deb` | `QiuyueOS-*-linux-x64-portable.tar.gz` |
+| **Windows (x64)** | `QiuyueOS-*-win-x64-setup.exe` | `QiuyueOS-*-win-x64-portable.zip` |
+| **macOS (Apple Silicon / M 系列)** | `QiuyueOS-*-macos-arm64.dmg` | `QiuyueOS-*-macos-arm64-portable.tar.gz` |
+| **macOS (Intel)** | `QiuyueOS-*-macos-x64.dmg` | `QiuyueOS-*-macos-x64-portable.tar.gz` |
+| **Linux (x64)** | `QiuyueOS-*-linux-x64.AppImage` / `.deb` | `QiuyueOS-*-linux-x64-portable.tar.gz` |
 
 > 使用便携版压缩包时，请先**完整解压到普通文件夹**再双击启动，不要在压缩软件预览窗口内直接打开。
 
@@ -47,7 +47,7 @@
   - Windows：`%APPDATA%\QiuyueOS`
   - macOS：`~/Library/Application Support/QiuyueOS`
   - Linux：`~/.local/share/qiuyue-os`
-  
+
   下载新版安装包直接覆盖安装即可完成升级，**所有记忆、配置、人设与凭据都会完整保留**。客户端也会定期温和检查 GitHub Releases 新版本。
 - **便携版数据目录**：同目录检测到 `portable.flag` 时，全部数据保存在同目录 `userdata/` 下。整个文件夹拷走即可迁移；升级时保留 `userdata/` 替换程序文件即可。
 - **多数字生命隔离**：按 [ADR-0034](adr/0034-digital-life-operating-system-architecture.md)，如需同时维护多个独立数字生命，可复制多份便携版目录，或用启动参数 `--data-dir <路径>` 指定独立目录；日常迁移也可使用 **评测与诊断 → 生命快照** 备份恢复（快照严格不含密钥）。

@@ -2,16 +2,18 @@ mod paths;
 mod proxy;
 mod runtime;
 
-use paths::resolve_launch_layout;
+use paths::{is_isolated_launch, resolve_launch_layout};
 use proxy::{mark_close_notice_dismissed, read_close_notice_dismissed};
 use runtime::{fetch_daemon_overview, send_pause_toggle, DaemonOverviewSnapshot, WebUiSupervisor};
 use serde::Serialize;
+use std::fs::{File, OpenOptions};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use tauri::ipc::CapabilityBuilder;
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Manager, State, Url, WebviewWindow, WindowEvent};
+use tauri::{AppHandle, Manager, State, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt as AutostartExt};
 use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 use tauri_plugin_opener::OpenerExt;
@@ -20,6 +22,7 @@ struct AppState {
     supervisor: Mutex<WebUiSupervisor>,
     quitting: AtomicBool,
     last_snapshot: Mutex<Option<DaemonOverviewSnapshot>>,
+    _profile_lock: Option<File>,
 }
 
 #[derive(Serialize)]
@@ -37,6 +40,43 @@ fn show_main_window(app: &AppHandle) {
     }
 }
 
+/// Grant our 7 narrow desktop commands strictly to the exact runtime loopback WebUI origin
+/// (`http://127.0.0.1:<port>/*`) on the `main` window, with zero raw plugin permissions exposed.
+fn grant_webui_capability(app: &AppHandle, port: u16) -> Result<(), String> {
+    let cap = CapabilityBuilder::new(format!("desktop-webui-origin-{port}"))
+        .local(false)
+        .window("main")
+        .remote(format!("http://127.0.0.1:{port}/*"))
+        .permission("allow-consume-session-token")
+        .permission("allow-open-data-dir")
+        .permission("allow-open-external-url")
+        .permission("allow-apply-proxy-settings")
+        .permission("allow-get-autostart")
+        .permission("allow-set-autostart")
+        .permission("allow-quit-app");
+    app.add_capability(cap)
+        .map_err(|e| format!("Failed to grant dynamic WebUI capability for port {port}: {e}"))
+}
+
+fn is_allowed_webview_url(url: &Url, active_port: Option<u16>) -> bool {
+    match url.scheme() {
+        "tauri" | "about" => true,
+        "http" | "https" => {
+            let host = url.host_str().unwrap_or("");
+            if host == "tauri.localhost" {
+                return true;
+            }
+            if url.scheme() == "http" && (host == "127.0.0.1" || host == "localhost") {
+                if let Some(port) = active_port {
+                    return url.port_or_known_default() == Some(port);
+                }
+            }
+            false
+        }
+        _ => false,
+    }
+}
+
 #[tauri::command]
 fn get_boot_state(state: State<'_, Arc<AppState>>) -> BootState {
     let guard = state.supervisor.lock().unwrap();
@@ -47,9 +87,16 @@ fn get_boot_state(state: State<'_, Arc<AppState>>) -> BootState {
 }
 
 #[tauri::command]
-fn retry_boot(state: State<'_, Arc<AppState>>) -> Result<(), String> {
-    let mut guard = state.supervisor.lock().map_err(|_| "State lock poisoned.".to_string())?;
-    guard.start().map(|_| ())
+fn retry_boot(app: AppHandle, state: State<'_, Arc<AppState>>) -> Result<(), String> {
+    let running = {
+        let mut guard = state
+            .supervisor
+            .lock()
+            .map_err(|_| "State lock poisoned.".to_string())?;
+        guard.start()?
+    };
+    grant_webui_capability(&app, running.port)?;
+    Ok(())
 }
 
 /// Provide the per-session WebUI token exclusively to our trusted loopback WebUI origin
@@ -102,16 +149,20 @@ fn open_external_url(app: AppHandle, url: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn apply_proxy_settings(window: WebviewWindow, state: State<'_, Arc<AppState>>) -> Result<(), String> {
-    let next_login_url = {
+fn apply_proxy_settings(
+    app: AppHandle,
+    window: WebviewWindow,
+    state: State<'_, Arc<AppState>>,
+) -> Result<(), String> {
+    let started = {
         let mut guard = state
             .supervisor
             .lock()
             .map_err(|_| "State lock poisoned.".to_string())?;
-        let started = guard.start()?;
-        started.login_url
+        guard.start()?
     };
-    let parsed = Url::parse(&next_login_url).map_err(|e| format!("Invalid WebUI URL: {e}"))?;
+    grant_webui_capability(&app, started.port)?;
+    let parsed = Url::parse(&started.login_url).map_err(|e| format!("Invalid WebUI URL: {e}"))?;
     window
         .navigate(parsed)
         .map_err(|e| format!("Failed to reload WebUI after proxy update: {e}"))
@@ -160,10 +211,18 @@ fn quit_app(app: AppHandle, state: State<'_, Arc<AppState>>) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+    let isolated = is_isolated_launch();
+    let mut builder = tauri::Builder::default();
+
+    // Standard single-life installs use global single-instance focusing; custom `--data-dir` and
+    // portable launches use a per-data-dir advisory lock so multiple digital lives can run side by side.
+    if !isolated {
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             show_main_window(app);
-        }))
+        }));
+    }
+
+    builder
         .plugin(tauri_plugin_autostart::init(
             MacosLauncher::LaunchAgent,
             Some(vec![]),
@@ -175,12 +234,53 @@ pub fn run() {
             let layout = resolve_launch_layout(resource_dir.as_deref())
                 .map_err(|e| std::io::Error::other(e))?;
 
+            let profile_lock = if layout.isolated_instance {
+                let lock_path = layout.data_dir.join(".qiuyue-desktop.lock");
+                let file = OpenOptions::new()
+                    .create(true)
+                    .read(true)
+                    .write(true)
+                    .open(&lock_path)?;
+                if file.try_lock().is_err() {
+                    return Err(std::io::Error::other(format!(
+                        "Another Qiuyue OS desktop instance is already running for data directory {}",
+                        layout.data_dir.display()
+                    ))
+                    .into());
+                }
+                Some(file)
+            } else {
+                None
+            };
+
+            let webview_data_dir = layout.data_dir.join(".webview");
             let shared_state = Arc::new(AppState {
                 supervisor: Mutex::new(WebUiSupervisor::new(layout)),
                 quitting: AtomicBool::new(false),
                 last_snapshot: Mutex::new(None),
+                _profile_lock: profile_lock,
             });
             app.manage(Arc::clone(&shared_state));
+
+            // Create the main window programmatically so we enforce per-profile WebView storage
+            // isolation and a strict navigation allowlist to only Tauri local origin + active WebUI port.
+            let state_for_nav = Arc::clone(&shared_state);
+            let window = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
+                .title("Qiuyue OS")
+                .inner_size(1220.0, 820.0)
+                .min_inner_size(880.0, 620.0)
+                .resizable(true)
+                .center()
+                .data_directory(webview_data_dir)
+                .on_navigation(move |url| {
+                    let active_port = state_for_nav
+                        .supervisor
+                        .lock()
+                        .ok()
+                        .and_then(|g| g.info().map(|i| i.port));
+                    is_allowed_webview_url(url, active_port)
+                })
+                .build()?;
 
             // Build system tray icon & menu
             let status_item = MenuItem::with_id(app, "status", "秋月 OS · 启动中 / Starting…", false, None::<&str>)?;
@@ -280,39 +380,37 @@ pub fn run() {
                 .build(app)?;
 
             // Close-to-tray behavior with one-time beginner notice.
-            if let Some(window) = app.get_webview_window("main") {
-                let state_for_close = Arc::clone(&shared_state);
-                let win_clone = window.clone();
-                let app_for_close = app.handle().clone();
-                window.on_window_event(move |event| {
-                    if let WindowEvent::CloseRequested { api, .. } = event {
-                        if state_for_close.quitting.load(Ordering::SeqCst) {
-                            return;
-                        }
-                        api.prevent_close();
-                        let _ = win_clone.hide();
+            let state_for_close = Arc::clone(&shared_state);
+            let win_clone = window.clone();
+            let app_for_close = app.handle().clone();
+            window.on_window_event(move |event| {
+                if let WindowEvent::CloseRequested { api, .. } = event {
+                    if state_for_close.quitting.load(Ordering::SeqCst) {
+                        return;
+                    }
+                    api.prevent_close();
+                    let _ = win_clone.hide();
 
-                        let data_dir = state_for_close
-                            .supervisor
-                            .lock()
-                            .ok()
-                            .map(|g| g.layout().data_dir.clone());
-                        if let Some(dir) = data_dir {
-                            if !read_close_notice_dismissed(&dir) {
-                                mark_close_notice_dismissed(&dir);
-                                app_for_close
-                                    .dialog()
-                                    .message("秋月 OS 已最小化到系统托盘，数字生命仍在后台安静运行。\n点击托盘图标可重新打开界面，右键托盘可随时退出。\n\nQiuyue OS is still running in the system tray. Right-click the tray icon to quit.")
-                                    .title("秋月 OS · 后台运行中")
-                                    .kind(MessageDialogKind::Info)
-                                    .show(|_| {});
-                            }
+                    let data_dir = state_for_close
+                        .supervisor
+                        .lock()
+                        .ok()
+                        .map(|g| g.layout().data_dir.clone());
+                    if let Some(dir) = data_dir {
+                        if !read_close_notice_dismissed(&dir) {
+                            mark_close_notice_dismissed(&dir);
+                            app_for_close
+                                .dialog()
+                                .message("秋月 OS 已最小化到系统托盘，数字生命仍在后台安静运行。\n点击托盘图标可重新打开界面，右键托盘可随时退出。\n\nQiuyue OS is still running in the system tray. Right-click the tray icon to quit.")
+                                .title("秋月 OS · 后台运行中")
+                                .kind(MessageDialogKind::Info)
+                                .show(|_| {});
                         }
                     }
-                });
-            }
+                }
+            });
 
-            // Spawn bundled Node 24 WebUI off the UI thread so the boot splash displays instantly.
+            // Spawn bundled Node 24 WebUI off the UI thread, grant dynamic exact-port ACL, then navigate.
             let state_for_boot = Arc::clone(&shared_state);
             let app_for_boot = app.handle().clone();
             std::thread::spawn(move || {
@@ -321,9 +419,11 @@ pub fn run() {
                     guard.start()
                 };
                 if let Ok(running) = started {
-                    if let Some(win) = app_for_boot.get_webview_window("main") {
-                        if let Ok(url) = Url::parse(&running.login_url) {
-                            let _ = win.navigate(url);
+                    if grant_webui_capability(&app_for_boot, running.port).is_ok() {
+                        if let Some(win) = app_for_boot.get_webview_window("main") {
+                            if let Ok(url) = Url::parse(&running.login_url) {
+                                let _ = win.navigate(url);
+                            }
                         }
                     }
                 }
@@ -387,4 +487,17 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running Qiuyue OS desktop application");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn navigation_allowlist_restricts_loopback_to_active_port() {
+        assert!(is_allowed_webview_url(&Url::parse("tauri://localhost/index.html").unwrap(), Some(12345)));
+        assert!(is_allowed_webview_url(&Url::parse("http://127.0.0.1:12345/login").unwrap(), Some(12345)));
+        assert!(!is_allowed_webview_url(&Url::parse("http://127.0.0.1:9999/evil").unwrap(), Some(12345)));
+        assert!(!is_allowed_webview_url(&Url::parse("https://example.com/").unwrap(), Some(12345)));
+    }
 }

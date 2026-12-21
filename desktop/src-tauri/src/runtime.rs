@@ -15,6 +15,8 @@ use std::os::windows::process::CommandExt;
 #[cfg(target_os = "windows")]
 const CREATE_NO_WINDOW: u32 = 0x08000000;
 
+const STDERR_TAIL_MAX_BYTES: usize = 4096;
+
 #[derive(Debug, Clone)]
 pub struct RunningWebUi {
     pub login_url: String,
@@ -40,7 +42,7 @@ pub struct WebUiSupervisor {
     child: Option<Child>,
     info: Option<RunningWebUi>,
     last_error: Option<String>,
-    stderr_tail: Arc<Mutex<String>>,
+    stderr_tail: Arc<Mutex<Vec<u8>>>,
 }
 
 impl WebUiSupervisor {
@@ -50,7 +52,7 @@ impl WebUiSupervisor {
             child: None,
             info: None,
             last_error: None,
-            stderr_tail: Arc::new(Mutex::new(String::new())),
+            stderr_tail: Arc::new(Mutex::new(Vec::new())),
         }
     }
 
@@ -67,15 +69,38 @@ impl WebUiSupervisor {
     }
 
     pub fn start(&mut self) -> Result<RunningWebUi, String> {
+        match self.start_with_proxy(true) {
+            Ok(running) => Ok(running),
+            Err(first_err) => {
+                let proxy = resolve_proxy_for_data_dir(&self.layout.data_dir);
+                if proxy.effective_proxy.is_some() {
+                    // If an invalid/unreachable proxy prevented Node boot, retry once directly
+                    // so the user can still reach the settings page to fix proxy configuration.
+                    if let Ok(running) = self.start_with_proxy(false) {
+                        return Ok(running);
+                    }
+                }
+                self.last_error = Some(first_err.clone());
+                Err(first_err)
+            }
+        }
+    }
+
+    fn start_with_proxy(&mut self, enable_proxy: bool) -> Result<RunningWebUi, String> {
         self.stop_gracefully();
         self.last_error = None;
 
         let token = generate_session_token();
         let proxy = resolve_proxy_for_data_dir(&self.layout.data_dir);
+        let effective_proxy = if enable_proxy {
+            proxy.effective_proxy.clone()
+        } else {
+            None
+        };
         let no_proxy = merged_no_proxy();
 
         let mut cmd = Command::new(&self.layout.node_bin);
-        if proxy.effective_proxy.is_some() {
+        if effective_proxy.is_some() {
             cmd.arg("--use-env-proxy");
         }
         cmd.arg(&self.layout.cli_entry)
@@ -96,8 +121,10 @@ impl WebUiSupervisor {
             cmd.arg("--bundled-apps").arg(bundled);
         }
 
+        // Use a dedicated desktop session token env var so custom `webui.tokenEnv` configs cannot desync
+        // and so WebUI can delete it from process.env immediately after reading (ADR-0020).
         cmd.current_dir(&self.layout.data_dir)
-            .env("WEBUI_TOKEN", &token)
+            .env("QIUYUE_DESKTOP_SESSION_TOKEN", &token)
             .env("QIUYUE_WEBUI_READY_JSON", "1")
             .env("NO_PROXY", &no_proxy)
             .env("no_proxy", &no_proxy)
@@ -111,7 +138,7 @@ impl WebUiSupervisor {
             cmd.env_remove("QIUYUE_SYSTEM_PROXY");
         }
 
-        if let Some(eff) = &proxy.effective_proxy {
+        if let Some(eff) = &effective_proxy {
             cmd.env("HTTP_PROXY", eff)
                 .env("HTTPS_PROXY", eff)
                 .env("http_proxy", eff)
@@ -139,21 +166,19 @@ impl WebUiSupervisor {
             msg
         })?;
 
-        let stderr_buf = Arc::new(Mutex::new(String::new()));
+        let stderr_buf = Arc::new(Mutex::new(Vec::<u8>::new()));
         self.stderr_tail = Arc::clone(&stderr_buf);
-        if let Some(stderr) = child.stderr.take() {
+        if let Some(mut stderr) = child.stderr.take() {
             let sink = Arc::clone(&stderr_buf);
             std::thread::spawn(move || {
-                let reader = BufReader::new(stderr);
-                for line in reader.lines().map_while(Result::ok) {
-                    if let Ok(mut guard) = sink.lock() {
-                        if !guard.is_empty() {
-                            guard.push('\n');
-                        }
-                        guard.push_str(&line);
-                        if guard.len() > 4000 {
-                            let drain = guard.len() - 4000;
-                            guard.drain(..drain);
+                let mut chunk = [0u8; 1024];
+                loop {
+                    match stderr.read(&mut chunk) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => {
+                            if let Ok(mut guard) = sink.lock() {
+                                append_bounded_bytes(&mut guard, &chunk[..n], STDERR_TAIL_MAX_BYTES);
+                            }
                         }
                     }
                 }
@@ -199,7 +224,7 @@ impl WebUiSupervisor {
             Ok(Err(err)) => {
                 let _ = child.kill();
                 let _ = child.wait();
-                let tail = stderr_buf.lock().map(|g| g.clone()).unwrap_or_default();
+                let tail = read_bounded_utf8(&stderr_buf);
                 let msg = if tail.is_empty() {
                     err
                 } else {
@@ -211,7 +236,7 @@ impl WebUiSupervisor {
             Err(_) => {
                 let _ = child.kill();
                 let _ = child.wait();
-                let tail = stderr_buf.lock().map(|g| g.clone()).unwrap_or_default();
+                let tail = read_bounded_utf8(&stderr_buf);
                 let msg = if tail.is_empty() {
                     "Timed out waiting for local Qiuyue OS WebUI to start.".to_string()
                 } else {
@@ -244,7 +269,7 @@ impl WebUiSupervisor {
             );
         }
         if let Some(mut child) = self.child.take() {
-            let deadline = Instant::now() + Duration::from_secs(12);
+            let deadline = Instant::now() + Duration::from_secs(18);
             loop {
                 match child.try_wait() {
                     Ok(Some(_)) => return,
@@ -266,6 +291,20 @@ impl Drop for WebUiSupervisor {
     }
 }
 
+fn append_bounded_bytes(buf: &mut Vec<u8>, data: &[u8], limit: usize) {
+    buf.extend_from_slice(data);
+    if buf.len() > limit {
+        let drain = buf.len() - limit;
+        buf.drain(..drain);
+    }
+}
+
+fn read_bounded_utf8(buf: &Arc<Mutex<Vec<u8>>>) -> String {
+    buf.lock()
+        .map(|g| String::from_utf8_lossy(&g).trim().to_string())
+        .unwrap_or_default()
+}
+
 fn generate_session_token() -> String {
     let mut bytes = [0u8; 32];
     OsRng.fill_bytes(&mut bytes);
@@ -276,7 +315,37 @@ fn generate_session_token() -> String {
     hex
 }
 
+fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    if needle.is_empty() || haystack.len() < needle.len() {
+        return None;
+    }
+    haystack.windows(needle.len()).position(|w| w == needle)
+}
+
+fn decode_chunked_bytes(input: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut rest = input;
+    while let Some(pos) = find_bytes(rest, b"\r\n") {
+        let size_line = String::from_utf8_lossy(&rest[..pos]);
+        let size_hex = size_line.split(';').next().unwrap_or("").trim();
+        let Ok(size) = usize::from_str_radix(size_hex, 16) else {
+            break;
+        };
+        let after = &rest[pos + 2..];
+        if size == 0 || after.len() < size {
+            break;
+        }
+        out.extend_from_slice(&after[..size]);
+        rest = &after[size..];
+        if rest.starts_with(b"\r\n") {
+            rest = &rest[2..];
+        }
+    }
+    out
+}
+
 /// Minimal loopback-only HTTP/1.1 JSON client to talk to the local WebUI (never routed through system proxies).
+/// Parses headers and chunked bodies strictly at the byte level before decoding UTF-8.
 pub fn loopback_json_request(
     port: u16,
     method: &str,
@@ -287,7 +356,7 @@ pub fn loopback_json_request(
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
     let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(3))
         .map_err(|e| format!("Failed connecting to local WebUI: {e}"))?;
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(20)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
 
     let payload = body.unwrap_or("");
@@ -313,10 +382,18 @@ pub fn loopback_json_request(
         .read_to_end(&mut raw)
         .map_err(|e| format!("Read failed: {e}"))?;
 
-    let response = String::from_utf8_lossy(&raw);
-    let (head, body_part) = response
-        .split_once("\r\n\r\n")
+    let sep = find_bytes(&raw, b"\r\n\r\n")
         .ok_or_else(|| "Malformed HTTP response from local WebUI.".to_string())?;
+    let head = String::from_utf8_lossy(&raw[..sep]);
+    let body_raw = &raw[sep + 4..];
+
+    let body_bytes = if head.to_ascii_lowercase().contains("transfer-encoding: chunked") {
+        decode_chunked_bytes(body_raw)
+    } else {
+        body_raw.to_vec()
+    };
+    let decoded_body = String::from_utf8_lossy(&body_bytes).into_owned();
+
     let status_line = head.lines().next().unwrap_or("");
     let status_code = status_line
         .split_whitespace()
@@ -324,33 +401,13 @@ pub fn loopback_json_request(
         .and_then(|s| s.parse::<u16>().ok())
         .unwrap_or(500);
     if status_code >= 400 {
-        return Err(format!("Local WebUI HTTP {status_code}: {body_part}"));
+        return Err(format!("Local WebUI HTTP {status_code}: {decoded_body}"));
     }
-
-    let decoded_body = if head.to_ascii_lowercase().contains("transfer-encoding: chunked") {
-        decode_chunked(body_part)
-    } else {
-        body_part.to_string()
-    };
 
     if decoded_body.trim().is_empty() {
         return Ok(serde_json::Value::Null);
     }
     serde_json::from_str(&decoded_body).map_err(|e| format!("Invalid JSON response: {e}"))
-}
-
-fn decode_chunked(input: &str) -> String {
-    let mut out = String::new();
-    let mut rest = input;
-    while let Some((size_line, after)) = rest.split_once("\r\n") {
-        let size = usize::from_str_radix(size_line.trim(), 16).unwrap_or(0);
-        if size == 0 || after.len() < size {
-            break;
-        }
-        out.push_str(&after[..size]);
-        rest = after[size..].strip_prefix("\r\n").unwrap_or(&after[size..]);
-    }
-    out
 }
 
 pub fn fetch_daemon_overview(info: &RunningWebUi) -> Option<DaemonOverviewSnapshot> {
@@ -396,7 +453,26 @@ mod tests {
     }
 
     #[test]
-    fn decodes_http_chunked_body() {
-        assert_eq!(decode_chunked("5\r\nhello\r\n6\r\n world\r\n0\r\n\r\n"), "hello world");
+    fn decodes_chunked_body_with_split_multibyte_utf8() {
+        // Split a 3-byte Chinese character ("秋" = E7 A7 8B) across two HTTP chunks.
+        let mut raw = Vec::new();
+        raw.extend_from_slice(b"2\r\n");
+        raw.extend_from_slice(&[0xE7, 0xA7]);
+        raw.extend_from_slice(b"\r\n4\r\n");
+        raw.extend_from_slice(&[0x8B, 0xE6, 0x9C, 0x88]);
+        raw.extend_from_slice(b"\r\n0\r\n\r\n");
+
+        let decoded = decode_chunked_bytes(&raw);
+        assert_eq!(String::from_utf8(decoded).unwrap(), "秋月");
+    }
+
+    #[test]
+    fn bounded_stderr_never_panics_on_multibyte_utf8() {
+        let mut buf = Vec::new();
+        let chinese = "秋月数字生命错误日志".repeat(300);
+        append_bounded_bytes(&mut buf, chinese.as_bytes(), 128);
+        assert_eq!(buf.len(), 128);
+        let text = String::from_utf8_lossy(&buf);
+        assert!(!text.is_empty());
     }
 }

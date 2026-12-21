@@ -36,8 +36,10 @@ function collectFiles(dir: string, prefix = ''): string[] {
   return out.sort();
 }
 
-function fileMode(path: string): number {
-  return statSync(path).mode & 0o777;
+function assertPosixMode(path: string, expected: number): void {
+  if (process.platform !== 'win32') {
+    assert.equal(statSync(path).mode & 0o777, expected);
+  }
 }
 
 function writeExternalApp(
@@ -208,10 +210,10 @@ test('createBackup produces Snapshot v2 with appsData (regular + live WAL SQLite
     assert.equal(existsSync(backedStickersPath), true);
     assert.equal(existsSync(`${backedStickersPath}-wal`), false, 'transient -wal sidecar must not be copied');
     assert.equal(existsSync(`${backedStickersPath}-shm`), false, 'transient -shm sidecar must not be copied');
-    assert.equal(fileMode(backedStickersPath), 0o600);
-    assert.equal(fileMode(join(result.backupDir, 'apps-data', 'qq_main')), 0o700);
-    assert.equal(fileMode(join(result.backupDir, 'life.sqlite')), 0o600);
-    assert.equal(fileMode(join(result.backupDir, 'manifest.json')), 0o600);
+    assertPosixMode(backedStickersPath, 0o600);
+    assertPosixMode(join(result.backupDir, 'apps-data', 'qq_main'), 0o700);
+    assertPosixMode(join(result.backupDir, 'life.sqlite'), 0o600);
+    assertPosixMode(join(result.backupDir, 'manifest.json'), 0o600);
 
     const verifyStickerDb = new DatabaseSync(backedStickersPath, { readOnly: true });
     try {
@@ -417,14 +419,14 @@ test('restoreBackup restores v2 snapshot cleanly to a fresh directory, strips sn
     assert.equal(readFileSync(targetCredPath, 'utf8'), targetCredContent);
 
     // Verify restored file & directory permissions (0600 files, 0700 dirs)
-    assert.equal(fileMode(targetConfigPath), 0o600);
-    assert.equal(fileMode(join(freshDir, 'persona.md')), 0o600);
-    assert.equal(fileMode(join(freshDir, 'system-prompt.md')), 0o600);
-    assert.equal(fileMode(res.targetDatabase), 0o600);
-    assert.equal(fileMode(join(freshDir, 'data', 'drawings')), 0o700);
-    assert.equal(fileMode(join(freshDir, 'data', 'drawings', 'moon.png')), 0o600);
-    assert.equal(fileMode(join(freshDir, 'data', 'apps', 'qq_main')), 0o700);
-    assert.equal(fileMode(join(freshDir, 'data', 'apps', 'qq_main', 'stickers.sqlite')), 0o600);
+    assertPosixMode(targetConfigPath, 0o600);
+    assertPosixMode(join(freshDir, 'persona.md'), 0o600);
+    assertPosixMode(join(freshDir, 'system-prompt.md'), 0o600);
+    assertPosixMode(res.targetDatabase, 0o600);
+    assertPosixMode(join(freshDir, 'data', 'drawings'), 0o700);
+    assertPosixMode(join(freshDir, 'data', 'drawings', 'moon.png'), 0o600);
+    assertPosixMode(join(freshDir, 'data', 'apps', 'qq_main'), 0o700);
+    assertPosixMode(join(freshDir, 'data', 'apps', 'qq_main', 'stickers.sqlite'), 0o600);
 
     // Verify restored life.sqlite data AND that snapshot daemon lease was stripped (so acquireDaemon works!)
     const restoredStore = new Store(res.targetDatabase, true);
@@ -1645,14 +1647,14 @@ test('restoreBackup safety backup preserves distinct existing targetDatabase and
       checkDbA.close();
       checkDbB.close();
     }
-    assert.equal(fileMode(join(bothRes.safetyBackupDir, 'target-database')), 0o700);
-    assert.equal(fileMode(join(bothRes.safetyBackupDir, 'target-database', 'life.sqlite')), 0o600);
+    assertPosixMode(join(bothRes.safetyBackupDir, 'target-database'), 0o700);
+    assertPosixMode(join(bothRes.safetyBackupDir, 'target-database', 'life.sqlite'), 0o600);
     assert.equal(readFileSync(join(bothRes.safetyBackupDir, 'persona', 'active-persona.md'), 'utf8'), 'active-persona');
     assert.equal(readFileSync(join(bothRes.safetyBackupDir, 'system-prompt', 'active-prompt.md'), 'utf8'), 'active-prompt');
     assert.equal(readFileSync(join(bothRes.safetyBackupDir, 'target-files', 'persona', 'persona.md'), 'utf8'), 'doomed-persona');
     assert.equal(readFileSync(join(bothRes.safetyBackupDir, 'target-files', 'system-prompt', 'system-prompt.md'), 'utf8'), 'doomed-prompt');
-    assert.equal(fileMode(join(bothRes.safetyBackupDir, 'target-files')), 0o700);
-    assert.equal(fileMode(join(bothRes.safetyBackupDir, 'target-files', 'persona', 'persona.md')), 0o600);
+    assertPosixMode(join(bothRes.safetyBackupDir, 'target-files'), 0o700);
+    assertPosixMode(join(bothRes.safetyBackupDir, 'target-files', 'persona', 'persona.md'), 0o600);
 
     // 2. Corrupt existingDbPath (A) + valid targetDatabase (B) records targetDatabase and targetFiles in pre-restore-meta.json.
     const corruptDir = join(targetRoot, 'corrupt');

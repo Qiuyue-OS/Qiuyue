@@ -120,10 +120,15 @@ function delay(ms: number): Promise<void> {
   return new Promise(resolve => setTimeout(resolve, ms));
 }
 
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
 /**
  * Cross-platform local child-process daemon supervisor used by the desktop shell,
  * portable distributions, and `webui --managed` without requiring Linux `systemd` (ADR-0020).
- * Keeps the daemon in a strictly separate OS process from WebUI.
+ * Keeps the daemon in a strictly separate OS process from WebUI, serializes all lifecycle
+ * transitions, and never sends OS signals to PIDs it did not spawn.
  */
 export class ManagedDaemon {
   private child?: ChildProcess;
@@ -133,14 +138,21 @@ export class ManagedDaemon {
   private lastSignal: string | null = null;
   private lastError?: string;
   private stderrTail = '';
-  private operation: Promise<void> | undefined;
+  private closing = false;
+  private queue: Promise<void> = Promise.resolve();
 
   constructor(private readonly options: ManagedDaemonOptions) {}
 
-  private activePid(): number | undefined {
+  private ownedPid(): number | undefined {
     if (this.child?.pid && this.child.exitCode === null && this.child.signalCode === null) {
       return this.child.pid;
     }
+    return undefined;
+  }
+
+  private activePid(): number | undefined {
+    const owned = this.ownedPid();
+    if (owned !== undefined) return owned;
     const leasePid = this.options.readDaemonPid();
     if (leasePid !== undefined && alive(leasePid)) return leasePid;
     return undefined;
@@ -148,7 +160,7 @@ export class ManagedDaemon {
 
   state(): ManagedDaemonState {
     const pid = this.activePid();
-    const active = pid !== undefined;
+    const active = pid !== undefined && this.stateKind !== 'activating' && this.stateKind !== 'failed';
     const activeState: ManagedDaemonState['ActiveState'] =
       this.stateKind === 'activating' || this.stateKind === 'deactivating'
         ? this.stateKind
@@ -169,40 +181,81 @@ export class ManagedDaemon {
     };
   }
 
-  async command(action: 'start' | 'stop' | 'restart'): Promise<void> {
-    if (this.operation) {
-      await this.operation;
-    }
-    const runOp = (async () => {
-      if (action === 'start') await this.start();
-      else if (action === 'stop') await this.stop();
-      else {
-        await this.stop();
-        await this.start();
-      }
-    })();
-    this.operation = runOp;
-    try {
-      await runOp;
-    } finally {
-      if (this.operation === runOp) this.operation = undefined;
-    }
+  private enqueue<T>(task: () => Promise<T>): Promise<T> {
+    const next = this.queue.then(task, task);
+    this.queue = next.then(() => undefined, () => undefined);
+    return next;
   }
 
-  async start(): Promise<void> {
-    if (this.activePid() !== undefined) {
+  command(action: 'start' | 'stop' | 'restart'): Promise<void> {
+    return this.enqueue(async () => {
+      if (this.closing && action !== 'stop') {
+        throw new Error('Managed daemon supervisor is shutting down.');
+      }
+      if (action === 'start') await this.startInternal();
+      else if (action === 'stop') await this.stopInternal();
+      else {
+        await this.stopInternal();
+        if (this.closing) return;
+        await this.startInternal();
+      }
+    });
+  }
+
+  start(): Promise<void> {
+    return this.command('start');
+  }
+
+  stop(): Promise<void> {
+    return this.command('stop');
+  }
+
+  private async startInternal(): Promise<void> {
+    if (this.closing) {
+      throw new Error('Managed daemon supervisor is shutting down.');
+    }
+    if (this.ownedPid() !== undefined) {
       this.stateKind = 'active';
       return;
     }
+    // Check if an existing daemon is already answering on this configuration's control socket.
+    try {
+      await callControl(this.options.socketPath, { args: ['status'] });
+      this.stateKind = 'active';
+      return;
+    } catch {
+      // No live daemon on this socket; proceed to spawn our child.
+    }
+
     this.stateKind = 'activating';
     this.lastError = undefined;
     this.lastExitCode = null;
     this.lastSignal = null;
     this.stderrTail = '';
 
-    mkdirSync(dirname(this.options.logPath), { recursive: true });
-    const stream = createWriteStream(this.options.logPath, { flags: 'a' });
-    this.logStream = stream;
+    let stream: WriteStream | undefined;
+    let streamOpen = false;
+    try {
+      mkdirSync(dirname(this.options.logPath), { recursive: true });
+      const created = createWriteStream(this.options.logPath, { flags: 'a' });
+      created.on('error', err => {
+        streamOpen = false;
+        this.lastError ??= `Log stream error (${this.options.logPath}): ${errorText(err)}`;
+        try { created.destroy(); } catch { /* ignore */ }
+      });
+      stream = created;
+      streamOpen = true;
+      this.logStream = created;
+    } catch (error) {
+      this.lastError = `Could not open runtime log (${this.options.logPath}): ${errorText(error)}`;
+    }
+
+    if (this.closing) {
+      stream?.end();
+      this.logStream = undefined;
+      this.stateKind = 'inactive';
+      throw new Error('Managed daemon supervisor is shutting down.');
+    }
 
     const cliEntry = this.options.cliEntry ?? defaultCliEntry();
     const execPath = this.options.execPath ?? process.execPath;
@@ -221,7 +274,7 @@ export class ManagedDaemon {
         windowsHide: true,
       });
     } catch (error) {
-      stream.end();
+      stream?.end();
       this.logStream = undefined;
       this.stateKind = 'failed';
       this.lastError = errorText(error);
@@ -230,7 +283,8 @@ export class ManagedDaemon {
 
     this.child = child;
     const writeLog = (chunk: Buffer) => {
-      try { stream.write(chunk); } catch { /* ignore log write errors */ }
+      if (!stream || !streamOpen || stream.destroyed) return;
+      try { stream.write(chunk); } catch { streamOpen = false; }
     };
     child.stdout?.on('data', writeLog);
     child.stderr?.on('data', (chunk: Buffer) => {
@@ -245,10 +299,10 @@ export class ManagedDaemon {
           this.stateKind = 'failed';
           this.lastError = errorText(error);
         }
-        stream.end();
+        stream?.end();
         resolveExit({ code: null, signal: null, error });
       });
-      child.once('exit', (code, signal) => {
+      child.once('close', (code, signal) => {
         if (this.child === child) {
           this.child = undefined;
           this.lastExitCode = code;
@@ -257,17 +311,21 @@ export class ManagedDaemon {
             this.stateKind = 'failed';
             const snippet = this.stderrTail.trim().split('\n').slice(-4).join(' ').trim();
             this.lastError = snippet || `Daemon exited with ${signal ?? `code ${code}`}.`;
-          } else {
+          } else if (this.stateKind !== 'failed') {
             this.stateKind = 'inactive';
           }
         }
-        stream.end();
+        stream?.end();
         resolveExit({ code, signal });
       });
     });
 
-    const deadline = Date.now() + (this.options.startupTimeoutMs ?? 10_000);
+    const deadline = Date.now() + (this.options.startupTimeoutMs ?? 15_000);
     while (Date.now() < deadline) {
+      if (this.closing) {
+        await this.stopOwnedChild(child);
+        throw new Error('Managed daemon supervisor closed during startup.');
+      }
       const raced = await Promise.race([
         exited.then(result => ({ kind: 'exit' as const, result })),
         delay(200).then(() => ({ kind: 'tick' as const })),
@@ -279,77 +337,123 @@ export class ManagedDaemon {
         throw new Error(message);
       }
       try {
-        await callControl(this.options.socketPath, { args: ['status'] });
-        this.stateKind = 'active';
-        return;
+        const status = await callControl(this.options.socketPath, { args: ['status'] });
+        if (isPlainObject(status)) {
+          const reportedPid = typeof status.pid === 'number' ? status.pid : undefined;
+          const reportedReady = typeof status.ready === 'boolean' ? status.ready : true;
+          if ((reportedPid === undefined || reportedPid === child.pid) && reportedReady) {
+            this.stateKind = 'active';
+            return;
+          }
+        }
       } catch {
         // Still booting; wait until control socket comes up or timeout passes.
       }
     }
 
-    if (this.activePid() !== undefined) {
-      this.stateKind = 'active';
-      return;
-    }
-    throw new Error(this.lastError || 'Daemon did not become ready before startup timeout.');
+    // Never falsely claim active when the control endpoint did not become ready.
+    this.stateKind = 'failed';
+    const tail = this.stderrTail.trim().split('\n').slice(-3).join(' ').trim();
+    const timeoutMsg = tail
+      ? `Daemon did not become ready before startup timeout: ${tail}`
+      : 'Daemon did not become ready before startup timeout.';
+    this.lastError = timeoutMsg;
+    await this.stopOwnedChild(child);
+    throw new Error(timeoutMsg);
   }
 
-  async stop(): Promise<void> {
-    const pid = this.activePid();
-    if (pid === undefined) {
-      this.stateKind = 'inactive';
-      return;
-    }
-    this.stateKind = 'deactivating';
-    const trackedChild = this.child;
-
-    // 1. Prefer graceful control-socket shutdown so Windows & POSIX flush SQLite and stop Apps cleanly.
+  private async stopOwnedChild(trackedChild: ChildProcess): Promise<void> {
+    const pid = trackedChild.pid;
     let signaled = false;
     try {
       await callControl(this.options.socketPath, { args: ['shutdown'] });
       signaled = true;
     } catch {
-      // Control socket may not be ready yet; fall back to OS signal below.
+      // Control socket may not be ready yet; fall back to OS signal on our own child only.
     }
 
-    // 2. On POSIX, also send SIGTERM if control socket didn't acknowledge.
-    if (!signaled && process.platform !== 'win32') {
-      try {
-        if (trackedChild && trackedChild.exitCode === null) trackedChild.kill('SIGTERM');
-        else process.kill(pid, 'SIGTERM');
-      } catch { /* process may already have exited */ }
+    if (!signaled && process.platform !== 'win32' && trackedChild.exitCode === null && trackedChild.signalCode === null) {
+      try { trackedChild.kill('SIGTERM'); } catch { /* already exited */ }
     }
 
     const deadline = Date.now() + (this.options.stopTimeoutMs ?? 15_000);
     while (Date.now() < deadline) {
-      const childAlive = Boolean(trackedChild && trackedChild.exitCode === null && trackedChild.signalCode === null);
-      if (!childAlive && !alive(pid)) {
-        this.stateKind = 'inactive';
+      if (trackedChild.exitCode !== null || trackedChild.signalCode !== null) {
         return;
       }
-      await delay(150);
+      await delay(120);
     }
 
-    // 3. Fallback forced termination if graceful stop timed out.
-    try {
-      if (trackedChild && trackedChild.exitCode === null) trackedChild.kill('SIGKILL');
-      else process.kill(pid, 'SIGKILL');
-    } catch { /* already gone */ }
+    // Force-kill ONLY the child process we spawned ourselves.
+    if (trackedChild.exitCode === null && trackedChild.signalCode === null) {
+      try { trackedChild.kill('SIGKILL'); } catch { /* already gone */ }
+    }
 
     const forceDeadline = Date.now() + 3000;
     while (Date.now() < forceDeadline) {
-      if (!alive(pid)) break;
+      if (trackedChild.exitCode !== null || trackedChild.signalCode !== null) {
+        return;
+      }
       await delay(100);
     }
-    this.stateKind = 'inactive';
+
+    if (trackedChild.exitCode === null && trackedChild.signalCode === null) {
+      throw new Error(`Managed daemon child (PID ${pid ?? 'unknown'}) did not exit after SIGKILL.`);
+    }
+  }
+
+  private async stopInternal(): Promise<void> {
+    const trackedChild = this.child;
+    if (trackedChild && trackedChild.exitCode === null && trackedChild.signalCode === null) {
+      this.stateKind = 'deactivating';
+      await this.stopOwnedChild(trackedChild);
+      this.stateKind = 'inactive';
+      return;
+    }
+
+    // Never send OS signals to an unowned lease PID (guards against PID reuse or unrelated processes).
+    // Only stop an external daemon if this configuration's own control socket answers `shutdown`.
+    let externalResponded = false;
+    try {
+      await callControl(this.options.socketPath, { args: ['shutdown'] });
+      externalResponded = true;
+    } catch {
+      this.stateKind = 'inactive';
+      return;
+    }
+
+    if (externalResponded) {
+      this.stateKind = 'deactivating';
+      const deadline = Date.now() + (this.options.stopTimeoutMs ?? 15_000);
+      while (Date.now() < deadline) {
+        try {
+          await callControl(this.options.socketPath, { args: ['status'] });
+          await delay(150);
+        } catch {
+          this.stateKind = 'inactive';
+          return;
+        }
+      }
+      this.stateKind = 'failed';
+      this.lastError = 'External daemon acknowledged shutdown but its control endpoint remained active until timeout.';
+      throw new Error(this.lastError);
+    }
   }
 
   async close(): Promise<void> {
-    if (this.child && this.child.exitCode === null && this.child.signalCode === null) {
-      try { await this.stop(); } catch { /* best-effort shutdown */ }
-    }
-    this.logStream?.end();
-    this.logStream = undefined;
+    this.closing = true;
+    await this.enqueue(async () => {
+      if (this.child && this.child.exitCode === null && this.child.signalCode === null) {
+        this.stateKind = 'deactivating';
+        try {
+          await this.stopOwnedChild(this.child);
+        } finally {
+          this.stateKind = 'inactive';
+        }
+      }
+      this.logStream?.end();
+      this.logStream = undefined;
+    });
   }
 }
 
@@ -398,5 +502,10 @@ export class ServiceJobs {
     job.state = 'running';
     runner(job.unit, job.action).then(() => { job.state = 'done'; }, error => { job.state = 'failed'; job.message = errorText(error); });
   }
-  close() { if (this.timer) clearTimeout(this.timer); }
+  close() {
+    if (this.timer) clearTimeout(this.timer);
+    if (this.job?.state === 'waiting') {
+      this.job = { ...this.job, state: 'cancelled' };
+    }
+  }
 }

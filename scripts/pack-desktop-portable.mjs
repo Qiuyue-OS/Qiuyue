@@ -96,14 +96,14 @@ function main() {
       if (!existsSync(appBundle)) {
         throw new Error(`macOS app bundle not found: ${appBundle}`);
       }
-      cpSync(appBundle, join(bundleDir, 'Qiuyue OS.app'), { recursive: true });
+      cpSync(appBundle, join(bundleDir, 'Qiuyue OS.app'), { recursive: true, verbatimSymlinks: true });
     } else if (platform === 'win32') {
       const exeSrc = join(targetBase, 'qiuyue-os-desktop.exe');
       if (!existsSync(exeSrc)) {
         throw new Error(`Windows executable not found: ${exeSrc}`);
       }
       cpSync(exeSrc, join(bundleDir, 'QiuyueOS.exe'));
-      cpSync(runtimeDir, join(bundleDir, 'runtime'), { recursive: true });
+      cpSync(runtimeDir, join(bundleDir, 'runtime'), { recursive: true, verbatimSymlinks: true });
       rmSync(join(bundleDir, 'runtime', '.gitkeep'), { force: true });
     } else {
       const binSrc = join(targetBase, 'qiuyue-os-desktop');
@@ -113,7 +113,7 @@ function main() {
       const binDest = join(bundleDir, 'qiuyue-os');
       cpSync(binSrc, binDest);
       chmodSync(binDest, 0o755);
-      cpSync(runtimeDir, join(bundleDir, 'runtime'), { recursive: true });
+      cpSync(runtimeDir, join(bundleDir, 'runtime'), { recursive: true, verbatimSymlinks: true });
       rmSync(join(bundleDir, 'runtime', '.gitkeep'), { force: true });
     }
 

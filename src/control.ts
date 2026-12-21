@@ -19,6 +19,7 @@ export interface ControlContext {
   appJobs?: () => readonly KernelAppJobSummary[];
   appHealth?: () => readonly HealthAppInstanceSummary[];
   requestShutdown?: () => void;
+  daemonReady?: () => boolean;
 }
 /** The management commands the daemon, or the store without one, answers. */
 export const controlCommands = ['status', 'logs', 'pause', 'resume', 'life', 'memory', 'person', 'apps', 'backup', 'health', 'tasks'];
@@ -56,7 +57,13 @@ export function handleControl(store: Store, request: ControlRequest, runtime?: L
     if (!apps) throw new Error('App management requires a running daemon with AppManager support.');
     return apps.request(request.args.slice(1));
   }
-  if (command === 'status') return store.status(context?.config?.timeZone);
+  if (command === 'status') {
+    const base = store.status(context?.config?.timeZone);
+    if (context?.daemonReady) {
+      return { ...base, pid: process.pid, ready: context.daemonReady() };
+    }
+    return base;
+  }
   if (command === 'logs') return store.logs();
   if (command === 'health') {
     if (!context?.config) throw new Error('Health inspection requires configuration context.');

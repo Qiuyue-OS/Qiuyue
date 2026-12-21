@@ -1907,9 +1907,11 @@ export function AppsPage({ overview, live, refresh, subtab } = {}) {
                 <span class="small muted">${categoryLabel(pkg.category)}${pkg.version ? ` · v${pkg.version}` : ''}</span>
                 ${isInstalled
                   ? html`<button type="button" class="ghost tiny" onClick=${() => setAddingAppId(pkg.id)}><${Icon} name="plus" />${t('Add instance', '添加实例')}</button>`
-                  : html`<button type="button" class="primary tiny" disabled=${Boolean(installingPkg)} onClick=${() => installSource(pkg.id)}>
-                      ${installingPkg === pkg.id ? t('Installing…', '安装中…') : t('Install', '一键安装')}
-                    </button>`}
+                  : pkgData.bundledOffline
+                    ? html`<button type="button" class="primary tiny" disabled=${Boolean(installingPkg)} onClick=${() => installSource(pkg.id)}>
+                        ${installingPkg === pkg.id ? t('Installing…', '安装中…') : t('Install', '一键安装')}
+                      </button>`
+                    : html`<span class="mono small muted">npm run app:install -- ${pkg.id}</span>`}
               </div>
             </div>`;
           })}

@@ -215,8 +215,10 @@ test('full lifecycle: write, overwrite, append, pagination, list filtering, dele
     // Verify atomic mode 0600 on files and mode 0700 on created directories, with no leftover temp files.
     const nestedFile = join(harness.dataDirectory, 'pursuits', 'music', '2026', 'guitar.md');
     const nestedDir = join(harness.dataDirectory, 'pursuits', 'music', '2026');
-    assert.equal(lstatSync(nestedFile).mode & 0o777, 0o600);
-    assert.equal(lstatSync(nestedDir).mode & 0o777, 0o700);
+    if (process.platform !== 'win32') {
+      assert.equal(lstatSync(nestedFile).mode & 0o777, 0o600);
+      assert.equal(lstatSync(nestedDir).mode & 0o777, 0o700);
+    }
     assert.deepEqual(readdirSync(nestedDir), ['guitar.md']);
 
     // Overwrite existing file -> created: false.

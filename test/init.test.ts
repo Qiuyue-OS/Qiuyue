@@ -61,7 +61,9 @@ test('initializeInstallation creates starter files with 0600 credentials and ena
     assert.equal(existsSync(result.configPath), true);
     assert.equal(existsSync(result.personaPath), true);
     assert.equal(existsSync(result.credentialsPath), true);
-    assert.equal(statSync(result.credentialsPath).mode & 0o777, 0o600);
+    if (process.platform !== 'win32') {
+      assert.equal(statSync(result.credentialsPath).mode & 0o777, 0o600);
+    }
 
     const raw = JSON.parse(readFileSync(configPath, 'utf8'));
     assert.equal(raw.uiLanguage, 'en');

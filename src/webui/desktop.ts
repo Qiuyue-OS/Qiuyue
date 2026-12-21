@@ -14,6 +14,14 @@ export interface DesktopSettings {
   closeToTrayNoticeDismissed: boolean;
 }
 
+export interface SanitizedDesktopSettings {
+  readonly proxyMode: ProxyMode;
+  readonly manualProxyDisplay: string;
+  readonly manualProxyHasCredentials: boolean;
+  readonly autoStartDaemon: boolean;
+  readonly closeToTrayNoticeDismissed: boolean;
+}
+
 export interface DesktopRuntimeMeta {
   readonly desktop: boolean;
   readonly managed: boolean;
@@ -46,10 +54,18 @@ const DEFAULT_SETTINGS: DesktopSettings = {
   closeToTrayNoticeDismissed: false,
 };
 
-const ALLOWED_PROXY_PROTOCOLS = new Set(['http:', 'https:', 'socks4:', 'socks4a:', 'socks5:', 'socks5h:']);
+/** Exact proxy protocols accepted by Node 24 `--use-env-proxy` without startup crash. */
+export const ALLOWED_PROXY_PROTOCOLS = new Set(['http:', 'https:', 'socks5:']);
 const LOOPBACK_NO_PROXY = ['127.0.0.1', 'localhost', '::1'];
 const DEFAULT_RELEASE_API_URL = 'https://api.github.com/repos/dixiatielu/Qiuyue/releases/latest';
 const DEFAULT_RELEASES_PAGE_URL = 'https://github.com/dixiatielu/Qiuyue/releases';
+
+/** Environment keys that must never leak from the management shell into child daemons or tools (ADR-0020). */
+export const SENSITIVE_SHELL_ENV_KEYS = [
+  'QIUYUE_DESKTOP_SESSION_TOKEN',
+  'QIUYUE_WEBUI_READY_JSON',
+  'WEBUI_TOKEN',
+] as const;
 
 let cachedPackageVersion: string | undefined;
 let cachedFfmpeg: boolean | undefined;
@@ -95,7 +111,40 @@ export function validateProxyUrl(raw: string): string {
   if (!parsed.hostname) {
     throw new Error('Proxy URL must include a hostname.');
   }
+  if (parsed.search || parsed.hash) {
+    throw new Error('Proxy URL must not include query parameters or fragments.');
+  }
   return parsed.href.replace(/\/$/, '');
+}
+
+/**
+ * Strip embedded userinfo and query parameters before exposing a proxy URL over management APIs (ADR-0020).
+ */
+export function sanitizeProxyUrlForDisplay(raw: string | null | undefined): { display: string | null; hasCredentials: boolean } {
+  const trimmed = typeof raw === 'string' ? raw.trim() : '';
+  if (!trimmed) return { display: null, hasCredentials: false };
+  try {
+    const parsed = new URL(trimmed);
+    const hasCredentials = Boolean(parsed.username || parsed.password);
+    parsed.username = '';
+    parsed.password = '';
+    parsed.search = '';
+    parsed.hash = '';
+    return { display: parsed.href.replace(/\/$/, ''), hasCredentials };
+  } catch {
+    return { display: null, hasCredentials: false };
+  }
+}
+
+export function sanitizeDesktopSettings(settings: DesktopSettings): SanitizedDesktopSettings {
+  const manual = sanitizeProxyUrlForDisplay(settings.manualProxyUrl);
+  return {
+    proxyMode: settings.proxyMode,
+    manualProxyDisplay: manual.display ?? '',
+    manualProxyHasCredentials: manual.hasCredentials,
+    autoStartDaemon: settings.autoStartDaemon,
+    closeToTrayNoticeDismissed: settings.closeToTrayNoticeDismissed,
+  };
 }
 
 export function resolveEffectiveProxyUrl(
@@ -105,22 +154,35 @@ export function resolveEffectiveProxyUrl(
 ): string | null {
   if (settings.proxyMode === 'direct') return null;
   if (settings.proxyMode === 'manual') {
-    return settings.manualProxyUrl.trim() || null;
+    const trimmed = settings.manualProxyUrl.trim();
+    if (!trimmed) return null;
+    try { return validateProxyUrl(trimmed) || null; } catch { return null; }
   }
   const sys = systemProxyUrl?.trim();
-  if (sys) return sys;
+  if (sys) {
+    try { return validateProxyUrl(sys) || null; } catch { /* ignore unsupported system proxy protocol */ }
+  }
   const fromEnv = env.HTTPS_PROXY?.trim()
     || env.https_proxy?.trim()
     || env.HTTP_PROXY?.trim()
     || env.http_proxy?.trim();
-  return fromEnv || null;
+  if (!fromEnv) return null;
+  try { return validateProxyUrl(fromEnv) || null; } catch { return null; }
 }
 
 export function buildChildProxyEnv(
   baseEnv: NodeJS.ProcessEnv,
   effectiveProxyUrl: string | null,
+  extraStripKeys: readonly string[] = [],
 ): { env: NodeJS.ProcessEnv; useEnvProxy: boolean } {
   const env: NodeJS.ProcessEnv = { ...baseEnv };
+  for (const key of SENSITIVE_SHELL_ENV_KEYS) {
+    delete env[key];
+  }
+  for (const key of extraStripKeys) {
+    if (key) delete env[key];
+  }
+
   const existingNoProxy = (env.NO_PROXY ?? env.no_proxy ?? '')
     .split(',')
     .map(item => item.trim())
@@ -175,7 +237,7 @@ export class DesktopSettingsStore {
     }
   }
 
-  update(patch: Partial<DesktopSettings>): DesktopSettings {
+  update(patch: Partial<DesktopSettings> & { preserveCredentials?: boolean }): DesktopSettings {
     const current = this.read();
     const next: DesktopSettings = { ...current };
     if (patch.proxyMode !== undefined) {
@@ -188,7 +250,19 @@ export class DesktopSettingsStore {
       if (typeof patch.manualProxyUrl !== 'string') {
         throw new Error('manualProxyUrl must be a string.');
       }
-      next.manualProxyUrl = validateProxyUrl(patch.manualProxyUrl);
+      const validated = validateProxyUrl(patch.manualProxyUrl);
+      if (validated && patch.preserveCredentials && current.manualProxyUrl) {
+        // When the UI submits the sanitized host unchanged, retain stored credentials without echoing them.
+        const prevSanitized = sanitizeProxyUrlForDisplay(current.manualProxyUrl);
+        const nextSanitized = sanitizeProxyUrlForDisplay(validated);
+        if (!nextSanitized.hasCredentials && prevSanitized.hasCredentials && prevSanitized.display === nextSanitized.display) {
+          next.manualProxyUrl = current.manualProxyUrl;
+        } else {
+          next.manualProxyUrl = validated;
+        }
+      } else {
+        next.manualProxyUrl = validated;
+      }
     }
     if (next.proxyMode === 'manual' && !next.manualProxyUrl) {
       throw new Error('Manual proxy mode requires a proxy URL (for example http://127.0.0.1:7890).');

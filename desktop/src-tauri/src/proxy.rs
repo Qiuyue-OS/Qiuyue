@@ -42,9 +42,15 @@ pub fn mark_close_notice_dismissed(data_dir: &Path) {
     }
 }
 
+/// Accept strictly the protocols supported by Node 24 `--use-env-proxy` (`http://`, `https://`, `socks5://`).
+/// Rejects `socks4://`, `socks4a://`, `socks5h://`, and query/fragment strings that crash Node pre-execution.
 pub fn normalize_proxy_url(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed.chars().any(|c| c.is_whitespace() || c.is_control()) {
+    if trimmed.is_empty()
+        || trimmed.contains('?')
+        || trimmed.contains('#')
+        || trimmed.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
         return None;
     }
     if trimmed.contains("://") {
@@ -52,8 +58,6 @@ pub fn normalize_proxy_url(raw: &str) -> Option<String> {
         if lower.starts_with("http://")
             || lower.starts_with("https://")
             || lower.starts_with("socks5://")
-            || lower.starts_with("socks5h://")
-            || lower.starts_with("socks4://")
         {
             return Some(trimmed.trim_end_matches('/').to_string());
         }
@@ -88,11 +92,12 @@ pub fn parse_windows_proxy_server(raw: &str) -> Option<String> {
             } else if p == "http" {
                 http_candidate = normalize_proxy_url(a);
             } else if p == "socks" {
-                socks_candidate = Some(if a.contains("://") {
+                let candidate = if a.contains("://") {
                     a.to_string()
                 } else {
                     format!("socks5://{a}")
-                });
+                };
+                socks_candidate = normalize_proxy_url(&candidate);
             }
         }
     }
@@ -228,7 +233,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_windows_proxy_formats() {
+    fn parses_windows_proxy_formats_and_rejects_unsupported_protocols() {
         assert_eq!(
             parse_windows_proxy_server("127.0.0.1:7890"),
             Some("http://127.0.0.1:7890".to_string())
@@ -241,6 +246,10 @@ mod tests {
             parse_windows_proxy_server("socks=127.0.0.1:1080"),
             Some("socks5://127.0.0.1:1080".to_string())
         );
+        assert_eq!(normalize_proxy_url("socks4://127.0.0.1:1080"), None);
+        assert_eq!(normalize_proxy_url("socks4a://127.0.0.1:1080"), None);
+        assert_eq!(normalize_proxy_url("socks5h://127.0.0.1:1080"), None);
+        assert_eq!(normalize_proxy_url("http://127.0.0.1:7890?token=secret"), None);
     }
 
     #[test]

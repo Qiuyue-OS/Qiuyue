@@ -74,6 +74,7 @@
       font-size: 13px;
       cursor: pointer;
     }
+    button:disabled { opacity: 0.6; cursor: default; }
   </style>
 </head>
 <body>
@@ -100,6 +101,14 @@
       statusEl.textContent = 'Preparing local runtime and management workbench.';
       retryBtn.textContent = 'Retry';
     }
+    function showError(detail) {
+      titleEl.textContent = isZh ? '启动遇到问题' : 'Failed to start';
+      statusEl.textContent = isZh ? '本地服务未能就绪，请检查下方详情后重试。' : 'Local runtime did not start cleanly.';
+      errorEl.textContent = String(detail);
+      errorEl.style.display = 'block';
+      actionsEl.style.display = 'flex';
+      retryBtn.disabled = false;
+    }
     async function pollReady() {
       const invoke = window.__TAURI_INTERNALS__ && window.__TAURI_INTERNALS__.invoke;
       if (!invoke) return;
@@ -110,26 +119,29 @@
           return;
         }
         if (state && state.error) {
-          titleEl.textContent = isZh ? '启动遇到问题' : 'Failed to start';
-          statusEl.textContent = isZh ? '本地服务未能就绪，请检查下方详情后重试。' : 'Local runtime did not start cleanly.';
-          errorEl.textContent = state.error;
-          errorEl.style.display = 'block';
-          actionsEl.style.display = 'flex';
+          showError(state.error);
           return;
         }
       } catch (err) {
-        errorEl.textContent = String(err);
-        errorEl.style.display = 'block';
+        showError(err);
+        return;
       }
       setTimeout(pollReady, 180);
     }
     retryBtn.addEventListener('click', async () => {
+      retryBtn.disabled = true;
       errorEl.style.display = 'none';
       actionsEl.style.display = 'none';
       titleEl.textContent = isZh ? '正在重新启动…' : 'Restarting…';
-      const invoke = window.__TAURI_INTERNALS__ && window.__TAURI_INTERNALS__.invoke;
-      if (invoke) await invoke('retry_boot');
-      setTimeout(pollReady, 250);
+      statusEl.textContent = isZh ? '正在重新连接本地运行环境…' : 'Reconnecting to local runtime…';
+      try {
+        const invoke = window.__TAURI_INTERNALS__ && window.__TAURI_INTERNALS__.invoke;
+        if (invoke) await invoke('retry_boot');
+      } catch (err) {
+        showError(err);
+        return;
+      }
+      setTimeout(pollReady, 220);
     });
     setTimeout(pollReady, 120);
   </script>

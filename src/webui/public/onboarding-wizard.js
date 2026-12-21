@@ -2,10 +2,12 @@ import { Icon } from './icons.js';
 import { applyDesktopProxySettings, isDesktopShell } from './desktop-bridge.js';
 import { api, Badge, failed, html, setLang, t, toast, useEffect, useMemo, useState } from './lib.js';
 
+const WIZARD_STEP_KEY = 'qiuyue_wizard_step';
+
 /**
  * Curated vision-capable provider presets for first-run setup.
- * Main and review models in Qiuyue OS require image input so the resident digital life
- * can perceive shared images, stickers, and its own drawings.
+ * Each provider uses its own distinct credential name so switching providers never
+ * sends one provider's API key to another provider's endpoint.
  */
 const VISION_PRESETS = [
   {
@@ -16,7 +18,7 @@ const VISION_PRESETS = [
     hintZh: '原生多模态（支持看图、听语音与看视频）',
     provider: 'google',
     defaultModel: 'gemini-2.5-flash',
-    apiKeyEnv: 'MODEL_API_KEY',
+    apiKeyEnv: 'GEMINI_API_KEY',
     keyPlaceholder: 'AIza...',
     custom: false,
   },
@@ -28,7 +30,7 @@ const VISION_PRESETS = [
     hintZh: 'GPT-4.1 / GPT-4o 系列视觉模型',
     provider: 'openai',
     defaultModel: 'gpt-4.1-mini',
-    apiKeyEnv: 'MODEL_API_KEY',
+    apiKeyEnv: 'OPENAI_API_KEY',
     keyPlaceholder: 'sk-...',
     custom: false,
   },
@@ -40,7 +42,7 @@ const VISION_PRESETS = [
     hintZh: 'Claude Sonnet / Haiku 系列视觉模型',
     provider: 'anthropic',
     defaultModel: 'claude-sonnet-4-5',
-    apiKeyEnv: 'MODEL_API_KEY',
+    apiKeyEnv: 'ANTHROPIC_API_KEY',
     keyPlaceholder: 'sk-ant-...',
     custom: false,
   },
@@ -52,7 +54,7 @@ const VISION_PRESETS = [
     hintZh: '一个密钥切换多家视觉模型（Gemini / Claude / GPT / Qwen-VL）',
     provider: 'openrouter',
     defaultModel: 'google/gemini-2.5-flash',
-    apiKeyEnv: 'MODEL_API_KEY',
+    apiKeyEnv: 'OPENROUTER_API_KEY',
     keyPlaceholder: 'sk-or-...',
     custom: false,
   },
@@ -60,12 +62,12 @@ const VISION_PRESETS = [
     id: 'custom',
     labelEn: 'Custom OpenAI-Compatible (Vision)',
     labelZh: '自定义兼容接口（中转站 / 阿里云 Qwen-VL / 智谱等）',
-    hintEn: 'Any OpenAI-compatible endpoint with an image-capable model',
-    hintZh: '任意支持图片输入的 OpenAI 兼容接口（如 DashScope、国内中转站）',
-    provider: 'custom',
+    hintEn: 'Any OpenAI-compatible endpoint verified with a real image probe',
+    hintZh: '任意支持图片输入的 OpenAI 兼容接口（测试连接会发送真实图片探测）',
+    provider: 'custom-vision',
     defaultModel: 'qwen-vl-max',
     baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
-    apiKeyEnv: 'MODEL_API_KEY',
+    apiKeyEnv: 'CUSTOM_VISION_API_KEY',
     keyPlaceholder: 'sk-...',
     custom: true,
   },
@@ -77,15 +79,37 @@ function detectInitialLang(overview) {
   return nav.toLowerCase().startsWith('zh') ? 'zh' : (overview?.lang || 'en');
 }
 
+function readSavedWizardStep() {
+  try {
+    const raw = sessionStorage.getItem(WIZARD_STEP_KEY);
+    const num = Number(raw);
+    if (num === 1 || num === 2 || num === 3) return num;
+  } catch { /* ignore */ }
+  return null;
+}
+
+function writeSavedWizardStep(step) {
+  try {
+    if (step == null) sessionStorage.removeItem(WIZARD_STEP_KEY);
+    else sessionStorage.setItem(WIZARD_STEP_KEY, String(step));
+  } catch { /* ignore */ }
+}
+
 function initialStepFor(overview) {
+  const saved = readSavedWizardStep();
   const ob = overview?.onboarding;
   if (!ob?.configExists) return 1;
+  if (saved === 2 || saved === 3) return saved;
   if (!ob?.modelReady) return 2;
   return 3;
 }
 
+export function clearWizardProgress() {
+  writeSavedWizardStep(null);
+}
+
 export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
-  const [step, setStep] = useState(() => initialStepFor(overview));
+  const [step, setStepState] = useState(() => initialStepFor(overview));
   const [lang, setWizardLang] = useState(() => detectInitialLang(overview));
   const [name, setName] = useState(() => {
     if (overview?.onboarding?.configExists && overview?.identityName) return overview.identityName;
@@ -94,6 +118,11 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
   const [customPersona, setCustomPersona] = useState('');
   const [showPersonaEdit, setShowPersonaEdit] = useState(false);
 
+  // Snapshots loaded before editing so PUT preserves ADR-0020 409 conflict checks and unrelated keys.
+  const [configSnap, setConfigSnap] = useState(null);
+  const [personaSnap, setPersonaSnap] = useState(null);
+  const [secretsSnap, setSecretsSnap] = useState(null);
+
   // Step 2: vision model & credentials
   const [presetId, setPresetId] = useState('google');
   const [catalogModels, setCatalogModels] = useState([]);
@@ -101,31 +130,73 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
   const [customBaseUrl, setCustomBaseUrl] = useState('https://dashscope.aliyuncs.com/compatible-mode/v1');
   const [customProviderName, setCustomProviderName] = useState('custom-vision');
   const [apiKey, setApiKey] = useState('');
-  const [keyAlreadySet, setKeyAlreadySet] = useState(Boolean(overview?.onboarding?.modelKeySet));
   const [testResult, setTestResult] = useState(null);
 
-  // Proxy helper inside Step 2
+  // Proxy helper inside Step 2 (reads sanitized display fields only)
   const desktopProxy = overview?.desktop?.proxy;
   const [showProxy, setShowProxy] = useState(false);
   const [proxyMode, setProxyMode] = useState(desktopProxy?.mode || 'system');
-  const [manualProxyUrl, setManualProxyUrl] = useState(desktopProxy?.manualProxyUrl || '');
+  const [manualProxyUrl, setManualProxyUrl] = useState(desktopProxy?.manualProxyDisplay || '');
   const [savingProxy, setSavingProxy] = useState(false);
 
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
+
+  const setStep = next => {
+    setStepState(next);
+    writeSavedWizardStep(next);
+  };
 
   const preset = useMemo(
     () => VISION_PRESETS.find(item => item.id === presetId) ?? VISION_PRESETS[0],
     [presetId],
   );
 
+  const savedKeyMap = useMemo(() => {
+    const map = new Map();
+    for (const entry of secretsSnap?.entries ?? []) {
+      map.set(entry.name, Boolean(entry.set));
+    }
+    return map;
+  }, [secretsSnap]);
+
+  const currentKeySaved = Boolean(savedKeyMap.get(preset.apiKeyEnv));
+
   useEffect(() => {
     setLang(lang);
   }, [lang]);
 
+  const loadSnapshots = async () => {
+    const [cfg, secrets, persona] = await Promise.all([
+      api('/api/config').catch(() => null),
+      api('/api/secrets').catch(() => null),
+      api('/api/persona').catch(() => null),
+    ]);
+    if (cfg) setConfigSnap(cfg);
+    if (secrets) setSecretsSnap(secrets);
+    if (persona) setPersonaSnap(persona);
+    return { cfg, secrets, persona };
+  };
+
   useEffect(() => {
-    setKeyAlreadySet(Boolean(overview?.onboarding?.modelKeySet));
-  }, [overview?.onboarding?.modelKeySet]);
+    if (!overview?.onboarding?.configExists) return;
+    void loadSnapshots().then(({ cfg }) => {
+      const m = cfg?.raw?.model;
+      if (!m || typeof m !== 'object') return;
+      if (m.api && m.baseUrl) {
+        setPresetId('custom');
+        setCustomBaseUrl(String(m.baseUrl));
+        if (m.provider) setCustomProviderName(String(m.provider));
+        if (m.id && !String(m.id).startsWith('REPLACE_WITH_')) setModelId(String(m.id));
+      } else {
+        const matched = VISION_PRESETS.find(item => !item.custom && item.provider === m.provider);
+        if (matched) {
+          setPresetId(matched.id);
+          if (m.id && !String(m.id).startsWith('REPLACE_WITH_')) setModelId(String(m.id));
+        }
+      }
+    });
+  }, [overview?.onboarding?.configExists]);
 
   useEffect(() => {
     if (preset.custom) {
@@ -164,28 +235,44 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
     setPresetId(next.id);
     setModelId(next.defaultModel);
     if (next.baseUrl) setCustomBaseUrl(next.baseUrl);
+    // Clear transient key & prior test result so one provider's key is never sent to another.
+    setApiKey('');
     setTestResult(null);
     setError('');
   };
 
-  const buildSelectedModelConfig = () => {
+  const handleCustomBaseUrlInput = value => {
+    setCustomBaseUrl(value);
+    setApiKey('');
+    setTestResult(null);
+  };
+
+  const buildSelectedModelConfig = (existingModel = {}) => {
     const trimmedId = modelId.trim();
     if (!trimmedId) throw new Error(t('Please enter or select a vision-capable model ID.', '请选择或填写一个支持图片输入的模型 ID。'));
+    const preserved = existingModel && typeof existingModel === 'object' ? { ...existingModel } : {};
     if (preset.custom) {
       const base = customBaseUrl.trim();
       if (!base) throw new Error(t('Please enter the API Base URL.', '请填写接口地址（Base URL）。'));
       return {
+        ...preserved,
         provider: customProviderName.trim() || 'custom-vision',
         id: trimmedId,
         api: 'openai-completions',
         baseUrl: base,
         input: ['text', 'image'],
-        contextWindow: 128000,
-        maxTokens: 8192,
+        contextWindow: preserved.contextWindow ?? 128000,
+        maxTokens: preserved.maxTokens ?? 8192,
         apiKeyEnv: preset.apiKeyEnv,
       };
     }
+    delete preserved.api;
+    delete preserved.baseUrl;
+    delete preserved.input;
+    delete preserved.contextWindow;
+    delete preserved.maxTokens;
     return {
+      ...preserved,
       provider: preset.provider,
       id: trimmedId,
       apiKeyEnv: preset.apiKeyEnv,
@@ -206,23 +293,20 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
             installLocalChat: true,
           },
         });
-      } else {
-        // Update identity.name / uiLanguage on an already-initialized config if needed.
-        const cfg = await api('/api/config');
-        if (cfg?.raw) {
-          const nextRaw = {
-            ...cfg.raw,
-            uiLanguage: lang,
-            identity: { ...(cfg.raw.identity ?? {}), ...(trimmedName ? { name: trimmedName } : {}) },
-          };
-          await api('/api/config', { method: 'PUT', body: { raw: nextRaw, hash: cfg.hash } });
-        }
+      } else if (configSnap?.raw) {
+        const nextRaw = {
+          ...configSnap.raw,
+          uiLanguage: lang,
+          identity: { ...(configSnap.raw.identity ?? {}), ...(trimmedName ? { name: trimmedName } : {}) },
+        };
+        await api('/api/config', { method: 'PUT', body: { raw: nextRaw, hash: configSnap.hash } });
       }
+      const snaps = await loadSnapshots();
       if (showPersonaEdit && customPersona.trim()) {
-        const currentPersona = await api('/api/persona');
+        const pHash = personaSnap?.hash ?? snaps.persona?.hash;
         await api('/api/persona', {
           method: 'PUT',
-          body: { text: customPersona.trim() + '\n', hash: currentPersona.hash },
+          body: { text: customPersona.trim() + '\n', hash: pHash },
         });
       }
       await refresh?.();
@@ -234,46 +318,35 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
     }
   };
 
-  const persistKeyAndModel = async () => {
-    const model = buildSelectedModelConfig();
-    const trimmedKey = apiKey.trim();
-    if (trimmedKey) {
-      const secrets = await api('/api/secrets');
-      await api('/api/secrets', {
-        method: 'PUT',
-        body: { name: model.apiKeyEnv, value: trimmedKey, revision: secrets.revision },
-      });
-      setKeyAlreadySet(true);
-      setApiKey('');
-    } else if (!keyAlreadySet) {
-      throw new Error(t('Please enter your API key first.', '请先填写 API 密钥。'));
-    }
-
-    const cfg = await api('/api/config');
-    if (!cfg?.raw) throw new Error(t('Configuration is not ready yet.', '配置文件尚未初始化完成。'));
-    const nextRaw = {
-      ...cfg.raw,
-      model: {
-        ...(cfg.raw.model?.thinkingLevel ? { thinkingLevel: cfg.raw.model.thinkingLevel } : {}),
-        ...model,
-      },
-    };
-    await api('/api/config', { method: 'PUT', body: { raw: nextRaw, hash: cfg.hash } });
-    return model;
-  };
-
+  /**
+   * Purely read-only connection & vision test: sends any unsaved key only for this single
+   * in-memory test call without overwriting credentials.json or config.json.
+   */
   const handleTestModel = async () => {
     setBusy('test');
     setError('');
     setTestResult(null);
     try {
-      const model = await persistKeyAndModel();
+      const model = buildSelectedModelConfig(configSnap?.raw?.model);
+      const trimmedKey = apiKey.trim();
+      if (!trimmedKey && !currentKeySaved) {
+        throw new Error(t('Please enter your API key first.', '请先填写 API 密钥。'));
+      }
       const result = await api('/api/test/model', {
         method: 'POST',
-        body: { model, requireVision: true },
+        body: {
+          model,
+          requireVision: true,
+          ...(trimmedKey ? { apiKey: trimmedKey } : {}),
+        },
       });
-      setTestResult({ ok: true, reply: result?.reply || result?.text || t('Connected successfully!', '连接测试成功！') });
-      await refresh?.();
+      const visionNote = result?.visionProbed
+        ? t(' (vision image probe verified)', '（已通过真实图片视觉探测）')
+        : '';
+      setTestResult({
+        ok: true,
+        reply: `${result?.text || t('Connected successfully!', '连接测试成功！')}${visionNote}`,
+      });
     } catch (err) {
       setTestResult({ ok: false, error: err?.message ?? String(err) });
     } finally {
@@ -285,7 +358,28 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
     setBusy('save-model');
     setError('');
     try {
-      await persistKeyAndModel();
+      const snapCfg = configSnap ?? (await loadSnapshots()).cfg;
+      const snapSecrets = secretsSnap ?? (await loadSnapshots()).secrets;
+      if (!snapCfg?.raw) throw new Error(t('Configuration is not ready yet.', '配置文件尚未初始化完成。'));
+
+      const model = buildSelectedModelConfig(snapCfg.raw.model);
+      const trimmedKey = apiKey.trim();
+      if (!trimmedKey && !currentKeySaved) {
+        throw new Error(t('Please enter your API key first.', '请先填写 API 密钥。'));
+      }
+
+      if (trimmedKey) {
+        const savedSecrets = await api('/api/secrets', {
+          method: 'PUT',
+          body: { name: model.apiKeyEnv, value: trimmedKey, revision: snapSecrets?.revision },
+        });
+        setSecretsSnap(savedSecrets);
+        setApiKey('');
+      }
+
+      const nextRaw = { ...snapCfg.raw, model };
+      await api('/api/config', { method: 'PUT', body: { raw: nextRaw, hash: snapCfg.hash } });
+      await loadSnapshots();
       await refresh?.();
       setStep(3);
     } catch (err) {
@@ -301,9 +395,10 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
     try {
       const res = await api('/api/desktop/settings', {
         method: 'PUT',
-        body: { proxyMode, manualProxyUrl: manualProxyUrl.trim() },
+        body: { proxyMode, manualProxyUrl: manualProxyUrl.trim(), preserveCredentials: true },
       });
       toast(t('Proxy setting saved.', '代理设置已保存。'), 'ok');
+      writeSavedWizardStep(step);
       if (res?.proxyChanged && isDesktopShell()) {
         toast(t('Applying network proxy…', '正在应用网络代理…'), 'info');
         await applyDesktopProxySettings();
@@ -328,6 +423,7 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
         await api('/api/service', { method: 'POST', body: { action: 'start' } });
       }
       await refresh?.();
+      clearWizardProgress();
       toast(t('Your digital life is awake!', '已成功唤醒，开始聊天吧！'), 'ok');
       onComplete?.({ openLocalChat: true });
     } catch (err) {
@@ -335,6 +431,11 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
     } finally {
       setBusy('');
     }
+  };
+
+  const handleSkip = () => {
+    clearWizardProgress();
+    onSkip?.();
   };
 
   const stepLabels = [
@@ -351,7 +452,7 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
       </div>
       <div class="row wrap" style="gap:8px">
         ${overview?.desktop?.portable ? html`<${Badge} kind="info">${t('Portable', '便携模式')}<//>` : null}
-        <button type="button" class="ghost tiny" onClick=${onSkip}>${t('Skip to full workbench →', '跳过向导，进入工作台 →')}</button>
+        <button type="button" class="ghost tiny" onClick=${handleSkip}>${t('Skip to full workbench →', '跳过向导，进入工作台 →')}</button>
       </div>
     </div>
 
@@ -423,7 +524,7 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
           ${preset.custom ? html`
             <div class="wizard-field">
               <label for="wizard-base-url">${t('API Base URL', '接口地址（Base URL）')}</label>
-              <input id="wizard-base-url" type="url" value=${customBaseUrl} onInput=${e => setCustomBaseUrl(e.currentTarget.value)} placeholder="https://api.example.com/v1" />
+              <input id="wizard-base-url" type="url" value=${customBaseUrl} onInput=${e => handleCustomBaseUrlInput(e.currentTarget.value)} placeholder="https://api.example.com/v1" />
             </div>
             <div class="wizard-field">
               <label for="wizard-provider-name">${t('Provider label', '服务商标识')}</label>
@@ -443,8 +544,11 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
           </div>
 
           <div class="wizard-field">
-            <label for="wizard-api-key">${t('API key', 'API 密钥')} ${keyAlreadySet ? html`<${Badge} kind="ok">${t('Saved', '已保存')}<//>` : null}</label>
-            <input id="wizard-api-key" type="password" autocomplete="off" spellcheck="false" value=${apiKey} onInput=${e => setApiKey(e.currentTarget.value)} placeholder=${keyAlreadySet ? t('Leave blank to keep existing key', '留空保持已保存的密钥不变') : preset.keyPlaceholder} />
+            <label for="wizard-api-key">
+              ${t('API key', 'API 密钥')} <span class="mono small muted">(${preset.apiKeyEnv})</span>
+              ${currentKeySaved ? html` <${Badge} kind="ok">${t('Saved', '已保存')}<//>` : null}
+            </label>
+            <input id="wizard-api-key" type="password" autocomplete="off" spellcheck="false" value=${apiKey} onInput=${e => setApiKey(e.currentTarget.value)} placeholder=${currentKeySaved ? t('Leave blank to keep existing key', '留空保持已保存的密钥不变') : preset.keyPlaceholder} />
             <div class="small muted">${t('Stored locally in credentials.json with restricted permissions; never included in backups.', '以受限权限本地保存在 credentials.json 中，绝不会被打包进备份快照。')}</div>
           </div>
         </div>
@@ -453,7 +557,7 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
           <div class="row between wrap">
             <span class="small muted">
               ${t('Network proxy:', '网络代理：')}
-              <strong>${desktopProxy?.mode === 'direct' ? t('Direct', '直连') : desktopProxy?.effectiveProxyUrl ? desktopProxy.effectiveProxyUrl : t('Follow system (none detected)', '跟随系统（当前未检测到系统代理）')}</strong>
+              <strong>${desktopProxy?.mode === 'direct' ? t('Direct', '直连') : desktopProxy?.effectiveProxyDisplay ? desktopProxy.effectiveProxyDisplay : t('Follow system (none detected)', '跟随系统（当前未检测到系统代理）')}</strong>
             </span>
             <button type="button" class="link small" onClick=${() => setShowProxy(v => !v)}>
               ${showProxy ? t('Hide proxy settings', '收起代理设置') : t('Connection timed out? Configure proxy', '连不上海外接口？调整代理')}
@@ -462,7 +566,7 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
           ${showProxy ? html`<div class="row wrap" style="gap:8px;margin-top:10px">
             <select value=${proxyMode} onChange=${e => setProxyMode(e.currentTarget.value)} aria-label=${t('Proxy mode', '代理模式')}>
               <option value="system">${t('Follow OS system proxy', '跟随系统代理（Clash/v2rayN 等）')}</option>
-              <option value="manual">${t('Manual proxy URL', '手动填写代理地址')}</option>
+              <option value="manual">${t('Manual proxy URL (http/https/socks5)', '手动填写代理地址（http/https/socks5）')}</option>
               <option value="direct">${t('Direct (no proxy)', '直连（不使用代理）')}</option>
             </select>
             ${proxyMode === 'manual' ? html`

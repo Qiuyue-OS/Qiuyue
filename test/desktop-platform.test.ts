@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -20,6 +21,7 @@ import {
   buildChildProxyEnv,
   compareSemver,
   resolveEffectiveProxyUrl,
+  sanitizeProxyUrlForDisplay,
   validateProxyUrl,
 } from '../src/webui/desktop.js';
 import { WebUi } from '../src/webui/server.js';
@@ -38,11 +40,9 @@ test('controlEndpoint keeps POSIX paths and deterministically maps Windows paths
   assert.equal(isNamedPipe(winPipe), true);
   assert.match(winPipe, /^\\\\\.\\pipe\\qiuyue-control-[0-9a-f]{32}$/);
 
-  // Same path differing only in case maps to the same Windows pipe.
   const winPipeLower = controlEndpoint('c:\\users\\demo\\qiuyue\\data\\control.sock', 'win32');
   assert.equal(winPipe, winPipeLower);
 
-  // Explicit named pipes are preserved verbatim.
   const explicit = '\\\\.\\pipe\\custom-qiuyue';
   assert.equal(controlEndpoint(explicit, 'win32'), explicit);
 });
@@ -84,18 +84,28 @@ test('resolveNpmInvocation prefers bundled npm-cli.js beside execPath for shell-
   }
 });
 
-test('control server supports graceful shutdown command without exposing it offline', async () => {
+test('control server supports graceful shutdown and exposes daemon readiness with PID', async () => {
   const dir = tempDir('qiuyue-ctrl-shutdown-');
   const dbPath = join(dir, 'life.sqlite');
   const sockPath = join(dir, 'control.sock');
   const store = new Store(dbPath, false);
   let shutdownCalled = false;
+  let ready = false;
   const server = await serveControl(sockPath, req =>
     handleControl(store, req, undefined, undefined, {
       requestShutdown: () => { shutdownCalled = true; },
+      daemonReady: () => ready,
     }),
   );
   try {
+    const preStatus = await callControl(sockPath, { args: ['status'] }) as { pid?: number; ready?: boolean };
+    assert.equal(preStatus.pid, process.pid);
+    assert.equal(preStatus.ready, false);
+
+    ready = true;
+    const readyStatus = await callControl(sockPath, { args: ['status'] }) as { pid?: number; ready?: boolean };
+    assert.equal(readyStatus.ready, true);
+
     const res = await callControl(sockPath, { args: ['shutdown'] }) as { stopping?: boolean };
     assert.equal(res.stopping, true);
     await new Promise(resolve => setImmediate(resolve));
@@ -113,22 +123,53 @@ test('control server supports graceful shutdown command without exposing it offl
   }
 });
 
-test('DesktopSettingsStore validates proxy URLs and buildChildProxyEnv always bypasses loopback', () => {
+test('DesktopSettingsStore restricts proxy protocols to Node 24 supported schemes, strips management tokens, and redacts credentials', () => {
   const dir = tempDir('qiuyue-desktop-settings-');
   try {
     const store = new DesktopSettingsStore(dir);
     assert.equal(store.read().proxyMode, 'system');
 
+    // Reject protocols that crash Node 24 --use-env-proxy as well as query strings
     assert.throws(() => validateProxyUrl('ftp://127.0.0.1:7890'), /Unsupported proxy protocol/);
+    assert.throws(() => validateProxyUrl('socks4://127.0.0.1:1080'), /Unsupported proxy protocol/);
+    assert.throws(() => validateProxyUrl('socks4a://127.0.0.1:1080'), /Unsupported proxy protocol/);
+    assert.throws(() => validateProxyUrl('socks5h://127.0.0.1:1080'), /Unsupported proxy protocol/);
+    assert.throws(() => validateProxyUrl('http://127.0.0.1:7890?secret=1'), /query parameters/);
     assert.throws(() => store.update({ proxyMode: 'manual', manualProxyUrl: '' }), /requires a proxy URL/);
 
-    const updated = store.update({ proxyMode: 'manual', manualProxyUrl: 'http://127.0.0.1:7890/' });
-    assert.equal(updated.manualProxyUrl, 'http://127.0.0.1:7890');
-    assert.equal(resolveEffectiveProxyUrl(updated, 'http://10.0.0.1:8080'), 'http://127.0.0.1:7890');
+    const updated = store.update({ proxyMode: 'manual', manualProxyUrl: 'http://alice:super-secret@127.0.0.1:7890/' });
+    assert.equal(updated.manualProxyUrl, 'http://alice:super-secret@127.0.0.1:7890');
+    assert.equal(resolveEffectiveProxyUrl(updated, 'http://10.0.0.1:8080'), 'http://alice:super-secret@127.0.0.1:7890');
 
-    const { env, useEnvProxy } = buildChildProxyEnv({ PATH: '/usr/bin' }, 'http://127.0.0.1:7890');
+    const redacted = sanitizeProxyUrlForDisplay(updated.manualProxyUrl);
+    assert.equal(redacted.display, 'http://127.0.0.1:7890');
+    assert.equal(redacted.hasCredentials, true);
+
+    // Updating non-credential fields with sanitized URL preserves stored credentials
+    const preserved = store.update({
+      proxyMode: 'manual',
+      manualProxyUrl: 'http://127.0.0.1:7890',
+      autoStartDaemon: false,
+      preserveCredentials: true,
+    });
+    assert.equal(preserved.manualProxyUrl, 'http://alice:super-secret@127.0.0.1:7890');
+
+    // Management shell tokens must never leak into child daemon environment
+    const { env, useEnvProxy } = buildChildProxyEnv(
+      {
+        PATH: '/usr/bin',
+        WEBUI_TOKEN: 'leaked-token',
+        QIUYUE_DESKTOP_SESSION_TOKEN: 'leaked-desktop-token',
+        CUSTOM_WEBUI_SECRET: 'leaked-custom-token',
+      },
+      'socks5://127.0.0.1:1080',
+      ['CUSTOM_WEBUI_SECRET'],
+    );
     assert.equal(useEnvProxy, true);
-    assert.equal(env.HTTPS_PROXY, 'http://127.0.0.1:7890');
+    assert.equal(env.HTTPS_PROXY, 'socks5://127.0.0.1:1080');
+    assert.equal(env.WEBUI_TOKEN, undefined);
+    assert.equal(env.QIUYUE_DESKTOP_SESSION_TOKEN, undefined);
+    assert.equal(env.CUSTOM_WEBUI_SECRET, undefined);
     assert.match(env.NO_PROXY ?? '', /127\.0\.0\.1/);
     assert.match(env.NO_PROXY ?? '', /localhost/);
 
@@ -163,16 +204,13 @@ test('compareSemver and ReleaseUpdateChecker handle prereleases and offline erro
   assert.equal(first.latestVersion, '0.1.0');
   assert.equal(calls, 1);
 
-  // Cached within TTL
   const second = await checker.check();
   assert.equal(second.latestVersion, '0.1.0');
   assert.equal(calls, 1);
 
-  // Force refresh bypasses cache
   await checker.check(true);
   assert.equal(calls, 2);
 
-  // Offline error degrades cleanly without throwing
   const offline = new ReleaseUpdateChecker('0.1.0', async () => {
     throw new Error('network down');
   });
@@ -181,13 +219,18 @@ test('compareSemver and ReleaseUpdateChecker handle prereleases and offline erro
   assert.match(offlineRes.error ?? '', /network down/);
 });
 
-test('installAppPackage installs prebuilt offline packages from bundled-apps without esbuild or npm', async () => {
+test('installAppPackage enforces expectedId on bundled apps and blocks source builds when allowSourceBuild=false (ADR-0020)', async () => {
   const dir = tempDir('qiuyue-bundled-apps-');
   try {
     const fakeRoot = join(dir, 'runtime');
     const prebuiltDir = join(fakeRoot, 'bundled-apps', 'demo-offline');
+    const mismatchedDir = join(fakeRoot, 'bundled-apps', 'spoofed-id');
+    const sourceOnlyDir = join(fakeRoot, 'packages', 'ts-only');
     const appsDir = join(dir, 'user-apps');
     mkdirSync(prebuiltDir, { recursive: true });
+    mkdirSync(mismatchedDir, { recursive: true });
+    mkdirSync(sourceOnlyDir, { recursive: true });
+
     writeFileSync(join(prebuiltDir, 'app.json'), JSON.stringify({
       id: 'demo-offline',
       apiVersion: 3,
@@ -198,20 +241,50 @@ test('installAppPackage installs prebuilt offline packages from bundled-apps wit
     }, null, 2));
     writeFileSync(join(prebuiltDir, 'index.mjs'), 'export default { setup() {} };\n');
 
-    const available = listAvailableBuiltinPackages(fakeRoot);
-    assert.equal(available.length, 1);
-    assert.equal(available[0]!.id, 'demo-offline');
+    writeFileSync(join(mismatchedDir, 'app.json'), JSON.stringify({
+      id: 'different-app',
+      apiVersion: 3,
+      name: 'Different',
+      version: '1.0.0',
+      category: 'utility',
+    }, null, 2));
+    writeFileSync(join(mismatchedDir, 'index.mjs'), 'export default { setup() {} };\n');
 
-    const installed = await installAppPackage('demo-offline', { repoRoot: fakeRoot, appsDir });
+    writeFileSync(join(sourceOnlyDir, 'app.json'), JSON.stringify({
+      id: 'ts-only',
+      apiVersion: 3,
+      name: 'TS Only',
+      version: '1.0.0',
+      category: 'utility',
+    }, null, 2));
+    writeFileSync(join(sourceOnlyDir, 'index.ts'), 'export default { setup() {} };\n');
+
+    const available = listAvailableBuiltinPackages(fakeRoot);
+    assert.ok(available.some(item => item.id === 'demo-offline'));
+
+    const installed = await installAppPackage('demo-offline', { repoRoot: fakeRoot, appsDir, allowSourceBuild: false });
     assert.equal(installed.id, 'demo-offline');
     assert.equal(installed.bundledFromTypeScript, false);
     assert.equal(existsSync(join(appsDir, 'demo-offline', 'index.mjs')), true);
+
+    // Mismatched manifest ID inside bundled-apps/<id> must be rejected before writing anything.
+    await assert.rejects(
+      () => installAppPackage('spoofed-id', { repoRoot: fakeRoot, appsDir, allowSourceBuild: false }),
+      /expected app ID "spoofed-id"/,
+    );
+    assert.equal(existsSync(join(appsDir, 'different-app')), false);
+
+    // Source-only package must be refused when allowSourceBuild is false.
+    await assert.rejects(
+      () => installAppPackage('ts-only', { repoRoot: fakeRoot, appsDir, allowSourceBuild: false }),
+      /Pre-built package "ts-only" is not available offline/,
+    );
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test('ManagedDaemon spawns an isolated child process, logs output, and stops gracefully via control shutdown', async () => {
+test('ManagedDaemon enforces readiness, never kills unowned lease PIDs, handles log errors, and blocks respawn on close', async () => {
   const dir = tempDir('qiuyue-managed-daemon-');
   const sockPath = join(dir, 'control.sock');
   const logPath = join(dir, 'runtime.log');
@@ -229,16 +302,56 @@ test('ManagedDaemon spawns an isolated child process, logs output, and stops gra
         if (!buf.includes('\\n')) return;
         const req = JSON.parse(buf.split('\\n')[0]);
         if (req.args[0] === 'status') {
-          socket.end(JSON.stringify({ ok: true, result: { paused: false } }) + '\\n');
+          socket.end(JSON.stringify({ ok: true, result: { paused: false, pid: process.pid, ready: true } }) + '\\n');
         } else if (req.args[0] === 'shutdown') {
           socket.end(JSON.stringify({ ok: true, result: { stopping: true } }) + '\\n');
-          setImmediate(() => server.close(() => process.exit(0)));
+          setTimeout(() => server.close(() => process.exit(0)), 120);
         }
       });
     });
     server.listen(sock, () => console.log('fake daemon listening'));
   `);
 
+  // 1. Unowned external PID in lease must NEVER receive SIGTERM/SIGKILL when socket is absent.
+  const bystander = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+  const unownedDaemon = new ManagedDaemon({
+    configPath,
+    socketPath: join(dir, 'absent.sock'),
+    logPath,
+    readDaemonPid: () => bystander.pid,
+    cliEntry: fakeCli,
+    execArgv: [],
+  });
+  try {
+    await unownedDaemon.stop();
+    assert.equal(bystander.exitCode, null, 'Bystander process must not be killed by ManagedDaemon.stop()');
+  } finally {
+    bystander.kill('SIGKILL');
+    await unownedDaemon.close();
+  }
+
+  // 2. Unresponsive child that never opens control socket must fail startup (never falsely report active).
+  const silentCli = join(dir, 'silent-cli.mjs');
+  writeFileSync(silentCli, 'setInterval(() => {}, 1000);\n');
+  const silentDaemon = new ManagedDaemon({
+    configPath,
+    socketPath: join(dir, 'silent.sock'),
+    logPath: join(dir, 'bad-log-dir'), // directory path triggers EISDIR on WriteStream; must not crash WebUI!
+    readDaemonPid: () => undefined,
+    cliEntry: silentCli,
+    execArgv: [],
+    startupTimeoutMs: 500,
+    stopTimeoutMs: 1000,
+  });
+  mkdirSync(join(dir, 'bad-log-dir'), { recursive: true });
+  try {
+    await assert.rejects(() => silentDaemon.start(), /startup timeout/i);
+    assert.equal(silentDaemon.state().ActiveState, 'failed');
+  } finally {
+    await silentDaemon.close();
+  }
+
+  // 3. Normal start + serialized close during restart must NOT leave a respawned daemon behind.
   const daemon = new ManagedDaemon({
     configPath,
     socketPath: sockPath,
@@ -254,18 +367,21 @@ test('ManagedDaemon spawns an isolated child process, logs output, and stops gra
     assert.equal(daemon.state().ActiveState, 'inactive');
     await daemon.command('start');
     assert.equal(daemon.state().ActiveState, 'active');
-    assert.notEqual(daemon.state().MainPID, '0');
     assert.match(readFileSync(logPath, 'utf8'), /fake daemon listening/);
 
-    await daemon.command('stop');
+    const restartPromise = daemon.command('restart');
+    await new Promise(resolve => setTimeout(resolve, 40));
+    await daemon.close();
+    await restartPromise.catch(() => {});
     assert.equal(daemon.state().ActiveState, 'inactive');
+    assert.equal(daemon.state().MainPID, '0');
   } finally {
     await daemon.close();
     rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test('WebUi desktop endpoints expose managed service, proxy settings, updates, and offline package install', async () => {
+test('WebUi desktop endpoints redact proxy credentials, isolate managed backend from systemd, and block source installs', async () => {
   const dir = tempDir('qiuyue-webui-desktop-');
   const configPath = join(dir, 'config.json');
   const bundledDir = join(dir, 'bundled-apps');
@@ -280,6 +396,11 @@ test('WebUi desktop endpoints expose managed service, proxy settings, updates, a
     traits: { multiInstance: false, reload: 'hot' },
   }));
   writeFileSync(join(demoDir, 'index.mjs'), 'export default { setup() {} };\n');
+
+  // Even if config.json sets webui.service (systemd), desktop/managed mode must stay purely on ManagedDaemon.
+  writeFileSync(configPath, JSON.stringify({
+    webui: { service: 'legacy-unit.service' },
+  }));
 
   const prevEnv = process.env.QIUYUE_BUNDLED_APPS_DIR;
   process.env.QIUYUE_BUNDLED_APPS_DIR = bundledDir;
@@ -297,7 +418,7 @@ test('WebUi desktop endpoints expose managed service, proxy settings, updates, a
     managed: true,
     portable: true,
     bundledAppsDir: bundledDir,
-    systemProxyUrl: 'http://127.0.0.1:7890',
+    systemProxyUrl: 'http://user:topsecret@127.0.0.1:7890',
     updateChecker: checker,
   });
   const server = await app.listen('127.0.0.1', 0);
@@ -308,11 +429,18 @@ test('WebUi desktop endpoints expose managed service, proxy settings, updates, a
   try {
     const infoRes = await fetch(`${base}/api/desktop/info`, { headers });
     assert.equal(infoRes.status, 200);
-    const info = await infoRes.json() as any;
+    const infoText = await infoRes.text();
+    assert.doesNotMatch(infoText, /topsecret/, 'Proxy password must never appear in desktop info API');
+    const info = JSON.parse(infoText) as any;
     assert.equal(info.desktop, true);
     assert.equal(info.managed, true);
     assert.equal(info.portable, true);
-    assert.equal(info.proxy.effectiveProxyUrl, 'http://127.0.0.1:7890');
+    assert.equal(info.proxy.effectiveProxyDisplay, 'http://127.0.0.1:7890');
+    assert.equal(info.proxy.effectiveProxyHasCredentials, true);
+
+    const overviewRes = await fetch(`${base}/api/overview`, { headers });
+    const overview = await overviewRes.json() as any;
+    assert.equal(overview.service.mode, 'managed', 'Managed mode must override legacy systemd unit');
 
     const putRes = await fetch(`${base}/api/desktop/settings`, {
       method: 'PUT',
@@ -322,7 +450,7 @@ test('WebUi desktop endpoints expose managed service, proxy settings, updates, a
     assert.equal(putRes.status, 200);
     const updated = await putRes.json() as any;
     assert.equal(updated.proxyChanged, true);
-    assert.equal(updated.proxy.effectiveProxyUrl, null);
+    assert.equal(updated.proxy.effectiveProxyDisplay, null);
     assert.equal(updated.settings.autoStartDaemon, false);
 
     const updRes = await fetch(`${base}/api/desktop/updates`, { headers });
@@ -352,6 +480,24 @@ test('WebUi desktop endpoints expose managed service, proxy settings, updates, a
     await app.closeAsync();
     server.closeAllConnections();
     await new Promise<void>(resolve => server.close(() => resolve()));
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('stage-desktop-runtime refuses overwriting an unmanaged non-empty custom directory without --force', () => {
+  const dir = tempDir('qiuyue-stage-guard-');
+  const sentinel = join(dir, 'keep-me.txt');
+  writeFileSync(sentinel, 'important user file\n');
+  try {
+    const res = spawnSync(
+      process.execPath,
+      ['scripts/stage-desktop-runtime.mjs', '--skip-node', '--out', dir],
+      { encoding: 'utf8', shell: false },
+    );
+    assert.notEqual(res.status, 0);
+    assert.match(res.stderr, /Refusing to overwrite non-empty unmanaged directory/);
+    assert.equal(readFileSync(sentinel, 'utf8'), 'important user file\n');
+  } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 });

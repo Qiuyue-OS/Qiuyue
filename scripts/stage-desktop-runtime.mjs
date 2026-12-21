@@ -3,35 +3,43 @@
  * Stage a self-contained Qiuyue OS runtime directory for the Tauri v2 desktop installer
  * and portable archive (`desktop/src-tauri/resources/runtime/` by default).
  *
- * Includes:
- * - Official Node.js 24 portable runtime (SHA-256 verified against SHASUMS256.txt) WITH bundled npm
- * - Built kernel (`dist/`) and starter templates (`config.example.json`, `persona.example*.md`, `credentials.example.json`)
- * - Clean production `node_modules/` (including platform-matched `sharp` binaries, zero devDependencies)
- * - 8 pre-built zero-dependency official App packages under `bundled-apps/` (excluding `snowluma`)
+ * Safety & portability guarantees:
+ * - Builds in a dedicated temporary directory first, validates integrity and zero broken symlinks,
+ *   then replaces the managed target directory atomically.
+ * - Refuses unsafe `--out` targets (filesystem root, repo root/ancestors, symlinks, or arbitrary
+ *   non-empty unmanaged directories unless `--force` is explicitly provided).
+ * - Preserves relative symlinks (`verbatimSymlinks: true`) and removes unused POSIX wrapper symlinks
+ *   (`bin/corepack`, `bin/npm`, `bin/npx`) while keeping `lib/node_modules/npm/bin/npm-cli.js` intact
+ *   so Tauri bundlers on Linux/macOS never fail on symlinks.
  *
  * Usage:
- *   node scripts/stage-desktop-runtime.mjs [--out <dir>] [--platform win32|darwin|linux] [--arch x64|arm64] [--node-version 24.22.1] [--skip-node] [--build]
+ *   node scripts/stage-desktop-runtime.mjs [--out <dir>] [--platform win32|darwin|linux] [--arch x64|arm64] [--node-version 24.22.1] [--node-archive <path>] [--skip-node] [--build] [--force]
  */
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
   cpSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
+  readlinkSync,
+  realpathSync,
+  renameSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, isAbsolute, join, parse, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { APPS as ZERO_DEP_OFFICIAL_APPS, packageApp } from '../packages/build.mjs';
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const defaultOutDir = join(repoRoot, 'desktop', 'src-tauri', 'resources', 'runtime');
+const STAGE_MARKER_FILE = 'runtime-manifest.json';
 
 const STARTER_FILES = [
   'package.json',
@@ -71,6 +79,63 @@ function nodeDistFilename(version, platform, arch) {
   const osTag = platform === 'win32' ? 'win' : platform === 'darwin' ? 'darwin' : 'linux';
   const ext = platform === 'win32' ? 'zip' : 'tar.gz';
   return `node-v${version}-${osTag}-${arch}.${ext}`;
+}
+
+function assertSafeOutputDir(outDir, force) {
+  const resolvedOut = resolve(outDir);
+  const parsedRoot = parse(resolvedOut).root;
+  if (resolvedOut === parsedRoot) {
+    throw new Error(`Refusing unsafe output directory (filesystem root): ${resolvedOut}`);
+  }
+  const relFromOutToRepo = relative(resolvedOut, repoRoot);
+  if (relFromOutToRepo === '' || (!relFromOutToRepo.startsWith('..') && !isAbsolute(relFromOutToRepo))) {
+    throw new Error(`Refusing unsafe output directory (repository root or ancestor): ${resolvedOut}`);
+  }
+  if (!existsSync(resolvedOut)) return;
+
+  const stat = lstatSync(resolvedOut);
+  if (stat.isSymbolicLink() || !stat.isDirectory()) {
+    throw new Error(`Refusing output path that is a symlink or non-directory: ${resolvedOut}`);
+  }
+  const realOut = realpathSync(resolvedOut);
+  const realRepo = realpathSync(repoRoot);
+  const relReal = relative(realOut, realRepo);
+  if (relReal === '' || (!relReal.startsWith('..') && !isAbsolute(relReal))) {
+    throw new Error(`Refusing unsafe output directory resolving to repo root or ancestor: ${resolvedOut}`);
+  }
+
+  const entries = readdirSync(resolvedOut).filter(name => name !== '.gitkeep');
+  if (entries.length === 0) return;
+
+  const isManaged = existsSync(join(resolvedOut, STAGE_MARKER_FILE)) || resolvedOut === defaultOutDir;
+  if (!isManaged && !force) {
+    throw new Error(
+      `Refusing to overwrite non-empty unmanaged directory "${resolvedOut}". Choose an empty directory or pass --force.`,
+    );
+  }
+}
+
+/** Recursively check that no symlink inside `rootDir` is broken or escapes `rootDir`. */
+function verifyNoBrokenSymlinks(rootDir, currentDir = rootDir) {
+  const realRoot = realpathSync(rootDir);
+  for (const entry of readdirSync(currentDir, { withFileTypes: true })) {
+    const fullPath = join(currentDir, entry.name);
+    const stat = lstatSync(fullPath);
+    if (stat.isSymbolicLink()) {
+      const target = readlinkSync(fullPath);
+      const resolvedTarget = isAbsolute(target) ? target : resolve(dirname(fullPath), target);
+      if (!existsSync(resolvedTarget)) {
+        throw new Error(`Broken symlink in staged runtime: ${relative(rootDir, fullPath)} -> ${target}`);
+      }
+      const realTarget = realpathSync(resolvedTarget);
+      const rel = relative(realRoot, realTarget);
+      if (rel.startsWith('..') || isAbsolute(rel)) {
+        throw new Error(`Symlink escapes staged runtime: ${relative(rootDir, fullPath)} -> ${target}`);
+      }
+    } else if (stat.isDirectory()) {
+      verifyNoBrokenSymlinks(rootDir, fullPath);
+    }
+  }
 }
 
 async function downloadVerifiedNodeArchive(version, filename, destDir) {
@@ -129,10 +194,21 @@ function extractNodeArchive(archivePath, extractRoot, targetNodeDir) {
   }
   const inner = join(extractRoot, entries[0].name);
   rmSync(targetNodeDir, { recursive: true, force: true });
-  cpSync(inner, targetNodeDir, { recursive: true });
+  // Preserve relative symlinks verbatim so moving/deleting extractRoot never creates dangling absolute links.
+  cpSync(inner, targetNodeDir, { recursive: true, verbatimSymlinks: true });
 
-  // Trim documentation & C++ headers while keeping bundled Node.js + npm intact.
-  for (const rel of ['include', join('share', 'doc'), join('share', 'man'), 'CHANGELOG.md', 'README.md']) {
+  // Trim documentation, headers, and unused POSIX bin wrapper symlinks (we invoke `node .../npm-cli.js` directly).
+  for (const rel of [
+    'include',
+    join('share', 'doc'),
+    join('share', 'man'),
+    'CHANGELOG.md',
+    'README.md',
+    join('bin', 'corepack'),
+    join('bin', 'npm'),
+    join('bin', 'npx'),
+    join('lib', 'node_modules', 'corepack'),
+  ]) {
     rmSync(join(targetNodeDir, rel), { recursive: true, force: true });
   }
 }
@@ -147,10 +223,13 @@ async function main() {
       'node-archive': { type: 'string' },
       'skip-node': { type: 'boolean', default: false },
       build: { type: 'boolean', default: false },
+      force: { type: 'boolean', default: false },
     },
   });
 
   const outDir = resolve(values.out);
+  assertSafeOutputDir(outDir, values.force === true);
+
   const platform = values.platform;
   const arch = values.arch;
   const nodeVersion = (values['node-version'] || readFileSync(join(repoRoot, '.nvmrc'), 'utf8')).trim().replace(/^v/, '');
@@ -162,69 +241,107 @@ async function main() {
     runOrThrow(npm.command, [...npm.prefixArgs, 'run', 'build']);
   }
 
-  // Clean outDir while keeping .gitkeep when staging into the default Tauri resource folder.
-  mkdirSync(outDir, { recursive: true });
-  for (const entry of readdirSync(outDir)) {
-    if (entry === '.gitkeep') continue;
-    rmSync(join(outDir, entry), { recursive: true, force: true });
-  }
+  // Build completely inside a fresh temporary staging directory before touching outDir.
+  const workDir = mkdtempSync(join(tmpdir(), 'qiuyue-stage-runtime-'));
+  const stagingDir = join(workDir, 'staged');
+  mkdirSync(stagingDir, { recursive: true });
 
-  // 1. Copy compiled dist/ and starter files
-  cpSync(join(repoRoot, 'dist'), join(outDir, 'dist'), { recursive: true });
-  for (const file of STARTER_FILES) {
-    const src = join(repoRoot, file);
-    if (existsSync(src)) {
-      cpSync(src, join(outDir, file));
+  try {
+    // 1. Copy compiled dist/ and starter files
+    cpSync(join(repoRoot, 'dist'), join(stagingDir, 'dist'), { recursive: true });
+    for (const file of STARTER_FILES) {
+      const src = join(repoRoot, file);
+      if (existsSync(src)) {
+        cpSync(src, join(stagingDir, file));
+      }
     }
-  }
 
-  // 2. Install clean production-only dependencies (includes platform sharp binary)
-  console.log(`Installing production dependencies in ${outDir} ...`);
-  const npmInstallArgs = [...npm.prefixArgs, 'ci', '--omit=dev', '--no-audit', '--no-fund'];
-  if (platform !== process.platform || arch !== process.arch) {
-    npmInstallArgs.push(`--os=${platform}`, `--cpu=${arch}`);
-  }
-  runOrThrow(npm.command, npmInstallArgs, { cwd: outDir });
-  // Lockfile is only needed for staging npm ci.
-  rmSync(join(outDir, 'package-lock.json'), { force: true });
+    // 2. Install clean production-only dependencies (includes platform sharp binary)
+    console.log(`Installing production dependencies in ${stagingDir} ...`);
+    const npmInstallArgs = [...npm.prefixArgs, 'ci', '--omit=dev', '--no-audit', '--no-fund'];
+    if (platform !== process.platform || arch !== process.arch) {
+      npmInstallArgs.push(`--os=${platform}`, `--cpu=${arch}`);
+    }
+    runOrThrow(npm.command, npmInstallArgs, { cwd: stagingDir });
+    rmSync(join(stagingDir, 'package-lock.json'), { force: true });
 
-  // 3. Pre-build the 8 zero-dependency official App packages into bundled-apps/
-  const bundledAppsDir = join(outDir, 'bundled-apps');
-  mkdirSync(bundledAppsDir, { recursive: true });
-  for (const appId of ZERO_DEP_OFFICIAL_APPS) {
-    const dest = join(bundledAppsDir, appId);
-    await packageApp(appId, dest);
-    console.log(`Bundled official app: ${appId}`);
-  }
+    // 3. Pre-build the 8 zero-dependency official App packages into bundled-apps/
+    const bundledAppsDir = join(stagingDir, 'bundled-apps');
+    mkdirSync(bundledAppsDir, { recursive: true });
+    for (const appId of ZERO_DEP_OFFICIAL_APPS) {
+      const dest = join(bundledAppsDir, appId);
+      await packageApp(appId, dest);
+      console.log(`Bundled official app: ${appId}`);
+    }
 
-  // 4. Download & verify official Node.js 24 portable runtime (keeping bundled npm)
-  if (!values['skip-node']) {
-    const temp = mkdtempSync(join(tmpdir(), 'qiuyue-stage-node-'));
-    try {
+    // 4. Download & verify official Node.js 24 portable runtime (keeping bundled npm-cli.js)
+    if (!values['skip-node']) {
+      const nodeTemp = join(workDir, 'node-extract');
+      mkdirSync(nodeTemp, { recursive: true });
       const archivePath = values['node-archive']
         ? resolve(values['node-archive'])
-        : await downloadVerifiedNodeArchive(nodeVersion, nodeDistFilename(nodeVersion, platform, arch), temp);
-      extractNodeArchive(archivePath, join(temp, 'extract'), join(outDir, 'node'));
-    } finally {
-      rmSync(temp, { recursive: true, force: true });
+        : await downloadVerifiedNodeArchive(nodeVersion, nodeDistFilename(nodeVersion, platform, arch), nodeTemp);
+      extractNodeArchive(archivePath, join(nodeTemp, 'unpacked'), join(stagingDir, 'node'));
+      rmSync(nodeTemp, { recursive: true, force: true });
+    } else {
+      console.log('Skipped bundling Node.js binary (--skip-node).');
     }
-  } else {
-    console.log('Skipped bundling Node.js binary (--skip-node).');
+
+    writeFileSync(
+      join(stagingDir, STAGE_MARKER_FILE),
+      JSON.stringify({
+        version: pkgJson.version,
+        nodeVersion: values['skip-node'] ? null : nodeVersion,
+        platform,
+        arch,
+        bundledApps: [...ZERO_DEP_OFFICIAL_APPS],
+        stagedAt: new Date().toISOString(),
+      }, null, 2) + '\n',
+    );
+
+    // 5. Verify zero broken/escaping symlinks AFTER removing extraction temp directory.
+    verifyNoBrokenSymlinks(stagingDir);
+
+    // 6. Publish staged runtime cleanly into outDir (preserving .gitkeep in default resource folder).
+    const keepGitkeep = existsSync(join(outDir, '.gitkeep')) || outDir === defaultOutDir;
+    const gitkeepContent = existsSync(join(outDir, '.gitkeep'))
+      ? readFileSync(join(outDir, '.gitkeep'))
+      : null;
+
+    mkdirSync(dirname(outDir), { recursive: true });
+    if (existsSync(outDir)) {
+      for (const entry of readdirSync(outDir)) {
+        if (entry === '.gitkeep') continue;
+        rmSync(join(outDir, entry), { recursive: true, force: true });
+      }
+      for (const entry of readdirSync(stagingDir)) {
+        const src = join(stagingDir, entry);
+        const dest = join(outDir, entry);
+        try {
+          renameSync(src, dest);
+        } catch {
+          cpSync(src, dest, { recursive: true, verbatimSymlinks: true });
+        }
+      }
+    } else {
+      try {
+        renameSync(stagingDir, outDir);
+      } catch {
+        cpSync(stagingDir, outDir, { recursive: true, verbatimSymlinks: true });
+      }
+    }
+    if (keepGitkeep && !existsSync(join(outDir, '.gitkeep'))) {
+      writeFileSync(
+        join(outDir, '.gitkeep'),
+        gitkeepContent ?? '# Staged Node.js 24 + dist + production dependencies + bundled apps live here during packaging.\n',
+      );
+    }
+
+    verifyNoBrokenSymlinks(outDir);
+    console.log(`Staged Qiuyue OS desktop runtime into ${outDir}`);
+  } finally {
+    rmSync(workDir, { recursive: true, force: true });
   }
-
-  writeFileSync(
-    join(outDir, 'runtime-manifest.json'),
-    JSON.stringify({
-      version: pkgJson.version,
-      nodeVersion: values['skip-node'] ? null : nodeVersion,
-      platform,
-      arch,
-      bundledApps: [...ZERO_DEP_OFFICIAL_APPS],
-      stagedAt: new Date().toISOString(),
-    }, null, 2) + '\n',
-  );
-
-  console.log(`Staged Qiuyue OS desktop runtime into ${outDir}`);
 }
 
 main().catch(err => {

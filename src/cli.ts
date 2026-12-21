@@ -521,9 +521,11 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2), de
       () => brain!.activityPrompts(),
     );
     let stopping = false;
+    let daemonReady = false;
     const shutdown = async () => {
       if (stopping) return;
       stopping = true;
+      daemonReady = false;
       try { await stopServices(); }
       finally {
         monitor.close();
@@ -544,6 +546,7 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2), de
         appJobs: () => appManager.listJobs(),
         appHealth: () => appManager.appHealth(),
         requestShutdown: onShutdown,
+        daemonReady: () => daemonReady,
       }),
       monitor,
     );
@@ -553,6 +556,7 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2), de
     // Messages are embedded as they arrive, so recall starts listening before perception does.
     recall?.start();
     runtime.start();
+    daemonReady = true;
     console.log(ui(`Digital life started; management socket: ${config.socket}`, `数字生命已启动；管理入口 ${config.socket}`));
     process.once('SIGINT', onShutdown);
     process.once('SIGTERM', onShutdown);

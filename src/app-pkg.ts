@@ -135,8 +135,14 @@ export interface InstallAppPackageOptions {
   readonly outputDir?: string;
   /** Forwarded to first-party packages (e.g. `snowluma`) when catalog is intentionally omitted. */
   readonly allowMissingCatalog?: boolean;
-  /** Optional expected app ID check (used by `upgradeAppPackages` to prevent upstream ID hijacking). */
+  /** Optional expected app ID check (used by `upgradeAppPackages` and bundled installs to prevent ID mismatch). */
   readonly expectedId?: string;
+  /**
+   * When `false` (used by WebUI per ADR-0020), refuses executing source package build scripts
+   * (`scripts/install-app.mjs`, `packages/<id>/build.mjs`, or on-the-fly TypeScript bundling)
+   * and accepts only pre-built packages (`index.mjs` / `index.js`).
+   */
+  readonly allowSourceBuild?: boolean;
   /** Skip running `npm --prefix <targetDir> install --omit=dev` (useful in isolated offline tests). */
   readonly skipNpmInstall?: boolean;
   /** Injectable command runner for `tar`, `git`, and `npm` (defaults to shell-free `spawnSync`). */
@@ -225,6 +231,14 @@ function lstatIfExists(path: string): Stats | undefined {
   }
 }
 
+function sanitizedChildEnv(raw?: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...(raw ?? process.env) };
+  delete env.QIUYUE_DESKTOP_SESSION_TOKEN;
+  delete env.QIUYUE_WEBUI_READY_JSON;
+  delete env.WEBUI_TOKEN;
+  return env;
+}
+
 function defaultRunCommand(
   command: string,
   args: readonly string[],
@@ -232,7 +246,7 @@ function defaultRunCommand(
 ): CommandRunResult {
   const result = spawnSync(command, args, {
     cwd: options?.cwd,
-    env: options?.env ?? process.env,
+    env: sanitizedChildEnv(options?.env),
     encoding: 'utf8',
     shell: false,
     windowsHide: true,
@@ -897,6 +911,11 @@ async function installFromVerifiedDirectory(
   let bundledEntryCode: string | undefined;
   let bundledFromTypeScript = false;
   if (!hasMjs && !hasJs && hasTs) {
+    if (options.allowSourceBuild === false) {
+      throw new Error(
+        `App "${manifest.id}" only provides index.ts; WebUI package installation accepts pre-built packages (index.mjs/index.js) only (ADR-0020). Install from CLI instead.`,
+      );
+    }
     bundledEntryCode = await bundleTypeScriptEntrypoint(manifest.id, resolvedSourceDir, runtimeDepNames);
     bundledFromTypeScript = true;
   }
@@ -1248,9 +1267,15 @@ async function installFromBuiltinPackage(
         prebuiltDir,
         { kind: 'builtin-package', ref: id },
         appsDir,
-        options,
+        { ...options, expectedId: id },
       );
     }
+  }
+
+  if (options.allowSourceBuild === false) {
+    throw new Error(
+      `Pre-built package "${id}" is not available offline. Build/install from source via CLI ("npm run app:install -- ${id}") rather than inside the WebUI process (ADR-0020).`,
+    );
   }
 
   const installerPath = join(repoRoot, 'scripts', 'install-app.mjs');

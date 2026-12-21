@@ -38,7 +38,9 @@ test('writes stay private, preserve running snapshots, detect stale edits and re
   chmodSync(paths.file, 0o644);
   const running = new Credentials(paths, {});
   running.set('MY_KEY', 'new-value-5678', running.revision);
-  assert.equal(statSync(paths.file).mode & 0o777, 0o600);
+  if (process.platform !== 'win32') {
+    assert.equal(statSync(paths.file).mode & 0o777, 0o600);
+  }
   assert.equal(running.get('MY_KEY'), 'file-old-secret');
   const current = new Credentials(paths, {});
   assert.equal(current.get('MY_KEY'), 'new-value-5678');

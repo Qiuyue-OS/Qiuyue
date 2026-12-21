@@ -128,7 +128,7 @@ function DesktopEnvironmentCard({ overview, refresh }) {
   const desktop = overview?.desktop;
   if (!desktop?.managed && !desktop?.desktop) return null;
   const [proxyMode, setProxyMode] = useState(desktop.proxy?.mode || 'system');
-  const [manualProxyUrl, setManualProxyUrl] = useState(desktop.proxy?.manualProxyUrl || '');
+  const [manualProxyUrl, setManualProxyUrl] = useState(desktop.proxy?.manualProxyDisplay || '');
   const [autoStartDaemon, setAutoStartDaemon] = useState(desktop.settings?.autoStartDaemon !== false);
   const [osAutostart, setOsAutostart] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -138,9 +138,9 @@ function DesktopEnvironmentCard({ overview, refresh }) {
 
   useEffect(() => {
     setProxyMode(desktop.proxy?.mode || 'system');
-    setManualProxyUrl(desktop.proxy?.manualProxyUrl || '');
+    setManualProxyUrl(desktop.proxy?.manualProxyDisplay || '');
     setAutoStartDaemon(desktop.settings?.autoStartDaemon !== false);
-  }, [desktop.proxy?.mode, desktop.proxy?.manualProxyUrl, desktop.settings?.autoStartDaemon]);
+  }, [desktop.proxy?.mode, desktop.proxy?.manualProxyDisplay, desktop.settings?.autoStartDaemon]);
 
   useEffect(() => {
     if (!inShell) return;
@@ -152,7 +152,7 @@ function DesktopEnvironmentCard({ overview, refresh }) {
     try {
       const res = await api('/api/desktop/settings', {
         method: 'PUT',
-        body: { proxyMode, manualProxyUrl: manualProxyUrl.trim(), autoStartDaemon },
+        body: { proxyMode, manualProxyUrl: manualProxyUrl.trim(), autoStartDaemon, preserveCredentials: true },
       });
       toast(t('Desktop settings saved.', '桌面端设置已保存。'), 'ok');
       if (res?.proxyChanged && inShell) {
@@ -216,12 +216,12 @@ function DesktopEnvironmentCard({ overview, refresh }) {
           <option value="manual">${t('Manual proxy URL', '手动指定代理地址')}</option>
           <option value="direct">${t('Direct connection (no proxy)', '直连（不使用代理）')}</option>
         </select>
-        <div class="small muted">${t('Effective proxy:', '当前生效：')} <code class="mono">${desktop.proxy?.effectiveProxyUrl || t('direct', '直连')}</code></div>
+        <div class="small muted">${t('Effective proxy:', '当前生效：')} <code class="mono">${desktop.proxy?.effectiveProxyDisplay || t('direct', '直连')}</code>${desktop.proxy?.effectiveProxyHasCredentials ? html` <${Badge} kind="info">${t('auth set', '已含认证')}<//>` : null}</div>
       </div>
       <div class="field">
-        <label for="desktop-proxy-url">${t('Manual proxy URL', '手动代理地址')}</label>
+        <label for="desktop-proxy-url">${t('Manual proxy URL (http/https/socks5)', '手动代理地址（http/https/socks5）')}</label>
         <input id="desktop-proxy-url" type="text" disabled=${proxyMode !== 'manual'} value=${manualProxyUrl} onInput=${e => setManualProxyUrl(e.currentTarget.value)} placeholder="http://127.0.0.1:7890" />
-        <div class="small muted">${t('Loopback (127.0.0.1 / localhost) is always bypassed automatically.', '本地地址（127.0.0.1 / localhost）始终自动跳过代理。')}</div>
+        <div class="small muted">${t('Loopback (127.0.0.1 / localhost) is always bypassed automatically.', '本地地址（127.0.0.1 / localhost）始终自动跳过代理。')}${desktop.proxy?.manualProxyHasCredentials ? ` ${t('Saved proxy credentials are kept hidden.', '已保存的代理凭据不会明文回显。')}` : ''}</div>
       </div>
     </div>
 

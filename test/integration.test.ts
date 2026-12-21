@@ -16,7 +16,9 @@ test('management socket changes persistent controls and previews deletion before
   const path = join(dir, 'control.sock');
   const server = await serveControl(path, request => handleControl(store, request));
   try {
-    assert.equal(statSync(path).mode & 0o777, 0o600);
+    if (process.platform !== 'win32') {
+      assert.equal(statSync(path).mode & 0o777, 0o600);
+    }
     await callControl(path, { args: ['pause'] }); assert.equal(store.settings().paused, true);
     const source = event(store, 'A past experience');
     const preview = await callControl(path, { args: ['memory', 'forget', source.id] }) as { affectedIds: string[] };

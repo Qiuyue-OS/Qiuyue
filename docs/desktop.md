@@ -8,10 +8,10 @@ Download the latest release from [GitHub Releases](https://github.com/dixiatielu
 
 | Platform | Installer (Recommended) | Portable Archive |
 | --- | --- | --- |
-| **Windows (x64)** | `Qiuyue OS_*-setup.exe` | `QiuyueOS-*-win-x64-portable.zip` |
-| **macOS (Apple Silicon)** | `Qiuyue OS_*_aarch64.dmg` | `QiuyueOS-*-macos-arm64-portable.tar.gz` |
-| **macOS (Intel)** | `Qiuyue OS_*_x64.dmg` | `QiuyueOS-*-macos-x64-portable.tar.gz` |
-| **Linux (x64)** | `*.AppImage` / `*.deb` | `QiuyueOS-*-linux-x64-portable.tar.gz` |
+| **Windows (x64)** | `QiuyueOS-*-win-x64-setup.exe` | `QiuyueOS-*-win-x64-portable.zip` |
+| **macOS (Apple Silicon)** | `QiuyueOS-*-macos-arm64.dmg` | `QiuyueOS-*-macos-arm64-portable.tar.gz` |
+| **macOS (Intel)** | `QiuyueOS-*-macos-x64.dmg` | `QiuyueOS-*-macos-x64-portable.tar.gz` |
+| **Linux (x64)** | `QiuyueOS-*-linux-x64.AppImage` / `.deb` | `QiuyueOS-*-linux-x64-portable.tar.gz` |
 
 > Extract portable archives completely into a regular folder before launching.
 

@@ -81,7 +81,13 @@ function useLive() {
 function App({ initial }) {
   const [route, setRoute] = useState(parseRoute);
   const [overview, setOverview] = useState(initial);
-  const [wizardDismissed, setWizardDismissed] = useState(false);
+  const [wizardActive, setWizardActive] = useState(() => {
+    if (!initial.desktop?.desktop || !initial.onboarding) return false;
+    try {
+      if (sessionStorage.getItem('qiuyue_wizard_step')) return true;
+    } catch { /* ignore */ }
+    return !initial.onboarding.configExists || !initial.onboarding.modelReady;
+  });
   const [autoOpenLocalChat, setAutoOpenLocalChat] = useState(false);
   const [updateInfo, setUpdateInfo] = useState(null);
   const [updateDismissed, setUpdateDismissed] = useState(false);
@@ -122,20 +128,14 @@ function App({ initial }) {
     return () => { clearInterval(timer); document.removeEventListener('visibilitychange', shown); };
   }, []);
 
-  const showDesktopWizard = Boolean(
-    overview.desktop?.desktop
-    && !wizardDismissed
-    && overview.onboarding
-    && (!overview.onboarding.configExists || !overview.onboarding.modelReady),
-  );
-  if (showDesktopWizard) {
+  if (wizardActive) {
     return html`
       <${OnboardingWizard}
         overview=${overview}
         refresh=${refresh}
-        onSkip=${() => setWizardDismissed(true)}
+        onSkip=${() => setWizardActive(false)}
         onComplete=${opts => {
-          setWizardDismissed(true);
+          setWizardActive(false);
           if (opts?.openLocalChat) setAutoOpenLocalChat(true);
           if (location.hash !== '#/overview') location.hash = '#/overview';
         }}

@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 #[derive(Debug, Clone)]
 pub struct LaunchLayout {
     pub portable: bool,
+    pub isolated_instance: bool,
     pub data_dir: PathBuf,
     pub config_path: PathBuf,
     pub node_bin: PathBuf,
@@ -80,6 +81,42 @@ pub fn default_os_data_dir() -> PathBuf {
         .or_else(dirs::home_dir)
         .unwrap_or_else(|| PathBuf::from("."))
         .join(app_folder)
+}
+
+/// Resolve relative paths against the original launch working directory so subsequent `cwd`
+/// changes for child processes never duplicate relative path prefixes.
+fn absolutize_from_cwd(path: PathBuf) -> Result<PathBuf, String> {
+    if path.is_absolute() {
+        return Ok(path);
+    }
+    let cwd = env::current_dir().map_err(|e| format!("Failed to read current working directory: {e}"))?;
+    Ok(cwd.join(path))
+}
+
+/// Check early (before building plugins) whether this launch targets an explicit custom or portable profile.
+pub fn is_isolated_launch() -> bool {
+    let overrides = parse_cli_overrides(env::args().skip(1));
+    if overrides.portable || overrides.data_dir.is_some() {
+        return true;
+    }
+    if env::var("QIUYUE_PORTABLE").ok().as_deref() == Some("1") {
+        return true;
+    }
+    if env::var("QIUYUE_DATA_DIR")
+        .ok()
+        .is_some_and(|v| !v.trim().is_empty())
+    {
+        return true;
+    }
+    if let Ok(exe_path) = env::current_exe() {
+        if let Some(exe_dir) = exe_path.parent() {
+            let root = bundle_root_dir(exe_dir);
+            if has_portable_marker(exe_dir) || has_portable_marker(&root) {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 fn find_node_binary(runtime_dir: &Path) -> Option<PathBuf> {
@@ -160,29 +197,33 @@ pub fn resolve_launch_layout(resource_dir: Option<&Path>) -> Result<LaunchLayout
         || has_portable_marker(exe_dir)
         || has_portable_marker(&portable_root);
 
-    let data_dir = if let Some(explicit) = overrides.data_dir {
+    let env_data_dir = env::var("QIUYUE_DATA_DIR")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from);
+
+    let isolated_instance = portable || overrides.data_dir.is_some() || env_data_dir.is_some();
+
+    let raw_data_dir = if let Some(explicit) = overrides.data_dir {
         explicit
-    } else if let Ok(from_env) = env::var("QIUYUE_DATA_DIR") {
-        let trimmed = from_env.trim();
-        if !trimmed.is_empty() {
-            PathBuf::from(trimmed)
-        } else if portable {
-            portable_root.join("userdata")
-        } else {
-            default_os_data_dir()
-        }
+    } else if let Some(from_env) = env_data_dir {
+        from_env
     } else if portable {
         portable_root.join("userdata")
     } else {
         default_os_data_dir()
     };
 
-    fs::create_dir_all(&data_dir)
-        .map_err(|e| format!("Failed to create data directory {}: {e}", data_dir.display()))?;
+    let abs_data_dir = absolutize_from_cwd(raw_data_dir)?;
+    fs::create_dir_all(&abs_data_dir)
+        .map_err(|e| format!("Failed to create data directory {}: {e}", abs_data_dir.display()))?;
+    let data_dir = fs::canonicalize(&abs_data_dir).unwrap_or(abs_data_dir);
 
     let runtime_dir = find_runtime_dir(exe_dir, resource_dir).ok_or_else(|| {
         "Qiuyue OS runtime files (dist/cli.js) were not found. Reinstall the application or run `npm run build` in development.".to_string()
     })?;
+    let runtime_dir = fs::canonicalize(&runtime_dir).unwrap_or(runtime_dir);
 
     let cli_entry = runtime_dir.join("dist").join("cli.js");
     let node_bin = find_node_binary(&runtime_dir)
@@ -215,6 +256,7 @@ pub fn resolve_launch_layout(resource_dir: Option<&Path>) -> Result<LaunchLayout
     let config_path = data_dir.join("config.json");
     Ok(LaunchLayout {
         portable,
+        isolated_instance,
         data_dir,
         config_path,
         node_bin,
@@ -236,6 +278,13 @@ mod tests {
         let parsed_eq = parse_cli_overrides(["--data-dir=/tmp/life-b"]);
         assert!(!parsed_eq.portable);
         assert_eq!(parsed_eq.data_dir, Some(PathBuf::from("/tmp/life-b")));
+    }
+
+    #[test]
+    fn absolutizes_relative_data_dir_against_cwd() {
+        let abs = absolutize_from_cwd(PathBuf::from("relative-profile")).unwrap();
+        assert!(abs.is_absolute());
+        assert!(abs.ends_with("relative-profile"));
     }
 
     #[test]

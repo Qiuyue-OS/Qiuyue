@@ -113,17 +113,33 @@ export async function remoteModelEntries(profile: ProviderProfile, request: type
   throw new Error(`The model list could not be read: ${failure}.`);
 }
 
+/** 1×1 transparent PNG used to verify that custom endpoints actually accept image inputs when requireVision is set. */
+const VISION_PROBE_PNG_BASE64 =
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=';
+
 /** Send one short request to a model configuration and report what came back. */
-export async function testModel(config: ModelConfig, timeoutMs = 60_000, credential: CredentialReader = environmentCredential, options: { requireVision?: boolean } = {}) {
+export async function testModel(
+  config: ModelConfig,
+  timeoutMs = 60_000,
+  credential: CredentialReader = environmentCredential,
+  options: { requireVision?: boolean; probeImage?: boolean } = {},
+) {
   validateModelConfig(config);
   const { model, stream } = createModelBackend(config, credential, options);
   const started = Date.now();
-  const context = normalizeContext({ systemPrompt: 'This is a connection test. Reply with OK.', messages: [{ role: 'user', content: 'ping', timestamp: started }] });
+  const shouldProbeImage = options.probeImage ?? Boolean(options.requireVision !== false && config.api);
+  const userContent = shouldProbeImage
+    ? [
+      { type: 'text' as const, text: 'ping' },
+      { type: 'image' as const, mimeType: 'image/png', data: VISION_PROBE_PNG_BASE64 },
+    ]
+    : 'ping';
+  const context = normalizeContext({ systemPrompt: 'This is a connection test. Reply with OK.', messages: [{ role: 'user', content: userContent, timestamp: started }] });
   const reasoning = config.thinkingLevel === 'off' ? undefined : config.thinkingLevel;
   const reply = await stream(model, context, { maxTokens: Math.min(reasoning ? 4096 : 1024, model.maxTokens), reasoning, signal: AbortSignal.timeout(timeoutMs) }).result();
   if (reply.stopReason === 'error' || reply.stopReason === 'aborted') throw new Error(reply.errorMessage ?? `The model stopped: ${reply.stopReason}.`);
   const text = reply.content.filter(block => block.type === 'text').map(block => block.text).join('').trim();
-  return { ms: Date.now() - started, text: text.slice(0, 500), stopReason: reply.stopReason, usage: reply.usage };
+  return { ms: Date.now() - started, text: text.slice(0, 500), stopReason: reply.stopReason, usage: reply.usage, visionProbed: shouldProbeImage };
 }
 
 export async function testEmbedding(config: Config['embedding'], credential: CredentialReader = environmentCredential) {

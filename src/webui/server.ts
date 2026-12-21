@@ -51,6 +51,8 @@ import {
   createDesktopRuntimeMeta,
   detectFfmpegCached,
   resolveEffectiveProxyUrl,
+  sanitizeDesktopSettings,
+  sanitizeProxyUrlForDisplay,
   type DesktopRuntimeMeta,
 } from './desktop.js';
 import { ConflictError, OperatorFiles, hash, historyKinds, type HistoryKind } from './files.js';
@@ -307,7 +309,9 @@ export class WebUi {
         spawnEnv: () => {
           const settings = this.desktopSettings.read();
           const effective = resolveEffectiveProxyUrl(settings, this.desktopMeta.systemProxyUrl);
-          const built = buildChildProxyEnv(process.env, effective);
+          let tokenEnv = 'WEBUI_TOKEN';
+          try { tokenEnv = webuiSettings(this.files.raw()).tokenEnv; } catch { /* ignore invalid config */ }
+          const built = buildChildProxyEnv(process.env, effective, [tokenEnv]);
           if (this.desktopMeta.bundledAppsDir) {
             built.env.QIUYUE_BUNDLED_APPS_DIR = this.desktopMeta.bundledAppsDir;
           }
@@ -369,21 +373,51 @@ export class WebUi {
     };
   }
   private desktopInfoPayload() {
+    const { systemProxyUrl: _hiddenSystemProxy, ...publicMeta } = this.desktopMeta;
     const settings = this.desktopSettings.read();
-    const effectiveProxyUrl = resolveEffectiveProxyUrl(settings, this.desktopMeta.systemProxyUrl);
+    const sanitizedSettings = sanitizeDesktopSettings(settings);
+    const managedOrDesktop = this.desktopMeta.desktop || this.desktopMeta.managed;
+    let proxy: {
+      mode: 'system' | 'manual' | 'direct';
+      manualProxyDisplay: string;
+      manualProxyHasCredentials: boolean;
+      systemProxyDisplay: string | null;
+      systemProxyHasCredentials: boolean;
+      effectiveProxyDisplay: string | null;
+      effectiveProxyHasCredentials: boolean;
+    } | null = null;
+    if (managedOrDesktop) {
+      const effectiveRaw = resolveEffectiveProxyUrl(settings, this.desktopMeta.systemProxyUrl);
+      const sysSan = sanitizeProxyUrlForDisplay(this.desktopMeta.systemProxyUrl);
+      const effSan = sanitizeProxyUrlForDisplay(effectiveRaw);
+      proxy = {
+        mode: sanitizedSettings.proxyMode,
+        manualProxyDisplay: sanitizedSettings.manualProxyDisplay,
+        manualProxyHasCredentials: sanitizedSettings.manualProxyHasCredentials,
+        systemProxyDisplay: sysSan.display,
+        systemProxyHasCredentials: sysSan.hasCredentials,
+        effectiveProxyDisplay: effSan.display,
+        effectiveProxyHasCredentials: effSan.hasCredentials,
+      };
+    }
     return {
-      ...this.desktopMeta,
+      ...publicMeta,
       ffmpegAvailable: detectFfmpegCached(),
-      settings,
-      proxy: {
-        mode: settings.proxyMode,
-        manualProxyUrl: settings.manualProxyUrl,
-        systemProxyUrl: this.desktopMeta.systemProxyUrl,
-        effectiveProxyUrl,
-      },
+      settings: sanitizedSettings,
+      proxy,
     };
   }
   private resolveServiceBackend(raw: Record<string, any>) {
+    // When running in managed/desktop mode, ManagedDaemon is the sole authoritative controller
+    // so start/stop/restart, auto-start, and shutdown always target the same backend.
+    if (this.managedDaemon) {
+      return {
+        mode: 'managed' as const,
+        unit: 'managed',
+        state: async () => this.managedDaemon!.state(),
+        command: (action: 'start' | 'stop' | 'restart') => this.managedDaemon!.command(action),
+      };
+    }
     const unit = webuiSettings(raw).service;
     if (unit) {
       return {
@@ -391,14 +425,6 @@ export class WebUi {
         unit,
         state: async () => ({ mode: 'systemd' as const, unit, ...await serviceState(unit) }),
         command: (action: 'start' | 'stop' | 'restart') => serviceCommand(unit, action),
-      };
-    }
-    if (this.managedDaemon) {
-      return {
-        mode: 'managed' as const,
-        unit: 'managed',
-        state: async () => this.managedDaemon!.state(),
-        command: (action: 'start' | 'stop' | 'restart') => this.managedDaemon!.command(action),
       };
     }
     return null;
@@ -451,6 +477,7 @@ export class WebUi {
         ...(body.manualProxyUrl !== undefined ? { manualProxyUrl: body.manualProxyUrl as string } : {}),
         ...(body.autoStartDaemon !== undefined ? { autoStartDaemon: body.autoStartDaemon as boolean } : {}),
         ...(body.closeToTrayNoticeDismissed !== undefined ? { closeToTrayNoticeDismissed: body.closeToTrayNoticeDismissed as boolean } : {}),
+        preserveCredentials: body.preserveCredentials !== false,
       });
       const afterProxy = resolveEffectiveProxyUrl(next, this.desktopMeta.systemProxyUrl);
       return {
@@ -462,8 +489,9 @@ export class WebUi {
       return this.updateChecker.check(url.searchParams.get('force') === '1' || url.searchParams.get('force') === 'true');
     });
     this.on('POST', '/api/desktop/shutdown', async () => {
+      this.jobs.close();
       if (this.managedDaemon) {
-        await this.managedDaemon.stop();
+        await this.managedDaemon.close();
       }
       if (this.onShutdown) {
         setImmediate(() => this.onShutdown!());
@@ -494,7 +522,8 @@ export class WebUi {
         baseDir,
         typeof raw.appsDirectory === 'string' && raw.appsDirectory.trim() ? raw.appsDirectory.trim() : 'apps',
       );
-      const result = await installAppPackage(body.source.trim(), { appsDir });
+      // Strictly offline-safe static install inside WebUI (ADR-0020): never execute source build scripts.
+      const result = await installAppPackage(body.source.trim(), { appsDir, allowSourceBuild: false });
       this.inspected = undefined;
       return {
         appsDir,
@@ -1365,7 +1394,15 @@ export class WebUi {
     this.on('PUT', '/api/providers', ({ body }) => ({ providers: this.providers.save(body.providers) }));
     this.on('POST', '/api/providers/models', ({ body }) => { return remoteModels(body.provider as ProviderProfile, fetch, this.files.credentials().get).then(models => ({ models })); });
     this.on('GET', '/api/catalog', ({ url }) => catalog(url.searchParams.get('provider') ?? undefined));
-    this.on('POST', '/api/test/model', ({ body }) => { return testModel(body.model, 60_000, this.files.credentials().get, { requireVision: body.requireVision !== false }); });
+    this.on('POST', '/api/test/model', ({ body }) => {
+      const baseCred = this.files.credentials().get;
+      const ephemeralKey = typeof body.apiKey === 'string' && body.apiKey.trim() ? body.apiKey.trim() : undefined;
+      const targetEnv = typeof body.model?.apiKeyEnv === 'string' && body.model.apiKeyEnv.trim() ? body.model.apiKeyEnv.trim() : undefined;
+      const credential = ephemeralKey && targetEnv
+        ? (name: string) => (name === targetEnv ? ephemeralKey : baseCred(name))
+        : baseCred;
+      return testModel(body.model, 60_000, credential, { requireVision: body.requireVision !== false });
+    });
     this.on('POST', '/api/probe/model', ({ body }) => {
       return probeModel(body.model, {
         credential: this.files.credentials().get,
@@ -1821,8 +1858,20 @@ export async function runWebUi(configPath: string, options: RunWebUiOptions = {}
   const settings = webuiSettings(raw);
   const host = options.host ?? settings.host;
   const port = options.port ?? settings.port;
-  const configured = files.credentials().get(settings.tokenEnv);
-  const token = configured || randomBytes(24).toString('base64url');
+
+  let token: string;
+  let configured: string | undefined;
+  if (options.desktop) {
+    // Desktop shell uses its own dedicated per-launch session credential so custom
+    // `webui.tokenEnv` in imported configs cannot desync the shell, and removes it
+    // from `process.env` immediately so child processes never inherit it (ADR-0020).
+    const desktopEnvToken = process.env.QIUYUE_DESKTOP_SESSION_TOKEN?.trim() || process.env.WEBUI_TOKEN?.trim();
+    delete process.env.QIUYUE_DESKTOP_SESSION_TOKEN;
+    token = desktopEnvToken || randomBytes(24).toString('base64url');
+  } else {
+    configured = files.credentials().get(settings.tokenEnv);
+    token = configured || randomBytes(24).toString('base64url');
+  }
 
   let shuttingDown = false;
   let server: Server | undefined;

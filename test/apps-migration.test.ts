@@ -26,8 +26,10 @@ function createTempDir(prefix = 'qiuyue-apps-migration-'): string {
   return mkdtempSync(join(tmpdir(), prefix));
 }
 
-function fileMode(filePath: string): number {
-  return statSync(filePath).mode & 0o777;
+function assertPosixMode(filePath: string, expected: number, message?: string): void {
+  if (process.platform !== 'win32') {
+    assert.equal(statSync(filePath).mode & 0o777, expected, message);
+  }
 }
 
 function readJson(filePath: string): Record<string, any> {
@@ -368,8 +370,8 @@ test('end-to-end offline apps migration converts full legacy config and SQLite s
     assert.equal(existsSync(`${dbPath}.apps-migrate.lock`), false, 'exclusive lock must be released');
     assert.ok(result.configBackup && existsSync(result.configBackup));
     assert.ok(result.databaseBackup && existsSync(result.databaseBackup));
-    assert.equal(fileMode(result.configBackup!), 0o600, 'config backup must be mode 0600');
-    assert.equal(fileMode(result.databaseBackup!), 0o600, 'database backup must be mode 0600');
+    assertPosixMode(result.configBackup!, 0o600, 'config backup must be mode 0600');
+    assertPosixMode(result.databaseBackup!, 0o600, 'database backup must be mode 0600');
 
     // Verify SQLite backup passed integrity check and actually captured WAL state including pre-migration plugin:* keys.
     const backupDb = new DatabaseSync(result.databaseBackup!, { readOnly: true });
@@ -1020,7 +1022,7 @@ test('pure migrateConfigObject, dryRun preview, config.example.json compatibilit
     assert.equal(real.migrated, true);
     assert.equal(real.databaseBackup, undefined);
     assert.ok(real.configBackup && existsSync(real.configBackup));
-    assert.equal(fileMode(real.configBackup!), 0o600);
+    assertPosixMode(real.configBackup!, 0o600);
     assert.equal((readJson(configPath).apps as Record<string, any>).bili_main.app, 'bilibili');
     assert.equal(existsSync(`${configPath}.apps-migrate.lock`), false);
   } finally {
@@ -1085,7 +1087,7 @@ test('orphaned adapter companion switches, SQLite-only remaining plugin:* migrat
     assert.equal(result.migrated, true);
     assert.equal(result.configBackup, undefined, 'untouched config.json needs no config backup');
     assert.ok(result.databaseBackup && existsSync(result.databaseBackup));
-    assert.equal(fileMode(result.databaseBackup!), 0o600);
+    assertPosixMode(result.databaseBackup!, 0o600);
     assert.equal(readFileSync(configPath, 'utf8'), configText);
 
     // Backup MUST contain the rows that lived in WAL prior to migration!
