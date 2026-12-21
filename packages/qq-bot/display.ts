@@ -26,8 +26,10 @@ function projectQqBotEvent(
   event: AppEvent,
   apiBaseUrl?: string,
   getBotIds?: () => readonly string[],
+  accountId?: string,
 ): AppEventDisplayProjection | undefined {
   if (event.source?.platform !== 'qqbot') return undefined;
+  if (accountId && event.source.accountId && event.source.accountId !== accountId) return undefined;
   const payload = event.payload as { t?: string; d?: any } | null;
   const data = payload?.d;
   const sender = event.source.actorName ?? event.source.actor;
@@ -149,11 +151,12 @@ export function createQqBotDisplayProjector(
   instanceId: string,
   apiBaseUrl?: string,
   getBotIds?: () => readonly string[],
+  accountId?: string,
 ): AppDisplayProjector {
   const prefix = `${instanceId}__`;
   return {
     platform: 'qqbot',
-    event: event => projectQqBotEvent(event, apiBaseUrl, getBotIds),
+    event: event => projectQqBotEvent(event, apiBaseUrl, getBotIds, accountId),
     projectAction(action, imageUrl) {
       if (!action.kind.startsWith(prefix)) return undefined;
       const operation = action.kind.slice(prefix.length);

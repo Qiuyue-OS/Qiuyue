@@ -129,7 +129,7 @@ export class QqBotGatewayClient {
     this.initialHeartbeatTimer.unref?.();
   }
 
-  private scheduleReconnect() {
+  private scheduleReconnect(onReady?: () => void, onFail?: (error: Error) => void) {
     if (this.closed || this.lifetimeSignal?.aborted) return;
     this.clearReconnect();
     const baseDelay = Math.max(10, this.options.reconnectBaseDelayMs ?? 1000);
@@ -138,7 +138,7 @@ export class QqBotGatewayClient {
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = undefined;
       if (this.closed || this.lifetimeSignal?.aborted) return;
-      void this.openSocket();
+      void this.openSocket(onReady, onFail);
     }, delayMs);
     this.reconnectTimer.unref?.();
   }
@@ -205,38 +205,92 @@ export class QqBotGatewayClient {
     }, handshakeTimeoutMs);
     this.handshakeTimer.unref?.();
 
-    const invokeDispatch = (eventName: string, data: any, candidateSeq: number | null, eventId?: string) => {
-      try {
-        const result = this.options.onDispatch(eventName, data, candidateSeq, eventId);
-        if (result && typeof (result as PromiseLike<void>).then === 'function') {
-          void Promise.resolve(result).then(
-            () => {
-              if (candidateSeq !== null && (this.seq === null || candidateSeq > this.seq)) {
-                this.seq = candidateSeq;
-              }
-            },
-            error => {
-              this.options.onLog?.(
-                'error',
-                `QQ Bot gateway dispatch failed for ${eventName}: ${error instanceof Error ? error.message : String(error)}`,
-              );
-            },
-          );
-          return;
+    let socketAborted = false;
+    let dispatchChain: Promise<void> = Promise.resolve();
+    let pendingAsyncDispatches = 0;
+
+    const abortForDispatchFailure = (eventName: string, error: unknown) => {
+      if (socketAborted) return;
+      socketAborted = true;
+      const err = error instanceof Error ? error : new Error(String(error));
+      this.options.onLog?.(
+        'error',
+        `QQ Bot gateway dispatch failed for ${eventName}: ${err.message}; reconnecting to resume from seq ${this.seq ?? 'null'}.`,
+      );
+      if (this.socket === ws) {
+        this.clearHeartbeat();
+        this.clearHandshakeTimer();
+        this.socket = undefined;
+        this.options.onStateChange?.(false);
+        try {
+          ws.close(4000, 'Dispatch failed');
+        } catch {
+          /* ignore */
         }
-        if (candidateSeq !== null && (this.seq === null || candidateSeq > this.seq)) {
-          this.seq = candidateSeq;
+        if (!this.readyResolved) {
+          onFail?.(err);
+        } else {
+          this.scheduleReconnect();
         }
-      } catch (error) {
-        this.options.onLog?.(
-          'error',
-          `QQ Bot gateway dispatch failed for ${eventName}: ${error instanceof Error ? error.message : String(error)}`,
-        );
       }
     };
 
+    const advanceSeqIfActive = (candidateSeq: number | null) => {
+      if (socketAborted || this.socket !== ws || this.closed) return;
+      if (candidateSeq !== null && (this.seq === null || candidateSeq > this.seq)) {
+        this.seq = candidateSeq;
+      }
+    };
+
+    const invokeDispatch = (eventName: string, data: any, candidateSeq: number | null, eventId?: string) => {
+      if (socketAborted || this.socket !== ws || this.closed) return;
+
+      const runOne = () => {
+        if (socketAborted || this.socket !== ws || this.closed) return;
+        try {
+          const result = this.options.onDispatch(eventName, data, candidateSeq, eventId);
+          if (result && typeof (result as PromiseLike<void>).then === 'function') {
+            pendingAsyncDispatches++;
+            const p = Promise.resolve(result).then(
+              () => {
+                advanceSeqIfActive(candidateSeq);
+              },
+              error => {
+                abortForDispatchFailure(eventName, error);
+              },
+            ).finally(() => {
+              pendingAsyncDispatches--;
+            });
+            dispatchChain = p;
+            return;
+          }
+          advanceSeqIfActive(candidateSeq);
+        } catch (error) {
+          abortForDispatchFailure(eventName, error);
+        }
+      };
+
+      if (pendingAsyncDispatches > 0) {
+        pendingAsyncDispatches++;
+        dispatchChain = dispatchChain.then(async () => {
+          if (socketAborted || this.socket !== ws || this.closed) return;
+          try {
+            await this.options.onDispatch(eventName, data, candidateSeq, eventId);
+            advanceSeqIfActive(candidateSeq);
+          } catch (error) {
+            abortForDispatchFailure(eventName, error);
+          }
+        }).finally(() => {
+          pendingAsyncDispatches--;
+        });
+        return;
+      }
+
+      runOne();
+    };
+
     const handleFrame = (raw: string) => {
-      if (this.socket !== ws || this.closed) return;
+      if (socketAborted || this.socket !== ws || this.closed) return;
       let payload: GatewayPayload;
       try {
         payload = JSON.parse(raw) as GatewayPayload;
@@ -401,12 +455,12 @@ export class QqBotGatewayClient {
           return;
         }
         this.options.tokenManager.invalidate();
-        if (!this.readyResolved) {
-          onFail?.(new Error('QQ Bot gateway authentication failed (code 4004) before READY.'));
-          return;
-        }
         this.options.onLog?.('warn', `QQ Bot gateway auth failed (code 4004, attempt ${this.consecutiveAuthFailures}/${MAX_CONSECUTIVE_AUTH_FAILURES}); refreshing token and reconnecting.`);
-        this.scheduleReconnect();
+        if (!this.readyResolved) {
+          this.scheduleReconnect(onReady, onFail);
+        } else {
+          this.scheduleReconnect();
+        }
         return;
       }
 

@@ -165,7 +165,7 @@ export const QQ_BOT_MANIFEST: AppManifest = {
   },
 };
 
-const MAX_TRACKED_MSG_SEQS = 200;
+const MAX_TRACKED_MSG_SEQS = 1000;
 const MAX_TRACKED_PASSIVE_CONVERSATIONS = 200;
 
 interface PassiveRecord {
@@ -174,9 +174,14 @@ interface PassiveRecord {
   eventId?: string;
 }
 
+interface MsgSeqRecord {
+  seq: number;
+  expiresAt: number;
+}
+
 interface PassiveState {
   conversations: Record<string, PassiveRecord>;
-  msgSeq: Record<string, number>;
+  msgSeq: Record<string, MsgSeqRecord>;
 }
 
 function parseTimestampMs(raw: unknown, fallback: number): number {
@@ -228,7 +233,7 @@ function messageMentionsBot(data: any, botIds: readonly string[]): boolean {
   const idSet = new Set(botIds.filter(Boolean));
   return data.mentions.some((m: any) => {
     if (!m || typeof m !== 'object') return false;
-    if (m.bot === true) return true;
+    if (typeof m.is_you === 'boolean') return m.is_you;
     const candidateIds = [m.id, m.user_openid, m.member_openid, m.union_openid]
       .filter((v): v is string => typeof v === 'string' && v.length > 0);
     return candidateIds.some(id => idSet.has(id));
@@ -344,13 +349,28 @@ export function createQqBotApp(deps?: QqBotAppDeps): AppDefinition {
             const raw = ctx.storage.get<unknown>(PASSIVE_STORAGE_KEY);
             if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
               const obj = raw as Record<string, unknown>;
+              const normalizedSeq: Record<string, MsgSeqRecord> = {};
+              if (obj.msgSeq && typeof obj.msgSeq === 'object' && !Array.isArray(obj.msgSeq)) {
+                const defaultExpiry = now() + passiveWindowMs;
+                for (const [key, val] of Object.entries(obj.msgSeq as Record<string, unknown>)) {
+                  if (typeof val === 'number' && Number.isSafeInteger(val) && val > 0) {
+                    normalizedSeq[key] = { seq: val, expiresAt: defaultExpiry };
+                  } else if (val && typeof val === 'object' && !Array.isArray(val)) {
+                    const rec = val as Record<string, unknown>;
+                    if (typeof rec.seq === 'number' && Number.isSafeInteger(rec.seq) && rec.seq > 0) {
+                      const expiresAt = typeof rec.expiresAt === 'number' && Number.isFinite(rec.expiresAt)
+                        ? rec.expiresAt
+                        : defaultExpiry;
+                      normalizedSeq[key] = { seq: rec.seq, expiresAt };
+                    }
+                  }
+                }
+              }
               return {
                 conversations: obj.conversations && typeof obj.conversations === 'object' && !Array.isArray(obj.conversations)
                   ? { ...(obj.conversations as Record<string, PassiveRecord>) }
                   : {},
-                msgSeq: obj.msgSeq && typeof obj.msgSeq === 'object' && !Array.isArray(obj.msgSeq)
-                  ? { ...(obj.msgSeq as Record<string, number>) }
-                  : {},
+                msgSeq: normalizedSeq,
               };
             }
           } catch {
@@ -372,20 +392,22 @@ export function createQqBotApp(deps?: QqBotAppDeps): AppDefinition {
           }
         }
 
-        // Protect msg_seq entries tied to active (unexpired) passive windows from eviction.
-        const protectedMsgIds = new Set<string>();
+        // Prune expired msg_seq entries first; never silently evict unexpired replyable msg_id counters.
+        const activeConversationMsgIds = new Set<string>();
         for (const rec of Object.values(passiveState.conversations)) {
           if (rec?.msgId && currentNow - rec.at <= passiveWindowMs) {
-            protectedMsgIds.add(rec.msgId);
+            activeConversationMsgIds.add(rec.msgId);
           }
         }
-        const seqKeys = Object.keys(passiveState.msgSeq);
-        if (seqKeys.length > MAX_TRACKED_MSG_SEQS) {
-          const evictable = seqKeys.filter(key => !protectedMsgIds.has(key));
-          const toEvict = Math.min(evictable.length, seqKeys.length - MAX_TRACKED_MSG_SEQS);
-          for (const key of evictable.slice(0, toEvict)) {
+        for (const [key, rec] of Object.entries(passiveState.msgSeq)) {
+          if (rec.expiresAt < currentNow && !activeConversationMsgIds.has(key)) {
             delete passiveState.msgSeq[key];
           }
+        }
+        if (throwOnError && Object.keys(passiveState.msgSeq).length > MAX_TRACKED_MSG_SEQS) {
+          throw new ActionNotDispatchedError(
+            `Active QQ Bot passive msg_seq tracking capacity (${MAX_TRACKED_MSG_SEQS}) exceeded; retry after older passive windows expire.`,
+          );
         }
 
         try {
@@ -410,7 +432,8 @@ export function createQqBotApp(deps?: QqBotAppDeps): AppDefinition {
       };
 
       const reserveMsgSeq = (msgId: string, explicitSeq?: unknown): number => {
-        const prev = passiveState.msgSeq[msgId] ?? 0;
+        const existing = passiveState.msgSeq[msgId];
+        const prev = existing?.seq ?? 0;
         let next: number;
         if (explicitSeq !== undefined) {
           if (typeof explicitSeq !== 'number' || !Number.isSafeInteger(explicitSeq) || explicitSeq < 1) {
@@ -425,12 +448,13 @@ export function createQqBotApp(deps?: QqBotAppDeps): AppDefinition {
         } else {
           next = prev + 1;
         }
-        passiveState.msgSeq[msgId] = next;
+        const expiresAt = Math.max(existing?.expiresAt ?? 0, now() + passiveWindowMs);
+        passiveState.msgSeq[msgId] = { seq: next, expiresAt };
         try {
           persistPassiveState(true);
         } catch (error) {
-          if (prev === 0) delete passiveState.msgSeq[msgId];
-          else passiveState.msgSeq[msgId] = prev;
+          if (!existing) delete passiveState.msgSeq[msgId];
+          else passiveState.msgSeq[msgId] = existing;
           throw error;
         }
         return next;
@@ -467,6 +491,11 @@ export function createQqBotApp(deps?: QqBotAppDeps): AppDefinition {
         if (operation === 'sendDirectMessage' || operation === 'recallDirectMessage') {
           return typeof args.guild_id === 'string' && args.guild_id
             ? { type: 'private', id: `dms:${args.guild_id}` }
+            : undefined;
+        }
+        if (operation === 'createGuildAnnounce') {
+          return typeof args.channel_id === 'string' && args.channel_id
+            ? { type: 'channel', id: args.channel_id }
             : undefined;
         }
         if (pathParams.includes('channel_id')) {
@@ -765,7 +794,7 @@ export function createQqBotApp(deps?: QqBotAppDeps): AppDefinition {
           const detail = [buttonId && `button=${buttonId}`, buttonData && `data=${buttonData.slice(0, 120)}`].filter(Boolean).join(' ');
           ctx.publish({
             key: `qqbot:${accountId}:interaction:${interactionId}`,
-            kind: 'interaction',
+            kind: 'notice:interaction',
             at,
             text: `Interaction ${interactionId}${detail ? ` (${detail})` : ''}`,
             payload: { t: eventName, d: data, ...(eventId ? { id: eventId } : {}) },
@@ -782,7 +811,10 @@ export function createQqBotApp(deps?: QqBotAppDeps): AppDefinition {
         if (eventName === 'GUILD_CREATE' || eventName === 'GUILD_UPDATE' || eventName === 'GUILD_DELETE') {
           const guildId = typeof data?.id === 'string' ? data.id : '';
           if (!guildId || !guildAllowed(guildId)) return;
-          const at = parseTimestampMs(data?.joined_at ?? data?.timestamp, now());
+          const at = parseTimestampMs(
+            eventName === 'GUILD_CREATE' ? (data?.timestamp ?? data?.joined_at) : data?.timestamp,
+            now(),
+          );
           ctx.publish({
             key: `qqbot:${accountId}:guild:${guildId}:${eventName}:${eventId ?? seq ?? at}`,
             kind: `notice:${eventName.toLowerCase()}`,
@@ -819,7 +851,10 @@ export function createQqBotApp(deps?: QqBotAppDeps): AppDefinition {
           const guildId = typeof data?.guild_id === 'string' ? data.guild_id : '';
           const userId = typeof data?.user?.id === 'string' ? data.user.id : '';
           if (!guildId || !guildAllowed(guildId)) return;
-          const at = parseTimestampMs(data?.joined_at ?? data?.timestamp, now());
+          const at = parseTimestampMs(
+            eventName === 'GUILD_MEMBER_ADD' ? (data?.timestamp ?? data?.joined_at) : data?.timestamp,
+            now(),
+          );
           const label = typeof data?.nick === 'string' && data.nick.trim()
             ? data.nick.trim()
             : typeof data?.user?.username === 'string' && data.user.username.trim()
@@ -867,7 +902,9 @@ export function createQqBotApp(deps?: QqBotAppDeps): AppDefinition {
           }
           assertNoConflictingDestinationFields(spec, args);
 
-          // Two-step media_ref send: validate upload permission AND passive/proactive eligibility BEFORE uploading bytes.
+          // Two-step media_ref send: validate upload permission, decode media, AND pin/reserve passive reply
+          // context (msg_id + msg_seq) ONCE BEFORE issuing any external upload so invalid sequences never
+          // transfer bytes and concurrent incoming messages cannot shift the reply target mid-flight.
           if (spec.groupOrC2CMessage && args.media_ref !== undefined && args.media === undefined) {
             const uploadOp = spec.groupOrC2CMessage === 'group' ? 'uploadGroupMedia' : 'uploadC2CMedia';
             if (!permitsOperation(ctx.permissions, uploadOp)) {
@@ -875,8 +912,6 @@ export function createQqBotApp(deps?: QqBotAppDeps): AppDefinition {
                 `Operation "${operation}" with media_ref requires "${uploadOp}" permission, which is not enabled.`,
               );
             }
-            // Dry-check passive/proactive eligibility before uploading any media bytes (do not reserve msg_seq yet).
-            preparePassiveAndProactive(operation, args, { reserveSeq: false });
             const targetKey = spec.groupOrC2CMessage === 'group' ? 'group_openid' : 'openid';
             const uploadArgs = client.buildMediaRefUploadArgs(
               spec.groupOrC2CMessage,
@@ -884,6 +919,11 @@ export function createQqBotApp(deps?: QqBotAppDeps): AppDefinition {
               args.media_ref,
               args.media_file_type,
             );
+            const sendBaseArgs: Record<string, unknown> = { ...args };
+            delete sendBaseArgs.media_ref;
+            delete sendBaseArgs.media_file_type;
+            const pinnedSendArgs = preparePassiveAndProactive(operation, sendBaseArgs, { reserveSeq: true });
+
             const uploaded = await client.call(uploadOp, uploadArgs, signal);
             const fileInfo = typeof uploaded?.file_info === 'string' && uploaded.file_info.trim()
               ? uploaded.file_info.trim()
@@ -895,11 +935,7 @@ export function createQqBotApp(deps?: QqBotAppDeps): AppDefinition {
                 'unknown',
               );
             }
-            const nextArgs: Record<string, unknown> = { ...args, msg_type: 7, media: { file_info: fileInfo } };
-            delete nextArgs.media_ref;
-            delete nextArgs.media_file_type;
-            const prepared = preparePassiveAndProactive(operation, nextArgs, { reserveSeq: true });
-            return client.call(operation, prepared, signal);
+            return client.call(operation, { ...pinnedSendArgs, msg_type: 7, media: { file_info: fileInfo } }, signal);
           }
 
           const prepared = preparePassiveAndProactive(operation, args, { reserveSeq: true });
@@ -1095,8 +1131,11 @@ export function createQqBotApp(deps?: QqBotAppDeps): AppDefinition {
           const mediaRef = typeof args.mediaRef === 'string' && args.mediaRef.trim() ? args.mediaRef.trim() : undefined;
           if (!mediaRef) throw new ActionNotDispatchedError('messaging.sendVoice requires a non-empty mediaRef.');
 
-          // Check passive/proactive eligibility BEFORE resolving, transcoding, or uploading bytes.
-          preparePassiveAndProactive(target.operation, target.targetFields, { reserveSeq: false });
+          // Pin reply context and verify passive/proactive eligibility ONCE before transcoding or uploading bytes.
+          const pinnedPassive = preparePassiveAndProactive(target.operation, target.targetFields, { reserveSeq: false });
+          const pinnedMsgId = typeof pinnedPassive.msg_id === 'string' && pinnedPassive.msg_id.trim()
+            ? pinnedPassive.msg_id.trim()
+            : undefined;
 
           const resolved = capCall.resolveMedia(mediaRef);
           const { fileType, media } = await client.prepareVoiceUpload(resolved, capCall.signal);
@@ -1119,6 +1158,7 @@ export function createQqBotApp(deps?: QqBotAppDeps): AppDefinition {
           const caption = typeof args.caption === 'string' && args.caption.trim() ? args.caption.trim() : undefined;
           return capCall.dispatch(target.operation, {
             ...target.targetFields,
+            ...(pinnedMsgId ? { msg_id: pinnedMsgId } : {}),
             msg_type: 7,
             media: { file_info: fileInfo },
             ...(caption ? { content: caption } : {}),
@@ -1126,8 +1166,8 @@ export function createQqBotApp(deps?: QqBotAppDeps): AppDefinition {
         },
       });
 
-      ctx.display(createQqBotDisplayProjector(ctx.instanceId, apiBaseUrl, getBotIds));
-      ctx.recordFormatter(createQqBotChatRecordFormatter(apiBaseUrl, getBotIds));
+      ctx.display(createQqBotDisplayProjector(ctx.instanceId, apiBaseUrl, getBotIds, accountId));
+      ctx.recordFormatter(createQqBotChatRecordFormatter(apiBaseUrl, getBotIds, accountId));
 
       // Inbound image perception (aligned 1-to-1 with record.ts via extractQqBotAttachments)
       ctx.images(event => {

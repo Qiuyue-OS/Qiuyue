@@ -577,7 +577,7 @@ For `traits.reload: "hot"` apps:
 
 A configuration that already uses `apps` needs no migration, but two changes to where apps live need a step before the new build starts. `loadConfig()` stops on any instance whose app is neither built in nor installed, including a disabled one, and the error names the command below.
 
-**Chat apps are packages (and SnowLuma is now an external third-party app).** `discord`, `telegram`, and `qq-bot` ship under `packages/` and are installed with `npm run app:install -- <id>`. `snowluma` is no longer included in the main repository ([ADR-0035](adr/0035-remove-snowluma-and-add-official-qq-bot.md)); operators continuing to use SnowLuma build the standalone third-party `qiuyue-app-snowluma` repository per its README (`npm ci && npm run sync && npm run build`) and install its prepared `dist/` bundle via `apps install /path/to/qiuyue-app-snowluma/dist`, while official QQ Bot deployments use `npm run app:install -- qq-bot`:
+**Chat apps are packages (and SnowLuma is now an external third-party app).** `discord`, `telegram`, and `qq-bot` ship under `packages/` and are installed with `npm run app:install -- <id>`. `snowluma` is no longer included in the main repository ([ADR-0035](adr/0035-remove-snowluma-and-add-official-qq-bot.md)); operators continuing to use SnowLuma build the standalone third-party `qiuyue-app-snowluma` repository per its README (`npm install && npm run sync && npm run build`) and install its prepared `dist/` bundle via `apps install /path/to/qiuyue-app-snowluma/dist`, while official QQ Bot deployments use `npm run app:install -- qq-bot`:
 
 ```sh
 npm ci
@@ -612,7 +612,7 @@ npm ci
 # Install whichever first-party chat platform package(s) your legacy config uses into apps/ (or pass --dir <appsDirectory>):
 npm run app:install -- discord telegram
 # If migrating a legacy SnowLuma configuration, first build standalone qiuyue-app-snowluma
-# (`npm ci && npm run sync && npm run build` inside that repo), then install its built dist/:
+# (`npm install && npm run sync && npm run build` inside that repo), then install its built dist/:
 # npm run dev -- apps install /path/to/qiuyue-app-snowluma/dist
 npm run dev -- apps migrate --dry-run --config config.json   # Preview conversion & validate without writing
 npm run dev -- apps migrate --config config.json             # Perform offline migration with backups

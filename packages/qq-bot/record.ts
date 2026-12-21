@@ -277,9 +277,11 @@ class QqBotChatRecordSession implements ChatRecordSession {
 export function createQqBotChatRecordFormatter(
   apiBaseUrl?: string,
   getBotIds?: () => readonly string[],
+  accountId?: string,
 ): ChatRecordFormatter {
   return {
     platform: 'qqbot',
+    ...(accountId ? { matches: identity => identity.accountId === accountId } : {}),
     create(ctx: ChatRecordContext) {
       return new QqBotChatRecordSession(ctx, apiBaseUrl, getBotIds);
     },

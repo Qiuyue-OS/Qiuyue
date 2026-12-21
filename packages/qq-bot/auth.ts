@@ -202,8 +202,13 @@ export class QqBotTokenManager {
       const message = typeof body?.message === 'string'
         ? this.redactSecrets(body.message).slice(0, 400)
         : `QQ Bot token exchange failed with HTTP ${response.status}.`;
+      const safeCode = typeof body?.code === 'number' && Number.isFinite(body.code)
+        ? body.code
+        : typeof body?.code === 'string' && body.code.trim()
+          ? this.redactSecrets(body.code.trim()).slice(0, 128)
+          : undefined;
       throw new NativeApiError(
-        { status: response.status, ...(typeof body?.code === 'number' || typeof body?.code === 'string' ? { code: body.code } : {}), message },
+        { status: response.status, ...(safeCode !== undefined ? { code: safeCode } : {}), message },
         message,
         'failed',
       );
