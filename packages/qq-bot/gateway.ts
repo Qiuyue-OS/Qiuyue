@@ -1,7 +1,13 @@
 import type { QqBotTokenManager } from './auth.js';
 
-const FATAL_CLOSE_CODES = new Set([4004, 4010, 4011, 4012, 4013, 4014, 4914, 4915]);
-const RESET_SESSION_CLOSE_CODES = new Set([1000, 1001, 4003, 4005, 4007, 4009]);
+// Tencent Gateway v2 close-code policy:
+// - Fatal (stop reconnecting): invalid shard/sharding/version/intents, bot offline/banned.
+// - 4004 (auth failed): refresh OAuth2 token & re-identify with bounded retries (fatal for fixed static/bot secrets or repeated failures).
+// - Reset session (re-identify with Op 2): 1000/1001/4003/4004/4005/4006 (invalid session)/4007 (invalid seq).
+// - Resumable (try Op 6 RESUME first): 4009 (session timed out), 4008, 1006, 4000, etc.
+const FATAL_CLOSE_CODES = new Set([4010, 4011, 4012, 4013, 4014, 4914, 4915]);
+const RESET_SESSION_CLOSE_CODES = new Set([1000, 1001, 4003, 4004, 4005, 4006, 4007]);
+const MAX_CONSECUTIVE_AUTH_FAILURES = 3;
 
 export function validateQqBotGatewayUrl(raw: string): string {
   let parsed: URL;
@@ -20,8 +26,10 @@ export interface QqBotGatewayOptions {
   readonly resolveGatewayUrl: (signal?: AbortSignal) => Promise<string>;
   readonly tokenManager: QqBotTokenManager;
   readonly intents: number;
-  readonly onDispatch: (eventName: string, data: any, seq: number | null, eventId?: string) => void;
+  readonly onDispatch: (eventName: string, data: any, seq: number | null, eventId?: string) => void | Promise<void>;
   readonly onReconnect?: (resumed: boolean) => void;
+  readonly onStateChange?: (connected: boolean) => void;
+  readonly onFatalClose?: (code: number, message: string) => void;
   readonly onLog?: (level: 'info' | 'warn' | 'error', message: string) => void;
   readonly WebSocketImpl?: typeof WebSocket;
   readonly connectTimeoutMs?: number;
@@ -40,17 +48,26 @@ export class QqBotGatewayClient {
   private socket?: WebSocket;
   private heartbeatTimer?: ReturnType<typeof setInterval>;
   private initialHeartbeatTimer?: ReturnType<typeof setTimeout>;
+  private handshakeTimer?: ReturnType<typeof setTimeout>;
   private reconnectTimer?: ReturnType<typeof setTimeout>;
   private seq: number | null = null;
   private sessionId?: string;
   private awaitingAck = false;
   private closed = false;
   private reconnectAttempt = 0;
+  private consecutiveAuthFailures = 0;
   private readyResolved = false;
   private lifetimeSignal?: AbortSignal;
   private abortHandler?: () => void;
 
   constructor(private readonly options: QqBotGatewayOptions) {}
+
+  private clearHandshakeTimer() {
+    if (this.handshakeTimer) {
+      clearTimeout(this.handshakeTimer);
+      this.handshakeTimer = undefined;
+    }
+  }
 
   private clearHeartbeat() {
     if (this.initialHeartbeatTimer) {
@@ -132,6 +149,7 @@ export class QqBotGatewayClient {
       return;
     }
     this.clearHeartbeat();
+    this.clearHandshakeTimer();
 
     let url: string;
     let authToken: string;
@@ -165,6 +183,58 @@ export class QqBotGatewayClient {
     }
     this.socket = ws;
 
+    const handshakeTimeoutMs = Math.max(100, this.options.connectTimeoutMs ?? 20_000);
+    this.handshakeTimer = setTimeout(() => {
+      if (this.socket !== ws || this.closed) return;
+      this.handshakeTimer = undefined;
+      this.clearHeartbeat();
+      this.socket = undefined;
+      this.options.onStateChange?.(false);
+      try {
+        ws.close(4000, 'Handshake timeout');
+      } catch {
+        /* ignore */
+      }
+      const message = `QQ Bot gateway handshake timed out after ${handshakeTimeoutMs}ms before READY/RESUMED.`;
+      if (!this.readyResolved) {
+        onFail?.(new Error(message));
+      } else {
+        this.options.onLog?.('warn', `${message} Scheduling reconnect.`);
+        this.scheduleReconnect();
+      }
+    }, handshakeTimeoutMs);
+    this.handshakeTimer.unref?.();
+
+    const invokeDispatch = (eventName: string, data: any, candidateSeq: number | null, eventId?: string) => {
+      try {
+        const result = this.options.onDispatch(eventName, data, candidateSeq, eventId);
+        if (result && typeof (result as PromiseLike<void>).then === 'function') {
+          void Promise.resolve(result).then(
+            () => {
+              if (candidateSeq !== null && (this.seq === null || candidateSeq > this.seq)) {
+                this.seq = candidateSeq;
+              }
+            },
+            error => {
+              this.options.onLog?.(
+                'error',
+                `QQ Bot gateway dispatch failed for ${eventName}: ${error instanceof Error ? error.message : String(error)}`,
+              );
+            },
+          );
+          return;
+        }
+        if (candidateSeq !== null && (this.seq === null || candidateSeq > this.seq)) {
+          this.seq = candidateSeq;
+        }
+      } catch (error) {
+        this.options.onLog?.(
+          'error',
+          `QQ Bot gateway dispatch failed for ${eventName}: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+    };
+
     const handleFrame = (raw: string) => {
       if (this.socket !== ws || this.closed) return;
       let payload: GatewayPayload;
@@ -174,11 +244,12 @@ export class QqBotGatewayClient {
         return;
       }
 
-      if (typeof payload.s === 'number') this.seq = payload.s;
+      const frameSeq = typeof payload.s === 'number' ? payload.s : null;
 
       switch (payload.op) {
         case 10: {
           // HELLO
+          if (frameSeq !== null) this.seq = frameSeq;
           const interval = Number(payload.d?.heartbeat_interval);
           if (Number.isFinite(interval) && interval > 0) this.startHeartbeat(interval);
           if (this.sessionId && this.seq !== null) {
@@ -205,17 +276,20 @@ export class QqBotGatewayClient {
         }
         case 1: {
           // HEARTBEAT request
+          if (frameSeq !== null) this.seq = frameSeq;
           this.sendPayload({ op: 1, d: this.seq });
           break;
         }
         case 11: {
           // HEARTBEAT_ACK
+          if (frameSeq !== null) this.seq = frameSeq;
           this.awaitingAck = false;
           break;
         }
         case 7: {
           // RECONNECT
           this.clearHeartbeat();
+          this.clearHandshakeTimer();
           try {
             ws.close(4000, 'Server requested reconnect');
           } catch {
@@ -231,6 +305,7 @@ export class QqBotGatewayClient {
             this.seq = null;
           }
           this.clearHeartbeat();
+          this.clearHandshakeTimer();
           try {
             ws.close(4000, 'Invalid session');
           } catch {
@@ -241,26 +316,38 @@ export class QqBotGatewayClient {
         case 0: {
           // DISPATCH
           const eventName = typeof payload.t === 'string' ? payload.t : '';
-          if (!eventName) break;
+          if (!eventName) {
+            if (frameSeq !== null) this.seq = frameSeq;
+            break;
+          }
           if (eventName === 'READY') {
+            this.clearHandshakeTimer();
             this.sessionId = typeof payload.d?.session_id === 'string' ? payload.d.session_id : undefined;
+            if (frameSeq !== null) this.seq = frameSeq;
             const wasReady = this.readyResolved;
             this.readyResolved = true;
             this.reconnectAttempt = 0;
+            this.consecutiveAuthFailures = 0;
+            this.options.onStateChange?.(true);
             onReady?.();
             if (wasReady) this.options.onReconnect?.(false);
-            this.options.onDispatch(eventName, payload.d, this.seq, payload.id);
+            invokeDispatch(eventName, payload.d, frameSeq, payload.id);
             break;
           }
           if (eventName === 'RESUMED') {
+            this.clearHandshakeTimer();
+            if (frameSeq !== null) this.seq = frameSeq;
             this.reconnectAttempt = 0;
+            this.consecutiveAuthFailures = 0;
+            this.options.onStateChange?.(true);
             this.options.onReconnect?.(true);
             break;
           }
-          this.options.onDispatch(eventName, payload.d, this.seq, payload.id);
+          invokeDispatch(eventName, payload.d, frameSeq, payload.id);
           break;
         }
         default:
+          if (frameSeq !== null) this.seq = frameSeq;
           break;
       }
     };
@@ -278,6 +365,7 @@ export class QqBotGatewayClient {
     ws.addEventListener('error', () => {
       if (this.socket !== ws || this.closed) return;
       if (!this.readyResolved) {
+        this.clearHandshakeTimer();
         onFail?.(new Error('QQ Bot gateway WebSocket error before READY.'));
       }
     });
@@ -286,21 +374,45 @@ export class QqBotGatewayClient {
       if (this.socket !== ws) return;
       this.socket = undefined;
       this.clearHeartbeat();
+      this.clearHandshakeTimer();
+      this.options.onStateChange?.(false);
       if (this.closed || this.lifetimeSignal?.aborted) return;
       const code = Number(event?.code ?? 1006);
+
       if (FATAL_CLOSE_CODES.has(code)) {
         this.closed = true;
         const message = `QQ Bot gateway closed with fatal code ${code} (check AppID, AppSecret, and granted intents).`;
         this.options.onLog?.('error', message);
+        this.options.onFatalClose?.(code, message);
         if (!this.readyResolved) onFail?.(new Error(message));
         return;
       }
+
+      if (code === 4004) {
+        this.sessionId = undefined;
+        this.seq = null;
+        this.consecutiveAuthFailures++;
+        if (!this.options.tokenManager.supportsRefresh || this.consecutiveAuthFailures > MAX_CONSECUTIVE_AUTH_FAILURES) {
+          this.closed = true;
+          const message = `QQ Bot gateway authentication failed (code 4004) after ${this.consecutiveAuthFailures} attempt(s); stopping reconnect.`;
+          this.options.onLog?.('error', message);
+          this.options.onFatalClose?.(code, message);
+          if (!this.readyResolved) onFail?.(new Error(message));
+          return;
+        }
+        this.options.tokenManager.invalidate();
+        if (!this.readyResolved) {
+          onFail?.(new Error('QQ Bot gateway authentication failed (code 4004) before READY.'));
+          return;
+        }
+        this.options.onLog?.('warn', `QQ Bot gateway auth failed (code 4004, attempt ${this.consecutiveAuthFailures}/${MAX_CONSECUTIVE_AUTH_FAILURES}); refreshing token and reconnecting.`);
+        this.scheduleReconnect();
+        return;
+      }
+
       if (RESET_SESSION_CLOSE_CODES.has(code)) {
         this.sessionId = undefined;
         this.seq = null;
-      }
-      if (code === 4004) {
-        this.options.tokenManager.invalidate();
       }
       if (!this.readyResolved) {
         onFail?.(new Error(`QQ Bot gateway closed before READY (code ${code}).`));
@@ -349,7 +461,9 @@ export class QqBotGatewayClient {
     if (this.closed) return;
     this.closed = true;
     this.clearHeartbeat();
+    this.clearHandshakeTimer();
     this.clearReconnect();
+    this.options.onStateChange?.(false);
     if (this.lifetimeSignal && this.abortHandler) {
       this.lifetimeSignal.removeEventListener('abort', this.abortHandler);
       this.abortHandler = undefined;

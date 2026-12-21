@@ -579,7 +579,7 @@ npm start -- apps reload all --config config.json
 
 已经使用 `apps` 的配置无需迁移，但应用的存放位置有两处变化，启动新构建前需要先处理。`loadConfig()` 遇到既非内置、也未安装的应用实例会直接停止（实例已禁用也一样），报错中会给出下面的命令。
 
-**聊天应用改为应用包（且 SnowLuma 已剥离为独立第三方应用）。** `discord`、`telegram` 与 `qq-bot` 位于 `packages/` 下，通过 `npm run app:install -- <id>` 安装；`snowluma` 不再包含于主仓库中（[ADR-0035](adr/0035-remove-snowluma-and-add-official-qq-bot.md)），仍需使用 SnowLuma 的用户可通过 `apps install <路径或 Git 地址>` 安装独立的第三方 `qiuyue-app-snowluma` 仓库，接入腾讯官方 QQ 机器人则使用 `npm run app:install -- qq-bot`：
+**聊天应用改为应用包（且 SnowLuma 已剥离为独立第三方应用）。** `discord`、`telegram` 与 `qq-bot` 位于 `packages/` 下，通过 `npm run app:install -- <id>` 安装；`snowluma` 不再包含于主仓库中（[ADR-0035](adr/0035-remove-snowluma-and-add-official-qq-bot.md)），仍需使用 SnowLuma 的用户请先按独立第三方 `qiuyue-app-snowluma` 仓库的 README 完成目录同步与构建（`npm ci && npm run sync && npm run build`），再通过 `apps install /path/to/qiuyue-app-snowluma/dist` 安装其构建产物；接入腾讯官方 QQ 机器人则使用 `npm run app:install -- qq-bot`：
 
 ```sh
 npm ci
@@ -615,8 +615,8 @@ npm start -- validate --config config.json
 npm ci
 # 先将旧配置实际用到的官方聊天平台应用安装到 apps/（自定义目录可加 --dir <appsDirectory>）：
 npm run app:install -- discord telegram
-# 如旧配置包含 SnowLuma，请先从外部独立仓库安装第三方 qiuyue-app-snowluma：
-# npm start -- apps install /path/to/qiuyue-app-snowluma/dist
+# 如旧配置包含 SnowLuma，请先在独立 qiuyue-app-snowluma 仓库内执行 `npm ci && npm run sync && npm run build`，再安装其 dist/：
+# npm run dev -- apps install /path/to/qiuyue-app-snowluma/dist
 npm run dev -- apps migrate --dry-run --config config.json   # 预览转换结果并离线校验，不写盘
 npm run dev -- apps migrate --config config.json             # 生成私有备份并执行原子迁移
 npm run build

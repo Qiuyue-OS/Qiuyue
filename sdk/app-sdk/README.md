@@ -8,7 +8,7 @@ App SDK v3 (`apiVersion: 3`) TypeScript types and zero-dependency stateless runt
 npm install qiuyue-app-sdk
 ```
 
-Keep `qiuyue-app-sdk` in `dependencies` when distributing a source-installable Qiuyue OS App (for example via `qiuyue apps install git+https://...`). It has **zero** transitive npm dependencies and uses only Node.js built-in modules (`node:crypto`).
+Keep `qiuyue-app-sdk` in `dependencies` when distributing a source-installable Qiuyue OS App (for example via `qiuyue apps install git+https://...`). It has **zero** transitive npm dependencies and uses only Node.js built-in modules (`node:crypto`, `node:net`, `node:path`). Building the SDK from source requires TypeScript and `@types/node` (declared in `devDependencies`).
 
 ## Quick Example
 
@@ -47,7 +47,7 @@ export default defineApp({
 - **App authoring:** `defineApp`, `AppDefinition`, `AppManifest`, `AppContext`, `AppTool`, `AppCall`, `AppNativeCatalog`, `AppCapabilityHandler`, `AppQuota`, `AppDeclarativeView`, `AppDeclarativeViewData`, `AppDeclarativeViewItem`
 - **Action outcome errors (ADR-0008):** `ActionNotDispatchedError`, `NativeApiError`, `isActionNotDispatched`, `isNativeApiError`, `definitelyFailed`, `nativeErrorResult`
 - **Canonical identity (ADR-0001):** `conversationRef`, `parseConversationRef`, `requireConversationRef`, `personRef`, `parsePersonRef`, `validateSource`
-- **Catalog & permissions:** `formatAppToolName`, `permitsOperation`, `validateAppCatalog`, `sanitizeToolSchema`
+- **Manifest, catalog & permissions:** `formatAppToolName`, `permitsOperation`, `validateAppManifest`, `validateAppCatalog`, `sanitizeToolSchema`
 - **Chat records & display:** `recordClock`, `recordDay`, `recordOffset`, `recordDetails`, `clipRecordText`, `emojiLabel`, `actionOperation`, `displayImageUrl`, `displayTextParts`, `sanitizeDisplayMessage`, `eventRef`, `digest`
 - **Semantic vector helpers:** `unit`, `closestLine`, `Line`, `SemanticSource`
 

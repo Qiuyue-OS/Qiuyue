@@ -10,11 +10,11 @@
 - **双事件接收模式**：
   - `receive: "websocket"`（默认）：主动发起 Gateway v2 WebSocket 长连接（`GET /gateway`、OpCode 10/2/1/11/6/7/9/0、心跳、退避重连与会话 Resume），无需公网 IP，最适合本地部署的 Qiuyue OS。
   - `receive: "webhook"`：内置本地 HTTP 回调服务（默认监听 `127.0.0.1:8090/webhook`），使用 Node 原生 Ed25519 校验 `X-Signature-Ed25519` / `X-Signature-Timestamp`、时间窗防重放、自动应答 OpCode 13 URL 校验与 OpCode 12 HTTP ACK，前端配合 Nginx / Caddy / Cloudflare Tunnel / frp 暴露 HTTPS 即可。
-- **标准 OAuth2 与兼容网关**：以 `accountId`（AppID）+ `tokenEnv`（AppSecret，默认 `QQ_BOT_SECRET`）向 `https://bots.qq.com/app/getAppAccessToken` 换取并自动刷新 `QQBot <access_token>`。支持 `sandbox: true` 沙箱一键切换、显式覆盖 `apiBaseUrl`/`tokenUrl`/`gatewayUrl`，以及面向兼容本地网关的 `authMode: "static"`。
+- **标准 OAuth2 与兼容网关**：以 `accountId`（AppID）+ `tokenEnv`（AppSecret，默认 `QQ_BOT_SECRET`）向 `https://bots.qq.com/app/getAppAccessToken` 换取并自动刷新 `QQBot <access_token>`。支持 `sandbox: true` 沙箱一键切换、显式覆盖 `apiBaseUrl`/`tokenUrl`/`gatewayUrl`，以及面向直接令牌代理的 `authMode: "static"`（`QQBot <token>`）与传统兼容网关的 `authMode: "bot"`（`Bot <AppID>.<token>`）。
 - **完整原生 REST 目录（ADR-0022 / ADR-0023）**：高频核心群聊/单聊/频道收发、富媒体上传、撤回与表情表态常驻；频道管理、成员、角色、精华、日程、帖子、权限与音频控制等原生接口通过 `find_tools` 按需加载。
 - **被动回复与 `msg_seq` 自动治理**：自动按会话追踪最近未过期的 `msg_id` 并在持久化存储中单调递增 `msg_seq`，防止同 `msg_id` 多条消息或跨应用分享触发腾讯去重拒绝。`allowProactive` 默认 `true`（需要严格保护月度主动消息额度时可设为 `false`）。
 - **富媒体与语音发送**：群聊/单聊支持本地媒体（画廊画作、文件等）自动 `file_data`（base64）上传换 `file_info` 发 `msg_type=7`，频道图片走 `multipart/form-data`（`file_image`）；`messaging.sendVoice` 原生直发 SILK 语音条，非 SILK 音频支持配置无 shell 外部转码命令（`settings.silkEncoder`），未配置时按 `nonSilkVoiceFallback`（`file` 降级音频文件 / `error` 报错）处理。
-- **独立 `qqbot` 身份命名空间**：使用 `platform: "qqbot"`（`qqbot:<appId>:group:<group_openid>`、`qqbot:<appId>:private:<user_openid>`、`qqbot:<appId>:channel:<channel_id>`、`qqbot:<appId>:private:dms:<guild_id>`），可与外部安装的第三方 `platform: "qq"` 应用（如 `qiuyue-app-snowluma`）无冲突并存，并通过 `person_links` 关联同一联系人。
+- **独立 `qqbot` 身份命名空间**：使用 `platform: "qqbot"`（`qqbot:<appId>:group:<group_openid>`、`qqbot:<appId>:private:<user_openid>`、`qqbot:<appId>:channel:<channel_id>`、`qqbot:<appId>:private:dms%3A<guild_id>`——频道私信 ID 中的冒号由 `conversationRef` 按规范进行百分号编码），可与外部安装的第三方 `platform: "qq"` 应用（如 `qiuyue-app-snowluma`）无冲突并存，并通过 `person_links` 关联同一联系人。
 
 ## 安装
 

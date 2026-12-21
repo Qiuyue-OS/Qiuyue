@@ -8,7 +8,7 @@ import {
   type DisplayImageUrlResolver,
   type DisplayProjector,
 } from '../../src/app-sdk.js';
-import { safeQqBotAttachmentUrl } from './client.js';
+import { safeQqBotAttachmentUrl, stripLeadingBotMention } from './client.js';
 
 function attachmentPart(attachment: any, apiBaseUrl?: string): AppDisplayMessagePart {
   const type = typeof attachment?.content_type === 'string' ? attachment.content_type.toLowerCase() : '';
@@ -22,7 +22,11 @@ function attachmentPart(attachment: any, apiBaseUrl?: string): AppDisplayMessage
   return { kind: 'file', text: name };
 }
 
-function projectQqBotEvent(event: AppEvent, apiBaseUrl?: string): AppEventDisplayProjection | undefined {
+function projectQqBotEvent(
+  event: AppEvent,
+  apiBaseUrl?: string,
+  getBotIds?: () => readonly string[],
+): AppEventDisplayProjection | undefined {
   if (event.source?.platform !== 'qqbot') return undefined;
   const payload = event.payload as { t?: string; d?: any } | null;
   const data = payload?.d;
@@ -34,8 +38,12 @@ function projectQqBotEvent(event: AppEvent, apiBaseUrl?: string): AppEventDispla
     if (typeof data.message_reference?.message_id === 'string') {
       parts.push({ kind: 'reply', text: data.message_reference.message_id });
     }
-    if (typeof data.content === 'string' && data.content.trim()) {
-      parts.push({ kind: 'text', text: data.content.trim().slice(0, 8000) });
+    if (typeof data.content === 'string') {
+      const botIds = [event.source.accountId ?? '', ...(getBotIds?.() ?? [])].filter(Boolean);
+      const text = stripLeadingBotMention(data.content, botIds);
+      if (text) {
+        parts.push({ kind: 'text', text: text.slice(0, 8000) });
+      }
     }
     if (Array.isArray(data.attachments)) {
       for (const att of data.attachments.slice(0, 10)) parts.push(attachmentPart(att, apiBaseUrl));
@@ -137,11 +145,15 @@ export const qqBotDisplayProjector: DisplayProjector = {
   },
 };
 
-export function createQqBotDisplayProjector(instanceId: string, apiBaseUrl?: string): AppDisplayProjector {
+export function createQqBotDisplayProjector(
+  instanceId: string,
+  apiBaseUrl?: string,
+  getBotIds?: () => readonly string[],
+): AppDisplayProjector {
   const prefix = `${instanceId}__`;
   return {
     platform: 'qqbot',
-    event: event => projectQqBotEvent(event, apiBaseUrl),
+    event: event => projectQqBotEvent(event, apiBaseUrl, getBotIds),
     projectAction(action, imageUrl) {
       if (!action.kind.startsWith(prefix)) return undefined;
       const operation = action.kind.slice(prefix.length);

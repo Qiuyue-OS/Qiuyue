@@ -60,6 +60,10 @@
             "type": "object",
             "description": "Ark template message payload (msg_type=3)."
           },
+          "embed": {
+            "type": "object",
+            "description": "Optional embed card payload (msg_type=4)."
+          },
           "message_reference": {
             "type": "object",
             "description": "Optional quoted message reference ({ message_id, ignore_get_message_error? })."
@@ -78,7 +82,7 @@
           },
           "media_ref": {
             "type": "string",
-            "description": "Optional convenience local media reference (Local media reference (e.g. drawing:<uuid>, voice:<uuid>, or file path) or raw base64 string.); automatically uploaded to obtain file_info before sending with msg_type=7."
+            "description": "Optional convenience media reference (Host-resolved media reference (e.g. drawing:<uuid>, voice:<uuid>), inline data:<mime>;base64,... URI, or public HTTP(S) URL.); automatically uploaded to obtain file_info before sending with msg_type=7."
           },
           "media_file_type": {
             "type": "integer",
@@ -116,11 +120,15 @@
           },
           "file_data": {
             "type": "string",
-            "description": "Base64 file data or resolved local media reference (Local media reference (e.g. drawing:<uuid>, voice:<uuid>, or file path) or raw base64 string.)."
+            "description": "Bare base64 file bytes, inline data:<mime>;base64,... URI, or host-resolved media reference (e.g. drawing:<uuid>, voice:<uuid>). Mutually exclusive with url."
+          },
+          "file_name": {
+            "type": "string",
+            "description": "Optional file name (used with file_type=4 file uploads)."
           },
           "srv_send_msg": {
             "type": "boolean",
-            "description": "When true, Tencent sends the media immediately; when false (recommended), returns file_info for sendGroupMessage(msg_type=7)."
+            "description": "When true, Tencent sends a proactive media message immediately; when false (recommended), returns file_info for sendGroupMessage(msg_type=7)."
           }
         },
         "required": [
@@ -194,6 +202,10 @@
             "type": "object",
             "description": "Ark template message payload (msg_type=3)."
           },
+          "embed": {
+            "type": "object",
+            "description": "Optional embed card payload (msg_type=4)."
+          },
           "message_reference": {
             "type": "object",
             "description": "Optional quoted message reference ({ message_id, ignore_get_message_error? })."
@@ -212,7 +224,7 @@
           },
           "media_ref": {
             "type": "string",
-            "description": "Optional convenience local media reference (Local media reference (e.g. drawing:<uuid>, voice:<uuid>, or file path) or raw base64 string.); automatically uploaded to obtain file_info before sending with msg_type=7."
+            "description": "Optional convenience media reference (Host-resolved media reference (e.g. drawing:<uuid>, voice:<uuid>), inline data:<mime>;base64,... URI, or public HTTP(S) URL.); automatically uploaded to obtain file_info before sending with msg_type=7."
           },
           "media_file_type": {
             "type": "integer",
@@ -250,11 +262,15 @@
           },
           "file_data": {
             "type": "string",
-            "description": "Base64 file data or resolved local media reference (Local media reference (e.g. drawing:<uuid>, voice:<uuid>, or file path) or raw base64 string.)."
+            "description": "Bare base64 file bytes, inline data:<mime>;base64,... URI, or host-resolved media reference (e.g. drawing:<uuid>, voice:<uuid>). Mutually exclusive with url."
+          },
+          "file_name": {
+            "type": "string",
+            "description": "Optional file name (used with file_type=4 file uploads)."
           },
           "srv_send_msg": {
             "type": "boolean",
-            "description": "When true, Tencent sends the media immediately; when false (recommended), returns file_info for sendC2CMessage(msg_type=7)."
+            "description": "When true, Tencent sends a proactive media message immediately; when false (recommended), returns file_info for sendC2CMessage(msg_type=7)."
           }
         },
         "required": [
@@ -322,7 +338,7 @@
           },
           "file_image": {
             "type": "string",
-            "description": "Optional local image reference (Local media reference (e.g. drawing:<uuid>, voice:<uuid>, or file path) or raw base64 string.) uploaded via multipart/form-data."
+            "description": "Optional image reference (host-resolved media ref such as drawing:<uuid> or inline data:<mime>;base64,... URI) uploaded via multipart/form-data."
           },
           "msg_id": {
             "type": "string",
@@ -456,7 +472,7 @@
           },
           "file_image": {
             "type": "string",
-            "description": "Optional local image reference (Local media reference (e.g. drawing:<uuid>, voice:<uuid>, or file path) or raw base64 string.) uploaded via multipart/form-data."
+            "description": "Optional image reference (host-resolved media ref such as drawing:<uuid> or inline data:<mime>;base64,... URI) uploaded via multipart/form-data."
           },
           "msg_id": {
             "type": "string",

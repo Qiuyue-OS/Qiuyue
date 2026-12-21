@@ -86,7 +86,7 @@ export function verifyWebhookSignature(
   }
 }
 
-export type QqBotAuthMode = 'oauth2' | 'static';
+export type QqBotAuthMode = 'oauth2' | 'static' | 'bot';
 
 export interface QqBotTokenManagerOptions {
   readonly appId: string;
@@ -117,13 +117,32 @@ export class QqBotTokenManager {
     this.refreshBufferMs = Math.max(1000, options.refreshBufferMs ?? 60_000);
   }
 
+  get supportsRefresh(): boolean {
+    return this.authMode === 'oauth2';
+  }
+
+  /** Redact the configured AppSecret, active OAuth token, and auth header values from diagnostic strings. */
+  redactSecrets(input: string): string {
+    let out = input;
+    if (this.options.secret) out = out.split(this.options.secret).join('[REDACTED]');
+    if (this.cachedToken) out = out.split(this.cachedToken).join('[REDACTED]');
+    out = out.replace(/\b(QQBot|Bot|Bearer)\s+[A-Za-z0-9._~+/=-]{6,}/gi, '$1 [REDACTED]');
+    return out;
+  }
+
   invalidate(): void {
     this.cachedToken = undefined;
     this.expiresAt = 0;
   }
 
-  /** Format the `Authorization` header value (`QQBot <token>`). */
+  /** Format the `Authorization` header value (`QQBot <token>` for OAuth2/static or `Bot <appId>.<token>` for legacy bot auth). */
   async authorizationHeader(signal?: AbortSignal, forceRefresh = false): Promise<string> {
+    if (this.authMode === 'bot') {
+      if (!this.options.secret) {
+        throw new ActionNotDispatchedError('QQ Bot secret is not configured.');
+      }
+      return `Bot ${this.options.appId}.${this.options.secret}`;
+    }
     const token = await this.getAccessToken(signal, forceRefresh);
     return `QQBot ${token}`;
   }
@@ -132,7 +151,7 @@ export class QqBotTokenManager {
     if (!this.options.secret) {
       throw new ActionNotDispatchedError('QQ Bot secret is not configured.');
     }
-    if (this.authMode === 'static') {
+    if (this.authMode !== 'oauth2') {
       return this.options.secret;
     }
     const now = this.now();
@@ -181,10 +200,10 @@ export class QqBotTokenManager {
 
     if (!response.ok) {
       const message = typeof body?.message === 'string'
-        ? body.message.split(this.options.secret).join('[REDACTED]')
+        ? this.redactSecrets(body.message).slice(0, 400)
         : `QQ Bot token exchange failed with HTTP ${response.status}.`;
       throw new NativeApiError(
-        { status: response.status, code: body?.code, message },
+        { status: response.status, ...(typeof body?.code === 'number' || typeof body?.code === 'string' ? { code: body.code } : {}), message },
         message,
         'failed',
       );

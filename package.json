@@ -28,6 +28,7 @@
   },
   "scripts": {
     "build:sdk": "tsc -p sdk/app-sdk/tsconfig.json",
+    "postinstall": "npm run build:sdk",
     "prebuild": "node scripts/clean-dist.mjs",
     "build": "npm run build:sdk && tsc -p tsconfig.json && node scripts/copy-assets.mjs",
     "check": "npm run build:sdk && tsc --noEmit && tsc -p packages/tsconfig.json && tsc -p test/tsconfig.json",

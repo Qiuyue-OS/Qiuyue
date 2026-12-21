@@ -16,11 +16,10 @@ import {
   type ChatRecordSession,
   type EnvironmentEvent,
 } from '../../src/app-sdk.js';
-import { safeQqBotAttachmentUrl } from './client.js';
+import { extractQqBotAttachments, stripLeadingBotMention } from './client.js';
 
 type Item = { at: number; event?: EnvironmentEvent; action?: Action };
 
-const IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
 const SEND_OPS = new Set(['sendGroupMessage', 'sendC2CMessage', 'sendChannelMessage', 'sendDirectMessage']);
 
 const isSend = (action?: Action) => !!action && SEND_OPS.has(actionOperation(action));
@@ -58,7 +57,11 @@ function formatEmoji(emoji: any): string {
 
 class QqBotChatRecordSession implements ChatRecordSession {
   private names = new Map<string, string>();
-  constructor(private readonly ctx: ChatRecordContext, private readonly apiBaseUrl?: string) {}
+  constructor(
+    private readonly ctx: ChatRecordContext,
+    private readonly apiBaseUrl?: string,
+    private readonly getBotIds?: () => readonly string[],
+  ) {}
 
   heading(): string {
     const { type, id } = this.ctx.identity;
@@ -217,27 +220,22 @@ class QqBotChatRecordSession implements ChatRecordSession {
 
   private contentParts(data: Record<string, any>, numbered: boolean): string[] {
     const parts: string[] = [];
-    const content = typeof data.content === 'string' ? data.content.trim() : '';
+    const botIds = [this.ctx.identity.accountId, ...(this.getBotIds?.() ?? [])];
+    const rawContent = typeof data.content === 'string' ? data.content : '';
+    const content = stripLeadingBotMention(rawContent, botIds);
     if (content) parts.push(content);
 
-    if (Array.isArray(data.attachments)) {
-      let imageIdx = 0;
-      let mediaIdx = 0;
-      for (const att of data.attachments.slice(0, 10)) {
-        const rawType = typeof att?.content_type === 'string' ? att.content_type.split(';')[0]!.trim().toLowerCase() : '';
-        const name = typeof att?.filename === 'string' && att.filename ? att.filename : 'file';
-        const safe = Boolean(safeQqBotAttachmentUrl(att?.url, this.apiBaseUrl));
-        if (IMAGE_MIMES.has(rawType)) {
-          parts.push(numbered && safe ? `[image ${imageIdx++}: ${name}]` : `[image: ${name}]`);
-        } else if (rawType.startsWith('audio/')) {
-          parts.push(numbered && safe ? `[audio ${mediaIdx++}: ${name}]` : `[audio: ${name}]`);
-        } else if (rawType.startsWith('video/')) {
-          parts.push(numbered && safe ? `[video ${mediaIdx++}: ${name}]` : `[video: ${name}]`);
-        } else if (rawType === 'application/pdf') {
-          parts.push(numbered && safe ? `[document ${mediaIdx++}: ${name}]` : `[document: ${name}]`);
-        } else {
-          parts.push(`[file: ${name}]`);
-        }
+    for (const att of extractQqBotAttachments(data.attachments, this.apiBaseUrl)) {
+      if (att.kind === 'image') {
+        parts.push(numbered && att.imageIndex !== undefined ? `[image ${att.imageIndex}: ${att.name}]` : `[image: ${att.name}]`);
+      } else if (att.kind === 'audio') {
+        parts.push(numbered && att.mediaIndex !== undefined ? `[audio ${att.mediaIndex}: ${att.name}]` : `[audio: ${att.name}]`);
+      } else if (att.kind === 'video') {
+        parts.push(numbered && att.mediaIndex !== undefined ? `[video ${att.mediaIndex}: ${att.name}]` : `[video: ${att.name}]`);
+      } else if (att.kind === 'document') {
+        parts.push(numbered && att.mediaIndex !== undefined ? `[document ${att.mediaIndex}: ${att.name}]` : `[document: ${att.name}]`);
+      } else {
+        parts.push(`[file: ${att.name}]`);
       }
     }
     return parts;
@@ -276,11 +274,14 @@ class QqBotChatRecordSession implements ChatRecordSession {
   }
 }
 
-export function createQqBotChatRecordFormatter(apiBaseUrl?: string): ChatRecordFormatter {
+export function createQqBotChatRecordFormatter(
+  apiBaseUrl?: string,
+  getBotIds?: () => readonly string[],
+): ChatRecordFormatter {
   return {
     platform: 'qqbot',
     create(ctx: ChatRecordContext) {
-      return new QqBotChatRecordSession(ctx, apiBaseUrl);
+      return new QqBotChatRecordSession(ctx, apiBaseUrl, getBotIds);
     },
   };
 }

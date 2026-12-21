@@ -33,16 +33,7 @@ npm run build
 npm run build:apps
 ```
 
-All chat and online-life apps live under `packages/` and can be built and installed locally into `apps/` with `npm run app:install -- <id...>`. To also check and test `packages/snowluma/` (which declares isolated dependencies outside root `npm ci`; see [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)):
-
-```bash
-npm --prefix packages/snowluma ci
-npm --prefix packages/snowluma run sync
-npm --prefix packages/snowluma run check
-npm --prefix packages/snowluma test
-```
-
-CI does not run these: it covers the Qiuyue OS core kernel only, so that it does not depend on the SnowLuma SDK or catalog source staying available. Run them yourself when a change touches `packages/snowluma/` or the App SDK surface it uses.
+All first-party chat and online-life apps live under `packages/` (MIT-licensed, zero isolated runtime dependencies), are type-checked by `npm run check`, bundled by `npm run build:apps`, and installed locally into `apps/` with `npm run app:install -- <id...>`. See [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) and [`docs/apps.md`](docs/apps.md) for external third-party apps built on `qiuyue-app-sdk`.
 
 Run tests relevant to your change before the full checks. If you cannot complete a check, state the command, reason, and impact in the PR. Update generated API catalogs through the repository's synchronization scripts and check for unrelated changes.
 

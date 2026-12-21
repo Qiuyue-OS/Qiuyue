@@ -6,7 +6,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { WebSocketServer, type WebSocket as WsSocket } from 'ws';
-import { defineApp } from '../src/app-sdk.js';
+import {
+  conversationRef,
+  defineApp,
+  parseConversationRef,
+} from '../src/app-sdk.js';
 import { AppHost } from '../src/app-host.js';
 import { AppManager, type AppsRuntimeConfig } from '../src/app-manager.js';
 import { validateAccountId } from '../src/app-manifest.js';
@@ -20,12 +24,16 @@ import {
   DEFAULT_QQ_BOT_PROD_API_URL,
   DEFAULT_QQ_BOT_SANDBOX_API_URL,
   QQ_BOT_MANIFEST,
+  QqBotGatewayClient,
+  QqBotRestClient,
   QqBotTokenManager,
+  QqBotWebhookServer,
   createQqBotApp,
   deriveEd25519KeyPair,
   isSilkAudio,
   loadQqBotStaticCatalog,
   resolveQqBotApiBaseUrl,
+  safeQqBotAttachmentUrl,
   signWebhookValidation,
   verifyWebhookSignature,
 } from '../packages/qq-bot/index.js';
@@ -65,7 +73,11 @@ function makeMediaHelperRegistration() {
     setup(ctx) {
       ctx.resolveMedia(ref => {
         if (ref === 'drawing:abc-123') {
-          return { data: Buffer.from([0x89, 0x50, 0x4e, 0x47]), mimeType: 'image/png', filename: 'art.png' };
+          return { data: Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), mimeType: 'image/png', filename: 'art.png' };
+        }
+        if (ref === 'drawing:jpeg-1') {
+          // Valid JPEG magic header whose base64 starts with "/9j/"
+          return { data: Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46]), mimeType: 'image/jpeg', filename: 'photo.jpg' };
         }
         if (ref === 'voice:silk-1') {
           return { data: Buffer.from('#!SILK_V3_VOICE_PAYLOAD'), mimeType: 'audio/silk', filename: 'clip.silk' };
@@ -186,6 +198,12 @@ async function createMockQqBotServer(t: TestContext, opts?: { secret?: string; c
       forceNextStatus = null;
       res.writeHead(status, { 'content-type': 'application/json' });
       res.end(JSON.stringify({ code: status * 100, message: `forced HTTP ${status}` }));
+      return;
+    }
+
+    if (url.pathname === '/users/@me') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ id: 'bot_guild_uid', username: 'QiuyueBot', bot: true }));
       return;
     }
 
@@ -348,7 +366,6 @@ test('QQ Bot WebSocket mode connects, receives Group/C2C/Guild events, auto-back
   let clock = 1_760_000_000_000;
 
   const store = new Store(join(dir, 'life.sqlite'));
-  t.after(() => store.close());
 
   const registry = new AppRegistry({
     appsDirectory: join(dir, 'apps'),
@@ -389,7 +406,10 @@ test('QQ Bot WebSocket mode connects, receives Group/C2C/Guild events, auto-back
     credential: name => (name === 'QQ_BOT_SECRET' ? APP_SECRET : undefined),
   });
   await manager.start();
-  t.after(() => manager.stop());
+  t.after(async () => {
+    await manager.stop();
+    store.close();
+  });
 
   // 1. Inbound Group @ message with attachment + C2C message + Guild channel message
   mock.dispatch('GROUP_AT_MESSAGE_CREATE', {
@@ -467,7 +487,7 @@ test('QQ Bot WebSocket mode connects, receives Group/C2C/Guild events, auto-back
   const uploadJson = JSON.parse(uploadReq.bodyText);
   assert.equal(uploadJson.file_type, 1);
   assert.equal(uploadJson.srv_send_msg, false);
-  assert.equal(uploadJson.file_data, Buffer.from([0x89, 0x50, 0x4e, 0x47]).toString('base64'));
+  assert.equal(uploadJson.file_data, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).toString('base64'));
   const mediaSend = JSON.parse(mock.requests.filter(r => r.path === '/v2/groups/GRP_OPENID_1/messages')[2]!.bodyText);
   assert.equal(mediaSend.msg_type, 7);
   assert.equal(mediaSend.msg_seq, 3);
@@ -544,7 +564,6 @@ test('QQ Bot Webhook mode validates Ed25519 challenge (OpCode 13), rejects forge
   const dir = makeTempDir(t, 'qiuyue-qqbot-webhook-');
   const mock = await createMockQqBotServer(t);
   const store = new Store(join(dir, 'life.sqlite'));
-  t.after(() => store.close());
 
   const nowSec = Math.floor(Date.now() / 1000);
   const registry = new AppRegistry({
@@ -588,7 +607,10 @@ test('QQ Bot Webhook mode validates Ed25519 challenge (OpCode 13), rejects forge
     credential: name => (name === 'QQ_BOT_SECRET' ? APP_SECRET : undefined),
   });
   await manager.start();
-  t.after(() => manager.stop());
+  t.after(async () => {
+    await manager.stop();
+    store.close();
+  });
 
   const status = (await host.manage('qqbot_hook', 'status', {}, true)) as {
     webhook: { host: string; port: number; path: string };
@@ -647,6 +669,36 @@ test('QQ Bot Webhook mode validates Ed25519 challenge (OpCode 13), rejects forge
   assert.deepEqual(await okRes.json(), { op: 12, d: 0 });
   await waitUntil(() => (store.db.prepare('SELECT COUNT(*) AS n FROM events').get() as { n: number }).n === 1);
 
+  // 3b. Webhook mode learned botGuildUserId via GET /users/@me and strips leading <@!bot_guild_uid> in summary, display, and record
+  const guildWebhookBody = Buffer.from(JSON.stringify({
+    op: 0,
+    s: 8,
+    id: 'wh_evt_2',
+    t: 'AT_MESSAGE_CREATE',
+    d: {
+      id: 'wh_gmsg_1',
+      guild_id: 'G_WH',
+      channel_id: 'CH_WH',
+      content: '<@!bot_guild_uid> ping via webhook',
+      timestamp: new Date().toISOString(),
+      author: { id: 'U_WH', username: 'Eve' },
+    },
+  }));
+  const guildWebhookRes = await fetch(webhookUrl, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      'x-signature-timestamp': String(nowSec),
+      'x-signature-ed25519': signRequest(APP_SECRET, String(nowSec), guildWebhookBody),
+    },
+    body: guildWebhookBody,
+  });
+  assert.equal(guildWebhookRes.status, 200);
+  await waitUntil(() => (store.db.prepare('SELECT COUNT(*) AS n FROM events').get() as { n: number }).n === 2);
+  const whGuildEv = (store.db.prepare('SELECT id FROM events ORDER BY rowid DESC LIMIT 1').all() as { id: string }[]).map(r => store.event(r.id)!)[0]!;
+  assert.equal(whGuildEv.text, 'ping via webhook');
+  assert.equal(projectEventDisplay(whGuildEv, host.displayProjectors()).message?.parts[0]?.text, 'ping via webhook');
+
   // 4. Shell-free silkEncoder converts non-SILK audio into file_type=3 SILK upload
   const { run } = bindTools(store, host);
   const res = await run('invoke_cap', {
@@ -661,4 +713,553 @@ test('QQ Bot Webhook mode validates Ed25519 challenge (OpCode 13), rejects forge
   const uploadPayload = JSON.parse(upload.bodyText);
   assert.equal(uploadPayload.file_type, 3);
   assert.equal(isSilkAudio(Buffer.from(uploadPayload.file_data, 'base64')), true);
+});
+
+test('QQ Bot security & protocol regression suite: media path restriction, JPEG base64, Op13 oracle defense, route/policy alignment, forgotten reads, receipts, permissions, auth modes, passive seq, allowlists, events, and attachment indexing', async t => {
+  const dir = makeTempDir(t, 'qiuyue-qqbot-sec-');
+  const store = new Store(join(dir, 'life.sqlite'));
+
+  // --- L1 & L3: catalog fields & canonical Guild DM conversationRef ---
+  const staticCatalog = loadQqBotStaticCatalog();
+  const sendGroupAction = staticCatalog.actions.find(a => a.name === 'sendGroupMessage')!;
+  const uploadGroupAction = staticCatalog.actions.find(a => a.name === 'uploadGroupMedia')!;
+  assert.ok((sendGroupAction.inputSchema.properties as Record<string, unknown>).embed);
+  assert.ok((uploadGroupAction.inputSchema.properties as Record<string, unknown>).file_name);
+
+  const dmRef = conversationRef({ platform: 'qqbot', accountId: APP_ID }, 'private', 'dms:G_DM_1');
+  assert.equal(dmRef, `qqbot:${APP_ID}:private:dms%3AG_DM_1`);
+  assert.deepEqual(parseConversationRef(dmRef), { platform: 'qqbot', accountId: APP_ID, type: 'private', id: 'dms:G_DM_1' });
+
+  // --- M9: multimedia.nt.qq.com.cn allowlist ---
+  assert.equal(safeQqBotAttachmentUrl('multimedia.nt.qq.com.cn/download?a=1'), 'https://multimedia.nt.qq.com.cn/download?a=1');
+  assert.equal(safeQqBotAttachmentUrl('https://multimedia.nt.qq.com.cn/file.png'), 'https://multimedia.nt.qq.com.cn/file.png');
+  assert.equal(safeQqBotAttachmentUrl('https://evil.example.com/file.png'), undefined);
+
+  // --- M10 & M1: legacy Bot auth mode, no 401 retry on fixed credentials, secret redaction in error receipts ---
+  const botAuthMgr = new QqBotTokenManager({ appId: APP_ID, secret: 'legacy_secret_99', authMode: 'bot' });
+  assert.equal(botAuthMgr.supportsRefresh, false);
+  assert.equal(await botAuthMgr.authorizationHeader(), `Bot ${APP_ID}.legacy_secret_99`);
+
+  let fixed401Calls = 0;
+  const fixedClient = new QqBotRestClient({
+    apiBaseUrl: 'https://api.sgroup.qq.com',
+    tokenManager: botAuthMgr,
+    fetcher: async (_url, init) => {
+      fixed401Calls++;
+      const auth = (init?.headers as Record<string, string>)?.Authorization ?? '';
+      return new Response(JSON.stringify({
+        code: 11200,
+        message: `Rejected header ${auth} with secret legacy_secret_99`,
+        echoedAuthorization: auth,
+      }), { status: 401, headers: { 'content-type': 'application/json' } });
+    },
+  });
+  await assert.rejects(
+    () => fixedClient.call('getMe', {}),
+    (err: any) => {
+      assert.equal(err.outcome, 'failed');
+      const serialized = JSON.stringify(err.response);
+      assert.ok(!serialized.includes('legacy_secret_99'), 'secret must be redacted from error receipt');
+      assert.ok(!serialized.includes('echoedAuthorization'), 'raw unknown error fields must not be persisted');
+      return true;
+    },
+  );
+  assert.equal(fixed401Calls, 1, 'fixed credentials must not retry HTTP 401');
+
+  // --- H6: missing message id / upload receipt on 2xx becomes ADR-0008 unknown ---
+  const oauthMgr = new QqBotTokenManager({ appId: APP_ID, secret: APP_SECRET, authMode: 'static' });
+  for (const [label, responseFactory] of [
+    ['200 HTML', () => new Response('<html>proxy ok</html>', { status: 200, headers: { 'content-type': 'text/html' } })],
+    ['202 empty JSON', () => new Response(JSON.stringify({ status: 'queued' }), { status: 202, headers: { 'content-type': 'application/json' } })],
+    ['204 no body', () => new Response(null, { status: 204 })],
+  ] as const) {
+    const client = new QqBotRestClient({
+      apiBaseUrl: 'https://api.sgroup.qq.com',
+      tokenManager: oauthMgr,
+      fetcher: async () => responseFactory(),
+    });
+    await assert.rejects(
+      () => client.call('sendC2CMessage', { openid: 'U1', content: 'hi' }),
+      (err: any) => err.outcome === 'unknown',
+      `sendC2CMessage with ${label} must preserve unknown outcome`,
+    );
+  }
+  const missingFileInfoClient = new QqBotRestClient({
+    apiBaseUrl: 'https://api.sgroup.qq.com',
+    tokenManager: oauthMgr,
+    fetcher: async () => new Response(JSON.stringify({ file_uuid: 'u1' }), { status: 200 }),
+  });
+  await assert.rejects(
+    () => missingFileInfoClient.call('uploadGroupMedia', { group_openid: 'G1', file_type: 1, file_data: Buffer.from('abc').toString('base64') }),
+    (err: any) => err.outcome === 'unknown',
+    'uploadGroupMedia without file_info must preserve unknown outcome',
+  );
+
+  // --- M1: silkEncoder error must not leak argv or raw stderr ---
+  const leakEncoderClient = new QqBotRestClient({
+    apiBaseUrl: 'https://api.sgroup.qq.com',
+    tokenManager: oauthMgr,
+    silkEncoder: [process.execPath, '-e', 'console.error("LEAK_STDERR_TOKEN"); process.exit(7)', '--secret-flag=TOP_SECRET_ARG', '{input}', '{output}'],
+    nonSilkVoiceFallback: 'error',
+  });
+  await assert.rejects(
+    () => leakEncoderClient.prepareVoiceUpload('data:audio/mpeg;base64,SUQz'),
+    (err: any) => {
+      assert.ok(!String(err.message).includes('TOP_SECRET_ARG'), 'argv must not leak in error');
+      assert.ok(!String(err.message).includes('LEAK_STDERR_TOKEN'), 'stderr must not leak in error');
+      return true;
+    },
+  );
+
+  // --- H2 & M2: Webhook Op 13 rejects JSON forgery payloads, supports requireSignedValidation, and fails with 500 on dispatch throw ---
+  const nowSec = 1_760_000_000;
+  let shouldThrowDispatch = true;
+  const strictWebhook = new QqBotWebhookServer({
+    host: '127.0.0.1',
+    port: 0,
+    path: '/hook',
+    secret: APP_SECRET,
+    nowSeconds: () => nowSec,
+    onDispatch: () => {
+      if (shouldThrowDispatch) throw new Error('disk full');
+    },
+  });
+  const bound = await strictWebhook.start();
+  t.after(() => strictWebhook.close());
+  const hookUrl = `http://${bound.host}:${bound.port}${bound.path}`;
+
+  // Attempt to abuse Op 13 to sign a forged Op 0 JSON payload -> MUST be rejected (400)
+  const forgedOp0 = JSON.stringify({ op: 0, t: 'C2C_MESSAGE_CREATE', d: { id: 'forged' } });
+  const oracleRes = await fetch(hookUrl, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ op: 13, d: { plain_token: forgedOp0, event_ts: String(nowSec) } }),
+  });
+  assert.equal(oracleRes.status, 400, 'Op 13 must reject JSON/non-token plain_token');
+
+  // Stale event_ts in Op 13 -> rejected (401)
+  const staleOp13Res = await fetch(hookUrl, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ op: 13, d: { plain_token: 'valid_tok', event_ts: String(nowSec - 1000) } }),
+  });
+  assert.equal(staleOp13Res.status, 401, 'Op 13 must reject stale event_ts');
+
+  // Signed-only Op 13 mode rejects unsigned challenge with 401 and accepts valid signed challenge
+  const signedOnlyWebhook = new QqBotWebhookServer({
+    host: '127.0.0.1',
+    port: 0,
+    path: '/strict',
+    secret: APP_SECRET,
+    requireSignedValidation: true,
+    nowSeconds: () => nowSec,
+    onDispatch: () => {},
+  });
+  const strictBound = await signedOnlyWebhook.start();
+  t.after(() => signedOnlyWebhook.close());
+  const strictUrl = `http://${strictBound.host}:${strictBound.port}${strictBound.path}`;
+  const challengePayload = Buffer.from(JSON.stringify({ op: 13, d: { plain_token: 'signed_only_tok', event_ts: String(nowSec) } }));
+  assert.equal((await fetch(strictUrl, { method: 'POST', body: challengePayload })).status, 401);
+  const signedChallengeRes = await fetch(strictUrl, {
+    method: 'POST',
+    headers: {
+      'x-signature-timestamp': String(nowSec),
+      'x-signature-ed25519': signRequest(APP_SECRET, String(nowSec), challengePayload),
+    },
+    body: challengePayload,
+  });
+  assert.equal(signedChallengeRes.status, 200);
+
+  // Failing onDispatch on valid signed Op 0 -> HTTP 500 { op: 12, d: 1 } (never 200 ACK!)
+  const op0Body = Buffer.from(JSON.stringify({ op: 0, s: 9, t: 'C2C_MESSAGE_CREATE', d: { id: 'm1' } }));
+  const op0Sig = signRequest(APP_SECRET, String(nowSec), op0Body);
+  const failAckRes = await fetch(hookUrl, {
+    method: 'POST',
+    headers: { 'x-signature-timestamp': String(nowSec), 'x-signature-ed25519': op0Sig },
+    body: op0Body,
+  });
+  assert.equal(failAckRes.status, 500);
+  const failAckJson = (await failAckRes.json()) as { op: number; d: number };
+  assert.equal(failAckJson.op, 12);
+  assert.equal(failAckJson.d, 1);
+
+  shouldThrowDispatch = false;
+  const okAckRes = await fetch(hookUrl, {
+    method: 'POST',
+    headers: { 'x-signature-timestamp': String(nowSec), 'x-signature-ed25519': op0Sig },
+    body: op0Body,
+  });
+  assert.equal(okAckRes.status, 200);
+  assert.deepEqual(await okAckRes.json(), { op: 12, d: 0 });
+
+  // --- Full AppHost / AppManager tests for H1, H3, H4, H5, M3, M4, M5, M7, M8, M9 ---
+  const mock = await createMockQqBotServer(t);
+  let clock = 1_760_000_000_000;
+  let customGetChannelMessage: unknown = {
+    message: { id: 'gmsg_secret', channel_id: 'CH_ALLOWED', content: 'sensitive deleted text' },
+  };
+  const customFetcher: typeof fetch = async (input, init) => {
+    const urlStr = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+    if (urlStr.includes('/channels/CH_ALLOWED/messages/gmsg_secret')) {
+      return new Response(JSON.stringify(customGetChannelMessage), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }
+    return fetch(input, init);
+  };
+
+  const registry = new AppRegistry({
+    appsDirectory: join(dir, 'apps'),
+    builtins: [
+      makeQqBotRegistration({ now: () => clock, connectTimeoutMs: 5000, fetcher: customFetcher }),
+      makeMediaHelperRegistration(),
+    ],
+  });
+  const host = new AppHost();
+  const manager = new AppManager({
+    config: {
+      appsDirectory: join(dir, 'apps'),
+      appsDataDirectory: join(dir, 'data'),
+      appReloadTimeoutMs: 5000,
+      apps: {
+        'test-media-helper': { app: 'test-media-helper', enabled: true, settings: {}, tools: { allow: '*', deny: [] } },
+        qqbot_sec: {
+          app: 'qq-bot',
+          enabled: true,
+          accountId: APP_ID,
+          tokenEnv: 'QQ_BOT_SECRET',
+          settings: {
+            receive: 'websocket',
+            apiBaseUrl: mock.baseUrl,
+            tokenUrl: mock.tokenUrl,
+            allowProactive: false,
+            passiveWindowMs: 60_000,
+            allowGuildIds: ['G_ALLOWED'],
+            maxFileBytes: 1024,
+          },
+          tools: { allow: '*', deny: ['uploadC2CMedia'] },
+        },
+      },
+    },
+    registry,
+    host,
+    store,
+    credential: name => (name === 'QQ_BOT_SECRET' ? APP_SECRET : undefined),
+  });
+  await manager.start();
+  t.after(async () => {
+    await manager.stop();
+    store.close();
+  });
+
+  const cfg = makeBaseConfig();
+  cfg.apps = {};
+  cfg.policies = {
+    ignoredActors: [],
+    conversations: {
+      [`qqbot:${APP_ID}:private:OBS_USER`]: { mode: 'observe-only' },
+    },
+  };
+  const thought: ThoughtContext = { generation: store.settings().generation, sources: new Set(), triggers: new Set(), lifeOnly: false };
+  const runtime = new ToolRuntime(cfg, store, () => thought, host);
+  const tools = host.bind(runtime)([]);
+  const run = async (name: string, args: Record<string, unknown> = {}) => {
+    const tool = tools.find(item => item.name === name);
+    assert.ok(tool, `tool ${name} not found`);
+    const res = await tool.execute('call-sec', args);
+    return JSON.parse((res.content[0] as { text: string }).text);
+  };
+
+  // M3: Guild DM from disallowed src_guild_id is ignored; allowed src_guild_id is accepted
+  mock.dispatch('DIRECT_MESSAGE_CREATE', {
+    id: 'dm_blocked_1',
+    guild_id: 'DM_SESS_BAD',
+    src_guild_id: 'G_OTHER',
+    content: 'blocked dm',
+    timestamp: new Date(clock).toISOString(),
+    author: { id: 'U_BAD', username: 'Mallory' },
+  }, 2);
+  mock.dispatch('DIRECT_MESSAGE_CREATE', {
+    id: 'dm_ok_1',
+    guild_id: 'DM_SESS_OK',
+    src_guild_id: 'G_ALLOWED',
+    content: '<@!bot_guild_uid> allowed dm',
+    timestamp: new Date(clock + 1000).toISOString(),
+    author: { id: 'U_OK', username: 'Bob' },
+  }, 3);
+
+  // M4: Subscribed GUILD_MEMBER_ADD & INTERACTION_CREATE are published (filtering disallowed guilds)
+  mock.dispatch('GUILD_MEMBER_ADD', {
+    guild_id: 'G_ALLOWED',
+    user: { id: 'NEW_MEM_1', username: 'Charlie' },
+    joined_at: new Date(clock + 2000).toISOString(),
+  }, 4);
+  mock.dispatch('INTERACTION_CREATE', {
+    id: 'inter_42',
+    group_openid: 'GRP_1',
+    group_member_openid: 'U_INTER',
+    data: { resolved: { button_id: 'btn_ok', button_data: 'confirm' } },
+    timestamp: new Date(clock + 3000).toISOString(),
+  }, 5);
+
+  // M5 & M7 & M9: GROUP_MESSAGE_CREATE with self-mention + mixed attachments (SILK without wav + MP4 video), followed by delayed older message
+  mock.dispatch('GROUP_MESSAGE_CREATE', {
+    id: 'grp_newer',
+    group_openid: 'GRP_1',
+    content: '<@!bot_guild_uid> hello group',
+    timestamp: new Date(clock + 5000).toISOString(),
+    author: { member_openid: 'U_GRP' },
+    mentions: [{ id: 'bot_guild_uid', bot: true }],
+    attachments: [
+      { content_type: 'audio/silk', filename: 'note.silk', url: `${mock.baseUrl}/cdn/note.silk` },
+      { content_type: 'video/mp4', filename: 'clip.mp4', url: `${mock.baseUrl}/cdn/clip.mp4` },
+    ],
+  }, 6);
+  // Out-of-order delayed message with OLDER timestamp must NOT regress passive window
+  mock.dispatch('GROUP_AT_MESSAGE_CREATE', {
+    id: 'grp_older',
+    group_openid: 'GRP_1',
+    content: 'delayed',
+    timestamp: new Date(clock + 1000).toISOString(),
+    author: { member_openid: 'U_GRP' },
+  }, 7);
+
+  await waitUntil(() => (store.db.prepare('SELECT COUNT(*) AS n FROM events').get() as { n: number }).n === 5);
+  const allEvents = (store.db.prepare('SELECT id FROM events ORDER BY rowid ASC').all() as { id: string }[]).map(r => store.event(r.id)!);
+  assert.ok(!allEvents.some(e => e.source?.messageId === 'dm_blocked_1'), 'disallowed src_guild_id DM must be filtered');
+  assert.ok(allEvents.some(e => e.source?.messageId === 'dm_ok_1'), 'allowed src_guild_id DM must be published');
+  assert.ok(allEvents.some(e => e.kind === 'notice:guild_member_add'));
+  const interEv = allEvents.find(e => e.kind === 'interaction');
+  assert.ok(interEv && interEv.text.includes('inter_42'));
+
+  const grpNewerEv = allEvents.find(e => e.source?.messageId === 'grp_newer')!;
+  assert.equal(grpNewerEv.source?.addressed, true, 'structured bot mention in GROUP_MESSAGE_CREATE must set addressed=true');
+  assert.ok(!grpNewerEv.text.includes('<@!bot_guild_uid>'), 'leading bot mention stripped in summary');
+  const grpDisp = projectEventDisplay(grpNewerEv, host.displayProjectors());
+  assert.equal(grpDisp.message?.parts[0]?.text, 'hello group', 'leading bot mention stripped in display');
+  assert.equal((grpNewerEv.payload as any).d.content, '<@!bot_guild_uid> hello group', 'raw evidence preserved');
+
+  // M9: SILK (unnumbered) + MP4 (video 0) aligns 1-to-1 with host.media(event)
+  const mediaList = host.media(grpNewerEv);
+  assert.equal(mediaList.length, 1);
+  assert.equal(mediaList[0]!.kind, 'video');
+  const recPage = new ChatRecord(store, grpNewerEv.source!.conversation!, {}, { limit: 1000 }, undefined, host.recordFormatters()).page(0, 10);
+  assert.ok(recPage.text.includes('[audio: note.silk]'), 'unsupported SILK must be unnumbered');
+  assert.ok(recPage.text.includes('[video 0: clip.mp4]'), 'downloadable video index 0 must match host.media[0]');
+  assert.ok(!recPage.text.includes('<@!bot_guild_uid>'), 'leading bot mention stripped in record');
+
+  // M9: SILK audio WITH voice_wav_url exposes audio index 0 in both record and host.media(event)
+  mock.dispatch('C2C_MESSAGE_CREATE', {
+    id: 'c2c_wav_1',
+    content: 'voice note',
+    timestamp: new Date(clock + 6000).toISOString(),
+    author: { user_openid: 'U_WAV' },
+    attachments: [
+      { content_type: 'audio/silk', filename: 'voice.silk', url: `${mock.baseUrl}/cdn/voice.silk`, voice_wav_url: 'https://multimedia.nt.qq.com.cn/voice.wav' },
+    ],
+  }, 8);
+  await waitUntil(() => (store.db.prepare('SELECT COUNT(*) AS n FROM events').get() as { n: number }).n === 6);
+  const wavEv = (store.db.prepare('SELECT id FROM events ORDER BY rowid DESC LIMIT 1').all() as { id: string }[]).map(r => store.event(r.id)!)[0]!;
+  assert.equal(host.media(wavEv).length, 1);
+  assert.equal(host.media(wavEv)[0]!.kind, 'audio');
+  const wavRec = new ChatRecord(store, wavEv.source!.conversation!, {}, { limit: 1000 }, undefined, host.recordFormatters()).page(0, 10);
+  assert.ok(wavRec.text.includes('[audio 0: voice.silk]'), 'SILK with voice_wav_url must be numbered 0');
+
+  // M7: explicit msg_seq=1 advances counter; next auto send gets msg_seq=2 (using grp_newer, NOT grp_older!); duplicate msg_seq=1 rejected
+  const seq1Res = await run('qqbot_sec__sendGroupMessage', { group_openid: 'GRP_1', content: 'explicit 1', msg_seq: 1 });
+  assert.equal(seq1Res.outcome.status, 'success');
+  const seqAutoRes = await run('qqbot_sec__sendGroupMessage', { group_openid: 'GRP_1', content: 'auto 2' });
+  assert.equal(seqAutoRes.outcome.status, 'success');
+  const dupSeqRes = await run('qqbot_sec__sendGroupMessage', { group_openid: 'GRP_1', content: 'dup 1', msg_seq: 1 });
+  assert.equal(dupSeqRes.outcome.status, 'failed');
+
+  const grpMsgs = mock.requests.filter(r => r.path === '/v2/groups/GRP_1/messages').map(r => JSON.parse(r.bodyText));
+  assert.equal(grpMsgs.length, 2);
+  assert.equal(grpMsgs[0].msg_id, 'grp_newer');
+  assert.equal(grpMsgs[0].msg_seq, 1);
+  assert.equal(grpMsgs[1].msg_id, 'grp_newer');
+  assert.equal(grpMsgs[1].msg_seq, 2);
+
+  // H1 & M8: arbitrary local file paths rejected with zero HTTP calls; JPEG (/9j/) succeeds cleanly; direct file_data strips data URI prefix
+  const reqCountBeforePath = mock.requests.length;
+  const badPath1 = await run('qqbot_sec__sendGroupMessage', { group_openid: 'GRP_1', media_ref: '/etc/passwd' });
+  const badPath2 = await run('qqbot_sec__sendGroupMessage', { group_openid: 'GRP_1', media_ref: 'file:///etc/passwd' });
+  const badPath3 = await run('qqbot_sec__uploadGroupMedia', { group_openid: 'GRP_1', file_type: 1, file_data: '/etc/passwd' });
+  const badBoth = await run('qqbot_sec__uploadGroupMedia', { group_openid: 'GRP_1', file_type: 1, url: 'https://example.com/a.png', file_data: 'AQID' });
+  assert.equal(badPath1.outcome.status, 'failed');
+  assert.equal(badPath2.outcome.status, 'failed');
+  assert.equal(badPath3.outcome.status, 'failed');
+  assert.equal(badBoth.outcome.status, 'failed');
+  assert.equal(mock.requests.length, reqCountBeforePath, 'rejected media inputs must not issue HTTP requests');
+
+  // JPEG via media_ref (base64 begins with "/9j/") succeeds cleanly!
+  const jpegRes = await run('qqbot_sec__sendGroupMessage', { group_openid: 'GRP_1', media_ref: 'drawing:jpeg-1' });
+  assert.equal(jpegRes.outcome.status, 'success', `JPEG media_ref failed: ${JSON.stringify(jpegRes)}`);
+  const jpegUpload = JSON.parse(mock.requests.filter(r => r.path === '/v2/groups/GRP_1/files').at(-1)!.bodyText);
+  assert.ok(jpegUpload.file_data.startsWith('/9j/'), 'JPEG upload must send bare base64');
+  assert.ok(!jpegUpload.file_data.startsWith('data:'), 'direct upload must not keep data URI prefix');
+
+  // Direct uploadGroupMedia with resolved drawing:abc-123 strips data: prefix
+  const directUploadRes = await run('qqbot_sec__uploadGroupMedia', { group_openid: 'GRP_1', file_type: 1, file_data: 'drawing:abc-123', srv_send_msg: false });
+  assert.equal(directUploadRes.outcome.status, 'success');
+  const directUploadBody = JSON.parse(mock.requests.filter(r => r.path === '/v2/groups/GRP_1/files').at(-1)!.bodyText);
+  assert.ok(!directUploadBody.file_data.startsWith('data:'));
+
+  // H5: srv_send_msg=true blocked when allowProactive=false; denied uploadC2CMedia blocks both sendC2CMessage(media_ref) and messaging.sendVoice without HTTP upload
+  const reqCountBeforeH5 = mock.requests.length;
+  const directProactiveUpload = await run('qqbot_sec__uploadGroupMedia', {
+    group_openid: 'GRP_1',
+    file_type: 1,
+    file_data: 'drawing:abc-123',
+    srv_send_msg: true,
+  });
+  assert.equal(directProactiveUpload.outcome.status, 'failed');
+
+  const deniedC2cMediaRef = await run('qqbot_sec__sendC2CMessage', {
+    openid: 'U_C2C',
+    is_wakeup: true,
+    media_ref: 'drawing:abc-123',
+  });
+  assert.equal(deniedC2cMediaRef.outcome.status, 'failed');
+
+  const deniedVoice = await run('invoke_cap', {
+    instanceId: 'qqbot_sec',
+    capability: 'messaging.sendVoice',
+    args: { conversation: `qqbot:${APP_ID}:private:U_C2C`, mediaRef: 'voice:silk-1' },
+  });
+  assert.equal(deniedVoice.outcome.status, 'failed');
+  assert.equal(mock.requests.length, reqCountBeforeH5, 'blocked uploads/voice must not issue HTTP requests');
+
+  // H3: conflicting destination fields (group_openid on sendC2CMessage) rejected before policy/transport
+  const reqCountBeforeH3 = mock.requests.length;
+  await assert.rejects(
+    () => run('qqbot_sec__sendC2CMessage', { group_openid: 'GRP_1', openid: 'OBS_USER', content: 'spoof', is_wakeup: true }),
+    /Unexpected destination parameter|observe-only/,
+  );
+  await assert.rejects(
+    () => run('qqbot_sec__sendC2CMessage', { openid: 'OBS_USER', content: 'blocked', is_wakeup: true }),
+    /observe-only/,
+  );
+  assert.equal(mock.requests.length, reqCountBeforeH3);
+
+  // H4: ADR-0003 forgotten Guild message — read before deletion carries messageReferences so deletion purges the recorded read AND subsequent reads return null
+  mock.dispatch('AT_MESSAGE_CREATE', {
+    id: 'gmsg_secret',
+    guild_id: 'G_ALLOWED',
+    channel_id: 'CH_ALLOWED',
+    content: 'sensitive deleted text',
+    timestamp: new Date(clock + 7000).toISOString(),
+    author: { id: 'U_SEC', username: 'Secret' },
+  }, 9);
+  await waitUntil(() => (store.db.prepare('SELECT COUNT(*) AS n FROM events').get() as { n: number }).n === 7);
+  const secretEv = (store.db.prepare('SELECT id FROM events ORDER BY rowid DESC LIMIT 1').all() as { id: string }[]).map(r => store.event(r.id)!)[0]!;
+  const readBefore = await run('qqbot_sec__getChannelMessage', { channel_id: 'CH_ALLOWED', message_id: 'gmsg_secret' });
+  assert.ok(readBefore.sourceId, 'getChannelMessage should record its read source');
+  assert.equal(readBefore.result?.message?.id, 'gmsg_secret');
+
+  store.forget(secretEv.id);
+  assert.equal(store.event(secretEv.id), undefined, 'original event must be deleted');
+  assert.equal(store.event(readBefore.sourceId), undefined, 'recorded getChannelMessage copy must also be purged by ADR-0003 forgetting');
+
+  thought.generation = store.settings().generation;
+  const forgottenRead = await run('qqbot_sec__getChannelMessage', { channel_id: 'CH_ALLOWED', message_id: 'gmsg_secret' });
+  assert.equal(forgottenRead.result, null, 'forgotten Guild message must be filtered out on subsequent native read');
+});
+
+test('QQ Bot Gateway recovers from 4004/4006/4009, enforces reconnect handshake timeout, preserves seq on dispatch throw, and reports fatal close', async t => {
+  const receivedFrames: any[] = [];
+  let connectionIndex = 0;
+  let tokenCounter = 0;
+
+  const server = http.createServer((_req, res) => {
+    tokenCounter++;
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ access_token: `oauth_tok_${tokenCounter}`, expires_in: 7200 }));
+  });
+  const wss = new WebSocketServer({ server, path: '/ws' });
+  const sockets = new Set<WsSocket>();
+  wss.on('connection', ws => {
+    sockets.add(ws);
+    ws.on('close', () => sockets.delete(ws));
+    const idx = ++connectionIndex;
+    if (idx === 4) {
+      // Connection 4: stall without HELLO to verify reconnect handshake deadline (M6)
+      return;
+    }
+    ws.send(JSON.stringify({ op: 10, d: { heartbeat_interval: 5000 } }));
+    ws.on('message', raw => {
+      const frame = JSON.parse(String(raw));
+      receivedFrames.push({ idx, frame });
+      if (frame.op === 2) {
+        ws.send(JSON.stringify({ op: 0, s: 1, t: 'READY', d: { session_id: `sess_${idx}`, user: { id: 'bot1' } } }));
+        if (idx === 1) {
+          // Send a dispatch whose handler will throw (s=2 must not advance seq), then close 4009 (should RESUME with seq=1!)
+          ws.send(JSON.stringify({ op: 0, s: 2, t: 'THROW_EVENT', d: {} }));
+          setTimeout(() => ws.close(4009, 'session timeout'), 20);
+        } else if (idx === 3) {
+          // After 4006 re-identify, close 4004 (should refresh OAuth token and re-identify after conn 4 stalls!)
+          setTimeout(() => ws.close(4004, 'auth expired'), 20);
+        } else if (idx === 5) {
+          // After 4004 recovery succeeds with refreshed token, send fatal 4014
+          setTimeout(() => ws.close(4014, 'disallowed intents'), 20);
+        }
+      } else if (frame.op === 6) {
+        ws.send(JSON.stringify({ op: 0, s: 2, t: 'RESUMED', d: {} }));
+        // Now close 4006 (invalid session -> MUST clear session and send Op 2 IDENTIFY on conn 3!)
+        setTimeout(() => ws.close(4006, 'invalid session'), 20);
+      }
+    });
+  });
+
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', () => resolve()));
+  const { port } = server.address() as { port: number };
+  t.after(async () => {
+    for (const ws of sockets) ws.terminate();
+    await new Promise<void>(resolve => wss.close(() => resolve()));
+    await new Promise<void>(resolve => server.close(() => resolve()));
+  });
+
+  const tokenManager = new QqBotTokenManager({
+    appId: APP_ID,
+    secret: APP_SECRET,
+    authMode: 'oauth2',
+    tokenUrl: `http://127.0.0.1:${port}/token`,
+  });
+
+  let fatalCode: number | null = null;
+  const gw = new QqBotGatewayClient({
+    resolveGatewayUrl: async () => `ws://127.0.0.1:${port}/ws`,
+    tokenManager,
+    intents: 0,
+    connectTimeoutMs: 120,
+    reconnectBaseDelayMs: 15,
+    onDispatch: eventName => {
+      if (eventName === 'THROW_EVENT') throw new Error('transient store failure');
+    },
+    onFatalClose: code => {
+      fatalCode = code;
+    },
+  });
+  t.after(() => gw.close());
+
+  await gw.connect();
+  await waitUntil(() => fatalCode === 4014, 5000);
+
+  // Conn 1: IDENTIFY
+  assert.equal(receivedFrames[0]?.idx, 1);
+  assert.equal(receivedFrames[0]?.frame.op, 2);
+  // Conn 2 (after 4009): RESUME with seq=1 (because s=2 threw in onDispatch!)
+  assert.equal(receivedFrames[1]?.idx, 2);
+  assert.equal(receivedFrames[1]?.frame.op, 6);
+  assert.equal(receivedFrames[1]?.frame.d.session_id, 'sess_1');
+  assert.equal(receivedFrames[1]?.frame.d.seq, 1);
+  // Conn 3 (after 4006): fresh IDENTIFY (NOT RESUME)
+  assert.equal(receivedFrames[2]?.idx, 3);
+  assert.equal(receivedFrames[2]?.frame.op, 2);
+  // Conn 4 stalled without HELLO and timed out -> Conn 5 connected with refreshed OAuth token!
+  assert.equal(receivedFrames[3]?.idx, 5);
+  assert.equal(receivedFrames[3]?.frame.op, 2);
+  assert.equal(receivedFrames[3]?.frame.d.token, 'QQBot oauth_tok_2');
+  assert.equal(fatalCode, 4014);
 });

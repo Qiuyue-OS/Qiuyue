@@ -39,6 +39,7 @@
     "webhookHost": "127.0.0.1",
     "webhookPort": 8090,
     "webhookPath": "/webhook",
+    "webhookRequireSignedValidation": false,
     "allowProactive": true,
     "passiveWindowMs": 300000,
     "allowGuildIds": [],
@@ -63,9 +64,9 @@
       },
       "authMode": {
         "type": "string",
-        "enum": ["oauth2", "static"],
+        "enum": ["oauth2", "static", "bot"],
         "title": "Authentication Mode",
-        "description": "Use \"oauth2\" (default) to exchange AppID + AppSecret at tokenUrl for a QQBot access_token, or \"static\" for compatible gateways accepting a direct token."
+        "description": "Use \"oauth2\" (default) to exchange AppID + AppSecret at tokenUrl for a QQBot access_token, \"static\" for compatible gateways accepting a direct QQBot token, or \"bot\" for legacy Bot <AppID>.<token> auth."
       },
       "apiBaseUrl": {
         "type": "string",
@@ -110,6 +111,11 @@
         "pattern": "^/",
         "title": "Webhook Path",
         "description": "HTTP POST callback path for webhook mode (defaults to /webhook)."
+      },
+      "webhookRequireSignedValidation": {
+        "type": "boolean",
+        "title": "Require Signed Op 13 Challenges",
+        "description": "When true, reject unsigned OpCode 13 URL validation challenges (default false for standard Tencent callback enrollment; Op 13 always enforces strict non-JSON token charset and timestamp freshness)."
       },
       "allowProactive": {
         "type": "boolean",

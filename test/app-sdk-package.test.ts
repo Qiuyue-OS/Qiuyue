@@ -3,6 +3,7 @@ import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import test from 'node:test';
 import * as sdk from 'qiuyue-app-sdk';
+import * as hostManifest from '../src/app-manifest.js';
 import * as hostSdk from '../src/app-sdk.js';
 
 const sdkRoot = resolve(process.cwd(), 'sdk/app-sdk');
@@ -14,6 +15,7 @@ test('qiuyue-app-sdk package manifest is publishable with zero external runtime 
   assert.equal(pkg.type, 'module');
   assert.equal(pkg.private, undefined);
   assert.equal(pkg.dependencies, undefined);
+  assert.equal((pkg.scripts as Record<string, unknown>)?.prepack, 'npm run build');
   assert.ok(existsSync(join(sdkRoot, 'LICENSE')));
   assert.ok(existsSync(join(sdkRoot, 'README.md')));
   assert.ok(existsSync(join(sdkRoot, 'dist/index.js')));
@@ -43,6 +45,10 @@ test('src/app-sdk.ts re-exports the exact qiuyue-app-sdk runtime surface', () =>
   assert.equal(hostSdk.NativeApiError, sdk.NativeApiError);
   assert.equal(hostSdk.conversationRef, sdk.conversationRef);
   assert.equal(hostSdk.personRef, sdk.personRef);
+  assert.equal(hostSdk.validateAppManifest, sdk.validateAppManifest);
+  assert.equal(hostManifest.validateAppManifest, sdk.validateAppManifest);
+  assert.equal(sdk.validateAppManifest({ id: 'sample-app', apiVersion: 3 }).id, 'sample-app');
+  assert.throws(() => sdk.validateAppManifest({ id: 'Bad_ID', apiVersion: 3 }), /must match/);
   assert.equal(hostSdk.formatAppToolName, sdk.formatAppToolName);
   assert.equal(hostSdk.permitsOperation, sdk.permitsOperation);
   assert.equal(hostSdk.validateAppCatalog, sdk.validateAppCatalog);

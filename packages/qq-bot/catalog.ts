@@ -44,7 +44,7 @@ const bool = (description: string): JsonSchema => ({ type: 'boolean', descriptio
 const obj = (description: string): JsonSchema => ({ type: 'object', description });
 const arr = (description: string, items: JsonSchema): JsonSchema => ({ type: 'array', description, items });
 
-const MEDIA_REF_DESC = 'Local media reference (e.g. drawing:<uuid>, voice:<uuid>, or file path) or raw base64 string.';
+const MEDIA_REF_DESC = 'Host-resolved media reference (e.g. drawing:<uuid>, voice:<uuid>), inline data:<mime>;base64,... URI, or public HTTP(S) URL.';
 
 const GROUP_C2C_SEND_PROPS: Record<string, JsonSchema> = {
   content: str('Plain text message content (used with msg_type=0 or caption alongside media).'),
@@ -53,11 +53,12 @@ const GROUP_C2C_SEND_PROPS: Record<string, JsonSchema> = {
   keyboard: obj('Optional inline keyboard object ({ id? | content? }).'),
   media: obj('Rich media object ({ file_info }) returned by uploadGroupMedia/uploadC2CMedia (used with msg_type=7).'),
   ark: obj('Ark template message payload (msg_type=3).'),
+  embed: obj('Optional embed card payload (msg_type=4).'),
   message_reference: obj('Optional quoted message reference ({ message_id, ignore_get_message_error? }).'),
   event_id: str('Optional platform event_id for event-triggered passive reply.'),
   msg_id: str('Optional incoming message_id for passive reply. Automatically backfilled from the latest unexpired message in the conversation when omitted.'),
   msg_seq: int('Optional reply sequence integer (1..N) for multiple replies referencing the same msg_id. Auto-incremented when omitted.'),
-  media_ref: str(`Optional convenience local media reference (${MEDIA_REF_DESC}); automatically uploaded to obtain file_info before sending with msg_type=7.`),
+  media_ref: str(`Optional convenience media reference (${MEDIA_REF_DESC}); automatically uploaded to obtain file_info before sending with msg_type=7.`),
   media_file_type: int('Optional file_type when using media_ref: 1=image, 2=video, 3=voice (SILK), 4=file (inferred from MIME type when omitted).'),
 };
 
@@ -67,7 +68,7 @@ const GUILD_SEND_PROPS: Record<string, JsonSchema> = {
   ark: obj('Optional QQ Guild ark card object.'),
   message_reference: obj('Optional quoted reply reference ({ message_id, ignore_get_message_error? }).'),
   image: str('Optional public HTTPS image URL.'),
-  file_image: str(`Optional local image reference (${MEDIA_REF_DESC}) uploaded via multipart/form-data.`),
+  file_image: str(`Optional image reference (host-resolved media ref such as drawing:<uuid> or inline data:<mime>;base64,... URI) uploaded via multipart/form-data.`),
   msg_id: str('Optional incoming message_id for passive reply. Automatically backfilled from the latest unexpired message when omitted.'),
   event_id: str('Optional platform event_id for passive reply.'),
   markdown: obj('Optional Guild markdown object.'),
@@ -114,8 +115,9 @@ export const QQ_BOT_OPERATIONS: readonly QqBotOperationSpec[] = [
         group_openid: str('Target QQ Group openid.'),
         file_type: int('Media type: 1=image (png/jpg), 2=video (mp4), 3=voice (silk), 4=file.'),
         url: str('Public HTTP/HTTPS media URL (mutually exclusive with file_data).'),
-        file_data: str(`Base64 file data or resolved local media reference (${MEDIA_REF_DESC}).`),
-        srv_send_msg: bool('When true, Tencent sends the media immediately; when false (recommended), returns file_info for sendGroupMessage(msg_type=7).'),
+        file_data: str('Bare base64 file bytes, inline data:<mime>;base64,... URI, or host-resolved media reference (e.g. drawing:<uuid>, voice:<uuid>). Mutually exclusive with url.'),
+        file_name: str('Optional file name (used with file_type=4 file uploads).'),
+        srv_send_msg: bool('When true, Tencent sends a proactive media message immediately; when false (recommended), returns file_info for sendGroupMessage(msg_type=7).'),
       },
       required: ['group_openid', 'file_type'],
     },
@@ -182,8 +184,9 @@ export const QQ_BOT_OPERATIONS: readonly QqBotOperationSpec[] = [
         openid: str('Target QQ user openid (C2C).'),
         file_type: int('Media type: 1=image (png/jpg), 2=video (mp4), 3=voice (silk), 4=file.'),
         url: str('Public HTTP/HTTPS media URL (mutually exclusive with file_data).'),
-        file_data: str(`Base64 file data or resolved local media reference (${MEDIA_REF_DESC}).`),
-        srv_send_msg: bool('When true, Tencent sends the media immediately; when false (recommended), returns file_info for sendC2CMessage(msg_type=7).'),
+        file_data: str('Bare base64 file bytes, inline data:<mime>;base64,... URI, or host-resolved media reference (e.g. drawing:<uuid>, voice:<uuid>). Mutually exclusive with url.'),
+        file_name: str('Optional file name (used with file_type=4 file uploads).'),
+        srv_send_msg: bool('When true, Tencent sends a proactive media message immediately; when false (recommended), returns file_info for sendC2CMessage(msg_type=7).'),
       },
       required: ['openid', 'file_type'],
     },

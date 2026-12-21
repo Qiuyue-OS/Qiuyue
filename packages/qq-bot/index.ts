@@ -1,5 +1,6 @@
 import {
   ActionNotDispatchedError,
+  NativeApiError,
   conversationRef,
   defineApp,
   parseConversationRef,
@@ -29,7 +30,10 @@ import {
 } from './catalog.js';
 import {
   QqBotRestClient,
+  assertNoConflictingDestinationFields,
+  extractQqBotAttachments,
   safeQqBotAttachmentUrl,
+  stripLeadingBotMention,
 } from './client.js';
 import { createQqBotDisplayProjector, qqBotDisplayProjector } from './display.js';
 import { QqBotGatewayClient, validateQqBotGatewayUrl } from './gateway.js';
@@ -61,9 +65,12 @@ export {
 } from './catalog.js';
 export {
   QqBotRestClient,
+  assertNoConflictingDestinationFields,
+  extractQqBotAttachments,
   inferQqFileType,
   isSilkAudio,
   safeQqBotAttachmentUrl,
+  stripLeadingBotMention,
 } from './client.js';
 export { createQqBotDisplayProjector, qqBotDisplayProjector } from './display.js';
 export { QqBotGatewayClient, validateQqBotGatewayUrl } from './gateway.js';
@@ -125,6 +132,7 @@ export const QQ_BOT_MANIFEST: AppManifest = {
     webhookHost: '127.0.0.1',
     webhookPort: 8090,
     webhookPath: '/webhook',
+    webhookRequireSignedValidation: false,
     allowProactive: true,
     passiveWindowMs: 300_000,
     allowGuildIds: [],
@@ -138,7 +146,7 @@ export const QQ_BOT_MANIFEST: AppManifest = {
     properties: {
       receive: { type: 'string', enum: ['websocket', 'webhook'], title: 'Event Reception Mode' },
       sandbox: { type: 'boolean', title: 'Sandbox Environment' },
-      authMode: { type: 'string', enum: ['oauth2', 'static'], title: 'Authentication Mode' },
+      authMode: { type: 'string', enum: ['oauth2', 'static', 'bot'], title: 'Authentication Mode' },
       apiBaseUrl: { type: 'string', title: 'OpenAPI Base URL' },
       tokenUrl: { type: 'string', minLength: 1, format: 'http-url', title: 'Access Token URL' },
       gatewayUrl: { type: 'string', title: 'Gateway WebSocket URL Override' },
@@ -146,6 +154,7 @@ export const QQ_BOT_MANIFEST: AppManifest = {
       webhookHost: { type: 'string', minLength: 1, title: 'Webhook Bind Host' },
       webhookPort: { type: 'integer', minimum: 0, maximum: 65535, title: 'Webhook Bind Port' },
       webhookPath: { type: 'string', minLength: 1, pattern: '^/', title: 'Webhook Path' },
+      webhookRequireSignedValidation: { type: 'boolean', title: 'Require Signed Op 13 Challenges' },
       allowProactive: { type: 'boolean', title: 'Allow Proactive Messages' },
       passiveWindowMs: { type: 'integer', minimum: 1000, maximum: 3_600_000, title: 'Passive Reply Window (ms)' },
       allowGuildIds: { type: 'array', items: { type: 'string', pattern: '^[0-9A-Za-z_-]{1,64}$' }, title: 'Allowed Guild IDs' },
@@ -156,7 +165,6 @@ export const QQ_BOT_MANIFEST: AppManifest = {
   },
 };
 
-const IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
 const MAX_TRACKED_MSG_SEQS = 200;
 const MAX_TRACKED_PASSIVE_CONVERSATIONS = 200;
 
@@ -184,8 +192,9 @@ function parseTimestampMs(raw: unknown, fallback: number): number {
   return fallback;
 }
 
-function summarizeIncomingMessage(data: any): string {
-  const content = typeof data?.content === 'string' ? data.content.trim() : '';
+function summarizeIncomingMessage(data: any, botIds: readonly string[]): string {
+  const rawContent = typeof data?.content === 'string' ? data.content : '';
+  const content = stripLeadingBotMention(rawContent, botIds);
   const extras: string[] = [];
   if (Array.isArray(data?.attachments)) {
     for (const att of data.attachments.slice(0, 5)) {
@@ -213,9 +222,51 @@ function resolveTokenEnv(ctx: AppContext, deps?: QqBotAppDeps): string {
     ?? QQ_BOT_MANIFEST.traits!.account!.defaultTokenEnv!;
 }
 
-function stripGuildMentionPrefix(content: string, botUserId?: string): string {
-  if (!botUserId) return content;
-  return content.replace(new RegExp(`<@!?${botUserId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}>`, 'g'), '').trim();
+function messageMentionsBot(data: any, botIds: readonly string[]): boolean {
+  if (data?.mention_everyone === true) return true;
+  if (!Array.isArray(data?.mentions)) return false;
+  const idSet = new Set(botIds.filter(Boolean));
+  return data.mentions.some((m: any) => {
+    if (!m || typeof m !== 'object') return false;
+    if (m.bot === true) return true;
+    const candidateIds = [m.id, m.user_openid, m.member_openid, m.union_openid]
+      .filter((v): v is string => typeof v === 'string' && v.length > 0);
+    return candidateIds.some(id => idSet.has(id));
+  });
+}
+
+function collectGuildMessageReferences(
+  args: Record<string, unknown>,
+  item: unknown,
+): { type: ConversationType; id: string; messageId: string }[] {
+  if (!item || typeof item !== 'object') return [];
+  const root = (item as Record<string, unknown>).message && typeof (item as Record<string, unknown>).message === 'object'
+    ? (item as Record<string, unknown>).message
+    : item;
+  const refs: { type: ConversationType; id: string; messageId: string }[] = [];
+  const seen = new Set<string>();
+  const add = (channelId: unknown, messageId: unknown) => {
+    if (typeof channelId !== 'string' || !channelId || typeof messageId !== 'string' || !messageId) return;
+    const key = `${channelId}:${messageId}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    refs.push({ type: 'channel', id: channelId, messageId });
+  };
+
+  let current: any = root;
+  let fallbackChannel = typeof args.channel_id === 'string' ? args.channel_id : undefined;
+  let hops = 0;
+  while (current && typeof current === 'object' && hops < 10) {
+    hops++;
+    const ch = typeof current.channel_id === 'string' && current.channel_id ? current.channel_id : fallbackChannel;
+    if (ch) fallbackChannel = ch;
+    add(ch, current.id);
+    if (typeof current.message_reference?.message_id === 'string') {
+      add(ch, current.message_reference.message_id);
+    }
+    current = current.referenced_message;
+  }
+  return refs;
 }
 
 export function createQqBotApp(deps?: QqBotAppDeps): AppDefinition {
@@ -231,7 +282,11 @@ export function createQqBotApp(deps?: QqBotAppDeps): AppDefinition {
 
       const receive: 'websocket' | 'webhook' = ctx.settings.receive === 'webhook' ? 'webhook' : 'websocket';
       const sandbox = ctx.settings.sandbox === true;
-      const authMode: QqBotAuthMode = ctx.settings.authMode === 'static' ? 'static' : 'oauth2';
+      const authMode: QqBotAuthMode = ctx.settings.authMode === 'static'
+        ? 'static'
+        : ctx.settings.authMode === 'bot'
+          ? 'bot'
+          : 'oauth2';
       const apiBaseUrl = resolveQqBotApiBaseUrl(ctx.settings.apiBaseUrl, sandbox);
       const tokenUrl = typeof ctx.settings.tokenUrl === 'string' && ctx.settings.tokenUrl.trim()
         ? validateHttpUrl(ctx.settings.tokenUrl.trim(), 'qq-bot.tokenUrl')
@@ -251,6 +306,7 @@ export function createQqBotApp(deps?: QqBotAppDeps): AppDefinition {
       const webhookPath = typeof ctx.settings.webhookPath === 'string' && ctx.settings.webhookPath.startsWith('/')
         ? ctx.settings.webhookPath
         : '/webhook';
+      const webhookRequireSignedValidation = ctx.settings.webhookRequireSignedValidation === true;
       const allowProactive = ctx.settings.allowProactive !== false;
       const passiveWindowMs = typeof ctx.settings.passiveWindowMs === 'number' && Number.isFinite(ctx.settings.passiveWindowMs) && ctx.settings.passiveWindowMs >= 1000
         ? Math.floor(ctx.settings.passiveWindowMs)
@@ -275,6 +331,10 @@ export function createQqBotApp(deps?: QqBotAppDeps): AppDefinition {
       let webhookServer: QqBotWebhookServer | undefined;
       let botGuildUserId: string | undefined;
       let ready = false;
+      let connected = false;
+      let lastFatalError: string | null = null;
+
+      const getBotIds = (): readonly string[] => (botGuildUserId ? [accountId, botGuildUserId] : [accountId]);
 
       // Persistent passive msg_id & monotonic msg_seq tracking (survives restarts to prevent duplicate msg_seq rejections).
       const PASSIVE_STORAGE_KEY = 'passive_state';
@@ -301,8 +361,9 @@ export function createQqBotApp(deps?: QqBotAppDeps): AppDefinition {
       };
       const passiveState: PassiveState = loadPassiveState();
 
-      const persistPassiveState = () => {
+      const persistPassiveState = (throwOnError = false) => {
         if (ctx.signal.aborted) return;
+        const currentNow = now();
         const convKeys = Object.keys(passiveState.conversations);
         if (convKeys.length > MAX_TRACKED_PASSIVE_CONVERSATIONS) {
           const sorted = convKeys.sort((a, b) => (passiveState.conversations[a]?.at ?? 0) - (passiveState.conversations[b]?.at ?? 0));
@@ -310,30 +371,68 @@ export function createQqBotApp(deps?: QqBotAppDeps): AppDefinition {
             delete passiveState.conversations[key];
           }
         }
+
+        // Protect msg_seq entries tied to active (unexpired) passive windows from eviction.
+        const protectedMsgIds = new Set<string>();
+        for (const rec of Object.values(passiveState.conversations)) {
+          if (rec?.msgId && currentNow - rec.at <= passiveWindowMs) {
+            protectedMsgIds.add(rec.msgId);
+          }
+        }
         const seqKeys = Object.keys(passiveState.msgSeq);
         if (seqKeys.length > MAX_TRACKED_MSG_SEQS) {
-          for (const key of seqKeys.slice(0, seqKeys.length - MAX_TRACKED_MSG_SEQS)) {
+          const evictable = seqKeys.filter(key => !protectedMsgIds.has(key));
+          const toEvict = Math.min(evictable.length, seqKeys.length - MAX_TRACKED_MSG_SEQS);
+          for (const key of evictable.slice(0, toEvict)) {
             delete passiveState.msgSeq[key];
           }
         }
+
         try {
           ctx.storage.set(PASSIVE_STORAGE_KEY, passiveState);
-        } catch {
-          /* ignore */
+        } catch (error) {
+          if (throwOnError) {
+            throw new ActionNotDispatchedError(
+              `Failed to persist QQ Bot passive sequence state before dispatch: ${error instanceof Error ? error.message : String(error)}`,
+            );
+          }
         }
       };
 
       const recordPassiveWindow = (type: ConversationType, id: string, msgId: string, at: number, eventId?: string) => {
         if (!msgId) return;
         const ref = conversationRef({ platform: 'qqbot', accountId }, type, id);
+        const existing = passiveState.conversations[ref];
+        // Ignore delayed/out-of-order callbacks that are older than the current passive window.
+        if (existing && at < existing.at) return;
         passiveState.conversations[ref] = { msgId, at, ...(eventId ? { eventId } : {}) };
-        persistPassiveState();
+        persistPassiveState(false);
       };
 
-      const allocateMsgSeq = (msgId: string): number => {
-        const next = (passiveState.msgSeq[msgId] ?? 0) + 1;
+      const reserveMsgSeq = (msgId: string, explicitSeq?: unknown): number => {
+        const prev = passiveState.msgSeq[msgId] ?? 0;
+        let next: number;
+        if (explicitSeq !== undefined) {
+          if (typeof explicitSeq !== 'number' || !Number.isSafeInteger(explicitSeq) || explicitSeq < 1) {
+            throw new ActionNotDispatchedError(`Invalid QQ Bot msg_seq "${String(explicitSeq)}": expected a positive integer.`);
+          }
+          if (explicitSeq <= prev) {
+            throw new ActionNotDispatchedError(
+              `Duplicate QQ Bot msg_seq ${explicitSeq} for msg_id "${msgId}" (already used up to ${prev}). Omit msg_seq to auto-allocate or use a higher integer.`,
+            );
+          }
+          next = explicitSeq;
+        } else {
+          next = prev + 1;
+        }
         passiveState.msgSeq[msgId] = next;
-        persistPassiveState();
+        try {
+          persistPassiveState(true);
+        } catch (error) {
+          if (prev === 0) delete passiveState.msgSeq[msgId];
+          else passiveState.msgSeq[msgId] = prev;
+          throw error;
+        }
         return next;
       };
 
@@ -345,30 +444,64 @@ export function createQqBotApp(deps?: QqBotAppDeps): AppDefinition {
         return entry.msgId;
       };
 
+      // Strictly resolve conversation target from each operation's actual route parameters (ADR-0030)
+      // and reject conflicting/foreign destination fields before policy or transport runs.
       const conversationForOperation = (
         operation: string,
         args: Record<string, unknown>,
       ): { type: ConversationType; id: string } | undefined => {
-        if (typeof args.group_openid === 'string' && args.group_openid) {
-          return { type: 'group', id: args.group_openid };
+        const spec = QQ_BOT_OPERATION_MAP.get(operation);
+        if (!spec) return undefined;
+        assertNoConflictingDestinationFields(spec, args);
+        const pathParams = spec.pathParams ?? [];
+        if (pathParams.includes('group_openid')) {
+          return typeof args.group_openid === 'string' && args.group_openid
+            ? { type: 'group', id: args.group_openid }
+            : undefined;
         }
-        if (typeof args.openid === 'string' && args.openid) {
-          return { type: 'private', id: args.openid };
+        if (pathParams.includes('openid')) {
+          return typeof args.openid === 'string' && args.openid
+            ? { type: 'private', id: args.openid }
+            : undefined;
         }
         if (operation === 'sendDirectMessage' || operation === 'recallDirectMessage') {
-          if (typeof args.guild_id === 'string' && args.guild_id) {
-            return { type: 'private', id: `dms:${args.guild_id}` };
-          }
+          return typeof args.guild_id === 'string' && args.guild_id
+            ? { type: 'private', id: `dms:${args.guild_id}` }
+            : undefined;
         }
-        if (typeof args.channel_id === 'string' && args.channel_id) {
-          return { type: 'channel', id: args.channel_id };
+        if (pathParams.includes('channel_id')) {
+          return typeof args.channel_id === 'string' && args.channel_id
+            ? { type: 'channel', id: args.channel_id }
+            : undefined;
         }
         return undefined;
       };
 
-      const applyPassiveReplyRules = (operation: string, rawArgs: Record<string, unknown>): Record<string, unknown> => {
+      const preparePassiveAndProactive = (
+        operation: string,
+        rawArgs: Record<string, unknown>,
+        options: { reserveSeq: boolean },
+      ): Record<string, unknown> => {
         const spec = QQ_BOT_OPERATION_MAP.get(operation);
-        if (!spec || (!spec.groupOrC2CMessage && !spec.guildMessage)) return rawArgs;
+        if (!spec) return rawArgs;
+
+        // Direct upload with srv_send_msg=true immediately delivers a proactive message without msg_id.
+        if (spec.uploadMedia && rawArgs.srv_send_msg === true) {
+          const sendOp = spec.uploadMedia === 'group' ? 'sendGroupMessage' : 'sendC2CMessage';
+          if (!permitsOperation(ctx.permissions, sendOp)) {
+            throw new ActionNotDispatchedError(
+              `Operation "${operation}" with srv_send_msg=true sends a message and requires "${sendOp}" permission.`,
+            );
+          }
+          if (!allowProactive) {
+            throw new ActionNotDispatchedError(
+              `Immediate upload delivery (srv_send_msg=true on ${operation}) sends a proactive message and is blocked when settings.allowProactive=false; set srv_send_msg=false and reply via ${sendOp} instead.`,
+            );
+          }
+          return rawArgs;
+        }
+
+        if (!spec.groupOrC2CMessage && !spec.guildMessage) return rawArgs;
 
         const target = conversationForOperation(operation, rawArgs);
         const args: Record<string, unknown> = { ...rawArgs };
@@ -385,10 +518,6 @@ export function createQqBotApp(deps?: QqBotAppDeps): AppDefinition {
         const effectiveMsgId = typeof args.msg_id === 'string' && args.msg_id.trim() ? args.msg_id.trim() : undefined;
         const effectiveEventId = typeof args.event_id === 'string' && args.event_id.trim() ? args.event_id.trim() : undefined;
 
-        if (spec.groupOrC2CMessage && effectiveMsgId && args.msg_seq === undefined) {
-          args.msg_seq = allocateMsgSeq(effectiveMsgId);
-        }
-
         const isWakeup = spec.groupOrC2CMessage === 'c2c' && args.is_wakeup === true;
         if (!effectiveMsgId && !effectiveEventId && !isWakeup && !allowProactive) {
           throw new ActionNotDispatchedError(
@@ -396,7 +525,16 @@ export function createQqBotApp(deps?: QqBotAppDeps): AppDefinition {
           );
         }
 
+        if (options.reserveSeq && spec.groupOrC2CMessage && effectiveMsgId) {
+          args.msg_seq = reserveMsgSeq(effectiveMsgId, args.msg_seq);
+        }
+
         return args;
+      };
+
+      const guildAllowed = (guildId: unknown): boolean => {
+        if (allowGuilds.size === 0) return true;
+        return typeof guildId === 'string' && guildId.trim().length > 0 && allowGuilds.has(guildId.trim());
       };
 
       const handleDispatch = (eventName: string, data: any, seq: number | null, eventId?: string) => {
@@ -407,6 +545,8 @@ export function createQqBotApp(deps?: QqBotAppDeps): AppDefinition {
           return;
         }
 
+        const botIds = getBotIds();
+
         // 1. QQ Group @ / full messages
         if (eventName === 'GROUP_AT_MESSAGE_CREATE' || eventName === 'GROUP_MESSAGE_CREATE') {
           const groupOpenId = typeof data?.group_openid === 'string' ? data.group_openid : '';
@@ -414,20 +554,21 @@ export function createQqBotApp(deps?: QqBotAppDeps): AppDefinition {
           if (!groupOpenId || !messageId) return;
           const actorId = typeof data?.author?.member_openid === 'string' ? data.author.member_openid : undefined;
           const at = parseTimestampMs(data?.timestamp, now());
-          recordPassiveWindow('group', groupOpenId, messageId, at, eventId);
+          const addressed = eventName === 'GROUP_AT_MESSAGE_CREATE' || messageMentionsBot(data, botIds);
           ctx.publish({
             key: `qqbot:${accountId}:group:${groupOpenId}:msg:${messageId}`,
             kind: 'message',
             at,
-            text: summarizeIncomingMessage(data),
+            text: summarizeIncomingMessage(data, botIds),
             payload: { t: eventName, d: data, ...(eventId ? { id: eventId } : {}) },
             conversation: { type: 'group', id: groupOpenId },
             ...(actorId ? { actor: actorId } : {}),
             messageId,
             own: false,
-            addressed: eventName === 'GROUP_AT_MESSAGE_CREATE',
+            addressed,
             attention: 'normal',
           });
+          recordPassiveWindow('group', groupOpenId, messageId, at, eventId);
           return;
         }
 
@@ -441,12 +582,11 @@ export function createQqBotApp(deps?: QqBotAppDeps): AppDefinition {
           const messageId = typeof data?.id === 'string' ? data.id : '';
           if (!userOpenId || !messageId) return;
           const at = parseTimestampMs(data?.timestamp, now());
-          recordPassiveWindow('private', userOpenId, messageId, at, eventId);
           ctx.publish({
             key: `qqbot:${accountId}:c2c:${userOpenId}:msg:${messageId}`,
             kind: 'message',
             at,
-            text: summarizeIncomingMessage(data),
+            text: summarizeIncomingMessage(data, botIds),
             payload: { t: eventName, d: data, ...(eventId ? { id: eventId } : {}) },
             conversation: { type: 'private', id: userOpenId },
             actor: userOpenId,
@@ -455,6 +595,7 @@ export function createQqBotApp(deps?: QqBotAppDeps): AppDefinition {
             addressed: true,
             attention: 'normal',
           });
+          recordPassiveWindow('private', userOpenId, messageId, at, eventId);
           return;
         }
 
@@ -514,7 +655,7 @@ export function createQqBotApp(deps?: QqBotAppDeps): AppDefinition {
           const channelId = typeof data?.channel_id === 'string' ? data.channel_id : '';
           const messageId = typeof data?.id === 'string' ? data.id : '';
           if (!channelId || !messageId) return;
-          if (guildId && allowGuilds.size > 0 && !allowGuilds.has(guildId)) return;
+          if (!guildAllowed(guildId)) return;
           const authorId = typeof data?.author?.id === 'string' ? data.author.id : undefined;
           const authorName = typeof data?.member?.nick === 'string' && data.member.nick.trim()
             ? data.member.nick.trim()
@@ -523,14 +664,12 @@ export function createQqBotApp(deps?: QqBotAppDeps): AppDefinition {
               : undefined;
           const own = Boolean(authorId && (authorId === botGuildUserId || authorId === accountId));
           const at = parseTimestampMs(data?.timestamp, now());
-          if (!own) recordPassiveWindow('channel', channelId, messageId, at, eventId);
-          const mentionsBot = eventName === 'AT_MESSAGE_CREATE'
-            || (Array.isArray(data?.mentions) && data.mentions.some((m: any) => String(m?.id ?? '') === botGuildUserId || String(m?.id ?? '') === accountId));
+          const mentionsBot = eventName === 'AT_MESSAGE_CREATE' || messageMentionsBot(data, botIds);
           ctx.publish({
             key: `qqbot:${accountId}:channel:${channelId}:msg:${messageId}`,
             kind: 'message',
             at,
-            text: summarizeIncomingMessage({ ...data, content: stripGuildMentionPrefix(String(data?.content ?? ''), botGuildUserId) }),
+            text: summarizeIncomingMessage(data, botIds),
             payload: { t: eventName, d: data, ...(eventId ? { id: eventId } : {}) },
             conversation: { type: 'channel', id: channelId },
             ...(authorId ? { actor: authorId } : {}),
@@ -540,6 +679,7 @@ export function createQqBotApp(deps?: QqBotAppDeps): AppDefinition {
             addressed: !own && mentionsBot,
             attention: 'normal',
           });
+          if (!own) recordPassiveWindow('channel', channelId, messageId, at, eventId);
           return;
         }
 
@@ -548,6 +688,8 @@ export function createQqBotApp(deps?: QqBotAppDeps): AppDefinition {
           const guildId = typeof data?.guild_id === 'string' ? data.guild_id : '';
           const messageId = typeof data?.id === 'string' ? data.id : '';
           if (!guildId || !messageId) return;
+          // Enforce allowGuildIds against source guild (src_guild_id) while preserving DM session guild_id for replies.
+          if (!guildAllowed(data?.src_guild_id)) return;
           const authorId = typeof data?.author?.id === 'string' ? data.author.id : undefined;
           const authorName = typeof data?.author?.username === 'string' && data.author.username.trim()
             ? data.author.username.trim()
@@ -555,12 +697,11 @@ export function createQqBotApp(deps?: QqBotAppDeps): AppDefinition {
           const own = Boolean(authorId && (authorId === botGuildUserId || authorId === accountId));
           const dmId = `dms:${guildId}`;
           const at = parseTimestampMs(data?.timestamp, now());
-          if (!own) recordPassiveWindow('private', dmId, messageId, at, eventId);
           ctx.publish({
             key: `qqbot:${accountId}:dms:${guildId}:msg:${messageId}`,
             kind: 'message',
             at,
-            text: summarizeIncomingMessage(data),
+            text: summarizeIncomingMessage(data, botIds),
             payload: { t: eventName, d: data, ...(eventId ? { id: eventId } : {}) },
             conversation: { type: 'private', id: dmId },
             ...(authorId ? { actor: authorId } : {}),
@@ -570,6 +711,7 @@ export function createQqBotApp(deps?: QqBotAppDeps): AppDefinition {
             addressed: !own,
             attention: 'normal',
           });
+          if (!own) recordPassiveWindow('private', dmId, messageId, at, eventId);
           return;
         }
 
@@ -579,7 +721,7 @@ export function createQqBotApp(deps?: QqBotAppDeps): AppDefinition {
           const channelId = typeof data?.channel_id === 'string' ? data.channel_id : '';
           const targetId = typeof data?.target?.id === 'string' ? data.target.id : '';
           if (!channelId || !targetId) return;
-          if (guildId && allowGuilds.size > 0 && !allowGuilds.has(guildId)) return;
+          if (!guildAllowed(guildId)) return;
           const userId = typeof data?.user_id === 'string' ? data.user_id : undefined;
           const own = Boolean(userId && (userId === botGuildUserId || userId === accountId));
           const added = eventName === 'MESSAGE_REACTION_ADD';
@@ -592,6 +734,106 @@ export function createQqBotApp(deps?: QqBotAppDeps): AppDefinition {
             conversation: { type: 'channel', id: channelId },
             ...(userId ? { actor: userId } : {}),
             own,
+            addressed: false,
+            attention: 'ambient',
+          });
+          return;
+        }
+
+        // 7. Interactive button/menu callbacks (supplies interaction_id for ackInteraction)
+        if (eventName === 'INTERACTION_CREATE') {
+          const interactionId = typeof data?.id === 'string' ? data.id : '';
+          if (!interactionId) return;
+          const guildId = typeof data?.guild_id === 'string' ? data.guild_id : '';
+          const channelId = typeof data?.channel_id === 'string' ? data.channel_id : '';
+          const groupOpenId = typeof data?.group_openid === 'string' ? data.group_openid : '';
+          const userOpenId = typeof data?.user_openid === 'string'
+            ? data.user_openid
+            : typeof data?.group_member_openid === 'string'
+              ? data.group_member_openid
+              : typeof data?.data?.resolved?.user_id === 'string'
+                ? data.data.resolved.user_id
+                : undefined;
+          if ((guildId || channelId || data?.chat_type === 0) && !guildAllowed(guildId)) return;
+          let conversation: { type: ConversationType; id: string } | undefined;
+          if (groupOpenId) conversation = { type: 'group', id: groupOpenId };
+          else if (channelId) conversation = { type: 'channel', id: channelId };
+          else if (userOpenId) conversation = { type: 'private', id: userOpenId };
+          const at = parseTimestampMs(data?.timestamp, now());
+          const buttonData = typeof data?.data?.resolved?.button_data === 'string' ? data.data.resolved.button_data : '';
+          const buttonId = typeof data?.data?.resolved?.button_id === 'string' ? data.data.resolved.button_id : '';
+          const detail = [buttonId && `button=${buttonId}`, buttonData && `data=${buttonData.slice(0, 120)}`].filter(Boolean).join(' ');
+          ctx.publish({
+            key: `qqbot:${accountId}:interaction:${interactionId}`,
+            kind: 'interaction',
+            at,
+            text: `Interaction ${interactionId}${detail ? ` (${detail})` : ''}`,
+            payload: { t: eventName, d: data, ...(eventId ? { id: eventId } : {}) },
+            ...(conversation ? { conversation } : {}),
+            ...(userOpenId ? { actor: userOpenId } : {}),
+            own: false,
+            addressed: true,
+            attention: 'normal',
+          });
+          return;
+        }
+
+        // 8. QQ Guild / Channel / Member lifecycle events (matching default intents)
+        if (eventName === 'GUILD_CREATE' || eventName === 'GUILD_UPDATE' || eventName === 'GUILD_DELETE') {
+          const guildId = typeof data?.id === 'string' ? data.id : '';
+          if (!guildId || !guildAllowed(guildId)) return;
+          const at = parseTimestampMs(data?.joined_at ?? data?.timestamp, now());
+          ctx.publish({
+            key: `qqbot:${accountId}:guild:${guildId}:${eventName}:${eventId ?? seq ?? at}`,
+            kind: `notice:${eventName.toLowerCase()}`,
+            at,
+            text: `${eventName} for guild ${guildId}${typeof data?.name === 'string' && data.name ? ` (${data.name})` : ''}`,
+            payload: { t: eventName, d: data, ...(eventId ? { id: eventId } : {}) },
+            own: false,
+            addressed: false,
+            attention: 'ambient',
+          });
+          return;
+        }
+
+        if (eventName === 'CHANNEL_CREATE' || eventName === 'CHANNEL_UPDATE' || eventName === 'CHANNEL_DELETE') {
+          const guildId = typeof data?.guild_id === 'string' ? data.guild_id : '';
+          const channelId = typeof data?.id === 'string' ? data.id : '';
+          if (!channelId || !guildAllowed(guildId)) return;
+          const at = parseTimestampMs(data?.timestamp, now());
+          ctx.publish({
+            key: `qqbot:${accountId}:channel:${channelId}:${eventName}:${eventId ?? seq ?? at}`,
+            kind: `notice:${eventName.toLowerCase()}`,
+            at,
+            text: `${eventName} for channel ${channelId}${typeof data?.name === 'string' && data.name ? ` (${data.name})` : ''}`,
+            payload: { t: eventName, d: data, ...(eventId ? { id: eventId } : {}) },
+            conversation: { type: 'channel', id: channelId },
+            own: false,
+            addressed: false,
+            attention: 'ambient',
+          });
+          return;
+        }
+
+        if (eventName === 'GUILD_MEMBER_ADD' || eventName === 'GUILD_MEMBER_UPDATE' || eventName === 'GUILD_MEMBER_REMOVE') {
+          const guildId = typeof data?.guild_id === 'string' ? data.guild_id : '';
+          const userId = typeof data?.user?.id === 'string' ? data.user.id : '';
+          if (!guildId || !guildAllowed(guildId)) return;
+          const at = parseTimestampMs(data?.joined_at ?? data?.timestamp, now());
+          const label = typeof data?.nick === 'string' && data.nick.trim()
+            ? data.nick.trim()
+            : typeof data?.user?.username === 'string' && data.user.username.trim()
+              ? data.user.username.trim()
+              : userId || 'member';
+          ctx.publish({
+            key: `qqbot:${accountId}:guild:${guildId}:member:${userId || 'unknown'}:${eventName}:${eventId ?? seq ?? at}`,
+            kind: `notice:${eventName.toLowerCase()}`,
+            at,
+            text: `${eventName} in guild ${guildId}: ${label}`,
+            payload: { t: eventName, d: data, ...(eventId ? { id: eventId } : {}) },
+            ...(userId ? { actor: userId } : {}),
+            ...(label && userId ? { actorName: label } : {}),
+            own: false,
             addressed: false,
             attention: 'ambient',
           });
@@ -608,21 +850,64 @@ export function createQqBotApp(deps?: QqBotAppDeps): AppDefinition {
         endsThoughtActions: [...QQ_BOT_ENDS_THOUGHT_ACTIONS],
         promptNotes: [
           'Tencent Official QQ Bot uses AppID + OpenID identifiers (group_openid for QQ Groups, openid for C2C private chats, channel_id for QQ Guild channels, guild_id for Guild DMs).',
-          'Passive replies automatically backfill the latest unexpired msg_id and increment msg_seq when omitted; pass media_ref on sendGroupMessage/sendC2CMessage (or file_image on Guild messages) to send drawings or local media.',
+          'Passive replies automatically backfill the latest unexpired msg_id and increment msg_seq when omitted; pass host-resolved media_ref (e.g. drawing:<uuid>) on sendGroupMessage/sendC2CMessage (or file_image on Guild messages) to send media.',
         ],
         conversation: (operation, args) => conversationForOperation(operation, args),
+        messageReferences: (operation, args, item) => {
+          if (operation !== 'getChannelMessage') return [];
+          return collectGuildMessageReferences(args, item);
+        },
         execute: async (operation, args, signal) => {
           if (!client || !ready) {
             throw new ActionNotDispatchedError(`QQ Bot instance "${ctx.instanceId}" is not connected.`);
           }
-          const prepared = applyPassiveReplyRules(operation, args);
+          const spec = QQ_BOT_OPERATION_MAP.get(operation);
+          if (!spec) {
+            throw new ActionNotDispatchedError(`Unknown QQ Bot REST operation: ${operation}.`);
+          }
+          assertNoConflictingDestinationFields(spec, args);
+
+          // Two-step media_ref send: validate upload permission AND passive/proactive eligibility BEFORE uploading bytes.
+          if (spec.groupOrC2CMessage && args.media_ref !== undefined && args.media === undefined) {
+            const uploadOp = spec.groupOrC2CMessage === 'group' ? 'uploadGroupMedia' : 'uploadC2CMedia';
+            if (!permitsOperation(ctx.permissions, uploadOp)) {
+              throw new ActionNotDispatchedError(
+                `Operation "${operation}" with media_ref requires "${uploadOp}" permission, which is not enabled.`,
+              );
+            }
+            // Dry-check passive/proactive eligibility before uploading any media bytes (do not reserve msg_seq yet).
+            preparePassiveAndProactive(operation, args, { reserveSeq: false });
+            const targetKey = spec.groupOrC2CMessage === 'group' ? 'group_openid' : 'openid';
+            const uploadArgs = client.buildMediaRefUploadArgs(
+              spec.groupOrC2CMessage,
+              args[targetKey],
+              args.media_ref,
+              args.media_file_type,
+            );
+            const uploaded = await client.call(uploadOp, uploadArgs, signal);
+            const fileInfo = typeof uploaded?.file_info === 'string' && uploaded.file_info.trim()
+              ? uploaded.file_info.trim()
+              : undefined;
+            if (!fileInfo) {
+              throw new NativeApiError(
+                { message: 'QQ Bot media upload completed without file_info; outcome is unknown.' },
+                'QQ Bot media upload completed without file_info; outcome is unknown.',
+                'unknown',
+              );
+            }
+            const nextArgs: Record<string, unknown> = { ...args, msg_type: 7, media: { file_info: fileInfo } };
+            delete nextArgs.media_ref;
+            delete nextArgs.media_file_type;
+            const prepared = preparePassiveAndProactive(operation, nextArgs, { reserveSeq: true });
+            return client.call(operation, prepared, signal);
+          }
+
+          const prepared = preparePassiveAndProactive(operation, args, { reserveSeq: true });
           return client.call(operation, prepared, signal);
         },
       });
 
-      // Local media encoding hook for gallery drawings, voice-tts clips, and local attachments.
-      // Encode as a standard data URI string so string-typed schema fields (media_ref, file_data, file_image)
-      // pass host schema validation cleanly while preserving MIME type and raw bytes.
+      // Local media encoding hook for gallery drawings, voice-tts clips, and host-managed media assets.
       ctx.encodeMedia(asset => `data:${asset.mimeType};base64,${Buffer.from(asset.data).toString('base64')}`);
 
       // Cross-app messaging.* capabilities
@@ -749,7 +1034,7 @@ export function createQqBotApp(deps?: QqBotAppDeps): AppDefinition {
       });
 
       ctx.capability?.('messaging.sendMedia', {
-        description: 'Send a local or remote media reference (image, video, audio, or document) to a QQ Bot conversation.',
+        description: 'Send a host-resolved or remote media reference (image, video, audio, or document) to a QQ Bot conversation.',
         allowed: canSendAny,
         chatTarget: args => resolveCapabilityTarget(args)?.chatTarget,
         execute: async (args, capCall) => {
@@ -789,7 +1074,9 @@ export function createQqBotApp(deps?: QqBotAppDeps): AppDefinition {
 
       ctx.capability?.('messaging.sendVoice', {
         description: 'Send a voice clip to a QQ Group or C2C chat (uses native SILK when available, optional silkEncoder transcoding, or configured fallback).',
-        allowed: perms => permitsOperation(perms, 'sendGroupMessage') || permitsOperation(perms, 'sendC2CMessage'),
+        allowed: perms =>
+          (permitsOperation(perms, 'sendGroupMessage') && permitsOperation(perms, 'uploadGroupMedia'))
+          || (permitsOperation(perms, 'sendC2CMessage') && permitsOperation(perms, 'uploadC2CMedia')),
         chatTarget: args => resolveCapabilityTarget(args)?.chatTarget,
         execute: async (args, capCall) => {
           if (!client || !ready) {
@@ -799,20 +1086,35 @@ export function createQqBotApp(deps?: QqBotAppDeps): AppDefinition {
           if (target.operation !== 'sendGroupMessage' && target.operation !== 'sendC2CMessage') {
             throw new ActionNotDispatchedError('QQ Bot voice messages are supported in QQ Group and C2C conversations.');
           }
+          const uploadOp = target.operation === 'sendGroupMessage' ? 'uploadGroupMedia' : 'uploadC2CMedia';
+          if (!capCall.allowed(target.operation) || !capCall.allowed(uploadOp)) {
+            throw new ActionNotDispatchedError(
+              `messaging.sendVoice requires both "${uploadOp}" and "${target.operation}" permissions on "${ctx.instanceId}".`,
+            );
+          }
           const mediaRef = typeof args.mediaRef === 'string' && args.mediaRef.trim() ? args.mediaRef.trim() : undefined;
           if (!mediaRef) throw new ActionNotDispatchedError('messaging.sendVoice requires a non-empty mediaRef.');
+
+          // Check passive/proactive eligibility BEFORE resolving, transcoding, or uploading bytes.
+          preparePassiveAndProactive(target.operation, target.targetFields, { reserveSeq: false });
+
           const resolved = capCall.resolveMedia(mediaRef);
           const { fileType, media } = await client.prepareVoiceUpload(resolved, capCall.signal);
-          const uploadOp = target.operation === 'sendGroupMessage' ? 'uploadGroupMedia' : 'uploadC2CMedia';
-          const uploaded = await client.call(uploadOp, {
+          const uploaded = await capCall.dispatch(uploadOp, {
             ...target.targetFields,
             file_type: fileType,
             file_data: media.bytes.toString('base64'),
             srv_send_msg: false,
-          }, capCall.signal);
-          const fileInfo = typeof uploaded?.file_info === 'string' ? uploaded.file_info : undefined;
+          }) as { file_info?: unknown } | undefined;
+          const fileInfo = typeof uploaded?.file_info === 'string' && uploaded.file_info.trim()
+            ? uploaded.file_info.trim()
+            : undefined;
           if (!fileInfo) {
-            throw new ActionNotDispatchedError('QQ Bot voice media upload did not return file_info.');
+            throw new NativeApiError(
+              { message: 'QQ Bot voice media upload completed without file_info; outcome is unknown.' },
+              'QQ Bot voice media upload completed without file_info; outcome is unknown.',
+              'unknown',
+            );
           }
           const caption = typeof args.caption === 'string' && args.caption.trim() ? args.caption.trim() : undefined;
           return capCall.dispatch(target.operation, {
@@ -824,54 +1126,43 @@ export function createQqBotApp(deps?: QqBotAppDeps): AppDefinition {
         },
       });
 
-      ctx.display(createQqBotDisplayProjector(ctx.instanceId, apiBaseUrl));
-      ctx.recordFormatter(createQqBotChatRecordFormatter(apiBaseUrl));
+      ctx.display(createQqBotDisplayProjector(ctx.instanceId, apiBaseUrl, getBotIds));
+      ctx.recordFormatter(createQqBotChatRecordFormatter(apiBaseUrl, getBotIds));
 
-      // Inbound image perception
+      // Inbound image perception (aligned 1-to-1 with record.ts via extractQqBotAttachments)
       ctx.images(event => {
         const activeClient = client;
         const data = (event.payload as { d?: any } | null)?.d;
-        if (!data || !activeClient || !Array.isArray(data.attachments)) return [];
+        if (!data || !activeClient) return [];
         const images: AppEventImage[] = [];
-        let idx = 0;
-        for (const att of data.attachments.slice(0, 10)) {
-          const rawType = typeof att?.content_type === 'string' ? att.content_type.split(';')[0]!.trim().toLowerCase() : '';
-          if (!IMAGE_MIMES.has(rawType)) continue;
-          const safeUrl = safeQqBotAttachmentUrl(att?.url, apiBaseUrl);
-          if (!safeUrl) continue;
-          const name = typeof att?.filename === 'string' && att.filename ? att.filename : `image_${idx}`;
-          const label = `QQ image ${idx} (${name}) from event ${event.id}`;
-          idx++;
+        for (const att of extractQqBotAttachments(data.attachments, apiBaseUrl)) {
+          if (att.kind !== 'image' || att.imageIndex === undefined || !att.url) continue;
+          const label = `QQ image ${att.imageIndex} (${att.name}) from event ${event.id}`;
           images.push({
             label,
             viewLabel: label,
-            dedupKey: data.id ? JSON.stringify([data.id, att.url ?? name]) : undefined,
-            load: signal => activeClient.fetchAttachmentBytes(safeUrl, maxFileBytes, signal),
+            dedupKey: data.id ? JSON.stringify([data.id, att.rawUrl ?? att.name]) : undefined,
+            load: signal => activeClient.fetchAttachmentBytes(att.url!, maxFileBytes, signal),
           });
         }
         return images;
       });
 
-      // Inbound native audio / video / PDF perception (ADR-0029)
+      // Inbound native audio / video / PDF perception (ADR-0029, aligned 1-to-1 with record.ts)
       ctx.media(event => {
         const activeClient = client;
         const data = (event.payload as { d?: any } | null)?.d;
-        if (!data || !activeClient || !Array.isArray(data.attachments)) return [];
+        if (!data || !activeClient) return [];
         const list: EventMedia[] = [];
-        for (const att of data.attachments.slice(0, 10)) {
-          const rawType = typeof att?.content_type === 'string' ? att.content_type.split(';')[0]!.trim().toLowerCase() : '';
-          const safeUrl = safeQqBotAttachmentUrl(att?.url, apiBaseUrl);
-          if (!safeUrl) continue;
-          let kind: EventMedia['kind'] | undefined;
-          if (rawType.startsWith('audio/') && !rawType.includes('silk') && !rawType.includes('amr')) kind = 'audio';
-          else if (rawType.startsWith('video/')) kind = 'video';
-          else if (rawType === 'application/pdf') kind = 'document';
-          if (!kind) continue;
+        for (const att of extractQqBotAttachments(data.attachments, apiBaseUrl)) {
+          if (att.mediaIndex === undefined || !att.url) continue;
+          if (att.kind !== 'audio' && att.kind !== 'video' && att.kind !== 'document') continue;
+          const targetUrl = att.url;
           list.push({
-            kind,
-            bytes: typeof att?.size === 'number' && Number.isFinite(att.size) ? att.size : undefined,
+            kind: att.kind,
+            bytes: att.size,
             load: async (limitBytes, signal) => {
-              const res = await activeClient.fetchAttachmentBytes(safeUrl, Math.min(limitBytes, maxFileBytes), signal);
+              const res = await activeClient.fetchAttachmentBytes(targetUrl, Math.min(limitBytes, maxFileBytes), signal);
               if (!res) throw new Error('Unable to download QQ attachment within size limit.');
               return res;
             },
@@ -887,6 +1178,9 @@ export function createQqBotApp(deps?: QqBotAppDeps): AppDefinition {
         authMode,
         apiBaseUrl,
         ready,
+        connected,
+        botGuildUserId: botGuildUserId ?? null,
+        lastFatalError,
         webhook: webhookServer?.address ?? null,
         trackedPassiveConversations: Object.keys(passiveState.conversations).length,
       }), { readOnly: true });
@@ -914,17 +1208,33 @@ export function createQqBotApp(deps?: QqBotAppDeps): AppDefinition {
           maxFileBytes,
           silkEncoder,
           nonSilkVoiceFallback,
+          authorizeUpload: uploadOp => {
+            if (!permitsOperation(ctx.permissions, uploadOp)) {
+              throw new ActionNotDispatchedError(`Operation "${uploadOp}" is not permitted on "${ctx.instanceId}".`);
+            }
+          },
         });
 
         // Verify credential exchange / connectivity before opening event receiver.
         await tokenManager.getAccessToken(ctx.signal);
 
         if (receive === 'webhook') {
+          // Best-effort lookup of Guild bot user ID so leading <@!botId> mentions normalize in webhook mode too.
+          try {
+            const me = await client.call('getMe', {}, ctx.signal);
+            if (typeof me?.id === 'string' && me.id.trim()) {
+              botGuildUserId = me.id.trim();
+            }
+          } catch {
+            /* ignore if proxy/gateway does not expose /users/@me */
+          }
+
           webhookServer = new QqBotWebhookServer({
             host: webhookHost,
             port: webhookPort,
             path: webhookPath,
             secret,
+            requireSignedValidation: webhookRequireSignedValidation,
             onDispatch: handleDispatch,
             onLog: (level, message) => ctx.log(level, message),
             maxTimestampSkewSeconds: deps?.maxWebhookTimestampSkewSeconds,
@@ -932,6 +1242,8 @@ export function createQqBotApp(deps?: QqBotAppDeps): AppDefinition {
           });
           const bound = await webhookServer.start(ctx.signal);
           ready = true;
+          connected = true;
+          lastFatalError = null;
           ctx.log('info', `QQ Bot webhook listening on http://${bound.host}:${bound.port}${bound.path}`);
         } else {
           const resolveUrl = async (signal?: AbortSignal) => {
@@ -947,6 +1259,14 @@ export function createQqBotApp(deps?: QqBotAppDeps): AppDefinition {
             tokenManager,
             intents,
             onDispatch: handleDispatch,
+            onStateChange: isConnected => {
+              connected = isConnected;
+            },
+            onFatalClose: (_code, message) => {
+              ready = false;
+              connected = false;
+              lastFatalError = message;
+            },
             onReconnect: resumed => {
               if (!resumed) {
                 ctx.publish({
@@ -968,12 +1288,15 @@ export function createQqBotApp(deps?: QqBotAppDeps): AppDefinition {
           });
           await gateway.connect(ctx.signal);
           ready = true;
+          connected = true;
+          lastFatalError = null;
           ctx.log('info', `QQ Bot WebSocket gateway connected (AppID ${accountId}, sandbox=${sandbox}).`);
         }
       });
 
       ctx.onDispose(async () => {
         ready = false;
+        connected = false;
         gateway?.close();
         gateway = undefined;
         await webhookServer?.close();

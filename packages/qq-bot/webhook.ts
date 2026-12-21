@@ -4,16 +4,24 @@ import { signWebhookValidation, verifyWebhookSignature } from './auth.js';
 
 const MAX_WEBHOOK_BODY_BYTES = 2_000_000;
 const DEFAULT_MAX_TIMESTAMP_SKEW_SECONDS = 300;
+// Strict domain separation for Op 13 URL validation:
+// Op 0 callbacks are always JSON objects (`{...}`). Restricting `plain_token` to opaque token characters
+// (strictly excluding `{`, `}`, `"`, `:`, whitespace) and `event_ts` to ASCII digits mathematically prevents
+// Op 13 from ever acting as a signing oracle for forged Op 0 webhook payloads.
+const OP13_PLAIN_TOKEN_PATTERN = /^[A-Za-z0-9._~+/=-]{1,256}$/;
+const OP13_EVENT_TS_PATTERN = /^\d{9,13}$/;
 
 export interface QqBotWebhookOptions {
   readonly host: string;
   readonly port: number;
   readonly path: string;
   readonly secret: string;
-  readonly onDispatch: (eventName: string, data: any, seq: number | null, eventId?: string) => void;
+  readonly onDispatch: (eventName: string, data: any, seq: number | null, eventId?: string) => void | Promise<void>;
   readonly onLog?: (level: 'info' | 'warn' | 'error', message: string) => void;
-  /** Maximum allowed clock skew for X-Signature-Timestamp in seconds (0 disables replay check). Default 300. */
+  /** Maximum allowed clock skew for X-Signature-Timestamp / Op 13 event_ts in seconds (0 disables replay check). Default 300. */
   readonly maxTimestampSkewSeconds?: number;
+  /** Require valid Ed25519 signature headers on Op 13 URL validation challenges too (default false for standard Tencent enrollment). */
+  readonly requireSignedValidation?: boolean;
   readonly nowSeconds?: () => number;
 }
 
@@ -92,27 +100,51 @@ export class QqBotWebhookServer {
     const signature = Array.isArray(sigHeader) ? sigHeader[0] : sigHeader;
     const timestamp = Array.isArray(tsHeader) ? tsHeader[0] : tsHeader;
 
-    let payload: WebhookPayload;
+    let parsed: unknown;
     try {
-      payload = JSON.parse(rawBody.toString('utf8')) as WebhookPayload;
+      parsed = JSON.parse(rawBody.toString('utf8'));
     } catch {
       sendJson(res, 400, { error: 'Invalid JSON payload' });
       return;
     }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      sendJson(res, 400, { error: 'Webhook payload must be a JSON object' });
+      return;
+    }
+    const payload = parsed as WebhookPayload;
 
-    // OpCode 13: Tencent URL validation challenge. Tencent signs this request too when headers are present;
-    // verify if headers exist, and always return Ed25519 signature over `event_ts + plain_token`.
+    const isFreshTimestamp = (rawTs: string): boolean => {
+      if (!/^\d{9,13}$/.test(rawTs)) return false;
+      if (this.maxSkewSeconds <= 0) return true;
+      const numeric = Number(rawTs);
+      if (!Number.isFinite(numeric)) return false;
+      const seconds = rawTs.length >= 13 ? Math.floor(numeric / 1000) : numeric;
+      return Math.abs(this.nowSeconds() - seconds) <= this.maxSkewSeconds;
+    };
+
+    // OpCode 13: Tencent URL validation challenge.
+    // Enforce signature verification whenever headers are present (or requireSignedValidation=true),
+    // and strictly validate event_ts freshness + opaque non-JSON plain_token charset so Op 13 cannot
+    // be abused as an oracle to sign forged Op 0 JSON bodies.
     if (payload.op === 13) {
+      if (this.options.requireSignedValidation && (!signature || !timestamp)) {
+        sendJson(res, 401, { error: 'Missing Ed25519 signature headers for challenge validation' });
+        return;
+      }
       if (signature || timestamp) {
-        if (!signature || !timestamp || !verifyWebhookSignature(this.options.secret, timestamp, rawBody, signature)) {
+        if (!signature || !timestamp || !isFreshTimestamp(timestamp) || !verifyWebhookSignature(this.options.secret, timestamp, rawBody, signature)) {
           sendJson(res, 401, { error: 'Invalid webhook signature' });
           return;
         }
       }
       const plainToken = typeof payload.d?.plain_token === 'string' ? payload.d.plain_token : '';
       const eventTs = typeof payload.d?.event_ts === 'string' ? payload.d.event_ts : '';
-      if (!plainToken || !eventTs) {
-        sendJson(res, 400, { error: 'Missing plain_token or event_ts' });
+      if (!OP13_PLAIN_TOKEN_PATTERN.test(plainToken) || !OP13_EVENT_TS_PATTERN.test(eventTs)) {
+        sendJson(res, 400, { error: 'Invalid plain_token or event_ts for Op 13 challenge' });
+        return;
+      }
+      if (!isFreshTimestamp(eventTs)) {
+        sendJson(res, 401, { error: 'Stale Op 13 challenge event_ts' });
         return;
       }
       const responseSig = signWebhookValidation(this.options.secret, eventTs, plainToken);
@@ -125,12 +157,9 @@ export class QqBotWebhookServer {
       sendJson(res, 401, { error: 'Missing Ed25519 signature headers' });
       return;
     }
-    if (this.maxSkewSeconds > 0) {
-      const parsedTs = Number(timestamp);
-      if (!Number.isFinite(parsedTs) || Math.abs(this.nowSeconds() - parsedTs) > this.maxSkewSeconds) {
-        sendJson(res, 401, { error: 'Stale or invalid webhook timestamp' });
-        return;
-      }
+    if (!isFreshTimestamp(timestamp)) {
+      sendJson(res, 401, { error: 'Stale or invalid webhook timestamp' });
+      return;
     }
     if (!verifyWebhookSignature(this.options.secret, timestamp, rawBody, signature)) {
       sendJson(res, 401, { error: 'Invalid Ed25519 signature' });
@@ -141,12 +170,14 @@ export class QqBotWebhookServer {
       const eventName = typeof payload.t === 'string' ? payload.t : '';
       if (eventName) {
         try {
-          this.options.onDispatch(eventName, payload.d, typeof payload.s === 'number' ? payload.s : null, payload.id);
+          await this.options.onDispatch(eventName, payload.d, typeof payload.s === 'number' ? payload.s : null, payload.id);
         } catch (error) {
           this.options.onLog?.('error', `QQ Bot webhook dispatch failed: ${error instanceof Error ? error.message : String(error)}`);
+          sendJson(res, 500, { op: 12, d: 1, error: 'Dispatch failed' });
+          return;
         }
       }
-      // OpCode 12: HTTP Callback ACK
+      // OpCode 12: HTTP Callback ACK (sent only after durable acceptance)
       sendJson(res, 200, { op: 12, d: 0 });
       return;
     }

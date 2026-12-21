@@ -13,9 +13,23 @@ export {
 } from './errors.js';
 
 export {
+  APP_ID_PATTERN,
+  CAPABILITY_ID_PATTERN,
+  CREDENTIAL_ENV_PATTERN,
+  MANAGE_COMMAND_PATTERN,
+  MULTI_INSTANCE_ID_PATTERN,
+  PLATFORM_ID_PATTERN,
+  VALID_APP_CATEGORIES,
+  VALID_HISTORY_PERMISSIONS,
+  VALID_RELOAD_MODES,
+  VALID_VIEW_LAYOUTS,
+  VIEW_ID_PATTERN,
+  VIEW_MANAGE_COMMAND_PATTERN,
   formatAppToolName,
   permitsOperation,
+  validAppId,
   validateAppCatalog,
+  validateAppManifest,
 } from './manifest.js';
 
 export {
