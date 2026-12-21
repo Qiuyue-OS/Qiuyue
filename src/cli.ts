@@ -3,7 +3,7 @@ import { Credentials, credentialPaths } from './credentials.js';
 import { ui, loadUiLanguage } from './ui-language.js';
 import { parseArgs } from 'node:util';
 import { dirname, join, resolve } from 'node:path';
-import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { builtinModels } from '@earendil-works/pi-ai/providers/all';
 import {
@@ -21,7 +21,7 @@ import { controlCommands, handleControl, requestControl, serveControl } from './
 import { errorText } from './domain.js';
 import { modelReadiness, modelUse } from './model.js';
 import { probeModel } from './probe.js';
-import { evalModel } from './eval.js';
+import { evalModel, formatEvalMarkdown } from './eval.js';
 import { Monitor } from './monitor.js';
 import { followDisplay } from './display-client.js';
 import { ChatRerankClient, EmbeddingClient, SemanticRecall } from './recall.js';
@@ -75,6 +75,8 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2), de
       'no-local-chat': { type: 'boolean', default: false },
       cases: { type: 'string' },
       case: { type: 'string' },
+      format: { type: 'string' },
+      runs: { type: 'string' },
       out: { type: 'string' },
       keep: { type: 'string' },
       status: { type: 'string' },
@@ -107,13 +109,23 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2), de
   const command = values.help ? 'help' : positionals[0] ?? 'help';
   const subcommand = positionals[1];
   const isOfflineAppPkg = command === 'apps' && subcommand !== undefined && OFFLINE_APP_PKG_SUBCOMMANDS.has(subcommand);
+  const isModelEval = positionals[0] === 'models' && subcommand === 'eval';
+  if (!isModelEval && (values.format !== undefined || values.runs !== undefined)) {
+    throw new Error(ui('--format and --runs are only available for models eval.', '--format 和 --runs 仅适用于 models eval。'));
+  }
+  if (values.format !== undefined && values.format !== 'json' && values.format !== 'markdown') {
+    throw new Error(ui('--format must be json or markdown.', '--format 必须为 json 或 markdown。'));
+  }
+  if (values.runs !== undefined && !/^[1-5]$/.test(values.runs)) {
+    throw new Error(ui('--runs must be an integer from 1 to 5.', '--runs 必须为 1 到 5 的整数。'));
+  }
 
   if (command === 'help') {
     print(ui(
       `Qiuyue OS (qiuyue-digital-life)\n\n  npm run dev -- <command> --config config.json\n\n  init [--lang en|zh] [--name <name>] [--provider <p>] [--model <m>] [--no-local-chat] [--force]  Create starter config, persona, 0600 credentials, and install local-chat
-  run                     Start the single daemon\n  apps migrate [--dry-run]  Migrate legacy adapters/plugins configuration and settings offline\n  apps install <source...> [--dir <dir>] [--allow-missing-catalog]  Install App packages (ID, local dir, .tgz, or git URL)\n  apps upgrade [ID...|all] [--dir <dir>]  Upgrade installed App packages from their recorded sources\n  apps remove <ID> [--dir <dir>] [--force]  Remove an installed App package (preserves data/apps/ and SQLite)\n  apps packages [--dir <dir>]  List installed App packages (with integrity checks) and available packages\n  identities migrate      Migrate v1 platform identities offline\n  validate                Check configuration, apps, model, and credentials (offline)\n  models [provider]       List Pi models and image support\n  models probe [role]     Probe model/gateway capabilities (main, review, or compaction)\n  models eval [role]      Run isolated behavioral regression suite (main or review; --cases <file> --case <id>)\n  status | logs | health  Inspect continuing state, logs, or runtime/memory health\n  actions unknown [--limit N] [--offset N]  List unverified actions (default 20, maximum 100)\n  actions show <ID>       Inspect a redacted receipt, trigger IDs and resolution audit\n  actions resolve <ID> --status <success|failed> --reason <code> --evidence <reference>\n                          Verify externally first. This never resends a request.\n                          success requires confirmed_remote_effect or duplicate_already_applied\n                          failed requires confirmed_no_remote_effect or rejected_by_remote_before_effect\n                          Never use failed for partial effects or possible delayed execution.\n  tasks [list]            Inspect active kernel tasks, queues, and background app jobs\n  tasks cancel <thought|review|compaction>  Cancel an active kernel task\n  backup [--out <dir>] [--keep <N>]  Create an online Life Snapshot hot backup (excludes credentialsFile)\n  backup inspect <dir>    Inspect and verify a Life Snapshot offline\n  restore <dir> [--dry-run] [--yes]  Preview or restore a Life Snapshot offline (never touches credentialsFile)\n  apps list               Inspect configured/running app instances and pending changes\n  apps status             Inspect full app manager status, discovered apps, and diagnostics\n  apps jobs               Inspect running and scheduled background app jobs\n  apps reload [ID|all]    Reload hot-reloadable app instances without restarting the daemon\n  tui                     Connect to the live terminal (exiting does not stop the daemon)\n  webui                   Serve the management web page (a process apart from the daemon)\n  logs --follow           Subscribe to live NDJSON display events\n  pause | resume          Pause or resume the digital life\n  life on | life off      Enable or disable autonomous life\n  memory search <query>   Search memories and personal notes\n  memory show <ID>        Inspect a memory and its sources\n  memory correct <ID> <content>  Correct a memory while retaining versions\n  memory retire <ID> [ID...]  Retire active habits, practices, or impressions while keeping history\n  memory forget <ID>      Preview deletion; add --yes to proceed\n  person link <A> <B>     Link two cross-platform person refs as the same person\n  person unlink <A> <B>   Remove a cross-platform person link\n  person list [ref]       List cross-platform person links (or linked refs for one person)\n  replay <cases.json>     Ask of past moments what memory a thought would have had in view (reads the database only)\n\nRestart after changing core configuration or restart-required apps. The limits.modelCallsPerDay budget follows the configured timeZone calendar day (default Asia/Shanghai).`,
+  run                     Start the single daemon\n  apps migrate [--dry-run]  Migrate legacy adapters/plugins configuration and settings offline\n  apps install <source...> [--dir <dir>] [--allow-missing-catalog]  Install App packages (ID, local dir, .tgz, or git URL)\n  apps upgrade [ID...|all] [--dir <dir>]  Upgrade installed App packages from their recorded sources\n  apps remove <ID> [--dir <dir>] [--force]  Remove an installed App package (preserves data/apps/ and SQLite)\n  apps packages [--dir <dir>]  List installed App packages (with integrity checks) and available packages\n  identities migrate      Migrate v1 platform identities offline\n  validate                Check configuration, apps, model, and credentials (offline)\n  models [provider]       List Pi models and image support\n  models probe [role]     Probe model/gateway capabilities (main, review, or compaction)\n  models eval [main|review] [--cases <file>] [--case <id,...>] [--runs <1..5>] [--format json|markdown] [--out <path>]\n                          Run the isolated social benchmark (default one run, JSON), optionally saving to a new file\n  status | logs | health  Inspect continuing state, logs, or runtime/memory health\n  actions unknown [--limit N] [--offset N]  List unverified actions (default 20, maximum 100)\n  actions show <ID>       Inspect a redacted receipt, trigger IDs and resolution audit\n  actions resolve <ID> --status <success|failed> --reason <code> --evidence <reference>\n                          Verify externally first. This never resends a request.\n                          success requires confirmed_remote_effect or duplicate_already_applied\n                          failed requires confirmed_no_remote_effect or rejected_by_remote_before_effect\n                          Never use failed for partial effects or possible delayed execution.\n  tasks [list]            Inspect active kernel tasks, queues, and background app jobs\n  tasks cancel <thought|review|compaction>  Cancel an active kernel task\n  backup [--out <dir>] [--keep <N>]  Create an online Life Snapshot hot backup (excludes credentialsFile)\n  backup inspect <dir>    Inspect and verify a Life Snapshot offline\n  restore <dir> [--dry-run] [--yes]  Preview or restore a Life Snapshot offline (never touches credentialsFile)\n  apps list               Inspect configured/running app instances and pending changes\n  apps status             Inspect full app manager status, discovered apps, and diagnostics\n  apps jobs               Inspect running and scheduled background app jobs\n  apps reload [ID|all]    Reload hot-reloadable app instances without restarting the daemon\n  tui                     Connect to the live terminal (exiting does not stop the daemon)\n  webui                   Serve the management web page (a process apart from the daemon)\n  logs --follow           Subscribe to live NDJSON display events\n  pause | resume          Pause or resume the digital life\n  life on | life off      Enable or disable autonomous life\n  memory search <query>   Search memories and personal notes\n  memory show <ID>        Inspect a memory and its sources\n  memory correct <ID> <content>  Correct a memory while retaining versions\n  memory retire <ID> [ID...]  Retire active habits, practices, or impressions while keeping history\n  memory forget <ID>      Preview deletion; add --yes to proceed\n  person link <A> <B>     Link two cross-platform person refs as the same person\n  person unlink <A> <B>   Remove a cross-platform person link\n  person list [ref]       List cross-platform person links (or linked refs for one person)\n  replay <cases.json>     Ask of past moments what memory a thought would have had in view (reads the database only)\n\nRestart after changing core configuration or restart-required apps. The limits.modelCallsPerDay budget follows the configured timeZone calendar day (default Asia/Shanghai).`,
       `秋月 OS (qiuyue-digital-life)\n\n  npm run dev -- <命令> --config config.json\n\n  init [--lang en|zh] [--name <名称>] [--provider <厂商>] [--model <模型>] [--no-local-chat] [--force]  一键生成初始配置、人设与 0600 凭据文件，并安装启用 local-chat
-  run                     启动唯一常驻主体\n  apps migrate [--dry-run]  停机将旧版 adapters/plugins 配置与存储迁移为统一 apps 格式\n  apps install <来源...> [--dir <目录>] [--allow-missing-catalog]  安装应用包（内置包 ID、本地目录、.tgz 或 Git 地址）\n  apps upgrade [ID...|all] [--dir <目录>]  按记录来源升级已安装的应用包\n  apps remove <ID> [--dir <目录>] [--force]  卸载已安装的应用包（保留 data/apps/ 与 SQLite 历史）\n  apps packages [--dir <目录>]  查看已安装应用包（含完整性校验）与可安装官方包列表\n  identities migrate      停机迁移早期平台标识\n  validate                离线检查配置、应用、模型与凭据是否就绪\n  models [provider]       列出Pi模型及图片能力\n  models probe [角色]     探测模型与网关能力（main、review 或 compaction）\n  models eval [角色]      运行隔离的行为回归评测（main 或 review；支持 --cases <文件> --case <ID>）\n  status | logs | health  查看持续状态、运行记录或健康诊断\n  actions unknown [--limit N] [--offset N]  分页查看未核实的行动（默认 20 条，最多 100 条）\n  actions show <ID>       查看脱敏收据、触发事件 ID 与结案审计\n  actions resolve <ID> --status <success|failed> --reason <原因码> --evidence <证据引用>\n                          仅限外部核实后结案，不会自动重发请求。\n                          success 需用 confirmed_remote_effect 或 duplicate_already_applied\n                          failed 需用 confirmed_no_remote_effect 或 rejected_by_remote_before_effect\n                          部分生效或可能延迟生效时，严禁标为 failed。\n  tasks [list]            查看当前内核任务、事件队列与后台应用任务\n  tasks cancel <thought|review|compaction>  取消正在运行的内核任务\n  backup [--out <目录>] [--keep <N>]  创建在线生命快照热备份（严格排除凭据文件）\n  backup inspect <目录>   离线检查并校验生命快照\n  restore <目录> [--dry-run] [--yes]  离线预览或恢复生命快照（绝不修改凭据文件）\n  apps list               查看已配置/运行中的应用实例及待应用修改\n  apps status             查看完整应用管理器状态、已发现应用与诊断信息\n  apps jobs               查看运行中与定时调度的后台应用任务\n  apps reload [ID|all]    在不重启常驻进程的情况下热重载可热重载的应用实例\n  tui                     连接实时终端（退出不停止主体）\n  webui                   启动管理网页（独立于常驻进程）\n  logs --follow           订阅实时 NDJSON 展示事件\n  pause | resume          整体暂停/恢复\n  life on | life off      开关自主生活\n  memory search <查询>    检索记忆及个人笔记\n  memory show <ID>        查看记忆及来源\n  memory correct <ID> <内容>  修正并保留版本\n  memory retire <ID> [ID...]  停用当前习惯、惯例或印象（保留历史与来源）\n  memory forget <ID>      预览删除范围；追加 --yes 执行\n  person link <A> <B>     关联两个跨平台人物标识为同一人\n  person unlink <A> <B>   解除跨平台人物标识关联\n  person list [ref]       查看跨平台人物关联列表（或指定人物的关联组）\n  replay <cases.json>     回放过去的时刻，看当时的思考能看到哪些记忆（只读数据库）\n\n修改核心配置或需重启类应用后请重启常驻进程。limits.modelCallsPerDay 预算按配置的 timeZone 自然日计算（默认 Asia/Shanghai）。`,
+  run                     启动唯一常驻主体\n  apps migrate [--dry-run]  停机将旧版 adapters/plugins 配置与存储迁移为统一 apps 格式\n  apps install <来源...> [--dir <目录>] [--allow-missing-catalog]  安装应用包（内置包 ID、本地目录、.tgz 或 Git 地址）\n  apps upgrade [ID...|all] [--dir <目录>]  按记录来源升级已安装的应用包\n  apps remove <ID> [--dir <目录>] [--force]  卸载已安装的应用包（保留 data/apps/ 与 SQLite 历史）\n  apps packages [--dir <目录>]  查看已安装应用包（含完整性校验）与可安装官方包列表\n  identities migrate      停机迁移早期平台标识\n  validate                离线检查配置、应用、模型与凭据是否就绪\n  models [provider]       列出Pi模型及图片能力\n  models probe [角色]     探测模型与网关能力（main、review 或 compaction）\n  models eval [main|review] [--cases <文件>] [--case <ID,...>] [--runs <1..5>] [--format json|markdown] [--out <路径>]\n                          运行隔离的群聊行为评测（默认运行一次、输出 JSON），可保存到新文件\n  status | logs | health  查看持续状态、运行记录或健康诊断\n  actions unknown [--limit N] [--offset N]  分页查看未核实的行动（默认 20 条，最多 100 条）\n  actions show <ID>       查看脱敏收据、触发事件 ID 与结案审计\n  actions resolve <ID> --status <success|failed> --reason <原因码> --evidence <证据引用>\n                          仅限外部核实后结案，不会自动重发请求。\n                          success 需用 confirmed_remote_effect 或 duplicate_already_applied\n                          failed 需用 confirmed_no_remote_effect 或 rejected_by_remote_before_effect\n                          部分生效或可能延迟生效时，严禁标为 failed。\n  tasks [list]            查看当前内核任务、事件队列与后台应用任务\n  tasks cancel <thought|review|compaction>  取消正在运行的内核任务\n  backup [--out <目录>] [--keep <N>]  创建在线生命快照热备份（严格排除凭据文件）\n  backup inspect <目录>   离线检查并校验生命快照\n  restore <目录> [--dry-run] [--yes]  离线预览或恢复生命快照（绝不修改凭据文件）\n  apps list               查看已配置/运行中的应用实例及待应用修改\n  apps status             查看完整应用管理器状态、已发现应用与诊断信息\n  apps jobs               查看运行中与定时调度的后台应用任务\n  apps reload [ID|all]    在不重启常驻进程的情况下热重载可热重载的应用实例\n  tui                     连接实时终端（退出不停止主体）\n  webui                   启动管理网页（独立于常驻进程）\n  logs --follow           订阅实时 NDJSON 展示事件\n  pause | resume          整体暂停/恢复\n  life on | life off      开关自主生活\n  memory search <查询>    检索记忆及个人笔记\n  memory show <ID>        查看记忆及来源\n  memory correct <ID> <内容>  修正并保留版本\n  memory retire <ID> [ID...]  停用当前习惯、惯例或印象（保留历史与来源）\n  memory forget <ID>      预览删除范围；追加 --yes 执行\n  person link <A> <B>     关联两个跨平台人物标识为同一人\n  person unlink <A> <B>   解除跨平台人物标识关联\n  person list [ref]       查看跨平台人物关联列表（或指定人物的关联组）\n  replay <cases.json>     回放过去的时刻，看当时的思考能看到哪些记忆（只读数据库）\n\n修改核心配置或需重启类应用后请重启常驻进程。limits.modelCallsPerDay 预算按配置的 timeZone 自然日计算（默认 Asia/Shanghai）。`,
     ));
     return;
   }
@@ -141,8 +153,12 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2), de
   if ((values.status !== undefined || values.reason !== undefined || values.evidence !== undefined) && !(command === 'actions' && subcommand === 'resolve')) {
     throw new Error('--status, --reason and --evidence are only available for actions resolve.');
   }
-  if ((values.out !== undefined || values.keep !== undefined) && !(command === 'backup' && subcommand !== 'inspect')) {
-    throw new Error('--out and --keep are only available for backup.');
+  const isBackup = command === 'backup' && subcommand !== 'inspect';
+  if (values.out !== undefined && !isBackup && !isModelEval) {
+    throw new Error(ui('--out is only available for backup and models eval.', '--out 仅适用于 backup 和 models eval。'));
+  }
+  if (values.keep !== undefined && !isBackup) {
+    throw new Error(ui('--keep is only available for backup.', '--keep 仅适用于 backup。'));
   }
   if (values['dry-run'] && !(command === 'restore' || (command === 'apps' && subcommand === 'migrate'))) {
     throw new Error('--dry-run is only available for apps migrate and restore.');
@@ -319,10 +335,17 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2), de
     if (!report.ok) process.exitCode = 1;
     return;
   }
-  if (command === 'models' && positionals[1] === 'eval') {
+  if (isModelEval) {
     const role = positionals[2] ?? 'main';
-    if (!['main', 'review'].includes(role)) {
+    if (role !== 'main' && role !== 'review') {
       throw new Error(ui('models eval accepts main or review.', 'models eval 仅支持 main 或 review。'));
+    }
+    if (values.out !== undefined && !values.out.trim()) {
+      throw new Error(ui('--out requires a report file path.', '--out 需要报告文件路径。'));
+    }
+    const destination = values.out ? resolve(values.out) : undefined;
+    if (destination && existsSync(destination)) {
+      throw new Error(ui('--out file already exists. Choose a new path.', '--out 文件已存在，请选择新路径。'));
     }
     const credentials = new Credentials(credentialPaths(configPath, config.credentialsFile));
     const customCases = values.cases ? JSON.parse(readFileSync(resolve(values.cases), 'utf8')) : undefined;
@@ -332,12 +355,21 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2), de
     const caseIds = values.case ? values.case.split(',').map(id => id.trim()).filter(Boolean) : undefined;
     const report = await evalModel({
       config,
-      role: role as 'main' | 'review',
+      role,
+      runs: Number(values.runs ?? 1),
       credential: credentials.get,
       ...(customCases ? { cases: customCases } : {}),
       ...(caseIds?.length ? { caseIds } : {}),
     });
-    console.log(JSON.stringify({ role, ...report }, null, 2));
+    const output = values.format === 'markdown' ? formatEvalMarkdown(report) : JSON.stringify(report, null, 2) + '\n';
+    if (destination) {
+      mkdirSync(dirname(destination), { recursive: true, mode: 0o700 });
+      // Exclusive creation also refuses symlinks and files that appeared during the model calls.
+      writeFileSync(destination, output, { flag: 'wx', mode: 0o600 });
+      print(`${ui('Report saved', '报告已保存')} · ${role} · ${report.passed} / ${report.total} (${Math.round(report.score * 1000) / 10}%)`);
+    } else {
+      print(output.trimEnd());
+    }
     if (!report.ok) process.exitCode = 1;
     return;
   }
