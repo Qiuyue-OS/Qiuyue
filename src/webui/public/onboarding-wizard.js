@@ -153,8 +153,10 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
 
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
-  // Monotonic draft version prevents in-flight test responses from stamping a newer model edit as verified (R07).
+  // Monotonic draft version + active-request guard prevent stale async hydration or in-flight
+  // test responses from overwriting newer edits or stamping a different model as verified (R07).
   const draftSeqRef = useRef(0);
+  const modelActivityRef = useRef(false);
   const bumpDraft = () => {
     draftSeqRef.current += 1;
     setTestResult(null);
@@ -179,53 +181,85 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
     return map;
   }, [secretsSnap]);
 
+  const savedModel = configSnap?.raw?.model && typeof configSnap.raw.model === 'object'
+    ? configSnap.raw.model
+    : null;
+
   const savedCustomBaseUrl = useMemo(() => {
-    const m = configSnap?.raw?.model;
-    if (!m || typeof m !== 'object' || !m.api || !m.baseUrl) return '';
-    return normalizeBaseUrl(m.baseUrl);
-  }, [configSnap]);
+    if (!savedModel?.api || !savedModel?.baseUrl) return '';
+    return normalizeBaseUrl(savedModel.baseUrl);
+  }, [savedModel]);
 
   const savedCustomProvider = useMemo(() => {
-    const m = configSnap?.raw?.model;
-    if (!m || typeof m !== 'object' || !m.api) return '';
-    return String(m.provider ?? '').trim();
-  }, [configSnap]);
+    if (!savedModel?.api) return '';
+    return String(savedModel.provider ?? '').trim();
+  }, [savedModel]);
 
   const savedCustomApiKeyEnv = useMemo(() => {
-    const m = configSnap?.raw?.model;
-    if (!m || typeof m !== 'object' || !m.api) return '';
-    return String(m.apiKeyEnv ?? '').trim();
-  }, [configSnap]);
+    if (!savedModel?.api) return '';
+    return String(savedModel.apiKeyEnv ?? '').trim();
+  }, [savedModel]);
+
+  // Preserve an existing built-in catalog model's gateway baseUrl override when staying on the same provider (R02).
+  const preservedBuiltinBaseUrl = useMemo(() => {
+    if (preset.custom || !savedModel || savedModel.api || !savedModel.baseUrl) return '';
+    return savedModel.provider === preset.provider ? String(savedModel.baseUrl).trim() : '';
+  }, [preset.custom, preset.provider, savedModel]);
 
   const hasSavedEnvKey = Boolean(savedKeyMap.get(preset.apiKeyEnv));
-  // Never reuse a saved custom-endpoint key when Base URL, provider label, or apiKeyEnv changed (R02).
-  const customTargetMatchesSaved = !preset.custom || (
-    Boolean(savedCustomBaseUrl)
-    && normalizeBaseUrl(customBaseUrl) === savedCustomBaseUrl
-    && (customProviderName.trim() || 'custom-vision') === (savedCustomProvider || 'custom-vision')
-    && savedCustomApiKeyEnv === preset.apiKeyEnv
-  );
-  const currentKeySaved = hasSavedEnvKey && customTargetMatchesSaved;
+  // Never reuse a saved key when the target endpoint, provider, or apiKeyEnv binding changed (R02).
+  const targetMatchesSavedCredential = preset.custom
+    ? (
+      Boolean(savedCustomBaseUrl)
+      && normalizeBaseUrl(customBaseUrl) === savedCustomBaseUrl
+      && (customProviderName.trim() || 'custom-vision') === (savedCustomProvider || 'custom-vision')
+      && savedCustomApiKeyEnv === preset.apiKeyEnv
+    )
+    : !(
+      savedModel
+      && String(savedModel.apiKeyEnv ?? '').trim() === preset.apiKeyEnv
+      && !preservedBuiltinBaseUrl
+      && (Boolean(savedModel.api) || Boolean(savedModel.baseUrl) || (Boolean(savedModel.provider) && savedModel.provider !== preset.provider))
+    );
+  const currentKeySaved = hasSavedEnvKey && targetMatchesSavedCredential;
 
   useEffect(() => {
     setLang(lang);
   }, [lang]);
 
-  const loadSnapshots = async () => {
-    const [cfg, secrets, persona] = await Promise.all([
+  const loadModelSnapshots = async () => {
+    const [cfg, secrets] = await Promise.all([
       api('/api/config').catch(() => null),
       api('/api/secrets').catch(() => null),
-      api('/api/persona').catch(() => null),
     ]);
     if (cfg) setConfigSnap(cfg);
-    if (secrets) setSecretsSnap(secrets);
+    if (secrets) {
+      setSecretsSnap(secrets);
+      // If credentials rotated in another session, invalidate any prior saved-key test verification (R07).
+      setTestResult(prev => (
+        prev && prev.secretRevision != null && prev.secretRevision !== secrets.revision ? null : prev
+      ));
+    }
+    return { cfg, secrets };
+  };
+
+  const loadSnapshots = async () => {
+    const [{ cfg, secrets }, persona] = await Promise.all([
+      loadModelSnapshots(),
+      api('/api/persona').catch(() => null),
+    ]);
     if (persona) setPersonaSnap(persona);
     return { cfg, secrets, persona };
   };
 
   useEffect(() => {
     if (!overview?.onboarding?.configExists) return;
-    void loadSnapshots().then(({ cfg }) => {
+    const mountSeq = draftSeqRef.current;
+    // Load model/credentials independently of persona so a slow persona fetch cannot delay hydration,
+    // and never overwrite the form if the user already started editing or testing (R07).
+    void api('/api/persona').then(persona => { if (persona) setPersonaSnap(persona); }).catch(() => {});
+    void loadModelSnapshots().then(({ cfg }) => {
+      if (draftSeqRef.current !== mountSeq || modelActivityRef.current) return;
       const m = cfg?.raw?.model;
       if (!m || typeof m !== 'object') return;
       if (m.api && m.baseUrl) {
@@ -339,8 +373,12 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
         apiKeyEnv: preset.apiKeyEnv,
       };
     }
-    // Strip all custom-model-only capabilities & provider-specific overrides so switching
-    // from a custom model (e.g. with `reasoning: false`) to a built-in catalog model always validates cleanly (R06).
+    // Strip custom-model-only capabilities & provider-specific overrides so switching
+    // from a custom model (e.g. with `reasoning: false`) to a built-in catalog model always validates cleanly (R06),
+    // while preserving an existing gateway baseUrl override when upgrading within the same built-in provider (R02).
+    const keepBuiltinBaseUrl = !preserved.api && preserved.provider === preset.provider && typeof preserved.baseUrl === 'string' && preserved.baseUrl.trim()
+      ? preserved.baseUrl.trim()
+      : undefined;
     delete preserved.api;
     delete preserved.baseUrl;
     delete preserved.input;
@@ -355,6 +393,7 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
       ...preserved,
       provider: preset.provider,
       id: trimmedId,
+      ...(keepBuiltinBaseUrl ? { baseUrl: keepBuiltinBaseUrl } : {}),
       apiKeyEnv: preset.apiKeyEnv,
     };
   };
@@ -405,19 +444,20 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
    * before any outbound request leaves the server (R02).
    */
   const handleTestModel = async () => {
+    modelActivityRef.current = true;
     const reqSeq = draftSeqRef.current;
     setBusy('test');
     setError('');
     setTestResult(null);
     try {
-      const snaps = (!configSnap || !secretsSnap) ? await loadSnapshots() : { cfg: configSnap, secrets: secretsSnap };
+      const snaps = (!configSnap || !secretsSnap) ? await loadModelSnapshots() : { cfg: configSnap, secrets: secretsSnap };
       const snapCfg = snaps.cfg;
       const snapSecrets = snaps.secrets;
       const model = buildSelectedModelConfig(snapCfg?.raw?.model);
       const trimmedKey = apiKey.trim();
       if (!trimmedKey && !currentKeySaved) {
-        throw new Error(preset.custom && hasSavedEnvKey && !customTargetMatchesSaved
-          ? t('You changed the custom endpoint. Please enter the API key for this endpoint.', '你更换了自定义接口地址，请填写新接口对应的 API 密钥。')
+        throw new Error(hasSavedEnvKey && !targetMatchesSavedCredential
+          ? t('The endpoint or provider changed. Please enter the API key for this endpoint.', '接口地址或服务商已变更，请填写新接口对应的 API 密钥。')
           : t('Please enter your API key first.', '请先填写 API 密钥。'));
       }
       const result = await api('/api/test/model', {
@@ -437,17 +477,19 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
       setTestResult({
         ok: true,
         seq: reqSeq,
+        secretRevision: trimmedKey ? null : (snapSecrets?.revision ?? null),
         reply: `${result?.text || t('Connected successfully!', '连接测试成功！')}${visionNote}`,
       });
     } catch (err) {
       if (draftSeqRef.current !== reqSeq) return;
-      setTestResult({ ok: false, seq: reqSeq, error: err?.message ?? String(err) });
+      setTestResult({ ok: false, seq: reqSeq, secretRevision: null, error: err?.message ?? String(err) });
     } finally {
       setBusy(prev => (prev === 'test' ? '' : prev));
     }
   };
 
   const handleStep2Next = async () => {
+    modelActivityRef.current = true;
     setBusy('save-model');
     setError('');
     try {
@@ -457,7 +499,7 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
           '上次连接/视觉探测未通过，请更换支持图片输入的模型或修正接口配置后再测试保存。',
         ));
       }
-      const snaps = (!configSnap || !secretsSnap) ? await loadSnapshots() : { cfg: configSnap, secrets: secretsSnap };
+      const snaps = (!configSnap || !secretsSnap) ? await loadModelSnapshots() : { cfg: configSnap, secrets: secretsSnap };
       const snapCfg = snaps.cfg;
       const snapSecrets = snaps.secrets;
       if (!snapCfg?.raw) throw new Error(t('Configuration is not ready yet.', '配置文件尚未初始化完成。'));
@@ -465,8 +507,8 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
       const model = buildSelectedModelConfig(snapCfg.raw.model);
       const trimmedKey = apiKey.trim();
       if (!trimmedKey && !currentKeySaved) {
-        throw new Error(preset.custom && hasSavedEnvKey && !customTargetMatchesSaved
-          ? t('You changed the custom endpoint. Please enter the API key for this endpoint.', '你更换了自定义接口地址，请填写新接口对应的 API 密钥。')
+        throw new Error(hasSavedEnvKey && !targetMatchesSavedCredential
+          ? t('The endpoint or provider changed. Please enter the API key for this endpoint.', '接口地址或服务商已变更，请填写新接口对应的 API 密钥。')
           : t('Please enter your API key first.', '请先填写 API 密钥。'));
       }
 
@@ -653,9 +695,11 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
             </label>
             <input id="wizard-api-key" type="password" autocomplete="off" spellcheck="false" disabled=${busy === 'test' || busy === 'save-model'} value=${apiKey} onInput=${e => handleApiKeyInput(e.currentTarget.value)} placeholder=${currentKeySaved ? t('Leave blank to keep existing key', '留空保持已保存的密钥不变') : preset.keyPlaceholder} />
             <div class="small muted">
-              ${preset.custom && hasSavedEnvKey && !customTargetMatchesSaved
-                ? t('Endpoint changed — enter the API key for this endpoint (previous endpoint key will not be reused).', '自定义接口地址已变更，请填写新接口的 API 密钥（不会自动复用旧地址的密钥）。')
-                : t('Stored locally in credentials.json with restricted permissions; never included in backups.', '以受限权限本地保存在 credentials.json 中，绝不会被打包进备份快照。')}
+              ${hasSavedEnvKey && !targetMatchesSavedCredential
+                ? t('Endpoint changed — enter the API key for this endpoint (previous endpoint key will not be reused).', '接口地址或服务商已变更，请填写新接口的 API 密钥（不会自动复用旧地址的密钥）。')
+                : preservedBuiltinBaseUrl
+                  ? t(`Keeping existing gateway URL: ${preservedBuiltinBaseUrl}`, `已保留当前网关地址：${preservedBuiltinBaseUrl}`)
+                  : t('Stored locally in credentials.json with restricted permissions; never included in backups.', '以受限权限本地保存在 credentials.json 中，绝不会被打包进备份快照。')}
             </div>
           </div>
         </div>
@@ -714,7 +758,7 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
             <span class="muted small">${t('Vision model', '视觉模型')}</span>
             <strong class="mono">${modelId}</strong>
             ${preset.custom
-              ? (testResult?.ok && testResult.seq === draftSeqRef.current
+              ? (testResult?.ok && testResult.seq === draftSeqRef.current && (testResult.secretRevision == null || testResult.secretRevision === secretsSnap?.revision)
                 ? html` <${Badge} kind="ok">${t('Vision verified', '视觉探测已通过')}<//>`
                 : html` <${Badge} kind="warn">${t('Unverified custom endpoint', '自定义接口尚未实测')}<//>`)
               : null}

@@ -734,6 +734,67 @@ test('POST /api/test/model and /api/onboarding/model block stale tabs and mismat
     });
     assert.equal(mismatchSave.status, 409);
     assert.equal(readFileSync(configPath, 'utf8'), cfgBeforeMismatch);
+
+    // 3. Built-in catalog model (no `api` field) with gateway baseUrl override:
+    //    stripping baseUrl (switching to official OpenAI domain) while reusing OPENAI_API_KEY MUST return 409
+    //    without touching disk or sending requests, whereas keeping the same gateway baseUrl succeeds.
+    const gatewaySeedSec = await (await fetch(`${base}/api/secrets`, { headers })).json() as any;
+    await fetch(`${base}/api/secrets`, {
+      method: 'PUT',
+      headers,
+      body: JSON.stringify({ name: 'OPENAI_API_KEY', value: 'gateway-only-openai-key', revision: gatewaySeedSec.revision }),
+    });
+    const builtinGatewayRaw = {
+      ...example,
+      model: {
+        provider: 'openai',
+        id: 'gpt-4',
+        baseUrl: endpointAUrl,
+        apiKeyEnv: 'OPENAI_API_KEY',
+      },
+    };
+    writeFileSync(configPath, JSON.stringify(builtinGatewayRaw, null, 2) + '\n');
+    const gwCfg = await (await fetch(`${base}/api/config`, { headers })).json() as any;
+    const gwSec = await (await fetch(`${base}/api/secrets`, { headers })).json() as any;
+    const cfgBeforeGw = readFileSync(configPath, 'utf8');
+
+    const strippedOfficialTest = await fetch(`${base}/api/test/model`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        model: { provider: 'openai', id: 'gpt-4.1-mini', apiKeyEnv: 'OPENAI_API_KEY' },
+        requireVision: true,
+        configHash: gwCfg.hash,
+        secretRevision: gwSec.revision,
+      }),
+    });
+    assert.equal(strippedOfficialTest.status, 409);
+
+    const strippedOfficialSave = await fetch(`${base}/api/onboarding/model`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        model: { provider: 'openai', id: 'gpt-4.1-mini', apiKeyEnv: 'OPENAI_API_KEY' },
+        hash: gwCfg.hash,
+        secretRevision: gwSec.revision,
+      }),
+    });
+    assert.equal(strippedOfficialSave.status, 409);
+    assert.equal(readFileSync(configPath, 'utf8'), cfgBeforeGw);
+
+    const preservedGwSave = await fetch(`${base}/api/onboarding/model`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        model: { provider: 'openai', id: 'gpt-4.1-mini', baseUrl: endpointAUrl, apiKeyEnv: 'OPENAI_API_KEY' },
+        hash: gwCfg.hash,
+        secretRevision: gwSec.revision,
+      }),
+    });
+    assert.equal(preservedGwSave.status, 200);
+    const savedGw = await preservedGwSave.json() as any;
+    assert.equal(savedGw.config.raw.model.id, 'gpt-4.1-mini');
+    assert.equal(savedGw.config.raw.model.baseUrl, endpointAUrl);
   } finally {
     await app.closeAsync();
     server.closeAllConnections();

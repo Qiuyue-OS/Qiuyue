@@ -123,18 +123,40 @@ function normalizeModelBaseUrl(url: unknown): string {
   }
 }
 
-function customModelMatchesSaved(savedModel: unknown, candidateModel: unknown): boolean {
-  if (!isPlainObject(savedModel) || !isPlainObject(candidateModel)) return false;
-  if (!savedModel.api || !savedModel.baseUrl) return false;
-  const savedUrl = normalizeModelBaseUrl(savedModel.baseUrl);
+function modelTargetAllowsCredentialReuse(savedModel: unknown, candidateModel: unknown): boolean {
+  if (!isPlainObject(candidateModel)) return false;
   const candidateUrl = normalizeModelBaseUrl(candidateModel.baseUrl);
-  if (!savedUrl || savedUrl !== candidateUrl) return false;
-  const savedProvider = typeof savedModel.provider === 'string' ? savedModel.provider.trim() : '';
   const candidateProvider = typeof candidateModel.provider === 'string' ? candidateModel.provider.trim() : '';
-  if (!savedProvider || savedProvider !== candidateProvider) return false;
-  const savedEnv = typeof savedModel.apiKeyEnv === 'string' ? savedModel.apiKeyEnv.trim() : '';
   const candidateEnv = typeof candidateModel.apiKeyEnv === 'string' ? candidateModel.apiKeyEnv.trim() : '';
-  return Boolean(savedEnv) && savedEnv === candidateEnv;
+  const candidateIsCustom = Boolean(candidateModel.api || candidateUrl);
+
+  const savedObj = isPlainObject(savedModel) ? savedModel : undefined;
+  const savedUrl = normalizeModelBaseUrl(savedObj?.baseUrl);
+  const savedProvider = typeof savedObj?.provider === 'string' ? savedObj.provider.trim() : '';
+  const savedEnv = typeof savedObj?.apiKeyEnv === 'string' ? savedObj.apiKeyEnv.trim() : '';
+
+  // Any model with a custom API or custom baseUrl override may only reuse a saved credential
+  // when the saved model on disk already binds the exact same baseUrl, provider, and apiKeyEnv.
+  if (candidateIsCustom) {
+    return Boolean(
+      savedObj
+      && savedUrl
+      && savedUrl === candidateUrl
+      && savedProvider
+      && savedProvider === candidateProvider
+      && savedEnv
+      && savedEnv === candidateEnv,
+    );
+  }
+
+  // Built-in catalog models without a baseUrl override must not silently reuse a credential
+  // currently bound on disk to a custom gateway baseUrl, custom API, or different provider.
+  if (savedObj && savedEnv && savedEnv === candidateEnv) {
+    if (savedUrl || savedObj.api) return false;
+    if (savedProvider && savedProvider !== candidateProvider) return false;
+  }
+
+  return true;
 }
 
 function isHealthAppsReport(value: unknown): value is HealthAppsReport {
@@ -617,8 +639,8 @@ export class WebUi {
         if (!creds.get(keyName)) {
           throw new HttpError(400, `${keyName} is not set. Enter an API key before saving.`);
         }
-        if (validated.model.api && validated.model.baseUrl && !customModelMatchesSaved(raw.model, validated.model)) {
-          throw new ConflictError('Saved custom endpoint or credential binding changed. Enter the API key for this endpoint.');
+        if (!modelTargetAllowsCredentialReuse(raw.model, validated.model)) {
+          throw new ConflictError('Saved model endpoint or credential binding changed. Enter the API key for this endpoint.');
         }
       }
 
@@ -1524,11 +1546,11 @@ export class WebUi {
         throw new CredentialConflictError('Credentials changed since this page loaded. Reload before testing.');
       }
       if (!ephemeralKey && (configHash !== undefined || secretRevision !== undefined)) {
-        if (isPlainObject(body.model) && body.model.api && body.model.baseUrl) {
+        if (isPlainObject(body.model)) {
           let raw: Record<string, any> = {};
           try { raw = this.files.raw(); } catch { /* handled below */ }
-          if (!customModelMatchesSaved(raw.model, body.model)) {
-            throw new ConflictError('Saved custom endpoint or credential binding changed. Reload or enter the API key for this endpoint.');
+          if (!modelTargetAllowsCredentialReuse(raw.model, body.model)) {
+            throw new ConflictError('Saved model endpoint or credential binding changed. Reload or enter the API key for this endpoint.');
           }
         }
       }
