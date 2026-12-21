@@ -10,6 +10,15 @@
     "plugin-sdk"
   ],
   "license": "MIT",
+  "homepage": "https://github.com/dixiatielu/Qiuyue/tree/main/sdk/app-sdk#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/dixiatielu/Qiuyue.git",
+    "directory": "sdk/app-sdk"
+  },
+  "bugs": {
+    "url": "https://github.com/dixiatielu/Qiuyue/issues"
+  },
   "type": "module",
   "engines": {
     "node": "^24.22.1 || >=26.12.1"
