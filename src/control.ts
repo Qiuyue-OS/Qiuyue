@@ -1,7 +1,8 @@
 import { ui } from './ui-language.js';
 import { createServer, createConnection, type Server, type Socket } from 'node:net';
-import { chmodSync, existsSync, mkdirSync, unlinkSync } from 'node:fs';
+import { existsSync, mkdirSync, unlinkSync } from 'node:fs';
 import { dirname } from 'node:path';
+import { controlEndpoint, isNamedPipe, setPrivateMode } from './platform-io.js';
 import { Store } from './store.js';
 import { canonicalLinkPair, normalizePersonRef } from './store/person-links.js';
 import type { Config } from './config.js';
@@ -17,6 +18,7 @@ export interface ControlContext {
   configPath?: string;
   appJobs?: () => readonly KernelAppJobSummary[];
   appHealth?: () => readonly HealthAppInstanceSummary[];
+  requestShutdown?: () => void;
 }
 /** The management commands the daemon, or the store without one, answers. */
 export const controlCommands = ['status', 'logs', 'pause', 'resume', 'life', 'memory', 'person', 'apps', 'backup', 'health', 'tasks'];
@@ -45,6 +47,11 @@ function parseBackupArgs(args: string[]): { out?: string; keep?: number } {
 
 export function handleControl(store: Store, request: ControlRequest, runtime?: LifeRuntime, apps?: { request(args: string[]): unknown }, context?: ControlContext): unknown {
   const [command, sub, ...rest] = request.args;
+  if (command === 'shutdown') {
+    if (!context?.requestShutdown) throw new Error('Shutdown requires a running daemon.');
+    setImmediate(() => context.requestShutdown!());
+    return { stopping: true };
+  }
   if (command === 'apps') {
     if (!apps) throw new Error('App management requires a running daemon with AppManager support.');
     return apps.request(request.args.slice(1));
@@ -153,13 +160,17 @@ export function handleControl(store: Store, request: ControlRequest, runtime?: L
 }
 
 export async function serveControl(path: string, handler: (request: ControlRequest) => unknown, monitor?: Monitor): Promise<ControlServer> {
-  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+  const endpoint = controlEndpoint(path);
+  const pipe = isNamedPipe(endpoint);
+  if (!pipe) {
+    mkdirSync(dirname(endpoint), { recursive: true, mode: 0o700 });
+  }
   // The database daemon lease must be held before removing a stale socket. That lease is per database, so a daemon of another
   // database may still be answering here; taking its socket would cut it off from its operator while it kept running.
-  if (existsSync(path)) {
-    const answering = await new Promise<boolean>(resolve => { const probe = createConnection(path); probe.once('connect', () => { probe.destroy(); resolve(true); }); probe.once('error', () => resolve(false)); });
+  if (pipe || existsSync(endpoint)) {
+    const answering = await new Promise<boolean>(resolve => { const probe = createConnection(endpoint); probe.once('connect', () => { probe.destroy(); resolve(true); }); probe.once('error', () => resolve(false)); });
     if (answering) throw new Error(ui('Another daemon is already serving this management socket. Give each configuration its own socket path.', '已有另一个常驻进程在使用这个管理入口。请为每份配置设置各自的 socket 路径。'));
-    unlinkSync(path);
+    if (!pipe && existsSync(endpoint)) unlinkSync(endpoint);
   }
   const clients = new Set<Socket>();
   const server = createServer(socket => {
@@ -201,7 +212,13 @@ export async function serveControl(path: string, handler: (request: ControlReque
       } catch (error) { socket.end(JSON.stringify({ ok: false, error: errorText(error) }) + '\n'); }
     });
   });
-  await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(path, () => { chmodSync(path, 0o600); resolve(); }); });
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(endpoint, () => {
+      if (!pipe) setPrivateMode(endpoint, 0o600);
+      resolve();
+    });
+  });
   return Object.assign(server, { closeClients() { for (const client of clients) client.destroy(); } });
 }
 
@@ -217,8 +234,9 @@ export async function requestControl(config: Config, request: ControlRequest, co
 }
 
 export function callControl(path: string, request: ControlRequest): Promise<unknown> {
+  const endpoint = controlEndpoint(path);
   return new Promise((resolve, reject) => {
-    const socket = createConnection(path); let output = '';
+    const socket = createConnection(endpoint); let output = '';
     const timeoutMs = request.args[0] === 'apps' && request.args[1] === 'reload'
       ? 910_000
       : request.args[0] === 'backup'

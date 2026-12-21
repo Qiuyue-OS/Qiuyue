@@ -38,7 +38,7 @@ function networkInput(source: { url: string; headers?: Record<string, string> })
 }
 function ffmpeg(args: string[], failure: string, signal?: AbortSignal): Promise<void> {
   return new Promise<void>((resolve, reject) => {
-    const child = spawn('ffmpeg', ['-nostdin', '-hide_banner', '-loglevel', 'error', ...args], { stdio: ['ignore', 'ignore', 'pipe'], ...(signal ? { signal } : {}), killSignal: 'SIGKILL' });
+    const child = spawn('ffmpeg', ['-nostdin', '-hide_banner', '-loglevel', 'error', ...args], { stdio: ['ignore', 'ignore', 'pipe'], ...(signal ? { signal } : {}), killSignal: 'SIGKILL', windowsHide: true });
     let errors = '';
     child.stderr.on('data', (chunk: Buffer) => { errors = (errors + chunk.toString()).slice(-2000); });
     child.on('error', error => reject((error as NodeJS.ErrnoException).code === 'ENOENT'

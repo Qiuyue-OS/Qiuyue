@@ -1,4 +1,4 @@
-import { ago, api, Badge, Card, ContextNote, duration, EmptyState, failed, html, Loading, Modal, number, PageHeader, StatTile, Tabs, t, time, toast, useAsync, useState } from '../lib.js';
+import { ago, api, Badge, Card, ContextNote, duration, EmptyState, failed, html, Loading, Modal, number, PageHeader, StatTile, Tabs, t, time, toast, useAsync, useEffect, useState } from '../lib.js';
 import { Icon } from '../icons.js';
 import { ActivityFeed } from '../activity-feed.js';
 import { ReplayCaptureModal } from '../replay-capture.js';
@@ -34,18 +34,21 @@ function recentActions(actions, liveItems) {
 
 function ServiceControls({ overview, refresh }) {
   const [confirm, setConfirm] = useState(null);
+  const [starting, setStarting] = useState(false);
   const job = overview.job;
   const waiting = job && ['waiting', 'running'].includes(job.state);
   const act = async (action, whenIdle = true) => {
     setConfirm(null);
+    if (action === 'start') setStarting(true);
     try { await api('/api/service', { method: 'POST', body: { action, whenIdle } }); refresh(); }
     catch (error) { failed(error); }
+    finally { if (action === 'start') setStarting(false); }
   };
-  if (!overview.service) return html`<span class="muted small">${t('Set webui.service to manage systemd here.', '设置 webui.service 后可在此启停常驻进程。')}</span>`;
+  if (!overview.service) return html`<span class="muted small">${t('Set webui.service or run with --managed to control the daemon here.', '设置 webui.service 或使用 --managed 启动后可在此启停常驻进程。')}</span>`;
   return html`
     ${overview.daemon.running
       ? html`<button disabled=${waiting} onClick=${() => setConfirm('restart')}>${t('Restart…', '重启…')}</button><button class="ghost" disabled=${waiting} onClick=${() => setConfirm('stop')}>${t('Stop…', '停止…')}</button>`
-      : html`<button class="primary" onClick=${() => act('start')}>${t('Start', '启动')}</button>`}
+      : html`<button class="primary" disabled=${starting} onClick=${() => act('start')}>${starting ? t('Starting…', '启动中…') : t('Start', '启动')}</button>`}
     ${waiting && job.state === 'waiting' ? html`<button class="ghost" onClick=${() => api('/api/service/job', { method: 'DELETE' }).then(refresh, failed)}>${t('Cancel waiting', '取消等待')}</button>` : null}
     ${confirm ? html`<${Modal} title=${confirm === 'restart' ? t('Restart the daemon', '重启常驻进程') : t('Stop the daemon', '停止常驻进程')} onClose=${() => setConfirm(null)}
       footer=${html`<button class="ghost danger" onClick=${() => act(confirm, false)}>${t('Now, cutting work short', '立即执行（中断当前工作）')}</button><button class="primary" onClick=${() => act(confirm, true)}>${t('When she is idle', '等她空闲后执行')}</button>`}>
@@ -167,6 +170,21 @@ function OnboardingCard({ overview, refresh, onOpenLocalChat, onDismiss }) {
     }
   };
 
+  const startManagedDaemon = async () => {
+    setBusyAction('start');
+    setSetupError('');
+    try {
+      await api('/api/service', { method: 'POST', body: { action: 'start' } });
+      toast(t('Daemon started.', '常驻进程已启动。'), 'ok');
+      await refresh?.();
+    } catch (err) {
+      setSetupError(err.message);
+    } finally {
+      setBusyAction('');
+    }
+  };
+
+  const canStartFromUi = Boolean(overview.service);
   const doneCount = [filesOk, modelOk, chatOk, daemonOk].filter(Boolean).length;
   return html`<${Card}
     class="onboarding-card"
@@ -255,23 +273,27 @@ function OnboardingCard({ overview, refresh, onOpenLocalChat, onDismiss }) {
           <div class="small muted">
             ${daemonOk
               ? t('Daemon is running. Open Local Chat to send your first message.', '常驻进程已在运行，打开本地对话即可发第一条消息。')
-              : t('Start the daemon in a terminal, then open Local Chat here.', '在终端启动常驻进程后，即可直接在此打开本地对话。')}
+              : canStartFromUi
+                ? t('Start the background daemon right here, then open Local Chat.', '直接点击右侧按钮启动后台进程，即可立即打开本地对话。')
+                : t('Start the daemon in a terminal, then open Local Chat here.', '在终端启动常驻进程后，即可直接在此打开本地对话。')}
           </div>
-          ${!daemonOk ? html`<div class="onboarding-cmd"><code>${runCmd}</code><button type="button" class="ghost tiny" onClick=${() => copyCommand(runCmd)}><${Icon} name="copy" />${t('Copy', '复制')}</button></div>` : null}
+          ${!daemonOk && !canStartFromUi ? html`<div class="onboarding-cmd"><code>${runCmd}</code><button type="button" class="ghost tiny" onClick=${() => copyCommand(runCmd)}><${Icon} name="copy" />${t('Copy', '复制')}</button></div>` : null}
         </div>
         <div class="onboarding-step-actions">
           ${daemonOk && localChatOk
             ? html`<button type="button" class="primary tiny" onClick=${onOpenLocalChat}><${Icon} name="chat" />${t('Open local chat', '打开本地对话')}</button>`
             : daemonOk
               ? html`<a class="button ghost tiny" href="#/apps">${t('Open Apps', '前往应用页')}</a>`
-              : html`<${Badge} kind="warn">${t('Waiting', '待启动')}<//>`}
+              : canStartFromUi
+                ? html`<button type="button" class="primary tiny" disabled=${Boolean(busyAction) || !filesOk || !modelOk} onClick=${startManagedDaemon}>${busyAction === 'start' ? t('Starting…', '启动中…') : t('Start daemon', '启动服务')}</button>`
+                : html`<${Badge} kind="warn">${t('Waiting', '待启动')}<//>`}
         </div>
       </li>
     </ol>
   <//>`;
 }
 
-export function Overview({ overview, live, refresh }) {
+export function Overview({ overview, live, refresh, autoOpenLocalChat = false, onConsumedAutoOpenLocalChat }) {
   const [tab, setTab] = useState('now');
   const [hideOnboarding, setHideOnboarding] = useState(false);
   const [localChatOpen, setLocalChatOpen] = useState(false);
@@ -338,11 +360,19 @@ export function Overview({ overview, live, refresh }) {
   const replyStatus = computeOverallReplyStatus({ overview, live });
   const showReplyStrip = ['error', 'paused', 'thinking', 'received', 'silent', 'unknown', 'interrupted'].includes(replyStatus.kind);
 
+  useEffect(() => {
+    if (autoOpenLocalChat && localChatInstance && daemon.running) {
+      setLocalChatOpen(true);
+      onConsumedAutoOpenLocalChat?.();
+    }
+  }, [autoOpenLocalChat, Boolean(localChatInstance), daemon.running]);
+
   return html`
     <${PageHeader} title=${t('Overview & live', '状态总览与动态')} eyebrow="QUIET MOON · OBSERVATORY" description=${t('The present moment, her continuing state, and live observations.', '她的此刻、正在继续的生活，以及实时流动的观察与行动。')}>
       <button class=${paused ? 'primary' : ''} disabled=${!available} onClick=${() => control([paused ? 'resume' : 'pause'])}>${paused ? t('Resume thinking', '恢复思考') : t('Pause thinking', '暂停思考')}</button>
       <${ServiceControls} overview=${overview} refresh=${refresh} />
     <//>
+    ${!daemon.running && overview.service?.lastError ? html`<p class="note error">${t('Last daemon exit: ', '上次后台异常退出：')}${overview.service.lastError}</p>` : null}
     ${!overview.config.valid && (!overview.onboarding || overview.onboarding.configExists || hideOnboarding) ? html`<p class="note error">${t('The configuration does not load: ', '配置无法加载：')}${overview.config.error} — <a href="#/config">${t('fix it', '去修复')}</a></p>` : null}
     ${daemon.running && daemon.changed.length ? html`<div class="note warn"><div>${t('Changed since the daemon started: ', '常驻进程启动后修改过：')}${daemon.changed.map(fileLabel).join('、')}${t('. A restart puts them to use.', '。重启后生效。')}</div><${ContextNote} context=${overview.context} /></div>` : null}
     <${JobNote} job=${overview.job} />

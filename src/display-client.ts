@@ -1,9 +1,11 @@
 import { ui } from './ui-language.js';
 import { createConnection, type Socket } from 'node:net';
 import type { DisplayCursor, DisplayPacket } from './monitor.js';
+import { controlEndpoint } from './platform-io.js';
 
 /** Reconnects only the viewer; it never starts a daemon or opens a life database. */
 export function followDisplay(path: string, receive: (packet: DisplayPacket) => void, connection: (connected: boolean, message: string) => void, retryMs = 1000) {
+  const endpoint = controlEndpoint(path);
   let cursor: DisplayCursor | undefined;
   let socket: Socket | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -11,7 +13,7 @@ export function followDisplay(path: string, receive: (packet: DisplayPacket) => 
   const connect = () => {
     if (stopped) return;
     let input = ''; let ready = false;
-    const client = socket = createConnection(path);
+    const client = socket = createConnection(endpoint);
     client.setEncoding('utf8');
     client.setTimeout(6000, () => { if (!ready) client.destroy(new Error('Live subscription handshake timed out')); });
     client.on('connect', () => client.write(JSON.stringify({ args: ['subscribe'], cursor }) + '\n'));

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { chmodSync, existsSync, linkSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { validInstanceId } from './app-manifest.js';
@@ -7,6 +7,7 @@ import { installAppPackage } from './app-pkg.js';
 import type { AppRegistry } from './app-registry.js';
 import { createConfigAppRegistry, loadConfig } from './config.js';
 import { errorText } from './domain.js';
+import { publishNewFile, setPrivateMode } from './platform-io.js';
 import { ConflictError, OperatorFiles, hash } from './webui/files.js';
 
 export const DEFAULT_LOCAL_CHAT_APP_ID = 'local-chat';
@@ -100,10 +101,9 @@ function writeStarterFile(path: string, content: string, overwrite = false): voi
   const temp = `${path}.${randomUUID()}.tmp`;
   try {
     writeFileSync(temp, content, { flag: 'wx', mode: 0o600 });
-    chmodSync(temp, 0o600);
+    setPrivateMode(temp, 0o600);
     // Publish a complete file without replacing one created by another initializer.
-    if (overwrite) renameSync(temp, path);
-    else linkSync(temp, path);
+    publishNewFile(temp, path, overwrite);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
       throw new ConflictError(`A file was created during initialization: ${path}. Reload before retrying.`);

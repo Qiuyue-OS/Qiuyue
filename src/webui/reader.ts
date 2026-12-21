@@ -343,7 +343,7 @@ export class LifeReader {
   drawingImage(dir: string, id: string, thumbnail = false) {
     return this.gallery(dir, library => library.get(id) ? library.image(id, thumbnail) : undefined, undefined);
   }
-  daemon(): { pid: number } | undefined { return this.read(db => readSetting<{ pid: number }>(db, 'daemon'), undefined); }
+  daemon(): { pid: number; startedAt?: number } | undefined { return this.read(db => readSetting<{ pid: number; startedAt?: number }>(db, 'daemon'), undefined); }
   /** The working context the next start would continue, if its identity and the current management generation still match. */
   workingContext() { return this.read(db => readWorkingContextMeta(db), undefined); }
   /** What a restart now would cut short: a review under way, or a model call the live view may not show yet. */

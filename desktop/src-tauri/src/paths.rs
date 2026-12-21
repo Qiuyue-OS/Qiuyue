@@ -1,0 +1,251 @@
+use std::env;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone)]
+pub struct LaunchLayout {
+    pub portable: bool,
+    pub data_dir: PathBuf,
+    pub config_path: PathBuf,
+    pub node_bin: PathBuf,
+    pub cli_entry: PathBuf,
+    pub bundled_apps_dir: Option<PathBuf>,
+}
+
+#[derive(Debug, Default)]
+struct CliOverrides {
+    portable: bool,
+    data_dir: Option<PathBuf>,
+}
+
+fn parse_cli_overrides<I, S>(args: I) -> CliOverrides
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    let mut out = CliOverrides::default();
+    let mut iter = args.into_iter();
+    while let Some(raw) = iter.next() {
+        let arg = raw.as_ref();
+        if arg == "--portable" {
+            out.portable = true;
+        } else if arg == "--data-dir" {
+            if let Some(next) = iter.next() {
+                let trimmed = next.as_ref().trim();
+                if !trimmed.is_empty() {
+                    out.data_dir = Some(PathBuf::from(trimmed));
+                }
+            }
+        } else if let Some(rest) = arg.strip_prefix("--data-dir=") {
+            let trimmed = rest.trim();
+            if !trimmed.is_empty() {
+                out.data_dir = Some(PathBuf::from(trimmed));
+            }
+        }
+    }
+    out
+}
+
+/// On macOS, a `.app` bundle's executable lives at `<parent>/Qiuyue OS.app/Contents/MacOS/<bin>`.
+/// Return `<parent>` when running inside a `.app` bundle so sibling `portable.flag` / `userdata/` work.
+fn bundle_root_dir(exe_dir: &Path) -> PathBuf {
+    #[cfg(target_os = "macos")]
+    {
+        if exe_dir.file_name().and_then(|s| s.to_str()) == Some("MacOS") {
+            if let Some(contents) = exe_dir.parent() {
+                if contents.file_name().and_then(|s| s.to_str()) == Some("Contents") {
+                    if let Some(app_bundle) = contents.parent() {
+                        if let Some(parent) = app_bundle.parent() {
+                            return parent.to_path_buf();
+                        }
+                    }
+                }
+            }
+        }
+    }
+    exe_dir.to_path_buf()
+}
+
+pub fn has_portable_marker(dir: &Path) -> bool {
+    dir.join("portable.flag").is_file() || dir.join(".portable").is_file()
+}
+
+pub fn default_os_data_dir() -> PathBuf {
+    #[cfg(target_os = "linux")]
+    let app_folder = "qiuyue-os";
+    #[cfg(not(target_os = "linux"))]
+    let app_folder = "QiuyueOS";
+
+    dirs::data_dir()
+        .or_else(dirs::home_dir)
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join(app_folder)
+}
+
+fn find_node_binary(runtime_dir: &Path) -> Option<PathBuf> {
+    #[cfg(target_os = "windows")]
+    let candidates = [
+        runtime_dir.join("node").join("node.exe"),
+        runtime_dir.join("node").join("bin").join("node.exe"),
+    ];
+    #[cfg(not(target_os = "windows"))]
+    let candidates = [
+        runtime_dir.join("node").join("bin").join("node"),
+        runtime_dir.join("node").join("node"),
+    ];
+
+    for candidate in candidates {
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+fn find_runtime_dir(exe_dir: &Path, resource_dir: Option<&Path>) -> Option<PathBuf> {
+    if let Ok(explicit) = env::var("QIUYUE_RUNTIME_DIR") {
+        let p = PathBuf::from(explicit.trim());
+        if p.join("dist").join("cli.js").is_file() {
+            return Some(p);
+        }
+    }
+
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Some(res) = resource_dir {
+        candidates.push(res.join("runtime"));
+        candidates.push(res.join("resources").join("runtime"));
+    }
+    candidates.push(exe_dir.join("runtime"));
+    let bundle_parent = bundle_root_dir(exe_dir);
+    if bundle_parent != exe_dir {
+        candidates.push(bundle_parent.join("runtime"));
+    }
+
+    // Development checkout fallback (`desktop/src-tauri/target/...` -> repo root).
+    let mut cursor = Some(exe_dir);
+    for _ in 0..6 {
+        if let Some(dir) = cursor {
+            candidates.push(dir.to_path_buf());
+            cursor = dir.parent();
+        }
+    }
+    if let Ok(cwd) = env::current_dir() {
+        candidates.push(cwd.clone());
+        if let Some(parent) = cwd.parent() {
+            candidates.push(parent.to_path_buf());
+            if let Some(grand) = parent.parent() {
+                candidates.push(grand.to_path_buf());
+            }
+        }
+    }
+
+    for candidate in candidates {
+        if candidate.join("dist").join("cli.js").is_file() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+pub fn resolve_launch_layout(resource_dir: Option<&Path>) -> Result<LaunchLayout, String> {
+    let exe_path = env::current_exe().map_err(|e| format!("Failed to determine executable path: {e}"))?;
+    let exe_dir = exe_path
+        .parent()
+        .ok_or_else(|| "Executable has no parent directory.".to_string())?;
+    let portable_root = bundle_root_dir(exe_dir);
+    let overrides = parse_cli_overrides(env::args().skip(1));
+
+    let portable = overrides.portable
+        || env::var("QIUYUE_PORTABLE").ok().as_deref() == Some("1")
+        || has_portable_marker(exe_dir)
+        || has_portable_marker(&portable_root);
+
+    let data_dir = if let Some(explicit) = overrides.data_dir {
+        explicit
+    } else if let Ok(from_env) = env::var("QIUYUE_DATA_DIR") {
+        let trimmed = from_env.trim();
+        if !trimmed.is_empty() {
+            PathBuf::from(trimmed)
+        } else if portable {
+            portable_root.join("userdata")
+        } else {
+            default_os_data_dir()
+        }
+    } else if portable {
+        portable_root.join("userdata")
+    } else {
+        default_os_data_dir()
+    };
+
+    fs::create_dir_all(&data_dir)
+        .map_err(|e| format!("Failed to create data directory {}: {e}", data_dir.display()))?;
+
+    let runtime_dir = find_runtime_dir(exe_dir, resource_dir).ok_or_else(|| {
+        "Qiuyue OS runtime files (dist/cli.js) were not found. Reinstall the application or run `npm run build` in development.".to_string()
+    })?;
+
+    let cli_entry = runtime_dir.join("dist").join("cli.js");
+    let node_bin = find_node_binary(&runtime_dir)
+        .or_else(|| {
+            env::var("QIUYUE_NODE_BIN")
+                .ok()
+                .map(|s| PathBuf::from(s.trim()))
+                .filter(|p| p.is_file())
+        })
+        .unwrap_or_else(|| {
+            #[cfg(target_os = "windows")]
+            {
+                PathBuf::from("node.exe")
+            }
+            #[cfg(not(target_os = "windows"))]
+            {
+                PathBuf::from("node")
+            }
+        });
+
+    let bundled_apps_dir = {
+        let candidate = runtime_dir.join("bundled-apps");
+        if candidate.is_dir() {
+            Some(candidate)
+        } else {
+            None
+        }
+    };
+
+    let config_path = data_dir.join("config.json");
+    Ok(LaunchLayout {
+        portable,
+        data_dir,
+        config_path,
+        node_bin,
+        cli_entry,
+        bundled_apps_dir,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_cli_flags_for_portable_and_data_dir() {
+        let parsed = parse_cli_overrides(["--portable", "--data-dir", "/tmp/life-a"]);
+        assert!(parsed.portable);
+        assert_eq!(parsed.data_dir, Some(PathBuf::from("/tmp/life-a")));
+
+        let parsed_eq = parse_cli_overrides(["--data-dir=/tmp/life-b"]);
+        assert!(!parsed_eq.portable);
+        assert_eq!(parsed_eq.data_dir, Some(PathBuf::from("/tmp/life-b")));
+    }
+
+    #[test]
+    fn detects_portable_marker_file() {
+        let dir = env::temp_dir().join(format!("qiuyue-paths-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        assert!(!has_portable_marker(&dir));
+        fs::write(dir.join("portable.flag"), "1").unwrap();
+        assert!(has_portable_marker(&dir));
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

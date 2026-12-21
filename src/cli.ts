@@ -2,7 +2,7 @@
 import { Credentials, credentialPaths } from './credentials.js';
 import { ui, loadUiLanguage } from './ui-language.js';
 import { parseArgs } from 'node:util';
-import { dirname, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { builtinModels } from '@earendil-works/pi-ai/providers/all';
@@ -83,10 +83,21 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2), de
       'dry-run': { type: 'boolean', default: false },
       yes: { type: 'boolean', default: false },
       follow: { type: 'boolean', default: false },
+      managed: { type: 'boolean', default: false },
+      desktop: { type: 'boolean', default: false },
+      portable: { type: 'boolean', default: false },
+      'auto-start': { type: 'boolean', default: false },
+      host: { type: 'string' },
+      port: { type: 'string' },
+      'data-dir': { type: 'string' },
+      'bundled-apps': { type: 'string' },
       help: { type: 'boolean', short: 'h', default: false },
     },
   });
-  const configPath = resolve(values.config!);
+  const explicitConfigFlag = argv.some(arg => arg === '--config' || arg.startsWith('--config='));
+  const configPath = values['data-dir'] && !explicitConfigFlag
+    ? join(resolve(values['data-dir']), 'config.json')
+    : resolve(values.config!);
   loadUiLanguage(configPath);
   const command = values.help ? 'help' : positionals[0] ?? 'help';
   const subcommand = positionals[1];
@@ -125,6 +136,12 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2), de
   if (values['dry-run'] && !(command === 'restore' || (command === 'apps' && subcommand === 'migrate'))) {
     throw new Error('--dry-run is only available for apps migrate and restore.');
   }
+  if (
+    command !== 'webui'
+    && (values.managed || values.desktop || values.portable || values['auto-start'] || values.host !== undefined || values.port !== undefined || values['bundled-apps'] !== undefined)
+  ) {
+    throw new Error('--managed, --desktop, --portable, --auto-start, --host, --port, and --bundled-apps are only available for webui.');
+  }
   if (command === 'models' && subcommand !== 'probe' && subcommand !== 'eval') {
     print(JSON.stringify(builtinModels().getModels(subcommand).map(model => ({ provider: model.provider, id: model.id, input: model.input })), null, 2));
     return;
@@ -148,8 +165,24 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2), de
     return;
   }
   if (command === 'webui') {
+    let portOverride: number | undefined;
+    if (values.port !== undefined) {
+      const parsed = Number(values.port);
+      if (!Number.isSafeInteger(parsed) || parsed < 0 || parsed > 65535) {
+        throw new Error('--port must be an integer between 0 and 65535.');
+      }
+      portOverride = parsed;
+    }
     const { runWebUi } = await import('./webui/server.js');
-    await runWebUi(configPath);
+    await runWebUi(configPath, {
+      managed: values.managed === true || values.desktop === true,
+      desktop: values.desktop === true,
+      portable: values.portable === true,
+      autoStart: values['auto-start'] === true,
+      ...(values.host !== undefined ? { host: values.host } : {}),
+      ...(portOverride !== undefined ? { port: portOverride } : {}),
+      ...(values['bundled-apps'] !== undefined ? { bundledAppsDir: values['bundled-apps'] } : {}),
+    });
     return;
   }
   if (command === 'backup' && subcommand === 'inspect') {
@@ -487,6 +520,22 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2), de
       },
       () => brain!.activityPrompts(),
     );
+    let stopping = false;
+    const shutdown = async () => {
+      if (stopping) return;
+      stopping = true;
+      try { await stopServices(); }
+      finally {
+        monitor.close();
+        server?.closeClients();
+        if (server) {
+          await new Promise<void>(resolve => server!.close(() => resolve()));
+        }
+        release();
+        store.close();
+      }
+    };
+    const onShutdown = () => { void shutdown().catch(error => { console.error(errorText(error)); process.exitCode = 1; }); };
     server = await serveControl(
       config.socket,
       request => handleControl(store, request, runtime, appManager, {
@@ -494,6 +543,7 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2), de
         configPath,
         appJobs: () => appManager.listJobs(),
         appHealth: () => appManager.appHealth(),
+        requestShutdown: onShutdown,
       }),
       monitor,
     );
@@ -504,20 +554,6 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2), de
     recall?.start();
     runtime.start();
     console.log(ui(`Digital life started; management socket: ${config.socket}`, `数字生命已启动；管理入口 ${config.socket}`));
-    let stopping = false;
-    const shutdown = async () => {
-      if (stopping) return;
-      stopping = true;
-      try { await stopServices(); }
-      finally {
-        monitor.close();
-        server!.closeClients();
-        await new Promise<void>(resolve => server!.close(() => resolve()));
-        release();
-        store.close();
-      }
-    };
-    const onShutdown = () => { void shutdown().catch(error => { console.error(errorText(error)); process.exitCode = 1; }); };
     process.once('SIGINT', onShutdown);
     process.once('SIGTERM', onShutdown);
   } catch (error) {

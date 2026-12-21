@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Qiuyue OS</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg: #f6f4ee;
+      --ink: #1e2a25;
+      --muted: #627068;
+      --accent: #213d33;
+      --moon: #e9dfb8;
+      --err: #b42318;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #121916;
+        --ink: #ecf1ee;
+        --muted: #98a9a0;
+        --accent: #315f4b;
+        --moon: #e9dfb8;
+        --err: #f97066;
+      }
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      display: grid;
+      place-items: center;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      background: var(--bg);
+      color: var(--ink);
+    }
+    .boot {
+      text-align: center;
+      max-width: 440px;
+      padding: 28px;
+    }
+    .mark {
+      width: 56px;
+      height: 56px;
+      margin: 0 auto 18px;
+      border-radius: 16px;
+      background: var(--accent);
+      display: grid;
+      place-items: center;
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.14);
+    }
+    .mark svg { width: 34px; height: 34px; }
+    h1 { margin: 0 0 8px; font-size: 20px; font-weight: 600; }
+    p { margin: 0; font-size: 13px; color: var(--muted); line-height: 1.6; }
+    .err {
+      margin-top: 16px;
+      padding: 12px 14px;
+      border-radius: 10px;
+      border: 1px solid color-mix(in srgb, var(--err) 45%, transparent);
+      color: var(--err);
+      text-align: left;
+      font-size: 12px;
+      white-space: pre-wrap;
+      word-break: break-word;
+      display: none;
+    }
+    .actions { margin-top: 14px; display: none; justify-content: center; gap: 8px; }
+    button {
+      padding: 7px 14px;
+      border-radius: 8px;
+      border: 1px solid var(--accent);
+      background: var(--accent);
+      color: #fff;
+      font-size: 13px;
+      cursor: pointer;
+    }
+  </style>
+</head>
+<body>
+  <main class="boot">
+    <div class="mark" aria-hidden="true">
+      <svg viewBox="0 0 64 64"><path d="M42 12a22 22 0 1 0 10 35A21 21 0 0 1 42 12Z" fill="#e9dfb8"/></svg>
+    </div>
+    <h1 id="title">正在启动秋月 OS…</h1>
+    <p id="status">正在准备本地运行环境与管理界面，请稍候。</p>
+    <div id="error" class="err"></div>
+    <div id="actions" class="actions">
+      <button id="retry" type="button">重试启动</button>
+    </div>
+  </main>
+  <script>
+    const isZh = (navigator.language || '').toLowerCase().startsWith('zh');
+    const titleEl = document.getElementById('title');
+    const statusEl = document.getElementById('status');
+    const errorEl = document.getElementById('error');
+    const actionsEl = document.getElementById('actions');
+    const retryBtn = document.getElementById('retry');
+    if (!isZh) {
+      titleEl.textContent = 'Starting Qiuyue OS…';
+      statusEl.textContent = 'Preparing local runtime and management workbench.';
+      retryBtn.textContent = 'Retry';
+    }
+    async function pollReady() {
+      const invoke = window.__TAURI_INTERNALS__ && window.__TAURI_INTERNALS__.invoke;
+      if (!invoke) return;
+      try {
+        const state = await invoke('get_boot_state');
+        if (state && state.loginUrl) {
+          location.replace(state.loginUrl);
+          return;
+        }
+        if (state && state.error) {
+          titleEl.textContent = isZh ? '启动遇到问题' : 'Failed to start';
+          statusEl.textContent = isZh ? '本地服务未能就绪，请检查下方详情后重试。' : 'Local runtime did not start cleanly.';
+          errorEl.textContent = state.error;
+          errorEl.style.display = 'block';
+          actionsEl.style.display = 'flex';
+          return;
+        }
+      } catch (err) {
+        errorEl.textContent = String(err);
+        errorEl.style.display = 'block';
+      }
+      setTimeout(pollReady, 180);
+    }
+    retryBtn.addEventListener('click', async () => {
+      errorEl.style.display = 'none';
+      actionsEl.style.display = 'none';
+      titleEl.textContent = isZh ? '正在重新启动…' : 'Restarting…';
+      const invoke = window.__TAURI_INTERNALS__ && window.__TAURI_INTERNALS__.invoke;
+      if (invoke) await invoke('retry_boot');
+      setTimeout(pollReady, 250);
+    });
+    setTimeout(pollReady, 120);
+  </script>
+</body>
+</html>

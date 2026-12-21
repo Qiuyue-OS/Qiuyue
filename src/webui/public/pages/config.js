@@ -1,5 +1,13 @@
 import { Icon } from '../icons.js';
-import { api, Card, ConfigField, failed, html, Loading, PageHeader, SaveBar, t, Tabs, toast, useConfigDraft, useState } from '../lib.js';
+import {
+  applyDesktopProxySettings,
+  getDesktopAutostart,
+  isDesktopShell,
+  openDataDir,
+  openExternalUrl,
+  setDesktopAutostart,
+} from '../desktop-bridge.js';
+import { api, Badge, Card, ConfigField, failed, html, Loading, PageHeader, SaveBar, t, Tabs, Toggle, toast, useConfigDraft, useEffect, useState } from '../lib.js';
 
 /** The configuration sections that have no page of their own; apps, accounts, and model endpoints live on theirs. */
 const sections = () => [
@@ -116,7 +124,127 @@ function RawEditor({ form }) {
   <//>`;
 }
 
-export function ConfigPage({ refresh }) {
+function DesktopEnvironmentCard({ overview, refresh }) {
+  const desktop = overview?.desktop;
+  if (!desktop?.managed && !desktop?.desktop) return null;
+  const [proxyMode, setProxyMode] = useState(desktop.proxy?.mode || 'system');
+  const [manualProxyUrl, setManualProxyUrl] = useState(desktop.proxy?.manualProxyUrl || '');
+  const [autoStartDaemon, setAutoStartDaemon] = useState(desktop.settings?.autoStartDaemon !== false);
+  const [osAutostart, setOsAutostart] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [updateResult, setUpdateResult] = useState(null);
+  const inShell = isDesktopShell();
+
+  useEffect(() => {
+    setProxyMode(desktop.proxy?.mode || 'system');
+    setManualProxyUrl(desktop.proxy?.manualProxyUrl || '');
+    setAutoStartDaemon(desktop.settings?.autoStartDaemon !== false);
+  }, [desktop.proxy?.mode, desktop.proxy?.manualProxyUrl, desktop.settings?.autoStartDaemon]);
+
+  useEffect(() => {
+    if (!inShell) return;
+    getDesktopAutostart().then(setOsAutostart).catch(() => {});
+  }, [inShell]);
+
+  const saveSettings = async () => {
+    setSaving(true);
+    try {
+      const res = await api('/api/desktop/settings', {
+        method: 'PUT',
+        body: { proxyMode, manualProxyUrl: manualProxyUrl.trim(), autoStartDaemon },
+      });
+      toast(t('Desktop settings saved.', '桌面端设置已保存。'), 'ok');
+      if (res?.proxyChanged && inShell) {
+        toast(t('Applying updated network proxy…', '正在重新应用网络代理…'), 'info');
+        await applyDesktopProxySettings();
+      } else {
+        await refresh?.();
+      }
+    } catch (err) {
+      failed(err);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const toggleOsAutostart = async enabled => {
+    try {
+      await setDesktopAutostart(enabled);
+      setOsAutostart(enabled);
+      toast(enabled ? t('Launch on login enabled.', '已开启开机自动启动。') : t('Launch on login disabled.', '已关闭开机自动启动。'), 'ok');
+    } catch (err) {
+      failed(err);
+    }
+  };
+
+  const checkUpdates = async () => {
+    setCheckingUpdate(true);
+    try {
+      const info = await api('/api/desktop/updates?force=1');
+      setUpdateResult(info);
+      if (info?.error) toast(info.error, 'warn');
+      else if (info?.updateAvailable) toast(t(`New version v${info.latestVersion} available!`, `发现新版本 v${info.latestVersion}！`), 'ok');
+      else toast(t(`You are on the latest version (v${info.currentVersion}).`, `当前已是最新版本（v${info.currentVersion}）。`), 'ok');
+    } catch (err) {
+      failed(err);
+    } finally {
+      setCheckingUpdate(false);
+    }
+  };
+
+  return html`<${Card}
+    title=${t('Desktop Client, Network Proxy & Updates', '桌面客户端、网络代理与更新')}
+    subtitle=${t('Local desktop settings stored outside config.json (keeps Life Snapshots portable across machines).', '独立于 config.json 的本机桌面偏好设置（不会污染跨机迁移的生命快照）。')}
+    actions=${html`
+      <div class="row wrap" style="gap:8px">
+        ${inShell ? html`<button type="button" class="ghost tiny" onClick=${() => void openDataDir()}>${t('Open data folder', '打开数据目录')}</button>` : null}
+        <button type="button" class="ghost tiny" disabled=${checkingUpdate} onClick=${checkUpdates}>${checkingUpdate ? t('Checking…', '检查中…') : t('Check for updates', '检查更新')}</button>
+      </div>
+    `}>
+    <div class="desktop-meta-grid">
+      <div><span class="small muted">${t('Version & mode', '版本与模式')}</span><div class="row wrap" style="gap:6px;margin-top:4px"><strong class="mono">v${desktop.version}</strong><${Badge} kind="info">${desktop.portable ? t('Portable', '便携模式') : t('Installed', '标准安装')}<//><${Badge}>${desktop.platform} / ${desktop.arch}<//></div></div>
+      <div><span class="small muted">${t('Data directory', '数据目录')}</span><div class="mono small" style="margin-top:4px;word-break:break-all">${desktop.dataDir}</div></div>
+      <div><span class="small muted">${t('Optional video tool (ffmpeg)', '可选视频工具（ffmpeg）')}</span><div class="row wrap" style="gap:6px;margin-top:4px"><${Badge} kind=${desktop.ffmpegAvailable ? 'ok' : ''}>${desktop.ffmpegAvailable ? t('Detected on PATH', '已检测到可用') : t('Not installed (optional)', '未安装（可选）')}<//><span class="small muted">${t('Only needed for video clipping/stills.', '仅视频切片与抽帧需要，缺失不影响聊天与看图。')}</span></div></div>
+    </div>
+
+    <div class="fields" style="margin-top:14px">
+      <div class="field">
+        <label for="desktop-proxy-mode">${t('Network proxy mode', '网络代理模式')}</label>
+        <select id="desktop-proxy-mode" value=${proxyMode} onChange=${e => setProxyMode(e.currentTarget.value)}>
+          <option value="system">${t('Follow OS system proxy (recommended)', '跟随系统代理（推荐，兼容 Clash/v2rayN）')}</option>
+          <option value="manual">${t('Manual proxy URL', '手动指定代理地址')}</option>
+          <option value="direct">${t('Direct connection (no proxy)', '直连（不使用代理）')}</option>
+        </select>
+        <div class="small muted">${t('Effective proxy:', '当前生效：')} <code class="mono">${desktop.proxy?.effectiveProxyUrl || t('direct', '直连')}</code></div>
+      </div>
+      <div class="field">
+        <label for="desktop-proxy-url">${t('Manual proxy URL', '手动代理地址')}</label>
+        <input id="desktop-proxy-url" type="text" disabled=${proxyMode !== 'manual'} value=${manualProxyUrl} onInput=${e => setManualProxyUrl(e.currentTarget.value)} placeholder="http://127.0.0.1:7890" />
+        <div class="small muted">${t('Loopback (127.0.0.1 / localhost) is always bypassed automatically.', '本地地址（127.0.0.1 / localhost）始终自动跳过代理。')}</div>
+      </div>
+    </div>
+
+    <div class="row between wrap" style="gap:12px;margin-top:14px;padding-top:12px;border-top:1px solid var(--line)">
+      <div class="row wrap" style="gap:18px">
+        <${Toggle} value=${autoStartDaemon} onChange=${setAutoStartDaemon} label=${t('Auto-start digital life when opening desktop client', '打开客户端时自动启动数字生命')} />
+        ${inShell ? html`<${Toggle} value=${osAutostart} onChange=${toggleOsAutostart} label=${t('Launch Qiuyue OS when signing into OS', '开机登录系统时自动启动秋月 OS')} />` : null}
+      </div>
+      <button type="button" class="primary tiny" disabled=${saving} onClick=${saveSettings}>${saving ? t('Saving…', '保存中…') : t('Save desktop settings', '保存桌面设置')}</button>
+    </div>
+
+    ${updateResult?.updateAvailable ? html`
+      <div class="note ok small" style="margin-top:12px">
+        <div class="row between wrap" style="gap:8px">
+          <span><strong>v${updateResult.latestVersion}</strong> — ${updateResult.releaseName || t('New release ready', '新版本已发布')}</span>
+          <button type="button" class="primary tiny" onClick=${() => openExternalUrl(updateResult.releaseUrl)}>${t('Download release ↗', '打开下载页 ↗')}</button>
+        </div>
+      </div>
+    ` : null}
+  <//>`;
+}
+
+export function ConfigPage({ overview, refresh }) {
   const form = useConfigDraft();
   const [tab, setTab] = useState('form');
   const [section, setSection] = useState('identity');
@@ -127,6 +255,7 @@ export function ConfigPage({ refresh }) {
       <a class="button ghost" href="#/apps">${t('Apps & accounts ↗', '应用与账号 ↗')}</a>
       <a class="button ghost" href="#/models">${t('Models & keys ↗', '模型与凭据 ↗')}</a>
     <//>
+    <${DesktopEnvironmentCard} overview=${overview} refresh=${refresh} />
     ${form.error ? html`<p class="note error">${t('The configuration on disk does not load: ', '磁盘上的配置无法加载：')}${form.error}</p>` : null}
     <div class="card callout-card">
       <div class="row between wrap">

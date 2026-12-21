@@ -1,0 +1,162 @@
+name: Desktop Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      publish_release:
+        description: 'Publish artifacts to a GitHub Release (draft when triggered manually)'
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  build-desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: windows-x64
+            os: windows-latest
+            platform: win32
+            arch: x64
+            rust_target: x86_64-pc-windows-msvc
+            tauri_bundles: nsis
+          - name: macos-arm64
+            os: macos-latest
+            platform: darwin
+            arch: arm64
+            rust_target: aarch64-apple-darwin
+            tauri_bundles: dmg,app
+          - name: macos-x64
+            os: macos-15-intel
+            platform: darwin
+            arch: x64
+            rust_target: x86_64-apple-darwin
+            tauri_bundles: dmg,app
+          - name: linux-x64
+            os: ubuntu-22.04
+            platform: linux
+            arch: x64
+            rust_target: x86_64-unknown-linux-gnu
+            tauri_bundles: appimage,deb
+
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux Tauri dependencies
+        if: matrix.platform == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libfuse2
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust_target }}
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: desktop/src-tauri -> target
+
+      - name: Build Qiuyue OS kernel & stage bundled Node 24 runtime
+        run: |
+          npm ci
+          npm run build
+          node scripts/stage-desktop-runtime.mjs --platform ${{ matrix.platform }} --arch ${{ matrix.arch }}
+
+      - name: Install Tauri CLI in desktop/
+        working-directory: desktop
+        run: npm install --no-audit --no-fund
+
+      - name: Build Tauri desktop installer
+        working-directory: desktop
+        env:
+          # Optional code-signing & notarization hooks (active automatically once repository Secrets are configured).
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          WINDOWS_CERTIFICATE_THUMBPRINT: ${{ secrets.WINDOWS_CERTIFICATE_THUMBPRINT }}
+        run: npx tauri build --target ${{ matrix.rust_target }} --bundles ${{ matrix.tauri_bundles }}
+
+      - name: Assemble portable desktop archive
+        run: node scripts/pack-desktop-portable.mjs --platform ${{ matrix.platform }} --arch ${{ matrix.arch }} --target ${{ matrix.rust_target }} --out-dir dist-desktop
+
+      - name: Collect installer and portable artifacts
+        shell: bash
+        run: |
+          mkdir -p release-artifacts
+          cp -f dist-desktop/* release-artifacts/ || true
+          BUNDLE_DIR="desktop/src-tauri/target/${{ matrix.rust_target }}/release/bundle"
+          find "$BUNDLE_DIR/nsis" -maxdepth 2 -type f -name '*.exe' -exec cp -f {} release-artifacts/ \; 2>/dev/null || true
+          find "$BUNDLE_DIR/dmg" -maxdepth 2 -type f -name '*.dmg' -exec cp -f {} release-artifacts/ \; 2>/dev/null || true
+          find "$BUNDLE_DIR/appimage" -maxdepth 2 -type f -name '*.AppImage' -exec cp -f {} release-artifacts/ \; 2>/dev/null || true
+          find "$BUNDLE_DIR/deb" -maxdepth 2 -type f -name '*.deb' -exec cp -f {} release-artifacts/ \; 2>/dev/null || true
+          ls -lh release-artifacts/
+
+      - name: Upload build artifact (${{ matrix.name }})
+        uses: actions/upload-artifact@v4
+        with:
+          name: qiuyue-desktop-${{ matrix.name }}
+          path: release-artifacts/*
+
+  publish-release:
+    needs: build-desktop
+    if: startsWith(github.ref, 'refs/tags/v') || inputs.publish_release == true
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: all-artifacts
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt
+        working-directory: all-artifacts
+        run: |
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          if [[ "$TAG" != v* ]]; then
+            TAG="v$(node -p "require('./package.json').version")-build.${GITHUB_RUN_NUMBER}"
+          fi
+          cat <<'EOF' > release-notes.md
+          ## Qiuyue OS Desktop Client & Portable Bundles / 秋月 OS 桌面客户端与便携一键包
+
+          ### Download / 下载选择
+          - **Windows (x64)**: `*-setup.exe` (installer / 安装包) or `*-win-x64-portable.zip` (portable / 免安装便携版)
+          - **macOS (Apple Silicon / Intel)**: `*.dmg` or `*-macos-*-portable.tar.gz`
+          - **Linux (x64)**: `*.AppImage`, `*.deb`, or `*-linux-x64-portable.tar.gz`
+
+          ### First-Launch Security Prompt (Unsigned Preview) / 首次运行系统安全提示说明
+          - **Windows SmartScreen**: Click **More info / 更多信息** → **Run anyway / 仍要运行**.
+          - **macOS Gatekeeper**: Right-click `Qiuyue OS.app` → **Open** (or remove quarantine via `xattr -dr com.apple.quarantine "/Applications/Qiuyue OS.app"`).
+
+          See [`docs/desktop.zh.md`](docs/desktop.zh.md) / [`docs/desktop.md`](docs/desktop.md) for the full quick-start guide.
+          EOF
+          DRAFT_FLAG=""
+          if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]]; then
+            DRAFT_FLAG="--draft"
+          fi
+          gh release create "$TAG" all-artifacts/* \
+            --title "Qiuyue OS $TAG" \
+            --notes-file release-notes.md \
+            $DRAFT_FLAG || gh release upload "$TAG" all-artifacts/* --clobber

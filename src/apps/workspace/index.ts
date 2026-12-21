@@ -1,6 +1,5 @@
 import { randomBytes } from 'node:crypto';
 import {
-  chmodSync,
   closeSync,
   constants as fsConstants,
   fsyncSync,
@@ -19,6 +18,7 @@ import {
 import { dirname, extname, isAbsolute, join, relative } from 'node:path';
 import { defineApp, type AppDefinition, type AppManifest } from '../../app-sdk.js';
 import type { BuiltinAppRegistration } from '../../app-registry.js';
+import { setPrivateMode } from '../../platform-io.js';
 
 export const DEFAULT_WORKSPACE_MAX_FILE_BYTES = 131_072; // 128 KiB
 export const DEFAULT_WORKSPACE_MAX_FILES = 500;
@@ -351,7 +351,7 @@ function atomicWriteFile(targetPath: string, data: Buffer): { bytes: number; upd
     fsyncSync(fd);
     closeSync(fd);
     fd = undefined;
-    chmodSync(tmpPath, 0o600);
+    setPrivateMode(tmpPath, 0o600);
     renameSync(tmpPath, targetPath);
     const stat = lstatSync(targetPath);
     return {
@@ -397,7 +397,7 @@ export class WorkspaceStore {
       if (!isErrno(error, 'ENOENT')) throw error;
     }
     mkdirSync(this.rootDir, { recursive: true, mode: 0o700 });
-    chmodSync(this.rootDir, 0o700);
+    setPrivateMode(this.rootDir, 0o700);
     const stats = lstatSync(this.rootDir);
     if (stats.isSymbolicLink() || !stats.isDirectory()) {
       throw new Error('Workspace root directory could not be initialized safely.');
@@ -515,7 +515,7 @@ export class WorkspaceStore {
       } catch (error) {
         if (!isErrno(error, 'ENOENT')) throw error;
         mkdirSync(cursor, { mode: 0o700 });
-        chmodSync(cursor, 0o700);
+        setPrivateMode(cursor, 0o700);
         created = true;
       }
       const verified = lstatSync(cursor);
@@ -527,7 +527,7 @@ export class WorkspaceStore {
         throw new Error(`Workspace path "${relPath}" escapes the workspace directory.`);
       }
       if (created) {
-        chmodSync(realCursor, 0o700);
+        setPrivateMode(realCursor, 0o700);
       }
       cursor = realCursor;
     }

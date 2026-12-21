@@ -70,7 +70,9 @@
 
 ## 快速开始
 
-需要 [`.nvmrc`](.nvmrc) 指定的 Node.js 版本，以及支持图片输入的模型凭据。
+**小白桌面一键包（Windows / macOS / Linux）：** 前往 [GitHub Releases](https://github.com/dixiatielu/Qiuyue/releases) 下载桌面安装包或免安装便携版——内嵌 Node.js 24、系统托盘、3 步首次向导与 8 个离线官方应用包，无需命令行即可开箱对话（详见[桌面客户端指南](docs/desktop.zh.md)）。
+
+**源码部署（命令行 / 服务器）：** 需要 [`.nvmrc`](.nvmrc) 指定的 Node.js 版本，以及支持图片输入的模型凭据。
 
 1. **安装依赖并一键初始化：**
 
@@ -106,6 +108,7 @@
 
 ## 文档
 
+- [桌面客户端与一键包指南](docs/desktop.zh.md)：Windows/macOS/Linux 安装包、便携版、托盘常驻、代理与安全提示放行。
 - [运维与使用指南](docs/usage.zh.md)：配置、模型、凭据、记忆、生命快照、TUI 与 WebUI。
 - [应用与账号](docs/apps.zh.md)：内置应用、可安装包、权限、App SDK 与迁移说明。
 - [外部线上生活](docs/online-life.zh.md)：B 站、小红书、音乐、语音合成与内置网页工具。

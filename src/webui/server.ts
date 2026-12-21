@@ -2,6 +2,7 @@ import { CredentialConflictError, appCredentialReferences, coreCredentialFields 
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { closeSync, existsSync, openSync, readFileSync, readSync, statSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { dirname, extname, resolve, sep } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
@@ -40,8 +41,18 @@ import {
   isPlaceholderModelId,
   summarizeLocalChatInstances,
 } from '../init.js';
+import { installAppPackage, listAvailableBuiltinPackages, listInstalledPackages } from '../app-pkg.js';
 import { ui } from '../ui-language.js';
-import { LiveMirror, ServiceJobs, alive, busyReasons, changedSince, processStartedAt, serviceCommand, serviceState } from './daemon.js';
+import { LiveMirror, ManagedDaemon, ServiceJobs, alive, busyReasons, changedSince, processStartedAt, serviceCommand, serviceState } from './daemon.js';
+import {
+  DesktopSettingsStore,
+  ReleaseUpdateChecker,
+  buildChildProxyEnv,
+  createDesktopRuntimeMeta,
+  detectFfmpegCached,
+  resolveEffectiveProxyUrl,
+  type DesktopRuntimeMeta,
+} from './desktop.js';
 import { ConflictError, OperatorFiles, hash, historyKinds, type HistoryKind } from './files.js';
 import { inspectConfig } from './inspect.js';
 import { ProviderProfiles, catalog, remoteModels, testEmbedding, testModel, type ProviderProfile } from './providers.js';
@@ -225,6 +236,28 @@ function buildAppInstancePayload(
   return next;
 }
 
+export interface WebUiOptions {
+  readonly managed?: boolean;
+  readonly desktop?: boolean;
+  readonly portable?: boolean;
+  readonly bundledAppsDir?: string;
+  readonly systemProxyUrl?: string | null;
+  readonly onShutdown?: () => void;
+  readonly managedDaemon?: ManagedDaemon;
+  readonly updateChecker?: ReleaseUpdateChecker;
+}
+
+export interface RunWebUiOptions {
+  readonly managed?: boolean;
+  readonly desktop?: boolean;
+  readonly portable?: boolean;
+  readonly autoStart?: boolean;
+  readonly host?: string;
+  readonly port?: number;
+  readonly bundledAppsDir?: string;
+  readonly systemProxyUrl?: string | null;
+}
+
 /** The management page: reads and saves the operator's files, follows the daemon, and asks it to act through the management interface (ADR-0020). */
 export class WebUi {
   readonly files: OperatorFiles;
@@ -235,10 +268,15 @@ export class WebUi {
   readonly pricing: PricingStore;
   readonly evalHistory: EvalHistoryStore;
   readonly replayDrafts: ReplayDraftStore;
+  readonly desktopMeta: DesktopRuntimeMeta;
+  readonly desktopSettings: DesktopSettingsStore;
+  readonly managedDaemon?: ManagedDaemon;
+  readonly updateChecker: ReleaseUpdateChecker;
+  private readonly onShutdown?: () => void;
   private routes: { method: string; pattern: RegExp; handler: Handler }[] = [];
   private inspected?: { key: string; result: ReturnType<typeof inspectConfig> };
   private page?: { html: string; csp: string };
-  constructor(configPath: string, private token: string, readonly paths: Paths) {
+  constructor(configPath: string, private token: string, readonly paths: Paths, options: WebUiOptions = {}) {
     this.files = new OperatorFiles(configPath);
     this.reader = new LifeReader(paths.database);
     this.mirror = new LiveMirror(paths.socket);
@@ -247,6 +285,36 @@ export class WebUi {
     this.pricing = new PricingStore(resolve(this.files.dataDir, 'pricing.json'));
     this.evalHistory = new EvalHistoryStore(resolve(this.files.dataDir, 'eval-history.json'));
     this.replayDrafts = new ReplayDraftStore(resolve(this.files.dataDir, 'replay-drafts.json'));
+    this.desktopMeta = createDesktopRuntimeMeta({
+      configPath,
+      ...(options.desktop !== undefined ? { desktop: options.desktop } : {}),
+      ...(options.managed !== undefined ? { managed: options.managed } : {}),
+      ...(options.portable !== undefined ? { portable: options.portable } : {}),
+      ...(options.bundledAppsDir !== undefined ? { bundledAppsDir: options.bundledAppsDir } : {}),
+      ...(options.systemProxyUrl !== undefined ? { systemProxyUrl: options.systemProxyUrl } : {}),
+    });
+    this.desktopSettings = new DesktopSettingsStore(this.desktopMeta.dataDir);
+    this.updateChecker = options.updateChecker ?? new ReleaseUpdateChecker(this.desktopMeta.version);
+    this.onShutdown = options.onShutdown;
+    if (options.managedDaemon) {
+      this.managedDaemon = options.managedDaemon;
+    } else if (this.desktopMeta.managed) {
+      this.managedDaemon = new ManagedDaemon({
+        configPath: this.files.configPath,
+        socketPath: this.paths.socket,
+        logPath: this.paths.log,
+        readDaemonPid: () => this.reader.daemon()?.pid,
+        spawnEnv: () => {
+          const settings = this.desktopSettings.read();
+          const effective = resolveEffectiveProxyUrl(settings, this.desktopMeta.systemProxyUrl);
+          const built = buildChildProxyEnv(process.env, effective);
+          if (this.desktopMeta.bundledAppsDir) {
+            built.env.QIUYUE_BUNDLED_APPS_DIR = this.desktopMeta.bundledAppsDir;
+          }
+          return built;
+        },
+      });
+    }
     this.register();
   }
   static paths(configPath: string): Paths {
@@ -300,16 +368,51 @@ export class WebUi {
       models: result.models,
     };
   }
+  private desktopInfoPayload() {
+    const settings = this.desktopSettings.read();
+    const effectiveProxyUrl = resolveEffectiveProxyUrl(settings, this.desktopMeta.systemProxyUrl);
+    return {
+      ...this.desktopMeta,
+      ffmpegAvailable: detectFfmpegCached(),
+      settings,
+      proxy: {
+        mode: settings.proxyMode,
+        manualProxyUrl: settings.manualProxyUrl,
+        systemProxyUrl: this.desktopMeta.systemProxyUrl,
+        effectiveProxyUrl,
+      },
+    };
+  }
+  private resolveServiceBackend(raw: Record<string, any>) {
+    const unit = webuiSettings(raw).service;
+    if (unit) {
+      return {
+        mode: 'systemd' as const,
+        unit,
+        state: async () => ({ mode: 'systemd' as const, unit, ...await serviceState(unit) }),
+        command: (action: 'start' | 'stop' | 'restart') => serviceCommand(unit, action),
+      };
+    }
+    if (this.managedDaemon) {
+      return {
+        mode: 'managed' as const,
+        unit: 'managed',
+        state: async () => this.managedDaemon!.state(),
+        command: (action: 'start' | 'stop' | 'restart') => this.managedDaemon!.command(action),
+      };
+    }
+    return null;
+  }
   private on(method: string, path: string, handler: Handler) {
     this.routes.push({ method, pattern: new RegExp(`^${path.replace(/:\w+/g, '([^/]+)')}$`), handler });
   }
   private register() {
     this.on('GET', '/api/overview', async () => {
       const { raw, config, configHash, error } = this.current();
-      const settings = webuiSettings(raw);
+      const serviceBackend = this.resolveServiceBackend(raw);
       const daemon = this.reader.daemon();
       const running = daemon !== undefined && alive(daemon.pid);
-      const startedAt = running ? processStartedAt(daemon.pid) : undefined;
+      const startedAt = running ? (daemon.startedAt ?? processStartedAt(daemon.pid)) : undefined;
       let status: unknown = null;
       if (running) { try { status = await callControl(this.paths.socket, { args: ['status'] }); } catch { /* the live view says why */ } }
       const activity = this.reader.activity();
@@ -331,10 +434,71 @@ export class WebUi {
         configPath: this.files.configPath,
         config: { valid: Boolean(config), hash: configHash, error },
         daemon: { running, pid: running ? daemon.pid : undefined, startedAt, changed: changedSince(startedAt, { config: this.files.configPath, persona: personaFile, prompt: this.files.promptPath(raw), credentials: credentials.paths.file }) },
-        service: settings.service ? { unit: settings.service, ...await serviceState(settings.service) } : null,
+        service: serviceBackend ? await serviceBackend.state() : null,
+        desktop: this.desktopInfoPayload(),
         live: { connected: this.mirror.connected, message: this.mirror.message },
         status, busy: busyReasons(this.mirror, this.reader), activity, counts,
         context, onboarding, job: this.jobs.job ?? null,
+      };
+    });
+    this.on('GET', '/api/desktop/info', () => this.desktopInfoPayload());
+    this.on('PUT', '/api/desktop/settings', ({ body }) => {
+      if (!isPlainObject(body)) throw new HttpError(400, 'Desktop settings payload must be a JSON object.');
+      const before = this.desktopSettings.read();
+      const beforeProxy = resolveEffectiveProxyUrl(before, this.desktopMeta.systemProxyUrl);
+      const next = this.desktopSettings.update({
+        ...(body.proxyMode !== undefined ? { proxyMode: body.proxyMode as 'system' | 'manual' | 'direct' } : {}),
+        ...(body.manualProxyUrl !== undefined ? { manualProxyUrl: body.manualProxyUrl as string } : {}),
+        ...(body.autoStartDaemon !== undefined ? { autoStartDaemon: body.autoStartDaemon as boolean } : {}),
+        ...(body.closeToTrayNoticeDismissed !== undefined ? { closeToTrayNoticeDismissed: body.closeToTrayNoticeDismissed as boolean } : {}),
+      });
+      const afterProxy = resolveEffectiveProxyUrl(next, this.desktopMeta.systemProxyUrl);
+      return {
+        ...this.desktopInfoPayload(),
+        proxyChanged: before.proxyMode !== next.proxyMode || beforeProxy !== afterProxy,
+      };
+    });
+    this.on('GET', '/api/desktop/updates', ({ url }) => {
+      return this.updateChecker.check(url.searchParams.get('force') === '1' || url.searchParams.get('force') === 'true');
+    });
+    this.on('POST', '/api/desktop/shutdown', async () => {
+      if (this.managedDaemon) {
+        await this.managedDaemon.stop();
+      }
+      if (this.onShutdown) {
+        setImmediate(() => this.onShutdown!());
+      }
+      return { stopping: true };
+    });
+    this.on('GET', '/api/apps/packages', () => {
+      const { raw, config } = this.current();
+      const baseDir = dirname(this.files.configPath);
+      const appsDir = config?.appsDirectory ?? resolve(
+        baseDir,
+        typeof raw.appsDirectory === 'string' && raw.appsDirectory.trim() ? raw.appsDirectory.trim() : 'apps',
+      );
+      return {
+        appsDir,
+        bundledOffline: Boolean(this.desktopMeta.bundledAppsDir),
+        installed: listInstalledPackages(appsDir),
+        available: listAvailableBuiltinPackages(),
+      };
+    });
+    this.on('POST', '/api/apps/packages/install', async ({ body }) => {
+      if (!isPlainObject(body) || typeof body.source !== 'string' || !body.source.trim()) {
+        throw new HttpError(400, 'Package source (ID, local path, or .tgz archive) is required.');
+      }
+      const { raw, config } = this.current();
+      const baseDir = dirname(this.files.configPath);
+      const appsDir = config?.appsDirectory ?? resolve(
+        baseDir,
+        typeof raw.appsDirectory === 'string' && raw.appsDirectory.trim() ? raw.appsDirectory.trim() : 'apps',
+      );
+      const result = await installAppPackage(body.source.trim(), { appsDir });
+      this.inspected = undefined;
+      return {
+        appsDir,
+        installed: result,
       };
     });
     this.on('POST', '/api/onboarding/init', async ({ body }) => {
@@ -387,11 +551,22 @@ export class WebUi {
       return this.control(args);
     });
     this.on('POST', '/api/service', async ({ body }) => {
-      const unit = webuiSettings(this.files.raw()).service;
-      if (!unit) throw new HttpError(409, 'webui.service is not set, so the page cannot start or stop the daemon.');
-      if (body.action === 'start') { await serviceCommand(unit, 'start'); return { started: true }; }
+      let raw: Record<string, any> = {};
+      try { raw = this.files.raw(); } catch { /* allow managed service even when config is invalid or missing */ }
+      const serviceBackend = this.resolveServiceBackend(raw);
+      if (!serviceBackend) throw new HttpError(409, 'webui.service is not set and managed daemon mode is disabled, so the page cannot start or stop the daemon.');
+      if (body.action === 'start') {
+        await serviceBackend.command('start');
+        return { started: true, mode: serviceBackend.mode };
+      }
       if (body.action !== 'restart' && body.action !== 'stop') throw new HttpError(400, 'Unknown service action.');
-      return this.jobs.start(unit, body.action, body.whenIdle !== false);
+      return this.jobs.start(
+        serviceBackend.unit,
+        body.action,
+        body.whenIdle !== false,
+        undefined,
+        (_unit, action) => serviceBackend.command(action),
+      );
     });
     this.on('DELETE', '/api/service/job', () => this.jobs.cancel() ?? null);
     this.on('GET', '/api/logs', ({ url }) => ({ text: tail(this.paths.log, Math.min(Math.max(1, Number(url.searchParams.get('lines')) || 200), 2000)), trace: this.reader.trace(Math.min(Math.max(1, Number(url.searchParams.get('trace')) || 50), 500)) }));
@@ -1620,23 +1795,99 @@ export class WebUi {
     const server = createServer((request, response) => { void this.handle(request, response, host).catch(error => { if (!response.headersSent) send(response, 500, JSON.stringify({ error: errorText(error) })); else response.destroy(); }); });
     return new Promise((done, fail) => { server.once('error', fail); server.listen(port, host, () => done(server)); });
   }
-  close() { this.mirror.close(); this.jobs.close(); }
+  close() {
+    this.mirror.close();
+    this.jobs.close();
+    void this.managedDaemon?.close();
+  }
+  async closeAsync() {
+    this.mirror.close();
+    this.jobs.close();
+    await this.managedDaemon?.close();
+  }
 }
 
-export async function runWebUi(configPath: string) {
+export async function runWebUi(configPath: string, options: RunWebUiOptions = {}) {
+  if (options.bundledAppsDir) {
+    process.env.QIUYUE_BUNDLED_APPS_DIR = resolve(options.bundledAppsDir);
+  }
   const files = new OperatorFiles(configPath);
   let raw: Record<string, any> = {};
-  try { raw = files.raw(); } catch (error) { console.error(ui(`The configuration is not readable (${errorText(error)}); using default page settings.`, `配置无法读取（${errorText(error)}），网页使用默认设置。`)); }
+  try { raw = files.raw(); } catch (error) {
+    if (existsSync(configPath)) {
+      console.error(ui(`The configuration is not readable (${errorText(error)}); using default page settings.`, `配置无法读取（${errorText(error)}），网页使用默认设置。`));
+    }
+  }
   const settings = webuiSettings(raw);
+  const host = options.host ?? settings.host;
+  const port = options.port ?? settings.port;
   const configured = files.credentials().get(settings.tokenEnv);
   const token = configured || randomBytes(24).toString('base64url');
-  const app = new WebUi(configPath, token, WebUi.paths(configPath));
-  const server = await app.listen(settings.host, settings.port);
-  const address = settings.host.includes(':') ? `[${settings.host}]` : settings.host;
-  console.log(ui(`Management page: http://${address}:${settings.port}/`, `管理网页：http://${address}:${settings.port}/`));
-  console.log(configured
-    ? ui(`Sign in with the value of ${settings.tokenEnv}.`, `使用 ${settings.tokenEnv} 的值登录。`)
-    : ui(`${settings.tokenEnv} is not set; this start's access token: ${token}`, `未设置 ${settings.tokenEnv}；本次启动的访问令牌：${token}`));
-  const shutdown = () => { app.close(); server.closeAllConnections(); server.close(); };
-  process.once('SIGINT', shutdown); process.once('SIGTERM', shutdown);
+
+  let shuttingDown = false;
+  let server: Server | undefined;
+  let app: WebUi | undefined;
+  const shutdown = () => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    void (async () => {
+      try { await app?.closeAsync(); }
+      finally {
+        server?.closeAllConnections();
+        server?.close();
+      }
+    })();
+  };
+
+  app = new WebUi(configPath, token, WebUi.paths(configPath), {
+    managed: options.managed === true || options.desktop === true,
+    desktop: options.desktop === true,
+    portable: options.portable === true,
+    ...(options.bundledAppsDir !== undefined ? { bundledAppsDir: options.bundledAppsDir } : {}),
+    ...(options.systemProxyUrl !== undefined ? { systemProxyUrl: options.systemProxyUrl } : {}),
+    onShutdown: shutdown,
+  });
+  server = await app.listen(host, port);
+  const bound = server.address() as AddressInfo | null;
+  const actualPort = bound?.port ?? port;
+  const address = host.includes(':') ? `[${host}]` : host;
+  const url = `http://${address}:${actualPort}/`;
+
+  if (options.desktop || process.env.QIUYUE_WEBUI_READY_JSON === '1') {
+    console.log(`QIUYUE_WEBUI_READY ${JSON.stringify({
+      url,
+      host,
+      port: actualPort,
+      configPath: files.configPath,
+      managed: app.desktopMeta.managed,
+      desktop: app.desktopMeta.desktop,
+      portable: app.desktopMeta.portable,
+    })}`);
+  } else {
+    console.log(ui(`Management page: ${url}`, `管理网页：${url}`));
+    console.log(configured
+      ? ui(`Sign in with the value of ${settings.tokenEnv}.`, `使用 ${settings.tokenEnv} 的值登录。`)
+      : ui(`${settings.tokenEnv} is not set; this start's access token: ${token}`, `未设置 ${settings.tokenEnv}；本次启动的访问令牌：${token}`));
+  }
+
+  const shouldAutoStart = Boolean(
+    app.managedDaemon
+    && (options.autoStart || (options.desktop && app.desktopSettings.read().autoStartDaemon)),
+  );
+  if (shouldAutoStart && existsSync(files.configPath)) {
+    try {
+      const cfg = loadConfig(files.configPath);
+      const readiness = modelReadiness(cfg, files.credentials().get);
+      if (readiness.problems.length === 0) {
+        void app.managedDaemon!.start().catch(error => {
+          console.error(ui(`Auto-start daemon skipped: ${errorText(error)}`, `自动启动常驻进程失败：${errorText(error)}`));
+        });
+      }
+    } catch {
+      // Invalid or incomplete config waits for onboarding / operator repair.
+    }
+  }
+
+  process.once('SIGINT', shutdown);
+  process.once('SIGTERM', shutdown);
 }

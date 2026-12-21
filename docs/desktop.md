@@ -1,0 +1,43 @@
+# Desktop Client & One-Click Packages
+
+Qiuyue OS ships a lightweight **Tauri v2 desktop client** and matching **portable bundles** for Windows, macOS, and Linux. Each package bundles Node.js 24 (including `npm`) and 8 pre-built zero-dependency official App packages so you can start chatting locally in minutes without touching a terminal.
+
+## Downloads
+
+Download the latest release from [GitHub Releases](https://github.com/dixiatielu/Qiuyue/releases):
+
+| Platform | Installer (Recommended) | Portable Archive |
+| --- | --- | --- |
+| **Windows (x64)** | `Qiuyue OS_*-setup.exe` | `QiuyueOS-*-win-x64-portable.zip` |
+| **macOS (Apple Silicon)** | `Qiuyue OS_*_aarch64.dmg` | `QiuyueOS-*-macos-arm64-portable.tar.gz` |
+| **macOS (Intel)** | `Qiuyue OS_*_x64.dmg` | `QiuyueOS-*-macos-x64-portable.tar.gz` |
+| **Linux (x64)** | `*.AppImage` / `*.deb` | `QiuyueOS-*-linux-x64-portable.tar.gz` |
+
+> Extract portable archives completely into a regular folder before launching.
+
+## First-Launch Security Prompts (Unsigned Preview)
+
+Unsigned open-source preview builds trigger standard OS verification prompts on first launch:
+
+- **Windows (SmartScreen):** Click **More info** → **Run anyway**.
+- **macOS (Gatekeeper):** Right-click `Qiuyue OS.app` → **Open**, or run once:
+  ```bash
+  xattr -dr com.apple.quarantine "/Applications/Qiuyue OS.app"
+  ```
+
+## Three-Step First Run
+
+1. **Language & Resident Identity:** Pick English or Chinese and name your digital life. Starter `config.json`, `persona.md`, `credentials.json`, and `local-chat` are prepared automatically.
+2. **Vision-Capable Model & Key:** Choose an image-capable model (Google Gemini, OpenAI, Anthropic Claude, OpenRouter, or a custom OpenAI-compatible vision endpoint), enter your API key, and click **Test connection**.
+   - **System proxy:** The desktop app automatically inherits OS system proxies (such as Clash/v2rayN) while bypassing loopback (`127.0.0.1`, `localhost`). You can switch between Follow System, Manual Proxy, and Direct in onboarding or **Configuration**.
+3. **Wake Up & Chat:** Click **Wake up & start chatting** to start the managed background runtime and open Local Chat immediately.
+
+## System Tray, Offline Apps & Upgrades
+
+- **Close to tray:** Closing the window minimizes Qiuyue OS to the system tray so the digital life keeps running in the background. Right-click the tray icon to pause/resume, toggle launch-at-login (off by default), open the data folder, or quit cleanly.
+- **Offline official packages:** Install any of the 8 bundled official packages (`local-chat`, `discord`, `telegram`, `bilibili`, `xiaohongshu`, `music`, `voice-tts`, `mcp-bridge`) offline with one click under **Apps**, or install external `.tgz`/local packages using the bundled `npm`.
+- **Optional `ffmpeg`:** Video clipping/stills remain optional; if `ffmpeg` is on your system `PATH` it is used automatically, otherwise chat, vision, memory, and drawing continue unaffected.
+- **Safe upgrades & data paths:**
+  - Installed builds store user data in `%APPDATA%\QiuyueOS` (Windows), `~/Library/Application Support/QiuyueOS` (macOS), or `~/.local/share/qiuyue-os` (Linux). Running a newer installer upgrades in place without touching memories or settings.
+  - Portable builds detect `portable.flag` and store everything inside sibling `userdata/`.
+  - Separate digital lives run in isolated directories via `--data-dir <path>` or separate portable folders ([ADR-0034](adr/0034-digital-life-operating-system-architecture.md)).

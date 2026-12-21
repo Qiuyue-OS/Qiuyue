@@ -31,3 +31,11 @@ system-prompt.md.*.tmp
 *.apps-migrate-*.tmp
 *.apps-migrate.lock
 *.restore.lock
+
+# Desktop Tauri shell build & staged runtime outputs
+desktop/node_modules/
+desktop/src-tauri/target/
+desktop/src-tauri/gen/
+desktop/src-tauri/resources/runtime/*
+!desktop/src-tauri/resources/runtime/.gitkeep
+dist-desktop/

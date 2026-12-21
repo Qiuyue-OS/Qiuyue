@@ -134,7 +134,7 @@ export class Store {
         try { process.kill(previous.pid, 0); } catch (error) { alive = (error as NodeJS.ErrnoException).code !== 'ESRCH'; }
         if (alive) throw new Error(`This digital life already has a daemon (PID ${previous.pid}); a second instance cannot start.`);
       }
-      this.setSetting('daemon', { pid: process.pid, owner });
+      this.setSetting('daemon', { pid: process.pid, owner, startedAt: Date.now() });
     });
     return () => { const row = this.db.prepare("SELECT value FROM settings WHERE key='daemon'").get(); if (row && parse<{ owner: string }>(row.value).owner === owner) this.db.prepare("DELETE FROM settings WHERE key='daemon'").run(); };
   }

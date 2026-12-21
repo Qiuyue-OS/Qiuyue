@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
+import { replaceFileAtomic, setPrivateMode } from './platform-io.js';
 import {
   AppRegistry,
   type AppCredentialReference,
@@ -44,7 +45,8 @@ function writePrivate(path: string, text: string) {
   const temp = `${path}.${randomUUID()}.tmp`;
   try {
     writeFileSync(temp, text, { mode: 0o600, flag: 'wx' });
-    renameSync(temp, path);
+    setPrivateMode(temp, 0o600);
+    replaceFileAtomic(temp, path);
   } finally {
     rmSync(temp, { force: true });
   }

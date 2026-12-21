@@ -17,7 +17,6 @@
 import { spawnSync } from 'node:child_process';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import {
-  chmodSync,
   copyFileSync,
   existsSync,
   lstatSync,
@@ -43,6 +42,12 @@ import {
   validAppId,
 } from './app-manifest.js';
 import { BUILTIN_APP_IDS } from './apps/index.js';
+import {
+  replaceFileAtomic,
+  resolveBundledAppsDir,
+  resolveNpmInvocation,
+  setPrivateMode,
+} from './platform-io.js';
 
 export const APPS_LOCKFILE_NAME = '.qiuyue-apps.lock.json';
 export const APPS_LOCKFILE_VERSION = 1 as const;
@@ -230,6 +235,7 @@ function defaultRunCommand(
     env: options?.env ?? process.env,
     encoding: 'utf8',
     shell: false,
+    windowsHide: true,
   });
   return {
     status: result.status,
@@ -394,8 +400,8 @@ export function writeAppsLockfile(appsDir: string, lockfile: AppsLockfile): stri
   const tempPath = join(resolvedDir, `.${APPS_LOCKFILE_NAME}.${randomUUID()}.tmp`);
   try {
     writeFileSync(tempPath, payload, { mode: 0o600, flag: 'wx' });
-    chmodSync(tempPath, 0o600);
-    renameSync(tempPath, lockPath);
+    setPrivateMode(tempPath, 0o600);
+    replaceFileAtomic(tempPath, lockPath);
   } finally {
     rmSync(tempPath, { force: true });
   }
@@ -464,14 +470,16 @@ function dependenciesSatisfied(dir: string, dependencies?: Readonly<Record<strin
   return true;
 }
 
-/** List all first-party App packages shipped under `<repoRoot>/packages/<id>/` without executing code. */
-export function listAvailableBuiltinPackages(repoRoot = DEFAULT_REPO_ROOT): BuiltinPackageSummary[] {
-  const packagesDir = join(resolve(repoRoot), 'packages');
-  if (!existsSync(packagesDir)) return [];
-  const results: BuiltinPackageSummary[] = [];
-  for (const entry of readdirSync(packagesDir, { withFileTypes: true })) {
-    if (!entry.isDirectory() || !validAppId(entry.name)) continue;
-    const pkgDir = join(packagesDir, entry.name);
+function bundledAppsDirForRoot(repoRoot: string): string | undefined {
+  const resolvedRoot = resolve(repoRoot);
+  return resolveBundledAppsDir(resolvedRoot, resolvedRoot === DEFAULT_REPO_ROOT ? process.env : {});
+}
+
+function collectPackageSummariesFromDir(dir: string, seen: Set<string>, out: BuiltinPackageSummary[]): void {
+  if (!existsSync(dir)) return;
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    if (!entry.isDirectory() || !validAppId(entry.name) || seen.has(entry.name)) continue;
+    const pkgDir = join(dir, entry.name);
     const manifestStat = lstatIfExists(join(pkgDir, 'app.json'));
     if (!manifestStat || manifestStat.isSymbolicLink() || !manifestStat.isFile()) continue;
     let manifest: AppManifest;
@@ -487,7 +495,8 @@ export function listAvailableBuiltinPackages(repoRoot = DEFAULT_REPO_ROOT): Buil
     } catch {
       isolatedDependencies = false;
     }
-    results.push({
+    seen.add(manifest.id);
+    out.push({
       id: manifest.id,
       name: manifest.name ?? manifest.id,
       ...(manifest.version !== undefined ? { version: manifest.version } : {}),
@@ -497,6 +506,18 @@ export function listAvailableBuiltinPackages(repoRoot = DEFAULT_REPO_ROOT): Buil
       directory: pkgDir,
     });
   }
+}
+
+/** List all first-party App packages shipped under bundled-apps or `<repoRoot>/packages/<id>/` without executing code. */
+export function listAvailableBuiltinPackages(repoRoot = DEFAULT_REPO_ROOT): BuiltinPackageSummary[] {
+  const resolvedRoot = resolve(repoRoot);
+  const results: BuiltinPackageSummary[] = [];
+  const seen = new Set<string>();
+  const bundledDir = bundledAppsDirForRoot(resolvedRoot);
+  if (bundledDir) {
+    collectPackageSummariesFromDir(bundledDir, seen, results);
+  }
+  collectPackageSummariesFromDir(join(resolvedRoot, 'packages'), seen, results);
   return results.sort(
     (a, b) => compareCodeUnits(a.category, b.category) || compareCodeUnits(a.id, b.id),
   );
@@ -723,6 +744,10 @@ function resolvePackageSource(source: string, repoRoot: string): ResolvedSource 
     if (BUILTIN_APP_ID_SET.has(trimmed)) {
       throw new Error(`"${trimmed}" is a built-in system app and cannot be installed as an external package.`);
     }
+    const bundledDir = bundledAppsDirForRoot(repoRoot);
+    if (bundledDir && existsSync(join(bundledDir, trimmed, 'app.json'))) {
+      return { kind: 'builtin-package', id: trimmed, ref: trimmed };
+    }
     const builtinPkgDir = join(repoRoot, 'packages', trimmed);
     if (existsSync(join(builtinPkgDir, 'app.json'))) {
       return { kind: 'builtin-package', id: trimmed, ref: trimmed };
@@ -918,8 +943,14 @@ async function installFromVerifiedDirectory(
       && runtimeDepNames.length > 0
       && (depsChanged || !existingTarget || !dependenciesSatisfied(targetDir, runtimeDeps));
     if (needsNpmInstall) {
-      const runCommand = options.runCommand ?? defaultRunCommand;
-      const res = runCommand(NPM_BIN, ['--prefix', stagingDir, 'install', '--omit=dev', '--ignore-scripts'], { cwd: stagingDir });
+      const npmArgs = ['--prefix', stagingDir, 'install', '--omit=dev', '--ignore-scripts'];
+      let res: CommandRunResult;
+      if (options.runCommand) {
+        res = options.runCommand(NPM_BIN, npmArgs, { cwd: stagingDir });
+      } else {
+        const npm = resolveNpmInvocation();
+        res = defaultRunCommand(npm.command, [...npm.prefixArgs, ...npmArgs], { cwd: stagingDir });
+      }
       assertCommandSucceeded(res, `npm --prefix ${stagingDir} install --omit=dev --ignore-scripts`);
       installedDependencies = true;
     }
@@ -1204,6 +1235,22 @@ async function installFromBuiltinPackage(
   }
   if (options.expectedId !== undefined && id !== options.expectedId) {
     throw new Error(`Refusing to install app "${id}": expected app ID "${options.expectedId}".`);
+  }
+
+  const bundledDir = bundledAppsDirForRoot(repoRoot);
+  if (bundledDir) {
+    const prebuiltDir = join(bundledDir, id);
+    if (
+      existsSync(join(prebuiltDir, 'app.json'))
+      && (existsSync(join(prebuiltDir, 'index.mjs')) || existsSync(join(prebuiltDir, 'index.js')))
+    ) {
+      return installFromVerifiedDirectory(
+        prebuiltDir,
+        { kind: 'builtin-package', ref: id },
+        appsDir,
+        options,
+      );
+    }
   }
 
   const installerPath = join(repoRoot, 'scripts', 'install-app.mjs');

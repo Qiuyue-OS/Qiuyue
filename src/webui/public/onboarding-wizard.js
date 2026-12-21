@@ -1,0 +1,517 @@
+import { Icon } from './icons.js';
+import { applyDesktopProxySettings, isDesktopShell } from './desktop-bridge.js';
+import { api, Badge, failed, html, setLang, t, toast, useEffect, useMemo, useState } from './lib.js';
+
+/**
+ * Curated vision-capable provider presets for first-run setup.
+ * Main and review models in Qiuyue OS require image input so the resident digital life
+ * can perceive shared images, stickers, and its own drawings.
+ */
+const VISION_PRESETS = [
+  {
+    id: 'google',
+    labelEn: 'Google Gemini',
+    labelZh: 'Google Gemini',
+    hintEn: 'Fast multimodal vision & audio support',
+    hintZh: '原生多模态（支持看图、听语音与看视频）',
+    provider: 'google',
+    defaultModel: 'gemini-2.5-flash',
+    apiKeyEnv: 'MODEL_API_KEY',
+    keyPlaceholder: 'AIza...',
+    custom: false,
+  },
+  {
+    id: 'openai',
+    labelEn: 'OpenAI',
+    labelZh: 'OpenAI',
+    hintEn: 'GPT-4.1 / GPT-4o vision models',
+    hintZh: 'GPT-4.1 / GPT-4o 系列视觉模型',
+    provider: 'openai',
+    defaultModel: 'gpt-4.1-mini',
+    apiKeyEnv: 'MODEL_API_KEY',
+    keyPlaceholder: 'sk-...',
+    custom: false,
+  },
+  {
+    id: 'anthropic',
+    labelEn: 'Anthropic Claude',
+    labelZh: 'Anthropic Claude',
+    hintEn: 'Claude Sonnet / Haiku with image input',
+    hintZh: 'Claude Sonnet / Haiku 系列视觉模型',
+    provider: 'anthropic',
+    defaultModel: 'claude-sonnet-4-5',
+    apiKeyEnv: 'MODEL_API_KEY',
+    keyPlaceholder: 'sk-ant-...',
+    custom: false,
+  },
+  {
+    id: 'openrouter',
+    labelEn: 'OpenRouter',
+    labelZh: 'OpenRouter 聚合网关',
+    hintEn: 'One API key for Gemini, Claude, GPT & Qwen-VL',
+    hintZh: '一个密钥切换多家视觉模型（Gemini / Claude / GPT / Qwen-VL）',
+    provider: 'openrouter',
+    defaultModel: 'google/gemini-2.5-flash',
+    apiKeyEnv: 'MODEL_API_KEY',
+    keyPlaceholder: 'sk-or-...',
+    custom: false,
+  },
+  {
+    id: 'custom',
+    labelEn: 'Custom OpenAI-Compatible (Vision)',
+    labelZh: '自定义兼容接口（中转站 / 阿里云 Qwen-VL / 智谱等）',
+    hintEn: 'Any OpenAI-compatible endpoint with an image-capable model',
+    hintZh: '任意支持图片输入的 OpenAI 兼容接口（如 DashScope、国内中转站）',
+    provider: 'custom',
+    defaultModel: 'qwen-vl-max',
+    baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+    apiKeyEnv: 'MODEL_API_KEY',
+    keyPlaceholder: 'sk-...',
+    custom: true,
+  },
+];
+
+function detectInitialLang(overview) {
+  if (overview?.onboarding?.configExists && overview?.lang) return overview.lang;
+  const nav = typeof navigator !== 'undefined' ? (navigator.language || '') : '';
+  return nav.toLowerCase().startsWith('zh') ? 'zh' : (overview?.lang || 'en');
+}
+
+function initialStepFor(overview) {
+  const ob = overview?.onboarding;
+  if (!ob?.configExists) return 1;
+  if (!ob?.modelReady) return 2;
+  return 3;
+}
+
+export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
+  const [step, setStep] = useState(() => initialStepFor(overview));
+  const [lang, setWizardLang] = useState(() => detectInitialLang(overview));
+  const [name, setName] = useState(() => {
+    if (overview?.onboarding?.configExists && overview?.identityName) return overview.identityName;
+    return detectInitialLang(overview) === 'zh' ? '林澄' : 'Lin Cheng';
+  });
+  const [customPersona, setCustomPersona] = useState('');
+  const [showPersonaEdit, setShowPersonaEdit] = useState(false);
+
+  // Step 2: vision model & credentials
+  const [presetId, setPresetId] = useState('google');
+  const [catalogModels, setCatalogModels] = useState([]);
+  const [modelId, setModelId] = useState('gemini-2.5-flash');
+  const [customBaseUrl, setCustomBaseUrl] = useState('https://dashscope.aliyuncs.com/compatible-mode/v1');
+  const [customProviderName, setCustomProviderName] = useState('custom-vision');
+  const [apiKey, setApiKey] = useState('');
+  const [keyAlreadySet, setKeyAlreadySet] = useState(Boolean(overview?.onboarding?.modelKeySet));
+  const [testResult, setTestResult] = useState(null);
+
+  // Proxy helper inside Step 2
+  const desktopProxy = overview?.desktop?.proxy;
+  const [showProxy, setShowProxy] = useState(false);
+  const [proxyMode, setProxyMode] = useState(desktopProxy?.mode || 'system');
+  const [manualProxyUrl, setManualProxyUrl] = useState(desktopProxy?.manualProxyUrl || '');
+  const [savingProxy, setSavingProxy] = useState(false);
+
+  const [busy, setBusy] = useState('');
+  const [error, setError] = useState('');
+
+  const preset = useMemo(
+    () => VISION_PRESETS.find(item => item.id === presetId) ?? VISION_PRESETS[0],
+    [presetId],
+  );
+
+  useEffect(() => {
+    setLang(lang);
+  }, [lang]);
+
+  useEffect(() => {
+    setKeyAlreadySet(Boolean(overview?.onboarding?.modelKeySet));
+  }, [overview?.onboarding?.modelKeySet]);
+
+  useEffect(() => {
+    if (preset.custom) {
+      setCatalogModels([]);
+      return;
+    }
+    let cancelled = false;
+    api(`/api/catalog?provider=${encodeURIComponent(preset.provider)}`)
+      .then(data => {
+        if (cancelled) return;
+        const visionOnly = (data?.models ?? []).filter(item => Array.isArray(item.input) && item.input.includes('image'));
+        setCatalogModels(visionOnly);
+        if (visionOnly.length > 0 && !visionOnly.some(item => item.id === modelId)) {
+          const preferred = visionOnly.find(item => item.id === preset.defaultModel) ?? visionOnly[0];
+          setModelId(preferred.id);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setCatalogModels([]);
+      });
+    return () => { cancelled = true; };
+  }, [preset.id]);
+
+  const handleSelectLanguage = nextLang => {
+    setWizardLang(nextLang);
+    setLang(nextLang);
+    if (!overview?.onboarding?.configExists) {
+      if (nextLang === 'zh' && name === 'Lin Cheng') setName('林澄');
+      if (nextLang === 'en' && name === '林澄') setName('Lin Cheng');
+    }
+  };
+
+  const handleSelectPreset = nextId => {
+    const next = VISION_PRESETS.find(item => item.id === nextId);
+    if (!next) return;
+    setPresetId(next.id);
+    setModelId(next.defaultModel);
+    if (next.baseUrl) setCustomBaseUrl(next.baseUrl);
+    setTestResult(null);
+    setError('');
+  };
+
+  const buildSelectedModelConfig = () => {
+    const trimmedId = modelId.trim();
+    if (!trimmedId) throw new Error(t('Please enter or select a vision-capable model ID.', '请选择或填写一个支持图片输入的模型 ID。'));
+    if (preset.custom) {
+      const base = customBaseUrl.trim();
+      if (!base) throw new Error(t('Please enter the API Base URL.', '请填写接口地址（Base URL）。'));
+      return {
+        provider: customProviderName.trim() || 'custom-vision',
+        id: trimmedId,
+        api: 'openai-completions',
+        baseUrl: base,
+        input: ['text', 'image'],
+        contextWindow: 128000,
+        maxTokens: 8192,
+        apiKeyEnv: preset.apiKeyEnv,
+      };
+    }
+    return {
+      provider: preset.provider,
+      id: trimmedId,
+      apiKeyEnv: preset.apiKeyEnv,
+    };
+  };
+
+  const handleStep1Next = async () => {
+    setBusy('init');
+    setError('');
+    try {
+      const trimmedName = name.trim();
+      if (!overview?.onboarding?.configExists) {
+        await api('/api/onboarding/init', {
+          method: 'POST',
+          body: {
+            lang,
+            ...(trimmedName ? { name: trimmedName } : {}),
+            installLocalChat: true,
+          },
+        });
+      } else {
+        // Update identity.name / uiLanguage on an already-initialized config if needed.
+        const cfg = await api('/api/config');
+        if (cfg?.raw) {
+          const nextRaw = {
+            ...cfg.raw,
+            uiLanguage: lang,
+            identity: { ...(cfg.raw.identity ?? {}), ...(trimmedName ? { name: trimmedName } : {}) },
+          };
+          await api('/api/config', { method: 'PUT', body: { raw: nextRaw, hash: cfg.hash } });
+        }
+      }
+      if (showPersonaEdit && customPersona.trim()) {
+        const currentPersona = await api('/api/persona');
+        await api('/api/persona', {
+          method: 'PUT',
+          body: { text: customPersona.trim() + '\n', hash: currentPersona.hash },
+        });
+      }
+      await refresh?.();
+      setStep(2);
+    } catch (err) {
+      setError(err?.message ?? String(err));
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const persistKeyAndModel = async () => {
+    const model = buildSelectedModelConfig();
+    const trimmedKey = apiKey.trim();
+    if (trimmedKey) {
+      const secrets = await api('/api/secrets');
+      await api('/api/secrets', {
+        method: 'PUT',
+        body: { name: model.apiKeyEnv, value: trimmedKey, revision: secrets.revision },
+      });
+      setKeyAlreadySet(true);
+      setApiKey('');
+    } else if (!keyAlreadySet) {
+      throw new Error(t('Please enter your API key first.', '请先填写 API 密钥。'));
+    }
+
+    const cfg = await api('/api/config');
+    if (!cfg?.raw) throw new Error(t('Configuration is not ready yet.', '配置文件尚未初始化完成。'));
+    const nextRaw = {
+      ...cfg.raw,
+      model: {
+        ...(cfg.raw.model?.thinkingLevel ? { thinkingLevel: cfg.raw.model.thinkingLevel } : {}),
+        ...model,
+      },
+    };
+    await api('/api/config', { method: 'PUT', body: { raw: nextRaw, hash: cfg.hash } });
+    return model;
+  };
+
+  const handleTestModel = async () => {
+    setBusy('test');
+    setError('');
+    setTestResult(null);
+    try {
+      const model = await persistKeyAndModel();
+      const result = await api('/api/test/model', {
+        method: 'POST',
+        body: { model, requireVision: true },
+      });
+      setTestResult({ ok: true, reply: result?.reply || result?.text || t('Connected successfully!', '连接测试成功！') });
+      await refresh?.();
+    } catch (err) {
+      setTestResult({ ok: false, error: err?.message ?? String(err) });
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const handleStep2Next = async () => {
+    setBusy('save-model');
+    setError('');
+    try {
+      await persistKeyAndModel();
+      await refresh?.();
+      setStep(3);
+    } catch (err) {
+      setError(err?.message ?? String(err));
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const handleSaveProxy = async () => {
+    setSavingProxy(true);
+    setError('');
+    try {
+      const res = await api('/api/desktop/settings', {
+        method: 'PUT',
+        body: { proxyMode, manualProxyUrl: manualProxyUrl.trim() },
+      });
+      toast(t('Proxy setting saved.', '代理设置已保存。'), 'ok');
+      if (res?.proxyChanged && isDesktopShell()) {
+        toast(t('Applying network proxy…', '正在应用网络代理…'), 'info');
+        await applyDesktopProxySettings();
+      } else {
+        await refresh?.();
+      }
+    } catch (err) {
+      failed(err);
+    } finally {
+      setSavingProxy(false);
+    }
+  };
+
+  const handleWakeAndChat = async () => {
+    setBusy('wake');
+    setError('');
+    try {
+      if (!overview?.onboarding?.hasEnabledLocalChat) {
+        await api('/api/onboarding/local-chat', { method: 'POST', body: { hash: overview?.config?.hash } });
+      }
+      if (!overview?.daemon?.running) {
+        await api('/api/service', { method: 'POST', body: { action: 'start' } });
+      }
+      await refresh?.();
+      toast(t('Your digital life is awake!', '已成功唤醒，开始聊天吧！'), 'ok');
+      onComplete?.({ openLocalChat: true });
+    } catch (err) {
+      setError(err?.message ?? String(err));
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const stepLabels = [
+    [1, t('Identity & language', '语言与角色')],
+    [2, t('Vision model & key', '视觉模型与密钥')],
+    [3, t('Wake & chat', '唤醒并对话')],
+  ];
+
+  return html`<div class="wizard-shell">
+    <div class="wizard-topbar">
+      <div class="brand">
+        <span class="brand-moon" aria-hidden="true"></span>
+        <span>${t('Qiuyue OS', '秋月 OS')}<small>DIGITAL LIFE OS</small></span>
+      </div>
+      <div class="row wrap" style="gap:8px">
+        ${overview?.desktop?.portable ? html`<${Badge} kind="info">${t('Portable', '便携模式')}<//>` : null}
+        <button type="button" class="ghost tiny" onClick=${onSkip}>${t('Skip to full workbench →', '跳过向导，进入工作台 →')}</button>
+      </div>
+    </div>
+
+    <div class="wizard-card">
+      <div class="wizard-steps" role="list" aria-label=${t('Setup steps', '初始化步骤')}>
+        ${stepLabels.map(([num, label]) => html`
+          <div key=${num} role="listitem" class=${`wizard-step-pill ${step === num ? 'is-active' : step > num ? 'is-done' : ''}`}>
+            <span class="wizard-step-dot">${step > num ? '✓' : num}</span>
+            <span>${label}</span>
+          </div>
+        `)}
+      </div>
+
+      ${error ? html`<p class="note error small" style="margin:0 0 14px">${error}</p>` : null}
+
+      ${step === 1 ? html`<div class="wizard-body">
+        <h1>${t('Welcome to Qiuyue OS', '欢迎来到秋月 OS')}</h1>
+        <p class="muted">${t('Set up your local digital life in three quick steps — no terminal or chat bot accounts required.', '只需三步，无需命令行和外部聊天机器人账号，立刻在本地唤醒你的数字生命。')}</p>
+
+        <div class="wizard-field">
+          <label>${t('Language / 界面语言', '界面语言 / Language')}</label>
+          <div class="row wrap" style="gap:8px">
+            <button type="button" class=${lang === 'zh' ? 'primary' : 'ghost'} onClick=${() => handleSelectLanguage('zh')}>简体中文</button>
+            <button type="button" class=${lang === 'en' ? 'primary' : 'ghost'} onClick=${() => handleSelectLanguage('en')}>English</button>
+          </div>
+        </div>
+
+        <div class="wizard-field">
+          <label for="wizard-name">${t('Resident name', '给你的数字生命起个名字')}</label>
+          <input id="wizard-name" type="text" maxlength="80" value=${name} onInput=${e => setName(e.currentTarget.value)} placeholder=${t('e.g. Lin Cheng', '例如：林澄')} />
+          <div class="small muted">${t('You can change the name and full persona file anytime later.', '随时可以在「人格与提示词」页面里继续润色。')}</div>
+        </div>
+
+        <div class="wizard-field">
+          <button type="button" class="link small" onClick=${() => setShowPersonaEdit(v => !v)}>
+            ${showPersonaEdit
+              ? t('Use built-in starter persona instead', '改用内置示例人设模板')
+              : t('Optionally write a quick custom persona now', '（可选）现在先写几句自定义人设')}
+          </button>
+          ${showPersonaEdit ? html`
+            <textarea rows="5" value=${customPersona} onInput=${e => setCustomPersona(e.currentTarget.value)} placeholder=${t('Describe who they are, their personality, interests, and speaking style…', '写下 TA 的性格、兴趣爱好、说话风格与日常背景……')}></textarea>
+          ` : html`
+            <div class="small muted">${t('A polished starter persona and local chat room will be prepared automatically.', '会自动为你准备好示例人设与开箱即用的本地双房间聊天环境。')}</div>
+          `}
+        </div>
+
+        <div class="wizard-foot">
+          <span></span>
+          <button type="button" class="primary" disabled=${Boolean(busy)} onClick=${handleStep1Next}>
+            ${busy === 'init' ? t('Preparing…', '正在初始化…') : t('Continue →', '下一步 →')}
+          </button>
+        </div>
+      </div>` : null}
+
+      ${step === 2 ? html`<div class="wizard-body">
+        <h1>${t('Connect a vision-capable model', '连接支持视觉的模型')}</h1>
+        <p class="muted">${t('Qiuyue OS requires a model that supports image input so your digital life can see photos, stickers, and its own drawings.', '秋月 OS 需要支持图片输入的模型，这样数字生命才能看懂照片、表情包和自己画的画。')}</p>
+
+        <div class="preset-grid">
+          ${VISION_PRESETS.map(item => html`
+            <button key=${item.id} type="button" class=${`preset-tile ${presetId === item.id ? 'is-selected' : ''}`} onClick=${() => handleSelectPreset(item.id)}>
+              <strong>${t(item.labelEn, item.labelZh)}</strong>
+              <span class="small muted">${t(item.hintEn, item.hintZh)}</span>
+            </button>
+          `)}
+        </div>
+
+        <div class="grid2" style="gap:12px;margin-top:14px">
+          ${preset.custom ? html`
+            <div class="wizard-field">
+              <label for="wizard-base-url">${t('API Base URL', '接口地址（Base URL）')}</label>
+              <input id="wizard-base-url" type="url" value=${customBaseUrl} onInput=${e => setCustomBaseUrl(e.currentTarget.value)} placeholder="https://api.example.com/v1" />
+            </div>
+            <div class="wizard-field">
+              <label for="wizard-provider-name">${t('Provider label', '服务商标识')}</label>
+              <input id="wizard-provider-name" type="text" value=${customProviderName} onInput=${e => setCustomProviderName(e.currentTarget.value)} placeholder="custom-vision" />
+            </div>
+          ` : null}
+
+          <div class="wizard-field">
+            <label for="wizard-model-id">${t('Vision model ID', '视觉模型 ID')}</label>
+            ${!preset.custom && catalogModels.length > 0 ? html`
+              <select id="wizard-model-id" value=${modelId} onChange=${e => setModelId(e.currentTarget.value)}>
+                ${catalogModels.map(item => html`<option key=${item.id} value=${item.id}>${item.id}${item.reasoning ? ' · reasoning' : ''}</option>`)}
+              </select>
+            ` : html`
+              <input id="wizard-model-id" type="text" value=${modelId} onInput=${e => setModelId(e.currentTarget.value)} placeholder=${preset.defaultModel} />
+            `}
+          </div>
+
+          <div class="wizard-field">
+            <label for="wizard-api-key">${t('API key', 'API 密钥')} ${keyAlreadySet ? html`<${Badge} kind="ok">${t('Saved', '已保存')}<//>` : null}</label>
+            <input id="wizard-api-key" type="password" autocomplete="off" spellcheck="false" value=${apiKey} onInput=${e => setApiKey(e.currentTarget.value)} placeholder=${keyAlreadySet ? t('Leave blank to keep existing key', '留空保持已保存的密钥不变') : preset.keyPlaceholder} />
+            <div class="small muted">${t('Stored locally in credentials.json with restricted permissions; never included in backups.', '以受限权限本地保存在 credentials.json 中，绝不会被打包进备份快照。')}</div>
+          </div>
+        </div>
+
+        <div class="wizard-proxy-box">
+          <div class="row between wrap">
+            <span class="small muted">
+              ${t('Network proxy:', '网络代理：')}
+              <strong>${desktopProxy?.mode === 'direct' ? t('Direct', '直连') : desktopProxy?.effectiveProxyUrl ? desktopProxy.effectiveProxyUrl : t('Follow system (none detected)', '跟随系统（当前未检测到系统代理）')}</strong>
+            </span>
+            <button type="button" class="link small" onClick=${() => setShowProxy(v => !v)}>
+              ${showProxy ? t('Hide proxy settings', '收起代理设置') : t('Connection timed out? Configure proxy', '连不上海外接口？调整代理')}
+            </button>
+          </div>
+          ${showProxy ? html`<div class="row wrap" style="gap:8px;margin-top:10px">
+            <select value=${proxyMode} onChange=${e => setProxyMode(e.currentTarget.value)} aria-label=${t('Proxy mode', '代理模式')}>
+              <option value="system">${t('Follow OS system proxy', '跟随系统代理（Clash/v2rayN 等）')}</option>
+              <option value="manual">${t('Manual proxy URL', '手动填写代理地址')}</option>
+              <option value="direct">${t('Direct (no proxy)', '直连（不使用代理）')}</option>
+            </select>
+            ${proxyMode === 'manual' ? html`
+              <input type="text" style="flex:1;min-width:200px" value=${manualProxyUrl} onInput=${e => setManualProxyUrl(e.currentTarget.value)} placeholder="http://127.0.0.1:7890" />
+            ` : null}
+            <button type="button" class="ghost tiny" disabled=${savingProxy} onClick=${handleSaveProxy}>
+              ${savingProxy ? t('Applying…', '应用中…') : t('Apply proxy', '应用代理')}
+            </button>
+          </div>` : null}
+        </div>
+
+        ${testResult ? html`
+          <p class=${`note small ${testResult.ok ? 'ok' : 'error'}`} style="margin:12px 0 0">
+            ${testResult.ok ? `✓ ${testResult.reply}` : testResult.error}
+          </p>
+        ` : null}
+
+        <div class="wizard-foot">
+          <button type="button" class="ghost" disabled=${Boolean(busy)} onClick=${() => { setError(''); setStep(1); }}>← ${t('Back', '上一步')}</button>
+          <div class="row wrap" style="gap:8px">
+            <button type="button" class="ghost" disabled=${Boolean(busy)} onClick=${handleTestModel}>
+              ${busy === 'test' ? t('Testing…', '正在测试连接…') : t('Test connection', '测试连接')}
+            </button>
+            <button type="button" class="primary" disabled=${Boolean(busy)} onClick=${handleStep2Next}>
+              ${busy === 'save-model' ? t('Saving…', '保存中…') : t('Save & continue →', '保存并继续 →')}
+            </button>
+          </div>
+        </div>
+      </div>` : null}
+
+      ${step === 3 ? html`<div class="wizard-body">
+        <h1>${t('Everything is ready', '一切就绪，准备唤醒')}</h1>
+        <p class="muted">${t('Start the background runtime and jump straight into Local Chat. You can connect Discord, Telegram, Bilibili, or other apps anytime later.', '点击下方按钮启动后台进程并直接打开本地对话。之后随时可以在「应用与账号」中一键扩展 Discord、Telegram、B 站等更多世界。')}</p>
+
+        <div class="wizard-summary">
+          <div><span class="muted small">${t('Resident', '数字生命')}</span><strong>${overview?.identityName || name}</strong></div>
+          <div><span class="muted small">${t('Vision model', '视觉模型')}</span><strong class="mono">${modelId}</strong></div>
+          <div><span class="muted small">${t('Starter chat', '初始对话通道')}</span><strong>${t('Local Chat (main & lounge rooms)', '本地对话（含 main / lounge 双房间）')}</strong></div>
+          <div><span class="muted small">${t('Data directory', '数据保存位置')}</span><strong class="mono small">${overview?.desktop?.dataDir || ''}</strong></div>
+        </div>
+
+        <div class="wizard-foot">
+          <button type="button" class="ghost" disabled=${Boolean(busy)} onClick=${() => { setError(''); setStep(2); }}>← ${t('Back', '上一步')}</button>
+          <button type="button" class="primary" disabled=${Boolean(busy)} onClick=${handleWakeAndChat}>
+            <${Icon} name="chat" />
+            ${busy === 'wake' ? t('Waking up…', '正在唤醒…') : t('Wake up & start chatting', '唤醒 TA 并开始对话')}
+          </button>
+        </div>
+      </div>` : null}
+    </div>
+  </div>`;
+}

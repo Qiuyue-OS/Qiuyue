@@ -1471,10 +1471,13 @@ function DeleteInstanceModal({ instance, configHash, onClose, onDeleted }) {
 export function AppsPage({ overview, live, refresh, subtab } = {}) {
   const info = useAsync(() => api('/api/apps'));
   const secrets = useAsync(() => api('/api/secrets'));
+  const packages = useAsync(() => api('/api/apps/packages'));
   const [category, setCategory] = useState('all');
   const [search, setSearch] = useState('');
   const [reloadingTarget, setReloadingTarget] = useState(null);
   const [togglingId, setTogglingId] = useState(null);
+  const [installingPkg, setInstallingPkg] = useState('');
+  const [customPkgSource, setCustomPkgSource] = useState('');
   const [lastReloadResult, setLastReloadResult] = useState(null);
   const [editing, setEditing] = useState(null); // { instance, initialError? }
   const [addingAppId, setAddingAppId] = useState(null); // string | '' (open wizard) | null
@@ -1858,6 +1861,67 @@ export function AppsPage({ overview, live, refresh, subtab } = {}) {
         <a href="#/config" class="small">${t('Edit paths in Configuration ↗', '在运行配置中修改路径 ↗')}</a>
       </div>
     <//>
+
+    ${(() => {
+      const pkgData = packages.data;
+      if (!pkgData) return null;
+      const installedIds = new Set((pkgData.installed ?? []).map(item => item.id));
+      const available = (pkgData.available ?? []).filter(item => !item.isolatedDependencies);
+      const installSource = async source => {
+        const target = source.trim();
+        if (!target) return;
+        setInstallingPkg(target);
+        try {
+          const res = await api('/api/apps/packages/install', { method: 'POST', body: { source: target } });
+          toast(t(`Installed "${res.installed.id}". You can now add an instance above.`, `已安装应用包「${res.installed.id}」，现在可在上方添加实例。`), 'ok');
+          setCustomPkgSource('');
+          await Promise.all([info.reload(), packages.reload(), refresh?.()]);
+        } catch (err) {
+          failed(err);
+        } finally {
+          setInstallingPkg('');
+        }
+      };
+      return html`<${Card}
+        title=${t('Official & External App Packages', '官方与外部应用包安装')}
+        subtitle=${pkgData.bundledOffline
+          ? t('Pre-built official packages are bundled offline — install with one click, or install external .tgz / local packages below.', '官方零依赖应用包已离线预置在客户端内，点击即可零网络一键安装；也可在下方安装外部 .tgz 或本地目录包。')
+          : t('Install first-party packages into apps/ or add external .tgz / local directory packages.', '一键将官方包安装到 apps/ 目录，或安装外部 .tgz / 本地目录应用包。')}>
+        ${available.length ? html`<div class="apps-template-grid">
+          ${available.map(pkg => {
+            const isInstalled = installedIds.has(pkg.id);
+            const zhMeta = APP_ZH_META[pkg.id];
+            const displayName = t(pkg.name || pkg.id, zhMeta?.[0] ?? pkg.name ?? pkg.id);
+            const desc = t(pkg.description || '', zhMeta?.[1] ?? pkg.description ?? '');
+            return html`<div key=${pkg.id} class="app-template-card">
+              <div class="row between wrap">
+                <div class="row" style="gap:8px">
+                  <${Icon} name=${categoryIcon(pkg.category)} />
+                  <strong>${displayName}</strong>
+                  <span class="mono small muted">${pkg.id}</span>
+                </div>
+                <${Badge} kind=${isInstalled ? 'ok' : 'info'}>${isInstalled ? t('Installed', '已安装') : t('Ready offline', '可一键安装')}<//>
+              </div>
+              <p class="small muted clamp" style="margin:6px 0 10px">${desc || t('Official Qiuyue OS App package.', '秋月 OS 官方应用包。')}</p>
+              <div class="row between wrap" style="margin-top:auto">
+                <span class="small muted">${categoryLabel(pkg.category)}${pkg.version ? ` · v${pkg.version}` : ''}</span>
+                ${isInstalled
+                  ? html`<button type="button" class="ghost tiny" onClick=${() => setAddingAppId(pkg.id)}><${Icon} name="plus" />${t('Add instance', '添加实例')}</button>`
+                  : html`<button type="button" class="primary tiny" disabled=${Boolean(installingPkg)} onClick=${() => installSource(pkg.id)}>
+                      ${installingPkg === pkg.id ? t('Installing…', '安装中…') : t('Install', '一键安装')}
+                    </button>`}
+              </div>
+            </div>`;
+          })}
+        </div>` : null}
+        <form class="row wrap" style="gap:8px;margin-top:14px;padding-top:12px;border-top:1px solid var(--line)" onSubmit=${e => { e.preventDefault(); void installSource(customPkgSource); }}>
+          <input type="text" style="flex:1;min-width:240px" value=${customPkgSource} onInput=${e => setCustomPkgSource(e.currentTarget.value)} placeholder=${t('External package path, .tgz archive, or git URL…', '输入外部应用包本地目录、.tgz 压缩包路径或 Git 地址…')} />
+          <button type="submit" class="ghost" disabled=${Boolean(installingPkg) || !customPkgSource.trim()}>
+            ${installingPkg && installingPkg === customPkgSource.trim() ? t('Installing…', '安装中…') : t('Install external package', '安装外部应用包')}
+          </button>
+        </form>
+      <//>`;
+    })()}
 
     ${data.inspected ? html`<${ContextNote} context=${data.inspected} />` : null}
 

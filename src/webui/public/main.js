@@ -1,8 +1,10 @@
 import { Fragment, render } from 'preact';
 import { api, Badge, html, setLang, t, Toasts, useEffect, useState } from './lib.js';
 import { Appearance } from './appearance.js';
+import { isDesktopShell, openDataDir, openExternalUrl } from './desktop-bridge.js';
 import { setIdentityName } from './feed-model.js';
 import { Icon } from './icons.js';
+import { OnboardingWizard } from './onboarding-wizard.js';
 import { Overview } from './pages/overview.js';
 import { MemoriesPage } from './pages/memories.js';
 import { GalleryPage } from './pages/gallery.js';
@@ -79,6 +81,10 @@ function useLive() {
 function App({ initial }) {
   const [route, setRoute] = useState(parseRoute);
   const [overview, setOverview] = useState(initial);
+  const [wizardDismissed, setWizardDismissed] = useState(false);
+  const [autoOpenLocalChat, setAutoOpenLocalChat] = useState(false);
+  const [updateInfo, setUpdateInfo] = useState(null);
+  const [updateDismissed, setUpdateDismissed] = useState(false);
   const live = useLive();
 
   useEffect(() => {
@@ -90,6 +96,7 @@ function App({ initial }) {
   const refresh = () => api('/api/overview').then(next => {
     if (next?.lang) setLang(next.lang);
     setOverview(next);
+    return next;
   }, () => {});
   useEffect(() => {
     if (overview.lang) {
@@ -98,6 +105,15 @@ function App({ initial }) {
     }
     setIdentityName(overview.identityName);
   }, [overview.lang, overview.identityName]);
+  // Check GitHub Releases gently once in desktop mode.
+  useEffect(() => {
+    if (!overview.desktop?.desktop) return;
+    let cancelled = false;
+    api('/api/desktop/updates').then(info => {
+      if (!cancelled && info?.updateAvailable) setUpdateInfo(info);
+    }, () => {});
+    return () => { cancelled = true; };
+  }, [overview.desktop?.desktop]);
   // A tab nobody is looking at asks nothing; it catches up when it is shown again.
   useEffect(() => {
     const timer = setInterval(() => { if (!document.hidden) refresh(); }, 5000);
@@ -106,6 +122,28 @@ function App({ initial }) {
     return () => { clearInterval(timer); document.removeEventListener('visibilitychange', shown); };
   }, []);
 
+  const showDesktopWizard = Boolean(
+    overview.desktop?.desktop
+    && !wizardDismissed
+    && overview.onboarding
+    && (!overview.onboarding.configExists || !overview.onboarding.modelReady),
+  );
+  if (showDesktopWizard) {
+    return html`
+      <${OnboardingWizard}
+        overview=${overview}
+        refresh=${refresh}
+        onSkip=${() => setWizardDismissed(true)}
+        onComplete=${opts => {
+          setWizardDismissed(true);
+          if (opts?.openLocalChat) setAutoOpenLocalChat(true);
+          if (location.hash !== '#/overview') location.hash = '#/overview';
+        }}
+      />
+      <${Toasts} />
+    `;
+  }
+
   const groups = navGroups();
   const flat = groups.flatMap(g => g.items.map(item => ({ group: g.label, id: item[0], label: item[1], Page: item[2] })));
   const current = flat.find(item => item.id === route.id) ?? flat[0];
@@ -113,6 +151,7 @@ function App({ initial }) {
   const daemon = overview.daemon;
   const paused = live.status?.paused ?? overview.status?.paused;
   const pending = daemon.running && daemon.changed.length > 0;
+  const desktop = overview.desktop;
 
   return html`<div class="shell">
     <aside class="side">
@@ -141,6 +180,10 @@ function App({ initial }) {
             ${pending ? html`<a href="#/overview"><${Badge} kind="warn">${t('Restart needed', '待重启')}<//></a>` : null}
             ${!overview.config.valid ? html`<a href="#/config"><${Badge} kind="bad">${t('Config invalid', '配置无效')}<//></a>` : null}
           </div>` : null}
+          ${desktop?.desktop ? html`<div class="row between wrap" style="margin-top:8px;padding-top:8px;border-top:1px solid var(--side-line)">
+            <span class="side-muted mono">v${desktop.version}${desktop.portable ? ` · ${t('Portable', '便携')}` : ''}</span>
+            ${isDesktopShell() ? html`<button type="button" class="link small" onClick=${() => void openDataDir()}>${t('Data folder', '数据目录')}</button>` : null}
+          </div>` : null}
         </div>
       </div>
     </aside>
@@ -163,7 +206,26 @@ function App({ initial }) {
         </div>
       </header>
       <main class="content">
-        <${Page} overview=${overview} live=${live} refresh=${refresh} subtab=${route.subtab} />
+        ${updateInfo?.updateAvailable && !updateDismissed ? html`
+          <div class="update-banner">
+            <div>
+              <strong>${t(`New version available: v${updateInfo.latestVersion}`, `发现新版本：v${updateInfo.latestVersion}`)}</strong>
+              <span class="small muted"> · ${t(`Current v${updateInfo.currentVersion}. Upgrading keeps all memories and settings intact.`, `当前 v${updateInfo.currentVersion}，覆盖安装或替换便携程序不会丢失记忆与配置。`)}</span>
+            </div>
+            <div class="row wrap" style="gap:8px">
+              <button type="button" class="primary tiny" onClick=${() => openExternalUrl(updateInfo.releaseUrl)}>${t('Download update ↗', '前往下载新版 ↗')}</button>
+              <button type="button" class="ghost tiny" onClick=${() => setUpdateDismissed(true)}>${t('Dismiss', '稍后')}</button>
+            </div>
+          </div>
+        ` : null}
+        <${Page}
+          overview=${overview}
+          live=${live}
+          refresh=${refresh}
+          subtab=${route.subtab}
+          autoOpenLocalChat=${current.id === 'overview' && autoOpenLocalChat}
+          onConsumedAutoOpenLocalChat=${() => setAutoOpenLocalChat(false)}
+        />
       </main>
     </div>
     <${Toasts} />

@@ -1,6 +1,5 @@
 import { randomBytes } from 'node:crypto';
 import {
-  chmodSync,
   closeSync,
   copyFileSync,
   existsSync,
@@ -25,6 +24,7 @@ import { BUILTIN_APP_IDS } from './apps/index.js';
 import { resolveDrawingsDirectory, type Config } from './config.js';
 import { rejectCredentialHeaders } from './model-config.js';
 import { lockDatabase } from './store/database-lock.js';
+import { setPrivateMode } from './platform-io.js';
 import type { Store } from './store.js';
 
 export interface InstalledAppInventoryEntry {
@@ -237,17 +237,17 @@ function isSameOrInside(parent: string, child: string): boolean {
 
 function ensurePrivateDir(dir: string, rootBoundary?: string): void {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
-  chmodSync(dir, 0o700);
+  setPrivateMode(dir, 0o700);
   if (rootBoundary) {
     const boundary = resolve(rootBoundary);
     let cursor = resolve(dir);
     while (cursor !== boundary && isSubPath(boundary, cursor)) {
-      chmodSync(cursor, 0o700);
+      setPrivateMode(cursor, 0o700);
       const parent = dirname(cursor);
       if (parent === cursor) break;
       cursor = parent;
     }
-    if (existsSync(boundary)) chmodSync(boundary, 0o700);
+    if (existsSync(boundary)) setPrivateMode(boundary, 0o700);
   }
 }
 
@@ -257,7 +257,7 @@ function ensurePrivateSubdir(dir: string, exclusiveBase: string): void {
   mkdirSync(resolvedDir, { recursive: true, mode: 0o700 });
   let cursor = resolvedDir;
   while (cursor !== resolvedBase && isSubPath(resolvedBase, cursor)) {
-    chmodSync(cursor, 0o700);
+    setPrivateMode(cursor, 0o700);
     const parent = dirname(cursor);
     if (parent === cursor) break;
     cursor = parent;
@@ -396,7 +396,7 @@ function vacuumSqliteFile(src: string, dest: string): void {
   } finally {
     db.close();
   }
-  chmodSync(dest, 0o600);
+  setPrivateMode(dest, 0o600);
 }
 
 function verifySqliteIntegrity(dbPath: string, label: string, requireNonEmpty = false): void {
@@ -470,7 +470,7 @@ function copyDrawingsRecursive(
       } else if (stat.isFile()) {
         ensurePrivateDir(currentDest, destDir);
         copyFileSync(from, to);
-        chmodSync(to, 0o600);
+        setPrivateMode(to, 0o600);
         count++;
         bytes += stat.size;
       } else if (strict) {
@@ -512,7 +512,7 @@ function copyAppsDataRecursive(
       writtenBytes = statSync(to).size;
     } else {
       copyFileSync(from, to);
-      chmodSync(to, 0o600);
+      setPrivateMode(to, 0o600);
     }
     if (countInSummary) {
       totalBytes += writtenBytes;
@@ -633,7 +633,7 @@ function copySafeFile(src: string, dest: string, isCredential: (path: string) =>
   if (!stat.isFile() || stat.isSymbolicLink()) return false;
   mkdirSync(dirname(dest), { recursive: true, mode: 0o700 });
   copyFileSync(src, dest);
-  chmodSync(dest, 0o600);
+  setPrivateMode(dest, 0o600);
   return true;
 }
 
@@ -643,7 +643,7 @@ function copyFileAtomicPrivate(src: string, dest: string): void {
   const temp = join(dir, `.${basename(dest)}.restore-${randomBytes(4).toString('hex')}.tmp`);
   try {
     copyFileSync(src, temp);
-    chmodSync(temp, 0o600);
+    setPrivateMode(temp, 0o600);
     const fd = openSync(temp, 'r');
     try {
       fsyncSync(fd);
@@ -651,7 +651,7 @@ function copyFileAtomicPrivate(src: string, dest: string): void {
       closeSync(fd);
     }
     renameSync(temp, dest);
-    chmodSync(dest, 0o600);
+    setPrivateMode(dest, 0o600);
   } finally {
     rmSync(temp, { force: true });
   }
@@ -732,7 +732,7 @@ export function createBackup(
     const dbDest = join(backupDir, 'life.sqlite');
     if (store) {
       store.db.prepare('VACUUM INTO ?').run(dbDest);
-      chmodSync(dbDest, 0o600);
+      setPrivateMode(dbDest, 0o600);
     } else {
       const dbSource = config.database === ':memory:' ? ':memory:' : resolve(configBase, config.database);
       if (dbSource === ':memory:' || !existsSync(dbSource)) {
@@ -750,7 +750,7 @@ export function createBackup(
       const personaName = basename(personaSrc);
       const relDest = `persona/${personaName}`;
       if (copySafeFile(personaSrc, join(backupDir, 'persona', personaName), isCredential)) {
-        chmodSync(join(backupDir, 'persona'), 0o700);
+        setPrivateMode(join(backupDir, 'persona'), 0o700);
         files.push(relDest);
       }
     }
@@ -760,7 +760,7 @@ export function createBackup(
       const promptName = basename(promptSrc);
       const relDest = `system-prompt/${promptName}`;
       if (copySafeFile(promptSrc, join(backupDir, 'system-prompt', promptName), isCredential)) {
-        chmodSync(join(backupDir, 'system-prompt'), 0o700);
+        setPrivateMode(join(backupDir, 'system-prompt'), 0o700);
         files.push(relDest);
       }
     }
@@ -785,7 +785,7 @@ export function createBackup(
     };
     const manifestPath = join(backupDir, 'manifest.json');
     writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n', { mode: 0o600 });
-    chmodSync(manifestPath, 0o600);
+    setPrivateMode(manifestPath, 0o600);
 
     const pruned: string[] = [];
     if (keepCount !== undefined) {
@@ -1458,7 +1458,7 @@ function createPreRestoreSafetyBackup(params: {
           // If the existing DB is corrupt, preserve raw bytes for forensics without blocking recovery.
           rmSync(dbDest, { force: true });
           copyFileSync(dbSource, join(safetyDir, 'life.sqlite.corrupt'));
-          chmodSync(join(safetyDir, 'life.sqlite.corrupt'), 0o600);
+          setPrivateMode(join(safetyDir, 'life.sqlite.corrupt'), 0o600);
         }
         backedUpPaths.add(resolve(dbSource));
       }
@@ -1485,7 +1485,7 @@ function createPreRestoreSafetyBackup(params: {
         rmSync(targetDbDest, { force: true });
         const corruptDest = `${targetDbDest}.corrupt`;
         copyFileSync(resolvedTargetDatabase, corruptDest);
-        chmodSync(corruptDest, 0o600);
+        setPrivateMode(corruptDest, 0o600);
         targetDatabaseMeta = {
           file: `target-database/${targetDbName}.corrupt`,
           bytes: statSync(corruptDest).size,
@@ -1505,7 +1505,7 @@ function createPreRestoreSafetyBackup(params: {
     if (personaSrc) {
       const personaName = basename(personaSrc);
       if (copySafeFile(personaSrc, join(safetyDir, 'persona', personaName), isCredential)) {
-        chmodSync(join(safetyDir, 'persona'), 0o700);
+        setPrivateMode(join(safetyDir, 'persona'), 0o700);
         files.push(`persona/${personaName}`);
         backedUpPaths.add(resolve(personaSrc));
       }
@@ -1513,7 +1513,7 @@ function createPreRestoreSafetyBackup(params: {
     if (promptSrc) {
       const promptName = basename(promptSrc);
       if (copySafeFile(promptSrc, join(safetyDir, 'system-prompt', promptName), isCredential)) {
-        chmodSync(join(safetyDir, 'system-prompt'), 0o700);
+        setPrivateMode(join(safetyDir, 'system-prompt'), 0o700);
         files.push(`system-prompt/${promptName}`);
         backedUpPaths.add(resolve(promptSrc));
       }
@@ -1533,7 +1533,7 @@ function createPreRestoreSafetyBackup(params: {
       const dest = join(targetFilesRoot, ...segments);
       ensurePrivateDir(dirname(dest), targetFilesRoot);
       copyFileSync(resolvedTarget, dest);
-      chmodSync(dest, 0o600);
+      setPrivateMode(dest, 0o600);
       backedUpPaths.add(resolvedTarget);
       targetFiles.push(`target-files/${segments.join('/')}`);
     }
@@ -1590,7 +1590,7 @@ function createPreRestoreSafetyBackup(params: {
       };
       const manifestPath = join(safetyDir, 'manifest.json');
       writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n', { mode: 0o600 });
-      chmodSync(manifestPath, 0o600);
+      setPrivateMode(manifestPath, 0o600);
     } else {
       const metaPath = join(safetyDir, 'pre-restore-meta.json');
       writeFileSync(
@@ -1615,7 +1615,7 @@ function createPreRestoreSafetyBackup(params: {
         ) + '\n',
         { mode: 0o600 },
       );
-      chmodSync(metaPath, 0o600);
+      setPrivateMode(metaPath, 0o600);
     }
 
     return safetyDir;
@@ -2138,7 +2138,7 @@ export function restoreBackup(
     // remove stale target -wal/-shm sidecars, then atomically replace targetDatabase.
     stagedDbPath = join(dbParentDir, `.${basename(targetDatabase)}.restore-${randomBytes(4).toString('hex')}.tmp`);
     copyFileSync(inspection.databasePath, stagedDbPath);
-    chmodSync(stagedDbPath, 0o600);
+    setPrivateMode(stagedDbPath, 0o600);
     clearDaemonLeaseInStagedDb(stagedDbPath);
     verifySqliteIntegrity(stagedDbPath, 'Staged restored database', true);
     const stagedFd = openSync(stagedDbPath, 'r');
@@ -2151,7 +2151,7 @@ export function restoreBackup(
     removeSqliteSidecars(targetDatabase);
     renameSync(stagedDbPath, targetDatabase);
     stagedDbPath = undefined;
-    chmodSync(targetDatabase, 0o600);
+    setPrivateMode(targetDatabase, 0o600);
 
     // Restore config.json, personaFile, and systemPromptFile atomically with 0600 mode.
     for (const item of plannedFiles) {

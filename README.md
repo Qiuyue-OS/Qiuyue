@@ -70,7 +70,9 @@ Apps connect external worlds and capabilities over the App SDK; the kernel maint
 
 ## Quick start
 
-Requires the Node.js version in [`.nvmrc`](.nvmrc) and credentials for a model that supports image input.
+**Desktop one-click installer (Windows / macOS / Linux):** Download the latest desktop installer or portable bundle from [GitHub Releases](https://github.com/dixiatielu/Qiuyue/releases) — includes Node.js 24, system tray support, a 3-step setup wizard, and 8 offline official apps (see [Desktop guide](docs/desktop.md)).
+
+**From source (CLI / server):** Requires the Node.js version in [`.nvmrc`](.nvmrc) and credentials for a model that supports image input.
 
 1. **Install dependencies and initialize starter files:**
 
@@ -106,6 +108,7 @@ Requires the Node.js version in [`.nvmrc`](.nvmrc) and credentials for a model t
 
 ## Documentation
 
+- [Desktop client & portable packages](docs/desktop.md) — Windows/macOS/Linux one-click installers, portable bundles, system tray, and upgrades.
 - [Operations guide](docs/usage.md) — configuration, models, credentials, memory, backups, TUI, and WebUI.
 - [Apps](docs/apps.md) — built-in apps, installable packages, permissions, App SDK, and migration.
 - [Online life](docs/online-life.md) — Bilibili, Xiaohongshu, music, voice TTS, and built-in web tools.
