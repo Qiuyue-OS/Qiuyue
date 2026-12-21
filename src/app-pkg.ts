@@ -145,6 +145,8 @@ export interface InstallAppPackageOptions {
   readonly allowSourceBuild?: boolean;
   /** Skip running `npm --prefix <targetDir> install --omit=dev` (useful in isolated offline tests). */
   readonly skipNpmInstall?: boolean;
+  /** Additional sensitive environment variable names (e.g. custom `webui.tokenEnv`) to strip from child tool processes (`tar`, `git`, `npm`). */
+  readonly stripEnvKeys?: readonly string[];
   /** Injectable command runner for `tar`, `git`, and `npm` (defaults to shell-free `spawnSync`). */
   readonly runCommand?: CommandRunner;
   /** Injectable ISO timestamp factory for deterministic testing. */
@@ -231,11 +233,16 @@ function lstatIfExists(path: string): Stats | undefined {
   }
 }
 
-function sanitizedChildEnv(raw?: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+function sanitizedChildEnv(raw?: NodeJS.ProcessEnv, extraStripKeys?: readonly string[]): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...(raw ?? process.env) };
   delete env.QIUYUE_DESKTOP_SESSION_TOKEN;
   delete env.QIUYUE_WEBUI_READY_JSON;
   delete env.WEBUI_TOKEN;
+  if (extraStripKeys) {
+    for (const key of extraStripKeys) {
+      if (key) delete env[key];
+    }
+  }
   return env;
 }
 
@@ -243,10 +250,11 @@ function defaultRunCommand(
   command: string,
   args: readonly string[],
   options?: { readonly cwd?: string; readonly env?: NodeJS.ProcessEnv },
+  extraStripKeys?: readonly string[],
 ): CommandRunResult {
   const result = spawnSync(command, args, {
     cwd: options?.cwd,
-    env: sanitizedChildEnv(options?.env),
+    env: sanitizedChildEnv(options?.env, extraStripKeys),
     encoding: 'utf8',
     shell: false,
     windowsHide: true,
@@ -257,6 +265,11 @@ function defaultRunCommand(
     stderr: result.stderr ?? '',
     ...(result.error ? { error: result.error } : {}),
   };
+}
+
+function createCommandRunner(options: InstallAppPackageOptions): CommandRunner {
+  if (options.runCommand) return options.runCommand;
+  return (command, args, runOpts) => defaultRunCommand(command, args, runOpts, options.stripEnvKeys);
 }
 
 function assertCommandSucceeded(result: CommandRunResult, label: string): void {
@@ -968,7 +981,7 @@ async function installFromVerifiedDirectory(
         res = options.runCommand(NPM_BIN, npmArgs, { cwd: stagingDir });
       } else {
         const npm = resolveNpmInvocation();
-        res = defaultRunCommand(npm.command, [...npm.prefixArgs, ...npmArgs], { cwd: stagingDir });
+        res = defaultRunCommand(npm.command, [...npm.prefixArgs, ...npmArgs], { cwd: stagingDir }, options.stripEnvKeys);
       }
       assertCommandSucceeded(res, `npm --prefix ${stagingDir} install --omit=dev --ignore-scripts`);
       installedDependencies = true;
@@ -1162,7 +1175,7 @@ async function installFromArchive(
   appsDir: string,
   options: InstallAppPackageOptions,
 ): Promise<InstallAppPackageResult> {
-  const runCommand = options.runCommand ?? defaultRunCommand;
+  const runCommand = createCommandRunner(options);
   const tempDir = mkdtempSync(join(tmpdir(), 'qiuyue-app-archive-'));
   try {
     const listRes = runCommand('tar', ['-tzf', archivePath]);
@@ -1195,7 +1208,7 @@ async function installFromGit(
   appsDir: string,
   options: InstallAppPackageOptions,
 ): Promise<InstallAppPackageResult> {
-  const runCommand = options.runCommand ?? defaultRunCommand;
+  const runCommand = createCommandRunner(options);
   const tempDir = mkdtempSync(join(tmpdir(), 'qiuyue-app-git-'));
   const cloneDir = join(tempDir, 'repo');
   try {
@@ -1207,7 +1220,7 @@ async function installFromGit(
 
     const cloneRes = runCommand('git', args, {
       cwd: tempDir,
-      env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
+      env: sanitizedChildEnv({ ...process.env, GIT_TERMINAL_PROMPT: '0' }, options.stripEnvKeys),
     });
     assertCommandSucceeded(cloneRes, `git clone ${git.cloneUrl}`);
 

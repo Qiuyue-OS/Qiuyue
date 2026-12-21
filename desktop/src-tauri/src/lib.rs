@@ -234,24 +234,22 @@ pub fn run() {
             let layout = resolve_launch_layout(resource_dir.as_deref())
                 .map_err(|e| std::io::Error::other(e))?;
 
-            let profile_lock = if layout.isolated_instance {
-                let lock_path = layout.data_dir.join(".qiuyue-desktop.lock");
-                let file = OpenOptions::new()
-                    .create(true)
-                    .read(true)
-                    .write(true)
-                    .open(&lock_path)?;
-                if file.try_lock().is_err() {
-                    return Err(std::io::Error::other(format!(
-                        "Another Qiuyue OS desktop instance is already running for data directory {}",
-                        layout.data_dir.display()
-                    ))
-                    .into());
-                }
-                Some(file)
-            } else {
-                None
-            };
+            // Acquire a per-data-dir advisory lock unconditionally so default launches and
+            // explicit `--data-dir <default_dir>` launches can never double-manage the same profile.
+            let lock_path = layout.data_dir.join(".qiuyue-desktop.lock");
+            let lock_file = OpenOptions::new()
+                .create(true)
+                .read(true)
+                .write(true)
+                .open(&lock_path)?;
+            if lock_file.try_lock().is_err() {
+                return Err(std::io::Error::other(format!(
+                    "Another Qiuyue OS desktop instance is already running for data directory {}",
+                    layout.data_dir.display()
+                ))
+                .into());
+            }
+            let profile_lock = Some(lock_file);
 
             let webview_data_dir = layout.data_dir.join(".webview");
             let shared_state = Arc::new(AppState {

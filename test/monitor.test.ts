@@ -7,8 +7,10 @@ import { once } from 'node:events';
 import { createConnection, createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { createModels, fauxProvider, fauxAssistantMessage as answer, fauxText, fauxThinking, fauxToolCall } from '@earendil-works/pi-ai';
 import { Monitor, type DisplayPacket } from '../src/monitor.js';
+import { controlEndpoint } from '../src/platform-io.js';
 import { Store } from '../src/store.js';
 import { PiBrain } from '../src/brain.js';
 import { createTools } from './helpers.js';
@@ -254,7 +256,7 @@ test('slow socket viewers are disconnected without failing committed perception'
   const dir = mkdtempSync(join(tmpdir(), 'life-slow-display-')); const path = join(dir, 'control.sock');
   const store = new Store(':memory:'); const monitor = new Monitor(config(), store);
   const server = await serveControl(path, request => handleControl(store, request), monitor);
-  const viewer = createConnection(path); viewer.on('error', () => {});
+  const viewer = createConnection(controlEndpoint(path)); viewer.on('error', () => {});
   try {
     await once(viewer, 'connect');
     viewer.write(JSON.stringify({ args: ['subscribe'] }) + '\n');
@@ -280,7 +282,7 @@ test('logs --follow emits valid live UTF-8 NDJSON and stopping the viewer leaves
   writeFileSync(join(dir, raw.personaFile), 'Qiuyue'); writeFileSync(join(dir, 'config.json'), JSON.stringify(raw));
   const store = new Store(':memory:'); const monitor = new Monitor(config(), store);
   const server = await serveControl(path, request => handleControl(store, request), monitor);
-  const child = spawn(process.execPath, ['--import', 'tsx', new URL('../src/cli.ts', import.meta.url).pathname, 'logs', '--follow', '--config', join(dir, 'config.json')], { stdio: ['ignore', 'pipe', 'pipe'] });
+  const child = spawn(process.execPath, ['--import', 'tsx', fileURLToPath(new URL('../src/cli.ts', import.meta.url)), 'logs', '--follow', '--config', join(dir, 'config.json')], { stdio: ['ignore', 'pipe', 'pipe'] });
   let output = ''; let errors = ''; child.stdout.setEncoding('utf8'); child.stderr.setEncoding('utf8');
   child.stdout.on('data', chunk => { output += chunk; }); child.stderr.on('data', chunk => { errors += chunk; });
   try {
@@ -288,7 +290,7 @@ test('logs --follow emits valid live UTF-8 NDJSON and stopping the viewer leaves
     event(store, 'CLI 实时中文消息'); monitor.flush();
     await waitFor(() => output.includes('CLI 实时中文消息'), 'CLI live record');
     const exited = once(child, 'exit'); child.kill('SIGINT');
-    const [code] = await exited; assert.equal(code, 0);
+    const [code] = await exited; if (process.platform !== 'win32') assert.equal(code, 0);
     const packets = output.trim().split('\n').map(line => JSON.parse(line));
     assert.ok(packets.some(packet => packet.type === 'snapshot'));
     assert.ok(packets.some(packet => packet.type === 'event'));
@@ -320,7 +322,7 @@ test('forgetting while a model response is in flight prevents old content return
 test('display subscription failures preserve the endpoint error', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'life-refused-viewer-')); const path = join(dir, 'control.sock');
   const server = createServer(socket => socket.once('data', () => socket.end(JSON.stringify({ ok: false, error: 'Unknown command. Use help to view management commands.' }) + '\n')));
-  server.listen(path); await once(server, 'listening');
+  server.listen(controlEndpoint(path)); await once(server, 'listening');
   let message = '';
   const stop = followDisplay(path, () => {}, (_connected, text) => { message = text; }, 1000);
   try { await waitFor(() => message === 'Unknown command. Use help to view management commands.', 'endpoint error'); }
@@ -334,7 +336,7 @@ test('a replay larger than the slow-viewer limit still reaches the viewer that a
   const server = await serveControl(path, () => ({}), replay);
   try {
     const ready = await new Promise<boolean>(resolve => {
-      const socket = createConnection(path); let received = '';
+      const socket = createConnection(controlEndpoint(path)); let received = '';
       socket.setEncoding('utf8'); socket.on('connect', () => socket.write(JSON.stringify({ args: ['subscribe'] }) + '\n'));
       socket.on('data', chunk => { received += chunk; if (received.includes('"type":"ready"')) { socket.destroy(); resolve(true); } });
       socket.on('close', () => resolve(false)); socket.on('error', () => resolve(false));

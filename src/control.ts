@@ -1,7 +1,7 @@
 import { ui } from './ui-language.js';
 import { createServer, createConnection, type Server, type Socket } from 'node:net';
-import { existsSync, mkdirSync, unlinkSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { existsSync, mkdirSync, realpathSync, unlinkSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
 import { controlEndpoint, isNamedPipe, setPrivateMode } from './platform-io.js';
 import { Store } from './store.js';
 import { canonicalLinkPair, normalizePersonRef } from './store/person-links.js';
@@ -46,10 +46,24 @@ function parseBackupArgs(args: string[]): { out?: string; keep?: number } {
   return { ...(out !== undefined ? { out } : {}), ...(keep !== undefined ? { keep } : {}) };
 }
 
+function canonicalPath(path: string): string {
+  const resolved = resolve(path);
+  try { return realpathSync(resolved); } catch { return resolved; }
+}
+
+function sameConfigPath(a: string, b: string): boolean {
+  const ra = canonicalPath(a);
+  const rb = canonicalPath(b);
+  return process.platform === 'win32' ? ra.toLowerCase() === rb.toLowerCase() : ra === rb;
+}
+
 export function handleControl(store: Store, request: ControlRequest, runtime?: LifeRuntime, apps?: { request(args: string[]): unknown }, context?: ControlContext): unknown {
   const [command, sub, ...rest] = request.args;
   if (command === 'shutdown') {
     if (!context?.requestShutdown) throw new Error('Shutdown requires a running daemon.');
+    if (sub !== undefined && context.configPath && !sameConfigPath(sub, context.configPath)) {
+      throw new Error('Control endpoint belongs to a different configuration; refusing shutdown.');
+    }
     setImmediate(() => context.requestShutdown!());
     return { stopping: true };
   }
@@ -60,7 +74,12 @@ export function handleControl(store: Store, request: ControlRequest, runtime?: L
   if (command === 'status') {
     const base = store.status(context?.config?.timeZone);
     if (context?.daemonReady) {
-      return { ...base, pid: process.pid, ready: context.daemonReady() };
+      return {
+        ...base,
+        pid: process.pid,
+        ready: context.daemonReady(),
+        ...(context.configPath ? { configPath: resolve(context.configPath) } : {}),
+      };
     }
     return base;
   }

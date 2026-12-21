@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import test from 'node:test';
 import { installAppPackage, listAvailableBuiltinPackages } from '../src/app-pkg.js';
 import { callControl, handleControl, serveControl } from '../src/control.js';
@@ -93,20 +93,29 @@ test('control server supports graceful shutdown and exposes daemon readiness wit
   let ready = false;
   const server = await serveControl(sockPath, req =>
     handleControl(store, req, undefined, undefined, {
+      configPath: join(dir, 'config-a.json'),
       requestShutdown: () => { shutdownCalled = true; },
       daemonReady: () => ready,
     }),
   );
   try {
-    const preStatus = await callControl(sockPath, { args: ['status'] }) as { pid?: number; ready?: boolean };
+    const preStatus = await callControl(sockPath, { args: ['status'] }) as { pid?: number; ready?: boolean; configPath?: string };
     assert.equal(preStatus.pid, process.pid);
     assert.equal(preStatus.ready, false);
+    assert.equal(preStatus.configPath, resolve(join(dir, 'config-a.json')));
 
     ready = true;
     const readyStatus = await callControl(sockPath, { args: ['status'] }) as { pid?: number; ready?: boolean };
     assert.equal(readyStatus.ready, true);
 
-    const res = await callControl(sockPath, { args: ['shutdown'] }) as { stopping?: boolean };
+    // Shutdown targeting a different configPath must be refused (R03).
+    await assert.rejects(
+      () => callControl(sockPath, { args: ['shutdown', join(dir, 'config-b.json')] }),
+      /different configuration/i,
+    );
+    assert.equal(shutdownCalled, false);
+
+    const res = await callControl(sockPath, { args: ['shutdown', join(dir, 'config-a.json')] }) as { stopping?: boolean };
     assert.equal(res.stopping, true);
     await new Promise(resolve => setImmediate(resolve));
     assert.equal(shutdownCalled, true);
@@ -302,8 +311,12 @@ test('ManagedDaemon enforces readiness, never kills unowned lease PIDs, handles 
         if (!buf.includes('\\n')) return;
         const req = JSON.parse(buf.split('\\n')[0]);
         if (req.args[0] === 'status') {
-          socket.end(JSON.stringify({ ok: true, result: { paused: false, pid: process.pid, ready: true } }) + '\\n');
+          socket.end(JSON.stringify({ ok: true, result: { paused: false, pid: process.pid, ready: true, configPath: ${JSON.stringify(resolve(configPath))} } }) + '\\n');
         } else if (req.args[0] === 'shutdown') {
+          if (req.args[1] && req.args[1] !== ${JSON.stringify(resolve(configPath))}) {
+            socket.end(JSON.stringify({ ok: false, error: 'different configuration' }) + '\\n');
+            return;
+          }
           socket.end(JSON.stringify({ ok: true, result: { stopping: true } }) + '\\n');
           setTimeout(() => server.close(() => process.exit(0)), 120);
         }
@@ -377,6 +390,263 @@ test('ManagedDaemon enforces readiness, never kills unowned lease PIDs, handles 
     assert.equal(daemon.state().MainPID, '0');
   } finally {
     await daemon.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('ManagedDaemon rejects shared-socket conflicts and unready pre-existing daemons without stopping another instance (R03)', async () => {
+  const dir = tempDir('qiuyue-socket-conflict-');
+  const sockPath = join(dir, 'shared.sock');
+  const configA = join(dir, 'life-a', 'config.json');
+  const configB = join(dir, 'life-b', 'config.json');
+  mkdirSync(join(dir, 'life-a'), { recursive: true });
+  mkdirSync(join(dir, 'life-b'), { recursive: true });
+  writeFileSync(configA, '{}');
+  writeFileSync(configB, '{}');
+
+  const storeA = new Store(join(dir, 'life-a', 'life.sqlite'), false);
+  let readyA = false;
+  let shutdownA = false;
+  const serverA = await serveControl(sockPath, req =>
+    handleControl(storeA, req, undefined, undefined, {
+      configPath: configA,
+      daemonReady: () => readyA,
+      requestShutdown: () => { shutdownA = true; },
+    }),
+  );
+
+  const daemonA = new ManagedDaemon({
+    configPath: configA,
+    socketPath: sockPath,
+    logPath: join(dir, 'life-a', 'runtime.log'),
+    readDaemonPid: () => process.pid,
+  });
+  const daemonB = new ManagedDaemon({
+    configPath: configB,
+    socketPath: sockPath,
+    logPath: join(dir, 'life-b', 'runtime.log'),
+    readDaemonPid: () => undefined,
+  });
+
+  try {
+    // 1. Existing daemon for config A is still booting (ready: false) -> start() must NOT report active.
+    await assert.rejects(() => daemonA.start(), /not ready yet/i);
+    assert.equal(daemonA.state().ActiveState, 'failed');
+
+    // 2. Once A is ready, A attaches cleanly; B sharing the same socket must fail start() and refuse stop().
+    readyA = true;
+    await daemonA.start();
+    assert.equal(daemonA.state().ActiveState, 'active');
+
+    await assert.rejects(() => daemonB.start(), /already serving this control socket/i);
+    assert.equal(daemonB.state().ActiveState, 'failed');
+
+    await assert.rejects(() => daemonB.stop(), /belongs to another configuration/i);
+    assert.equal(shutdownA, false, 'Instance B must never shut down instance A on a shared socket');
+  } finally {
+    await daemonB.close().catch(() => {});
+    await daemonA.close().catch(() => {});
+    serverA.closeClients();
+    await new Promise<void>(resolveClose => serverA.close(() => resolveClose()));
+    storeA.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('POST /api/onboarding/model prevents partial writes on config 409, schema 400, and credential 409 (R05)', async () => {
+  const dir = tempDir('qiuyue-onboarding-atomic-');
+  const configPath = join(dir, 'config.json');
+  const personaPath = join(dir, 'persona.md');
+  writeFileSync(personaPath, 'Test persona\n');
+  const example = JSON.parse(readFileSync(new URL('../config.example.json', import.meta.url), 'utf8'));
+  example.personaFile = 'persona.md';
+  example.model = {
+    provider: 'custom-vision',
+    id: 'qwen-vl-max',
+    api: 'openai-completions',
+    baseUrl: 'https://endpoint-a.example/v1',
+    input: ['text', 'image'],
+    contextWindow: 128000,
+    maxTokens: 8192,
+    apiKeyEnv: 'CUSTOM_VISION_API_KEY',
+  };
+  writeFileSync(configPath, JSON.stringify(example, null, 2) + '\n');
+
+  const token = 'test-atomic-token';
+  const app = new WebUi(configPath, token, WebUi.paths(configPath), { desktop: true, managed: true });
+  const server = await app.listen('127.0.0.1', 0);
+  const addr = server.address() as { port: number };
+  const base = `http://127.0.0.1:${addr.port}`;
+  const headers = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
+
+  try {
+    // Seed initial secret for endpoint A
+    const initSecrets = await (await fetch(`${base}/api/secrets`, { headers })).json() as any;
+    const seedRes = await fetch(`${base}/api/secrets`, {
+      method: 'PUT',
+      headers,
+      body: JSON.stringify({ name: 'CUSTOM_VISION_API_KEY', value: 'key-for-endpoint-a', revision: initSecrets.revision }),
+    });
+    assert.equal(seedRes.status, 200);
+    const credPath = join(dir, 'credentials.json');
+    const credsBefore = readFileSync(credPath, 'utf8');
+
+    const cfgSnap = await (await fetch(`${base}/api/config`, { headers })).json() as any;
+    const secSnap = await (await fetch(`${base}/api/secrets`, { headers })).json() as any;
+
+    // 1. Invalid model schema (400: built-in model carrying custom-only reasoning) must leave credentials.json untouched.
+    const badSchemaRes = await fetch(`${base}/api/onboarding/model`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        model: { provider: 'openai', id: 'gpt-4.1-mini', apiKeyEnv: 'CUSTOM_VISION_API_KEY', reasoning: false },
+        hash: cfgSnap.hash,
+        apiKey: 'key-for-endpoint-b',
+        secretRevision: secSnap.revision,
+      }),
+    });
+    assert.equal(badSchemaRes.status, 400);
+    assert.equal(readFileSync(credPath, 'utf8'), credsBefore);
+
+    // 2. Stale config hash (409) must leave BOTH config.json and credentials.json untouched.
+    const cfgBefore409 = readFileSync(configPath, 'utf8');
+    const staleHashRes = await fetch(`${base}/api/onboarding/model`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        model: { ...example.model, baseUrl: 'https://endpoint-b.example/v1' },
+        hash: 'stale-hash-from-another-session',
+        apiKey: 'key-for-endpoint-b',
+        secretRevision: secSnap.revision,
+      }),
+    });
+    assert.equal(staleHashRes.status, 409);
+    assert.equal(readFileSync(configPath, 'utf8'), cfgBefore409);
+    assert.equal(readFileSync(credPath, 'utf8'), credsBefore);
+
+    // 3. Stale credential revision (409) must leave BOTH config.json and credentials.json untouched.
+    const staleRevRes = await fetch(`${base}/api/onboarding/model`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        model: { ...example.model, baseUrl: 'https://endpoint-b.example/v1' },
+        hash: cfgSnap.hash,
+        apiKey: 'key-for-endpoint-b',
+        secretRevision: 'stale-revision',
+      }),
+    });
+    assert.equal(staleRevRes.status, 409);
+    assert.equal(readFileSync(configPath, 'utf8'), cfgBefore409);
+    assert.equal(readFileSync(credPath, 'utf8'), credsBefore);
+
+    // 4. Valid save updates both files together and returns the fresh config hash + secrets.
+    const okRes = await fetch(`${base}/api/onboarding/model`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        model: { ...example.model, baseUrl: 'https://endpoint-b.example/v1' },
+        hash: cfgSnap.hash,
+        apiKey: 'key-for-endpoint-b',
+        secretRevision: secSnap.revision,
+      }),
+    });
+    assert.equal(okRes.status, 200);
+    const saved = await okRes.json() as any;
+    assert.equal(saved.config.raw.model.baseUrl, 'https://endpoint-b.example/v1');
+    assert.ok(saved.config.hash && saved.config.hash !== cfgSnap.hash);
+    assert.match(readFileSync(credPath, 'utf8'), /key-for-endpoint-b/);
+  } finally {
+    await app.closeAsync();
+    server.closeAllConnections();
+    await new Promise<void>(resolveClose => server.close(() => resolveClose()));
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('installAppPackage strips custom management token env vars from external tool invocations (R08)', async () => {
+  const dir = tempDir('qiuyue-strip-token-env-');
+  const prevAlt = process.env.ALT_MGMT_TOKEN;
+  process.env.ALT_MGMT_TOKEN = 'super-secret-custom-webui-token';
+  try {
+    // 1. Cross-platform check: git runner receives sanitized env without ALT_MGMT_TOKEN.
+    let seenGitEnv: NodeJS.ProcessEnv | undefined;
+    await assert.rejects(
+      () => installAppPackage('https://example.invalid/demo.git', {
+        appsDir: join(dir, 'apps'),
+        stripEnvKeys: ['ALT_MGMT_TOKEN'],
+        runCommand: (_cmd, _args, opts) => {
+          seenGitEnv = opts?.env;
+          return { status: 1, stdout: '', stderr: 'stop-after-capture' };
+        },
+      }),
+      /stop-after-capture/,
+    );
+    assert.equal(seenGitEnv?.ALT_MGMT_TOKEN, undefined);
+
+    // 2. End-to-end WebUi archive install on POSIX with real tar shim verifying custom webui.tokenEnv is absent.
+    if (process.platform !== 'win32') {
+      const pkgSrc = join(dir, 'src-pkg');
+      mkdirSync(pkgSrc, { recursive: true });
+      writeFileSync(join(pkgSrc, 'app.json'), JSON.stringify({
+        id: 'env-check-app',
+        apiVersion: 3,
+        name: 'Env Check App',
+        version: '1.0.0',
+        category: 'utility',
+      }));
+      writeFileSync(join(pkgSrc, 'index.mjs'), 'export default { setup() {} };\n');
+      const archivePath = join(dir, 'env-check-app.tgz');
+      const tarCreate = spawnSync('tar', ['-czf', archivePath, '-C', pkgSrc, '.'], { encoding: 'utf8' });
+      assert.equal(tarCreate.status, 0, tarCreate.stderr);
+
+      const realTar = spawnSync('which', ['tar'], { encoding: 'utf8' }).stdout.trim();
+      assert.ok(realTar);
+      const shimBin = join(dir, 'bin');
+      const markerLog = join(dir, 'tar-env.log');
+      mkdirSync(shimBin, { recursive: true });
+      const shimTar = join(shimBin, 'tar');
+      writeFileSync(
+        shimTar,
+        `#!/bin/sh\necho "ALT=\${ALT_MGMT_TOKEN:-unset}" >> ${JSON.stringify(markerLog)}\nexec ${JSON.stringify(realTar)} "$@"\n`,
+      );
+      chmodSync(shimTar, 0o755);
+
+      const configPath = join(dir, 'config.json');
+      writeFileSync(configPath, JSON.stringify({ webui: { tokenEnv: 'ALT_MGMT_TOKEN' } }));
+      const app = new WebUi(configPath, 'super-secret-custom-webui-token', WebUi.paths(configPath), {
+        managed: true,
+        tokenEnv: 'ALT_MGMT_TOKEN',
+      });
+      const server = await app.listen('127.0.0.1', 0);
+      const addr = server.address() as { port: number };
+      const prevPath = process.env.PATH;
+      process.env.PATH = `${shimBin}:${prevPath ?? ''}`;
+      try {
+        const res = await fetch(`http://127.0.0.1:${addr.port}/api/apps/packages/install`, {
+          method: 'POST',
+          headers: {
+            Authorization: 'Bearer super-secret-custom-webui-token',
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ source: archivePath }),
+        });
+        assert.equal(res.status, 200, await res.clone().text());
+        const logLines = readFileSync(markerLog, 'utf8').trim().split('\n');
+        assert.ok(logLines.length >= 3, 'Expected tar to run list, verbose-list, and extract');
+        for (const line of logLines) {
+          assert.equal(line, 'ALT=unset', `Custom management token leaked into tar env: ${line}`);
+        }
+      } finally {
+        if (prevPath === undefined) delete process.env.PATH;
+        else process.env.PATH = prevPath;
+        await app.closeAsync();
+        server.closeAllConnections();
+        await new Promise<void>(resolveClose => server.close(() => resolveClose()));
+      }
+    }
+  } finally {
+    if (prevAlt === undefined) delete process.env.ALT_MGMT_TOKEN;
+    else process.env.ALT_MGMT_TOKEN = prevAlt;
     rmSync(dir, { recursive: true, force: true });
   }
 });

@@ -5,7 +5,6 @@ use std::path::{Path, PathBuf};
 #[derive(Debug, Clone)]
 pub struct LaunchLayout {
     pub portable: bool,
-    pub isolated_instance: bool,
     pub data_dir: PathBuf,
     pub config_path: PathBuf,
     pub node_bin: PathBuf,
@@ -203,8 +202,6 @@ pub fn resolve_launch_layout(resource_dir: Option<&Path>) -> Result<LaunchLayout
         .filter(|s| !s.is_empty())
         .map(PathBuf::from);
 
-    let isolated_instance = portable || overrides.data_dir.is_some() || env_data_dir.is_some();
-
     let raw_data_dir = if let Some(explicit) = overrides.data_dir {
         explicit
     } else if let Some(from_env) = env_data_dir {
@@ -256,7 +253,6 @@ pub fn resolve_launch_layout(resource_dir: Option<&Path>) -> Result<LaunchLayout
     let config_path = data_dir.join("config.json");
     Ok(LaunchLayout {
         portable,
-        isolated_instance,
         data_dir,
         config_path,
         node_bin,

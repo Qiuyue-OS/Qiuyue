@@ -244,6 +244,7 @@ export interface WebUiOptions {
   readonly portable?: boolean;
   readonly bundledAppsDir?: string;
   readonly systemProxyUrl?: string | null;
+  readonly tokenEnv?: string;
   readonly onShutdown?: () => void;
   readonly managedDaemon?: ManagedDaemon;
   readonly updateChecker?: ReleaseUpdateChecker;
@@ -274,6 +275,7 @@ export class WebUi {
   readonly desktopSettings: DesktopSettingsStore;
   readonly managedDaemon?: ManagedDaemon;
   readonly updateChecker: ReleaseUpdateChecker;
+  private readonly startupTokenEnv?: string;
   private readonly onShutdown?: () => void;
   private routes: { method: string; pattern: RegExp; handler: Handler }[] = [];
   private inspected?: { key: string; result: ReturnType<typeof inspectConfig> };
@@ -297,6 +299,7 @@ export class WebUi {
     });
     this.desktopSettings = new DesktopSettingsStore(this.desktopMeta.dataDir);
     this.updateChecker = options.updateChecker ?? new ReleaseUpdateChecker(this.desktopMeta.version);
+    this.startupTokenEnv = options.tokenEnv;
     this.onShutdown = options.onShutdown;
     if (options.managedDaemon) {
       this.managedDaemon = options.managedDaemon;
@@ -309,9 +312,7 @@ export class WebUi {
         spawnEnv: () => {
           const settings = this.desktopSettings.read();
           const effective = resolveEffectiveProxyUrl(settings, this.desktopMeta.systemProxyUrl);
-          let tokenEnv = 'WEBUI_TOKEN';
-          try { tokenEnv = webuiSettings(this.files.raw()).tokenEnv; } catch { /* ignore invalid config */ }
-          const built = buildChildProxyEnv(process.env, effective, [tokenEnv]);
+          const built = buildChildProxyEnv(process.env, effective, this.managementTokenEnvNames());
           if (this.desktopMeta.bundledAppsDir) {
             built.env.QIUYUE_BUNDLED_APPS_DIR = this.desktopMeta.bundledAppsDir;
           }
@@ -320,6 +321,16 @@ export class WebUi {
       });
     }
     this.register();
+  }
+  private managementTokenEnvNames(raw?: Record<string, any>): string[] {
+    const names = new Set<string>(['WEBUI_TOKEN']);
+    if (this.startupTokenEnv?.trim()) names.add(this.startupTokenEnv.trim());
+    try {
+      const cfgRaw = raw ?? this.files.raw();
+      const configured = webuiSettings(cfgRaw).tokenEnv;
+      if (configured?.trim()) names.add(configured.trim());
+    } catch { /* ignore invalid or missing config */ }
+    return [...names];
   }
   static paths(configPath: string): Paths {
     const base = dirname(configPath);
@@ -522,12 +533,75 @@ export class WebUi {
         baseDir,
         typeof raw.appsDirectory === 'string' && raw.appsDirectory.trim() ? raw.appsDirectory.trim() : 'apps',
       );
-      // Strictly offline-safe static install inside WebUI (ADR-0020): never execute source build scripts.
-      const result = await installAppPackage(body.source.trim(), { appsDir, allowSourceBuild: false });
+      // Strictly offline-safe static install inside WebUI (ADR-0020): never execute source build scripts,
+      // and strip all management token env vars before invoking external tools (tar/git/npm).
+      const result = await installAppPackage(body.source.trim(), {
+        appsDir,
+        allowSourceBuild: false,
+        stripEnvKeys: this.managementTokenEnvNames(raw),
+      });
       this.inspected = undefined;
       return {
         appsDir,
         installed: result,
+      };
+    });
+    this.on('POST', '/api/onboarding/model', ({ body }) => {
+      if (!existsSync(this.files.configPath)) {
+        throw new HttpError(409, 'config.json does not exist yet. Initialize starter files first.');
+      }
+      if (!isPlainObject(body) || !isPlainObject(body.model)) {
+        throw new HttpError(400, 'model configuration object is required.');
+      }
+      const baseHash = typeof body.hash === 'string' ? body.hash : undefined;
+      const apiKey = typeof body.apiKey === 'string' ? body.apiKey.trim() : '';
+      const secretRevision = typeof body.secretRevision === 'string' ? body.secretRevision : undefined;
+
+      // Validate config version and full candidate config BEFORE touching either file.
+      this.files.guardConfig(baseHash);
+      const raw = this.files.raw();
+      const nextRaw = { ...raw, model: body.model };
+      const validated = this.files.check(nextRaw);
+
+      // Validate credentials revision and writability BEFORE touching either file.
+      const creds = apiKey ? this.files.credentials() : undefined;
+      const keyName = validated.model.apiKeyEnv;
+      if (apiKey && creds) {
+        if (!secretRevision) {
+          throw new HttpError(400, 'Reload the credential list before saving.');
+        }
+        const existingEntry = creds.list([keyName]).find(entry => entry.name === keyName);
+        if (existingEntry?.source === 'environment') {
+          throw new HttpError(400, `${keyName} is managed by the external environment; change it there and restart.`);
+        }
+        if (/[\r\n\0]/.test(apiKey)) {
+          throw new HttpError(400, 'A credential must be a non-empty single line.');
+        }
+        if (secretRevision !== creds.revision) {
+          throw new CredentialConflictError('Credentials changed since this page loaded. Reload before saving.');
+        }
+      }
+
+      this.files.saveConfig(nextRaw, baseHash);
+      if (apiKey && creds && secretRevision) {
+        const writtenHash = hash(this.files.configText());
+        try {
+          creds.set(keyName, apiKey, secretRevision);
+        } catch (err) {
+          // Only roll back config.json if no concurrent session modified it after our write.
+          try { this.files.saveConfig(raw, writtenHash); } catch { /* preserve concurrent update */ }
+          throw err;
+        }
+      }
+      this.inspected = undefined;
+      const savedText = this.files.configText();
+      return {
+        config: {
+          text: savedText,
+          hash: hash(savedText),
+          raw: nextRaw,
+        },
+        secrets: this.secrets(),
       };
     });
     this.on('POST', '/api/onboarding/init', async ({ body }) => {
@@ -1892,6 +1966,7 @@ export async function runWebUi(configPath: string, options: RunWebUiOptions = {}
     managed: options.managed === true || options.desktop === true,
     desktop: options.desktop === true,
     portable: options.portable === true,
+    tokenEnv: settings.tokenEnv,
     ...(options.bundledAppsDir !== undefined ? { bundledAppsDir: options.bundledAppsDir } : {}),
     ...(options.systemProxyUrl !== undefined ? { systemProxyUrl: options.systemProxyUrl } : {}),
     onShutdown: shutdown,

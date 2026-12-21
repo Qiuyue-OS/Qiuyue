@@ -46,6 +46,8 @@ jobs:
             tauri_bundles: appimage,deb
 
     runs-on: ${{ matrix.os }}
+    env:
+      HAS_MAC_SIGNING: ${{ secrets.APPLE_CERTIFICATE != '' && secrets.APPLE_CERTIFICATE_PASSWORD != '' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -81,7 +83,7 @@ jobs:
       # Only pass Apple signing/notarization variables when signing secrets are actually configured,
       # because empty APPLE_CERTIFICATE env vars cause Tauri bundler to fail importing an empty cert.
       - name: Build Tauri desktop installer (signed macOS)
-        if: matrix.platform == 'darwin' && secrets.APPLE_CERTIFICATE != '' && secrets.APPLE_CERTIFICATE_PASSWORD != ''
+        if: matrix.platform == 'darwin' && env.HAS_MAC_SIGNING == 'true'
         working-directory: desktop
         env:
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
@@ -93,7 +95,7 @@ jobs:
         run: npx tauri build --target ${{ matrix.rust_target }} --bundles ${{ matrix.tauri_bundles }}
 
       - name: Build Tauri desktop installer (unsigned preview)
-        if: matrix.platform != 'darwin' || secrets.APPLE_CERTIFICATE == '' || secrets.APPLE_CERTIFICATE_PASSWORD == ''
+        if: matrix.platform != 'darwin' || env.HAS_MAC_SIGNING != 'true'
         working-directory: desktop
         run: npx tauri build --target ${{ matrix.rust_target }} --bundles ${{ matrix.tauri_bundles }}
 

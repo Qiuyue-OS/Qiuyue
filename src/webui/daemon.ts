@@ -1,5 +1,5 @@
 import { execFile, spawn, type ChildProcess } from 'node:child_process';
-import { createWriteStream, existsSync, mkdirSync, type WriteStream } from 'node:fs';
+import { createWriteStream, existsSync, mkdirSync, realpathSync, type WriteStream } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
@@ -124,6 +124,17 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+function canonicalPath(path: string): string {
+  const resolved = resolve(path);
+  try { return realpathSync(resolved); } catch { return resolved; }
+}
+
+function samePath(a: string, b: string): boolean {
+  const ra = canonicalPath(a);
+  const rb = canonicalPath(b);
+  return process.platform === 'win32' ? ra.toLowerCase() === rb.toLowerCase() : ra === rb;
+}
+
 /**
  * Cross-platform local child-process daemon supervisor used by the desktop shell,
  * portable distributions, and `webui --managed` without requiring Linux `systemd` (ADR-0020).
@@ -210,6 +221,17 @@ export class ManagedDaemon {
     return this.command('stop');
   }
 
+  private statusMatchesThisConfig(status: Record<string, unknown>): boolean {
+    if (typeof status.configPath === 'string' && status.configPath.trim()) {
+      return samePath(status.configPath, this.options.configPath);
+    }
+    const expectedPid = this.ownedPid() ?? this.options.readDaemonPid();
+    if (typeof status.pid === 'number' && expectedPid !== undefined) {
+      return status.pid === expectedPid;
+    }
+    return false;
+  }
+
   private async startInternal(): Promise<void> {
     if (this.closing) {
       throw new Error('Managed daemon supervisor is shutting down.');
@@ -218,13 +240,28 @@ export class ManagedDaemon {
       this.stateKind = 'active';
       return;
     }
-    // Check if an existing daemon is already answering on this configuration's control socket.
+    // Probe whether a daemon is already answering on this control socket and verify it belongs to THIS config.
+    let existingStatus: unknown;
+    let endpointAnswered = false;
     try {
-      await callControl(this.options.socketPath, { args: ['status'] });
-      this.stateKind = 'active';
-      return;
+      existingStatus = await callControl(this.options.socketPath, { args: ['status'] });
+      endpointAnswered = true;
     } catch {
       // No live daemon on this socket; proceed to spawn our child.
+    }
+    if (endpointAnswered) {
+      if (!isPlainObject(existingStatus) || !this.statusMatchesThisConfig(existingStatus)) {
+        this.stateKind = 'failed';
+        this.lastError = 'Another digital life is already serving this control socket. Configure a separate socket path for each configuration.';
+        throw new Error(this.lastError);
+      }
+      if (existingStatus.ready === true) {
+        this.stateKind = 'active';
+        return;
+      }
+      this.stateKind = 'failed';
+      this.lastError = 'An existing daemon for this configuration is still initializing and not ready yet.';
+      throw new Error(this.lastError);
     }
 
     this.stateKind = 'activating';
@@ -338,13 +375,14 @@ export class ManagedDaemon {
       }
       try {
         const status = await callControl(this.options.socketPath, { args: ['status'] });
-        if (isPlainObject(status)) {
-          const reportedPid = typeof status.pid === 'number' ? status.pid : undefined;
-          const reportedReady = typeof status.ready === 'boolean' ? status.ready : true;
-          if ((reportedPid === undefined || reportedPid === child.pid) && reportedReady) {
-            this.stateKind = 'active';
-            return;
-          }
+        if (
+          isPlainObject(status)
+          && status.pid === child.pid
+          && status.ready === true
+          && (typeof status.configPath !== 'string' || samePath(status.configPath, this.options.configPath))
+        ) {
+          this.stateKind = 'active';
+          return;
         }
       } catch {
         // Still booting; wait until control socket comes up or timeout passes.
@@ -366,7 +404,7 @@ export class ManagedDaemon {
     const pid = trackedChild.pid;
     let signaled = false;
     try {
-      await callControl(this.options.socketPath, { args: ['shutdown'] });
+      await callControl(this.options.socketPath, { args: ['shutdown', resolve(this.options.configPath)] });
       signaled = true;
     } catch {
       // Control socket may not be ready yet; fall back to OS signal on our own child only.
@@ -411,11 +449,24 @@ export class ManagedDaemon {
       return;
     }
 
-    // Never send OS signals to an unowned lease PID (guards against PID reuse or unrelated processes).
-    // Only stop an external daemon if this configuration's own control socket answers `shutdown`.
+    // Never send OS signals to an unowned lease PID (guards against PID reuse or unrelated processes),
+    // and never shut down an external daemon on a shared socket unless its identity matches this config.
+    let status: unknown;
+    try {
+      status = await callControl(this.options.socketPath, { args: ['status'] });
+    } catch {
+      this.stateKind = 'inactive';
+      return;
+    }
+    if (!isPlainObject(status) || !this.statusMatchesThisConfig(status)) {
+      this.stateKind = 'failed';
+      this.lastError = 'Control socket belongs to another configuration; refusing to stop an unrelated daemon.';
+      throw new Error(this.lastError);
+    }
+
     let externalResponded = false;
     try {
-      await callControl(this.options.socketPath, { args: ['shutdown'] });
+      await callControl(this.options.socketPath, { args: ['shutdown', resolve(this.options.configPath)] });
       externalResponded = true;
     } catch {
       this.stateKind = 'inactive';
