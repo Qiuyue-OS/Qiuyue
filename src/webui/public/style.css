@@ -2549,3 +2549,217 @@ button.feed-more { background: none; border: 0; box-shadow: none; padding: 6px 0
   .local-chat-identity label { align-items: start; flex-direction: column; gap: 3px; }
   .local-chat-media audio { width: 220px; }
 }
+
+/* life chronicle */
+.chronicle {
+  width: 100%;
+  max-width: 1080px;
+  margin-inline: auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.chron-toolbar, .chron-nav, .chron-filters, .chron-filters [role="group"], .chron-section, .chron-entry article > header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.chron-toolbar { margin-bottom: 18px; }
+.chron-nav { gap: 5px; justify-content: start; }
+.chron-nav .icon { padding: 8px; }
+.chron-picker { position: relative; }
+.chron-picker summary, .chron-pursuits summary {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  list-style: none;
+  cursor: pointer;
+}
+.chron-picker summary::-webkit-details-marker, .chron-pursuits summary::-webkit-details-marker { display: none; }
+.chron-picker summary {
+  padding: 6px 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm);
+  background: var(--panel);
+  font-size: 13px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.chron-picker summary:hover, .chron-picker[open] summary { color: var(--accent); border-color: var(--accent); }
+.chron-picker i { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
+.chron-dropdown {
+  position: absolute;
+  z-index: 8;
+  inset: calc(100% + 6px) auto auto 0;
+  width: min(288px, calc(100vw - 76px));
+  padding: 16px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-modal);
+  font-size: 12px;
+}
+.chron-dropdown label { display: grid; gap: 4px; margin-bottom: 16px; }
+.chron-days { max-height: min(36vh, 300px); overflow-y: auto; margin-top: 6px; }
+.chron-days button { justify-content: start; font-variant-numeric: tabular-nums; width: 100%; padding: 7px; }
+.chron-days button span { margin-left: auto; font-size: 11px; color: var(--muted); }
+.chron-days [aria-current="date"] { background: var(--accent-soft); color: var(--accent); }
+.chron-hero {
+  background: radial-gradient(ellipse at 84% 53%, color-mix(in srgb, var(--accent-art) 25%, transparent), transparent 54%), var(--accent-soft);
+  border: 1px solid var(--accent-line);
+  border-radius: 20px;
+  box-shadow: var(--shadow-card);
+  overflow: hidden;
+}
+.chron-cover {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 24%;
+  align-items: center;
+  gap: 14px;
+  padding: 22px 32px;
+}
+.chron-cover h1 { font: 600 clamp(26px, 2.5vw, 38px)/1.25 var(--serif); }
+.chron-cover p { color: var(--muted); margin: 4px 0 18px; }
+.chron-garden { color: var(--accent); width: 100%; max-height: 182px; }
+.chron-stats { display: flex; flex-wrap: wrap; gap: 14px 26px; margin: 0; }
+.chron-stats div { display: flex; flex-direction: column-reverse; justify-content: flex-end; }
+.chron-stats dt { font-size: 12px; color: var(--muted); }
+.chron-stats dd { margin: 0; font: 600 24px/1.35 var(--serif); color: var(--accent); font-variant-numeric: tabular-nums; }
+.chron-pursuits { border-top: 1px solid var(--accent-line); background: color-mix(in srgb, var(--panel) 53%, transparent); }
+.chron-pursuits summary { flex-wrap: wrap; padding: 13px 32px; color: var(--accent); font-size: 13px; }
+.chron-pursuits summary span { font-size: 12px; color: var(--muted); }
+.chron-pursuits progress { min-width: 48px; max-width: 160px; height: 7px; flex: 1; accent-color: var(--accent); }
+.chron-pursuits .chron-pursuit { border-top: 1px solid var(--accent-line); margin: 0 32px; padding: 12px 0; }
+.chron-pursuits p { margin: 4px 0; white-space: pre-wrap; }
+.chron-filters { margin: 18px auto 24px; font-size: 13px; }
+.chron-filters [role="group"] { justify-content: flex-start; gap: 6px; }
+.chron-filters button { border-radius: 30px; padding: 7px 14px; box-shadow: none; background: var(--panel); }
+.chron-filters button[aria-pressed="true"] { background: var(--accent-fill); color: var(--on-accent); border-color: var(--accent-fill); }
+.chron-section h2 { font: 600 20px/1.5 var(--serif); }
+.chron-section h2 span { color: var(--muted); margin-left: 8px; font: 400 12px var(--sans); }
+.chron-hours { display: grid; grid-template-columns: repeat(24, minmax(0, 1fr)); gap: 4px; margin: 8px auto 20px; }
+.chron-hours button {
+  height: 48px;
+  padding: 0;
+  background: transparent;
+  border: 0;
+  border-radius: 4px;
+  box-shadow: none;
+  flex-direction: column;
+  align-items: start;
+  justify-content: end;
+}
+.chron-hours button:disabled { opacity: 1; }
+.chron-hours i { width: 100%; border-radius: 4px; background: var(--accent-art); }
+.chron-hours button:disabled i { background: var(--line-strong); }
+.chron-hours button:hover i, .chron-hours button:focus-visible i { background: var(--accent); }
+.chron-hours span { display: block; height: 16px; white-space: nowrap; pointer-events: none; font: 11px/16px var(--mono); color: var(--muted); }
+.chron-timeline { list-style: none; margin: 0; padding: 0; }
+.chron-entry {
+  --marker: var(--accent);
+  --stamp: 58px;
+  --pin: 32px;
+  --gap: 16px;
+  display: grid;
+  grid-template-columns: var(--stamp) var(--pin) minmax(0, 1fr);
+  gap: var(--gap);
+  padding-bottom: 16px;
+  position: relative;
+  scroll-margin-top: 90px;
+}
+.chron-entry:focus { outline: none; }
+.chron-entry:focus article { outline: 2px solid var(--accent); outline-offset: 3px; }
+.chron-rest { --marker: var(--warn); }
+.chron-online { --marker: var(--info); }
+.chron-social { --marker: var(--muted); }
+.chron-drawing { --marker: color-mix(in srgb, #e57959, var(--text) 37%); }
+.chron-pursuit, .chron-life_wake { --marker: color-mix(in srgb, #289566, var(--text) 32%); }
+.chron-growth, .chron-diary { --marker: color-mix(in srgb, #9161cf, var(--text) 34%); }
+.chron-entry:not(:last-child)::after {
+  content: "";
+  position: absolute;
+  left: calc(var(--stamp) + var(--gap) + var(--pin) / 2);
+  top: calc(12px + var(--pin));
+  bottom: -12px;
+  border-left: 1px solid var(--line-strong);
+}
+.chron-entry time { color: var(--muted); text-align: right; font: 13px/1.55 var(--mono); margin-top: 18px; }
+.chron-entry time span { display: block; font-size: 11px; }
+.chron-marker {
+  display: grid;
+  place-items: center;
+  margin-top: 12px;
+  height: var(--pin);
+  border-radius: 50%;
+  color: var(--marker);
+  border: 1px solid color-mix(in srgb, var(--marker) 38%, var(--line));
+  background: color-mix(in srgb, var(--marker) 9%, var(--panel));
+}
+.chron-entry article {
+  min-width: 0;
+  padding: 16px 22px 18px;
+  background: var(--panel);
+  box-shadow: var(--shadow-card);
+  border-radius: var(--radius);
+  border: 1px solid var(--line);
+}
+.chron-entry.is-fiction article { border: 1.5px dashed color-mix(in srgb, var(--warn) 70%, var(--line)); }
+.chron-entry article > header { color: var(--marker); font-size: 12px; margin-bottom: 6px; }
+.chron-origin { font: 400 11px var(--sans); color: var(--muted); }
+.chron-entry h3 { font: 600 18px/1.5 var(--serif); margin: 0; }
+.chron-entry h3 span { margin-left: 5px; font-family: var(--sans); }
+.chron-entry p { margin: 6px 0 0; color: var(--muted); }
+.chron-entry p.chron-prose { white-space: pre-wrap; line-height: 1.85; max-width: 75ch; color: var(--text); }
+.chron-diary p.chron-prose { font-family: var(--serif); font-size: 16px; }
+.chron-entry .row, .chron-entry button.link.small { margin-top: 9px; }
+.chron-entry .badge { white-space: normal; overflow-wrap: anywhere; }
+.chron-more { margin-top: 10px; font-size: 13px; }
+.chron-more summary { color: var(--accent); cursor: pointer; }
+.chron-more blockquote, .chron-before { border-left: 2px solid var(--line-strong); padding: 4px 14px; margin: 10px 0 0; color: var(--muted); }
+.chron-art { margin: 4px 0 0; display: grid; align-items: center; grid-template-columns: minmax(130px, 38%) minmax(0, 1fr); gap: 24px; }
+.chron-art img { display: block; width: 100%; object-fit: contain; max-height: 370px; border-radius: var(--radius-sm); }
+.chron-export { display: grid; gap: 16px; }
+.chron-export p { margin: 0; }
+.chron-export fieldset { display: flex; flex-wrap: wrap; gap: 10px; margin: 0; border: 0; padding: 0; }
+.chron-export legend { margin-bottom: 8px; font-weight: 600; }
+.chron-export fieldset label { display: flex; gap: 8px; align-items: start; padding: 14px; flex: 1 1 168px; border: 1px solid var(--line); border-radius: var(--radius-sm); cursor: pointer; }
+.chron-export fieldset label:has(:checked) { border-color: var(--accent); background: var(--accent-soft); }
+.chron-export input[type="radio"] { width: auto; accent-color: var(--accent); margin: 5px 0 0; }
+.chron-export small { display: block; color: var(--muted); }
+.chron-export .note .ui-icon { vertical-align: middle; color: var(--accent); }
+@media (max-width: 980px) {
+  .chron-cover { grid-template-columns: minmax(0, 1fr); position: relative; padding: 20px; }
+  .chron-garden { position: absolute; top: 10px; right: 12px; width: 112px; }
+  .chron-cover h1, .chron-cover .eyebrow, .chron-cover p { max-width: calc(100% - 105px); }
+  .chron-stats { gap: 10px 20px; }
+  .chron-pursuits summary { padding: 12px 20px; }
+  .chron-pursuits .chron-pursuit { margin-inline: 20px; }
+  .chron-entry { --stamp: 46px; --pin: 26px; --gap: 10px; }
+  .chron-entry time { margin-top: 15px; }
+  .chron-art { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+  .chron-art img { max-width: 480px; }
+}
+@media (max-width: 550px) {
+  .chron-nav { width: 100%; gap: 1px; }
+  .chron-nav .icon { padding-inline: 5px; }
+  .chron-nav .chron-today, .chron-picker summary { padding-inline: 7px; gap: 6px; }
+  .chron-toolbar > .primary { width: 100%; }
+  .chron-stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+  .chron-stats dd { font-size: 21px; }
+  .chron-filters button { padding: 6px 11px; font-size: 12px; }
+  .chron-hours { gap: 2px; }
+  .chron-hours span { font-size: 9px; }
+  .chron-entry { --stamp: 37px; --pin: 21px; --gap: 6px; padding-bottom: 12px; }
+  .chron-entry article { padding: 12px; }
+  .chron-entry time { font-size: 11px; }
+  .chron-entry h3 { font-size: 16px; }
+  .chron-marker .ui-icon { width: 13px; height: 13px; }
+  .chron-origin { font-size: 10px; }
+}
+@media (max-width: 360px) {
+  .chron-picker summary .ui-icon { display: none; }
+  .chron-nav .chron-today, .chron-picker summary { padding-inline: 5px; }
+  .chron-cover, .chron-pursuits summary { padding-inline: 14px; }
+  .chron-filters [role="group"] { width: 100%; display: grid; grid-template-columns: repeat(2, 1fr); }
+}

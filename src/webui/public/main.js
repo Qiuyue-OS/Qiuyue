@@ -6,6 +6,7 @@ import { setIdentityName } from './feed-model.js';
 import { Icon } from './icons.js';
 import { OnboardingWizard } from './onboarding-wizard.js';
 import { Overview } from './pages/overview.js';
+import { ChroniclePage } from './pages/chronicle.js';
 import { MemoriesPage } from './pages/memories.js';
 import { GalleryPage } from './pages/gallery.js';
 import { PersonaPage } from './pages/persona.js';
@@ -20,6 +21,7 @@ const navGroups = () => [
     label: t('LIFE & OBSERVATION', '日常与观察'),
     items: [
       ['overview', t('Overview & live', '总览与动态'), Overview],
+      ['chronicle', t('Life Chronicle', '她的一天'), ChroniclePage],
       ['memories', t('Memories & people', '记忆与人物'), MemoriesPage],
       ['gallery', t('Gallery', '作品画廊'), GalleryPage],
     ],

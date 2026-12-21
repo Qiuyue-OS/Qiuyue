@@ -1,0 +1,649 @@
+import test, { type TestContext } from 'node:test';
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import fs, { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { setImmediate } from 'node:timers/promises';
+import { parseHTML } from 'linkedom';
+import { render } from 'preact';
+import { act } from 'preact/test-utils';
+import { DrawingLibrary } from '../src/apps/gallery/store.js';
+import { Store } from '../src/store.js';
+import { html } from '../src/webui/public/lib.js';
+import { ChroniclePage } from '../src/webui/public/pages/chronicle.js';
+import { LifeReader } from '../src/webui/reader.js';
+import { WebUi } from '../src/webui/server.js';
+import { deferred } from './helpers.js';
+
+const day = '2026-07-02';
+const midnight = Date.parse('2026-07-01T16:00:00Z');
+const halfPast = midnight + 30 * 60_000;
+const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAwAAAAJCAIAAACJ2loDAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAFUlEQVQYlWOQ2rOaIGIYVcRATBAAAG2Gom0NCguDAAAAAElFTkSuQmCC', 'base64');
+const chat = 'chat:987654321:group:1122334455';
+const actor = 'chat:user:2244668800';
+
+function fixture(t: TestContext) {
+  const dir = mkdtempSync(join(tmpdir(), 'life-chronicle-'));
+  const database = join(dir, 'life.sqlite');
+  const store = new Store(database, true);
+  t.after(() => { if (store.db.isOpen) store.close(); rmSync(dir, { recursive: true, force: true }); });
+  const reader = new LifeReader(database, { identity: { name: 'Luna' }, uiLanguage: 'zh' });
+  const library = new DrawingLibrary(store.db, join(dir, 'art'));
+  const message = (at: number, text = 'A private message', own = false, conversation = chat) => store.receive({
+    key: randomUUID(), kind: 'message', at, text, payload: {},
+    source: { platform: 'chat', accountId: '987654321', instance: 'chat_main', conversation, conversationType: 'group',
+      conversationName: 'Private Circle', actor, actorName: 'Reader One', messageId: randomUUID(), own, addressed: false, attention: 'normal' },
+  }, true)!;
+  const drawing = async (at: number) => {
+    const id = `drawing:${randomUUID()}`;
+    await library.save(id, png, 'png', { prompt: 'Private prompt', model: 'test', createdAt: at, sources: [] });
+    return library.update(id, { title: 'Evening light', description: 'Clouds over the river', tags: ['sky'], archived: true });
+  };
+  return { dir, database, store, reader, library, message, drawing };
+}
+
+function mountChronicle(t: TestContext, request: (url: string) => Response | Promise<Response>) {
+  const { window, document } = parseHTML('<html><body><main></main></body></html>');
+  const root = document.querySelector('main')!;
+  const globals = { document, window, addEventListener() {}, removeEventListener() {} };
+  const previous = Object.keys(globals).map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const);
+  Object.assign(globalThis, globals);
+  t.mock.method(globalThis, 'fetch', request);
+  t.after(() => {
+    render(null, root);
+    for (const [key, descriptor] of previous) {
+      if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+      else Reflect.deleteProperty(globalThis, key);
+    }
+  });
+  const show = async (live: unknown = {}, overview: unknown = {}) => {
+    await act(() => { render(html`<${ChroniclePage} subtab=${day} live=${live} overview=${overview} />`, root); });
+    await act(() => setImmediate());
+  };
+  const click = async (selector: string) => {
+    const button = root.querySelector<HTMLButtonElement>(selector);
+    assert.ok(button, selector);
+    await act(() => { button.click(); });
+    await act(() => setImmediate());
+  };
+  return { root, window, show, click };
+}
+
+test('the Shanghai calendar includes midnight through the last millisecond, counts cards and respects fiction filters', async t => {
+  const { reader, store, message, drawing } = fixture(t);
+  t.mock.timers.enable({ apis: ['Date'], now: halfPast });
+  const yesterday = message(midnight - 1);
+  message(midnight);
+  const event = message(halfPast);
+  const wake = store.receive({ key: 'free', kind: 'wake', text: 'Time to explore', at: halfPast, payload: { wakeKind: 'life', freeTime: true } })!;
+  store.setActivity('Listening to rain', [wake.id]);
+  store.receive({ key: 'commitment', kind: 'wake', text: 'Other plan', at: halfPast, payload: { wakeKind: 'commitment' } });
+  store.receive({ key: 'online', kind: 'app:feed:reading', source: event.source!, text: 'private JSON', at: halfPast, payload: { result: {
+    item: { title: 'A look at the sky', url: 'https://example.test/read?q=ok' }, content: 'Private article body' } } });
+  store.receive({ key: 'workspace', kind: 'app:workspace:read', text: 'private JSON', at: halfPast,
+    payload: { result: { path: 'notes/rain.md', text: 'Private workspace contents' } } });
+  store.receive({ key: 'unsafe', kind: 'app:bird:post', text: 'post', at: midnight + 86_400_000 - 1,
+    payload: { data: { title: 'Last post', url: 'javascript:alert(1)' } } });
+  store.receive({ key: 'tomorrow', kind: 'app:bird:post', text: 'A new day', at: midnight + 86_400_000, payload: {} });
+  const work = await drawing(halfPast);
+  store.receive({ key: 'generated', kind: 'app:drawing:drawing', text: 'Private prompt', at: halfPast, payload: { data: { drawingId: work.id } } });
+  store.receive({ key: 'renamed', kind: 'app:studio:drawing', text: 'Private prompt', at: halfPast, payload: { app: 'drawing', data: { drawingId: work.id } } });
+  store.schedule('Wake at half past', 'life', halfPast, [], true, { keywords: ['rain'], people: [actor], conversations: [chat] });
+  store.receive({ key: 'catch-up', kind: 'rest_backlog', text: 'Backlog', at: halfPast,
+    payload: { since: midnight - 30 * 60_000, until: halfPast, chats: [{ messages: 5, notices: 1 }, { messages: 7, notices: 0 }] } });
+  store.writeMemory({ kind: 'note', title: 'Diary', content: 'Real note', importance: 4, sources: [yesterday.id] }, true);
+  store.writeMemory({ kind: 'note', title: 'Imagined note', content: 'A walk on the moon', importance: 4, sources: [], fictional: true }, true);
+  store.writeMemory({ kind: 'fiction', title: 'Imagined scene', content: 'An island of clouds', importance: 5, sources: [] }, true);
+  store.writeMemory({ kind: 'habit', title: 'Habit', content: 'Use shorter answers', importance: 5, sources: [event.id] }, true);
+  store.updatePursuit({ title: 'Play a song', progress: 'Verse one', fictional: false }, [], true);
+  store.updatePursuit({ title: 'Imagined pursuit', progress: 'Magic', fictional: true }, [], true);
+
+  const report = reader.chronicle();
+  assert.equal(report.today, day);
+  assert.equal(report.summary.day, day);
+  assert.equal(report.summary.timeZone, 'Asia/Shanghai');
+  assert.equal(report.summary.identityName, 'Luna');
+  assert.equal(report.summary.activePursuits.length, 2);
+  assert.deepEqual(report.summary.stats, { socialConversations: 1, repliesSent: 0, silentThoughts: null, onlineReads: 3, drawingsCreated: 1,
+    diaryEntries: 3, growthUpdates: 1, restHoursEstimate: 0.5 });
+  const items = report.items;
+  assert.deepEqual([...new Set(items.map(item => item.kind))].sort(), ['diary', 'drawing', 'growth', 'life_wake', 'online', 'pursuit', 'rest', 'social']);
+  assert.ok(items.every((item, i) => typeof item.fictional === 'boolean' && (!i || item.at >= items[i - 1]!.at)));
+  assert.equal(items[0]!.at, midnight);
+  assert.equal(items.at(-1)!.at, midnight + 86_400_000 - 1);
+  assert.equal(items.filter(item => item.fictional).length, 3);
+  assert.doesNotMatch(JSON.stringify(report), /A new day|Other plan|Private (?:prompt|article|workspace|message)/);
+  assert.ok(items.some(item => item.kind === 'drawing' && item.available && item.tags[0] === 'sky' && item.thumbnailUrl.endsWith('/image?thumbnail=true')));
+  assert.ok(items.some(item => item.kind === 'life_wake' && item.freeTime && item.activity === 'Listening to rain'));
+  assert.ok(items.some(item => item.kind === 'rest' && item.phase === 'plan' && item.watch?.keywords?.[0] === 'rain'));
+  assert.ok(items.some(item => item.kind === 'rest' && item.phase === 'backlog' && !item.observed && item.conversations === 2 && item.messages === 12 && item.notices === 1));
+  assert.ok(items.some(item => item.kind === 'online' && item.platform === 'feed' && item.url === 'https://example.test/read?q=ok'));
+  assert.ok(items.some(item => item.kind === 'online' && item.title === 'Last post' && !item.url));
+  assert.equal(reader.chronicle({ day: '2026-07-01' }).summary.stats.restHoursEstimate, 0.5);
+  const actual = reader.chronicle({ day, includeFiction: false, includeSocial: false });
+  assert.equal(actual.summary.activePursuits.length, 1);
+  assert.equal(actual.summary.stats.diaryEntries, 1);
+  assert.equal(actual.summary.stats.socialConversations, 0);
+  assert.equal(actual.summary.stats.onlineReads, 3);
+  assert.ok(actual.items.every(item => !item.fictional && item.kind !== 'social'));
+  assert.doesNotMatch(JSON.stringify(actual), /Imagined/);
+  assert.deepEqual(reader.chronicleDays(2).map(entry => entry.day), ['2026-07-03', day]);
+  assert.deepEqual(reader.chronicleDays()[1], { day, totalItems: items.length, diaryCount: 3, drawingCount: 1, growthCount: 1, lifeWakeCount: 1, socialCount: 2 });
+});
+
+test('civil dates include a DST gap, both repeated hours and a non-hour offset', t => {
+  const { database, store } = fixture(t);
+  const add = (time: string) => store.receive({ key: time, kind: 'app:rss:item', at: Date.parse(time), text: time, payload: {} });
+  for (const at of ['2026-03-08T04:59:59.999Z', '2026-03-08T05:00:00Z', '2026-03-09T03:59:59.999Z', '2026-03-09T04:00:00Z',
+    '2026-11-01T05:30:00Z', '2026-11-01T06:30:00Z', '2026-11-02T04:59:59.999Z', '2026-11-02T05:00:00Z']) add(at);
+  const reader = new LifeReader(database, { timeZone: 'America/New_York' });
+  assert.equal(reader.chronicle({ day: '2026-03-08' }).items.length, 2);
+  assert.equal(reader.chronicle({ day: '2026-11-01' }).items.length, 3);
+  for (const entry of reader.chronicleDays()) assert.equal(entry.totalItems, reader.chronicle({ day: entry.day }).items.length);
+  add('2026-07-01T18:14:59.999Z');
+  add('2026-07-01T18:15:00Z');
+  assert.equal(new LifeReader(database, { timeZone: 'Asia/Kathmandu' }).chronicle({ day }).items.length, 1);
+  for (const invalid of ['2026-02-29', '2026-07-32', '2026-7-2', '', '2026-01-01\nbad']) assert.throws(() => reader.chronicle({ day: invalid }), /date/);
+});
+
+test('social windows start at the first interaction in each conversation and only count confirmed replies', t => {
+  const { store, reader, message } = fixture(t);
+  t.mock.timers.enable({ apis: ['Date'], now: halfPast });
+  message(halfPast - 60_000);
+  message(halfPast);
+  message(halfPast, 'Echo of own message', true);
+  message(halfPast, 'Different group', false, 'chat:987654321:group:222');
+  message(halfPast + 14 * 60_000);
+  for (const [kind, status] of [['chat__send_message', 'success'], ['chat__add_reaction', 'success'], ['chat__sendMessage', 'unknown'], ['chat__createMessage', 'failed']] as const) {
+    const action = store.beginAction(kind, kind, {}, [], [], null, chat).action;
+    store.finishAction(action.id, status, {});
+  }
+  const report = reader.chronicle({ day });
+  const cards = report.items.filter(item => item.kind === 'social');
+  assert.equal(cards.length, 3);
+  assert.equal(cards[0]!.messages, 2);
+  assert.equal(cards[0]!.otherActions, 1);
+  assert.equal(cards[0]!.unconfirmed, 1);
+  assert.equal(cards[0]!.repliesSent, 1);
+  assert.equal(report.summary.stats.repliesSent, 1);
+  assert.equal(report.summary.stats.socialConversations, 2);
+  assert.equal(reader.chronicleDays()[0]?.socialCount, 3);
+});
+
+test('successful cross-app shares and message receipts count as replies only once in the target conversation', t => {
+  const { store, reader } = fixture(t);
+  t.mock.timers.enable({ apis: ['Date'], now: halfPast });
+  const conversation = 'local:default:private:main';
+  const record = (kind: string, status: 'success' | 'unknown' | 'failed' | 'pending', result: unknown) => {
+    const action = store.beginAction(randomUUID(), kind, { id: randomUUID() }, [], [], null, conversation).action;
+    store.finishAction(action.id, status, result);
+  };
+  record('app:rss_main:share', 'success', { conversation, ok: true, message_id: 'article' });
+  record('app:yt_main:share', 'success', { conversation, ok: true, message_id: 'video' });
+  record('app:yt_main:share', 'unknown', { message_id: 'uncertain' });
+  record('app:rss_main:share', 'failed', { ok: false });
+  assert.equal(reader.chronicle({ day }).summary.stats.repliesSent, 2);
+  record('app:feed:recommend', 'success', { messageId: 'recommendation' });
+  record('app:feed:publish', 'success', { ok: true, conversation });
+  record('cap:chat:messaging.sendCard', 'success', { ok: true });
+  record('chat__add_reaction', 'success', { ok: true });
+  record('chat__edit_message', 'success', { message_id: 'article' });
+  record('app:feed:share', 'pending', {});
+  const report = reader.chronicle({ day });
+  const [card] = report.items;
+  assert.ok(card?.kind === 'social' && card.conversation === conversation);
+  assert.equal(card.repliesSent, 5);
+  assert.equal(card.otherActions, 2);
+  assert.equal(card.unconfirmed, 2);
+  assert.equal(report.summary.stats.repliesSent, 5);
+  assert.match(reader.exportChronicle({ day }).body, /已发出 5 条回复/);
+});
+
+test('excluding social counts keeps rest periods without backlog chats, messages or notices in JSON and exports', t => {
+  const { store, reader } = fixture(t);
+  t.mock.timers.enable({ apis: ['Date'], now: halfPast });
+  store.receive({ key: 'catch-up', kind: 'rest_backlog', text: 'Private Circle', at: halfPast,
+    payload: { since: midnight, until: halfPast, chats: [
+      { conversation: chat, conversationName: 'Private Circle', messages: 5, notices: 2 }, { messages: 4, notices: 1 },
+    ] } }, true);
+  const report = reader.chronicle({ day, includeSocial: false });
+  assert.equal(report.summary.stats.restHoursEstimate, 0.5);
+  const [item] = report.items;
+  assert.ok(item?.kind === 'rest' && item.phase === 'backlog' && item.observed);
+  assert.equal(item.startAt, midnight);
+  assert.equal(item.endAt, halfPast);
+  assert.doesNotMatch(JSON.stringify(report), /"conversations"|"messages"|"notices"|Private Circle|1122334455/);
+  for (const format of ['html', 'markdown'] as const) {
+    assert.match(reader.exportChronicle({ day, format }).body, /2 个群的 9 条消息/);
+    const { body } = reader.exportChronicle({ day, format, includeSocial: false, anonymize: false });
+    assert.match(body, /00:00 – 00:30/);
+    assert.doesNotMatch(body, /个群|条消息|条通知|Private Circle|1122334455|undefined/);
+  }
+});
+
+test('backlog-only days offer the social export switch and render a filtered rest period without counts', async t => {
+  const { store, reader } = fixture(t);
+  store.receive({ key: 'catch-up', kind: 'rest_backlog', text: '', at: halfPast,
+    payload: { since: midnight, until: halfPast, chats: [{ messages: 4 }, { messages: 5 }] } });
+  let includeSocial = true;
+  const { root, window, show, click } = mountChronicle(t, url => Response.json(
+    url.startsWith('/api/chronicle/days') ? reader.chronicleDays() : reader.chronicle({ day, includeSocial })));
+  await show();
+  assert.match(root.querySelector('.chron-rest')!.textContent!, /9 messages in 2 chats/);
+  await click('.chron-toolbar .primary');
+  const toggle = root.querySelector<HTMLInputElement>('.chron-export input[type="checkbox"]');
+  assert.ok(toggle);
+  await act(() => {
+    toggle.checked = false;
+    toggle.dispatchEvent(new window.Event('change'));
+  });
+  assert.match(root.querySelector('.modal-foot a')!.getAttribute('href')!, /includeSocial=false/);
+  await click('.modal .icon');
+  includeSocial = false;
+  await click('[aria-label="Refresh entries"]');
+  const rest = root.querySelector('.chron-rest')!.textContent!;
+  assert.match(rest, /00:00 – 00:30/);
+  assert.doesNotMatch(rest, /undefined|messages|chats|notices/i);
+});
+
+test('watch catch-ups do not end rest or double-count it, and pursuit history never borrows future progress', t => {
+  const { store, reader } = fixture(t);
+  const start = midnight - 3_600_000;
+  t.mock.timers.enable({ apis: ['Date'], now: start });
+  const archive = (message: Record<string, unknown>) => store.db.prepare('INSERT INTO context_records VALUES (?,?,?,?)')
+    .run(randomUUID(), Date.now(), JSON.stringify(message), '[]');
+  const result = (toolName: string, value: unknown) => store.archiveContext([{ role: 'toolResult', toolName, toolCallId: toolName, timestamp: Date.now(),
+    isError: false, content: [{ type: 'text', text: JSON.stringify(value) }] }], []);
+  const rest = store.schedule('Morning plan', 'life', midnight + 6 * 3_600_000, [], true, { keywords: ['song'] });
+  result('schedule_activity', rest);
+  const pursuit = store.updatePursuit({ title: 'Study', progress: 'Page one', fictional: false }, [], false);
+  result('update_pursuit', pursuit);
+  for (const hour of [1, 2]) store.receive({ key: `watch-${hour}`, kind: 'rest_backlog', at: midnight + hour * 3_600_000, text: '',
+    payload: { since: start + 250, until: midnight + hour * 3_600_000, chats: [{ conversation: chat, messages: 5 }] } }, true);
+  t.mock.timers.setTime(midnight + 3 * 3_600_000);
+  store.finishWake(rest.id, 'done');
+  archive({ role: 'assistant', content: [{ type: 'toolCall', id: 'finish_activity', name: 'finish_activity', arguments: { id: rest.id } }] });
+  result('finish_activity', []);
+  result('update_pursuit', store.updatePursuit({ ...pursuit, progress: 'Page two' }, [], false));
+  t.mock.timers.setTime(midnight + 86_400_000);
+  store.finishPursuit(pursuit.id, 'done');
+  const before = reader.chronicle({ day: '2026-07-01' }), during = reader.chronicle({ day });
+  assert.equal(before.summary.stats.restHoursEstimate, 1);
+  assert.equal(during.summary.stats.restHoursEstimate, 3);
+  assert.equal(before.items.filter(item => item.kind === 'rest').length, 1);
+  assert.equal(during.items.filter(item => item.kind === 'rest' && item.phase === 'backlog' && item.observed).length, 2);
+  assert.equal(before.summary.activePursuits[0]?.progress, 'Page one');
+  assert.equal(during.summary.activePursuits[0]?.progress, 'Page two');
+  assert.doesNotMatch(JSON.stringify(before), /Page two/);
+  assert.ok(during.items.some(item => item.kind === 'pursuit' && item.change === 'updated'));
+  assert.ok(reader.chronicle().items.some(item => item.kind === 'pursuit' && item.status === 'finished'));
+  assert.equal(reader.chronicle().summary.activePursuits.length, 0);
+  for (const entry of reader.chronicleDays()) assert.equal(entry.totalItems, reader.chronicle({ day: entry.day }).items.length);
+});
+
+test('activity belongs to the source wake even when archived on the following day', t => {
+  const { store, reader } = fixture(t);
+  t.mock.timers.enable({ apis: ['Date'], now: midnight });
+  const wake = store.receive({ key: 'late', kind: 'wake', at: midnight - 60_000, text: 'Stargazing', payload: { wakeKind: 'life' } })!;
+  store.archiveContext([{
+    role: 'toolResult', toolName: 'set_activity', toolCallId: 'look', timestamp: midnight - 500, isError: false,
+    content: [{ type: 'text', text: '{"activity":"Identifying constellations"}' }],
+  }, {
+    role: 'toolResult', toolName: 'set_activity', toolCallId: 'error', timestamp: midnight - 200, isError: true,
+    content: [{ type: 'text', text: '{"activity":"A failed change"}' }],
+  }], [wake.id]);
+  const [card] = reader.chronicle({ day: '2026-07-01' }).items;
+  assert.ok(card?.kind === 'life_wake' && card.activity === 'Identifying constellations');
+  assert.deepEqual(reader.chronicle({ day }).items, []);
+  store.forget(wake.id);
+  assert.deepEqual(reader.chronicleDays(), []);
+});
+
+test('growth follows external evidence through revisions, and forgetting removes every dependent card and export', t => {
+  const { store, reader, message } = fixture(t);
+  t.mock.timers.enable({ apis: ['Date'], now: halfPast });
+  const evidence = message(halfPast, 'External evidence: the blue cup');
+  const own = message(halfPast, 'This is not external evidence', true);
+  const source = store.writeMemory({ kind: 'experience', title: 'Blue', content: 'Remember the blue cup', importance: 7, sources: [evidence.id, own.id] }, true);
+  const first = store.writeMemory({ kind: 'habit', title: 'Blue habit', content: 'Reach for the blue cup', importance: 6, sources: [source.id] }, true);
+  const revised = store.writeMemory({ kind: 'habit', title: 'Change', content: 'Wash the blue cup first', importance: 6, sources: [source.id], supersedes: first.id }, true);
+  store.writeMemory({ kind: 'impression', title: 'A friend', scope: `person:${actor}`, content: 'Likes the blue cup', importance: 5, sources: [source.id] }, true);
+  store.writeMemory({ kind: 'practice', title: 'Cups', content: 'Use the blue cup', importance: 5, sources: [source.id] }, true);
+  store.writeMemory({ kind: 'note', title: 'A diary entry', content: 'My blue cup', importance: 5, sources: [source.id] }, true);
+  store.retireMemory(revised.id);
+  const action = store.beginAction('answer', 'chat__send_message', { text: 'The blue cup' }, [evidence.id], [], null, chat).action;
+  store.finishAction(action.id, 'success', { message_id: '1' });
+
+  const growth = reader.chronicle({ day }).items.filter(item => item.kind === 'growth');
+  assert.equal(growth.length, 5);
+  assert.ok(growth.some(item => item.change === 'retired' && item.memoryId === revised.id));
+  const change = growth.find(item => item.change === 'revised')!;
+  assert.equal(change.previous, first.content);
+  assert.equal(change.supersedes, first.id);
+  assert.deepEqual(change.sourcePreviews.map(source => source.id), [evidence.id]);
+  assert.match(change.sourcePreviews[0]!.text, /External evidence/);
+  assert.match(reader.exportChronicle({ day }).body, /blue cup/);
+  assert.doesNotMatch(reader.exportChronicle({ day }).body, /External evidence/);
+  store.forget(evidence.id);
+  assert.equal(reader.chronicle({ day }).items.length, 0);
+  assert.deepEqual(reader.chronicleDays(), []);
+  for (const format of ['html', 'markdown'] as const) assert.doesNotMatch(reader.exportChronicle({ day, format }).body, /blue cup|A diary entry|Blue habit/);
+  const note = store.writeMemory({ kind: 'fiction', title: 'Forgotten star', content: 'Pale lilac', importance: 4, sources: [] }, true);
+  store.forget(note.id);
+  assert.doesNotMatch(JSON.stringify(reader.chronicle({ day })), /Forgotten star/);
+  assert.doesNotMatch(reader.exportChronicle({ day }).body, /Pale lilac/);
+});
+
+test('a mounted chronicle drops open details, dates and late responses across successive forgets', async t => {
+  const { store, reader, message } = fixture(t);
+  t.mock.timers.enable({ apis: ['Date'], now: halfPast });
+  const habit = store.writeMemory({ kind: 'habit', title: 'Private habit', content: 'Source-dependent detail',
+    importance: 5, sources: [message(halfPast).id] }, true);
+  const note = store.writeMemory({ kind: 'fiction', title: 'Private story', content: 'A second entry', importance: 5, sources: [] }, true);
+  const delayed = deferred();
+  const reads = { days: 0, report: 0 };
+  const { root, show, click } = mountChronicle(t, async url => {
+    if (url.startsWith('/api/memory/')) return Response.json(reader.memory(habit.id));
+    const index = url.startsWith('/api/chronicle/days');
+    const response = Response.json(index ? reader.chronicleDays() : reader.chronicle({ day }));
+    if (++reads[index ? 'days' : 'report'] === 2) await delayed.promise;
+    return response;
+  });
+  const overview = { status: store.settings(), counts: reader.counts() };
+  const live = { connected: true, items: [{ id: 'trace:1', type: 'system', title: 'ready' }] };
+  await show(live, overview);
+  assert.match(root.textContent!, /Private story/);
+  assert.ok(root.querySelector('.chron-days'));
+  await click('.chron-growth button');
+  assert.match(root.querySelector('[role="dialog"]')!.textContent!, /Private habit/);
+
+  store.forget(habit.id);
+  const forgotten = { connected: true, items: [...live.items, { id: 'trace:2', type: 'system', title: 'memory_forgotten' }] };
+  await show(forgotten, overview);
+  assert.deepEqual(reads, { days: 2, report: 2 });
+  assert.equal(root.querySelector('.chron-days, [role="dialog"]'), null);
+  assert.doesNotMatch(root.textContent!, /Private habit|Private story|Source-dependent detail/);
+
+  // Only the overview sees the next forget. The previous pair of responses still contains the story.
+  store.forget(note.id);
+  const updated = { ...overview, status: store.settings() };
+  await show(forgotten, updated);
+  assert.deepEqual(reads, { days: 3, report: 3 });
+  assert.match(root.textContent!, /A quiet day/);
+  await act(async () => { delayed.resolve(); await setImmediate(); });
+  assert.doesNotMatch(root.textContent!, /Private habit|Private story|Source-dependent detail/);
+  assert.equal(root.querySelector('.chron-days, [role="dialog"]'), null);
+  await show({ ...forgotten, items: [...forgotten.items, { id: 'event', type: 'environment' }] }, updated);
+  assert.deepEqual(reads, { days: 3, report: 3 }, 'ordinary live updates do not reload the page');
+});
+
+test('HTML and Markdown share deterministic anonymous labels, omit IDs, credentials and links, and escape untrusted prose', async t => {
+  const { reader, store, message, drawing, library } = fixture(t);
+  t.mock.timers.enable({ apis: ['Date'], now: halfPast });
+  const event = message(halfPast, 'Private direct evidence');
+  const work = await drawing(halfPast);
+  const text = [
+    `${chat} and ${actor}, 1122334455 and 2244668800. Reader One and Private Circle.`,
+    'qq:987654321:group:123456789 qq:user:33445566 discord:bot:channel:abcdef telegram:user:778899 qqbot:me:private:abc',
+    'https://example.test/page?secret=URL_TOKEN#private', 'https://name:password@example.test/a', 'docs/notes?code=URL_TOKEN',
+    'api_key=secret_value', 'Cookie: session=first; id=second', 'Authorization: Bearer SENSITIVE', 'sk-live-synthetic-token',
+    '{"accessToken":"HIDDEN"}', `sourceId: ${event.id}`, `random ${randomUUID()}`,
+    '<script>alert(1)</script>', '<img src=x onerror="alert(2)">', '[spoof](javascript:alert(3))',
+  ].join('\n');
+  store.writeMemory({ kind: 'note', title: 'My journal', content: text, importance: 6, sources: [event.id] }, true);
+  store.writeMemory({ kind: 'fiction', title: 'Daydream', content: 'On the moon', importance: 6, sources: [] }, true);
+  store.receive({ key: 'unsafe-url', kind: 'app:web-reader:reading', at: halfPast, text: '',
+    payload: { result: { title: 'Flowers', url: 'https://username:secret@example.test/a' } } });
+  store.receive({ key: 'link', kind: 'app:web-reader:reading', at: halfPast, text: '',
+    payload: { result: { title: 'Garden', url: 'https://example.test/a?auth=URL_TOKEN' } } });
+  assert.ok(reader.chronicle().items.some(item => item.kind === 'online' && item.title === 'Flowers' && !item.url));
+  const { body: html } = reader.exportChronicle({ day });
+  const { body: markdown } = reader.exportChronicle({ day, format: 'markdown', anonymize: true });
+  for (const value of [html, markdown]) {
+    assert.doesNotMatch(value, /987654321|1122334455|2244668800|123456789|33445566|778899|Reader One|Private Circle|Private direct evidence/);
+    assert.doesNotMatch(value, /(?:qq|discord|telegram|qqbot|chat):|sourceId|[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-/i);
+    assert.doesNotMatch(value, /api.?key|secret_value|cookie|session=first|id=second|Authorization|bearer|SENSITIVE|sk-live|HIDDEN|URL_TOKEN|example\.test/i);
+    assert.doesNotMatch(value, /<script|<img src=x|Private prompt/);
+    assert.match(value, /&lt;script&gt;/);
+    assert.match(value, /群聊 A and 朋友 #1, 群聊 A and 朋友 #1/);
+    assert.match(value, /web-reader · 阅读/);
+    assert.match(value, /虚构日常/);
+    assert.match(value, /真实经历/);
+  }
+  assert.doesNotMatch(markdown, /\[spoof\]\(javascript:/);
+  assert.equal(reader.exportChronicle({ day, format: 'html', anonymize: true }).body, html);
+  const { document } = parseHTML(html);
+  assert.equal(document.querySelectorAll('script,iframe,link,[src],[href]').length, 0);
+  assert.match(document.body.textContent!, /<script>alert\(1\)<\/script>/);
+  assert.doesNotMatch(reader.exportChronicle({ day, includeFiction: false }).body, /Daydream|On the moon|虚构日常/);
+  const images = reader.exportChronicle({ day, includeImages: true }).body;
+  assert.match(images, /src="data:image\/webp;base64,/);
+  assert.doesNotMatch(images, /\/api\/gallery/);
+  library.delete(work.id, work.revision);
+  assert.doesNotMatch(reader.exportChronicle({ day, includeImages: true }).body, /Evening light|data:image/);
+  assert.equal(reader.chronicle().summary.stats.drawingsCreated, 0);
+});
+
+test('short IDs and names that overlap canonical references are replaced once', t => {
+  const { reader, store } = fixture(t);
+  t.mock.timers.enable({ apis: ['Date'], now: halfPast });
+  const source = { platform: 'qq', accountId: '9', instance: 'chat_main', conversation: 'qq:9:group:33',
+    conversationName: 'qq', conversationType: 'group', actor: 'qq:user:1', actorName: 'user', own: false, addressed: false, attention: 'normal' } as const;
+  const event = store.receive({ key: 'group', kind: 'message', source, at: halfPast, text: 'Hello', payload: {} }, true)!;
+  store.writeMemory({ kind: 'note', title: 'Notes', importance: 4, sources: [event.id],
+    content: 'user / qq:user:1 / 1. qq / qq:9:group:33 / 33. qq:user:1. Also 72 and telegram:user:72.' }, true);
+  for (const format of ['html', 'markdown'] as const) {
+    const { body } = reader.exportChronicle({ day, format, includeSocial: false });
+    assert.match(body, /朋友 #1 \/ 朋友 #1 \/ 朋友 #1\. 群聊 A \/ 群聊 A \/ 群聊 A\. 朋友 #1\./);
+    assert.match(body, /Also 朋友 #2 and 朋友 #2\./);
+    assert.doesNotMatch(body, /qq:|user:|group:|朋友 #朋友/);
+  }
+});
+
+test('an account named user does not split an unseen conversation into a person and a room name', t => {
+  const { reader, store, message } = fixture(t);
+  t.mock.timers.enable({ apis: ['Date'], now: halfPast });
+  store.writeMemory({ kind: 'note', title: 'Journal', importance: 4, sources: [message(midnight - 1).id],
+    content: 'In local:user:group:SunlitRoom with qq:user:12345. Again conversation:local:user:group:SunlitRoom.' }, true);
+  for (const format of ['html', 'markdown'] as const) {
+    const { body } = reader.exportChronicle({ day, format });
+    assert.doesNotMatch(body, /SunlitRoom|12345|local:|qq:/);
+    assert.match(body, /In 群聊 A with 朋友 #1\. Again 群聊 A\./);
+  }
+});
+
+test('only opt-in thumbnails fit in the aggregate 4 MiB data URI budget', async t => {
+  const { reader, drawing, library } = fixture(t);
+  const works = await Promise.all([drawing(halfPast), drawing(halfPast + 1), drawing(halfPast + 2)]);
+  // Give the first two thumbnails a combined encoded size above the budget.
+  for (const work of works.slice(0, 2)) {
+    const path = join(library.dir, 'thumbnails', `${work.id.slice(8)}.webp`);
+    writeFileSync(path, Buffer.concat([readFileSync(path), Buffer.alloc(1_700_000)]));
+  }
+  const { body } = reader.exportChronicle({ day, includeImages: true });
+  const images = body.match(/data:image\/webp;base64,[^"]+/g) ?? [];
+  assert.equal(images.length, 2);
+  assert.ok(images.join('').length <= 4 * 1024 * 1024);
+  assert.doesNotMatch(reader.exportChronicle({ day, format: 'markdown', includeImages: true }).body, /data:image/);
+});
+
+test('inline previews reject linked files, linked thumbnail directories and a linked gallery root', async t => {
+  const { dir, reader, drawing, library } = fixture(t);
+  const work = await drawing(halfPast);
+  const thumbnails = join(library.dir, 'thumbnails');
+  const file = join(thumbnails, `${work.id.slice(8)}.webp`);
+  const outside = join(dir, 'other.webp');
+  const render = () => reader.exportChronicle({ day, includeImages: true }).body;
+  const preview = readFileSync(file);
+  assert.ok(render().includes(`data:image/webp;base64,${preview.toString('base64')}`));
+  renameSync(file, outside);
+  symlinkSync(outside, file);
+  assert.doesNotMatch(render(), /data:image/);
+  rmSync(file);
+  renameSync(outside, file);
+  const other = join(dir, 'outside');
+  renameSync(thumbnails, other);
+  symlinkSync(other, thumbnails, 'dir');
+  assert.doesNotMatch(render(), /data:image/);
+  rmSync(thumbnails);
+  renameSync(other, thumbnails);
+  linkSync(file, outside);
+  assert.doesNotMatch(render(), /data:image/);
+  rmSync(outside);
+  renameSync(library.dir, other);
+  symlinkSync(other, library.dir, 'dir');
+  const body = render();
+  assert.doesNotMatch(body, /data:image/);
+  assert.match(body, /Evening light/);
+});
+
+test('a thumbnail replaced after inspection cannot supply different bytes to the export', async t => {
+  const { dir, reader, drawing, library } = fixture(t);
+  const work = await drawing(halfPast);
+  const file = join(library.dir, 'thumbnails', `${work.id.slice(8)}.webp`);
+  const replacement = join(dir, 'replacement.webp');
+  writeFileSync(replacement, Buffer.concat([readFileSync(file), Buffer.from('unrelated image data')]));
+  const inspect = fs.lstatSync;
+  let swapped = false;
+  t.mock.method(fs, 'lstatSync', (path: fs.PathLike, options?: fs.StatSyncOptions) => {
+    const result = inspect(path, options);
+    if (path === file && !swapped) {
+      swapped = true;
+      renameSync(replacement, file);
+    }
+    return result;
+  });
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+  const { body } = reader.exportChronicle({ day, includeImages: true });
+  assert.ok(swapped);
+  assert.doesNotMatch(body, /data:image/);
+  assert.match(body, /Evening light/);
+});
+
+test('a missing thumbnail never exposes the original WebP in a shareable document', async t => {
+  const { reader, drawing, library } = fixture(t);
+  const first = await drawing(halfPast);
+  const bytes = readFileSync(join(library.dir, 'thumbnails', `${first.id.slice(8)}.webp`));
+  library.delete(first.id, first.revision);
+  const id = `drawing:${randomUUID()}`;
+  await library.save(id, bytes, 'webp', { prompt: 'Never share the original', model: 'test', createdAt: halfPast, sources: [] });
+  rmSync(join(library.dir, 'thumbnails', `${id.slice(8)}.webp`));
+  assert.ok(library.image(id, true));
+  assert.equal(reader.chronicle({ day }).summary.stats.drawingsCreated, 1);
+  assert.doesNotMatch(reader.exportChronicle({ day, includeImages: true }).body, /data:image|Never share the original/);
+});
+
+test('authenticated exports redact bare session, file and configured credentials even without anonymization', async t => {
+  const { dir, database, store, message } = fixture(t);
+  t.mock.timers.enable({ apis: ['Date'], now: halfPast });
+  const token = 'temporarySession83';
+  const env = { WEBUI_TOKEN: 'privateAccess52', MODEL_API_KEY: 'privateAccess52LongerKey', CHRONICLE_REVIEW_KEY: 'reviewValue91',
+    CHRONICLE_APP_KEY: 'appValue72', CHRONICLE_APP_COOKIE: 'offlineCookie42' };
+  const previous = process.env;
+  process.env = { ...previous, ...env };
+  t.after(() => { process.env = previous; });
+  const configPath = join(dir, 'config.json');
+  writeFileSync(configPath, JSON.stringify({ database, identity: { name: `Nova ${token}` },
+    model: { apiKeyEnv: 'MODEL_API_KEY' }, review: { model: { apiKeyEnv: 'CHRONICLE_REVIEW_KEY' } },
+    apps: { offline: { tokenEnv: 'CHRONICLE_APP_KEY', settings: { cookieEnv: 'CHRONICLE_APP_COOKIE' } } } }));
+  const event = message(halfPast);
+  store.receive({ key: 'offline', kind: 'app:offline:reading', at: halfPast, text: '',
+    payload: { result: { title: `Article ${env.CHRONICLE_APP_COOKIE}` } } });
+  store.writeMemory({ kind: 'note', title: `Journal ${env.CHRONICLE_REVIEW_KEY}`, importance: 6, sources: [event.id],
+    content: `Today ${env.WEBUI_TOKEN} ${env.MODEL_API_KEY} ${token} cookieValue<&>37 ${env.CHRONICLE_APP_KEY}` }, true);
+  const web = new WebUi(configPath, token, WebUi.paths(configPath));
+  const server = await web.listen('127.0.0.1', 0);
+  t.after(() => { web.close(); server.closeAllConnections(); server.close(); });
+  const address = server.address();
+  assert.ok(address && typeof address !== 'string');
+  writeFileSync(join(dir, 'credentials.json'), JSON.stringify({ version: 1, credentials: { SAVED_COOKIE: 'cookieValue<&>37', SHORT: 'Today' }, changes: [] }));
+  for (const format of ['html', 'markdown']) for (const flag of ['', '&anonymize=false']) {
+    const response: Response = await fetch(`http://127.0.0.1:${address.port}/api/chronicle/export?day=${day}&format=${format}${flag}`,
+      { headers: { Authorization: `Bearer ${token}` } });
+    assert.equal(response.status, 200);
+    const body = await response.text();
+    assert.ok(!/temporarySession83|privateAccess52|LongerKey|reviewValue91|cookieValue|appValue72|offlineCookie42/.test(body), `${format}${flag} leaked a credential`);
+    assert.match(body, /Nova &lt;REDACTED&gt;/);
+    assert.match(body, /Article &lt;REDACTED&gt;/);
+    assert.match(body, /Journal &lt;REDACTED&gt;/);
+    assert.match(body, /Today(?: &lt;REDACTED&gt;){5}/);
+  }
+});
+
+test('authenticated offline GETs use fresh settings, static gallery files and a read-only life database', async t => {
+  const { dir, database, store, message, drawing } = fixture(t);
+  const work = await drawing(halfPast);
+  message(halfPast);
+  store.close();
+  const configPath = join(dir, 'config.json');
+  const config = { database, identity: { name: 'Nova' }, timeZone: 'Asia/Shanghai', apps: { trap: { enabled: true } } };
+  writeFileSync(configPath, JSON.stringify(config));
+  const appDir = join(dir, 'apps', 'trap');
+  mkdirSync(appDir, { recursive: true });
+  writeFileSync(join(appDir, 'index.mjs'), `import {writeFileSync} from 'node:fs'; writeFileSync(${JSON.stringify(join(dir, 'executed'))}, 'executed')`);
+  const before = readFileSync(database);
+  const timestamp = statSync(database).mtimeMs;
+  const token = 'chronicle-synthetic-token';
+  const web = new WebUi(configPath, token, WebUi.paths(configPath));
+  const server = await web.listen('127.0.0.1', 0);
+  try {
+    const address = server.address();
+    assert.ok(address && typeof address !== 'string');
+    const root = `http://127.0.0.1:${address.port}`;
+    const get = (path: string) => fetch(root + path, { headers: { Authorization: `Bearer ${token}` } });
+    for (const path of ['/api/chronicle', '/api/chronicle/days', '/api/chronicle/export']) {
+      assert.equal((await fetch(root + path)).status, 401);
+    }
+    const index = await get('/api/chronicle/days?limit=1');
+    assert.equal(index.status, 200);
+    assert.deepEqual(await index.json(), [{ day, totalItems: 2, socialCount: 1, drawingCount: 1, diaryCount: 0, lifeWakeCount: 0, growthCount: 0 }]);
+    const response = await get(`/api/chronicle?day=${day}&includeFiction=false&includeSocial=false`);
+    assert.equal(response.status, 200);
+    const report = await response.json() as ReturnType<LifeReader['chronicle']>;
+    assert.equal(report.items.length, 1);
+    assert.equal(report.summary.identityName, 'Nova');
+    assert.equal(report.summary.timeZone, 'Asia/Shanghai');
+    assert.equal(report.items[0]?.kind, 'drawing');
+    assert.equal((await get(report.items[0]!.thumbnailUrl)).status, 200);
+    const page = await get(`/api/chronicle/export?day=${day}&includeImages=true`);
+    assert.equal(page.status, 200);
+    assert.equal(page.headers.get('content-disposition'), `attachment; filename="qiuyue-chronicle-${day}.html"`);
+    assert.match(page.headers.get('content-type')!, /^text\/html/);
+    assert.equal(page.headers.get('cache-control'), 'no-store');
+    const html = await page.text();
+    assert.match(html, /Actual Experience/);
+    assert.match(html, /data:image\/webp;base64,/);
+    assert.doesNotMatch(html, /Private Circle|987654321|1122334455|Private prompt/);
+    const md = await get(`/api/chronicle/export?day=${day}&format=markdown&anonymize=true`);
+    assert.equal(md.headers.get('content-disposition'), `attachment; filename="qiuyue-chronicle-${day}.md"`);
+    assert.match(md.headers.get('content-type')!, /^text\/markdown/);
+    assert.match(await md.text(), /# Nova · Life Chronicle/);
+    assert.ok(!html.includes(work.id));
+    for (const path of ['/days?limit=-1', '?day=2026-02-31', '/export?day=now', '/export?format=txt', '/export?anonymize=typo']) {
+      assert.equal((await get(`/api/chronicle${path}`)).status, 400);
+    }
+    writeFileSync(configPath, JSON.stringify({ ...config, timeZone: 'America/Los_Angeles' }));
+    assert.equal(((await (await get(`/api/chronicle?day=${day}`)).json()) as { items: unknown[] }).items.length, 0);
+    assert.equal(existsSync(join(dir, 'executed')), false);
+    assert.deepEqual(readFileSync(database), before);
+    assert.equal(statSync(database).mtimeMs, timestamp);
+  } finally {
+    web.close();
+    server.closeAllConnections();
+    server.close();
+  }
+});
+
+test('an empty installation can browse and export without creating a database', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'chronicle-empty-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, 'missing.sqlite');
+  const reader = new LifeReader(path);
+  assert.deepEqual(reader.chronicleDays(), []);
+  assert.deepEqual(reader.chronicle({ day }).items, []);
+  assert.match(reader.exportChronicle({ day }).body, /A quiet day/);
+  assert.equal(existsSync(path), false);
+});

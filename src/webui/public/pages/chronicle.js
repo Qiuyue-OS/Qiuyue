@@ -1,0 +1,375 @@
+import { api, Badge, EmptyState, html, Loading, Modal, t, Toggle, useAsync, useEffect, useMemo, useRef, useState } from '../lib.js';
+import { openExternalUrl } from '../desktop-bridge.js';
+import { Icon } from '../icons.js';
+import { MemoryDetailModal, memoryKindLabel } from '../memory-modals.js';
+
+const icon = { rest: 'moon', life_wake: 'sun', online: 'social', drawing: 'gallery', pursuit: 'bookmark', social: 'chat', diary: 'diary', growth: 'spark' };
+const categories = () => [
+  ['all', t('All', '全部')],
+  ['life', t('Life & creativity', '自主生活与创作')],
+  ['social', t('Social', '社交互动')],
+  ['writing', t('Diary & growth', '日记与成长')],
+];
+const category = kind => kind === 'social' ? 'social' : ['diary', 'growth'].includes(kind) ? 'writing' : 'life';
+const dayUrl = day => day ? `#/chronicle/${day}` : '#/chronicle';
+const entryCount = n => t(`${n} ${n === 1 ? 'entry' : 'entries'}`, `${n} 条记录`);
+// Arithmetic on calendar labels, independent of the browser's time zone and the day's duration.
+const moveDay = (day, delta) => new Date(Date.parse(`${day}T00:00:00Z`) + delta * 86400000).toISOString().slice(0, 10);
+const dayLabel = day => new Date(`${day}T12:00:00Z`).toLocaleDateString(t('en-US', 'zh-CN'), {
+  timeZone: 'UTC', weekday: 'long', year: 'numeric', month: 'long', day: 'numeric',
+});
+function calendar(timeZone, day) {
+  const clock = new Intl.DateTimeFormat('en-GB', { timeZone, hourCycle: 'h23', hour: '2-digit', minute: '2-digit' });
+  const date = new Intl.DateTimeFormat('sv-SE', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' });
+  return {
+    time: at => clock.format(at),
+    day: at => date.format(at),
+    moment: at => date.format(at) === day ? clock.format(at) : `${date.format(at)} ${clock.format(at)}`,
+  };
+}
+
+function DateNavigator({ day, today, days, loading, onReload }) {
+  const picker = useRef(null);
+  const go = value => {
+    picker.current.open = false;
+    location.hash = dayUrl(value);
+  };
+  useEffect(() => {
+    const outside = event => {
+      if (picker.current?.open && !picker.current.contains(event.target)) picker.current.open = false;
+    };
+    const close = event => {
+      if (event.key === 'Escape' && picker.current?.open) {
+        picker.current.open = false;
+        picker.current.querySelector('summary').focus();
+      }
+    };
+    document.addEventListener('pointerdown', outside);
+    document.addEventListener('focusin', outside);
+    document.addEventListener('keydown', close);
+    return () => {
+      document.removeEventListener('pointerdown', outside);
+      document.removeEventListener('focusin', outside);
+      document.removeEventListener('keydown', close);
+    };
+  }, []);
+  return html`<div class="chron-nav">
+    <button class="ghost icon" disabled=${!day} aria-label=${t('Previous day', '前一天')} onClick=${() => go(moveDay(day, -1))}><${Icon} name="previous" /></button>
+    <details class="chron-picker" ref=${picker}>
+      <summary><${Icon} name="calendar" />${day || t('Choose a day', '选择日期')}${days.data?.some(entry => entry.day === day) ? html`<i></i>` : null} ▾</summary>
+      <div class="chron-dropdown">
+        <label>${t('Jump to date', '跳转日期')}<input type="date" value=${day} onChange=${event => event.currentTarget.value && go(event.currentTarget.value)} /></label>
+        <strong>${t('Days with stories', '有故事的日子')}</strong>
+        ${!days.data ? html`<${Loading} state=${days} />` : days.data.length ? html`<div class="chron-days">
+          ${days.data.map(entry => html`<button class="ghost" key=${entry.day} aria-current=${entry.day === day ? 'date' : undefined} onClick=${() => go(entry.day)}>
+            <i></i>${entry.day}<span>${entryCount(entry.totalItems)}</span>
+          </button>`)}
+        </div>` : html`<p class="small muted">${t('No entries yet.', '还没有记录。')}</p>`}
+      </div>
+    </details>
+    <button class="ghost icon" disabled=${!day} aria-label=${t('Next day', '后一天')} onClick=${() => go(moveDay(day, 1))}><${Icon} name="next" /></button>
+    <button class="chron-today" disabled=${day === today && Boolean(day)} onClick=${() => go('')}>${t('Today', '回到今天')}</button>
+    <button class="ghost icon" disabled=${loading} title=${t('Refresh entries', '刷新记录')} aria-label=${t('Refresh entries', '刷新记录')} onClick=${onReload}><${Icon} name="refresh" /></button>
+  </div>`;
+}
+
+/** A small glass garden in the resident's accent colour. */
+function Terrarium() {
+  return html`<svg class="chron-garden" viewBox="0 0 260 195" aria-hidden="true" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round">
+    <ellipse cx="130" cy="176" rx="112" ry="10" fill="currentColor" opacity=".09" stroke="none" />
+    <path d="M52 165V96a78 78 0 0 1 156 0v69z" fill="var(--panel)" fill-opacity=".64" stroke-width="1.5" />
+    <path d="M62 115V96a68 68 0 0 1 39-62M198 103v-7a68 68 0 0 0-20-48" opacity=".35" />
+    <path d="M148 41a20 20 0 0 0 20 29 21 21 0 1 1-20-29Z" fill="#e6bd6b" stroke="none" />
+    <path d="M52 132q40-41 79-13t77-11v57H52Z" fill="var(--accent-art)" fill-opacity=".45" stroke="none" />
+    <path d="M52 150q56 9 93-15t63-8v38H52Z" fill="var(--accent-art)" stroke="none" />
+    <path d="M52 145q41-24 87 2t69 3v16H52Z" fill="currentColor" opacity=".78" stroke="none" />
+    <g stroke-width="1.5">
+      <path d="M101 151q3-37-11-66m9 33q3-17 14-23m-12 40q-5-12-24-16m81 19q6-27 23-39m-18 24q-3-11-12-17" />
+      <path fill="var(--accent-art)" d="M92 90q-18-3-12-23 13 5 12 23ZM103 107q5-19 22-18-4 14-22 18ZM92 126q-17 2-23-16 18 1 23 16ZM171 110q1-15 15-18-1 12-15 18ZM161 117q-16-3-16-17 12 1 16 17Z" />
+      <path d="M44 165h172v6q0 5-7 5H51q-7 0-7-5z" fill="var(--panel)" />
+      <path d="M109 47v12m-6-6h12m58 22v8m-4-4h8m45 13v14m-7-7h14M33 64v10m-5-5h10m84 18v5m-2.5-2.5h5" />
+    </g>
+    <g fill="currentColor" stroke="none"><circle cx="38" cy="132" r="2"/><circle cx="79" cy="99" r="2"/><circle cx="186" cy="68" r="1.5"/><circle cx="236" cy="136" r="2"/><circle cx="140" cy="89" r="2"/></g>
+  </svg>`;
+}
+
+function DayOverview({ report, clock }) {
+  const { day, timeZone, identityName, stats, activePursuits } = report.summary;
+  const changed = activePursuits.filter(item => clock.day(item.updatedAt) === day).length;
+  const figures = [
+    [t('Online activities', '线上探索'), stats.onlineReads], [t('Drawings', '画作'), stats.drawingsCreated],
+    [t('Diary entries', '日记'), stats.diaryEntries], [t('Growth updates', '自我成长'), stats.growthUpdates],
+    [t('Chats', '会话'), stats.socialConversations], [t('Replies sent', '已发回复'), stats.repliesSent],
+    ...(stats.restHoursEstimate ? [[t('Est. rest', '估计休息'), `${stats.restHoursEstimate} h`]] : []),
+  ];
+  return html`<section class="chron-hero">
+    <div class="chron-cover">
+      <div>
+        <div class="eyebrow">${day === report.today ? t('Today at a glance', '今日速览') : t('Day at a glance', '当日速览')} · ${timeZone}</div>
+        <h1>${t(`A day with ${identityName}`, `${identityName}的一天`)}</h1>
+        <p>${dayLabel(day)}</p>
+        <dl class="chron-stats">${figures.map(([name, value]) => html`<div key=${name}><dt>${name}</dt><dd>${value}</dd></div>`)}</dl>
+      </div>
+      <${Terrarium} />
+    </div>
+    ${activePursuits.length ? html`<details class="chron-pursuits">
+      <summary>
+        <${Icon} name="bookmark" /><strong>${t('Ongoing pursuits', '跨天追求')}</strong>
+        <progress max=${activePursuits.length} value=${changed} aria-label=${t('Pursuits updated that day', '当天有进展的追求')}></progress>
+        <span>${t(`${changed} of ${activePursuits.length} updated`, `当天有进展 ${changed} / ${activePursuits.length}`)} ▾</span>
+      </summary>
+      ${activePursuits.map(item => html`<div class="chron-pursuit">
+        <strong>${item.title}</strong> <${Origin} item=${item} />
+        <p>${item.progress || t('Earlier progress is unavailable.', '没有保留当时的进度。')}</p>
+      </div>`)}
+    </details>` : null}
+  </section>`;
+}
+
+function Origin({ item }) {
+  return item.fictional
+    ? html`<${Badge} kind="warn">${t('Fictional Daily Life', '虚构日常')}<//>`
+    : html`<span class="chron-origin">${t('Actual Experience', '真实经历')}</span>`;
+}
+
+function HourStrip({ items, clock }) {
+  const hours = Array.from({ length: 24 }, () => []);
+  items.forEach((item, index) => hours[Number(clock.time(item.at).slice(0, 2))].push(index));
+  const peak = Math.max(...hours.map(list => list.length), 1);
+  return html`<div class="chron-hours" role="group" aria-label=${t('Jump to the first entry of an hour', '跳到该小时的第一条记录')}>
+    ${hours.map((list, i) => {
+      const label = `${String(i).padStart(2, '0')}:00`;
+      const text = `${label} · ${entryCount(list.length)}`;
+      return html`<button key=${i} disabled=${!list.length} title=${text} aria-label=${text}
+        onClick=${() => document.getElementById(`chron-entry-${list[0]}`)?.focus()}>
+        <i style=${`height:${list.length ? 4 + Math.round(list.length / peak * 16) : 2}px`}></i>
+        <span>${i % 4 === 0 ? label : ''}</span>
+      </button>`;
+    })}
+  </div>`;
+}
+
+const planStatus = value => ({
+  pending: t('Scheduled', '已安排'), queued: t('Due', '已到期'), done: t('Completed', '已完成'), cancelled: t('Cancelled', '已取消'),
+})[value];
+const socialSummary = item => [
+  item.messages && t(`${item.messages} ${item.messages === 1 ? 'message' : 'messages'} received`, `收到 ${item.messages} 条消息`),
+  item.notices && t(`${item.notices} ${item.notices === 1 ? 'notice' : 'notices'}`, `${item.notices} 条通知`),
+  item.repliesSent && t(`${item.repliesSent} ${item.repliesSent === 1 ? 'reply' : 'replies'} sent`, `发出 ${item.repliesSent} 条回复`),
+  item.otherActions && t(`Other interactions ${item.otherActions}`, `另有 ${item.otherActions} 次互动`),
+  item.unconfirmed && t(`Unconfirmed outcomes ${item.unconfirmed}`, `${item.unconfirmed} 次结果未确认`),
+  !item.repliesSent && !item.unconfirmed && !item.otherActions && t('No reply recorded', '没有回复记录'),
+].filter(Boolean).join(' · ');
+
+function RestEntry({ item, clock }) {
+  const watch = item.watch;
+  const period = item.startAt != null && item.endAt != null ? `${clock.moment(item.startAt)} – ${clock.moment(item.endAt)}` : '';
+  if (item.phase === 'interval' || (item.phase === 'backlog' && item.messages == null)) {
+    return html`<h3>${period || t('Rest period', '休息时段')}</h3>`;
+  }
+  if (item.phase === 'backlog') return html`<div>
+    <h3>${t(`${item.observed ? 'Caught up on' : 'Waiting to read'} ${item.messages} ${item.messages === 1 ? 'message' : 'messages'} in ${item.conversations} ${item.conversations === 1 ? 'chat' : 'chats'}`,
+      `${item.observed ? '补看了' : '待补看'} ${item.conversations} 个群的 ${item.messages} 条消息`)}</h3>
+    <p>${[period, item.notices && t(`Notices ${item.notices}`, `另有 ${item.notices} 条通知`)].filter(Boolean).join(' · ')}</p>
+  </div>`;
+  return html`<div>
+    <h3>${item.title}</h3>
+    <p>${planStatus(item.status)} · ${period || t(`Wake planned for ${clock.moment(item.dueAt)}`, `计划在 ${clock.moment(item.dueAt)} 醒来`)}</p>
+    ${watch ? html`<details class="chron-more">
+      <summary>${t('Conditional wake rules', '条件唤醒规则')}</summary>
+      ${[['people', t('People', '留意的人')], ['conversations', t('Conversations', '会话')], ['keywords', t('Keywords', '关键词')]].map(([key, label]) =>
+        watch[key]?.length ? html`<p key=${key}><strong>${label}</strong> · ${watch[key].join(' / ')}</p>` : null)}
+    </details>` : null}
+  </div>`;
+}
+
+function GrowthEntry({ item, onInspect, clock }) {
+  const changes = { created: t('New', '新增'), revised: t('Revised', '修订'), retired: t('Retired', '停用') };
+  return html`<div>
+    <h3>${item.title} <span class="small muted">${changes[item.change]}</span></h3>
+    ${item.previous ? html`<div class="chron-before">${t('Before', '原先')} · ${item.previous}</div>` : null}
+    <p class="chron-prose">${item.content}</p>
+    ${item.sourcePreviews.length ? html`<details class="chron-more">
+      <summary>${t('External evidence', '外部证据')} · ${item.sourcePreviews.length}</summary>
+      ${item.sourcePreviews.map(source => html`<blockquote key=${source.id}>
+        <div class="muted small">${[clock.moment(source.at), source.conversationName, source.actorName || source.kind].filter(Boolean).join(' · ')}</div>
+        ${source.text}
+      </blockquote>`)}
+    </details>` : null}
+    <button type="button" class="link small" onClick=${() => onInspect(item.memoryId)}>${t('Trace sources', '溯源详情')}</button>
+  </div>`;
+}
+
+function EntryBody({ item, onInspect, clock }) {
+  switch (item.kind) {
+    case 'rest': return html`<${RestEntry} item=${item} clock=${clock} />`;
+    case 'life_wake': return html`<div>
+      <h3>${item.freeTime ? t('A little free time', '一段空闲时光') : item.title}</h3>
+      ${item.activity ? html`<p>${t('Activity', '当时的活动')} · ${item.activity}</p>` : null}
+    </div>`;
+    case 'online': {
+      const op = { read: t('Read', '读取'), reading: t('Reading', '阅读'), write: t('Write', '写入'), delete: t('Delete', '删除'),
+        discovery: t('Discovery', '发现'), search: t('Search', '搜索'), share: t('Share', '分享'), ready: t('Creation', '创作'), send: t('Send', '发送') }[item.operation] ?? item.operation;
+      return html`<div>
+        <h3>${item.title === item.operation ? op : item.title}</h3>
+        <div class="row wrap small">
+          <${Badge} kind="info">${item.platform}<//><span>${op}</span>
+          ${item.outcome ? html`<${Badge} kind="warn">${item.outcome === 'failed' ? t('Failed', '未成功') : t('Unconfirmed', '结果未确认')}<//>` : null}
+          ${item.url ? html`<button type="button" class="link" onClick=${() => openExternalUrl(item.url)}>${t('Open source ↗', '打开来源 ↗')}</button>` : null}
+        </div>
+      </div>`;
+    }
+    case 'drawing': return html`<figure class="chron-art">
+      ${item.available ? html`<a href=${`/api/gallery/${encodeURIComponent(item.id)}/image`} target="_blank" rel="noopener noreferrer">
+        <img loading="lazy" decoding="async" src=${item.thumbnailUrl} alt=${item.description || item.title || t('Drawing', '画作')} />
+      </a>` : html`<span class="muted">${t('Original file unavailable', '原图暂不可用')}</span>`}
+      <figcaption>
+        <h3>${item.title || t('Untitled work', '未命名作品')}</h3>
+        ${item.description ? html`<p>${item.description}</p>` : null}
+        <div class="row wrap">${item.tags.map(tag => html`<${Badge} key=${tag}>${tag}<//>`)}</div>
+      </figcaption>
+    </figure>`;
+    case 'pursuit': return html`<div>
+      <h3>${item.title} <span class="small muted">${{ started: t('Started', '开始'), updated: t('Updated', '推进'), finished: t('Finished', '已完成'), dropped: t('Set aside', '已放下') }[item.change]}</span></h3>
+      ${item.progress ? html`<p class="chron-prose">${item.progress}</p>` : null}
+    </div>`;
+    case 'social': return html`<div><h3>${item.title}</h3><p>${socialSummary(item)}</p></div>`;
+    case 'diary': return html`<div><h3>${item.title}</h3><p class="chron-prose">${item.content}</p></div>`;
+    case 'growth': return html`<${GrowthEntry} item=${item} onInspect=${onInspect} clock=${clock} />`;
+  }
+}
+
+function Timeline({ items, clock, onInspect }) {
+  const labels = { rest: t('Rest', '休息'), life_wake: t('Life wake', '生活唤醒'), online: t('Online activity', '线上探索'),
+    drawing: t('Gallery', '画廊创作'), pursuit: t('Pursuit', '跨天追求'), social: t('Social', '社交互动'), diary: t('Diary', '日记') };
+  return html`<ol class="chron-timeline">
+    ${items.map((item, index) => html`<li class=${`chron-entry chron-${item.kind}${item.fictional ? ' is-fiction' : ''}`}
+      id=${`chron-entry-${index}`} key=${item.id} tabIndex="-1">
+      <time dateTime=${new Date(item.at).toISOString()}>${clock.time(item.at)}
+        ${item.kind === 'social' && clock.time(item.endAt) !== clock.time(item.at) ? html`<span>${clock.time(item.endAt)}</span>` : null}
+      </time>
+      <span class="chron-marker"><${Icon} name=${icon[item.kind]} /></span>
+      <article>
+        <header><strong>${item.kind === 'growth' ? memoryKindLabel(item.memoryKind) : labels[item.kind]}</strong><${Origin} item=${item} /></header>
+        <${EntryBody} item=${item} onInspect=${onInspect} clock=${clock} />
+      </article>
+    </li>`)}
+  </ol>`;
+}
+
+function ExportModal({ report, includeFiction, onClose }) {
+  const [format, setFormat] = useState('html');
+  const [includeImages, setIncludeImages] = useState(false);
+  const [includeSocial, setIncludeSocial] = useState(true);
+  const { day, stats } = report.summary;
+  const hasSocial = stats.socialConversations > 0 || report.items.some(item => item.phase === 'backlog' && item.messages != null);
+  const params = new URLSearchParams({ day, format, anonymize: 'true', includeFiction: String(includeFiction),
+    includeSocial: String(includeSocial), includeImages: String(format === 'html' && includeImages) });
+  return html`<${Modal} title=${t('Export anonymized journal', '导出脱敏手账')} onClose=${onClose} footer=${html`
+    <button class="ghost" onClick=${onClose}>${t('Cancel', '取消')}</button>
+    <a class="button primary" href=${`/api/chronicle/export?${params}`} download onClick=${() => setTimeout(onClose, 0)}>
+      <${Icon} name="download" />${format === 'html' ? t('Download HTML', '下载 HTML') : t('Download Markdown', '下载 Markdown')}
+    </a>`}>
+    <div class="chron-export">
+      <p>${day} · ${includeFiction ? t('Full day, including fictional daily life', '导出全天，包含虚构日常') : t('Full day, actual experiences only', '导出全天，仅含真实经历')}</p>
+      <fieldset>
+        <legend>${t('File format', '文件格式')}</legend>
+        ${[['html', 'HTML', t('A standalone page with light and dark themes.', '独立网页，自适应浅色和暗色。')],
+          ['markdown', 'Markdown', t('Plain text for a blog or notebook.', '适合粘贴到博客或笔记应用。')]].map(([key, label, hint]) => html`
+          <label key=${key}><input name="chron-format" type="radio" value=${key} checked=${format === key} onChange=${() => setFormat(key)} />
+            <span><strong>${label}</strong><small>${hint}</small></span>
+          </label>`)}
+      </fieldset>
+      ${hasSocial ? html`<${Toggle} value=${includeSocial} onChange=${setIncludeSocial} label=${t('Include anonymized conversation counts', '包含脱敏的社交统计')} />` : null}
+      ${format === 'html' && stats.drawingsCreated ? html`<${Toggle} value=${includeImages} onChange=${setIncludeImages} label=${t('Embed previews (up to 4 MB total)', '内嵌作品缩略图（合计最多 4 MB）')} />` : null}
+      <div class="note"><${Icon} name="shield" /> ${t(
+        'Chat and user IDs are replaced. Message transcripts, evidence excerpts and wake rules are left out. Check names in prose and details in images before sharing.',
+        '已替换群聊和用户标识，省略聊天原文、证据摘录和唤醒条件。分享前请再检查文字中的姓名和图片细节。')}</div>
+    </div>
+  <//>`;
+}
+
+// A forget rebuilds the live snapshot. The trace can roll out of the feed, and a disconnected
+// page may only see the management generation or a drop in the overview's memory counts.
+function useChronicleRevision(live, overview) {
+  const last = useRef(null);
+  const previous = last.current;
+  const items = live?.items ?? [];
+  const forgotten = items.findLast(item => item.type === 'system' && item.title === 'memory_forgotten')?.id ?? previous?.forgotten;
+  const generation = Math.max(live?.status?.generation ?? 0, overview?.status?.generation ?? 0);
+  const counts = overview?.counts ?? {};
+  const changed = previous && (forgotten !== previous.forgotten || generation !== previous.generation
+    || (live?.connected && !previous.connected) || items.length < previous.size
+    || (previous.tail && !items.some(item => item.id === previous.tail))
+    || Object.keys(previous.counts).some(kind => (counts[kind] ?? 0) < previous.counts[kind]));
+  const revision = (previous?.revision ?? 0) + (changed ? 1 : 0);
+  last.current = { revision, forgotten, generation, counts, connected: live?.connected, size: items.length, tail: items.at(-1)?.id };
+  return revision;
+}
+
+export function ChroniclePage({ subtab, live, overview }) {
+  const revision = useChronicleRevision(live, overview);
+  const [includeFiction, setIncludeFiction] = useState(true);
+  const [filter, setFilter] = useState('all');
+  const [newest, setNewest] = useState(false);
+  // Unmount both useAsync requests and the inspectors immediately, retaining only view preferences.
+  return html`<${ChronicleView} key=${revision} ...${{ subtab, includeFiction, setIncludeFiction, filter, setFilter, newest, setNewest }} />`;
+}
+
+function ChronicleView({ subtab, includeFiction, setIncludeFiction, filter, setFilter, newest, setNewest }) {
+  const [inspect, setInspect] = useState(null);
+  const [exporting, setExporting] = useState(false);
+  const days = useAsync(() => api('/api/chronicle/days?limit=60'), []);
+  const state = useAsync(() => {
+    const query = new URLSearchParams({ includeFiction: String(includeFiction), includeSocial: 'true' });
+    if (subtab) query.set('day', subtab);
+    return api(`/api/chronicle?${query}`);
+  }, [subtab, includeFiction]);
+  const refresh = () => { state.reload(); days.reload(); };
+  useEffect(() => {
+    setInspect(null);
+    setExporting(false);
+    const visible = () => { if (!document.hidden) refresh(); };
+    document.addEventListener('visibilitychange', visible);
+    return () => document.removeEventListener('visibilitychange', visible);
+  }, [state.reload]);
+  const report = state.data;
+  const day = report?.summary.day;
+  const clock = useMemo(() => report ? calendar(report.summary.timeZone, day) : null, [day, report?.summary.timeZone]);
+  const items = report?.items.filter(item => filter === 'all' || category(item.kind) === filter) ?? [];
+  if (newest) items.reverse();
+  return html`<div class="chronicle">
+    <div class="chron-toolbar">
+      <${DateNavigator} day=${day} today=${report?.today} days=${days} loading=${state.loading} onReload=${refresh} />
+      <button class="primary" disabled=${!report || state.loading} onClick=${() => setExporting(true)}>
+        <${Icon} name="download" />${t('Export anonymized journal', '导出脱敏手账')}
+      </button>
+    </div>
+    ${!report || state.loading ? html`<${Loading} state=${state} />` : html`
+      <${DayOverview} report=${report} clock=${clock} />
+      <div class="chron-filters">
+        <div role="group" aria-label=${t('Filter entries', '筛选记录')}>
+          ${categories().map(([id, label]) => html`<button key=${id} aria-pressed=${filter === id} onClick=${() => setFilter(id)}>${label}</button>`)}
+        </div>
+        <${Toggle} label=${t('Include fictional daily life', '包含虚构日常')} value=${includeFiction} onChange=${setIncludeFiction} />
+      </div>
+      ${items.length ? html`
+        <div class="chron-section">
+          <h2>${t('The day in hours', '一天的故事')} <span>${entryCount(items.length)}</span></h2>
+          <button class="tiny ghost" onClick=${() => setNewest(value => !value)}>${newest ? t('↓ Newest first', '↓ 从晚到早') : t('↑ Oldest first', '↑ 从早到晚')}</button>
+        </div>
+        <${HourStrip} items=${items} clock=${clock} />
+        <${Timeline} items=${items} clock=${clock} onInspect=${setInspect} />
+      ` : report.items.length || !includeFiction ? html`
+        <${EmptyState} icon=${html`<${Icon} name="search" />`} title=${t('No entries match these filters', '当前筛选下没有记录')}
+          action=${html`<button onClick=${() => { setFilter('all'); setIncludeFiction(true); }}>${t('Show everything', '查看全部')}</button>`} />
+      ` : html`<${EmptyState} icon=${html`<${Icon} name="moon" />`}
+        title=${t('A quiet day', '安静的一天')}
+        description=${report.lifeEnabled ? t('No entries for this date. Choose a day with a dot to revisit its story.', '这天还没有记录。可以从日期菜单里选一个带圆点的日子。')
+          : t('Autonomous life is off. You can turn it on in Overview or start a local chat.', '自主生活已关闭。可以在总览开启「自主生活」，也可以去本地对话聊几句。')}
+        action=${!report.lifeEnabled ? html`<a class="button" href="#/overview">${t('Go to Overview', '前往总览')}</a>` : null} />`}
+      ${exporting ? html`<${ExportModal} report=${report} includeFiction=${includeFiction} onClose=${() => setExporting(false)} />` : null}
+      ${inspect ? html`<${MemoryDetailModal} id=${inspect} onClose=${() => setInspect(null)} onSelectMemory=${setInspect} />` : null}
+    `}
+  </div>`;
+}

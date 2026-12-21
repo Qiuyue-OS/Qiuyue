@@ -1,9 +1,11 @@
-import { existsSync, statSync } from 'node:fs';
+import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readSync, realpathSync, statSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { alive } from './process.js';
-import { developmentKinds, isDevelopment, type Memory, type MemoryKind } from '../domain.js';
-import type { Config } from '../config.js';
-import { DrawingLibrary, type DrawingQuery } from '../apps/gallery/store.js';
+import { developmentKinds, isDevelopment, type DevelopmentKind, type Memory, type MemoryKind, type RestWatch, type Wake } from '../domain.js';
+import { residentDisplayName, type Config } from '../config.js';
+import { DEFAULT_TIME_ZONE, isValidTimeZone, recordClock, recordDay } from '../record-format.js';
+import { drawingIdPattern, DrawingLibrary, type DrawingQuery } from '../apps/gallery/store.js';
 import {
   readConversationName,
   readDaemonActivity,
@@ -19,7 +21,7 @@ import {
   readWorkingContextMeta,
   type UsageGroup,
 } from '../store/queries.js';
-import { nonEphemeralEventSql, parse, transportEventSql } from '../store/schema.js';
+import { nonEphemeralEventSql, parse, programEvents, transportEventSql } from '../store/schema.js';
 import { actionPageBounds, readActionDetail, readUnknownActions, type UnknownActionQuery } from '../store/conversations.js';
 import { estimateUsageCost, type PricingConfig } from './workbench.js';
 
@@ -60,6 +62,76 @@ export interface DiaryEntry extends MemoryListItem {
   day: string;
   sourcePreviews: { id: string; kind: string; at: number; text: string; conversationName?: string; actorName?: string }[];
 }
+
+export interface ChronicleOptions {
+  day?: string;
+  includeFiction?: boolean;
+  includeSocial?: boolean;
+}
+
+export interface ChronicleExportOptions extends ChronicleOptions {
+  format?: 'html' | 'markdown';
+  anonymize?: boolean;
+  includeImages?: boolean;
+  secrets?: readonly string[];
+}
+
+export interface ChronicleDay {
+  day: string;
+  totalItems: number;
+  diaryCount: number;
+  drawingCount: number;
+  growthCount: number;
+  lifeWakeCount: number;
+  socialCount: number;
+}
+
+interface ChroniclePursuit {
+  title: string;
+  progress: string;
+  fictional: boolean;
+  startedAt: number;
+  updatedAt: number;
+  status: 'active' | 'finished' | 'dropped';
+}
+
+export type ChronicleTimelineItem = {
+  id: string;
+  at: number;
+  title: string;
+  fictional: boolean;
+} & (
+  | { kind: 'rest'; phase: 'plan'; dueAt: number; startAt?: number; endAt?: number; status: Wake['status']; watch?: RestWatch }
+  | { kind: 'rest'; phase: 'interval'; startAt: number; endAt: number }
+  | { kind: 'rest'; phase: 'backlog'; startAt?: number; endAt: number; observed: boolean; conversations?: number; messages?: number; notices?: number }
+  | { kind: 'life_wake'; freeTime: boolean; activity?: string }
+  | { kind: 'online'; platform: string; operation: string; url?: string; outcome?: string }
+  | { kind: 'drawing'; description: string; tags: string[]; thumbnailUrl: string; available: boolean }
+  | ({ kind: 'pursuit'; change: 'started' | 'updated' | 'finished' | 'dropped' } & ChroniclePursuit)
+  | { kind: 'social'; conversation: string; endAt: number; messages: number; notices: number; repliesSent: number; otherActions: number; unconfirmed: number }
+  | { kind: 'diary'; memoryId: string; content: string }
+  | { kind: 'growth'; memoryId: string; memoryKind: DevelopmentKind; content: string; change: 'created' | 'revised' | 'retired';
+      supersedes?: string; previous?: string; sourcePreviews: DiaryEntry['sourcePreviews'] }
+);
+
+export interface ChronicleReport {
+  summary: {
+    day: string;
+    timeZone: string;
+    identityName: string;
+    activePursuits: ChroniclePursuit[];
+    stats: {
+      socialConversations: number; repliesSent: number; silentThoughts: number | null;
+      onlineReads: number; drawingsCreated: number; diaryEntries: number; growthUpdates: number;
+      restHoursEstimate: number | null;
+    };
+  };
+  items: ChronicleTimelineItem[];
+  today: string;
+  lifeEnabled: boolean;
+}
+
+type ChronicleConfig = Partial<Pick<Config, 'timeZone' | 'identity' | 'uiLanguage'>> & { drawingDirectory?: string };
 
 export interface PersonSummary {
   personRef: string;
@@ -325,7 +397,7 @@ function emptyUsageReport(now: number, window: AnalyticsWindow, pricing?: Pricin
  * Shares read-only SQL queries with Store via src/store/queries.ts; changes to memory go through management commands (ADR-0003, ADR-0020).
  */
 export class LifeReader {
-  constructor(private path: string) {}
+  constructor(private path: string, private chronicleConfig: ChronicleConfig | (() => ChronicleConfig) = {}) {}
   private read<T>(work: (db: DatabaseSync) => T, fallback: T): T {
     if (!existsSync(this.path)) return fallback;
     const db = new DatabaseSync(this.path, { readOnly: true });
@@ -343,6 +415,85 @@ export class LifeReader {
   drawing(dir: string, id: string) { return this.gallery(dir, library => library.detail(id), undefined); }
   drawingImage(dir: string, id: string, thumbnail = false) {
     return this.gallery(dir, library => library.get(id) ? library.image(id, thumbnail) : undefined, undefined);
+  }
+  private chronicleSettings() {
+    const config = typeof this.chronicleConfig === 'function' ? this.chronicleConfig() : this.chronicleConfig;
+    const uiLanguage = config.uiLanguage ?? 'en';
+    return {
+      timeZone: config.timeZone && isValidTimeZone(config.timeZone) ? config.timeZone : DEFAULT_TIME_ZONE,
+      identityName: residentDisplayName({ identity: config.identity, uiLanguage }),
+      directory: config.drawingDirectory ?? resolve(dirname(this.path), 'drawings'),
+      uiLanguage,
+    };
+  }
+
+  chronicleDays(limit = 60): ChronicleDay[] {
+    if (!Number.isSafeInteger(limit) || limit < 1) throw new Error('Invalid chronicle day limit.');
+    const config = this.chronicleSettings();
+    return this.read(db => {
+      db.exec('BEGIN');
+      const days = new Map<string, ChronicleDay>();
+      const date = calendar(config.timeZone);
+      visitChronicle(db, config.directory, date, {}, (at, kind) => {
+        const day = date(at);
+        const entry = days.get(day) ?? { day, totalItems: 0, diaryCount: 0, drawingCount: 0, growthCount: 0, lifeWakeCount: 0, socialCount: 0 };
+        entry.totalItems++;
+        if (kind === 'diary') entry.diaryCount++;
+        if (kind === 'drawing') entry.drawingCount++;
+        if (kind === 'growth') entry.growthCount++;
+        if (kind === 'life_wake') entry.lifeWakeCount++;
+        if (kind === 'social') entry.socialCount++;
+        days.set(day, entry);
+      });
+      return [...days.values()].sort((a, b) => b.day.localeCompare(a.day)).slice(0, limit);
+    }, []);
+  }
+
+  chronicle(options: ChronicleOptions = {}): ChronicleReport {
+    return this.withChronicle(options, report => report);
+  }
+
+  exportChronicle(options: ChronicleExportOptions = {}) {
+    return this.withChronicle(options, (report, language, library) => formatChronicle(report, options, language, library));
+  }
+
+  private withChronicle<T>(options: ChronicleOptions, view: (report: ChronicleReport, language: Config['uiLanguage'], library?: DrawingLibrary) => T): T {
+    const { timeZone, identityName, directory, uiLanguage } = this.chronicleSettings();
+    const date = calendar(timeZone);
+    const today = date(Date.now());
+    const day = options.day ?? today;
+    const range = chronicleRange(day, date);
+    const items: ChronicleTimelineItem[] = [];
+    const summary: ChronicleReport['summary'] = {
+      day, timeZone, identityName, activePursuits: [],
+      // Model turn traces do not record the final action count of a complete thought.
+      stats: { socialConversations: 0, repliesSent: 0, silentThoughts: null, onlineReads: 0, drawingsCreated: 0, diaryEntries: 0, growthUpdates: 0, restHoursEstimate: 0 },
+    };
+    const report = { summary, items, today, lifeEnabled: false };
+    const snapshot = this.read(db => {
+      // Keep events, versions, evidence and the gallery in one read snapshot. The connection closes after the view.
+      db.exec('BEGIN');
+      summary.activePursuits = visitChronicle(db, directory, date, options, (_at, _kind, item) => items.push(item()), range);
+      items.sort((a, b) => a.at - b.at);
+      const conversations = new Set<string>();
+      const { stats } = summary;
+      for (const item of items) {
+        if (item.kind === 'social') {
+          conversations.add(item.conversation);
+          stats.repliesSent += item.repliesSent;
+        }
+        if (item.kind === 'online') stats.onlineReads++;
+        if (item.kind === 'drawing') stats.drawingsCreated++;
+        if (item.kind === 'diary') stats.diaryEntries++;
+        if (item.kind === 'growth') stats.growthUpdates++;
+      }
+      stats.socialConversations = conversations.size;
+      stats.restHoursEstimate = restHours(items, range);
+      report.lifeEnabled = readSetting(db, 'lifeEnabled', false);
+      const library = new DrawingLibrary(db, readSetting<string>(db, 'galleryDirectory') ?? directory);
+      return { value: view(report, uiLanguage, library) };
+    }, undefined);
+    return snapshot ? snapshot.value : view(report, uiLanguage);
   }
   daemon(): { pid: number; startedAt?: number } | undefined { return this.read(db => readSetting<{ pid: number; startedAt?: number }>(db, 'daemon'), undefined); }
   /** The working context the next start would continue, if its identity and the current management generation still match. */
@@ -1225,3 +1376,611 @@ export class LifeReader {
 }
 
 export { isDevelopment };
+
+type Calendar = (at: number) => string;
+type DayRange = { start: number; end: number };
+type Visit = (at: number, kind: ChronicleTimelineItem['kind'], item: () => ChronicleTimelineItem) => void;
+
+function calendar(timeZone: string): Calendar {
+  const formatter = new Intl.DateTimeFormat('sv-SE', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' });
+  return at => formatter.format(at).padStart(10, '0');
+}
+
+/** Search the actual civil boundaries, including 23/25-hour days and zones which skip midnight. */
+function chronicleRange(day: string, date: Calendar): DayRange {
+  const utc = Date.parse(`${day}T00:00:00Z`);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || !Number.isFinite(utc) || new Date(utc).toISOString().slice(0, 10) !== day) {
+    throw new Error('Invalid chronicle date. Use YYYY-MM-DD.');
+  }
+  const boundary = (after: boolean) => {
+    let low = utc - 86_400_000, high = utc + 2 * 86_400_000;
+    while (low < high) {
+      const mid = Math.floor((low + high) / 2);
+      const key = date(mid);
+      if (key < day || (after && key === day)) low = mid + 1;
+      else high = mid;
+    }
+    return low;
+  };
+  const start = boundary(false), end = boundary(true);
+  if (start >= end) throw new Error('This date does not exist in the configured time zone.');
+  return { start, end };
+}
+
+function safeExternalUrl(value: unknown): string | undefined {
+  if (typeof value !== 'string' || !value.trim()) return;
+  try {
+    const url = new URL(value);
+    if ((url.protocol === 'https:' || url.protocol === 'http:') && !url.username && !url.password) return url.href;
+  } catch { /* An App observation need not have a link. */ }
+}
+
+function onlineEntry(kind: string, text: string, payload: Record<string, any>) {
+  const [, instance, ...parts] = kind.split(':');
+  const operation = parts.join(':');
+  // App calls record the result, whereas published observations put their metadata under data.
+  // Never expose a JSON dump, workspace contents, media bytes or a tool's private parameters.
+  const data = payload.result ?? payload.data ?? payload;
+  const item = data.item ?? data.track ?? data.video ?? data.note ?? data;
+  const url = safeExternalUrl(item.url ?? item.link ?? data.url ?? data.link);
+  const label = [item.title, item.name, data.title, data.query, data.path, payload.title,
+    !/^\s*[\[{]/.test(text) && !payload.result && !payload.data ? text : undefined]
+    .find((value): value is string => typeof value === 'string' && Boolean(value.trim()));
+  const title = label?.trim().replace(/\s+/g, ' ').slice(0, 240) || (url ? new URL(url).hostname : operation);
+  const outcome = data.outcome ?? data.status;
+  return { platform: instance!, operation, title, ...(url ? { url } : {}),
+    ...(['failed', 'unknown', 'pending'].includes(outcome) ? { outcome: String(outcome) } : {}) };
+}
+
+// Work back through cited memories (including revisions) to external events, just as MemoryStore
+// does when admitting a habit. Neither a program wake nor the Agent's own words are evidence.
+function evidenceReader(db: DatabaseSync) {
+  const evidence = db.prepare(`WITH RECURSIVE reach(id) AS (
+    SELECT source_id FROM sources WHERE owner_id=?
+    UNION SELECT source_id FROM sources JOIN reach ON owner_id=reach.id WHERE owner_id LIKE 'm:%'
+  ) SELECT id, kind, at, text, source, payload FROM events
+    WHERE id IN (SELECT id FROM reach) AND kind NOT IN (${[...programEvents].map(() => '?').join(',')})
+    AND coalesce(json_extract(source,'$.own'),0)=0 AND coalesce(json_extract(payload,'$.origin'),'')!='self'
+    ORDER BY at DESC,rowid DESC LIMIT 6`);
+  return (memoryId: string): DiaryEntry['sourcePreviews'] => evidence.all(memoryId, ...programEvents).map(row => {
+    const source = safeParse<Record<string, string>>(row.source, {}) ?? {};
+    const kind = String(row.kind);
+    const text = kind.startsWith('app:')
+      ? onlineEntry(kind, String(row.text), safeParse(row.payload, {})).title
+      : String(row.text).slice(0, 220);
+    return { id: String(row.id), kind, at: Number(row.at), text,
+      ...(source.actorName ? { actorName: source.actorName } : {}),
+      ...(source.conversationName ? { conversationName: source.conversationName } : {}) };
+  });
+}
+
+/** Share the selection and grouping rules with the date index. The index never builds cards or reads evidence. */
+function visitChronicle(db: DatabaseSync, directory: string, date: Calendar, options: ChronicleOptions, visit: Visit, range?: DayRange) {
+  const bounds = range ? [range.start, range.end] : [];
+  const within = (column: string) => range ? `${column} >= ? AND ${column} < ?` : '1';
+  const includeFiction = options.includeFiction !== false;
+  const includeSocial = options.includeSocial !== false;
+  const history = lifeHistory(db, range);
+  visitRest(db, history, includeSocial, date, visit, range);
+  const active = visitPursuits(db, history, includeFiction, visit, range);
+
+  visitEvents(db, history.activity, includeSocial, date, visit, range);
+
+  const library = new DrawingLibrary(db, readSetting<string>(db, 'galleryDirectory') ?? directory);
+  if (library.exists()) {
+    for (const row of db.prepare(`SELECT id,json_extract(data,'$.createdAt') AS at FROM gallery_drawings
+      WHERE json_extract(data,'$.deletedAt') IS NULL AND ${within("json_extract(data,'$.createdAt')")}`).iterate(...bounds)) {
+      const at = Number(row.at), id = String(row.id);
+      if (!drawingIdPattern.test(id) || !Number.isFinite(at)) continue;
+      visit(at, 'drawing', () => {
+        const work = library.get(id)!;
+        return { id, at, kind: 'drawing', title: work.title, description: work.description, tags: work.tags, fictional: false,
+          available: library.available(work), thumbnailUrl: `/api/gallery/${encodeURIComponent(id)}/image?thumbnail=true` };
+      });
+    }
+  }
+
+  const evidence = range ? evidenceReader(db) : undefined;
+  const columns = range ? ',m.title,m.content,m.supersedes' : '';
+  // A retirement log alone can survive forgetting. Always join it back to a still-existing memory.
+  for (const row of db.prepare(`SELECT m.id,m.kind,m.fictional,m.created_at AS at,0 AS retired${columns}
+      FROM memories m WHERE m.kind IN ('note','fiction','habit','practice','impression') AND ${within('m.created_at')}
+    UNION ALL SELECT m.id,m.kind,m.fictional,t.at,1${columns}
+      FROM trace t JOIN memories m ON m.id=json_extract(t.data,'$.id')
+      WHERE t.kind='memory_retired' AND m.kind IN ('habit','practice','impression') AND ${within('t.at')}`).iterate(...bounds, ...bounds)) {
+    const fictional = Boolean(row.fictional) || row.kind === 'fiction';
+    if (!includeFiction && fictional) continue;
+    const at = Number(row.at), memoryId = String(row.id), kind = String(row.kind);
+    const base = () => ({ id: memoryId, memoryId, at, fictional, title: String(row.title), content: String(row.content) });
+    if (isDevelopment(kind)) {
+      visit(at, 'growth', () => {
+        const supersedes = !row.retired && row.supersedes ? String(row.supersedes) : undefined;
+        const previous = supersedes ? db.prepare('SELECT content FROM memories WHERE id=?').get(supersedes)?.content : undefined;
+        return { ...base(), id: row.retired ? `retired:${memoryId}` : memoryId, kind: 'growth', memoryKind: kind,
+          change: row.retired ? 'retired' : supersedes ? 'revised' : 'created', supersedes,
+          ...(previous ? { previous: String(previous) } : {}), sourcePreviews: evidence!(memoryId) };
+      });
+    } else {
+      visit(at, 'diary', () => ({ ...base(), kind: 'diary' }));
+    }
+  }
+  return active;
+}
+
+// Include all three lifecycle states so SQLite can seek the existing events_pending(status, at) index.
+const chronicleEventRange = "status IN ('pending','processing','processed') AND at>=? AND at<?";
+
+function visitEvents(db: DatabaseSync, activity: Map<string, string>, social: boolean, date: Calendar, visit: Visit, range?: DayRange) {
+  const bounds = range ? [range.start, range.end] : [];
+  const incoming = `conversation_ref IS NOT NULL AND (kind='message' OR kind LIKE 'notice:%' OR kind LIKE 'request:%')
+    AND ${nonEphemeralEventSql} AND NOT ${transportEventSql} AND coalesce(json_extract(source,'$.own'),0)=0`;
+  // A capability can record its caller's operation instead of the underlying send. Project only
+  // delivery evidence, never the receipt payload. A bare "ok" also occurs on reactions.
+  const receipt = range ? `(coalesce(nullif(json_extract(result,'$.message_id'),''),nullif(json_extract(result,'$.messageId'),'')) IS NOT NULL
+    OR (json_extract(result,'$.ok')=1 AND json_extract(result,'$.conversation')=conversation))` : '0';
+  const outgoing = `UNION ALL SELECT id,created_at,conversation,kind,status,${receipt} FROM actions
+      WHERE conversation IS NOT NULL AND status IN ('success','pending','unknown')
+      AND coalesce(json_extract(result,'$.redacted'),0)=0 ${range ? 'AND created_at>=? AND created_at<?' : ''}`;
+  // Sort only the small projection. No message text or App payload is needed for social counts or the index.
+  const rows = db.prepare(`SELECT id,at,conversation_ref AS chat,kind,NULL AS outcome,0 AS receipt FROM events
+    WHERE ${range ? chronicleEventRange + ' AND' : ''} (
+      (kind='wake' AND json_extract(payload,'$.wakeKind')='life')
+      OR (kind GLOB 'app:*:*' AND NOT (kind GLOB 'app:*:drawing' AND
+        (kind IN ('app:drawing:drawing','app:gallery:drawing') OR coalesce(json_extract(payload,'$.app'),'') IN ('drawing','gallery'))))
+      ${social ? `OR (${incoming})` : ''})
+    ${social ? outgoing : ''} ORDER BY at,id`).iterate(...bounds, ...(social ? bounds : []));
+  const detail = db.prepare('SELECT text,payload FROM events WHERE id=?');
+  const windows = new Map<string, Extract<ChronicleTimelineItem, { kind: 'social' }>>();
+  const names = new Map<string, string>();
+  let through = range?.end ?? -Infinity;
+  for (const row of rows) {
+    const at = Number(row.at), id = String(row.id), kind = String(row.kind);
+    if (!row.outcome && (kind === 'wake' || kind.startsWith('app:'))) {
+      visit(at, kind === 'wake' ? 'life_wake' : 'online', () => {
+        const event = detail.get(id)!;
+        const payload = safeParse<Record<string, any>>(event.payload, {}) ?? {};
+        const text = String(event.text);
+        if (kind === 'wake') {
+          const title = text.replace(/^Activity due \(decide whether it is still appropriate now\):\s*/, '');
+          return { id, at, kind: 'life_wake', title, fictional: false, freeTime: payload.freeTime === true, activity: activity.get(id) };
+        }
+        return { id, at, kind: 'online', fictional: false, ...onlineEntry(kind, text, payload) };
+      });
+      continue;
+    }
+    const conversation = String(row.chat);
+    if (at >= through) {
+      windows.clear();
+      through = chronicleRange(date(at), date).end;
+    }
+    let window = windows.get(conversation);
+    if (!window || at - window.at >= 15 * 60_000) {
+      if (range && !names.has(conversation)) names.set(conversation, readConversationName(db, conversation) ?? conversation);
+      window = { kind: 'social', id: `chat:${row.id}`, at, endAt: at, title: names.get(conversation) ?? '', fictional: false,
+        conversation, messages: 0, notices: 0, repliesSent: 0, otherActions: 0, unconfirmed: 0 };
+      windows.set(conversation, window);
+      visit(at, 'social', () => window!);
+    }
+    window.endAt = at;
+    if (!row.outcome) {
+      if (row.kind === 'message') window.messages++;
+      else window.notices++;
+    } else if (row.outcome !== 'success') window.unconfirmed++;
+    else {
+      const operation = kind.split(/__|[.:]/).at(-1)!.replace(/_/g, '');
+      const send = /^(reply|createMessage|share|send((?:.+)?(?:msg|message)|media(?:group)?|text|link|photo|image|video|voice|audio|file|document|sticker|animation)?)$/i;
+      if (send.test(operation) || /(?:^|:)messaging\.send\w+$/i.test(kind)
+        || (row.receipt && !/reaction|^(?:edit|delete|pin|unpin|react)/i.test(operation))) window.repliesSent++;
+      else window.otherActions++;
+    }
+  }
+}
+
+/** Wakes keep only their due date and pursuits keep only their latest revision. When present,
+ * use successful archived tool results for the missing timestamps, never a proposed tool call.
+ * A forget clears context_records. Each result is also matched back to a surviving row below. */
+function lifeHistory(db: DatabaseSync, range?: DayRange) {
+  const scheduled = new Map<string, number>(), finished = new Map<string, number>();
+  const activity = new Map<string, string>();
+  const updates = new Map<string, Map<number, { title: string; progress: string }>>();
+  const hasPlans = db.prepare('SELECT 1 FROM wakes WHERE rest=1 LIMIT 1').get();
+  const hasPursuits = db.prepare('SELECT 1 FROM pursuits LIMIT 1').get();
+  const hasWake = range && db.prepare("SELECT 1 FROM events WHERE kind='wake' AND at>=? AND at<? AND json_extract(payload,'$.wakeKind')='life' LIMIT 1").get(range.start, range.end);
+  if (!hasPlans && !hasPursuits && !hasWake) return { scheduled, finished, activity, updates };
+  const finishedCalls = new Map<string, number>();
+  const wake = db.prepare(`SELECT id,at FROM events WHERE id IN (SELECT value FROM json_each(?))
+    AND kind='wake' AND json_extract(payload,'$.wakeKind')='life' AND at<=? ORDER BY at DESC LIMIT 1`);
+  const current = readSetting(db, 'activity', '');
+  if (current && range) {
+    const source = db.prepare(`SELECT e.id FROM sources s JOIN events e ON e.id=s.source_id WHERE s.owner_id='state:activity'
+      AND e.kind='wake' AND json_extract(e.payload,'$.wakeKind')='life' ORDER BY e.at DESC LIMIT 1`).get();
+    if (source) activity.set(String(source.id), current);
+  }
+  // An archive can be written after midnight. Attribute activity by its source wake, never by archive time.
+  for (const row of db.prepare(`SELECT at,message,source_ids FROM context_records
+    WHERE json_extract(message,'$.toolName') IN
+      ('schedule_activity','finish_activity','update_pursuit'${hasWake ? ",'set_activity'" : ''})
+      AND json_extract(message,'$.role')='toolResult' AND json_extract(message,'$.isError')=0 ORDER BY at,rowid`).iterate()) {
+    const message = safeParse<Record<string, any>>(row.message, {});
+    const at = Number.isSafeInteger(message.timestamp) ? message.timestamp : Number(row.at);
+    const result = safeParse<Record<string, any>>(message.content?.[0]?.text, {});
+    if (!result || result.unchanged) continue;
+    if (message.toolName === 'schedule_activity' && result.rest && result.id) scheduled.set(result.id, at);
+    if (message.toolName === 'finish_activity') finishedCalls.set(message.toolCallId, at);
+    if (message.toolName === 'update_pursuit' && result.id && Number.isSafeInteger(result.updatedAt)
+        && typeof result.title === 'string' && typeof result.progress === 'string') {
+      const versions = updates.get(result.id) ?? new Map();
+      versions.set(result.updatedAt, { title: result.title, progress: result.progress });
+      updates.set(result.id, versions);
+    }
+    if (message.toolName === 'set_activity' && typeof result.activity === 'string') {
+      const source = wake.get(String(row.source_ids), at);
+      if (source && range && Number(source.at) >= range.start && Number(source.at) < range.end) activity.set(String(source.id), result.activity);
+    }
+  }
+  // finish_activity returns the remaining plans. The paired call identifies which plan ended.
+  if (finishedCalls.size) {
+    for (const row of db.prepare(`SELECT message FROM context_records WHERE instr(message,'"finish_activity"')
+      AND json_extract(message,'$.role')='assistant'`).iterate()) {
+      const message = safeParse<Record<string, any>>(row.message, {});
+      for (const call of message.content ?? []) {
+        const at = finishedCalls.get(call.id);
+        if (at !== undefined && call.type === 'toolCall' && call.name === 'finish_activity') finished.set(call.arguments?.id, at);
+      }
+    }
+  }
+  return { scheduled, finished, activity, updates };
+}
+
+function visitPursuits(db: DatabaseSync, history: ReturnType<typeof lifeHistory>, includeFiction: boolean, visit: Visit, range?: DayRange) {
+  const active: ChroniclePursuit[] = [];
+  for (const row of db.prepare('SELECT * FROM pursuits ORDER BY started_at,rowid').iterate()) {
+    const id = String(row.id), startedAt = Number(row.started_at), updatedAt = Number(row.updated_at);
+    const fictional = Boolean(row.fictional);
+    if ((!includeFiction && fictional) || (range && startedAt >= range.end)) continue;
+    const status = row.status === 'active' ? 'active' : row.status === 'dropped' ? 'dropped' : 'finished';
+    const versions = history.updates.get(id) ?? new Map();
+    // Never backdate later progress when the original version is no longer available.
+    if (!versions.has(startedAt)) versions.set(startedAt, { title: String(row.title), progress: '' });
+    versions.set(updatedAt, { title: String(row.title), progress: String(row.progress) });
+    let latest: ChroniclePursuit | undefined;
+    for (const at of [...versions.keys()].sort((a, b) => a - b)) {
+      if (at < startedAt || at > updatedAt || (range && at >= range.end)) continue;
+      const version: ChroniclePursuit = { ...versions.get(at)!, startedAt, updatedAt: at, fictional, status: at === updatedAt ? status : 'active' };
+      latest = version;
+      if (range && at < range.start) continue;
+      const change = version.status !== 'active' ? version.status : at === startedAt ? 'started' : 'updated';
+      visit(at, 'pursuit', () => ({ ...version, id: `${id}:${at}`, kind: 'pursuit', at, change }));
+    }
+    if (range && latest?.status === 'active') active.push(latest);
+  }
+  return active;
+}
+
+function visitRest(db: DatabaseSync, history: ReturnType<typeof lifeHistory>, social: boolean, date: Calendar, visit: Visit, range?: DayRange) {
+  const now = Date.now(), restingSince = readSetting<number | null>(db, 'restingSince', null);
+  const inside = (at: number) => !range || (range.start <= at && at < range.end);
+  const plans = new Map<string, { startAt: number; endAt: number }[]>();
+  // A plan can be arranged, come due and be closed on three different days. Show it once per day.
+  for (const row of db.prepare('SELECT * FROM wakes WHERE rest=1 ORDER BY due_at').iterate()) {
+    const id = String(row.id), dueAt = Number(row.due_at), status = row.status as Wake['status'];
+    const startAt = history.scheduled.get(id) ?? (status === 'pending' && dueAt > now ? restingSince ?? undefined : undefined);
+    const finishedAt = history.finished.get(id);
+    const endAt = finishedAt != null ? Math.min(dueAt, finishedAt) : status === 'cancelled' ? undefined : dueAt;
+    const watch = row.watch ? safeParse<RestWatch | undefined>(row.watch, undefined) : undefined;
+    const days = new Map<string, number>();
+    for (const at of [startAt, dueAt, finishedAt]) {
+      if (at !== undefined && inside(at) && !days.has(date(at))) days.set(date(at), at);
+    }
+    if (startAt != null && endAt != null) {
+      forEachRestDay(startAt, Math.min(endAt, now), date, range, (day, at) => {
+        if (!days.has(day)) days.set(day, at);
+        const spans = plans.get(day) ?? [];
+        spans.push({ startAt, endAt });
+        plans.set(day, spans);
+      });
+    }
+    for (const at of days.values()) {
+      visit(at, 'rest', () => ({ id, at, kind: 'rest', phase: 'plan', title: String(row.title), fictional: false, dueAt, startAt, endAt, status, watch }));
+    }
+  }
+  // A watch may produce several catch-ups with the same start. It does not end the rest.
+  const earlier = new Map<string, { startAt: number; endAt: number; at: number }>();
+  for (const row of db.prepare("SELECT id,at,payload,status FROM events WHERE conversation_ref IS NULL AND kind='rest_backlog' ORDER BY at").iterate()) {
+    const at = Number(row.at);
+    const data = safeParse<Record<string, any>>(row.payload, {});
+    const startAt = Number.isSafeInteger(data.since) ? Number(data.since) : undefined;
+    const endAt = Number.isSafeInteger(data.until) ? Number(data.until) : at;
+    if (startAt != null && date(startAt) !== date(at)) {
+      forEachRestDay(startAt, endAt, date, range, (day, point) => {
+        // The runtime enters rest on its next tick, slightly after schedule_activity returned.
+        // Avoid a second card for an earlier day already covered by that plan.
+        if (day === date(at) || plans.get(day)?.some(plan => plan.startAt <= point && (plan.endAt >= endAt || date(plan.endAt) > day))) return;
+        earlier.set(`${day}:${startAt}`, { startAt, endAt, at: point });
+      });
+    }
+    if (!inside(at)) continue;
+    visit(at, 'rest', () => {
+      const chats = Array.isArray(data.chats) ? data.chats : [];
+      const sum = (key: string) => chats.reduce((total, chat) => total + (Number.isSafeInteger(chat?.[key]) ? chat[key] : 0), 0);
+      return { id: String(row.id), kind: 'rest', phase: 'backlog', at, startAt, endAt, observed: row.status === 'processed', title: '', fictional: false,
+        ...(social ? { conversations: chats.length, messages: sum('messages'), notices: sum('notices') } : {}) };
+    });
+  }
+  for (const [id, interval] of earlier) visit(interval.at, 'rest', () => ({
+    ...interval, id, kind: 'rest', phase: 'interval', title: '', fictional: false,
+  }));
+}
+
+function forEachRestDay(from: number, until: number, date: Calendar, range: DayRange | undefined, add: (day: string, at: number) => void) {
+  if (range) {
+    if (from < range.end && until > range.start) add(date(range.start), Math.max(from, range.start));
+    return;
+  }
+  for (let at = from; at < until;) {
+    const key = date(at);
+    add(key, at);
+    at = chronicleRange(key, date).end;
+  }
+}
+
+function restHours(items: ChronicleTimelineItem[], range: DayRange) {
+  const intervals = items.filter(item => item.kind === 'rest');
+  const spans = intervals.flatMap(item => item.startAt == null || item.endAt == null ? []
+    : [{ start: Math.max(item.startAt, range.start), end: Math.min(item.endAt, range.end, Date.now()) }]);
+  if (intervals.length && !spans.length) return null;
+  let total = 0, through = range.start;
+  for (const span of spans.sort((a, b) => a.start - b.start)) {
+    total += Math.max(0, span.end - Math.max(through, span.start));
+    through = Math.max(through, span.end);
+  }
+  return Math.round(total / 36_000) / 100;
+}
+
+// Match the monitor's sensitive keys in free text as well as structured headers. Omit the rest of
+// a credential-bearing line, since cookies and authorization values can contain spaces and separators.
+const chronicleSecret = /(?:api[\s_-]?key|(?:access|refresh|auth|session|client|private)?[\s_-]?(?:key|token)|ticket|p?skey|bkn|authorization|password|secret|cookie|credential|pt4token|signature)["'\s]*[:=：]|(?:api[\s_-]?key|cookie|authorization|bearer|password|secret|token)\s+\S|\bsk-[\w-]{4,}/i;
+
+function withoutSecrets(value: string) {
+  return value.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/g, '')
+    .replace(/(?:https?:)?\/\/[^\s<>"'，。；、）]+/gi, '…')
+    .replace(/\?[^\s<>"'，。；、）]*=[^\s<>"'，。；、）]*/g, '…')
+    .split(/\r\n?|\n/).map(line => {
+      const cut = line.search(chronicleSecret);
+      return cut < 0 ? line : line.slice(0, cut) + '…';
+    }).join('\n')
+    .replace(/(?:\b[\w-]+:)?[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}|#[a-f0-9]{8}\b/gi, '…')
+    .replace(/["']?source_?ids?["']?\s*[:=：]\s*[^,\n]*/gi, '…');
+}
+
+function shareText(report: ChronicleReport, language: Config['uiLanguage'], db?: DatabaseSync) {
+  const groups = new Map<string, string>(), people = new Map<string, string>();
+  const known = new Map<string, string>();
+  const alias = (ref: string) => {
+    const group = /:(?:group|channel|thread):/i.test(ref);
+    const names = group ? groups : people;
+    if (!names.has(ref)) {
+      let letters = '';
+      for (let n = names.size + 1; n; n = Math.floor((n - 1) / 26)) letters = String.fromCharCode(65 + (n - 1) % 26) + letters;
+      names.set(ref, group ? `${language === 'zh' ? '群聊' : 'Group'} ${letters}` : `${language === 'zh' ? '朋友' : 'Friend'} #${names.size + 1}`);
+    }
+    return names.get(ref)!;
+  };
+  const remember = (ref: string, name?: string) => {
+    const label = alias(ref);
+    known.set(ref, label);
+    const parts = ref.split(':');
+    const id = parts.at(-1)!;
+    if (/^-?\d+$/.test(id)) known.set(id, label);
+    if (parts.length === 4 && /^\d+$/.test(parts[1]!)) known.set(parts[1]!, '…');
+    if (name && name !== ref && name.length <= 128) known.set(name, label);
+  };
+  // Use the same pseudonym for a canonical reference, its numeric ID and the day's recorded display name.
+  if (db) {
+    const { start, end } = chronicleRange(report.summary.day, calendar(report.summary.timeZone));
+    for (const row of db.prepare(`SELECT DISTINCT conversation_ref,actor_ref,json_extract(source,'$.conversationName') AS chat,
+       json_extract(source,'$.actorName') AS actor FROM events WHERE ${chronicleEventRange} AND source IS NOT NULL
+       ORDER BY conversation_ref,actor_ref,chat,actor`).iterate(start, end)) {
+      if (row.conversation_ref) remember(String(row.conversation_ref), String(row.chat ?? ''));
+      if (row.actor_ref) remember(String(row.actor_ref), String(row.actor ?? ''));
+    }
+  }
+  for (const item of report.items) {
+    if (item.kind === 'social') remember(item.conversation, item.title);
+    if (item.kind === 'growth') for (const preview of item.sourcePreviews) {
+      for (const name of [preview.conversationName, preview.actorName]) if (name && name.length <= 128 && !known.has(name)) known.set(name, '…');
+    }
+  }
+  // One pass keeps a display name like "user" from splitting a reference or a short ID from
+  // replacing the number in a pseudonym generated earlier in the same sentence.
+  // "user" can also be an account ID. Match the entire conversation before considering a person
+  // and prevent the person ID from backtracking to a prefix when another segment follows.
+  const conversation = /\b(?:conversation:)?[a-z][\w-]*:[\w.!~*'()%-]+:(?:private|group|channel|thread):[\w.!~*'()%-]+/;
+  const person = /\b(?:person:)?[a-z][\w-]*:user:[\w.!~*'()%-]+(?![\w.!~*'()%-]|:\S)/;
+  const legacy = /\b(?:qq(?:bot)?|discord|telegram):[\w:.!~*'()%-]*/;
+  const refs = new RegExp([conversation.source, person.source, legacy.source].join('|'), 'i');
+  const names = [...known.keys()].filter(key => !/^-?\d+$/.test(key) && !refs.test(key)).sort((a, b) => b.length - a.length);
+  const labels = new Map([...known].map(([key, label]) => [key.toLowerCase(), label]));
+  const tokens = new RegExp([refs.source, ...names.map(name => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')), '-?\\d+'].join('|'), 'giu');
+  const references = new RegExp(refs.source, 'giu');
+  const strip = (value: string) => value.replace(/^(?:person|conversation):/i, '').replace(/[.!]+$/, '');
+  return (text: string) => {
+    // A journal can mention a person who did not participate in a conversation on this date.
+    for (const [token] of text.matchAll(references)) {
+      const ref = strip(token);
+      if (!known.has(ref)) remember(ref);
+    }
+    return text.replace(tokens, match => {
+      const label = known.get(match) ?? labels.get(match.toLowerCase());
+      if (label) return label;
+      if (/^-?\d+$/.test(match)) return match.length >= 4 ? alias(match) : match;
+      return alias(strip(match)) + (match.match(/[.!]+$/)?.[0] ?? '');
+    });
+  };
+}
+
+function escapeHtml(value: string) {
+  return value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;').replaceAll("'", '&#39;');
+}
+
+function escapeMarkdown(value: string) {
+  return escapeHtml(value).replace(/[\\`*_[\]~|!]/g, '\\$&').replace(/^(\s*)([#>+-]|\d+\.)/gm, '$1\\$2');
+}
+
+// DrawingLibrary.image falls back to the original if a preview is missing. A shared journal
+// must never include an original (even a WebP) with its potentially identifying metadata.
+function chronicleThumbnail(library: DrawingLibrary, id: string, remaining: number) {
+  const uuid = drawingIdPattern.exec(id)?.[1];
+  if (!uuid) return;
+  const prefix = 'data:image/webp;base64,';
+  try {
+    const root = resolve(library.dir), directory = resolve(root, 'thumbnails');
+    for (const path of [root, directory]) {
+      if (!lstatSync(path).isDirectory() || realpathSync(path) !== path) return;
+    }
+    const file = resolve(directory, `${uuid}.webp`);
+    const info = lstatSync(file);
+    if (!info.isFile() || info.nlink !== 1 || realpathSync(file) !== file) return;
+    const fd = openSync(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+    try {
+      const opened = fstatSync(fd);
+      if (!opened.isFile() || opened.nlink !== 1 || opened.dev !== info.dev || opened.ino !== info.ino
+        || opened.size < 12 || prefix.length + 4 * Math.ceil(opened.size / 3) > remaining) return;
+      // A file that grows after fstat must never enlarge the allocation or the read.
+      const data = Buffer.alloc(opened.size);
+      for (let offset = 0; offset < data.length;) {
+        const count = readSync(fd, data, offset, data.length - offset, offset);
+        if (!count) return;
+        offset += count;
+      }
+      if (fstatSync(fd).size !== data.length || data.toString('latin1', 0, 4) !== 'RIFF' || data.toString('latin1', 8, 12) !== 'WEBP') return;
+      return prefix + data.toString('base64');
+    } finally { closeSync(fd); }
+  } catch { /* A missing or unreadable preview leaves a text-only entry. */ }
+}
+
+/** A whitelist of visible journal text. Evidence, watch values, raw chat, IDs and App payloads stay in the management page. */
+function formatChronicle(report: ChronicleReport, options: ChronicleExportOptions, language: Config['uiLanguage'], library?: DrawingLibrary) {
+  const { day, timeZone, identityName, stats } = report.summary;
+  const html = options.format !== 'markdown';
+  const t = (en: string, zh: string) => language === 'zh' ? zh : en;
+  const secrets = [...new Set(options.secrets)].filter(Boolean).sort((a, b) => b.length - a.length);
+  const redact = (value: string) => {
+    for (const secret of secrets) value = value.replaceAll(secret, '<REDACTED>');
+    return value;
+  };
+  const anonymize = options.anonymize === false ? undefined : shareText(report, language, library?.db);
+  const clean = (value: string) => {
+    const text = withoutSecrets(redact(value));
+    return anonymize ? anonymize(text) : text;
+  };
+  const escape = html ? escapeHtml : escapeMarkdown;
+  const clock = (at: number) => recordClock(at, timeZone).slice(0, 5);
+  const moment = (at: number) => (recordDay(at, timeZone) === day ? '' : recordDay(at, timeZone) + ' ') + clock(at);
+  const heading = `${clean(identityName)} · ${t('Life Chronicle', '她的一天')}`;
+  const subtitle = redact(`${day} · ${timeZone}`);
+  const totals = [
+    t(`Online activities ${stats.onlineReads}`, `线上探索 ${stats.onlineReads}`),
+    t(`Drawings ${stats.drawingsCreated}`, `画作 ${stats.drawingsCreated}`),
+    t(`Diary entries ${stats.diaryEntries}`, `日记 ${stats.diaryEntries}`),
+    t(`Growth updates ${stats.growthUpdates}`, `成长 ${stats.growthUpdates}`),
+    ...(options.includeSocial === false ? [] : [t(`Conversations ${stats.socialConversations}`, `会话 ${stats.socialConversations}`), t(`Replies ${stats.repliesSent}`, `回复 ${stats.repliesSent}`)]),
+    ...(stats.restHoursEstimate ? [t(`Rest ≈ ${stats.restHoursEstimate} h`, `休息约 ${stats.restHoursEstimate} 小时`)] : []),
+  ].join('  ·  ');
+  let remaining = html && options.includeImages ? 4 * 1024 * 1024 : 0;
+  const sections = report.items.map(item => {
+    const origin = item.fictional ? t('Fictional Daily Life', '虚构日常') : t('Actual Experience', '真实经历');
+    let label: string;
+    let title = clean(item.title), detail = '', picture = '';
+    switch (item.kind) {
+      case 'social':
+        label = t('Conversation', '社交互动');
+        if (options.anonymize !== false) title = clean(item.conversation);
+        detail = [
+          t(`${item.messages} ${item.messages === 1 ? 'message' : 'messages'}`, `收到 ${item.messages} 条消息`),
+          item.notices && t(`${item.notices} ${item.notices === 1 ? 'notice' : 'notices'}`, `${item.notices} 条通知`),
+          t(`${item.repliesSent} ${item.repliesSent === 1 ? 'reply' : 'replies'} sent`, `已发出 ${item.repliesSent} 条回复`),
+          item.otherActions && t(`${item.otherActions} other actions`, `${item.otherActions} 次其他互动`),
+          item.unconfirmed && t(`${item.unconfirmed} unconfirmed`, `${item.unconfirmed} 次结果未确认`),
+        ].filter(Boolean).join(' · ');
+        break;
+      case 'rest':
+        label = t('Rest', '休息');
+        if (item.phase === 'backlog') title = item.messages == null ? t('Rest period', '休息时段')
+          : t(`${item.observed ? 'Caught up on' : 'Waiting to read'} ${item.messages} ${item.messages === 1 ? 'message' : 'messages'} in ${item.conversations} ${item.conversations === 1 ? 'chat' : 'chats'}`,
+          `${item.observed ? '补看了' : '待补看'} ${item.conversations} 个群的 ${item.messages} 条消息`);
+        if (item.phase === 'interval') title = t('Resting', '休息中');
+        if (item.startAt != null && item.endAt != null) detail = `${moment(item.startAt)} – ${moment(item.endAt)}`;
+        if (item.phase === 'plan') {
+          const status = { pending: t('Planned', '已安排'), queued: t('Due', '已到期'), done: t('Completed', '已完成'), cancelled: t('Cancelled', '已取消') }[item.status];
+          detail = [status, detail || t(`Wake planned for ${moment(item.dueAt)}`, `计划在 ${moment(item.dueAt)} 醒来`),
+            item.watch && t('Conditional wake', '有条件唤醒')].filter(Boolean).join(' · ');
+        }
+        break;
+      case 'life_wake':
+        label = t('Life wake', '自主生活');
+        if (item.freeTime) title = t('A little free time', '一段空闲时光');
+        detail = clean(item.activity ?? '');
+        break;
+      case 'online': {
+        const operations = { read: t('Read', '读取'), reading: t('Reading', '阅读'), write: t('Write', '写入'), delete: t('Delete', '删除'),
+          discovery: t('Discovery', '发现'), search: t('Search', '搜索'), share: t('Share', '分享'), ready: t('Creation', '创作'), send: t('Send', '发送') };
+        const operation = Object.hasOwn(operations, item.operation) ? operations[item.operation as keyof typeof operations] : clean(item.operation);
+        label = `${clean(item.platform)} · ${operation}`;
+        if (item.title === item.operation) title = t('Online activity', '线上探索');
+        if (item.outcome) detail = item.outcome === 'failed' ? t('Failed', '未成功') : t('Unconfirmed', '结果未确认');
+        break;
+      }
+      case 'drawing':
+        label = t('Gallery', '创作');
+        title ||= t('Untitled work', '未命名作品');
+        detail = clean([item.description, item.tags.join(' · ')].filter(Boolean).join('\n'));
+        if (remaining && library && item.available) {
+          const uri = chronicleThumbnail(library, item.id, remaining);
+          if (uri) {
+            remaining -= uri.length;
+            picture = `<img alt="${escape(title)}" src="${uri}">`;
+          }
+        }
+        break;
+      case 'pursuit':
+        label = t('Pursuit', '跨天追求') + ' · ' + { started: t('Started', '开始'), updated: t('Progress', '推进'), finished: t('Finished', '完成'), dropped: t('Set aside', '放下') }[item.change];
+        detail = clean(item.progress);
+        break;
+      case 'diary':
+        label = t('Diary', '日记');
+        detail = clean(item.content);
+        break;
+      case 'growth':
+        label = { habit: t('Habit', '习惯'), practice: t('Practice', '惯例'), impression: t('Impression', '印象') }[item.memoryKind] +
+          ' · ' + { created: t('New', '新增'), revised: t('Revised', '修订'), retired: t('Retired', '停用') }[item.change];
+        detail = clean(item.content);
+        break;
+    }
+    const line = `${clock(item.at)} · ${label} · ${origin}`;
+    return html
+      ? `<article class="${item.kind}${item.fictional ? ' fiction' : ''}"><small>${escape(line)}</small><h2>${escape(title)}</h2>${picture}${detail ? `<p>${escape(detail)}</p>` : ''}</article>`
+      : `## ${escape(line)}\n\n**${escape(title.replace(/\s+/g, ' '))}**${detail ? `\n\n${escape(detail)}` : ''}`;
+  });
+  const empty = t('A quiet day with no entries.', '安静的一天，还没有留下记录。');
+  const filename = `qiuyue-chronicle-${day}.${html ? 'html' : 'md'}`;
+  if (!html) return { filename, contentType: 'text/markdown; charset=utf-8',
+    body: `# ${escape(heading)}\n\n${escape(subtitle)}\n\n${totals}\n\n${sections.join('\n\n') || empty}\n` };
+  return { filename, contentType: 'text/html; charset=utf-8', body: `<!doctype html>
+<html lang="${language}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
+<title>${escape(heading)} · ${escape(redact(day))}</title><style>
+:root{color-scheme:light dark;--paper:#faf7f1;--ink:#273d33;--leaf:#396c55;--rule:#d7ded5;--card:#fffefa}
+@media(prefers-color-scheme:dark){:root{--paper:#151d1c;--ink:#efece3;--leaf:#a5d4b8;--rule:#3c504a;--card:#202b28}}
+body{margin:auto;padding:4vw 6vw 8vw;max-width:44rem;background:var(--paper);color:var(--ink);font:1rem/1.75 system-ui,sans-serif;overflow-wrap:anywhere}
+header{border-bottom:1px solid var(--rule);margin:1em 0 2em;padding-bottom:1em}h1,h2{font-family:Georgia,"Songti SC",serif;line-height:1.35;margin:.3em 0}
+h1{font-size:clamp(1.8rem,5vw,3rem)}h2{font-size:1.3rem}small,header p{color:var(--leaf);font-weight:600}small{letter-spacing:.055em}
+main{border-left:1px solid var(--rule);padding-left:1.4em;margin-left:.5em}
+article{--mark:#55957a;position:relative;border:1px solid var(--rule);padding:1em 1.4em;border-radius:1em;margin:1.1em 0;background:var(--card);break-inside:avoid}
+article:before{content:"";position:absolute;background:var(--mark);width:.8em;height:.8em;border-radius:50%;left:-1.86em;top:1.55em}
+.rest{--mark:#c28d35}.online{--mark:#5799c1}.growth,.diary{--mark:#9673be}.drawing{--mark:#da8668}.social{--mark:#8c9694}.fiction{border-style:dashed}
+p{white-space:pre-wrap;margin:.6em 0 0}img{display:block;margin:1em auto;max-width:100%;height:auto;border-radius:.8em}
+@media print{body{padding:0;background:white;color:#222}article{background:white}small,header p{color:#365f4c}}
+</style></head><body><header><small>${escape(subtitle)}</small><h1>${escape(heading)}</h1><p>${totals}</p></header>
+<main>${sections.join('\n') || empty}</main></body></html>` };
+}

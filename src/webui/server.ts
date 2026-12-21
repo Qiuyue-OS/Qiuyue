@@ -79,6 +79,21 @@ const loginAssets = new Set(['/app/style.css', '/app/favicon.svg', '/app/login.j
 /** Percent-decoding that answers a malformed sequence with nothing, which its caller refuses, rather than with an exception that becomes a 500. */
 const decoded = (value: string) => { try { return decodeURIComponent(value); } catch { return undefined; } };
 class HttpError extends Error { constructor(readonly status: number, message: string) { super(message); } }
+function chronicleOptions(url: URL) {
+  const flag = (name: string, fallback: boolean) => {
+    const value = url.searchParams.get(name);
+    if (value === null) return fallback;
+    if (value !== 'true' && value !== 'false') throw new HttpError(400, `Invalid ${name}.`);
+    return value === 'true';
+  };
+  return {
+    day: url.searchParams.get('day') ?? undefined,
+    includeSocial: flag('includeSocial', true),
+    includeFiction: flag('includeFiction', true),
+    anonymize: flag('anonymize', true),
+    includeImages: flag('includeImages', false),
+  };
+}
 type Handler = (request: { url: URL; body: any; params: string[] }) => unknown | Promise<unknown>;
 type Paths = { database: string; socket: string; log: string };
 
@@ -426,7 +441,13 @@ export class WebUi {
   private page?: { html: string; csp: string };
   constructor(configPath: string, private token: string, readonly paths: Paths, options: WebUiOptions = {}) {
     this.files = new OperatorFiles(configPath);
-    this.reader = new LifeReader(paths.database);
+    this.reader = new LifeReader(paths.database, () => {
+      // The chronicle only needs display settings. It also works with a stopped daemon or a broken App configuration.
+      let raw: Record<string, any> = {};
+      try { raw = this.files.raw(); } catch { /* defaults until the configuration is repaired */ }
+      return { timeZone: raw.timeZone, uiLanguage: raw.uiLanguage === 'zh' ? 'zh' : 'en',
+        identity: { name: this.identityName(undefined, raw) }, drawingDirectory: this.drawingDirectory() };
+    });
     this.mirror = new LiveMirror(paths.socket);
     this.jobs = new ServiceJobs(this.mirror, this.reader);
     this.providers = new ProviderProfiles(resolve(this.files.dataDir, 'providers.json'));
@@ -1661,6 +1682,8 @@ export class WebUi {
         offset: url.searchParams.has('offset') ? Number(url.searchParams.get('offset')) : 0,
       });
     });
+    this.on('GET', '/api/chronicle/days', ({ url }) => this.reader.chronicleDays(Number(url.searchParams.get('limit') ?? 60)));
+    this.on('GET', '/api/chronicle', ({ url }) => this.reader.chronicle(chronicleOptions(url)));
     this.on('GET', '/api/diary', ({ url }) => this.reader.diary({
       query: url.searchParams.get('query') ?? undefined,
       includeFiction: url.searchParams.get('includeFiction') !== 'false',
@@ -2112,6 +2135,26 @@ export class WebUi {
         if (origin && new URL(origin).host !== request.headers.host) throw new HttpError(403, 'Cross-site requests are refused.');
       }
       if (url.pathname === '/api/live' && method === 'GET') return this.live(request, response);
+      if (url.pathname === '/api/chronicle/export' && method === 'GET') {
+        const format = url.searchParams.get('format') ?? 'html';
+        if (format !== 'html' && format !== 'markdown') throw new HttpError(400, 'Invalid chronicle format.');
+        const credentials = this.files.credentials();
+        let raw: Record<string, any> = {};
+        try { raw = this.files.raw(); } catch { /* Allow offline export while repairing the configuration. */ }
+        const names = new Set([...this.managementTokenEnvNames(raw), ...Object.values(SINGLETON_FALLBACK_TOKENS),
+          ...this.secrets().entries.map(entry => entry.name)]);
+        // An uninstalled App has no manifest for static credential discovery.
+        for (const app of Object.values(raw.apps ?? {})) {
+          if (!isPlainObject(app)) continue;
+          if (typeof app.tokenEnv === 'string') names.add(app.tokenEnv.trim());
+          if (isPlainObject(app.settings)) for (const [field, value] of Object.entries(app.settings)) {
+            if (field.endsWith('Env') && typeof value === 'string' && CREDENTIAL_ENV_PATTERN.test(value.trim())) names.add(value.trim());
+          }
+        }
+        const secrets = [this.token, ...[...names].map(credentials.get).filter((value): value is string => !!value && value.trim().length >= 6)];
+        const file = this.reader.exportChronicle({ ...chronicleOptions(url), format, secrets });
+        return send(response, 200, file.body, file.contentType, { 'Content-Disposition': `attachment; filename="${file.filename}"` });
+      }
       if (url.pathname === '/api/replay-drafts/export' && method === 'GET') {
         const exported = toReplayCases(this.replayDrafts.list());
         const headers: Record<string, string> = url.searchParams.get('download') === 'true'
