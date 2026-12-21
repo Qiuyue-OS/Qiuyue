@@ -61,6 +61,48 @@ function isRestingState(overview, live, now) {
   return Boolean(lifeEnabled && (status.wakes ?? []).some(wake => wake?.rest && wake.status === 'pending' && wake.dueAt > now));
 }
 
+/** Reconstruct the last five thoughts from the current display snapshot, without caching past a forget. */
+export function thoughtXrayRuns(items) {
+  const runs = new Map();
+  const strings = values => Array.isArray(values) ? values.filter(value => typeof value === 'string') : [];
+  const titles = values => Array.isArray(values) ? values.flatMap(value => {
+    if (typeof value?.id !== 'string' || typeof value.title !== 'string') return [];
+    return [{
+      id: value.id, title: value.title,
+      ...(typeof value.matchedLine === 'string' ? { matchedLine: value.matchedLine } : {}),
+      ...(Number.isFinite(value.similarity) ? { similarity: value.similarity } : {}),
+    }];
+  }) : [];
+  for (const item of items ?? []) {
+    if (item?.type !== 'system') continue;
+    if (item.title === 'memory_forgotten') runs.clear();
+    if (item.title !== 'thought_xray') continue;
+    let trace;
+    try { trace = JSON.parse(item.text); } catch { continue; }
+    if (typeof trace?.runId !== 'string' || !['prepared', 'settled'].includes(trace.stage)) continue;
+    const { runId } = trace;
+    const card = runs.get(runId) ?? { runId, at: 0, conversations: [], observationEventIds: [], recalled: [], growth: [], pursuits: [], actionKinds: [], memoriesWritten: [] };
+    card.at = Math.max(card.at, Number(item.at) || 0);
+    if (trace.stage === 'prepared') {
+      card.observationEventIds = strings(trace.observationEventIds);
+      card.conversations = strings(trace.conversations);
+      card.recalled = titles(trace.recalled);
+      card.growth = ['habits', 'practices', 'impressions'].flatMap(kind =>
+        titles(trace.activeDevelopment?.[kind]).map(entry => ({ ...entry, kind })));
+      card.pursuits = titles(trace.activePursuits);
+      card.impressionIndexCount = Number(trace.impressionIndexCount) || 0;
+    } else {
+      card.outcome = ['acted', 'silent', 'preempted', 'error', 'unknown', 'interrupted'].includes(trace.outcome) ? trace.outcome : 'unknown';
+      card.actionKinds = strings(trace.actionKinds);
+      card.memoriesWritten = titles(trace.memoriesWritten);
+      card.durationMs = Number(trace.durationMs) || 0;
+      card.requestCount = Number(trace.requestCount) || 0;
+    }
+    runs.set(runId, card);
+  }
+  return [...runs.values()].reverse().sort((a, b) => b.at - a.at).slice(0, 5);
+}
+
 function collectRuns(live) {
   const items = Array.isArray(live?.items) ? live.items : [];
   const byId = new Map();
@@ -276,6 +318,7 @@ export function computeRoomReplyStatus({
   live,
   instance,
   roomId,
+  roomType,
   viewItems = [],
   lastSent,
   sendError,
@@ -323,11 +366,17 @@ export function computeRoomReplyStatus({
   }
 
   const accountId = instance?.account?.accountId ?? instance?.accountId ?? 'default';
+  const items = Array.isArray(live?.items) ? live.items : [];
+  const matchingView = (Array.isArray(viewItems) ? viewItems : []).filter(item => {
+    const itemRoom = item?.roomId ?? viewItemMetaRoom(item?.meta);
+    return !itemRoom || itemRoom === roomId;
+  });
+  const groupRef = `local:${accountId}:group:${roomId}`;
+  const knownType = roomType ?? matchingView.find(item => item?.roomType)?.roomType;
+  const isGroup = knownType ? knownType === 'group' : items.some(item => item?.source === groupRef);
   const conversation = (lastSent?.roomId === roomId && lastSent?.conversation)
     ? lastSent.conversation
-    : `local:${accountId}:private:${roomId}`;
-
-  const items = Array.isArray(live?.items) ? live.items : [];
+    : isGroup ? groupRef : `local:${accountId}:private:${roomId}`;
   let roomIncoming = null;
   let roomOutgoing = null;
   for (const item of items) {
@@ -339,14 +388,10 @@ export function computeRoomReplyStatus({
     }
   }
 
-  const matchingView = (Array.isArray(viewItems) ? viewItems : []).filter(item => {
-    const itemRoom = viewItemMetaRoom(item?.meta);
-    return !itemRoom || itemRoom === roomId;
-  });
   let latestViewIncoming = null;
   let latestViewOutgoing = null;
   for (const item of matchingView) {
-    const out = viewItemIsOutgoing(item?.meta);
+    const out = item?.direction ? item.direction === 'outgoing' : viewItemIsOutgoing(item?.meta);
     if (out && !latestViewOutgoing) latestViewOutgoing = item;
     if (!out && !latestViewIncoming) latestViewIncoming = item;
     if (latestViewIncoming && latestViewOutgoing) break;
@@ -402,9 +447,17 @@ export function computeRoomReplyStatus({
   }
 
   const runs = collectRuns(live);
-  const matchingRun = incomingCoveredByLive
+  let matchingRun = incomingCoveredByLive
     ? runs.find(run => roomIncoming.runId ? run.runId === roomIncoming.runId : run.eventIds.includes(roomIncoming.id))
     : null;
+  // A reconnected display can have a retained trace but no live run object.
+  if (!matchingRun && incomingCoveredByLive) {
+    const card = thoughtXrayRuns(items).find(run => run.observationEventIds.includes(roomIncoming.id));
+    if (card?.outcome) matchingRun = {
+      runId: card.runId, actionCount: card.outcome === 'silent' ? 0 : 1,
+      state: ({ acted: 'done', silent: 'done', preempted: 'interrupted' })[card.outcome] ?? card.outcome,
+    };
+  }
 
   if (busy) {
     const coversRoom = Boolean(
@@ -472,7 +525,7 @@ export function computeRoomReplyStatus({
           return {
             kind: 'silent',
             tone: 'muted',
-            label: t('Chose not to reply', '本次选择不回复'),
+            label: isGroup ? t('Chose to stay silent', '本次选择保持沉默') : t('Chose not to reply', '本次选择不回复'),
             detail: t('Finished thinking with no external action taken (not an error).', '本轮思考已完成，未采取对外行动（并非出错）。'),
           };
         }
@@ -486,6 +539,13 @@ export function computeRoomReplyStatus({
     }
 
     if (hasPendingSent || !incomingCoveredByLive || ['pending', 'processing', 'accepted'].includes(roomIncoming.state)) {
+      const addressed = hasPendingSent ? lastSent.addressed : roomIncoming?.addressed
+        ?? (viewIncomingAt === incomingAt ? latestViewIncoming?.addressed : undefined);
+      if (conversation === groupRef && addressed === false && !resting) return {
+        kind: 'received', tone: 'info',
+        label: t('Group message received · waiting for batch', '普通群聊已收到，等待合批'),
+        detail: t('Nearby messages are grouped together. She may choose to stay silent.', '相邻消息会一起进入思考，她也可以选择保持沉默。'),
+      };
       return {
         kind: 'received',
         tone: 'info',

@@ -1,5 +1,6 @@
 import { Icon } from '../icons.js';
-import { computeRoomReplyStatus, hasChatReceipt } from '../reply-status.js';
+import { MemoryDetailModal } from '../memory-modals.js';
+import { computeRoomReplyStatus, hasChatReceipt, thoughtXrayRuns } from '../reply-status.js';
 import {
   api,
   Badge,
@@ -1065,15 +1066,254 @@ export function notifyAppReload(result) {
   }
 }
 
+function readChatImage(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve({ filename: file.name, mimeType: file.type, url: reader.result });
+    reader.onerror = () => reject(new Error(t('Could not read this image.', '无法读取这张图片。')));
+    reader.readAsDataURL(file);
+  });
+}
+
+function LocalChatComposer({ roomId, group, instance, onSent, sending, setSending, error, setError }) {
+  const [senderName, setSenderName] = useState(instance.settings?.defaultSenderName ?? '');
+  const [speaker, setSpeaker] = useState(0);
+  const [people, setPeople] = useState(() => [
+    { senderId: 'alice', senderName: 'Alice' }, { senderId: 'bob', senderName: 'Bob' },
+    { senderId: 'owner', senderName: t('Me', '我') },
+  ]);
+  const [addressed, setAddressed] = useState(false);
+  const [text, setText] = useState('');
+  const [images, setImages] = useState([]);
+  const [reading, setReading] = useState(false);
+  const picker = useRef(null);
+  const busy = useRef(false);
+  const disabled = reading || sending;
+  const person = people[speaker];
+  const changePerson = (field, value) => {
+    setPeople(people.map((entry, i) => i === speaker ? { ...entry, [field]: value } : entry));
+    setError('');
+  };
+  const attach = async files => {
+    if (busy.current || !files?.length) return;
+    if (files.length + images.length > 4) return setError(t('Choose up to four images per message.', '每条消息最多选择 4 张图片。'));
+    const selected = [...files];
+    if (selected.some(file => !['image/png', 'image/jpeg', 'image/gif', 'image/webp'].includes(file.type) || file.size > 5 * 1024 * 1024)) {
+      return setError(t('Use PNG, JPEG, WebP or GIF images up to 5 MB each.', '仅支持 PNG、JPEG、WebP 或 GIF，每张最多 5 MB。'));
+    }
+    busy.current = true;
+    setReading(true);
+    setError('');
+    try {
+      const loaded = await Promise.all(selected.map(readChatImage));
+      setImages(prev => [...prev, ...loaded]);
+    } catch (err) { setError(err.message); }
+    finally { busy.current = false; setReading(false); }
+  };
+  const send = async event => {
+    event.preventDefault();
+    if (busy.current || (!text.trim() && !images.length)) return;
+    if (group && (!/^[a-zA-Z0-9_-]{1,64}$/.test(person.senderId.trim()) || !person.senderName.trim()
+      || people.some((entry, i) => i !== speaker && entry.senderId.trim() === person.senderId.trim()))) {
+      return setError(t('Each speaker needs a name and a unique ID using letters, digits, _ or -.', '请为每位群友填写昵称和不同的 ID，ID 仅可用英文字母、数字、_ 或 -。'));
+    }
+    busy.current = true;
+    setSending(true);
+    setError('');
+    const url = `/api/apps/${encodeURIComponent(instance.instanceId)}/local-chat`;
+    try {
+      const uploadTokens = [];
+      for (const image of images) {
+        const { token } = await api(`${url}/uploads`, {
+          method: 'POST',
+          body: { filename: image.filename, mimeType: image.mimeType, dataBase64: image.url.split(',')[1] },
+        });
+        uploadTokens.push(token);
+      }
+      const result = await api(url, {
+        method: 'POST', body: {
+          text: text.trim(), roomId,
+          ...(group ? { roomType: 'group', addressed, senderId: person.senderId.trim(), senderName: person.senderName.trim() }
+            : { roomType: 'private', ...(senderName.trim() ? { senderName: senderName.trim() } : {}) }),
+          ...(uploadTokens.length ? { uploadTokens } : {}),
+        },
+      });
+      setText('');
+      setImages([]);
+      await onSent(result);
+    } catch (err) { setError(err.message); }
+    finally { busy.current = false; setSending(false); }
+  };
+  return html`<form class="local-chat-composer" onSubmit=${send}
+    onDragOver=${event => event.preventDefault()}
+    onDrop=${event => { event.preventDefault(); attach(event.dataTransfer?.files); }}>
+    <div class="row between wrap">
+      <${Badge} kind="info">${t('Social channel · Ordinary social requests, not runtime control', '社交通道 · 普通社交消息，非运行控制')}<//>
+      <span class="small mono local-chat-target">${group ? t('Group', '群聊') : t('Private', '私聊')} · ${roomId}</span>
+    </div>
+    ${group ? html`<div class="local-chat-group">
+      <div class="row between wrap">
+        <div class="local-chat-speakers" role="group" aria-label=${t('Speaker', '选择发言人')}>
+          ${people.map((entry, i) => html`<button key=${i} type="button" class="ghost tiny" disabled=${disabled}
+            aria-pressed=${speaker === i} onClick=${() => { setSpeaker(i); setError(''); }}>
+            ${entry.senderName || '…'} <span class="mono">(${entry.senderId})</span>
+          </button>`)}
+        </div>
+        <label class="row small"><input type="checkbox" name="addressed" checked=${addressed} disabled=${disabled}
+          onChange=${event => setAddressed(event.currentTarget.checked)} />${t('@Mention', '@TA（点名）')}</label>
+      </div>
+      <div class="local-chat-identity">
+        <label>${t('Sender ID', '发言人 ID')}<input name="senderId" value=${person.senderId} maxlength="64" disabled=${disabled}
+          onInput=${event => changePerson('senderId', event.currentTarget.value)} /></label>
+        <label>${t('Name', '昵称')}<input name="senderName" value=${person.senderName} maxlength="64" disabled=${disabled}
+          onInput=${event => changePerson('senderName', event.currentTarget.value)} /></label>
+      </div>
+      <p class="small muted">${t('Unaddressed messages wait for a batch. She can stay silent. Mention her to interrupt a decision in this room.', '未点名的消息会等待合批，她可以保持沉默。点名可打断她在这个房间尚未完成的思考。')}</p>
+    </div>` : null}
+    ${error ? html`<p class="note error small" role="alert">${error}</p>` : null}
+    <div class=${`local-chat-composer-fields${group ? ' group' : ''}`}>
+      ${!group ? html`<input type="text" value=${senderName} maxlength="64" disabled=${disabled}
+        placeholder=${t('Sender name (optional)', '发送者昵称（可选）')} aria-label=${t('Sender name', '发送者昵称')}
+        onInput=${event => setSenderName(event.currentTarget.value)} />` : null}
+      <textarea rows="2" value=${text} maxlength="4000" disabled=${sending}
+        placeholder=${t('Write a message, drop an image or paste here…', '输入消息、拖入图片或在这里粘贴…')}
+        aria-label=${t('Local chat message', '本地对话消息')}
+        onpaste=${event => {
+          const files = event.clipboardData?.files;
+          if (files?.length) { event.preventDefault(); attach(files); }
+        }}
+        onInput=${event => { setText(event.currentTarget.value); if (error) setError(''); }}
+        onKeyDown=${event => { if ((event.metaKey || event.ctrlKey) && event.key === 'Enter' && !event.isComposing) send(event); }}></textarea>
+    </div>
+    ${images.length ? html`<div class="local-chat-attachments">
+      ${images.map((image, index) => html`<div key=${index}>
+        <img src=${image.url} alt=${image.filename} />
+        <button type="button" class="tiny" aria-label=${t(`Remove ${image.filename}`, `移除 ${image.filename}`)}
+          disabled=${disabled} onClick=${() => { setImages(images.filter((_, i) => i !== index)); setError(''); }}>×</button>
+      </div>`)}
+    </div>` : null}
+    <div class="row between wrap">
+      <input ref=${picker} type="file" accept="image/png,image/jpeg,image/gif,image/webp" hidden multiple
+        onChange=${event => { attach(event.currentTarget.files); event.currentTarget.value = ''; }} />
+      <button class="ghost tiny" type="button" disabled=${disabled || images.length >= 4} onClick=${() => picker.current.click()}>
+        <${Icon} name="attachment" />${t('Add images', '选图')} ${images.length}/4
+      </button>
+      <span class="small muted">${t('5 MB each · Ctrl/⌘ + Enter to send', '每张 5 MB · Ctrl/⌘ + Enter 发送')}</span>
+      <button type="submit" class="primary tiny" disabled=${disabled || (!text.trim() && !images.length)}>
+        ${sending ? t('Sending…', '发送中…') : t('Send message', '发送消息')}
+      </button>
+    </div>
+  </form>`;
+}
+
+function LocalChatMedia({ item, instanceId, onPreview }) {
+  const media = Array.isArray(item.media) ? item.media : item.mediaRef ? [{ ref: item.mediaRef }] : [];
+  if (!media.length) return null;
+  const route = `/api/apps/${encodeURIComponent(instanceId)}/local-chat/media/`;
+  const prefix = `local-upload:${instanceId}:`;
+  return html`<div class="local-chat-media">
+    ${media.map(({ ref, filename }, index) => {
+      if (typeof ref !== 'string') return null;
+      if (/^voice:[a-f0-9-]{36}$/i.test(ref)) {
+        return html`<audio key=${index} controls preload="none" src=${route + encodeURIComponent(ref)}></audio>`;
+      }
+      // Construct same-origin previews from canonical refs only. Never embed a caller-supplied URI or local path.
+      const drawing = /^drawing:[a-f0-9-]{36}$/i.test(ref);
+      const token = ref.startsWith(prefix) ? ref.slice(prefix.length) : '';
+      const url = drawing ? `/api/gallery/${encodeURIComponent(ref)}/image`
+        : /^[a-f0-9-]{36}\.(png|jpe?g|gif|webp)$/i.test(token) ? route + token : '';
+      if (!url) return null;
+      const label = filename || (drawing ? t('Drawing', '画作') : t('Chat image', '聊天图片'));
+      return html`<button key=${index} class="local-chat-image" type="button" aria-label=${t(`Enlarge ${label}`, `放大查看 ${label}`)}
+        onClick=${() => onPreview({ url, label })}>
+        <img src=${drawing ? `${url}?thumbnail=true` : url} alt=${label} loading="lazy" />
+      </button>`;
+    })}
+  </div>`;
+}
+
+function ThoughtXray({ live, onMemory }) {
+  const items = live?.connected ? live.items : undefined;
+  const cards = useMemo(() => thoughtXrayRuns(items), [items]);
+  const results = {
+    acted: ['ok', t('Responded', '已回应')],
+    silent: ['', t('Chose silence', '主动保持沉默（Silence）')],
+    preempted: ['warn', t('Preempted by a new message', '被新消息打断重想（Preempted）')],
+    error: ['bad', t('Execution error', '执行出错')],
+    interrupted: ['warn', t('Interrupted', '已中断')],
+    unknown: ['warn', t('Outcome unconfirmed', '结果待确认')],
+  };
+  const labels = { habits: t('Habit', '习惯'), practices: t('Practice', '惯例'), impressions: t('Impression', '印象') };
+  const openMemory = memory => html`<button type="button" class="link" onClick=${() => onMemory(memory.id)}>${memory.title}</button>`;
+  return html`<aside class="thought-xray" id="thought-xray" aria-label=${t('Thought X-Ray', '思考透视窗')}>
+    <header>
+      <div class="row"><${Icon} name="pulse" /><strong>${t('Thought X-Ray', '思考透视窗')}</strong></div>
+      <p class="muted small">${t('Last five thoughts across rooms · memory and action summaries only', '跨房间最近 5 轮 · 仅展示记忆摘要与动作结果')}</p>
+    </header>
+    ${!cards.length ? html`<p class="thought-xray-empty small" role="status">${live?.connected
+      ? t('Send a message to see which memories come to mind when a thought starts.', '发一条消息，等她开始思考，就能看到哪些记忆被唤醒。')
+      : t('Connection lost. Thought X-Ray will refresh after reconnecting.', '连接已断开，思考透视窗将在重连后刷新。')}</p>` : null}
+    ${cards.map(card => {
+      const [tone, label] = results[card.outcome] ?? ['info', t('Thinking…', '正在思考…')];
+      return html`<article class="thought-xray-card" data-outcome=${card.outcome ?? 'prepared'} key=${card.runId}>
+        <div class="row between wrap">
+          <${Badge} kind=${tone}>${label}<//>
+          <time class="mono muted small">${time(card.at)}</time>
+        </div>
+        ${card.conversations.length ? html`<p class="mono muted small">${card.conversations.join(' · ')}</p>` : null}
+        <section class="thought-xray-recall">
+          <h4>${t('Spontaneous recall', '自动唤醒的记忆')}</h4>
+          ${card.recalled.length ? card.recalled.map(memory => html`<div key=${memory.id}>
+            <div class="row between wrap">
+              ${openMemory(memory)}
+              ${memory.similarity != null ? html`<span class="mono muted small" title=${t('Similarity', '相似度')}>${Math.round(memory.similarity * 100)}%</span>` : null}
+            </div>
+            ${memory.matchedLine ? html`<p class="muted small">${memory.matchedLine}</p>` : null}
+          </div>`) : html`<span class="muted small">${t('No recall shown', '暂无召回记录')}</span>`}
+        </section>
+        <section>
+          <h4>${t('Active development', '在场生效的自我成长')}</h4>
+          <div class="row wrap">
+            ${card.growth.map(entry => html`<span class="thought-xray-chip" key=${entry.id}>${labels[entry.kind]} · ${entry.title}</span>`)}
+            ${card.pursuits.map(entry => html`<span class="thought-xray-chip" key=${entry.id}>${t('Pursuit', '追求')} · ${entry.title}</span>`)}
+            ${!card.growth.length && !card.pursuits.length ? html`<span class="muted small">${t('None shown', '暂无生效条目')}</span>` : null}
+          </div>
+          ${card.impressionIndexCount ? html`<span class="muted small">${t(`${card.impressionIndexCount} indexed impressions`, `另有 ${card.impressionIndexCount} 条印象索引`)}</span>` : null}
+        </section>
+        <section>
+          <h4>${t('Actions & new memories', '本轮动作与新写入记忆')}</h4>
+          <div class="row wrap">
+            ${card.actionKinds.length ? card.actionKinds.map(name => html`<code class="thought-xray-chip">${name}</code>`)
+              : html`<span class="muted small">${card.outcome ? t('No tools used', '未调用工具') : t('Waiting for the result…', '等待本轮结果…')}</span>`}
+          </div>
+          ${card.memoriesWritten.map(memory => html`<div class="row" key=${memory.id}><${Icon} name="memory" />${openMemory(memory)}</div>`)}
+          ${card.outcome && !card.memoriesWritten.length ? html`<span class="muted small">${t('No new memories', '未写入新记忆')}</span>` : null}
+        </section>
+        ${card.outcome ? html`<footer class="small mono muted">${t(`${card.requestCount} model request${card.requestCount === 1 ? '' : 's'}`, `${card.requestCount} 次模型请求`)} · ${card.durationMs} ms</footer>` : null}
+      </article>`;
+    })}
+  </aside>`;
+}
+
 /** Declarative App View modal (`GET /api/apps/:instanceId/view/:viewId`, ADR-0020) + Local Chat social composer (ADR-0003). */
-export function AppViewModal({ instance, onClose, live, overview, refresh, onReloaded }) {
+export function AppViewModal(props) {
+  // A forget invalidates pending reads as well as open lightboxes, memory details and receipts.
+  const generation = useRef('');
+  if (props.instance.appId === 'local-chat' && props.live?.connected) {
+    const forgotten = props.live.items?.findLast(item => item.type === 'system' && item.title === 'memory_forgotten');
+    if (forgotten) generation.current = forgotten.id;
+  }
+  return html`<${AppView} key=${props.instance.instanceId + generation.current} ...${props} />`;
+}
+
+function AppView({ instance, onClose, live, overview, refresh, onReloaded }) {
   const views = instance.views ?? [];
   const isLocalChat = instance.appId === 'local-chat';
+  const disconnected = isLocalChat && live?.connected === false;
   const defaultRoom = typeof instance.settings?.defaultRoom === 'string' && instance.settings.defaultRoom.trim()
     ? instance.settings.defaultRoom.trim()
     : 'main';
   const secondaryRoom = defaultRoom === 'lounge' ? 'study' : 'lounge';
-  const defaultSenderName = typeof instance.settings?.defaultSenderName === 'string' ? instance.settings.defaultSenderName : '';
   const accountId = instance.account?.accountId ?? instance.accountId ?? 'default';
 
   const [activeViewId, setActiveViewId] = useState(() => views[0]?.id ?? '');
@@ -1081,8 +1321,10 @@ export function AppViewModal({ instance, onClose, live, overview, refresh, onRel
   const [appliedQuery, setAppliedQuery] = useState('');
   const [roomInput, setRoomInput] = useState(defaultRoom);
   const [appliedRoom, setAppliedRoom] = useState(isLocalChat ? defaultRoom : '');
-  const [senderName, setSenderName] = useState(defaultSenderName);
-  const [messageText, setMessageText] = useState('');
+  const [groupRooms, setGroupRooms] = useState([]);
+  const [xrayOpen, setXrayOpen] = useState(() => isLocalChat && Boolean(globalThis.matchMedia?.('(min-width: 1000px)').matches));
+  const [preview, setPreview] = useState(null);
+  const [memoryId, setMemoryId] = useState('');
   const [sending, setSending] = useState(false);
   const [sendError, setSendError] = useState('');
   const [lastSentByRoom, setLastSentByRoom] = useState({});
@@ -1091,31 +1333,42 @@ export function AppViewModal({ instance, onClose, live, overview, refresh, onRel
 
   const activeView = views.find(v => v.id === activeViewId) ?? views[0];
 
+  // A forget while offline may never arrive as a live event. Drop open details
+  // and invalidate outstanding reads without discarding the composer's draft.
+  useEffect(() => {
+    if (disconnected) {
+      setMemoryId('');
+      setPreview(null);
+    }
+  }, [disconnected]);
   const viewState = useAsync(() => {
-    if (!activeView) return Promise.resolve(null);
+    if (!activeView || disconnected) return Promise.resolve(null);
     const params = new URLSearchParams({ limit: '50' });
     if (appliedQuery.trim()) params.set('query', appliedQuery.trim());
     if (isLocalChat && appliedRoom.trim()) params.set('roomId', appliedRoom.trim());
     return api(`/api/apps/${encodeURIComponent(instance.instanceId)}/view/${encodeURIComponent(activeView.id)}?${params.toString()}`);
-  }, [instance.instanceId, activeView?.id, appliedQuery, appliedRoom, isLocalChat]);
+  }, [instance.instanceId, activeView?.id, appliedQuery, appliedRoom, isLocalChat, disconnected]);
 
-  const payload = viewState.data?.data;
-  const items = Array.isArray(payload?.items) ? payload.items : [];
+  const payload = disconnected ? undefined : viewState.data?.data;
+  const currentRoom = !isLocalChat || !payload?.roomId || payload.roomId === appliedRoom;
+  const items = currentRoom && Array.isArray(payload?.items) ? payload.items : [];
   const total = typeof payload?.total === 'number' ? payload.total : items.length;
   const totalBytes = typeof payload?.totalBytes === 'number' ? payload.totalBytes : null;
   const rooms = isLocalChat && Array.isArray(payload?.rooms) ? payload.rooms.filter(r => typeof r === 'string' && r) : [];
+  const roomDetails = Array.isArray(payload?.roomDetails) ? payload.roomDetails : [];
   const roomOptions = isLocalChat
-    ? [...new Set([defaultRoom, secondaryRoom, ...rooms, ...(appliedRoom && appliedRoom !== '*' ? [appliedRoom] : [])])]
+    ? [...new Set([defaultRoom, secondaryRoom, ...rooms, ...roomDetails.map(r => r.roomId), ...groupRooms, ...(appliedRoom && appliedRoom !== '*' ? [appliedRoom] : [])])]
     : [];
-  const composerRoom = (() => {
-    const candidate = roomInput.trim();
-    return candidate && candidate !== '*' ? candidate : defaultRoom;
-  })();
+  const isGroupRoom = room => {
+    const known = roomDetails.find(r => r.roomId === room)?.roomType ?? items.find(item => item.roomId === room)?.roomType;
+    return known ? known === 'group' : groupRooms.includes(room);
+  };
+  const group = isGroupRoom(appliedRoom);
 
   // Auto-refresh Local Chat messages when the live SSE stream receives a local-chat event or a run settles.
   const liveSignature = useMemo(() => {
-    if (!isLocalChat || !live) return '';
-    const prefix = `local:${accountId}:private:`;
+    if (!isLocalChat || !live?.connected) return null;
+    const prefix = `local:${accountId}:`;
     const parts = [];
     for (const item of live.items ?? []) {
       if (!item) continue;
@@ -1130,11 +1383,9 @@ export function AppViewModal({ instance, onClose, live, overview, refresh, onRel
     return parts.slice(-12).join('|');
   }, [isLocalChat, live, accountId]);
 
-  const hasLive = Boolean(live);
   const prevSignatureRef = useRef(null);
   useEffect(() => {
-    if (!isLocalChat || !hasLive) return;
-    if (prevSignatureRef.current === null) {
+    if (liveSignature === null || prevSignatureRef.current === null) {
       prevSignatureRef.current = liveSignature;
       return;
     }
@@ -1142,7 +1393,7 @@ export function AppViewModal({ instance, onClose, live, overview, refresh, onRel
     prevSignatureRef.current = liveSignature;
     const timer = setTimeout(() => { viewState.reload(); }, 250);
     return () => clearTimeout(timer);
-  }, [isLocalChat, hasLive, liveSignature, viewState.reload]);
+  }, [liveSignature, viewState.reload]);
 
   // Once a receipt is visible, it must stay acknowledged even after history is filtered or evicted.
   useEffect(() => {
@@ -1160,9 +1411,10 @@ export function AppViewModal({ instance, onClose, live, overview, refresh, onRel
       overview,
       live,
       instance,
-      roomId: appliedRoom === '*' ? '*' : composerRoom,
+      roomId: appliedRoom,
+      roomType: group ? 'group' : 'private',
       viewItems: items,
-      lastSent: lastSentByRoom[composerRoom],
+      lastSent: lastSentByRoom[appliedRoom],
       sendError,
     })
     : null;
@@ -1171,15 +1423,27 @@ export function AppViewModal({ instance, onClose, live, overview, refresh, onRel
   const viewDescription = activeView ? t(activeView.description ?? '', activeView.descriptionZh ?? activeView.description ?? '') : '';
 
   const selectRoom = nextRoom => {
+    if (sending) return;
     setRoomInput(nextRoom);
     setAppliedRoom(nextRoom);
     if (sendError) setSendError('');
   };
 
+  const addGroup = () => {
+    if (sending) return;
+    let room = 'cafe_group';
+    let suffix = 2;
+    if (roomOptions.includes(room)) room = 'dev_group';
+    while (roomOptions.includes(room)) room = 'cafe_group_' + suffix++;
+    setGroupRooms([...groupRooms, room]);
+    selectRoom(room);
+  };
+
   const applyFilter = event => {
     event?.preventDefault();
+    if (sending) return;
     setAppliedQuery(queryInput.trim());
-    if (isLocalChat) setAppliedRoom(roomInput.trim() || defaultRoom);
+    if (isLocalChat) selectRoom(roomInput.trim() || defaultRoom);
   };
 
   const handleResume = async () => {
@@ -1210,42 +1474,12 @@ export function AppViewModal({ instance, onClose, live, overview, refresh, onRel
     }
   };
 
-  const sendLocalMessage = async event => {
-    event?.preventDefault();
-    const text = messageText.trim();
-    if (!text) {
-      setSendError(t('Enter a message before sending.', '请输入消息内容后再发送。'));
-      return;
-    }
-    setSending(true);
-    setSendError('');
-    const targetRoom = composerRoom;
-    try {
-      const response = await api(`/api/apps/${encodeURIComponent(instance.instanceId)}/local-chat`, {
-        method: 'POST',
-        body: {
-          text,
-          ...(targetRoom ? { roomId: targetRoom } : {}),
-          ...(senderName.trim() ? { senderName: senderName.trim() } : {}),
-        },
-      });
-      setMessageText('');
-      if (response?.messageId) setLastSentByRoom(prev => ({
-        ...prev,
-        [targetRoom]: {
-          roomId: targetRoom,
-          messageId: response.messageId,
-          conversation: response.conversation,
-        },
-      }));
-      toast(t('Message sent to local chat.', '消息已发送到本地对话。'), 'ok');
-      if (appliedRoom !== '*' && targetRoom !== appliedRoom) setAppliedRoom(targetRoom);
-      else await viewState.reload();
-    } catch (err) {
-      setSendError(err.message);
-    } finally {
-      setSending(false);
-    }
+  const messageSent = async result => {
+    if (result?.messageId) setLastSentByRoom(prev => ({
+      ...prev, [appliedRoom]: { ...result, roomId: appliedRoom },
+    }));
+    if (appliedQuery) { setQueryInput(''); setAppliedQuery(''); }
+    else await viewState.reload();
   };
 
   const renderItem = item => {
@@ -1285,7 +1519,7 @@ export function AppViewModal({ instance, onClose, live, overview, refresh, onRel
       </article>`;
     }
 
-    const isOutgoing = isLocalChat && typeof item.meta === 'string' && /^outgoing\b/.test(item.meta.trim());
+    const isOutgoing = isLocalChat && (item.direction === 'outgoing' || /^outgoing\b/.test(item.meta ?? ''));
     const displaySubtitle = isOutgoing && item.subtitle === 'Digital Life' && overview?.identityName
       ? overview.identityName
       : item.subtitle;
@@ -1294,8 +1528,9 @@ export function AppViewModal({ instance, onClose, live, overview, refresh, onRel
       <div class="row between wrap" style="gap:8px;align-items:flex-start">
         <div style="min-width:0;flex:1">
           <div class="row wrap" style="gap:6px">
-            <strong class="app-view-item-title">${item.title || item.id}</strong>
-            ${item.mediaRef ? html`<span class="os-chip mono">${item.mediaRef}</span>` : null}
+            ${isLocalChat && item.media?.length && !item.text && item.text !== undefined ? null : html`
+              <strong class="app-view-item-title">${isLocalChat && item.text || item.title || item.id}</strong>`}
+            ${!isLocalChat && item.mediaRef ? html`<span class="os-chip mono">${item.mediaRef}</span>` : null}
           </div>
           ${displaySubtitle ? html`<div class="small muted app-view-item-sub">${displaySubtitle}</div>` : null}
         </div>
@@ -1304,22 +1539,15 @@ export function AppViewModal({ instance, onClose, live, overview, refresh, onRel
           ${href ? html`<a class="button ghost tiny" href=${href} target="_blank" rel="noopener noreferrer">${t('Open ↗', '打开 ↗')}</a>` : null}
         </div>
       </div>
-      ${item.meta ? html`<div class="small muted mono app-view-item-meta">${item.meta}</div>` : null}
+      ${isLocalChat ? html`<${LocalChatMedia} item=${item} instanceId=${instance.instanceId} onPreview=${setPreview} />` : null}
+      ${isLocalChat && item.roomId ? html`<div class="small muted app-view-item-meta">
+        ${item.roomType === 'group' ? t('Group', '群聊') : t('Private', '私聊')} · ${item.roomId}
+        ${item.roomType === 'group' && item.addressed ? html`<${Badge} kind="info">${t('@Mention', '@TA（点名）')}<//>` : null}
+      </div>` : item.meta ? html`<div class="small muted mono app-view-item-meta">${item.meta}</div>` : null}
     </article>`;
   };
 
-  return html`<${Modal} wide
-    title=${`${instance.name} (${instance.instanceId}) · ${viewTitle}`}
-    onClose=${onClose}
-    footer=${html`
-      <span class="muted small spacer">
-        ${t(`Declarative read-only view (${activeView?.layout ?? 'list'}) · ADR-0020`, `声明式只读视图（${activeView?.layout ?? 'list'}）· ADR-0020`)}
-      </span>
-      <button type="button" class="ghost" disabled=${viewState.loading} onClick=${viewState.reload}>
-        <${Icon} name="refresh" />${t('Refresh', '刷新')}
-      </button>
-      <button type="button" class="primary" onClick=${onClose}>${t('Close', '关闭')}</button>
-    `}>
+  const content = html`
     ${views.length > 1 ? html`<div class="segmented" role="tablist" aria-label=${t('App views', '应用视图')}>
       ${views.map(v => html`<button key=${v.id} type="button" role="tab" aria-selected=${v.id === activeView?.id}
         class=${v.id === activeView?.id ? 'active' : ''}
@@ -1328,7 +1556,7 @@ export function AppViewModal({ instance, onClose, live, overview, refresh, onRel
       </button>`)}
     </div>` : null}
 
-    ${viewDescription ? html`<p class="muted small">${viewDescription}</p>` : null}
+    ${viewDescription && !isLocalChat ? html`<p class="muted small">${viewDescription}</p>` : null}
 
     <form class="row wrap app-view-toolbar" onSubmit=${applyFilter}>
       <div class="search-field" style="flex:1;min-width:180px">
@@ -1340,7 +1568,7 @@ export function AppViewModal({ instance, onClose, live, overview, refresh, onRel
       ${isLocalChat ? html`<input type="text" class="mono app-view-room-input" value=${roomInput}
         placeholder=${t('Room ID or *', '房间 ID 或 *')} aria-label=${t('Room ID', '房间 ID')}
         onInput=${event => setRoomInput(event.currentTarget.value)} />` : null}
-      <button type="submit" class="ghost tiny">${t('Filter', '筛选')}</button>
+      <button type="submit" class="ghost tiny" disabled=${sending}>${t('Filter', '筛选')}</button>
       ${appliedQuery ? html`<button type="button" class="ghost tiny" onClick=${() => { setQueryInput(''); setAppliedQuery(''); }}>${t('Clear', '清除')}</button>` : null}
       <div class="row wrap small muted" style="gap:6px">
         <${Badge} kind="info">${t(`${total} items`, `共 ${total} 条`)}<//>
@@ -1351,15 +1579,17 @@ export function AppViewModal({ instance, onClose, live, overview, refresh, onRel
     ${isLocalChat && roomOptions.length ? html`<div class="local-chat-rooms">
       <div class="kind-pills" role="group" aria-label=${t('Local chat rooms', '本地对话房间')}>
         <button type="button" class=${`kind-pill ${appliedRoom === '*' ? 'active' : ''}`}
-          onClick=${() => selectRoom('*')}>
+          disabled=${sending} onClick=${() => selectRoom('*')}>
           ${t('All rooms (*)', '全部房间 (*)')}
         </button>
         ${roomOptions.map(r => html`<button key=${r} type="button" class=${`kind-pill mono ${appliedRoom === r ? 'active' : ''}`}
-          onClick=${() => selectRoom(r)}>
-          ${r}
+          aria-pressed=${appliedRoom === r} disabled=${sending} onClick=${() => selectRoom(r)}>
+          ${r}${isGroupRoom(r) ? html`<span>${t('Group', '群聊')}</span>` : null}
         </button>`)}
+        <button type="button" class="ghost tiny local-chat-add-group" disabled=${sending} onClick=${addGroup}>
+          ${t('+ New simulated group', '+ 新建模拟群聊（Group）')}
+        </button>
       </div>
-      <span class="muted small">${t('All rooms share one continuous memory and attention stream.', '不同房间共享同一套记忆与单一注意力流。')}</span>
     </div>` : null}
 
     ${replyStatus ? html`<div class=${`local-chat-status tone-${replyStatus.tone || 'neutral'}`} role="status" aria-live="polite" data-reply-kind=${replyStatus.kind}>
@@ -1375,37 +1605,19 @@ export function AppViewModal({ instance, onClose, live, overview, refresh, onRel
       ` : null}
     </div>` : null}
 
-    ${isLocalChat ? html`<form class="local-chat-composer" onSubmit=${sendLocalMessage}>
-      <div class="row between wrap" style="gap:8px;margin-bottom:8px">
-        <${Badge} kind="info">${t('Social channel · Ordinary social requests, not runtime control', '社交通道 · 普通社交消息，非运行控制')}<//>
-        <span class="muted small mono">${t('Target room:', '发送房间:')} ${composerRoom}</span>
-      </div>
-      ${sendError ? html`<p class="note error small" style="margin-bottom:8px">${sendError}</p>` : null}
-      <div class="local-chat-composer-fields">
-        <input type="text" value=${senderName} placeholder=${t('Sender name (optional)', '发送者昵称（可选）')}
-          aria-label=${t('Sender name', '发送者昵称')}
-          onInput=${event => setSenderName(event.currentTarget.value)} />
-        <textarea rows="2" value=${messageText}
-          placeholder=${t('Write a local social message… (Ctrl/Cmd+Enter to send)', '输入本地社交消息…（Ctrl/Cmd+Enter 发送）')}
-          aria-label=${t('Local chat message', '本地对话消息')}
-          onInput=${event => { setMessageText(event.currentTarget.value); if (sendError) setSendError(''); }}
-          onKeyDown=${event => { if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') sendLocalMessage(event); }}></textarea>
-      </div>
-      <div class="row between wrap" style="margin-top:8px">
-        <span class="muted small">${t('Published as an ordinary social message event (ADR-0003); respects pause and conversation policies.', '作为普通社交消息事件发布（ADR-0003）；受思考暂停与会话策略约束。')}</span>
-        <button type="submit" class="primary tiny" disabled=${sending || !messageText.trim()}>
-          ${sending ? t('Sending…', '发送中…') : t('Send message', '发送消息')}
-        </button>
-      </div>
-    </form>` : null}
+    ${isLocalChat && appliedRoom !== '*' ? html`<${LocalChatComposer} key=${appliedRoom} roomId=${appliedRoom} group=${group}
+      instance=${instance} sending=${sending} setSending=${setSending} error=${sendError} setError=${setSendError} onSent=${messageSent} />` : null}
 
     ${isLocalChat ? html`<details class="local-chat-guide" open=${!appliedQuery && !viewState.loading && !viewState.error && total === 0}>
-      <summary>${t('Try the two-room walkthrough', '首次体验：双房间 4 步试玩')}</summary>
+      <summary>${t('Try four ways to chat', '四步体验本地对话')}</summary>
       <ol class="small">
-        <li>${t(`Say hello in "${defaultRoom}" and share one small detail (for example, your favorite drink).`, `先在「${defaultRoom}」打个招呼，随便告诉她一个小细节（比如喜欢的饮品）。`)}</li>
-        <li>${t(`Switch to "${secondaryRoom}" and ask a follow-up — she shares one memory across both rooms.`, `切换到「${secondaryRoom}」继续追问，验证两个房间共享同一段连续记忆。`)}</li>
-        <li>${t('Pause thinking from Overview, send a message to see it saved while paused, then click Resume thinking.', '在总览页点「暂停思考」后发一条消息，确认消息已保存并处于暂停状态，再点「恢复思考」。')}</li>
-        <li>${t('Open ', '前往 ')}<a href="#/memories/all" onClick=${onClose}>${t('Memories & people', '记忆与人物')}</a>${t(' to inspect or forget what was remembered.', ' 查看或遗忘刚才留下的记忆。')}</li>
+        <li><button class="link" onClick=${() => selectRoom(defaultRoom)}>${t(`Share a photo and a favorite drink in ${defaultRoom}.`, `在「${defaultRoom}」私聊发图，聊聊喜欢的饮品。`)}</button></li>
+        <li><button class="link" onClick=${() => selectRoom(secondaryRoom)}>${t(`Ask about your preference in ${secondaryRoom} to explore shared memory.`, `切到「${secondaryRoom}」追问刚才的偏好，体验跨房间记忆。`)}</button></li>
+        <li><button class="link" onClick=${() => {
+          const room = roomOptions.find(isGroupRoom);
+          if (room) selectRoom(room); else addGroup();
+        }}>${t('Chat as Alice and Bob. Wait for silence, then try a mention.', '用 Alice 和 Bob 在群里闲聊，观察主动沉默，再试试 @TA。')}</button></li>
+        <li><button class="link" onClick=${() => setXrayOpen(true)}>${t('Open Thought X-Ray to inspect recall and actions.', '打开思考透视窗，查看唤醒的记忆和本轮行动。')}</button></li>
       </ol>
     </details>` : null}
 
@@ -1427,12 +1639,48 @@ export function AppViewModal({ instance, onClose, live, overview, refresh, onRel
         description=${appliedQuery
           ? t('Try another search term or clear the filter.', '尝试其他关键词或清除筛选条件。')
           : isLocalChat
-            ? t('Send a social message above to start a direct local conversation.', '在上方发送一条本地社交消息即可开始对话。')
+            ? appliedRoom === '*' ? t('Select a room above to send a message.', '请选择一个房间发送消息。')
+              : t('Send a message above to start a conversation.', '在上方发送一条消息即可开始对话。')
             : t('Items saved by this app instance will appear here automatically.', '该应用实例保存的数据条目会在此展示。')} />` : html`
       <div class=${`app-view-container layout-${activeView?.layout ?? 'list'}`}>
         ${items.map(renderItem)}
       </div>`}
-  <//>`;
+  `;
+
+  return html`<${Modal} wide class=${isLocalChat ? 'local-chat-modal' : ''}
+    title=${isLocalChat ? `${viewTitle} · ${instance.instanceId}` : `${instance.name} (${instance.instanceId}) · ${viewTitle}`}
+    onClose=${preview ? () => setPreview(null) : memoryId ? () => setMemoryId('') : onClose}
+    footer=${html`
+      <span class="muted small spacer">
+        ${isLocalChat ? t('Local chat · Pause and conversation policies apply.', '本地对话遵循暂停状态和会话策略。') : t(`Declarative read-only view (${activeView?.layout ?? 'list'}) · ADR-0020`, `声明式只读视图（${activeView?.layout ?? 'list'}）· ADR-0020`)}
+      </span>
+      <button type="button" class="ghost" disabled=${viewState.loading} onClick=${viewState.reload}>
+        <${Icon} name="refresh" />${t('Refresh', '刷新')}
+      </button>
+      <button type="button" class="primary" onClick=${onClose}>${t('Close', '关闭')}</button>
+    `}>
+    ${isLocalChat ? html`
+      <div class="local-chat-tabs">
+        <span class="small muted">${t('One memory and one attention stream across rooms', '所有房间共享记忆和单一注意力流')}</span>
+        <button type="button" class="ghost tiny local-chat-tab-chat" aria-pressed=${!xrayOpen} onClick=${() => setXrayOpen(false)}>
+          <${Icon} name="chat" />${t('Chat', '对话')}
+        </button>
+        <button type="button" class="ghost tiny local-chat-xray-toggle" aria-expanded=${xrayOpen} aria-controls="thought-xray"
+          onClick=${() => setXrayOpen(!xrayOpen)}>
+          <${Icon} name="pulse" />${t('Thought X-Ray', '思考透视（X-Ray）')}
+          <span aria-hidden="true">${xrayOpen ? '−' : '+'}</span>
+        </button>
+      </div>
+      <div class=${`local-chat-layout${xrayOpen ? ' with-xray' : ''}`}>
+        <div class="local-chat-room">${content}</div>
+        ${xrayOpen ? html`<${ThoughtXray} live=${live} onMemory=${setMemoryId} />` : null}
+      </div>
+    ` : content}
+  <//>
+  ${!disconnected && preview ? html`<${Modal} wide class="feed-lightbox" title=${t('Chat image', '聊天图片')} onClose=${() => setPreview(null)}>
+    <img src=${preview.url} alt=${preview.label} />
+  <//>` : null}
+  ${!disconnected && memoryId ? html`<${MemoryDetailModal} id=${memoryId} onSelectMemory=${setMemoryId} onClose=${() => setMemoryId('')} />` : null}`;
 }
 
 function DeleteInstanceModal({ instance, configHash, onClose, onDeleted }) {

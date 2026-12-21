@@ -55,16 +55,24 @@ function parseRoute() {
   return { id: head, subtab: parts[1] || '' };
 }
 
+function disconnected(message = '') {
+  return { connected: false, message, status: undefined, items: [] };
+}
+
 /** The overview, polled, and the daemon's live view, pushed: every page reads both. */
 function useLive() {
-  const [live, setLive] = useState({ connected: false, message: '', status: undefined, items: [] });
+  const [live, setLive] = useState(disconnected);
   useEffect(() => {
     const source = new EventSource('/api/live');
     source.onmessage = message => {
       const packet = JSON.parse(message.data);
       setLive(current => {
-        if (packet.type === 'snapshot') return { connected: packet.connected, message: packet.message, status: packet.status, items: packet.items };
-        if (packet.type === 'connection') return { ...current, connected: packet.connected, message: packet.message, ...(packet.connected ? {} : { status: undefined }) };
+        // Only a connected snapshot establishes a new baseline after either link drops.
+        if (packet.type === 'connection') return packet.connected ? current : disconnected(packet.message);
+        if (packet.type === 'snapshot') return packet.connected
+          ? { connected: true, message: packet.message, status: packet.status, items: packet.items }
+          : disconnected(packet.message);
+        if (!current.connected) return current;
         const { change } = packet;
         if (change.type === 'status') return { ...current, status: change.status };
         const items = current.items.filter(item => item.id !== change.item.id);
@@ -72,7 +80,7 @@ function useLive() {
         return { ...current, items: items.slice(-300) };
       });
     };
-    source.onerror = () => setLive(current => ({ ...current, connected: false, message: t('Page connection lost; reconnecting', '网页连接中断，正在重连') }));
+    source.onerror = () => setLive(disconnected(t('Page connection lost; reconnecting', '网页连接中断，正在重连')));
     return () => source.close();
   }, []);
   return live;

@@ -3,10 +3,10 @@
   "apiVersion": 3,
   "name": "Local Chat",
   "version": "1.0.0",
-  "description": "Direct local social chat channel for talking with the digital life via CLI or WebUI without an external chat platform (ordinary social requests, not runtime control; ADR-0003).",
+  "description": "Private and simulated group rooms with image messages, shared attention and memory. Local chat carries ordinary social requests (ADR-0003).",
   "category": "chat",
   "apiVersionLabel": "local-chat-v1",
-  "contextVersion": "1",
+  "contextVersion": "2",
   "catalogFile": "catalog.json",
   "defaultInstancePrefix": "local",
   "defaultEnabled": false,
@@ -55,6 +55,13 @@
         "pattern": "^[a-zA-Z0-9_-]{1,64}$",
         "title": "Default Room ID",
         "description": "Default local room ID used when room_id or roomId is omitted (default: main)."
+      },
+      "identityName": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 80,
+        "title": "Local mention name",
+        "description": "Optional name for @mentions from direct CLI sends. The WebUI also recognizes the configured resident display name."
       },
       "defaultSenderId": {
         "type": "string",

@@ -2,9 +2,9 @@
 
 [English](README.md) | 简体中文
 
-基于 App SDK v3（`apiVersion: 3`）的本地直接对话聊天应用，让你无需先配置 Discord、Telegram 或 QQ，即可通过 CLI 或 WebUI 直接与秋月 OS 中的数字生命进行本地社交对话。
+通过 CLI 或 WebUI，可以在私聊和模拟群聊中与同一个 Agent 对话。这个 App SDK v3 应用的所有房间共享长期记忆、持续状态和单一注意力流。
 
-> **ADR-0003 边界：** 通过 `local-chat` 发送的消息是普通**社交请求**，绝非运行控制指令。暂停、恢复、人格修改、配置调整与记忆管理仍严格保留在管理员 CLI / WebUI 中。
+> 所有消息都是普通**社交请求**（ADR-0003），包括运营者以自己身份发送的消息。暂停、恢复、人格修改、配置调整和记忆管理请使用管理端 CLI 或 WebUI。暂停期间发来的消息会保存下来，等待恢复后处理。
 
 ## 前置准备
 
@@ -12,7 +12,7 @@
   ```bash
   npm ci && npm run build
   ```
-- 无需任何外部机器人账号、密钥或网络服务（`tokenOptional: true`）。
+- 本地对话无需外部机器人账号或 Bot Token。回复和看图使用已配置的模型。
 
 ## 安装
 
@@ -60,26 +60,42 @@ cp -R output/apps/local-chat/. apps/local-chat/
 | `defaultRoom` | `"main"` | 省略 `room_id` / `roomId` 时使用的默认房间 ID（`^[a-zA-Z0-9_-]{1,64}$`）。 |
 | `defaultSenderId` | `"owner"` | 省略 `senderId` 时使用的默认发送者社交 ID（`^[a-zA-Z0-9_-]{1,64}$`）。 |
 | `defaultSenderName` | `"User"` | 省略 `senderName` 时使用的默认发送者显示名。 |
+| `identityName` | 随界面语言 | 可选，供 CLI 直接发送消息时识别正文中的 `@名字`。使用自定义角色名时，可在此填写同名，或显式传入 `addressed: true`。WebUI 会自动识别配置中的 `identity.name`。 |
 | `maxHistory` | `200` | 应用存储中保留的最近本地消息条数上限（`1`–`5000`）。 |
 
-## 使用方式
+## 在 WebUI 中体验
 
-通过 CLI 控制命令（或 WebUI **应用与账号 → Local Chat → 查看内容** 面板）发送普通本地社交消息与查看记录：
+启动常驻进程后，打开**应用与账号 → 本地对话 → 查看内容**。
+
+1. 在 `main` 私聊中选择、拖入或粘贴图片，聊一个小偏好。也可以单独发图。
+2. 切换到 `lounge` 追问刚才的偏好，体验跨房间记忆。
+3. 点击**新建模拟群聊**，切换 Alice、Bob 和我，或自行编辑昵称和各不相同的发言人 ID。先不点名聊几句，再勾选 **@TA（点名）** 提问。
+4. 打开**思考透视（X-Ray）**，查看跨房间最近 5 轮思考的自动召回，以及生效的习惯、惯例、印象、追求、使用的工具和新记忆。点击记忆标题可查看依据。透视窗仅展示结构化摘要，省略模型内部推理、工具参数和图片字节。
+
+未点名群聊受 `limits.groupDebounceMs` 和 `limits.groupMaxDelayMs` 控制，会合批进入思考。思考正常结束后也可能主动保持沉默。休息期间的普通群聊会暂存，稍后通过 `rest_backlog` 送达。点名消息可以打断当前参与会话中尚未完成的决策。状态栏区分沉默、暂停、出错和结果待确认。遇到未知结果，请先核实再重试。
+
+## CLI 和房间类型
 
 ```bash
-npm start -- apps manage local_main send '{"text":"你好，今晚过得怎么样？"}'
-npm start -- apps manage local_main view '{"roomId":"main","limit":20}'
+npm start -- apps manage local_main send '{"text":"我喜欢喝茶。"}'
+npm start -- apps manage local_main send '{"roomId":"cafe_group","roomType":"group","senderId":"alice","senderName":"Alice","text":"来杯茶？"}'
+npm start -- apps manage local_main send '{"roomId":"cafe_group","senderId":"bob","senderName":"Bob","text":"我想喝咖啡！"}'
+npm start -- apps manage local_main send '{"roomId":"cafe_group","addressed":true,"text":"你会选哪一种？"}'
+npm start -- apps manage local_main view '{"roomId":"cafe_group","limit":20}'
 ```
 
-`send` 支持可选字段：`roomId`、`senderId`、`senderName`。
+- `defaultRoom` 和旧版房间按私聊处理。首次发消息后，房间 ID 对应的类型固定。私聊恒为点名。群聊中的发言人由不同的人物引用区分，例如 `local:user:alice`。
+- 原生工具 `send_message` 和只读的 `list_messages` 根据 `room_id` 自动识别类型。新建群聊时可指定 `room_type`。与已有类型冲突的请求会被拒绝。目标房间未知时，派发前会检查两种可能的会话类型（ADR-0030）。
+- `messaging.sendText`、`sendLink`、`sendMedia` 和 `sendVoice` 支持 `local:<accountId>:private:<roomId>` 与 `local:<accountId>:group:<roomId>`。回复可以展示 `drawing:<uuid>` 缩略图或播放已保存的 `voice:<uuid>` 语音。
+- 只读视图 `messages` 返回 `roomDetails` 和按时间倒序排列的消息。使用 `roomId: "*"` 查看所有房间。配置变更支持热重载。升级宿主和应用后，请重新构建并重启常驻进程与 WebUI，以加载新路由和遥测。
 
-## 目录与行为特性
+## 图片和遗忘
 
-- 提供两个原生操作（`catalog.json`）：`send_message`（写操作，标记 `staleActions` 与 `endsThoughtActions`，支持 `drawing:<uuid>` 与 `voice:<uuid>` 媒体引用）和 `list_messages`（只读）。
-- 将每个本地房间映射为规范私聊会话引用：`local:<accountId>:private:<roomId>`。
-- 声明标准能力 `messaging.sendText`、`messaging.sendLink`、`messaging.sendMedia` 与 `messaging.sendVoice`，`bilibili`、`xiaohongshu`、`music`、`voice-tts` 等应用可直接向 `local-chat` 分享链接与语音，并严格遵循 `tools.allow`/`deny` 与 ADR-0030 `observe-only` 会话策略。
-- 声明只读 WebUI 视图（`messages` → `manage('view')`），并注册 TUI/WebUI 活动流投影与 `read_chat_record` 聊天记录格式化器。
-- 重载模式为 `hot`、`essential` 为 `false`：更新配置可在思考间隙热重载，无需重启常驻进程。
+已登录的 WebUI 每条消息最多暂存 4 张 PNG、JPEG、WebP 或 GIF 图片。每次 `POST /api/apps/:instanceId/local-chat/uploads` 的 JSON 包含 `mimeType`、`dataBase64` 和可选的 `filename`，JSON 上限为 8 MiB，解码后上限为 5 MiB。下次上传会清理超过 10 分钟未认领的文件。`POST /api/apps/:instanceId/local-chat` 只把 `uploadTokens` 和社交消息字段通过控制套接字传给常驻进程。
+
+应用在自己的私有数据目录中把图片从 `.staging/` 移入 `uploads/`。事件只保存引用。模型原生看图，思考结束后图片折叠。只要来源事件仍保留，仍可使用 `view_event_image` 回看。`maxHistory` 限制的是近期消息列表，证据另按其保留规则管理。
+
+管理端执行 `memory forget` 删除来源事件时，鉴权预览返回 404，应用清除消息缓存、上传文件和归属索引。离线遗忘会立即阻止预览，应用下次启动时完成清理。上传图片不另存缩略图。遗忘也会清除之前的 X-Ray 摘要和实时展示缓存。
 
 ## 校验与启动
 

@@ -135,6 +135,7 @@ export interface RestoreResult {
 
 const BACKUP_DIR_PATTERN = /^backup-\d{8}T\d{6}-\d{3}-[0-9a-f]{6}$/;
 const BUILTIN_APP_ID_SET = new Set<string>(BUILTIN_APP_IDS);
+const APP_STAGING_DIRECTORY = '.staging';
 const SQLITE_FILE_PATTERN = /\.(?:sqlite|sqlite3|db)$/i;
 const SQLITE_SIDECAR_PATTERN = /\.(?:sqlite|sqlite3|db)-(?:wal|shm|journal)$/i;
 
@@ -551,6 +552,7 @@ function copyAppsDataRecursive(
       if (strict) throw new Error(`Refusing to back up non-regular entry in ${label}: ${instanceSrc}`);
       continue;
     }
+    if (instanceName === APP_STAGING_DIRECTORY) continue;
 
     let instanceCount = 0;
     const walk = (currentSrc: string, currentDest: string) => {
@@ -576,6 +578,7 @@ function copyAppsDataRecursive(
         }
         const to = join(currentDest, entry);
         if (stat.isDirectory()) {
+          if (entry === APP_STAGING_DIRECTORY) continue;
           walk(from, to);
         } else if (stat.isFile()) {
           if (isPairedSqliteSidecar(currentSrc, entry)) continue;
@@ -950,9 +953,12 @@ function inspectSnapshotTree(
   rootDir: string,
   label: string,
   options: { checkSqliteIntegrity?: boolean; expectInstances?: boolean; credentialPath?: string } = {},
-): { instances: string[]; count: number; bytes: number } {
+): BackupAppsDataSummary & { restorable: BackupAppsDataSummary } {
+  // Older v2 manifests count staged drafts. Verify those totals in full, but
+  // only advertise files that restore will actually copy.
+  const restorable: BackupAppsDataSummary = { instances: [], count: 0, bytes: 0 };
   if (!existsSync(rootDir)) {
-    return { instances: [], count: 0, bytes: 0 };
+    return { instances: [], count: 0, bytes: 0, restorable };
   }
   const rootStat = lstatSync(rootDir);
   if (rootStat.isSymbolicLink()) {
@@ -966,7 +972,7 @@ function inspectSnapshotTree(
   let count = 0;
   let bytes = 0;
 
-  const walk = (currentDir: string, depth: number): number => {
+  const walk = (currentDir: string, depth: number, staged = false): number => {
     let localFiles = 0;
     for (const entry of readdirSync(currentDir).sort()) {
       if (!isSafePathSegment(entry)) {
@@ -984,9 +990,11 @@ function inspectSnapshotTree(
         throw new Error(`Snapshot ${label} must not contain credential file: ${fullPath}`);
       }
       if (stat.isDirectory()) {
-        const subFiles = walk(fullPath, depth + 1);
+        const before = restorable.count;
+        const subFiles = walk(fullPath, depth + 1, staged || (label === 'apps-data' && entry === APP_STAGING_DIRECTORY));
         if (options.expectInstances && depth === 0 && subFiles > 0) {
           instances.push(entry);
+          if (restorable.count > before) restorable.instances.push(entry);
         }
         localFiles += subFiles;
       } else if (stat.isFile()) {
@@ -1002,6 +1010,10 @@ function inspectSnapshotTree(
         localFiles++;
         count++;
         bytes += stat.size;
+        if (!staged) {
+          restorable.count++;
+          restorable.bytes += stat.size;
+        }
       } else {
         throw new Error(`Snapshot ${label} contains unsupported non-regular entry: ${fullPath}`);
       }
@@ -1010,7 +1022,7 @@ function inspectSnapshotTree(
   };
 
   walk(rootDir, 0);
-  return { instances, count, bytes };
+  return { instances, count, bytes, restorable };
 }
 
 /**
@@ -1095,14 +1107,13 @@ export function inspectBackup(snapshotDir: string): BackupInspection {
       `Snapshot drawings mismatch: manifest declares ${manifest.drawings.count} file(s) (${manifest.drawings.bytes} bytes), found ${drawingsTree.count} file(s) (${drawingsTree.bytes} bytes).`,
     );
   }
-  const appsDataTree = manifest.version === 2
-    ? inspectSnapshotTree(join(resolvedSnapshotDir, 'apps-data'), 'apps-data', {
-        checkSqliteIntegrity: true,
-        expectInstances: true,
-        credentialPath: credentialPath(resolveRawAppsDataPath(raw), 'apps-data'),
-      })
-    : { instances: [], count: 0, bytes: 0 };
+  let appsData: BackupAppsDataSummary = { instances: [], count: 0, bytes: 0 };
   if (manifest.version === 2) {
+    const appsDataTree = inspectSnapshotTree(join(resolvedSnapshotDir, 'apps-data'), 'apps-data', {
+      checkSqliteIntegrity: true,
+      expectInstances: true,
+      credentialPath: credentialPath(resolveRawAppsDataPath(raw), 'apps-data'),
+    });
     if (appsDataTree.count !== manifest.appsData.count || appsDataTree.bytes !== manifest.appsData.bytes) {
       throw new Error(
         `Snapshot apps-data mismatch: manifest declares ${manifest.appsData.count} file(s) (${manifest.appsData.bytes} bytes), found ${appsDataTree.count} file(s) (${appsDataTree.bytes} bytes).`,
@@ -1118,6 +1129,7 @@ export function inspectBackup(snapshotDir: string): BackupInspection {
         `Snapshot apps-data instances mismatch: manifest declares [${expectedInstances.join(', ')}], found [${actualInstances.join(', ')}].`,
       );
     }
+    appsData = appsDataTree.restorable;
   }
 
   return {
@@ -1130,11 +1142,7 @@ export function inspectBackup(snapshotDir: string): BackupInspection {
     integrityOk: true,
     files: [...manifest.files],
     drawings: { count: drawingsTree.count, bytes: drawingsTree.bytes },
-    appsData: {
-      instances: appsDataTree.instances,
-      count: appsDataTree.count,
-      bytes: appsDataTree.bytes,
-    },
+    appsData,
     installedApps: manifest.version === 2 ? manifest.installedApps.map(entry => ({ ...entry })) : [],
   };
 }
@@ -1570,7 +1578,7 @@ function createPreRestoreSafetyBackup(params: {
       isV2
       && resolvedTargetAppsDataDir !== undefined
       && resolvedTargetAppsDataDir !== appsDataDir
-      && hasNonCredentialFiles(resolvedTargetAppsDataDir, isCredential)
+      && hasNonCredentialFiles(resolvedTargetAppsDataDir, isCredential, APP_STAGING_DIRECTORY)
     ) {
       targetAppsData = copyAppsDataRecursive(
         resolvedTargetAppsDataDir,
@@ -1654,10 +1662,11 @@ function assertNoSymlinksInTargetTree(
   }
 }
 
-/** Return true if `dir` exists as a directory and contains at least one non-credential file entry. */
+/** Whether a target contains anything eligible for a safety backup. */
 function hasNonCredentialFiles(
   dir: string,
   isCredential: (path: string) => boolean,
+  excludedDirectory?: string,
 ): boolean {
   if (!existsSync(dir)) return false;
   const rootStat = lstatSync(dir);
@@ -1667,7 +1676,7 @@ function hasNonCredentialFiles(
     if (isCredential(full)) continue;
     const stat = lstatSync(full);
     if (stat.isDirectory()) {
-      if (hasNonCredentialFiles(full, isCredential)) return true;
+      if (entry !== excludedDirectory && hasNonCredentialFiles(full, isCredential, excludedDirectory)) return true;
     } else {
       return true;
     }
@@ -1741,6 +1750,7 @@ function restoreTree(
       if (fromStat.isSymbolicLink()) {
         throw new Error(`Refusing to restore symbolic link from snapshot ${options.label}: ${from}`);
       }
+      if (options.label === 'apps-data' && fromStat.isDirectory() && entry === APP_STAGING_DIRECTORY) continue;
       const to = join(currentDest, entry);
       if (!isSubPath(destDir, to)) {
         throw new Error(`Restored ${options.label} path escapes target directory: ${to}`);
@@ -2060,7 +2070,7 @@ export function restoreBackup(
     || targetConfigExists
     || Boolean(existingDbPath && existsSync(existingDbPath))
     || hasNonCredentialFiles(targetDrawingsDir, isCredential)
-    || (inspection.version === 2 && hasNonCredentialFiles(targetAppsDataDir, isCredential))
+    || (inspection.version === 2 && hasNonCredentialFiles(targetAppsDataDir, isCredential, APP_STAGING_DIRECTORY))
     || plannedFiles.some(item => {
       const resolvedTarget = resolve(item.target);
       return lstatIfExists(resolvedTarget) !== undefined && !isCredential(resolvedTarget);

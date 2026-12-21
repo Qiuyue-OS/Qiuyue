@@ -10,6 +10,7 @@ import {
   rmSync,
   statSync,
   symlinkSync,
+  utimesSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -315,6 +316,69 @@ test('backup control command works both through live daemon socket and offline v
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('Life Snapshot v2 excludes staged drafts from backups and safety backups and clears them on restore', t => {
+  const { dir, configPath, cfg } = setupWorkspace();
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const local = join(cfg.appsDataDirectory, 'local_main');
+  const staging = join(local, '.staging');
+  const expired = join(staging, crypto.randomUUID() + '.png');
+  const sent = join(local, 'uploads', crypto.randomUUID() + '.png');
+  mkdirSync(staging, { recursive: true });
+  mkdirSync(join(local, 'uploads'));
+  writeFileSync(expired, 'expired draft');
+  utimesSync(expired, 0, 0);
+  writeFileSync(join(staging, crypto.randomUUID() + '.png'), 'fresh draft');
+  writeFileSync(sent, 'sent');
+  const onlyDrafts = join(cfg.appsDataDirectory, 'only_drafts', '.staging');
+  mkdirSync(onlyDrafts, { recursive: true });
+  writeFileSync(join(onlyDrafts, 'private.png'), 'unsent');
+
+  const store = new Store(cfg.database, true);
+  const backup = createBackup(configPath, cfg, join(dir, 'backups'), undefined, store);
+  store.close();
+  const summary = { instances: ['local_main'], count: 1, bytes: 4 };
+  assert.equal(existsSync(join(backup.backupDir, 'apps-data/local_main/.staging')), false);
+  assert.equal(existsSync(join(backup.backupDir, 'apps-data/only_drafts')), false);
+  assert.deepEqual(backup.manifest.appsData, summary);
+  assert.deepEqual(inspectBackup(backup.backupDir).appsData, summary);
+  assert.ok(existsSync(expired), 'taking a snapshot does not modify the source');
+
+  const restored = restoreBackup(backup.backupDir, configPath, { preBackupDir: join(dir, 'before') });
+  assert.ok(restored.safetyBackupDir);
+  assert.deepEqual(inspectBackup(restored.safetyBackupDir).appsData, summary);
+  assert.ok(!collectFiles(restored.safetyBackupDir).some(file => file.includes('.staging')));
+  assert.equal(existsSync(staging), false);
+  assert.equal(existsSync(onlyDrafts), false);
+  assert.equal(readFileSync(sent, 'utf8'), 'sent');
+});
+
+test('restoring an older v2 snapshot validates its original manifest but never reinstates staged drafts', t => {
+  const { dir, configPath, cfg } = setupWorkspace();
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const store = new Store(cfg.database, true);
+  const backup = createBackup(configPath, cfg, join(dir, 'backups'), undefined, store);
+  store.close();
+  const staging = join(backup.backupDir, 'apps-data/local_main/.staging');
+  mkdirSync(staging, { recursive: true });
+  writeFileSync(join(staging, 'private.png'), 'draft');
+  const manifest = { ...backup.manifest, appsData: { instances: ['local_main'], count: 1, bytes: 5 } };
+  writeFileSync(join(backup.backupDir, 'manifest.json'), JSON.stringify(manifest));
+
+  const target = join(dir, 'fresh', 'config.json');
+  const residual = join(dir, 'fresh/data/apps/local_main/.staging');
+  mkdirSync(residual, { recursive: true });
+  writeFileSync(join(residual, 'other.png'), 'local draft');
+  const plan = restoreBackup(backup.backupDir, target, { dryRun: true });
+  assert.ok(existsSync(join(residual, 'other.png')));
+  const restored = restoreBackup(backup.backupDir, target);
+  assert.equal(existsSync(residual), false);
+  assert.equal(restored.safetyBackupDir, undefined, 'an installation containing only staged drafts has no data to back up');
+  assert.deepEqual(restored.appsData, { targetDir: plan.appsData.targetDir, instances: [], count: 0, bytes: 0 });
+  assert.deepEqual(plan.appsData, restored.appsData);
+  writeFileSync(join(staging, 'private.png'), 'different length');
+  assert.throws(() => inspectBackup(backup.backupDir), /apps-data mismatch/);
 });
 
 test('inspectBackup validates snapshots and restoreBackup dryRun returns full plan without mutating disk', () => {

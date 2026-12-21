@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto';
+import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, unlinkSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   ActionNotDispatchedError,
@@ -31,6 +33,7 @@ import {
   type AppDisplayProjector,
   type AppEvent,
   type AppEventDisplayProjection,
+  type AppEventImage,
   type AppManifest,
   type ChatRecordContext,
   type ChatRecordFormatter,
@@ -64,6 +67,7 @@ const UUID_FILENAME_PATTERN = /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}
 
 export interface LocalChatSettings {
   readonly defaultRoom: string;
+  readonly identityName?: string;
   readonly defaultSenderId: string;
   readonly defaultSenderName: string;
   readonly maxHistory: number;
@@ -75,11 +79,23 @@ export interface LocalChatMediaItem {
   readonly mimeType?: string;
   readonly bytes?: number;
   readonly resolved: boolean;
+  /** Browser-safe same-origin route. Added only to the management view. */
+  readonly url?: string;
+}
+
+type RoomType = 'private' | 'group';
+interface RoomMeta {
+  roomType: RoomType;
+  createdAt: number;
+  title?: string;
 }
 
 export interface LocalChatMessage {
   readonly id: string;
   readonly roomId: string;
+  /** Pre-group history has neither field and is read as a private room. */
+  readonly roomType?: RoomType;
+  readonly addressed?: boolean;
   readonly conversation?: string;
   readonly direction: 'incoming' | 'outgoing';
   readonly senderId: string;
@@ -95,12 +111,25 @@ export interface LocalChatManageSendResult {
   readonly ok: true;
   readonly messageId: string;
   readonly roomId: string;
+  readonly roomType: RoomType;
+  readonly addressed: boolean;
   readonly conversation: string;
+}
+
+interface LocalChatViewItem extends AppDeclarativeViewItem {
+  roomId: string;
+  roomType: RoomType;
+  direction: LocalChatMessage['direction'];
+  text: string;
+  addressed: boolean;
+  media?: readonly LocalChatMediaItem[];
 }
 
 export interface LocalChatViewResult extends AppDeclarativeViewData {
   readonly roomId: string;
   readonly rooms: string[];
+  readonly roomDetails: Array<{ roomId: string; roomType: RoomType; messageCount: number; lastAt?: number }>;
+  items: LocalChatViewItem[];
 }
 
 interface EncodedMediaPayload {
@@ -132,7 +161,8 @@ function resolveSettings(raw: Readonly<Record<string, unknown>>): LocalChatSetti
     typeof raw.maxHistory === 'number' && Number.isSafeInteger(raw.maxHistory) && raw.maxHistory >= 1 && raw.maxHistory <= 5000
       ? raw.maxHistory
       : DEFAULT_MAX_HISTORY;
-  return { defaultRoom, defaultSenderId, defaultSenderName, maxHistory };
+  const identityName = typeof raw.identityName === 'string' ? raw.identityName.trim() : '';
+  return { defaultRoom, defaultSenderId, defaultSenderName, maxHistory, ...(identityName ? { identityName } : {}) };
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -208,6 +238,178 @@ function normalizeMediaItems(raw: unknown): LocalChatMediaItem[] {
   return items;
 }
 
+const UPLOAD_TOKEN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.(png|jpe?g|webp|gif)$/i;
+const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
+const STAGING_TTL = 10 * 60_000;
+
+function uploadTokens(value: unknown): string[] {
+  if (value === undefined) return [];
+  if (!Array.isArray(value) || value.length > 4 || new Set(value).size !== value.length
+    || value.some(item => typeof item !== 'string' || !UPLOAD_TOKEN.test(item))) {
+    throw new Error('uploadTokens must contain at most four distinct image tokens.');
+  }
+  return value;
+}
+
+function imageMatches(bytes: Buffer, extension: string) {
+  switch (extension) {
+    case 'png': return bytes.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex'));
+    case 'jpg':
+    case 'jpeg': return bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
+    case 'gif': return /^GIF8[79]a/.test(bytes.toString('latin1', 0, 6));
+    case 'webp': return bytes.toString('latin1', 0, 4) === 'RIFF' && bytes.toString('latin1', 8, 12) === 'WEBP';
+    default: return false;
+  }
+}
+
+function uploadDirectory(root: string, folder: '.staging' | 'uploads', create = false) {
+  if (!lstatSync(dirname(root)).isDirectory() || !lstatSync(root).isDirectory()) throw new Error('Unsafe app directory.');
+  const dir = join(realpathSync(root), folder);
+  if (create && !lstatSync(dir, { throwIfNoEntry: false })) mkdirSync(dir, { mode: 0o700 });
+  if (!lstatSync(dir, { throwIfNoEntry: false })?.isDirectory() || realpathSync(dir) !== dir) throw new Error('Unsafe upload directory.');
+  return dir;
+}
+
+function sweepExpiredDrafts(root: string) {
+  if (!lstatSync(join(root, '.staging'), { throwIfNoEntry: false })?.isDirectory()) return;
+  const staging = uploadDirectory(root, '.staging');
+  const cutoff = Date.now() - STAGING_TTL;
+  for (const name of readdirSync(staging)) {
+    const file = join(staging, name);
+    const stat = lstatSync(file, { throwIfNoEntry: false });
+    // The WebUI may have already removed the same expired draft.
+    if (stat?.isFile() && stat.mtimeMs < cutoff) rmSync(file, { force: true });
+  }
+}
+
+/** Both the token and the file are untrusted, including after a backup or manual move. */
+function readUpload(directory: string, token: string, staged = false) {
+  const extension = UPLOAD_TOKEN.exec(token)?.[1]?.toLowerCase();
+  if (!extension) throw new Error('Invalid image token.');
+  const file = join(directory, token);
+  const stat = lstatSync(file, { throwIfNoEntry: false });
+  if (!stat) throw new Error('Image token not found or expired.');
+  if (!stat.isFile() || stat.nlink !== 1 || realpathSync(file) !== file) throw new Error('Unsafe image file.');
+  const fd = openSync(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+  try {
+    const opened = fstatSync(fd);
+    if (opened.ino !== stat.ino || opened.dev !== stat.dev || !opened.isFile() || opened.size > MAX_IMAGE_BYTES
+      || (staged && Date.now() - opened.mtimeMs > STAGING_TTL)) throw new Error('Invalid or expired image.');
+    const data = readFileSync(fd);
+    if (data.byteLength !== opened.size || !imageMatches(data, extension)) throw new Error('Invalid image signature.');
+    return { data, mimeType: 'image/' + (extension === 'jpg' ? 'jpeg' : extension) };
+  } finally {
+    closeSync(fd);
+  }
+}
+
+interface UploadOwner { conversation: string; messageId: string }
+
+function localUploads(ctx: AppContext) {
+  const prefix = 'local-upload:' + ctx.instanceId + ':';
+  const tokenOf = (ref: unknown) => {
+    if (typeof ref !== 'string' || !ref.startsWith(prefix)) return;
+    const token = ref.slice(prefix.length);
+    return UPLOAD_TOKEN.test(token) ? token : undefined;
+  };
+  const mediaUrl = (file: string) => '/api/apps/' + encodeURIComponent(ctx.instanceId) + '/local-chat/media/' + encodeURIComponent(file);
+  const preview = (ref: string) => {
+    const token = tokenOf(ref);
+    return token ? mediaUrl(token) : undefined;
+  };
+  ctx.mediaPreviewUrl?.(preview);
+  ctx.images(event => {
+    if (event.kind !== 'message' || !Array.isArray(event.payload.images)) return [];
+    return event.payload.images.slice(0, 4).flatMap((image, index): AppEventImage[] => {
+      const token = tokenOf(image?.ref);
+      if (!token) return [];
+      return [{
+        label: 'Image ' + index + ' from event ' + event.id,
+        dedupKey: prefix + token,
+        load(signal) {
+          signal.throwIfAborted();
+          try {
+            if (ctx.history && !ctx.history.event(event.id)) return;
+            return readUpload(uploadDirectory(ctx.dataDirectory, 'uploads'), token);
+          } catch { return undefined; }
+        },
+      }];
+    });
+  });
+
+  // This index outlives the bounded chat list. An evicted message can still be
+  // read with view_event_image while its original Environment Event exists.
+  const readOwners = () => ctx.storage.get<Record<string, UploadOwner>>('uploadOwners', {}) ?? {};
+  const purge = () => {
+    if (!ctx.history?.messageById) return { removed: 0 };
+    const directory = lstatSync(join(ctx.dataDirectory, 'uploads'), { throwIfNoEntry: false })
+      ? uploadDirectory(ctx.dataDirectory, 'uploads') : undefined;
+    const orphans = new Set(directory ? readdirSync(directory).filter(token => UPLOAD_TOKEN.test(token)) : []);
+    const owners = readOwners();
+    let changed = false;
+    // Check the index even when the entire uploads directory has gone missing.
+    for (const [token, owner] of Object.entries(owners)) {
+      const images = ctx.history.messageById(owner.conversation, owner.messageId)?.payload.images;
+      if (Array.isArray(images) && images.some(image => image?.ref === prefix + token)) {
+        orphans.delete(token);
+      } else {
+        delete owners[token];
+        changed = true;
+      }
+    }
+    if (changed) ctx.storage.set('uploadOwners', owners);
+    let removed = 0;
+    if (directory) for (const token of orphans) {
+      const file = join(directory, token);
+      const stat = lstatSync(file, { throwIfNoEntry: false });
+      if (stat?.isFile() || stat?.isSymbolicLink()) {
+        unlinkSync(file);
+        removed++;
+      }
+    }
+    return { removed };
+  };
+  const publish = (tokens: string[], owner: UploadOwner, send: (images: LocalChatMediaItem[]) => void) => {
+    if (!tokens.length) { send([]); return []; }
+    const staging = uploadDirectory(ctx.dataDirectory, '.staging');
+    const uploads = uploadDirectory(ctx.dataDirectory, 'uploads', true);
+    const owners = readOwners();
+    const images = tokens.map(token => {
+      if (owners[token] || lstatSync(join(uploads, token), { throwIfNoEntry: false })) throw new Error('Already claimed image token.');
+      const { data, mimeType } = readUpload(staging, token, true);
+      return { ref: prefix + token, filename: token, bytes: data.byteLength, mimeType, resolved: true };
+    });
+    const moved: string[] = [];
+    try {
+      for (const token of tokens) {
+        renameSync(join(staging, token), join(uploads, token));
+        moved.push(token);
+        owners[token] = owner;
+      }
+      // Persist ownership first. A crash before publication leaves a reclaimable orphan.
+      ctx.storage.set('uploadOwners', owners);
+      send(images);
+      return images;
+    } catch (error) {
+      if (!ctx.history?.messageById(owner.conversation, owner.messageId)) {
+        for (const token of moved) {
+          renameSync(join(uploads, token), join(staging, token));
+          delete owners[token];
+        }
+        ctx.storage.set('uploadOwners', owners);
+      }
+      throw error;
+    }
+  };
+  const forView = (item: LocalChatMediaItem): LocalChatMediaItem => {
+    const ref = item.ref ?? '';
+    const url = DRAWING_REF_PATTERN.test(ref) ? displayImageUrl(ref)
+      : VOICE_REF_PATTERN.test(ref) ? mediaUrl(ref) : preview(ref);
+    return url ? { ...item, url } : item;
+  };
+  return { purge, publish, forView };
+}
+
 function formatMediaBadge(item: LocalChatMediaItem): string {
   const mime = item.mimeType?.toLowerCase() ?? '';
   const ref = item.ref ?? '';
@@ -249,7 +451,7 @@ function mediaArgToDisplayPart(item: unknown, imageUrl: DisplayImageUrlResolver)
   return { kind: 'attachment', text: 'media' };
 }
 
-function projectLocalChatEvent(event: AppEvent): AppEventDisplayProjection | undefined {
+function projectLocalChatEvent(event: AppEvent, imageUrl: DisplayImageUrlResolver): AppEventDisplayProjection | undefined {
   if (event.source?.platform !== 'local') return undefined;
   const payload = isPlainObject(event.payload) ? event.payload : undefined;
   const sender = event.source.actorName ?? event.source.actor;
@@ -260,6 +462,9 @@ function projectLocalChatEvent(event: AppEvent): AppEventDisplayProjection | und
       parts.push({ kind: 'reply', text: payload.replyTo.slice(0, 120) });
     }
     parts.push(...displayTextParts(event.text));
+    if (Array.isArray(payload?.images)) {
+      for (const image of payload.images.slice(0, 4)) parts.push(mediaArgToDisplayPart(image, imageUrl));
+    }
     return {
       sender,
       sourceName,
@@ -301,14 +506,14 @@ function projectLocalChatActionParts(
 /** High-level SDK v3 Local Chat display projector (operation-oriented). */
 export const localChatDisplay: AppDisplayProjector = {
   platform: 'local',
-  event: event => projectLocalChatEvent(event),
+  event: projectLocalChatEvent,
   action: (operation, args, _result, imageUrl) => projectLocalChatActionParts(operation, args, imageUrl),
 };
 
 /** Platform-level display projector for offline/historical Local Chat records. */
 export const localChatDisplayProjector: DisplayProjector = {
   platform: 'local',
-  projectEvent: event => projectLocalChatEvent(event as AppEvent),
+  projectEvent: projectLocalChatEvent,
   projectAction(action, imageUrl) {
     if (!action.conversation?.startsWith('local:')) return undefined;
     const operation = actionOperation(action);
@@ -321,7 +526,7 @@ export function createLocalChatDisplayProjector(instanceId: string): AppDisplayP
   const prefix = `${instanceId}__`;
   return {
     platform: 'local',
-    event: event => projectLocalChatEvent(event),
+    event: projectLocalChatEvent,
     projectAction(action, imageUrl) {
       if (!action.kind.startsWith(prefix)) return undefined;
       const operation = action.kind.slice(prefix.length);
@@ -438,7 +643,9 @@ class LocalChatRecordSession implements ChatRecordSession {
     if (event.kind === 'message') {
       const payload = isPlainObject(event.payload) ? event.payload : undefined;
       const id = event.source?.messageId ?? (typeof payload?.messageId === 'string' ? payload.messageId : undefined);
-      return `${ref}${this.messageIdTag(id)} ${who}: ${clipRecordText(event.text, ref, this.ctx.observed?.limit)}`;
+      const images = Array.isArray(payload?.images) ? payload.images.map((_, i) => `[image ${i}]`) : [];
+      const addressed = event.source?.conversationType === 'group' && event.source.addressed ? '[addressed to you] ' : '';
+      return `${ref}${this.messageIdTag(id)} ${who}: ${addressed}${[clipRecordText(event.text, ref, this.ctx.observed?.limit), ...images].filter(Boolean).join(' ')}`;
     }
     return `${ref} [${event.kind}] ${who}: ${clipRecordText(event.text, ref, this.ctx.observed?.limit)}`;
   }
@@ -516,7 +723,10 @@ export function createLocalChatApp(): AppDefinition {
       const accountId = account.accountId;
       const settings = resolveSettings(ctx.settings);
       const staticCatalog = loadLocalChatStaticCatalog();
+      const mentionName = settings.identityName ?? (ctx.uiLanguage === 'zh' ? '数字生命' : 'Digital Life');
 
+      const uploads = localUploads(ctx);
+      ctx.manage?.('purge_orphan_uploads', uploads.purge);
       const pendingOutgoingIds = new Set<string>();
       let hasRealHistory = false;
 
@@ -528,7 +738,32 @@ export function createLocalChatApp(): AppDefinition {
       const messageConversation = (msg: LocalChatMessage): string =>
         typeof msg.conversation === 'string' && msg.conversation
           ? msg.conversation
-          : conversationRef(account, 'private', msg.roomId);
+          : conversationRef(account, msg.roomType ?? 'private', msg.roomId);
+
+      // A room keeps its type across reloads, forgets and maxHistory eviction. Map also
+      // allows regular IDs such as "constructor" without consulting Object.prototype.
+      const roomsMeta = new Map(Object.entries(ctx.storage.get<Record<string, RoomMeta>>('roomsMeta', {}) ?? {}));
+      const saveRooms = () => ctx.storage.set('roomsMeta', Object.fromEntries(roomsMeta));
+      const rememberRoom = (roomId: string, roomType: RoomType, createdAt: number) => {
+        if (roomsMeta.has(roomId)) return;
+        roomsMeta.set(roomId, { roomType, createdAt });
+        saveRooms();
+      };
+      const resolveRoomType = (roomId: string, requested?: unknown): RoomType => {
+        const known = roomsMeta.get(roomId)?.roomType;
+        if (requested !== undefined && requested !== 'private' && requested !== 'group') {
+          throw new ActionNotDispatchedError('roomType must be private or group.');
+        }
+        if (known && requested && known !== requested) {
+          throw new ActionNotDispatchedError(`roomType conflict: "${roomId}" is already a ${known} room.`);
+        }
+        return known ?? requested ?? 'private';
+      };
+      for (const msg of readRawMessages()) {
+        if (!roomsMeta.has(msg.roomId)) roomsMeta.set(msg.roomId, { roomType: msg.roomType ?? 'private', createdAt: msg.at });
+      }
+      resolveRoomType(settings.defaultRoom, 'private');
+      if (!roomsMeta.has(settings.defaultRoom)) roomsMeta.set(settings.defaultRoom, { roomType: 'private', createdAt: Date.now() });
 
       const hasHistoryEntry = (msg: LocalChatMessage, conversation: string): boolean | undefined => {
         const history = ctx.history;
@@ -654,14 +889,19 @@ export function createLocalChatApp(): AppDefinition {
         if (ctx.signal.aborted) return;
         try {
           readMessages(true);
+          uploads.purge();
         } catch {
           // Instance may be initializing or stopping; onStart / next read will reconcile.
         }
       });
 
       ctx.onStart?.(() => {
+        sweepExpiredDrafts(ctx.dataDirectory);
+        saveRooms();
         readMessages();
+        uploads.purge();
       });
+      ctx.every(60_000, () => sweepExpiredDrafts(ctx.dataDirectory), 'Expire staged images');
 
       ctx.onDispose?.(() => {
         offForgotten?.();
@@ -669,6 +909,7 @@ export function createLocalChatApp(): AppDefinition {
       });
 
       const appendMessage = (message: LocalChatMessage): void => {
+        rememberRoom(message.roomId, message.roomType ?? 'private', message.at);
         const current = readMessages(false);
         const next = [...current, message];
         const trimmed = next.length > settings.maxHistory ? next.slice(next.length - settings.maxHistory) : next;
@@ -692,17 +933,21 @@ export function createLocalChatApp(): AppDefinition {
         endsThoughtActions: LOCAL_CHAT_ENDS_THOUGHT_ACTIONS,
         promptNotes: [
           'Local chat is a direct local social conversation channel (ordinary social requests, not runtime control; ADR-0003). Omitting room_id targets the configured defaultRoom.',
+          'Private and group rooms share one attention stream. Use room_id from the conversation. Ordinary group chatter need not be answered.',
           'Local chat send_message accepts media: ["drawing:<uuid>"] or ["voice:<uuid>"] to share saved gallery images or voice clips.',
         ],
         conversation: (_operation, args) => {
           if (args.room_id === undefined) return { type: 'private', id: settings.defaultRoom };
           if (typeof args.room_id !== 'string' || !ROOM_ID_PATTERN.test(args.room_id.trim())) return undefined;
-          return { type: 'private', id: args.room_id.trim() };
+          const id = args.room_id.trim();
+          const type = roomsMeta.get(id)?.roomType;
+          return type ? { type, id } : { possibleTypes: ['private', 'group'], id };
         },
         execute: async (operation, args, signal) => {
           signal.throwIfAborted();
           if (operation === 'send_message') {
             const roomId = resolveRoomIdForTool(args.room_id);
+            const roomType = resolveRoomType(roomId, args.room_type);
             const rawText = args.text === undefined ? '' : args.text;
             if (typeof rawText !== 'string') {
               throw new ActionNotDispatchedError('text must be a string.');
@@ -725,10 +970,12 @@ export function createLocalChatApp(): AppDefinition {
             signal.throwIfAborted();
             const messageId = `lmsg_${randomUUID()}`;
             const at = Date.now();
-            const conversation = conversationRef(account, 'private', roomId);
+            const conversation = conversationRef(account, roomType, roomId);
             const entry: LocalChatMessage = {
               id: messageId,
               roomId,
+              roomType,
+              addressed: false,
               conversation,
               direction: 'outgoing',
               senderId: accountId,
@@ -748,6 +995,7 @@ export function createLocalChatApp(): AppDefinition {
               id: messageId,
               message_id: messageId,
               room_id: roomId,
+              room_type: roomType,
               conversation,
               at,
               ...(replyTo ? { reply_to: replyTo } : {}),
@@ -757,15 +1005,17 @@ export function createLocalChatApp(): AppDefinition {
 
           if (operation === 'list_messages') {
             const roomId = resolveRoomIdForTool(args.room_id);
+            const roomType = resolveRoomType(roomId, args.room_type);
             const limit = args.limit === undefined ? 50 : args.limit;
             if (typeof limit !== 'number' || !Number.isSafeInteger(limit) || limit < 1 || limit > 200) {
               throw new ActionNotDispatchedError('limit must be an integer between 1 and 200.');
             }
-            const conversation = conversationRef(account, 'private', roomId);
+            const conversation = conversationRef(account, roomType, roomId);
             const all = readMessages().filter(item => item.roomId === roomId);
             const slice = all.slice(-limit);
             return {
               room_id: roomId,
+              room_type: roomType,
               conversation,
               total: all.length,
               messages: slice.map(msg => {
@@ -776,6 +1026,8 @@ export function createLocalChatApp(): AppDefinition {
                   id: msg.id,
                   ...(canonicalEvent ? { event_id: canonicalEvent.id } : {}),
                   room_id: msg.roomId,
+                  room_type: msg.roomType ?? 'private',
+                  addressed: msg.addressed ?? (msg.direction === 'incoming'),
                   direction: msg.direction,
                   sender_id: msg.senderId,
                   sender_name: msg.senderName,
@@ -813,14 +1065,14 @@ export function createLocalChatApp(): AppDefinition {
             !parsed
             || parsed.platform !== 'local'
             || parsed.accountId !== accountId
-            || parsed.type !== 'private'
+            || (parsed.type !== 'private' && parsed.type !== 'group')
             || !ROOM_ID_PATTERN.test(parsed.id)
           ) {
             return undefined;
           }
           return {
             roomId: parsed.id,
-            chatTarget: { instance: ctx.instanceId, type: 'private', id: parsed.id },
+            chatTarget: { instance: ctx.instanceId, type: parsed.type, id: parsed.id },
           };
         }
         if (args.room_id !== undefined) {
@@ -828,7 +1080,7 @@ export function createLocalChatApp(): AppDefinition {
           const roomId = args.room_id.trim();
           return {
             roomId,
-            chatTarget: { instance: ctx.instanceId, type: 'private', id: roomId },
+            chatTarget: { instance: ctx.instanceId, type: resolveRoomType(roomId), id: roomId },
           };
         }
         return {
@@ -837,14 +1089,15 @@ export function createLocalChatApp(): AppDefinition {
         };
       };
 
-      const requireCapabilityRoomId = (args: Record<string, unknown>): string => {
+      const capabilityRoom = (args: Record<string, unknown>) => {
         const resolved = resolveCapabilityTarget(args);
         if (!resolved) {
           throw new ActionNotDispatchedError(
-            'Local Chat messaging capability requires a matching local conversation ref (local:<accountId>:private:<roomId>) or a valid room_id.',
+            'Local Chat messaging capability requires a matching local conversation ref (local:<accountId>:<private|group>:<roomId>) or a valid room_id.',
           );
         }
-        return resolved.roomId;
+        const roomType = resolveRoomType(resolved.roomId, resolved.chatTarget.type);
+        return { room_id: resolved.roomId, room_type: roomType };
       };
 
       const canSendMessage = (perms: AppContext['permissions']) => permitsOperation(perms, 'send_message');
@@ -854,10 +1107,10 @@ export function createLocalChatApp(): AppDefinition {
         allowed: canSendMessage,
         chatTarget: args => resolveCapabilityTarget(args)?.chatTarget,
         execute: async (args, capCall) => {
-          const roomId = requireCapabilityRoomId(args);
+          const room = capabilityRoom(args);
           const text = typeof args.text === 'string' && args.text.trim() ? args.text : undefined;
           if (!text) throw new ActionNotDispatchedError('messaging.sendText requires a non-empty text string.');
-          return capCall.dispatch('send_message', { room_id: roomId, text });
+          return capCall.dispatch('send_message', { ...room, text });
         },
       });
 
@@ -866,13 +1119,13 @@ export function createLocalChatApp(): AppDefinition {
         allowed: canSendMessage,
         chatTarget: args => resolveCapabilityTarget(args)?.chatTarget,
         execute: async (args, capCall) => {
-          const roomId = requireCapabilityRoomId(args);
+          const room = capabilityRoom(args);
           const explicitText = typeof args.text === 'string' && args.text.trim() ? args.text : undefined;
           const url = typeof args.url === 'string' && args.url.trim() ? args.url.trim() : undefined;
           const title = typeof args.title === 'string' && args.title.trim() ? args.title.trim() : undefined;
           const text = explicitText ?? (url ? (title ? `${title}\n${url}` : url) : undefined);
           if (!text) throw new ActionNotDispatchedError('messaging.sendLink requires url or text.');
-          return capCall.dispatch('send_message', { room_id: roomId, text });
+          return capCall.dispatch('send_message', { ...room, text });
         },
       });
 
@@ -881,12 +1134,12 @@ export function createLocalChatApp(): AppDefinition {
         allowed: canSendMessage,
         chatTarget: args => resolveCapabilityTarget(args)?.chatTarget,
         execute: async (args, capCall) => {
-          const roomId = requireCapabilityRoomId(args);
+          const room = capabilityRoom(args);
           const mediaRef = typeof args.mediaRef === 'string' && args.mediaRef.trim() ? args.mediaRef.trim() : undefined;
           if (!mediaRef) throw new ActionNotDispatchedError('messaging.sendMedia requires a non-empty mediaRef.');
           const caption = typeof args.caption === 'string' && args.caption.trim() ? args.caption : undefined;
           return capCall.dispatch('send_message', {
-            room_id: roomId,
+            ...room,
             text: caption ?? '',
             media: [mediaRef],
           });
@@ -898,12 +1151,12 @@ export function createLocalChatApp(): AppDefinition {
         allowed: canSendMessage,
         chatTarget: args => resolveCapabilityTarget(args)?.chatTarget,
         execute: async (args, capCall) => {
-          const roomId = requireCapabilityRoomId(args);
+          const room = capabilityRoom(args);
           const mediaRef = typeof args.mediaRef === 'string' && args.mediaRef.trim() ? args.mediaRef.trim() : undefined;
           if (!mediaRef) throw new ActionNotDispatchedError('messaging.sendVoice requires a non-empty mediaRef.');
           const caption = typeof args.caption === 'string' && args.caption.trim() ? args.caption : undefined;
           return capCall.dispatch('send_message', {
-            room_id: roomId,
+            ...room,
             text: caption ?? '',
             media: [mediaRef],
           });
@@ -915,14 +1168,14 @@ export function createLocalChatApp(): AppDefinition {
         if (!isPlainObject(args)) {
           throw new Error('Local Chat send arguments must be a JSON object.');
         }
-        if (typeof args.text !== 'string') {
-          throw new Error('text must be a non-empty string.');
-        }
-        if (args.text.length > MAX_MESSAGE_TEXT_LENGTH) {
+        const tokens = uploadTokens(args.uploadTokens);
+        const text = args.text === undefined ? '' : args.text;
+        if (typeof text !== 'string') throw new Error('text must be a string.');
+        if (text.length > MAX_MESSAGE_TEXT_LENGTH) {
           throw new Error(`text must be at most ${MAX_MESSAGE_TEXT_LENGTH} characters.`);
         }
-        const trimmedText = args.text.trim();
-        if (!trimmedText) {
+        const trimmedText = text.trim();
+        if (!trimmedText && !tokens.length) {
           throw new Error('text must be a non-empty string.');
         }
 
@@ -933,6 +1186,12 @@ export function createLocalChatApp(): AppDefinition {
           }
           roomId = args.roomId.trim();
         }
+
+        const roomType = resolveRoomType(roomId, args.roomType);
+        if (args.addressed !== undefined && typeof args.addressed !== 'boolean') {
+          throw new Error('addressed must be a boolean.');
+        }
+        const addressed = roomType === 'private' || args.addressed === true || trimmedText.includes(`@${mentionName}`);
 
         let senderId = settings.defaultSenderId;
         if (args.senderId !== undefined && !(typeof args.senderId === 'string' && !args.senderId.trim())) {
@@ -952,29 +1211,35 @@ export function createLocalChatApp(): AppDefinition {
 
         const messageId = `lmsg_${randomUUID()}`;
         const at = Date.now();
-        const conversation = conversationRef(account, 'private', roomId);
+        const conversation = conversationRef(account, roomType, roomId);
 
-        ctx.publish({
-          key: `msg:${messageId}`,
-          kind: 'message',
-          at,
-          text: trimmedText,
-          payload: {
-            roomId,
-            messageId,
-            senderId,
-            senderName,
+        const media = uploads.publish(tokens, { conversation, messageId }, images => {
+          rememberRoom(roomId, roomType, at);
+          ctx.publish({
+            key: `msg:${messageId}`,
+            kind: 'message',
+            at,
             text: trimmedText,
-            direction: 'incoming',
-          },
-          conversation: { type: 'private', id: roomId },
-          conversationName: roomId,
-          actor: senderId,
-          actorName: senderName,
-          messageId,
-          own: false,
-          addressed: true,
-          attention: 'normal',
+            payload: {
+              roomId,
+              roomType,
+              addressed,
+              messageId,
+              senderId,
+              senderName,
+              text: trimmedText,
+              direction: 'incoming',
+              ...(images.length ? { images } : {}),
+            },
+            conversation: { type: roomType, id: roomId },
+            conversationName: roomId,
+            actor: senderId,
+            actorName: senderName,
+            messageId,
+            own: false,
+            addressed,
+            attention: 'normal',
+          });
         });
 
         const trackedInHistory = Boolean(ctx.history?.messageById?.(conversation, messageId));
@@ -982,16 +1247,19 @@ export function createLocalChatApp(): AppDefinition {
         appendMessage({
           id: messageId,
           roomId,
+          roomType,
+          addressed,
           conversation,
           direction: 'incoming',
           senderId,
           senderName,
           text: trimmedText,
           at,
+          ...(media.length ? { media } : {}),
           ...(trackedInHistory ? { trackedInHistory: true } : {}),
         });
 
-        return { ok: true, messageId, roomId, conversation };
+        return { ok: true, messageId, roomId, roomType, addressed, conversation };
       });
 
       // Read-only declarative WebUI view handler (ADR-0020).
@@ -1018,11 +1286,18 @@ export function createLocalChatApp(): AppDefinition {
         const offset = parseOptionalInt(args.offset, 'offset', 0, 100_000) ?? 0;
 
         const all = readMessages();
-        const roomSet = new Set<string>([settings.defaultRoom]);
-        for (const msg of all) roomSet.add(msg.roomId);
+        const counts = new Map<string, { messageCount: number; lastAt?: number }>();
+        for (const msg of all) {
+          const previous = counts.get(msg.roomId);
+          counts.set(msg.roomId, { messageCount: (previous?.messageCount ?? 0) + 1, lastAt: msg.at });
+        }
+        // Remember the type for future sends without redisplaying forgotten rooms.
+        if (roomId !== '*' && roomsMeta.has(roomId) && !counts.has(roomId)) {
+          counts.set(roomId, { messageCount: 0 });
+        }
         const rooms = [
           settings.defaultRoom,
-          ...[...roomSet].filter(room => room !== settings.defaultRoom).sort(),
+          ...[...counts.keys()].filter(room => room !== settings.defaultRoom).sort(),
         ];
 
         const filtered = all.filter(msg => {
@@ -1038,7 +1313,7 @@ export function createLocalChatApp(): AppDefinition {
 
         // Newest-first for declarative WebUI list consistency.
         const newestFirst = [...filtered].reverse();
-        const items: AppDeclarativeViewItem[] = newestFirst.slice(offset, offset + limit).map(msg => {
+        const items: LocalChatViewItem[] = newestFirst.slice(offset, offset + limit).map(msg => {
           const mediaLabels = (msg.media ?? []).map(formatMediaBadge);
           const trimmedText = msg.text.trim();
           const title = trimmedText
@@ -1056,6 +1331,12 @@ export function createLocalChatApp(): AppDefinition {
           const firstMediaRef = msg.media?.find(item => typeof item.ref === 'string' && item.ref)?.ref;
           return {
             id: msg.id,
+            roomId: msg.roomId,
+            roomType: msg.roomType ?? 'private',
+            addressed: msg.addressed ?? (msg.direction === 'incoming'),
+            direction: msg.direction,
+            text: msg.text,
+            ...(msg.media?.length ? { media: msg.media.map(uploads.forView) } : {}),
             title,
             subtitle,
             meta: metaParts.join(' · '),
@@ -1069,6 +1350,11 @@ export function createLocalChatApp(): AppDefinition {
           total: filtered.length,
           roomId,
           rooms,
+          roomDetails: rooms.map(id => ({
+            roomId: id,
+            roomType: resolveRoomType(id),
+            ...(counts.get(id) ?? { messageCount: 0 }),
+          })),
         };
       });
 

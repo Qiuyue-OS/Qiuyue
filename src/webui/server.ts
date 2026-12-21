@@ -1,9 +1,10 @@
 import { CredentialConflictError, appCredentialReferences, coreCredentialFields } from '../credentials.js';
-import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
-import { closeSync, existsSync, openSync, readFileSync, readSync, statSync } from 'node:fs';
+import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
+import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { setPrivateMode } from '../platform-io.js';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { dirname, extname, resolve, sep } from 'node:path';
+import { dirname, extname, join, resolve, sep } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { createConfigAppRegistry, loadConfig, residentDisplayName, webuiSettings, type Config } from '../config.js';
@@ -88,8 +89,18 @@ function send(response: ServerResponse, status: number, body: string | Buffer, t
 function readBody(request: IncomingMessage, limit = 2_000_000): Promise<any> {
   return new Promise((done, fail) => {
     const chunks: Buffer[] = []; let size = 0;
-    request.on('data', (chunk: Buffer) => { size += chunk.length; if (size > limit) { fail(new HttpError(413, 'The request is too large.')); request.destroy(); } else chunks.push(chunk); });
-    request.on('end', () => { try { done(chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {}); } catch { fail(new HttpError(400, 'The request body must be JSON.')); } });
+    // Discard overflow without destroying the connection before the 413 response is sent.
+    request.on('data', (chunk: Buffer) => {
+      if (size > limit) return;
+      size += chunk.length;
+      if (size > limit) { chunks.length = 0; fail(new HttpError(413, 'The request is too large.')); }
+      else chunks.push(chunk);
+    });
+    request.on('end', () => {
+      if (size > limit) return;
+      try { done(chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {}); }
+      catch { fail(new HttpError(400, 'The request body must be JSON.')); }
+    });
     request.on('error', fail);
   });
 }
@@ -112,6 +123,108 @@ const DAEMON_OFFLINE_CODES = new Set(['ENOENT', 'ECONNREFUSED']);
 
 function isDaemonOfflineError(error: unknown): boolean {
   return DAEMON_OFFLINE_CODES.has((error as NodeJS.ErrnoException | null)?.code ?? '');
+}
+
+// The management process handles bytes only. It never loads the Local Chat package
+// or sends image data through the control socket (ADR-0020).
+const LOCAL_IMAGE_TOKEN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.(png|jpe?g|webp|gif)$/i;
+const LOCAL_VOICE_REF = /^voice:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
+const LOCAL_IMAGE_LIMIT = 5 * 1024 * 1024;
+const LOCAL_UPLOAD_ROUTE = /^\/api\/apps\/[^/]+\/local-chat\/uploads$/;
+class LocalChatMedia {
+  constructor(readonly data: Buffer, readonly mimeType: string) {}
+}
+
+function localImageType(data: Buffer) {
+  if (data.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex'))) return 'image/png';
+  if (data[0] === 0xff && data[1] === 0xd8 && data[2] === 0xff) return 'image/jpeg';
+  if (/^GIF8[79]a/.test(data.toString('latin1', 0, 6))) return 'image/gif';
+  if (data.toString('latin1', 0, 4) === 'RIFF' && data.toString('latin1', 8, 12) === 'WEBP') return 'image/webp';
+}
+
+function localMediaDirectory(root: string, parts: string[], create = false): string {
+  if (create) mkdirSync(root, { recursive: true, mode: 0o700 });
+  if (!lstatSync(root).isDirectory()) throw new HttpError(400, 'Unsafe app data directory.');
+  let directory = realpathSync(root);
+  for (const part of parts) {
+    directory = join(directory, part);
+    if (create && !lstatSync(directory, { throwIfNoEntry: false })) mkdirSync(directory, { mode: 0o700 });
+    if (!lstatSync(directory).isDirectory() || realpathSync(directory) !== directory) {
+      throw new HttpError(400, 'Unsafe app media directory.');
+    }
+  }
+  return directory;
+}
+
+function stageLocalImage(root: string, instanceId: string, body: unknown) {
+  if (!isPlainObject(body) || typeof body.mimeType !== 'string' || typeof body.dataBase64 !== 'string'
+    || !['image/png', 'image/jpeg', 'image/webp', 'image/gif'].includes(body.mimeType)) {
+    throw new HttpError(400, 'Upload a PNG, JPEG, WebP or GIF image.');
+  }
+  const { mimeType, dataBase64, filename } = body;
+  if (filename !== undefined && (typeof filename !== 'string' || filename.length > 255 || /[\\/\x00-\x1f]/.test(filename))) {
+    throw new HttpError(400, 'Invalid image filename.');
+  }
+  const data = Buffer.from(dataBase64, 'base64');
+  if (data.byteLength > LOCAL_IMAGE_LIMIT) throw new HttpError(413, 'Images must be at most 5 MiB.');
+  if (!data.length || data.toString('base64') !== dataBase64 || localImageType(data) !== mimeType) {
+    throw new HttpError(400, 'Invalid image data or MIME type mismatch.');
+  }
+  const staging = localMediaDirectory(root, [instanceId, '.staging'], true);
+  setPrivateMode(staging, 0o700);
+  const expired = Date.now() - 10 * 60_000;
+  for (const name of readdirSync(staging)) {
+    if (!LOCAL_IMAGE_TOKEN.test(name)) continue;
+    const path = join(staging, name);
+    const stat = lstatSync(path, { throwIfNoEntry: false });
+    if (stat?.isFile() && stat.mtimeMs < expired) {
+      try { unlinkSync(path); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+    }
+  }
+  const token = randomUUID() + '.' + (mimeType === 'image/jpeg' ? 'jpg' : mimeType.slice(6));
+  const file = join(staging, token);
+  writeFileSync(file, data, { flag: 'wx', mode: 0o600 });
+  try { setPrivateMode(file, 0o600); }
+  catch (error) { unlinkSync(file); throw error; }
+  return { token, mimeType, bytes: data.byteLength, filename: filename?.trim() || token };
+}
+
+function readLocalMedia(directory: string, name: string, limit: number) {
+  const path = join(directory, name);
+  const stat = lstatSync(path);
+  if (!stat.isFile() || stat.nlink !== 1 || realpathSync(path) !== path) return;
+  const fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+  try {
+    const opened = fstatSync(fd);
+    if (!opened.isFile() || opened.ino !== stat.ino || opened.dev !== stat.dev || opened.size > limit) return;
+    const data = readFileSync(fd);
+    if (data.byteLength === opened.size) return data;
+  } finally { closeSync(fd); }
+}
+
+/** Use the original Voice TTS asset without caching a second copy or accepting a filesystem path. */
+function localVoiceClip(db: DatabaseSync, config: Config, instanceId: string, ref: string) {
+  const uuid = LOCAL_VOICE_REF.exec(ref)?.[1];
+  const account = config.apps[instanceId]?.accountId;
+  if (!uuid || !account) return;
+  type Message = { direction: string; id: string; conversation: string; media?: { ref: string }[] };
+  const messages = readSetting<Message[]>(db, `app:${instanceId}:messages`, []);
+  const sent = db.prepare("SELECT 1 FROM actions WHERE status='success' AND json_extract(result,'$.message_id')=? AND conversation=?");
+  if (!messages.some(item => item.direction === 'outgoing' && item.conversation?.startsWith(`local:${account}:`)
+    && item.media?.some(media => media.ref === ref) && sent.get(item.id, item.conversation))) return;
+  for (const [id, instance] of Object.entries(config.apps)) {
+    if (!instance.enabled || instance.app !== 'voice-tts' || !INSTANCE_PATH_ID_RE.test(id)) continue;
+    const library = readSetting<{ id: string; ext: string }[]>(db, `app:${id}:library`, []);
+    const ext = library.find(clip => clip.id === ref)?.ext;
+    if (!ext || !['mp3', 'ogg', 'wav', 'flac'].includes(ext)) continue;
+    const data = readLocalMedia(localMediaDirectory(config.appsDataDirectory, [id]), `${uuid}.${ext}`, 12_000_000);
+    if (!data) continue;
+    const header = data.toString('latin1', 0, 12);
+    if (ext === 'wav' && header.startsWith('RIFF') && header.endsWith('WAVE')) return new LocalChatMedia(data, 'audio/wav');
+    if (ext === 'ogg' && header.startsWith('OggS')) return new LocalChatMedia(data, 'audio/ogg');
+    if (ext === 'flac' && header.startsWith('fLaC')) return new LocalChatMedia(data, 'audio/flac');
+    if (ext === 'mp3' && (header.startsWith('ID3') || (data[0] === 0xff && (data[1]! & 0xe0) === 0xe0))) return new LocalChatMedia(data, 'audio/mpeg');
+  }
 }
 
 function normalizeModelBaseUrl(url: unknown): string {
@@ -1319,7 +1432,7 @@ export class WebUi {
         if (regError) throw new HttpError(400, `Invalid manifest for app "${appId}": ${regError}`);
         throw new HttpError(404, `Unknown app "${appId}" for instance "${rawInstanceId}".`);
       }
-      return { instanceId: rawInstanceId, appId: entry.id, enabled, entry };
+      return { instanceId: rawInstanceId, appId: entry.id, enabled, entry, raw, config };
     };
 
     const rethrowManageConflict = (error: unknown): never => {
@@ -1398,28 +1511,78 @@ export class WebUi {
       }
     };
 
-    /**
-     * Local Chat social send bridge (ADR-0003):
-     * Forwards an ordinary social message into an enabled `local-chat` App instance via daemon control
-     * (`apps manage <instanceId> send <json>`). Messages sent here are social requests, NEVER runtime control.
-     */
-    const sendLocalChat = async ({ params, body }: { params: string[]; body: any }) => {
-      const instanceId = decoded(params[0]!);
-      if (!instanceId) throw new HttpError(400, 'Invalid app instance ID.');
-      const { entry, enabled } = resolveStaticInstance(instanceId);
+    const localChat = (encodedId: string) => {
+      const { instanceId, entry, enabled, raw, config } = resolveStaticInstance(decoded(encodedId));
       if (entry.id !== 'local-chat') {
         throw new HttpError(400, `App instance "${instanceId}" (${entry.id}) is not a local-chat instance.`);
       }
       if (!enabled) {
         throw new HttpError(409, `Local Chat instance "${instanceId}" is disabled.`);
       }
-      if (!isPlainObject(body)) throw new HttpError(400, 'Request body must be a JSON object.');
-      if (typeof body.text !== 'string') throw new HttpError(400, 'Message text is required.');
-      const text = body.text.trim();
-      if (!text) throw new HttpError(400, 'Message text cannot be blank.');
-      if ([...text].length > 4000) throw new HttpError(400, 'Message text must be at most 4000 characters.');
+      const root = config?.appsDataDirectory ?? resolve(dirname(this.files.configPath),
+        typeof raw.appsDataDirectory === 'string' && raw.appsDataDirectory.trim() ? raw.appsDataDirectory : 'data/apps');
+      return { instanceId, entry, root, config, raw };
+    };
 
-      const payload: Record<string, string> = { text };
+    this.on('POST', '/api/apps/:instanceId/local-chat/uploads', ({ params, body }) => {
+      const { root, instanceId } = localChat(params[0]!);
+      return stageLocalImage(root, instanceId, body);
+    });
+
+    this.on('GET', '/api/apps/:instanceId/local-chat/media/:file', ({ params }) => {
+      const { root, instanceId, config } = localChat(params[0]!);
+      const file = decoded(params[1]!);
+      const account = config?.apps[instanceId]?.accountId;
+      const missing = new HttpError(404, 'Local media not found.');
+      if (!file || !account || !config || (!LOCAL_IMAGE_TOKEN.test(file) && !LOCAL_VOICE_REF.test(file))) throw missing;
+      let db: DatabaseSync | undefined;
+      try {
+        // Offline forget can remove evidence before the next App startup. Always
+        // require the original event as well as the private file, even then.
+        db = new DatabaseSync(this.paths.database, { readOnly: true });
+        if (LOCAL_VOICE_REF.test(file)) {
+          const clip = localVoiceClip(db, config, instanceId, file);
+          if (!clip) throw missing;
+          return clip;
+        }
+        const owner = readSetting<Record<string, { messageId: string }>>(db, `app:${instanceId}:uploadOwners`, {})[file];
+        if (!owner || !db.prepare(`SELECT 1 FROM events e, json_each(e.payload, '$.images') image
+          WHERE e.source_key=? AND json_extract(e.source,'$.instance')=? AND json_extract(image.value,'$.ref')=?`)
+          .get(`adapter:local:${account}:msg:${owner.messageId}`, instanceId, `local-upload:${instanceId}:${file}`)) throw missing;
+        const data = readLocalMedia(localMediaDirectory(root, [instanceId, 'uploads']), file, LOCAL_IMAGE_LIMIT);
+        const mimeType = data && localImageType(data);
+        const ext = extname(file).slice(1).toLowerCase();
+        if (!data || mimeType !== 'image/' + (ext === 'jpg' ? 'jpeg' : ext)) throw missing;
+        return new LocalChatMedia(data, mimeType);
+      } catch { throw missing; }
+      finally { db?.close(); }
+    });
+
+    // Only validated social fields cross the daemon boundary (ADR-0003).
+    const sendLocalChat: Handler = async ({ params, body }) => {
+      const { instanceId, entry, config, raw } = localChat(params[0]!);
+      if (!isPlainObject(body)) throw new HttpError(400, 'Request body must be a JSON object.');
+      const tokens = body.uploadTokens === undefined ? [] : body.uploadTokens;
+      if (!Array.isArray(tokens) || tokens.length > 4 || new Set(tokens).size !== tokens.length
+        || tokens.some(item => typeof item !== 'string' || !LOCAL_IMAGE_TOKEN.test(item))) {
+        throw new HttpError(400, 'Provide at most four distinct image tokens.');
+      }
+      if (body.text !== undefined && typeof body.text !== 'string') throw new HttpError(400, 'Message text must be a string.');
+      const text = body.text?.trim() ?? '';
+      if (!text && !tokens.length) throw new HttpError(400, 'Provide text or an image.');
+      if (text.length > 4000) throw new HttpError(400, 'Message text must be at most 4000 characters.');
+
+      const payload: Record<string, unknown> = { text };
+      if (tokens.length) payload.uploadTokens = tokens;
+      if (body.roomType !== undefined) {
+        if (body.roomType !== 'private' && body.roomType !== 'group') throw new HttpError(400, 'Invalid roomType.');
+        payload.roomType = body.roomType;
+      }
+      if (body.addressed !== undefined) {
+        if (typeof body.addressed !== 'boolean') throw new HttpError(400, 'Invalid addressed flag.');
+        payload.addressed = body.addressed;
+      }
+      if (text.includes(`@${this.identityName(config, raw)}`)) payload.addressed = true;
       for (const [field, maxLen, pattern] of [
         ['roomId', 64, /^[a-zA-Z0-9_-]{1,64}$/],
         ['senderId', 64, /^[a-zA-Z0-9_-]{1,64}$/],
@@ -1968,8 +2131,12 @@ export class WebUi {
       for (const route of this.routes) {
         const match = route.method === method && route.pattern.exec(url.pathname);
         if (!match) continue;
-        const body = method === 'GET' ? {} : await readBody(request);
+        const limit = LOCAL_UPLOAD_ROUTE.test(url.pathname) ? 8 * 1024 * 1024 : undefined;
+        const body = method === 'GET' ? {} : await readBody(request, limit);
         const result = await route.handler({ url, body, params: match.slice(1) });
+        if (result instanceof LocalChatMedia) {
+          return send(response, 200, result.data, result.mimeType, { 'Content-Security-Policy': "default-src 'none'" });
+        }
         return send(response, 200, JSON.stringify(result ?? null));
       }
       throw new HttpError(404, 'Unknown API.');

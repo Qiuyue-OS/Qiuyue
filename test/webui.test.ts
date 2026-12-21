@@ -6,12 +6,17 @@ import { join } from 'node:path';
 import type { AddressInfo } from 'node:net';
 import { createServer, request } from 'node:http';
 import { once } from 'node:events';
+import { setImmediate } from 'node:timers/promises';
+import { parseHTML } from 'linkedom';
+import { render } from 'preact';
+import { act } from 'preact/test-utils';
+import { fauxAssistantMessage } from '@earendil-works/pi-ai';
 import { loadConfig, resolveDefaultGalleryDirectory, resolveDrawingsDirectory } from '../src/config.js';
 import { builtinSystemPrompt, systemInstructions } from '../src/prompts.js';
 import { WebUi } from '../src/webui/server.js';
 import { Credentials, credentialPaths, credentialNames } from '../src/credentials.js';
 import { inspectConfig } from '../src/webui/inspect.js';
-import { ServiceJobs, type LiveMirror } from '../src/webui/daemon.js';
+import { ServiceJobs, LiveMirror, type LivePacket } from '../src/webui/daemon.js';
 import { LifeReader as LifeReaderClass, type LifeReader } from '../src/webui/reader.js';
 import { AppManager } from '../src/app-manager.js';
 import { AppRegistry } from '../src/app-registry.js';
@@ -22,7 +27,9 @@ import { createTools } from '../src/tools.js';
 import { contextIdentity } from '../src/brain.js';
 import { LifeRuntime } from '../src/runtime.js';
 import { Store } from '../src/store.js';
-import { handleControl, serveControl } from '../src/control.js';
+import { handleControl, requestControl, serveControl } from '../src/control.js';
+import { Monitor } from '../src/monitor.js';
+import { event, fixture } from './helpers.js';
 import { installStaticPackageApp } from './packaged-apps.js';
 
 const token = 'test-token-0123456789';
@@ -49,6 +56,143 @@ async function page(work: (call: (path: string, init?: { method?: string; body?:
   try { await work(call, dir, port); }
   finally { app.close(); server.closeAllConnections(); server.close(); rmSync(dir, { recursive: true, force: true }); }
 }
+
+test('LiveMirror drops X-Ray before notifying listeners of a disconnect and resubscribes without a cursor after offline forget', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'webui-forget-'));
+  const database = join(dir, 'life.sqlite');
+  const { cfg, store, brain, faux } = fixture(undefined, new Store(database));
+  cfg.database = database;
+  cfg.socket = join(dir, 'control.sock');
+  const memory = store.writeMemory({ kind: 'practice', title: 'Private title', content: 'Details', importance: 5, sources: [event(store).id] }, false);
+  let monitor = new Monitor(cfg, store);
+  let control = await serveControl(cfg.socket, req => handleControl(store, req), monitor);
+  const mirror = new LiveMirror(cfg.socket);
+  const stopControl = async () => {
+    control.closeClients();
+    await new Promise<void>(resolve => control.close(() => resolve()));
+    monitor.close();
+  };
+  t.after(async () => {
+    mirror.close();
+    if (control.listening) await stopControl();
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const waitForConnection = (connected: boolean) => t.waitFor(() => assert.equal(mirror.connected, connected), { timeout: 5000 });
+  await waitForConnection(true);
+  let atDisconnect: LivePacket | undefined;
+  mirror.subscribe(packet => {
+    if (packet.type === 'connection' && !packet.connected) atDisconnect = mirror.snapshot();
+  });
+  faux.setResponses([fauxAssistantMessage('')]);
+  await brain.run(store.claim(10)!);
+  monitor.flush();
+  await t.waitFor(() => {
+    const packet = mirror.snapshot();
+    assert.ok(packet.type === 'snapshot' && packet.items.some(item => item.title === 'thought_xray' && item.text.includes(memory.title)));
+  }, { timeout: 5000 });
+  await stopControl();
+  await waitForConnection(false);
+  await requestControl(cfg, { args: ['memory', 'forget', memory.id], yes: true });
+  assert.equal(store.memory(memory.id), undefined);
+  assert.doesNotMatch(JSON.stringify(store.logs(50)), /thought_xray|Private title/);
+  const received: LivePacket[] = [];
+  mirror.subscribe(packet => received.push(packet));
+  for (const packet of [atDisconnect, received[0]]) {
+    assert.ok(packet?.type === 'snapshot' && !packet.connected);
+    assert.equal(packet.status, undefined);
+    assert.equal(packet.items.length, 0);
+  }
+
+  event(store, 'Fresh event');
+  monitor = new Monitor(cfg, store);
+  const subscribe = t.mock.method(monitor, 'subscribe');
+  control = await serveControl(cfg.socket, req => handleControl(store, req), monitor);
+  await waitForConnection(true);
+  assert.equal(subscribe.mock.calls[0]!.arguments[0], undefined, 'a reconnect must request a complete snapshot');
+  assert.ok(received.some(packet => packet.type === 'snapshot' && packet.connected && JSON.stringify(packet.items).includes('Fresh event')));
+  assert.doesNotMatch(JSON.stringify(received), /thought_xray|Private title/);
+});
+
+test('the open Local Chat X-Ray clears cards and memory details on daemon and SSE disconnects until a fresh snapshot', async t => {
+  const { document, window } = parseHTML('<html><body><div id="app"></div></body></html>');
+  const root = document.getElementById('app')!;
+  let source: TestStream;
+  class TestStream {
+    constructor() { source = this; }
+    onmessage!: (message: { data: string }) => void;
+    onerror!: () => void;
+    close() {}
+  }
+  const globals = {
+    document, window, location: { hash: '' }, EventSource: TestStream,
+    matchMedia: () => ({ matches: true, addEventListener() {}, removeEventListener() {} }),
+    addEventListener() {}, removeEventListener() {},
+  };
+  const previous = Object.getOwnPropertyDescriptors(globalThis);
+  Object.assign(globalThis, globals);
+  t.after(() => {
+    render(null, root);
+    for (const key of Object.keys(globals)) {
+      if (previous[key]) Object.defineProperty(globalThis, key, previous[key]!);
+      else Reflect.deleteProperty(globalThis, key);
+    }
+  });
+  let historyTitle = 'Initial message';
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    if (url === '/api/overview') return Response.json({
+      lang: 'en', daemon: { running: true, changed: [] }, config: { valid: true }, activity: {},
+      onboarding: { ready: true, hasEvents: true, localChatInstalled: true, localChatInstances: [{ enabled: true, instanceId: 'local_main' }] },
+    });
+    if (url.startsWith('/api/memory/')) return Response.json({ sources: [], memory: { id: 'm1', kind: 'note', title: 'Private detail', content: 'Details' } });
+    if (url.includes('/view/messages')) return Response.json({ data: { items: [{ id: 'e1', title: historyTitle }] } });
+    return Response.json({ data: { items: [] } });
+  });
+  await act(async () => { await import('../src/webui/public/main.js'); await setImmediate(); });
+  const push = (packet: unknown) => act(() => { source.onmessage({ data: JSON.stringify(packet) }); });
+  const trace = (title: string) => ({
+    id: 'trace:1', type: 'system', title: 'thought_xray', at: 1,
+    text: JSON.stringify({ stage: 'prepared', runId: 'r1', recalled: [{ id: 'm1', title }] }),
+  });
+  const snapshot = (title: string) => push({ type: 'snapshot', connected: true, items: [trace(title)], status: { activity: 'Live activity marker' } });
+  await snapshot('Initial title');
+  await act(() => { root.querySelector<HTMLElement>('.hero-shortcut-primary')!.click(); });
+  const draft = () => root.querySelector<HTMLTextAreaElement>('.local-chat-composer textarea')!;
+  await act(() => {
+    draft().value = 'Draft to keep';
+    draft().dispatchEvent(new window.Event('input'));
+  });
+  for (const disconnect of [
+    () => push({ type: 'connection', connected: false, message: 'Daemon disconnected' }),
+    () => act(() => { source.onerror(); }),
+  ]) {
+    await push({ type: 'change', change: { type: 'item', item: trace('Private title') } });
+    assert.equal(root.querySelector('.tabs .tab-count')?.textContent, '1');
+    assert.match(root.querySelector('.thought-xray-card')!.textContent!, /Private title/);
+    await act(() => { root.querySelector<HTMLElement>('.thought-xray-recall button')!.click(); });
+    await act(() => setImmediate());
+    assert.match(root.textContent!, /Private detail/);
+    assert.equal(root.querySelector('.app-view-item-title')?.textContent, historyTitle);
+    historyTitle += ' updated';
+    await disconnect();
+    assert.ok(!root.querySelector('.thought-xray-card'), 'disconnect must remove the previous X-Ray card');
+    assert.ok(!root.querySelector('.tabs .tab-count'), 'the live timeline must also be empty');
+    assert.ok(!root.querySelector('.app-view-item-title'), 'room history can also be forgotten offline');
+    assert.match(root.querySelector('#thought-xray')!.textContent!, /disconnect|connection lost/i);
+    assert.doesNotMatch(root.textContent!, /Private title|Private detail|Live activity marker/);
+    await push({ type: 'snapshot', connected: false, items: [trace('Private title')], status: { activity: 'Live activity marker' } });
+    await push({ type: 'connection', connected: true });
+    await push({ type: 'change', change: { type: 'item', item: trace('Late title') } });
+    assert.ok(!root.querySelector('.tabs .tab-count'));
+    assert.doesNotMatch(root.textContent!, /Private title|Private detail|Late title|Live activity marker/);
+    await snapshot('New title');
+    await act(() => setImmediate());
+    assert.equal(root.querySelector('.app-view-item-title')?.textContent, historyTitle);
+    assert.match(root.querySelector('.thought-xray-card')!.textContent!, /New title/);
+    assert.doesNotMatch(root.textContent!, /Private title|Private detail|Late title/);
+    assert.equal(draft().value, 'Draft to keep');
+  }
+});
 
 test('optional app forms and credentials come from manifests even offline, without importing user code', () => page(async (call, dir) => {
   const absent = await call('/api/apps');

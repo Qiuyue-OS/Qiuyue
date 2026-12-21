@@ -1,11 +1,11 @@
-import { environmentCredential, type CredentialReader } from './credentials.js';
+import { credentialNames, environmentCredential, type CredentialReader } from './credentials.js';
 import { Agent, type AgentMessage, type BeforeToolCallResult, type StreamFn } from '@earendil-works/pi-agent-core';
 import { createModelBackend, initialThinkingLevel, modelBudget, modelRoute, modelUse, requiresThoughtSignatures, shouldMergeConsecutiveUsers, withMedia, withToolLoader, type ModelOwner } from './model.js';
 import { createInitialSystemMessage, getCurrentTools, toToolDeclaration, type AssistantMessage, type Model } from '@earendil-works/pi-ai';
 import type { Config } from './config.js';
 import { systemInstructions } from './prompts.js';
 import type { Monitor } from './monitor.js';
-import type { EnvironmentEvent, Memory, Observation } from './domain.js';
+import type { Action, EnvironmentEvent, Memory, Observation } from './domain.js';
 import { eventChat, ambientEvent, ownEvent } from './domain.js';
 import { Store, digest } from './store.js';
 import { DEFAULT_MAX_REQUEST_IMAGE_BYTES, fitRequestImages, normalizeImageBlocks } from './image.js';
@@ -75,6 +75,109 @@ export function contextIdentity(config: Config, tools: ToolSet) {
   });
 }
 
+/** Project the current thought, never the model's output, tool arguments or full runtime snapshot. */
+class ThoughtXray {
+  private readonly startedAt = Date.now();
+  private readonly tools = new Set<string>();
+  private readonly running = new Set<string>();
+  private readonly actions = new Map<string, Action['status']>();
+  private readonly written = new Set<string>();
+  private readonly unsubscribe: () => void;
+  private requestCount = 0;
+  private prepared = false;
+  private forgotten = false;
+  preemptedByEventId?: string;
+
+  constructor(private store: Store, private runId: string, private secrets: readonly string[]) {
+    this.unsubscribe = store.subscribe(notice => {
+      if (notice.kind === 'trace' && notice.name === 'memory_forgotten') this.forgotten = true;
+      if (notice.kind === 'trace' && notice.name === 'model_request_started'
+        && (notice.data as ModelRequest).runId === this.runId) this.requestCount++;
+      if (!this.running.size || this.forgotten) return;
+      if (notice.kind === 'action') this.actions.set(notice.action.id, notice.action.status);
+      if (notice.kind === 'trace' && notice.name === 'remembered') {
+        const { id, where } = notice.data as { id?: string; where?: string };
+        if (where === 'conversation' && id) this.written.add(id);
+      }
+    });
+  }
+
+  private emit(payload: Record<string, unknown>) {
+    // Like the live display, telemetry cannot change the outcome of an action.
+    try { this.store.log('thought_xray', payload); } catch {}
+  }
+
+  private redact(text: string) {
+    for (const secret of this.secrets) text = text.replaceAll(secret, '<REDACTED>');
+    // A matched line may itself quote headers, JSON or a data URL. Withhold the
+    // entire field instead of guessing where a multi-part credential ends.
+    if (/\b(?:Bearer|Basic)\s+\S+|\bsk-[\w-]+|\b(?:api[_-]?key|(?:access[_-]?|refresh[_-]?)?token|password|secret|authorization|cookie|credential|session[_-]?key|thinking|reasoning)["']?\s*[:=]|<\s*(?:think(?:ing)?|analysis|reasoning)\b/i.test(text)) return '<REDACTED>';
+    return text.replace(/(?:data:[\w+./-]+;base64,|base64:\/\/)[a-z\d+/=]+|[a-z\d+/]{80,}={0,2}/gi, '[media]')
+      .replace(/[\x00-\x1f\x7f]/g, ' ').trim();
+  }
+
+  private summary(text: string) {
+    return [...this.redact(text)].slice(0, 120).join('');
+  }
+
+  prepare(runtime: RuntimeSnapshot, observations: EnvironmentEvent[], scores: ReadonlyMap<string, number>) {
+    if (this.prepared || this.forgotten) return;
+    this.prepared = true;
+    // Keep the JSON below the live display's string limit even in large contexts.
+    const entries = (key: string) => (runtime[key] as (Memory & { matchedLine?: string })[]).slice(0, 12);
+    const title = (item: { id: string; title: string }) => ({ id: item.id, title: this.summary(item.title) });
+    this.emit({
+      stage: 'prepared', runId: this.runId,
+      observationEventIds: observations.map(event => event.id),
+      conversations: [...new Set(observations.map(eventChat).filter((ref): ref is string => Boolean(ref)).map(ref => this.redact(ref)))],
+      recalled: entries('recalled').map(item => ({
+        ...title(item), kind: item.kind,
+        ...(scores.has(item.id) ? { similarity: scores.get(item.id) } : {}),
+        ...(item.matchedLine ? { matchedLine: this.summary(item.matchedLine) } : {}),
+      })),
+      activeDevelopment: {
+        habits: entries('myHabits').map(title),
+        practices: entries('practices').map(title),
+        impressions: entries('impressions').map(item => ({ ...title(item), scope: this.summary(item.scope ?? '') })),
+      },
+      impressionIndexCount: (runtime.impressionIndex as unknown[]).length,
+      activePursuits: entries('pursuits').map(title),
+    });
+  }
+
+  startTool(id: string, name: string) {
+    this.running.add(id);
+    this.tools.add(this.summary(name));
+  }
+
+  endTool(id: string, details: unknown) {
+    this.running.delete(id);
+    // A reused receipt may not cause a new ledger notification.
+    const outcome = (details as { outcome?: unknown } | undefined)?.outcome;
+    if (outcome === 'unknown' || outcome === 'pending' || outcome === 'failed' || outcome === 'success') {
+      this.actions.set(id, outcome);
+    }
+  }
+
+  settle(result: 'done' | 'error' | 'interrupted') {
+    this.unsubscribe();
+    if (this.forgotten) return;
+    const states = [...this.actions.values()];
+    const outcome = states.some(state => state === 'unknown' || state === 'pending') ? 'unknown'
+      : result !== 'done' ? result : this.preemptedByEventId ? 'preempted'
+      : states.includes('failed') ? 'error' : states.includes('success') ? 'acted' : 'silent';
+    const memoriesWritten = [...this.written].slice(0, 40).flatMap(id => {
+      const memory = this.store.memory(id);
+      return memory ? [{ id: memory.id, kind: memory.kind, title: this.summary(memory.title) }] : [];
+    });
+    this.emit({
+      stage: 'settled', runId: this.runId, outcome, actionKinds: [...this.tools], memoriesWritten,
+      ...(this.preemptedByEventId ? { preemptedByEventId: this.preemptedByEventId } : {}),
+      durationMs: Math.max(0, Date.now() - this.startedAt), requestCount: this.requestCount,
+    });
+  }
+}
+
 export class PiBrain implements Brain {
   readonly agent: Agent;
   thought: ThoughtContext = { generation: 0, sources: new Set(), triggers: new Set(), lifeOnly: true };
@@ -97,6 +200,8 @@ export class PiBrain implements Brain {
   private rerankCache?: { key: string; recalled: Recollection[] };
   private turns = 0;
   private runId = '';
+  private xray?: ThoughtXray;
+  private readonly xraySecrets: string[];
   private observations: EnvironmentEvent[] = [];
   private contextGeneration = -1;
   private runtimeSnapshot?: RuntimeSnapshot;
@@ -137,6 +242,13 @@ export class PiBrain implements Brain {
     private owner: ModelOwner = 'main',
     compactionBackend?: { model: Model<any>; stream: StreamFn },
   ) {
+    this.xraySecrets = owner === 'main' ? credentialNames(config).map(credential).filter((s): s is string => Boolean(s)) : [];
+    if (owner === 'main') {
+      // The monitor rebuilds from trace synchronously on memory_forgotten. Clear derived
+      // summaries in that same transaction, including when an offline CLI does the forget.
+      store.db.exec(`CREATE TRIGGER IF NOT EXISTS forget_thought_xray AFTER INSERT ON trace
+        WHEN NEW.kind = 'memory_forgotten' BEGIN DELETE FROM trace WHERE kind = 'thought_xray'; END`);
+    }
     const use = modelUse(config, owner);
     const { model, stream: transport } = backend ?? createModelBackend(use.thinking, credential);
     // Transports that load tools dynamically are told which tool loads the others (ADR-0023).
@@ -214,6 +326,7 @@ export class PiBrain implements Brain {
         const memoryView = await this.resolveThinkingMemoryView(signal);
         ensureCurrent(store, this.thought, signal);
         const runtime = this.runtimeContext(true, memoryView);
+        this.xray?.prepare(runtime, this.observations, this.pendingRecalls);
         let messages = [...context.messages];
         // Replies before the newest observation belong to turns already answered; their actions stay, or what she noted when there were none (ADR-0024).
         const latest = messages.findLastIndex(message => message.role === 'observation');
@@ -270,7 +383,9 @@ export class PiBrain implements Brain {
         store.log('observation_entered', { runId: this.runId, batchId: event.message.batchId });
       }
       if (event.type === 'message_end' && event.message.role === 'assistant') { this.lastAssistant = event.message; this.finishRequest(event.message); this.phase = 'acting'; this.batch = event.message.content.flatMap(block => block.type === 'toolCall' ? [block.name] : []); }
+      if (event.type === 'tool_execution_end') this.xray?.endTool(event.toolCallId, event.result?.details);
       if (event.type === 'tool_execution_start') {
+        this.xray?.startTool(event.toolCallId, event.toolName);
         const chat = this.tools.plugins.chatTarget(event.toolName, event.args); if (chat) this.engaged.add(chat);
         // A call to a tool not yet loaded fails as not found; loading it now lets the next turn make the call.
         this.tools.loading.add(event.toolName);
@@ -476,6 +591,7 @@ export class PiBrain implements Brain {
     this.controller = new AbortController();
     // A thought cites what it had in view, not everything the working context has held since it began (ADR-0017).
     this.thought = { generation, sources: new Set(), triggers: new Set(), lifeOnly: true };
+    if (this.owner === 'main') this.xray = new ThoughtXray(this.store, this.runId, this.xraySecrets);
     this.display(monitor => monitor.startRun(this.runId, observation));
     let outcome: 'done' | 'error' | 'interrupted' = 'done';
     try {
@@ -500,7 +616,14 @@ export class PiBrain implements Brain {
       if (outcome === 'interrupted' || !this.keepCompleted(generation)) this.revert(rollback, generation);
       throw error;
     }
-    finally { this.pendingRecalls.clear(); this.rerankCache = undefined; this.finishRequest(undefined, this.preempted || this.controller.signal.aborted); this.display(monitor => monitor.endRun(this.preempted ? 'interrupted' : outcome)); this.agent.clearAllQueues(); this.phase = 'idle'; this.preempted = false; }
+    finally {
+      this.pendingRecalls.clear(); this.rerankCache = undefined;
+      this.finishRequest(undefined, this.preempted || this.controller.signal.aborted);
+      this.display(monitor => monitor.endRun(this.preempted ? 'interrupted' : outcome));
+      this.agent.clearAllQueues(); this.phase = 'idle'; this.preempted = false;
+      this.xray?.settle(outcome);
+      this.xray = undefined;
+    }
   }
 
   /** A memory review runs apart from the conversations, in a working context of its own that starts from runtime state and ends with it; nothing steers into it (ADR-0012). */
@@ -539,6 +662,7 @@ export class PiBrain implements Brain {
     if (this.phase !== 'preparing' && this.phase !== 'calling') return false;
     if (!counted) { if (this.preemptions >= this.config.limits.maxPreemptions) return false; this.preemptions++; }
     this.preempted = true;
+    if (this.xray) this.xray.preemptedByEventId = event.id;
     this.store.log('thought_preempted', { runId: this.runId, phase: this.phase, eventId: event.id, ...(this.phase === 'calling' ? { callMs: Date.now() - this.callStartedAt } : {}) });
     if (this.phase === 'calling') this.agent.abort();
     return true;

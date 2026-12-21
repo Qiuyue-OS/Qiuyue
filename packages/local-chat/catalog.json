@@ -12,11 +12,16 @@
     {
       "name": "send_message",
       "category": "messages",
-      "summary": "Send a message to a local chat room (defaults to settings.defaultRoom). Supports text, media references (drawing:<uuid>, voice:<uuid>), and replies (reply_to).",
+      "summary": "Send a message to a local private or group room (defaults to settings.defaultRoom). Supports text, media references (drawing:<uuid>, voice:<uuid>), and replies (reply_to).",
       "readOnly": false,
       "inputSchema": {
         "type": "object",
         "properties": {
+          "room_type": {
+            "type": "string",
+            "enum": ["private", "group"],
+            "description": "Omit for existing rooms. For a new room the default is private. A conflicting type is rejected."
+          },
           "room_id": {
             "type": "string",
             "minLength": 1,
@@ -112,12 +117,17 @@
     {
       "name": "list_messages",
       "category": "messages",
-      "summary": "List recent messages in a local chat room in chronological order (defaults to settings.defaultRoom).",
+      "summary": "List recent messages in a local private or group room in chronological order (defaults to settings.defaultRoom).",
       "readOnly": true,
       "recordResult": false,
       "inputSchema": {
         "type": "object",
         "properties": {
+          "room_type": {
+            "type": "string",
+            "enum": ["private", "group"],
+            "description": "Omit for existing rooms. For a new room the default is private. A conflicting type is rejected."
+          },
           "room_id": {
             "type": "string",
             "minLength": 1,

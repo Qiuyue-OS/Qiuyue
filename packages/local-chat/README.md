@@ -2,9 +2,9 @@
 
 English | [简体中文](README.zh.md)
 
-App SDK v3 (`apiVersion: 3`) package providing a local-first social chat channel on Qiuyue OS so you can talk directly with the resident digital life via the CLI or WebUI without configuring Discord, Telegram, or QQ first.
+Use private rooms and simulated groups to talk to the same Agent through the CLI or WebUI. This App SDK v3 package shares the Agent's long-term memory, continuing state and single attention stream across all rooms.
 
-> **ADR-0003 boundary:** Messages sent through `local-chat` are ordinary **social requests**, never runtime control commands. Pause, resume, persona edits, configuration changes, and memory management remain strictly in the administrative CLI/WebUI.
+> Every message, including one sent as the operator, is an ordinary **Social Request** (ADR-0003). Use the administrative CLI or WebUI to pause, resume, edit the persona, change settings or manage memory. Messages sent while paused are saved for later.
 
 ## Prerequisites
 
@@ -12,7 +12,7 @@ App SDK v3 (`apiVersion: 3`) package providing a local-first social chat channel
   ```bash
   npm ci && npm run build
   ```
-- No external bot account, API key, or network service is required (`tokenOptional: true`).
+- Local Chat needs no external bot account or bot token. The Agent uses your configured model for replies and image understanding.
 
 ## Install
 
@@ -60,26 +60,42 @@ Start the WebUI (`npm start -- webui --config config.json`) and add an instance 
 | `defaultRoom` | `"main"` | Default room ID (`^[a-zA-Z0-9_-]{1,64}$`) used when `room_id` / `roomId` is omitted. |
 | `defaultSenderId` | `"owner"` | Default social actor ID (`^[a-zA-Z0-9_-]{1,64}$`) for incoming local messages when `senderId` is omitted. |
 | `defaultSenderName` | `"User"` | Default display name for incoming local messages when `senderName` is omitted. |
+| `identityName` | UI-language default | Optional name for literal `@name` mentions in direct CLI messages. Set this to your custom resident name or use `addressed: true`. The WebUI recognizes the configured `identity.name` automatically. |
 | `maxHistory` | `200` | Maximum recent messages retained in app storage (`1`–`5000`). |
 
-## Usage
+## Try it in the WebUI
 
-Send an ordinary local social message via CLI control socket (or from the WebUI **Apps → Local Chat → View** drawer):
+With the daemon running, open **Apps → Local Chat → View**.
+
+1. In `main`, choose, drop or paste a picture. Tell the Agent about a small preference. You can send images without a caption.
+2. Switch to `lounge` and ask a follow-up. Both private rooms use the same memory.
+3. Choose **+ New simulated group**. Switch between Alice, Bob and Me, or edit their names and distinct sender IDs. Send a few lines with **@Mention** off, then switch it on and ask a question.
+4. Open **Thought X-Ray** for up to five recent thoughts across rooms. Inspect spontaneous recall, active habits, practices, impressions, pursuits, tools and newly written memories. Select a memory title for its evidence. The drawer uses structured summaries and omits model reasoning, raw tool arguments and image bytes.
+
+Group chatter waits for `limits.groupDebounceMs` or `limits.groupMaxDelayMs`. A completed thought may stay silent. Rest holds ordinary group messages for a later `rest_backlog`. An addressed message can preempt an unfinished decision in an Engaged Conversation. The status distinguishes silence, pause, an error and an unconfirmed action. Verify uncertain outcomes before retrying.
+
+## CLI and room types
 
 ```bash
-npm start -- apps manage local_main send '{"text":"Hello! How is your evening going?"}'
-npm start -- apps manage local_main view '{"roomId":"main","limit":20}'
+npm start -- apps manage local_main send '{"text":"I like tea."}'
+npm start -- apps manage local_main send '{"roomId":"cafe_group","roomType":"group","senderId":"alice","senderName":"Alice","text":"Tea?"}'
+npm start -- apps manage local_main send '{"roomId":"cafe_group","senderId":"bob","senderName":"Bob","text":"Coffee!"}'
+npm start -- apps manage local_main send '{"roomId":"cafe_group","addressed":true,"text":"What would you pick?"}'
+npm start -- apps manage local_main view '{"roomId":"cafe_group","limit":20}'
 ```
 
-Optional fields for `send`: `roomId`, `senderId`, and `senderName`.
+- `defaultRoom` and legacy rooms are private. A room ID keeps its type after its first message. Private messages always count as addressed. Each group speaker has a distinct person reference such as `local:user:alice`.
+- Native `send_message` and read-only `list_messages` infer the type from `room_id`. Set `room_type` when opening a group. Conflicts are rejected. Unknown targets are checked against both possible types before dispatch (ADR-0030).
+- `messaging.sendText`, `sendLink`, `sendMedia` and `sendVoice` accept `local:<accountId>:private:<roomId>` and `local:<accountId>:group:<roomId>`. Replies can show a `drawing:<uuid>` thumbnail or play a saved `voice:<uuid>` clip.
+- The read-only `messages` view returns `roomDetails` and newest-first items. Use `roomId: "*"` to inspect all rooms. Configuration changes support hot reload. After upgrading the host and App together, rebuild and restart the daemon and WebUI to load the new routes and telemetry.
 
-## Catalog & behavior
+## Images and forgetting
 
-- Exposes two native operations (`catalog.json`): `send_message` (write; marks `staleActions` and `endsThoughtActions`, supports `drawing:<uuid>` and `voice:<uuid>` media references) and `list_messages` (read-only).
-- Maps rooms to canonical private conversations: `local:<accountId>:private:<roomId>`.
-- Provides standard capabilities `messaging.sendText`, `messaging.sendLink`, `messaging.sendMedia`, and `messaging.sendVoice`, so peer apps (`bilibili`, `xiaohongshu`, `music`, `voice-tts`) can share links and voice clips directly into `local-chat` while respecting operator `tools.allow`/`deny` and ADR-0030 `observe-only` policies.
-- Declares a read-only WebUI view (`messages` → `manage('view')`) alongside TUI/WebUI display projection and `read_chat_record` formatting.
-- Reload mode is `hot` and `essential` is `false`: configuration updates reload cleanly between thoughts without restarting the daemon.
+The authenticated WebUI stages up to four PNG, JPEG, WebP or GIF files per message. Each `POST /api/apps/:instanceId/local-chat/uploads` accepts JSON with `mimeType`, `dataBase64` and optional `filename` (8 MiB JSON, 5 MiB decoded). The next upload removes unclaimed files older than ten minutes. Only `uploadTokens` and social fields go through `POST /api/apps/:instanceId/local-chat` to the daemon.
+
+The App moves claimed files from `.staging/` into `uploads/` under its private data directory. Events hold references. The model sees native images, which fold after the thought and can be reopened using `view_event_image` while the source event is retained. `maxHistory` limits the recent list, independently of evidence retention.
+
+When administrative `memory forget` removes the source event, the authenticated preview returns 404 and the App removes the cached message, upload and ownership record. An offline forget denies previews immediately and the next App startup finishes cleanup. No extra upload thumbnails are stored. Forgetting also clears prior X-Ray summaries and the live display cache.
 
 ## Validate & run
 

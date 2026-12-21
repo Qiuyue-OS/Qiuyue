@@ -1,9 +1,11 @@
 import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import sharp from 'sharp';
 import {
   defineApp,
   type AppContext,
@@ -24,7 +26,11 @@ import { AppManager } from '../src/app-manager.js';
 import { listPackageApps, packageApp } from '../packages/build.mjs';
 import { projectActionDisplay, projectEventDisplay } from '../src/display-message.js';
 import { ChatRecord } from '../src/record.js';
+import { LifeRuntime } from '../src/runtime.js';
 import { Store } from '../src/store.js';
+import { handleControl, serveControl } from '../src/control.js';
+import { loadConfig } from '../src/config.js';
+import { WebUi } from '../src/webui/server.js';
 import { createTools } from '../src/tools.js';
 import { ToolRuntime, type ThoughtContext } from '../src/tool-runtime.js';
 import {
@@ -43,6 +49,7 @@ import {
 import {
   asToolsHost,
   installPackagedApp,
+  installStaticPackageApp,
   makeAppTestConfig,
 } from './packaged-apps.js';
 import { config as makeBaseConfig, toPublishedInboundEvent } from './helpers.js';
@@ -305,7 +312,8 @@ test('local-chat runs without credentials, publishes ADR-0003 social events, res
   assert.equal(host.endsThought('local_main__send_message', { outcome: 'success' }), true);
   assert.equal(host.endsThought('local_main__send_message', { outcome: 'failed' }), false);
   assert.equal(host.chatTarget('local_main__send_message', {}, true), 'local:desk:private:main');
-  assert.equal(host.chatTarget('local_main__send_message', { room_id: 'study' }, true), 'local:desk:private:study');
+  // An uncreated room can be either type. A first social message establishes the target.
+  assert.equal(host.chatTarget('local_main__send_message', { room_id: 'study' }, true), undefined);
 
   // Incoming local message via manage('send') — strictly an ordinary external social request (ADR-0003)
   const beforeSettings = store.settings();
@@ -350,6 +358,7 @@ test('local-chat runs without credentials, publishes ADR-0003 social events, res
   }) as LocalChatManageSendResult;
   assert.equal(sentStudy.roomId, 'study');
   assert.equal(sentStudy.conversation, 'local:desk:private:study');
+  assert.equal(host.chatTarget('local_main__send_message', { room_id: 'study' }, true), 'local:desk:private:study');
   const studyEvent = allEvents(store).find(e => e.source?.messageId === sentStudy.messageId)!;
   assert.equal(studyEvent.source?.actor, 'local:user:alice');
   assert.equal(studyEvent.source?.actorName, 'Alice');
@@ -470,6 +479,409 @@ test('local-chat runs without credentials, publishes ADR-0003 social events, res
   const reloaded = await manager.reload('local_main');
   assert.equal(reloaded.status, 'done');
   assert.equal(reloaded.restartRequired, false);
+});
+
+async function localSandbox(t: TestContext, settings: Record<string, unknown> = {}) {
+  const dir = makeTempDir(t);
+  const store = new Store(':memory:');
+  t.after(() => store.close());
+  const cfg = makeAppTestConfig({
+    appsDirectory: join(dir, 'apps'),
+    appsDataDirectory: join(dir, 'data'),
+    apps: { local_main: { app: 'local-chat', enabled: true, accountId: 'desk', settings } },
+  });
+  const registry = new AppRegistry({ builtins: [createLocalChatRegistration()] });
+  const host = new AppHost();
+  const manager = new AppManager({ config: cfg, registry, host, store });
+  await manager.start();
+  t.after(() => manager.stop());
+  const send = (args: Record<string, unknown>) => host.manage('local_main', 'send', args) as LocalChatManageSendResult;
+  const view = (roomId = '*') => host.manage('local_main', 'view', { roomId }) as LocalChatViewResult;
+  return { store, manager, host, send, view, dataDirectory: join(dir, 'data', 'local_main') };
+}
+
+test('local group actors, addressing and stable room types survive history eviction and reload', async t => {
+  const { store, manager, host, send, view } = await localSandbox(t, { maxHistory: 5, identityName: 'Leaf' });
+  const group = 'local:desk:group:cafe';
+  send({ roomId: 'cafe', roomType: 'group', senderId: 'alice', senderName: 'Alice', text: 'Tea?' });
+  send({ roomId: 'cafe', senderId: 'bob', senderName: 'Bob', text: 'Yes!', addressed: false });
+  send({ roomId: 'cafe', text: 'Join us?', addressed: true });
+  send({ roomId: 'cafe', text: '@Leaf, a cup?', addressed: false });
+  send({ text: '/pause', addressed: false });
+  assert.deepEqual(store.db.prepare('SELECT conversation_ref,actor_ref,addressed FROM events ORDER BY rowid').all()
+    .map(row => [row.conversation_ref, row.actor_ref, row.addressed]), [
+    [group, 'local:user:alice', 0], [group, 'local:user:bob', 0], [group, 'local:user:owner', 1],
+    [group, 'local:user:owner', 1], ['local:desk:private:main', 'local:user:owner', 1],
+  ]);
+  assert.equal(store.settings().paused, false);
+  assert.throws(() => send({ roomId: 'cafe', roomType: 'private', text: 'clash' }), /roomType/);
+  assert.throws(() => send({ roomType: 'group', text: 'clash' }), /roomType/);
+  assert.throws(() => send({ roomId: 'cafe', addressed: 'true', text: 'invalid' }), /addressed/);
+  assert.deepEqual(view().roomDetails.map(r => [r.roomId, r.roomType, r.messageCount]), [
+    ['main', 'private', 1], ['cafe', 'group', 4],
+  ]);
+  assert.deepEqual(view('cafe').items.map(item => [item.roomType, item.addressed]), [
+    ['group', true], ['group', true], ['group', false], ['group', false],
+  ]);
+  const { run } = bindAppHost(store, host);
+  assert.equal(host.chatTarget('local_main__send_message', { room_id: 'cafe' }, true), group);
+  assert.equal((await run('local_main__list_messages', { room_id: 'cafe' })).result.conversation, group);
+  const reply = await run('local_main__send_message', { room_id: 'cafe', text: 'Thanks!' });
+  assert.equal(store.actionById(reply.outcome.id)?.conversation, group);
+  assert.equal((await run('local_main__send_message', { room_id: 'cafe', room_type: 'private', text: 'bad' })).outcome.status, 'failed');
+  const opening = await run('local_main__send_message', { room_id: 'dev', room_type: 'group', text: 'Hi!' });
+  assert.equal(store.actionById(opening.outcome.id)?.conversation, 'local:desk:group:dev');
+  for (let i = 0; i < 5; i++) send({ text: 'newer' });
+  assert.equal((await manager.reload('local_main')).status, 'done');
+  assert.equal(view('cafe').total, 0);
+  assert.equal(send({ roomId: 'cafe', text: 'Back!' }).conversation, group);
+  assert.equal(send({ roomId: '__proto__', roomType: 'group', text: 'valid ID' }).conversation, 'local:desk:group:__proto__');
+});
+
+test('the resident batches ordinary local group messages, reacts faster to mentions and delivers resting chatter as rest_backlog', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-11-10T04:00:00Z') });
+  const { store, send } = await localSandbox(t);
+  const cfg = makeBaseConfig();
+  cfg.life.freeTime.enabled = false;
+  cfg.limits.debounceMs = 1000;
+  cfg.limits.maxDelayMs = 4000;
+  cfg.limits.groupDebounceMs = 8000;
+  cfg.limits.groupMaxDelayMs = 20000;
+  const runs: string[][] = [];
+  const backlog: unknown[] = [];
+  const runtime = new LifeRuntime(cfg, store, {
+    streaming: true, thought: makeThought(store),
+    run: async observation => {
+      runs.push(observation.events.map(item => item.kind === 'message' ? item.text : item.kind));
+      for (const item of observation.events) if (item.kind === 'rest_backlog') backlog.push(item.payload.chats);
+      store.acknowledge(observation.batchId);
+    },
+    review: async () => {}, steer: async () => false, consolidate: async () => {},
+    abort: () => {}, cancelCompaction: () => false, cancelThought: () => {},
+  });
+  const step = async (ms: number) => {
+    t.mock.timers.tick(ms);
+    await runtime.tick();
+    await new Promise(resolve => setImmediate(resolve));
+    await runtime.idle();
+  };
+  const room = { roomId: 'cafe', roomType: 'group' };
+  try {
+    runtime.start();
+    await step(0);
+    send({ ...room, text: 'Tea?', senderId: 'alice' });
+    await step(1000);
+    send({ ...room, text: 'Coffee!', senderId: 'bob' });
+    await step(7999);
+    assert.deepEqual(runs, []);
+    await step(1);
+    assert.deepEqual(runs, [['Tea?', 'Coffee!']]);
+    send({ ...room, text: 'Your choice?', addressed: true });
+    await step(1000);
+    assert.deepEqual(runs[1], ['Your choice?']);
+    store.setSetting('lifeEnabled', true);
+    store.schedule('Wake', 'life', Date.now() + 60_000, [], true);
+    await step(1000);
+    const from = Date.now();
+    send({ ...room, text: 'Quiet chat' });
+    await step(30000);
+    assert.equal(runs.length, 2);
+    await step(30000);
+    await step(cfg.limits.debounceMs);
+    assert.deepEqual(runs[2], ['wake', 'rest_backlog']);
+    assert.deepEqual(backlog, [[{ conversation: 'local:desk:group:cafe', from, messages: 1, notices: 0 }]]);
+  } finally { await runtime.stop(); }
+});
+
+function picture() {
+  return sharp({ create: { width: 8, height: 8, channels: 3, background: '#fabada' } });
+}
+
+test('local-chat sweeps expired drafts on startup and periodically without touching fresh or sent images', async t => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const { manager, send, dataDirectory } = await localSandbox(t);
+  const staging = join(dataDirectory, '.staging');
+  mkdirSync(staging, { recursive: true });
+  const data = await picture().png().toBuffer();
+  const stage = () => {
+    const token = crypto.randomUUID() + '.png';
+    writeFileSync(join(staging, token), data);
+    return token;
+  };
+  const sent = stage();
+  send({ uploadTokens: [sent] });
+  const uploaded = join(dataDirectory, 'uploads', sent);
+  const expired = join(staging, stage());
+  const fresh = join(staging, stage());
+  utimesSync(uploaded, 0, 0);
+  const elevenMinutesAgo = new Date(Date.now() - 11 * 60_000);
+  utimesSync(expired, elevenMinutesAgo, elevenMinutesAgo);
+
+  assert.equal((await manager.reload('local_main')).status, 'done');
+  assert.equal(existsSync(expired), false);
+  assert.deepEqual(readFileSync(fresh), data);
+  assert.deepEqual(readFileSync(uploaded), data);
+
+  utimesSync(fresh, 0, 0);
+  t.mock.timers.tick(60_000);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(existsSync(fresh), false, 'no further upload or restart is needed');
+  assert.deepEqual(readFileSync(uploaded), data);
+});
+
+test('image-only local messages use native event images and stay viewable after eviction until their evidence is forgotten', async t => {
+  const { store, manager, host, send, view, dataDirectory } = await localSandbox(t, { maxHistory: 1 });
+  const staging = join(dataDirectory, '.staging');
+  mkdirSync(staging, { recursive: true });
+  const data = await picture().png().toBuffer();
+  const token = `${crypto.randomUUID()}.png`;
+  const uploaded = join(dataDirectory, 'uploads', token);
+  writeFileSync(join(staging, token), data, { mode: 0o600 });
+  const sent = send({ roomId: 'cafe', roomType: 'group', uploadTokens: [token] });
+  const event = store.messageById(sent.conversation, sent.messageId)!;
+  const ref = `local-upload:local_main:${token}`;
+  const url = `/api/apps/local_main/local-chat/media/${token}`;
+  assert.equal(existsSync(join(staging, token)), false);
+  assert.deepEqual(readFileSync(uploaded), data);
+  assert.equal((event.payload.images as { ref: string }[])[0]?.ref, ref);
+  assert.ok(!JSON.stringify(event.payload).includes(data.toString('base64')));
+  assert.equal(host.mediaPreviewUrl(ref), url);
+  assert.equal(host.mediaPreviewUrl(`local-upload:other:${token}`), undefined);
+  assert.equal(view().items[0]?.media?.[0]?.url, url);
+  const image = host.images(event)[0]!;
+  assert.ok(image.dedupKey);
+  assert.deepEqual(await image.load(), { data, mimeType: 'image/png' });
+  assert.equal(projectEventDisplay(event, host.displayProjectors(), value => host.mediaPreviewUrl(value)).message?.parts[0]?.url, url);
+  assert.throws(() => send({ uploadTokens: [token] }));
+  const memory = store.writeMemory({ kind: 'experience', title: 'A photo', content: 'Café', importance: 5, sources: [event.id] }, false);
+  send({ text: 'evict the photo from maxHistory' });
+  assert.equal(view().items[0]?.media, undefined);
+  assert.equal((await manager.reload('local_main')).status, 'done');
+  assert.deepEqual((await host.images(event)[0]!.load())?.data, data);
+  const stale = host.images(event)[0]!;
+  store.forget(memory.id);
+  assert.equal(existsSync(uploaded), false);
+  assert.equal(await stale.load(), undefined);
+  assert.ok(!JSON.stringify(view()).includes(token));
+  assert.ok(!JSON.stringify(store.setting('app:local_main:uploadOwners', {})).includes(token));
+});
+
+async function localWebUi(t: TestContext) {
+  const dir = makeTempDir(t);
+  const raw = JSON.parse(readFileSync(new URL('../config.example.json', import.meta.url), 'utf8'));
+  const configPath = join(dir, 'config.json');
+  raw.identity = { name: 'Leaf' };
+  raw.appsDataDirectory = 'private-data';
+  raw.apps = {
+    local_main: { app: 'local-chat', accountId: 'desk' },
+    local_off: { app: 'local-chat', accountId: 'off', enabled: false },
+    voice_local: { app: 'voice-tts', enabled: true },
+    workspace: true,
+  };
+  writeFileSync(join(dir, raw.personaFile), 'A leaf.');
+  writeFileSync(configPath, JSON.stringify(raw));
+  installStaticPackageApp(join(dir, 'apps'), 'local-chat');
+  installStaticPackageApp(join(dir, 'apps'), 'voice-tts');
+  const config = loadConfig(configPath);
+  const store = new Store(config.database);
+  const host = new AppHost();
+  const registry = new AppRegistry({ builtins: [createLocalChatRegistration()] });
+  const manager = new AppManager({ config: { ...config, apps: { local_main: config.apps.local_main! } }, registry, host, store });
+  await manager.start();
+  const frames: string[] = [];
+  const control = await serveControl(config.socket, req => {
+    frames.push(JSON.stringify(req));
+    return handleControl(store, req, undefined, manager);
+  });
+  const ui = new WebUi(configPath, 'local-test-token', WebUi.paths(configPath));
+  const server = await ui.listen('127.0.0.1', 0);
+  const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const path = '/api/apps/local_main/local-chat';
+  const request = (route: string, body?: unknown, headers?: Record<string, string>) => fetch(origin + route, {
+    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer local-test-token', ...headers },
+    ...(body !== undefined ? { method: 'POST', body: JSON.stringify(body) } : {}),
+  });
+  t.after(async () => {
+    ui.close();
+    server.closeAllConnections();
+    server.close();
+    control.closeClients();
+    await new Promise<void>(resolve => control.close(() => resolve()));
+    await manager.stop();
+    store.close();
+  });
+  return { path, request, store, host, frames, manager, config, root: config.appsDataDirectory, dataDirectory: join(config.appsDataDirectory, 'local_main') };
+}
+
+test('authenticated WebUI stages four image formats, sends only tokens, previews retained images and purges them on forget', async t => {
+  const { path, request, store, host, frames, dataDirectory } = await localWebUi(t);
+  const tokens: string[] = [];
+  const images = await Promise.all([picture().png().toBuffer(), picture().jpeg().toBuffer(), picture().webp().toBuffer(), picture().gif().toBuffer()]);
+  const formats = ['png', 'jpeg', 'webp', 'gif'];
+  for (const [i, bytes] of images.entries()) {
+    const mimeType = 'image/' + formats[i];
+    const filename = 'sample.' + formats[i];
+    const result = await request(path + '/uploads', { filename, mimeType, dataBase64: bytes.toString('base64') });
+    assert.equal(result.status, 200);
+    const file = await result.json();
+    assert.match(file.token, /^[\da-f-]{36}\.(png|jpg|webp|gif)$/);
+    assert.deepEqual(file, { filename, mimeType, token: file.token, bytes: bytes.byteLength });
+    const pending = join(dataDirectory, '.staging', file.token);
+    if (process.platform !== 'win32') assert.equal(statSync(pending).mode & 0o777, 0o600);
+    assert.deepEqual(readFileSync(pending), bytes);
+    assert.equal((await request(path + '/media/' + file.token)).status, 404);
+    tokens.push(file.token);
+  }
+  const result = await request(path, { roomId: 'cafe', roomType: 'group', senderId: 'alice', senderName: 'Alice', addressed: false, text: '@Leaf photo', uploadTokens: tokens });
+  assert.equal(result.status, 200);
+  assert.equal((await result.json()).addressed, true);
+  const frame = frames.find(line => line.includes('uploadTokens'))!;
+  assert.ok(frame.length < 1000 && !frame.includes('dataBase64'));
+  const event = allEvents(store)[0]!;
+  assert.equal(event.source?.conversation, 'local:desk:group:cafe');
+  assert.equal(event.source?.actor, 'local:user:alice');
+  for (const [i, token] of tokens.entries()) {
+    const route = path + '/media/' + token;
+    const response = await request(route);
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get('Content-Security-Policy'), "default-src 'none'");
+    assert.equal(response.headers.get('X-Content-Type-Options'), 'nosniff');
+    assert.equal(response.headers.get('Cache-Control'), 'no-store');
+    assert.equal(response.headers.get('Content-Type'), 'image/' + formats[i]);
+    assert.deepEqual(Buffer.from(await response.arrayBuffer()), images[i]);
+    assert.deepEqual((await host.images(event)[i]!.load())?.data, images[i]);
+    assert.equal((await request(route, undefined, { Authorization: '' })).status, 401);
+    assert.equal(existsSync(join(dataDirectory, '.staging', token)), false);
+  }
+  handleControl(store, { args: ['memory', 'forget', event.id], yes: true });
+  assert.deepEqual(readdirSync(join(dataDirectory, 'uploads')), []);
+  assert.equal((await request(path + '/media/' + tokens[0])).status, 404);
+  assert.equal((host.manage('local_main', 'view', { roomId: '*' }) as LocalChatViewResult).items.length, 0);
+});
+
+test('offline forget revokes access before startup reconciles the cache, uploads and missing-file ownership', async t => {
+  const { path, request, store, manager, config, dataDirectory } = await localWebUi(t);
+  const upload = { mimeType: 'image/png', dataBase64: (await picture().png().toBuffer()).toString('base64') };
+  const tokens: string[] = [];
+  for (let i = 0; i < 2; i++) {
+    const { token } = await (await request(path + '/uploads', upload)).json();
+    tokens.push(token);
+  }
+  const sent = await (await request(path, { text: 'Do not retain', uploadTokens: tokens })).json();
+  const source = store.messageById(sent.conversation, sent.messageId)!;
+  await manager.stop();
+  rmSync(join(dataDirectory, 'uploads', tokens[1]!));
+  const offline = new Store(config.database);
+  try { offline.forget(source.id); } finally { offline.close(); }
+  assert.ok(existsSync(join(dataDirectory, 'uploads', tokens[0]!)));
+  assert.equal((await request(path + '/media/' + tokens[0])).status, 404);
+  const host = new AppHost();
+  const registry = new AppRegistry({ builtins: [createLocalChatRegistration()] });
+  const restarted = new AppManager({ config: { ...config, apps: { local_main: config.apps.local_main! } }, registry, host, store });
+  try {
+    await restarted.start();
+    assert.deepEqual(readdirSync(join(dataDirectory, 'uploads')), []);
+    assert.deepEqual(store.setting('app:local_main:uploadOwners', {}), {});
+    assert.deepEqual(store.setting('app:local_main:messages', []), []);
+    assert.deepEqual((host.manage('local_main', 'view', {}) as LocalChatViewResult).items, []);
+  } finally { await restarted.stop(); }
+});
+
+test('local uploads enforce credentials, type, size and claim boundaries and sweep expired staging files', async t => {
+  const { path, request, store, host, dataDirectory } = await localWebUi(t);
+  const route = path + '/uploads';
+  const bytes = await picture().png().toBuffer();
+  const upload = { mimeType: 'image/png', dataBase64: bytes.toString('base64') };
+  assert.equal((await request(route, upload, { Authorization: '' })).status, 401);
+  assert.equal((await request(route, upload, { Origin: 'https://example.com' })).status, 403);
+  assert.equal((await request(route.replace('local_main', 'workspace'), upload)).status, 400);
+  assert.equal((await request(route.replace('local_main', 'local_off'), upload)).status, 409);
+  assert.equal((await request(route.replace('local_main', 'missing'), upload)).status, 404);
+  for (const invalid of [
+    { mimeType: 'image/svg+xml' }, { mimeType: 'image/jpeg' }, { filename: '../fake.png' },
+    { dataBase64: 'invalid***' }, { dataBase64: Buffer.from('<html><script>alert(0)</script>').toString('base64') },
+  ]) assert.equal((await request(route, { ...upload, ...invalid })).status, 400);
+  const limit = 5 * 1024 * 1024;
+  const large = Buffer.alloc(limit + 1);
+  bytes.copy(large);
+  assert.equal((await request(route, { ...upload, dataBase64: large.toString('base64') })).status, 413);
+  assert.equal((await request(route, { ...upload, dataBase64: 'x'.repeat(8 * 1024 * 1024) })).status, 413);
+  const staging = join(dataDirectory, '.staging');
+  const old = join(staging, (await (await request(route, upload)).json()).token);
+  utimesSync(old, 0, 0);
+  const { token } = await (await request(route, { ...upload, dataBase64: large.subarray(0, limit).toString('base64') })).json();
+  assert.equal(existsSync(old), false);
+  assert.equal(statSync(join(staging, token)).size, limit);
+  for (const uploadTokens of [['../outside.png'], [token, token], [1], Array.from({ length: 5 }, () => crypto.randomUUID() + '.png')]) {
+    assert.equal((await request(path, { uploadTokens })).status, 400);
+    assert.throws(() => host.manage('local_main', 'send', { uploadTokens }), /uploadTokens/);
+  }
+  assert.equal((await request(path, { uploadTokens: [token, crypto.randomUUID() + '.png'] })).status, 400);
+  assert.equal(existsSync(join(staging, token)), true, 'a bad batch leaves valid tokens unclaimed');
+  assert.equal(allEvents(store).length, 0);
+  assert.equal((await request(path, { uploadTokens: [token] })).status, 200);
+  assert.equal((await request(path, { uploadTokens: [token] })).status, 400);
+  assert.equal((await request(path + '/media/..%2F' + token)).status, 404);
+  const orphan = join(dataDirectory, 'uploads', crypto.randomUUID() + '.png');
+  writeFileSync(orphan, bytes);
+  assert.deepEqual(host.manage('local_main', 'purge_orphan_uploads', {}), { removed: 1 });
+  assert.equal(existsSync(orphan), false);
+  assert.equal(existsSync(join(dataDirectory, 'uploads', token)), true);
+});
+
+test('local-chat refuses symlinked staging, image files and preview paths', { skip: process.platform === 'win32' }, async t => {
+  const { path, request, dataDirectory, root, store, host, manager } = await localWebUi(t);
+  const bytes = await picture().png().toBuffer();
+  const outside = join(root, crypto.randomUUID() + '.png');
+  writeFileSync(outside, bytes);
+  utimesSync(outside, 0, 0);
+  const upload = { mimeType: 'image/png', dataBase64: bytes.toString('base64') };
+  const staging = join(dataDirectory, '.staging');
+  symlinkSync(root, staging);
+  assert.equal((await manager.reload('local_main')).status, 'done');
+  assert.deepEqual(readFileSync(outside), bytes, 'startup cleanup must not follow a symlinked staging directory');
+  assert.equal((await request(path + '/uploads', upload)).status, 400);
+  rmSync(staging);
+  const { token } = await (await request(path + '/uploads', upload)).json();
+  const link = crypto.randomUUID() + '.png';
+  symlinkSync(outside, join(staging, link));
+  assert.equal((await request(path, { uploadTokens: [link] })).status, 400);
+  assert.equal((await request(path, { uploadTokens: [token] })).status, 200);
+  const target = join(dataDirectory, 'uploads', token);
+  rmSync(target);
+  symlinkSync(outside, target);
+  assert.equal((await request(path + '/media/' + token)).status, 404);
+  assert.equal(await host.images(allEvents(store)[0]!)[0]!.load(), undefined);
+  store.forget(allEvents(store)[0]!.id);
+  assert.deepEqual(readFileSync(outside), bytes);
+});
+
+test('local-chat resolves drawing thumbnails and previews only sent, unredacted voice clips', async t => {
+  const { path, request, host, store, root } = await localWebUi(t);
+  const id = crypto.randomUUID();
+  const voice = 'voice:' + id;
+  const drawing = 'drawing:' + crypto.randomUUID();
+  const bytes = sampleWav();
+  mkdirSync(join(root, 'voice_local'));
+  writeFileSync(join(root, 'voice_local', id + '.wav'), bytes);
+  store.setSetting('app:voice_local:library', [{ id: voice, ext: 'wav', mimeType: 'audio/wav' }]);
+  const route = path + '/media/' + encodeURIComponent(voice);
+  assert.equal((await request(route)).status, 404);
+  const { run, thought } = bindAppHost(store, host);
+  host.manage('local_main', 'send', { text: 'Any music?' });
+  const source = allEvents(store)[0]!;
+  thought.sources.add(source.id);
+  const sent = await run('local_main__send_message', { media: [drawing, voice] });
+  assert.equal(sent.outcome.status, 'success');
+  const [item] = (host.manage('local_main', 'view', {}) as LocalChatViewResult).items;
+  assert.equal(item?.media?.[0]?.url, '/api/gallery/' + encodeURIComponent(drawing) + '/image');
+  assert.equal(item?.media?.[1]?.url, route);
+  const res = await request(route);
+  assert.equal(res.status, 200);
+  assert.equal(res.headers.get('Content-Type'), 'audio/wav');
+  assert.deepEqual(Buffer.from(await res.arrayBuffer()), bytes);
+  store.forget(source.id);
+  assert.equal((await request(route)).status, 404);
 });
 
 test('bundled local-chat recordFormatter respects configured timezone and never mislabels incoming senderId === accountId as me', async t => {
@@ -740,6 +1152,27 @@ test('local-chat messaging capabilities support conversation refs, room_id, defa
   assert.ok(mainView.items.some(item => item.title.includes('BV1xx411c7mD')));
   assert.ok(mainView.items.some(item => item.title.includes(noteId)));
   assert.ok(mainView.items.some(item => item.title.includes('Haru')));
+
+  const group = 'local:desk:group:cafe';
+  for (const [capability, fields] of [
+    ['messaging.sendText', { text: 'Hi cafe' }],
+    ['messaging.sendLink', { url: 'https://example.com/cafe' }],
+    ['messaging.sendMedia', { mediaRef: drawingId }],
+    ['messaging.sendVoice', { mediaRef: voiceId }],
+  ] as const) {
+    const sent = parseJsonToolResult(await byName.get('invoke')!.execute(capability, {
+      instance: 'local_main', capability, payload: { conversation: group, ...fields },
+    }));
+    assert.equal(sent.outcome.status, 'success');
+    assert.equal(sent.outcome.result.conversation, group);
+    assert.equal(store.actionById(sent.outcome.id)?.conversation, group);
+  }
+  assert.equal((host.manage('local_main', 'view', { roomId: 'cafe' }) as LocalChatViewResult).total, 4);
+  const mismatch = parseJsonToolResult(await byName.get('invoke')!.execute('mismatch', {
+    instance: 'local_main', capability: 'messaging.sendText',
+    payload: { conversation: 'local:desk:private:cafe', text: 'wrong type' },
+  }));
+  assert.equal(mismatch.outcome.status, 'failed');
 });
 
 // ============================================================================
@@ -803,6 +1236,7 @@ test('local-chat honors ADR-0030 observe-only policies: perceives incoming messa
   runtimeCfg.policies = {
     conversations: {
       'local:desk:private:quiet': { mode: 'observe-only' },
+      'local:desk:group:lobby': { mode: 'observe-only' },
     },
     ignoredActors: [],
   };
@@ -855,6 +1289,18 @@ test('local-chat honors ADR-0030 observe-only policies: perceives incoming messa
   const openView = host.manage('local_main', 'view', { roomId: 'open' }) as LocalChatViewResult;
   assert.equal(openView.total, 1);
   assert.equal(openView.items[0]!.title, 'Open room reply');
+
+  // Unknown rooms are checked against both candidate types. An established group
+  // cannot be reached through a capability or by inventing a private room_type.
+  await assert.rejects(() => runTool('local_main__send_message', { room_id: 'lobby', text: 'blocked' }), /observe-only/i);
+  host.manage('local_main', 'send', { roomId: 'lobby', roomType: 'group', text: 'public' });
+  await assert.rejects(() => runTool('local_main__send_message', { room_id: 'lobby', room_type: 'private', text: 'blocked' }), /observe-only/i);
+  for (const target of [{ room_id: 'lobby' }, { conversation: 'local:desk:group:lobby' }]) {
+    const blocked = await runTool('cap_send', { ...target, text: 'no' });
+    assert.equal(blocked.outcome.status, 'failed');
+    assert.match(JSON.stringify(blocked.outcome.result), /observe-only/i);
+  }
+  assert.equal((host.manage('local_main', 'view', { roomId: 'lobby' }) as LocalChatViewResult).total, 1);
 });
 
 // ============================================================================
