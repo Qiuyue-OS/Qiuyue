@@ -1,6 +1,6 @@
 # Desktop Client & One-Click Packages
 
-Qiuyue OS ships a lightweight **Tauri v2 desktop client** and matching **portable bundles** for Windows, macOS, and Linux. Each package bundles Node.js 24 (including `npm`) and 9 pre-built zero-dependency official App packages so you can start chatting locally in minutes without touching a terminal.
+Qiuyue OS ships a lightweight **Tauri v2 desktop client** and matching **portable bundles** for Windows, macOS, and Linux. Each package bundles Node.js 24 (including `npm`) and 11 pre-built zero-dependency official App packages so you can start chatting locally in minutes without touching a terminal.
 
 ## Downloads
 
@@ -28,7 +28,7 @@ Unsigned open-source preview builds trigger standard OS verification prompts on 
 ## Three-Step First Run
 
 1. **Language & Resident Identity:** Pick English or Chinese and name your digital life. Starter `config.json`, `persona.md`, `credentials.json`, and `local-chat` are prepared automatically.
-2. **Vision-Capable Model & Key:** Choose an image-capable model (Google Gemini, OpenAI, Anthropic Claude, OpenRouter, or a custom OpenAI-compatible vision endpoint), enter your API key, and click **Test connection**.
+2. **Vision-Capable Model & Key:** Choose an image-capable model (Google Gemini, OpenAI, Anthropic Claude, OpenRouter, local Ollama, or a custom OpenAI-compatible vision endpoint), enter your API key, and click **Test connection**.
    - **System proxy:** The desktop app automatically inherits OS system proxies (such as Clash/v2rayN) while bypassing loopback (`127.0.0.1`, `localhost`). You can switch between Follow System, Manual Proxy, and Direct in onboarding or **Configuration**.
    - New management requests use the new proxy immediately. The desktop client waits up to 15 minutes for its running daemon to become idle before restarting it. You can cancel the wait in **Overview**. A stopped daemon stays stopped. If the wait expires or you cancel it, the daemon picks up the proxy on its next start.
 3. **Wake Up & Chat:** Click **Wake up & start chatting** to start the managed background runtime and open Local Chat immediately.
@@ -36,7 +36,7 @@ Unsigned open-source preview builds trigger standard OS verification prompts on 
 ## System Tray, Offline Apps & Upgrades
 
 - **Close to tray:** Closing the window minimizes Qiuyue OS to the system tray so the digital life keeps running in the background. Right-click the tray icon to pause/resume, toggle launch-at-login (off by default), open the data folder, or quit cleanly.
-- **Offline official packages:** Install any of the 9 bundled official packages (`local-chat`, `discord`, `telegram`, `qq-bot`, `bilibili`, `xiaohongshu`, `music`, `voice-tts`, `mcp-bridge`) offline with one click under **Apps**, or install external `.tgz`/local packages using the bundled `npm`.
+- **Offline official packages:** Install any of the 11 bundled official packages (`local-chat`, `discord`, `telegram`, `qq-bot`, `rss`, `youtube`, `bilibili`, `xiaohongshu`, `music`, `voice-tts`, `mcp-bridge`) offline with one click under **Apps**, or install external `.tgz`/local packages using the bundled `npm`.
 - **Optional `ffmpeg`:** Video clipping/stills remain optional; if `ffmpeg` is on your system `PATH` it is used automatically, otherwise chat, vision, memory, and drawing continue unaffected.
 - **Safe upgrades & data paths:**
   - Installed builds store user data in `%APPDATA%\QiuyueOS` (Windows), `~/Library/Application Support/QiuyueOS` (macOS), or `~/.local/share/qiuyue-os` (Linux). Running a newer installer upgrades in place without touching memories or settings.

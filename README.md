@@ -15,15 +15,18 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-b88637)](LICENSE)
 
 <p>
-  <strong>A Digital Life Operating System.</strong><br />
-  Host one digital life with a <strong>single stream of attention across platforms</strong> and <strong>evidence-backed long-term memory</strong>—define the resident in <code>persona.md</code> and plug in the environments you want through unified <strong>Apps</strong>.
+  <strong>A local-first Digital Life OS.</strong><br />
+  One Agent follows conversations across platforms with <strong>a single stream of attention</strong>.<br />
+  It can choose silence, plan its own days, and build <strong>long-term memory grounded in external evidence</strong>.
 </p>
 
 <p>
   <strong>English</strong> · <a href="README.zh.md">简体中文</a>
   &nbsp;&nbsp;|&nbsp;&nbsp;
   <a href="#what-it-is">What it is</a> ·
+  <a href="#why-a-digital-life-os">Why a Digital Life OS?</a> ·
   <a href="#how-it-works">How it works</a> ·
+  <a href="#preview">Preview</a> ·
   <a href="#meet-qiuyue">Meet Qiuyue</a> ·
   <a href="#quick-start">Quick start</a> ·
   <a href="#documentation">Docs</a>
@@ -35,14 +38,20 @@
 
 ## What it is
 
-**Qiuyue OS** is the operating-system runtime; the **digital life (Agent)** defined in `persona.md` is the resident living on it. One instance hosts one unified Agent across every connected environment:
+Each **Qiuyue OS** instance hosts one digital life, the **Agent**. You set its core persona in `persona.md`. The Kernel saves its memory and ongoing activities locally in SQLite. With autonomous life enabled, the Agent can pick up yesterday’s draft after a restart, even if nobody sends a message.
 
-- **One soul across worlds:** Shares one identity, long-term memory, and continuing state across platforms, chats, and external feeds.
-- **Single stream of attention:** Events from every connected App flow into one stream, letting the resident decide on its own when to respond, act, or stay quiet—and interrupt unfinished thoughts when new addressed events arrive.
-- **Grounded growth:** Reviews real external interactions to learn habits, group norms, and impressions without self-reinforcing loops.
-- **Personal life:** Carries multi-day pursuits, keeps notes in a private workspace, browses or draws during quiet stretches, and schedules its own rest.
-- **Pluggable App ecosystem:** Includes 5 built-in system apps plus optional packages for chat, media, MCP bridges, and custom apps under one permission-scoped App SDK (see [Apps](docs/apps.md)).
-- **Isolated management shell:** Keeps runtime control separate from chat via a process-isolated WebUI, live TUI, and local CLI, with backups and provenance-aware memory editing (see [Operations guide](docs/usage.md)).
+## Why a Digital Life OS?
+
+The first two categories describe common designs. Individual projects vary.
+
+| Dimension | Chatbots & roleplay | Desktop AI companions | Qiuyue OS |
+| --- | --- | --- | --- |
+| **Continuity** | State per session | Identity tied to a client or platform | One Agent uses the same memory and attention stream across platforms. You confirm which accounts belong to the same person. |
+| **Group chat** | Prompt and reply | Mostly one-to-one | The Agent can join a running joke or choose **Silence**. A mention or reply in an active exchange can interrupt a thought and prompt a fresh decision. |
+| **Autonomy** | User input | Timers or foreground activity | The Agent can run 24/7, carry a **Pursuit** across days, and wake at random during quiet spells. It chooses when to **Rest** and catches up on group chat afterward. |
+| **Memory** | Chat history or summaries | Saved facts and preferences | The Agent reviews chats separately and checks old memories against sources. Habits and impressions require **External Evidence**. Deletion clears dependent indexes, summaries, and conclusions. |
+| **Control & reliability** | Chat commands | In-window controls | The WebUI runs in its own process. Even the operator’s chat messages are social requests ([ADR-0003](docs/adr/0003-separate-runtime-control-from-social-requests.md)). The ledger records an **Unknown Action Outcome** and blocks blind retries ([ADR-0008](docs/adr/0008-preserve-unknown-action-outcomes.md)). |
+| **Apps & portability** | Platform APIs | Client extensions | The platform-neutral Kernel supports [App SDK v3](sdk/app-sdk/README.md) (MIT, zero&nbsp;runtime&nbsp;dependencies). **Life Snapshot** backups let you migrate without copying credentials. |
 
 ## How it works
 
@@ -52,7 +61,22 @@
   <img src="docs/assets/architecture-en-light.svg" alt="Qiuyue OS architecture: App Layer (User Space), Digital Life Kernel, and Management Shell (Control Plane)" width="100%" />
 </picture>
 
-Apps connect external worlds and capabilities over the App SDK; the kernel maintains the single resident's attention stream and evidence-backed memory; the management shell handles runtime control over a separate control socket.
+**Single Attention** means the Agent focuses on one thing at a time while the Kernel keeps receiving events from Apps. Five built-in Apps provide web search, reading, drawing, a gallery, and a private workspace. The WebUI, TUI, and CLI manage the runtime over a separate control socket.
+
+## Preview
+
+Finish the [three-step desktop setup](#quick-start) to open **Local Chat** (`local-chat`). You can try it without a chat platform account.
+
+- **Two rooms, one memory.** Mention in `main` that you like jasmine tea. Switch to `lounge` and ask what to order.
+- **Group chat.** Select **+ New simulated group**. Switch between Alice and Bob with **@Mention** off and see whether the Agent joins in or stays silent.
+- **Thought X-Ray.** See which memories came to mind and which tools the Agent used. Select a memory title to inspect its evidence.
+
+<!-- Add only real desktop captures here, in both READMEs, once recorded.
+docs/assets/demo-overview.gif
+docs/assets/preview-local-chat.png
+docs/assets/preview-chronicle.png
+docs/assets/preview-memories.png
+-->
 
 ## Meet Qiuyue
 
@@ -62,19 +86,39 @@ Apps connect external worlds and capabilities over the App SDK; the kernel maint
       <img src="docs/assets/qiuyue-mascot.png" alt="Qiuyue, the mascot of Qiuyue OS" width="195" />
     </td>
     <td valign="middle">
-      <p><strong>Qiuyue</strong> is the project's mascot and namesake—a cheerful virtual singer and the original character this OS was built for.</p>
-      <p>The kernel itself stays persona-neutral. Edit <code>persona.md</code> and <code>identity.name</code> to define your own resident (starter templates: <a href="persona.example.md"><code>persona.example.md</code></a>, <a href="persona.example.zh.md"><code>persona.example.zh.md</code></a>); the database and enabled Apps are configured separately in <code>config.json</code> (see <a href="#quick-start">Quick start</a>).</p>
+      <p><strong>Qiuyue</strong> is a cheerful virtual singer, the project’s mascot, and the first character this OS was built for.</p>
+      <p>The Kernel is persona-neutral. Start with the <a href="persona.example.md">English</a> or <a href="persona.example.zh.md">Chinese</a> template, edit <code>persona.md</code>, and set <code>identity.name</code> in <code>config.json</code> to name your own Agent. See <a href="#quick-start">Quick start</a>.</p>
     </td>
   </tr>
 </table>
 
 ## Quick start
 
-**Desktop one-click installer (Windows / macOS / Linux):** Download the latest desktop installer or portable bundle from [GitHub Releases](https://github.com/dixiatielu/Qiuyue/releases) — includes Node.js 24, system tray support, a 3-step setup wizard, and 9 offline official apps (see [Desktop guide](docs/desktop.md)).
+### 1. Desktop installer (recommended for first-time users)
 
-**From source (CLI / server):** Requires the Node.js version in [`.nvmrc`](.nvmrc) and credentials for a model that supports image input.
+Download the installer or portable bundle for Windows, macOS, or Linux from **[GitHub Releases](https://github.com/dixiatielu/Qiuyue/releases)**. Both include Node.js 24, keep running in the system tray when you close the window, and bundle 11 official App packages for offline installation.
 
-1. **Install dependencies and initialize starter files:**
+In the [three-step wizard](docs/desktop.md), name your Agent, connect a vision model, then wake the Agent and open Local Chat. Choose a Gemini, OpenAI, Claude, OpenRouter, or local Ollama vision preset.
+
+### 2. Docker Compose (24/7 on a server, VPS, or NAS)
+
+In the repository root, create `./docker-data` as described in [`docker-compose.yml`](docker-compose.yml) (Linux UID `1000`, mode `0700`), then initialize it.
+
+```bash
+docker compose run --rm qiuyue-daemon init --config /data/config.json
+```
+
+In `docker-data/config.json`, configure a vision model and set `webui.host` to `0.0.0.0` inside the container. Set the model key and `WEBUI_TOKEN` in `docker-data/credentials.json`. Compose publishes the WebUI only on `127.0.0.1:8848` on the host.
+
+```bash
+docker compose up -d
+```
+
+### 3. From source (CLI and development)
+
+Use the Node.js version in [`.nvmrc`](.nvmrc) and a model that supports image input. Run these commands from the repository root.
+
+1. **Initialize a local installation.**
 
    ```bash
    nvm install && nvm use
@@ -82,19 +126,17 @@ Apps connect external worlds and capabilities over the App SDK; the kernel maint
    npm run dev -- init --config config.json
    ```
 
-   This creates `config.json`, `persona.md`, and a `0600` `credentials.json` (skipping any existing files), installs [`local-chat`](packages/local-chat/README.md), and enables a `local_main` instance so you can try chatting locally without external platform credentials (pass `--lang zh` for the Chinese starter template, `--name` / `--provider` / `--model` to preset values, or `--no-local-chat` to skip).
+   `init` creates `config.json`, `persona.md`, and `credentials.json` (mode `0600`), skips existing files, and enables `local-chat` as `local_main`. Use `--lang zh` for the Chinese template or `--no-local-chat` to skip Local Chat.
 
-   Set `model.provider` and `model.id` in `config.json` (run `npm run dev -- models <provider>` to list models), describe your resident in `persona.md`, and put `MODEL_API_KEY` in `credentials.json` — or configure both visually in WebUI (**Models & keys**).
+   Set `model.provider` and `model.id` in `config.json` (list models with `npm run dev -- models <provider>`). Put `MODEL_API_KEY` under `credentials` in `credentials.json`. You can also use **Models & keys** in the WebUI.
 
-2. **Optional — install other chat or bridge apps:**
+2. **Install additional Apps (optional).** For example, run `npm run app:install -- discord`, then add an instance in **Apps → + Add Instance** or `config.json`.
 
-   ```bash
-   npm run app:install -- discord
-   ```
+   - **Chat** · [`local-chat`](packages/local-chat/README.md) · [`discord`](packages/discord/README.md) · [`telegram`](packages/telegram/README.md) · [`qq-bot`](packages/qq-bot/README.md)
+   - **Bridge** · [`mcp-bridge`](packages/mcp-bridge/README.md)
+   - **Online life & media** · `rss` · `youtube` · `bilibili` · `xiaohongshu` · `music` · `voice-tts`
 
-   Official packages: [`local-chat`](packages/local-chat/README.md) · [`discord`](packages/discord/README.md) · [`telegram`](packages/telegram/README.md) · [`qq-bot`](packages/qq-bot/README.md) (QQ) · [`mcp-bridge`](packages/mcp-bridge/README.md), plus Life & Media packages (`npm run app:install -- --list`). External or custom sources use `apps install`; see [Apps](docs/apps.md) and add your instance in WebUI (**Apps → + Add Instance**) or `config.json`.
-
-3. **Validate, build, and run:**
+3. **Validate, build, and start the daemon.**
 
    ```bash
    npm run dev -- validate --config config.json
@@ -102,17 +144,18 @@ Apps connect external worlds and capabilities over the App SDK; the kernel maint
    npm start -- run --config config.json
    ```
 
-   In a separate terminal, open the management interface (`npm start -- webui --config config.json` at `http://127.0.0.1:8848`, or `npm start -- tui --config config.json`) and click **Local chat** on the Overview page to start talking (autonomous life is off by default; run `npm start -- help` for all CLI commands).
+   In another terminal, run `npm start -- webui --config config.json`. On first launch, use the printed token to sign in at `http://127.0.0.1:8848` and open **Overview → Local Chat**. For the terminal interface, run `npm start -- tui --config config.json`. Autonomous life is off by default.
 
-> Existing installations: see [Upgrading an installation](docs/apps.md#upgrading-an-installation) and [offline migration](docs/apps.md#offline-migration).
+> Already running Qiuyue OS? See [Upgrading an installation](docs/apps.md#upgrading-an-installation) and [Offline migration](docs/apps.md#offline-migration).
 
 ## Documentation
 
-- [Desktop client & portable packages](docs/desktop.md) — Windows/macOS/Linux one-click installers, portable bundles, system tray, and upgrades.
-- [Operations guide](docs/usage.md) — configuration, models, credentials, memory, backups, TUI, and WebUI.
-- [Apps](docs/apps.md) — built-in apps, installable packages, permissions, App SDK, and migration.
-- [Online life](docs/online-life.md) — Bilibili, Xiaohongshu, music, voice TTS, and built-in web tools.
-- [Contributing](CONTRIBUTING.md) — issues, pull requests, kernel neutrality, and local checks (English and Chinese welcome).
+- [Desktop guide](docs/desktop.md) — installers, portable bundles, system tray, proxies, and upgrades.
+- [Operations guide](docs/usage.md) — models, credentials, memory, backups, TUI, and WebUI.
+- [Apps & accounts](docs/apps.md) — packages, permissions, App SDK v3, and migration.
+- [Online life](docs/online-life.md) — RSS, YouTube, Bilibili, Xiaohongshu, music, speech synthesis, and web tools.
+- [Social Benchmark](docs/benchmark.md) — evaluate how models handle group conversations and memory.
+- [Contributing](CONTRIBUTING.md) — issues, pull requests, and local checks. English and Chinese are welcome.
 
 ## Acknowledgments
 

@@ -15,15 +15,18 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-b88637)](LICENSE)
 
 <p>
-  <strong>数字生命操作系统。</strong><br />
-  在所有接入环境间托管同一个数字生命，赋予其<strong>跨平台的单一注意力</strong>与<strong>可溯源长期记忆</strong>——在 <code>persona.md</code> 中定义个体，再通过统一<strong>应用（Apps）</strong>层按需接入你想连接的世界。
+  <strong>本地优先的数字生命操作系统。</strong><br />
+  同一个数字生命以<strong>单一注意力流</strong>参与跨平台对话。<br />
+  它能适时沉默，自主安排日常与作息，并形成<strong>可追溯到真实外部证据的长期记忆</strong>。
 </p>
 
 <p>
   <a href="README.md">English</a> · <strong>简体中文</strong>
   &nbsp;&nbsp;|&nbsp;&nbsp;
   <a href="#它是什么">它是什么</a> ·
+  <a href="#为什么是数字生命操作系统">为什么是数字生命操作系统？</a> ·
   <a href="#工作原理">工作原理</a> ·
+  <a href="#预览与体验">预览与体验</a> ·
   <a href="#认识秋月">认识秋月</a> ·
   <a href="#快速开始">快速开始</a> ·
   <a href="#文档">文档</a>
@@ -35,14 +38,20 @@
 
 ## 它是什么
 
-<strong>秋月 OS（Qiuyue OS）</strong>是承载运行的操作系统基础设施，通过 `persona.md` 定义的<strong>数字生命（Agent）</strong>则是生活在其上的唯一主体。一个实例跨所有接入环境托管同一个统一主体：
+每个**秋月 OS**（Qiuyue OS）实例只承载一个**数字生命**（Agent）。你在 `persona.md` 中设定它的核心人设，内核把记忆和进行中的活动保存在本地 SQLite 数据库里。开启自主生活后，即使没人发消息，它也能在重启后接着写昨天的草稿。
 
-- **跨世界单一主体：** 在不同平台、聊天与外部动态之间共享同一身份、长期记忆与持续状态。
-- **单一注意力流：** 来自各接入应用的事件汇入同一条注意力流，自主决定何时回应、采取行动或保持安静；思考途中若有新的直接互动到达，可即时打断重想。
-- **真实成长：** 通过独立记忆复盘从真实外部互动中习得表达习惯、群风气与人际印象，避免自我复读。
-- **个人生活：** 拥有跨天推进的日常事项、独立个人工作区、空闲时的浏览与绘画，以及自主安排的作息。
-- **可插拔应用生态：** 内置 5 个系统应用，并支持按需安装聊天、媒体、MCP 桥接及自定义应用，统一遵循最小权限 App SDK（见[应用与账号](docs/apps.zh.md)）。
-- **隔离管理外壳：** 运行控制与社交聊天严格分离，提供独立 WebUI、实时 TUI 与本地 CLI，支持生命快照备份与可溯源记忆编辑（见[运维与使用指南](docs/usage.zh.md)）。
+## 为什么是数字生命操作系统？
+
+前两类列出常见设计，具体实现因项目而异。
+
+| 维度 | 传统 Chatbot / 角色扮演 | 桌面前台<br>AI&nbsp;伴侣 | 秋月 OS（Qiuyue OS） |
+| --- | --- | --- | --- |
+| **主体连续性** | 按会话保存状态 | 身份绑定客户端或平台 | 同一个主体在各平台共享记忆和单一注意力流。由你确认哪些账号属于同一个人。 |
+| **群聊互动** | 一问一答 | 以一对一互动为主 | 可以顺着气氛接梗，也可以**主动沉默**（Silence）。在正参与的对话中，被 @ 或收到回复时可中断思考，重新判断。 |
+| **自主生活** | 用户输入触发 | 定时器或前台活动 | 可在后台 7×24 小时运行，跨天推进**长期活动**（Pursuit）。空闲唤醒间隔随机，数字生命自己决定何时**休息**（Rest），醒来再补看群聊。 |
+| **记忆与成长** | 聊天记录或摘要 | 保存事实与偏好 | 独立复盘对话，对照来源回看旧记忆。习惯与印象必须有**外部证据**（External Evidence）。删除记忆时一并清理依赖它的索引、摘要和长期理解。 |
+| **控制与可靠性** | 聊天指令 | 窗口内控制 | WebUI 在独立进程中运行。即使是运营者的聊天消息，也只算社交请求（[ADR-0003](docs/adr/0003-separate-runtime-control-from-social-requests.md)）。账本保留**未知动作结果**（Unknown&nbsp;Action&nbsp;Outcome），核实前不盲目重试（[ADR-0008](docs/adr/0008-preserve-unknown-action-outcomes.md)）。 |
+| **App&nbsp;生态与迁移** | 平台 API | 客户端扩展 | 内核与平台无关，[MIT 许可的 App SDK v3](sdk/app-sdk/README.md) 运行时零依赖。**生命快照**（Life Snapshot）支持迁移本地状态，不含密钥。 |
 
 ## 工作原理
 
@@ -52,7 +61,22 @@
   <img src="docs/assets/architecture-zh-light.svg" alt="秋月 OS 架构图：应用层（用户态）、数字生命内核与管理外壳（控制面）" width="100%" />
 </picture>
 
-应用层通过 App SDK 接入外部世界与能力，内核维护唯一主体的注意力流与可溯源记忆，管理外壳通过独立控制套接字负责运维与控制。
+**单一注意力流**（Single Attention）意味着数字生命每次只专注于一件事，内核仍持续接收各应用发来的事件。5 个内置应用提供网页搜索、阅读、绘画、画廊和个人工作区。WebUI、TUI 和 CLI 通过独立的控制套接字管理运行状态。
+
+## 预览与体验
+
+完成[桌面端 3 步向导](#快速开始)后即可打开**本地对话**（`local-chat`），无需外部聊天平台账号。
+
+- **双房间记忆**　在 `main` 里说自己喜欢茉莉花茶，切到 `lounge` 问问该点什么喝。
+- **群聊互动**　点击**新建模拟群聊**，在 Alice 和 Bob 之间切换，先不勾选 **@TA（点名）**，看看它会接话还是保持沉默。
+- **思考透视窗**　打开「思考透视（X-Ray）」，查看这一轮唤起了哪些记忆、用了哪些工具。点击记忆标题可查看依据。
+
+<!-- 仅在桌面端实录完成后，将真实素材同步插入两份 README 的此处。
+docs/assets/demo-overview.gif
+docs/assets/preview-local-chat.png
+docs/assets/preview-chronicle.png
+docs/assets/preview-memories.png
+-->
 
 ## 认识秋月
 
@@ -62,19 +86,39 @@
       <img src="docs/assets/qiuyue-mascot.png" alt="秋月 OS 看板娘：秋月" width="195" />
     </td>
     <td valign="middle">
-      <p><strong>秋月</strong>是本项目的看板娘与同名角色——一位活泼的虚拟女歌手，也是这套操作系统最初为之构建的参考角色。</p>
-      <p>内核本身保持人设中立。参考内置模板（<a href="persona.example.zh.md"><code>persona.example.zh.md</code></a>、<a href="persona.example.md"><code>persona.example.md</code></a>）编辑 <code>persona.md</code> 与 <code>identity.name</code> 即可自定义角色；数据库与接入应用在 <code>config.json</code> 中单独配置（见<a href="#快速开始">快速开始</a>）。</p>
+      <p><strong>秋月</strong>是一位活泼的虚拟女歌手，也是项目的看板娘。这套操作系统最初就是为她设计的。</p>
+      <p>内核保持人设中立。参考<a href="persona.example.md">英文模板</a>或<a href="persona.example.zh.md">中文模板</a>编辑 <code>persona.md</code>，再用 <code>config.json</code> 中的 <code>identity.name</code> 为自己的数字生命取名。详见<a href="#快速开始">快速开始</a>。</p>
     </td>
   </tr>
 </table>
 
 ## 快速开始
 
-**小白桌面一键包（Windows / macOS / Linux）：** 前往 [GitHub Releases](https://github.com/dixiatielu/Qiuyue/releases) 下载桌面安装包或免安装便携版——内嵌 Node.js 24、系统托盘、3 步首次向导与 9 个离线官方应用包，无需命令行即可开箱对话（详见[桌面客户端指南](docs/desktop.zh.md)）。
+### 1. 桌面一键包（新手推荐）
 
-**源码部署（命令行 / 服务器）：** 需要 [`.nvmrc`](.nvmrc) 指定的 Node.js 版本，以及支持图片输入的模型凭据。
+前往 **[GitHub Releases](https://github.com/dixiatielu/Qiuyue/releases)** 下载 Windows、macOS 或 Linux 安装包或便携版。两者均内置 Node.js 24，关闭窗口后会常驻系统托盘，并预置 11 个可离线安装的官方应用包。
 
-1. **安装依赖并一键初始化：**
+跟随[首次启动的 3 步向导](docs/desktop.zh.md)为数字生命取名、连接视觉模型，再唤醒它并打开本地对话。向导内置 Gemini、OpenAI、Claude、OpenRouter 与本地 Ollama 视觉预设。
+
+### 2. Docker Compose（服务器、VPS 或 NAS 全天候运行）
+
+按 [`docker-compose.yml`](docker-compose.yml) 中的说明，在仓库根目录创建 `./docker-data`（Linux 下属主 UID 为 `1000`，权限为 `0700`），再初始化。
+
+```bash
+docker compose run --rm qiuyue-daemon init --config /data/config.json
+```
+
+在 `docker-data/config.json` 中配置视觉模型，将容器内的 `webui.host` 设为 `0.0.0.0`。在 `docker-data/credentials.json` 中填写模型密钥和 `WEBUI_TOKEN`。Compose 仅在宿主机的 `127.0.0.1:8848` 上发布 WebUI。
+
+```bash
+docker compose up -d
+```
+
+### 3. 源码部署（命令行与开发）
+
+准备好 [`.nvmrc`](.nvmrc) 指定的 Node.js 版本和支持图片输入的模型，在仓库根目录执行以下命令。
+
+1. **初始化本地环境。**
 
    ```bash
    nvm install && nvm use
@@ -82,19 +126,17 @@
    npm run dev -- init --lang zh --config config.json
    ```
 
-   该命令会生成 `config.json`、`persona.md` 与 `0600` 权限的 `credentials.json`（自动跳过已存在文件），并默认安装启用 [`local-chat`](packages/local-chat/README.zh.md)（`local_main` 实例），无需任何外部平台账号即可先在本地体验对话（支持 `--name` / `--provider` / `--model` 预设参数，或用 `--no-local-chat` 跳过安装）。
+   `init` 创建 `config.json`、`persona.md` 和权限为 `0600` 的 `credentials.json`，跳过已有文件，并启用 `local-chat` 的 `local_main` 实例。去掉 `--lang zh` 可使用英文模板，加上 `--no-local-chat` 可跳过本地对话。
 
-   在 `config.json` 中填写 `model.provider` 与 `model.id`（可用 `npm run dev -- models <provider>` 查看模型），在 `persona.md` 中编写角色设定，并在 `credentials.json` 中填入 `MODEL_API_KEY`——也可以直接打开 WebUI 在**模型与凭据**页面中配置。
+   在 `config.json` 中设置 `model.provider` 和 `model.id`（可运行 `npm run dev -- models <provider>` 查看模型列表），在 `credentials.json` 的 `credentials` 下填写 `MODEL_API_KEY`。也可以在 WebUI 的**模型与凭据**中配置。
 
-2. **可选——安装其他聊天或桥接应用：**
+2. **按需安装其他应用。** 例如，运行 `npm run app:install -- discord`，再通过**应用与账号 → + 添加实例**或 `config.json` 添加实例。
 
-   ```bash
-   npm run app:install -- discord
-   ```
+   - **聊天** · [`local-chat`](packages/local-chat/README.zh.md) · [`discord`](packages/discord/README.zh.md) · [`telegram`](packages/telegram/README.zh.md) · [`qq-bot`](packages/qq-bot/README.zh.md)
+   - **桥接** · [`mcp-bridge`](packages/mcp-bridge/README.zh.md)
+   - **线上生活与媒体** · `rss` · `youtube` · `bilibili` · `xiaohongshu` · `music` · `voice-tts`
 
-   官方应用包：[`local-chat`](packages/local-chat/README.zh.md) · [`discord`](packages/discord/README.zh.md) · [`telegram`](packages/telegram/README.zh.md) · [`qq-bot`](packages/qq-bot/README.zh.md)（QQ 官方机器人）· [`mcp-bridge`](packages/mcp-bridge/README.zh.md)，以及生活与媒体应用包（`npm run app:install -- --list`）。外部或自定义来源请使用 `apps install`；详情见[应用与账号](docs/apps.zh.md)，安装后在 WebUI（**应用与账号 → + 添加实例**）或 `config.json` 中添加实例。
-
-3. **校验、构建与启动：**
+3. **校验、构建并启动守护进程。**
 
    ```bash
    npm run dev -- validate --config config.json
@@ -102,17 +144,18 @@
    npm start -- run --config config.json
    ```
 
-   另开终端打开管理界面（`npm start -- webui --config config.json`，默认 `http://127.0.0.1:8848`；或 `npm start -- tui --config config.json`），在**状态总览**中点击**本地对话**即可开始交流（自主生活默认关闭，全部 CLI 命令见 `npm start -- help`）。
+   另开终端运行 `npm start -- webui --config config.json`。首次启动时，用终端输出的令牌登录 `http://127.0.0.1:8848`，打开**状态总览 → 本地对话**。如需终端界面，运行 `npm start -- tui --config config.json`。自主生活默认关闭。
 
-> 既有安装升级与迁移请见[升级既有安装](docs/apps.zh.md#upgrading-an-installation)与[停机迁移说明](docs/apps.zh.md#offline-migration)。
+> 已经在使用秋月 OS？请参阅[升级既有安装](docs/apps.zh.md#upgrading-an-installation)和[停机迁移](docs/apps.zh.md#offline-migration)。
 
 ## 文档
 
-- [桌面客户端与一键包指南](docs/desktop.zh.md)：Windows/macOS/Linux 安装包、便携版、托盘常驻、代理与安全提示放行。
-- [运维与使用指南](docs/usage.zh.md)：配置、模型、凭据、记忆、生命快照、TUI 与 WebUI。
-- [应用与账号](docs/apps.zh.md)：内置应用、可安装包、权限、App SDK 与迁移说明。
-- [外部线上生活](docs/online-life.zh.md)：B 站、小红书、音乐、语音合成与内置网页工具。
-- [贡献指南](CONTRIBUTING.md)：Issue、PR、内核中立性与本地检查（欢迎中文或英文）。
+- [桌面客户端指南](docs/desktop.zh.md) — 安装包、便携版、托盘常驻、代理与升级。
+- [运维与使用指南](docs/usage.zh.md) — 模型、凭据、记忆、备份、TUI 与 WebUI。
+- [应用与账号](docs/apps.zh.md) — 应用包、权限、App SDK v3 与迁移。
+- [外部线上生活](docs/online-life.zh.md) — RSS、YouTube、B 站、小红书、音乐、语音合成与网页工具。
+- [开源社交评测基准（Benchmark）](docs/benchmark.zh.md) — 评测模型如何参与群聊、处理记忆。
+- [贡献指南](CONTRIBUTING.md) — Issue、PR 与本地检查，欢迎使用中文或英文。
 
 ## 思路参考与感谢
 

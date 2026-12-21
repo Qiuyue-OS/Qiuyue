@@ -1,8 +1,8 @@
 # Issue tracker: GitHub
 
-Issues and specs live in GitHub Issues for `dixiatielu/qiuyue-digital-life`.
+Issues and specs live in GitHub Issues for `dixiatielu/Qiuyue`.
 Use the `gh` CLI from this checkout, or pass
-`--repo dixiatielu/qiuyue-digital-life` explicitly.
+`--repo dixiatielu/Qiuyue` explicitly.
 
 ## Conventions
 
