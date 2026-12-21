@@ -637,6 +637,16 @@ function copySafeFile(src: string, dest: string, isCredential: (path: string) =>
   return true;
 }
 
+function syncStagedFile(path: string): void {
+  // Windows requires write access for fsync. Keep the staged contents intact.
+  const fd = openSync(path, 'r+');
+  try {
+    fsyncSync(fd);
+  } finally {
+    closeSync(fd);
+  }
+}
+
 function copyFileAtomicPrivate(src: string, dest: string): void {
   const dir = dirname(dest);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -644,12 +654,7 @@ function copyFileAtomicPrivate(src: string, dest: string): void {
   try {
     copyFileSync(src, temp);
     setPrivateMode(temp, 0o600);
-    const fd = openSync(temp, 'r');
-    try {
-      fsyncSync(fd);
-    } finally {
-      closeSync(fd);
-    }
+    syncStagedFile(temp);
     renameSync(temp, dest);
     setPrivateMode(dest, 0o600);
   } finally {
@@ -2141,15 +2146,20 @@ export function restoreBackup(
     setPrivateMode(stagedDbPath, 0o600);
     clearDaemonLeaseInStagedDb(stagedDbPath);
     verifySqliteIntegrity(stagedDbPath, 'Staged restored database', true);
-    const stagedFd = openSync(stagedDbPath, 'r');
+    syncStagedFile(stagedDbPath);
     try {
-      fsyncSync(stagedFd);
-    } finally {
-      closeSync(stagedFd);
+      removeSqliteSidecars(targetDatabase);
+      renameSync(stagedDbPath, targetDatabase);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (process.platform === 'win32' && (code === 'EPERM' || code === 'EBUSY' || code === 'EACCES')) {
+        throw new Error(
+          `Cannot replace "${targetDatabase}" (${code}). Close open database connections and check write permissions before restoring.`,
+          { cause: error },
+        );
+      }
+      throw error;
     }
-
-    removeSqliteSidecars(targetDatabase);
-    renameSync(stagedDbPath, targetDatabase);
     stagedDbPath = undefined;
     setPrivateMode(targetDatabase, 0o600);
 

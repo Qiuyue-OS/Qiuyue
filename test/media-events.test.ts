@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { createModels, fauxAssistantMessage as answer, type Model } from '@earendil-works/pi-ai';
 import { config, createTools, fixture, makeTestAppInstance, qqEvent } from './helpers.js';
 import { PiBrain } from '../src/brain.js';
@@ -246,7 +247,7 @@ test('the bytes of media are never archived, and a measured context holding medi
 });
 
 test('media limits are set by the operator, and no voice messages unasked is a valid choice', () => {
-  const example = new URL('../config.example.json', import.meta.url).pathname;
+  const example = fileURLToPath(new URL('../config.example.json', import.meta.url));
   const loaded = loadConfig(example);
   assert.deepEqual([loaded.limits.maxMedia, loaded.limits.maxMediaBytes, loaded.limits.maxMediaSeconds, loaded.limits.maxVideoStills], [4, 12_000_000, 300, 16]);
   const dir = mkdtempSync(join(tmpdir(), 'qiuyue-media-config-'));

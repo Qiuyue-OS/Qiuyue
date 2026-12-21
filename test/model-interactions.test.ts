@@ -55,7 +55,7 @@ test('a deferred tool is asked for, declared in place without changing the reque
     [thought('six'), call('call_late', 'qq_main__get_group_info', { group_id: 100 })],
     [says('Done')],
   ];
-  const server = createServer(async (request, response) => {
+  await using server = createServer(async (request, response) => {
     const chunks: Buffer[] = []; for await (const chunk of request) chunks.push(Buffer.from(chunk));
     requests.push({ path: request.url!, key: request.headers['x-goog-api-key'] as string, authorization: request.headers.authorization, body: JSON.parse(Buffer.concat(chunks).toString()) });
     response.writeHead(200, { 'content-type': 'text/event-stream' });
@@ -135,7 +135,6 @@ test('a deferred tool is asked for, declared in place without changing the reque
     assert.equal(requests[6]!.body.tools.length, requests[0]!.body.tools.length + 1);
   } finally {
     store.close(); server.closeAllConnections();
-    await new Promise<void>(resolve => server.close(() => resolve()));
   }
 });
 

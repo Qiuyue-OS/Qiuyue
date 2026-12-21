@@ -59,7 +59,7 @@ test('the configured thinking level reaches every model turn and needs a reasoni
 
 test('custom gateway handles real Pi tool cycles and preserves the remote model name and credentials', async () => {
   const requests: { path?: string; authorization?: string; body: any }[] = [];
-  const server = createServer(async (request, response) => {
+  await using server = createServer(async (request, response) => {
     const chunks: Buffer[] = []; for await (const chunk of request) chunks.push(Buffer.from(chunk));
     requests.push({ path: request.url, authorization: request.headers.authorization, body: JSON.parse(Buffer.concat(chunks).toString('utf8')) });
     const calls = [
@@ -110,7 +110,6 @@ test('custom gateway handles real Pi tool cycles and preserves the remote model 
   } finally {
     if (oldKey === undefined) delete process.env[custom.apiKeyEnv]; else process.env[custom.apiKeyEnv] = oldKey;
     store.close(); server.closeAllConnections();
-    await new Promise<void>(resolve => server.close(() => resolve()));
   }
 });
 

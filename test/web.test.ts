@@ -38,7 +38,7 @@ test('a redirect to an address that cannot be parsed fails the request, not the 
 
 test('view_event_image reads an image URL found in a tool result, asking Qzone for JPEG', async t => {
   const requests: string[] = [];
-  const server = http.createServer((request, response) => {
+  await using server = http.createServer((request, response) => {
     requests.push(request.url!);
     const avif = /[?&]t=8/.test(request.url!);
     response.writeHead(200, { 'Content-Type': avif ? 'image/avif' : 'image/jpeg' }); response.end(avif ? 'avif' : 'jpeg');
@@ -51,6 +51,7 @@ test('view_event_image reads an image URL found in a tool result, asking Qzone f
     ...options, autoSelectFamily: false, lookup: (_hostname, _options, done) => done(null, '127.0.0.1', 4),
   } as http.RequestOptions, callback));
   syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
   const f = fixture();
   f.brain.thought.lifeOnly = false;
   const image = `http://m.qpic.cn:${address.port}/psc?/SAMPLE_A!/b&ek=1&t=8&tl=17#sce=5-1-1`;
@@ -73,8 +74,6 @@ test('view_event_image reads an image URL found in a tool result, asking Qzone f
     assert.equal(requests.length, count);
   } finally {
     f.store.close();
-    t.mock.restoreAll(); syncBuiltinESMExports();
-    await new Promise<void>(resolve => server.close(() => resolve()));
   }
 });
 
@@ -193,7 +192,7 @@ test('extractHtmlArticle extracts clean Markdown, metadata, and deduplicated pub
 test('WebReader paginates long articles, handles JSON and plain text, preserves SSRF checks, and wires view_event_image', async t => {
   const longParagraph = 'Watercolor pigments settle gently into cotton fibers when the paper is damp. '.repeat(350);
   let route = '/article';
-  const server = http.createServer((request, response) => {
+  await using server = http.createServer((request, response) => {
     const path = request.url ?? '/';
     if (path === '/article') {
       response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
@@ -231,6 +230,7 @@ test('WebReader paginates long articles, handles JSON and plain text, preserves 
     ...options, autoSelectFamily: false, lookup: (_hostname, _options, done) => done(null, '127.0.0.1', 4),
   } as http.RequestOptions, callback));
   syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
 
   const f = fixture(undefined, undefined, undefined, () => [createWebReaderApp()]);
   f.brain.thought.lifeOnly = false;
@@ -276,7 +276,5 @@ test('WebReader paginates long articles, handles JSON and plain text, preserves 
     await assert.rejects(reader.read(`http://127.0.0.1:${address.port}/plain`), /local, private network, or reserved/);
   } finally {
     f.store.close();
-    t.mock.restoreAll(); syncBuiltinESMExports();
-    await new Promise<void>(resolve => server.close(() => resolve()));
   }
 });

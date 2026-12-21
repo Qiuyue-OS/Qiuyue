@@ -40,11 +40,12 @@ import {
   installStaticPackageApp,
   makeAppTestConfig,
 } from './packaged-apps.js';
+import { deferCleanup } from './cleanup.js';
 import { config as makeBaseConfig, deferred } from './helpers.js';
 
 function makeTempDir(t: TestContext, prefix = 'qiuyue-app-cap-'): string {
   const dir = mkdtempSync(join(tmpdir(), prefix));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  deferCleanup(t, () => rmSync(dir, { recursive: true, force: true }));
   return dir;
 }
 
@@ -328,7 +329,7 @@ test('bilibili, xiaohongshu, music, and voice-tts discover and share to a brand-
   });
 
   const store = new Store(':memory:');
-  t.after(() => store.close());
+  deferCleanup(t, () => store.close());
 
   // Seed one voice clip so voice-tts can send directly to the 4th synthetic chat app.
   const voiceId = `voice:${crypto.randomUUID()}`;
@@ -397,8 +398,8 @@ test('bilibili, xiaohongshu, music, and voice-tts discover and share to a brand-
   const registry = new AppRegistry({ appsDirectory: appsDir, builtins: [matrixReg] });
   const host = new AppHost();
   const manager = new AppManager({ config: cfg, registry, host, store });
+  deferCleanup(t, () => manager.stop());
   await manager.start();
-  t.after(() => manager.stop());
 
   // Verify capability provider discovery reports ONLY matrix_main
   assert.deepEqual(
@@ -502,7 +503,7 @@ test('bilibili, xiaohongshu, music, and voice-tts discover and share to a brand-
 test('providers() filters out disabled instances and capability handlers rejected by operator permissions', async t => {
   const dir = makeTempDir(t);
   const store = new Store(':memory:');
-  t.after(() => store.close());
+  deferCleanup(t, () => store.close());
 
   const matrixReg = createSyntheticMatrixChatApp();
   const cfg = makeAppTestConfig({
@@ -518,8 +519,8 @@ test('providers() filters out disabled instances and capability handlers rejecte
   const registry = new AppRegistry({ builtins: [matrixReg] });
   const host = new AppHost();
   const manager = new AppManager({ config: cfg, registry, host, store });
+  deferCleanup(t, () => manager.stop());
   await manager.start();
-  t.after(() => manager.stop());
 
   assert.deepEqual(
     host.listCapabilityProviders('messaging.sendLink').map(p => p.instanceId),
@@ -539,7 +540,7 @@ test('providers() filters out disabled instances and capability handlers rejecte
 test('Discord and Telegram register messaging capabilities supporting both canonical conversation refs and legacy targets', async t => {
   const dir = makeTempDir(t, 'qiuyue-chat-caps-');
   const store = new Store(':memory:');
-  t.after(() => store.close());
+  deferCleanup(t, () => store.close());
 
   const tgCalls: { method: string; body: any }[] = [];
   const tgReg = createTelegramRegistration({
@@ -642,7 +643,7 @@ test('Discord and Telegram register messaging capabilities supporting both canon
   discordServer.listen(0, '127.0.0.1');
   await once(discordServer, 'listening');
   const discordPort = (discordServer.address() as { port: number }).port;
-  t.after(async () => {
+  deferCleanup(t, async () => {
     for (const socket of wsSockets) socket.terminate();
     await new Promise<void>(resolve => discordWss.close(() => discordServer.close(() => resolve())));
   });
@@ -673,8 +674,8 @@ test('Discord and Telegram register messaging capabilities supporting both canon
     store,
     credential: name => (name === 'TG_TOKEN' ? '1000000002:secret_token' : name === 'DC_TOKEN' ? DISCORD_TOKEN : undefined),
   });
+  deferCleanup(t, () => manager.stop());
   await manager.start();
-  t.after(() => manager.stop());
 
   assert.ok(host.listCapabilityProviders('messaging.sendLink').some(p => p.instanceId === 'dc_main'));
   assert.ok(host.listCapabilityProviders('messaging.sendVoice').some(p => p.instanceId === 'dc_main'));
@@ -731,7 +732,7 @@ test('Discord and Telegram register messaging capabilities supporting both canon
 test('invokeCapability enforces ADR-0030 observe-only before dispatch and preserves ADR-0008 unknown outcomes', async t => {
   const dir = makeTempDir(t);
   const store = new Store(':memory:');
-  t.after(() => store.close());
+  deferCleanup(t, () => store.close());
 
   let mode: 'ok' | 'not-dispatched' | 'definite-api-error' | 'timeout' = 'ok';
   const calls: Record<string, unknown>[] = [];
@@ -781,7 +782,7 @@ test('invokeCapability enforces ADR-0030 observe-only before dispatch and preser
   await matrixInst.start();
   await callerInst.start();
   host.install([matrixInst, callerInst]);
-  t.after(() => host.stop());
+  deferCleanup(t, () => host.stop());
 
   const cfg = makeBaseConfig();
   cfg.policies = {
@@ -852,7 +853,7 @@ test('invokeCapability enforces ADR-0030 observe-only before dispatch and preser
 test('manifest permissions enforce least privilege on network, history, peerCapabilities, and credentials while keeping omitted permissions backward-compatible', async t => {
   const dir = makeTempDir(t);
   const store = new Store(':memory:');
-  t.after(() => store.close());
+  deferCleanup(t, () => store.close());
 
   const fetchedUrls: string[] = [];
   let redirectTarget: string | undefined;
@@ -980,7 +981,7 @@ test('manifest permissions enforce least privilege on network, history, peerCapa
   await restrictedInst.start();
   await legacyInst.start();
   host.install([matrixInst, restrictedInst, legacyInst]);
-  t.after(() => host.stop());
+  deferCleanup(t, () => host.stop());
 
   const cfg = makeBaseConfig();
   const thought = makeThought(store);
@@ -1035,7 +1036,7 @@ test('manifest permissions enforce least privilege on network, history, peerCapa
 test('ctx.quota enforces sliding-window limits, minGapMs, cooldown, and persists state in __quota:<name>', async t => {
   const dir = makeTempDir(t);
   const store = new Store(':memory:');
-  t.after(() => store.close());
+  deferCleanup(t, () => store.close());
 
   let quota!: AppQuota;
   const def = defineApp({
@@ -1102,7 +1103,7 @@ test('ctx.quota enforces sliding-window limits, minGapMs, cooldown, and persists
     credential: () => undefined,
   });
   await inst2.start();
-  t.after(() => inst2.stop());
+  deferCleanup(t, () => inst2.stop());
 
   assert.equal(quota.check(4000).allowed, false);
   assert.equal(quota.check(4000).used, 2);
@@ -1128,7 +1129,7 @@ test('ctx.quota enforces sliding-window limits, minGapMs, cooldown, and persists
 test('AppHost and AppManager track background/every jobs, apply automatic backoff on failing non-essential every(), and report appHealth()', async t => {
   const dir = makeTempDir(t);
   const store = new Store(':memory:');
-  t.after(() => store.close());
+  deferCleanup(t, () => store.close());
 
   const bgGate = deferred<void>();
   let everyTicks = 0;
@@ -1192,8 +1193,8 @@ test('AppHost and AppManager track background/every jobs, apply automatic backof
     host,
     store,
   });
+  deferCleanup(t, () => manager.stop());
   await manager.start();
-  t.after(() => manager.stop());
 
   // Background task is reported as running
   const initialJobs = manager.listJobs();
@@ -1257,7 +1258,7 @@ test('AppHost and AppManager track background/every jobs, apply automatic backof
 test('ctx.manage supports both single-handler dispatcher and named command registration', async t => {
   const dir = makeTempDir(t);
   const store = new Store(':memory:');
-  t.after(() => store.close());
+  deferCleanup(t, () => store.close());
 
   const namedDef = defineApp({
     id: 'named-manage',
@@ -1299,7 +1300,7 @@ test('ctx.manage supports both single-handler dispatcher and named command regis
   await i1.start();
   await i2.start();
   host.install([i1, i2]);
-  t.after(() => host.stop());
+  deferCleanup(t, () => host.stop());
 
   assert.deepEqual(host.manage('named-manage', 'view', { query: 'notes' }), {
     items: [{ id: '1', title: 'q=notes' }],

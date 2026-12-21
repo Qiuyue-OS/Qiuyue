@@ -11,6 +11,7 @@ import { AppHost } from '../src/app-host.js';
 import { AppManager, type AppInstanceConfig } from '../src/app-manager.js';
 import { AppRegistry } from '../src/app-registry.js';
 import { createDiscordRegistration } from '../packages/discord/index.js';
+import { deferCleanup } from './cleanup.js';
 import { createMockQqRegistration } from './mock-qq-app.js';
 import { Store } from '../src/store.js';
 import { ToolRuntime, type ThoughtContext } from '../src/tool-runtime.js';
@@ -29,7 +30,7 @@ const WBI_SUB = 'https://i0.hdslb.com/bfs/wbi/4932caff0ff746eab6f01bf08b70ac45.p
 
 function tempDir(t: TestContext, prefix: string): string {
   const dir = mkdtempSync(join(tmpdir(), prefix));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  deferCleanup(t, () => rmSync(dir, { recursive: true, force: true }));
   return dir;
 }
 
@@ -180,7 +181,7 @@ async function createMultiBotDiscordServer(t: TestContext, bots: readonly MultiB
   const addr = server.address();
   assert.ok(addr && typeof addr === 'object');
 
-  t.after(async () => {
+  deferCleanup(t, async () => {
     for (const socket of allSockets) socket.terminate();
     await new Promise<void>(resolve => wss.close(() => server.close(() => resolve())));
   });
@@ -216,7 +217,7 @@ test('E2E multi-instance: dual Discord bots run with distinct 64-bit Snowflakes,
   const mock = await createMultiBotDiscordServer(t, [MAIN_BOT, ALT_BOT]);
   const dir = tempDir(t, 'qiuyue-e2e-discord-');
   const store = new Store(join(dir, 'life.sqlite'));
-  t.after(() => store.close());
+  deferCleanup(t, () => store.close());
 
   const credentials: Record<string, string> = {
     DISCORD_MAIN_TOKEN: MAIN_BOT.token,
@@ -261,8 +262,8 @@ test('E2E multi-instance: dual Discord bots run with distinct 64-bit Snowflakes,
     store,
     credential: name => credentials[name],
   });
+  deferCleanup(t, () => manager.stop());
   await manager.start();
-  t.after(() => manager.stop());
 
   // Both bots identify on Gateway with their own tokens and Snowflakes.
   await waitUntil(
@@ -537,7 +538,7 @@ test('E2E multi-instance: dual Bilibili accounts isolate cookies, permissions, s
   await once(biliServer, 'listening');
   const biliAddr = biliServer.address();
   assert.ok(biliAddr && typeof biliAddr === 'object');
-  t.after(() => new Promise<void>(resolve => biliServer.close(() => resolve())));
+  deferCleanup(t, () => new Promise<void>(resolve => biliServer.close(() => resolve())));
 
   // Redirect https://api.bilibili.com/* -> our local mock HTTP server while preserving real HTTP headers & body.
   const originalFetch = globalThis.fetch;
@@ -549,7 +550,7 @@ test('E2E multi-instance: dual Bilibili accounts isolate cookies, permissions, s
     }
     return originalFetch(input, init);
   }) as typeof fetch;
-  t.after(() => { globalThis.fetch = originalFetch; });
+  deferCleanup(t, () => { globalThis.fetch = originalFetch; });
 
   const dir = tempDir(t, 'qiuyue-e2e-bili-');
   const appsDir = join(dir, 'apps');
@@ -579,7 +580,7 @@ test('E2E multi-instance: dual Bilibili accounts isolate cookies, permissions, s
   assert.deepEqual(registry.diagnostics(), []);
 
   const store = new Store(join(dir, 'life.sqlite'));
-  t.after(() => store.close());
+  deferCleanup(t, () => store.close());
 
   const credentials: Record<string, string> = {
     BILIBILI_COOKIE: MAIN_COOKIE,
@@ -624,8 +625,8 @@ test('E2E multi-instance: dual Bilibili accounts isolate cookies, permissions, s
     store,
     credential: name => credentials[name],
   });
+  deferCleanup(t, () => manager.stop());
   await manager.start();
-  t.after(() => manager.stop());
 
   // 1. Separate tool namespaces & per-instance tools.deny.
   assert.equal(host.operationAllowed('bili_main', 'like'), false);
@@ -925,7 +926,7 @@ test('E2E ADR-0020 static discovery: all 9 self-contained external app packages 
 
   // Offline permission validation rejects unknown operation names against static catalog.json before importing index.mjs.
   const store = new Store(join(dir, 'life.sqlite'));
-  t.after(() => store.close());
+  deferCleanup(t, () => store.close());
   const badManager = new AppManager({
     config: makeAppTestConfig({
       appsDirectory: appsDir,
@@ -942,8 +943,8 @@ test('E2E ADR-0020 static discovery: all 9 self-contained external app packages 
     host: new AppHost(),
     store,
   });
+  deferCleanup(t, () => badManager.stop());
   await badManager.start();
-  t.after(() => badManager.stop());
   const badStatus = badManager.status().apps.find(app => app.instanceId === 'bili_bad');
   assert.equal(badStatus?.state, 'failed');
   assert.match(badStatus?.error ?? '', /unknown.*nonexistent_op|nonexistent_op/i);
@@ -978,7 +979,7 @@ test('E2E multi-instance hot-reload: dual Music instances isolate endpoints/toke
     await once(server, 'listening');
     const addr = server.address();
     assert.ok(addr && typeof addr === 'object');
-    t.after(() => new Promise<void>(resolve => server.close(() => resolve())));
+    deferCleanup(t, () => new Promise<void>(resolve => server.close(() => resolve())));
     return `http://127.0.0.1:${addr.port}`;
   };
 
@@ -991,7 +992,7 @@ test('E2E multi-instance hot-reload: dual Music instances isolate endpoints/toke
   await installAllPackagedApps(appsDir);
 
   const store = new Store(join(dir, 'life.sqlite'));
-  t.after(() => store.close());
+  deferCleanup(t, () => store.close());
 
   const credentials: Record<string, string> = {
     MUSIC_A_KEY: 'token-alpha',
@@ -1029,8 +1030,8 @@ test('E2E multi-instance hot-reload: dual Music instances isolate endpoints/toke
     readConfig: () => ({ ...config, apps: structuredClone(currentApps) }),
     credential: name => credentials[name],
   });
+  deferCleanup(t, () => manager.stop());
   await manager.start();
-  t.after(() => manager.stop());
 
   const thought = makeThought(store);
   const tools = createTools(config as any, store, () => thought, undefined, asToolsHost(host));

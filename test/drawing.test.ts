@@ -346,7 +346,7 @@ test('imagen supports referencing gallery drawings and plugin event images, reco
 
 test('imagen loads QQ message image segments and tool-result URLs (including Qzone JPEG preference)', async t => {
   const requests: string[] = [];
-  const server = http.createServer((request, response) => {
+  await using server = http.createServer((request, response) => {
     requests.push(request.url!);
     const avif = /[?&]t=8/.test(request.url!);
     response.writeHead(200, { 'Content-Type': avif ? 'image/avif' : 'image/jpeg' });
@@ -360,6 +360,7 @@ test('imagen loads QQ message image segments and tool-result URLs (including Qzo
     ...options, autoSelectFamily: false, lookup: (_hostname, _options, done) => done(null, '127.0.0.1', 4),
   } as http.RequestOptions, callback));
   syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
   const { f, paint, run, done, close } = setup();
   try {
     const qqImgUrl = `http://m.qpic.cn:${address.port}/psc?/CHAT_IMG!/b&ek=1&t=8`;
@@ -385,8 +386,6 @@ test('imagen loads QQ message image segments and tool-result URLs (including Qzo
     ]);
   } finally {
     close();
-    t.mock.restoreAll(); syncBuiltinESMExports();
-    await new Promise<void>(resolve => server.close(() => resolve()));
   }
 });
 

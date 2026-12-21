@@ -1810,11 +1810,25 @@ test('restore excludes daemon opens, pending lease claims and offline writes for
     await assert.rejects(requestControl(cfg, { args: ['pause'] }, configPath), /restore is already in progress/);
     assert.equal(readFileSync(lock, 'utf8'), 'restore in progress');
     rmSync(lock);
+    store.setSetting('afterSnapshot', true);
+    if (process.platform === 'win32') {
+      // Windows won't unlink an open WAL. A failed restore must leave the live DB usable.
+      assert.throws(() => restoreBackup(snap.backupDir, configPath), /close.*database connections/i);
+      assert.equal(store.setting('afterSnapshot'), true);
+      assert.equal(existsSync(lock), false);
+      store.close();
+    }
     restoreBackup(snap.backupDir, configPath);
     assert.throws(() => store.acquireDaemon(), /replaced/);
     const reopened = new Store(cfg.database);
-    try { reopened.acquireDaemon()(); } finally { reopened.close(); }
-  } finally { store.close(); rmSync(dir, { recursive: true, force: true }); }
+    try {
+      assert.equal(reopened.setting('afterSnapshot', false), false);
+      reopened.acquireDaemon()();
+    } finally { reopened.close(); }
+  } finally {
+    if (store.db.isOpen) store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('hot backup excludes both running and edited credentials paths and refuses inline model secrets', () => {

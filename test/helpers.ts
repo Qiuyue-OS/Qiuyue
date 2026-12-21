@@ -22,12 +22,13 @@ import { createModels, fauxProvider } from '@earendil-works/pi-ai';
 import type { SocialAdapter } from '../src/platform.js';
 import type { SemanticRecall } from '../src/recall.js';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
 
 const scratch = join(tmpdir(), `qiuyue-fixture-${process.pid}-${crypto.randomUUID()}`);
 
 export function config() {
-  const value = loadConfig(new URL('../config.example.json', import.meta.url).pathname);
+  const value = loadConfig(fileURLToPath(new URL('../config.example.json', import.meta.url)));
   // Prompt-pressure fixtures must not depend on the length of the editable example persona.
   value.persona = 'Qiuyue, a virtual singer with her own interests and daily life.';
   value.apps.discord_main = {

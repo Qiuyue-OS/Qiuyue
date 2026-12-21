@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { setImmediate as turn } from 'node:timers/promises';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -799,7 +800,7 @@ test('the reload CLI waits for completion and exits unsuccessfully when the runn
   const server = await serveControl(socket, request => handleControl(h.store, request, h.runtime, h.manager));
   const reload = () => promisify(execFile)(process.execPath, [
     '--import', 'tsx',
-    new URL('../src/cli.ts', import.meta.url).pathname,
+    fileURLToPath(new URL('../src/cli.ts', import.meta.url)),
     'apps', 'reload', 'sample', '--config', configPath,
   ], { timeout: 15_000 });
   try {

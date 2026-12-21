@@ -760,7 +760,7 @@ test('PiBrain recovers from pure-text HTTP 413 by excluding the rejected recent 
 
 test('text-only compaction.model is accepted by readiness and summarizes a context containing images cleanly', async () => {
   const requests: any[] = [];
-  const server = createServer(async (req, res) => {
+  await using server = createServer(async (req, res) => {
     const chunks: Buffer[] = [];
     for await (const chunk of req) chunks.push(Buffer.from(chunk));
     requests.push(JSON.parse(Buffer.concat(chunks).toString('utf8')));
@@ -802,7 +802,6 @@ test('text-only compaction.model is accepted by readiness and summarizes a conte
   } finally {
     f.store.close();
     server.closeAllConnections();
-    await new Promise<void>(resolve => server.close(() => resolve()));
   }
 });
 
@@ -1033,7 +1032,7 @@ test('requiresThoughtSignatures: a Claude-to-Gemini-3 handoff flattens unsigned 
   // End-to-end check: a Gemini 3 server rejects a functionCall without a thoughtSignature in the turn being continued, that is,
   // after the last user text. Calls in earlier turns are history and pass unsigned.
   const requests: any[] = [];
-  const server = createServer(async (req, res) => {
+  await using server = createServer(async (req, res) => {
     const chunks: Buffer[] = [];
     for await (const chunk of req) chunks.push(Buffer.from(chunk));
     const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
@@ -1105,7 +1104,6 @@ test('requiresThoughtSignatures: a Claude-to-Gemini-3 handoff flattens unsigned 
   } finally {
     store.close();
     server.closeAllConnections();
-    await new Promise<void>(resolve => server.close(() => resolve()));
   }
 });
 

@@ -29,7 +29,7 @@ test('Gemini native runs a Pi tool cycle and replays thought signatures after a 
   const requests: { path: string; key?: string; authorization?: string; body: any }[] = [];
   const signature = Buffer.from('opaque-tool-signature').toString('base64');
   const textSignature = Buffer.from('opaque-text-signature').toString('base64');
-  const server = createServer(async (request, response) => {
+  await using server = createServer(async (request, response) => {
     const chunks: Buffer[] = []; for await (const chunk of request) chunks.push(Buffer.from(chunk));
     requests.push({ path: request.url!, key: request.headers['x-goog-api-key'] as string, authorization: request.headers.authorization, body: JSON.parse(Buffer.concat(chunks).toString()) });
     const parts = requests.length === 1
@@ -78,14 +78,13 @@ test('Gemini native runs a Pi tool cycle and replays thought signatures after a 
     assert.ok(requests[2]!.body.contents.some((content: any) => content.role === 'model' && content.parts.some((part: any) => part.text === 'Received' && part.thoughtSignature === textSignature)));
   } finally {
     store.close(); server.closeAllConnections();
-    await new Promise<void>(resolve => server.close(() => resolve()));
   }
 });
 
 test('Gemini fresh context after a prompt change seeds recent chat actions with their genuine thought signatures', async () => {
   const requests: { body: any }[] = [];
   const sendSignature = Buffer.from('real-send-thought-signature').toString('base64');
-  const server = createServer(async (request, response) => {
+  await using server = createServer(async (request, response) => {
     const chunks: Buffer[] = []; for await (const chunk of request) chunks.push(Buffer.from(chunk));
     requests.push({ body: JSON.parse(Buffer.concat(chunks).toString()) });
     const parts = requests.length === 1
@@ -126,7 +125,6 @@ test('Gemini fresh context after a prompt change seeds recent chat actions with 
     assert.ok(contents[2].parts.some((part: any) => part.functionResponse?.name === 'qq_main__send_group_msg'));
   } finally {
     store.close(); server.closeAllConnections();
-    await new Promise<void>(resolve => server.close(() => resolve()));
   }
 });
 

@@ -4,6 +4,7 @@ import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { credentialNames } from '../src/credentials.js';
 import {
   LEGACY_CONFIG_KEYS,
@@ -24,7 +25,7 @@ import { Store } from '../src/store.js';
 import { installStaticMockQqApp } from './mock-qq-app.js';
 import { installStaticPackageApp } from './packaged-apps.js';
 
-const cliUrl = new URL('../src/cli.ts', import.meta.url).pathname;
+const cliUrl = fileURLToPath(new URL('../src/cli.ts', import.meta.url));
 
 function runCli(args: string[], env: Record<string, string | undefined> = {}) {
   return spawnSync(process.execPath, ['--import', import.meta.resolve('tsx'), cliUrl, ...args], {
@@ -60,7 +61,7 @@ test('loadConfig strictly rejects all 6 legacy top-level keys with apps migrate 
 });
 
 test('config.example.json loads cleanly and validates unified apps, multi-instance IDs, accountIdPattern, uniqueness, configSchema, and static catalogs without running external code (ADR-0020)', () => {
-  const examplePath = new URL('../config.example.json', import.meta.url).pathname;
+  const examplePath = fileURLToPath(new URL('../config.example.json', import.meta.url));
   const example = loadConfig(examplePath);
   assert.equal(example.persona, readFileSync(new URL('../persona.example.md', import.meta.url), 'utf8'));
   assert.equal(example.identity?.name, 'Lin Cheng');

@@ -38,6 +38,7 @@ import {
   signWebhookValidation,
   verifyWebhookSignature,
 } from '../packages/qq-bot/index.js';
+import { deferCleanup } from './cleanup.js';
 import { config as makeBaseConfig } from './helpers.js';
 
 const APP_ID = '102030405';
@@ -45,7 +46,7 @@ const APP_SECRET = 'my_qq_bot_secret_key';
 
 function makeTempDir(t: TestContext, prefix = 'qiuyue-qqbot-'): string {
   const dir = mkdtempSync(join(tmpdir(), prefix));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  deferCleanup(t, () => rmSync(dir, { recursive: true, force: true }));
   return dir;
 }
 
@@ -266,7 +267,7 @@ async function createMockQqBotServer(t: TestContext, opts?: { secret?: string; c
   const { port } = server.address() as { port: number };
   const baseUrl = `http://127.0.0.1:${port}`;
 
-  t.after(async () => {
+  deferCleanup(t, async () => {
     for (const ws of sockets) ws.terminate();
     await new Promise<void>(resolve => wss.close(() => resolve()));
     await new Promise<void>(resolve => server.close(() => resolve()));
@@ -367,6 +368,7 @@ test('QQ Bot WebSocket mode connects, receives Group/C2C/Guild events, auto-back
   let clock = 1_760_000_000_000;
 
   const store = new Store(join(dir, 'life.sqlite'));
+  deferCleanup(t, () => store.close());
 
   const registry = new AppRegistry({
     appsDirectory: join(dir, 'apps'),
@@ -406,11 +408,8 @@ test('QQ Bot WebSocket mode connects, receives Group/C2C/Guild events, auto-back
     store,
     credential: name => (name === 'QQ_BOT_SECRET' ? APP_SECRET : undefined),
   });
+  deferCleanup(t, () => manager.stop());
   await manager.start();
-  t.after(async () => {
-    await manager.stop();
-    store.close();
-  });
 
   // 1. Inbound Group @ message with attachment + C2C message + Guild channel message
   mock.dispatch('GROUP_AT_MESSAGE_CREATE', {
@@ -565,6 +564,7 @@ test('QQ Bot Webhook mode validates Ed25519 challenge (OpCode 13), rejects forge
   const dir = makeTempDir(t, 'qiuyue-qqbot-webhook-');
   const mock = await createMockQqBotServer(t);
   const store = new Store(join(dir, 'life.sqlite'));
+  deferCleanup(t, () => store.close());
 
   const nowSec = Math.floor(Date.now() / 1000);
   const registry = new AppRegistry({
@@ -607,11 +607,8 @@ test('QQ Bot Webhook mode validates Ed25519 challenge (OpCode 13), rejects forge
     store,
     credential: name => (name === 'QQ_BOT_SECRET' ? APP_SECRET : undefined),
   });
+  deferCleanup(t, () => manager.stop());
   await manager.start();
-  t.after(async () => {
-    await manager.stop();
-    store.close();
-  });
 
   const status = (await host.manage('qqbot_hook', 'status', {}, true)) as {
     webhook: { host: string; port: number; path: string };
@@ -719,6 +716,7 @@ test('QQ Bot Webhook mode validates Ed25519 challenge (OpCode 13), rejects forge
 test('QQ Bot security & protocol regression suite: media path restriction, JPEG base64, Op13 oracle defense, route/policy alignment, forgotten reads, receipts, permissions, auth modes, passive seq, allowlists, events, and attachment indexing', async t => {
   const dir = makeTempDir(t, 'qiuyue-qqbot-sec-');
   const store = new Store(join(dir, 'life.sqlite'));
+  deferCleanup(t, () => store.close());
 
   // --- L1 & L3: catalog fields & canonical Guild DM conversationRef ---
   const staticCatalog = loadQqBotStaticCatalog();
@@ -844,7 +842,7 @@ test('QQ Bot security & protocol regression suite: media path restriction, JPEG 
     },
   });
   const bound = await strictWebhook.start();
-  t.after(() => strictWebhook.close());
+  deferCleanup(t, () => strictWebhook.close());
   const hookUrl = `http://${bound.host}:${bound.port}${bound.path}`;
 
   // Attempt to abuse Op 13 to sign a forged Op 0 JSON payload -> MUST be rejected (400)
@@ -875,7 +873,7 @@ test('QQ Bot security & protocol regression suite: media path restriction, JPEG 
     onDispatch: () => {},
   });
   const strictBound = await signedOnlyWebhook.start();
-  t.after(() => signedOnlyWebhook.close());
+  deferCleanup(t, () => signedOnlyWebhook.close());
   const strictUrl = `http://${strictBound.host}:${strictBound.port}${strictBound.path}`;
   const challengePayload = Buffer.from(JSON.stringify({ op: 13, d: { plain_token: 'signed_only_tok', event_ts: String(nowSec) } }));
   assert.equal((await fetch(strictUrl, { method: 'POST', body: challengePayload })).status, 401);
@@ -966,11 +964,8 @@ test('QQ Bot security & protocol regression suite: media path restriction, JPEG 
     store,
     credential: name => (name === 'QQ_BOT_SECRET' ? APP_SECRET : undefined),
   });
+  deferCleanup(t, () => manager.stop());
   await manager.start();
-  t.after(async () => {
-    await manager.stop();
-    store.close();
-  });
 
   const cfg = makeBaseConfig();
   cfg.apps = {};
@@ -1314,7 +1309,7 @@ test('QQ Bot Gateway recovers from initial & post-READY 4004/4006/4009, enforces
 
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', () => resolve()));
   const { port } = server.address() as { port: number };
-  t.after(async () => {
+  deferCleanup(t, async () => {
     for (const ws of sockets) ws.terminate();
     await new Promise<void>(resolve => wss.close(() => resolve()));
     await new Promise<void>(resolve => server.close(() => resolve()));
@@ -1348,7 +1343,7 @@ test('QQ Bot Gateway recovers from initial & post-READY 4004/4006/4009, enforces
       fatalCode = code;
     },
   });
-  t.after(() => gw.close());
+  deferCleanup(t, () => gw.close());
 
   await gw.connect();
   await waitUntil(() => fatalCode === 4014, 5000);
@@ -1384,6 +1379,7 @@ test('QQ Bot voice send prepares reply mode once before upload and does not adop
   const slowUploadMock = await createMockQqBotServer(t);
   const voiceDir = makeTempDir(t, 'qiuyue-qqbot-voice-r3-');
   const voiceStore = new Store(join(voiceDir, 'life.sqlite'));
+  deferCleanup(t, () => voiceStore.close());
   const voiceHost = new AppHost();
   const voiceRegistry = new AppRegistry({
     appsDirectory: join(voiceDir, 'apps'),
@@ -1429,11 +1425,8 @@ test('QQ Bot voice send prepares reply mode once before upload and does not adop
     store: voiceStore,
     credential: name => (name === 'QQ_BOT_SECRET' ? APP_SECRET : undefined),
   });
+  deferCleanup(t, () => voiceManager.stop());
   await voiceManager.start();
-  t.after(async () => {
-    await voiceManager.stop();
-    voiceStore.close();
-  });
 
   const { run: runVoice } = bindTools(voiceStore, voiceHost);
   const uploadStarted = new Promise<void>(resolve => { voiceUploadArrived = resolve; });
