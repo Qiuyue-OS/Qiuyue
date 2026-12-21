@@ -7,7 +7,7 @@
  * - `createBuiltinAppRegistrations(deps)` wires the 5 built-in Apps (`drawing`, `gallery`,
  *   `web-reader`, `web-search`, `workspace`) with host runtime dependencies.
  *
- * All chat platform Apps (`discord`, `telegram`, `snowluma`) and online-life/media Apps
+ * All chat platform Apps (`discord`, `telegram`, `qq-bot`, `local-chat`) and online-life/media Apps
  * (`bilibili`, `xiaohongshu`, `music`, `voice-tts`) live symmetrically under `packages/`
  * and install via `npm run app:install -- <id>` (ADR-0033).
  */

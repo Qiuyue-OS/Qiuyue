@@ -383,28 +383,28 @@ test('accountIdPattern accepts 64-bit Discord Snowflakes and valid Telegram IDs,
   }
 });
 
-test('packaged chat apps (discord and telegram) strictly import only app-sdk, node:*, and relative modules', () => {
+test('packaged chat apps (discord, telegram, and qq-bot) strictly import only app-sdk, node:*, and relative modules', () => {
   const importPattern = /(?:import|export)\s+(?:type\s+)?(?:[\s\S]*?\s+from\s+)?['"]([^'"]+)['"]|import\(\s*['"]([^'"]+)['"]\s*\)/g;
-  for (const dirName of ['telegram', 'discord']) {
+  for (const dirName of ['telegram', 'discord', 'qq-bot']) {
     const dir = fileURLToPath(new URL(`../packages/${dirName}/`, import.meta.url));
     for (const file of readdirSync(dir)) {
       if (!file.endsWith('.ts')) continue;
       const content = readFileSync(join(dir, file), 'utf8');
       for (const match of content.matchAll(importPattern)) {
         const spec = match[1] ?? match[2] ?? '';
-        const allowed = spec === '../../src/app-sdk.js' || spec.startsWith('node:') || spec.startsWith('./');
+        const allowed = spec === '../../src/app-sdk.js' || spec === 'qiuyue-app-sdk' || spec.startsWith('node:') || spec.startsWith('./');
         assert.ok(allowed, `packages/${dirName}/${file} has disallowed import "${spec}"`);
       }
     }
   }
 });
 
-test('packageApp builds discord and telegram as external SDK v3 bundles that discover offline and load cleanly', async t => {
+test('packageApp builds discord, telegram, and qq-bot as external SDK v3 bundles that discover offline and load cleanly', async t => {
   const dir = makeTempDir('qiuyue-chat-pkg-');
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const appsDir = join(dir, 'apps');
 
-  for (const id of ['discord', 'telegram']) {
+  for (const id of ['discord', 'telegram', 'qq-bot']) {
     const outDir = join(appsDir, id);
     await packageApp(id, outDir);
     assert.ok(existsSync(join(outDir, 'index.mjs')), `${id}/index.mjs missing`);
@@ -417,7 +417,7 @@ test('packageApp builds discord and telegram as external SDK v3 bundles that dis
 
   const registry = new AppRegistry({ appsDirectory: appsDir });
   assert.deepEqual(registry.diagnostics(), []);
-  for (const id of ['discord', 'telegram']) {
+  for (const id of ['discord', 'telegram', 'qq-bot']) {
     const entry = registry.get(id);
     assert.ok(entry, `${id} should be discovered`);
     assert.equal(entry.origin, 'external');

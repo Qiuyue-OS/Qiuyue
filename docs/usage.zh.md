@@ -15,7 +15,7 @@
 
 ## 内核设置、凭据与界面语言
 
-在 `credentials.json` 的 `credentials` 对象中填写 `MODEL_API_KEY`、已启用聊天应用的平台凭据（Discord 用 `DISCORD_BOT_TOKEN`，Telegram 用 `TELEGRAM_BOT_TOKEN`，启用可选 QQ 时按需填写 `SNOWLUMA_TOKEN`），以及内置联网搜索用的 `DEEPSEEK_API_KEY`、管理网页用的 `WEBUI_TOKEN`；保留示例中的 `version` 和 `changes`。`credentialsFile` 默认指向配置旁的 `credentials.json`，可设为绝对路径放在仓库外。文件仍是明文，以 `0600` 权限保护。读取顺序为：外部环境变量 → 凭据文件；空的外部变量或文件中的 `null` 会停用该凭据。模型与 `embedding` 中的 `apiKeyEnv`、各 `apps.<instanceId>` 上的实例 `tokenEnv`，以及应用 Schema 中标记了 `credential: true` 的字段（如 `searchKeyEnv`）都是凭据名称，切勿直接填入密钥值。程序不再读取 `.env`。在 `config.json` 中，可按需设置 `identity.name` 以在 TUI 和 WebUI 中区分显示数字生命个体名称与秋月 OS 平台标识；中文界面设置 `uiLanguage: "zh"`，`timeZone` 可设为任意 IANA 时区（默认 `"Asia/Shanghai"`），用于观察时间戳、每日调用预算与生活日历提示；修改后重启常驻进程和查看界面。
+在 `credentials.json` 的 `credentials` 对象中填写 `MODEL_API_KEY`、已启用聊天应用的平台凭据（Discord 用 `DISCORD_BOT_TOKEN`，Telegram 用 `TELEGRAM_BOT_TOKEN`，腾讯官方 QQ 机器人用 `QQ_BOT_SECRET`），以及内置联网搜索用的 `DEEPSEEK_API_KEY`、管理网页用的 `WEBUI_TOKEN`；保留示例中的 `version` 和 `changes`。`credentialsFile` 默认指向配置旁的 `credentials.json`，可设为绝对路径放在仓库外。文件仍是明文，以 `0600` 权限保护。读取顺序为：外部环境变量 → 凭据文件；空的外部变量或文件中的 `null` 会停用该凭据。模型与 `embedding` 中的 `apiKeyEnv`、各 `apps.<instanceId>` 上的实例 `tokenEnv`，以及应用 Schema 中标记了 `credential: true` 的字段（如 `searchKeyEnv`）都是凭据名称，切勿直接填入密钥值。程序不再读取 `.env`。在 `config.json` 中，可按需设置 `identity.name` 以在 TUI 和 WebUI 中区分显示数字生命个体名称与秋月 OS 平台标识；中文界面设置 `uiLanguage: "zh"`，`timeZone` 可设为任意 IANA 时区（默认 `"Asia/Shanghai"`），用于观察时间戳、每日调用预算与生活日历提示；修改后重启常驻进程和查看界面。
 
 ## 模型
 
@@ -58,7 +58,7 @@
 
 内核层面的媒体传输限额对所有应用统一生效：`limits.maxMedia`（默认 `4`）控制一次观察自动附带的语音条数（设为 `0` 则全部改为按需播放）；超过 `limits.maxMediaBytes`（默认 `12000000`）或长于 `limits.maxMediaSeconds`（默认 `300`）的媒体不会整段拉取。例外是应用提供流地址的视频（如 B 站、小红书），会在两项上限内分段观看：每段注明起止时间，`view_event_media` 带上 `from` 即可续看。分段由常驻进程 `PATH` 中的 `ffmpeg` 无重编码剪切；缺少 `ffmpeg` 时，仅能观看整段放得下的视频。如果当前思考模型不支持视频（例如使用纯图像模型的复盘），系统改为提取静帧：最多 `limits.maxVideoStills` 张（默认 `16`，设为 `0` 不提供），相隔至少 3 秒且不超过 `limits.contextTokens` 的四分之一，并注明无动态与声音。
 
-各聊天平台专属的媒体感知钩子、附件阅读工具、链接刷新规则及所需原生权限（例如 Telegram 的 `getFile`、Discord CDN 附件处理，或 SnowLuma 的 `get_record`、`get_msg`、`fetch_ptt_text`、`get_forward_msg`、Ark 富文本卡片与 `<instanceId>__read_chat_file`）详见对应聊天应用包指南：[`packages/discord/README.zh.md`](../packages/discord/README.zh.md)、[`packages/telegram/README.zh.md`](../packages/telegram/README.zh.md) 与 [`packages/snowluma/README.zh.md`](../packages/snowluma/README.zh.md)。
+各聊天平台专属的媒体感知钩子、附件阅读工具、链接刷新规则及所需原生权限（例如 Telegram 的 `getFile`、Discord CDN 附件处理，或 QQ 官方机器人的富媒体 `file_data` 与 SILK 语音规则）详见对应聊天应用包指南：[`packages/discord/README.zh.md`](../packages/discord/README.zh.md)、[`packages/telegram/README.zh.md`](../packages/telegram/README.zh.md) 与 [`packages/qq-bot/README.zh.md`](../packages/qq-bot/README.zh.md)。
 
 ### 按需加载工具
 
@@ -228,8 +228,8 @@ npm start -- webui --config config.json
 所有预装系统应用与已安装应用包均由 `config.json` 的四个顶层字段统一管理：`appsDirectory`（默认 `"apps"`）、`appsDataDirectory`（默认 `"data/apps"`）、`appReloadTimeoutMs`（默认 `120000`）与 `apps`。
 
 - **预装系统单例应用（`src/apps/`，5 个）：** `drawing`、`gallery`、`web-reader`、`web-search` 与 `workspace`（[ADR-0033](adr/0033-move-all-chat-apps-to-packages.md)、[ADR-0034](adr/0034-digital-life-operating-system-architecture.md)）。
-- **可安装应用包（`packages/`）：** 聊天平台（`local-chat`、`discord`、`telegram`、`snowluma`）、生活/媒体应用（`bilibili`、`xiaohongshu`、`music`、`voice-tts`）与受控 MCP 桥接（`mcp-bridge`），可通过 `apps install|upgrade|remove|packages` 或 `npm run app:install -- <id...>` 管理（可用 `--list` 查看全部包，自定义目录加 `--dir <路径>`）。
-- **应用包指南与 SnowLuma 目录：** 接入配置、权限与媒体详情见 [`packages/local-chat/README.zh.md`](../packages/local-chat/README.zh.md)、[`packages/discord/README.zh.md`](../packages/discord/README.zh.md)、[`packages/telegram/README.zh.md`](../packages/telegram/README.zh.md)、[`packages/snowluma/README.zh.md`](../packages/snowluma/README.zh.md) 与 [`packages/mcp-bridge/README.zh.md`](../packages/mcp-bridge/README.zh.md)（包含 `snowluma` 独立 `@snowluma/sdk` 依赖及 `.qiuyue-cache/snowluma/` / `QIUYUE_SNOWLUMA_CATALOG` 本地目录同步说明；默认 `npm ci`、其他聊天平台以及离线 `models eval` 均不需要上述组件，见 [ADR-0032](adr/0032-extract-snowluma-as-optional-external-app.md) 与 [`THIRD_PARTY_NOTICES.md`](../THIRD_PARTY_NOTICES.md)）。
-- **离线迁移：** 使用旧版 `adapters`、`plugins`、`extensions`、`web`、`drawing` 或 `snowluma` 顶层键的安装，需先停止常驻进程和管理网页，使用 `npm run app:install -- <id...>` 安装旧配置引用到的聊天平台应用（`discord`、`telegram`、`snowluma`），用 `npm run dev -- apps migrate --dry-run --config config.json` 预览后执行 `npm run dev -- apps migrate --config config.json`（自动生成 `0600` 备份并完整保留 SQLite 历史），再启动新版。
+- **可安装应用包（`packages/`）：** 聊天平台（`local-chat`、`discord`、`telegram`、`qq-bot`）、生活/媒体应用（`bilibili`、`xiaohongshu`、`music`、`voice-tts`）与受控 MCP 桥接（`mcp-bridge`），可通过 `apps install|upgrade|remove|packages` 或 `npm run app:install -- <id...>` 管理（可用 `--list` 查看全部包，自定义目录加 `--dir <路径>`）。
+- **应用包指南：** 接入配置、权限与媒体详情见 [`packages/local-chat/README.zh.md`](../packages/local-chat/README.zh.md)、[`packages/discord/README.zh.md`](../packages/discord/README.zh.md)、[`packages/telegram/README.zh.md`](../packages/telegram/README.zh.md)、[`packages/qq-bot/README.zh.md`](../packages/qq-bot/README.zh.md) 与 [`packages/mcp-bridge/README.zh.md`](../packages/mcp-bridge/README.zh.md)（所有官方应用包均为 MIT 许可且零外部运行时依赖；第三方应用如独立仓库 `qiuyue-app-snowluma` 通过 `apps install` 从外部安装，见 [ADR-0035](adr/0035-remove-snowluma-and-add-official-qq-bot.md) 与 [`THIRD_PARTY_NOTICES.md`](../THIRD_PARTY_NOTICES.md)）。
+- **离线迁移：** 使用旧版 `adapters`、`plugins`、`extensions`、`web`、`drawing` 或 `snowluma` 顶层键的安装，需先停止常驻进程和管理网页，使用 `npm run app:install -- <id...>` 安装旧配置引用到的官方聊天平台应用（`discord`、`telegram`；若含旧 `snowluma` 配置，请先构建独立 `qiuyue-app-snowluma` 并通过 `apps install` 安装其 `dist/`），用 `npm run dev -- apps migrate --dry-run --config config.json` 预览后执行 `npm run dev -- apps migrate --config config.json`（自动生成 `0600` 备份并完整保留 SQLite 历史），再启动新版。
 
 完整配置、工具命名、权限、App SDK v3 开发与[停机迁移说明](apps.zh.md#offline-migration)见[应用与账号说明](apps.zh.md)；B 站、小红书、音乐与歌词、语音合成以及内置多后端联网搜索的详细说明见[外部线上生活](online-life.zh.md)。

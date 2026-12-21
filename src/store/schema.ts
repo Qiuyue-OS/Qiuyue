@@ -1,7 +1,10 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
+import { digest, eventRef } from 'qiuyue-app-sdk';
 import { developmentKinds, type Action, type EnvironmentEvent, type Memory, type MemoryKind, type RestWatch } from '../domain.js';
 import { parseConversationRef, parsePersonRef } from '../identity.js';
+
+export { digest, eventRef };
 
 export const REVIEW_LOOKBACK_MS = 7 * 86_400_000;
 export const REVIEW_BACKLOG_CAP = 500;
@@ -13,7 +16,6 @@ export const parse = <T>(value: unknown): T => JSON.parse(String(value)) as T;
 /** Match JSON Schema's character counts, including for supplementary Unicode characters. */
 export const characters = (value: string): number => [...value].length;
 export const makeId = (prefix: string) => `${prefix}:${randomUUID()}`;
-export const digest = (value: unknown): string => createHash('sha256').update(json(value)).digest('hex');
 
 /** Memories and events carry evidence on to what cites them; a plan, pursuit, or the activity cites only what its thought had in view. */
 export const carriesEvidence = (recordId: string) => recordId.startsWith('m:') || recordId.startsWith('e:');
@@ -35,9 +37,6 @@ export const rerankCandidateSql = "active=1 AND kind NOT IN ('habit','practice')
 export const recallableSql = `active=1 AND kind NOT IN (${developmentKinds.map(kind => `'${kind}'`).join(',')})`;
 /** Internal scheduling events cannot supply external evidence. */
 export const programEvents = new Set(['wake', 'memory_maintenance', 'memory_revision', 'perception_gap', 'rest_backlog']);
-
-/** Chat records cite events by the first eight characters of their ID. */
-export const eventRef = (eventId: string) => `#${eventId.slice(2, 10)}`;
 
 /** The items of content written as one numbered or bulleted list under at most one heading line; undefined when it is anything else. */
 export function listItems(content: string): string[] | undefined {

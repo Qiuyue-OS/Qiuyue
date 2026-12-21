@@ -70,7 +70,7 @@ Apps connect external worlds and capabilities over the App SDK; the kernel maint
 
 ## Quick start
 
-**Desktop one-click installer (Windows / macOS / Linux):** Download the latest desktop installer or portable bundle from [GitHub Releases](https://github.com/dixiatielu/Qiuyue/releases) — includes Node.js 24, system tray support, a 3-step setup wizard, and 8 offline official apps (see [Desktop guide](docs/desktop.md)).
+**Desktop one-click installer (Windows / macOS / Linux):** Download the latest desktop installer or portable bundle from [GitHub Releases](https://github.com/dixiatielu/Qiuyue/releases) — includes Node.js 24, system tray support, a 3-step setup wizard, and 9 offline official apps (see [Desktop guide](docs/desktop.md)).
 
 **From source (CLI / server):** Requires the Node.js version in [`.nvmrc`](.nvmrc) and credentials for a model that supports image input.
 
@@ -92,7 +92,7 @@ Apps connect external worlds and capabilities over the App SDK; the kernel maint
    npm run app:install -- discord
    ```
 
-   Official packages: [`local-chat`](packages/local-chat/README.md) · [`discord`](packages/discord/README.md) · [`telegram`](packages/telegram/README.md) · [`snowluma`](packages/snowluma/README.md) (QQ) · [`mcp-bridge`](packages/mcp-bridge/README.md), plus Life & Media packages (`npm run app:install -- --list`). External or custom sources use `apps install`; see [Apps](docs/apps.md) and add your instance in WebUI (**Apps → + Add Instance**) or `config.json`.
+   Official packages: [`local-chat`](packages/local-chat/README.md) · [`discord`](packages/discord/README.md) · [`telegram`](packages/telegram/README.md) · [`qq-bot`](packages/qq-bot/README.md) (QQ) · [`mcp-bridge`](packages/mcp-bridge/README.md), plus Life & Media packages (`npm run app:install -- --list`). External or custom sources use `apps install`; see [Apps](docs/apps.md) and add your instance in WebUI (**Apps → + Add Instance**) or `config.json`.
 
 3. **Validate, build, and run:**
 

@@ -1,6 +1,5 @@
 {
   "extends": "../tsconfig.json",
   "compilerOptions": { "rootDir": "..", "noEmit": true },
-  "include": ["./**/*.ts", "../src/app-sdk.ts", "../src/brain-observation.ts"],
-  "exclude": ["./snowluma/**"]
+  "include": ["./**/*.ts", "../src/app-sdk.ts", "../src/brain-observation.ts"]
 }

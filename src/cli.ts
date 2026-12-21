@@ -420,8 +420,8 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2), de
     const hasEnabledChat = Object.values(config.apps).some(entry => entry.enabled && registry.get(entry.app)?.manifest.category === 'chat');
     if (!hasEnabledChat) {
       warnings.push(ui(
-        'No chat platform app is enabled. Install one with "npm run app:install -- <local-chat|discord|telegram|snowluma>" and add an instance in config.json (or via WebUI -> Apps -> + Add Instance).',
-        '当前未启用任何聊天平台应用。请先执行 "npm run app:install -- <local-chat|discord|telegram|snowluma>" 安装，并在 config.json（或 WebUI「应用与账号 → + 添加实例」）中添加并启用实例。',
+        'No chat platform app is enabled. Install one with "npm run app:install -- <local-chat|discord|telegram|qq-bot>" and add an instance in config.json (or via WebUI -> Apps -> + Add Instance).',
+        '当前未启用任何聊天平台应用。请先执行 "npm run app:install -- <local-chat|discord|telegram|qq-bot>" 安装，并在 config.json（或 WebUI「应用与账号 → + 添加实例」）中添加并启用实例。',
       ));
     }
     if (!config.embedding.enabled) {

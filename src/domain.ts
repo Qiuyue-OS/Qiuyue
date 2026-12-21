@@ -1,24 +1,15 @@
-import { parseConversationRef, type EventSource } from './identity.js';
+import { parseConversationRef } from './identity.js';
+import { errorText, isHeartbeat, type Action, type EnvironmentEvent } from 'qiuyue-app-sdk';
+
+export { errorText, isHeartbeat, type Action, type EnvironmentEvent };
 
 export type ConversationPolicyMode = 'normal' | 'addressed-only' | 'observe-only';
 export interface ConversationPolicy { mode: ConversationPolicyMode }
 export interface PoliciesConfig {
-  /** Per-conversation or pattern overrides: exact canonical conversation ref, 4-part wildcard ref (e.g. qq:900:group:*), conversation type (group|private|channel|thread), or *. */
+  /** Per-conversation or pattern overrides: exact canonical conversation ref, 4-part wildcard ref (e.g. qqbot:102030:group:*), conversation type (group|private|channel|thread), or *. */
   conversations: Record<string, ConversationPolicy>;
   /** Canonical person refs of noisy bots/actors whose events are persisted without waking thoughts. */
   ignoredActors: string[];
-}
-export interface EnvironmentEvent {
-  id: string;
-  key: string;
-  kind: string;
-  at: number;
-  text: string;
-  payload: Record<string, unknown>;
-  status: 'pending' | 'processing' | 'processed';
-  receivedAt?: number;
-  /** Present on platform events; internal life events have no platform source. */
-  source?: EventSource;
 }
 export type MemoryKind = 'experience' | 'understanding' | 'fiction' | 'note' | DevelopmentKind;
 /** The digital life's own development (ADR-0012): always supplied by scope, never left to chance recall. */
@@ -69,18 +60,6 @@ export interface Pursuit {
   startedAt: number;
   updatedAt: number;
 }
-export interface Action {
-  id: string;
-  key: string;
-  fingerprint: string;
-  kind: string;
-  args: Record<string, unknown>;
-  sources: string[];
-  status: 'pending' | 'success' | 'failed' | 'unknown';
-  result: unknown;
-  createdAt: number;
-  conversation?: string;
-}
 export interface Observation {
   batchId: string;
   events: EnvironmentEvent[];
@@ -91,8 +70,6 @@ export interface LifeSettings {
   generation: number;
   activity: string;
 }
-export const errorText = (error: unknown): string => error instanceof Error ? error.message : String(error);
-export const isHeartbeat = (kind: string): boolean => kind === 'meta_event:heartbeat' || kind.startsWith('meta_event:heartbeat:');
 /** Canonical platform context is normalized by the adapter before persistence. */
 export const eventChat = (event: Pick<EnvironmentEvent, 'source'>): string | undefined => event.source?.conversation;
 export const ambientEvent = (event: Pick<EnvironmentEvent, 'source'>): boolean => event.source !== undefined && event.source.attention !== 'normal';

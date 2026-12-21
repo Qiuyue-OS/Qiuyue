@@ -1,6 +1,6 @@
 # Desktop Client & One-Click Packages
 
-Qiuyue OS ships a lightweight **Tauri v2 desktop client** and matching **portable bundles** for Windows, macOS, and Linux. Each package bundles Node.js 24 (including `npm`) and 8 pre-built zero-dependency official App packages so you can start chatting locally in minutes without touching a terminal.
+Qiuyue OS ships a lightweight **Tauri v2 desktop client** and matching **portable bundles** for Windows, macOS, and Linux. Each package bundles Node.js 24 (including `npm`) and 9 pre-built zero-dependency official App packages so you can start chatting locally in minutes without touching a terminal.
 
 ## Downloads
 
@@ -35,7 +35,7 @@ Unsigned open-source preview builds trigger standard OS verification prompts on 
 ## System Tray, Offline Apps & Upgrades
 
 - **Close to tray:** Closing the window minimizes Qiuyue OS to the system tray so the digital life keeps running in the background. Right-click the tray icon to pause/resume, toggle launch-at-login (off by default), open the data folder, or quit cleanly.
-- **Offline official packages:** Install any of the 8 bundled official packages (`local-chat`, `discord`, `telegram`, `bilibili`, `xiaohongshu`, `music`, `voice-tts`, `mcp-bridge`) offline with one click under **Apps**, or install external `.tgz`/local packages using the bundled `npm`.
+- **Offline official packages:** Install any of the 9 bundled official packages (`local-chat`, `discord`, `telegram`, `qq-bot`, `bilibili`, `xiaohongshu`, `music`, `voice-tts`, `mcp-bridge`) offline with one click under **Apps**, or install external `.tgz`/local packages using the bundled `npm`.
 - **Optional `ffmpeg`:** Video clipping/stills remain optional; if `ffmpeg` is on your system `PATH` it is used automatically, otherwise chat, vision, memory, and drawing continue unaffected.
 - **Safe upgrades & data paths:**
   - Installed builds store user data in `%APPDATA%\QiuyueOS` (Windows), `~/Library/Application Support/QiuyueOS` (macOS), or `~/.local/share/qiuyue-os` (Linux). Running a newer installer upgrades in place without touching memories or settings.

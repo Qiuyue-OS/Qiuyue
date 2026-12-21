@@ -1,0 +1,1791 @@
+{
+  "source": {
+    "name": "Tencent Official QQ Bot OpenAPI",
+    "version": "qq-bot-openapi-v2",
+    "license": "MIT",
+    "url": "https://bot.q.qq.com/wiki/develop/api-v2/"
+  },
+  "frequent": [
+    "sendGroupMessage",
+    "uploadGroupMedia",
+    "recallGroupMessage",
+    "sendC2CMessage",
+    "uploadC2CMedia",
+    "recallC2CMessage",
+    "sendChannelMessage",
+    "getChannelMessage",
+    "recallChannelMessage",
+    "sendDirectMessage",
+    "recallDirectMessage",
+    "createReaction",
+    "deleteReaction",
+    "getMe",
+    "getGuilds",
+    "getChannels"
+  ],
+  "actions": [
+    {
+      "name": "sendGroupMessage",
+      "category": "group",
+      "summary": "Send a text, markdown, ark, or rich media message to a QQ Group (API v2).",
+      "readOnly": false,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "group_openid": {
+            "type": "string",
+            "description": "Target QQ Group openid."
+          },
+          "content": {
+            "type": "string",
+            "description": "Plain text message content (used with msg_type=0 or caption alongside media)."
+          },
+          "msg_type": {
+            "type": "integer",
+            "description": "Message type: 0=text, 2=markdown, 3=ark, 4=embed, 7=rich media (defaults to 7 when media/media_ref is supplied, else 0)."
+          },
+          "markdown": {
+            "type": "object",
+            "description": "Markdown message object ({ content? | custom_template_id?, params? })."
+          },
+          "keyboard": {
+            "type": "object",
+            "description": "Optional inline keyboard object ({ id? | content? })."
+          },
+          "media": {
+            "type": "object",
+            "description": "Rich media object ({ file_info }) returned by uploadGroupMedia/uploadC2CMedia (used with msg_type=7)."
+          },
+          "ark": {
+            "type": "object",
+            "description": "Ark template message payload (msg_type=3)."
+          },
+          "embed": {
+            "type": "object",
+            "description": "Optional embed card payload (msg_type=4)."
+          },
+          "message_reference": {
+            "type": "object",
+            "description": "Optional quoted message reference ({ message_id, ignore_get_message_error? })."
+          },
+          "event_id": {
+            "type": "string",
+            "description": "Optional platform event_id for event-triggered passive reply."
+          },
+          "msg_id": {
+            "type": "string",
+            "description": "Optional incoming message_id for passive reply. Automatically backfilled from the latest unexpired message in the conversation when omitted."
+          },
+          "msg_seq": {
+            "type": "integer",
+            "description": "Optional reply sequence integer (1..N) for multiple replies referencing the same msg_id. Auto-incremented when omitted."
+          },
+          "media_ref": {
+            "type": "string",
+            "description": "Optional convenience media reference (Host-resolved media reference (e.g. drawing:<uuid>, voice:<uuid>), inline data:<mime>;base64,... URI, or public HTTP(S) URL.); automatically uploaded to obtain file_info before sending with msg_type=7."
+          },
+          "media_file_type": {
+            "type": "integer",
+            "description": "Optional file_type when using media_ref: 1=image, 2=video, 3=voice (SILK), 4=file (inferred from MIME type when omitted)."
+          }
+        },
+        "required": [
+          "group_openid"
+        ]
+      },
+      "invariants": [
+        "Side effect: posts a message to the target QQ group. Carry msg_id for passive reply; msg_seq auto-increments per msg_id."
+      ],
+      "returns": "Object with id and timestamp of the sent group message."
+    },
+    {
+      "name": "uploadGroupMedia",
+      "category": "group",
+      "summary": "Upload an image (1), video (2), SILK voice (3), or file (4) to a QQ Group to obtain file_info (or send directly with srv_send_msg=true).",
+      "readOnly": false,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "group_openid": {
+            "type": "string",
+            "description": "Target QQ Group openid."
+          },
+          "file_type": {
+            "type": "integer",
+            "description": "Media type: 1=image (png/jpg), 2=video (mp4), 3=voice (silk), 4=file."
+          },
+          "url": {
+            "type": "string",
+            "description": "Public HTTP/HTTPS media URL (mutually exclusive with file_data)."
+          },
+          "file_data": {
+            "type": "string",
+            "description": "Bare base64 file bytes, inline data:<mime>;base64,... URI, or host-resolved media reference (e.g. drawing:<uuid>, voice:<uuid>). Mutually exclusive with url."
+          },
+          "file_name": {
+            "type": "string",
+            "description": "Optional file name (used with file_type=4 file uploads)."
+          },
+          "srv_send_msg": {
+            "type": "boolean",
+            "description": "When true, Tencent sends a proactive media message immediately; when false (recommended), returns file_info for sendGroupMessage(msg_type=7)."
+          }
+        },
+        "required": [
+          "group_openid",
+          "file_type"
+        ]
+      },
+      "returns": "Object containing file_uuid, file_info, ttl, and id (when srv_send_msg=true)."
+    },
+    {
+      "name": "recallGroupMessage",
+      "category": "group",
+      "summary": "Recall (delete) a message previously sent by the bot in a QQ Group.",
+      "readOnly": false,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "group_openid": {
+            "type": "string",
+            "description": "Target QQ Group openid."
+          },
+          "message_id": {
+            "type": "string",
+            "description": "Message ID to recall."
+          }
+        },
+        "required": [
+          "group_openid",
+          "message_id"
+        ]
+      },
+      "returns": "Empty object or status confirmation."
+    },
+    {
+      "name": "sendC2CMessage",
+      "category": "c2c",
+      "summary": "Send a text, markdown, ark, or rich media message to a QQ C2C private chat user (API v2).",
+      "readOnly": false,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "openid": {
+            "type": "string",
+            "description": "Target QQ user openid (C2C)."
+          },
+          "is_wakeup": {
+            "type": "boolean",
+            "description": "Optional interactive recall flag for eligible C2C follow-up messages."
+          },
+          "content": {
+            "type": "string",
+            "description": "Plain text message content (used with msg_type=0 or caption alongside media)."
+          },
+          "msg_type": {
+            "type": "integer",
+            "description": "Message type: 0=text, 2=markdown, 3=ark, 4=embed, 7=rich media (defaults to 7 when media/media_ref is supplied, else 0)."
+          },
+          "markdown": {
+            "type": "object",
+            "description": "Markdown message object ({ content? | custom_template_id?, params? })."
+          },
+          "keyboard": {
+            "type": "object",
+            "description": "Optional inline keyboard object ({ id? | content? })."
+          },
+          "media": {
+            "type": "object",
+            "description": "Rich media object ({ file_info }) returned by uploadGroupMedia/uploadC2CMedia (used with msg_type=7)."
+          },
+          "ark": {
+            "type": "object",
+            "description": "Ark template message payload (msg_type=3)."
+          },
+          "embed": {
+            "type": "object",
+            "description": "Optional embed card payload (msg_type=4)."
+          },
+          "message_reference": {
+            "type": "object",
+            "description": "Optional quoted message reference ({ message_id, ignore_get_message_error? })."
+          },
+          "event_id": {
+            "type": "string",
+            "description": "Optional platform event_id for event-triggered passive reply."
+          },
+          "msg_id": {
+            "type": "string",
+            "description": "Optional incoming message_id for passive reply. Automatically backfilled from the latest unexpired message in the conversation when omitted."
+          },
+          "msg_seq": {
+            "type": "integer",
+            "description": "Optional reply sequence integer (1..N) for multiple replies referencing the same msg_id. Auto-incremented when omitted."
+          },
+          "media_ref": {
+            "type": "string",
+            "description": "Optional convenience media reference (Host-resolved media reference (e.g. drawing:<uuid>, voice:<uuid>), inline data:<mime>;base64,... URI, or public HTTP(S) URL.); automatically uploaded to obtain file_info before sending with msg_type=7."
+          },
+          "media_file_type": {
+            "type": "integer",
+            "description": "Optional file_type when using media_ref: 1=image, 2=video, 3=voice (SILK), 4=file (inferred from MIME type when omitted)."
+          }
+        },
+        "required": [
+          "openid"
+        ]
+      },
+      "invariants": [
+        "Side effect: sends a private C2C QQ message. Carry msg_id for passive reply; msg_seq auto-increments per msg_id."
+      ],
+      "returns": "Object with id and timestamp of the sent C2C message."
+    },
+    {
+      "name": "uploadC2CMedia",
+      "category": "c2c",
+      "summary": "Upload an image (1), video (2), SILK voice (3), or file (4) to a QQ C2C chat to obtain file_info.",
+      "readOnly": false,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "openid": {
+            "type": "string",
+            "description": "Target QQ user openid (C2C)."
+          },
+          "file_type": {
+            "type": "integer",
+            "description": "Media type: 1=image (png/jpg), 2=video (mp4), 3=voice (silk), 4=file."
+          },
+          "url": {
+            "type": "string",
+            "description": "Public HTTP/HTTPS media URL (mutually exclusive with file_data)."
+          },
+          "file_data": {
+            "type": "string",
+            "description": "Bare base64 file bytes, inline data:<mime>;base64,... URI, or host-resolved media reference (e.g. drawing:<uuid>, voice:<uuid>). Mutually exclusive with url."
+          },
+          "file_name": {
+            "type": "string",
+            "description": "Optional file name (used with file_type=4 file uploads)."
+          },
+          "srv_send_msg": {
+            "type": "boolean",
+            "description": "When true, Tencent sends a proactive media message immediately; when false (recommended), returns file_info for sendC2CMessage(msg_type=7)."
+          }
+        },
+        "required": [
+          "openid",
+          "file_type"
+        ]
+      },
+      "returns": "Object containing file_uuid, file_info, ttl, and id (when srv_send_msg=true)."
+    },
+    {
+      "name": "recallC2CMessage",
+      "category": "c2c",
+      "summary": "Recall (delete) a message previously sent by the bot in a QQ C2C private chat.",
+      "readOnly": false,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "openid": {
+            "type": "string",
+            "description": "Target QQ user openid (C2C)."
+          },
+          "message_id": {
+            "type": "string",
+            "description": "Message ID to recall."
+          }
+        },
+        "required": [
+          "openid",
+          "message_id"
+        ]
+      },
+      "returns": "Empty object or status confirmation."
+    },
+    {
+      "name": "sendChannelMessage",
+      "category": "guild-messages",
+      "summary": "Send a message (with optional image URL, multipart local file_image, embed, ark, or markdown) to a QQ Guild channel.",
+      "readOnly": false,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "channel_id": {
+            "type": "string",
+            "description": "Target QQ Guild sub-channel ID."
+          },
+          "content": {
+            "type": "string",
+            "description": "Message text content."
+          },
+          "embed": {
+            "type": "object",
+            "description": "Optional QQ Guild embed object."
+          },
+          "ark": {
+            "type": "object",
+            "description": "Optional QQ Guild ark card object."
+          },
+          "message_reference": {
+            "type": "object",
+            "description": "Optional quoted reply reference ({ message_id, ignore_get_message_error? })."
+          },
+          "image": {
+            "type": "string",
+            "description": "Optional public HTTPS image URL."
+          },
+          "file_image": {
+            "type": "string",
+            "description": "Optional image reference (host-resolved media ref such as drawing:<uuid> or inline data:<mime>;base64,... URI) uploaded via multipart/form-data."
+          },
+          "msg_id": {
+            "type": "string",
+            "description": "Optional incoming message_id for passive reply. Automatically backfilled from the latest unexpired message when omitted."
+          },
+          "event_id": {
+            "type": "string",
+            "description": "Optional platform event_id for passive reply."
+          },
+          "markdown": {
+            "type": "object",
+            "description": "Optional Guild markdown object."
+          }
+        },
+        "required": [
+          "channel_id"
+        ]
+      },
+      "invariants": [
+        "Side effect: posts a message to the target QQ Guild channel."
+      ],
+      "returns": "Created Guild Message object."
+    },
+    {
+      "name": "getChannelMessage",
+      "category": "guild-messages",
+      "summary": "Fetch a single QQ Guild channel message by ID.",
+      "readOnly": true,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "channel_id": {
+            "type": "string",
+            "description": "QQ Guild sub-channel ID."
+          },
+          "message_id": {
+            "type": "string",
+            "description": "Message ID."
+          }
+        },
+        "required": [
+          "channel_id",
+          "message_id"
+        ]
+      },
+      "returns": "Guild Message object."
+    },
+    {
+      "name": "recallChannelMessage",
+      "category": "guild-messages",
+      "summary": "Recall (delete) a message in a QQ Guild channel.",
+      "readOnly": false,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "channel_id": {
+            "type": "string",
+            "description": "QQ Guild sub-channel ID."
+          },
+          "message_id": {
+            "type": "string",
+            "description": "Message ID to delete."
+          },
+          "hidetip": {
+            "type": "boolean",
+            "description": "Optional: hide the small gray recall tip when supported."
+          }
+        },
+        "required": [
+          "channel_id",
+          "message_id"
+        ]
+      },
+      "returns": "Status confirmation."
+    },
+    {
+      "name": "createDirectMessageSession",
+      "category": "guild-dms",
+      "summary": "Create a QQ Guild direct message session (DMS) with a guild member to obtain a DM guild_id.",
+      "readOnly": false,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "recipient_id": {
+            "type": "string",
+            "description": "Target guild user ID."
+          },
+          "source_guild_id": {
+            "type": "string",
+            "description": "Source QQ Guild ID shared with the recipient."
+          }
+        },
+        "required": [
+          "recipient_id",
+          "source_guild_id"
+        ]
+      },
+      "returns": "DMS object with guild_id, channel_id, and create_time."
+    },
+    {
+      "name": "sendDirectMessage",
+      "category": "guild-dms",
+      "summary": "Send a QQ Guild direct message (DMS) using the DM session guild_id.",
+      "readOnly": false,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "guild_id": {
+            "type": "string",
+            "description": "QQ Guild DM session guild_id (from DIRECT_MESSAGE_CREATE or createDirectMessageSession)."
+          },
+          "content": {
+            "type": "string",
+            "description": "Message text content."
+          },
+          "embed": {
+            "type": "object",
+            "description": "Optional QQ Guild embed object."
+          },
+          "ark": {
+            "type": "object",
+            "description": "Optional QQ Guild ark card object."
+          },
+          "message_reference": {
+            "type": "object",
+            "description": "Optional quoted reply reference ({ message_id, ignore_get_message_error? })."
+          },
+          "image": {
+            "type": "string",
+            "description": "Optional public HTTPS image URL."
+          },
+          "file_image": {
+            "type": "string",
+            "description": "Optional image reference (host-resolved media ref such as drawing:<uuid> or inline data:<mime>;base64,... URI) uploaded via multipart/form-data."
+          },
+          "msg_id": {
+            "type": "string",
+            "description": "Optional incoming message_id for passive reply. Automatically backfilled from the latest unexpired message when omitted."
+          },
+          "event_id": {
+            "type": "string",
+            "description": "Optional platform event_id for passive reply."
+          },
+          "markdown": {
+            "type": "object",
+            "description": "Optional Guild markdown object."
+          }
+        },
+        "required": [
+          "guild_id"
+        ]
+      },
+      "invariants": [
+        "Side effect: sends a QQ Guild direct message."
+      ],
+      "returns": "Created Guild DM Message object."
+    },
+    {
+      "name": "recallDirectMessage",
+      "category": "guild-dms",
+      "summary": "Recall (delete) a QQ Guild direct message.",
+      "readOnly": false,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "guild_id": {
+            "type": "string",
+            "description": "QQ Guild DM session guild_id."
+          },
+          "message_id": {
+            "type": "string",
+            "description": "Message ID to delete."
+          },
+          "hidetip": {
+            "type": "boolean",
+            "description": "Optional: hide the recall tip."
+          }
+        },
+        "required": [
+          "guild_id",
+          "message_id"
+        ]
+      },
+      "returns": "Status confirmation."
+    },
+    {
+      "name": "createReaction",
+      "category": "reactions",
+      "summary": "Add an emoji reaction to a QQ Guild channel message (type 1=system emoji, 2=Unicode emoji).",
+      "readOnly": false,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "channel_id": {
+            "type": "string",
+            "description": "QQ Guild sub-channel ID."
+          },
+          "message_id": {
+            "type": "string",
+            "description": "Target message ID."
+          },
+          "type": {
+            "type": "string",
+            "description": "Emoji type (\"1\" for QQ system emoji, \"2\" for Unicode emoji)."
+          },
+          "id": {
+            "type": "string",
+            "description": "Emoji ID (e.g. \"4\" for system emoji or Unicode code point)."
+          }
+        },
+        "required": [
+          "channel_id",
+          "message_id",
+          "type",
+          "id"
+        ]
+      },
+      "returns": "Status confirmation."
+    },
+    {
+      "name": "deleteReaction",
+      "category": "reactions",
+      "summary": "Remove the bot's emoji reaction from a QQ Guild channel message.",
+      "readOnly": false,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "channel_id": {
+            "type": "string",
+            "description": "QQ Guild sub-channel ID."
+          },
+          "message_id": {
+            "type": "string",
+            "description": "Target message ID."
+          },
+          "type": {
+            "type": "string",
+            "description": "Emoji type (\"1\" or \"2\")."
+          },
+          "id": {
+            "type": "string",
+            "description": "Emoji ID."
+          }
+        },
+        "required": [
+          "channel_id",
+          "message_id",
+          "type",
+          "id"
+        ]
+      },
+      "returns": "Status confirmation."
+    },
+    {
+      "name": "getReactionUsers",
+      "category": "reactions",
+      "summary": "List users who reacted to a QQ Guild channel message with a specific emoji.",
+      "readOnly": true,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "channel_id": {
+            "type": "string",
+            "description": "QQ Guild sub-channel ID."
+          },
+          "message_id": {
+            "type": "string",
+            "description": "Target message ID."
+          },
+          "type": {
+            "type": "string",
+            "description": "Emoji type (\"1\" or \"2\")."
+          },
+          "id": {
+            "type": "string",
+            "description": "Emoji ID."
+          },
+          "cookie": {
+            "type": "string",
+            "description": "Pagination cookie from previous call."
+          },
+          "limit": {
+            "type": "integer",
+            "description": "Max users to return (1-50)."
+          }
+        },
+        "required": [
+          "channel_id",
+          "message_id",
+          "type",
+          "id"
+        ]
+      },
+      "returns": "Object containing users array, cookie, and is_end."
+    },
+    {
+      "name": "getMe",
+      "category": "bot",
+      "summary": "Get the authenticated QQ Bot user profile.",
+      "readOnly": true,
+      "inputSchema": {
+        "type": "object",
+        "properties": {}
+      },
+      "returns": "Bot User object (id, username, avatar)."
+    },
+    {
+      "name": "getGuilds",
+      "category": "guilds",
+      "summary": "List QQ Guilds the bot has joined.",
+      "readOnly": true,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "before": {
+            "type": "string",
+            "description": "Get guilds before this guild ID."
+          },
+          "after": {
+            "type": "string",
+            "description": "Get guilds after this guild ID."
+          },
+          "limit": {
+            "type": "integer",
+            "description": "Maximum guilds to return (1-100)."
+          }
+        }
+      },
+      "returns": "Array of Guild objects."
+    },
+    {
+      "name": "getGuild",
+      "category": "guilds",
+      "summary": "Get details for a specific QQ Guild.",
+      "readOnly": true,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "guild_id": {
+            "type": "string",
+            "description": "QQ Guild ID."
+          }
+        },
+        "required": [
+          "guild_id"
+        ]
+      },
+      "returns": "Guild object."
+    },
+    {
+      "name": "getChannels",
+      "category": "channels",
+      "summary": "List sub-channels in a QQ Guild.",
+      "readOnly": true,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "guild_id": {
+            "type": "string",
+            "description": "QQ Guild ID."
+          }
+        },
+        "required": [
+          "guild_id"
+        ]
+      },
+      "returns": "Array of Channel objects."
+    },
+    {
+      "name": "getChannel",
+      "category": "channels",
+      "summary": "Get details of a QQ Guild sub-channel.",
+      "readOnly": true,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "channel_id": {
+            "type": "string",
+            "description": "Sub-channel ID."
+          }
+        },
+        "required": [
+          "channel_id"
+        ]
+      },
+      "returns": "Channel object."
+    },
+    {
+      "name": "createChannel",
+      "category": "channels",
+      "summary": "Create a sub-channel in a QQ Guild.",
+      "readOnly": false,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "guild_id": {
+            "type": "string",
+            "description": "QQ Guild ID."
+          },
+          "name": {
+            "type": "string",
+            "description": "Sub-channel name."
+          },
+          "type": {
+            "type": "integer",
+            "description": "Channel type (0=text, 2=voice, 4=category, 10005=live, 10006=app, 10007=forum)."
+          },
+          "sub_type": {
+            "type": "integer",
+            "description": "Sub-type (0=chat, 1=announcement, 2=guide, 3=game)."
+          },
+          "position": {
+            "type": "integer",
+            "description": "Display sort position."
+          },
+          "parent_id": {
+            "type": "string",
+            "description": "Parent category channel ID."
+          },
+          "private_type": {
+            "type": "integer",
+            "description": "Visibility (0=public, 1=admin only, 2=selected members/roles)."
+          },
+          "speak_permission": {
+            "type": "integer",
+            "description": "Speak permission (1=everyone, 2=admin/selected)."
+          }
+        },
+        "required": [
+          "guild_id",
+          "name",
+          "type",
+          "sub_type"
+        ]
+      },
+      "returns": "Created Channel object."
+    },
+    {
+      "name": "updateChannel",
+      "category": "channels",
+      "summary": "Update a QQ Guild sub-channel.",
+      "readOnly": false,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "channel_id": {
+            "type": "string",
+            "description": "Sub-channel ID."
+          },
+          "name": {
+            "type": "string",
+            "description": "New sub-channel name."
+          },
+          "position": {
+            "type": "integer",
+            "description": "Display sort position."
+          },
+          "parent_id": {
+            "type": "string",
+            "description": "Parent category ID."
+          },
+          "private_type": {
+            "type": "integer",
+            "description": "Visibility setting."
+          },
+          "speak_permission": {
+            "type": "integer",
+            "description": "Speak permission."
+          }
+        },
+        "required": [
+          "channel_id"
+        ]
+      },
+      "returns": "Updated Channel object."
+    },
+    {
+      "name": "deleteChannel",
+      "category": "channels",
+      "summary": "Delete a QQ Guild sub-channel.",
+      "readOnly": false,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "channel_id": {
+            "type": "string",
+            "description": "Sub-channel ID."
+          }
+        },
+        "required": [
+          "channel_id"
+        ]
+      },
+      "returns": "Status confirmation."
+    },
+    {
+      "name": "getGuildMembers",
+      "category": "members",
+      "summary": "List members of a QQ Guild.",
+      "readOnly": true,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "guild_id": {
+            "type": "string",
+            "description": "QQ Guild ID."
+          },
+          "after": {
+            "type": "string",
+            "description": "Pagination cursor (user ID)."
+          },
+          "limit": {
+            "type": "integer",
+            "description": "Max members to return (1-400)."
+          }
+        },
+        "required": [
+          "guild_id"
+        ]
+      },
+      "returns": "Array of Guild Member objects."
+    },
+    {
+      "name": "getGuildMember",
+      "category": "members",
+      "summary": "Get a specific member of a QQ Guild.",
+      "readOnly": true,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "guild_id": {
+            "type": "string",
+            "description": "QQ Guild ID."
+          },
+          "user_id": {
+            "type": "string",
+            "description": "Guild user ID."
+          }
+        },
+        "required": [
+          "guild_id",
+          "user_id"
+        ]
+      },
+      "returns": "Guild Member object."
+    },
+    {
+      "name": "deleteGuildMember",
+      "category": "members",
+      "summary": "Remove (kick) a member from a QQ Guild.",
+      "readOnly": false,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "guild_id": {
+            "type": "string",
+            "description": "QQ Guild ID."
+          },
+          "user_id": {
+            "type": "string",
+            "description": "Guild user ID."
+          },
+          "add_blacklist": {
+            "type": "boolean",
+            "description": "Whether to also blocklist the user."
+          },
+          "delete_history_msg_days": {
+            "type": "integer",
+            "description": "Delete recent message history days (-1, 0, 3, 7, 15, 30)."
+          }
+        },
+        "required": [
+          "guild_id",
+          "user_id"
+        ]
+      },
+      "returns": "Status confirmation."
+    },
+    {
+      "name": "getGuildRoles",
+      "category": "roles",
+      "summary": "List identity roles in a QQ Guild.",
+      "readOnly": true,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "guild_id": {
+            "type": "string",
+            "description": "QQ Guild ID."
+          }
+        },
+        "required": [
+          "guild_id"
+        ]
+      },
+      "returns": "Object containing guild_id, roles array, and role_num_limit."
+    },
+    {
+      "name": "createGuildRole",
+      "category": "roles",
+      "summary": "Create a role in a QQ Guild.",
+      "readOnly": false,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "guild_id": {
+            "type": "string",
+            "description": "QQ Guild ID."
+          },
+          "name": {
+            "type": "string",
+            "description": "Role name."
+          },
+          "color": {
+            "type": "integer",
+            "description": "ARGB hex color integer."
+          },
+          "hoist": {
+            "type": "integer",
+            "description": "Whether to display separately in member list (0 or 1)."
+          }
+        },
+        "required": [
+          "guild_id",
+          "name"
+        ]
+      },
+      "returns": "Created Role response."
+    },
+    {
+      "name": "updateGuildRole",
+      "category": "roles",
+      "summary": "Update a role in a QQ Guild.",
+      "readOnly": false,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "guild_id": {
+            "type": "string",
+            "description": "QQ Guild ID."
+          },
+          "role_id": {
+            "type": "string",
+            "description": "Role ID."
+          },
+          "name": {
+            "type": "string",
+            "description": "New role name."
+          },
+          "color": {
+            "type": "integer",
+            "description": "ARGB color integer."
+          },
+          "hoist": {
+            "type": "integer",
+            "description": "Display separately (0 or 1)."
+          }
+        },
+        "required": [
+          "guild_id",
+          "role_id"
+        ]
+      },
+      "returns": "Updated Role response."
+    },
+    {
+      "name": "deleteGuildRole",
+      "category": "roles",
+      "summary": "Delete a role from a QQ Guild.",
+      "readOnly": false,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "guild_id": {
+            "type": "string",
+            "description": "QQ Guild ID."
+          },
+          "role_id": {
+            "type": "string",
+            "description": "Role ID."
+          }
+        },
+        "required": [
+          "guild_id",
+          "role_id"
+        ]
+      },
+      "returns": "Status confirmation."
+    },
+    {
+      "name": "addGuildRoleMember",
+      "category": "roles",
+      "summary": "Assign a guild role to a member.",
+      "readOnly": false,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "guild_id": {
+            "type": "string",
+            "description": "QQ Guild ID."
+          },
+          "user_id": {
+            "type": "string",
+            "description": "Guild user ID."
+          },
+          "role_id": {
+            "type": "string",
+            "description": "Role ID."
+          },
+          "channel": {
+            "type": "object",
+            "description": "Optional { id } when assigning sub-channel admin role (role_id=\"5\")."
+          }
+        },
+        "required": [
+          "guild_id",
+          "user_id",
+          "role_id"
+        ]
+      },
+      "returns": "Status confirmation."
+    },
+    {
+      "name": "removeGuildRoleMember",
+      "category": "roles",
+      "summary": "Remove a guild role from a member.",
+      "readOnly": false,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "guild_id": {
+            "type": "string",
+            "description": "QQ Guild ID."
+          },
+          "user_id": {
+            "type": "string",
+            "description": "Guild user ID."
+          },
+          "role_id": {
+            "type": "string",
+            "description": "Role ID."
+          },
+          "channel": {
+            "type": "object",
+            "description": "Optional { id } when removing sub-channel admin role."
+          }
+        },
+        "required": [
+          "guild_id",
+          "user_id",
+          "role_id"
+        ]
+      },
+      "returns": "Status confirmation."
+    },
+    {
+      "name": "getGuildRoleMembers",
+      "category": "roles",
+      "summary": "List members holding a specific role in a QQ Guild.",
+      "readOnly": true,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "guild_id": {
+            "type": "string",
+            "description": "QQ Guild ID."
+          },
+          "role_id": {
+            "type": "string",
+            "description": "Role ID."
+          },
+          "start_index": {
+            "type": "string",
+            "description": "Pagination cursor."
+          },
+          "limit": {
+            "type": "integer",
+            "description": "Max results (1-400)."
+          }
+        },
+        "required": [
+          "guild_id",
+          "role_id"
+        ]
+      },
+      "returns": "Object with data array and next cursor."
+    },
+    {
+      "name": "muteGuild",
+      "category": "moderation",
+      "summary": "Mute or unmute all members in a QQ Guild.",
+      "readOnly": false,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "guild_id": {
+            "type": "string",
+            "description": "QQ Guild ID."
+          },
+          "mute_end_timestamp": {
+            "type": "string",
+            "description": "Unix timestamp in seconds until mute ends (\"0\" to unmute)."
+          },
+          "mute_seconds": {
+            "type": "string",
+            "description": "Mute duration in seconds (\"0\" to unmute)."
+          }
+        },
+        "required": [
+          "guild_id"
+        ]
+      },
+      "returns": "Status confirmation."
+    },
+    {
+      "name": "muteGuildMember",
+      "category": "moderation",
+      "summary": "Mute or unmute a specific member in a QQ Guild.",
+      "readOnly": false,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "guild_id": {
+            "type": "string",
+            "description": "QQ Guild ID."
+          },
+          "user_id": {
+            "type": "string",
+            "description": "Guild user ID."
+          },
+          "mute_end_timestamp": {
+            "type": "string",
+            "description": "Unix timestamp in seconds (\"0\" to unmute)."
+          },
+          "mute_seconds": {
+            "type": "string",
+            "description": "Mute duration in seconds (\"0\" to unmute)."
+          }
+        },
+        "required": [
+          "guild_id",
+          "user_id"
+        ]
+      },
+      "returns": "Status confirmation."
+    },
+    {
+      "name": "getPins",
+      "category": "pins",
+      "summary": "Get pinned message IDs in a QQ Guild sub-channel.",
+      "readOnly": true,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "channel_id": {
+            "type": "string",
+            "description": "Sub-channel ID."
+          }
+        },
+        "required": [
+          "channel_id"
+        ]
+      },
+      "returns": "PinsMessage object with guild_id, channel_id, message_ids."
+    },
+    {
+      "name": "pinMessage",
+      "category": "pins",
+      "summary": "Pin a message in a QQ Guild sub-channel.",
+      "readOnly": false,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "channel_id": {
+            "type": "string",
+            "description": "Sub-channel ID."
+          },
+          "message_id": {
+            "type": "string",
+            "description": "Message ID."
+          }
+        },
+        "required": [
+          "channel_id",
+          "message_id"
+        ]
+      },
+      "returns": "Updated PinsMessage object."
+    },
+    {
+      "name": "unpinMessage",
+      "category": "pins",
+      "summary": "Unpin a message (or pass message_id=\"all\" to clear all pins) in a QQ Guild sub-channel.",
+      "readOnly": false,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "channel_id": {
+            "type": "string",
+            "description": "Sub-channel ID."
+          },
+          "message_id": {
+            "type": "string",
+            "description": "Message ID or \"all\"."
+          }
+        },
+        "required": [
+          "channel_id",
+          "message_id"
+        ]
+      },
+      "returns": "Status confirmation."
+    },
+    {
+      "name": "createGuildAnnounce",
+      "category": "announcements",
+      "summary": "Create a QQ Guild announcement or recommended channel banner.",
+      "readOnly": false,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "guild_id": {
+            "type": "string",
+            "description": "QQ Guild ID."
+          },
+          "message_id": {
+            "type": "string",
+            "description": "Message ID to announce."
+          },
+          "channel_id": {
+            "type": "string",
+            "description": "Source sub-channel ID."
+          },
+          "announces_type": {
+            "type": "integer",
+            "description": "Announcement type (0=member announce, 1=welcome)."
+          },
+          "recommend_channels": {
+            "type": "array",
+            "description": "Recommended channels ({ channel_id, introduce }).",
+            "items": {
+              "type": "object",
+              "description": "RecommendChannel item."
+            }
+          }
+        },
+        "required": [
+          "guild_id"
+        ]
+      },
+      "returns": "Announces object."
+    },
+    {
+      "name": "deleteGuildAnnounce",
+      "category": "announcements",
+      "summary": "Delete a QQ Guild announcement.",
+      "readOnly": false,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "guild_id": {
+            "type": "string",
+            "description": "QQ Guild ID."
+          },
+          "message_id": {
+            "type": "string",
+            "description": "Announced message ID or \"all\"."
+          }
+        },
+        "required": [
+          "guild_id",
+          "message_id"
+        ]
+      },
+      "returns": "Status confirmation."
+    },
+    {
+      "name": "getSchedules",
+      "category": "schedules",
+      "summary": "List schedules in a QQ Guild schedule sub-channel.",
+      "readOnly": true,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "channel_id": {
+            "type": "string",
+            "description": "Schedule sub-channel ID."
+          },
+          "since": {
+            "type": "string",
+            "description": "Optional millisecond timestamp filter."
+          }
+        },
+        "required": [
+          "channel_id"
+        ]
+      },
+      "returns": "Array of Schedule objects."
+    },
+    {
+      "name": "getSchedule",
+      "category": "schedules",
+      "summary": "Get a single schedule entry in a QQ Guild sub-channel.",
+      "readOnly": true,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "channel_id": {
+            "type": "string",
+            "description": "Schedule sub-channel ID."
+          },
+          "schedule_id": {
+            "type": "string",
+            "description": "Schedule ID."
+          }
+        },
+        "required": [
+          "channel_id",
+          "schedule_id"
+        ]
+      },
+      "returns": "Schedule object."
+    },
+    {
+      "name": "createSchedule",
+      "category": "schedules",
+      "summary": "Create a schedule in a QQ Guild schedule sub-channel.",
+      "readOnly": false,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "channel_id": {
+            "type": "string",
+            "description": "Schedule sub-channel ID."
+          },
+          "schedule": {
+            "type": "object",
+            "description": "Schedule payload ({ name, description?, start_timestamp, end_timestamp, jump_channel_id?, remind_type })."
+          }
+        },
+        "required": [
+          "channel_id",
+          "schedule"
+        ]
+      },
+      "returns": "Created Schedule object."
+    },
+    {
+      "name": "updateSchedule",
+      "category": "schedules",
+      "summary": "Update an existing QQ Guild schedule.",
+      "readOnly": false,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "channel_id": {
+            "type": "string",
+            "description": "Schedule sub-channel ID."
+          },
+          "schedule_id": {
+            "type": "string",
+            "description": "Schedule ID."
+          },
+          "schedule": {
+            "type": "object",
+            "description": "Updated schedule payload."
+          }
+        },
+        "required": [
+          "channel_id",
+          "schedule_id",
+          "schedule"
+        ]
+      },
+      "returns": "Updated Schedule object."
+    },
+    {
+      "name": "deleteSchedule",
+      "category": "schedules",
+      "summary": "Delete a schedule in a QQ Guild sub-channel.",
+      "readOnly": false,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "channel_id": {
+            "type": "string",
+            "description": "Schedule sub-channel ID."
+          },
+          "schedule_id": {
+            "type": "string",
+            "description": "Schedule ID."
+          }
+        },
+        "required": [
+          "channel_id",
+          "schedule_id"
+        ]
+      },
+      "returns": "Status confirmation."
+    },
+    {
+      "name": "getThreads",
+      "category": "forum",
+      "summary": "List forum threads in a QQ Guild forum sub-channel.",
+      "readOnly": true,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "channel_id": {
+            "type": "string",
+            "description": "Forum sub-channel ID."
+          }
+        },
+        "required": [
+          "channel_id"
+        ]
+      },
+      "returns": "Object with threads array and is_finish flag."
+    },
+    {
+      "name": "getThread",
+      "category": "forum",
+      "summary": "Get details of a forum thread in a QQ Guild forum sub-channel.",
+      "readOnly": true,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "channel_id": {
+            "type": "string",
+            "description": "Forum sub-channel ID."
+          },
+          "thread_id": {
+            "type": "string",
+            "description": "Thread ID."
+          }
+        },
+        "required": [
+          "channel_id",
+          "thread_id"
+        ]
+      },
+      "returns": "Thread detail object."
+    },
+    {
+      "name": "createThread",
+      "category": "forum",
+      "summary": "Publish a new thread in a QQ Guild forum sub-channel.",
+      "readOnly": false,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "channel_id": {
+            "type": "string",
+            "description": "Forum sub-channel ID."
+          },
+          "title": {
+            "type": "string",
+            "description": "Thread title."
+          },
+          "content": {
+            "type": "string",
+            "description": "Thread body content."
+          },
+          "format": {
+            "type": "integer",
+            "description": "Content format: 1=plain text, 2=HTML, 3=Markdown, 4=JSON."
+          }
+        },
+        "required": [
+          "channel_id",
+          "title",
+          "content",
+          "format"
+        ]
+      },
+      "returns": "Object with task_id and create_time."
+    },
+    {
+      "name": "deleteThread",
+      "category": "forum",
+      "summary": "Delete a forum thread in a QQ Guild forum sub-channel.",
+      "readOnly": false,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "channel_id": {
+            "type": "string",
+            "description": "Forum sub-channel ID."
+          },
+          "thread_id": {
+            "type": "string",
+            "description": "Thread ID."
+          }
+        },
+        "required": [
+          "channel_id",
+          "thread_id"
+        ]
+      },
+      "returns": "Status confirmation."
+    },
+    {
+      "name": "getChannelPermissions",
+      "category": "permissions",
+      "summary": "Get a member's permission bitmask for a QQ Guild sub-channel.",
+      "readOnly": true,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "channel_id": {
+            "type": "string",
+            "description": "Sub-channel ID."
+          },
+          "user_id": {
+            "type": "string",
+            "description": "Guild user ID."
+          }
+        },
+        "required": [
+          "channel_id",
+          "user_id"
+        ]
+      },
+      "returns": "ChannelPermissions object."
+    },
+    {
+      "name": "updateChannelPermissions",
+      "category": "permissions",
+      "summary": "Update a member's permissions in a QQ Guild sub-channel.",
+      "readOnly": false,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "channel_id": {
+            "type": "string",
+            "description": "Sub-channel ID."
+          },
+          "user_id": {
+            "type": "string",
+            "description": "Guild user ID."
+          },
+          "add": {
+            "type": "string",
+            "description": "Hex/decimal permission bits to grant."
+          },
+          "remove": {
+            "type": "string",
+            "description": "Hex/decimal permission bits to revoke."
+          }
+        },
+        "required": [
+          "channel_id",
+          "user_id"
+        ]
+      },
+      "returns": "Status confirmation."
+    },
+    {
+      "name": "getChannelRolePermissions",
+      "category": "permissions",
+      "summary": "Get a role's permission bitmask for a QQ Guild sub-channel.",
+      "readOnly": true,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "channel_id": {
+            "type": "string",
+            "description": "Sub-channel ID."
+          },
+          "role_id": {
+            "type": "string",
+            "description": "Role ID."
+          }
+        },
+        "required": [
+          "channel_id",
+          "role_id"
+        ]
+      },
+      "returns": "ChannelPermissions object."
+    },
+    {
+      "name": "updateChannelRolePermissions",
+      "category": "permissions",
+      "summary": "Update a role's permissions in a QQ Guild sub-channel.",
+      "readOnly": false,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "channel_id": {
+            "type": "string",
+            "description": "Sub-channel ID."
+          },
+          "role_id": {
+            "type": "string",
+            "description": "Role ID."
+          },
+          "add": {
+            "type": "string",
+            "description": "Permission bits to grant."
+          },
+          "remove": {
+            "type": "string",
+            "description": "Permission bits to revoke."
+          }
+        },
+        "required": [
+          "channel_id",
+          "role_id"
+        ]
+      },
+      "returns": "Status confirmation."
+    },
+    {
+      "name": "controlAudio",
+      "category": "audio",
+      "summary": "Control audio playback in a QQ Guild voice sub-channel.",
+      "readOnly": false,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "channel_id": {
+            "type": "string",
+            "description": "Voice sub-channel ID."
+          },
+          "audio_url": {
+            "type": "string",
+            "description": "Audio resource URL."
+          },
+          "text": {
+            "type": "string",
+            "description": "Status text."
+          },
+          "status": {
+            "type": "integer",
+            "description": "Playback status: 0=START, 1=PAUSE, 2=RESUME, 3=STOP."
+          }
+        },
+        "required": [
+          "channel_id",
+          "status"
+        ]
+      },
+      "returns": "Status confirmation."
+    },
+    {
+      "name": "joinMic",
+      "category": "audio",
+      "summary": "Put the bot on-mic in a QQ Guild voice sub-channel.",
+      "readOnly": false,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "channel_id": {
+            "type": "string",
+            "description": "Voice sub-channel ID."
+          }
+        },
+        "required": [
+          "channel_id"
+        ]
+      },
+      "returns": "Status confirmation."
+    },
+    {
+      "name": "leaveMic",
+      "category": "audio",
+      "summary": "Take the bot off-mic in a QQ Guild voice sub-channel.",
+      "readOnly": false,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "channel_id": {
+            "type": "string",
+            "description": "Voice sub-channel ID."
+          }
+        },
+        "required": [
+          "channel_id"
+        ]
+      },
+      "returns": "Status confirmation."
+    },
+    {
+      "name": "getOnlineNums",
+      "category": "audio",
+      "summary": "Get online member count in a QQ Guild voice/live sub-channel.",
+      "readOnly": true,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "channel_id": {
+            "type": "string",
+            "description": "Voice/live sub-channel ID."
+          }
+        },
+        "required": [
+          "channel_id"
+        ]
+      },
+      "returns": "Object with online_nums count."
+    },
+    {
+      "name": "ackInteraction",
+      "category": "interactions",
+      "summary": "Acknowledge a QQ Bot button/interaction callback event.",
+      "readOnly": false,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "interaction_id": {
+            "type": "string",
+            "description": "Interaction event ID."
+          },
+          "code": {
+            "type": "integer",
+            "description": "Result code (0=success, 1=failed, 2=frequent, 3=duplicate, 4=not admin, 5=unsupported)."
+          }
+        },
+        "required": [
+          "interaction_id",
+          "code"
+        ]
+      },
+      "returns": "Status confirmation."
+    },
+    {
+      "name": "getGateway",
+      "category": "gateway",
+      "summary": "Retrieve the official QQ Bot WebSocket Gateway URL.",
+      "readOnly": true,
+      "inputSchema": {
+        "type": "object",
+        "properties": {}
+      },
+      "returns": "Object with url."
+    },
+    {
+      "name": "getGatewayBot",
+      "category": "gateway",
+      "summary": "Retrieve the sharded QQ Bot WebSocket Gateway URL and session start limits.",
+      "readOnly": true,
+      "inputSchema": {
+        "type": "object",
+        "properties": {}
+      },
+      "returns": "Object with url, shards, and session_start_limit."
+    }
+  ]
+}

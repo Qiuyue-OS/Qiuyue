@@ -1,0 +1,49 @@
+{
+  "name": "qiuyue-app-sdk",
+  "version": "0.1.0",
+  "description": "App SDK v3 types and stateless runtime helpers for building Qiuyue OS Apps.",
+  "keywords": [
+    "qiuyue",
+    "qiuyue-os",
+    "digital-life",
+    "app-sdk",
+    "plugin-sdk"
+  ],
+  "license": "MIT",
+  "homepage": "https://github.com/dixiatielu/Qiuyue/tree/main/sdk/app-sdk#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/dixiatielu/Qiuyue.git",
+    "directory": "sdk/app-sdk"
+  },
+  "bugs": {
+    "url": "https://github.com/dixiatielu/Qiuyue/issues"
+  },
+  "type": "module",
+  "engines": {
+    "node": "^24.22.1 || >=26.12.1"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "check": "tsc -p tsconfig.json --noEmit",
+    "prepack": "npm run build",
+    "prepublishOnly": "npm run build"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "typescript": "^5.9.0"
+  }
+}

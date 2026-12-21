@@ -236,8 +236,8 @@ async function main() {
   const pkgJson = JSON.parse(readFileSync(join(repoRoot, 'package.json'), 'utf8'));
   const npm = resolveNpmCommand();
 
-  if (values.build || !existsSync(join(repoRoot, 'dist', 'cli.js'))) {
-    console.log('Building Qiuyue OS kernel (npm run build) ...');
+  if (values.build || !existsSync(join(repoRoot, 'dist', 'cli.js')) || !existsSync(join(repoRoot, 'sdk', 'app-sdk', 'dist', 'index.js'))) {
+    console.log('Building Qiuyue OS kernel & App SDK (npm run build) ...');
     runOrThrow(npm.command, [...npm.prefixArgs, 'run', 'build']);
   }
 
@@ -247,8 +247,16 @@ async function main() {
   mkdirSync(stagingDir, { recursive: true });
 
   try {
-    // 1. Copy compiled dist/ and starter files
+    // 1. Copy compiled dist/, pre-built local qiuyue-app-sdk package, and starter files
     cpSync(join(repoRoot, 'dist'), join(stagingDir, 'dist'), { recursive: true });
+    const stagedSdkDir = join(stagingDir, 'sdk', 'app-sdk');
+    mkdirSync(stagedSdkDir, { recursive: true });
+    for (const sdkEntry of ['package.json', 'LICENSE', 'README.md', 'dist']) {
+      const src = join(repoRoot, 'sdk', 'app-sdk', sdkEntry);
+      if (existsSync(src)) {
+        cpSync(src, join(stagedSdkDir, sdkEntry), { recursive: true });
+      }
+    }
     for (const file of STARTER_FILES) {
       const src = join(repoRoot, file);
       if (existsSync(src)) {
@@ -256,16 +264,23 @@ async function main() {
       }
     }
 
-    // 2. Install clean production-only dependencies (includes platform sharp binary)
+    // 2. Install clean production-only dependencies (includes platform sharp binary).
+    // Pass --ignore-scripts because root postinstall runs `tsc` (a devDependency) and sdk/app-sdk is already built.
     console.log(`Installing production dependencies in ${stagingDir} ...`);
-    const npmInstallArgs = [...npm.prefixArgs, 'ci', '--omit=dev', '--no-audit', '--no-fund'];
+    const npmInstallArgs = [...npm.prefixArgs, 'ci', '--omit=dev', '--ignore-scripts', '--no-audit', '--no-fund'];
     if (platform !== process.platform || arch !== process.arch) {
       npmInstallArgs.push(`--os=${platform}`, `--cpu=${arch}`);
     }
     runOrThrow(npm.command, npmInstallArgs, { cwd: stagingDir });
+    // Materialize `node_modules/qiuyue-app-sdk` as a real directory (replacing any symlink/junction)
+    // so packaged Windows/macOS/Linux installers and portable archives never carry cross-tree SDK links.
+    const installedSdkDir = join(stagingDir, 'node_modules', 'qiuyue-app-sdk');
+    rmSync(installedSdkDir, { recursive: true, force: true });
+    cpSync(stagedSdkDir, installedSdkDir, { recursive: true });
+    rmSync(join(stagingDir, 'sdk'), { recursive: true, force: true });
     rmSync(join(stagingDir, 'package-lock.json'), { force: true });
 
-    // 3. Pre-build the 8 zero-dependency official App packages into bundled-apps/
+    // 3. Pre-build all zero-dependency official App packages into bundled-apps/
     const bundledAppsDir = join(stagingDir, 'bundled-apps');
     mkdirSync(bundledAppsDir, { recursive: true });
     for (const appId of ZERO_DEP_OFFICIAL_APPS) {

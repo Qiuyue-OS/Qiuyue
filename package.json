@@ -27,9 +27,11 @@
     "node": "^24.22.1 || >=26.12.1"
   },
   "scripts": {
+    "build:sdk": "tsc -p sdk/app-sdk/tsconfig.json",
+    "postinstall": "npm run build:sdk",
     "prebuild": "node scripts/clean-dist.mjs",
-    "build": "tsc -p tsconfig.json && node scripts/copy-assets.mjs",
-    "check": "tsc --noEmit && tsc -p packages/tsconfig.json && tsc -p test/tsconfig.json",
+    "build": "npm run build:sdk && tsc -p tsconfig.json && node scripts/copy-assets.mjs",
+    "check": "npm run build:sdk && tsc --noEmit && tsc -p packages/tsconfig.json && tsc -p test/tsconfig.json",
     "test": "tsx --test test/*.test.ts",
     "dev": "tsx src/cli.ts",
     "start": "node dist/cli.js",
@@ -46,6 +48,7 @@
     "linkedom": "0.18.15",
     "markdown-it": "15.0.3",
     "preact": "10.28.2",
+    "qiuyue-app-sdk": "file:sdk/app-sdk",
     "sharp": "0.35.5",
     "turndown": "7.2.5",
     "typebox": "1.3.27"
