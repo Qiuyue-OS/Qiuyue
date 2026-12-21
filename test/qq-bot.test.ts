@@ -144,6 +144,12 @@ async function waitUntil(predicate: () => boolean, timeoutMs = 3000) {
   }
 }
 
+async function waitForMessage(store: Store, conversation: string, messageId: string) {
+  const find = () => store.messageById(conversation, messageId);
+  await waitUntil(() => find() !== undefined);
+  return find()!;
+}
+
 function signRequest(secret: string, timestamp: string, body: Buffer): string {
   const { privateKey } = deriveEd25519KeyPair(secret);
   return cryptoSign(null, Buffer.concat([Buffer.from(timestamp, 'utf8'), body]), privateKey).toString('hex');
@@ -242,7 +248,8 @@ async function createMockQqBotServer(t: TestContext, opts?: { secret?: string; c
   wss.on('connection', ws => {
     sockets.add(ws);
     ws.on('close', () => sockets.delete(ws));
-    ws.send(JSON.stringify({ op: 10, d: { heartbeat_interval: 60 } }));
+    // Leave room for the bulk message test's SQLite writes on busy runners.
+    ws.send(JSON.stringify({ op: 10, d: { heartbeat_interval: 5000 } }));
     ws.on('message', raw => {
       const frame = JSON.parse(String(raw));
       wsFrames.push(frame);
@@ -281,7 +288,9 @@ async function createMockQqBotServer(t: TestContext, opts?: { secret?: string; c
     setForceStatus(status: number) { forceNextStatus = status; },
     setForceDrop() { forceNextDrop = true; },
     dispatch(eventName: string, data: unknown, s = 2, id = `evt_${s}`) {
-      for (const ws of sockets) {
+      const recipients = [...sockets].filter(ws => ws.readyState === ws.OPEN);
+      assert.ok(recipients.length, `No connected QQ Bot client for ${eventName}`);
+      for (const ws of recipients) {
         ws.send(JSON.stringify({ op: 0, s, t: eventName, d: data, id }));
       }
     },
@@ -1100,8 +1109,7 @@ test('QQ Bot security & protocol regression suite: media path restriction, JPEG 
       { content_type: 'audio/silk', filename: 'voice.silk', url: `${mock.baseUrl}/cdn/voice.silk`, voice_wav_url: 'https://multimedia.nt.qq.com.cn/voice.wav' },
     ],
   }, 8);
-  await waitUntil(() => (store.db.prepare('SELECT COUNT(*) AS n FROM events').get() as { n: number }).n === 8);
-  const wavEv = (store.db.prepare('SELECT id FROM events ORDER BY rowid DESC LIMIT 1').all() as { id: string }[]).map(r => store.event(r.id)!)[0]!;
+  const wavEv = await waitForMessage(store, `qqbot:${APP_ID}:private:U_WAV`, 'c2c_wav_1');
   assert.equal(host.media(wavEv).length, 1);
   assert.equal(host.media(wavEv)[0]!.kind, 'audio');
   const wavRec = new ChatRecord(store, wavEv.source!.conversation!, {}, { limit: 1000 }, undefined, host.recordFormatters()).page(0, 10);
@@ -1241,8 +1249,7 @@ test('QQ Bot security & protocol regression suite: media path restriction, JPEG 
     timestamp: new Date(clock + 7000).toISOString(),
     author: { id: 'U_SEC', username: 'Secret' },
   }, 9);
-  await waitUntil(() => (store.db.prepare('SELECT COUNT(*) AS n FROM events').get() as { n: number }).n === 10);
-  const secretEv = (store.db.prepare('SELECT id FROM events ORDER BY rowid DESC LIMIT 1').all() as { id: string }[]).map(r => store.event(r.id)!)[0]!;
+  const secretEv = await waitForMessage(store, `qqbot:${APP_ID}:channel:CH_ALLOWED`, 'gmsg_secret');
   const readBefore = await run('qqbot_sec__getChannelMessage', { channel_id: 'CH_ALLOWED', message_id: 'gmsg_secret' });
   assert.ok(readBefore.sourceId, 'getChannelMessage should record its read source');
   assert.equal(readBefore.result?.message?.id, 'gmsg_secret');
