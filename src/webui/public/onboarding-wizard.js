@@ -157,10 +157,11 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
 
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
-  // Monotonic draft version + active-request guard prevent stale async hydration or in-flight
-  // test responses from overwriting newer edits or stamping a different model as verified (R07).
+  // Monotonic draft version + active-request + single-hydration guards prevent stale async
+  // hydration or in-flight test responses from overwriting newer edits or leaking keys (R02/R07).
   const draftSeqRef = useRef(0);
   const modelActivityRef = useRef(false);
+  const hydratedOnceRef = useRef(false);
   const bumpDraft = () => {
     draftSeqRef.current += 1;
     setTestResult(null);
@@ -230,9 +231,31 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
         if (m.id && !String(m.id).startsWith('REPLACE_WITH_')) setModelId(String(m.id));
       }
     }
+    // Never carry an unsaved key or prior verification across a programmatic target switch.
+    setApiKey('');
+    setTestResult(null);
+  };
+
+  const applyFreshSecrets = secrets => {
+    setSecretsSnap(secrets);
+    // If credentials rotated in another session, invalidate any prior verified badge (R07).
+    setTestResult(prev => (
+      prev && prev.secretRevision != null && prev.secretRevision !== secrets.revision ? null : prev
+    ));
+  };
+
+  const refreshSecretsRevisionOnly = async () => {
+    try {
+      const secrets = await api('/api/secrets');
+      applyFreshSecrets(secrets);
+      return secrets;
+    } catch {
+      return null;
+    }
   };
 
   const loadModelSnapshots = async ({ hydrate = false } = {}) => {
+    const reqSeq = draftSeqRef.current;
     setSnapshotLoadError('');
     try {
       const [cfg, secrets] = await Promise.all([
@@ -240,15 +263,12 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
         api('/api/secrets'),
       ]);
       setConfigSnap(cfg);
-      setSecretsSnap(secrets);
-      if (hydrate && !modelActivityRef.current) {
+      applyFreshSecrets(secrets);
+      if (hydrate && !hydratedOnceRef.current && draftSeqRef.current === reqSeq && !modelActivityRef.current) {
         hydrateDraftFromModel(cfg?.raw?.model);
+        hydratedOnceRef.current = true;
       }
       setModelSnapshotsLoaded(true);
-      // If credentials rotated in another session, invalidate any prior verified badge (R07).
-      setTestResult(prev => (
-        prev && prev.secretRevision != null && prev.secretRevision !== secrets.revision ? null : prev
-      ));
       return { cfg, secrets };
     } catch (err) {
       setSnapshotLoadError(err?.message ?? String(err));
@@ -256,9 +276,9 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
     }
   };
 
-  const loadSnapshots = async () => {
+  const loadSnapshots = async ({ hydrate = false } = {}) => {
     const [{ cfg, secrets }, persona] = await Promise.all([
-      loadModelSnapshots(),
+      loadModelSnapshots({ hydrate }),
       api('/api/persona').catch(() => null),
     ]);
     if (persona) setPersonaSnap(persona);
@@ -266,15 +286,15 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
   };
 
   const retryLoadModelSnapshots = () => {
-    void loadModelSnapshots({ hydrate: draftSeqRef.current === 0 });
+    void loadModelSnapshots({ hydrate: !hydratedOnceRef.current && draftSeqRef.current === 0 });
   };
 
   useEffect(() => {
-    if (!overview?.onboarding?.configExists) return;
+    if (!overview?.onboarding?.configExists || hydratedOnceRef.current) return;
     // Load model/credentials independently of persona so a slow persona fetch cannot delay hydration;
-    // Step 2 stays locked until initial model/secrets load and draft hydration complete together.
+    // Step 2 stays locked until initial model/secrets load and single draft hydration complete together.
     void api('/api/persona').then(persona => { if (persona) setPersonaSnap(persona); }).catch(() => {});
-    void loadModelSnapshots({ hydrate: draftSeqRef.current === 0 });
+    void loadModelSnapshots({ hydrate: true });
   }, [overview?.onboarding?.configExists]);
 
   useEffect(() => {
@@ -405,7 +425,8 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
     setError('');
     try {
       const trimmedName = name.trim();
-      if (!overview?.onboarding?.configExists) {
+      const freshInit = !overview?.onboarding?.configExists;
+      if (freshInit) {
         await api('/api/onboarding/init', {
           method: 'POST',
           body: {
@@ -422,7 +443,11 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
         };
         await api('/api/config', { method: 'PUT', body: { raw: nextRaw, hash: configSnap.hash } });
       }
-      const snaps = await loadSnapshots();
+      const snaps = await loadSnapshots({ hydrate: freshInit || !hydratedOnceRef.current });
+      if (!snaps.cfg || !snaps.secrets) {
+        setModelSnapshotsLoaded(false);
+        throw new Error(t('Failed to load newly initialized configuration. Please retry.', '加载初始化配置失败，请重试。'));
+      }
       if (showPersonaEdit && customPersona.trim()) {
         const pHash = personaSnap?.hash ?? snaps.persona?.hash;
         await api('/api/persona', {
@@ -785,7 +810,7 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
         </div>
 
         <div class="wizard-foot">
-          <button type="button" class="ghost" disabled=${Boolean(busy)} onClick=${() => { setError(''); void loadModelSnapshots(); setStep(2); }}>← ${t('Back', '上一步')}</button>
+          <button type="button" class="ghost" disabled=${Boolean(busy)} onClick=${() => { setError(''); void refreshSecretsRevisionOnly(); setStep(2); }}>← ${t('Back', '上一步')}</button>
           <button type="button" class="primary" disabled=${Boolean(busy)} onClick=${handleWakeAndChat}>
             <${Icon} name="chat" />
             ${busy === 'wake' ? t('Waking up…', '正在唤醒…') : t('Wake up & start chatting', '唤醒 TA 并开始对话')}
