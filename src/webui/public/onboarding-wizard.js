@@ -58,12 +58,27 @@ const VISION_PRESETS = [
     custom: false,
   },
   {
+    id: 'ollama',
+    labelEn: 'Ollama (Local Vision)',
+    labelZh: 'Ollama（本地免费视觉模型）',
+    hintEn: 'Run locally with qwen2.5vl / gemma3 — zero API cost, full privacy',
+    hintZh: '本地免费运行 qwen2.5vl / gemma3，零接口费用、数据不出本机',
+    provider: 'ollama-local',
+    api: 'openai-completions',
+    baseUrl: 'http://127.0.0.1:11434/v1',
+    defaultModel: 'qwen2.5vl:7b',
+    apiKeyEnv: 'OLLAMA_API_KEY',
+    keyPlaceholder: 'ollama',
+    custom: true,
+  },
+  {
     id: 'custom',
     labelEn: 'Custom OpenAI-Compatible (Vision)',
     labelZh: '自定义兼容接口（中转站 / 阿里云 Qwen-VL / 智谱等）',
     hintEn: 'Any OpenAI-compatible endpoint verified with a real image probe',
     hintZh: '任意支持图片输入的 OpenAI 兼容接口（测试连接会发送真实图片探测）',
     provider: 'custom-vision',
+    api: 'openai-completions',
     defaultModel: 'qwen-vl-max',
     baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
     apiKeyEnv: 'CUSTOM_VISION_API_KEY',
@@ -189,9 +204,9 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
     ? configSnap.raw.model
     : null;
 
-  const effectiveProvider = preset.custom ? (customProviderName.trim() || 'custom-vision') : preset.provider;
+  const effectiveProvider = preset.custom ? (customProviderName.trim() || preset.provider) : preset.provider;
   const effectiveBaseUrl = preset.custom ? normalizeBaseUrl(customBaseUrl) : normalizeBaseUrl(builtinBaseUrl);
-  const effectiveApi = preset.custom ? 'openai-completions' : '';
+  const effectiveApi = preset.api ?? '';
   const hasSavedEnvKey = Boolean(savedKeyMap.get(activeApiKeyEnv));
 
   // Blank-key reuse is ONLY permitted when the saved model on disk is already bound to this
@@ -212,13 +227,16 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
   const hydrateDraftFromModel = m => {
     if (!m || typeof m !== 'object') return;
     const savedEnv = typeof m.apiKeyEnv === 'string' && m.apiKeyEnv.trim() ? m.apiKeyEnv.trim() : '';
-    if (m.api && m.baseUrl) {
-      setPresetId('custom');
+    const localOllama = m.provider === 'ollama-local'
+      && /^https?:\/\/(?:127\.0\.0\.1|localhost):11434(?:\/|$)/.test(normalizeBaseUrl(m.baseUrl));
+    if (localOllama || (m.api && m.baseUrl)) {
+      const matched = VISION_PRESETS.find(item => item.id === (localOllama ? 'ollama' : 'custom'));
+      setPresetId(matched.id);
       setBuiltinBaseUrl('');
       setCustomBaseUrl(String(m.baseUrl));
-      if (m.provider) setCustomProviderName(String(m.provider));
-      setActiveApiKeyEnv(savedEnv || 'CUSTOM_VISION_API_KEY');
-      if (m.id && !String(m.id).startsWith('REPLACE_WITH_')) setModelId(String(m.id));
+      setCustomProviderName(String(m.provider || matched.provider));
+      setActiveApiKeyEnv(localOllama ? matched.apiKeyEnv : savedEnv || matched.apiKeyEnv);
+      setModelId(m.id && !String(m.id).startsWith('REPLACE_WITH_') ? String(m.id) : matched.defaultModel);
     } else {
       const matched = VISION_PRESETS.find(item => !item.custom && item.provider === m.provider);
       if (matched) {
@@ -339,7 +357,10 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
     // Explicitly clear any preserved gateway URL and reset to the chosen preset's standard credential name.
     setBuiltinBaseUrl('');
     setActiveApiKeyEnv(next.apiKeyEnv);
-    if (next.baseUrl) setCustomBaseUrl(next.baseUrl);
+    if (next.custom) {
+      setCustomBaseUrl(next.baseUrl);
+      setCustomProviderName(next.provider);
+    }
     // Clear transient key & prior test result so one provider's key is never sent to another.
     setApiKey('');
     bumpDraft();
@@ -354,6 +375,8 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
 
   const handleCustomProviderInput = value => {
     setCustomProviderName(value);
+    setActiveApiKeyEnv(preset.apiKeyEnv);
+    setApiKey('');
     bumpDraft();
   };
 
@@ -371,11 +394,19 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
     const trimmedId = modelId.trim();
     if (!trimmedId) throw new Error(t('Please enter or select a vision-capable model ID.', '请选择或填写一个支持图片输入的模型 ID。'));
     const preserved = existingModel && typeof existingModel === 'object' ? { ...existingModel } : {};
+    // A cloud model's reasoning level can prevent a non-reasoning vision model from even being probed.
+    if (preserved.provider !== effectiveProvider) {
+      delete preserved.thinkingLevel;
+      delete preserved.thinkingBudgets;
+      delete preserved.contextWindow;
+      delete preserved.maxTokens;
+    }
     if (preset.custom) {
       const base = customBaseUrl.trim();
       if (!base) throw new Error(t('Please enter the API Base URL.', '请填写接口地址（Base URL）。'));
       const sameCustomEndpoint =
-        preserved.api === 'openai-completions'
+        preserved.provider === effectiveProvider
+        && preserved.api === effectiveApi
         && Boolean(preserved.baseUrl)
         && normalizeBaseUrl(preserved.baseUrl) === normalizeBaseUrl(base);
       if (!sameCustomEndpoint) {
@@ -387,9 +418,9 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
       }
       return {
         ...preserved,
-        provider: customProviderName.trim() || 'custom-vision',
+        provider: effectiveProvider,
         id: trimmedId,
-        api: 'openai-completions',
+        api: effectiveApi,
         baseUrl: base,
         input: ['text', 'image'],
         contextWindow: preserved.contextWindow ?? 128000,
@@ -513,6 +544,9 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
         },
       });
       if (draftSeqRef.current !== reqSeq) return;
+      if (preset.id === 'ollama' && !result?.visionProbed) {
+        throw new Error(t('The image probe was not confirmed.', '未能确认真实图片探测结果。'));
+      }
       const visionNote = result?.visionProbed
         ? t(' (vision image probe verified)', '（已通过真实图片视觉探测）')
         : '';
@@ -524,7 +558,12 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
       });
     } catch (err) {
       if (draftSeqRef.current !== reqSeq) return;
-      setTestResult({ ok: false, seq: reqSeq, secretRevision: null, error: err?.message ?? String(err) });
+      const detail = err?.message ?? String(err);
+      const error = preset.id === 'ollama' && (apiKey.trim() || currentKeySaved)
+        ? t('Check that Ollama is running and a vision model such as qwen2.5vl:7b or gemma3:12b is installed.',
+          '请确认 Ollama 已启动，并已安装支持图片输入的视觉模型，例如 qwen2.5vl:7b 或 gemma3:12b。') + ' ' + detail
+        : detail;
+      setTestResult({ ok: false, seq: reqSeq, secretRevision: null, error });
     } finally {
       setBusy(prev => (prev === 'test' ? '' : prev));
     }
@@ -535,7 +574,8 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
     setBusy('save-model');
     setError('');
     try {
-      if (testResult && testResult.seq === draftSeqRef.current && !testResult.ok) {
+      const currentTest = testResult?.seq === draftSeqRef.current ? testResult : null;
+      if (currentTest && !currentTest.ok) {
         throw new Error(t(
           'The last connection/vision test failed. Please choose a vision-capable model or fix the endpoint and test again.',
           '上次连接/视觉探测未通过，请更换支持图片输入的模型或修正接口配置后再测试保存。',
@@ -552,6 +592,12 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
         throw new Error(hasSavedEnvKey && !targetMatchesSavedCredential
           ? t('The endpoint or provider changed. Please enter the API key for this endpoint.', '接口地址或服务商已变更，请填写新接口对应的 API 密钥。')
           : t('Please enter your API key first.', '请先填写 API 密钥。'));
+      }
+      if (preset.id === 'ollama' && !currentTest) {
+        throw new Error(t(
+          'Use Test connection to verify image input before saving this Ollama model.',
+          '请先点击「测试连接」，确认这个 Ollama 模型支持图片输入后再保存。',
+        ));
       }
 
       // Single backend endpoint checks BOTH config hash/schema and secrets revision (including on blank-key reuse) before touching either file (R05).
@@ -734,7 +780,7 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
             </div>
             <div class="wizard-field">
               <label for="wizard-provider-name">${t('Provider label', '服务商标识')}</label>
-              <input id="wizard-provider-name" type="text" disabled=${step2Locked} value=${customProviderName} onInput=${e => handleCustomProviderInput(e.currentTarget.value)} placeholder="custom-vision" />
+              <input id="wizard-provider-name" type="text" disabled=${step2Locked} value=${customProviderName} onInput=${e => handleCustomProviderInput(e.currentTarget.value)} placeholder=${preset.provider} />
             </div>
           ` : null}
 
@@ -755,6 +801,10 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
               ${currentKeySaved ? html` <${Badge} kind="ok">${t('Saved', '已保存')}<//>` : null}
             </label>
             <input id="wizard-api-key" type="password" autocomplete="off" spellcheck="false" disabled=${step2Locked} value=${apiKey} onInput=${e => handleApiKeyInput(e.currentTarget.value)} placeholder=${currentKeySaved ? t('Leave blank to keep existing key', '留空保持已保存的密钥不变') : preset.keyPlaceholder} />
+            ${preset.id === 'ollama' ? html`<div class="small muted">${t(
+              'Local Ollama needs no real API key by default. Enter a placeholder such as “ollama”, then use Test connection to verify image input before saving.',
+              '本地 Ollama 默认无需真实密钥，填写任意占位符（如 ollama）即可。保存前请点击「测试连接」，用真实图片验证视觉能力。',
+            )}</div>` : null}
             <div class="small muted">
               ${hasSavedEnvKey && !targetMatchesSavedCredential
                 ? t('Endpoint or provider changed — enter the API key for this endpoint (existing key will not be reused).', '接口地址或服务商已变更，请填写新接口的 API 密钥（不会自动复用旧密钥）。')

@@ -1,0 +1,27 @@
+# 1. Create ./docker-data (Linux UID 1000, mode 0700), then run docker compose run --rm qiuyue-daemon init --config /data/config.json (add --lang zh for Chinese).
+# 2. Set webui.host to "0.0.0.0" and model in ./docker-data/config.json, then set the model key and WEBUI_TOKEN in ./docker-data/credentials.json.
+# 3. Run docker compose up -d
+# 4. Open http://127.0.0.1:8848 locally or through ssh -L 8848:127.0.0.1:8848 <server>
+
+services:
+  qiuyue-daemon:
+    build: .
+    command: ["run", "--config", "/data/config.json"]
+    # On Linux, run `install -d -m 0700 -o 1000 -g 1000 ./docker-data` to match the container's node user.
+    volumes: ["./docker-data:/data"]
+    restart: unless-stopped
+    stop_grace_period: 30s
+    healthcheck:
+      test: ["CMD", "node", "dist/cli.js", "status", "--config", "/data/config.json"]
+      interval: 30s
+      start_period: 20s
+
+  qiuyue-webui:
+    build: .
+    command: ["webui", "--config", "/data/config.json"]
+    volumes: ["./docker-data:/data"]
+    # Forward to webui.host "0.0.0.0" inside the container. Keep the host port local and use SSH remotely.
+    ports: ["127.0.0.1:8848:8848"]
+    # Allow configuration repair even while the daemon is unhealthy.
+    depends_on: [qiuyue-daemon]
+    restart: unless-stopped
