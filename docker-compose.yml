@@ -1,10 +1,17 @@
-# 1. Create ./docker-data (Linux UID 1000, mode 0700), then run docker compose run --rm qiuyue-daemon init --config /data/config.json (add --lang zh for Chinese).
-# 2. Set webui.host to "0.0.0.0" and model in ./docker-data/config.json, then set the model key and WEBUI_TOKEN in ./docker-data/credentials.json.
-# 3. Run docker compose up -d
-# 4. Open http://127.0.0.1:8848 locally or through ssh -L 8848:127.0.0.1:8848 <server>
+# 1. Create ./docker-data (Linux UID 1000, mode 0700):
+#      install -d -m 0700 -o 1000 -g 1000 ./docker-data
+# 2. Initialize starter files (add --lang zh for Chinese):
+#      docker compose pull   # optional: pull prebuilt multi-arch image from GHCR (or build locally)
+#      docker compose run --rm qiuyue-daemon init --config /data/config.json
+# 3. Start both services (WebUI listens on 0.0.0.0 inside the container and stays loopback-only on the host):
+#      docker compose up -d
+# 4. Read the one-time access token from `docker compose logs qiuyue-webui` (or set WEBUI_TOKEN in ./docker-data/credentials.json),
+#    open http://127.0.0.1:8848 (or via `ssh -L 8848:127.0.0.1:8848 <server>`), configure your vision model in Models & keys,
+#    then run `docker compose restart qiuyue-daemon`.
 
 services:
   qiuyue-daemon:
+    image: ${QIUYUE_IMAGE:-ghcr.io/dixiatielu/qiuyue:latest}
     build: .
     command: ["run", "--config", "/data/config.json"]
     # On Linux, run `install -d -m 0700 -o 1000 -g 1000 ./docker-data` to match the container's node user.
@@ -17,11 +24,13 @@ services:
       start_period: 20s
 
   qiuyue-webui:
+    image: ${QIUYUE_IMAGE:-ghcr.io/dixiatielu/qiuyue:latest}
     build: .
-    command: ["webui", "--config", "/data/config.json"]
+    # Bind 0.0.0.0 inside the container without editing config.json, while keeping host exposure loopback-only below.
+    command: ["webui", "--config", "/data/config.json", "--host", "0.0.0.0"]
     volumes: ["./docker-data:/data"]
-    # Forward to webui.host "0.0.0.0" inside the container. Keep the host port local and use SSH remotely.
+    # Keep the host port bound to 127.0.0.1 and tunnel over SSH or an authenticated reverse proxy remotely.
     ports: ["127.0.0.1:8848:8848"]
-    # Allow configuration repair even while the daemon is unhealthy.
+    # Allow configuration repair and initial model setup even while the daemon is unhealthy.
     depends_on: [qiuyue-daemon]
     restart: unless-stopped

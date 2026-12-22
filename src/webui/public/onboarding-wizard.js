@@ -58,9 +58,62 @@ const VISION_PRESETS = [
     custom: false,
   },
   {
+    id: 'dashscope',
+    labelEn: 'Alibaba DashScope (Qwen-VL)',
+    labelZh: '阿里云百炼（通义千问 VL）',
+    tagEn: 'Direct CN',
+    tagZh: '国内直连',
+    hintEn: 'No proxy needed in China · qwen-vl-max / qwen-vl-plus',
+    hintZh: '国内免代理直连 · 支持 qwen-vl-max / qwen-vl-plus',
+    provider: 'dashscope-vision',
+    api: 'openai-completions',
+    baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+    defaultModel: 'qwen-vl-max',
+    apiKeyEnv: 'DASHSCOPE_API_KEY',
+    keyPlaceholder: 'sk-...',
+    custom: true,
+    namedCustom: true,
+  },
+  {
+    id: 'zhipu',
+    labelEn: 'Zhipu BigModel (GLM-4V)',
+    labelZh: '智谱开放平台（GLM-4V）',
+    tagEn: 'Direct CN',
+    tagZh: '国内直连',
+    hintEn: 'No proxy needed in China · glm-4v-plus / glm-4v-flash',
+    hintZh: '国内免代理直连 · 支持 glm-4v-plus / glm-4v-flash',
+    provider: 'zhipu-vision',
+    api: 'openai-completions',
+    baseUrl: 'https://open.bigmodel.cn/api/paas/v4',
+    defaultModel: 'glm-4v-plus',
+    apiKeyEnv: 'ZHIPU_API_KEY',
+    keyPlaceholder: 'id.secret',
+    custom: true,
+    namedCustom: true,
+  },
+  {
+    id: 'siliconflow',
+    labelEn: 'SiliconFlow (Qwen-VL)',
+    labelZh: '硅基流动（Qwen-VL 等）',
+    tagEn: 'Direct CN',
+    tagZh: '国内直连',
+    hintEn: 'No proxy needed in China · Qwen2.5-VL & open vision models',
+    hintZh: '国内免代理直连 · 聚合 Qwen2.5-VL 等开源视觉模型',
+    provider: 'siliconflow-vision',
+    api: 'openai-completions',
+    baseUrl: 'https://api.siliconflow.cn/v1',
+    defaultModel: 'Qwen/Qwen2.5-VL-72B-Instruct',
+    apiKeyEnv: 'SILICONFLOW_API_KEY',
+    keyPlaceholder: 'sk-...',
+    custom: true,
+    namedCustom: true,
+  },
+  {
     id: 'ollama',
     labelEn: 'Ollama (Local Vision)',
     labelZh: 'Ollama（本地免费视觉模型）',
+    tagEn: 'Local · Free',
+    tagZh: '本地免费',
     hintEn: 'Run locally with qwen2.5vl / gemma3 — zero API cost, full privacy',
     hintZh: '本地免费运行 qwen2.5vl / gemma3，零接口费用、数据不出本机',
     provider: 'ollama-local',
@@ -70,13 +123,14 @@ const VISION_PRESETS = [
     apiKeyEnv: 'OLLAMA_API_KEY',
     keyPlaceholder: 'ollama',
     custom: true,
+    namedCustom: true,
   },
   {
     id: 'custom',
     labelEn: 'Custom OpenAI-Compatible (Vision)',
-    labelZh: '自定义兼容接口（中转站 / 阿里云 Qwen-VL / 智谱等）',
-    hintEn: 'Any OpenAI-compatible endpoint verified with a real image probe',
-    hintZh: '任意支持图片输入的 OpenAI 兼容接口（测试连接会发送真实图片探测）',
+    labelZh: '自定义兼容接口（视觉模型）',
+    hintEn: 'Any OpenAI-compatible vision endpoint (verified with a real image probe)',
+    hintZh: '中转站或任意支持图片输入的 OpenAI 兼容接口（测试连接会发真实图片探测）',
     provider: 'custom-vision',
     api: 'openai-completions',
     defaultModel: 'qwen-vl-max',
@@ -227,15 +281,21 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
   const hydrateDraftFromModel = m => {
     if (!m || typeof m !== 'object') return;
     const savedEnv = typeof m.apiKeyEnv === 'string' && m.apiKeyEnv.trim() ? m.apiKeyEnv.trim() : '';
+    const normalizedBase = normalizeBaseUrl(m.baseUrl);
     const localOllama = m.provider === 'ollama-local'
-      && /^https?:\/\/(?:127\.0\.0\.1|localhost):11434(?:\/|$)/.test(normalizeBaseUrl(m.baseUrl));
-    if (localOllama || (m.api && m.baseUrl)) {
-      const matched = VISION_PRESETS.find(item => item.id === (localOllama ? 'ollama' : 'custom'));
+      && /^https?:\/\/(?:127\.0\.0\.1|localhost):11434(?:\/|$)/.test(normalizedBase);
+    const namedCustom = localOllama
+      ? VISION_PRESETS.find(item => item.id === 'ollama')
+      : VISION_PRESETS.find(item => item.namedCustom && item.id !== 'ollama'
+        && item.provider === m.provider
+        && normalizeBaseUrl(item.baseUrl) === normalizedBase);
+    if (namedCustom || (m.api && m.baseUrl)) {
+      const matched = namedCustom ?? VISION_PRESETS.find(item => item.id === 'custom');
       setPresetId(matched.id);
       setBuiltinBaseUrl('');
       setCustomBaseUrl(String(m.baseUrl));
       setCustomProviderName(String(m.provider || matched.provider));
-      setActiveApiKeyEnv(localOllama ? matched.apiKeyEnv : savedEnv || matched.apiKeyEnv);
+      setActiveApiKeyEnv(namedCustom ? matched.apiKeyEnv : savedEnv || matched.apiKeyEnv);
       setModelId(m.id && !String(m.id).startsWith('REPLACE_WITH_') ? String(m.id) : matched.defaultModel);
     } else {
       const matched = VISION_PRESETS.find(item => !item.custom && item.provider === m.provider);
@@ -559,10 +619,14 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
     } catch (err) {
       if (draftSeqRef.current !== reqSeq) return;
       const detail = err?.message ?? String(err);
+      const looksLikeNoVision = /image|vision|multimodal|不支持.*图|图片输入|image_url/i.test(detail);
       const error = preset.id === 'ollama' && (apiKey.trim() || currentKeySaved)
         ? t('Check that Ollama is running and a vision model such as qwen2.5vl:7b or gemma3:12b is installed.',
           '请确认 Ollama 已启动，并已安装支持图片输入的视觉模型，例如 qwen2.5vl:7b 或 gemma3:12b。') + ' ' + detail
-        : detail;
+        : preset.custom && looksLikeNoVision
+          ? t('This model appears to be text-only. Qiuyue OS requires a vision-capable model (for example qwen-vl-max, glm-4v-plus, or Qwen/Qwen2.5-VL-72B-Instruct).',
+            '该模型似乎仅支持纯文本输入。秋月 OS 主模型需要支持看图（例如 qwen-vl-max、glm-4v-plus 或 Qwen/Qwen2.5-VL-72B-Instruct）。') + ' ' + detail
+          : detail;
       setTestResult({ ok: false, seq: reqSeq, secretRevision: null, error });
     } finally {
       setBusy(prev => (prev === 'test' ? '' : prev));
@@ -754,6 +818,12 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
       ${step === 2 ? html`<div class="wizard-body">
         <h1>${t('Connect a vision-capable model', '连接支持视觉的模型')}</h1>
         <p class="muted">${t('Qiuyue OS requires a model that supports image input so your digital life can see photos, stickers, and its own drawings.', '秋月 OS 需要支持图片输入的模型，这样数字生命才能看懂照片、表情包和自己画的画。')}</p>
+        <p class="note info small" style="margin:0 0 14px">
+          ${t(
+            'Text-only models (such as deepseek-chat) cannot be used as the main model. In mainland China without a proxy, pick Alibaba DashScope, Zhipu BigModel, SiliconFlow, or local Ollama.',
+            '提示：纯文本模型（如 deepseek-chat）暂不能作为主模型。国内免代理可直接选择阿里云百炼、智谱开放平台、硅基流动，或用 Ollama 本地免费运行视觉模型。',
+          )}
+        </p>
 
         ${step2WaitingForSnapshots ? html`
           <p class=${`note small ${snapshotLoadError ? 'error' : 'info'}`} style="margin:0 0 12px">
@@ -766,7 +836,10 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
         <div class="preset-grid">
           ${VISION_PRESETS.map(item => html`
             <button key=${item.id} type="button" disabled=${step2Locked} class=${`preset-tile ${presetId === item.id ? 'is-selected' : ''}`} onClick=${() => handleSelectPreset(item.id)}>
-              <strong>${t(item.labelEn, item.labelZh)}</strong>
+              <div class="preset-tile-head">
+                <strong>${t(item.labelEn, item.labelZh)}</strong>
+                ${item.tagEn ? html`<span class="preset-tag">${t(item.tagEn, item.tagZh)}</span>` : null}
+              </div>
               <span class="small muted">${t(item.hintEn, item.hintZh)}</span>
             </button>
           `)}

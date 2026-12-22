@@ -275,3 +275,80 @@ test('only the saved Ollama provider on the local Ollama port selects the Ollama
     });
   }
 });
+
+test('domestic direct-connect vision presets use isolated credentials, hydrate strictly, and warn clearly on text-only models', async () => {
+  const domesticCases = [
+    {
+      label: 'Alibaba DashScope (Qwen-VL)',
+      provider: 'dashscope-vision',
+      baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+      modelId: 'qwen-vl-max',
+      apiKeyEnv: 'DASHSCOPE_API_KEY',
+    },
+    {
+      label: 'Zhipu BigModel (GLM-4V)',
+      provider: 'zhipu-vision',
+      baseUrl: 'https://open.bigmodel.cn/api/paas/v4',
+      modelId: 'glm-4v-plus',
+      apiKeyEnv: 'ZHIPU_API_KEY',
+    },
+    {
+      label: 'SiliconFlow (Qwen-VL)',
+      provider: 'siliconflow-vision',
+      baseUrl: 'https://api.siliconflow.cn/v1',
+      modelId: 'Qwen/Qwen2.5-VL-72B-Instruct',
+      apiKeyEnv: 'SILICONFLOW_API_KEY',
+    },
+  ] as const;
+
+  await withWizard(true, async ({ root, click }) => {
+    const forward = globalThis.fetch;
+    globalThis.fetch = async (input, init) => {
+      if (input !== '/api/test/model') return forward(input, init);
+      return Response.json({ error: 'Model does not support image_url inputs' }, { status: 400 });
+    };
+    assert.match(root.textContent!, /Text-only models/);
+    for (const item of domesticCases) {
+      await click(item.label);
+      assert.equal(root.querySelector<HTMLInputElement>('#wizard-api-key')!.value, '');
+      assert.equal(root.querySelector<HTMLInputElement>('#wizard-provider-name')!.value, item.provider);
+      assert.equal(root.querySelector<HTMLInputElement>('#wizard-base-url')!.value, item.baseUrl);
+      assert.equal(root.querySelector<HTMLInputElement>('#wizard-model-id')!.value, item.modelId);
+      assert.ok(root.textContent!.includes(item.apiKeyEnv));
+      await fill('#wizard-api-key', 'domestic-test-key');
+    }
+    await click('Test connection');
+    await until(() => !!root.querySelector('.error'));
+    assert.match(root.querySelector('.error')!.textContent!, /text-only.*vision-capable/i);
+  });
+
+  // Strict hydration: named domestic presets match only exact provider + baseUrl, and never inherit another preset's apiKeyEnv.
+  for (const item of domesticCases) {
+    await withWizard({
+      provider: item.provider,
+      api: 'openai-completions',
+      baseUrl: item.baseUrl,
+      id: item.modelId,
+      apiKeyEnv: 'OPENAI_API_KEY',
+      input: ['text', 'image'],
+      contextWindow: 128000,
+      maxTokens: 8192,
+    }, async ({ root }) => {
+      assert.equal(root.querySelector('.preset-tile.is-selected strong')?.textContent, item.label);
+      assert.ok(root.textContent!.includes(item.apiKeyEnv));
+      assert.doesNotMatch(root.textContent!, /OPENAI_API_KEY/);
+    });
+    await withWizard({
+      provider: 'custom-vision',
+      api: 'openai-completions',
+      baseUrl: item.baseUrl,
+      id: item.modelId,
+      apiKeyEnv: 'CUSTOM_VISION_API_KEY',
+      input: ['text', 'image'],
+      contextWindow: 128000,
+      maxTokens: 8192,
+    }, async ({ root }) => {
+      assert.match(root.querySelector('.preset-tile.is-selected strong')!.textContent!, /Custom OpenAI-Compatible/);
+    });
+  }
+});

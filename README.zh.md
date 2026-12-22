@@ -100,21 +100,19 @@
 
 前往 **[GitHub Releases](https://github.com/dixiatielu/Qiuyue/releases)** 下载 Windows、macOS 或 Linux 安装包或便携版。两者均内置 Node.js 24，关闭窗口后会常驻系统托盘，并预置 11 个可离线安装的官方应用包。
 
-跟随[首次启动的 3 步向导](docs/desktop.zh.md)为数字生命取名、连接视觉模型，再唤醒它并打开本地对话。向导内置 Gemini、OpenAI、Claude、OpenRouter 与本地 Ollama 视觉预设。
+跟随[首次启动的 3 步向导](docs/desktop.zh.md)为数字生命取名、连接视觉模型，再唤醒它并打开本地对话。向导内置 Gemini、OpenAI、Claude、OpenRouter、国内免代理直连预设（阿里云百炼、智谱开放平台、硅基流动）与本地 Ollama 视觉预设。
 
 ### 2. Docker Compose（服务器、VPS 或 NAS 全天候运行）
 
-按 [`docker-compose.yml`](docker-compose.yml) 中的说明，在仓库根目录创建 `./docker-data`（Linux 下属主 UID 为 `1000`，权限为 `0700`），再初始化。
+按 [`docker-compose.yml`](docker-compose.yml) 中的说明创建 `./docker-data`（Linux 下属主 UID 为 `1000`，权限为 `0700`），拉取预构建多架构 GHCR 镜像（或本地构建）、初始化并启动：
 
 ```bash
-docker compose run --rm qiuyue-daemon init --config /data/config.json
-```
-
-在 `docker-data/config.json` 中配置视觉模型，将容器内的 `webui.host` 设为 `0.0.0.0`。在 `docker-data/credentials.json` 中填写模型密钥和 `WEBUI_TOKEN`。Compose 仅在宿主机的 `127.0.0.1:8848` 上发布 WebUI。
-
-```bash
+docker compose pull
+docker compose run --rm qiuyue-daemon init --lang zh --config /data/config.json
 docker compose up -d
 ```
+
+Compose 会自动在容器内监听 WebUI（`--host 0.0.0.0`），同时在宿主机严格仅绑定 `127.0.0.1:8848`，无需手改 `webui.host`。通过 `docker compose logs qiuyue-webui` 获取临时登录令牌（或在 `docker-data/credentials.json` 中预设 `WEBUI_TOKEN`），打开 `http://127.0.0.1:8848` 在**模型与凭据**中配置视觉模型后，执行 `docker compose restart qiuyue-daemon` 即可。
 
 ### 3. 源码部署（命令行与开发）
 
@@ -157,7 +155,8 @@ docker compose up -d
 - [应用与账号](docs/apps.zh.md) — 应用包、权限、App SDK v3 与迁移。
 - [外部线上生活](docs/online-life.zh.md) — RSS、YouTube、B 站、小红书、音乐、语音合成与网页工具。
 - [开源社交评测基准（Benchmark）](docs/benchmark.zh.md) — 评测模型如何参与群聊、处理记忆。
-- [贡献指南](CONTRIBUTING.md) — Issue、PR 与本地检查，欢迎使用中文或英文。
+- [路线图（Roadmap）](ROADMAP.md) · [更新日志（Changelog）](CHANGELOG.md) · [安全策略（Security）](SECURITY.md) — 项目规划、版本记录与安全边界。
+- [贡献指南](CONTRIBUTING.md) · [GitHub 社区讨论（Discussions）](https://github.com/dixiatielu/Qiuyue/discussions) — Issue、PR、角色与编年史展示及问答，欢迎使用中文或英文。
 
 ## 思路参考与感谢
 

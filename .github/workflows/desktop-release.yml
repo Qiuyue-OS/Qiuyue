@@ -182,16 +182,33 @@ jobs:
           cat <<'EOF' > release-notes.md
           ## Qiuyue OS Desktop Client & Portable Bundles / 秋月 OS 桌面客户端与便携一键包
 
+          A local-first **Digital Life Operating System** — one Agent with a single cross-platform attention stream, evidence-backed long-term memory, Thought X-Ray, Life Chronicle, and 11 bundled zero-dependency official Apps.
+
+          本地优先的**数字生命操作系统**——跨平台单一注意力流、外部证据长期记忆、思考透视窗（Thought X-Ray）、她的一天编年史，以及内置 11 个零依赖官方应用包。
+
+          See [`CHANGELOG.md`](https://github.com/dixiatielu/Qiuyue/blob/main/CHANGELOG.md) for the full list of changes.
+
           ### Download / 下载选择
-          - **Windows (x64)**: `QiuyueOS-*-win-x64-setup.exe` (installer / 安装包) or `QiuyueOS-*-win-x64-portable.zip` (portable / 免安装便携版)
-          - **macOS (Apple Silicon / Intel)**: `QiuyueOS-*-macos-*.dmg` or `QiuyueOS-*-macos-*-portable.tar.gz`
-          - **Linux (x64)**: `QiuyueOS-*-linux-x64.AppImage`, `QiuyueOS-*-linux-x64.deb`, or `QiuyueOS-*-linux-x64-portable.tar.gz`
+          | Platform / 平台 | Installer / 标准安装包（推荐） | Portable / 免安装便携版 |
+          | --- | --- | --- |
+          | **Windows (x64)** | `QiuyueOS-*-win-x64-setup.exe` | `QiuyueOS-*-win-x64-portable.zip` |
+          | **macOS (Apple Silicon)** | `QiuyueOS-*-macos-arm64.dmg` | `QiuyueOS-*-macos-arm64-portable.tar.gz` |
+          | **macOS (Intel)** | `QiuyueOS-*-macos-x64.dmg` | `QiuyueOS-*-macos-x64-portable.tar.gz` |
+          | **Linux (x64)** | `QiuyueOS-*-linux-x64.AppImage` / `.deb` | `QiuyueOS-*-linux-x64-portable.tar.gz` |
 
-          ### First-Launch Security Prompt (Unsigned Preview) / 首次运行系统安全提示说明
-          - **Windows SmartScreen**: Click **More info / 更多信息** → **Run anyway / 仍要运行**.
-          - **macOS Gatekeeper**: Right-click `Qiuyue OS.app` → **Open** (or remove quarantine via `xattr -dr com.apple.quarantine "/Applications/Qiuyue OS.app"`).
+          - **Docker (multi-arch `amd64`/`arm64`)**: `ghcr.io/dixiatielu/qiuyue:latest` (via `docker compose pull && docker compose up -d`).
+          - **Checksum verification / 完整性校验**: Verify downloaded files against `SHA256SUMS.txt`.
 
-          See [`docs/desktop.zh.md`](docs/desktop.zh.md) / [`docs/desktop.md`](docs/desktop.md) for the full quick-start guide.
+          ### First-Launch Security Prompt (Unsigned Build) / 首次运行系统安全提示说明
+          - **Windows (SmartScreen)**: Click **More info / 更多信息** → **Run anyway / 仍要运行**.
+          - **macOS (Gatekeeper, including macOS 15 Sequoia+)**: Try opening once, then go to **System Settings → Privacy & Security → Open Anyway**（**系统设置 → 隐私与安全性 → 仍要打开**）, or run once in Terminal:
+            ```bash
+            xattr -dr com.apple.quarantine "/Applications/Qiuyue OS.app"
+            ```
+
+          ### Links / 相关文档
+          - [Desktop Guide (EN)](https://github.com/dixiatielu/Qiuyue/blob/main/docs/desktop.md) · [桌面客户端指南（中文）](https://github.com/dixiatielu/Qiuyue/blob/main/docs/desktop.zh.md)
+          - [Social Benchmark](https://github.com/dixiatielu/Qiuyue/blob/main/docs/benchmark.md) · [Roadmap](https://github.com/dixiatielu/Qiuyue/blob/main/ROADMAP.md) · [GitHub Discussions](https://github.com/dixiatielu/Qiuyue/discussions)
           EOF
 
           if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]]; then

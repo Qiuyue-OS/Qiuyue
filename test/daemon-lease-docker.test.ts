@@ -420,6 +420,13 @@ test('the Compose healthcheck fails without a socket or a ready daemon and never
   } finally { store.close(); }
 });
 
+test('the Compose file uses prebuilt GHCR images and binds WebUI inside the container while keeping host loopback-only', () => {
+  const compose = readFileSync(new URL('../docker-compose.yml', import.meta.url), 'utf8');
+  assert.match(compose, /image:\s*\$\{QIUYUE_IMAGE:-ghcr\.io\/dixiatielu\/qiuyue:latest\}/);
+  assert.match(compose, /command:\s*\["webui",\s*"--config",\s*"\/data\/config\.json",\s*"--host",\s*"0\.0\.0\.0"\]/);
+  assert.match(compose, /ports:\s*\["127\.0\.0\.1:8848:8848"\]/);
+});
+
 test('the CLI documents --online and accepts it only for status', async t => {
   const { configPath } = installation(t);
   let help = '';

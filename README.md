@@ -100,21 +100,19 @@ Finish the [three-step desktop setup](#quick-start) to open **Local Chat** (`loc
 
 Download the installer or portable bundle for Windows, macOS, or Linux from **[GitHub Releases](https://github.com/dixiatielu/Qiuyue/releases)**. Both include Node.js 24, keep running in the system tray when you close the window, and bundle 11 official App packages for offline installation.
 
-In the [three-step wizard](docs/desktop.md), name your Agent, connect a vision model, then wake the Agent and open Local Chat. Choose a Gemini, OpenAI, Claude, OpenRouter, or local Ollama vision preset.
+In the [three-step wizard](docs/desktop.md), name your Agent, connect a vision model, then wake the Agent and open Local Chat. Built-in presets cover Gemini, OpenAI, Claude, OpenRouter, direct mainland China endpoints (Alibaba DashScope, Zhipu BigModel, SiliconFlow), and local Ollama vision models.
 
 ### 2. Docker Compose (24/7 on a server, VPS, or NAS)
 
-In the repository root, create `./docker-data` as described in [`docker-compose.yml`](docker-compose.yml) (Linux UID `1000`, mode `0700`), then initialize it.
+Create `./docker-data` as described in [`docker-compose.yml`](docker-compose.yml) (Linux UID `1000`, mode `0700`), pull the prebuilt multi-arch GHCR image (or build locally), initialize, and start:
 
 ```bash
+docker compose pull
 docker compose run --rm qiuyue-daemon init --config /data/config.json
-```
-
-In `docker-data/config.json`, configure a vision model and set `webui.host` to `0.0.0.0` inside the container. Set the model key and `WEBUI_TOKEN` in `docker-data/credentials.json`. Compose publishes the WebUI only on `127.0.0.1:8848` on the host.
-
-```bash
 docker compose up -d
 ```
+
+Compose automatically binds the WebUI inside the container (`--host 0.0.0.0`) while publishing it strictly on `127.0.0.1:8848` on the host. Check `docker compose logs qiuyue-webui` for the one-time login token (or set `WEBUI_TOKEN` in `docker-data/credentials.json`), open `http://127.0.0.1:8848` to configure your vision model in **Models & keys**, then run `docker compose restart qiuyue-daemon`.
 
 ### 3. From source (CLI and development)
 
@@ -157,7 +155,8 @@ Use the Node.js version in [`.nvmrc`](.nvmrc) and a model that supports image in
 - [Apps & accounts](docs/apps.md) — packages, permissions, App SDK v3, and migration.
 - [Online life](docs/online-life.md) — RSS, YouTube, Bilibili, Xiaohongshu, music, speech synthesis, and web tools.
 - [Social Benchmark](docs/benchmark.md) — evaluate how models handle group conversations and memory.
-- [Contributing](CONTRIBUTING.md) — issues, pull requests, and local checks. English and Chinese are welcome.
+- [Roadmap](ROADMAP.md) · [Changelog](CHANGELOG.md) · [Security Policy](SECURITY.md) — project direction, release notes, and security boundaries.
+- [Contributing](CONTRIBUTING.md) · [GitHub Discussions](https://github.com/dixiatielu/Qiuyue/discussions) — issues, pull requests, showcase, and Q&A. English and Chinese are welcome.
 
 ## Acknowledgments
 

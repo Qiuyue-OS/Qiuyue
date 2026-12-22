@@ -1,1 +1,8 @@
 blank_issues_enabled: true
+contact_links:
+  - name: GitHub Discussions (Q&A, Showcase & Benchmark Scores)
+    url: https://github.com/dixiatielu/Qiuyue/discussions
+    about: Ask usage questions, share personas or Life Chronicles, post Social Benchmark scores, and discuss App SDK ideas.
+  - name: Security Policy
+    url: https://github.com/dixiatielu/Qiuyue/blob/main/SECURITY.md
+    about: Read how to report security vulnerabilities privately instead of opening a public issue.

@@ -17,18 +17,29 @@ Download the latest release from [GitHub Releases](https://github.com/dixiatielu
 
 ## First-Launch Security Prompts (Unsigned Preview)
 
-Unsigned open-source preview builds trigger standard OS verification prompts on first launch:
+Unsigned open-source builds trigger standard OS verification prompts on first launch:
 
-- **Windows (SmartScreen):** Click **More info** → **Run anyway**.
-- **macOS (Gatekeeper):** Right-click `Qiuyue OS.app` → **Open**, or run once:
-  ```bash
-  xattr -dr com.apple.quarantine "/Applications/Qiuyue OS.app"
-  ```
+- **Windows (Microsoft Defender SmartScreen):**
+  1. When "Windows protected your PC" appears, click **More info**.
+  2. Click **Run anyway** to proceed with installation or launch.
+- **macOS (Gatekeeper, including macOS 15 Sequoia+):**
+  1. Attempt to open `Qiuyue OS.app` once, then dismiss the warning.
+  2. Open **System Settings → Privacy & Security**, scroll down to the `Qiuyue OS` notice, and click **Open Anyway** (on older macOS releases, you can also right-click `Qiuyue OS.app` → **Open**).
+  3. Or clear the quarantine attribute once in Terminal:
+     ```bash
+     xattr -dr com.apple.quarantine "/Applications/Qiuyue OS.app"
+     ```
+- **Verify download integrity (recommended):** Every official release includes `SHA256SUMS.txt`:
+  - Linux: `sha256sum -c SHA256SUMS.txt --ignore-missing`
+  - macOS: `shasum -a 256 -c SHA256SUMS.txt --ignore-missing`
+  - Windows PowerShell: `Get-FileHash .\QiuyueOS-*.exe -Algorithm SHA256`
 
 ## Three-Step First Run
 
 1. **Language & Resident Identity:** Pick English or Chinese and name your digital life. Starter `config.json`, `persona.md`, `credentials.json`, and `local-chat` are prepared automatically.
-2. **Vision-Capable Model & Key:** Choose an image-capable model (Google Gemini, OpenAI, Anthropic Claude, OpenRouter, local Ollama, or a custom OpenAI-compatible vision endpoint), enter your API key, and click **Test connection**.
+2. **Vision-Capable Model & Key:** Choose an image-capable model and click **Test connection** (text-only models such as `deepseek-chat` cannot be used as the main model):
+   - **Global & local presets:** Google Gemini, OpenAI, Anthropic Claude, OpenRouter, local Ollama (`qwen2.5vl:7b` / `gemma3:12b`, zero API cost), or any custom OpenAI-compatible vision endpoint.
+   - **Direct mainland China presets (no proxy needed):** Alibaba DashScope (`qwen-vl-max`), Zhipu BigModel (`glm-4v-plus`), and SiliconFlow (`Qwen2.5-VL`).
    - **System proxy:** The desktop app automatically inherits OS system proxies (such as Clash/v2rayN) while bypassing loopback (`127.0.0.1`, `localhost`). You can switch between Follow System, Manual Proxy, and Direct in onboarding or **Configuration**.
    - New management requests use the new proxy immediately. The desktop client waits up to 15 minutes for its running daemon to become idle before restarting it. You can cancel the wait in **Overview**. A stopped daemon stays stopped. If the wait expires or you cancel it, the daemon picks up the proxy on its next start.
 3. **Wake Up & Chat:** Click **Wake up & start chatting** to start the managed background runtime and open Local Chat immediately.
