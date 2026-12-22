@@ -19,7 +19,7 @@ import {
   OpenAICompletionsCompatSchema,
   OpenAIResponsesCompatSchema,
 } from '@earendil-works/pi-ai/providers/compat-schema';
-import { Type, type TObject } from 'typebox';
+import { Type, type TSchema } from 'typebox';
 import { Check } from 'typebox/value';
 import { GEMINI_INTERACTIONS } from './gemini-interactions.js';
 import { INPUT_MODALITIES, MEDIA_MODALITIES, type InputModality, type MediaCarriage, type MediaModality } from './media.js';
@@ -104,10 +104,12 @@ export interface ModelUseSummary {
   addsToolsInPlace: boolean;
 }
 
-function compatSchemaForApi(api: string): TObject {
-  if (Object.hasOwn(customApiCompatSchemas, api)) return customApiCompatSchemas[api as CustomApi] as TObject;
-  if (Object.hasOwn(CompatSchemasByApi, api)) return CompatSchemasByApi[api as keyof typeof CompatSchemasByApi] as TObject;
-  return emptyCompatSchema;
+type CompatObjectSchema = TSchema & { properties: Record<string, unknown> };
+
+function compatSchemaForApi(api: string): CompatObjectSchema {
+  if (Object.hasOwn(customApiCompatSchemas, api)) return customApiCompatSchemas[api as CustomApi] as unknown as CompatObjectSchema;
+  if (Object.hasOwn(CompatSchemasByApi, api)) return CompatSchemasByApi[api as keyof typeof CompatSchemasByApi] as unknown as CompatObjectSchema;
+  return emptyCompatSchema as unknown as CompatObjectSchema;
 }
 
 /** Valid compat property names for a given API protocol. */

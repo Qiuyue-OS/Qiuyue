@@ -82,7 +82,7 @@ test('custom gateway models inherit model-intrinsic catalog metadata without lea
   assert.equal(deepseek.inheritedFrom, 'deepseek/deepseek-flash');
   assert.equal((deepseek.model.compat as any)?.thinkingFormat, 'deepseek');
   assert.equal((deepseek.model.compat as any)?.requiresReasoningContentOnAssistantMessages, true);
-  assert.equal((deepseek.model.compat as any)?.supportsDeveloperRole, false);
+  assert.equal((deepseek.model.compat as any)?.supportsStore, false);
   assert.equal((deepseek.model.compat as any)?.maxTokensField, 'max_tokens');
   assert.equal((deepseek.model.compat as any)?.supportsStrictMode, undefined);
   assert.deepEqual(deepseek.supportedThinkingLevels, ['off', 'low', 'high', 'max']);
@@ -850,7 +850,7 @@ test('probeModel diagnoses OpenAI-completions compat flags, strict schemas, cons
       ...baseCustom,
       id: 'picky-gateway-model',
       reasoning: true,
-      compat: { supportsStrictMode: true },
+      compat: { supportsStrictMode: true, supportsDeveloperRole: true },
       baseUrl: `http://127.0.0.1:${port}/v1`,
     }, { credential: () => 'probe-key' });
 

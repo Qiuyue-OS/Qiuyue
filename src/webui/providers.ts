@@ -182,7 +182,7 @@ const PREFERRED_DEFAULT_MODELS: Record<string, readonly string[]> = {
   deepseek: ['deepseek-flash'],
   'moonshotai-cn': ['kimi-k2.6', 'kimi-k3'],
   'qwen-token-plan-cn': ['qwen3.7-plus', 'qwen3.6-flash', 'deepseek-v4.1-flash'],
-  'zai-coding-cn': ['glm-4.6v', 'glm-5.3-flash'],
+  'zai-coding-cn': ['glm-5.4', 'glm-5.3-flash'],
   'minimax-cn': ['MiniMax-M3.1-Flash', 'MiniMax-M3'],
 };
 
@@ -197,7 +197,7 @@ function isConcreteHttpUrl(url: unknown): url is string {
 }
 
 function isDirectCnProvider(id: string, baseUrl?: string): boolean {
-  if (id.endsWith('-cn') || id === 'deepseek' || id === 'kimi-coding' || id === 'xiaomi') return true;
+  if (id.endsWith('-cn') || id === 'deepseek' || id === 'kimi-coding' || id === 'xiaomi' || id === 'ant-ling') return true;
   if (!baseUrl) return false;
   try {
     const host = new URL(baseUrl).hostname.toLowerCase();

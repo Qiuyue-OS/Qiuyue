@@ -206,7 +206,7 @@ export class Timeline implements Component {
     const active = new Set(items.map(item => item.id));
     for (const id of this.markdown.keys()) if (!active.has(id)) this.markdown.delete(id);
     for (const id of this.cache.keys()) if (!active.has(id)) this.cache.delete(id);
-    const append = (id: string, rendered: string[]) => {
+    const append = (id: string, rendered: readonly string[]) => {
       const start = lines.length; lines.push(...rendered.map(line => truncateToWidth(line, width)));
       for (let row = start; row < lines.length; row++) this.rows.set(row, id);
     };

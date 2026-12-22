@@ -337,11 +337,11 @@ test('wizard loads dynamic pi-ai vision providers, supports extra catalog provid
   // Saved built-in Pi providers outside the featured grid hydrate into the dynamic "More built-in Pi providers" selector.
   await withWizard({
     provider: 'zai-coding-cn',
-    id: 'glm-4.6v',
+    id: 'glm-5.4',
     apiKeyEnv: 'ZAI_CODING_CN_API_KEY',
   }, async ({ root }) => {
     await until(() => root.querySelector<HTMLSelectElement>('#wizard-more-provider')?.value === 'zai-coding-cn');
+    await until(() => root.querySelector<HTMLSelectElement>('#wizard-model-id')?.value === 'glm-5.4');
     assert.ok(root.textContent!.includes('ZAI_CODING_CN_API_KEY'));
-    assert.equal(root.querySelector<HTMLSelectElement>('#wizard-model-id')?.value, 'glm-4.6v');
   });
 });
