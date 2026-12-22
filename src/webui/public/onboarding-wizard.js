@@ -382,9 +382,10 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
       return;
     }
     let cancelled = false;
+    const reqSeq = draftSeqRef.current;
     api(`/api/catalog?provider=${encodeURIComponent(preset.provider)}`)
       .then(data => {
-        if (cancelled) return;
+        if (cancelled || draftSeqRef.current !== reqSeq) return;
         const visionOnly = (data?.models ?? []).filter(item => Array.isArray(item.input) && item.input.includes('image'));
         setCatalogModels(visionOnly);
         if (visionOnly.length > 0 && !visionOnly.some(item => item.id === modelId)) {
@@ -395,7 +396,7 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
         }
       })
       .catch(() => {
-        if (!cancelled) setCatalogModels([]);
+        if (!cancelled && draftSeqRef.current === reqSeq) setCatalogModels([]);
       });
     return () => { cancelled = true; };
   }, [preset.id]);
