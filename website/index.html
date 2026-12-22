@@ -755,25 +755,40 @@
                 </li>
               </ol>
             </div>
+            <details class="launch-guide" open>
+              <summary data-i18n="launchTitle">首次打开未签名版本时，Windows 或 macOS 提示无法验证开发者？</summary>
+              <p class="qs-note" data-i18n-html="launchCheck">仅当你信任来自官方 Release 的文件，且已核对 <code>SHA256SUMS.txt</code> 时才继续。若提示文件损坏或含恶意软件，请停止安装。</p>
+              <div class="launch-panels">
+                <figure>
+                  <img src="assets/first-launch.svg" alt="" loading="lazy" />
+                  <figcaption data-i18n="launchWindows">Windows 提示“已保护你的电脑”时，点“更多信息”，再点“仍要运行”。</figcaption>
+                </figure>
+                <figure>
+                  <img src="assets/first-launch.svg" alt="" loading="lazy" />
+                  <figcaption data-i18n="launchMac">macOS 先尝试打开一次并关闭提示，再到“系统设置 → 隐私与安全性”中找到 Qiuyue OS，点“仍要打开”并确认。</figcaption>
+                </figure>
+              </div>
+            </details>
           </div>
 
           <!-- Panel 2: Docker -->
           <div class="qs-panel" data-qs-panel="docker" hidden>
-            <p class="qs-intro" data-i18n="dockerIntro">
-              适合在服务器、VPS 或 NAS 上全天候运行。预构建多架构 GHCR 镜像（linux/amd64、linux/arm64），WebUI 在宿主机严格仅绑定 127.0.0.1:8848。
+            <p class="qs-intro">
+              <a class="text-link" href="docker-compose.yml" download data-i18n="dockerDownload">下载 docker-compose.yml</a>
+              <span data-i18n="dockerIntro">并放进服务器或 NAS 的空目录。在该目录运行以下命令，Compose 会拉取 GHCR 镜像（amd64 / arm64），自动创建 docker-data 并初始化配置。</span>
             </p>
             <div class="code-block">
               <div class="code-block-head">
                 <span>bash · docker-compose.yml</span>
                 <button type="button" class="copy-btn" id="copy-docker" data-copy-target="code-docker" data-i18n="copy">复制</button>
               </div>
-              <pre><code id="code-docker">docker compose pull
-docker compose run --rm qiuyue-daemon init --lang zh --config /data/config.json
-docker compose up -d</code></pre>
+              <pre><code id="code-docker">QIUYUE_LANG=zh docker compose up -d qiuyue-webui
+docker compose logs -f qiuyue-webui</code></pre>
             </div>
-            <p class="qs-note" data-i18n-html="dockerNote">
-              通过 <code>docker compose logs qiuyue-webui</code> 获取一次性登录令牌，访问 <code>http://127.0.0.1:8848</code> 在<strong>模型与凭据</strong>中配置视觉模型后，执行 <code>docker compose restart qiuyue-daemon</code> 即可。
-            </p>
+            <ol class="qs-note">
+              <li data-i18n-html="dockerToken">复制日志中的本次启动令牌，按 <code>Ctrl+C</code> 退出日志。管理页只监听宿主机本地端口。远程部署时，在自己的电脑上运行 <code>ssh -N -L 8848:127.0.0.1:8848 user@server</code>，替换用户名和主机名并保持连接。</li>
+              <li data-i18n-html="dockerNote">打开 <code>http://127.0.0.1:8848</code>，用令牌登录。在<strong>模型与凭据</strong>中保存视觉模型和密钥，再回到服务器的部署目录运行 <code>docker compose up -d</code> 启动守护进程。</li>
+            </ol>
           </div>
 
           <!-- Panel 3: Source -->

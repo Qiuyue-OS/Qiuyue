@@ -6,6 +6,7 @@ config.json
 persona.md
 system-prompt.md
 data/
+docker-data/
 *.sqlite*
 *.sock
 coverage/

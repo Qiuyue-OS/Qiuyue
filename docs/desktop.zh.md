@@ -15,24 +15,22 @@
 
 > 使用便携版压缩包时，请先**完整解压到普通文件夹**再双击启动，不要在压缩软件预览窗口内直接打开。
 
-## 首次打开的系统安全提示（预览版未签名说明）
+## 首次打开未签名版本
 
-当前开源版本尚未配置商业代码签名证书，首次安装或打开时操作系统会弹出常规安全确认，可按以下方式放行：
+仅当你信任来自[官方 Release](https://github.com/dixiatielu/Qiuyue/releases) 的文件，且已核对 `SHA256SUMS.txt` 时才继续。若校验不符，或系统提示文件损坏、含恶意软件，请停止安装。
 
-- **Windows（Microsoft Defender SmartScreen）**：
-  1. 弹出蓝色「Windows 已保护你的电脑」提示时，点击左侧的 **更多信息（More info）**。
-  2. 点击下方出现的 **仍要运行（Run anyway）** 即可正常安装或启动。
-- **macOS（Gatekeeper，含 macOS 15 Sequoia 及以上）**：
-  1. 双击打开若提示「无法验证开发者」或「已损坏」，先点击 **完成 / 好** 关闭弹窗。
-  2. 打开 **系统设置 → 隐私与安全性**，向下滚动到安全提示处点击 **仍要打开（Open Anyway）** 并输入密码确认（较早版本 macOS 也可直接在访达右键 `Qiuyue OS.app` → **打开**）。
-  3. 或在终端执行一条命令移除隔离属性：
-     ```bash
-     xattr -dr com.apple.quarantine "/Applications/Qiuyue OS.app"
-     ```
-- **校验下载完整性（推荐）**：每个正式 Release 都附带 `SHA256SUMS.txt`，可在终端核对哈希值：
-  - Linux：`sha256sum -c SHA256SUMS.txt --ignore-missing`
-  - macOS：`shasum -a 256 -c SHA256SUMS.txt --ignore-missing`
-  - Windows PowerShell：`Get-FileHash .\QiuyueOS-*.exe -Algorithm SHA256`
+在下载目录运行对应命令，检查输出的 SHA-256 值是否与同一版本 `SHA256SUMS.txt` 中相同文件名对应的值一致。
+
+| 平台 | 命令 |
+| --- | --- |
+| Windows（PowerShell） | `Get-FileHash .\QiuyueOS-* -Algorithm SHA256` |
+| macOS | `shasum -a 256 QiuyueOS-*` |
+| Linux | `sha256sum QiuyueOS-*` |
+
+![首次打开示意图，左侧为 Windows SmartScreen，右侧为 macOS 隐私与安全性](assets/first-launch.svg)
+
+- **Windows（SmartScreen）** 弹出“Windows 已保护你的电脑”时，点击**更多信息**，核对应用文件名后点击**仍要运行**。
+- **macOS（Gatekeeper）** 首次打开 `Qiuyue OS.app` 时，如提示无法验证开发者，先关闭提示。前往**系统设置 → 隐私与安全性**，找到 Qiuyue OS，点击**仍要打开**并确认。详见 [Apple 支持](https://support.apple.com/zh-cn/102445)。
 
 ## 三步快速上手
 

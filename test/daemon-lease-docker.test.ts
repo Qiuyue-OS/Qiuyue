@@ -427,6 +427,44 @@ test('the Compose file uses prebuilt GHCR images and binds WebUI inside the cont
   assert.match(compose, /ports:\s*\["127\.0\.0\.1:8848:8848"\]/);
 });
 
+test('the website ships the same first-run files as the repository', () => {
+  for (const [source, published] of [
+    ['docker-compose.yml', 'docker-compose.yml'],
+    ['docs/assets/first-launch.svg', 'assets/first-launch.svg'],
+  ] as const) {
+    assert.equal(
+      readFileSync(new URL(`../website/${published}`, import.meta.url), 'utf8'),
+      readFileSync(new URL(`../${source}`, import.meta.url), 'utf8'),
+      `Stale ${published}. Run node scripts/sync-website-assets.mjs.`,
+    );
+  }
+});
+
+test('Compose prepares the shared mount before either service and allows WebUI setup without a daemon', async t => {
+  const run = promisify(execFile);
+  try { await run('docker', ['compose', 'version']); }
+  catch { return t.skip('Docker Compose is unavailable'); }
+
+  const cwd = workspace(t);
+  writeFileSync(join(cwd, 'docker-compose.yml'), readFileSync(new URL('../website/docker-compose.yml', import.meta.url)));
+  const { stdout } = await run('docker', ['compose', 'config', '--format', 'json'], {
+    cwd, env: { ...process.env, QIUYUE_LANG: 'zh', COMPOSE_FILE: 'docker-compose.yml' },
+  });
+  const { services } = JSON.parse(stdout);
+  const init = services['qiuyue-init'];
+  assert.equal(init.environment.QIUYUE_LANG, 'zh');
+  assert.equal(init.network_mode, 'none');
+  assert.equal(init.volumes[0].target, '/data');
+  for (const name of ['qiuyue-webui', 'qiuyue-daemon']) {
+    const service = services[name];
+    assert.equal(service.depends_on['qiuyue-init'].condition, 'service_completed_successfully');
+    assert.equal(service.image, init.image);
+    assert.deepEqual(service.volumes, init.volumes);
+    assert.equal(service.user, undefined); // Keep the image's unprivileged USER node.
+  }
+  assert.equal(services['qiuyue-webui'].depends_on['qiuyue-daemon'], undefined);
+});
+
 test('the CLI documents --online and accepts it only for status', async t => {
   const { configPath } = installation(t);
   let help = '';

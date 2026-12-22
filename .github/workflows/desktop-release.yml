@@ -287,7 +287,8 @@ jobs:
         working-directory: all-artifacts
         run: |
           set -euo pipefail
-          LC_ALL=C sha256sum QiuyueOS-* > SHA256SUMS.txt
+          cp ../docker-compose.yml .
+          LC_ALL=C sha256sum QiuyueOS-* docker-compose.yml > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
       - name: Publish GitHub Release
@@ -313,15 +314,32 @@ jobs:
           | **macOS (Intel)** | `QiuyueOS-*-macos-x64.dmg` | `QiuyueOS-*-macos-x64-portable.tar.gz` |
           | **Linux (x64)** | `QiuyueOS-*-linux-x64.AppImage` / `.deb` | `QiuyueOS-*-linux-x64-portable.tar.gz` |
 
-          - **Docker (multi-arch `amd64`/`arm64`)**: `ghcr.io/dixiatielu/qiuyue:latest` (via `docker compose pull && docker compose up -d`).
-          - **Checksum verification / 完整性校验**: Verify downloaded files against `SHA256SUMS.txt`.
+          ### First launch on Windows and macOS / 首次打开未签名版本
 
-          ### First-Launch Security Prompt (Unsigned Build) / 首次运行系统安全提示说明
-          - **Windows (SmartScreen)**: Click **More info / 更多信息** → **Run anyway / 仍要运行**.
-          - **macOS (Gatekeeper, including macOS 15 Sequoia+)**: Try opening once, then go to **System Settings → Privacy & Security → Open Anyway**（**系统设置 → 隐私与安全性 → 仍要打开**）, or run once in Terminal:
-            ```bash
-            xattr -dr com.apple.quarantine "/Applications/Qiuyue OS.app"
-            ```
+          Continue only if you trust the official download and it matches `SHA256SUMS.txt`. Stop if the system reports damage or malware.
+
+          请先确认文件来自官方 Release 并核对 `SHA256SUMS.txt`。若校验不符，或系统提示文件损坏、含恶意软件，请停止安装。
+
+          ![SmartScreen and Gatekeeper / 首次打开示意图](https://raw.githubusercontent.com/${{ github.repository }}/${{ github.sha }}/docs/assets/first-launch.svg)
+
+          - **Windows** — More info → Run anyway / 更多信息 → 仍要运行。
+          - **macOS** — Try opening once and dismiss the warning. Go to System Settings → Privacy & Security → Open Anyway. / 先尝试打开一次并关闭提示，再到系统设置 → 隐私与安全性 → 仍要打开。
+
+          ### Docker Compose · Linux amd64 / arm64
+
+          Save [`docker-compose.yml`](https://raw.githubusercontent.com/${{ github.repository }}/${{ github.sha }}/docker-compose.yml) in an empty directory on the host. Compose pulls the GHCR image and initializes `./docker-data` automatically.
+
+          首次部署时，把附件 `docker-compose.yml` 放进服务器的空目录，在该目录运行以下命令。Compose 会自动拉取镜像并初始化 `./docker-data`。中文界面请在第一条命令前加 `QIUYUE_LANG=zh`。
+
+          ```bash
+          docker compose up -d qiuyue-webui
+          docker compose logs -f qiuyue-webui
+          ```
+
+          1. Copy the login token and press `Ctrl+C` to exit the logs. / 复制本次启动的登录令牌，按 `Ctrl+C` 退出日志。
+          2. For remote access, keep `ssh -N -L 8848:127.0.0.1:8848 user@server` running on your computer. / 管理页仅绑定宿主机本地端口。远程访问时，在自己的电脑上替换用户名和主机名后运行此命令，保持连接。
+          3. Sign in at `http://127.0.0.1:8848` and save a vision model and key in **Models & keys**. / 用令牌登录，在**模型与凭据**中保存视觉模型和密钥。
+          4. Run `docker compose up -d` in the same directory on the host to start the daemon. / 回到服务器的部署目录运行 `docker compose up -d` 启动守护进程。
 
           ### Links / 相关文档
           - [Desktop Guide (EN)](https://github.com/dixiatielu/Qiuyue/blob/main/docs/desktop.md) · [桌面客户端指南（中文）](https://github.com/dixiatielu/Qiuyue/blob/main/docs/desktop.zh.md)

@@ -104,15 +104,16 @@
 
 ### 2. Docker Compose（服务器、VPS 或 NAS 全天候运行）
 
-按 [`docker-compose.yml`](docker-compose.yml) 中的说明创建 `./docker-data`（Linux 下属主 UID 为 `1000`，权限为 `0700`），拉取预构建多架构 GHCR 镜像（或本地构建）、初始化并启动：
+将 [`docker-compose.yml`](docker-compose.yml) 放进空目录，在该目录运行以下命令。Compose 会拉取 GHCR 多架构镜像，自动创建 `./docker-data` 并生成初始配置。
 
 ```bash
-docker compose pull
-docker compose run --rm qiuyue-daemon init --lang zh --config /data/config.json
-docker compose up -d
+QIUYUE_LANG=zh docker compose up -d qiuyue-webui
+docker compose logs -f qiuyue-webui
 ```
 
-Compose 会自动在容器内监听 WebUI（`--host 0.0.0.0`），同时在宿主机严格仅绑定 `127.0.0.1:8848`，无需手改 `webui.host`。通过 `docker compose logs qiuyue-webui` 获取临时登录令牌（或在 `docker-data/credentials.json` 中预设 `WEBUI_TOKEN`），打开 `http://127.0.0.1:8848` 在**模型与凭据**中配置视觉模型后，执行 `docker compose restart qiuyue-daemon` 即可。
+复制本次启动的登录令牌，按 `Ctrl+C` 退出日志。管理页仅绑定宿主机的 `127.0.0.1:8848`。远程部署时，在自己的电脑上运行 `ssh -N -L 8848:127.0.0.1:8848 user@server`，替换用户名和主机名并保持连接。
+
+用令牌登录 [WebUI](http://127.0.0.1:8848)，在**模型与凭据**中保存视觉模型和密钥，再回到部署目录运行 `docker compose up -d`。升级时保留原有的 `./docker-data`。
 
 ### 3. 源码部署（命令行与开发）
 

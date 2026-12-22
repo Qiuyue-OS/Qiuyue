@@ -15,24 +15,22 @@ Download the latest release from [GitHub Releases](https://github.com/dixiatielu
 
 > Extract portable archives completely into a regular folder before launching.
 
-## First-Launch Security Prompts (Unsigned Preview)
+## Opening an unsigned build for the first time
 
-Unsigned open-source builds trigger standard OS verification prompts on first launch:
+Continue only if you trust the [official release](https://github.com/dixiatielu/Qiuyue/releases) and the download matches `SHA256SUMS.txt`. Stop if the checksum differs or the system reports damage or malware.
 
-- **Windows (Microsoft Defender SmartScreen):**
-  1. When "Windows protected your PC" appears, click **More info**.
-  2. Click **Run anyway** to proceed with installation or launch.
-- **macOS (Gatekeeper, including macOS 15 Sequoia+):**
-  1. Attempt to open `Qiuyue OS.app` once, then dismiss the warning.
-  2. Open **System Settings → Privacy & Security**, scroll down to the `Qiuyue OS` notice, and click **Open Anyway** (on older macOS releases, you can also right-click `Qiuyue OS.app` → **Open**).
-  3. Or clear the quarantine attribute once in Terminal:
-     ```bash
-     xattr -dr com.apple.quarantine "/Applications/Qiuyue OS.app"
-     ```
-- **Verify download integrity (recommended):** Every official release includes `SHA256SUMS.txt`:
-  - Linux: `sha256sum -c SHA256SUMS.txt --ignore-missing`
-  - macOS: `shasum -a 256 -c SHA256SUMS.txt --ignore-missing`
-  - Windows PowerShell: `Get-FileHash .\QiuyueOS-*.exe -Algorithm SHA256`
+Run the command for your platform in the download folder. Compare the SHA-256 value with the entry for the same filename in the release’s `SHA256SUMS.txt`.
+
+| Platform | Command |
+| --- | --- |
+| Windows (PowerShell) | `Get-FileHash .\QiuyueOS-* -Algorithm SHA256` |
+| macOS | `shasum -a 256 QiuyueOS-*` |
+| Linux | `sha256sum QiuyueOS-*` |
+
+![First launch on Windows SmartScreen (left) and macOS Privacy & Security (right)](assets/first-launch.svg)
+
+- **Windows (SmartScreen)** — When “Windows protected your PC” appears, choose **More info**, check the app filename and select **Run anyway**.
+- **macOS (Gatekeeper)** — Try opening `Qiuyue OS.app` once. If macOS cannot verify the developer, dismiss the warning. In **System Settings → Privacy & Security**, find Qiuyue OS, click **Open Anyway** and confirm. See [Apple Support](https://support.apple.com/en-us/102445).
 
 ## Three-Step First Run
 

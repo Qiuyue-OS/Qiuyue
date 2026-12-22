@@ -1,21 +1,45 @@
-# 1. Create ./docker-data (Linux UID 1000, mode 0700):
-#      install -d -m 0700 -o 1000 -g 1000 ./docker-data
-# 2. Initialize starter files (add --lang zh for Chinese):
-#      docker compose pull   # optional: pull prebuilt multi-arch image from GHCR (or build locally)
-#      docker compose run --rm qiuyue-daemon init --config /data/config.json
-# 3. Start both services (WebUI listens on 0.0.0.0 inside the container and stays loopback-only on the host):
-#      docker compose up -d
-# 4. Read the one-time access token from `docker compose logs qiuyue-webui` (or set WEBUI_TOKEN in ./docker-data/credentials.json),
-#    open http://127.0.0.1:8848 (or via `ssh -L 8848:127.0.0.1:8848 <server>`), configure your vision model in Models & keys,
-#    then run `docker compose restart qiuyue-daemon`.
+# From a directory containing just this file, run:
+#   docker compose up -d qiuyue-webui    # prefix with QIUYUE_LANG=zh for Chinese on first run
+#   docker compose logs -f qiuyue-webui  # copy the current login token, then Ctrl+C
+# Open http://127.0.0.1:8848 (remote: ssh -N -L 8848:127.0.0.1:8848 user@server).
+# Save a vision model and its key in Models & keys, then run:
+#   docker compose up -d
+# Keep ./docker-data beside this file when upgrading. From a source checkout,
+# you can also build locally with docker compose up -d --build.
+
+x-qiuyue: &qiuyue
+  image: ${QIUYUE_IMAGE:-ghcr.io/dixiatielu/qiuyue:latest}
+  build: .
+  volumes: ["./docker-data:/data"]
 
 services:
+  qiuyue-init:
+    <<: *qiuyue
+    # Docker creates a missing bind mount as root. Only prepare an empty
+    # directory, never change existing files or run the app as root.
+    user: "0:0"
+    network_mode: none
+    restart: "no"
+    environment:
+      QIUYUE_LANG: ${QIUYUE_LANG:-en}
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        if [ -f /data/config.json ]; then exit 0; fi
+        contents=$$(ls -A /data)
+        if [ -z "$$contents" ]; then
+          chmod 0700 /data
+          chown node:node /data
+        fi
+        exec setpriv --reuid=node --regid=node --clear-groups --reset-env \
+          node dist/cli.js init --lang "$$QIUYUE_LANG" --config /data/config.json
+
   qiuyue-daemon:
-    image: ${QIUYUE_IMAGE:-ghcr.io/dixiatielu/qiuyue:latest}
-    build: .
+    <<: *qiuyue
+    depends_on: &initialized
+      qiuyue-init:
+        condition: service_completed_successfully
     command: ["run", "--config", "/data/config.json"]
-    # On Linux, run `install -d -m 0700 -o 1000 -g 1000 ./docker-data` to match the container's node user.
-    volumes: ["./docker-data:/data"]
     restart: unless-stopped
     stop_grace_period: 30s
     healthcheck:
@@ -24,13 +48,10 @@ services:
       start_period: 20s
 
   qiuyue-webui:
-    image: ${QIUYUE_IMAGE:-ghcr.io/dixiatielu/qiuyue:latest}
-    build: .
+    <<: *qiuyue
     # Bind 0.0.0.0 inside the container without editing config.json, while keeping host exposure loopback-only below.
     command: ["webui", "--config", "/data/config.json", "--host", "0.0.0.0"]
-    volumes: ["./docker-data:/data"]
-    # Keep the host port bound to 127.0.0.1 and tunnel over SSH or an authenticated reverse proxy remotely.
     ports: ["127.0.0.1:8848:8848"]
-    # Allow configuration repair and initial model setup even while the daemon is unhealthy.
-    depends_on: [qiuyue-daemon]
+    # The WebUI can set up or repair a model before the daemon starts.
+    depends_on: *initialized
     restart: unless-stopped

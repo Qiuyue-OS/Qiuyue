@@ -7,6 +7,7 @@ const websiteAssetsDir = join(rootDir, 'website', 'assets');
 
 const ASSETS = [
   ['src/webui/public/favicon.svg', 'favicon.svg'],
+  ['docs/assets/first-launch.svg', 'first-launch.svg'],
   ['docs/assets/qiuyue-mascot.png', 'qiuyue-mascot.png'],
   ['docs/assets/social-preview.png', 'social-preview.png'],
   ['docs/assets/architecture-zh-light.svg', 'architecture-zh-light.svg'],
@@ -36,4 +37,5 @@ for (const [srcRel, dstName] of ASSETS) {
   copied += 1;
 }
 
-console.log(`Synced ${copied} assets into website/assets/`);
+copyFileSync(join(rootDir, 'docker-compose.yml'), join(rootDir, 'website', 'docker-compose.yml'));
+console.log(`Synced ${copied} assets and docker-compose.yml into website/`);

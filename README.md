@@ -104,15 +104,16 @@ In the [three-step wizard](docs/desktop.md), name your Agent, connect a vision m
 
 ### 2. Docker Compose (24/7 on a server, VPS, or NAS)
 
-Create `./docker-data` as described in [`docker-compose.yml`](docker-compose.yml) (Linux UID `1000`, mode `0700`), pull the prebuilt multi-arch GHCR image (or build locally), initialize, and start:
+Save [`docker-compose.yml`](docker-compose.yml) in an empty directory and run these commands there. Compose pulls the multi-arch GHCR image, creates `./docker-data` and writes the initial configuration.
 
 ```bash
-docker compose pull
-docker compose run --rm qiuyue-daemon init --config /data/config.json
-docker compose up -d
+docker compose up -d qiuyue-webui
+docker compose logs -f qiuyue-webui
 ```
 
-Compose automatically binds the WebUI inside the container (`--host 0.0.0.0`) while publishing it strictly on `127.0.0.1:8848` on the host. Check `docker compose logs qiuyue-webui` for the one-time login token (or set `WEBUI_TOKEN` in `docker-data/credentials.json`), open `http://127.0.0.1:8848` to configure your vision model in **Models & keys**, then run `docker compose restart qiuyue-daemon`.
+Copy the current login token and press `Ctrl+C` to exit the logs. The WebUI binds only to `127.0.0.1:8848` on the host. For remote access, run `ssh -N -L 8848:127.0.0.1:8848 user@server` on your computer with your username and host. Keep the tunnel open.
+
+Sign in to the [WebUI](http://127.0.0.1:8848) with the token. Save a vision model and key in **Models & keys**, then run `docker compose up -d` in the deployment directory. Keep the existing `./docker-data` when upgrading.
 
 ### 3. From source (CLI and development)
 
