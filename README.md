@@ -71,12 +71,14 @@ Finish the [three-step desktop setup](#quick-start) to open **Local Chat** (`loc
 - **Group chat.** Select **+ New simulated group**. Switch between Alice and Bob with **@Mention** off and see whether the Agent joins in or stays silent.
 - **Thought X-Ray.** See which memories came to mind and which tools the Agent used. Select a memory title to inspect its evidence.
 
-<!-- Add only real desktop captures here, in both READMEs, once recorded.
-docs/assets/demo-overview.gif
-docs/assets/preview-local-chat.png
-docs/assets/preview-chronicle.png
-docs/assets/preview-memories.png
--->
+[Trace the reply in `lounge` back to the original message in `main` (12-second GIF)](docs/assets/demo-overview.gif). The desktop demo uses sample data and a scripted reply.
+
+[![Local Chat and Thought X-Ray showing why Qiuyue suggested unsweetened jasmine tea in lounge](docs/assets/preview-local-chat.png)](docs/assets/preview-local-chat.png)
+
+<p align="center">
+  <a href="docs/assets/preview-chronicle.png"><img src="docs/assets/preview-chronicle.png" alt="Life Chronicle showing Qiuyue’s songwriting progress and diary entry" width="49%" /></a>
+  <a href="docs/assets/preview-memories.png"><img src="docs/assets/preview-memories.png" alt="Memories &amp; people search results for jasmine tea, showing an impression and the original experience" width="49%" /></a>
+</p>
 
 ## Meet Qiuyue
 

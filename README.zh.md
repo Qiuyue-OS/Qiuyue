@@ -71,12 +71,14 @@
 - **群聊互动**　点击**新建模拟群聊**，在 Alice 和 Bob 之间切换，先不勾选 **@TA（点名）**，看看它会接话还是保持沉默。
 - **思考透视窗**　打开「思考透视（X-Ray）」，查看这一轮唤起了哪些记忆、用了哪些工具。点击记忆标题可查看依据。
 
-<!-- 仅在桌面端实录完成后，将真实素材同步插入两份 README 的此处。
-docs/assets/demo-overview.gif
-docs/assets/preview-local-chat.png
-docs/assets/preview-chronicle.png
-docs/assets/preview-memories.png
--->
+[从 `lounge` 的回复追溯到 `main` 里的原话（12 秒 GIF）](docs/assets/demo-overview-zh.gif)。桌面演示使用示例数据和预设回复。
+
+[![本地对话与思考透视窗，秋月在 lounge 想起小林喝茉莉花茶不加糖](docs/assets/preview-local-chat-zh.png)](docs/assets/preview-local-chat-zh.png)
+
+<p align="center">
+  <a href="docs/assets/preview-chronicle-zh.png"><img src="docs/assets/preview-chronicle-zh.png" alt="「她的一天」时间轴上的写歌进度和日记" width="49%" /></a>
+  <a href="docs/assets/preview-memories-zh.png"><img src="docs/assets/preview-memories-zh.png" alt="在「记忆与人物」中搜索茉莉花茶，找到相关印象和经历" width="49%" /></a>
+</p>
 
 ## 认识秋月
 
