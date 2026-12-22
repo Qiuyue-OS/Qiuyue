@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {
+import fs, {
   existsSync,
   linkSync,
   mkdirSync,
@@ -13,6 +13,7 @@ import {
   utimesSync,
   writeFileSync,
 } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -23,7 +24,7 @@ import {
   restoreBackup,
   type BackupManifestV1,
 } from '../src/backup.js';
-import { Store } from '../src/store.js';
+import { daemonLeaseHeld, Store } from '../src/store.js';
 import { callControl, handleControl, requestControl, serveControl } from '../src/control.js';
 import { event } from './helpers.js';
 
@@ -352,6 +353,43 @@ test('Life Snapshot v2 excludes staged drafts from backups and safety backups an
   assert.equal(existsSync(staging), false);
   assert.equal(existsSync(onlyDrafts), false);
   assert.equal(readFileSync(sent, 'utf8'), 'sent');
+});
+
+test('only the App Instance root .staging directory is excluded from snapshots, safety backups and restore', t => {
+  const { dir, configPath, cfg } = setupWorkspace();
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const progress = 'example/export/.staging/progress.json';
+  const draft = 'example/.staging/draft.png';
+  const seed = (root: string, value: string) => {
+    mkdirSync(join(root, 'example/.staging'), { recursive: true });
+    mkdirSync(join(root, 'example/export/.staging'), { recursive: true });
+    writeFileSync(join(root, draft), 'unsent');
+    writeFileSync(join(root, progress), value);
+  };
+  const saved = '{"step":1}';
+  seed(cfg.appsDataDirectory, saved);
+  const store = new Store(cfg.database);
+  const { backupDir, manifest } = createBackup(configPath, cfg, undefined, undefined, store);
+  store.close();
+  const summary = { instances: ['example'], count: 1, bytes: Buffer.byteLength(saved) };
+  assert.deepEqual(manifest.appsData, summary);
+  assert.deepEqual(inspectBackup(backupDir).appsData, summary);
+  assert.equal(readFileSync(join(backupDir, 'apps-data', progress), 'utf8'), saved);
+  assert.equal(existsSync(join(backupDir, 'apps-data', draft)), false);
+
+  // With no existing database or config, the nested file alone must trigger a safety backup.
+  const target = join(dir, 'fresh/config.json');
+  const apps = join(dir, 'fresh/data/apps');
+  seed(apps, '{"step":42}');
+  const plan = restoreBackup(backupDir, target, { dryRun: true });
+  assert.deepEqual(plan.appsData, { targetDir: apps, ...summary });
+  const restored = restoreBackup(backupDir, target);
+  assert.deepEqual(restored.appsData, plan.appsData);
+  assert.ok(restored.safetyBackupDir);
+  assert.equal(readFileSync(join(restored.safetyBackupDir, 'apps-data', progress), 'utf8'), '{"step":42}');
+  assert.equal(existsSync(join(restored.safetyBackupDir, 'apps-data', draft)), false);
+  assert.equal(readFileSync(join(apps, progress), 'utf8'), saved);
+  assert.equal(existsSync(join(apps, draft)), false);
 });
 
 test('restoring an older v2 snapshot validates its original manifest but never reinstates staged drafts', t => {
@@ -703,8 +741,9 @@ test('restoreBackup refuses active daemon lease, corrupt lease, and concurrent l
     assert.throws(() => restoreBackup(snap.backupDir, configPath, { dryRun: true }), /Stop the daemon/);
     assert.equal(existsSync(`${cfg.database}.restore.lock`), false);
 
-    // Corrupt daemon lease must be refused
-    store.db.prepare("UPDATE settings SET value='not-json' WHERE key='daemon'").run();
+    // Without a live file lock, corrupt daemon metadata must still be refused.
+    releaseDaemon();
+    store.db.prepare("INSERT INTO settings VALUES ('daemon', 'not-json')").run();
     assert.throws(() => restoreBackup(snap.backupDir, configPath), /Invalid daemon lease/);
 
     store.setSetting('daemon', { pid: -5, owner: 'bad' });
@@ -732,6 +771,131 @@ test('restoreBackup refuses active daemon lease, corrupt lease, and concurrent l
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('restore refuses a legacy lease without a verifiable exclusive WAL lock', t => {
+  const { dir, configPath, cfg } = setupWorkspace();
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const store = new Store(cfg.database);
+  const { backupDir } = createBackup(configPath, cfg, undefined, undefined, store);
+  const lease = { leaseVersion: 1, pid: 2147483000, owner: 'foreign-process' };
+  store.setSetting('daemon', lease);
+  store.db.exec('PRAGMA journal_mode=DELETE');
+  store.close();
+
+  const inode = statSync(cfg.database, { bigint: true }).ino;
+  const assertBlocked = (reason: RegExp) => {
+    for (const dryRun of [true, false]) {
+      assert.throws(() => restoreBackup(backupDir, configPath, { dryRun }), reason);
+      assert.equal(statSync(cfg.database, { bigint: true }).ino, inode);
+      assert.equal(existsSync(cfg.database + '.lease.sqlite'), false);
+      assert.equal(existsSync(cfg.database + '.restore.lock'), false);
+    }
+  };
+  assertBlocked(/Stop the daemon/);
+  const reopened = new Store(cfg.database);
+  try { assert.deepEqual(reopened.setting('daemon'), lease); }
+  finally { reopened.close(); }
+  assert.equal(restoreBackup(backupDir, configPath, { dryRun: true }).dryRun, true);
+  if (process.platform !== 'win32' && process.getuid?.() !== 0) {
+    fs.chmodSync(cfg.database, 0o400);
+    assertBlocked(/Cannot verify the legacy daemon lease/);
+  }
+});
+
+test('restore fails closed when the lease lock is held or unreadable, even with a corrupt life database', t => {
+  const { dir, configPath, cfg } = setupWorkspace();
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const store = new Store(cfg.database);
+  const { backupDir } = createBackup(configPath, cfg, undefined, undefined, store);
+  store.close();
+  const lockPath = cfg.database + '.lease.sqlite';
+  const assertBlocked = (reason: RegExp) => {
+    for (const dryRun of [true, false]) {
+      assert.throws(() => restoreBackup(backupDir, configPath, { dryRun }), reason);
+      assert.equal(readFileSync(cfg.database, 'utf8'), 'corrupt life database');
+      assert.equal(existsSync(cfg.database + '.restore.lock'), false);
+    }
+  };
+  writeFileSync(cfg.database, 'corrupt life database');
+  const lock = new DatabaseSync(lockPath);
+  try {
+    lock.exec('BEGIN EXCLUSIVE');
+    assertBlocked(/Stop the daemon/);
+  } finally { lock.close(); }
+  writeFileSync(lockPath, 'corrupt lease lock');
+  assertBlocked(/Cannot verify the daemon lease lock/);
+  assert.equal(readFileSync(lockPath, 'utf8'), 'corrupt lease lock');
+});
+
+test('restore rechecks both database leases if a daemon starts between preview and the restore locks', t => {
+  const { dir, configPath, cfg } = setupWorkspace();
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const store = new Store(cfg.database);
+  const { backupDir } = createBackup(configPath, cfg, undefined, undefined, store);
+  store.close();
+  const snapshotConfig = join(backupDir, 'config.json');
+  const originalConfig = readFileSync(configPath, 'utf8');
+  writeFileSync(snapshotConfig, JSON.stringify({ ...JSON.parse(originalConfig), database: 'data/imported.sqlite' }));
+  const target = join(dir, 'data/imported.sqlite');
+  const open = fs.openSync;
+  for (const database of [target, cfg.database]) {
+    const lock = new DatabaseSync(database + '.lease.sqlite');
+    // Race an actual SQLite lock against the last step before opening .restore.lock.
+    t.mock.method(fs, 'openSync', (...args: Parameters<typeof fs.openSync>) => {
+      if (args[0] === database + '.restore.lock') lock.exec('BEGIN EXCLUSIVE');
+      return open(...args);
+    });
+    syncBuiltinESMExports();
+    try {
+      assert.throws(() => restoreBackup(backupDir, configPath), /Stop the daemon/);
+      assert.equal(lock.isTransaction, true);
+      assert.equal(existsSync(target), false);
+      assert.equal(readFileSync(configPath, 'utf8'), originalConfig);
+      assert.equal(existsSync(target + '.restore.lock'), false);
+      assert.equal(existsSync(cfg.database + '.restore.lock'), false);
+    } finally {
+      t.mock.restoreAll();
+      syncBuiltinESMExports();
+      lock.close();
+    }
+  }
+});
+
+test('restore holds the same lease lock through database and App data replacement and releases it on errors', t => {
+  const { dir, configPath, cfg } = setupWorkspace();
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const store = new Store(cfg.database);
+  const appDir = join(cfg.appsDataDirectory, 'example');
+  mkdirSync(appDir, { recursive: true });
+  const appFile = join(appDir, 'data.txt');
+  writeFileSync(appFile, 'state');
+  store.acquireDaemon()();
+  const { backupDir } = createBackup(configPath, cfg, undefined, undefined, store);
+  store.close();
+  const lockPath = cfg.database + '.lease.sqlite';
+  const inode = statSync(lockPath, { bigint: true }).ino;
+  const renamed = new Set<string>();
+  let interrupt = true;
+  const rename = fs.renameSync;
+  t.mock.method(fs, 'renameSync', (from: fs.PathLike, to: fs.PathLike) => {
+    assert.equal(daemonLeaseHeld(cfg.database), true);
+    assert.equal(statSync(lockPath, { bigint: true }).ino, inode);
+    if (interrupt) throw new Error('interrupted replacement');
+    rename(from, to);
+    renamed.add(String(to));
+  });
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+
+  assert.throws(() => restoreBackup(backupDir, configPath), /interrupted replacement/);
+  assert.equal(daemonLeaseHeld(cfg.database), false);
+  assert.equal(existsSync(cfg.database + '.restore.lock'), false);
+  interrupt = false;
+  restoreBackup(backupDir, configPath);
+  assert.ok(renamed.has(cfg.database) && renamed.has(configPath) && renamed.has(appFile));
+  assert.equal(daemonLeaseHeld(cfg.database), false);
+  assert.equal(statSync(lockPath, { bigint: true }).ino, inode);
 });
 
 test('inspectBackup and restoreBackup reject path traversal, symlinks, credential overwrites, and corrupt snapshots', () => {
@@ -1260,6 +1424,21 @@ test('restoreBackup rejects overlapping restore destinations in both dryRun and 
           c.personaFile = 'config.json';
         },
         /Conflicting restore destination/i,
+      ],
+      [
+        'persona-replaces-lease-lock',
+        c => { c.personaFile = 'data/life.sqlite.lease.sqlite'; },
+        /Conflicting restore destination/i,
+      ],
+      [
+        'apps-replace-lease-lock',
+        c => { c.appsDataDirectory = 'data/life.sqlite.lease.sqlite'; },
+        /overlap with target appsDataDirectory/i,
+      ],
+      [
+        'credentials-as-lease-lock',
+        c => { c.credentialsFile = 'data/life.sqlite.lease.sqlite'; },
+        /protected credential file/i,
       ],
     ];
 
@@ -1844,6 +2023,7 @@ test('restoreBackup checks active daemon lease on default data/life.sqlite when 
     const liveStore = new Store(defaultDb, false);
     const release = liveStore.acquireDaemon();
     try {
+      liveStore.setSetting('daemon', { ...liveStore.setting<object>('daemon'), pid: 2147483000 });
       assert.throws(() => restoreBackup(patchedSnap, targetConfig, { dryRun: true }), /running|daemon|lease/i);
       assert.throws(() => restoreBackup(patchedSnap, targetConfig), /running|daemon|lease/i);
       assert.equal(existsSync(join(targetDir, 'data', 'imported.sqlite')), false);

@@ -52,18 +52,78 @@ export {
 };
 
 const daemonBusy = 'This digital life already has a daemon. A second instance cannot start.';
-const leasePath = (file: string) => realpathSync(file) + '.lease.sqlite';
+const leaseVersion = 2;
+export const DATABASE_LEASE_SUFFIX = '.lease.sqlite';
 const leaseBusy = (error: unknown) => (error as { errcode?: number }).errcode === 5; // SQLITE_BUSY
+
+function leasePath(file: string): string {
+  // A fresh restore has to lock the future database path before the file exists.
+  const target = statSync(file, { throwIfNoEntry: false }) ? realpathSync(file) : resolve(file);
+  return target + DATABASE_LEASE_SUFFIX;
+}
+
+const beginLegacyProbe = 'PRAGMA busy_timeout=150; PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE;';
+
+// Only v2 and later make the separate lease lock authoritative. ESRCH can
+// mean a different PID namespace, so a legacy PID still needs a WAL probe.
+function legacyLeaseToVerify(db: DatabaseSync, busy: (pid: number) => string): number | undefined {
+  const row = db.prepare("SELECT value FROM settings WHERE key='daemon'").get();
+  if (!row) return;
+  let lease: { pid?: unknown; leaseVersion?: unknown } | null;
+  try { lease = parse(row.value); }
+  catch { throw new Error('Invalid daemon lease in database.'); }
+  const pid = lease?.pid;
+  const version = lease?.leaseVersion;
+  if (typeof pid !== 'number' || !Number.isSafeInteger(pid) || pid <= 0
+    || (version !== undefined && (typeof version !== 'number' || !Number.isSafeInteger(version)))) {
+    throw new Error('Invalid daemon lease in database.');
+  }
+  if (typeof version === 'number' && version >= leaseVersion) return;
+  let invisible = false;
+  try { process.kill(pid, 0); }
+  catch (error) { invisible = (error as NodeJS.ErrnoException).code === 'ESRCH'; }
+  if (!invisible) throw new Error(busy(pid));
+  if (db.location() === null) return; // An in-memory database cannot be shared across processes.
+
+  // Only in WAL mode does an idle legacy daemon keep a shared lock for the
+  // lifetime of its connection, making exclusive access proof that it exited.
+  if (db.prepare('PRAGMA journal_mode').get()?.journal_mode !== 'wal') {
+    throw new Error(`${busy(pid)} Cannot verify an idle legacy daemon outside WAL mode.`);
+  }
+  return pid;
+}
+
+function beginLegacyUpgrade(db: DatabaseSync): (committed: boolean) => void {
+  if (db.isTransaction) throw new Error(daemonBusy);
+  try { db.exec(beginLegacyProbe); }
+  catch (error) {
+    if (db.isTransaction) db.exec('ROLLBACK');
+    db.exec('PRAGMA locking_mode=NORMAL; PRAGMA busy_timeout=5000;');
+    throw new Error(daemonBusy, { cause: error });
+  }
+  return committed => {
+    // NORMAL alone leaves the exclusive WAL lock held until the next
+    // transaction. On rollback, release it without touching the old lease.
+    try {
+      db.exec('PRAGMA locking_mode=NORMAL; BEGIN IMMEDIATE;');
+      if (committed) db.exec("UPDATE settings SET value=value WHERE key='daemon'");
+      db.exec('COMMIT');
+    } finally {
+      if (db.isTransaction) db.exec('ROLLBACK');
+      db.exec('PRAGMA busy_timeout=5000;');
+    }
+  };
+}
 
 // Keep the OS lock on a separate database so readers of the life database can
 // continue. Never unlink the lock file: all contenders must open the same inode.
-function lockDaemon(file: string) {
+export function acquireDatabaseLeaseLock(file: string): () => void {
   const path = leasePath(file);
   const lock = new DatabaseSync(path);
   try {
     lock.exec('PRAGMA busy_timeout=0; PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE;');
     setPrivateMode(path, 0o600);
-    return lock;
+    return () => lock.close();
   } catch (error) {
     lock.close();
     if (leaseBusy(error)) throw new Error(daemonBusy);
@@ -71,15 +131,49 @@ function lockDaemon(file: string) {
   }
 }
 
-/** Check a local PID during startup without creating a file or taking the daemon lease. */
-export function daemonLeaseHeld(file: string): boolean {
+// A read-only probe must not create a lock file during a restore preview.
+function probeLeaseLock(file: string): boolean {
+  const path = leasePath(file);
+  if (!statSync(path, { throwIfNoEntry: false })) return false;
   let probe: DatabaseSync | undefined;
   try {
-    probe = new DatabaseSync(leasePath(file), { readOnly: true });
+    probe = new DatabaseSync(path, { readOnly: true });
     probe.exec('PRAGMA busy_timeout=0; SELECT 1 FROM sqlite_schema LIMIT 1;');
     return false;
   } catch (error) {
-    return leaseBusy(error);
+    if (leaseBusy(error)) return true;
+    throw new Error(`Cannot verify the daemon lease lock at "${path}".`, { cause: error });
+  } finally { probe?.close(); }
+}
+
+/** Best-effort startup hint for the WebUI. Restore must use the strict check below. */
+export function daemonLeaseHeld(file: string): boolean {
+  try { return probeLeaseLock(file); } catch { return false; }
+}
+
+/** Check both protocols before offline replacement, even if the life database is missing or corrupt. */
+export function checkDatabaseDaemonLease(file: string): void {
+  if (probeLeaseLock(file)) throw new Error('Stop the daemon before restoring a snapshot.');
+  if (!statSync(file, { throwIfNoEntry: false })) return;
+  const busy = (pid: number) => `Stop the daemon (PID ${pid}) before restoring a snapshot.`;
+  let pid: number | undefined;
+  const db = new DatabaseSync(file, { readOnly: true });
+  try {
+    db.exec('PRAGMA busy_timeout=2000');
+    if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='settings'").get()) return;
+    pid = legacyLeaseToVerify(db, busy);
+  } finally { db.close(); }
+  if (pid === undefined) return;
+
+  // Close our own reader first. A failed probe must never be mistaken for
+  // recoverable database corruption or create the v2 lock during a preview.
+  let probe: DatabaseSync | undefined;
+  try {
+    probe = new DatabaseSync(file);
+    probe.exec(beginLegacyProbe + ' ROLLBACK;');
+  } catch (error) {
+    if (leaseBusy(error)) throw new Error(busy(pid), { cause: error });
+    throw new Error(`Cannot verify the legacy daemon lease (PID ${pid}) at "${file}".`, { cause: error });
   } finally { probe?.close(); }
 }
 
@@ -125,11 +219,21 @@ export class Store {
   }
   transaction<T>(work: () => T): T {
     this.db.exec('BEGIN IMMEDIATE');
+    return this.commitTransaction(work);
+  }
+  private commitTransaction<T>(work: () => T, unlock?: (committed: boolean) => void): T {
     const start = this.notices.length;
     let value: T;
-    try { value = work(); this.db.exec('COMMIT'); }
-    catch (error) { this.db.exec('ROLLBACK'); this.notices.length = start; throw error; }
-    const committed = this.notices.splice(start);
+    let committed: StoreNotice[] | undefined;
+    try {
+      value = work();
+      this.db.exec('COMMIT');
+      committed = this.notices.splice(start);
+    } catch (error) {
+      this.notices.length = start;
+      if (this.db.isTransaction) this.db.exec('ROLLBACK');
+      throw error;
+    } finally { unlock?.(committed !== undefined); }
     const epoch = this.forgetEpoch;
     for (const notice of committed) this.notify(notice, epoch);
     return value;
@@ -186,23 +290,34 @@ export class Store {
   private claimLease(): () => void {
     if (this.releaseDaemon) throw new Error(daemonBusy);
     const owner = crypto.randomUUID();
-    const lock = this.file === ':memory:' ? undefined : lockDaemon(this.file);
+    const unlockLease = this.file === ':memory:' ? undefined : acquireDatabaseLeaseLock(this.file);
     const release = () => {
       if (this.releaseDaemon !== release) return;
       this.releaseDaemon = undefined;
       try {
         this.db.prepare("DELETE FROM settings WHERE key='daemon' AND json_valid(value) AND json_extract(value,'$.owner')=?").run(owner);
-      } finally { lock?.close(); }
+      } finally { unlockLease?.(); }
     };
     // Set the in-process guard before the transaction notifies subscribers.
     this.releaseDaemon = release;
     try {
-      // The PID is display metadata. It can be reused or belong to another namespace.
-      this.transaction(() => this.setSetting('daemon', { pid: process.pid, owner, startedAt: Date.now() }));
+      const check = () => legacyLeaseToVerify(this.db, () => daemonBusy);
+      const legacyPid = check();
+      const claim = () => {
+        // Recheck under the write lock. Never upgrade a newly appeared v1
+        // lease in an ordinary transaction without proving exclusive access.
+        if (check() !== legacyPid) throw new Error(daemonBusy);
+        this.setSetting('daemon', { leaseVersion, pid: process.pid, owner, startedAt: Date.now() });
+      };
+      if (legacyPid === undefined) this.transaction(claim);
+      else {
+        const unlock = beginLegacyUpgrade(this.db);
+        this.commitTransaction(claim, unlock);
+      }
       return release;
     } catch (error) {
       this.releaseDaemon = undefined;
-      lock?.close();
+      unlockLease?.();
       throw error;
     }
   }

@@ -25,7 +25,7 @@ import { resolveDrawingsDirectory, type Config } from './config.js';
 import { rejectCredentialHeaders } from './model-config.js';
 import { lockDatabase } from './store/database-lock.js';
 import { setPrivateMode } from './platform-io.js';
-import type { Store } from './store.js';
+import { acquireDatabaseLeaseLock, checkDatabaseDaemonLease, DATABASE_LEASE_SUFFIX, type Store } from './store.js';
 
 export interface InstalledAppInventoryEntry {
   id: string;
@@ -135,7 +135,6 @@ export interface RestoreResult {
 
 const BACKUP_DIR_PATTERN = /^backup-\d{8}T\d{6}-\d{3}-[0-9a-f]{6}$/;
 const BUILTIN_APP_ID_SET = new Set<string>(BUILTIN_APP_IDS);
-const APP_STAGING_DIRECTORY = '.staging';
 const SQLITE_FILE_PATTERN = /\.(?:sqlite|sqlite3|db)$/i;
 const SQLITE_SIDECAR_PATTERN = /\.(?:sqlite|sqlite3|db)-(?:wal|shm|journal)$/i;
 
@@ -153,6 +152,13 @@ function formatBackupStamp(now: Date): string {
 
 function isSensitiveFilename(name: string): boolean {
   return /^(?:credentials(?:\.[^/]+)?\.json|\.env(?:\..+)?)$/i.test(name);
+}
+
+type SnapshotTree = 'drawings' | 'apps-data';
+
+// Only <instance>/.staging contains drafts. Nested directories belong to the App.
+function isAppStagingDirectory(tree: SnapshotTree, depth: number, name: string): boolean {
+  return tree === 'apps-data' && depth === 1 && name === '.staging';
 }
 
 function isSqliteFile(name: string): boolean {
@@ -552,10 +558,8 @@ function copyAppsDataRecursive(
       if (strict) throw new Error(`Refusing to back up non-regular entry in ${label}: ${instanceSrc}`);
       continue;
     }
-    if (instanceName === APP_STAGING_DIRECTORY) continue;
-
     let instanceCount = 0;
-    const walk = (currentSrc: string, currentDest: string) => {
+    const walk = (currentSrc: string, currentDest: string, depth: number) => {
       for (const entry of readdirSync(currentSrc).sort()) {
         if (!isSafePathSegment(entry)) {
           if (strict) throw new Error(`Refusing to back up unsafe path segment in ${label}: ${entry}`);
@@ -578,8 +582,8 @@ function copyAppsDataRecursive(
         }
         const to = join(currentDest, entry);
         if (stat.isDirectory()) {
-          if (entry === APP_STAGING_DIRECTORY) continue;
-          walk(from, to);
+          if (isAppStagingDirectory('apps-data', depth, entry)) continue;
+          walk(from, to, depth + 1);
         } else if (stat.isFile()) {
           if (isPairedSqliteSidecar(currentSrc, entry)) continue;
           copyEntryFile(entry, from, stat.size, currentDest);
@@ -590,7 +594,7 @@ function copyAppsDataRecursive(
       }
     };
 
-    walk(instanceSrc, join(destDir, instanceName));
+    walk(instanceSrc, join(destDir, instanceName), 1);
     if (instanceCount > 0) {
       instances.push(instanceName);
     }
@@ -951,7 +955,7 @@ function readSnapshotConfig(snapshotDir: string): Record<string, unknown> {
 
 function inspectSnapshotTree(
   rootDir: string,
-  label: string,
+  label: SnapshotTree,
   options: { checkSqliteIntegrity?: boolean; expectInstances?: boolean; credentialPath?: string } = {},
 ): BackupAppsDataSummary & { restorable: BackupAppsDataSummary } {
   // Older v2 manifests count staged drafts. Verify those totals in full, but
@@ -991,7 +995,7 @@ function inspectSnapshotTree(
       }
       if (stat.isDirectory()) {
         const before = restorable.count;
-        const subFiles = walk(fullPath, depth + 1, staged || (label === 'apps-data' && entry === APP_STAGING_DIRECTORY));
+        const subFiles = walk(fullPath, depth + 1, staged || isAppStagingDirectory(label, depth, entry));
         if (options.expectInstances && depth === 0 && subFiles > 0) {
           instances.push(entry);
           if (restorable.count > before) restorable.instances.push(entry);
@@ -1213,62 +1217,32 @@ function collectReferencedAppIds(
 }
 
 function checkDaemonStopped(dbPath: string): { corruptTargetWarning?: string } {
-  if (!existsSync(dbPath)) return {};
-  const stat = lstatSync(dbPath);
-  if (stat.isSymbolicLink()) {
+  const stat = lstatIfExists(dbPath);
+  if (stat?.isSymbolicLink()) {
     throw new Error(`Refusing to restore over symbolic link database: ${dbPath}`);
   }
-  if (!stat.isFile()) {
+  if (stat && !stat.isFile()) {
     throw new Error(`Target database path is not a regular file: ${dbPath}`);
   }
-  let db: DatabaseSync | undefined;
+  const leasePath = dbPath + DATABASE_LEASE_SUFFIX;
+  const lease = lstatIfExists(leasePath);
+  if (lease && !lease.isFile()) {
+    throw new Error(`Daemon lease lock is not a regular file: ${leasePath}`);
+  }
   try {
-    db = new DatabaseSync(dbPath, { readOnly: true });
-    db.exec('PRAGMA busy_timeout=2000');
-    const hasSettings = Boolean(
-      db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='settings'").get(),
-    );
-    if (!hasSettings) return {};
-    const row = db.prepare("SELECT value FROM settings WHERE key='daemon'").get() as { value?: unknown } | undefined;
-    if (!row || row.value === undefined) return {};
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(String(row.value));
-    } catch {
-      throw new Error('Invalid daemon lease in target database; inspect it before restoring.');
-    }
-    const pid = isPlainObject(parsed) ? parsed.pid : undefined;
-    if (typeof pid !== 'number' || !Number.isSafeInteger(pid) || pid <= 0) {
-      throw new Error('Invalid daemon lease in target database; inspect it before restoring.');
-    }
-    try {
-      process.kill(pid, 0);
-    } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code;
-      if (code === 'ESRCH') return {};
-      if (code === 'EPERM') {
-        throw new Error(`Stop the daemon (PID ${pid}) before restoring a snapshot.`);
-      }
-      throw error;
-    }
-    throw new Error(`Stop the daemon (PID ${pid}) before restoring a snapshot.`);
+    checkDatabaseDaemonLease(dbPath);
+    return {};
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    if (
-      message.includes('Stop the daemon')
-      || message.includes('Invalid daemon lease')
-      || message.includes('Refusing to restore')
-    ) {
-      throw error;
-    }
-    if (/not a database|malformed/i.test(message)) {
+    // Only confirmed life database corruption is recoverable. A failed lock
+    // probe, I/O error or unreadable lease must never authorize replacement.
+    const code = (error as { errcode?: number }).errcode;
+    if (code === 11 || code === 26) { // SQLITE_CORRUPT or SQLITE_NOTADB
+      const message = error instanceof Error ? error.message : String(error);
       return {
         corruptTargetWarning: `Existing target database "${dbPath}" could not be read as SQLite (${message}); proceeding with restore.`,
       };
     }
     throw error;
-  } finally {
-    db?.close();
   }
 }
 
@@ -1578,7 +1552,7 @@ function createPreRestoreSafetyBackup(params: {
       isV2
       && resolvedTargetAppsDataDir !== undefined
       && resolvedTargetAppsDataDir !== appsDataDir
-      && hasNonCredentialFiles(resolvedTargetAppsDataDir, isCredential, APP_STAGING_DIRECTORY)
+      && hasNonCredentialFiles(resolvedTargetAppsDataDir, isCredential, 'apps-data')
     ) {
       targetAppsData = copyAppsDataRecursive(
         resolvedTargetAppsDataDir,
@@ -1666,7 +1640,8 @@ function assertNoSymlinksInTargetTree(
 function hasNonCredentialFiles(
   dir: string,
   isCredential: (path: string) => boolean,
-  excludedDirectory?: string,
+  tree: SnapshotTree = 'drawings',
+  depth = 0,
 ): boolean {
   if (!existsSync(dir)) return false;
   const rootStat = lstatSync(dir);
@@ -1676,7 +1651,8 @@ function hasNonCredentialFiles(
     if (isCredential(full)) continue;
     const stat = lstatSync(full);
     if (stat.isDirectory()) {
-      if (entry !== excludedDirectory && hasNonCredentialFiles(full, isCredential, excludedDirectory)) return true;
+      if (isAppStagingDirectory(tree, depth, entry)) continue;
+      if (hasNonCredentialFiles(full, isCredential, tree, depth + 1)) return true;
     } else {
       return true;
     }
@@ -1724,7 +1700,7 @@ function restoreTree(
   destDir: string,
   configBase: string,
   isCredential: (path: string) => boolean,
-  options: { verifySqlite?: boolean; label: string },
+  options: { verifySqlite?: boolean; label: SnapshotTree },
 ): { instances: string[]; count: number; bytes: number } {
   if (!existsSync(srcDir)) {
     return { instances: [], count: 0, bytes: 0 };
@@ -1750,7 +1726,7 @@ function restoreTree(
       if (fromStat.isSymbolicLink()) {
         throw new Error(`Refusing to restore symbolic link from snapshot ${options.label}: ${from}`);
       }
-      if (options.label === 'apps-data' && fromStat.isDirectory() && entry === APP_STAGING_DIRECTORY) continue;
+      if (fromStat.isDirectory() && isAppStagingDirectory(options.label, depth, entry)) continue;
       const to = join(currentDest, entry);
       if (!isSubPath(destDir, to)) {
         throw new Error(`Restored ${options.label} path escapes target directory: ${to}`);
@@ -1968,9 +1944,6 @@ export function restoreBackup(
     } else {
       throw new Error(`Unsupported file entry in snapshot: "${rel}".`);
     }
-    if (isCredential(target)) {
-      throw new Error(`Refusing to overwrite protected credential file: ${target}`);
-    }
     assertNoSymlinkBetween(configBase, target, rel);
     plannedFiles.push({ source: rel, target });
   }
@@ -1981,9 +1954,20 @@ export function restoreBackup(
         ['appsDataDirectory', targetAppsDataDir],
       ]
     : [['drawings directory', targetDrawingsDir]];
-  const seenPlannedTargets: Array<{ source: string; target: string }> = [];
-  for (const item of plannedFiles) {
+  const configuredDb = resolveExistingDatabasePath(existingRawConfig, configBase);
+  const existingDbPath = configuredDb !== targetDatabase ? configuredDb : undefined;
+  const databases = existingDbPath ? [targetDatabase, existingDbPath] : [targetDatabase];
+  // No restored file or directory may replace a lock inode while it is held.
+  const lockFiles = databases.flatMap(db => [
+    { source: 'daemon lease lock', target: db + DATABASE_LEASE_SUFFIX },
+    { source: 'restore lock', target: db + '.restore.lock' },
+  ]);
+  const seenPlannedTargets: RestorePlannedFile[] = [];
+  for (const item of [...plannedFiles, ...lockFiles]) {
     const resolvedTarget = resolve(item.target);
+    if (isCredential(resolvedTarget)) {
+      throw new Error(`Refusing to overwrite protected credential file: ${resolvedTarget}`);
+    }
     for (const prev of seenPlannedTargets) {
       if (prev.target === resolvedTarget) {
         throw new Error(
@@ -2023,21 +2007,13 @@ export function restoreBackup(
 
   // Check active daemon lease on target database (and existing configured database if different).
   const targetDatabaseExists = existsSync(targetDatabase);
-  const leaseCheck = checkDaemonStopped(targetDatabase);
-  if (leaseCheck.corruptTargetWarning) warnings.push(leaseCheck.corruptTargetWarning);
-
-  let existingDbPath: string | undefined;
-  const resolvedExistingDb = resolveExistingDatabasePath(existingRawConfig, configBase);
-  if (resolvedExistingDb && resolvedExistingDb !== targetDatabase) {
-    existingDbPath = resolvedExistingDb;
-    const existingLease = checkDaemonStopped(resolvedExistingDb);
-    if (existingLease.corruptTargetWarning) warnings.push(existingLease.corruptTargetWarning);
-  }
-
-  const lockPath = `${targetDatabase}.restore.lock`;
-  for (const activeLock of [lockPath, `${targetDatabase}.identities.lock`, `${targetDatabase}.apps-migrate.lock`]) {
-    if (existsSync(activeLock)) {
-      throw new Error(`Another offline operation is already in progress (${activeLock}).`);
+  for (const db of databases) {
+    const { corruptTargetWarning } = checkDaemonStopped(db);
+    if (corruptTargetWarning) warnings.push(corruptTargetWarning);
+    for (const activeLock of [`${db}.restore.lock`, `${db}.identities.lock`, `${db}.apps-migrate.lock`]) {
+      if (lstatIfExists(activeLock)) {
+        throw new Error(`Another offline operation is already in progress (${activeLock}).`);
+      }
     }
   }
 
@@ -2070,7 +2046,7 @@ export function restoreBackup(
     || targetConfigExists
     || Boolean(existingDbPath && existsSync(existingDbPath))
     || hasNonCredentialFiles(targetDrawingsDir, isCredential)
-    || (inspection.version === 2 && hasNonCredentialFiles(targetAppsDataDir, isCredential, APP_STAGING_DIRECTORY))
+    || (inspection.version === 2 && hasNonCredentialFiles(targetAppsDataDir, isCredential, 'apps-data'))
     || plannedFiles.some(item => {
       const resolvedTarget = resolve(item.target);
       return lstatIfExists(resolvedTarget) !== undefined && !isCredential(resolvedTarget);
@@ -2122,14 +2098,15 @@ export function restoreBackup(
   ensurePrivateSubdir(dbParentDir, configBase);
   const unlock = lockDatabase(targetDatabase, 'restore');
   let unlockExisting: (() => void) | undefined;
+  let unlockLease: (() => void) | undefined;
   let stagedDbPath: string | undefined;
   try {
     if (existingDbPath && existsSync(dirname(existingDbPath))) {
       unlockExisting = lockDatabase(existingDbPath, 'restore');
     }
     // Re-check daemon lease after acquiring the restore lock to eliminate TOCTOU races.
-    checkDaemonStopped(targetDatabase);
-    if (existingDbPath) checkDaemonStopped(existingDbPath);
+    for (const db of databases) checkDaemonStopped(db);
+    unlockLease = acquireDatabaseLeaseLock(targetDatabase);
 
     let safetyBackupDir: string | undefined;
     if (needsSafetyBackup) {
@@ -2241,7 +2218,9 @@ export function restoreBackup(
         rmSync(stagedDbPath, { force: true });
       }
     } finally {
-      try { unlockExisting?.(); } finally { unlock(); }
+      try { unlockLease?.(); } finally {
+        try { unlockExisting?.(); } finally { unlock(); }
+      }
     }
   }
 }

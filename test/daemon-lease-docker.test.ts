@@ -8,7 +8,9 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test, { type TestContext } from 'node:test';
 import { promisify } from 'node:util';
+import { createBackup } from '../src/backup.js';
 import { runCli } from '../src/cli.js';
+import { loadConfig } from '../src/config.js';
 import { handleControl, serveControl } from '../src/control.js';
 import { daemonLeaseHeld, Store } from '../src/store.js';
 import { WebUi } from '../src/webui/server.js';
@@ -28,13 +30,173 @@ function installation(t: TestContext) {
   return { configPath, paths: WebUi.paths(configPath) };
 }
 
-test('a restarted daemon can reclaim a stale lease even when the container reuses its PID', t => {
+async function restore(configPath: string, backupDir: string, flag: '--dry-run' | '--yes') {
+  let output = '';
+  await runCli(['restore', backupDir, '--config', configPath, flag], { log: text => { output = text; } });
+  return JSON.parse(output);
+}
+
+async function startLegacyDaemon(t: TestContext, file: string) {
+  new Store(file).close();
+  // The PID is invisible here, but the legacy process keeps its WAL connection open.
+  const lease = { pid: 2147483000, owner: 'legacy-daemon', startedAt: 1 };
+  const child = spawn(process.execPath, ['-e', `
+    const { DatabaseSync } = require('node:sqlite');
+    const db = new DatabaseSync(process.argv[1]);
+    db.exec('PRAGMA journal_mode=WAL; PRAGMA busy_timeout=0;');
+    db.prepare("INSERT INTO settings VALUES ('daemon', ?)").run(process.argv[2]);
+    process.on('message', () => {
+      db.exec("INSERT OR REPLACE INTO settings VALUES ('legacy-write', random())");
+      process.send(JSON.parse(db.prepare("SELECT value FROM settings WHERE key='daemon'").get().value));
+    });
+    process.on('disconnect', () => db.close());
+  `, file, JSON.stringify(lease)], { stdio: ['ignore', 'ignore', 'inherit', 'ipc'] });
+  const exited = once(child, 'exit');
+  const kill = async () => {
+    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+    await exited;
+  };
+  t.after(kill);
+  const checkReadWrite = async () => {
+    child.send('probe');
+    const [current] = await Promise.race([once(child, 'message'), exited]);
+    assert.deepEqual(current, lease);
+  };
+  await checkReadWrite();
+  assert.equal(existsSync(file + '.lease.sqlite'), false);
+  return { lease, checkReadWrite, kill };
+}
+
+test('a legacy WAL daemon with an invisible PID blocks takeover until SIGKILL, then normal readers and writers can connect', async t => {
+  const file = join(workspace(t), 'life.sqlite');
+  const legacy = await startLegacyDaemon(t, file);
+  const store = new Store(file);
+  try {
+    assert.throws(() => store.acquireDaemon(), /already has a daemon/);
+    assert.deepEqual(store.setting('daemon'), legacy.lease);
+    assert.equal(daemonLeaseHeld(file), false);
+    assert.equal(store.db.isTransaction, false);
+    assert.equal(store.db.prepare('PRAGMA locking_mode').get()!.locking_mode, 'normal');
+    assert.equal(store.db.prepare('PRAGMA busy_timeout').get()!.timeout, 5000);
+    await legacy.checkReadWrite();
+
+    await legacy.kill();
+    const release = store.acquireDaemon();
+    const lease = store.setting<{ leaseVersion: number; pid: number }>('daemon');
+    assert.equal(lease.leaseVersion, 2);
+    assert.equal(lease.pid, process.pid);
+    await promisify(execFile)(process.execPath, ['-e', `
+      const { DatabaseSync } = require('node:sqlite');
+      const db = new DatabaseSync(process.argv[1]);
+      db.exec("PRAGMA busy_timeout=0; INSERT INTO settings SELECT 'writer', value FROM settings WHERE key='daemon'");
+      db.close();
+    `, file]);
+    assert.deepEqual(store.setting('writer'), lease);
+    assert.equal(store.db.prepare('PRAGMA busy_timeout').get()!.timeout, 5000);
+    release();
+  } finally { store.close(); }
+});
+
+test('a legacy WAL daemon with an invisible PID blocks both restore modes until SIGKILL', async t => {
+  const { configPath, paths } = installation(t);
+  const file = paths.database;
+  const legacy = await startLegacyDaemon(t, file);
+  const { backupDir } = createBackup(configPath, loadConfig(configPath));
+  const inode = statSync(file, { bigint: true }).ino;
+  for (const flag of ['--dry-run', '--yes'] as const) {
+    await assert.rejects(restore(configPath, backupDir, flag), /Stop the daemon \(PID 2147483000\) before restoring a snapshot\./);
+    assert.equal(statSync(file, { bigint: true }).ino, inode);
+    assert.equal(existsSync(file + '.lease.sqlite'), false);
+    assert.equal(existsSync(file + '.restore.lock'), false);
+    await legacy.checkReadWrite();
+  }
+
+  await legacy.kill();
+  assert.equal((await restore(configPath, backupDir, '--dry-run')).dryRun, true);
+  assert.equal(statSync(file, { bigint: true }).ino, inode);
+  assert.equal(existsSync(file + '.lease.sqlite'), false);
+  assert.equal((await restore(configPath, backupDir, '--yes')).restored, true);
+  const restored = new Store(file);
+  try { assert.equal(restored.setting('daemon', null), null); }
+  finally { restored.close(); }
+});
+
+test('an upgrade rechecks the lease under the exclusive lock and leaves a new owner untouched', t => {
+  const file = join(workspace(t), 'life.sqlite');
+  const store = new Store(file);
+  const stale = { leaseVersion: 1, pid: 2147483000, owner: 'stale' };
+  const live = { pid: process.pid, owner: 'replacement' };
+  const kill = process.kill;
+  try {
+    store.setSetting('daemon', stale);
+    const changes = () => store.db.prepare('SELECT total_changes() AS n').get()!.n;
+    const before = changes();
+    // Another connection replaces the lease between our PID lookup and BEGIN EXCLUSIVE.
+    t.mock.method(process, 'kill', (pid: number, signal?: string | number) => {
+      if (pid === stale.pid && signal === 0) {
+        const writer = new DatabaseSync(file);
+        try { writer.prepare("UPDATE settings SET value=? WHERE key='daemon'").run(JSON.stringify(live)); }
+        finally { writer.close(); }
+      }
+      return kill(pid, signal);
+    });
+    assert.throws(() => store.acquireDaemon(), /already has a daemon/);
+    assert.deepEqual(store.setting('daemon'), live);
+    assert.equal(changes(), before);
+    assert.equal(daemonLeaseHeld(file), false);
+    const writer = new DatabaseSync(file);
+    try { writer.exec('BEGIN IMMEDIATE; ROLLBACK;'); }
+    finally { writer.close(); }
+  } finally { store.close(); }
+});
+
+test('a live legacy daemon blocks restore and keeps its unversioned lease until the new daemon can upgrade it', async t => {
+  const { configPath, paths } = installation(t);
+  const file = paths.database;
+  const store = new Store(file);
+  const child = spawn(process.execPath, ['-e', 'process.stdin.resume()']);
+  const exited = once(child, 'exit');
+  try {
+    await once(child, 'spawn');
+    const legacy = { pid: child.pid, owner: 'legacy-daemon', startedAt: 1 };
+    store.setSetting('daemon', legacy);
+    const { backupDir } = createBackup(configPath, loadConfig(configPath));
+    for (const flag of ['--dry-run', '--yes']) {
+      await assert.rejects(runCli(['restore', backupDir, '--config', configPath, flag]), /Stop the daemon/);
+    }
+    assert.equal(existsSync(file + '.lease.sqlite'), false);
+
+    const contender = new Store(file);
+    try {
+      assert.throws(() => contender.acquireDaemon(), /already has a daemon/);
+    } finally { contender.close(); }
+    assert.deepEqual(store.setting('daemon'), legacy);
+    assert.equal(daemonLeaseHeld(file), false);
+
+    child.stdin.end();
+    await exited;
+    const release = store.acquireDaemon();
+    const lease = store.setting<{ leaseVersion: number; pid: number; owner: string }>('daemon');
+    assert.equal(lease.leaseVersion, 2);
+    assert.equal(lease.pid, process.pid);
+    assert.notEqual(lease.owner, legacy.owner);
+    release();
+    assert.equal(store.setting('daemon', null), null);
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+    await exited;
+    store.close();
+  }
+});
+
+test('a restarted daemon can reclaim a stale v2 lease even when the container reuses its PID', t => {
   const file = join(workspace(t), 'life.sqlite');
   const store = new Store(file);
   try {
-    store.setSetting('daemon', { pid: process.pid, owner: 'previous-container', startedAt: 1 });
+    store.setSetting('daemon', { leaseVersion: 2, pid: process.pid, owner: 'previous-container', startedAt: 1 });
     const release = store.acquireDaemon();
-    const lease = store.setting<{ pid: number; owner: string; startedAt: number }>('daemon');
+    const lease = store.setting<{ leaseVersion: number; pid: number; owner: string; startedAt: number }>('daemon');
+    assert.equal(lease.leaseVersion, 2);
     assert.equal(lease.pid, process.pid);
     assert.notEqual(lease.owner, 'previous-container');
     assert.ok(lease.startedAt > 1);
@@ -63,6 +225,11 @@ test('failed claims and closing a Store release the file lock without deleting a
     other.setSetting('daemon', replacement);
     release();
     assert.deepEqual(store.setting('daemon'), replacement);
+    // A matching PID alone cannot prove an unversioned lease stale.
+    assert.throws(() => other.acquireDaemon(), /already has a daemon/);
+    assert.deepEqual(store.setting('daemon'), replacement);
+    assert.equal(daemonLeaseHeld(file), false);
+    other.setSetting('daemon', { ...replacement, leaseVersion: 2 });
     other.acquireDaemon();
     assert.equal(daemonLeaseHeld(file), true);
   } finally { other.close(); store.close(); }
@@ -72,6 +239,7 @@ test('failed claims and closing a Store release the file lock without deleting a
 test('a reentrant in-memory lease claim cannot replace the owner during notification', () => {
   const store = new Store(':memory:');
   try {
+    store.setSetting('daemon', { pid: 2147483000, owner: 'stale' });
     let error: unknown;
     const stop = store.subscribe(() => {
       stop();
@@ -85,15 +253,19 @@ test('a reentrant in-memory lease claim cannot replace the owner during notifica
   } finally { store.close(); }
 });
 
-test('a second process cannot claim an active lease across PID namespaces and can take over immediately after SIGKILL', async t => {
-  const file = join(workspace(t), 'life.sqlite');
-  const child = spawn(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', `
+function startDaemon(file: string) {
+  return spawn(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', `
     import { Store } from ${JSON.stringify(new URL('../src/store.ts', import.meta.url).href)};
     const store = new Store(process.argv[1]);
     const release = store.acquireDaemon();
     process.on('disconnect', () => { release(); store.close(); });
     process.send(store.setting('daemon'));
   `, file], { stdio: ['ignore', 'ignore', 'inherit', 'ipc'] });
+}
+
+test('a second process cannot claim an active lease across PID namespaces and can take over immediately after SIGKILL', async t => {
+  const file = join(workspace(t), 'life.sqlite');
+  const child = startDaemon(file);
   const exited = once(child, 'exit');
   try {
     const [lease] = await Promise.race([once(child, 'message'), exited]);
@@ -121,6 +293,45 @@ test('a second process cannot claim an active lease across PID namespaces and ca
       release();
       assert.equal(contender.setting('daemon', null), null);
     } finally { contender.close(); }
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+    await exited;
+  }
+});
+
+test('restore refuses a locked database with a foreign PID and allows a reused PID after SIGKILL', async t => {
+  const { configPath, paths } = installation(t);
+  const file = paths.database;
+  const child = startDaemon(file);
+  const exited = once(child, 'exit');
+  try {
+    const [lease] = await Promise.race([once(child, 'message'), exited]);
+    assert.equal(lease?.pid, child.pid);
+    const { backupDir } = createBackup(configPath, loadConfig(configPath));
+    const inode = statSync(file, { bigint: true }).ino;
+    const store = new Store(file);
+    try {
+      store.setSetting('daemon', { ...lease, pid: 2147483000 });
+      for (const flag of ['--dry-run', '--yes'] as const) {
+        await assert.rejects(restore(configPath, backupDir, flag), /Stop the daemon/);
+        assert.equal(statSync(file, { bigint: true }).ino, inode);
+        assert.equal(daemonLeaseHeld(file), true);
+        assert.equal(existsSync(file + '.restore.lock'), false);
+      }
+      store.setSetting('daemon', { ...lease, pid: process.pid });
+    } finally { store.close(); }
+    child.kill('SIGKILL');
+    await exited;
+    assert.equal(daemonLeaseHeld(file), false);
+    assert.equal((await restore(configPath, backupDir, '--dry-run')).dryRun, true);
+    assert.equal(statSync(file, { bigint: true }).ino, inode);
+    assert.equal((await restore(configPath, backupDir, '--yes')).restored, true);
+    assert.equal(daemonLeaseHeld(file), false);
+    const restored = new Store(file);
+    try {
+      assert.equal(restored.setting('daemon', null), null);
+      restored.acquireDaemon()();
+    } finally { restored.close(); }
   } finally {
     if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
     await exited;
