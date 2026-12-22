@@ -38,3 +38,12 @@ npx tauri dev
 - `QIUYUE_NODE_BIN` — override Node.js executable path.
 - `QIUYUE_DATA_DIR` / `--data-dir <path>` — override data directory.
 - `QIUYUE_PORTABLE=1` / `--portable` / sibling `portable.flag` — force portable `userdata/` mode.
+
+## Release Code Signing (GitHub Actions)
+
+[`.github/workflows/desktop-release.yml`](../.github/workflows/desktop-release.yml) automatically builds unsigned previews when no signing secrets are set, and enables code signing automatically as soon as repository secrets are configured:
+
+- **Windows — SignPath Foundation (free for open-source MIT projects):** Configure `SIGNPATH_API_TOKEN`, `SIGNPATH_ORGANIZATION_ID`, `SIGNPATH_PROJECT_SLUG`, and `SIGNPATH_SIGNING_POLICY_SLUG`. The workflow submits the built Windows release artifact to SignPath Cloud HSM and replaces the published files with the signed outputs before generating `SHA256SUMS.txt`.
+- **Windows — Custom `signCommand` (Azure Trusted Signing / DigiCert KeyLocker / SSL.com):** Set `WINDOWS_SIGN_COMMAND` (containing `%1` for the target binary, e.g. `dotnet sign code artifact-signing ... %1`) and optional `AZURE_TENANT_ID`, `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET`. Tauri v2 signs both the inner executable and the NSIS setup installer during build.
+- **Windows — PFX / PKCS#12 Certificate:** Set `WINDOWS_CERTIFICATE_BASE64`, `WINDOWS_CERTIFICATE_PASSWORD`, and optional `WINDOWS_TIMESTAMP_URL` (defaults to `http://timestamp.digicert.com`). The certificate is written to `$RUNNER_TEMP` and deleted in an `always()` cleanup step.
+- **macOS — Apple Developer ID:** Set `APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`, `APPLE_SIGNING_IDENTITY`, `APPLE_ID`, `APPLE_PASSWORD`, and `APPLE_TEAM_ID`.

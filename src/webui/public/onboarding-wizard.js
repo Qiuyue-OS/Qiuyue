@@ -2,112 +2,103 @@ import { Icon } from './icons.js';
 import { api, Badge, failed, getLang, html, setLang, t, toast, useEffect, useMemo, useRef, useState } from './lib.js';
 
 const WIZARD_STEP_KEY = 'qiuyue_wizard_step';
+const FEATURED_BUILTIN_LIMIT = 7;
 
 /**
- * Curated vision-capable provider presets for first-run setup.
- * Each provider uses its own distinct credential name so switching providers never
- * sends one provider's API key to another provider's endpoint.
+ * Optional friendly display labels & hints for well-known built-in Pi providers.
+ * The actual provider list, default models, and standard credential env names come dynamically
+ * from `GET /api/catalog` (backed by `@earendil-works/pi-ai`) so upgrading Pi updates them automatically.
  */
-const VISION_PRESETS = [
-  {
-    id: 'google',
+const PROVIDER_COPY = {
+  google: {
     labelEn: 'Google Gemini',
     labelZh: 'Google Gemini',
-    hintEn: 'Fast multimodal vision & audio support',
+    hintEn: 'Native multimodal vision, audio & video',
     hintZh: '原生多模态（支持看图、听语音与看视频）',
-    provider: 'google',
-    defaultModel: 'gemini-2.5-flash',
-    apiKeyEnv: 'GEMINI_API_KEY',
     keyPlaceholder: 'AIza...',
-    custom: false,
   },
-  {
-    id: 'openai',
+  openai: {
     labelEn: 'OpenAI',
     labelZh: 'OpenAI',
     hintEn: 'GPT-4.1 / GPT-4o vision models',
     hintZh: 'GPT-4.1 / GPT-4o 系列视觉模型',
-    provider: 'openai',
-    defaultModel: 'gpt-4.1-mini',
-    apiKeyEnv: 'OPENAI_API_KEY',
     keyPlaceholder: 'sk-...',
-    custom: false,
   },
-  {
-    id: 'anthropic',
+  anthropic: {
     labelEn: 'Anthropic Claude',
     labelZh: 'Anthropic Claude',
     hintEn: 'Claude Sonnet / Haiku with image input',
-    hintZh: 'Claude Sonnet / Haiku 系列视觉模型',
-    provider: 'anthropic',
-    defaultModel: 'claude-sonnet-4-5',
-    apiKeyEnv: 'ANTHROPIC_API_KEY',
+    hintZh: 'Claude 系列视觉模型',
     keyPlaceholder: 'sk-ant-...',
-    custom: false,
   },
-  {
-    id: 'openrouter',
+  openrouter: {
     labelEn: 'OpenRouter',
     labelZh: 'OpenRouter 聚合网关',
-    hintEn: 'One API key for Gemini, Claude, GPT & Qwen-VL',
-    hintZh: '一个密钥切换多家视觉模型（Gemini / Claude / GPT / Qwen-VL）',
-    provider: 'openrouter',
-    defaultModel: 'google/gemini-2.5-flash',
-    apiKeyEnv: 'OPENROUTER_API_KEY',
+    hintEn: 'One API key across Gemini, Claude, GPT & Qwen',
+    hintZh: '一个密钥切换多家视觉模型（Gemini / Claude / GPT / Qwen）',
     keyPlaceholder: 'sk-or-...',
-    custom: false,
   },
-  {
-    id: 'dashscope',
-    labelEn: 'Alibaba DashScope (Qwen-VL)',
-    labelZh: '阿里云百炼（通义千问 VL）',
-    tagEn: 'Direct CN',
-    tagZh: '国内直连',
-    hintEn: 'No proxy needed in China · qwen-vl-max / qwen-vl-plus',
-    hintZh: '国内免代理直连 · 支持 qwen-vl-max / qwen-vl-plus',
-    provider: 'dashscope-vision',
-    api: 'openai-completions',
-    baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
-    defaultModel: 'qwen-vl-max',
-    apiKeyEnv: 'DASHSCOPE_API_KEY',
+  deepseek: {
+    labelEn: 'DeepSeek',
+    labelZh: 'DeepSeek 官方',
+    hintEn: 'Direct mainland access · multimodal flash models',
+    hintZh: '国内免代理直连 · 支持官方视觉模型',
     keyPlaceholder: 'sk-...',
-    custom: true,
-    namedCustom: true,
   },
-  {
-    id: 'zhipu',
-    labelEn: 'Zhipu BigModel (GLM-4V)',
-    labelZh: '智谱开放平台（GLM-4V）',
-    tagEn: 'Direct CN',
-    tagZh: '国内直连',
-    hintEn: 'No proxy needed in China · glm-4v-plus / glm-4v-flash',
-    hintZh: '国内免代理直连 · 支持 glm-4v-plus / glm-4v-flash',
-    provider: 'zhipu-vision',
-    api: 'openai-completions',
-    baseUrl: 'https://open.bigmodel.cn/api/paas/v4',
-    defaultModel: 'glm-4v-plus',
-    apiKeyEnv: 'ZHIPU_API_KEY',
+  'moonshotai-cn': {
+    labelEn: 'Moonshot AI (Kimi CN)',
+    labelZh: '月之暗面 Kimi（国内）',
+    hintEn: 'Direct mainland access · Kimi vision models',
+    hintZh: '国内免代理直连 · Kimi 多模态视觉模型',
+    keyPlaceholder: 'sk-...',
+  },
+  'qwen-token-plan-cn': {
+    labelEn: 'Qwen Token Plan CN',
+    labelZh: '通义千问（国内直连）',
+    hintEn: 'Direct mainland access · Alibaba Qwen & partner vision models',
+    hintZh: '国内免代理直连 · 阿里云通义多模态视觉模型',
+    keyPlaceholder: 'sk-...',
+  },
+  'zai-coding-cn': {
+    labelEn: 'Z.AI / Zhipu GLM (CN)',
+    labelZh: '智谱 Z.AI（国内直连）',
+    hintEn: 'Direct mainland access · GLM vision models',
+    hintZh: '国内免代理直连 · GLM 多模态视觉模型',
     keyPlaceholder: 'id.secret',
-    custom: true,
-    namedCustom: true,
   },
-  {
-    id: 'siliconflow',
-    labelEn: 'SiliconFlow (Qwen-VL)',
-    labelZh: '硅基流动（Qwen-VL 等）',
-    tagEn: 'Direct CN',
-    tagZh: '国内直连',
-    hintEn: 'No proxy needed in China · Qwen2.5-VL & open vision models',
-    hintZh: '国内免代理直连 · 聚合 Qwen2.5-VL 等开源视觉模型',
-    provider: 'siliconflow-vision',
-    api: 'openai-completions',
-    baseUrl: 'https://api.siliconflow.cn/v1',
-    defaultModel: 'Qwen/Qwen2.5-VL-72B-Instruct',
-    apiKeyEnv: 'SILICONFLOW_API_KEY',
+  'minimax-cn': {
+    labelEn: 'MiniMax CN',
+    labelZh: 'MiniMax（国内直连）',
+    hintEn: 'Direct mainland access · MiniMax vision models',
+    hintZh: '国内免代理直连 · MiniMax 多模态视觉模型',
     keyPlaceholder: 'sk-...',
-    custom: true,
-    namedCustom: true,
   },
+  opencode: {
+    labelEn: 'OpenCode Zen',
+    labelZh: 'OpenCode Zen',
+    hintEn: 'Unified multi-vendor gateway from OpenCode',
+    hintZh: 'OpenCode 多厂商统一网关',
+    keyPlaceholder: 'sk-...',
+  },
+  xai: {
+    labelEn: 'xAI (Grok)',
+    labelZh: 'xAI（Grok）',
+    hintEn: 'Grok multimodal vision models',
+    hintZh: 'Grok 多模态视觉模型',
+    keyPlaceholder: 'xai-...',
+  },
+};
+
+/** Synchronous bootstrap fallback used only before `GET /api/catalog` resolves. */
+const BOOTSTRAP_BUILTIN_PROVIDERS = [
+  { id: 'google', name: 'Google', apiKeyEnv: 'GEMINI_API_KEY', visionCount: 24, defaultModel: 'gemini-2.5-flash', directCn: false, featuredRank: 0 },
+  { id: 'openai', name: 'OpenAI', apiKeyEnv: 'OPENAI_API_KEY', visionCount: 40, defaultModel: 'gpt-4.1-mini', directCn: false, featuredRank: 1 },
+  { id: 'anthropic', name: 'Anthropic', apiKeyEnv: 'ANTHROPIC_API_KEY', visionCount: 17, defaultModel: 'claude-sonnet-4-5', directCn: false, featuredRank: 2 },
+  { id: 'openrouter', name: 'OpenRouter', apiKeyEnv: 'OPENROUTER_API_KEY', visionCount: 279, defaultModel: 'google/gemini-2.5-flash', directCn: false, featuredRank: 3 },
+];
+
+/** Non-catalog local & arbitrary OpenAI-compatible presets kept alongside dynamic Pi providers. */
+const SPECIAL_CUSTOM_PRESETS = [
   {
     id: 'ollama',
     labelEn: 'Ollama (Local Vision)',
@@ -123,14 +114,13 @@ const VISION_PRESETS = [
     apiKeyEnv: 'OLLAMA_API_KEY',
     keyPlaceholder: 'ollama',
     custom: true,
-    namedCustom: true,
   },
   {
     id: 'custom',
     labelEn: 'Custom OpenAI-Compatible (Vision)',
     labelZh: '自定义兼容接口（视觉模型）',
-    hintEn: 'Any OpenAI-compatible vision endpoint (verified with a real image probe)',
-    hintZh: '中转站或任意支持图片输入的 OpenAI 兼容接口（测试连接会发真实图片探测）',
+    hintEn: 'Relays, DashScope, SiliconFlow, or any OpenAI-compatible vision API',
+    hintZh: '中转站、阿里云百炼标准接口、硅基流动或任意 OpenAI 兼容视觉接口',
     provider: 'custom-vision',
     api: 'openai-completions',
     defaultModel: 'qwen-vl-max',
@@ -140,6 +130,52 @@ const VISION_PRESETS = [
     custom: true,
   },
 ];
+
+/** One-click endpoint templates inside the Custom OpenAI-Compatible preset. */
+const CUSTOM_ENDPOINT_TEMPLATES = [
+  {
+    id: 'dashscope',
+    labelEn: 'Alibaba DashScope',
+    labelZh: '阿里云百炼标准接口',
+    baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+    modelId: 'qwen-vl-max',
+  },
+  {
+    id: 'zhipu',
+    labelEn: 'Zhipu BigModel',
+    labelZh: '智谱开放平台标准接口',
+    baseUrl: 'https://open.bigmodel.cn/api/paas/v4',
+    modelId: 'glm-4v-plus',
+  },
+  {
+    id: 'siliconflow',
+    labelEn: 'SiliconFlow',
+    labelZh: '硅基流动',
+    baseUrl: 'https://api.siliconflow.cn/v1',
+    modelId: 'Qwen/Qwen2.5-VL-72B-Instruct',
+  },
+];
+
+function toBuiltinPreset(entry) {
+  const copy = PROVIDER_COPY[entry.id];
+  return {
+    id: entry.id,
+    labelEn: copy?.labelEn ?? entry.name ?? entry.id,
+    labelZh: copy?.labelZh ?? entry.name ?? entry.id,
+    tagEn: entry.directCn ? 'Direct CN' : undefined,
+    tagZh: entry.directCn ? '国内直连' : undefined,
+    hintEn: copy?.hintEn ?? `${entry.visionCount} built-in vision models`,
+    hintZh: copy?.hintZh ?? `内置 ${entry.visionCount} 个视觉模型`,
+    provider: entry.id,
+    defaultModel: entry.defaultModel,
+    apiKeyEnv: entry.apiKeyEnv,
+    keyPlaceholder: copy?.keyPlaceholder ?? 'sk-...',
+    visionCount: entry.visionCount,
+    featuredRank: entry.featuredRank ?? null,
+    directCn: Boolean(entry.directCn),
+    custom: false,
+  };
+}
 
 function normalizeBaseUrl(url) {
   const trimmed = String(url ?? '').trim();
@@ -203,9 +239,14 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
   const [personaSnap, setPersonaSnap] = useState(null);
   const [secretsSnap, setSecretsSnap] = useState(null);
 
+  // Dynamic vision-capable built-in providers loaded from `GET /api/catalog` (`@earendil-works/pi-ai`).
+  const [builtinCatalogProviders, setBuiltinCatalogProviders] = useState(() => BOOTSTRAP_BUILTIN_PROVIDERS.map(toBuiltinPreset));
+
   // Step 2: vision model & credentials (all effective target fields live in visible draft state)
   const [presetId, setPresetId] = useState('google');
   const [catalogModels, setCatalogModels] = useState([]);
+  const [remoteModelList, setRemoteModelList] = useState([]);
+  const [fetchingRemoteModels, setFetchingRemoteModels] = useState(false);
   const [modelId, setModelId] = useState('gemini-2.5-flash');
   const [builtinBaseUrl, setBuiltinBaseUrl] = useState('');
   const [customBaseUrl, setCustomBaseUrl] = useState('https://dashscope.aliyuncs.com/compatible-mode/v1');
@@ -226,7 +267,7 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
   // Monotonic draft version + active-request + single-hydration guards prevent stale async
-  // hydration or in-flight test responses from overwriting newer edits or leaking keys (R02/R07).
+  // hydration or in-flight test/catalog responses from overwriting newer edits or leaking keys (R02/R07).
   const draftSeqRef = useRef(0);
   const modelActivityRef = useRef(false);
   const hydratedOnceRef = useRef(false);
@@ -241,9 +282,34 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
     writeSavedWizardStep(next);
   };
 
+  const allPresets = useMemo(
+    () => [...builtinCatalogProviders, ...SPECIAL_CUSTOM_PRESETS],
+    [builtinCatalogProviders],
+  );
+
+  const featuredBuiltinPresets = useMemo(
+    () => builtinCatalogProviders.slice(0, FEATURED_BUILTIN_LIMIT),
+    [builtinCatalogProviders],
+  );
+
+  const extraBuiltinPresets = useMemo(
+    () => builtinCatalogProviders.slice(FEATURED_BUILTIN_LIMIT),
+    [builtinCatalogProviders],
+  );
+
+  const featuredGridPresets = useMemo(
+    () => [...featuredBuiltinPresets, ...SPECIAL_CUSTOM_PRESETS],
+    [featuredBuiltinPresets],
+  );
+
   const preset = useMemo(
-    () => VISION_PRESETS.find(item => item.id === presetId) ?? VISION_PRESETS[0],
-    [presetId],
+    () => allPresets.find(item => item.id === presetId) ?? allPresets[0],
+    [allPresets, presetId],
+  );
+
+  const selectedExtraBuiltin = useMemo(
+    () => extraBuiltinPresets.find(item => item.id === presetId) ?? null,
+    [extraBuiltinPresets, presetId],
   );
 
   const savedKeyMap = useMemo(() => {
@@ -278,36 +344,32 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
 
   if (getLang() !== lang) setLang(lang);
 
-  const hydrateDraftFromModel = m => {
+  const hydrateDraftFromModel = (m, builtinList = builtinCatalogProviders) => {
     if (!m || typeof m !== 'object') return;
     const savedEnv = typeof m.apiKeyEnv === 'string' && m.apiKeyEnv.trim() ? m.apiKeyEnv.trim() : '';
     const normalizedBase = normalizeBaseUrl(m.baseUrl);
     const localOllama = m.provider === 'ollama-local'
       && /^https?:\/\/(?:127\.0\.0\.1|localhost):11434(?:\/|$)/.test(normalizedBase);
-    const namedCustom = localOllama
-      ? VISION_PRESETS.find(item => item.id === 'ollama')
-      : VISION_PRESETS.find(item => item.namedCustom && item.id !== 'ollama'
-        && item.provider === m.provider
-        && normalizeBaseUrl(item.baseUrl) === normalizedBase);
-    if (namedCustom || (m.api && m.baseUrl)) {
-      const matched = namedCustom ?? VISION_PRESETS.find(item => item.id === 'custom');
+    if (localOllama || (m.api && m.baseUrl)) {
+      const matched = SPECIAL_CUSTOM_PRESETS.find(item => item.id === (localOllama ? 'ollama' : 'custom'));
       setPresetId(matched.id);
       setBuiltinBaseUrl('');
       setCustomBaseUrl(String(m.baseUrl));
       setCustomProviderName(String(m.provider || matched.provider));
-      setActiveApiKeyEnv(namedCustom ? matched.apiKeyEnv : savedEnv || matched.apiKeyEnv);
+      setActiveApiKeyEnv(localOllama ? matched.apiKeyEnv : savedEnv || matched.apiKeyEnv);
       setModelId(m.id && !String(m.id).startsWith('REPLACE_WITH_') ? String(m.id) : matched.defaultModel);
     } else {
-      const matched = VISION_PRESETS.find(item => !item.custom && item.provider === m.provider);
+      const matched = builtinList.find(item => item.provider === m.provider);
       if (matched) {
         setPresetId(matched.id);
         setBuiltinBaseUrl(typeof m.baseUrl === 'string' && m.baseUrl.trim() ? m.baseUrl.trim() : '');
         setActiveApiKeyEnv(savedEnv || matched.apiKeyEnv);
-        if (m.id && !String(m.id).startsWith('REPLACE_WITH_')) setModelId(String(m.id));
+        setModelId(m.id && !String(m.id).startsWith('REPLACE_WITH_') ? String(m.id) : matched.defaultModel);
       }
     }
     // Never carry an unsaved key or prior verification across a programmatic target switch.
     setApiKey('');
+    setRemoteModelList([]);
     setTestResult(null);
   };
 
@@ -329,18 +391,31 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
     }
   };
 
+  const fetchBuiltinVisionProviders = async () => {
+    try {
+      const data = await api('/api/catalog');
+      if (Array.isArray(data?.visionProviders) && data.visionProviders.length > 0) {
+        const mapped = data.visionProviders.map(toBuiltinPreset);
+        setBuiltinCatalogProviders(mapped);
+        return mapped;
+      }
+    } catch { /* fall back to bootstrap list */ }
+    return builtinCatalogProviders;
+  };
+
   const loadModelSnapshots = async ({ hydrate = false } = {}) => {
     const reqSeq = draftSeqRef.current;
     setSnapshotLoadError('');
     try {
-      const [cfg, secrets] = await Promise.all([
+      const [cfg, secrets, builtinList] = await Promise.all([
         api('/api/config'),
         api('/api/secrets'),
+        fetchBuiltinVisionProviders(),
       ]);
       setConfigSnap(cfg);
       applyFreshSecrets(secrets);
       if (hydrate && !hydratedOnceRef.current && draftSeqRef.current === reqSeq && !modelActivityRef.current) {
-        hydrateDraftFromModel(cfg?.raw?.model);
+        hydrateDraftFromModel(cfg?.raw?.model, builtinList);
         hydratedOnceRef.current = true;
       }
       setModelSnapshotsLoaded(true);
@@ -372,8 +447,11 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
   };
 
   useEffect(() => {
-    if (!overview?.onboarding?.configExists || hydratedOnceRef.current) return;
-    void loadModelSnapshots({ hydrate: true });
+    if (overview?.onboarding?.configExists) {
+      if (!hydratedOnceRef.current) void loadModelSnapshots({ hydrate: true });
+    } else {
+      void fetchBuiltinVisionProviders();
+    }
   }, [overview?.onboarding?.configExists]);
 
   useEffect(() => {
@@ -411,7 +489,7 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
 
   const handleSelectPreset = nextId => {
     if (step2Locked) return;
-    const next = VISION_PRESETS.find(item => item.id === nextId);
+    const next = allPresets.find(item => item.id === nextId);
     if (!next) return;
     setPresetId(next.id);
     setModelId(next.defaultModel);
@@ -422,8 +500,20 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
       setCustomBaseUrl(next.baseUrl);
       setCustomProviderName(next.provider);
     }
-    // Clear transient key & prior test result so one provider's key is never sent to another.
+    // Clear transient key, catalog/remote model caches & prior test result so one provider's key is never sent to another.
     setApiKey('');
+    setCatalogModels([]);
+    setRemoteModelList([]);
+    bumpDraft();
+  };
+
+  const handleApplyCustomTemplate = tpl => {
+    if (step2Locked) return;
+    setCustomBaseUrl(tpl.baseUrl);
+    setModelId(tpl.modelId);
+    setActiveApiKeyEnv('CUSTOM_VISION_API_KEY');
+    setApiKey('');
+    setRemoteModelList([]);
     bumpDraft();
   };
 
@@ -431,6 +521,7 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
     setCustomBaseUrl(value);
     setActiveApiKeyEnv(preset.apiKeyEnv);
     setApiKey('');
+    setRemoteModelList([]);
     bumpDraft();
   };
 
@@ -438,6 +529,7 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
     setCustomProviderName(value);
     setActiveApiKeyEnv(preset.apiKeyEnv);
     setApiKey('');
+    setRemoteModelList([]);
     bumpDraft();
   };
 
@@ -449,6 +541,54 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
   const handleApiKeyInput = value => {
     setApiKey(value);
     bumpDraft();
+  };
+
+  const handleFetchRemoteModels = async () => {
+    if (!preset.custom || step2Locked || fetchingRemoteModels) return;
+    const reqSeq = draftSeqRef.current;
+    setFetchingRemoteModels(true);
+    setError('');
+    try {
+      const base = customBaseUrl.trim();
+      if (!base) throw new Error(t('Please enter the API Base URL first.', '请先填写接口地址（Base URL）。'));
+      const snaps = (!configSnap || !secretsSnap) ? await loadModelSnapshots() : { cfg: configSnap, secrets: secretsSnap };
+      const trimmedKey = apiKey.trim();
+      if (!trimmedKey && !currentKeySaved) {
+        throw new Error(hasSavedEnvKey && !targetMatchesSavedCredential
+          ? t('The endpoint or provider changed. Please enter the API key for this endpoint.', '接口地址或服务商已变更，请填写新接口对应的 API 密钥。')
+          : t('Please enter your API key first (use “ollama” for local Ollama).', '请先填写 API 密钥（本地 Ollama 填写 ollama 即可）。'));
+      }
+      const res = await api('/api/providers/models', {
+        method: 'POST',
+        body: {
+          provider: {
+            id: 'wizard-custom',
+            name: effectiveProvider,
+            api: effectiveApi,
+            baseUrl: base,
+            apiKeyEnv: activeApiKeyEnv,
+          },
+          providerId: effectiveProvider,
+          ...(trimmedKey
+            ? { apiKey: trimmedKey }
+            : { configHash: snaps.cfg?.hash, secretRevision: snaps.secrets?.revision }),
+        },
+      });
+      if (draftSeqRef.current !== reqSeq) return;
+      const list = Array.isArray(res?.models) ? res.models : [];
+      setRemoteModelList(list);
+      toast(
+        list.length > 0
+          ? t(`Loaded ${list.length} models from endpoint.`, `已从接口拉取 ${list.length} 个模型。`)
+          : t('Endpoint returned an empty model list.', '接口返回了空的模型列表。'),
+        list.length > 0 ? 'ok' : 'info',
+      );
+    } catch (err) {
+      if (draftSeqRef.current !== reqSeq) return;
+      setError(err?.message ?? String(err));
+    } finally {
+      setFetchingRemoteModels(false);
+    }
   };
 
   const buildSelectedModelConfig = (existingModel = {}) => {
@@ -821,8 +961,8 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
         <p class="muted">${t('Qiuyue OS requires a model that supports image input so your digital life can see photos, stickers, and its own drawings.', '秋月 OS 需要支持图片输入的模型，这样数字生命才能看懂照片、表情包和自己画的画。')}</p>
         <p class="note info small" style="margin:0 0 14px">
           ${t(
-            'Text-only models (such as deepseek-chat) cannot be used as the main model. In mainland China without a proxy, pick Alibaba DashScope, Zhipu BigModel, SiliconFlow, or local Ollama.',
-            '提示：纯文本模型（如 deepseek-chat）暂不能作为主模型。国内免代理可直接选择阿里云百炼、智谱开放平台、硅基流动，或用 Ollama 本地免费运行视觉模型。',
+            `Built-in providers and vision models are loaded live from the embedded Pi catalog (${builtinCatalogProviders.length} vision providers, including DeepSeek, Kimi, Qwen, Z.AI, MiniMax, OpenCode, Gemini, OpenAI, and Claude). Text-only models are not supported as the main model.`,
+            `内置供应商与模型列表动态读取自底层 Pi 目录（共 ${builtinCatalogProviders.length} 家支持视觉的供应商，含 DeepSeek、Kimi、通义千问、智谱 Z.AI、MiniMax、OpenCode、Gemini、OpenAI、Claude 等）。主模型须支持图片输入，纯文本模型不可直接作为主模型。`,
           )}
         </p>
 
@@ -835,7 +975,7 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
         ` : null}
 
         <div class="preset-grid">
-          ${VISION_PRESETS.map(item => html`
+          ${featuredGridPresets.map(item => html`
             <button key=${item.id} type="button" disabled=${step2Locked} class=${`preset-tile ${presetId === item.id ? 'is-selected' : ''}`} onClick=${() => handleSelectPreset(item.id)}>
               <div class="preset-tile-head">
                 <strong>${t(item.labelEn, item.labelZh)}</strong>
@@ -845,6 +985,36 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
             </button>
           `)}
         </div>
+
+        ${extraBuiltinPresets.length > 0 ? html`
+          <div class=${`wizard-more-providers ${selectedExtraBuiltin ? 'is-selected' : ''}`}>
+            <label for="wizard-more-provider">
+              ${t(`More built-in Pi providers (${extraBuiltinPresets.length})`, `更多内置供应商（Pi 目录另外 ${extraBuiltinPresets.length} 家）`)}
+              ${selectedExtraBuiltin?.tagEn ? html` <span class="preset-tag">${t(selectedExtraBuiltin.tagEn, selectedExtraBuiltin.tagZh)}</span>` : null}
+            </label>
+            <select id="wizard-more-provider" disabled=${step2Locked} value=${selectedExtraBuiltin ? selectedExtraBuiltin.id : ''} onChange=${e => { if (e.currentTarget.value) handleSelectPreset(e.currentTarget.value); }}>
+              <option value="">${t('Choose another built-in provider (Z.AI, MiniMax, OpenCode, xAI, Mistral, Groq, NVIDIA…)', '选择其他内置供应商（智谱 Z.AI、MiniMax、OpenCode、xAI、Mistral、Groq、小米等…）')}</option>
+              ${extraBuiltinPresets.map(item => html`
+                <option key=${item.id} value=${item.id} selected=${selectedExtraBuiltin?.id === item.id}>
+                  ${t(item.labelEn, item.labelZh)}${item.directCn ? t(' · Direct CN', ' · 国内直连') : ''} (${item.visionCount} ${t('vision models', '个视觉模型')})
+                </option>
+              `)}
+            </select>
+          </div>
+        ` : null}
+
+        ${preset.id === 'custom' ? html`
+          <div class="wizard-quick-endpoints">
+            <span class="small muted">${t('Quick-fill common endpoints:', '常用兼容接口一键填入：')}</span>
+            <div class="row wrap" style="gap:6px">
+              ${CUSTOM_ENDPOINT_TEMPLATES.map(tpl => html`
+                <button key=${tpl.id} type="button" class="ghost tiny" disabled=${step2Locked} onClick=${() => handleApplyCustomTemplate(tpl)}>
+                  ${t(tpl.labelEn, tpl.labelZh)}
+                </button>
+              `)}
+            </div>
+          </div>
+        ` : null}
 
         <div class="grid2" style="gap:12px;margin-top:14px">
           ${preset.custom ? html`
@@ -859,13 +1029,25 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
           ` : null}
 
           <div class="wizard-field">
-            <label for="wizard-model-id">${t('Vision model ID', '视觉模型 ID')}</label>
+            <div class="row between wrap" style="gap:8px">
+              <label for="wizard-model-id">${t('Vision model ID', '视觉模型 ID')}</label>
+              ${preset.custom ? html`
+                <button type="button" class="link small" disabled=${step2Locked || fetchingRemoteModels} onClick=${handleFetchRemoteModels}>
+                  ${fetchingRemoteModels ? t('Fetching /models…', '正在拉取模型…') : t('Fetch /models list', '拉取接口模型列表')}
+                </button>
+              ` : null}
+            </div>
             ${!preset.custom && catalogModels.length > 0 ? html`
-              <select id="wizard-model-id" disabled=${step2Locked} value=${modelId} onChange=${e => handleModelIdChange(e.currentTarget.value)}>
-                ${catalogModels.map(item => html`<option key=${item.id} value=${item.id}>${item.id}${item.reasoning ? ' · reasoning' : ''}</option>`)}
+              <select key=${preset.id} id="wizard-model-id" disabled=${step2Locked} value=${modelId} onChange=${e => handleModelIdChange(e.currentTarget.value)}>
+                ${catalogModels.map(item => html`<option key=${item.id} value=${item.id} selected=${item.id === modelId}>${item.id}${item.reasoning ? ' · reasoning' : ''}</option>`)}
               </select>
             ` : html`
-              <input id="wizard-model-id" type="text" disabled=${step2Locked} value=${modelId} onInput=${e => handleModelIdChange(e.currentTarget.value)} placeholder=${preset.defaultModel} />
+              <input id="wizard-model-id" type="text" list=${remoteModelList.length > 0 ? 'wizard-remote-models' : undefined} disabled=${step2Locked} value=${modelId} onInput=${e => handleModelIdChange(e.currentTarget.value)} placeholder=${preset.defaultModel} />
+              ${remoteModelList.length > 0 ? html`
+                <datalist id="wizard-remote-models">
+                  ${remoteModelList.map(id => html`<option key=${id} value=${id} />`)}
+                </datalist>
+              ` : null}
             `}
           </div>
 

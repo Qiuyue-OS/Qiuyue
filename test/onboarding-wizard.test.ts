@@ -276,79 +276,72 @@ test('only the saved Ollama provider on the local Ollama port selects the Ollama
   }
 });
 
-test('domestic direct-connect vision presets use isolated credentials, hydrate strictly, and warn clearly on text-only models', async () => {
-  const domesticCases = [
-    {
-      label: 'Alibaba DashScope (Qwen-VL)',
-      provider: 'dashscope-vision',
-      baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
-      modelId: 'qwen-vl-max',
-      apiKeyEnv: 'DASHSCOPE_API_KEY',
-    },
-    {
-      label: 'Zhipu BigModel (GLM-4V)',
-      provider: 'zhipu-vision',
-      baseUrl: 'https://open.bigmodel.cn/api/paas/v4',
-      modelId: 'glm-4v-plus',
-      apiKeyEnv: 'ZHIPU_API_KEY',
-    },
-    {
-      label: 'SiliconFlow (Qwen-VL)',
-      provider: 'siliconflow-vision',
-      baseUrl: 'https://api.siliconflow.cn/v1',
-      modelId: 'Qwen/Qwen2.5-VL-72B-Instruct',
-      apiKeyEnv: 'SILICONFLOW_API_KEY',
-    },
-  ] as const;
-
+test('wizard loads dynamic pi-ai vision providers, supports extra catalog providers, custom quick-fill, and /models fetch with R02 isolation', async () => {
   await withWizard(true, async ({ root, click }) => {
+    await until(() => !!root.querySelector('#wizard-more-provider'));
+    // Featured domestic built-in providers come dynamically from @earendil-works/pi-ai.
+    await click('DeepSeek');
+    await until(() => root.querySelector<HTMLSelectElement>('#wizard-model-id')?.value === 'deepseek-flash');
+    assert.ok(root.textContent!.includes('DEEPSEEK_API_KEY'));
+    await fill('#wizard-api-key', 'deepseek-secret');
+
+    // Selecting an extra built-in provider from the Pi catalog clears the previous key and binds its own env var.
+    const more = root.querySelector<HTMLSelectElement>('#wizard-more-provider')!;
+    const optionValues = [...more.querySelectorAll('option')].map(opt => opt.value);
+    assert.ok(optionValues.includes('zai-coding-cn'));
+    assert.ok(optionValues.includes('opencode'));
+    assert.ok(optionValues.includes('minimax-cn'));
+    assert.ok(!optionValues.includes('azure'));
+    assert.ok(!optionValues.includes('google-vertex'));
+
+    const opencodeOption = [...more.querySelectorAll('option')].find(opt => opt.value === 'opencode')!;
+    opencodeOption.selected = true;
+    more.dispatchEvent(new window.Event('change'));
+    await until(() => root.textContent!.includes('OPENCODE_API_KEY'));
+    assert.equal(root.querySelector<HTMLInputElement>('#wizard-api-key')!.value, '');
+
+    // Custom preset offers one-click endpoint quick-fill, remote /models fetch using ephemeral key, and text-only error guidance.
+    await click('Custom OpenAI-Compatible');
+    const sfQuickBtn = [...root.querySelectorAll('.wizard-quick-endpoints button')].find(btn => btn.textContent?.trim() === 'SiliconFlow') as HTMLButtonElement | undefined;
+    assert.ok(sfQuickBtn, 'Expected SiliconFlow quick-fill button');
+    sfQuickBtn.click();
+    await delay(0);
+    assert.equal(root.querySelector<HTMLInputElement>('#wizard-base-url')!.value, 'https://api.siliconflow.cn/v1');
+    assert.equal(root.querySelector<HTMLInputElement>('#wizard-model-id')!.value, 'Qwen/Qwen2.5-VL-72B-Instruct');
+
     const forward = globalThis.fetch;
+    let fetchedBody: any;
     globalThis.fetch = async (input, init) => {
-      if (input !== '/api/test/model') return forward(input, init);
-      return Response.json({ error: 'Model does not support image_url inputs' }, { status: 400 });
+      if (input === '/api/providers/models') {
+        fetchedBody = JSON.parse(String(init?.body));
+        return Response.json({ models: ['Qwen/Qwen2.5-VL-72B-Instruct', 'Qwen/Qwen2.5-VL-32B-Instruct'] });
+      }
+      if (input === '/api/test/model') {
+        return Response.json({ error: 'Model does not support image_url inputs' }, { status: 400 });
+      }
+      return forward(input, init);
     };
-    assert.match(root.textContent!, /Text-only models/);
-    for (const item of domesticCases) {
-      await click(item.label);
-      assert.equal(root.querySelector<HTMLInputElement>('#wizard-api-key')!.value, '');
-      assert.equal(root.querySelector<HTMLInputElement>('#wizard-provider-name')!.value, item.provider);
-      assert.equal(root.querySelector<HTMLInputElement>('#wizard-base-url')!.value, item.baseUrl);
-      assert.equal(root.querySelector<HTMLInputElement>('#wizard-model-id')!.value, item.modelId);
-      assert.ok(root.textContent!.includes(item.apiKeyEnv));
-      await fill('#wizard-api-key', 'domestic-test-key');
-    }
+
+    await fill('#wizard-api-key', 'sf-temp-key');
+    await click('Fetch /models list');
+    await until(() => root.querySelectorAll('#wizard-remote-models option').length === 2);
+    assert.equal(fetchedBody.apiKey, 'sf-temp-key');
+    assert.equal(fetchedBody.provider.baseUrl, 'https://api.siliconflow.cn/v1');
+    assert.equal(fetchedBody.provider.apiKeyEnv, 'CUSTOM_VISION_API_KEY');
+
     await click('Test connection');
     await until(() => !!root.querySelector('.error'));
     assert.match(root.querySelector('.error')!.textContent!, /text-only.*vision-capable/i);
   });
 
-  // Strict hydration: named domestic presets match only exact provider + baseUrl, and never inherit another preset's apiKeyEnv.
-  for (const item of domesticCases) {
-    await withWizard({
-      provider: item.provider,
-      api: 'openai-completions',
-      baseUrl: item.baseUrl,
-      id: item.modelId,
-      apiKeyEnv: 'OPENAI_API_KEY',
-      input: ['text', 'image'],
-      contextWindow: 128000,
-      maxTokens: 8192,
-    }, async ({ root }) => {
-      assert.equal(root.querySelector('.preset-tile.is-selected strong')?.textContent, item.label);
-      assert.ok(root.textContent!.includes(item.apiKeyEnv));
-      assert.doesNotMatch(root.textContent!, /OPENAI_API_KEY/);
-    });
-    await withWizard({
-      provider: 'custom-vision',
-      api: 'openai-completions',
-      baseUrl: item.baseUrl,
-      id: item.modelId,
-      apiKeyEnv: 'CUSTOM_VISION_API_KEY',
-      input: ['text', 'image'],
-      contextWindow: 128000,
-      maxTokens: 8192,
-    }, async ({ root }) => {
-      assert.match(root.querySelector('.preset-tile.is-selected strong')!.textContent!, /Custom OpenAI-Compatible/);
-    });
-  }
+  // Saved built-in Pi providers outside the featured grid hydrate into the dynamic "More built-in Pi providers" selector.
+  await withWizard({
+    provider: 'zai-coding-cn',
+    id: 'glm-4.6v',
+    apiKeyEnv: 'ZAI_CODING_CN_API_KEY',
+  }, async ({ root }) => {
+    await until(() => root.querySelector<HTMLSelectElement>('#wizard-more-provider')?.value === 'zai-coding-cn');
+    assert.ok(root.textContent!.includes('ZAI_CODING_CN_API_KEY'));
+    assert.equal(root.querySelector<HTMLSelectElement>('#wizard-model-id')?.value, 'glm-4.6v');
+  });
 });

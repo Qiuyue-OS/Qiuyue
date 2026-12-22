@@ -100,7 +100,7 @@
 
 前往 **[GitHub Releases](https://github.com/dixiatielu/Qiuyue/releases)** 下载 Windows、macOS 或 Linux 安装包或便携版。两者均内置 Node.js 24，关闭窗口后会常驻系统托盘，并预置 11 个可离线安装的官方应用包。
 
-跟随[首次启动的 3 步向导](docs/desktop.zh.md)为数字生命取名、连接视觉模型，再唤醒它并打开本地对话。向导内置 Gemini、OpenAI、Claude、OpenRouter、国内免代理直连预设（阿里云百炼、智谱开放平台、硅基流动）与本地 Ollama 视觉预设。
+跟随[首次启动的 3 步向导](docs/desktop.zh.md)为数字生命取名、连接视觉模型，再唤醒它并打开本地对话。向导动态读取内置 Pi 目录的 30+ 家视觉供应商（涵盖 Gemini、OpenAI、Claude、OpenRouter、DeepSeek、Kimi、通义千问、智谱 Z.AI、MiniMax、OpenCode、xAI 等），同时支持本地 Ollama 与自定义 OpenAI 兼容接口。
 
 ### 2. Docker Compose（服务器、VPS 或 NAS 全天候运行）
 

@@ -48,6 +48,9 @@ jobs:
     runs-on: ${{ matrix.os }}
     env:
       HAS_MAC_SIGNING: ${{ secrets.APPLE_CERTIFICATE != '' && secrets.APPLE_CERTIFICATE_PASSWORD != '' }}
+      HAS_WIN_SIGN_CMD: ${{ secrets.WINDOWS_SIGN_COMMAND != '' }}
+      HAS_WIN_PFX: ${{ secrets.WINDOWS_CERTIFICATE_BASE64 != '' && secrets.WINDOWS_CERTIFICATE_PASSWORD != '' }}
+      HAS_WIN_SIGNPATH: ${{ secrets.SIGNPATH_API_TOKEN != '' && secrets.SIGNPATH_ORGANIZATION_ID != '' && secrets.SIGNPATH_PROJECT_SLUG != '' && secrets.SIGNPATH_SIGNING_POLICY_SLUG != '' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -94,8 +97,57 @@ jobs:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: npx tauri build --target ${{ matrix.rust_target }} --bundles ${{ matrix.tauri_bundles }}
 
-      - name: Build Tauri desktop installer (unsigned preview)
-        if: matrix.platform != 'darwin' || env.HAS_MAC_SIGNING != 'true'
+      - name: Prepare Windows code signing config (signCommand / PFX)
+        if: matrix.platform == 'win32' && (env.HAS_WIN_SIGN_CMD == 'true' || env.HAS_WIN_PFX == 'true')
+        shell: pwsh
+        env:
+          WINDOWS_SIGN_COMMAND: ${{ secrets.WINDOWS_SIGN_COMMAND }}
+          WINDOWS_CERTIFICATE_BASE64: ${{ secrets.WINDOWS_CERTIFICATE_BASE64 }}
+          WINDOWS_TIMESTAMP_URL: ${{ secrets.WINDOWS_TIMESTAMP_URL }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $configPath = Join-Path $env:RUNNER_TEMP 'tauri-win-sign.json'
+          if ($env:HAS_WIN_SIGN_CMD -eq 'true') {
+            $signCmd = $env:WINDOWS_SIGN_COMMAND
+          } else {
+            $pfxPath = Join-Path $env:RUNNER_TEMP 'win-codesign.pfx'
+            [IO.File]::WriteAllBytes($pfxPath, [Convert]::FromBase64String($env:WINDOWS_CERTIFICATE_BASE64))
+            $signtool = Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe' -ErrorAction SilentlyContinue |
+              Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
+            if (-not $signtool) { throw 'signtool.exe not found in Windows Kits 10.' }
+            $tsUrl = if ($env:WINDOWS_TIMESTAMP_URL) { $env:WINDOWS_TIMESTAMP_URL } else { 'http://timestamp.digicert.com' }
+            $wrapperPath = Join-Path $env:RUNNER_TEMP 'sign-win.cmd'
+            # Read PFX password from env at runtime so secrets never appear in Tauri config or logs.
+            $wrapper = "@echo off`r`n`"$signtool`" sign /fd SHA256 /tr `"$tsUrl`" /td SHA256 /f `"$pfxPath`" /p `"%WINDOWS_CERTIFICATE_PASSWORD%`" %1`r`n"
+            [IO.File]::WriteAllText($wrapperPath, $wrapper, [Text.Encoding]::ASCII)
+            $signCmd = "`"$wrapperPath`" %1"
+          }
+          @{ bundle = @{ windows = @{ signCommand = $signCmd } } } | ConvertTo-Json -Depth 4 | Set-Content -Path $configPath -Encoding utf8NoBOM
+
+      - name: Build Tauri desktop installer (signed Windows)
+        if: matrix.platform == 'win32' && (env.HAS_WIN_SIGN_CMD == 'true' || env.HAS_WIN_PFX == 'true')
+        working-directory: desktop
+        shell: pwsh
+        env:
+          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+        run: |
+          $configPath = Join-Path $env:RUNNER_TEMP 'tauri-win-sign.json'
+          npx tauri build --target ${{ matrix.rust_target }} --bundles ${{ matrix.tauri_bundles }} --config "$configPath"
+
+      - name: Clean up temporary Windows signing files
+        if: always() && matrix.platform == 'win32'
+        shell: pwsh
+        run: |
+          foreach ($name in @('win-codesign.pfx', 'sign-win.cmd', 'tauri-win-sign.json')) {
+            $path = Join-Path $env:RUNNER_TEMP $name
+            if (Test-Path $path) { Remove-Item -Force $path }
+          }
+
+      - name: Build Tauri desktop installer (unsigned / SignPath post-sign)
+        if: (matrix.platform == 'linux') || (matrix.platform == 'darwin' && env.HAS_MAC_SIGNING != 'true') || (matrix.platform == 'win32' && env.HAS_WIN_SIGN_CMD != 'true' && env.HAS_WIN_PFX != 'true')
         working-directory: desktop
         run: npx tauri build --target ${{ matrix.rust_target }} --bundles ${{ matrix.tauri_bundles }}
 
@@ -172,6 +224,45 @@ jobs:
 
           ls -lh release-artifacts/
 
+      - name: Upload unsigned Windows artifacts for SignPath Foundation
+        id: upload-unsigned-win
+        if: matrix.platform == 'win32' && env.HAS_WIN_SIGNPATH == 'true' && env.HAS_WIN_SIGN_CMD != 'true' && env.HAS_WIN_PFX != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-windows-x64
+          path: release-artifacts/*
+          retention-days: 1
+
+      - name: Sign Windows artifacts via SignPath Foundation
+        if: matrix.platform == 'win32' && env.HAS_WIN_SIGNPATH == 'true' && env.HAS_WIN_SIGN_CMD != 'true' && env.HAS_WIN_PFX != 'true'
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ secrets.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ secrets.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ secrets.SIGNPATH_SIGNING_POLICY_SLUG }}
+          github-artifact-id: ${{ steps.upload-unsigned-win.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: signed-windows-artifacts
+
+      - name: Replace release-artifacts with SignPath signed outputs
+        if: matrix.platform == 'win32' && env.HAS_WIN_SIGNPATH == 'true' && env.HAS_WIN_SIGN_CMD != 'true' && env.HAS_WIN_PFX != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mapfile -t SIGNED_FILES < <(find signed-windows-artifacts -type f -name 'QiuyueOS-*' | sort)
+          if [[ "${#SIGNED_FILES[@]}" -lt 1 ]]; then
+            echo "SignPath did not return signed QiuyueOS-* artifacts in signed-windows-artifacts/" >&2
+            find signed-windows-artifacts -maxdepth 3 >&2 || true
+            exit 1
+          fi
+          rm -rf release-artifacts
+          mkdir -p release-artifacts
+          for f in "${SIGNED_FILES[@]}"; do
+            cp "$f" release-artifacts/
+          done
+          ls -lh release-artifacts/
+
       - name: Upload build artifact (${{ matrix.name }})
         uses: actions/upload-artifact@v4
         with:
@@ -188,6 +279,7 @@ jobs:
 
       - uses: actions/download-artifact@v4
         with:
+          pattern: qiuyue-desktop-*
           path: all-artifacts
           merge-multiple: true
 

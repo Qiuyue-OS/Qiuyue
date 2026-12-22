@@ -37,9 +37,10 @@ Unsigned open-source builds trigger standard OS verification prompts on first la
 ## Three-Step First Run
 
 1. **Language & Resident Identity:** Pick English or Chinese and name your digital life. Starter `config.json`, `persona.md`, `credentials.json`, and `local-chat` are prepared automatically.
-2. **Vision-Capable Model & Key:** Choose an image-capable model and click **Test connection** (text-only models such as `deepseek-chat` cannot be used as the main model):
-   - **Global & local presets:** Google Gemini, OpenAI, Anthropic Claude, OpenRouter, local Ollama (`qwen2.5vl:7b` / `gemma3:12b`, zero API cost), or any custom OpenAI-compatible vision endpoint.
-   - **Direct mainland China presets (no proxy needed):** Alibaba DashScope (`qwen-vl-max`), Zhipu BigModel (`glm-4v-plus`), and SiliconFlow (`Qwen2.5-VL`).
+2. **Vision-Capable Model & Key:** Onboarding dynamically loads **30+ vision-capable providers** from the embedded Pi model catalog (automatically updated with Pi) and verifies image input via **Test connection**:
+   - **Global & unified gateways:** Google Gemini, OpenAI, Anthropic Claude, OpenRouter, OpenCode Zen / Go, xAI, Mistral, Groq, NVIDIA, Together, Fireworks, and more via **More built-in Pi providers**.
+   - **Direct mainland China providers (no proxy needed):** DeepSeek, Moonshot AI (Kimi CN), Qwen Token Plan CN, Z.AI / Zhipu GLM (CN), MiniMax CN, and Xiaomi MiMo CN.
+   - **Local & custom endpoints:** Local Ollama (`qwen2.5vl:7b` / `gemma3:12b`, zero API cost) or any custom OpenAI-compatible vision API (with quick-fill templates and one-click `/models` listing).
    - **System proxy:** The desktop app automatically inherits OS system proxies (such as Clash/v2rayN) while bypassing loopback (`127.0.0.1`, `localhost`). You can switch between Follow System, Manual Proxy, and Direct in onboarding or **Configuration**.
    - New management requests use the new proxy immediately. The desktop client waits up to 15 minutes for its running daemon to become idle before restarting it. You can cancel the wait in **Overview**. A stopped daemon stays stopped. If the wait expires or you cancel it, the daemon picks up the proxy on its next start.
 3. **Wake Up & Chat:** Click **Wake up & start chatting** to start the managed background runtime and open Local Chat immediately.

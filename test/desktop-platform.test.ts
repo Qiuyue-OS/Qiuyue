@@ -694,6 +694,18 @@ test('POST /api/test/model and /api/onboarding/model block stale tabs and mismat
   const headers = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
 
   try {
+    // Verify /api/catalog dynamically exposes turnkey pi-ai vision providers with discovered env vars.
+    const cat = await (await fetch(`${base}/api/catalog`, { headers })).json() as any;
+    assert.ok(Array.isArray(cat.visionProviders) && cat.visionProviders.length >= 20);
+    const deepseek = cat.visionProviders.find((p: any) => p.id === 'deepseek');
+    assert.equal(deepseek?.apiKeyEnv, 'DEEPSEEK_API_KEY');
+    assert.equal(deepseek?.directCn, true);
+    const zai = cat.visionProviders.find((p: any) => p.id === 'zai-coding-cn');
+    assert.equal(zai?.apiKeyEnv, 'ZAI_CODING_CN_API_KEY');
+    const opencode = cat.visionProviders.find((p: any) => p.id === 'opencode');
+    assert.equal(opencode?.apiKeyEnv, 'OPENCODE_API_KEY');
+    assert.equal(cat.visionProviders.some((p: any) => p.id === 'azure' || p.id === 'google-vertex'), false);
+
     // Seed key for endpoint A
     const initSec = await (await fetch(`${base}/api/secrets`, { headers })).json() as any;
     await fetch(`${base}/api/secrets`, {
@@ -755,6 +767,25 @@ test('POST /api/test/model and /api/onboarding/model block stale tabs and mismat
     });
     assert.equal(mismatchTest.status, 409);
     assert.equal(endpointAHits, 0, 'Endpoint A must receive ZERO requests when apiKeyEnv mismatches saved config');
+
+    const mismatchModels = await fetch(`${base}/api/providers/models`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        provider: {
+          id: 'wizard-custom',
+          name: 'custom-vision',
+          api: 'openai-completions',
+          baseUrl: endpointAUrl,
+          apiKeyEnv: 'CUSTOM_VISION_API_KEY',
+        },
+        providerId: 'custom-vision',
+        configHash: freshCfg.hash,
+        secretRevision: freshSec.revision,
+      }),
+    });
+    assert.equal(mismatchModels.status, 409);
+    assert.equal(endpointAHits, 0, 'Endpoint A must receive ZERO /models requests when apiKeyEnv mismatches saved config');
 
     const mismatchSave = await fetch(`${base}/api/onboarding/model`, {
       method: 'POST',

@@ -2419,6 +2419,32 @@ button.feed-more { background: none; border: 0; box-shadow: none; padding: 6px 0
   border-color: var(--accent);
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 22%, transparent);
 }
+.wizard-more-providers {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--bg);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.wizard-more-providers.is-selected {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 22%, transparent);
+}
+.wizard-more-providers label {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+}
+.wizard-quick-endpoints {
+  margin-top: 10px;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
 .wizard-proxy-box {
   margin-top: 12px;
   padding: 12px 14px;

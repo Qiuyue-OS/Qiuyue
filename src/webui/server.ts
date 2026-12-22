@@ -1795,7 +1795,38 @@ export class WebUi {
 
     this.on('GET', '/api/providers', () => ({ providers: this.providers.list(this.files.raw()) }));
     this.on('PUT', '/api/providers', ({ body }) => ({ providers: this.providers.save(body.providers) }));
-    this.on('POST', '/api/providers/models', ({ body }) => { return remoteModels(body.provider as ProviderProfile, fetch, this.files.credentials().get).then(models => ({ models })); });
+    this.on('POST', '/api/providers/models', ({ body }) => {
+      const profile = body.provider as ProviderProfile;
+      const ephemeralKey = typeof body.apiKey === 'string' && body.apiKey.trim() ? body.apiKey.trim() : undefined;
+      const configHash = typeof body.configHash === 'string' ? body.configHash : undefined;
+      const secretRevision = typeof body.secretRevision === 'string' ? body.secretRevision : undefined;
+      if (configHash !== undefined) {
+        this.files.guardConfig(configHash);
+      }
+      const creds = this.files.credentials();
+      if (secretRevision !== undefined && secretRevision !== creds.revision) {
+        throw new CredentialConflictError('Credentials changed since this page loaded. Reload before listing models.');
+      }
+      if (!ephemeralKey && (configHash !== undefined || secretRevision !== undefined) && isPlainObject(profile)) {
+        let raw: Record<string, any> = {};
+        try { raw = this.files.raw(); } catch { /* handled below */ }
+        const candidateModel = {
+          provider: typeof body.providerId === 'string' && body.providerId.trim() ? body.providerId.trim() : profile.name,
+          api: profile.api,
+          baseUrl: profile.baseUrl,
+          apiKeyEnv: profile.apiKeyEnv,
+        };
+        if (!modelTargetAllowsCredentialReuse(raw.model, candidateModel)) {
+          throw new ConflictError('Saved model endpoint or credential binding changed. Reload or enter the API key for this endpoint.');
+        }
+      }
+      const baseCred = creds.get;
+      const targetEnv = typeof profile?.apiKeyEnv === 'string' && profile.apiKeyEnv.trim() ? profile.apiKeyEnv.trim() : undefined;
+      const credential = ephemeralKey && targetEnv
+        ? (name: string) => (name === targetEnv ? ephemeralKey : baseCred(name))
+        : baseCred;
+      return remoteModels(profile, fetch, credential).then(models => ({ models }));
+    });
     this.on('GET', '/api/catalog', ({ url }) => catalog(url.searchParams.get('provider') ?? undefined));
     this.on('POST', '/api/test/model', ({ body }) => {
       const ephemeralKey = typeof body.apiKey === 'string' && body.apiKey.trim() ? body.apiKey.trim() : undefined;

@@ -3,6 +3,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { writeAtomic } from './files.js';
 import { normalizeContext } from '@earendil-works/pi-ai';
 import { builtinModels } from '@earendil-works/pi-ai/providers/all';
+import { CREDENTIAL_ENV_PATTERN } from '../app-manifest.js';
 import type { Config } from '../config.js';
 import { compatKeysForApi, createModelBackend, supportedThinkingLevels, validateModelConfig, type ModelConfig } from '../model.js';
 import { EmbeddingClient } from '../embedding.js';
@@ -148,12 +149,157 @@ export async function testEmbedding(config: Config['embedding'], credential: Cre
   return { ms: Date.now() - started, dimensions: vector!.length };
 }
 
+export interface CatalogVisionProvider {
+  id: string;
+  name: string;
+  baseUrl?: string;
+  apiKeyEnv: string;
+  visionCount: number;
+  defaultModel: string;
+  directCn: boolean;
+  featuredRank: number | null;
+}
+
+const EXCLUDED_SINGLE_KEY_PROVIDERS = new Set(['amazon-bedrock', 'github-copilot']);
+const FEATURED_VISION_ORDER = [
+  'google',
+  'openai',
+  'anthropic',
+  'openrouter',
+  'deepseek',
+  'moonshotai-cn',
+  'qwen-token-plan-cn',
+  'zai-coding-cn',
+  'minimax-cn',
+  'opencode',
+  'xai',
+];
+const PREFERRED_DEFAULT_MODELS: Record<string, readonly string[]> = {
+  google: ['gemini-2.5-flash', 'gemini-2.5-pro'],
+  openai: ['gpt-4.1-mini', 'gpt-4.1', 'gpt-4o-mini'],
+  anthropic: ['claude-sonnet-4-5', 'claude-haiku-4-5'],
+  openrouter: ['google/gemini-2.5-flash', 'anthropic/claude-sonnet-4-5'],
+  deepseek: ['deepseek-flash'],
+  'moonshotai-cn': ['kimi-k2.6', 'kimi-k3'],
+  'qwen-token-plan-cn': ['qwen3.7-plus', 'qwen3.6-flash', 'deepseek-v4.1-flash'],
+  'zai-coding-cn': ['glm-4.6v', 'glm-5.3-flash'],
+  'minimax-cn': ['MiniMax-M3.1-Flash', 'MiniMax-M3'],
+};
+
+function isConcreteHttpUrl(url: unknown): url is string {
+  if (typeof url !== 'string' || !url.trim() || /[{}]/.test(url)) return false;
+  try {
+    const parsed = new URL(url.trim());
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+function isDirectCnProvider(id: string, baseUrl?: string): boolean {
+  if (id.endsWith('-cn') || id === 'deepseek' || id === 'kimi-coding' || id === 'xiaomi') return true;
+  if (!baseUrl) return false;
+  try {
+    const host = new URL(baseUrl).hostname.toLowerCase();
+    return host.endsWith('.cn')
+      || host.endsWith('.aliyuncs.com')
+      || host.endsWith('.minimaxi.com')
+      || host.endsWith('.deepseek.com')
+      || host.endsWith('.xiaomimimo.com')
+      || host.endsWith('.kimi.com');
+  } catch {
+    return false;
+  }
+}
+
+function fallbackApiKeyEnv(providerId: string): string {
+  const normalized = providerId.toUpperCase().replace(/[^A-Z0-9]+/g, '_').replace(/^_+|_+$/g, '');
+  return `${normalized || 'MODEL'}_API_KEY`;
+}
+
+async function discoverProviderApiKeyEnv(provider: { id: string; auth?: { apiKey?: { resolve?: (input: any) => Promise<unknown> } } }): Promise<string> {
+  const asked: string[] = [];
+  const resolveAuth = provider.auth?.apiKey?.resolve;
+  if (typeof resolveAuth === 'function') {
+    try {
+      await resolveAuth({
+        ctx: {
+          env: async (name: string) => {
+            if (typeof name === 'string') asked.push(name);
+            return undefined;
+          },
+          fileExists: async () => false,
+        },
+        credential: undefined,
+        signal: new AbortController().signal,
+      });
+    } catch {
+      // Ignore provider-specific secondary checks (such as cloud ADC files).
+    }
+  }
+  const valid = asked.filter(name => CREDENTIAL_ENV_PATTERN.test(name));
+  return valid.find(name => name.endsWith('_API_KEY'))
+    ?? valid[0]
+    ?? fallbackApiKeyEnv(provider.id);
+}
+
+function pickDefaultVisionModel(providerId: string, visionModels: readonly { id: string }[]): string {
+  for (const preferred of PREFERRED_DEFAULT_MODELS[providerId] ?? []) {
+    if (visionModels.some(item => item.id === preferred)) return preferred;
+  }
+  const general = visionModels.find(item => !/deep-research|computer-use/i.test(item.id));
+  return (general ?? visionModels[0])!.id;
+}
+
+let cachedVisionProviders: Promise<CatalogVisionProvider[]> | undefined;
+
+/** Discover all turnkey API-key vision providers dynamically from the embedded `@earendil-works/pi-ai` catalog. */
+export function catalogVisionProviders(): Promise<CatalogVisionProvider[]> {
+  cachedVisionProviders ??= (async () => {
+    const registry = builtinModels();
+    const featuredIndex = new Map(FEATURED_VISION_ORDER.map((id, index) => [id, index]));
+    const items: CatalogVisionProvider[] = [];
+    for (const provider of registry.getProviders()) {
+      if (EXCLUDED_SINGLE_KEY_PROVIDERS.has(provider.id)) continue;
+      if (!provider.auth?.apiKey) continue;
+      const visionModels = registry.getModels(provider.id).filter(model =>
+        Array.isArray(model.input)
+        && model.input.includes('image')
+        && isConcreteHttpUrl(model.baseUrl || provider.baseUrl),
+      );
+      if (visionModels.length === 0) continue;
+      const effectiveBaseUrl = isConcreteHttpUrl(provider.baseUrl)
+        ? provider.baseUrl
+        : visionModels[0]!.baseUrl;
+      const apiKeyEnv = await discoverProviderApiKeyEnv(provider);
+      items.push({
+        id: provider.id,
+        name: provider.name || provider.id,
+        ...(effectiveBaseUrl ? { baseUrl: effectiveBaseUrl } : {}),
+        apiKeyEnv,
+        visionCount: visionModels.length,
+        defaultModel: pickDefaultVisionModel(provider.id, visionModels),
+        directCn: isDirectCnProvider(provider.id, effectiveBaseUrl),
+        featuredRank: featuredIndex.get(provider.id) ?? null,
+      });
+    }
+    return items.sort((a, b) => {
+      if (a.featuredRank !== null && b.featuredRank !== null) return a.featuredRank - b.featuredRank;
+      if (a.featuredRank !== null) return -1;
+      if (b.featuredRank !== null) return 1;
+      return a.name.localeCompare(b.name);
+    });
+  })();
+  return cachedVisionProviders;
+}
+
 /** The models Pi already knows, for choosing one without a custom endpoint. */
-export function catalog(provider?: string) {
+export async function catalog(provider?: string) {
   const models = builtinModels();
   if (!provider) {
     return {
       providers: models.getProviders().map(item => item.id).sort(),
+      visionProviders: await catalogVisionProviders(),
       compatKeysByApi: Object.fromEntries(providerApis.map(api => [api, compatKeysForApi(api)])),
     };
   }

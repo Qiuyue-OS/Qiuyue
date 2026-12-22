@@ -100,7 +100,7 @@ Finish the [three-step desktop setup](#quick-start) to open **Local Chat** (`loc
 
 Download the installer or portable bundle for Windows, macOS, or Linux from **[GitHub Releases](https://github.com/dixiatielu/Qiuyue/releases)**. Both include Node.js 24, keep running in the system tray when you close the window, and bundle 11 official App packages for offline installation.
 
-In the [three-step wizard](docs/desktop.md), name your Agent, connect a vision model, then wake the Agent and open Local Chat. Built-in presets cover Gemini, OpenAI, Claude, OpenRouter, direct mainland China endpoints (Alibaba DashScope, Zhipu BigModel, SiliconFlow), and local Ollama vision models.
+In the [three-step wizard](docs/desktop.md), name your Agent, connect a vision model, then wake the Agent and open Local Chat. The wizard dynamically loads 30+ vision-capable providers from the embedded Pi catalog (Gemini, OpenAI, Claude, OpenRouter, DeepSeek, Kimi, Qwen, Z.AI, MiniMax, OpenCode, xAI, and more), alongside local Ollama and custom OpenAI-compatible endpoints.
 
 ### 2. Docker Compose (24/7 on a server, VPS, or NAS)
 
