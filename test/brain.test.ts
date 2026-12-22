@@ -938,3 +938,44 @@ test('A forgotten impression cannot reappear through a commitment', async () => 
     }, { presentInCommitment: false, presentInNextRequest: false });
   } finally { f.store.close(); }
 });
+
+test('recalling a message currently in view preempts an in-flight call so the model sees the recall before replying', async () => {
+  const f = fixture();
+  const calling = deferred();
+  const giveUp = deferred();
+  try {
+    f.store.receive(qqEvent({
+      key: 'msg-to-recall', kind: 'message', at: Date.now(), groupId: 100, actorId: 7, text: 'Oops wrong chat',
+      payload: { message_type: 'group', message_id: 7777, message: [{ type: 'text', data: { text: 'Oops wrong chat' } }] },
+    }, f.store));
+    f.faux.setResponses([
+      async (_context, options) => {
+        calling.resolve();
+        await Promise.race([new Promise(resolve => options?.signal?.addEventListener('abort', resolve)), giveUp.promise]);
+        return answer(call('qq_main__send_group_msg', { group_id: 100, message: textMsg('Replying to recalled msg') }));
+      },
+    ]);
+    const first = f.brain.run(f.store.claim(10)!);
+    await calling.promise;
+
+    // Recall of the observed message_id 7777 preempts the in-flight LLM call.
+    f.store.receive(qqEvent({
+      key: 'recall-7777', kind: 'notice:group_recall:', at: Date.now(), groupId: 100, actorId: 7, text: 'recalled 7777',
+      payload: { group_id: 100, user_id: 7, operator_id: 7, message_id: 7777 },
+    }, f.store));
+    const recallBatch = f.store.claim(10)!;
+    assert.equal(await f.brain.steer(recallBatch), false, 'recall of observed message must preempt');
+    f.store.releaseBatch(recallBatch.batchId);
+    await first;
+    assert.equal(f.sent.length, 0, 'preempted reply to recalled message must not be sent');
+    assert.equal(f.store.logs().filter(log => log.kind === 'thought_preempted').length, 1);
+
+    // Next thought sees the recall notice cleanly.
+    f.faux.setResponses([context => {
+      assert.match(JSON.stringify(context.messages), /recalled/);
+      return answer('Saw the recall, staying silent.');
+    }]);
+    await f.brain.run(f.store.claim(10)!);
+    assert.equal(f.sent.length, 0);
+  } finally { giveUp.resolve(); f.store.close(); }
+});

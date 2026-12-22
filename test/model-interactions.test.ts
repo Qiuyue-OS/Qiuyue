@@ -51,9 +51,10 @@ test('a deferred tool is asked for, declared in place without changing the reque
     // After a restart: the loaded tool is called at once.
     [thought('four'), call('call_again', 'qq_main__get_group_honor_info', { group_id: 200 })],
     [says('Nobody yet')],
-    // A tool called before it is loaded is not found, and is there for the next step.
+    // A tool called before it is loaded fails as not found without auto-loading; find_tools must load it explicitly (ADR-0023).
     [thought('five'), call('call_early', 'qq_main__get_group_info', { group_id: 100 })],
-    [thought('six'), call('call_late', 'qq_main__get_group_info', { group_id: 100 })],
+    [thought('six'), call('call_find_info', 'find_tools', { names: ['qq_main__get_group_info'] })],
+    [thought('seven'), call('call_late', 'qq_main__get_group_info', { group_id: 100 })],
     [says('Done')],
   ];
   await using server = createServer(async (request, response) => {
@@ -126,14 +127,19 @@ test('a deferred tool is asked for, declared in place without changing the reque
 
     event(store, 'What is this group called?');
     await brain.run(store.claim(10)!);
-    assert.equal(requests.length, 8);
+    assert.equal(requests.length, 9);
     assert.deepEqual(sent.at(-1), 'get_group_info:100');
     const early: Step = requests[6]!.body.input.at(-1);
     assert.deepEqual([early.call_id, early.is_error, early.result], ['call_early', true, 'Tool qq_main__get_group_info not found']);
-    // With no result of find_tools to carry it, the tool joins the request's list.
+    // Direct call to an unloaded deferred tool does NOT auto-load it or mutate the top-level tool list.
     assert.equal(declared(requests[5]!, 'qq_main__get_group_info'), undefined);
-    assert.equal(declared(requests[6]!, 'qq_main__get_group_info').type, 'function');
-    assert.equal(requests[6]!.body.tools.length, requests[0]!.body.tools.length + 1);
+    assert.equal(declared(requests[6]!, 'qq_main__get_group_info'), undefined);
+    assert.deepEqual(requests[6]!.body.tools, requests[0]!.body.tools);
+    // Explicit find_tools loads it in place via function_result without disturbing the top-level tool list.
+    const loadedInfo: Step = requests[7]!.body.input.at(-1);
+    assert.deepEqual([loadedInfo.type, loadedInfo.name, loadedInfo.call_id], ['function_result', 'find_tools', 'call_find_info']);
+    assert.deepEqual(loadedInfo.result.slice(1).map((item: any) => item.name), ['qq_main__get_group_info']);
+    assert.deepEqual(requests[7]!.body.tools, requests[0]!.body.tools);
   } finally {
     store.close(); server.closeAllConnections();
   }

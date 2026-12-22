@@ -15,9 +15,35 @@ export function actionSummary(action: Action, previewLength = 2000, secrets: rea
 export type RuntimeSnapshot = Record<string, unknown>;
 
 /** At most ten older unresolved attempts accompany the recent window. Already
- * shown unknowns still receive a correction when they fall outside both windows. */
-export function runtimeActions(store: Store, shown?: RuntimeSnapshot, secrets: readonly string[] = []) {
-  const recent = store.actions(10);
+ * shown unknowns still receive a correction when they fall outside both windows.
+ * Optional `perKindCap` bounds repetitive non-unknown completed actions of a single
+ * kind so housekeeping tools cannot crowd out recent chat actions or flood runtime_data. */
+export function runtimeActions(
+  store: Store,
+  shown?: RuntimeSnapshot,
+  secrets: readonly string[] = [],
+  perKindCap?: (kind: string) => number | undefined,
+) {
+  let recent: Action[];
+  if (perKindCap) {
+    const candidates = store.actions(30);
+    const counts = new Map<string, number>();
+    recent = [];
+    for (const action of candidates) {
+      if (action.status !== 'unknown' && action.status !== 'pending') {
+        const cap = perKindCap(action.kind);
+        if (cap !== undefined) {
+          const used = counts.get(action.kind) ?? 0;
+          if (used >= cap) continue;
+          counts.set(action.kind, used + 1);
+        }
+      }
+      recent.push(action);
+      if (recent.length >= 10) break;
+    }
+  } else {
+    recent = store.actions(10);
+  }
   const ids = new Set(recent.map(action => action.id));
   const unresolved = store.queryActions({ status: 'unknown', limit: 20 })
     .filter(action => !ids.has(action.id)).slice(0, 10);

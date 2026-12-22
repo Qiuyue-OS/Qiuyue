@@ -155,9 +155,10 @@ export function buildRuntimeSnapshot(params: {
   broughtToMind: ReadonlySet<string>;
   pendingRecalls?: Map<string, number>;
   memoryView?: { recalled: Recollection[]; development: Memory[]; listed: Memory[] };
+  actionPerKindCap?: (kind: string) => number | undefined;
   thinking?: boolean;
 }): RuntimeSnapshot {
-  const { config, store, recall, observations, contextTokens, thought, broughtToMind, pendingRecalls, memoryView, thinking = false } = params;
+  const { config, store, recall, observations, contextTokens, thought, broughtToMind, pendingRecalls, memoryView, actionPerKindCap, thinking = false } = params;
   const { secrets = [] } = params;
   // Filter free text before clipping it, without changing IDs used for recall and forgetting.
   const clean = (text: string) => redactKnownValues(redactHeaderFragments(text), secrets);
@@ -192,7 +193,7 @@ export function buildRuntimeSnapshot(params: {
       const content = clean(memory.content);
       return { ...memory, title: clean(memory.title), content: content.slice(0, 2000), truncated: content.length > 2000, matchedLine: clean(line) };
     }),
-    actualActions: runtimeActions(store, params.shown, secrets),
+    actualActions: runtimeActions(store, params.shown, secrets, actionPerKindCap),
     myHabits: entries('habit'),
     practices: entries('practice'),
     impressions: entries('impression'),

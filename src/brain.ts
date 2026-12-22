@@ -27,6 +27,11 @@ import { ContextCompactor, foldThoughtMessages, type ModelRequest } from './brai
 
 /** Tools whose own execution checks live state for no-op updates (so A -> B -> A remains allowed in one thought). */
 const stateCheckedTools = new Set(['set_activity', 'update_pursuit']);
+/** Cross-thought sliding window and silent-only use threshold for blocking runaway non-chat tool loops (ADR-0024). */
+const SNOWBALL_WINDOW = 6;
+const SNOWBALL_THRESHOLD = 4;
+/** Primary communicative chat actions that are never capped in runtime_data.actualActions. */
+const PRIMARY_CHAT_ACTION = /(?:^|__)(?:send$|send_|createMessage|sendMessage|add_reaction|set_group_reaction|.*poke)/;
 
 export interface Brain {
   readonly streaming: boolean;
@@ -253,6 +258,12 @@ export class PiBrain implements Brain {
   /** Tool call IDs in this thought that only looked something up, and those of every other call; a thought of lookups alone leaves none of them (ADR-0024). */
   private lookupCalls = new Set<string>();
   private otherCalls = new Set<string>();
+  /** Recent chat-triggered observations' tool summaries for cross-thought snowball loop detection (ADR-0024). */
+  private recentChatThoughts: { actedChat: boolean; tools: Set<string> }[] = [];
+  private thoughtActedChat = false;
+  private thoughtSnowballTools = new Set<string>();
+  /** Tools that tripped the snowball breaker and should be unloaded on compaction if deferred. */
+  private loopingTools = new Set<string>();
   /** Memories this thought has already been counted as calling to mind. */
   private broughtToMind = new Set<string>();
   /** Spontaneous recollections staged for the prepared request; committed only after a turn completes cleanly. */
@@ -336,6 +347,13 @@ export class PiBrain implements Brain {
       notifyCompacting: () => this.display(monitor => monitor.requestStarted('compacting')),
       runtimeContext: thinking => this.runtimeContext(thinking),
       imageViewer: label => this.tools.plugins.imageViewer(label) ?? stillViewer(label),
+      deferredToolNames: () => new Set(this.tools.deferred().map(item => item.name)),
+      blockedLoopTools: () => new Set(this.loopingTools),
+      syncDeclaredTools: (messages, unloaded) => {
+        this.tools.loading.restore(getCurrentTools(toModelMessages(messages)).map(tool => tool.name));
+        this.agent.state.tools = this.declaredTools();
+        for (const name of unloaded) this.loopingTools.delete(name);
+      },
     });
     const initialThinking = initialThinkingLevel(model, use.thinking.thinkingLevel ?? 'off');
     const mergeUsers = shouldMergeConsecutiveUsers(use.thinking, model);
@@ -356,7 +374,9 @@ export class PiBrain implements Brain {
       prepareNextTurnWithContext: ({ context }) => ({ context: { ...context, tools: this.declaredTools() } }),
       beforeToolCall: async ({ toolCall, args }) => {
         (isLookup(this.tools, toolCall.name) ? this.lookupCalls : this.otherCalls).add(toolCall.id);
-        return (await this.skipStale(toolCall.name, args)) ?? this.skipRepeated(toolCall.id, toolCall.name, args);
+        return (await this.skipStale(toolCall.name, args))
+          ?? this.skipSnowball(toolCall.id, toolCall.name)
+          ?? this.skipRepeated(toolCall.id, toolCall.name, args);
       },
       // A batch ends the thought when every call in it does. Something remembered beside a message sent is part of that reply, not a reason to decide again (ADR-0028).
       afterToolCall: async ({ toolCall, args, isError, result }) => {
@@ -368,6 +388,11 @@ export class PiBrain implements Brain {
         if ((result.details as { noop?: unknown } | undefined)?.noop === true) {
           this.noopCalls.add(toolCall.id);
           return { ...contentPatch, terminate: true };
+        }
+        if (this.tools.plugins.endsThought(toolCall.name, result.details)) {
+          this.thoughtActedChat = true;
+        } else if (this.isSnowballCandidate(toolCall.name)) {
+          this.thoughtSnowballTools.add(toolCall.name);
         }
         if (!stateCheckedTools.has(toolCall.name) && !this.tools.plugins.endsThought(toolCall.name, result.details) && !(toolCall.name === 'read_chat_record' && this.thought.reviewing && !(args as { from?: unknown } | undefined)?.from)) {
           this.repeatedCalls.add(`${toolCall.name}:${stableJson(args)}`);
@@ -438,6 +463,11 @@ export class PiBrain implements Brain {
     this.agent.subscribe(event => {
       this.display(monitor => monitor.agentEvent(event));
       if (event.type === 'message_start' && event.message.role === 'observation') {
+        if (this.turns > 0 && this.owner === 'main' && !this.thought.lifeOnly) {
+          this.recordChatThought(this.thoughtActedChat, this.thoughtSnowballTools);
+          this.thoughtActedChat = false;
+          this.thoughtSnowballTools.clear();
+        }
         this.repeatedCalls.clear();
         this.seen.add(event.message.batchId);
         for (const source of event.message.eventIds) this.thought.sources.add(source);
@@ -450,8 +480,6 @@ export class PiBrain implements Brain {
       if (event.type === 'tool_execution_start') {
         this.xray?.startTool(event.toolCallId, event.toolName);
         const chat = this.tools.plugins.chatTarget(event.toolName, event.args); if (chat) this.engaged.add(chat);
-        // A call to a tool not yet loaded fails as not found; loading it now lets the next turn make the call.
-        this.tools.loading.add(event.toolName);
       }
       if (event.type === 'turn_end' && event.message.role === 'assistant' && !['error', 'aborted'].includes(event.message.stopReason)) {
         if (!this.skipped) this.preemptions = 0;
@@ -573,10 +601,50 @@ export class PiBrain implements Brain {
     this.checkedSecrets = Object.isFrozen(secrets) ? secrets : [...secrets];
     return changed.size > 0;
   }
+  private isPrimaryChatAction(kind: string): boolean {
+    return this.tools.plugins.endsThought(kind, undefined) || PRIMARY_CHAT_ACTION.test(kind);
+  }
+  private isSnowballCandidate(tool: string): boolean {
+    return this.owner === 'main'
+      && tool !== 'remember'
+      && tool !== 'retire_memory'
+      && !this.tools.plugins.endsThought(tool, undefined)
+      && !isLookup(this.tools, tool);
+  }
+  private recordChatThought(actedChat: boolean, tools: ReadonlySet<string>) {
+    this.recentChatThoughts.push({ actedChat, tools: new Set(tools) });
+    if (this.recentChatThoughts.length > SNOWBALL_WINDOW) {
+      this.recentChatThoughts.splice(0, this.recentChatThoughts.length - SNOWBALL_WINDOW);
+    }
+  }
+  private rebuildChatHistory(messages: readonly AgentMessage[]) {
+    this.recentChatThoughts = [];
+    this.loopingTools.clear();
+    if (this.owner !== 'main') return;
+    let current: { lifeOnly: boolean; actedChat: boolean; tools: Set<string> } | undefined;
+    const flush = () => {
+      if (current && !current.lifeOnly) this.recordChatThought(current.actedChat, current.tools);
+      current = undefined;
+    };
+    for (const message of messages) {
+      if (message.role === 'observation') {
+        flush();
+        current = { lifeOnly: message.lifeOnly, actedChat: false, tools: new Set() };
+      } else if (message.role === 'assistant' && current && !current.lifeOnly) {
+        for (const block of message.content) {
+          if (block.type !== 'toolCall') continue;
+          if (this.tools.plugins.endsThought(block.name, undefined)) current.actedChat = true;
+          else if (this.isSnowballCandidate(block.name)) current.tools.add(block.name);
+        }
+      }
+    }
+    flush();
+  }
   private runtimeContext(thinking = false, memoryView?: { recalled: Recollection[]; development: Memory[]; listed: Memory[] }, secrets = readRedactionSecrets(this.secrets)): RuntimeSnapshot {
     return buildRuntimeSnapshot({
       config: this.config, store: this.store, recall: this.recall, observations: this.observations, secrets,
       contextTokens: this.contextTokens, thought: this.thought, broughtToMind: this.broughtToMind,
+      actionPerKindCap: kind => this.isPrimaryChatAction(kind) ? undefined : 2,
       ...(thinking ? { pendingRecalls: this.pendingRecalls, shown: this.runtimeSnapshot } : {}),
       ...(memoryView ? { memoryView } : {}),
       thinking,
@@ -605,6 +673,7 @@ export class PiBrain implements Brain {
     this.agent.reset(); this.agent.state.tools = this.declaredTools();
     this.agent.state.messages = [createInitialSystemMessage(this.instructions(), this.tools.declared().map(toToolDeclaration))!];
     this.meter.reset(); this.thought.sources.clear(); this.runtimeSnapshot = undefined;
+    this.recentChatThoughts = []; this.loopingTools.clear();
   }
   /** Called only while the runtime has stopped dispatch and drained both brains. */
   refreshTools(): boolean {
@@ -662,6 +731,7 @@ export class PiBrain implements Brain {
     }
     this.contextGeneration = checkpoint.generation;
     this.thought.sources = new Set(checkpoint.sources);
+    this.rebuildChatHistory(restoredMessages);
   }
   /** Load the persisted working context unless this process already holds it for the current management state. */
   private prepare(generation: number) {
@@ -714,7 +784,7 @@ export class PiBrain implements Brain {
     const generation = this.store.settings().generation;
     this.prepare(generation);
     const rollback = this.checkpoint(); this.compactions = []; this.completed = undefined; this.lastAssistant = undefined;
-    this.seen.clear(); this.broughtToMind.clear(); this.pendingRecalls.clear(); this.rerankCache = undefined; this.repeatedCalls.clear(); this.noopCalls.clear(); this.lookupCalls.clear(); this.otherCalls.clear(); this.turns = 0; this.runId = crypto.randomUUID(); this.observations = [...observation.events];
+    this.seen.clear(); this.broughtToMind.clear(); this.pendingRecalls.clear(); this.rerankCache = undefined; this.repeatedCalls.clear(); this.noopCalls.clear(); this.lookupCalls.clear(); this.otherCalls.clear(); this.thoughtActedChat = false; this.thoughtSnowballTools.clear(); this.turns = 0; this.runId = crypto.randomUUID(); this.observations = [...observation.events];
     this.engaged = new Set(observation.events.filter(event => !ownEvent(event) && !ambientEvent(event)).map(eventChat).filter((chat): chat is string => chat !== undefined));
     this.stale.clear(); this.preempted = false;
     this.controller = new AbortController();
@@ -733,6 +803,9 @@ export class PiBrain implements Brain {
       else if (this.agent.state.errorMessage) throw new Error(this.agent.state.errorMessage);
       this.controller.signal.throwIfAborted();
       ensureCurrent(this.store, this.thought);
+      if (!this.preempted && this.owner === 'main' && !this.thought.lifeOnly) {
+        this.recordChatThought(this.thoughtActedChat, this.thoughtSnowballTools);
+      }
       // The next thought decides again, so a preempted one leaves what it was looking at for it to fold.
       this.fold(!this.preempted, !this.preempted);
       if (this.compactor.hasReadySummary) this.agent.state.messages = this.compactor.applyBackground(this.agent.state.messages, this.runtimeContext());
@@ -759,7 +832,7 @@ export class PiBrain implements Brain {
   async review(observation: Observation) {
     const generation = this.store.settings().generation;
     this.resetContext(); this.compactions = []; this.lastAssistant = undefined;
-    this.seen.clear(); this.broughtToMind.clear(); this.pendingRecalls.clear(); this.rerankCache = undefined; this.repeatedCalls.clear(); this.noopCalls.clear(); this.lookupCalls.clear(); this.otherCalls.clear(); this.turns = 0; this.runId = crypto.randomUUID(); this.observations = [...observation.events];
+    this.seen.clear(); this.broughtToMind.clear(); this.pendingRecalls.clear(); this.rerankCache = undefined; this.repeatedCalls.clear(); this.noopCalls.clear(); this.lookupCalls.clear(); this.otherCalls.clear(); this.thoughtActedChat = false; this.thoughtSnowballTools.clear(); this.turns = 0; this.runId = crypto.randomUUID(); this.observations = [...observation.events];
     this.engaged = new Set(); this.stale.clear(); this.preempted = false;
     this.controller = new AbortController();
     this.thought = { generation, sources: new Set(), triggers: new Set(), lifeOnly: false, reviewing: true, ...(observation.events.some(event => Array.isArray(event.payload.revisit)) ? { revisiting: true } : {}) };
@@ -785,6 +858,35 @@ export class PiBrain implements Brain {
   private addressed(event: EnvironmentEvent): boolean {
     const chat = eventChat(event);
     return event.kind === 'message' && chat !== undefined && this.engaged.has(chat) && event.source?.addressed === true;
+  }
+  /** A recall notice targeting a message this thought is currently deciding on (ADR-0002). */
+  private isRecallOfObserved(event: EnvironmentEvent): boolean {
+    if (!event.kind.includes('recall')) return false;
+    const chat = eventChat(event);
+    if (!chat || !this.engaged.has(chat)) return false;
+    const targetId = event.payload.message_id ?? event.source?.messageId;
+    if (targetId === undefined || targetId === null) return false;
+    const target = String(targetId);
+    return this.observations.some(observed =>
+      observed.kind === 'message'
+      && eventChat(observed) === chat
+      && String(observed.source?.messageId ?? observed.payload.message_id ?? '') === target,
+    );
+  }
+  /** Block a non-chat tool that has snowballed across consecutive silent chat turns without sending any chat action (ADR-0024). */
+  private skipSnowball(callId: string, tool: string): BeforeToolCallResult | undefined {
+    if (this.owner !== 'main' || this.thought.lifeOnly || !this.isSnowballCandidate(tool)) return;
+    if (this.thoughtActedChat || this.batch.some(name => this.tools.plugins.endsThought(name, undefined))) return;
+    const recentSilentUses = this.recentChatThoughts.filter(entry => !entry.actedChat && entry.tools.has(tool)).length;
+    if (recentSilentUses < SNOWBALL_THRESHOLD) return;
+    this.noopCalls.add(callId);
+    this.loopingTools.add(tool);
+    this.store.log('tool_loop_detected', { runId: this.runId, tool, recentSilentUses, window: SNOWBALL_WINDOW });
+    return {
+      block: true,
+      reason: `Blocked: ${tool} has been called repeatedly across recent silent chat turns without any chat action. Do not invoke it to acknowledge messages or end a thought; reply without calling any tool to stay silent.`,
+      terminate: true,
+    };
   }
   /** Stop a thought whose model is deciding without a newer addressed message; a call already answered is left to its tools. */
   private preempt(event: EnvironmentEvent, counted = false): boolean {
@@ -863,17 +965,17 @@ export class PiBrain implements Brain {
   async steer(observation: Observation): Promise<boolean> {
     const runId = this.runId;
     if (!this.streaming) return false;
-    const addressed = observation.events.filter(event => this.addressed(event));
+    const interrupting = observation.events.filter(event => this.addressed(event) || this.isRecallOfObserved(event));
     // Declined here, the observation returns to pending and starts the next thought.
-    if (addressed.length && this.preempt(addressed[0]!)) return false;
+    if (interrupting.length && this.preempt(interrupting[0]!)) return false;
     const before = this.preemptions;
-    const stale = () => { if (this.preemptions < this.config.limits.maxPreemptions) for (const event of addressed) this.stale.add(eventChat(event)!); };
+    const stale = () => { if (this.preemptions < this.config.limits.maxPreemptions) for (const event of interrupting) this.stale.add(eventChat(event)!); };
     stale();
     const message = await this.message(observation);
     // The run may have ended, or another begun, while images were downloading.
     if (!this.streaming || this.runId !== runId) return false;
     // The tools may also have finished meanwhile and the model begun deciding again without this message, which is not yet in its view.
-    if (addressed.length && this.preempt(addressed[0]!, this.preemptions > before)) return false;
+    if (interrupting.length && this.preempt(interrupting[0]!, this.preemptions > before)) return false;
     stale();
     this.observations.push(...observation.events);
     this.display(monitor => monitor.observation(observation));

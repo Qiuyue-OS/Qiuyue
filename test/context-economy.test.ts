@@ -432,3 +432,153 @@ test('idle timestamp-only ticks emit zero superfluous runtime_data deltas across
     assert.match(secondObsText, /10:45:00.*Second message 45m later/);
   } finally { f.store.close(); }
 });
+
+test('silent replyNote deduplication drops verbatim repeats and English meta-protocol boilerplate while keeping first unique notes', async () => {
+  const f = fixture();
+  try {
+    event(f.store, 'Line 1');
+    f.faux.setResponses([answer('静静看群。')]);
+    await f.brain.run(f.store.claim(10)!);
+
+    // Same silent note (with different trailing punctuation) is dropped at the tail without mutating the first kept note.
+    event(f.store, 'Line 2');
+    f.faux.setResponses([answer('静静看群')]);
+    await f.brain.run(f.store.claim(10)!);
+
+    // Obvious English meta-protocol / test-harness boilerplate is dropped even on first appearance.
+    event(f.store, 'Line 3');
+    f.faux.setResponses([answer('Testing finished; nothing needs to be sent.')]);
+    await f.brain.run(f.store.claim(10)!);
+
+    event(f.store, 'Line 4');
+    f.faux.setResponses([answer("I've marked the message as read and will stay quiet.")]);
+    await f.brain.run(f.store.claim(10)!);
+
+    // A distinct natural note stays.
+    event(f.store, 'Line 5');
+    f.faux.setResponses([answer('晚安，睡了。')]);
+    await f.brain.run(f.store.claim(10)!);
+
+    const silentNotes = f.brain.agent.state.messages
+      .filter(message => message.role === 'assistant')
+      .map(message => message.content.filter(block => block.type === 'text').map(block => block.text).join(''));
+    assert.deepEqual(silentNotes, ['静静看群。', '晚安，睡了。']);
+  } finally { f.store.close(); }
+});
+
+test('cross-thought snowball circuit breaker blocks a non-chat tool repeated across silent chat turns, folds it out, and unloads it at compaction', async () => {
+  const f = fixture();
+  f.store.setSetting('lifeEnabled', true);
+  // Enable deferred tool loading on the faux test model so set_group_ban starts deferred.
+  f.cfg.model = { ...f.cfg.model, api: 'openai-completions', baseUrl: 'http://127.0.0.1:1', input: ['text', 'image'], contextWindow: 128_000, maxTokens: 4096 };
+  f.restart();
+  try {
+    assert.equal(f.tools.loading.enabled, true);
+    assert.equal(f.tools.declared().some(tool => tool.name === 'qq_main__set_group_ban'), false);
+    // Load a deferred non-readOnly native tool via find_tools first.
+    event(f.store, 'Load rare tool');
+    f.faux.setResponses([
+      answer(call('find_tools', { names: ['qq_main__set_group_ban'] })),
+      answer('Loaded.'),
+    ]);
+    await f.brain.run(f.store.claim(10)!);
+    assert.ok(getCurrentTools(toModelMessages(f.brain.agent.state.messages)).some(tool => tool.name === 'qq_main__set_group_ban'));
+
+    // Call the non-chat tool with different arguments in 4 consecutive silent chat thoughts (bypasses exact-arg skipRepeated).
+    for (let i = 1; i <= 4; i++) {
+      event(f.store, `Chatter ${i}`);
+      f.faux.setResponses([
+        answer(call('qq_main__set_group_ban', { group_id: 100, user_id: 7, duration: i * 10 })),
+        answer(`Silent note ${i}`),
+      ]);
+      await f.brain.run(f.store.claim(10)!);
+    }
+
+    // Survives restart: rebuilding recentChatThoughts from checkpoint catches the 5th silent-only attempt immediately.
+    f.restart();
+    event(f.store, 'Chatter 5');
+    f.faux.setResponses([
+      answer(call('qq_main__set_group_ban', { group_id: 100, user_id: 7, duration: 555 })),
+      answer('Must not run turn 2 after snowball block'),
+    ]);
+    const callsBefore = f.faux.state.callCount;
+    await f.brain.run(f.store.claim(10)!);
+    assert.equal(f.faux.state.callCount - callsBefore, 1, 'snowball block must terminate on turn 1');
+    assert.ok(f.store.logs(50).some(log => log.kind === 'tool_loop_detected' && (log.data as { tool?: string }).tool === 'qq_main__set_group_ban'));
+    assert.equal(f.sent.filter(item => item.kind === 'set_group_ban').length, 4, '5th call must be blocked before dispatch');
+    assert.doesNotMatch(JSON.stringify(f.brain.agent.state.messages), /"duration":555/, 'blocked snowball call must fold out of context');
+
+    // A life-only wake is exempt from the chat-silence snowball breaker.
+    f.store.receive({ key: 'life-wake-1', kind: 'wake', at: Date.now(), text: 'Free time', payload: { wakeKind: 'life', freeTime: true } });
+    f.faux.setResponses([
+      answer(call('qq_main__set_group_ban', { group_id: 100, user_id: 7, duration: 60 })),
+      answer('Life done'),
+    ]);
+    await f.brain.run(f.store.claim(10)!);
+    assert.equal(f.sent.filter(item => item.kind === 'set_group_ban').length, 5);
+
+    // Compaction unloads deferred tools that are unused in kept or flagged as looping.
+    f.cfg.compaction.keepRecentTokens = 200;
+    f.cfg.limits.contextTokens = 24_000;
+    f.cfg.limits.outputReserveTokens = 2048;
+    f.cfg.compaction.idleRatio = 0.01;
+    f.faux.setResponses([answer('Compact summary after snowball')]);
+    await f.brain.consolidate();
+    const afterTools = getCurrentTools(toModelMessages(f.brain.agent.state.messages)).map(tool => tool.name);
+    assert.equal(afterTools.includes('qq_main__set_group_ban'), false, 'looping deferred tool must unload at compaction');
+    assert.equal(f.tools.declared().some(tool => tool.name === 'qq_main__set_group_ban'), false, 'live ToolSet must sync after unload');
+  } finally { f.store.close(); }
+});
+
+test('runtime_data.actualActions caps repetitive non-send completed tools while preserving chat sends and all unknown outcomes', async () => {
+  const f = fixture();
+  try {
+    const src = event(f.store, 'Source');
+    const unk = beginAction(f.store, 'unk-1', 'qq_main__send_group_msg', { group_id: 100, message: textMsg('Maybe sent') }, [src.id]).action;
+    f.store.finishAction(unk.id, 'unknown', { message: 'timeout' });
+    const sent1 = beginAction(f.store, 'send-1', 'qq_main__send_group_msg', { group_id: 100, message: textMsg('Hello') }, [src.id]).action;
+    f.store.finishAction(sent1.id, 'success', { message_id: 11 });
+    for (let i = 0; i < 10; i++) {
+      const book = beginAction(f.store, `book-${i}`, 'qq_main__set_group_ban', { group_id: 100, user_id: 7, duration: i }, [src.id]).action;
+      f.store.finishAction(book.id, 'success', { ok: true });
+    }
+    f.store.acknowledge(f.store.claim(10)!.batchId);
+    event(f.store, 'Next');
+    let snapshotActions: { id: string; kind: string; status: string }[] = [];
+    f.faux.setResponses([context => {
+      snapshotActions = updates(context.messages).at(-1).actualActions;
+      return answer('Noted');
+    }]);
+    await f.brain.run(f.store.claim(10)!);
+    assert.equal(snapshotActions.filter(a => a.kind === 'qq_main__set_group_ban').length, 2, 'non-send tool capped at 2 completed entries');
+    assert.ok(snapshotActions.some(a => a.id === sent1.id), 'earlier chat send must remain visible');
+    assert.ok(snapshotActions.some(a => a.id === unk.id && a.status === 'unknown'), 'unknown outcome must never be dropped');
+  } finally { f.store.close(); }
+});
+
+test('catalog defaultDeny hides protocol-housekeeping operations under wildcard allow unless explicitly allowed', async () => {
+  const { bindNativeCatalog } = await import('../src/app-native.js');
+  const catalog = {
+    version: '1.0',
+    actions: [
+      { name: 'send_msg', readOnly: false, inputSchema: { type: 'object', properties: {} } },
+      { name: 'mark_as_read', readOnly: false, inputSchema: { type: 'object', properties: {} } },
+    ],
+    frequent: ['send_msg'],
+    defaultDeny: ['mark_as_read'],
+    execute: async () => ({ ok: true }),
+  };
+  const controller = new AbortController();
+  const wildcard = bindNativeCatalog({
+    instanceId: 'chat_a', appId: 'chat', multiInstance: true, catalog,
+    permissions: { allow: '*', deny: [] }, isActive: () => true, lifetimeSignal: controller.signal,
+  });
+  assert.equal(wildcard.allowedOperation('send_msg'), true);
+  assert.equal(wildcard.allowedOperation('mark_as_read'), false);
+
+  const explicit = bindNativeCatalog({
+    instanceId: 'chat_a', appId: 'chat', multiInstance: true, catalog,
+    permissions: { allow: ['send_msg', 'mark_as_read'], deny: [] }, isActive: () => true, lifetimeSignal: controller.signal,
+  });
+  assert.equal(explicit.allowedOperation('mark_as_read'), true);
+});

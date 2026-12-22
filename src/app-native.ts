@@ -171,6 +171,7 @@ export function bindNativeCatalog(options: BindNativeCatalogOptions): BoundNativ
   };
 
   const frequent = operationSet('frequent', catalog.frequent);
+  const defaultDeny = operationSet('defaultDeny', catalog.defaultDeny);
   const staleSet = operationSet('staleActions', catalog.staleActions);
   const endsThoughtSet = operationSet('endsThoughtActions', catalog.endsThoughtActions);
 
@@ -211,12 +212,14 @@ export function bindNativeCatalog(options: BindNativeCatalogOptions): BoundNativ
     .map(note => note.trim());
 
   const allowedOperation = (operation: string): boolean => {
-    return byOperation.has(operation) && permitsOperation(permissions, operation);
+    if (!byOperation.has(operation) || !permitsOperation(permissions, operation)) return false;
+    if (defaultDeny?.has(operation) && permissions.allow === '*') return false;
+    return true;
   };
 
   const allowed = (toolName: string): boolean => {
     const entry = operations.get(toolName);
-    return entry !== undefined && permitsOperation(permissions, entry.operation);
+    return entry !== undefined && allowedOperation(entry.operation);
   };
 
   const chatTarget = (toolName: string, args: Record<string, unknown>, policies?: PoliciesConfig): string | undefined => {

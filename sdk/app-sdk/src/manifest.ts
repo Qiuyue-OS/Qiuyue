@@ -532,9 +532,23 @@ export function validateAppCatalog(value: unknown, label = 'catalog.json'): AppC
     frequent = value.frequent as string[];
   }
 
+  let defaultDeny: string[] | undefined;
+  if (value.defaultDeny !== undefined) {
+    if (!Array.isArray(value.defaultDeny) || value.defaultDeny.some(item => typeof item !== 'string')) {
+      throw new Error(`${label}.defaultDeny must be an array of action names.`);
+    }
+    for (const name of value.defaultDeny as string[]) {
+      if (!seen.has(name)) {
+        throw new Error(`${label}.defaultDeny references unknown action "${name}".`);
+      }
+    }
+    defaultDeny = value.defaultDeny as string[];
+  }
+
   return structuredClone({
     ...(source !== undefined ? { source } : {}),
     ...(frequent !== undefined ? { frequent } : {}),
+    ...(defaultDeny !== undefined ? { defaultDeny } : {}),
     actions,
   });
 }

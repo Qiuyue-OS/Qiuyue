@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import { describeMedia, EVENT_MEDIA_VIEWER, isMedia, labelsEventMedia, mediaIn, mediaTokens, type MediaContent } from './media.js';
-import { getCurrentSystemMessage, getCurrentSystemPrompt, getCurrentTools, type AssistantMessage, type ImageContent, type Message, type TextContent, type ToolCall, type ToolResultMessage, type UserMessage } from '@earendil-works/pi-ai';
+import { getCurrentSystemMessage, getCurrentSystemPrompt, getCurrentTools, type AssistantMessage, type ImageContent, type Message, type SystemMessage, type TextContent, type ToolCall, type ToolResultMessage, type UserMessage } from '@earendil-works/pi-ai';
 
 export const SUMMARY_PREFIX = 'Earlier exchanges have been consolidated into a continuity summary';
 export const IMAGE_TOKENS = 2000;
@@ -254,25 +254,34 @@ export const OBSERVATION_PREFIX = 'New environment observations';
 /** How much of a reply that called no tool stays as a note to herself. */
 export const REPLY_NOTE_CHARS = 400;
 const programText = new RegExp(`${OBSERVATION_PREFIX} \\(|</?runtime_data>`);
+/** Unmistakable English meta-protocol / test-harness closing phrases that quickly snowball into verbatim repetition (ADR-0024). */
+const boilerplateNote = /^(?:testing\s+(?:silent|finished|done|restraint|complete)\b|no\s+tools?\s+(?:needed|calls?)\b|(?:end(?:ing)?\s+(?:the\s+)?thought|thought\s+ended)\b|i(?:'ve|\s+have)\s+marked\b.*\b(?:as\s+read|stay\s+quiet)\b)/i;
+/** Normalize a silent self-note so repeated boilerplate drops regardless of minor punctuation or casing drift. */
+function normalizeSilentNote(text: string): string {
+  return text.trim().toLowerCase().replace(/\s+/g, ' ').replace(/[。！!？?.,…~～]+$/u, '');
+}
 /**
  * What stays of a reply that called no tool: her words, as a note to herself (ADR-0024). Nothing stays of a reply that
- * said nothing, ran to the output limit, or wrote what only the program writes; those are how a reply runs away.
+ * said nothing, ran to the output limit, wrote meta-protocol boilerplate, or wrote what only the program writes; those
+ * are how a reply runs away.
  */
 function replyNote(message: AssistantMessage): TextContent | undefined {
   if (message.stopReason === 'length') return;
   const blocks = message.content.filter((block): block is TextContent => block.type === 'text');
   const text = blocks.map(block => block.text).join('').trim();
-  if (!text || programText.test(text)) return;
+  if (!text || programText.test(text) || boilerplateNote.test(text)) return;
   const note = [...text].slice(0, REPLY_NOTE_CHARS).join('');
   return blocks.length === 1 && blocks[0]!.text === note ? blocks[0]! : { type: 'text', text: note };
 }
 /**
  * Keep of a reply what it did, or what she noted when it did nothing (ADR-0024). A reply that called tools keeps only
- * its calls, whose results follow it; its text and thoughts leave. A reply that called none keeps its text: a context
- * that shows only calls teaches the model that every turn must call something, and it copies whichever call is at hand.
+ * its calls, whose results follow it; its text and thoughts leave. A reply that called none keeps its text on first
+ * appearance; repeated copies of an already-kept silent note leave at the tail so verbatim boilerplate cannot accumulate
+ * without disturbing earlier cached turns.
  */
 export function foldReplies(messages: AgentMessage[]): { messages: AgentMessage[]; changed: number } {
   let changed = 0;
+  const seenSilentNotes = new Set<string>();
   const folded = messages.flatMap((message): AgentMessage[] => {
     if (message.role !== 'assistant') return [message];
     const calls = message.content.filter(block => block.type === 'toolCall');
@@ -282,9 +291,19 @@ export function foldReplies(messages: AgentMessage[]): { messages: AgentMessage[
       return [{ ...message, content: calls }];
     }
     const note = replyNote(message);
-    if (note && message.content.length === 1 && message.content[0] === note) return [message];
+    if (!note) {
+      changed++;
+      return [];
+    }
+    const normalized = normalizeSilentNote(note.text);
+    if (seenSilentNotes.has(normalized)) {
+      changed++;
+      return [];
+    }
+    seenSilentNotes.add(normalized);
+    if (message.content.length === 1 && message.content[0] === note) return [message];
     changed++;
-    return note ? [{ ...message, content: [note] }] : [];
+    return [{ ...message, content: [note] }];
   });
   return { messages: folded, changed };
 }
@@ -369,7 +388,41 @@ export function exchangeBlocks(messages: AgentMessage[]): AgentMessage[][] {
   }
   return blocks;
 }
-export function compactionSplit(messages: AgentMessage[], recentTokens: number, inputBudget: number, summaryTokens: number, reviewing = false): { system: AgentMessage; pinned: AgentMessage[]; removed: AgentMessage[]; kept: AgentMessage[] } {
+/**
+ * Unload deferred tools that are no longer active in the retained post-compaction window (or that tripped the snowball
+ * breaker) while preserving every baseline tool and any deferred tool still referenced in `kept` (ADR-0023).
+ */
+export function pruneSystemTools(
+  system: SystemMessage,
+  kept: readonly AgentMessage[],
+  deferredNames: ReadonlySet<string>,
+  blockedNames: ReadonlySet<string> = new Set(),
+): { system: SystemMessage; unloaded: string[] } {
+  if (!system.toolsAdded?.length || (!deferredNames.size && !blockedNames.size)) return { system, unloaded: [] };
+  const activeInKept = new Set<string>();
+  for (const message of kept) {
+    if (message.role === 'assistant') {
+      for (const block of message.content) {
+        if (block.type === 'toolCall') activeInKept.add(block.name);
+      }
+    } else if (message.role === 'toolResult') {
+      activeInKept.add(message.toolName);
+    }
+  }
+  const unloaded: string[] = [];
+  const nextTools = system.toolsAdded.filter(tool => {
+    if (!deferredNames.has(tool.name)) return true;
+    if (blockedNames.has(tool.name) || !activeInKept.has(tool.name)) {
+      unloaded.push(tool.name);
+      return false;
+    }
+    return true;
+  });
+  if (!unloaded.length) return { system, unloaded };
+  return { system: { ...system, toolsAdded: nextTools }, unloaded };
+}
+
+export function compactionSplit(messages: AgentMessage[], recentTokens: number, inputBudget: number, summaryTokens: number, reviewing = false): { system: SystemMessage; pinned: AgentMessage[]; removed: AgentMessage[]; kept: AgentMessage[] } {
   const system = getCurrentSystemMessage(toModelMessages(messages))!;
   // A review has one permanent prompt, rather than new observations that advance the protected tail.
   // Keep that prompt verbatim while allowing its completed intermediate exchanges to be summarized.

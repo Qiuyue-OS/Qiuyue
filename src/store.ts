@@ -528,7 +528,7 @@ export class Store {
     const where = matched.length
       ? `status='pending' AND (?=1 OR coalesce(json_extract(payload,'$.wakeKind'),'')!='life') AND (?=0 OR NOT (${restHoldsSql}) OR id IN (${matched.map(() => '?').join(',')}))`
       : claimableSql;
-    const unaddressedGroup = "(kind='message' OR kind LIKE 'notice:%') AND coalesce(json_extract(source,'$.conversationType'),'') IN ('group','channel','thread') AND addressed=0";
+    const unaddressedGroup = "(kind='message' OR (kind LIKE 'notice:%' AND kind NOT LIKE '%recall%')) AND coalesce(json_extract(source,'$.conversationType'),'') IN ('group','channel','thread') AND addressed=0";
     const urgentExpr = matched.length
       ? `CASE WHEN ambient_flag THEN NULL WHEN NOT (${unaddressedGroup}) OR id IN (${matched.map(() => '?').join(',')}) THEN coalesce(received_at,0) END`
       : `CASE WHEN ambient_flag THEN NULL WHEN NOT (${unaddressedGroup}) THEN coalesce(received_at,0) END`;

@@ -188,6 +188,8 @@ export interface AppCatalogAction {
 export interface AppCatalogFile {
   source?: AppCatalogSource;
   frequent?: string[];
+  /** Low-level protocol or client-housekeeping operations excluded from wildcard `allow: "*"` unless explicitly allowed (ADR-0023). */
+  defaultDeny?: string[];
   actions: AppCatalogAction[];
 }
 
@@ -199,6 +201,8 @@ export interface AppNativeCatalog {
   actions: AppCatalogAction[];
   /** Operations in everyday use; others are deferred where the model API supports on-demand loading (ADR-0023). */
   frequent?: string[];
+  /** Low-level protocol or client-housekeeping operations disabled under wildcard `allow: "*"` unless explicitly listed in `tools.allow` (ADR-0023). */
+  defaultDeny?: string[];
   /** Operations skipped when a newer addressed message arrives in the same chat before they run (ADR-0002). */
   staleActions?: string[];
   /** Operations that end the thought once a batch made only of ending actions succeeds (ADR-0028). */

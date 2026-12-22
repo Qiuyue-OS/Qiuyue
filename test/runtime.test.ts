@@ -695,3 +695,45 @@ test('existing SQLite v2 databases without wakes.watch migrate additively on ope
     } finally { upgraded.close(); }
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('while a thought is running, unaddressed group chatter waits for groupDebounceMs while addressed mentions and recalls steer immediately', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-11-10T04:00:00Z') });
+  const cfg = config();
+  cfg.limits.debounceMs = 1200;
+  cfg.limits.maxDelayMs = 4000;
+  cfg.limits.groupDebounceMs = 8000;
+  cfg.limits.groupMaxDelayMs = 20000;
+  const store = new Store(':memory:');
+  const release = deferred();
+  const runs: string[][] = [];
+  const steers: string[][] = [];
+  const brain: Brain = {
+    streaming: true, thought: thought(),
+    run: async observation => { runs.push(observation.events.map(item => item.text)); await release.promise; store.acknowledge(observation.batchId); },
+    review: async () => {},
+    steer: async observation => { steers.push(observation.events.map(item => item.kind)); store.acknowledge(observation.batchId); return true; },
+    consolidate: async () => {}, abort: () => {}, cancelCompaction: () => false, cancelThought: () => {},
+  };
+  const runtime = new LifeRuntime(cfg, store, brain);
+  const step = async (ms: number) => { t.mock.timers.tick(ms); await runtime.tick(); await flush(); };
+  try {
+    runtime.start(); await flush();
+    // Start a thought via an addressed mention.
+    store.receive(qqEvent({ key: 'start', kind: 'message', at: Date.now(), groupId: 100, actorId: 7, text: 'Hi bot', payload: { message_type: 'group', message: [{ type: 'at', data: { qq: '900' } }, { type: 'text', data: { text: 'Hi bot' } }] } }, store));
+    await step(1200);
+    assert.equal(runs.length, 1);
+
+    // Unaddressed group chatter while running must NOT steer at 0ms or 1200ms; it waits for groupDebounceMs (8000ms).
+    event(store, 'Casual 1');
+    await step(1200);
+    assert.deepEqual(steers, []);
+    event(store, 'Casual 2');
+    await step(6000);
+    assert.deepEqual(steers, []);
+
+    // A group recall notice is urgent and steers immediately alongside the pending group lines.
+    store.receive(qqEvent({ key: 'recall-1', kind: 'notice:group_recall:', at: Date.now(), groupId: 100, actorId: 7, text: 'recalled', payload: { group_id: 100, user_id: 7, operator_id: 7, message_id: 1 } }, store));
+    await step(0);
+    assert.deepEqual(steers, [['message', 'message', 'notice:group_recall:']]);
+  } finally { release.resolve(); await runtime.stop(); store.close(); }
+});

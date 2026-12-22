@@ -20,7 +20,7 @@ checkSystemPrompt(builtinSystemPrompt);
 
 /** The tools a model must ask for before it can call them, each by its name and what it does (ADR-0023). */
 function onDemand(tools: readonly { name: string; summary: string }[]) {
-  return tools.length ? `\n\nTools loaded on demand. These are yours to use like any other, but their parameters are declared only once you ask: call find_tools with the names you want, several at once, and they are callable from your next step and stay available. A call to one you have not loaded fails as not found, and loads it for the step after.\n${tools.map(tool => `- ${tool.name}: ${tool.summary}`).join('\n')}` : '';
+  return tools.length ? `\n\nTools loaded on demand. These are yours to use like any other, but their parameters are declared only once you ask: call find_tools with the names you want, several at once, and they are callable from your next step and stay available until unused across compaction. A call to one you have not loaded fails as not found; call find_tools first to load it.\n${tools.map(tool => `- ${tool.name}: ${tool.summary}`).join('\n')}` : '';
 }
 
 /** Brief platform-specific guidance contributed by enabled adapters/plugins. */

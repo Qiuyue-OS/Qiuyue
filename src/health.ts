@@ -52,6 +52,24 @@ export interface HealthAppsReport {
   items: HealthAppInstanceSummary[];
 }
 
+export interface DominantToolAnomaly {
+  kind: string;
+  count: number;
+  totalActions: number;
+  share: number;
+}
+
+export interface RepeatedSilentNoteAnomaly {
+  text: string;
+  count: number;
+}
+
+export interface BehaviorAnomaliesReport {
+  toolLoops24h: number;
+  dominantNonSendTools: DominantToolAnomaly[];
+  repeatedSilentNotes: RepeatedSilentNoteAnomaly[];
+}
+
 export interface HealthReport {
   ok: boolean;
   checkedAt: string;
@@ -92,6 +110,7 @@ export interface HealthReport {
     oldestCreatedAt: number | null;
     items: AgingMemoryItem[];
   };
+  behaviorAnomalies: BehaviorAnomaliesReport;
   apps?: HealthAppsReport;
   warnings: string[];
 }
@@ -212,8 +231,61 @@ export function inspectHealth(config: Config, store: Store, options: HealthOptio
       ageDays: Math.floor(Math.max(0, now - Number(row.created_at)) / 86_400_000),
     }));
 
+  const anomalySince = now - 86_400_000;
+  const toolLoops24h = Number(db.prepare("SELECT count(*) AS n FROM trace WHERE at >= ? AND kind='tool_loop_detected'").get(anomalySince)?.n ?? 0);
+  const actionCounts24h = db.prepare('SELECT kind, count(*) AS n FROM actions WHERE created_at >= ? GROUP BY kind ORDER BY n DESC').all(anomalySince) as { kind: string; n: number }[];
+  const totalActions24h = actionCounts24h.reduce((sum, row) => sum + Number(row.n), 0);
+  const sendActionPattern = /(?:^|__)(?:send$|send_|createMessage|sendMessage|add_reaction|set_group_reaction|.*poke)/;
+  const dominantNonSendTools: DominantToolAnomaly[] = [];
+  if (totalActions24h > 0) {
+    for (const row of actionCounts24h) {
+      const kind = String(row.kind);
+      const count = Number(row.n);
+      const share = count / totalActions24h;
+      if (!sendActionPattern.test(kind) && count >= 20 && share > 0.4) {
+        dominantNonSendTools.push({ kind, count, totalActions: totalActions24h, share: Math.round(share * 1000) / 1000 });
+      }
+    }
+  }
+  const repeatedSilentNotes: RepeatedSilentNoteAnomaly[] = [];
+  const wcRow = db.prepare('SELECT data FROM working_context WHERE id=1').get() as { data?: string } | undefined;
+  if (wcRow?.data) {
+    try {
+      const checkpoint = JSON.parse(wcRow.data) as { messageIds?: unknown };
+      if (Array.isArray(checkpoint.messageIds) && checkpoint.messageIds.length) {
+        const readRec = db.prepare('SELECT message FROM context_records WHERE id=?');
+        const noteCounts = new Map<string, { text: string; count: number }>();
+        for (const rawId of checkpoint.messageIds) {
+          const rec = readRec.get(String(rawId)) as { message?: string } | undefined;
+          if (!rec?.message) continue;
+          const msg = JSON.parse(rec.message) as { role?: string; content?: unknown };
+          if (msg.role !== 'assistant' || !Array.isArray(msg.content)) continue;
+          if (msg.content.some((block: any) => block?.type === 'toolCall')) continue;
+          const text = msg.content.filter((block: any) => block?.type === 'text' && typeof block.text === 'string').map((block: any) => block.text).join('').trim();
+          if (!text) continue;
+          const norm = text.toLowerCase().replace(/\s+/g, ' ').replace(/[。！!？?.,…~～]+$/u, '');
+          const entry = noteCounts.get(norm) ?? { text: text.slice(0, 120), count: 0 };
+          entry.count++;
+          noteCounts.set(norm, entry);
+        }
+        for (const entry of noteCounts.values()) {
+          if (entry.count >= 5) repeatedSilentNotes.push(entry);
+        }
+        repeatedSilentNotes.sort((a, b) => b.count - a.count);
+      }
+    } catch { /* ignore malformed historical checkpoint */ }
+  }
+  const behaviorAnomalies: BehaviorAnomaliesReport = { toolLoops24h, dominantNonSendTools, repeatedSilentNotes };
+
   const warnings: string[] = [];
   if (unknownCount > 0) warnings.push(`${unknownCount} unresolved unknown action(s) awaiting verification (ADR-0008).`);
+  if (toolLoops24h > 0) warnings.push(`Tool-loop circuit breaker triggered ${toolLoops24h} time(s) in the last 24h.`);
+  for (const tool of dominantNonSendTools) {
+    warnings.push(`Non-send tool ${tool.kind} accounted for ${Math.round(tool.share * 100)}% of actions in the last 24h (${tool.count}/${tool.totalActions}).`);
+  }
+  for (const note of repeatedSilentNotes) {
+    warnings.push(`Working context contains ${note.count} repeated silent notes ("${note.text.slice(0, 60)}").`);
+  }
   for (const scope of scopesNearCap) {
     warnings.push(`Development scope ${scope.kind}:${scope.scope} is at ${scope.percent}% of scopeChars (${scope.usedChars}/${scope.capChars}).`);
   }
@@ -299,6 +371,7 @@ export function inspectHealth(config: Config, store: Store, options: HealthOptio
       oldestCreatedAt: agingStats.oldest == null ? null : Number(agingStats.oldest),
       items: agingItems,
     },
+    behaviorAnomalies,
     ...(appsReport ? { apps: appsReport } : {}),
     warnings,
   };

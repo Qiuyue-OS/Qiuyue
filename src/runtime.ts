@@ -318,13 +318,13 @@ export class LifeRuntime {
     this.store.receive({ key: `free-time:${now}`, kind: 'wake', at: now, text: `Free time: your chats have been quiet for ${heardAt ? `${minutes} minutes` : 'a while'}. Do something of your own or rest, as you like.`, payload: { wakeKind: 'life', freeTime: true } });
     return true;
   }
-  /** A burst starts one thought once the environment goes quiet; unaddressed group chatter can use a longer debounce window while addressed/private chats stay snappy. Ambient events never wake or steer on their own, and during a rest they wait for something that does. */
+  /** A burst starts one thought once the environment goes quiet; unaddressed group chatter can use a longer debounce window while addressed/private chats and recalls stay snappy. While a thought is active, only urgent events steer immediately; unaddressed group chatter still waits for its debounce window so active groups batch cleanly instead of chaining single-message turns. Ambient events never wake or steer on their own, and during a rest they wait for something that does. */
   private ready({ first, last, ambient, urgentFirst }: PendingTiming, now: number, resting: boolean) {
     const { debounceMs, maxDelayMs, ambientDelayMs } = this.config.limits;
     const groupDebounceMs = this.config.limits.groupDebounceMs ?? debounceMs;
     const groupMaxDelayMs = this.config.limits.groupMaxDelayMs ?? maxDelayMs;
     if (first === undefined) return !this.work && !resting && ambient !== undefined && now - ambient >= ambientDelayMs;
-    if (this.work !== undefined) return true;
+    if (this.work !== undefined && urgentFirst !== undefined) return true;
     if (urgentFirst !== undefined) {
       return now - (last ?? first) >= debounceMs || now - urgentFirst >= maxDelayMs || now - first >= groupMaxDelayMs;
     }

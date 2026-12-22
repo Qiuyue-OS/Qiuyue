@@ -16,6 +16,7 @@ import {
   foldToolResults,
   inlineBinaryBytes,
   portableMessages,
+  pruneSystemTools,
   pruneToolResults,
   summaryEnvelope,
   SUMMARY_PREFIX,
@@ -118,6 +119,9 @@ export interface CompactionHost {
   notifyCompacting(): void;
   runtimeContext(thinking?: boolean): RuntimeSnapshot;
   imageViewer?(label: string): string | undefined;
+  deferredToolNames?(): ReadonlySet<string>;
+  blockedLoopTools?(): ReadonlySet<string>;
+  syncDeclaredTools?(messages: AgentMessage[], unloaded: readonly string[]): void;
 }
 
 /** LiteLLM's router rejects an oversized request before any provider sees it, in words Pi does not know (2026-12-03). */
@@ -166,15 +170,35 @@ export class ContextCompactor {
     this.background = undefined;
     if (!this.matchesBackground(job, messages)) return messages;
     ensureCurrent(this.host.store, job.thought, job.controller.signal);
-    // Tools loaded within the replaced prefix stay declared: its system messages merge into one, as foreground compaction does.
-    const system = getCurrentSystemMessage(toModelMessages(messages.slice(0, job.prefix.length)))!;
+    const tail = messages.slice(job.prefix.length);
+    const deferredNames = this.host.deferredToolNames?.() ?? new Set<string>();
+    const blockedNames = this.host.blockedLoopTools?.() ?? new Set<string>();
+    const { system, unloaded } = pruneSystemTools(
+      getCurrentSystemMessage(toModelMessages(messages.slice(0, job.prefix.length)))!,
+      tail,
+      deferredNames,
+      blockedNames,
+    );
+    const cleanedTail = blockedNames.size
+      ? tail.flatMap(message => {
+          if (message.role !== 'system' || !message.toolsAdded?.length) return [message];
+          const keptTools = message.toolsAdded.filter(tool => !deferredNames.has(tool.name) || !blockedNames.has(tool.name));
+          if (keptTools.length === message.toolsAdded.length) return [message];
+          for (const tool of message.toolsAdded) {
+            if (!keptTools.includes(tool) && !unloaded.includes(tool.name)) unloaded.push(tool.name);
+          }
+          if (!keptTools.length && !message.content) return [];
+          return [{ ...message, toolsAdded: keptTools }];
+        })
+      : tail;
     // Retained deltas may have lost their base. End with today's complete state, never the job's old snapshot.
-    const next = [system, job.summary, ...messages.slice(job.prefix.length), runtimeMessage(runtimeUpdate(runtime)!)];
+    const next = [system, job.summary, ...cleanedTail, runtimeMessage(runtimeUpdate(runtime)!)];
     const beforeTokens = estimatedContextTokens(messages); const afterTokens = estimatedContextTokens(next);
     if (afterTokens >= beforeTokens) return messages;
     this.host.meter.reset();
     this.host.setRuntimeSnapshot(runtime);
-    records.push({ ...job.record, beforeTokens, afterTokens, background: true });
+    this.host.syncDeclaredTools?.(next, unloaded);
+    records.push({ ...job.record, beforeTokens, afterTokens, background: true, ...(unloaded.length ? { unloadedTools: unloaded } : {}) });
     return next;
   }
 
@@ -269,9 +293,14 @@ export class ContextCompactor {
     const sameRoute = modelRoute(model) === modelRoute(ownerModel);
     const compactionMergeUsers = shouldMergeConsecutiveUsers(use.compaction, model);
     const effectiveCompactionLevel = initialThinkingLevel(model, use.compactionThinkingLevel);
+    const deferredNames = this.host.deferredToolNames?.() ?? new Set<string>();
+    const blockedNames = this.host.blockedLoopTools?.() ?? new Set<string>();
+    const { system: nextSystem, unloaded } = background
+      ? { system, unloaded: [] as string[] }
+      : pruneSystemTools(system, kept, deferredNames, blockedNames);
     const replacement = (text: string) => {
       const summary: Message = { role: 'user', content: framing + text + references, timestamp: Date.now() };
-      const compacted = [system, ...pinned, summary, ...kept];
+      const compacted = [nextSystem, ...pinned, summary, ...kept];
       const before = estimatedContextTokens(messages); const after = estimatedContextTokens(compacted);
       return after < before && after <= budget ? { summary, compacted, before, after } : undefined;
     };
@@ -326,11 +355,12 @@ export class ContextCompactor {
     if (!result && !transient) { result = replacement(setAsideSummary(removed, ids, outputLimit, failure, this.host.config.timeZone)); truncated = false; }
     if (!result) throw new Error(failure);
     ensureCurrent(store, thought, signal);
-    const record = { runId, owner, provider: model.provider, model: model.id, beforeTokens: result.before, afterTokens: result.after, removedMessages: removed.length, includedRecentContext, ...(truncated ? { truncated } : {}), ...(failure ? { setAside: failure } : {}), firstKeptRecordId: kept[0] ? contextRecordId(kept[0]) : undefined, summaryRecordId: contextRecordId(result.summary) };
+    const record = { runId, owner, provider: model.provider, model: model.id, beforeTokens: result.before, afterTokens: result.after, removedMessages: removed.length, includedRecentContext, ...(truncated ? { truncated } : {}), ...(failure ? { setAside: failure } : {}), ...(unloaded.length ? { unloadedTools: unloaded } : {}), firstKeptRecordId: kept[0] ? contextRecordId(kept[0]) : undefined, summaryRecordId: contextRecordId(result.summary) };
     if (background) { background.summary = result.summary; background.record = record; }
     else {
       store.archiveContext([result.summary], [...thought.sources]);
       this.host.meter.reset();
+      this.host.syncDeclaredTools?.(result.compacted, unloaded);
       this.host.getCompactions().push(record);
     }
     return result.compacted;
