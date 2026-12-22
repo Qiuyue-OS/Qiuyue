@@ -40,26 +40,29 @@ export function legacyHistoryCopies(db: DatabaseSync, targets: Targets): string[
 export function legacyUpdateReceipts(db: DatabaseSync, targets: Targets): string[] {
   if (!targets.size) return [];
   const instances = accounts(db);
-  const rows = db.prepare("SELECT id,kind,result FROM actions WHERE kind GLOB '*__getUpdates' AND json_type(result)='array' AND instr(result,'\"message_id\"')");
-  const copies: string[] = [];
+  // Only an audited resolution wraps an original receipt. Match both formats identically.
+  const rows = db.prepare(`WITH receipts AS (
+      SELECT id,kind,result FROM actions
+      WHERE kind GLOB '*__getUpdates' AND json_type(result)='array' AND instr(result,'"message_id"')
+      UNION ALL
+      SELECT a.id,a.kind,json_extract(a.result,'$.originalResult') FROM action_resolutions r JOIN actions a ON a.id=r.action_id
+      WHERE a.kind GLOB '*__getUpdates' AND json_type(a.result,'$.originalResult')='array' AND instr(a.result,'"message_id"')
+    )
+    SELECT r.id,r.kind,body.value FROM receipts r,json_tree(r.result) body
+    WHERE body.type='object' AND json_extract(body.value,'$.chat.id') IS NOT NULL`);
+  const copies = new Set<string>();
   for (const row of rows.iterate()) {
     const account = instances[String(row.kind).slice(0, -'__getUpdates'.length)];
-    if (account?.platform !== 'telegram') continue;
-    const matches = (update: any) => {
-      const body = update?.message ?? update?.edited_message ?? update?.channel_post ?? update?.edited_channel_post
-        ?? update?.business_message ?? update?.edited_business_message ?? update?.callback_query?.message;
-      if (body?.chat?.id == null) return false;
-      const topic = body.message_thread_id ?? body.direct_messages_topic?.topic_id;
-      const type = topic != null ? 'thread' : body.chat.type === 'private' ? 'private' : body.chat.type === 'channel' ? 'channel' : 'group';
-      const id = topic != null ? `${body.chat.id}/${topic}` : String(body.chat.id);
-      if (!id || id.length > 256) return false;
-      const ids = targets.get(conversationRef(account, type, id));
-      for (let message = body; ids && message; message = message.reply_to_message) {
-        if (ids.has(String(message.message_id))) return true;
-      }
-      return false;
-    };
-    if (parse<unknown[]>(row.result).some(matches)) copies.push(String(row.id));
+    if (account?.platform !== 'telegram' || copies.has(String(row.id))) continue;
+    const body = parse<Record<string, any>>(row.value);
+    const topic = body.message_thread_id ?? body.direct_messages_topic?.topic_id;
+    const type = topic != null ? 'thread' : body.chat.type === 'private' ? 'private' : body.chat.type === 'channel' ? 'channel' : 'group';
+    const id = topic != null ? `${body.chat.id}/${topic}` : String(body.chat.id);
+    if (!id || id.length > 256) continue;
+    const ids = targets.get(conversationRef(account, type, id));
+    for (let message = body; ids && message; message = message.reply_to_message) {
+      if (ids.has(String(message.message_id))) copies.add(String(row.id));
+    }
   }
-  return copies;
+  return [...copies];
 }

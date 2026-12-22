@@ -14,6 +14,7 @@ import { validateSettings } from '../src/app-manifest.js';
 import { Store } from '../src/store.js';
 import { ToolRuntime, type ThoughtContext } from '../src/tool-runtime.js';
 import { publicFetch } from '../src/web.js';
+import { LifeReader } from '../src/webui/reader.js';
 import { installPackagedApp, makeAppTestConfig } from './packaged-apps.js';
 
 const origin = 'https://feed.example';
@@ -52,7 +53,7 @@ async function harness(t: TestContext, fetchUrl: typeof publicFetch, settings: R
   const runtime = new ToolRuntime(cfg as any, store, () => thought, host);
   const tools = host.bind(runtime);
   async function run(name: string, args: Record<string, unknown> = {}, signal?: AbortSignal) {
-    const tool = tools([]).find(tool => tool.name === `rss_main__${name}`);
+    const tool = tools([]).find(tool => tool.name === (name.includes('__') ? name : `rss_main__${name}`));
     assert.ok(tool, JSON.stringify(manager.status().apps));
     const result = await tool.execute('test', args, signal);
     return JSON.parse((result.content[0] as { text: string }).text);
@@ -232,18 +233,26 @@ test('short summaries open the article, preserve Unicode across pages and reload
   assert.equal((await h.run('read', { id, restart: true })).result.text, first.text);
 });
 
-test('rediscovery restarts changed feed text at the beginning without losing the bookmark', async t => {
+test('rediscovery keeps bookmarks and starts an independent page history for changed feed text', async t => {
   fastClock(t);
   let text = 'A'.repeat(10000);
   const h = await harness(t, async url => response(url, article(text)));
   const id = (await h.run('browse')).result.items[0].id;
   await h.run('keep', { id, saved: true });
-  assert.equal((await h.run('read', { id })).result.nextOffset, 9000);
+  const first = await h.run('read', { id });
+  assert.equal(first.result.nextOffset, 9000);
   await h.run('browse');
-  assert.equal((await h.run('read', { id })).result.offset, 9000);
+  const last = await h.run('read', { id });
+  assert.equal(last.result.offset, 9000);
   text = 'Revised text';
   await h.run('browse');
-  assert.equal((await h.run('read', { id })).result.text, text);
+  const revised = await h.run('read', { id });
+  assert.equal(revised.result.text, text);
+  h.store.forget(first.sourceId);
+  assert.equal(h.store.event(last.sourceId), undefined);
+  assert.ok(h.store.event(revised.sourceId));
+  h.thought.generation = h.store.settings().generation;
+  h.thought.sources.clear();
   assert.equal((await h.run('history', { savedOnly: true })).items[0].id, id);
 });
 
@@ -274,19 +283,275 @@ test('RSS retains separate limits for ordinary history and local bookmarks, with
   assert.equal((await h.run('history', { query: 'Issue 2-' })).total, 1);
 });
 
-test('forgetting the source of a cached article also removes later navigation and bookmarks', async t => {
-  const h = await harness(t, async url => response(url, '<main>' + 'x'.repeat(10000) + '<img src="hero.jpg"></main>', 'text/html'));
+for (const forget of ['discovery', 'first article']) {
+  test(`RSS forgetting the ${forget} follows cached feed text only downstream`, async t => {
+    const requests: string[] = [];
+    const h = await harness(t, async url => {
+      requests.push(url);
+      return response(url, rss(`
+        <item><title>First article</title><link>/a</link><content:encoded>${'a'.repeat(10000)}</content:encoded></item>
+        <item><title>Second article</title><link>/b</link><content:encoded>Second body</content:encoded></item>`));
+    });
+    const discovery = await h.run('browse');
+    const [a, b] = discovery.result.items;
+    const first = await h.run('read', { id: a.id });
+    const next = await h.run('read', { id: a.id });
+    const other = await h.run('read', { id: b.id });
+    assert.equal(next.result.offset, 9000);
+    assert.deepEqual(requests, [blog.url]);
+    const remember = (page: typeof first) => h.store.writeMemory({
+      kind: 'experience', title: page.result.title, content: page.result.text.slice(0, 20),
+      importance: 5, sources: [page.sourceId],
+    }, false);
+    const memoryA = remember(first), memoryB = remember(other);
+    const entireFeed = forget === 'discovery';
+    h.store.forget(entireFeed ? discovery.sourceId : first.sourceId);
+    assert.equal(h.store.event(first.sourceId)?.id, undefined);
+    assert.equal(h.store.event(next.sourceId)?.id, undefined);
+    assert.equal(h.store.memory(memoryA.id), undefined);
+    assert.equal(h.store.event(discovery.sourceId)?.id, entireFeed ? undefined : discovery.sourceId);
+    assert.equal(h.store.event(other.sourceId)?.id, entireFeed ? undefined : other.sourceId);
+    assert.equal(h.store.memory(memoryB.id)?.id, entireFeed ? undefined : memoryB.id);
+    h.thought.generation = h.store.settings().generation;
+    h.thought.sources.clear();
+    assert.deepEqual((await h.run('history')).items.map((item: any) => item.id), entireFeed ? [] : [b.id]);
+    await assert.rejects(h.run('read', { id: a.id }), /known article ID/);
+  });
+}
+
+test('forgetting an RSS discovery removes a fallback summary but keeps an independently fetched page', async t => {
+  fastClock(t);
+  const h = await harness(t, async url => {
+    if (url === blog.url) return response(url, rss(`
+      <item><title>Summary</title><link>/offline</link><description>Only a summary</description></item>
+      <item><title>Page</title><link>/page</link><description>Short preview</description></item>`));
+    if (url === origin + '/offline') throw new Error('Offline');
+    return response(url, 'Fresh article'.padEnd(9000, '.') + 'Last page', 'text/plain');
+  }, {}, true);
+  const discovery = await h.run('browse');
+  const [a, b] = discovery.result.items;
+  await h.run('keep', { id: b.id, saved: true, note: b.summary });
+  const summary = await h.run('read', { id: a.id });
+  const page = await h.run('read', { id: b.id });
+  assert.equal(summary.result.contentSource, 'summary');
+  assert.equal(page.result.contentSource, 'page');
+  assert.equal((await h.run('history', { savedOnly: true })).items[0].note, b.summary);
+  h.thought.sources.clear();
+  const sent = await h.run('share', { id: a.id, conversation: 'local:default:private:main' });
+  h.store.forget(discovery.sourceId);
+  assert.equal(h.store.event(summary.sourceId), undefined);
+  assert.equal(h.store.event(sent.sourceId), undefined);
+  assert.equal((h.host.manage('local_main', 'view', { roomId: 'main' }, true) as any).total, 0);
+  assert.ok(h.store.event(page.sourceId));
+  h.thought.generation = h.store.settings().generation;
+  h.thought.sources.clear();
+  const history = await h.run('history');
+  assert.equal(history.total, 1);
+  assert.equal(history.items[0].sourceId, page.sourceId);
+  assert.equal(history.items[0].discoveryId, undefined);
+  assert.equal(history.items[0].saved, true);
+  assert.equal(history.items[0].note, undefined);
+  assert.equal((await h.run('read', { id: b.id })).result.text, 'Last page');
+});
+
+test('independent RSS pages and shares stay free of feed metadata after forgetting and rediscovery', async t => {
+  fastClock(t);
+  let preview = 'Feed-only summary';
+  const h = await harness(t, async url => {
+    if (url === blog.url) return response(url, rss(`
+      <item><guid isPermaLink="false">Feed-only identifier</guid><link>/story</link><title>Feed-only title</title>
+        <author>Feed-only author</author><pubDate>Thu, 03 Apr 2025 12:00:00 GMT</pubDate>
+        <media:thumbnail url="/Feed-only-cover.jpg"/><enclosure url="/Feed-only-audio.mp3"/>
+        <description>${preview}</description></item>
+      <item><link>/other</link><title>Feed-only sibling</title><description>Feed-only preview</description>
+        <media:thumbnail url="/Feed-only-sibling.jpg"/></item>`));
+    if (url === origin + '/other') return response(url, 'Another independent page', 'text/plain');
+    assert.equal(url, origin + '/story');
+    return response(url, '<title>Web headline</title><article>Web body<img src="/web.jpg"></article>', 'text/html');
+  }, {}, true);
+  const discovery = await h.run('browse');
+  const [story, other] = discovery.result.items;
+  assert.equal(story.author, 'Feed-only author');
+  assert.equal(story.cover, origin + '/Feed-only-cover.jpg');
+  h.thought.sources.clear();
+  const page = await h.run('read', { id: story.id });
+  const sibling = await h.run('read', { id: other.id });
+  h.thought.sources.clear();
+  const sent = await h.run('share', { id: story.id, conversation: 'local:default:private:main' });
+  h.store.forget(discovery.sourceId);
+  h.thought.generation = h.store.settings().generation;
+  h.thought.sources.clear();
+
+  const history = await h.run('history');
+  const view = h.host.manage('rss_main', 'view', {}, true);
+  const chat = h.host.manage('local_main', 'view', { roomId: 'main' }, true) as any;
+  const action = h.store.actionById(sent.actionId)!;
+  assert.deepEqual(action.sources, [page.sourceId]);
+  assert.ok(h.store.event(sent.sourceId));
+  assert.deepEqual(h.store.event(page.sourceId)?.payload.result, page.result);
+  assert.deepEqual(h.store.event(sibling.sourceId)?.payload.result, sibling.result);
+  const feedOnly = /Feed-only|03 Apr 2025/;
+  for (const result of [h.store.visibleHistory().events, history, view, chat, action]) {
+    assert.doesNotMatch(JSON.stringify(result), feedOnly);
+  }
+  assert.equal(page.result.title, 'Web headline');
+  assert.equal(page.result.text, 'Web body');
+  assert.equal(page.result.summary, 'Web body');
+  assert.equal(page.result.cover, origin + '/web.jpg');
+  assert.deepEqual(page.result.images, [page.result.cover]);
+  assert.equal(sibling.result.title, other.url);
+  assert.equal(sibling.result.cover, undefined);
+  assert.equal(sibling.result.text, 'Another independent page');
+  assert.equal(history.total, 2);
+  assert.match(JSON.stringify(view), /Web headline/);
+  assert.equal(chat.items[0].title, 'Web headline\n' + story.url);
+  const reader = new LifeReader(h.store.db.location()!);
+  for (const format of ['html', 'markdown'] as const) {
+    const chronicle = reader.chronicleDays().map(({ day }) => reader.exportChronicle({ day, anonymize: true, format }).body).join('');
+    assert.match(chronicle, /Web headline/);
+    assert.doesNotMatch(chronicle, feedOnly);
+  }
+
+  preview = 'Feed-only revised summary';
+  const rediscovery = await h.run('browse');
+  assert.equal(rediscovery.result.items[0].summary, preview);
+  const refreshed = await h.run('history');
+  assert.doesNotMatch(JSON.stringify(refreshed), feedOnly);
+  const current = refreshed.items.find((item: any) => item.id === story.id);
+  assert.equal(current.sourceId, page.sourceId);
+  assert.equal(current.discoveryId, undefined);
+  const cached = await h.run('read', { id: story.id, offset: 0 });
+  assert.equal(cached.result.title, 'Web headline');
+  assert.equal(cached.result.text, 'Web body');
+  assert.doesNotMatch(JSON.stringify(cached), feedOnly);
+});
+
+test('RSS does not reuse an evicted page excerpt as a feed summary when the page goes offline', async t => {
+  fastClock(t);
+  let offline = false;
+  const h = await harness(t, async url => {
+    if (url === blog.url) return response(url, rss('<item><link>/page</link><description>Short preview</description></item>'));
+    if (offline) throw new Error('Offline');
+    return response(url, 'Independent page excerpt', 'text/plain');
+  });
+  const { id } = (await h.run('browse')).result.items[0];
+  const read = await h.run('read', { id });
+  // The body size limit can evict the text while keeping the navigation entry.
+  const [entry] = h.store.setting<Record<string, unknown>[]>('app:rss_main:history');
+  h.store.setSetting('app:rss_main:history', [{ ...entry, body: undefined }]);
+  offline = true;
+  await assert.rejects(h.run('read', { id, restart: true }), /Offline/);
+  assert.equal((await h.run('history')).items[0].sourceId, read.sourceId);
+});
+
+for (const cited of ['neither', 'first', 'last']) {
+  test(`RSS retention after 100 days with a memory citing ${cited} of two pages`, async t => {
+    const h = await harness(t, async url => response(url, 'x'.repeat(10000), 'text/plain'));
+    const first = await h.run('read', { url: origin + '/retention' });
+    const last = await h.run('read', { id: first.result.id });
+    assert.equal(last.result.offset, 9000);
+    if (cited !== 'neither') h.store.writeMemory({
+      kind: 'experience', title: 'Kept reading', content: 'I read two pages', importance: 6,
+      sources: [cited === 'first' ? first.sourceId : last.sourceId],
+    }, false);
+    const kept = cited !== 'neither';
+    assert.equal(h.store.retain(90, Date.now() + 100 * 86_400_000), kept ? 0 : 2);
+    for (const page of [first, last]) assert.equal(!!h.store.event(page.sourceId), kept);
+    assert.equal((await h.run('history')).total, kept ? 1 : 0);
+    assert.equal(h.store.db.prepare('SELECT count(*) AS n FROM event_derivations').get()!.n, kept ? 1 : 0);
+    assert.equal(h.store.db.prepare('SELECT count(*) AS n FROM sources').get()!.n, kept ? 1 : 0);
+  });
+}
+
+test('forgetting a middle RSS page invalidates the entire cached body before an offset read', async t => {
+  fastClock(t);
+  const url = origin + '/long';
+  let body = 'a'.repeat(9000) + 'Forgotten middle'.padEnd(9000, 'b') + 'Last page';
+  let requests = 0;
+  const h = await harness(t, async input => {
+    requests++;
+    assert.equal(input, url);
+    if (!body) throw new Error('Offline');
+    return response(input, body, 'text/plain');
+  });
+  const first = await h.run('read', { url });
+  const middle = await h.run('read', { id: first.result.id, offset: first.result.nextOffset });
+  assert.match(middle.result.text, /^Forgotten middle/);
+  const last = await h.run('read', { url, offset: middle.result.nextOffset });
+  assert.equal(last.result.text, 'Last page');
+  assert.equal(requests, 1);
+  assert.equal((await h.manager.reload('rss_main')).status, 'done');
+  h.store.forget(middle.sourceId);
+  h.thought.generation = h.store.settings().generation;
+  h.thought.sources.clear();
+  body = '';
+  await assert.rejects(h.run('read', { url, offset: middle.result.offset }), /Offline/);
+  assert.equal(requests, 2);
+  assert.equal((await h.run('history')).total, 0);
+  assert.equal((h.host.manage('rss_main', 'view', {}, true) as any).total, 0);
+  body = 'Fresh copy';
+  const fresh = await h.run('read', { url });
+  assert.equal(fresh.result.text, body);
+  assert.equal(fresh.result.offset, 0);
+  assert.equal(requests, 3);
+});
+
+test('forgetting the first RSS page removes later events, their title, navigation and bookmarks', async t => {
+  const h = await harness(t, async url => response(url,
+    '<title>Forgotten headline</title><main>' + 'x'.repeat(19000) + '<img src="hero.jpg"></main>', 'text/html'));
   const first = await h.run('read', { url: origin + '/page' });
   const { id } = first.result;
   await h.run('keep', { id, saved: true });
-  const next = await h.run('read', { id });
-  assert.equal(next.result.offset, first.result.nextOffset);
+  const second = await h.run('read', { id });
+  const third = await h.run('read', { id });
+  assert.deepEqual([first.result.offset, second.result.offset, third.result.offset], [0, 9000, 18000]);
+  for (const page of [second, third]) assert.match(h.store.event(page.sourceId)!.text, /Forgotten headline/);
   assert.equal((await h.run('history')).items[0].cover, origin + '/hero.jpg');
   h.store.forget(first.sourceId);
+  for (const page of [second, third]) assert.equal(h.store.event(page.sourceId), undefined);
+  assert.doesNotMatch(JSON.stringify(h.store.visibleHistory().events), /Forgotten headline/);
   h.thought.generation = h.store.settings().generation;
   h.thought.sources.clear();
   assert.equal((await h.run('history')).total, 0);
   await assert.rejects(h.run('read', { id }), /known article ID/);
+});
+
+test('RSS checks intermediate pages even when the running app received no forget notification', async t => {
+  const h = await harness(t, async url => response(url, article('x'.repeat(19000))));
+  const { id } = (await h.run('browse')).result.items[0];
+  const first = await h.run('read', { id });
+  const middle = await h.run('read', { id });
+  const last = await h.run('read', { id });
+  // Simulate an incomplete history with both ends still present, independently of the host cascade.
+  h.store.db.prepare('DELETE FROM events WHERE id=?').run(middle.sourceId);
+  assert.ok(h.store.event(first.sourceId) && h.store.event(last.sourceId));
+  assert.equal((h.host.manage('rss_main', 'view', {}, true) as any).total, 0);
+  assert.equal((await h.run('history')).total, 0);
+  await assert.rejects(h.run('read', { id, offset: middle.result.offset }), /known article ID/);
+});
+
+test('RSS discards untracked legacy pages but accepts new feed content for the same bookmark', async t => {
+  fastClock(t);
+  let requests = 0;
+  const h = await harness(t, async url => {
+    requests++;
+    if (requests > 2) throw new Error('Offline');
+    return response(url, article(requests === 1 ? 'Old' : 'Refetched'));
+  });
+  const discovery = await h.run('browse');
+  const item = discovery.result.items[0];
+  const read = await h.run('read', { id: item.id });
+  h.store.setSetting('app:rss_main:history', [{
+    article: item, body: { text: 'Untracked old pages', images: [] }, contentSource: 'feed', saved: true, note: 'Legacy note',
+    discoveredAt: Date.now(), discoveryId: discovery.sourceId, sourceId: read.sourceId, readRevision: 'old', offset: 3,
+  }, { article: { ...item, id: 'untraceable' }, saved: true, discoveredAt: Date.now() }]);
+  assert.equal((await h.manager.reload('rss_main')).status, 'done');
+  assert.equal((await h.run('history')).total, 1);
+  assert.equal((await h.run('history', { query: 'Legacy note' })).total, 0);
+  assert.equal((await h.run('history', { savedOnly: true })).items[0].offset, undefined);
+  await h.run('browse');
+  assert.equal((await h.run('read', { id: item.id })).result.text, 'Refetched');
+  assert.equal(requests, 2);
 });
 
 test('RSS partial results label summary fallback, preserve the feed status and propagate cancellation', async t => {
@@ -407,7 +672,7 @@ test('RSS local notes, search, cards, capability shares, conversation policy and
   assert.equal(view.items[0].id, id);
   assert.match(view.items[0].meta, /Ask Lin/);
   assert.deepEqual(h.host.manage('rss_main', 'view', { query: 'is:saved Lin' }, true), view);
-  await h.run('keep', { id, saved: false });
+  assert.equal((await h.run('keep', { id, saved: false })).note, 'Ask Lin');
   assert.equal((await h.run('history', { savedOnly: true })).total, 0);
   const conversation = 'local:default:private:main';
   assert.equal(h.host.chatTarget('rss_main__share', { id, conversation }, true), conversation);
@@ -421,20 +686,142 @@ test('RSS local notes, search, cards, capability shares, conversation policy and
   assert.equal(sent.message_id, received.items[0].id);
   assert.equal(received.items[0].title, 'New findings\nhttps://feed.example/one');
   assert.doesNotMatch(JSON.stringify(received), /Ask Lin|Article content/);
+  await h.run('keep', { id, saved: false, note: '' });
+  assert.doesNotMatch(JSON.stringify(h.store.setting('app:rss_main:history')), /Ask Lin|noteSourceIds/);
   await assert.rejects(h.run('share', { id, conversation: 'local:default:private:silent' }), /observe-only/);
   assert.equal((h.host.manage('local_main', 'view', { roomId: 'silent' }, true) as any).total, 0);
   h.store.forget(read.sourceId);
   assert.equal((h.host.manage('rss_main', 'view', {}, true) as any).total, 0);
 });
 
+test('forgetting an RSS read clears its note but keeps the bookmarked replacement page across reload', async t => {
+  fastClock(t);
+  const original = 'Words exclusive to the original page';
+  const replacement = 'New article text';
+  const pages = [original, replacement];
+  const h = await harness(t, async url => response(url, pages.shift()!, 'text/plain'));
+  const first = await h.run('read', { url: origin + '/updated' });
+  const { id } = first.result;
+  await h.run('keep', { id, saved: true, note: first.result.text });
+  h.thought.sources.clear();
+  const fresh = await h.run('read', { id, restart: true });
+  assert.equal(fresh.result.text, replacement);
+  const [before] = (await h.run('history', { query: original })).items;
+  assert.equal(before.note, original);
+  assert.equal(before.noteSourceIds, undefined);
+
+  h.store.forget(first.sourceId);
+  assert.doesNotMatch(JSON.stringify(h.store.setting('app:rss_main:history')), /Words exclusive|noteSourceIds/);
+  h.thought.generation = h.store.settings().generation;
+  h.thought.sources.clear();
+  assert.equal((await h.manager.reload('rss_main')).status, 'done');
+  assert.equal((await h.run('history', { query: original })).total, 0);
+  const [saved] = (await h.run('history', { savedOnly: true })).items;
+  assert.equal(saved.saved, true);
+  assert.equal(saved.note, undefined);
+  assert.equal(saved.sourceId, fresh.sourceId);
+  assert.equal(saved.summary, replacement);
+  const view = h.host.manage('rss_main', 'view', { savedOnly: true }, true) as any;
+  assert.equal(view.items[0].id, id);
+  assert.doesNotMatch(view.items[0].meta, /Words exclusive/);
+  assert.equal((await h.run('read', { id, offset: 0 })).result.text, replacement);
+});
+
+test('RSS checks every note source by full event ID even without a forget notification', async t => {
+  fastClock(t);
+  let body = 'a'.repeat(9000) + 'Quoted middle'.padEnd(9000, 'b') + 'Last page';
+  const h = await harness(t, async url => response(url, body, 'text/plain'));
+  const { id } = (await h.run('read', { url: origin + '/revised' })).result;
+  const middle = await h.run('read', { id });
+  await h.run('read', { id });
+  await h.run('keep', { id, saved: true, note: 'Quoted middle' });
+  body = 'Independent revision';
+  const fresh = await h.run('read', { id, restart: true });
+  // Simulate a missing middle event with another event still matching its short reference.
+  h.store.db.prepare("UPDATE events SET id=id || '-other' WHERE id=?").run(middle.sourceId);
+  assert.equal(h.store.resolve(middle.sourceId), middle.sourceId + '-other');
+  const [saved] = (await h.run('history', { savedOnly: true })).items;
+  assert.equal(saved.sourceId, fresh.sourceId);
+  assert.equal(saved.note, undefined);
+  assert.doesNotMatch(JSON.stringify(h.store.setting('app:rss_main:history')), /Quoted middle|noteSourceIds/);
+});
+
+test('forgetting an RSS read redacts a later share from history and removes its local chat copy', async t => {
+  const url = origin + '/cross-turn';
+  const h = await harness(t, async input => response(input, '<title>Unreadable after forget</title><main>Text</main>', 'text/html'), {}, true);
+  const read = await h.run('read', { url });
+  const now = Date.now();
+  for (let i = 1; i <= 35; i++) {
+    h.store.receive({ key: 'other-' + i, kind: 'other', at: now + i, text: 'Unrelated', payload: {} }, true);
+  }
+  h.thought.sources = new Set(h.store.recent(30).map(event => event.id));
+  assert.ok(!h.thought.sources.has(read.sourceId));
+  const [entry] = (await h.run('history')).items;
+  assert.equal(entry.sourceId, read.sourceId);
+  const sent = await h.run('share', { id: entry.id, conversation: 'local:default:private:main' });
+  const action = h.store.actionById(sent.actionId)!;
+  const list = async () => (await h.run('local_main__list_messages', { room_id: 'main' })).result;
+  const view = () => h.host.manage('local_main', 'view', { roomId: 'main' }, true) as any;
+  assert.equal(action.status, 'success');
+  assert.ok(h.thought.sources.has(read.sourceId));
+  assert.equal(h.store.event(sent.sourceId)?.kind, 'app:rss_main:share');
+  assert.equal((await list()).messages[0].text, 'Unreadable after forget\n' + url);
+  assert.equal(view().items[0].title, 'Unreadable after forget\n' + url);
+  h.store.forget(read.sourceId);
+  h.thought.generation = h.store.settings().generation;
+  h.thought.sources.clear();
+  assert.equal((await h.run('history')).total, 0);
+  assert.deepEqual((await list()).messages, []);
+  assert.deepEqual(view().items, []);
+  assert.deepEqual(h.store.setting('app:local_main:messages', []), []);
+  assert.ok(action.sources.includes(read.sourceId));
+  assert.equal(h.store.event(sent.sourceId), undefined);
+  assert.deepEqual(h.store.actionById(action.id), { ...action, args: {}, result: { redacted: true }, sources: [] });
+});
+
+test('a later RSS share cites the discovery and all pages, including a forgotten middle page', async t => {
+  const h = await harness(t, async url => response(url, article('x'.repeat(19000))), {}, true);
+  const discovery = await h.run('browse');
+  const { id } = discovery.result.items[0];
+  const first = await h.run('read', { id });
+  const middle = await h.run('read', { id });
+  const last = await h.run('read', { id });
+  h.thought.sources.clear();
+  const sent = await h.run('share', { id, conversation: 'local:default:private:main' });
+  const ids = [discovery, first, middle, last].map(page => page.sourceId).sort();
+  assert.deepEqual(h.store.actionById(sent.actionId)!.sources.sort(), ids);
+  assert.deepEqual(h.store.db.prepare('SELECT source_id FROM sources WHERE owner_id=? ORDER BY source_id')
+    .all(sent.actionId).map(row => row.source_id), ids);
+  assert.equal(h.store.setting('app:local_main:messages', []).length, 1);
+  // No list or view has run to promote the outgoing entry in the meantime.
+  h.store.forget(middle.sourceId);
+  assert.deepEqual(h.store.setting('app:local_main:messages', []), []);
+  assert.ok(h.store.event(discovery.sourceId) && h.store.event(first.sourceId) && h.store.event(last.sourceId));
+  assert.equal(h.store.event(sent.sourceId), undefined);
+  assert.deepEqual(h.store.actionById(sent.actionId)?.result, { redacted: true });
+  assert.equal((h.host.manage('rss_main', 'view', {}, true) as any).total, 0);
+});
+
 test('RSS preserves an unknown chat outcome and never re-dispatches the same pending link', async t => {
+  fastClock(t);
   const h = await harness(t, async url => response(url, article('Full text')), {}, true);
-  const id = (await h.run('browse')).result.items[0].id;
+  const discovery = await h.run('browse');
+  const id = discovery.result.items[0].id;
+  h.thought.sources.clear();
   const send = t.mock.method(h.host.get('local_main')!, 'executeCapability', async () => {
     throw new Error('Timed out after dispatch');
   });
   let actionId = '';
   for (const reused of [false, true]) {
+    if (reused) {
+      const original = h.store.actionById(actionId)!;
+      assert.deepEqual(original.sources, [discovery.sourceId]);
+      h.store.forget(discovery.sourceId);
+      assert.deepEqual(h.store.actionById(actionId), { ...original, args: {}, result: { redacted: true }, sources: [] });
+      h.thought.generation = h.store.settings().generation;
+      h.thought.sources.clear();
+      await h.run('browse');
+    }
     await assert.rejects(h.run('share', { id, conversation: 'local:default:private:main' }), error => {
       assert.ok(error instanceof Error);
       const report = JSON.parse(error.message);

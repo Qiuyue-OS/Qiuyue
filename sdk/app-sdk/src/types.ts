@@ -443,6 +443,8 @@ export interface AppCapabilityInvokeOptions {
   readonly actionKind?: string;
   /** Optional stable arguments stored in the action ledger (defaults to the capability args). */
   readonly actionArgs?: Record<string, unknown>;
+  /** Existing events used by this action, including reads from earlier thoughts. */
+  readonly sourceIds?: readonly string[];
 }
 
 /** Read-only inspector over currently active App Instances, capabilities, and their operation permissions. */
@@ -465,7 +467,12 @@ export interface AppInspector {
 export interface AppCall {
   readonly signal: AbortSignal;
   readonly reviewing: boolean;
-  record(kind: string, result: unknown, options?: { sourceIds?: readonly string[]; origin?: 'self' | 'external' }): { sourceId: string; result: unknown };
+  record(kind: string, result: unknown, options?: {
+    sourceIds?: readonly string[];
+    /** Events supplying cached data. Forgetting an origin removes this record, never the reverse. */
+    derivedFrom?: readonly string[];
+    origin?: 'self' | 'external';
+  }): { sourceId: string; result: unknown };
   /** Attach actual images to this tool response. URLs must occur in a source recorded by this invocation. */
   attachImages(sourceId: string, urls: string[]): Promise<AttachImagesResult>;
   /** Attach a local binary image block (`{ type: 'image', data, mimeType }`) to this tool response without placing base64 in JSON text. */
@@ -486,7 +493,7 @@ export interface AppCall {
       kind: string,
       args: Record<string, unknown>,
       run: (dispatch: (instanceId: string, operation: string, params: Record<string, unknown>) => Promise<unknown>, signal: AbortSignal) => Promise<unknown>,
-      options?: { target?: UserChatTarget },
+      options?: { target?: UserChatTarget; sourceIds?: readonly string[] },
     ): Promise<AppActionResult>;
     /**
      * Invoke a peer App Instance's declared capability by capability ID.

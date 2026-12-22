@@ -1,6 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { isDevelopment, type EnvironmentEvent, type LifeSettings, type Memory, type MemoryKind, type Pursuit, type Wake } from '../domain.js';
-import { conversationRef, parseConversationRef, parsePersonRef, type PlatformIdentity } from '../identity.js';
+import { parseConversationRef, parsePersonRef } from '../identity.js';
 import { readEvent, readMemory, readMemoryRow } from './queries.js';
 import { legacyUpdateReceipts } from './legacy-messages.js';
 import { forgottenMarker, messageCopies, sentMessageIds, withoutForgottenQuotes } from './quotes.js';
@@ -425,7 +425,10 @@ export class MemoryStore {
   private forgetting(root: string) {
     if (!this.memory(root) && !readEvent(this.db, root)) throw new Error('Record does not exist.');
     const selected = new Set<string>([root]);
-    const sourcesOf = this.db.prepare('SELECT source_id FROM sources WHERE owner_id=?'); const ownersOf = this.db.prepare('SELECT owner_id FROM sources WHERE source_id=?');
+    const sourcesOf = this.db.prepare('SELECT source_id FROM sources WHERE owner_id=?');
+    // A shared cache can have many independent consumers. Only walk its derivations downstream.
+    const ownersOf = this.db.prepare(`SELECT owner_id FROM sources WHERE source_id=?1 AND owner_id NOT GLOB 'a:*'
+      UNION ALL SELECT derived_id FROM event_derivations WHERE origin_id=?1`);
     const ancestors = [root];
     while (ancestors.length) {
       const owner = ancestors.pop()!; if (!carriesEvidence(owner)) continue;
@@ -465,6 +468,7 @@ export class MemoryStore {
           if (marker) tombstone.run(marker);
         }
         this.db.prepare('DELETE FROM sources WHERE owner_id=? OR source_id=?').run(selectedId, selectedId);
+        this.db.prepare('DELETE FROM event_derivations WHERE derived_id=? OR origin_id=?').run(selectedId, selectedId);
         this.db.prepare('DELETE FROM memories WHERE id=?').run(selectedId);
         this.db.prepare('DELETE FROM events WHERE id=?').run(selectedId);
         this.db.prepare('DELETE FROM wakes WHERE id=?').run(selectedId);
@@ -484,9 +488,10 @@ export class MemoryStore {
     const ids = json([...chosen]);
     // Also cover verbatim quotations without a record ID. For short phrases
     // require a quotation or exact match so a single letter cannot erase every audit.
-    const texts = this.db.prepare(`SELECT text FROM events WHERE id IN (SELECT value FROM json_each(?))
-      UNION SELECT content FROM memories WHERE id IN (SELECT value FROM json_each(?))
-      UNION SELECT title FROM memories WHERE id IN (SELECT value FROM json_each(?))`).all(ids, ids, ids);
+    const texts = this.db.prepare(`SELECT text FROM events WHERE id IN (SELECT value FROM json_each(?1))
+      UNION SELECT content FROM memories WHERE id IN (SELECT value FROM json_each(?1))
+      UNION SELECT title FROM memories WHERE id IN (SELECT value FROM json_each(?1))
+      UNION SELECT description FROM memories WHERE description IS NOT NULL AND id IN (SELECT value FROM json_each(?1))`).all(ids);
     const short: string[] = [];
     for (const row of texts) {
       const text = String(row.text).trim();
@@ -502,37 +507,12 @@ export class MemoryStore {
         OR EXISTS (SELECT 1 FROM json_each(?) WHERE instr(evidence,value)>0))`).run(json(short), json(references));
   }
 
-  /** Old Telegram getUpdates calls lack a conversation on the action itself.
-   * legacyUpdateReceipts handles bare arrays. Resolutions nest the same array. */
-  private forgetResolvedUpdates(messages: Map<string, Set<string>>, redacted: Set<string>) {
-    if (!messages.size) return;
-    const accounts = this.host.setting<Record<string, PlatformIdentity>>('platformAccounts', {});
-    const rows = this.db.prepare(`SELECT a.id,a.kind,body.value FROM action_resolutions r JOIN actions a ON a.id=r.action_id,
-      json_tree(a.result,'$.originalResult') AS body
-      WHERE a.kind GLOB '*__getUpdates' AND json_type(a.result,'$.originalResult')='array'
-      AND body.type='object' AND json_extract(body.value,'$.chat.id') IS NOT NULL`);
-    for (const row of rows.iterate()) {
-      const account = accounts[String(row.kind).slice(0, -'__getUpdates'.length)];
-      if (account?.platform !== 'telegram') continue;
-      const body = parse<Record<string, any>>(row.value);
-      const topic = body.message_thread_id ?? body.direct_messages_topic?.topic_id;
-      const type = topic != null ? 'thread' : body.chat.type === 'private' ? 'private' : body.chat.type === 'channel' ? 'channel' : 'group';
-      const id = topic != null ? `${body.chat.id}/${topic}` : String(body.chat.id);
-      if (!id || id.length > 256) continue;
-      const ids = messages.get(conversationRef(account, type, id));
-      for (let item = body; ids && item; item = item.reply_to_message) {
-        if (ids.has(String(item.message_id))) redacted.add(String(row.id));
-      }
-    }
-  }
-
   /**
    * The action ledger holds words too. An action citing a forgotten record, or that sent a forgotten message, keeps only
    * its status and fingerprint; one that quoted a forgotten message keeps its own words and outcome without the quote.
    */
   private forgetInActions(chosen: Set<string>, messages: Map<string, Set<string>>) {
     const redacted = new Set(legacyUpdateReceipts(this.db, messages));
-    this.forgetResolvedUpdates(messages, redacted);
     for (const row of this.db.prepare('SELECT id,source_ids FROM actions').iterate()) if (parse<string[]>(row.source_ids).some(x => chosen.has(x))) redacted.add(String(row.id));
     for (const row of this.db.prepare('SELECT action_id FROM action_triggers WHERE event_id IN (SELECT value FROM json_each(?))').iterate(json([...chosen]))) redacted.add(String(row.action_id));
     const inChat = this.db.prepare(`SELECT id,args,result,EXISTS(SELECT 1 FROM action_resolutions WHERE action_id=actions.id) AS resolved
@@ -554,6 +534,7 @@ export class MemoryStore {
     }
     for (const actionId of redacted) {
       this.db.prepare("UPDATE actions SET args='{}',result=?,source_ids='[]' WHERE id=?").run(json({ redacted: true }), actionId);
+      this.db.prepare('DELETE FROM sources WHERE owner_id=?').run(actionId);
       clearEvidence.run(actionId);
     }
   }

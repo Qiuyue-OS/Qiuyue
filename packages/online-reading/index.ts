@@ -339,12 +339,30 @@ export function chatShareTarget(apps: AppInspector, args: ChatShareArgs): Resolv
   };
 }
 
+/** Use the same live events to validate a cache entry and to cite it in a share. */
+export function readingSourceIds(...ids: (string | undefined)[]) {
+  return [...new Set(ids.filter((id): id is string => !!id))];
+}
+
+export function liveReadings<T>(history: AppContext['history'], items: T[], sources: (item: T) => string[]) {
+  const present = new Map<string, boolean>();
+  const exists = (id: string) => {
+    if (!present.has(id)) present.set(id, history.event(id)?.id === id);
+    return present.get(id);
+  };
+  return items.filter(item => {
+    const ids = sources(item);
+    return ids.length > 0 && ids.every(exists);
+  });
+}
+
 /** Dispatch a link share through `messaging.sendLink` capability when provided, falling back to native operations for legacy apps. */
 export function sendChatLink(
   call: AppCall,
   resolved: ResolvedChatShareTarget,
   payload: { url: string; title?: string; text?: string },
   actionArgs: Record<string, unknown>,
+  sourceIds?: readonly string[],
 ): Promise<AppActionResult> {
   if (resolved.viaCapability && typeof call.apps.invokeCapability === 'function') {
     return call.apps.invokeCapability(
@@ -356,7 +374,7 @@ export function sendChatLink(
         ...(payload.title !== undefined ? { title: payload.title } : {}),
         ...(payload.text !== undefined ? { text: payload.text } : {}),
       },
-      { actionKind: 'share', actionArgs },
+      { actionKind: 'share', actionArgs, sourceIds },
     );
   }
   const body = payload.text ?? payload.url;
@@ -364,7 +382,7 @@ export function sendChatLink(
     'share',
     actionArgs,
     dispatch => dispatch(resolved.instance, resolved.operation as ChatShareOperation, resolved.formatTextPayload(body)),
-    { target: resolved.chat },
+    { target: resolved.chat, sourceIds },
   );
 }
 

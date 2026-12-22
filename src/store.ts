@@ -428,18 +428,47 @@ export class Store {
 
   retain(days: number, now = Date.now()): number {
     const before = now - days * 86_400_000;
-    this.db.prepare('DELETE FROM working_context WHERE updated_at<?').run(before);
-    this.db.prepare("DELETE FROM context_records WHERE at<? AND id NOT IN (SELECT j.value FROM working_context,json_each(json_extract(data,'$.messageIds')) j)").run(before);
-    this.transaction(() => {
+    return this.transaction(() => {
+      this.db.prepare('DELETE FROM working_context WHERE updated_at<?').run(before);
+      this.db.prepare("DELETE FROM context_records WHERE at<? AND id NOT IN (SELECT j.value FROM working_context,json_each(json_extract(data,'$.messageIds')) j)").run(before);
+      this.db.prepare('DELETE FROM trace WHERE at<?').run(before);
+      this.db.prepare('DELETE FROM calls WHERE at<?').run(before);
       const ended = "SELECT id FROM wakes WHERE status IN ('done','cancelled') AND due_at<?1 UNION ALL SELECT id FROM pursuits WHERE status!='active' AND updated_at<?1";
       this.db.prepare(`DELETE FROM sources WHERE owner_id IN (${ended}) OR source_id IN (${ended})`).run(before);
       this.db.prepare("DELETE FROM wakes WHERE status IN ('done','cancelled') AND due_at<?").run(before);
       this.db.prepare("DELETE FROM pursuits WHERE status!='active' AND updated_at<?").run(before);
+
+      // A memory may cite the first page of a longer record. Keep continuations
+      // of the same kind, including legacy links, without pinning later shares.
+      const expire = this.db.prepare(`WITH RECURSIVE remembered(id,kind) AS (
+          SELECT e.id,e.kind FROM sources s JOIN events e ON e.id=s.source_id WHERE s.owner_id GLOB 'm:*'
+          UNION SELECT e.id,e.kind FROM remembered r JOIN event_derivations d ON d.origin_id=r.id
+            JOIN events e ON e.id=d.derived_id AND e.kind=r.kind
+          UNION SELECT e.id,e.kind FROM remembered r JOIN sources s ON s.source_id=r.id
+            JOIN events e ON e.id=s.owner_id AND e.kind=r.kind
+        ), unresolved AS (
+          SELECT id,source_ids FROM actions WHERE status IN ('pending','unknown')
+        )
+        DELETE FROM events WHERE status='processed' AND at<?
+          AND NOT EXISTS (SELECT 1 FROM sources WHERE source_id=events.id AND owner_id NOT GLOB 'a:*')
+          AND NOT EXISTS (SELECT 1 FROM event_derivations WHERE origin_id=events.id)
+          AND id NOT IN (SELECT id FROM remembered)
+          AND id NOT IN (SELECT j.value FROM unresolved u,json_each(u.source_ids) j WHERE j.type='text'
+            UNION ALL SELECT event_id FROM unresolved u JOIN action_triggers t ON t.action_id=u.id)`);
+      let removed = 0;
+      for (;;) {
+        // Repair orphaned links from older releases, then release each expired
+        // layer's origins before testing their eligibility in the next pass.
+        this.db.exec(`DELETE FROM sources WHERE owner_id GLOB 'e:*' AND NOT EXISTS (SELECT 1 FROM events WHERE id=owner_id);
+          DELETE FROM sources WHERE owner_id GLOB 'a:*' AND (
+            NOT EXISTS (SELECT 1 FROM actions WHERE id=owner_id) OR NOT EXISTS (SELECT 1 FROM events WHERE id=source_id));
+          DELETE FROM event_derivations WHERE NOT EXISTS (SELECT 1 FROM events WHERE id=derived_id)
+            OR NOT EXISTS (SELECT 1 FROM events WHERE id=origin_id);`);
+        const count = Number(expire.run(before).changes);
+        if (!count) return removed;
+        removed += count;
+      }
     });
-    this.db.prepare('DELETE FROM trace WHERE at<?').run(before); this.db.prepare('DELETE FROM calls WHERE at<?').run(before);
-    const unresolved = this.db.prepare("SELECT rowid FROM actions WHERE status IN ('pending','unknown')").all();
-    const guarded = new Set(unresolved.flatMap(row => parse<unknown[]>(this.db.prepare('SELECT source_ids FROM actions WHERE rowid=?').get(Number(row.rowid))!.source_ids)).filter(source => typeof source === 'string'));
-    return Number(this.db.prepare("DELETE FROM events WHERE status='processed' AND at<? AND NOT EXISTS (SELECT 1 FROM sources WHERE source_id=events.id) AND id NOT IN (SELECT value FROM json_each(?))").run(before, json([...guarded])).changes);
   }
 
   schedule(title: string, kind: Wake['kind'], dueAt: number, sources: string[] = [], rest = false, watch?: RestWatch): Wake {
@@ -593,4 +622,20 @@ export class Store {
   chargeCall(runId: string, limit: number | null, timeZone = this.timeZone) { return this.conversations.chargeCall(runId, limit, timeZone); }
 
   status(timeZone = this.timeZone) { return { ...this.settings(), pendingEvents: this.pending(), modelCallsToday: this.dailyCalls(Date.now(), timeZone), actionsThisHour: this.hourlyActions(), memories: this.db.prepare('SELECT count(*) AS n FROM memories').get()!.n, wakes: this.wakes(), pursuits: this.pursuits(), actions: this.actions() }; }
+
+  linkEventSources(ownerId: string, sourceIds: readonly string[]) {
+    return this.db.prepare(`INSERT OR IGNORE INTO sources(owner_id, source_id)
+      SELECT ?, value FROM json_each(?) WHERE
+        (value GLOB 'e:*' AND EXISTS (SELECT 1 FROM events WHERE id=value)) OR
+        (value GLOB 'm:*' AND EXISTS (SELECT 1 FROM memories WHERE id=value))
+      RETURNING source_id`).all(ownerId, json(sourceIds)).map(row => String(row.source_id));
+  }
+
+  /** Cache reuse propagates forgetting from an origin to its copies only. */
+  linkEventDerivations(derivedId: string, originIds: readonly string[]) {
+    return this.db.prepare(`INSERT OR IGNORE INTO event_derivations(derived_id, origin_id)
+      SELECT derived.id, origin.id FROM events derived, json_each(?) ids JOIN events origin ON origin.id=ids.value
+      WHERE derived.id=? AND derived.id!=origin.id
+      RETURNING origin_id`).all(json(originIds), derivedId).map(row => String(row.origin_id));
+  }
 }

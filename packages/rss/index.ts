@@ -3,7 +3,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import {
   defineApp, digest, errorText, type AppContext, type AppManifest, type AppDeclarativeViewData,
 } from '../../src/app-sdk.js';
-import { canShareInChat, chatShareChat, chatShareTarget, sendChatLink, type NetworkSettings } from '../online-reading/index.js';
+import { canShareInChat, chatShareChat, chatShareTarget, liveReadings, readingSourceIds, sendChatLink, type NetworkSettings } from '../online-reading/index.js';
 import manifest from './app.json' with { type: 'json' };
 import catalog from './catalog.json' with { type: 'json' };
 
@@ -30,12 +30,14 @@ interface Entry {
   discoveryId?: string;
   readAt?: number;
   sourceId?: string;
-  pageSourceId?: string;
+  pageSourceId?: string; // Older caches tracked only the first and last reads.
+  sliceSourceIds?: string[];
   offset?: number;
   readRevision?: string;
   saved?: boolean;
   savedAt?: number;
   note?: string;
+  noteSourceIds?: string[];
 }
 interface FeedItem { article: Article; body: Body; full: boolean }
 interface FeedStatus { lastFetchedAt: number; error?: string }
@@ -354,6 +356,7 @@ function requests(ctx: AppContext, settings: Settings) {
 }
 
 const recent = (item: Entry) => Math.max(item.readAt ?? 0, item.savedAt ?? 0, item.discoveredAt);
+const entrySources = (item: Entry) => readingSourceIds(item.sourceId, item.pageSourceId, ...(item.sliceSourceIds ?? []), item.discoveryId);
 const matches = (article: Article, query: string, note = '') => !query || [
   article.title, article.author, article.summary, article.feedId, article.tag, article.url, note,
 ].join('\n').toLowerCase().includes(query);
@@ -388,7 +391,6 @@ export function setup(ctx: AppContext) {
     if (!URL.canParse(feed.url)) throw new Error(`Invalid URL for feed ${feed.id}.`);
   }
   const request = requests(ctx, settings);
-  const entries = () => ctx.storage.get<Entry[]>('history', [])!;
   function save(items: Entry[]) {
     const unique = [...new Map(items.map(item => [item.article.id, item])).values()];
     const saved = unique.filter(item => item.saved).sort((a, b) => b.savedAt! - a.savedAt!).slice(0, 100);
@@ -397,19 +399,31 @@ export function setup(ctx: AppContext) {
     boundBodies(retained);
     ctx.storage.set('history', retained);
   }
-  function reconcile() {
-    const items = entries();
-    const present = new Map<string, boolean>();
-    const exists = (id?: string) => {
-      if (!id) return true;
-      if (!present.has(id)) present.set(id, !!ctx.history.event(id));
-      return present.get(id);
-    };
-    const retained = items.filter(item => exists(item.sourceId) && exists(item.discoveryId) && exists(item.pageSourceId));
-    if (items.length !== retained.length) save(retained);
+  function entries() {
+    const items = ctx.storage.get<Entry[]>('history', [])!;
+    const retained = liveReadings(ctx.history, items, entrySources);
+    // A bookmark can outlive the revision that supplied its note.
+    const withLiveNotes = new Set(liveReadings(ctx.history, retained, item => item.noteSourceIds ?? []));
+    let changed = items.length !== retained.length;
+    for (const item of retained) {
+      if (item.note && !withLiveNotes.has(item)) {
+        delete item.note;
+        delete item.noteSourceIds;
+        changed = true;
+      }
+      if ((item.body || item.readRevision) && item.sourceId && !item.sliceSourceIds) {
+        // A legacy body cannot prove that all its middle pages still exist.
+        delete item.body;
+        delete item.offset;
+        delete item.readRevision;
+        changed = true;
+      }
+    }
+    if (changed) save(retained);
+    return retained;
   }
-  ctx.onStart(reconcile);
-  ctx.history.subscribeForgotten?.(reconcile);
+  ctx.onStart(() => { entries(); });
+  ctx.history.subscribeForgotten?.(entries);
 
   const feedKeys = new Map(settings.feeds.map(feed => [feed.id, digest([feed.id, feed.url])]));
   const statuses = () => ctx.storage.get<Record<string, FeedStatus>>('feeds', {})!;
@@ -473,14 +487,21 @@ export function setup(ctx: AppContext) {
       const existing = new Map(entries().map(item => [item.article.id, item]));
       for (const item of latest) {
         const old = existing.get(item.article.id);
-        // An unchanged short preview must not overwrite the article being read.
+        // A new preview for the same URL cannot replace metadata or text from the page.
         if (old?.contentSource === 'page' && old.body && item.contentSource === 'summary'
-            && old.article.url === item.article.url && old.article.summary === item.article.summary) {
-          item.contentSource = 'page';
-          item.body = old.body;
+            && old.article.url === item.article.url) {
+          existing.set(item.article.id, { ...old, discoveredAt: item.discoveredAt, discoveryId: undefined });
+          continue;
         }
         const entry = { ...old, ...item, body: item.body, discoveryId: record.sourceId };
-        if (entry.offset && item.body && entry.readRevision !== digest(item.body.text)) delete entry.offset;
+        if (entry.sourceId && item.body && entry.readRevision !== digest(item.body.text)) {
+          delete entry.offset;
+          delete entry.readRevision;
+          delete entry.sliceSourceIds;
+          delete entry.pageSourceId;
+          delete entry.sourceId;
+          delete entry.readAt;
+        }
         existing.set(item.article.id, entry);
       }
       save([...existing.values()]);
@@ -495,7 +516,7 @@ export function setup(ctx: AppContext) {
       const url = publicUrl(input);
       const previous = entries().find(item => item.article.id === input || url && item.article.url === url);
       if (!previous && !url) throw new Error('Use a known article ID or public HTTP(S) URL. Local and private addresses are blocked.');
-      const article: Article = previous?.article ?? { id: `url:${digest(url).slice(0, 24)}`, title: url!, url, summary: '' };
+      let article: Article = previous?.article ?? { id: `url:${digest(url).slice(0, 24)}`, title: url!, url, summary: '' };
       const warnings: string[] = [];
       let body = previous?.body;
       let contentSource = previous?.contentSource ?? 'page';
@@ -519,16 +540,16 @@ export function setup(ctx: AppContext) {
           const raw = page.data.toString('utf8');
           const content = page.type === 'text/plain' ? { title: '', text: raw.trim(), images: [] } : html(raw, page.url);
           if (!content.text) throw new Error('The page contained no readable text.');
-          if (!article.feedId) {
-            if (content.title) article.title = content.title;
-            article.cover = content.images[0];
-            article.summary = line(content.text);
-          }
+          // Keep the stable locator and derive all content metadata from this response.
+          article = {
+            id: article.id, url: article.url, feedId: article.feedId, tag: article.tag,
+            title: content.title || article.url, summary: line(content.text), cover: content.images[0],
+          };
           body = { text: content.text, images: content.images };
           contentSource = 'page';
         } catch (error) {
           call.signal.throwIfAborted();
-          if (!body?.text && (!article.feedId || !article.summary)) throw error;
+          if (!body?.text && (contentSource === 'page' || !previous?.discoveryId || !article.summary)) throw error;
           warnings.push(`Article fetch failed: ${line(errorText(error), 180)}`);
           if (!body?.text) {
             contentSource = 'summary';
@@ -547,18 +568,21 @@ export function setup(ctx: AppContext) {
       if (end < text.length && /[\uD800-\uDBFF]/.test(text[end - 1]!)) end--;
       const images = [...new Set([...body.images, ...(article.cover ? [article.cover] : [])])].slice(0, 12);
       call.signal.throwIfAborted();
+      const latest = entries();
+      const current = latest.find(item => item.article.id === article.id);
+      const slices = current?.readRevision === readRevision && current.contentSource === contentSource ? current.sliceSourceIds ?? [] : [];
+      // Each body revision has its own first read, even when a feed contains many articles.
+      const root = slices[0];
+      const bodyOriginId = contentSource === 'page' ? undefined : previous?.discoveryId;
       const record = call.record('read', {
         ...article, contentSource, summaryOnly, text: text.slice(offset, end), images, offset, totalChars: text.length,
         nextOffset: end < text.length ? end : null, complete: !summaryOnly && end === text.length, warnings,
         perception: `${summaryOnly ? 'Feed summary only.' : 'One page of article text.'} Image URLs are references. Use view_event_image with this sourceId and a URL to see an image.`,
-      });
-      const latest = entries();
-      const current = latest.find(item => item.article.id === article.id);
-      // The event that obtained a page remains a source for later cached slices.
-      const pageSourceId = contentSource === 'page' ? (body === previous?.body ? previous.pageSourceId : record.sourceId) : undefined;
+      }, { derivedFrom: readingSourceIds(bodyOriginId, root) });
       save([...latest, {
         discoveredAt: Date.now(), ...current, article, contentSource, body, sourceId: record.sourceId, readAt: Date.now(),
-        pageSourceId, readRevision, offset: summaryOnly && end === text.length ? undefined : end,
+        discoveryId: bodyOriginId, pageSourceId: undefined, sliceSourceIds: [...slices, record.sourceId], readRevision,
+        offset: summaryOnly && end === text.length ? undefined : end,
       }]);
       return record;
     },
@@ -570,7 +594,7 @@ export function setup(ctx: AppContext) {
     const keyword = search.replace(/(^|\s)is:saved(?=\s|$)/g, '').trim();
     const filtered = entries().filter(item => (!onlySaved || item.saved) && matches(item.article, keyword, item.note));
     const items = filtered.slice(offset, offset + Math.min(limit, 100))
-      .map(({ article, body, pageSourceId, readRevision, ...item }) => ({ ...article, ...item }));
+      .map(({ article, body, pageSourceId, sliceSourceIds, readRevision, noteSourceIds, ...item }) => ({ ...article, ...item }));
     return { items, total: filtered.length, nextOffset: offset + items.length < filtered.length ? offset + items.length : null };
   }
   ctx.tool({ ...operation('history'), execute: args => history(args) });
@@ -590,7 +614,11 @@ export function setup(ctx: AppContext) {
       if (!item) throw new Error('Browse or read this article before saving it.');
       item.saved = saved;
       item.savedAt = Date.now();
-      if (note !== undefined) item.note = note.trim();
+      if (note !== undefined) {
+        item.note = note.trim();
+        if (item.note) item.noteSourceIds = entrySources(item);
+        else delete item.noteSourceIds;
+      }
       save(items);
       return { id, saved, note: item.note, scope: 'Local bookmark only.' };
     },
@@ -601,18 +629,20 @@ export function setup(ctx: AppContext) {
     chatTarget: (args, apps) => chatShareChat(apps, args),
     async execute(args, call) {
       const input = inputOf(args);
-      const article = entries().find(item => item.article.id === input || item.article.url === input)?.article;
-      const url = publicUrl(article?.url);
-      if (!article || !url) throw new Error('Choose a discovered or read article with a public URL.');
+      const entry = entries().find(item => item.article.id === input || item.article.url === input);
+      const url = publicUrl(entry?.article.url);
+      if (!entry || !url) throw new Error('Choose a discovered or read article with a public URL.');
+      const { article } = entry;
+      const sourceIds = entrySources(entry);
       const target = chatShareTarget(call.apps, args);
       if (!target.viaCapability || !call.apps.invokeCapability) throw new Error('This chat does not provide messaging.sendLink.');
       const { instance } = target;
-      const { outcome, reused } = await sendChatLink(call, target, { title: article.title, url }, { instance, ...target.target, id: article.id });
+      const { outcome, reused } = await sendChatLink(call, target, { title: article.title, url }, { instance, ...target.target, id: article.id }, sourceIds);
       const result = { id: article.id, url, instance, ...target.target, actionId: outcome.id, outcome: outcome.status, reused };
       if (outcome.status !== 'success') throw new Error(JSON.stringify({ ...result, error: outcome.result, instruction: 'Check inspect_actions before considering another send.' }));
       const receipt = outcome.result && typeof outcome.result === 'object' ? outcome.result as Record<string, unknown> : null;
       const sent = { ...result, message_id: target.extractMessageId(receipt) };
-      return { ...sent, sourceId: call.record('share', sent).sourceId };
+      return { ...sent, sourceId: call.record('share', sent, { derivedFrom: sourceIds }).sourceId };
     },
   });
   if (feeds.size) ctx.activity({

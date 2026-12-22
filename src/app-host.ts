@@ -1365,6 +1365,17 @@ function buildAppInstanceCore(options: CreateAppInstanceOptions) {
         throw new ActionNotDispatchedError('This read-only tool cannot perform external actions.');
       }
     };
+    const citeActionSources = (ids?: readonly string[]) => {
+      const cited = [...new Set(ids)];
+      for (const id of cited) {
+        const event = typeof id === 'string' && store.event(id);
+        if (!event || (historySelfOnly && !ownsHistoryEvent(event)) || (historyDenied && !sources.has(id))) {
+          throw new ActionNotDispatchedError('An action source is missing or unavailable to this app.');
+        }
+      }
+      for (const id of cited) thought.sources.add(id);
+      return cited;
+    };
 
     const inspector = makeInspector();
     const call: AppCall = {
@@ -1372,15 +1383,17 @@ function buildAppInstanceCore(options: CreateAppInstanceOptions) {
       reviewing: thought.reviewing ?? false,
       record: (kind, value, options) => {
         check();
-        const recorded = runtime.record(`app:${instanceId}:${kind}`, value, options?.origin);
+        const record = () => runtime.record(`app:${instanceId}:${kind}`, value, options?.origin);
+        const sourceIds = options?.sourceIds?.filter(id => typeof id === 'string' && id);
+        const derivedFrom = options?.derivedFrom?.filter(id => typeof id === 'string' && id);
+        // Publish the event only after its evidence is part of the same commit.
+        const recorded = sourceIds?.length || derivedFrom?.length ? store.transaction(() => {
+          const event = record();
+          if (sourceIds?.length) for (const id of store.linkEventSources(event.sourceId, sourceIds)) thought.sources.add(id);
+          if (derivedFrom?.length) for (const id of store.linkEventDerivations(event.sourceId, derivedFrom)) thought.sources.add(id);
+          return event;
+        }) : record();
         sources.add(recorded.sourceId);
-        if (options?.sourceIds) {
-          for (const sourceId of options.sourceIds) {
-            if (typeof sourceId === 'string' && sourceId && store.event(sourceId)) {
-              thought.sources.add(sourceId);
-            }
-          }
-        }
         return recorded;
       },
       attachImages: async (sourceId, urls) => {
@@ -1518,6 +1531,7 @@ function buildAppInstanceCore(options: CreateAppInstanceOptions) {
           const target = performOptions?.target ?? entry.tool.chatTarget?.(args, inspector);
           const conversation = resolveUserTarget(target);
           const actionKind = `app:${instanceId}:${kind}`;
+          const sourceIds = citeActionSources(performOptions?.sourceIds);
           const attempt = store.beginAction(
             `${actionKind}:${crypto.randomUUID()}`,
             actionKind,
@@ -1530,6 +1544,7 @@ function buildAppInstanceCore(options: CreateAppInstanceOptions) {
           if (attempt.fresh) {
             let dispatched: string | undefined;
             try {
+              if (sourceIds.length) store.linkEventSources(attempt.action.id, sourceIds);
               const result = await run(async (targetInstanceId, operation, actionArgs) => {
                 check();
                 if (dispatched !== undefined) {
@@ -1564,6 +1579,7 @@ function buildAppInstanceCore(options: CreateAppInstanceOptions) {
           return hostRef.executeCapability(targetInstanceId, capability, parameters, runtime, combined, {
             callerInstanceId: instanceId,
             callerAppId: definition.id,
+            sourceIds: citeActionSources(invokeOptions?.sourceIds),
             ...(invokeOptions?.actionKind ? { actionKind: `app:${instanceId}:${invokeOptions.actionKind}` } : {}),
             ...(invokeOptions?.actionArgs ? { actionArgs: invokeOptions.actionArgs } : {}),
           });
@@ -2276,7 +2292,7 @@ export class AppHost implements ToolExtensions {
     args: Record<string, unknown>,
     runtime: ToolRuntime,
     signal: AbortSignal,
-    meta: { callerInstanceId: string; callerAppId: string; actionKind?: string; actionArgs?: Record<string, unknown> },
+    meta: { callerInstanceId: string; callerAppId: string; actionKind?: string; actionArgs?: Record<string, unknown>; sourceIds?: readonly string[] },
   ): Promise<AppActionResult> {
     const thought = runtime.context();
     const actionKind = meta.actionKind ?? `cap:${instanceId}:${capability}`;
@@ -2296,6 +2312,7 @@ export class AppHost implements ToolExtensions {
       let dispatchedOp: string | undefined;
       try {
         runtime.check(signal);
+        if (meta.sourceIds?.length) runtime.store.linkEventSources(attempt.action.id, meta.sourceIds);
         const targetInstance = this.get(instanceId);
         if (!targetInstance || !targetInstance.enabled()) {
           throw new ActionNotDispatchedError(`App instance "${instanceId}" is unavailable or disabled.`);

@@ -82,7 +82,7 @@ async function harness(
   const runtime = new ToolRuntime(cfg as any, store, () => thought, host);
   const tools = host.bind(runtime);
   async function run(name: string, args: Record<string, unknown> = {}, signal?: AbortSignal) {
-    const tool = tools([]).find(tool => tool.name === `yt_main__${name}`);
+    const tool = tools([]).find(tool => tool.name === (name.includes('__') ? name : `yt_main__${name}`));
     assert.ok(tool, JSON.stringify(manager.status().apps));
     const result = await tool.execute('test', args, signal);
     return JSON.parse((result.content[0] as { text: string }).text);
@@ -330,13 +330,73 @@ test('a sign-in wall keeps the public channel preview distinct from a fresh desc
     assert.equal(new URL(url).pathname, '/oembed');
     return response(url, { title: 'Sky & Sea', author_name: 'Painter' });
   });
-  const preview = (await h.run('browse')).result.items[0];
-  const { result } = await h.run('read', { id });
+  const discovery = await h.run('browse');
+  const preview = discovery.result.items[0];
+  const { result, sourceId } = await h.run('read', { id });
   assert.equal(result.description, preview.description);
   assert.equal(result.descriptionSource, 'cached-preview');
   assert.equal(result.cover, preview.cover);
   assert.match(result.warnings.join(' '), /sign-in.*preview.*Captions unavailable/);
   assert.equal(result.captions.complete, false);
+  h.store.forget(discovery.sourceId);
+  assert.equal(h.store.event(sourceId), undefined);
+});
+
+test('forgetting a YouTube description removes the sign-in fallback that reused it and its cached preview', async t => {
+  const description = 'Watercolour study\n0:00 Forgotten chapter';
+  let signedOut = false;
+  const h = await harness(t, async url => {
+    if (url === watch) return response(url, signedOut
+      ? '<script>var ytInitialPlayerResponse = {"playabilityStatus":{"status":"LOGIN_REQUIRED"}};</script>'
+      : player([], { shortDescription: description, channelId: undefined, lengthSeconds: undefined, thumbnail: undefined }));
+    assert.equal(new URL(url).pathname, '/oembed');
+    return response(url, { title: 'Public metadata', author_name: 'Painter' });
+  });
+  const first = await h.run('read', { id });
+  assert.equal(first.result.descriptionSource, 'watch');
+  signedOut = true;
+  h.thought.sources.clear();
+  const fallback = await h.run('read', { id });
+  assert.equal(fallback.result.descriptionSource, 'cached-preview');
+  assert.equal(fallback.result.description, description);
+  assert.equal(fallback.result.chapters[0].title, 'Forgotten chapter');
+  assert.equal((await h.run('history')).items[0].sourceId, fallback.sourceId);
+  assert.ok(h.thought.sources.has(first.sourceId));
+  assert.ok(h.store.event(fallback.sourceId));
+  assert.equal((await h.manager.reload('yt_main')).status, 'done');
+  h.thought.sources.clear();
+  const repeated = await h.run('read', { id });
+  assert.equal(repeated.result.description, description);
+  assert.ok(h.thought.sources.has(first.sourceId));
+  h.store.forget(first.sourceId);
+  assert.equal(h.store.event(fallback.sourceId), undefined);
+  assert.equal(h.store.event(repeated.sourceId), undefined);
+  h.thought.generation = h.store.settings().generation;
+  h.thought.sources.clear();
+  assert.equal((await h.run('history')).total, 0);
+  assert.equal((h.host.manage('yt_main', 'view', {}, true) as any).total, 0);
+  const fresh = await h.run('read', { id });
+  assert.equal(fresh.result.descriptionSource, 'unavailable');
+  assert.doesNotMatch(JSON.stringify(fresh), /Watercolour study|Forgotten chapter/);
+});
+
+test('YouTube keeps legacy bookmarks without exposing an untraceable cached description', async t => {
+  const h = await harness(t, async url => response(url, url === watch ? 'Sign in' : { title: 'Public title' }));
+  const old = { id, url: watch, title: 'Public title', channel: 'Artist', description: 'Orphaned preview' };
+  const event = h.store.receive({
+    kind: 'app:yt_main:read', key: 'legacy-fallback', at: Date.now(), text: JSON.stringify(old),
+    payload: { result: { ...old, descriptionSource: 'cached-preview' } },
+  }, true)!;
+  h.store.setSetting('app:yt_main:history', [
+    { ...old, sourceId: event.id, discoveredAt: event.at, saved: true, note: 'Legacy note' },
+    { ...old, id: 'untraceable', discoveredAt: event.at, saved: true },
+  ]);
+  assert.equal((await h.manager.reload('yt_main')).status, 'done');
+  const history = await h.run('history', { savedOnly: true });
+  assert.equal(history.total, 1);
+  assert.equal(history.items[0].title, old.title);
+  assert.doesNotMatch(JSON.stringify(history), /Orphaned preview|Legacy note/);
+  assert.equal((await h.run('read', { id })).result.descriptionSource, 'unavailable');
 });
 
 test('yt-dlp is lazy, shell-free and refreshes signed HTTPS googlevideo.com URLs for the host cutter', async t => {
@@ -413,10 +473,110 @@ test('YouTube local bookmarks, cards, canonical capability shares and observe-on
   assert.equal(sent.message_id, received.items[0].id);
   await assert.rejects(h.run('share', { id, conversation: 'local:default:private:silent' }), /observe-only/);
   assert.equal((h.host.manage('local_main', 'view', { roomId: 'silent' }, true) as any).total, 0);
-  await h.run('keep', { id, saved: false });
+  assert.equal((await h.run('keep', { id, saved: false })).note, 'Evening sketch');
+  await h.run('keep', { id, saved: false, note: '  ' });
+  assert.doesNotMatch(JSON.stringify(h.store.setting('app:yt_main:history')), /Evening sketch|noteSourceIds/);
   assert.equal((await h.run('history', { savedOnly: true })).total, 0);
   h.store.forget(read.sourceId);
   assert.equal((h.host.manage('yt_main', 'view', {}, true) as any).total, 0);
+});
+
+test('forgetting a YouTube read clears its note but keeps the bookmarked replacement video across reload', async t => {
+  const original = 'Words exclusive to the original video';
+  const replacement = { title: 'New video title', shortDescription: 'Revised description' };
+  let details = { title: 'Original video title', shortDescription: original };
+  const h = await harness(t, async url => response(url, player([], details)));
+  const first = await h.run('read', { id });
+  await h.run('keep', { id, saved: true, note: first.result.description });
+  h.thought.sources.clear();
+  details = replacement;
+  const fresh = await h.run('read', { id, restart: true });
+  assert.equal(fresh.result.description, replacement.shortDescription);
+  const [before] = (await h.run('history', { query: original })).items;
+  assert.equal(before.note, original);
+  assert.equal(before.noteSourceIds, undefined);
+
+  h.store.forget(first.sourceId);
+  assert.doesNotMatch(JSON.stringify(h.store.setting('app:yt_main:history')), /Words exclusive|noteSourceIds/);
+  h.thought.generation = h.store.settings().generation;
+  h.thought.sources.clear();
+  assert.equal((await h.manager.reload('yt_main')).status, 'done');
+  assert.equal((await h.run('history', { query: original })).total, 0);
+  const [saved] = (await h.run('history', { savedOnly: true })).items;
+  assert.equal(saved.saved, true);
+  assert.equal(saved.note, undefined);
+  assert.equal(saved.sourceId, fresh.sourceId);
+  assert.equal(saved.title, replacement.title);
+  assert.equal(saved.description, replacement.shortDescription);
+  const view = h.host.manage('yt_main', 'view', { savedOnly: true }, true) as any;
+  assert.equal(view.items[0].title, replacement.title);
+  assert.doesNotMatch(view.items[0].meta, /Words exclusive/);
+  assert.deepEqual(h.store.event(fresh.sourceId)?.payload.result, fresh.result);
+});
+
+test('a YouTube note keeps its original discovery across another browse and an independent watch page', async t => {
+  const preview = `<feed><entry><yt:videoId>${id}</yt:videoId><title>Early preview</title></entry></feed>`;
+  const h = await harness(t, async url => response(url, url === feedUrl ? preview : player([])));
+  const first = await h.run('browse');
+  await h.run('keep', { id, saved: true, note: first.result.items[0].title });
+  const second = await h.run('browse');
+  h.thought.sources.clear();
+  const fresh = await h.run('read', { id });
+  const view = () => h.host.manage('yt_main', 'view', { savedOnly: true }, true) as any;
+  h.store.forget(second.sourceId);
+  assert.ok(h.store.event(fresh.sourceId));
+  assert.equal(view().total, 1);
+  assert.match(view().items[0].meta, /Early preview/);
+  h.store.forget(first.sourceId);
+  assert.equal(view().items[0].title, videoTitle);
+  assert.doesNotMatch(view().items[0].meta, /Early preview/);
+});
+
+test('forgetting a YouTube read redacts a later share from history and removes its local chat copy', async t => {
+  const h = await harness(t, async url => response(url, player([])), { chat: true });
+  const read = await h.run('read', { url: watch });
+  const now = Date.now();
+  for (let i = 1; i <= 35; i++) {
+    h.store.receive({ key: 'other-' + i, kind: 'other', at: now + i, text: 'Unrelated', payload: {} }, true);
+  }
+  h.thought.sources = new Set(h.store.recent(30).map(event => event.id));
+  assert.ok(!h.thought.sources.has(read.sourceId));
+  const [entry] = (await h.run('history')).items;
+  assert.equal(entry.sourceId, read.sourceId);
+  const sent = await h.run('share', { id: entry.id, conversation: 'local:default:private:main' });
+  const action = h.store.actionById(sent.actionId)!;
+  const list = async () => (await h.run('local_main__list_messages', { room_id: 'main' })).result;
+  const view = () => h.host.manage('local_main', 'view', { roomId: 'main' }, true) as any;
+  assert.equal(action.status, 'success');
+  assert.ok(h.thought.sources.has(read.sourceId));
+  assert.equal(h.store.event(sent.sourceId)?.kind, 'app:yt_main:share');
+  assert.equal((await list()).messages[0].text, watch);
+  assert.equal(view().items[0].title, watch);
+  h.store.forget(read.sourceId);
+  h.thought.generation = h.store.settings().generation;
+  h.thought.sources.clear();
+  assert.equal((await h.run('history')).total, 0);
+  assert.deepEqual((await list()).messages, []);
+  assert.deepEqual(view().items, []);
+  assert.deepEqual(h.store.setting('app:local_main:messages', []), []);
+  assert.ok(action.sources.includes(read.sourceId));
+  assert.equal(h.store.event(sent.sourceId), undefined);
+  assert.deepEqual(h.store.actionById(action.id), { ...action, args: {}, result: { redacted: true }, sources: [] });
+});
+
+test('local chat drops a YouTube link if its send receipt is removed before the first chat read', async t => {
+  const h = await harness(t, async url => response(url, feed), { chat: true });
+  const discovery = await h.run('browse');
+  h.thought.sources.clear();
+  const sent = await h.run('share', { id, conversation: 'local:default:private:main' });
+  assert.deepEqual(h.store.actionById(sent.actionId)?.sources, [discovery.sourceId]);
+  assert.equal(h.store.setting('app:local_main:messages', []).length, 1);
+  h.store.db.prepare('DELETE FROM actions WHERE id=?').run(sent.actionId);
+  assert.deepEqual((h.host.manage('local_main', 'view', { roomId: 'main' }, true) as any).items, []);
+  assert.deepEqual((await h.run('local_main__list_messages')).result.messages, []);
+  assert.deepEqual(h.store.setting('app:local_main:messages', []), []);
+  h.store.retain(90);
+  assert.equal(h.store.db.prepare('SELECT 1 FROM sources WHERE owner_id=?').get(sent.actionId), undefined);
 });
 
 test('YouTube quota stops repeated requests after 429, including fallback requests', async t => {

@@ -125,19 +125,84 @@ test('retention preserves pending events and required evidence; processed waterm
   } finally { store.close(); }
 });
 
+test('one retention pass releases expired chains and repairs orphaned event dependencies', () => {
+  const store = new Store(':memory:');
+  try {
+    const old = (key: string) => store.receive({ key, kind: 'read', at: 1, text: key, payload: {} }, true)!.id;
+    const root = old('root'), legacy = old('legacy'), latest = old('latest'), removed = old('removed');
+    store.linkEventSources(legacy, [root]);
+    store.linkEventDerivations(latest, [legacy]);
+    store.linkEventSources(removed, [root]);
+    store.linkEventDerivations(removed, [latest]);
+    // Simulate a previous retention pass that only deleted the event.
+    store.db.prepare('DELETE FROM events WHERE id=?').run(removed);
+    // A failure in a later layer must also roll back the earlier events and link cleanup.
+    store.db.exec("CREATE TRIGGER fail_retention BEFORE DELETE ON events WHEN old.source_key='root' BEGIN SELECT RAISE(ABORT,'blocked'); END");
+    assert.throws(() => store.retain(90), /blocked/);
+    assert.ok(store.event(legacy) && store.event(latest));
+    assert.equal(store.db.prepare('SELECT count(*) AS n FROM sources').get()!.n, 2);
+    assert.equal(store.db.prepare('SELECT count(*) AS n FROM event_derivations').get()!.n, 2);
+    store.db.exec('DROP TRIGGER fail_retention');
+    assert.equal(store.retain(90), 3);
+    for (const id of [root, legacy, latest]) assert.equal(store.event(id), undefined);
+    assert.deepEqual(store.db.prepare('SELECT * FROM sources').all(), []);
+    assert.deepEqual(store.db.prepare('SELECT * FROM event_derivations').all(), []);
+    assert.equal(store.retain(90), 0);
+  } finally { store.close(); }
+});
+
+test('only live citations and unsettled actions preserve expired source events and their origins', () => {
+  const store = new Store(':memory:');
+  try {
+    const old = (key: string) => store.receive({ key, kind: 'read', at: 1, text: key, payload: {} }, true)!.id;
+    const root = old('root'), page = old('page'), unrelated = old('unrelated');
+    store.linkEventDerivations(page, [root]);
+    store.linkEventDerivations(unrelated, [root]);
+    const { action } = store.beginAction('share', 'share', {}, [page]);
+    store.linkEventSources(action.id, [page]);
+    assert.equal(store.retain(90), 1);
+    assert.ok(store.event(page) && store.event(root));
+    assert.equal(store.event(unrelated), undefined);
+    store.setActivity('Still reading', [page]);
+    store.finishAction(action.id, 'success', {});
+    assert.equal(store.retain(90), 0);
+    store.setActivity('', []);
+    assert.equal(store.retain(90), 2);
+    assert.equal(store.actionById(action.id)?.status, 'success');
+    assert.deepEqual(store.db.prepare('SELECT * FROM sources').all(), []);
+    assert.deepEqual(store.db.prepare('SELECT * FROM event_derivations').all(), []);
+  } finally { store.close(); }
+});
+
+test('a memory preserves a reading and its continuations without pinning a separate share forever', () => {
+  const store = new Store(':memory:');
+  try {
+    const old = (key: string, kind: string) => store.receive({ key, kind, at: 1, text: key, payload: {} }, true)!.id;
+    const first = old('first', 'read'), last = old('last', 'read'), share = old('share', 'share');
+    store.linkEventDerivations(last, [first]);
+    store.linkEventDerivations(share, [first, last]);
+    store.writeMemory({ kind: 'experience', title: 'Kept', content: 'A reading', importance: 8, sources: [first] }, false);
+    assert.equal(store.retain(90), 1);
+    assert.ok(store.event(first) && store.event(last));
+    assert.equal(store.event(share), undefined);
+  } finally { store.close(); }
+});
+
 test('retention keeps what an unresolved action cites until its outcome is known', () => {
   const store = new Store(':memory:');
   try {
     const old = { kind: 'message', at: 1, text: 'Old experience', payload: {} };
-    const [waiting, unconfirmed, settled] = ['waiting', 'unconfirmed', 'settled'].map(key => store.receive(qqEvent({ ...old, key }, store))!);
+    const [waiting, unconfirmed, settled, trigger] = ['waiting', 'unconfirmed', 'settled', 'trigger'].map(key => store.receive(qqEvent({ ...old, key }, store))!);
     store.acknowledge(store.claim(10)!.batchId);
-    const pending = store.beginAction('k:waiting', 'send', { n: 1 }, [waiting!.id]).action;
+    const pending = store.beginAction('k:waiting', 'send', { n: 1 }, [waiting!.id], [trigger!.id]).action;
     store.finishAction(store.beginAction('k:unconfirmed', 'send', { n: 2 }, [unconfirmed!.id]).action.id, 'unknown', { reason: 'timeout' });
     store.finishAction(store.beginAction('k:settled', 'send', { n: 3 }, [settled!.id]).action.id, 'success', {});
     assert.equal(store.retain(90), 1);
+    assert.ok(store.event(trigger!.id));
     assert.ok(store.event(waiting!.id)); assert.ok(store.event(unconfirmed!.id)); assert.equal(store.event(settled!.id), undefined);
     store.finishAction(pending.id, 'success', {});
-    assert.equal(store.retain(90), 1);
+    assert.equal(store.retain(90), 2);
+    assert.equal(store.event(trigger!.id), undefined);
     assert.equal(store.event(waiting!.id), undefined); assert.ok(store.event(unconfirmed!.id));
   } finally { store.close(); }
 });

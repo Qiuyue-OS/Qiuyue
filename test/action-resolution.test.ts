@@ -189,21 +189,29 @@ test('forget clears evidence for sources, triggers, and references in private no
   } finally { store.close(); }
 });
 
-test('forget redacts evidence citing only a memory title and keeps the unrelated action and audit metadata', () => {
+test('forget redacts independent quotations of a memory title, content and description without changing audit metadata', () => {
   const store = new Store(':memory:');
   try {
     const source = event(store, 'A different source');
-    const memory = store.writeMemory({ kind: 'experience', title: 'Private rehearsal schedule', content: 'A separate account of the event', importance: 5, sources: [source.id] }, false);
-    const { id } = unknown(store, 'unrelated');
-    const evidence = 'Operator verified ' + memory.title + ' in the log';
-    store.resolveUnknownAction({ actionId: id, ...verified, evidence });
-    const show = () => handleControl(store, { args: ['actions', 'show', id] }) as NonNullable<ReturnType<Store['inspectActionRedacted']>>;
-    const audit = () => store.db.prepare('SELECT * FROM action_resolutions WHERE action_id=?').get(id)!;
-    const before = show(), row = audit();
-    assert.equal(before.resolutions[0]?.evidence, evidence);
+    const memory = store.writeMemory({
+      kind: 'experience', title: 'Private rehearsal schedule', content: 'A separate account of the event',
+      description: 'Violin lessons with Lin', importance: 5, sources: [source.id],
+    }, false);
+    const show = (id: string) => handleControl(store, { args: ['actions', 'show', id] }) as NonNullable<ReturnType<Store['inspectActionRedacted']>>;
+    const audit = (id: string) => store.db.prepare('SELECT * FROM action_resolutions WHERE action_id=?').get(id)!;
+    const actions = [memory.title, memory.content, memory.description].map((quote, i) => {
+      const { id } = unknown(store, 'unrelated-' + i);
+      const evidence = 'Operator verified ' + quote + ' in the log';
+      store.resolveUnknownAction({ actionId: id, ...verified, evidence });
+      const before = show(id);
+      assert.equal(before.resolutions[0]?.evidence, evidence);
+      return { id, before, row: audit(id) };
+    });
     handleControl(store, { args: ['memory', 'forget', memory.id], yes: true });
-    assert.deepEqual(show(), { ...before, resolutions: [{ ...before.resolutions[0], evidence: '[redacted]' }] });
-    assert.deepEqual({ ...audit() }, { ...row, evidence: '[redacted]' });
+    for (const { id, before, row } of actions) {
+      assert.deepEqual(show(id), { ...before, resolutions: [{ ...before.resolutions[0], evidence: '[redacted]' }] });
+      assert.deepEqual({ ...audit(id) }, { ...row, evidence: '[redacted]' });
+    }
   } finally { store.close(); }
 });
 
@@ -281,9 +289,19 @@ test('forget follows legacy getUpdates arrays inside resolved receipts and respe
       store.resolveUnknownAction({ actionId: action.id, ...verified });
       return action.id;
     });
+    const pinned = [{ update_id: 8, message: { chat: { type: 'group', id: 15 }, message_id: 43, pinned_message: receipt[0]!.message } }];
+    const bare = store.beginAction('bare', 'tg_main__getUpdates', { offset: 8 }, []).action;
+    store.finishAction(bare.id, 'success', pinned);
+    const resolved = store.beginAction('resolved', 'tg_main__getUpdates', { offset: 9 }, []).action;
+    store.finishAction(resolved.id, 'unknown', pinned);
+    store.resolveUnknownAction({ actionId: resolved.id, ...verified });
+    const imitation = store.beginAction('unverified', 'tg_main__getUpdates', { offset: 10 }, []).action;
+    store.finishAction(imitation.id, 'success', { originalResult: receipt });
     store.forget(source.id);
     assert.deepEqual(store.actionById(main!)?.result, { redacted: true });
     assert.equal(store.inspectActionRedacted(main!)?.resolutions[0]?.evidence, '[redacted]');
+    for (const { id } of [resolved, bare]) assert.deepEqual(store.actionById(id)?.result, { redacted: true });
+    assert.deepEqual(store.actionById(imitation.id)?.result, { originalResult: receipt });
     assert.deepEqual((store.actionById(other!)?.result as any).originalResult, receipt);
     assert.equal(store.inspectActionRedacted(other!)?.resolutions[0]?.evidence, verified.evidence);
   } finally { store.close(); }
