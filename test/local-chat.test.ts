@@ -1,9 +1,10 @@
 import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import fs, { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import type { AddressInfo } from 'node:net';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import sharp from 'sharp';
 import {
@@ -23,6 +24,7 @@ import { AppRegistry, type BuiltinAppRegistration } from '../src/app-registry.js
 import { loadExternalAppModule } from '../src/app-loader.js';
 import { AppHost } from '../src/app-host.js';
 import { AppManager } from '../src/app-manager.js';
+import { createBackup, restoreBackup } from '../src/backup.js';
 import { listPackageApps, packageApp } from '../packages/build.mjs';
 import { projectActionDisplay, projectEventDisplay } from '../src/display-message.js';
 import { ChatRecord } from '../src/record.js';
@@ -52,7 +54,7 @@ import {
   installStaticPackageApp,
   makeAppTestConfig,
 } from './packaged-apps.js';
-import { config as makeBaseConfig, toPublishedInboundEvent } from './helpers.js';
+import { config as makeBaseConfig, deferred, toPublishedInboundEvent } from './helpers.js';
 
 function makeTempDir(t: TestContext, prefix = 'qiuyue-local-chat-'): string {
   const dir = mkdtempSync(join(tmpdir(), prefix));
@@ -785,6 +787,466 @@ test('offline forget revokes access before startup reconciles the cache, uploads
     assert.deepEqual(store.setting('app:local_main:messages', []), []);
     assert.deepEqual((host.manage('local_main', 'view', {}) as LocalChatViewResult).items, []);
   } finally { await restarted.stop(); }
+});
+
+async function packagedChatWithPhoto(t: TestContext, instanceId = 'local') {
+  const dir = makeTempDir(t);
+  await installPackagedApp(join(dir, 'apps'), 'local-chat');
+  const raw = JSON.parse(readFileSync(new URL('../config.example.json', import.meta.url), 'utf8'));
+  raw.apps = { [instanceId]: { app: 'local-chat', accountId: 'desk' } };
+  const configPath = join(dir, 'config.json');
+  writeFileSync(join(dir, raw.personaFile), 'A leaf.');
+  writeFileSync(configPath, JSON.stringify(raw));
+  const config = loadConfig(configPath);
+  const store = new Store(config.database);
+  const registry = new AppRegistry({ appsDirectory: config.appsDirectory });
+  const host = new AppHost();
+  const manager = new AppManager({ config, registry, host, store });
+  await manager.start();
+  const token = crypto.randomUUID() + '.png';
+  const dataDirectory = join(config.appsDataDirectory, instanceId);
+  const png = await picture().png().toBuffer();
+  mkdirSync(join(dataDirectory, '.staging'), { recursive: true });
+  writeFileSync(join(dataDirectory, '.staging', token), png);
+  const text = 'Forgotten photo 6b2f8f';
+  const sent = host.manage(instanceId, 'send', { text, uploadTokens: [token] }) as LocalChatManageSendResult;
+  const event = store.messageById(sent.conversation, sent.messageId)!;
+  const uploaded = join(dataDirectory, 'uploads', token);
+  assert.deepEqual(readFileSync(uploaded), png);
+  const withProbe = (probe: AppDefinition) => new AppManager({
+    config: { ...config, apps: { [probe.id]: true, ...config.apps } }, host: new AppHost(), store,
+    registry: new AppRegistry({ appsDirectory: config.appsDirectory, builtins: [{ manifest: probe, definition: probe }] }),
+  });
+  const assertCleanSnapshot = (backupDir: string) => {
+    assert.ok(existsSync(join(backupDir, 'life.sqlite')));
+    for (const file of readdirSync(backupDir, { recursive: true, withFileTypes: true })) {
+      if (!file.isFile()) continue;
+      const contents = readFileSync(join(file.parentPath, file.name));
+      assert.notEqual(file.name, token);
+      assert.ok(!contents.includes(text), `forgotten text in ${file.name}`);
+      assert.ok(!contents.includes(token), `forgotten image reference in ${file.name}`);
+      assert.ok(!contents.includes(png), `forgotten PNG in ${file.name}`);
+    }
+  };
+  return { dir, configPath, config, store, registry, manager, event, text, uploaded, assertCleanSnapshot, withProbe };
+}
+
+test('offline forget blocks snapshots and pre-restore safety backups until packaged Local Chat cleans up', async t => {
+  const { dir, configPath, config, store, registry, manager, event, text, uploaded, assertCleanSnapshot } = await packagedChatWithPhoto(t);
+  const old = createBackup(configPath, config, join(dir, 'old'), undefined, store);
+  await manager.stop();
+  store.close();
+  const offline = new Store(config.database);
+  try {
+    offline.forget(event.id);
+    assert.equal(offline.event(event.id), undefined);
+    assert.ok(JSON.stringify(offline.setting('app:local:messages', [])).includes(text));
+    assert.ok(existsSync(uploaded));
+  } finally { offline.close(); }
+
+  const pending = /forget cleanup.*pending.*start the daemon/i;
+  assert.throws(() => createBackup(configPath, config), pending);
+  for (const dryRun of [true, false]) {
+    assert.throws(() => restoreBackup(old.backupDir, configPath, { dryRun }), pending);
+  }
+  assert.equal(existsSync(join(dir, 'data', 'backups')), false);
+
+  const reopened = new Store(config.database);
+  const restarted = new AppManager({ config, registry, host: new AppHost(), store: reopened });
+  try {
+    await restarted.start();
+    assert.deepEqual(reopened.setting('app:local:messages', []), []);
+    assert.equal(existsSync(uploaded), false);
+    assert.equal(reopened.setting('appsForgetCleanupSeq', -1), reopened.setting('forgetSeq', 0));
+  } finally {
+    await restarted.stop();
+    reopened.close();
+  }
+  assertCleanSnapshot(createBackup(configPath, config).backupDir);
+});
+
+test('online forget cleans packaged Local Chat before an immediate hot backup', async t => {
+  const { configPath, config, store, manager, event, uploaded, assertCleanSnapshot } = await packagedChatWithPhoto(t);
+  try {
+    store.forget(event.id);
+    assert.equal(store.setting('appsForgetCleanupSeq'), store.setting('forgetSeq'));
+    assert.deepEqual(store.setting('app:local:messages'), []);
+    assert.equal(existsSync(uploaded), false);
+    assertCleanSnapshot(createBackup(configPath, config, undefined, undefined, store).backupDir);
+  } finally {
+    await manager.stop();
+    store.close();
+  }
+});
+
+test('a failed Local Chat unlink blocks hot and pre-restore backups until reload deletes the forgotten image', async t => {
+  const { dir, configPath, config, store, manager, event, uploaded, assertCleanSnapshot } = await packagedChatWithPhoto(t);
+  try {
+    const old = createBackup(configPath, config, join(dir, 'old'), undefined, store);
+    const image = manager.host.images(event)[0]!;
+    const uploads = dirname(uploaded);
+    if (process.platform !== 'win32' && process.getuid?.() !== 0) {
+      chmodSync(uploads, 0o500);
+      try { store.forget(event.id); } finally { chmodSync(uploads, 0o700); }
+    } else {
+      // Windows and root can still unlink in a read-only directory.
+      const unlink = fs.unlinkSync;
+      t.mock.method(fs, 'unlinkSync', (file: fs.PathLike) => {
+        if (file === uploaded) throw Object.assign(new Error('Permission denied'), { code: 'EACCES' });
+        unlink(file);
+      });
+      syncBuiltinESMExports();
+      try { store.forget(event.id); } finally { t.mock.restoreAll(); syncBuiltinESMExports(); }
+    }
+    assert.ok(existsSync(uploaded));
+    assert.deepEqual(store.setting('app:local:uploadOwners'), {});
+    assert.deepEqual(store.setting('app:local:messages'), []);
+    assert.equal(await image.load(), undefined);
+    assert.ok(store.logs().some(log => log.kind === 'app_error' && (log.data as { instance: string }).instance === 'local'));
+    assert.ok(store.setting('appsForgetCleanupSeq', 0) < store.setting('forgetSeq', 0));
+    const pending = /forget cleanup.*pending/i;
+    assert.throws(() => createBackup(configPath, config, undefined, undefined, store), pending);
+    for (const dryRun of [true, false]) {
+      assert.throws(() => restoreBackup(old.backupDir, configPath, { dryRun }), pending);
+    }
+    assert.equal(existsSync(join(dir, 'data', 'backups')), false);
+    assert.equal((await manager.reload('local')).status, 'done');
+    assert.equal(existsSync(uploaded), false);
+    assert.equal(store.setting('appsForgetCleanupSeq'), store.setting('forgetSeq'));
+    assertCleanSnapshot(createBackup(configPath, config, undefined, undefined, store).backupDir);
+  } finally {
+    await manager.stop();
+    store.close();
+  }
+});
+
+test('orphan upload deletion tries every file, reports the first error and tolerates concurrent removal', async t => {
+  const { host, dataDirectory } = await localSandbox(t);
+  const uploads = join(dataDirectory, 'uploads');
+  mkdirSync(uploads);
+  for (let i = 0; i < 3; i++) writeFileSync(join(uploads, crypto.randomUUID() + '.png'), 'orphan');
+  const purge = () => host.manage('local_main', 'purge_orphan_uploads', {});
+  const unlink = fs.unlinkSync;
+  let attempts = 0;
+  t.mock.method(fs, 'unlinkSync', (file: fs.PathLike) => {
+    if (++attempts === 1) throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+    if (attempts === 2) throw Object.assign(new Error('denied'), { code: 'EPERM' });
+    if (attempts > 3) unlink(file); // Another cleanup won the race after lstat.
+    unlink(file);
+  });
+  syncBuiltinESMExports();
+  try {
+    assert.throws(purge, { code: 'EBUSY' });
+    assert.equal(readdirSync(uploads).length, 2);
+    assert.deepEqual(purge(), { removed: 0 });
+    assert.deepEqual(readdirSync(uploads), []);
+  } finally {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  }
+});
+
+test('disabled Local Chat keeps offline cleanup pending until it is enabled by hot reload', async t => {
+  const { dir, configPath, config, store, registry, manager, event, uploaded, assertCleanSnapshot } = await packagedChatWithPhoto(t);
+  await manager.stop();
+  store.forget(event.id);
+  const disabled = structuredClone(config);
+  disabled.apps.local!.enabled = false;
+  const restarted = new AppManager({
+    config: disabled, registry, host: new AppHost(), store, readConfig: () => config,
+  });
+  try {
+    await restarted.start();
+    assert.equal(store.setting('appsForgetCleanupSeq'), 0);
+    assert.equal(store.setting('forgetSeq'), 1);
+    assert.throws(() => createBackup(configPath, config, undefined, undefined, store), /forget cleanup.*pending/i);
+    assert.equal(existsSync(join(dir, 'data', 'backups')), false);
+    assert.ok(existsSync(uploaded));
+
+    assert.equal((await restarted.reload('local')).status, 'done');
+    assert.equal(store.setting('appsForgetCleanupSeq'), 1);
+    assert.equal(existsSync(uploaded), false);
+    assertCleanSnapshot(createBackup(configPath, config, undefined, undefined, store).backupDir);
+  } finally {
+    await restarted.stop();
+    store.close();
+  }
+});
+
+test('RSS reusing a removed Local Chat instance ID cannot acknowledge its offline forget', async t => {
+  const { configPath, config, store, registry, manager, event, text, uploaded, assertCleanSnapshot } = await packagedChatWithPhoto(t, 'main');
+  await manager.stop();
+  store.forget(event.id);
+  const removed = new AppManager({ config: { ...config, apps: {} }, registry, host: new AppHost(), store });
+  await removed.start();
+  await removed.stop();
+
+  await installPackagedApp(config.appsDirectory, 'rss');
+  const original = readFileSync(configPath, 'utf8');
+  writeFileSync(configPath, JSON.stringify({ ...JSON.parse(original), apps: { main: { app: 'rss' } } }));
+  const replacement = loadConfig(configPath);
+  const restarted = new AppManager({ config: replacement, registry, host: new AppHost(), store, readConfig: () => loadConfig(configPath) });
+  try {
+    await restarted.start();
+    assert.equal(restarted.host.get('main')?.appId, 'rss');
+    assert.ok(JSON.stringify(store.setting('app:main:messages')).includes(text));
+    assert.ok(existsSync(uploaded));
+    assert.ok(store.setting('appsForgetCleanupSeq', 0) < store.setting('forgetSeq', 0));
+    assert.throws(() => createBackup(configPath, replacement, undefined, undefined, store), /forget cleanup.*pending/i);
+    assert.equal((await restarted.reload('main')).status, 'done');
+    assert.throws(() => createBackup(configPath, replacement), /forget cleanup.*pending/i);
+
+    writeFileSync(configPath, original);
+    assert.equal((await restarted.reload('main')).status, 'done');
+    assert.equal(restarted.host.get('main')?.appId, 'local-chat');
+    assert.deepEqual(store.setting('app:main:messages'), []);
+    assert.equal(existsSync(uploaded), false);
+    assert.equal(store.setting('appsForgetCleanupSeq'), store.setting('forgetSeq'));
+    assertCleanSnapshot(createBackup(configPath, config).backupDir);
+  } finally {
+    await restarted.stop();
+    store.close();
+  }
+});
+
+async function instanceReplacement(t: TestContext, ids: string[], start: (ctx: AppContext) => void) {
+  const dir = makeTempDir(t);
+  const store = new Store(':memory:');
+  const original = defineApp({ id: 'old', apiVersion: 3, traits: { multiInstance: true }, setup() {} });
+  const replacement = defineApp({
+    id: 'new', apiVersion: 3, traits: { multiInstance: true },
+    setup(ctx) { ctx.onStart(() => start(ctx)); },
+  });
+  const registry = new AppRegistry({ builtins: [original, replacement].map(definition => ({ manifest: definition, definition })) });
+  const configFor = (app: string) => makeAppTestConfig({
+    appsDirectory: join(dir, 'apps'), appsDataDirectory: join(dir, 'data'),
+    apps: Object.fromEntries(ids.map(id => [id, { app }])),
+  });
+  const manager = new AppManager({ config: configFor('old'), registry, host: new AppHost(), store, readConfig: () => configFor('new') });
+  t.after(async () => {
+    await manager.stop();
+    store.close();
+  });
+  await manager.start();
+  return { dir, manager, store };
+}
+
+test('instance ownership follows stored settings and files but excludes only top-level drafts', async t => {
+  const { dir, manager, store } = await instanceReplacement(t, ['main_1', 'mainx1', 'files'], ctx => ctx.storage.set('initialized', true));
+  const source = store.receive({ key: 'source', kind: 'app:old:note', at: Date.now(), text: 'forgotten', payload: {} }, true)!;
+  store.setSetting('app:mainx1:cache', source.text);
+  for (const path of [join('main_1', '.staging'), join('files', 'nested', '.staging')]) {
+    const folder = join(dir, 'data', path);
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(join(folder, 'image'), 'data');
+  }
+  assert.equal((await manager.reload('all')).status, 'done');
+  // The underscore is literal. The new App may initialize its own empty namespace.
+  assert.deepEqual(store.setting('appInstanceOwners'), { main_1: 'new', mainx1: 'old', files: 'old' });
+  store.forget(source.id);
+  assert.equal(store.setting('appsForgetCleanupSeq'), 0);
+});
+
+test('a failed cross-App reload returns instance ownership only when the candidate left no data', async t => {
+  const { manager, store } = await instanceReplacement(t, ['empty', 'written'], ctx => {
+    if (ctx.instanceId === 'written') ctx.storage.set('cache', 'pending');
+    throw new Error('failed to start');
+  });
+  for (const id of ['empty', 'written']) {
+    assert.equal((await manager.reload(id)).status, 'failed');
+    assert.equal(manager.host.get(id)?.appId, 'old');
+  }
+  assert.deepEqual(store.setting('appInstanceOwners'), { empty: 'old', written: 'new' });
+});
+
+test('startup replays offline forget for an App that only cleans its cache in subscribeForgotten', async t => {
+  const { configPath, config, store, manager, event, text, assertCleanSnapshot, withProbe } = await packagedChatWithPhoto(t);
+  await manager.stop();
+  let notified = 0;
+  const probe = defineApp({
+    id: 'probe', apiVersion: 3,
+    setup(ctx) {
+      ctx.manage?.('cache', () => ctx.storage.set('cache', ctx.history.event(event.id)!.text));
+      ctx.history.subscribeForgotten?.(() => {
+        notified++;
+        ctx.storage.set('cache', '');
+      });
+    },
+  });
+  const running = withProbe(probe);
+  const restarted = withProbe(probe);
+  try {
+    await running.start();
+    running.host.manage('probe', 'cache', {});
+    await running.stop();
+    const offline = new Store(config.database);
+    try { offline.forget(event.id); } finally { offline.close(); }
+    assert.equal(notified, 0);
+    assert.equal(store.setting('app:probe:cache'), text);
+    assert.throws(() => createBackup(configPath, config), /forget cleanup.*pending/i);
+
+    await restarted.start();
+    assert.equal(notified, 1);
+    assert.equal(store.setting('app:probe:cache'), '');
+    assert.equal(store.setting('appsForgetCleanupSeq'), store.setting('forgetSeq'));
+    assertCleanSnapshot(createBackup(configPath, config).backupDir);
+  } finally {
+    await restarted.stop();
+    store.close();
+  }
+});
+
+test('a failed forget listener leaves backups blocked until reload retries it without interrupting other Apps or later listeners', async t => {
+  const { configPath, config, store, manager, event, text, uploaded, assertCleanSnapshot, withProbe } = await packagedChatWithPhoto(t);
+  await manager.stop();
+  let attempts = 0;
+  let notified = 0;
+  const probe = defineApp({
+    id: 'probe', apiVersion: 3,
+    setup(ctx) {
+      ctx.manage?.('cache', () => ctx.storage.set('cache', ctx.history.event(event.id)!.text));
+      ctx.history.subscribeForgotten?.(() => {
+        if (++attempts === 1) throw new Error('cleanup failed');
+        ctx.storage.set('cache', '');
+      });
+      const observe = () => { notified++; };
+      const unsubscribe = ctx.history.subscribeForgotten?.(observe);
+      ctx.history.subscribeForgotten?.(observe);
+      unsubscribe?.();
+    },
+  });
+  const restarted = withProbe(probe);
+  try {
+    await restarted.start();
+    restarted.host.manage('probe', 'cache', {});
+    store.forget(event.id);
+    assert.equal(attempts, 1);
+    assert.equal(notified, 1);
+    assert.equal(store.setting('app:probe:cache'), text);
+    assert.equal(existsSync(uploaded), false);
+    assert.deepEqual(store.setting('app:local:messages'), []);
+    assert.equal(store.setting('appsForgetCleanupSeq'), 0);
+    assert.throws(() => createBackup(configPath, config, undefined, undefined, store), /forget cleanup.*pending/i);
+    assert.equal((await restarted.reload('local')).status, 'done');
+    assert.throws(() => createBackup(configPath, config), /forget cleanup.*pending/i);
+    assert.equal((await restarted.reload('probe')).status, 'done');
+    assert.equal(attempts, 2);
+    assert.equal(notified, 2);
+    assert.equal(store.setting('app:probe:cache'), '');
+    assert.equal(store.setting('appsForgetCleanupSeq'), 1);
+    assertCleanSnapshot(createBackup(configPath, config).backupDir);
+  } finally {
+    await restarted.stop();
+    store.close();
+  }
+});
+
+test('a failed startup with only App files cannot acknowledge cleanup, even while another App is running', async t => {
+  const { configPath, config, store, manager, event, withProbe } = await packagedChatWithPhoto(t);
+  await manager.stop();
+  store.forget(event.id);
+  const cache = join(config.appsDataDirectory, 'probe', 'nested');
+  mkdirSync(cache, { recursive: true });
+  writeFileSync(join(cache, 'cache'), 'pending');
+  let fail = true;
+  const probe = defineApp({
+    id: 'probe', apiVersion: 3,
+    setup(ctx) {
+      ctx.onStart(() => {
+        if (fail) throw new Error('failed to start');
+        rmSync(cache, { recursive: true });
+      });
+    },
+  });
+  const restarted = withProbe(probe);
+  try {
+    await restarted.start();
+    assert.equal(restarted.list().find(instance => instance.instanceId === 'probe')?.state, 'failed');
+    assert.equal(store.setting('appsForgetCleanupSeq'), 0);
+    assert.throws(() => createBackup(configPath, config), /forget cleanup.*pending/i);
+    fail = false;
+    assert.equal((await restarted.reload('probe')).status, 'done');
+    assert.equal(store.setting('appsForgetCleanupSeq'), 1);
+    assert.equal(createBackup(configPath, config).manifest.appsData.count, 0);
+  } finally {
+    await restarted.stop();
+    store.close();
+  }
+});
+
+test('a second forget cannot acknowledge an earlier cleanup that is still in progress', async t => {
+  const { configPath, config, store, manager, event, withProbe, assertCleanSnapshot } = await packagedChatWithPhoto(t);
+  await manager.stop();
+  const gate = deferred();
+  let calls = 0;
+  const restarted = withProbe(defineApp({
+    id: 'probe', apiVersion: 3,
+    setup(ctx) {
+      ctx.history.subscribeForgotten?.(() => { if (++calls === 1) return gate.promise; });
+    },
+  }));
+  try {
+    await restarted.start();
+    const other = store.receive({ key: 'other', kind: 'app:probe:note', at: Date.now(), text: 'other', payload: {} }, true)!;
+    store.forget(event.id);
+    store.forget(other.id);
+    assert.equal(store.setting('appsForgetCleanupSeq'), 0);
+    assert.throws(() => createBackup(configPath, config), /forget cleanup.*pending/i);
+    gate.resolve();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(calls, 2);
+    assert.equal(store.setting('appsForgetCleanupSeq'), 2);
+    assertCleanSnapshot(createBackup(configPath, config).backupDir);
+  } finally {
+    gate.resolve();
+    await restarted.stop();
+    store.close();
+  }
+});
+
+for (const fail of [false, true]) test(`a forget during ${fail ? 'failed' : 'successful'} hot reload stays pending until the replacement cache is clean`, async t => {
+  const { configPath, config, store, manager, event, text, withProbe, assertCleanSnapshot } = await packagedChatWithPhoto(t);
+  await manager.stop();
+  const starting = deferred();
+  const resume = deferred();
+  let starts = 0;
+  const restarted = withProbe(defineApp({
+    id: 'probe', apiVersion: 3,
+    setup(ctx) {
+      ctx.onStart(async () => {
+        const cached = ctx.history.event(event.id)?.text;
+        if (++starts === 2) {
+          starting.resolve();
+          await resume.promise;
+        }
+        ctx.storage.set('cache', cached ?? '');
+        if (starts === 2 && fail) throw new Error('failed after writing cache');
+      });
+      ctx.history.subscribeForgotten?.(() => ctx.storage.set('cache', ''));
+    },
+  }));
+  try {
+    await restarted.start();
+    assert.equal(store.setting('app:probe:cache'), text);
+    const reload = restarted.reload('probe');
+    await starting.promise;
+    store.forget(event.id);
+    assert.throws(() => createBackup(configPath, config), /forget cleanup.*pending/i);
+    resume.resolve();
+    assert.equal((await reload).status, fail ? 'failed' : 'done');
+    if (fail) {
+      assert.equal((await restarted.reload('local')).status, 'done');
+      assert.throws(() => createBackup(configPath, config), /forget cleanup.*pending/i);
+      assert.equal((await restarted.reload('probe')).status, 'done');
+    }
+    assert.equal(store.setting('app:probe:cache'), '');
+    assert.equal(store.setting('appsForgetCleanupSeq'), 1);
+    assertCleanSnapshot(createBackup(configPath, config).backupDir);
+  } finally {
+    resume.resolve();
+    await restarted.stop();
+    store.close();
+  }
 });
 
 test('local uploads enforce credentials, type, size and claim boundaries and sweep expired staging files', async t => {

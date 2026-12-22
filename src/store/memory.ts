@@ -48,6 +48,19 @@ export interface RecallMeta {
   lastRecalledAt?: number;
 }
 
+/** Read both watermarks together, including databases created before either setting existed. */
+export function pendingAppForgetSeq(db: DatabaseSync): number | undefined {
+  const row = db.prepare(`SELECT
+    (SELECT value FROM settings WHERE key='forgetSeq') AS forgotten,
+    (SELECT value FROM settings WHERE key='appsForgetCleanupSeq') AS cleaned`).get()!;
+  const forgotten = Number(row.forgotten ?? 0);
+  const cleaned = Number(row.cleaned ?? 0);
+  if (![forgotten, cleaned].every(value => Number.isSafeInteger(value) && value >= 0)) {
+    throw new Error('Cannot verify memory forget cleanup sequence numbers.');
+  }
+  return forgotten > cleaned ? forgotten : undefined;
+}
+
 const wordSegmenter = new Intl.Segmenter('zh-CN', { granularity: 'word' });
 const needsDescriptionSql = `${rerankCandidateSql} AND (description IS NULL OR trim(description)='')`;
 /** High-frequency Chinese single-char particles/pronouns that pollute substring matching when left alone. */
@@ -478,7 +491,7 @@ export class MemoryStore {
       this.forgetInActions(chosen, messages);
       this.db.exec('DELETE FROM working_context; DELETE FROM context_records;');
       this.host.bumpGeneration();
-      // Survive trace pruning without counting pause, resume or life switches.
+      // Survive trace pruning. Only the App Manager can acknowledge cleanup after commit.
       this.db.exec(`INSERT INTO settings(key,value) VALUES ('forgetSeq','1')
         ON CONFLICT(key) DO UPDATE SET value=CAST(value AS INTEGER)+1`);
       this.host.log('memory_forgotten', { ids: selected, ...(replies.size ? { redactedReplies: [...replies.keys()] } : {}) });

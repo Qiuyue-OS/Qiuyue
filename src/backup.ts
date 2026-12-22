@@ -24,6 +24,7 @@ import { BUILTIN_APP_IDS } from './apps/index.js';
 import { resolveDrawingsDirectory, type Config } from './config.js';
 import { rejectCredentialHeaders } from './model-config.js';
 import { lockDatabase } from './store/database-lock.js';
+import { pendingAppForgetSeq } from './store/memory.js';
 import { setPrivateMode } from './platform-io.js';
 import { acquireDatabaseLeaseLock, checkDatabaseDaemonLease, DATABASE_LEASE_SUFFIX, type Store } from './store.js';
 
@@ -684,6 +685,46 @@ function checkSnapshotConfig(raw: Record<string, unknown>) {
   }
 }
 
+/** Check a validated instance ID before another App takes over its storage. */
+export function hasAppInstanceState(db: DatabaseSync, instanceId: string, dataDirectory: string): boolean {
+  // GLOB treats underscores in instance IDs literally. Start at depth 1 to skip only root drafts.
+  return !!db.prepare('SELECT 1 FROM settings WHERE key GLOB ? LIMIT 1').get(`app:${instanceId}:*`)
+    || hasTreeEntry(dataDirectory, 'apps-data', (_, stat) => stat.isDirectory() || stat.isFile(), 1);
+}
+
+/** App storage is opaque. Only an instance that has run its cleanup can vouch for its state. */
+export function hasUncleanedAppState(
+  db: DatabaseSync,
+  appsDataDirs: readonly string[],
+  cleanedInstances: ReadonlySet<string> = new Set(),
+): boolean {
+  for (const { key } of db.prepare("SELECT key FROM settings WHERE key LIKE 'app:%'").iterate()) {
+    const instanceId = /^app:([^:]+):/.exec(String(key))?.[1];
+    if (!instanceId || !cleanedInstances.has(instanceId)) return true;
+  }
+  return appsDataDirs.some(dir => hasTreeEntry(dir, 'apps-data', (path, stat, depth) => {
+    if (!stat.isDirectory()) return stat.isFile();
+    return depth > 0 || !cleanedInstances.has(basename(path));
+  }));
+}
+
+function assertAppForgetCleanup(source: DatabaseSync | string, appsDataDirs: readonly string[]): void {
+  if (typeof source === 'string' && !lstatIfExists(source)) return;
+  const db = typeof source === 'string' ? new DatabaseSync(source, { readOnly: true }) : source;
+  try {
+    if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='settings'").get()) return;
+    if (pendingAppForgetSeq(db) !== undefined && hasUncleanedAppState(db, appsDataDirs)) {
+      throw new Error(
+        'Cannot create a backup while memory forget cleanup for App data is pending. '
+        + 'Start the daemon with the affected App instances enabled to clear forgotten records. '
+        + 'Stop it again before retrying a restore.',
+      );
+    }
+  } finally {
+    if (typeof source === 'string') db.close();
+  }
+}
+
 /**
  * Create an online-safe hot Life Snapshot (v2) using SQLite `VACUUM INTO`, plus config.json,
  * personaFile, optional systemPromptFile, drawings/, appsDataDirectory (`apps-data/` with
@@ -733,6 +774,11 @@ export function createBackup(
   if (isCredential(resolvedConfigPath) || isCredential(config.database)) {
     throw new Error('Cannot back up a configuration or database that overlaps a credential file.');
   }
+  const dbSource = config.database === ':memory:' ? ':memory:' : resolve(configBase, config.database);
+  if (!store && (dbSource === ':memory:' || !existsSync(dbSource))) {
+    throw new Error(`Database file does not exist: ${config.database}`);
+  }
+  assertAppForgetCleanup(store?.db ?? dbSource, [appsDataDir]);
   mkdirSync(rootDir, { recursive: true, mode: 0o700 });
 
   const now = new Date();
@@ -746,10 +792,6 @@ export function createBackup(
       store.db.prepare('VACUUM INTO ?').run(dbDest);
       setPrivateMode(dbDest, 0o600);
     } else {
-      const dbSource = config.database === ':memory:' ? ':memory:' : resolve(configBase, config.database);
-      if (dbSource === ':memory:' || !existsSync(dbSource)) {
-        throw new Error(`Database file does not exist: ${config.database}`);
-      }
       vacuumSqliteFile(dbSource, dbDest);
     }
     const dbBytes = statSync(dbDest).size;
@@ -779,6 +821,9 @@ export function createBackup(
 
     const drawings = copyDrawingsRecursive(drawingsDir, join(backupDir, 'drawings'), isCredential);
     const appsData = copyAppsDataRecursive(appsDataDir, join(backupDir, 'apps-data'), isCredential);
+    // Direct callers may have no daemon lease. Check the captured state as well
+    // in case a forget committed between preflight and VACUUM INTO.
+    assertAppForgetCleanup(dbDest, [join(backupDir, 'apps-data')]);
     if (readFileSync(resolvedConfigPath, 'utf8') !== configText) {
       throw new Error('Configuration changed during backup. Retry with the current configuration.');
     }
@@ -1641,18 +1686,24 @@ function hasNonCredentialFiles(
   dir: string,
   isCredential: (path: string) => boolean,
   tree: SnapshotTree = 'drawings',
+): boolean {
+  return hasTreeEntry(dir, tree, path => !isCredential(path));
+}
+
+function hasTreeEntry(
+  dir: string,
+  tree: SnapshotTree,
+  include: (path: string, stat: Stats, depth: number) => boolean,
   depth = 0,
 ): boolean {
-  if (!existsSync(dir)) return false;
-  const rootStat = lstatSync(dir);
-  if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) return false;
+  if (!lstatIfExists(dir)?.isDirectory()) return false;
   for (const entry of readdirSync(dir)) {
     const full = join(dir, entry);
-    if (isCredential(full)) continue;
     const stat = lstatSync(full);
+    if (!include(full, stat, depth)) continue;
     if (stat.isDirectory()) {
       if (isAppStagingDirectory(tree, depth, entry)) continue;
-      if (hasNonCredentialFiles(full, isCredential, tree, depth + 1)) return true;
+      if (hasTreeEntry(full, tree, include, depth + 1)) return true;
     } else {
       return true;
     }
@@ -2005,11 +2056,34 @@ export function restoreBackup(
 
   const warnings: string[] = [];
 
-  // Check active daemon lease on target database (and existing configured database if different).
   const targetDatabaseExists = existsSync(targetDatabase);
-  for (const db of databases) {
+  const safetyRawConfig = existingRawConfig ?? snapshotRawConfig;
+  const safetyAppsDataDir = resolve(configBase, resolveRawAppsDataPath(safetyRawConfig));
+  const safetyDataDirs = inspection.version === 2 && targetAppsDataDir !== safetyAppsDataDir
+    ? [safetyAppsDataDir, targetAppsDataDir] : [safetyAppsDataDir];
+  const needsSafetyBackup =
+    targetDatabaseExists
+    || targetConfigExists
+    || Boolean(existingDbPath && existsSync(existingDbPath))
+    || hasNonCredentialFiles(targetDrawingsDir, isCredential)
+    || (inspection.version === 2 && hasNonCredentialFiles(targetAppsDataDir, isCredential, 'apps-data'))
+    || plannedFiles.some(item => {
+      const resolvedTarget = resolve(item.target);
+      return lstatIfExists(resolvedTarget) !== undefined && !isCredential(resolvedTarget);
+    });
+
+  // A safety backup can include two databases and two App data trees. Check both
+  // before preview and again under the restore locks, preserving corrupt-DB recovery.
+  const checkDatabase = (db: string) => {
     const { corruptTargetWarning } = checkDaemonStopped(db);
-    if (corruptTargetWarning) warnings.push(corruptTargetWarning);
+    if (corruptTargetWarning) {
+      if (!warnings.includes(corruptTargetWarning)) warnings.push(corruptTargetWarning);
+    } else if (needsSafetyBackup) {
+      assertAppForgetCleanup(db, safetyDataDirs);
+    }
+  };
+  for (const db of databases) {
+    checkDatabase(db);
     for (const activeLock of [`${db}.restore.lock`, `${db}.identities.lock`, `${db}.apps-migrate.lock`]) {
       if (lstatIfExists(activeLock)) {
         throw new Error(`Another offline operation is already in progress (${activeLock}).`);
@@ -2037,20 +2111,8 @@ export function restoreBackup(
     );
   }
 
-  const safetyRawConfig = existingRawConfig ?? snapshotRawConfig;
   const safetyDrawingsDir = resolve(configBase, resolveRawDrawingsPath(safetyRawConfig));
-  const safetyAppsDataDir = resolve(configBase, resolveRawAppsDataPath(safetyRawConfig));
   const preBackupRoot = resolve(options.preBackupDir ?? join(configBase, 'data', 'backups'));
-  const needsSafetyBackup =
-    targetDatabaseExists
-    || targetConfigExists
-    || Boolean(existingDbPath && existsSync(existingDbPath))
-    || hasNonCredentialFiles(targetDrawingsDir, isCredential)
-    || (inspection.version === 2 && hasNonCredentialFiles(targetAppsDataDir, isCredential, 'apps-data'))
-    || plannedFiles.some(item => {
-      const resolvedTarget = resolve(item.target);
-      return lstatIfExists(resolvedTarget) !== undefined && !isCredential(resolvedTarget);
-    });
   if (needsSafetyBackup) {
     assertPreBackupRootSafe({
       preBackupRoot,
@@ -2104,8 +2166,7 @@ export function restoreBackup(
     if (existingDbPath && existsSync(dirname(existingDbPath))) {
       unlockExisting = lockDatabase(existingDbPath, 'restore');
     }
-    // Re-check daemon lease after acquiring the restore lock to eliminate TOCTOU races.
-    for (const db of databases) checkDaemonStopped(db);
+    for (const db of databases) checkDatabase(db);
     unlockLease = acquireDatabaseLeaseLock(targetDatabase);
 
     let safetyBackupDir: string | undefined;

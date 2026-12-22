@@ -10,9 +10,11 @@
  */
 import { join } from 'node:path';
 import { waitFor } from './async.js';
+import { hasAppInstanceState, hasUncleanedAppState } from './backup.js';
 import { checkCredentialName, environmentCredential, type CredentialReader } from './credentials.js';
 import { errorText } from './domain.js';
 import { digest, type Store } from './store.js';
+import { pendingAppForgetSeq } from './store/memory.js';
 import type {
   AppAccount,
   AppCategory,
@@ -149,6 +151,8 @@ interface ResolvedInstancePlan {
 
 interface InstalledRecord {
   readonly instance: AppRuntimeInstance;
+  readonly forgetListeners?: Set<() => void>;
+  cleanedThrough?: number;
   readonly origin: AppOrigin;
   readonly loadedAt: number;
   readonly fingerprint: string;
@@ -172,6 +176,8 @@ export class AppManager {
 
   private readonly installed = new Map<string, InstalledRecord>();
   private readonly errors = new Map<string, string>();
+  private readonly forgetQueue: { seq: number; records: InstalledRecord[] }[] = [];
+  private unsubscribeForgotten?: () => void;
   private gate?: AppMaintenanceGate;
   private refresh?: () => boolean;
   private prompts?: () => ActivityPrompt[];
@@ -467,6 +473,10 @@ export class AppManager {
       }
     }
 
+    // Only completed cleanup survives a restart or reload. Replay pending forgets
+    // after startup, including any that race setup or onStart.
+    const cleanedThrough = this.store.setting('appsForgetCleanupSeq', 0);
+    const forgetListeners = new Set<() => void>();
     const instance = await createAppInstance({
       definition,
       instanceId: plan.instanceId,
@@ -483,6 +493,12 @@ export class AppManager {
       credential,
       setupSignal: signal,
       host: this.host,
+      subscribeForgotten: listener => {
+        // Multiple registrations of the same function have independent lifetimes.
+        const subscription = () => listener();
+        forgetListeners.add(subscription);
+        return () => { forgetListeners.delete(subscription); };
+      },
       ...(this.semantics ? { semantics: this.semantics } : {}),
       ...(this.embedding ? { embedding: this.embedding } : {}),
       ...(this.timeZone !== undefined ? { timeZone: this.timeZone } : {}),
@@ -494,6 +510,8 @@ export class AppManager {
 
     return {
       instance,
+      forgetListeners,
+      cleanedThrough,
       origin: entry.origin,
       loadedAt: Date.now(),
       fingerprint: plan.fingerprint,
@@ -501,10 +519,81 @@ export class AppManager {
     };
   }
 
+  private recordInstanceOwner({ instanceId, appId, dataDirectory }: AppRuntimeInstance): void {
+    // Check before onStart can write new data. Removing an instance leaves its
+    // storage behind, and a different App cannot vouch for that storage.
+    const owners = this.store.setting<Record<string, string>>('appInstanceOwners', {});
+    if (owners[instanceId] === appId) return;
+    if (Object.hasOwn(owners, instanceId)) {
+      try {
+        if (hasAppInstanceState(this.store.db, instanceId, dataDirectory)) return;
+      } catch {
+        this.store.log('app_error', { instance: instanceId, message: 'Cannot verify previous App data ownership.' });
+        return;
+      }
+    }
+    this.store.setSetting('appInstanceOwners', { ...owners, [instanceId]: appId });
+  }
+
   private recordError(instanceId: string, error: unknown): void {
     const message = errorText(error);
     this.errors.set(instanceId, message);
     this.store.log('app_error', { instance: instanceId, message });
+  }
+
+  private async notifyForgotten(records: Iterable<InstalledRecord>): Promise<void> {
+    if (!this.ready || this.stopped) return;
+    const seq = pendingAppForgetSeq(this.store.db);
+    if (seq === undefined) return;
+    // A reentrant forget or one arriving during async cleanup must wait for its predecessor.
+    this.forgetQueue.push({ seq, records: [...records] });
+    if (this.forgetQueue.length > 1) return;
+    try {
+      for (const batch of this.forgetQueue) {
+        for (const record of batch.records) {
+          if (!record.instance.enabled() || record.cleanedThrough === batch.seq) continue;
+          let complete = true;
+          for (const listener of record.forgetListeners ?? []) {
+            try {
+              // Keep synchronous SDK callbacks synchronous for an immediate hot backup.
+              const result: unknown = listener();
+              if (result instanceof Promise) await waitFor(result, record.instance.signal);
+            } catch {
+              complete = false;
+            }
+          }
+          if (complete) record.cleanedThrough = batch.seq;
+          else if (!this.stopped) this.store.log('app_error', {
+            instance: record.instance.instanceId, message: 'Memory forget cleanup failed.',
+          });
+        }
+        this.markForgetCleanupIfComplete();
+      }
+    } finally {
+      this.forgetQueue.length = 0;
+    }
+  }
+
+  private markForgetCleanupIfComplete(): void {
+    // A replacement can still write state it read before the old instance handled a forget.
+    if (this.stopped || this.activeReload) return;
+    const seq = pendingAppForgetSeq(this.store.db);
+    if (seq === undefined) return;
+    const owners = this.store.setting<Record<string, string>>('appInstanceOwners', {});
+    const cleaned = new Set<string>();
+    for (const { instance, cleanedThrough } of this.installed.values()) {
+      if (!instance.enabled()) continue;
+      if (cleanedThrough !== seq) return;
+      if (owners[instance.instanceId] === instance.appId) cleaned.add(instance.instanceId);
+    }
+    try {
+      if (hasUncleanedAppState(this.store.db, [this.config.appsDataDirectory], cleaned)) return;
+    } catch {
+      // An unreadable directory must keep backups blocked without aborting daemon startup.
+      this.store.log('app_error', { instance: 'all', message: 'Cannot verify App data after memory forget.' });
+      return;
+    }
+    this.store.setSetting('appsForgetCleanupSeq', seq);
   }
 
   /**
@@ -544,6 +633,7 @@ export class AppManager {
         // Validate against already staged instances before starting (catches tool name collisions early).
         this.host.validate(staged.map(item => item.instance));
         if (plan.enabled) {
+          this.recordInstanceOwner(record.instance);
           await waitFor(record.instance.start(), AbortSignal.timeout(this.config.appReloadTimeoutMs));
           started.push(record);
         }
@@ -575,6 +665,12 @@ export class AppManager {
     }
     this.refresh?.();
     this.ready = true;
+    this.unsubscribeForgotten = this.store.subscribe(notice => {
+      if (notice.kind === 'trace' && notice.name === 'memory_forgotten') {
+        void this.notifyForgotten(this.installed.values()).catch(() => { /* leave cleanup pending */ });
+      }
+    });
+    await this.notifyForgotten(this.installed.values());
   }
 
   /** List status for every configured, running, or failed App Instance. */
@@ -733,6 +829,7 @@ export class AppManager {
     this.activeReload = run;
     const result = await run;
     this.lastReload = result;
+    if (result.status === 'done') this.markForgetCleanupIfComplete();
     return result;
   }
 
@@ -866,6 +963,7 @@ export class AppManager {
 
           for (const record of candidates.values()) {
             if (record.instance.enabled()) {
+              this.recordInstanceOwner(record.instance);
               await waitFor(record.instance.start(), signal);
             }
             signal.throwIfAborted();
@@ -903,6 +1001,7 @@ export class AppManager {
           const cleanupResults = await Promise.allSettled(
             retiring.map(inst => waitFor(inst.stop(), AbortSignal.timeout(5000))),
           );
+          await this.notifyForgotten(candidates.values());
           const cleanupErrors = cleanupResults.flatMap(res => (res.status === 'rejected' ? [errorText(res.reason)] : []));
           const changed = [...targetIds].filter(instanceId => !leftOut.has(instanceId));
 
@@ -946,6 +1045,18 @@ export class AppManager {
         await Promise.allSettled(
           [...candidates.values()].map(record => waitFor(record.instance.stop(), AbortSignal.timeout(5000))),
         );
+        // Rolling back the roster cannot undo a candidate's writes. If it raced
+        // a forget, the retained instance's earlier notification no longer suffices.
+        for (const [id, candidate] of candidates) {
+          const retained = this.installed.get(id);
+          if (retained?.instance.enabled() && retained.instance.appId !== candidate.instance.appId) {
+            // Reclaim an empty namespace, but never a failed candidate's writes.
+            this.recordInstanceOwner(retained.instance);
+          }
+          if (retained?.cleanedThrough !== undefined && candidate.cleanedThrough !== undefined) {
+            retained.cleanedThrough = Math.min(retained.cleanedThrough, candidate.cleanedThrough);
+          }
+        }
       }
     }
   }
@@ -953,6 +1064,7 @@ export class AppManager {
   async stop(): Promise<void> {
     this.stopped = true;
     this.ready = false;
+    this.unsubscribeForgotten?.();
     this.reloadController?.abort(new Error('AppManager is shutting down.'));
     if (this.activeReload) {
       await this.activeReload.catch(() => {});

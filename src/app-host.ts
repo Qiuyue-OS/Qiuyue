@@ -208,6 +208,8 @@ export interface CreateAppInstanceOptions {
   readonly credential: CredentialReader;
   readonly setupSignal?: AbortSignal;
   readonly host?: AppHost;
+  /** Managed instances share a single post-commit dispatch. Standalone instances listen directly. */
+  readonly subscribeForgotten?: (listener: () => void) => () => void;
   readonly semantics?: SemanticSource;
   readonly embedding?: Partial<AppSemanticsConfig>;
   readonly timeZone?: string;
@@ -771,7 +773,7 @@ function buildAppInstanceCore(options: CreateAppInstanceOptions) {
       subscribeForgotten: listener => {
         assertHistoryAllowed();
         if (state === 'stopped' || state === 'stopping') return () => {};
-        const off = store.subscribe(notice => {
+        const off = options.subscribeForgotten?.(listener) ?? store.subscribe(notice => {
           if (notice.kind === 'trace' && notice.name === 'memory_forgotten') {
             listener();
           }

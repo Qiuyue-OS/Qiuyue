@@ -319,6 +319,123 @@ test('backup control command works both through live daemon socket and offline v
   }
 });
 
+test('snapshot checks are static and treat missing forget watermarks as zero (ADR-0020)', t => {
+  const { dir, configPath, cfg, poisonMarker } = setupWorkspace({ withExternalApps: true });
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const store = new Store(cfg.database);
+  const versions = join(dir, 'versions');
+  store.setSetting('app:qq_main:cache', ['private entry']);
+  store.db.exec("DELETE FROM settings WHERE key='appsForgetCleanupSeq'");
+  createBackup(configPath, cfg, versions);
+  store.db.exec("DELETE FROM settings WHERE key='forgetSeq'");
+  const old = createBackup(configPath, cfg, versions);
+  assert.equal(restoreBackup(old.backupDir, configPath, { dryRun: true }).dryRun, true);
+  store.forget(event(store, 'private entry').id);
+  assert.equal(store.setting('appsForgetCleanupSeq', null), null, 'the static checks never initialize settings');
+  store.close();
+
+  assert.throws(() => createBackup(configPath, cfg), /forget cleanup.*pending/i);
+  for (const dryRun of [true, false]) {
+    assert.throws(() => restoreBackup(old.backupDir, configPath, { dryRun }), /forget cleanup.*pending/i);
+  }
+  assert.equal(existsSync(join(dir, 'data', 'backups')), false);
+  assert.equal(existsSync(poisonMarker), false);
+});
+
+test('forget without App settings allows drafts alone but blocks persisted files and distinct restore targets', t => {
+  const { dir, configPath, cfg } = setupWorkspace();
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const store = new Store(cfg.database);
+  store.forget(event(store, 'unrelated core event').id);
+  store.close();
+  const instance = join(cfg.appsDataDirectory, 'example');
+  const drafts = join(instance, '.staging');
+  mkdirSync(drafts, { recursive: true });
+  writeFileSync(join(drafts, 'unsent'), 'draft');
+  const old = createBackup(configPath, cfg, join(dir, 'old'));
+  assert.equal(restoreBackup(old.backupDir, configPath, { dryRun: true }).dryRun, true);
+
+  const cache = join(instance, 'nested', '.staging');
+  mkdirSync(cache, { recursive: true });
+  writeFileSync(join(cache, 'entry'), 'persisted');
+  assert.throws(() => createBackup(configPath, cfg), /forget cleanup.*pending/i);
+
+  // Restore copies both the existing and target data trees and databases into its safety backup.
+  const backupConfig = join(old.backupDir, 'config.json');
+  const alternate = { ...JSON.parse(readFileSync(backupConfig, 'utf8')), database: 'import.sqlite', appsDataDirectory: 'import-data' };
+  writeFileSync(backupConfig, JSON.stringify(alternate));
+  const assertBlocked = () => {
+    for (const dryRun of [true, false]) {
+      assert.throws(() => restoreBackup(old.backupDir, configPath, { dryRun }), /forget cleanup.*pending/i);
+    }
+    assert.equal(existsSync(join(dir, 'data', 'backups')), false);
+  };
+  assertBlocked();
+  rmSync(instance, { recursive: true });
+  rmSync(cfg.database);
+  const target = new Store(join(dir, alternate.database));
+  target.forget(event(target, 'target event').id);
+  target.close();
+  const targetCache = join(dir, alternate.appsDataDirectory, 'other');
+  mkdirSync(targetCache, { recursive: true });
+  writeFileSync(join(targetCache, 'entry'), 'target cache');
+  assertBlocked();
+});
+
+test('a forget committed between backup preflight and VACUUM cannot publish a stale snapshot', t => {
+  const { dir, configPath, cfg } = setupWorkspace();
+  const store = new Store(cfg.database);
+  const source = event(store, 'forgotten before VACUUM');
+  store.setSetting('app:example:cache', [source.text]);
+  const dest = join(dir, 'versions');
+  const old = createBackup(configPath, cfg, dest);
+  const mkdir = fs.mkdirSync;
+  let pending = true;
+  t.mock.method(fs, 'mkdirSync', (...args: Parameters<typeof fs.mkdirSync>) => {
+    if (pending && args[0] === dest) {
+      pending = false;
+      store.forget(source.id);
+    }
+    return mkdir(...args);
+  });
+  syncBuiltinESMExports();
+  try {
+    assert.throws(() => createBackup(configPath, cfg, dest, 1), /forget cleanup.*pending/i);
+    assert.equal(store.setting('forgetSeq'), 1);
+    assert.deepEqual(readdirSync(dest).map(name => join(dest, name)), [old.backupDir]);
+  } finally {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('restore rechecks forget cleanup after locking, before creating its safety backup', t => {
+  const { dir, configPath, cfg } = setupWorkspace();
+  const store = new Store(cfg.database);
+  const source = event(store, 'forgotten while acquiring restore locks');
+  store.setSetting('app:example:cache', [source.text]);
+  const { backupDir } = createBackup(configPath, cfg, join(dir, 'old'));
+  const open = fs.openSync;
+  t.mock.method(fs, 'openSync', (...args: Parameters<typeof fs.openSync>) => {
+    if (args[0] === cfg.database + '.restore.lock') store.forget(source.id);
+    return open(...args);
+  });
+  syncBuiltinESMExports();
+  try {
+    assert.throws(() => restoreBackup(backupDir, configPath), /forget cleanup.*pending/i);
+    assert.equal(store.setting('forgetSeq'), 1);
+    assert.equal(existsSync(cfg.database + '.restore.lock'), false);
+    assert.equal(existsSync(join(dir, 'data', 'backups')), false);
+  } finally {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('Life Snapshot v2 excludes staged drafts from backups and safety backups and clears them on restore', t => {
   const { dir, configPath, cfg } = setupWorkspace();
   t.after(() => rmSync(dir, { recursive: true, force: true }));

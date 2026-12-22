@@ -342,31 +342,35 @@ function localUploads(ctx: AppContext) {
   const readOwners = () => ctx.storage.get<Record<string, UploadOwner>>('uploadOwners', {}) ?? {};
   const purge = () => {
     if (!ctx.history?.messageById) return { removed: 0 };
-    const directory = lstatSync(join(ctx.dataDirectory, 'uploads'), { throwIfNoEntry: false })
-      ? uploadDirectory(ctx.dataDirectory, 'uploads') : undefined;
-    const orphans = new Set(directory ? readdirSync(directory).filter(token => UPLOAD_TOKEN.test(token)) : []);
     const owners = readOwners();
     let changed = false;
-    // Check the index even when the entire uploads directory has gone missing.
+    // Revoke previews even if the uploads directory is missing or inaccessible.
     for (const [token, owner] of Object.entries(owners)) {
       const images = ctx.history.messageById(owner.conversation, owner.messageId)?.payload.images;
-      if (Array.isArray(images) && images.some(image => image?.ref === prefix + token)) {
-        orphans.delete(token);
-      } else {
-        delete owners[token];
-        changed = true;
-      }
+      if (Array.isArray(images) && images.some(image => image?.ref === prefix + token)) continue;
+      delete owners[token];
+      changed = true;
     }
     if (changed) ctx.storage.set('uploadOwners', owners);
+
+    // Scan on every retry so failed deletions remain discoverable without an owner.
+    if (!lstatSync(join(ctx.dataDirectory, 'uploads'), { throwIfNoEntry: false })) return { removed: 0 };
+    const directory = uploadDirectory(ctx.dataDirectory, 'uploads');
     let removed = 0;
-    if (directory) for (const token of orphans) {
+    let firstError: unknown;
+    for (const token of readdirSync(directory)) {
+      if (!UPLOAD_TOKEN.test(token) || Object.hasOwn(owners, token)) continue;
       const file = join(directory, token);
-      const stat = lstatSync(file, { throwIfNoEntry: false });
-      if (stat?.isFile() || stat?.isSymbolicLink()) {
+      try {
+        const stat = lstatSync(file, { throwIfNoEntry: false });
+        if (!stat?.isFile() && !stat?.isSymbolicLink()) continue;
         unlinkSync(file);
         removed++;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') firstError ??= error;
       }
     }
+    if (firstError !== undefined) throw firstError;
     return { removed };
   };
   const publish = (tokens: string[], owner: UploadOwner, send: (images: LocalChatMediaItem[]) => void) => {
@@ -885,14 +889,10 @@ export function createLocalChatApp(): AppDefinition {
       });
 
       const offForgotten = ctx.history?.subscribeForgotten?.(() => {
-        hasRealHistory = true;
         if (ctx.signal.aborted) return;
-        try {
-          readMessages(true);
-          uploads.purge();
-        } catch {
-          // Instance may be initializing or stopping; onStart / next read will reconcile.
-        }
+        hasRealHistory = true;
+        readMessages(true);
+        uploads.purge();
       });
 
       ctx.onStart?.(() => {
