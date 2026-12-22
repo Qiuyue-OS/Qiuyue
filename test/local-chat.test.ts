@@ -54,11 +54,12 @@ import {
   installStaticPackageApp,
   makeAppTestConfig,
 } from './packaged-apps.js';
+import { deferCleanup } from './cleanup.js';
 import { config as makeBaseConfig, deferred, toPublishedInboundEvent } from './helpers.js';
 
 function makeTempDir(t: TestContext, prefix = 'qiuyue-local-chat-'): string {
   const dir = mkdtempSync(join(tmpdir(), prefix));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  deferCleanup(t, () => rmSync(dir, { recursive: true, force: true }));
   return dir;
 }
 
@@ -246,7 +247,7 @@ test('local-chat static manifest, catalog, accountIdPattern, settings schema, an
 test('local-chat runs without credentials, publishes ADR-0003 social events, resolves drawing media, renders view/display/record, and hot reloads', async t => {
   const dir = makeTempDir(t);
   const store = new Store(':memory:');
-  t.after(() => store.close());
+  deferCleanup(t, () => store.close());
 
   const drawingId = 'drawing:11111111-2222-3333-4444-555555555555';
   const drawingUuid = drawingId.slice('drawing:'.length);
@@ -302,7 +303,7 @@ test('local-chat runs without credentials, publishes ADR-0003 social events, res
     credential: () => undefined,
   });
   await manager.start();
-  t.after(() => manager.stop());
+  deferCleanup(t, () => manager.stop());
 
   const h = bindAppHost(store, host);
 
@@ -486,7 +487,7 @@ test('local-chat runs without credentials, publishes ADR-0003 social events, res
 async function localSandbox(t: TestContext, settings: Record<string, unknown> = {}) {
   const dir = makeTempDir(t);
   const store = new Store(':memory:');
-  t.after(() => store.close());
+  deferCleanup(t, () => store.close());
   const cfg = makeAppTestConfig({
     appsDirectory: join(dir, 'apps'),
     appsDataDirectory: join(dir, 'data'),
@@ -496,7 +497,7 @@ async function localSandbox(t: TestContext, settings: Record<string, unknown> = 
   const host = new AppHost();
   const manager = new AppManager({ config: cfg, registry, host, store });
   await manager.start();
-  t.after(() => manager.stop());
+  deferCleanup(t, () => manager.stop());
   const send = (args: Record<string, unknown>) => host.manage('local_main', 'send', args) as LocalChatManageSendResult;
   const view = (roomId = '*') => host.manage('local_main', 'view', { roomId }) as LocalChatViewResult;
   return { store, manager, host, send, view, dataDirectory: join(dir, 'data', 'local_main') };
@@ -686,31 +687,33 @@ async function localWebUi(t: TestContext) {
   installStaticPackageApp(join(dir, 'apps'), 'voice-tts');
   const config = loadConfig(configPath);
   const store = new Store(config.database);
+  deferCleanup(t, () => store.close());
   const host = new AppHost();
   const registry = new AppRegistry({ builtins: [createLocalChatRegistration()] });
   const manager = new AppManager({ config: { ...config, apps: { local_main: config.apps.local_main! } }, registry, host, store });
   await manager.start();
+  deferCleanup(t, () => manager.stop());
   const frames: string[] = [];
   const control = await serveControl(config.socket, req => {
     frames.push(JSON.stringify(req));
     return handleControl(store, req, undefined, manager);
   });
+  deferCleanup(t, async () => {
+    control.closeClients();
+    await new Promise<void>(resolve => control.close(() => resolve()));
+  });
   const ui = new WebUi(configPath, 'local-test-token', WebUi.paths(configPath));
+  deferCleanup(t, () => ui.closeAsync());
   const server = await ui.listen('127.0.0.1', 0);
+  deferCleanup(t, async () => {
+    server.closeAllConnections();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+  });
   const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   const path = '/api/apps/local_main/local-chat';
   const request = (route: string, body?: unknown, headers?: Record<string, string>) => fetch(origin + route, {
     headers: { 'Content-Type': 'application/json', Authorization: 'Bearer local-test-token', ...headers },
     ...(body !== undefined ? { method: 'POST', body: JSON.stringify(body) } : {}),
-  });
-  t.after(async () => {
-    ui.close();
-    server.closeAllConnections();
-    server.close();
-    control.closeClients();
-    await new Promise<void>(resolve => control.close(() => resolve()));
-    await manager.stop();
-    store.close();
   });
   return { path, request, store, host, frames, manager, config, root: config.appsDataDirectory, dataDirectory: join(config.appsDataDirectory, 'local_main') };
 }
@@ -1023,7 +1026,7 @@ async function instanceReplacement(t: TestContext, ids: string[], start: (ctx: A
     apps: Object.fromEntries(ids.map(id => [id, { app }])),
   });
   const manager = new AppManager({ config: configFor('old'), registry, host: new AppHost(), store, readConfig: () => configFor('new') });
-  t.after(async () => {
+  deferCleanup(t, async () => {
     await manager.stop();
     store.close();
   });
@@ -1354,7 +1357,7 @@ test('bundled local-chat recordFormatter respects configured timezone and never 
 
   const at = Date.parse('2026-10-01T12:59:00Z'); // 08:59 in America/New_York, 20:59 in Asia/Shanghai
   const store = new Store(':memory:', false, 'America/New_York');
-  t.after(() => store.close());
+  deferCleanup(t, () => store.close());
 
   const event = store.receive(
     toPublishedInboundEvent(
@@ -1409,7 +1412,7 @@ test('local-chat messaging capabilities support conversation refs, room_id, defa
   ]);
 
   const store = new Store(':memory:');
-  t.after(() => store.close());
+  deferCleanup(t, () => store.close());
 
   // Seed voice clip, music track, bilibili video, and xiaohongshu note so cross-app sharing requires zero external network.
   const voiceId = `voice:${crypto.randomUUID()}`;
@@ -1519,7 +1522,7 @@ test('local-chat messaging capabilities support conversation refs, room_id, defa
   const host = new AppHost();
   const manager = new AppManager({ config: cfg, registry, host, store });
   await manager.start();
-  t.after(() => manager.stop());
+  deferCleanup(t, () => manager.stop());
 
   // Operator tools.deny:['send_message'] hides local_readonly from all messaging capability providers
   for (const cap of ['messaging.sendText', 'messaging.sendLink', 'messaging.sendMedia', 'messaging.sendVoice']) {
@@ -1644,7 +1647,7 @@ test('local-chat messaging capabilities support conversation refs, room_id, defa
 test('local-chat honors ADR-0030 observe-only policies: perceives incoming messages while blocking direct and capability sends before dispatch', async t => {
   const dir = makeTempDir(t, 'qiuyue-local-policy-');
   const store = new Store(':memory:');
-  t.after(() => store.close());
+  deferCleanup(t, () => store.close());
 
   const callerApp: BuiltinAppRegistration = {
     manifest: { id: 'policy-caller', apiVersion: 3 },
@@ -1691,7 +1694,7 @@ test('local-chat honors ADR-0030 observe-only policies: perceives incoming messa
   const host = new AppHost();
   const manager = new AppManager({ config: cfg, registry, host, store });
   await manager.start();
-  t.after(() => manager.stop());
+  deferCleanup(t, () => manager.stop());
 
   const runtimeCfg = makeBaseConfig();
   runtimeCfg.apps = {};
@@ -1772,7 +1775,7 @@ test('local-chat honors ADR-0030 observe-only policies: perceives incoming messa
 test('local-chat drops and physically erases forgotten incoming events, memory-linked events, and redacted outgoing replies (ADR-0003)', async t => {
   const dir = makeTempDir(t, 'qiuyue-local-forget-');
   const store = new Store(':memory:');
-  t.after(() => store.close());
+  deferCleanup(t, () => store.close());
 
   const callerApp: BuiltinAppRegistration = {
     manifest: { id: 'forget-cap-caller', apiVersion: 3 },
@@ -1818,7 +1821,7 @@ test('local-chat drops and physically erases forgotten incoming events, memory-l
   const host = new AppHost();
   const manager = new AppManager({ config: cfg, registry, host, store });
   await manager.start();
-  t.after(() => manager.stop());
+  deferCleanup(t, () => manager.stop());
 
   const h = bindAppHost(store, host);
 
@@ -2000,7 +2003,7 @@ test('local-chat keeps untracked messages on an empty stub ctx.history and promo
 test('local-chat immediately purges forgotten messages from storage on store.forget() and prunes pre-flag legacy entries (ADR-0003)', async t => {
   const dir = makeTempDir(t, 'qiuyue-local-forget-now-');
   const store = new Store(':memory:');
-  t.after(() => store.close());
+  deferCleanup(t, () => store.close());
 
   const makeManager = () => {
     const cfg = makeAppTestConfig({
@@ -2072,7 +2075,7 @@ test('local-chat immediately purges forgotten messages from storage on store.for
 
   const second = makeManager();
   await second.manager.start();
-  t.after(() => second.manager.stop());
+  deferCleanup(t, () => second.manager.stop());
 
   const afterRestart = store.setting<LocalChatMessage[]>('app:local_main:messages', []);
   assert.equal(afterRestart.length, 1);
@@ -2083,7 +2086,7 @@ test('local-chat immediately purges forgotten messages from storage on store.for
 test('local-chat list_messages skips duplicate tool event recording, exposes canonical event_id, and leaves zero trace after store.forget() (H9, ADR-0003)', async t => {
   const dir = makeTempDir(t, 'qiuyue-local-h9-');
   const store = new Store(':memory:');
-  t.after(() => store.close());
+  deferCleanup(t, () => store.close());
 
   const cfg = makeAppTestConfig({
     appsDirectory: join(dir, 'apps'),
@@ -2105,7 +2108,7 @@ test('local-chat list_messages skips duplicate tool event recording, exposes can
     store,
   });
   await manager.start();
-  t.after(() => manager.stop());
+  deferCleanup(t, () => manager.stop());
 
   const h = bindAppHost(store, host);
   const secretText = 'Top secret phrase OMEGA-4242';
@@ -2183,7 +2186,7 @@ test('local-chat list_messages skips duplicate tool event recording, exposes can
 test('local-chat list_messages registers verified event_id into thought.sources (normal, truncated, cross-app query) and apps.action/perform reject readOnly (ADR-0003)', async t => {
   const dir = makeTempDir(t, 'qiuyue-local-sources-');
   const store = new Store(':memory:');
-  t.after(() => store.close());
+  deferCleanup(t, () => store.close());
 
   const peerDef = defineApp({
     id: 'peer-probe',
@@ -2249,7 +2252,7 @@ test('local-chat list_messages registers verified event_id into thought.sources 
     store,
   });
   await manager.start();
-  t.after(() => manager.stop());
+  deferCleanup(t, () => manager.stop());
 
   const secretText = 'HIDDEN-7788-SECRET';
   const keepText = 'KEEP-1122-MSG';
@@ -2322,7 +2325,7 @@ test('local-chat list_messages registers verified event_id into thought.sources 
 test('local-chat list_messages(limit=1) reading only an outgoing reply merges its verified send-action sources into thought.sources (H1, ADR-0003)', async t => {
   const dir = makeTempDir(t, 'qiuyue-local-out-sources-');
   const store = new Store(':memory:');
-  t.after(() => store.close());
+  deferCleanup(t, () => store.close());
 
   const cfg = makeAppTestConfig({
     appsDirectory: join(dir, 'apps'),
@@ -2344,7 +2347,7 @@ test('local-chat list_messages(limit=1) reading only an outgoing reply merges it
     store,
   });
   await manager.start();
-  t.after(() => manager.stop());
+  deferCleanup(t, () => manager.stop());
 
   const secretText = 'SECOND-HOP-9911';
   const incoming = host.manage('local_main', 'send', { roomId: 'main', text: secretText }) as LocalChatManageSendResult;

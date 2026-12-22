@@ -14,6 +14,7 @@ import { Credentials, createRedactionSecretSource } from '../src/credentials.js'
 import { callControl, handleControl, serveControl, type ControlRequest } from '../src/control.js';
 import { LifeReader } from '../src/webui/reader.js';
 import { WebUi } from '../src/webui/server.js';
+import { deferCleanup } from './cleanup.js';
 import { event, fixture, toPublishedInboundEvent } from './helpers.js';
 
 const verified = { status: 'success', reasonCode: 'confirmed_remote_effect', evidence: 'Remote log R-429', operator: 'cli' };
@@ -465,7 +466,7 @@ test('after restart the next runtime_data delta refreshes shown unknowns beyond 
 
 function managementFixture(t: TestContext) {
   const dir = mkdtempSync(join(tmpdir(), 'action-control-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  deferCleanup(t, () => rmSync(dir, { recursive: true, force: true }));
   const configPath = join(dir, 'config.json');
   const raw = JSON.parse(readFileSync(new URL('../config.example.json', import.meta.url), 'utf8'));
   writeFileSync(join(dir, raw.personaFile), 'Test persona');
@@ -570,14 +571,14 @@ for (const online of [false, true]) test(`the ${online ? 'online' : 'offline'} C
   const previous = process.env;
   const active = 'private-active-credential';
   process.env = { ...previous, TEST_ACTION_SECRET: active };
-  t.after(() => { process.env = previous; });
+  deferCleanup(t, () => { process.env = previous; });
   const store = new Store(config.database);
-  t.after(() => store.close());
+  deferCleanup(t, () => store.close());
   const message = `Ticket 88 ${secret} ${active}`;
   const { id } = unknown(store, 'overridden', [], [], { message });
   if (online) {
     const server = await serveControl(config.socket, request => handleControl(store, request, undefined, undefined, { config }));
-    t.after(async () => {
+    deferCleanup(t, async () => {
       server.closeClients();
       await new Promise<void>(resolve => server.close(() => resolve()));
     });
@@ -619,13 +620,13 @@ test('online CLI resolves using startup, hot-loaded and current credentials even
   const initial = new Credentials({ file: config.credentialsFile });
   const live = createRedactionSecretSource(() => config, initial.paths, initial);
   const store = new Store(config.database);
+  deferCleanup(t, () => store.close());
   const server = await serveControl(config.socket, request => handleControl(store, request, undefined, undefined, {
     config, redactionSecrets: live,
   }));
-  t.after(async () => {
+  deferCleanup(t, async () => {
     server.closeClients();
     await new Promise<void>(resolve => server.close(() => resolve()));
-    store.close();
   });
   initial.set('TEST_ACTION_SECRET', 'private-loaded', initial.revision);
   const loaded = new Credentials(initial.paths);
@@ -680,9 +681,15 @@ test('legacy read-only inspection works before a writer adds the audit table', t
 async function webFixture(t: TestContext) {
   const { config, configPath, secret } = managementFixture(t);
   const store = new Store(config.database);
+  deferCleanup(t, () => store.close());
   const token = 'private-test-webui-bearer';
   const web = new WebUi(configPath, token, WebUi.paths(configPath));
+  deferCleanup(t, () => web.closeAsync());
   const server = await web.listen('127.0.0.1', 0);
+  deferCleanup(t, async () => {
+    server.closeAllConnections();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+  });
   const url = 'http://127.0.0.1:' + (server.address() as AddressInfo).port;
   const request = async (path: string, body?: unknown) => {
     const response = await fetch(url + path, {
@@ -692,18 +699,16 @@ async function webFixture(t: TestContext) {
     return { status: response.status, body: await response.json() as any };
   };
   const commands: ControlRequest[] = [];
-  let daemon: Awaited<ReturnType<typeof serveControl>> | undefined;
   const start = async () => {
-    daemon = await serveControl(config.socket, req => {
+    const daemon = await serveControl(config.socket, req => {
       if (req.args[0] === 'actions') commands.push(req);
       return handleControl(store, req, undefined, undefined, { config, configPath });
     });
+    deferCleanup(t, async () => {
+      daemon.closeClients();
+      await new Promise<void>(resolve => daemon.close(() => resolve()));
+    });
   };
-  t.after(async () => {
-    web.close(); server.closeAllConnections(); server.close();
-    if (daemon) { daemon.closeClients(); await new Promise<void>(resolve => daemon!.close(() => resolve())); }
-    store.close();
-  });
   return { store, request, commands, start, secret, url, token };
 }
 
