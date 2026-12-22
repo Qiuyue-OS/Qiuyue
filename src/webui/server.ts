@@ -1,4 +1,4 @@
-import { CredentialConflictError, appCredentialReferences, coreCredentialFields } from '../credentials.js';
+import { CredentialConflictError, appCredentialReferences, coreCredentialFields, explicitAppCredentialNames } from '../credentials.js';
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { setPrivateMode } from '../platform-io.js';
@@ -11,7 +11,7 @@ import { createConfigAppRegistry, loadConfig, residentDisplayName, webuiSettings
 import { modelReadiness, modelUse } from '../model.js';
 import { probeModel } from '../probe.js';
 import { builtinEvalCases, builtinReviewEvalCases, evalModel } from '../eval.js';
-import { actionPage, actionSecrets, callControl, daemonStatus } from '../control.js';
+import { actionPage, callControl, daemonStatus } from '../control.js';
 import { daemonLeaseHeld } from '../store.js';
 import { actionResolutionConflict, validateActionResolution } from '../store/conversations.js';
 import { canonicalLinkPair } from '../store/person-links.js';
@@ -652,7 +652,7 @@ export class WebUi {
         service: serviceBackend ? await serviceBackend.state() : null,
         desktop: this.desktopInfoPayload(),
         live: { connected: this.mirror.connected, message: this.mirror.message },
-        status, busy: busyReasons(this.mirror, this.reader), activity, counts,
+        status, busy: busyReasons(this.mirror, this.reader), activity, counts, forgetRevision: this.reader.forgetRevision(),
         context, onboarding, job: this.jobs.job ?? null,
       };
     });
@@ -883,15 +883,14 @@ export class WebUi {
       return lookupPricing(body?.models, raw, this.providers.list(raw), this.files.credentials().get);
     });
     this.on('PUT', '/api/pricing', ({ body }) => this.pricing.save(body));
-    const receiptSecrets = (config = this.current().config) => [...actionSecrets(config, this.files.credentials()), this.token];
     this.on('GET', '/api/actions/unknown', ({ url }) => {
       const page = actionPage(url.searchParams.get('limit') ?? undefined, url.searchParams.get('offset') ?? undefined);
-      return this.reader.listUnknownActions(page, receiptSecrets());
+      return this.reader.listUnknownActions(page, this.allKnownSecrets());
     });
     this.on('GET', '/api/actions/:id', ({ params }) => {
       const id = decoded(params[0]!);
       if (!id) throw new HttpError(400, 'Invalid action ID.');
-      const detail = this.reader.actionDetail(id, receiptSecrets());
+      const detail = this.reader.actionDetail(id, this.allKnownSecrets());
       if (!detail) throw new HttpError(404, 'Action not found.');
       return detail;
     });
@@ -901,9 +900,11 @@ export class WebUi {
       const { status, reasonCode, evidence } = validateActionResolution({
         actionId: id, status: body?.status, reasonCode: body?.reasonCode, evidence: body?.evidence, operator: 'webui',
       });
+      // The daemon cannot recognize a WebUI-only session token. Never send it over the control socket.
+      const safeEvidence = this.allKnownSecrets().reduce((text, secret) => text.replaceAll(secret, '<REDACTED>'), evidence);
       try {
         return await callControl(this.paths.socket, {
-          args: ['actions', 'resolve', id, '--status', status, '--reason', reasonCode, '--evidence', evidence],
+          args: ['actions', 'resolve', id, '--status', status, '--reason', reasonCode, '--evidence', safeEvidence],
           operator: 'webui',
         });
       } catch (error) {
@@ -913,8 +914,8 @@ export class WebUi {
       }
     });
     this.on('GET', '/api/health', async () => {
-      const { config } = this.current();
-      const report = this.reader.health(config, Date.now(), receiptSecrets(config));
+      const current = this.current();
+      const report = this.reader.health(current.config, Date.now(), this.allKnownSecrets(current));
       try {
         const liveHealth = await callControl(this.paths.socket, { args: ['health'] });
         if (isPlainObject(liveHealth) && isHealthAppsReport(liveHealth.apps)) {
@@ -1803,33 +1804,28 @@ export class WebUi {
       if (!this.evalHistory.remove(id)) throw new HttpError(404, 'Eval history entry not found.');
       return { removed: true, runId: id };
     });
-    this.on('POST', '/api/eval/run', async ({ body }) => {
-      const { config } = this.current();
+    const evaluate = ({ body }: { body: any }) => {
+      const current = this.current();
+      const { config } = current;
       if (!config) throw new HttpError(400, 'Fix configuration errors before running behavioral evaluation.');
-      const role = body.role === 'review' ? 'review' : 'main';
-      const caseIds = Array.isArray(body.caseIds) ? body.caseIds.map(String) : undefined;
-      const report = await evalModel({
-        config,
-        role,
-        ...(body.model ? { modelOverride: body.model } : {}),
-        credential: this.files.credentials().get,
-        ...(caseIds?.length ? { caseIds } : {}),
-      });
-      const entry = this.evalHistory.record(role, report, caseIds);
-      return { entry, report };
-    });
-    this.on('POST', '/api/eval/model', ({ body }) => {
-      const { config } = this.current();
-      if (!config) throw new HttpError(400, 'Fix configuration errors before running behavioral evaluation.');
+      const credentials = this.files.credentials();
       const role = body.role === 'review' ? 'review' : 'main';
       const caseIds = Array.isArray(body.caseIds) ? body.caseIds.map(String) : undefined;
       return evalModel({
         config,
         role,
         ...(body.model ? { modelOverride: body.model } : {}),
-        credential: this.files.credentials().get,
+        credential: credentials.get,
+        redactionSecrets: this.allKnownSecrets(current, credentials),
         ...(caseIds?.length ? { caseIds } : {}),
       });
+    };
+    this.on('POST', '/api/eval/model', evaluate);
+    this.on('POST', '/api/eval/run', async request => {
+      const report = await evaluate(request);
+      // Persist only the case IDs from the sanitized report.
+      const entry = this.evalHistory.record(report.role, report);
+      return { entry, report };
     });
 
     this.on('GET', '/api/replay-drafts', () => {
@@ -2027,11 +2023,7 @@ export class WebUi {
     const { config, error } = this.current();
     return { context: config ? this.continuity(config) : null, error: error ?? null };
   }
-  /** All managed values are secrets; source metadata never includes an unmasked value. */
-  private secrets() {
-    let raw: Record<string, any> = {};
-    let config: Config | undefined;
-    try { ({ raw, config } = this.current()); } catch { /* still allow credentials while repairing config */ }
+  private credentialUsage({ raw, config } = this.current()) {
     const usedBy = new Map<string, string[]>();
     const use = (name: unknown, by: string) => { if (typeof name === 'string' && name) usedBy.set(name, [...usedBy.get(name) ?? [], by]); };
     for (const [section, field] of coreCredentialFields) use((config as any)?.[section]?.[field] ?? raw[section]?.[field], section);
@@ -2064,6 +2056,19 @@ export class WebUi {
       refsByName.set(ref.name, list);
     }
     try { for (const profile of this.providers.list(raw)) use(profile.apiKeyEnv, `provider:${profile.name}`); } catch { /* unreadable providers add no names */ }
+    return { usedBy, refsByName };
+  }
+  /** Keep raw redaction values separate from the masked credential metadata returned to the browser. */
+  private allKnownSecrets(current = this.current(), credentials = this.files.credentials()) {
+    const { usedBy } = this.credentialUsage(current);
+    const names = new Set([...this.managementTokenEnvNames(current.raw), ...Object.values(SINGLETON_FALLBACK_TOKENS), ...usedBy.keys()]);
+    for (const name of explicitAppCredentialNames(current.raw.apps)) names.add(name);
+    const values = credentials.valuesForRedaction(names);
+    if (this.token) values.add(this.token);
+    return [...values].sort((a, b) => b.length - a.length);
+  }
+  private secrets() {
+    const { usedBy, refsByName } = this.credentialUsage();
     const credentials = this.files.credentials();
     return {
       file: credentials.paths.file,
@@ -2144,21 +2149,7 @@ export class WebUi {
       if (url.pathname === '/api/chronicle/export' && method === 'GET') {
         const format = url.searchParams.get('format') ?? 'html';
         if (format !== 'html' && format !== 'markdown') throw new HttpError(400, 'Invalid chronicle format.');
-        const credentials = this.files.credentials();
-        let raw: Record<string, any> = {};
-        try { raw = this.files.raw(); } catch { /* Allow offline export while repairing the configuration. */ }
-        const names = new Set([...this.managementTokenEnvNames(raw), ...Object.values(SINGLETON_FALLBACK_TOKENS),
-          ...this.secrets().entries.map(entry => entry.name)]);
-        // An uninstalled App has no manifest for static credential discovery.
-        for (const app of Object.values(raw.apps ?? {})) {
-          if (!isPlainObject(app)) continue;
-          if (typeof app.tokenEnv === 'string') names.add(app.tokenEnv.trim());
-          if (isPlainObject(app.settings)) for (const [field, value] of Object.entries(app.settings)) {
-            if (field.endsWith('Env') && typeof value === 'string' && CREDENTIAL_ENV_PATTERN.test(value.trim())) names.add(value.trim());
-          }
-        }
-        const secrets = [this.token, ...[...names].map(credentials.get).filter((value): value is string => !!value && value.trim().length >= 6)];
-        const file = this.reader.exportChronicle({ ...chronicleOptions(url), format, secrets });
+        const file = this.reader.exportChronicle({ ...chronicleOptions(url), format, secrets: this.allKnownSecrets(), sessionToken: this.token });
         return send(response, 200, file.body, file.contentType, { 'Content-Disposition': `attachment; filename="${file.filename}"` });
       }
       if (url.pathname === '/api/replay-drafts/export' && method === 'GET') {

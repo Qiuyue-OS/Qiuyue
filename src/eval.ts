@@ -4,7 +4,7 @@ import { stripVTControlCharacters } from 'node:util';
 import type { StreamFn } from '@earendil-works/pi-agent-core';
 import type { Model } from '@earendil-works/pi-ai';
 import type { Config } from './config.js';
-import { credentialNames, environmentCredential, type CredentialReader } from './credentials.js';
+import { environmentCredential, redactionSecrets, type CredentialReader } from './credentials.js';
 import type { Memory } from './domain.js';
 import { conversationRef, personRef, type EventSource } from './identity.js';
 import { createModelBackend, initialThinkingLevel, modelUse, type ModelConfig } from './model.js';
@@ -138,6 +138,7 @@ export interface EvalOptions {
   modelOverride?: ModelConfig;
   backend?: { model: Model<any>; stream: StreamFn };
   credential?: CredentialReader;
+  redactionSecrets?: readonly string[];
   cases?: readonly (EvalCase | DeclarativeEvalCase)[];
   caseIds?: readonly string[];
   timeoutMs?: number;
@@ -1104,14 +1105,12 @@ function publicText(value: string, secrets: readonly string[] = []): string {
     ? '[redacted]' : text;
 }
 
-function reportSanitizer(config: Config, model: ModelConfig, credential: CredentialReader) {
-  const names = new Set([model.apiKeyEnv, ...credentialNames(config)]);
-  for (const app of Object.values(config.apps)) if (app.tokenEnv) names.add(app.tokenEnv);
-  const secrets = [
-    ...Array.from(names, credential),
+function reportSanitizer(config: Config, model: ModelConfig, credential: CredentialReader, extra: readonly string[] = []) {
+  const secrets = redactionSecrets(config, credential, [
+    ...extra, credential(model.apiKeyEnv),
     ...[model, config.model, config.review?.model, config.compaction.model].flatMap(item => Object.values(item?.headers ?? {})),
     config.persona, config.systemPrompt, config.credentialsFile, config.database, config.socket,
-  ].filter((value): value is string => Boolean(value));
+  ].filter((value): value is string => Boolean(value)));
   return (text: string) => publicText(text, secrets);
 }
 
@@ -1171,14 +1170,14 @@ export async function evalModel(options: EvalOptions): Promise<EvalReport> {
   const credential = options.credential ?? environmentCredential;
   const timeoutMs = options.timeoutMs ?? 90_000;
   const backend = options.backend ?? createModelBackend(selectedModel, credential);
-  const clean = reportSanitizer(options.config, selectedModel, credential);
+  const clean = reportSanitizer(options.config, selectedModel, credential, options.redactionSecrets);
 
   const defaultCases = role === 'review' ? builtinReviewEvalCases : builtinEvalCases;
   const rawCases = (options.cases ?? defaultCases).map(entry => isDeclarativeCase(entry) ? compileDeclarativeCase(entry) : entry);
   const filter = options.caseIds?.length ? new Set(options.caseIds) : undefined;
   const selectedCases = filter ? rawCases.filter(item => filter.has(item.id)) : rawCases;
   if (!selectedCases.length) {
-    throw new Error(filter ? `No eval cases matched IDs: ${[...filter].join(', ')}` : 'No eval cases to run.');
+    throw new Error(filter ? `No eval cases matched IDs: ${[...filter].map(clean).join(', ')}` : 'No eval cases to run.');
   }
 
   async function runCase(item: EvalCase) {
@@ -1228,10 +1227,10 @@ export async function evalModel(options: EvalOptions): Promise<EvalReport> {
       host = new AppHost([chatInstance]);
       let brain!: PiBrain;
       // A custom event can include a URL. Never fetch it, even on a model's explicit tool call.
-      const baseTools = createTools(evalConfig, store, () => brain.thought, undefined, host)
+      const baseTools = createTools(evalConfig, store, () => brain.thought, undefined, host, options.redactionSecrets)
         .only(tool => tool.name !== 'view_event_image' && tool.name !== 'view_event_media', caseRole);
       const tools = caseRole === 'review' ? forReview(baseTools) : baseTools;
-      brain = new PiBrain(evalConfig, store, tools, backend, undefined, undefined, credential, caseRole);
+      brain = new PiBrain(evalConfig, store, tools, backend, undefined, undefined, credential, caseRole, undefined, options.redactionSecrets);
 
       let turn = 0;
       let incomplete: string | undefined;

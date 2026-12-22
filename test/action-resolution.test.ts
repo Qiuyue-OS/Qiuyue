@@ -78,6 +78,45 @@ test('unknown actions and resolution audits redact whole credential headers whil
   } finally { store.close(); }
 });
 
+test('old unknown receipts redact paired and serialized headers before list previews, inspection and resolution', () => {
+  const store = new Store(':memory:');
+  try {
+    const pairs = [['Cookie', 'a=private-a; b=private-b'], ['Authorization', 'Digest username="private-u", response="private-r"'], ['Host', 'example.org']];
+    const headers = {
+      fetch: pairs, rawHeaders: pairs.flat(), har: pairs.map(([name, value]) => ({ name, value })),
+      variants: [{ key: 'Set-Cookie', val: 'private-extra' }, { key: 'Proxy-Authorization', value: 'private-proxy' }],
+      tuple: ['X-Auth-Token', { nested: 'private-nested' }],
+      challenge: ['WWW-Authenticate', 'private-challenge', 'Accept', 'text/plain'],
+      auth: 'Digest username="private-name", response="private-response"\nTicket 88',
+      duplicate: '{"headers":[["Cookie","private-overwritten"]],"headers":[]}',
+      untouched: '{ "url": "https:\\/\\/example.org:443", "text": "a\\\":b" }',
+      labels: ['public', 'another token', 'still visible'],
+    };
+    const message = JSON.stringify(headers);
+    const { id } = unknown(store, 'old headers', [], [], { headers, message });
+    for (let i = 0; i < 11; i++) {
+      const next = store.beginAction('new-' + i, 'other', { i }, []).action;
+      store.finishAction(next.id, 'success', { ok: true });
+    }
+    assert.ok(!store.actions(10).some(item => item.id === id));
+    const list = handleControl(store, { args: ['actions', 'unknown'] });
+    const show = () => handleControl(store, { args: ['actions', 'show', id] });
+    assert.ok(!JSON.stringify([list, show()]).includes('private-'), 'header values reached action inspection');
+    const result = store.inspectActionRedacted(id)!.action.result as { headers: typeof headers; message: string };
+    assert.deepEqual(JSON.parse(result.message), result.headers);
+    assert.deepEqual(result.headers.rawHeaders, ['Cookie', '[redacted]', 'Authorization', '[redacted]', 'Host', 'example.org']);
+    assert.deepEqual(result.headers.tuple, ['X-Auth-Token', '[redacted]']);
+    assert.equal(result.headers.duplicate, '{"headers":[]}');
+    assert.equal(result.headers.untouched, headers.untouched);
+    assert.deepEqual(result.headers.labels, headers.labels);
+    assert.match(result.headers.auth, /Ticket 88/);
+    const evidence = JSON.stringify([headers.fetch, headers.rawHeaders, headers.har, headers.duplicate]);
+    store.resolveUnknownAction({ actionId: id, ...verified, evidence });
+    const audit = store.db.prepare('SELECT evidence FROM action_resolutions WHERE action_id=?').get(id)!;
+    assert.ok(!JSON.stringify([audit, store.actionById(id)?.result, show()]).includes('private-'), 'header values persisted after resolution');
+  } finally { store.close(); }
+});
+
 test('verified outcomes preserve receipts and identity, change deduplication only as confirmed, and survive trace pruning and restart', () => {
   const dir = mkdtempSync(join(tmpdir(), 'action-audit-'));
   const path = join(dir, 'life.sqlite');
@@ -424,6 +463,38 @@ test('the offline CLI lists, inspects and resolves under the lease, and restrict
     assert.equal(reopened.setting('daemon', null), null);
     assert.doesNotMatch(JSON.stringify(reopened.actionById(first.id)), /private-credential-value/);
   } finally { reopened.close(); }
+});
+
+for (const online of [false, true]) test(`the ${online ? 'online' : 'offline'} CLI hides both credential sources in receipts and stored audit evidence`, async t => {
+  const { config, configPath, secret } = managementFixture(t);
+  const previous = process.env;
+  const active = 'private-active-credential';
+  process.env = { ...previous, TEST_ACTION_SECRET: active };
+  t.after(() => { process.env = previous; });
+  const store = new Store(config.database);
+  t.after(() => store.close());
+  const message = `Ticket 88 ${secret} ${active}`;
+  const { id } = unknown(store, 'overridden', [], [], { message });
+  if (online) {
+    const server = await serveControl(config.socket, request => handleControl(store, request, undefined, undefined, { config }));
+    t.after(async () => {
+      server.closeClients();
+      await new Promise<void>(resolve => server.close(() => resolve()));
+    });
+  }
+  const cli = async (...args: string[]) => {
+    let output = '';
+    await runCli(['--config', configPath, 'actions', ...args], { log: text => { output = text; } });
+    assert.ok(!output.includes(secret) && !output.includes(active), `${args[0]} exposed a credential`);
+    return JSON.parse(output);
+  };
+  const safe = 'Ticket 88 [redacted] [redacted]';
+  assert.equal((await cli('unknown')).items[0].resultSummary, safe);
+  assert.equal((await cli('show', id)).action.result.message, safe);
+  assert.equal((await cli('resolve', id, '--status', 'success', '--reason', verified.reasonCode, '--evidence', message)).status, 'success');
+  assert.equal((await cli('show', id)).resolutions[0].evidence, safe);
+  assert.equal(store.db.prepare('SELECT evidence FROM action_resolutions WHERE action_id=?').get(id)!.evidence, safe);
+  assert.ok(!JSON.stringify(store.actionById(id)?.result).includes('private-'));
 });
 
 test('the management socket preserves large multibyte receipts across stream chunks', async t => {

@@ -184,7 +184,7 @@ export function initStoreSchema(db: DatabaseSync, lifeEnabled: boolean) {
   db.exec('CREATE INDEX IF NOT EXISTS event_conversation ON events(conversation_ref,at); CREATE INDEX IF NOT EXISTS event_actor ON events(actor_ref,at); CREATE INDEX IF NOT EXISTS action_conversation ON actions(conversation,created_at)');
   // sentMessage runs for every quoted message and lifeWakesSince once a minute while idle; without these each scanned its whole table.
   db.exec("CREATE INDEX IF NOT EXISTS action_message ON actions(json_extract(result,'$.message_id')) WHERE status='success'; CREATE INDEX IF NOT EXISTS event_wakes ON events(at) WHERE kind='wake'; CREATE INDEX IF NOT EXISTS trace_time ON trace(at)");
-  for (const [key, value] of Object.entries({ paused: false, lifeEnabled, generation: 0, activity: '', reflectionWatermark: 0, processedTotal: 0, reviewMarks: {}, restingSince: null })) {
+  for (const [key, value] of Object.entries({ paused: false, lifeEnabled, generation: 0, forgetSeq: 0, activity: '', reflectionWatermark: 0, processedTotal: 0, reviewMarks: {}, restingSince: null })) {
     db.prepare('INSERT OR IGNORE INTO settings VALUES (?,?)').run(key, json(value));
   }
   db.exec('PRAGMA user_version=2');

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { Credentials, credentialPaths } from './credentials.js';
+import { Credentials, credentialPaths, redactionSecrets } from './credentials.js';
 import { ui, loadUiLanguage } from './ui-language.js';
 import { parseArgs } from 'node:util';
 import { dirname, join, resolve } from 'node:path';
@@ -372,6 +372,7 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2), de
       role,
       runs: Number(values.runs ?? 1),
       credential: credentials.get,
+      redactionSecrets: redactionSecrets(config, credentials),
       ...(customCases ? { cases: customCases } : {}),
       ...(caseIds?.length ? { caseIds } : {}),
     });
@@ -554,10 +555,11 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2), de
     uiLanguage: config.uiLanguage,
     actionsPerHour: config.limits.actionsPerHour,
   });
+  const secrets = redactionSecrets(config, credentials);
   const monitor = new Monitor(config, store, 2000, credentials.get, {
     projectors: () => host.displayProjectors(),
     previewUrl: value => host.mediaPreviewUrl(value),
-  });
+  }, secrets);
   let server: Awaited<ReturnType<typeof serveControl>> | undefined;
   const stopServices = async () => {
     // Thoughts and reloads end first, then what they use. A failure in one must not leave the rest, the platform connections among them, running.
@@ -569,9 +571,9 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2), de
     if (errors.length) throw new AggregateError(errors, errors.map(errorText).join('; '));
   };
   try {
-    brain = new PiBrain(config, store, createTools(config, store, () => brain!.thought, recall, host), undefined, monitor, recall, credentials.get);
+    brain = new PiBrain(config, store, createTools(config, store, () => brain!.thought, recall, host, secrets), undefined, monitor, recall, credentials.get, 'main', undefined, secrets);
     // Review runs beside the thoughts with tools of its own; the live view follows the thoughts, and review shows there through its trace (ADR-0012).
-    reviewer = new PiBrain(config, store, forReview(createTools(config, store, () => reviewer!.thought, recall, host)), undefined, undefined, recall, credentials.get, 'review');
+    reviewer = new PiBrain(config, store, forReview(createTools(config, store, () => reviewer!.thought, recall, host, secrets)), undefined, undefined, recall, credentials.get, 'review', undefined, secrets);
     runtime = new LifeRuntime(config, store, brain, reviewer);
     appManager.connect(
       runtime,

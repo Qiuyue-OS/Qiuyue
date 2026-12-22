@@ -4,6 +4,7 @@ import type { Config } from './config.js';
 import { isMedia, mediaTokens, type ContentBlock } from './media.js';
 import { loadEventMedia, mediaLabel } from './tool-runtime.js';
 import { eventRef } from './store.js';
+import { redactActionPayload } from './store/conversations.js';
 import type { EnvironmentEvent, Memory, MemoryKind, Observation, Wake } from './domain.js';
 import { parseConversationRef } from './identity.js';
 import type { Store } from './store.js';
@@ -144,6 +145,7 @@ export function shownRuntimeSnapshot(previous: RuntimeSnapshot | undefined, mess
 export function buildRuntimeSnapshot(params: {
   config: Config;
   store: Store;
+  secrets?: readonly string[];
   shown?: RuntimeSnapshot;
   recall?: SemanticRecall;
   observations: EnvironmentEvent[];
@@ -177,7 +179,7 @@ export function buildRuntimeSnapshot(params: {
     pursuits: store.pursuits(),
     recentEvents: recent.map(event => ({ id: event.id, kind: event.kind, at: event.at, ...(event.source ? { source: event.source } : {}), text: event.text.slice(0, 400), truncated: event.text.length > 400 })),
     recalled: recalled.map(({ memory: { description: _description, ...memory }, line }) => ({ ...memory, content: memory.content.slice(0, 2000), truncated: memory.content.length > 2000, matchedLine: line })),
-    actualActions: runtimeActions(store, params.shown),
+    actualActions: runtimeActions(store, params.shown, params.secrets),
     myHabits: entries('habit'),
     practices: entries('practice'),
     impressions: entries('impression'),
@@ -404,8 +406,8 @@ export async function buildObservationMessage(params: {
  * Gemini 3+ on generateContent takes unsigned calls there: fresh contexts ran with them from 2026-11-25 to 2026-11-27, and
  * leaving them out on 2026-11-28 left a context with at most one of her own sends.
  */
-export function buildSeedTurns(params: { config: Config; store: Store; tools: ToolSet; model: Model<any>; budget: number }): AgentMessage[] {
-  const { config, store, tools, model, budget } = params;
+export function buildSeedTurns(params: { config: Config; store: Store; tools: ToolSet; model: Model<any>; budget: number; secrets?: readonly string[] }): AgentMessage[] {
+  const { config, store, tools, model, budget, secrets = [] } = params;
   if (config.memory.recentEvents <= 0) return [];
   const declared = new Set(tools.declared().map(tool => tool.name));
   const actions = store.actions(40)
@@ -431,7 +433,9 @@ export function buildSeedTurns(params: { config: Config; store: Store; tools: To
   const usedCallIds = new Set<string>();
   const turns: AgentMessage[][] = [];
   for (const action of actions) {
-    const match = signatures.get(`${action.kind}:${stableJson(action.args)}`);
+    // Only reuse a signature for the exact arguments that the model will see.
+    const args = redactActionPayload(action.args, secrets) as ToolCall['arguments'];
+    const match = signatures.get(`${action.kind}:${stableJson(args)}`);
     const candidates = new Map<string, EnvironmentEvent>();
     for (const item of [...store.actionTriggers(action.id), ...store.recentConversationEvents(action.conversation!, action.createdAt, 3)]) {
       candidates.set(item.id, item);
@@ -442,8 +446,8 @@ export function buildSeedTurns(params: { config: Config; store: Store; tools: To
     for (const item of freshEvents) emittedEvents.add(item.id);
     const callId = match && !usedCallIds.has(match.id) ? match.id : `seed_${action.id.replace(/[^a-zA-Z0-9_-]/g, '_')}`;
     usedCallIds.add(callId);
-    const callBlock: ToolCall = { type: 'toolCall', id: callId, name: action.kind, arguments: action.args as ToolCall['arguments'], ...(match?.thoughtSignature ? { thoughtSignature: match.thoughtSignature } : {}) };
-    const resultMsg: ToolResultMessage = { role: 'toolResult', toolCallId: callId, toolName: action.kind, content: [{ type: 'text', text: JSON.stringify(actionSummary(action)) }], isError: false, timestamp: action.createdAt };
+    const callBlock: ToolCall = { type: 'toolCall', id: callId, name: action.kind, arguments: args, ...(match?.thoughtSignature ? { thoughtSignature: match.thoughtSignature } : {}) };
+    const resultMsg: ToolResultMessage = { role: 'toolResult', toolCallId: callId, toolName: action.kind, content: [{ type: 'text', text: JSON.stringify(actionSummary(action, 2000, secrets)) }], isError: false, timestamp: action.createdAt };
     if (!freshEvents.length && turns.length) {
       // Same-batch action with no intervening incoming events: append to the previous seeded assistant turn.
       const previous = turns.at(-1)!;

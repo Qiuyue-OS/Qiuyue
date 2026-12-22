@@ -1,10 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { fauxAssistantMessage as answer, fauxText, fauxToolCall as call, getCurrentSystemPrompt, getCurrentTools, toToolDeclaration, type Message } from '@earendil-works/pi-ai';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { createModels, fauxAssistantMessage as answer, fauxText, fauxToolCall as call, getCurrentSystemPrompt, getCurrentTools, toToolDeclaration, type Message } from '@earendil-works/pi-ai';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { Store } from '../src/store.js';
+import { PiBrain } from '../src/brain.js';
+import { createTools } from '../src/tools.js';
+import { Credentials, redactionSecrets } from '../src/credentials.js';
+import { actionSummary } from '../src/runtime-context.js';
 import { estimatedContextTokens, textTokens, estimateTokens } from '../src/context.js';
 import { deferred, event, fixture, textMsg } from './helpers.js';
 
@@ -34,6 +38,104 @@ function smallWindow(f: ReturnType<typeof fixture>) {
 let sends = 0;
 const longSend = (label: string, repeat = 1100) => answer(call('qq_main__send_group_msg', { group_id: 100, message: textMsg(`${++sends} ${'old working fact '.repeat(repeat)}${label}`) }));
 
+test('older unknown actions reach the model with the same redacted headers and nested values as inspected receipts', async () => {
+  const { store, brain, faux, sent } = fixture();
+  try {
+    const { action } = store.beginAction('old', 'send', {
+      text: 'Ticket 88', options: [{ headers: { Cookie: 'session=private-arg' }, payload: '{"apiKey":"private-json"}' }],
+    }, []);
+    store.finishAction(action.id, 'unknown', { message: [
+      'Cookie: first=private-a; second=private-b',
+      'Authorization: Digest username="private-c", response="private-d"',
+      'Outcome still unconfirmed',
+    ].join('\r\n') });
+    for (let i = 0; i < 12; i++) {
+      const next = store.beginAction('new-' + i, 'other', { i }, []).action;
+      store.finishAction(next.id, 'success', { ok: true });
+    }
+    assert.ok(!store.actions(10).some(item => item.id === action.id));
+    let request: Message[] = [];
+    event(store, 'What is pending?');
+    faux.setResponses([context => { request = snapshots(context.messages); return answer('Wait for verification'); }]);
+    await brain.run(store.claim(10)!);
+    const content = request[0]?.content;
+    assert.ok(typeof content === 'string');
+    const data = JSON.parse(content.slice('<runtime_data>'.length, -'</runtime_data>'.length));
+    const shown = data.actualActions.find((item: { id: string }) => item.id === action.id);
+    assert.equal(shown.status, 'unknown');
+    assert.doesNotMatch(JSON.stringify(request), /private-/);
+    const original = store.actionById(action.id)!;
+    const inspected = store.inspectActionRedacted(action.id)!.action;
+    const summary = actionSummary(original, 240);
+    assert.deepEqual(shown, summary);
+    assert.deepEqual(summary, {
+      id: action.id, kind: action.kind, createdAt: action.createdAt, status: 'unknown',
+      args: inspected.args, result: inspected.result,
+    });
+    assert.match(JSON.stringify(summary), /Outcome still unconfirmed/);
+    assert.deepEqual(actionSummary({ ...original, result: { message: 'Cookie: ' + 'private-'.repeat(100) } }, 40).result,
+      { message: 'Cookie: [redacted]' }, 'redact before truncating');
+    assert.equal(original.status, 'unknown');
+    assert.match(JSON.stringify(original.result), /private-d/);
+    assert.deepEqual(sent, []);
+  } finally { store.close(); }
+});
+
+test('runtime_data removes header arrays and bare credentials from complete receipts before either preview limit', async t => {
+  const { cfg, store, tools, faux } = fixture();
+  const dir = mkdtempSync(join(tmpdir(), 'runtime-receipts-'));
+  t.after(() => { store.close(); rmSync(dir, { recursive: true, force: true }); });
+  cfg.credentialsFile = join(dir, 'credentials.json');
+  const active = 'opaqueValue95', saved = active + 'Old';
+  const encoded = '{"value":"private-whole"}';
+  writeFileSync(cfg.credentialsFile, JSON.stringify({ version: 1, credentials: { WEBUI_TOKEN: saved, OLD_JSON_KEY: encoded }, changes: [] }));
+  const credentials = new Credentials({ file: cfg.credentialsFile }, { WEBUI_TOKEN: active });
+  const secrets = redactionSecrets(cfg, credentials);
+  const models = createModels();
+  models.setProvider(faux.provider);
+  const brain = new PiBrain(cfg, store, tools, { model: faux.getModel(), stream: models.streamSimple.bind(models) },
+    undefined, undefined, credentials.get, 'main', undefined, secrets);
+  const pairs = [['Cookie', 'a=private-a; b=' + 'private-b'.repeat(300)], ['Authorization', 'Digest username="private-u", response="private-r"'], ['Host', 'example.org']];
+  const previous = event(store, 'Previous exchange');
+  store.acknowledge(store.claim(1)!.batchId);
+  const sent = store.beginAction('sent', 'qq_main__send_group_msg', { group_id: 100, message: textMsg('Sent'), note: saved },
+    [previous.id], [previous.id], null, 'qq:900:group:100').action;
+  store.finishAction(sent.id, 'success', { note: active, headers: pairs });
+  const pending = (headers: unknown, index: number) => {
+    const { action } = store.beginAction('old-' + index, 'send', { headers, index, note: saved }, []);
+    store.finishAction(action.id, 'unknown', { message: JSON.stringify(headers), note: active, extra: encoded });
+    return action.id;
+  };
+  const older = [pairs, pairs.flat(), pairs.map(([name, value]) => ({ name, value })), pairs.map(([key, val]) => ({ key, val }))].map(pending);
+  for (let i = 0; i < 11; i++) {
+    const next = store.beginAction('new-' + i, 'other', { i }, []).action;
+    store.finishAction(next.id, 'success', { ok: true });
+  }
+  const recent = pending(pairs, 4);
+  assert.ok(!store.actions(10).some(action => older.includes(action.id)));
+  event(store, 'Any unconfirmed attempts?');
+  let request: Message[] = [];
+  faux.setResponses([context => { request = structuredClone(context.messages); return answer('Wait for verification'); }]);
+  await brain.run(store.claim(10)!);
+  const content = snapshots(request)[0]?.content;
+  assert.ok(typeof content === 'string');
+  assert.ok(!/private-|opaqueValue95|\[redacted\]Old/.test(content), 'credentials reached runtime_data');
+  const seed = request.filter(item => item.role === 'assistant' || item.role === 'toolResult');
+  assert.match(JSON.stringify(seed), /Sent/);
+  assert.ok(!/private-|opaqueValue95|\[redacted\]Old/.test(JSON.stringify(seed)), 'a replayed receipt bypassed the runtime filter');
+  const data = JSON.parse(content.slice('<runtime_data>'.length, -'</runtime_data>'.length));
+  for (const id of [...older, recent]) {
+    const shown = data.actualActions.find((item: { id: string }) => item.id === id);
+    const inspected = store.inspectActionRedacted(id, secrets)!.action;
+    assert.equal(shown.status, 'unknown');
+    assert.deepEqual(shown.args, inspected.args);
+    assert.deepEqual(shown.result, inspected.result);
+    assert.equal(shown.args.note, '[redacted]');
+    assert.equal(shown.result.note, '[redacted]');
+    assert.equal(shown.result.extra, '[redacted]');
+    assert.match(shown.result.message, /example.org/, 'redaction must precede truncation');
+  }
+});
 
 test('new runs preserve the exact preceding request prefix and what earlier replies did, not what they said', async () => {
   const f = fixture(); let prefix: Message[] = [];
@@ -764,5 +866,46 @@ test('reasoning compaction requests receive output headroom beyond summaryMaxTok
     assert.ok(textTokens(summaryMsg.content) <= f.cfg.compaction.summaryMaxTokens);
     assert.match(summaryMsg.content, /Line 1:/);
     assert.doesNotMatch(summaryMsg.content, /Line 40:/);
+  } finally { f.store.close(); }
+});
+
+test('inspect_actions redacts header arrays and known credentials in both summary and full record lookups', async () => {
+  const f = fixture();
+  try {
+    const bareSecret = 'known-webui-bare-secret-987654';
+    const action = f.store.beginAction(
+      `key:${bareSecret}`,
+      'plugin:demo:call',
+      {
+        headers: [['Cookie', 'sid=alpha-111; csrf=beta-222'], ['Authorization', 'Digest username="alice", response="digest-resp-333"']],
+        note: `bare ${bareSecret}`,
+      },
+      [],
+      [],
+      null,
+      `demo:acc:group:${bareSecret}`,
+    ).action;
+    f.store.finishAction(action.id, 'unknown', {
+      rawHeaders: ['Set-Cookie', 'session=gamma-444; path=/', 'X-Trace', 'safe-trace-id'],
+      har: [{ name: 'Authorization', value: 'Digest username="bob", response="digest-resp-555"' }],
+      detail: `leaked ${bareSecret}`,
+    });
+    const thought = { generation: f.store.settings().generation, sources: new Set<string>(), triggers: new Set<string>(), lifeOnly: false };
+    const tools = createTools(f.cfg, f.store, () => thought, undefined, f.plugins, [bareSecret]);
+    const inspect = tools.current().find(tool => tool.name === 'inspect_actions')!;
+
+    const summaryRes = await inspect.execute('c1', {});
+    const summaryText = JSON.stringify(summaryRes.content);
+    for (const secret of [bareSecret, 'alpha-111', 'beta-222', 'digest-resp-333', 'gamma-444', 'digest-resp-555']) {
+      assert.doesNotMatch(summaryText, new RegExp(secret), `summary leaked ${secret}`);
+    }
+    assert.match(summaryText, /safe-trace-id/);
+
+    const detailRes = await inspect.execute('c2', { id: action.id });
+    const detailText = JSON.stringify(detailRes.content);
+    for (const secret of [bareSecret, 'alpha-111', 'beta-222', 'digest-resp-333', 'gamma-444', 'digest-resp-555']) {
+      assert.doesNotMatch(detailText, new RegExp(secret), `detail leaked ${secret}`);
+    }
+    assert.match(detailText, /safe-trace-id/);
   } finally { f.store.close(); }
 });

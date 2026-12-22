@@ -289,26 +289,40 @@ function ExportModal({ report, includeFiction, onClose }) {
   <//>`;
 }
 
-// A forget rebuilds the live snapshot. The trace can roll out of the feed, and a disconnected
-// page may only see the management generation or a drop in the overview's memory counts.
-function useChronicleRevision(live, overview) {
-  const last = useRef(null);
+// The live snapshot can precede a poll. Counters are monotonic within one
+// database, but restoring an older snapshot can put both back at zero.
+export function useForgetRevision(overview, live) {
+  const last = useRef({ dbId: null, forgetSeq: 0, polledTrace: 0, trace: 0, revision: 0 });
+  const stale = useRef(null);
   const previous = last.current;
-  const items = live?.items ?? [];
-  const forgotten = items.findLast(item => item.type === 'system' && item.title === 'memory_forgotten')?.id ?? previous?.forgotten;
-  const generation = Math.max(live?.status?.generation ?? 0, overview?.status?.generation ?? 0);
-  const counts = overview?.counts ?? {};
-  const changed = previous && (forgotten !== previous.forgotten || generation !== previous.generation
-    || (live?.connected && !previous.connected) || items.length < previous.size
-    || (previous.tail && !items.some(item => item.id === previous.tail))
-    || Object.keys(previous.counts).some(kind => (counts[kind] ?? 0) < previous.counts[kind]));
-  const revision = (previous?.revision ?? 0) + (changed ? 1 : 0);
-  last.current = { revision, forgotten, generation, counts, connected: live?.connected, size: items.length, tail: items.at(-1)?.id };
-  return revision;
+  const incoming = overview?.forgetRevision;
+  const dbId = incoming?.dbId || previous.dbId;
+  const replaced = previous.dbId && dbId !== previous.dbId;
+  const forgetSeq = Math.max(replaced ? 0 : previous.forgetSeq, incoming?.forgetSeq ?? 0);
+  const polledTrace = Math.max(replaced ? 0 : previous.polledTrace, incoming?.lastForgetTraceId ?? 0);
+  if (replaced) {
+    // Retained live items can outlast a restore. Ignore those objects only,
+    // since the next connected snapshot can legitimately reuse trace IDs.
+    stale.current = new WeakSet(live?.items ?? []);
+    last.current = { dbId, forgetSeq, polledTrace, trace: polledTrace, revision: previous.revision + 1 };
+    return last.current.revision;
+  }
+  let trace = Math.max(previous.trace, polledTrace);
+  for (const item of live?.items ?? []) {
+    if (item.type !== 'system' || item.title !== 'memory_forgotten' || stale.current?.has(item)) continue;
+    const id = /^trace:(\d+)$/.exec(item.id);
+    if (id) trace = Math.max(trace, Number(id[1]));
+  }
+  // A poll confirming a live trace is not another forget. A sequence advance
+  // without a new trace still matters when the trace has already been pruned.
+  const baseline = dbId && !previous.dbId;
+  const changed = !baseline && (trace > previous.trace || (forgetSeq > previous.forgetSeq && polledTrace === previous.polledTrace));
+  last.current = { dbId, forgetSeq, polledTrace, trace, revision: previous.revision + (changed ? 1 : 0) };
+  return last.current.revision;
 }
 
 export function ChroniclePage({ subtab, live, overview }) {
-  const revision = useChronicleRevision(live, overview);
+  const revision = useForgetRevision(overview, live);
   const [includeFiction, setIncludeFiction] = useState(true);
   const [filter, setFilter] = useState('all');
   const [newest, setNewest] = useState(false);

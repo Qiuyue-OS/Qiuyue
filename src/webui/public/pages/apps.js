@@ -1,6 +1,7 @@
 import { Icon } from '../icons.js';
 import { MemoryDetailModal } from '../memory-modals.js';
 import { computeRoomReplyStatus, hasChatReceipt, thoughtXrayRuns } from '../reply-status.js';
+import { useForgetRevision } from './chronicle.js';
 import {
   api,
   Badge,
@@ -1297,16 +1298,11 @@ function ThoughtXray({ live, onMemory }) {
 
 /** Declarative App View modal (`GET /api/apps/:instanceId/view/:viewId`, ADR-0020) + Local Chat social composer (ADR-0003). */
 export function AppViewModal(props) {
-  // A forget invalidates pending reads as well as open lightboxes, memory details and receipts.
-  const generation = useRef('');
-  if (props.instance.appId === 'local-chat' && props.live?.connected) {
-    const forgotten = props.live.items?.findLast(item => item.type === 'system' && item.title === 'memory_forgotten');
-    if (forgotten) generation.current = forgotten.id;
-  }
-  return html`<${AppView} key=${props.instance.instanceId + generation.current} ...${props} />`;
+  const revision = useForgetRevision(props.overview, props.live);
+  return html`<${AppView} key=${props.instance.instanceId} ...${props} revision=${revision} />`;
 }
 
-function AppView({ instance, onClose, live, overview, refresh, onReloaded }) {
+function AppView({ instance, onClose, live, overview, refresh, onReloaded, revision }) {
   const views = instance.views ?? [];
   const isLocalChat = instance.appId === 'local-chat';
   const disconnected = isLocalChat && live?.connected === false;
@@ -1316,7 +1312,7 @@ function AppView({ instance, onClose, live, overview, refresh, onReloaded }) {
   const secondaryRoom = defaultRoom === 'lounge' ? 'study' : 'lounge';
   const accountId = instance.account?.accountId ?? instance.accountId ?? 'default';
 
-  const [activeViewId, setActiveViewId] = useState(() => views[0]?.id ?? '');
+  const [activeViewId, setActiveViewId] = useState('');
   const [queryInput, setQueryInput] = useState('');
   const [appliedQuery, setAppliedQuery] = useState('');
   const [roomInput, setRoomInput] = useState(defaultRoom);
@@ -1333,23 +1329,29 @@ function AppView({ instance, onClose, live, overview, refresh, onReloaded }) {
 
   const activeView = views.find(v => v.id === activeViewId) ?? views[0];
 
-  // A forget while offline may never arrive as a live event. Drop open details
-  // and invalidate outstanding reads without discarding the composer's draft.
+  // Hide private state on the first render, before effects clear it. Keep the
+  // selected room and its composer mounted throughout the replacement read.
+  const detailRevision = useRef(revision);
+  const invalidated = disconnected || detailRevision.current !== revision;
   useEffect(() => {
-    if (disconnected) {
-      setMemoryId('');
-      setPreview(null);
-    }
-  }, [disconnected]);
-  const viewState = useAsync(() => {
-    if (!activeView || disconnected) return Promise.resolve(null);
+    if (!invalidated) return;
+    detailRevision.current = revision;
+    setMemoryId('');
+    setPreview(null);
+    setLastSentByRoom({});
+    setSendError('');
+  }, [disconnected, revision]);
+  const viewState = useAsync(async () => {
+    if (!activeView || disconnected) return null;
     const params = new URLSearchParams({ limit: '50' });
     if (appliedQuery.trim()) params.set('query', appliedQuery.trim());
     if (isLocalChat && appliedRoom.trim()) params.set('roomId', appliedRoom.trim());
-    return api(`/api/apps/${encodeURIComponent(instance.instanceId)}/view/${encodeURIComponent(activeView.id)}?${params.toString()}`);
-  }, [instance.instanceId, activeView?.id, appliedQuery, appliedRoom, isLocalChat, disconnected]);
+    const response = await api(`/api/apps/${encodeURIComponent(instance.instanceId)}/view/${encodeURIComponent(activeView.id)}?${params.toString()}`);
+    return { revision, data: response.data };
+  }, [instance.instanceId, activeView?.id, appliedQuery, appliedRoom, isLocalChat, disconnected, revision]);
 
-  const payload = disconnected ? undefined : viewState.data?.data;
+  // useAsync keeps the last result while loading. Never display an earlier revision.
+  const payload = !invalidated && viewState.data?.revision === revision ? viewState.data.data : undefined;
   const currentRoom = !isLocalChat || !payload?.roomId || payload.roomId === appliedRoom;
   const items = currentRoom && Array.isArray(payload?.items) ? payload.items : [];
   const total = typeof payload?.total === 'number' ? payload.total : items.length;
@@ -1414,8 +1416,8 @@ function AppView({ instance, onClose, live, overview, refresh, onReloaded }) {
       roomId: appliedRoom,
       roomType: group ? 'group' : 'private',
       viewItems: items,
-      lastSent: lastSentByRoom[appliedRoom],
-      sendError,
+      lastSent: invalidated ? undefined : lastSentByRoom[appliedRoom],
+      sendError: invalidated ? '' : sendError,
     })
     : null;
 
@@ -1475,6 +1477,7 @@ function AppView({ instance, onClose, live, overview, refresh, onReloaded }) {
   };
 
   const messageSent = async result => {
+    if (detailRevision.current !== revision) return;
     if (result?.messageId) setLastSentByRoom(prev => ({
       ...prev, [appliedRoom]: { ...result, roomId: appliedRoom },
     }));
@@ -1621,7 +1624,7 @@ function AppView({ instance, onClose, live, overview, refresh, onReloaded }) {
       </ol>
     </details>` : null}
 
-    ${!viewState.data && viewState.error && isLocalChat && viewState.error.status === 409 && overview?.daemon?.running ? html`
+    ${!payload && viewState.error && isLocalChat && viewState.error.status === 409 && overview?.daemon?.running ? html`
       <div class="card error-card">
         <div class="row between wrap" style="gap:8px">
           <p class="error" style="margin:0">${viewState.error.message}</p>
@@ -1633,7 +1636,7 @@ function AppView({ instance, onClose, live, overview, refresh, onReloaded }) {
           </div>
         </div>
       </div>
-    ` : !viewState.data && (viewState.loading || viewState.error) ? html`<${Loading} state=${viewState} />` : !items.length ? html`
+    ` : !payload && (viewState.loading || viewState.error) ? html`<${Loading} state=${viewState} />` : !items.length ? html`
       <${EmptyState} compact icon=${html`<${Icon} name=${categoryIcon(instance.category)} />`}
         title=${appliedQuery ? t('No matching items', '没有匹配的条目') : t('No items recorded yet', '暂无内容记录')}
         description=${appliedQuery
@@ -1677,10 +1680,10 @@ function AppView({ instance, onClose, live, overview, refresh, onReloaded }) {
       </div>
     ` : content}
   <//>
-  ${!disconnected && preview ? html`<${Modal} wide class="feed-lightbox" title=${t('Chat image', '聊天图片')} onClose=${() => setPreview(null)}>
+  ${!invalidated && preview ? html`<${Modal} wide class="feed-lightbox" title=${t('Chat image', '聊天图片')} onClose=${() => setPreview(null)}>
     <img src=${preview.url} alt=${preview.label} />
   <//>` : null}
-  ${!disconnected && memoryId ? html`<${MemoryDetailModal} id=${memoryId} onSelectMemory=${setMemoryId} onClose=${() => setMemoryId('')} />` : null}`;
+  ${!invalidated && memoryId ? html`<${MemoryDetailModal} id=${memoryId} onSelectMemory=${setMemoryId} onClose=${() => setMemoryId('')} />` : null}`;
 }
 
 function DeleteInstanceModal({ instance, configHash, onClose, onDeleted }) {

@@ -10,6 +10,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createModels, fauxProvider, fauxAssistantMessage as answer, fauxText, fauxThinking, fauxToolCall } from '@earendil-works/pi-ai';
 import { Monitor, type DisplayPacket } from '../src/monitor.js';
+import { Credentials, redactionSecrets } from '../src/credentials.js';
 import { controlEndpoint } from '../src/platform-io.js';
 import { Store } from '../src/store.js';
 import { PiBrain } from '../src/brain.js';
@@ -375,6 +376,31 @@ test('display projection strips credentials, reasoning, images and terminal cont
     assert.ok(serialized.includes('<REDACTED>'));
     assert.ok(Buffer.byteLength(serialized) < 1_000_000);
   } finally { monitor.close(); store.close(); if (old === undefined) delete process.env[cfg.model.apiKeyEnv]; else process.env[cfg.model.apiKeyEnv] = old; }
+});
+
+test('monitor replay and live events hide saved, overriding and unavailable App credentials', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'monitor-credentials-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const cfg = config();
+  cfg.credentialsFile = join(dir, 'credentials.json');
+  cfg.apps.offline = { app: 'uninstalled', enabled: false, tokenEnv: 'APP_TOKEN',
+    settings: { cookieEnv: 'APP_COOKIE' }, tools: { allow: '*', deny: [] } };
+  writeFileSync(cfg.credentialsFile, JSON.stringify({ version: 1, credentials: { WEBUI_TOKEN: 'value92Saved', DISABLED: 'previous73' }, changes: [] }));
+  const credentials = new Credentials({ file: cfg.credentialsFile }, { WEBUI_TOKEN: 'value92', APP_TOKEN: 'app76', APP_COOKIE: 'cookie81', DISABLED: '' });
+  const store = new Store(':memory:');
+  const text = 'value92Saved value92 app76 cookie81 previous73';
+  event(store, 'before ' + text);
+  const monitor = new Monitor(cfg, store, 2000, credentials.get, undefined, redactionSecrets(cfg, credentials));
+  try {
+    const packets: DisplayPacket[] = [];
+    monitor.subscribe(undefined, packet => packets.push(packet));
+    event(store, 'after ' + text);
+    monitor.flush();
+    const output = JSON.stringify(packets);
+    assert.ok(!/value92|Saved|app76|cookie81|previous73/.test(output), 'monitor exposed a credential');
+    assert.match(output, /before <REDACTED>( <REDACTED>){4}/);
+    assert.match(output, /after <REDACTED>( <REDACTED>){4}/);
+  } finally { monitor.close(); store.close(); }
 });
 
 test('display projection also strips the keys of a separate review or compaction model', () => {

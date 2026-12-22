@@ -1,9 +1,11 @@
 import type { Action } from './domain.js';
 import type { Store } from './store.js';
+import { redactActionPayload } from './store/conversations.js';
 
 /** Provenance and deduplication metadata stay in SQLite, available through inspect_actions(id). */
-export function actionSummary(action: Action, previewLength = 2000) {
-  const preview = (value: unknown) => {
+export function actionSummary(action: Action, previewLength = 2000, secrets: readonly string[] = []) {
+  const preview = (raw: unknown) => {
+    const value = redactActionPayload(raw, secrets);
     const text = JSON.stringify(value);
     return text && text.length > previewLength ? { preview: text.slice(0, previewLength), truncated: true } : value;
   };
@@ -14,7 +16,7 @@ export type RuntimeSnapshot = Record<string, unknown>;
 
 /** At most ten older unresolved attempts accompany the recent window. Already
  * shown unknowns still receive a correction when they fall outside both windows. */
-export function runtimeActions(store: Store, shown?: RuntimeSnapshot) {
+export function runtimeActions(store: Store, shown?: RuntimeSnapshot, secrets: readonly string[] = []) {
   const recent = store.actions(10);
   const ids = new Set(recent.map(action => action.id));
   const unresolved = store.queryActions({ status: 'unknown', limit: 20 })
@@ -25,8 +27,8 @@ export function runtimeActions(store: Store, shown?: RuntimeSnapshot) {
   const resolutions = store.actionResolutionSummaries([...ids]);
   const resolved = new Set(resolutions.map(action => action.id));
   return [
-    ...recent.filter(action => !resolved.has(action.id)).map(action => actionSummary(action)),
-    ...unresolved.map(action => actionSummary(action, 240)),
+    ...recent.filter(action => !resolved.has(action.id)).map(action => actionSummary(action, 2000, secrets)),
+    ...unresolved.map(action => actionSummary(action, 240, secrets)),
     ...resolutions,
   ];
 }

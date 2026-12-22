@@ -477,7 +477,11 @@ export class MemoryStore {
       }
       this.forgetInActions(chosen, messages);
       this.db.exec('DELETE FROM working_context; DELETE FROM context_records;');
-      this.host.bumpGeneration(); this.host.log('memory_forgotten', { ids: selected, ...(replies.size ? { redactedReplies: [...replies.keys()] } : {}) });
+      this.host.bumpGeneration();
+      // Survive trace pruning without counting pause, resume or life switches.
+      this.db.exec(`INSERT INTO settings(key,value) VALUES ('forgetSeq','1')
+        ON CONFLICT(key) DO UPDATE SET value=CAST(value AS INTEGER)+1`);
+      this.host.log('memory_forgotten', { ids: selected, ...(replies.size ? { redactedReplies: [...replies.keys()] } : {}) });
       return selected;
     });
   }

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readSync, realpathSync, statSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -74,6 +75,7 @@ export interface ChronicleExportOptions extends ChronicleOptions {
   anonymize?: boolean;
   includeImages?: boolean;
   secrets?: readonly string[];
+  sessionToken?: string;
 }
 
 export interface ChronicleDay {
@@ -541,6 +543,20 @@ export class LifeReader {
     }, undefined);
   }
   counts(): Record<string, number> { return this.read(db => readMemoryCounts(db), {}); }
+
+  /** Restore replaces the file. Identify it before opening so a concurrent
+   * replacement cannot associate the old counters with the new file. */
+  forgetRevision() {
+    const empty = { dbId: '', forgetSeq: 0, lastForgetTraceId: 0 };
+    const file = this.path === ':memory:' ? undefined : statSync(this.path, { bigint: true, throwIfNoEntry: false });
+    if (!file) return empty;
+    const dbId = createHash('sha256').update(`${file.dev}:${file.ino}:${file.birthtimeNs}`).digest('hex').slice(0, 16);
+    return this.read(db => {
+      const row = db.prepare(`SELECT (SELECT value FROM settings WHERE key='forgetSeq') AS forgetSeq,
+        coalesce(max(id), 0) AS lastForgetTraceId FROM trace WHERE kind='memory_forgotten'`).get()!;
+      return { dbId, forgetSeq: Number(row.forgetSeq ?? 0), lastForgetTraceId: Number(row.lastForgetTraceId) };
+    }, empty);
+  }
 
   /** Browse & search all active and historical memories with filtering by kind, scope, activity state, fiction, and query. */
   memories(query: MemoryQuery = {}) {
@@ -1793,10 +1809,10 @@ function shareText(report: ChronicleReport, language: Config['uiLanguage'], db?:
   }
   // One pass keeps a display name like "user" from splitting a reference or a short ID from
   // replacing the number in a pseudonym generated earlier in the same sentence.
-  // "user" can also be an account ID. Match the entire conversation before considering a person
-  // and prevent the person ID from backtracking to a prefix when another segment follows.
+  // "user" can also be an account ID. Prefer a complete conversation, but keep
+  // a colon introducing ordinary prose after a person (e.g. local:user:Alice:hello).
   const conversation = /\b(?:conversation:)?[a-z][\w-]*:[\w.!~*'()%-]+:(?:private|group|channel|thread):[\w.!~*'()%-]+/;
-  const person = /\b(?:person:)?[a-z][\w-]*:user:[\w.!~*'()%-]+(?![\w.!~*'()%-]|:\S)/;
+  const person = /\b(?:person:)?[a-z][\w-]*:user:(?!(?:private|group|channel|thread):[\w.!~*'()%-])[\w.!~*'()%-]+/;
   const legacy = /\b(?:qq(?:bot)?|discord|telegram):[\w:.!~*'()%-]*/;
   const refs = new RegExp([conversation.source, person.source, legacy.source].join('|'), 'i');
   const names = [...known.keys()].filter(key => !/^-?\d+$/.test(key) && !refs.test(key)).sort((a, b) => b.length - a.length);
@@ -1864,7 +1880,16 @@ function formatChronicle(report: ChronicleReport, options: ChronicleExportOption
   const { day, timeZone, identityName, stats } = report.summary;
   const html = options.format !== 'markdown';
   const t = (en: string, zh: string) => language === 'zh' ? zh : en;
-  const secrets = [...new Set(options.secrets)].filter(Boolean).sort((a, b) => b.length - a.length);
+  // Short credentials can be ordinary journal words. Match standalone tokens
+  // and exempt common words unless they are the active WebUI session token.
+  const values = new Set(options.secrets);
+  if (options.sessionToken) values.add(options.sessionToken);
+  const secrets = [...values]
+    .filter(secret => secret === options.sessionToken ? secret.length >= 2
+      : secret.length >= 3 && !/^(?:the|and|for|with|this|that|today)$/i.test(secret))
+    .sort((a, b) => b.length - a.length)
+    .map(secret => secret.length >= 6 ? secret
+      : new RegExp(`(?<![a-zA-Z0-9])${secret.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![a-zA-Z0-9])`, 'g'));
   const redact = (value: string) => {
     for (const secret of secrets) value = value.replaceAll(secret, '<REDACTED>');
     return value;

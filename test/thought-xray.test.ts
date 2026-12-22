@@ -15,6 +15,7 @@ import { createModels, fauxAssistantMessage as answer, fauxProvider, fauxThinkin
 import { createLocalChatApp, type LocalChatManageSendResult } from '../packages/local-chat/index.js';
 import { AppHost } from '../src/app-host.js';
 import { PiBrain } from '../src/brain.js';
+import { Credentials, redactionSecrets } from '../src/credentials.js';
 import { handleControl, serveControl } from '../src/control.js';
 import { Monitor, type DisplayItem } from '../src/monitor.js';
 import { SemanticRecall } from '../src/recall.js';
@@ -27,7 +28,7 @@ import { embeddingConfig, topics } from './embedding-helpers.js';
 import { deferred, event, fixture, makeTestAppInstance, textMsg } from './helpers.js';
 
 const secret = 'test-credential-never-project';
-const credential = (name: string) => name === 'MODEL_API_KEY' ? secret : undefined;
+const savedSecret = 'saved-value-6349';
 
 function xray(items: DisplayItem[]) {
   return items.filter(item => item.type === 'system' && item.title === 'thought_xray').map(item => JSON.parse(item.text));
@@ -38,14 +39,18 @@ async function localBrain(t: TestContext) {
   const cfg = embeddingConfig();
   cfg.database = join(dir, 'life.sqlite');
   cfg.socket = join(dir, 'control.sock');
+  cfg.credentialsFile = join(dir, 'credentials.json');
+  writeFileSync(cfg.credentialsFile, JSON.stringify({ version: 1, credentials: { MODEL_API_KEY: savedSecret }, changes: [] }));
+  const credentials = new Credentials({ file: cfg.credentialsFile }, { MODEL_API_KEY: secret });
   cfg.apps = { local_main: { app: 'local-chat', enabled: true, accountId: 'desk', settings: {}, tools: { allow: '*', deny: [] } } };
+  const secrets = redactionSecrets(cfg, credentials);
   const store = new Store(cfg.database);
   const host = new AppHost();
   const instance = makeTestAppInstance(createLocalChatApp(), {
     instanceId: 'local_main', account: { platform: 'local', accountId: 'desk' }, store, host, dataDir: join(dir, 'local_main'),
   });
   host.install([instance]);
-  const monitor = new Monitor(cfg, store, 2000, credential);
+  const monitor = new Monitor(cfg, store, 2000, credentials.get, undefined, secrets);
   const recall = new SemanticRecall(cfg, store, topics());
   recall.start();
   const faux = fauxProvider();
@@ -53,7 +58,7 @@ async function localBrain(t: TestContext) {
   models.setProvider(faux.provider);
   let brain: PiBrain;
   const tools = createTools(cfg, store, () => brain.thought, recall, host);
-  brain = new PiBrain(cfg, store, tools, { model: faux.getModel(), stream: models.streamSimple.bind(models) }, monitor, recall, credential);
+  brain = new PiBrain(cfg, store, tools, { model: faux.getModel(), stream: models.streamSimple.bind(models) }, monitor, recall, credentials.get, 'main', undefined, secrets);
   const send = (text: string, args: Record<string, unknown> = {}) => {
     const msg = host.manage('local_main', 'send', { text, senderId: 'alice', ...args }) as LocalChatManageSendResult;
     return store.messageById(msg.conversation, msg.messageId)!;
@@ -130,6 +135,7 @@ test('persisted summaries remove credential-shaped text, media and internal reas
   const original = send('source');
   store.setAside([original.id]);
   const titles = [
+    `Reference ${secret} and ${savedSecret}`,
     'Authorization: Bearer hidden-header-value',
     'A note {"api_key":"hidden-json-value"}',
     'Download https://example.test/a?token=hidden-url-token',
@@ -147,6 +153,8 @@ test('persisted summaries remove credential-shaped text, media and internal reas
     activeDevelopment: { practices: unknown[] };
   };
   assert.equal(prepared.activeDevelopment.practices.length, titles.length);
+  assert.ok(!JSON.stringify(prepared).includes(savedSecret), 'saved credential persisted in thought_xray');
+  assert.match(JSON.stringify(prepared), /Reference <REDACTED> and <REDACTED>/);
   assert.doesNotMatch(JSON.stringify(prepared), /hidden-|aW1hZ2VidWZmZXI/);
 });
 

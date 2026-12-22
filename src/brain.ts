@@ -1,4 +1,4 @@
-import { credentialNames, environmentCredential, type CredentialReader } from './credentials.js';
+import { environmentCredential, redactionSecrets, type CredentialReader } from './credentials.js';
 import { Agent, type AgentMessage, type AgentTool, type BeforeToolCallResult, type StreamFn } from '@earendil-works/pi-agent-core';
 import { createModelBackend, initialThinkingLevel, modelBudget, modelRoute, modelUse, requiresThoughtSignatures, shouldMergeConsecutiveUsers, withMedia, withToolLoader, type ModelOwner } from './model.js';
 import { createInitialSystemMessage, getCurrentTools, toToolDeclaration, type AssistantMessage, type Model } from '@earendil-works/pi-ai';
@@ -204,7 +204,6 @@ export class PiBrain implements Brain {
   private turns = 0;
   private runId = '';
   private xray?: ThoughtXray;
-  private readonly xraySecrets: string[];
   private observations: EnvironmentEvent[] = [];
   private contextGeneration = -1;
   private runtimeSnapshot?: RuntimeSnapshot;
@@ -244,8 +243,8 @@ export class PiBrain implements Brain {
     private credential: CredentialReader = environmentCredential,
     private owner: ModelOwner = 'main',
     compactionBackend?: { model: Model<any>; stream: StreamFn },
+    private readonly secrets: readonly string[] = redactionSecrets(config, credential),
   ) {
-    this.xraySecrets = owner === 'main' ? credentialNames(config).map(credential).filter((s): s is string => Boolean(s)) : [];
     if (owner === 'main') {
       // The monitor rebuilds from trace synchronously on memory_forgotten. Clear derived
       // summaries in that same transaction, including when an offline CLI does the forget.
@@ -471,7 +470,7 @@ export class PiBrain implements Brain {
   }
   private runtimeContext(thinking = false, memoryView?: { recalled: Recollection[]; development: Memory[]; listed: Memory[] }): RuntimeSnapshot {
     return buildRuntimeSnapshot({
-      config: this.config, store: this.store, recall: this.recall, observations: this.observations,
+      config: this.config, store: this.store, recall: this.recall, observations: this.observations, secrets: this.secrets,
       contextTokens: this.contextTokens, thought: this.thought, broughtToMind: this.broughtToMind,
       ...(thinking ? { pendingRecalls: this.pendingRecalls, shown: this.runtimeSnapshot } : {}),
       ...(memoryView ? { memoryView } : {}),
@@ -567,7 +566,10 @@ export class PiBrain implements Brain {
       let restored = false;
       if (saved) { try { this.restore(saved); restored = true; } catch { this.resetContext(); } }
       if (!restored && this.owner === 'main') {
-        const seeded = buildSeedTurns({ config: this.config, store: this.store, tools: this.tools, model: this.agent.state.model, budget: this.budget(this.agent.state.model).budget });
+        const seeded = buildSeedTurns({
+          config: this.config, store: this.store, tools: this.tools, model: this.agent.state.model,
+          budget: this.budget(this.agent.state.model).budget, secrets: this.secrets,
+        });
         if (seeded.length) this.agent.state.messages = [...this.agent.state.messages, ...seeded];
       }
     }
@@ -602,7 +604,7 @@ export class PiBrain implements Brain {
     this.controller = new AbortController();
     // A thought cites what it had in view, not everything the working context has held since it began (ADR-0017).
     this.thought = { generation, sources: new Set(), triggers: new Set(), lifeOnly: true };
-    if (this.owner === 'main') this.xray = new ThoughtXray(this.store, this.runId, this.xraySecrets);
+    if (this.owner === 'main') this.xray = new ThoughtXray(this.store, this.runId, this.secrets);
     this.display(monitor => monitor.startRun(this.runId, observation));
     let outcome: 'done' | 'error' | 'interrupted' = 'done';
     try {

@@ -1,12 +1,19 @@
-import test from 'node:test';
+import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { AddressInfo } from 'node:net';
 import { fileURLToPath } from 'node:url';
+import { setImmediate } from 'node:timers/promises';
+import { parseHTML } from 'linkedom';
+import { render } from 'preact';
+import { act } from 'preact/test-utils';
 import { loadConfig, resolveDefaultGalleryDirectory } from '../src/config.js';
+import { html } from '../src/webui/public/lib.js';
+import { AppViewModal } from '../src/webui/public/pages/apps.js';
 import { WebUi } from '../src/webui/server.js';
+import { LifeReader } from '../src/webui/reader.js';
 import { AppManager } from '../src/app-manager.js';
 import { AppRegistry } from '../src/app-registry.js';
 import { AppHost } from '../src/app-host.js';
@@ -17,6 +24,7 @@ import { LifeRuntime } from '../src/runtime.js';
 import { Store } from '../src/store.js';
 import { handleControl, serveControl } from '../src/control.js';
 import { createMockQqRegistration, installStaticMockQqApp } from './mock-qq-app.js';
+import { deferred } from './helpers.js';
 
 const token = 'apps-phase5-test-token-0123456789';
 const packagesDir = fileURLToPath(new URL('../packages/', import.meta.url));
@@ -556,6 +564,143 @@ test('GET /api/secrets auto-discovers credentials across built-in and external m
   assert.ok(byName.get('MY_VOICE_TOKEN')?.usedBy.includes('app:voice_main'));
   assert.ok(byName.get('VOICE_TTS_API_KEY')?.usedBy.includes('app:voice_main'));
 }));
+
+function mountView(t: TestContext) {
+  const { window, document } = parseHTML('<html><body><main></main></body></html>');
+  const root = document.querySelector('main')!;
+  const globals = { window, document, addEventListener() {}, removeEventListener() {} };
+  const previous = Object.getOwnPropertyDescriptors(globalThis);
+  Object.assign(globalThis, globals);
+  t.after(() => {
+    render(null, root);
+    for (const key of Object.keys(globals)) {
+      if (previous[key]) Object.defineProperty(globalThis, key, previous[key]!);
+      else Reflect.deleteProperty(globalThis, key);
+    }
+  });
+  return { window, root };
+}
+
+test('resuming thinking and forgetting preserve the selected Local Chat room and unsent draft while clearing private views', async t => {
+  const { window, root } = mountView(t);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const dir = mkdtempSync(join(tmpdir(), 'local-chat-forget-'));
+  const database = join(dir, 'life.sqlite');
+  const store = new Store(database);
+  t.after(() => { store.close(); rmSync(dir, { recursive: true, force: true }); });
+  const reader = new LifeReader(database);
+  const memory = store.writeMemory({ kind: 'fiction', title: 'Private memory', content: 'Memory details', importance: 5, sources: [] }, true);
+  const instance = { instanceId: 'local_main', appId: 'local-chat', accountId: 'desk', name: 'Local Chat',
+    views: [{ id: 'messages', title: 'Messages', layout: 'list' }] };
+  const item = { id: 'photo', roomId: 'lounge', title: 'Private photo',
+    mediaRef: 'local-upload:local_main:12345678-1234-1234-1234-123456789abc.png' };
+  const reads: string[] = [];
+  const delayed = deferred();
+  t.mock.method(globalThis, 'fetch', async (url: string, options: RequestInit) => {
+    if (url === '/api/control') return Response.json(handleControl(store, JSON.parse(String(options.body))));
+    if (url.startsWith('/api/memory/')) return Response.json(reader.memory(memory.id));
+    if (url.endsWith('/local-chat')) return Response.json({ messageId: 'pending', conversation: 'local:desk:private:lounge' });
+    const roomId = new URL(url, 'http://localhost').searchParams.get('roomId')!;
+    reads.push(roomId);
+    const forgotten = !store.memory(memory.id);
+    if (forgotten) await delayed.promise;
+    return Response.json({ data: { roomId, items: roomId === 'lounge' && !forgotten ? [item] : [] } });
+  });
+  const show = async () => {
+    const status = store.settings();
+    const forgetRevision = reader.forgetRevision();
+    const overview = { status, daemon: { running: true }, forgetRevision };
+    const items = forgetRevision.lastForgetTraceId
+      ? [{ type: 'system', id: 'trace:' + forgetRevision.lastForgetTraceId, title: 'memory_forgotten' }]
+      : [{ type: 'system', title: 'thought_xray', text: JSON.stringify({ stage: 'prepared', runId: 'r1', recalled: [memory] }) }];
+    const live = { connected: true, status, items };
+    await act(() => { render(html`<${AppViewModal} instance=${instance} live=${live} overview=${overview} />`, root); });
+    await act(() => setImmediate());
+  };
+  const click = async (selector: string) => act(async () => { root.querySelector<HTMLElement>(selector)!.click(); await setImmediate(); });
+  const draft = () => root.querySelector<HTMLTextAreaElement>('.local-chat-composer textarea')!;
+  const type = (value: string) => act(() => { draft().value = value; draft().dispatchEvent(new window.Event('input')); });
+  const checkDraft = () => {
+    assert.equal(root.querySelector<HTMLInputElement>('.app-view-room-input')?.value, 'lounge');
+    assert.match(root.querySelector('.local-chat-target')!.textContent!, /lounge/);
+    assert.equal(draft().value, 'A draft waiting in the lounge');
+  };
+  await show();
+  handleControl(store, { args: ['pause'] });
+  await show();
+  await click('.local-chat-rooms .kind-pill:nth-child(3)');
+  await type('Already sent');
+  await act(async () => { root.querySelector('form.local-chat-composer')!.dispatchEvent(new window.Event('submit')); await setImmediate(); });
+  await type('A draft waiting in the lounge');
+  const generation = store.settings().generation;
+  assert.match(root.querySelector('.local-chat-status button')!.textContent!, /Resume thinking/);
+  await click('.local-chat-status button');
+  await show();
+  assert.equal(store.settings().paused, false);
+  assert.ok(store.settings().generation > generation);
+  assert.equal(reader.forgetRevision().forgetSeq, 0);
+  assert.equal(reader.forgetRevision().lastForgetTraceId, 0);
+  assert.equal(root.querySelector('.local-chat-status')?.getAttribute('data-reply-kind'), 'received');
+  checkDraft();
+  handleControl(store, { args: ['life', 'on'] });
+  await show();
+  checkDraft();
+  assert.deepEqual(reads, ['main', 'lounge', 'lounge']);
+  await click('.local-chat-xray-toggle');
+  await click('.thought-xray-recall button');
+  await click('.local-chat-image');
+  assert.match(root.textContent!, /Memory details/);
+  assert.ok(root.querySelector('.feed-lightbox img'));
+
+  store.forget(memory.id);
+  await show();
+  assert.deepEqual(reads, ['main', 'lounge', 'lounge', 'lounge']);
+  assert.equal(root.querySelector('.feed-lightbox, .local-chat-image, .mem-prose-box'), null);
+  assert.doesNotMatch(root.textContent!, /Private photo|Private memory|Memory details/);
+  assert.equal(root.querySelector('.local-chat-status')?.getAttribute('data-reply-kind'), 'idle');
+  checkDraft();
+  await act(async () => { delayed.resolve(); await setImmediate(); });
+  checkDraft();
+});
+
+test('a mounted RSS view drops cards and ignores stale reads across live and offline forgets', async t => {
+  const { root } = mountView(t);
+  const instance = { instanceId: 'rss_main', appId: 'rss', name: 'RSS', views: [
+    { id: 'feeds', title: 'Feeds', layout: 'list' }, { id: 'history', title: 'History', layout: 'cards' },
+  ] };
+  const delayed = deferred();
+  let reads = 0;
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    if (url.startsWith('/api/apps/rss_main/view/feeds?')) return Response.json({ data: { items: [] } });
+    assert.match(url, /^\/api\/apps\/rss_main\/view\/history\?/);
+    const items = ++reads === 1 ? [{ title: 'First private article' }] : reads === 2 ? [{ title: 'Second private article' }] : [];
+    if (reads === 2) await delayed.promise;
+    return Response.json({ data: { items, total: items.length } });
+  });
+  const show = async (forgetSeq: number, lastForgetTraceId: number, liveId?: number) => {
+    const live = { connected: Boolean(liveId), items: liveId ? [{ id: 'trace:' + liveId, type: 'system', title: 'memory_forgotten' }] : [] };
+    const overview = { forgetRevision: { dbId: 'rss', forgetSeq, lastForgetTraceId } };
+    await act(() => { render(html`<${AppViewModal} instance=${instance} live=${live} overview=${overview} />`, root); });
+    await act(() => setImmediate());
+  };
+  await show(0, 0);
+  await act(() => { root.querySelector<HTMLElement>('[role="tab"]:last-child')!.click(); });
+  await act(() => setImmediate());
+  assert.match(root.textContent!, /First private article/);
+  await show(0, 0, 9);
+  assert.equal(reads, 2);
+  assert.doesNotMatch(root.textContent!, /private article/);
+  await show(1, 9, 9);
+  assert.equal(reads, 2, 'a poll confirming the live forget must not discard the replacement request');
+  await show(2, 10);
+  assert.equal(reads, 3);
+  assert.equal(root.querySelector('[role="tab"].active')?.textContent, 'History');
+  await act(async () => { delayed.resolve(); await setImmediate(); });
+  assert.doesNotMatch(root.textContent!, /private article/);
+  await show(1, 9, 9);
+  await show(2, 10, 10);
+  assert.equal(reads, 3, 'late updates and the same live trace must not invalidate the new view');
+});
 
 test('AppsPage, ConfigPage, and ModelsPage render cleanly in both English and Chinese against live WebUI APIs', () => withAppsPage(async ({ call, dir, port }) => {
   installExternalPackage(dir, 'bilibili', true);

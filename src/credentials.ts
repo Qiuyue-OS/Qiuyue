@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { replaceFileAtomic, setPrivateMode } from './platform-io.js';
+import { CREDENTIAL_ENV_PATTERN } from './app-manifest.js';
 import {
   AppRegistry,
   type AppCredentialReference,
@@ -26,7 +27,7 @@ export const coreCredentialFields = [
 ] as const;
 
 export function checkCredentialName(name: string) {
-  if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) {
+  if (!CREDENTIAL_ENV_PATTERN.test(name)) {
     throw new Error('A credential name must use environment variable name syntax.');
   }
 }
@@ -121,6 +122,17 @@ export class Credentials {
         return undefined;
     }
   };
+
+  /** For in-process redaction only. Environment overrides (even empty ones)
+   * do not remove saved values from older records or pasted text. */
+  valuesForRedaction(names: Iterable<string>) {
+    const values = new Set(Object.values(this.#saved.credentials).filter((value): value is string => Boolean(value)));
+    for (const name of new Set([...names, ...Object.keys(this.#saved.credentials)])) {
+      const value = this.get(name);
+      if (value) values.add(value);
+    }
+    return values;
+  }
 
   list(names: string[] = []) {
     const all = new Set([...names, ...Object.keys(this.#saved.credentials)]);
@@ -226,4 +238,28 @@ export function credentialNames(config: CredentialConfigShape, registry?: AppReg
     .filter((name): name is string => typeof name === 'string' && name.length > 0);
   const appRefs = appCredentialReferences(config, registry).map(item => item.name);
   return [...new Set([...core, ...roles, ...appRefs])];
+}
+
+/** An unavailable App may no longer have a manifest, but its receipts can still be read. */
+export function explicitAppCredentialNames(apps: unknown): string[] {
+  const names = new Set<string>();
+  function collect(value: unknown) {
+    if (!value || typeof value !== 'object') return;
+    for (const [field, item] of Object.entries(value)) {
+      if (field.endsWith('Env') && typeof item === 'string' && CREDENTIAL_ENV_PATTERN.test(item.trim())) names.add(item.trim());
+      else if (typeof item === 'object') collect(item);
+    }
+  }
+  collect(apps);
+  return [...names];
+}
+
+/** In-process filters only. Authentication must keep using the effective credential reader. */
+export function redactionSecrets(config: CredentialConfigShape | undefined, credentials: Credentials | CredentialReader, extra: readonly string[] = []) {
+  const names = config ? [...credentialNames(config), ...explicitAppCredentialNames(config.apps)] : [];
+  const values = typeof credentials === 'function'
+    ? new Set(names.map(credentials).filter((value): value is string => Boolean(value)))
+    : credentials.valuesForRedaction(names);
+  for (const value of extra) if (value) values.add(value);
+  return [...values].sort((a, b) => b.length - a.length);
 }

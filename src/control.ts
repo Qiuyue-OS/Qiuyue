@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, unlinkSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { controlEndpoint, isNamedPipe, sameConfigPath, setPrivateMode } from './platform-io.js';
 import { Store } from './store.js';
-import { credentialNames, Credentials } from './credentials.js';
+import { Credentials, redactionSecrets } from './credentials.js';
 import { canonicalLinkPair, normalizePersonRef } from './store/person-links.js';
 import type { Config } from './config.js';
 import { inspectOfflineTasks, type KernelAppJobSummary, type KernelTaskTarget, type LifeRuntime } from './runtime.js';
@@ -48,9 +48,7 @@ function parseBackupArgs(args: string[]): { out?: string; keep?: number } {
 }
 
 export function actionSecrets(config?: Config, credentials = config && new Credentials({ file: config.credentialsFile })) {
-  if (!credentials) return [];
-  return credentials.list(config ? credentialNames(config) : [])
-    .map(item => credentials.get(item.name)).filter((secret): secret is string => Boolean(secret));
+  return credentials ? redactionSecrets(config, credentials) : [];
 }
 
 export function actionPage(limit = '20', offset = '0') {

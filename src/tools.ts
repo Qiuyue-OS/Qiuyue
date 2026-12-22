@@ -4,6 +4,7 @@ import { conversationPolicyMode, type Config } from './config.js';
 import { Store, entryTitle } from './store.js';
 import type { EnvironmentEvent } from './domain.js';
 import { actionSummary } from './runtime-context.js';
+import { redactActionPayload, redactActionText } from './store/conversations.js';
 import { ChatRecord } from './record.js';
 import type { SemanticRecall } from './recall.js';
 import { AppHost, type PluginTool } from './app-host.js';
@@ -49,7 +50,7 @@ export function forReview(tools: ToolSet): ToolSet {
   return tools.only(tool => reviewTools.has(tool.name) || tools.plugins.reviewAllowed(tool.name), 'review');
 }
 
-export function createTools(config: Config, store: Store, context: () => ThoughtContext, recall?: SemanticRecall, plugins: AppHost = new AppHost([])): ToolSet {
+export function createTools(config: Config, store: Store, context: () => ThoughtContext, recall?: SemanticRecall, plugins: AppHost = new AppHost([]), secrets: readonly string[] = []): ToolSet {
   /** What bounds her own writes; operator corrections pass none. */
   const limits = { ...config.development, experienceChars: config.memory.experienceChars };
   const runtime = new ToolRuntime(config, store, context, plugins);
@@ -95,10 +96,17 @@ export function createTools(config: Config, store: Store, context: () => Thought
     tool('inspect_actions', 'View recent action outcomes; specify an id to read the full record in chunks.', Type.Object({ id: Type.Optional(string('Action ID', 100)), offset: Type.Optional(Type.Integer({ minimum: 0 })) }), args => {
       if (args.id) {
         const action = store.actionById(args.id); if (!action) throw new Error('Action does not exist.');
-        const text = JSON.stringify(action); const offset = args.offset ?? 0;
+        const safeAction = {
+          ...action,
+          key: redactActionText(action.key, secrets),
+          args: redactActionPayload(action.args, secrets),
+          result: redactActionPayload(action.result, secrets),
+          ...(action.conversation ? { conversation: redactActionText(action.conversation, secrets) } : {}),
+        };
+        const text = JSON.stringify(safeAction); const offset = args.offset ?? 0;
         return { id: action.id, text: text.slice(offset, offset + 8000), nextOffset: offset + 8000 < text.length ? offset + 8000 : null };
       }
-      return store.actions().map(action => actionSummary(action, 500));
+      return store.actions().map(action => actionSummary(action, 500, secrets));
     }),
     tool('read_context', 'Read original working exchanges from before compaction or pruning in chunks.', Type.Object({ id: string('Working record ID starting with ctx:', 100), offset: Type.Optional(Type.Integer({ minimum: 0 })) }), args => {
       const record = store.contextRecord(args.id); if (!record) throw new Error('The working record does not exist, has expired, or has been deleted.');

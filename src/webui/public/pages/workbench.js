@@ -4,6 +4,7 @@ import {
 import { Icon } from '../icons.js';
 import { MemoryDetailModal, memoryKindLabel } from '../memory-modals.js';
 import { ReplayCaptureModal } from '../replay-capture.js';
+import { useForgetRevision } from './chronicle.js';
 
 const categoryTone = cat => ({
   safety: 'bad',
@@ -825,7 +826,8 @@ function HealthDiagnostics({ daemonRunning }) {
   </div>`;
 }
 
-export function WorkbenchPage({ overview, subtab }) {
+export function WorkbenchPage({ overview, live, subtab }) {
+  const revision = useForgetRevision(overview, live);
   const [tab, setTab] = useState(subtab || 'health');
   useEffect(() => { if (subtab && ['health', 'eval', 'replay'].includes(subtab)) setTab(subtab); }, [subtab]);
 
@@ -837,7 +839,7 @@ export function WorkbenchPage({ overview, subtab }) {
       ['eval', t('Behavioral eval & history', '行为评测与对比')],
       ['replay', t('Replay drafts & export', '回放样本与导出')],
     ]} />
-    ${tab === 'health' ? html`<${HealthDiagnostics} daemonRunning=${Boolean(overview?.daemon?.running)} />` : null}
+    ${tab === 'health' ? html`<${HealthDiagnostics} key=${revision} daemonRunning=${Boolean(overview?.daemon?.running)} />` : null}
     ${tab === 'eval' ? html`<${EvalWorkbench} />` : null}
     ${tab === 'replay' ? html`<${ReplayWorkbench} />` : null}
   `;

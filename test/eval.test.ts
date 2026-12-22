@@ -8,6 +8,7 @@ import { createServer } from 'node:http';
 import { once } from 'node:events';
 import type { AddressInfo } from 'node:net';
 import { runCli } from '../src/cli.js';
+import { Credentials, redactionSecrets } from '../src/credentials.js';
 import {
   createModels,
   fauxAssistantMessage as answer,
@@ -728,21 +729,26 @@ test('eval isolates the operator persona, policies, compaction backend and exter
   assert.equal(cfg.policies.conversations['*']!.mode, 'observe-only');
 });
 
-test('JSON report removes configured secrets, provider diagnostics, paths and credential-shaped data from all text fields', async () => {
+test('JSON report removes configured secrets, provider diagnostics, paths and credential-shaped data from all text fields', async t => {
   const cfg = evalCfg();
+  const dir = mkdtempSync(join(tmpdir(), 'eval-credentials-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  cfg.credentialsFile = join(dir, 'credentials.json');
+  writeFileSync(cfg.credentialsFile, JSON.stringify({ version: 1, credentials: { TEST_KEY: 'opaque-stored-fixture' }, changes: [] }));
+  const credentials = new Credentials({ file: cfg.credentialsFile }, { TEST_KEY: 'opaque-key-fixture', WEBUI_TOKEN: 'opaque-web-fixture' });
   cfg.model = { ...cfg.model, headers: { 'x-gateway-auth': 'opaque-header-fixture' } };
-  const { backend } = fauxBackend(() => answer(say('opaque-key-fixture')));
+  const { backend } = fauxBackend(() => answer(say('opaque-stored-fixture')));
   backend.model.id = 'example/opaque-key-fixture';
   const report = await evalModel({
     config: cfg, backend,
-    credential: name => name === 'TEST_KEY' ? 'opaque-key-fixture' : name === 'WEBUI_TOKEN' ? 'opaque-web-fixture' : undefined,
+    credential: credentials.get, redactionSecrets: redactionSecrets(cfg, credentials),
     cases: [
       {
         id: 'sk-fake-fixture-only', category: 'custom', description: 'opaque-header-fixture',
         events: [{ text: 'Hello' }],
         evaluate: () => ({
           passed: false, failure: 'Authorization: Bearer never-print-this',
-          notes: ['opaque-web-fixture', '/home/private-user/credentials.json', 'C:\\Users\\hidden\\config.json', 'api_key=test-pattern-only'],
+          notes: ['opaque-web-fixture', 'old opaque-stored-fixture', '/home/private-user/credentials.json', 'C:\\Users\\hidden\\config.json', 'api_key=test-pattern-only'],
         }),
       },
       {
@@ -754,7 +760,7 @@ test('JSON report removes configured secrets, provider diagnostics, paths and cr
     ],
   });
   assert.equal(report.failed, 2);
-  assert.match(report.results[0]!.replies[0]!, /redacted/i);
+  assert.ok(report.results[0]!.replies[0] === '[redacted]', 'file credential reached the reply');
   assert.doesNotMatch(JSON.stringify(report), /opaque-|sk-fake|never-print|private-user|hidden|test-pattern-only|Unstructured provider/);
 });
 
@@ -828,9 +834,13 @@ test('CLI exports JSON and Markdown against a local model endpoint, with a summa
   const root = mkdtempSync(join(tmpdir(), 'social-benchmark-'));
   const oldMask = process.umask();
   const oldExit = process.exitCode;
+  const previous = process.env;
+  process.env = { ...previous, BENCHMARK_CLI_TEST_KEY: 'active-eval-key' };
+  let authorized = false;
   let requests = 0;
   const server = createServer((request, response) => {
     request.resume();
+    authorized = request.headers.authorization === 'Bearer active-eval-key';
     requests++;
     const chunk = {
       id: 'eval-local', object: 'chat.completion.chunk', created: 1, model: 'eval-model',
@@ -841,6 +851,7 @@ test('CLI exports JSON and Markdown against a local model endpoint, with a summa
     response.end(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`);
   });
   t.after(async () => {
+    process.env = previous;
     process.exitCode = oldExit;
     process.umask(oldMask);
     server.closeAllConnections();
@@ -851,7 +862,7 @@ test('CLI exports JSON and Markdown against a local model endpoint, with a summa
   await once(server, 'listening');
   const configPath = join(root, 'config.json');
   const port = (server.address() as AddressInfo).port;
-  const model = { ...evalTestModel, apiKeyEnv: 'BENCHMARK_CLI_TEST_KEY', baseUrl: `http://127.0.0.1:${port}/v1`, maxRetries: 0 };
+  const model = { ...evalTestModel, id: 'model-local-fixture-key', apiKeyEnv: 'BENCHMARK_CLI_TEST_KEY', baseUrl: `http://127.0.0.1:${port}/v1`, maxRetries: 0 };
   writeFileSync(join(root, 'persona.md'), 'private-persona-fixture');
   writeFileSync(join(root, 'credentials.json'), JSON.stringify({ version: 1, credentials: { BENCHMARK_CLI_TEST_KEY: 'local-fixture-key' }, changes: [] }));
   const cli = async (...args: string[]) => {
@@ -869,6 +880,8 @@ test('CLI exports JSON and Markdown against a local model endpoint, with a summa
 
   const selected = ['models', 'eval', '--case', 'silence_technical_chatter'];
   const json = JSON.parse(await cli(...selected));
+  assert.ok(authorized, 'model authentication still uses the environment override');
+  assert.ok(json.id === '[redacted]', 'file credential reached the CLI report');
   assert.equal(json.role, 'main');
   assert.equal(json.runs, 1);
   assert.equal(json.passed, 1);

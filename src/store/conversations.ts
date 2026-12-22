@@ -48,33 +48,65 @@ export function validateActionResolution(input: ActionResolutionInput) {
 
 // Receipts can predate an App's credential filters. Redact structured fields,
 // serialized payloads, authorization headers and configured values on inspection.
-const sensitiveField = /token|api[_-]?key|authorization|passw(?:or)?d|secret|cookie|credential|private[_-]?key|session[_-]?key|^(?:key|ticket|skey|pskey|bkn)$/i;
-function redactText(text: string, secrets: readonly string[]) {
+const sensitiveField = /token|api[_-]?key|authorization|passw(?:or)?d|secret|cookie|credential|private[_-]?key|session[_-]?key|^(?:key|ticket|skey|pskey|bkn|(?:proxy|www)-authenticate)$/i;
+const sensitiveHeaderName = /^(?:(?:set-)?cookie|(?:proxy-)?authorization|(?:x-)?api-key|x-(?:auth|access|session)-token|(?:proxy|www)-authenticate)$/i;
+
+// In valid JSON every colon outside a string introduces one object member.
+// JSON.parse drops earlier duplicate members, which may contain credentials.
+function jsonMemberCount(text: string) {
+  let count = 0, quoted = false;
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] === '\\') i++;
+    else if (text[i] === '"') quoted = !quoted;
+    else if (!quoted && text[i] === ':') count++;
+  }
+  return count;
+}
+
+export function redactActionText(text: string, secrets: readonly string[], depth = 0): string {
+  if (/^\s*[\[{]/.test(text)) {
+    // The entire serialized value may itself be a configured credential.
+    if (secrets.includes(text.trim())) return '[redacted]';
+    try {
+      const parsed = JSON.parse(text);
+      const clean = json(redactActionPayload(parsed, secrets, depth + 1));
+      if (clean === text || clean !== json(parsed)) return clean;
+      // Preserve whitespace and escapes only if parsing kept every member.
+      return jsonMemberCount(text) === jsonMemberCount(clean) ? text : clean;
+    } catch (error) {
+      // Plain text can start with a bracket. Never fall back to the original
+      // payload if a valid but deeply nested receipt failed to serialize.
+      if (!(error instanceof SyntaxError)) return '[redacted]';
+    }
+  }
   // Header values can contain several credentials separated by spaces, commas or semicolons.
-  text = text.replace(/(\b(?:(?:set-)?cookie|(?:proxy-)?authorization)["']?[ \t]*[:=][ \t]*)[^\r\n]+/gi, '$1[redacted]');
+  text = text.replace(/(\b(?:(?:set-)?cookie|(?:proxy-)?authorization|(?:proxy|www)-authenticate)["']?[ \t]*[:=][ \t]*)[^\r\n]+/gi, '$1[redacted]');
   for (const value of secrets) if (value) text = text.replaceAll(value, '[redacted]');
   return text
-    .replace(/\b(?:Bearer|Basic)\s+[^\s"',;]+/gi, '[redacted]')
+    .replace(/\b(?:Bearer|Basic|Digest)\s+[^\r\n]+/gi, '[redacted]')
     .replace(/(\b(?:[\w-]*token|api[_-]?key|password|secret)["']?\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s,;&]+)/gi, '$1[redacted]')
     .replace(/(:\/\/)[^/\s@]+@/g, '$1[redacted]@');
 }
-function redactPayload(value: unknown, secrets: readonly string[], depth = 0): unknown {
+export function redactActionPayload(value: unknown, secrets: readonly string[], depth = 0): unknown {
   if (depth > 32) return '[redacted]';
-  if (typeof value === 'string') {
-    if (/^\s*[\[{]/.test(value)) {
-      try {
-        const parsed = JSON.parse(value);
-        const clean = json(redactPayload(parsed, secrets, depth + 1));
-        // Preserve an untouched receipt byte-for-byte, including whitespace and escapes.
-        return clean === json(parsed) ? value : clean;
-      } catch { /* plain text */ }
-    }
-    return redactText(value, secrets);
+  if (typeof value === 'string') return redactActionText(value, secrets, depth);
+  if (Array.isArray(value)) {
+    // Fetch tuples can have structured values. Node rawHeaders alternate names
+    // and strings. In other lists only trust an explicit HTTP header name.
+    const pairs = value.length === 2 || (value.length % 2 === 0 && value.every(item => typeof item === 'string'));
+    return value.map((item, i) => {
+      const name = value[i - 1];
+      if (typeof name === 'string' && (sensitiveHeaderName.test(name) || (pairs && i % 2 === 1 && sensitiveField.test(name)))) return '[redacted]';
+      return redactActionPayload(item, secrets, depth + 1);
+    });
   }
-  if (Array.isArray(value)) return value.map(item => redactPayload(item, secrets, depth + 1));
   if (!value || typeof value !== 'object') return value;
-  return Object.fromEntries(Object.entries(value).map(([key, item]) =>
-    [redactText(key, secrets), sensitiveField.test(key) ? '[redacted]' : redactPayload(item, secrets, depth + 1)]));
+  const header = value as Record<string, unknown>;
+  const sensitive = [header.name, header.key].some(name => typeof name === 'string' && sensitiveField.test(name));
+  return Object.fromEntries(Object.entries(value).map(([key, item]) => {
+    const hide = sensitiveField.test(key) || (sensitive && (key === 'value' || key === 'val'));
+    return [redactActionText(key, secrets, depth), hide ? '[redacted]' : redactActionPayload(item, secrets, depth + 1)];
+  }));
 }
 
 export function actionPageBounds(limit = 20, offset = 0) {
@@ -97,13 +129,13 @@ export function readUnknownActions(db: DatabaseSync, query: UnknownActionQuery =
     .all(...params, limit, offset).map(row => {
       const result = row.result ? parse<{ message?: unknown; reason?: unknown; error?: unknown } | null>(row.result) : null;
       const message = result?.message ?? result?.reason ?? result?.error;
-      const resultSummary = typeof message === 'string' ? redactText(message, secrets).slice(0, 240) : 'Outcome unconfirmed';
+      const resultSummary = typeof message === 'string' ? redactActionText(message, secrets).slice(0, 240) : 'Outcome unconfirmed';
       const chat = row.conversation ? String(row.conversation) : undefined;
       const name = chat && readConversationName(db, chat);
       return {
         id: String(row.id), kind: String(row.kind), status: 'unknown' as const, createdAt: Number(row.created_at), resultSummary,
-        ...(chat ? { conversation: redactText(chat, secrets) } : {}),
-        ...(name ? { conversationName: redactText(name, secrets) } : {}),
+        ...(chat ? { conversation: redactActionText(chat, secrets) } : {}),
+        ...(name ? { conversationName: redactActionText(name, secrets) } : {}),
       };
     });
   return { items, total, limit, offset };
@@ -117,14 +149,14 @@ export function readActionDetail(db: DatabaseSync, actionId: string, secrets: re
   const hasAudit = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='action_resolutions'").get();
   const resolutions = hasAudit ? db.prepare('SELECT * FROM action_resolutions WHERE action_id=? ORDER BY resolved_at,rowid').all(actionId).map(row => ({
     id: String(row.id), actionId, beforeStatus: String(row.before_status), afterStatus: String(row.after_status),
-    reasonCode: String(row.reason_code), resolvedAt: Number(row.resolved_at), operator: redactText(String(row.operator), secrets),
-    evidence: redactText(String(row.evidence), secrets),
+    reasonCode: String(row.reason_code), resolvedAt: Number(row.resolved_at), operator: redactActionText(String(row.operator), secrets),
+    evidence: redactActionText(String(row.evidence), secrets),
   })) : [];
   const { key: _key, ...visible } = action;
   return {
     action: {
-      ...visible, args: redactPayload(action.args, secrets), result: redactPayload(action.result, secrets),
-      ...(action.conversation ? { conversation: redactText(action.conversation, secrets) } : {}),
+      ...visible, args: redactActionPayload(action.args, secrets), result: redactActionPayload(action.result, secrets),
+      ...(action.conversation ? { conversation: redactActionText(action.conversation, secrets) } : {}),
     },
     triggerEventIds, resolutions,
   };
@@ -280,12 +312,12 @@ export class ConversationStore {
       const row = this.db.prepare("SELECT result FROM actions WHERE id=? AND status='unknown'").get(actionId);
       const receipt = row?.result ? parse<unknown>(row.result) : null;
       const redacted = receipt && typeof receipt === 'object' && 'redacted' in receipt && receipt.redacted === true;
-      const resolution = { id: makeId('resolution'), afterStatus: status, reasonCode, resolvedAt: Date.now(), operator: redactText(operator, secrets) };
-      const result = redacted ? { redacted: true } : { originalResult: redactPayload(receipt, secrets), resolution };
+      const resolution = { id: makeId('resolution'), afterStatus: status, reasonCode, resolvedAt: Date.now(), operator: redactActionText(operator, secrets) };
+      const result = redacted ? { redacted: true } : { originalResult: redactActionPayload(receipt, secrets), resolution };
       const updated = this.db.prepare("UPDATE actions SET status=?,result=? WHERE id=? AND status='unknown'").run(status, json(result), actionId);
       if (updated.changes !== 1) throw new Error(actionResolutionConflict);
       this.db.prepare("INSERT INTO action_resolutions(id,action_id,before_status,after_status,reason_code,evidence,operator,resolved_at) VALUES (?,?,'unknown',?,?,?,?,?)")
-        .run(resolution.id, actionId, status, reasonCode, redacted ? '[redacted]' : redactText(evidence, secrets), resolution.operator, resolution.resolvedAt);
+        .run(resolution.id, actionId, status, reasonCode, redacted ? '[redacted]' : redactActionText(evidence, secrets), resolution.operator, resolution.resolvedAt);
       this.host.log('action_resolved', { actionId, beforeStatus: 'unknown', afterStatus: status, reasonCode, operator: resolution.operator });
       const action = this.actionById(actionId)!;
       this.host.notify({ kind: 'action', action });

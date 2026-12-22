@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -7,16 +8,21 @@ import type { AddressInfo } from 'node:net';
 import { createServer, request } from 'node:http';
 import { once } from 'node:events';
 import { setImmediate } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
 import { parseHTML } from 'linkedom';
 import { render } from 'preact';
 import { act } from 'preact/test-utils';
 import { fauxAssistantMessage } from '@earendil-works/pi-ai';
 import { loadConfig, resolveDefaultGalleryDirectory, resolveDrawingsDirectory } from '../src/config.js';
+import { runCli } from '../src/cli.js';
+import { createBackup, restoreBackup } from '../src/backup.js';
 import { builtinSystemPrompt, systemInstructions } from '../src/prompts.js';
 import { WebUi } from '../src/webui/server.js';
 import { Credentials, credentialPaths, credentialNames } from '../src/credentials.js';
 import { inspectConfig } from '../src/webui/inspect.js';
 import { ServiceJobs, LiveMirror, type LivePacket } from '../src/webui/daemon.js';
+import { html } from '../src/webui/public/lib.js';
+import { WorkbenchPage } from '../src/webui/public/pages/workbench.js';
 import { LifeReader as LifeReaderClass, type LifeReader } from '../src/webui/reader.js';
 import { AppManager } from '../src/app-manager.js';
 import { AppRegistry } from '../src/app-registry.js';
@@ -29,7 +35,7 @@ import { LifeRuntime } from '../src/runtime.js';
 import { Store } from '../src/store.js';
 import { handleControl, requestControl, serveControl } from '../src/control.js';
 import { Monitor } from '../src/monitor.js';
-import { event, fixture } from './helpers.js';
+import { deferred, event, fixture } from './helpers.js';
 import { installStaticPackageApp } from './packaged-apps.js';
 
 const token = 'test-token-0123456789';
@@ -192,6 +198,141 @@ test('the open Local Chat X-Ray clears cards and memory details on daemon and SS
     assert.doesNotMatch(root.textContent!, /Private title|Private detail|Late title/);
     assert.equal(draft().value, 'Draft to keep');
   }
+});
+
+test('overview distinguishes a restored database from ordinary writes and counts only committed forgets', () => page(async (call, dir) => {
+  const configPath = join(dir, 'config.json');
+  const config = loadConfig(configPath);
+  const revision = async () => {
+    const result = await call('/api/overview');
+    assert.equal(result.status, 200);
+    return result.body.forgetRevision;
+  };
+  const store = new Store(config.database);
+  let backup: string, target: string;
+  const initial = await revision();
+  try {
+    assert.match(initial.dbId, /^[a-f0-9]{16}$/);
+    assert.deepEqual(initial, { dbId: initial.dbId, forgetSeq: 0, lastForgetTraceId: 0 });
+    assert.equal(store.setting('forgetSeq'), 0);
+    store.db.exec("DELETE FROM settings WHERE key='forgetSeq'"); // Simulate an older snapshot.
+    target = event(store, 'snapshot target').id;
+    backup = createBackup(configPath, config, join(dir, 'snapshots'), undefined, store).backupDir;
+    for (const args of [['pause'], ['resume'], ['life', 'on']]) handleControl(store, { args });
+    assert.ok(store.settings().generation >= 3);
+    assert.deepEqual(await revision(), initial);
+    store.db.exec(`CREATE TEMP TRIGGER reject_forget BEFORE INSERT ON trace WHEN NEW.kind='memory_forgotten'
+      BEGIN SELECT RAISE(ABORT, 'cannot log forget'); END`);
+    assert.throws(() => store.forget(target), /cannot log forget/);
+    assert.deepEqual(await revision(), initial);
+    assert.ok(store.event(target));
+    store.db.exec('DROP TRIGGER reject_forget');
+    for (let i = 0; i < 4; i++) store.forget(event(store, 'temporary ' + i).id);
+    const advanced = await revision();
+    assert.equal(advanced.dbId, initial.dbId);
+    assert.equal(advanced.forgetSeq, 4);
+    assert.ok(advanced.lastForgetTraceId >= 4);
+    store.retain(1, Date.now() + 2 * 86_400_000);
+    assert.deepEqual(await revision(), { ...advanced, lastForgetTraceId: 0 });
+  } finally { store.close(); }
+  restoreBackup(backup, configPath);
+  const restored = await revision();
+  assert.match(restored.dbId, /^[a-f0-9]{16}$/);
+  assert.notEqual(restored.dbId, initial.dbId);
+  assert.deepEqual(restored, { dbId: restored.dbId, forgetSeq: 0, lastForgetTraceId: 0 });
+  await requestControl(config, { args: ['memory', 'forget', target], yes: true }, configPath);
+  const next = await revision();
+  assert.equal(next.dbId, restored.dbId);
+  assert.equal(next.forgetSeq, 1);
+  assert.ok(next.lastForgetTraceId > 0);
+}));
+
+test('a mounted workbench drops action lists, open receipts and pending reads on offline and live forgets', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'webui-workbench-'));
+  const database = join(dir, 'life.sqlite');
+  const store = new Store(database);
+  const reader = new LifeReaderClass(database);
+  const source = event(store);
+  const { action } = store.beginAction('old', 'send', { text: 'Private argument' }, [source.id]);
+  store.finishAction(action.id, 'unknown', { message: 'Private receipt' });
+  const later = event(store, 'Another source');
+  const pending = store.beginAction('later', 'send', { text: 'Later argument' }, [later.id]).action;
+  store.finishAction(pending.id, 'unknown', { message: 'Later receipt' });
+  const { window, document } = parseHTML('<html><body><main></main></body></html>');
+  const root = document.querySelector('main')!;
+  const globals = { window, document, addEventListener() {}, removeEventListener() {} };
+  const previous = Object.getOwnPropertyDescriptors(globalThis);
+  Object.assign(globalThis, globals);
+  t.after(() => {
+    render(null, root);
+    for (const key of Object.keys(globals)) {
+      if (previous[key]) Object.defineProperty(globalThis, key, previous[key]!);
+      else Reflect.deleteProperty(globalThis, key);
+    }
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const delayedHealth = deferred(), delayedDetail = deferred();
+  const reads = { health: 0, detail: 0 };
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    if (url === '/api/health') {
+      const report = reader.health();
+      if (++reads.health === 2) await delayedHealth.promise;
+      return Response.json(report);
+    }
+    if (url === '/api/tasks') return Response.json({});
+    const id = decodeURIComponent(url.slice('/api/actions/'.length));
+    reads.detail++;
+    const detail = reader.actionDetail(id);
+    if (id === pending.id) await delayedDetail.promise;
+    return Response.json(detail);
+  });
+  const show = async (forgetRevision = reader.forgetRevision(), liveId?: number) => {
+    const overview = { daemon: { running: Boolean(liveId) }, status: null, forgetRevision };
+    const live = { connected: Boolean(liveId), items: liveId ? [{ id: 'trace:' + liveId, type: 'system', title: 'memory_forgotten' }] : [] };
+    await act(() => { render(html`<${WorkbenchPage} overview=${overview} live=${live} subtab="health" />`, root); });
+    await act(() => setImmediate());
+  };
+  const open = async (id: string) => {
+    await act(() => { [...root.querySelectorAll('button')].find(button => button.textContent === id)!.click(); });
+    await act(() => setImmediate());
+  };
+  await show();
+  await open(action.id);
+  assert.match(root.querySelector('[role="dialog"]')!.textContent!, /Private argument/);
+  assert.match(root.textContent!, /Private receipt/);
+  await act(() => { [...root.querySelectorAll('button')].find(button => button.textContent === 'Re-check')!.click(); });
+  assert.equal(reads.health, 2);
+  store.forget(source.id);
+  assert.doesNotMatch(JSON.stringify(reader.actionDetail(action.id)), /Private argument|Private receipt/);
+  const first = reader.forgetRevision();
+  await show(first);
+  assert.doesNotMatch(root.textContent!, /Private argument|Private receipt/);
+  assert.equal(reads.health, 3);
+  assert.equal(root.querySelector('[role="dialog"]'), null);
+  assert.match(root.textContent!, /Later receipt/);
+  await open(pending.id);
+  assert.equal(reads.detail, 2);
+  store.forget(later.id);
+  const second = reader.forgetRevision();
+  await show(first, second.lastForgetTraceId);
+  assert.equal(reads.health, 4);
+  assert.equal(root.querySelector('[role="dialog"]'), null);
+  await open(action.id);
+  assert.match(root.querySelector('[role="dialog"]')!.textContent!, /redacted/);
+  await show(second);
+  assert.equal(reads.health, 4, 'polling the same live forget must not close a new inspector');
+  assert.ok(root.querySelector('[role="dialog"]'));
+  store.forget(event(store, 'pruned before polling').id);
+  store.retain(1, Date.now() + 2 * 86_400_000);
+  assert.equal(reader.forgetRevision().lastForgetTraceId, 0);
+  await show();
+  assert.equal(reads.health, 5, 'a forget still invalidates the view after its trace was pruned');
+  assert.equal(root.querySelector('[role="dialog"]'), null);
+  await show(second);
+  assert.equal(reads.health, 5, 'a late poll must not move the same database backwards');
+  await act(async () => { delayedHealth.resolve(); delayedDetail.resolve(); await setImmediate(); });
+  assert.doesNotMatch(root.textContent!, /(?:Private|Later) (?:argument|receipt)/);
 });
 
 test('optional app forms and credentials come from manifests even offline, without importing user code', () => page(async (call, dir) => {
@@ -445,6 +586,62 @@ test('credentials are masked, stored separately, version-checked, and cannot be 
   assert.equal(version.status, 404);
   assert.ok(!JSON.stringify(version.body).includes('secret-from-old-version'));
 }));
+
+test('WebUI removes its temporary token and both credential sources before forwarding resolution evidence', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'webui-resolution-'));
+  const configPath = join(dir, 'config.json');
+  const raw = JSON.parse(readFileSync(new URL('../config.example.json', import.meta.url), 'utf8'));
+  writeFileSync(join(dir, raw.personaFile), 'Test persona');
+  writeFileSync(configPath, JSON.stringify(raw));
+  const config = loadConfig(configPath);
+  writeFileSync(config.credentialsFile, JSON.stringify({ version: 1, credentials: { MODEL_API_KEY: 'savedValue814' }, changes: [] }));
+  const store = new Store(config.database);
+  const { action } = store.beginAction('verify', 'send', { text: 'hello' }, []);
+  store.finishAction(action.id, 'unknown', { message: 'Connection lost' });
+  const forwarded: string[] = [];
+  const control = await serveControl(config.socket, request => {
+    if (request.args[1] === 'resolve') forwarded.push(JSON.stringify(request));
+    return handleControl(store, request, undefined, undefined, { config, configPath });
+  });
+  const child = spawn(process.execPath, ['--import', 'tsx', fileURLToPath(new URL('../src/cli.ts', import.meta.url)),
+    'webui', '--config', configPath, '--host', '127.0.0.1', '--port', '0'], {
+    env: { ...process.env, WEBUI_TOKEN: undefined, QIUYUE_WEBUI_READY_JSON: undefined, MODEL_API_KEY: 'externalValue947' },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  t.after(async () => {
+    if (child.exitCode === null && child.signalCode === null) {
+      const exited = once(child, 'exit');
+      child.kill();
+      await exited;
+    }
+    control.closeClients();
+    await new Promise<void>(resolve => control.close(() => resolve()));
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  let output = '';
+  child.stdout.setEncoding('utf8').on('data', chunk => { output += chunk; });
+  await t.waitFor(() => assert.ok(/access token: [\w-]{32}/.test(output)), { timeout: 15000 });
+  const session = output.match(/access token: ([\w-]+)/)![1]!;
+  const url = output.match(/http:\/\/127\.0\.0\.1:\d+/)![0] + '/api/actions/' + encodeURIComponent(action.id);
+  const headers = { Authorization: 'Bearer ' + session, 'Content-Type': 'application/json' };
+  const evidence = `Verified R-9 ${session} savedValue814 externalValue947\nCookie: a=one; b=two`;
+  const response = await fetch(url + '/resolve', { method: 'POST', headers,
+    body: JSON.stringify({ status: 'success', reasonCode: 'confirmed_remote_effect', evidence }) });
+  assert.equal(response.status, 200);
+  const row = store.db.prepare('SELECT evidence FROM action_resolutions WHERE action_id=?').get(action.id)!;
+  const detail = await (await fetch(url, { headers })).json() as { resolutions: { evidence: string }[] };
+  let cli = '';
+  await runCli(['--config', configPath, 'actions', 'show', action.id], { log: text => { cli = text; } });
+  assert.equal(forwarded.length, 1);
+  for (const value of [forwarded[0]!, String(row.evidence), JSON.stringify(detail), cli]) {
+    assert.ok(!value.includes(session), 'the temporary WebUI token must stay out of the control request and audit');
+    assert.doesNotMatch(value, /savedValue814|externalValue947/);
+  }
+  assert.equal(row.evidence, 'Verified R-9 <REDACTED> <REDACTED> <REDACTED>\nCookie: [redacted]');
+  assert.equal(detail.resolutions[0]!.evidence, row.evidence);
+  assert.equal(JSON.parse(cli).resolutions[0].evidence, row.evidence);
+});
 
 test('external credentials are read-only and take the same priority in the page and runtime', async () => {
   const name = 'QIUYUE_WEBUI_EXTERNAL_KEY'; const old = process.env[name];
@@ -895,8 +1092,11 @@ test('app catalog API serves installed app catalogs via unified /api/apps route 
   assert.equal(unknown.status, 404);
 }));
 
-test('the page runs isolated behavioral eval cases against a model endpoint via /api/eval/model', () => page(async call => {
+test('both WebUI eval endpoints use the effective key and hide overridden file credentials in reports and history', () => page(async call => {
+  const previous = process.env;
+  let authorized = false;
   const server = createServer(async (req, res) => {
+    authorized = req.headers.authorization === 'Bearer active-eval-key';
     const chunks: Buffer[] = [];
     for await (const chunk of req) chunks.push(Buffer.from(chunk));
     const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
@@ -911,23 +1111,37 @@ test('the page runs isolated behavioral eval cases against a model endpoint via 
   server.listen(0, '127.0.0.1'); await once(server, 'listening');
   const port = (server.address() as AddressInfo).port;
   try {
+    process.env = { ...previous };
+    delete process.env.EVAL_KEY;
     const secrets = (await call('/api/secrets')).body;
     assert.equal((await call('/api/secrets', { method: 'PUT', body: { name: 'EVAL_KEY', value: 'eval-secret', revision: secrets.revision } })).status, 200);
-    const evaluated = await call('/api/eval/model', {
-      method: 'POST',
-      body: {
-        caseIds: ['silence_technical_chatter'],
-        model: {
-          provider: 'eval-gw', id: 'eval-model', apiKeyEnv: 'EVAL_KEY', api: 'openai-completions',
-          baseUrl: `http://127.0.0.1:${port}/v1`, input: ['text', 'image'], contextWindow: 65536, maxTokens: 4096, reasoning: false,
-        },
+    process.env.EVAL_KEY = 'active-eval-key';
+    const body = {
+      caseIds: ['silence_technical_chatter', 'eval-secret'],
+      model: {
+        provider: 'eval-gw', id: 'model-eval-secret', apiKeyEnv: 'EVAL_KEY', api: 'openai-completions',
+        baseUrl: `http://127.0.0.1:${port}/v1`, input: ['text', 'image'], contextWindow: 65536, maxTokens: 4096, reasoning: false,
       },
-    });
-    assert.equal(evaluated.status, 200);
-    assert.equal(evaluated.body.ok, true);
-    assert.equal(evaluated.body.passed, 1);
-    assert.equal(evaluated.body.results[0].id, 'silence_technical_chatter');
+    };
+    for (const route of ['/api/eval/model', '/api/eval/run']) {
+      const evaluated = await call(route, { method: 'POST', body });
+      assert.equal(evaluated.status, 200);
+      assert.ok(authorized);
+      assert.ok(!JSON.stringify(evaluated.body).includes('eval-secret'), `${route} exposed the saved value`);
+      const report = evaluated.body.report ?? evaluated.body;
+      assert.equal(report.id, '[redacted]');
+      assert.equal(report.ok, true);
+      assert.equal(report.passed, 1);
+      assert.equal(report.results[0].id, 'silence_technical_chatter');
+      const unmatched = await call(route, { method: 'POST', body: { ...body, caseIds: ['eval-secret'] } });
+      assert.ok(unmatched.status >= 400);
+      assert.doesNotMatch(JSON.stringify(unmatched.body), /eval-secret/);
+    }
+    const history = (await call('/api/eval/history')).body.entries;
+    assert.equal(history.length, 1);
+    assert.ok(!JSON.stringify(history).includes('eval-secret'));
   } finally {
+    process.env = previous;
     server.closeAllConnections();
     await new Promise<void>(resolve => server.close(() => resolve()));
   }

@@ -1,4 +1,4 @@
-import { credentialNames, environmentCredential, type CredentialReader } from './credentials.js';
+import { environmentCredential, redactionSecrets, type CredentialReader } from './credentials.js';
 import { ui } from './ui-language.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
@@ -128,7 +128,6 @@ export class Monitor {
   private reviewing = false;
   private explicitEmbodiment?: Partial<Omit<EmbodimentState, 'at'>>;
   private lastEmbodiment!: EmbodimentState;
-  private readonly secrets: string[];
   private readonly extraProjectors?: () => readonly DisplayProjector[];
   private readonly previewUrl?: MediaPreviewResolver;
   constructor(
@@ -137,8 +136,8 @@ export class Monitor {
     private capacity = 2000,
     credential: CredentialReader = environmentCredential,
     display?: { projectors?: () => readonly DisplayProjector[]; previewUrl?: MediaPreviewResolver },
+    private readonly secrets: readonly string[] = redactionSecrets(config, credential),
   ) {
-    this.secrets = credentialNames(config).map(credential).filter((value): value is string => Boolean(value));
     this.extraProjectors = display?.projectors;
     this.previewUrl = display?.previewUrl;
     this.loadHistory();
