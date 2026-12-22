@@ -282,3 +282,28 @@ test('authenticated WebUI previews without writes, checks upload limits and expo
   writeFileSync(config, JSON.stringify({ ...raw, personaFile: 'alias.md' }));
   assert.equal((await call('export-pack', {})).status, 400);
 });
+
+test('bundled starter persona packs load cleanly with bilingual pairs and zero warnings', () => {
+  const { starters, skipped } = loadStarterPersonas();
+  assert.deepEqual(skipped, []);
+  const idsByLang = {
+    en: starters.filter(item => item.language === 'en').map(item => item.id).sort(),
+    zh: starters.filter(item => item.language === 'zh').map(item => item.id).sort(),
+  };
+  assert.deepEqual(idsByLang.en, ['chaotic-indie-buff', 'default', 'lin-cheng', 'night-owl-sound', 'warm-tea-archive']);
+  assert.deepEqual(idsByLang.zh, idsByLang.en);
+  assert.equal(starters.find(item => item.language === 'zh' && item.id === 'default')?.name, '秋月');
+  assert.equal(starters.find(item => item.language === 'en' && item.id === 'default')?.name, 'Qiuyue');
+  assert.equal(starters.find(item => item.language === 'zh' && item.id === 'lin-cheng')?.name, '林澄');
+  assert.equal(starters.find(item => item.language === 'en' && item.id === 'lin-cheng')?.name, 'Lin Cheng');
+  const packDir = new URL('../src/starter-personas/', import.meta.url);
+  for (const name of readdirSync(packDir).filter(file => file.endsWith('.qiuyue-persona.json'))) {
+    const raw = readFileSync(new URL(name, packDir));
+    const parsed = importPersonaCard(raw);
+    assert.equal(parsed.sourceFormat, 'qiuyue-persona-pack', name);
+    assert.deepEqual(parsed.strippedFields, [], name);
+    assert.deepEqual(parsed.warnings, [], name);
+    assert.ok(parsed.tagline && parsed.creatorNotes && parsed.tags.length > 0, name);
+    assert.doesNotThrow(() => exportPersonaPack(parsed), name);
+  }
+});

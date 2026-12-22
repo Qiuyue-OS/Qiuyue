@@ -24,7 +24,8 @@ function Starters({ close, load, dirty, identityName }) {
   const list = useAsync(signal => api('/api/persona/starters', { signal }));
   const [lang, setLang] = useState(getLang());
   const [id, setId] = useState('');
-  const starters = list.data?.starters.filter(item => item.language === lang) ?? [];
+  const starters = (list.data?.starters.filter(item => item.language === lang) ?? [])
+    .sort((a, b) => Number(b.id === 'default') - Number(a.id === 'default'));
   const card = starters.find(item => item.id === id) ?? starters[0];
   return html`<${Modal} wide title=${t('Starter templates', '预设模板')} onClose=${close}
     footer=${html`<${DraftFooter} load=${load} dirty=${dirty} text=${card?.persona} close=${close} />`}>

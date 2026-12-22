@@ -16,7 +16,7 @@ export const DEFAULT_LOCAL_CHAT_ACCOUNT_ID = 'default';
 export const DEFAULT_MODEL_PLACEHOLDER = 'REPLACE_WITH_A_VISION_MODEL_FROM_MODELS_COMMAND';
 
 const DEFAULT_REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const DEFAULT_ZH_IDENTITY_NAME = '林澄';
+const DEFAULT_ZH_IDENTITY_NAME = '秋月';
 
 export type InitLanguage = 'en' | 'zh';
 
@@ -327,7 +327,7 @@ export async function initializeInstallation(options: InitOptions): Promise<Init
     const nextIdentity = isPlainObject(nextConfig.identity) ? { ...nextConfig.identity } : {};
     if (name !== undefined) {
       nextIdentity.name = name;
-    } else if (lang === 'zh' && nextIdentity.name === 'Lin Cheng') {
+    } else if (lang === 'zh' && nextIdentity.name === 'Qiuyue') {
       nextIdentity.name = DEFAULT_ZH_IDENTITY_NAME;
     }
     nextConfig.identity = nextIdentity;

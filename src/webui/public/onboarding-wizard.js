@@ -229,7 +229,7 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
   const [lang, setWizardLang] = useState(() => detectInitialLang(overview));
   const [name, setName] = useState(() => {
     if (overview?.onboarding?.configExists && overview?.identityName) return overview.identityName;
-    return detectInitialLang(overview) === 'zh' ? '林澄' : 'Lin Cheng';
+    return detectInitialLang(overview) === 'zh' ? '秋月' : 'Qiuyue';
   });
   const [customPersona, setCustomPersona] = useState('');
   const [showPersonaEdit, setShowPersonaEdit] = useState(false);
@@ -482,8 +482,8 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
   const handleSelectLanguage = nextLang => {
     setWizardLang(nextLang);
     if (!overview?.onboarding?.configExists) {
-      if (nextLang === 'zh' && name === 'Lin Cheng') setName('林澄');
-      if (nextLang === 'en' && name === '林澄') setName('Lin Cheng');
+      if (nextLang === 'zh' && name === 'Qiuyue') setName('秋月');
+      if (nextLang === 'en' && name === '秋月') setName('Qiuyue');
     }
   };
 
@@ -924,7 +924,7 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
 
         <div class="wizard-field">
           <label for="wizard-name">${t('Resident name', '给你的数字生命起个名字')}</label>
-          <input id="wizard-name" type="text" maxlength="80" value=${name} onInput=${e => setName(e.currentTarget.value)} placeholder=${t('e.g. Lin Cheng', '例如：林澄')} />
+          <input id="wizard-name" type="text" maxlength="80" value=${name} onInput=${e => setName(e.currentTarget.value)} placeholder=${t('e.g. Qiuyue', '例如：秋月')} />
           <div class="small muted">${t('You can change the name and full persona file anytime later.', '随时可以在「人格与提示词」页面里继续润色。')}</div>
         </div>
 

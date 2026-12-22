@@ -36,7 +36,14 @@ export function loadStarterPersonas(directory = bundled) {
     const zh = language === 'zh';
     const path = new URL(zh ? '../persona.example.zh.md' : '../persona.example.md', import.meta.url);
     if (existsSync(path)) starters.push({
-      id: 'default', language, name: zh ? '林澄' : 'Lin Cheng', tags: [], tagline: '', creatorNotes: '',
+      id: 'default', language, name: zh ? '秋月' : 'Qiuyue',
+      tags: zh ? ['默认', '女性角色', '活泼', '虚拟歌手'] : ['default', 'female', 'lively', 'virtual-singer'],
+      tagline: zh
+        ? '明快真诚、略带小倔强的虚拟独立女歌手，爱哼歌写词也爱接熟人梗'
+        : 'Bright, sincere virtual indie singer who writes song drafts and riffs naturally with friends',
+      creatorNotes: zh
+        ? '默认女性示例人设（对应仓库 persona.example.zh.md）。风格明快均衡，适合群聊接梗与日常私聊，可按需自由改名或删改设定。'
+        : 'Default female starter persona (from persona.example.md). Balanced and bright for both group banter and casual private chats; edit or rename freely.',
       persona: readFileSync(path, 'utf8'),
     });
   }

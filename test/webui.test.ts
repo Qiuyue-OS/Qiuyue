@@ -1329,14 +1329,14 @@ test('both WebUI eval endpoints use the effective key and hide overridden and ro
 }));
 
 test('overview and config APIs surface identityName and validate identity.name edits', () => page(async (call, dir) => {
-  // Default config.example.json ships with identity.name = "Lin Cheng".
+  // Default config.example.json ships with identity.name = "Qiuyue".
   const overview = await call('/api/overview');
   assert.equal(overview.status, 200);
-  assert.equal(overview.body.identityName, 'Lin Cheng');
+  assert.equal(overview.body.identityName, 'Qiuyue');
 
   const cfg = await call('/api/config');
   assert.equal(cfg.status, 200);
-  assert.equal(cfg.body.identityName, 'Lin Cheng');
+  assert.equal(cfg.body.identityName, 'Qiuyue');
 
   // Updating identity.name trims and updates overview/config immediately.
   const updated = await call('/api/config', {

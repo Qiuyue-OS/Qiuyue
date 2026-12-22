@@ -68,7 +68,7 @@ test('initializeInstallation creates starter files with 0600 credentials and ena
     const raw = JSON.parse(readFileSync(configPath, 'utf8'));
     assert.equal(raw.uiLanguage, 'en');
     assert.equal(raw.life.enabled, false);
-    assert.equal(raw.identity.name, 'Lin Cheng');
+    assert.equal(raw.identity.name, 'Qiuyue');
     assert.deepEqual(raw.apps.local_main, {
       app: 'local-chat',
       enabled: true,
@@ -103,7 +103,7 @@ test('initializeInstallation supports zh defaults, custom flags, and --no-local-
     assert.equal(zhRes.localChat.configured, false);
     const zhRaw = JSON.parse(readFileSync(zhRes.configPath, 'utf8'));
     assert.equal(zhRaw.uiLanguage, 'zh');
-    assert.equal(zhRaw.identity.name, '林澄');
+    assert.equal(zhRaw.identity.name, '秋月');
     assert.equal(zhRaw.apps.local_main, undefined);
     assert.equal(readFileSync(zhRes.personaPath, 'utf8'), readFileSync(join(REPO_ROOT, 'persona.example.zh.md'), 'utf8'));
     assert.ok(zhRes.nextSteps.some(step => step.includes('模型与凭据')));

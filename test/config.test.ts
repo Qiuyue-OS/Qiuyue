@@ -64,8 +64,8 @@ test('config.example.json loads cleanly and validates unified apps, multi-instan
   const examplePath = fileURLToPath(new URL('../config.example.json', import.meta.url));
   const example = loadConfig(examplePath);
   assert.equal(example.persona, readFileSync(new URL('../persona.example.md', import.meta.url), 'utf8'));
-  assert.equal(example.identity?.name, 'Lin Cheng');
-  assert.equal(residentDisplayName(example), 'Lin Cheng');
+  assert.equal(example.identity?.name, 'Qiuyue');
+  assert.equal(residentDisplayName(example), 'Qiuyue');
   assert.equal(example.apps.discord_main, undefined);
   assert.equal(example.apps.telegram_main, undefined);
   assert.equal(example.apps.qq_main, undefined);
