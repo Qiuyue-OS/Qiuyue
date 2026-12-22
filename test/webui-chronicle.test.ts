@@ -47,7 +47,7 @@ function fixture(t: TestContext) {
   return { dir, database, store, reader, library, message, drawing };
 }
 
-function mountChronicle(t: TestContext, request: (url: string) => Response | Promise<Response>) {
+function mountChronicle(t: TestContext, request: (url: string, options: RequestInit) => Response | Promise<Response>) {
   const { window, document } = parseHTML('<html><body><main></main></body></html>');
   const root = document.querySelector('main')!;
   const globals = { document, window, addEventListener() {}, removeEventListener() {} };
@@ -347,11 +347,17 @@ test('a mounted chronicle drops open details, dates and late responses across su
   const note = store.writeMemory({ kind: 'fiction', title: 'Private story', content: 'A second entry', importance: 5, sources: [] }, true);
   const delayed = deferred();
   const reads = { days: 0, report: 0 };
-  const { root, show, click } = mountChronicle(t, async url => {
+  const pending: AbortSignal[] = [];
+  const { root, show, click } = mountChronicle(t, async (url, { signal }) => {
     if (url.startsWith('/api/memory/')) return Response.json(reader.memory(habit.id));
     const index = url.startsWith('/api/chronicle/days');
     const response = Response.json(index ? reader.chronicleDays() : reader.chronicle({ day }));
-    if (++reads[index ? 'days' : 'report'] === 2) await delayed.promise;
+    if (++reads[index ? 'days' : 'report'] === 2) {
+      if (signal) pending.push(signal);
+      // The calendar rejects on abort. A late report still exercises the sequence guard.
+      if (index && signal) await new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
+      else await delayed.promise;
+    }
     return response;
   });
   const overview = { status: store.settings(), counts: reader.counts(), forgetRevision: reader.forgetRevision() };
@@ -366,6 +372,7 @@ test('a mounted chronicle drops open details, dates and late responses across su
   const forgotten = { connected: true, items: [...live.items, { id: 'trace:2', type: 'system', title: 'memory_forgotten' }] };
   await show(forgotten, overview);
   assert.deepEqual(reads, { days: 2, report: 2 });
+  assert.deepEqual(pending.map(signal => signal.aborted), [false, false]);
   assert.equal(root.querySelector('.chron-days, [role="dialog"]'), null);
   assert.doesNotMatch(root.textContent!, /Private habit|Private story|Source-dependent detail/);
 
@@ -374,12 +381,34 @@ test('a mounted chronicle drops open details, dates and late responses across su
   const updated = { ...overview, status: store.settings(), forgetRevision: reader.forgetRevision() };
   await show(forgotten, updated);
   assert.deepEqual(reads, { days: 3, report: 3 });
+  assert.deepEqual(pending.map(signal => signal.aborted), [true, true]);
   assert.match(root.textContent!, /A quiet day/);
   await act(async () => { delayed.resolve(); await setImmediate(); });
-  assert.doesNotMatch(root.textContent!, /Private habit|Private story|Source-dependent detail/);
+  assert.doesNotMatch(root.textContent!, /Private habit|Private story|Source-dependent detail|AbortError|aborted/i);
   assert.equal(root.querySelector('.chron-days, [role="dialog"]'), null);
   await show({ ...forgotten, items: [...forgotten.items, { id: 'event', type: 'environment' }] }, updated);
   assert.deepEqual(reads, { days: 3, report: 3 }, 'ordinary live updates do not reload the page');
+});
+
+test('refreshing a mounted chronicle aborts outstanding reads even when the selected day stays the same', async t => {
+  const { reader } = fixture(t);
+  t.mock.timers.enable({ apis: ['Date'], now: halfPast });
+  const pending: AbortSignal[] = [];
+  const { root, window, show } = mountChronicle(t, async (url, { signal }) => {
+    assert.ok(signal);
+    pending.push(signal);
+    if (pending.length <= 2) await new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
+    return Response.json(url.startsWith('/api/chronicle/days') ? reader.chronicleDays() : reader.chronicle({ day }));
+  });
+  await show();
+  assert.deepEqual(pending.map(signal => signal.aborted), [false, false]);
+  await act(async () => {
+    window.document.dispatchEvent(new window.Event('visibilitychange'));
+    await setImmediate();
+  });
+  assert.deepEqual(pending.map(signal => signal.aborted), [true, true, false, false]);
+  assert.match(root.textContent!, /A quiet day/);
+  assert.doesNotMatch(root.textContent!, /AbortError|aborted/i);
 });
 
 test('a mounted chronicle resets both counters after restore and removes the next forgotten title immediately', async t => {
@@ -531,6 +560,35 @@ test('HTML and Markdown share deterministic anonymous labels, omit IDs, credenti
   assert.equal(reader.chronicle().summary.stats.drawingsCreated, 0);
 });
 
+test('journals remove Fetch, rawHeaders and HAR values while keeping ordinary prose about cookies and tokens', t => {
+  const { store, reader, message } = fixture(t);
+  t.mock.timers.enable({ apis: ['Date'], now: halfPast });
+  const prose = 'I ate a cookie and found a token in my coat.';
+  const node = 'HTTP: ' + JSON.stringify({ message: JSON.stringify({ rawHeaders: ['Cookie', 'sid=hiddenNested', 'X-Trace', 'VisibleTrace'] }) });
+  const fetch = 'Fetch: ' + JSON.stringify(JSON.stringify([['Authorization', 'custom hiddenDouble']]));
+  const content = [
+    prose, '[["Cookie","sid=hiddenFetch; csrf=hiddenCsrf"],["Host","VisibleHost"]]',
+    node, node.slice(0, node.indexOf('hiddenNested') + 'hiddenNested'.length), fetch, fetch.slice(0, -5),
+    '{"headers":[{"name":"X-Trace","value":"VisiblePair"},{"value":"hiddenReverse","comment":"cut',
+    '{"rawHeaders":["Authorization","custom hiddenAuth","Set-Cookie","sid=hiddenNode"]}',
+    '[{"value":"sid=hiddenHar","name":"Cookie"},{"key":"Cookie","val":"sid=hiddenVal"}]',
+    '[{"name":"Cookie","comment":"VisibleNote {detail}","value":"sid=hiddenOther"}]',
+    '[{"name":"Cook\\u0069e","value":"sid=hiddenEscaped"}]',
+    'Fetch: [["Cookie","sid=hiddenFirst',
+    'Failure: [["Cookie","sid=hiddenPartial',
+  ].join('\n');
+  store.writeMemory({ kind: 'note', title: 'Journal', content, importance: 4, sources: [message(halfPast).id] }, true);
+  for (const format of ['html', 'markdown'] as const) for (const anonymize of [true, false]) {
+    const { body } = reader.exportChronicle({ day, format, anonymize, secrets: ['Cookie'] });
+    assert.ok(!body.includes('hidden'), `${format}, anonymize=${anonymize} exposed a header`);
+    assert.ok(body.includes(prose));
+    assert.match(body, /VisibleHost/);
+    assert.match(body, /VisibleNote/);
+    assert.match(body, /VisibleTrace/);
+    assert.match(body, /VisiblePair/);
+  }
+});
+
 test('short IDs and names that overlap canonical references are replaced once', t => {
   const { reader, store } = fixture(t);
   t.mock.timers.enable({ apis: ['Date'], now: halfPast });
@@ -544,6 +602,32 @@ test('short IDs and names that overlap canonical references are replaced once', 
     assert.match(body, /朋友 #1 \/ 朋友 #1 \/ 朋友 #1\. 群聊 A \/ 群聊 A \/ 群聊 A\. 朋友 #1\./);
     assert.match(body, /Also 朋友 #2 and 朋友 #2\./);
     assert.doesNotMatch(body, /qq:|user:|group:|朋友 #朋友/);
+  }
+});
+
+test('anonymous journals match Latin names at word boundaries and keep unspaced Chinese names and full references', t => {
+  const { store, database } = fixture(t);
+  const reader = new LifeReader(database);
+  t.mock.timers.enable({ apis: ['Date'], now: halfPast });
+  const sources = [['Alice', 'Li'], ['Bob', '小明'], ['Cam', 'Éva']].map(([id, actorName]) => store.receive({
+    key: 'local-' + id, kind: 'message', text: 'Hi', at: halfPast, payload: {},
+    source: { platform: 'local', accountId: 'user', instance: 'local_main', conversation: 'local:user:group:main',
+      conversationName: 'main', conversationType: 'group', actor: 'local:user:' + id, actorName, own: false, addressed: false, attention: 'normal' },
+  }, true)!.id);
+  store.writeMemory({ kind: 'note', title: 'Journal', importance: 4, sources, content: [
+    'Today we remain outside the main hall to maintain a small library.',
+    'Li said @Li, list it in main. Meet at #main.',
+    '和Li聊天，和小明一起。Éva met Évaluation. _Li Li2 ١Li éLi Lié.',
+    'local:user:group:SunlitRoom local:user:Alice:hello',
+  ].join('\n') }, true);
+  for (const format of ['html', 'markdown'] as const) {
+    const { body } = reader.exportChronicle({ day, format, anonymize: true, includeSocial: false });
+    assert.match(body, /Today we remain outside the Group A hall to maintain a small library\./);
+    assert.match(body, /Friend #1 said @Friend #1, list it in Group A\. Meet at #Group A\./);
+    assert.match(body, /和Friend #1聊天，和Friend #2一起。Friend #3 met Évaluation\./);
+    assert.match(body, /_Li Li2 ١Li éLi Lié\./);
+    assert.match(body, /Group B Friend #1:hello/);
+    assert.doesNotMatch(body, /local:|SunlitRoom|小明/);
   }
 });
 
@@ -697,7 +781,7 @@ Stored oldFileValue82 disabledValue94 (k9.+) Ax9qL ember remember the embers` },
   }
 });
 
-for (const token of ['A7', 'That']) test(`authenticated exports hide a standalone ${token.length}-character session token even if ordinary credentials would keep it`, async t => {
+for (const token of ['Z', 'A7', 'That']) test(`authenticated exports hide a standalone ${token.length}-character session token even if ordinary credentials would keep it`, async t => {
   const { dir, database, store, message } = fixture(t);
   t.mock.timers.enable({ apis: ['Date'], now: halfPast });
   const configPath = join(dir, 'config.json');

@@ -1,4 +1,4 @@
-import { environmentCredential, redactionSecrets, type CredentialReader } from './credentials.js';
+import { environmentCredential, readRedactionSecrets, redactKnownValues, redactionSecrets, type CredentialReader, type RedactionSecrets } from './credentials.js';
 import { Agent, type AgentMessage, type AgentTool, type BeforeToolCallResult, type StreamFn } from '@earendil-works/pi-agent-core';
 import { createModelBackend, initialThinkingLevel, modelBudget, modelRoute, modelUse, requiresThoughtSignatures, shouldMergeConsecutiveUsers, withMedia, withToolLoader, type ModelOwner } from './model.js';
 import { createInitialSystemMessage, getCurrentTools, toToolDeclaration, type AssistantMessage, type Model } from '@earendil-works/pi-ai';
@@ -8,10 +8,11 @@ import { startsRunAction, toolExecution, type Monitor } from './monitor.js';
 import type { Action, EnvironmentEvent, Memory, Observation } from './domain.js';
 import { eventChat, ambientEvent, ownEvent } from './domain.js';
 import { Store, digest } from './store.js';
+import { containsSensitiveHeaderPattern, redactActionRecord } from './store/conversations.js';
 import { DEFAULT_MAX_REQUEST_IMAGE_BYTES, fitRequestImages, normalizeImageBlocks } from './image.js';
 import { ensureCurrent, FIND_TOOLS, isLookup, type ThoughtContext, type ToolSet } from './tools.js';
 import { stillViewer } from './tool-runtime.js';
-import { foldNoopCalls, foldReplies, portableMessages, TokenMeter, toModelMessages, type ContextCheckpoint } from './context.js';
+import { contextRecordId, foldNoopCalls, foldReplies, portableMessages, TokenMeter, toModelMessages, type ContextCheckpoint } from './context.js';
 import { applyRuntimeUpdate, carry, runtimeUpdate, type RuntimeSnapshot } from './runtime-context.js';
 import { memoriesInView, memoriesInViewAsync, type Recollection, type SemanticRecall } from './recall.js';
 import {
@@ -75,6 +76,62 @@ export function contextIdentity(config: Config, tools: ToolSet) {
   });
 }
 
+// Previously published snapshots and deltas keep their original IDs, sources,
+// ordering and outcomes. Only refresh fields the runtime exposes as free text.
+function historyRedactor(secrets: readonly string[]) {
+  // A detail chunk is JSON inside a tool result, itself stored as JSON in SQLite.
+  const needles = new Set(secrets.filter(Boolean));
+  for (let depth = 0; depth < 3; depth++) {
+    for (const needle of [...needles]) needles.add(JSON.stringify(needle).slice(1, -1));
+  }
+  const values = [...needles].sort((a, b) => b.length - a.length);
+  const matches = (text: string) => values.some(value => text.includes(value));
+  const serialize = (data: unknown) => JSON.stringify(data, (field, value: unknown) => {
+    if (value && typeof value === 'object' && 'id' in value && 'status' in value && 'args' in value && 'result' in value) {
+      // A saved action preview may end in the middle of its JSON string.
+      return redactActionRecord(value, values);
+    }
+    if (typeof value === 'string' && /^(?:activity|title|progress|text|content|matchedLine)$/.test(field)) return redactKnownValues(value, values);
+    return value;
+  });
+  const inspection = (text: string) => {
+    try {
+      const result = JSON.parse(text);
+      if (typeof result?.text === 'string') {
+        try { result.text = serialize(JSON.parse(result.text)); }
+        catch { result.text = redactKnownValues(result.text, values); } // A paginated detail fragment.
+        return JSON.stringify(result);
+      }
+      return serialize(result);
+    } catch { return redactKnownValues(text, values); } // Pruned tool output.
+  };
+  const clean = (message: AgentMessage): AgentMessage => {
+    if (message.role === 'user' && typeof message.content === 'string' && matches(message.content)) {
+      let content = message.content;
+      if (content.startsWith('<runtime_data>')) {
+        try {
+          const data = JSON.parse(content.slice('<runtime_data>'.length, content.lastIndexOf('</runtime_data>')));
+          content = `<runtime_data>\n${serialize(data)}\n</runtime_data>`;
+        } catch { content = redactKnownValues(content, values); } // A damaged historical entry.
+      } else if (content.startsWith('[Prior tool ') && content.includes('inspect_actions')) {
+        // portableMessages can flatten a tool result into a clipped handoff note.
+        content = redactKnownValues(content, values);
+      }
+      if (content !== message.content) return { ...message, content };
+    }
+    if (message.role === 'toolResult' && message.toolName === 'inspect_actions') {
+      const content = message.content.map(block => {
+        if (block.type !== 'text' || !matches(block.text)) return block;
+        const text = inspection(block.text);
+        return text === block.text ? block : { ...block, text };
+      });
+      if (content.some((block, i) => block !== message.content[i])) return { ...message, content };
+    }
+    return message;
+  };
+  return { matches, serialize, clean };
+}
+
 /** Project the current thought, never the model's output, tool arguments or full runtime snapshot. */
 class ThoughtXray {
   private readonly startedAt = Date.now();
@@ -88,7 +145,7 @@ class ThoughtXray {
   private forgotten = false;
   preemptedByEventId?: string;
 
-  constructor(private store: Store, private runId: string, private secrets: readonly string[]) {
+  constructor(private store: Store, private runId: string, private secrets: RedactionSecrets) {
     this.unsubscribe = store.subscribe(notice => {
       if (notice.kind === 'trace' && notice.name === 'memory_forgotten') this.forgotten = true;
       if (notice.kind === 'trace' && notice.name === 'model_request_started'
@@ -110,7 +167,8 @@ class ThoughtXray {
   }
 
   private redact(text: string) {
-    for (const secret of this.secrets) text = text.replaceAll(secret, '<REDACTED>');
+    if (containsSensitiveHeaderPattern(text)) return '<REDACTED>';
+    text = redactKnownValues(text, readRedactionSecrets(this.secrets));
     // A matched line may itself quote headers, JSON or a data URL. Withhold the
     // entire field instead of guessing where a multi-part credential ends.
     if (/\b(?:Bearer|Basic)\s+\S+|\bsk-[\w-]+|\b(?:api[_-]?key|(?:access[_-]?|refresh[_-]?)?token|password|secret|authorization|cookie|credential|session[_-]?key|thinking|reasoning)["']?\s*[:=]|<\s*(?:think(?:ing)?|analysis|reasoning)\b/i.test(text)) return '<REDACTED>';
@@ -207,6 +265,7 @@ export class PiBrain implements Brain {
   private observations: EnvironmentEvent[] = [];
   private contextGeneration = -1;
   private runtimeSnapshot?: RuntimeSnapshot;
+  private checkedSecrets: readonly string[] = [];
   private readonly meter = new TokenMeter();
   private identity: string;
   private pendingRequest: AgentMessage[] = [];
@@ -243,7 +302,7 @@ export class PiBrain implements Brain {
     private credential: CredentialReader = environmentCredential,
     private owner: ModelOwner = 'main',
     compactionBackend?: { model: Model<any>; stream: StreamFn },
-    private readonly secrets: readonly string[] = redactionSecrets(config, credential),
+    private readonly secrets: RedactionSecrets = redactionSecrets(config, credential),
   ) {
     if (owner === 'main') {
       // The monitor rebuilds from trace synchronously on memory_forgotten. Clear derived
@@ -327,7 +386,10 @@ export class PiBrain implements Brain {
         this.pendingRecalls.clear();
         const memoryView = await this.resolveThinkingMemoryView(signal);
         ensureCurrent(store, this.thought, signal);
-        const runtime = this.runtimeContext(true, memoryView);
+        const secrets = readRedactionSecrets(this.secrets);
+        const route = modelRoute(currentModel);
+        this.refreshContextSecrets(context.messages, route, secrets);
+        const runtime = this.runtimeContext(true, memoryView, secrets);
         this.xray?.prepare(runtime, this.observations, this.pendingRecalls);
         let messages = [...context.messages];
         // Replies before the newest observation belong to turns already answered; their actions stay, or what she noted when there were none (ADR-0024).
@@ -354,7 +416,6 @@ export class PiBrain implements Brain {
         }
         ensureCurrent(store, this.thought, signal);
         const { budget } = this.budget(currentModel);
-        const route = modelRoute(currentModel);
         // Main thoughts use the full budget while idle compaction runs separately.
         // Reviews have no idle period, so still make room on their first request.
         const limit = owner === 'review' && first ? Math.floor(budget * config.compaction.idleRatio) : budget;
@@ -468,9 +529,53 @@ export class PiBrain implements Brain {
     this.rerankCache = { key, recalled: view.recalled };
     return view;
   }
-  private runtimeContext(thinking = false, memoryView?: { recalled: Recollection[]; development: Memory[]; listed: Memory[] }): RuntimeSnapshot {
+  private refreshContextSecrets(messages: AgentMessage[], route: string, secrets: readonly string[]) {
+    if (secrets === this.checkedSecrets || (secrets.length === this.checkedSecrets.length && secrets.every((value, i) => value === this.checkedSecrets[i]))) return false;
+    const redact = historyRedactor(secrets);
+    const changed = new Map<AgentMessage, AgentMessage>();
+    for (const message of messages) {
+      const clean = redact.clean(message);
+      if (clean !== message) changed.set(message, clean);
+    }
+    // A checkpoint references the archive by ID, as do read_context links from
+    // earlier compactions. Re-archiving alone would leave those originals exposed.
+    if (this.owner === 'main') {
+      const records = this.store.db.prepare(`SELECT id,message FROM context_records
+        WHERE instr(message,'<runtime_data>') OR instr(message,'inspect_actions')`);
+      const updates = new Map<string, AgentMessage>();
+      for (const row of records.iterate()) {
+        if (!redact.matches(String(row.message))) continue;
+        const original = JSON.parse(String(row.message)) as AgentMessage;
+        const clean = redact.clean(original);
+        if (clean !== original) updates.set(String(row.id), clean);
+      }
+      if (updates.size) this.store.transaction(() => {
+        const update = this.store.db.prepare('UPDATE context_records SET message=? WHERE id=?');
+        for (const [id, message] of updates) update.run(JSON.stringify(message), id);
+        // Give the new content-addressed record the original time and sources
+        // before a later thought can archive it with that thought's sources.
+        const copy = this.store.db.prepare(`INSERT OR IGNORE INTO context_records(id,at,message,source_ids)
+          SELECT ?,at,message,source_ids FROM context_records WHERE id=?`);
+        for (const [original, clean] of changed) {
+          const id = contextRecordId(original);
+          if (updates.has(id)) copy.run(contextRecordId(clean), id);
+        }
+      });
+    }
+    if (changed.size) {
+      this.meter.rebase(messages, prefix => prefix.map(message => changed.get(message) ?? message), route);
+      // Pi, the rollback checkpoint and the active thought may share these objects.
+      for (const [message, clean] of changed) Object.assign(message, clean);
+    }
+    if (this.runtimeSnapshot && redact.matches(JSON.stringify(this.runtimeSnapshot))) {
+      this.runtimeSnapshot = JSON.parse(redact.serialize(this.runtimeSnapshot));
+    }
+    this.checkedSecrets = Object.isFrozen(secrets) ? secrets : [...secrets];
+    return changed.size > 0;
+  }
+  private runtimeContext(thinking = false, memoryView?: { recalled: Recollection[]; development: Memory[]; listed: Memory[] }, secrets = readRedactionSecrets(this.secrets)): RuntimeSnapshot {
     return buildRuntimeSnapshot({
-      config: this.config, store: this.store, recall: this.recall, observations: this.observations, secrets: this.secrets,
+      config: this.config, store: this.store, recall: this.recall, observations: this.observations, secrets,
       contextTokens: this.contextTokens, thought: this.thought, broughtToMind: this.broughtToMind,
       ...(thinking ? { pendingRecalls: this.pendingRecalls, shown: this.runtimeSnapshot } : {}),
       ...(memoryView ? { memoryView } : {}),
@@ -560,15 +665,26 @@ export class PiBrain implements Brain {
   }
   /** Load the persisted working context unless this process already holds it for the current management state. */
   private prepare(generation: number) {
-    if (this.contextGeneration !== generation) {
-      this.resetContext();
-      const saved = this.store.loadContext(this.identity);
+    const load = this.contextGeneration !== generation;
+    if (load) this.resetContext();
+    const saved = load ? this.store.loadContext(this.identity) : undefined;
+    const secrets = readRedactionSecrets(this.secrets);
+    // Refresh the committed prefix before a provider handoff can flatten tool
+    // results or idle compaction can send them for summarization.
+    if (saved) this.meter.anchor = saved.anchor;
+    const changed = this.refreshContextSecrets(saved?.messages ?? this.agent.state.messages, saved?.route ?? modelRoute(this.agent.state.model), secrets);
+    if (changed && this.owner === 'main' && !this.store.settings().paused) {
+      const checkpoint = saved ?? this.checkpoint();
+      checkpoint.anchor = this.meter.anchor;
+      this.store.saveContext(checkpoint);
+    }
+    if (load) {
       let restored = false;
       if (saved) { try { this.restore(saved); restored = true; } catch { this.resetContext(); } }
       if (!restored && this.owner === 'main') {
         const seeded = buildSeedTurns({
           config: this.config, store: this.store, tools: this.tools, model: this.agent.state.model,
-          budget: this.budget(this.agent.state.model).budget, secrets: this.secrets,
+          budget: this.budget(this.agent.state.model).budget, secrets,
         });
         if (seeded.length) this.agent.state.messages = [...this.agent.state.messages, ...seeded];
       }

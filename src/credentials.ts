@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { replaceFileAtomic, setPrivateMode } from './platform-io.js';
 import { CREDENTIAL_ENV_PATTERN } from './app-manifest.js';
@@ -12,6 +12,12 @@ import { createStaticBuiltinRegistrations } from './apps/index.js';
 import { defaultWebSearchTokenEnv } from './apps/web-search/index.js';
 
 export type CredentialReader = (name: string) => string | undefined;
+export type RedactionSecrets = readonly string[] | (() => readonly string[]);
+export const readRedactionSecrets = (source: RedactionSecrets) => typeof source === 'function' ? source() : source;
+export function redactKnownValues(text: string, secrets: readonly string[]) {
+  for (const secret of secrets) if (secret) text = text.replaceAll(secret, '<REDACTED>');
+  return text;
+}
 export const environmentCredential: CredentialReader = name => process.env[name];
 export type CredentialPaths = { file: string };
 type Change = { name: string; at: number; action: 'set' | 'disable' | 'migrate' };
@@ -185,6 +191,13 @@ const SINGLETON_FALLBACK_TOKEN_ENVS: Readonly<Record<string, string>> = Object.f
   'web-search': 'DEEPSEEK_API_KEY',
 });
 
+function credentialRegistry(appsDirectory?: string) {
+  return new AppRegistry({
+    builtins: createStaticBuiltinRegistrations(),
+    ...(appsDirectory ? { appsDirectory } : {}),
+  });
+}
+
 /**
  * Statically discover all credential references across configured and discovered Apps
  * without executing any external app code (ADR-0020).
@@ -193,10 +206,7 @@ export function appCredentialReferences(
   config: Pick<CredentialConfigShape, 'appsDirectory' | 'apps'>,
   registry?: AppRegistry,
 ): AppCredentialReference[] {
-  const effectiveRegistry = registry ?? new AppRegistry({
-    builtins: createStaticBuiltinRegistrations(),
-    ...(config.appsDirectory ? { appsDirectory: config.appsDirectory } : {}),
-  });
+  const effectiveRegistry = registry ?? credentialRegistry(config.appsDirectory);
   const instances = config.apps ?? {};
   const refs = effectiveRegistry.credentialReferences(instances);
   const seen = new Set(refs.map(ref => `${ref.name}\0${ref.appId}\0${ref.instanceId ?? ''}\0${ref.source}\0${ref.field ?? ''}`));
@@ -254,12 +264,63 @@ export function explicitAppCredentialNames(apps: unknown): string[] {
   return [...names];
 }
 
+function redactionNames(config: CredentialConfigShape, registry?: AppRegistry) {
+  return [...credentialNames(config, registry), ...explicitAppCredentialNames(config.apps)];
+}
+
 /** In-process filters only. Authentication must keep using the effective credential reader. */
 export function redactionSecrets(config: CredentialConfigShape | undefined, credentials: Credentials | CredentialReader, extra: readonly string[] = []) {
-  const names = config ? [...credentialNames(config), ...explicitAppCredentialNames(config.apps)] : [];
+  const names = config ? redactionNames(config) : [];
   const values = typeof credentials === 'function'
     ? new Set(names.map(credentials).filter((value): value is string => Boolean(value)))
     : credentials.valuesForRedaction(names);
   for (const value of extra) if (value) values.add(value);
   return [...values].sort((a, b) => b.length - a.length);
+}
+
+/** Core clients keep their startup credentials while Apps can reload independently.
+ * Retain every observed value in this process, including overridden file entries.
+ * A reload can supply the exact snapshot it is about to use, even if another
+ * replacement lands before the next display or model request. */
+export function createRedactionSecretSource(readConfig: () => CredentialConfigShape, paths: CredentialPaths, initial: Credentials) {
+  let config = readConfig();
+  let registry = credentialRegistry(config.appsDirectory);
+  const names = new Set(redactionNames(config, registry));
+  const known = new Set<string>();
+  let sorted: readonly string[] = Object.freeze([]);
+  let stamp: string | undefined;
+  const remember = (credentials: Credentials) => {
+    for (const { name } of credentials.list()) names.add(name);
+    for (const value of credentials.valuesForRedaction(names)) known.add(value);
+  };
+  remember(initial);
+  return (loaded?: Credentials): readonly string[] => {
+    // Reuse static App manifests between reloads, but follow the current
+    // bindings even when a caller edits the configuration in place.
+    const current = readConfig();
+    if (current !== config || current.appsDirectory !== registry.appsDirectory) {
+      registry = credentialRegistry(current.appsDirectory);
+      config = current;
+    }
+    for (const name of redactionNames(current, registry)) names.add(name);
+    if (loaded) remember(loaded);
+    else {
+      try {
+        const info = statSync(paths.file, { bigint: true, throwIfNoEntry: false });
+        const next = info && `${info.dev}:${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}`;
+        if (next && next !== stamp) remember(new Credentials(paths));
+        stamp = next;
+      } catch {
+        // A missing or partially edited file must not disable the running
+        // filters or break telemetry. Retry the next read.
+        stamp = undefined;
+      }
+    }
+    for (const name of names) {
+      const value = environmentCredential(name);
+      if (typeof value === 'string' && value) known.add(value);
+    }
+    if (known.size !== sorted.length) sorted = Object.freeze([...known].sort((a, b) => b.length - a.length));
+    return sorted;
+  };
 }

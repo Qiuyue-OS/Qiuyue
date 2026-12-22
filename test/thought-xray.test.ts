@@ -15,7 +15,7 @@ import { createModels, fauxAssistantMessage as answer, fauxProvider, fauxThinkin
 import { createLocalChatApp, type LocalChatManageSendResult } from '../packages/local-chat/index.js';
 import { AppHost } from '../src/app-host.js';
 import { PiBrain } from '../src/brain.js';
-import { Credentials, redactionSecrets } from '../src/credentials.js';
+import { Credentials, createRedactionSecretSource } from '../src/credentials.js';
 import { handleControl, serveControl } from '../src/control.js';
 import { Monitor, type DisplayItem } from '../src/monitor.js';
 import { SemanticRecall } from '../src/recall.js';
@@ -43,7 +43,7 @@ async function localBrain(t: TestContext) {
   writeFileSync(cfg.credentialsFile, JSON.stringify({ version: 1, credentials: { MODEL_API_KEY: savedSecret }, changes: [] }));
   const credentials = new Credentials({ file: cfg.credentialsFile }, { MODEL_API_KEY: secret });
   cfg.apps = { local_main: { app: 'local-chat', enabled: true, accountId: 'desk', settings: {}, tools: { allow: '*', deny: [] } } };
-  const secrets = redactionSecrets(cfg, credentials);
+  const secrets = createRedactionSecretSource(() => cfg, credentials.paths, credentials);
   const store = new Store(cfg.database);
   const host = new AppHost();
   const instance = makeTestAppInstance(createLocalChatApp(), {
@@ -131,11 +131,15 @@ test('a silent local thought projects only bounded spontaneous recall, active de
 });
 
 test('persisted summaries remove credential-shaped text, media and internal reasoning even before the monitor projects them', async t => {
-  const { brain, store, send, faux } = await localBrain(t);
+  const { cfg, brain, store, send, faux } = await localBrain(t);
+  writeFileSync(cfg.credentialsFile, JSON.stringify({ version: 1, credentials: {
+    MODEL_API_KEY: 'rotatedModel928', BRIDGE_KEY: 'rotatedBridge314',
+  }, changes: [] }));
   const original = send('source');
   store.setAside([original.id]);
   const titles = [
     `Reference ${secret} and ${savedSecret}`,
+    'After reload rotatedModel928 and rotatedBridge314',
     'Authorization: Bearer hidden-header-value',
     'A note {"api_key":"hidden-json-value"}',
     'Download https://example.test/a?token=hidden-url-token',
@@ -147,7 +151,11 @@ test('persisted summaries remove credential-shaped text, media and internal reas
     store.writeMemory({ kind: 'practice', title, content: 'A routine.', importance: 5, sources: [original.id] }, false);
   }
   send('new message');
-  faux.setResponses([answer('')]);
+  let runtime = '';
+  faux.setResponses([context => {
+    runtime = JSON.stringify(context.messages.filter(message => message.role === 'user' && typeof message.content === 'string' && message.content.startsWith('<runtime_data>')));
+    return answer('');
+  }]);
   await brain.run(store.claim(10)!);
   const prepared = store.logs(50).find(entry => entry.kind === 'thought_xray' && (entry.data as { stage: string }).stage === 'prepared')?.data as {
     activeDevelopment: { practices: unknown[] };
@@ -155,7 +163,45 @@ test('persisted summaries remove credential-shaped text, media and internal reas
   assert.equal(prepared.activeDevelopment.practices.length, titles.length);
   assert.ok(!JSON.stringify(prepared).includes(savedSecret), 'saved credential persisted in thought_xray');
   assert.match(JSON.stringify(prepared), /Reference <REDACTED> and <REDACTED>/);
+  assert.match(JSON.stringify(prepared), /After reload <REDACTED> and <REDACTED>/);
   assert.doesNotMatch(JSON.stringify(prepared), /hidden-|aW1hZ2VidWZmZXI/);
+  assert.ok(runtime.includes('After reload') && ![secret, savedSecret, 'rotatedModel928', 'rotatedBridge314'].some(value => runtime.includes(value)),
+    'development in runtime_data exposed a credential');
+});
+
+test('persisted X-Ray titles with complete or truncated HTTP header arrays are withheld in full', async t => {
+  const { brain, store, send, faux } = await localBrain(t);
+  const original = send('source');
+  store.setAside([original.id]);
+  const prose = 'I found a cookie and a token in the drawer.';
+  const trace = '{"headers":[{"name":"X-Trace","value":"OK"}]}';
+  const node = 'HTTP: ' + JSON.stringify({ message: JSON.stringify({ rawHeaders: ['Cookie', 'sid=hidden-nested'] }) });
+  const fetch = 'Fetch: ' + JSON.stringify(JSON.stringify([['Authorization', 'custom hidden-double']]));
+  const headers = [
+    node, node.slice(0, -5), fetch, fetch.slice(0, -5),
+    '{"headers":[{"value":"hidden-reverse","comment":"cut',
+    '[["Cookie","sid=hidden-fetch"]]',
+    '{"rawHeaders":["Cookie","sid=hidden-node","Authorization","custom hidden-auth"]}',
+    '[{"name":"Cookie","value":"sid=hidden-har"}]',
+    '[{"value":"sid=hidden-first","comment":"a note","name":"Cookie"}]',
+    'Status: [{"val":"hidden-val","key":"Proxy-Authorization"',
+    'Truncated: [["Set-Cookie","sid=hidden-end',
+  ];
+  store.writeMemory({ kind: 'habit', title: trace, content: 'Checking traces.', importance: 5, sources: [original.id] }, false);
+  for (const title of [prose, ...headers]) {
+    store.writeMemory({ kind: 'practice', title, content: 'A routine.', importance: 5, sources: [original.id] }, false);
+  }
+  send('new message');
+  faux.setResponses([answer('')]);
+  await brain.run(store.claim(10)!);
+  const prepared = store.logs(50).find(entry => entry.kind === 'thought_xray' && (entry.data as { stage: string }).stage === 'prepared')?.data as {
+    activeDevelopment: { practices: { title: string }[]; habits: { title: string }[] };
+  };
+  const titles = prepared.activeDevelopment.practices.map(item => item.title);
+  assert.ok(titles.includes(prose));
+  assert.ok(prepared.activeDevelopment.habits.some(item => item.title === trace));
+  assert.equal(titles.filter(title => title === '<REDACTED>').length, headers.length);
+  assert.ok(!JSON.stringify(prepared).includes('hidden-'));
 });
 
 test('request counts reflect calls that started even when a model budget stops the thought', async t => {

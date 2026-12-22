@@ -333,11 +333,11 @@ export function ChroniclePage({ subtab, live, overview }) {
 function ChronicleView({ subtab, includeFiction, setIncludeFiction, filter, setFilter, newest, setNewest }) {
   const [inspect, setInspect] = useState(null);
   const [exporting, setExporting] = useState(false);
-  const days = useAsync(() => api('/api/chronicle/days?limit=60'), []);
-  const state = useAsync(() => {
+  const days = useAsync(signal => api('/api/chronicle/days?limit=60', { signal }), []);
+  const state = useAsync(signal => {
     const query = new URLSearchParams({ includeFiction: String(includeFiction), includeSocial: 'true' });
     if (subtab) query.set('day', subtab);
-    return api(`/api/chronicle?${query}`);
+    return api(`/api/chronicle?${query}`, { signal });
   }, [subtab, includeFiction]);
   const refresh = () => { state.reload(); days.reload(); };
   useEffect(() => {

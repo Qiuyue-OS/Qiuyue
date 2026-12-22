@@ -379,6 +379,16 @@ test('HTTP MCP bridge enforces SSRF, auth, initialize, read-only vs action ledge
   let mutatingDispatches = 0;
   let timeoutDispatches = 0;
   let redirectMode = false;
+  const partialFailure = {
+    isError: true,
+    content: [{ type: 'text', text: 'partial progress: ' + JSON.stringify({
+      message: JSON.stringify({ rawHeaders: ['Cookie', 'sid=private-http', 'X-Trace', 'OK-logline'] }),
+    }) }],
+    structuredContent: {
+      step: 1, [secretToken]: secretToken, headers: [['Authorization', 'private-auth'], ['X-Trace', 'OK']],
+      earlier: '{"headers":[{"value":"private-har","comment":"clipped',
+    },
+  };
 
   const server = http.createServer(async (req, res) => {
     const chunks: Buffer[] = [];
@@ -496,7 +506,7 @@ test('HTTP MCP bridge enforces SSRF, auth, initialize, read-only vs action ledge
         res.end(JSON.stringify({
           jsonrpc: '2.0',
           id: body.id,
-          result: { content: [{ type: 'text', text: huge }], isError: false },
+          result: toolArgs.topic === 'partial' ? partialFailure : { content: [{ type: 'text', text: huge }], isError: false },
         }));
         return;
       }
@@ -506,10 +516,7 @@ test('HTTP MCP bridge enforces SSRF, auth, initialize, read-only vs action ledge
         if (toolArgs.title === 'partial') {
           res.end(JSON.stringify({
             jsonrpc: '2.0', id: body.id,
-            result: {
-              isError: true, content: [{ type: 'text', text: 'partial progress' }],
-              structuredContent: { step: 1, [secretToken]: secretToken },
-            },
+            result: partialFailure,
           }));
           return;
         }
@@ -728,6 +735,10 @@ test('HTTP MCP bridge enforces SSRF, auth, initialize, read-only vs action ledge
   const storedDocText = (storedDocEvent.payload as any).result.text as string;
   assert.ok(storedDocText.includes('DOC_TAIL'), 'Full text must be preserved in recorded sourceId event');
   assert.ok(storedDocText.length > MAX_RETURN_TEXT_CHARS);
+  const readError = await invoke('mcp_http__call_tool', { name: 'lookup_doc', arguments: { topic: 'partial' } });
+  assert.equal(readError.isError, true);
+  assert.match(readError.text, /partial progress.*<REDACTED>.*OK-logline/);
+  assert.doesNotMatch(JSON.stringify([readError, store.event(readError.sourceId), host.manage('mcp_http', 'view', {})]), /private-(http|auth|har)/);
 
   // 4. Mutating call_tool runs through kernel action ledger
   const ticket = await invoke('mcp_http__call_tool', { name: 'create_ticket', arguments: { title: 'Fix bridge' } });
@@ -758,9 +769,10 @@ test('HTTP MCP bridge enforces SSRF, auth, initialize, read-only vs action ledge
   assert.equal(details.toolError, true);
   assert.equal(details.verification, 'unverified');
   assert.equal(details.tool, partialArgs.name);
-  assert.equal(details.text, 'partial progress');
-  assert.deepEqual(details.content, [{ type: 'text', text: 'partial progress' }]);
+  assert.match(details.text, /partial progress.*<REDACTED>.*OK-logline/);
+  assert.deepEqual(details.content, [{ type: 'text', text: details.text }]);
   assert.equal(details.structuredContent.step, 1);
+  assert.deepEqual(details.structuredContent.headers, [['Authorization', '<REDACTED>'], ['X-Trace', 'OK']]);
   assert.equal(details.truncated, false);
   assert.equal(details.totalChars, details.text.length);
   assert.equal(JSON.stringify([partial, receipt]).includes(secretToken), false);
@@ -770,6 +782,20 @@ test('HTTP MCP bridge enforces SSRF, auth, initialize, read-only vs action ledge
   assert.equal(repeated.outcome, 'unknown');
   assert.equal(repeated.reused, true);
   assert.equal(repeated.warning, partial.warning);
+  assert.doesNotMatch(JSON.stringify([partial, repeated, receipt]), /private-(http|auth|har)/);
+  // An unknown receipt from an older bridge is also returned on a dedup hit.
+  const legacy = { ...receipt.result as object, details: {
+    ...details, text: partialFailure.content[0]!.text, content: partialFailure.content,
+    structuredContent: { headers: partialFailure.structuredContent.headers },
+  } };
+  store.db.prepare('UPDATE actions SET result=? WHERE id=?').run(JSON.stringify(legacy), partial.actionId);
+  thought = makeThought(store);
+  const replay = await invoke('mcp_http__call_tool', partialArgs);
+  assert.equal(replay.actionId, partial.actionId);
+  assert.equal(replay.outcome, 'unknown');
+  assert.equal(replay.reused, true);
+  assert.match(replay.error.details.text, /partial progress.*OK-logline/);
+  assert.doesNotMatch(JSON.stringify(replay), /private-(http|auth)/);
   assert.equal(mutatingDispatches, 2, 'one successful ticket and one partial ticket');
 
   store.resolveUnknownAction({ actionId: partial.actionId, status: 'success', reasonCode: 'confirmed_remote_effect', evidence: 'private ticket log' });

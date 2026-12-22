@@ -4,13 +4,14 @@ import { stripVTControlCharacters } from 'node:util';
 import type { StreamFn } from '@earendil-works/pi-agent-core';
 import type { Model } from '@earendil-works/pi-ai';
 import type { Config } from './config.js';
-import { environmentCredential, redactionSecrets, type CredentialReader } from './credentials.js';
+import { environmentCredential, readRedactionSecrets, redactionSecrets, type CredentialReader, type RedactionSecrets } from './credentials.js';
 import type { Memory } from './domain.js';
 import { conversationRef, personRef, type EventSource } from './identity.js';
 import { createModelBackend, initialThinkingLevel, modelUse, type ModelConfig } from './model.js';
 import { AppHost, createAppInstanceSync } from './app-host.js';
 import { defineApp, type AppDefinition } from './app-sdk.js';
 import { Store } from './store.js';
+import { containsSensitiveHeaderPattern } from './store/conversations.js';
 import { createTools, forReview } from './tools.js';
 import { PiBrain } from './brain.js';
 import { buildReviewPrompt } from './runtime.js';
@@ -138,7 +139,7 @@ export interface EvalOptions {
   modelOverride?: ModelConfig;
   backend?: { model: Model<any>; stream: StreamFn };
   credential?: CredentialReader;
-  redactionSecrets?: readonly string[];
+  redactionSecrets?: RedactionSecrets;
   cases?: readonly (EvalCase | DeclarativeEvalCase)[];
   caseIds?: readonly string[];
   timeoutMs?: number;
@@ -1101,17 +1102,17 @@ const privatePathPattern = /:\/\/|(?:^|[^\w.-])(?:[a-z]:[\\/]|\\\\|(?:~|\.{1,2})
 function publicText(value: string, secrets: readonly string[] = []): string {
   if (typeof value !== 'string') return '[redacted]';
   const text = stripVTControlCharacters(value).replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, '');
-  return credentialPattern.test(text) || privatePathPattern.test(text) || secrets.some(secret => text.includes(secret))
+  return containsSensitiveHeaderPattern(text) || credentialPattern.test(text) || privatePathPattern.test(text) || secrets.some(secret => text.includes(secret))
     ? '[redacted]' : text;
 }
 
-function reportSanitizer(config: Config, model: ModelConfig, credential: CredentialReader, extra: readonly string[] = []) {
+function reportSanitizer(config: Config, model: ModelConfig, credential: CredentialReader, extra: RedactionSecrets = []) {
   const secrets = redactionSecrets(config, credential, [
-    ...extra, credential(model.apiKeyEnv),
+    credential(model.apiKeyEnv),
     ...[model, config.model, config.review?.model, config.compaction.model].flatMap(item => Object.values(item?.headers ?? {})),
     config.persona, config.systemPrompt, config.credentialsFile, config.database, config.socket,
   ].filter((value): value is string => Boolean(value)));
-  return (text: string) => publicText(text, secrets);
+  return (text: string) => publicText(text, [...secrets, ...readRedactionSecrets(extra)]);
 }
 
 function markdownText(value: string, limit?: number): string {

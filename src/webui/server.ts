@@ -1,4 +1,4 @@
-import { CredentialConflictError, appCredentialReferences, coreCredentialFields, explicitAppCredentialNames } from '../credentials.js';
+import { CredentialConflictError, appCredentialReferences, coreCredentialFields, createRedactionSecretSource, explicitAppCredentialNames, redactKnownValues } from '../credentials.js';
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { setPrivateMode } from '../platform-io.js';
@@ -13,7 +13,7 @@ import { probeModel } from '../probe.js';
 import { builtinEvalCases, builtinReviewEvalCases, evalModel } from '../eval.js';
 import { actionPage, callControl, daemonStatus } from '../control.js';
 import { daemonLeaseHeld } from '../store.js';
-import { actionResolutionConflict, validateActionResolution } from '../store/conversations.js';
+import { actionResolutionConflict, redactActionRecord, redactActionText, redactStatusActions, validateActionResolution } from '../store/conversations.js';
 import { canonicalLinkPair } from '../store/person-links.js';
 import { readSetting } from '../store/queries.js';
 import { errorText } from '../domain.js';
@@ -422,6 +422,7 @@ export interface RunWebUiOptions {
 
 /** The management page: reads and saves the operator's files, follows the daemon, and asks it to act through the management interface (ADR-0020). */
 export class WebUi {
+  readonly #seenSecrets = new Set<string>();
   readonly files: OperatorFiles;
   readonly reader: LifeReader;
   readonly mirror: LiveMirror;
@@ -469,6 +470,7 @@ export class WebUi {
     this.updateChecker = options.updateChecker ?? new ReleaseUpdateChecker(this.desktopMeta.version);
     this.startupTokenEnv = options.tokenEnv;
     this.onShutdown = options.onShutdown;
+    try { this.allKnownSecrets(); } catch { /* The page must still open to repair broken configuration. */ }
     if (options.managedDaemon) {
       this.managedDaemon = options.managedDaemon;
     } else if (this.desktopMeta.managed) {
@@ -530,6 +532,43 @@ export class WebUi {
       if (['ENOENT', 'ECONNREFUSED'].includes((error as NodeJS.ErrnoException).code ?? '')) throw new HttpError(409, 'The daemon is not running. Start it first; the page does not change the life database itself.');
       throw error;
     }
+  }
+  // A running daemon can still be using credentials replaced on disk. It
+  // filters first, then this process removes its own session and saved values.
+  private async liveUnknownActions(page: ReturnType<typeof actionPage>) {
+    let result: ReturnType<LifeReader['listUnknownActions']>;
+    try {
+      result = await callControl(this.paths.socket, {
+        args: ['actions', 'unknown', '--limit', String(page.limit), '--offset', String(page.offset)],
+      }) as typeof result;
+    } catch (error) {
+      if (isDaemonOfflineError(error)) return;
+      throw error;
+    }
+    const secrets = this.allKnownSecrets();
+    for (const item of result.items) {
+      item.resultSummary = redactActionText(item.resultSummary, secrets);
+      if (item.conversation) item.conversation = redactActionText(item.conversation, secrets);
+      if (item.conversationName) item.conversationName = redactActionText(item.conversationName, secrets);
+    }
+    return result;
+  }
+  private async actionDetail(id: string) {
+    let detail: ReturnType<LifeReader['actionDetail']> | null;
+    try {
+      detail = await callControl(this.paths.socket, { args: ['actions', 'show', id] }) as typeof detail;
+    } catch (error) {
+      if (isDaemonOfflineError(error)) return this.reader.actionDetail(id, this.allKnownSecrets());
+      throw error;
+    }
+    if (!detail) return;
+    const secrets = this.allKnownSecrets();
+    detail.action = redactActionRecord(detail.action, secrets);
+    for (const resolution of detail.resolutions) {
+      resolution.operator = redactActionText(resolution.operator, secrets);
+      resolution.evidence = redactActionText(resolution.evidence, secrets);
+    }
+    return detail;
   }
   /** Whether a start with this configuration would continue the working context saved now. */
   private continuity(config: Config) {
@@ -652,7 +691,8 @@ export class WebUi {
         service: serviceBackend ? await serviceBackend.state() : null,
         desktop: this.desktopInfoPayload(),
         live: { connected: this.mirror.connected, message: this.mirror.message },
-        status, busy: busyReasons(this.mirror, this.reader), activity, counts, forgetRevision: this.reader.forgetRevision(),
+        status: status && redactStatusActions(status, () => this.allKnownSecrets({ raw, config }, credentials)),
+        busy: busyReasons(this.mirror, this.reader), activity, counts, forgetRevision: this.reader.forgetRevision(),
         context, onboarding, job: this.jobs.job ?? null,
       };
     });
@@ -846,10 +886,11 @@ export class WebUi {
       }
       return { ...result, daemonRunning, reload, reloadError };
     });
-    this.on('POST', '/api/control', ({ body }) => {
+    this.on('POST', '/api/control', async ({ body }) => {
       const args = body.args;
       if (!Array.isArray(args) || !['pause', 'resume', 'life on', 'life off'].includes(args.join(' '))) throw new HttpError(400, 'Only pause, resume, and life on|off are available here.');
-      return this.control(args);
+      const status = await this.control(args) as Awaited<ReturnType<typeof daemonStatus>>;
+      return status && redactStatusActions(status, () => this.allKnownSecrets());
     });
     this.on('POST', '/api/service', async ({ body }) => {
       let raw: Record<string, any> = {};
@@ -883,14 +924,14 @@ export class WebUi {
       return lookupPricing(body?.models, raw, this.providers.list(raw), this.files.credentials().get);
     });
     this.on('PUT', '/api/pricing', ({ body }) => this.pricing.save(body));
-    this.on('GET', '/api/actions/unknown', ({ url }) => {
+    this.on('GET', '/api/actions/unknown', async ({ url }) => {
       const page = actionPage(url.searchParams.get('limit') ?? undefined, url.searchParams.get('offset') ?? undefined);
-      return this.reader.listUnknownActions(page, this.allKnownSecrets());
+      return await this.liveUnknownActions(page) ?? this.reader.listUnknownActions(page, this.allKnownSecrets());
     });
-    this.on('GET', '/api/actions/:id', ({ params }) => {
+    this.on('GET', '/api/actions/:id', async ({ params }) => {
       const id = decoded(params[0]!);
       if (!id) throw new HttpError(400, 'Invalid action ID.');
-      const detail = this.reader.actionDetail(id, this.allKnownSecrets());
+      const detail = await this.actionDetail(id);
       if (!detail) throw new HttpError(404, 'Action not found.');
       return detail;
     });
@@ -901,7 +942,7 @@ export class WebUi {
         actionId: id, status: body?.status, reasonCode: body?.reasonCode, evidence: body?.evidence, operator: 'webui',
       });
       // The daemon cannot recognize a WebUI-only session token. Never send it over the control socket.
-      const safeEvidence = this.allKnownSecrets().reduce((text, secret) => text.replaceAll(secret, '<REDACTED>'), evidence);
+      const safeEvidence = redactKnownValues(redactActionText(evidence, []), this.allKnownSecrets());
       try {
         return await callControl(this.paths.socket, {
           args: ['actions', 'resolve', id, '--status', status, '--reason', reasonCode, '--evidence', safeEvidence],
@@ -916,6 +957,11 @@ export class WebUi {
     this.on('GET', '/api/health', async () => {
       const current = this.current();
       const report = this.reader.health(current.config, Date.now(), this.allKnownSecrets(current));
+      // The workbench shows this first page before it requests any further pages.
+      if (report.unknownActions.count) {
+        const page = await this.liveUnknownActions({ limit: 30, offset: 0 });
+        if (page) report.unknownActions = { items: page.items, count: page.total };
+      }
       try {
         const liveHealth = await callControl(this.paths.socket, { args: ['health'] });
         if (isPlainObject(liveHealth) && isHealthAppsReport(liveHealth.apps)) {
@@ -1809,6 +1855,8 @@ export class WebUi {
       const { config } = current;
       if (!config) throw new HttpError(400, 'Fix configuration errors before running behavioral evaluation.');
       const credentials = this.files.credentials();
+      this.allKnownSecrets(current, credentials);
+      const liveSecrets = createRedactionSecretSource(() => config, credentials.paths, credentials);
       const role = body.role === 'review' ? 'review' : 'main';
       const caseIds = Array.isArray(body.caseIds) ? body.caseIds.map(String) : undefined;
       return evalModel({
@@ -1816,7 +1864,7 @@ export class WebUi {
         role,
         ...(body.model ? { modelOverride: body.model } : {}),
         credential: credentials.get,
-        redactionSecrets: this.allKnownSecrets(current, credentials),
+        redactionSecrets: () => this.rememberSecrets(liveSecrets()),
         ...(caseIds?.length ? { caseIds } : {}),
       });
     };
@@ -1852,7 +1900,11 @@ export class WebUi {
     this.on('PUT', '/api/secrets', ({ body }) => {
       if (typeof body.name !== 'string' || (body.value !== null && typeof body.value !== 'string')) throw new HttpError(400, 'A name and a value, or null to remove it, are required.');
       if (typeof body.revision !== 'string') throw new HttpError(400, 'Reload the credential list before saving.');
-      this.files.credentials().set(body.name, body.value === null || body.value === '' ? null : body.value, body.revision);
+      const current = this.current();
+      const credentials = this.files.credentials();
+      this.allKnownSecrets(current, credentials);
+      credentials.set(body.name, body.value === null || body.value === '' ? null : body.value, body.revision);
+      if (body.value) this.#seenSecrets.add(body.value);
       this.inspected = undefined;
       return this.secrets();
     });
@@ -2059,17 +2111,21 @@ export class WebUi {
     return { usedBy, refsByName };
   }
   /** Keep raw redaction values separate from the masked credential metadata returned to the browser. */
-  private allKnownSecrets(current = this.current(), credentials = this.files.credentials()) {
-    const { usedBy } = this.credentialUsage(current);
+  private rememberSecrets(values: Iterable<string>) {
+    for (const value of values) this.#seenSecrets.add(value);
+    if (this.token) this.#seenSecrets.add(this.token);
+    return [...this.#seenSecrets].sort((a, b) => b.length - a.length);
+  }
+  private allKnownSecrets(current = this.current(), credentials = this.files.credentials(), usedBy = this.credentialUsage(current).usedBy) {
     const names = new Set([...this.managementTokenEnvNames(current.raw), ...Object.values(SINGLETON_FALLBACK_TOKENS), ...usedBy.keys()]);
     for (const name of explicitAppCredentialNames(current.raw.apps)) names.add(name);
-    const values = credentials.valuesForRedaction(names);
-    if (this.token) values.add(this.token);
-    return [...values].sort((a, b) => b.length - a.length);
+    return this.rememberSecrets(credentials.valuesForRedaction(names));
   }
   private secrets() {
-    const { usedBy, refsByName } = this.credentialUsage();
+    const current = this.current();
+    const { usedBy, refsByName } = this.credentialUsage(current);
     const credentials = this.files.credentials();
+    this.allKnownSecrets(current, credentials, usedBy);
     return {
       file: credentials.paths.file,
       revision: credentials.revision,

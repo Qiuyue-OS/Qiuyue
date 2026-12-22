@@ -18,10 +18,11 @@ import { runCli } from '../src/cli.js';
 import { createBackup, restoreBackup } from '../src/backup.js';
 import { builtinSystemPrompt, systemInstructions } from '../src/prompts.js';
 import { WebUi } from '../src/webui/server.js';
-import { Credentials, credentialPaths, credentialNames } from '../src/credentials.js';
+import { Credentials, createRedactionSecretSource, credentialPaths, credentialNames } from '../src/credentials.js';
 import { inspectConfig } from '../src/webui/inspect.js';
 import { ServiceJobs, LiveMirror, type LivePacket } from '../src/webui/daemon.js';
 import { html } from '../src/webui/public/lib.js';
+import { ForgetMemoryModal, MemoryDetailModal } from '../src/webui/public/memory-modals.js';
 import { WorkbenchPage } from '../src/webui/public/pages/workbench.js';
 import { LifeReader as LifeReaderClass, type LifeReader } from '../src/webui/reader.js';
 import { AppManager } from '../src/app-manager.js';
@@ -33,10 +34,10 @@ import { createTools } from '../src/tools.js';
 import { contextIdentity } from '../src/brain.js';
 import { LifeRuntime } from '../src/runtime.js';
 import { Store } from '../src/store.js';
-import { handleControl, requestControl, serveControl } from '../src/control.js';
+import { daemonStatus, handleControl, requestControl, serveControl } from '../src/control.js';
 import { Monitor } from '../src/monitor.js';
 import { deferred, event, fixture } from './helpers.js';
-import { installStaticPackageApp } from './packaged-apps.js';
+import { installPackagedApp, installStaticPackageApp } from './packaged-apps.js';
 
 const token = 'test-token-0123456789';
 
@@ -247,6 +248,42 @@ test('overview distinguishes a restored database from ordinary writes and counts
   assert.ok(next.lastForgetTraceId > 0);
 }));
 
+test('switching or closing a memory modal aborts the pending detail or deletion preview request', async t => {
+  const { window, document } = parseHTML('<html><body><main></main></body></html>');
+  const root = document.querySelector('main')!;
+  const globals = { window, document, addEventListener() {}, removeEventListener() {} };
+  const previous = Object.getOwnPropertyDescriptors(globalThis);
+  Object.assign(globalThis, globals);
+  t.after(() => {
+    render(null, root);
+    for (const key of Object.keys(globals)) {
+      if (previous[key]) Object.defineProperty(globalThis, key, previous[key]!);
+      else Reflect.deleteProperty(globalThis, key);
+    }
+  });
+  const requests: { url: string; init: RequestInit }[] = [];
+  t.mock.method(globalThis, 'fetch', (url: string, init: RequestInit) => {
+    requests.push({ url, init });
+    return new Promise<Response>((_, reject) => init.signal?.addEventListener('abort', () => reject(init.signal!.reason)));
+  });
+  const show = (id: string) => act(() => { render(html`<${MemoryDetailModal} id=${id} />`, root); });
+  await show('m:first');
+  assert.equal(requests[0]!.url, '/api/memory/m%3Afirst');
+  assert.equal(requests[0]!.init.method, 'GET');
+  assert.equal(requests[0]!.init.signal?.aborted, false);
+  await show('m:second');
+  assert.equal(requests[1]!.url, '/api/memory/m%3Asecond');
+  assert.deepEqual(requests.map(({ init }) => init.signal?.aborted), [true, false]);
+  await act(() => { render(null, root); });
+  assert.equal(requests[1]!.init.signal?.aborted, true);
+  await act(() => { render(html`<${ForgetMemoryModal} entry=${{ id: 'm:second', title: 'Note' }} />`, root); });
+  assert.equal(requests[2]!.url, '/api/memory/m%3Asecond/forget');
+  assert.equal(requests[2]!.init.body, '{}');
+  assert.equal(requests[2]!.init.signal?.aborted, false);
+  await act(() => { render(null, root); });
+  assert.equal(requests[2]!.init.signal?.aborted, true);
+});
+
 test('a mounted workbench drops action lists, open receipts and pending reads on offline and live forgets', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'webui-workbench-'));
   const database = join(dir, 'life.sqlite');
@@ -274,17 +311,24 @@ test('a mounted workbench drops action lists, open receipts and pending reads on
   });
   const delayedHealth = deferred(), delayedDetail = deferred();
   const reads = { health: 0, detail: 0 };
-  t.mock.method(globalThis, 'fetch', async (url: string) => {
+  const inFlight: AbortSignal[] = [];
+  t.mock.method(globalThis, 'fetch', async (url: string, { signal }: RequestInit) => {
     if (url === '/api/health') {
       const report = reader.health();
-      if (++reads.health === 2) await delayedHealth.promise;
+      if (++reads.health === 2) {
+        if (signal) inFlight.push(signal);
+        await delayedHealth.promise;
+      }
       return Response.json(report);
     }
     if (url === '/api/tasks') return Response.json({});
     const id = decodeURIComponent(url.slice('/api/actions/'.length));
     reads.detail++;
     const detail = reader.actionDetail(id);
-    if (id === pending.id) await delayedDetail.promise;
+    if (id === pending.id) {
+      if (signal) inFlight.push(signal);
+      await delayedDetail.promise;
+    }
     return Response.json(detail);
   });
   const show = async (forgetRevision = reader.forgetRevision(), liveId?: number) => {
@@ -307,6 +351,7 @@ test('a mounted workbench drops action lists, open receipts and pending reads on
   assert.doesNotMatch(JSON.stringify(reader.actionDetail(action.id)), /Private argument|Private receipt/);
   const first = reader.forgetRevision();
   await show(first);
+  assert.deepEqual(inFlight.map(signal => signal.aborted), [true]);
   assert.doesNotMatch(root.textContent!, /Private argument|Private receipt/);
   assert.equal(reads.health, 3);
   assert.equal(root.querySelector('[role="dialog"]'), null);
@@ -316,6 +361,7 @@ test('a mounted workbench drops action lists, open receipts and pending reads on
   store.forget(later.id);
   const second = reader.forgetRevision();
   await show(first, second.lastForgetTraceId);
+  assert.deepEqual(inFlight.map(signal => signal.aborted), [true, true]);
   assert.equal(reads.health, 4);
   assert.equal(root.querySelector('[role="dialog"]'), null);
   await open(action.id);
@@ -625,7 +671,7 @@ test('WebUI removes its temporary token and both credential sources before forwa
   const session = output.match(/access token: ([\w-]+)/)![1]!;
   const url = output.match(/http:\/\/127\.0\.0\.1:\d+/)![0] + '/api/actions/' + encodeURIComponent(action.id);
   const headers = { Authorization: 'Bearer ' + session, 'Content-Type': 'application/json' };
-  const evidence = `Verified R-9 ${session} savedValue814 externalValue947\nCookie: a=one; b=two`;
+  const evidence = `Verified R-9 ${session} savedValue814 externalValue947\nCookie: a=one; b=two\nHTTP: [["Cookie","sid=private-fetch"]]`;
   const response = await fetch(url + '/resolve', { method: 'POST', headers,
     body: JSON.stringify({ status: 'success', reasonCode: 'confirmed_remote_effect', evidence }) });
   assert.equal(response.status, 200);
@@ -636,12 +682,141 @@ test('WebUI removes its temporary token and both credential sources before forwa
   assert.equal(forwarded.length, 1);
   for (const value of [forwarded[0]!, String(row.evidence), JSON.stringify(detail), cli]) {
     assert.ok(!value.includes(session), 'the temporary WebUI token must stay out of the control request and audit');
-    assert.doesNotMatch(value, /savedValue814|externalValue947/);
+    assert.doesNotMatch(value, /savedValue814|externalValue947|a=one|b=two|private-fetch/);
   }
-  assert.equal(row.evidence, 'Verified R-9 <REDACTED> <REDACTED> <REDACTED>\nCookie: [redacted]');
+  assert.equal(row.evidence, 'Verified R-9 <REDACTED> <REDACTED> <REDACTED>\nCookie: [redacted]\nHTTP: [["Cookie","[redacted]"]]');
   assert.equal(detail.resolutions[0]!.evidence, row.evidence);
   assert.equal(JSON.parse(cli).resolutions[0].evidence, row.evidence);
 });
+
+test('WebUI and the running daemon filter both generations of model and MCP credentials across an App reload', t => page(async (call, dir) => {
+  const configPath = join(dir, 'config.json');
+  const raw = JSON.parse(readFileSync(configPath, 'utf8'));
+  raw.model = { provider: 'openai', id: 'gpt-4o-mini', apiKeyEnv: 'ROTATING_CORE_KEY' };
+  raw.embedding.apiKeyEnv = 'DAEMON_ONLY_KEY';
+  raw.apps = { bridge: { app: 'mcp-bridge', enabled: true, settings: {
+    endpoint: 'http://127.0.0.1:1/mcp', allowLocalEndpoint: true, apiKeyEnv: 'ROTATING_BRIDGE_KEY',
+  } } };
+  await installPackagedApp(join(dir, raw.appsDirectory), 'mcp-bridge');
+  writeFileSync(configPath, JSON.stringify(raw));
+  const cfg = loadConfig(configPath);
+  writeFileSync(cfg.credentialsFile, JSON.stringify({ version: 1,
+    credentials: { ROTATING_CORE_KEY: 'opaqueCoreOld', ROTATING_BRIDGE_KEY: 'opaqueBridgeOld' }, changes: [] }));
+  const store = new Store(cfg.database);
+  store.setSetting('paused', true);
+  const both = 'opaqueCoreOld opaqueBridgeOld opaqueCoreNew opaqueBridgeNew';
+  const evidence = `Ticket 41 ${both} opaqueDaemonOnly ${token}`;
+  const { action } = store.beginAction('rotation', 'send', { text: evidence }, []);
+  store.finishAction(action.id, 'unknown', { message: evidence });
+  const { action: offline } = store.beginAction('local', 'send', { text: both }, []);
+  store.finishAction(offline.id, 'unknown', { message: 'Ticket 42 ' + both });
+  store.close();
+  const child = spawn(process.execPath, ['--import', 'tsx', fileURLToPath(new URL('../src/cli.ts', import.meta.url)), 'run', '--config', configPath], {
+    env: { ...process.env, DAEMON_ONLY_KEY: 'opaqueDaemonOnly' }, stdio: 'ignore',
+  });
+  const exited = once(child, 'exit');
+  const cli = async (...args: string[]) => {
+    let result = '';
+    await runCli(['--config', configPath, ...args], { log: text => { result = text; } });
+    return JSON.parse(result);
+  };
+  try {
+    await t.waitFor(async () => assert.equal((await daemonStatus(cfg.socket)).ready, true), { timeout: 15000 });
+    let revision = (await call('/api/secrets')).body.revision;
+    for (const [name, value] of [['ROTATING_CORE_KEY', 'opaqueCoreNew'], ['ROTATING_BRIDGE_KEY', 'opaqueBridgeNew']]) {
+      const saved = await call('/api/secrets', { method: 'PUT', body: { name, value, revision } });
+      assert.equal(saved.status, 200);
+      assert.ok(!JSON.stringify(saved.body).includes('opaque'));
+      revision = saved.body.revision;
+    }
+    assert.equal((await cli('apps', 'reload', 'bridge')).status, 'done');
+    const path = '/api/actions/' + encodeURIComponent(action.id);
+    for (const data of [await cli('actions', 'unknown'), await cli('actions', 'show', action.id), await cli('status')]) {
+      assert.match(JSON.stringify(data), /Ticket 41/);
+      assert.ok(!JSON.stringify(data).includes('opaque'), 'online CLI disclosed a daemon credential');
+    }
+    for (const url of ['/api/actions/unknown', path, '/api/health', '/api/overview']) {
+      const result = await call(url);
+      assert.equal(result.status, 200);
+      const text = JSON.stringify(result.body);
+      assert.ok(text.includes('Ticket 41') && !text.includes('opaque') && !text.includes(token), `unsafe receipt at ${url}`);
+    }
+    const paused = await call('/api/control', { method: 'POST', body: { args: ['pause'] } });
+    assert.equal(paused.body.paused, true);
+    assert.ok(!JSON.stringify(paused.body).includes('opaque') && !JSON.stringify(paused.body).includes(token));
+    const resolved = await call(path + '/resolve', { method: 'POST', body: { status: 'success', reasonCode: 'confirmed_remote_effect', evidence } });
+    assert.equal(resolved.status, 200);
+    const audit = (await call(path)).body.resolutions[0].evidence;
+    assert.equal(audit, 'Ticket 41 <REDACTED> <REDACTED> <REDACTED> <REDACTED> [redacted] <REDACTED>');
+    assert.equal((await cli('actions', 'show', action.id)).resolutions[0].evidence, audit);
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) child.kill();
+    await exited;
+  }
+  const stored = new Store(cfg.database);
+  try {
+    const row = stored.db.prepare('SELECT evidence FROM action_resolutions WHERE action_id=?').get(action.id)!;
+    assert.ok(!String(row.evidence).includes('opaque') && !String(row.evidence).includes(token));
+    assert.equal(stored.settings().paused, true);
+  } finally { stored.close(); }
+  const page = await call('/api/actions/unknown');
+  assert.equal(page.body.items[0].resultSummary, 'Ticket 42 [redacted] [redacted] [redacted] [redacted]');
+}));
+
+test('a new live page refreshes an idle daemon mirror after credential rotation and existing pages receive the reset', () => page(async (call, dir, port) => {
+  const cfg = loadConfig(join(dir, 'config.json'));
+  const initial = new Credentials({ file: cfg.credentialsFile }, {});
+  const store = new Store(cfg.database);
+  const value = 'opaqueLiveFuture';
+  const { action } = store.beginAction('live-rotation', 'send', { text: 'Ticket 45 ' + value }, []);
+  store.finishAction(action.id, 'unknown', { message: value });
+  const monitor = new Monitor(cfg, store, 2000, initial.get, undefined, createRedactionSecretSource(() => cfg, initial.paths, initial));
+  const control = await serveControl(cfg.socket, request => handleControl(store, request), monitor);
+  const controller = new AbortController();
+  const connect = async () => {
+    const response = await fetch(`http://127.0.0.1:${port}/api/live`, {
+      headers: { Authorization: 'Bearer ' + token }, signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10000)]),
+    });
+    assert.equal(response.status, 200);
+    const reader = response.body!.pipeThrough(new TextDecoderStream()).getReader();
+    let buffer = '';
+    return async () => {
+      for (;;) {
+        while (!buffer.includes('\n\n')) {
+          const chunk = await reader.read();
+          assert.ok(!chunk.done);
+          buffer += chunk.value;
+        }
+        const end = buffer.indexOf('\n\n');
+        const frame = buffer.slice(0, end);
+        buffer = buffer.slice(end + 2);
+        if (!frame.startsWith('data: ')) continue;
+        const packet = JSON.parse(frame.slice(6)) as LivePacket;
+        if (packet.type === 'snapshot' && packet.connected) return packet;
+      }
+    };
+  };
+  try {
+    const existing = await connect();
+    assert.match(JSON.stringify(await existing()), /Ticket 45 opaqueLiveFuture/);
+    const { revision } = (await call('/api/secrets')).body;
+    assert.equal((await call('/api/secrets', { method: 'PUT', body: { name: 'MODEL_API_KEY', value, revision } })).status, 200);
+    // No database writes or heartbeat wake the existing daemon subscription.
+    const fresh = await connect();
+    for (const next of [fresh, existing]) {
+      const snapshot = await next();
+      assert.equal(snapshot.items.find(item => item.id === action.id)?.state, 'unknown');
+      assert.match(JSON.stringify(snapshot), /Ticket 45 <REDACTED>/);
+      assert.doesNotMatch(JSON.stringify(snapshot), /opaqueLiveFuture|sk-old-value-1234/);
+    }
+  } finally {
+    controller.abort();
+    control.closeClients();
+    await new Promise<void>(resolve => control.close(() => resolve()));
+    monitor.close();
+    store.close();
+  }
+}));
 
 test('external credentials are read-only and take the same priority in the page and runtime', async () => {
   const name = 'QIUYUE_WEBUI_EXTERNAL_KEY'; const old = process.env[name];
@@ -1092,11 +1267,14 @@ test('app catalog API serves installed app catalogs via unified /api/apps route 
   assert.equal(unknown.status, 404);
 }));
 
-test('both WebUI eval endpoints use the effective key and hide overridden file credentials in reports and history', () => page(async call => {
+test('both WebUI eval endpoints use the effective key and hide overridden and rotated credentials in reports and history', () => page(async (call, dir) => {
   const previous = process.env;
   let authorized = false;
+  let rotated = '';
   const server = createServer(async (req, res) => {
     authorized = req.headers.authorization === 'Bearer active-eval-key';
+    const saved = new Credentials(credentialPaths(join(dir, 'config.json')), {});
+    saved.set('OTHER_MODEL_KEY', rotated, saved.revision);
     const chunks: Buffer[] = [];
     for await (const chunk of req) chunks.push(Buffer.from(chunk));
     const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
@@ -1124,12 +1302,15 @@ test('both WebUI eval endpoints use the effective key and hide overridden file c
       },
     };
     for (const route of ['/api/eval/model', '/api/eval/run']) {
+      rotated = route.endsWith('/model') ? 'rotatedEvalOne' : 'rotatedEvalTwo';
+      body.model.provider = 'eval-gw-' + rotated;
       const evaluated = await call(route, { method: 'POST', body });
       assert.equal(evaluated.status, 200);
       assert.ok(authorized);
       assert.ok(!JSON.stringify(evaluated.body).includes('eval-secret'), `${route} exposed the saved value`);
       const report = evaluated.body.report ?? evaluated.body;
       assert.equal(report.id, '[redacted]');
+      assert.equal(report.provider, '[redacted]');
       assert.equal(report.ok, true);
       assert.equal(report.passed, 1);
       assert.equal(report.results[0].id, 'silence_technical_chatter');
@@ -1139,7 +1320,7 @@ test('both WebUI eval endpoints use the effective key and hide overridden file c
     }
     const history = (await call('/api/eval/history')).body.entries;
     assert.equal(history.length, 1);
-    assert.ok(!JSON.stringify(history).includes('eval-secret'));
+    assert.doesNotMatch(JSON.stringify(history), /eval-secret|rotatedEval/);
   } finally {
     process.env = previous;
     server.closeAllConnections();

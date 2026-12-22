@@ -2003,7 +2003,10 @@ function formatMcpCallResult(
   const valid = assertValidMcpCallResult(rawResult);
 
   const isError = valid.isError === true;
-  const sanitized = sanitizeContentBlocks(valid.content, secret, maxTextChars);
+  // Tool-level failures can quote upstream HTTP diagnostics just like JSON-RPC
+  // errors. Clean the complete result before either storage or preview limits.
+  const content = isError ? redactDiagnosticValue(valid.content) : valid.content;
+  const sanitized = sanitizeContentBlocks(content, secret, maxTextChars);
   let text = sanitized.textParts.join('\n');
   let totalChars = sanitized.totalChars;
   let truncated = sanitized.truncated;
@@ -2012,7 +2015,8 @@ function formatMcpCallResult(
   if (valid.structuredContent !== undefined) {
     // Losslessly scrub raw object keys and strings before JSON.stringify so escaped secrets cannot survive
     // and legitimate fields longer than scrubSecretValue's 2,000-char cache cap are not silently truncated.
-    const scrubbedStructured = scrubSecretValueLossless(valid.structuredContent, secret);
+    const structured = isError ? redactDiagnosticValue(valid.structuredContent) : valid.structuredContent;
+    const scrubbedStructured = scrubSecretValueLossless(structured, secret);
     const rawSerialized = JSON.stringify(scrubbedStructured);
     if (rawSerialized !== undefined) {
       const cleaned = scrubSecretText(rawSerialized, secret);
@@ -2525,11 +2529,12 @@ export class McpBridgeService {
     );
 
     if (outcome.status !== 'success') {
-      const details = isPlainObject(outcome.result) && isPlainObject(outcome.result.details) ? outcome.result.details : undefined;
+      // A dedup hit may predate diagnostic filtering. Clean it before clipping
+      // the preview without rewriting the ledger or dispatching the call again.
+      const result = reused ? redactDiagnosticValue(outcome.result) : outcome.result;
+      const details = isPlainObject(result) && isPlainObject(result.details) ? result.details : undefined;
       const toolError = outcome.status === 'unknown' && details?.toolError === true;
-      const errSummary = isPlainObject(outcome.result) && typeof outcome.result.message === 'string'
-        ? outcome.result.message
-        : JSON.stringify(outcome.result);
+      const errSummary = isPlainObject(result) && typeof result.message === 'string' ? result.message : JSON.stringify(result);
       this.recordRecentCall({
         tool: rawName || '(invalid)',
         mode: 'action',
@@ -2546,7 +2551,7 @@ export class McpBridgeService {
             protocol: 'replied', toolError: true, verification: 'unverified', tool: rawName,
             text: String(details.text ?? '').slice(0, MAX_RETURN_TEXT_CHARS), truncated: true, totalChars: details.totalChars,
           } }
-        : outcome.result;
+        : result;
       return {
         tool: rawName,
         readOnly: false,

@@ -7,9 +7,9 @@ import { tmpdir } from 'node:os';
 import { Store } from '../src/store.js';
 import { PiBrain } from '../src/brain.js';
 import { createTools } from '../src/tools.js';
-import { Credentials, redactionSecrets } from '../src/credentials.js';
+import { Credentials, createRedactionSecretSource, redactionSecrets } from '../src/credentials.js';
 import { actionSummary } from '../src/runtime-context.js';
-import { estimatedContextTokens, textTokens, estimateTokens } from '../src/context.js';
+import { contextRecordId, estimatedContextTokens, textTokens, estimateTokens, portableMessages } from '../src/context.js';
 import { deferred, event, fixture, textMsg } from './helpers.js';
 
 const snapshots = (messages: Message[]) => messages.filter(message => message.role === 'user' && typeof message.content === 'string' && message.content.startsWith('<runtime_data>'));
@@ -135,6 +135,226 @@ test('runtime_data removes header arrays and bare credentials from complete rece
     assert.equal(shown.result.extra, '[redacted]');
     assert.match(shown.result.message, /example.org/, 'redaction must precede truncation');
   }
+});
+
+test('runtime_data and both inspect_actions views clean prefixed and cut-off headers before previewing them', async t => {
+  const { store, brain, faux, tools } = fixture();
+  t.after(() => store.close());
+  const remote = 'private-header;' + 'x'.repeat(10000);
+  const node = 'Upstream HTTP error: ' + JSON.stringify({
+    message: JSON.stringify({ rawHeaders: ['Cookie', 'sid=private-nested', 'X-Trace', 'OK-logline'] }), id: 25,
+  });
+  const fetch = 'Fetch: ' + JSON.stringify(JSON.stringify([['Authorization', 'custom private-double']]));
+  const fragments = [
+    node, node.slice(0, node.indexOf('private-nested') + 'private-nested'.length),
+    fetch, fetch.slice(0, -5),
+    JSON.stringify({ headers: [{ value: 'private-reverse', comment: 'y'.repeat(400), name: 'Cookie' }] }).slice(0, 400),
+    'Fetch: [["Cookie","sid=private-fetch"],["Host","example.org"]]',
+    'Node: {"rawHeaders":["Set-Cookie","sid=private-node"]}',
+    'HAR: [{"name":"Cookie","value":"sid=private-har"}]',
+    `[["Authorization","custom ${remote}`,
+    `{"rawHeaders":["Host","example.org","Cookie","sid=${remote}`,
+    `[{"key":"Proxy-Authorization","val":"custom ${remote}`,
+    `HAR: {"value":"sid=${remote}","name":"Cookie"`,
+  ];
+  const ids = fragments.map((fragment, i) => {
+    const { action } = store.beginAction('partial-' + i, 'send', { text: fragment }, []);
+    store.finishAction(action.id, 'unknown', { message: fragment });
+    return action.id;
+  });
+  event(store, 'Check the receipts');
+  let runtime = '';
+  faux.setResponses([context => { runtime = JSON.stringify(snapshots(context.messages)); return answer('Wait for confirmation'); }]);
+  await brain.run(store.claim(10)!);
+  const inspect = tools.current().find(tool => tool.name === 'inspect_actions')!;
+  const summary = JSON.stringify((await inspect.execute('summary', {})).content);
+  for (const id of ids) {
+    const detail = JSON.stringify((await inspect.execute('detail', { id })).content);
+    for (const view of [runtime, summary, detail]) {
+      assert.ok(view.includes(id) && view.includes('[redacted]'));
+      assert.ok(!view.includes('private-') && !view.includes('x'.repeat(40)), 'a header reached the model');
+    }
+  }
+  assert.match(runtime, /example\.org/);
+  for (const view of [runtime, summary]) assert.match(view, /OK-logline/);
+});
+
+test('one running brain and inspector follow file rotation without losing the startup credentials', async t => {
+  const { cfg, store, plugins, faux } = fixture();
+  const dir = mkdtempSync(join(tmpdir(), 'rotating-brain-'));
+  t.after(() => { store.close(); rmSync(dir, { recursive: true, force: true }); });
+  cfg.credentialsFile = join(dir, 'credentials.json');
+  const save = (version: string) => writeFileSync(cfg.credentialsFile, JSON.stringify({
+    version: 1, credentials: { MODEL_API_KEY: 'opaqueModel' + version, BRIDGE_TOKEN: 'opaqueBridge' + version }, changes: [],
+  }));
+  save('First');
+  const initial = new Credentials({ file: cfg.credentialsFile }, {});
+  const secrets = createRedactionSecretSource(() => cfg, initial.paths, initial);
+  const models = createModels();
+  models.setProvider(faux.provider);
+  let brain: PiBrain;
+  const tools = createTools(cfg, store, () => brain.thought, undefined, plugins, secrets);
+  brain = new PiBrain(cfg, store, tools, { model: faux.getModel(), stream: models.streamSimple.bind(models) },
+    undefined, undefined, initial.get, 'main', undefined, secrets);
+  const inspect = tools.current().find(tool => tool.name === 'inspect_actions')!;
+  const think = async () => {
+    event(store, 'Check pending actions');
+    let runtime = '';
+    faux.setResponses([context => { runtime = JSON.stringify(snapshots(context.messages)); return answer('Wait for confirmation'); }]);
+    await brain.run(store.claim(10)!);
+    return runtime;
+  };
+  await think();
+  const record = (version: string) => {
+    save(version);
+    const text = `Ticket ${version} opaqueModelFirst opaqueBridgeFirst opaqueModel${version} opaqueBridge${version}`;
+    const { action } = store.beginAction('attempt-' + version, 'send', { text }, []);
+    store.finishAction(action.id, 'unknown', { message: text });
+    return action.id;
+  };
+  const first = record('Second');
+  const runtime = await think();
+  assert.ok(runtime.includes(first) && runtime.includes('Ticket Second'));
+  assert.ok(!runtime.includes('opaque'), 'rotated credential reached runtime_data');
+  record('Third');
+  const summary = JSON.stringify((await inspect.execute('summary', {})).content);
+  assert.ok(summary.includes('Ticket Third') && !summary.includes('opaque'), 'summary used outdated credentials');
+  const last = record('Fourth');
+  const detail = JSON.stringify((await inspect.execute('detail', { id: last })).content);
+  assert.ok(detail.includes('Ticket Fourth') && !detail.includes('opaque'), 'detail used outdated credentials');
+  assert.equal(initial.get('MODEL_API_KEY'), 'opaqueModelFirst');
+});
+
+for (const restart of [false, true]) test(`credential registration cleans cached runtime data and inspection results ${restart ? 'across an endpoint handoff' : 'in the same brain'}`, async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'rotating-history-'));
+  const database = join(dir, 'life.sqlite');
+  let f = fixture(undefined, new Store(database));
+  t.after(() => { f.store.close(); rmSync(dir, { recursive: true, force: true }); });
+  const file = join(dir, 'credentials.json');
+  const save = (credentials: Record<string, string>) => writeFileSync(file, JSON.stringify({ version: 1, credentials, changes: [] }));
+  const modelKey = 'opaqueModelFuture', bridgeKey = 'opaqueBridgeFuture';
+  const content = 'Ticket 52 ' + modelKey + ' ' + bridgeKey;
+  const start = (endpoint: string) => {
+    const { cfg, store, faux, plugins } = f;
+    cfg.credentialsFile = file;
+    const initial = new Credentials({ file }, {});
+    const secrets = createRedactionSecretSource(() => cfg, initial.paths, initial);
+    const models = createModels();
+    models.setProvider(faux.provider);
+    let brain: PiBrain;
+    const tools = createTools(cfg, store, () => brain.thought, undefined, plugins, secrets);
+    brain = new PiBrain(cfg, store, tools, { model: { ...faux.getModel(), baseUrl: endpoint }, stream: models.streamSimple.bind(models) },
+      undefined, undefined, initial.get, 'main', undefined, secrets);
+    return brain;
+  };
+  const archived = () => f.store.db.prepare('SELECT id,message,source_ids FROM context_records').all();
+  const pending = (key: string) => {
+    const { action } = f.store.beginAction(key, 'send', { text: content, attempt: key }, []);
+    f.store.finishAction(action.id, 'unknown', { message: content });
+    return action.id;
+  };
+  save({ MODEL_API_KEY: 'startup' });
+  let brain = start('https://before.example');
+  const first = pending('first');
+  event(f.store, 'Inspect the pending action');
+  f.faux.setResponses([
+    answer([call('inspect_actions', {}), call('inspect_actions', { id: first }), call('set_activity', { activity: 'Verifying' })]),
+    answer('Waiting'),
+  ]);
+  await brain.run(f.store.claim(10)!);
+  const prior = archived().filter(row => String(row.message).includes(modelKey));
+  assert.ok(prior.some(row => String(row.message).includes('<runtime_data>')));
+  assert.equal(prior.filter(row => String(row.message).includes('inspect_actions')).length, 2);
+  let checkpointIds: string[] = [];
+  const next = async () => {
+    event(f.store, 'Any news?');
+    let sent: Message[] = [];
+    f.faux.setResponses([context => {
+      sent = structuredClone(context.messages);
+      checkpointIds = JSON.parse(String(f.store.db.prepare('SELECT data FROM working_context').get()!.data)).messageIds;
+      return answer('Wait');
+    }]);
+    await brain.run(f.store.claim(10)!);
+    return sent;
+  };
+  const warm = await next();
+  save({ MODEL_API_KEY: 'unrelated' });
+  const unchanged = await next();
+  assert.equal(JSON.stringify(unchanged.slice(0, warm.length)), JSON.stringify(warm));
+  assert.ok(JSON.stringify(unchanged).includes(modelKey));
+  // An earlier handoff may have left a plain-text copy reachable via read_context.
+  const inspections = unchanged.filter(message => message.role === 'toolResult' && message.toolName === 'inspect_actions');
+  const [handoff] = f.store.archiveContext(portableMessages(inspections, { flattenToolCalls: true }), []);
+  assert.ok(JSON.stringify(f.store.contextRecord(handoff!)).includes(modelKey));
+  save({ MODEL_API_KEY: modelKey, BRIDGE_TOKEN: bridgeKey });
+  if (restart) {
+    f.store.close();
+    f = fixture(undefined, new Store(database));
+    brain = start('https://after.example');
+  }
+  const second = pending('second');
+  assert.notEqual(second, first);
+  const sent = await next();
+  assert.ok(!/opaque(Model|Bridge)Future/.test(JSON.stringify(sent)), 'a cached credential reached the model');
+  const updates = snapshots(sent).map(message => JSON.parse(String(message.content).slice('<runtime_data>'.length, -'</runtime_data>'.length)));
+  assert.equal(updates[0].format, 'snapshot');
+  assert.equal(updates[0].actualActions[0].id, first);
+  assert.equal(updates[0].actualActions[0].status, 'unknown');
+  assert.equal(updates[0].actualActions[0].args.text, 'Ticket 52 [redacted] [redacted]');
+  assert.equal(updates.at(-1).format, 'delta');
+  assert.deepEqual(updates.at(-1).actualActions.upsert.map((action: { id: string }) => action.id), [second]);
+  const results = sent.filter(message => message.role === 'toolResult' && message.toolName === 'inspect_actions');
+  assert.equal(results.length, 2);
+  for (const result of results) assert.ok(JSON.stringify(result).includes(first) && JSON.stringify(result).includes('Ticket 52'));
+  assert.ok(!/opaque(Model|Bridge)Future/.test(JSON.stringify(archived())), 'an old context record still contained a credential');
+  assert.match(JSON.stringify(f.store.contextRecord(handoff!)), /Ticket 52/);
+  for (const row of prior) {
+    const record = f.store.contextRecord(String(row.id))!;
+    assert.deepEqual(record.sources, JSON.parse(String(row.source_ids)));
+    assert.match(JSON.stringify(record.message), /Ticket 52/);
+    const replacement = contextRecordId(record.message);
+    assert.ok(checkpointIds.includes(replacement), 'the checkpoint must be refreshed before dispatch');
+    assert.deepEqual(f.store.contextRecord(replacement)?.sources, record.sources, 'the replacement keeps its original sources');
+  }
+  assert.equal(f.store.actionById(first)?.status, 'unknown');
+  assert.equal(f.store.logs(100).some(row => row.kind === 'context_model_handoff'), restart);
+  const budget = f.store.logs(100).find(row => row.kind === 'context_budget')!.data as { basis: string };
+  assert.equal(budget.basis, restart ? 'estimate' : 'usage');
+  const again = await next();
+  assert.equal(JSON.stringify(again.slice(0, sent.length)), JSON.stringify(sent));
+});
+
+test('rotation between tool calls also cleans clipped previews and inspection pages before the next request', async t => {
+  const { cfg, store, faux, plugins } = fixture();
+  t.after(() => store.close());
+  const secrets: string[] = [];
+  const models = createModels();
+  models.setProvider(faux.provider);
+  let brain: PiBrain;
+  const tools = createTools(cfg, store, () => brain.thought, undefined, plugins, () => secrets);
+  brain = new PiBrain(cfg, store, tools, { model: faux.getModel(), stream: models.streamSimple.bind(models) },
+    undefined, undefined, undefined, 'main', undefined, () => secrets);
+  const value = 'lateRotation\\value';
+  const { action } = store.beginAction('preview', 'send', { text: 'Ticket 53 ' + value }, []);
+  store.finishAction(action.id, 'unknown', { message: 'Receipt ' + value + ' ' + 'x'.repeat(9000) });
+  let before: Message[] = [], after: Message[] = [];
+  event(store, 'Inspect the receipt');
+  faux.setResponses([
+    answer([call('inspect_actions', {}), call('inspect_actions', { id: action.id })]),
+    context => {
+      before = structuredClone(context.messages);
+      secrets.push(value);
+      return answer(call('set_activity', { activity: 'Checking' }));
+    },
+    context => { after = structuredClone(context.messages); return answer('Wait'); },
+  ]);
+  await brain.run(store.claim(10)!);
+  assert.ok(snapshots(before).some(message => JSON.stringify(message).includes('lateRotation')));
+  assert.equal(before.filter(message => message.role === 'toolResult' && JSON.stringify(message).includes('lateRotation')).length, 2);
+  assert.ok(after.some(message => JSON.stringify(message).includes('Ticket 53')));
+  assert.equal(after.filter(message => message.role === 'toolResult' && message.toolName === 'inspect_actions').length, 2);
+  assert.ok(!JSON.stringify(after).includes('lateRotation'), 'a paginated or previewed value reached the next request');
+  assert.equal(store.db.prepare("SELECT count(*) AS n FROM context_records WHERE instr(message,'lateRotation')").get()!.n, 0);
 });
 
 test('new runs preserve the exact preceding request prefix and what earlier replies did, not what they said', async () => {

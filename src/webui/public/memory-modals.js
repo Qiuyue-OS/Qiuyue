@@ -29,7 +29,7 @@ export const scopeLabel = entry => {
 
 /** Full provenance & version inspector for any memory (active or historical). */
 export function MemoryDetailModal({ id, onClose, onSelectMemory, onAction }) {
-  const detail = useAsync(() => api(`/api/memory/${encodeURIComponent(id)}`), [id]);
+  const detail = useAsync(signal => api(`/api/memory/${encodeURIComponent(id)}`, { signal }), [id]);
   const data = detail.data;
   const mem = data?.memory;
   return html`<${Modal} wide title=${mem ? mem.title : t('Memory inspection', '记忆详情')} onClose=${onClose}
@@ -160,7 +160,7 @@ export function RetireMemoryModal({ entry, onClose, onDone }) {
 }
 
 export function ForgetMemoryModal({ entry, onClose, onDone }) {
-  const plan = useAsync(() => api(`/api/memory/${encodeURIComponent(entry.id)}/forget`, { method: 'POST', body: {} }), [entry.id]);
+  const plan = useAsync(signal => api(`/api/memory/${encodeURIComponent(entry.id)}/forget`, { method: 'POST', body: {}, signal }), [entry.id]);
   const [busy, setBusy] = useState(false);
   const forget = async () => {
     setBusy(true);

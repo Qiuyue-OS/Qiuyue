@@ -6,9 +6,11 @@ import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { fauxAssistantMessage as answer, type Message } from '@earendil-works/pi-ai';
 import { eventRef, Store, type StoreNotice } from '../src/store.js';
+import { containsSensitiveHeaderPattern, redactActionText, redactHeaderFragments } from '../src/store/conversations.js';
 import { runtimeActions } from '../src/runtime-context.js';
 import { runCli } from '../src/cli.js';
 import { loadConfig } from '../src/config.js';
+import { Credentials, createRedactionSecretSource } from '../src/credentials.js';
 import { callControl, handleControl, serveControl, type ControlRequest } from '../src/control.js';
 import { LifeReader } from '../src/webui/reader.js';
 import { WebUi } from '../src/webui/server.js';
@@ -17,6 +19,16 @@ import { event, fixture, toPublishedInboundEvent } from './helpers.js';
 const verified = { status: 'success', reasonCode: 'confirmed_remote_effect', evidence: 'Remote log R-429', operator: 'cli' };
 const rejected = { status: 'failed', reasonCode: 'rejected_by_remote_before_effect', evidence: 'Rejection ticket R-547', operator: 'webui' };
 const chat = 'chat:self:group:general';
+
+const nestedNode = 'Upstream HTTP error: ' + JSON.stringify({
+  message: JSON.stringify({ rawHeaders: ['Cookie', 'sid=private-nested', 'X-Trace', 'OK-logline'] }), id: 25,
+});
+const nestedFetch = 'Fetch: ' + JSON.stringify(JSON.stringify([['Authorization', 'custom private-fetch'], ['X-Trace', 'OK-logline']]));
+const clippedHeaders = [
+  nestedNode, nestedNode.slice(0, nestedNode.indexOf('private-nested') + 'private-nested'.length + 1),
+  nestedFetch, nestedFetch.slice(0, nestedFetch.indexOf('private-fetch') + 'private-fetch'.length),
+  JSON.stringify({ headers: [{ value: 'private-reverse', comment: 'x'.repeat(400), name: 'Cookie' }] }).slice(0, 400),
+];
 
 function unknown(store: Store, key: string, sources: string[] = [], triggers: string[] = [], result: unknown = { message: 'Connection lost' }) {
   const { action } = store.beginAction(key, 'send', { text: key }, sources, triggers, null, chat);
@@ -61,6 +73,7 @@ test('unknown actions and resolution audits redact whole credential headers whil
       'Set-Cookie: sid=private-d; Path=/; other=private-e',
       'AUTHORIZATION: Bearer private-f, signature=private-g',
       'Proxy-Authorization: Digest username="private-h", response="private-i"',
+      'Cookie: "[redacted]"; csrf=private-still-present',
       'token=private-j verified ticket 42',
     ].join('\r\n');
     const { id } = unknown(store, 'headers', [], [], { message: text });
@@ -78,6 +91,42 @@ test('unknown actions and resolution audits redact whole credential headers whil
   } finally { store.close(); }
 });
 
+test('escaped logs keep their quoting and harmless fields, and only unfinished unnamed header entries are withheld', () => {
+  const clean = redactActionText(nestedNode, []);
+  const envelope = JSON.parse(clean.slice(clean.indexOf('{')));
+  assert.equal(envelope.id, 25);
+  assert.deepEqual(JSON.parse(envelope.message).rawHeaders, ['Cookie', '[redacted]', 'X-Trace', 'OK-logline']);
+  assert.deepEqual(JSON.parse(JSON.parse(redactActionText(nestedFetch, []).slice(7))), [
+    ['Authorization', '[redacted]'], ['X-Trace', 'OK-logline'],
+  ]);
+  const single = "Log: '{\\'rawHeaders\\':[\\'Cookie\\',\\'private-single\\',\\'X-Trace\\',\\'OK\\']}'";
+  assert.match(redactActionText(single, []), /^Log: '.*\[redacted\].*OK.*'$/);
+  for (const text of [...clippedHeaders, single, nestedNode.replaceAll('\\"', '\\u0022'),
+    'HTTP: {"headers":[{"value":"private-prefix","name":"Co',
+    'HTTP: {"headers":[{"value":"private-prefix","name":" Cookie "}]}',
+    'Log: ' + JSON.stringify({ detail: JSON.stringify({ message: JSON.stringify({ rawHeaders: ['Cookie', 'private-triple'] }) }) }),
+  ]) {
+    assert.ok(containsSensitiveHeaderPattern(text));
+    assert.doesNotMatch(redactActionText(text, []), /private-/);
+    assert.doesNotMatch(redactHeaderFragments(text), /private-/);
+  }
+  for (const key of ['headers', 'rawHeaders', 'requestHeaders', 'responseHeaders', 'X-Headers', 'request_headers']) {
+    const prefix = '{"' + key + '":[{"name":"X-Trace","value":"OK"},{"value":"visible"},{"val":"private-cut"';
+    assert.equal(redactActionText(prefix, []), prefix.replace('private-cut', '[redacted]'));
+    assert.equal(redactActionText(prefix + ',"key":"X-Trace","comment":"cut', []), prefix + ',"key":"X-Trace","comment":"cut');
+  }
+  const harmless = 'Log: ' + JSON.stringify({ message: JSON.stringify({ headers: [{ name: 'X-Trace', value: 'OK' }] }) });
+  for (const text of [
+    'I found a cookie and a token in the drawer.', 'Header: {"headers":[{"value":"OK"}]}',
+    'Other: {"items":[{"value":"OK","comment":"cut', 'Other: {"headers":[],"other":{"value":"OK"',
+    harmless, JSON.stringify({ a: { b: { c: { d: { e: { f: harmless } } } } } }),
+    'Log: ' + JSON.stringify({ message: JSON.stringify({ headers: [{ key: 'X-Trace', val: 'OK' }] }) }),
+  ]) {
+    assert.equal(containsSensitiveHeaderPattern(text), false);
+    assert.equal(redactActionText(text, []), text);
+  }
+});
+
 test('old unknown receipts redact paired and serialized headers before list previews, inspection and resolution', () => {
   const store = new Store(':memory:');
   try {
@@ -85,6 +134,7 @@ test('old unknown receipts redact paired and serialized headers before list prev
     const headers = {
       fetch: pairs, rawHeaders: pairs.flat(), har: pairs.map(([name, value]) => ({ name, value })),
       variants: [{ key: 'Set-Cookie', val: 'private-extra' }, { key: 'Proxy-Authorization', value: 'private-proxy' }],
+      mixedCase: [{ NAME: 'Cookie', VALUE: 'sid=private-case' }],
       tuple: ['X-Auth-Token', { nested: 'private-nested' }],
       challenge: ['WWW-Authenticate', 'private-challenge', 'Accept', 'text/plain'],
       auth: 'Digest username="private-name", response="private-response"\nTicket 88',
@@ -426,6 +476,56 @@ function managementFixture(t: TestContext) {
   return { config, configPath, secret };
 }
 
+test('CLI actions remove prefixed and truncated header values from receipts and resolution evidence', async t => {
+  const { config, configPath } = managementFixture(t);
+  const store = new Store(config.database);
+  const tail = 'x'.repeat(10000);
+  const escapedTail = '\\"'.repeat(5000);
+  const fragments = [
+    'Upstream HTTP error: [["Cookie","sid=private-fetch; other=private-second"],["Host","example.org"]]',
+    'Response: {"rawHeaders":["Date","today","Set-Cookie","sid=private-node, path=/' + tail,
+    String.raw`[["Proxy-Authorization","Digest username=\"private-user\", response=\"private-response` + escapedTail,
+    '{"headers":[{"name":"Cookie","value":"sid=private-har; csrf=private-csrf' + tail,
+    "Upstream: {'val':'private-reverse','key':'X-Access-Token'",
+    'Payload: {"private_key":"private-key with spaces' + tail,
+    'HAR: {"name":"Cookie","comment":"Keep this","value":"sid=private-comment"}',
+    'HAR: {"value":"sid=private-reversed","comment":"Keep this","name":"Cookie',
+    'HAR: {"name":"Cookie","comment":{"tag":"Visible"},"value":"sid=private-meta"}',
+    'Failure: {"Cookie": sid=private-one, csrf=private-two}',
+    'Fetch: [["Cookie","sid=private-line\nFetch: [["Set-Cookie","sid=private-line-two',
+    'Raw: {"rawHeaders":["Cook\\u0069e","sid=private-encoded"]}',
+    'Failure: {"sessionKey":"private-backslash\\',
+    ...clippedHeaders,
+  ];
+  const actions = fragments.map((fragment, i) => unknown(store, 'fragment-' + i, [], [], {
+    message: 'Ticket 88 ' + fragment,
+  }));
+  store.close();
+  const cli = async (...args: string[]) => {
+    let output = '';
+    await runCli(['--config', configPath, 'actions', ...args], { log: text => { output = text; } });
+    assert.ok(!output.includes('private-'), `${args[0]} exposed a header value`);
+    return JSON.parse(output);
+  };
+  const page = await cli('unknown');
+  assert.equal(page.items.length, actions.length);
+  for (const item of page.items) assert.match(item.resultSummary, /Ticket 88 .*\[redacted\]/);
+  for (const [i, { id }] of actions.entries()) {
+    const detail = await cli('show', id);
+    if (!i) assert.match(detail.action.result.message, /example\.org/);
+    if (fragments[i]!.includes('Keep this')) assert.match(detail.action.result.message, /"comment":"Keep this"/);
+    const evidence = 'A cookie and a token were on the table. ' + fragments[i]!.slice(0, 900);
+    await cli('resolve', id, '--status', 'success', '--reason', verified.reasonCode, '--evidence', evidence);
+    assert.match((await cli('show', id)).resolutions[0].evidence, /A cookie and a token were on the table\. .*\[redacted\]/);
+  }
+  const reopened = new Store(config.database);
+  try {
+    const rows = reopened.db.prepare('SELECT evidence, result FROM action_resolutions JOIN actions ON actions.id=action_id').all();
+    assert.equal(rows.length, actions.length);
+    assert.ok(!JSON.stringify(rows).includes('private-'), 'stored receipt or audit retained a header value');
+  } finally { reopened.close(); }
+});
+
 test('the offline CLI lists, inspects and resolves under the lease, and restricts action flags and reasons', async t => {
   const { config, configPath, secret } = managementFixture(t);
   const store = new Store(config.database);
@@ -497,6 +597,57 @@ for (const online of [false, true]) test(`the ${online ? 'online' : 'offline'} C
   assert.ok(!JSON.stringify(store.actionById(id)?.result).includes('private-'));
 });
 
+test('offline pause still works and withholds receipts when the credential file cannot be parsed', async t => {
+  const { config, configPath, secret } = managementFixture(t);
+  const store = new Store(config.database);
+  const { id } = unknown(store, secret, [], [], { message: secret });
+  store.close();
+  writeFileSync(config.credentialsFile, '{');
+  for (const command of ['pause', 'status']) {
+    let output = '';
+    await runCli(['--config', configPath, command], { log: text => { output = text; } });
+    assert.ok(!output.includes(secret));
+    const status = JSON.parse(output);
+    assert.equal(status.paused, true);
+    assert.equal(status.actions[0].id, id);
+    assert.equal(status.actions[0].status, 'unknown');
+  }
+});
+
+test('online CLI resolves using startup, hot-loaded and current credentials even after another replacement', async t => {
+  const { config, configPath, secret } = managementFixture(t);
+  const initial = new Credentials({ file: config.credentialsFile });
+  const live = createRedactionSecretSource(() => config, initial.paths, initial);
+  const store = new Store(config.database);
+  const server = await serveControl(config.socket, request => handleControl(store, request, undefined, undefined, {
+    config, redactionSecrets: live,
+  }));
+  t.after(async () => {
+    server.closeClients();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+    store.close();
+  });
+  initial.set('TEST_ACTION_SECRET', 'private-loaded', initial.revision);
+  const loaded = new Credentials(initial.paths);
+  live(loaded);
+  loaded.set('TEST_ACTION_SECRET', 'private-current', loaded.revision);
+  const evidence = `Ticket 51 ${secret} private-loaded private-current`;
+  const { id } = unknown(store, 'rotated', [], [], { message: evidence });
+  const cli = async (...args: string[]) => {
+    let output = '';
+    await runCli(['--config', configPath, 'actions', ...args], { log: text => { output = text; } });
+    assert.ok(!output.includes('private-'), `${args[0]} exposed an old or rotated credential`);
+    return JSON.parse(output);
+  };
+  const safe = 'Ticket 51 [redacted] [redacted] [redacted]';
+  assert.equal((await cli('unknown')).items[0].resultSummary, safe);
+  assert.equal((await cli('show', id)).action.result.message, safe);
+  assert.equal((await cli('resolve', id, '--status', 'success', '--reason', verified.reasonCode, '--evidence', evidence)).status, 'success');
+  assert.equal((await cli('show', id)).resolutions[0].evidence, safe);
+  assert.equal(store.db.prepare('SELECT evidence FROM action_resolutions WHERE action_id=?').get(id)!.evidence, safe);
+  assert.ok(!JSON.stringify(store.actionById(id)?.result).includes('private-'));
+});
+
 test('the management socket preserves large multibyte receipts across stream chunks', async t => {
   const { config } = managementFixture(t);
   const store = new Store(config.database);
@@ -556,6 +707,34 @@ async function webFixture(t: TestContext) {
   return { store, request, commands, start, secret, url, token };
 }
 
+test('WebUI cleans escaped and clipped old receipts and pasted evidence for an unrelated clean receipt', async t => {
+  const { store, request, start } = await webFixture(t);
+  const receipts = clippedHeaders.map((message, i) => unknown(store, 'legacy-' + i, [], [], { message }));
+  const check = async () => {
+    const page = await request('/api/actions/unknown');
+    assert.equal(page.body.total, receipts.length);
+    assert.doesNotMatch(JSON.stringify(page), /private-/);
+    for (const { id } of receipts) {
+      const detail = await request('/api/actions/' + encodeURIComponent(id));
+      assert.equal(detail.body.action.status, 'unknown');
+      assert.match(detail.body.action.result.message, /\[redacted\]/);
+      assert.doesNotMatch(JSON.stringify(detail), /private-/);
+    }
+  };
+  await check();
+  await start();
+  await check();
+  for (const [index, fragment] of clippedHeaders.entries()) {
+    const action = unknown(store, 'clean-' + index);
+    const evidence = 'We found a cookie and a token. ' + fragment;
+    const saved = await request('/api/actions/' + encodeURIComponent(action.id) + '/resolve', { ...verified, evidence });
+    assert.equal(saved.status, 200);
+    const row = store.db.prepare('SELECT evidence FROM action_resolutions WHERE action_id=?').get(action.id)!;
+    assert.match(String(row.evidence), /We found a cookie and a token\..*\[redacted\]/);
+    assert.doesNotMatch(JSON.stringify(row), /private-/);
+  }
+});
+
 test('WebUI reads only, rejects offline writes, and forwards verified resolution exactly once through the daemon while paused', async t => {
   const { store, request, commands, start, secret } = await webFixture(t);
   const action = unknown(store, 'web', [], [], { message: 'Lost ' + secret, cookie: 'private-cookie' });
@@ -587,10 +766,11 @@ test('WebUI reads only, rejects offline writes, and forwards verified resolution
   assert.equal(after.body.resolutions[0].operator, 'webui');
   assert.equal(after.body.resolutions[0].evidence, rejected.evidence);
   assert.equal((await request('/api/actions/unknown')).body.total, 0);
-  assert.deepEqual(commands, [{
-    args: ['actions', 'resolve', action.id, '--status', 'failed', '--reason', rejected.reasonCode, '--evidence', rejected.evidence],
-    operator: 'webui',
-  }]);
+  assert.deepEqual(commands, [
+    { args: ['actions', 'resolve', action.id, '--status', 'failed', '--reason', rejected.reasonCode, '--evidence', rejected.evidence], operator: 'webui' },
+    { args: ['actions', 'show', action.id] },
+    { args: ['actions', 'unknown', '--limit', '20', '--offset', '0'] },
+  ]);
   assert.equal(store.settings().paused, true);
   assert.equal(store.pending(), 0);
   assert.equal((await request(path + '/resolve', verified)).status, 409);

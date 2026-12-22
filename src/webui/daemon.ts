@@ -27,8 +27,10 @@ export class LiveMirror {
   private items = new Map<string, DisplayItem>();
   private listeners = new Set<(packet: LivePacket) => void>();
   private stop: () => void;
+  private readonly follow: () => () => void;
+  private refreshing = false;
   constructor(socket: string, private keep = 300) {
-    const follow = () => followDisplay(socket, packet => {
+    this.follow = () => followDisplay(socket, packet => {
       if (packet.type === 'snapshot') {
         this.status = packet.status; this.items = new Map(packet.items.slice(-this.keep).map(item => [item.id, item]));
         // The first snapshot arrives just before followDisplay reports the connection.
@@ -44,7 +46,9 @@ export class LiveMirror {
       }
     }, (connected, message) => {
       const wasConnected = this.connected;
+      this.refreshing = false;
       this.connected = connected; this.message = message;
+      if (wasConnected && connected) return; // The new baseline was already broadcast above.
       if (!connected) {
         this.items.clear();
         this.status = undefined;
@@ -52,7 +56,7 @@ export class LiveMirror {
           // Offline forget can invalidate the entire display. Cancel the follower's
           // retry after its close handler finishes and start without its replay cursor.
           queueMicrotask(this.stop);
-          const retry = setTimeout(() => { this.stop = follow(); }, 1000);
+          const retry = setTimeout(() => { this.stop = this.follow(); }, 1000);
           this.stop = () => clearTimeout(retry);
         }
       } else {
@@ -60,11 +64,19 @@ export class LiveMirror {
       }
       this.broadcast({ type: 'connection', connected, message });
     });
-    this.stop = follow();
+    this.stop = this.follow();
   }
   snapshot(): LivePacket { return { type: 'snapshot', connected: this.connected, message: this.message, status: this.status, items: [...this.items.values()] }; }
   subscribe(listener: (packet: LivePacket) => void) {
-    this.listeners.add(listener); listener(this.snapshot());
+    this.listeners.add(listener);
+    if (!this.connected) listener(this.snapshot());
+    else if (!this.refreshing) {
+      // An idle daemon may not have received a notice since credentials changed.
+      // Renew the shared subscription so a new page starts with a checked snapshot.
+      this.refreshing = true;
+      this.stop();
+      this.stop = this.follow();
+    }
     return () => { this.listeners.delete(listener); };
   }
   private broadcast(packet: LivePacket) { for (const listener of this.listeners) { try { listener(packet); } catch {} } }

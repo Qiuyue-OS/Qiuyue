@@ -4,7 +4,8 @@ import { conversationPolicyMode, type Config } from './config.js';
 import { Store, entryTitle } from './store.js';
 import type { EnvironmentEvent } from './domain.js';
 import { actionSummary } from './runtime-context.js';
-import { redactActionPayload, redactActionText } from './store/conversations.js';
+import { readRedactionSecrets, type RedactionSecrets } from './credentials.js';
+import { redactActionRecord } from './store/conversations.js';
 import { ChatRecord } from './record.js';
 import type { SemanticRecall } from './recall.js';
 import { AppHost, type PluginTool } from './app-host.js';
@@ -50,7 +51,7 @@ export function forReview(tools: ToolSet): ToolSet {
   return tools.only(tool => reviewTools.has(tool.name) || tools.plugins.reviewAllowed(tool.name), 'review');
 }
 
-export function createTools(config: Config, store: Store, context: () => ThoughtContext, recall?: SemanticRecall, plugins: AppHost = new AppHost([]), secrets: readonly string[] = []): ToolSet {
+export function createTools(config: Config, store: Store, context: () => ThoughtContext, recall?: SemanticRecall, plugins: AppHost = new AppHost([]), redaction: RedactionSecrets = []): ToolSet {
   /** What bounds her own writes; operator corrections pass none. */
   const limits = { ...config.development, experienceChars: config.memory.experienceChars };
   const runtime = new ToolRuntime(config, store, context, plugins);
@@ -94,15 +95,10 @@ export function createTools(config: Config, store: Store, context: () => Thought
         return { content: [{ type: 'text', text: watchedLabel(source, index, event.id, part) }, media], details: {} };
       }),
     tool('inspect_actions', 'View recent action outcomes; specify an id to read the full record in chunks.', Type.Object({ id: Type.Optional(string('Action ID', 100)), offset: Type.Optional(Type.Integer({ minimum: 0 })) }), args => {
+      const secrets = readRedactionSecrets(redaction);
       if (args.id) {
         const action = store.actionById(args.id); if (!action) throw new Error('Action does not exist.');
-        const safeAction = {
-          ...action,
-          key: redactActionText(action.key, secrets),
-          args: redactActionPayload(action.args, secrets),
-          result: redactActionPayload(action.result, secrets),
-          ...(action.conversation ? { conversation: redactActionText(action.conversation, secrets) } : {}),
-        };
+        const safeAction = redactActionRecord(action, secrets);
         const text = JSON.stringify(safeAction); const offset = args.offset ?? 0;
         return { id: action.id, text: text.slice(offset, offset + 8000), nextOffset: offset + 8000 < text.length ? offset + 8000 : null };
       }

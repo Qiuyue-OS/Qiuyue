@@ -10,7 +10,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createModels, fauxProvider, fauxAssistantMessage as answer, fauxText, fauxThinking, fauxToolCall } from '@earendil-works/pi-ai';
 import { Monitor, type DisplayPacket } from '../src/monitor.js';
-import { Credentials, redactionSecrets } from '../src/credentials.js';
+import { Credentials, createRedactionSecretSource, redactionSecrets } from '../src/credentials.js';
 import { controlEndpoint } from '../src/platform-io.js';
 import { Store } from '../src/store.js';
 import { PiBrain } from '../src/brain.js';
@@ -401,6 +401,129 @@ test('monitor replay and live events hide saved, overriding and unavailable App 
     assert.match(output, /before <REDACTED>( <REDACTED>){4}/);
     assert.match(output, /after <REDACTED>( <REDACTED>){4}/);
   } finally { monitor.close(); store.close(); }
+});
+
+for (const trigger of ['snapshot', 'subscribe', 'notice']) test(`a credential change before ${trigger} replaces cached items and invalidates the display replay cursor`, t => {
+  const store = new Store(':memory:');
+  let secrets = ['modelBefore'];
+  const monitor = new Monitor(config(), store, 2000, undefined, undefined, () => secrets);
+  t.after(() => { monitor.close(); store.close(); });
+  const original: DisplayPacket[] = [];
+  monitor.subscribe(undefined, packet => original.push(packet));
+  const cursor = monitor.snapshot().cursor;
+  const text = 'Ticket 56 modelFuture bridgeFuture';
+  const { action } = store.beginAction('cached', 'send', { text }, []);
+  store.finishAction(action.id, 'unknown', { message: text });
+  monitor.flush();
+  assert.match(JSON.stringify(original), /modelFuture.*bridgeFuture/);
+  const before = monitor.snapshot().cursor;
+  original.length = 0;
+  secrets = [...secrets, 'modelFuture', 'bridgeFuture'];
+  const fresh: DisplayPacket[] = [];
+  if (trigger === 'snapshot') monitor.snapshot();
+  if (trigger === 'subscribe') monitor.subscribe(undefined, packet => fresh.push(packet))();
+  if (trigger === 'notice') event(store, 'After rotation ' + text);
+  assert.equal(original[0]?.type, 'snapshot');
+  assert.match(JSON.stringify(original[0]), /Ticket 56 <REDACTED> <REDACTED>/);
+  const replay: DisplayPacket[] = [];
+  for (const from of [cursor, before]) monitor.subscribe(from, packet => replay.push(packet))();
+  assert.equal(replay.filter(item => item.type === 'snapshot').length, 2);
+  const after = monitor.snapshot();
+  assert.equal(after.items.find(item => item.id === action.id)?.state, 'unknown');
+  assert.doesNotMatch(JSON.stringify([original, fresh, replay, after]), /modelFuture|bridgeFuture|modelBefore/);
+  assert.equal(original.filter(item => item.type === 'snapshot').length, 1);
+});
+
+test('a credential change keeps the active run and re-filters live and queued output absent from history', t => {
+  const store = new Store(':memory:');
+  const secrets: string[] = [];
+  const monitor = new Monitor(config(), store, 2000, undefined, undefined, () => secrets);
+  t.after(() => { monitor.close(); store.close(); });
+  event(store, 'Trigger futureLiveValue');
+  monitor.startRun('in-flight', store.claim(10)!);
+  monitor.agentEvent({ type: 'tool_execution_start', toolCallId: 'read', toolName: 'read_event', args: { query: 'Live futureLiveValue' } });
+  const partial = answer('Queued futureLiveValue');
+  monitor.agentEvent({ type: 'message_update', message: partial, assistantMessageEvent: { type: 'text_delta', contentIndex: 0, delta: 'queued', partial } });
+  secrets.push('futureLiveValue');
+  const fresh = monitor.snapshot();
+  assert.equal(fresh.status.busy?.runId, 'in-flight');
+  assert.match(fresh.items.find(item => item.id === 'tool:read')!.text, /Live <REDACTED>/);
+  assert.equal(fresh.items.find(item => item.type === 'assistant')?.text, 'Queued <REDACTED>');
+  assert.doesNotMatch(JSON.stringify(fresh), /futureLiveValue/);
+  monitor.agentEvent({ type: 'tool_execution_end', toolCallId: 'read', toolName: 'read_event', isError: false, result: { content: [] } });
+  assert.equal(monitor.snapshot().status.busy?.completedTools, 1);
+  monitor.endRun();
+  assert.equal(monitor.snapshot().status.lastRun?.id, 'in-flight');
+});
+
+test('a credential change discards the undelivered portion of an asynchronous display replay', async t => {
+  const store = new Store(':memory:');
+  const secrets: string[] = [];
+  const monitor = new Monitor(config(), store, 2000, undefined, undefined, () => secrets);
+  const release = deferred();
+  t.after(() => { release.resolve(); monitor.close(); store.close(); });
+  const cursor = monitor.snapshot().cursor;
+  event(store, 'Before');
+  event(store, 'Ticket 57 rotatedValue');
+  const packets: DisplayPacket[] = [];
+  monitor.subscribe(cursor, async packet => {
+    packets.push(packet);
+    if (packet.type === 'event') await release.promise;
+  });
+  secrets.push('rotatedValue');
+  // No other notification or viewer prompts a refresh before this reader resumes.
+  release.resolve();
+  await waitFor(() => packets.at(-1)?.type === 'ready');
+  assert.deepEqual(packets.map(packet => packet.type), ['event', 'snapshot', 'ready']);
+  assert.match(JSON.stringify(packets), /Ticket 57 <REDACTED>/);
+  assert.doesNotMatch(JSON.stringify(packets), /rotatedValue/);
+});
+
+test('a running monitor remembers previous credentials and picks up same-sized replacements and newly configured environment names', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'live-monitor-'));
+  const previous = process.env;
+  process.env = { ...previous, LIVE_MODEL_KEY: 'envBefore' };
+  t.after(() => { process.env = previous; rmSync(dir, { recursive: true, force: true }); });
+  let cfg = config();
+  cfg.credentialsFile = join(dir, 'credentials.json');
+  cfg.model.apiKeyEnv = 'LIVE_MODEL_KEY';
+  const save = (model: string, bridge: string) => writeFileSync(cfg.credentialsFile, JSON.stringify({
+    version: 1, credentials: { LIVE_MODEL_KEY: model, BRIDGE_TOKEN: bridge }, changes: [],
+  }));
+  save('fileBefore', 'bridgeBefore');
+  const initial = new Credentials({ file: cfg.credentialsFile });
+  const live = createRedactionSecretSource(() => cfg, initial.paths, initial);
+  const store = new Store(':memory:');
+  const monitor = new Monitor(cfg, store, 2000, initial.get, undefined, live);
+  t.after(() => { monitor.close(); store.close(); });
+  const packets: DisplayPacket[] = [];
+  monitor.subscribe(undefined, packet => packets.push(packet));
+  save('fileDuring', 'bridgeDuring');
+  process.env.LIVE_MODEL_KEY = 'envDuring';
+  event(store, 'First fileBefore fileDuring bridgeBefore bridgeDuring envBefore envDuring');
+  monitor.flush();
+  cfg = structuredClone(cfg);
+  cfg.apps.offline = { app: 'uninstalled', enabled: false, settings: { cookieEnv: 'LIVE_OFFLINE_COOKIE' }, tools: { allow: '*', deny: [] } };
+  process.env.LIVE_OFFLINE_COOKIE = 'appOverride';
+  save('fileDuringLonger', 'bridgeAfter');
+  event(store, 'Next fileDuringLonger fileDuring bridgeBefore bridgeDuring bridgeAfter appOverride');
+  monitor.flush();
+  cfg.model.apiKeyEnv = 'LIVE_OTHER_MODEL';
+  process.env.LIVE_OTHER_MODEL = 'otherOverride';
+  writeFileSync(cfg.credentialsFile, '{');
+  event(store, 'Editing fileBefore otherOverride HTTP: [["Cookie","sid=private-monitor');
+  monitor.flush();
+  save('fileRecovered', 'bridgeAfter');
+  event(store, 'Recovered fileRecovered fileDuringLonger');
+  monitor.flush();
+  const output = JSON.stringify([packets, monitor.snapshot()]);
+  assert.ok(!/fileBefore|fileDuring|Longer|bridgeBefore|bridgeDuring|bridgeAfter|envBefore|envDuring|appOverride|otherOverride|private-monitor|fileRecovered/.test(output));
+  assert.match(output, /First( <REDACTED>){6}/);
+  assert.match(output, /Next( <REDACTED>){6}/);
+  assert.match(output, /Editing( <REDACTED>){2} HTTP/);
+  assert.match(output, /Recovered( <REDACTED>){2}/);
+  assert.equal(initial.get('LIVE_MODEL_KEY'), 'envBefore');
+  assert.equal(new Credentials(initial.paths).get('LIVE_MODEL_KEY'), 'envDuring');
 });
 
 test('display projection also strips the keys of a separate review or compaction model', () => {

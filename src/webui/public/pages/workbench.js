@@ -17,8 +17,8 @@ const categoryTone = cat => ({
 
 function EvalWorkbench() {
   const [role, setRole] = useState('main');
-  const casesState = useAsync(() => api(`/api/eval/cases?role=${encodeURIComponent(role)}`), [role]);
-  const historyState = useAsync(() => api('/api/eval/history'));
+  const casesState = useAsync(signal => api(`/api/eval/cases?role=${encodeURIComponent(role)}`, { signal }), [role]);
+  const historyState = useAsync(signal => api('/api/eval/history', { signal }));
   const [selectedCases, setSelectedCases] = useState([]);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [running, setRunning] = useState(false);
@@ -208,8 +208,8 @@ function EvalWorkbench() {
 }
 
 function ReplayWorkbench() {
-  const state = useAsync(() => api('/api/replay-drafts'));
-  const recentState = useAsync(() => api('/api/events/recent?limit=25'));
+  const state = useAsync(signal => api('/api/replay-drafts', { signal }));
+  const recentState = useAsync(signal => api('/api/events/recent?limit=25', { signal }));
   const [captureSeed, setCaptureSeed] = useState(null);
   const [showRecent, setShowRecent] = useState(false);
 
@@ -520,7 +520,7 @@ function KernelTasksCard({ tasksState }) {
 
 function ActionDetailModal({ id, daemonRunning, onClose, onRefresh }) {
   const path = `/api/actions/${encodeURIComponent(id)}`;
-  const detail = useAsync(() => api(path), [id]);
+  const detail = useAsync(signal => api(path, { signal }), [id]);
   const [reasonCode, setReasonCode] = useState('');
   const [evidence, setEvidence] = useState('');
   const [saving, setSaving] = useState(false);
@@ -607,8 +607,8 @@ function UnknownActionsCard({ summary, daemonRunning, onRefresh }) {
   const [selected, setSelected] = useState(null);
   const [lookup, setLookup] = useState('');
   const limit = 20;
-  const page = useAsync(() => offset
-    ? api(`/api/actions/unknown?limit=${limit}&offset=${offset}`)
+  const page = useAsync(signal => offset
+    ? api(`/api/actions/unknown?limit=${limit}&offset=${offset}`, { signal })
     : Promise.resolve({ items: summary.items.slice(0, limit), total: summary.count, offset }), [offset, summary]);
   const data = page.data?.offset === offset ? page.data : null;
   useEffect(() => {
@@ -645,8 +645,8 @@ function UnknownActionsCard({ summary, daemonRunning, onRefresh }) {
 }
 
 function HealthDiagnostics({ daemonRunning }) {
-  const state = useAsync(() => api('/api/health'));
-  const tasksState = useAsync(() => api('/api/tasks'));
+  const state = useAsync(signal => api('/api/health', { signal }));
+  const tasksState = useAsync(signal => api('/api/tasks', { signal }));
   const [inspectMemoryId, setInspectMemoryId] = useState(null);
   const [backupOpen, setBackupOpen] = useState(false);
   const [lastBackup, setLastBackup] = useState(null);

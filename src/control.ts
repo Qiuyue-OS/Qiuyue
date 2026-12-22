@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, unlinkSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { controlEndpoint, isNamedPipe, sameConfigPath, setPrivateMode } from './platform-io.js';
 import { Store } from './store.js';
+import { redactActionText, redactStatusActions } from './store/conversations.js';
 import { Credentials, redactionSecrets } from './credentials.js';
 import { canonicalLinkPair, normalizePersonRef } from './store/person-links.js';
 import type { Config } from './config.js';
@@ -17,6 +18,7 @@ export interface ControlRequest { args: string[]; yes?: boolean; cursor?: Displa
 export interface ControlContext {
   config?: Config;
   configPath?: string;
+  redactionSecrets?: () => readonly string[];
   appJobs?: () => readonly KernelAppJobSummary[];
   appHealth?: () => readonly HealthAppInstanceSummary[];
   requestShutdown?: () => void;
@@ -56,7 +58,11 @@ export function actionPage(limit = '20', offset = '0') {
   return { limit: Number(limit), offset: Number(offset) };
 }
 
-function handleActions(store: Store, request: ControlRequest, config?: Config) {
+function controlSecrets(context?: ControlContext) {
+  return context?.redactionSecrets?.() ?? actionSecrets(context?.config);
+}
+
+function handleActions(store: Store, request: ControlRequest, context?: ControlContext) {
   const [, sub, ...rest] = request.args;
   const usage = 'Usage: actions unknown [--limit N] [--offset N] | actions show <id> | actions resolve <id> --status <success|failed> --reason <code> --evidence <reference>';
   const actionId = sub === 'unknown' ? undefined : rest.shift();
@@ -67,7 +73,7 @@ function handleActions(store: Store, request: ControlRequest, config?: Config) {
     if (!allowed.includes(flag) || value === undefined || options.has(flag)) throw new Error(usage);
     options.set(flag, value);
   }
-  const secrets = actionSecrets(config);
+  const secrets = controlSecrets(context);
   if (sub === 'unknown') return store.listUnknownActions(actionPage(options.get('--limit'), options.get('--offset')), secrets);
   if (!actionId) throw new Error(usage);
   if (sub === 'show') return store.inspectActionRedacted(actionId, secrets) ?? null;
@@ -93,7 +99,7 @@ export function handleControl(store: Store, request: ControlRequest, runtime?: L
     return apps.request(request.args.slice(1));
   }
   if (command === 'status') {
-    const base = store.status(context?.config?.timeZone);
+    const base = redactStatusActions(store.status(context?.config?.timeZone), () => controlSecrets(context));
     if (context?.daemonReady) {
       return {
         ...base,
@@ -105,11 +111,22 @@ export function handleControl(store: Store, request: ControlRequest, runtime?: L
     return base;
   }
   if (command === 'logs') return store.logs();
-  if (command === 'actions') return handleActions(store, request, context?.config);
+  if (command === 'actions') return handleActions(store, request, context);
   if (command === 'health') {
     if (!context?.config) throw new Error('Health inspection requires configuration context.');
     const appHealth = context.appHealth?.();
-    return inspectHealth(context.config, store, appHealth !== undefined ? { apps: appHealth } : undefined);
+    const report = inspectHealth(context.config, store, appHealth !== undefined ? { apps: appHealth } : undefined);
+    if (report.unknownActions.items.length) {
+      try {
+        const secrets = controlSecrets(context);
+        for (const action of report.unknownActions.items) {
+          if (action.conversation) action.conversation = redactActionText(action.conversation, secrets);
+        }
+      } catch {
+        for (const action of report.unknownActions.items) delete action.conversation;
+      }
+    }
+    return report;
   }
   if (command === 'tasks') {
     if (sub === undefined || sub === 'list') {
@@ -134,9 +151,9 @@ export function handleControl(store: Store, request: ControlRequest, runtime?: L
   }
   if (command === 'pause' || command === 'resume' || command === 'life') {
     if (command === 'life' && !['on', 'off'].includes(sub ?? '')) throw new Error('Usage: life on|off');
-    if (runtime) return runtime.control(command, sub === 'on');
+    if (runtime) return redactStatusActions(runtime.control(command, sub === 'on'), () => controlSecrets(context));
     store.transaction(() => { store.setSetting(command === 'life' ? 'lifeEnabled' : 'paused', command === 'life' ? sub === 'on' : command === 'pause'); store.bumpGeneration(true); });
-    return store.status(context?.config?.timeZone);
+    return redactStatusActions(store.status(context?.config?.timeZone), () => controlSecrets(context));
   }
   if (command === 'memory') {
     if (sub === 'search') return store.search(rest.join(' '), 30);

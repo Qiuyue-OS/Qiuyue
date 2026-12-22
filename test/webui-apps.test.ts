@@ -597,6 +597,7 @@ test('resuming thinking and forgetting preserve the selected Local Chat room and
   const reads: string[] = [];
   const delayed = deferred();
   t.mock.method(globalThis, 'fetch', async (url: string, options: RequestInit) => {
+    if (options.method === 'POST') assert.ok(!('signal' in options), 'a read refresh must not cancel a write');
     if (url === '/api/control') return Response.json(handleControl(store, JSON.parse(String(options.body))));
     if (url.startsWith('/api/memory/')) return Response.json(reader.memory(memory.id));
     if (url.endsWith('/local-chat')) return Response.json({ messageId: 'pending', conversation: 'local:desk:private:lounge' });
@@ -670,11 +671,15 @@ test('a mounted RSS view drops cards and ignores stale reads across live and off
   ] };
   const delayed = deferred();
   let reads = 0;
-  t.mock.method(globalThis, 'fetch', async (url: string) => {
+  const pending: AbortSignal[] = [];
+  t.mock.method(globalThis, 'fetch', async (url: string, { signal }: RequestInit) => {
     if (url.startsWith('/api/apps/rss_main/view/feeds?')) return Response.json({ data: { items: [] } });
     assert.match(url, /^\/api\/apps\/rss_main\/view\/history\?/);
     const items = ++reads === 1 ? [{ title: 'First private article' }] : reads === 2 ? [{ title: 'Second private article' }] : [];
-    if (reads === 2) await delayed.promise;
+    if (reads === 2) {
+      if (signal) pending.push(signal);
+      await delayed.promise;
+    }
     return Response.json({ data: { items, total: items.length } });
   });
   const show = async (forgetSeq: number, lastForgetTraceId: number, liveId?: number) => {
@@ -692,8 +697,10 @@ test('a mounted RSS view drops cards and ignores stale reads across live and off
   assert.doesNotMatch(root.textContent!, /private article/);
   await show(1, 9, 9);
   assert.equal(reads, 2, 'a poll confirming the live forget must not discard the replacement request');
+  assert.deepEqual(pending.map(signal => signal.aborted), [false]);
   await show(2, 10);
   assert.equal(reads, 3);
+  assert.deepEqual(pending.map(signal => signal.aborted), [true]);
   assert.equal(root.querySelector('[role="tab"].active')?.textContent, 'History');
   await act(async () => { delayed.resolve(); await setImmediate(); });
   assert.doesNotMatch(root.textContent!, /private article/);

@@ -23,7 +23,7 @@ import {
   type UsageGroup,
 } from '../store/queries.js';
 import { nonEphemeralEventSql, parse, programEvents, transportEventSql } from '../store/schema.js';
-import { actionPageBounds, readActionDetail, readUnknownActions, type UnknownActionQuery } from '../store/conversations.js';
+import { actionPageBounds, readActionDetail, readUnknownActions, redactHeaderFragments, type UnknownActionQuery } from '../store/conversations.js';
 import { estimateUsageCost, type PricingConfig } from './workbench.js';
 
 export type AnalyticsWindow = '24h' | '7d' | '30d';
@@ -1755,10 +1755,10 @@ function restHours(items: ChronicleTimelineItem[], range: DayRange) {
 
 // Match the monitor's sensitive keys in free text as well as structured headers. Omit the rest of
 // a credential-bearing line, since cookies and authorization values can contain spaces and separators.
-const chronicleSecret = /(?:api[\s_-]?key|(?:access|refresh|auth|session|client|private)?[\s_-]?(?:key|token)|ticket|p?skey|bkn|authorization|password|secret|cookie|credential|pt4token|signature)["'\s]*[:=：]|(?:api[\s_-]?key|cookie|authorization|bearer|password|secret|token)\s+\S|\bsk-[\w-]{4,}/i;
+const chronicleSecret = /(?:api[\s_-]?key|(?:access|refresh|auth|session|client|private)?[\s_-]?(?:key|token)|ticket|p?skey|bkn|authorization|password|secret|cookie|credential|pt4token|signature)["'\s]*[:=：]|(?:api[\s_-]?key|authorization|bearer|password|secret)\s+\S|\bsk-[\w-]{4,}/i;
 
 function withoutSecrets(value: string) {
-  return value.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/g, '')
+  return redactHeaderFragments(value.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/g, ''))
     .replace(/(?:https?:)?\/\/[^\s<>"'，。；、）]+/gi, '…')
     .replace(/\?[^\s<>"'，。；、）]*=[^\s<>"'，。；、）]*/g, '…')
     .split(/\r\n?|\n/).map(line => {
@@ -1817,7 +1817,16 @@ function shareText(report: ChronicleReport, language: Config['uiLanguage'], db?:
   const refs = new RegExp([conversation.source, person.source, legacy.source].join('|'), 'i');
   const names = [...known.keys()].filter(key => !/^-?\d+$/.test(key) && !refs.test(key)).sort((a, b) => b.length - a.length);
   const labels = new Map([...known].map(([key, label]) => [key.toLowerCase(), label]));
-  const tokens = new RegExp([refs.source, ...names.map(name => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')), '-?\\d+'].join('|'), 'giu');
+  // Latin names such as Li and main must not replace parts of library or
+  // remain. Chinese prose can touch a name on either side without a space.
+  const word = /[\p{Script=Latin}\p{Nd}_]/u;
+  const namePatterns = names.map(name => {
+    const chars = [...name];
+    const before = word.test(chars[0]!) ? '(?<!' + word.source + ')' : '';
+    const after = word.test(chars.at(-1)!) ? '(?!' + word.source + ')' : '';
+    return before + name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + after;
+  });
+  const tokens = new RegExp([refs.source, ...namePatterns, '-?\\d+'].join('|'), 'giu');
   const references = new RegExp(refs.source, 'giu');
   const strip = (value: string) => value.replace(/^(?:person|conversation):/i, '').replace(/[.!]+$/, '');
   return (text: string) => {
@@ -1885,7 +1894,7 @@ function formatChronicle(report: ChronicleReport, options: ChronicleExportOption
   const values = new Set(options.secrets);
   if (options.sessionToken) values.add(options.sessionToken);
   const secrets = [...values]
-    .filter(secret => secret === options.sessionToken ? secret.length >= 2
+    .filter(secret => secret === options.sessionToken ? secret.length >= 1
       : secret.length >= 3 && !/^(?:the|and|for|with|this|that|today)$/i.test(secret))
     .sort((a, b) => b.length - a.length)
     .map(secret => secret.length >= 6 ? secret
@@ -1896,7 +1905,7 @@ function formatChronicle(report: ChronicleReport, options: ChronicleExportOption
   };
   const anonymize = options.anonymize === false ? undefined : shareText(report, language, library?.db);
   const clean = (value: string) => {
-    const text = withoutSecrets(redact(value));
+    const text = redact(withoutSecrets(value));
     return anonymize ? anonymize(text) : text;
   };
   const escape = html ? escapeHtml : escapeMarkdown;

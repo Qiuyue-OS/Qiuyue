@@ -450,7 +450,7 @@ function SchemaFields({ appId = '', schema, defaults, value, onChange, secretMap
 
 /** Universal multi-platform Tool Permissions modal (works for any App with `hasCatalog === true`). */
 function PermissionsModal({ instance, configHash, onClose, onSaved }) {
-  const catalog = useAsync(() => api(`/api/apps/${encodeURIComponent(instance.appId)}/catalog`), [instance.appId]);
+  const catalog = useAsync(signal => api(`/api/apps/${encodeURIComponent(instance.appId)}/catalog`, { signal }), [instance.appId]);
   const [tools, setTools] = useState(() => structuredClone(instance.tools ?? { allow: '*', deny: [] }));
   const [query, setQuery] = useState('');
   const [category, setCategory] = useState('');
@@ -1341,12 +1341,12 @@ function AppView({ instance, onClose, live, overview, refresh, onReloaded, revis
     setLastSentByRoom({});
     setSendError('');
   }, [disconnected, revision]);
-  const viewState = useAsync(async () => {
+  const viewState = useAsync(async signal => {
     if (!activeView || disconnected) return null;
     const params = new URLSearchParams({ limit: '50' });
     if (appliedQuery.trim()) params.set('query', appliedQuery.trim());
     if (isLocalChat && appliedRoom.trim()) params.set('roomId', appliedRoom.trim());
-    const response = await api(`/api/apps/${encodeURIComponent(instance.instanceId)}/view/${encodeURIComponent(activeView.id)}?${params.toString()}`);
+    const response = await api(`/api/apps/${encodeURIComponent(instance.instanceId)}/view/${encodeURIComponent(activeView.id)}?${params.toString()}`, { signal });
     return { revision, data: response.data };
   }, [instance.instanceId, activeView?.id, appliedQuery, appliedRoom, isLocalChat, disconnected, revision]);
 
@@ -1728,9 +1728,9 @@ function DeleteInstanceModal({ instance, configHash, onClose, onDeleted }) {
 }
 
 export function AppsPage({ overview, live, refresh, subtab } = {}) {
-  const info = useAsync(() => api('/api/apps'));
-  const secrets = useAsync(() => api('/api/secrets'));
-  const packages = useAsync(() => api('/api/apps/packages'));
+  const info = useAsync(signal => api('/api/apps', { signal }));
+  const secrets = useAsync(signal => api('/api/secrets', { signal }));
+  const packages = useAsync(signal => api('/api/apps/packages', { signal }));
   const [category, setCategory] = useState('all');
   const [search, setSearch] = useState('');
   const [reloadingTarget, setReloadingTarget] = useState(null);

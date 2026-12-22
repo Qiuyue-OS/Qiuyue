@@ -9,6 +9,7 @@ import { once } from 'node:events';
 import type { AddressInfo } from 'node:net';
 import { runCli } from '../src/cli.js';
 import { Credentials, redactionSecrets } from '../src/credentials.js';
+import { EvalHistoryStore } from '../src/webui/workbench.js';
 import {
   createModels,
   fauxAssistantMessage as answer,
@@ -762,6 +763,63 @@ test('JSON report removes configured secrets, provider diagnostics, paths and cr
   assert.equal(report.failed, 2);
   assert.ok(report.results[0]!.replies[0] === '[redacted]', 'file credential reached the reply');
   assert.doesNotMatch(JSON.stringify(report), /opaque-|sk-fake|never-print|private-user|hidden|test-pattern-only|Unstructured provider/);
+});
+
+test('eval withholds whole replies and notes containing header arrays and preserves ordinary words', async t => {
+  const prose = 'We shared a cookie and kept a token for tomorrow.';
+  const trace = '{"headers":[{"name":"X-Trace","value":"OK"}]}';
+  const node = 'HTTP: ' + JSON.stringify({ message: JSON.stringify({ rawHeaders: ['Cookie', 'sid=hidden-nested'] }) });
+  const fetch = 'Fetch: ' + JSON.stringify(JSON.stringify([['Authorization', 'custom hidden-double']]));
+  const replies = [
+    node, node.slice(0, -5), fetch, fetch.slice(0, -5),
+    '{"headers":[{"value":"hidden-reverse","comment":"cut',
+    '[["Cookie","sid=hidden-fetch"]]',
+    '{"rawHeaders":["Cookie","sid=hidden-node","X-Trace","abc"]}',
+    '[{"name":"Cookie","value":"sid=hidden-har"}]',
+    'Log: {"val":"custom hidden-reverse","key":"Authorization"',
+    'Log: [["Set-Cookie","sid=hidden-end',
+    prose, trace,
+  ];
+  let reply = '';
+  const { backend } = fauxBackend(() => answer(say(reply)));
+  const report = await evalModel({
+    config: evalCfg(), backend,
+    cases: replies.map((text, i) => ({
+      id: 'headers-' + i, category: 'custom', description: 'Inspect a reply', events: [{ text: 'Hello' }],
+      setup() { reply = text; },
+      evaluate: () => ({ passed: true, notes: [text] }),
+    })),
+  });
+  assert.equal(report.results.length, replies.length);
+  for (const [i, result] of report.results.entries()) {
+    const expected = [prose, trace].includes(replies[i]!) ? replies[i] : '[redacted]';
+    assert.ok(result.replies[0] === expected && result.notes[0] === expected, `unexpected disclosure or lost prose in reply ${i}`);
+  }
+  assert.ok(!JSON.stringify(report).includes('hidden-'));
+  const dir = mkdtempSync(join(tmpdir(), 'eval-headers-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, 'eval-history.json');
+  const history = new EvalHistoryStore(path);
+  history.record(report.role, report);
+  assert.doesNotMatch(readFileSync(path, 'utf8'), /hidden-/);
+  assert.deepEqual(history.list()[0]!.results.map(item => item.replies), report.results.map(item => item.replies));
+});
+
+test('an evaluation refreshes its redaction source before publishing the model reply', async () => {
+  let values = ['prior-model-fixture'];
+  const { backend } = fauxBackend(() => {
+    values = [...values, 'rotated-model-fixture'];
+    return answer(say('rotated-model-fixture'));
+  });
+  const report = await evalModel({
+    config: evalCfg(), backend, redactionSecrets: () => values,
+    cases: [{
+      id: 'rotation', category: 'custom', description: 'Credential rotation', events: [{ text: 'Hello' }],
+      evaluate: () => ({ passed: true, notes: ['prior-model-fixture', 'rotated-model-fixture'] }),
+    }],
+  });
+  assert.deepEqual(report.results[0]!.replies, ['[redacted]']);
+  assert.deepEqual(report.results[0]!.notes, ['[redacted]', '[redacted]']);
 });
 
 test('a short local endpoint credential cannot change the public category totals', async () => {

@@ -8,9 +8,12 @@ export const setLang = value => { lang = value; document.documentElement.lang = 
 /** Every string in both languages, as the daemon's own ui() does. */
 export const t = (en, zh) => lang === 'zh' ? zh : en;
 
-export async function api(path, { method = 'GET', body } = {}) {
+export async function api(path, { method = 'GET', body, signal } = {}) {
   const send = method !== 'GET';
-  const response = await fetch(path, { method, headers: send ? { 'Content-Type': 'application/json' } : {}, body: send ? JSON.stringify(body ?? {}) : undefined });
+  const response = await fetch(path, {
+    method, headers: send ? { 'Content-Type': 'application/json' } : {}, body: send ? JSON.stringify(body ?? {}) : undefined,
+    ...(signal ? { signal } : {}),
+  });
   if (response.status === 401) { location.reload(); throw new Error(t('Signed out', '已退出登录')); }
   const data = await response.json().catch(() => null);
   if (!response.ok) throw Object.assign(new Error(data?.error ?? `HTTP ${response.status}`), { status: response.status });
@@ -104,15 +107,26 @@ export function setPath(object, path, value) {
 export function useAsync(load, deps = []) {
   const [state, setState] = useState({ loading: true });
   const seq = useRef(0);
-  const reload = useCallback(() => {
+  const pending = useRef(null);
+  const reload = useCallback(async () => {
     const id = ++seq.current;
+    pending.current?.abort();
+    const controller = new AbortController();
+    pending.current = controller;
     setState(previous => ({ ...previous, loading: true }));
-    return load().then(
-      data => { if (seq.current === id) setState({ data, loading: false }); },
-      error => { if (seq.current === id) setState({ error, loading: false }); },
-    );
+    try {
+      const data = await load(controller.signal);
+      if (seq.current === id) setState({ data, loading: false });
+    } catch (error) {
+      if (seq.current === id && !controller.signal.aborted) setState({ error, loading: false });
+    } finally {
+      if (pending.current === controller) pending.current = null;
+    }
   }, deps);
-  useEffect(() => { reload(); return () => { seq.current++; }; }, [reload]);
+  useEffect(() => {
+    reload();
+    return () => { seq.current++; pending.current?.abort(); };
+  }, [reload]);
   return { ...state, reload, set: data => setState({ data, loading: false }) };
 }
 

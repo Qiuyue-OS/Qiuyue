@@ -50,6 +50,117 @@ export function validateActionResolution(input: ActionResolutionInput) {
 // serialized payloads, authorization headers and configured values on inspection.
 const sensitiveField = /token|api[_-]?key|authorization|passw(?:or)?d|secret|cookie|credential|private[_-]?key|session[_-]?key|^(?:key|ticket|skey|pskey|bkn|(?:proxy|www)-authenticate)$/i;
 const sensitiveHeaderName = /^(?:(?:set-)?cookie|(?:proxy-)?authorization|(?:x-)?api-key|x-(?:auth|access|session)-token|(?:proxy|www)-authenticate)$/i;
+const secretKey = /(?:cookie|authorization|api[_-]?key|passw(?:or)?d|secret|credential|private[_-]?key|session[_-]?key|token|(?:proxy|www)-authenticate)$/i;
+
+const headerCollection = /(?:^|[_-])headers$|^(?:raw|request|response)headers$/i;
+const escapes: Record<string, string> = { b: '\b', f: '\f', n: '\n', r: '\r', t: '\t' };
+const maxDiagnosticDepth = 6;
+
+// Decode one layer only. A diagnostic may use single quotes or end midway
+// through a value (even after a backslash), so JSON.parse alone is insufficient.
+function quotedField(text: string, start: number) {
+  const quote = text[start]!;
+  let end = start + 1;
+  while (end < text.length && text[end] !== quote && !/[\r\n]/.test(text[end]!)) {
+    if (text[end] === '\\' && end + 1 < text.length && !/[\r\n]/.test(text[end + 1]!)) end++;
+    end++;
+  }
+  const closed = text[end] === quote;
+  const raw = text.slice(start + 1, end);
+  const decoded = raw.replace(/\\(u[\da-fA-F]{4}|["'\\/bfnrt])/g, (_, code: string) =>
+    code.length === 5 ? String.fromCharCode(parseInt(code.slice(1), 16)) : escapes[code] ?? code);
+  return { start, end: closed ? end + 1 : end, quote, closed, decoded };
+}
+
+function nestedDiagnostic(field: ReturnType<typeof quotedField>, secrets: readonly string[] | undefined, depth: number) {
+  const { quote, decoded, closed } = field;
+  if (!/["'{\[]/.test(decoded)) return;
+  // Bound repeated stringification separately from the object nesting limit.
+  if (depth >= maxDiagnosticDepth) return quote + '[redacted]' + (closed ? quote : '');
+  if (!secrets) return sensitiveHeaderValues(decoded, undefined, depth + 1).length ? '[redacted]' : undefined;
+  const clean = redactActionText(decoded, secrets, depth + 1);
+  if (clean === decoded) return;
+  const escaped = JSON.stringify(clean).slice(1, -1);
+  const content = quote === '"' ? escaped : escaped.replace(/\\"/g, '"').replace(/'/g, "\\'");
+  return quote + content + (closed ? quote : '');
+}
+
+// Track HAR values until their own object closes. Only an unfinished entry in
+// a header collection can still have a missing, potentially sensitive name.
+function sensitiveHeaderValues(text: string, secrets?: readonly string[], depth = 0) {
+  type Frame = { array?: boolean; headers?: boolean; closed?: boolean; named?: boolean; sensitive?: boolean };
+  const values: { start: number; end: number; har?: Frame; replacement?: string }[] = [];
+  if (!/["']/.test(text)) return values;
+  const fields = /[{}\[\]"]|(?<!\w)'/g;
+  const separator = /\s*([:,])\s*/y;
+  const bare = /[^"'\s,{}\[\]][^,}\]\r\n]*/y;
+  const parents: Frame[] = [];
+  let frame: Frame = {}, headersAt = -1;
+  let match;
+  while ((match = fields.exec(text))) {
+    const token = match[0];
+    if (token === '{' || token === '[') {
+      parents.push(frame);
+      frame = { array: token === '[', headers: match.index === headersAt || (frame.array && frame.headers) };
+      continue;
+    }
+    if (token === '}' || token === ']') {
+      frame.closed = token === '}';
+      frame = parents.pop() ?? {};
+      continue;
+    }
+    const key = quotedField(text, match.index);
+    fields.lastIndex = key.end;
+    const nested = nestedDiagnostic(key, secrets, depth);
+    if (nested) values.push({ start: key.start, end: key.end, replacement: nested });
+    if (!key.closed) continue;
+    separator.lastIndex = key.end;
+    const delimiter = separator.exec(text)?.[1];
+    if (!delimiter) continue;
+    const pair = delimiter === ',';
+    const field = key.decoded.trim();
+    if (pair && !sensitiveHeaderName.test(field)) continue;
+    const start = separator.lastIndex;
+    if (!pair && headerCollection.test(field)) headersAt = start;
+    const literal = /["']/.test(text[start] ?? '') ? quotedField(text, start) : undefined;
+    bare.lastIndex = start;
+    const value = literal?.decoded ?? bare.exec(text)?.[0];
+    if (value === undefined) continue;
+    fields.lastIndex = literal?.end ?? bare.lastIndex;
+    if (pair || secretKey.test(field)) {
+      // A bare Cookie or Digest header can have multiple comma-separated parts.
+      if (!pair && sensitiveHeaderName.test(field) && !literal) {
+        while (fields.lastIndex < text.length && !/[\]}\r\n]/.test(text[fields.lastIndex]!)) fields.lastIndex++;
+      }
+      values.push({ start, end: fields.lastIndex, replacement: '"[redacted]"' });
+    } else {
+      if (/^(name|key)$/i.test(field)) {
+        if (sensitiveHeaderName.test(value.trim())) frame.sensitive = true;
+        if (literal?.closed && value.trim()) frame.named = true;
+      }
+      const har = /^(value|val)$/i.test(field) ? frame : undefined;
+      const replacement = literal && nestedDiagnostic(literal, secrets, depth);
+      if (har || replacement) values.push({ start, end: fields.lastIndex, har, replacement });
+    }
+  }
+  return values.flatMap(({ start, end, har, replacement }) => {
+    if (har && (har.sensitive || (har.headers && !har.closed && !har.named))) replacement = '"[redacted]"';
+    return replacement === undefined ? [] : [{ start, end, replacement }];
+  });
+}
+
+export function containsSensitiveHeaderPattern(text: string) {
+  return sensitiveHeaderValues(text).length > 0;
+}
+
+export function redactHeaderFragments(text: string, secrets: readonly string[] = [], depth = 0) {
+  let clean = '', from = 0;
+  for (const { start, end, replacement } of sensitiveHeaderValues(text, secrets, depth)) {
+    clean += text.slice(from, start) + replacement;
+    from = end;
+  }
+  return clean + text.slice(from);
+}
 
 // In valid JSON every colon outside a string introduces one object member.
 // JSON.parse drops earlier duplicate members, which may contain credentials.
@@ -69,6 +180,7 @@ export function redactActionText(text: string, secrets: readonly string[], depth
     if (secrets.includes(text.trim())) return '[redacted]';
     try {
       const parsed = JSON.parse(text);
+      if (depth >= maxDiagnosticDepth) return '[redacted]';
       const clean = json(redactActionPayload(parsed, secrets, depth + 1));
       if (clean === text || clean !== json(parsed)) return clean;
       // Preserve whitespace and escapes only if parsing kept every member.
@@ -79,34 +191,64 @@ export function redactActionText(text: string, secrets: readonly string[], depth
       if (!(error instanceof SyntaxError)) return '[redacted]';
     }
   }
+  text = redactHeaderFragments(text, secrets, depth);
   // Header values can contain several credentials separated by spaces, commas or semicolons.
-  text = text.replace(/(\b(?:(?:set-)?cookie|(?:proxy-)?authorization|(?:proxy|www)-authenticate)["']?[ \t]*[:=][ \t]*)[^\r\n]+/gi, '$1[redacted]');
+  text = text.replace(/(\b(?:(?:set-)?cookie|(?:proxy-)?authorization|(?:proxy|www)-authenticate)(?!["'][ \t]*:[ \t]*["'])["']?[ \t]*[:=][ \t]*)[^\r\n]+/gi, '$1[redacted]');
   for (const value of secrets) if (value) text = text.replaceAll(value, '[redacted]');
   return text
     .replace(/\b(?:Bearer|Basic|Digest)\s+[^\r\n]+/gi, '[redacted]')
-    .replace(/(\b(?:[\w-]*token|api[_-]?key|password|secret)["']?\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s,;&]+)/gi, '$1[redacted]')
+    .replace(/(\b(?:[\w-]*token|api[_-]?key|password|secret)(?!["']\s*:\s*["'])["']?\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s,;&]+)/gi, '$1[redacted]')
     .replace(/(:\/\/)[^/\s@]+@/g, '$1[redacted]@');
 }
-export function redactActionPayload(value: unknown, secrets: readonly string[], depth = 0): unknown {
-  if (depth > 32) return '[redacted]';
-  if (typeof value === 'string') return redactActionText(value, secrets, depth);
-  if (Array.isArray(value)) {
-    // Fetch tuples can have structured values. Node rawHeaders alternate names
-    // and strings. In other lists only trust an explicit HTTP header name.
-    const pairs = value.length === 2 || (value.length % 2 === 0 && value.every(item => typeof item === 'string'));
-    return value.map((item, i) => {
-      const name = value[i - 1];
-      if (typeof name === 'string' && (sensitiveHeaderName.test(name) || (pairs && i % 2 === 1 && sensitiveField.test(name)))) return '[redacted]';
-      return redactActionPayload(item, secrets, depth + 1);
-    });
+export function redactActionPayload(value: unknown, secrets: readonly string[], encodedDepth = 0): unknown {
+  function visit(item: unknown, depth: number, inHeaders = false): unknown {
+    if (depth > 32) return '[redacted]';
+    if (typeof item === 'string') return redactActionText(item, secrets, encodedDepth);
+    if (Array.isArray(item)) {
+      // Fetch tuples can have structured values. Node rawHeaders alternate names
+      // and strings. In other lists only trust an explicit HTTP header name.
+      const pairs = item.length === 2 || (item.length % 2 === 0 && item.every(part => typeof part === 'string'));
+      return item.map((part, i) => {
+        const name = item[i - 1];
+        if (typeof name === 'string' && (sensitiveHeaderName.test(name.trim()) || (pairs && i % 2 === 1 && sensitiveField.test(name)))) return '[redacted]';
+        return visit(part, depth + 1, inHeaders);
+      });
+    }
+    if (!item || typeof item !== 'object') return item;
+    const entries = Object.entries(item);
+    const sensitive = entries.some(([key, name]) => /^(name|key)$/i.test(key) && typeof name === 'string' && sensitiveField.test(name.trim()));
+    const headerEntry = inHeaders && entries.some(([key]) => /^(value|val)$/i.test(key));
+    return Object.fromEntries(entries.map(([key, part]) => {
+      // In a header entry "key" is the label. Elsewhere it may be a credential.
+      const label = headerEntry && /^key$/i.test(key) && typeof part === 'string';
+      const hide = (!label && sensitiveField.test(key)) || (sensitive && /^(value|val)$/i.test(key));
+      return [redactActionText(key, secrets, encodedDepth), hide ? '[redacted]' : visit(part, depth + 1, headerCollection.test(key))];
+    }));
   }
-  if (!value || typeof value !== 'object') return value;
-  const header = value as Record<string, unknown>;
-  const sensitive = [header.name, header.key].some(name => typeof name === 'string' && sensitiveField.test(name));
-  return Object.fromEntries(Object.entries(value).map(([key, item]) => {
-    const hide = sensitiveField.test(key) || (sensitive && (key === 'value' || key === 'val'));
-    return [redactActionText(key, secrets, depth), hide ? '[redacted]' : redactActionPayload(item, secrets, depth + 1)];
-  }));
+  return visit(value, 0);
+}
+
+/** Keep IDs and outcome metadata intact even when a short credential occurs
+ * in a field name or an ID. Only the receipt, conversation and dedup key are free text. */
+export function redactActionRecord<T extends { args: unknown; result: unknown; key?: string; conversation?: string }>(action: T, secrets: readonly string[]) {
+  return {
+    ...action,
+    ...(action.key ? { key: redactActionText(action.key, secrets) } : {}),
+    args: redactActionPayload(action.args, secrets),
+    result: redactActionPayload(action.result, secrets),
+    ...(action.conversation ? { conversation: redactActionText(action.conversation, secrets) } : {}),
+  };
+}
+
+export function redactStatusActions<T extends { actions: Action[] }>(status: T, readSecrets: () => readonly string[]) {
+  if (!status.actions?.length) return status;
+  let secrets: readonly string[];
+  try { secrets = readSecrets(); }
+  catch {
+    // A damaged credential file must not prevent a pause or disclose a receipt.
+    return { ...status, actions: status.actions.map(({ id, kind, status, createdAt }) => ({ id, kind, status, createdAt })) };
+  }
+  return { ...status, actions: status.actions.map(action => redactActionRecord(action, secrets)) };
 }
 
 export function actionPageBounds(limit = 20, offset = 0) {
@@ -154,10 +296,7 @@ export function readActionDetail(db: DatabaseSync, actionId: string, secrets: re
   })) : [];
   const { key: _key, ...visible } = action;
   return {
-    action: {
-      ...visible, args: redactActionPayload(action.args, secrets), result: redactActionPayload(action.result, secrets),
-      ...(action.conversation ? { conversation: redactActionText(action.conversation, secrets) } : {}),
-    },
+    action: redactActionRecord(visible, secrets),
     triggerEventIds, resolutions,
   };
 }

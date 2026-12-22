@@ -1,10 +1,11 @@
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import type { AssistantMessage, ImageContent, Message, Model, TextContent, ToolCall, ToolResultMessage } from '@earendil-works/pi-ai';
 import type { Config } from './config.js';
+import { redactKnownValues } from './credentials.js';
 import { isMedia, mediaTokens, type ContentBlock } from './media.js';
 import { loadEventMedia, mediaLabel } from './tool-runtime.js';
 import { eventRef } from './store.js';
-import { redactActionPayload } from './store/conversations.js';
+import { redactActionPayload, redactHeaderFragments } from './store/conversations.js';
 import type { EnvironmentEvent, Memory, MemoryKind, Observation, Wake } from './domain.js';
 import { parseConversationRef } from './identity.js';
 import type { Store } from './store.js';
@@ -157,10 +158,16 @@ export function buildRuntimeSnapshot(params: {
   thinking?: boolean;
 }): RuntimeSnapshot {
   const { config, store, recall, observations, contextTokens, thought, broughtToMind, pendingRecalls, memoryView, thinking = false } = params;
+  const { secrets = [] } = params;
+  // Filter free text before clipping it, without changing IDs used for recall and forgetting.
+  const clean = (text: string) => redactKnownValues(redactHeaderFragments(text), secrets);
+  const settings = store.settings();
   const recent = store.recent(config.memory.recentEvents);
   const { recalled, development, listed } = memoryView ?? memoriesInView(config, store, recall, observations);
   // When each was formed, so a judgment from last night's review reads as that rather than as settled.
-  const entries = (kind: MemoryKind) => development.filter(memory => memory.kind === kind).map((memory: Memory) => ({ id: memory.id, scope: memory.scope, title: memory.title, content: memory.content, createdAt: new Date(memory.createdAt).toISOString() }));
+  const entries = (kind: MemoryKind) => development.filter(memory => memory.kind === kind).map(memory => ({
+    id: memory.id, scope: memory.scope, title: clean(memory.title), content: clean(memory.content), createdAt: new Date(memory.createdAt).toISOString(),
+  }));
   const runtime = {
     platformAccounts: store.setting('platformAccounts', {}),
     now: new Date().toISOString(),
@@ -173,17 +180,23 @@ export function buildRuntimeSnapshot(params: {
         ...(entry.accountId !== undefined ? { accountId: entry.accountId } : {}),
         tools: entry.tools,
       })),
-    settings: store.settings(),
+    settings: { ...settings, activity: clean(settings.activity) },
     allowFiction: config.life.allowFiction,
-    activeCommitmentsAndPlans: store.wakes(),
-    pursuits: store.pursuits(),
-    recentEvents: recent.map(event => ({ id: event.id, kind: event.kind, at: event.at, ...(event.source ? { source: event.source } : {}), text: event.text.slice(0, 400), truncated: event.text.length > 400 })),
-    recalled: recalled.map(({ memory: { description: _description, ...memory }, line }) => ({ ...memory, content: memory.content.slice(0, 2000), truncated: memory.content.length > 2000, matchedLine: line })),
-    actualActions: runtimeActions(store, params.shown, params.secrets),
+    activeCommitmentsAndPlans: store.wakes().map(wake => ({ ...wake, title: clean(wake.title) })),
+    pursuits: store.pursuits().map(item => ({ ...item, title: clean(item.title), progress: clean(item.progress) })),
+    recentEvents: recent.map(event => {
+      const text = clean(event.text);
+      return { id: event.id, kind: event.kind, at: event.at, ...(event.source ? { source: event.source } : {}), text: text.slice(0, 400), truncated: text.length > 400 };
+    }),
+    recalled: recalled.map(({ memory: { description: _description, ...memory }, line }) => {
+      const content = clean(memory.content);
+      return { ...memory, title: clean(memory.title), content: content.slice(0, 2000), truncated: content.length > 2000, matchedLine: clean(line) };
+    }),
+    actualActions: runtimeActions(store, params.shown, secrets),
     myHabits: entries('habit'),
     practices: entries('practice'),
     impressions: entries('impression'),
-    impressionIndex: listed.map(memory => ({ id: memory.id, scope: memory.scope, title: memory.title })),
+    impressionIndex: listed.map(memory => ({ id: memory.id, scope: memory.scope, title: clean(memory.title) })),
   };
   // Commitments, current activity, pursuits, and development are never selected by probabilistic recall.
   while (estimateTokens(runtime) > contextTokens / 4 && runtime.recentEvents.length) runtime.recentEvents.shift();

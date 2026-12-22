@@ -1,4 +1,4 @@
-import { environmentCredential, redactionSecrets, type CredentialReader } from './credentials.js';
+import { environmentCredential, readRedactionSecrets, redactKnownValues, redactionSecrets, type CredentialReader, type RedactionSecrets } from './credentials.js';
 import { ui } from './ui-language.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
@@ -7,6 +7,7 @@ import type { AgentEvent, AgentMessage } from '@earendil-works/pi-agent-core';
 import type { Config } from './config.js';
 import { ambientEvent, type Action, type EnvironmentEvent, type Observation } from './domain.js';
 import { Store, type StoreNotice } from './store.js';
+import { redactHeaderFragments } from './store/conversations.js';
 import { parseConversationRef } from './identity.js';
 import { describeMedia, isMedia } from './media.js';
 import { projectActionDisplay, projectEventDisplay, type DisplayMessage, type DisplayProjector, type MediaPreviewResolver } from './display-message.js';
@@ -110,6 +111,9 @@ export class Monitor {
   private totalItemBytes = 0;
   private subscribers = new Set<Subscription>();
   private forgetEpoch = 0;
+  private replayEpoch = 0;
+  private resetReason?: string;
+  private secretsSignature: string;
   private pending = new Map<string, DisplayItem>();
   private timer?: ReturnType<typeof setTimeout>;
   private statusDirty = false;
@@ -136,10 +140,11 @@ export class Monitor {
     private capacity = 2000,
     credential: CredentialReader = environmentCredential,
     display?: { projectors?: () => readonly DisplayProjector[]; previewUrl?: MediaPreviewResolver },
-    private readonly secrets: readonly string[] = redactionSecrets(config, credential),
+    private readonly secrets: RedactionSecrets = redactionSecrets(config, credential),
   ) {
     this.extraProjectors = display?.projectors;
     this.previewUrl = display?.previewUrl;
+    this.secretsSignature = JSON.stringify(readRedactionSecrets(this.secrets));
     this.loadHistory();
     this.syncEmbodiment(Date.now(), false);
     this.disconnect = store.subscribe(notice => this.onStore(notice));
@@ -148,22 +153,21 @@ export class Monitor {
     const extra = this.extraProjectors?.();
     return extra?.length ? [...extra, ...builtinDisplayProjectors] : builtinDisplayProjectors;
   }
-  private safe(value: unknown, depth = 0): unknown {
+  private safe(value: unknown, depth = 0, secrets = readRedactionSecrets(this.secrets)): unknown {
     if (typeof value === 'string') {
-      let text = plainText(value);
-      for (const secret of this.secrets) text = text.split(secret).join('<REDACTED>');
+      let text = redactKnownValues(redactHeaderFragments(plainText(value)), secrets);
       if (depth < 8 && /^[\s]*[\[{]/.test(text)) {
-        try { text = JSON.stringify(this.safe(JSON.parse(text), depth + 1), null, 2); } catch {}
+        try { text = JSON.stringify(this.safe(JSON.parse(text), depth + 1, secrets), null, 2); } catch {}
       }
       return text.length > 32000 ? text.slice(0, 32000) + ui('\n[Content truncated]', '\n[内容已截断]') : text;
     }
     if (depth > 8) return ui('[Nested content truncated]', '[嵌套内容已截断]');
-    if (Array.isArray(value)) return value.slice(0, 100).map(item => this.safe(item, depth + 1));
+    if (Array.isArray(value)) return value.slice(0, 100).map(item => this.safe(item, depth + 1, secrets));
     if (value && typeof value === 'object') {
       if ('type' in value && value.type === 'image') return { type: 'image', text: ui('[Image bytes omitted from display]', '[图片字节不进入展示]') };
       if (isMedia(value)) return { type: 'media', text: ui(`[${describeMedia(value)}: bytes omitted from display]`, `[${describeMedia(value)}：字节不进入展示]`) };
       if ('type' in value && value.type === 'thinking') return { type: 'thinking', text: ui('[Internal reasoning omitted from display]', '[内部思考不进入展示]') };
-      return Object.fromEntries(Object.entries(value).slice(0, 100).filter(([key]) => !['thinking', 'thinkingSignature', 'signature', 'chunk_data', 'base64'].includes(key)).map(([key, item]) => [plainText(key), sensitive.test(key) ? '<REDACTED>' : this.safe(item, depth + 1)]));
+      return Object.fromEntries(Object.entries(value).slice(0, 100).filter(([key]) => !['thinking', 'thinkingSignature', 'signature', 'chunk_data', 'base64'].includes(key)).map(([key, item]) => [plainText(key), sensitive.test(key) ? '<REDACTED>' : this.safe(item, depth + 1, secrets)]));
     }
     return value;
   }
@@ -188,7 +192,7 @@ export class Monitor {
   subscribe(cursor: DisplayCursor | undefined, listener: Subscription['listener']) {
     this.flush();
     const cutoffSeq = this.seq;
-    const epoch = this.forgetEpoch;
+    const epoch = this.replayEpoch;
     const replay = cursor && cursor.instanceId === this.instanceId && cursor.seq >= this.replayFloor && cursor.seq <= cutoffSeq
       ? this.ring.filter(({ packet }) => packet.cursor.seq > cursor.seq).map(({ packet }) => packet)
       : [this.currentSnapshot(cursor ? ui('Live records exceeded the buffer or the daemon restarted; resynchronized.', '实时记录已超出缓冲或进程已重启，已重新同步。') : undefined)];
@@ -211,13 +215,13 @@ export class Monitor {
     try {
       while (sub.phase !== 'closed') {
         let packet: DisplayPacket;
-        if (sub.epoch !== this.forgetEpoch || sub.overflow) {
-          packet = this.snapshot(sub.epoch !== this.forgetEpoch
-            ? ui('Memory forgotten; display cache cleared.', '记忆已遗忘，展示缓存已清除。')
+        if (sub.epoch !== this.replayEpoch || sub.overflow) {
+          packet = this.snapshot(sub.epoch !== this.replayEpoch
+            ? this.resetReason
             : ui('Live changes exceeded the buffer; resynchronized.', '实时变化已超出缓冲，已重新同步。'));
           if (!this.subscribers.has(sub)) return;
           this.discard(sub);
-          sub.epoch = this.forgetEpoch;
+          sub.epoch = this.replayEpoch;
           sub.deliveredSeq = packet.cursor.seq;
         } else if (sub.replay.length) {
           packet = sub.replay.shift()!;
@@ -233,7 +237,12 @@ export class Monitor {
           sub.deliveredSeq = packet.cursor.seq;
         }
         const result = sub.listener(packet);
-        if (result && typeof (result as PromiseLike<unknown>).then === 'function') await result;
+        if (result && typeof (result as PromiseLike<unknown>).then === 'function') {
+          await result;
+          // Credentials can rotate while this listener is suspended, even
+          // without a store notice or another viewer requesting a snapshot.
+          if (this.subscribers.has(sub)) this.refreshSecrets();
+        }
       }
     } catch { this.unsubscribe(sub); }
   }
@@ -248,7 +257,7 @@ export class Monitor {
     // Queue for everyone first. One listener may synchronously publish or forget
     // before a second live listener has even received this change.
     for (const sub of this.subscribers) {
-      if (sub.overflow || sub.epoch !== this.forgetEpoch) continue;
+      if (sub.overflow || sub.epoch !== this.replayEpoch) continue;
       if (sub.staged.length >= 512 || sub.stagedBytes + bytes > 2_000_000) {
         this.discard(sub); sub.overflow = true;
       } else {
@@ -351,6 +360,7 @@ export class Monitor {
     return this.syncEmbodiment(at ?? Date.now());
   }
   flush() {
+    this.refreshSecrets();
     if (this.timer) clearTimeout(this.timer); this.timer = undefined;
     const epoch = this.forgetEpoch;
     const updates = [...this.pending.values()]; this.pending.clear();
@@ -432,25 +442,47 @@ export class Monitor {
     for (const log of history.logs) this.trace(Number(log.id), Number(log.at), String(log.kind), log.data, false);
     this.items = new Map([...this.items].sort((a, b) => a[1].at - b[1].at));
   }
+  private refreshSecrets(forgotten = false) {
+    const signature = JSON.stringify(readRedactionSecrets(this.secrets));
+    if (!forgotten && signature === this.secretsSignature) return;
+    this.secretsSignature = signature;
+    // Discard even a partially delivered replay or a suspended callback. A
+    // credential change invalidates the display, but leaves the active run alone.
+    this.replayEpoch++;
+    this.resetReason = forgotten
+      ? ui('Memory forgotten; display cache cleared.', '记忆已遗忘，展示缓存已清除。')
+      : ui('Display refreshed after credentials changed.', '凭据已更改，展示已刷新。');
+    for (const sub of this.subscribers) this.discard(sub);
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = undefined;
+    const active = forgotten ? [] : [
+      ...[...this.items.values()].filter(item => this.runId && item.runId === this.runId),
+      ...this.pending.values(),
+    ];
+    this.conversationNames.clear();
+    this.pending.clear(); this.items.clear(); this.itemBytes.clear(); this.totalItemBytes = 0;
+    this.ring = []; this.ringBytes = 0; this.replayFloor = ++this.seq;
+    if (forgotten) {
+      this.forgetEpoch++;
+      this.assistantId = undefined; this.busy = undefined; this.runId = undefined;
+      this.runningTools.clear(); this.runActions.clear(); this.lastRun = undefined;
+      this.reviewing = false; this.explicitEmbodiment = undefined;
+    }
+    // The replacement snapshot carries the status, without a gap in the event stream.
+    this.statusDirty = false;
+    this.loadHistory();
+    for (const item of active) this.put(item, false);
+    this.syncEmbodiment(Date.now(), false);
+    this.drainLive();
+  }
   private onStore(notice: StoreNotice) {
+    const epoch = this.forgetEpoch;
+    this.refreshSecrets(notice.kind === 'trace' && notice.name === 'memory_forgotten');
+    if (epoch !== this.forgetEpoch) return;
     if (notice.kind === 'environment') this.environment(notice.event);
     if (notice.kind === 'action') this.action(notice.action);
     if (notice.kind === 'state') this.explicitEmbodiment = undefined;
     if (notice.kind === 'trace') {
-      if (notice.name === 'memory_forgotten') {
-        // Invalidate even a partially delivered replay or a suspended async callback.
-        this.forgetEpoch++;
-        for (const sub of this.subscribers) this.discard(sub);
-        if (this.timer) clearTimeout(this.timer); this.timer = undefined;
-        this.conversationNames.clear();
-        this.pending.clear(); this.items.clear(); this.itemBytes.clear(); this.totalItemBytes = 0; this.ring = []; this.ringBytes = 0;
-        this.replayFloor = ++this.seq; this.assistantId = undefined; this.busy = undefined; this.runId = undefined; this.runningTools.clear(); this.runActions.clear(); this.lastRun = undefined;
-        this.reviewing = false; this.explicitEmbodiment = undefined;
-        // The snapshot carries the status. A status event sent ahead of it would skip a sequence number, and a viewer would drop the connection as a gap.
-        this.statusDirty = false;
-        this.loadHistory(); this.syncEmbodiment(Date.now(), false);
-        this.drainLive(); return;
-      }
       if (notice.name === 'review_started' || notice.name === 'review_finished' || notice.name === 'review_stopped') this.explicitEmbodiment = undefined;
       this.trace(notice.id, notice.at, notice.name, notice.data);
     }
