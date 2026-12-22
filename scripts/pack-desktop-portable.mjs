@@ -122,11 +122,15 @@ function main() {
       const zipPath = join(outDir, `${folderName}.zip`);
       rmSync(zipPath, { force: true });
       if (process.platform === 'win32') {
+        // Use the .NET BCL ZipFile API directly so Windows PowerShell 5.1 never collides with
+        // PowerShell 7's Microsoft.PowerShell.Archive module on CI runners.
+        const src = bundleDir.replaceAll("'", "''");
+        const dst = zipPath.replaceAll("'", "''");
         runOrThrow('powershell', [
           '-NoProfile',
           '-NonInteractive',
           '-Command',
-          `Compress-Archive -Path '${bundleDir.replaceAll("'", "''")}' -DestinationPath '${zipPath.replaceAll("'", "''")}' -Force`,
+          `Add-Type -AssemblyName System.IO.Compression.FileSystem; [System.IO.Compression.ZipFile]::CreateFromDirectory('${src}', '${dst}', [System.IO.Compression.CompressionLevel]::Optimal, $true)`,
         ]);
       } else {
         runOrThrow('zip', ['-rq', zipPath, folderName], temp);

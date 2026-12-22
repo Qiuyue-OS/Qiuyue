@@ -31,13 +31,13 @@ jobs:
             platform: darwin
             arch: arm64
             rust_target: aarch64-apple-darwin
-            tauri_bundles: dmg,app
+            tauri_bundles: app
           - name: macos-x64
             os: macos-15-intel
             platform: darwin
             arch: x64
             rust_target: x86_64-apple-darwin
-            tauri_bundles: dmg,app
+            tauri_bundles: app
           - name: linux-x64
             os: ubuntu-22.04
             platform: linux
@@ -98,6 +98,31 @@ jobs:
         if: matrix.platform != 'darwin' || env.HAS_MAC_SIGNING != 'true'
         working-directory: desktop
         run: npx tauri build --target ${{ matrix.rust_target }} --bundles ${{ matrix.tauri_bundles }}
+
+      # Build compressed read-only macOS DMG directly from a staging directory without mounting a
+      # writable volume, avoiding headless Spotlight / DiskArbitration detach timeouts in bundle_dmg.sh.
+      - name: Create macOS DMG installer
+        if: matrix.platform == 'darwin'
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION="$(node -p "require('./package.json').version")"
+          BUNDLE_DIR="desktop/src-tauri/target/${{ matrix.rust_target }}/release/bundle"
+          APP_PATH="$BUNDLE_DIR/macos/Qiuyue OS.app"
+          DMG_DIR="$BUNDLE_DIR/dmg"
+          DMG_OUT="$DMG_DIR/QiuyueOS-${VERSION}-macos-${{ matrix.arch }}.dmg"
+          if [[ ! -d "$APP_PATH" ]]; then
+            echo "Missing macOS app bundle: $APP_PATH" >&2
+            exit 1
+          fi
+          STAGE_DIR="$(mktemp -d)"
+          trap 'rm -rf "$STAGE_DIR"' EXIT
+          cp -a "$APP_PATH" "$STAGE_DIR/Qiuyue OS.app"
+          ln -s /Applications "$STAGE_DIR/Applications"
+          mkdir -p "$DMG_DIR"
+          rm -f "$DMG_OUT"
+          hdiutil create -volname "Qiuyue OS" -srcfolder "$STAGE_DIR" -ov -format UDZO "$DMG_OUT"
+          ls -lh "$DMG_OUT"
 
       - name: Assemble portable desktop archive
         run: node scripts/pack-desktop-portable.mjs --platform ${{ matrix.platform }} --arch ${{ matrix.arch }} --target ${{ matrix.rust_target }} --out-dir dist-desktop

@@ -175,11 +175,15 @@ function extractNodeArchive(archivePath, extractRoot, targetNodeDir) {
   mkdirSync(extractRoot, { recursive: true });
   if (archivePath.endsWith('.zip')) {
     if (process.platform === 'win32') {
+      // Use the .NET BCL ZipFile API directly (works identically in Windows PowerShell 5.1 and
+      // PowerShell 7, avoiding PSModulePath conflicts in Microsoft.PowerShell.Archive).
+      const src = archivePath.replaceAll("'", "''");
+      const dst = extractRoot.replaceAll("'", "''");
       runOrThrow('powershell', [
         '-NoProfile',
         '-NonInteractive',
         '-Command',
-        `Expand-Archive -LiteralPath '${archivePath.replaceAll("'", "''")}' -DestinationPath '${extractRoot.replaceAll("'", "''")}' -Force`,
+        `Add-Type -AssemblyName System.IO.Compression.FileSystem; [System.IO.Compression.ZipFile]::ExtractToDirectory('${src}', '${dst}')`,
       ]);
     } else {
       runOrThrow('unzip', ['-q', archivePath, '-d', extractRoot]);
