@@ -38,6 +38,10 @@ import { BUILTIN_APP_IDS } from '../apps/index.js';
 import { defaultWebSearchTokenEnv } from '../apps/web-search/index.js';
 import type { DeferredTool } from '../prompts.js';
 import { itemizeSystemPrompt, maskInlineData } from '../prompt-itemization.js';
+import { createCredentialGuard } from '../backup.js';
+import { decodeCardBase64, MAX_CARD_BYTES } from '../persona-card-container.js';
+import { exportPersonaPack, importPersonaCard } from '../persona-card.js';
+import { loadStarterPersonas } from '../starter-personas.js';
 import {
   DEFAULT_LOCAL_CHAT_APP_ID,
   ensureLocalChatSetup,
@@ -1055,6 +1059,43 @@ export class WebUi {
     this.on('GET', '/api/history/:kind/:id', ({ params }) => ({ text: this.files.version(this.kind(params[0]!), params[1]!) }));
 
     this.on('GET', '/api/persona', () => this.files.persona());
+    this.on('GET', '/api/persona/starters', () => loadStarterPersonas());
+    this.on('POST', '/api/persona/import-card', ({ body }) => {
+      if (!isPlainObject(body) || typeof body.filename !== 'string' || !body.filename.trim() || body.filename.length > 512
+        || (body.lang !== undefined && body.lang !== 'en' && body.lang !== 'zh')
+        || ['adaptForPeerChat', 'includeLorebook', 'previewVariants'].some(key => body[key] !== undefined && typeof body[key] !== 'boolean')
+        || (body.dataBase64 !== undefined ? typeof body.dataBase64 !== 'string' || body.text !== undefined : typeof body.text !== 'string')) {
+        throw new HttpError(400, 'Expected a filename and either text or dataBase64.');
+      }
+      const bytes = typeof body.dataBase64 === 'string' ? decodeCardBase64(body.dataBase64) : Buffer.from(body.text as string);
+      return importPersonaCard(bytes, body);
+    });
+    this.on('POST', '/api/persona/export-pack', ({ body }) => {
+      if (!isPlainObject(body) || (body.creatorNotes !== undefined && typeof body.creatorNotes !== 'string')) {
+        throw new HttpError(400, 'Invalid pack metadata.');
+      }
+      const raw = this.files.raw();
+      const path = this.files.personaPath(raw);
+      const credentials = this.files.credentials();
+      const protectedFile = createCredentialGuard([credentials.paths.file, this.files.configPath, this.paths.database,
+        resolve(this.files.base, raw.database ?? 'data/life.sqlite')]);
+      const stat = statSync(path);
+      if (protectedFile(path) || !stat.isFile() || stat.size > 512_000) {
+        throw new HttpError(400, 'Cannot export this persona file.');
+      }
+      const persona = readFileSync(path, 'utf8');
+      if (body.hash !== undefined && body.hash !== hash(persona)) throw new ConflictError('Reload the persona before exporting.');
+      const pack = exportPersonaPack({
+        name: this.identityName(undefined, raw), persona, tags: body.tags as string[] | undefined, creatorNotes: body.creatorNotes,
+      });
+      const content = [pack.name, pack.persona, pack.creatorNotes, ...pack.tags].join('\n');
+      const accounts = Object.values(raw.apps ?? {}).filter(isPlainObject).map(app => app.accountId);
+      if (this.allKnownSecrets().some(secret => content.includes(secret))
+        || accounts.some(id => typeof id === 'string' && id && content.includes(id))) {
+        throw new HttpError(400, 'Remove credentials and account IDs before exporting.');
+      }
+      return pack;
+    });
     this.on('PUT', '/api/persona', ({ body }) => {
       const savedHash = this.files.savePersona(String(body.text ?? ''), body.hash);
       return { ...this.after(), hash: savedHash };
@@ -2289,7 +2330,8 @@ export class WebUi {
       for (const route of this.routes) {
         const match = route.method === method && route.pattern.exec(url.pathname);
         if (!match) continue;
-        const limit = LOCAL_UPLOAD_ROUTE.test(url.pathname) ? 8 * 1024 * 1024 : undefined;
+        const limit = url.pathname === '/api/persona/import-card' ? Math.ceil(MAX_CARD_BYTES / 3) * 4 + 8192
+          : LOCAL_UPLOAD_ROUTE.test(url.pathname) ? 8 * 1024 * 1024 : undefined;
         const body = method === 'GET' ? {} : await readBody(request, limit);
         const result = await route.handler({ url, body, params: match.slice(1) });
         if (result instanceof LocalChatMedia) {

@@ -3,9 +3,10 @@ import { Markdown } from '../markdown.js';
 import { History } from '../history.js';
 import { CorrectMemoryModal, ForgetMemoryModal, MemoryDetailModal, memoryKindLabel, memoryKindTone, RetireMemoryModal, scopeLabel } from '../memory-modals.js';
 import { PromptWorkspace } from './prompt.js';
+import { PersonaPacks } from './persona-packs.js';
 export { History };
 
-function PersonaFile() {
+function PersonaFile({ identityName }) {
   const file = useAsync(() => api('/api/persona'));
   const [text, setText] = useState(null);
   const [review, setReview] = useState(false);
@@ -26,6 +27,7 @@ function PersonaFile() {
     <div class="stack">
       <${Card} class="editor-surface" title=${html`<span class="mono">${file.data.path}</span>`}
         actions=${dirty ? html`<${Badge} kind="warn">${t('Modified', '已修改')}<//>` : html`<${Badge} kind="ok">${t('Synced', '已同步')}<//>`}>
+        <${PersonaPacks} identityName=${identityName} dirty=${dirty} hash=${file.data.hash} onLoad=${setText} />
         <textarea class="editor" aria-label=${t('Core persona editor', '核心人格编辑器')} spellcheck="false" value=${value} onInput=${event => setText(event.currentTarget.value)}></textarea>
         <div class="editor-status"><span>Markdown · UTF-8</span><span class="mono">${t(`${[...value].length} characters`, `${[...value].length} 字`)}</span></div>
         <div class="editor-actions"><span class="muted small spacer">${dirty ? t('Unsaved changes', '有未保存的修改') : t('No unsaved changes', '没有未保存的修改')}</span>
@@ -109,7 +111,7 @@ export function PersonaPage({ subtab, live, overview }) {
       ['prompt', t('System prompt', '系统提示词')],
       ['development', t('Self-development', '自主成长')],
     ]} />
-    <div hidden=${tab !== 'file'}><${PersonaFile} /></div>
+    <div hidden=${tab !== 'file'}><${PersonaFile} identityName=${overview?.identityName} /></div>
     <div hidden=${tab !== 'prompt'}><${PromptWorkspace} active=${tab === 'prompt'} live=${live} overview=${overview} /></div>
     <div hidden=${tab !== 'development'}><${Development} /></div>`;
 }

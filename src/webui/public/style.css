@@ -1392,10 +1392,27 @@ ul.plain { display: flex; flex-direction: column; gap: 12px; }
 
 .editor-layout { display: grid; grid-template-columns: minmax(0, 1fr) 280px; gap: 20px; align-items: start; }
 .editor-surface { padding: 0; overflow: hidden; }
-.editor-surface .card-head { background: var(--panel-2); border-bottom: 1px solid var(--line); padding: 14px 20px; margin: 0; }
+.editor-surface > .card-head { background: var(--panel-2); border-bottom: 1px solid var(--line); padding: 14px 20px; margin: 0; }
+.editor-surface .modal .card-head { flex-flow: row nowrap; align-items: center; }
 .editor-surface textarea.editor { border: 0; border-radius: 0; padding: 20px 22px; box-shadow: none; }
 .editor-status { display: flex; justify-content: space-between; gap: 12px; padding: 9px 20px; border-top: 1px solid var(--line); font-size: 11px; color: var(--muted); background: var(--panel-2); }
 .editor-actions { padding: 14px 20px; border-top: 1px solid var(--line); display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+.pack-tools { border-bottom: 1px solid var(--line); padding: 10px 20px; }
+.pack-choices { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr)); gap: 10px; }
+.pack-choices button { flex-direction: column; align-items: start; text-align: left; padding: 14px; overflow-wrap: anywhere; }
+.pack-choices button[aria-pressed=true], .pack-drop:is(:hover, :focus-within, .dragging) {
+  color: var(--accent); background: var(--accent-soft); border-color: var(--accent);
+}
+.pack-drop {
+  position: relative; display: grid; gap: 4px; padding: 20px; text-align: center;
+  background: var(--panel-2); border: 1px dashed var(--line-strong); border-radius: 10px;
+}
+.pack-drop input { position: absolute; inset: 0; height: 100%; cursor: pointer; opacity: 0; }
+.pack-meta { overflow-wrap: anywhere; }
+.pack-meta > span { min-width: 0; }
+.pack-meta img { object-fit: cover; border-radius: 10px; }
+.pack-notes { margin-top: 5px; max-height: 9em; overflow: auto; white-space: pre-wrap; }
+.pack-draft { height: clamp(180px, 32vh, 430px); margin-top: 6px; line-height: 1.65; font-size: 13px; }
 textarea.editor { min-height: 440px; font: 13px/1.9 var(--mono); }
 textarea.editor.short { min-height: 200px; }
 

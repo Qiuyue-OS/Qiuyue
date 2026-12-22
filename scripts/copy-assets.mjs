@@ -2,7 +2,8 @@ import { cpSync, existsSync, mkdirSync, readdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-for (const dir of ['prompts', 'webui/public']) {
+for (const dir of ['prompts', 'webui/public', 'starter-personas']) {
+  if (dir === 'starter-personas' && !existsSync(new URL('../src/starter-personas/', import.meta.url))) continue;
   cpSync(new URL(`../src/${dir}/`, import.meta.url), new URL(`../dist/${dir}/`, import.meta.url), { recursive: true });
 }
 

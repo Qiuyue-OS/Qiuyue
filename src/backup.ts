@@ -194,7 +194,7 @@ function validateSafeRelativePath(filePath: string, label: string): string[] {
   return segments;
 }
 
-function createCredentialGuard(credentialsFiles: string | readonly string[]): (candidate: string) => boolean {
+export function createCredentialGuard(credentialsFiles: string | readonly string[]): (candidate: string) => boolean {
   const inputs = typeof credentialsFiles === 'string' ? [credentialsFiles] : credentialsFiles;
   const protectedPaths = new Set<string>();
   const protectedFiles = new Set<string>();
