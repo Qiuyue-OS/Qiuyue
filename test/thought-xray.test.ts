@@ -310,14 +310,59 @@ test('a local upload reaches vision, folds, reopens through view_event_image and
   assert.doesNotMatch(traces, /base64|image\/png|local-upload/);
 });
 
-test('a lost action receipt stays unknown, without exposing transport errors or guessing silence', async () => {
-  const f = fixture({ execute: async () => { throw new Error('private-transport-error'); } });
+test('resolving an unrelated action during inspect_actions leaves the current thought silent', async t => {
+  const { brain, store, monitor, send, faux } = await localBrain(t);
+  const { action } = store.beginAction('old', 'unrelated_send', { text: 'previous attempt' }, []);
+  store.finishAction(action.id, 'unknown', { message: 'Missing receipt' });
+  send('What happened?');
+  brain.agent.subscribe(event => {
+    if (event.type === 'tool_execution_start' && event.toolName === 'inspect_actions') {
+      store.resolveUnknownAction({ actionId: action.id, status: 'success', reasonCode: 'confirmed_remote_effect', evidence: 'Remote receipt' });
+    }
+  });
+  faux.setResponses([answer(call('inspect_actions', {})), answer('')]);
+  await brain.run(store.claim(10)!);
+  assert.equal(store.actionById(action.id)?.status, 'success');
+  const snapshot = monitor.snapshot();
+  const settled = xray(snapshot.items).at(-1);
+  assert.equal(settled.outcome, 'silent');
+  assert.deepEqual(settled.actionKinds, ['inspect_actions']);
+  assert.equal(snapshot.status.lastRun?.actionCount, 0);
+  assert.equal(snapshot.items.find(item => item.id === action.id)?.runId, undefined);
+});
+
+test('a background action started while a tool awaits delivery does not change the thought outcome', async () => {
+  const entered = deferred(), delivered = deferred();
+  const f = fixture({ execute: async () => { entered.resolve(); await delivered.promise; return { message_id: 42 }; } });
+  const source = event(f.store);
+  f.faux.setResponses([answer(call('qq_main__send_group_msg', { group_id: 100, message: textMsg('Hello') })), answer('')]);
+  const work = f.brain.run(f.store.claim(10)!);
   try {
-    event(f.store);
-    f.faux.setResponses([answer(call('qq_main__send_group_msg', { group_id: 100, message: textMsg('outgoing') })), answer('')]);
-    await f.brain.run(f.store.claim(10)!);
+    await Promise.race([entered.promise, work]);
+    assert.equal(f.store.actions()[0]?.status, 'pending');
+    const { action } = f.store.beginAction('job', 'background_job', {}, [source.id], [source.id]);
+    f.store.finishAction(action.id, 'unknown', { message: 'Missing receipt' });
+    delivered.resolve();
+    await work;
+    const settled = f.store.logs().find(log => log.kind === 'thought_xray')!.data as { outcome: string; actionKinds: string[] };
+    assert.equal(settled.outcome, 'acted');
+    assert.deepEqual(settled.actionKinds, ['qq_main__send_group_msg']);
+  } finally { delivered.resolve(); await work.catch(() => {}); f.store.close(); }
+});
+
+test('a lost action receipt stays unknown, without exposing transport errors or guessing silence', async () => {
+  let attempts = 0;
+  const f = fixture({ execute: async () => { attempts++; throw new Error('private-transport-error'); } });
+  try {
+    // The second thought gets a reused receipt, with no new ledger notification.
+    for (const text of ['Hello', 'Did you send it?']) {
+      event(f.store, text);
+      f.faux.setResponses([answer(call('qq_main__send_group_msg', { group_id: 100, message: textMsg('outgoing') })), answer('')]);
+      await f.brain.run(f.store.claim(10)!);
+    }
+    assert.equal(attempts, 1);
     const trace = f.store.logs(50).filter(item => item.kind === 'thought_xray').map(item => item.data as { outcome?: string });
-    assert.equal(trace.find(item => item.outcome)?.outcome, 'unknown');
+    assert.deepEqual(trace.flatMap(item => item.outcome ? [item.outcome] : []), ['unknown', 'unknown']);
     assert.doesNotMatch(JSON.stringify(trace), /private-transport-error|outgoing/);
   } finally { f.store.close(); }
 });

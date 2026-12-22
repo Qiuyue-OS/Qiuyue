@@ -485,7 +485,8 @@ export class MemoryStore {
     // Also cover verbatim quotations without a record ID. For short phrases
     // require a quotation or exact match so a single letter cannot erase every audit.
     const texts = this.db.prepare(`SELECT text FROM events WHERE id IN (SELECT value FROM json_each(?))
-      UNION SELECT content FROM memories WHERE id IN (SELECT value FROM json_each(?))`).all(ids, ids);
+      UNION SELECT content FROM memories WHERE id IN (SELECT value FROM json_each(?))
+      UNION SELECT title FROM memories WHERE id IN (SELECT value FROM json_each(?))`).all(ids, ids, ids);
     const short: string[] = [];
     for (const row of texts) {
       const text = String(row.text).trim();

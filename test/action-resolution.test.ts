@@ -53,6 +53,31 @@ test('unknown list is stable, paginated and filterable, and inspection redacts n
   } finally { store.close(); }
 });
 
+test('unknown actions and resolution audits redact whole credential headers while preserving other lines', () => {
+  const store = new Store(':memory:');
+  try {
+    const text = [
+      'Request Cookie: session=private-a; csrftoken=private-b; extra=private-c',
+      'Set-Cookie: sid=private-d; Path=/; other=private-e',
+      'AUTHORIZATION: Bearer private-f, signature=private-g',
+      'Proxy-Authorization: Digest username="private-h", response="private-i"',
+      'token=private-j verified ticket 42',
+    ].join('\r\n');
+    const { id } = unknown(store, 'headers', [], [], { message: text });
+    const inspect = () => handleControl(store, { args: ['actions', 'show', id] });
+    const list = handleControl(store, { args: ['actions', 'unknown'] });
+    assert.doesNotMatch(JSON.stringify([list, inspect()]), /private-/);
+    assert.match(JSON.stringify(list), /verified ticket 42/);
+    store.resolveUnknownAction({ actionId: id, ...verified, evidence: text });
+    const audit = store.db.prepare('SELECT evidence FROM action_resolutions WHERE action_id=?').get(id)!;
+    assert.doesNotMatch(JSON.stringify([audit, store.actionById(id)?.result, inspect()]), /private-/);
+    assert.match(String(audit.evidence), /token=\[redacted\] verified ticket 42/);
+    // Older audits may have been written before full header redaction.
+    store.db.prepare('UPDATE action_resolutions SET evidence=? WHERE action_id=?').run(text, id);
+    assert.doesNotMatch(JSON.stringify(inspect()), /private-/);
+  } finally { store.close(); }
+});
+
 test('verified outcomes preserve receipts and identity, change deduplication only as confirmed, and survive trace pruning and restart', () => {
   const dir = mkdtempSync(join(tmpdir(), 'action-audit-'));
   const path = join(dir, 'life.sqlite');
@@ -161,6 +186,39 @@ test('forget clears evidence for sources, triggers, and references in private no
     }
     assert.deepEqual(store.inspectActionRedacted(cited.id)?.resolutions, [{ ...before, evidence: '[redacted]' }]);
     assert.equal(store.inspectActionRedacted(separate.id)?.resolutions[0]?.evidence, verified.evidence);
+  } finally { store.close(); }
+});
+
+test('forget redacts evidence citing only a memory title and keeps the unrelated action and audit metadata', () => {
+  const store = new Store(':memory:');
+  try {
+    const source = event(store, 'A different source');
+    const memory = store.writeMemory({ kind: 'experience', title: 'Private rehearsal schedule', content: 'A separate account of the event', importance: 5, sources: [source.id] }, false);
+    const { id } = unknown(store, 'unrelated');
+    const evidence = 'Operator verified ' + memory.title + ' in the log';
+    store.resolveUnknownAction({ actionId: id, ...verified, evidence });
+    const show = () => handleControl(store, { args: ['actions', 'show', id] }) as NonNullable<ReturnType<Store['inspectActionRedacted']>>;
+    const audit = () => store.db.prepare('SELECT * FROM action_resolutions WHERE action_id=?').get(id)!;
+    const before = show(), row = audit();
+    assert.equal(before.resolutions[0]?.evidence, evidence);
+    handleControl(store, { args: ['memory', 'forget', memory.id], yes: true });
+    assert.deepEqual(show(), { ...before, resolutions: [{ ...before.resolutions[0], evidence: '[redacted]' }] });
+    assert.deepEqual({ ...audit() }, { ...row, evidence: '[redacted]' });
+  } finally { store.close(); }
+});
+
+test('a short forgotten title must be quoted or match the whole evidence', () => {
+  const store = new Store(':memory:');
+  try {
+    const memory = store.writeMemory({ kind: 'note', title: 'log', content: 'A private note', importance: 4, sources: [event(store).id] }, false);
+    const ids = ['log', 'Ticket “log”', 'Remote log R-429'].map(evidence => {
+      const { id } = unknown(store, evidence);
+      store.resolveUnknownAction({ actionId: id, ...verified, evidence });
+      return id;
+    });
+    store.forget(memory.id);
+    assert.deepEqual(ids.map(id => store.inspectActionRedacted(id)!.resolutions[0]?.evidence),
+      ['[redacted]', '[redacted]', 'Remote log R-429']);
   } finally { store.close(); }
 });
 

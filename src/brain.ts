@@ -1,10 +1,10 @@
 import { credentialNames, environmentCredential, type CredentialReader } from './credentials.js';
-import { Agent, type AgentMessage, type BeforeToolCallResult, type StreamFn } from '@earendil-works/pi-agent-core';
+import { Agent, type AgentMessage, type AgentTool, type BeforeToolCallResult, type StreamFn } from '@earendil-works/pi-agent-core';
 import { createModelBackend, initialThinkingLevel, modelBudget, modelRoute, modelUse, requiresThoughtSignatures, shouldMergeConsecutiveUsers, withMedia, withToolLoader, type ModelOwner } from './model.js';
 import { createInitialSystemMessage, getCurrentTools, toToolDeclaration, type AssistantMessage, type Model } from '@earendil-works/pi-ai';
 import type { Config } from './config.js';
 import { systemInstructions } from './prompts.js';
-import type { Monitor } from './monitor.js';
+import { startsRunAction, toolExecution, type Monitor } from './monitor.js';
 import type { Action, EnvironmentEvent, Memory, Observation } from './domain.js';
 import { eventChat, ambientEvent, ownEvent } from './domain.js';
 import { Store, digest } from './store.js';
@@ -94,7 +94,9 @@ class ThoughtXray {
       if (notice.kind === 'trace' && notice.name === 'model_request_started'
         && (notice.data as ModelRequest).runId === this.runId) this.requestCount++;
       if (!this.running.size || this.forgotten) return;
-      if (notice.kind === 'action') this.actions.set(notice.action.id, notice.action.status);
+      if (notice.kind === 'action' && (this.actions.has(notice.action.id) || startsRunAction(notice.action, this.runId, this.running))) {
+        this.actions.set(notice.action.id, notice.action.status);
+      }
       if (notice.kind === 'trace' && notice.name === 'remembered') {
         const { id, where } = notice.data as { id?: string; where?: string };
         if (where === 'conversation' && id) this.written.add(id);
@@ -151,11 +153,12 @@ class ThoughtXray {
   }
 
   endTool(id: string, details: unknown) {
-    this.running.delete(id);
-    // A reused receipt may not cause a new ledger notification.
+    if (!this.running.delete(id)) return;
+    // A reused receipt may not cause a new ledger notification. Keep model
+    // tool-call IDs separate from the ledger IDs used to recognize later updates.
     const outcome = (details as { outcome?: unknown } | undefined)?.outcome;
     if (outcome === 'unknown' || outcome === 'pending' || outcome === 'failed' || outcome === 'success') {
-      this.actions.set(id, outcome);
+      this.actions.set(`tool:${id}`, outcome);
     }
   }
 
@@ -279,7 +282,7 @@ export class PiBrain implements Brain {
     const initialThinking = initialThinkingLevel(model, use.thinking.thinkingLevel ?? 'off');
     const mergeUsers = shouldMergeConsecutiveUsers(use.thinking, model);
     this.agent = new Agent({
-      initialState: { model, systemPrompt: this.instructions(), tools: tools.declared(), thinkingLevel: initialThinking },
+      initialState: { model, systemPrompt: this.instructions(), tools: this.declaredTools(), thinkingLevel: initialThinking },
       sessionId: this.sessionId,
       thinkingBudgets: use.thinking.thinkingBudgets,
       maxRetryDelayMs: use.thinking.maxRetryDelayMs ?? 60_000,
@@ -292,7 +295,7 @@ export class PiBrain implements Brain {
       getApiKey: () => credential(use.thinking.apiKeyEnv), toolExecution: 'sequential', steeringMode: 'all',
       convertToLlm: messages => toModelMessages(messages, { mergeUsers }),
       // What a thought has loaded is declared from its next turn on; Pi writes the change into the transcript.
-      prepareNextTurnWithContext: ({ context }) => ({ context: { ...context, tools: tools.declared() } }),
+      prepareNextTurnWithContext: ({ context }) => ({ context: { ...context, tools: this.declaredTools() } }),
       beforeToolCall: async ({ toolCall, args }) => {
         (isLookup(this.tools, toolCall.name) ? this.lookupCalls : this.otherCalls).add(toolCall.id);
         return (await this.skipStale(toolCall.name, args)) ?? this.skipRepeated(toolCall.id, toolCall.name, args);
@@ -482,12 +485,20 @@ export class PiBrain implements Brain {
     });
   }
 
+  private declaredTools(): AgentTool[] {
+    const tools = this.tools.declared();
+    if (this.owner !== 'main') return tools;
+    return tools.map(tool => ({
+      ...tool,
+      execute: (callId, ...args) => toolExecution.run({ runId: this.runId, callId }, () => tool.execute(callId, ...args)),
+    }));
+  }
   private resetContext() {
     this.compactor.cancelBackground();
     this.sessionId = crypto.randomUUID();
     this.agent.sessionId = this.sessionId;
     this.tools.loading.restore([]);
-    this.agent.reset(); this.agent.state.tools = this.tools.declared();
+    this.agent.reset(); this.agent.state.tools = this.declaredTools();
     this.agent.state.messages = [createInitialSystemMessage(this.instructions(), this.tools.declared().map(toToolDeclaration))!];
     this.meter.reset(); this.thought.sources.clear(); this.runtimeSnapshot = undefined;
   }
@@ -497,7 +508,7 @@ export class PiBrain implements Brain {
     const identity = contextIdentity(this.config, this.tools);
     const changed = identity !== this.identity;
     this.identity = identity;
-    this.agent.state.tools = this.tools.declared();
+    this.agent.state.tools = this.declaredTools();
     if (changed) { this.resetContext(); this.contextGeneration = -1; }
     return changed;
   }
@@ -518,7 +529,7 @@ export class PiBrain implements Brain {
     const flattenToolCalls = handoff && requiresThoughtSignatures(this.agent.state.model);
     const restoredMessages = handoff ? portableMessages(checkpoint.messages, { flattenToolCalls }) : checkpoint.messages;
     this.tools.loading.restore(getCurrentTools(toModelMessages(restoredMessages)).map(tool => tool.name));
-    this.agent.reset(); this.agent.state.tools = this.tools.declared();
+    this.agent.reset(); this.agent.state.tools = this.declaredTools();
     this.runtimeSnapshot = undefined;
     this.agent.state.messages = restoredMessages;
     for (const message of restoredMessages) {
@@ -560,7 +571,7 @@ export class PiBrain implements Brain {
         if (seeded.length) this.agent.state.messages = [...this.agent.state.messages, ...seeded];
       }
     }
-    this.agent.state.tools = this.tools.declared();
+    this.agent.state.tools = this.declaredTools();
     this.contextGeneration = generation;
   }
   private revert(checkpoint: ContextCheckpoint, generation: number) {

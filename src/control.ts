@@ -272,6 +272,11 @@ export async function serveControl(path: string, handler: (request: ControlReque
   return Object.assign(server, { closeClients() { for (const client of clients) client.destroy(); } });
 }
 
+/** Live status only. Liveness and readiness probes must never open an offline Store. */
+export function daemonStatus(socket: string) {
+  return callControl(socket, { args: ['status'] }) as Promise<ReturnType<Store['status']> & { pid?: number; ready?: boolean; configPath?: string }>;
+}
+
 /** Ask the daemon, or with none running, answer from the database under the daemon lease as the daemon would. */
 export async function requestControl(config: Config, request: ControlRequest, configPath?: string): Promise<unknown> {
   try { return await callControl(config.socket, request); }

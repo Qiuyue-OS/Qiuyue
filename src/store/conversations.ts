@@ -50,10 +50,12 @@ export function validateActionResolution(input: ActionResolutionInput) {
 // serialized payloads, authorization headers and configured values on inspection.
 const sensitiveField = /token|api[_-]?key|authorization|passw(?:or)?d|secret|cookie|credential|private[_-]?key|session[_-]?key|^(?:key|ticket|skey|pskey|bkn)$/i;
 function redactText(text: string, secrets: readonly string[]) {
+  // Header values can contain several credentials separated by spaces, commas or semicolons.
+  text = text.replace(/(\b(?:(?:set-)?cookie|(?:proxy-)?authorization)["']?[ \t]*[:=][ \t]*)[^\r\n]+/gi, '$1[redacted]');
   for (const value of secrets) if (value) text = text.replaceAll(value, '[redacted]');
   return text
     .replace(/\b(?:Bearer|Basic)\s+[^\s"',;]+/gi, '[redacted]')
-    .replace(/(\b(?:[\w-]*token|api[_-]?key|authorization|password|secret|cookie)["']?\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s,;&]+)/gi, '$1[redacted]')
+    .replace(/(\b(?:[\w-]*token|api[_-]?key|password|secret)["']?\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s,;&]+)/gi, '$1[redacted]')
     .replace(/(:\/\/)[^/\s@]+@/g, '$1[redacted]@');
 }
 function redactPayload(value: unknown, secrets: readonly string[], depth = 0): unknown {

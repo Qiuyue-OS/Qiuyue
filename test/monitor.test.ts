@@ -18,7 +18,7 @@ import { createTools } from './helpers.js';
 import { callControl, handleControl, serveControl } from '../src/control.js';
 import { followDisplay } from '../src/display-client.js';
 import { DisplayModel } from '../src/tui.js';
-import { config, deferred, event, textMsg } from './helpers.js';
+import { config, deferred, event, fixture, textMsg } from './helpers.js';
 
 export async function waitFor(predicate: () => boolean, message = 'condition', ms = 2500) {
   const deadline = Date.now() + ms;
@@ -267,6 +267,24 @@ test('forget from a run or resolution callback cannot publish stale observations
     assert.ok(reset > 0);
     assert.doesNotMatch(JSON.stringify([packets.slice(reset), monitor.snapshot()]), /private-\w+-marker/);
   } finally { monitor.close(); store.close(); }
+});
+
+test('forget in the first monitor suppresses a deleted thought trace for the second monitor', () => {
+  const { cfg, store } = fixture();
+  const first = new Monitor(cfg, store), second = new Monitor(cfg, store);
+  try {
+    const source = event(store);
+    const memory = store.writeMemory({ kind: 'experience', title: 'private-recall-marker', content: 'A memory', importance: 5, sources: [source.id] }, false);
+    first.subscribe(undefined, packet => {
+      if (packet.type === 'event' && packet.change.type === 'item' && packet.change.item.title === 'thought_xray') store.forget(memory.id);
+    });
+    const packets: DisplayPacket[] = [];
+    second.subscribe(second.snapshot().cursor, packet => packets.push(packet));
+    store.log('thought_xray', { stage: 'prepared', runId: 'test', recalled: [{ id: memory.id, title: memory.title }] });
+    assert.equal(store.memory(memory.id), undefined);
+    assert.ok(packets.some(packet => packet.type === 'snapshot' && packet.items.some(item => item.title === 'memory_forgotten')));
+    assert.doesNotMatch(JSON.stringify([packets, second.snapshot(), store.logs()]), /private-recall-marker|thought_xray/);
+  } finally { first.close(); second.close(); store.close(); }
 });
 
 test('staging overflow replaces missed changes with one current snapshot and resumes live delivery', () => {

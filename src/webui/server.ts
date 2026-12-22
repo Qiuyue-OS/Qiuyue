@@ -11,7 +11,8 @@ import { createConfigAppRegistry, loadConfig, residentDisplayName, webuiSettings
 import { modelReadiness, modelUse } from '../model.js';
 import { probeModel } from '../probe.js';
 import { builtinEvalCases, builtinReviewEvalCases, evalModel } from '../eval.js';
-import { actionPage, actionSecrets, callControl } from '../control.js';
+import { actionPage, actionSecrets, callControl, daemonStatus } from '../control.js';
+import { daemonLeaseHeld } from '../store.js';
 import { actionResolutionConflict, validateActionResolution } from '../store/conversations.js';
 import { canonicalLinkPair } from '../store/person-links.js';
 import { readSetting } from '../store/queries.js';
@@ -613,15 +614,22 @@ export class WebUi {
   private on(method: string, path: string, handler: Handler) {
     this.routes.push({ method, pattern: new RegExp(`^${path.replace(/:\w+/g, '([^/]+)')}$`), handler });
   }
+  private async probeDaemon() {
+    // A daemon can answer across container PID namespaces, including while
+    // starting up (ready=false). A local PID alone may belong to the WebUI.
+    const status = await daemonStatus(this.paths.socket).catch(() => null);
+    const lease = this.reader.daemon();
+    const running = Boolean(status) || (lease !== undefined && lease.pid !== process.pid
+      && alive(lease.pid) && daemonLeaseHeld(this.paths.database));
+    const pid = running ? status?.pid ?? lease?.pid : undefined;
+    const startedAt = pid === undefined ? undefined : lease?.startedAt ?? processStartedAt(pid);
+    return { status, running, pid, startedAt };
+  }
   private register() {
     this.on('GET', '/api/overview', async () => {
       const { raw, config, configHash, error } = this.current();
       const serviceBackend = this.resolveServiceBackend(raw);
-      const daemon = this.reader.daemon();
-      const running = daemon !== undefined && alive(daemon.pid);
-      const startedAt = running ? (daemon.startedAt ?? processStartedAt(daemon.pid)) : undefined;
-      let status: unknown = null;
-      if (running) { try { status = await callControl(this.paths.socket, { args: ['status'] }); } catch { /* the live view says why */ } }
+      const { status, running, pid, startedAt } = await this.probeDaemon();
       const activity = this.reader.activity();
       const counts = this.reader.counts();
       const context = config ? this.continuity(config) : null;
@@ -640,7 +648,7 @@ export class WebUi {
         identityName: this.identityName(config, raw),
         configPath: this.files.configPath,
         config: { valid: Boolean(config), hash: configHash, error },
-        daemon: { running, pid: running ? daemon.pid : undefined, startedAt, changed: changedSince(startedAt, { config: this.files.configPath, persona: personaFile, prompt: this.files.promptPath(raw), credentials: credentials.paths.file }) },
+        daemon: { running, pid, startedAt, changed: changedSince(startedAt, { config: this.files.configPath, persona: personaFile, prompt: this.files.promptPath(raw), credentials: credentials.paths.file }) },
         service: serviceBackend ? await serviceBackend.state() : null,
         desktop: this.desktopInfoPayload(),
         live: { connected: this.mirror.connected, message: this.mirror.message },
@@ -826,8 +834,7 @@ export class WebUi {
         ...(baseHash !== undefined ? { hash: baseHash } : {}),
       });
       this.inspected = undefined;
-      const daemon = this.reader.daemon();
-      const daemonRunning = daemon !== undefined && alive(daemon.pid);
+      const { running: daemonRunning } = await this.probeDaemon();
       let reload: AppReloadResult | null = null;
       let reloadError: string | null = null;
       if (daemonRunning) {
@@ -1030,8 +1037,7 @@ export class WebUi {
       try { running = await callControl(this.paths.socket, { args: ['apps', 'status'] }) as AppManagerStatus; }
       catch (err) { runtimeError = errorText(err); }
 
-      const daemon = this.reader.daemon();
-      const daemonRunning = Boolean(running) || (daemon !== undefined && alive(daemon.pid));
+      const daemonRunning = Boolean(running) || (await this.probeDaemon()).running;
       const baseDir = dirname(this.files.configPath);
       const appsDirectory = config?.appsDirectory ?? resolve(baseDir, typeof raw.appsDirectory === 'string' && raw.appsDirectory.trim() ? raw.appsDirectory : 'apps');
       const appsDataDirectory = config?.appsDataDirectory ?? resolve(baseDir, typeof raw.appsDataDirectory === 'string' && raw.appsDataDirectory.trim() ? raw.appsDataDirectory : 'data/apps');

@@ -1,10 +1,11 @@
 import { DatabaseSync } from 'node:sqlite';
-import { mkdirSync, statSync } from 'node:fs';
+import { mkdirSync, realpathSync, statSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import { validateSource, type ConversationType, type PlatformIdentity } from './identity.js';
 import { conversationPolicyMode, isHeartbeat, isIgnoredActor, type Action, type EnvironmentEvent, type LifeSettings, type Memory, type MemoryKind, type PoliciesConfig, type Pursuit, type RestWatch, type Wake } from './domain.js';
 import { DEFAULT_TIME_ZONE } from './record-format.js';
+import { setPrivateMode } from './platform-io.js';
 import { contextRecordId, persistableMessage, type ContextCheckpoint } from './context.js';
 import {
   actionFingerprint,
@@ -50,10 +51,43 @@ export {
   type StoreNotice,
 };
 
+const daemonBusy = 'This digital life already has a daemon. A second instance cannot start.';
+const leasePath = (file: string) => realpathSync(file) + '.lease.sqlite';
+const leaseBusy = (error: unknown) => (error as { errcode?: number }).errcode === 5; // SQLITE_BUSY
+
+// Keep the OS lock on a separate database so readers of the life database can
+// continue. Never unlink the lock file: all contenders must open the same inode.
+function lockDaemon(file: string) {
+  const path = leasePath(file);
+  const lock = new DatabaseSync(path);
+  try {
+    lock.exec('PRAGMA busy_timeout=0; PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE;');
+    setPrivateMode(path, 0o600);
+    return lock;
+  } catch (error) {
+    lock.close();
+    if (leaseBusy(error)) throw new Error(daemonBusy);
+    throw error;
+  }
+}
+
+/** Check a local PID during startup without creating a file or taking the daemon lease. */
+export function daemonLeaseHeld(file: string): boolean {
+  let probe: DatabaseSync | undefined;
+  try {
+    probe = new DatabaseSync(leasePath(file), { readOnly: true });
+    probe.exec('PRAGMA busy_timeout=0; SELECT 1 FROM sqlite_schema LIMIT 1;');
+    return false;
+  } catch (error) {
+    return leaseBusy(error);
+  } finally { probe?.close(); }
+}
+
 export class Store {
   readonly db: DatabaseSync;
   private readonly file: string;
   private readonly opened?: { dev: bigint; ino: bigint };
+  private releaseDaemon?: () => void;
   private listeners = new Set<(notice: StoreNotice) => void>();
   private notices: StoreNotice[] = [];
   private forgetEpoch = 0;
@@ -79,7 +113,7 @@ export class Store {
       log: (kind, data) => this.log(kind, data),
     });
   }
-  close() { this.db.close(); }
+  close() { try { this.releaseDaemon?.(); } finally { this.db.close(); } }
   isMessageForgotten(chat: string, id: string) { return isMessageForgotten(this.db, chat, id); }
   bindPlatformAccount(instance: string, identity: PlatformIdentity) {
     this.transaction(() => {
@@ -118,6 +152,10 @@ export class Store {
             const event = this.event(notice.event.id);
             if (!event) return;
             notice = { kind: 'environment', event };
+          } else if (notice.kind === 'trace') {
+            const row = this.db.prepare('SELECT id, at, kind, data FROM trace WHERE id=?').get(notice.id);
+            if (!row) return;
+            notice = { kind: 'trace', id: Number(row.id), at: Number(row.at), name: String(row.kind), data: parse(row.data) };
           }
           epoch = this.forgetEpoch;
         }
@@ -146,18 +184,27 @@ export class Store {
     } finally { unlock(); }
   }
   private claimLease(): () => void {
+    if (this.releaseDaemon) throw new Error(daemonBusy);
     const owner = crypto.randomUUID();
-    this.transaction(() => {
-      const row = this.db.prepare("SELECT value FROM settings WHERE key='daemon'").get();
-      if (row) {
-        const previous = parse<{ pid: number }>(row.value);
-        let alive = true;
-        try { process.kill(previous.pid, 0); } catch (error) { alive = (error as NodeJS.ErrnoException).code !== 'ESRCH'; }
-        if (alive) throw new Error(`This digital life already has a daemon (PID ${previous.pid}); a second instance cannot start.`);
-      }
-      this.setSetting('daemon', { pid: process.pid, owner, startedAt: Date.now() });
-    });
-    return () => { const row = this.db.prepare("SELECT value FROM settings WHERE key='daemon'").get(); if (row && parse<{ owner: string }>(row.value).owner === owner) this.db.prepare("DELETE FROM settings WHERE key='daemon'").run(); };
+    const lock = this.file === ':memory:' ? undefined : lockDaemon(this.file);
+    const release = () => {
+      if (this.releaseDaemon !== release) return;
+      this.releaseDaemon = undefined;
+      try {
+        this.db.prepare("DELETE FROM settings WHERE key='daemon' AND json_valid(value) AND json_extract(value,'$.owner')=?").run(owner);
+      } finally { lock?.close(); }
+    };
+    // Set the in-process guard before the transaction notifies subscribers.
+    this.releaseDaemon = release;
+    try {
+      // The PID is display metadata. It can be reused or belong to another namespace.
+      this.transaction(() => this.setSetting('daemon', { pid: process.pid, owner, startedAt: Date.now() }));
+      return release;
+    } catch (error) {
+      this.releaseDaemon = undefined;
+      lock?.close();
+      throw error;
+    }
   }
   setActivity(activity: string, sources: string[]) {
     this.transaction(() => {

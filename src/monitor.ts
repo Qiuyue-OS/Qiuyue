@@ -1,5 +1,6 @@
 import { credentialNames, environmentCredential, type CredentialReader } from './credentials.js';
 import { ui } from './ui-language.js';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import { stripVTControlCharacters } from 'node:util';
 import type { AgentEvent, AgentMessage } from '@earendil-works/pi-agent-core';
@@ -10,6 +11,14 @@ import { parseConversationRef } from './identity.js';
 import { describeMedia, isMedia } from './media.js';
 import { projectActionDisplay, projectEventDisplay, type DisplayMessage, type DisplayProjector, type MediaPreviewResolver } from './display-message.js';
 import { builtinDisplayProjectors } from './apps/index.js';
+
+// Store notices are shared with operator requests and background App jobs. Only
+// a new ledger entry made inside this tool call belongs to its thinking run.
+export const toolExecution = new AsyncLocalStorage<{ runId: string; callId: string }>();
+export function startsRunAction(action: Action, runId: string | undefined, running: { has(id: string): boolean }) {
+  const tool = toolExecution.getStore();
+  return action.status === 'pending' && tool !== undefined && tool.runId === runId && running.has(tool.callId);
+}
 
 export type EmbodimentPhase = 'idle' | 'thinking' | 'acting' | 'resting' | 'paused' | 'reviewing';
 
@@ -382,7 +391,8 @@ export class Monitor {
     return name;
   }
   private action(action: Action, live = true) {
-    const runId = this.items.get(action.id)?.runId ?? (this.runningTools.size ? this.runId : undefined);
+    const current = this.runActions.has(action.id) || startsRunAction(action, this.runId, this.runningTools);
+    const runId = this.items.get(action.id)?.runId ?? (current ? this.runId : undefined);
     if (runId && runId === this.runId) this.runActions.set(action.id, action.status);
     const projected = projectActionDisplay(action, this.allProjectors(), this.previewUrl);
     this.put({ id: action.id, at: action.createdAt, type: 'action', title: ui(`Action · ${action.kind}`, `行动 · ${action.kind}`), state: action.status,
