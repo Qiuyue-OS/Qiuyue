@@ -98,6 +98,7 @@ export interface RecallRerankConfig {
   disableThinking: boolean;
   /** Override the thinking-disable field (`enable_thinking: false` vs `thinking: { type: "disabled" }`). */
   thinkingFormat?: RerankThinkingFormat;
+  allowed_openai_params?: string[];
   generateDescriptions: boolean;
 }
 
@@ -732,6 +733,10 @@ export function loadConfig(path: string): Config {
   }
   if (rerank.thinkingFormat !== undefined && rerank.thinkingFormat !== 'enable_thinking' && rerank.thinkingFormat !== 'thinking') {
     throw new Error('embedding.rerank.thinkingFormat must be "enable_thinking" or "thinking".');
+  }
+  const allowedParams = rerank.allowed_openai_params;
+  if (allowedParams !== undefined && (!Array.isArray(allowedParams) || allowedParams.some(name => typeof name !== 'string' || !name || /\s/.test(name)))) {
+    throw new Error('embedding.rerank.allowed_openai_params must be an array of non-empty parameter names without whitespace.');
   }
   if (typeof rerank.apiKeyEnv !== 'string' || !CREDENTIAL_ENV_PATTERN.test(rerank.apiKeyEnv)) {
     throw new Error('Credential settings must be environment variable names.');

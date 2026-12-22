@@ -204,7 +204,7 @@ test('all chat rerankers share the selection prompt while keeping endpoint think
     candidates: [{ memory, people: [], snippet: memory.content, source: 'lexical' }],
   };
   const config = rerankConfig({ baseUrl: 'https://api.deepseek.com/v1/', model: 'deepseek-flash' }).embedding.rerank!;
-  const seen: { messages: { content: string }[]; thinking?: unknown; enable_thinking?: boolean }[] = [];
+  const seen: { messages: { content: string }[]; thinking?: unknown; enable_thinking?: boolean; allowed_openai_params?: string[] }[] = [];
   const send: typeof fetch = async (_url, init) => {
     seen.push(JSON.parse(String(init?.body)));
     return Response.json({ choices: [{ message: { content: '["a1b2c3d4"]' } }] });
@@ -218,6 +218,7 @@ test('all chat rerankers share the selection prompt while keeping endpoint think
   for (const body of seen) {
     assert.deepEqual(body.thinking, { type: 'disabled' });
     assert.equal('enable_thinking' in body, false);
+    assert.equal('allowed_openai_params' in body, false);
   }
 
   await new ChatRerankClient({ ...config, disableThinking: false, model: 'deepseek-v4-flash' }, send).select(req);
@@ -234,15 +235,20 @@ test('all chat rerankers share the selection prompt while keeping endpoint think
   assert.equal('thinking' in seen[3]!, false);
 
   // Explicit thinkingFormat overrides the host default in both directions, for both select and describe.
-  const customGateway = new ChatRerankClient({ ...config, baseUrl: 'https://gateway.example/v1', model: 'fast-model', thinkingFormat: 'thinking' }, send);
+  const customGateway = new ChatRerankClient({
+    ...config, baseUrl: 'https://gateway.example/v1', model: 'fast-model',
+    thinkingFormat: 'thinking', allowed_openai_params: ['thinking', 'temperature'],
+  }, send);
   await customGateway.select(req);
   await customGateway.describe([{ ...memory, people: [] }]);
   for (const body of seen.slice(5, 7)) {
     assert.deepEqual(body.thinking, { type: 'disabled' });
+    assert.deepEqual(body.allowed_openai_params, ['thinking', 'temperature']);
     assert.equal('enable_thinking' in body, false);
   }
-  await new ChatRerankClient({ ...config, thinkingFormat: 'enable_thinking' }, send).select(req);
+  await new ChatRerankClient({ ...config, thinkingFormat: 'enable_thinking', allowed_openai_params: [] }, send).select(req);
   assert.equal(seen[7]!.enable_thinking, false);
+  assert.equal('allowed_openai_params' in seen[7]!, false);
   assert.equal('thinking' in seen[7]!, false);
   await new ChatRerankClient({ ...config, baseUrl: 'https://gateway.example/v1', thinkingFormat: 'thinking', disableThinking: false }, send).select(req);
   assert.equal('thinking' in seen[8]!, false);

@@ -446,6 +446,12 @@ test('embedding is off by default and, when on, needs an endpoint, a model, and 
     assert.equal(load({ ...on, rerank: { ...rerankOn, thinkingFormat: 'thinking' } }).embedding.rerank?.thinkingFormat, 'thinking');
     assert.equal(load({ ...on, rerank: { ...rerankOn, thinkingFormat: 'enable_thinking' } }).embedding.rerank?.thinkingFormat, 'enable_thinking');
     for (const thinkingFormat of ['deepseek', 'auto', '', null, true]) assert.throws(() => load({ ...on, rerank: { ...rerankOn, thinkingFormat } }), /embedding\.rerank\.thinkingFormat/);
+    const withParams = (allowed_openai_params: unknown) => load({ ...on, rerank: { ...rerankOn, allowed_openai_params } });
+    assert.deepEqual(withParams(['thinking', 'temperature']).embedding.rerank?.allowed_openai_params, ['thinking', 'temperature']);
+    assert.deepEqual(withParams([]).embedding.rerank?.allowed_openai_params, []);
+    for (const invalid of ['thinking', null, {}, [true], ['thinking', ''], [' '], [' thinking']]) {
+      assert.throws(() => withParams(invalid), /embedding\.rerank\.allowed_openai_params/);
+    }
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 

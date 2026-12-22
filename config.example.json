@@ -84,6 +84,7 @@
       "timeoutMs": 2000,
       "candidates": 18,
       "disableThinking": true,
+      "allowed_openai_params": [],
       "generateDescriptions": true
     }
   },

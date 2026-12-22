@@ -216,6 +216,7 @@ export class ChatRerankClient implements RecallReranker {
       max_tokens: maxTokens,
       temperature: 0,
     };
+    if (this.config.allowed_openai_params?.length) body.allowed_openai_params = this.config.allowed_openai_params;
     if (this.config.disableThinking) {
       // Some endpoints expect thinking: { type: "disabled" } rather than enable_thinking: false.
       if (this.thinkingFormat === 'thinking') body.thinking = { type: 'disabled' };
