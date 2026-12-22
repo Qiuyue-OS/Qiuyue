@@ -426,6 +426,81 @@ test('independent RSS pages and shares stay free of feed metadata after forgetti
   assert.doesNotMatch(JSON.stringify(cached), feedOnly);
 });
 
+for (const refresh of ['summary after eviction', 'full feed text']) {
+  test(`RSS rediscovery with ${refresh} preserves the independent page, bookmark and share`, async t => {
+    fastClock(t);
+    const url = origin + '/story';
+    let feed = rss('<item><title>Preview</title><link>/story</link><description>Short</description></item>');
+    let pageRequests = 0;
+    const h = await harness(t, async input => {
+      if (input === blog.url) return response(input, feed);
+      if (input === url) {
+        pageRequests++;
+        return response(input, `<title>Web headline</title><article>${'A'.repeat(9000)}Last page</article>`, 'text/html');
+      }
+      return response(input, 'B'.repeat(6_000_000), 'text/plain');
+    }, { maxArticleBytes: 6_000_000 }, true);
+    const forget = (sourceId: string) => {
+      h.store.forget(sourceId);
+      h.thought.generation = h.store.settings().generation;
+      h.thought.sources.clear();
+    };
+    const discovery = await h.run('browse');
+    const { id } = discovery.result.items[0];
+    const page = await h.run('read', { id });
+    assert.equal(page.result.nextOffset, 9000);
+    await h.run('keep', { id, saved: true, note: 'Read the ending' });
+    forget(discovery.sourceId);
+
+    if (refresh === 'summary after eviction') {
+      // These newer pages fill the entire 12M character cache. Free them before rediscovery.
+      const a = await h.run('read', { url: origin + '/large-a' });
+      const b = await h.run('read', { url: origin + '/large-b' });
+      forget(a.sourceId);
+      forget(b.sourceId);
+    }
+    const field = refresh === 'full feed text' ? 'content:encoded' : 'description';
+    feed = rss(`<item><title>FEEDONLY2 title</title><link>/story</link><${field}>FEEDONLY2 text</${field}></item>`);
+    const rediscovery = await h.run('browse');
+    assert.equal(rediscovery.result.items[0].id, id);
+    assert.equal(rediscovery.result.items[0].title, 'FEEDONLY2 title');
+    const checkBookmark = async () => {
+      const history = await h.run('history', { savedOnly: true });
+      const view = h.host.manage('rss_main', 'view', { savedOnly: true }, true) as any;
+      assert.doesNotMatch(JSON.stringify([history, view]), /FEEDONLY2/);
+      const [saved] = history.items;
+      assert.equal(saved.id, id);
+      assert.equal(saved.title, 'Web headline');
+      assert.equal(saved.contentSource, 'page');
+      assert.equal(saved.sourceId, page.sourceId);
+      assert.equal(saved.discoveryId, undefined);
+      assert.equal(saved.offset, 9000);
+      assert.equal(saved.saved, true);
+      assert.equal(saved.note, 'Read the ending');
+      assert.equal(view.items[0].title, 'Web headline');
+      assert.match(view.items[0].meta, /Saved.*Read the ending/);
+      assert.ok(h.store.event(page.sourceId));
+    };
+    await checkBookmark();
+    h.thought.sources.clear();
+    const sent = await h.run('share', { id, conversation: 'local:default:private:main' });
+    assert.deepEqual(h.store.actionById(sent.actionId)?.sources, [page.sourceId]);
+    const chat = h.host.manage('local_main', 'view', { roomId: 'main' }, true) as any;
+    assert.equal(chat.items[0].title, 'Web headline\n' + url);
+    forget(rediscovery.sourceId);
+    assert.equal((await h.manager.reload('rss_main')).status, 'done');
+    await checkBookmark();
+    assert.ok(h.store.event(sent.sourceId));
+    const resumed = await h.run('read', { id });
+    assert.equal(resumed.result.offset, 9000);
+    assert.equal(resumed.result.text, 'Last page');
+    assert.equal(pageRequests, refresh === 'summary after eviction' ? 2 : 1);
+    forget(page.sourceId);
+    assert.equal(h.store.event(resumed.sourceId), undefined);
+    assert.equal((await h.run('history', { savedOnly: true })).total, 0);
+  });
+}
+
 test('RSS does not reuse an evicted page excerpt as a feed summary when the page goes offline', async t => {
   fastClock(t);
   let offline = false;

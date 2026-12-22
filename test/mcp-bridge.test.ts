@@ -11,6 +11,7 @@ import { build as esbuild } from 'esbuild';
 import {
   ActionNotDispatchedError,
   isActionNotDispatched,
+  isNativeApiError,
 } from '../src/app-sdk.js';
 import {
   loadAppCatalogFromDir,
@@ -1591,8 +1592,114 @@ rl.on('line', line => {
 });
 
 // ============================================================================
-// 8. Recursive secret scrubbing on nested JSON-RPC error.data
+// 8. Credential scrubbing in JSON-RPC error messages and nested error.data
 // ============================================================================
+
+test('stdio JSON-RPC errors redact upstream credentials before truncation in pending receipts and thrown errors', async t => {
+  const rawHeaders = ['Cookie', 'sid=private-one; csrf=private-two', 'X-Trace', 'ok'];
+  const fixtures = {
+    prefixed: { message: 'Upstream HTTP error: ' + JSON.stringify({ rawHeaders }) },
+    long: { message: JSON.stringify({
+      rawHeaders,
+      headers: [
+        { name: 'Authorization', value: 'Digest username="private-user", response="private-response"' },
+        // The header name can fall beyond the message limit.
+        { value: 'private-reversed', comment: 'x'.repeat(450), key: 'Proxy-Authorization' },
+      ],
+      body: 'x'.repeat(500),
+    }) },
+    nested: {
+      message: 'X-Trace: ok',
+      data: { upstream: {
+        rawHeaders,
+        tuples: [['Set-Cookie', 'a=private-a; b=private-b'], ['X-Auth-Token', { text: 'private-token' }], ['X-Trace', 'ok']],
+        headers: [{ value: 'private-key', key: 'X-API-Key' }, { name: 'Proxy-Authenticate', value: 'private-auth' },
+          { name: 'X-Trace', value: 'ok' }],
+        fields: { cookie: 'private-cookie', authorization: 'private-auth', password: 'private-password', secret: 'private-secret' },
+        diagnostic: 'response: ' + JSON.stringify({
+          rawHeaders, headers: [{ value: 'private-delayed', comment: 'x'.repeat(2100), name: 'Authorization' }],
+        }),
+      } },
+    },
+    incomplete: { message: 'upstream: {"rawHeaders":["Cookie","sid=private-sid","X-Trace","ok"],' +
+      '"headers":[{"value":"private-har","name":"Set-Cookie"},{"key":"Authorization","value":"private-unfinished' },
+    clipped: { message: '{"headers":[{"name":"X-Trace","value":"ok"},{"name":"Cookie","value":"private-cookie"}],' +
+      '"rawHeaders":["X-Access-Token",["private-key"]],"Set-Cookie":["private-one","private-two"],"body":"truncated' },
+    fragment: { message: '"Cookie","sid=[{}]private-id; csrf=private-csrf","X-Trace","ok"' },
+    quoted: { message: JSON.stringify(JSON.stringify({ rawHeaders })) },
+    quotedPair: { message: 'Debug: ' + JSON.stringify('"Cookie","private-quoted","X-Trace","ok"') },
+    bracketed: { message: 'Bearer {"id":"private-id"}\nCookie: sid=["private-session"]\nX-Trace: ok' },
+    unnamed: { message: '{"rawHeaders":["X-Trace","ok"],"headers":[{"value":"private-unknown","name":"Co' },
+    wrapped: { message: 'token=Bearer private-token\r\nCookie: a=private-a;\r\n\tb=private-b\r\n  X-Trace: ok' },
+    lines: { message: [
+      'Cookie: a=private-a; b=private-b', 'WWW-Authenticate: Digest realm="private-realm", nonce="private-nonce"',
+      'API-Key=private-key', 'X-Access-Token: private-token', 'X-Session-Token: private-session', '"token"="private-extra"',
+      'Bearer private-bearer', 'Basic private-basic', 'Digest username="private-name", response="private-proof"',
+      'https://private-user:private-pass@example.org/?api_key=private-api&token=private-query',
+      'password="private words private-pass" secret=private-extra', 'X-Trace: ok',
+    ].join('\r\n') },
+  };
+  const dir = makeTempDir(t);
+  const appsDirectory = join(dir, 'apps');
+  await installMcpBridgeBundle(appsDirectory);
+  const script = join(dir, 'errors.mjs');
+  writeFileSync(script, `
+    import { createInterface } from 'node:readline';
+    const fixtures = ${JSON.stringify(fixtures)};
+    for await (const line of createInterface({ input: process.stdin })) {
+      const { method, id, params } = JSON.parse(line);
+      if (id === undefined) continue;
+      const response = method === 'initialize'
+        ? { result: { protocolVersion: '2025-03-26', capabilities: {} } }
+        : { error: { code: -32603, ...fixtures[params.arguments.fixture] } };
+      console.log(JSON.stringify({ jsonrpc: '2.0', id, ...response }));
+    }
+  `);
+  const cfg = makeAppTestConfig({
+    appsDirectory, appsDataDirectory: join(dir, 'data'),
+    apps: { mcp_errors: { app: 'mcp-bridge', enabled: true, settings: {
+      transport: 'stdio', command: process.execPath, args: [script], readOnlyTools: ['lookup'],
+    } } },
+  });
+  const host = new AppHost();
+  const store = new Store(':memory:');
+  const mgr = new AppManager({ config: cfg, registry: new AppRegistry({ appsDirectory }), host, store });
+  t.after(async () => { await mgr.stop(); store.close(); });
+  await mgr.start();
+  const thought = makeThought(store);
+  const tools = createTools(cfg as any, store, () => thought, undefined, asToolsHost(host));
+  const tool = tools.current().find(item => item.name === 'mcp_errors__call_tool')!;
+  for (const fixture of Object.keys(fixtures)) {
+    const result = jsonOf(await tool.execute('write-' + fixture, { name: 'write', arguments: { fixture } }));
+    const receipt = store.actionById(result.actionId)!;
+    assert.equal(result.outcome, 'unknown');
+    assert.equal(receipt.status, 'unknown');
+    assert.deepEqual(receipt.result, result.error);
+    assert.equal(result.error.code, -32603);
+    assert.doesNotMatch(JSON.stringify(receipt), /private-/);
+    assert.match(result.error.message, /X-Trace.*\bok\b/);
+    if (fixture === 'long') {
+      assert.equal(result.error.message.length, 401);
+      assert.ok(result.error.message.endsWith('…'));
+    }
+    if (fixture === 'nested') {
+      const { upstream } = result.error.data;
+      assert.deepEqual(upstream.rawHeaders.slice(2), ['X-Trace', 'ok']);
+      assert.deepEqual(upstream.tuples.at(-1), ['X-Trace', 'ok']);
+      assert.deepEqual(upstream.headers.at(-1), { name: 'X-Trace', value: 'ok' });
+      assert.match(upstream.diagnostic, /X-Trace.*\bok\b/);
+    }
+    await assert.rejects(tool.execute('read-' + fixture, { name: 'lookup', arguments: { fixture } }), error => {
+      assert.ok(isNativeApiError(error));
+      assert.equal(error.definitelyFailed(), false);
+      assert.deepEqual(error.response, receipt.result);
+      assert.doesNotMatch(error.message, /private-/);
+      assert.match(error.message, /X-Trace.*\bok\b/);
+      return true;
+    });
+  }
+  assert.doesNotMatch(JSON.stringify(host.manage('mcp_errors', 'view', {})), /private-/);
+});
 
 test('JSON-RPC error.data recursively scrubs Bearer credentials from nested objects, arrays, and keys', async t => {
   const secretToken = 'mcp-nested-secret-xyz-424242';
@@ -3198,7 +3305,11 @@ test('MCP preserves 5,000-char structuredContent losslessly, scrubs JSON-escaped
         res.end(JSON.stringify({
           jsonrpc: '2.0',
           id: body.id,
-          error: { code: -32603, message: JSON.stringify({ synthetic: quotedSecret }) },
+          error: {
+            code: -32603,
+            message: JSON.stringify({ synthetic: quotedSecret, rawHeaders: ['Cookie', 'sid=private-http', 'X-Trace', 'ok'] }),
+            data: { headers: [{ name: 'Authorization', value: 'private-http-auth' }] },
+          },
         }));
         return;
       }
@@ -3337,6 +3448,8 @@ test('MCP preserves 5,000-char structuredContent losslessly, scrubs JSON-escaped
   assert.equal(nested500.outcome, 'unknown');
   const nestedMsg = String(nested500.error?.message ?? '');
   assertNoSecret('nested500.error.message', nestedMsg);
+  assert.doesNotMatch(nestedMsg, /private-http/);
+  assert.match(nestedMsg, /X-Trace.*ok/);
   const stored500 = store.actionById(nested500.actionId)?.result as any;
   assertNoSecret('stored500.message', String(stored500?.message ?? ''));
   const viewAfter500 = host.manage('mcp_r4', 'view', {}) as any;

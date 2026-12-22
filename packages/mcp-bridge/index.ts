@@ -188,6 +188,109 @@ function scrubSecret(message: string, secret: string | undefined, maxChars = 400
   return clean.length > maxChars ? `${clean.slice(0, maxChars)}…` : clean;
 }
 
+// Upstream diagnostics may contain credentials unrelated to this bridge's configured secret.
+// Keep these rules out of successful tool results and input schemas.
+const headerName = '(?:set-)?cookie|(?:proxy-)?authorization|(?:www|proxy)-authenticate|(?:x-)?api-key|x-(?:auth|access|session)-token';
+const credentialName = 'api[_-]?key|(?:(?:access|refresh|auth|session)[_-]?)?token|password|secret';
+const sensitiveName = new RegExp(`^(?:${headerName}|${credentialName})$`, 'i');
+const authScheme = String.raw`(?:Bearer|Basic|Digest)[ \t]+`;
+// Include folded continuations but keep a following, possibly indented header.
+const headerValue = String.raw`[^\r\n]*(?:\r?\n[ \t](?![ \t]*[\w-]+[ \t]*:)[^\r\n]*)*`;
+const quotedString = String.raw`"(?:[^"\\]|\\[\s\S])*(?:"|\\?$)`;
+const credentialValue = String.raw`(?:${authScheme}${headerValue}|${quotedString}|'(?:[^'\\\r\n]|\\.)*'?|[\[{][^\r\n]*|[^\s,;&]+)`;
+// Match in source order so that braces and quotes within a credential are
+// consumed with it, and headers inside a JSON fragment are handled structurally.
+const diagnosticTokens = [
+  String.raw`(?<header>\b(?:(?:${headerName})["']?[ \t]*[:=][ \t]*(?:${authScheme})?|${authScheme}))${headerValue}`,
+  String.raw`(?<credential>\b(?:${credentialName})["']?[ \t]*[:=][ \t]*)${credentialValue}`,
+  String.raw`(?<userinfo>:\/\/)[^/\s@]+@`,
+  // Bare pairs can arrive without an enclosing array. Exclude a following HAR property ("Cookie","value":...).
+  String.raw`(?<pair>"(?:${headerName}|${credentialName})"\s*[:,=]\s*|"val(?:ue)?"\s*:\s*)${quotedString}(?!\s*:)`,
+  String.raw`(?<encoded>(?="\s*(?:[\[{]|\\"))${quotedString})`,
+  String.raw`(?<json>[\[{])\s*["\[{]`,
+].join('|');
+
+// If the server clipped a JSON fragment, parse only through its last complete
+// member. Never emit part of a string whose key or HAR name may be missing.
+function diagnosticFragment(text: string, start: number) {
+  const closers: string[] = [];
+  let quoted = false, readingKey = false, end = start;
+  for (let i = start; i < text.length; i++) {
+    const char = text[i];
+    if (quoted) {
+      if (char === '\\') i++;
+      else if (char === '"') {
+        quoted = false;
+        if (!readingKey) end = i + 1;
+      }
+    } else if (char === '"') quoted = true;
+    else if (char === ':') readingKey = false;
+    else if (char === ',') {
+      readingKey = closers.at(-1) === '}';
+      end = i;
+    } else if (char === '[' || char === '{') {
+      if (closers.length >= 32) return;
+      readingKey = char === '{';
+      closers.push(readingKey ? '}' : ']');
+      end = i + 1;
+    } else if (char === ']' || char === '}') {
+      if (closers.pop() !== char) return;
+      end = i + 1;
+      if (!closers.length) return { json: text.slice(start, end), end, clipped: false };
+    }
+  }
+  return { json: text.slice(start, end) + closers.reverse().join(''), end: text.length, clipped: true };
+}
+
+function redactDiagnosticText(text: string, depth = 0): string {
+  const tokens = new RegExp(diagnosticTokens, 'gi');
+  let cursor = 0, result = '';
+  let match: RegExpExecArray | null;
+  while ((match = tokens.exec(text))) {
+    result += text.slice(cursor, match.index);
+    const { header, credential, userinfo, pair, encoded } = match.groups!;
+    if (header || credential) result += (header || credential) + '<REDACTED>';
+    else if (userinfo) result += '://<REDACTED>@';
+    else if (pair) result += pair + '"<REDACTED>"';
+    else {
+      const fragment = encoded
+        ? { json: encoded, end: tokens.lastIndex, clipped: false }
+        : diagnosticFragment(text, match.index);
+      if (!fragment) return result + '<TRUNCATED>';
+      let value: unknown;
+      try { value = JSON.parse(fragment.json); }
+      catch { return result + '<TRUNCATED>'; }
+      const clean = redactDiagnosticValue(value, depth + 1, fragment.clipped);
+      result += JSON.stringify(clean) + (fragment.clipped ? '…' : '');
+      tokens.lastIndex = fragment.end;
+    }
+    cursor = tokens.lastIndex;
+  }
+  return result + text.slice(cursor);
+}
+
+function isSensitiveName(value: unknown): boolean {
+  return typeof value === 'string' && sensitiveName.test(value.trim());
+}
+
+function redactDiagnosticValue(value: unknown, depth = 0, clipped = false): unknown {
+  if (depth > 8) return '<TRUNCATED>';
+  if (typeof value === 'string') return redactDiagnosticText(value, depth);
+  if (Array.isArray(value)) {
+    // Fetch tuples and flat Node rawHeaders both put the value immediately after its name.
+    return value.map((item, i) => isSensitiveName(value[i - 1]) ? '<REDACTED>' : redactDiagnosticValue(item, depth + 1, clipped));
+  }
+  if (!isPlainObject(value)) return value;
+  // In a clipped HAR object the identifying name may come after the value.
+  const entries = Object.entries(value);
+  const names = entries.filter(([key]) => /^(?:name|key)$/i.test(key));
+  const sensitive = names.some(([, name]) => isSensitiveName(name)) || (clipped && !names.length);
+  return Object.fromEntries(entries.map(([key, item]) => {
+    const hide = isSensitiveName(key) || (sensitive && /^(?:value|val)$/i.test(key));
+    return [redactDiagnosticText(key, depth), hide ? '<REDACTED>' : redactDiagnosticValue(item, depth + 1, clipped)];
+  }));
+}
+
 function containsSecret(value: string, secret: string | undefined): boolean {
   return secretNeedles(secret).some(needle => value.includes(needle));
 }
@@ -621,11 +724,11 @@ function unwrapJsonRpcResponse(response: JsonRpcResponse, expectedId: number, se
     const code = errObj.code as number;
     const message = errObj.message as string;
     const rawMsg = message.trim() ? message : `JSON-RPC error ${code}`;
-    const cleanMsg = scrubSecret(rawMsg, secret);
+    const cleanMsg = scrubSecret(redactDiagnosticText(rawMsg), secret);
     const outcome: 'failed' | 'unknown' = DEFINITE_JSONRPC_FAILURE_CODES.has(code) ? 'failed' : 'unknown';
     const detail: Record<string, unknown> = { code, message: cleanMsg };
     if (errObj.data !== undefined) {
-      detail.data = scrubSecretValue(errObj.data, secret);
+      detail.data = scrubSecretValue(redactDiagnosticValue(errObj.data), secret);
     }
     throw new NativeApiError(detail, `MCP JSON-RPC error (${code}): ${cleanMsg}`, outcome);
   }
@@ -1116,11 +1219,12 @@ class McpHttpTransport implements McpRpcTransport {
         cleanError = 'response body could not be read completely';
       } else if (hasParsedError) {
         // Scrub parsed JSON recursively so double-escaped secrets inside nested JSON error messages (e.g. HTTP 500) cannot survive.
-        cleanError = scrubSecret(JSON.stringify(scrubSecretValueLossless(parsedError, secret)) ?? '', secret, 300);
+        const diagnostic = redactDiagnosticValue(parsedError);
+        cleanError = scrubSecret(JSON.stringify(scrubSecretValueLossless(diagnostic, secret)) ?? '', secret, 300);
       } else if (malformedJsonError && secretNeedles(secret).length > 0) {
         cleanError = 'malformed JSON error body';
       } else {
-        cleanError = scrubSecret(trimmedError, secret, 300);
+        cleanError = scrubSecret(redactDiagnosticText(trimmedError), secret, 300);
       }
       const hint = (response.status === 401 || response.status === 403) && this.credentialEnv
         ? ` (check credential ${this.credentialEnv})`

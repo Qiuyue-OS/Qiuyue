@@ -487,9 +487,8 @@ export function setup(ctx: AppContext) {
       const existing = new Map(entries().map(item => [item.article.id, item]));
       for (const item of latest) {
         const old = existing.get(item.article.id);
-        // A new preview for the same URL cannot replace metadata or text from the page.
-        if (old?.contentSource === 'page' && old.body && item.contentSource === 'summary'
-            && old.article.url === item.article.url) {
+        // A live page read stays independent of later feed content, even after body eviction.
+        if (old?.contentSource === 'page' && old.sourceId && old.article.url === item.article.url) {
           existing.set(item.article.id, { ...old, discoveredAt: item.discoveredAt, discoveryId: undefined });
           continue;
         }
