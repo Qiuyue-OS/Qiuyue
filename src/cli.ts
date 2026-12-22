@@ -575,7 +575,8 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2), de
     if (errors.length) throw new AggregateError(errors, errors.map(errorText).join('; '));
   };
   try {
-    brain = new PiBrain(config, store, createTools(config, store, () => brain!.thought, recall, host, liveSecrets), undefined, monitor, recall, credentials.get, 'main', undefined, liveSecrets);
+    const mainTools = createTools(config, store, () => brain!.thought, recall, host, liveSecrets);
+    brain = new PiBrain(config, store, mainTools, undefined, monitor, recall, credentials.get, 'main', undefined, liveSecrets);
     // Review runs beside the thoughts with tools of its own; the live view follows the thoughts, and review shows there through its trace (ADR-0012).
     reviewer = new PiBrain(config, store, forReview(createTools(config, store, () => reviewer!.thought, recall, host, liveSecrets)), undefined, undefined, recall, credentials.get, 'review', undefined, liveSecrets);
     runtime = new LifeRuntime(config, store, brain, reviewer);
@@ -587,6 +588,7 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2), de
         return changed;
       },
       () => brain!.activityPrompts(),
+      mainTools.deferred,
     );
     let stopping = false;
     let daemonReady = false;

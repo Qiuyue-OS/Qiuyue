@@ -8,7 +8,7 @@ import { dirname, extname, join, resolve, sep } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { createConfigAppRegistry, loadConfig, residentDisplayName, webuiSettings, type Config } from '../config.js';
-import { modelReadiness, modelUse } from '../model.js';
+import { modelBudget, modelReadiness, modelUse, resolveModel } from '../model.js';
 import { probeModel } from '../probe.js';
 import { builtinEvalCases, builtinReviewEvalCases, evalModel } from '../eval.js';
 import { actionPage, callControl, daemonStatus } from '../control.js';
@@ -36,7 +36,8 @@ import {
 import type { AppRegistryEntry } from '../app-registry.js';
 import { BUILTIN_APP_IDS } from '../apps/index.js';
 import { defaultWebSearchTokenEnv } from '../apps/web-search/index.js';
-import { systemInstructions } from '../prompts.js';
+import type { DeferredTool } from '../prompts.js';
+import { itemizeSystemPrompt, maskInlineData } from '../prompt-itemization.js';
 import {
   DEFAULT_LOCAL_CHAT_APP_ID,
   ensureLocalChatSetup,
@@ -80,6 +81,13 @@ const loginAssets = new Set(['/app/style.css', '/app/favicon.svg', '/app/login.j
 /** Percent-decoding that answers a malformed sequence with nothing, which its caller refuses, rather than with an exception that becomes a 500. */
 const decoded = (value: string) => { try { return decodeURIComponent(value); } catch { return undefined; } };
 class HttpError extends Error { constructor(readonly status: number, message: string) { super(message); } }
+
+function contextWindow(config?: Config) {
+  if (!config) return null;
+  const { contextTokens, outputReserveTokens, contextSafetyTokens } = config.limits;
+  try { return modelBudget(resolveModel(config.model), contextTokens, outputReserveTokens, contextSafetyTokens).window; }
+  catch { return contextTokens; } // The page also works while the operator is still choosing a model.
+}
 function chronicleOptions(url: URL) {
   const flag = (name: string, fallback: boolean) => {
     const value = url.searchParams.get(name);
@@ -1054,14 +1062,24 @@ export class WebUi {
     this.on('GET', '/api/prompt', () => this.files.prompt());
     this.on('PUT', '/api/prompt', ({ body }) => { this.files.savePrompt(String(body.text ?? ''), body.hash); return this.after(); });
     this.on('DELETE', '/api/prompt', () => { this.files.resetPrompt(); return this.after(); });
+    this.on('GET', '/api/context/breakdown', ({ url }) => {
+      const current = this.current();
+      return this.reader.contextBreakdown({
+        contextBudget: contextWindow(current.config), secrets: () => this.allKnownSecrets(current),
+        includeItems: url.searchParams.get('summary') !== '1',
+      });
+    });
     this.on('POST', '/api/prompt/preview', async ({ body }) => {
       const { raw, config } = this.current();
       const persona = typeof body.persona === 'string' ? body.persona : config?.persona ?? this.files.persona().text;
       const template = typeof body.template === 'string' ? body.template : config?.systemPrompt;
       let activities: ActivityPrompt[] = [], platformNotes: string[] = [], pluginSource: 'running' | 'builtin' | 'unavailable' = 'unavailable';
+      let deferredTools: DeferredTool[] = [];
       try {
         activities = await callControl(this.paths.socket, { args: ['apps', 'prompts'] }) as ActivityPrompt[];
-        try { platformNotes = await callControl(this.paths.socket, { args: ['apps', 'notes'] }) as string[]; } catch { platformNotes = []; }
+        // Older daemons can still supply the contributions they know about.
+        platformNotes = await callControl(this.paths.socket, { args: ['apps', 'notes'] }).catch(() => []) as string[];
+        deferredTools = await callControl(this.paths.socket, { args: ['apps', 'deferred'] }).catch(() => []) as DeferredTool[];
         pluginSource = 'running';
       } catch {
         // Never import external app code in the management process just to render a preview.
@@ -1069,11 +1087,24 @@ export class WebUi {
           const inspected = inspectConfig(config, this.files.credentials().get);
           activities = inspected.activityPrompts;
           platformNotes = inspected.platformNotes;
+          deferredTools = inspected.deferredTools;
           pluginSource = 'builtin';
         }
       }
-      const text = systemInstructions({ persona, life: { allowFiction: Boolean(config?.life.allowFiction ?? raw.life?.allowFiction) } as Config['life'], systemPrompt: template }, activities, [], platformNotes);
-      return { text, chars: text.length, activities, platformNotes, pluginSource };
+      const secrets = this.allKnownSecrets({ raw, config });
+      const clean = (value: string) => maskInlineData(redactActionText(value, secrets));
+      activities = activities.map(({ plugin, activity, instructions, tools }) =>
+        ({ plugin: clean(plugin), activity: clean(activity), instructions: clean(instructions), tools: tools.map(clean) }));
+      platformNotes = platformNotes.map(clean);
+      deferredTools = deferredTools.map(({ name, summary }) => ({ name: clean(name), summary: clean(summary) }));
+      const prompt = itemizeSystemPrompt({
+        persona: clean(persona), life: { allowFiction: Boolean(config?.life.allowFiction ?? raw.life?.allowFiction) },
+        systemPrompt: template === undefined ? undefined : clean(template),
+      }, activities, deferredTools, platformNotes, contextWindow(config));
+      return {
+        ...prompt, chars: prompt.totalChars, tokens: prompt.totalTokens, activities, platformNotes, pluginSource, deferredTools,
+        budget: { contextBudget: prompt.contextBudget, budgetShare: prompt.budgetShare },
+      };
     });
 
     const listApps = async () => {

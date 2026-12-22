@@ -599,6 +599,7 @@ test('resuming thinking and forgetting preserve the selected Local Chat room and
   t.mock.method(globalThis, 'fetch', async (url: string, options: RequestInit) => {
     if (options.method === 'POST') assert.ok(!('signal' in options), 'a read refresh must not cancel a write');
     if (url === '/api/control') return Response.json(handleControl(store, JSON.parse(String(options.body))));
+    if (url === '/api/context/breakdown?summary=1') return Response.json(reader.contextBreakdown({ secrets: [], includeItems: false }));
     if (url.startsWith('/api/memory/')) return Response.json(reader.memory(memory.id));
     if (url.endsWith('/local-chat')) return Response.json({ messageId: 'pending', conversation: 'local:desk:private:lounge' });
     const roomId = new URL(url, 'http://localhost').searchParams.get('roomId')!;

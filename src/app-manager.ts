@@ -27,6 +27,7 @@ import type {
 } from './app-sdk.js';
 export type { AppInstanceHealth, AppJobInfo } from './app-sdk.js';
 import type { SemanticSource } from './embedding.js';
+import type { ToolSet } from './tools.js';
 import type { publicFetch } from './web.js';
 import {
   assertValidInstanceId,
@@ -181,6 +182,7 @@ export class AppManager {
   private gate?: AppMaintenanceGate;
   private refresh?: () => boolean;
   private prompts?: () => ActivityPrompt[];
+  private deferred?: ToolSet['deferred'];
   private activeReload?: Promise<AppReloadResult>;
   private reloadController?: AbortController;
   private ready = false;
@@ -204,10 +206,11 @@ export class AppManager {
   }
 
   /** Connect the thought-boundary maintenance gate (e.g. `LifeRuntime`), working-context refresh callback, and optional prompt preview callback. */
-  connect(gate: AppMaintenanceGate, refresh?: () => boolean, prompts?: () => ActivityPrompt[]): void {
+  connect(gate: AppMaintenanceGate, refresh?: () => boolean, prompts?: () => ActivityPrompt[], deferred?: ToolSet['deferred']): void {
     this.gate = gate;
     this.refresh = refresh;
     this.prompts = prompts;
+    this.deferred = deferred;
   }
 
   /** Wait for any in-flight reload operation to finish. */
@@ -215,7 +218,7 @@ export class AppManager {
     await this.activeReload?.catch(() => {});
   }
 
-  /** Control-socket command dispatcher for `apps list|status|reload|prompts|notes|manage`. */
+  /** Control-socket command dispatcher for `apps list|status|reload|prompts|notes|deferred|manage`. */
   request(args: string[]): unknown {
     const [sub, target, ...rest] = args;
     if (sub === 'list') {
@@ -237,6 +240,10 @@ export class AppManager {
     if (sub === 'notes') {
       if (target !== undefined) throw new Error('Usage: apps notes');
       return this.host.platformNotes();
+    }
+    if (sub === 'deferred') {
+      if (target !== undefined) throw new Error('Usage: apps deferred');
+      return this.deferred?.() ?? [];
     }
     if (sub === 'manage') {
       const manageArgs = args.slice(1);

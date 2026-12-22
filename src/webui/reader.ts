@@ -5,6 +5,8 @@ import { DatabaseSync } from 'node:sqlite';
 import { alive } from './process.js';
 import { developmentKinds, isDevelopment, type DevelopmentKind, type Memory, type MemoryKind, type RestWatch, type Wake } from '../domain.js';
 import { residentDisplayName, type Config } from '../config.js';
+import type { ContextCheckpoint } from '../context.js';
+import { itemizeWorkingContext } from '../prompt-itemization.js';
 import { DEFAULT_TIME_ZONE, isValidTimeZone, recordClock, recordDay } from '../record-format.js';
 import { drawingIdPattern, DrawingLibrary, type DrawingQuery } from '../apps/gallery/store.js';
 import {
@@ -500,6 +502,33 @@ export class LifeReader {
   daemon(): { pid: number; startedAt?: number } | undefined { return this.read(db => readSetting<{ pid: number; startedAt?: number }>(db, 'daemon'), undefined); }
   /** The working context the next start would continue, if its identity and the current management generation still match. */
   workingContext() { return this.read(db => readWorkingContextMeta(db), undefined); }
+  contextBreakdown(options: Parameters<typeof itemizeWorkingContext>[1]) {
+    try {
+      const checkpoint = this.read(db => {
+        // Hold one read snapshot across the checkpoint and its ordered references, including duplicates.
+        db.exec('BEGIN');
+        try {
+          const meta = readWorkingContextMeta(db);
+          if (!meta?.current) return;
+          const row = db.prepare('SELECT data FROM working_context WHERE id=1').get()!;
+          const { messageIds, route, anchor } = parse<Pick<ContextCheckpoint, 'route' | 'anchor'> & { messageIds: string[] }>(row.data);
+          if (!messageIds.length) return;
+          const record = db.prepare('SELECT message FROM context_records WHERE id=?');
+          const messages: ContextCheckpoint['messages'] = [];
+          for (const id of messageIds) {
+            const saved = record.get(id);
+            if (!saved) return;
+            messages.push(parse(saved.message));
+          }
+          return { ...meta, route, anchor, messages };
+        } finally { db.exec('COMMIT'); }
+      }, undefined);
+      return checkpoint ? itemizeWorkingContext(checkpoint, options) : { available: false as const, reason: 'no-current-context' };
+    } catch {
+      // Parse errors can contain fragments of the original message. Never send those to the browser.
+      return { available: false as const, reason: 'unreadable-context' };
+    }
+  }
   /** What a restart now would cut short: a review under way, or a model call the live view may not show yet. */
   activity(now = Date.now()) {
     return this.read(db => readDaemonActivity(db, now, alive), { reviewing: undefined, lastTrace: undefined, callStarting: false });

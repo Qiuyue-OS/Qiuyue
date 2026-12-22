@@ -536,6 +536,24 @@ function mountChat(t: TestContext, fetch: (url: string, options: RequestInit) =>
   return { root, show, click, dispatch };
 }
 
+test('Thought X-Ray requests only context totals when open and links to the inspector', async t => {
+  const requests: string[] = [];
+  const { root, show, click } = mountChat(t, async url => {
+    if (!url.startsWith('/api/context/')) return Response.json({ data: { items: [] } });
+    requests.push(url);
+    return Response.json({ available: true, tokens: 1000, contextBudget: 4000, utilizationPct: 25,
+      categories: [{ id: 'system', label: 'System instructions', tokens: 900 }] });
+  });
+  await show();
+  assert.deepEqual(requests, []);
+  await click('.local-chat-xray-toggle');
+  assert.deepEqual(requests, ['/api/context/breakdown?summary=1']);
+  assert.match(root.querySelector('.context-strip')!.textContent!, /25.0%.*System instructions/s);
+  assert.equal(root.querySelector('.context-strip a')!.getAttribute('href'), '#/persona/prompt/context');
+  await click('.local-chat-xray-toggle');
+  assert.equal(root.querySelector('.context-strip'), null);
+});
+
 test('group composer switches identities, isolates private drafts and stages selected, dropped and pasted images', async t => {
   const token = '12345678-1234-1234-1234-123456789abc.png';
   const requests: [string, any][] = [];

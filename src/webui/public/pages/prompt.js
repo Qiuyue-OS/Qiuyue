@@ -1,5 +1,7 @@
 import { api, Badge, Card, ContextNote, DiffView, failed, html, Loading, Modal, PageHeader, t, toast, useAsync, useState } from '../lib.js';
 import { History } from '../history.js';
+import { LiveWorkingContext, TokenBreakdown } from '../token-breakdown.js';
+import { useForgetRevision } from './chronicle.js';
 
 const markers = text => [
   [text.includes('{{persona}}'), t('{{persona}}: where the persona file goes', '{{persona}}：人格文件插入的位置')],
@@ -12,17 +14,19 @@ function FinalPrompt({ template }) {
   if (!preview.data) return html`<${Loading} state=${preview} />`;
   return html`<${Card} title=${t('Final assembled system prompt', '最终拼装的系统提示词')} actions=${html`<span class="muted small mono">${t(`${preview.data.chars} chars`, `${preview.data.chars} 字`)}</span><button class="ghost tiny" onClick=${preview.reload}>${t('Refresh', '刷新')}</button>`}>
     <p class="muted small">${preview.data.pluginSource === 'running'
-      ? t('Activity guidance comes from the running apps. Saved changes take effect after reload or restart.', '活动提示词来自正在运行的应用；已保存的修改需重载或重启后生效。')
+      ? t('App guidance and deferred tools come from the running daemon. Saved changes take effect after reload or restart.', '应用提示词与按需加载的工具来自正在运行的常驻进程。已保存的修改需重载或重启后生效。')
       : preview.data.pluginSource === 'builtin'
-        ? t('The running app preview is unavailable. Only built-in activities from saved settings are shown; external app guidance is omitted.', '无法获取运行中应用的提示词；当前只显示已保存配置对应的内置活动，不包含外部应用提示词。')
+        ? t('Offline preview uses saved settings and static catalogs. External App guidance and dynamic tools may be missing.', '离线预览使用已保存的配置与静态目录，可能缺少外部应用的活动提示词与动态工具。')
         : t('Activity guidance is unavailable until the configuration can be loaded or the daemon is running.', '配置可加载或常驻进程运行后，才能预览活动提示词。')}</p>
-    <pre class="preview">${preview.data.text}</pre>
+    <${TokenBreakdown} data=${preview.data} prompt />
+    <details class="context-items"><summary>${t('Full assembled text', '完整提示词')}</summary><pre class="preview">${preview.data.text}</pre></details>
   <//>`;
 }
 
 /** Embeddable system prompt studio used inside Persona & Prompt and standalone #/prompt alias. */
-export function PromptWorkspace() {
-  const [view, setView] = useState('edit');
+export function PromptWorkspace({ live, overview, active = true }) {
+  const [view, setView] = useState(() => globalThis.location?.hash === '#/persona/prompt/context' ? 'context' : 'edit');
+  const revision = useForgetRevision(overview, live);
   const prompt = useAsync(() => api('/api/prompt'));
   const [text, setText] = useState(null);
   const [dialog, setDialog] = useState(null);
@@ -45,8 +49,8 @@ export function PromptWorkspace() {
 
   return html`<div class="stack">
     <div class="row between wrap">
-      <div class="segmented" role="group" aria-label=${t('Prompt views', '提示词视图')}>
-        ${[['edit', t('Template editor', '模板编辑')], ['preview', t('Final prompt preview', '最终预览')], ['diff', t('Diff vs built-in', '与内置对比')], ['history', t('Versions', '版本记录')]].map(([id, label]) => html`
+      <div class="segmented wrap" role="group" aria-label=${t('Prompt views', '提示词视图')}>
+        ${[['edit', t('Template editor', '模板编辑')], ['preview', t('Final prompt preview', '最终预览')], ['context', t('Working Context', '工作上下文')], ['diff', t('Diff vs built-in', '与内置对比')], ['history', t('Versions', '版本记录')]].map(([id, label]) => html`
           <button type="button" class=${view === id ? 'active' : ''} onClick=${() => setView(id)}>${label}</button>`)}
       </div>
       <div class="row wrap">
@@ -80,6 +84,7 @@ export function PromptWorkspace() {
     </div>
 
     ${view === 'preview' ? html`<${FinalPrompt} template=${value} />` : null}
+    ${active && view === 'context' ? html`<${LiveWorkingContext} key=${revision} saved=${overview?.context?.saved} />` : null}
     <div hidden=${view !== 'diff'}><${Card} title=${t('Built-in → editor', '内置版本 → 当前草稿')} actions=${html`<button onClick=${() => { setText(data.builtin); setView('edit'); }}>${t('Load built-in into editor', '载入内置版本')}</button>`}><${DiffView} before=${data.builtin} after=${value} /><//></div>
     <div hidden=${view !== 'history'}><${History} kind="prompt" current=${value} onLoad=${text => { setText(text); setView('edit'); }} saved=${data.hash} /></div>
 

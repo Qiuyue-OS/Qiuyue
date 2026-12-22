@@ -15,11 +15,15 @@ export function summaryEnvelope(ids: string[]) {
 
 /** Provider-independent estimate: CJK needs more tokens than the same number of ASCII characters. */
 export function textTokens(text: string): number {
+  return Math.ceil(textTokenWeight(text));
+}
+/** Keep fractional ASCII costs until all sections of one string have been counted. */
+export function textTokenWeight(text: string): number {
   let tokens = 0;
   for (const part of text.match(/[\x00-\x7f]+|[^\x00-\x7f]/gu) ?? []) {
     tokens += part.charCodeAt(0) < 128 ? part.length / 4 : /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u.test(part) ? 1 : 2;
   }
-  return Math.ceil(tokens);
+  return tokens;
 }
 export function estimateTokens(value: unknown): number { return textTokens(JSON.stringify(value) ?? '') + 8; }
 /** Keep whole lines from the start while they fit; an unfinished final line is dropped first. */

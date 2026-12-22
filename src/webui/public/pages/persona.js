@@ -98,7 +98,7 @@ function Development() {
   </div>`;
 }
 
-export function PersonaPage({ subtab }) {
+export function PersonaPage({ subtab, live, overview }) {
   const [tab, setTab] = useState(subtab || 'file');
   useEffect(() => { if (subtab && ['file', 'prompt', 'development'].includes(subtab)) setTab(subtab); }, [subtab]);
   return html`
@@ -110,6 +110,6 @@ export function PersonaPage({ subtab }) {
       ['development', t('Self-development', '自主成长')],
     ]} />
     <div hidden=${tab !== 'file'}><${PersonaFile} /></div>
-    <div hidden=${tab !== 'prompt'}><${PromptWorkspace} /></div>
+    <div hidden=${tab !== 'prompt'}><${PromptWorkspace} active=${tab === 'prompt'} live=${live} overview=${overview} /></div>
     <div hidden=${tab !== 'development'}><${Development} /></div>`;
 }

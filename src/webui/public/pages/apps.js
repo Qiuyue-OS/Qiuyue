@@ -2,6 +2,7 @@ import { Icon } from '../icons.js';
 import { MemoryDetailModal } from '../memory-modals.js';
 import { computeRoomReplyStatus, hasChatReceipt, thoughtXrayRuns } from '../reply-status.js';
 import { useForgetRevision } from './chronicle.js';
+import { ContextBudgetStrip } from '../token-breakdown.js';
 import {
   api,
   Badge,
@@ -1251,6 +1252,7 @@ function ThoughtXray({ live, onMemory }) {
       <div class="row"><${Icon} name="pulse" /><strong>${t('Thought X-Ray', '思考透视窗')}</strong></div>
       <p class="muted small">${t('Last five thoughts across rooms · memory and action summaries only', '跨房间最近 5 轮 · 仅展示记忆摘要与动作结果')}</p>
     </header>
+    ${live?.connected ? html`<${ContextBudgetStrip} live=${live} />` : null}
     ${!cards.length ? html`<p class="thought-xray-empty small" role="status">${live?.connected
       ? t('Send a message to see which memories come to mind when a thought starts.', '发一条消息，等她开始思考，就能看到哪些记忆被唤醒。')
       : t('Connection lost. Thought X-Ray will refresh after reconnecting.', '连接已断开，思考透视窗将在重连后刷新。')}</p>` : null}
@@ -1676,7 +1678,7 @@ function AppView({ instance, onClose, live, overview, refresh, onReloaded, revis
       </div>
       <div class=${`local-chat-layout${xrayOpen ? ' with-xray' : ''}`}>
         <div class="local-chat-room">${content}</div>
-        ${xrayOpen ? html`<${ThoughtXray} live=${live} onMemory=${setMemoryId} />` : null}
+        ${xrayOpen ? html`<${ThoughtXray} key=${revision} live=${live} onMemory=${setMemoryId} />` : null}
       </div>
     ` : content}
   <//>

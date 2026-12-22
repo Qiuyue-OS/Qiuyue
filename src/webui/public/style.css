@@ -559,6 +559,7 @@ button.active-chip {
   color: var(--muted);
 }
 .segmented button:hover:not(:disabled) { color: var(--text); background: transparent; }
+.segmented.wrap { flex-wrap: wrap; }
 .segmented button.active {
   background: var(--panel);
   color: var(--accent);
@@ -1422,6 +1423,37 @@ pre.preview, pre.log, pre.tl-details {
 .diff-skip { color: var(--muted); background: var(--panel-2); padding: 5px 30px; }
 
 details summary { cursor: pointer; color: var(--muted); margin: 6px 0; font-size: 12.5px; }
+
+/* Prompt composition and the last saved Working Context */
+.token-breakdown { font-variant-numeric: tabular-nums; }
+.token-breakdown strong { font-size: 18px; }
+.token-stack { display: flex; height: 12px; border-radius: 6px; overflow: hidden; background: var(--panel-2); }
+.token-stack span + span { box-shadow: inset 1px 0 var(--panel); }
+.token-swatch { display: inline-block; width: 9px; height: 9px; margin-inline-end: 6px; border-radius: 3px; }
+.token-breakdown .table :is(td, th):not(:first-child) { text-align: end; white-space: nowrap; }
+.token-breakdown .table td:first-child { min-width: 150px; overflow-wrap: anywhere; }
+.token-breakdown button.link { text-align: start; white-space: normal; max-width: calc(100% - 22px); vertical-align: top; }
+.token-breakdown .token-detail { color: var(--muted); background: var(--panel-2); }
+.token-breakdown .token-detail td { padding-block: 6px; }
+.token-breakdown .token-detail td:first-child { padding-inline-start: 32px; }
+.token-breakdown pre.preview { margin: 0; max-height: 34vh; }
+.context-items { margin-top: 16px; }
+.context-items details { padding: 3px 10px; border-top: 1px solid var(--line); }
+.context-items > summary, .context-strip summary { color: var(--accent); font-weight: 600; }
+.context-strip { padding: 8px 10px; border-radius: var(--radius-sm); background: var(--accent-soft); }
+.context-strip summary { margin: 0; font-size: 12px; }
+.context-strip p { margin: 8px 0 3px; }
+.context-strip a { display: inline-block; margin-top: 8px; }
+@media (max-width: 620px) {
+  .token-breakdown .table, .token-breakdown :is(thead, tbody) { display: block; }
+  .token-breakdown thead { position: sticky; top: 0; z-index: 1; }
+  .token-breakdown tr { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .token-breakdown .table th:first-child { display: none; }
+  .token-breakdown .table th:not(:first-child) { white-space: normal; padding: 8px 5px; }
+  .token-breakdown .table td { padding: 4px 5px 8px; }
+  .token-breakdown .table td:first-child { grid-column: 1 / -1; padding: 8px 8px 0; border-bottom: none; }
+  .token-breakdown .table .token-detail td:first-child { padding-inline-start: 24px; }
+}
 .dev-list { display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: var(--radius); padding: 0 22px; background: var(--panel); box-shadow: var(--shadow-card); }
 .dev { padding: 20px 0; border-bottom: 1px solid var(--line); min-width: 0; }
 .dev:last-child { border: 0; }

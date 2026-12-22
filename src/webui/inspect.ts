@@ -172,6 +172,7 @@ export function inspectConfig(config: Config, credential: CredentialReader = env
       instanceTools,
       credentials: appCredentials(config, credential, registry),
       activityPrompts: host.activityPrompts(new Set(currentTools.map(tool => tool.name))),
+      deferredTools: tools.deferred(),
       platformNotes: host.platformNotes(),
       models: modelReadiness(config, credential),
     };
