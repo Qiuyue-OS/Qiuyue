@@ -9,7 +9,7 @@
 <br />
 <br />
 
-[![Checks](https://github.com/dixiatielu/Qiuyue/actions/workflows/ci.yml/badge.svg)](https://github.com/dixiatielu/Qiuyue/actions/workflows/ci.yml)
+[![Checks](https://github.com/Qiuyue-OS/Qiuyue/actions/workflows/ci.yml/badge.svg)](https://github.com/Qiuyue-OS/Qiuyue/actions/workflows/ci.yml)
 [![Node](https://img.shields.io/badge/Node-%5E24.22.1%20%7C%7C%20%3E%3D26.12.1-315f4b)](.nvmrc)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5-213d33)](tsconfig.json)
 [![License: MIT](https://img.shields.io/badge/License-MIT-b88637)](LICENSE)
@@ -98,7 +98,7 @@ Finish the [three-step desktop setup](#quick-start) to open **Local Chat** (`loc
 
 ### 1. Desktop installer (recommended for first-time users)
 
-Download the installer or portable bundle for Windows, macOS, or Linux from **[GitHub Releases](https://github.com/dixiatielu/Qiuyue/releases)**. Both include Node.js 24, keep running in the system tray when you close the window, and bundle 11 official App packages for offline installation.
+Download the installer or portable bundle for Windows, macOS, or Linux from **[GitHub Releases](https://github.com/Qiuyue-OS/Qiuyue/releases)**. Both include Node.js 24, keep running in the system tray when you close the window, and bundle 11 official App packages for offline installation.
 
 In the [three-step wizard](docs/desktop.md), name your Agent, connect a vision model, then wake the Agent and open Local Chat. The wizard dynamically loads 30+ vision-capable providers from the embedded Pi catalog (Gemini, OpenAI, Claude, OpenRouter, DeepSeek, Kimi, Qwen, Z.AI, MiniMax, OpenCode, xAI, and more), alongside local Ollama and custom OpenAI-compatible endpoints.
 
@@ -157,7 +157,7 @@ Use the Node.js version in [`.nvmrc`](.nvmrc) and a model that supports image in
 - [Online life](docs/online-life.md) — RSS, YouTube, Bilibili, Xiaohongshu, music, speech synthesis, and web tools.
 - [Social Benchmark](docs/benchmark.md) — evaluate how models handle group conversations and memory.
 - [Roadmap](ROADMAP.md) · [Changelog](CHANGELOG.md) · [Security Policy](SECURITY.md) — project direction, release notes, and security boundaries.
-- [Contributing](CONTRIBUTING.md) · [GitHub Discussions](https://github.com/dixiatielu/Qiuyue/discussions) — issues, pull requests, showcase, and Q&A. English and Chinese are welcome.
+- [Contributing](CONTRIBUTING.md) · [GitHub Discussions](https://github.com/Qiuyue-OS/Qiuyue/discussions) — issues, pull requests, showcase, and Q&A. English and Chinese are welcome.
 
 ## Acknowledgments
 

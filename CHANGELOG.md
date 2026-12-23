@@ -43,5 +43,5 @@ First source release candidate of Qiuyue OS.
 - Hardened offline Life Snapshot restores and hot backups to strictly exclude credentials and reject sensitive custom headers.
 - Refreshed bilingual READMEs with light/dark vector architecture diagrams and Qiuyue mascot artwork.
 
-[0.1.0]: https://github.com/dixiatielu/Qiuyue/compare/v0.1.0-rc.1...v0.1.0
-[0.1.0-rc.1]: https://github.com/dixiatielu/Qiuyue/releases/tag/v0.1.0-rc.1
+[0.1.0]: https://github.com/Qiuyue-OS/Qiuyue/compare/v0.1.0-rc.1...v0.1.0
+[0.1.0-rc.1]: https://github.com/Qiuyue-OS/Qiuyue/releases/tag/v0.1.0-rc.1

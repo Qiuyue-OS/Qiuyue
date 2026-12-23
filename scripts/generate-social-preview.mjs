@@ -172,9 +172,9 @@ const foregroundSvg = `<svg xmlns="http://www.w3.org/2000/svg" width="${WIDTH}" 
   </g>
 
   <!-- Footer bar -->
-  <text x="76" y="576" fill="#aac9b6" font-family="FiraCode Nerd Font, DejaVu Sans Mono, monospace" font-size="16" font-weight="500">github.com/dixiatielu/Qiuyue</text>
-  <circle cx="386" cy="570" r="2.5" fill="#e9cd84" opacity="0.82" />
-  <text x="402" y="576" fill="#9ab8a6" font-family="HarmonyOS Sans SC, DejaVu Sans, sans-serif" font-size="15">SQLite · App SDK v3 · Social Benchmark</text>
+  <text x="76" y="576" fill="#aac9b6" font-family="FiraCode Nerd Font, DejaVu Sans Mono, monospace" font-size="16" font-weight="500">github.com/Qiuyue-OS/Qiuyue</text>
+  <circle cx="358" cy="570" r="2.5" fill="#e9cd84" opacity="0.82" />
+  <text x="374" y="576" fill="#9ab8a6" font-family="HarmonyOS Sans SC, DejaVu Sans, sans-serif" font-size="15">SQLite · App SDK v3 · Social Benchmark</text>
 </svg>`;
 
 async function main() {

@@ -207,7 +207,7 @@ test('compareSemver and ReleaseUpdateChecker handle prereleases and offline erro
     return Response.json({
       tag_name: 'v0.1.0',
       name: 'Qiuyue OS v0.1.0',
-      html_url: 'https://github.com/dixiatielu/Qiuyue/releases/tag/v0.1.0',
+      html_url: 'https://github.com/Qiuyue-OS/Qiuyue/releases/tag/v0.1.0',
       published_at: '2026-12-21T00:00:00Z',
       body: 'Desktop installer release',
     });
@@ -1079,7 +1079,7 @@ test('WebUi desktop endpoints redact proxy credentials, isolate managed backend 
   const checker = new ReleaseUpdateChecker('0.1.0-rc.1', async () => Response.json({
     tag_name: 'v0.2.0',
     name: 'v0.2.0',
-    html_url: 'https://github.com/dixiatielu/Qiuyue/releases/tag/v0.2.0',
+    html_url: 'https://github.com/Qiuyue-OS/Qiuyue/releases/tag/v0.2.0',
     published_at: '2026-12-21T00:00:00Z',
     body: 'Notes',
   }));

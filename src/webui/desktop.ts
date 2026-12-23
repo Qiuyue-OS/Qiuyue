@@ -58,8 +58,8 @@ const DEFAULT_SETTINGS: DesktopSettings = {
 /** Exact proxy protocols accepted by Node 24 `--use-env-proxy` without startup crash. */
 export const ALLOWED_PROXY_PROTOCOLS = new Set(['http:', 'https:', 'socks5:']);
 const LOOPBACK_NO_PROXY = ['127.0.0.1', 'localhost', '::1'];
-const DEFAULT_RELEASE_API_URL = 'https://api.github.com/repos/dixiatielu/Qiuyue/releases/latest';
-const DEFAULT_RELEASES_PAGE_URL = 'https://github.com/dixiatielu/Qiuyue/releases';
+const DEFAULT_RELEASE_API_URL = 'https://api.github.com/repos/Qiuyue-OS/Qiuyue/releases/latest';
+const DEFAULT_RELEASES_PAGE_URL = 'https://github.com/Qiuyue-OS/Qiuyue/releases';
 
 /** Environment keys that must never leak from the management shell into child daemons or tools (ADR-0020). */
 export const SENSITIVE_SHELL_ENV_KEYS = [

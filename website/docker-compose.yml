@@ -8,7 +8,7 @@
 # you can also build locally with docker compose up -d --build.
 
 x-qiuyue: &qiuyue
-  image: ${QIUYUE_IMAGE:-ghcr.io/dixiatielu/qiuyue:latest}
+  image: ${QIUYUE_IMAGE:-ghcr.io/qiuyue-os/qiuyue:latest}
   build: .
   volumes: ["./docker-data:/data"]
 

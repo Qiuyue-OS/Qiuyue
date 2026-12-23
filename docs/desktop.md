@@ -4,7 +4,7 @@ Qiuyue OS ships a lightweight **Tauri v2 desktop client** and matching **portabl
 
 ## Downloads
 
-Download the latest release from [GitHub Releases](https://github.com/dixiatielu/Qiuyue/releases):
+Download the latest release from [GitHub Releases](https://github.com/Qiuyue-OS/Qiuyue/releases):
 
 | Platform | Installer (Recommended) | Portable Archive |
 | --- | --- | --- |
@@ -17,7 +17,7 @@ Download the latest release from [GitHub Releases](https://github.com/dixiatielu
 
 ## Opening an unsigned build for the first time
 
-Continue only if you trust the [official release](https://github.com/dixiatielu/Qiuyue/releases) and the download matches `SHA256SUMS.txt`. Stop if the checksum differs or the system reports damage or malware.
+Continue only if you trust the [official release](https://github.com/Qiuyue-OS/Qiuyue/releases) and the download matches `SHA256SUMS.txt`. Stop if the checksum differs or the system reports damage or malware.
 
 Run the command for your platform in the download folder. Compare the SHA-256 value with the entry for the same filename in the release’s `SHA256SUMS.txt`.
 

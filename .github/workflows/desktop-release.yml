@@ -304,7 +304,7 @@ jobs:
 
           本地优先的**数字生命操作系统**——跨平台单一注意力流、外部证据长期记忆、思考透视窗（Thought X-Ray）、她的一天编年史，以及内置 11 个零依赖官方应用包。
 
-          See [`CHANGELOG.md`](https://github.com/dixiatielu/Qiuyue/blob/main/CHANGELOG.md) for the full list of changes.
+          See [`CHANGELOG.md`](https://github.com/Qiuyue-OS/Qiuyue/blob/main/CHANGELOG.md) for the full list of changes.
 
           ### Download / 下载选择
           | Platform / 平台 | Installer / 标准安装包（推荐） | Portable / 免安装便携版 |
@@ -342,8 +342,8 @@ jobs:
           4. Run `docker compose up -d` in the same directory on the host to start the daemon. / 回到服务器的部署目录运行 `docker compose up -d` 启动守护进程。
 
           ### Links / 相关文档
-          - [Desktop Guide (EN)](https://github.com/dixiatielu/Qiuyue/blob/main/docs/desktop.md) · [桌面客户端指南（中文）](https://github.com/dixiatielu/Qiuyue/blob/main/docs/desktop.zh.md)
-          - [Social Benchmark](https://github.com/dixiatielu/Qiuyue/blob/main/docs/benchmark.md) · [Roadmap](https://github.com/dixiatielu/Qiuyue/blob/main/ROADMAP.md) · [GitHub Discussions](https://github.com/dixiatielu/Qiuyue/discussions)
+          - [Desktop Guide (EN)](https://github.com/Qiuyue-OS/Qiuyue/blob/main/docs/desktop.md) · [桌面客户端指南（中文）](https://github.com/Qiuyue-OS/Qiuyue/blob/main/docs/desktop.zh.md)
+          - [Social Benchmark](https://github.com/Qiuyue-OS/Qiuyue/blob/main/docs/benchmark.md) · [Roadmap](https://github.com/Qiuyue-OS/Qiuyue/blob/main/ROADMAP.md) · [GitHub Discussions](https://github.com/Qiuyue-OS/Qiuyue/discussions)
           EOF
 
           if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]]; then

@@ -1,4 +1,4 @@
-const REPO = 'https://github.com/dixiatielu/Qiuyue';
+const REPO = 'https://github.com/Qiuyue-OS/Qiuyue';
 
 export const COPY = {
   zh: {

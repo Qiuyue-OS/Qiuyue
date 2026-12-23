@@ -4,7 +4,7 @@
 
 ## 下载版本选择
 
-前往 [GitHub Releases](https://github.com/dixiatielu/Qiuyue/releases) 下载对应平台的产物：
+前往 [GitHub Releases](https://github.com/Qiuyue-OS/Qiuyue/releases) 下载对应平台的产物：
 
 | 平台 | 标准安装包（推荐） | 免安装便携版（U 盘 / 无安装权限） |
 | --- | --- | --- |
@@ -17,7 +17,7 @@
 
 ## 首次打开未签名版本
 
-仅当你信任来自[官方 Release](https://github.com/dixiatielu/Qiuyue/releases) 的文件，且已核对 `SHA256SUMS.txt` 时才继续。若校验不符，或系统提示文件损坏、含恶意软件，请停止安装。
+仅当你信任来自[官方 Release](https://github.com/Qiuyue-OS/Qiuyue/releases) 的文件，且已核对 `SHA256SUMS.txt` 时才继续。若校验不符，或系统提示文件损坏、含恶意软件，请停止安装。
 
 在下载目录运行对应命令，检查输出的 SHA-256 值是否与同一版本 `SHA256SUMS.txt` 中相同文件名对应的值一致。
 

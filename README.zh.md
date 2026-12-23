@@ -9,7 +9,7 @@
 <br />
 <br />
 
-[![Checks](https://github.com/dixiatielu/Qiuyue/actions/workflows/ci.yml/badge.svg)](https://github.com/dixiatielu/Qiuyue/actions/workflows/ci.yml)
+[![Checks](https://github.com/Qiuyue-OS/Qiuyue/actions/workflows/ci.yml/badge.svg)](https://github.com/Qiuyue-OS/Qiuyue/actions/workflows/ci.yml)
 [![Node](https://img.shields.io/badge/Node-%5E24.22.1%20%7C%7C%20%3E%3D26.12.1-315f4b)](.nvmrc)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5-213d33)](tsconfig.json)
 [![License: MIT](https://img.shields.io/badge/License-MIT-b88637)](LICENSE)
@@ -98,7 +98,7 @@
 
 ### 1. 桌面一键包（新手推荐）
 
-前往 **[GitHub Releases](https://github.com/dixiatielu/Qiuyue/releases)** 下载 Windows、macOS 或 Linux 安装包或便携版。两者均内置 Node.js 24，关闭窗口后会常驻系统托盘，并预置 11 个可离线安装的官方应用包。
+前往 **[GitHub Releases](https://github.com/Qiuyue-OS/Qiuyue/releases)** 下载 Windows、macOS 或 Linux 安装包或便携版。两者均内置 Node.js 24，关闭窗口后会常驻系统托盘，并预置 11 个可离线安装的官方应用包。
 
 跟随[首次启动的 3 步向导](docs/desktop.zh.md)为数字生命取名、连接视觉模型，再唤醒它并打开本地对话。向导动态读取内置 Pi 目录的 30+ 家视觉供应商（涵盖 Gemini、OpenAI、Claude、OpenRouter、DeepSeek、Kimi、通义千问、智谱 Z.AI、MiniMax、OpenCode、xAI 等），同时支持本地 Ollama 与自定义 OpenAI 兼容接口。
 
@@ -157,7 +157,7 @@ docker compose logs -f qiuyue-webui
 - [外部线上生活](docs/online-life.zh.md) — RSS、YouTube、B 站、小红书、音乐、语音合成与网页工具。
 - [开源社交评测基准（Benchmark）](docs/benchmark.zh.md) — 评测模型如何参与群聊、处理记忆。
 - [路线图（Roadmap）](ROADMAP.md) · [更新日志（Changelog）](CHANGELOG.md) · [安全策略（Security）](SECURITY.md) — 项目规划、版本记录与安全边界。
-- [贡献指南](CONTRIBUTING.md) · [GitHub 社区讨论（Discussions）](https://github.com/dixiatielu/Qiuyue/discussions) — Issue、PR、角色与编年史展示及问答，欢迎使用中文或英文。
+- [贡献指南](CONTRIBUTING.md) · [GitHub 社区讨论（Discussions）](https://github.com/Qiuyue-OS/Qiuyue/discussions) — Issue、PR、角色与编年史展示及问答，欢迎使用中文或英文。
 
 ## 思路参考与感谢
 

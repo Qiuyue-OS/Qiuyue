@@ -34,7 +34,7 @@ Qiuyue OS is designed as a **local-first** Digital Life Operating System with ex
 
 ## Operator Guidance
 
-- **Verify downloads:** Check desktop binaries against `SHA256SUMS.txt` attached to each official [GitHub Release](https://github.com/dixiatielu/Qiuyue/releases).
+- **Verify downloads:** Check desktop binaries against `SHA256SUMS.txt` attached to each official [GitHub Release](https://github.com/Qiuyue-OS/Qiuyue/releases).
 - **Keep backups private:** Even though Life Snapshots exclude `credentials.json`, they contain personal memories, persona files, and conversation logs.
 - **Audit third-party Apps:** Installed external App packages run inside the daemon's Node.js runtime; install external `.tgz` or Git packages only from sources you trust.
 - **Remote access:** Keep WebUI bound to `127.0.0.1` on the host (including under Docker Compose) and use an SSH tunnel or authenticated reverse proxy if accessing remotely.

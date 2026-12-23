@@ -14,6 +14,6 @@
 
 ## Checklist
 
-- [ ] I have read the [contribution guide](https://github.com/dixiatielu/Qiuyue-Digital-Life/blob/main/CONTRIBUTING.md) and checked the relevant vocabulary and ADRs.
+- [ ] I have read the [contribution guide](https://github.com/Qiuyue-OS/Qiuyue/blob/main/CONTRIBUTING.md) and checked the relevant vocabulary and ADRs.
 - [ ] I have checked my changes, validation results, and necessary documentation updates.
 - [ ] Examples, logs, and test data are sanitized and contain no credentials or private chat content.

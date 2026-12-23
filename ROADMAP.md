@@ -1,6 +1,6 @@
 # Roadmap
 
-This roadmap outlines the current status and near-term direction for **Qiuyue OS**. Items reflect architectural priorities rather than fixed release dates; substantial proposals and design discussions happen in [GitHub Issues](https://github.com/dixiatielu/Qiuyue/issues) and [GitHub Discussions](https://github.com/dixiatielu/Qiuyue/discussions).
+This roadmap outlines the current status and near-term direction for **Qiuyue OS**. Items reflect architectural priorities rather than fixed release dates; substantial proposals and design discussions happen in [GitHub Issues](https://github.com/Qiuyue-OS/Qiuyue/issues) and [GitHub Discussions](https://github.com/Qiuyue-OS/Qiuyue/discussions).
 
 > See [GLOSSARY.md](GLOSSARY.md) and [docs/adr/](docs/adr/) for the core invariants governing every milestone (platform-neutral and character-neutral Kernel, strict management-vs-social separation, evidence-backed memory, and unknown-action preservation).
 
@@ -37,5 +37,5 @@ This roadmap outlines the current status and near-term direction for **Qiuyue OS
 
 ## Get Involved
 
-- Share your Agent's **Life Chronicle**, custom personas, or benchmark reports in [Discussions](https://github.com/dixiatielu/Qiuyue/discussions).
-- Propose features or report bugs via [Issues](https://github.com/dixiatielu/Qiuyue/issues) (English and Chinese are both welcome — see [CONTRIBUTING.md](CONTRIBUTING.md)).
+- Share your Agent's **Life Chronicle**, custom personas, or benchmark reports in [Discussions](https://github.com/Qiuyue-OS/Qiuyue/discussions).
+- Propose features or report bugs via [Issues](https://github.com/Qiuyue-OS/Qiuyue/issues) (English and Chinese are both welcome — see [CONTRIBUTING.md](CONTRIBUTING.md)).
