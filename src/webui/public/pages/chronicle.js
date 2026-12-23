@@ -79,7 +79,7 @@ function Terrarium() {
     <ellipse cx="130" cy="176" rx="112" ry="10" fill="currentColor" opacity=".09" stroke="none" />
     <path d="M52 165V96a78 78 0 0 1 156 0v69z" fill="var(--panel)" fill-opacity=".64" stroke-width="1.5" />
     <path d="M62 115V96a68 68 0 0 1 39-62M198 103v-7a68 68 0 0 0-20-48" opacity=".35" />
-    <path d="M148 41a20 20 0 0 0 20 29 21 21 0 1 1-20-29Z" fill="#e6bd6b" stroke="none" />
+    <path d="M148 41a20 20 0 0 0 20 29 21 21 0 1 1-20-29Z" class="chron-moon" stroke="none" />
     <path d="M52 132q40-41 79-13t77-11v57H52Z" fill="var(--accent-art)" fill-opacity=".45" stroke="none" />
     <path d="M52 150q56 9 93-15t63-8v38H52Z" fill="var(--accent-art)" stroke="none" />
     <path d="M52 145q41-24 87 2t69 3v16H52Z" fill="currentColor" opacity=".78" stroke="none" />

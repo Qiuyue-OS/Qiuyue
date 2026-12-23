@@ -1,5 +1,5 @@
 import { html, Modal, t, useEffect, useState } from './lib.js';
-import { APPEARANCE_KEY, DEFAULT_APPEARANCE, applyAppearance, normalizeColor, readAppearance, saveAppearance } from './theme.js';
+import { APPEARANCE_KEY, DEFAULT_APPEARANCE, PALETTES, applyAppearance, normalizeColor, readAppearance, saveAppearance } from './theme.js';
 
 function load() { try { return readAppearance(localStorage); } catch { return { ...DEFAULT_APPEARANCE }; } }
 const presets = [['Mist blue', '雾蓝', '#536FB5'], ['Iris', '鸢紫', '#8064B2'], ['Rose', '樱粉', '#BA6F8D'], ['Forest', '墨绿', '#315F4B'], ['Amber', '琥珀', '#B88637'], ['Graphite', '石墨', '#646874']];
@@ -24,21 +24,27 @@ export function Appearance() {
     setValue(next); applyAppearance(next);
     try { setStored(saveAppearance(localStorage, next)); } catch { setStored(false); }
   };
-  const choose = accent => { setDraft(accent); change({ ...value, accent }); };
+  // An accent or a named theme each replace the other; only the light/dark mode carries over.
+  const setAccent = accent => change({ accent, mode: value.mode });
+  const choose = accent => { setDraft(accent); setAccent(accent); };
+  const pick = palette => { const { accent } = PALETTES[palette].light; setDraft(accent); change({ accent, mode: value.mode, palette }); };
   const invalid = !normalizeColor(draft);
   return html`
     <button class="theme-trigger" onClick=${() => { setDraft(value.accent); setOpen(true); }}><span class="theme-chip" aria-hidden="true"></span>${t('Appearance', '主题色')}</button>
     ${open ? html`<${Modal} title=${t('Appearance', '主题色')} class="theme-dialog" onClose=${() => setOpen(false)} footer=${html`
       <button class="ghost" onClick=${() => { setDraft(DEFAULT_APPEARANCE.accent); change({ ...DEFAULT_APPEARANCE }); }}>${t('Reset', '恢复默认')}</button>
       <button class="primary" onClick=${() => setOpen(false)}>${t('Done', '完成')}</button>`}>
-      <p class="muted small">${t('Choose a color. Every page updates immediately.', '选一个喜欢的颜色，整套界面立即跟着变化。')}</p>
-      <h3>${t('Presets', '预设配色')}</h3>
-      <div class="theme-presets">${presets.map(([en, zh, color]) => html`<button class="theme-preset" aria-pressed=${value.accent === color} aria-label=${t(en, zh)} onClick=${() => choose(color)}>
-        <span class="theme-swatch" style=${`background:${color}`} aria-hidden="true"></span><span>${t(en, zh)} ${value.accent === color ? '✓' : ''}</span></button>`)}</div>
-      <h3><label for="theme-hex">${t('Custom color', '自定义颜色')}</label></h3>
+      <p class="muted small">${t('Choose a theme or a color. Every page updates immediately.', '选一套主题或一个颜色，整套界面立即跟着变化。')}</p>
+      <h3>${t('Themes', '主题')}</h3>
+      <div class="theme-palettes">${Object.entries(PALETTES).map(([id, { name, light, moonInk }]) => html`<button class="theme-preset" aria-pressed=${value.palette === id} aria-label=${t(...name)} onClick=${() => pick(id)}>
+        <span class="theme-palette" style=${`--side:${light.side};--paper:${light.bg};--ink:${light.accent};--moon:${moonInk}`} aria-hidden="true"></span><span>${t(...name)} ${value.palette === id ? '✓' : ''}</span></button>`)}</div>
+      <h3>${t('Accent colors', '强调色')}</h3>
+      <div class="theme-presets">${presets.map(([en, zh, color]) => { const on = !value.palette && value.accent === color; return html`<button class="theme-preset" aria-pressed=${on} aria-label=${t(en, zh)} onClick=${() => choose(color)}>
+        <span class="theme-swatch" style=${`background:${color}`} aria-hidden="true"></span><span>${t(en, zh)} ${on ? '✓' : ''}</span></button>`; })}</div>
+      <h3><label for="theme-hex">${t('Custom accent', '自定义强调色')}</label></h3>
       <div class="theme-custom"><input type="color" aria-label=${t('Pick a color', '选择主题颜色')} value=${value.accent} onInput=${event => choose(event.currentTarget.value.toUpperCase())} />
         <input id="theme-hex" class="mono" value=${draft} maxlength="7" placeholder="#536FB5" spellcheck="false" aria-invalid=${invalid} aria-describedby="theme-error" onInput=${event => {
-          const text = event.currentTarget.value; setDraft(text); const color = normalizeColor(text); if (color) change({ ...value, accent: color });
+          const text = event.currentTarget.value; setDraft(text); const color = normalizeColor(text); if (color) setAccent(color);
         }} /></div>
       <span id="theme-error" role="status" class="error small">${invalid ? t('Enter a 3 or 6 digit HEX color, such as #536FB5.', '请输入 3 位或 6 位 HEX 色值，例如 #536FB5。') : ''}</span>
       <h3>${t('Color mode', '显示模式')}</h3>

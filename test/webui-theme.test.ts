@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { parseHTML } from 'linkedom';
-import { APPEARANCE_KEY, DEFAULT_APPEARANCE, normalizeColor, normalizeAppearance, themeTokens, contrastRatio, readAppearance, saveAppearance } from '../src/webui/public/theme.js';
+import { APPEARANCE_KEY, DEFAULT_APPEARANCE, PALETTES, normalizeColor, normalizeAppearance, themeTokens, contrastRatio, readAppearance, saveAppearance } from '../src/webui/public/theme.js';
 
 test('the top bar does not trap the fixed appearance dialog with a backdrop filter', () => {
   const css = readFileSync(new URL('../src/webui/public/style.css', import.meta.url), 'utf8');
@@ -31,6 +31,32 @@ test('custom colors keep primary buttons and accent text readable in light and d
     for (const surface of ['bg', 'panel', 'accent-soft'] as const) assert.ok(contrastRatio(tokens.accent, tokens[surface]) >= 4.5, `${color} / ${dark} / ${surface}`);
     assert.ok(contrastRatio(tokens['nav-text'], tokens['nav-active']) >= 4.5, `${color} navigation`);
   }
+});
+
+test('named themes stay readable in light and dark and set the same variables as accent themes', () => {
+  const names = Object.keys(themeTokens(DEFAULT_APPEARANCE.accent)).sort();
+  const pairs = [['on-accent', 'accent-fill'], ['text', 'bg'], ['text', 'panel'], ['muted', 'bg'], ['muted', 'panel'],
+    ['accent', 'bg'], ['accent', 'panel'], ['accent', 'accent-soft'], ['nav-text', 'nav-active'],
+    ['side-text', 'side-bg'], ['side-muted', 'side-bg'], ['side-strong', 'side-bg']] as const;
+  for (const [id, palette] of Object.entries(PALETTES)) for (const dark of [false, true]) {
+    const tokens = themeTokens(palette.light.accent, dark, id);
+    assert.deepEqual(Object.keys(tokens).sort(), names, `${id}: switching themes must not leave a variable behind`);
+    for (const [text, surface] of pairs) assert.ok(contrastRatio(tokens[text], tokens[surface]) >= 4.5, `${id} / ${dark ? 'dark' : 'light'} / ${text} on ${surface}`);
+  }
+});
+
+test('a browser without a stored color gets the persimmon theme and a stored color is kept', () => {
+  assert.equal(normalizeAppearance(null).palette, 'persimmon');
+  assert.equal(PALETTES.persimmon.light.accent, DEFAULT_APPEARANCE.accent);
+  assert.deepEqual(normalizeAppearance({ mode: 'dark' }), { ...DEFAULT_APPEARANCE, mode: 'dark' });
+  assert.deepEqual(normalizeAppearance({ accent: '#315F4B', mode: 'light' }), { accent: '#315F4B', mode: 'light' });
+});
+
+test('a named theme is stored with the preference and an unknown name falls back to the accent', () => {
+  assert.deepEqual(normalizeAppearance({ palette: 'moonlit', accent: '#000000', mode: 'dark' }), { accent: '#2E4E7E', mode: 'dark', palette: 'moonlit' });
+  for (const palette of ['missing', 'constructor', '__proto__', 5]) assert.deepEqual(normalizeAppearance({ palette, accent: '#abc', mode: 'light' }), { accent: '#AABBCC', mode: 'light' });
+  assert.equal(themeTokens('#2E4E7E', false, 'moonlit')['side-bg'], '#142334');
+  assert.notEqual(themeTokens('#2E4E7E', false)['side-bg'], '#142334');
 });
 
 test('appearance round-trips only its own browser preference and tolerates denied storage', () => {
