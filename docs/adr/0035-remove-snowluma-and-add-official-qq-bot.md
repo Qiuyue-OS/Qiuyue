@@ -4,6 +4,8 @@
 
 Accepted. Supersedes [ADR-0032](0032-extract-snowluma-as-optional-external-app.md) and amends [ADR-0033](0033-move-all-chat-apps-to-packages.md) and [ADR-0034](0034-digital-life-operating-system-architecture.md). Historical ADRs ([ADR-0010](0010-expose-native-snowluma-actions.md), [ADR-0011](0011-perceive-all-snowluma-push-events.md), [ADR-0013](0013-share-qzone-posts-through-qzone-share-service.md), [ADR-0032](0032-extract-snowluma-as-optional-external-app.md)) remain as architectural history for operators running SnowLuma as an independent third-party App.
 
+> **Package rename note:** Following the creation of the `Qiuyue-OS` GitHub and `qiuyue-os` npm organizations, the standalone package under `sdk/app-sdk/` was renamed from `qiuyue-app-sdk` to `@qiuyue-os/app-sdk` (`publishConfig.access = "public"`).
+
 ## Context
 
 Even after [ADR-0032](0032-extract-snowluma-as-optional-external-app.md) isolated `packages/snowluma/` from the root `package.json` dependency graph:

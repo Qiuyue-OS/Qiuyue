@@ -31,7 +31,7 @@ import {
   type AppPermissions,
   type AppReloadMode,
   type JsonSchema,
-} from 'qiuyue-app-sdk';
+} from '@qiuyue-os/app-sdk';
 
 export {
   APP_ID_PATTERN,

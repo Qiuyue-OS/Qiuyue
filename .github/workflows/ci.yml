@@ -14,7 +14,7 @@ jobs:
           node-version-file: .nvmrc
           cache: npm
       - run: npm ci
-      - run: node -e "import('qiuyue-app-sdk').then(m => { if (typeof m.validateAppManifest !== 'function') process.exit(1); })"
+      - run: node -e "import('@qiuyue-os/app-sdk').then(m => { if (typeof m.validateAppManifest !== 'function') process.exit(1); })"
       - run: npm run check
       - run: npm test
         timeout-minutes: 10

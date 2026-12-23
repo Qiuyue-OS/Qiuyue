@@ -351,7 +351,7 @@ npm run build:apps -- local-chat discord telegram qq-bot mcp-bridge
 
 ## 使用 App SDK v3 开发应用
 
-公共 App SDK v3 契约定义在独立零依赖子包 [`sdk/app-sdk/`](../sdk/app-sdk/)（`qiuyue-app-sdk`）中，并由 [`src/app-sdk.ts`](../src/app-sdk.ts)（`qiuyue-digital-life/app-sdk`）统一重导出。内置应用（`src/apps/*`）、官方应用包（`packages/*`）与外部独立第三方应用共用完全相同的 `defineApp` 与 `AppContext` 接口。
+公共 App SDK v3 契约定义在独立零依赖子包 [`sdk/app-sdk/`](../sdk/app-sdk/)（`@qiuyue-os/app-sdk`）中，并由 [`src/app-sdk.ts`](../src/app-sdk.ts)（`qiuyue-digital-life/app-sdk`）统一重导出。内置应用（`src/apps/*`）、官方应用包（`packages/*`）与外部独立第三方应用共用完全相同的 `defineApp` 与 `AppContext` 接口。
 
 ### 最小外部应用示例
 

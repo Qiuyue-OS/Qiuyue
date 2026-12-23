@@ -21,7 +21,7 @@ This roadmap outlines the current status and near-term direction for **Qiuyue OS
 
 - **Public Social Benchmark Leaderboard** — Publish reproducible multi-run scores across major cloud and local vision models using `models eval`, and invite community submissions in Discussions.
 - **Signed Desktop Releases & Package Managers** — Add official Windows/macOS code signing to remove SmartScreen/Gatekeeper warnings, and distribute via Homebrew Cask, `winget`, and `scoop`.
-- **App SDK Ecosystem Bootstrap** — Publish `qiuyue-app-sdk` to npm and ship a minimal third-party App starter template repository for community developers.
+- **App SDK Ecosystem Bootstrap** — Publish `@qiuyue-os/app-sdk` to npm and ship a minimal third-party App starter template repository for community developers.
 - **Read-Only External Embodiment Bridge** — Expose an authenticated, strictly read-only `phase` bridge (`idle`, `thinking`, `acting`, `resting`, `paused`, `reviewing`) outside the Kernel and WebUI so external desktop companions (Live2D / VRM / lightweight sprite widgets) can reflect runtime state without coupling avatar code into the OS.
 - **Starter Persona Gallery** — Ship additional optional starter templates alongside the default `persona.example*.md` so first-time users can explore distinct social temperaments out of the box.
 

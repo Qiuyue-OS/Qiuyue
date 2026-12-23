@@ -7,7 +7,7 @@ export {
   isActionNotDispatched,
   isNativeApiError,
   nativeErrorResult,
-} from 'qiuyue-app-sdk';
+} from '@qiuyue-os/app-sdk';
 
 /** A native API operation. The host never narrows its parameters to a shared chat API. */
 export interface NativeActionDefinition {

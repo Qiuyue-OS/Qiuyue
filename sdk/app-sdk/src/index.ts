@@ -1,5 +1,5 @@
 /**
- * Public App SDK v3 (`apiVersion: 3`) — `qiuyue-app-sdk`.
+ * Public App SDK v3 (`apiVersion: 3`) — `@qiuyue-os/app-sdk`.
  * Built-in apps (`src/apps/*`), first-party packages (`packages/*`), and standalone third-party
  * apps implement this exact same contract.
  */

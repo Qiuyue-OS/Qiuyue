@@ -8,4 +8,4 @@ export {
   type ConversationType,
   type EventSource,
   type PlatformIdentity,
-} from 'qiuyue-app-sdk';
+} from '@qiuyue-os/app-sdk';

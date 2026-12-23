@@ -1,5 +1,5 @@
 import { parseConversationRef } from './identity.js';
-import { errorText, isHeartbeat, type Action, type EnvironmentEvent } from 'qiuyue-app-sdk';
+import { errorText, isHeartbeat, type Action, type EnvironmentEvent } from '@qiuyue-os/app-sdk';
 
 export { errorText, isHeartbeat, type Action, type EnvironmentEvent };
 

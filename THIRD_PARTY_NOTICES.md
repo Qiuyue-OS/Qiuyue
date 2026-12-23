@@ -4,7 +4,7 @@ The repository's MIT license applies to its original code. Dependencies and down
 
 ## Core & chat apps
 
-The **Qiuyue OS core kernel repository** (`package.json` and `package-lock.json`) does **not** depend on or install any third-party chat platform runtime SDK. Default installations (`npm ci`) include only the kernel, the zero-dependency [`qiuyue-app-sdk`](sdk/app-sdk/) package, and the five platform-neutral pre-installed system apps (`drawing`, `gallery`, `web-reader`, `web-search`, `workspace`). All first-party chat apps (`local-chat`, `discord`, `telegram`, `qq-bot`), online-life/media apps, and bridge apps (`mcp-bridge`) live under `packages/` with zero external runtime dependencies and are installed into `apps/` via `apps install <id>` or `npm run app:install -- <id>`.
+The **Qiuyue OS core kernel repository** (`package.json` and `package-lock.json`) does **not** depend on or install any third-party chat platform runtime SDK. Default installations (`npm ci`) include only the kernel, the zero-dependency [`@qiuyue-os/app-sdk`](sdk/app-sdk/) package, and the five platform-neutral pre-installed system apps (`drawing`, `gallery`, `web-reader`, `web-search`, `workspace`). All first-party chat apps (`local-chat`, `discord`, `telegram`, `qq-bot`), online-life/media apps, and bridge apps (`mcp-bridge`) live under `packages/` with zero external runtime dependencies and are installed into `apps/` via `apps install <id>` or `npm run app:install -- <id>`.
 
 Third-party community or source-available apps (such as a standalone `qiuyue-app-snowluma` repository) are not included in this repository and remain governed by their own repositories and licenses when installed externally via `apps install`.
 

@@ -33,7 +33,7 @@ npm run build
 npm run build:apps
 ```
 
-All first-party chat and online-life apps live under `packages/` (MIT-licensed, zero isolated runtime dependencies), are type-checked by `npm run check`, bundled by `npm run build:apps`, and installed locally into `apps/` with `npm run app:install -- <id...>`. See [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) and [`docs/apps.md`](docs/apps.md) for external third-party apps built on `qiuyue-app-sdk`.
+All first-party chat and online-life apps live under `packages/` (MIT-licensed, zero isolated runtime dependencies), are type-checked by `npm run check`, bundled by `npm run build:apps`, and installed locally into `apps/` with `npm run app:install -- <id...>`. See [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) and [`docs/apps.md`](docs/apps.md) for external third-party apps built on `@qiuyue-os/app-sdk`.
 
 Run tests relevant to your change before the full checks. If you cannot complete a check, state the command, reason, and impact in the PR. Update generated API catalogs through the repository's synchronization scripts and check for unrelated changes.
 

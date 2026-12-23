@@ -351,7 +351,7 @@ Set `tokenEnv` on any instance to name the credential key in `credentials.json` 
 
 ## Authoring apps with App SDK v3
 
-The public App SDK v3 contract lives in [`sdk/app-sdk/`](../sdk/app-sdk/) (`qiuyue-app-sdk`, zero external runtime dependencies) and is re-exported by [`src/app-sdk.ts`](../src/app-sdk.ts) (`qiuyue-digital-life/app-sdk`). Both built-in apps (`src/apps/*`), first-party packages (`packages/*`), and standalone third-party apps use the same `defineApp` and `AppContext` interface.
+The public App SDK v3 contract lives in [`sdk/app-sdk/`](../sdk/app-sdk/) (`@qiuyue-os/app-sdk`, zero external runtime dependencies) and is re-exported by [`src/app-sdk.ts`](../src/app-sdk.ts) (`qiuyue-digital-life/app-sdk`). Both built-in apps (`src/apps/*`), first-party packages (`packages/*`), and standalone third-party apps use the same `defineApp` and `AppContext` interface.
 
 ### Minimal external app example
 

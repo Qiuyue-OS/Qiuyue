@@ -11,7 +11,7 @@ import {
   type DisplayProjector,
   type EventDisplayProjection,
   type MediaPreviewResolver,
-} from 'qiuyue-app-sdk';
+} from '@qiuyue-os/app-sdk';
 
 export {
   displayImageUrl,

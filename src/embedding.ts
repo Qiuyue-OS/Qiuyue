@@ -6,7 +6,7 @@ import {
   type Embedder,
   type Line,
   type SemanticSource,
-} from 'qiuyue-app-sdk';
+} from '@qiuyue-os/app-sdk';
 
 export { closestLine, unit, type Embedder, type Line, type SemanticSource };
 

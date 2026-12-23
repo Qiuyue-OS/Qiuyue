@@ -392,7 +392,7 @@ test('packaged chat apps (discord, telegram, and qq-bot) strictly import only ap
       const content = readFileSync(join(dir, file), 'utf8');
       for (const match of content.matchAll(importPattern)) {
         const spec = match[1] ?? match[2] ?? '';
-        const allowed = spec === '../../src/app-sdk.js' || spec === 'qiuyue-app-sdk' || spec.startsWith('node:') || spec.startsWith('./');
+        const allowed = spec === '../../src/app-sdk.js' || spec === '@qiuyue-os/app-sdk' || spec.startsWith('node:') || spec.startsWith('./');
         assert.ok(allowed, `packages/${dirName}/${file} has disallowed import "${spec}"`);
       }
     }

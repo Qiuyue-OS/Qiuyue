@@ -251,7 +251,7 @@ async function main() {
   mkdirSync(stagingDir, { recursive: true });
 
   try {
-    // 1. Copy compiled dist/, pre-built local qiuyue-app-sdk package, and starter files
+    // 1. Copy compiled dist/, pre-built local @qiuyue-os/app-sdk package, and starter files
     cpSync(join(repoRoot, 'dist'), join(stagingDir, 'dist'), { recursive: true });
     const stagedSdkDir = join(stagingDir, 'sdk', 'app-sdk');
     mkdirSync(stagedSdkDir, { recursive: true });
@@ -276,10 +276,11 @@ async function main() {
       npmInstallArgs.push(`--os=${platform}`, `--cpu=${arch}`);
     }
     runOrThrow(npm.command, npmInstallArgs, { cwd: stagingDir });
-    // Materialize `node_modules/qiuyue-app-sdk` as a real directory (replacing any symlink/junction)
+    // Materialize `node_modules/@qiuyue-os/app-sdk` as a real directory (replacing any symlink/junction)
     // so packaged Windows/macOS/Linux installers and portable archives never carry cross-tree SDK links.
-    const installedSdkDir = join(stagingDir, 'node_modules', 'qiuyue-app-sdk');
+    const installedSdkDir = join(stagingDir, 'node_modules', '@qiuyue-os', 'app-sdk');
     rmSync(installedSdkDir, { recursive: true, force: true });
+    mkdirSync(dirname(installedSdkDir), { recursive: true });
     cpSync(stagedSdkDir, installedSdkDir, { recursive: true });
     rmSync(join(stagingDir, 'sdk'), { recursive: true, force: true });
     rmSync(join(stagingDir, 'package-lock.json'), { force: true });

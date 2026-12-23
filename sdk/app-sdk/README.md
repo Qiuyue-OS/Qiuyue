@@ -1,19 +1,19 @@
-# `qiuyue-app-sdk`
+# `@qiuyue-os/app-sdk`
 
 App SDK v3 (`apiVersion: 3`) TypeScript types and zero-dependency stateless runtime helpers for building **Qiuyue OS** Apps.
 
 ## Install
 
 ```bash
-npm install qiuyue-app-sdk
+npm install @qiuyue-os/app-sdk
 ```
 
-Keep `qiuyue-app-sdk` in `dependencies` when distributing a source-installable Qiuyue OS App (for example via `qiuyue apps install git+https://...`). It has **zero** transitive npm dependencies and uses only Node.js built-in modules (`node:crypto`, `node:net`, `node:path`). Building the SDK from source requires TypeScript and `@types/node` (declared in `devDependencies`).
+Keep `@qiuyue-os/app-sdk` in `dependencies` when distributing a source-installable Qiuyue OS App (for example via `qiuyue apps install git+https://...`). It has **zero** transitive npm dependencies and uses only Node.js built-in modules (`node:crypto`, `node:net`, `node:path`). Building the SDK from source requires TypeScript and `@types/node` (declared in `devDependencies`).
 
 ## Quick Example
 
 ```ts
-import { defineApp } from 'qiuyue-app-sdk';
+import { defineApp } from '@qiuyue-os/app-sdk';
 
 export default defineApp({
   id: 'hello-world',

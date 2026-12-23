@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
-import { digest, eventRef } from 'qiuyue-app-sdk';
+import { digest, eventRef } from '@qiuyue-os/app-sdk';
 import { developmentKinds, type Action, type EnvironmentEvent, type Memory, type MemoryKind, type RestWatch } from '../domain.js';
 import { parseConversationRef, parsePersonRef } from '../identity.js';
 

@@ -19,7 +19,7 @@ import {
   type ChatRecordSession,
   type ChatRecordStore,
   type ZonedParts,
-} from 'qiuyue-app-sdk';
+} from '@qiuyue-os/app-sdk';
 
 export {
   DEFAULT_TIME_ZONE,

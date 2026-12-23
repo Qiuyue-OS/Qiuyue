@@ -1,5 +1,5 @@
 {
-  "name": "qiuyue-app-sdk",
+  "name": "@qiuyue-os/app-sdk",
   "version": "0.1.0",
   "description": "App SDK v3 types and stateless runtime helpers for building Qiuyue OS Apps.",
   "keywords": [
@@ -10,6 +10,9 @@
     "plugin-sdk"
   ],
   "license": "MIT",
+  "publishConfig": {
+    "access": "public"
+  },
   "homepage": "https://github.com/Qiuyue-OS/Qiuyue/tree/main/sdk/app-sdk#readme",
   "repository": {
     "type": "git",

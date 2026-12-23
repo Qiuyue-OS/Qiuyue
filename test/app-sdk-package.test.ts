@@ -2,16 +2,17 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import test from 'node:test';
-import * as sdk from 'qiuyue-app-sdk';
+import * as sdk from '@qiuyue-os/app-sdk';
 import * as hostManifest from '../src/app-manifest.js';
 import * as hostSdk from '../src/app-sdk.js';
 
 const sdkRoot = resolve(process.cwd(), 'sdk/app-sdk');
 
-test('qiuyue-app-sdk package manifest is publishable with zero external runtime dependencies', () => {
+test('@qiuyue-os/app-sdk package manifest is publishable with zero external runtime dependencies', () => {
   const pkg = JSON.parse(readFileSync(join(sdkRoot, 'package.json'), 'utf8')) as Record<string, unknown>;
-  assert.equal(pkg.name, 'qiuyue-app-sdk');
+  assert.equal(pkg.name, '@qiuyue-os/app-sdk');
   assert.equal(pkg.license, 'MIT');
+  assert.equal((pkg.publishConfig as Record<string, unknown>)?.access, 'public');
   assert.equal(pkg.type, 'module');
   assert.equal(pkg.private, undefined);
   assert.equal(pkg.dependencies, undefined);
@@ -22,7 +23,7 @@ test('qiuyue-app-sdk package manifest is publishable with zero external runtime 
   assert.ok(existsSync(join(sdkRoot, 'dist/index.d.ts')));
 });
 
-test('qiuyue-app-sdk sources import only relative modules and node:* built-ins', () => {
+test('@qiuyue-os/app-sdk sources import only relative modules and node:* built-ins', () => {
   const srcDir = join(sdkRoot, 'src');
   const files = readdirSync(srcDir).filter(name => name.endsWith('.ts'));
   assert.ok(files.length >= 8);
@@ -39,7 +40,7 @@ test('qiuyue-app-sdk sources import only relative modules and node:* built-ins',
   }
 });
 
-test('src/app-sdk.ts re-exports the exact qiuyue-app-sdk runtime surface', () => {
+test('src/app-sdk.ts re-exports the exact @qiuyue-os/app-sdk runtime surface', () => {
   assert.equal(hostSdk.defineApp, sdk.defineApp);
   assert.equal(hostSdk.ActionNotDispatchedError, sdk.ActionNotDispatchedError);
   assert.equal(hostSdk.NativeApiError, sdk.NativeApiError);
