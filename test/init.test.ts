@@ -67,7 +67,7 @@ test('initializeInstallation creates starter files with 0600 credentials and ena
 
     const raw = JSON.parse(readFileSync(configPath, 'utf8'));
     assert.equal(raw.uiLanguage, 'en');
-    assert.equal(raw.life.enabled, false);
+    assert.equal(raw.life.enabled, true);
     assert.equal(raw.identity.name, 'Qiuyue');
     assert.deepEqual(raw.apps.local_main, {
       app: 'local-chat',
@@ -81,7 +81,7 @@ test('initializeInstallation creates starter files with 0600 credentials and ena
     // Fresh config passes schema/manifest loading without needing real API keys.
     const loaded = loadConfig(configPath);
     assert.equal(loaded.apps.local_main?.enabled, true);
-    assert.equal(loaded.life.enabled, false);
+    assert.equal(loaded.life.enabled, true);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

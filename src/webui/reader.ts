@@ -3,7 +3,7 @@ import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readS
 import { dirname, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { alive } from './process.js';
-import { developmentKinds, isDevelopment, type DevelopmentKind, type Memory, type MemoryKind, type RestWatch, type Wake } from '../domain.js';
+import { developmentKinds, isDevelopment, OPENING_LIFE_WAKES, type DevelopmentKind, type Memory, type MemoryKind, type RestWatch, type Wake } from '../domain.js';
 import { residentDisplayName, type Config } from '../config.js';
 import type { ContextCheckpoint } from '../context.js';
 import { itemizeWorkingContext } from '../prompt-itemization.js';
@@ -108,7 +108,7 @@ export type ChronicleTimelineItem = {
   | { kind: 'rest'; phase: 'plan'; dueAt: number; startAt?: number; endAt?: number; status: Wake['status']; watch?: RestWatch }
   | { kind: 'rest'; phase: 'interval'; startAt: number; endAt: number }
   | { kind: 'rest'; phase: 'backlog'; startAt?: number; endAt: number; observed: boolean; conversations?: number; messages?: number; notices?: number }
-  | { kind: 'life_wake'; freeTime: boolean; activity?: string }
+  | { kind: 'life_wake'; freeTime: boolean; opening?: boolean; activity?: string }
   | { kind: 'online'; platform: string; operation: string; url?: string; outcome?: string }
   | { kind: 'drawing'; description: string; tags: string[]; thumbnailUrl: string; available: boolean }
   | ({ kind: 'pursuit'; change: 'started' | 'updated' | 'finished' | 'dropped' } & ChroniclePursuit)
@@ -1587,7 +1587,8 @@ function visitEvents(db: DatabaseSync, activity: Map<string, string>, social: bo
         const text = String(event.text);
         if (kind === 'wake') {
           const title = text.replace(/^Activity due \(decide whether it is still appropriate now\):\s*/, '');
-          return { id, at, kind: 'life_wake', title, fictional: false, freeTime: payload.freeTime === true, activity: activity.get(id) };
+          const opening = Object.values<string>(OPENING_LIFE_WAKES).includes(title);
+          return { id, at, kind: 'life_wake', title: opening ? '' : title, fictional: false, freeTime: payload.freeTime === true, ...(opening && { opening }), activity: activity.get(id) };
         }
         return { id, at, kind: 'online', fictional: false, ...onlineEntry(kind, text, payload) };
       });
@@ -1983,6 +1984,7 @@ function formatChronicle(report: ChronicleReport, options: ChronicleExportOption
       case 'life_wake':
         label = t('Life wake', '自主生活');
         if (item.freeTime) title = t('A little free time', '一段空闲时光');
+        if (item.opening) title = t('Her own days begin', '开始过自己的日子');
         detail = clean(item.activity ?? '');
         break;
       case 'online': {

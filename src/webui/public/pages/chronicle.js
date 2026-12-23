@@ -204,7 +204,7 @@ function EntryBody({ item, onInspect, clock }) {
   switch (item.kind) {
     case 'rest': return html`<${RestEntry} item=${item} clock=${clock} />`;
     case 'life_wake': return html`<div>
-      <h3>${item.freeTime ? t('A little free time', '一段空闲时光') : item.title}</h3>
+      <h3>${item.freeTime ? t('A little free time', '一段空闲时光') : item.opening ? t('Her own days begin', '开始过自己的日子') : item.title}</h3>
       ${item.activity ? html`<p>${t('Activity', '当时的活动')} · ${item.activity}</p>` : null}
     </div>`;
     case 'online': {

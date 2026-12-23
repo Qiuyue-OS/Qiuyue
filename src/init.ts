@@ -323,7 +323,6 @@ export async function initializeInstallation(options: InitOptions): Promise<Init
   if (writeConfig) {
     nextConfig = structuredClone(templateConfig);
     nextConfig.uiLanguage = lang;
-    nextConfig.life = { ...(isPlainObject(nextConfig.life) ? nextConfig.life : {}), enabled: false };
     const nextIdentity = isPlainObject(nextConfig.identity) ? { ...nextConfig.identity } : {};
     if (name !== undefined) {
       nextIdentity.name = name;

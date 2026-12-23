@@ -1,7 +1,7 @@
 import type { Config } from './config.js';
 import type { Brain } from './brain.js';
 import { Store, type PendingTiming } from './store.js';
-import { errorText, type EnvironmentEvent, type Wake } from './domain.js';
+import { errorText, OPENING_LIFE_WAKES, type EnvironmentEvent, type Wake } from './domain.js';
 import { recordTime } from './record.js';
 import { waitFor } from './async.js';
 
@@ -171,7 +171,7 @@ export class LifeRuntime {
       const prior = this.store.setting<number>('notedReviewedAt', 0);
       this.store.setSetting('lastReviewAt', prior > 0 ? prior : Date.now());
     }
-    if (this.store.settings().lifeEnabled && !this.store.wakes().some(wake => wake.kind === 'life')) this.store.schedule('Consider what you want to do and schedule your next activity; you may also rest.', 'life', Date.now());
+    if (this.store.settings().lifeEnabled && !this.store.wakes().some(wake => wake.kind === 'life')) this.store.schedule(OPENING_LIFE_WAKES.firstStart, 'life', Date.now());
     this.timer = setInterval(() => { void this.tick(); }, this.config.limits.tickMs);
     void this.tick();
   }
@@ -441,7 +441,7 @@ export class LifeRuntime {
     });
     this.abort();
     if (command === 'resume') this.retryAfter = 0;
-    if (command === 'life' && value && !this.store.wakes().some(wake => wake.kind === 'life')) this.store.schedule('Plan your own life according to your current persona and interests.', 'life', Date.now());
+    if (command === 'life' && value && !this.store.wakes().some(wake => wake.kind === 'life')) this.store.schedule(OPENING_LIFE_WAKES.switchedOn, 'life', Date.now());
     this.store.log('control', { command, value });
     return this.store.status(this.config.timeZone);
   }

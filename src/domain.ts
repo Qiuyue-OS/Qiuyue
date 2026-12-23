@@ -39,6 +39,11 @@ export interface RestWatch {
   conversations?: string[];
   keywords?: string[];
 }
+/** Wakes the program schedules when autonomous life first starts. Their titles instruct the model and are not shown as activities. */
+export const OPENING_LIFE_WAKES = {
+  firstStart: 'Consider what you want to do and schedule your next activity; you may also rest.',
+  switchedOn: 'Plan your own life according to your current persona and interests.',
+} as const;
 export interface Wake {
   id: string;
   title: string;

@@ -72,7 +72,7 @@ npm run dev -- apps reload all --config config.json
 
 所有 `multiInstance: true` 应用的工具都严格使用 **`<instanceId>__<op>`** 命名空间（即使只配置了一个实例也不省略前缀），以便后续新增同平台第二个账号时不会重命名已有工具或触发意外的上下文重置。各实例之间隔离各自的 `tokenEnv`、SQLite 存储（`app:<instanceId>:*`）、数据目录（`data/apps/<instanceId>/`）以及 `tools.allow` / `tools.deny` 操作权限。
 
-这些外部应用默认关闭、分别控制，不依赖内置 `web-reader` 或 `web-search` 的开关。关闭后工具和生活选项一起撤下，原有阅读历史保留。要让数字生命在空闲时自己去逛，还需要开启自主生活模式；开启外部应用本身不会打开自主生活。聊天中遇到链接仍可按当前情境决定是否阅读。
+这些外部应用默认关闭、分别控制，不依赖内置 `web-reader` 或 `web-search` 的开关。关闭后工具和生活选项一起撤下，原有阅读历史保留。数字生命在空闲时自己去逛还要有自主生活模式（默认开启）；如果关掉了，启用外部应用不会把它重新打开。聊天中遇到链接仍可按当前情境决定是否阅读。
 
 管理页与离线 `validate` 直接读取各应用的静态 `app.json` 与 `catalog.json`（不执行外部代码，[ADR-0020](adr/0020-a-management-page-apart-from-the-daemon.md)），无需启动实例即可展示名称、说明、设置表单、接口权限勾选表与凭据名称。请求超时、请求间隔、每日请求上限和限流后的冷却时间都属于实例 `settings`；校验在加载候选实例时进行，失败保留正在运行的版本。设置与凭据可通过 `apps reload` 热重载生效；工具声明、活动指令或 `contextVersion` 变化时才更新工作上下文。
 

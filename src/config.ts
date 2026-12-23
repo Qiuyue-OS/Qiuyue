@@ -517,7 +517,7 @@ export function loadConfig(path: string): Config {
           },
         }),
     life: {
-      enabled: false,
+      enabled: true,
       allowFiction: false,
       minWakeMs: 60_000,
       ...raw.life,

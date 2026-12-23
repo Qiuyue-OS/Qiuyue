@@ -13,6 +13,7 @@ import { DrawingLibrary } from '../src/apps/gallery/store.js';
 import { createBackup, restoreBackup } from '../src/backup.js';
 import { loadConfig } from '../src/config.js';
 import { requestControl } from '../src/control.js';
+import { OPENING_LIFE_WAKES } from '../src/domain.js';
 import { Store } from '../src/store.js';
 import { html } from '../src/webui/public/lib.js';
 import { ChroniclePage } from '../src/webui/public/pages/chronicle.js';
@@ -284,6 +285,19 @@ test('watch catch-ups do not end rest or double-count it, and pursuit history ne
   assert.ok(reader.chronicle().items.some(item => item.kind === 'pursuit' && item.status === 'finished'));
   assert.equal(reader.chronicle().summary.activePursuits.length, 0);
   for (const entry of reader.chronicleDays()) assert.equal(entry.totalItems, reader.chronicle({ day: entry.day }).items.length);
+});
+
+test('the first wake the program schedules reads as the start of her days, not as its instruction', t => {
+  const { store, reader } = fixture(t);
+  t.mock.timers.enable({ apis: ['Date'], now: halfPast });
+  store.schedule(OPENING_LIFE_WAKES.firstStart, 'life', halfPast);
+  store.schedule('Practise the second verse', 'life', halfPast);
+  store.enqueueDue(halfPast);
+  const wakes = reader.chronicle({ day }).items.filter(item => item.kind === 'life_wake');
+  assert.deepEqual(wakes.map(item => [item.title, item.kind === 'life_wake' && item.opening]).sort(), [['', true], ['Practise the second verse', undefined]]);
+  const { body } = reader.exportChronicle({ day });
+  assert.match(body, /开始过自己的日子/);
+  assert.doesNotMatch(body, /schedule your next activity/);
 });
 
 test('activity belongs to the source wake even when archived on the following day', t => {
