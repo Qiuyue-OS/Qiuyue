@@ -4,6 +4,31 @@ All notable changes to **Qiuyue OS** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.1] - 2026-12-24
+
+Visual & brand refresh, autonomous life enabled by default, 5 built-in bilingual starter personas, WebUI polish, and migration to the `Qiuyue-OS` organization.
+
+### Added
+
+- **Warm Persimmon Palette & Five Selectable Themes** — Made Warm Persimmon the default WebUI and desktop theme alongside four additional selectable Appearance themes, paired with a centered crescent brand mark across desktop app icons, boot screen, favicon, and landing page.
+- **5 Built-In Bilingual Starter Personas & Character Card Import** — Added five bilingual starter persona packs (Qiuyue, Xia You, Lin Cheng, Shen Zhou, and Jiang He) and safe WebUI character-card import previews.
+- **Prompt & Working Context Token Itemization** — Itemized system prompt sections and saved Working Context token breakdowns directly inside the WebUI.
+- **Automated Docker Compose Setup & Illustrated First-Launch Guide** — Streamlined first-run `docker-compose.yml` initialization and added an illustrated unsigned-launch guide (`docs/assets/first-launch.svg`).
+- **Dynamic Vision Provider Catalog & Windows Code-Signing Hooks** — Loaded vision-capable providers dynamically from the `@earendil-works/pi-ai` (`1.11.0`) catalog and added optional Windows signing hooks in `desktop-release.yml`.
+- **Bilingual Storefront, Website & 14s Product Demos** — Launched the zero-dependency bilingual landing page (`website/`), pure-English and pure-Chinese social preview cards, path-outlined EN & ZH README hero banners, updated architecture diagrams, and full-bleed 14-second EN & ZH WebUI demo loops.
+
+### Changed
+
+- **Autonomous Life On by Default** — New installations start with autonomous daily life enabled out of the box and name the opening life wake cleanly in Life Chronicle.
+- **`Qiuyue-OS` Organization & `@qiuyue-os/app-sdk`** — Migrated repository links and GHCR images to `Qiuyue-OS/Qiuyue` and renamed the standalone App SDK package to `@qiuyue-os/app-sdk`.
+- **Gender-Neutral Public & WebUI Copy** — Updated bilingual READMEs, landing page, WebUI chrome, and release notes to warm, character-neutral phrasing.
+- **Chronological Local Chat & WebUI Ergonomics** — Reordered Local Chat messages chronologically (oldest at top, newest at bottom with auto-scroll) above the composer, suppressed spurious modal close-button focus rings via `:focus-visible`, and fixed English singular/plural labels across Memories, Chronicle, Persona, and Apps.
+
+### Fixed
+
+- **Brain Recall, Steering & Loop Hygiene** — Honored recalls from conversations steered into an active thought, prevented silent-turn tool snowballs and context self-poisoning, debounced group steering, and added `allowed_openai_params` support for reranking and memory descriptions.
+- **WebUI Permissions & Status Consistency** — Preserved `defaultDeny` operations when switching App permissions to an allowlist, aligned reply status labels with their detail text, and guarded onboarding catalog fetches against stale preset switches.
+
 ## [0.1.0] - 2026-12-22
 
 First full release of **Qiuyue OS** featuring cross-platform desktop installers, portable bundles, 11 bundled zero-dependency official Apps, Thought X-Ray, Life Chronicle, and the open-source Social Benchmark.
@@ -43,5 +68,6 @@ First source release candidate of Qiuyue OS.
 - Hardened offline Life Snapshot restores and hot backups to strictly exclude credentials and reject sensitive custom headers.
 - Refreshed bilingual READMEs with light/dark vector architecture diagrams and Qiuyue mascot artwork.
 
+[0.1.1]: https://github.com/Qiuyue-OS/Qiuyue/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/Qiuyue-OS/Qiuyue/compare/v0.1.0-rc.1...v0.1.0
 [0.1.0-rc.1]: https://github.com/Qiuyue-OS/Qiuyue/releases/tag/v0.1.0-rc.1

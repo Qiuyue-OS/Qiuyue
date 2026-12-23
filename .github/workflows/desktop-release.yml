@@ -300,9 +300,9 @@ jobs:
           cat <<'EOF' > release-notes.md
           ## Qiuyue OS Desktop Client & Portable Bundles / 秋月 OS 桌面客户端与便携一键包
 
-          **A digital life with a life of her own.** She chats like a friend, remembers you and grows, and when the chats go quiet she lives her own days, shaped by the persona you write. Ships with 11 official Apps.
+          **One mind across all your apps — with a life of their own.** You write the persona; they live the days — exploring interests, keeping a diary, and chatting like a friend who knows when to stay quiet. Ships with 5 bilingual starter personas and 11 official Apps.
 
-          **有自己生活的数字生命。**聊天像个真朋友，记得你、也在成长；聊天安静下来，她按你写的人设过自己的日子。内置 11 个官方应用包。
+          **所有 App 里的同一个 TA，过着属于自己的日子。**人设由你写，日子由 TA 过——聊天安静时自己刷内容、记日记、休息，进群像真朋友一样会接梗、懂沉默。内置 5 套双语预置人设与 11 个官方应用包。
 
           See [`CHANGELOG.md`](https://github.com/Qiuyue-OS/Qiuyue/blob/main/CHANGELOG.md) for the full list of changes.
 

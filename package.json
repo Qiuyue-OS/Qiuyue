@@ -1,7 +1,7 @@
 {
   "name": "qiuyue-digital-life",
-  "version": "0.1.0",
-  "description": "Qiuyue OS — an operating system for a digital life with a life of her own: she chats like a friend, remembers and grows, and keeps busy when nobody is talking.",
+  "version": "0.1.1",
+  "description": "Qiuyue OS — an open-source Digital Life OS: one mind across all your apps, with a life of their own, natural group-chat silence, and pluggable Apps.",
   "keywords": [
     "digital-life",
     "digital-life-os",
