@@ -459,6 +459,11 @@ export function normalizeToolPermissions(raw?: unknown): { allow: '*' | string[]
   return { allow, deny: [...new Set(rawDeny as string[])] };
 }
 
+/** A catalog can require explicit opt-in even when the instance permits all operations by default. */
+export function permitsCatalogOperation(permissions: AppPermissions, operation: string, defaultDeny?: ReadonlySet<string>): boolean {
+  return permitsOperation(permissions, operation) && !(permissions.allow === '*' && defaultDeny?.has(operation));
+}
+
 /**
  * Validate `tools.allow` and `tools.deny` entries against a static catalog (when present)
  * and/or an explicit set of known operation names.

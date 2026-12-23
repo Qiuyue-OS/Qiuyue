@@ -30,7 +30,7 @@ import {
   formatAppToolName,
   manifestCredentialFields,
   normalizeToolPermissions,
-  permitsOperation,
+  permitsCatalogOperation,
   type ResolvedAppTraits,
 } from '../app-manifest.js';
 import type { AppRegistryEntry } from '../app-registry.js';
@@ -1287,18 +1287,16 @@ export class WebUi {
 
         const hasCatalog = Boolean(regEntry?.catalog);
         const catalogActionCount = regEntry?.catalog?.actions.length ?? 0;
-        const allowedOperationCount = hasCatalog && regEntry?.catalog
-          ? regEntry.catalog.actions.filter(action => permitsOperation(tools, action.name)).length
-          : null;
+        const defaultDeny = new Set(regEntry?.catalog?.defaultDeny);
+        const allowedOperations = regEntry?.catalog?.actions.filter(action => permitsCatalogOperation(tools, action.name, defaultDeny));
+        const allowedOperationCount = allowedOperations?.length ?? null;
 
         let toolNames: string[] = [];
         if (enabled) {
           if (regEntry?.origin === 'builtin' && inspectedInstanceTools?.[instanceId]) {
             toolNames = inspectedInstanceTools[instanceId]!;
-          } else if (regEntry?.catalog) {
-            toolNames = regEntry.catalog.actions
-              .filter(action => permitsOperation(tools, action.name))
-              .map(action => formatAppToolName(instanceId, action.name, traits.multiInstance));
+          } else if (allowedOperations) {
+            toolNames = allowedOperations.map(action => formatAppToolName(instanceId, action.name, traits.multiInstance));
           }
         }
 

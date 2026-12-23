@@ -342,6 +342,7 @@ Every instance accepts `tools: { allow, deny }`, using **bare** operation names 
 
 - `allow`: `"*"` (default) or an array of permitted bare operation names.
 - `deny`: array of denied bare operation names. `deny` always wins over `allow`.
+- Operations in a catalog’s `defaultDeny` stay disabled under `allow: "*"`. In the WebUI, switch to **Allowlist only** and select each one you want to enable. Switching modes or allowing a group of operations does not grant these permissions. App authors should declare the same `defaultDeny` in `catalog.json` and `ctx.catalog()` so offline previews match the running App.
 - When an app provides `catalog.json`, `loadConfig()` and `validate` reject unknown operation names offline (plus any non-catalog tool names declared in `manifest.extraOperations`).
 - `allow: "*"` includes destructive, administrative, paid, and connection-management operations; narrow `allow` or add operations to `deny` before starting. Tool availability also depends on platform-side account permissions.
 

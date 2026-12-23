@@ -86,9 +86,7 @@ export function inspectConfig(config: Config, credential: CredentialReader = env
           setup(ctx) {
             ctx.catalog({
               version: regEntry.manifest.apiVersionLabel ?? regEntry.manifest.version ?? '1.0.0',
-              ...(staticCatalog.source ? { source: staticCatalog.source } : {}),
-              actions: staticCatalog.actions,
-              ...(staticCatalog.frequent ? { frequent: staticCatalog.frequent } : {}),
+              ...staticCatalog,
               execute: offline,
             });
           },

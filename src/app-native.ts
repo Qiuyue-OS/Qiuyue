@@ -15,7 +15,7 @@ import type {
 import {
   formatAppToolName,
   normalizeToolPermissions,
-  permitsOperation,
+  permitsCatalogOperation,
   validateToolPermissions,
 } from './app-manifest.js';
 import { conversationPolicyMode, type PoliciesConfig } from './domain.js';
@@ -211,11 +211,8 @@ export function bindNativeCatalog(options: BindNativeCatalogOptions): BoundNativ
     .filter((note): note is string => typeof note === 'string' && note.trim().length > 0)
     .map(note => note.trim());
 
-  const allowedOperation = (operation: string): boolean => {
-    if (!byOperation.has(operation) || !permitsOperation(permissions, operation)) return false;
-    if (defaultDeny?.has(operation) && permissions.allow === '*') return false;
-    return true;
-  };
+  const allowedOperation = (operation: string): boolean =>
+    byOperation.has(operation) && permitsCatalogOperation(permissions, operation, defaultDeny);
 
   const allowed = (toolName: string): boolean => {
     const entry = operations.get(toolName);

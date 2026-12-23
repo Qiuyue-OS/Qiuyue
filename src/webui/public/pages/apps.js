@@ -77,8 +77,6 @@ const stateBadge = (inst, daemonRunning) => {
   return { kind: '', text: inst.state };
 };
 
-const permitted = tools => name => !(tools?.deny ?? []).includes(name) && (tools?.allow === '*' || (tools?.allow ?? []).includes(name));
-
 function suggestInstanceId(appId, takenSet, manifest) {
   const prefixMap = {
     discord: 'discord',
@@ -461,6 +459,7 @@ function PermissionsModal({ instance, configHash, onClose, onSaved }) {
 
   const actions = catalog.data?.actions ?? [];
   const frequentSet = useMemo(() => new Set(catalog.data?.frequent ?? []), [catalog.data]);
+  const defaultDeny = useMemo(() => new Set(catalog.data?.defaultDeny), [catalog.data]);
   const categories = useMemo(() => {
     const counts = new Map();
     for (const action of actions) {
@@ -470,7 +469,8 @@ function PermissionsModal({ instance, configHash, onClose, onSaved }) {
     return [...counts.entries()];
   }, [actions]);
 
-  const isAllowed = permitted(tools);
+  const isAllowed = name => !tools.deny.includes(name)
+    && (tools.allow === '*' ? !defaultDeny.has(name) : tools.allow.includes(name));
   const allowedCount = actions.filter(action => isAllowed(action.name)).length;
   const readOnlyCount = actions.filter(action => action.readOnly).length;
   const dirty = JSON.stringify(tools) !== JSON.stringify(instance.tools ?? { allow: '*', deny: [] });
@@ -485,7 +485,7 @@ function PermissionsModal({ instance, configHash, onClose, onSaved }) {
     if (accessFilter === 'allowed') return isAllowed(action.name);
     if (accessFilter === 'denied') return !isAllowed(action.name);
     return true;
-  }), [actions, category, needle, accessFilter, tools]);
+  }), [actions, category, needle, accessFilter, tools, defaultDeny]);
 
   const toggleOne = (name, allowOn) => {
     setTools(prev => {
@@ -500,7 +500,7 @@ function PermissionsModal({ instance, configHash, onClose, onSaved }) {
   };
 
   const applyBulk = (targetActions, allowOn) => {
-    const names = new Set(targetActions.map(a => a.name));
+    const names = new Set(targetActions.map(a => a.name).filter(name => !allowOn || !defaultDeny.has(name)));
     setTools(prev => {
       if (prev.allow === '*') {
         const deny = allowOn
@@ -518,14 +518,14 @@ function PermissionsModal({ instance, configHash, onClose, onSaved }) {
 
   const setAllowAll = () => setTools({ allow: '*', deny: [] });
   const setReadOnlyOnly = () => {
-    const readOnlyNames = actions.filter(a => a.readOnly).map(a => a.name).sort();
+    const readOnlyNames = actions.filter(a => a.readOnly && (!defaultDeny.has(a.name) || isAllowed(a.name))).map(a => a.name).sort();
     setTools({ allow: readOnlyNames, deny: [] });
   };
   const setDenyAll = () => setTools({ allow: [], deny: [] });
 
   const switchMode = mode => {
     if (mode === 'all') {
-      const denied = actions.filter(a => !isAllowed(a.name)).map(a => a.name).sort();
+      const denied = actions.filter(a => !defaultDeny.has(a.name) && !isAllowed(a.name)).map(a => a.name).sort();
       setTools({ allow: '*', deny: denied });
     } else {
       const allowed = actions.filter(a => isAllowed(a.name)).map(a => a.name).sort();
@@ -578,15 +578,19 @@ function PermissionsModal({ instance, configHash, onClose, onSaved }) {
           <span>· ${t(`${readOnlyCount} read-only`, `${readOnlyCount} 个只读`)}</span>
         </div>
         <div class="segmented" role="group" aria-label=${t('Permission mode', '权限模式')}>
-          <button type="button" class=${tools.allow === '*' ? 'active' : ''} onClick=${() => switchMode('all')}>${t('Allow all (*)', '全部允许 (*)')}</button>
+          <button type="button" class=${tools.allow === '*' ? 'active' : ''} onClick=${() => switchMode('all')}>${defaultDeny.size ? t('Wildcard (*)', '通配符 (*)') : t('Allow all (*)', '全部允许 (*)')}</button>
           <button type="button" class=${tools.allow !== '*' ? 'active' : ''} onClick=${() => switchMode('allowlist')}>${t('Allowlist only', '仅允许白名单')}</button>
         </div>
       </div>
 
+      ${defaultDeny.size > 0 && html`<p class="note small">${t(
+        'To enable an operation marked “Off by default”, select it individually in Allowlist only mode. Wildcard mode turns it off.',
+        '标有「默认禁用」的接口需在「仅允许白名单」模式下逐项勾选。切换到通配符模式会禁用这些接口。',
+      )}</p>`}
       ${error ? html`<p class="note error">${error}</p>` : null}
 
       <div class="row wrap perm-bulk-bar">
-        <button type="button" class="ghost tiny" onClick=${setAllowAll}>${t('Allow all', '全部允许')}</button>
+        <button type="button" class="ghost tiny" onClick=${setAllowAll}>${defaultDeny.size ? t('Allow defaults', '允许默认接口') : t('Allow all', '全部允许')}</button>
         <button type="button" class="ghost tiny" onClick=${setReadOnlyOnly}>${t('Read-only only', '仅允许只读')}</button>
         <button type="button" class="ghost tiny danger" onClick=${setDenyAll}>${t('Deny all', '全部拒绝')}</button>
         <span class="spacer"></span>
@@ -647,9 +651,10 @@ function PermissionsModal({ instance, configHash, onClose, onSaved }) {
               const checked = isAllowed(action.name);
               const qualified = instance.traits?.multiInstance ? `${instance.instanceId}__${action.name}` : action.name;
               return html`<tr key=${action.name} class=${checked ? '' : 'perm-row-denied'}>
-                <td><input type="checkbox" aria-label=${action.name} checked=${checked} onChange=${event => toggleOne(action.name, event.currentTarget.checked)} /></td>
+                <td><input type="checkbox" aria-label=${action.name} checked=${checked} disabled=${tools.allow === '*' && defaultDeny.has(action.name)} onChange=${event => toggleOne(action.name, event.currentTarget.checked)} /></td>
                 <td class="mono nowrap">
                   <div><strong>${action.name}</strong>${frequentSet.has(action.name) ? html` <${Badge} kind="accent">${t('frequent', '高频')}<//>` : null}</div>
+                  ${defaultDeny.has(action.name) && html`<${Badge} kind="warn">${t('Off by default', '默认禁用')}<//>`}
                   ${instance.traits?.multiInstance ? html`<div class="muted" style="font-size:11px">${qualified}</div>` : null}
                 </td>
                 <td class="nowrap">
@@ -1957,7 +1962,7 @@ export function AppsPage({ overview, live, refresh, subtab } = {}) {
         const canDelete = Boolean(inst.configured && (inst.traits?.multiInstance || inst.origin === 'unknown'));
         const canHotReloadCard = canHotReload && inst.reloadMode === 'hot' && !inst.removedFromConfig;
         const permsSummary = inst.hasCatalog
-          ? (inst.tools.allow === '*' && inst.tools.deny.length === 0
+          ? (inst.tools.allow === '*' && inst.allowedOperationCount === inst.catalogActionCount
             ? t(`All ${inst.catalogActionCount} ops (*)`, `全部 ${inst.catalogActionCount} 个接口 (*)`)
             : t(`${inst.allowedOperationCount ?? 0} / ${inst.catalogActionCount} ops allowed`, `已允许 ${inst.allowedOperationCount ?? 0} / ${inst.catalogActionCount} 个接口`))
           : inst.toolCount > 0

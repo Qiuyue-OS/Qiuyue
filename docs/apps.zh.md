@@ -342,6 +342,7 @@ npm run build:apps -- local-chat discord telegram qq-bot mcp-bridge
 
 - `allow`：`default` 为 `"*"` 或允许的 bare 操作名数组。
 - `deny`：拒绝的 bare 操作名数组，`deny` 始终优先于 `allow`。
+- 目录中列入 `defaultDeny` 的接口在 `allow: "*"` 下保持禁用。要启用这些接口，请在 WebUI 切换到**仅允许白名单**并逐项勾选。切换模式或批量允许操作都不会自动授权。应用开发者应在 `catalog.json` 和 `ctx.catalog()` 中声明相同的 `defaultDeny`，使离线预览与运行时一致。
 - 应用提供 `catalog.json` 时，`loadConfig()` 与 `validate` 会离线拦截未知操作名（同时识别清单 `extraOperations` 中声明的非目录自定义操作）。
 - `allow: "*"` 包含删除、管理、付费及连接控制类接口，启动前请按需收窄 `allow` 或加入 `deny`。接口实际是否可用还取决于平台侧账号权限。
 

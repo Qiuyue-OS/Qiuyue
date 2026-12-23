@@ -11,7 +11,8 @@ import { render } from 'preact';
 import { act } from 'preact/test-utils';
 import { loadConfig, resolveDefaultGalleryDirectory } from '../src/config.js';
 import { html } from '../src/webui/public/lib.js';
-import { AppViewModal } from '../src/webui/public/pages/apps.js';
+import { AppsPage, AppViewModal } from '../src/webui/public/pages/apps.js';
+import { inspectConfig } from '../src/webui/inspect.js';
 import { WebUi } from '../src/webui/server.js';
 import { LifeReader } from '../src/webui/reader.js';
 import { AppManager } from '../src/app-manager.js';
@@ -580,6 +581,55 @@ function mountView(t: TestContext) {
   });
   return { window, root };
 }
+
+test('switching from wildcard to allowlist keeps default-denied operations off until explicitly selected', t => withAppsPage(async ({ call, dir, port, configPath }) => {
+  const path = join(dir, 'apps/snowluma/catalog.json');
+  const catalog = JSON.parse(readFileSync(path, 'utf8'));
+  catalog.defaultDeny = ['delete_msg'];
+  writeFileSync(path, JSON.stringify(catalog));
+  const instance = async () => (await call('/api/apps')).body.instances.find((item: any) => item.instanceId === 'qq_main');
+  const before = await instance();
+  const preview = inspectConfig(loadConfig(configPath));
+  assert.equal(before.allowedOperationCount, catalog.actions.length - 1);
+  assert.ok(preview.tools.includes('qq_main__send_group_msg'));
+  assert.ok(!preview.tools.includes('qq_main__delete_msg'));
+
+  const { root, window } = mountView(t);
+  const request = globalThis.fetch;
+  t.mock.method(globalThis, 'fetch', (url: string, init?: RequestInit) => url.startsWith('/')
+    ? request(`http://127.0.0.1:${port}${url}`, { ...init, headers: { Authorization: `Bearer ${token}`, ...init?.headers } })
+    : request(url, init));
+  const button = (label: string) => [...root.querySelectorAll('button')].find(b => b.textContent?.trim() === label)!;
+  const checkbox = () => root.querySelector<HTMLInputElement>('input[aria-label="delete_msg"]')!;
+  const open = async () => {
+    const card = [...root.querySelectorAll('.app-card')].find(el => el.textContent?.includes('qq_main'))!;
+    [...card.querySelectorAll('button')].find(b => b.textContent?.includes('Tool permissions'))!.click();
+    await t.waitFor(() => assert.ok(checkbox()));
+  };
+  const save = async () => {
+    button('Save permissions').click();
+    await t.waitFor(() => assert.ok(!root.querySelector('.modal')));
+  };
+  render(html`<${AppsPage} />`, root);
+  await t.waitFor(() => assert.ok(root.textContent?.includes('qq_main')));
+  await open();
+  assert.ok(!checkbox().checked && checkbox().disabled);
+  await act(() => button('Allowlist only').click());
+  assert.ok(!checkbox().checked && !checkbox().disabled);
+  await save();
+  const saved = await instance();
+  assert.ok(saved.tools.allow.includes('send_group_msg'));
+  assert.ok(!saved.tools.allow.includes('delete_msg'));
+  assert.deepEqual(before.toolNames, saved.toolNames);
+
+  await open();
+  await act(() => {
+    checkbox().checked = true;
+    checkbox().dispatchEvent(new window.Event('change'));
+  });
+  await save();
+  assert.ok((await instance()).toolNames.includes('qq_main__delete_msg'));
+}));
 
 test('resuming thinking and forgetting preserve the selected Local Chat room and unsent draft while clearing private views', async t => {
   const { window, root } = mountView(t);
