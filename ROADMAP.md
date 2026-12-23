@@ -6,14 +6,15 @@ This roadmap outlines the current status and near-term direction for **Qiuyue OS
 
 ---
 
-## Shipped (`v0.1.0`)
+## Shipped (`v0.1.0` & `main`)
 
-- **Digital Life Kernel (`src/`)** — Local-first SQLite state, single cross-platform attention stream, spontaneous and deliberate recall, evidence-backed long-term memory with cascading `forget`, autonomous `Pursuit`s / `Rest` / `Free-time Wake`s, and `Unknown Action Outcome` accounting with operator CLI resolution.
-- **Process-Isolated Management Shell** — Independent WebUI, TUI, and CLI communicating over a local control socket / Windows Named Pipe ([ADR-0020](docs/adr/0020-a-management-page-apart-from-the-daemon.md)).
+- **Digital Life Kernel (`src/`)** — Persistent SQLite state, single cross-platform attention stream, spontaneous and deliberate recall, evidence-backed long-term memory with cascading `forget`, autonomous `Pursuit`s / `Rest` / `Free-time Wake`s (on by default), and `Unknown Action Outcome` accounting with operator CLI resolution.
+- **Process-Isolated Management Shell** — Independent WebUI (with four selectable themes, Persimmon default), TUI, and CLI communicating over a local control socket / Windows Named Pipe ([ADR-0020](docs/adr/0020-a-management-page-apart-from-the-daemon.md)).
 - **Desktop Distribution (`desktop/`)** — Tauri v2 installers and portable bundles for Windows, macOS (Apple Silicon & Intel), and Linux with bundled Node.js 24, system tray controls, OS proxy support, and a 3-step first-run wizard ([ADR-0036](docs/adr/0036-desktop-distribution-and-managed-runtime.md)).
-- **11 Official Zero-Dependency Apps (`packages/`)** — `local-chat` (dual-room memory, simulated group chats, native images, Thought X-Ray), `discord`, `telegram`, `qq-bot`, `rss`, `youtube`, `bilibili`, `xiaohongshu`, `music`, `voice-tts`, and `mcp-bridge` under [App SDK v3](sdk/app-sdk/README.md).
+- **11 Official Zero-Dependency Apps & Published SDK (`packages/`, `sdk/app-sdk/`)** — `local-chat` (dual-room memory, simulated group chats, native images, Thought X-Ray), `discord`, `telegram`, `qq-bot`, `rss`, `youtube`, `bilibili`, `xiaohongshu`, `music`, `voice-tts`, and `mcp-bridge`, alongside published [`@qiuyue-os/app-sdk`](https://www.npmjs.com/package/@qiuyue-os/app-sdk) on npm and the standalone [`Qiuyue-OS/qiuyue-app-template`](https://github.com/Qiuyue-OS/qiuyue-app-template) starter repository.
+- **Starter Persona Packs & Character Card Import** — 5 built-in bilingual starter personas (Qiuyue, Xia You, Lin Cheng, Shen Zhou, Jiang He) plus safe character-card import preview in WebUI.
 - **Observability & Evaluation** — Read-only **Life Chronicle** ("A day with …" / "她的一天") with anonymized journal exports, plus the isolated **Social Benchmark** (`models eval`) for restraint, banter, memory grounding, and safety boundaries.
-- **Container Deployment** — Multi-arch Docker image workflow (GHCR) and `docker-compose.yml` with loopback-bound WebUI.
+- **Container Deployment** — Multi-arch Docker image workflow (GHCR) and automated `docker-compose.yml` with loopback-bound WebUI.
 
 ---
 
@@ -21,9 +22,7 @@ This roadmap outlines the current status and near-term direction for **Qiuyue OS
 
 - **Public Social Benchmark Leaderboard** — Publish reproducible multi-run scores across major cloud and local vision models using `models eval`, and invite community submissions in Discussions.
 - **Signed Desktop Releases & Package Managers** — Add official Windows/macOS code signing to remove SmartScreen/Gatekeeper warnings, and distribute via Homebrew Cask, `winget`, and `scoop`.
-- **App SDK Ecosystem Bootstrap** — Publish `@qiuyue-os/app-sdk` to npm and ship a minimal third-party App starter template repository for community developers.
 - **Read-Only External Embodiment Bridge** — Expose an authenticated, strictly read-only `phase` bridge (`idle`, `thinking`, `acting`, `resting`, `paused`, `reviewing`) outside the Kernel and WebUI so external desktop companions (Live2D / VRM / lightweight sprite widgets) can reflect runtime state without coupling avatar code into the OS.
-- **Starter Persona Gallery** — Ship additional optional starter templates alongside the default `persona.example*.md` so first-time users can explore distinct social temperaments out of the box.
 
 ---
 

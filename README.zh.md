@@ -10,21 +10,25 @@
 <br />
 
 [![Checks](https://github.com/Qiuyue-OS/Qiuyue/actions/workflows/ci.yml/badge.svg)](https://github.com/Qiuyue-OS/Qiuyue/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/Qiuyue-OS/Qiuyue?color=b44d19)](https://github.com/Qiuyue-OS/Qiuyue/releases/latest)
+[![@qiuyue-os/app-sdk](https://img.shields.io/npm/v/%40qiuyue-os%2Fapp-sdk?label=%40qiuyue-os%2Fapp-sdk&color=42291f)](https://www.npmjs.com/package/@qiuyue-os/app-sdk)
+[![Website](https://img.shields.io/badge/Website-qiuyue--os.vercel.app-f7b23f)](https://qiuyue-os.vercel.app/?lang=zh)
 [![Node](https://img.shields.io/badge/Node-%5E24.22.1%20%7C%7C%20%3E%3D26.12.1-b44d19)](.nvmrc)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5-42291f)](tsconfig.json)
 [![License: MIT](https://img.shields.io/badge/License-MIT-f7b23f)](LICENSE)
 
 <p>
-  <strong>有自己生活的数字生命。</strong><br />
-  人设由你写，日子由她过：聊天安静下来，她看看感兴趣的东西、忙长期在做的事、记日记、到点休息。<br />
-  聊天时她像个真朋友：会接梗、有自己的喜好，也知道什么时候不插嘴。
+  <strong>所有 App 里的同一个她——过着自己的日子。</strong><br />
+  人设由你写，日子由她过。不是每个聊天窗口里各自复制的孤立机器人，而是同一个带着连续注意力的数字生命，在 Discord、Telegram、QQ、媒体订阅与日记之间穿梭。<br />
+  聊天安静下来，她会看自己感兴趣的内容、推进跨天的小计划、记日记、到点休息；进群后像真朋友一样会接梗，也知道什么时候安静不插嘴。
 </p>
 
 <p>
   <a href="README.md">English</a> · <strong>简体中文</strong>
   &nbsp;&nbsp;|&nbsp;&nbsp;
+  <a href="https://qiuyue-os.vercel.app/?lang=zh"><strong>官网与在线预览 ↗</strong></a> ·
   <a href="#它是什么">它是什么</a> ·
-  <a href="#为什么是数字生命操作系统">为什么是数字生命操作系统？</a> ·
+  <a href="#为什么是秋月-os">为什么是秋月 OS？</a> ·
   <a href="#工作原理">工作原理</a> ·
   <a href="#预览与体验">预览与体验</a> ·
   <a href="#认识秋月">认识秋月</a> ·
@@ -38,25 +42,25 @@
 
 ## 它是什么
 
-**秋月 OS**（Qiuyue OS）是一个数字生命操作系统，一个实例里住着一位数字生命。她是谁由你写在 `persona.md` 里；记得的事、养成的习惯和没做完的事都会保存下来，重启之后接着过。
+大多数 AI 机器人会在每个聊天框里各自克隆出一个孤立分身，一旦没人发消息就彻底静止。**秋月 OS**（Qiuyue OS）在一个实例里只住着一位连续存在的数字生命：她是谁由你写在 `persona.md` 里；记得的人和事、养成的习惯和没做完的日常都会留下来，重启之后接着过。
 
-- **有自己的生活**　聊天安静时她会自己找事做：看订阅和视频（装上对应应用后）、写日记，推进追剧、读书这样跨好几天的事，也会自己决定什么时候休息。做什么，看你给她的人设。
-- **聊天像个真朋友**　接梗、吐槽，有自己的喜好和脾气；群里跟她无关的事，就安静看着。
-- **记得你，也在成长**　记得每个人和一起聊过的事，慢慢养出自己的说话习惯，摸清每个群怎么相处。
-- **能看能听**　图片直接看；配上支持音视频的模型，语音和视频也能直接听、直接看。需要配图时，也能自己生成一张。
-- **走到哪儿都是她**　QQ、Discord、Telegram 和本地对话背后是同一个她。
+- **所有 App，同一个她**　Discord、Telegram、QQ、本地对话、B 站、YouTube、RSS、绘图和日记背后，都是同一个她和同一条注意力流。下午看过的视频，晚上在群里能自然聊起，不用反复铺垫背景。
+- **你不找她，她也在过日子**　聊天安静下来，她不会定住不动。她会刷订阅和视频、推进跨好几天的小计划（追一部剧、啃一本书、攒个爱好）、记日记，自己决定什么时候休息。
+- **进群像真朋友，不是抢答客服**　会接梗、会吐槽，有自己的喜好和脾气，从不端客服腔。群里热闹着但跟她无关的时候，她会看懂气氛，安静不插嘴。
+- **记得你，能看也能听**　跨房间、跨平台记得谁说过什么；图片直接看，配上支持的模型还能直接听语音、看视频，需要配图时也能自己画一张。
+- **人设由你写，世界靠 App 扩展**　内置 5 套中英预置人设、支持角色卡导入，也能自己从头写 `persona.md`。按需安装 11 个官方应用，或用 [`@qiuyue-os/app-sdk`](sdk/app-sdk/README.md) 打造自己的应用（[模板仓库](https://github.com/Qiuyue-OS/qiuyue-app-template)）。
 
-## 为什么是数字生命操作系统？
+## 为什么是秋月 OS？
 
 前两类列出常见设计，具体实现因项目而异。
 
-| 维度 | 传统 Chatbot / 角色扮演 | 桌面前台<br>AI&nbsp;伴侣 | 秋月 OS（Qiuyue OS） |
+| 维度 | 传统 Chatbot / 角色扮演 | AI 助手 / 桌面伴侣 | 秋月 OS |
 | --- | --- | --- | --- |
-| **没人说话时** | 什么也不做 | 定时提醒，或待在桌面上 | 按自己的性子过日子：关注感兴趣的内容、推进**长期在做的事**（Pursuit）、写日记，自己决定何时**休息**（Rest），醒来再补看群聊。 |
-| **群聊** | 一问一答 | 主要是一对一 | 接梗、插话，也会**主动沉默**（Silence）；想到一半被 @，会重新想一遍。 |
-| **记忆与成长** | 聊天记录或摘要 | 保存事实与偏好 | 自己回顾聊天，记住人和事，养出习惯；这些你都能查看、修改和删除。 |
-| **身份** | 每个会话各过各的 | 绑定客户端或平台 | 一个她，跨平台共享记忆和注意力；哪些账号是同一个人由你确认。 |
-| **扩展与迁移** | 平台 API | 客户端扩展 | [MIT 许可的 App SDK v3](sdk/app-sdk/README.md)（运行时零依赖）和 11 个官方应用包；**生命快照**（Life Snapshot）可以带着她换机器，不含密钥。 |
+| **跨应用** | 每个会话或房间各是一个分身 | 绑定单一客户端，或并行执行指令 | **所有 App 背后是同一个她。** 聊天、订阅、视频和日记共享同一条注意力流与时间线。 |
+| **没人说话时** | 彻底静止，等下一句输入 | 定时提醒，或停留在桌面上 | **过自己的日子：** 关注感兴趣的内容、推进跨天的小计划、写日记，想休息就休息。 |
+| **群聊** | 有消息就抢答 | 以一对一或指令触发为主 | **看懂气氛：** 顺手接梗、自然插话，跟她无关时安静旁观。 |
+| **记忆与成长** | 原始聊天记录或摘要 | 保存零散偏好清单 | 跨平台记住人与事，养出自己的习惯，摸清每个群的相处分寸。 |
+| **人设与生态** | 锁死在单个平台或提示词里 | 客户端专有插件 | 5 套预置人设 + 角色卡导入、11 个官方应用，以及 MIT 开源的 [`@qiuyue-os/app-sdk`](sdk/app-sdk/README.md)。 |
 
 ## 工作原理
 
@@ -66,15 +70,15 @@
   <img src="docs/assets/architecture-zh-light.svg" alt="秋月 OS 架构图：应用层（用户态）、数字生命内核与管理外壳（控制面）" width="100%" />
 </picture>
 
-**单一注意力流**（Single Attention）意味着数字生命每次只专注于一件事，内核仍持续接收各应用发来的事件。5 个内置应用提供网页搜索、阅读、绘画、画廊和个人工作区。WebUI、TUI 和 CLI 通过独立的控制套接字管理运行状态。
+**单一注意力流**（Single Attention）让同一个数字生命每次专注当下的一件事，同时所有接入的应用持续把世界的变化送进她的视野。5 个内置应用覆盖网页搜索、阅读、绘图、画廊和个人工作区；11 个官方应用包扩展聊天平台、媒体订阅、语音和 MCP 工具。底层记忆存在 SQLite 里随时可查可改，运行控制与聊天通道彼此隔离。
 
 ## 预览与体验
 
-完成[桌面端 3 步向导](#快速开始)后即可打开**本地对话**（`local-chat`），无需外部聊天平台账号。
+不用安装，先打开 **[在线交互预览](https://qiuyue-os.vercel.app/?lang=zh#playground)** 看看她平时怎么过；也可以完成[桌面端 3 步向导](#快速开始)，打开**本地对话**（`local-chat`），无需任何外部聊天账号即可上手。
 
-- **记得你说过的话**　在 `main` 里说自己喜欢茉莉花茶，切到 `lounge` 问问该点什么喝。
-- **群聊互动**　点击**新建模拟群聊**，在 Alice 和 Bob 之间切换，先不勾选 **@TA（点名）**，看看她接话还是保持安静。
-- **她在想什么**　打开「思考透视（X-Ray）」，看这一轮她想起了什么、做了什么。
+- **跨房间与跨应用**　在 `main` 里随口说自己喜欢茉莉花茶，切到 `lounge` 聊天，看她自然顺手拿来接梗。
+- **真正的群聊分寸**　点**新建模拟群聊**，不勾选 **@TA** 切换发言人：两人约时间时她安静看着，话题变成玩笑她才接一句。
+- **她自己的日常**　翻翻「她的一天」时间轴，或打开「思考透视（X-Ray）」，看看聊天安静时她忙了什么、回复前想起了什么。
 
 [![「她的一天」时间轴上她自己做的事](docs/assets/preview-chronicle-zh.png)](docs/assets/preview-chronicle-zh.png)
 
@@ -82,8 +86,6 @@
   <a href="docs/assets/preview-local-chat-zh.png"><img src="docs/assets/preview-local-chat-zh.png" alt="本地对话里秋月接梗，右侧是她想起的事" width="49%" /></a>
   <a href="docs/assets/preview-memories-zh.png"><img src="docs/assets/preview-memories-zh.png" alt="「记忆与人物」里她记得的人和事" width="49%" /></a>
 </p>
-
-截图使用示例数据和预设回复。
 
 ## 认识秋月
 
@@ -94,7 +96,7 @@
     </td>
     <td valign="middle">
       <p><strong>秋月</strong>是一位活泼的虚拟女歌手，也是项目的看板娘。这套操作系统最初就是为她设计的。</p>
-      <p>内核保持人设中立。参考<a href="persona.example.md">英文模板</a>或<a href="persona.example.zh.md">中文模板</a>编辑 <code>persona.md</code>，再用 <code>config.json</code> 中的 <code>identity.name</code> 为自己的数字生命取名。详见<a href="#快速开始">快速开始</a>。</p>
+      <p>内核保持人设中立。内置 <strong>5 套中英预置人设</strong>（秋月、夏柚、林澄、沈昼、姜禾），支持在 WebUI 导入角色卡，也可以参考<a href="persona.example.zh.md">中文模板</a>或<a href="persona.example.md">英文模板</a>编辑 <code>persona.md</code>，再用 <code>config.json</code> 中的 <code>identity.name</code> 为她起名。详见<a href="#快速开始">快速开始</a>。</p>
     </td>
   </tr>
 </table>
@@ -105,7 +107,7 @@
 
 ### 1. 桌面一键包（新手推荐）
 
-前往 **[GitHub Releases](https://github.com/Qiuyue-OS/Qiuyue/releases)** 下载 Windows、macOS 或 Linux 安装包或便携版。两者均内置 Node.js 24，关闭窗口后会常驻系统托盘，并预置 11 个可离线安装的官方应用包。
+前往 **[GitHub Releases](https://github.com/Qiuyue-OS/Qiuyue/releases/latest)** 下载 Windows、macOS 或 Linux 安装包或便携版。两者均内置 Node.js 24，关闭窗口后会常驻系统托盘，并预置 11 个可离线安装的官方应用包。
 
 跟随[首次启动的 3 步向导](docs/desktop.zh.md)为数字生命取名、连接视觉模型，再唤醒它并打开本地对话。向导动态读取内置 Pi 目录的 30+ 家视觉供应商（涵盖 Gemini、OpenAI、Claude、OpenRouter、DeepSeek、Kimi、通义千问、智谱 Z.AI、MiniMax、OpenCode、xAI 等），同时支持本地 Ollama 与自定义 OpenAI 兼容接口。
 
@@ -154,7 +156,7 @@ docker compose logs -f qiuyue-webui
 
    另开终端运行 `npm start -- webui --config config.json`。首次启动时，用终端输出的令牌登录 `http://127.0.0.1:8848`，打开**状态总览 → 本地对话**。如需终端界面，运行 `npm start -- tui --config config.json`。
 
-> 已经在使用秋月 OS？请参阅[升级既有安装](docs/apps.zh.md#upgrading-an-installation)和[停机迁移](docs/apps.zh.md#offline-migration)。
+> 已经在使用秋月 OS？请参阅[升级既有安装](docs/apps.zh.md#升级既有安装)和[停机迁移](docs/apps.zh.md#停机迁移)。
 
 ## 文档
 
