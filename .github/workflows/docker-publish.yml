@@ -51,7 +51,7 @@ jobs:
             type=sha,prefix=sha-
           labels: |
             org.opencontainers.image.title=Qiuyue OS
-            org.opencontainers.image.description=A local-first Digital Life Operating System
+            org.opencontainers.image.description=A digital life with a life of its own (Qiuyue OS)
             org.opencontainers.image.licenses=MIT
 
       - name: Build and push multi-arch Docker image

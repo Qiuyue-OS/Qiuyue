@@ -503,7 +503,7 @@ export function MemoriesPage({ overview, subtab }) {
 
   return html`
     <${PageHeader} title=${t('Memories & people', '记忆与人物')} eyebrow="MEMORY ARCHIVE"
-      description=${t('Read the journal, browse known people, and inspect provenance across every active or historical memory.', '翻阅日记随笔、查看认识的朋友，并按溯源链检索每一条生效与历史记忆。')} />
+      description=${t('Read the journal, see the people she knows, and search everything she remembers.', '翻阅日记、看看她认识的朋友，搜她记得的每一件事。')} />
     <${Tabs} value=${tab} onChange=${setTab} tabs=${[
       ['diary', t('Diary timeline', '日记时间轴')],
       ['people', t('People & impressions', '人物与印象')],

@@ -300,9 +300,9 @@ jobs:
           cat <<'EOF' > release-notes.md
           ## Qiuyue OS Desktop Client & Portable Bundles / 秋月 OS 桌面客户端与便携一键包
 
-          A local-first **Digital Life Operating System** — one Agent with a single cross-platform attention stream, evidence-backed long-term memory, Thought X-Ray, Life Chronicle, and 11 bundled zero-dependency official Apps.
+          **A digital life with a life of her own.** She chats like a friend, remembers you and grows, and when the chats go quiet she lives her own days, shaped by the persona you write. Ships with 11 official Apps.
 
-          本地优先的**数字生命操作系统**——跨平台单一注意力流、外部证据长期记忆、思考透视窗（Thought X-Ray）、她的一天编年史，以及内置 11 个零依赖官方应用包。
+          **有自己生活的数字生命。**聊天像个真朋友，记得你、也在成长；聊天安静下来，她按你写的人设过自己的日子。内置 11 个官方应用包。
 
           See [`CHANGELOG.md`](https://github.com/Qiuyue-OS/Qiuyue/blob/main/CHANGELOG.md) for the full list of changes.
 

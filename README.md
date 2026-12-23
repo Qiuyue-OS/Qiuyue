@@ -3,21 +3,21 @@
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/hero-dark.svg" />
   <source media="(prefers-color-scheme: light)" srcset="docs/assets/hero-light.svg" />
-  <img src="docs/assets/hero-light.svg" alt="Qiuyue OS — A Digital Life Operating System" width="100%" />
+  <img src="docs/assets/hero-light.svg" alt="Qiuyue OS — A digital life with a life of her own" width="100%" />
 </picture>
 
 <br />
 <br />
 
 [![Checks](https://github.com/Qiuyue-OS/Qiuyue/actions/workflows/ci.yml/badge.svg)](https://github.com/Qiuyue-OS/Qiuyue/actions/workflows/ci.yml)
-[![Node](https://img.shields.io/badge/Node-%5E24.22.1%20%7C%7C%20%3E%3D26.12.1-315f4b)](.nvmrc)
-[![TypeScript](https://img.shields.io/badge/TypeScript-5-213d33)](tsconfig.json)
-[![License: MIT](https://img.shields.io/badge/License-MIT-b88637)](LICENSE)
+[![Node](https://img.shields.io/badge/Node-%5E24.22.1%20%7C%7C%20%3E%3D26.12.1-b44d19)](.nvmrc)
+[![TypeScript](https://img.shields.io/badge/TypeScript-5-42291f)](tsconfig.json)
+[![License: MIT](https://img.shields.io/badge/License-MIT-f7b23f)](LICENSE)
 
 <p>
-  <strong>A local-first Digital Life OS.</strong><br />
-  One Agent follows conversations across platforms with <strong>a single stream of attention</strong>.<br />
-  It can choose silence, plan its own days, and build <strong>long-term memory grounded in external evidence</strong>.
+  <strong>A digital life with a life of her own.</strong><br />
+  You write the persona; she lives the days. When the chats go quiet she follows what interests her, sticks with long-running projects, keeps a diary and rests.<br />
+  In conversation she’s more friend than assistant: she riffs, has tastes of her own and knows when to stay out of it.
 </p>
 
 <p>
@@ -38,7 +38,13 @@
 
 ## What it is
 
-Each **Qiuyue OS** instance hosts one digital life, the **Agent**. You set its core persona in `persona.md`. The Kernel saves its memory and ongoing activities locally in SQLite. With autonomous life enabled, the Agent can pick up yesterday’s draft after a restart, even if nobody sends a message.
+**Qiuyue OS** is an operating system for a digital life, and each instance is home to one. You write who she is in `persona.md`. What she remembers, the habits she forms and what she hasn’t finished are saved, so she carries on after a restart.
+
+- **A life of her own.** When the chats go quiet she finds things to do: feeds and videos (with the matching apps), a diary, and projects that run for days, such as following a series or working through a book. She decides when to rest. What she does depends on the persona you give her.
+- **Chats like a friend.** She riffs and teases, has likes and a temper, and just watches when a group conversation isn’t about her.
+- **Remembers you, and grows.** She remembers people and what you talked about, forms her own way of speaking and learns how each group behaves.
+- **Sees and hears.** She looks at pictures directly; with a model that can, she listens to voice notes and watches videos too. When a picture helps, she can make one.
+- **The same her everywhere.** QQ, Discord, Telegram and local chat all reach one person.
 
 ## Why a Digital Life OS?
 
@@ -46,12 +52,11 @@ The first two categories describe common designs. Individual projects vary.
 
 | Dimension | Chatbots & roleplay | Desktop AI companions | Qiuyue OS |
 | --- | --- | --- | --- |
-| **Continuity** | State per session | Identity tied to a client or platform | One Agent uses the same memory and attention stream across platforms. You confirm which accounts belong to the same person. |
-| **Group chat** | Prompt and reply | Mostly one-to-one | The Agent can join a running joke or choose **Silence**. A mention or reply in an active exchange can interrupt a thought and prompt a fresh decision. |
-| **Autonomy** | User input | Timers or foreground activity | The Agent can run 24/7, carry a **Pursuit** across days, and wake at random during quiet spells. It chooses when to **Rest** and catches up on group chat afterward. |
-| **Memory** | Chat history or summaries | Saved facts and preferences | The Agent reviews chats separately and checks old memories against sources. Habits and impressions require **External Evidence**. Deletion clears dependent indexes, summaries, and conclusions. |
-| **Control & reliability** | Chat commands | In-window controls | The WebUI runs in its own process. Even the operator’s chat messages are social requests ([ADR-0003](docs/adr/0003-separate-runtime-control-from-social-requests.md)). The ledger records an **Unknown Action Outcome** and blocks blind retries ([ADR-0008](docs/adr/0008-preserve-unknown-action-outcomes.md)). |
-| **Apps & portability** | Platform APIs | Client extensions | The platform-neutral Kernel supports [App SDK v3](sdk/app-sdk/README.md) (MIT, zero&nbsp;runtime&nbsp;dependencies). **Life Snapshot** backups let you migrate without copying credentials. |
+| **When nobody talks** | Nothing happens | Timed reminders, or idling on screen | She lives her own days: following what interests her, long-running **Pursuits** and a diary. She chooses when to **Rest** and catches up on group chat afterward. |
+| **Group chat** | Prompt and reply | Mostly one-to-one | Joins the joke, cuts in or chooses **Silence**. A mention mid-thought makes her think again. |
+| **Memory & growth** | Chat history or summaries | Saved facts and preferences | Looks back over chats on her own, remembers people and events and forms habits. You can inspect, edit and delete all of it. |
+| **Identity** | Each session on its own | Tied to a client or platform | One person across platforms, sharing memory and attention. You confirm which accounts belong to the same person. |
+| **Extending & moving** | Platform APIs | Client add-ons | [MIT App SDK v3](sdk/app-sdk/README.md) with no runtime dependencies and 11 official apps. **Life Snapshot** backups move her to another machine without credentials. |
 
 ## How it works
 
@@ -67,18 +72,18 @@ The first two categories describe common designs. Individual projects vary.
 
 Finish the [three-step desktop setup](#quick-start) to open **Local Chat** (`local-chat`). You can try it without a chat platform account.
 
-- **Two rooms, one memory.** Mention in `main` that you like jasmine tea. Switch to `lounge` and ask what to order.
-- **Group chat.** Select **+ New simulated group**. Switch between Alice and Bob with **@Mention** off and see whether the Agent joins in or stays silent.
-- **Thought X-Ray.** See which memories came to mind and which tools the Agent used. Select a memory title to inspect its evidence.
+- **She remembers what you said.** Mention in `main` that you like jasmine tea. Switch to `lounge` and ask what to order.
+- **Group chat.** Select **+ New simulated group**. Switch between Alice and Bob with **@Mention** off and see whether she joins in or stays quiet.
+- **What’s on her mind.** Open **Thought X-Ray** to see what she recalled and what she did.
 
-[Trace the reply in `lounge` back to the original message in `main` (12-second GIF)](docs/assets/demo-overview.gif). The desktop demo uses sample data and a scripted reply.
-
-[![Local Chat and Thought X-Ray showing why Qiuyue suggested unsweetened jasmine tea in lounge](docs/assets/preview-local-chat.png)](docs/assets/preview-local-chat.png)
+[![Life Chronicle showing what Qiuyue got up to on her own](docs/assets/preview-chronicle.png)](docs/assets/preview-chronicle.png)
 
 <p align="center">
-  <a href="docs/assets/preview-chronicle.png"><img src="docs/assets/preview-chronicle.png" alt="Life Chronicle showing Qiuyue’s songwriting progress and diary entry" width="49%" /></a>
-  <a href="docs/assets/preview-memories.png"><img src="docs/assets/preview-memories.png" alt="Memories &amp; people search results for jasmine tea, showing an impression and the original experience" width="49%" /></a>
+  <a href="docs/assets/preview-local-chat.png"><img src="docs/assets/preview-local-chat.png" alt="Local Chat where Qiuyue riffs on a joke, with what she recalled beside it" width="49%" /></a>
+  <a href="docs/assets/preview-memories.png"><img src="docs/assets/preview-memories.png" alt="Memories &amp; people: the people and events she remembers" width="49%" /></a>
 </p>
+
+The screenshots use sample data and scripted replies.
 
 ## Meet Qiuyue
 
@@ -95,6 +100,8 @@ Finish the [three-step desktop setup](#quick-start) to open **Local Chat** (`loc
 </table>
 
 ## Quick start
+
+Autonomous life is on by default. Install the apps you want, such as Bilibili or RSS, to give her more to do, or switch it off on the WebUI’s status page.
 
 ### 1. Desktop installer (recommended for first-time users)
 
@@ -145,7 +152,7 @@ Use the Node.js version in [`.nvmrc`](.nvmrc) and a model that supports image in
    npm start -- run --config config.json
    ```
 
-   In another terminal, run `npm start -- webui --config config.json`. On first launch, use the printed token to sign in at `http://127.0.0.1:8848` and open **Overview → Local Chat**. For the terminal interface, run `npm start -- tui --config config.json`. Autonomous life is off by default.
+   In another terminal, run `npm start -- webui --config config.json`. On first launch, use the printed token to sign in at `http://127.0.0.1:8848` and open **Overview → Local Chat**. For the terminal interface, run `npm start -- tui --config config.json`.
 
 > Already running Qiuyue OS? See [Upgrading an installation](docs/apps.md#upgrading-an-installation) and [Offline migration](docs/apps.md#offline-migration).
 

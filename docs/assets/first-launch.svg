@@ -3,8 +3,8 @@
   <desc id="desc">Windows SmartScreen: 更多信息 (More info) → 仍要运行 (Run anyway). macOS Gatekeeper: 尝试打开后，前往系统设置 (After trying to open the app, go to System Settings) → 隐私与安全性 (Privacy &amp; Security) → 仍要打开 (Open Anyway).</desc>
   <style>
     text { font-family: "Segoe UI", Arial, "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif; font-size: 17px }
-    .platform { font-size: 24px; font-weight: 700; fill: #213d33 }
-    .label { fill: #52665c; font-weight: 500 }
+    .platform { font-size: 24px; font-weight: 700; fill: #42291f }
+    .label { fill: #7a5f52; font-weight: 500 }
     .heading { font-size: 23px; font-weight: 600 }
     .action { font-size: 19px; font-weight: 600 }
     .step { font-size: 18px; font-weight: 700; fill: #332810; text-anchor: middle }
@@ -12,7 +12,7 @@
   </style>
 
   <!-- Each half can also be displayed on its own on narrow screens. -->
-  <rect width="1000" height="380" fill="#f6f4ee"/>
+  <rect width="1000" height="380" fill="#fff7ee"/>
   <g transform="translate(22 0)">
     <text class="platform" y="47">Windows</text>
     <text class="label" x="456" y="46" text-anchor="end">SmartScreen</text>
@@ -50,7 +50,7 @@
     <text class="step" x="40" y="169">1</text>
     <text x="70" y="170" fill="#212d39" class="action">隐私与安全性 / Privacy &amp; Security</text>
     <rect x="22" y="201" width="412" height="134" rx="12" fill="#fff" stroke="#d5d7db"/>
-    <g fill="none" stroke="#315f4b" stroke-width="2.5" stroke-linejoin="round">
+    <g fill="none" stroke="#b44d19" stroke-width="2.5" stroke-linejoin="round">
       <path d="M57 221l14 5v10q0 11-14 18-14-7-14-18v-10z"/>
       <path d="M57 230v9m0 3v3"/>
     </g>

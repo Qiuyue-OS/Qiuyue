@@ -3,21 +3,21 @@
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/hero-dark.svg" />
   <source media="(prefers-color-scheme: light)" srcset="docs/assets/hero-light.svg" />
-  <img src="docs/assets/hero-light.svg" alt="秋月 OS（Qiuyue OS）— 数字生命操作系统" width="100%" />
+  <img src="docs/assets/hero-light.svg" alt="秋月 OS（Qiuyue OS）— 有自己生活的数字生命" width="100%" />
 </picture>
 
 <br />
 <br />
 
 [![Checks](https://github.com/Qiuyue-OS/Qiuyue/actions/workflows/ci.yml/badge.svg)](https://github.com/Qiuyue-OS/Qiuyue/actions/workflows/ci.yml)
-[![Node](https://img.shields.io/badge/Node-%5E24.22.1%20%7C%7C%20%3E%3D26.12.1-315f4b)](.nvmrc)
-[![TypeScript](https://img.shields.io/badge/TypeScript-5-213d33)](tsconfig.json)
-[![License: MIT](https://img.shields.io/badge/License-MIT-b88637)](LICENSE)
+[![Node](https://img.shields.io/badge/Node-%5E24.22.1%20%7C%7C%20%3E%3D26.12.1-b44d19)](.nvmrc)
+[![TypeScript](https://img.shields.io/badge/TypeScript-5-42291f)](tsconfig.json)
+[![License: MIT](https://img.shields.io/badge/License-MIT-f7b23f)](LICENSE)
 
 <p>
-  <strong>本地优先的数字生命操作系统。</strong><br />
-  同一个数字生命以<strong>单一注意力流</strong>参与跨平台对话。<br />
-  它能适时沉默，自主安排日常与作息，并形成<strong>可追溯到真实外部证据的长期记忆</strong>。
+  <strong>有自己生活的数字生命。</strong><br />
+  人设由你写，日子由她过：聊天安静下来，她看看感兴趣的东西、忙长期在做的事、记日记、到点休息。<br />
+  聊天时她像个真朋友：会接梗、有自己的喜好，也知道什么时候不插嘴。
 </p>
 
 <p>
@@ -38,7 +38,13 @@
 
 ## 它是什么
 
-每个**秋月 OS**（Qiuyue OS）实例只承载一个**数字生命**（Agent）。你在 `persona.md` 中设定它的核心人设，内核把记忆和进行中的活动保存在本地 SQLite 数据库里。开启自主生活后，即使没人发消息，它也能在重启后接着写昨天的草稿。
+**秋月 OS**（Qiuyue OS）是一个数字生命操作系统，一个实例里住着一位数字生命。她是谁由你写在 `persona.md` 里；记得的事、养成的习惯和没做完的事都会保存下来，重启之后接着过。
+
+- **有自己的生活**　聊天安静时她会自己找事做：看订阅和视频（装上对应应用后）、写日记，推进追剧、读书这样跨好几天的事，也会自己决定什么时候休息。做什么，看你给她的人设。
+- **聊天像个真朋友**　接梗、吐槽，有自己的喜好和脾气；群里跟她无关的事，就安静看着。
+- **记得你，也在成长**　记得每个人和一起聊过的事，慢慢养出自己的说话习惯，摸清每个群怎么相处。
+- **能看能听**　图片直接看；配上支持音视频的模型，语音和视频也能直接听、直接看。需要配图时，也能自己生成一张。
+- **走到哪儿都是她**　QQ、Discord、Telegram 和本地对话背后是同一个她。
 
 ## 为什么是数字生命操作系统？
 
@@ -46,12 +52,11 @@
 
 | 维度 | 传统 Chatbot / 角色扮演 | 桌面前台<br>AI&nbsp;伴侣 | 秋月 OS（Qiuyue OS） |
 | --- | --- | --- | --- |
-| **主体连续性** | 按会话保存状态 | 身份绑定客户端或平台 | 同一个主体在各平台共享记忆和单一注意力流。由你确认哪些账号属于同一个人。 |
-| **群聊互动** | 一问一答 | 以一对一互动为主 | 可以顺着气氛接梗，也可以**主动沉默**（Silence）。在正参与的对话中，被 @ 或收到回复时可中断思考，重新判断。 |
-| **自主生活** | 用户输入触发 | 定时器或前台活动 | 可在后台 7×24 小时运行，跨天推进**长期活动**（Pursuit）。空闲唤醒间隔随机，数字生命自己决定何时**休息**（Rest），醒来再补看群聊。 |
-| **记忆与成长** | 聊天记录或摘要 | 保存事实与偏好 | 独立复盘对话，对照来源回看旧记忆。习惯与印象必须有**外部证据**（External Evidence）。删除记忆时一并清理依赖它的索引、摘要和长期理解。 |
-| **控制与可靠性** | 聊天指令 | 窗口内控制 | WebUI 在独立进程中运行。即使是运营者的聊天消息，也只算社交请求（[ADR-0003](docs/adr/0003-separate-runtime-control-from-social-requests.md)）。账本保留**未知动作结果**（Unknown&nbsp;Action&nbsp;Outcome），核实前不盲目重试（[ADR-0008](docs/adr/0008-preserve-unknown-action-outcomes.md)）。 |
-| **App&nbsp;生态与迁移** | 平台 API | 客户端扩展 | 内核与平台无关，[MIT 许可的 App SDK v3](sdk/app-sdk/README.md) 运行时零依赖。**生命快照**（Life Snapshot）支持迁移本地状态，不含密钥。 |
+| **没人说话时** | 什么也不做 | 定时提醒，或待在桌面上 | 按自己的性子过日子：关注感兴趣的内容、推进**长期在做的事**（Pursuit）、写日记，自己决定何时**休息**（Rest），醒来再补看群聊。 |
+| **群聊** | 一问一答 | 主要是一对一 | 接梗、插话，也会**主动沉默**（Silence）；想到一半被 @，会重新想一遍。 |
+| **记忆与成长** | 聊天记录或摘要 | 保存事实与偏好 | 自己回顾聊天，记住人和事，养出习惯；这些你都能查看、修改和删除。 |
+| **身份** | 每个会话各过各的 | 绑定客户端或平台 | 一个她，跨平台共享记忆和注意力；哪些账号是同一个人由你确认。 |
+| **扩展与迁移** | 平台 API | 客户端扩展 | [MIT 许可的 App SDK v3](sdk/app-sdk/README.md)（运行时零依赖）和 11 个官方应用包；**生命快照**（Life Snapshot）可以带着她换机器，不含密钥。 |
 
 ## 工作原理
 
@@ -67,18 +72,18 @@
 
 完成[桌面端 3 步向导](#快速开始)后即可打开**本地对话**（`local-chat`），无需外部聊天平台账号。
 
-- **双房间记忆**　在 `main` 里说自己喜欢茉莉花茶，切到 `lounge` 问问该点什么喝。
-- **群聊互动**　点击**新建模拟群聊**，在 Alice 和 Bob 之间切换，先不勾选 **@TA（点名）**，看看它会接话还是保持沉默。
-- **思考透视窗**　打开「思考透视（X-Ray）」，查看这一轮唤起了哪些记忆、用了哪些工具。点击记忆标题可查看依据。
+- **记得你说过的话**　在 `main` 里说自己喜欢茉莉花茶，切到 `lounge` 问问该点什么喝。
+- **群聊互动**　点击**新建模拟群聊**，在 Alice 和 Bob 之间切换，先不勾选 **@TA（点名）**，看看她接话还是保持安静。
+- **她在想什么**　打开「思考透视（X-Ray）」，看这一轮她想起了什么、做了什么。
 
-[从 `lounge` 的回复追溯到 `main` 里的原话（12 秒 GIF）](docs/assets/demo-overview-zh.gif)。桌面演示使用示例数据和预设回复。
-
-[![本地对话与思考透视窗，秋月在 lounge 想起小林喝茉莉花茶不加糖](docs/assets/preview-local-chat-zh.png)](docs/assets/preview-local-chat-zh.png)
+[![「她的一天」时间轴上她自己做的事](docs/assets/preview-chronicle-zh.png)](docs/assets/preview-chronicle-zh.png)
 
 <p align="center">
-  <a href="docs/assets/preview-chronicle-zh.png"><img src="docs/assets/preview-chronicle-zh.png" alt="「她的一天」时间轴上的写歌进度和日记" width="49%" /></a>
-  <a href="docs/assets/preview-memories-zh.png"><img src="docs/assets/preview-memories-zh.png" alt="在「记忆与人物」中搜索茉莉花茶，找到相关印象和经历" width="49%" /></a>
+  <a href="docs/assets/preview-local-chat-zh.png"><img src="docs/assets/preview-local-chat-zh.png" alt="本地对话里秋月接梗，右侧是她想起的事" width="49%" /></a>
+  <a href="docs/assets/preview-memories-zh.png"><img src="docs/assets/preview-memories-zh.png" alt="「记忆与人物」里她记得的人和事" width="49%" /></a>
 </p>
+
+截图使用示例数据和预设回复。
 
 ## 认识秋月
 
@@ -95,6 +100,8 @@
 </table>
 
 ## 快速开始
+
+自主生活默认开启，按需装上 B 站、RSS 等应用，她就有更多事可做；不想要时在 WebUI 的**状态总览**关掉。
 
 ### 1. 桌面一键包（新手推荐）
 
@@ -145,7 +152,7 @@ docker compose logs -f qiuyue-webui
    npm start -- run --config config.json
    ```
 
-   另开终端运行 `npm start -- webui --config config.json`。首次启动时，用终端输出的令牌登录 `http://127.0.0.1:8848`，打开**状态总览 → 本地对话**。如需终端界面，运行 `npm start -- tui --config config.json`。自主生活默认关闭。
+   另开终端运行 `npm start -- webui --config config.json`。首次启动时，用终端输出的令牌登录 `http://127.0.0.1:8848`，打开**状态总览 → 本地对话**。如需终端界面，运行 `npm start -- tui --config config.json`。
 
 > 已经在使用秋月 OS？请参阅[升级既有安装](docs/apps.zh.md#upgrading-an-installation)和[停机迁移](docs/apps.zh.md#offline-migration)。
 

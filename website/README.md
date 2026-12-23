@@ -16,7 +16,7 @@ Then open `http://127.0.0.1:4173` (add `?lang=en` or `?lang=zh` to force a langu
 
 ## Syncing Assets
 
-Shared visual assets (architecture SVGs, screenshots, GIFs, mascot, and favicon) are mirrored from `docs/assets/` and `src/webui/public/favicon.svg` so `website/` can be deployed directly as a standalone publish directory (Cloudflare Pages, Vercel, GitHub Pages, or static hosting) with no build step.
+Shared visual assets (architecture SVGs, screenshots, mascot, and favicon) are mirrored from `docs/assets/` and `src/webui/public/favicon.svg` so `website/` can be deployed directly as a standalone publish directory (Cloudflare Pages, Vercel, GitHub Pages, or static hosting) with no build step.
 
 After updating diagrams or screenshots under `docs/assets/` or the root `docker-compose.yml` offered for download, run
 

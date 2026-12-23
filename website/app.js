@@ -5,8 +5,7 @@ const state = {
   theme: document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light',
   phase: 'focusing',
   scenario: 'memory',
-  evidenceOpen: false,
-  preview: 'gif',
+  preview: 'chronicle',
   appFilter: 'all',
   qsTab: 'desktop',
 };
@@ -54,9 +53,8 @@ function buildObservatoryTicks() {
     line.setAttribute('y1', (Math.sin(rad) * radius).toFixed(2));
     line.setAttribute('x2', (Math.cos(rad) * (radius + len)).toFixed(2));
     line.setAttribute('y2', (Math.sin(rad) * (radius + len)).toFixed(2));
-    line.setAttribute('stroke', major ? '#e9cd84' : '#89aa96');
+    line.setAttribute('class', major ? 'obs-tick is-major' : 'obs-tick');
     line.setAttribute('stroke-width', major ? '1.3' : '0.9');
-    line.setAttribute('opacity', major ? '0.65' : '0.35');
     host.appendChild(line);
   }
 }
@@ -87,19 +85,7 @@ function renderObservatory() {
   });
 
   $$('.obs-node').forEach((node) => {
-    const idx = Number(node.dataset.node);
-    const active = idx === activeIdx;
-    node.classList.toggle('is-active', active);
-    const rect = $('rect', node);
-    const dot = $('circle', node);
-    const label = $('text', node);
-    if (rect) {
-      rect.setAttribute('fill', active ? '#1f3a30' : '#172b24');
-      rect.setAttribute('stroke', active ? '#e9cd84' : '#89aa96');
-      rect.setAttribute('stroke-opacity', active ? '0.78' : '0.28');
-    }
-    if (dot) dot.setAttribute('fill', active ? '#e9cd84' : '#89aa96');
-    if (label) label.setAttribute('fill', active ? '#f6f4ee' : '#c7d6cd');
+    node.classList.toggle('is-active', Number(node.dataset.node) === activeIdx);
   });
 }
 
@@ -167,20 +153,13 @@ function renderPlayground(animate = false) {
       ? `
         <div>
           <div class="xray-section-label">${escapeHtml(sc.recallLabel)}</div>
-          <button type="button" class="memory-hit" id="memory-evidence-btn" aria-expanded="${String(state.evidenceOpen)}">
+          <div class="memory-hit">
             <div class="memory-hit-top">
               <span class="memory-hit-title">${escapeHtml(sc.recalled.title)}</span>
               <span class="memory-hit-score">${escapeHtml(sc.recalled.score)}</span>
             </div>
             <p class="memory-hit-text">${escapeHtml(sc.recalled.summary)}</p>
-            <span class="memory-hit-hint">${escapeHtml(state.evidenceOpen ? sc.recalled.hintOpen : sc.recalled.hint)}</span>
-            ${state.evidenceOpen ? `
-              <div class="evidence-box">
-                <span class="ev-id">${escapeHtml(sc.recalled.evidenceId)}</span>
-                ${escapeHtml(sc.recalled.evidenceQuote)}
-              </div>
-            ` : ''}
-          </button>
+          </div>
         </div>
       `
       : '';
@@ -199,14 +178,6 @@ function renderPlayground(animate = false) {
       </div>
       <p class="xray-note">${escapeHtml(sc.note)}</p>
     `;
-
-    const evBtn = $('#memory-evidence-btn', bodyEl);
-    if (evBtn) {
-      evBtn.addEventListener('click', () => {
-        state.evidenceOpen = !state.evidenceOpen;
-        renderPlayground(false);
-      });
-    }
   }
 }
 
@@ -223,7 +194,7 @@ function renderArchitecture() {
 
 function renderPreview() {
   const dict = COPY[state.lang];
-  const item = dict.previews[state.preview] || dict.previews.gif;
+  const item = dict.previews[state.preview] || dict.previews.chronicle;
   const img = $('#preview-img');
   const url = $('#preview-url');
   const title = $('#preview-caption-title');
@@ -375,7 +346,7 @@ function applyTheme(theme, persist = true) {
   state.theme = theme === 'dark' ? 'dark' : 'light';
   document.documentElement.dataset.theme = state.theme;
   const meta = $('meta[name="theme-color"]');
-  if (meta) meta.setAttribute('content', state.theme === 'dark' ? '#101c18' : '#f6f4ee');
+  if (meta) meta.setAttribute('content', state.theme === 'dark' ? '#1c1411' : '#fff7ee');
   if (persist) {
     try { localStorage.setItem('qiuyue.site.theme', state.theme); } catch {}
   }
@@ -510,7 +481,6 @@ function bindEvents() {
   $$('[data-scenario]').forEach((tab) => {
     tab.addEventListener('click', () => {
       state.scenario = tab.dataset.scenario;
-      state.evidenceOpen = false;
       renderPlayground(true);
     });
   });
