@@ -4,10 +4,10 @@ mod runtime;
 
 use paths::{autostart_entry, is_isolated_launch, resolve_launch_layout};
 use proxy::{mark_close_notice_dismissed, read_close_notice_dismissed};
-use runtime::{fetch_daemon_overview, send_pause_toggle, DaemonOverviewSnapshot, WebUiSupervisor};
+use runtime::{fetch_daemon_overview, send_pause_toggle, DaemonOverviewSnapshot, RunningWebUi, WebUiSupervisor};
 use serde::Serialize;
 use std::fs::{File, OpenOptions};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tauri::ipc::CapabilityBuilder;
@@ -20,12 +20,14 @@ use tauri_plugin_opener::OpenerExt;
 
 struct AppState {
     supervisor: Mutex<WebUiSupervisor>,
+    boot_state: Mutex<BootState>,
+    active_port: AtomicU16,
     quitting: AtomicBool,
     last_snapshot: Mutex<Option<DaemonOverviewSnapshot>>,
     _profile_lock: Option<File>,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct BootState {
     login_url: Option<String>,
@@ -76,26 +78,53 @@ fn is_allowed_webview_url(url: &Url, active_port: Option<u16>) -> bool {
     }
 }
 
-#[tauri::command]
-fn get_boot_state(state: State<'_, Arc<AppState>>) -> BootState {
-    let guard = state.supervisor.lock().unwrap();
-    BootState {
-        login_url: guard.info().map(|info| info.login_url.clone()),
-        error: guard.last_error().map(|e| e.to_string()),
+fn set_boot_state(state: &Arc<AppState>, login_url: Option<String>, error: Option<String>, port: u16) {
+    state.active_port.store(port, Ordering::SeqCst);
+    if let Ok(mut guard) = state.boot_state.lock() {
+        guard.login_url = login_url;
+        guard.error = error;
     }
 }
 
-#[tauri::command]
-fn retry_boot(app: AppHandle, state: State<'_, Arc<AppState>>) -> Result<(), String> {
-    let running = {
-        let mut guard = state
-            .supervisor
-            .lock()
-            .map_err(|_| "State lock poisoned.".to_string())?;
-        guard.start()?
+/// Start the bundled WebUI and grant its exact-port Tauri capability before publishing
+/// `login_url` or `active_port`, so the splash poller can never navigate ahead of ACL setup.
+fn boot_and_grant(app: &AppHandle, state: &Arc<AppState>) -> Result<RunningWebUi, String> {
+    set_boot_state(state, None, None, 0);
+    let mut guard = state
+        .supervisor
+        .lock()
+        .map_err(|_| "State lock poisoned.".to_string())?;
+    let running = match guard.start() {
+        Ok(running) => running,
+        Err(err) => {
+            set_boot_state(state, None, Some(err.clone()), 0);
+            return Err(err);
+        }
     };
-    grant_webui_capability(&app, running.port)?;
-    Ok(())
+    if let Err(err) = grant_webui_capability(app, running.port) {
+        guard.stop_gracefully();
+        set_boot_state(state, None, Some(err.clone()), 0);
+        return Err(err);
+    }
+    set_boot_state(state, Some(running.login_url.clone()), None, running.port);
+    Ok(running)
+}
+
+#[tauri::command]
+fn get_boot_state(state: State<'_, Arc<AppState>>) -> BootState {
+    state
+        .boot_state
+        .lock()
+        .map(|guard| guard.clone())
+        .unwrap_or_default()
+}
+
+#[tauri::command]
+async fn retry_boot(app: AppHandle, state: State<'_, Arc<AppState>>) -> Result<(), String> {
+    let state_clone = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || boot_and_grant(&app, &state_clone).map(|_| ()))
+        .await
+        .map_err(|e| format!("Failed joining boot task: {e}"))?
 }
 
 /// Provide the per-session WebUI token exclusively to our trusted loopback WebUI origin
@@ -173,6 +202,7 @@ fn perform_graceful_quit(app: &AppHandle, state: &Arc<AppState>) {
     if state.quitting.swap(true, Ordering::SeqCst) {
         return;
     }
+    set_boot_state(state, None, None, 0);
     let app_handle = app.clone();
     let state_clone = Arc::clone(state);
     std::thread::spawn(move || {
@@ -235,6 +265,8 @@ pub fn run() {
             let webview_data_dir = layout.data_dir.join(".webview");
             let shared_state = Arc::new(AppState {
                 supervisor: Mutex::new(WebUiSupervisor::new(layout)),
+                boot_state: Mutex::new(BootState::default()),
+                active_port: AtomicU16::new(0),
                 quitting: AtomicBool::new(false),
                 last_snapshot: Mutex::new(None),
                 _profile_lock: profile_lock,
@@ -252,11 +284,8 @@ pub fn run() {
                 .center()
                 .data_directory(webview_data_dir)
                 .on_navigation(move |url| {
-                    let active_port = state_for_nav
-                        .supervisor
-                        .lock()
-                        .ok()
-                        .and_then(|g| g.info().map(|i| i.port));
+                    let port = state_for_nav.active_port.load(Ordering::SeqCst);
+                    let active_port = (port != 0).then_some(port);
                     is_allowed_webview_url(url, active_port)
                 })
                 .build()?;
@@ -393,16 +422,10 @@ pub fn run() {
             let state_for_boot = Arc::clone(&shared_state);
             let app_for_boot = app.handle().clone();
             std::thread::spawn(move || {
-                let started = {
-                    let mut guard = state_for_boot.supervisor.lock().unwrap();
-                    guard.start()
-                };
-                if let Ok(running) = started {
-                    if grant_webui_capability(&app_for_boot, running.port).is_ok() {
-                        if let Some(win) = app_for_boot.get_webview_window("main") {
-                            if let Ok(url) = Url::parse(&running.login_url) {
-                                let _ = win.navigate(url);
-                            }
+                if let Ok(running) = boot_and_grant(&app_for_boot, &state_for_boot) {
+                    if let Some(win) = app_for_boot.get_webview_window("main") {
+                        if let Ok(url) = Url::parse(&running.login_url) {
+                            let _ = win.navigate(url);
                         }
                     }
                 }

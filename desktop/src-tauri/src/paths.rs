@@ -104,6 +104,13 @@ pub fn autostart_entry(
     Ok((format!("{name}-{id}"), args))
 }
 
+/// Canonicalize a path while avoiding Windows verbatim `\\?\` prefixes whenever a
+/// standard Win32 path is equivalent. Extended-length `\\?\` paths break Node.js
+/// entrypoint comparisons, Windows Explorer `open_path`, and legacy child tools.
+fn canonicalize_clean(path: &Path) -> PathBuf {
+    dunce::canonicalize(path).unwrap_or_else(|_| dunce::simplified(path).to_path_buf())
+}
+
 /// Resolve relative paths against the original launch working directory so subsequent `cwd`
 /// changes for child processes never duplicate relative path prefixes.
 fn absolutize_from_cwd(path: PathBuf) -> Result<PathBuf, String> {
@@ -237,19 +244,19 @@ pub fn resolve_launch_layout(resource_dir: Option<&Path>) -> Result<LaunchLayout
     let abs_data_dir = absolutize_from_cwd(raw_data_dir)?;
     fs::create_dir_all(&abs_data_dir)
         .map_err(|e| format!("Failed to create data directory {}: {e}", abs_data_dir.display()))?;
-    let data_dir = fs::canonicalize(&abs_data_dir).unwrap_or(abs_data_dir);
+    let data_dir = canonicalize_clean(&abs_data_dir);
 
     let runtime_dir = find_runtime_dir(exe_dir, resource_dir).ok_or_else(|| {
         "Qiuyue OS runtime files (dist/cli.js) were not found. Reinstall the application or run `npm run build` in development.".to_string()
     })?;
-    let runtime_dir = fs::canonicalize(&runtime_dir).unwrap_or(runtime_dir);
+    let runtime_dir = canonicalize_clean(&runtime_dir);
 
     let cli_entry = runtime_dir.join("dist").join("cli.js");
     let node_bin = find_node_binary(&runtime_dir)
         .or_else(|| {
             env::var("QIUYUE_NODE_BIN")
                 .ok()
-                .map(|s| PathBuf::from(s.trim()))
+                .map(|s| dunce::simplified(Path::new(s.trim())).to_path_buf())
                 .filter(|p| p.is_file())
         })
         .unwrap_or_else(|| {
@@ -333,6 +340,25 @@ mod tests {
         assert!(!has_portable_marker(&dir));
         fs::write(dir.join("portable.flag"), "1").unwrap();
         assert!(has_portable_marker(&dir));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn canonicalize_clean_returns_absolute_non_verbatim_path() {
+        let dir = env::temp_dir().join(format!("qiuyue-canon-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let cleaned = canonicalize_clean(&dir);
+        assert!(cleaned.is_absolute());
+        assert!(cleaned.is_dir());
+        #[cfg(target_os = "windows")]
+        {
+            let text = cleaned.to_string_lossy();
+            assert!(
+                !text.starts_with(r"\\?\"),
+                "Expected simplified Win32 path without verbatim prefix, got: {text}"
+            );
+        }
         let _ = fs::remove_dir_all(&dir);
     }
 }

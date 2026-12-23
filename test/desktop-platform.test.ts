@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import test from 'node:test';
 import { installAppPackage, listAvailableBuiltinPackages } from '../src/app-pkg.js';
+import { isMainModule } from '../src/cli.js';
 import { callControl, handleControl, serveControl } from '../src/control.js';
 import {
   controlEndpoint,
@@ -13,6 +14,8 @@ import {
   publishNewFile,
   replaceFileAtomic,
   resolveNpmInvocation,
+  sameConfigPath,
+  stripWindowsVerbatimPrefix,
 } from '../src/platform-io.js';
 import { Store } from '../src/store.js';
 import { ManagedDaemon, ServiceJobs, type LiveMirror } from '../src/webui/daemon.js';
@@ -46,8 +49,128 @@ test('controlEndpoint keeps POSIX paths and deterministically maps Windows paths
   const winPipeLower = controlEndpoint('c:\\users\\demo\\qiuyue\\data\\control.sock', 'win32');
   assert.equal(winPipe, winPipeLower);
 
+  const winPipeVerbatim = controlEndpoint('\\\\?\\C:\\Users\\Demo\\Qiuyue\\data\\control.sock', 'win32');
+  assert.equal(winPipe, winPipeVerbatim);
+
   const explicit = '\\\\.\\pipe\\custom-qiuyue';
   assert.equal(controlEndpoint(explicit, 'win32'), explicit);
+});
+
+test('stripWindowsVerbatimPrefix, sameConfigPath, and isMainModule handle Windows verbatim paths', () => {
+  assert.equal(
+    stripWindowsVerbatimPrefix('\\\\?\\C:\\Users\\Alice\\AppData\\Local\\Qiuyue OS\\runtime\\dist\\cli.js', 'win32'),
+    'C:\\Users\\Alice\\AppData\\Local\\Qiuyue OS\\runtime\\dist\\cli.js',
+  );
+  assert.equal(
+    stripWindowsVerbatimPrefix('\\\\?\\UNC\\fileserver\\share\\qiuyue\\dist\\cli.js', 'win32'),
+    '\\\\fileserver\\share\\qiuyue\\dist\\cli.js',
+  );
+  assert.equal(
+    stripWindowsVerbatimPrefix('\\\\?\\Volume{1234}\\qiuyue\\dist\\cli.js', 'win32'),
+    '\\\\?\\Volume{1234}\\qiuyue\\dist\\cli.js',
+  );
+  assert.equal(
+    stripWindowsVerbatimPrefix('\\\\?\\C:\\Users\\Alice\\cli.js', 'linux'),
+    '\\\\?\\C:\\Users\\Alice\\cli.js',
+  );
+
+  assert.equal(
+    sameConfigPath(
+      '\\\\?\\C:\\Users\\Demo\\AppData\\Roaming\\QiuyueOS\\config.json',
+      'c:\\users\\demo\\appdata\\roaming\\qiuyueos\\config.json',
+      'win32',
+    ),
+    true,
+  );
+  assert.equal(
+    sameConfigPath(
+      '\\\\?\\C:\\Users\\Demo\\a\\config.json',
+      'C:\\Users\\Demo\\b\\config.json',
+      'win32',
+    ),
+    false,
+  );
+
+  // Node 24 fs.realpathSync on Windows preserves the `\\?\` prefix on verbatim inputs while
+  // fileURLToPath(import.meta.url) strips it; isMainModule must still recognize the entry point.
+  const identityRealpath = (p: string) => p;
+  assert.equal(
+    isMainModule(
+      'file:///C:/Users/Alice/AppData/Local/Qiuyue%20OS/runtime/dist/cli.js',
+      '\\\\?\\C:\\Users\\Alice\\AppData\\Local\\Qiuyue OS\\runtime\\dist\\cli.js',
+      'win32',
+      identityRealpath,
+    ),
+    true,
+  );
+  assert.equal(
+    isMainModule(
+      'file:///C:/Users/%E7%A7%8B%E6%9C%88/AppData/Local/Qiuyue%20OS/runtime/dist/cli.js',
+      '\\\\?\\C:\\Users\\秋月\\AppData\\Local\\Qiuyue OS\\runtime\\dist\\cli.js',
+      'win32',
+      identityRealpath,
+    ),
+    true,
+  );
+  assert.equal(
+    isMainModule(
+      'file:///C:/Users/Alice/runtime/dist/cli.js',
+      'c:\\users\\alice\\runtime\\dist\\cli.js',
+      'win32',
+      identityRealpath,
+    ),
+    true,
+  );
+  assert.equal(
+    isMainModule(
+      'file://fileserver/share/qiuyue/dist/cli.js',
+      '\\\\?\\UNC\\fileserver\\share\\qiuyue\\dist\\cli.js',
+      'win32',
+      identityRealpath,
+    ),
+    true,
+  );
+  // Also tolerate realpathSync throwing EISDIR/EINVAL on verbatim inputs.
+  const throwingOnVerbatim = (p: string) => {
+    if (p.startsWith('\\\\?\\')) throw new Error('EISDIR');
+    return p;
+  };
+  assert.equal(
+    isMainModule(
+      'file:///C:/Users/Alice/AppData/Local/Qiuyue%20OS/runtime/dist/cli.js',
+      '\\\\?\\C:\\Users\\Alice\\AppData\\Local\\Qiuyue OS\\runtime\\dist\\cli.js',
+      'win32',
+      throwingOnVerbatim,
+    ),
+    true,
+  );
+  assert.equal(
+    isMainModule(
+      'file:///C:/Users/Alice/runtime/dist/cli.js',
+      '\\\\?\\C:\\Users\\Alice\\runtime\\dist\\other.js',
+      'win32',
+      identityRealpath,
+    ),
+    false,
+  );
+  assert.equal(
+    isMainModule(
+      'file:///opt/qiuyue/dist/cli.js',
+      '/opt/Qiuyue/dist/cli.js',
+      'linux',
+      identityRealpath,
+    ),
+    false,
+  );
+  assert.equal(
+    isMainModule(
+      'file:///opt/qiuyue/dist/cli.js',
+      '/opt/qiuyue/dist/cli.js',
+      'linux',
+      identityRealpath,
+    ),
+    true,
+  );
 });
 
 test('publishNewFile and replaceFileAtomic preserve race-safe create semantics across platforms', () => {

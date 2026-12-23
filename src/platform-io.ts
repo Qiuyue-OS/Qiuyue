@@ -13,20 +13,50 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, resolve, win32 } from 'node:path';
 
 const NAMED_PIPE_RE = /^\\\\[.?]\\pipe\\/i;
 const WINDOWS_RETRYABLE_RENAME_CODES = new Set(['EPERM', 'EBUSY', 'EACCES']);
 
-function canonicalPath(path: string): string {
-  const resolved = resolve(path);
-  try { return realpathSync(resolved); } catch { return resolved; }
+/**
+ * Strip Windows verbatim extended-length prefixes (`\\?\C:\...` -> `C:\...`,
+ * `\\?\UNC\host\share\...` -> `\\host\share\...`) for canonical comparisons and
+ * deterministic Named Pipe hashing. Leaves device/volume namespaces untouched.
+ */
+export function stripWindowsVerbatimPrefix(
+  path: string,
+  platform: NodeJS.Platform = process.platform,
+): string {
+  if (platform !== 'win32') return path;
+  if (/^\\\\\?\\UNC\\/i.test(path)) return `\\\\${path.slice(8)}`;
+  if (/^\\\\\?\\[A-Za-z]:(?:\\|$)/.test(path)) return path.slice(4);
+  return path;
 }
 
-export function sameConfigPath(a: string, b: string): boolean {
-  const ra = canonicalPath(a);
-  const rb = canonicalPath(b);
-  return process.platform === 'win32' ? ra.toLowerCase() === rb.toLowerCase() : ra === rb;
+function canonicalPath(path: string, platform: NodeJS.Platform = process.platform): string {
+  const resolved = platform === process.platform
+    ? resolve(path)
+    : platform === 'win32'
+      ? win32.resolve(path)
+      : resolve(path);
+  let real = resolved;
+  if (platform === process.platform) {
+    try {
+      real = realpathSync(resolved);
+    } catch {
+      const stripped = stripWindowsVerbatimPrefix(resolved, platform);
+      if (stripped !== resolved) {
+        try { real = realpathSync(stripped); } catch { real = stripped; }
+      }
+    }
+  }
+  return stripWindowsVerbatimPrefix(real, platform);
+}
+
+export function sameConfigPath(a: string, b: string, platform: NodeJS.Platform = process.platform): boolean {
+  const ra = canonicalPath(a, platform);
+  const rb = canonicalPath(b, platform);
+  return platform === 'win32' ? ra.toLowerCase() === rb.toLowerCase() : ra === rb;
 }
 
 export function isNamedPipe(endpoint: string): boolean {
@@ -42,7 +72,8 @@ export function isNamedPipe(endpoint: string): boolean {
 export function controlEndpoint(socketPath: string, platform: NodeJS.Platform = process.platform): string {
   if (platform !== 'win32') return socketPath;
   if (isNamedPipe(socketPath)) return socketPath;
-  const normalized = resolve(socketPath).toLowerCase();
+  const resolved = platform === process.platform ? resolve(socketPath) : win32.resolve(socketPath);
+  const normalized = stripWindowsVerbatimPrefix(resolved, platform).toLowerCase();
   const digest = createHash('sha256').update(normalized).digest('hex').slice(0, 32);
   return `\\\\.\\pipe\\qiuyue-control-${digest}`;
 }

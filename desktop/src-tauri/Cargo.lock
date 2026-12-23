@@ -2602,6 +2602,7 @@ name = "qiuyue-os-desktop"
 version = "0.1.1"
 dependencies = [
  "dirs 5.0.1",
+ "dunce",
  "rand",
  "serde",
  "serde_json",

@@ -5,7 +5,7 @@ use rand::RngCore;
 use serde::Deserialize;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpStream};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -41,7 +41,6 @@ pub struct WebUiSupervisor {
     layout: LaunchLayout,
     child: Option<Child>,
     info: Option<RunningWebUi>,
-    last_error: Option<String>,
     stderr_tail: Arc<Mutex<Vec<u8>>>,
 }
 
@@ -51,7 +50,6 @@ impl WebUiSupervisor {
             layout,
             child: None,
             info: None,
-            last_error: None,
             stderr_tail: Arc::new(Mutex::new(Vec::new())),
         }
     }
@@ -64,13 +62,8 @@ impl WebUiSupervisor {
         self.info.as_ref()
     }
 
-    pub fn last_error(&self) -> Option<&str> {
-        self.last_error.as_deref()
-    }
-
     pub fn start(&mut self) -> Result<RunningWebUi, String> {
         self.stop_gracefully();
-        self.last_error = None;
 
         let token = generate_session_token();
         // The management process installs a reversible proxy dispatcher. Starting
@@ -116,16 +109,15 @@ impl WebUiSupervisor {
         }
 
         let mut child = cmd.spawn().map_err(|e| {
-            let msg = format!(
+            format!(
                 "Failed to launch bundled Node.js runtime ({}): {e}",
                 self.layout.node_bin.display()
-            );
-            self.last_error = Some(msg.clone());
-            msg
+            )
         })?;
 
         let stderr_buf = Arc::new(Mutex::new(Vec::<u8>::new()));
         self.stderr_tail = Arc::clone(&stderr_buf);
+        let (stderr_done_tx, stderr_done_rx) = std::sync::mpsc::channel::<()>();
         if let Some(mut stderr) = child.stderr.take() {
             let sink = Arc::clone(&stderr_buf);
             std::thread::spawn(move || {
@@ -140,26 +132,36 @@ impl WebUiSupervisor {
                         }
                     }
                 }
+                let _ = stderr_done_tx.send(());
             });
+        } else {
+            let _ = stderr_done_tx.send(());
         }
 
-        let stdout = child.stdout.take().ok_or_else(|| {
-            let msg = "Bundled runtime stdout pipe was unavailable.".to_string();
-            self.last_error = Some(msg.clone());
-            msg
-        })?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| "Bundled runtime stdout pipe was unavailable.".to_string())?;
 
         let (tx, rx) = std::sync::mpsc::channel::<Result<ReadyPayload, String>>();
         std::thread::spawn(move || {
-            let reader = BufReader::new(stdout);
-            for line in reader.lines() {
-                match line {
-                    Ok(text) => {
+            let mut reader = BufReader::new(stdout);
+            let mut line = String::new();
+            let mut signaled = false;
+            loop {
+                line.clear();
+                match reader.read_line(&mut line) {
+                    Ok(0) => break,
+                    Ok(_) => {
+                        if signaled {
+                            continue;
+                        }
+                        let text = line.trim_end_matches(&['\r', '\n'][..]);
                         if let Some(json_str) = text.strip_prefix("QIUYUE_WEBUI_READY ") {
                             match serde_json::from_str::<ReadyPayload>(json_str) {
                                 Ok(payload) => {
+                                    signaled = true;
                                     let _ = tx.send(Ok(payload));
-                                    return;
                                 }
                                 Err(err) => {
                                     let _ = tx.send(Err(format!("Invalid WebUI readiness JSON: {err}")));
@@ -169,38 +171,44 @@ impl WebUiSupervisor {
                         }
                     }
                     Err(err) => {
-                        let _ = tx.send(Err(format!("Failed reading WebUI stdout: {err}")));
+                        if !signaled {
+                            let _ = tx.send(Err(format!("Failed reading WebUI stdout: {err}")));
+                        }
                         return;
                     }
                 }
             }
-            let _ = tx.send(Err("WebUI exited before signaling readiness.".to_string()));
+            if !signaled {
+                let _ = tx.send(Err("WebUI exited before signaling readiness.".to_string()));
+            }
         });
 
         let ready = match rx.recv_timeout(Duration::from_secs(20)) {
             Ok(Ok(payload)) => payload,
             Ok(Err(err)) => {
-                let _ = child.kill();
-                let _ = child.wait();
+                // Allow a naturally exiting process a short grace window so we report its
+                // actual exit code and flush its stderr pipe before reading the tail.
+                let status = wait_or_kill_child(&mut child, Duration::from_secs(2));
+                let _ = stderr_done_rx.recv_timeout(Duration::from_millis(500));
+                let base_err = format_exit_error(&err, status);
                 let tail = read_bounded_utf8(&stderr_buf);
                 let msg = if tail.is_empty() {
-                    err
+                    base_err
                 } else {
-                    format!("{err}\n{tail}")
+                    format!("{base_err}\n{tail}")
                 };
-                self.last_error = Some(msg.clone());
                 return Err(msg);
             }
             Err(_) => {
                 let _ = child.kill();
                 let _ = child.wait();
+                let _ = stderr_done_rx.recv_timeout(Duration::from_millis(500));
                 let tail = read_bounded_utf8(&stderr_buf);
                 let msg = if tail.is_empty() {
                     "Timed out waiting for local Qiuyue OS WebUI to start.".to_string()
                 } else {
                     format!("Timed out waiting for local Qiuyue OS WebUI to start.\n{tail}")
                 };
-                self.last_error = Some(msg.clone());
                 return Err(msg);
             }
         };
@@ -246,6 +254,44 @@ impl WebUiSupervisor {
 impl Drop for WebUiSupervisor {
     fn drop(&mut self) {
         self.stop_gracefully();
+    }
+}
+
+fn wait_or_kill_child(child: &mut Child, grace: Duration) -> Option<ExitStatus> {
+    let deadline = Instant::now() + grace;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return Some(status),
+            Ok(None) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            _ => break,
+        }
+    }
+    let _ = child.kill();
+    child.wait().ok()
+}
+
+fn format_exit_code_detail(code: i32) -> String {
+    if code < 0 {
+        format!("exit code {code} / 0x{:08x}", code as u32)
+    } else {
+        format!("exit code {code}")
+    }
+}
+
+fn format_exit_error(err: &str, status: Option<ExitStatus>) -> String {
+    let Some(status) = status else {
+        return err.to_string();
+    };
+    let detail = match status.code() {
+        Some(code) => format_exit_code_detail(code),
+        None => status.to_string(),
+    };
+    if let Some(stem) = err.strip_suffix('.') {
+        format!("{stem} ({detail}).")
+    } else {
+        format!("{err} ({detail})")
     }
 }
 
@@ -432,5 +478,30 @@ mod tests {
         assert_eq!(buf.len(), 128);
         let text = String::from_utf8_lossy(&buf);
         assert!(!text.is_empty());
+    }
+
+    #[test]
+    fn formats_exit_codes_including_negative_windows_ntstatus() {
+        assert_eq!(format_exit_code_detail(0), "exit code 0");
+        assert_eq!(format_exit_code_detail(1), "exit code 1");
+        assert_eq!(
+            format_exit_code_detail(-1073741515),
+            "exit code -1073741515 / 0xc0000135"
+        );
+    }
+
+    #[test]
+    fn waits_for_exiting_child_and_formats_real_exit_status() {
+        #[cfg(target_os = "windows")]
+        let mut child = Command::new("cmd").args(["/C", "exit", "42"]).spawn().unwrap();
+        #[cfg(not(target_os = "windows"))]
+        let mut child = Command::new("sh").args(["-c", "exit 42"]).spawn().unwrap();
+
+        let status = wait_or_kill_child(&mut child, Duration::from_secs(2));
+        assert_eq!(status.and_then(|s| s.code()), Some(42));
+        assert_eq!(
+            format_exit_error("WebUI exited before signaling readiness.", status),
+            "WebUI exited before signaling readiness (exit code 42)."
+        );
     }
 }

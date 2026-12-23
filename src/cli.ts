@@ -2,9 +2,10 @@
 import { Credentials, createRedactionSecretSource, credentialPaths } from './credentials.js';
 import { ui, loadUiLanguage } from './ui-language.js';
 import { parseArgs } from 'node:util';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, posix, resolve, win32 } from 'node:path';
 import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { stripWindowsVerbatimPrefix } from './platform-io.js';
 import { builtinModels } from '@earendil-works/pi-ai/providers/all';
 import {
   appCredentials,
@@ -644,12 +645,49 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2), de
   }
 }
 
-function isMainModule(): boolean {
-  if (!process.argv[1]) return false;
+function normalizeEntryPath(path: string, platform: NodeJS.Platform): string {
+  const stripped = stripWindowsVerbatimPrefix(path, platform);
+  return platform === 'win32' ? stripped.toLowerCase() : stripped;
+}
+
+export function isMainModule(
+  moduleUrl: string = import.meta.url,
+  argv1: string | undefined = process.argv[1],
+  platform: NodeJS.Platform = process.platform,
+  realpath: (path: string) => string = realpathSync,
+): boolean {
+  if (!argv1) return false;
+  const resolvePath = platform === process.platform
+    ? resolve
+    : platform === 'win32'
+      ? win32.resolve
+      : posix.resolve;
+  const toPath = (url: string) => fileURLToPath(url, { windows: platform === 'win32' });
+  const toHref = (p: string) => pathToFileURL(p, { windows: platform === 'win32' }).href;
+  const resolvedArgv = resolvePath(argv1);
+  const strippedArgv = stripWindowsVerbatimPrefix(resolvedArgv, platform);
   try {
-    return realpathSync(fileURLToPath(import.meta.url)) === realpathSync(resolve(process.argv[1]));
+    const modulePath = realpath(toPath(moduleUrl));
+    let entryPath: string;
+    try {
+      entryPath = realpath(resolvedArgv);
+    } catch (error) {
+      if (strippedArgv !== resolvedArgv) {
+        entryPath = realpath(strippedArgv);
+      } else {
+        throw error;
+      }
+    }
+    return normalizeEntryPath(modulePath, platform) === normalizeEntryPath(entryPath, platform);
   } catch {
-    return import.meta.url === pathToFileURL(resolve(process.argv[1])).href;
+    try {
+      if (normalizeEntryPath(toPath(moduleUrl), platform) === normalizeEntryPath(strippedArgv, platform)) {
+        return true;
+      }
+    } catch {
+      // Fall through to URL href comparison if moduleUrl cannot be converted to a path.
+    }
+    return moduleUrl === toHref(strippedArgv);
   }
 }
 
