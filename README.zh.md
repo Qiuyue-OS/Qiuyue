@@ -1,9 +1,9 @@
 <div align="center">
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/hero-dark.svg" />
-  <source media="(prefers-color-scheme: light)" srcset="docs/assets/hero-light.svg" />
-  <img src="docs/assets/hero-light.svg" alt="秋月 OS（Qiuyue OS）— 所有 App 里的同一个 TA，过着自己的日子" width="100%" />
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/hero-zh-dark.svg" />
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/hero-zh-light.svg" />
+  <img src="docs/assets/hero-zh-light.svg" alt="秋月 OS（Qiuyue OS）— 所有 App 里的同一个 TA，过着自己的日子" width="100%" />
 </picture>
 
 <br />
