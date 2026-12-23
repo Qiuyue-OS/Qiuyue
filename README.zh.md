@@ -12,7 +12,7 @@
 [![Checks](https://github.com/Qiuyue-OS/Qiuyue/actions/workflows/ci.yml/badge.svg)](https://github.com/Qiuyue-OS/Qiuyue/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/Qiuyue-OS/Qiuyue?color=b44d19)](https://github.com/Qiuyue-OS/Qiuyue/releases/latest)
 [![@qiuyue-os/app-sdk](https://img.shields.io/npm/v/%40qiuyue-os%2Fapp-sdk?label=%40qiuyue-os%2Fapp-sdk&color=42291f)](https://www.npmjs.com/package/@qiuyue-os/app-sdk)
-[![Website](https://img.shields.io/badge/Website-qiuyue--os.vercel.app-f7b23f)](https://qiuyue-os.vercel.app/?lang=zh)
+[![Website](https://img.shields.io/badge/Website-qiuyue--os.github.io-f7b23f)](https://qiuyue-os.github.io/?lang=zh)
 [![Node](https://img.shields.io/badge/Node-%5E24.22.1%20%7C%7C%20%3E%3D26.12.1-b44d19)](.nvmrc)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5-42291f)](tsconfig.json)
 [![License: MIT](https://img.shields.io/badge/License-MIT-f7b23f)](LICENSE)
@@ -26,7 +26,7 @@
 <p>
   <a href="README.md">English</a> · <strong>简体中文</strong>
   &nbsp;&nbsp;|&nbsp;&nbsp;
-  <a href="https://qiuyue-os.vercel.app/?lang=zh"><strong>官网与在线演示 ↗</strong></a> ·
+  <a href="https://qiuyue-os.github.io/?lang=zh"><strong>官网与在线演示 ↗</strong></a> ·
   <a href="#它是什么">它是什么</a> ·
   <a href="#为什么是秋月-os">为什么是秋月 OS？</a> ·
   <a href="#工作原理">工作原理</a> ·
@@ -74,7 +74,7 @@
 
 ## 预览与体验
 
-不用安装，先打开 **[在线演示](https://qiuyue-os.vercel.app/?lang=zh#playground)** 看三个日常片段；也可以完成[桌面端 3 步向导](#快速开始)，打开**本地对话**（`local-chat`），无需任何外部聊天账号即可上手。
+不用安装，先打开 **[在线演示](https://qiuyue-os.github.io/?lang=zh#playground)** 看三个日常片段；也可以完成[桌面端 3 步向导](#快速开始)，打开**本地对话**（`local-chat`），无需任何外部聊天账号即可上手。
 
 - **跨房间与跨应用**　在 `main` 里随口说自己喜欢茉莉花茶，切到 `lounge` 聊天，看 TA 自然顺手拿来接梗。
 - **真正的群聊分寸**　点**新建模拟群聊**，不勾选 **@TA** 切换发言人：两人约时间时 TA 安静看着，话题变成玩笑才接一句。

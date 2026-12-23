@@ -12,7 +12,7 @@
 [![Checks](https://github.com/Qiuyue-OS/Qiuyue/actions/workflows/ci.yml/badge.svg)](https://github.com/Qiuyue-OS/Qiuyue/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/Qiuyue-OS/Qiuyue?color=b44d19)](https://github.com/Qiuyue-OS/Qiuyue/releases/latest)
 [![@qiuyue-os/app-sdk](https://img.shields.io/npm/v/%40qiuyue-os%2Fapp-sdk?label=%40qiuyue-os%2Fapp-sdk&color=42291f)](https://www.npmjs.com/package/@qiuyue-os/app-sdk)
-[![Website](https://img.shields.io/badge/Website-qiuyue--os.vercel.app-f7b23f)](https://qiuyue-os.vercel.app)
+[![Website](https://img.shields.io/badge/Website-qiuyue--os.github.io-f7b23f)](https://qiuyue-os.github.io)
 [![Node](https://img.shields.io/badge/Node-%5E24.22.1%20%7C%7C%20%3E%3D26.12.1-b44d19)](.nvmrc)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5-42291f)](tsconfig.json)
 [![License: MIT](https://img.shields.io/badge/License-MIT-f7b23f)](LICENSE)
@@ -26,7 +26,7 @@
 <p>
   <strong>English</strong> · <a href="README.zh.md">简体中文</a>
   &nbsp;&nbsp;|&nbsp;&nbsp;
-  <a href="https://qiuyue-os.vercel.app"><strong>Interactive Demo &amp; Website ↗</strong></a> ·
+  <a href="https://qiuyue-os.github.io"><strong>Interactive Demo &amp; Website ↗</strong></a> ·
   <a href="#what-it-is">What it is</a> ·
   <a href="#why-qiuyue-os">Why Qiuyue OS?</a> ·
   <a href="#how-it-works">How it works</a> ·
@@ -74,7 +74,7 @@ The first two categories describe common designs. Individual projects vary.
 
 ## Preview
 
-Try the **[interactive web preview](https://qiuyue-os.vercel.app/#playground)** right in your browser, or finish the [three-step desktop setup](#quick-start) to open **Local Chat** (`local-chat`) with no external chat account needed.
+Try the **[interactive web preview](https://qiuyue-os.github.io/#playground)** right in your browser, or finish the [three-step desktop setup](#quick-start) to open **Local Chat** (`local-chat`) with no external chat account needed.
 
 - **Across rooms & apps.** Mention in `main` that you like jasmine tea, then switch to `lounge` and see them bring it up naturally.
 - **Real group-chat restraint.** Select **+ New simulated group** and switch between speakers with **@Mention** off to watch them stay quiet on scheduling and riff when a joke lands.
