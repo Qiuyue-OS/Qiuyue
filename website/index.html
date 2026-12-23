@@ -548,7 +548,8 @@
 
         <div class="preview-shell reveal">
           <div class="preview-tabs" role="tablist" aria-label="Product screenshots">
-            <button type="button" class="preview-tab is-active" role="tab" aria-selected="true" data-preview="chronicle" data-i18n="prevTabChronicle">「TA 的一天」</button>
+            <button type="button" class="preview-tab is-active" role="tab" aria-selected="true" data-preview="demo" data-i18n="prevTabDemo">15 秒演示</button>
+            <button type="button" class="preview-tab" role="tab" aria-selected="false" data-preview="chronicle" data-i18n="prevTabChronicle">「TA 的一天」</button>
             <button type="button" class="preview-tab" role="tab" aria-selected="false" data-preview="chat" data-i18n="prevTabChat">和 TA 聊天</button>
             <button type="button" class="preview-tab" role="tab" aria-selected="false" data-preview="memories" data-i18n="prevTabMemories">TA 记得的人和事</button>
           </div>
@@ -556,10 +557,16 @@
           <div class="preview-stage">
             <div class="window-chrome">
               <div class="window-dots" aria-hidden="true"><span></span><span></span><span></span></div>
-              <span class="window-url" id="preview-url">http://127.0.0.1:8848 · TA 的一天</span>
+              <span class="window-url" id="preview-url">http://127.0.0.1:8848 · 15 秒功能速览</span>
               <button type="button" class="btn-mini" id="preview-zoom-btn" data-i18n="zoomView">放大查看</button>
             </div>
-            <button type="button" class="preview-img-btn" id="preview-img-trigger" aria-label="Zoom preview screenshot">
+            <div class="preview-video-wrap" id="preview-video-wrap">
+              <video id="preview-video" autoplay loop muted playsinline preload="metadata" poster="assets/preview-chronicle-zh.png" aria-label="Qiuyue OS 15-second walkthrough">
+                <source id="preview-video-src" src="assets/demo-overview-zh.mp4" type="video/mp4" />
+                <img id="preview-video-fallback" src="assets/demo-overview-zh.gif" alt="Qiuyue OS 15-second walkthrough" />
+              </video>
+            </div>
+            <button type="button" class="preview-img-btn" id="preview-img-trigger" aria-label="Zoom preview screenshot" hidden>
               <img id="preview-img" src="assets/preview-chronicle-zh.png" alt="Qiuyue OS product preview" loading="lazy" />
             </button>
             <div class="preview-caption">

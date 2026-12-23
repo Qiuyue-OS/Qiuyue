@@ -5,7 +5,7 @@ const state = {
   theme: document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light',
   phase: 'focusing',
   scenario: 'memory',
-  preview: 'chronicle',
+  preview: 'demo',
   appFilter: 'all',
   qsTab: 'desktop',
 };
@@ -194,13 +194,32 @@ function renderArchitecture() {
 
 function renderPreview() {
   const dict = COPY[state.lang];
-  const item = dict.previews[state.preview] || dict.previews.chronicle;
+  const item = dict.previews[state.preview] || dict.previews.demo || dict.previews.chronicle;
   const img = $('#preview-img');
+  const imgTrigger = $('#preview-img-trigger');
+  const videoWrap = $('#preview-video-wrap');
+  const video = $('#preview-video');
+  const videoSrc = $('#preview-video-src');
+  const videoFallback = $('#preview-video-fallback');
+  const zoomBtn = $('#preview-zoom-btn');
   const url = $('#preview-url');
   const title = $('#preview-caption-title');
   const text = $('#preview-caption-text');
 
-  if (img) {
+  const isVideo = item.kind === 'video';
+  if (videoWrap) videoWrap.hidden = !isVideo;
+  if (imgTrigger) imgTrigger.hidden = isVideo;
+  if (zoomBtn) zoomBtn.hidden = isVideo;
+
+  if (isVideo && video && videoSrc) {
+    if (videoSrc.getAttribute('src') !== item.videoSrc) {
+      videoSrc.setAttribute('src', item.videoSrc);
+      if (item.poster) video.poster = item.poster;
+      if (videoFallback && item.gifSrc) videoFallback.src = item.gifSrc;
+      video.load();
+    }
+    video.play?.().catch(() => {});
+  } else if (img) {
     img.src = item.src;
     img.alt = item.title;
   }

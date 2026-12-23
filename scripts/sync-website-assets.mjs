@@ -21,6 +21,10 @@ const ASSETS = [
   ['docs/assets/preview-chronicle.png', 'preview-chronicle.png'],
   ['docs/assets/preview-memories-zh.png', 'preview-memories-zh.png'],
   ['docs/assets/preview-memories.png', 'preview-memories.png'],
+  ['docs/assets/demo-overview.gif', 'demo-overview.gif'],
+  ['docs/assets/demo-overview-zh.gif', 'demo-overview-zh.gif'],
+  ['docs/assets/demo-overview.mp4', 'demo-overview.mp4'],
+  ['docs/assets/demo-overview-zh.mp4', 'demo-overview-zh.mp4'],
 ];
 
 mkdirSync(websiteAssetsDir, { recursive: true });

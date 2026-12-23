@@ -80,6 +80,10 @@ Try the **[interactive web preview](https://qiuyue-os.vercel.app/#playground)** 
 - **Real group-chat restraint.** Select **+ New simulated group** and switch between speakers with **@Mention** off to watch them stay quiet on scheduling and riff when a joke lands.
 - **Their own days.** Open **Life Chronicle** and **Thought X-Ray** to see what they followed while chats were quiet and what came to mind before replying.
 
+<p align="center">
+  <a href="docs/assets/demo-overview.gif"><img src="docs/assets/demo-overview.gif" alt="15-second Qiuyue OS walkthrough: Life Chronicle, group-chat restraint, and cross-app recall" width="100%" /></a>
+</p>
+
 [![Life Chronicle showing what Qiuyue got up to on their own](docs/assets/preview-chronicle.png)](docs/assets/preview-chronicle.png)
 
 <p align="center">

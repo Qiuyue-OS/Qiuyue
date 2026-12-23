@@ -1511,6 +1511,18 @@ code {
   white-space: nowrap;
 }
 
+.preview-video-wrap {
+  background: var(--panel);
+  line-height: 0;
+}
+
+.preview-video-wrap video,
+.preview-video-wrap img {
+  width: 100%;
+  height: auto;
+  display: block;
+}
+
 .preview-img-btn {
   background: var(--panel);
 }

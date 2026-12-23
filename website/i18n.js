@@ -116,6 +116,7 @@ export const COPY = {
     prevKicker: 'REAL INTERFACE PREVIEW',
     prevTitle: 'TA 的一天、你们的聊天、TA 记得的人',
     prevDesc: '装好桌面版、走完 3 步向导就能聊起来，翻日记，看 TA 最近在忙什么，不需要外部聊天账号。',
+    prevTabDemo: '15 秒演示',
     prevTabChronicle: '「TA 的一天」',
     prevTabChat: '和 TA 聊天',
     prevTabMemories: 'TA 记得的人和事',
@@ -185,6 +186,16 @@ export const COPY = {
     footerDiscussions: '社区讨论',
 
     previews: {
+      demo: {
+        kind: 'video',
+        videoSrc: 'assets/demo-overview-zh.mp4',
+        gifSrc: 'assets/demo-overview-zh.gif',
+        poster: 'assets/preview-chronicle-zh.png',
+        src: 'assets/demo-overview-zh.gif',
+        url: 'http://127.0.0.1:8848 · 15 秒功能速览',
+        title: '15 秒看懂秋月 OS',
+        text: '自主过日子、群聊里该静则静该接则接、跨 App 记住同一个你，都在这一条注意力流里。',
+      },
       chronicle: {
         src: 'assets/preview-chronicle-zh.png',
         url: 'http://127.0.0.1:8848 · TA 的一天',
@@ -429,6 +440,7 @@ export const COPY = {
     prevKicker: 'REAL INTERFACE PREVIEW',
     prevTitle: 'Their day, your chats, and the people they remember',
     prevDesc: 'Install the desktop app, finish the 3-step setup, then chat, read their diary, and see what they’ve been up to. No chat account needed.',
+    prevTabDemo: 'Live Demo (15s)',
     prevTabChronicle: 'Their day',
     prevTabChat: 'Chat together',
     prevTabMemories: 'People remembered',
@@ -498,6 +510,16 @@ export const COPY = {
     footerDiscussions: 'Discussions',
 
     previews: {
+      demo: {
+        kind: 'video',
+        videoSrc: 'assets/demo-overview.mp4',
+        gifSrc: 'assets/demo-overview.gif',
+        poster: 'assets/preview-chronicle.png',
+        src: 'assets/demo-overview.gif',
+        url: 'http://127.0.0.1:8848 · 15s Walkthrough',
+        title: '15-second walkthrough',
+        text: 'Autonomous daily life, real group-chat restraint, and cross-app recall in one continuous attention stream.',
+      },
       chronicle: {
         src: 'assets/preview-chronicle.png',
         url: 'http://127.0.0.1:8848 · Life Chronicle',

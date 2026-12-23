@@ -80,6 +80,10 @@
 - **真正的群聊分寸**　点**新建模拟群聊**，不勾选 **@TA** 切换发言人：两人约时间时 TA 安静看着，话题变成玩笑才接一句。
 - **TA 自己的日常**　翻翻「TA 的一天」时间轴，或打开「思考透视（X-Ray）」，看看聊天安静时 TA 忙了什么、回复前想起了什么。
 
+<p align="center">
+  <a href="docs/assets/demo-overview-zh.gif"><img src="docs/assets/demo-overview-zh.gif" alt="秋月 OS 15 秒功能演示：TA 的一天、群聊分寸感与跨应用记忆" width="100%" /></a>
+</p>
+
 [![「TA 的一天」时间轴上秋月自己做的事](docs/assets/preview-chronicle-zh.png)](docs/assets/preview-chronicle-zh.png)
 
 <p align="center">
