@@ -39,7 +39,7 @@ function PersonaFile({ identityName }) {
     </div>
     <aside class="stack">
       <${Card} title=${t('Core persona boundary', '核心人格边界')}>
-        <p class="muted small">${t('You set her identity, background, and core values. Habits, practices, and impressions develop autonomously through experience without overriding this file (ADR-0003, ADR-0012).', '她的身份、背景和核心价值观由运营者设定。她从经历中自主形成习惯、惯例和印象，不会覆盖此文件（ADR-0003 / ADR-0012）。')}</p>
+        <p class="muted small">${t('You set their identity, background, and core values. Habits, practices, and impressions develop autonomously through experience without overriding this file (ADR-0003, ADR-0012).', 'TA 的身份、背景和核心价值观由运营者设定。TA 从经历中自主形成习惯、惯例和印象，不会覆盖此文件（ADR-0003 / ADR-0012）。')}</p>
         <h3>${t('After saving', '修改如何生效')}</h3>
         <p class="muted small">${t('Restart to apply. The working context starts afresh; memories, development, and continuing state are kept.', '重启后生效，工作上下文会重新开始；记忆、发展和持续状态均完整保留。')}</p>
       <//>
@@ -75,7 +75,7 @@ function Development() {
   const done = () => { setDialog(null); list.reload(); };
   return html`<div class="stack">
     <div class="note row between wrap">
-      <span>${t('Active habits, practices, and impressions formed through experience. For Diary Timeline, People Profiles, and Historical versions, open Memories & People.', '她从经历中自主形成的当前习惯、惯例与印象。如需查看日记时间轴、人物图鉴或历史版本，可前往「记忆与人物」。')}</span>
+      <span>${t('Active habits, practices, and impressions formed through experience. For Diary Timeline, People Profiles, and Historical versions, open Memories & People.', 'TA 从经历中自主形成的当前习惯、惯例与印象。如需查看日记时间轴、人物图鉴或历史版本，可前往「记忆与人物」。')}</span>
       <a class="button ghost tiny" href="#/memories/people">${t('Open People & Memories ↗', '打开记忆与人物 ↗')}</a>
     </div>
     <div class="row wrap filters">
@@ -86,7 +86,7 @@ function Development() {
     ${shown.length ? html`<div class="dev-list">${shown.map(entry => html`<article class="dev" key=${entry.id}>
       <header><${Badge} kind=${memoryKindTone(entry.kind)}>${memoryKindLabel(entry.kind)}<//> <strong>${entry.title}</strong> <span class="scope-tag">${scopeLabel(entry)}</span></header>
       <${Folded} text=${entry.content} />
-      <footer class="row wrap"><span class="muted small mono">${time(entry.createdAt)} · ${t('imp', '重要度')} ${entry.importance} · ${t(`${entry.sources.length} sources`, `${entry.sources.length} 条依据`)}</span>
+      <footer class="row wrap"><span class="muted small mono">${time(entry.createdAt)} · ${t('imp', '重要度')} ${entry.importance} · ${t(`${entry.sources.length} ${entry.sources.length === 1 ? 'source' : 'sources'}`, `${entry.sources.length} 条依据`)}</span>
         <span class="spacer"></span>
         <button class="ghost tiny" onClick=${() => setInspectId(entry.id)}>${t('Provenance', '溯源')}</button>
         <button class="ghost tiny" onClick=${() => setDialog({ type: 'correct', entry })}>${t('Correct', '修正')}</button>
@@ -105,7 +105,7 @@ export function PersonaPage({ subtab, live, overview }) {
   useEffect(() => { if (subtab && ['file', 'prompt', 'development'].includes(subtab)) setTab(subtab); }, [subtab]);
   return html`
     <${PageHeader} title=${t('Persona & prompt', '人格与提示词')} eyebrow="IDENTITY & CRAFT"
-      description=${t('Shape her core persona, inspect or override the system prompt template, and review self-developed habits.', '编排她的核心人格、编辑或预览系统提示词模板，并审视她的自主成长。')} />
+      description=${t('Shape their core persona, inspect or override the system prompt template, and review self-developed habits.', '编排 TA 的核心人格、编辑或预览系统提示词模板，并审视 TA 的自主成长。')} />
     <${Tabs} value=${tab} onChange=${setTab} tabs=${[
       ['file', t('Core persona', '核心人格')],
       ['prompt', t('System prompt', '系统提示词')],

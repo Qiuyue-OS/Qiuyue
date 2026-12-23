@@ -5,7 +5,7 @@ import { ReplayCaptureModal } from '../replay-capture.js';
 import { computeOverallReplyStatus } from '../reply-status.js';
 import { AppViewModal, notifyAppReload } from './apps.js';
 
-const reasonLabel = reason => ({ thinking: t('a thought is under way', '正在思考'), reviewing: t('a memory review is under way', '正在整理记忆（review）'), calling: t('a model call is starting', '正在发起模型调用'), unknown: t('her state could not be read', '暂时读不到她的状态') })[reason] ?? reason;
+const reasonLabel = reason => ({ thinking: t('a thought is under way', '正在思考'), reviewing: t('a memory review is under way', '正在整理记忆（review）'), calling: t('a model call is starting', '正在发起模型调用'), unknown: t('their state could not be read', '暂时读不到 TA 的状态') })[reason] ?? reason;
 const fileLabel = name => ({ config: 'config.json', persona: t('persona file', '人格文件'), prompt: t('system prompt file', '系统提示词文件'), credentials: t('credentials', '凭据文件') })[name] ?? name;
 const phaseLabel = phase => ({
   idle: t('Idle', '空闲'),
@@ -51,9 +51,9 @@ function ServiceControls({ overview, refresh }) {
       : html`<button class="primary" disabled=${starting} onClick=${() => act('start')}>${starting ? t('Starting…', '启动中…') : t('Start', '启动')}</button>`}
     ${waiting && job.state === 'waiting' ? html`<button class="ghost" onClick=${() => api('/api/service/job', { method: 'DELETE' }).then(refresh, failed)}>${t('Cancel waiting', '取消等待')}</button>` : null}
     ${confirm ? html`<${Modal} title=${confirm === 'restart' ? t('Restart the daemon', '重启常驻进程') : t('Stop the daemon', '停止常驻进程')} onClose=${() => setConfirm(null)}
-      footer=${html`<button class="ghost danger" onClick=${() => act(confirm, false)}>${t('Now, cutting work short', '立即执行（中断当前工作）')}</button><button class="primary" onClick=${() => act(confirm, true)}>${t('When she is idle', '等她空闲后执行')}</button>`}>
+      footer=${html`<button class="ghost danger" onClick=${() => act(confirm, false)}>${t('Now, cutting work short', '立即执行（中断当前工作）')}</button><button class="primary" onClick=${() => act(confirm, true)}>${t('When idle', '等空闲后执行')}</button>`}>
       <p>${t('Stopping throws away the thought under way and a memory review in progress. Waiting holds the restart until both are done, for up to 15 minutes, and gives up rather than cut them short.', '停止会丢弃正在进行的思考和记忆整理。选择等待会在两者都结束后再执行，最多等 15 分钟；超时则放弃，不会强行中断。')}</p>
-      ${overview.busy.length ? html`<p class="note warn">${t('Right now: ', '当前：')}${overview.busy.map(reasonLabel).join('、')}</p>` : html`<p class="note ok">${t('She is idle right now.', '她现在空闲。')}</p>`}
+      ${overview.busy.length ? html`<p class="note warn">${t('Right now: ', '当前：')}${overview.busy.map(reasonLabel).join('、')}</p>` : html`<p class="note ok">${t('Idle right now.', '当前空闲。')}</p>`}
       ${confirm === 'restart' ? html`<${ContextNote} context=${overview.context} />` : null}
     <//>` : null}`;
 }
@@ -368,7 +368,7 @@ export function Overview({ overview, live, refresh, autoOpenLocalChat = false, o
   }, [autoOpenLocalChat, Boolean(localChatInstance), daemon.running]);
 
   return html`
-    <${PageHeader} title=${t('Overview & live', '状态总览与动态')} eyebrow="QUIET MOON · OBSERVATORY" description=${t('The present moment, her continuing state, and live observations.', '她的此刻、正在继续的生活，以及实时流动的观察与行动。')}>
+    <${PageHeader} title=${t('Overview & live', '状态总览与动态')} eyebrow="QUIET MOON · OBSERVATORY" description=${t('The present moment, their continuing state, and live observations.', 'TA 的此刻、正在继续的生活，以及实时流动的观察与行动。')}>
       <button class=${paused ? 'primary' : ''} disabled=${!available} onClick=${() => control([paused ? 'resume' : 'pause'])}>${paused ? t('Resume thinking', '恢复思考') : t('Pause thinking', '暂停思考')}</button>
       <${ServiceControls} overview=${overview} refresh=${refresh} />
     <//>
@@ -395,7 +395,7 @@ export function Overview({ overview, live, refresh, autoOpenLocalChat = false, o
             <${Badge}>${lifeEnabled ? t('Autonomous life on', '自主生活已开启') : t('Autonomous life off', '自主生活已关闭')}<//>
             <button class="link small" disabled=${!available} onClick=${() => control(['life', lifeEnabled ? 'off' : 'on'])}>${lifeEnabled ? t('Turn off', '关闭') : t('Turn on', '开启')}</button>
           </div>
-          <h2>${!daemon.running ? t('Waiting for the next awakening.', '静候下一次启动。') : !live.connected ? t('Waiting for live telemetry.', '等待实时连接恢复。') : display.activity || status.activity || t('Quietly observing her surroundings.', '正安静地留意周围的动静。')}</h2>
+          <h2>${!daemon.running ? t('Waiting for the next awakening.', '静候下一次启动。') : !live.connected ? t('Waiting for live telemetry.', '等待实时连接恢复。') : display.activity || status.activity || t('Quietly observing their surroundings.', '正安静地留意周围的动静。')}</h2>
           <p>${busy
             ? t(`Working for ${duration(Date.now() - busy.since)} · ${busy.requestCount ?? 0} requests · ${busy.completedTools ?? 0} tools`, `已进行 ${duration(Date.now() - busy.since)} · ${busy.requestCount ?? 0} 次请求 · ${busy.completedTools ?? 0} 次工具调用`)
             : overview.activity.reviewing

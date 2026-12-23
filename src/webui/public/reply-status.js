@@ -226,7 +226,7 @@ export function computeOverallReplyStatus({ overview, live, now = Date.now() } =
       tone: 'info',
       label: t('Received · waiting', '已收到，等待处理'),
       detail: resting
-        ? t(`${pendingEvents} event(s) saved while resting; she will catch up after waking.`, `休息期间已收到 ${pendingEvents} 条事件，醒来后会一起处理。`)
+        ? t(`${pendingEvents} event(s) saved while resting; they will catch up after waking.`, `休息期间已收到 ${pendingEvents} 条事件，醒来后会一起处理。`)
         : t(`${pendingEvents} event(s) queued and waiting for the next thought.`, `有 ${pendingEvents} 条事件正在队列中等待处理。`),
     };
   }
@@ -414,7 +414,7 @@ export function computeRoomReplyStatus({
       tone: 'warn',
       label: t('Paused', '已暂停'),
       detail: hasUnrepliedIncoming
-        ? t('Your message is saved, and thinking is paused. Resume thinking when you want her to read it.', '消息已保存，但当前思考已暂停。点击「恢复思考」后会继续处理。')
+        ? t('Your message is saved, and thinking is paused. Resume thinking when you want them to read it.', '消息已保存，但当前思考已暂停。点击「恢复思考」后会继续处理。')
         : t('Thinking is paused. Messages you send here will be saved and handled after resuming.', '当前思考已暂停。发送的消息会先保存，恢复思考后再处理。'),
     };
   }
@@ -472,7 +472,7 @@ export function computeRoomReplyStatus({
         ? busyDetail(busy)
         : hasUnrepliedIncoming
           ? t('Busy with another thought right now; your message is queued in this room.', '当前正在处理另一轮思考；你的消息已排入队列。')
-          : t('Busy with another thought in her single attention stream.', '当前正在处理同一注意力流中的另一轮思考。'),
+          : t('Busy with another thought in their single attention stream.', '当前正在处理同一注意力流中的另一轮思考。'),
     };
   }
 
@@ -490,7 +490,7 @@ export function computeRoomReplyStatus({
       kind: 'replied',
       tone: 'ok',
       label: t('Replied', '已回复'),
-      detail: t('The latest message in this room is her reply.', '当前房间已收到最新回复。'),
+      detail: t('The latest message in this room is their reply.', '当前房间已收到最新回复。'),
     };
   }
 
@@ -544,14 +544,14 @@ export function computeRoomReplyStatus({
       if (conversation === groupRef && addressed === false && !resting) return {
         kind: 'received', tone: 'info',
         label: t('Group message received · waiting for batch', '普通群聊已收到，等待合批'),
-        detail: t('Nearby messages are grouped together. She may choose to stay silent.', '相邻消息会一起进入思考，她也可以选择保持沉默。'),
+        detail: t('Nearby messages are grouped together. They may choose to stay silent.', '相邻消息会一起进入思考，TA 也可以选择保持沉默。'),
       };
       return {
         kind: 'received',
         tone: 'info',
         label: t('Received · waiting', '已收到，等待处理'),
         detail: resting
-          ? t('Message saved while resting; she will read it when she wakes.', '消息已保存，当前正在休息，醒来后会阅读。')
+          ? t('Message saved while resting; they will read it when they wake.', '消息已保存，当前正在休息，醒来后会阅读。')
           : t('Message saved and waiting for the next thought.', '消息已保存，等待进入下一轮思考。'),
       };
     }

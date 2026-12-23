@@ -1175,7 +1175,7 @@ function LocalChatComposer({ roomId, group, instance, onSent, sending, setSendin
         <label>${t('Name', '昵称')}<input name="senderName" value=${person.senderName} maxlength="64" disabled=${disabled}
           onInput=${event => changePerson('senderName', event.currentTarget.value)} /></label>
       </div>
-      <p class="small muted">${t('Unaddressed messages wait for a batch. She can stay silent. Mention her to interrupt a decision in this room.', '未点名的消息会等待合批，她可以保持沉默。点名可打断她在这个房间尚未完成的思考。')}</p>
+      <p class="small muted">${t('Unaddressed messages wait for a batch. They can stay silent. Mention them to interrupt a decision in this room.', '未点名的消息会等待合批，TA 可以保持沉默。点名可打断 TA 在这个房间尚未完成的思考。')}</p>
     </div>` : null}
     ${error ? html`<p class="note error small" role="alert">${error}</p>` : null}
     <div class=${`local-chat-composer-fields${group ? ' group' : ''}`}>
@@ -1259,7 +1259,7 @@ function ThoughtXray({ live, onMemory }) {
     </header>
     ${live?.connected ? html`<${ContextBudgetStrip} live=${live} />` : null}
     ${!cards.length ? html`<p class="thought-xray-empty small" role="status">${live?.connected
-      ? t('Send a message to see which memories come to mind when a thought starts.', '发一条消息，等她开始思考，就能看到哪些记忆被唤醒。')
+      ? t('Send a message to see which memories come to mind when a thought starts.', '发一条消息，等 TA 开始思考，就能看到哪些记忆被唤醒。')
       : t('Connection lost. Thought X-Ray will refresh after reconnecting.', '连接已断开，思考透视窗将在重连后刷新。')}</p>` : null}
     ${cards.map(card => {
       const [tone, label] = results[card.outcome] ?? ['info', t('Thinking…', '正在思考…')];
@@ -1333,6 +1333,7 @@ function AppView({ instance, onClose, live, overview, refresh, onReloaded, revis
   const [lastSentByRoom, setLastSentByRoom] = useState({});
   const [resuming, setResuming] = useState(false);
   const [reloadingInstance, setReloadingInstance] = useState(false);
+  const chatStreamRef = useRef(null);
 
   const activeView = views.find(v => v.id === activeViewId) ?? views[0];
 
@@ -1361,6 +1362,12 @@ function AppView({ instance, onClose, live, overview, refresh, onReloaded, revis
   const payload = !invalidated && viewState.data?.revision === revision ? viewState.data.data : undefined;
   const currentRoom = !isLocalChat || !payload?.roomId || payload.roomId === appliedRoom;
   const items = currentRoom && Array.isArray(payload?.items) ? payload.items : [];
+  const displayItems = useMemo(() => (isLocalChat ? [...items].reverse() : items), [isLocalChat, items]);
+  const latestItemId = items[0]?.id ?? '';
+  useEffect(() => {
+    if (!isLocalChat || !chatStreamRef.current) return;
+    chatStreamRef.current.scrollTop = chatStreamRef.current.scrollHeight;
+  }, [isLocalChat, appliedRoom, items.length, latestItemId]);
   const total = typeof payload?.total === 'number' ? payload.total : items.length;
   const totalBytes = typeof payload?.totalBytes === 'number' ? payload.totalBytes : null;
   const rooms = isLocalChat && Array.isArray(payload?.rooms) ? payload.rooms.filter(r => typeof r === 'string' && r) : [];
@@ -1581,7 +1588,7 @@ function AppView({ instance, onClose, live, overview, refresh, onReloaded, revis
       <button type="submit" class="ghost tiny" disabled=${sending}>${t('Filter', '筛选')}</button>
       ${appliedQuery ? html`<button type="button" class="ghost tiny" onClick=${() => { setQueryInput(''); setAppliedQuery(''); }}>${t('Clear', '清除')}</button>` : null}
       <div class="row wrap small muted" style="gap:6px">
-        <${Badge} kind="info">${t(`${total} items`, `共 ${total} 条`)}<//>
+        <${Badge} kind="info">${t(`${total} ${total === 1 ? 'item' : 'items'}`, `共 ${total} 条`)}<//>
         ${totalBytes !== null ? html`<${Badge}>${formatBytes(totalBytes)}<//>` : null}
       </div>
     </form>
@@ -1615,22 +1622,6 @@ function AppView({ instance, onClose, live, overview, refresh, onReloaded, revis
       ` : null}
     </div>` : null}
 
-    ${isLocalChat && appliedRoom !== '*' ? html`<${LocalChatComposer} key=${appliedRoom} roomId=${appliedRoom} group=${group}
-      instance=${instance} sending=${sending} setSending=${setSending} error=${sendError} setError=${setSendError} onSent=${messageSent} />` : null}
-
-    ${isLocalChat ? html`<details class="local-chat-guide" open=${!appliedQuery && !viewState.loading && !viewState.error && total === 0}>
-      <summary>${t('Try four ways to chat', '四步体验本地对话')}</summary>
-      <ol class="small">
-        <li><button class="link" onClick=${() => selectRoom(defaultRoom)}>${t(`Share a photo and a favorite drink in ${defaultRoom}.`, `在「${defaultRoom}」私聊发图，聊聊喜欢的饮品。`)}</button></li>
-        <li><button class="link" onClick=${() => selectRoom(secondaryRoom)}>${t(`Ask about your preference in ${secondaryRoom} to explore shared memory.`, `切到「${secondaryRoom}」追问刚才的偏好，体验跨房间记忆。`)}</button></li>
-        <li><button class="link" onClick=${() => {
-          const room = roomOptions.find(isGroupRoom);
-          if (room) selectRoom(room); else addGroup();
-        }}>${t('Chat as Alice and Bob. Wait for silence, then try a mention.', '用 Alice 和 Bob 在群里闲聊，观察主动沉默，再试试 @TA。')}</button></li>
-        <li><button class="link" onClick=${() => setXrayOpen(true)}>${t('Open Thought X-Ray to inspect recall and actions.', '打开思考透视窗，查看唤醒的记忆和本轮行动。')}</button></li>
-      </ol>
-    </details>` : null}
-
     ${!payload && viewState.error && isLocalChat && viewState.error.status === 409 && overview?.daemon?.running ? html`
       <div class="card error-card">
         <div class="row between wrap" style="gap:8px">
@@ -1650,11 +1641,27 @@ function AppView({ instance, onClose, live, overview, refresh, onReloaded, revis
           ? t('Try another search term or clear the filter.', '尝试其他关键词或清除筛选条件。')
           : isLocalChat
             ? appliedRoom === '*' ? t('Select a room above to send a message.', '请选择一个房间发送消息。')
-              : t('Send a message above to start a conversation.', '在上方发送一条消息即可开始对话。')
+              : t('Send a message below to start a conversation.', '在下方发送一条消息即可开始对话。')
             : t('Items saved by this app instance will appear here automatically.', '该应用实例保存的数据条目会在此展示。')} />` : html`
-      <div class=${`app-view-container layout-${activeView?.layout ?? 'list'}`}>
-        ${items.map(renderItem)}
+      <div ref=${chatStreamRef} class=${`app-view-container layout-${activeView?.layout ?? 'list'}${isLocalChat ? ' local-chat-stream' : ''}`}>
+        ${displayItems.map(renderItem)}
       </div>`}
+
+    ${isLocalChat && appliedRoom !== '*' ? html`<${LocalChatComposer} key=${appliedRoom} roomId=${appliedRoom} group=${group}
+      instance=${instance} sending=${sending} setSending=${setSending} error=${sendError} setError=${setSendError} onSent=${messageSent} />` : null}
+
+    ${isLocalChat ? html`<details class="local-chat-guide" open=${!appliedQuery && !viewState.loading && !viewState.error && total === 0}>
+      <summary>${t('Try four ways to chat', '四步体验本地对话')}</summary>
+      <ol class="small">
+        <li><button class="link" onClick=${() => selectRoom(defaultRoom)}>${t(`Share a photo and a favorite drink in ${defaultRoom}.`, `在「${defaultRoom}」私聊发图，聊聊喜欢的饮品。`)}</button></li>
+        <li><button class="link" onClick=${() => selectRoom(secondaryRoom)}>${t(`Ask about your preference in ${secondaryRoom} to explore shared memory.`, `切到「${secondaryRoom}」追问刚才的偏好，体验跨房间记忆。`)}</button></li>
+        <li><button class="link" onClick=${() => {
+          const room = roomOptions.find(isGroupRoom);
+          if (room) selectRoom(room); else addGroup();
+        }}>${t('Chat as Alice and Bob. Wait for silence, then try a mention.', '用 Alice 和 Bob 在群里闲聊，观察主动沉默，再试试 @TA。')}</button></li>
+        <li><button class="link" onClick=${() => setXrayOpen(true)}>${t('Open Thought X-Ray to inspect recall and actions.', '打开思考透视窗，查看唤醒的记忆和本轮行动。')}</button></li>
+      </ol>
+    </details>` : null}
   `;
 
   return html`<${Modal} wide class=${isLocalChat ? 'local-chat-modal' : ''}

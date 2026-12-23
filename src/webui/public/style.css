@@ -100,6 +100,8 @@ p { margin: 10px 0; overflow-wrap: anywhere; }
 
 button, input, select, textarea { font: inherit; }
 button, a, input, select, textarea { outline-offset: 2px; }
+button:focus:not(:focus-visible), a:focus:not(:focus-visible), .modal:focus { outline: none; }
+button:focus-visible, a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 button, a.button {
   display: inline-flex;
@@ -2593,7 +2595,20 @@ button.feed-more { background: none; border: 0; box-shadow: none; padding: 6px 0
 }
 .local-chat-room { display: flex; flex-direction: column; gap: 10px; padding: 0 5px 2px 0; }
 .local-chat-room > * { flex-shrink: 0; }
+.local-chat-room .app-view-toolbar { gap: 6px; }
+.local-chat-room .app-view-toolbar input { padding: 6px 10px; font-size: 12.5px; }
+.local-chat-room .app-view-toolbar .search-field input { padding-left: 32px; }
 .local-chat-room .app-view-container { max-height: none; overflow: visible; }
+.local-chat-room .app-view-container.local-chat-stream {
+  flex: 1 1 auto;
+  min-height: 150px;
+  max-height: 360px;
+  overflow-y: auto;
+  padding: 6px 4px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--panel-2) 55%, transparent);
+  border: 1px solid var(--line);
+}
 .local-chat-room .app-view-item { align-self: start; max-width: min(94%, 650px); min-width: min(280px, 100%); }
 .local-chat-room .app-view-item.is-outgoing { align-self: end; background: var(--accent-soft); }
 .local-chat-room .app-view-item-title { white-space: pre-wrap; }

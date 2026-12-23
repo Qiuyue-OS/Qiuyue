@@ -21,7 +21,7 @@ const navGroups = () => [
     label: t('LIFE & OBSERVATION', '日常与观察'),
     items: [
       ['overview', t('Overview & live', '总览与动态'), Overview],
-      ['chronicle', t('Life Chronicle', '她的一天'), ChroniclePage],
+      ['chronicle', t('Life Chronicle', 'TA 的一天'), ChroniclePage],
       ['memories', t('Memories & people', '记忆与人物'), MemoriesPage],
       ['gallery', t('Gallery', '作品画廊'), GalleryPage],
     ],

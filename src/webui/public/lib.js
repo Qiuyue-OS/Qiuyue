@@ -208,7 +208,7 @@ export function Modal({ title, onClose, children, footer, wide, class: extra = '
     const previous = document.activeElement;
     const overflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
-    dialog.current.querySelector('button')?.focus();
+    dialog.current?.focus({ preventScroll: true });
     const key = event => {
       if (event.key === 'Escape') { event.preventDefault(); close.current(); }
       if (event.key === 'Tab') {
@@ -222,7 +222,7 @@ export function Modal({ title, onClose, children, footer, wide, class: extra = '
     return () => { removeEventListener('keydown', key); document.body.style.overflow = overflow; if (previous?.isConnected) previous.focus(); };
   }, []);
   return html`<div class=${`modal-back ${extra}`.trim()} onClick=${event => { if (event.target === event.currentTarget) onClose(); }}>
-    <div ref=${dialog} class=${`modal ${wide ? 'wide' : ''}`} role="dialog" aria-modal="true" aria-label=${title}>
+    <div ref=${dialog} tabIndex="-1" class=${`modal ${wide ? 'wide' : ''}`} role="dialog" aria-modal="true" aria-label=${title}>
       <header class="card-head"><h2>${title}</h2><button class="ghost icon" onClick=${onClose} aria-label=${t('Close', '关闭')}>✕</button></header>
       <div class="modal-body">${children}</div>
       ${footer ? html`<footer class="modal-foot">${footer}</footer>` : null}

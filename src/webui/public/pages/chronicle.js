@@ -97,9 +97,12 @@ function DayOverview({ report, clock }) {
   const { day, timeZone, identityName, stats, activePursuits } = report.summary;
   const changed = activePursuits.filter(item => clock.day(item.updatedAt) === day).length;
   const figures = [
-    [t('Online activities', '线上探索'), stats.onlineReads], [t('Drawings', '画作'), stats.drawingsCreated],
-    [t('Diary entries', '日记'), stats.diaryEntries], [t('Growth updates', '自我成长'), stats.growthUpdates],
-    [t('Chats', '会话'), stats.socialConversations], [t('Replies sent', '已发回复'), stats.repliesSent],
+    [t(stats.onlineReads === 1 ? 'Online activity' : 'Online activities', '线上探索'), stats.onlineReads],
+    [t(stats.drawingsCreated === 1 ? 'Drawing' : 'Drawings', '画作'), stats.drawingsCreated],
+    [t(stats.diaryEntries === 1 ? 'Diary entry' : 'Diary entries', '日记'), stats.diaryEntries],
+    [t(stats.growthUpdates === 1 ? 'Growth update' : 'Growth updates', '自我成长'), stats.growthUpdates],
+    [t(stats.socialConversations === 1 ? 'Chat' : 'Chats', '会话'), stats.socialConversations],
+    [t(stats.repliesSent === 1 ? 'Reply sent' : 'Replies sent', '已发回复'), stats.repliesSent],
     ...(stats.restHoursEstimate ? [[t('Est. rest', '估计休息'), `${stats.restHoursEstimate} h`]] : []),
   ];
   return html`<section class="chron-hero">
@@ -204,7 +207,7 @@ function EntryBody({ item, onInspect, clock }) {
   switch (item.kind) {
     case 'rest': return html`<${RestEntry} item=${item} clock=${clock} />`;
     case 'life_wake': return html`<div>
-      <h3>${item.freeTime ? t('A little free time', '一段空闲时光') : item.opening ? t('Her own days begin', '开始过自己的日子') : item.title}</h3>
+      <h3>${item.freeTime ? t('A little free time', '一段空闲时光') : item.opening ? t('Their own days begin', '开始过自己的日子') : item.title}</h3>
       ${item.activity ? html`<p>${t('Activity', '当时的活动')} · ${item.activity}</p>` : null}
     </div>`;
     case 'online': {
