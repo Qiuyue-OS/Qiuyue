@@ -13,7 +13,7 @@ This roadmap outlines the current status and near-term direction for **Qiuyue OS
 - **Desktop Distribution (`desktop/`)** — Tauri v2 installers and portable bundles for Windows, macOS (Apple Silicon & Intel), and Linux with bundled Node.js 24, system tray controls, OS proxy support, and a 3-step first-run wizard ([ADR-0036](docs/adr/0036-desktop-distribution-and-managed-runtime.md)).
 - **11 Official Zero-Dependency Apps & Published SDK (`packages/`, `sdk/app-sdk/`)** — `local-chat` (dual-room memory, simulated group chats, native images, Thought X-Ray), `discord`, `telegram`, `qq-bot`, `rss`, `youtube`, `bilibili`, `xiaohongshu`, `music`, `voice-tts`, and `mcp-bridge`, alongside published [`@qiuyue-os/app-sdk`](https://www.npmjs.com/package/@qiuyue-os/app-sdk) on npm and the standalone [`Qiuyue-OS/qiuyue-app-template`](https://github.com/Qiuyue-OS/qiuyue-app-template) starter repository.
 - **Starter Persona Packs & Character Card Import** — 5 built-in bilingual starter personas (Qiuyue, Xia You, Lin Cheng, Shen Zhou, Jiang He) plus safe character-card import preview in WebUI.
-- **Observability & Evaluation** — Read-only **Life Chronicle** ("A day with …" / "她的一天") with anonymized journal exports, plus the isolated **Social Benchmark** (`models eval`) for restraint, banter, memory grounding, and safety boundaries.
+- **Observability & Evaluation** — Read-only **Life Chronicle** ("A day with …" / "TA 的一天") with anonymized journal exports, plus the isolated **Social Benchmark** (`models eval`) for restraint, banter, memory grounding, and safety boundaries.
 - **Container Deployment** — Multi-arch Docker image workflow (GHCR) and automated `docker-compose.yml` with loopback-bound WebUI.
 
 ---

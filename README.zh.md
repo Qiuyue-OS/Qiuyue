@@ -3,7 +3,7 @@
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/hero-dark.svg" />
   <source media="(prefers-color-scheme: light)" srcset="docs/assets/hero-light.svg" />
-  <img src="docs/assets/hero-light.svg" alt="秋月 OS（Qiuyue OS）— 有自己生活的数字生命" width="100%" />
+  <img src="docs/assets/hero-light.svg" alt="秋月 OS（Qiuyue OS）— 所有 App 里的同一个 TA，过着自己的日子" width="100%" />
 </picture>
 
 <br />
@@ -18,15 +18,15 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-f7b23f)](LICENSE)
 
 <p>
-  <strong>所有 App 里的同一个她——过着自己的日子。</strong><br />
-  人设由你写，日子由她过。不是每个聊天窗口里各自复制的孤立机器人，而是同一个带着连续注意力的数字生命，在 Discord、Telegram、QQ、媒体订阅与日记之间穿梭。<br />
-  聊天安静下来，她会看自己感兴趣的内容、推进跨天的小计划、记日记、到点休息；进群后像真朋友一样会接梗，也知道什么时候安静不插嘴。
+  <strong>所有 App 里的同一个 TA——过着自己的日子。</strong><br />
+  人设由你写，日子由 TA 过。不是每个聊天窗口里各自复制的孤立机器人，而是同一个带着连续注意力的数字生命，在 Discord、Telegram、QQ、媒体订阅与日记之间穿梭。<br />
+  聊天安静下来，TA 会看自己感兴趣的内容、推进跨天的小计划、记日记、到点休息；进群后像真朋友一样会接梗，也知道什么时候安静不插嘴。
 </p>
 
 <p>
   <a href="README.md">English</a> · <strong>简体中文</strong>
   &nbsp;&nbsp;|&nbsp;&nbsp;
-  <a href="https://qiuyue-os.vercel.app/?lang=zh"><strong>官网与在线预览 ↗</strong></a> ·
+  <a href="https://qiuyue-os.vercel.app/?lang=zh"><strong>官网与在线演示 ↗</strong></a> ·
   <a href="#它是什么">它是什么</a> ·
   <a href="#为什么是秋月-os">为什么是秋月 OS？</a> ·
   <a href="#工作原理">工作原理</a> ·
@@ -42,11 +42,11 @@
 
 ## 它是什么
 
-大多数 AI 机器人会在每个聊天框里各自克隆出一个孤立分身，一旦没人发消息就彻底静止。**秋月 OS**（Qiuyue OS）在一个实例里只住着一位连续存在的数字生命：她是谁由你写在 `persona.md` 里；记得的人和事、养成的习惯和没做完的日常都会留下来，重启之后接着过。
+大多数 AI 机器人会在每个聊天框里各自克隆出一个孤立分身，一旦没人发消息就彻底静止。**秋月 OS**（Qiuyue OS）在一个实例里只住着一位连续存在的数字生命：TA 是谁由你写在 `persona.md` 里；记得的人和事、养成的习惯和没做完的日常都会留下来，重启之后接着过。
 
-- **所有 App，同一个她**　Discord、Telegram、QQ、本地对话、B 站、YouTube、RSS、绘图和日记背后，都是同一个她和同一条注意力流。下午看过的视频，晚上在群里能自然聊起，不用反复铺垫背景。
-- **你不找她，她也在过日子**　聊天安静下来，她不会定住不动。她会刷订阅和视频、推进跨好几天的小计划（追一部剧、啃一本书、攒个爱好）、记日记，自己决定什么时候休息。
-- **进群像真朋友，不是抢答客服**　会接梗、会吐槽，有自己的喜好和脾气，从不端客服腔。群里热闹着但跟她无关的时候，她会看懂气氛，安静不插嘴。
+- **所有 App，同一个 TA**　Discord、Telegram、QQ、本地对话、B 站、YouTube、RSS、绘图和日记背后，都是同一个 TA 和同一条注意力流。下午看过的视频，晚上在群里能自然聊起，不用反复铺垫背景。
+- **你不找 TA，TA 也在过日子**　聊天安静下来，TA 不会定住不动。TA 会刷订阅和视频、推进跨好几天的小计划（追一部剧、啃一本书、攒个爱好）、记日记，自己决定什么时候休息。
+- **进群像真朋友，不是抢答客服**　会接梗、会吐槽，有自己的喜好和脾气，从不端客服腔。群里热闹着但跟自己无关的时候，TA 会看懂气氛，安静不插嘴。
 - **记得你，能看也能听**　跨房间、跨平台记得谁说过什么；图片直接看，配上支持的模型还能直接听语音、看视频，需要配图时也能自己画一张。
 - **人设由你写，世界靠 App 扩展**　内置 5 套中英预置人设、支持角色卡导入，也能自己从头写 `persona.md`。按需安装 11 个官方应用，或用 [`@qiuyue-os/app-sdk`](sdk/app-sdk/README.md) 打造自己的应用（[模板仓库](https://github.com/Qiuyue-OS/qiuyue-app-template)）。
 
@@ -56,9 +56,9 @@
 
 | 维度 | 传统 Chatbot / 角色扮演 | AI 助手 / 桌面伴侣 | 秋月 OS |
 | --- | --- | --- | --- |
-| **跨应用** | 每个会话或房间各是一个分身 | 绑定单一客户端，或并行执行指令 | **所有 App 背后是同一个她。** 聊天、订阅、视频和日记共享同一条注意力流与时间线。 |
+| **跨应用** | 每个会话或房间各是一个分身 | 绑定单一客户端，或并行执行指令 | **所有 App 背后是同一个 TA。** 聊天、订阅、视频和日记共享同一条注意力流与时间线。 |
 | **没人说话时** | 彻底静止，等下一句输入 | 定时提醒，或停留在桌面上 | **过自己的日子：** 关注感兴趣的内容、推进跨天的小计划、写日记，想休息就休息。 |
-| **群聊** | 有消息就抢答 | 以一对一或指令触发为主 | **看懂气氛：** 顺手接梗、自然插话，跟她无关时安静旁观。 |
+| **群聊** | 有消息就抢答 | 以一对一或指令触发为主 | **看懂气氛：** 顺手接梗、自然插话，跟自己无关时安静旁观。 |
 | **记忆与成长** | 原始聊天记录或摘要 | 保存零散偏好清单 | 跨平台记住人与事，养出自己的习惯，摸清每个群的相处分寸。 |
 | **人设与生态** | 锁死在单个平台或提示词里 | 客户端专有插件 | 5 套预置人设 + 角色卡导入、11 个官方应用，以及 MIT 开源的 [`@qiuyue-os/app-sdk`](sdk/app-sdk/README.md)。 |
 
@@ -70,21 +70,21 @@
   <img src="docs/assets/architecture-zh-light.svg" alt="秋月 OS 架构图：应用层（用户态）、数字生命内核与管理外壳（控制面）" width="100%" />
 </picture>
 
-**单一注意力流**（Single Attention）让同一个数字生命每次专注当下的一件事，同时所有接入的应用持续把世界的变化送进她的视野。5 个内置应用覆盖网页搜索、阅读、绘图、画廊和个人工作区；11 个官方应用包扩展聊天平台、媒体订阅、语音和 MCP 工具。底层记忆存在 SQLite 里随时可查可改，运行控制与聊天通道彼此隔离。
+**单一注意力流**（Single Attention）让同一个数字生命每次专注当下的一件事，同时所有接入的应用持续把世界的变化送进 TA 的视野。5 个内置应用覆盖网页搜索、阅读、绘图、画廊和个人工作区；11 个官方应用包扩展聊天平台、媒体订阅、语音和 MCP 工具。底层记忆存在 SQLite 里随时可查可改，运行控制与聊天通道彼此隔离。
 
 ## 预览与体验
 
-不用安装，先打开 **[在线交互预览](https://qiuyue-os.vercel.app/?lang=zh#playground)** 看看她平时怎么过；也可以完成[桌面端 3 步向导](#快速开始)，打开**本地对话**（`local-chat`），无需任何外部聊天账号即可上手。
+不用安装，先打开 **[在线演示](https://qiuyue-os.vercel.app/?lang=zh#playground)** 看三个日常片段；也可以完成[桌面端 3 步向导](#快速开始)，打开**本地对话**（`local-chat`），无需任何外部聊天账号即可上手。
 
-- **跨房间与跨应用**　在 `main` 里随口说自己喜欢茉莉花茶，切到 `lounge` 聊天，看她自然顺手拿来接梗。
-- **真正的群聊分寸**　点**新建模拟群聊**，不勾选 **@TA** 切换发言人：两人约时间时她安静看着，话题变成玩笑她才接一句。
-- **她自己的日常**　翻翻「她的一天」时间轴，或打开「思考透视（X-Ray）」，看看聊天安静时她忙了什么、回复前想起了什么。
+- **跨房间与跨应用**　在 `main` 里随口说自己喜欢茉莉花茶，切到 `lounge` 聊天，看 TA 自然顺手拿来接梗。
+- **真正的群聊分寸**　点**新建模拟群聊**，不勾选 **@TA** 切换发言人：两人约时间时 TA 安静看着，话题变成玩笑才接一句。
+- **TA 自己的日常**　翻翻「TA 的一天」时间轴，或打开「思考透视（X-Ray）」，看看聊天安静时 TA 忙了什么、回复前想起了什么。
 
-[![「她的一天」时间轴上她自己做的事](docs/assets/preview-chronicle-zh.png)](docs/assets/preview-chronicle-zh.png)
+[![「TA 的一天」时间轴上秋月自己做的事](docs/assets/preview-chronicle-zh.png)](docs/assets/preview-chronicle-zh.png)
 
 <p align="center">
-  <a href="docs/assets/preview-local-chat-zh.png"><img src="docs/assets/preview-local-chat-zh.png" alt="本地对话里秋月接梗，右侧是她想起的事" width="49%" /></a>
-  <a href="docs/assets/preview-memories-zh.png"><img src="docs/assets/preview-memories-zh.png" alt="「记忆与人物」里她记得的人和事" width="49%" /></a>
+  <a href="docs/assets/preview-local-chat-zh.png"><img src="docs/assets/preview-local-chat-zh.png" alt="本地对话里秋月接梗，右侧是秋月想起的事" width="49%" /></a>
+  <a href="docs/assets/preview-memories-zh.png"><img src="docs/assets/preview-memories-zh.png" alt="「记忆与人物」里秋月记得的人和事" width="49%" /></a>
 </p>
 
 ## 认识秋月
@@ -95,15 +95,15 @@
       <img src="docs/assets/qiuyue-mascot.png" alt="秋月 OS 看板娘：秋月" width="195" />
     </td>
     <td valign="middle">
-      <p><strong>秋月</strong>是一位活泼的虚拟女歌手，也是项目的看板娘。这套操作系统最初就是为她设计的。</p>
-      <p>内核保持人设中立。内置 <strong>5 套中英预置人设</strong>（秋月、夏柚、林澄、沈昼、姜禾），支持在 WebUI 导入角色卡，也可以参考<a href="persona.example.zh.md">中文模板</a>或<a href="persona.example.md">英文模板</a>编辑 <code>persona.md</code>，再用 <code>config.json</code> 中的 <code>identity.name</code> 为她起名。详见<a href="#快速开始">快速开始</a>。</p>
+      <p><strong>秋月</strong>是一位活泼的虚拟独立歌手，也是秋月 OS 的看板娘——这套系统最初就是为秋月而写的。</p>
+      <p>内核保持人设中立。内置 <strong>5 套中英预置人设</strong>（秋月、夏柚、林澄、沈昼、姜禾），支持在 WebUI 导入角色卡，也可以参考<a href="persona.example.zh.md">中文模板</a>或<a href="persona.example.md">英文模板</a>编辑 <code>persona.md</code>，再用 <code>config.json</code> 中的 <code>identity.name</code> 起名。详见<a href="#快速开始">快速开始</a>。</p>
     </td>
   </tr>
 </table>
 
 ## 快速开始
 
-自主生活默认开启，按需装上 B 站、RSS 等应用，她就有更多事可做；不想要时在 WebUI 的**状态总览**关掉。
+自主生活默认开启，按需装上 B 站、RSS 等应用，TA 就有更多事可做；不想要时在 WebUI 的**状态总览**关掉。
 
 ### 1. 桌面一键包（新手推荐）
 

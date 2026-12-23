@@ -38,7 +38,7 @@
   --code-text: #fff6ea;
   --code-border: rgba(247, 178, 63, 0.22);
 
-  /* The observatory in the hero: a warm evening sky with her in it. */
+  /* The observatory in the hero: a warm evening sky framing the mascot. */
   --obs-bg: linear-gradient(150deg, #ffe0ca 0%, #ffefd6 52%, #f6f2da 100%);
   --obs-border: #ffffff;
   --obs-bar: rgba(255, 255, 255, 0.6);
@@ -584,6 +584,10 @@ code {
   color: var(--text);
 }
 
+.hero-specs dd span {
+  white-space: nowrap;
+}
+
 /* ---------- Hero Interactive Observatory Card ---------- */
 
 .observatory-card {
@@ -781,7 +785,7 @@ code {
   color: #ffffff;
 }
 
-/* Osmanthus, like the flowers in her hair. */
+/* Osmanthus blossoms echoing the mascot hair ornament. */
 .observatory-stage::after {
   content: "";
   position: absolute;
@@ -2352,18 +2356,20 @@ html.js-reveal .reveal.is-visible {
     font-size: 13.5px;
   }
   .hero-specs {
-    margin-top: 16px;
-    padding-top: 12px;
+    margin-top: 14px;
+    padding-top: 11px;
     grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 8px;
+    gap: 6px 8px;
   }
   .hero-specs dt {
-    font-size: 9.5px;
-    letter-spacing: 0.03em;
+    font-size: 9px;
+    letter-spacing: 0.02em;
+    white-space: nowrap;
   }
   .hero-specs dd {
-    font-size: 11.5px;
-    line-height: 1.35;
+    font-size: 10.8px;
+    line-height: 1.4;
+    word-break: keep-all;
   }
   .observatory-header {
     padding: 9px 12px;

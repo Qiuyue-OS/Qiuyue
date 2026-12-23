@@ -3,7 +3,7 @@
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/hero-dark.svg" />
   <source media="(prefers-color-scheme: light)" srcset="docs/assets/hero-light.svg" />
-  <img src="docs/assets/hero-light.svg" alt="Qiuyue OS — A digital life with a life of her own" width="100%" />
+  <img src="docs/assets/hero-light.svg" alt="Qiuyue OS — One mind across your apps, with a life of their own" width="100%" />
 </picture>
 
 <br />
@@ -18,9 +18,9 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-f7b23f)](LICENSE)
 
 <p>
-  <strong>One mind across all your apps — with a life of her own.</strong><br />
-  You write the persona; she lives the days. Not a separate cloned bot in every chat window — one continuous attention moving across Discord, Telegram, QQ, media, and her diary.<br />
-  When chats go quiet she explores her interests, sticks with ongoing projects, and rests; in group chats she riffs like a real friend and knows when to stay out of it.
+  <strong>One mind across all your apps — with a life of their own.</strong><br />
+  You write the persona; they live the days. Not a separate cloned bot in every chat window — one continuous attention moving across Discord, Telegram, QQ, media, and their diary.<br />
+  When chats go quiet they explore their interests, stick with ongoing projects, and rest; in group chats they riff like a real friend and know when to stay out of it.
 </p>
 
 <p>
@@ -42,13 +42,13 @@
 
 ## What it is
 
-Most AI bots spin up an isolated copy in every chat room and freeze the moment you stop typing. **Qiuyue OS** hosts one continuous digital life per instance: you write who she is in `persona.md`, and her memories, habits, and unfinished days persist across restarts.
+Most AI bots spin up an isolated copy in every chat room and freeze the moment you stop typing. **Qiuyue OS** hosts one continuous digital life per instance: you write who they are in `persona.md`, and their memories, habits, and unfinished days persist across restarts.
 
-- **One mind across all your apps.** Discord, Telegram, QQ, local chat, YouTube, RSS, drawing, and her diary all share the same person and one thread of attention. What she watches in the afternoon carries naturally into your group chat at night — no recapping required.
-- **A life of her own between your messages.** When the chats go quiet she doesn’t freeze. She browses feeds and videos, sticks with multi-day projects (following a series, reading a book, working on a small hobby), keeps a diary, and decides when to rest.
-- **Chats like a real friend.** She riffs, teases, has tastes and a mood of her own, and never sounds like customer support. In busy group chats she watches the room and stays quiet when a conversation isn’t about her.
-- **Remembers people, sees and hears.** She remembers who said what across rooms, looks at images directly (plus voice notes and videos on capable models), and can draw when a picture says it better.
-- **Your persona, her expanding world.** Swap in any character — start with 5 bilingual starter personas, import a character card, or write `persona.md` from scratch. Plug in any of the 11 official Apps or build your own with [`@qiuyue-os/app-sdk`](sdk/app-sdk/README.md) ([starter template](https://github.com/Qiuyue-OS/qiuyue-app-template)).
+- **One mind across all your apps.** Discord, Telegram, QQ, local chat, YouTube, RSS, drawing, and their diary all share the same person and one thread of attention. What they watch in the afternoon carries naturally into your group chat at night — no recapping required.
+- **A life of their own between your messages.** When the chats go quiet they don’t freeze. They browse feeds and videos, stick with multi-day projects (following a series, reading a book, working on a small hobby), keep a diary, and decide when to rest.
+- **Chats like a real friend.** They riff, tease, have tastes and a mood of their own, and never sound like customer support. In busy group chats they watch the room and stay quiet when a conversation isn’t about them.
+- **Remembers people, sees and hears.** They remember who said what across rooms, look at images directly (plus voice notes and videos on capable models), and can draw when a picture says it better.
+- **Your persona, their expanding world.** Swap in any character — start with 5 bilingual starter personas, import a character card, or write `persona.md` from scratch. Plug in any of the 11 official Apps or build your own with [`@qiuyue-os/app-sdk`](sdk/app-sdk/README.md) ([starter template](https://github.com/Qiuyue-OS/qiuyue-app-template)).
 
 ## Why Qiuyue OS?
 
@@ -57,9 +57,9 @@ The first two categories describe common designs. Individual projects vary.
 | Dimension | Chatbots & Roleplay | AI Assistants & Desktop Companions | Qiuyue OS |
 | --- | --- | --- | --- |
 | **Across apps** | Isolated copy per session or room | One client, or parallel command workers | **One person across every App.** Chat, feeds, videos, and diary share a single attention stream and timeline. |
-| **When nobody talks** | Frozen until prompted | Scheduled reminders or idle animation | **Lives her own days:** follows interests, carries multi-day projects, keeps a diary, and chooses when to rest. |
-| **Group chat** | Replies to every prompt | Mostly 1-on-1 or command-triggered | **Reads the room:** riffs on jokes, jumps in naturally, and chooses silence when it isn’t about her. |
-| **Memory & growth** | Raw chat logs or summaries | Saved preference lists | Remembers people across platforms, develops her own habits, and adapts to each group’s vibe. |
+| **When nobody talks** | Frozen until prompted | Scheduled reminders or idle animation | **Lives their own days:** follows interests, carries multi-day projects, keeps a diary, and chooses when to rest. |
+| **Group chat** | Replies to every prompt | Mostly 1-on-1 or command-triggered | **Reads the room:** riffs on jokes, jumps in naturally, and chooses silence when it isn’t about them. |
+| **Memory & growth** | Raw chat logs or summaries | Saved preference lists | Remembers people across platforms, develops their own habits, and adapts to each group’s vibe. |
 | **Persona & ecosystem** | Locked to one platform or prompt | Client-specific plugins | 5 starter personas + character-card import, 11 official Apps, and an MIT [`@qiuyue-os/app-sdk`](sdk/app-sdk/README.md). |
 
 ## How it works
@@ -70,21 +70,21 @@ The first two categories describe common designs. Individual projects vary.
   <img src="docs/assets/architecture-en-light.svg" alt="Qiuyue OS architecture: App Layer (User Space), Digital Life Kernel, and Management Shell (Control Plane)" width="100%" />
 </picture>
 
-**Single Attention** lets one digital life focus on one moment at a time while every connected App keeps feeding her world. Five built-in Apps cover web search, reading, drawing, gallery, and a private workspace; 11 official packages add chat platforms, media feeds, voice, and MCP tools. Under the hood, memories stay inspectable and editable in SQLite, and runtime controls stay isolated from chat.
+**Single Attention** lets one digital life focus on one moment at a time while every connected App keeps feeding their world. Five built-in Apps cover web search, reading, drawing, gallery, and a private workspace; 11 official packages add chat platforms, media feeds, voice, and MCP tools. Under the hood, memories stay inspectable and editable in SQLite, and runtime controls stay isolated from chat.
 
 ## Preview
 
 Try the **[interactive web preview](https://qiuyue-os.vercel.app/#playground)** right in your browser, or finish the [three-step desktop setup](#quick-start) to open **Local Chat** (`local-chat`) with no external chat account needed.
 
-- **Across rooms & apps.** Mention in `main` that you like jasmine tea, then switch to `lounge` and see her bring it up naturally.
-- **Real group-chat restraint.** Select **+ New simulated group** and switch between speakers with **@Mention** off to watch her stay quiet on scheduling and riff when a joke lands.
-- **Her own days.** Open **Life Chronicle** and **Thought X-Ray** to see what she followed while chats were quiet and what came to mind before she replied.
+- **Across rooms & apps.** Mention in `main` that you like jasmine tea, then switch to `lounge` and see them bring it up naturally.
+- **Real group-chat restraint.** Select **+ New simulated group** and switch between speakers with **@Mention** off to watch them stay quiet on scheduling and riff when a joke lands.
+- **Their own days.** Open **Life Chronicle** and **Thought X-Ray** to see what they followed while chats were quiet and what came to mind before replying.
 
-[![Life Chronicle showing what Qiuyue got up to on her own](docs/assets/preview-chronicle.png)](docs/assets/preview-chronicle.png)
+[![Life Chronicle showing what Qiuyue got up to on their own](docs/assets/preview-chronicle.png)](docs/assets/preview-chronicle.png)
 
 <p align="center">
-  <a href="docs/assets/preview-local-chat.png"><img src="docs/assets/preview-local-chat.png" alt="Local Chat where Qiuyue riffs on a joke, with what she recalled beside it" width="49%" /></a>
-  <a href="docs/assets/preview-memories.png"><img src="docs/assets/preview-memories.png" alt="Memories &amp; people: the people and events she remembers" width="49%" /></a>
+  <a href="docs/assets/preview-local-chat.png"><img src="docs/assets/preview-local-chat.png" alt="Local Chat where Qiuyue riffs on a joke, with what Qiuyue recalled beside it" width="49%" /></a>
+  <a href="docs/assets/preview-memories.png"><img src="docs/assets/preview-memories.png" alt="Memories &amp; people: the people and events remembered across chats" width="49%" /></a>
 </p>
 
 ## Meet Qiuyue
@@ -95,7 +95,7 @@ Try the **[interactive web preview](https://qiuyue-os.vercel.app/#playground)** 
       <img src="docs/assets/qiuyue-mascot.png" alt="Qiuyue, the mascot of Qiuyue OS" width="195" />
     </td>
     <td valign="middle">
-      <p><strong>Qiuyue</strong> is a cheerful virtual singer, the project’s mascot, and the first character this OS was built for.</p>
+      <p><strong>Qiuyue</strong> is a cheerful virtual indie singer, the project’s mascot, and the first character this OS was built for.</p>
       <p>The Kernel is persona-neutral. Pick from <strong>5 built-in bilingual starter personas</strong> (Qiuyue, Xia You, Lin Cheng, Shen Zhou, Jiang He), import an existing character card in the WebUI, or edit <a href="persona.example.md"><code>persona.example.md</code></a> / <a href="persona.example.zh.md"><code>persona.example.zh.md</code></a> and set <code>identity.name</code> in <code>config.json</code>. See <a href="#quick-start">Quick start</a>.</p>
     </td>
   </tr>
@@ -103,7 +103,7 @@ Try the **[interactive web preview](https://qiuyue-os.vercel.app/#playground)** 
 
 ## Quick start
 
-Autonomous life is on by default. Install the apps you want — such as Discord, YouTube, or RSS — to give her more to explore, or switch it off on the WebUI’s status page.
+Autonomous life is on by default. Install the apps you want — such as Discord, YouTube, or RSS — to give your digital life more to explore, or switch it off on the WebUI’s status page.
 
 ### 1. Desktop installer (recommended for first-time users)
 

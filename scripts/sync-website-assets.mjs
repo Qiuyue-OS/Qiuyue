@@ -10,6 +10,7 @@ const ASSETS = [
   ['docs/assets/first-launch.svg', 'first-launch.svg'],
   ['docs/assets/qiuyue-mascot.png', 'qiuyue-mascot.png'],
   ['docs/assets/social-preview.png', 'social-preview.png'],
+  ['docs/assets/social-preview-zh.png', 'social-preview-zh.png'],
   ['docs/assets/architecture-zh-light.svg', 'architecture-zh-light.svg'],
   ['docs/assets/architecture-zh-dark.svg', 'architecture-zh-dark.svg'],
   ['docs/assets/architecture-en-light.svg', 'architecture-en-light.svg'],
