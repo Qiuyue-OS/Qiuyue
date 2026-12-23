@@ -202,8 +202,6 @@ function renderPreview() {
   const videoSrc = $('#preview-video-src');
   const videoFallback = $('#preview-video-fallback');
   const zoomBtn = $('#preview-zoom-btn');
-  const url = $('#preview-url');
-  const title = $('#preview-caption-title');
   const text = $('#preview-caption-text');
 
   const isVideo = item.kind === 'video';
@@ -223,8 +221,6 @@ function renderPreview() {
     img.src = item.src;
     img.alt = item.title;
   }
-  if (url) url.textContent = item.url;
-  if (title) title.textContent = item.title;
   if (text) text.textContent = item.text;
 
   $$('[data-preview]').forEach((tab) => {

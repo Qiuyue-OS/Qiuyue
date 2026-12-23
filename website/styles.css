@@ -1352,6 +1352,7 @@ code {
 /* ---------- Architecture ---------- */
 
 .arch-frame {
+  position: relative;
   margin: 0 0 24px;
   background: var(--panel);
   border: 1px solid var(--line);
@@ -1360,19 +1361,11 @@ code {
   overflow: hidden;
 }
 
-.arch-toolbar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 11px 16px;
-  border-bottom: 1px solid var(--line);
-  background: var(--panel-2);
-}
-
-.arch-caption-tag {
-  font: 500 12px/1.2 var(--mono);
-  color: var(--muted);
+.arch-zoom-float {
+  position: absolute;
+  top: 14px;
+  right: 14px;
+  z-index: 2;
 }
 
 .arch-img-btn,
@@ -1481,36 +1474,6 @@ code {
   overflow: hidden;
 }
 
-.window-chrome {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 10px 16px;
-  background: var(--panel-2);
-  border-bottom: 1px solid var(--line);
-}
-
-.window-dots {
-  display: inline-flex;
-  gap: 6px;
-}
-
-.window-dots span {
-  width: 10px;
-  height: 10px;
-  border-radius: 50%;
-  background: var(--line-strong);
-}
-
-.window-url {
-  font: 500 12px/1.2 var(--mono);
-  color: var(--muted);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .preview-video-wrap {
   background: var(--panel);
   line-height: 0;
@@ -1537,14 +1500,12 @@ code {
 }
 
 .preview-caption {
-  padding: 16px 20px 18px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 14px 20px;
   border-top: 1px solid var(--line);
-}
-
-.preview-caption strong {
-  display: block;
-  font-size: 15px;
-  margin-bottom: 4px;
 }
 
 .preview-caption p {

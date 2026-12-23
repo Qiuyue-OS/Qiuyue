@@ -506,10 +506,7 @@
         </div>
 
         <figure class="arch-frame reveal">
-          <div class="arch-toolbar">
-            <span class="arch-caption-tag" data-i18n="archSvgLabel">矢量架构图 · 随语言与深浅色主题切换</span>
-            <button type="button" class="btn-mini" id="arch-zoom-btn" data-i18n="zoomView">放大查看</button>
-          </div>
+          <button type="button" class="btn-mini arch-zoom-float" id="arch-zoom-btn" data-i18n="zoomView">放大查看</button>
           <button type="button" class="arch-img-btn" id="arch-img-trigger" aria-label="Zoom architecture diagram">
             <img id="arch-svg" src="assets/architecture-zh-light.svg" alt="秋月 OS 架构图" loading="lazy" />
           </button>
@@ -555,23 +552,18 @@
           </div>
 
           <div class="preview-stage">
-            <div class="window-chrome">
-              <div class="window-dots" aria-hidden="true"><span></span><span></span><span></span></div>
-              <span class="window-url" id="preview-url">http://127.0.0.1:8848 · 15 秒功能速览</span>
-              <button type="button" class="btn-mini" id="preview-zoom-btn" data-i18n="zoomView">放大查看</button>
-            </div>
             <div class="preview-video-wrap" id="preview-video-wrap">
-              <video id="preview-video" autoplay loop muted playsinline preload="metadata" poster="assets/preview-chronicle-zh.png" aria-label="Qiuyue OS 15-second walkthrough">
+              <video id="preview-video" autoplay loop muted playsinline preload="metadata" poster="assets/preview-chronicle-zh.png" aria-label="Qiuyue OS walkthrough">
                 <source id="preview-video-src" src="assets/demo-overview-zh.mp4" type="video/mp4" />
-                <img id="preview-video-fallback" src="assets/demo-overview-zh.gif" alt="Qiuyue OS 15-second walkthrough" />
+                <img id="preview-video-fallback" src="assets/demo-overview-zh.gif" alt="Qiuyue OS walkthrough" />
               </video>
             </div>
             <button type="button" class="preview-img-btn" id="preview-img-trigger" aria-label="Zoom preview screenshot" hidden>
               <img id="preview-img" src="assets/preview-chronicle-zh.png" alt="Qiuyue OS product preview" loading="lazy" />
             </button>
             <div class="preview-caption">
-              <strong id="preview-caption-title"></strong>
               <p id="preview-caption-text"></p>
+              <button type="button" class="btn-mini" id="preview-zoom-btn" data-i18n="zoomView" hidden>放大查看</button>
             </div>
           </div>
         </div>
