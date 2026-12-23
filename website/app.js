@@ -11,19 +11,19 @@ const state = {
 };
 
 const PHASE_STREAM_MAP = {
-  focusing: 0,
-  silence: 1,
-  pursuit: 4,
+  focusing: 1,
+  silence: 0,
+  pursuit: 3,
   resting: -1,
 };
 
 const NODE_TO_PHASE = {
-  0: 'focusing',
-  1: 'silence',
+  0: 'silence',
+  1: 'focusing',
   2: 'focusing',
-  3: 'focusing',
+  3: 'pursuit',
   4: 'pursuit',
-  5: 'focusing',
+  5: 'pursuit',
 };
 
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -220,12 +220,12 @@ function renderPreview() {
 function renderApps() {
   const grid = $('#apps-grid');
   if (!grid) return;
-  const list = COPY[state.lang].apps.filter(
+  const dict = COPY[state.lang];
+  const list = dict.apps.filter(
     (app) => state.appFilter === 'all' || app.cat === state.appFilter,
   );
-  grid.innerHTML = list
-    .map(
-      (app) => `
+  const cards = list.map(
+    (app) => `
       <a class="app-card" href="${escapeHtml(app.url)}" target="_blank" rel="noopener noreferrer">
         <div class="app-card-top">
           <span class="app-pkg">${escapeHtml(app.id)}</span>
@@ -234,8 +234,19 @@ function renderApps() {
         <p class="app-desc">${escapeHtml(app.desc)}</p>
       </a>
     `,
-    )
-    .join('');
+  );
+  if (state.appFilter === 'all' && dict.appCta) {
+    cards.push(`
+      <a class="app-card is-cta" href="${escapeHtml(dict.appCta.url)}" target="_blank" rel="noopener noreferrer">
+        <div class="app-card-top">
+          <span class="app-pkg">${escapeHtml(dict.appCta.id)}</span>
+          <span class="app-cat">${escapeHtml(dict.appCta.catLabel)}</span>
+        </div>
+        <p class="app-desc">${escapeHtml(dict.appCta.desc)}</p>
+      </a>
+    `);
+  }
+  grid.innerHTML = cards.join('');
 
   $$('[data-filter]').forEach((btn) => {
     const active = btn.dataset.filter === state.appFilter;
@@ -333,6 +344,17 @@ function applyLanguage(lang, persist = true) {
   if (sdkLink) sdkLink.href = dict.links.sdk;
   if (benchLink) benchLink.href = dict.links.benchmark;
 
+  const mascotLinks = $('#mascot-links');
+  const tplZh = $('#mascot-tpl-zh');
+  const tplEn = $('#mascot-tpl-en');
+  if (mascotLinks && tplZh && tplEn) {
+    const primary = state.lang === 'en' ? tplEn : tplZh;
+    const secondary = state.lang === 'en' ? tplZh : tplEn;
+    primary.className = 'btn btn-secondary';
+    secondary.className = 'btn btn-ghost';
+    mascotLinks.append(primary, secondary);
+  }
+
   renderObservatory();
   renderPlayground(false);
   renderArchitecture();
@@ -403,6 +425,26 @@ function setupScrollEffects() {
   window.addEventListener('scroll', onScroll, { passive: true });
   onScroll();
 
+  const revealImmediate = () => {
+    const vh = window.innerHeight || 900;
+    $$('.reveal:not(.is-visible)').forEach((el) => {
+      const rect = el.getBoundingClientRect();
+      if (rect.top < vh + 60) el.classList.add('is-visible');
+    });
+    if (location.hash && location.hash.length > 1) {
+      const target = $(location.hash);
+      if (target) {
+        if (target.classList.contains('reveal')) target.classList.add('is-visible');
+        $$('.reveal', target).forEach((el) => el.classList.add('is-visible'));
+        let parent = target.parentElement;
+        while (parent) {
+          if (parent.classList.contains('reveal')) parent.classList.add('is-visible');
+          parent = parent.parentElement;
+        }
+      }
+    }
+  };
+
   if ('IntersectionObserver' in window) {
     const revealObs = new IntersectionObserver(
       (entries) => {
@@ -413,9 +455,14 @@ function setupScrollEffects() {
           }
         }
       },
-      { threshold: 0.08, rootMargin: '0px 0px -30px 0px' },
+      { threshold: 0.01, rootMargin: '0px 0px -20px 0px' },
     );
     $$('.reveal').forEach((el) => revealObs.observe(el));
+    revealImmediate();
+    requestAnimationFrame(revealImmediate);
+    setTimeout(revealImmediate, 350);
+    window.addEventListener('hashchange', revealImmediate);
+    window.addEventListener('scroll', revealImmediate, { passive: true });
 
     const navLinks = $$('.nav-links a');
     const sections = navLinks

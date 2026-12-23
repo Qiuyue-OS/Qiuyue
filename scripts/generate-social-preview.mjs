@@ -9,14 +9,17 @@ const outPath = join(rootDir, 'docs', 'assets', 'social-preview.png');
 
 const WIDTH = 1280;
 const HEIGHT = 640;
+const PORTRAIT_W = 438;
+const PORTRAIT_H = 596;
 const FONT = 'HarmonyOS Sans SC, Noto Sans CJK SC, DejaVu Sans, sans-serif';
 
 // The persimmon palette shared with the website, README banners and the console's default theme.
 const ink = '#42291f';
-const muted = '#7a5f52';
+const muted = '#6f5346';
 const accent = '#b44d19';
 const honey = '#f7b23f';
-const honeyDeep = '#9c6208';
+const honeyDeep = '#8a5406';
+const coral = '#e07a3f';
 const peach = '#ffc39b';
 const leaf = '#8ba862';
 
@@ -27,9 +30,9 @@ if (!existsSync(mascotPath)) {
 const text = (x, y, size, weight, fill, body, extra = '') =>
   `<text x="${x}" y="${y}" font-family="${FONT}" font-size="${size}" font-weight="${weight}" fill="${fill}" ${extra}>${body}</text>`;
 
-const pill = (x, y, label, dot) => `<rect x="${x}" y="${y}" width="208" height="40" rx="20" fill="#ffffff" fill-opacity="0.9" filter="url(#lift)" />
+const pill = (x, y, label, dot) => `<rect x="${x}" y="${y}" width="280" height="40" rx="20" fill="#ffffff" fill-opacity="0.92" filter="url(#lift)" />
   <circle cx="${x + 20}" cy="${y + 20}" r="5.5" fill="${dot}" />
-  ${text(x + 34, y + 26, 17, 600, ink, label)}`;
+  ${text(x + 34, y + 26, 16.5, 600, ink, label)}`;
 
 /** Osmanthus flowers like the ones in her hair: [x, y, scale, rotation, opacity]. */
 const flowers = [[700, 96, 2.1, 18, 1], [742, 150, 1.2, 50, 0.8], [1210, 110, 1.8, -12, 1], [1176, 420, 1.3, 30, 0.85],
@@ -62,25 +65,38 @@ const card = `<svg xmlns="http://www.w3.org/2000/svg" width="${WIDTH}" height="$
   <circle cx="985" cy="292" r="236" fill="url(#moon)" />
   ${flowers}
 
-  <rect x="72" y="66" width="286" height="38" rx="19" fill="#ffffff" fill-opacity="0.92" filter="url(#lift)" />
+  <rect x="72" y="66" width="370" height="38" rx="19" fill="#ffffff" fill-opacity="0.92" filter="url(#lift)" />
   <circle cx="94" cy="85" r="6" fill="${honey}" />
-  ${text(110, 91, 17, 600, accent, 'MIT 开源 · 桌面端一键安装')}
+  ${text(110, 91, 16.5, 600, accent, 'Open Source · MIT · Desktop &amp; Docker')}
   ${text(70, 204, 92, 800, ink, 'Qiuyue OS', 'letter-spacing="-2"')}
   ${text(74, 278, 52, 700, accent, '秋月 OS')}
-  ${text(74, 340, 31, 600, ink, 'A digital life with a life of her own')}
-  ${text(74, 386, 24, 400, muted, '有自己的生活，聊起天来像个真朋友')}
-  ${pill(74, 432, '有自己的日常', accent)}
-  ${pill(296, 432, '群里会接梗', honey)}
-  ${pill(74, 488, '记得你，也在成长', peach)}
-  ${pill(296, 488, '人设由你来写', leaf)}
+  ${text(74, 340, 31, 600, ink, 'One mind, every app — a life of her own')}
+  ${text(74, 386, 23, 400, muted, '所有 App 里的同一个她，过着自己的日子')}
+  ${pill(74, 432, 'Same her across apps', accent)}
+  ${pill(370, 432, 'Autonomous daily life', honey)}
+  ${pill(74, 488, 'Riffs &amp; knows silence', coral)}
+  ${pill(370, 488, 'Any persona · Open Apps', leaf)}
   ${text(74, 586, 17, 500, muted, 'github.com/Qiuyue-OS/Qiuyue')}
 </svg>`;
 
+const fadeMask = `<svg xmlns="http://www.w3.org/2000/svg" width="${PORTRAIT_W}" height="${PORTRAIT_H}" viewBox="0 0 ${PORTRAIT_W} ${PORTRAIT_H}">
+  <defs>
+    <linearGradient id="fade" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="1" />
+      <stop offset="0.91" stop-color="#ffffff" stop-opacity="1" />
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0" />
+    </linearGradient>
+  </defs>
+  <rect width="${PORTRAIT_W}" height="${PORTRAIT_H}" fill="url(#fade)" />
+</svg>`;
+
 async function main() {
-  // Keep her head, headphones, bow, shoulder bag and skirt.
+  // Keep her head, headphones, bow, shoulder bag and skirt, with a soft bottom alpha fade (~54px).
   const portrait = await sharp(mascotPath)
-    .resize({ width: 438 })
-    .extract({ left: 0, top: 0, width: 438, height: 596 })
+    .resize({ width: PORTRAIT_W })
+    .extract({ left: 0, top: 0, width: PORTRAIT_W, height: PORTRAIT_H })
+    .ensureAlpha()
+    .composite([{ input: Buffer.from(fadeMask), blend: 'dest-in' }])
     .png()
     .toBuffer();
 

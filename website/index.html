@@ -3,17 +3,21 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>秋月 OS（Qiuyue OS）— 有自己生活的数字生命</title>
-  <meta name="description" content="秋月 OS：有自己生活的数字生命。人设由你写，聊天安静时她过自己的日子，聊起天来像个真朋友，会接梗，也知道什么时候不插嘴。开源。" />
+  <title>Qiuyue OS（秋月 OS）— One Mind Across All Your Apps, With a Life of Her Own</title>
+  <meta name="description" content="One mind across all your apps — with a life of her own. You write the persona; she lives the days across Discord, Telegram, QQ, media feeds, and her diary, riffing like a real friend and knowing when to stay quiet." />
   <meta name="theme-color" content="#fff7ee" />
+  <link rel="canonical" href="https://qiuyue-os.vercel.app/" />
 
   <meta property="og:type" content="website" />
-  <meta property="og:title" content="秋月 OS（Qiuyue OS）— A Digital Life with a Life of Her Own" />
-  <meta property="og:description" content="You write the persona; she lives her own days and chats like a friend who knows when to stay out of it. An open-source digital life." />
+  <meta property="og:url" content="https://qiuyue-os.vercel.app/" />
+  <meta property="og:title" content="Qiuyue OS（秋月 OS）— One Mind Across All Your Apps, With a Life of Her Own" />
+  <meta property="og:description" content="You write the persona; she lives the days. One continuous attention across Discord, Telegram, QQ, media, and her diary — riffing like a friend and knowing when to stay quiet." />
   <meta property="og:image" content="https://qiuyue-os.vercel.app/assets/social-preview.png" />
+  <meta property="og:image:width" content="1280" />
+  <meta property="og:image:height" content="640" />
   <meta name="twitter:card" content="summary_large_image" />
-  <meta name="twitter:title" content="Qiuyue OS — A Digital Life with a Life of Her Own" />
-  <meta name="twitter:description" content="A digital life with a life of her own: you write the persona, she lives the days. Chats like a friend. Open source." />
+  <meta name="twitter:title" content="Qiuyue OS — One Mind Across All Your Apps, With a Life of Her Own" />
+  <meta name="twitter:description" content="You write the persona; she lives the days. One continuous attention across Discord, Telegram, QQ, media, and her diary." />
   <meta name="twitter:image" content="https://qiuyue-os.vercel.app/assets/social-preview.png" />
 
   <link rel="icon" type="image/svg+xml" href="assets/favicon.svg" />
@@ -25,6 +29,7 @@
   <script>
     (() => {
       try {
+        document.documentElement.classList.add('js-reveal');
         const params = new URLSearchParams(location.search);
         const qLang = params.get('lang');
         const savedLang = localStorage.getItem('qiuyue.site.lang');
@@ -65,8 +70,8 @@
       </a>
 
       <nav class="nav-links" aria-label="Primary navigation">
-        <a href="#why" data-i18n="navWhy">她是谁</a>
         <a href="#playground" data-i18n="navPlayground">看看她</a>
+        <a href="#why" data-i18n="navWhy">为什么是秋月 OS</a>
         <a href="#architecture" data-i18n="navArchitecture">系统架构</a>
         <a href="#preview" data-i18n="navPreview">界面预览</a>
         <a href="#ecosystem" data-i18n="navEcosystem">应用与评测</a>
@@ -106,8 +111,8 @@
 
     <div class="mobile-drawer" id="mobile-drawer" hidden>
       <nav class="mobile-nav" aria-label="Mobile navigation">
-        <a href="#why" data-i18n="navWhy">她是谁</a>
         <a href="#playground" data-i18n="navPlayground">看看她</a>
+        <a href="#why" data-i18n="navWhy">为什么是秋月 OS</a>
         <a href="#architecture" data-i18n="navArchitecture">系统架构</a>
         <a href="#preview" data-i18n="navPreview">界面预览</a>
         <a href="#ecosystem" data-i18n="navEcosystem">应用与评测</a>
@@ -129,12 +134,12 @@
           </div>
 
           <h1 class="hero-title">
-            <span class="hero-title-main" data-i18n="heroTitleLine1">有自己生活的</span>
-            <span class="hero-title-accent" data-i18n="heroTitleLine2">数字生命</span>
+            <span class="hero-title-main" data-i18n="heroTitleLine1">所有 App 里的同一个她</span>
+            <span class="hero-title-accent" data-i18n="heroTitleLine2">过着自己的日子</span>
           </h1>
 
           <p class="hero-lead" data-i18n-html="heroLead">
-            <strong>人设由你写，日子由她过。</strong>聊天安静下来，她会看看感兴趣的东西、忙长期在做的事、记日记、到点休息。聊天时她<strong>像个真朋友</strong>：会接梗、有自己的喜好，也知道什么时候不插嘴。
+            <strong>人设由你写，日子由她过。</strong>不是每个聊天框里各自克隆的孤立机器人，而是同一个连续的她，在 Discord、Telegram、QQ、媒体订阅与日记之间穿梭。聊天安静时她刷内容、忙计划、到点休息；进群后像真朋友一样会接梗，也知道什么时候不插嘴。
           </p>
 
           <div class="hero-cta">
@@ -149,25 +154,25 @@
                 <path d="M2 12s3.5-6.5 10-6.5S22 12 22 12s-3.5 6.5-10 6.5S2 12 2 12Z" />
                 <circle cx="12" cy="12" r="2.6" />
               </svg>
-              <span data-i18n="heroCtaSecondary">看看她平时</span>
+              <span data-i18n="heroCtaSecondary">看看她怎么过</span>
             </a>
-            <a class="btn btn-ghost" href="https://github.com/Qiuyue-OS/Qiuyue/releases" target="_blank" rel="noopener noreferrer">
+            <a class="btn btn-ghost" href="https://github.com/Qiuyue-OS/Qiuyue/releases/latest" target="_blank" rel="noopener noreferrer">
               <span data-i18n="heroCtaReleases">GitHub Releases ↗</span>
             </a>
           </div>
 
           <dl class="hero-specs">
             <div>
-              <dt data-i18n="specLifeLabel">她的日常</dt>
-              <dd data-i18n="specLifeValue">追内容 · 忙爱好 · 写日记</dd>
+              <dt data-i18n="specAppsLabel">跨 App 同一个她</dt>
+              <dd data-i18n="specAppsValue">Discord · Telegram · QQ</dd>
             </div>
             <div>
-              <dt data-i18n="specChatLabel">在哪儿聊</dt>
-              <dd data-i18n="specChatValue">QQ · Discord · Telegram</dd>
+              <dt data-i18n="specLifeLabel">她自己的日常</dt>
+              <dd data-i18n="specLifeValue">追内容 · 写日记 · 忙爱好</dd>
             </div>
             <div>
-              <dt data-i18n="specModelsLabel">模型随你选</dt>
-              <dd data-i18n="specModelsValue">30+ 供应商 · Ollama</dd>
+              <dt data-i18n="specPersonaLabel">人设与模型随你</dt>
+              <dd data-i18n="specPersonaValue">5 套预置人设 · 30+ 模型</dd>
             </div>
           </dl>
         </div>
@@ -179,7 +184,7 @@
               <span class="status-led" aria-hidden="true"></span>
               <span data-i18n="obsHeader">秋月的此刻</span>
             </span>
-            <span class="observatory-phase-badge" id="obs-phase-badge">聊天中 · 回小林</span>
+            <span class="observatory-phase-badge" id="obs-phase-badge">在回消息 · Telegram</span>
           </div>
 
           <div class="observatory-stage">
@@ -193,6 +198,15 @@
                   <stop class="obs-aura-1" offset="40%" stop-opacity="0.14" />
                   <stop class="obs-aura-2" offset="72%" stop-opacity="0.18" />
                   <stop class="obs-aura-3" offset="100%" stop-opacity="0" />
+                </radialGradient>
+                <radialGradient id="obs-moon-disk" cx="42%" cy="38%" r="62%">
+                  <stop class="obs-moon-0" offset="0%" />
+                  <stop class="obs-moon-1" offset="60%" />
+                  <stop class="obs-moon-2" offset="100%" />
+                </radialGradient>
+                <radialGradient id="obs-moon-glow" cx="50%" cy="50%" r="50%">
+                  <stop class="obs-glow-0" offset="42%" />
+                  <stop class="obs-glow-1" offset="100%" />
                 </radialGradient>
                 <radialGradient id="obs-lens" cx="38%" cy="32%" r="70%">
                   <stop offset="0%" stop-color="#fffdf3" />
@@ -213,6 +227,8 @@
 
               <rect width="640" height="420" fill="url(#obs-dots)" opacity="0.75" />
               <circle cx="400" cy="210" r="240" fill="url(#obs-aura)" />
+              <circle cx="522" cy="210" r="190" fill="url(#obs-moon-glow)" />
+              <circle cx="522" cy="210" r="118" fill="url(#obs-moon-disk)" class="obs-mascot-moon" />
 
               <!-- Concentric orbital rings -->
               <g class="obs-rings" transform="translate(360, 210)">
@@ -225,58 +241,58 @@
 
               <!-- 6 Platform Streams converging on the single focus -->
               <g class="obs-streams" fill="none">
-                <path id="stream-0" class="stream-path is-active" d="M 128 68 C 218 68, 254 185, 360 210" stroke="url(#obs-stream)" stroke-width="1.9" />
-                <path id="stream-1" class="stream-path" d="M 128 124 C 214 124, 258 194, 360 210" stroke="url(#obs-stream-muted)" stroke-width="1.35" />
-                <path id="stream-2" class="stream-path" d="M 128 180 C 216 180, 268 204, 360 210" stroke="url(#obs-stream-muted)" stroke-width="1.35" />
-                <path id="stream-3" class="stream-path" d="M 128 236 C 216 236, 268 216, 360 210" stroke="url(#obs-stream-muted)" stroke-width="1.35" />
-                <path id="stream-4" class="stream-path" d="M 128 292 C 214 292, 258 226, 360 210" stroke="url(#obs-stream-muted)" stroke-width="1.35" />
-                <path id="stream-5" class="stream-path" d="M 128 348 C 218 348, 254 235, 360 210" stroke="url(#obs-stream-muted)" stroke-width="1.35" />
+                <path id="stream-0" class="stream-path" d="M 138 68 C 222 68, 256 185, 360 210" stroke="url(#obs-stream-muted)" stroke-width="1.35" />
+                <path id="stream-1" class="stream-path is-active" d="M 138 124 C 218 124, 260 194, 360 210" stroke="url(#obs-stream)" stroke-width="1.9" />
+                <path id="stream-2" class="stream-path" d="M 138 180 C 220 180, 270 204, 360 210" stroke="url(#obs-stream-muted)" stroke-width="1.35" />
+                <path id="stream-3" class="stream-path" d="M 138 236 C 220 236, 270 216, 360 210" stroke="url(#obs-stream-muted)" stroke-width="1.35" />
+                <path id="stream-4" class="stream-path" d="M 138 292 C 218 292, 260 226, 360 210" stroke="url(#obs-stream-muted)" stroke-width="1.35" />
+                <path id="stream-5" class="stream-path" d="M 138 348 C 222 348, 256 235, 360 210" stroke="url(#obs-stream-muted)" stroke-width="1.35" />
               </g>
 
               <!-- Animated pulse dots along streams -->
               <g class="obs-pulses">
-                <circle r="3.4" class="obs-pulse-dot is-main" data-stream="0">
-                  <animateMotion dur="3.4s" repeatCount="indefinite" path="M 128 68 C 218 68, 254 185, 360 210" />
+                <circle r="3.4" class="obs-pulse-dot is-main" data-stream="1">
+                  <animateMotion dur="3.4s" repeatCount="indefinite" path="M 138 124 C 218 124, 260 194, 360 210" />
                 </circle>
-                <circle r="2.4" opacity="0.8" class="obs-pulse-dot" data-stream="1">
-                  <animateMotion dur="4.8s" begin="-1.1s" repeatCount="indefinite" path="M 128 124 C 214 124, 258 194, 360 210" />
+                <circle r="2.4" opacity="0.8" class="obs-pulse-dot" data-stream="0">
+                  <animateMotion dur="4.8s" begin="-1.1s" repeatCount="indefinite" path="M 138 68 C 222 68, 256 185, 360 210" />
                 </circle>
-                <circle r="2.4" opacity="0.7" class="obs-pulse-dot" data-stream="4">
-                  <animateMotion dur="5.6s" begin="-2.3s" repeatCount="indefinite" path="M 128 292 C 214 292, 258 226, 360 210" />
+                <circle r="2.4" opacity="0.7" class="obs-pulse-dot" data-stream="3">
+                  <animateMotion dur="5.6s" begin="-2.3s" repeatCount="indefinite" path="M 138 236 C 220 236, 270 216, 360 210" />
                 </circle>
               </g>
 
               <!-- Left App Nodes -->
-              <g class="obs-nodes" font-family="JetBrains Mono, ui-monospace, monospace" font-size="11.5">
-                <g class="obs-node is-active" data-node="0" transform="translate(20, 53)">
-                  <rect class="obs-node-box" width="108" height="30" rx="8" />
-                  <circle class="obs-node-dot" cx="14" cy="15" r="3.2" />
-                  <text class="obs-node-label" x="25" y="19">local-chat</text>
+              <g class="obs-nodes" font-family="JetBrains Mono, ui-monospace, monospace" font-size="11.2">
+                <g class="obs-node" data-node="0" transform="translate(18, 53)">
+                  <rect class="obs-node-box" width="120" height="30" rx="8" />
+                  <circle class="obs-node-dot" cx="13" cy="15" r="2.8" />
+                  <text class="obs-node-label" x="23" y="19">discord</text>
                 </g>
-                <g class="obs-node" data-node="1" transform="translate(20, 109)">
-                  <rect class="obs-node-box" width="108" height="30" rx="8" />
-                  <circle class="obs-node-dot" cx="14" cy="15" r="2.8" />
-                  <text class="obs-node-label" x="25" y="19">discord</text>
+                <g class="obs-node is-active" data-node="1" transform="translate(18, 109)">
+                  <rect class="obs-node-box" width="120" height="30" rx="8" />
+                  <circle class="obs-node-dot" cx="13" cy="15" r="3.2" />
+                  <text class="obs-node-label" x="23" y="19">telegram</text>
                 </g>
-                <g class="obs-node" data-node="2" transform="translate(20, 165)">
-                  <rect class="obs-node-box" width="108" height="30" rx="8" />
-                  <circle class="obs-node-dot" cx="14" cy="15" r="2.8" />
-                  <text class="obs-node-label" x="25" y="19">telegram</text>
+                <g class="obs-node" data-node="2" transform="translate(18, 165)">
+                  <rect class="obs-node-box" width="120" height="30" rx="8" />
+                  <circle class="obs-node-dot" cx="13" cy="15" r="2.8" />
+                  <text class="obs-node-label" x="23" y="19">qq-bot</text>
                 </g>
-                <g class="obs-node" data-node="3" transform="translate(20, 221)">
-                  <rect class="obs-node-box" width="108" height="30" rx="8" />
-                  <circle class="obs-node-dot" cx="14" cy="15" r="2.8" />
-                  <text class="obs-node-label" x="25" y="19">qq-bot</text>
+                <g class="obs-node" data-node="3" transform="translate(18, 221)">
+                  <rect class="obs-node-box" width="120" height="30" rx="8" />
+                  <circle class="obs-node-dot" cx="13" cy="15" r="2.8" />
+                  <text class="obs-node-label" x="23" y="19">youtube / rss</text>
                 </g>
-                <g class="obs-node" data-node="4" transform="translate(20, 277)">
-                  <rect class="obs-node-box" width="108" height="30" rx="8" />
-                  <circle class="obs-node-dot" cx="14" cy="15" r="2.8" />
-                  <text class="obs-node-label" x="25" y="19">rss / yt</text>
+                <g class="obs-node" data-node="4" transform="translate(18, 277)">
+                  <rect class="obs-node-box" width="120" height="30" rx="8" />
+                  <circle class="obs-node-dot" cx="13" cy="15" r="2.8" />
+                  <text class="obs-node-label" x="23" y="19">diary</text>
                 </g>
-                <g class="obs-node" data-node="5" transform="translate(20, 333)">
-                  <rect class="obs-node-box" width="108" height="30" rx="8" />
-                  <circle class="obs-node-dot" cx="14" cy="15" r="2.8" />
-                  <text class="obs-node-label" x="25" y="19">mcp-bridge</text>
+                <g class="obs-node" data-node="5" transform="translate(18, 333)">
+                  <rect class="obs-node-box" width="120" height="30" rx="8" />
+                  <circle class="obs-node-dot" cx="13" cy="15" r="2.8" />
+                  <text class="obs-node-label" x="23" y="19">drawing</text>
                 </g>
               </g>
 
@@ -296,148 +312,27 @@
 
           <div class="observatory-footer">
             <p class="observatory-note" id="obs-note" data-i18n="obsNoteFocusing">
-              小林在 <code>local-chat</code> 问今天喝什么，她先回这句；别的群里的消息照样看得到。
+              正在 <code>Telegram</code> 接小林的梗，还顺手带上了下午在 Discord 聊过的茶；其余应用里的动态依然在悄悄进视野。
             </p>
             <div class="obs-phase-tabs" role="tablist" aria-label="Agent runtime phases">
               <button type="button" class="obs-tab is-active" role="tab" aria-selected="true" data-phase-btn="focusing" data-i18n="phaseFocusing">在聊天</button>
               <button type="button" class="obs-tab" role="tab" aria-selected="false" data-phase-btn="silence" data-i18n="phaseSilence">在旁听</button>
               <button type="button" class="obs-tab" role="tab" aria-selected="false" data-phase-btn="pursuit" data-i18n="phasePursuit">忙自己的事</button>
-              <button type="button" class="obs-tab" role="tab" aria-selected="false" data-phase-btn="resting" data-i18n="phaseResting">在睡觉</button>
+              <button type="button" class="obs-tab" role="tab" aria-selected="false" data-phase-btn="resting" data-i18n="phaseResting">在休息</button>
             </div>
           </div>
         </div>
       </div>
     </section>
 
-    <!-- Core Pillars & Why a Digital Life OS -->
-    <section class="section" id="why">
-      <div class="container">
-        <div class="section-head reveal">
-          <span class="section-kicker" data-i18n="whyKicker">HER OWN LIFE</span>
-          <h2 class="section-title" data-i18n="whyTitle">不是问一句答一句的机器人，是过着自己日子的朋友</h2>
-          <p class="section-desc" data-i18n-html="whyDesc">
-            一个秋月 OS 实例里住着一位数字生命。她是谁由你写在 <code>persona.md</code> 里；她记得的事、养成的习惯、没做完的事都会一直带着，重启之后接着过。
-          </p>
-        </div>
-
-        <div class="pillars-grid">
-          <article class="pillar-card reveal">
-            <div class="pillar-top">
-              <span class="pillar-index">01</span>
-              <span class="adr-tag">LIFE WAKE</span>
-            </div>
-            <h3 data-i18n="pillar1Title">有自己的生活</h3>
-            <p data-i18n="pillar1Desc">聊天安静时她会自己找事做：看看订阅和视频、逛感兴趣的内容、写日记，也会决定什么时候休息。做什么，看她的人设。</p>
-          </article>
-
-          <article class="pillar-card reveal">
-            <div class="pillar-top">
-              <span class="pillar-index">02</span>
-              <span class="adr-tag">BANTER · SILENCE</span>
-            </div>
-            <h3 data-i18n="pillar2Title">聊天像个真朋友</h3>
-            <p data-i18n="pillar2Desc">会接梗、会吐槽，有自己的喜好和脾气，话不长，不端客服腔。群里跟她无关的事，她就安静看着。</p>
-          </article>
-
-          <article class="pillar-card reveal">
-            <div class="pillar-top">
-              <span class="pillar-index">03</span>
-              <span class="adr-tag">PURSUIT</span>
-            </div>
-            <h3 data-i18n="pillar3Title">有长期在做的事</h3>
-            <p data-i18n="pillar3Desc">追一部剧、啃一本书、攒一个小计划，跨好几天慢慢推进，聊起来能说出现在做到哪了。</p>
-          </article>
-
-          <article class="pillar-card reveal">
-            <div class="pillar-top">
-              <span class="pillar-index">04</span>
-              <span class="adr-tag">MEMORY</span>
-            </div>
-            <h3 data-i18n="pillar4Title">记得你，也在成长</h3>
-            <p data-i18n="pillar4Desc">记得每个人和一起聊过的事，慢慢养出自己的说话习惯，摸清每个群的相处方式。</p>
-          </article>
-
-          <article class="pillar-card reveal">
-            <div class="pillar-top">
-              <span class="pillar-index">05</span>
-              <span class="adr-tag">MEDIA · DRAWING</span>
-            </div>
-            <h3 data-i18n="pillar5Title">能看能听</h3>
-            <p data-i18n="pillar5Desc">图片直接看；配上支持音视频的模型，语音、视频和文档也能直接听、直接看。需要配图时，也能自己生成一张。</p>
-          </article>
-
-          <article class="pillar-card reveal">
-            <div class="pillar-top">
-              <span class="pillar-index">06</span>
-              <span class="adr-tag">ONE AGENT</span>
-            </div>
-            <h3 data-i18n="pillar6Title">走到哪儿都是她</h3>
-            <p data-i18n="pillar6Desc">QQ、Discord、Telegram 和本地对话背后是同一个她，一次专心做一件事。群友在聊天里说什么，都改不了她的人设。</p>
-          </article>
-        </div>
-
-        <!-- Comparison Matrix -->
-        <div class="comparison-wrap reveal">
-          <div class="comparison-head">
-            <h3 data-i18n="compareHeading">和常见的聊天机器人、AI 伴侣有什么不一样？</h3>
-            <p data-i18n="compareNote">前两类概括常见设计，具体实现因项目而异。</p>
-          </div>
-          <div class="table-scroll">
-            <table class="compare-table">
-              <thead>
-                <tr>
-                  <th data-i18n="cmpColDim">维度</th>
-                  <th data-i18n="cmpColBot">传统 Chatbot / 角色扮演</th>
-                  <th data-i18n="cmpColDesk">桌面 AI 伴侣</th>
-                  <th class="col-qiuyue" data-i18n="cmpColQiuyue">秋月 OS</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr>
-                  <th scope="row" data-i18n="cmpR1Dim">没人说话时</th>
-                  <td data-i18n="cmpR1Bot">什么也不做</td>
-                  <td data-i18n="cmpR1Desk">定时提醒，或者待在桌面上</td>
-                  <td class="col-qiuyue" data-i18n="cmpR1Qy">按自己的性子过日子：关注感兴趣的内容、推进长期在做的事、写日记，想休息就休息。</td>
-                </tr>
-                <tr>
-                  <th scope="row" data-i18n="cmpR2Dim">群聊</th>
-                  <td data-i18n="cmpR2Bot">一问一答</td>
-                  <td data-i18n="cmpR2Desk">主要是一对一</td>
-                  <td class="col-qiuyue" data-i18n="cmpR2Qy">接梗、插话，也会沉默；想到一半被点名，会重新想一遍。</td>
-                </tr>
-                <tr>
-                  <th scope="row" data-i18n="cmpR3Dim">记忆与成长</th>
-                  <td data-i18n="cmpR3Bot">聊天记录或摘要</td>
-                  <td data-i18n="cmpR3Desk">记一些事实和偏好</td>
-                  <td class="col-qiuyue" data-i18n="cmpR3Qy">记得人和事，养出自己的习惯，摸清每个群怎么相处。</td>
-                </tr>
-                <tr>
-                  <th scope="row" data-i18n="cmpR4Dim">身份</th>
-                  <td data-i18n="cmpR4Bot">每个会话各过各的</td>
-                  <td data-i18n="cmpR4Desk">绑定一个客户端或平台</td>
-                  <td class="col-qiuyue" data-i18n="cmpR4Qy">一个她，跨平台是同一个人。</td>
-                </tr>
-                <tr>
-                  <th scope="row" data-i18n="cmpR5Dim">扩展</th>
-                  <td data-i18n="cmpR5Bot">平台接口</td>
-                  <td data-i18n="cmpR5Desk">客户端插件</td>
-                  <td class="col-qiuyue" data-i18n="cmpR5Qy">11 个官方应用包和 MIT 的 App SDK，角色也能换成任何人。</td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <!-- Interactive Thought X-Ray Playground -->
+    <!-- Interactive Thought X-Ray Playground (Section 2 — Right Below Hero) -->
     <section class="section section-tinted" id="playground">
       <div class="container">
         <div class="section-head reveal">
           <span class="section-kicker" data-i18n="playKicker">THOUGHT X-RAY</span>
-          <h2 class="section-title" data-i18n="playTitle">看看她平时是怎么过的</h2>
+          <h2 class="section-title" data-i18n="playTitle">先别安装，看看她平时是怎么过的</h2>
           <p class="section-desc" data-i18n="playDesc">
-            不用安装，先看三个片段：记得你说过的话、群里什么时候接话什么时候安静，以及聊天停下来以后她在干什么。
+            三个真实片段：跨 App 记得你说过的话、进群什么时候接梗什么时候安静，以及聊天停下来以后她在忙什么。
           </p>
         </div>
 
@@ -445,15 +340,15 @@
           <div class="playground-tabs" role="tablist" aria-label="Interactive scenarios">
             <button type="button" class="play-tab is-active" role="tab" aria-selected="true" data-scenario="memory">
               <span class="play-tab-num">01</span>
-              <span data-i18n="scMemoryTab">记得你说过的话</span>
+              <span data-i18n="scMemoryTab">跨 App，同一个她</span>
             </button>
             <button type="button" class="play-tab" role="tab" aria-selected="false" data-scenario="silence">
               <span class="play-tab-num">02</span>
-              <span data-i18n="scSilenceTab">接得住梗，也安静得下来</span>
+              <span data-i18n="scSilenceTab">进群会接梗，也会安静</span>
             </button>
             <button type="button" class="play-tab" role="tab" aria-selected="false" data-scenario="life">
               <span class="play-tab-num">03</span>
-              <span data-i18n="scLifeTab">聊天停下来以后</span>
+              <span data-i18n="scLifeTab">聊天停下以后</span>
             </button>
           </div>
 
@@ -496,14 +391,117 @@
       </div>
     </section>
 
+    <!-- Core Pillars & Why Qiuyue OS -->
+    <section class="section" id="why">
+      <div class="container">
+        <div class="section-head reveal">
+          <span class="section-kicker" data-i18n="whyKicker">WHY QIUYUE OS</span>
+          <h2 class="section-title" data-i18n="whyTitle">不是每个窗口里的孤立机器人，而是活在各个 App 里的同一个朋友</h2>
+          <p class="section-desc" data-i18n-html="whyDesc">
+            一个秋月 OS 实例只住着一位连续存在的数字生命。她是谁由你写在 <code>persona.md</code> 里；她记得的人、养成的习惯和没做完的小计划会一直跟着她，重启之后接着过。
+          </p>
+        </div>
+
+        <div class="pillars-grid">
+          <article class="pillar-card reveal">
+            <div class="pillar-top">
+              <span class="pillar-index">01</span>
+              <span class="adr-tag">ONE MIND · EVERY APP</span>
+            </div>
+            <h3 data-i18n="pillar1Title">所有 App，同一个她</h3>
+            <p data-i18n="pillar1Desc">Discord、Telegram、QQ、本地对话、订阅和日记背后是同一个人与同一条注意力流。下午看过的视频，晚上在群里自然聊起，不用反复交代前情。</p>
+          </article>
+
+          <article class="pillar-card reveal">
+            <div class="pillar-top">
+              <span class="pillar-index">02</span>
+              <span class="adr-tag">HER OWN DAYS</span>
+            </div>
+            <h3 data-i18n="pillar2Title">你不找她，她也在过日子</h3>
+            <p data-i18n="pillar2Desc">聊天安静下来，她不会定住不动。她会刷感兴趣的内容、推进跨好几天的小计划、写日记，自己决定什么时候休息。</p>
+          </article>
+
+          <article class="pillar-card reveal">
+            <div class="pillar-top">
+              <span class="pillar-index">03</span>
+              <span class="adr-tag">BANTER · SILENCE</span>
+            </div>
+            <h3 data-i18n="pillar3Title">进群像真朋友，不是抢答客服</h3>
+            <p data-i18n="pillar3Desc">会接梗、会吐槽，有自己的喜好和脾气，说话简短不端客服腔；群里跟她无关的话题，她看懂气氛就安静看着。</p>
+          </article>
+
+          <article class="pillar-card reveal">
+            <div class="pillar-top">
+              <span class="pillar-index">04</span>
+              <span class="adr-tag">OPEN WORLD</span>
+            </div>
+            <h3 data-i18n="pillar4Title">人设由你写，世界靠 App 扩展</h3>
+            <p data-i18n="pillar4Desc">内置 5 套中英预置人设并支持角色卡导入，图片直接看、支持音视频与绘图；按需装上 11 个官方应用，或用开源 App SDK 接入你的世界。</p>
+          </article>
+        </div>
+
+        <!-- Comparison Matrix -->
+        <div class="comparison-wrap reveal">
+          <div class="comparison-head">
+            <h3 data-i18n="compareHeading">和常见的聊天机器人、AI 助手有什么不一样？</h3>
+            <p data-i18n="compareNote">前两类概括常见设计，具体实现因项目而异。</p>
+          </div>
+          <div class="table-scroll">
+            <table class="compare-table">
+              <thead>
+                <tr>
+                  <th data-i18n="cmpColDim">维度</th>
+                  <th data-i18n="cmpColBot">传统 Chatbot / 角色扮演</th>
+                  <th data-i18n="cmpColDesk">AI 助手 / 桌面伴侣</th>
+                  <th class="col-qiuyue" data-i18n="cmpColQiuyue">秋月 OS</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <th scope="row" data-i18n="cmpR1Dim">跨应用</th>
+                  <td data-i18n="cmpR1Bot">每个会话或房间各是一个分身</td>
+                  <td data-i18n="cmpR1Desk">绑定单一客户端，或并行执行指令</td>
+                  <td class="col-qiuyue" data-i18n="cmpR1Qy">所有 App 背后是同一个她。聊天、订阅、视频和日记共享同一条注意力流与时间线。</td>
+                </tr>
+                <tr>
+                  <th scope="row" data-i18n="cmpR2Dim">没人说话时</th>
+                  <td data-i18n="cmpR2Bot">彻底静止，等下一句输入</td>
+                  <td data-i18n="cmpR2Desk">定时提醒，或停留在桌面上</td>
+                  <td class="col-qiuyue" data-i18n="cmpR2Qy">过自己的日子：关注感兴趣的内容、推进跨天的小计划、写日记，想休息就休息。</td>
+                </tr>
+                <tr>
+                  <th scope="row" data-i18n="cmpR3Dim">群聊</th>
+                  <td data-i18n="cmpR3Bot">有消息就抢答</td>
+                  <td data-i18n="cmpR3Desk">以一对一或指令触发为主</td>
+                  <td class="col-qiuyue" data-i18n="cmpR3Qy">看懂气氛：顺手接梗、自然插话，跟她无关时安静旁观。</td>
+                </tr>
+                <tr>
+                  <th scope="row" data-i18n="cmpR4Dim">记忆与成长</th>
+                  <td data-i18n="cmpR4Bot">原始聊天记录或摘要</td>
+                  <td data-i18n="cmpR4Desk">保存零散偏好清单</td>
+                  <td class="col-qiuyue" data-i18n="cmpR4Qy">跨平台记住人与事，养出自己的习惯，摸清每个群的相处分寸。</td>
+                </tr>
+                <tr>
+                  <th scope="row" data-i18n="cmpR5Dim">人设与生态</th>
+                  <td data-i18n="cmpR5Bot">锁死在单个平台或提示词里</td>
+                  <td data-i18n="cmpR5Desk">客户端专有插件</td>
+                  <td class="col-qiuyue" data-i18n="cmpR5Qy">5 套预置人设 + 角色卡导入、11 个官方应用，以及 MIT 开源的 @qiuyue-os/app-sdk。</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+
     <!-- Architecture Section -->
-    <section class="section" id="architecture">
+    <section class="section section-tinted" id="architecture">
       <div class="container">
         <div class="section-head reveal">
           <span class="section-kicker" data-i18n="archKicker">SYSTEM ARCHITECTURE</span>
           <h2 class="section-title" data-i18n="archTitle">三层：应用、数字生命内核和独立的管理外壳</h2>
           <p class="section-desc" data-i18n="archDesc">
-            内核不挑平台、不挑人设。5 个内置应用和 11 个官方应用包走同一套 App SDK；管理外壳单独运行，和聊天分开。
+            内核不挑平台、不挑人设。5 个内置应用和 11 个官方应用包走同一套 App SDK；底层记忆存在 SQLite 里随时可查可改，运行控制与聊天分开。
           </p>
         </div>
 
@@ -525,7 +523,7 @@
           </article>
           <article class="layer-card reveal">
             <span class="layer-chip" data-i18n="layer2Chip">KERNEL · 数字生命内核</span>
-            <h3 data-i18n="layer2Title">注意力与记忆</h3>
+            <h3 data-i18n="layer2Title">单一注意力与记忆</h3>
             <p data-i18n="layer2Desc">经历、印象、习惯、没做完的事和正在聊的内容都存在 SQLite 里，重启或换模型后接着过；不常用的工具用到时才加载。</p>
           </article>
           <article class="layer-card reveal">
@@ -538,7 +536,7 @@
     </section>
 
     <!-- Real Product Preview Section -->
-    <section class="section section-tinted" id="preview">
+    <section class="section" id="preview">
       <div class="container">
         <div class="section-head reveal">
           <span class="section-kicker" data-i18n="prevKicker">REAL INTERFACE PREVIEW</span>
@@ -574,7 +572,7 @@
     </section>
 
     <!-- Ecosystem & Social Benchmark -->
-    <section class="section" id="ecosystem">
+    <section class="section section-tinted" id="ecosystem">
       <div class="container">
         <div class="section-head reveal">
           <span class="section-kicker" data-i18n="ecoKicker">APPS &amp; SOCIAL BENCHMARK</span>
@@ -634,7 +632,7 @@
     </section>
 
     <!-- Meet Qiuyue & Persona Neutrality -->
-    <section class="section section-tinted" id="meet-qiuyue">
+    <section class="section" id="meet-qiuyue">
       <div class="container">
         <div class="mascot-card reveal">
           <div class="mascot-visual">
@@ -652,11 +650,11 @@
               <cite data-i18n="mascotQuoteCite">—— 摘自秋月的日记《四小节的雨》</cite>
             </blockquote>
             <p class="mascot-bio" data-i18n-html="mascotBio2">
-              换个人设，她就是你想要的任何角色：照着中/英文模板改 <code>persona.md</code>，在 <code>config.json</code> 的 <code>identity.name</code> 里起个名字。
+              换个人设，她就是你想要的任何角色：开箱自带 <strong>5 套中英预置人设</strong>（秋月、夏柚、林澄、沈昼、姜禾），支持在 WebUI 导入角色卡，也能直接改 <code>persona.md</code> 并在 <code>config.json</code> 里为她起名。
             </p>
-            <div class="mascot-links">
-              <a class="btn btn-secondary" href="https://github.com/Qiuyue-OS/Qiuyue/blob/main/persona.example.zh.md" target="_blank" rel="noopener noreferrer" data-i18n="mascotTplZh">中文人设模板 ↗</a>
-              <a class="btn btn-ghost" href="https://github.com/Qiuyue-OS/Qiuyue/blob/main/persona.example.md" target="_blank" rel="noopener noreferrer" data-i18n="mascotTplEn">English Template ↗</a>
+            <div class="mascot-links" id="mascot-links">
+              <a class="btn btn-secondary" id="mascot-tpl-zh" href="https://github.com/Qiuyue-OS/Qiuyue/blob/main/persona.example.zh.md" target="_blank" rel="noopener noreferrer" data-i18n="mascotTplZh">中文人设模板 ↗</a>
+              <a class="btn btn-ghost" id="mascot-tpl-en" href="https://github.com/Qiuyue-OS/Qiuyue/blob/main/persona.example.md" target="_blank" rel="noopener noreferrer" data-i18n="mascotTplEn">English Template ↗</a>
             </div>
           </div>
         </div>
@@ -664,7 +662,7 @@
     </section>
 
     <!-- Quick Start & Downloads -->
-    <section class="section" id="quickstart">
+    <section class="section section-tinted" id="quickstart">
       <div class="container">
         <div class="section-head reveal">
           <span class="section-kicker" data-i18n="qsKicker">QUICK START</span>
@@ -689,28 +687,28 @@
             <div class="desktop-grid">
               <div class="desktop-downloads">
                 <div class="platform-cards" id="platform-cards">
-                  <a class="platform-card" data-os="win" href="https://github.com/Qiuyue-OS/Qiuyue/releases" target="_blank" rel="noopener noreferrer">
+                  <a class="platform-card" data-os="win" href="https://github.com/Qiuyue-OS/Qiuyue/releases/latest" target="_blank" rel="noopener noreferrer">
                     <div class="platform-top">
                       <strong>Windows (x64)</strong>
                       <span class="detected-badge" hidden data-i18n="detectedOs">当前系统</span>
                     </div>
                     <span class="platform-files"><code>*-win-x64-setup.exe</code> · <code>*-portable.zip</code></span>
                   </a>
-                  <a class="platform-card" data-os="mac-arm" href="https://github.com/Qiuyue-OS/Qiuyue/releases" target="_blank" rel="noopener noreferrer">
+                  <a class="platform-card" data-os="mac-arm" href="https://github.com/Qiuyue-OS/Qiuyue/releases/latest" target="_blank" rel="noopener noreferrer">
                     <div class="platform-top">
                       <strong>macOS (Apple Silicon)</strong>
                       <span class="detected-badge" hidden data-i18n="detectedOs">当前系统</span>
                     </div>
                     <span class="platform-files"><code>*-macos-arm64.dmg</code> · <code>*-portable.tar.gz</code></span>
                   </a>
-                  <a class="platform-card" data-os="mac-intel" href="https://github.com/Qiuyue-OS/Qiuyue/releases" target="_blank" rel="noopener noreferrer">
+                  <a class="platform-card" data-os="mac-intel" href="https://github.com/Qiuyue-OS/Qiuyue/releases/latest" target="_blank" rel="noopener noreferrer">
                     <div class="platform-top">
                       <strong>macOS (Intel)</strong>
                       <span class="detected-badge" hidden data-i18n="detectedOs">当前系统</span>
                     </div>
                     <span class="platform-files"><code>*-macos-x64.dmg</code> · <code>*-portable.tar.gz</code></span>
                   </a>
-                  <a class="platform-card" data-os="linux" href="https://github.com/Qiuyue-OS/Qiuyue/releases" target="_blank" rel="noopener noreferrer">
+                  <a class="platform-card" data-os="linux" href="https://github.com/Qiuyue-OS/Qiuyue/releases/latest" target="_blank" rel="noopener noreferrer">
                     <div class="platform-top">
                       <strong>Linux (x64)</strong>
                       <span class="detected-badge" hidden data-i18n="detectedOs">当前系统</span>
@@ -747,7 +745,7 @@
                 </li>
               </ol>
             </div>
-            <details class="launch-guide" open>
+            <details class="launch-guide">
               <summary data-i18n="launchTitle">首次打开未签名版本时，Windows 或 macOS 提示无法验证开发者？</summary>
               <p class="qs-note" data-i18n-html="launchCheck">仅当你信任来自官方 Release 的文件，且已核对 <code>SHA256SUMS.txt</code> 时才继续。若提示文件损坏或含恶意软件，请停止安装。</p>
               <div class="launch-panels">
@@ -766,7 +764,7 @@
           <!-- Panel 2: Docker -->
           <div class="qs-panel" data-qs-panel="docker" hidden>
             <p class="qs-intro">
-              <a class="text-link" href="docker-compose.yml" download data-i18n="dockerDownload">下载 docker-compose.yml</a>
+              <a href="docker-compose.yml" download data-i18n="dockerDownload">下载 docker-compose.yml</a>
               <span data-i18n="dockerIntro">并放进服务器或 NAS 的空目录。在该目录运行以下命令，Compose 会拉取 GHCR 镜像（amd64 / arm64），自动创建 docker-data 并初始化配置。</span>
             </p>
             <div class="code-block">
@@ -809,7 +807,7 @@ npm start -- run --config config.json</code></pre>
     </section>
 
     <!-- Documentation Hub -->
-    <section class="section section-tinted" id="docs">
+    <section class="section" id="docs">
       <div class="container">
         <div class="section-head reveal">
           <span class="section-kicker" data-i18n="docsKicker">DOCUMENTATION &amp; COMMUNITY</span>
@@ -836,13 +834,13 @@ npm start -- run --config config.json</code></pre>
           <span class="brand-sub" data-i18n="brandSub">Qiuyue OS</span>
         </div>
         <p class="footer-tagline" data-i18n="footerTagline">
-          有自己生活的数字生命 · 原创代码基于 MIT 许可开源。
+          所有 App 里的同一个她，过着自己的日子 · 原创代码基于 MIT 许可开源。
         </p>
       </div>
 
       <div class="footer-links">
         <a href="https://github.com/Qiuyue-OS/Qiuyue" target="_blank" rel="noopener noreferrer">GitHub</a>
-        <a href="https://github.com/Qiuyue-OS/Qiuyue/releases" target="_blank" rel="noopener noreferrer">Releases</a>
+        <a href="https://github.com/Qiuyue-OS/Qiuyue/releases/latest" target="_blank" rel="noopener noreferrer">Releases</a>
         <a href="https://github.com/Qiuyue-OS/Qiuyue/discussions" target="_blank" rel="noopener noreferrer" data-i18n="footerDiscussions">社区讨论</a>
         <a href="https://github.com/Qiuyue-OS/Qiuyue/blob/main/ROADMAP.md" target="_blank" rel="noopener noreferrer">Roadmap</a>
         <a href="https://github.com/Qiuyue-OS/Qiuyue/blob/main/SECURITY.md" target="_blank" rel="noopener noreferrer">Security</a>
