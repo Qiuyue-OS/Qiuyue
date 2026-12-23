@@ -66,7 +66,7 @@
     <g transform="translate(717 47) scale(0.66)">
       <rect x="0" y="0" width="64" height="64" rx="16" fill="#b44d19" />
       <rect x="0.5" y="0.5" width="63" height="63" rx="15.5" fill="none" stroke="#ffe9a8" stroke-opacity="0.25" />
-      <path d="M37 10a23 23 0 1 0 13.5 36.5A21.5 21.5 0 0 1 37 10Z" fill="#ffe9a8"/><g transform="translate(42 25) rotate(14)" fill="#f7b23f"><ellipse cy="-4.3" rx="3.2" ry="4.3"/><ellipse cx="4.3" rx="4.3" ry="3.2"/><ellipse cy="4.3" rx="3.2" ry="4.3"/><ellipse cx="-4.3" rx="4.3" ry="3.2"/><circle r="2" fill="#8a3a10"/></g><g transform="translate(50.5 36) rotate(48) scale(.64)" fill="#f7b23f"><ellipse cy="-4.3" rx="3.2" ry="4.3"/><ellipse cx="4.3" rx="4.3" ry="3.2"/><ellipse cy="4.3" rx="3.2" ry="4.3"/><ellipse cx="-4.3" rx="4.3" ry="3.2"/><circle r="2" fill="#8a3a10"/></g>
+      <path d="M43 10a22 22 0 1 0 10 35A21 21 0 0 1 43 10Z" fill="#ffe9a8" />
     </g>
     <g fill="#f9eee6"><use href="#g86" x="781" y="78" /><use href="#g87" x="809.3" y="78" /><use href="#g88" x="837.6" y="78" /><use href="#g89" x="865.9" y="78" /><use href="#g90" x="894.2" y="78" /><use href="#g91" x="922.5" y="78" /></g><path d="M696 107H1218" fill="none" stroke="#6b4a37" stroke-width="1" />
     <g fill="#f4a265"><use href="#g92" x="551" y="70" /><use href="#g93" x="561.5" y="70" /><use href="#g93" x="572" y="70" /><use href="#g94" x="593" y="70" /><use href="#g95" x="603.5" y="70" /><use href="#g96" x="614" y="70" /></g><g fill="#c0a89a"><use href="#g97" x="548" y="100" /><use href="#g98" x="564" y="100" /><use href="#g99" x="580" y="100" /><use href="#g100" x="596" y="100" /><use href="#g101" x="612" y="100" /></g><path d="M506 138.5C608 138.5 618 181 731 181" fill="none" stroke="url(#route)" stroke-width="2" />

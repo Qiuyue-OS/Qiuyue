@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import sharp from 'sharp';
@@ -23,10 +23,6 @@ const honeyDeep = '#8a5406';
 const coral = '#e07a3f';
 const peach = '#ffc39b';
 const leaf = '#8ba862';
-
-// The project mark, from the same file as the favicon.
-const mark = readFileSync(join(rootDir, 'src', 'webui', 'public', 'favicon.svg'), 'utf8')
-  .replace('<svg ', '<svg x="72" y="52" width="64" height="64" ');
 
 if (!existsSync(mascotPath)) {
   throw new Error(`Mascot image not found: ${mascotPath}`);
@@ -71,10 +67,9 @@ function buildCardSvg(spec) {
   <circle cx="985" cy="292" r="236" fill="url(#moon)" />
   ${flowers}
 
-  ${mark}
-  <rect x="152" y="65" width="${spec.eyebrowWidth}" height="38" rx="19" fill="#ffffff" fill-opacity="0.92" filter="url(#lift)" />
-  <circle cx="174" cy="84" r="6" fill="${honey}" />
-  ${text(190, 90, 16.5, 600, accent, spec.eyebrow)}
+  <rect x="72" y="66" width="${spec.eyebrowWidth}" height="38" rx="19" fill="#ffffff" fill-opacity="0.92" filter="url(#lift)" />
+  <circle cx="94" cy="85" r="6" fill="${honey}" />
+  ${text(110, 91, 16.5, 600, accent, spec.eyebrow)}
   ${text(70, spec.brandY, spec.brandSize, 800, ink, spec.brand, spec.brandExtra)}
   ${text(74, 294, 38, 700, ink, spec.headline1)}
   ${text(74, 344, spec.headline2Size, 600, accent, spec.headline2)}
