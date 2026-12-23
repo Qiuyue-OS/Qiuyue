@@ -863,7 +863,8 @@ export class PiBrain implements Brain {
   private isRecallOfObserved(event: EnvironmentEvent): boolean {
     if (!event.kind.includes('recall')) return false;
     const chat = eventChat(event);
-    if (!chat || !this.engaged.has(chat)) return false;
+    // A steered message can already be in view before the first action engages its conversation.
+    if (!chat) return false;
     const targetId = event.payload.message_id ?? event.source?.messageId;
     if (targetId === undefined || targetId === null) return false;
     const target = String(targetId);

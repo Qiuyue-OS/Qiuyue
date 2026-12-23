@@ -979,3 +979,34 @@ test('recalling a message currently in view preempts an in-flight call so the mo
     assert.equal(f.sent.length, 0);
   } finally { giveUp.resolve(); f.store.close(); }
 });
+
+test('a recall in a second group stops the first reply to a message steered into the current thought', async () => {
+  const f = fixture();
+  try {
+    event(f.store, 'First group', 100);
+    f.faux.setResponses([
+      async () => {
+        f.store.receive(qqEvent({
+          key: 'second-group', kind: 'message', at: Date.now(), groupId: 200, actorId: 7, text: 'Wrong group',
+          payload: { message_type: 'group', message_id: 42, message: [{ type: 'at', data: { qq: '900' } }, ...textMsg('Wrong group')] },
+        }, f.store));
+        assert.equal(await f.brain.steer(f.store.claim(10)!), true);
+        return answer('Nothing to add here.');
+      },
+      async context => {
+        assert.match(JSON.stringify(context.messages), /Wrong group/);
+        f.store.receive(qqEvent({
+          key: 'recall-42', kind: 'notice:group_recall:', at: Date.now(), groupId: 200, actorId: 7, text: 'recalled 42',
+          payload: { group_id: 200, user_id: 7, operator_id: 7, message_id: 42 },
+        }, f.store));
+        const recall = f.store.claim(10)!;
+        if (!await f.brain.steer(recall)) f.store.releaseBatch(recall.batchId);
+        return answer(call('qq_main__send_group_msg', { group_id: 200, message: textMsg('Reply to the withdrawn message') }));
+      },
+      answer('Saw the recall.'),
+    ]);
+    await f.brain.run(f.store.claim(10)!);
+    assert.deepEqual(f.sent, []);
+    assert.deepEqual(f.store.claim(10)?.events.map(item => item.key), ['recall-42']);
+  } finally { f.store.close(); }
+});
