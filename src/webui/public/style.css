@@ -2167,6 +2167,9 @@ button.feed-more { background: none; border: 0; box-shadow: none; padding: 6px 0
 .local-chat-status.tone-bad strong { color: var(--bad); }
 .local-chat-status.tone-muted { background: var(--panel-2); border-color: var(--line); }
 .local-chat-status.tone-muted strong { color: var(--muted); }
+/* A bold label can fall back to another CJK font than its detail, so line them up by baseline, not by box. */
+.local-chat-status .row, .reply-status-strip { align-items: baseline; }
+.local-chat-status .dot, .reply-status-strip .dot { align-self: center; }
 .local-chat-guide {
   padding: 8px 12px;
   border-radius: 9px;
