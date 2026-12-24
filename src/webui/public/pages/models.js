@@ -1,5 +1,5 @@
 import { useSection, useUnsavedChanges } from '../navigation.js';
-import { api, Badge, Card, ConfigField, failed, html, Loading, PageHeader, Modal, SaveBar, Tabs, t, toast, useAsync, useConfigDraft, useEffect, useMemo, useOperation, useRef, useState } from '../lib.js';
+import { api, Badge, Card, confirmAction, ConfigField, failed, html, Loading, PageHeader, Modal, SaveBar, Tabs, t, toast, useAsync, useConfigDraft, useEffect, useMemo, useOperation, useRef, useState } from '../lib.js';
 
 const apis = [['openai-completions', 'OpenAI Chat Completions'], ['openai-responses', 'OpenAI Responses'], ['anthropic-messages', 'Anthropic Messages'], ['google-generative-ai', 'Gemini (native)'], ['google-interactions', 'Gemini (Interactions)']];
 const gemini = api => api === 'google-generative-ai' || api === 'google-interactions';
@@ -136,7 +136,7 @@ function Providers({ profiles, secrets, form, assignments, compatKeysByApi }) {
       ${list.map(profile => html`<tr><td><strong>${profile.name}</strong></td><td class="small">${profile.api}</td><td class="mono small">${profile.baseUrl}</td>
         <td class="mono small">${profile.apiKeyEnv} ${secrets.find(secret => secret.name === profile.apiKeyEnv)?.set ? html`<${Badge} kind="ok">✓<//>` : html`<${Badge} kind="warn">${t('missing', '缺失')}<//>`}</td>
         <td>${uses(profile).map(name => html`<${Badge} kind="info">${name}<//> `)}</td>
-        <td class="nowrap"><button class="ghost tiny" onClick=${() => setEditing(profile)}>${t('Edit', '编辑')}</button><button class="ghost tiny danger" onClick=${() => confirm(t(`Remove ${profile.name}?`, `删除 ${profile.name}？`)) && save(list.filter(item => item.id !== profile.id))}>${t('Remove', '删除')}</button></td></tr>`)}
+        <td class="nowrap"><button class="ghost tiny" onClick=${() => setEditing(profile)}>${t('Edit', '编辑')}</button><button class="ghost tiny danger" onClick=${async () => await confirmAction(t(`Remove ${profile.name}?`, `删除 ${profile.name}？`), t('Remove', '删除'), true) && save(list.filter(item => item.id !== profile.id))}>${t('Remove', '删除')}</button></td></tr>`)}
     </tbody></table>` : html`<p class="muted">${t('No providers yet.', '还没有供应商。')}</p>`}
     ${editing ? html`<${ProviderEditor} busy=${Boolean(busy)} profile=${editing} secrets=${secrets} compatKeysByApi=${compatKeysByApi} onClose=${() => setEditing(null)} onSave=${profile => save(list.some(item => item.id === profile.id) ? list.map(item => item.id === profile.id ? profile : item) : [...list, profile])} />` : null}
   <//>`;
@@ -369,7 +369,7 @@ function Secrets({ secrets, refresh, active, editing, setOpen }) {
         <td>${secret.set ? html`<span class="mono">${secret.value}</span>` : html`<${Badge} kind="warn">${secret.source === 'file' ? t('disabled', '已停用') : t('not set', '未设置')}<//>`}</td>
         <td>${({ environment: t('External environment', '外部环境'), file: t('Credential file', '凭据文件'), missing: '—' })[secret.source]}</td>
         <td class="nowrap">${secret.writable ? html`<button class="ghost tiny" onClick=${() => setEditing(secret)}>${secret.set ? t('Replace', '更换') : t('Set', '设置')}</button>
-          ${secret.set ? html`<button class="ghost tiny danger" onClick=${() => confirm(t(`Disable ${secret.name}?`, `停用 ${secret.name}？`)) && write(secret.name, null)}>${t('Disable', '停用')}</button>` : null}` : html`<span class="muted small">${t('Read-only', '只读')}</span>`}</td></tr>`)}
+          ${secret.set ? html`<button class="ghost tiny danger" onClick=${async () => await confirmAction(t(`Disable ${secret.name}?`, `停用 ${secret.name}？`), t('Disable', '停用'), true) && write(secret.name, null)}>${t('Disable', '停用')}</button>` : null}` : html`<span class="muted small">${t('Read-only', '只读')}</span>`}</td></tr>`)}
     </tbody></table>
   <//>` : null}
     ${editing ? html`<${Modal} busy=${Boolean(busy)} title=${editing.fresh ? t('Add a credential', '添加凭据') : editing.name} onClose=${() => setEditing(null)}

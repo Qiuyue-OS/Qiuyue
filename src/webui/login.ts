@@ -4,7 +4,7 @@ import { ui } from '../ui-language.js';
 export function loginPage(failed: boolean, tokenEnv: string) {
   const name = /^[A-Za-z_][A-Za-z0-9_]*$/.test(tokenEnv) ? tokenEnv : 'WEBUI_TOKEN';
   return `<!doctype html>
-<html lang="${ui('en', 'zh')}">
+<html lang="${ui('en', 'zh-CN')}">
 <head>
   <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
   <title>${ui('Sign in · Qiuyue OS', '登录 · 秋月 OS')}</title>
@@ -13,24 +13,18 @@ export function loginPage(failed: boolean, tokenEnv: string) {
   <script type="module" src="/app/login.js"></script>
 </head>
 <body class="login-page">
-  <header class="login-header">
-    <div class="login-brand"><span class="login-brand-mark" aria-hidden="true">☾</span><div>${ui('Qiuyue OS', '秋月 OS')}<small>DIGITAL LIFE OS</small></div></div>
-    <span class="login-header-label">${ui('Management', '管理入口')}</span>
-  </header>
   <main class="login-main">
-    <div class="login-layout">
-      <section class="login-scene" aria-labelledby="login-scene-title">
-        <div class="eyebrow">A SPACE FOR EVERYDAY LIFE</div>
-        <div class="login-illustration" aria-hidden="true"><div class="login-orbit"></div><div class="login-orbit inner"></div><div class="login-moon"></div><span class="login-star star-one">✦</span><span class="login-star star-two">✧</span><i class="login-satellite"></i></div>
-        <div class="login-scene-copy"><h2 id="login-scene-title">${ui('A familiar place.<br>A continuing life.', '与数字生命的日常，<br>从这里继续。')}</h2>
-          <p>${ui('Follow a continuing life, shape its world,<br>and make room for what comes next.', '看看近况，调整生活的细节，<br>也为新的故事留一点空间。')}</p>
-        </div>
-        <div class="login-scene-foot">${ui('Live · Memories · Analytics · Workbench · Models', '动态 · 记忆 · 分析 · 工作台 · 模型')}</div>
-      </section>
-      <section class="login-panel" aria-labelledby="login-title">
-        <div class="eyebrow">WELCOME BACK</div>
-        <h1 id="login-title">${ui('Sign in to Qiuyue OS', '登录秋月 OS')}</h1>
-        <p class="login-intro">${ui('Enter your access token to continue.', '使用访问令牌，进入数字生命管理空间。')}</p>
+    <section class="login-panel" aria-labelledby="login-title">
+      <div class="brand"><span class="brand-moon" aria-hidden="true"></span>
+        <div>${ui('Qiuyue OS', '秋月 OS')}<small>DIGITAL LIFE OS</small></div>
+      </div>
+      <h1 id="login-title">${ui('Open the control panel', '进入控制面板')}</h1>
+      <div id="desktop-signin" hidden>
+        <p class="login-intro" role="status" id="desktop-status"></p>
+        <button type="button" id="desktop-retry" class="primary" hidden>${ui('Retry sign-in', '重试登录')}</button>
+      </div>
+      <div id="manual-signin">
+        <p class="login-intro">${ui('Sign in with the access token for this installation.', '请使用这台设备上的访问令牌登录。')}</p>
         <form action="/login" method="post" class="login-form">
           <label for="login-token">${ui('Access token', '访问令牌')}</label>
           <div class="login-token-wrap"><input id="login-token" name="token" type="password" autocomplete="current-password" required maxlength="4096" spellcheck="false" autocapitalize="none" placeholder="${ui('Paste your access token', '粘贴你的访问令牌')}" aria-invalid="${failed}" aria-describedby="login-token-hint${failed ? ' login-error' : ''}">
@@ -38,7 +32,7 @@ export function loginPage(failed: boolean, tokenEnv: string) {
           </div>
           <p id="login-token-hint" class="login-hint">${ui(`Paste the value of ${name}.`, `输入 ${name} 对应的令牌值。`)}</p>
           ${failed ? `<p id="login-error" class="login-error" role="alert">${ui('That token was not accepted. Copy its value again; the variable name itself is not a token.', '令牌不正确。请重新复制凭据的值，不要填写凭据名称。')}</p>` : ''}
-          <button class="primary login-submit" type="submit">${ui('Open management', '进入管理台')}<span aria-hidden="true">↗</span></button>
+          <button class="primary login-submit" type="submit">${ui('Sign in', '登录')}<span aria-hidden="true">→</span></button>
         </form>
         <details class="login-help"${failed ? ' open' : ''}>
           <summary>${ui('Where do I find my token?', '访问令牌在哪里？')}<span aria-hidden="true">＋</span></summary>
@@ -47,9 +41,8 @@ export function loginPage(failed: boolean, tokenEnv: string) {
             <li>${ui('Or copy the temporary token printed in your terminal.', '若未设置，复制启动终端里打印的临时令牌。')}</li>
           </ul></div>
         </details>
-      </section>
-    </div>
+      </div>
+    </section>
   </main>
-  <footer class="login-footer">QIUYUE OS <span aria-hidden="true">/</span> ${ui('A digital life, day by day.', '日常有续，故事未完。')}</footer>
 </body></html>`;
 }

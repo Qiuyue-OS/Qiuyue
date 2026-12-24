@@ -1,6 +1,6 @@
 import { useSection } from '../navigation.js';
 import {
-  ago, api, Badge, Card, duration, EmptyState, failed, formatBytes, fullDate, html, Loading, Modal, number, PageHeader, percent, StatTile, Tabs, t, time, toast, useAsync, useEffect, useState,
+  ago, api, Badge, Card, confirmAction, duration, EmptyState, failed, formatBytes, fullDate, html, Loading, Modal, number, PageHeader, percent, StatTile, Tabs, t, time, toast, useAsync, useEffect, useState,
 } from '../lib.js';
 import { Icon } from '../icons.js';
 import { MemoryDetailModal, memoryKindLabel } from '../memory-modals.js';
@@ -70,7 +70,7 @@ function EvalWorkbench() {
   };
 
   const removeRun = async runId => {
-    if (!confirm(t('Remove this eval report from history?', '从历史记录中删除这份评测报告？'))) return;
+    if (!await confirmAction(t('Remove this eval report from history?', '从历史记录中删除这份评测报告？'))) return;
     try {
       await api(`/api/eval/history/${encodeURIComponent(runId)}`, { method: 'DELETE' });
       await historyState.reload();
@@ -227,7 +227,7 @@ function ReplayWorkbench() {
   };
 
   const remove = async id => {
-    if (!confirm(t(`Delete replay case "${id}"?`, `删除回放用例「${id}」？`))) return;
+    if (!await confirmAction(t(`Delete replay case "${id}"?`, `删除回放用例「${id}」？`))) return;
     try {
       await api(`/api/replay-drafts/${encodeURIComponent(id)}`, { method: 'DELETE' });
       await state.reload();

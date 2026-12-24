@@ -213,7 +213,12 @@ impl WebUiSupervisor {
             }
         };
 
-        let base = ready.url.trim_end_matches('/').to_string();
+        let base = format!("http://127.0.0.1:{}", ready.port);
+        if ready.port == 0 || ready.url.trim_end_matches('/') != base {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("Unexpected local WebUI address.".to_string());
+        }
         let running = RunningWebUi {
             login_url: format!("{base}/login"),
             port: ready.port,

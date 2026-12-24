@@ -1,0 +1,123 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import test from 'node:test';
+import { setImmediate } from 'node:timers/promises';
+import { runInNewContext } from 'node:vm';
+import { render } from 'preact';
+import { act } from 'preact/test-utils';
+import { DesktopSettings } from '../src/webui/public/desktop-settings.js';
+import { html } from '../src/webui/public/lib.js';
+import { parseHTML } from 'linkedom';
+import { loginPage } from '../src/webui/login.js';
+
+const boot = readFileSync(new URL('../desktop/ui/index.html', import.meta.url), 'utf8');
+
+test('the splash presents recovery when IPC is unavailable and a single retry navigates only to loopback login', async t => {
+  const { document } = parseHTML(boot);
+  const source = boot.match(/<script>([\s\S]*?)<\/script>/)?.[1]
+    ?? readFileSync(new URL('../desktop/ui/boot.js', import.meta.url), 'utf8');
+  const calls: string[] = [], visits: string[] = [];
+  const shell: { __TAURI_INTERNALS__?: { invoke: (command: string) => Promise<unknown> } } = {};
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  runInNewContext(source, {
+    window: shell, document, navigator: { language: 'zh-CN' }, location: { replace: (url: string) => visits.push(url) },
+    setTimeout, clearTimeout, URL,
+  });
+  const tick = async (ms: number) => { t.mock.timers.tick(ms); await setImmediate(); };
+  await tick(1500);
+  const button = document.querySelector<HTMLButtonElement>('#retry')!;
+  assert.match(document.getElementById('title')!.textContent!, /问题|无法|失败|未连接/);
+  assert.equal(button.disabled, false);
+  let retried = false;
+  shell.__TAURI_INTERNALS__ = { async invoke(command) {
+    calls.push(command);
+    if (command === 'retry_boot') { retried = true; return null; }
+    return retried ? { loginUrl: 'http://127.0.0.1:55001/login' } : { error: 'Node runtime unavailable' };
+  } };
+  button.click();
+  await tick(300);
+  if (!retried) { button.click(); button.click(); }
+  await tick(700);
+  await tick(700);
+  assert.equal(calls.filter(c => c === 'retry_boot').length, 1);
+  assert.deepEqual(visits, ['http://127.0.0.1:55001/login']);
+});
+
+test('an interrupted desktop login offers an explicit retry without leaking the session token', async t => {
+  const { document, window } = parseHTML(loginPage(false, 'WEBUI_TOKEN'));
+  const token = document.querySelector<HTMLInputElement>('#login-token')!;
+  const form = document.querySelector('form')!;
+  Object.defineProperty(token, 'form', { value: form });
+  let submitted = 0, calls = 0;
+  const marker = 'session-placeholder';
+  Object.assign(form, { requestSubmit() { submitted++; assert.equal(token.value, marker); } });
+  const globals = {
+    document, window, addEventListener() {}, location: { reload() {} },
+    matchMedia: () => ({ matches: false, addEventListener() {} }),
+    sessionStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+  };
+  const previous = Object.getOwnPropertyDescriptors(globalThis);
+  Object.assign(globalThis, globals);
+  t.after(() => {
+    for (const key of Object.keys(globals)) {
+      if (previous[key]) Object.defineProperty(globalThis, key, previous[key]!);
+      else Reflect.deleteProperty(globalThis, key);
+    }
+    Reflect.deleteProperty(window, '__TAURI_INTERNALS__');
+  });
+  Object.assign(window, { __TAURI_INTERNALS__: {
+    async invoke(name: string) {
+      assert.equal(name, 'consume_session_token');
+      if (++calls === 1) throw new Error('Bridge unavailable');
+      return marker;
+    },
+  } });
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  await import('../src/webui/public/login.js');
+  await setImmediate();
+  const retry = document.querySelector<HTMLButtonElement>('#desktop-retry');
+  assert.ok(retry && !retry.hidden, 'the user must be able to retry automatic login');
+  retry.click();
+  retry.click();
+  await setImmediate();
+  assert.equal(submitted, 1);
+  assert.equal(calls, 2);
+  assert.equal(form.getAttribute('action'), '/login');
+  assert.equal(form.getAttribute('method'), 'post');
+  assert.ok(!document.body.textContent?.includes(marker));
+});
+test('the desktop quit action waits for an explicit decision even when the platform replaces window.confirm with a Promise', async t => {
+  const { document, window } = parseHTML('<html><body><main></main></body></html>');
+  const root = document.querySelector('main')!;
+  const ipc: string[] = [];
+  const globals = {
+    document, window, confirm: async () => false,
+    addEventListener: window.addEventListener.bind(window), removeEventListener: window.removeEventListener.bind(window),
+    __TAURI_INTERNALS__: { async invoke(command: string) { ipc.push(command); return false; } },
+  };
+  const previous = Object.getOwnPropertyDescriptors(globalThis);
+  Object.assign(globalThis, globals);
+  t.after(() => {
+    render(null, root);
+    for (const key of Object.keys(globals)) {
+      if (previous[key]) Object.defineProperty(globalThis, key, previous[key]!);
+      else Reflect.deleteProperty(globalThis, key);
+    }
+  });
+  const click = async (selector: string) => act(async () => {
+    const control = document.querySelector<HTMLButtonElement>(selector);
+    assert.ok(control, selector);
+    control.click();
+    await setImmediate();
+  });
+  await act(() => render(html`<${DesktopSettings} desktop=${{ desktop: true, proxy: { mode: 'system' }, settings: {} }} active />`, root));
+  await act(() => setImmediate());
+  const quit = () => click('.desktop-tools .danger');
+  await quit();
+  assert.deepEqual(ipc, ['get_autostart']);
+  await click('.confirm-choice .modal-foot .ghost');
+  assert.deepEqual(ipc, ['get_autostart']);
+  await quit();
+  await click('.confirm-choice .modal-foot .danger');
+  assert.deepEqual(ipc, ['get_autostart', 'quit_app']);
+});

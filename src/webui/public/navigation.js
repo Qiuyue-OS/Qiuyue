@@ -1,5 +1,5 @@
 import { useLayoutEffect } from 'preact/hooks';
-import { t, useState } from './lib.js';
+import { confirmAction, t, useState } from './lib.js';
 
 /** The first section is also the fallback for old or mistyped deep links. */
 export function useSection(page, requested, choices) {
@@ -33,6 +33,6 @@ export function useUnsavedChanges(dirty) {
   }, [dirty]);
 }
 
-export function canLeavePage() {
-  return !editors.size || confirm(t('Discard unsaved changes and leave this page?', '放弃未保存的修改并离开此页？'));
+export async function canLeavePage() {
+  return !editors.size || confirmAction(t('Discard unsaved changes and leave this page?', '放弃未保存的修改并离开此页？'), t('Discard and leave', '放弃并离开'), true);
 }

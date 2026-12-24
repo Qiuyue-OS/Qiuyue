@@ -1,6 +1,6 @@
 import { useSection } from '../navigation.js';
 import {
-  ago, api, Badge, Card, editorialDate, EmptyState, failed, fullDate, html, Loading, number, PageHeader, StatTile, Tabs, t, time, toast, useAsync, useEffect, useMemo, useState,
+  ago, api, Badge, Card, confirmAction, editorialDate, EmptyState, failed, fullDate, html, Loading, number, PageHeader, StatTile, Tabs, t, time, toast, useAsync, useEffect, useMemo, useState,
 } from '../lib.js';
 import { Icon } from '../icons.js';
 import { Markdown } from '../markdown.js';
@@ -161,7 +161,7 @@ function PeopleDirectory({ onInspect, onAction, onCaptureReplay, onChanged, daem
 
   const unlinkPerson = async peerRef => {
     if (!selectedRef) return;
-    if (!confirm(t(`Unlink ${selectedRef} and ${peerRef}?`, `解除 ${selectedRef} 与 ${peerRef} 的身份关联？`))) return;
+    if (!await confirmAction(t(`Unlink ${selectedRef} and ${peerRef}?`, `解除 ${selectedRef} 与 ${peerRef} 的身份关联？`))) return;
     setLinkBusy(true);
     try {
       await api('/api/people/unlink', { method: 'POST', body: { refA: selectedRef, refB: peerRef } });

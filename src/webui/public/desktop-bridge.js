@@ -1,3 +1,5 @@
+import { failed, t } from './lib.js';
+
 /** Thin browser-side bridge to Tauri v2 IPC commands; safely degrades to no-ops in ordinary browsers. */
 
 function tauriInvoke() {
@@ -13,7 +15,15 @@ export function isDesktopShell() {
 export async function invokeDesktop(command, args = {}) {
   const invoke = tauriInvoke();
   if (!invoke) return null;
-  return invoke(command, args);
+  let timer;
+  try {
+    return await Promise.race([
+      invoke(command, args),
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error(t('Desktop did not respond. Check its state before retrying.', '桌面端未响应，请先核对当前状态。'))), 10_000);
+      }),
+    ]);
+  } finally { clearTimeout(timer); }
 }
 
 export async function openDataDir() {
@@ -26,14 +36,15 @@ export async function openExternalUrl(url) {
     try {
       await invokeDesktop('open_external_url', { url });
       return;
-    } catch { /* fall through to browser open */ }
+    } catch (err) { failed(err); return; }
   }
   window.open(url, '_blank', 'noopener,noreferrer');
 }
 
 export async function getDesktopAutostart() {
   const result = await invokeDesktop('get_autostart');
-  return Boolean(result);
+  if (typeof result !== 'boolean') throw new Error(t('Cannot read login startup settings.', '未能读取开机启动设置。'));
+  return result;
 }
 
 export async function setDesktopAutostart(enabled) {

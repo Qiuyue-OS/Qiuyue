@@ -24,54 +24,58 @@ token.addEventListener('input', () => {
   if (error) error.hidden = true;
 });
 
-function showAutoSignInError(message) {
-  let el = document.getElementById('login-error');
-  if (!el && token?.form) {
-    el = document.createElement('p');
-    el.id = 'login-error';
-    el.className = 'login-error';
-    el.setAttribute('role', 'alert');
-    token.form.insertBefore(el, token.form.querySelector('.login-submit'));
-  }
-  if (el) {
-    el.hidden = false;
-    el.textContent = message;
-  }
-}
+// Keep the desktop credential inside the origin-checked bridge and the same
+// POST form as a browser login. A failed IPC call never consumes an attempt.
+function desktopSignIn(invoke, form) {
+  const zh = document.documentElement.lang.startsWith('zh') || navigator.language?.toLowerCase().startsWith('zh');
+  const t = (en, cn) => zh ? cn : en;
+  const status = document.getElementById('desktop-status');
+  const retry = document.getElementById('desktop-retry');
+  const key = 'qiuyue_auto_login_tried';
+  let pending = false;
+  let timer;
+  document.getElementById('manual-signin').hidden = true;
+  document.getElementById('desktop-signin').hidden = false;
+  document.getElementById('login-title').textContent = t('Open the control panel', '进入控制面板');
+  retry.textContent = t('Retry sign-in', '重试登录');
+  token.autocomplete = 'off';
 
-/**
- * In the Tauri desktop shell, fetch the per-session random token from origin-checked Rust IPC
- * (never exposed in URL query strings) and submit the standard
- * same-origin POST /login form once to obtain the HttpOnly session cookie.
- */
-async function tryDesktopAutoSignIn() {
-  const invoke = window.__TAURI_INTERNALS__?.invoke;
-  if (typeof invoke !== 'function') return;
-  const form = token?.form;
-  if (!form) return;
-
-  // Never loop automatically if the previous login attempt already returned a 401 error.
-  if (document.getElementById('login-error')) {
-    try { sessionStorage.removeItem('qiuyue_auto_login_tried'); } catch { /* ignore */ }
-    return;
+  function recover() {
+    clearTimeout(timer);
+    token.value = '';
+    pending = false;
+    retry.hidden = retry.disabled = false;
+    status.textContent = t('Sign-in was interrupted. Retry, or quit from the tray and reopen Qiuyue OS.',
+      '自动登录中断。请重试，仍无法连接时可从托盘退出后重新打开。');
+    retry.focus();
   }
-  try {
-    if (sessionStorage.getItem('qiuyue_auto_login_tried') === '1') return;
-    sessionStorage.setItem('qiuyue_auto_login_tried', '1');
-  } catch { /* private storage fallback */ }
-
-  try {
-    const desktopToken = await invoke('consume_session_token');
-    if (typeof desktopToken === 'string' && desktopToken.length > 0) {
-      token.value = desktopToken;
+  async function signIn() {
+    if (pending) return;
+    pending = true;
+    retry.hidden = retry.disabled = true;
+    status.textContent = t('Signing in on this device…', '正在使用本机会话登录…');
+    try {
+      const value = await Promise.race([
+        invoke('consume_session_token'),
+        new Promise((_, reject) => { timer = setTimeout(reject, 8000); }),
+      ]);
+      clearTimeout(timer);
+      if (typeof value !== 'string' || !value) { recover(); return; }
+      token.value = value;
+      try { sessionStorage.setItem(key, '1'); } catch { /* Private browsing */ }
       if (typeof form.requestSubmit === 'function') form.requestSubmit();
       else form.submit();
-      return;
-    }
-    showAutoSignInError('Desktop session token was empty. Restart Qiuyue OS desktop client.');
-  } catch (err) {
-    const detail = err instanceof Error ? err.message : String(err);
-    showAutoSignInError(`Desktop automatic sign-in failed: ${detail}`);
+      timer = setTimeout(recover, 12_000);
+    } catch { recover(); }
   }
+  retry.addEventListener('click', signIn);
+  // A rejected POST or a disabled cookie jar must not cause a redirect loop.
+  let previous = Boolean(document.getElementById('login-error'));
+  try { previous ||= sessionStorage.getItem(key) === '1'; } catch { /* Private browsing */ }
+  if (previous) recover();
+  else void signIn();
 }
-void tryDesktopAutoSignIn();
+
+if (typeof window.__TAURI_INTERNALS__?.invoke === 'function' && token?.form) {
+  desktopSignIn(window.__TAURI_INTERNALS__.invoke, token.form);
+}

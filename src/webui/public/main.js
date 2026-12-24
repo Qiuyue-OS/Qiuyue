@@ -184,10 +184,13 @@ function App({ initial }) {
 
   useEffect(() => {
     let previous = location.hash;
-    const change = () => {
+    const change = async () => {
       const next = parseRoute();
+      const target = location.hash;
       if (route.id !== next.id) {
-        if (!canLeavePage()) {
+        const leave = await canLeavePage();
+        if (location.hash !== target) return;
+        if (!leave) {
           history.replaceState(null, '', previous || '#/overview');
           return;
         }

@@ -1,3 +1,4 @@
+import { render } from 'preact';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { html } from 'htm/preact';
 export { html, useCallback, useEffect, useMemo, useRef, useState };
@@ -291,6 +292,36 @@ export function Modal({ title, onClose, children, footer, wide, busy = false, cl
       ${footer ? html`<footer class="modal-foot">${footer}</footer>` : null}
     </div></div>`;
 }
+// The desktop dialog plugin replaces window.confirm with an asynchronous
+// function. A Promise is truthy even when the operator later cancels, and
+// the loopback page deliberately has no native dialog permission.
+let confirmationOpen = false;
+export function confirmAction(message, label = t('Confirm', '确认'), danger = false) {
+  if (confirmationOpen) return Promise.resolve(false);
+  confirmationOpen = true;
+  const host = document.createElement('div');
+  document.body.appendChild(host);
+  return new Promise(resolve => {
+    let settled = false;
+    const finish = approved => {
+      if (settled) return;
+      settled = true;
+      removeEventListener('hashchange', cancel);
+      render(null, host);
+      host.remove();
+      confirmationOpen = false;
+      resolve(approved);
+    };
+    const cancel = () => finish(false);
+    addEventListener('hashchange', cancel);
+    render(html`<${Modal} class="confirm-choice" title=${t('Confirm action', '请确认操作')} onClose=${cancel}
+      footer=${html`<button class="ghost" onClick=${cancel}>${t('Cancel', '取消')}</button>
+        <button class=${danger ? 'danger' : 'primary'} onClick=${() => finish(true)}>${label}</button>`}>
+      <p>${message}</p>
+    <//>`, host);
+  });
+}
+
 export function Tabs({ tabs, value, onChange }) {
   const strip = useRef(null);
   // Reveal a deep-linked section without moving the whole page vertically.
@@ -461,7 +492,7 @@ export function SaveBar({ form, onSaved, savedMessage }) {
     } catch (err) { setError(err); setChecked(null); }
   });
   const reload = () => run('reload', async () => {
-    if (!confirm(t('Discard this draft and load the latest file?', '放弃本页草稿并加载最新配置？'))) return;
+    if (!await confirmAction(t('Discard this draft and load the latest file?', '放弃本页草稿并加载最新配置？'), t('Discard and reload', '放弃并加载'), true)) return;
     try { await form.reload(); setError(null); }
     catch (err) { setError(err); }
   });

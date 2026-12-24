@@ -1,13 +1,7 @@
 import { useSection, useUnsavedChanges } from '../navigation.js';
 import { Icon } from '../icons.js';
-import {
-  getDesktopAutostart,
-  isDesktopShell,
-  openDataDir,
-  openExternalUrl,
-  setDesktopAutostart,
-} from '../desktop-bridge.js';
-import { api, Badge, Card, ConfigField, failed, html, Loading, PageHeader, SaveBar, t, Tabs, Toggle, toast, useConfigDraft, useEffect, useState } from '../lib.js';
+import { DesktopSettings } from '../desktop-settings.js';
+import { api, Card, confirmAction, ConfigField, html, Loading, PageHeader, SaveBar, t, Tabs, toast, useConfigDraft, useState } from '../lib.js';
 
 /** The configuration sections that have no page of their own; apps, accounts, and model endpoints live on theirs. */
 const generalSections = () => [
@@ -119,7 +113,7 @@ function RawEditor({ form, refresh }) {
       setError(t('Configuration must be a JSON object.', '请填写完整的 JSON 对象。'));
       return;
     }
-    if (entry?.base !== current && !confirm(t('Other fields have changed. Replace the draft with this JSON?', '表单已修改，用当前 JSON 替换整份草稿？'))) return;
+    if (entry?.base !== current && !await confirmAction(t('Other fields have changed. Replace the draft with this JSON?', '表单已修改，用当前 JSON 替换整份草稿？'))) return;
     setError('');
     if (form.raw) {
       form.replace(parsed);
@@ -146,124 +140,6 @@ function RawEditor({ form, refresh }) {
     ${error ? html`<p class="note error" role="alert">${error}</p>` : null}
     <textarea aria-label=${t('Configuration JSON', '配置 JSON')} class="mono editor" spellcheck="false" value=${text}
       disabled=${busy} onInput=${event => edit(event.currentTarget.value)}></textarea>
-  <//>`;
-}
-
-function DesktopEnvironmentCard({ overview, refresh }) {
-  const desktop = overview?.desktop;
-  if (!desktop?.managed && !desktop?.desktop) return null;
-  const [proxyMode, setProxyMode] = useState(desktop.proxy?.mode || 'system');
-  const [manualProxyUrl, setManualProxyUrl] = useState(desktop.proxy?.manualProxyDisplay || '');
-  const [autoStartDaemon, setAutoStartDaemon] = useState(desktop.settings?.autoStartDaemon !== false);
-  const [osAutostart, setOsAutostart] = useState(false);
-  const [saving, setSaving] = useState(false);
-  const [checkingUpdate, setCheckingUpdate] = useState(false);
-  const [updateResult, setUpdateResult] = useState(null);
-  const inShell = isDesktopShell();
-
-  useEffect(() => {
-    setProxyMode(desktop.proxy?.mode || 'system');
-    setManualProxyUrl(desktop.proxy?.manualProxyDisplay || '');
-    setAutoStartDaemon(desktop.settings?.autoStartDaemon !== false);
-  }, [desktop.proxy?.mode, desktop.proxy?.manualProxyDisplay, desktop.settings?.autoStartDaemon]);
-
-  useEffect(() => {
-    if (!inShell) return;
-    getDesktopAutostart().then(setOsAutostart).catch(() => {});
-  }, [inShell]);
-
-  const saveSettings = async () => {
-    setSaving(true);
-    try {
-      const res = await api('/api/desktop/settings', {
-        method: 'PUT',
-        body: { proxyMode, manualProxyUrl: manualProxyUrl.trim(), autoStartDaemon, preserveCredentials: true },
-      });
-      toast(res.proxyRestartScheduled
-        ? t('Proxy saved. The daemon will restart when idle. See Overview for progress.', '代理已保存，常驻进程将在空闲后重启。可在总览查看进度。')
-        : t('Desktop settings saved.', '桌面端设置已保存。'), 'ok');
-      await refresh?.();
-    } catch (err) {
-      failed(err);
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  const toggleOsAutostart = async enabled => {
-    try {
-      await setDesktopAutostart(enabled);
-      setOsAutostart(enabled);
-      toast(enabled ? t('Launch on login enabled.', '已开启开机自动启动。') : t('Launch on login disabled.', '已关闭开机自动启动。'), 'ok');
-    } catch (err) {
-      failed(err);
-    }
-  };
-
-  const checkUpdates = async () => {
-    setCheckingUpdate(true);
-    try {
-      const info = await api('/api/desktop/updates?force=1');
-      setUpdateResult(info);
-      if (info?.error) toast(info.error, 'warn');
-      else if (info?.updateAvailable) toast(t(`New version v${info.latestVersion} available!`, `发现新版本 v${info.latestVersion}！`), 'ok');
-      else toast(t(`You are on the latest version (v${info.currentVersion}).`, `当前已是最新版本（v${info.currentVersion}）。`), 'ok');
-    } catch (err) {
-      failed(err);
-    } finally {
-      setCheckingUpdate(false);
-    }
-  };
-
-  return html`<${Card}
-    title=${t('Desktop & Proxy', '桌面客户端与代理')}
-    actions=${html`
-      <div class="row wrap" style="gap:8px">
-        ${inShell ? html`<button type="button" class="ghost tiny" onClick=${() => void openDataDir()}>${t('Open data folder', '打开数据目录')}</button>` : null}
-        <button type="button" class="ghost tiny" disabled=${checkingUpdate} onClick=${checkUpdates}>${checkingUpdate ? t('Checking…', '检查中…') : t('Check for updates', '检查更新')}</button>
-      </div>
-    `}>
-    <div class="fields">
-      <div class="field">
-        <label for="desktop-proxy-mode">${t('Network proxy', '网络代理')}</label>
-        <select id="desktop-proxy-mode" value=${proxyMode} onChange=${e => setProxyMode(e.currentTarget.value)}>
-          <option value="system">${t('Follow system proxy', '跟随系统代理')}</option>
-          <option value="manual">${t('Manual proxy URL', '手动指定代理地址')}</option>
-          <option value="direct">${t('Direct (no proxy)', '直连（不使用代理）')}</option>
-        </select>
-        <div class="small muted">${t('Active:', '当前生效：')} <code class="mono">${desktop.proxy?.effectiveProxyDisplay || t('direct', '直连')}</code>${desktop.proxy?.effectiveProxyHasCredentials ? html` <${Badge} kind="info">${t('auth set', '已含认证')}<//>` : null}</div>
-      </div>
-      <div class="field">
-        <label for="desktop-proxy-url">${t('Manual proxy URL', '手动代理地址')}</label>
-        <input id="desktop-proxy-url" type="text" disabled=${proxyMode !== 'manual'} value=${manualProxyUrl} onInput=${e => setManualProxyUrl(e.currentTarget.value)} placeholder="http://127.0.0.1:7890" />
-      </div>
-    </div>
-
-    <div class="row between wrap" style="gap:12px;margin-top:14px;padding-top:12px;border-top:1px solid var(--line)">
-      <div class="row wrap" style="gap:18px">
-        <${Toggle} value=${autoStartDaemon} onChange=${setAutoStartDaemon} label=${t('Auto-start digital life when opening app', '打开客户端时自动启动数字生命')} />
-        ${inShell ? html`<${Toggle} value=${osAutostart} onChange=${toggleOsAutostart} label=${t('Launch at login', '开机自动启动')} />` : null}
-      </div>
-      <button type="button" class="primary tiny" disabled=${saving} onClick=${saveSettings}>${saving ? t('Saving…', '保存中…') : t('Save', '保存')}</button>
-    </div>
-
-    <details style="margin-top:14px;padding-top:10px;border-top:1px solid var(--line)">
-      <summary class="small muted" style="cursor:pointer">${t('Environment info', '环境信息')}</summary>
-      <div class="desktop-meta-grid" style="margin-top:10px">
-        <div><span class="small muted">${t('Version', '版本')}</span><div class="row wrap" style="gap:6px;margin-top:4px"><strong class="mono">v${desktop.version}</strong><${Badge} kind="info">${desktop.portable ? t('Portable', '便携') : t('Installed', '标准安装')}<//><${Badge}>${desktop.platform} / ${desktop.arch}<//></div></div>
-        <div><span class="small muted">${t('Data directory', '数据目录')}</span><div class="mono small" style="margin-top:4px;word-break:break-all">${desktop.dataDir}</div></div>
-        <div><span class="small muted">ffmpeg</span><div class="row wrap" style="gap:6px;margin-top:4px"><${Badge} kind=${desktop.ffmpegAvailable ? 'ok' : ''}>${desktop.ffmpegAvailable ? t('Available', '可用') : t('Not installed', '未安装')}<//></div></div>
-      </div>
-    </details>
-
-    ${updateResult?.updateAvailable ? html`
-      <div class="note ok small" style="margin-top:12px">
-        <div class="row between wrap" style="gap:8px">
-          <span><strong>v${updateResult.latestVersion}</strong> — ${updateResult.releaseName || t('New release ready', '新版本已发布')}</span>
-          <button type="button" class="primary tiny" onClick=${() => openExternalUrl(updateResult.releaseUrl)}>${t('Download ↗', '下载新版 ↗')}</button>
-        </div>
-      </div>
-    ` : null}
   <//>`;
 }
 
@@ -331,7 +207,7 @@ export function ConfigPage({ overview, refresh, subtab }) {
             <//>
           </section>`;
         })}
-        ${hasDesktop ? html`<section key="desktop" hidden=${Boolean(needle || section !== 'desktop')}><${DesktopEnvironmentCard} overview=${overview} refresh=${refresh} /></section>` : null}
+        ${hasDesktop ? html`<section key="desktop" hidden=${Boolean(needle || section !== 'desktop')}><${DesktopSettings} active=${section === 'desktop' && !needle} desktop=${overview.desktop} refresh=${refresh} /></section>` : null}
       </div>
     </div>
     <div hidden=${Boolean(form.raw) && tab !== 'raw'}><${RawEditor} form=${form} refresh=${refresh} /></div>

@@ -1,6 +1,6 @@
 import { useSection, useUnsavedChanges } from '../navigation.js';
 import {
-  api, Badge, Card, compactNumber, duration, EmptyState, failed, fullDate, html, Loading, money, number, PageHeader, percent, StatTile, Tabs, t, toast, useAsync, useEffect, useState,
+  api, Badge, Card, confirmAction, compactNumber, duration, EmptyState, failed, fullDate, html, Loading, money, number, PageHeader, percent, StatTile, Tabs, t, toast, useAsync, useEffect, useState,
 } from '../lib.js';
 import { Icon } from '../icons.js';
 
@@ -207,10 +207,11 @@ function PricingEditor({ pricingState, observedModels, onSaved }) {
     ['output', t('Output / 1M', '输出 / 1M')],
   ];
 
-  const changeCurrency = event => {
-    const currency = event.currentTarget.value;
-    if (keys.length && !confirm(t('Changing currency does not convert the amounts. Continue?', '切换币种不会换算已有单价，确定继续吗？'))) {
-      event.currentTarget.value = draft.currency;
+  const changeCurrency = async event => {
+    const select = event.currentTarget;
+    const currency = select.value;
+    if (keys.length && !await confirmAction(t('Changing currency does not convert the amounts. Continue?', '切换币种不会换算已有单价，确定继续吗？'))) {
+      select.value = draft.currency;
       return;
     }
     setDraft({ ...draft, currency });
@@ -240,7 +241,7 @@ function PricingEditor({ pricingState, observedModels, onSaved }) {
           const prompt = t(
             `Replace rates for ${key} with ${priceSource(result)}?\nInput ${updated.input} · Cache read ${updated.cacheRead} · Cache write ${updated.cacheWrite} · Output ${updated.output} (USD / 1M)`,
             `用${priceSource(result)}替换 ${key} 的单价？\n输入 ${updated.input} · 缓存读 ${updated.cacheRead} · 缓存写 ${updated.cacheWrite} · 输出 ${updated.output}（USD / 百万 tokens）`);
-          if (!confirm(prompt)) continue;
+          if (!await confirmAction(prompt)) continue;
         }
         next[key] = updated;
         sources[key] = { ...result, hadPrevious: Boolean(previous) };

@@ -34,6 +34,28 @@ struct BootState {
     error: Option<String>,
 }
 
+impl BootState {
+    // A retry may be delivered twice, or after the original attempt succeeded.
+    // Only an observed failure permits replacing the WebUI child.
+    fn claim_retry(&mut self) -> bool {
+        self.login_url.is_none() && self.error.take().is_some()
+    }
+}
+
+fn panel_size(work_width: f64, work_height: f64) -> (f64, f64) {
+    // Leave room for window decorations, including on scaled displays.
+    ((work_width - 48.0).clamp(320.0, 1220.0), (work_height - 72.0).clamp(320.0, 820.0))
+}
+
+fn show_launch_error(app: &AppHandle, message: String) {
+    let handle = app.clone();
+    app.dialog()
+        .message(message)
+        .title(tr(detect_zh_locale(), "无法打开秋月 OS", "Could not open Qiuyue OS"))
+        .kind(MessageDialogKind::Error)
+        .show(move |_| handle.exit(1));
+}
+
 fn detect_zh_locale() -> bool {
     for key in ["LC_ALL", "LC_MESSAGES", "LANG", "LANGUAGE"] {
         if let Ok(val) = std::env::var(key) {
@@ -147,6 +169,11 @@ fn get_boot_state(state: State<'_, Arc<AppState>>) -> BootState {
 
 #[tauri::command]
 async fn retry_boot(app: AppHandle, state: State<'_, Arc<AppState>>) -> Result<(), String> {
+    if state.quitting.load(Ordering::SeqCst)
+        || !state.boot_state.lock().map_err(|_| "Boot state unavailable.")?.claim_retry()
+    {
+        return Ok(());
+    }
     let state_clone = Arc::clone(&state);
     tauri::async_runtime::spawn_blocking(move || boot_and_grant(&app, &state_clone).map(|_| ()))
         .await
@@ -262,8 +289,16 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .setup(move |app| {
             let resource_dir = app.path().resource_dir().ok();
-            let layout = resolve_launch_layout(resource_dir.as_deref())
-                .map_err(|e| std::io::Error::other(e))?;
+            let layout = match resolve_launch_layout(resource_dir.as_deref()) {
+                Ok(layout) => layout,
+                Err(error) => {
+                    let hint = tr(detect_zh_locale(),
+                        "请检查应用文件是否完整，以及数据目录是否可写，然后重新打开。",
+                        "Check the app files and data folder permissions, then reopen.");
+                    show_launch_error(app.handle(), format!("{hint}\n\n{error}"));
+                    return Ok(());
+                }
+            };
             let (name, args) = autostart_entry(
                 &app.package_info().name, &layout.data_dir, layout.portable, isolated,
             ).map_err(std::io::Error::other)?;
@@ -274,17 +309,28 @@ pub fn run() {
             // Acquire a per-data-dir advisory lock unconditionally so default launches and
             // explicit `--data-dir <default_dir>` launches can never double-manage the same profile.
             let lock_path = layout.data_dir.join(".qiuyue-desktop.lock");
-            let lock_file = OpenOptions::new()
+            let lock_file = match OpenOptions::new()
                 .create(true)
+                .truncate(false)
                 .read(true)
                 .write(true)
-                .open(&lock_path)?;
-            if lock_file.try_lock().is_err() {
-                return Err(std::io::Error::other(format!(
-                    "Another Qiuyue OS desktop instance is already running for data directory {}",
-                    layout.data_dir.display()
-                ))
-                .into());
+                .open(&lock_path)
+            {
+                Ok(file) => file,
+                Err(error) => {
+                    let hint = tr(detect_zh_locale(),
+                        "无法写入数据目录。请检查权限后重新打开。",
+                        "Cannot write to the data folder. Check its permissions and reopen.");
+                    show_launch_error(app.handle(), format!("{hint}\n{}\n{error}", layout.data_dir.display()));
+                    return Ok(());
+                }
+            };
+            if let Err(error) = lock_file.try_lock() {
+                let hint = tr(detect_zh_locale(),
+                    "此数据目录无法锁定。如果已打开秋月 OS，请从系统托盘回到原窗口。",
+                    "Cannot lock this profile. If Qiuyue OS is already running, reopen it from the tray.");
+                show_launch_error(app.handle(), format!("{hint}\n{}\n{error}", layout.data_dir.display()));
+                return Ok(());
             }
             let profile_lock = Some(lock_file);
 
@@ -302,10 +348,14 @@ pub fn run() {
             // Create the main window programmatically so we enforce per-profile WebView storage
             // isolation and a strict navigation allowlist to only Tauri local origin + active WebUI port.
             let state_for_nav = Arc::clone(&shared_state);
+            let (width, height) = app.primary_monitor().ok().flatten().map(|monitor| {
+                let area = monitor.work_area().size.to_logical::<f64>(monitor.scale_factor());
+                panel_size(area.width, area.height)
+            }).unwrap_or((1220.0, 820.0));
             let window = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
                 .title("Qiuyue OS")
-                .inner_size(1220.0, 820.0)
-                .min_inner_size(880.0, 620.0)
+                .inner_size(width, height)
+                .min_inner_size(width.min(560.0), height.min(440.0))
                 .resizable(true)
                 .center()
                 .data_directory(webview_data_dir)
@@ -450,17 +500,11 @@ pub fn run() {
                 }
             });
 
-            // Spawn bundled Node 24 WebUI off the UI thread, grant dynamic exact-port ACL, then navigate.
+            // Publish readiness only after the port-specific grant. The splash owns navigation.
             let state_for_boot = Arc::clone(&shared_state);
             let app_for_boot = app.handle().clone();
             std::thread::spawn(move || {
-                if let Ok(running) = boot_and_grant(&app_for_boot, &state_for_boot) {
-                    if let Some(win) = app_for_boot.get_webview_window("main") {
-                        if let Ok(url) = Url::parse(&running.login_url) {
-                            let _ = win.navigate(url);
-                        }
-                    }
-                }
+                let _ = boot_and_grant(&app_for_boot, &state_for_boot);
             });
 
             // Background tray status poller (loopback only, every 5 seconds).
@@ -479,7 +523,13 @@ pub fn run() {
                     .lock()
                     .ok()
                     .and_then(|g| g.info().cloned());
-                let Some(info) = info_opt else { continue };
+                let Some(info) = info_opt else {
+                    if state_for_poll.boot_state.lock().is_ok_and(|boot| boot.error.is_some()) {
+                        let _ = status_item_poll.set_text(tr(is_zh, "启动失败", "Start failed"));
+                        let _ = pause_item_poll.set_enabled(false);
+                    }
+                    continue;
+                };
                 if let Some(snap) = fetch_daemon_overview(&info) {
                     let default_name = tr(is_zh, "秋月 OS", "Qiuyue OS");
                     let name = snap.identity_name.as_deref().unwrap_or(default_name);
@@ -502,6 +552,9 @@ pub fn run() {
                     if let Ok(mut guard) = state_for_poll.last_snapshot.lock() {
                         *guard = Some(snap);
                     }
+                } else {
+                    let _ = status_item_poll.set_text(tr(is_zh, "暂时无法连接", "Disconnected"));
+                    let _ = pause_item_poll.set_enabled(false);
                 }
                 if let Ok(enabled) = app_for_poll.autolaunch().is_enabled() {
                     let _ = autostart_item_poll.set_checked(enabled);
@@ -527,6 +580,24 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_retry_claim_requires_a_new_failure() {
+        let mut boot = BootState::default();
+        assert!(!boot.claim_retry());
+        boot.error = Some("start failed".to_string());
+        assert!(boot.claim_retry());
+        assert!(!boot.claim_retry());
+        boot.login_url = Some("http://127.0.0.1:1234/login".to_string());
+        assert!(!boot.claim_retry());
+    }
+
+    #[test]
+    fn window_fits_small_logical_work_areas() {
+        assert_eq!(panel_size(1920.0, 1080.0), (1220.0, 820.0));
+        assert_eq!(panel_size(1024.0, 700.0), (976.0, 628.0));
+        assert_eq!(panel_size(560.0, 470.0), (512.0, 398.0));
+    }
 
     #[test]
     fn navigation_allowlist_restricts_loopback_to_active_port() {

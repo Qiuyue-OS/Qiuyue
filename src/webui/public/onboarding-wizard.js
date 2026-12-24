@@ -1,5 +1,5 @@
 import { Icon } from './icons.js';
-import { api, Badge, getLang, html, setLang, t, toast, useEffect, useMemo, useOperation, useRef, useState } from './lib.js';
+import { api, Badge, confirmAction, getLang, html, setLang, t, toast, useEffect, useMemo, useOperation, useRef, useState } from './lib.js';
 
 import { useUnsavedChanges } from './navigation.js';
 import { MoonScene } from './moon-scene.js';
@@ -285,7 +285,7 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
   });
 
   const retryLoadModelSnapshots = () => perform('reload', async () => {
-    if (conflict && !confirm(t('Load the latest settings and clear the unsaved model key?', '加载最新配置并清空未保存的模型密钥？'))) return;
+    if (conflict && !await confirmAction(t('Load the latest settings and clear the unsaved model key?', '加载最新配置并清空未保存的模型密钥？'), t('Reload', '加载最新设置'), true)) return;
     await loadModelSnapshots({ hydrate: !hydratedOnceRef.current && draftSeqRef.current === 0, replace: conflict });
   });
 
@@ -789,9 +789,9 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
     }
   });
 
-  const handleSkip = () => {
+  const handleSkip = async () => {
     if (locked) return;
-    if (unsaved && !confirm(t('Leave setup and discard unsaved input?', '离开向导并放弃未保存的输入？'))) return;
+    if (unsaved && !await confirmAction(t('Leave setup and discard unsaved input?', '离开向导并放弃未保存的输入？'), t('Discard and leave', '放弃并离开'), true)) return;
     clearWizardProgress();
     onSkip?.();
   };
