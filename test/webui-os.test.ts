@@ -705,8 +705,26 @@ test('AppsPage, WorkbenchPage, and Overview render OS categories, capability/per
         : ['Workspace', 'Embodiment', 'Sense', 'Bridge']) {
         assert.ok(root.innerHTML.includes(expectedCat), `${lang}: category ${expectedCat} rendered`);
       }
-      assert.ok(root.innerHTML.includes('messaging.sendText'), `${lang}: provides capability chip rendered`);
-      assert.ok(root.innerHTML.includes('api.example.com'), `${lang}: network permission chip rendered`);
+
+      // Capability & permission audit chips are tucked inside the Configure modal.
+      const cfgLabel = lang === 'zh' ? '配置' : 'Configure';
+      const lcCardForCfg = [...root.querySelectorAll('.app-card')].find((el: any) => el.textContent.includes('local_main')) as any;
+      assert.ok(lcCardForCfg, `${lang}: local_main card found`);
+      const lcCfgBtn = [...lcCardForCfg.querySelectorAll('button')].find((b: any) => b.textContent.includes(cfgLabel)) as any;
+      assert.ok(lcCfgBtn, `${lang}: local_main Configure button found`);
+      lcCfgBtn.click();
+      await waitUntil(() => root.innerHTML.includes('messaging.sendText'), `${lang}: provides capability chip rendered in Configure modal`);
+      (root.querySelector('.modal button[aria-label]') as any)?.click();
+      await waitUntil(() => !root.querySelector('.modal'), `${lang}: local_main Configure modal closed`);
+
+      const senseCard = [...root.querySelectorAll('.app-card')].find((el: any) => el.textContent.includes('sense_main')) as any;
+      if (senseCard) {
+        const senseCfgBtn = [...senseCard.querySelectorAll('button')].find((b: any) => b.textContent.includes(cfgLabel)) as any;
+        senseCfgBtn?.click();
+        await waitUntil(() => root.innerHTML.includes('api.example.com'), `${lang}: network permission chip rendered in Configure modal`);
+        (root.querySelector('.modal button[aria-label]') as any)?.click();
+        await waitUntil(() => !root.querySelector('.modal'), `${lang}: sense_main Configure modal closed`);
+      }
 
       // Open declarative View modal on workspace
       const viewLabel = lang === 'zh' ? '查看内容' : 'View';
@@ -717,19 +735,18 @@ test('AppsPage, WorkbenchPage, and Overview render OS categories, capability/per
       wsViewBtn.click();
       await waitUntil(() => root.innerHTML.includes('Quiet Evening'), `${lang}: workspace file rendered in declarative view modal`);
 
-      // Close workspace view modal, open local_main view modal + verify ADR-0003 composer
+      // Close workspace view modal, open local_main view modal + verify clean local-chat composer (no ADR-0003 badge)
       (root.querySelector('.modal button[aria-label]') as any)?.click();
       await waitUntil(() => !root.querySelector('.modal'), `${lang}: workspace view modal closed`);
 
+      const lcOpenLabel = lang === 'zh' ? '打开' : 'Open';
       const lcCard = [...root.querySelectorAll('.app-card')].find((el: any) => el.textContent.includes('local_main')) as any;
-      const lcViewBtn = [...lcCard.querySelectorAll('button')].find((b: any) => b.textContent.includes(viewLabel)) as any;
-      assert.ok(lcViewBtn, `${lang}: local_main View button found`);
+      const lcViewBtn = [...lcCard.querySelectorAll('button')].find((b: any) => b.textContent.includes(lcOpenLabel)) as any;
+      assert.ok(lcViewBtn, `${lang}: local_main Open button found`);
       lcViewBtn.click();
-      const adr0003Copy = lang === 'zh'
-        ? '社交通道 · 普通社交消息，非运行控制'
-        : 'Social channel · Ordinary social requests, not runtime control';
-      await waitUntil(() => root.innerHTML.includes(adr0003Copy), `${lang}: ADR-0003 social channel badge rendered`);
-      // Both starter room pills (main and lounge) and dual-room walkthrough render immediately.
+      await waitUntil(() => Boolean(root.querySelector('.local-chat-composer')), `${lang}: local-chat composer rendered`);
+      assert.ok(!root.innerHTML.includes('ADR-'), `${lang}: zero user-visible ADR codes in modal`);
+      // Both starter room pills (main and lounge) and collapsed dual-room walkthrough render immediately.
       const pillTexts = [...root.querySelectorAll('.kind-pill')].map((el: any) => el.textContent.trim());
       assert.ok(pillTexts.includes('main') && pillTexts.includes('lounge'), `${lang}: starter two-room pills rendered`);
       assert.ok(root.querySelector('.local-chat-guide'), `${lang}: dual-room walkthrough rendered`);
@@ -766,7 +783,7 @@ test('AppsPage, WorkbenchPage, and Overview render OS categories, capability/per
 
       render(lib.html`<${WorkbenchPage} overview=${{ daemon: { running: true } }} subtab="health" />`, root);
       await waitUntil(
-        () => root.innerHTML.includes(lang === 'zh' ? '内核任务与后台作业' : 'Kernel tasks &amp; background jobs')
+        () => Boolean(root.querySelector('.kernel-task-tile.is-active'))
           && root.innerHTML.includes(lang === 'zh' ? '应用运行健康状态' : 'App runtime health'),
         `${lang}: Workbench health rendered kernel tasks & app runtime health`,
       );
@@ -837,7 +854,7 @@ test('AppsPage, WorkbenchPage, and Overview render OS categories, capability/per
           refresh=${() => {}} />`,
         root,
       );
-      const phaseExpected = lang === 'zh' ? '状态: 思考中' : 'Phase: Thinking';
+      const phaseExpected = lang === 'zh' ? '运行中 · 思考中' : 'Running · Thinking';
       await waitUntil(() => root.innerHTML.includes(phaseExpected), `${lang}: Overview embodiment phase badge rendered`);
       render(null, root);
       await waitUntil(() => root.innerHTML === '', `${lang}: Overview unmounted`);

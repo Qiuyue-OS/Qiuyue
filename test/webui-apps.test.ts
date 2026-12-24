@@ -603,7 +603,7 @@ test('switching from wildcard to allowlist keeps default-denied operations off u
   const checkbox = () => root.querySelector<HTMLInputElement>('input[aria-label="delete_msg"]')!;
   const open = async () => {
     const card = [...root.querySelectorAll('.app-card')].find(el => el.textContent?.includes('qq_main'))!;
-    [...card.querySelectorAll('button')].find(b => b.textContent?.includes('Tool permissions'))!.click();
+    [...card.querySelectorAll('button')].find(b => b.textContent?.includes('Permissions'))!.click();
     await t.waitFor(() => assert.ok(checkbox()));
   };
   const save = async () => {
@@ -839,14 +839,14 @@ test('AppsPage, ConfigPage, and ModelsPage render cleanly in both English and Ch
       assert.ok(htmlText.includes('bili_main'), `${lang}: external bili_main card rendered`);
       assert.ok(htmlText.includes(lang === 'zh' ? '应用与账号' : 'Apps &amp; accounts'), `${lang}: page heading`);
       assert.ok(htmlText.includes(lang === 'zh' ? '线上生活' : 'Social'), `${lang}: social category filter`);
-      assert.ok(htmlText.includes(lang === 'zh' ? '可用应用模板' : 'Available App Templates'), `${lang}: templates section`);
+      assert.ok(htmlText.includes(lang === 'zh' ? '添加应用' : 'Add Apps'), `${lang}: unified catalog tab`);
 
-      // Verify Tool permissions buttons render for all 4 catalog-bearing instances (QQ, Telegram, Discord, Bilibili)
-      const permLabel = lang === 'zh' ? '接口权限' : 'Tool permissions';
+      // Verify Permissions buttons render for all 4 catalog-bearing instances (QQ, Telegram, Discord, Bilibili)
+      const permLabel = lang === 'zh' ? '接口权限' : 'Permissions';
       const permButtons = [...root.querySelectorAll('button')].filter((b: any) => b.textContent.includes(permLabel));
-      assert.equal(permButtons.length, 4, `${lang}: Tool permissions button rendered for qq_main, telegram_main, discord_main, bili_main`);
+      assert.equal(permButtons.length, 4, `${lang}: Permissions button rendered for qq_main, telegram_main, discord_main, bili_main`);
 
-      // Open universal Tool permissions modal for external `bili_main`
+      // Open universal Permissions modal for external `bili_main`
       const biliCard = [...root.querySelectorAll('.app-card')].find((el: any) => el.textContent.includes('bili_main')) as any;
       assert.ok(biliCard, `${lang}: found bili_main card`);
       const biliPermBtn = [...biliCard.querySelectorAll('button')].find((b: any) => b.textContent.includes(permLabel)) as any;
@@ -855,14 +855,14 @@ test('AppsPage, ConfigPage, and ModelsPage render cleanly in both English and Ch
       await waitUntil(() => root.innerHTML.includes('bili_main__read'), `${lang}: external bilibili catalog operations rendered`);
       assert.ok(root.innerHTML.includes('Bilibili App'), `${lang}: catalog source provenance rendered`);
 
-      // Close permissions modal, then open Edit settings on `qq_main` to verify snowluma.settings.features toggles!
+      // Close permissions modal, then open Configure on `qq_main` to verify snowluma.settings.features toggles!
       const closeBtn = root.querySelector('.modal button[aria-label]') as any;
       closeBtn?.click();
       await waitUntil(() => !root.querySelector('.modal'), `${lang}: permissions modal closed`);
 
       const qqCard = [...root.querySelectorAll('.app-card')].find((el: any) => el.textContent.includes('qq_main')) as any;
       assert.ok(qqCard, `${lang}: found qq_main card`);
-      const editLabel = lang === 'zh' ? '配置' : 'Edit settings';
+      const editLabel = lang === 'zh' ? '配置' : 'Configure';
       const qqEditBtn = [...qqCard.querySelectorAll('button')].find((b: any) => b.textContent.includes(editLabel)) as any;
       assert.ok(qqEditBtn, `${lang}: found qq_main edit button`);
       qqEditBtn.click();
@@ -1011,7 +1011,7 @@ test('GET /api/apps detects env-only fallback credentials on disabled singletons
 
         const voiceCard = [...root.querySelectorAll('.app-card')].find((el: any) => el.textContent.includes('voice_main')) as any;
         assert.ok(voiceCard);
-        const editBtn = [...voiceCard.querySelectorAll('button')].find((b: any) => b.textContent.includes('Edit settings')) as any;
+        const editBtn = [...voiceCard.querySelectorAll('button')].find((b: any) => b.textContent.includes('Configure')) as any;
         assert.ok(editBtn);
         editBtn.click();
         await waitUntil(() => Boolean(root.querySelector('#edit-token-env')), 'InstanceEditorModal opened');

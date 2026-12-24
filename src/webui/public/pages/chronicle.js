@@ -284,10 +284,10 @@ function ExportModal({ report, includeFiction, onClose }) {
           </label>`)}
       </fieldset>
       ${hasSocial ? html`<${Toggle} value=${includeSocial} onChange=${setIncludeSocial} label=${t('Include anonymized conversation counts', '包含脱敏的社交统计')} />` : null}
-      ${format === 'html' && stats.drawingsCreated ? html`<${Toggle} value=${includeImages} onChange=${setIncludeImages} label=${t('Embed previews (up to 4 MB total)', '内嵌作品缩略图（合计最多 4 MB）')} />` : null}
+      ${format === 'html' && stats.drawingsCreated ? html`<${Toggle} value=${includeImages} onChange=${setIncludeImages} label=${t('Embed artwork previews (≤ 4 MB)', '内嵌画作缩略图（≤ 4 MB）')} />` : null}
       <div class="note"><${Icon} name="shield" /> ${t(
-        'Chat and user IDs are replaced. Message transcripts, evidence excerpts and wake rules are left out. Check names in prose and details in images before sharing.',
-        '已替换群聊和用户标识，省略聊天原文、证据摘录和唤醒条件。分享前请再检查文字中的姓名和图片细节。')}</div>
+        'IDs and raw chat logs are omitted; check names and images before sharing.',
+        '已隐去账号与聊天原文；分享前请留意正文人名和图片细节。')}</div>
     </div>
   <//>`;
 }

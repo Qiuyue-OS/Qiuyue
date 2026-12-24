@@ -16,7 +16,7 @@ import {
   Loading,
   Modal,
   PageHeader,
-  StatTile,
+  Tabs,
   Toggle,
   t,
   time,
@@ -151,8 +151,8 @@ const APP_ZH_META = {
   music: ['音乐与歌词', '搜索歌曲与歌手、阅读歌词、维护本地听歌记录，并提供 30 秒音频试听（可选对接自建网易云接口）与跨平台聊天分享。'],
   'voice-tts': ['自定义语音合成 (Voice TTS)', '通过兼容 OpenAI 的 /audio/speech 接口异步合成自定义语音，维护本地语音库，试听后发送到 Discord、Telegram 或 QQ。'],
   workspace: ['个人工作区 (Workspace)', '隔离的持久化个人工作区，供数字生命保存与整理 Markdown 笔记、草稿、学习笔记本与跨天持续事项文件。'],
-  'local-chat': ['本地对话 (Local Chat)', '无需外部聊天平台即可在本地直接与数字生命展开普通社交对话，支持跨应用分享与本地声明式视图交互（ADR-0003）。'],
-  'mcp-bridge': ['MCP 桥接 (MCP Bridge)', '将外部 MCP 服务端（Streamable HTTP 或 stdio 子进程）封装为受管应用实例，统一执行工具权限、配额与 ADR-0008 行动账本规则。'],
+  'local-chat': ['本地对话 (Local Chat)', '无需外部平台，直接在本地私聊或模拟群聊。'],
+  'mcp-bridge': ['MCP 桥接 (MCP Bridge)', '将外部 MCP 服务端（HTTP 或 stdio）接入为受管工具。'],
 };
 
 function localizeApp(appId, name, description) {
@@ -273,8 +273,8 @@ const SCHEMA_ZH_BY_APP = {
     allowTools: ['允许的远端工具白名单', '留空表示允许所有未被拒绝的远端 MCP 工具。'],
     denyTools: ['拒绝的远端工具黑名单', '命中黑名单的工具在发出前即被拒绝（优先级高于白名单）。'],
     readOnlyTools: ['声明为只读的远端工具', '由运营者显式标记为只读的工具名列表；仅列表中的工具（或开启 trustReadOnlyHint 后）可跳过写入账本。'],
-    trustReadOnlyHint: ['信任远端 readOnlyHint', '默认关闭（ADR-0008）；开启后将按远端服务端声明的 annotations.readOnlyHint 视为只读并跳过动作账本。'],
-    passCredentialEnvToStdio: ['向 stdio 子进程传递凭据变量', '默认关闭（ADR-0020）；仅在显式开启时将声明的单个凭据变量注入 stdio MCP 子进程，不会透传宿主 process.env。'],
+    trustReadOnlyHint: ['信任远端 readOnlyHint', '开启后将信任服务端声明的只读标记并跳过行动记录。'],
+    passCredentialEnvToStdio: ['向 stdio 子进程传递凭据变量', '开启后仅向本地子进程传入该实例声明的单个凭据变量。'],
     apiKeyEnv: ['MCP API 凭据名称（可选）', '用于 Bearer 鉴权的凭据变量名（无鉴权时留空/不填），可由顶层 tokenEnv 覆盖。'],
   },
 };
@@ -740,9 +740,12 @@ function InstanceEditorModal({ instance, template, secretMap, configHash, initia
       <${Badge} kind=${instance.origin === 'builtin' ? 'info' : 'accent'}>${instance.origin === 'builtin' ? t('Built-in', '内置') : t('External', '外部')}<//>
       <${Badge}>${categoryLabel(instance.category)}<//>
       <${Badge} kind=${instance.reloadMode === 'hot' ? 'ok' : 'warn'}>${instance.reloadMode === 'hot' ? t('Hot-reload', '可热重载') : t('Restart required', '需重启生效')}<//>
+      ${instance.essential ? html`<${Badge} kind="info">${t('Essential', '核心')}<//>` : null}
       <span class="mono muted">${t('App:', '应用模板:')} ${instance.appId}</span>
+      ${instance.loadedAt ? html`<span class="muted">· ${t('Loaded ', '加载于 ')}${time(instance.loadedAt, false)}</span>` : null}
     </div>
     ${manifest?.description ? html`<p class="muted small">${manifest.description}</p>` : null}
+    <${CapabilityPermissionBadges} compact provides=${instance.provides ?? template?.provides ?? manifest?.provides} requires=${instance.requires ?? template?.requires ?? manifest?.requires} permissions=${instance.permissions ?? template?.permissions ?? manifest?.permissions} />
     ${error ? html`<p class="note error">${error}</p>` : null}
 
     <div class="fields">
@@ -1021,7 +1024,7 @@ function formatPermissionSummary(permissions) {
   return items;
 }
 
-/** Compact scannable Capabilities (`provides` / `requires`) & Permissions audit strip (static manifest metadata, ADR-0020). */
+/** Compact scannable Capabilities (`provides` / `requires`) & Permissions audit strip (static manifest metadata). */
 function CapabilityPermissionBadges({ provides = [], requires = [], permissions = null, compact = false }) {
   const permItems = formatPermissionSummary(permissions);
   if (!provides.length && !requires.length && !permItems.length) return null;
@@ -1155,8 +1158,7 @@ function LocalChatComposer({ roomId, group, instance, onSent, sending, setSendin
     onDragOver=${event => event.preventDefault()}
     onDrop=${event => { event.preventDefault(); attach(event.dataTransfer?.files); }}>
     <div class="row between wrap">
-      <${Badge} kind="info">${t('Social channel · Ordinary social requests, not runtime control', '社交通道 · 普通社交消息，非运行控制')}<//>
-      <span class="small mono local-chat-target">${group ? t('Group', '群聊') : t('Private', '私聊')} · ${roomId}</span>
+      <span class="small mono muted local-chat-target">${group ? t('Group', '群聊') : t('Private', '私聊')} · ${roomId}</span>
     </div>
     ${group ? html`<div class="local-chat-group">
       <div class="row between wrap">
@@ -1175,7 +1177,7 @@ function LocalChatComposer({ roomId, group, instance, onSent, sending, setSendin
         <label>${t('Name', '昵称')}<input name="senderName" value=${person.senderName} maxlength="64" disabled=${disabled}
           onInput=${event => changePerson('senderName', event.currentTarget.value)} /></label>
       </div>
-      <p class="small muted">${t('Unaddressed messages wait for a batch. They can stay silent. Mention them to interrupt a decision in this room.', '未点名的消息会等待合批，TA 可以保持沉默。点名可打断 TA 在这个房间尚未完成的思考。')}</p>
+      <p class="small muted">${t('Unmentioned messages may stay quiet; @mention gets priority.', '不 @TA 时可能安静旁观；@TA 会优先回应。')}</p>
     </div>` : null}
     ${error ? html`<p class="note error small" role="alert">${error}</p>` : null}
     <div class=${`local-chat-composer-fields${group ? ' group' : ''}`}>
@@ -1255,7 +1257,7 @@ function ThoughtXray({ live, onMemory }) {
   return html`<aside class="thought-xray" id="thought-xray" aria-label=${t('Thought X-Ray', '思考透视窗')}>
     <header>
       <div class="row"><${Icon} name="pulse" /><strong>${t('Thought X-Ray', '思考透视窗')}</strong></div>
-      <p class="muted small">${t('Last five thoughts across rooms · memory and action summaries only', '跨房间最近 5 轮 · 仅展示记忆摘要与动作结果')}</p>
+      <p class="muted small">${t('Last 5 thoughts', '最近 5 轮思考')}</p>
     </header>
     ${live?.connected ? html`<${ContextBudgetStrip} live=${live} />` : null}
     ${!cards.length ? html`<p class="thought-xray-empty small" role="status">${live?.connected
@@ -1303,7 +1305,7 @@ function ThoughtXray({ live, onMemory }) {
   </aside>`;
 }
 
-/** Declarative App View modal (`GET /api/apps/:instanceId/view/:viewId`, ADR-0020) + Local Chat social composer (ADR-0003). */
+/** Declarative App View modal (`GET /api/apps/:instanceId/view/:viewId`) + Local Chat composer. */
 export function AppViewModal(props) {
   const revision = useForgetRevision(props.overview, props.live);
   return html`<${AppView} key=${props.instance.instanceId} ...${props} revision=${revision} />`;
@@ -1333,6 +1335,7 @@ function AppView({ instance, onClose, live, overview, refresh, onReloaded, revis
   const [lastSentByRoom, setLastSentByRoom] = useState({});
   const [resuming, setResuming] = useState(false);
   const [reloadingInstance, setReloadingInstance] = useState(false);
+  const [showFilter, setShowFilter] = useState(false);
   const chatStreamRef = useRef(null);
 
   const activeView = views.find(v => v.id === activeViewId) ?? views[0];
@@ -1575,7 +1578,7 @@ function AppView({ instance, onClose, live, overview, refresh, onReloaded, revis
 
     ${viewDescription && !isLocalChat ? html`<p class="muted small">${viewDescription}</p>` : null}
 
-    <form class="row wrap app-view-toolbar" onSubmit=${applyFilter}>
+    <form class="row wrap app-view-toolbar" hidden=${isLocalChat && !showFilter && !appliedQuery} onSubmit=${applyFilter}>
       <div class="search-field" style="flex:1;min-width:180px">
         <${Icon} name="search" />
         <input type="search" value=${queryInput}
@@ -1593,20 +1596,23 @@ function AppView({ instance, onClose, live, overview, refresh, onReloaded, revis
       </div>
     </form>
 
-    ${isLocalChat && roomOptions.length ? html`<div class="local-chat-rooms">
+    ${isLocalChat && roomOptions.length ? html`<div class="local-chat-rooms row between wrap" style="gap:8px">
       <div class="kind-pills" role="group" aria-label=${t('Local chat rooms', '本地对话房间')}>
         <button type="button" class=${`kind-pill ${appliedRoom === '*' ? 'active' : ''}`}
           disabled=${sending} onClick=${() => selectRoom('*')}>
-          ${t('All rooms (*)', '全部房间 (*)')}
+          ${t('All rooms', '全部房间')}
         </button>
         ${roomOptions.map(r => html`<button key=${r} type="button" class=${`kind-pill mono ${appliedRoom === r ? 'active' : ''}`}
           aria-pressed=${appliedRoom === r} disabled=${sending} onClick=${() => selectRoom(r)}>
           ${r}${isGroupRoom(r) ? html`<span>${t('Group', '群聊')}</span>` : null}
         </button>`)}
         <button type="button" class="ghost tiny local-chat-add-group" disabled=${sending} onClick=${addGroup}>
-          ${t('+ New simulated group', '+ 新建模拟群聊（Group）')}
+          ${t('+ Group', '+ 模拟群聊')}
         </button>
       </div>
+      <button type="button" class="ghost tiny" aria-pressed=${showFilter || Boolean(appliedQuery)} onClick=${() => setShowFilter(v => !v)} title=${t('Search & filter', '搜索与筛选')}>
+        <${Icon} name="search" />${t('Search', '搜索')}
+      </button>
     </div>` : null}
 
     ${replyStatus ? html`<div class=${`local-chat-status tone-${replyStatus.tone || 'neutral'}`} role="status" aria-live="polite" data-reply-kind=${replyStatus.kind}>
@@ -1650,7 +1656,7 @@ function AppView({ instance, onClose, live, overview, refresh, onReloaded, revis
     ${isLocalChat && appliedRoom !== '*' ? html`<${LocalChatComposer} key=${appliedRoom} roomId=${appliedRoom} group=${group}
       instance=${instance} sending=${sending} setSending=${setSending} error=${sendError} setError=${setSendError} onSent=${messageSent} />` : null}
 
-    ${isLocalChat ? html`<details class="local-chat-guide" open=${!appliedQuery && !viewState.loading && !viewState.error && total === 0}>
+    ${isLocalChat ? html`<details class="local-chat-guide">
       <summary>${t('Try four ways to chat', '四步体验本地对话')}</summary>
       <ol class="small">
         <li><button class="link" onClick=${() => selectRoom(defaultRoom)}>${t(`Share a photo and a favorite drink in ${defaultRoom}.`, `在「${defaultRoom}」私聊发图，聊聊喜欢的饮品。`)}</button></li>
@@ -1668,9 +1674,7 @@ function AppView({ instance, onClose, live, overview, refresh, onReloaded, revis
     title=${isLocalChat ? `${viewTitle} · ${instance.instanceId}` : `${instance.name} (${instance.instanceId}) · ${viewTitle}`}
     onClose=${preview ? () => setPreview(null) : memoryId ? () => setMemoryId('') : onClose}
     footer=${html`
-      <span class="muted small spacer">
-        ${isLocalChat ? t('Local chat · Pause and conversation policies apply.', '本地对话遵循暂停状态和会话策略。') : t(`Declarative read-only view (${activeView?.layout ?? 'list'}) · ADR-0020`, `声明式只读视图（${activeView?.layout ?? 'list'}）· ADR-0020`)}
-      </span>
+      <span class="spacer"></span>
       <button type="button" class="ghost" disabled=${viewState.loading} onClick=${viewState.reload}>
         <${Icon} name="refresh" />${t('Refresh', '刷新')}
       </button>
@@ -1678,13 +1682,13 @@ function AppView({ instance, onClose, live, overview, refresh, onReloaded, revis
     `}>
     ${isLocalChat ? html`
       <div class="local-chat-tabs">
-        <span class="small muted">${t('One memory and one attention stream across rooms', '所有房间共享记忆和单一注意力流')}</span>
+        <span class="spacer"></span>
         <button type="button" class="ghost tiny local-chat-tab-chat" aria-pressed=${!xrayOpen} onClick=${() => setXrayOpen(false)}>
           <${Icon} name="chat" />${t('Chat', '对话')}
         </button>
         <button type="button" class="ghost tiny local-chat-xray-toggle" aria-expanded=${xrayOpen} aria-controls="thought-xray"
           onClick=${() => setXrayOpen(!xrayOpen)}>
-          <${Icon} name="pulse" />${t('Thought X-Ray', '思考透视（X-Ray）')}
+          <${Icon} name="pulse" />${t('Thought X-Ray', '思考透视')}
           <span aria-hidden="true">${xrayOpen ? '−' : '+'}</span>
         </button>
       </div>
@@ -1745,6 +1749,7 @@ export function AppsPage({ overview, live, refresh, subtab } = {}) {
   const info = useAsync(signal => api('/api/apps', { signal }));
   const secrets = useAsync(signal => api('/api/secrets', { signal }));
   const packages = useAsync(signal => api('/api/apps/packages', { signal }));
+  const [activeTab, setActiveTab] = useState('active');
   const [category, setCategory] = useState('all');
   const [search, setSearch] = useState('');
   const [reloadingTarget, setReloadingTarget] = useState(null);
@@ -1822,15 +1827,69 @@ export function AppsPage({ overview, live, refresh, subtab } = {}) {
     ].some(part => typeof part === 'string' && part.toLowerCase().includes(needle));
   });
 
-  const filteredTemplates = templates.filter(tpl => category === 'all' || tpl.category === category);
+  const pkgData = packages.data;
+  const availablePkgs = (pkgData?.available ?? []).filter(item => !item.isolatedDependencies);
+  const templateIds = new Set(templates.map(tpl => tpl.id));
+  const unifiedCatalog = [
+    ...templates.map(tpl => ({
+      kind: 'template',
+      id: tpl.id,
+      name: tpl.manifest.name ?? tpl.id,
+      description: tpl.manifest.description || '',
+      category: tpl.category,
+      origin: tpl.origin,
+      tpl,
+    })),
+    ...availablePkgs
+      .filter(pkg => !templateIds.has(pkg.id))
+      .map(pkg => {
+        const zhMeta = APP_ZH_META[pkg.id];
+        return {
+          kind: 'package',
+          id: pkg.id,
+          name: t(pkg.name || pkg.id, zhMeta?.[0] ?? pkg.name ?? pkg.id),
+          description: t(pkg.description || '', zhMeta?.[1] ?? pkg.description ?? ''),
+          category: pkg.category,
+          origin: 'external',
+          pkg,
+        };
+      }),
+  ];
 
-  const runningCount = instances.filter(inst => (data.daemonRunning ? inst.state === 'running' : inst.enabled)).length;
-  const errorCount = instances.filter(inst => Boolean(inst.error)).length + diagnostics.length;
+  const countsByCatalogCategory = Object.fromEntries(CATEGORIES.map(cat => [cat, 0]));
+  countsByCatalogCategory.all = unifiedCatalog.length;
+  for (const item of unifiedCatalog) {
+    if (countsByCatalogCategory[item.category] !== undefined) countsByCatalogCategory[item.category]++;
+  }
+
+  const filteredCatalog = unifiedCatalog.filter(item => {
+    if (category !== 'all' && item.category !== category) return false;
+    if (!needle) return true;
+    return [item.id, item.name, item.description, item.category]
+      .some(part => typeof part === 'string' && part.toLowerCase().includes(needle));
+  });
+
   const pendingRestartIds = data.running?.restartRequired ?? [];
   const canHotReload = Boolean(data.daemonRunning && data.running?.ready);
   const activeReload = lastReloadResult ?? data.running?.lastReload;
   const credProblems = data.inspected?.credentials?.problems ?? [];
   const credWarnings = data.inspected?.credentials?.warnings ?? [];
+
+  const installSource = async source => {
+    const target = source.trim();
+    if (!target) return;
+    setInstallingPkg(target);
+    try {
+      const res = await api('/api/apps/packages/install', { method: 'POST', body: { source: target } });
+      toast(t(`Installed "${res.installed.id}". You can now add an instance.`, `已安装「${res.installed.id}」，现在可添加实例。`), 'ok');
+      setCustomPkgSource('');
+      await Promise.all([info.reload(), packages.reload(), refresh?.()]);
+    } catch (err) {
+      failed(err);
+    } finally {
+      setInstallingPkg('');
+    }
+  };
 
   const handleToggleEnabled = async (inst, nextEnabled) => {
     setTogglingId(inst.instanceId);
@@ -1904,11 +1963,13 @@ export function AppsPage({ overview, live, refresh, subtab } = {}) {
     });
   };
 
+  const activeCategoryCounts = activeTab === 'active' ? countsByCategory : countsByCatalogCategory;
+
   return html`
     <${PageHeader}
       title=${t('Apps & accounts', '应用与账号')}
       eyebrow="APPS & ACCOUNTS"
-      description=${t('Built-in and external apps share one contract: configure instances, platform accounts, settings, and per-operation permissions.', '内置与外部应用遵循同一套契约：统一管理多平台账号、实例参数、热重载与细粒度接口权限。')}>
+      description=${t('Manage chat platforms, tools, and app instances.', '管理聊天平台、工具与应用实例。')}>
       <button class="primary" onClick=${() => setAddingAppId('')}><${Icon} name="plus" />${t('Add instance', '添加实例')}</button>
       <button disabled=${!canHotReload || reloadingTarget !== null} onClick=${() => handleReload('all')}>
         <${Icon} name="refresh" />${reloadingTarget === 'all' ? t('Reloading…', '重载中…') : t('Hot-reload all', '全部热重载')}
@@ -1918,30 +1979,27 @@ export function AppsPage({ overview, live, refresh, subtab } = {}) {
 
     <datalist id="apps-secret-names">${secretEntries.map(entry => html`<option key=${entry.name} value=${entry.name} />`)}</datalist>
 
-    <div class="stats">
-      <${StatTile} label=${t('Configured instances', '应用实例')} value=${instances.length} sub=${t(`${templates.length} templates discovered`, `已发现 ${templates.length} 个应用模板`)} />
-      <${StatTile} label=${data.daemonRunning ? t('Running instances', '运行中实例') : t('Enabled in config', '配置中已启用')} kind=${runningCount > 0 ? 'ok' : ''} value=${runningCount} sub=${data.daemonRunning ? t('Live daemon status', '来自常驻进程实时状态') : t('Daemon stopped (offline mode)', '常驻进程未运行（离线编辑）')} />
-      <${StatTile} label=${t('Restart pending', '待重启生效')} kind=${pendingRestartIds.length ? 'warn' : ''} value=${pendingRestartIds.length} sub=${pendingRestartIds.length ? html`<a class="small" href="#/overview">${t('Restart daemon ↗', '前往总览页重启 ↗')}</a>` : t('No restart pending', '暂无待重启变更')} />
-      <${StatTile} label=${t('Diagnostics & errors', '异常与诊断')} kind=${errorCount ? 'bad' : 'ok'} value=${errorCount} sub=${errorCount ? t('Check banners below', '请查看下方诊断提示') : t('All static manifests healthy', '静态清单与配置均正常')} />
-    </div>
-
     ${data.error ? html`<p class="note error">${t('Configuration error: ', '配置解析错误：')}${data.error} — <a href="#/config">${t('Repair in Configuration ↗', '前往配置页修复 ↗')}</a></p>` : null}
-    ${!data.daemonRunning ? html`<p class="note info">${t('Daemon is currently stopped. You can still inspect manifests, add or edit instances, and adjust tool permissions offline (zero external code is executed by the WebUI).', '常驻进程当前未运行。您仍可离线查看静态清单、增删实例、编辑配置与接口权限（管理网页永不执行外部应用代码）。')}</p>` : null}
+    ${!data.daemonRunning ? html`<p class="note info">${t('Daemon stopped — editing offline.', '服务未运行，当前为离线编辑模式。')}</p>` : null}
     ${pendingRestartIds.length ? html`<div class="note warn row between wrap">
-      <span>${t('Saved changes on persistent-connection apps require a daemon restart: ', '以下常驻连接型应用的已保存修改需要重启常驻进程生效：')}<strong>${pendingRestartIds.join(', ')}</strong></span>
-      <a class="button ghost tiny" href="#/overview">${t('Go to Overview ↗', '去总览页重启 ↗')}</a>
+      <span>${t('Restart needed to apply changes for: ', '以下应用的修改需重启生效：')}<strong>${pendingRestartIds.join(', ')}</strong></span>
+      <a class="button ghost tiny" href="#/overview">${t('Restart in Overview ↗', '去总览页重启 ↗')}</a>
     </div>` : null}
     ${activeReload ? html`<p class=${`note ${activeReload.status === 'failed' ? 'error' : activeReload.status === 'restart_required' ? 'warn' : 'ok'}`} role="status">
       <strong>${t('Last reload', '最近热重载')} (${activeReload.target})</strong> · ${activeReload.status}
-      ${activeReload.changed?.length ? ` · ${t('reloaded:', '已重载：')} ${activeReload.changed.join(', ')}` : ''}
+      ${activeReload.changed?.length ? ` · ${activeReload.changed.join(', ')}` : ''}
       ${activeReload.skippedRestartRequired?.length ? ` · ${t('restart required:', '需重启：')} ${activeReload.skippedRestartRequired.join(', ')}` : ''}
       ${activeReload.reason ? ` · ${activeReload.reason}` : ''}
       ${activeReload.error ? ` · ${activeReload.error}` : ''}
-      ${activeReload.status === 'done' ? (activeReload.contextReset ? t(' · Working context renewed.', ' · 工作上下文已更新。') : t(' · Working context kept.', ' · 工作上下文已保留。')) : ''}
     </p>` : null}
     ${credProblems.map(text => html`<p key=${text} class="note error">${text} <a href="#/models/credentials">${t('Fix credentials ↗', '前往设置凭据 ↗')}</a></p>`)}
     ${credWarnings.map(text => html`<p key=${text} class="note warn">${text} <a href="#/models/credentials">${t('Check credentials ↗', '查看凭据 ↗')}</a></p>`)}
     ${diagnostics.map(diag => html`<p key=${`${diag.origin}:${diag.id}`} class="note error"><strong>${t('App discovery issue', '应用发现异常')} (${diag.id}):</strong> ${diag.error}</p>`)}
+
+    <${Tabs} value=${activeTab} onChange=${next => { setActiveTab(next); setCategory('all'); }} tabs=${[
+      ['active', t('Active', '已启用'), instances.length],
+      ['catalog', t('Add Apps', '添加应用'), unifiedCatalog.length],
+    ]} />
 
     <div class="card filter-bar">
       <div class="row between wrap">
@@ -1950,38 +2008,31 @@ export function AppsPage({ overview, live, refresh, subtab } = {}) {
             <button key=${cat} type="button" role="tab" aria-selected=${category === cat}
               class=${`kind-pill ${category === cat ? 'active' : ''}`}
               onClick=${() => setCategory(cat)}>
-              ${categoryLabel(cat)} <span>${countsByCategory[cat] ?? 0}</span>
+              ${categoryLabel(cat)} <span>${activeCategoryCounts[cat] ?? 0}</span>
             </button>
           `)}
         </div>
         <div class="search-field" style="min-width:220px;flex:0 1 280px">
           <${Icon} name="search" />
-          <input type="search" placeholder=${t('Filter by ID, name, platform, account…', '按实例 ID、名称、平台或账号搜索…')}
+          <input type="search" placeholder=${t('Search apps…', '搜索应用或账号…')}
             value=${search} onInput=${event => setSearch(event.currentTarget.value)} />
         </div>
       </div>
     </div>
 
-    ${filteredInstances.length ? html`<div class="apps-grid">
+    ${activeTab === 'active' ? (filteredInstances.length ? html`<div class="apps-grid">
       ${filteredInstances.map(inst => {
         const badge = stateBadge(inst, data.daemonRunning);
-        const tpl = templateMap.get(inst.appId);
         const canDelete = Boolean(inst.configured && (inst.traits?.multiInstance || inst.origin === 'unknown'));
         const canHotReloadCard = canHotReload && inst.reloadMode === 'hot' && !inst.removedFromConfig;
-        const permsSummary = inst.hasCatalog
-          ? (inst.tools.allow === '*' && inst.allowedOperationCount === inst.catalogActionCount
-            ? t(`All ${inst.catalogActionCount} ops (*)`, `全部 ${inst.catalogActionCount} 个接口 (*)`)
-            : t(`${inst.allowedOperationCount ?? 0} / ${inst.catalogActionCount} ops allowed`, `已允许 ${inst.allowedOperationCount ?? 0} / ${inst.catalogActionCount} 个接口`))
-          : inst.toolCount > 0
-            ? t(`${inst.toolCount} tool(s)`, `${inst.toolCount} 个工具`)
-            : t('No static catalog', '无静态目录');
+        const missingCred = Boolean(inst.tokenEnv && !inst.tokenStatus?.set);
 
         return html`<${Card} key=${inst.instanceId} class=${`app-card ${!inst.enabled ? 'is-disabled' : ''} ${inst.error ? 'has-error' : ''}`.trim()}
           title=${html`<span class="plugin-name">
             <${Icon} name=${categoryIcon(inst.category)} />
             <span>
               <span class="app-card-title">${inst.name}</span>
-              <small class="muted mono">${inst.instanceId}${inst.instanceId !== inst.appId ? ` · ${inst.appId}` : ''}${inst.version ? ` · v${inst.version}` : ''}</small>
+              <small class="muted mono">${inst.instanceId}${inst.account ? ` · ${inst.account.platform}:${inst.account.accountId}` : ''}</small>
             </span>
           </span>`}
           actions=${!inst.removedFromConfig ? html`
@@ -1992,93 +2043,38 @@ export function AppsPage({ overview, live, refresh, subtab } = {}) {
 
           <div class="row wrap app-badge-row">
             <${Badge} kind=${badge.kind}>${badge.text}<//>
-            <${Badge} kind=${inst.origin === 'builtin' ? 'info' : 'accent'}>${inst.origin === 'builtin' ? t('Built-in', '内置') : inst.origin === 'external' ? t('External', '外部') : t('Unknown', '未知')}<//>
-            <${Badge}>${categoryLabel(inst.category)}<//>
-            <${Badge} kind=${inst.reloadMode === 'hot' ? 'ok' : ''}>${inst.reloadMode === 'hot' ? t('Hot-reload', '可热重载') : t('Restart', '需重启')}<//>
-            ${inst.essential ? html`<${Badge} kind="info">${t('Essential', '核心')}<//>` : null}
             ${inst.pending && !inst.restartRequired ? html`<${Badge} kind="warn">${t('Pending reload', '待热重载')}<//>` : null}
-            ${inst.autoEnabled ? html`<${Badge}>${t('Auto-enabled', '默认启用')}<//>` : null}
+            ${missingCred ? html`<a href="#/models/credentials"><${Badge} kind="warn">${t('Credential missing', '缺少凭据')}: ${inst.tokenEnv}<//></a>` : null}
           </div>
 
           ${inst.description ? html`<p class="muted small clamp" style="margin:6px 0 8px">${inst.description}</p>` : null}
-
-          <${CapabilityPermissionBadges} provides=${inst.provides} requires=${inst.requires} permissions=${inst.permissions} />
-
-          <dl class="app-meta-list">
-            ${inst.traits?.account || inst.account ? html`
-              <div>
-                <dt>${t('Account', '平台账号')}</dt>
-                <dd class="mono">${inst.account
-                  ? `${inst.account.platform}:${inst.account.accountId}`
-                  : html`<span class="muted">${inst.traits.account.platform} · ${t('unbound / anonymous', '未绑定（匿名）')}</span>`}</dd>
-              </div>
-            ` : null}
-            ${inst.tokenEnv ? html`
-              <div>
-                <dt>${t('Credential', '凭据')}</dt>
-                <dd class="row wrap" style="gap:6px">
-                  <span class="mono">${inst.tokenEnv}</span>
-                  ${inst.tokenStatus?.set
-                    ? html`<${Badge} kind="ok">✓ ${inst.tokenStatus.source === 'environment' ? t('env', '环境') : t('file', '文件')}<//>`
-                    : html`<a href="#/models/credentials"><${Badge} kind="warn">${t('missing', '未设置')}<//></a>`}
-                </dd>
-              </div>
-            ` : null}
-            <div>
-              <dt>${t('Operations', '工具与权限')}</dt>
-              <dd>${permsSummary}</dd>
-            </div>
-            ${(() => {
-              const featureSchema = tpl?.manifest?.configSchema?.properties?.features;
-              const featureProps = featureSchema?.type === 'object' && featureSchema.properties ? featureSchema.properties : null;
-              const rawFeatures = inst.settings?.features;
-              if (!featureProps || !rawFeatures || typeof rawFeatures !== 'object' || Array.isArray(rawFeatures)) return null;
-              const entries = Object.entries(featureProps).filter(([, p]) => p?.type === 'boolean');
-              if (!entries.length) return null;
-              const groupMeta = localizedSchemaMeta(inst.appId, 'features', featureSchema, '');
-              return html`
-                <div>
-                  <dt>${groupMeta.title}</dt>
-                  <dd class="row wrap" style="gap:5px">
-                    ${entries.map(([fkey, fprop]) => {
-                      const fmeta = localizedSchemaMeta(inst.appId, fkey, fprop, 'features');
-                      const isOn = rawFeatures[fkey] !== false;
-                      return html`<${Badge} key=${fkey} kind=${isOn ? 'ok' : ''}>${fmeta.title}: ${isOn ? t('on', '开') : t('off', '关')}<//>`;
-                    })}
-                  </dd>
-                </div>
-              `;
-            })()}
-          </dl>
-
-          ${inst.error ? html`<p class="note error small" style="margin:8px 0">${inst.error}</p>` : null}
+          ${inst.error ? html`<p class="note error small" style="margin:6px 0">${inst.error}</p>` : null}
 
           <div class="row wrap app-card-foot">
             ${!inst.removedFromConfig ? html`
               <button type="button" class="ghost tiny" onClick=${() => setEditing({ instance: inst })}>
-                <${Icon} name="sliders" />${t('Edit settings', '配置')}
+                <${Icon} name="sliders" />${t('Configure', '配置')}
+              </button>
+            ` : null}
+            ${data.daemonRunning && inst.state === 'running' && inst.views?.length && !inst.removedFromConfig ? html`
+              <button type="button" class="primary tiny" onClick=${() => setViewingInstance(inst)}>
+                <${Icon} name="diary" />${inst.appId === 'local-chat' ? t('Open', '打开') : t('View', '查看内容')}
               </button>
             ` : null}
             ${inst.hasCatalog && !inst.removedFromConfig ? html`
               <button type="button" class="ghost tiny" onClick=${() => setPermInstance(inst)}>
-                <${Icon} name="shield" />${t('Tool permissions', '接口权限')}
+                <${Icon} name="shield" />${t('Permissions', '接口权限')}
               </button>
             ` : null}
-            ${data.daemonRunning && inst.state === 'running' && inst.views?.length && !inst.removedFromConfig ? html`
-              <button type="button" class="ghost tiny" onClick=${() => setViewingInstance(inst)}>
-                <${Icon} name="diary" />${t('View', '查看内容')}
-              </button>
-            ` : null}
-            ${canHotReloadCard ? html`
+            ${canHotReloadCard && inst.pending ? html`
               <button type="button" class="ghost tiny" disabled=${reloadingTarget !== null} onClick=${() => handleReload(inst.instanceId)}>
                 <${Icon} name="refresh" />${reloadingTarget === inst.instanceId ? t('Reloading…', '重载中…') : t('Hot-reload', '热重载')}
               </button>
             ` : null}
             ${inst.pending && inst.restartRequired ? html`
-              <a class="button ghost tiny" href="#/overview">${t('Restart to apply ↗', '重启生效 ↗')}</a>
+              <a class="button ghost tiny" href="#/overview">${t('Restart ↗', '重启生效 ↗')}</a>
             ` : null}
             <span class="spacer"></span>
-            ${inst.loadedAt ? html`<span class="muted small">${t('Loaded ', '加载于 ')}${time(inst.loadedAt, false)}</span>` : null}
             ${canDelete ? html`
               <button type="button" class="ghost tiny danger" onClick=${() => setDeleting(inst)} title=${t('Delete instance', '删除实例')}>
                 <${Icon} name="trash" />${t('Delete', '删除')}
@@ -2089,114 +2085,72 @@ export function AppsPage({ overview, live, refresh, subtab } = {}) {
       })}
     </div>` : html`<${EmptyState} icon=${html`<${Icon} name="apps" />`}
       title=${t('No app instances match', '没有匹配的应用实例')}
-      description=${t('Adjust the category or search filter, or add a new app instance from an installed template.', '请调整分类或搜索条件，或点击「添加实例」从可用模板创建新实例。')}
-      action=${html`<button class="primary" onClick=${() => { setCategory('all'); setSearch(''); }}>${t('Clear filters', '清除筛选')}</button>`} />`}
+      description=${t('Adjust the filter or switch to Add Apps to enable one.', '调整筛选条件，或切换到「添加应用」启用新应用。')}
+      action=${html`<button class="primary" onClick=${() => { setCategory('all'); setSearch(''); }}>${t('Clear filters', '清除筛选')}</button>`} />`) : null}
 
-    <${Card}
-      title=${t('Available App Templates', '可用应用模板')}
-      subtitle=${t('Every built-in and external app discovered statically from app.json (zero external code executed).', '所有通过静态 app.json 发现的内置与外部应用模板（管理网页永不执行外部代码）。')}
-      actions=${html`<span class="mono small muted">${data.appsDirectory}</span>`}>
-      <div class="apps-template-grid">
-        ${filteredTemplates.map(tpl => {
-          const instanceCount = instances.filter(inst => inst.appId === tpl.id && !inst.removedFromConfig).length;
-          return html`<div key=${tpl.id} class="app-template-card">
+    ${activeTab === 'catalog' ? html`<div class="stack">
+      ${filteredCatalog.length ? html`<div class="apps-template-grid">
+        ${filteredCatalog.map(item => {
+          if (item.kind === 'template') {
+            const tpl = item.tpl;
+            const instanceCount = instances.filter(inst => inst.appId === tpl.id && !inst.removedFromConfig).length;
+            return html`<div key=${tpl.id} class="app-template-card">
+              <div class="row between wrap">
+                <div class="row" style="gap:8px">
+                  <${Icon} name=${categoryIcon(tpl.category)} />
+                  <strong>${item.name}</strong>
+                </div>
+                <${Badge} kind=${instanceCount ? 'ok' : ''}>${instanceCount ? t(`${instanceCount} active`, `${instanceCount} 个实例`) : categoryLabel(tpl.category)}<//>
+              </div>
+              <p class="small muted clamp" style="margin:6px 0 10px">${item.description || t('No description provided.', '暂无说明。')}</p>
+              ${tpl.catalogError ? html`<p class="note error small" style="margin:0 0 8px">${tpl.catalogError}</p>` : null}
+              <div class="row between wrap" style="margin-top:auto">
+                <span class="mono small muted">${tpl.id}</span>
+                ${tpl.traits.multiInstance
+                  ? html`<button type="button" class="primary tiny" onClick=${() => setAddingAppId(tpl.id)}><${Icon} name="plus" />${t('Add instance', '添加实例')}</button>`
+                  : html`<button type="button" class="ghost tiny" onClick=${() => handleConfigureSingleton(tpl)}>${instanceCount ? t('Configure', '配置') : t('Enable', '启用')}</button>`}
+              </div>
+            </div>`;
+          }
+          const pkg = item.pkg;
+          return html`<div key=${pkg.id} class="app-template-card">
             <div class="row between wrap">
               <div class="row" style="gap:8px">
-                <${Icon} name=${categoryIcon(tpl.category)} />
-                <strong>${tpl.manifest.name ?? tpl.id}</strong>
-                <span class="mono small muted">${tpl.id}</span>
+                <${Icon} name=${categoryIcon(pkg.category)} />
+                <strong>${item.name}</strong>
               </div>
-              <div class="row wrap" style="gap:5px">
-                <${Badge} kind=${tpl.origin === 'builtin' ? 'info' : 'accent'}>${tpl.origin === 'builtin' ? t('Built-in', '内置') : t('External', '外部')}<//>
-                <${Badge}>${tpl.traits.multiInstance ? t('Multi-instance', '多实例') : t('Singleton', '单例')}<//>
-              </div>
+              <${Badge} kind="info">${pkgData?.bundledOffline ? t('Ready offline', '可一键安装') : categoryLabel(pkg.category)}<//>
             </div>
-            <p class="small muted clamp" style="margin:6px 0 10px">${tpl.manifest.description || t('No description provided.', '暂无说明。')}</p>
-            <${CapabilityPermissionBadges} compact provides=${tpl.provides ?? tpl.manifest?.provides} requires=${tpl.requires ?? tpl.manifest?.requires} permissions=${tpl.permissions ?? tpl.manifest?.permissions} />
-            ${tpl.catalogError ? html`<p class="note error small" style="margin:0 0 8px">${tpl.catalogError}</p>` : null}
+            <p class="small muted clamp" style="margin:6px 0 10px">${item.description || t('Official Qiuyue OS App package.', '秋月 OS 官方应用包。')}</p>
             <div class="row between wrap" style="margin-top:auto">
-              <span class="small muted">
-                ${tpl.hasCatalog ? t(`${tpl.catalogActionCount} catalog ops`, `${tpl.catalogActionCount} 个目录接口`) : t('Built-in tools', '内置工具')}
-                ${' · '}${tpl.traits.reload === 'hot' ? t('Hot-reload', '热重载') : t('Restart', '需重启')}
-                ${instanceCount ? ` · ${t(`${instanceCount} active`, `${instanceCount} 个实例`)}` : ''}
-              </span>
-              ${tpl.traits.multiInstance
-                ? html`<button type="button" class="ghost tiny" onClick=${() => setAddingAppId(tpl.id)}><${Icon} name="plus" />${t('Add instance', '添加实例')}</button>`
-                : html`<button type="button" class="ghost tiny" onClick=${() => handleConfigureSingleton(tpl)}>${instanceCount ? t('Configure', '配置') : t('Enable', '启用')}</button>`}
+              <span class="mono small muted">${pkg.id}</span>
+              ${pkgData?.bundledOffline
+                ? html`<button type="button" class="primary tiny" disabled=${Boolean(installingPkg)} onClick=${() => installSource(pkg.id)}>
+                    ${installingPkg === pkg.id ? t('Installing…', '安装中…') : t('Install', '一键安装')}
+                  </button>`
+                : html`<span class="mono small muted">npm run app:install -- ${pkg.id}</span>`}
             </div>
           </div>`;
         })}
-      </div>
-      <div class="row wrap small muted" style="margin-top:14px;padding-top:12px;border-top:1px solid var(--line)">
-        <span>${t('Apps directory:', '外部应用目录：')} <code>${data.appsDirectory}</code></span>
-        <span>· ${t('Data directory:', '实例数据目录：')} <code>${data.appsDataDirectory}</code></span>
-        <span>· ${t('Reload timeout:', '热重载超时：')} <code>${data.appReloadTimeoutMs} ms</code></span>
-        <a href="#/config" class="small">${t('Edit paths in Configuration ↗', '在运行配置中修改路径 ↗')}</a>
-      </div>
-    <//>
+      </div>` : html`<${EmptyState} icon=${html`<${Icon} name="apps" />`}
+        title=${t('No apps match', '没有匹配的应用')}
+        action=${html`<button class="ghost" onClick=${() => { setCategory('all'); setSearch(''); }}>${t('Clear filters', '清除筛选')}</button>`} />`}
 
-    ${(() => {
-      const pkgData = packages.data;
-      if (!pkgData) return null;
-      const installedIds = new Set((pkgData.installed ?? []).map(item => item.id));
-      const available = (pkgData.available ?? []).filter(item => !item.isolatedDependencies);
-      const installSource = async source => {
-        const target = source.trim();
-        if (!target) return;
-        setInstallingPkg(target);
-        try {
-          const res = await api('/api/apps/packages/install', { method: 'POST', body: { source: target } });
-          toast(t(`Installed "${res.installed.id}". You can now add an instance above.`, `已安装应用包「${res.installed.id}」，现在可在上方添加实例。`), 'ok');
-          setCustomPkgSource('');
-          await Promise.all([info.reload(), packages.reload(), refresh?.()]);
-        } catch (err) {
-          failed(err);
-        } finally {
-          setInstallingPkg('');
-        }
-      };
-      return html`<${Card}
-        title=${t('Official & External App Packages', '官方与外部应用包安装')}
-        subtitle=${pkgData.bundledOffline
-          ? t('Pre-built official packages are bundled offline — install with one click, or install external .tgz / local packages below.', '官方零依赖应用包已离线预置在客户端内，点击即可零网络一键安装；也可在下方安装外部 .tgz 或本地目录包。')
-          : t('Install first-party packages into apps/ or add external .tgz / local directory packages.', '一键将官方包安装到 apps/ 目录，或安装外部 .tgz / 本地目录应用包。')}>
-        ${available.length ? html`<div class="apps-template-grid">
-          ${available.map(pkg => {
-            const isInstalled = installedIds.has(pkg.id);
-            const zhMeta = APP_ZH_META[pkg.id];
-            const displayName = t(pkg.name || pkg.id, zhMeta?.[0] ?? pkg.name ?? pkg.id);
-            const desc = t(pkg.description || '', zhMeta?.[1] ?? pkg.description ?? '');
-            return html`<div key=${pkg.id} class="app-template-card">
-              <div class="row between wrap">
-                <div class="row" style="gap:8px">
-                  <${Icon} name=${categoryIcon(pkg.category)} />
-                  <strong>${displayName}</strong>
-                  <span class="mono small muted">${pkg.id}</span>
-                </div>
-                <${Badge} kind=${isInstalled ? 'ok' : 'info'}>${isInstalled ? t('Installed', '已安装') : t('Ready offline', '可一键安装')}<//>
-              </div>
-              <p class="small muted clamp" style="margin:6px 0 10px">${desc || t('Official Qiuyue OS App package.', '秋月 OS 官方应用包。')}</p>
-              <div class="row between wrap" style="margin-top:auto">
-                <span class="small muted">${categoryLabel(pkg.category)}${pkg.version ? ` · v${pkg.version}` : ''}</span>
-                ${isInstalled
-                  ? html`<button type="button" class="ghost tiny" onClick=${() => setAddingAppId(pkg.id)}><${Icon} name="plus" />${t('Add instance', '添加实例')}</button>`
-                  : pkgData.bundledOffline
-                    ? html`<button type="button" class="primary tiny" disabled=${Boolean(installingPkg)} onClick=${() => installSource(pkg.id)}>
-                        ${installingPkg === pkg.id ? t('Installing…', '安装中…') : t('Install', '一键安装')}
-                      </button>`
-                    : html`<span class="mono small muted">npm run app:install -- ${pkg.id}</span>`}
-              </div>
-            </div>`;
-          })}
-        </div>` : null}
-        <form class="row wrap" style="gap:8px;margin-top:14px;padding-top:12px;border-top:1px solid var(--line)" onSubmit=${e => { e.preventDefault(); void installSource(customPkgSource); }}>
-          <input type="text" style="flex:1;min-width:240px" value=${customPkgSource} onInput=${e => setCustomPkgSource(e.currentTarget.value)} placeholder=${t('External package path, .tgz archive, or git URL…', '输入外部应用包本地目录、.tgz 压缩包路径或 Git 地址…')} />
+      <details class="card">
+        <summary class="small muted" style="cursor:pointer">${t('Install external package & app paths', '安装外部应用包与目录路径')}</summary>
+        <form class="row wrap" style="gap:8px;margin-top:12px" onSubmit=${e => { e.preventDefault(); void installSource(customPkgSource); }}>
+          <input type="text" style="flex:1;min-width:240px" value=${customPkgSource} onInput=${e => setCustomPkgSource(e.currentTarget.value)} placeholder=${t('Local path, .tgz archive, or git URL…', '本地目录、.tgz 压缩包路径或 Git 地址…')} />
           <button type="submit" class="ghost" disabled=${Boolean(installingPkg) || !customPkgSource.trim()}>
-            ${installingPkg && installingPkg === customPkgSource.trim() ? t('Installing…', '安装中…') : t('Install external package', '安装外部应用包')}
+            ${installingPkg && installingPkg === customPkgSource.trim() ? t('Installing…', '安装中…') : t('Install', '安装')}
           </button>
         </form>
-      <//>`;
-    })()}
+        <div class="row wrap small muted" style="margin-top:10px">
+          <span>${t('Apps:', '应用目录：')} <code>${data.appsDirectory}</code></span>
+          <span>· ${t('Data:', '数据目录：')} <code>${data.appsDataDirectory}</code></span>
+          <a href="#/config" class="small">${t('Edit paths ↗', '修改路径 ↗')}</a>
+        </div>
+      </details>
+    </div>` : null}
 
     ${data.inspected ? html`<${ContextNote} context=${data.inspected} />` : null}
 

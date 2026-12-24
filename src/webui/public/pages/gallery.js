@@ -35,7 +35,7 @@ function DrawingDetails({ id, onClose, onChange, onSelect, canEdit }) {
   return html`<${Modal} wide class="gallery-modal" title=${item ? name(item) : t('Work details', '作品详情')} onClose=${() => { if (!busy) onClose(); }} footer=${item && !item.deletedAt ? html`<button class="danger" disabled=${busy || !canEdit} onClick=${() => setDeleting(true)}>${t('Delete', '删除作品')}</button><span class="spacer"></span><button disabled=${busy || !canEdit} type="submit" form="gallery-edit">${busy ? t('Saving…', '处理中…') : t('Save changes', '保存修改')}</button>` : null}>
     ${error ? html`<div class="note error" role="alert">${error.message} <button class="ghost" disabled=${busy} onClick=${load}>${t('Reload details', '重新载入')}</button></div>` : null}
     ${!item ? html`<p class="muted">${t('Loading…', '正在载入…')}</p>` : html`
-      ${deleting ? html`<div class="note warn"><p>${t('Delete the original, thumbnail and search index permanently? Past usage records will remain marked as deleted. Archive the work instead if you want to keep it.', '永久删除原图、缩略图和搜索索引？历史使用记录仍会标明作品已删除。如需保留图片，可以改用归档。')}</p><div class="row"><button class="danger" disabled=${busy} onClick=${remove}>${t('Confirm deletion', '确认删除')}</button><button class="ghost" disabled=${busy} onClick=${() => setDeleting(false)}>${t('Cancel', '取消')}</button></div></div>` : null}
+      ${deleting ? html`<div class="note warn"><p>${t('Permanently deletes this artwork. Archive it instead to keep a copy.', '将永久删除原图且无法恢复；若想保留请改用「归档」。')}</p><div class="row"><button class="danger" disabled=${busy} onClick=${remove}>${t('Confirm deletion', '确认删除')}</button><button class="ghost" disabled=${busy} onClick=${() => setDeleting(false)}>${t('Cancel', '取消')}</button></div></div>` : null}
       <div class="gallery-detail">
         <div class="gallery-preview">
           ${item.available ? html`<img src=${imageUrl(id)} alt=${item.description || name(item)} /><a class="button ghost" href=${imageUrl(id, '?download=true')} download>${t('Download original', '下载原图')}</a>` : html`<div class="empty-state">${item.deletedAt ? t('This work has been deleted.', '作品已删除') : t('The original file is missing.', '原图文件缺失')}</div>`}
@@ -89,32 +89,31 @@ export function GalleryPage({ overview }) {
   const search = event => { event.preventDefault(); setOffset(0); setFilter({ ...form }); };
   const stats = state.data?.stats;
   return html`
-    <${PageHeader} title=${t('Gallery', '作品画廊')} eyebrow="HER OWN WORKS" description=${t('Images she created, kept with their context and notes for another day.', '她亲手创作的画面，连同当时的来源与备注一起留存。')}><button class="ghost" disabled=${state.loading} onClick=${refresh}>${t('Refresh', '刷新')}</button><//>
-    ${stats ? html`<div class="stats compact-stats">
-      <${StatTile} label=${t('Curated works', '作品总数')} value=${stats.total} sub=${t(`${stats.archived} archived`, `已归档 ${stats.archived} 件`)} />
-      <${StatTile} label=${t('Storage used', '占用空间')} value=${size(stats.bytes)} sub=${t('Originals & thumbnails', '原图与缩略图')} />
-      <${StatTile} label=${t('Needs description', '待补描述')} kind=${stats.needsDescription ? 'warn' : ''} value=${stats.needsDescription} sub=${t('Improves semantic search', '补充描述有助于语义检索')} />
-      <${StatTile} label=${t('Missing originals', '缺失原图')} kind=${stats.missing ? 'bad' : 'ok'} value=${stats.missing} sub=${stats.missing ? t('Check drawing directory', '请核对画图保存目录') : t('All files intact', '原图文件完好')} />
+    <${PageHeader} title=${t('Gallery', '作品画廊')} eyebrow="OWN WORKS" description=${t('Images they created, kept with their context and notes.', 'TA 亲手创作的画面，连同当时的来源与备注一起留存。')}><button class="ghost" disabled=${state.loading} onClick=${refresh}>${t('Refresh', '刷新')}</button><//>
+    ${stats && (stats.missing > 0 || stats.needsDescription > 0) ? html`<div class="note warn small row wrap" style="gap:12px">
+      ${stats.missing > 0 ? html`<span>${t(`${stats.missing} missing original file(s)`, `${stats.missing} 件作品缺失原图`)}</span>` : null}
+      ${stats.needsDescription > 0 ? html`<span>${t(`${stats.needsDescription} work(s) missing descriptions`, `${stats.needsDescription} 件作品待补描述`)}</span>` : null}
     </div>` : null}
     <form class="gallery-filters" onSubmit=${search}>
       <div class="row wrap"><input class="gallery-search" type="search" aria-label=${t('Search works', '搜索作品')} placeholder=${t('Search subjects, titles, prompts…', '搜索主体、作品名、提示词…')} value=${form.query} onInput=${event => set('query', event.currentTarget.value)} />
         <select aria-label=${t('Collection', '作品范围')} value=${form.view} onChange=${event => { const next = { ...form, view: event.currentTarget.value }; setForm(next); setFilter(next); setOffset(0); }}><option value="active">${t('Current works', '未归档')}</option><option value="favorite">${t('Favorites', '收藏')}</option><option value="archived">${t('Archived', '已归档')}</option><option value="undescribed">${t('Without description', '待描述')}</option><option value="all">${t('All works', '全部作品')}</option></select>
         <button type="submit">${t('Search', '搜索')}</button>
+        ${stats ? html`<span class="muted small" style="margin-left:auto">${stats.total} ${t('works', '件')} · ${size(stats.bytes)}</span>` : null}
       </div>
       <details><summary>${t('Filter by date, tag or origin', '按日期、标签或来源筛选')}</summary><div class="gallery-filter-grid">
         <label>${t('Tag', '标签')}<input value=${form.tag} onInput=${event => set('tag', event.currentTarget.value)} /></label>
-        <label>${t('Person reference', '相关人物标识')}<input placeholder="qq:user:123" value=${form.person} onInput=${event => set('person', event.currentTarget.value)} /></label>
-        <label>${t('Conversation', '来源聊天')}<input placeholder="qq:900:group:123" value=${form.conversation} onInput=${event => set('conversation', event.currentTarget.value)} /></label>
+        <label>${t('Person', '人物')}<input placeholder=${t('Person ID', '人物账号')} value=${form.person} onInput=${event => set('person', event.currentTarget.value)} /></label>
+        <label>${t('Conversation', '来源会话')}<input placeholder=${t('Conversation ID', '会话 ID')} value=${form.conversation} onInput=${event => set('conversation', event.currentTarget.value)} /></label>
         <label>${t('From', '开始日期')}<input type="date" value=${form.from} onInput=${event => set('from', event.currentTarget.value)} /></label>
         <label>${t('Through', '结束日期')}<input type="date" value=${form.to} onInput=${event => set('to', event.currentTarget.value)} /></label>
       </div></details>
     </form>
     ${!state.data ? html`<${Loading} state=${state} />` : html`
-      <div class="row between gallery-result-count"><span class="muted small">${state.data.total} ${t('results', '件作品')}${state.loading ? t(' · Loading…', ' · 载入中…') : ''}</span><span class="muted small">${t('Newest first; search results by relevance', '默认按时间排列，搜索按相关程度排列')}</span></div>
+      <div class="row between gallery-result-count"><span class="muted small">${state.data.total} ${t('results', '件作品')}${state.loading ? t(' · Loading…', ' · 载入中…') : ''}</span></div>
       ${state.data.items.length ? html`<div class="gallery-grid">${state.data.items.map(item => html`<button key=${item.id} class="gallery-card" onClick=${() => setSelected(item.id)}>
         <div class="gallery-card-image">${item.available ? html`<img loading="lazy" src=${imageUrl(item.id, '?thumbnail=true')} alt=${item.description || name(item)} />` : html`<span>${t('Original missing', '原图缺失')}</span>`}${item.favorite ? html`<span class="gallery-star" aria-label=${t('Favorite', '已收藏')}>★</span>` : null}</div>
         <div class="gallery-card-copy"><div class="row between"><strong>${name(item)}</strong>${item.archived ? html`<${Badge}>${t('Archived', '归档')}<//>` : null}</div><p>${item.description || item.prompt || t('Creation details unknown', '创作信息未知')}</p><div class="gallery-tags">${item.tags.slice(0, 4).map(tag => html`<span>${tag}</span>`)}</div><div class="muted small">${date(item.createdAt)}${item.needsDescription ? t(' · No description yet', ' · 待描述') : ''}</div></div>
-      </button>`)}</div>` : html`<div class="card"><${EmptyState} icon=${html`<${Icon} name="gallery" />`} title=${stats?.total ? t('No matching works', '没有找到匹配的作品') : t('A place for her creations', '留一处地方，放她的作品')} description=${stats?.total ? t('Try another subject or widen the filters.', '换个关键词，或扩大筛选范围。') : t('Finished images appear here automatically.', '生成完成的图片会自动收进来。')} /></div>`}
+      </button>`)}</div>` : html`<div class="card"><${EmptyState} icon=${html`<${Icon} name="gallery" />`} title=${stats?.total ? t('No matching works', '没有找到匹配的作品') : t('A place for creations', '留一处地方，放 TA 的作品')} description=${stats?.total ? t('Try another subject or widen the filters.', '换个关键词，或扩大筛选范围。') : t('Finished images appear here automatically.', '生成完成的图片会自动收进来。')} /></div>`}
       <div class="row between gallery-pagination"><button class="ghost" disabled=${offset === 0 || state.loading} onClick=${() => setOffset(value => Math.max(0, value - 24))}>${t('Previous', '上一页')}</button><span class="muted small">${Math.floor(offset / 24) + 1} / ${Math.max(1, Math.ceil(state.data.total / 24))}</span><button class="ghost" disabled=${state.data.nextOffset === null || state.loading} onClick=${() => setOffset(state.data.nextOffset)}>${t('Next', '下一页')}</button></div>
     `}
     ${selected ? html`<${DrawingDetails} key=${selected} id=${selected} onClose=${() => setSelected(undefined)} onChange=${refresh} onSelect=${setSelected} canEdit=${overview.daemon.running} />` : null}

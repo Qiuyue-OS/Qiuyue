@@ -43,7 +43,7 @@ function TokenCostChart({ series, currency, hasCost }) {
     title=${showCost ? t('Estimated cost trend', '估算费用趋势') : t('Token volume trend', 'Token 用量趋势')}
     subtitle=${active
       ? html`<span class="mono">${active.bucket} · ${number(active.calls)} ${t('calls', '次')} · ${t('in', '入')} ${compactNumber(active.input)} · ${t('cache', '缓存')} ${compactNumber(active.cacheRead)} · ${t('out', '出')} ${compactNumber(active.output)}${active.estimatedCost != null ? ` · ${money(active.estimatedCost, currency)}` : ''}</span>`
-      : t('Hover a bar to inspect bucket details.', '悬停柱状条可查看该时段明细。')}
+      : undefined}
     actions=${html`<div class="segmented">
       <button type="button" class=${!showCost ? 'active' : ''} onClick=${() => setMode('tokens')}>${t('Tokens', 'Tokens')}</button>
       <button type="button" class=${showCost ? 'active' : ''} disabled=${!hasCost} title=${hasCost ? '' : t('Configure pricing rates to chart cost', '设置模型计费单价后可按费用绘图')} onClick=${() => setMode('cost')}>${t('Cost', '费用')}</button>
@@ -288,7 +288,7 @@ function PricingEditor({ pricingState, observedModels, onSaved }) {
     try {
       const saved = await api('/api/pricing', { method: 'PUT', body: draft });
       pricingState.set(saved);
-      toast(t('Pricing rates saved to data/webui/pricing.json.', '计费单价已保存到 data/webui/pricing.json。'), 'ok');
+      toast(t('Pricing rates saved.', '计费单价已保存。'), 'ok');
       onSaved?.();
     } catch (error) { failed(error); }
     finally { setBusy(''); }
@@ -298,7 +298,7 @@ function PricingEditor({ pricingState, observedModels, onSaved }) {
 
   return html`<div class="stack">
     <${Card} title=${t('Per-1M token pricing rates', '模型计费单价（每百万 tokens）')}
-      subtitle=${t('Look up provider rates first, then OpenRouter by model ID. Review and save locally for cost estimates.', '优先获取供应商报价，缺失时按模型名匹配 OpenRouter 参考价。核对后保存到本地，仅用于费用估算。')}
+      subtitle=${t('Local rates used for cost estimates.', '本地单价配置，仅用于费用估算。')}
       actions=${html`
         <select aria-label=${t('Currency', '币种')} disabled=${!!busy} value=${draft.currency} onChange=${changeCurrency}>
           ${['USD', 'CNY', 'EUR', 'GBP'].map(c => html`<option key=${c} value=${c}>${c}</option>`)}
@@ -374,7 +374,7 @@ export function AnalyticsPage() {
 
   return html`
     <${PageHeader} title=${t('Cost & cache analytics', '用量与缓存分析')} eyebrow="OBSERVABILITY & COST"
-      description=${t('Track token spend, prompt cache-hit stability, purpose breakdown, and heaviest thoughts across 24h, 7d, and 30d windows.', '追踪 24 小时、7 天与 30 天内的 token 消耗、提示词缓存命中率波动、按用途分布与最耗资源调用。')}>
+      description=${t('Token spend, estimated cost, and cache hit rate.', '查看 Token 消耗、估算费用与缓存命中率。')}>
       <div class="segmented" role="group" aria-label=${t('Time window', '时间范围')}>
         ${[['24h', t('24 hours', '24 小时')], ['7d', t('7 days', '7 天')], ['30d', t('30 days', '30 天')]].map(([id, label]) => html`
           <button type="button" class=${win === id ? 'active' : ''} onClick=${() => setWin(id)}>${label}</button>`)}
@@ -397,9 +397,9 @@ export function AnalyticsPage() {
             ? t('Prompt cache-hit rate dropped noticeably in the second half of this window.', '提示词缓存命中率在本周期后半段明显下滑。')
             : t('Prompt cache-hit rate is unusually low (< 25%).', '提示词缓存命中率偏低（低于 25%）。')}</strong>
           <div class="small muted">${data.cacheHealth.baselineRate != null && data.cacheHealth.recentRate != null
-            ? t(`Baseline ${percent(data.cacheHealth.baselineRate)} → Recent ${percent(data.cacheHealth.recentRate)} (${(data.cacheHealth.delta * 100).toFixed(1)} pp). Check whether system prompt edits, plugin reloads, or gateway cache retention settings reset the prefix.`,
-              `前期基准 ${percent(data.cacheHealth.baselineRate)} → 近期 ${percent(data.cacheHealth.recentRate)}（${(data.cacheHealth.delta * 100).toFixed(1)} 个百分点）。请检查提示词/插件变更或网关缓存策略是否导致前缀失效。`)
-            : t('Check model cacheRetention and gateway prompt-caching support.', '请检查模型的 cacheRetention 策略及网关缓存支持。')}</div>
+            ? t(`Cache hit dropped from ${percent(data.cacheHealth.baselineRate)} to ${percent(data.cacheHealth.recentRate)}. Check gateway caching if this persists.`,
+              `缓存命中率从 ${percent(data.cacheHealth.baselineRate)} 降至 ${percent(data.cacheHealth.recentRate)}（提示词或应用变动后属正常波动，若持续偏低请检查网关缓存设置）。`)
+            : t('Check prompt caching settings on your model gateway.', '请检查模型网关的提示词缓存设置。')}</div>
         </div>
       </div>` : null}
 

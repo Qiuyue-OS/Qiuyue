@@ -38,10 +38,8 @@ function PersonaFile({ identityName }) {
       ${result ? html`<${ContextNote} context=${result.context} />` : null}
     </div>
     <aside class="stack">
-      <${Card} title=${t('Core persona boundary', '核心人格边界')}>
-        <p class="muted small">${t('You set their identity, background, and core values. Habits, practices, and impressions develop autonomously through experience without overriding this file (ADR-0003, ADR-0012).', 'TA 的身份、背景和核心价值观由运营者设定。TA 从经历中自主形成习惯、惯例和印象，不会覆盖此文件（ADR-0003 / ADR-0012）。')}</p>
-        <h3>${t('After saving', '修改如何生效')}</h3>
-        <p class="muted small">${t('Restart to apply. The working context starts afresh; memories, development, and continuing state are kept.', '重启后生效，工作上下文会重新开始；记忆、发展和持续状态均完整保留。')}</p>
+      <${Card} title=${t('Core persona', '核心人格')}>
+        <p class="muted small" style="margin:0">${t('Defines their core identity. Habits and impressions evolve separately without overwriting this file.', '这里设定 TA 的底色与性格；日常养成的习惯和印象单独存放，不会改写此文件。')}</p>
       <//>
       <${History} kind="persona" current=${value} onLoad=${setText} saved=${file.data.hash} />
     </aside>
@@ -74,14 +72,11 @@ function Development() {
   const close = () => setDialog(null);
   const done = () => { setDialog(null); list.reload(); };
   return html`<div class="stack">
-    <div class="note row between wrap">
-      <span>${t('Active habits, practices, and impressions formed through experience. For Diary Timeline, People Profiles, and Historical versions, open Memories & People.', 'TA 从经历中自主形成的当前习惯、惯例与印象。如需查看日记时间轴、人物图鉴或历史版本，可前往「记忆与人物」。')}</span>
-      <a class="button ghost tiny" href="#/memories/people">${t('Open People & Memories ↗', '打开记忆与人物 ↗')}</a>
-    </div>
     <div class="row wrap filters">
       <${Tabs} value=${kind} onChange=${setKind} tabs=${[['', t('All', '全部'), entries.length], ...['habit', 'practice', 'impression'].map(item => [item, memoryKindLabel(item), entries.filter(entry => entry.kind === item).length])]} />
       <input type="search" placeholder=${t('Search', '搜索')} value=${query} onInput=${event => setQuery(event.currentTarget.value)} />
       <button class="ghost" onClick=${list.reload}>${t('Refresh', '刷新')}</button>
+      <a class="link small" style="margin-left:auto" href="#/memories/people">${t('People & memories ↗', '查看记忆与人物 ↗')}</a>
     </div>
     ${shown.length ? html`<div class="dev-list">${shown.map(entry => html`<article class="dev" key=${entry.id}>
       <header><${Badge} kind=${memoryKindTone(entry.kind)}>${memoryKindLabel(entry.kind)}<//> <strong>${entry.title}</strong> <span class="scope-tag">${scopeLabel(entry)}</span></header>

@@ -3,12 +3,12 @@ import { api, Badge, getLang, html, Loading, Modal, Tabs, Toggle, t, useAsync, u
 function Notes({ card, identityName }) {
   return html`
     ${card.name !== identityName && html`<p class="note">${t(
-      `Suggested identity.name is “${card.name}”. Loading this draft leaves “${identityName}” unchanged. Edit the name separately in Configuration.`,
-      `建议将 identity.name 设为「${card.name}」。载入草稿不会更改当前名称「${identityName}」，可在配置中单独修改。`
+      `Loading does not rename automatically. To rename to “${card.name}”, edit Display name in Configuration.`,
+      `载入不会自动改名，如需改名为「${card.name}」请到「运行配置」修改。`
     )}</p>`}
-    <div class="note"><strong>${t('Creator notes · operator only', '作者备注 · 仅运营者可见')}</strong>
-      <div class="pack-notes">${card.creatorNotes || t('None supplied', '无备注')}</div>
-    </div>`;
+    ${card.creatorNotes ? html`<div class="note"><strong>${t('Creator notes', '作者备注')}</strong>
+      <div class="pack-notes">${card.creatorNotes}</div>
+    </div>` : null}`;
 }
 
 function DraftFooter({ dirty, load, text, close }) {
@@ -45,6 +45,7 @@ function Starters({ close, load, dirty, identityName }) {
 }
 
 function Notices({ card }) {
+  if (!card.warnings?.length) return null;
   const warnings = {
     'stripped': t('Removed potentially unsafe content', '已移除潜在的不安全内容') + ' · ' + card.strippedFields.join(', '),
     'first_mes': t('Opening message omitted.', '已略去开场白。'),
@@ -55,9 +56,8 @@ function Notices({ card }) {
     'character_book': t('World notes use enabled text only. Triggers and rules are ignored.', '世界观补充只包含已启用的静态文本，忽略触发条件和规则。'),
     'lorebook_limit': t('Some world notes exceed the limit and were omitted.', '已略去超出限制的世界观补充。'),
   };
-  return html`<div class="note warn"><strong>${t('Security and adaptation', '安全与适配提示')}</strong>
-    <p>${t('Review all text for unwanted instructions before saving.', '保存前请逐段检查是否含有不需要的指令。')}</p>
-    ${card.warnings.length > 0 && html`<ul>${card.warnings.map(code => html`<li key=${code}>${warnings[code]}</li>`)}</ul>`}
+  return html`<div class="note warn"><strong>${t('Adaptation notes', '适配提示')}</strong>
+    <ul>${card.warnings.map(code => html`<li key=${code}>${warnings[code]}</li>`)}</ul>
   </div>`;
 }
 

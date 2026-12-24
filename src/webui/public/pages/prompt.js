@@ -13,11 +13,9 @@ function FinalPrompt({ template }) {
   const preview = useAsync(() => api('/api/prompt/preview', { method: 'POST', body: { template } }), [template]);
   if (!preview.data) return html`<${Loading} state=${preview} />`;
   return html`<${Card} title=${t('Final assembled system prompt', '最终拼装的系统提示词')} actions=${html`<span class="muted small mono">${t(`${preview.data.chars} chars`, `${preview.data.chars} 字`)}</span><button class="ghost tiny" onClick=${preview.reload}>${t('Refresh', '刷新')}</button>`}>
-    <p class="muted small">${preview.data.pluginSource === 'running'
-      ? t('App guidance and deferred tools come from the running daemon. Saved changes take effect after reload or restart.', '应用提示词与按需加载的工具来自正在运行的常驻进程。已保存的修改需重载或重启后生效。')
-      : preview.data.pluginSource === 'builtin'
-        ? t('Offline preview uses saved settings and static catalogs. External App guidance and dynamic tools may be missing.', '离线预览使用已保存的配置与静态目录，可能缺少外部应用的活动提示词与动态工具。')
-        : t('Activity guidance is unavailable until the configuration can be loaded or the daemon is running.', '配置可加载或常驻进程运行后，才能预览活动提示词。')}</p>
+    ${preview.data.pluginSource !== 'running' ? html`<p class="muted small">${preview.data.pluginSource === 'builtin'
+      ? t('Offline preview; external app prompts may be omitted.', '离线预览，不包含外部应用的动态提示词。')
+      : t('Start the daemon or load config to preview app prompts.', '加载配置或启动服务后可预览应用提示词。')}</p>` : null}
     <${TokenBreakdown} data=${preview.data} prompt />
     <details class="context-items"><summary>${t('Full assembled text', '完整提示词')}</summary><pre class="preview">${preview.data.text}</pre></details>
   <//>`;
@@ -76,8 +74,6 @@ export function PromptWorkspace({ live, overview, active = true }) {
       <aside class="stack">
         <${Card} title=${t('Template checks', '模板校验')}>
           <ul class="needs">${checks.map(([ok, label]) => html`<li class=${ok === null ? '' : ok ? 'ok' : 'bad'}>${ok === null ? '·' : ok ? '✓' : '✗'} ${label}</li>`)}</ul>
-          <h3>${t('After saving', '修改如何生效')}</h3>
-          <p class="muted small">${t('Saved as a separate override file. Restarting begins a fresh working context; memories are kept.', '保存为独立覆盖文件。重启后工作上下文重新开始，记忆保留。')}</p>
         <//>
         <${History} kind="prompt" current=${value} onLoad=${text => { setText(text); setView('edit'); }} saved=${data.hash} />
       </aside>

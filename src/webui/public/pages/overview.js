@@ -44,7 +44,7 @@ function ServiceControls({ overview, refresh }) {
     catch (error) { failed(error); }
     finally { if (action === 'start') setStarting(false); }
   };
-  if (!overview.service) return html`<span class="muted small">${t('Set webui.service or run with --managed to control the daemon here.', '设置 webui.service 或使用 --managed 启动后可在此启停常驻进程。')}</span>`;
+  if (!overview.service) return html`<${Badge} title=${t('Set webui.service or run with --managed to control the daemon here.', '设置 webui.service 或使用 --managed 启动后可在此启停常驻进程。')}>${t('External daemon', '只读托管')}<//>`;
   return html`
     ${overview.daemon.running
       ? html`<button disabled=${waiting} onClick=${() => setConfirm('restart')}>${t('Restart…', '重启…')}</button><button class="ghost" disabled=${waiting} onClick=${() => setConfirm('stop')}>${t('Stop…', '停止…')}</button>`
@@ -52,7 +52,7 @@ function ServiceControls({ overview, refresh }) {
     ${waiting && job.state === 'waiting' ? html`<button class="ghost" onClick=${() => api('/api/service/job', { method: 'DELETE' }).then(refresh, failed)}>${t('Cancel waiting', '取消等待')}</button>` : null}
     ${confirm ? html`<${Modal} title=${confirm === 'restart' ? t('Restart the daemon', '重启常驻进程') : t('Stop the daemon', '停止常驻进程')} onClose=${() => setConfirm(null)}
       footer=${html`<button class="ghost danger" onClick=${() => act(confirm, false)}>${t('Now, cutting work short', '立即执行（中断当前工作）')}</button><button class="primary" onClick=${() => act(confirm, true)}>${t('When idle', '等空闲后执行')}</button>`}>
-      <p>${t('Stopping throws away the thought under way and a memory review in progress. Waiting holds the restart until both are done, for up to 15 minutes, and gives up rather than cut them short.', '停止会丢弃正在进行的思考和记忆整理。选择等待会在两者都结束后再执行，最多等 15 分钟；超时则放弃，不会强行中断。')}</p>
+      <p>${t('“When idle” waits for current thinking and memory review to finish.', '选择「等空闲后」会在当前思考和记忆整理完成后执行，避免中途打断。')}</p>
       ${overview.busy.length ? html`<p class="note warn">${t('Right now: ', '当前：')}${overview.busy.map(reasonLabel).join('、')}</p>` : html`<p class="note ok">${t('Idle right now.', '当前空闲。')}</p>`}
       ${confirm === 'restart' ? html`<${ContextNote} context=${overview.context} />` : null}
     <//>` : null}`;
@@ -84,7 +84,6 @@ function StoredRecentEvents({ onExpand }) {
   if (!state.data && state.loading) return html`<${Loading} state=${state} />`;
   const items = state.data?.items ?? [];
   return html`<${Card} title=${html`<span class="feed-heading"><${Icon} name="pulse" />${items.length ? t('Recent recorded events', '近期已保存事件') : t('Recent moments', '最近发生')}</span>`}
-    subtitle=${items.length ? t('Read directly from life.sqlite so you can inspect recent context and save replay cases even offline.', '直接只读自 life.sqlite，离线时也可回顾并收藏为回放用例。') : undefined}
     actions=${items.length
       ? html`<a class="button ghost tiny" href="#/workbench/replay">${t('Replay drafts ↗', '回放样本集 ↗')}</a>`
       : onExpand ? html`<button class="feed-all" onClick=${onExpand}>${t('View all', '查看全部')} <span>↗</span></button>` : null}>
@@ -188,10 +187,7 @@ function OnboardingCard({ overview, refresh, onOpenLocalChat, onDismiss }) {
   const doneCount = [filesOk, modelOk, chatOk, daemonOk].filter(Boolean).length;
   return html`<${Card}
     class="onboarding-card"
-    title=${html`<span class="feed-heading"><${Icon} name="spark" />${t('First-run setup', '首次使用引导')}</span>`}
-    subtitle=${onboarding.ready
-      ? t('Everything is running. Open Local Chat to try a two-room conversation right away.', '基础环境已就绪，点击「打开本地对话」即可立刻体验双房间聊天。')
-      : t('Complete these steps to start chatting locally — no Discord, Telegram, or QQ account needed.', '按以下步骤即可在本地开始对话，无需先申请 Discord、Telegram 或 QQ 账号。')}
+    title=${html`<span class="feed-heading"><${Icon} name="spark" />${t('First-run setup', '快速上手')}</span>`}
     actions=${html`
       <${Badge} kind=${onboarding.ready ? 'ok' : 'info'}>${doneCount} / 4<//>
       <button type="button" class="ghost tiny" onClick=${onDismiss}>${t('Hide', '收起')}</button>
@@ -201,14 +197,8 @@ function OnboardingCard({ overview, refresh, onOpenLocalChat, onDismiss }) {
       <li class=${`onboarding-step ${filesOk ? 'is-done' : ''}`}>
         <span class="onboarding-step-num">${filesOk ? '✓' : '1'}</span>
         <div class="onboarding-step-body">
-          <strong>${t('Starter files', '初始配置与人设')}</strong>
-          <div class="small muted">
-            ${filesOk
-              ? t('config.json, persona.md, and credentials.json are in place.', 'config.json、人设文件与凭据文件已就绪。')
-              : !onboarding.configExists
-                ? t('Create starter config.json, persona.md, 0600 credentials.json, and local-chat.', '生成初始 config.json、persona.md、0600 权限凭据文件并安装本地对话。')
-                : t('config.json exists but could not be loaded cleanly.', 'config.json 已存在，但当前无法正常加载。')}
-          </div>
+          <strong>${t('Initialize config & persona', '初始化配置与人设')}</strong>
+          ${!filesOk && onboarding.configExists ? html`<div class="small muted">${t('config.json could not be loaded.', 'config.json 无法正常加载。')}</div>` : null}
           ${!onboarding.configExists ? html`<div class="onboarding-cmd"><code>${initCmd}</code><button type="button" class="ghost tiny" onClick=${() => copyCommand(initCmd)}><${Icon} name="copy" />${t('Copy', '复制')}</button></div>` : null}
         </div>
         <div class="onboarding-step-actions">
@@ -221,16 +211,8 @@ function OnboardingCard({ overview, refresh, onOpenLocalChat, onDismiss }) {
       <li class=${`onboarding-step ${modelOk ? 'is-done' : ''}`}>
         <span class="onboarding-step-num">${modelOk ? '✓' : '2'}</span>
         <div class="onboarding-step-body">
-          <strong>${t('Model & API key', '模型与密钥')}</strong>
-          <div class="small muted">
-            ${modelOk
-              ? t('Model and credentials are configured.', '模型与 API 密钥均已配置完成。')
-              : !onboarding.modelConfigured
-                ? t('Choose a vision-capable model ID (still using the example placeholder).', '请选择一个支持图片的模型 ID（当前仍是示例占位符）。')
-                : !onboarding.modelKeySet
-                  ? t(`Add ${onboarding.modelKeyEnv} in Models & keys (stored with 0600 permissions).`, `请在「模型与凭据」中填入 ${onboarding.modelKeyEnv}（以 0600 权限本地保存）。`)
-                  : onboarding.modelProblem || t('Review model configuration before starting.', '启动前请检查模型配置。')}
-          </div>
+          <strong>${t('Pick a vision model & API key', '选择视觉模型并填密钥')}</strong>
+          ${!modelOk && onboarding.modelConfigured && !onboarding.modelKeySet ? html`<div class="small muted">${t(`Missing ${onboarding.modelKeyEnv}`, `缺少 ${onboarding.modelKeyEnv}`)}</div>` : !modelOk && onboarding.modelProblem ? html`<div class="small muted">${onboarding.modelProblem}</div>` : null}
         </div>
         <div class="onboarding-step-actions">
           ${modelOk ? html`<${Badge} kind="ok">${t('Done', '已完成')}<//>` : html`<a class=${`button tiny ${filesOk ? 'primary' : 'ghost'}`} href="#/models">${t('Configure model', '去配置模型')}</a>`}
@@ -239,18 +221,8 @@ function OnboardingCard({ overview, refresh, onOpenLocalChat, onDismiss }) {
       <li class=${`onboarding-step ${chatOk ? 'is-done' : ''}`}>
         <span class="onboarding-step-num">${chatOk ? '✓' : '3'}</span>
         <div class="onboarding-step-body">
-          <strong>${t('Local chat', '本地对话通道')}</strong>
-          <div class="small muted">
-            ${localChatOk
-              ? t('local-chat is installed and enabled (includes main & lounge starter rooms).', 'local-chat 已安装并启用（内置 main 与 lounge 两个示例房间）。')
-              : chatOk
-                ? t('Another chat app is enabled; you can still add local-chat for offline testing.', '已启用其他聊天应用；如需本地测试也可随时开启 local-chat。')
-                : onboarding.localChatError
-                  ? onboarding.localChatError
-                  : onboarding.localChatInstalled
-                    ? t('local-chat is installed — enable an instance to start chatting.', 'local-chat 已安装，启用一个实例即可开始对话。')
-                    : t('Install and enable local-chat (no external credentials required).', '安装并启用 local-chat（无需任何外部平台凭据）。')}
-          </div>
+          <strong>${t('Enable Local Chat', '开启本地对话')}</strong>
+          ${onboarding.localChatError ? html`<div class="small muted">${onboarding.localChatError}</div>` : null}
         </div>
         <div class="onboarding-step-actions">
           ${localChatOk
@@ -269,14 +241,7 @@ function OnboardingCard({ overview, refresh, onOpenLocalChat, onDismiss }) {
       <li class=${`onboarding-step ${daemonOk ? 'is-done' : ''}`}>
         <span class="onboarding-step-num">${daemonOk ? '✓' : '4'}</span>
         <div class="onboarding-step-body">
-          <strong>${t('Start & say hello', '启动并开始第一次对话')}</strong>
-          <div class="small muted">
-            ${daemonOk
-              ? t('Daemon is running. Open Local Chat to send your first message.', '常驻进程已在运行，打开本地对话即可发第一条消息。')
-              : canStartFromUi
-                ? t('Start the background daemon right here, then open Local Chat.', '直接点击右侧按钮启动后台进程，即可立即打开本地对话。')
-                : t('Start the daemon in a terminal, then open Local Chat here.', '在终端启动常驻进程后，即可直接在此打开本地对话。')}
-          </div>
+          <strong>${t('Start & say hello', '启动并打个招呼')}</strong>
           ${!daemonOk && !canStartFromUi ? html`<div class="onboarding-cmd"><code>${runCmd}</code><button type="button" class="ghost tiny" onClick=${() => copyCommand(runCmd)}><${Icon} name="copy" />${t('Copy', '复制')}</button></div>` : null}
         </div>
         <div class="onboarding-step-actions">
@@ -388,21 +353,26 @@ export function Overview({ overview, live, refresh, autoOpenLocalChat = false, o
       <section class="activity-hero">
         <div class="hero-copy">
           <div class="row wrap">
-            <${Badge} kind=${!daemon.running ? 'bad' : !live.connected ? 'warn' : paused ? 'warn' : 'ok'}>
-              ${!daemon.running ? t('Service stopped', '服务未运行') : !live.connected ? t('Reconnecting', '正在重新连接') : paused ? t('Thinking paused', '思考已暂停') : display.phase ?? t('Active', '运行中')}
+            <${Badge} kind=${!daemon.running ? 'bad' : !live.connected ? 'warn' : paused ? 'warn' : kernelPhase && phaseTone(kernelPhase) ? phaseTone(kernelPhase) : 'ok'}>
+              ${!daemon.running
+                ? t('Service stopped', '服务未运行')
+                : !live.connected
+                  ? t('Reconnecting', '正在重新连接')
+                  : paused
+                    ? t('Paused', '已暂停')
+                    : `${t('Running', '运行中')} · ${phaseLabel(kernelPhase || 'idle')}`}
             <//>
-            ${kernelPhase ? html`<${Badge} kind=${phaseTone(kernelPhase)}><span class="phase-dot"></span>${t('Phase', '状态')}: ${phaseLabel(kernelPhase)}<//>` : null}
             <${Badge}>${lifeEnabled ? t('Autonomous life on', '自主生活已开启') : t('Autonomous life off', '自主生活已关闭')}<//>
             <button class="link small" disabled=${!available} onClick=${() => control(['life', lifeEnabled ? 'off' : 'on'])}>${lifeEnabled ? t('Turn off', '关闭') : t('Turn on', '开启')}</button>
           </div>
           <h2>${!daemon.running ? t('Waiting for the next awakening.', '静候下一次启动。') : !live.connected ? t('Waiting for live telemetry.', '等待实时连接恢复。') : display.activity || status.activity || t('Quietly observing their surroundings.', '正安静地留意周围的动静。')}</h2>
-          <p>${busy
-            ? t(`Working for ${duration(Date.now() - busy.since)} · ${busy.requestCount ?? 0} requests · ${busy.completedTools ?? 0} tools`, `已进行 ${duration(Date.now() - busy.since)} · ${busy.requestCount ?? 0} 次请求 · ${busy.completedTools ?? 0} 次工具调用`)
+          ${busy
+            ? html`<p>${t(`Working for ${duration(Date.now() - busy.since)} · ${busy.requestCount ?? 0} requests · ${busy.completedTools ?? 0} tools`, `已进行 ${duration(Date.now() - busy.since)} · ${busy.requestCount ?? 0} 次请求 · ${busy.completedTools ?? 0} 次工具调用`)}</p>`
             : overview.activity.reviewing
-              ? t('Consolidating recent experiences in background memory review.', '后台记忆复盘正在整理最近的经历。')
+              ? html`<p>${t('Consolidating recent experiences in background memory review.', '后台记忆复盘正在整理最近的经历。')}</p>`
               : paused
-                ? t('Thinking and automatic wakes are paused; incoming environment events continue to be saved.', '思考与自动唤醒已暂停；收到的环境事件仍会持续记录。')
-                : t('No thought or memory review is currently in flight.', '当前没有正在进行的思考或记忆整理。')}</p>
+                ? html`<p>${t('Thinking is paused; incoming messages continue to be saved.', '思考已暂停；收到的消息仍会保存。')}</p>`
+                : null}
           ${showReplyStrip ? html`<div class=${`reply-status-strip tone-${replyStatus.tone || 'neutral'}`} data-reply-kind=${replyStatus.kind}>
             <span class=${`dot ${replyStatus.tone === 'muted' ? '' : replyStatus.tone}`}></span>
             <strong>${replyStatus.label}</strong>
@@ -432,18 +402,11 @@ export function Overview({ overview, live, refresh, autoOpenLocalChat = false, o
         ${tab === 'now' ? (live.items.length
           ? html`<${ActivityFeed} compact items=${live.items} connected=${live.connected} onExpand=${() => setTab('timeline')} />`
           : html`<${StoredRecentEvents} onExpand=${() => setTab('timeline')} />`) : null}
-        <${Card} title=${t('Current activity & schedule', '当前活动与后续计划')} subtitle=${t('Self-directed wakes, commitments, and ongoing pursuits.', '自主安排的唤醒、对外承诺与持续在做的事。')}>
+        <${Card} title=${t('Current activity & schedule', '当前活动与后续计划')}>
           <p class=${display.activity || status.activity ? '' : 'muted small'}>${display.activity || status.activity || t('No active focus set.', '目前没有设定特定当前活动。')}</p>
           ${status.wakes?.length ? html`<table class="table small"><tbody>${status.wakes.map(wake => html`<tr key=${wake.id}><td class="nowrap mono">${time(wake.dueAt, false)}</td><td><${Badge} kind=${wake.kind === 'commitment' ? 'info' : ''}>${wake.kind === 'commitment' ? t('commitment', '承诺') : t('life', '生活')}<//>${wake.rest ? html` <${Badge} kind="warn">${t('rest', '休息')}<//>` : null}</td><td>${wake.title}</td></tr>`)}</tbody></table>` : html`<p class="muted small">${t('No scheduled wakes.', '没有安排中的唤醒计划。')}</p>`}
           ${status.pursuits?.length ? html`<h3>${t('Ongoing pursuits', '持续在做的事')}</h3><ul class="plain">${status.pursuits.map(pursuit => html`<li key=${pursuit.id}><strong>${pursuit.title}</strong>${pursuit.fictional ? html` <${Badge} kind="warn">${t('fiction', '虚构')}<//>` : null}<div class="muted small">${pursuit.progress} · ${ago(pursuit.updatedAt)}</div></li>`)}</ul>` : null}
         <//>
-      </div>
-
-      <div class="stats secondary">
-        <${StatTile} label=${t('Daemon process', '常驻进程')} kind=${daemon.running ? 'ok' : 'bad'} value=${daemon.running ? t('Running', '运行中') : t('Stopped', '未运行')} sub=${daemon.running ? `PID ${daemon.pid} · ${duration(Date.now() - daemon.startedAt)}` : (overview.service?.ActiveState ?? t('Offline read-only mode', '离线只读浏览模式'))} />
-        <${StatTile} label=${t('Platform link', '平台连接')} kind=${live.connected ? '' : 'warn'} value=${display.connection ?? (live.connected ? t('Connected', '已连接') : t('Offline', '未连接'))} sub=${live.connected ? display.model : live.message} />
-        <${StatTile} label=${t('Memory review', '记忆整理')} value=${overview.activity.reviewing ? t('Reviewing', '整理中') : t('Idle', '空闲')} sub=${overview.activity.reviewing ? duration(Date.now() - overview.activity.reviewing) : overview.activity.lastTrace ? `${t('Last trace', '最近记录')} ${ago(overview.activity.lastTrace.at)}` : null} />
-        <${StatTile} label=${t('Active memories', '生效记忆总数')} value=${number(totalMemories)} sub=${html`<a class="small" href="#/memories/all">${['experience', 'note', 'impression', 'habit'].map(k => `${({ experience: t('exp', '经历'), note: t('notes', '日记'), impression: t('imp', '印象'), habit: t('hab', '习惯') })[k]} ${overview.counts?.[k] ?? 0}`).join(' · ')}</a>`} />
       </div>
 
       ${tab === 'now' && status.actions?.length ? html`<${ActivityFeed} compact title=${t('Recent actions', '最近行动')} limit=${12} items=${recentActions(status.actions, live.items)} />` : null}

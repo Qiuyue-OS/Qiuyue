@@ -52,13 +52,6 @@ function DiaryTimeline({ onInspect, onAction, version, identityName }) {
   }, [data]);
 
   return html`<div class="stack">
-    ${data?.stats ? html`<div class="stats compact-stats">
-      <${StatTile} label=${t('Diary entries', '日记篇数')} value=${number(data.stats.active)} sub=${data.stats.historical ? t(`${data.stats.historical} earlier revisions`, `另有 ${data.stats.historical} 条历史修订`) : t('Active journal notes', '当前生效的日记随笔')} />
-      <${StatTile} label=${t('Fictional notes', '虚构日常随笔')} value=${number(data.stats.fictional)} sub=${t('Marked as fictional daily life', '标记为虚构日常')} />
-      <${StatTile} label=${t('Latest entry', '最近一篇')} value=${data.stats.latestAt ? time(data.stats.latestAt, false) : '—'} sub=${data.stats.latestAt ? ago(data.stats.latestAt) : t('No entries yet', '尚无记录')} />
-      <${StatTile} label=${t('Earliest entry', '最早一篇')} value=${data.stats.earliestAt ? time(data.stats.earliestAt, false) : '—'} sub=${data.stats.earliestAt ? fullDate(data.stats.earliestAt).slice(0, 10) : '—'} />
-    </div>` : null}
-
     <form class="filter-bar card" onSubmit=${submit}>
       <div class="row wrap">
         <div class="search-field">
@@ -69,6 +62,7 @@ function DiaryTimeline({ onInspect, onAction, version, identityName }) {
         <label class="check small"><input type="checkbox" checked=${includeHistorical} onChange=${event => { setOffset(0); setIncludeHistorical(event.currentTarget.checked); }} />${t('Include historical', '含历史版本')}</label>
         <button type="submit">${t('Search', '搜索')}</button>
         <button type="button" class="ghost" disabled=${state.loading} onClick=${state.reload}>${t('Refresh', '刷新')}</button>
+        ${data?.stats ? html`<span class="muted small" style="margin-left:auto">${t(`${number(data.stats.active)} entries`, `共 ${number(data.stats.active)} 篇`)}${data.stats.latestAt ? ` · ${t('updated', '最近更新')} ${ago(data.stats.latestAt)}` : ''}</span>` : null}
       </div>
     </form>
 
@@ -110,7 +104,7 @@ function DiaryTimeline({ onInspect, onAction, version, identityName }) {
                       </span>`)}
                     </div>` : null}
                   <footer class="diary-card-foot row wrap">
-                    <span class="muted small mono">${entry.id.slice(0, 14)} · ${t(plural(entry.sourceCount, 'source', 'sources'), `${entry.sourceCount} 条依据`)} · ${t(`recalled ${entry.recalled.spontaneous + entry.recalled.deliberate}×`, `回忆 ${entry.recalled.spontaneous + entry.recalled.deliberate} 次`)}</span>
+                    <span class="muted small">${t(plural(entry.sourceCount, 'source', 'sources'), `${entry.sourceCount} 条依据`)} · ${t(`recalled ${entry.recalled.spontaneous + entry.recalled.deliberate}×`, `回忆 ${entry.recalled.spontaneous + entry.recalled.deliberate} 次`)}</span>
                     <span class="spacer"></span>
                     <button class="ghost tiny" onClick=${() => onInspect(entry.id)}>${t('Provenance', '溯源详情')}</button>
                     ${entry.active ? html`<button class="ghost tiny" onClick=${() => onAction('correct', entry)}>${t('Correct', '修正')}</button>` : null}
@@ -241,26 +235,37 @@ function PeopleDirectory({ onInspect, onAction, onCaptureReplay, onChanged, daem
               </div>
             </div>
           </div>
-          <div class="person-budgets">
-            <div>
-              <div class="row between small">
-                <span class="muted" title="development.personChars">${t('In-view budget', '单轮上下文展示预算')}</span>
-                <span class="mono">${profile.personCharsUsed} / ${profile.personCharsLimit}</span>
+          ${(() => {
+            const personRatio = profile.personCharsUsed / (profile.personCharsLimit || 1);
+            const scopeRatio = profile.scopeCharsUsed / (profile.scopeCharsLimit || 1);
+            const nearCap = personRatio >= 0.8 || scopeRatio >= 0.8;
+            return html`<details style="margin-top:12px" open=${nearCap}>
+              <summary class="small muted" style="cursor:pointer">
+                ${t('Memory capacity', '记忆容量')}
+                ${nearCap ? html` <${Badge} kind=${scopeRatio >= 0.9 ? 'bad' : 'warn'}>${Math.round(Math.max(personRatio, scopeRatio) * 100)}%<//>` : null}
+              </summary>
+              <div class="person-budgets" style="margin-top:10px">
+                <div>
+                  <div class="row between small">
+                    <span class="muted" title="development.personChars">${t('In-view budget', '单轮上下文预算')}</span>
+                    <span class="mono">${profile.personCharsUsed} / ${profile.personCharsLimit}</span>
+                  </div>
+                  <div class="meter"><span style=${`width:${Math.min(100, Math.round(personRatio * 100))}%`}></span></div>
+                </div>
+                <div>
+                  <div class="row between small">
+                    <span class="muted" title="development.scopeChars">${t('Scope capacity', '人物总容量')}</span>
+                    <span class="mono">${profile.scopeCharsUsed} / ${profile.scopeCharsLimit}</span>
+                  </div>
+                  <div class="meter"><span class=${scopeRatio >= 0.9 ? 'bad' : scopeRatio >= 0.75 ? 'warn' : ''} style=${`width:${Math.min(100, Math.round(scopeRatio * 100))}%`}></span></div>
+                </div>
               </div>
-              <div class="meter"><span style=${`width:${Math.min(100, Math.round((profile.personCharsUsed / (profile.personCharsLimit || 1)) * 100))}%`}></span></div>
-            </div>
-            <div>
-              <div class="row between small">
-                <span class="muted" title="development.scopeChars">${t('Scope capacity', '人物范围总容量')}</span>
-                <span class="mono">${profile.scopeCharsUsed} / ${profile.scopeCharsLimit}</span>
-              </div>
-              <div class="meter"><span class=${profile.scopeCharsUsed / (profile.scopeCharsLimit || 1) >= 0.9 ? 'bad' : profile.scopeCharsUsed / (profile.scopeCharsLimit || 1) >= 0.75 ? 'warn' : ''} style=${`width:${Math.min(100, Math.round((profile.scopeCharsUsed / (profile.scopeCharsLimit || 1)) * 100))}%`}></span></div>
-            </div>
-          </div>
+            </details>`;
+          })()}
         <//>
 
         <${Card} title=${t('Cross-platform identity links', '跨平台身份关联')}
-          subtitle=${t('Verified accounts belonging to the same person share impressions across platforms (ADR-0001, ADR-0003).', '已确认属于同一人的跨平台账号会在思考时共享印象与记忆（ADR-0001 / ADR-0003）。')}>
+          subtitle=${t('Link accounts of the same person to share impressions across platforms.', '关联同一人的不同平台账号，让 TA 跨平台认出 TA。')}>
           ${profile.linkedAccounts?.length ? html`<div class="compact-list" style="margin-bottom:12px">
             ${profile.linkedAccounts.map(peer => html`<div key=${peer.personRef} class="compact-list-item row between wrap">
               <span class="row wrap">
@@ -275,7 +280,7 @@ function PeopleDirectory({ onInspect, onAction, onCaptureReplay, onChanged, daem
           <form class="row wrap" onSubmit=${linkPerson}>
             <input class="mono" style="flex:1;min-width:220px" list="people-link-candidates" value=${linkTarget}
               disabled=${!daemonRunning || linkBusy}
-              placeholder=${daemonRunning ? t('Link canonical ref, e.g. telegram:user:12345', '输入规范人物标识，例如 telegram:user:12345') : t('Start the daemon to manage identity links', '请先启动常驻进程以管理身份关联')}
+              placeholder=${daemonRunning ? t('Pick or enter an account ID (e.g. telegram:user:12345)', '选择或输入平台账号（如 telegram:user:12345）') : t('Start the daemon to manage identity links', '请先启动常驻进程以管理身份关联')}
               onInput=${event => setLinkTarget(event.currentTarget.value)} spellcheck="false" />
             <datalist id="people-link-candidates">
               ${people.filter(p => p.personRef !== selectedRef && !(profile.linkedAccounts ?? []).some(a => a.personRef === p.personRef)).map(p => html`<option key=${p.personRef} value=${p.personRef}>${p.name}</option>`)}
@@ -284,20 +289,19 @@ function PeopleDirectory({ onInspect, onAction, onCaptureReplay, onChanged, daem
           </form>
         <//>
 
-        <${Card} title=${t('Active impressions', '当前印象')} subtitle=${t('Supplied directly in thoughts up to the in-view budget; lower-priority items fold into the compact index.', '按重要度优先完整带入思考；超出预算的条目折叠进印象索引按需查阅。')}>
+        <${Card} title=${t('Active impressions', '当前印象')}>
           ${profile.impressions.filter(i => i.inView).length ? html`<div class="mem-card-list">
             ${profile.impressions.filter(i => i.inView).map(entry => html`
               <article key=${entry.id} class="mem-row">
                 <div class="row wrap between">
                   <div class="row wrap">
-                    <${Badge} kind="ok">${t('In view', '直接可见')}<//>
                     <strong>${entry.title}</strong>
                   </div>
                   <span class="muted small mono">${t('imp', '重要度')} ${entry.importance} · ${[...entry.content].length} ${t('chars', '字')} · ${time(entry.createdAt, false)}</span>
                 </div>
                 <${FoldedMarkdown} text=${entry.content} limit=${360} />
                 <div class="row wrap mem-row-foot">
-                  <span class="muted small mono">${t(plural(entry.sourceCount, 'source', 'sources'), `${entry.sourceCount} 条依据`)}</span>
+                  <span class="muted small">${t(plural(entry.sourceCount, 'source', 'sources'), `${entry.sourceCount} 条依据`)}</span>
                   <span class="spacer"></span>
                   <button class="ghost tiny" onClick=${() => onInspect(entry.id)}>${t('Provenance', '溯源')}</button>
                   <button class="ghost tiny" onClick=${() => onAction('correct', entry)}>${t('Correct', '修正')}</button>
@@ -310,8 +314,7 @@ function PeopleDirectory({ onInspect, onAction, onCaptureReplay, onChanged, daem
           ${profile.impressionIndex.length ? html`
             <div class="folded-index-box">
               <div class="row between wrap" style="margin-bottom:10px">
-                <h3 style="margin:0" title="impressionIndex">${t('Folded impression index', '折叠印象索引')}</h3>
-                <${Badge}>${profile.impressionIndex.length} ${t('titles one recall away', '条按需展开')}<//>
+                <h3 style="margin:0">${t(`More impressions (${profile.impressionIndex.length})`, `更多印象（${profile.impressionIndex.length}）`)}</h3>
               </div>
               <div class="folded-index-list">
                 ${profile.impressions.filter(i => !i.inView).map(entry => html`
@@ -356,7 +359,7 @@ function PeopleDirectory({ onInspect, onAction, onCaptureReplay, onChanged, daem
                 <div key=${ev.id} class="compact-list-item">
                   <div class="row wrap between">
                     <span class="muted small">${ev.conversationName ?? ev.conversation ?? ev.kind} · <span class="mono">${time(ev.at, false)}</span></span>
-                    <button class="ghost tiny" onClick=${() => onCaptureReplay({
+                    <button class="ghost tiny hover-reveal-action" onClick=${() => onCaptureReplay({
                       id: ev.id, triggers: [ev.id], at: ev.at, query: ev.text.slice(0, 140),
                       preview: { sender: profile.name, conversation: ev.conversation, conversationName: ev.conversationName, text: ev.text, eventKind: ev.kind },
                     })}>${t('+ Replay case', '+ 存为回放')}</button>
@@ -441,8 +444,9 @@ function AllMemoriesExplorer({ onInspect, onAction, version }) {
 
     ${!data ? html`<${Loading} state=${state} />` : html`
       <div class="row between wrap muted small">
-        <span>${t(`Showing ${data.items.length} of ${data.total} matching memories`, `当前展示 ${data.items.length} / 共匹配 ${data.total} 条记忆`)}</span>
-        <span>${t(`Database holds ${data.activeTotal} active · ${data.historicalTotal} historical`, `库中共 ${data.activeTotal} 条生效 · ${data.historicalTotal} 条历史`)}</span>
+        <span>${data.total
+          ? t(`${data.total} memories (${offset + 1}–${Math.min(offset + data.items.length, data.total)})`, `共 ${data.total} 条（当前 ${offset + 1}–${Math.min(offset + data.items.length, data.total)}）`)
+          : t('0 memories', '共 0 条')}</span>
       </div>
 
       ${!data.items.length ? html`<${Card}>
@@ -464,8 +468,8 @@ function AllMemoriesExplorer({ onInspect, onAction, version }) {
             <h3 class="mem-card-title">${entry.title || t('Untitled memory', '未命名记忆')}</h3>
             <${FoldedMarkdown} text=${entry.content} limit=${420} />
             <footer class="row wrap mem-row-foot">
-              <span class="muted small mono">
-                ${entry.id.slice(0, 14)} · ${t(plural(entry.sourceCount, 'source', 'sources'), `${entry.sourceCount} 条依据`)}
+              <span class="muted small">
+                ${t(plural(entry.sourceCount, 'source', 'sources'), `${entry.sourceCount} 条依据`)}
                 · ${t(`recalled ${entry.recalled.spontaneous + entry.recalled.deliberate}×`, `回忆 ${entry.recalled.spontaneous + entry.recalled.deliberate} 次`)}
                 ${entry.supersededBy?.length ? html` · <button class="link small" onClick=${() => onInspect(entry.supersededBy[0])}>${t('Superseded →', '查看新版 →')}</button>` : null}
               </span>
