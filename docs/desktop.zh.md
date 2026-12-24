@@ -13,6 +13,8 @@
 | **macOS (Intel)** | `QiuyueOS-*-macos-x64.dmg` | `QiuyueOS-*-macos-x64-portable.tar.gz` |
 | **Linux (x64)** | `QiuyueOS-*-linux-x64.AppImage` / `.deb` | `QiuyueOS-*-linux-x64-portable.tar.gz` |
 
+> **Windows 一键免向导安装**：双击 `QiuyueOS-*-win-x64-setup.exe` 即可直接安装到 `%LOCALAPPDATA%\Qiuyue OS`，无管理员 UAC 弹窗、无“下一步”向导，自动创建开始菜单与桌面快捷方式并在安装完成后自动启动秋月 OS。直接双击新版安装包即可原地升级，完整保留记忆与配置。同时支持静默部署参数（`/S`、`/D=<路径>`、`/NS`、`/NOAUTORUN`、`/R`）。
+>
 > 使用便携版压缩包时，请先**完整解压到普通文件夹**再双击启动，不要在压缩软件预览窗口内直接打开。
 
 ## 首次打开未签名版本

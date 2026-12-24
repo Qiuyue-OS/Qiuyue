@@ -13,6 +13,8 @@ Download the latest release from [GitHub Releases](https://github.com/Qiuyue-OS/
 | **macOS (Intel)** | `QiuyueOS-*-macos-x64.dmg` | `QiuyueOS-*-macos-x64-portable.tar.gz` |
 | **Linux (x64)** | `QiuyueOS-*-linux-x64.AppImage` / `.deb` | `QiuyueOS-*-linux-x64-portable.tar.gz` |
 
+> **Windows one-click install:** Double-click `QiuyueOS-*-win-x64-setup.exe` to install directly into `%LOCALAPPDATA%\Qiuyue OS` with no UAC prompt or wizard steps—it creates Start Menu and Desktop shortcuts and launches Qiuyue OS automatically. Re-running a newer setup upgrades in place without touching memories or settings. Silent deployment flags (`/S`, `/D=<path>`, `/NS`, `/NOAUTORUN`, `/R`) remain supported.
+>
 > Extract portable archives completely into a regular folder before launching.
 
 ## Opening an unsigned build for the first time
