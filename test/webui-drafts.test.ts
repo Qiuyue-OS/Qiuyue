@@ -5,6 +5,8 @@ import { parseHTML } from 'linkedom';
 import { render } from 'preact';
 import { act } from 'preact/test-utils';
 import { html } from '../src/webui/public/lib.js';
+import { GalleryPage } from '../src/webui/public/pages/gallery.js';
+import { AppsPage } from '../src/webui/public/pages/apps.js';
 import { ConfigPage } from '../src/webui/public/pages/config.js';
 import { ModelsPage } from '../src/webui/public/pages/models.js';
 
@@ -14,7 +16,7 @@ const raw = {
   policies: { conversations: {} },
 };
 
-async function editor(t: TestContext, page: typeof ConfigPage | typeof ModelsPage, request: (url: string, init: RequestInit) => Promise<Response>) {
+async function editor(t: TestContext, page: typeof ConfigPage | typeof ModelsPage | typeof GalleryPage | typeof AppsPage, request: (url: string, init: RequestInit) => Promise<Response>) {
   const { document, window } = parseHTML('<html><body><main></main></body></html>');
   const root = document.querySelector('main')!;
   const globals = { document, window, addEventListener() {}, removeEventListener() {} };
@@ -109,4 +111,32 @@ test('late model tests do not label another endpoint as verified', async t => {
   await update(() => finish(Response.json({ text: 'old-test-response', ms: 20 })));
   assert.doesNotMatch(root.textContent!, /old-test-response/);
   assert.equal(test.disabled, false);
+});
+test('a failed gallery request has a functional retry and the empty gallery has no dead pager', async t => {
+  let reads = 0;
+  const { click, root } = await editor(t, GalleryPage, async () => ++reads === 1
+    ? Response.json({ error: 'Disconnected' }, { status: 503 })
+    : Response.json({ items: [], total: 0, stats: { total: 0, bytes: 0 } }));
+  await click('.error-card button');
+  assert.equal(reads, 2);
+  assert.ok(root.querySelector('.empty-box'));
+  assert.ok(!root.querySelector('.gallery-pagination'));
+});
+
+test('application polling does not cancel a slow initial load or flag a disabled app as missing a key', async t => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  let reads = 0, finish!: (response: Response) => void;
+  const delayed = new Promise<Response>(resolve => { finish = resolve; });
+  const { root, update } = await editor(t, AppsPage, async url => {
+    if (url === '/api/apps') { reads++; return delayed; }
+    return Response.json({});
+  });
+  await update(() => t.mock.timers.tick(4500));
+  assert.equal(reads, 1);
+  await update(() => finish(Response.json({
+    templates: [], instances: [{ appId: 'example', name: 'Example', instanceId: 'sample', enabled: false,
+      state: 'disabled', tokenEnv: 'EXAMPLE_API_KEY', tokenStatus: { set: false } }],
+  })));
+  assert.ok(root.querySelector('.app-card'));
+  assert.doesNotMatch(root.querySelector('.app-card')!.textContent!, /Credential missing/);
 });

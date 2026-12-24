@@ -187,7 +187,7 @@ function ModelRole({ form, profiles, path, title, help, targets = [], resolvedUs
   </div>`;
 }
 
-function ModelEditor({ form, profiles, path = 'model', title = t('Primary thinking', '主思考'), help = t('Main model for daily chat and thinking. Switching models carries over your context after restart.', '日常对话与思考使用的主模型，换模型后重启即平滑衔接。'), requireVision = true, resolvedUse, compatKeysByApi }) {
+function ModelEditor({ form, profiles, path = 'model', title = t('Primary model', '主模型'), help = t('For everyday conversation and thinking. Choose a model that supports images.', '负责日常对话与思考，需要支持看图。'), requireVision = true, resolvedUse, compatKeysByApi }) {
   const model = form.get(path) ?? {};
   const listId = `${path.replaceAll('.', '-')}-models`;
   const custom = Boolean(model.api);
@@ -231,35 +231,44 @@ function ModelEditor({ form, profiles, path = 'model', title = t('Primary thinki
   const supportedLevels = resolvedUse?.supportedThinkingLevels ?? selectedCatalog?.supportedThinkingLevels;
   const supportedSet = supportedLevels ? new Set(supportedLevels) : null;
   const currentThinking = model.thinkingLevel ?? '';
-  return html`<${Card} title=${title} actions=${html`
+  const keyName = model.apiKeyEnv || resolvedUse?.apiKeyEnv || 'MODEL_API_KEY';
+  const credential = form.credentials.find(entry => entry.name === keyName);
+  return html`<${Card} class="model-editor" title=${title} subtitle=${help} actions=${html`
     <button class="ghost" onClick=${runProbe} disabled=${probe?.running || test?.running}>${probe?.running ? t('Probing…', '探测中…') : t('Probe capabilities', '探测能力')}</button>
-    <button onClick=${run} disabled=${test?.running || probe?.running}>${test?.running ? t('Testing…', '测试中…') : t('Send a test request', '发送测试请求')}</button>`}>
-    <p class="muted small">${help}</p>
+    <button class="primary" onClick=${run} disabled=${test?.running || probe?.running}>${test?.running ? t('Testing…', '测试中…') : t('Send a test request', '发送测试请求')}</button>`}>
     ${resolvedUse?.inheritedFrom ? html`<div class="row wrap small"><${Badge} kind="info">${t('Inherited catalog template', '自动继承内置目录模板')}: ${resolvedUse.inheritedFrom}<//>
       ${resolvedUse.effectiveThinkingLevel && resolvedUse.thinkingLevel !== resolvedUse.effectiveThinkingLevel ? html`<${Badge} kind="warn">${t(`Effective thinking: ${resolvedUse.effectiveThinkingLevel}`, `实际思考强度：${resolvedUse.effectiveThinkingLevel}`)}<//>` : null}
     </div>` : null}
     ${test && !test.running ? test.error ? html`<p class="note error">${test.error}</p>` : html`<p class="note ok">${t(`Answered in ${test.ms} ms`, `${test.ms} 毫秒内回复`)}: <span class="mono">${test.text || t('(no text)', '（无文字）')}</span> · ${test.stopReason}</p>` : null}
     <${ProbePanel} probe=${probe} onApply=${applyProbe} />
-    <div class="row wrap">
-      <label class="check"><input type="radio" checked=${!custom} onChange=${toCatalog} />${t('From the Pi catalog', 'Pi 内置模型目录')}</label>
-      <label class="check"><input type="radio" checked=${custom} onChange=${toCustom} />${t('Custom endpoint', '自定义端点')}</label>
+    <div class="model-choice row wrap">
+      <label class="check"><input type="radio" name=${listId + '-source'} checked=${!custom} onChange=${toCatalog} />${t('Built-in catalog', '内置模型')}</label>
+      <label class="check"><input type="radio" name=${listId + '-source'} checked=${custom} onChange=${toCustom} />${t('Custom endpoint', '自定义接口')}</label>
       ${custom ? html`<${FromProvider} profiles=${profiles} onPick=${pick} />` : null}
     </div>
     <div class="fields">
       ${custom ? html`<${ConfigField} form=${form} path=${`${path}.provider`} label=${t('Provider name', '供应商名称')} help=${t('Any name for a custom endpoint.', '自定义端点可以任意命名。')} />`
-        : html`<div class="field"><div class="field-label"><label>${t('Provider', '供应商')}</label></div><select value=${model.provider ?? ''} onChange=${event => setModel({ ...model, provider: event.currentTarget.value, id: '' })}>
+        : html`<div class="field"><div class="field-label"><label for=${listId + '-provider'}>${t('Provider', '供应商')}</label></div><select id=${listId + '-provider'} value=${model.provider ?? ''} onChange=${event => setModel({ ...model, provider: event.currentTarget.value, id: '' })}>
           <option value="">—</option>${(providers.data?.providers ?? []).map(id => html`<option value=${id}>${id}</option>`)}</select></div>`}
-      ${custom ? html`<div class="field"><div class="field-label"><label>${t('Model ID', '模型 ID')}</label></div>
-          <div class="row"><input list=${listId} value=${model.id ?? ''} placeholder=${t('Select or enter model ID', '选择或输入模型 ID')} onInput=${event => setModel({ ...model, id: event.currentTarget.value })} spellcheck="false" />
+      ${custom ? html`<div class="field"><div class="field-label"><label for=${listId + '-id'}>${t('Model ID', '模型 ID')}</label></div>
+          <div class="row"><input id=${listId + '-id'} list=${listId} value=${model.id ?? ''} placeholder=${t('Select or enter model ID', '选择或输入模型 ID')} onInput=${event => setModel({ ...model, id: event.currentTarget.value })} spellcheck="false" />
           <button class="ghost tiny" onClick=${() => listModels({ id: path, name: model.provider || 'model', api: model.api, baseUrl: model.baseUrl, apiKeyEnv: model.apiKeyEnv }, setModels)}>${t('List', '获取列表')}</button></div><${ModelList} id=${listId} models=${models} value=${model.id} /></div>`
-        : html`<div class="field"><div class="field-label"><label>${t('Model', '模型')}</label></div><select value=${model.id ?? ''} onChange=${event => setModel({ ...model, id: event.currentTarget.value })}>
+        : html`<div class="field"><div class="field-label"><label for=${listId + '-id'}>${t('Model', '模型')}</label></div><select id=${listId + '-id'} value=${model.id ?? ''} onChange=${event => setModel({ ...model, id: event.currentTarget.value })}>
           <option value="">—</option>${(catalog.data?.models ?? []).map(item => html`<option value=${item.id} disabled=${requireVision && !item.input.includes('image')}>${item.id}${item.input.includes('image') ? '' : t(' (text only)', '（纯文本）')}${item.reasoning ? ' · reasoning' : ''}</option>`)}</select></div>`}
       ${custom ? html`
-        <div class="field"><div class="field-label"><label>API</label></div><select value=${model.api ?? ''} onChange=${event => changeCustomApi(event.currentTarget.value)}>${apis.map(([id, name]) => html`<option value=${id}>${name}</option>`)}</select></div>
+        <div class="field"><div class="field-label"><label for=${listId + '-api'}>${t('API format', '接口格式')}</label></div><select id=${listId + '-api'} value=${model.api ?? ''} onChange=${event => changeCustomApi(event.currentTarget.value)}>${apis.map(([id, name]) => html`<option value=${id}>${name}</option>`)}</select></div>
         <${ConfigField} form=${form} path=${`${path}.baseUrl`} label=${t('Base URL', '接口地址')} help=${gemini(model.api) ? geminiBaseHelp() : undefined} />` : html`<${ConfigField} form=${form} path=${`${path}.baseUrl`} label=${t('Base URL override', '覆盖接口地址')} help=${t('Optional; leave empty for the provider default.', '可选；留空使用供应商默认地址。')} />`}
-      <${ConfigField} form=${form} path=${`${path}.apiKeyEnv`} label=${t('Credential name', '凭据名称')} help=${t('The named credential is used for both catalog models and custom endpoints.', '内置目录模型和自定义端点都使用这里指定的凭据。')} />
-      <div class="field"><div class="field-label"><label>${t('Thinking level', '思考强度')}</label></div>
-        <select value=${currentThinking} onChange=${event => { const value = event.currentTarget.value; const next = { ...model }; if (value) next.thinkingLevel = value; else delete next.thinkingLevel; setModel(next); }}>
+      <div class="field">
+        <div class="field-label"><label for=${listId + '-key'}>${t('Model credential', '模型凭据')}</label>
+          <${Badge} kind=${credential?.set ? 'ok' : 'warn'}>${credential?.set ? t('Set', '已设置') : t('Missing', '待设置')}<//>
+        </div>
+        <div class="row credential-field"><input id=${listId + '-key'} type="text" class="mono" value=${keyName} readOnly />
+          ${credential?.writable === false ? html`<span class="small muted">${t('External', '外部管理')}</span>`
+            : html`<button type="button" onClick=${() => form.editKey(credential ?? { name: keyName })}>${credential?.set ? t('Replace key', '更换密钥') : t('Set key', '填写密钥')}</button>`}
+        </div>
+      </div>
+      <div class="field"><div class="field-label"><label for=${listId + '-thinking'}>${t('Thinking level', '思考强度')}</label></div>
+        <select id=${listId + '-thinking'} value=${currentThinking} onChange=${event => { const value = event.currentTarget.value; const next = { ...model }; if (value) next.thinkingLevel = value; else delete next.thinkingLevel; setModel(next); }}>
           <option value="">${t('(off / model default)', '（关闭 / 模型默认）')}</option>
           ${thinking.map(level => {
             const unsupported = supportedSet && !supportedSet.has(level);
@@ -270,16 +279,18 @@ function ModelEditor({ form, profiles, path = 'model', title = t('Primary thinki
           ? t(`Supported by this model: ${supportedLevels.join(', ')}.`, `当前模型支持：${supportedLevels.join(', ')}。`)
           : t('Only a reasoning model can think; unsupported levels are automatically clamped.', '只有推理模型可以思考；不支持的档位会自动钳制到最接近的可用档位。')}</div>
       </div>
+    </div>
+    ${providers.error || catalog.error ? html`<${Loading} state=${providers.error ? providers : catalog} />` : null}
+    <details class="advanced-model">
+      <summary>${t('Advanced settings', '高级设置')}<span>${t('Key name, limits & compatibility', '凭据名称、用量限制与兼容性')}</span></summary>
+      <div class="fields">
+        <${ConfigField} form=${form} path=${`${path}.apiKeyEnv`} label=${t('Credential name', '凭据名称')} help=${t('Enter the name only. Save the value with Set key.', '这里只填名称，密钥值请通过「填写密钥」保存。')} />
       ${custom ? html`
         <div class="field"><div class="field-label"><label>${t('Input', '输入能力')}</label></div><div class="row">
           ${['text', 'image', 'audio', 'video', 'pdf'].map(kind => html`<label class="check"><input type="checkbox" checked=${input.includes(kind)} onChange=${event => setModel({ ...model, input: event.currentTarget.checked ? [...new Set([...input, kind])] : input.filter(item => item !== kind) })} />${kind}</label>`)}</div></div>
         <${ConfigField} form=${form} path=${`${path}.contextWindow`} type="int" label=${t('Context window (tokens)', '上下文窗口（tokens）')} />
         <${ConfigField} form=${form} path=${`${path}.maxTokens`} type="int" label=${t('Largest output (tokens)', '最大输出（tokens）')} />
         <${ConfigField} form=${form} path=${`${path}.reasoning`} type="bool" label=${t('Reasoning model', '推理模型')} />` : null}
-    </div>
-    <details class="wizard-advanced">
-      <summary class="small muted">${t('Advanced compatibility & performance', '高级兼容与性能设置')}</summary>
-      <div class="fields" style="margin-top:12px">
         ${custom ? html`<${ConfigField} form=${form} path=${`${path}.baseModel`} label=${t('Catalog template (optional)', '内置目录模板（可选）')} placeholder=${t('provider/model-id', '供应商/模型 ID')} help=${t('Override automatic catalog template matching.', '覆盖自动匹配的内置目录模板。')} />` : null}
         <${ConfigField} form=${form} path=${`${path}.cacheRetention`} type="select" options=${cacheRetentions} label=${t('Prompt cache retention', '提示词缓存策略')} help=${t('Controls provider prompt caching (default: short).', '控制供应商提示词缓存（默认 short）。')} />
         ${path !== 'compaction.model' ? html`<${ConfigField} form=${form} path=${`${path}.deferredTools`} type="select" options=${deferredModes} label=${t('Deferred tools', '低频工具按需加载')} help=${t('Loads seldom-used tools on demand.', '按需加载低频工具。')} />` : null}
@@ -315,8 +326,7 @@ function Endpoint({ form, profiles, section, title, help, fields, testable }) {
   <//>`;
 }
 
-function Secrets({ secrets, refresh }) {
-  const [editing, setOpen] = useState(null);
+function Secrets({ secrets, refresh, active, editing, setOpen }) {
   const [value, setValue] = useState('');
   const [reveal, setReveal] = useState(false);
   const [busy, run] = useOperation();
@@ -350,25 +360,26 @@ function Secrets({ secrets, refresh }) {
   const warning = error ? html`<div role="alert" class="note error">${error.message}
     ${error.status === 409 ? html`<button class="ghost tiny" onClick=${loadLatest} disabled=${Boolean(busy)}>${t('Load latest', '加载最新凭据状态')}</button>` : null}
   </div>` : null;
-  return html`<${Card} title=${t('Credentials', '凭据')} actions=${html`<button onClick=${() => setEditing({ name: '', fresh: true })}>${t('Add credential', '添加凭据')}</button>`}>
+  return html`${active ? html`<${Card} title=${t('Credentials', '凭据')} actions=${html`<button onClick=${() => setEditing({ name: '', fresh: true })}>${t('Add credential', '添加凭据')}</button>`}>
     <p class="muted small">${t('Keys stay local. Tests use changes immediately; restart the daemon to apply.', '密钥仅存本机，测试立即可用，常驻服务重启后生效。')}</p>
     <details class="file-location"><summary>${t('Credential file', '凭据文件')}</summary><code>${secrets.data.file}</code></details>
     ${!editing ? warning : null}
-    <table class="table"><thead><tr><th>${t('Name', '名称')}</th><th>${t('Used by', '用于')}</th><th>${t('Status', '状态')}</th><th>${t('Source', '来源')}</th><th></th></tr></thead><tbody>
+    <table class="table credential-table"><thead><tr><th>${t('Name', '名称')}</th><th>${t('Used by', '用于')}</th><th>${t('Status', '状态')}</th><th>${t('Source', '来源')}</th><th></th></tr></thead><tbody>
       ${secrets.data.entries.map(secret => html`<tr><td class="mono">${secret.name}</td><td>${secret.usedBy.map(use => html`<${Badge}>${use}<//> `)}</td>
         <td>${secret.set ? html`<span class="mono">${secret.value}</span>` : html`<${Badge} kind="warn">${secret.source === 'file' ? t('disabled', '已停用') : t('not set', '未设置')}<//>`}</td>
         <td>${({ environment: t('External environment', '外部环境'), file: t('Credential file', '凭据文件'), missing: '—' })[secret.source]}</td>
         <td class="nowrap">${secret.writable ? html`<button class="ghost tiny" onClick=${() => setEditing(secret)}>${secret.set ? t('Replace', '更换') : t('Set', '设置')}</button>
           ${secret.set ? html`<button class="ghost tiny danger" onClick=${() => confirm(t(`Disable ${secret.name}?`, `停用 ${secret.name}？`)) && write(secret.name, null)}>${t('Disable', '停用')}</button>` : null}` : html`<span class="muted small">${t('Read-only', '只读')}</span>`}</td></tr>`)}
     </tbody></table>
+  <//>` : null}
     ${editing ? html`<${Modal} busy=${Boolean(busy)} title=${editing.fresh ? t('Add a credential', '添加凭据') : editing.name} onClose=${() => setEditing(null)}
       footer=${html`<button class="ghost" disabled=${Boolean(busy)} onClick=${() => setEditing(null)}>${t('Cancel', '取消')}</button><button class="primary" disabled=${Boolean(busy) || !editing.name || !value.trim()} onClick=${() => write(editing.name, value)}>${busy === 'save' ? t('Saving…', '保存中…') : t('Save', '保存')}</button>`}>
       ${warning}
+      ${!editing.fresh ? html`<p class="muted small">${t('Saving replaces this credential for every use. Restart the service to apply it.', '保存后，使用此凭据的功能会在服务重启后改用新值。')}</p>` : null}
       ${editing.fresh ? html`<div class="field"><div class="field-label"><label>${t('Name', '名称')}</label></div><input class="mono" aria-label=${t('Credential name','凭据名称')} disabled=${Boolean(busy)} value=${editing.name} onInput=${event => rename(event.currentTarget.value.trim())} placeholder="MY_API_KEY" /></div>` : null}
       <div class="field"><div class="field-label"><label>${t('Value', '值')}</label></div><div class="row"><input class="mono" aria-label=${t('Value','值')} disabled=${Boolean(busy)} type=${reveal ? 'text' : 'password'} autocomplete="off" value=${value} onInput=${event => setValue(event.currentTarget.value)} />
         <button class="ghost tiny" onClick=${() => setReveal(!reveal)}>${reveal ? t('Hide', '隐藏') : t('Show', '显示')}</button></div></div>
-    <//>` : null}
-  <//>`;
+    <//>` : null}`;
 }
 
 function DrawingAppEndpoint({ form, profiles }) {
@@ -444,14 +455,16 @@ function DrawingAppEndpoint({ form, profiles }) {
 
 const VALID_MODEL_TABS = ['main', 'review', 'compaction', 'embedding', 'drawing', 'providers', 'credentials'];
 
-export function ModelsPage({ subtab = '', refresh }) {
+export function ModelsPage({ subtab = '', refresh, overview }) {
   const [tab, setTab] = useSection('models', subtab, VALID_MODEL_TABS);
   const profiles = useAsync(signal => api('/api/providers', { signal }), [], { retainOnError: true });
   const secrets = useAsync(signal => api('/api/secrets', { signal }), [], { retainOnError: true });
-  const form = { ...useConfigDraft(), credentialRevision: secrets.data?.revision };
+  const [editing, editKey] = useState(null);
+  const form = { ...useConfigDraft(), credentialRevision: secrets.data?.revision, credentials: secrets.data?.entries ?? [], editKey };
   useUnsavedChanges(form.dirty);
   const catalogMeta = useAsync(() => api('/api/catalog'));
   const resolved = useModelAssignments(form.draft, secrets.data?.revision);
+  if (overview?.onboarding?.configExists === false) return html`<p class="note"><a href="#/overview">${t('Initialize from Overview first', '先到总览创建配置')}</a></p>`;
   if (form.state.data && !form.raw) return html`<p class="note error">${t('The configuration file needs repair.', '请先修复配置文件。')} <a href="#/config/raw">${t('Open configuration', '打开配置')}</a></p>`;
   if (!form.state.data || !profiles.data || !secrets.data) return html`<${Loading} state=${!form.state.data ? form.state : !profiles.data ? profiles : secrets} />`;
   if (!form.draft) return html`<${Loading} state=${form.state} />`;
@@ -465,12 +478,15 @@ export function ModelsPage({ subtab = '', refresh }) {
   const reviewTargets = assignments ? [{ label: t('Review', '复盘'), model: assignments.review.thinking, source: assignments.review.thinkingSource }] : [];
   const summaryTargets = assignments ? ['main', 'review'].map(owner => ({ label: owner === 'main' ? t('Primary context', '主思考上下文') : t('Review context', '复盘上下文'), model: { ...assignments[owner].compaction, thinkingLevel: assignments[owner].compactionThinkingLevel }, source: assignments[owner].compactionSource })) : [];
   return html`
-    <${PageHeader} title=${t('Models & credentials', '模型与凭据')} eyebrow="MODELS & CONNECTIONS" description=${t('Configure AI models and API keys.', '管理 AI 模型与 API 密钥。')}>
-      <a class="button ghost" href="#/apps">${t('Apps & accounts ↗', '应用与账号 ↗')}</a>
-      <a class="button ghost" href="#/analytics">${t('Cost & cache ↗', '用量与缓存 ↗')}</a>
-      <a class="button ghost" href="#/workbench/eval">${t('Behavioral eval ↗', '行为评测 ↗')}</a>
+    <${PageHeader} title=${t('Models & credentials', '模型与凭据')}
+      description=${t('Test the current settings before restarting the service.', '测试使用当前填写的设置，服务重启后应用已保存的修改。')}>
+      <a class="button ghost" href="#/workbench/eval">${t('Evaluate models', '模型评测')} ↗</a>
     <//>
-    <${Tabs} value=${tab} onChange=${setTab} tabs=${[['main', t('Primary thinking', '主思考')], ['review', t('Memory review', '记忆复盘')], ['compaction', t('Context compaction', '上下文压缩')], ['embedding', 'Embedding'], ['drawing', t('Drawing', '画图模型')], ['providers', t('Providers', '供应商')], ['credentials', t('Credentials', '凭据'), secrets.data.entries.length]]} />
+    <${Tabs} value=${tab} onChange=${setTab} tabs=${[
+      ['main', t('Primary', '主模型')], ['credentials', t('Credentials', '凭据'), secrets.data.entries.length],
+      ['providers', t('Providers', '供应商')], ['review', t('Review', '记忆复盘')], ['compaction', t('Compaction', '上下文压缩')],
+      ['embedding', t('Embeddings', '向量检索')], ['drawing', t('Drawing', '画图模型')],
+    ]} />
     ${[profiles, secrets].map(state => state.error ? html`<${Loading} state=${state} />` : null)}
     ${resolved.error ? html`<p class="note error">${resolved.error.message}</p>` : assignments?.readiness.problems.length ? html`<div class="note warn">${assignments.readiness.problems.map(problem => html`<div>${problem}</div>`)}</div>` : null}
     ${assignments?.readiness.warnings?.length ? html`<div class="note warn">${assignments.readiness.warnings.map(warning => html`<div>${warning}</div>`)}</div>` : null}
@@ -504,6 +520,7 @@ export function ModelsPage({ subtab = '', refresh }) {
       ]} />
     </div><div hidden=${tab !== 'drawing'}>
     <${DrawingAppEndpoint} form=${form} profiles=${list} />
-    </div><div hidden=${tab !== 'credentials'}><${Secrets} secrets=${secrets} refresh=${refresh} /></div>
+    </div>
+    <${Secrets} secrets=${secrets} refresh=${refresh} active=${tab === 'credentials'} editing=${editing} setOpen=${editKey} />
     <${SaveBar} form=${form} onSaved=${() => { refresh?.(); profiles.reload(); secrets.reload(); }} />`;
 }

@@ -650,26 +650,26 @@ function HealthDiagnostics({ daemonRunning }) {
 
   const bannerTone = data.status === 'bad' ? 'error' : data.status === 'warn' ? 'warn' : 'ok';
   const bannerTitle = data.status === 'bad'
-    ? t('Critical health items require operator review', '发现需要运营者处理的健康告警')
+    ? t('Some issues need attention', '有异常需要处理')
     : data.status === 'warn'
-      ? t('Healthy overall, with items approaching maintenance thresholds', '整体正常，但有部分指标接近维护阈值')
-      : t('All read-only database health checks look healthy', '只读数据库健康检查全部正常');
+      ? t('Review the flagged items below', '请检查下方标记的项目')
+      : t('Database checks passed', '数据库检查正常');
 
   const indexedRatio = data.embeddingIndex.recallableTotal
     ? data.embeddingIndex.indexedCount / data.embeddingIndex.recallableTotal
-    : 1;
+    : null;
 
   const recheckAll = () => Promise.all([state.reload(), tasksState.reload()]);
   const appsHealth = data.apps;
   const backupAppsData = lastBackup?.manifest?.appsData;
   const backupInstalledApps = Array.isArray(lastBackup?.manifest?.installedApps) ? lastBackup.manifest.installedApps : null;
 
-  return html`<div class="stack">
+  return html`<div class="stack health-panel">
     <div class=${`note ${bannerTone} alert-banner`}>
       <${Icon} name=${data.status === 'ok' ? 'health' : 'alert'} />
       <div class="spacer">
         <strong>${bannerTitle}</strong>
-        <div class="small muted">${t('Read-only inspection of life.sqlite at', '对 life.sqlite 的只读检查时间：')} ${fullDate(data.checkedAt)} · ${t(`${data.memorySummary.activeTotal} active / ${data.memorySummary.historicalTotal} historical memories`, `${data.memorySummary.activeTotal} 条生效 / ${data.memorySummary.historicalTotal} 条历史记忆`)}</div>
+        <div class="small muted">${t('Checked', '检查于')} ${fullDate(data.checkedAt)} · ${t(`${data.memorySummary.activeTotal} active / ${data.memorySummary.historicalTotal} historical memories`, `${data.memorySummary.activeTotal} 条生效 / ${data.memorySummary.historicalTotal} 条历史记忆`)}</div>
       </div>
       <div class="row wrap">
         <button class="primary tiny" disabled=${!daemonRunning} title=${daemonRunning ? '' : t('Start the daemon to run an online hot backup', '请先启动常驻进程以执行在线热备份')} onClick=${() => setBackupOpen(true)}>${t('Hot backup…', '在线热备份…')}</button>
@@ -803,7 +803,7 @@ function HealthDiagnostics({ daemonRunning }) {
         <details class="health-fold" open=${hasIndexWarn || hasAgingWarn}>
           <summary class="card health-fold-summary">
             <strong>${t('Semantic index & aging memories', '语义索引与长期零回忆经历')}</strong>
-            <${Badge} kind=${hasIndexWarn || hasAgingWarn ? 'warn' : 'ok'}>${percent(indexedRatio, 0)} ${t('indexed', '已索引')}<//>
+            <${Badge} kind=${hasIndexWarn || hasAgingWarn ? 'warn' : 'ok'}>${indexedRatio == null ? t('No memories to index', '暂无可索引的记忆') : percent(indexedRatio, 0) + t(' indexed', ' 已索引')}<//>
           </summary>
           <div class="grid2" style="margin-top:10px">
             <${Card} title=${t('Embedding index & rejected memories', '语义索引与被拒记忆')}
@@ -856,12 +856,11 @@ export function WorkbenchPage({ overview, live, subtab }) {
   const [tab, setTab] = useSection('workbench', subtab, ['health', 'eval', 'replay']);
 
   return html`
-    <${PageHeader} title=${t('Eval, replay & health workbench', '评测、回放与健康工作台')} eyebrow="OPERATOR WORKBENCH"
-      description=${t('Inspect database health, run behavioral regression suites with history diffs, and curate private replay datasets.', '诊断数据库健康度、运行行为回归评测并对比历史版本、整理私密回放评测样本集。')} />
+    <${PageHeader} title=${t('Health & evaluation', '诊断与评测')} />
     <${Tabs} value=${tab} onChange=${setTab} tabs=${[
       ['health', t('Health diagnostics', '健康诊断')],
-      ['eval', t('Behavioral eval & history', '行为评测与对比')],
-      ['replay', t('Replay drafts & export', '回放样本与导出')],
+      ['eval', t('Evaluation & history', '行为评测')],
+      ['replay', t('Replay drafts & export', '回放样本')],
     ]} />
     ${tab === 'health' ? html`<${HealthDiagnostics} key=${revision} daemonRunning=${Boolean(overview?.daemon?.running)} />` : null}
     ${tab === 'eval' ? html`<${EvalWorkbench} />` : null}

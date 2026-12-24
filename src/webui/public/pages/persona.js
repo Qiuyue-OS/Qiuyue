@@ -104,8 +104,8 @@ function Development() {
 export function PersonaPage({ subtab, detail, live, overview, refresh }) {
   const [tab, setTab] = useSection('persona', subtab, ['file', 'prompt', 'development']);
   return html`
-    <${PageHeader} title=${t('Persona & prompt', '人格与提示词')} eyebrow="IDENTITY & CRAFT"
-      description=${t('Shape their core persona, inspect or override the system prompt template, and review self-developed habits.', '编排 TA 的核心人格、编辑或预览系统提示词模板，并审视 TA 的自主成长。')} />
+    <${PageHeader} title=${t('Persona & prompt', '人格与提示词')}
+      description=${t('Shape their core persona, inspect or override the system prompt template, and review self-developed habits.', '编辑核心人格和提示词，查看自主形成的习惯。')} />
     <${Tabs} value=${tab} onChange=${setTab} tabs=${[
       ['file', t('Core persona', '核心人格')],
       ['prompt', t('System prompt', '系统提示词')],

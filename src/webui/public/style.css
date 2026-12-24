@@ -217,6 +217,7 @@ button.active-chip {
 }
 
 .mono { font-family: var(--mono); font-size: 12px; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.visually-hidden { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .small { font-size: 12.5px; }
 .muted { color: var(--muted); }
 .error { color: var(--bad); }
@@ -623,7 +624,7 @@ textarea.invalid, [aria-invalid=true] { border-color: var(--bad); }
 .field.wide { grid-column: 1 / -1; }
 .field-label { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; font-size: 12.5px; font-weight: 500; }
 .field-label .tiny { margin-left: auto; }
-.field-help { font-size: 12px; line-height: 1.65; color: var(--muted); }
+.field-help { overflow-wrap: anywhere; font-size: 12px; line-height: 1.65; color: var(--muted); }
 .field-help.warn { color: var(--warn); }
 .field-control > .row { flex-wrap: wrap; }
 .field.field-bool { grid-column: 1 / -1; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px 22px; border-bottom: 1px solid var(--line); padding-bottom: 16px; }
@@ -1264,6 +1265,27 @@ textarea.invalid, [aria-invalid=true] { border-color: var(--bad); }
 /* ==========================================================================
    Config, Plugins, Editors, Diff, Modals, Toasts
    ========================================================================== */
+.model-editor .card-head { align-items: center; padding-bottom: 14px; border-bottom: 1px solid var(--line); }
+.model-editor .card-head h2 { font-size: 17px; }
+.model-editor .field > .row > button, .credential-field > span { flex: none; }
+.model-editor .field > .row > button { min-height: 42px; }
+.model-editor .field-label, .config-results .field-label { min-height: 26px; font-size: 13px; }
+.model-editor .credential-field input[readonly] { background: var(--panel-2); font-size: 13px; min-height: 42px; }
+.model-editor .advanced-model { margin-top: 20px; padding-top: 15px; border-top: 1px solid var(--line); }
+.model-editor .advanced-model summary { font-weight: 550; font-size: 13px; }
+.advanced-model summary span { font-size: 12px; margin-left: 10px; color: var(--muted); font-weight: 400; }
+.model-choice { gap: 6px 18px; }
+.model-choice .check { min-height: 38px; font-size: 13.5px; }
+.model-choice .check:has(:checked) { color: var(--accent); }
+.model-choice .check input { margin-inline: 0; }
+.model-choice select { font-size: 13px; padding-block: 7px; }
+.model-editor .note { margin-bottom: 14px; }
+.config-search { width: min(310px, 100%); }
+.toc-links { display: grid; padding: 12px 10px 0; margin-top: 10px; border-top: 1px solid var(--line); gap: 8px; }
+.toc-links a { display: flex; align-items: center; justify-content: space-between; color: var(--muted); font-size: 12.5px; text-decoration: none; }
+.toc-links a:hover { color: var(--accent); }
+.toc-links svg { width: 14px; height: 14px; }
+.config-results .field-help.error { color: var(--bad); }
 .config-layout { display: grid; grid-template-columns: 176px minmax(0, 1fr); gap: 22px; align-items: start; }
 .toc { display: flex; flex-direction: column; gap: 4px; position: sticky; top: 74px; }
 .toc-group-label {
@@ -1800,13 +1822,44 @@ button.feed-more { background: none; border: 0; box-shadow: none; padding: 6px 0
 /* ==========================================================================
    Apps & Accounts
    ========================================================================== */
-.apps-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
-.app-card { display: flex; flex-direction: column; gap: 6px; }
-.app-card .card-head { align-items: flex-start; margin-bottom: 6px; }
-.app-card.is-disabled { opacity: 0.84; }
-.app-card.has-error { border-color: color-mix(in srgb, var(--bad) 55%, var(--line)); }
-.app-card-title { font-size: 15px; font-weight: 600; color: var(--text); }
-.app-badge-row { gap: 6px; margin-bottom: 2px; }
+.apps-filters { display: flex; gap: 12px; align-items: center; justify-content: space-between; }
+.apps-filters .kind-pill { min-height: 32px; padding-inline: 11px; font-size: 12.5px; }
+.apps-filters .search-field { flex: 0 1 254px; }
+.apps-filters .search-field input { padding-block: 7px; }
+.apps-filters .app-category { display: none; }
+.apps-grid { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow-card); }
+.app-card {
+  display: grid;
+  grid-template-columns: minmax(186px, 1.2fr) minmax(112px, .7fr) minmax(196px, 1fr) 46px;
+  grid-template-areas: "info state actions toggle" "description description description description";
+  gap: 5px 12px;
+  padding: 15px 20px;
+  min-width: 0;
+  align-items: center;
+}
+.app-card + .app-card { border-top: 1px solid var(--line); }
+.app-card:first-child { border-radius: var(--radius) var(--radius) 0 0; }
+.app-card:last-child { border-radius: 0 0 var(--radius) var(--radius); }
+.app-card:hover { background: color-mix(in srgb, var(--panel-2) 42%, transparent); }
+.app-info { grid-area: info; display: flex; gap: 12px; align-items: center; }
+.app-info > svg { width: 38px; height: 38px; padding: 9px; border-radius: 10px; color: var(--accent); background: var(--accent-soft); }
+.app-info > div { min-width: 0; }
+.app-card.is-disabled .app-info > svg { background: var(--panel-2); color: var(--muted); }
+.app-card.has-error { box-shadow: inset 3px 0 var(--bad); }
+.app-card-title { font-size: 14.5px; font-weight: 600; color: var(--text); overflow-wrap: anywhere; }
+.app-badge-row { grid-area: state; gap: 5px; }
+.app-badge-row a { display: block; max-width: 100%; text-decoration: none; }
+.app-enabled { grid-area: toggle; justify-self: end; display: flex; }
+.app-card-foot { grid-area: actions; justify-content: flex-end; gap: 4px; }
+.app-card-foot button { padding: 6px 8px; }
+.app-card-foot button svg { width: 15px; height: 15px; }
+.app-card-foot button.danger { color: var(--muted); }
+.app-card .note { grid-column: 1 / -1; }
+.app-description { grid-area: description; font-size: 12px; color: var(--muted); margin: 0 0 0 50px; }
+.app-notes { font-size: 12.5px; display: flex; align-items: baseline; gap: 16px; flex-wrap: wrap; color: var(--muted); }
+.app-notes a { display: inline-flex; align-items: center; gap: 6px; text-decoration: none; }
+.app-notes details[open] { flex-basis: 100%; }
+.app-notes details .note { margin-top: 6px; }
 .app-meta-list {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -1820,19 +1873,13 @@ button.feed-more { background: none; border: 0; box-shadow: none; padding: 6px 0
 .app-meta-list > div { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .app-meta-list dt { font-size: 11px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
 .app-meta-list dd { margin: 0; font-size: 12.5px; color: var(--text); overflow-wrap: anywhere; }
-.app-card-foot {
-  margin-top: auto;
-  padding-top: 10px;
-  border-top: 1px solid var(--line);
-  gap: 6px;
-}
-
 .apps-template-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 12px;
 }
 .app-template-card {
+  overflow-wrap: anywhere;
   display: flex;
   flex-direction: column;
   padding: 13px 14px;
@@ -2228,6 +2275,7 @@ button.feed-more { background: none; border: 0; box-shadow: none; padding: 6px 0
   .people-split { grid-template-columns: 268px minmax(0, 1fr); }
   .diary-day-group { grid-template-columns: 152px minmax(0, 1fr); gap: 16px; }
   .apps-template-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .app-card { gap: 6px 10px; padding: 14px 16px; grid-template-columns: minmax(165px, 1fr) minmax(98px, .7fr) minmax(210px, 1fr) 40px; }
 }
 
 @media (max-width: 980px) {
@@ -2244,7 +2292,7 @@ button.feed-more { background: none; border: 0; box-shadow: none; padding: 6px 0
   .pricing-rates .price-input { min-width: 0; max-width: none; }
   .editor-layout, .grid2, .overview-grid, .eval-history-grid, .people-split, .diary-day-group { grid-template-columns: 1fr; }
   .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .purpose-grid, .plugin-grid, .apps-grid, .eval-case-grid, .kernel-task-grid, .kernel-meta-strip { grid-template-columns: 1fr; }
+  .purpose-grid, .plugin-grid, .eval-case-grid, .kernel-task-grid, .kernel-meta-strip { grid-template-columns: 1fr; }
   .people-list-panel { position: static; max-height: 360px; }
   .diary-day-rail { position: static; border-right: 0; border-bottom: 1px solid var(--accent-line); padding: 0 0 8px; flex-direction: row; align-items: baseline; justify-content: space-between; }
   .diary-day-dot { display: none; }
@@ -2269,6 +2317,15 @@ button.feed-more { background: none; border: 0; box-shadow: none; padding: 6px 0
 }
 
 @media (max-width: 680px) {
+  .apps-filters .kind-pills { display: none; }
+  .apps-filters select.app-category { display: block; width: 39%; min-height: 44px; }
+  .apps-filters .search-field { flex: 1; min-width: 0; }
+  .apps-filters .search-field input { min-height: 44px; }
+  .app-card { grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "info toggle" "state state" "description description" "actions actions"; gap: 8px; }
+  .app-description { margin-left: 0; }
+  .app-card-foot { justify-content: flex-start; }
+  .app-card-foot button { min-height: 34px; }
+  .app-card-foot button.danger { margin-left: auto; }
   .pricing-add input { flex-basis: 100%; }
   .pricing-add button { flex: 1; }
   .topbar { padding: 7px 12px; min-height: 50px; gap: 6px; }
@@ -2296,7 +2353,15 @@ button.feed-more { background: none; border: 0; box-shadow: none; padding: 6px 0
   .config-layout { display: flex; flex-direction: column; gap: 14px; }
   .config-layout > div { width: 100%; }
   .toc { position: static; flex-direction: row; flex-wrap: wrap; width: 100%; }
-  .toc > .toc-group-label { display: none; }
+  .toc > .toc-group-label, .toc-links { display: none; }
+  .advanced-model summary span { display: block; margin: 5px 0 0; }
+  .credential-table thead { display: none; }
+  .credential-table tbody { display: block; }
+  .credential-table tr { display: flex; gap: 6px 14px; flex-wrap: wrap; align-items: center; padding: 12px 0; border-bottom: 1px solid var(--line); }
+  .credential-table tr:last-child { border: 0; }
+  .credential-table tr td { padding: 0; border: 0; min-width: 0; }
+  .credential-table td:first-child { font-weight: 600; flex-basis: 100%; }
+  .credential-table td:last-child { margin-left: auto; }
   .toc .toc-advanced { margin-top: 0; border: none; padding-top: 0; }
   .toc .toc-sub { flex-direction: row; flex-wrap: wrap; }
   .toc button { white-space: nowrap; padding: 8px 12px; }
@@ -2586,6 +2651,13 @@ button.feed-more { background: none; border: 0; box-shadow: none; padding: 6px 0
   background: var(--bg);
   border: 1px solid var(--line);
 }
+.health-panel .health-fold { margin: 0; }
+.health-panel .health-fold + .health-fold { margin-top: -10px; }
+.health-panel .health-fold > summary { font-size: 13px; color: var(--text); }
+.health-panel .alert-banner { flex-wrap: wrap; }
+.health-panel .alert-banner > .spacer { flex-basis: 216px; min-width: 0; }
+.health-panel .alert-banner > .row { gap: 6px; }
+.health-panel .alert-banner button { min-height: 34px; padding-inline: 12px; }
 .health-fold > summary.health-fold-summary {
   display: flex;
   align-items: center;

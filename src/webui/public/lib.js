@@ -174,7 +174,8 @@ export function useAsync(load, deps = [], { retainOnError = false } = {}) {
     pending.current?.abort();
     setState({ data, loading: false });
   }, []);
-  return { ...state, reload, set };
+  const poll = useCallback(() => { if (!pending.current) return reload(); }, [reload]);
+  return { ...state, reload, poll, set };
 }
 
 // --- line diff ---
@@ -225,8 +226,8 @@ export function DiffView({ before, after, context = 3 }) {
 export function Card({ title, subtitle, actions, children, class: extra = '' }) {
   return html`<section class=${`card ${extra}`.trim()}>${title || actions ? html`<header class="card-head"><div class="card-head-title"><h2>${title}</h2>${subtitle ? html`<div class="card-subtitle">${subtitle}</div>` : null}</div><div class="row">${actions}</div></header>` : null}${children}</section>`;
 }
-export function Toggle({ value, onChange, disabled, label, id }) {
-  return html`<label class=${`switch ${disabled ? 'disabled' : ''}`}><input id=${id} type="checkbox" checked=${Boolean(value)} disabled=${disabled} onChange=${event => onChange(event.currentTarget.checked)} /><span class="slider"></span>${label ? html`<span>${label}</span>` : null}</label>`;
+export function Toggle({ value, onChange, disabled, label, id, accessibleName }) {
+  return html`<label class=${`switch ${disabled ? 'disabled' : ''}`}><input id=${id} aria-label=${accessibleName} type="checkbox" checked=${Boolean(value)} disabled=${disabled} onChange=${event => onChange(event.currentTarget.checked)} /><span class="slider"></span>${label ? html`<span>${label}</span>` : null}</label>`;
 }
 export function Badge({ kind = '', children, title }) { return html`<span title=${title} class=${`badge ${kind}`.trim()}>${children}</span>`; }
 export function PageHeader({ title, description, children }) {
@@ -286,7 +287,7 @@ export function Modal({ title, onClose, children, footer, wide, busy = false, cl
   return html`<div class=${`modal-back ${extra}`.trim()} onClick=${event => { if (event.target === event.currentTarget) close.current(); }}>
     <div ref=${dialog} tabIndex="-1" class=${`modal ${wide ? 'wide' : ''}`} role="dialog" aria-modal="true" aria-label=${title}>
       <header class="card-head"><h2>${title}</h2><button class="ghost icon" disabled=${busy} onClick=${() => close.current()} aria-label=${t('Close', '关闭')}>✕</button></header>
-      <div class="modal-body">${children}</div>
+      <div class="modal-body" inert=${busy ? '' : undefined} aria-busy=${busy}>${children}</div>
       ${footer ? html`<footer class="modal-foot">${footer}</footer>` : null}
     </div></div>`;
 }
@@ -310,7 +311,10 @@ export function Tabs({ tabs, value, onChange }) {
   return html`<div ref=${strip} class="tabs" role="tablist" aria-label=${t('Sections', '页面分区')} onKeyDown=${move}>${tabs.map(([id, label, count]) => html`<button key=${id} role="tab" tabIndex=${value === id ? 0 : -1} aria-selected=${value === id} class=${value === id ? 'active' : ''} onClick=${() => onChange(id)}><span>${label}</span>${count !== undefined && count !== null ? html`<span class="tab-count">${count}</span>` : null}</button>`)}</div>`;
 }
 export function Loading({ state }) {
-  if (state?.error) return html`<div class="card error-card"><div class="row between wrap"><p class="error" style="margin:0">${state.error.message}</p><button onClick=${state.reload}>${t('Retry', '重试')}</button></div></div>`;
+  if (state?.loading === false && state.data === null && !state.error) {
+    return html`<div class="note" role="status">${t('This item is no longer available.', '此条记录已不可用。')}</div>`;
+  }
+  if (state?.error) return html`<div class="card error-card" role="alert"><div class="row between wrap"><p class="error" style="margin:0">${state.error.message}</p><button onClick=${state.reload}>${t('Retry', '重试')}</button></div></div>`;
   return html`<div class="card skeleton-card" aria-busy="true"><div class="skeleton-line short"></div><div class="skeleton-line"></div><div class="skeleton-line med"></div></div>`;
 }
 /** What saving means for the working context: kept across the restart, or begun afresh (persona, prompt, model, tools, and account make up its identity). */
@@ -323,7 +327,7 @@ export function ContextNote({ context }) {
 }
 
 /** One field of the configuration: shows the default in grey until set, and can go back to it. */
-export function ConfigField({ form, path, type = 'string', label, help, nullable, options, min, max, step, warn, placeholder }) {
+export function ConfigField({ form, path, type = 'string', label, help, nullable, options, min, max, step, warn, placeholder, wide }) {
   const value = form.get(path);
   const fallback = value === undefined && getPath(form.raw, path) !== undefined ? undefined : getPath(form.effective, path);
   const unset = value === undefined;
@@ -370,7 +374,7 @@ export function ConfigField({ form, path, type = 'string', label, help, nullable
       onInput=${edit} onBlur=${() => { if (!buffered?.error) form.buffer(path, null); }}></textarea>
       ${buffered?.error ? html`<p class="field-help error" id=${'invalid-' + path}>${buffered.error}</p>` : null}`;
   } else control = html`<input id=${`field-${path}`} type="text" value=${value ?? ''} placeholder=${fallback ?? placeholder ?? ''} onInput=${event => set(event.currentTarget.value === '' ? undefined : event.currentTarget.value)} spellcheck="false" />`;
-  return html`<div class=${`field ${type === 'bool' ? 'field-bool' : ''}`}>
+  return html`<div class=${`field ${type === 'bool' ? 'field-bool' : ''} ${wide ? 'wide' : ''}`.trim()}>
     <div class="field-label"><label for=${`field-${path}`}>${displayLabel}</label>${unset && fallback !== undefined ? html`<${Badge}>${t('default', '默认')}<//>` : null}
       ${!unset ? html`<button class="ghost tiny" title=${t('Back to the default', '恢复默认')} aria-label=${t(`Reset ${displayLabel}`, `重置${displayLabel}`)} onClick=${() => form.set(path, undefined)}>↺</button>` : null}</div>
     <div class="field-control">${control}</div>

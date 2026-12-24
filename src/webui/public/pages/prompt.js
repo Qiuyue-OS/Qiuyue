@@ -107,6 +107,6 @@ export function PromptWorkspace({ live, overview, active = true, detail, refresh
 
 export function PromptPage() {
   return html`
-    <${PageHeader} title=${t('System prompt', '系统提示词')} eyebrow="SYSTEM PROMPT" description=${t('Edit the starting point of each thought, with every change visible.', '编辑每次思考的起点，清楚看见每次修改。')} />
+    <${PageHeader} title=${t('System prompt', '系统提示词')} description=${t('Edit the starting point of each thought, with every change visible.', '编辑每次思考的起点，清楚看见每次修改。')} />
     <${PromptWorkspace} />`;
 }

@@ -11,15 +11,13 @@ import { api, Badge, Card, ConfigField, failed, html, Loading, PageHeader, SaveB
 
 /** The configuration sections that have no page of their own; apps, accounts, and model endpoints live on theirs. */
 const generalSections = () => [
-  ['identity', t('Identity', '主体身份'), [
+  ['identity', t('Identity & language', '主体身份与语言'), [
     {
       path: 'identity.name',
-      label: t('Display name', '数字生命显示名'),
+      label: t('Display name', '数字生命显示名'), wide: true,
       placeholder: t('Digital Life', '数字生命'),
-      help: t('Display name across the UI (edit core persona on the Persona page).', '界面上显示的名字（核心人设在「人格与提示词」页编辑）。'),
+      help: t('Shown across the panel. The core persona is managed separately.', '在控制面板中显示，核心人格可单独编辑。'),
     },
-  ]],
-  ['locale', t('Language & timezone', '语言与时区'), [
     { path: 'uiLanguage', type: 'select', label: t('Interface language', '界面语言'), options: [['en', 'English'], ['zh', '中文']], help: t('Restart after changing.', '修改后重启生效。') },
     { path: 'timeZone', label: t('Time zone (IANA)', '时区（IANA）'), placeholder: 'Asia/Shanghai', help: t('Used for chat timestamps, calendar rhythm, and daily call limits.', '用于聊天时间、日程节律与每日调用上限统计。') },
   ]],
@@ -277,20 +275,30 @@ export function ConfigPage({ overview, refresh, subtab }) {
   const general = generalSections();
   const advanced = advancedSections();
   const all = [...general, ...advanced];
-  const [section, setSection] = useSection('config', subtab, [
+  const [search, setSearch] = useState('');
+  const needle = search.trim().toLowerCase();
+  const [section, navigate] = useSection('config', subtab === 'locale' ? 'identity' : subtab, [
     ...all.map(([id]) => id), ...(hasDesktop ? ['desktop'] : []), 'raw',
   ]);
+  const setSection = next => { setSearch(''); navigate(next); };
+  const matches = (_, title, field) => !needle || [title, field.path, field.label, field.help, field.warn]
+    .some(value => value?.toLowerCase().includes(needle));
+  const matchCount = all.reduce((count, [id, title, fields]) => count + fields.filter(field => matches(id, title, field)).length, 0);
+  if (overview?.onboarding?.configExists === false) return html`<div class="note"><a href="#/overview">${t('Set up your configuration first', '先到总览创建配置')}</a></div>`;
   if (!form.state.data) return html`<${Loading} state=${form.state} />`;
   const tab = section === 'raw' ? 'raw' : 'form';
   const isAdvancedActive = advanced.some(([id]) => id === section);
   return html`
-    <${PageHeader} title=${t('Configuration', '运行配置')} eyebrow="CONFIGURATION" description=${t('Identity, language, autonomous life, and runtime tuning.', '管理主体身份、语言时区、自主生活与运行参数。')}>
-      <a class="button ghost" href="#/apps">${t('Apps & accounts ↗', '应用与账号 ↗')}</a>
-      <a class="button ghost" href="#/models">${t('Models & keys ↗', '模型与凭据 ↗')}</a>
+    <${PageHeader} title=${t('Configuration', '运行配置')} description=${t('Restart to apply file changes. Reset a field with ↺.', '文件修改在重启后生效，点 ↺ 恢复默认值。')}>
+      ${form.raw && tab === 'form' ? html`<div class="search-field config-search">
+        <${Icon} name="search" />
+        <input type="search" aria-label=${t('Search settings', '搜索配置项')} placeholder=${t('Search settings…', '搜索配置项或字段名…')} value=${search}
+          onInput=${event => setSearch(event.currentTarget.value)} />
+      </div>` : null}
     <//>
     ${form.error ? html`<p class="note error">${t('The configuration on disk does not load: ', '磁盘上的配置无法加载：')}${form.error}</p>` : null}
-    <p class="muted small">${t('Restart to apply saved changes. Grey values are defaults (↺ resets).', '修改保存后需重启生效；灰色为默认值，点 ↺ 恢复。')}</p>
-    <${Tabs} value=${form.raw ? tab : 'raw'} onChange=${next => setSection(next === 'form' ? 'identity' : 'raw')} tabs=${[['form', t('Settings', '配置项')], ['raw', t('Raw JSON', '原始 JSON')]]} />
+    ${form.raw ? html`<${Tabs} value=${tab} onChange=${next => setSection(next === 'form' ? 'identity' : 'raw')}
+      tabs=${[['form', t('Settings', '配置项')], ['raw', t('Raw JSON', '原始 JSON')]]} />` : null}
     <div hidden=${!form.raw || tab !== 'form'} class="config-layout">
       <nav class="toc" aria-label=${t('Configuration groups', '配置分类')}>
         <div class="toc-group-label">${t('General', '常用设置')}</div>
@@ -302,10 +310,28 @@ export function ConfigPage({ overview, refresh, subtab }) {
             ${advanced.map(([id, title]) => html`<button key=${id} class=${section === id ? 'active' : ''} aria-pressed=${section === id} onClick=${() => setSection(id)}>${title}</button>`)}
           </div>
         </details>
+        <div class="toc-links">
+          <a href="#/persona">${t('Core persona', '核心人格')} <${Icon} name="next" /></a>
+          <a href="#/apps">${t('Apps & accounts', '应用与账号')} <${Icon} name="next" /></a>
+          <a href="#/models">${t('Models & keys', '模型与凭据')} <${Icon} name="next" /></a>
+        </div>
       </nav>
-      <div>
-        ${all.map(([id, title, fields]) => html`<section key=${id} hidden=${section !== id}><${Card} title=${title}><div class="fields">${[...fields].sort((a, b) => Number(b.type === 'bool') - Number(a.type === 'bool')).map(field => html`<${ConfigField} key=${field.path} form=${form} ...${field} />`)}</div><//></section>`)}
-        ${hasDesktop ? html`<section key="desktop" hidden=${section !== 'desktop'}><${DesktopEnvironmentCard} overview=${overview} refresh=${refresh} /></section>` : null}
+      <div class="stack config-results">
+        ${needle ? html`<div class="row between" role="status">
+          <strong>${t(`${matchCount} matching settings`, `找到 ${matchCount} 个配置项`)}</strong>
+          <button class="ghost tiny" onClick=${() => setSearch('')}>${t('Clear search', '清除搜索')}</button>
+        </div>` : null}
+        ${all.map(([id, title, fields]) => {
+          const filtered = fields.filter(field => matches(id, title, field));
+          return html`<section key=${id} hidden=${needle ? !filtered.length : section !== id}>
+            <${Card} title=${title}>
+              <div class="fields">${filtered.sort((a, b) => Number(b.type === 'bool') - Number(a.type === 'bool'))
+                .map(field => html`<${ConfigField} key=${field.path} form=${form} ...${field} />`)}
+              </div>
+            <//>
+          </section>`;
+        })}
+        ${hasDesktop ? html`<section key="desktop" hidden=${Boolean(needle || section !== 'desktop')}><${DesktopEnvironmentCard} overview=${overview} refresh=${refresh} /></section>` : null}
       </div>
     </div>
     <div hidden=${Boolean(form.raw) && tab !== 'raw'}><${RawEditor} form=${form} refresh=${refresh} /></div>

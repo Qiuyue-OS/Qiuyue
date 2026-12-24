@@ -507,8 +507,8 @@ export function MemoriesPage({ overview, subtab }) {
   const identityName = overview?.identityName || t('Digital Life', '数字生命');
 
   return html`
-    <${PageHeader} title=${t('Memories & people', '记忆与人物')} eyebrow="MEMORY ARCHIVE"
-      description=${t('Read the journal, see the people they know, and search everything they remember.', '翻阅日记、看看 TA 认识的朋友，搜 TA 记得的每一件事。')} />
+    <${PageHeader} title=${t('Memories & people', '记忆与人物')}
+      description=${t('Read the journal, see the people they know, and search everything they remember.', '查找日记、人物印象和其他记忆。')} />
     <${Tabs} value=${tab} onChange=${setTab} tabs=${[
       ['diary', t('Diary timeline', '日记时间轴')],
       ['people', t('People & impressions', '人物与印象')],

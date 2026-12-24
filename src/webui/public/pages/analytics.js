@@ -367,7 +367,7 @@ function PricingEditor({ pricingState, observedModels, onSaved }) {
 export function AnalyticsPage({ subtab } = {}) {
   const [tab, setTab] = useSection('analytics', subtab, ['trends', 'pricing']);
   const [win, setWin] = useState('7d');
-  const usage = useAsync(() => api(`/api/model-usage?window=${win}`), [win]);
+  const usage = useAsync(signal => api(`/api/model-usage?window=${win}`, { signal }), [win]);
   const pricing = useAsync(() => api('/api/pricing'));
 
   const data = usage.data;
@@ -376,8 +376,7 @@ export function AnalyticsPage({ subtab } = {}) {
   const totalPurposeTokens = Math.max(1, ...(data?.byPurpose ?? []).map(p => p.totalTokens));
 
   return html`
-    <${PageHeader} title=${t('Cost & cache analytics', '用量与缓存分析')} eyebrow="OBSERVABILITY & COST"
-      description=${t('Token spend, estimated cost, and cache hit rate.', '查看 Token 消耗、估算费用与缓存命中率。')}>
+    <${PageHeader} title=${t('Usage & cost', '用量与费用')}>
       <div class="segmented" role="group" aria-label=${t('Time window', '时间范围')}>
         ${[['24h', t('24 hours', '24 小时')], ['7d', t('7 days', '7 天')], ['30d', t('30 days', '30 天')]].map(([id, label]) => html`
           <button type="button" class=${win === id ? 'active' : ''} onClick=${() => setWin(id)}>${label}</button>`)}
@@ -392,7 +391,12 @@ export function AnalyticsPage({ subtab } = {}) {
 
     <div hidden=${tab !== 'pricing'}><${PricingEditor} pricingState=${pricing} observedModels=${observedModels} onSaved=${usage.reload} /></div>
 
-    ${tab === 'trends' ? !data ? html`<${Loading} state=${usage} />` : html`
+    ${tab === 'trends' ? !data || usage.loading ? html`<${Loading} state=${usage} />`
+      : data.total === 0 ? html`<${Card}><${EmptyState} icon=${html`<${Icon} name="analytics" />`}
+        title=${t('No model calls in this period', '这段时间暂无模型调用')}
+        description=${t('Choose another period or set prices to estimate costs for future requests.', '可以切换时间范围，或先设置模型单价，方便后续估算费用。')}
+        action=${html`<button onClick=${() => setTab('pricing')}>${t('Set rates', '配置单价')}</button>`} /><//>`
+      : html`
       ${data.cacheHealth?.dropWarning ? html`<div class="note warn alert-banner">
         <${Icon} name="alert" />
         <div>
@@ -468,7 +472,7 @@ export function AnalyticsPage({ subtab } = {}) {
           </tr></thead>
           <tbody>${modelGroups.map(row => html`<tr>
             <td><strong>${purposeName(row.purpose === 'compaction' ? 'compaction' : row.owner === 'review' ? 'review' : 'thought')}</strong><div class="mono muted">${row.provider}/${row.model}</div></td>
-            <td class="mono">${number(row.calls)}<div class="muted">${row.errors ? `${row.errors} err` : `${row.success} ok`}</div></td>
+            <td class="mono">${number(row.calls)}<div class="muted">${row.errors ? t(`${row.errors} errors`, `${row.errors} 次错误`) : t(`${row.success} ok`, `${row.success} 次成功`)}</div></td>
             <td class="mono">${row.measuredCalls ? number(row.input) : '—'}</td>
             <td class="mono">${row.measuredCalls ? `${number(row.cacheRead)} / ${number(row.cacheWrite)}` : '—'}</td>
             <td class="mono">${row.measuredCalls ? number(row.output) : '—'}${row.reasoning !== null ? html`<div class="muted">${t('reasoning', '推理')}: ${number(row.reasoning)}</div>` : null}</td>

@@ -25,6 +25,7 @@ import {
   useAsync,
   useEffect,
   useMemo,
+  useOperation,
   useRef,
   useState,
 } from '../lib.js';
@@ -449,13 +450,15 @@ function SchemaFields({ appId = '', schema, defaults, value, onChange, secretMap
 }
 
 /** Universal multi-platform Tool Permissions modal (works for any App with `hasCatalog === true`). */
-function PermissionsModal({ instance, configHash, onClose, onSaved }) {
+function PermissionsModal({ instance, configHash: initialHash, onClose, onSaved }) {
+  const [configHash] = useState(initialHash);
   const catalog = useAsync(signal => api(`/api/apps/${encodeURIComponent(instance.appId)}/catalog`, { signal }), [instance.appId]);
   const [tools, setTools] = useState(() => structuredClone(instance.tools ?? { allow: '*', deny: [] }));
   const [query, setQuery] = useState('');
   const [category, setCategory] = useState('');
   const [accessFilter, setAccessFilter] = useState('all');
-  const [saving, setSaving] = useState(false);
+  const [operation, perform] = useOperation();
+  const saving = Boolean(operation);
   const [error, setError] = useState('');
 
   const actions = catalog.data?.actions ?? [];
@@ -534,12 +537,11 @@ function PermissionsModal({ instance, configHash, onClose, onSaved }) {
     }
   };
 
-  const save = async () => {
-    setSaving(true);
+  const save = () => perform('save', async () => {
     setError('');
     try {
       const result = await api(`/api/apps/instances/${encodeURIComponent(instance.instanceId)}`, {
-        method: 'PUT',
+        method: 'PUT', timeout: 30_000,
         body: { tools, hash: configHash },
       });
       toast(
@@ -552,15 +554,13 @@ function PermissionsModal({ instance, configHash, onClose, onSaved }) {
       onClose();
     } catch (err) {
       setError(err.message);
-    } finally {
-      setSaving(false);
     }
-  };
+  });
 
   const source = catalog.data?.source;
   const shownAllowed = shown.filter(a => isAllowed(a.name)).length;
 
-  return html`<${Modal} wide
+  return html`<${Modal} wide busy=${saving}
     title=${`${instance.name} (${instance.instanceId}) · ${t('Tool Permissions', '接口权限')}`}
     onClose=${onClose}
     footer=${html`
@@ -675,7 +675,8 @@ function PermissionsModal({ instance, configHash, onClose, onSaved }) {
 }
 
 /** Edit settings modal for any configured or auto-enabled App Instance. */
-function InstanceEditorModal({ instance, template, secretMap, configHash, initialError = '', onClose, onSaved, onOpenPermissions }) {
+function InstanceEditorModal({ instance, template, secretMap, configHash: initialHash, initialError = '', onClose, onSaved, onOpenPermissions }) {
+  const [configHash] = useState(initialHash);
   const traits = template?.traits ?? instance.traits ?? {};
   const manifest = template?.manifest;
   const [enabled, setEnabled] = useState(Boolean(instance.enabled));
@@ -687,7 +688,8 @@ function InstanceEditorModal({ instance, template, secretMap, configHash, initia
       : instance.essentialOverride ? 'true' : 'false',
   );
   const [settings, setSettings] = useState(() => structuredClone(instance.rawSettings ?? {}));
-  const [saving, setSaving] = useState(false);
+  const [operation, perform] = useOperation();
+  const saving = Boolean(operation);
   const [error, setError] = useState(initialError);
 
   const accountError = validateAccountIdInput(accountId, traits.account, enabled);
@@ -696,9 +698,8 @@ function InstanceEditorModal({ instance, template, secretMap, configHash, initia
   const credInfo = effectiveTokenEnv ? secretMap.get(effectiveTokenEnv) : null;
   const showTokenEnv = Boolean(traits.account || instance.tokenEnv || instance.rawTokenEnv || manifest?.id === 'drawing' || manifest?.id === 'web-search' || Object.values(manifest?.configSchema?.properties ?? {}).some(p => p?.credential));
 
-  const save = async () => {
+  const save = () => perform('save', async () => {
     if (accountError) { setError(accountError); return; }
-    setSaving(true);
     setError('');
     try {
       const payload = {
@@ -710,7 +711,7 @@ function InstanceEditorModal({ instance, template, secretMap, configHash, initia
         hash: configHash,
       };
       const result = await api(`/api/apps/instances/${encodeURIComponent(instance.instanceId)}`, {
-        method: 'PUT',
+        method: 'PUT', timeout: 30_000,
         body: payload,
       });
       toast(
@@ -723,12 +724,10 @@ function InstanceEditorModal({ instance, template, secretMap, configHash, initia
       onClose();
     } catch (err) {
       setError(err.message);
-    } finally {
-      setSaving(false);
     }
-  };
+  });
 
-  return html`<${Modal} wide
+  return html`<${Modal} wide busy=${saving}
     title=${`${instance.name} · ${instance.instanceId}`}
     onClose=${onClose}
     footer=${html`
@@ -813,7 +812,8 @@ function InstanceEditorModal({ instance, template, secretMap, configHash, initia
 }
 
 /** "+ Add Instance" wizard modal for instantiating any `multiInstance: true` App template. */
-function AddInstanceModal({ templates, takenIds, initialAppId, secretMap, configHash, onClose, onCreated }) {
+function AddInstanceModal({ templates, takenIds, initialAppId, secretMap, configHash: initialHash, onClose, onCreated }) {
+  const [configHash] = useState(initialHash);
   const multiTemplates = useMemo(() => templates.filter(tpl => tpl.traits?.multiInstance), [templates]);
   const [selectedAppId, setSelectedAppId] = useState(() => initialAppId && multiTemplates.some(x => x.id === initialAppId) ? initialAppId : (multiTemplates[0]?.id ?? ''));
   const template = multiTemplates.find(tpl => tpl.id === selectedAppId) ?? multiTemplates[0];
@@ -824,10 +824,12 @@ function AddInstanceModal({ templates, takenIds, initialAppId, secretMap, config
   const [tokenEnv, setTokenEnv] = useState(() => template?.traits?.account?.defaultTokenEnv ?? '');
   const [essentialMode, setEssentialMode] = useState('default');
   const [settings, setSettings] = useState(() => structuredClone(template?.manifest?.defaults ?? {}));
-  const [saving, setSaving] = useState(false);
+  const [operation, perform] = useOperation();
+  const saving = Boolean(operation);
   const [error, setError] = useState('');
 
   const pickTemplate = nextAppId => {
+    if (nextAppId === selectedAppId) return;
     const next = multiTemplates.find(tpl => tpl.id === nextAppId);
     setSelectedAppId(nextAppId);
     setInstanceId(next ? suggestInstanceId(next.id, takenIds, next.manifest) : '');
@@ -843,9 +845,8 @@ function AddInstanceModal({ templates, takenIds, initialAppId, secretMap, config
   const credInfo = tokenEnv.trim() ? secretMap.get(tokenEnv.trim()) : null;
   const showTokenEnv = Boolean(template?.traits?.account || Object.values(template?.manifest?.configSchema?.properties ?? {}).some(p => p?.credential));
 
-  const submit = async () => {
+  const submit = () => perform('save', async () => {
     if (!template || idError || accountError) return;
-    setSaving(true);
     setError('');
     try {
       const payload = {
@@ -859,7 +860,7 @@ function AddInstanceModal({ templates, takenIds, initialAppId, secretMap, config
         settings,
         hash: configHash,
       };
-      const result = await api('/api/apps/instances', { method: 'POST', body: payload });
+      const result = await api('/api/apps/instances', { method: 'POST', timeout: 30_000, body: payload });
       toast(
         result.restartRequired
           ? t(`Created ${payload.instanceId}. Restart the daemon to activate.`, `已创建实例 ${payload.instanceId}，重启常驻进程后生效。`)
@@ -870,12 +871,10 @@ function AddInstanceModal({ templates, takenIds, initialAppId, secretMap, config
       onClose();
     } catch (err) {
       setError(err.message);
-    } finally {
-      setSaving(false);
     }
-  };
+  });
 
-  return html`<${Modal} wide
+  return html`<${Modal} wide busy=${saving}
     title=${t('Add app instance', '添加应用实例')}
     onClose=${onClose}
     footer=${html`
@@ -1705,11 +1704,12 @@ function AppView({ instance, onClose, live, overview, refresh, onReloaded, revis
   ${!invalidated && memoryId ? html`<${MemoryDetailModal} id=${memoryId} onSelectMemory=${setMemoryId} onClose=${() => setMemoryId('')} />` : null}`;
 }
 
-function DeleteInstanceModal({ instance, configHash, onClose, onDeleted }) {
-  const [busy, setBusy] = useState(false);
+function DeleteInstanceModal({ instance, configHash: initialHash, onClose, onDeleted }) {
+  const [configHash] = useState(initialHash);
+  const [operation, perform] = useOperation();
+  const busy = Boolean(operation);
   const [error, setError] = useState('');
-  const confirmDelete = async () => {
-    setBusy(true);
+  const confirmDelete = () => perform('delete', async () => {
     setError('');
     try {
       const result = await api(`/api/apps/instances/${encodeURIComponent(instance.instanceId)}`, {
@@ -1726,11 +1726,9 @@ function DeleteInstanceModal({ instance, configHash, onClose, onDeleted }) {
       onClose();
     } catch (err) {
       setError(err.message);
-    } finally {
-      setBusy(false);
     }
-  };
-  return html`<${Modal} title=${t(`Delete instance "${instance.instanceId}"`, `删除实例「${instance.instanceId}」`)} onClose=${onClose}
+  });
+  return html`<${Modal} busy=${busy} title=${t(`Delete instance "${instance.instanceId}"`, `删除实例「${instance.instanceId}」`)} onClose=${onClose}
     footer=${html`
       <button class="ghost" disabled=${busy} onClick=${onClose}>${t('Cancel', '取消')}</button>
       <button class="danger" disabled=${busy} onClick=${confirmDelete}>${busy ? t('Deleting…', '删除中…') : t('Delete instance', '确认删除')}</button>
@@ -1747,7 +1745,7 @@ function DeleteInstanceModal({ instance, configHash, onClose, onDeleted }) {
 }
 
 export function AppsPage({ overview, live, refresh, subtab } = {}) {
-  const info = useAsync(signal => api('/api/apps', { signal }));
+  const info = useAsync(signal => api('/api/apps', { signal }), [], { retainOnError: true });
   const secrets = useAsync(signal => api('/api/secrets', { signal }));
   const packages = useAsync(signal => api('/api/apps/packages', { signal }));
   const [activeTab, setActiveTab] = useSection('apps', subtab, ['active', 'catalog']);
@@ -1755,7 +1753,7 @@ export function AppsPage({ overview, live, refresh, subtab } = {}) {
   const [search, setSearch] = useState('');
   const [reloadingTarget, setReloadingTarget] = useState(null);
   const [togglingId, setTogglingId] = useState(null);
-  const [installingPkg, setInstallingPkg] = useState('');
+  const [installingPkg, install] = useOperation();
   const [customPkgSource, setCustomPkgSource] = useState('');
   const [lastReloadResult, setLastReloadResult] = useState(null);
   const [editing, setEditing] = useState(null); // { instance, initialError? }
@@ -1768,12 +1766,22 @@ export function AppsPage({ overview, live, refresh, subtab } = {}) {
   const modalOpen = Boolean(editing || addingAppId !== null || permInstance || viewingInstance || deleting);
 
   useEffect(() => {
-    if (!subtab?.startsWith('view:')) { openedSubtabRef.current = ''; return; }
+    if (!subtab?.startsWith('view:')) {
+      if (openedSubtabRef.current) setViewingInstance(null);
+      openedSubtabRef.current = '';
+      return;
+    }
     if (openedSubtabRef.current === subtab) return;
     const targetId = subtab.slice(5);
-    const list = info.data?.instances ?? [];
+    if (!info.data) return;
+    const list = info.data.instances ?? [];
     const match = list.find(inst => inst.instanceId === targetId && inst.views?.length && !inst.removedFromConfig);
-    if (!match) return;
+    if (!match) {
+      setViewingInstance(null);
+      openedSubtabRef.current = subtab;
+      toast(t('This app view is no longer available.', '当前应用已无法打开此视图。'), 'warn');
+      return;
+    }
     const loc = localizeApp(match.appId, match.name, match.description);
     openedSubtabRef.current = subtab;
     setViewingInstance({ ...match, name: loc.name, description: loc.description });
@@ -1781,13 +1789,13 @@ export function AppsPage({ overview, live, refresh, subtab } = {}) {
 
   useEffect(() => {
     const timer = setInterval(() => {
-      if (!document.hidden && !modalOpen) info.reload();
+      if (!document.hidden && !modalOpen) info.poll();
     }, 4000);
     return () => clearInterval(timer);
-  }, [info.reload, modalOpen]);
+  }, [info.poll, modalOpen]);
 
   const reloadAllData = async () => {
-    await Promise.all([info.reload(), secrets.reload()]);
+    await Promise.all([info.reload(), secrets.reload(), refresh?.()]);
   };
 
   if (!info.data) return html`<${Loading} state=${info} />`;
@@ -1812,6 +1820,7 @@ export function AppsPage({ overview, live, refresh, subtab } = {}) {
 
   const needle = search.trim().toLowerCase();
   const filteredInstances = instances.filter(inst => {
+    // Include disabled instances so they can be enabled again.
     if (category !== 'all' && inst.category !== category) return false;
     if (!needle) return true;
     return [
@@ -1826,7 +1835,7 @@ export function AppsPage({ overview, live, refresh, subtab } = {}) {
       ...(inst.provides ?? []),
       ...(inst.requires ?? []),
     ].some(part => typeof part === 'string' && part.toLowerCase().includes(needle));
-  });
+  }).sort((a, b) => Number(b.category === 'chat') - Number(a.category === 'chat'));
 
   const pkgData = packages.data;
   const availablePkgs = (pkgData?.available ?? []).filter(item => !item.isolatedDependencies);
@@ -1872,14 +1881,17 @@ export function AppsPage({ overview, live, refresh, subtab } = {}) {
 
   const pendingRestartIds = data.running?.restartRequired ?? [];
   const canHotReload = Boolean(data.daemonRunning && data.running?.ready);
-  const activeReload = lastReloadResult ?? data.running?.lastReload;
+  const reported = data.running?.lastReload;
+  const activeReload = !lastReloadResult || reported?.finishedAt > lastReloadResult.finishedAt ? reported : lastReloadResult;
   const credProblems = data.inspected?.credentials?.problems ?? [];
   const credWarnings = data.inspected?.credentials?.warnings ?? [];
+  const enabled = instances.filter(inst => inst.enabled && !inst.removedFromConfig).length;
+  const disabled = instances.filter(inst => !inst.enabled && !inst.removedFromConfig).length;
+  const writePending = Boolean(installingPkg || togglingId || reloadingTarget || info.error);
 
-  const installSource = async source => {
+  const installSource = source => install(source.trim(), async () => {
     const target = source.trim();
-    if (!target) return;
-    setInstallingPkg(target);
+    if (!target || writePending) return;
     try {
       const res = await api('/api/apps/packages/install', { method: 'POST', body: { source: target } });
       toast(t(`Installed "${res.installed.id}". You can now add an instance.`, `已安装「${res.installed.id}」，现在可添加实例。`), 'ok');
@@ -1887,16 +1899,15 @@ export function AppsPage({ overview, live, refresh, subtab } = {}) {
       await Promise.all([info.reload(), packages.reload(), refresh?.()]);
     } catch (err) {
       failed(err);
-    } finally {
-      setInstallingPkg('');
     }
-  };
+  });
 
   const handleToggleEnabled = async (inst, nextEnabled) => {
+    if (writePending) return;
     setTogglingId(inst.instanceId);
     try {
       const result = await api(`/api/apps/instances/${encodeURIComponent(inst.instanceId)}`, {
-        method: 'PUT',
+        method: 'PUT', timeout: 30_000,
         body: { enabled: nextEnabled, hash: data.configHash },
       });
       toast(
@@ -1923,6 +1934,7 @@ export function AppsPage({ overview, live, refresh, subtab } = {}) {
   };
 
   const handleReload = async target => {
+    if (writePending) return;
     setReloadingTarget(target);
     try {
       const result = await api('/api/apps/reload', { method: 'POST', body: { target } });
@@ -1969,14 +1981,14 @@ export function AppsPage({ overview, live, refresh, subtab } = {}) {
   return html`
     <${PageHeader}
       title=${t('Apps & accounts', '应用与账号')}
-      eyebrow="APPS & ACCOUNTS"
-      description=${t('Manage chat platforms, tools, and app instances.', '管理聊天平台、工具与应用实例。')}>
-      <button class="primary" onClick=${() => setAddingAppId('')}><${Icon} name="plus" />${t('Add instance', '添加实例')}</button>
-      <button disabled=${!canHotReload || reloadingTarget !== null} onClick=${() => handleReload('all')}>
+      description=${t(`${enabled} enabled · ${disabled} off`, `已启用 ${enabled} 个，已停用 ${disabled} 个`)}>
+      ${data.daemonRunning ? html`<button disabled=${!canHotReload || writePending} onClick=${() => handleReload('all')}>
         <${Icon} name="refresh" />${reloadingTarget === 'all' ? t('Reloading…', '重载中…') : t('Hot-reload all', '全部热重载')}
-      </button>
-      <a class="button ghost" href="#/models/credentials"><${Icon} name="key" />${t('Credentials ↗', '凭据管理 ↗')}</a>
+      </button>` : null}
+      <button class="primary" disabled=${writePending} onClick=${() => setAddingAppId('')}><${Icon} name="plus" />${t('Add instance', '添加实例')}</button>
     <//>
+    ${info.error ? html`<${Loading} state=${info} />` : null}
+    ${secrets.error ? html`<${Loading} state=${secrets} />` : null}
 
     <datalist id="apps-secret-names">${secretEntries.map(entry => html`<option key=${entry.name} value=${entry.name} />`)}</datalist>
 
@@ -1986,7 +1998,7 @@ export function AppsPage({ overview, live, refresh, subtab } = {}) {
       <span>${t('Restart needed to apply changes for: ', '以下应用的修改需重启生效：')}<strong>${pendingRestartIds.join(', ')}</strong></span>
       <a class="button ghost tiny" href="#/overview">${t('Restart in Overview ↗', '去总览页重启 ↗')}</a>
     </div>` : null}
-    ${activeReload ? html`<p class=${`note ${activeReload.status === 'failed' ? 'error' : activeReload.status === 'restart_required' ? 'warn' : 'ok'}`} role="status">
+    ${activeReload && activeReload.status !== 'done' ? html`<p class=${`note ${activeReload.status === 'failed' ? 'error' : activeReload.status === 'restart_required' ? 'warn' : 'ok'}`} role="status">
       <strong>${t('Last reload', '最近热重载')} (${activeReload.target})</strong> · ${activeReload.status}
       ${activeReload.changed?.length ? ` · ${activeReload.changed.join(', ')}` : ''}
       ${activeReload.skippedRestartRequired?.length ? ` · ${t('restart required:', '需重启：')} ${activeReload.skippedRestartRequired.join(', ')}` : ''}
@@ -1994,30 +2006,27 @@ export function AppsPage({ overview, live, refresh, subtab } = {}) {
       ${activeReload.error ? ` · ${activeReload.error}` : ''}
     </p>` : null}
     ${credProblems.map(text => html`<p key=${text} class="note error">${text} <a href="#/models/credentials">${t('Fix credentials ↗', '前往设置凭据 ↗')}</a></p>`)}
-    ${credWarnings.map(text => html`<p key=${text} class="note warn">${text} <a href="#/models/credentials">${t('Check credentials ↗', '查看凭据 ↗')}</a></p>`)}
     ${diagnostics.map(diag => html`<p key=${`${diag.origin}:${diag.id}`} class="note error"><strong>${t('App discovery issue', '应用发现异常')} (${diag.id}):</strong> ${diag.error}</p>`)}
 
     <${Tabs} value=${activeTab} onChange=${next => { setActiveTab(next); setCategory('all'); }} tabs=${[
-      ['active', t('Active', '已启用'), instances.length],
+      ['active', t('My apps', '当前应用'), instances.length],
       ['catalog', t('Add Apps', '添加应用'), unifiedCatalog.length],
     ]} />
 
-    <div class="card filter-bar">
-      <div class="row between wrap">
-        <div class="kind-pills" role="tablist" aria-label=${t('Filter apps by category', '按分类筛选应用')}>
-          ${CATEGORIES.map(cat => html`
-            <button key=${cat} type="button" role="tab" aria-selected=${category === cat}
-              class=${`kind-pill ${category === cat ? 'active' : ''}`}
-              onClick=${() => setCategory(cat)}>
-              ${categoryLabel(cat)} <span>${activeCategoryCounts[cat] ?? 0}</span>
-            </button>
-          `)}
-        </div>
-        <div class="search-field" style="min-width:220px;flex:0 1 280px">
-          <${Icon} name="search" />
-          <input type="search" placeholder=${t('Search apps…', '搜索应用或账号…')}
-            value=${search} onInput=${event => setSearch(event.currentTarget.value)} />
-        </div>
+    <div class="apps-filters">
+      <div class="kind-pills" role="group" aria-label=${t('Filter apps by category', '按分类筛选应用')}>
+        ${CATEGORIES.filter(cat => activeCategoryCounts[cat] || cat === 'all' || category === cat).map(cat => html`
+          <button key=${cat} type="button" aria-pressed=${category === cat} class=${`kind-pill ${category === cat ? 'active' : ''}`}
+            onClick=${() => setCategory(cat)}>${categoryLabel(cat)} <span>${activeCategoryCounts[cat] ?? 0}</span>
+          </button>`)}
+      </div>
+      <select class="app-category" aria-label=${t('Category', '应用分类')} value=${category} onChange=${e => setCategory(e.currentTarget.value)}>
+        ${CATEGORIES.map(cat => html`<option key=${cat} value=${cat}>${categoryLabel(cat)} (${activeCategoryCounts[cat] ?? 0})</option>`)}
+      </select>
+      <div class="search-field">
+        <${Icon} name="search" />
+        <input type="search" aria-label=${t('Search apps', '搜索应用或账号')} placeholder=${t('Search apps…', '搜索应用或账号…')}
+          value=${search} onInput=${event => setSearch(event.currentTarget.value)} />
       </div>
     </div>
 
@@ -2026,34 +2035,31 @@ export function AppsPage({ overview, live, refresh, subtab } = {}) {
         const badge = stateBadge(inst, data.daemonRunning);
         const canDelete = Boolean(inst.configured && (inst.traits?.multiInstance || inst.origin === 'unknown'));
         const canHotReloadCard = canHotReload && inst.reloadMode === 'hot' && !inst.removedFromConfig;
-        const missingCred = Boolean(inst.tokenEnv && !inst.tokenStatus?.set);
+        const missingCred = Boolean(inst.enabled && inst.tokenEnv && !inst.traits?.account?.tokenOptional && !inst.tokenStatus?.set);
 
-        return html`<${Card} key=${inst.instanceId} class=${`app-card ${!inst.enabled ? 'is-disabled' : ''} ${inst.error ? 'has-error' : ''}`.trim()}
-          title=${html`<span class="plugin-name">
+        return html`<article key=${inst.instanceId} class=${`app-card ${!inst.enabled ? 'is-disabled' : ''} ${inst.error ? 'has-error' : ''}`.trim()}>
+          <div class="app-info">
             <${Icon} name=${categoryIcon(inst.category)} />
-            <span>
-              <span class="app-card-title">${inst.name}</span>
-              <small class="muted mono">${inst.instanceId}${inst.account ? ` · ${inst.account.platform}:${inst.account.accountId}` : ''}</small>
-            </span>
-          </span>`}
-          actions=${!inst.removedFromConfig ? html`
-            <${Toggle} value=${inst.enabled} disabled=${togglingId === inst.instanceId}
-              label=${inst.enabled ? t('On', '开') : t('Off', '关')}
-              onChange=${next => handleToggleEnabled(inst, next)} />
-          ` : html`<${Badge} kind="warn">${t('Removed', '已移除')}<//>`}>
-
+            <div>
+              <h2 class="app-card-title">${inst.name}</h2>
+              <span class="muted mono">${inst.instanceId}${inst.account ? ` · ${inst.account.platform}:${inst.account.accountId}` : ''}</span>
+            </div>
+          </div>
           <div class="row wrap app-badge-row">
             <${Badge} kind=${badge.kind}>${badge.text}<//>
             ${inst.pending && !inst.restartRequired ? html`<${Badge} kind="warn">${t('Pending reload', '待热重载')}<//>` : null}
             ${missingCred ? html`<a href="#/models/credentials"><${Badge} kind="warn">${t('Credential missing', '缺少凭据')}: ${inst.tokenEnv}<//></a>` : null}
           </div>
 
-          ${inst.description ? html`<p class="muted small clamp" style="margin:6px 0 8px">${inst.description}</p>` : null}
-          ${inst.error ? html`<p class="note error small" style="margin:6px 0">${inst.error}</p>` : null}
+          <div class="app-enabled">
+            ${!inst.removedFromConfig ? html`<${Toggle} value=${inst.enabled} disabled=${writePending}
+              accessibleName=${t(`Enable ${inst.name} (${inst.instanceId})`, `启用${inst.name}（${inst.instanceId}）`)}
+              onChange=${next => handleToggleEnabled(inst, next)} />` : html`<${Badge} kind="warn">${t('Removed', '已移除')}<//>`}
+          </div>
 
           <div class="row wrap app-card-foot">
             ${!inst.removedFromConfig ? html`
-              <button type="button" class="ghost tiny" onClick=${() => setEditing({ instance: inst })}>
+              <button type="button" class="ghost tiny" disabled=${writePending} onClick=${() => setEditing({ instance: inst })}>
                 <${Icon} name="sliders" />${t('Configure', '配置')}
               </button>
             ` : null}
@@ -2063,26 +2069,27 @@ export function AppsPage({ overview, live, refresh, subtab } = {}) {
               </button>
             ` : null}
             ${inst.hasCatalog && !inst.removedFromConfig ? html`
-              <button type="button" class="ghost tiny" onClick=${() => setPermInstance(inst)}>
+              <button type="button" class="ghost tiny" disabled=${writePending} onClick=${() => setPermInstance(inst)}>
                 <${Icon} name="shield" />${t('Permissions', '接口权限')}
               </button>
             ` : null}
             ${canHotReloadCard && inst.pending ? html`
-              <button type="button" class="ghost tiny" disabled=${reloadingTarget !== null} onClick=${() => handleReload(inst.instanceId)}>
+              <button type="button" class="ghost tiny" disabled=${writePending} onClick=${() => handleReload(inst.instanceId)}>
                 <${Icon} name="refresh" />${reloadingTarget === inst.instanceId ? t('Reloading…', '重载中…') : t('Hot-reload', '热重载')}
               </button>
             ` : null}
             ${inst.pending && inst.restartRequired ? html`
               <a class="button ghost tiny" href="#/overview">${t('Restart ↗', '重启生效 ↗')}</a>
             ` : null}
-            <span class="spacer"></span>
             ${canDelete ? html`
-              <button type="button" class="ghost tiny danger" onClick=${() => setDeleting(inst)} title=${t('Delete instance', '删除实例')}>
-                <${Icon} name="trash" />${t('Delete', '删除')}
+              <button type="button" class="ghost tiny danger" disabled=${writePending} onClick=${() => setDeleting(inst)} title=${t('Delete instance', '删除实例')}>
+                <${Icon} name="trash" /><span class="visually-hidden">${t('Delete', '删除')}</span>
               </button>
             ` : null}
           </div>
-        <//>`;
+          ${inst.error ? html`<div class="note error small">${inst.error}</div>` : null}
+          ${inst.description ? html`<p class="app-description">${inst.description}</p>` : null}
+        </article>`;
       })}
     </div>` : html`<${EmptyState} icon=${html`<${Icon} name="apps" />`}
       title=${t('No app instances match', '没有匹配的应用实例')}
@@ -2090,6 +2097,7 @@ export function AppsPage({ overview, live, refresh, subtab } = {}) {
       action=${html`<button class="primary" onClick=${() => { setCategory('all'); setSearch(''); }}>${t('Clear filters', '清除筛选')}</button>`} />`) : null}
 
     ${activeTab === 'catalog' ? html`<div class="stack">
+      ${packages.error ? html`<${Loading} state=${packages} />` : null}
       ${filteredCatalog.length ? html`<div class="apps-template-grid">
         ${filteredCatalog.map(item => {
           if (item.kind === 'template') {
@@ -2101,7 +2109,7 @@ export function AppsPage({ overview, live, refresh, subtab } = {}) {
                   <${Icon} name=${categoryIcon(tpl.category)} />
                   <strong>${item.name}</strong>
                 </div>
-                <${Badge} kind=${instanceCount ? 'ok' : ''}>${instanceCount ? t(`${instanceCount} active`, `${instanceCount} 个实例`) : categoryLabel(tpl.category)}<//>
+                <${Badge} kind=${instanceCount ? 'ok' : ''}>${instanceCount ? t(`${instanceCount} instance(s)`, `${instanceCount} 个实例`) : categoryLabel(tpl.category)}<//>
               </div>
               <p class="small muted clamp" style="margin:6px 0 10px">${item.description || t('No description provided.', '暂无说明。')}</p>
               ${tpl.catalogError ? html`<p class="note error small" style="margin:0 0 8px">${tpl.catalogError}</p>` : null}
@@ -2140,7 +2148,7 @@ export function AppsPage({ overview, live, refresh, subtab } = {}) {
       <details class="card">
         <summary class="small muted" style="cursor:pointer">${t('Install external package & app paths', '安装外部应用包与目录路径')}</summary>
         <form class="row wrap" style="gap:8px;margin-top:12px" onSubmit=${e => { e.preventDefault(); void installSource(customPkgSource); }}>
-          <input type="text" style="flex:1;min-width:240px" value=${customPkgSource} onInput=${e => setCustomPkgSource(e.currentTarget.value)} placeholder=${t('Local path, .tgz archive, or git URL…', '本地目录、.tgz 压缩包路径或 Git 地址…')} />
+          <input type="text" style="flex:1;min-width:min(240px,100%)" disabled=${Boolean(installingPkg)} aria-label=${t('Package source', '应用包来源')} value=${customPkgSource} onInput=${e => setCustomPkgSource(e.currentTarget.value)} placeholder=${t('Local path, .tgz archive, or git URL…', '本地目录、.tgz 压缩包路径或 Git 地址…')} />
           <button type="submit" class="ghost" disabled=${Boolean(installingPkg) || !customPkgSource.trim()}>
             ${installingPkg && installingPkg === customPkgSource.trim() ? t('Installing…', '安装中…') : t('Install', '安装')}
           </button>
@@ -2148,12 +2156,24 @@ export function AppsPage({ overview, live, refresh, subtab } = {}) {
         <div class="row wrap small muted" style="margin-top:10px">
           <span>${t('Apps:', '应用目录：')} <code>${data.appsDirectory}</code></span>
           <span>· ${t('Data:', '数据目录：')} <code>${data.appsDataDirectory}</code></span>
-          <a href="#/config" class="small">${t('Edit paths ↗', '修改路径 ↗')}</a>
+          <a href="#/config/webui" class="small">${t('Edit paths ↗', '修改路径 ↗')}</a>
         </div>
       </details>
     </div>` : null}
 
-    ${data.inspected ? html`<${ContextNote} context=${data.inspected} />` : null}
+    <div class="app-notes">
+      <a href="#/models/credentials"><${Icon} name="key" />${t('Credentials', '凭据管理')}</a>
+      ${credWarnings.length ? html`<details>
+        <summary>${t(`${credWarnings.length} optional features need credentials`, `${credWarnings.length} 项可选功能需补充凭据`)}</summary>
+        ${credWarnings.map(text => html`<p key=${text}>${text}</p>`)}
+      </details>` : null}
+      ${data.inspected || activeReload ? html`<details><summary>${t('Reload details', '重载详情')}</summary>
+        ${activeReload ? html`<p>${activeReload.target} · ${activeReload.status} · ${time(activeReload.finishedAt)}
+          ${activeReload.changed?.length ? html`<br />${activeReload.changed.join(', ')}` : null}
+          ${activeReload.skippedRestartRequired?.length ? html`<br />${t('Restart required', '需要重启')} · ${activeReload.skippedRestartRequired.join(', ')}` : null}</p>` : null}
+        <${ContextNote} context=${data.inspected} />
+      </details>` : null}
+    </div>
 
     ${addingAppId !== null ? html`<${AddInstanceModal}
       templates=${templates}
@@ -2186,7 +2206,13 @@ export function AppsPage({ overview, live, refresh, subtab } = {}) {
       live=${live}
       refresh=${refresh}
       onReloaded=${reloadAllData}
-      onClose=${() => setViewingInstance(null)} />` : null}
+      onClose=${() => {
+        setViewingInstance(null);
+        if (subtab?.startsWith('view:')) {
+          openedSubtabRef.current = '';
+          setActiveTab('active');
+        }
+      }} />` : null}
 
     ${deleting ? html`<${DeleteInstanceModal}
       instance=${deleting}
