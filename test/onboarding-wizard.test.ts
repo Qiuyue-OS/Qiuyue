@@ -288,6 +288,36 @@ test('only the saved Ollama provider on the local Ollama port selects the Ollama
   }
 });
 
+test('the wizard reveals inline key errors and connection results above the sticky actions', () =>
+  withWizard(true, async ({ root, click }) => {
+    const revealed: Element[] = [];
+    // linkedom does not perform layout. Record which element the wizard asks to reveal.
+    const prototype = window.HTMLElement.prototype;
+    const scroll = Object.getOwnPropertyDescriptor(prototype, 'scrollIntoView');
+    Object.defineProperty(prototype, 'scrollIntoView', {
+      configurable: true, value(this: Element) { revealed.push(this); },
+    });
+    try {
+      await click('OpenAI');
+      await click('Test connection');
+      const input = root.querySelector('#wizard-api-key')!;
+      const note = root.querySelector('#wizard-api-key-error')!;
+      assert.ok(note && input.getAttribute('aria-describedby')?.split(' ').includes(note.id));
+      await until(() => revealed.some(el => el.contains(input) && el.contains(note)));
+      const forward = globalThis.fetch;
+      globalThis.fetch = async (path, init) => path === '/api/test/model'
+        ? Response.json({ text: 'Connected', visionProbed: true }) : forward(path, init);
+      await fill('#wizard-api-key', 'temporary');
+      await click('Test connection');
+      await until(() => revealed.some(el => el.matches('[role="status"]') && el.textContent?.includes('Connected')));
+      assert.equal(root.querySelector('#wizard-api-key-error'), null);
+      assert.equal(input.getAttribute('aria-describedby'), 'wizard-key-hint');
+    } finally {
+      if (scroll) Object.defineProperty(prototype, 'scrollIntoView', scroll);
+      else Reflect.deleteProperty(prototype, 'scrollIntoView');
+    }
+  }));
+
 test('wizard loads dynamic pi-ai vision providers, supports extra catalog providers, custom quick-fill, and /models fetch with R02 isolation', async () => {
   await withWizard(true, async ({ root, click }) => {
     await until(() => !!root.querySelector('#wizard-more-provider'));

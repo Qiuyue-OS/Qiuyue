@@ -2483,7 +2483,11 @@ button.feed-more { background: none; border: 0; box-shadow: none; padding: 6px 0
 .key-entry { position: relative; }
 .key-entry input { padding-right: 66px; }
 .key-entry .ghost { position: absolute; right: 5px; top: 50%; transform: translateY(-50%); }
-.wizard-content :is(input,select,textarea,button) { scroll-margin-block: 24px 78px; }
+/* Leave room for the sticky actions, including a second row at larger text sizes. */
+.wizard-body :is(input,select,textarea,button,.wizard-field,.wizard-advanced-body,.wizard-progress,[role="alert"]) {
+  scroll-margin-block: 16px min(32vh, 142px);
+}
+.wizard-progress.note { max-height: 26vh; overflow: auto; }
 .wizard-field code { font: 11.5px/1.55 var(--mono); overflow-wrap: anywhere; }
 .wizard-advanced, .endpoint-options { min-width: 0; font-size: 12.5px; color: var(--muted); }
 .wizard-advanced summary, .endpoint-options summary { padding-block: 4px; }
@@ -2519,6 +2523,11 @@ button.feed-more { background: none; border: 0; box-shadow: none; padding: 6px 0
 .launch-progress::before { content: ""; width: 14px; height: 14px; border: 2px solid var(--accent-line); border-top-color: var(--accent); border-radius: 50%; animation: rotate-indicator .85s linear infinite; }
 @keyframes rotate-indicator { to { transform: rotate(360deg); } }
 
+@media (min-width: 721px) and (min-height: 701px) and (max-height: 890px) {
+  .wizard-shell:has(.wizard-custom) { padding-block: 12px; }
+  .wizard-body:has(.wizard-custom) { padding-block: 12px 16px; gap: 12px; }
+  .wizard-body:has(.wizard-custom) > h1 + p { margin-top: -6px; }
+}
 @media (max-height: 700px) {
   .wizard-shell { padding-block: 12px; }
   .wizard-content { min-height: 490px; }

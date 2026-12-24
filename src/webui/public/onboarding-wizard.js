@@ -107,8 +107,15 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
     if (busy || !(error || testResult?.error || snapshotLoadError)) return;
     const target = document.getElementById(errorField) || document.querySelector('.wizard-shell [role="alert"]');
     target?.focus?.({ preventScroll: true });
-    target?.scrollIntoView?.({ block: 'nearest' });
+    const field = target?.closest('.wizard-field, .wizard-advanced-body');
+    (field ?? target)?.scrollIntoView?.({ block: 'nearest' });
   }, [busy, error, testResult?.error, snapshotLoadError, errorField]);
+
+  useEffect(() => {
+    if (busy === 'wake' || (!busy && step === 2 && testResult?.ok && !error)) {
+      document.querySelector('.wizard-body .wizard-progress')?.scrollIntoView?.({ block: 'nearest' });
+    }
+  }, [busy, step, testResult, error]);
 
   const allPresets = useMemo(
     () => [...builtinCatalogProviders, ...SPECIAL_CUSTOM_PRESETS],
@@ -894,6 +901,7 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
       <div class="wizard-field">
         <label for="wizard-base-url">${t('API base URL', '接口地址（Base URL）')}</label>
         <input id="wizard-base-url" type="url" disabled=${step2Locked} value=${customBaseUrl} aria-invalid=${errorField === 'wizard-base-url'}
+          aria-describedby=${errorField === 'wizard-base-url' ? 'wizard-base-url-error' : undefined}
           onInput=${e => handleCustomBaseUrlInput(e.currentTarget.value)} placeholder="https://api.example.com/v1" />
         ${fieldError('wizard-base-url')}
       </div>
@@ -922,7 +930,8 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
         : proxyMode === 'system' ? t('Follow system', '跟随系统') : proxyMode === 'manual' ? t('Manual', '手动') : t('Direct', '直连')}</span></summary>
       <div class="wizard-advanced-body">
         <div class="row wrap">
-          <select id="wizard-proxy" value=${proxyMode} disabled=${step2Locked} onChange=${e => { setProxyMode(e.currentTarget.value); setError(''); setErrorField(''); }} aria-label=${t('Proxy mode', '代理模式')}>
+          <select id="wizard-proxy" value=${proxyMode} disabled=${step2Locked} onChange=${e => { setProxyMode(e.currentTarget.value); setError(''); setErrorField(''); }} aria-label=${t('Proxy mode', '代理模式')}
+            aria-invalid=${errorField === 'wizard-proxy'} aria-describedby=${errorField === 'wizard-proxy' ? 'wizard-proxy-error' : undefined}>
             <option value="system">${t('System proxy', '跟随系统代理')}</option>
             <option value="manual">${t('Manual proxy URL', '手动指定代理')}</option>
             <option value="direct">${t('Direct', '直连')}</option>
@@ -976,7 +985,7 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
           <div class="key-entry">
             <input id="wizard-api-key" type=${revealKey ? 'text' : 'password'} autocomplete="off" spellcheck="false"
               disabled=${step2Locked} value=${apiKey} onInput=${e => handleApiKeyInput(e.currentTarget.value)}
-              aria-invalid=${errorField === 'wizard-api-key'} aria-describedby="wizard-key-hint"
+              aria-invalid=${errorField === 'wizard-api-key'} aria-describedby=${errorField === 'wizard-api-key' ? 'wizard-api-key-error wizard-key-hint' : 'wizard-key-hint'}
               placeholder=${currentKeySaved ? t('Leave blank to keep existing key', '留空沿用已保存的密钥') : t('Paste API key', '粘贴 API Key')} />
             <button type="button" class="ghost tiny" disabled=${!apiKey || step2Locked} aria-pressed=${revealKey}
               onClick=${() => setRevealKey(v => !v)}>${revealKey ? t('Hide', '隐藏') : t('Show', '显示')}</button>
@@ -1002,6 +1011,7 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
               ${catalogModels.map(item => html`<option key=${item.id} value=${item.id} selected=${item.id === modelId}>${item.id}</option>`)}
             </select>` : html`
             <input id="wizard-model-id" type="text" list=${remoteModelList.length ? 'wizard-remote-models' : undefined} disabled=${step2Locked}
+              aria-describedby=${errorField === 'wizard-model-id' ? 'wizard-model-id-error' : undefined}
               aria-invalid=${errorField === 'wizard-model-id'} value=${modelId} onInput=${e => handleModelIdChange(e.currentTarget.value)} placeholder=${t('Enter model ID', '输入模型 ID')} />
             ${remoteModelList.length ? html`<datalist id="wizard-remote-models">${remoteModelList.map(id => html`<option key=${id} value=${id} />`)}</datalist>` : null}
           `}
@@ -1010,7 +1020,7 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
         </div>
       </div>
       ${proxyFields()}
-      ${currentTest?.ok ? html`<p role="status" class="note ok">✓ ${currentTest.reply}</p>` : null}
+      ${currentTest?.ok ? html`<p role="status" class="wizard-progress note ok">✓ ${currentTest.reply}</p>` : null}
       ${feedback}
     </div>
     <footer class="wizard-foot">
@@ -1047,7 +1057,7 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
           <div><dt><${Icon} name="pulse" />${t('Service', '本地服务')}</dt>
             <dd>${running ? t('Running', '运行中') : overview.daemon?.running ? t('Starting', '正在启动') : t('Not started', '尚未启动')}</dd></div>
         </dl>
-        ${busy === 'wake' ? html`<p class="launch-progress" role="status">${launchLabels[launchStage]}</p>` : null}
+        ${busy === 'wake' ? html`<p class="wizard-progress launch-progress" role="status">${launchLabels[launchStage]}</p>` : null}
         ${feedback}
         ${error ? html`<button type="button" class="link small" disabled=${locked} onClick=${handleSkip}>
           ${t('Check settings and logs in the panel', '进入面板检查设置与运行日志')}</button>` : null}
