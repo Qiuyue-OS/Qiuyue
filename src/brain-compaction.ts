@@ -18,6 +18,7 @@ import {
   portableMessages,
   pruneSystemTools,
   pruneToolResults,
+  stripInvalidToolCalls,
   summaryEnvelope,
   SUMMARY_PREFIX,
   textTokens,
@@ -82,20 +83,21 @@ export function setAsideSummary(removed: AgentMessage[], ids: string[], limit: n
 export function foldThoughtMessages(
   messages: AgentMessage[],
   options: { everything: boolean; noopCalls: ReadonlySet<string>; lookupCalls?: ReadonlySet<string>; imageViewer: (label: string) => string | undefined },
-): { messages: AgentMessage[]; counts: { results: number; images: number; replies: number; noops?: number; lookups?: number; media?: number }; changed: boolean } {
-  let results = 0; let images = 0; let replies = 0; let noops = 0; let lookups = 0; let media = 0;
+): { messages: AgentMessage[]; counts: { results: number; images: number; replies: number; noops?: number; lookups?: number; invalid?: number; media?: number }; changed: boolean } {
+  let results = 0; let images = 0; let replies = 0; let noops = 0; let lookups = 0; let invalid = 0; let media = 0;
   let folded = messages;
   if (options.everything) {
     const records = foldToolResults(folded, 'read_chat_record'); folded = records.messages; results += records.changed;
     const seen = foldImages(folded, options.imageViewer); folded = seen.messages; images += seen.changed; media += seen.media;
   }
+  const sanitized = stripInvalidToolCalls(folded); folded = sanitized.messages; invalid += sanitized.changed;
   const dropped = foldNoopCalls(folded, options.noopCalls); folded = dropped.messages; noops += dropped.changed;
   if (options.lookupCalls?.size) { const looked = foldNoopCalls(folded, options.lookupCalls); folded = looked.messages; lookups += looked.changed; }
   const said = foldReplies(folded); replies += said.changed;
   return {
     messages: said.messages,
-    counts: { results, images, replies, ...(noops ? { noops } : {}), ...(lookups ? { lookups } : {}), ...(media ? { media } : {}) },
-    changed: Boolean(results || images || replies || noops || lookups || media),
+    counts: { results, images, replies, ...(noops ? { noops } : {}), ...(lookups ? { lookups } : {}), ...(invalid ? { invalid } : {}), ...(media ? { media } : {}) },
+    changed: Boolean(results || images || replies || noops || lookups || invalid || media),
   };
 }
 

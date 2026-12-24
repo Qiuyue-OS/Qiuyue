@@ -311,6 +311,56 @@ export function foldReplies(messages: AgentMessage[]): { messages: AgentMessage[
   });
   return { messages: folded, changed };
 }
+/** Whether a provider-emitted tool name is non-empty and safe to replay to LLM APIs. */
+export function isValidToolName(name: unknown): name is string {
+  return typeof name === 'string' && name.trim().length > 0;
+}
+/**
+ * Remove malformed tool calls with empty/blank names together with their paired tool results so provider glitches
+ * (such as Gemini/LiteLLM emitting `function.name = ""`) never poison the working context or cause permanent 400
+ * replay loops. Preserves valid tool calls in mixed replies and any visible text.
+ */
+export function stripInvalidToolCalls(messages: AgentMessage[]): { messages: AgentMessage[]; changed: number } {
+  const invalidCallIds = new Set<string>();
+  let hasInvalid = false;
+  for (const message of messages) {
+    if (message.role === 'assistant') {
+      for (const block of message.content) {
+        if (block.type === 'toolCall' && !isValidToolName(block.name)) {
+          hasInvalid = true;
+          if (block.id) invalidCallIds.add(block.id);
+        }
+      }
+    } else if (message.role === 'toolResult' && !isValidToolName(message.toolName)) {
+      hasInvalid = true;
+    }
+  }
+  if (!hasInvalid) return { messages, changed: 0 };
+  let changed = 0;
+  const cleaned = messages.flatMap((message): AgentMessage[] => {
+    if (message.role === 'toolResult') {
+      if (!isValidToolName(message.toolName) || (message.toolCallId && invalidCallIds.has(message.toolCallId))) {
+        changed++;
+        return [];
+      }
+      return [message];
+    }
+    if (message.role === 'assistant') {
+      if (!message.content.some(block => block.type === 'toolCall' && !isValidToolName(block.name))) {
+        return [message];
+      }
+      changed++;
+      const kept = message.content.filter(block => !(block.type === 'toolCall' && !isValidToolName(block.name)));
+      const hasValidToolCall = kept.some(block => block.type === 'toolCall');
+      const hasVisibleText = kept.some(block => block.type === 'text' && block.text.trim().length > 0);
+      if (!hasValidToolCall && !hasVisibleText) return [];
+      const stopReason = !hasValidToolCall && message.stopReason === 'toolUse' ? 'stop' : message.stopReason;
+      return [{ ...message, content: kept, stopReason }];
+    }
+    return [message];
+  });
+  return { messages: cleaned, changed };
+}
 /**
  * Drop calls that did nothing from a finished thought before they can teach the model to repeat them (ADR-0024): no-op
  * and repeated calls, and the lookups of a thought that did nothing else. Removes each flagged call with its paired

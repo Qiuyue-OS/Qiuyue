@@ -1010,3 +1010,160 @@ test('a recall in a second group stops the first reply to a message steered into
     assert.deepEqual(f.store.claim(10)?.events.map(item => item.key), ['recall-42']);
   } finally { f.store.close(); }
 });
+
+test('stripInvalidToolCalls drops unnamed tool calls and paired results while preserving valid calls and text', async () => {
+  const { stripInvalidToolCalls } = await import('../src/context.js');
+  const clean = [
+    { role: 'user' as const, content: 'hi', timestamp: 1 },
+    answer(call('recall', { query: 'tea' }, { id: 'c-ok' })),
+    { role: 'toolResult' as const, toolCallId: 'c-ok', toolName: 'recall', content: [{ type: 'text' as const, text: '[]' }], isError: false, timestamp: 2 },
+  ];
+  const unchanged = stripInvalidToolCalls(clean);
+  assert.equal(unchanged.changed, 0);
+  assert.equal(unchanged.messages, clean);
+
+  // Pure unnamed tool call (with or without thinking) and its error result vanish completely.
+  const onlyBad = stripInvalidToolCalls([
+    { role: 'user', content: 'hi', timestamp: 1 },
+    answer([fauxThinking('hmm'), call('', {}, { id: 'c-bad' })]),
+    { role: 'toolResult', toolCallId: 'c-bad', toolName: '', content: [{ type: 'text', text: 'Tool  not found' }], isError: true, timestamp: 2 },
+  ]);
+  assert.equal(onlyBad.changed, 2);
+  assert.equal(onlyBad.messages.length, 1);
+
+  // Mixed valid + unnamed tool calls keep the valid call and its result, dropping only the invalid pair.
+  const mixed = stripInvalidToolCalls([
+    { role: 'user', content: 'hi', timestamp: 1 },
+    answer([call('qq_main__send_group_msg', { group_id: 100, message: textMsg('ok') }, { id: 'c-ok' }), call('   ', {}, { id: 'c-bad' })]),
+    { role: 'toolResult', toolCallId: 'c-ok', toolName: 'qq_main__send_group_msg', content: [{ type: 'text', text: '{"message_id":1}' }], isError: false, timestamp: 2 },
+    { role: 'toolResult', toolCallId: 'c-bad', toolName: '   ', content: [{ type: 'text', text: 'Tool     not found' }], isError: true, timestamp: 3 },
+  ]);
+  assert.equal(mixed.changed, 2);
+  assert.equal(mixed.messages.length, 3);
+  assert.equal(mixed.messages[1]?.role, 'assistant');
+  assert.deepEqual(
+    mixed.messages[1]?.role === 'assistant' ? mixed.messages[1].content.map(b => b.type === 'toolCall' ? b.name : b.type) : [],
+    ['qq_main__send_group_msg'],
+  );
+  assert.equal(mixed.messages[2]?.role === 'toolResult' ? mixed.messages[2].toolName : '', 'qq_main__send_group_msg');
+
+  // Visible text beside an unnamed tool call stays as a normal stop reply.
+  const textWithBad = stripInvalidToolCalls([
+    { role: 'user', content: 'hi', timestamp: 1 },
+    answer([fauxText('staying quiet'), call('', {}, { id: 'c-bad' })]),
+    { role: 'toolResult', toolCallId: 'c-bad', toolName: '', content: [{ type: 'text', text: 'Tool  not found' }], isError: true, timestamp: 2 },
+  ]);
+  assert.equal(textWithBad.changed, 2);
+  assert.equal(textWithBad.messages.length, 2);
+  assert.equal(textWithBad.messages[1]?.role === 'assistant' ? textWithBad.messages[1].stopReason : '', 'stop');
+});
+
+test('an unnamed tool call from a provider glitch is stripped before the retry turn and never poisons working context', async () => {
+  const f = fixture();
+  try {
+    event(f.store, 'Hello group', 100);
+    f.faux.setResponses([
+      answer(call('', {}, { id: 'call_empty_1' })),
+      context => {
+        const serialized = JSON.stringify(context.messages);
+        assert.doesNotMatch(serialized, /call_empty_1|"name":""|"toolName":""/);
+        return answer(call('qq_main__send_group_msg', { group_id: 100, message: textMsg('Recovered cleanly') }));
+      },
+    ]);
+    await f.brain.run(f.store.claim(10)!);
+    assert.deepEqual(f.sent.map(item => item.args.message), [textMsg('Recovered cleanly')]);
+    assert.doesNotMatch(JSON.stringify(f.brain.agent.state.messages), /call_empty_1|"name":""|"toolName":""/);
+    assert.ok(f.store.logs().some(log => log.kind === 'invalid_tool_calls_stripped' && (log.data as { phase?: string }).phase === 'request'));
+    const settled = f.store.logs().findLast(log => log.kind === 'thought_xray' && (log.data as { stage?: string }).stage === 'settled');
+    assert.ok(!((settled?.data as { actionKinds?: string[] })?.actionKinds ?? []).includes(''));
+  } finally { f.store.close(); }
+});
+
+test('repeated unnamed tool calls fail the thought cleanly without looping or persisting poisoned context', async () => {
+  const f = fixture();
+  try {
+    event(f.store, 'Earlier', 100);
+    f.faux.setResponses([answer('Earlier note')]);
+    await f.brain.run(f.store.claim(10)!);
+    const before = JSON.stringify(f.brain.agent.state.messages);
+
+    const incoming = event(f.store, 'Are you there?', 100);
+    f.faux.setResponses([
+      answer(call('', {}, { id: 'call_empty_a' })),
+      answer(call('', {}, { id: 'call_empty_b' })),
+      answer('Must not run a third turn'),
+    ]);
+    const callsBefore = f.faux.state.callCount;
+    await assert.rejects(f.brain.run(f.store.claim(10)!), /malformed tool calls without a tool name/);
+    assert.equal(f.faux.state.callCount - callsBefore, 2);
+    assert.equal(f.store.event(incoming.id)?.status, 'processing');
+    assert.equal(JSON.stringify(f.brain.agent.state.messages), before);
+    assert.ok(!f.store.logs().some(log => log.kind === 'thought_turns_kept'));
+  } finally { f.store.close(); }
+});
+
+test('keepCompleted strips unnamed tool calls while keeping real actions from a mixed turn when the next turn fails', async () => {
+  const f = fixture();
+  try {
+    event(f.store, 'Send something', 100);
+    f.faux.setResponses([
+      answer([
+        call('qq_main__send_group_msg', { group_id: 100, message: textMsg('Real message') }, { id: 'call_real' }),
+        call('', {}, { id: 'call_glitch' }),
+      ]),
+      answer('', { stopReason: 'error', errorMessage: 'Upstream 502' }),
+    ]);
+    await assert.rejects(f.brain.run(f.store.claim(10)!), /Upstream 502/);
+    assert.equal(f.sent.length, 1);
+    assert.ok(f.store.logs().some(log => log.kind === 'thought_turns_kept'));
+    const kept = JSON.stringify(f.brain.agent.state.messages);
+    assert.match(kept, /qq_main__send_group_msg/);
+    assert.doesNotMatch(kept, /call_glitch|"name":""|"toolName":""/);
+
+    // Subsequent thought after restart replays cleanly without any empty tool name.
+    f.store.releaseClaims();
+    f.restart();
+    event(f.store, 'Next turn', 100);
+    f.faux.setResponses([context => {
+      const serialized = JSON.stringify(context.messages);
+      assert.match(serialized, /qq_main__send_group_msg/);
+      assert.doesNotMatch(serialized, /call_glitch|"name":""|"toolName":""/);
+      return answer('All good');
+    }]);
+    await f.brain.run(f.store.claim(10)!);
+  } finally { f.store.close(); }
+});
+
+test('restarting from a checkpoint poisoned with an unnamed tool call sanitizes and persists clean working context', async () => {
+  const { contextIdentity } = await import('../src/brain.js');
+  const f = fixture();
+  try {
+    event(f.store, 'Before poison', 100);
+    f.faux.setResponses([answer('Seen')]);
+    await f.brain.run(f.store.claim(10)!);
+
+    // Inject the exact poison shape produced by Gemini/LiteLLM emitting name: "" into persisted working_context.
+    const identity = contextIdentity(f.cfg, f.tools);
+    const saved = f.store.loadContext(identity)!;
+    assert.ok(saved);
+    saved.messages.push(
+      answer(call('', {}, { id: 'call_poison_persisted' })),
+      { role: 'toolResult', toolCallId: 'call_poison_persisted', toolName: '', content: [{ type: 'text', text: 'Tool  not found' }], isError: true, timestamp: Date.now() },
+    );
+    f.store.saveContext(saved);
+
+    f.restart();
+    event(f.store, 'After restart', 100);
+    f.faux.setResponses([context => {
+      const serialized = JSON.stringify(context.messages);
+      assert.doesNotMatch(serialized, /call_poison_persisted|"name":""|"toolName":""/);
+      assert.match(serialized, /After restart/);
+      return answer(call('qq_main__send_group_msg', { group_id: 100, message: textMsg('Back online') }));
+    }]);
+    await f.brain.run(f.store.claim(10)!);
+    assert.deepEqual(f.sent.map(item => item.args.message), [textMsg('Back online')]);
+    assert.ok(f.store.logs().some(log => log.kind === 'invalid_tool_calls_stripped' && (log.data as { phase?: string }).phase === 'restore'));
+    const reloaded = f.store.loadContext(identity)!;
+    assert.doesNotMatch(JSON.stringify(reloaded.messages), /call_poison_persisted|"name":""|"toolName":""/);
+  } finally { f.store.close(); }
+});

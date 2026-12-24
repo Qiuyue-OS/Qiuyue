@@ -12,7 +12,7 @@ import { containsSensitiveHeaderPattern, redactActionRecord } from './store/conv
 import { DEFAULT_MAX_REQUEST_IMAGE_BYTES, fitRequestImages, normalizeImageBlocks } from './image.js';
 import { ensureCurrent, FIND_TOOLS, isLookup, type ThoughtContext, type ToolSet } from './tools.js';
 import { stillViewer } from './tool-runtime.js';
-import { contextRecordId, foldNoopCalls, foldReplies, portableMessages, TokenMeter, toModelMessages, type ContextCheckpoint } from './context.js';
+import { contextRecordId, foldNoopCalls, foldReplies, isValidToolName, portableMessages, stripInvalidToolCalls, TokenMeter, toModelMessages, type ContextCheckpoint } from './context.js';
 import { applyRuntimeUpdate, carry, runtimeUpdate, type RuntimeSnapshot } from './runtime-context.js';
 import { memoriesInView, memoriesInViewAsync, type Recollection, type SemanticRecall } from './recall.js';
 import {
@@ -301,6 +301,9 @@ export class PiBrain implements Brain {
   private lastCallId?: string;
   private sessionId: string = crypto.randomUUID();
   private lastAssistant?: AssistantMessage;
+  /** Consecutive turns in the active thought whose reply held only unnamed tool calls. */
+  private invalidToolTurns = 0;
+  private invalidToolError?: string;
   private readonly summaryBackend?: { model: Model<any>; stream: StreamFn };
 
   constructor(
@@ -417,6 +420,12 @@ export class PiBrain implements Brain {
         const runtime = this.runtimeContext(true, memoryView, secrets);
         this.xray?.prepare(runtime, this.observations, this.pendingRecalls);
         let messages = [...context.messages];
+        const sanitized = stripInvalidToolCalls(messages);
+        if (sanitized.changed) {
+          messages = sanitized.messages;
+          this.meter.reset();
+          store.log('invalid_tool_calls_stripped', { runId: this.runId, owner, phase: 'request', removed: sanitized.changed });
+        }
         // Replies before the newest observation belong to turns already answered; their actions stay, or what she noted when there were none (ADR-0024).
         const latest = messages.findLastIndex(message => message.role === 'observation');
         const foldEarlier = (list: AgentMessage[]) => {
@@ -458,7 +467,29 @@ export class PiBrain implements Brain {
         if (!this.preempted) this.display(monitor => monitor.requestStarted());
         return { context: { ...context, messages } };
       },
-      finishTurn: () => config.limits.maxTurnsPerRun !== null && this.turns >= config.limits.maxTurnsPerRun ? { action: 'end' } : undefined,
+      finishTurn: ({ message }) => {
+        if (!['error', 'aborted'].includes(message.stopReason)) {
+          const toolCalls = message.content.filter(block => block.type === 'toolCall');
+          const hasInvalid = toolCalls.some(block => !isValidToolName(block.name));
+          const hasValid = toolCalls.some(block => isValidToolName(block.name));
+          const hasText = message.content.some(block => block.type === 'text' && block.text.trim().length > 0);
+          if (hasInvalid && !hasValid) {
+            if (hasText) {
+              this.invalidToolTurns = 0;
+              return { action: 'end' };
+            }
+            this.invalidToolTurns++;
+            const exhausted = this.invalidToolTurns >= 2 || (config.limits.maxTurnsPerRun !== null && this.turns >= config.limits.maxTurnsPerRun);
+            if (exhausted) {
+              this.invalidToolError = 'Model returned malformed tool calls without a tool name.';
+              return { action: 'end' };
+            }
+            return undefined;
+          }
+          this.invalidToolTurns = 0;
+        }
+        return config.limits.maxTurnsPerRun !== null && this.turns >= config.limits.maxTurnsPerRun ? { action: 'end' } : undefined;
+      },
     });
     this.agent.subscribe(event => {
       this.display(monitor => monitor.agentEvent(event));
@@ -475,19 +506,31 @@ export class PiBrain implements Brain {
         this.thought.lifeOnly &&= event.message.lifeOnly;
         store.log('observation_entered', { runId: this.runId, batchId: event.message.batchId });
       }
-      if (event.type === 'message_end' && event.message.role === 'assistant') { this.lastAssistant = event.message; this.finishRequest(event.message); this.phase = 'acting'; this.batch = event.message.content.flatMap(block => block.type === 'toolCall' ? [block.name] : []); }
+      if (event.type === 'message_end' && event.message.role === 'assistant') { this.lastAssistant = event.message; this.finishRequest(event.message); this.phase = 'acting'; this.batch = event.message.content.flatMap(block => block.type === 'toolCall' && isValidToolName(block.name) ? [block.name] : []); }
       if (event.type === 'tool_execution_end') this.xray?.endTool(event.toolCallId, event.result?.details);
       if (event.type === 'tool_execution_start') {
-        this.xray?.startTool(event.toolCallId, event.toolName);
-        const chat = this.tools.plugins.chatTarget(event.toolName, event.args); if (chat) this.engaged.add(chat);
+        if (isValidToolName(event.toolName)) {
+          this.xray?.startTool(event.toolCallId, event.toolName);
+          const chat = this.tools.plugins.chatTarget(event.toolName, event.args); if (chat) this.engaged.add(chat);
+        }
       }
       if (event.type === 'turn_end' && event.message.role === 'assistant' && !['error', 'aborted'].includes(event.message.stopReason)) {
+        const toolCalls = event.message.content.filter(block => block.type === 'toolCall');
+        const hasInvalid = toolCalls.some(block => !isValidToolName(block.name));
+        const hasValid = toolCalls.some(block => isValidToolName(block.name));
+        const hasText = event.message.content.some(block => block.type === 'text' && block.text.trim().length > 0);
+        if (hasInvalid && !hasValid && !hasText) {
+          store.log('thought_turn_completed', { runId: this.runId, callId: this.lastCallId, owner, toolCalls: event.toolResults.length, usage: event.message.usage, invalidToolCalls: true });
+          return;
+        }
         if (!this.skipped) this.preemptions = 0;
         ensureCurrent(store, this.thought);
         this.recordPendingRecalls();
-        this.meter.observe(this.pendingRequest, event.message, this.pendingRoute);
-        store.archiveContext(this.agent.state.messages, [...this.thought.sources]);
-        this.completed = { messages: this.agent.state.messages.slice(), seen: [...this.seen], sources: [...this.thought.sources], compactions: this.compactions.length, anchor: this.meter.anchor, turns: (this.completed?.turns ?? 0) + 1 };
+        const sanitized = hasInvalid ? stripInvalidToolCalls(this.agent.state.messages) : undefined;
+        const cleanMessages = sanitized?.changed ? sanitized.messages : this.agent.state.messages;
+        if (!hasInvalid) this.meter.observe(this.pendingRequest, event.message, this.pendingRoute);
+        store.archiveContext(cleanMessages, [...this.thought.sources]);
+        this.completed = { messages: cleanMessages.slice(), seen: [...this.seen], sources: [...this.thought.sources], compactions: this.compactions.length, anchor: hasInvalid ? undefined : this.meter.anchor, turns: (this.completed?.turns ?? 0) + 1 };
         store.log('thought_turn_completed', { runId: this.runId, callId: this.lastCallId, owner, toolCalls: event.toolResults.length, usage: event.message.usage });
       }
     });
@@ -700,7 +743,8 @@ export class PiBrain implements Brain {
     const currentRoute = modelRoute(this.agent.state.model);
     const handoff = Boolean(checkpoint.route && checkpoint.route !== currentRoute);
     const flattenToolCalls = handoff && requiresThoughtSignatures(this.agent.state.model);
-    const restoredMessages = handoff ? portableMessages(checkpoint.messages, { flattenToolCalls }) : checkpoint.messages;
+    const sanitized = stripInvalidToolCalls(checkpoint.messages);
+    const restoredMessages = handoff ? portableMessages(sanitized.messages, { flattenToolCalls }) : sanitized.messages;
     this.tools.loading.restore(getCurrentTools(toModelMessages(restoredMessages)).map(tool => tool.name));
     this.agent.reset(); this.agent.state.tools = this.declaredTools();
     this.runtimeSnapshot = undefined;
@@ -710,6 +754,9 @@ export class PiBrain implements Brain {
         const data = JSON.parse(message.content.slice('<runtime_data>'.length, message.content.lastIndexOf('</runtime_data>'))) as RuntimeSnapshot;
         this.runtimeSnapshot = applyRuntimeUpdate(this.runtimeSnapshot, data);
       }
+    }
+    if (sanitized.changed) {
+      this.store.log('invalid_tool_calls_stripped', { owner: this.owner, phase: 'restore', removed: sanitized.changed });
     }
     if (handoff) {
       this.meter.reset();
@@ -723,7 +770,7 @@ export class PiBrain implements Brain {
         ...(flattenToolCalls ? { flattenedToolCalls: true } : {}),
       });
     } else {
-      this.meter.anchor = checkpoint.anchor;
+      this.meter.anchor = sanitized.changed ? undefined : checkpoint.anchor;
       if (checkpoint.sessionId) {
         this.sessionId = checkpoint.sessionId;
         this.agent.sessionId = this.sessionId;
@@ -742,8 +789,19 @@ export class PiBrain implements Brain {
     // Refresh the committed prefix before a provider handoff can flatten tool
     // results or idle compaction can send them for summarization.
     if (saved) this.meter.anchor = saved.anchor;
+    let dirtySaved = false;
+    if (saved) {
+      const sanitized = stripInvalidToolCalls(saved.messages);
+      if (sanitized.changed) {
+        saved.messages = sanitized.messages;
+        saved.anchor = undefined;
+        this.meter.reset();
+        dirtySaved = true;
+        this.store.log('invalid_tool_calls_stripped', { owner: this.owner, phase: 'restore', removed: sanitized.changed });
+      }
+    }
     const changed = this.refreshContextSecrets(saved?.messages ?? this.agent.state.messages, saved?.route ?? modelRoute(this.agent.state.model), secrets);
-    if (changed && this.owner === 'main' && !this.store.settings().paused) {
+    if ((changed || dirtySaved) && this.owner === 'main' && !this.store.settings().paused) {
       const checkpoint = saved ?? this.checkpoint();
       checkpoint.anchor = this.meter.anchor;
       this.store.saveContext(checkpoint);
@@ -783,7 +841,7 @@ export class PiBrain implements Brain {
   async run(observation: Observation) {
     const generation = this.store.settings().generation;
     this.prepare(generation);
-    const rollback = this.checkpoint(); this.compactions = []; this.completed = undefined; this.lastAssistant = undefined;
+    const rollback = this.checkpoint(); this.compactions = []; this.completed = undefined; this.lastAssistant = undefined; this.invalidToolTurns = 0; this.invalidToolError = undefined;
     this.seen.clear(); this.broughtToMind.clear(); this.pendingRecalls.clear(); this.rerankCache = undefined; this.repeatedCalls.clear(); this.noopCalls.clear(); this.lookupCalls.clear(); this.otherCalls.clear(); this.thoughtActedChat = false; this.thoughtSnowballTools.clear(); this.turns = 0; this.runId = crypto.randomUUID(); this.observations = [...observation.events];
     this.engaged = new Set(observation.events.filter(event => !ownEvent(event) && !ambientEvent(event)).map(eventChat).filter((chat): chat is string => chat !== undefined));
     this.stale.clear(); this.preempted = false;
@@ -801,6 +859,7 @@ export class PiBrain implements Brain {
       // A preempted thought ends without its unfinished call and is saved like any other (ADR-0002).
       if (this.preempted) this.agent.state.messages = this.agent.state.messages.filter(item => !(item.role === 'assistant' && item.stopReason === 'aborted'));
       else if (this.agent.state.errorMessage) throw new Error(this.agent.state.errorMessage);
+      else if (this.invalidToolError) throw new Error(this.invalidToolError);
       this.controller.signal.throwIfAborted();
       ensureCurrent(this.store, this.thought);
       if (!this.preempted && this.owner === 'main' && !this.thought.lifeOnly) {
@@ -831,7 +890,7 @@ export class PiBrain implements Brain {
   /** A memory review runs apart from the conversations, in a working context of its own that starts from runtime state and ends with it; nothing steers into it (ADR-0012). */
   async review(observation: Observation) {
     const generation = this.store.settings().generation;
-    this.resetContext(); this.compactions = []; this.lastAssistant = undefined;
+    this.resetContext(); this.compactions = []; this.lastAssistant = undefined; this.invalidToolTurns = 0; this.invalidToolError = undefined;
     this.seen.clear(); this.broughtToMind.clear(); this.pendingRecalls.clear(); this.rerankCache = undefined; this.repeatedCalls.clear(); this.noopCalls.clear(); this.lookupCalls.clear(); this.otherCalls.clear(); this.thoughtActedChat = false; this.thoughtSnowballTools.clear(); this.turns = 0; this.runId = crypto.randomUUID(); this.observations = [...observation.events];
     this.engaged = new Set(); this.stale.clear(); this.preempted = false;
     this.controller = new AbortController();
@@ -843,6 +902,7 @@ export class PiBrain implements Brain {
       await this.agent.prompt(message);
       await this.recoverOverflow();
       if (this.agent.state.errorMessage) throw new Error(this.agent.state.errorMessage);
+      if (this.invalidToolError) throw new Error(this.invalidToolError);
       this.controller.signal.throwIfAborted();
       this.store.log('review_finished', { runId: this.runId, calls: this.turns });
     }
