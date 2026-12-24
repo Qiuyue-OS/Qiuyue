@@ -1,3 +1,4 @@
+import { useSection, useUnsavedChanges } from '../navigation.js';
 import { api, Badge, Card, ContextNote, DiffView, failed, html, Loading, Modal, PageHeader, t, toast, useAsync, useState } from '../lib.js';
 import { History } from '../history.js';
 import { LiveWorkingContext, TokenBreakdown } from '../token-breakdown.js';
@@ -22,19 +23,20 @@ function FinalPrompt({ template }) {
 }
 
 /** Embeddable system prompt studio used inside Persona & Prompt and standalone #/prompt alias. */
-export function PromptWorkspace({ live, overview, active = true }) {
-  const [view, setView] = useState(() => globalThis.location?.hash === '#/persona/prompt/context' ? 'context' : 'edit');
+export function PromptWorkspace({ live, overview, active = true, detail }) {
+  const [view, setView] = useSection('persona/prompt', detail, ['edit', 'preview', 'context', 'diff', 'history']);
   const revision = useForgetRevision(overview, live);
   const prompt = useAsync(() => api('/api/prompt'));
   const [text, setText] = useState(null);
   const [dialog, setDialog] = useState(null);
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState(null);
+  const saved = prompt.data?.override ?? prompt.data?.builtin;
+  const dirty = text !== null && text !== saved;
+  useUnsavedChanges(dirty);
   if (!prompt.data) return html`<${Loading} state=${prompt} />`;
   const data = prompt.data;
-  const saved = data.override ?? data.builtin;
   const value = text ?? saved;
-  const dirty = text !== null && text !== saved;
   const checks = markers(value);
   const valid = checks.every(([ok]) => ok !== false);
   const run = async (work, message) => {

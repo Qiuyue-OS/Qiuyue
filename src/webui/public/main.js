@@ -1,5 +1,7 @@
 import { Fragment, render } from 'preact';
-import { api, Badge, getLang, html, setLang, t, Toasts, useEffect, useState } from './lib.js';
+import { useErrorBoundary } from 'preact/hooks';
+import { canLeavePage } from './navigation.js';
+import { api, Badge, getLang, html, setLang, t, Toasts, useCallback, useEffect, useRef, useState } from './lib.js';
 import { Appearance } from './appearance.js';
 import { isDesktopShell, openDataDir, openExternalUrl } from './desktop-bridge.js';
 import { setIdentityName } from './feed-model.js';
@@ -54,7 +56,7 @@ function parseRoute() {
     try { history.replaceState(null, '', rest ? `#/apps/${rest}` : '#/apps'); } catch { /* ignore */ }
     return { id: 'apps', subtab: parts[1] || '' };
   }
-  return { id: head, subtab: parts[1] || '' };
+  return { id: head, subtab: parts[1] || '', detail: parts[2] || '' };
 }
 
 function disconnected(message = '') {
@@ -65,18 +67,22 @@ function disconnected(message = '') {
 function useLive() {
   const [live, setLive] = useState(disconnected);
   useEffect(() => {
+    if (typeof EventSource !== 'function') return;
     const source = new EventSource('/api/live');
     source.onmessage = message => {
-      const packet = JSON.parse(message.data);
+      let packet;
+      try { packet = JSON.parse(message.data); } catch { return; }
+      if (!packet?.type) return;
       setLive(current => {
         // Only a connected snapshot establishes a new baseline after either link drops.
         if (packet.type === 'connection') return packet.connected ? current : disconnected(packet.message);
         if (packet.type === 'snapshot') return packet.connected
           ? { connected: true, message: packet.message, status: packet.status, items: packet.items }
           : disconnected(packet.message);
-        if (!current.connected) return current;
+        if (!current.connected || !packet.change) return current;
         const { change } = packet;
         if (change.type === 'status') return { ...current, status: change.status };
+        if (!change.item) return current;
         const items = current.items.filter(item => item.id !== change.item.id);
         items.push(change.item);
         return { ...current, items: items.slice(-300) };
@@ -88,9 +94,65 @@ function useLive() {
   return live;
 }
 
+async function readOverview(signal) {
+  const next = await api('/api/overview', { signal, timeout: 15_000 });
+  if (!next?.daemon || !next.config || !Array.isArray(next.daemon.changed)) {
+    throw new Error(t('No valid status was received.', '没有收到完整的运行状态。'));
+  }
+  return next;
+}
+
+// A user action or visibility change supersedes an earlier poll. Slow connections
+// still get the whole request budget instead of being cancelled every five seconds.
+function useOverview(initial) {
+  const [overview, setOverview] = useState(initial);
+  const [error, setError] = useState(null);
+  const pending = useRef(null);
+  const refresh = useCallback(async () => {
+    pending.current?.abort();
+    const request = new AbortController();
+    pending.current = request;
+    try {
+      const next = await readOverview(request.signal);
+      if (request.signal.aborted) return;
+      setOverview(next);
+      setError(null);
+      return next;
+    } catch (err) {
+      if (!request.signal.aborted) setError(err);
+    } finally {
+      if (pending.current === request) pending.current = null;
+    }
+  }, []);
+  useEffect(() => {
+    const timer = setInterval(() => { if (!document.hidden && !pending.current) refresh(); }, 5000);
+    const shown = () => { if (!document.hidden) refresh(); };
+    document.addEventListener('visibilitychange', shown);
+    addEventListener('online', shown);
+    return () => {
+      clearInterval(timer);
+      pending.current?.abort();
+      document.removeEventListener('visibilitychange', shown);
+      removeEventListener('online', shown);
+    };
+  }, [refresh]);
+  return { overview, error, refresh };
+}
+
+function PageBoundary({ children }) {
+  const [error, retry] = useErrorBoundary();
+  if (!error) return children;
+  return html`<section class="card error-card" role="alert">
+    <h2>${t('This page could not be displayed', '此页暂时无法显示')}</h2>
+    <p>${error.message}</p>
+    <button onClick=${retry}>${t('Retry', '重试')}</button>
+    <a class="button ghost" href="#/overview">${t('Overview', '返回总览')}</a>
+  </section>`;
+}
+
 function App({ initial }) {
   const [route, setRoute] = useState(parseRoute);
-  const [overview, setOverview] = useState(initial);
+  const { overview, error, refresh } = useOverview(initial);
   const [wizardActive, setWizardActive] = useState(() => {
     if (!initial.desktop?.desktop || !initial.onboarding) return false;
     try {
@@ -104,15 +166,23 @@ function App({ initial }) {
   const live = useLive();
 
   useEffect(() => {
-    const change = () => setRoute(parseRoute());
+    let previous = location.hash;
+    const change = () => {
+      const next = parseRoute();
+      if (route.id !== next.id) {
+        if (!canLeavePage()) {
+          history.replaceState(null, '', previous || '#/overview');
+          return;
+        }
+        window.scrollTo?.(0, 0);
+      }
+      previous = location.hash;
+      setRoute(next);
+    };
     addEventListener('hashchange', change);
     return () => removeEventListener('hashchange', change);
-  }, []);
+  }, [route.id]);
 
-  const refresh = () => api('/api/overview').then(next => {
-    setOverview(next);
-    return next;
-  }, () => {});
   // While onboarding, the operator's unsaved language takes precedence over polling.
   if (!wizardActive && overview.lang && overview.lang !== getLang()) setLang(overview.lang);
   useEffect(() => {
@@ -128,16 +198,14 @@ function App({ initial }) {
     }, () => {});
     return () => { cancelled = true; };
   }, [overview.desktop?.desktop]);
-  // A tab nobody is looking at asks nothing; it catches up when it is shown again.
-  useEffect(() => {
-    const timer = setInterval(() => { if (!document.hidden) refresh(); }, 5000);
-    const shown = () => { if (!document.hidden) refresh(); };
-    document.addEventListener('visibilitychange', shown);
-    return () => { clearInterval(timer); document.removeEventListener('visibilitychange', shown); };
-  }, []);
+  const connection = error ? html`<div role="alert" class="note warn refresh-error">
+    <span><strong>${t('Status may be outdated.', '当前为上次读取的状态。')}</strong> ${error.message}</span>
+    <button class="tiny" onClick=${refresh}>${t('Retry', '重试')}</button>
+  </div>` : null;
 
   if (wizardActive) {
     return html`
+      ${connection}
       <${OnboardingWizard}
         overview=${overview}
         refresh=${refresh}
@@ -226,7 +294,11 @@ function App({ initial }) {
             </div>
           </div>
         ` : null}
+        ${connection}
+        <${PageBoundary} key=${current.id}>
         <${Page}
+          stale=${Boolean(error)}
+          detail=${route.detail}
           overview=${overview}
           live=${live}
           refresh=${refresh}
@@ -234,6 +306,7 @@ function App({ initial }) {
           autoOpenLocalChat=${current.id === 'overview' && autoOpenLocalChat}
           onConsumedAutoOpenLocalChat=${() => setAutoOpenLocalChat(false)}
         />
+        <//>
       </main>
     </div>
     <${Toasts} />
@@ -241,9 +314,23 @@ function App({ initial }) {
 }
 
 const root = document.getElementById('app');
-api('/api/overview').then(initial => {
-  setLang(initial.lang);
-  setIdentityName(initial.identityName);
-  document.title = t('Qiuyue OS · Operator Workbench', '秋月 OS · 系统工作台');
-  render(html`<${App} initial=${initial} />`, root);
-}, error => { root.textContent = error.message; });
+async function start() {
+  setLang(globalThis.navigator?.language?.toLowerCase().startsWith('zh') ? 'zh' : 'en');
+  render(html`<main class="panel-boot" role="status">${t('Opening Qiuyue OS…', '正在打开秋月 OS…')}</main>`, root);
+  try {
+    const initial = await readOverview();
+    setLang(initial.lang);
+    setIdentityName(initial.identityName);
+    document.title = t('Qiuyue OS · Operator Workbench', '秋月 OS · 系统工作台');
+    render(html`<${App} initial=${initial} />`, root);
+    try { sessionStorage.removeItem('qiuyue_auto_login_tried'); } catch { /* optional storage */ }
+  } catch (error) {
+    render(html`<main class="panel-boot" role="alert">
+      <span class="brand-moon" aria-hidden="true"></span>
+      <h1>${t('Could not open the panel', '暂时无法打开控制面板')}</h1>
+      <p>${error.message}</p>
+      <button class="primary" onClick=${start}>${t('Retry', '重试')}</button>
+    </main>`, root);
+  }
+}
+void start();

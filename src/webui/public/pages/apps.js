@@ -1,3 +1,4 @@
+import { useSection } from '../navigation.js';
 import { Icon } from '../icons.js';
 import { MemoryDetailModal } from '../memory-modals.js';
 import { computeRoomReplyStatus, hasChatReceipt, thoughtXrayRuns } from '../reply-status.js';
@@ -1749,7 +1750,7 @@ export function AppsPage({ overview, live, refresh, subtab } = {}) {
   const info = useAsync(signal => api('/api/apps', { signal }));
   const secrets = useAsync(signal => api('/api/secrets', { signal }));
   const packages = useAsync(signal => api('/api/apps/packages', { signal }));
-  const [activeTab, setActiveTab] = useState('active');
+  const [activeTab, setActiveTab] = useSection('apps', subtab, ['active', 'catalog']);
   const [category, setCategory] = useState('all');
   const [search, setSearch] = useState('');
   const [reloadingTarget, setReloadingTarget] = useState(null);
@@ -1767,7 +1768,7 @@ export function AppsPage({ overview, live, refresh, subtab } = {}) {
   const modalOpen = Boolean(editing || addingAppId !== null || permInstance || viewingInstance || deleting);
 
   useEffect(() => {
-    if (!subtab || !subtab.startsWith('view:')) return;
+    if (!subtab?.startsWith('view:')) { openedSubtabRef.current = ''; return; }
     if (openedSubtabRef.current === subtab) return;
     const targetId = subtab.slice(5);
     const list = info.data?.instances ?? [];

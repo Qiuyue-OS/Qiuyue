@@ -1,3 +1,4 @@
+import { useSection, useUnsavedChanges } from '../navigation.js';
 import { Icon } from '../icons.js';
 import {
   getDesktopAutostart,
@@ -102,6 +103,7 @@ function RawEditor({ form }) {
   const [text, setText] = useState(null);
   const [error, setError] = useState('');
   const current = form.draft ? JSON.stringify(form.draft, null, 2) : form.state.data.text;
+  useUnsavedChanges(text !== null && text !== current);
   const apply = async () => {
     let parsed;
     try { parsed = JSON.parse(text ?? current); } catch (problem) { setError(problem.message); return; }
@@ -240,15 +242,19 @@ function DesktopEnvironmentCard({ overview, refresh }) {
   <//>`;
 }
 
-export function ConfigPage({ overview, refresh }) {
+export function ConfigPage({ overview, refresh, subtab }) {
   const form = useConfigDraft();
-  const [tab, setTab] = useState('form');
-  const [section, setSection] = useState('identity');
-  if (!form.state.data) return html`<${Loading} state=${form.state} />`;
+  useUnsavedChanges(form.dirty);
+
   const hasDesktop = Boolean(overview?.desktop?.managed || overview?.desktop?.desktop);
   const general = generalSections();
   const advanced = advancedSections();
   const all = [...general, ...advanced];
+  const [section, setSection] = useSection('config', subtab, [
+    ...all.map(([id]) => id), ...(hasDesktop ? ['desktop'] : []), 'raw',
+  ]);
+  if (!form.state.data) return html`<${Loading} state=${form.state} />`;
+  const tab = section === 'raw' ? 'raw' : 'form';
   const isAdvancedActive = advanced.some(([id]) => id === section);
   return html`
     <${PageHeader} title=${t('Configuration', '运行配置')} eyebrow="CONFIGURATION" description=${t('Identity, language, autonomous life, and runtime tuning.', '管理主体身份、语言时区、自主生活与运行参数。')}>
@@ -257,7 +263,7 @@ export function ConfigPage({ overview, refresh }) {
     <//>
     ${form.error ? html`<p class="note error">${t('The configuration on disk does not load: ', '磁盘上的配置无法加载：')}${form.error}</p>` : null}
     <p class="muted small">${t('Restart to apply saved changes. Grey values are defaults (↺ resets).', '修改保存后需重启生效；灰色为默认值，点 ↺ 恢复。')}</p>
-    <${Tabs} value=${form.raw ? tab : 'raw'} onChange=${setTab} tabs=${[['form', t('Settings', '配置项')], ['raw', t('Raw JSON', '原始 JSON')]]} />
+    <${Tabs} value=${form.raw ? tab : 'raw'} onChange=${next => setSection(next === 'form' ? 'identity' : 'raw')} tabs=${[['form', t('Settings', '配置项')], ['raw', t('Raw JSON', '原始 JSON')]]} />
     <div hidden=${!form.raw || tab !== 'form'} class="config-layout">
       <nav class="toc" aria-label=${t('Configuration groups', '配置分类')}>
         <div class="toc-group-label">${t('General', '常用设置')}</div>

@@ -1,3 +1,4 @@
+import { useSection } from '../navigation.js';
 import { ago, api, Badge, Card, ContextNote, duration, EmptyState, failed, html, Loading, Modal, number, PageHeader, StatTile, Tabs, t, time, toast, useAsync, useEffect, useState } from '../lib.js';
 import { Icon } from '../icons.js';
 import { ActivityFeed } from '../activity-feed.js';
@@ -258,8 +259,8 @@ function OnboardingCard({ overview, refresh, onOpenLocalChat, onDismiss }) {
   <//>`;
 }
 
-export function Overview({ overview, live, refresh, autoOpenLocalChat = false, onConsumedAutoOpenLocalChat }) {
-  const [tab, setTab] = useState('now');
+export function Overview({ overview, live, refresh, subtab, autoOpenLocalChat = false, onConsumedAutoOpenLocalChat }) {
+  const [tab, setTab] = useSection('overview', subtab, ['now', 'timeline', 'logs']);
   const [hideOnboarding, setHideOnboarding] = useState(false);
   const [localChatOpen, setLocalChatOpen] = useState(false);
   const status = overview.status ?? {};

@@ -1,3 +1,4 @@
+import { useSection, useUnsavedChanges } from '../navigation.js';
 import {
   api, Badge, Card, compactNumber, duration, EmptyState, failed, fullDate, html, Loading, money, number, PageHeader, percent, StatTile, Tabs, t, toast, useAsync, useEffect, useState,
 } from '../lib.js';
@@ -190,6 +191,9 @@ function PricingEditor({ pricingState, observedModels, onSaved }) {
     if (pricingState.data) setDraft(structuredClone(pricingState.data));
   }, [pricingState.data]);
 
+  const dirty = Boolean(draft && JSON.stringify(draft) !== JSON.stringify(pricingState.data));
+  useUnsavedChanges(dirty);
+
   if (!draft) return html`<${Loading} state=${pricingState} />`;
 
   const keys = Object.keys(draft.models).sort();
@@ -294,7 +298,6 @@ function PricingEditor({ pricingState, observedModels, onSaved }) {
     finally { setBusy(''); }
   };
 
-  const dirty = JSON.stringify(draft) !== JSON.stringify(pricingState.data);
 
   return html`<div class="stack">
     <${Card} title=${t('Per-1M token pricing rates', '模型计费单价（每百万 tokens）')}
@@ -361,8 +364,8 @@ function PricingEditor({ pricingState, observedModels, onSaved }) {
   </div>`;
 }
 
-export function AnalyticsPage() {
-  const [tab, setTab] = useState('trends');
+export function AnalyticsPage({ subtab } = {}) {
+  const [tab, setTab] = useSection('analytics', subtab, ['trends', 'pricing']);
   const [win, setWin] = useState('7d');
   const usage = useAsync(() => api(`/api/model-usage?window=${win}`), [win]);
   const pricing = useAsync(() => api('/api/pricing'));
@@ -387,7 +390,7 @@ export function AnalyticsPage() {
       ['pricing', t('Pricing rates', '计费单价'), Object.keys(pricing.data?.models ?? {}).length],
     ]} />
 
-    ${tab === 'pricing' ? html`<${PricingEditor} pricingState=${pricing} observedModels=${observedModels} onSaved=${usage.reload} />` : null}
+    <div hidden=${tab !== 'pricing'}><${PricingEditor} pricingState=${pricing} observedModels=${observedModels} onSaved=${usage.reload} /></div>
 
     ${tab === 'trends' ? !data ? html`<${Loading} state=${usage} />` : html`
       ${data.cacheHealth?.dropWarning ? html`<div class="note warn alert-banner">

@@ -1,4 +1,5 @@
-import { api, Badge, Card, ContextNote, DiffView, failed, html, Loading, Modal, PageHeader, Tabs, t, time, toast, useAsync, useEffect, useMemo, useState } from '../lib.js';
+import { useSection, useUnsavedChanges } from '../navigation.js';
+import { api, Badge, Card, ContextNote, DiffView, failed, html, Loading, Modal, PageHeader, Tabs, t, time, toast, useAsync, useMemo, useState } from '../lib.js';
 import { Markdown } from '../markdown.js';
 import { History } from '../history.js';
 import { CorrectMemoryModal, ForgetMemoryModal, MemoryDetailModal, memoryKindLabel, memoryKindTone, RetireMemoryModal, scopeLabel } from '../memory-modals.js';
@@ -12,9 +13,10 @@ function PersonaFile({ identityName }) {
   const [review, setReview] = useState(false);
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState(null);
+  const dirty = text !== null && text !== file.data?.text;
+  useUnsavedChanges(dirty);
   if (!file.data) return html`<${Loading} state=${file} />`;
   const value = text ?? file.data.text;
-  const dirty = text !== null && text !== file.data.text;
   const save = async () => {
     setBusy(true);
     try {
@@ -95,9 +97,8 @@ function Development() {
   </div>`;
 }
 
-export function PersonaPage({ subtab, live, overview }) {
-  const [tab, setTab] = useState(subtab || 'file');
-  useEffect(() => { if (subtab && ['file', 'prompt', 'development'].includes(subtab)) setTab(subtab); }, [subtab]);
+export function PersonaPage({ subtab, detail, live, overview }) {
+  const [tab, setTab] = useSection('persona', subtab, ['file', 'prompt', 'development']);
   return html`
     <${PageHeader} title=${t('Persona & prompt', '人格与提示词')} eyebrow="IDENTITY & CRAFT"
       description=${t('Shape their core persona, inspect or override the system prompt template, and review self-developed habits.', '编排 TA 的核心人格、编辑或预览系统提示词模板，并审视 TA 的自主成长。')} />
@@ -107,6 +108,6 @@ export function PersonaPage({ subtab, live, overview }) {
       ['development', t('Self-development', '自主成长')],
     ]} />
     <div hidden=${tab !== 'file'}><${PersonaFile} identityName=${overview?.identityName} /></div>
-    <div hidden=${tab !== 'prompt'}><${PromptWorkspace} active=${tab === 'prompt'} live=${live} overview=${overview} /></div>
+    <div hidden=${tab !== 'prompt'}><${PromptWorkspace} detail=${detail} active=${tab === 'prompt'} live=${live} overview=${overview} /></div>
     <div hidden=${tab !== 'development'}><${Development} /></div>`;
 }

@@ -1,3 +1,4 @@
+import { useSection } from '../navigation.js';
 import {
   ago, api, Badge, Card, editorialDate, EmptyState, failed, fullDate, html, Loading, number, PageHeader, StatTile, Tabs, t, time, toast, useAsync, useEffect, useMemo, useState,
 } from '../lib.js';
@@ -492,13 +493,12 @@ function AllMemoriesExplorer({ onInspect, onAction, version }) {
 }
 
 export function MemoriesPage({ overview, subtab }) {
-  const [tab, setTab] = useState(subtab || 'diary');
+  const [tab, setTab] = useSection('memories', subtab, ['diary', 'people', 'all']);
   const [version, setVersion] = useState(0);
   const [inspectId, setInspectId] = useState(null);
   const [actionDialog, setActionDialog] = useState(null);
   const [replaySeed, setReplaySeed] = useState(null);
 
-  useEffect(() => { if (subtab && ['diary', 'people', 'all'].includes(subtab)) setTab(subtab); }, [subtab]);
 
   const bump = () => setVersion(v => v + 1);
   const openAction = (type, entry) => { setInspectId(null); setActionDialog({ type, entry }); };

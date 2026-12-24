@@ -1,3 +1,4 @@
+import { useSection } from '../navigation.js';
 import {
   ago, api, Badge, Card, duration, EmptyState, failed, formatBytes, fullDate, html, Loading, Modal, number, PageHeader, percent, StatTile, Tabs, t, time, toast, useAsync, useEffect, useState,
 } from '../lib.js';
@@ -852,8 +853,7 @@ function HealthDiagnostics({ daemonRunning }) {
 
 export function WorkbenchPage({ overview, live, subtab }) {
   const revision = useForgetRevision(overview, live);
-  const [tab, setTab] = useState(subtab || 'health');
-  useEffect(() => { if (subtab && ['health', 'eval', 'replay'].includes(subtab)) setTab(subtab); }, [subtab]);
+  const [tab, setTab] = useSection('workbench', subtab, ['health', 'eval', 'replay']);
 
   return html`
     <${PageHeader} title=${t('Eval, replay & health workbench', '评测、回放与健康工作台')} eyebrow="OPERATOR WORKBENCH"

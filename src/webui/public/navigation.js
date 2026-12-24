@@ -1,0 +1,38 @@
+import { useLayoutEffect } from 'preact/hooks';
+import { t, useState } from './lib.js';
+
+/** The first section is also the fallback for old or mistyped deep links. */
+export function useSection(page, requested, choices) {
+  const section = choices.includes(requested) ? requested : choices[0];
+  const [current, select] = useState(section);
+  useLayoutEffect(() => select(section), [requested, section]);
+  const change = next => {
+    if (!choices.includes(next)) return;
+    select(next);
+    if (globalThis.location) location.hash = '#/' + page + (next === choices[0] ? '' : '/' + next);
+  };
+  return [current, change];
+}
+
+// Count active editors, including hidden tabs. Draft text and secrets never go to browser storage.
+const editors = new Set();
+function warnOnUnload(event) {
+  event.preventDefault();
+  event.returnValue = '';
+}
+export function useUnsavedChanges(dirty) {
+  useLayoutEffect(() => {
+    if (!dirty) return;
+    const editor = {};
+    editors.add(editor);
+    if (editors.size === 1) globalThis.addEventListener?.('beforeunload', warnOnUnload);
+    return () => {
+      editors.delete(editor);
+      if (!editors.size) globalThis.removeEventListener?.('beforeunload', warnOnUnload);
+    };
+  }, [dirty]);
+}
+
+export function canLeavePage() {
+  return !editors.size || confirm(t('Discard unsaved changes and leave this page?', '放弃未保存的修改并离开此页？'));
+}

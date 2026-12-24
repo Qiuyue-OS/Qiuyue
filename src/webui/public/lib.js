@@ -8,16 +8,41 @@ export const setLang = value => { lang = value; document.documentElement.lang = 
 /** Every string in both languages, as the daemon's own ui() does. */
 export const t = (en, zh) => lang === 'zh' ? zh : en;
 
-export async function api(path, { method = 'GET', body, signal } = {}) {
+// Short reads should recover from a stalled connection. Long jobs (eval, backup,
+// package installs, reloads) have their own budgets and must not be replayed.
+export async function api(path, { method = 'GET', body, signal, timeout = method === 'GET' ? 20_000 : 0 } = {}) {
   const send = method !== 'GET';
-  const response = await fetch(path, {
-    method, headers: send ? { 'Content-Type': 'application/json' } : {}, body: send ? JSON.stringify(body ?? {}) : undefined,
-    ...(signal ? { signal } : {}),
-  });
-  if (response.status === 401) { location.reload(); throw new Error(t('Signed out', '已退出登录')); }
-  const data = await response.json().catch(() => null);
-  if (!response.ok) throw Object.assign(new Error(data?.error ?? `HTTP ${response.status}`), { status: response.status });
-  return data;
+  const controller = new AbortController();
+  const abort = () => controller.abort(signal.reason);
+  if (signal?.aborted) abort();
+  else signal?.addEventListener('abort', abort, { once: true });
+  const timer = timeout && setTimeout(() => controller.abort(), timeout);
+  const unconfirmed = () => new Error(t(
+    'Could not confirm this change. Check the current state before trying again.',
+    '暂时无法确认结果，请先查看当前状态再决定是否重试。',
+  ));
+  try {
+    const response = await fetch(path, {
+      method, headers: send ? { 'Content-Type': 'application/json' } : {},
+      body: send ? JSON.stringify(body ?? {}) : undefined,
+      ...(signal || timeout ? { signal: controller.signal } : {}),
+    });
+    if (response.status === 401) { location.reload(); throw new Error(t('Signed out', '已退出登录')); }
+    const data = await response.json().catch(() => undefined);
+    if (!response.ok) throw Object.assign(new Error(data?.error || `HTTP ${response.status}`), { status: response.status });
+    if (data === undefined) throw send ? unconfirmed() : new Error(t('Unexpected response from the server.', '服务返回了无法读取的内容。'));
+    return data;
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    if (controller.signal.aborted || error instanceof TypeError) {
+      if (send) throw unconfirmed();
+      throw new Error(t('Cannot reach the management service. Check the connection and retry.', '无法连接管理服务，请检查连接后重试。'));
+    }
+    throw error;
+  } finally {
+    if (timer) clearTimeout(timer);
+    signal?.removeEventListener('abort', abort);
+  }
 }
 
 // --- notices ---
@@ -127,7 +152,12 @@ export function useAsync(load, deps = []) {
     reload();
     return () => { seq.current++; pending.current?.abort(); };
   }, [reload]);
-  return { ...state, reload, set: data => setState({ data, loading: false }) };
+  const set = useCallback(data => {
+    seq.current++;
+    pending.current?.abort();
+    setState({ data, loading: false });
+  }, []);
+  return { ...state, reload, set };
 }
 
 // --- line diff ---
@@ -181,7 +211,7 @@ export function Card({ title, subtitle, actions, children, class: extra = '' }) 
 export function Toggle({ value, onChange, disabled, label, id }) {
   return html`<label class=${`switch ${disabled ? 'disabled' : ''}`}><input id=${id} type="checkbox" checked=${Boolean(value)} disabled=${disabled} onChange=${event => onChange(event.currentTarget.checked)} /><span class="slider"></span>${label ? html`<span>${label}</span>` : null}</label>`;
 }
-export function Badge({ kind = '', children }) { return html`<span class=${`badge ${kind}`.trim()}>${children}</span>`; }
+export function Badge({ kind = '', children, title }) { return html`<span title=${title} class=${`badge ${kind}`.trim()}>${children}</span>`; }
 export function PageHeader({ title, eyebrow, description, children }) {
   return html`<header class="page-head"><div class="page-head-copy"><div class="eyebrow">${eyebrow}</div><h1>${title}</h1>${description ? html`<p class="page-description">${description}</p>` : null}</div><div class="row wrap page-head-actions">${children}</div></header>`;
 }

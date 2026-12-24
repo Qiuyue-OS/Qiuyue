@@ -1,3 +1,4 @@
+import { useSection, useUnsavedChanges } from '../navigation.js';
 import { api, Badge, Card, ConfigField, failed, html, Loading, PageHeader, Modal, SaveBar, Tabs, t, toast, useAsync, useConfigDraft, useEffect, useState } from '../lib.js';
 
 const apis = [['openai-completions', 'OpenAI Chat Completions'], ['openai-responses', 'OpenAI Responses'], ['anthropic-messages', 'Anthropic Messages'], ['google-generative-ai', 'Gemini (native)'], ['google-interactions', 'Gemini (Interactions)']];
@@ -395,14 +396,12 @@ function DrawingAppEndpoint({ form, profiles }) {
   <//>`;
 }
 
-const VALID_MODEL_TABS = new Set(['main', 'review', 'compaction', 'embedding', 'drawing', 'providers', 'credentials']);
+const VALID_MODEL_TABS = ['main', 'review', 'compaction', 'embedding', 'drawing', 'providers', 'credentials'];
 
 export function ModelsPage({ subtab = '' }) {
-  const [tab, setTab] = useState(() => VALID_MODEL_TABS.has(subtab) ? subtab : 'main');
-  useEffect(() => {
-    if (VALID_MODEL_TABS.has(subtab)) setTab(subtab);
-  }, [subtab]);
+  const [tab, setTab] = useSection('models', subtab, VALID_MODEL_TABS);
   const form = useConfigDraft();
+  useUnsavedChanges(form.dirty);
   const profiles = useAsync(() => api('/api/providers'));
   const secrets = useAsync(() => api('/api/secrets'));
   const catalogMeta = useAsync(() => api('/api/catalog'));
