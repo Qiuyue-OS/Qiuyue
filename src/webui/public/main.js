@@ -323,6 +323,30 @@ function App({ initial }) {
   </div>`;
 }
 
+function OpenFailure({ error }) {
+  const [repair, setRepair] = useState(false);
+  const retry = async () => { if (await canLeavePage()) start(); };
+  if (repair) return html`<main class="content repair-mode">
+    <div class="row wrap"><button onClick=${retry}><${Icon} name="refresh" />${t('Retry opening the panel', '重新打开面板')}</button>
+      <span class="muted small">${t('Only the configuration editor is available during recovery.', '修复期间只打开配置编辑器。')}</span></div>
+    <${PageBoundary}><${ConfigPage} subtab="raw" refresh=${start} /><//>
+    <${Toasts} />
+  </main>`;
+  const credentialIssue = /credential (?:file|path)|credentialsFile/i.test(error.message);
+  return html`<main class="panel-boot" role="alert">
+    <span class="brand-moon" aria-hidden="true"></span>
+    <h1>${credentialIssue ? t('Check the credential file', '请检查凭据文件') : t('Could not open the panel', '暂时无法打开控制面板')}</h1>
+    ${credentialIssue ? html`<p>${t('Repair the file or choose a valid credentialsFile path in configuration, then retry.', '请修复凭据文件，或在配置中改回有效的 credentialsFile 路径，然后重试。')}</p>` : null}
+    <p class="small muted">${error.message}</p>
+    <div class="row wrap">
+      <button class="primary" onClick=${start}>${t('Retry', '重试')}</button>
+      ${isDesktopShell() ? html`<button onClick=${() => openDataDir().catch(failed)}>${t('Data folder', '打开数据目录')}</button>` : null}
+      ${error.status === 400 ? html`<button class="ghost" onClick=${() => setRepair(true)}>${t('Repair configuration', '修复运行配置')}</button>` : null}
+    </div>
+    <${Toasts} />
+  </main>`;
+}
+
 const root = document.getElementById('app');
 async function start() {
   setLang(globalThis.navigator?.language?.toLowerCase().startsWith('zh') ? 'zh' : 'en');
@@ -335,12 +359,7 @@ async function start() {
     render(html`<${App} initial=${initial} />`, root);
     try { sessionStorage.removeItem('qiuyue_auto_login_tried'); } catch { /* optional storage */ }
   } catch (error) {
-    render(html`<main class="panel-boot" role="alert">
-      <span class="brand-moon" aria-hidden="true"></span>
-      <h1>${t('Could not open the panel', '暂时无法打开控制面板')}</h1>
-      <p>${error.message}</p>
-      <button class="primary" onClick=${start}>${t('Retry', '重试')}</button>
-    </main>`, root);
+    render(html`<${OpenFailure} error=${error} />`, root);
   }
 }
 void start();

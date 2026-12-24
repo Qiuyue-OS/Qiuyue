@@ -571,6 +571,25 @@ test('a configuration is saved only whole, valid, and against the version it was
   assert.equal((await call('/api/history/config/..%2F..%2Fconfig.json')).status, 400);
 }));
 
+test('checking and saving a new credential path use the candidate file and never publish a broken configuration', () => page(async (call, dir) => {
+  const original = readFileSync(join(dir, 'config.json'), 'utf8');
+  const before = (await call('/api/config')).body;
+  const damaged = { ...before.raw, credentialsFile: 'damaged.json' };
+  writeFileSync(join(dir, 'damaged.json'), '{broken');
+  const response = await call('/api/config', { method: 'PUT', body: { hash: before.hash, raw: damaged } });
+  assert.equal(response.status, 400);
+  assert.equal(readFileSync(join(dir, 'config.json'), 'utf8'), original);
+  assert.equal((await call('/api/config/check', { method: 'POST', body: { raw: damaged } })).body.valid, false);
+
+  writeFileSync(join(dir, 'config.json'), JSON.stringify(damaged));
+  const latest = (await call('/api/config')).body;
+  assert.equal((await call('/api/config/check', { method: 'POST', body: { raw: before.raw } })).body.valid, true);
+  const repaired = await call('/api/config', { method: 'PUT', body: { hash: latest.hash, raw: before.raw } });
+  assert.equal(repaired.status, 200);
+  assert.equal((await call('/api/overview')).body.config.valid, true);
+  assert.equal(readFileSync(join(dir, 'damaged.json'), 'utf8'), '{broken');
+}));
+
 test('the persona and the system prompt are checked before saving, and the operator prompt lives in its own file', () => page(async (call, dir) => {
   const persona = await call('/api/persona');
   assert.equal((await call('/api/persona', { method: 'PUT', body: { text: 'Unversioned draft' } })).status, 409);

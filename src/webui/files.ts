@@ -30,11 +30,17 @@ export class OperatorFiles {
   constructor(readonly configPath: string) {
     this.base = dirname(configPath);
   }
-  get dataDir() {
-    let database = 'data/life.sqlite';
-    try { database = this.raw().database ?? database; } catch { /* an unreadable configuration keeps the default place */ }
-    return resolve(this.base, dirname(database), 'webui');
+  // The management page has to open before validation so an operator can
+  // repair malformed JSON, including a non-object root or invalid path type.
+  runtimePaths() {
+    let raw: Record<string, unknown> = {};
+    try { raw = this.raw(); } catch { /* same defaults as a first installation */ }
+    const path = (value: unknown, fallback: string) => resolve(this.base,
+      typeof value === 'string' && value.trim() && !value.includes('\0') ? value : fallback);
+    const database = path(raw.database, 'data/life.sqlite');
+    return { database, socket: path(raw.socket, 'data/control.sock'), log: resolve(dirname(database), 'runtime.log') };
   }
+  get dataDir() { return resolve(dirname(this.runtimePaths().database), 'webui'); }
   configText() { return readFileSync(this.configPath, 'utf8'); }
   raw(text = this.configText()): Record<string, any> {
     const raw = JSON.parse(text);

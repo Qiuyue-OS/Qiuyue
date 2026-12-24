@@ -3,6 +3,9 @@
 .panel-boot { display: grid; min-height: 88vh; place-content: center; justify-items: center; text-align: center; gap: 14px; padding: 24px; overflow-wrap: anywhere; }
 .panel-boot > :is(h1, p) { margin: 0; }
 .panel-boot a { color: var(--accent); }
+.panel-boot > p { max-width: min(580px, 100%); }
+.panel-boot > .row { justify-content: center; }
+.repair-mode { max-width: 1040px; }
 .refresh-error { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
 
 :root {

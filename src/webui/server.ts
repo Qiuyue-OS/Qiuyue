@@ -1,4 +1,4 @@
-import { CredentialConflictError, appCredentialReferences, coreCredentialFields, createRedactionSecretSource, explicitAppCredentialNames, redactKnownValues } from '../credentials.js';
+import { CredentialConflictError, Credentials, appCredentialReferences, coreCredentialFields, createRedactionSecretSource, explicitAppCredentialNames, redactKnownValues } from '../credentials.js';
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { setPrivateMode } from '../platform-io.js';
@@ -515,11 +515,7 @@ export class WebUi {
     return [...names];
   }
   static paths(configPath: string): Paths {
-    const base = dirname(configPath);
-    let raw: Record<string, any> = {};
-    try { raw = JSON.parse(readFileSync(configPath, 'utf8')); } catch { /* defaults until the configuration is repaired */ }
-    const database = resolve(base, raw.database ?? 'data/life.sqlite');
-    return { database, socket: resolve(base, raw.socket ?? 'data/control.sock'), log: resolve(dirname(database), 'runtime.log') };
+    return new OperatorFiles(configPath).runtimePaths();
   }
   private current(): { raw: Record<string, any>; config?: Config; configHash?: string; error?: string } {
     // A file that is not even JSON still opens the page, whose editor is where it gets repaired.
@@ -585,7 +581,7 @@ export class WebUi {
   /** Whether a start with this configuration would continue the working context saved now. */
   private continuity(config: Config) {
     const saved = this.reader.workingContext();
-    const credentials = this.files.credentials();
+    const credentials = new Credentials({ file: config.credentialsFile });
     const key = hash(JSON.stringify(config) + credentials.revision);
     if (this.inspected?.key !== key) this.inspected = { key, result: inspectConfig(config, credentials.get) };
     const result = this.inspected.result;
@@ -1052,11 +1048,16 @@ export class WebUi {
       catch (error) { return { valid: false, error: errorText(error) }; }
     });
     this.on('PUT', '/api/config', ({ body }) => {
+      // Validate the proposed credential path and context before publishing a
+      // new file. Otherwise an unreadable key file makes the response fail
+      // after the bad path has already replaced the operator's configuration.
+      this.files.guardConfig(body.hash);
+      const context = this.continuity(this.files.check(body.raw));
       const config = this.files.saveConfig(body.raw, body.hash);
       // Return the same safe settings as GET, with the hash of this write.
       // A second GET could race the next edit or read another session's file.
       const { persona: _persona, systemPrompt: _prompt, ...effective } = config;
-      return { hash: hash(this.files.configText()), identityName: residentDisplayName(config), context: this.continuity(config), effective };
+      return { hash: hash(this.files.configText()), identityName: residentDisplayName(config), context, effective };
     });
     this.on('GET', '/api/history/:kind', ({ params }) => this.files.history(this.kind(params[0]!)));
     this.on('GET', '/api/history/:kind/:id', ({ params }) => ({ text: this.files.version(this.kind(params[0]!), params[1]!) }));
@@ -2409,7 +2410,15 @@ export async function runWebUi(configPath: string, options: RunWebUiOptions = {}
       console.error(ui(`The configuration is not readable (${errorText(error)}); using default page settings.`, `配置无法读取（${errorText(error)}），网页使用默认设置。`));
     }
   }
-  const settings = webuiSettings(raw);
+  // The desktop shell owns all four management settings: exact loopback,
+  // ephemeral port, per-launch authentication and the managed supervisor.
+  // Preserve a valid custom token name for child environment filtering only.
+  // Standalone WebUI continues to require valid listener and auth settings.
+  const pinnedDesktop = options.desktop && options.host === '127.0.0.1' && options.port === 0;
+  const envName = raw.webui?.tokenEnv;
+  const settings = webuiSettings(pinnedDesktop
+    ? { webui: { tokenEnv: typeof envName === 'string' && CREDENTIAL_ENV_PATTERN.test(envName) ? envName : 'WEBUI_TOKEN' } }
+    : raw);
   const host = options.host ?? settings.host;
   const port = options.port ?? settings.port;
 

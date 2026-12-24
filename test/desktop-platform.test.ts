@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer as createHttpServer } from 'node:http';
+import { once } from 'node:events';
+import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import test from 'node:test';
@@ -1294,4 +1296,61 @@ test('stage-desktop-runtime refuses overwriting an unmanaged non-empty custom di
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+test('invalid root and storage settings still reach an authenticated repair editor in the desktop profile', async () => {
+  const dir = tempDir('qiuyue-repair-');
+  const path = join(dir, 'config.json');
+  try {
+    for (const value of [null, { database: 123 }, { socket: {} }]) {
+      const text = JSON.stringify(value);
+      writeFileSync(path, text);
+      const app = new WebUi(path, 'repair-session', WebUi.paths(path), { desktop: true, managed: true });
+      const server = await app.listen('127.0.0.1', 0);
+      try {
+        const base = 'http://127.0.0.1:' + (server.address() as import('node:net').AddressInfo).port;
+        const headers = { Authorization: 'Bearer repair-session' };
+        assert.equal((await fetch(base + '/api/config')).status, 401);
+        const current = await fetch(base + '/api/overview', { headers });
+        assert.equal(current.status, 200);
+        assert.equal((await current.json()).config.valid, false);
+        const editor = await fetch(base + '/api/config', { headers });
+        assert.equal((await editor.json()).text, text);
+        assert.equal(readFileSync(path, 'utf8'), text);
+      } finally {
+        await app.closeAsync();
+        server.closeAllConnections();
+        await new Promise<void>(done => server.close(() => done()));
+      }
+    }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('desktop loopback overrides can repair invalid WebUI settings without falling back to browser credentials', async t => {
+  const dir = tempDir('qiuyue-desktop-repair-');
+  const config = join(dir, 'config.json');
+  const raw = JSON.stringify({ uiLanguage: 'zh', webui: { host: '0.0.0.0', port: 0, tokenEnv: 'OTHER_TOKEN' } });
+  writeFileSync(config, raw);
+  const child = spawn(process.execPath, ['--import', 'tsx', fileURLToPath(new URL('../src/cli.ts', import.meta.url)),
+    'webui', '--desktop', '--managed', '--host', '127.0.0.1', '--port', '0', '--config', config], {
+    env: { ...process.env, QIUYUE_DESKTOP_SESSION_TOKEN: 'shell-only', OTHER_TOKEN: 'browser-only' },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  t.after(async () => {
+    if (child.exitCode === null && child.signalCode === null) {
+      const end = once(child, 'exit');
+      child.kill();
+      await end;
+    }
+    rmSync(dir, { recursive: true, force: true });
+  });
+  let output = '';
+  child.stdout.setEncoding('utf8').on('data', chunk => { output += chunk; });
+  await t.waitFor(() => assert.ok(child.exitCode !== null || output.includes('QIUYUE_WEBUI_READY')), { timeout: 15_000 });
+  const line = output.split('\n').find(line => line.startsWith('QIUYUE_WEBUI_READY '));
+  assert.ok(line, 'the management shell must start even if the saved port is invalid');
+  const address = JSON.parse(line.slice('QIUYUE_WEBUI_READY '.length));
+  assert.equal(address.host, '127.0.0.1');
+  const read = (token: string) => fetch(address.url + 'api/config', { headers: { Authorization: 'Bearer ' + token } });
+  assert.equal((await read('browser-only')).status, 401);
+  assert.equal((await (await read('shell-only')).json()).text, raw);
 });
