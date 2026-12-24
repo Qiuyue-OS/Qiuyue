@@ -157,15 +157,22 @@ export function ConfigPage({ overview, refresh, subtab }) {
     ...all.map(([id]) => id), ...(hasDesktop ? ['desktop'] : []), 'raw',
   ]);
   const setSection = next => { setSearch(''); navigate(next); };
-  const matches = (_, title, field) => !needle || [title, field.path, field.label, field.help, field.warn]
-    .some(value => value?.toLowerCase().includes(needle));
-  const matchCount = all.reduce((count, [id, title, fields]) => count + fields.filter(field => matches(id, title, field)).length, 0);
+  const matches = (...terms) => terms.some(value => value?.toLowerCase().includes(needle));
+  const groups = all.map(([id, title, fields]) => [id, title, fields.filter(field =>
+    !needle || matches(title, field.path, field.label, field.help, field.warn))]);
+  const showDesktop = hasDesktop && (needle ? matches(
+    t('Desktop settings', '桌面设置'), t('Network proxy', '网络代理'), t('Check for updates', '检查更新'),
+    'proxyMode', 'manualProxyUrl', 'ffmpeg', t('Data folder', '数据目录'),
+    overview.desktop.desktop ? t('Launch at login · Start the service · autoStartDaemon', '开机启动 · 自动启动服务 · autoStartDaemon') : '',
+  ) : section === 'desktop');
+  const matchCount = groups.reduce((count, [, , fields]) => count + fields.length, Number(showDesktop));
+  const selected = needle ? '' : section;
   if (overview?.onboarding?.configExists === false) return html`<div class="note"><a href="#/overview">${t('Set up your configuration first', '先到总览创建配置')}</a></div>`;
   if (!form.state.data) return html`<${Loading} state=${form.state} />`;
   const tab = section === 'raw' ? 'raw' : 'form';
-  const isAdvancedActive = advanced.some(([id]) => id === section);
+  const isAdvancedActive = advanced.some(([id]) => id === selected);
   return html`
-    <${PageHeader} title=${t('Configuration', '运行配置')} description=${t('Restart to apply file changes. Reset a field with ↺.', '文件修改在重启后生效，点 ↺ 恢复默认值。')}>
+    <${PageHeader} title=${t('Configuration', '运行配置')} description=${selected !== 'desktop' && t('Restart to apply file changes. Reset a field with ↺.', '文件修改在重启后生效，点 ↺ 恢复默认值。')}>
       ${form.raw && tab === 'form' ? html`<div class="search-field config-search">
         <${Icon} name="search" />
         <input type="search" aria-label=${t('Search settings', '搜索配置项')} placeholder=${t('Search settings…', '搜索配置项或字段名…')} value=${search}
@@ -178,12 +185,12 @@ export function ConfigPage({ overview, refresh, subtab }) {
     <div hidden=${!form.raw || tab !== 'form'} class="config-layout">
       <nav class="toc" aria-label=${t('Configuration groups', '配置分类')}>
         <div class="toc-group-label">${t('General', '常用设置')}</div>
-        ${general.map(([id, title]) => html`<button key=${id} class=${section === id ? 'active' : ''} aria-pressed=${section === id} onClick=${() => setSection(id)}>${title}</button>`)}
-        ${hasDesktop ? html`<button key="desktop" class=${section === 'desktop' ? 'active' : ''} aria-pressed=${section === 'desktop'} onClick=${() => setSection('desktop')}>${t('Desktop', '桌面客户端')}</button>` : null}
+        ${general.map(([id, title]) => html`<button key=${id} class=${selected === id ? 'active' : ''} aria-pressed=${selected === id} onClick=${() => setSection(id)}>${title}</button>`)}
+        ${hasDesktop ? html`<button key="desktop" class=${selected === 'desktop' ? 'active' : ''} aria-pressed=${selected === 'desktop'} onClick=${() => setSection('desktop')}>${t('Desktop', '桌面客户端')}</button>` : null}
         <details class="toc-advanced" open=${isAdvancedActive}>
           <summary class="toc-group-label">${t('Advanced', '高级调优')}</summary>
           <div class="toc-sub">
-            ${advanced.map(([id, title]) => html`<button key=${id} class=${section === id ? 'active' : ''} aria-pressed=${section === id} onClick=${() => setSection(id)}>${title}</button>`)}
+            ${advanced.map(([id, title]) => html`<button key=${id} class=${selected === id ? 'active' : ''} aria-pressed=${selected === id} onClick=${() => setSection(id)}>${title}</button>`)}
           </div>
         </details>
         <div class="toc-links">
@@ -197,8 +204,7 @@ export function ConfigPage({ overview, refresh, subtab }) {
           <strong>${t(`${matchCount} matching settings`, `找到 ${matchCount} 个配置项`)}</strong>
           <button class="ghost tiny" onClick=${() => setSearch('')}>${t('Clear search', '清除搜索')}</button>
         </div>` : null}
-        ${all.map(([id, title, fields]) => {
-          const filtered = fields.filter(field => matches(id, title, field));
+        ${groups.map(([id, title, filtered]) => {
           return html`<section key=${id} hidden=${needle ? !filtered.length : section !== id}>
             <${Card} title=${title}>
               <div class="fields">${filtered.sort((a, b) => Number(b.type === 'bool') - Number(a.type === 'bool'))
@@ -207,7 +213,7 @@ export function ConfigPage({ overview, refresh, subtab }) {
             <//>
           </section>`;
         })}
-        ${hasDesktop ? html`<section key="desktop" hidden=${Boolean(needle || section !== 'desktop')}><${DesktopSettings} active=${section === 'desktop' && !needle} desktop=${overview.desktop} refresh=${refresh} /></section>` : null}
+        ${hasDesktop ? html`<section key="desktop" hidden=${!showDesktop}><${DesktopSettings} active=${showDesktop} desktop=${overview.desktop} refresh=${refresh} /></section>` : null}
       </div>
     </div>
     <div hidden=${Boolean(form.raw) && tab !== 'raw'}><${RawEditor} form=${form} refresh=${refresh} /></div>

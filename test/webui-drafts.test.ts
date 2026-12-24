@@ -56,6 +56,37 @@ async function editor(t: TestContext, page: typeof ConfigPage | typeof ModelsPag
 const name = '[id="field-identity.name"]';
 const policies = '[id="field-policies.conversations"]';
 
+test('configuration search includes desktop controls and clears unrelated selection until dismissed', async t => {
+  const { root, enter, field } = await editor(t, ConfigPage, async () => assert.fail('Unexpected request'),
+    { desktop: { desktop: true, version: '0.1.2' } });
+  await enter('.config-search input', 'proxy');
+  assert.ok(!root.querySelector('.toc .active'));
+  assert.ok(field('#desktop-proxy-mode').closest('section:not([hidden])'));
+  await enter('.config-search input', 'limits.tickMs');
+  assert.ok(field('#desktop-proxy-mode').closest('section[hidden]'));
+  assert.ok(field('[id="field-limits.tickMs"]').closest('section:not([hidden])'));
+  await enter('.config-search input', '');
+  assert.match(field('.toc .active').textContent!, /Identity/);
+});
+
+test('a conflict cannot discard back to a stale configuration or authorize a second write', async t => {
+  let writes = 0;
+  const { root, enter, field, click } = await editor(t, ConfigPage, async url => {
+    if (url === '/api/config/check') return Response.json({ valid: true });
+    writes++;
+    return Response.json({ error: 'conflict' }, { status: 409 });
+  });
+  await enter(name, 'Keep this draft');
+  await click('.savebar button.primary');
+  await click('.modal-foot button.primary');
+  assert.equal(field(name).value, 'Keep this draft');
+  assert.equal(root.querySelectorAll('.savebar button').length, 1);
+  assert.match(field('.savebar button').textContent!, /Load latest/);
+  await enter(name, 'Before');
+  assert.match(field('.savebar button').textContent!, /Load latest/);
+  assert.equal(writes, 1);
+});
+
 test('prompt review keeps the draft on conflict, shows the updated diff and uses the save receipt', async t => {
   const builtin = '{{persona}}\n<!-- current-context -->\n';
   const saved = 'Edited\n' + builtin;

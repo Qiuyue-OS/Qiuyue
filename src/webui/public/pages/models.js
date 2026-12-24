@@ -357,7 +357,9 @@ function Secrets({ secrets, refresh, active, editing, setOpen }) {
       toast(t('Current credentials loaded. Review before saving.', '已加载最新凭据状态，请核对后再保存。'));
     } catch (err) { setError(err); }
   });
-  const warning = error ? html`<div role="alert" class="note error">${error.message}
+  const warning = error ? html`<div role="alert" class="note error">${error.status === 409
+    ? t('Credentials changed elsewhere. Load their latest status before saving.', '凭据已在别处修改，请加载最新状态后再保存。')
+    : error.message}
     ${error.status === 409 ? html`<button class="ghost tiny" onClick=${loadLatest} disabled=${Boolean(busy)}>${t('Load latest', '加载最新凭据状态')}</button>` : null}
   </div>` : null;
   return html`${active ? html`<${Card} title=${t('Credentials', '凭据')} actions=${html`<button onClick=${() => setEditing({ name: '', fresh: true })}>${t('Add credential', '添加凭据')}</button>`}>

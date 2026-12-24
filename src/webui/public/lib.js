@@ -469,9 +469,10 @@ export function SaveBar({ form, onSaved, savedMessage }) {
   const [checked, setChecked] = useState(null);
   const [busy, run] = useOperation();
   const [error, setError] = useState(null);
+  const [conflict, setConflict] = useState(false);
   const review = !form.blocked && checked?.draft === form.draft && checked?.hash === form.hash ? checked : null;
   const discard = () => { form.discard(); setChecked(null); setError(null); };
-  if (!form.dirty && !review) return null;
+  if (!form.dirty && !review && !conflict) return null;
   const open = () => run('check', async () => {
     if (form.blocked) return;
     setError(null);
@@ -489,22 +490,29 @@ export function SaveBar({ form, onSaved, savedMessage }) {
       setChecked(null);
       toast(savedMessage ?? t('Saved. Restart to apply.', '已保存，重启后生效。'), 'ok');
       onSaved?.(result);
-    } catch (err) { setError(err); setChecked(null); }
+    } catch (err) {
+      if (err.status === 409) setConflict(true);
+      else setError(err);
+      setChecked(null);
+    }
   });
   const reload = () => run('reload', async () => {
-    if (!await confirmAction(t('Discard this draft and load the latest file?', '放弃本页草稿并加载最新配置？'), t('Discard and reload', '放弃并加载'), true)) return;
-    try { await form.reload(); setError(null); }
+    if (form.dirty && !await confirmAction(t('Discard this draft and load the latest file?', '放弃本页草稿并加载最新配置？'), t('Discard and reload', '放弃并加载'), true)) return;
+    try { await form.reload(); setConflict(false); setError(null); }
     catch (err) { setError(err); }
   });
   return html`
     <div class="savebar"><div aria-live="polite">
-      <strong>${form.blocked || t('Unsaved settings', '设置尚未保存')}</strong>
+      <strong>${conflict ? t('Settings changed elsewhere', '配置已在别处修改') : form.blocked || t('Unsaved settings', '设置尚未保存')}</strong>
+      ${conflict && !error ? html`<div class="small" role="alert">${form.dirty
+        ? t('Your draft is still here. Copy any changes you want to keep before reloading.', '已保留你的草稿。加载最新配置前，请复制要保留的修改。')
+        : t('Load the latest settings to continue.', '请加载最新配置后继续。')}</div>` : null}
       ${error ? html`<div class="small error" role="alert">${error.message}</div>` : null}
     </div>
     <div class="row wrap">
-      ${error?.status === 409 ? html`<button disabled=${Boolean(busy)} onClick=${reload}>${t('Load latest', '加载最新配置')}</button>` : null}
-      <button class="ghost" disabled=${Boolean(busy)} onClick=${discard}>${t('Discard', '放弃')}</button>
-      <button class="primary" disabled=${Boolean(busy || form.blocked)} onClick=${open}>${busy === 'check' ? t('Checking…', '检查中…') : t('Review and save…', '检查并保存…')}</button>
+      ${conflict ? html`<button class="primary" disabled=${Boolean(busy)} onClick=${reload}>${t('Load latest', '加载最新配置')}</button>` : html`
+        <button class="ghost" disabled=${Boolean(busy)} onClick=${discard}>${t('Discard', '放弃')}</button>
+        <button class="primary" disabled=${Boolean(busy || form.blocked)} onClick=${open}>${busy === 'check' ? t('Checking…', '检查中…') : t('Review and save…', '检查并保存…')}</button>`}
     </div></div>
     ${review ? html`<${Modal} wide busy=${Boolean(busy)} title=${t('Save config.json', '保存 config.json')} onClose=${() => setChecked(null)}
       footer=${html`<button class="ghost" disabled=${Boolean(busy)} onClick=${() => setChecked(null)}>${t('Cancel', '取消')}</button><button class="primary" disabled=${Boolean(busy) || !review.valid} onClick=${save}>${busy === 'save' ? t('Saving…', '保存中…') : t('Save', '保存')}</button>`}>
