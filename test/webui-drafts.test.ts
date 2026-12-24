@@ -1,0 +1,112 @@
+import assert from 'node:assert/strict';
+import { setImmediate } from 'node:timers/promises';
+import test, { type TestContext } from 'node:test';
+import { parseHTML } from 'linkedom';
+import { render } from 'preact';
+import { act } from 'preact/test-utils';
+import { html } from '../src/webui/public/lib.js';
+import { ConfigPage } from '../src/webui/public/pages/config.js';
+import { ModelsPage } from '../src/webui/public/pages/models.js';
+
+const raw = {
+  identity: { name: 'Before' },
+  model: { provider: 'example', api: 'openai-completions', id: 'old-model', apiKeyEnv: 'MODEL_API_KEY' },
+  policies: { conversations: {} },
+};
+
+async function editor(t: TestContext, page: typeof ConfigPage | typeof ModelsPage, request: (url: string, init: RequestInit) => Promise<Response>) {
+  const { document, window } = parseHTML('<html><body><main></main></body></html>');
+  const root = document.querySelector('main')!;
+  const globals = { document, window, addEventListener() {}, removeEventListener() {} };
+  const original = Object.getOwnPropertyDescriptors(globalThis);
+  Object.assign(globalThis, globals);
+  t.after(() => {
+    render(null, root);
+    for (const key of Object.keys(globals)) {
+      if (original[key]) Object.defineProperty(globalThis, key, original[key]!);
+      else Reflect.deleteProperty(globalThis, key);
+    }
+  });
+  let reads = 0;
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    if (url === '/api/config' && init.method === 'GET' && !reads++) return Response.json({ raw, effective: raw, hash: 'before' });
+    if (url === '/api/secrets') return Response.json({ entries: [], revision: 'rev' });
+    if (url === '/api/providers') return Response.json({ providers: [] });
+    if (url === '/api/catalog') return Response.json({ providers: [], models: [] });
+    return request(url, init);
+  });
+  const update = async (run: () => void) => {
+    await act(async () => { run(); await setImmediate(); });
+    await act(() => setImmediate());
+  };
+  const field = (selector: string) => root.querySelector<HTMLInputElement>(selector)!;
+  const enter = async (selector: string, value: string) => update(() => {
+    const el = field(selector);
+    el.value = value;
+    el.dispatchEvent(new window.Event('input'));
+  });
+  const click = async (selector: string) => update(() => field(selector).click());
+  await update(() => render(html`<${page} overview=${{}} />`, root));
+  return { root, update, enter, field, click };
+}
+const name = '[id="field-identity.name"]';
+const policies = '[id="field-policies.conversations"]';
+
+test('invalid JSON in an advanced field blocks saving the previous value and is reset by discard', async t => {
+  const { enter, field, click, update } = await editor(t, ConfigPage, async () => assert.fail('Unexpected request'));
+  await enter(name, 'Edited');
+  await enter(policies, '{unfinished');
+  await update(() => field(policies).dispatchEvent(new window.Event('blur')));
+  assert.equal(field('.savebar button.primary').disabled, true);
+  assert.equal(field(policies).getAttribute('aria-invalid'), 'true');
+  await click('.savebar .ghost');
+  assert.equal(field(policies).value, '{}');
+  assert.equal(field(name).value, 'Before');
+});
+
+test('reviewing old config cannot authorize newer edits or erase edits made after a save', async t => {
+  let finish!: (response: Response) => void;
+  const delayed = new Promise<Response>(resolve => { finish = resolve; });
+  let checks = 0;
+  const writes: unknown[] = [];
+  const { root, enter, field, click, update } = await editor(t, ConfigPage, async (url, init) => {
+    if (url === '/api/config/check') return ++checks === 1 ? delayed : Response.json({ valid: true });
+    if (url === '/api/config' && init.method === 'PUT') {
+      writes.push(JSON.parse(String(init.body)));
+      return Response.json({ hash: 'saved' });
+    }
+    return Response.json({ error: 'An unnecessary reload failed' }, { status: 500 });
+  });
+  await enter(name, 'Checked');
+  await click('.savebar button.primary');
+  await enter(name, 'Changed during check');
+  await update(() => finish(Response.json({ valid: true })));
+  assert.ok(!root.querySelector('.modal-foot button.primary'));
+  await click('.savebar button.primary');
+  await click('.modal-foot button.primary');
+  assert.equal(field(name).value, 'Changed during check');
+  assert.ok(!root.querySelector('.savebar'));
+  await enter(name, 'After');
+  await click('.savebar button.primary');
+  await click('.modal-foot button.primary');
+  assert.deepEqual(writes, [
+    { hash: 'before', raw: { ...raw, identity: { name: 'Changed during check' } } },
+    { hash: 'saved', raw: { ...raw, identity: { name: 'After' } } },
+  ]);
+});
+
+test('late model tests do not label another endpoint as verified', async t => {
+  let finish!: (response: Response) => void;
+  const delayed = new Promise<Response>(resolve => { finish = resolve; });
+  const { root, enter, update } = await editor(t, ModelsPage, async url => {
+    if (url === '/api/test/model') return delayed;
+    return Response.json({ error: 'No assignments' }, { status: 400 });
+  });
+  const test = [...root.querySelectorAll('button')].find(b => b.textContent?.includes('Send a test request'));
+  assert.ok(test);
+  await update(() => test.click());
+  await enter('[list="model-models"]', 'changed-model');
+  await update(() => finish(Response.json({ text: 'old-test-response', ms: 20 })));
+  assert.doesNotMatch(root.textContent!, /old-test-response/);
+  assert.equal(test.disabled, false);
+});

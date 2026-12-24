@@ -1,5 +1,5 @@
 import { useSection, useUnsavedChanges } from '../navigation.js';
-import { api, Badge, Card, ConfigField, failed, html, Loading, PageHeader, Modal, SaveBar, Tabs, t, toast, useAsync, useConfigDraft, useEffect, useState } from '../lib.js';
+import { api, Badge, Card, ConfigField, failed, html, Loading, PageHeader, Modal, SaveBar, Tabs, t, toast, useAsync, useConfigDraft, useEffect, useMemo, useOperation, useRef, useState } from '../lib.js';
 
 const apis = [['openai-completions', 'OpenAI Chat Completions'], ['openai-responses', 'OpenAI Responses'], ['anthropic-messages', 'Anthropic Messages'], ['google-generative-ai', 'Gemini (native)'], ['google-interactions', 'Gemini (Interactions)']];
 const gemini = api => api === 'google-generative-ai' || api === 'google-interactions';
@@ -19,6 +19,22 @@ function filterCompat(apiName, compat, compatKeysByApi) {
   return Object.keys(kept).length ? kept : undefined;
 }
 
+/** Results belong to one model, endpoint and credential revision, even if
+ * the operator switches away and back before an earlier request returns. */
+function useTargetResult(target) {
+  const version = useMemo(() => ({}), [JSON.stringify(target)]);
+  const current = useRef(version);
+  current.current = version;
+  const [result, setResult] = useState(null);
+  useEffect(() => () => { current.current = null; }, []);
+  const set = data => {
+    if (current.current !== version) return false;
+    setResult({ version, data });
+    return true;
+  };
+  return [result?.version === version ? result.data : null, set];
+}
+
 function ModelList({ models, id, value }) {
   // Keep candidates in sync with the input instead of relying on native popup filtering.
   const query = (value ?? '').trim().toLowerCase();
@@ -26,8 +42,10 @@ function ModelList({ models, id, value }) {
   return html`<datalist id=${id}>${matches.map(model => html`<option key=${model} value=${model} />`)}</datalist>`;
 }
 async function listModels(profile, set) {
-  try { const { models } = await api('/api/providers/models', { method: 'POST', body: { provider: profile } }); set(models); toast(t(`${models.length} models`, `${models.length} 个模型`), 'ok'); }
-  catch (error) { failed(error); }
+  try {
+    const { models } = await api('/api/providers/models', { method: 'POST', body: { provider: profile }, timeout: 65_000 });
+    if (set(models)) toast(t(`${models.length} models`, `${models.length} 个模型`), 'ok');
+  } catch (error) { if (set(null)) failed(error); }
 }
 
 function ProbePanel({ probe, onApply }) {
@@ -63,10 +81,10 @@ function ProbePanel({ probe, onApply }) {
   </div>`;
 }
 
-function ProviderEditor({ profile, secrets, compatKeysByApi, onSave, onClose }) {
+function ProviderEditor({ profile, secrets, compatKeysByApi, onSave, onClose, busy }) {
   const [draft, setDraft] = useState(profile);
   const [compat, setCompat] = useState(profile.compat ? JSON.stringify(profile.compat, null, 2) : '');
-  const [models, setModels] = useState(null);
+  const [models, setModels] = useTargetResult(draft);
   const field = (key, value) => setDraft(current => ({ ...current, [key]: value }));
   const changeApi = nextApi => {
     field('api', nextApi);
@@ -78,9 +96,9 @@ function ProviderEditor({ profile, secrets, compatKeysByApi, onSave, onClose }) 
   };
   const parsed = () => { if (!compat.trim()) return undefined; return JSON.parse(compat); };
   const save = () => { try { const { compat: _old, ...rest } = draft; const value = parsed(); onSave({ ...rest, ...(value ? { compat: value } : {}) }); } catch (error) { failed(error); } };
-  return html`<${Modal} title=${profile.name ? t(`Provider: ${profile.name}`, `供应商：${profile.name}`) : t('New provider', '新供应商')} onClose=${onClose}
-    footer=${html`<button class="ghost" onClick=${() => listModels(draft, setModels)}>${t('Test: list models', '测试：获取模型列表')}</button><button class="primary" onClick=${save}>${t('Save provider', '保存供应商')}</button>`}>
-    <div class="fields">
+  return html`<${Modal} busy=${busy} title=${profile.name ? t(`Provider: ${profile.name}`, `供应商：${profile.name}`) : t('New provider', '新供应商')} onClose=${onClose}
+    footer=${html`<button class="ghost" disabled=${busy} onClick=${() => listModels(draft, setModels)}>${t('Test: list models', '测试：获取模型列表')}</button><button class="primary" disabled=${busy} onClick=${save}>${busy ? t('Saving…', '保存中…') : t('Save provider', '保存供应商')}</button>`}>
+    <fieldset disabled=${busy} class="fields form-group">
       <div class="field"><div class="field-label"><label>${t('Name', '名称')}</label></div><input value=${draft.name} onInput=${event => field('name', event.currentTarget.value)} /></div>
       <div class="field"><div class="field-label"><label>API</label></div><select value=${draft.api} onChange=${event => changeApi(event.currentTarget.value)}>${apis.map(([id, name]) => html`<option value=${id}>${name}</option>`)}</select></div>
       <div class="field"><div class="field-label"><label>${t('Base URL', '接口地址')}</label></div><input value=${draft.baseUrl} placeholder=${gemini(draft.api) ? 'https://generativelanguage.googleapis.com/v1beta' : 'https://api.example.com/v1'} onInput=${event => field('baseUrl', event.currentTarget.value)} spellcheck="false" />
@@ -90,17 +108,18 @@ function ProviderEditor({ profile, secrets, compatKeysByApi, onSave, onClose }) 
         <div class="field-help">${secrets.find(secret => secret.name === draft.apiKeyEnv)?.set ? html`<${Badge} kind="ok">${t('set', '已设置')}<//>` : html`<${Badge} kind="warn">${t('not set — add it under credentials', '未设置——请在下方凭据中添加')}<//>`}</div></div>
       <div class="field wide"><div class="field-label"><label>compat</label></div><textarea class="mono" rows="5" value=${compat} placeholder=${'{ "supportsDeveloperRole": false }'} onInput=${event => setCompat(event.currentTarget.value)}></textarea>
         <div class="field-help">${gemini(draft.api) ? t('Leave empty for Gemini native.', 'Gemini 原生格式请留空。') : t('Options for gateways that differ from the reference API, copied into a custom model with the endpoint.', '用于与标准接口有差异的网关，选用此供应商时会随地址一起填入自定义模型。')}</div></div>
-    </div>
+    </fieldset>
     ${models ? html`<div class="chips">${models.map(model => html`<span class="chip mono">${model}</span>`)}</div>` : null}
   <//>`;
 }
 
 function Providers({ profiles, secrets, form, assignments, compatKeysByApi }) {
   const [editing, setEditing] = useState(null);
-  const save = async next => {
-    try { const result = await api('/api/providers', { method: 'PUT', body: { providers: next } }); profiles.set(result); setEditing(null); toast(t('Providers saved.', '供应商已保存。'), 'ok'); }
+  const [busy, run] = useOperation();
+  const save = next => run('save', async () => {
+    try { const result = await api('/api/providers', { method: 'PUT', timeout: 30_000, body: { providers: next } }); profiles.set(result); setEditing(null); toast(t('Providers saved.', '供应商已保存。'), 'ok'); }
     catch (error) { failed(error); }
-  };
+  });
   const list = profiles.data.providers;
   const drawingRaw = form.draft?.apps?.drawing;
   const drawingEndpoint = drawingRaw && typeof drawingRaw === 'object'
@@ -119,12 +138,12 @@ function Providers({ profiles, secrets, form, assignments, compatKeysByApi }) {
         <td>${uses(profile).map(name => html`<${Badge} kind="info">${name}<//> `)}</td>
         <td class="nowrap"><button class="ghost tiny" onClick=${() => setEditing(profile)}>${t('Edit', '编辑')}</button><button class="ghost tiny danger" onClick=${() => confirm(t(`Remove ${profile.name}?`, `删除 ${profile.name}？`)) && save(list.filter(item => item.id !== profile.id))}>${t('Remove', '删除')}</button></td></tr>`)}
     </tbody></table>` : html`<p class="muted">${t('No providers yet.', '还没有供应商。')}</p>`}
-    ${editing ? html`<${ProviderEditor} profile=${editing} secrets=${secrets} compatKeysByApi=${compatKeysByApi} onClose=${() => setEditing(null)} onSave=${profile => save(list.some(item => item.id === profile.id) ? list.map(item => item.id === profile.id ? profile : item) : [...list, profile])} />` : null}
+    ${editing ? html`<${ProviderEditor} busy=${Boolean(busy)} profile=${editing} secrets=${secrets} compatKeysByApi=${compatKeysByApi} onClose=${() => setEditing(null)} onSave=${profile => save(list.some(item => item.id === profile.id) ? list.map(item => item.id === profile.id ? profile : item) : [...list, profile])} />` : null}
   <//>`;
 }
 
 function FromProvider({ profiles, onPick, label }) {
-  return html`<select value="" onChange=${event => { const profile = profiles.find(item => item.id === event.currentTarget.value); if (profile) onPick(profile); }}>
+  return html`<select aria-label=${label ?? t('Fill from provider', '从供应商填入')} value="" onChange=${event => { const profile = profiles.find(item => item.id === event.currentTarget.value); if (profile) onPick(profile); }}>
     <option value="">${label ?? t('Fill from a provider…', '从供应商填入…')}</option>${profiles.map(profile => html`<option value=${profile.id}>${profile.name}</option>`)}</select>`;
 }
 
@@ -149,10 +168,10 @@ function useModelAssignments(draft, credentialRevision) {
 function ModelRole({ form, profiles, path, title, help, targets = [], resolvedUse, compatKeysByApi }) {
   const independent = form.get(path) !== undefined;
   const requireVision = path !== 'compaction.model';
-  const [test, setTest] = useState(null);
+  const [test, setTest] = useTargetResult([targets, independent, form.credentialRevision]);
   const run = async target => {
     setTest({ running: true });
-    try { setTest(await api('/api/test/model', { method: 'POST', body: { model: target.model, requireVision } })); }
+    try { setTest(await api('/api/test/model', { method: 'POST', timeout: 65_000, body: { model: target.model, requireVision } })); }
     catch (error) { setTest({ error: error.message }); }
   };
   return html`<div class="stack">
@@ -172,9 +191,10 @@ function ModelEditor({ form, profiles, path = 'model', title = t('Primary thinki
   const model = form.get(path) ?? {};
   const listId = `${path.replaceAll('.', '-')}-models`;
   const custom = Boolean(model.api);
-  const [models, setModels] = useState(null);
-  const [test, setTest] = useState(null);
-  const [probe, setProbe] = useState(null);
+  const target = [model, form.credentialRevision];
+  const [models, setModels] = useTargetResult([model.provider, model.baseUrl, model.apiKeyEnv, model.api, form.credentialRevision]);
+  const [test, setTest] = useTargetResult(target);
+  const [probe, setProbe] = useTargetResult(target);
   const providers = useAsync(() => custom ? Promise.resolve(null) : api('/api/catalog'), [custom]);
   const catalog = useAsync(() => custom || !model.provider ? Promise.resolve(null) : api(`/api/catalog?provider=${encodeURIComponent(model.provider)}`), [custom, model.provider]);
   const setModel = next => form.set(path, next);
@@ -192,7 +212,7 @@ function ModelEditor({ form, profiles, path = 'model', title = t('Primary thinki
   };
   const run = async () => {
     setTest({ running: true });
-    try { setTest(await api('/api/test/model', { method: 'POST', body: { model, requireVision } })); } catch (error) { setTest({ error: error.message }); }
+    try { setTest(await api('/api/test/model', { method: 'POST', timeout: 65_000, body: { model, requireVision } })); } catch (error) { setTest({ error: error.message }); }
   };
   const runProbe = async () => {
     setProbe({ running: true });
@@ -272,9 +292,9 @@ function ModelEditor({ form, profiles, path = 'model', title = t('Primary thinki
 }
 
 function Endpoint({ form, profiles, section, title, help, fields, testable }) {
-  const [models, setModels] = useState(null);
-  const [test, setTest] = useState(null);
   const current = { ...form.effective[section], ...form.draft[section] };
+  const [models, setModels] = useTargetResult([current.baseUrl, current.apiKeyEnv, form.credentialRevision]);
+  const [test, setTest] = useTargetResult([current, form.credentialRevision]);
   const pick = profile => form.set(section, { ...form.draft[section], baseUrl: profile.baseUrl, apiKeyEnv: profile.apiKeyEnv });
   const run = async () => {
     setTest({ running: true });
@@ -295,20 +315,45 @@ function Endpoint({ form, profiles, section, title, help, fields, testable }) {
   <//>`;
 }
 
-function Secrets({ secrets }) {
+function Secrets({ secrets, refresh }) {
   const [editing, setOpen] = useState(null);
   const [value, setValue] = useState('');
   const [reveal, setReveal] = useState(false);
-  const setEditing = next => { setValue(''); setReveal(false); setOpen(next); };
+  const [busy, run] = useOperation();
+  const [error, setError] = useState(null);
+  useUnsavedChanges(Boolean(value));
+  const setEditing = next => { setError(null); setValue(''); setReveal(false); setOpen(next); };
   // Typing a new variable's name keeps the value already entered.
   const rename = name => setOpen({ ...editing, name });
-  const write = async (name, next) => {
-    try { secrets.set(await api('/api/secrets', { method: 'PUT', body: { name, value: next, revision: secrets.data.revision } })); setEditing(null); toast(next === null ? t(`Disabled ${name}. Restart the daemon to use this change.`, `已停用 ${name}，重启常驻进程后生效。`) : t(`Saved ${name}. Restart the daemon to use it.`, `已保存 ${name}，重启常驻进程后生效。`), 'ok'); }
-    catch (error) { failed(error); }
-  };
+  const write = (name, next) => run('save', async () => {
+    setError(null);
+    try {
+      const saved = await api('/api/secrets', { method: 'PUT', timeout: 30_000, body: { name, value: next, revision: secrets.data.revision } });
+      if (!saved?.revision || !Array.isArray(saved.entries)) throw new Error(t('Check the saved credential before trying again.', '请核对凭据状态后再决定是否重试。'));
+      secrets.set(saved);
+      setEditing(null);
+      refresh?.();
+      toast(next === null
+        ? t(`Disabled ${name}. Restart to apply.`, `已停用 ${name}，重启后生效。`)
+        : t(`Saved ${name}. Restart to apply.`, `已保存 ${name}，重启后生效。`), 'ok');
+    } catch (err) { setError(err); }
+  });
+  const loadLatest = () => run('reload', async () => {
+    try {
+      const next = await api('/api/secrets');
+      secrets.set(next);
+      setError(null);
+      setReveal(false);
+      toast(t('Current credentials loaded. Review before saving.', '已加载最新凭据状态，请核对后再保存。'));
+    } catch (err) { setError(err); }
+  });
+  const warning = error ? html`<div role="alert" class="note error">${error.message}
+    ${error.status === 409 ? html`<button class="ghost tiny" onClick=${loadLatest} disabled=${Boolean(busy)}>${t('Load latest', '加载最新凭据状态')}</button>` : null}
+  </div>` : null;
   return html`<${Card} title=${t('Credentials', '凭据')} actions=${html`<button onClick=${() => setEditing({ name: '', fresh: true })}>${t('Add credential', '添加凭据')}</button>`}>
     <p class="muted small">${t('Keys stay local. Tests use changes immediately; restart the daemon to apply.', '密钥仅存本机，测试立即可用，常驻服务重启后生效。')}</p>
-    <p class="muted small mono">${secrets.data.file}</p>
+    <details class="file-location"><summary>${t('Credential file', '凭据文件')}</summary><code>${secrets.data.file}</code></details>
+    ${!editing ? warning : null}
     <table class="table"><thead><tr><th>${t('Name', '名称')}</th><th>${t('Used by', '用于')}</th><th>${t('Status', '状态')}</th><th>${t('Source', '来源')}</th><th></th></tr></thead><tbody>
       ${secrets.data.entries.map(secret => html`<tr><td class="mono">${secret.name}</td><td>${secret.usedBy.map(use => html`<${Badge}>${use}<//> `)}</td>
         <td>${secret.set ? html`<span class="mono">${secret.value}</span>` : html`<${Badge} kind="warn">${secret.source === 'file' ? t('disabled', '已停用') : t('not set', '未设置')}<//>`}</td>
@@ -316,17 +361,17 @@ function Secrets({ secrets }) {
         <td class="nowrap">${secret.writable ? html`<button class="ghost tiny" onClick=${() => setEditing(secret)}>${secret.set ? t('Replace', '更换') : t('Set', '设置')}</button>
           ${secret.set ? html`<button class="ghost tiny danger" onClick=${() => confirm(t(`Disable ${secret.name}?`, `停用 ${secret.name}？`)) && write(secret.name, null)}>${t('Disable', '停用')}</button>` : null}` : html`<span class="muted small">${t('Read-only', '只读')}</span>`}</td></tr>`)}
     </tbody></table>
-    ${editing ? html`<${Modal} title=${editing.fresh ? t('Add a credential', '添加凭据') : editing.name} onClose=${() => setEditing(null)}
-      footer=${html`<button class="ghost" onClick=${() => setEditing(null)}>${t('Cancel', '取消')}</button><button class="primary" disabled=${!editing.name || !value} onClick=${() => write(editing.name, value)}>${t('Save', '保存')}</button>`}>
-      ${editing.fresh ? html`<div class="field"><div class="field-label"><label>${t('Name', '名称')}</label></div><input class="mono" value=${editing.name} onInput=${event => rename(event.currentTarget.value.trim())} placeholder="MY_API_KEY" /></div>` : null}
-      <div class="field"><div class="field-label"><label>${t('Value', '值')}</label></div><div class="row"><input class="mono" type=${reveal ? 'text' : 'password'} autocomplete="off" value=${value} onInput=${event => setValue(event.currentTarget.value)} />
+    ${editing ? html`<${Modal} busy=${Boolean(busy)} title=${editing.fresh ? t('Add a credential', '添加凭据') : editing.name} onClose=${() => setEditing(null)}
+      footer=${html`<button class="ghost" disabled=${Boolean(busy)} onClick=${() => setEditing(null)}>${t('Cancel', '取消')}</button><button class="primary" disabled=${Boolean(busy) || !editing.name || !value.trim()} onClick=${() => write(editing.name, value)}>${busy === 'save' ? t('Saving…', '保存中…') : t('Save', '保存')}</button>`}>
+      ${warning}
+      ${editing.fresh ? html`<div class="field"><div class="field-label"><label>${t('Name', '名称')}</label></div><input class="mono" aria-label=${t('Credential name','凭据名称')} disabled=${Boolean(busy)} value=${editing.name} onInput=${event => rename(event.currentTarget.value.trim())} placeholder="MY_API_KEY" /></div>` : null}
+      <div class="field"><div class="field-label"><label>${t('Value', '值')}</label></div><div class="row"><input class="mono" aria-label=${t('Value','值')} disabled=${Boolean(busy)} type=${reveal ? 'text' : 'password'} autocomplete="off" value=${value} onInput=${event => setValue(event.currentTarget.value)} />
         <button class="ghost tiny" onClick=${() => setReveal(!reveal)}>${reveal ? t('Hide', '隐藏') : t('Show', '显示')}</button></div></div>
     <//>` : null}
   <//>`;
 }
 
 function DrawingAppEndpoint({ form, profiles }) {
-  const [models, setModels] = useState(null);
   const rawEntry = form.draft?.apps?.drawing;
   const effEntry = form.effective?.apps?.drawing;
   const entryObj = rawEntry && typeof rawEntry === 'object'
@@ -336,6 +381,7 @@ function DrawingAppEndpoint({ form, profiles }) {
   const curSettings = { ...effSettings, ...(entryObj.settings ?? {}) };
   const tokenEnv = entryObj.tokenEnv ?? effEntry?.tokenEnv ?? 'MODEL_API_KEY';
 
+  const [models, setModels] = useTargetResult([curSettings.baseUrl, tokenEnv, form.credentialRevision]);
   const updateDrawing = patch => {
     const next = {
       app: 'drawing',
@@ -398,16 +444,16 @@ function DrawingAppEndpoint({ form, profiles }) {
 
 const VALID_MODEL_TABS = ['main', 'review', 'compaction', 'embedding', 'drawing', 'providers', 'credentials'];
 
-export function ModelsPage({ subtab = '' }) {
+export function ModelsPage({ subtab = '', refresh }) {
   const [tab, setTab] = useSection('models', subtab, VALID_MODEL_TABS);
-  const form = useConfigDraft();
+  const profiles = useAsync(signal => api('/api/providers', { signal }), [], { retainOnError: true });
+  const secrets = useAsync(signal => api('/api/secrets', { signal }), [], { retainOnError: true });
+  const form = { ...useConfigDraft(), credentialRevision: secrets.data?.revision };
   useUnsavedChanges(form.dirty);
-  const profiles = useAsync(() => api('/api/providers'));
-  const secrets = useAsync(() => api('/api/secrets'));
   const catalogMeta = useAsync(() => api('/api/catalog'));
   const resolved = useModelAssignments(form.draft, secrets.data?.revision);
+  if (form.state.data && !form.raw) return html`<p class="note error">${t('The configuration file needs repair.', '请先修复配置文件。')} <a href="#/config/raw">${t('Open configuration', '打开配置')}</a></p>`;
   if (!form.state.data || !profiles.data || !secrets.data) return html`<${Loading} state=${!form.state.data ? form.state : !profiles.data ? profiles : secrets} />`;
-  if (!form.raw) return html`<p class="note error">${t('config.json is not valid JSON; repair it on the configuration page first.', 'config.json 不是有效的 JSON，请先在配置页修复。')}</p>`;
   if (!form.draft) return html`<${Loading} state=${form.state} />`;
   const list = profiles.data.providers;
   const assignments = resolved.data;
@@ -425,6 +471,7 @@ export function ModelsPage({ subtab = '' }) {
       <a class="button ghost" href="#/workbench/eval">${t('Behavioral eval ↗', '行为评测 ↗')}</a>
     <//>
     <${Tabs} value=${tab} onChange=${setTab} tabs=${[['main', t('Primary thinking', '主思考')], ['review', t('Memory review', '记忆复盘')], ['compaction', t('Context compaction', '上下文压缩')], ['embedding', 'Embedding'], ['drawing', t('Drawing', '画图模型')], ['providers', t('Providers', '供应商')], ['credentials', t('Credentials', '凭据'), secrets.data.entries.length]]} />
+    ${[profiles, secrets].map(state => state.error ? html`<${Loading} state=${state} />` : null)}
     ${resolved.error ? html`<p class="note error">${resolved.error.message}</p>` : assignments?.readiness.problems.length ? html`<div class="note warn">${assignments.readiness.problems.map(problem => html`<div>${problem}</div>`)}</div>` : null}
     ${assignments?.readiness.warnings?.length ? html`<div class="note warn">${assignments.readiness.warnings.map(warning => html`<div>${warning}</div>`)}</div>` : null}
     <div hidden=${tab !== 'providers'}><${Providers} profiles=${profiles} secrets=${secrets.data.entries} form=${form} assignments=${assignments} compatKeysByApi=${compatKeysByApi} /></div>
@@ -457,6 +504,6 @@ export function ModelsPage({ subtab = '' }) {
       ]} />
     </div><div hidden=${tab !== 'drawing'}>
     <${DrawingAppEndpoint} form=${form} profiles=${list} />
-    </div><div hidden=${tab !== 'credentials'}><${Secrets} secrets=${secrets} /></div>
-    <${SaveBar} form=${form} onSaved=${() => { profiles.reload(); secrets.reload(); }} />`;
+    </div><div hidden=${tab !== 'credentials'}><${Secrets} secrets=${secrets} refresh=${refresh} /></div>
+    <${SaveBar} form=${form} onSaved=${() => { refresh?.(); profiles.reload(); secrets.reload(); }} />`;
 }

@@ -45,6 +45,21 @@ export async function api(path, { method = 'GET', body, signal, timeout = method
   }
 }
 
+// A second submit can arrive before Preact paints a disabled button (e.g.
+// Enter followed by a click). Hold the lock synchronously until work settles.
+export function useOperation() {
+  const active = useRef(false);
+  const [busy, setBusy] = useState('');
+  const run = async (name, work) => {
+    if (active.current) return;
+    active.current = true;
+    setBusy(name);
+    try { return await work(); }
+    finally { active.current = false; setBusy(''); }
+  };
+  return [busy, run];
+}
+
 // --- notices ---
 const toastListeners = new Set();
 let toastSeq = 0;
@@ -129,7 +144,7 @@ export function setPath(object, path, value) {
 }
 
 // --- data loading ---
-export function useAsync(load, deps = []) {
+export function useAsync(load, deps = [], { retainOnError = false } = {}) {
   const [state, setState] = useState({ loading: true });
   const seq = useRef(0);
   const pending = useRef(null);
@@ -143,7 +158,9 @@ export function useAsync(load, deps = []) {
       const data = await load(controller.signal);
       if (seq.current === id) setState({ data, loading: false });
     } catch (error) {
-      if (seq.current === id && !controller.signal.aborted) setState({ error, loading: false });
+      if (seq.current === id && !controller.signal.aborted) {
+        setState(previous => ({ data: retainOnError ? previous.data : undefined, error, loading: false }));
+      }
     } finally {
       if (pending.current === controller) pending.current = null;
     }
@@ -231,9 +248,10 @@ export function EmptyState({ icon, title, description, action, compact = false }
     ${action ? html`<div class="empty-box-action">${action}</div>` : null}
   </div>`;
 }
-export function Modal({ title, onClose, children, footer, wide, class: extra = '' }) {
+export function Modal({ title, onClose, children, footer, wide, busy = false, class: extra = '' }) {
   const dialog = useRef(null);
-  const close = useRef(onClose); close.current = onClose;
+  const close = useRef();
+  close.current = () => { if (!busy) onClose?.(); };
   useEffect(() => {
     const previous = document.activeElement;
     const overflow = document.body.style.overflow;
@@ -251,9 +269,9 @@ export function Modal({ title, onClose, children, footer, wide, class: extra = '
     addEventListener('keydown', key);
     return () => { removeEventListener('keydown', key); document.body.style.overflow = overflow; if (previous?.isConnected) previous.focus(); };
   }, []);
-  return html`<div class=${`modal-back ${extra}`.trim()} onClick=${event => { if (event.target === event.currentTarget) onClose(); }}>
+  return html`<div class=${`modal-back ${extra}`.trim()} onClick=${event => { if (event.target === event.currentTarget) close.current(); }}>
     <div ref=${dialog} tabIndex="-1" class=${`modal ${wide ? 'wide' : ''}`} role="dialog" aria-modal="true" aria-label=${title}>
-      <header class="card-head"><h2>${title}</h2><button class="ghost icon" onClick=${onClose} aria-label=${t('Close', '关闭')}>✕</button></header>
+      <header class="card-head"><h2>${title}</h2><button class="ghost icon" disabled=${busy} onClick=${() => close.current()} aria-label=${t('Close', '关闭')}>✕</button></header>
       <div class="modal-body">${children}</div>
       ${footer ? html`<footer class="modal-foot">${footer}</footer>` : null}
     </div></div>`;
@@ -283,11 +301,12 @@ export function ContextNote({ context }) {
 /** One field of the configuration: shows the default in grey until set, and can go back to it. */
 export function ConfigField({ form, path, type = 'string', label, help, nullable, options, min, max, step, warn, placeholder }) {
   const value = form.get(path);
-  const fallback = getPath(form.effective, path);
+  const fallback = value === undefined && getPath(form.raw, path) !== undefined ? undefined : getPath(form.effective, path);
   const unset = value === undefined;
   const shown = unset ? fallback : value;
   const set = next => form.set(path, next);
-  const [text, setText] = useState(null);
+  const buffered = form.buffers[path];
+  const text = buffered?.text;
   const [unit, setUnit] = useState(() => typeof shown === 'number' && shown >= 60000 ? 60000 : typeof shown === 'number' && shown >= 1000 ? 1000 : 1);
   const displayLabel = type === 'ms' ? label.replace(/\s*\(ms\)|（毫秒）/g, '') : label;
   let control;
@@ -302,21 +321,34 @@ export function ConfigField({ form, path, type = 'string', label, help, nullable
       ${type === 'ms' ? html`<select class="time-unit" aria-label=${t(`${displayLabel} unit`, `${displayLabel}单位`)} value=${unit} onChange=${event => setUnit(Number(event.currentTarget.value))}>${[[1, t('ms', '毫秒')], [1000, t('seconds', '秒')], [60000, t('minutes', '分钟')], [3600000, t('hours', '小时')]].map(([scale, name]) => html`<option value=${scale}>${name}</option>`)}</select>` : null}
       ${nullable ? html`<label class="check"><input type="checkbox" checked=${isNull} onChange=${event => set(event.currentTarget.checked ? null : fallback ?? 1)} />${t('unlimited', '不限')}</label>` : null}
     </div>`;
-  } else if (type === 'list' || type === 'intlist') {
-    const current = Array.isArray(shown) ? shown.join('\n') : '';
-    control = html`<textarea id=${`field-${path}`} rows=${Math.min(8, Math.max(2, (text ?? current).split('\n').length + 1))} value=${text ?? (unset ? '' : current)} placeholder=${unset ? current : ''}
-      onInput=${event => setText(event.currentTarget.value)}
-      onBlur=${() => { if (text === null) return; const items = text.split('\n').map(item => item.trim()).filter(Boolean); set(type === 'intlist' ? items.map(item => /^\d+$/.test(item) ? Number(item) : item) : items); setText(null); }}></textarea>`;
-  } else if (type === 'json') {
-    const current = shown === undefined ? '' : JSON.stringify(shown, null, 2);
-    let invalid = false;
-    if (text !== null) { try { if (text.trim()) JSON.parse(text); } catch { invalid = true; } }
-    control = html`<textarea id=${`field-${path}`} class=${`mono ${invalid ? 'invalid' : ''}`} rows="6" value=${text ?? current} onInput=${event => setText(event.currentTarget.value)}
-      onBlur=${() => { if (text === null) return; try { set(text.trim() ? JSON.parse(text) : undefined); setText(null); } catch { /* left for the operator to fix */ } }}></textarea>`;
+  } else if (type === 'list' || type === 'intlist' || type === 'json') {
+    const list = type !== 'json';
+    const current = list ? (Array.isArray(shown) ? shown.join('\n') : '') : JSON.stringify(shown, null, 2) ?? '';
+    const edit = event => {
+      const input = event.currentTarget.value;
+      let parsed;
+      if (list) {
+        const items = input.split('\n').map(item => item.trim()).filter(Boolean);
+        parsed = type === 'intlist' ? items.map(item => /^\d+$/.test(item) ? Number(item) : item) : items;
+      } else {
+        try { parsed = input.trim() ? JSON.parse(input) : undefined; }
+        catch {
+          form.buffer(path, { text: input, error: t(`Fix the JSON in ${label}.`, `请修正「${label}」的 JSON 格式。`) });
+          return;
+        }
+      }
+      set(parsed);
+      form.buffer(path, { text: input });
+    };
+    control = html`<textarea id=${`field-${path}`} class=${list ? '' : 'mono'} rows=${list ? Math.min(8, Math.max(2, (text ?? current).split('\n').length + 1)) : 6}
+      aria-invalid=${Boolean(buffered?.error)} aria-describedby=${buffered?.error ? 'invalid-' + path : undefined}
+      value=${text ?? (list && unset ? '' : current)} placeholder=${list && unset ? current : ''}
+      onInput=${edit} onBlur=${() => { if (!buffered?.error) form.buffer(path, null); }}></textarea>
+      ${buffered?.error ? html`<p class="field-help error" id=${'invalid-' + path}>${buffered.error}</p>` : null}`;
   } else control = html`<input id=${`field-${path}`} type="text" value=${value ?? ''} placeholder=${fallback ?? placeholder ?? ''} onInput=${event => set(event.currentTarget.value === '' ? undefined : event.currentTarget.value)} spellcheck="false" />`;
   return html`<div class=${`field ${type === 'bool' ? 'field-bool' : ''}`}>
     <div class="field-label"><label for=${`field-${path}`}>${displayLabel}</label>${unset && fallback !== undefined ? html`<${Badge}>${t('default', '默认')}<//>` : null}
-      ${!unset ? html`<button class="ghost tiny" title=${t('Back to the default', '恢复默认')} onClick=${() => { setText(null); form.set(path, undefined); }}>↺</button>` : null}</div>
+      ${!unset ? html`<button class="ghost tiny" title=${t('Back to the default', '恢复默认')} aria-label=${t(`Reset ${displayLabel}`, `重置${displayLabel}`)} onClick=${() => form.set(path, undefined)}>↺</button>` : null}</div>
     <div class="field-control">${control}</div>
     ${help ? html`<div class="field-help">${help}</div>` : null}
     ${warn ? html`<div class="field-help warn">${warn}</div>` : null}
@@ -328,45 +360,97 @@ export function ConfigField({ form, path, type = 'string', label, help, nullable
  * so an edit made elsewhere in the meantime is refused rather than overwritten.
  */
 export function useConfigDraft() {
-  const state = useAsync(() => api('/api/config'));
-  const [draft, setDraft] = useState(null);
-  useEffect(() => { if (state.data) setDraft(state.data.raw ? structuredClone(state.data.raw) : null); }, [state.data]);
+  const state = useAsync(signal => api('/api/config', { signal }));
+  const [edited, edit] = useState(null);
+  // Multiline editors keep the exact text while typing. Invalid buffers must
+  // never silently fall back to the previously parsed value during review.
+  const [buffers, setBuffers] = useState({});
+  const buffer = (path, entry) => setBuffers(previous => {
+    const next = { ...previous };
+    if (entry) next[path] = entry;
+    else delete next[path];
+    return next;
+  });
   const raw = state.data?.raw;
-  const dirty = Boolean(raw && draft && JSON.stringify(raw) !== JSON.stringify(draft));
+  const draft = edited ?? raw;
+  const latest = useRef(null);
+  latest.current = { draft, buffers };
+  const blocked = Object.values(buffers).find(entry => entry.error)?.error;
+  const dirty = Boolean(raw && (blocked || JSON.stringify(raw) !== JSON.stringify(draft)));
+  const replace = value => { setBuffers({}); edit(value); };
+  const accept = (saved, result) => {
+    if (!result?.hash) throw new Error(t('Missing save confirmation. Check the file before retrying.', '没有收到保存确认，请先检查文件。'));
+    state.set({ ...state.data, ...result, raw: saved, text: JSON.stringify(saved, null, 2) + '\n', error: null });
+    // Do not let a late response reset edits made since this exact submission.
+    edit(current => current === saved ? null : current);
+  };
+  const reload = async () => {
+    const next = await api('/api/config');
+    if (draft !== latest.current.draft || buffers !== latest.current.buffers) {
+      throw new Error(t('The draft changed while loading. Your edits are still here.', '加载时草稿有改动，已保留你的输入。'));
+    }
+    state.set(next);
+    replace(null);
+  };
   return {
-    state, raw, draft, dirty, effective: state.data?.effective ?? {}, hash: state.data?.hash, error: state.data?.error,
+    state, raw, draft, dirty, blocked, buffers, buffer,
+    effective: state.data?.effective ?? {}, hash: state.data?.hash, error: state.data?.error,
     get: path => getPath(draft, path),
-    set: (path, value) => setDraft(current => setPath(current, path, value)),
-    replace: setDraft,
-    discard: () => setDraft(structuredClone(raw)),
-    reload: state.reload,
+    set: (path, value) => {
+      if (value === undefined) {
+        setBuffers(current => Object.fromEntries(Object.entries(current).filter(([key]) => key !== path && !key.startsWith(path + '.'))));
+      }
+      edit(current => setPath(current ?? raw, path, value));
+    },
+    replace, accept, discard: () => replace(null), reload,
   };
 }
+
 export function SaveBar({ form, onSaved, savedMessage }) {
-  const [review, setReview] = useState(null);
-  const [busy, setBusy] = useState(false);
+  const [checked, setChecked] = useState(null);
+  const [busy, run] = useOperation();
+  const [error, setError] = useState(null);
+  const review = !form.blocked && checked?.draft === form.draft && checked?.hash === form.hash ? checked : null;
+  const discard = () => { form.discard(); setChecked(null); setError(null); };
   if (!form.dirty && !review) return null;
-  const open = async () => {
-    setBusy(true);
-    try { setReview(await api('/api/config/check', { method: 'POST', body: { raw: form.draft } })); }
-    catch (error) { failed(error); } finally { setBusy(false); }
-  };
-  const save = async () => {
-    setBusy(true);
+  const open = () => run('check', async () => {
+    if (form.blocked) return;
+    setError(null);
     try {
-      const result = await api('/api/config', { method: 'PUT', body: { raw: form.draft, hash: form.hash } });
+      const result = await api('/api/config/check', { method: 'POST', body: { raw: form.draft }, timeout: 20_000 });
+      setChecked({ ...result, draft: form.draft, hash: form.hash });
+    } catch (err) { setError(err); }
+  });
+  const save = () => run('save', async () => {
+    if (!review?.valid) return;
+    setError(null);
+    try {
+      const result = await api('/api/config', { method: 'PUT', body: { raw: review.draft, hash: review.hash }, timeout: 30_000 });
+      form.accept(review.draft, result);
+      setChecked(null);
       toast(savedMessage ?? t('Saved. Restart to apply.', '已保存，重启后生效。'), 'ok');
-      setReview(null); await form.reload(); onSaved?.(result);
-    } catch (error) { failed(error); if (error.status === 409) setReview(null); }
-    finally { setBusy(false); }
-  };
+      onSaved?.(result);
+    } catch (err) { setError(err); setChecked(null); }
+  });
+  const reload = () => run('reload', async () => {
+    if (!confirm(t('Discard this draft and load the latest file?', '放弃本页草稿并加载最新配置？'))) return;
+    try { await form.reload(); setError(null); }
+    catch (err) { setError(err); }
+  });
   return html`
-    ${form.dirty ? html`<div class="savebar"><span class="row"><span class="dot warn"></span><strong>${t('Unsaved changes to config.json', 'config.json 有未保存的修改')}</strong></span>
-      <div class="row"><button class="ghost" onClick=${form.discard}>${t('Discard', '放弃')}</button><button class="primary" disabled=${busy} onClick=${open}>${t('Review and save…', '检查并保存…')}</button></div></div>` : null}
-    ${review ? html`<${Modal} wide title=${t('Save config.json', '保存 config.json')} onClose=${() => setReview(null)}
-      footer=${html`<button class="ghost" onClick=${() => setReview(null)}>${t('Cancel', '取消')}</button><button class="primary" disabled=${busy || !review.valid} onClick=${save}>${t('Save', '保存')}</button>`}>
+    <div class="savebar"><div aria-live="polite">
+      <strong>${form.blocked || t('Unsaved settings', '设置尚未保存')}</strong>
+      ${error ? html`<div class="small error" role="alert">${error.message}</div>` : null}
+    </div>
+    <div class="row wrap">
+      ${error?.status === 409 ? html`<button disabled=${Boolean(busy)} onClick=${reload}>${t('Load latest', '加载最新配置')}</button>` : null}
+      <button class="ghost" disabled=${Boolean(busy)} onClick=${discard}>${t('Discard', '放弃')}</button>
+      <button class="primary" disabled=${Boolean(busy || form.blocked)} onClick=${open}>${busy === 'check' ? t('Checking…', '检查中…') : t('Review and save…', '检查并保存…')}</button>
+    </div></div>
+    ${review ? html`<${Modal} wide busy=${Boolean(busy)} title=${t('Save config.json', '保存 config.json')} onClose=${() => setChecked(null)}
+      footer=${html`<button class="ghost" disabled=${Boolean(busy)} onClick=${() => setChecked(null)}>${t('Cancel', '取消')}</button><button class="primary" disabled=${Boolean(busy) || !review.valid} onClick=${save}>${busy === 'save' ? t('Saving…', '保存中…') : t('Save', '保存')}</button>`}>
       ${review.valid ? html`<${ContextNote} context=${review.context} />` : html`<p class="note error">${review.error}</p>`}
       ${review.valid && review.context?.models?.problems.length ? html`<div class="note warn"><p>${t('Models are not ready to start yet:', '模型尚未就绪，启动前需要修复：')}</p>${review.context.models.problems.map(problem => html`<div>${problem}</div>`)}</div>` : null}
-      <${DiffView} before=${JSON.stringify(form.raw, null, 2)} after=${JSON.stringify(form.draft, null, 2)} />
+      <${DiffView} before=${JSON.stringify(form.raw, null, 2)} after=${JSON.stringify(review.draft, null, 2)} />
     <//>` : null}`;
 }

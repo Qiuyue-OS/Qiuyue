@@ -99,28 +99,55 @@ const advancedSections = () => [
   ]],
 ];
 
-function RawEditor({ form }) {
-  const [text, setText] = useState(null);
+function RawEditor({ form, refresh }) {
   const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
   const current = form.draft ? JSON.stringify(form.draft, null, 2) : form.state.data.text;
-  useUnsavedChanges(text !== null && text !== current);
-  const apply = async () => {
-    let parsed;
-    try { parsed = JSON.parse(text ?? current); } catch (problem) { setError(problem.message); return; }
+  const entry = form.buffers.raw;
+  const text = entry?.text ?? current;
+  useUnsavedChanges(Boolean(!form.raw && entry));
+  const edit = value => {
     setError('');
-    if (form.raw) { form.replace(parsed); setText(null); toast(t('Applied to the draft; review and save below.', '已应用到草稿，请在下方检查并保存。')); return; }
-    // The file on disk is not JSON, so there is no draft to merge into: check and save directly.
-    try {
-      const check = await api('/api/config/check', { method: 'POST', body: { raw: parsed } });
-      if (!check.valid) { setError(check.error); return; }
-      await api('/api/config', { method: 'PUT', body: { raw: parsed, hash: form.hash } });
-      toast(t('Saved.', '已保存。'), 'ok'); setText(null); form.reload();
-    } catch (problem) { failed(problem); }
+    form.buffer('raw', value === current ? null : {
+      text: value, base: entry?.base ?? current,
+      error: t('Apply or discard the JSON edit first.', '请先应用或放弃原始 JSON 的修改。'),
+    });
   };
-  return html`<${Card} title=${t('Raw JSON', '原始 JSON')} actions=${html`<button onClick=${apply} disabled=${text === null && Boolean(form.raw)}>${form.raw ? t('Apply to draft', '应用到草稿') : t('Check and save', '检查并保存')}</button>`}>
-    <p class="muted small">${t('Every key, including ones without a form field. Keys the daemon does not know are kept as they are.', '包含所有键，也包括表单里没有的。常驻进程不认识的键会原样保留。')}</p>
-    ${error ? html`<p class="note error">${error}</p>` : null}
-    <textarea class="mono editor" spellcheck="false" value=${text ?? current} onInput=${event => setText(event.currentTarget.value)}></textarea>
+  const apply = async () => {
+    if (busy) return;
+    let parsed;
+    try { parsed = JSON.parse(text); } catch (problem) { setError(problem.message); return; }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      setError(t('Configuration must be a JSON object.', '请填写完整的 JSON 对象。'));
+      return;
+    }
+    if (entry?.base !== current && !confirm(t('Other fields have changed. Replace the draft with this JSON?', '表单已修改，用当前 JSON 替换整份草稿？'))) return;
+    setError('');
+    if (form.raw) {
+      form.replace(parsed);
+      toast(t('Applied to the draft. Review to save.', '已应用到草稿，检查后即可保存。'));
+      return;
+    }
+    // A damaged file has no valid form draft. Validate the entire repair before replacing it.
+    setBusy(true);
+    try {
+      const check = await api('/api/config/check', { method: 'POST', body: { raw: parsed }, timeout: 20_000 });
+      if (!check.valid) { setError(check.error); return; }
+      const result = await api('/api/config', { method: 'PUT', body: { raw: parsed, hash: form.hash }, timeout: 30_000 });
+      form.accept(parsed, result);
+      form.buffer('raw', null);
+      refresh?.();
+      toast(t('Configuration repaired.', '配置已修复。'), 'ok');
+    } catch (problem) { setError(problem.message); }
+    finally { setBusy(false); }
+  };
+  return html`<${Card} title=${t('Raw JSON', '原始 JSON')} actions=${html`
+    ${entry ? html`<button class="ghost" disabled=${busy} onClick=${() => edit(current)}>${t('Reset text', '撤销文本修改')}</button>` : null}
+    <button class="primary" onClick=${apply} disabled=${busy || !entry}>${busy ? t('Saving…', '保存中…') : form.raw ? t('Apply to draft', '应用到草稿') : t('Check and save', '检查并保存')}</button>`}>
+    <p class="muted small">${t('All fields are included. Keep any settings you still use.', '这里包含全部配置，请保留仍在使用的字段。')}</p>
+    ${error ? html`<p class="note error" role="alert">${error}</p>` : null}
+    <textarea aria-label=${t('Configuration JSON', '配置 JSON')} class="mono editor" spellcheck="false" value=${text}
+      disabled=${busy} onInput=${event => edit(event.currentTarget.value)}></textarea>
   <//>`;
 }
 
@@ -281,6 +308,6 @@ export function ConfigPage({ overview, refresh, subtab }) {
         ${hasDesktop ? html`<section key="desktop" hidden=${section !== 'desktop'}><${DesktopEnvironmentCard} overview=${overview} refresh=${refresh} /></section>` : null}
       </div>
     </div>
-    <div hidden=${Boolean(form.raw) && tab !== 'raw'}><${RawEditor} form=${form} /></div>
+    <div hidden=${Boolean(form.raw) && tab !== 'raw'}><${RawEditor} form=${form} refresh=${refresh} /></div>
     <${SaveBar} form=${form} onSaved=${() => refresh?.()} />`;
 }

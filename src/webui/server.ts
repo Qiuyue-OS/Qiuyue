@@ -1053,7 +1053,10 @@ export class WebUi {
     });
     this.on('PUT', '/api/config', ({ body }) => {
       const config = this.files.saveConfig(body.raw, body.hash);
-      return { hash: hash(this.files.configText()), identityName: residentDisplayName(config), context: this.continuity(config) };
+      // Return the same safe settings as GET, with the hash of this write.
+      // A second GET could race the next edit or read another session's file.
+      const { persona: _persona, systemPrompt: _prompt, ...effective } = config;
+      return { hash: hash(this.files.configText()), identityName: residentDisplayName(config), context: this.continuity(config), effective };
     });
     this.on('GET', '/api/history/:kind', ({ params }) => this.files.history(this.kind(params[0]!)));
     this.on('GET', '/api/history/:kind/:id', ({ params }) => ({ text: this.files.version(this.kind(params[0]!), params[1]!) }));

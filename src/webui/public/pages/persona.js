@@ -1,5 +1,5 @@
 import { useSection, useUnsavedChanges } from '../navigation.js';
-import { api, Badge, Card, ContextNote, DiffView, failed, html, Loading, Modal, PageHeader, Tabs, t, time, toast, useAsync, useMemo, useState } from '../lib.js';
+import { api, Badge, Card, ContextNote, DiffView, failed, html, Loading, Modal, PageHeader, Tabs, t, time, toast, useAsync, useMemo, useOperation, useState } from '../lib.js';
 import { Markdown } from '../markdown.js';
 import { History } from '../history.js';
 import { CorrectMemoryModal, ForgetMemoryModal, MemoryDetailModal, memoryKindLabel, memoryKindTone, RetireMemoryModal, scopeLabel } from '../memory-modals.js';
@@ -7,24 +7,28 @@ import { PromptWorkspace } from './prompt.js';
 import { PersonaPacks } from './persona-packs.js';
 export { History };
 
-function PersonaFile({ identityName }) {
+function PersonaFile({ identityName, refresh }) {
   const file = useAsync(() => api('/api/persona'));
   const [text, setText] = useState(null);
   const [review, setReview] = useState(false);
-  const [busy, setBusy] = useState(false);
+  const [busy, run] = useOperation();
   const [result, setResult] = useState(null);
   const dirty = text !== null && text !== file.data?.text;
   useUnsavedChanges(dirty);
   if (!file.data) return html`<${Loading} state=${file} />`;
   const value = text ?? file.data.text;
-  const save = async () => {
-    setBusy(true);
+  const save = () => run('save', async () => {
     try {
-      const saved = await api('/api/persona', { method: 'PUT', body: { text: value, hash: file.data.hash } });
-      setResult(saved); setReview(false); setText(null); await file.reload();
+      const saved = await api('/api/persona', { method: 'PUT', timeout: 30_000, body: { text: value, hash: file.data.hash } });
+      if (!saved?.hash) throw new Error(t('Check the saved file before trying again.', '请先核对已保存的文件。'));
+      file.set({ ...file.data, text: value.replace(/\r\n?/g, '\n'), hash: saved.hash });
+      setResult(saved);
+      setReview(false);
+      setText(current => current === value ? null : current);
+      refresh?.();
       toast(t('Persona saved. Restart the daemon to use it.', '人格已保存，重启常驻进程后生效。'), 'ok');
-    } catch (error) { failed(error); } finally { setBusy(false); }
-  };
+    } catch (error) { failed(error); }
+  });
   return html`<div class="editor-layout">
     <div class="stack">
       <${Card} class="editor-surface" title=${html`<span class="mono">${file.data.path}</span>`}
@@ -45,8 +49,8 @@ function PersonaFile({ identityName }) {
       <//>
       <${History} kind="persona" current=${value} onLoad=${setText} saved=${file.data.hash} />
     </aside>
-    ${review ? html`<${Modal} wide title=${t('Save core persona', '保存核心人格')} onClose=${() => setReview(false)}
-      footer=${html`<button class="ghost" onClick=${() => setReview(false)}>${t('Cancel', '取消')}</button><button class="primary" disabled=${busy} onClick=${save}>${t('Save', '保存')}</button>`}>
+    ${review ? html`<${Modal} busy=${Boolean(busy)} wide title=${t('Save core persona', '保存核心人格')} onClose=${() => setReview(false)}
+      footer=${html`<button class="ghost" disabled=${Boolean(busy)} onClick=${() => setReview(false)}>${t('Cancel', '取消')}</button><button class="primary" disabled=${Boolean(busy)} onClick=${save}>${t('Save', '保存')}</button>`}>
       <p class="note warn">${t('The next start begins a fresh working context. Memories, development, and continuing state are kept.', '下次启动时工作上下文会重新开始。记忆、发展和持续状态都保留。')}</p>
       <${DiffView} before=${file.data.text} after=${value} />
     <//>` : null}
@@ -97,7 +101,7 @@ function Development() {
   </div>`;
 }
 
-export function PersonaPage({ subtab, detail, live, overview }) {
+export function PersonaPage({ subtab, detail, live, overview, refresh }) {
   const [tab, setTab] = useSection('persona', subtab, ['file', 'prompt', 'development']);
   return html`
     <${PageHeader} title=${t('Persona & prompt', '人格与提示词')} eyebrow="IDENTITY & CRAFT"
@@ -107,7 +111,7 @@ export function PersonaPage({ subtab, detail, live, overview }) {
       ['prompt', t('System prompt', '系统提示词')],
       ['development', t('Self-development', '自主成长')],
     ]} />
-    <div hidden=${tab !== 'file'}><${PersonaFile} identityName=${overview?.identityName} /></div>
-    <div hidden=${tab !== 'prompt'}><${PromptWorkspace} detail=${detail} active=${tab === 'prompt'} live=${live} overview=${overview} /></div>
+    <div hidden=${tab !== 'file'}><${PersonaFile} refresh=${refresh} identityName=${overview?.identityName} /></div>
+    <div hidden=${tab !== 'prompt'}><${PromptWorkspace} refresh=${refresh} detail=${detail} active=${tab === 'prompt'} live=${live} overview=${overview} /></div>
     <div hidden=${tab !== 'development'}><${Development} /></div>`;
 }
