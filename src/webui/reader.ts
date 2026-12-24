@@ -1941,7 +1941,7 @@ function formatChronicle(report: ChronicleReport, options: ChronicleExportOption
   const escape = html ? escapeHtml : escapeMarkdown;
   const clock = (at: number) => recordClock(at, timeZone).slice(0, 5);
   const moment = (at: number) => (recordDay(at, timeZone) === day ? '' : recordDay(at, timeZone) + ' ') + clock(at);
-  const heading = `${clean(identityName)} · ${t('Life Chronicle', '她的一天')}`;
+  const heading = `${clean(identityName)} · ${t('Life Chronicle', 'TA 的一天')}`;
   const subtitle = redact(`${day} · ${timeZone}`);
   const totals = [
     t(`Online activities ${stats.onlineReads}`, `线上探索 ${stats.onlineReads}`),

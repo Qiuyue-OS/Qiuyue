@@ -3,7 +3,7 @@
   "apiVersion": 3,
   "version": "1.0.0",
   "name": "MCP Bridge",
-  "description": "Governed Model Context Protocol (MCP) JSON-RPC 2.0 bridge supporting Streamable HTTP and stdio subprocess servers under Qiuyue OS permissions, SSRF guards, daily quotas, action ledger, and ADR-0008 unknown-outcome preservation.",
+  "description": "Connect external HTTP or stdio MCP servers as managed tools under Qiuyue OS permissions, SSRF guards, quotas, and action tracking.",
   "category": "bridge",
   "catalogFile": "catalog.json",
   "defaultInstancePrefix": "mcp",
@@ -138,12 +138,12 @@
       "trustReadOnlyHint": {
         "type": "boolean",
         "title": "Trust remote annotations.readOnlyHint",
-        "description": "Off by default (ADR-0008). When false, only tools listed in readOnlyTools bypass the OS action ledger; remote server annotations.readOnlyHint = true is ignored so untrusted servers cannot self-certify mutating tools as read-only. Enable only for trusted MCP servers."
+        "description": "Off by default. When enabled, trusts server-declared annotations.readOnlyHint and skips action tracking for those tools. Enable only for trusted MCP servers."
       },
       "passCredentialEnvToStdio": {
         "type": "boolean",
         "title": "Forward declared credential env to stdio subprocess",
-        "description": "Off by default (ADR-0020). Stdio subprocesses receive only a minimal non-secret environment allowlist and never receive apiKeyEnv/tokenEnv from the credential store unless this option is explicitly enabled for a trusted local stdio server."
+        "description": "Off by default. When enabled, forwards only this instance's declared credential variable to the local stdio subprocess."
       },
       "timeoutMs": {
         "type": "integer",

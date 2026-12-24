@@ -41,7 +41,7 @@ function showAutoSignInError(message) {
 
 /**
  * In the Tauri desktop shell, fetch the per-session random token from origin-checked Rust IPC
- * (never exposed in URL query strings, preserving ADR-0020) and submit the standard
+ * (never exposed in URL query strings) and submit the standard
  * same-origin POST /login form once to obtain the HttpOnly session cookie.
  */
 async function tryDesktopAutoSignIn() {

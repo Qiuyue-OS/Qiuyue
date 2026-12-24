@@ -3,7 +3,7 @@
   "apiVersion": 3,
   "name": "Local Chat",
   "version": "1.0.0",
-  "description": "Private and simulated group rooms with image messages, shared attention and memory. Local chat carries ordinary social requests (ADR-0003).",
+  "description": "Local private and simulated group chats with image support.",
   "category": "chat",
   "apiVersionLabel": "local-chat-v1",
   "contextVersion": "2",
@@ -32,8 +32,8 @@
       "id": "messages",
       "title": "Local Chat",
       "titleZh": "本地对话",
-      "description": "Direct local social conversations (ordinary social requests, ADR-0003).",
-      "descriptionZh": "本地直接社交对话记录（普通社交请求，非运行控制，ADR-0003）。",
+      "description": "Local private and group chat messages.",
+      "descriptionZh": "本地私聊与模拟群聊记录。",
       "layout": "list",
       "manageCommand": "view"
     }

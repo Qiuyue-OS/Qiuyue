@@ -244,10 +244,10 @@ export function Loading({ state }) {
 /** What saving means for the working context: kept across the restart, or begun afresh (persona, prompt, model, tools, and account make up its identity). */
 export function ContextNote({ context }) {
   if (!context) return null;
-  if (context.unknown) return html`<p class="note">${t('External app declarations are checked by the daemon when loaded. Reload reports whether the working context was kept; memories and continuing state are retained.', '外部应用的工具声明由常驻进程在加载时校验。重载结果会说明是否保留工作上下文；记忆和持续状态会保留。')}</p>`;
-  if (context.continues) return html`<p class="note ok">${t('After a restart, the current working context continues.', '重启后会延续当前的工作上下文。')}</p>`;
-  if (!context.saved) return html`<p class="note">${t('There is no saved working context yet; the next start begins one.', '目前没有保存的工作上下文，下次启动会新建。')}</p>`;
-  return html`<p class="note warn">${t('After a restart, the working context starts afresh: the persona, system prompt, model, tool set, or account differs from the one it was saved with. Memories and continuing state are kept.', '重启后工作上下文会重新开始：人格、系统提示词、模型、工具集或账号与保存时不同。记忆和持续状态不受影响。')}</p>`;
+  if (context.unknown) return html`<p class="note">${t('External app tools are checked on reload; memories are kept.', '外部应用工具将在重载时校验，记忆不受影响。')}</p>`;
+  if (context.continues) return html`<p class="note ok">${t('Current context continues after restart.', '重启后会接着当前上下文继续。')}</p>`;
+  if (!context.saved) return html`<p class="note">${t('No saved context yet; next start begins one.', '尚无已保存上下文，下次启动将新建。')}</p>`;
+  return html`<p class="note warn">${t('Restarting starts a fresh context; memories are kept.', '重启后会开启新一轮对话上下文，记忆不受影响。')}</p>`;
 }
 
 /** One field of the configuration: shows the default in grey until set, and can go back to it. */
@@ -325,7 +325,7 @@ export function SaveBar({ form, onSaved, savedMessage }) {
     setBusy(true);
     try {
       const result = await api('/api/config', { method: 'PUT', body: { raw: form.draft, hash: form.hash } });
-      toast(savedMessage ?? t('Saved. Apply hot-reloadable app settings on the Apps page; core settings take effect after a restart.', '已保存。支持热重载的应用设置可在应用与账号页热重载应用；核心设置在重启后生效。'), 'ok');
+      toast(savedMessage ?? t('Saved. Restart to apply.', '已保存，重启后生效。'), 'ok');
       setReview(null); await form.reload(); onSaved?.(result);
     } catch (error) { failed(error); if (error.status === 409) setReview(null); }
     finally { setBusy(false); }

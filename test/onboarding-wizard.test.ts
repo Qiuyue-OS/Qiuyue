@@ -117,8 +117,13 @@ test('overview refresh keeps the selected wizard language through first initiali
     await click('下一步');
     await until(() => !!root.querySelector('.preset-tile'));
     assert.equal(readFileSync(personaPath, 'utf8'), '我的人设\n');
-    await click('Ollama（本地免费视觉模型）');
-    assert.match(root.textContent!, /占位符.*ollama/);
+    await click('Ollama');
+    assert.equal(root.querySelector<HTMLInputElement>('#wizard-api-key')!.value, 'ollama');
+    // Chinese locale puts domestic vision providers first in the featured preset grid.
+    const zhTiles = [...root.querySelectorAll('.preset-tile strong')].map(el => el.textContent);
+    assert.equal(zhTiles[0], '智谱 Z.AI');
+    assert.ok(zhTiles.slice(0, 5).includes('通义千问'));
+    assert.ok(zhTiles.slice(0, 5).includes('DeepSeek'));
   }));
 
 test('a persona conflict stays a conflict on retry until the operator explicitly reloads', () =>
@@ -170,27 +175,23 @@ test('switching between Ollama, catalog providers and custom endpoints clears ke
     ] as const) {
       await click(label);
       await fill('#wizard-api-key', 'unsaved-cloud-key');
-      await click('Ollama (Local Vision)');
-      assert.equal(key().value, '');
-      assert.equal(key().placeholder, 'ollama');
+      await click('Ollama');
+      assert.equal(key().value, 'ollama');
       assert.match(root.textContent!, /OLLAMA_API_KEY/);
-      assert.match(root.textContent!, /placeholder.*ollama/);
       assert.equal(root.querySelector<HTMLInputElement>('#wizard-provider-name')!.value, ollama.provider);
       assert.equal(root.querySelector<HTMLInputElement>('#wizard-base-url')!.value, ollama.baseUrl);
-      assert.equal(root.querySelector<HTMLInputElement>('#wizard-model-id')!.value, ollama.id);
-      await fill('#wizard-api-key', 'ollama');
+      assert.equal(root.querySelector<HTMLInputElement>('#wizard-model-id')!.value, '');
       await click(label);
       assert.equal(key().value, '');
       assert.ok(root.textContent!.includes(model.apiKeyEnv));
-      assert.doesNotMatch(root.textContent!, /OLLAMA_API_KEY|placeholder.*ollama/);
+      assert.doesNotMatch(root.textContent!, /OLLAMA_API_KEY/);
       assert.equal(root.querySelector('#wizard-base-url'), null);
       await fill('#wizard-api-key', 'fresh-cloud-key');
       await click('Test connection');
       assert.deepEqual(lastTest, { model, requireVision: true, apiKey: 'fresh-cloud-key' });
     }
-    await click('Ollama (Local Vision)');
-    await fill('#wizard-api-key', 'ollama');
-    await click('Custom OpenAI-Compatible');
+    await click('Ollama');
+    await click('Custom');
     assert.equal(key().value, '');
     assert.match(root.textContent!, /CUSTOM_VISION_API_KEY/);
     assert.equal(root.querySelector<HTMLInputElement>('#wizard-provider-name')!.value, 'custom-vision');
@@ -216,8 +217,7 @@ test('the Ollama wizard sends a real image, rejects a text-only model and saves 
       const chunk = { choices: [{ index: 0, delta: { role: 'assistant', content: 'OK' }, finish_reason: 'stop' }] };
       return new Response(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`, { headers: { 'Content-Type': 'text/event-stream' } });
     };
-    await click('Ollama (Local Vision)');
-    await fill('#wizard-api-key', 'ollama');
+    await click('Ollama');
     await fill('#wizard-model-id', 'text-only');
     await click('Test connection');
     await until(() => !!root.querySelector('.error'));
@@ -252,7 +252,7 @@ test('the Ollama wizard sends a real image, rejects a text-only model and saves 
 test('only the saved Ollama provider on the local Ollama port selects the Ollama preset', async () => {
   for (const baseUrl of [ollama.baseUrl, 'http://localhost:11434/v1/']) {
     await withWizard({ ...ollama, baseUrl, id: 'gemma3:12b' }, async ({ root }) => {
-      assert.equal(root.querySelector('.preset-tile.is-selected strong')?.textContent, 'Ollama (Local Vision)');
+      assert.equal(root.querySelector('.preset-tile.is-selected strong')?.textContent, 'Ollama');
       assert.equal(root.querySelector<HTMLInputElement>('#wizard-base-url')!.value, baseUrl);
       assert.equal(root.querySelector<HTMLInputElement>('#wizard-model-id')!.value, 'gemma3:12b');
       assert.match(root.textContent!, /OLLAMA_API_KEY/);
@@ -271,7 +271,7 @@ test('only the saved Ollama provider on the local Ollama port selects the Ollama
     { ...ollama, baseUrl: 'http://127.0.0.1:11435/v1' },
   ]) {
     await withWizard(model, async ({ root }) => {
-      assert.match(root.querySelector('.preset-tile.is-selected strong')!.textContent!, /Custom OpenAI-Compatible/);
+      assert.equal(root.querySelector('.preset-tile.is-selected strong')?.textContent, 'Custom');
     });
   }
 });
@@ -279,15 +279,19 @@ test('only the saved Ollama provider on the local Ollama port selects the Ollama
 test('wizard loads dynamic pi-ai vision providers, supports extra catalog providers, custom quick-fill, and /models fetch with R02 isolation', async () => {
   await withWizard(true, async ({ root, click }) => {
     await until(() => !!root.querySelector('#wizard-more-provider'));
-    // Featured domestic built-in providers come dynamically from @earendil-works/pi-ai.
-    await click('DeepSeek');
-    await until(() => root.querySelector<HTMLSelectElement>('#wizard-model-id')?.value === 'deepseek-flash');
-    assert.ok(root.textContent!.includes('DEEPSEEK_API_KEY'));
-    await fill('#wizard-api-key', 'deepseek-secret');
+    // English locale puts international providers first in the featured preset grid.
+    const enTiles = [...root.querySelectorAll('.preset-tile strong')].map(el => el.textContent);
+    assert.equal(enTiles[0], 'OpenAI');
+    assert.ok(enTiles.includes('Anthropic Claude'));
+    assert.ok(enTiles.includes('Google Gemini'));
 
-    // Selecting an extra built-in provider from the Pi catalog clears the previous key and binds its own env var.
+    await click('OpenAI');
+    await fill('#wizard-api-key', 'openai-secret');
+
+    // Selecting an extra built-in provider from the catalog clears the previous key and binds its own env var.
     const more = root.querySelector<HTMLSelectElement>('#wizard-more-provider')!;
     const optionValues = [...more.querySelectorAll('option')].map(opt => opt.value);
+    assert.ok(optionValues.includes('deepseek'));
     assert.ok(optionValues.includes('zai-coding-cn'));
     assert.ok(optionValues.includes('opencode'));
     assert.ok(optionValues.includes('minimax-cn'));
@@ -301,20 +305,19 @@ test('wizard loads dynamic pi-ai vision providers, supports extra catalog provid
     assert.equal(root.querySelector<HTMLInputElement>('#wizard-api-key')!.value, '');
 
     // Custom preset offers one-click endpoint quick-fill, remote /models fetch using ephemeral key, and text-only error guidance.
-    await click('Custom OpenAI-Compatible');
+    await click('Custom');
     const sfQuickBtn = [...root.querySelectorAll('.wizard-quick-endpoints button')].find(btn => btn.textContent?.trim() === 'SiliconFlow') as HTMLButtonElement | undefined;
     assert.ok(sfQuickBtn, 'Expected SiliconFlow quick-fill button');
     sfQuickBtn.click();
     await delay(0);
     assert.equal(root.querySelector<HTMLInputElement>('#wizard-base-url')!.value, 'https://api.siliconflow.cn/v1');
-    assert.equal(root.querySelector<HTMLInputElement>('#wizard-model-id')!.value, 'Qwen/Qwen2.5-VL-72B-Instruct');
 
     const forward = globalThis.fetch;
     let fetchedBody: any;
     globalThis.fetch = async (input, init) => {
       if (input === '/api/providers/models') {
         fetchedBody = JSON.parse(String(init?.body));
-        return Response.json({ models: ['Qwen/Qwen2.5-VL-72B-Instruct', 'Qwen/Qwen2.5-VL-32B-Instruct'] });
+        return Response.json({ models: ['vision-model-a', 'vision-model-b'] });
       }
       if (input === '/api/test/model') {
         return Response.json({ error: 'Model does not support image_url inputs' }, { status: 400 });
@@ -323,7 +326,8 @@ test('wizard loads dynamic pi-ai vision providers, supports extra catalog provid
     };
 
     await fill('#wizard-api-key', 'sf-temp-key');
-    await click('Fetch /models list');
+    await fill('#wizard-model-id', 'vision-model-a');
+    await click('Fetch models');
     await until(() => root.querySelectorAll('#wizard-remote-models option').length === 2);
     assert.equal(fetchedBody.apiKey, 'sf-temp-key');
     assert.equal(fetchedBody.provider.baseUrl, 'https://api.siliconflow.cn/v1');

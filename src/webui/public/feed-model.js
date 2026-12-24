@@ -43,15 +43,15 @@ const alerts = new Set(['error', 'failed', 'unknown', 'interrupted', 'aborted'])
 const settled = new Set(['success', 'done', 'processed', 'accepted', 'stop']);
 export const isSettled = state => !state || settled.has(state);
 /**
- * How much room an entry takes in the feed. Chat ('primary') is the story being followed; what she does alongside
+ * How much room an entry takes in the feed. Chat ('primary') is the story being followed; what they do alongside
  * it annotates the story; the runtime's own bookkeeping only marks time. A failure outranks its kind, except a
- * tool's: she sees that result and carries on, so it stays a note that says it failed.
+ * tool's: they see that result and carry on, so it stays a note that says it failed.
  */
 const levelOf = view => view.tone === 'bad' && view.item.type !== 'tool' ? 'alert' : ['system', 'run', 'observation'].includes(view.item.type) ? 'minor' : 'secondary';
 const labels = () => ({
   remember: t('Keeping a memory', '留下一段记忆'), recall: t('Looking back', '回想过往'), read_event: t('Reading an earlier event', '查看先前的经历'), read_chat_record: t('Catching up on a conversation', '翻看聊天记录'),
-  set_activity: t('Updating her activity', '更新当前活动'),
-  schedule_activity: t('Making a plan', '安排之后的事'), finish_activity: t('Wrapping up a plan', '结束一项安排'), update_pursuit: t('Progress on something she cares about', '给持续在做的事记下新进展'), finish_pursuit: t('Closing a pursuit', '结束一件持续在做的事'), retire_memory: t('Setting an old understanding aside', '放下一条不再适用的理解'), inspect_actions: t('Checking what happened', '确认行动的结果'), read_context: t('Revisiting an earlier exchange', '回看之前的思考记录'),
+  set_activity: t('Updating current activity', '更新当前活动'),
+  schedule_activity: t('Making a plan', '安排之后的事'), finish_activity: t('Wrapping up a plan', '结束一项安排'), update_pursuit: t('Progress on a pursuit', '给持续在做的事记下新进展'), finish_pursuit: t('Closing a pursuit', '结束一件持续在做的事'), retire_memory: t('Setting an old understanding aside', '放下一条不再适用的理解'), inspect_actions: t('Checking what happened', '确认行动的结果'), read_context: t('Revisiting an earlier exchange', '回看之前的思考记录'),
   imagen: t('Creating an image', '创作一张图片'), view_drawing: t('Looking at a drawing', '查看自己的作品'), view_event_image: t('Looking at a picture', '查看聊天图片'),
   createMessage: t('Sending a message', '发送消息'), createReaction: t('Reacting to a message', '用表情回应消息'), deleteMessage: t('Deleting a message', '删除消息'),
   send_group_msg: t('Sending a message', '发送消息'), send_private_msg: t('Sending a message', '发送消息'), send_msg: t('Sending a message', '发送消息'), sendMessage: t('Sending a message', '发送消息'), send_message: t('Sending a message', '发送消息'),
@@ -61,7 +61,7 @@ const labels = () => ({
   context_summary_completed: t('Working context summarized', '工作上下文已整理'), context_compacted: t('Working context organized', '工作上下文已整理'), context_pruned: t('Older results condensed', '较早的结果已精简'), context_folded: t('Older content folded', '较早的内容已收起'), context_compaction_skipped: t('Context summarization skipped', '本次跳过上下文整理'),
   review_started: t('Looking back on recent experiences', '开始整理最近的记忆'), review_finished: t('Memory review completed', '记忆整理完成'), review_stopped: t('Memory review stopped', '记忆整理已中止'),
   connection_opened: t('Connected again', '连接已恢复'), connection_closed: t('Connection interrupted', '连接已断开'), connection_error: t('Connection needs attention', '连接出现异常'),
-  runtime_error: t('Something needs attention', '运行出现异常'), thought_error: t('This thought ran into a problem', '这轮思考遇到了问题'), thought_interrupted: t('A management change ended this thought', '管理操作中止了这轮思考'), thought_preempted: t('New information changed her attention', '新消息打断了当前思考'), thought_turns_kept: t('What the thought had already done was kept', '已保留这轮思考做过的事'),
+  runtime_error: t('Something needs attention', '运行出现异常'), thought_error: t('This thought ran into a problem', '这轮思考遇到了问题'), thought_interrupted: t('A management change ended this thought', '管理操作中止了这轮思考'), thought_preempted: t('New information shifted attention', '新消息打断了当前思考'), thought_turns_kept: t('What the thought had already done was kept', '已保留这轮思考做过的事'),
   memory_forgotten: t('Memory removed', '已遗忘指定记忆'), control: t('Runtime settings changed', '运行状态已调整'),
 });
 
@@ -91,20 +91,20 @@ export function presentItem(item, options) {
     if (kind === 'rest_backlog') {
       const chats = Array.isArray(event.chats) ? event.chats : [];
       view.icon = 'moon'; view.title = t('Catching up after a rest', '休息过后，接上大家的话题');
-      view.text = chats.length ? t(`${chats.length} conversations continued while she rested. Their records are ready to read.`, `休息期间，${chats.length} 个会话有了新动态，现在一起补读。`) : t('Messages that arrived during her rest are ready to read together.', '休息期间积攒的聊天消息，现在一起补读。');
+      view.text = chats.length ? t(`${chats.length} conversations continued during rest. Their records are ready to read.`, `休息期间，${chats.length} 个会话有了新动态，现在一起补读。`) : t('Messages that arrived during rest are ready to read together.', '休息期间积攒的聊天消息，现在一起补读。');
       view.facts = chats.map(chat => ({ label: conversationLabel(chat.conversation), value: t(`${chat.messages ?? 0} messages${chat.notices ? ` · ${chat.notices} notices` : ''}`, `${chat.messages ?? 0} 条消息${chat.notices ? ` · ${chat.notices} 条通知` : ''}`) }));
     } else if (kind === 'memory_revision') {
-      view.icon = 'memory'; view.title = t('Her understanding has changed', '一些理解有了新的版本');
-      view.text = t('Revised memories are available for her next thought.', '更新后的理解会带入接下来的思考。');
+      view.icon = 'memory'; view.title = t('Understanding has changed', '一些理解有了新的版本');
+      view.text = t('Revised memories are available for the next thought.', '更新后的理解会带入接下来的思考。');
       if (Array.isArray(event.revisions)) view.facts.push({ label: t('Updated', '更新理解'), value: t(`${event.revisions.length} memories`, `${event.revisions.length} 条`) });
       if (event.cites?.length) view.facts.push({ label: t('To reconsider', '需要重新确认'), value: t(`${event.cites.length} related items`, `${event.cites.length} 项关联事项`) });
     } else if (kind === 'wake') {
-      view.icon = 'sun'; view.title = event.freeTime ? t('A little time for herself', '有了一段自己的空闲时间') : t('Time to revisit a plan', '到了约定的时间');
-      view.text = event.freeTime ? t('The chats are quiet. She can continue her own activities or rest.', '聊天暂时安静下来，可以继续自己的事，也可以休息。') : item.text.replace(/^Activity due \(decide whether it is still appropriate now\):\s*/, '');
+      view.icon = 'sun'; view.title = event.freeTime ? t('A little free time', '有了一段自己的空闲时间') : t('Time to revisit a plan', '到了约定的时间');
+      view.text = event.freeTime ? t('The chats are quiet. They can continue their own activities or rest.', '聊天暂时安静下来，可以继续自己的事，也可以休息。') : item.text.replace(/^Activity due \(decide whether it is still appropriate now\):\s*/, '');
     } else if (kind === 'memory_maintenance') {
       view.icon = 'memory'; view.title = t('Time to organize memories', '该整理一下最近的经历了'); view.text = t('Recent experiences are waiting to become lasting memories.', '把最近经历的事回顾一下，留下值得记住的部分。');
     } else if (kind === 'perception_gap') {
-      view.icon = 'connection'; view.title = t('There may be a gap in what she heard', '有一段时间的消息可能没有听全'); view.text = t('The connection changed; some messages or notices may be missing.', '连接发生过变化，期间的消息或通知可能不完整。'); view.tone = 'warn';
+      view.icon = 'connection'; view.title = t('There may be a gap in recent messages', '有一段时间的消息可能没有听全'); view.text = t('The connection changed; some messages or notices may be missing.', '连接发生过变化，期间的消息或通知可能不完整。'); view.tone = 'warn';
     } else if (kind?.startsWith('notice:')) {
       view.icon = 'chat'; view.category = 'messages';
       view.title = kind.includes('poke') ? t('A little nudge', '有人戳了戳') : kind.includes('emoji') || kind.includes('reaction') ? t('A reaction to a message', '消息收到了表情回应') : kind.includes('recall') ? t('A message was recalled', '有人撤回了一条消息') : kind.includes('increase') ? t('Someone joined the group', '有新朋友加入群聊') : kind.includes('decrease') ? t('Someone left the group', '有人离开了群聊') : t('A conversation update', '会话有了新动态');
@@ -143,7 +143,7 @@ export function presentItem(item, options) {
     if (!labels()[op]) view.facts.push({ label: t('Event', '事件'), value: op });
     if (data.model) view.facts.push({ label: t('Model', '模型'), value: str(data.model) });
     if (Number.isFinite(data.calls)) view.facts.push({ label: t('Requests', '调用'), value: str(data.calls) });
-    if (op === 'connection_opened') { view.icon = 'connection'; view.tone = 'ok'; view.text = t('She can receive new events again.', '可以继续接收新的动态了。'); }
+    if (op === 'connection_opened') { view.icon = 'connection'; view.tone = 'ok'; view.text = t('Ready to receive new events again.', '可以继续接收新的动态了。'); }
     if (op === 'review_finished') { view.icon = 'memory'; view.text ||= t('Recent experiences have been reviewed.', '最近的经历已经回顾完毕。'); }
   }
   if (alerts.has(state) || /error|stopped|closed/.test(kind ?? '')) { view.quiet = false; view.tone ||= 'warn'; }

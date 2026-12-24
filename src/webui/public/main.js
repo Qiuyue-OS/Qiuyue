@@ -183,7 +183,7 @@ function App({ initial }) {
             <strong>${!daemon.running ? t('Daemon stopped', '服务未运行') : paused ? t('Paused', '思考已暂停') : t('Daemon running', '服务运行中')}</strong>
           </div>
           ${overview.identityName ? html`<span class="side-muted">${t('Identity', '当前主体')} · ${overview.identityName}</span>` : null}
-          <span class="side-muted">${live.connected ? t('Live telemetry connected', '实时动态流已连接') : t('Read-only database view', '数据库只读视图可用')}</span>
+          ${!live.connected ? html`<span class="side-muted warn-text">${t('Offline', '离线只读')}</span>` : null}
           ${pending || !overview.config.valid ? html`<div class="row wrap" style="margin-top:6px">
             ${pending ? html`<a href="#/overview"><${Badge} kind="warn">${t('Restart needed', '待重启')}<//></a>` : null}
             ${!overview.config.valid ? html`<a href="#/config"><${Badge} kind="bad">${t('Config invalid', '配置无效')}<//></a>` : null}
@@ -217,8 +217,8 @@ function App({ initial }) {
         ${updateInfo?.updateAvailable && !updateDismissed ? html`
           <div class="update-banner">
             <div>
-              <strong>${t(`New version available: v${updateInfo.latestVersion}`, `发现新版本：v${updateInfo.latestVersion}`)}</strong>
-              <span class="small muted"> · ${t(`Current v${updateInfo.currentVersion}. Upgrading keeps all memories and settings intact.`, `当前 v${updateInfo.currentVersion}，覆盖安装或替换便携程序不会丢失记忆与配置。`)}</span>
+              <strong>${t(`v${updateInfo.latestVersion} is available`, `有新版本 v${updateInfo.latestVersion}`)}</strong>
+              <span class="small muted"> ${t('(memories & settings are kept)', '（记忆和设置会保留）')}</span>
             </div>
             <div class="row wrap" style="gap:8px">
               <button type="button" class="primary tiny" onClick=${() => openExternalUrl(updateInfo.releaseUrl)}>${t('Download update ↗', '前往下载新版 ↗')}</button>

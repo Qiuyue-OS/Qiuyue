@@ -53,7 +53,7 @@ export function ReplayCaptureModal({ seed, onClose, onSaved }) {
         <input class="mono" value=${id} disabled=${Boolean(seed?.editing)} placeholder=${t('Auto-generated if blank, e.g. tea-allergy-1', '留空自动生成，例如 tea-allergy-1')} onInput=${event => setId(event.currentTarget.value)} spellcheck="false" />
       </div>
       <div class="field">
-        <div class="field-label"><label>${t('What she actually did (did)', '当时的实际表现（did）')}</label></div>
+        <div class="field-label"><label>${t('What they actually did (did)', '当时的实际表现（did）')}</label></div>
         <select value=${did} onChange=${event => setDid(event.currentTarget.value)}>
           <option value="">${t('— Unlabeled —', '— 暂不标注 —')}</option>
           <option value="used">${t('used — recalled and used properly', 'used — 成功想起并自然用上')}</option>

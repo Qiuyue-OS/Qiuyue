@@ -135,7 +135,7 @@ export function CorrectMemoryModal({ entry, onClose, onDone }) {
   };
   return html`<${Modal} wide title=${`${t('Correct memory', '修正记忆')}: ${entry.title}`} onClose=${onClose}
     footer=${html`<button class="ghost" onClick=${onClose}>${t('Cancel', '取消')}</button><button class="primary" disabled=${busy || !content.trim() || content === entry.content} onClick=${save}>${busy ? t('Saving…', '保存中…') : t('Save correction', '保存修正')}</button>`}>
-    <p class="note">${t('An operator correction sends a control command to the daemon, creating a new version citing your correction while preserving history. Any thought under way is interrupted.', '运营者修正会通过控制通道发给常驻进程，生成新版本并保留旧版历史。正在进行的思考会被中止。')}</p>
+    <p class="note">${t('Saves a new version and keeps history (interrupts any active thought).', '保存后会生成新版本并保留旧记录（会中断当前思考）。')}</p>
     <textarea class="editor short" value=${content} onInput=${event => setContent(event.currentTarget.value)}></textarea>
     <${DiffView} before=${entry.content} after=${content} />
   <//>`;
@@ -154,7 +154,7 @@ export function RetireMemoryModal({ entry, onClose, onDone }) {
   };
   return html`<${Modal} title=${`${t('Retire entry', '停用条目')}: ${entry.title}`} onClose=${onClose}
     footer=${html`<button class="ghost" onClick=${onClose}>${t('Cancel', '取消')}</button><button class="primary" disabled=${busy} onClick=${retire}>${busy ? t('Retiring…', '处理中…') : t('Retire entry', '确认停用')}</button>`}>
-    <p class="note">${t('Retiring removes this habit, practice, or impression from everyday use without deleting its history, sources, or sibling entries.', '停用会让该习惯、惯例或印象退出日常使用，但完整保留历史版本、原始依据及其他关联条目。')}</p>
+    <p class="note">${t('Stops using this entry while keeping its history.', '停用后不再影响日常对话，历史记录会保留。')}</p>
     <div class="mem-prose-box"><${Markdown} text=${entry.content} /></div>
   <//>`;
 }

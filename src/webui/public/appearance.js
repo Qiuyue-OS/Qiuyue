@@ -34,7 +34,6 @@ export function Appearance() {
     ${open ? html`<${Modal} title=${t('Appearance', '主题色')} class="theme-dialog" onClose=${() => setOpen(false)} footer=${html`
       <button class="ghost" onClick=${() => { setDraft(DEFAULT_APPEARANCE.accent); change({ ...DEFAULT_APPEARANCE }); }}>${t('Reset', '恢复默认')}</button>
       <button class="primary" onClick=${() => setOpen(false)}>${t('Done', '完成')}</button>`}>
-      <p class="muted small">${t('Choose a theme or a color. Every page updates immediately.', '选一套主题或一个颜色，整套界面立即跟着变化。')}</p>
       <h3>${t('Themes', '主题')}</h3>
       <div class="theme-palettes">${Object.entries(PALETTES).map(([id, { name, light, moonInk }]) => html`<button class="theme-preset" aria-pressed=${value.palette === id} aria-label=${t(...name)} onClick=${() => pick(id)}>
         <span class="theme-palette" style=${`--side:${light.side};--paper:${light.bg};--ink:${light.accent};--moon:${moonInk}`} aria-hidden="true"></span><span>${t(...name)} ${value.palette === id ? '✓' : ''}</span></button>`)}</div>
@@ -49,7 +48,6 @@ export function Appearance() {
       <span id="theme-error" role="status" class="error small">${invalid ? t('Enter a 3 or 6 digit HEX color, such as #536FB5.', '请输入 3 位或 6 位 HEX 色值，例如 #536FB5。') : ''}</span>
       <h3>${t('Color mode', '显示模式')}</h3>
       <div class="segmented">${[['system', t('System', '跟随系统')], ['light', t('Light', '浅色')], ['dark', t('Dark', '深色')]].map(([id, label]) => html`<button class=${value.mode === id ? 'active' : ''} aria-pressed=${value.mode === id} onClick=${() => change({ ...value, mode: id })}>${label}</button>`)}</div>
-      <p class="muted small">${t('Text contrast adjusts automatically. Success, warning and error colors stay distinct.', '文字明暗自动调整，成功、警告和错误保留各自的提示颜色。')}</p>
-      <p class=${`small ${stored ? 'muted' : 'error'}`} role="status">${stored ? t('Saved in this browser. No service restart needed.', '自动保存在当前浏览器，刷新后保留，无需重启服务。') : t('Browser storage is unavailable. This choice lasts until the page closes.', '浏览器不允许存储，此次选择仅在当前页面有效。')}</p>
+      ${!stored ? html`<p class="small error" role="status">${t('Browser storage is unavailable. This choice lasts until the page closes.', '浏览器不允许存储，此次选择仅在当前页面有效。')}</p>` : null}
     <//>` : null}`;
 }

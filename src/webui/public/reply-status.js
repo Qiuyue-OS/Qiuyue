@@ -260,7 +260,7 @@ export function computeOverallReplyStatus({ overview, live, now = Date.now() } =
         kind: 'silent',
         tone: 'muted',
         label: t('Chose not to reply', '本次选择不回复'),
-        detail: t('The last thought finished normally with no external action taken (not an error).', '上一轮思考正常结束，未采取对外行动（并非出错）。'),
+        detail: t('Decided not to reply.', '这轮没打算回复。'),
       };
     }
     if (lastDone.state === 'done' && Number(lastDone.actionCount ?? 0) > 0) {
@@ -425,7 +425,7 @@ export function computeRoomReplyStatus({
         kind: 'error',
         tone: 'bad',
         label: t('Reply failed', '回复发送失败'),
-        detail: parseErrorText(roomOutgoing) || t('A reply action in this room failed (not silence).', '本房间的回复行动未能成功发出（并非选择沉默）。'),
+        detail: parseErrorText(roomOutgoing) || t('Failed to send the reply in this room.', '本房间的回复未能成功发出。'),
       };
     }
     if (roomOutgoing.state === 'unknown') {
@@ -501,7 +501,7 @@ export function computeRoomReplyStatus({
           kind: 'error',
           tone: 'bad',
           label: t('Error occurred', '出错了'),
-          detail: parseErrorText(latestErrorTrace(live, matchingRun, runs[0])) || matchingRun.summary || t('Thinking failed while handling this message (not silence).', '处理这条消息时思考出错（并非选择不回复）。'),
+          detail: parseErrorText(latestErrorTrace(live, matchingRun, runs[0])) || matchingRun.summary || t('Failed while handling this message.', '处理消息时出错。'),
         };
       }
       if (matchingRun.state === 'unknown') {
@@ -526,7 +526,7 @@ export function computeRoomReplyStatus({
             kind: 'silent',
             tone: 'muted',
             label: isGroup ? t('Chose to stay silent', '本次选择保持沉默') : t('Chose not to reply', '本次选择不回复'),
-            detail: t('Finished thinking with no external action taken (not an error).', '本轮思考已完成，未采取对外行动（并非出错）。'),
+            detail: t('Decided not to reply.', '这轮没打算回复。'),
           };
         }
         return {

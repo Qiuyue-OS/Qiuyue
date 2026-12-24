@@ -148,8 +148,8 @@ test('local-chat static manifest, catalog, accountIdPattern, settings schema, an
     id: 'messages',
     title: 'Local Chat',
     titleZh: '本地对话',
-    description: 'Direct local social conversations (ordinary social requests, ADR-0003).',
-    descriptionZh: '本地直接社交对话记录（普通社交请求，非运行控制，ADR-0003）。',
+    description: 'Local private and group chat messages.',
+    descriptionZh: '本地私聊与模拟群聊记录。',
     layout: 'list',
     manageCommand: 'view',
   });
