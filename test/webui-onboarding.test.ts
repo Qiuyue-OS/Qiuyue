@@ -165,3 +165,32 @@ test('a chat send waits for the matching server event and stays acknowledged aft
   await chat([]);
   assert.equal(kind(), 'idle');
 });
+test('switching Local Chat rooms restores only the draft for that room, and closing can be cancelled', async t => {
+  const { root, show } = mount(t);
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ data: { items: [] } }));
+  let closed = 0;
+  await show(html`<${AppViewModal} instance=${instance} overview=${overview} live=${live} onClose=${() => { closed++; }} />`);
+  const field = () => root.querySelector<HTMLTextAreaElement>('.local-chat-composer textarea')!;
+  const select = async (name: string) => act(async () => {
+    const room = [...root.querySelectorAll<HTMLButtonElement>('.local-chat-rooms .kind-pill')].find(b => b.textContent?.trim() === name)!;
+    room.click();
+    await setImmediate();
+  });
+  const type = async (value: string) => act(() => {
+    field().value = value;
+    field().dispatchEvent(new window.Event('input'));
+  });
+  await type('Draft for main');
+  await select('lounge');
+  assert.equal(field().value, '');
+  await type('Draft for lounge');
+  await select('main');
+  assert.equal(field().value, 'Draft for main');
+  await select('lounge');
+  assert.equal(field().value, 'Draft for lounge');
+  await act(() => root.querySelector<HTMLButtonElement>('.modal-foot .primary')!.click());
+  assert.equal(closed, 0);
+  await act(() => document.querySelector<HTMLButtonElement>('.confirm-choice .modal-foot .ghost')!.click());
+  assert.equal(closed, 0);
+  assert.equal(field().value, 'Draft for lounge');
+});

@@ -1,4 +1,5 @@
-import { useSection } from '../navigation.js';
+import { useLayoutEffect } from 'preact/hooks';
+import { useSection, useUnsavedChanges } from '../navigation.js';
 import { Icon } from '../icons.js';
 import { MemoryDetailModal } from '../memory-modals.js';
 import { computeRoomReplyStatus, hasChatReceipt, thoughtXrayRuns } from '../reply-status.js';
@@ -8,6 +9,7 @@ import {
   api,
   Badge,
   Card,
+  confirmAction,
   ContextNote,
   EmptyState,
   failed,
@@ -1085,17 +1087,24 @@ function readChatImage(file) {
   });
 }
 
-function LocalChatComposer({ roomId, group, instance, onSent, sending, setSending, error, setError }) {
-  const [senderName, setSenderName] = useState(instance.settings?.defaultSenderName ?? '');
-  const [speaker, setSpeaker] = useState(0);
-  const [people, setPeople] = useState(() => [
+function LocalChatComposer({ roomId, group, instance, onSent, sending, setSending, error, setError, drafts, onDirty, reading, setReading }) {
+  const saved = drafts.get(roomId);
+  const [senderName, setSenderName] = useState(saved?.senderName ?? instance.settings?.defaultSenderName ?? '');
+  const [speaker, setSpeaker] = useState(saved?.speaker ?? 0);
+  const [people, setPeople] = useState(() => saved?.people ?? [
     { senderId: 'alice', senderName: 'Alice' }, { senderId: 'bob', senderName: 'Bob' },
     { senderId: 'owner', senderName: t('Me', '我') },
   ]);
-  const [addressed, setAddressed] = useState(false);
-  const [text, setText] = useState('');
-  const [images, setImages] = useState([]);
-  const [reading, setReading] = useState(false);
+  const [addressed, setAddressed] = useState(saved?.addressed ?? false);
+  const [text, setText] = useState(saved?.text ?? '');
+  const [images, setImages] = useState(saved?.images ?? []);
+  // Drafts exist only inside this instance's open view. Keep each sender
+  // and attachment with its room, separate from the server's message history.
+  useLayoutEffect(() => {
+    if (text || images.length) drafts.set(roomId, { senderName, speaker, people, addressed, text, images });
+    else drafts.delete(roomId);
+    onDirty(drafts.size > 0);
+  }, [roomId, senderName, speaker, people, addressed, text, images, drafts, onDirty]);
   const picker = useRef(null);
   const busy = useRef(false);
   const disabled = reading || sending;
@@ -1148,6 +1157,9 @@ function LocalChatComposer({ roomId, group, instance, onSent, sending, setSendin
           ...(uploadTokens.length ? { uploadTokens } : {}),
         },
       });
+      if (!result?.messageId) {
+        throw new Error(t('Delivery is unconfirmed. Check the conversation before resending.', '尚未确认是否送达，请先查看对话记录再决定是否重发。'));
+      }
       setText('');
       setImages([]);
       await onSent(result);
@@ -1330,7 +1342,20 @@ function AppView({ instance, onClose, live, overview, refresh, onReloaded, revis
   const [xrayOpen, setXrayOpen] = useState(() => isLocalChat && Boolean(globalThis.matchMedia?.('(min-width: 1000px)').matches));
   const [preview, setPreview] = useState(null);
   const [memoryId, setMemoryId] = useState('');
-  const [sending, setSending] = useState(false);
+  const [submitting, setSending] = useState(false);
+  const [reading, setReading] = useState(false);
+  const sending = submitting || reading;
+  const drafts = useRef(new Map()).current;
+  const [dirty, setDirty] = useState(false);
+  useUnsavedChanges(dirty);
+  const closeView = async () => {
+    const warning = submitting
+      ? t('Delivery is still unconfirmed. Closing discards the drafts. Check the conversation before resending.',
+        '发送结果尚未确认。关闭会放弃草稿，请先查看对话记录再决定是否重发。')
+      : t('Close Local Chat and discard all unsent drafts?', '关闭本地对话会放弃各房间未发送的草稿，确定关闭？');
+    if ((sending || drafts.size) && !await confirmAction(warning, t('Discard and close', '放弃并关闭'), true)) return;
+    onClose?.();
+  };
   const [sendError, setSendError] = useState('');
   const [lastSentByRoom, setLastSentByRoom] = useState({});
   const [resuming, setResuming] = useState(false);
@@ -1654,6 +1679,7 @@ function AppView({ instance, onClose, live, overview, refresh, onReloaded, revis
       </div>`}
 
     ${isLocalChat && appliedRoom !== '*' ? html`<${LocalChatComposer} key=${appliedRoom} roomId=${appliedRoom} group=${group}
+      drafts=${drafts} onDirty=${setDirty} reading=${reading} setReading=${setReading}
       instance=${instance} sending=${sending} setSending=${setSending} error=${sendError} setError=${setSendError} onSent=${messageSent} />` : null}
 
     ${isLocalChat ? html`<details class="local-chat-guide">
@@ -1672,13 +1698,13 @@ function AppView({ instance, onClose, live, overview, refresh, onReloaded, revis
 
   return html`<${Modal} wide class=${isLocalChat ? 'local-chat-modal' : ''}
     title=${isLocalChat ? `${viewTitle} · ${instance.instanceId}` : `${instance.name} (${instance.instanceId}) · ${viewTitle}`}
-    onClose=${preview ? () => setPreview(null) : memoryId ? () => setMemoryId('') : onClose}
+    onClose=${preview ? () => setPreview(null) : memoryId ? () => setMemoryId('') : closeView}
     footer=${html`
       <span class="spacer"></span>
       <button type="button" class="ghost" disabled=${viewState.loading} onClick=${viewState.reload}>
         <${Icon} name="refresh" />${t('Refresh', '刷新')}
       </button>
-      <button type="button" class="primary" onClick=${onClose}>${t('Close', '关闭')}</button>
+      <button type="button" class="primary" onClick=${closeView}>${t('Close', '关闭')}</button>
     `}>
     ${isLocalChat ? html`
       <div class="local-chat-tabs">

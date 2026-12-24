@@ -266,7 +266,8 @@ function Metrics({ status, current, context }) {
     </a>`)}
     <a href="#/persona/prompt/context" title=${context?.continues === false ? t('Restart begins a new context', '重启后将新建上下文') : undefined}>
       <span><${Icon} name="memory" />${t('Working context', '工作上下文')}</span>
-      <strong>${number(tokens)}${limit ? html`<small> / ${number(limit)}</small>` : null}</strong>
+      <strong>${number(tokens)}${limit && tokens != null ? html`<small> / ${number(limit)}</small>` : null}</strong>
+      ${tokens == null && limit ? html`<small class="muted">${t('Budget', '可用上限')} ${number(limit)}</small>` : null}
       ${ratio !== null ? html`<div class="meter"><span style=${`width:${ratio * 100}%`}></span></div>` : null}
     </a>
   </div>`;
@@ -383,7 +384,7 @@ export function Overview({ overview, live, refresh, subtab, stale, onSetup, auto
           <${Card} class="quick-status" title=${t('Service', '运行信息')} actions=${html`<a class="feed-all" href="#/workbench/health">${t('Health', '健康诊断')} <${Icon} name="next" /></a>`}>
             <dl>
               <div><dt><label for="live-life">${t('Autonomous life', '自主生活')}</label></dt>
-                <dd>${lifeEnabled == null ? '—' : html`<${Toggle} value=${lifeEnabled} label=${lifeEnabled ? t('On', '已开启') : t('Off', '已关闭')} id="live-life"
+                <dd>${lifeEnabled == null ? '—' : html`<${Toggle} value=${lifeEnabled} label=${lifeEnabled ? t('On', '已开启') : t('Off', '已关闭')} id="live-life" accessibleName=${t('Autonomous life', '自主生活')}
                   disabled=${!ready || Boolean(changing)} onChange=${next => control(['life', next ? 'on' : 'off'])} />`}</dd></div>
               <div><dt>${t('Uptime', '运行时长')}</dt><dd>${daemon.running && daemon.startedAt ? duration(Date.now() - daemon.startedAt) : '—'}</dd></div>
               <div><dt>${t('Configured apps', '已启用应用')}</dt><dd><a href="#/apps">${number(overview.context?.apps?.length)} <${Icon} name="next" /></a></dd></div>

@@ -589,7 +589,7 @@ input:focus, select:focus, textarea:focus {
   border-color: var(--accent);
   box-shadow: 0 0 0 3px var(--accent-soft);
 }
-input::placeholder, textarea::placeholder { color: var(--muted); opacity: 0.78; }
+input::placeholder, textarea::placeholder { color: var(--muted); opacity: 1; }
 input[type=checkbox], input[type=radio] { width: auto; accent-color: var(--accent-fill); flex: none; box-shadow: none; }
 input.num { max-width: 220px; }
 textarea { resize: vertical; }
@@ -1080,7 +1080,7 @@ textarea.invalid, [aria-invalid=true] { border-color: var(--bad); }
   color: var(--muted);
   box-shadow: none;
 }
-.kind-pill span { font-variant-numeric: tabular-nums; opacity: 0.78; font-size: 11px; }
+.kind-pill span { font-variant-numeric: tabular-nums; font-size: 11px; }
 .kind-pill.active {
   background: var(--accent-soft);
   border-color: var(--accent);
@@ -1319,9 +1319,7 @@ textarea.invalid, [aria-invalid=true] { border-color: var(--bad); }
 .toc-advanced > summary::before { content: '▸'; font-size: 10px; transition: transform 120ms ease; }
 .toc-advanced[open] > summary::before { transform: rotate(90deg); }
 .toc-sub { display: flex; flex-direction: column; gap: 3px; margin-top: 4px; }
-.hover-reveal-action { opacity: 0.35; transition: opacity 120ms ease; }
-.compact-list-item:hover .hover-reveal-action,
-.hover-reveal-action:focus-visible { opacity: 1; }
+.hover-reveal-action { color: var(--muted); }
 .toc button {
   padding: 10px 13px;
   font-size: 12.5px;
@@ -1933,7 +1931,7 @@ button.feed-more { background: none; border: 0; box-shadow: none; padding: 6px 0
   gap: 6px;
 }
 .perm-table-wrap { max-height: 44vh; margin-top: 0; }
-.perm-row-denied { opacity: 0.68; }
+.perm-row-denied { color: var(--muted); }
 
 .callout-card {
   background: var(--accent-soft);

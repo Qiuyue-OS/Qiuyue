@@ -187,7 +187,8 @@ function App({ initial }) {
     const change = async () => {
       const next = parseRoute();
       const target = location.hash;
-      if (route.id !== next.id) {
+      const leavingView = route.id === 'apps' && route.subtab?.startsWith('view:') && route.subtab !== next.subtab;
+      if (route.id !== next.id || leavingView) {
         const leave = await canLeavePage();
         if (location.hash !== target) return;
         if (!leave) {
@@ -202,7 +203,7 @@ function App({ initial }) {
     };
     addEventListener('hashchange', change);
     return () => removeEventListener('hashchange', change);
-  }, [route.id]);
+  }, [route.id, route.subtab]);
 
   // While onboarding, the operator's unsaved language takes precedence over polling.
   if (!wizardActive && overview.lang && overview.lang !== getLang()) setLang(overview.lang);
