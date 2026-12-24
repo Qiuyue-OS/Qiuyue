@@ -801,7 +801,8 @@ textarea.invalid, [aria-invalid=true] { border-color: var(--bad); }
 .onboarding-card { border: 1px solid var(--accent-line); background: var(--accent-soft); border-radius: var(--radius); padding: 14px 18px; }
 .setup-next { display: flex; align-items: center; gap: 14px; min-width: 0; overflow-wrap: anywhere; }
 .setup-next p { margin: 2px 0 0; }
-.setup-count { color: var(--accent); font-variant-numeric: tabular-nums; font-weight: 650; flex: none; }
+.setup-icon { color: var(--accent); display: grid; flex: none; }
+.setup-icon .ui-icon { width: 22px; height: 22px; }
 .onboarding-card details { margin-top: 6px; font-size: 12px; }
 .onboarding-cmd { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 6px; }
 .onboarding-cmd code { min-width: 0; overflow-wrap: anywhere; font-size: 12px; }

@@ -189,8 +189,16 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
 
   if (getLang() !== lang) setLang(lang);
 
-  const hydrateDraftFromModel = (m, builtinList = builtinCatalogProviders) => {
-    if (!m || typeof m !== 'object') return;
+  const hydrateDraftFromModel = (raw, secrets, builtinList) => {
+    const model = raw.model;
+    if (!model || typeof model !== 'object') return;
+    // init writes an example before the user has chosen a provider. Do not
+    // switch presets on restart or reinterpret a real key or gateway.
+    const starter = model.id === 'REPLACE_WITH_A_VISION_MODEL_FROM_MODELS_COMMAND'
+      && model.provider === 'openai' && model.apiKeyEnv === 'MODEL_API_KEY'
+      && Object.keys(model).length === 3
+      && !secrets.entries?.some(entry => entry.name === model.apiKeyEnv && entry.set);
+    const m = starter ? { provider: defaultPresetForLang(raw.uiLanguage) } : model;
     const savedEnv = typeof m.apiKeyEnv === 'string' && m.apiKeyEnv.trim() ? m.apiKeyEnv.trim() : '';
     const normalizedBase = normalizeBaseUrl(m.baseUrl);
     const localOllama = m.provider === 'ollama-local'
@@ -260,14 +268,14 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
       if (replace) {
         setName(cfg.identityName || cfg.raw.identity?.name || name);
         setWizardLang(cfg.raw.uiLanguage === 'zh' ? 'zh' : 'en');
-        hydrateDraftFromModel(cfg.raw.model, builtinList);
+        hydrateDraftFromModel(cfg.raw, secrets, builtinList);
         setError('');
         if (step === 3) setStep(2);
         hydratedOnceRef.current = true;
         draftSeqRef.current++;
       }
       if (hydrate && !hydratedOnceRef.current && draftSeqRef.current === reqSeq && !modelActivityRef.current) {
-        hydrateDraftFromModel(cfg?.raw?.model, builtinList);
+        hydrateDraftFromModel(cfg.raw, secrets, builtinList);
         hydratedOnceRef.current = true;
       }
       setModelSnapshotsLoaded(true);

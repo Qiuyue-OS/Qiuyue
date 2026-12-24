@@ -81,6 +81,33 @@ test('first-run commands target the active configuration and quote shell metacha
   assert.deepEqual(commands, [`npm run dev -- init --config ${path}`, `npm run dev -- run --config ${path}`]);
 });
 
+test('a deferred first run shows a next step without a catalog error or a second step count', async t => {
+  const { root, show, click } = mount(t);
+  const incomplete = { ...overview,
+    daemon: { running: false, changed: [] },
+    desktop: { desktop: true },
+    onboarding: { ...overview.onboarding, modelConfigured: false, modelReady: false, hasEnabledChat: true,
+      modelProblem: 'The specified model is not in the Pi model catalog' },
+  };
+  let resumed = 0;
+  await show(html`<${Overview} overview=${incomplete} live=${live} onSetup=${() => resumed++} />`);
+  const message = root.querySelector('.onboarding-card')?.textContent ?? '';
+  assert.doesNotMatch(message, /Pi model catalog|2 \/ 4/);
+  await click('Hide');
+  await click('Show setup');
+  await click('Continue setup');
+  assert.equal(resumed, 1);
+});
+
+test('a local chat HTTP success without an instance does not confirm installation', async t => {
+  const { root, show, click } = mount(t);
+  t.mock.method(globalThis, 'fetch', async () => Response.json({}));
+  await show(html`<${Overview} overview=${overview} live=${live} />`);
+  await click('Install & enable');
+  assert.match(root.querySelector('.onboarding-card [role="alert"]')?.textContent ?? '', /confirm/);
+  assert.equal(root.querySelector('.toast'), null);
+});
+
 test('overview points to the fix and never offers to retry an unconfirmed action', async t => {
   const { root, show } = mount(t);
   const current = { ...overview,

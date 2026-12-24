@@ -109,15 +109,44 @@ function StoredRecentEvents({ onExpand }) {
   <//>`;
 }
 
-function OnboardingCard({ overview, refresh, onSetup, onDismiss, stale }) {
+function nextSetupTask({ onboarding: setup, config, daemon }, ready) {
+  if (!setup.configExists) return {
+    action: 'create', icon: 'sliders', label: t('Set up this installation', '先创建配置和人设'),
+    hint: t('Choose a language to create the starter files.', '选择界面语言，创建初始文件并启用本地对话。'),
+  };
+  if (!setup.configValid || !setup.personaExists) return {
+    action: 'repair', icon: 'alert', label: t('Check the configuration and persona', '检查配置和人设'),
+    hint: t('Review the saved files before starting.', '请先检查已有文件，再启动服务。'), detail: config.error,
+  };
+  if (!setup.modelReady) {
+    if (setup.modelConfigured && !setup.modelKeySet) return {
+      action: 'key', icon: 'key', label: t('Add the model API key', '填写模型密钥'), hint: setup.modelKeyEnv,
+    };
+    if (!setup.modelConfigured) return {
+      action: 'model', icon: 'models', label: t('Choose a vision model', '选择可看图的模型'),
+      hint: t('Your name and persona are saved. Add a model and its API key to continue.', '名字和人设已保存。选择模型并填写密钥后，即可继续。'),
+    };
+    return {
+      action: 'model', icon: 'models', label: t('Check your models', '检查模型设置'),
+      hint: t('Check which models are assigned and whether they accept images.', '请检查已分配的模型及其看图能力。'), detail: setup.modelProblem,
+    };
+  }
+  if (!setup.hasEnabledChat) return {
+    action: 'chat', icon: 'chat', label: t('Connect a chat app', '连接一个聊天应用'),
+    hint: t('Local Chat needs no platform account.', '本地对话无需额外账号。'), detail: setup.localChatError,
+  };
+  if (!daemon.running) return { icon: 'play', label: t('Start the service', '启动服务') };
+  if (!ready) return { icon: 'pulse', label: t('Waiting for the service', '等待服务就绪') };
+  return { icon: 'chat', label: t('Ready for a first conversation', '可以开始第一次对话了') };
+}
+
+function OnboardingCard({ overview, refresh, onSetup, onDismiss, ready, stale }) {
   const onboarding = overview.onboarding;
   const [busyAction, run] = useOperation();
   const [setupError, setSetupError] = useState('');
   if (!onboarding) return null;
 
-  const filesOk = Boolean(onboarding.configExists && onboarding.configValid && onboarding.personaExists);
-  const modelOk = Boolean(onboarding.modelReady);
-  const chatOk = Boolean(onboarding.hasEnabledChat);
+  const { action, icon, label, hint, detail } = nextSetupTask(overview, ready);
   const daemonOk = Boolean(overview.daemon?.running);
   // Keep the selected profile a single literal argument when pasted into a POSIX shell.
   const path = overview.configPath || 'config.json';
@@ -138,57 +167,53 @@ function OnboardingCard({ overview, refresh, onSetup, onDismiss, stale }) {
     setSetupError('');
     try {
       await api('/api/onboarding/init', { method: 'POST', body: { lang, installLocalChat: true }, timeout: 60_000 });
-      await refresh?.();
     } catch (err) { setSetupError(err.message); }
+    finally { await refresh?.(); }
   });
 
   const setupLocalChat = () => run('local-chat', async () => {
     setSetupError('');
     try {
-      const result = await api('/api/onboarding/local-chat', { method: 'POST', body: { hash: overview.config.hash } });
-      if (result?.reloadError) {
+      const result = await api('/api/onboarding/local-chat', {
+        method: 'POST', body: { hash: overview.config.hash }, timeout: 60_000,
+      });
+      if (!result?.instanceId) {
+        throw new Error(t('Could not confirm Local Chat setup. Check Apps before retrying.', '未确认本地对话已启用，请先到「应用与账号」核对。'));
+      }
+      if (result.reloadError) {
         toast(t(`local-chat enabled (${result.instanceId}); hot-reload note: ${result.reloadError}`, `已启用本地对话（${result.instanceId}）；热重载提示：${result.reloadError}`), 'warn');
       } else if (result.reload) {
         notifyAppReload(result.reload);
       } else {
         toast(t('Local chat settings saved. Start the daemon to chat.', '已保存本地对话配置，启动常驻进程后即可聊天。'), 'info');
       }
-      await refresh?.();
     } catch (err) {
       setSetupError(err.message);
-    }
+    } finally { await refresh?.(); }
   });
 
   const locked = Boolean(busyAction || stale);
-  const doneCount = [filesOk, modelOk, chatOk, daemonOk].filter(Boolean).length;
-  const missingKey = onboarding.modelConfigured && !onboarding.modelKeySet;
-  const label = !onboarding.configExists ? t('Set up this installation', '先创建配置和人设')
-    : !filesOk ? t('Check the configuration and persona', '检查配置和人设')
-      : !modelOk ? missingKey ? t('Add the model API key', '填写模型密钥') : t('Choose a vision model', '选择可看图的模型')
-        : !chatOk ? t('Connect a chat app', '连接一个聊天应用')
-          : !daemonOk ? t('Start the service', '启动服务') : t('Ready for a first conversation', '可以开始第一次对话了');
-  const hint = !onboarding.configExists ? t('Choose a language to create the starter files.', '选择界面语言，创建初始文件并启用本地对话。')
-    : !filesOk ? overview.config.error
-      : !modelOk ? missingKey ? onboarding.modelKeyEnv : onboarding.modelProblem
-        : !chatOk ? onboarding.localChatError || t('Local Chat needs no platform account.', '本地对话无需额外账号。') : '';
   const command = cmd => html`<div class="onboarding-cmd"><code>${cmd}</code>
     <button type="button" class="ghost tiny" onClick=${() => copyCommand(cmd)}><${Icon} name="copy" />${t('Copy', '复制')}</button></div>`;
   return html`<section class="onboarding-card">
     <div class="row between wrap">
       <div class="setup-next">
-        <span class="setup-count">${doneCount} / 4</span>
-        <div><strong>${label}</strong>${hint ? html`<p class="small muted">${hint}</p>` : null}</div>
+        <span class="setup-icon"><${Icon} name=${icon} /></span>
+        <div><strong>${label}</strong>${hint ? html`<p class="small muted">${hint}</p>` : null}
+          ${detail ? html`<details><summary>${t('Technical details', '技术详情')}</summary><p class="mono">${detail}</p></details>` : null}
+        </div>
       </div>
       <div class="row wrap">
-        ${onSetup && (!onboarding.configExists || (filesOk && !modelOk)) ? html`
+        ${onSetup && ['create', 'key', 'model'].includes(action) ? html`
           <button class="primary" disabled=${locked} onClick=${onSetup}>${t('Continue setup', '继续设置')} <${Icon} name="arrow" /></button>
-        ` : !onboarding.configExists ? html`
+        ` : action === 'create' ? html`
           <button class="primary" disabled=${locked} onClick=${() => runInit('zh')}>${busyAction ? '正在创建…' : '初始化（中文）'}</button>
           <button disabled=${locked} onClick=${() => runInit('en')}>${busyAction ? 'Preparing…' : 'Initialize (EN)'}</button>
-        ` : !filesOk ? html`<a class="button primary" href="#/config/raw">${t('Repair config', '检查配置')}</a>
+        ` : action === 'repair' ? html`<a class="button primary" href="#/config/raw">${t('Repair config', '检查配置')}</a>
           ${!onboarding.personaExists ? html`<a class="button" href="#/persona">${t('Edit persona', '编辑人设')}</a>` : null}`
-        : !modelOk ? html`<a class="button primary" href=${missingKey ? '#/models/credentials' : '#/models'}>${missingKey ? t('Set key', '设置密钥') : t('Configure model', '配置模型')}</a>`
-        : !chatOk ? html`${!onboarding.localChatError ? html`<button class="primary" disabled=${locked} onClick=${setupLocalChat}>
+        : action === 'key' ? html`<a class="button primary" href="#/models/credentials">${t('Set key', '设置密钥')}</a>`
+        : action === 'model' ? html`<a class="button primary" href="#/models">${t('Configure model', '配置模型')}</a>`
+        : action === 'chat' ? html`${!onboarding.localChatError ? html`<button class="primary" disabled=${locked} onClick=${setupLocalChat}>
           ${busyAction ? t('Setting up…', '配置中…') : onboarding.localChatInstalled ? t('Enable local-chat', '启用本地对话') : t('Install & enable', '安装并启用本地对话')}</button>` : null}
           <a class="button ghost" href="#/apps/catalog">${t('More apps', '其他应用')}</a>` : null}
         <button type="button" class="ghost tiny" disabled=${Boolean(busyAction)} onClick=${onDismiss}>${t('Hide', '收起')}</button>
@@ -343,7 +368,7 @@ export function Overview({ overview, live, refresh, subtab, stale, onSetup, auto
 
     <div hidden=${tab !== 'now'} class="stack overview-now">
       ${showOnboarding ? html`<${OnboardingCard} overview=${overview} refresh=${refresh} onSetup=${onSetup}
-        stale=${stale} onDismiss=${() => setHideOnboarding(true)} />` : null}
+        ready=${ready} stale=${stale} onDismiss=${() => setHideOnboarding(true)} />` : null}
       <${Attention} overview=${overview} hiddenSetup=${hideOnboarding} />
       <${JobNote} job=${overview.job} />
 

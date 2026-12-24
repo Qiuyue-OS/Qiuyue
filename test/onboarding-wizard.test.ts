@@ -37,12 +37,17 @@ async function withWizard(existing: boolean | ModelConfig, run: (ui: {
   calls: string[];
 }) => Promise<void>, flow: {
   step?: number;
+  lang?: 'zh' | 'en';
+  starterKey?: boolean;
   refresh?: () => Promise<unknown>;
   onComplete?: () => void;
 } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'wizard-'));
   const config = join(dir, 'config.json');
-  if (existing) await initializeInstallation({ configPath: config, installLocalChat: false });
+  if (existing) await initializeInstallation({ configPath: config, lang: flow.lang ?? 'en', installLocalChat: false });
+  if (flow.starterKey) writeFileSync(join(dir, 'credentials.json'), JSON.stringify({
+    version: 1, credentials: { MODEL_API_KEY: 'already-configured' }, changes: [],
+  }));
   if (typeof existing === 'object') {
     const raw = JSON.parse(readFileSync(config, 'utf8'));
     writeFileSync(config, JSON.stringify({ ...raw, model: existing }));
@@ -88,7 +93,7 @@ async function withWizard(existing: boolean | ModelConfig, run: (ui: {
     setLang('en');
     if (existing) {
       render(h(OnboardingWizard, {
-        overview: { lang: 'en', onboarding: { configExists: true } },
+        overview: { lang: flow.lang ?? 'en', onboarding: { configExists: true } },
         refresh: flow.refresh ?? (async () => {}), onComplete: flow.onComplete ?? (() => {}), onSkip() {},
       }), root);
       await until(() => calls.includes('GET /api/secrets 200') && !root.querySelector('button.preset-tile:disabled'));
@@ -391,6 +396,27 @@ test('wizard loads dynamic pi-ai vision providers, supports extra catalog provid
     assert.ok(root.textContent!.includes('ZAI_CODING_CN_API_KEY'));
   });
 });
+test('an unused starter model does not override the language preset when setup resumes', async () => {
+  await withWizard(true, async ({ root }) => {
+    assert.equal(root.querySelector('.preset-tile.is-selected strong')?.textContent, '智谱 Z.AI');
+    assert.equal(root.querySelector('#wizard-key-hint code')?.textContent, 'ZAI_CODING_CN_API_KEY');
+  }, { lang: 'zh' });
+  await withWizard(true, async ({ root }) => {
+    assert.equal(root.querySelector('.preset-tile.is-selected strong')?.textContent, 'OpenAI');
+    assert.equal(root.querySelector('#wizard-key-hint code')?.textContent, 'MODEL_API_KEY');
+  }, { lang: 'zh', starterKey: true });
+  await withWizard(true, async ({ root }) => {
+    assert.equal(root.querySelector('#wizard-key-hint code')?.textContent, 'OPENAI_API_KEY');
+  });
+  await withWizard({
+    provider: 'openai', apiKeyEnv: 'MODEL_API_KEY', id: 'REPLACE_WITH_A_VISION_MODEL_FROM_MODELS_COMMAND',
+    baseUrl: 'https://gateway.example/v1',
+  }, async ({ root }) => {
+    assert.equal(root.querySelector('#wizard-key-hint code')?.textContent, 'MODEL_API_KEY');
+    assert.ok(root.textContent?.includes('https://gateway.example/v1'));
+  });
+});
+
 test('a stale final step never bypasses a missing model, and selecting the same preset preserves input', () =>
   withWizard(true, async ({ root, click }) => {
     assert.ok(root.querySelector('#wizard-api-key'), 'must resume model setup');
