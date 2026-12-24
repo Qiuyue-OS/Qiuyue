@@ -143,7 +143,7 @@ function RawEditor({ form, refresh }) {
   <//>`;
 }
 
-export function ConfigPage({ overview, refresh, subtab }) {
+export function ConfigPage({ overview, refresh, subtab, repairOnly = false }) {
   const form = useConfigDraft();
   useUnsavedChanges(form.dirty);
 
@@ -155,7 +155,7 @@ export function ConfigPage({ overview, refresh, subtab }) {
   const needle = search.trim().toLowerCase();
   const [section, navigate] = useSection('config', subtab === 'locale' ? 'identity' : subtab, [
     ...all.map(([id]) => id), ...(hasDesktop ? ['desktop'] : []), 'raw',
-  ]);
+  ], repairOnly ? 'raw' : undefined);
   const setSection = next => { setSearch(''); navigate(next); };
   const matches = (...terms) => terms.some(value => value?.toLowerCase().includes(needle));
   const groups = all.map(([id, title, fields]) => [id, title, fields.filter(field =>
@@ -193,11 +193,11 @@ export function ConfigPage({ overview, refresh, subtab }) {
             ${advanced.map(([id, title]) => html`<button key=${id} class=${selected === id ? 'active' : ''} aria-pressed=${selected === id} onClick=${() => setSection(id)}>${title}</button>`)}
           </div>
         </details>
-        <div class="toc-links">
+        ${repairOnly ? null : html`<div class="toc-links">
           <a href="#/persona">${t('Core persona', '核心人格')} <${Icon} name="next" /></a>
           <a href="#/apps">${t('Apps & accounts', '应用与账号')} <${Icon} name="next" /></a>
           <a href="#/models">${t('Models & keys', '模型与凭据')} <${Icon} name="next" /></a>
-        </div>
+        </div>`}
       </nav>
       <div class="stack config-results">
         ${needle ? html`<div class="row between" role="status">

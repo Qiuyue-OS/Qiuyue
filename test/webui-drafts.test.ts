@@ -56,6 +56,16 @@ async function editor(t: TestContext, page: typeof ConfigPage | typeof ModelsPag
 const name = '[id="field-identity.name"]';
 const policies = '[id="field-policies.conversations"]';
 
+test('the recovery editor opens raw JSON and can switch to fields without a mounted router', async t => {
+  const Repair = () => html`<${ConfigPage} repairOnly />`;
+  const { root, click, field } = await editor(t, Repair, async () => assert.fail('Unexpected request'));
+  assert.match(field('[role="tab"][aria-selected="true"]').textContent!, /Raw JSON/);
+  await click('[role="tab"]:first-child');
+  assert.match(field('[role="tab"][aria-selected="true"]').textContent!, /Settings/);
+  assert.ok(root.querySelector('.config-search input'));
+  assert.ok(!root.querySelector('.toc-links'), 'other panel pages cannot open during recovery');
+});
+
 test('configuration search includes desktop controls and clears unrelated selection until dismissed', async t => {
   const { root, enter, field } = await editor(t, ConfigPage, async () => assert.fail('Unexpected request'),
     { desktop: { desktop: true, version: '0.1.2' } });

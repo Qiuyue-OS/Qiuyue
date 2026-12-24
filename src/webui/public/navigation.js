@@ -2,15 +2,15 @@ import { useLayoutEffect } from 'preact/hooks';
 import { confirmAction, t, useState } from './lib.js';
 
 /** The first section is also the fallback for old or mistyped deep links. */
-export function useSection(page, requested, choices) {
+export function useSection(page, requested, choices, initial = choices[0]) {
   // A routed view has a single source of truth. When Back overtakes a
   // queued hashchange, the route may never leave its previous value.
-  const [local, select] = useState(choices[0]);
+  const [local, select] = useState(initial);
   const current = requested ?? local;
   const change = next => {
     if (!choices.includes(next)) return;
     if (requested == null) select(next);
-    if (globalThis.location) location.hash = '#/' + page + (next === choices[0] ? '' : '/' + next);
+    else if (globalThis.location) location.hash = '#/' + page + (next === choices[0] ? '' : '/' + next);
   };
   return [choices.includes(current) ? current : choices[0], change];
 }

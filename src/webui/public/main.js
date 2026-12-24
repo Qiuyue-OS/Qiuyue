@@ -1,5 +1,5 @@
 import { Fragment, render } from 'preact';
-import { useErrorBoundary } from 'preact/hooks';
+import { useErrorBoundary, useLayoutEffect } from 'preact/hooks';
 import { canLeavePage } from './navigation.js';
 import { api, Badge, failed, getLang, html, Modal, setLang, t, Toasts, useCallback, useEffect, useOperation, useRef, useState } from './lib.js';
 import { runtimeState } from './runtime-state.js';
@@ -182,7 +182,9 @@ function App({ initial }) {
   const [menuOpen, setMenuOpen] = useState(false);
   const [refreshing, run] = useOperation();
 
-  useEffect(() => {
+  // The first click can arrive before passive effects run. Subscribe as
+  // part of mounting the controls, including on a restored history entry.
+  useLayoutEffect(() => {
     let previous = location.hash;
     const change = async () => {
       const next = parseRoute();
@@ -330,7 +332,7 @@ function OpenFailure({ error }) {
   if (repair) return html`<main class="content repair-mode">
     <div class="row wrap"><button onClick=${retry}><${Icon} name="refresh" />${t('Retry opening the panel', '重新打开面板')}</button>
       <span class="muted small">${t('Only the configuration editor is available during recovery.', '修复期间只打开配置编辑器。')}</span></div>
-    <${PageBoundary}><${ConfigPage} subtab="raw" refresh=${start} /><//>
+    <${PageBoundary}><${ConfigPage} repairOnly refresh=${start} /><//>
     <${Toasts} />
   </main>`;
   const credentialIssue = /credential (?:file|path)|credentialsFile/i.test(error.message);
