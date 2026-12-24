@@ -13,7 +13,9 @@ Download the latest release from [GitHub Releases](https://github.com/Qiuyue-OS/
 | **macOS (Intel)** | `QiuyueOS-*-macos-x64.dmg` | `QiuyueOS-*-macos-x64-portable.tar.gz` |
 | **Linux (x64)** | `QiuyueOS-*-linux-x64.AppImage` / `.deb` | `QiuyueOS-*-linux-x64-portable.tar.gz` |
 
-> **Windows one-click install:** Double-click `QiuyueOS-*-win-x64-setup.exe` to install directly into `%LOCALAPPDATA%\Qiuyue OS` with no UAC prompt or wizard steps—it creates Start Menu and Desktop shortcuts and launches Qiuyue OS automatically. Re-running a newer setup upgrades in place without touching memories or settings. Silent deployment flags (`/S`, `/D=<path>`, `/NS`, `/NOAUTORUN`, `/R`) remain supported.
+> Double-click the **Windows installer** to install for the current user in `%LOCALAPPDATA%\Qiuyue OS`. One progress page shows prerequisite checks, folder preparation, file copying and registration. Setup normally opens Qiuyue OS. If a shortcut or automatic launch fails, open `qiuyue-os-desktop.exe` in the folder shown.
+>
+> Updates reuse the existing install folder. If interrupted, close the client, check the download, permissions and free space, then rerun setup. If WebView2 is missing, check your connection or install the WebView2 Runtime first.
 >
 > Extract portable archives completely into a regular folder before launching.
 
@@ -36,14 +38,19 @@ Run the command for your platform in the download folder. Compare the SHA-256 va
 
 ## Three-Step First Run
 
-1. **Language & Resident Identity:** Pick English or Chinese and name your digital life. Starter `config.json`, `persona.md`, `credentials.json`, and `local-chat` are prepared automatically.
-2. **Vision-Capable Model & Key:** Onboarding dynamically loads **30+ vision-capable providers** from the embedded Pi model catalog (automatically updated with Pi) and verifies image input via **Test connection**:
-   - **Global & unified gateways:** Google Gemini, OpenAI, Anthropic Claude, OpenRouter, OpenCode Zen / Go, xAI, Mistral, Groq, NVIDIA, Together, Fireworks, and more via **More built-in Pi providers**.
-   - **Direct mainland China providers (no proxy needed):** DeepSeek, Moonshot AI (Kimi CN), Qwen Token Plan CN, Z.AI / Zhipu GLM (CN), MiniMax CN, and Xiaomi MiMo CN.
-   - **Local & custom endpoints:** Local Ollama (`qwen2.5vl:7b` / `gemma3:12b`, zero API cost) or any custom OpenAI-compatible vision API (with quick-fill templates and one-click `/models` listing).
-   - **System proxy:** The desktop app automatically inherits OS system proxies (such as Clash/v2rayN) while bypassing loopback (`127.0.0.1`, `localhost`). You can switch between Follow System, Manual Proxy, and Direct in onboarding or **Configuration**.
-   - New management requests use the new proxy immediately. The desktop client waits up to 15 minutes for its running daemon to become idle before restarting it. You can cancel the wait in **Overview**. A stopped daemon stays stopped. If the wait expires or you cancel it, the daemon picks up the proxy on its next start.
-3. **Wake Up & Chat:** Click **Wake up & start chatting** to start the managed background runtime and open Local Chat immediately.
+The desktop client starts the local management service and signs in automatically. An existing, ready profile opens in the panel. If startup or sign-in is interrupted, select **Retry** or **Retry sign-in**. The startup screen also offers technical details.
+
+1. In **Identity**, select a language and enter a name. You can customize the persona here. **Continue** prepares starter files and Local Chat, preserving existing credentials and persona files.
+2. In **Model**, select a provider and a model with image input. Use **More providers** for additional catalog entries. For a custom endpoint, specify the URL and API format before entering your key. **Fetch models** reads the endpoint’s list. Switching endpoints clears an unsaved key. Ollama requires a successful image probe via **Test connection**. Select **Save & continue**.
+3. In **Start**, check the name, model and service status. **Wake up & start chatting** checks both service readiness and Local Chat availability. Retry if needed, or use **Overview → Logs & trace** for diagnostics. **Open panel** goes directly to the panel.
+
+Setup resumes from the saved files. After **Set up later**, use **Overview** to continue. Repair damaged configuration under **Configuration → Raw JSON**. For a damaged credential file, open the data folder and repair it, or correct the `credentialsFile` path. Keep the original credentials.
+
+### Proxy and startup
+
+- Use setup or **Configuration → Desktop** to follow the system proxy, enter a manual proxy, or connect directly. Loopback addresses bypass the proxy. New management requests use the applied proxy immediately. The client waits up to 15 minutes to restart its managed service when idle. Cancel the wait in **Overview**. A stopped service stays stopped.
+- **Open Qiuyue OS at login** controls the OS login item. **Start the service when Qiuyue OS opens** controls the managed service and takes effect after **Save desktop settings**.
+- Windows setup accepts `/S` for silent mode, `/P` for passive mode, `/NS` to skip shortcuts and `/NOAUTORUN` to suppress automatic launch after interactive installation. Silent and passive modes only request launch with `/R`. Put `/D=<path>` last to select a folder.
 
 ## System Tray, Offline Apps & Upgrades
 

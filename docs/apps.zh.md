@@ -669,8 +669,8 @@ npm start -- validate --config config.json
 独立于主进程的管理界面（`npm start -- webui --config config.json`）通过统一的**「应用与账号」（Apps）**页面管理全部预装系统应用与已安装应用包：
 
 - **离线安全接口（[ADR-0020](adr/0020-a-management-page-apart-from-the-daemon.md)）：** 基于 `GET /api/apps`（汇总全部内置应用、`appsDirectory` 已发现包及其静态 `provides`/`requires`/`permissions`/`views`、已配置实例与实时运行态）、`GET /api/apps/:appId/catalog`（内置与外部统一的静态目录读取接口）、`GET /api/apps/:instanceId/view/:viewId`（按清单锁定只读视图，仅透传白名单查询参数给 `apps manage`）、`POST /api/apps/:instanceId/local-chat`（面向已启用 `local-chat` 实例的鉴权同源社交发送接口，严格遵守 ADR-0003）与 `POST /api/apps/reload`，WebUI 永不 import 或执行外部 `index.mjs` 代码。
-- **8 分类筛选、能力/权限徽章与实例卡片：** 支持按**全部 / 聊天 / 线上生活 / 创作 / 工具 / 工作区 / 具身 / 感知 / 桥接**筛选，查看每个实例的实时状态、`可热重载` / `需重启生效` 标签、绑定账号、声明的 `provides`/`requires` 能力与 `permissions`、待生效改动与错误信息，通过 Schema 自动生成的表单修改设置并一键热重载单个或全部实例。
-- **声明式应用视图弹窗与本地对话抽屉：** 声明了静态 `views` 的运行中实例（如 `workspace`、`local-chat`、`mcp-bridge`、`bilibili`、`xiaohongshu`、`rss`、`youtube`、`music` 与 `voice-tts`）提供「查看内容」按钮，安全渲染 `list`、`cards`、`grid` 或 `audio` 视图并支持搜索刷新；对 `local-chat` 实例额外内嵌显式标注为普通社交通道（非运行控制）的本地对话输入框。
+- 在**当前应用**列表中查看运行状态、账号、待生效修改和错误。可按聊天、线上生活、创作、工具、工作区、具身、感知和桥接筛选，也可搜索名称或账号。打开**配置**查看声明的能力、权限和自动生成的表单。支持热重载的应用可以单独或一起重载。
+- **声明式应用视图弹窗与本地对话抽屉：** 声明了静态 `views` 的运行中实例（如 `workspace`、`local-chat`、`mcp-bridge`、`bilibili`、`xiaohongshu`、`rss`、`youtube`、`music` 与 `voice-tts`）提供「查看内容」按钮，安全渲染 `list`、`cards`、`grid` 或 `audio` 视图并支持搜索刷新；本地对话中的消息属于普通社交请求。在同一窗口切换房间会保留各自的草稿，关闭并放弃后清除。
 - **「+ 添加实例」向导：** 选择任意多实例应用（`local-chat`、`qq-bot`、`telegram`、`discord`、`bilibili`、`xiaohongshu`、`rss`、`youtube`、`music`、`voice-tts`、`mcp-bridge` 或自定义外部应用），填写实例 ID、可选 `accountId` 与 `tokenEnv`，并根据 `app.json` 的 `configSchema` 动态填写设置。
 - **跨平台统一「接口权限」面板：** 本地对话、QQ、Telegram、Discord、B 站、小红书、音乐与歌词、自定义语音合成、MCP Bridge 及任意带 `catalog.json` 的应用共用同一套权限面板，支持按分类、只读属性、关键词筛选及批量允许/禁用。
 - **凭据自动聚合：** 「模型与凭据」页自动从所有已配置实例的 `tokenEnv`、`traits.account.defaultTokenEnv` 及 `credential: true` Schema 字段收集凭据引用，无需针对特定平台硬编码。
