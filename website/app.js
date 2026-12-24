@@ -4,7 +4,9 @@ const state = {
   lang: document.documentElement.dataset.lang === 'en' ? 'en' : 'zh',
   theme: document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light',
   phase: 'focusing',
+  activeNode: 1,
   scenario: 'memory',
+  focusedRoomIdx: null,
   preview: 'demo',
   appFilter: 'all',
   qsTab: 'desktop',
@@ -66,9 +68,16 @@ function renderObservatory() {
   const note = $('#obs-note');
   if (!card) return;
 
+  const activeIdx = state.phase === 'resting' ? -1 : state.activeNode;
   card.dataset.phase = state.phase;
-  if (badge) badge.textContent = dict.obsBadges[state.phase];
-  if (note) note.innerHTML = dict.obsNotes[state.phase];
+  if (badge) {
+    badge.textContent = (activeIdx >= 0 && dict.obsNodeBadges?.[activeIdx])
+      || dict.obsBadges[state.phase];
+  }
+  if (note) {
+    note.innerHTML = (activeIdx >= 0 && dict.obsNodeNotes?.[activeIdx])
+      || dict.obsNotes[state.phase];
+  }
 
   $$('[data-phase-btn]').forEach((btn) => {
     const active = btn.dataset.phaseBtn === state.phase;
@@ -76,7 +85,6 @@ function renderObservatory() {
     btn.setAttribute('aria-selected', String(active));
   });
 
-  const activeIdx = PHASE_STREAM_MAP[state.phase];
   $$('.stream-path').forEach((path, i) => {
     const active = i === activeIdx;
     path.classList.toggle('is-active', active);
@@ -84,8 +92,26 @@ function renderObservatory() {
     path.setAttribute('stroke-width', active ? '2.1' : '1.3');
   });
 
+  const mainPulse = $('#obs-main-pulse');
+  const mainMotion = $('#obs-main-pulse-motion');
+  if (mainPulse && mainMotion) {
+    if (activeIdx >= 0) {
+      const activeStream = $(`#stream-${activeIdx}`);
+      const d = activeStream?.getAttribute('d');
+      mainPulse.style.display = '';
+      mainPulse.dataset.stream = String(activeIdx);
+      if (d && mainMotion.getAttribute('path') !== d) {
+        mainMotion.setAttribute('path', d);
+      }
+    } else {
+      mainPulse.style.display = 'none';
+    }
+  }
+
   $$('.obs-node').forEach((node) => {
-    node.classList.toggle('is-active', Number(node.dataset.node) === activeIdx);
+    const active = Number(node.dataset.node) === activeIdx;
+    node.classList.toggle('is-active', active);
+    node.setAttribute('aria-pressed', String(active));
   });
 }
 
@@ -110,27 +136,45 @@ function renderPlayground(animate = false) {
   const metaEl = $('#xray-meta');
   const bodyEl = $('#xray-body');
 
+  const defaultRoomIdx = Math.max(0, sc.rooms.indexOf(sc.activeRoom));
+  const activeRoomIdx = state.focusedRoomIdx !== null && state.focusedRoomIdx < sc.rooms.length
+    ? state.focusedRoomIdx
+    : defaultRoomIdx;
+  const multiRoom = sc.rooms.length > 1;
+
   if (roomsEl) {
     roomsEl.innerHTML = sc.rooms
-      .map((r) => `<span class="room-pill ${r === sc.activeRoom ? 'is-active' : ''}">${escapeHtml(r)}</span>`)
+      .map((r, idx) => {
+        const active = idx === activeRoomIdx;
+        if (!multiRoom) {
+          return `<span class="room-pill is-static is-active">${escapeHtml(r)}</span>`;
+        }
+        return `<button type="button" class="room-pill ${active ? 'is-active' : ''}" data-room-idx="${idx}" aria-pressed="${active}">${escapeHtml(r)}</button>`;
+      })
       .join('');
   }
   if (badgeEl) badgeEl.textContent = sc.channelBadge;
   if (footEl) footEl.textContent = sc.footnote;
 
   if (msgsEl) {
+    let segmentIdx = -1;
     msgsEl.innerHTML = sc.messages
       .map((m, i) => {
+        if (m.type === 'divider') segmentIdx += 1;
+        const msgRoomIdx = segmentIdx >= 0 ? segmentIdx : 0;
+        const focusCls = multiRoom && state.focusedRoomIdx !== null
+          ? (msgRoomIdx === state.focusedRoomIdx ? 'is-room-focused' : 'is-room-muted')
+          : '';
         const delay = animate ? `style="animation-delay:${i * 120}ms"` : '';
         if (m.type === 'divider') {
-          return `<div class="chat-divider">${escapeHtml(m.text)}</div>`;
+          return `<div class="chat-divider ${focusCls}" data-room-segment="${msgRoomIdx}">${escapeHtml(m.text)}</div>`;
         }
         if (m.type === 'silence') {
-          return `<div class="chat-msg is-silence" ${delay}>${escapeHtml(m.text)}</div>`;
+          return `<div class="chat-msg is-silence ${focusCls}" data-room-segment="${msgRoomIdx}" ${delay}>${escapeHtml(m.text)}</div>`;
         }
         const cls = m.type === 'agent' ? 'is-agent' : 'is-user';
         return `
-          <div class="chat-msg ${cls}" ${delay}>
+          <div class="chat-msg ${cls} ${focusCls}" data-room-segment="${msgRoomIdx}" ${delay}>
             <div class="chat-msg-meta">
               <span>${escapeHtml(m.sender)}</span>
               <span>${escapeHtml(m.time)}</span>
@@ -216,9 +260,12 @@ function renderPreview() {
       video.load();
     }
     video.play?.().catch(() => {});
-  } else if (img) {
-    img.src = item.src;
-    img.alt = item.title;
+  } else {
+    video?.pause?.();
+    if (img) {
+      img.src = item.src;
+      img.alt = item.title;
+    }
   }
   if (text) text.textContent = item.text;
 
@@ -412,21 +459,31 @@ function closeLightbox() {
 }
 
 async function copyText(text, btn) {
-  try {
-    await navigator.clipboard.writeText(text);
-  } catch {
+  let copied = false;
+  if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+    try {
+      await navigator.clipboard.writeText(text);
+      copied = true;
+    } catch {
+      // Fallback below for non-HTTPS or restricted clipboard contexts.
+    }
+  }
+  if (!copied) {
     const ta = document.createElement('textarea');
     ta.value = text;
+    ta.setAttribute('readonly', '');
     ta.style.position = 'fixed';
+    ta.style.top = '-9999px';
     ta.style.opacity = '0';
     document.body.appendChild(ta);
     ta.select();
-    document.execCommand('copy');
+    try { document.execCommand('copy'); } catch {}
     ta.remove();
   }
+  clearTimeout(btn._copyTimer);
   const orig = COPY[state.lang].copy;
   btn.textContent = COPY[state.lang].copied;
-  setTimeout(() => {
+  btn._copyTimer = setTimeout(() => {
     btn.textContent = COPY[state.lang].copy || orig;
   }, 1600);
 }
@@ -527,26 +584,48 @@ function bindEvents() {
   $$('[data-phase-btn]').forEach((btn) => {
     btn.addEventListener('click', () => {
       state.phase = btn.dataset.phaseBtn;
+      state.activeNode = PHASE_STREAM_MAP[state.phase] ?? -1;
       renderObservatory();
     });
   });
 
+  const selectObsNode = (node) => {
+    const idx = Number(node.dataset.node);
+    if (!Number.isInteger(idx)) return;
+    state.activeNode = idx;
+    state.phase = NODE_TO_PHASE[idx] || 'focusing';
+    renderObservatory();
+  };
+
   $$('.obs-node').forEach((node) => {
-    node.addEventListener('click', () => {
-      const idx = Number(node.dataset.node);
-      state.phase = NODE_TO_PHASE[idx] || 'focusing';
-      renderObservatory();
+    node.addEventListener('click', () => selectObsNode(node));
+    node.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        selectObsNode(node);
+      }
     });
   });
 
   $$('[data-scenario]').forEach((tab) => {
     tab.addEventListener('click', () => {
       state.scenario = tab.dataset.scenario;
+      state.focusedRoomIdx = null;
       renderPlayground(true);
     });
   });
 
+  $('#sim-rooms')?.addEventListener('click', (e) => {
+    const btn = e.target.closest('button[data-room-idx]');
+    if (!btn) return;
+    const idx = Number(btn.dataset.roomIdx);
+    if (!Number.isInteger(idx)) return;
+    state.focusedRoomIdx = idx;
+    renderPlayground(false);
+  });
+
   $('#sim-replay-btn')?.addEventListener('click', () => {
+    state.focusedRoomIdx = null;
     renderPlayground(true);
   });
 

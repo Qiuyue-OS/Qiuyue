@@ -246,8 +246,8 @@
 
               <!-- Animated pulse dots along streams -->
               <g class="obs-pulses">
-                <circle r="3.4" class="obs-pulse-dot is-main" data-stream="1">
-                  <animateMotion dur="3.4s" repeatCount="indefinite" path="M 138 124 C 218 124, 260 194, 360 210" />
+                <circle r="3.4" class="obs-pulse-dot is-main" id="obs-main-pulse" data-stream="1">
+                  <animateMotion id="obs-main-pulse-motion" dur="3.4s" repeatCount="indefinite" path="M 138 124 C 218 124, 260 194, 360 210" />
                 </circle>
                 <circle r="2.4" opacity="0.8" class="obs-pulse-dot" data-stream="0">
                   <animateMotion dur="4.8s" begin="-1.1s" repeatCount="indefinite" path="M 138 68 C 222 68, 256 185, 360 210" />
@@ -259,32 +259,32 @@
 
               <!-- Left App Nodes -->
               <g class="obs-nodes" font-family="JetBrains Mono, ui-monospace, monospace" font-size="11.2">
-                <g class="obs-node" data-node="0" transform="translate(18, 53)">
+                <g class="obs-node" data-node="0" role="button" tabindex="0" aria-pressed="false" aria-label="discord" transform="translate(18, 53)">
                   <rect class="obs-node-box" width="120" height="30" rx="8" />
                   <circle class="obs-node-dot" cx="13" cy="15" r="2.8" />
                   <text class="obs-node-label" x="23" y="19">discord</text>
                 </g>
-                <g class="obs-node is-active" data-node="1" transform="translate(18, 109)">
+                <g class="obs-node is-active" data-node="1" role="button" tabindex="0" aria-pressed="true" aria-label="telegram" transform="translate(18, 109)">
                   <rect class="obs-node-box" width="120" height="30" rx="8" />
                   <circle class="obs-node-dot" cx="13" cy="15" r="3.2" />
                   <text class="obs-node-label" x="23" y="19">telegram</text>
                 </g>
-                <g class="obs-node" data-node="2" transform="translate(18, 165)">
+                <g class="obs-node" data-node="2" role="button" tabindex="0" aria-pressed="false" aria-label="qq-bot" transform="translate(18, 165)">
                   <rect class="obs-node-box" width="120" height="30" rx="8" />
                   <circle class="obs-node-dot" cx="13" cy="15" r="2.8" />
                   <text class="obs-node-label" x="23" y="19">qq-bot</text>
                 </g>
-                <g class="obs-node" data-node="3" transform="translate(18, 221)">
+                <g class="obs-node" data-node="3" role="button" tabindex="0" aria-pressed="false" aria-label="youtube / rss" transform="translate(18, 221)">
                   <rect class="obs-node-box" width="120" height="30" rx="8" />
                   <circle class="obs-node-dot" cx="13" cy="15" r="2.8" />
                   <text class="obs-node-label" x="23" y="19">youtube / rss</text>
                 </g>
-                <g class="obs-node" data-node="4" transform="translate(18, 277)">
+                <g class="obs-node" data-node="4" role="button" tabindex="0" aria-pressed="false" aria-label="diary" transform="translate(18, 277)">
                   <rect class="obs-node-box" width="120" height="30" rx="8" />
                   <circle class="obs-node-dot" cx="13" cy="15" r="2.8" />
                   <text class="obs-node-label" x="23" y="19">diary</text>
                 </g>
-                <g class="obs-node" data-node="5" transform="translate(18, 333)">
+                <g class="obs-node" data-node="5" role="button" tabindex="0" aria-pressed="false" aria-label="drawing" transform="translate(18, 333)">
                   <rect class="obs-node-box" width="120" height="30" rx="8" />
                   <circle class="obs-node-dot" cx="13" cy="15" r="2.8" />
                   <text class="obs-node-label" x="23" y="19">drawing</text>
@@ -306,7 +306,7 @@
           </div>
 
           <div class="observatory-footer">
-            <p class="observatory-note" id="obs-note" data-i18n="obsNoteFocusing">
+            <p class="observatory-note" id="obs-note">
               秋月正在 <code>Telegram</code> 接小林的梗，顺手带上了下午在 Discord 聊过的茶。
             </p>
             <div class="obs-phase-tabs" role="tablist" aria-label="Agent runtime phases">

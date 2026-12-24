@@ -723,17 +723,36 @@ code {
   50% { transform: scale(1.25); opacity: 0.28; }
 }
 
+.obs-rings,
+.obs-streams,
+.obs-pulses,
+.obs-core {
+  pointer-events: none;
+}
+
 .obs-node {
   cursor: pointer;
+  outline: none;
   transition: opacity 0.2s ease;
+}
+
+.obs-node-box {
+  pointer-events: all;
+}
+
+.obs-node-dot,
+.obs-node-label {
+  pointer-events: none;
 }
 
 .obs-node rect {
   transition: fill 0.2s ease, stroke 0.2s ease, stroke-opacity 0.2s ease;
 }
 
-.obs-node:hover rect {
+.obs-node:hover rect,
+.obs-node:focus-visible rect {
   stroke: var(--obs-gold);
+  stroke-width: 1.8;
 }
 
 .observatory-footer {
@@ -1127,15 +1146,32 @@ code {
   transition: all 0.15s ease;
 }
 
+button.room-pill:hover {
+  border-color: var(--accent);
+  color: var(--text);
+}
+
+.room-pill.is-static {
+  cursor: default;
+}
+
 .room-pill.is-active {
   background: var(--accent-deep);
   border-color: var(--accent-deep);
   color: #fff;
 }
 
+button.room-pill.is-active:hover {
+  color: #fff;
+}
+
 :root[data-theme="dark"] .room-pill.is-active {
   background: var(--accent);
   border-color: var(--accent);
+  color: var(--on-accent);
+}
+
+:root[data-theme="dark"] button.room-pill.is-active:hover {
   color: var(--on-accent);
 }
 
@@ -1181,6 +1217,25 @@ code {
   border: 1px solid var(--line);
   background: var(--panel-2);
   animation: msgIn 0.32s ease both;
+  transition: opacity 0.2s ease, box-shadow 0.2s ease, border-color 0.2s ease;
+}
+
+.chat-divider {
+  transition: opacity 0.2s ease, color 0.2s ease;
+}
+
+.chat-divider.is-room-focused {
+  color: var(--accent);
+}
+
+.chat-msg.is-room-focused {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+
+.chat-divider.is-room-muted,
+.chat-msg.is-room-muted {
+  opacity: 0.48;
 }
 
 .chat-msg.is-agent {
