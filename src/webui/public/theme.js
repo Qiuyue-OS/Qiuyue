@@ -9,10 +9,10 @@ export const APPEARANCE_KEY = 'qiuyue.webui.appearance.v1';
 export const PALETTES = {
   persimmon: {
     name: ['Persimmon', '暖柿'], moon: ['#FFE7A6', '#F7B23F'], moonInk: '#F7B23F',
-    light: { accent: '#B44D19', onAccent: '#FFFFFF', bg: '#FFF7EE', panel: '#FFFFFF', panel2: '#FFF1E4', panel3: '#FBE6D4',
-      line: '#F2E1D0', lineStrong: '#E6CDB6', text: '#42291F', muted: '#7A5F52', art: '#F2A66B',
-      side: '#FFEBDA', sideHover: '#FFE0C8', sideLine: '#F5D6BE', sideText: '#5A3A2A', sideMuted: '#80604F',
-      sideStrong: '#42291F', sideOk: '#2E7D4F', navActive: '#FFFFFF', navText: '#A8480F' },
+    light: { accent: '#B44D19', onAccent: '#FFFFFF', bg: '#F8F8F6', panel: '#FFFFFF', panel2: '#F6F5F2', panel3: '#EFEDE8',
+      line: '#E6E5E0', lineStrong: '#D6D4CD', text: '#2A2926', muted: '#66645F', art: '#DE854A',
+      side: '#FFFEFC', sideHover: '#F6F5F2', sideLine: '#E9E7E1', sideText: '#464540', sideMuted: '#746F66',
+      sideStrong: '#302B26', sideOk: '#2E7D4F', navActive: '#FCEDE2', navText: '#A44216' },
     dark: { accent: '#F4A265', onAccent: '#2A1407', bg: '#1C1411', panel: '#261B16', panel2: '#31231C', panel3: '#3D2C23',
       line: '#3F2E25', lineStrong: '#564033', text: '#F9EEE6', muted: '#C0A89A', art: '#B0673F',
       side: '#150F0C', sideText: '#EFDFD4', sideMuted: '#A89083', navActive: '#3D281D', navText: '#FFC896' },

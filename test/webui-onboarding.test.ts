@@ -6,6 +6,9 @@ import { render } from 'preact';
 import { act } from 'preact/test-utils';
 import { html, Toasts } from '../src/webui/public/lib.js';
 import { AppViewModal } from '../src/webui/public/pages/apps.js';
+import { OPENING_LIFE_WAKES } from '../src/domain.js';
+import { wakeLabel } from '../src/webui/public/feed-model.js';
+import { runtimeState } from '../src/webui/public/runtime-state.js';
 import { Overview } from '../src/webui/public/pages/overview.js';
 
 const instance = {
@@ -23,6 +26,25 @@ const overview = {
   daemon: { running: true, changed: [] }, activity: {}, status: {}, counts: {},
   onboarding: { configValid: true, configExists: true, personaExists: true, modelReady: true },
 };
+
+test('service controls distinguish a starting process, a disconnected feed and stale status', () => {
+  const starting = { ...overview, status: { ready: false } };
+  assert.equal(runtimeState(starting, live).ready, false);
+  assert.equal(runtimeState(starting, live).label, 'Starting');
+  const disconnected = { ...live, connected: false };
+  assert.equal(runtimeState(overview, disconnected).ready, false);
+  const online = { ...overview, status: { ready: true, paused: false } };
+  assert.equal(runtimeState(online, disconnected).ready, true, 'a verified command socket still works');
+  assert.equal(runtimeState(online, disconnected).label, 'Live feed disconnected');
+  assert.equal(runtimeState(online, live, true).ready, false);
+  assert.equal(runtimeState({ ...online, job: { action: 'restart', state: 'running' } }, live).ready, false);
+  assert.equal(runtimeState(online, { ...live, status: { paused: true } }).label, 'Paused');
+});
+
+test('opening instructions have display labels, while resident plans keep their wording', () => {
+  for (const title of Object.values(OPENING_LIFE_WAKES)) assert.notEqual(wakeLabel(title), title);
+  assert.equal(wakeLabel('Read an essay'), 'Read an essay');
+});
 
 function mount(t: TestContext) {
   const { window, document } = parseHTML('<html><body><main></main></body></html>');
@@ -57,6 +79,18 @@ test('first-run commands target the active configuration and quote shell metacha
   const commands = [...root.querySelectorAll('.onboarding-cmd code')].map(node => node.textContent);
   const path = "'/profiles/Pat'\\''s test/$profile.json'";
   assert.deepEqual(commands, [`npm run dev -- init --config ${path}`, `npm run dev -- run --config ${path}`]);
+});
+
+test('overview points to the fix and never offers to retry an unconfirmed action', async t => {
+  const { root, show } = mount(t);
+  const current = { ...overview,
+    status: { actions: [{ id: 'a:7', kind: 'send', status: 'unknown', createdAt: Date.now() }] },
+    context: { credentials: { problems: ['Missing example key'] } },
+  };
+  await show(html`<${Overview} overview=${current} live=${live} />`);
+  assert.ok(root.querySelector('.attention-list a[href="#/models/credentials"]'));
+  assert.ok(root.querySelector('.attention-list a[href="#/workbench/health"]'));
+  assert.ok(!root.querySelector('.attention-list button'));
 });
 
 test('setup sends the displayed version and reports a failed reload even on HTTP 200', async t => {

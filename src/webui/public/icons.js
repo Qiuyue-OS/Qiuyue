@@ -1,6 +1,13 @@
 import { html } from './lib.js';
 
 const paths = {
+  menu: 'M3 6h18M3 12h18M3 18h18',
+  pause: 'M6 5h4v14H6zM14 5h4v14h-4z',
+  stop: 'M5 5h14v14H5z',
+  folder: 'M3 7V5a1 1 0 0 1 1-1h6l2 3h8a1 1 0 0 1 1 1v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7h8',
+  clock: 'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0M12 7v5l3 2',
+  layers: 'm3 8 9-5 9 5-9 5-9-5M3 12l9 5 9-5M3 16l9 5 9-5',
+  arrow: 'M4 12h16m-6-6 6 6-6 6',
   chat: 'M21 11a8 8 0 0 1-8 8H7l-4 3V7a4 4 0 0 1 4-4h6a8 8 0 0 1 8 8M7 8h9M7 12h6',
   moon: 'M20 15A9 9 0 0 1 9 4a9 9 0 1 0 11 11',
   chronicle: 'M5 3h13a2 2 0 0 1 2 2v16H6a2 2 0 0 1-2-2V4a1 1 0 0 1 1-1M4 19a2 2 0 0 1 2-2h14M15.8 11.5a4 4 0 0 1-5.3-5.3 4.25 4.25 0 1 0 5.3 5.3Z',

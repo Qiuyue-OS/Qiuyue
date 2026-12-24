@@ -30,7 +30,7 @@ export function Appearance() {
   const pick = palette => { const { accent } = PALETTES[palette].light; setDraft(accent); change({ accent, mode: value.mode, palette }); };
   const invalid = !normalizeColor(draft);
   return html`
-    <button class="theme-trigger" onClick=${() => { setDraft(value.accent); setOpen(true); }}><span class="theme-chip" aria-hidden="true"></span>${t('Appearance', '主题色')}</button>
+    <button class="theme-trigger" aria-label=${t('Appearance', '外观')} title=${t('Appearance', '外观')} onClick=${() => { setDraft(value.accent); setOpen(true); }}><span class="theme-chip" aria-hidden="true"></span><span class="appearance-label">${t('Appearance', '外观')}</span></button>
     ${open ? html`<${Modal} title=${t('Appearance', '主题色')} class="theme-dialog" onClose=${() => setOpen(false)} footer=${html`
       <button class="ghost" onClick=${() => { setDraft(DEFAULT_APPEARANCE.accent); change({ ...DEFAULT_APPEARANCE }); }}>${t('Reset', '恢复默认')}</button>
       <button class="primary" onClick=${() => setOpen(false)}>${t('Done', '完成')}</button>`}>

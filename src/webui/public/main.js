@@ -1,7 +1,8 @@
 import { Fragment, render } from 'preact';
 import { useErrorBoundary } from 'preact/hooks';
 import { canLeavePage } from './navigation.js';
-import { api, Badge, getLang, html, setLang, t, Toasts, useCallback, useEffect, useRef, useState } from './lib.js';
+import { api, Badge, failed, getLang, html, Modal, setLang, t, Toasts, useCallback, useEffect, useOperation, useRef, useState } from './lib.js';
+import { runtimeState } from './runtime-state.js';
 import { Appearance } from './appearance.js';
 import { isDesktopShell, openDataDir, openExternalUrl } from './desktop-bridge.js';
 import { setIdentityName } from './feed-model.js';
@@ -20,31 +21,50 @@ import { ConfigPage } from './pages/config.js';
 
 const navGroups = () => [
   {
-    label: t('LIFE & OBSERVATION', '日常与观察'),
+    label: t('Daily life', '日常'),
     items: [
-      ['overview', t('Overview & live', '总览与动态'), Overview],
-      ['chronicle', t('Life Chronicle', 'TA 的一天'), ChroniclePage],
+      ['overview', t('Overview', '运行总览'), Overview],
+      ['chronicle', t('Life chronicle', '生活记录'), ChroniclePage],
       ['memories', t('Memories & people', '记忆与人物'), MemoriesPage],
       ['gallery', t('Gallery', '作品画廊'), GalleryPage],
     ],
   },
   {
-    label: t('IDENTITY & INSIGHT', '人格与分析'),
+    label: t('Manage', '管理'),
     items: [
-      ['persona', t('Persona & prompt', '人格与提示词'), PersonaPage],
-      ['analytics', t('Cost & cache', '用量与缓存'), AnalyticsPage],
-      ['workbench', t('Eval & health', '评测与诊断'), WorkbenchPage],
-    ],
-  },
-  {
-    label: t('SYSTEM', '系统与设定'),
-    items: [
-      ['apps', t('Apps', '应用与账号'), AppsPage],
+      ['apps', t('Apps & accounts', '应用与账号'), AppsPage],
       ['models', t('Models & keys', '模型与凭据'), ModelsPage],
+      ['persona', t('Persona & prompt', '人格与提示词'), PersonaPage],
       ['config', t('Configuration', '运行配置'), ConfigPage],
     ],
   },
+  {
+    label: t('Maintenance', '维护'),
+    items: [
+      ['analytics', t('Usage & cost', '用量与费用'), AnalyticsPage],
+      ['workbench', t('Health & evaluation', '诊断与评测'), WorkbenchPage],
+    ],
+  },
 ];
+
+function Navigation({ groups, current, desktop, onSelect }) {
+  return html`<nav aria-label=${t('Main navigation', '主导航')}>
+    ${groups.map(group => html`<${Fragment} key=${group.label}>
+      <div class="nav-label">${group.label}</div>
+      ${group.items.map(([id, label]) => html`
+        <a key=${id} href=${`#/${id}`} onClick=${onSelect} class=${id === current.id ? 'active' : ''} aria-current=${id === current.id ? 'page' : undefined}>
+          <${Icon} name=${id} /><span>${label}</span>
+        </a>`)}
+    <//>`)}
+  </nav>
+  <div class="side-foot">
+    ${desktop?.desktop ? html`
+      ${isDesktopShell() ? html`<button type="button" class="ghost" onClick=${() => openDataDir().catch(failed)}><${Icon} name="folder" />${t('Data folder', '打开数据目录')}</button>` : null}
+      <a href="#/config/desktop" onClick=${onSelect}><${Icon} name="sliders" />${t('Desktop settings', '桌面设置')}</a>
+    ` : html`<a href="#/overview/logs" onClick=${onSelect}><${Icon} name="pulse" />${t('Runtime log', '运行日志')}</a>`}
+    ${desktop?.version ? html`<span class="side-muted">Qiuyue OS v${desktop.version}${desktop.portable ? t(' · Portable', ' · 便携') : ''}</span>` : null}
+  </div>`;
+}
 
 function parseRoute() {
   const parts = location.hash.replace(/^#\/?/, '').split('/').filter(Boolean);
@@ -164,6 +184,8 @@ function App({ initial }) {
   const [updateInfo, setUpdateInfo] = useState(null);
   const [updateDismissed, setUpdateDismissed] = useState(false);
   const live = useLive();
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [refreshing, run] = useOperation();
 
   useEffect(() => {
     let previous = location.hash;
@@ -177,6 +199,7 @@ function App({ initial }) {
         window.scrollTo?.(0, 0);
       }
       previous = location.hash;
+      setMenuOpen(false);
       setRoute(next);
     };
     addEventListener('hashchange', change);
@@ -224,10 +247,13 @@ function App({ initial }) {
   const flat = groups.flatMap(g => g.items.map(item => ({ group: g.label, id: item[0], label: item[1], Page: item[2] })));
   const current = flat.find(item => item.id === route.id) ?? flat[0];
   const Page = current.Page;
-  const daemon = overview.daemon;
-  const paused = live.status?.paused ?? overview.status?.paused;
-  const pending = daemon.running && daemon.changed.length > 0;
+  const state = runtimeState(overview, live, Boolean(error));
+  const pending = overview.daemon.running && overview.daemon.changed.length > 0;
   const desktop = overview.desktop;
+  const local = overview.onboarding?.localChatInstances?.find(instance => instance.enabled);
+  const home = current.id === 'overview';
+  const panelLabel = home ? t('Control panel', '控制面板') : overview.identityName || t('Qiuyue OS', '秋月 OS');
+  const refreshLabel = refreshing ? t('Refreshing…', '正在刷新…') : t('Refresh status', '刷新运行状态');
 
   return html`<div class="shell">
     <aside class="side">
@@ -235,53 +261,30 @@ function App({ initial }) {
         <span class="brand-moon" aria-hidden="true"></span>
         <span>${t('Qiuyue OS', '秋月 OS')}<small>DIGITAL LIFE OS</small></span>
       </a>
-      <nav aria-label=${t('Main navigation', '主导航')}>
-        ${groups.map(group => html`<${Fragment} key=${group.label}>
-          <div class="nav-label">${group.label}</div>
-          ${group.items.map(([id, label]) => html`
-            <a key=${id} href=${`#/${id}`} class=${id === current.id ? 'active' : ''} aria-current=${id === current.id ? 'page' : undefined}>
-              <${Icon} name=${id} /><span>${label}</span>
-            </a>`)}
-        <//>`)}
-      </nav>
-      <div class="side-foot">
-        <div class="side-status-card">
-          <div class="row">
-            <span class=${`dot ${daemon.running ? (paused ? 'warn' : live.connected ? 'ok' : 'warn') : 'bad'}`}></span>
-            <strong>${!daemon.running ? t('Daemon stopped', '服务未运行') : paused ? t('Paused', '思考已暂停') : t('Daemon running', '服务运行中')}</strong>
-          </div>
-          ${overview.identityName ? html`<span class="side-muted">${t('Identity', '当前主体')} · ${overview.identityName}</span>` : null}
-          ${!live.connected ? html`<span class="side-muted warn-text">${t('Offline', '离线只读')}</span>` : null}
-          ${pending || !overview.config.valid ? html`<div class="row wrap" style="margin-top:6px">
-            ${pending ? html`<a href="#/overview"><${Badge} kind="warn">${t('Restart needed', '待重启')}<//></a>` : null}
-            ${!overview.config.valid ? html`<a href="#/config"><${Badge} kind="bad">${t('Config invalid', '配置无效')}<//></a>` : null}
-          </div>` : null}
-          ${desktop?.desktop ? html`<div class="row between wrap" style="margin-top:8px;padding-top:8px;border-top:1px solid var(--side-line)">
-            <span class="side-muted mono">v${desktop.version}${desktop.portable ? ` · ${t('Portable', '便携')}` : ''}</span>
-            ${isDesktopShell() ? html`<button type="button" class="link small" onClick=${() => void openDataDir()}>${t('Data folder', '数据目录')}</button>` : null}
-          </div>` : null}
-        </div>
-      </div>
+      <${Navigation} groups=${groups} current=${current} desktop=${desktop} />
     </aside>
 
     <div class="workspace">
       <header class="topbar">
-        <div class="breadcrumb">
-          <span class="crumb-root">${t('Qiuyue OS', '秋月 OS')}</span>
-          <span class="crumb-sep">/</span>
-          <span class="crumb-group">${current.group}</span>
-          <span class="crumb-sep">/</span>
-          <strong>${current.label}</strong>
+        <div class="row panel-identity">
+          <button class="icon ghost nav-trigger" type="button" aria-expanded=${menuOpen}
+            aria-label=${t('Open navigation', '打开导航')} onClick=${() => setMenuOpen(true)}><${Icon} name="menu" /></button>
+          <a href="#/overview" class="identity-name">${panelLabel}</a>
+          ${!home || error || !live.connected ? html`<span class="connection-state"><span class=${`dot ${state.tone}`}></span>${state.label}</span>`
+          : html`<span class="connection-state"><span class="dot ok"></span>${t('Live updates', '实时更新中')}</span>`}
         </div>
-        <div class="row wrap topbar-right">
-          <${Badge} kind=${!daemon.running ? 'bad' : paused ? 'warn' : live.connected ? 'ok' : 'warn'}>
-            <span class=${`dot ${!daemon.running ? 'bad' : paused ? 'warn' : live.connected ? 'ok' : 'warn'}`}></span>
-            ${!daemon.running ? t('Offline', '离线') : paused ? t('Paused', '已暂停') : live.connected ? t('Live', '实时') : t('Reconnecting', '重连中')}
-          <//>
+        <div class="row topbar-right">
+          ${!overview.config.valid && overview.onboarding?.configExists
+            ? html`<a href="#/config/raw"><${Badge} kind="bad">${t('Check config', '修复配置')}<//></a>`
+            : pending ? html`<a href="#/overview"><${Badge} kind="warn">${t('Restart needed', '待重启')}<//></a>` : null}
+          ${local && overview.onboarding.localChatInstalled && state.ready && !['apps', 'overview'].includes(current.id)
+            ? html`<a class="button ghost top-chat" href=${`#/apps/view:${local.instanceId}`}><${Icon} name="chat" />${t('Local chat', '本地对话')}</a>` : null}
+          <button class="icon ghost sync-button" type="button" title=${refreshLabel} aria-label=${refreshLabel}
+            disabled=${Boolean(refreshing)} onClick=${() => run('refresh', refresh)}><${Icon} name="refresh" /></button>
           <${Appearance} />
         </div>
       </header>
-      <main class="content">
+      <main class="content" id="panel-content">
         ${updateInfo?.updateAvailable && !updateDismissed ? html`
           <div class="update-banner">
             <div>
@@ -298,6 +301,7 @@ function App({ initial }) {
         <${PageBoundary} key=${current.id}>
         <${Page}
           stale=${Boolean(error)}
+          onSetup=${desktop?.desktop ? () => setWizardActive(true) : undefined}
           detail=${route.detail}
           overview=${overview}
           live=${live}
@@ -309,6 +313,9 @@ function App({ initial }) {
         <//>
       </main>
     </div>
+    ${menuOpen ? html`<${Modal} class="nav-dialog" title=${t('Qiuyue OS', '秋月 OS')} onClose=${() => setMenuOpen(false)}>
+      <div class="mobile-navigation"><${Navigation} groups=${groups} current=${current} desktop=${desktop} onSelect=${() => setMenuOpen(false)} /></div>
+    <//>` : null}
     <${Toasts} />
   </div>`;
 }

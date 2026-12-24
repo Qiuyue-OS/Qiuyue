@@ -9,6 +9,18 @@ export function getIdentityName() {
 }
 
 const object = value => value && typeof value === 'object' && !Array.isArray(value) ? value : {};
+/** Only the two built-in opening prompts are instructions to the model.
+ * Show a plain description in the feed, keeping the raw event in Details. */
+export function wakeLabel(text) {
+  if (text === 'Consider what you want to do and schedule your next activity; you may also rest.') {
+    return t('First start · deciding what to do next', '首次启动，安排接下来的活动');
+  }
+  if (text === 'Plan your own life according to your current persona and interests.') {
+    return t('Autonomous life enabled · making plans', '自主生活已开启，正在安排活动');
+  }
+  return text;
+}
+
 export function parseDetails(value) { try { return object(JSON.parse(value)); } catch { return {}; } }
 const str = value => typeof value === 'string' || typeof value === 'number' ? String(value) : '';
 const operation = value => (value ?? '').split('__').at(-1);
@@ -100,7 +112,7 @@ export function presentItem(item, options) {
       if (event.cites?.length) view.facts.push({ label: t('To reconsider', '需要重新确认'), value: t(`${event.cites.length} related items`, `${event.cites.length} 项关联事项`) });
     } else if (kind === 'wake') {
       view.icon = 'sun'; view.title = event.freeTime ? t('A little free time', '有了一段自己的空闲时间') : t('Time to revisit a plan', '到了约定的时间');
-      view.text = event.freeTime ? t('The chats are quiet. They can continue their own activities or rest.', '聊天暂时安静下来，可以继续自己的事，也可以休息。') : item.text.replace(/^Activity due \(decide whether it is still appropriate now\):\s*/, '');
+      view.text = event.freeTime ? t('The chats are quiet. They can continue their own activities or rest.', '聊天暂时安静下来，可以继续自己的事，也可以休息。') : wakeLabel(item.text.replace(/^Activity due \(decide whether it is still appropriate now\):\s*/, ''));
     } else if (kind === 'memory_maintenance') {
       view.icon = 'memory'; view.title = t('Time to organize memories', '该整理一下最近的经历了'); view.text = t('Recent experiences are waiting to become lasting memories.', '把最近经历的事回顾一下，留下值得记住的部分。');
     } else if (kind === 'perception_gap') {

@@ -229,8 +229,8 @@ export function Toggle({ value, onChange, disabled, label, id }) {
   return html`<label class=${`switch ${disabled ? 'disabled' : ''}`}><input id=${id} type="checkbox" checked=${Boolean(value)} disabled=${disabled} onChange=${event => onChange(event.currentTarget.checked)} /><span class="slider"></span>${label ? html`<span>${label}</span>` : null}</label>`;
 }
 export function Badge({ kind = '', children, title }) { return html`<span title=${title} class=${`badge ${kind}`.trim()}>${children}</span>`; }
-export function PageHeader({ title, eyebrow, description, children }) {
-  return html`<header class="page-head"><div class="page-head-copy"><div class="eyebrow">${eyebrow}</div><h1>${title}</h1>${description ? html`<p class="page-description">${description}</p>` : null}</div><div class="row wrap page-head-actions">${children}</div></header>`;
+export function PageHeader({ title, description, children }) {
+  return html`<header class="page-head"><div class="page-head-copy"><h1>${title}</h1>${description ? html`<p class="page-description">${description}</p>` : null}</div><div class="row wrap page-head-actions">${children}</div></header>`;
 }
 export function StatTile({ label, value, sub, kind = '', badge, meter }) {
   return html`<div class=${`stat ${kind}`.trim()}>
@@ -248,26 +248,40 @@ export function EmptyState({ icon, title, description, action, compact = false }
     ${action ? html`<div class="empty-box-action">${action}</div>` : null}
   </div>`;
 }
+const openDialogs = [];
+let previousOverflow;
 export function Modal({ title, onClose, children, footer, wide, busy = false, class: extra = '' }) {
   const dialog = useRef(null);
   const close = useRef();
   close.current = () => { if (!busy) onClose?.(); };
   useEffect(() => {
     const previous = document.activeElement;
-    const overflow = document.body.style.overflow;
+    if (!openDialogs.length) previousOverflow = document.body.style.overflow;
+    openDialogs.push(dialog);
     document.body.style.overflow = 'hidden';
     dialog.current?.focus({ preventScroll: true });
     const key = event => {
+      if (openDialogs.at(-1) !== dialog || !dialog.current || event.defaultPrevented) return;
       if (event.key === 'Escape') { event.preventDefault(); close.current(); }
       if (event.key === 'Tab') {
-        const items = [...dialog.current.querySelectorAll('button, a[href], input, select, textarea, [tabindex="0"]')].filter(el => !el.disabled && el.getClientRects().length);
+        const items = [...dialog.current.querySelectorAll('button, a[href], input, select, textarea, summary, [tabindex="0"]')]
+          .filter(el => !el.disabled && el.tabIndex >= 0 && el.getClientRects().length);
         const first = items[0], last = items.at(-1);
-        if (event.shiftKey && document.activeElement === first) { last?.focus(); event.preventDefault(); }
+        if (!items.includes(document.activeElement)) {
+          event.preventDefault();
+          (event.shiftKey ? last : first)?.focus();
+        } else if (event.shiftKey && document.activeElement === first) { last?.focus(); event.preventDefault(); }
         else if (!event.shiftKey && document.activeElement === last) { first?.focus(); event.preventDefault(); }
       }
     };
     addEventListener('keydown', key);
-    return () => { removeEventListener('keydown', key); document.body.style.overflow = overflow; if (previous?.isConnected) previous.focus(); };
+    return () => {
+      removeEventListener('keydown', key);
+      const top = openDialogs.at(-1) === dialog;
+      openDialogs.splice(openDialogs.indexOf(dialog), 1);
+      if (!openDialogs.length) document.body.style.overflow = previousOverflow;
+      if (top && previous?.isConnected) previous.focus({ preventScroll: true });
+    };
   }, []);
   return html`<div class=${`modal-back ${extra}`.trim()} onClick=${event => { if (event.target === event.currentTarget) close.current(); }}>
     <div ref=${dialog} tabIndex="-1" class=${`modal ${wide ? 'wide' : ''}`} role="dialog" aria-modal="true" aria-label=${title}>
@@ -277,13 +291,23 @@ export function Modal({ title, onClose, children, footer, wide, busy = false, cl
     </div></div>`;
 }
 export function Tabs({ tabs, value, onChange }) {
+  const strip = useRef(null);
+  // Reveal a deep-linked section without moving the whole page vertically.
+  useEffect(() => {
+    const bar = strip.current;
+    const selected = bar?.querySelector('[aria-selected="true"]');
+    if (!selected || !(bar.scrollWidth > bar.clientWidth)) return;
+    const item = selected.getBoundingClientRect(), view = bar.getBoundingClientRect();
+    if (item.left < view.left) bar.scrollLeft -= view.left - item.left;
+    if (item.right > view.right) bar.scrollLeft += item.right - view.right;
+  }, [value]);
   const move = event => {
     const index = tabs.findIndex(([id]) => id === value);
     const next = event.key === 'ArrowRight' ? (index + 1) % tabs.length : event.key === 'ArrowLeft' ? (index + tabs.length - 1) % tabs.length : event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1 : -1;
     if (next < 0) return;
     event.preventDefault(); onChange(tabs[next][0]); event.currentTarget.children[next]?.focus();
   };
-  return html`<div class="tabs" role="tablist" aria-label=${t('Sections', '页面分区')} onKeyDown=${move}>${tabs.map(([id, label, count]) => html`<button key=${id} role="tab" tabIndex=${value === id ? 0 : -1} aria-selected=${value === id} class=${value === id ? 'active' : ''} onClick=${() => onChange(id)}><span>${label}</span>${count !== undefined && count !== null ? html`<span class="tab-count">${count}</span>` : null}</button>`)}</div>`;
+  return html`<div ref=${strip} class="tabs" role="tablist" aria-label=${t('Sections', '页面分区')} onKeyDown=${move}>${tabs.map(([id, label, count]) => html`<button key=${id} role="tab" tabIndex=${value === id ? 0 : -1} aria-selected=${value === id} class=${value === id ? 'active' : ''} onClick=${() => onChange(id)}><span>${label}</span>${count !== undefined && count !== null ? html`<span class="tab-count">${count}</span>` : null}</button>`)}</div>`;
 }
 export function Loading({ state }) {
   if (state?.error) return html`<div class="card error-card"><div class="row between wrap"><p class="error" style="margin:0">${state.error.message}</p><button onClick=${state.reload}>${t('Retry', '重试')}</button></div></div>`;
