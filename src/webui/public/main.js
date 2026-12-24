@@ -7,6 +7,7 @@ import { Appearance } from './appearance.js';
 import { isDesktopShell, openDataDir, openExternalUrl } from './desktop-bridge.js';
 import { setIdentityName } from './feed-model.js';
 import { Icon } from './icons.js';
+import { shouldOpenSetup } from './setup-flow.js';
 import { OnboardingWizard } from './onboarding-wizard.js';
 import { Overview } from './pages/overview.js';
 import { ChroniclePage } from './pages/chronicle.js';
@@ -173,13 +174,7 @@ function PageBoundary({ children }) {
 function App({ initial }) {
   const [route, setRoute] = useState(parseRoute);
   const { overview, error, refresh } = useOverview(initial);
-  const [wizardActive, setWizardActive] = useState(() => {
-    if (!initial.desktop?.desktop || !initial.onboarding) return false;
-    try {
-      if (sessionStorage.getItem('qiuyue_wizard_step')) return true;
-    } catch { /* ignore */ }
-    return !initial.onboarding.configExists || !initial.onboarding.modelReady;
-  });
+  const [wizardActive, setWizardActive] = useState(() => shouldOpenSetup(initial, location.hash));
   const [autoOpenLocalChat, setAutoOpenLocalChat] = useState(false);
   const [updateInfo, setUpdateInfo] = useState(null);
   const [updateDismissed, setUpdateDismissed] = useState(false);
@@ -232,9 +227,14 @@ function App({ initial }) {
       <${OnboardingWizard}
         overview=${overview}
         refresh=${refresh}
-        onSkip=${() => setWizardActive(false)}
+        onSkip=${() => {
+          setWizardActive(false);
+          location.hash = '#/overview';
+          window.scrollTo?.(0, 0);
+        }}
         onComplete=${opts => {
           setWizardActive(false);
+          window.scrollTo?.(0, 0);
           if (opts?.openLocalChat) setAutoOpenLocalChat(true);
           if (location.hash !== '#/overview') location.hash = '#/overview';
         }}

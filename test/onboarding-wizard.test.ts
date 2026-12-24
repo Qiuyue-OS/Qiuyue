@@ -11,6 +11,7 @@ import { initializeInstallation } from '../src/init.js';
 import type { ModelConfig } from '../src/model-config.js';
 import { WebUi } from '../src/webui/server.js';
 import { OnboardingWizard } from '../src/webui/public/onboarding-wizard.js';
+import { openStarterChat, shouldOpenSetup } from '../src/webui/public/setup-flow.js';
 import { setLang } from '../src/webui/public/lib.js';
 
 async function until(done: () => boolean) {
@@ -34,7 +35,11 @@ async function withWizard(existing: boolean | ModelConfig, run: (ui: {
   configPath: string;
   personaPath: string;
   calls: string[];
-}) => Promise<void>) {
+}) => Promise<void>, flow: {
+  step?: number;
+  refresh?: () => Promise<unknown>;
+  onComplete?: () => void;
+} = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'wizard-'));
   const config = join(dir, 'config.json');
   if (existing) await initializeInstallation({ configPath: config, installLocalChat: false });
@@ -49,7 +54,14 @@ async function withWizard(existing: boolean | ModelConfig, run: (ui: {
   const root = document.getElementById('app')!;
   const calls: string[] = [];
   const request = globalThis.fetch;
+  const session = new Map<string, string>();
+  if (flow.step) session.set('qiuyue_wizard_step', String(flow.step));
   const globals = {
+    sessionStorage: {
+      getItem(key: string) { return session.get(key) ?? null; },
+      setItem(key: string, value: string) { session.set(key, value); },
+      removeItem(key: string) { session.delete(key); },
+    },
     window, document, location: { hash: '' }, matchMedia: () => ({ matches: false }),
     addEventListener() {}, removeEventListener() {}, EventSource: class { close() {} },
     fetch: async (path: string, options: RequestInit) => {
@@ -77,7 +89,7 @@ async function withWizard(existing: boolean | ModelConfig, run: (ui: {
     if (existing) {
       render(h(OnboardingWizard, {
         overview: { lang: 'en', onboarding: { configExists: true } },
-        refresh: async () => {}, onComplete() {}, onSkip() {},
+        refresh: flow.refresh ?? (async () => {}), onComplete: flow.onComplete ?? (() => {}), onSkip() {},
       }), root);
       await until(() => calls.includes('GET /api/secrets 200') && !root.querySelector('button.preset-tile:disabled'));
     } else {
@@ -348,4 +360,113 @@ test('wizard loads dynamic pi-ai vision providers, supports extra catalog provid
     await until(() => root.querySelector<HTMLSelectElement>('#wizard-model-id')?.value === 'glm-5.4');
     assert.ok(root.textContent!.includes('ZAI_CODING_CN_API_KEY'));
   });
+});
+test('a stale final step never bypasses a missing model, and selecting the same preset preserves input', () =>
+  withWizard(true, async ({ root, click }) => {
+    assert.ok(root.querySelector('#wizard-api-key'), 'must resume model setup');
+    await click('Custom');
+    await fill('#wizard-base-url', 'http://127.0.0.1:4000/v1');
+    await fill('#wizard-model-id', 'example-vision');
+    await fill('#wizard-api-key', 'unsaved-dummy');
+    await click('Custom');
+    assert.equal(root.querySelector<HTMLInputElement>('#wizard-model-id')!.value, 'example-vision');
+    assert.equal(root.querySelector<HTMLInputElement>('#wizard-api-key')!.value, 'unsaved-dummy');
+    await click('OpenAI');
+    assert.equal(root.querySelector<HTMLInputElement>('#wizard-api-key')!.value, '');
+  }, { step: 3 }));
+
+test('an acknowledged start needs a fresh ready status and the configured local chat view before completion', async () => {
+  let ready = false, starts = 0, reads = 0, completions = 0;
+  let hash = '';
+  const live = () => Promise.resolve({
+    config: { valid: true, hash },
+    daemon: { running: ready, changed: [] },
+    status: ready ? { ready: true } : null,
+    onboarding: {
+      configExists: true, configValid: true, personaExists: true, modelReady: true,
+      localChatInstalled: true, hasEnabledLocalChat: true, localChatInstances: [{ instanceId: 'local_main', enabled: true }],
+      localChatViews: [{ id: 'messages' }],
+    },
+  });
+  await withWizard(true, async ({ root, click }) => {
+    const forward = globalThis.fetch;
+    globalThis.fetch = async (input, init) => {
+      if (input === '/api/service') {
+        starts++;
+        await delay(15);
+        return Response.json({ started: true });
+      }
+      if (String(input).startsWith('/api/apps/local_main/view/messages')) {
+        reads++;
+        if (reads === 1) return Response.json({ error: 'Instance not ready' }, { status: 409 });
+        return Response.json({ instanceId: 'local_main', appId: 'local-chat', data: { items: [] } });
+      }
+      if (input === '/api/onboarding/model') {
+        const result = await forward(input, init);
+        hash = (await result.clone().json()).config.hash;
+        return result;
+      }
+      if (input === '/api/onboarding/local-chat') return Response.json({ daemonRunning: false });
+      return forward(input, init);
+    };
+    await click('OpenAI');
+    await fill('#wizard-api-key', 'dummy-input');
+    await click('Save & continue');
+    await until(() => !!root.querySelector('.wizard-summary'));
+    await click('Wake up & start chatting');
+    await until(() => completions > 0 || !!root.querySelector('.error'));
+    assert.equal(completions, 0);
+    assert.equal(starts, 1);
+    ready = true;
+    await click('Retry');
+    await until(() => reads === 1);
+    assert.equal(completions, 0);
+    await click('Retry');
+    await until(() => completions === 1);
+    assert.equal(reads, 2);
+    assert.equal(starts, 1, 'reconcile the daemon before retrying');
+  }, { refresh: live, onComplete: () => { completions++; } });
+});
+test('desktop resumes incomplete setup but allows direct repair links and existing ready profiles', () => {
+  const profile = { desktop: { desktop: true }, onboarding: { configExists: true, configValid: true, personaExists: true } };
+  assert.equal(shouldOpenSetup(profile, ''), true);
+  assert.equal(shouldOpenSetup(profile, '#/config/raw'), false);
+  assert.equal(shouldOpenSetup({ ...profile, onboarding: { configExists: true, configValid: false } }, ''), false);
+  assert.equal(shouldOpenSetup({ ...profile, onboarding: { ...profile.onboarding, modelReady: true } }, ''), false);
+  assert.equal(shouldOpenSetup({ ...profile, desktop: { desktop: false } }, ''), false);
+});
+
+test('the existing custom API, header and model limits survive a key-only wizard change', () => {
+  const model: ModelConfig = {
+    provider: 'local-model', api: 'openai-responses', baseUrl: 'http://127.0.0.1:5701/v1', id: 'vision',
+    input: ['text', 'image'], apiKeyEnv: 'LOCAL_EXAMPLE_KEY', contextWindow: 95000, maxTokens: 7600,
+    headers: { 'X-Example': 'preserved' },
+  };
+  return withWizard(model, async ({ click, configPath, root }) => {
+    await fill('#wizard-api-key', 'only-for-the-test');
+    await click('Save & continue');
+    await until(() => !!root.querySelector('.wizard-summary'));
+    assert.deepEqual(JSON.parse(readFileSync(configPath, 'utf8')).model, model);
+  });
+});
+
+test('an HTTP 200 failed local-chat reload stops setup before starting or opening another service', async t => {
+  const paths: string[] = [];
+  const current = {
+    daemon: { running: true, changed: [] }, config: { hash: 'shown' }, status: { ready: true },
+    onboarding: { configValid: true, personaExists: true, modelReady: true, hasEnabledLocalChat: false },
+  };
+  t.mock.method(globalThis, 'fetch', async (path: string) => {
+    paths.push(path);
+    if (path === '/api/secrets') return Response.json({ revision: 'rev' });
+    current.onboarding.hasEnabledLocalChat = true;
+    return Response.json({ instanceId: 'local_main', reload: { status: 'failed', error: 'Cannot load instance' } });
+  });
+  const options = {
+    expectedHash: 'shown', secretRevision: 'rev', refresh: async () => current, progress() {}, async onInstalled() {},
+  };
+  await assert.rejects(openStarterChat(options), /Cannot load instance/);
+  assert.deepEqual(paths, ['/api/secrets', '/api/onboarding/local-chat']);
+  await assert.rejects(openStarterChat({ ...options, secretRevision: 'old' }), /settings or keys changed/);
+  assert.deepEqual(paths, ['/api/secrets', '/api/onboarding/local-chat', '/api/secrets']);
 });

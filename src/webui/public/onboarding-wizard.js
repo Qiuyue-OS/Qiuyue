@@ -1,144 +1,13 @@
 import { Icon } from './icons.js';
-import { api, Badge, failed, getLang, html, setLang, t, toast, useEffect, useMemo, useRef, useState } from './lib.js';
+import { api, Badge, getLang, html, setLang, t, toast, useEffect, useMemo, useOperation, useRef, useState } from './lib.js';
 
-const WIZARD_STEP_KEY = 'qiuyue_wizard_step';
-
-/**
- * Concise display labels for well-known built-in catalog providers.
- * Actual provider list, fresh default vision models, and credential env names
- * come dynamically from `GET /api/catalog`.
- */
-const PROVIDER_COPY = {
-  'zai-coding-cn': { labelEn: 'Z.AI (GLM)', labelZh: '智谱 Z.AI' },
-  'moonshotai-cn': { labelEn: 'Moonshot Kimi', labelZh: 'Kimi' },
-  'qwen-token-plan-cn': { labelEn: 'Qwen (CN)', labelZh: '通义千问' },
-  'minimax-cn': { labelEn: 'MiniMax', labelZh: 'MiniMax' },
-  deepseek: { labelEn: 'DeepSeek', labelZh: 'DeepSeek' },
-  google: { labelEn: 'Google Gemini', labelZh: 'Gemini' },
-  openai: { labelEn: 'OpenAI', labelZh: 'OpenAI' },
-  anthropic: { labelEn: 'Anthropic Claude', labelZh: 'Claude' },
-  openrouter: { labelEn: 'OpenRouter', labelZh: 'OpenRouter' },
-  opencode: { labelEn: 'OpenCode', labelZh: 'OpenCode' },
-  xai: { labelEn: 'xAI (Grok)', labelZh: 'xAI (Grok)' },
-  mistral: { labelEn: 'Mistral', labelZh: 'Mistral' },
-  groq: { labelEn: 'Groq', labelZh: 'Groq' },
-};
-
-/** Locale-aware featured provider order (built-in catalog IDs). */
-const FEATURED_ORDER_ZH = [
-  'zai-coding-cn',
-  'moonshotai-cn',
-  'qwen-token-plan-cn',
-  'minimax-cn',
-  'deepseek',
-  'google',
-  'openai',
-  'openrouter',
-];
-
-const FEATURED_ORDER_EN = [
-  'openai',
-  'anthropic',
-  'google',
-  'openrouter',
-  'xai',
-  'mistral',
-];
-
-/** Synchronous bootstrap fallback used only before `GET /api/catalog` resolves. */
-const BOOTSTRAP_BUILTIN_PROVIDERS = [
-  { id: 'zai-coding-cn', name: 'Z.AI', apiKeyEnv: 'ZAI_API_KEY', visionCount: 2, defaultModel: 'glm-5.4', directCn: true, featuredRank: 7 },
-  { id: 'moonshotai-cn', name: 'Moonshot AI', apiKeyEnv: 'MOONSHOT_API_KEY', visionCount: 6, defaultModel: 'kimi-k2.6', directCn: true, featuredRank: 5 },
-  { id: 'qwen-token-plan-cn', name: 'Qwen', apiKeyEnv: 'DASHSCOPE_API_KEY', visionCount: 13, defaultModel: 'qwen3.7-plus', directCn: true, featuredRank: 6 },
-  { id: 'minimax-cn', name: 'MiniMax', apiKeyEnv: 'MINIMAX_API_KEY', visionCount: 5, defaultModel: 'MiniMax-M3.1-Flash', directCn: true, featuredRank: 8 },
-  { id: 'deepseek', name: 'DeepSeek', apiKeyEnv: 'DEEPSEEK_API_KEY', visionCount: 1, defaultModel: 'deepseek-flash', directCn: true, featuredRank: 4 },
-  { id: 'openai', name: 'OpenAI', apiKeyEnv: 'OPENAI_API_KEY', visionCount: 39, defaultModel: 'gpt-4.1-mini', directCn: false, featuredRank: 1 },
-  { id: 'anthropic', name: 'Anthropic', apiKeyEnv: 'ANTHROPIC_API_KEY', visionCount: 18, defaultModel: 'claude-sonnet-4-5', directCn: false, featuredRank: 2 },
-  { id: 'google', name: 'Google', apiKeyEnv: 'GEMINI_API_KEY', visionCount: 25, defaultModel: 'gemini-2.5-flash', directCn: false, featuredRank: 0 },
-  { id: 'openrouter', name: 'OpenRouter', apiKeyEnv: 'OPENROUTER_API_KEY', visionCount: 331, defaultModel: 'google/gemini-2.5-flash', directCn: false, featuredRank: 3 },
-  { id: 'xai', name: 'xAI', apiKeyEnv: 'XAI_API_KEY', visionCount: 4, defaultModel: 'grok-4.3', directCn: false, featuredRank: 10 },
-  { id: 'mistral', name: 'Mistral', apiKeyEnv: 'MISTRAL_API_KEY', visionCount: 19, defaultModel: 'ministral-14b-latest', directCn: false, featuredRank: null },
-];
-
-/** Non-catalog local & arbitrary OpenAI-compatible presets kept alongside dynamic providers. */
-const SPECIAL_CUSTOM_PRESETS = [
-  {
-    id: 'ollama',
-    labelEn: 'Ollama',
-    labelZh: 'Ollama',
-    tagEn: 'Local',
-    tagZh: '本地',
-    provider: 'ollama-local',
-    api: 'openai-completions',
-    baseUrl: 'http://127.0.0.1:11434/v1',
-    defaultModel: '',
-    apiKeyEnv: 'OLLAMA_API_KEY',
-    custom: true,
-  },
-  {
-    id: 'custom',
-    labelEn: 'Custom',
-    labelZh: '自定义接口',
-    provider: 'custom-vision',
-    api: 'openai-completions',
-    defaultModel: '',
-    baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
-    apiKeyEnv: 'CUSTOM_VISION_API_KEY',
-    custom: true,
-  },
-];
-
-/** One-click endpoint templates inside the Custom OpenAI-Compatible preset. */
-const CUSTOM_ENDPOINT_TEMPLATES = [
-  {
-    id: 'dashscope',
-    labelEn: 'Alibaba DashScope',
-    labelZh: '阿里云百炼',
-    baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
-  },
-  {
-    id: 'zhipu',
-    labelEn: 'Zhipu BigModel',
-    labelZh: '智谱开放平台',
-    baseUrl: 'https://open.bigmodel.cn/api/paas/v4',
-  },
-  {
-    id: 'siliconflow',
-    labelEn: 'SiliconFlow',
-    labelZh: '硅基流动',
-    baseUrl: 'https://api.siliconflow.cn/v1',
-  },
-];
-
-function toBuiltinPreset(entry) {
-  const copy = PROVIDER_COPY[entry.id];
-  return {
-    id: entry.id,
-    labelEn: copy?.labelEn ?? entry.name ?? entry.id,
-    labelZh: copy?.labelZh ?? entry.name ?? entry.id,
-    tagEn: entry.directCn ? 'CN' : undefined,
-    tagZh: entry.directCn ? '直连' : undefined,
-    provider: entry.id,
-    defaultModel: entry.defaultModel,
-    apiKeyEnv: entry.apiKeyEnv,
-    visionCount: entry.visionCount,
-    featuredRank: entry.featuredRank ?? null,
-    directCn: Boolean(entry.directCn),
-    custom: false,
-  };
-}
-
-function normalizeBaseUrl(url) {
-  const trimmed = String(url ?? '').trim();
-  if (!trimmed) return '';
-  try {
-    const parsed = new URL(trimmed);
-    const path = parsed.pathname.replace(/\/+$/, '');
-    return `${parsed.protocol.toLowerCase()}//${parsed.host.toLowerCase()}${path}`;
-  } catch {
-    return trimmed.replace(/\/+$/, '').toLowerCase();
-  }
-}
+import { useUnsavedChanges } from './navigation.js';
+import { MoonScene } from './moon-scene.js';
+import { initialStepFor, openStarterChat, writeSavedWizardStep } from './setup-flow.js';
+import {
+  BOOTSTRAP_BUILTIN_PROVIDERS, SPECIAL_CUSTOM_PRESETS, CUSTOM_ENDPOINT_TEMPLATES,
+  FEATURED_ORDER_ZH, FEATURED_ORDER_EN, normalizeBaseUrl, toBuiltinPreset, validEndpoint,
+} from './setup-models.js';
 
 function detectInitialLang(overview) {
   if (overview?.onboarding?.configExists && overview?.lang) return overview.lang;
@@ -148,31 +17,6 @@ function detectInitialLang(overview) {
 
 function defaultPresetForLang(lang) {
   return lang === 'zh' ? 'zai-coding-cn' : 'openai';
-}
-
-function readSavedWizardStep() {
-  try {
-    const raw = sessionStorage.getItem(WIZARD_STEP_KEY);
-    const num = Number(raw);
-    if (num === 1 || num === 2 || num === 3) return num;
-  } catch { /* ignore */ }
-  return null;
-}
-
-function writeSavedWizardStep(step) {
-  try {
-    if (step == null) sessionStorage.removeItem(WIZARD_STEP_KEY);
-    else sessionStorage.setItem(WIZARD_STEP_KEY, String(step));
-  } catch { /* ignore */ }
-}
-
-function initialStepFor(overview) {
-  const saved = readSavedWizardStep();
-  const ob = overview?.onboarding;
-  if (!ob?.configExists) return 1;
-  if (saved === 2 || saved === 3) return saved;
-  if (!ob?.modelReady) return 2;
-  return 3;
 }
 
 export function clearWizardProgress() {
@@ -209,21 +53,29 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
   const [modelId, setModelId] = useState(initialBootstrap.defaultModel);
   const [builtinBaseUrl, setBuiltinBaseUrl] = useState('');
   const [customBaseUrl, setCustomBaseUrl] = useState('https://dashscope.aliyuncs.com/compatible-mode/v1');
+  const [customApi, setCustomApi] = useState('openai-completions');
   const [customProviderName, setCustomProviderName] = useState('custom-vision');
   const [activeApiKeyEnv, setActiveApiKeyEnv] = useState(initialBootstrap.apiKeyEnv);
   const [apiKey, setApiKey] = useState('');
+  const [revealKey, setRevealKey] = useState(false);
   const [testResult, setTestResult] = useState(null);
   const [modelSnapshotsLoaded, setModelSnapshotsLoaded] = useState(() => !overview?.onboarding?.configExists);
   const [snapshotLoadError, setSnapshotLoadError] = useState('');
+  const [conflict, setConflict] = useState(false);
+  const [launchStage, setLaunchStage] = useState('idle');
+  const [errorField, setErrorField] = useState('');
+  const readSeq = useRef(0);
+  const createdFiles = useRef(false);
 
   // Expandable Advanced section (Base URL / Provider label / Network proxy)
   const desktopProxy = overview?.desktop?.proxy;
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [proxyMode, setProxyMode] = useState(desktopProxy?.mode || 'system');
   const [manualProxyUrl, setManualProxyUrl] = useState(desktopProxy?.manualProxyDisplay || '');
-  const [savingProxy, setSavingProxy] = useState(false);
-
-  const [busy, setBusy] = useState('');
+  const [busy, perform] = useOperation();
+  const savingProxy = busy === 'proxy';
+  const [savedProxy, setSavedProxy] = useState({ mode: proxyMode, url: manualProxyUrl });
+  const dirtyProxy = proxyMode !== savedProxy.mode || (proxyMode === 'manual' && manualProxyUrl.trim() !== savedProxy.url);
   const [error, setError] = useState('');
   // Monotonic draft version + active-request + single-hydration guards prevent stale async
   // hydration or in-flight test/catalog responses from overwriting newer edits or leaking keys (R02/R07).
@@ -234,12 +86,29 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
     draftSeqRef.current += 1;
     setTestResult(null);
     setError('');
+    setErrorField('');
   };
 
   const setStep = next => {
+    setError('');
+    setErrorField('');
+    setRevealKey(false);
+    setLaunchStage('idle');
     setStepState(next);
     writeSavedWizardStep(next);
   };
+
+  useEffect(() => {
+    window.scrollTo?.(0, 0);
+    document.getElementById('wizard-title')?.focus({ preventScroll: true });
+  }, [step]);
+
+  useEffect(() => {
+    if (busy || !(error || testResult?.error || snapshotLoadError)) return;
+    const target = document.getElementById(errorField) || document.querySelector('.wizard-shell [role="alert"]');
+    target?.focus?.({ preventScroll: true });
+    target?.scrollIntoView?.({ block: 'nearest' });
+  }, [busy, error, testResult?.error, snapshotLoadError, errorField]);
 
   const allPresets = useMemo(
     () => [...builtinCatalogProviders, ...SPECIAL_CUSTOM_PRESETS],
@@ -291,7 +160,7 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
 
   const effectiveProvider = preset.custom ? (customProviderName.trim() || preset.provider) : preset.provider;
   const effectiveBaseUrl = preset.custom ? normalizeBaseUrl(customBaseUrl) : normalizeBaseUrl(builtinBaseUrl);
-  const effectiveApi = preset.api ?? '';
+  const effectiveApi = preset.custom ? customApi : '';
   const hasSavedEnvKey = Boolean(savedKeyMap.get(activeApiKeyEnv));
 
   // Blank-key reuse is ONLY permitted when the saved model on disk is already bound to this
@@ -304,9 +173,12 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
     && normalizeBaseUrl(savedModel.baseUrl) === effectiveBaseUrl,
   );
   const currentKeySaved = hasSavedEnvKey && targetMatchesSavedCredential;
-  const step2WaitingForSnapshots = Boolean(overview?.onboarding?.configExists) && !modelSnapshotsLoaded;
-  const step2Locked = savingProxy || busy === 'test' || busy === 'save-model' || step2WaitingForSnapshots;
-  const advancedExpanded = showAdvanced || preset.id === 'custom' || Boolean(testResult && !testResult.ok);
+  const step2WaitingForSnapshots = !modelSnapshotsLoaded && (overview?.onboarding?.configExists || createdFiles.current);
+  const step2Locked = Boolean(busy || step2WaitingForSnapshots);
+  const locked = Boolean(busy || fetchingRemoteModels);
+  const unsaved = Boolean(dirtyProxy || (apiKey.trim() && !(preset.id === 'ollama' && apiKey === 'ollama')) ||
+    (step === 1 && showPersonaEdit && customPersona !== (personaSnap?.text ?? '')));
+  useUnsavedChanges(unsaved);
 
   if (getLang() !== lang) setLang(lang);
 
@@ -322,9 +194,9 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
       setBuiltinBaseUrl('');
       setCustomBaseUrl(String(m.baseUrl));
       setCustomProviderName(String(m.provider || matched.provider));
+      setCustomApi(m.api || matched.api);
       setActiveApiKeyEnv(localOllama ? matched.apiKeyEnv : savedEnv || matched.apiKeyEnv);
       setModelId(m.id && !String(m.id).startsWith('REPLACE_WITH_') ? String(m.id) : matched.defaultModel);
-      if (!localOllama) setShowAdvanced(true);
     } else {
       const matched = builtinList.find(item => item.provider === m.provider);
       if (matched) {
@@ -348,16 +220,6 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
     ));
   };
 
-  const refreshSecretsRevisionOnly = async () => {
-    try {
-      const secrets = await api('/api/secrets');
-      applyFreshSecrets(secrets);
-      return secrets;
-    } catch {
-      return null;
-    }
-  };
-
   const fetchBuiltinVisionProviders = async () => {
     try {
       const data = await api('/api/catalog');
@@ -370,8 +232,10 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
     return builtinCatalogProviders;
   };
 
-  const loadModelSnapshots = async ({ hydrate = false } = {}) => {
+  const loadModelSnapshots = async ({ hydrate = false, replace = false } = {}) => {
+    const request = ++readSeq.current;
     const reqSeq = draftSeqRef.current;
+    setModelSnapshotsLoaded(false);
     setSnapshotLoadError('');
     try {
       const [cfg, secrets, builtinList] = await Promise.all([
@@ -379,8 +243,22 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
         api('/api/secrets'),
         fetchBuiltinVisionProviders(),
       ]);
+      if (request !== readSeq.current) return {};
+      if (!cfg?.raw || !cfg.hash || !secrets?.revision) {
+        throw new Error(t('Repair the configuration in the panel first.', '请先进入面板修复配置文件。'));
+      }
       setConfigSnap(cfg);
       applyFreshSecrets(secrets);
+      setConflict(false);
+      if (replace) {
+        setName(cfg.identityName || cfg.raw.identity?.name || name);
+        setWizardLang(cfg.raw.uiLanguage === 'zh' ? 'zh' : 'en');
+        hydrateDraftFromModel(cfg.raw.model, builtinList);
+        setError('');
+        if (step === 3) setStep(2);
+        hydratedOnceRef.current = true;
+        draftSeqRef.current++;
+      }
       if (hydrate && !hydratedOnceRef.current && draftSeqRef.current === reqSeq && !modelActivityRef.current) {
         hydrateDraftFromModel(cfg?.raw?.model, builtinList);
         hydratedOnceRef.current = true;
@@ -388,14 +266,13 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
       setModelSnapshotsLoaded(true);
       return { cfg, secrets };
     } catch (err) {
-      setSnapshotLoadError(err?.message ?? String(err));
+      if (request === readSeq.current) setSnapshotLoadError(err?.message ?? String(err));
       return { cfg: null, secrets: null };
     }
   };
 
   // Advance the version only together with the visible text, never on a save retry.
-  const loadPersona = async () => {
-    setBusy('persona');
+  const loadPersona = () => perform('persona', async () => {
     setError('');
     try {
       const persona = await api('/api/persona');
@@ -404,25 +281,32 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
       setShowPersonaEdit(true);
     } catch (err) {
       setError(err.message);
-    } finally {
-      setBusy('');
     }
-  };
+  });
 
-  const retryLoadModelSnapshots = () => {
-    void loadModelSnapshots({ hydrate: !hydratedOnceRef.current && draftSeqRef.current === 0 });
-  };
+  const retryLoadModelSnapshots = () => perform('reload', async () => {
+    if (conflict && !confirm(t('Load the latest settings and clear the unsaved model key?', '加载最新配置并清空未保存的模型密钥？'))) return;
+    await loadModelSnapshots({ hydrate: !hydratedOnceRef.current && draftSeqRef.current === 0, replace: conflict });
+  });
 
   useEffect(() => {
     if (overview?.onboarding?.configExists) {
-      if (!hydratedOnceRef.current) void loadModelSnapshots({ hydrate: true });
+      void loadModelSnapshots({ hydrate: true });
     } else {
       void fetchBuiltinVisionProviders();
     }
-  }, [overview?.onboarding?.configExists]);
+    return () => { readSeq.current++; };
+  }, []);
+
+  // Prefer catalog defaults once loaded, without resetting an edited endpoint.
+  useEffect(() => {
+    if (step !== 1 || configSnap || draftSeqRef.current || preset.custom) return;
+    setActiveApiKeyEnv(preset.apiKeyEnv);
+    setModelId(preset.defaultModel);
+  }, [preset.apiKeyEnv, preset.defaultModel, step]);
 
   useEffect(() => {
-    if (preset.custom) {
+    if (step !== 2 || !modelSnapshotsLoaded || preset.custom) {
       setCatalogModels([]);
       return;
     }
@@ -430,10 +314,11 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
     const reqSeq = draftSeqRef.current;
     api(`/api/catalog?provider=${encodeURIComponent(preset.provider)}`)
       .then(data => {
-        if (cancelled || draftSeqRef.current !== reqSeq) return;
+        if (cancelled) return;
         const visionOnly = (data?.models ?? []).filter(item => Array.isArray(item.input) && item.input.includes('image'));
         setCatalogModels(visionOnly);
-        if (visionOnly.length > 0 && !visionOnly.some(item => item.id === modelId)) {
+        const keepExisting = savedModel?.provider === preset.provider && savedModel.id === modelId;
+        if (!keepExisting && draftSeqRef.current === reqSeq && visionOnly.length && !visionOnly.some(item => item.id === modelId)) {
           const preferred = visionOnly.find(item => item.id === preset.defaultModel) ?? visionOnly[0];
           draftSeqRef.current += 1;
           setModelId(preferred.id);
@@ -444,9 +329,19 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
         if (!cancelled && draftSeqRef.current === reqSeq) setCatalogModels([]);
       });
     return () => { cancelled = true; };
-  }, [preset.id]);
+  }, [step, preset.id, modelSnapshotsLoaded]);
+
+  const changeApi = api => {
+    if (customApi === api) return;
+    setCustomApi(api);
+    setRevealKey(false);
+    setApiKey('');
+    setRemoteModelList([]);
+    bumpDraft();
+  };
 
   const handleSelectLanguage = nextLang => {
+    if (locked || nextLang === lang) return;
     setWizardLang(nextLang);
     if (!overview?.onboarding?.configExists) {
       if (nextLang === 'zh' && name === 'Qiuyue') setName('秋月');
@@ -463,9 +358,11 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
   };
 
   const handleSelectPreset = nextId => {
-    if (step2Locked) return;
+    if (fetchingRemoteModels) return;
+    if (step2Locked || nextId === preset.id) return;
     const next = allPresets.find(item => item.id === nextId);
     if (!next) return;
+    setRevealKey(false);
     setPresetId(next.id);
     setModelId(next.defaultModel);
     // Explicitly clear any preserved gateway URL and reset to the chosen preset's standard credential name.
@@ -474,7 +371,8 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
     if (next.custom) {
       setCustomBaseUrl(next.baseUrl);
       setCustomProviderName(next.provider);
-      setShowAdvanced(next.id === 'custom');
+      setCustomApi(next.api);
+      setShowAdvanced(false);
     } else {
       setShowAdvanced(false);
     }
@@ -486,8 +384,10 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
   };
 
   const handleApplyCustomTemplate = tpl => {
-    if (step2Locked) return;
+    if (step2Locked || tpl.baseUrl === customBaseUrl) return;
+    setRevealKey(false);
     setCustomBaseUrl(tpl.baseUrl);
+    setCustomApi('openai-completions');
     setActiveApiKeyEnv('CUSTOM_VISION_API_KEY');
     setApiKey('');
     setRemoteModelList([]);
@@ -495,6 +395,8 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
   };
 
   const handleCustomBaseUrlInput = value => {
+    if (value === customBaseUrl) return;
+    setRevealKey(false);
     setCustomBaseUrl(value);
     setActiveApiKeyEnv(preset.apiKeyEnv);
     setApiKey('');
@@ -503,6 +405,8 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
   };
 
   const handleCustomProviderInput = value => {
+    if (value === customProviderName) return;
+    setRevealKey(false);
     setCustomProviderName(value);
     setActiveApiKeyEnv(preset.apiKeyEnv);
     setApiKey('');
@@ -520,6 +424,29 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
     bumpDraft();
   };
 
+  const validateTarget = ({ requireModel = true } = {}) => {
+    if (preset.custom && !validEndpoint(customBaseUrl.trim())) {
+      setErrorField('wizard-base-url');
+      throw new Error(t('Enter an HTTP or HTTPS endpoint without login details.', '请填写以 http:// 或 https:// 开头、且不含登录信息的接口地址。'));
+    }
+    if (requireModel && !modelId.trim()) {
+      setErrorField('wizard-model-id');
+      throw new Error(t('Select or enter a model ID.', '请选择或填写模型 ID。'));
+    }
+    if (!apiKey.trim() && !currentKeySaved) {
+      setErrorField('wizard-api-key');
+      throw new Error(hasSavedEnvKey && !targetMatchesSavedCredential
+        ? t('The endpoint or provider changed. Please enter the API key for this endpoint.', '服务商或接口已改变，请填写对应的密钥。')
+        : t('Please enter your API key first.', '请先填写 API Key。'));
+    }
+    if (dirtyProxy) {
+      setShowAdvanced(true);
+      setErrorField('wizard-proxy');
+      throw new Error(t('Apply or undo the proxy change first.', '请先应用或撤销代理修改。'));
+    }
+    setErrorField('');
+  };
+
   const handleFetchRemoteModels = async () => {
     if (!preset.custom || step2Locked || fetchingRemoteModels) return;
     const reqSeq = draftSeqRef.current;
@@ -527,16 +454,11 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
     setError('');
     try {
       const base = customBaseUrl.trim();
-      if (!base) throw new Error(t('Please enter the API Base URL first.', '请先填写接口地址（Base URL）。'));
+      validateTarget({ requireModel: false });
       const snaps = (!configSnap || !secretsSnap) ? await loadModelSnapshots() : { cfg: configSnap, secrets: secretsSnap };
       const trimmedKey = apiKey.trim();
-      if (!trimmedKey && !currentKeySaved) {
-        throw new Error(hasSavedEnvKey && !targetMatchesSavedCredential
-          ? t('The endpoint or provider changed. Please enter the API key for this endpoint.', '接口地址或服务商已变更，请填写新接口对应的 API Key。')
-          : t('Please enter your API key first.', '请先填写 API Key。'));
-      }
       const res = await api('/api/providers/models', {
-        method: 'POST',
+        method: 'POST', timeout: 65_000,
         body: {
           provider: {
             id: 'wizard-custom',
@@ -600,13 +522,16 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
         id: trimmedId,
         api: effectiveApi,
         baseUrl: base,
-        input: ['text', 'image'],
+        input: sameCustomEndpoint && Array.isArray(preserved.input) ? [...new Set([...preserved.input, 'text', 'image'])] : ['text', 'image'],
         contextWindow: preserved.contextWindow ?? 128000,
         maxTokens: preserved.maxTokens ?? 8192,
         apiKeyEnv: activeApiKeyEnv,
       };
     }
     const visibleGatewayUrl = builtinBaseUrl.trim();
+    if (!preserved.api && preserved.provider === preset.provider && normalizeBaseUrl(preserved.baseUrl) === effectiveBaseUrl) {
+      return { ...preserved, id: trimmedId, apiKeyEnv: activeApiKeyEnv };
+    }
     delete preserved.api;
     delete preserved.baseUrl;
     delete preserved.input;
@@ -626,23 +551,28 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
     };
   };
 
-  const handleStep1Next = async () => {
-    setBusy('init');
+  const handleStep1Next = () => perform('init', async () => {
     setError('');
     try {
       const trimmedName = name.trim();
-      const freshInit = !overview?.onboarding?.configExists && !configSnap;
+      if (!trimmedName || [...trimmedName].length > 80) {
+        setErrorField('wizard-name');
+        throw new Error(t('Enter a name of 1–80 characters.', '请填写 1 至 80 个字的名字。'));
+      }
+      setErrorField('');
+      const freshInit = !overview?.onboarding?.configExists && !configSnap && !createdFiles.current;
       let personaBase = personaSnap;
       if (freshInit) {
         const initialized = await api('/api/onboarding/init', {
-          method: 'POST',
+          method: 'POST', timeout: 60_000,
           body: {
             lang,
             ...(trimmedName ? { name: trimmedName } : {}),
             installLocalChat: true,
           },
         });
-        if (showPersonaEdit && initialized.createdPersonaHash) {
+        createdFiles.current = true;
+        if (showPersonaEdit && initialized?.createdPersonaHash) {
           personaBase = { hash: initialized.createdPersonaHash };
           setPersonaSnap(personaBase);
         }
@@ -655,15 +585,21 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
         hydratedOnceRef.current = true;
       } else {
         if (!configSnap?.raw || !modelSnapshotsLoaded) {
-          throw new Error(t('Reload the configuration before saving.', '请重新加载配置后再保存。'));
+          setModelSnapshotsLoaded(false);
+          setSnapshotLoadError(t('Load the current settings before saving.', '请先读取当前配置。'));
+          return;
         }
+        const renamed = trimmedName !== (configSnap.raw.identity?.name ?? configSnap.identityName);
         const nextRaw = {
           ...configSnap.raw,
           uiLanguage: lang,
-          identity: { ...(configSnap.raw.identity ?? {}), ...(trimmedName ? { name: trimmedName } : {}) },
+          ...(renamed ? { identity: { ...(configSnap.raw.identity ?? {}), name: trimmedName } } : {}),
         };
-        const saved = await api('/api/config', { method: 'PUT', body: { raw: nextRaw, hash: configSnap.hash } });
-        setConfigSnap({ raw: nextRaw, hash: saved.hash });
+        if ((configSnap.raw.uiLanguage ?? 'en') !== lang || renamed) {
+          const saved = await api('/api/config', { method: 'PUT', timeout: 30_000, body: { raw: nextRaw, hash: configSnap.hash } });
+          if (!saved?.hash) throw new Error(t('Check your saved settings in the panel.', '请在面板中核对已保存的设置。'));
+          setConfigSnap({ ...configSnap, raw: nextRaw, hash: saved.hash, identityName: saved.identityName });
+        }
       }
       if (showPersonaEdit && customPersona.trim() && customPersona !== personaBase?.text) {
         if (!personaBase?.hash) {
@@ -671,44 +607,46 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
         }
         const text = customPersona.trim() + '\n';
         const saved = await api('/api/persona', {
-          method: 'PUT',
+          method: 'PUT', timeout: 30_000,
           body: { text, hash: personaBase.hash },
         });
+        if (!saved?.hash) throw new Error(t('Check the saved persona in the panel.', '请在面板中核对已保存的人设。'));
         setPersonaSnap({ text, hash: saved.hash });
         setCustomPersona(text);
       }
       await refresh?.();
       setStep(2);
     } catch (err) {
+      if (err.status === 409 && !showPersonaEdit) setConflict(true);
+      if (!configSnap) {
+        const latest = await refresh?.();
+        if (!createdFiles.current && latest?.onboarding?.configExists) {
+          setModelSnapshotsLoaded(false);
+          setSnapshotLoadError(t('Files already exist. Load them to continue.', '已有配置文件，读取后可以继续。'));
+        }
+      }
       setError(err?.message ?? String(err));
-    } finally {
-      setBusy('');
     }
-  };
+  });
 
   /**
    * Purely read-only connection & vision test: sends any unsaved key only for this single
    * in-memory test call without overwriting credentials.json or config.json.
    */
-  const handleTestModel = async () => {
+  const handleTestModel = () => perform('test', async () => {
     modelActivityRef.current = true;
     const reqSeq = draftSeqRef.current;
-    setBusy('test');
     setError('');
     setTestResult(null);
     try {
+      validateTarget();
       const snaps = (!configSnap || !secretsSnap) ? await loadModelSnapshots() : { cfg: configSnap, secrets: secretsSnap };
       const snapCfg = snaps.cfg;
       const snapSecrets = snaps.secrets;
       const model = buildSelectedModelConfig(snapCfg?.raw?.model);
       const trimmedKey = apiKey.trim();
-      if (!trimmedKey && !currentKeySaved) {
-        throw new Error(hasSavedEnvKey && !targetMatchesSavedCredential
-          ? t('The endpoint or provider changed. Please enter the API key for this endpoint.', '接口地址或服务商已变更，请填写新接口对应的 API Key。')
-          : t('Please enter your API key first.', '请先填写 API Key。'));
-      }
       const result = await api('/api/test/model', {
-        method: 'POST',
+        method: 'POST', timeout: 65_000,
         body: {
           model,
           requireVision: true,
@@ -718,7 +656,10 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
         },
       });
       if (draftSeqRef.current !== reqSeq) return;
-      if (preset.id === 'ollama' && !result?.visionProbed) {
+      if (!result || result.error || result.ok === false) {
+        throw new Error(result?.error || t('The connection could not be confirmed.', '暂时无法确认连接结果。'));
+      }
+      if (preset.id === 'ollama' && !result.visionProbed) {
         throw new Error(t('The image probe was not confirmed.', '未能确认图片视觉探测结果。'));
       }
       const visionNote = result?.visionProbed
@@ -726,6 +667,7 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
         : '';
       setTestResult({
         ok: true,
+        vision: Boolean(result.visionProbed),
         seq: reqSeq,
         secretRevision: trimmedKey ? null : (snapSecrets?.revision ?? null),
         reply: `${result?.text || t('Connected successfully!', '连接成功！')}${visionNote}`,
@@ -733,6 +675,7 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
     } catch (err) {
       if (draftSeqRef.current !== reqSeq) return;
       const detail = err?.message ?? String(err);
+      if (err.status === 409) setConflict(true);
       const looksLikeNoVision = /image|vision|multimodal|不支持.*图|图片输入|image_url/i.test(detail);
       const error = preset.id === 'ollama' && (apiKey.trim() || currentKeySaved)
         ? t('Make sure Ollama is running with a vision-capable model installed.', '请确认 Ollama 已启动并安装了支持看图的视觉模型。') + ' ' + detail
@@ -740,16 +683,14 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
           ? t('This model appears to be text-only. Choose a vision-capable model.', '该模型似乎仅支持纯文本，请选择支持看图的模型。') + ' ' + detail
           : detail;
       setTestResult({ ok: false, seq: reqSeq, secretRevision: null, error });
-    } finally {
-      setBusy(prev => (prev === 'test' ? '' : prev));
     }
-  };
+  });
 
-  const handleStep2Next = async () => {
+  const handleStep2Next = () => perform('save-model', async () => {
     modelActivityRef.current = true;
-    setBusy('save-model');
     setError('');
     try {
+      validateTarget();
       const currentTest = testResult?.seq === draftSeqRef.current ? testResult : null;
       if (currentTest && !currentTest.ok) {
         throw new Error(t(
@@ -764,11 +705,6 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
 
       const model = buildSelectedModelConfig(snapCfg.raw.model);
       const trimmedKey = apiKey.trim();
-      if (!trimmedKey && !currentKeySaved) {
-        throw new Error(hasSavedEnvKey && !targetMatchesSavedCredential
-          ? t('The endpoint or provider changed. Please enter the API key for this endpoint.', '接口地址或服务商已变更，请填写新接口对应的 API Key。')
-          : t('Please enter your API key first.', '请先填写 API Key。'));
-      }
       if (preset.id === 'ollama' && !currentTest) {
         throw new Error(t(
           'Use Test connection to verify image input before saving this Ollama model.',
@@ -777,7 +713,7 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
       }
 
       const saved = await api('/api/onboarding/model', {
-        method: 'POST',
+        method: 'POST', timeout: 30_000,
         body: {
           model,
           hash: snapCfg.hash,
@@ -785,317 +721,375 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
           ...(trimmedKey ? { apiKey: trimmedKey } : {}),
         },
       });
-      if (saved?.config) setConfigSnap(saved.config);
-      if (saved?.secrets) setSecretsSnap(saved.secrets);
+      if (!saved?.config?.hash || !saved.config.raw || !saved.secrets?.revision) {
+        throw new Error(t('Save not confirmed. Check the saved settings before retrying.', '尚未确认保存结果，请先核对面板中的配置。'));
+      }
+      setConfigSnap(saved.config);
+      setSecretsSnap(saved.secrets);
       setTestResult(prev => (
         prev && prev.ok && prev.seq === draftSeqRef.current
           ? { ...prev, secretRevision: saved?.secrets?.revision ?? prev.secretRevision }
           : prev
       ));
       if (trimmedKey) setApiKey('');
-      await refresh?.();
+      setRevealKey(false);
+      const latest = await refresh?.();
+      if (latest?.onboarding?.modelReady === false) {
+        throw new Error(latest.onboarding.modelProblem || t('The model was saved but is not ready. Check all model roles in the panel.', '已保存，但模型尚未就绪。请在面板中核对各模型和密钥。'));
+      }
       setStep(3);
     } catch (err) {
+      if (err.status === 409) setConflict(true);
       setError(err?.message ?? String(err));
-    } finally {
-      setBusy('');
     }
-  };
+  });
 
-  const handleSaveProxy = async () => {
-    setSavingProxy(true);
+  const handleSaveProxy = () => perform('proxy', async () => {
     setError('');
     try {
       const res = await api('/api/desktop/settings', {
-        method: 'PUT',
+        method: 'PUT', timeout: 25_000,
         body: { proxyMode, manualProxyUrl: manualProxyUrl.trim(), preserveCredentials: true },
       });
+      if (res?.proxy?.mode !== proxyMode) throw new Error(t('Proxy setting not confirmed.', '未能确认代理设置。'));
+      setSavedProxy({ mode: proxyMode, url: res.proxy.manualProxyDisplay || '' });
+      setManualProxyUrl(res.proxy.manualProxyDisplay || '');
       if (res.proxyChanged) bumpDraft();
       toast(res.proxyRestartScheduled
         ? t('Proxy saved. The daemon will restart when idle.', '代理已保存，常驻进程将在空闲后重启。')
         : t('Proxy setting saved.', '代理设置已保存。'), 'ok');
       await refresh?.();
     } catch (err) {
-      failed(err);
-    } finally {
-      setSavingProxy(false);
+      setErrorField('wizard-proxy');
+      setError(err.message);
     }
-  };
+  });
 
-  const handleWakeAndChat = async () => {
-    setBusy('wake');
+  const handleWakeAndChat = () => perform('wake', async () => {
     setError('');
     try {
-      if (!overview?.onboarding?.hasEnabledLocalChat) {
-        await api('/api/onboarding/local-chat', { method: 'POST', body: { hash: overview?.config?.hash } });
-      }
-      if (!overview?.daemon?.running) {
-        await api('/api/service', { method: 'POST', body: { action: 'start' } });
-      }
-      await refresh?.();
+      await openStarterChat({
+        refresh,
+        progress: setLaunchStage,
+        expectedHash: configSnap?.hash,
+        secretRevision: secretsSnap?.revision,
+        onInstalled: async hash => {
+          const next = await api('/api/config');
+          if (next.hash !== hash || JSON.stringify(next.raw?.model) !== JSON.stringify(configSnap.raw.model)) {
+            throw new Error(t('Review the latest model settings in the panel.', '请在面板中核对最新模型配置。'));
+          }
+          setConfigSnap(next);
+        },
+      });
       clearWizardProgress();
-      toast(t('Your digital life is awake!', '已成功唤醒，开始聊天吧！'), 'ok');
       onComplete?.({ openLocalChat: true });
     } catch (err) {
+      if (err.status === 409 && err.changed) setConflict(true);
       setError(err?.message ?? String(err));
-    } finally {
-      setBusy('');
     }
-  };
+  });
 
   const handleSkip = () => {
+    if (locked) return;
+    if (unsaved && !confirm(t('Leave setup and discard unsaved input?', '离开向导并放弃未保存的输入？'))) return;
     clearWizardProgress();
     onSkip?.();
   };
 
-  const stepLabels = [
-    [1, t('Identity & language', '语言与角色')],
-    [2, t('Model & API key', '模型与密钥')],
-    [3, t('Wake & chat', '开始对话')],
+  const steps = [
+    [t('Identity', '语言与角色'), t('Language, name and persona', '选择语言和名字')],
+    [t('Model', '模型与密钥'), t('Provider and connection', '选择模型，检查连接')],
+    [t('Start', '启动与对话'), t('Service and Local Chat', '连接本地对话')],
   ];
-
-  return html`<div class="wizard-shell">
-    <div class="wizard-topbar">
-      <div class="brand">
-        <span class="brand-moon" aria-hidden="true"></span>
-        <span>${t('Qiuyue OS', '秋月 OS')}<small>DIGITAL LIFE OS</small></span>
+  const launchLabels = {
+    check: t('Checking the saved settings…', '正在检查已保存的配置…'),
+    install: t('Enabling Local Chat…', '正在启用本地对话…'),
+    start: t('Starting the service…', '正在启动服务…'),
+    verify: t('Opening Local Chat…', '正在连接本地对话…'),
+  };
+  const currentTest = testResult?.seq === draftSeqRef.current ? testResult : null;
+  const problem = error || currentTest?.error;
+  const fieldError = id => errorField === id && problem ? html`<p class="error small" role="alert" id=${id + '-error'}>${problem}</p>` : null;
+  const feedback = html`
+    ${problem && !errorField ? html`<div class="note error wizard-error" role="alert" tabIndex="-1">
+      <${Icon} name="alert" />
+      <div>
+        ${step === 3 ? html`<strong>${launchStage === 'verify' ? t('Local Chat did not open', '暂时无法打开本地对话') : t('Setup is not complete', '还未完成启动')}</strong>` : null}
+        <p>${problem}</p>
       </div>
-      <div class="row wrap" style="gap:8px">
-        ${overview?.desktop?.portable ? html`<${Badge} kind="info">${t('Portable', '便携模式')}<//>` : null}
-        <button type="button" class="ghost tiny" onClick=${handleSkip}>${t('Skip to workbench →', '跳过向导 →')}</button>
+    </div>` : null}
+    ${conflict ? html`<button type="button" class="ghost" disabled=${locked} onClick=${retryLoadModelSnapshots}>
+      <${Icon} name="refresh" />${t('Review the latest settings', '加载最新设置')}</button>` : null}
+  `;
+  const snapshotNote = step2WaitingForSnapshots ? html`
+    <div class=${`note small ${snapshotLoadError ? 'error' : 'info'}`} role=${snapshotLoadError ? 'alert' : 'status'} tabIndex="-1">
+      ${snapshotLoadError
+        ? html`${t('Unable to load your settings. ', '暂时无法读取现有设置。')}${snapshotLoadError}
+          <button type="button" class="link" onClick=${retryLoadModelSnapshots} disabled=${locked}>${t('Retry', '重试读取')}</button>`
+        : t('Reading your settings…', '正在读取现有设置…')}
+    </div>` : null;
+  const back = html`<button type="button" class="ghost wizard-back" disabled=${locked} onClick=${() => setStep(step - 1)}>
+    <${Icon} name="previous" />${t('Back', '上一步')}</button>`;
+  const stepOne = () => html`
+    <div class="wizard-body">
+      <h1 tabIndex="-1" id="wizard-title">${t('Welcome to Qiuyue OS', '欢迎来到秋月 OS')}</h1>
+      <p class="muted">${t('Choose a language and a name for your digital life.', '选择界面语言，为你的数字生命起个名字。')}</p>
+      ${snapshotNote}
+      <div class="wizard-field">
+        <span id="language-label">${t('Language', '界面语言')}</span>
+        <div class="wizard-language" role="group" aria-labelledby="language-label">
+          ${[['zh', '简体中文'], ['en', 'English']].map(([code, title]) => html`
+            <button key=${code} type="button" aria-pressed=${lang === code} disabled=${locked} onClick=${() => handleSelectLanguage(code)}>
+              ${title}${lang === code ? html`<span aria-hidden="true">✓</span>` : null}
+            </button>`)}
+        </div>
       </div>
+      <div class="wizard-field">
+        <label for="wizard-name">${t('Name', '名字')}</label>
+        <input id="wizard-name" type="text" maxlength="80" autocomplete="off" disabled=${locked}
+          value=${name} aria-invalid=${errorField === 'wizard-name'} aria-describedby=${errorField === 'wizard-name' ? 'wizard-name-error' : undefined}
+          onInput=${event => { setName(event.currentTarget.value); setErrorField(''); setError(''); }}
+          onKeyDown=${event => { if (event.key === 'Enter' && !event.isComposing && !locked && !step2WaitingForSnapshots) handleStep1Next(); }}
+          placeholder=${t('e.g. Qiuyue', '例如：秋月')} />
+        ${fieldError('wizard-name')}
+      </div>
+      <div class="wizard-field persona-option">
+        <button type="button" class="link" disabled=${locked} aria-expanded=${showPersonaEdit} onClick=${() => {
+          if (!showPersonaEdit && !personaSnap && (configSnap || overview?.onboarding?.configExists)) return loadPersona();
+          setShowPersonaEdit(v => !v);
+        }}>
+          <${Icon} name="writing" />
+          ${busy === 'persona' ? t('Reading persona…', '正在读取人设…') : showPersonaEdit
+            ? t('Skip persona editing', '跳过人设编辑') : t('Write a custom persona (optional)', '自定义人设（可选）')}
+        </button>
+        ${showPersonaEdit ? html`
+          <textarea rows="5" aria-label=${t('Persona', '人设')} disabled=${locked} value=${customPersona}
+            onInput=${e => setCustomPersona(e.currentTarget.value)} placeholder=${t('Interests, personality, speaking style…', '性格、兴趣、说话方式……')}></textarea>
+          ${configSnap || overview?.onboarding?.configExists ? html`
+            <button type="button" class="link small" disabled=${locked} onClick=${loadPersona}>
+              ${t('Reload persona and discard draft', '重新加载人设并放弃草稿')}
+            </button>` : null}`
+          : html`<span class="muted small">${overview?.onboarding?.configExists
+            ? t('Your existing persona will be kept.', '保留现有人设。')
+            : t('Start with the default. You can edit it in the panel.', '默认使用初始人设，之后可以在面板修改。')}</span>`}
+      </div>
+      ${feedback}
     </div>
+    <footer class="wizard-foot">
+      <span class="small muted">${overview?.onboarding?.configExists ? t('Editing this installation', '使用现有配置') : t('Saved on this device', '配置保存在本机')}</span>
+      <button type="button" class="primary" disabled=${locked || step2WaitingForSnapshots} onClick=${handleStep1Next}>
+        ${busy === 'init' ? t('Preparing…', '正在准备…') : t('Continue', '下一步')} <${Icon} name="arrow" />
+      </button>
+    </footer>`;
 
-    <div class="wizard-card">
-      <div class="wizard-steps" role="list" aria-label=${t('Setup steps', '初始化步骤')}>
-        ${stepLabels.map(([num, label]) => html`
-          <div key=${num} role="listitem" class=${`wizard-step-pill ${step === num ? 'is-active' : step > num ? 'is-done' : ''}`}>
-            <span class="wizard-step-dot">${step > num ? '✓' : num}</span>
-            <span>${label}</span>
-          </div>
-        `)}
-      </div>
-
-      ${error ? html`<p class="note error small" style="margin:0 0 14px">${error}</p>` : null}
-
-      ${step === 1 ? html`<div class="wizard-body">
-        <h1>${t('Welcome to Qiuyue OS', '欢迎来到秋月 OS')}</h1>
-        <p class="muted">${t('Three quick steps and you’re ready to chat.', '三步完成设置，马上就能聊起来。')}</p>
-
-        <div class="wizard-field">
-          <label>${t('Language / 界面语言', '界面语言 / Language')}</label>
-          <div class="row wrap" style="gap:8px">
-            <button type="button" class=${lang === 'zh' ? 'primary' : 'ghost'} onClick=${() => handleSelectLanguage('zh')}>简体中文</button>
-            <button type="button" class=${lang === 'en' ? 'primary' : 'ghost'} onClick=${() => handleSelectLanguage('en')}>English</button>
-          </div>
-        </div>
-
-        <div class="wizard-field">
-          <label for="wizard-name">${t('Resident name', '起个名字')}</label>
-          <input id="wizard-name" type="text" maxlength="80" value=${name} onInput=${e => setName(e.currentTarget.value)} placeholder=${t('e.g. Qiuyue', '例如：秋月')} />
-          <div class="small muted">${t('You can change the name and persona anytime.', '之后随时可修改名字和人设。')}</div>
-        </div>
-
-        <div class="wizard-field">
-          <button type="button" class="link small" disabled=${Boolean(busy)} onClick=${() => {
-            if (!showPersonaEdit && !personaSnap && (configSnap || overview?.onboarding?.configExists)) return loadPersona();
-            setShowPersonaEdit(v => !v);
-          }}>
-            ${showPersonaEdit
-              ? t('Skip persona editing', '跳过人设编辑')
-              : t('Write a custom persona (optional)', '自定义人设（可选）')}
-          </button>
-          ${showPersonaEdit ? html`
-            <textarea rows="5" disabled=${Boolean(busy)} value=${customPersona} onInput=${e => setCustomPersona(e.currentTarget.value)} placeholder=${t('Personality, interests, and speaking style…', '写下 TA 的性格、兴趣与说话风格……')}></textarea>
-            ${configSnap || overview?.onboarding?.configExists ? html`
-              <button type="button" class="link small" disabled=${Boolean(busy)} onClick=${loadPersona}>
-                ${t('Reload persona and discard draft', '重新加载人设并放弃草稿')}
-              </button>` : null}
-          ` : null}
-        </div>
-
-        <div class="wizard-foot">
-          <span></span>
-          <button type="button" class="primary" disabled=${Boolean(busy)} onClick=${handleStep1Next}>
-            ${busy === 'init' ? t('Preparing…', '正在初始化…') : t('Continue →', '下一步 →')}
-          </button>
-        </div>
+  const customEndpoint = () => html`
+    <div class="wizard-custom">
+      ${preset.id === 'custom' ? html`<div class="wizard-quick-endpoints">
+        <span class="small muted">${t('Quick fill', '快捷填入')}</span>
+        ${CUSTOM_ENDPOINT_TEMPLATES.map(tpl => html`
+          <button key=${tpl.id} type="button" class="ghost tiny" disabled=${step2Locked} onClick=${() => handleApplyCustomTemplate(tpl)}>
+            ${t(tpl.labelEn, tpl.labelZh)}
+          </button>`)}
       </div>` : null}
-
-      ${step === 2 ? html`<div class="wizard-body">
-        <h1>${t('Choose a vision model', '选择视觉模型')}</h1>
-        <p class="muted">${t('Pick a vision-capable model so they can see photos and stickers.', '需要支持看图的模型，TA 才能看懂照片和表情包。')}</p>
-
-        ${step2WaitingForSnapshots ? html`
-          <p class=${`note small ${snapshotLoadError ? 'error' : 'info'}`} style="margin:0 0 12px">
-            ${snapshotLoadError
-              ? html`${t('Failed to load existing model settings:', '加载当前模型配置失败：')} ${snapshotLoadError} <button type="button" class="link small" onClick=${retryLoadModelSnapshots}>${t('Retry', '重试')}</button>`
-              : t('Loading current model settings…', '正在加载模型配置…')}
-          </p>
-        ` : null}
-
-        <div class=${`preset-grid compact-presets ${featuredGridPresets.length <= 8 ? 'cols-4' : ''}`}>
-          ${featuredGridPresets.map(item => html`
-            <button key=${item.id} type="button" disabled=${step2Locked} class=${`preset-tile ${presetId === item.id ? 'is-selected' : ''}`} onClick=${() => handleSelectPreset(item.id)}>
-              <div class="preset-tile-head">
-                <strong>${t(item.labelEn, item.labelZh)}</strong>
-                ${item.tagEn ? html`<span class="preset-tag">${t(item.tagEn, item.tagZh)}</span>` : null}
-              </div>
-            </button>
-          `)}
-        </div>
-
-        ${extraBuiltinPresets.length > 0 ? html`
-          <div class=${`wizard-more-row ${selectedExtraBuiltin ? 'is-selected' : ''}`}>
-            <label for="wizard-more-provider">${t('More providers', '其他供应商')}</label>
-            <select id="wizard-more-provider" disabled=${step2Locked} value=${selectedExtraBuiltin ? selectedExtraBuiltin.id : ''} onChange=${e => { if (e.currentTarget.value) handleSelectPreset(e.currentTarget.value); }}>
-              <option value="">${t('Choose another provider…', '选择更多供应商…')}</option>
-              ${extraBuiltinPresets.map(item => html`
-                <option key=${item.id} value=${item.id} selected=${selectedExtraBuiltin?.id === item.id}>
-                  ${t(item.labelEn, item.labelZh)}${item.directCn ? t(' · Direct CN', ' · 直连') : ''}
-                </option>
-              `)}
+      <div class="wizard-field">
+        <label for="wizard-base-url">${t('API base URL', '接口地址（Base URL）')}</label>
+        <input id="wizard-base-url" type="url" disabled=${step2Locked} value=${customBaseUrl} aria-invalid=${errorField === 'wizard-base-url'}
+          onInput=${e => handleCustomBaseUrlInput(e.currentTarget.value)} placeholder="https://api.example.com/v1" />
+        ${fieldError('wizard-base-url')}
+      </div>
+      <details class="endpoint-options" open=${customApi !== preset.api}>
+        <summary>${t('Provider label and API format', '服务商标识与接口格式')} · ${customProviderName || preset.provider}</summary>
+        <div class="wizard-pair">
+          <div class="wizard-field">
+            <label for="wizard-provider-name">${t('Provider label', '服务商标识')}</label>
+            <input id="wizard-provider-name" disabled=${step2Locked} value=${customProviderName}
+              onInput=${e => handleCustomProviderInput(e.currentTarget.value)} placeholder=${preset.provider} />
+          </div>
+          <div class="wizard-field">
+            <label for="wizard-api">${t('API format', '接口格式')}</label>
+            <select id="wizard-api" value=${customApi} disabled=${step2Locked || preset.id === 'ollama'} onChange=${e => changeApi(e.currentTarget.value)}>
+              ${[...new Set(['openai-completions', 'openai-responses', 'anthropic-messages', 'google-generative-ai', 'google-interactions', customApi])].map(api =>
+                html`<option key=${api} value=${api}>${api}</option>`)}
             </select>
           </div>
-        ` : null}
-
-        <div class="grid2" style="gap:12px;margin-top:16px">
-          <div class="wizard-field">
-            <label for="wizard-api-key">
-              ${t('API Key', 'API Key')} <span class="mono small muted">${activeApiKeyEnv}</span>
-              ${currentKeySaved ? html` <${Badge} kind="ok">${t('Saved', '已保存')}<//>` : null}
-            </label>
-            <input id="wizard-api-key" type="password" autocomplete="off" spellcheck="false" disabled=${step2Locked} value=${apiKey} onInput=${e => handleApiKeyInput(e.currentTarget.value)} placeholder=${currentKeySaved ? t('Leave blank to keep existing key', '留空保持已保存的密钥') : t('Paste API key', '粘贴 API Key')} />
-            <div class="small muted">
-              ${hasSavedEnvKey && !targetMatchesSavedCredential
-                ? t('Provider changed — enter the API key for this endpoint.', '服务商已变更，请填写新接口的 API Key。')
-                : (!preset.custom && builtinBaseUrl)
-                  ? t(`Gateway: ${builtinBaseUrl}`, `当前网关：${builtinBaseUrl}`)
-                  : t('Stored locally on this device.', '仅保存在本机。')}
-            </div>
-          </div>
-
-          <div class="wizard-field">
-            <div class="row between wrap" style="gap:8px">
-              <label for="wizard-model-id">${t('Model', '模型')}</label>
-              ${preset.custom ? html`
-                <button type="button" class="link small" disabled=${step2Locked || fetchingRemoteModels} onClick=${handleFetchRemoteModels}>
-                  ${fetchingRemoteModels ? t('Fetching…', '拉取中…') : t('Fetch models', '拉取模型列表')}
-                </button>
-              ` : null}
-            </div>
-            ${!preset.custom && catalogModels.length > 0 ? html`
-              <select key=${preset.id} id="wizard-model-id" disabled=${step2Locked} value=${modelId} onChange=${e => handleModelIdChange(e.currentTarget.value)}>
-                ${catalogModels.map(item => html`<option key=${item.id} value=${item.id} selected=${item.id === modelId}>${item.id}</option>`)}
-              </select>
-            ` : html`
-              <input id="wizard-model-id" type="text" list=${remoteModelList.length > 0 ? 'wizard-remote-models' : undefined} disabled=${step2Locked} value=${modelId} onInput=${e => handleModelIdChange(e.currentTarget.value)} placeholder=${t('Select or enter model ID', '选择或输入模型 ID')} />
-              ${remoteModelList.length > 0 ? html`
-                <datalist id="wizard-remote-models">
-                  ${remoteModelList.map(id => html`<option key=${id} value=${id} />`)}
-                </datalist>
-              ` : null}
-            `}
-          </div>
         </div>
+      </details>
+    </div>`;
 
-        <details class="wizard-advanced" open=${advancedExpanded} onToggle=${e => setShowAdvanced(e.currentTarget.open)}>
-          <summary class="small muted">
-            ${preset.custom
-              ? t('Endpoint & network proxy', '接口地址与网络代理')
-              : t('Network proxy settings', '网络代理设置')}
-            ${testResult && !testResult.ok ? html` <${Badge} kind="warn">${t('Check connection', '检查连接')}<//>` : null}
-          </summary>
-
-          <div class="wizard-advanced-body">
-            ${preset.id === 'custom' ? html`
-              <div class="wizard-quick-endpoints" style="margin-top:0;margin-bottom:10px">
-                <span class="small muted">${t('Quick-fill:', '快捷填入：')}</span>
-                <div class="row wrap" style="gap:6px">
-                  ${CUSTOM_ENDPOINT_TEMPLATES.map(tpl => html`
-                    <button key=${tpl.id} type="button" class="ghost tiny" disabled=${step2Locked} onClick=${() => handleApplyCustomTemplate(tpl)}>
-                      ${t(tpl.labelEn, tpl.labelZh)}
-                    </button>
-                  `)}
-                </div>
-              </div>
-            ` : null}
-
-            ${preset.custom ? html`
-              <div class="grid2" style="gap:12px">
-                <div class="wizard-field" style="margin-bottom:8px">
-                  <label for="wizard-base-url">${t('API Base URL', '接口地址（Base URL）')}</label>
-                  <input id="wizard-base-url" type="url" disabled=${step2Locked} value=${customBaseUrl} onInput=${e => handleCustomBaseUrlInput(e.currentTarget.value)} placeholder="https://api.example.com/v1" />
-                </div>
-                <div class="wizard-field" style="margin-bottom:8px">
-                  <label for="wizard-provider-name">${t('Provider label', '服务商标识')}</label>
-                  <input id="wizard-provider-name" type="text" disabled=${step2Locked} value=${customProviderName} onInput=${e => handleCustomProviderInput(e.currentTarget.value)} placeholder=${preset.provider} />
-                </div>
-              </div>
-            ` : null}
-
-            <div class="row wrap" style="gap:8px;align-items:center">
-              <span class="small muted">${t('Proxy:', '代理：')}</span>
-              <select value=${proxyMode} onChange=${e => setProxyMode(e.currentTarget.value)} aria-label=${t('Proxy mode', '代理模式')}>
-                <option value="system">${t('Follow system proxy', '跟随系统代理')}</option>
-                <option value="manual">${t('Manual proxy URL', '手动填写代理地址')}</option>
-                <option value="direct">${t('Direct (no proxy)', '直连（不使用代理）')}</option>
-              </select>
-              ${proxyMode === 'manual' ? html`
-                <input type="text" style="flex:1;min-width:180px" value=${manualProxyUrl} onInput=${e => setManualProxyUrl(e.currentTarget.value)} placeholder="http://127.0.0.1:7890" />
-              ` : null}
-              <button type="button" class="ghost tiny" disabled=${step2Locked} onClick=${handleSaveProxy}>
-                ${savingProxy ? t('Applying…', '应用中…') : t('Apply', '应用')}
-              </button>
-            </div>
-          </div>
-        </details>
-
-        ${testResult ? html`
-          <p class=${`note small ${testResult.ok ? 'ok' : 'error'}`} style="margin:12px 0 0">
-            ${testResult.ok ? `✓ ${testResult.reply}` : testResult.error}
-          </p>
-        ` : null}
-
-        <div class="wizard-foot">
-          <button type="button" class="ghost" disabled=${Boolean(busy) || savingProxy} onClick=${() => { setError(''); setStep(1); }}>← ${t('Back', '上一步')}</button>
-          <div class="row wrap" style="gap:8px">
-            <button type="button" class="ghost" disabled=${step2Locked} onClick=${handleTestModel}>
-              ${busy === 'test' ? t('Testing…', '测试中…') : t('Test connection', '测试连接')}
-            </button>
-            <button type="button" class="primary" disabled=${step2Locked} onClick=${handleStep2Next}>
-              ${busy === 'save-model' ? t('Saving…', '保存中…') : t('Save & continue →', '保存并继续 →')}
-            </button>
-          </div>
-        </div>
-      </div>` : null}
-
-      ${step === 3 ? html`<div class="wizard-body">
-        <h1>${t('Everything is ready', '一切就绪')}</h1>
-        <p class="muted">${t('Ready to chat right away. You can connect Discord, Telegram, QQ, and more anytime.', '现在就可以开始聊天，之后随时可以接入 Discord、Telegram、QQ 等平台。')}</p>
-
-        <div class="wizard-summary">
-          <div><span class="muted small">${t('Resident', '数字生命')}</span><strong>${overview?.identityName || name}</strong></div>
-          <div>
-            <span class="muted small">${t('Vision model', '视觉模型')}</span>
-            <strong class="mono">${modelId}</strong>
-            ${preset.custom
-              ? (testResult?.ok && testResult.seq === draftSeqRef.current && (testResult.secretRevision == null || testResult.secretRevision === secretsSnap?.revision)
-                ? html` <${Badge} kind="ok">${t('Vision verified', '视觉已验证')}<//>`
-                : html` <${Badge} kind="warn">${t('Unverified endpoint', '尚未实测')}<//>`)
-              : null}
-          </div>
-          <div><span class="muted small">${t('Starter chat', '初始对话')}</span><strong>${t('Local Chat', '本地对话')}</strong></div>
-        </div>
-
-        <div class="wizard-foot">
-          <button type="button" class="ghost" disabled=${Boolean(busy)} onClick=${() => { setError(''); void refreshSecretsRevisionOnly(); setStep(2); }}>← ${t('Back', '上一步')}</button>
-          <button type="button" class="primary" disabled=${Boolean(busy)} onClick=${handleWakeAndChat}>
-            <${Icon} name="chat" />
-            ${busy === 'wake' ? t('Waking up…', '正在唤醒…') : t('Wake up & start chatting', '唤醒并开始聊天')}
+  const proxyFields = () => html`
+    <details class="wizard-advanced" open=${showAdvanced} onToggle=${e => setShowAdvanced(e.currentTarget.open)}>
+      <summary>${t('Network proxy', '网络代理')} <span>${dirtyProxy ? t('Not applied', '未应用')
+        : proxyMode === 'system' ? t('Follow system', '跟随系统') : proxyMode === 'manual' ? t('Manual', '手动') : t('Direct', '直连')}</span></summary>
+      <div class="wizard-advanced-body">
+        <div class="row wrap">
+          <select id="wizard-proxy" value=${proxyMode} disabled=${step2Locked} onChange=${e => { setProxyMode(e.currentTarget.value); setError(''); setErrorField(''); }} aria-label=${t('Proxy mode', '代理模式')}>
+            <option value="system">${t('System proxy', '跟随系统代理')}</option>
+            <option value="manual">${t('Manual proxy URL', '手动指定代理')}</option>
+            <option value="direct">${t('Direct', '直连')}</option>
+          </select>
+          ${proxyMode === 'manual' ? html`
+            <input type="text" autocomplete="off" aria-label=${t('Manual proxy URL', '代理地址')} disabled=${step2Locked} value=${manualProxyUrl}
+              onInput=${e => setManualProxyUrl(e.currentTarget.value)} placeholder="http://127.0.0.1:7890" />` : null}
+          ${dirtyProxy ? html`<button type="button" class="ghost tiny" disabled=${step2Locked}
+            onClick=${() => { setProxyMode(savedProxy.mode); setManualProxyUrl(savedProxy.url); setError(''); setErrorField(''); }}>${t('Undo', '撤销')}</button>` : null}
+          <button type="button" class="tiny" disabled=${step2Locked || !dirtyProxy} onClick=${handleSaveProxy}>
+            ${savingProxy ? t('Applying…', '应用中…') : t('Apply', '应用')}
           </button>
         </div>
-      </div>` : null}
+        ${fieldError('wizard-proxy')}
+      </div>
+    </details>`;
+
+  const stepTwo = () => html`
+    <div class="wizard-body">
+      <h1 tabIndex="-1" id="wizard-title">${t('Choose a vision model', '选择视觉模型')}</h1>
+      <p class="muted">${t('Choose a provider and model that can read photos and stickers.', '选择支持看图的模型，让 TA 看懂照片和表情包。')}</p>
+      ${snapshotNote}
+      <div class="wizard-field">
+        <span id="provider-label">${t('Model provider', '模型服务商')}</span>
+        <div class=${`preset-grid ${featuredGridPresets.length <= 8 ? 'cols-4' : ''}`} role="group" aria-labelledby="provider-label">
+          ${featuredGridPresets.map(item => html`
+            <button key=${item.id} type="button" disabled=${step2Locked || fetchingRemoteModels}
+              class=${`preset-tile ${presetId === item.id ? 'is-selected' : ''}`} aria-pressed=${presetId === item.id}
+              title=${item.tagEn ? t(item.tagEn, item.tagZh) : undefined} onClick=${() => handleSelectPreset(item.id)}>
+              <strong>${t(item.labelEn, item.labelZh)}</strong>
+              ${item.id === 'ollama' ? html`<small>${t('Local', '本地')}</small>` : null}
+            </button>`)}
+        </div>
+        ${extraBuiltinPresets.length ? html`
+          <div class=${`wizard-more-row ${selectedExtraBuiltin ? 'is-selected' : ''}`}>
+            <select id="wizard-more-provider" aria-label=${t('More providers', '其他服务商')} disabled=${step2Locked || fetchingRemoteModels}
+              value=${selectedExtraBuiltin?.id || ''} onChange=${e => { if (e.currentTarget.value) handleSelectPreset(e.currentTarget.value); }}>
+              <option value="">${t('More providers…', '其他服务商…')}</option>
+              ${extraBuiltinPresets.map(item => html`<option key=${item.id} value=${item.id} selected=${selectedExtraBuiltin?.id === item.id}>
+                ${t(item.labelEn, item.labelZh)}${item.directCn ? t(' · Direct CN', ' · 直连') : ''}
+              </option>`)}
+            </select>
+          </div>` : null}
+      </div>
+      ${preset.custom ? customEndpoint() : null}
+      <div class="wizard-pair">
+        <div class="wizard-field">
+          <label for="wizard-api-key">API Key
+            ${currentKeySaved ? html`<${Badge} kind="ok">${t('Saved', '已保存')}<//>` : null}
+          </label>
+          <div class="key-entry">
+            <input id="wizard-api-key" type=${revealKey ? 'text' : 'password'} autocomplete="off" spellcheck="false"
+              disabled=${step2Locked} value=${apiKey} onInput=${e => handleApiKeyInput(e.currentTarget.value)}
+              aria-invalid=${errorField === 'wizard-api-key'} aria-describedby="wizard-key-hint"
+              placeholder=${currentKeySaved ? t('Leave blank to keep existing key', '留空沿用已保存的密钥') : t('Paste API key', '粘贴 API Key')} />
+            <button type="button" class="ghost tiny" disabled=${!apiKey || step2Locked} aria-pressed=${revealKey}
+              onClick=${() => setRevealKey(v => !v)}>${revealKey ? t('Hide', '隐藏') : t('Show', '显示')}</button>
+          </div>
+          <span class="muted small" id="wizard-key-hint">
+            ${hasSavedEnvKey && !targetMatchesSavedCredential ? t('Endpoint changed. Enter the new key.', '接口已改变，请填写对应密钥。')
+              : preset.id === 'ollama' ? t('For local Ollama, keep the default.', '本机 Ollama 可保留默认值。') : null}
+            <code>${activeApiKeyEnv}</code>
+          </span>
+          ${fieldError('wizard-api-key')}
+        </div>
+        <div class="wizard-field">
+          <div class="row between">
+            <label for="wizard-model-id">${t('Model', '模型')}</label>
+            ${preset.custom ? html`
+              <button type="button" class="link small" disabled=${step2Locked || fetchingRemoteModels} onClick=${handleFetchRemoteModels}>
+                ${fetchingRemoteModels ? t('Fetching…', '获取中…') : t('Fetch models', '获取模型列表')}
+              </button>` : null}
+          </div>
+          ${!preset.custom && catalogModels.length ? html`
+            <select key=${preset.id} id="wizard-model-id" disabled=${step2Locked} value=${modelId} onChange=${e => handleModelIdChange(e.currentTarget.value)}>
+              ${!catalogModels.some(item => item.id === modelId) ? html`<option value=${modelId}>${modelId} · ${t('Not listed', '目录外')}</option>` : null}
+              ${catalogModels.map(item => html`<option key=${item.id} value=${item.id} selected=${item.id === modelId}>${item.id}</option>`)}
+            </select>` : html`
+            <input id="wizard-model-id" type="text" list=${remoteModelList.length ? 'wizard-remote-models' : undefined} disabled=${step2Locked}
+              aria-invalid=${errorField === 'wizard-model-id'} value=${modelId} onInput=${e => handleModelIdChange(e.currentTarget.value)} placeholder=${t('Enter model ID', '输入模型 ID')} />
+            ${remoteModelList.length ? html`<datalist id="wizard-remote-models">${remoteModelList.map(id => html`<option key=${id} value=${id} />`)}</datalist>` : null}
+          `}
+          ${fieldError('wizard-model-id')}
+          ${!preset.custom && builtinBaseUrl ? html`<span class="small muted">${t('Gateway', '网关')} · ${builtinBaseUrl}</span>` : null}
+        </div>
+      </div>
+      ${proxyFields()}
+      ${currentTest?.ok ? html`<p role="status" class="note ok">✓ ${currentTest.reply}</p>` : null}
+      ${feedback}
+    </div>
+    <footer class="wizard-foot">
+      ${back}
+      <div class="row wrap">
+        <button type="button" disabled=${step2Locked || fetchingRemoteModels} onClick=${handleTestModel}>
+          ${busy === 'test' ? t('Testing…', '测试中…') : t('Test connection', '测试连接')}
+        </button>
+        <button type="button" class="primary" disabled=${step2Locked || fetchingRemoteModels} onClick=${handleStep2Next}>
+          ${busy === 'save-model' ? t('Saving…', '保存中…') : t('Save & continue', '保存并继续')} <${Icon} name="arrow" />
+        </button>
+      </div>
+    </footer>`;
+
+  const stepThree = () => {
+    const model = configSnap?.raw?.model;
+    const verified = currentTest?.ok && currentTest.vision && currentTest.secretRevision === secretsSnap?.revision;
+    const running = overview.daemon?.running && overview.status?.ready;
+    return html`
+      <div class="wizard-body">
+        <h1 tabIndex="-1" id="wizard-title">${t('Start your digital life', '启动数字生命')}</h1>
+        <p class="muted">${t('Check the settings, then start the service and open Local Chat.', '核对已保存的设置，启动服务后会打开本地对话。')}</p>
+        ${snapshotNote}
+        <dl class="wizard-summary">
+          <div><dt><${Icon} name="persona" />${t('Name', '名字')}</dt><dd>${overview.identityName || name}</dd></div>
+          <div><dt><${Icon} name="models" />${t('Vision model', '视觉模型')}</dt>
+            <dd>${model?.id || '—'}
+              ${verified ? html`<${Badge} kind="ok">${t('Vision verified', '视觉已验证')}<//>`
+                : model && !currentTest?.ok ? html`<${Badge}>${t('Not tested', '未实测')}<//>` : null}
+            </dd>
+          </div>
+          <div><dt><${Icon} name="chat" />${t('Local Chat', '本地对话')}</dt>
+            <dd>${overview.onboarding?.hasEnabledLocalChat ? t('Enabled', '已启用') : t('Enable during startup', '启动时启用')}</dd></div>
+          <div><dt><${Icon} name="pulse" />${t('Service', '本地服务')}</dt>
+            <dd>${running ? t('Running', '运行中') : overview.daemon?.running ? t('Starting', '正在启动') : t('Not started', '尚未启动')}</dd></div>
+        </dl>
+        ${busy === 'wake' ? html`<p class="launch-progress" role="status">${launchLabels[launchStage]}</p>` : null}
+        ${feedback}
+        ${error ? html`<button type="button" class="link small" disabled=${locked} onClick=${handleSkip}>
+          ${t('Check settings and logs in the panel', '进入面板检查设置与运行日志')}</button>` : null}
+      </div>
+      <footer class="wizard-foot">
+        ${back}
+        <button type="button" class="primary" disabled=${locked || step2WaitingForSnapshots} onClick=${handleWakeAndChat}>
+          <${Icon} name=${error ? 'refresh' : 'chat'} />
+          ${busy === 'wake' ? t('Checking…', '正在连接…') : error ? t('Retry', '重试启动')
+            : running ? t('Open Local Chat', '打开本地对话') : t('Wake up & start chatting', '启动并打开本地对话')}
+        </button>
+      </footer>`;
+  };
+
+  return html`<div class="wizard-shell">
+    <div class="wizard-card">
+      <aside class="wizard-sidebar">
+        <div class="brand">
+          <span class="brand-moon" aria-hidden="true"></span>
+          <span>${t('Qiuyue OS', '秋月 OS')}<small>DIGITAL LIFE OS</small></span>
+        </div>
+        <ol class="wizard-steps" aria-label=${t('Setup steps', '设置步骤')}>
+          ${steps.map(([label, hint], i) => html`
+            <li key=${i} aria-current=${step === i + 1 ? 'step' : undefined}
+              class=${step === i + 1 ? 'is-active' : step > i + 1 ? 'is-done' : ''}>
+              <span class="wizard-step-dot">${step > i + 1 ? '✓' : i + 1}</span>
+              <div><strong>${label}</strong><small>${hint}</small></div>
+            </li>`)}
+        </ol>
+        <${MoonScene} />
+      </aside>
+      <main class="wizard-content" aria-labelledby="wizard-title" aria-busy=${Boolean(busy)}>
+        <header class="wizard-topbar">
+          <span>${t(`Step ${step} of 3`, `第 ${step} 步，共 3 步`)}
+            ${overview?.desktop?.portable ? html`<${Badge} kind="info">${t('Portable', '便携模式')}<//>` : null}
+          </span>
+          <button type="button" class="ghost" disabled=${locked} onClick=${handleSkip}>
+            ${step === 3 ? t('Open panel', '进入控制面板') : t('Set up later', '稍后设置')} <${Icon} name="next" />
+          </button>
+        </header>
+        ${step === 1 ? stepOne() : step === 2 ? stepTwo() : stepThree()}
+      </main>
     </div>
   </div>`;
 }
