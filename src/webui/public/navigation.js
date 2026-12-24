@@ -3,15 +3,16 @@ import { confirmAction, t, useState } from './lib.js';
 
 /** The first section is also the fallback for old or mistyped deep links. */
 export function useSection(page, requested, choices) {
-  const section = choices.includes(requested) ? requested : choices[0];
-  const [current, select] = useState(section);
-  useLayoutEffect(() => select(section), [requested, section]);
+  // A routed view has a single source of truth. When Back overtakes a
+  // queued hashchange, the route may never leave its previous value.
+  const [local, select] = useState(choices[0]);
+  const current = requested ?? local;
   const change = next => {
     if (!choices.includes(next)) return;
-    select(next);
+    if (requested == null) select(next);
     if (globalThis.location) location.hash = '#/' + page + (next === choices[0] ? '' : '/' + next);
   };
-  return [current, change];
+  return [choices.includes(current) ? current : choices[0], change];
 }
 
 // Count active editors, including hidden tabs. Draft text and secrets never go to browser storage.

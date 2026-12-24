@@ -71,7 +71,7 @@ function parseRoute() {
   const parts = location.hash.replace(/^#\/?/, '').split('/').filter(Boolean);
   const head = parts[0] || 'overview';
   // Backwards-compatible aliases for old bookmarks pointing at #/prompt or #/plugins.
-  if (head === 'prompt') return { id: 'persona', subtab: 'prompt' };
+  if (head === 'prompt') return { id: 'persona', subtab: 'prompt', detail: '' };
   if (head === 'plugins') {
     const rest = parts.slice(1).join('/');
     try { history.replaceState(null, '', rest ? `#/apps/${rest}` : '#/apps'); } catch { /* ignore */ }

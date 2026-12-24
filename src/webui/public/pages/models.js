@@ -457,7 +457,7 @@ function DrawingAppEndpoint({ form, profiles }) {
 
 const VALID_MODEL_TABS = ['main', 'review', 'compaction', 'embedding', 'drawing', 'providers', 'credentials'];
 
-export function ModelsPage({ subtab = '', refresh, overview }) {
+export function ModelsPage({ subtab, refresh, overview }) {
   const [tab, setTab] = useSection('models', subtab, VALID_MODEL_TABS);
   const profiles = useAsync(signal => api('/api/providers', { signal }), [], { retainOnError: true });
   const secrets = useAsync(signal => api('/api/secrets', { signal }), [], { retainOnError: true });

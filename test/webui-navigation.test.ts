@@ -72,6 +72,14 @@ test('the shell recovers from a failed boot, respects section links and ignores 
   assert.equal(selected(), 'Core persona', root.textContent!);
   await flush(() => root.querySelectorAll<HTMLButtonElement>('.tabs > button')[1]!.click());
   assert.equal(location.hash, '#/persona/prompt');
+  // A fast Back goes to the same route the parent last rendered. Both
+  // queued hashchange events can already see the restored location.
+  location.hash = '#/persona/missing';
+  await flush(() => window.dispatchEvent(new window.Event('hashchange')));
+  assert.equal(selected(), 'Core persona', 'a pending tab click cannot outrun browser history');
+  location.hash = '#/persona/prompt';
+  await flush(() => window.dispatchEvent(new window.Event('hashchange')));
+  assert.equal(selected(), 'System prompt');
   location.hash = '#/persona';
   await flush(() => window.dispatchEvent(new window.Event('hashchange')));
   assert.equal(selected(), 'Core persona');
