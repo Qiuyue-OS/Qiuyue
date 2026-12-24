@@ -719,13 +719,20 @@ test('RSS uses the persistent quota for 429 cooldown and daily exhaustion, inclu
 });
 
 test('RSS request gap is shared across concurrent calls and a cancelled wait makes no request', async t => {
+  const gapMs = 300;
   const starts: number[] = [];
   const h = await harness(t, async url => {
     starts.push(Date.now());
     return response(url, article('hi'));
-  });
+  }, { requestGapMs: gapMs });
   await Promise.all([h.run('browse'), h.run('browse')]);
-  assert.ok(starts[1]! - starts[0]! >= 190);
+  const quota = h.store.setting<{ timestamps: number[] }>('app:rss_main:__quota:requests');
+  assert.equal(starts.length, 2);
+  assert.equal(quota?.timestamps.length, 2);
+  // Quota timestamps prove the full gap between shared consume() calls without depending on
+  // scheduling jitter between the first consume() and its fetch callback on busy CI runners.
+  assert.ok(quota.timestamps[1]! - quota.timestamps[0]! >= gapMs);
+  assert.ok(starts[1]! >= quota.timestamps[1]!);
   const controller = new AbortController();
   const waiting = h.run('browse', {}, controller.signal);
   controller.abort(new Error('Interrupted'));
