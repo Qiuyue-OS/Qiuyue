@@ -290,7 +290,7 @@ test('CLI init wires flags, installs real local-chat package, and validate warni
     await assert.rejects(() => captureCli(['status', '--lang', 'zh', '--config', configPath]), /only available for init/);
     await assert.rejects(() => captureCli(['init', '--lang', 'fr', '--config', configPath]), /Unsupported --lang/);
 
-    const noChatOut = JSON.parse(await captureCli(['init', '--lang', 'en', '--no-local-chat', '--config', configPath]));
+    const noChatOut = JSON.parse(await captureCli(['init', '--lang', 'en', '--no-local-chat', '--json', '--config', configPath]));
     assert.equal(noChatOut.localChat.enabled, false);
 
     // Check validate warning includes local-chat.
@@ -302,13 +302,16 @@ test('CLI init wires flags, installs real local-chat package, and validate warni
     const validated = JSON.parse(captured.join('\n'));
     assert.ok(validated.warnings.some((w: string) => w.includes('local-chat')));
 
-    // Real end-to-end local-chat bundle install via CLI init.
-    const realOut = JSON.parse(await captureCli(['init', '--config', realConfigPath]));
-    assert.equal(realOut.localChat.installed, true);
-    assert.equal(realOut.localChat.enabled, true);
+    // Default init prints a scannable human summary; --json emits structured JSON.
+    const humanSummary = await captureCli(['init', '--config', realConfigPath]);
+    assert.match(humanSummary, /Qiuyue OS initialized/);
     assert.equal(existsSync(join(realDir, 'apps/local-chat/index.mjs')), true);
     assert.equal(existsSync(join(realDir, 'apps/local-chat/app.json')), true);
     assert.equal(loadConfig(realConfigPath).apps.local_main?.enabled, true);
+
+    const realOut = JSON.parse(await captureCli(['init', '--json', '--config', realConfigPath]));
+    assert.equal(realOut.localChat.installed, true);
+    assert.equal(realOut.localChat.enabled, true);
   } finally {
     console.log = prevLog;
     process.exitCode = prevExitCode;

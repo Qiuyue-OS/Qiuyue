@@ -932,7 +932,7 @@ test('CLI exports JSON and Markdown against a local model endpoint, with a summa
     writeFileSync(configPath, JSON.stringify({ uiLanguage, personaFile: 'persona.md', model }));
     const help = await cli('--help');
     assert.match(help, /models eval.*--runs <1\.\.5>.*--format json\|markdown.*--out/);
-    assert.match(help, uiLanguage === 'zh' ? /群聊行为评测/ : /social benchmark/);
+    assert.match(help, uiLanguage === 'zh' ? /行为评测/ : /behavioral benchmark/);
     assert.equal(await cli('models', 'eval', '--runs', '3', '--format', 'markdown', '--help'), help);
   }
 

@@ -469,7 +469,7 @@ test('the CLI documents --online and accepts it only for status', async t => {
   const { configPath } = installation(t);
   let help = '';
   await runCli(['--help', '--config', configPath], { log: text => { help = text; } });
-  assert.match(help, /status --online/);
+  assert.match(help, /status \[--online\]/);
   await assert.rejects(runCli(['logs', '--online', '--config', configPath]), /only available for status/);
   await assert.rejects(runCli(['status', 'extra', '--online', '--config', configPath]), /status --online/);
 });

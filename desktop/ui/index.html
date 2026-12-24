@@ -11,6 +11,7 @@
       --ink: #42291f;
       --muted: #7a5f52;
       --accent: #b44d19;
+      --line: color-mix(in srgb, var(--ink) 14%, transparent);
       --moon: #ffe9a8;
       --err: #b42318;
     }
@@ -20,6 +21,7 @@
         --ink: #f9eee6;
         --muted: #c0a89a;
         --accent: #b44d19;
+        --line: color-mix(in srgb, var(--ink) 18%, transparent);
         --moon: #ffe9a8;
         --err: #f97066;
       }
@@ -36,7 +38,8 @@
     }
     .boot {
       text-align: center;
-      max-width: 440px;
+      max-width: 460px;
+      width: 100%;
       padding: 28px;
     }
     .mark {
@@ -52,19 +55,7 @@
     .mark svg { width: 34px; height: 34px; }
     h1 { margin: 0 0 8px; font-size: 20px; font-weight: 600; }
     p { margin: 0; font-size: 13px; color: var(--muted); line-height: 1.6; }
-    .err {
-      margin-top: 16px;
-      padding: 12px 14px;
-      border-radius: 10px;
-      border: 1px solid color-mix(in srgb, var(--err) 45%, transparent);
-      color: var(--err);
-      text-align: left;
-      font-size: 12px;
-      white-space: pre-wrap;
-      word-break: break-word;
-      display: none;
-    }
-    .actions { margin-top: 14px; display: none; justify-content: center; gap: 8px; }
+    .actions { margin-top: 16px; display: none; justify-content: center; gap: 8px; flex-wrap: wrap; }
     button {
       padding: 7px 14px;
       border-radius: 8px;
@@ -74,7 +65,37 @@
       font-size: 13px;
       cursor: pointer;
     }
+    button.ghost {
+      border-color: var(--line);
+      background: transparent;
+      color: var(--ink);
+    }
     button:disabled { opacity: 0.6; cursor: default; }
+    .details {
+      display: none;
+      margin-top: 16px;
+      text-align: left;
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .details summary {
+      cursor: pointer;
+      user-select: none;
+      margin-bottom: 8px;
+    }
+    .err {
+      margin: 0;
+      padding: 10px 12px;
+      border-radius: 10px;
+      border: 1px solid color-mix(in srgb, var(--err) 40%, transparent);
+      color: var(--err);
+      font-size: 11px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      white-space: pre-wrap;
+      word-break: break-word;
+      max-height: 220px;
+      overflow: auto;
+    }
   </style>
 </head>
 <body>
@@ -83,32 +104,54 @@
       <svg viewBox="0 0 64 64"><path d="M43 10a22 22 0 1 0 10 35A21 21 0 0 1 43 10Z" fill="#ffe9a8"/></svg>
     </div>
     <h1 id="title">正在启动秋月 OS…</h1>
-    <p id="status">正在准备本地运行环境与管理界面，请稍候。</p>
-    <div id="error" class="err"></div>
+    <p id="status">正在唤醒本地服务…</p>
     <div id="actions" class="actions">
       <button id="retry" type="button">重试启动</button>
+      <button id="copy" class="ghost" type="button">复制诊断信息</button>
     </div>
+    <details id="error-details" class="details">
+      <summary id="details-summary">技术详情</summary>
+      <pre id="error" class="err"></pre>
+    </details>
   </main>
   <script>
     const isZh = (navigator.language || '').toLowerCase().startsWith('zh');
     const titleEl = document.getElementById('title');
     const statusEl = document.getElementById('status');
+    const detailsEl = document.getElementById('error-details');
+    const summaryEl = document.getElementById('details-summary');
     const errorEl = document.getElementById('error');
     const actionsEl = document.getElementById('actions');
     const retryBtn = document.getElementById('retry');
+    const copyBtn = document.getElementById('copy');
+    let lastDetail = '';
     if (!isZh) {
+      document.documentElement.lang = 'en';
       titleEl.textContent = 'Starting Qiuyue OS…';
-      statusEl.textContent = 'Preparing local runtime and management workbench.';
+      statusEl.textContent = 'Waking up local services…';
       retryBtn.textContent = 'Retry';
+      copyBtn.textContent = 'Copy diagnostics';
+      summaryEl.textContent = 'Technical details';
     }
     function showError(detail) {
-      titleEl.textContent = isZh ? '启动遇到问题' : 'Failed to start';
-      statusEl.textContent = isZh ? '本地服务未能就绪，请检查下方详情后重试。' : 'Local runtime did not start cleanly.';
-      errorEl.textContent = String(detail);
-      errorEl.style.display = 'block';
+      lastDetail = String(detail);
+      titleEl.textContent = isZh ? '启动遇到问题' : 'Could not start';
+      statusEl.textContent = isZh ? '本地服务未能正常启动，请重试或查看详情。' : 'Could not start the local service. Try again or check details.';
+      errorEl.textContent = lastDetail;
+      detailsEl.open = false;
+      detailsEl.style.display = 'block';
       actionsEl.style.display = 'flex';
       retryBtn.disabled = false;
     }
+    copyBtn.addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText(lastDetail);
+        copyBtn.textContent = isZh ? '已复制' : 'Copied';
+        setTimeout(() => { copyBtn.textContent = isZh ? '复制诊断信息' : 'Copy diagnostics'; }, 1800);
+      } catch {
+        detailsEl.open = true;
+      }
+    });
     async function pollReady() {
       const invoke = window.__TAURI_INTERNALS__ && window.__TAURI_INTERNALS__.invoke;
       if (!invoke) return;
@@ -130,10 +173,10 @@
     }
     retryBtn.addEventListener('click', async () => {
       retryBtn.disabled = true;
-      errorEl.style.display = 'none';
+      detailsEl.style.display = 'none';
       actionsEl.style.display = 'none';
       titleEl.textContent = isZh ? '正在重新启动…' : 'Restarting…';
-      statusEl.textContent = isZh ? '正在重新连接本地运行环境…' : 'Reconnecting to local runtime…';
+      statusEl.textContent = isZh ? '正在唤醒本地服务…' : 'Waking up local services…';
       try {
         const invoke = window.__TAURI_INTERNALS__ && window.__TAURI_INTERNALS__.invoke;
         if (invoke) await invoke('retry_boot');

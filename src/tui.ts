@@ -428,7 +428,7 @@ export function createTui(path: string, terminal: Terminal = new ProcessTerminal
     if (command === '/quit' || command === '/exit') { close(); return; }
     if (command === '/help') { setNote(ui('/pause /resume /life on|off /status /details /filter keyword|errors|all /expand /collapse /quit\nType / to browse · Alt↑↓ select records · Tab details · Ctrl+End follow\nEsc closes help · Ctrl+C exits only the viewer.', '/pause /resume /life on|off /status /details /filter 关键词|errors|all /expand /collapse /quit\n输入 / 浏览命令 · Alt↑↓ 选择记录 · Tab 详情 · Ctrl+End 跟随\nEsc 关闭帮助 · Ctrl+C 只退出界面，数字生命继续运行。'), 0); }
     else if (command === '/details') { model.showDetails = !model.showDetails; timeline.invalidate(); setNote(model.showDetails ? ui('Full records · /details returns to conversations', '完整记录 · /details 返回交流视图') : ui('Conversations · Tab expands the selected details', '交流视图 · Tab 展开所选详情')); }
-    else if (command === '/filter') { model.filter = rest.join(' ') === 'all' ? '' : rest.join(' '); model.selected = undefined; setNote(ui('Filtering affects only the display; event reception and reasoning continue.', '筛选只影响展示；事件接收和思考保持运行。')); }
+    else if (command === '/filter') { model.filter = rest.join(' ') === 'all' ? '' : rest.join(' '); model.selected = undefined; setNote(ui('Filtered (display only).', '已筛选（仅影响显示）。')); }
     else if (command === '/expand') model.toggle();
     else if (command === '/collapse') model.expanded.clear();
     else if ((command === '/pause' || command === '/resume' || command === '/status') && rest.length === 0 || command === '/life' && rest.length === 1 && ['on', 'off'].includes(rest[0]!)) {
@@ -443,7 +443,7 @@ export function createTui(path: string, terminal: Terminal = new ProcessTerminal
           ui('Esc to close', 'Esc 关闭'),
         ].join('\n'), 0);
       }).catch(error => { if (!stopped) setNote(ui(`Action not confirmed: ${error.message}`, `操作未确认：${error.message}`), 0); });
-    } else setNote(ui('Enter a supported management command; use /help to view commands. Ordinary text is not sent to the Agent or any chat.', '请输入支持的管理命令；/help 查看。普通文字不会发送给 Agent 或任何聊天。'), 0);
+    } else setNote(ui('Unknown command. Type /help (management only, not chat).', '未知命令，输入 /help 查看（此终端仅用于管理，不发送聊天消息）。'), 0);
     tui.requestRender();
   };
   input.onSubmit = value => { input.setValue(''); showNote = false; clearTimeout(noteTimer); localCommands(value); };

@@ -34,6 +34,32 @@ struct BootState {
     error: Option<String>,
 }
 
+fn detect_zh_locale() -> bool {
+    for key in ["LC_ALL", "LC_MESSAGES", "LANG", "LANGUAGE"] {
+        if let Ok(val) = std::env::var(key) {
+            let trimmed = val.trim().to_ascii_lowercase();
+            if !trimmed.is_empty() && trimmed != "c" && trimmed != "posix" {
+                return trimmed.starts_with("zh");
+            }
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use winreg::enums::HKEY_CURRENT_USER;
+        use winreg::RegKey;
+        if let Ok(key) = RegKey::predef(HKEY_CURRENT_USER).open_subkey("Control Panel\\International") {
+            if let Ok(locale) = key.get_value::<String, _>("LocaleName") {
+                return locale.to_ascii_lowercase().starts_with("zh");
+            }
+        }
+    }
+    false
+}
+
+fn tr(zh: bool, zh_text: &'static str, en_text: &'static str) -> &'static str {
+    if zh { zh_text } else { en_text }
+}
+
 fn show_main_window(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.unminimize();
@@ -290,21 +316,23 @@ pub fn run() {
                 })
                 .build()?;
 
+            let is_zh = detect_zh_locale();
+
             // Build system tray icon & menu
-            let status_item = MenuItem::with_id(app, "status", "秋月 OS · 启动中 / Starting…", false, None::<&str>)?;
-            let open_item = MenuItem::with_id(app, "open", "打开秋月 OS / Open", true, None::<&str>)?;
-            let pause_item = MenuItem::with_id(app, "toggle_pause", "暂停思考 / Pause", false, None::<&str>)?;
+            let status_item = MenuItem::with_id(app, "status", tr(is_zh, "启动中…", "Starting…"), false, None::<&str>)?;
+            let open_item = MenuItem::with_id(app, "open", tr(is_zh, "打开秋月 OS", "Open Qiuyue OS"), true, None::<&str>)?;
+            let pause_item = MenuItem::with_id(app, "toggle_pause", tr(is_zh, "暂停思考", "Pause"), false, None::<&str>)?;
             let autostart_enabled = app.autolaunch().is_enabled().unwrap_or(false);
             let autostart_item = CheckMenuItem::with_id(
                 app,
                 "autostart",
-                "开机自动启动 / Launch at Login",
+                tr(is_zh, "开机启动", "Launch at Login"),
                 true,
                 autostart_enabled,
                 None::<&str>,
             )?;
-            let data_dir_item = MenuItem::with_id(app, "data_dir", "打开数据目录 / Open Data Folder", true, None::<&str>)?;
-            let quit_item = MenuItem::with_id(app, "quit", "退出秋月 OS / Quit", true, None::<&str>)?;
+            let data_dir_item = MenuItem::with_id(app, "data_dir", tr(is_zh, "打开数据文件夹", "Open Data Folder"), true, None::<&str>)?;
+            let quit_item = MenuItem::with_id(app, "quit", tr(is_zh, "退出", "Quit"), true, None::<&str>)?;
 
             let sep1 = PredefinedMenuItem::separator(app)?;
             let sep2 = PredefinedMenuItem::separator(app)?;
@@ -331,7 +359,7 @@ pub fn run() {
 
             let tray = TrayIconBuilder::with_id("qiuyue-tray")
                 .icon(tray_icon)
-                .tooltip("秋月 OS (Qiuyue OS)")
+                .tooltip(tr(is_zh, "秋月 OS", "Qiuyue OS"))
                 .menu(&menu)
                 .show_menu_on_left_click(false)
                 .on_tray_icon_event(|tray, event| {
@@ -409,8 +437,12 @@ pub fn run() {
                             mark_close_notice_dismissed(&dir);
                             app_for_close
                                 .dialog()
-                                .message("秋月 OS 已最小化到系统托盘，数字生命仍在后台安静运行。\n点击托盘图标可重新打开界面，右键托盘可随时退出。\n\nQiuyue OS is still running in the system tray. Right-click the tray icon to quit.")
-                                .title("秋月 OS · 后台运行中")
+                                .message(tr(
+                                    is_zh,
+                                    "秋月 OS 仍在系统托盘后台运行。点击托盘图标可回到窗口，右键可退出。",
+                                    "Qiuyue OS is still running in the tray. Click the icon to reopen, or right-click to quit.",
+                                ))
+                                .title(tr(is_zh, "秋月 OS", "Qiuyue OS"))
                                 .kind(MessageDialogKind::Info)
                                 .show(|_| {});
                         }
@@ -449,21 +481,23 @@ pub fn run() {
                     .and_then(|g| g.info().cloned());
                 let Some(info) = info_opt else { continue };
                 if let Some(snap) = fetch_daemon_overview(&info) {
-                    let name = snap.identity_name.as_deref().unwrap_or("秋月 OS");
-                    let label = if !snap.running {
-                        format!("{name} · 未启动 / Stopped")
+                    let default_name = tr(is_zh, "秋月 OS", "Qiuyue OS");
+                    let name = snap.identity_name.as_deref().unwrap_or(default_name);
+                    let status_text = if !snap.running {
+                        tr(is_zh, "未启动", "Stopped")
                     } else if snap.paused {
-                        format!("{name} · 已暂停 / Paused")
+                        tr(is_zh, "已暂停", "Paused")
                     } else {
-                        format!("{name} · 运行中 / Running")
+                        tr(is_zh, "运行中", "Running")
                     };
+                    let label = format!("{name} · {status_text}");
                     let _ = status_item_poll.set_text(&label);
                     let _ = tray.set_tooltip(Some(&label));
                     let _ = pause_item_poll.set_enabled(snap.running);
                     let _ = pause_item_poll.set_text(if snap.paused {
-                        "恢复思考 / Resume"
+                        tr(is_zh, "恢复思考", "Resume")
                     } else {
-                        "暂停思考 / Pause"
+                        tr(is_zh, "暂停思考", "Pause")
                     });
                     if let Ok(mut guard) = state_for_poll.last_snapshot.lock() {
                         *guard = Some(snap);

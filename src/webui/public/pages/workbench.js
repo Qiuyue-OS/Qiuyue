@@ -94,7 +94,7 @@ function EvalWorkbench() {
 
   return html`<div class="stack">
     <${Card} title=${t('Run behavioral evaluation', '运行行为回归评测')}
-      subtitle=${t('Executes isolated in-memory eval cases (zero external side effects) and saves sanitized score reports to data/webui/eval-history.json.', '在纯内存隔离环境中执行行为评测（无外部副作用），并将脱敏结果存入 data/webui/eval-history.json。')}
+      subtitle=${t('Runs isolated behavioral tests with no external side effects and saves reports locally.', '在隔离环境中运行回归评测（不会发出真实消息），结果保存在本地历史中。')}
       actions=${html`
         <div class="segmented" role="group" aria-label=${t('Model role', '模型角色')}>
           <button type="button" class=${role === 'main' ? 'active' : ''} onClick=${() => setRole('main')}>${t('Main (main)', '主思考（main）')}</button>
@@ -324,8 +324,7 @@ function HotBackupModal({ onClose, onDone }) {
 
   return html`<${Modal} title=${t('Create online hot backup', '创建在线热备份')} onClose=${() => { if (!busy) onClose(); }}
     footer=${html`<button class="ghost" disabled=${busy} onClick=${onClose}>${t('Cancel', '取消')}</button><button class="primary" disabled=${busy} onClick=${run}>${busy ? t('Backing up…', '备份中…') : t('Create backup now', '立即创建热备份')}</button>`}>
-    <p class="note ok">${t('Creates a Life Snapshot v2 via SQLite VACUUM INTO without stopping thoughts, including config.json, persona, prompt, drawings, per-instance app data, and installed app inventory.', '通过常驻进程执行 SQLite VACUUM INTO 创建 Life Snapshot v2（无需停机），包含 config.json、人格、提示词、作品库、应用实例数据与已安装应用清单。')}</p>
-    <p class="note warn">${t('Security boundary: credentialsFile and secret files are strictly excluded from every backup archive.', '安全边界：凭据文件（credentialsFile）与密钥会被严格排除，不会进入任何备份目录。')}</p>
+    <p class="note ok">${t('Creates a live backup of memories, config, persona, gallery, and app data without stopping the service. Credentials are excluded.', '在线创建完整快照（无需停机），包含记忆、配置、人设、画廊与应用数据。API 密钥与凭据文件不会包含在内。')}</p>
     <div class="fields" style="margin-top:0">
       <div class="field wide">
         <div class="field-label"><label>${t('Destination directory (optional)', '备份目录（可选）')}</label></div>
@@ -463,11 +462,9 @@ function KernelTasksCard({ tasksState }) {
       </div>
     </div>
 
-    <div class="kernel-jobs-section">
-      <div class="row between wrap" style="margin-bottom:8px">
-        <h3 style="margin:0">${t('App background jobs', '应用后台作业')} (${appJobs.length})</h3>
-      </div>
-      ${appJobs.length ? html`<div class="table-wrap" style="margin-top:0">
+    <details class="kernel-jobs-section" open=${appJobs.some(job => job.running || job.failures > 0)}>
+      <summary class="small muted" style="cursor:pointer">${t(`App background jobs (${appJobs.length})`, `应用后台作业（${appJobs.length}）`)}</summary>
+      ${appJobs.length ? html`<div class="table-wrap" style="margin-top:8px">
         <table class="table small">
           <thead>
             <tr>
@@ -496,8 +493,8 @@ function KernelTasksCard({ tasksState }) {
             </tr>`)}
           </tbody>
         </table>
-      </div>` : html`<p class="muted small" style="margin:0">${tasks.running ? t('No app background or periodic jobs registered.', '当前没有注册的应用后台或周期作业。') : t('Start the daemon to inspect live per-app background jobs.', '启动常驻进程后可查看各应用的实时后台作业。')}</p>`}
-    </div>
+      </div>` : html`<p class="muted small" style="margin:8px 0 0">${tasks.running ? t('No app background jobs registered.', '当前没有应用后台作业。') : t('Start the daemon to inspect live background jobs.', '启动服务后可查看应用后台作业。')}</p>`}
+    </details>
 
     ${confirmTarget ? html`<${Modal}
       title=${t(`Cancel active ${confirmTarget} task?`, `取消正在运行的${taskTargetLabel(confirmTarget)}任务？`)}
@@ -507,12 +504,8 @@ function KernelTasksCard({ tasksState }) {
         <button class="danger" disabled=${cancelling} onClick=${cancelTask}>${cancelling ? t('Cancelling…', '取消中…') : t('Confirm cancel', '确认取消')}</button>
       `}>
       <p>${t(
-        `This aborts the currently active "${confirmTarget}" kernel task cleanly via administrative control (ADR-0003).`,
-        `此操作将通过本地管理控制接口中止当前正在进行的「${taskTargetLabel(confirmTarget)}」内核任务（ADR-0003）。`,
-      )}</p>
-      <p class="note warn">${t(
-        'Any external action already dispatched keeps its recorded outcome (including unknown under ADR-0008) and is never assumed failed.',
-        '已发出的外部行动会保留其原始状态（包括 ADR-0008 的 unknown 未确认状态），绝不会假定失败或盲目重试。',
+        `Cancels the active “${confirmTarget}” task. Dispatched external actions keep their recorded status and are never auto-retried.`,
+        `将中止当前「${taskTargetLabel(confirmTarget)}」任务。已发出的外部操作会保留原状态，不会自动重试。`,
       )}</p>
     <//>` : null}
   <//>`;
@@ -577,8 +570,8 @@ function ActionDetailModal({ id, daemonRunning, onClose, onRefresh }) {
       </div>`)}
       ${unresolved ? html`<div>
         <div class="note warn" style="margin-bottom:14px">${t(
-          'Verify the outcome externally before resolving. This will not resend the request. If any effect occurred or could still occur, never select failed. Leave uncertain outcomes open.',
-          '仅在已通过外部渠道核实结果后操作，不会自动重发请求。部分生效或可能延迟生效时，严禁选择 failed。无法确认时请保留未结案状态。'
+          'Verify on the target platform first (never resends). Do not mark failed if uncertain.',
+          '请先在对应平台核实实际结果（本操作不会重发请求）。不确定或可能延迟生效时请勿标为失败。'
         )}</div>
         ${!daemonRunning ? html`<p class="small muted">${t('Start the daemon or use CLI actions resolve offline.', '请启动常驻进程，或使用 CLI 的 actions resolve 命令离线结案。')}</p>` : null}
         <div class="fields">
@@ -709,38 +702,6 @@ function HealthDiagnostics({ daemonRunning }) {
       ${lastBackup.pruned?.length ? html`<p class="muted small" style="margin:10px 0 0">${t(`Rotated & pruned ${lastBackup.pruned.length} older backup(s).`, `已按保留策略清理 ${lastBackup.pruned.length} 份旧备份。`)}</p>` : null}
     <//>` : null}
 
-    <${KernelTasksCard} tasksState=${tasksState} />
-
-    ${appsHealth ? html`<${Card}
-      title=${t('App runtime health', '应用运行健康状态')}
-      subtitle=${t('Live per-instance state reported by the running daemon.', '运行中常驻进程回报的各应用实例健康状态。')}
-      actions=${html`
-        <${Badge} kind="ok">${appsHealth.running} / ${appsHealth.total} ${t('running', '运行中')}<//>
-        ${appsHealth.failed > 0 ? html`<${Badge} kind="bad">${appsHealth.failed} ${t('failed', '异常')}<//>` : null}
-        ${appsHealth.restartRequired > 0 ? html`<${Badge} kind="warn">${appsHealth.restartRequired} ${t('restart required', '待重启')}<//>` : null}
-        <a class="button ghost tiny" href="#/apps">${t('Manage apps ↗', '管理应用 ↗')}</a>
-      `}>
-      ${appsHealth.items?.length ? html`<div class="compact-list">
-        ${appsHealth.items.map(app => {
-          const badge = appHealthBadge(app.state);
-          return html`<div key=${app.instanceId} class="compact-list-item">
-            <div class="row between wrap" style="gap:8px">
-              <span class="row wrap small" style="gap:6px">
-                <strong class="mono">${app.instanceId}</strong>
-                <span class="muted mono">(${app.appId})</span>
-                <${Badge} kind=${badge.kind}>${badge.label}<//>
-                <${Badge}>${app.reload}<//>
-                ${app.essential ? html`<${Badge} kind="info">${t('essential', '核心')}<//>` : null}
-                ${app.restartRequired ? html`<${Badge} kind="warn">${t('restart required', '需重启')}<//>` : null}
-                ${app.failures > 0 ? html`<${Badge} kind="warn">${t(`${app.failures} job failure(s)`, `${app.failures} 次作业失败`)}<//>` : null}
-              </span>
-            </div>
-            ${app.error ? html`<div class="small error" style="margin-top:4px">${app.error}</div>` : null}
-          </div>`;
-        })}
-      </div>` : html`<p class="muted small" style="margin:0">${t('No app instances reported.', '暂无应用实例记录。')}</p>`}
-    <//>` : null}
-
     <div class="stats">
       <${StatTile} label=${t('Database footprint', '数据库体积')} value=${formatBytes(data.db.totalBytes)}
         sub=${t(`DB ${formatBytes(data.db.bytes)} · WAL ${formatBytes(data.db.walBytes)}`, `主库 ${formatBytes(data.db.bytes)} · WAL ${formatBytes(data.db.walBytes)}`)} />
@@ -750,76 +711,139 @@ function HealthDiagnostics({ daemonRunning }) {
         sub=${data.pendingEvents.oldestPendingAgeMs != null
           ? t(`Oldest waiting ${duration(data.pendingEvents.oldestPendingAgeMs)} · ${data.pendingEvents.processing} in flight`, `最早积压 ${duration(data.pendingEvents.oldestPendingAgeMs)} · ${data.pendingEvents.processing} 处理中`)
           : t(`${data.pendingEvents.processing} processing · backlog clear`, `${data.pendingEvents.processing} 处理中 · 无积压`)} />
-      <${StatTile} label=${t('Unresolved unknown actions', '未确认外部行动（ADR-0008）')}
+      <${StatTile} label=${t('Unconfirmed actions', '未确认行动')}
         kind=${data.unknownActions.count > 0 ? 'bad' : 'ok'}
         value=${number(data.unknownActions.count)}
-        sub=${data.unknownActions.count > 0 ? t('Verify externally before repeating', '请先核实外部结果，切勿盲目重试') : t('No unconfirmed action outcomes', '无未确认结果的行动')} />
+        sub=${data.unknownActions.count > 0 ? t('Verify before repeating', '请先核实外部结果') : t('All confirmed', '无未确认行动')} />
       <${StatTile} label=${t('Scopes near char cap', '接近容量上限的范围')}
         kind=${data.scopeUsage.criticalCount > 0 ? 'bad' : data.scopeUsage.nearCapCount > 0 ? 'warn' : 'ok'}
         value=${`${data.scopeUsage.nearCapCount} / ${data.scopeUsage.totalScopes}`}
         sub=${t(`Cap: ${number(data.scopeUsage.limit)} chars (${data.scopeUsage.criticalCount} ≥ 90%)`, `上限 ${number(data.scopeUsage.limit)} 字（${data.scopeUsage.criticalCount} 个 ≥ 90%）`)} />
     </div>
 
-    <div class="grid2">
-      <${Card} title=${t('Development scope capacities', '发展范围容量水位')} subtitle=${t('Habits, practices, and impressions approaching development.scopeChars.', '习惯、惯例与印象在各作用域内占用的字数比例。')}>
-        ${data.scopeUsage.scopes.length ? html`<div class="scope-health-list">
-          ${data.scopeUsage.scopes.slice(0, 12).map(s => html`<div key=${`${s.kind}:${s.scope}`} class="scope-health-row">
-            <div class="row between wrap small">
-              <span class="row wrap">
-                <${Badge} kind=${s.status === 'bad' ? 'bad' : s.status === 'warn' ? 'warn' : ''}>${memoryKindLabel(s.kind)}<//>
-                <strong>${s.scopeName ?? s.scope}</strong>
-                <span class="muted">(${s.entryCount})</span>
-              </span>
-              <span class="mono">${s.charsUsed} / ${s.limit} (${percent(s.ratio, 0)})</span>
-            </div>
-            <div class="meter"><span class=${s.status === 'bad' ? 'bad' : s.status === 'warn' ? 'warn' : ''} style=${`width:${Math.min(100, Math.round(s.ratio * 100))}%`}></span></div>
-          </div>`)}
-        </div>` : html`<p class="muted small">${t('No active development scopes recorded.', '尚无活跃的发展作用域。')}</p>`}
-      <//>
+    ${(() => {
+      const tasks = tasksState.data;
+      const hasActiveTask = Boolean(tasks?.thought?.active || tasks?.review?.active || tasks?.compaction?.active || tasks?.appJobs?.some(j => j.running || j.failures > 0));
+      const hasAppIssue = Boolean(appsHealth && (appsHealth.failed > 0 || appsHealth.restartRequired > 0));
+      const hasScopeWarn = data.scopeUsage.nearCapCount > 0;
+      const hasUnknown = data.unknownActions.count > 0;
+      const hasIndexWarn = Boolean(data.embeddingIndex.rejectedMemories.length || (data.embeddingIndex.enabled && data.embeddingIndex.unindexedCount > 0) || data.embeddingIndex.recentRecallErrors > 0);
+      const hasAgingWarn = data.agingExperiences.agingZeroRecallCount > 25;
+      return html`
+        <details class="health-fold" open=${hasActiveTask}>
+          <summary class="card health-fold-summary">
+            <strong>${t('Kernel tasks & background jobs', '内核任务与后台作业')}</strong>
+            <${Badge} kind=${hasActiveTask ? 'info' : 'ok'}>${hasActiveTask ? t('Active', '运行中') : t('Idle', '空闲')}<//>
+          </summary>
+          <div style="margin-top:10px"><${KernelTasksCard} tasksState=${tasksState} /></div>
+        </details>
 
-      <${UnknownActionsCard} summary=${data.unknownActions} daemonRunning=${daemonRunning} onRefresh=${state.reload} />
-    </div>
-
-    <div class="grid2">
-      <${Card} title=${t('Embedding index & rejected memories', '语义索引与被拒记忆')}
-        actions=${html`<${Badge} kind=${data.embeddingIndex.enabled ? (data.embeddingIndex.unindexedCount ? 'warn' : 'ok') : ''}>${data.embeddingIndex.enabled ? t('Embedding on', '已开启 Embedding') : t('Embedding off', '未开启 Embedding')}<//>`}>
-        <div class="row between small">
-          <span class="muted">${t('Indexed recallable memories', '已建立向量的可回忆记忆')}${data.embeddingIndex.model ? ` (${data.embeddingIndex.model})` : ''}</span>
-          <span class="mono">${data.embeddingIndex.indexedCount} / ${data.embeddingIndex.recallableTotal} (${percent(indexedRatio, 0)})</span>
-        </div>
-        <div class="meter"><span class=${data.embeddingIndex.enabled && data.embeddingIndex.unindexedCount > 0 ? 'warn' : ''} style=${`width:${Math.round(indexedRatio * 100)}%`}></span></div>
-        <p class="small muted" style="margin-top:8px">${t(`Recall errors in last 7 days: ${data.embeddingIndex.recentRecallErrors}`, `近 7 天向量检索/嵌入错误：${data.embeddingIndex.recentRecallErrors} 次`)}</p>
-        ${data.embeddingIndex.rejectedMemories.length ? html`<h3>${t('Rejected memories in trace', 'Trace 中被嵌入接口拒绝的记忆')}</h3>
-          <div class="compact-list">${data.embeddingIndex.rejectedMemories.map(item => html`<div key=${item.memoryId} class="compact-list-item">
-            <div class="row between wrap">
-              <button class="link small" onClick=${() => setInspectMemoryId(item.memoryId)}>${item.title ?? item.memoryId}</button>
-              <span class="muted small mono">${time(item.at, false)}</span>
-            </div>
-            <div class="small error">${item.message}</div>
-          </div>`)}</div>` : null}
-        ${data.embeddingIndex.unindexedSamples.length ? html`<h3>${t(`Unindexed samples (${data.embeddingIndex.unindexedCount})`, `未建索引样本（共 ${data.embeddingIndex.unindexedCount} 条）`)}</h3>
-          <div class="compact-list">${data.embeddingIndex.unindexedSamples.slice(0, 6).map(item => html`<div key=${item.id} class="compact-list-item row between wrap">
-            <span class="row wrap"><${Badge}>${memoryKindLabel(item.kind)}<//><button class="link small" onClick=${() => setInspectMemoryId(item.id)}>${item.title}</button></span>
-            <span class="muted small mono">${time(item.createdAt, false)}</span>
-          </div>`)}</div>` : null}
-      <//>
-
-      <${Card} title=${t('0-recall aging experiences', '长期零回忆经历')}
-        subtitle=${t(`Active experiences older than ${data.agingExperiences.thresholdDays} days never recalled spontaneously or deliberately.`, `超过 ${data.agingExperiences.thresholdDays} 天仍从未被自然想起或主动检索到的活跃经历。`)}
-        actions=${html`<${Badge} kind=${data.agingExperiences.agingZeroRecallCount > 25 ? 'warn' : ''}>${data.agingExperiences.agingZeroRecallCount} ${t('aging', '条陈旧')} · ${data.agingExperiences.zeroRecallTotal} ${t('total 0-recall', '总零回忆')}<//>`}>
-        ${data.agingExperiences.samples.length ? html`<div class="compact-list">
-          ${data.agingExperiences.samples.slice(0, 10).map(item => html`<div key=${item.id} class="compact-list-item row between wrap">
-            <span class="row wrap">
-              <button class="link small" onClick=${() => setInspectMemoryId(item.id)}>${item.title}</button>
-              ${item.fictional ? html`<${Badge} kind="warn">${t('Fiction', '虚构')}<//>` : null}
+        ${appsHealth ? html`<details class="health-fold" open=${hasAppIssue}>
+          <summary class="card health-fold-summary">
+            <strong>${t('App runtime health', '应用运行健康状态')}</strong>
+            <span class="row wrap" style="gap:6px">
+              <${Badge} kind="ok">${appsHealth.running} / ${appsHealth.total} ${t('running', '运行中')}<//>
+              ${appsHealth.failed > 0 ? html`<${Badge} kind="bad">${appsHealth.failed} ${t('failed', '异常')}<//>` : null}
+              ${appsHealth.restartRequired > 0 ? html`<${Badge} kind="warn">${appsHealth.restartRequired} ${t('restart required', '待重启')}<//>` : null}
             </span>
-            <span class="muted small mono">${t(`${item.ageDays}d old`, `${item.ageDays} 天前`)} · ${t('imp', '重要度')} ${item.importance}</span>
-          </div>`)}
-        </div>` : html`<${EmptyState} compact icon=${html`<${Icon} name="memories" />`}
-          title=${t('No aging 0-recall experiences', '没有超过阈值的零回忆经历')}
-          description=${t('Older experiences are actively recalled or within the freshness window.', '较早的经历均已被回忆过，或仍在新鲜窗口期内。')} />`}
-      <//>
-    </div>
+          </summary>
+          <div style="margin-top:10px"><${Card}
+            actions=${html`<a class="button ghost tiny" href="#/apps">${t('Manage apps ↗', '管理应用 ↗')}</a>`}>
+            ${appsHealth.items?.length ? html`<div class="compact-list">
+              ${appsHealth.items.map(app => {
+                const badge = appHealthBadge(app.state);
+                return html`<div key=${app.instanceId} class="compact-list-item">
+                  <div class="row between wrap" style="gap:8px">
+                    <span class="row wrap small" style="gap:6px">
+                      <strong class="mono">${app.instanceId}</strong>
+                      <span class="muted mono">(${app.appId})</span>
+                      <${Badge} kind=${badge.kind}>${badge.label}<//>
+                      ${app.restartRequired ? html`<${Badge} kind="warn">${t('restart required', '需重启')}<//>` : null}
+                      ${app.failures > 0 ? html`<${Badge} kind="warn">${t(`${app.failures} failure(s)`, `${app.failures} 次失败`)}<//>` : null}
+                    </span>
+                  </div>
+                  ${app.error ? html`<div class="small error" style="margin-top:4px">${app.error}</div>` : null}
+                </div>`;
+              })}
+            </div>` : html`<p class="muted small" style="margin:0">${t('No app instances reported.', '暂无应用实例记录。')}</p>`}
+          <//></div>
+        </details>` : null}
+
+        <details class="health-fold" open=${hasUnknown}>
+          <summary class="card health-fold-summary">
+            <strong>${t('Unconfirmed actions', '未确认行动')}</strong>
+            <${Badge} kind=${hasUnknown ? 'bad' : 'ok'}>${data.unknownActions.count}<//>
+          </summary>
+          <div style="margin-top:10px"><${UnknownActionsCard} summary=${data.unknownActions} daemonRunning=${daemonRunning} onRefresh=${state.reload} /></div>
+        </details>
+
+        <details class="health-fold" open=${hasScopeWarn}>
+          <summary class="card health-fold-summary">
+            <strong>${t('Development scope capacities', '发展范围容量水位')}</strong>
+            <${Badge} kind=${hasScopeWarn ? 'warn' : 'ok'}>${data.scopeUsage.nearCapCount} / ${data.scopeUsage.totalScopes}<//>
+          </summary>
+          <div style="margin-top:10px"><${Card}>
+            ${data.scopeUsage.scopes.length ? html`<div class="scope-health-list">
+              ${data.scopeUsage.scopes.slice(0, 12).map(s => html`<div key=${`${s.kind}:${s.scope}`} class="scope-health-row">
+                <div class="row between wrap small">
+                  <span class="row wrap">
+                    <${Badge} kind=${s.status === 'bad' ? 'bad' : s.status === 'warn' ? 'warn' : ''}>${memoryKindLabel(s.kind)}<//>
+                    <strong>${s.scopeName ?? s.scope}</strong>
+                    <span class="muted">(${s.entryCount})</span>
+                  </span>
+                  <span class="mono">${s.charsUsed} / ${s.limit} (${percent(s.ratio, 0)})</span>
+                </div>
+                <div class="meter"><span class=${s.status === 'bad' ? 'bad' : s.status === 'warn' ? 'warn' : ''} style=${`width:${Math.min(100, Math.round(s.ratio * 100))}%`}></span></div>
+              </div>`)}
+            </div>` : html`<p class="muted small" style="margin:0">${t('No active development scopes recorded.', '尚无活跃的发展作用域。')}</p>`}
+          <//></div>
+        </details>
+
+        <details class="health-fold" open=${hasIndexWarn || hasAgingWarn}>
+          <summary class="card health-fold-summary">
+            <strong>${t('Semantic index & aging memories', '语义索引与长期零回忆经历')}</strong>
+            <${Badge} kind=${hasIndexWarn || hasAgingWarn ? 'warn' : 'ok'}>${percent(indexedRatio, 0)} ${t('indexed', '已索引')}<//>
+          </summary>
+          <div class="grid2" style="margin-top:10px">
+            <${Card} title=${t('Embedding index & rejected memories', '语义索引与被拒记忆')}
+              actions=${html`<${Badge} kind=${data.embeddingIndex.enabled ? (data.embeddingIndex.unindexedCount ? 'warn' : 'ok') : ''}>${data.embeddingIndex.enabled ? t('On', '已开启') : t('Off', '未开启')}<//>`}>
+              <div class="row between small">
+                <span class="muted">${t('Indexed recallable memories', '已建索引记忆')}${data.embeddingIndex.model ? ` (${data.embeddingIndex.model})` : ''}</span>
+                <span class="mono">${data.embeddingIndex.indexedCount} / ${data.embeddingIndex.recallableTotal} (${percent(indexedRatio, 0)})</span>
+              </div>
+              <div class="meter"><span class=${data.embeddingIndex.enabled && data.embeddingIndex.unindexedCount > 0 ? 'warn' : ''} style=${`width:${Math.round(indexedRatio * 100)}%`}></span></div>
+              <p class="small muted" style="margin-top:8px">${t(`Recall errors (7d): ${data.embeddingIndex.recentRecallErrors}`, `近 7 天检索错误：${data.embeddingIndex.recentRecallErrors} 次`)}</p>
+              ${data.embeddingIndex.rejectedMemories.length ? html`<h3>${t('Rejected memories', '被拒记忆')}</h3>
+                <div class="compact-list">${data.embeddingIndex.rejectedMemories.map(item => html`<div key=${item.memoryId} class="compact-list-item">
+                  <div class="row between wrap">
+                    <button class="link small" onClick=${() => setInspectMemoryId(item.memoryId)}>${item.title ?? item.memoryId}</button>
+                    <span class="muted small mono">${time(item.at, false)}</span>
+                  </div>
+                  <div class="small error">${item.message}</div>
+                </div>`)}</div>` : null}
+              ${data.embeddingIndex.unindexedSamples.length ? html`<h3>${t(`Unindexed samples (${data.embeddingIndex.unindexedCount})`, `未建索引样本（${data.embeddingIndex.unindexedCount}）`)}</h3>
+                <div class="compact-list">${data.embeddingIndex.unindexedSamples.slice(0, 6).map(item => html`<div key=${item.id} class="compact-list-item row between wrap">
+                  <span class="row wrap"><${Badge}>${memoryKindLabel(item.kind)}<//><button class="link small" onClick=${() => setInspectMemoryId(item.id)}>${item.title}</button></span>
+                  <span class="muted small mono">${time(item.createdAt, false)}</span>
+                </div>`)}</div>` : null}
+            <//>
+
+            <${Card} title=${t('0-recall aging experiences', '长期零回忆经历')}
+              actions=${html`<${Badge} kind=${hasAgingWarn ? 'warn' : ''}>${data.agingExperiences.agingZeroRecallCount} ${t('aging', '条陈旧')}<//>`}>
+              ${data.agingExperiences.samples.length ? html`<div class="compact-list">
+                ${data.agingExperiences.samples.slice(0, 10).map(item => html`<div key=${item.id} class="compact-list-item row between wrap">
+                  <span class="row wrap">
+                    <button class="link small" onClick=${() => setInspectMemoryId(item.id)}>${item.title}</button>
+                    ${item.fictional ? html`<${Badge} kind="warn">${t('Fiction', '虚构')}<//>` : null}
+                  </span>
+                  <span class="muted small mono">${t(`${item.ageDays}d old`, `${item.ageDays} 天前`)} · ${t('imp', '重要度')} ${item.importance}</span>
+                </div>`)}
+              </div>` : html`<p class="muted small" style="margin:0">${t('No aging 0-recall experiences.', '没有超过阈值的零回忆经历。')}</p>`}
+            <//>
+          </div>
+        </details>
+      `;
+    })()}
 
     ${inspectMemoryId ? html`<${MemoryDetailModal} id=${inspectMemoryId} onClose=${() => setInspectMemoryId(null)} onSelectMemory=${setInspectMemoryId} />` : null}
     ${backupOpen ? html`<${HotBackupModal} onClose=${() => setBackupOpen(false)} onDone=${res => { setBackupOpen(false); setLastBackup(res); }} />` : null}

@@ -111,7 +111,7 @@ function Providers({ profiles, secrets, form, assignments, compatKeysByApi }) {
     ['embedding', form.draft?.embedding], ['app:drawing', drawingEndpoint],
   ].filter(([, section]) => safeSame(profile, section)).map(([name]) => name);
   return html`<${Card} title=${t('Providers', '模型供应商')} actions=${html`<button onClick=${() => setEditing({ id: crypto.randomUUID(), name: '', api: 'openai-completions', baseUrl: '', apiKeyEnv: 'MODEL_API_KEY' })}>${t('Add provider', '添加供应商')}</button>`}>
-    <p class="muted small">${t('Endpoints you keep for choosing models. The daemon reads only config.json: choosing a provider below copies its address, API, and key variable into the model, embedding, or drawing settings.', '保存常用的接口端点，方便选择模型。常驻进程只读 config.json：在下方选择供应商时，会把它的地址、API 和密钥变量复制到模型、embedding 或画图设置里。')}</p>
+    <p class="muted small">${t('Save reusable API endpoints to quick-fill model settings.', '保存常用中转站或自定义端点，配置模型时可一键填入。')}</p>
     ${list.length ? html`<table class="table"><thead><tr><th>${t('Name', '名称')}</th><th>API</th><th>${t('Base URL', '接口地址')}</th><th>${t('Key', '密钥')}</th><th>${t('Used by', '使用中')}</th><th></th></tr></thead><tbody>
       ${list.map(profile => html`<tr><td><strong>${profile.name}</strong></td><td class="small">${profile.api}</td><td class="mono small">${profile.baseUrl}</td>
         <td class="mono small">${profile.apiKeyEnv} ${secrets.find(secret => secret.name === profile.apiKeyEnv)?.set ? html`<${Badge} kind="ok">✓<//>` : html`<${Badge} kind="warn">${t('missing', '缺失')}<//>`}</td>
@@ -167,7 +167,7 @@ function ModelRole({ form, profiles, path, title, help, targets = [], resolvedUs
   </div>`;
 }
 
-function ModelEditor({ form, profiles, path = 'model', title = t('Primary thinking', '主思考'), help = t('Everyday thinking and actions. Changing the model hands off the existing working context seamlessly after restart.', '日常思考与行动使用的模型。更换模型后，重启时会平滑交接现有工作上下文（自动清理跨模型签名并重置 token 锚点）。'), requireVision = true, resolvedUse, compatKeysByApi }) {
+function ModelEditor({ form, profiles, path = 'model', title = t('Primary thinking', '主思考'), help = t('Main model for daily chat and thinking. Switching models carries over your context after restart.', '日常对话与思考使用的主模型，换模型后重启即平滑衔接。'), requireVision = true, resolvedUse, compatKeysByApi }) {
   const model = form.get(path) ?? {};
   const listId = `${path.replaceAll('.', '-')}-models`;
   const custom = Boolean(model.api);
@@ -229,7 +229,7 @@ function ModelEditor({ form, profiles, path = 'model', title = t('Primary thinki
         : html`<div class="field"><div class="field-label"><label>${t('Provider', '供应商')}</label></div><select value=${model.provider ?? ''} onChange=${event => setModel({ ...model, provider: event.currentTarget.value, id: '' })}>
           <option value="">—</option>${(providers.data?.providers ?? []).map(id => html`<option value=${id}>${id}</option>`)}</select></div>`}
       ${custom ? html`<div class="field"><div class="field-label"><label>${t('Model ID', '模型 ID')}</label></div>
-          <div class="row"><input list=${listId} value=${model.id ?? ''} onInput=${event => setModel({ ...model, id: event.currentTarget.value })} spellcheck="false" />
+          <div class="row"><input list=${listId} value=${model.id ?? ''} placeholder=${t('Select or enter model ID', '选择或输入模型 ID')} onInput=${event => setModel({ ...model, id: event.currentTarget.value })} spellcheck="false" />
           <button class="ghost tiny" onClick=${() => listModels({ id: path, name: model.provider || 'model', api: model.api, baseUrl: model.baseUrl, apiKeyEnv: model.apiKeyEnv }, setModels)}>${t('List', '获取列表')}</button></div><${ModelList} id=${listId} models=${models} value=${model.id} /></div>`
         : html`<div class="field"><div class="field-label"><label>${t('Model', '模型')}</label></div><select value=${model.id ?? ''} onChange=${event => setModel({ ...model, id: event.currentTarget.value })}>
           <option value="">—</option>${(catalog.data?.models ?? []).map(item => html`<option value=${item.id} disabled=${requireVision && !item.input.includes('image')}>${item.id}${item.input.includes('image') ? '' : t(' (text only)', '（纯文本）')}${item.reasoning ? ' · reasoning' : ''}</option>`)}</select></div>`}
@@ -250,18 +250,23 @@ function ModelEditor({ form, profiles, path = 'model', title = t('Primary thinki
           : t('Only a reasoning model can think; unsupported levels are automatically clamped.', '只有推理模型可以思考；不支持的档位会自动钳制到最接近的可用档位。')}</div>
       </div>
       ${custom ? html`
-        <${ConfigField} form=${form} path=${`${path}.baseModel`} label=${t('Catalog template (optional)', '内置目录模板（可选）')} placeholder="anthropic/claude-fable-5" help=${t('Override automatic catalog template matching (inherits thinking levels, image limits, and model-intrinsic compat).', '覆盖自动匹配的内置目录模板（继承思考档位映射、图片缩放限制和模型固有 compat）。')} />
         <div class="field"><div class="field-label"><label>${t('Input', '输入能力')}</label></div><div class="row">
           ${['text', 'image', 'audio', 'video', 'pdf'].map(kind => html`<label class="check"><input type="checkbox" checked=${input.includes(kind)} onChange=${event => setModel({ ...model, input: event.currentTarget.checked ? [...new Set([...input, kind])] : input.filter(item => item !== kind) })} />${kind}</label>`)}</div></div>
         <${ConfigField} form=${form} path=${`${path}.contextWindow`} type="int" label=${t('Context window (tokens)', '上下文窗口（tokens）')} />
         <${ConfigField} form=${form} path=${`${path}.maxTokens`} type="int" label=${t('Largest output (tokens)', '最大输出（tokens）')} />
         <${ConfigField} form=${form} path=${`${path}.reasoning`} type="bool" label=${t('Reasoning model', '推理模型')} />` : null}
-      <${ConfigField} form=${form} path=${`${path}.cacheRetention`} type="select" options=${cacheRetentions} label=${t('Prompt cache retention', '提示词缓存策略')} help=${t('Controls provider prompt caching and session affinity (default: short).', '控制供应商提示词缓存与会话亲和度（默认 short）。')} />
-      ${path !== 'compaction.model' ? html`<${ConfigField} form=${form} path=${`${path}.deferredTools`} type="select" options=${deferredModes} label=${t('Deferred tools', '低频工具按需加载')} help=${t('Hides ~190 seldom-used platform tools behind find_tools until needed.', '默认通过 find_tools 按需加载约 190 个低频平台工具，减少 schema 膨胀。')} />` : null}
-      <${ConfigField} form=${form} path=${`${path}.maxRetries`} type="int" placeholder="2" label=${t('Transient retries', '瞬时错误重试次数')} help=${t('Automatic retries on 429/5xx/network errors (0–10, default 2).', '遇到 429/5xx/网络波动时的自动重试次数（0–10，默认 2）。')} />
-      <${ConfigField} form=${form} path=${`${path}.mergeConsecutiveUsers`} type="bool" label=${t('Merge consecutive user turns', '合并连续用户消息')} help=${t('Enable for strict chat-template gateways that reject back-to-back user messages.', '当网关或模型模板拒绝连续 user 消息时开启。')} />
-      <${ConfigField} form=${form} path=${`${path}.compat`} type="json" label="compat" help=${custom && gemini(model.api) ? t('Leave empty for Gemini native.', 'Gemini 原生格式请留空。') : t('Gateway differences, such as maxTokensField, thinkingFormat, or mid-conversation tool flags.', '网关差异设置，例如 maxTokensField、thinkingFormat 或对话中工具增量开关。')} />
     </div>
+    <details class="wizard-advanced">
+      <summary class="small muted">${t('Advanced compatibility & performance', '高级兼容与性能设置')}</summary>
+      <div class="fields" style="margin-top:12px">
+        ${custom ? html`<${ConfigField} form=${form} path=${`${path}.baseModel`} label=${t('Catalog template (optional)', '内置目录模板（可选）')} placeholder=${t('provider/model-id', '供应商/模型 ID')} help=${t('Override automatic catalog template matching.', '覆盖自动匹配的内置目录模板。')} />` : null}
+        <${ConfigField} form=${form} path=${`${path}.cacheRetention`} type="select" options=${cacheRetentions} label=${t('Prompt cache retention', '提示词缓存策略')} help=${t('Controls provider prompt caching (default: short).', '控制供应商提示词缓存（默认 short）。')} />
+        ${path !== 'compaction.model' ? html`<${ConfigField} form=${form} path=${`${path}.deferredTools`} type="select" options=${deferredModes} label=${t('Deferred tools', '低频工具按需加载')} help=${t('Loads seldom-used tools on demand.', '按需加载低频工具。')} />` : null}
+        <${ConfigField} form=${form} path=${`${path}.maxRetries`} type="int" placeholder="2" label=${t('Transient retries', '瞬时错误重试次数')} help=${t('Automatic retries on 429/5xx/network errors (0–10, default 2).', '遇到 429/5xx/网络波动时的自动重试次数（0–10，默认 2）。')} />
+        <${ConfigField} form=${form} path=${`${path}.mergeConsecutiveUsers`} type="bool" label=${t('Merge consecutive user turns', '合并连续用户消息')} help=${t('Enable for gateways that reject back-to-back user messages.', '当网关拒绝连续 user 消息时开启。')} />
+        <${ConfigField} form=${form} path=${`${path}.compat`} type="json" label="compat" help=${custom && gemini(model.api) ? t('Leave empty for Gemini native.', 'Gemini 原生格式请留空。') : t('Optional gateway compatibility overrides.', '可选的网关兼容参数覆盖。')} />
+      </div>
+    </details>
   <//>`;
 }
 
@@ -301,7 +306,7 @@ function Secrets({ secrets }) {
     catch (error) { failed(error); }
   };
   return html`<${Card} title=${t('Credentials', '凭据')} actions=${html`<button onClick=${() => setEditing({ name: '', fresh: true })}>${t('Add credential', '添加凭据')}</button>`}>
-    <p class="muted small">${t('Saved separately without value history. Changes apply to connection tests immediately and to the daemon after restart. Restart the management page after changing its login token. External environment credentials are read-only.', '凭据单独保存，不保留旧值历史。连接测试立即使用新值，常驻进程重启后生效。更改网页登录令牌后还需重启管理网页。外部环境提供的凭据只读。')}</p>
+    <p class="muted small">${t('Keys stay local. Tests use changes immediately; restart the daemon to apply.', '密钥仅存本机，测试立即可用，常驻服务重启后生效。')}</p>
     <p class="muted small mono">${secrets.data.file}</p>
     <table class="table"><thead><tr><th>${t('Name', '名称')}</th><th>${t('Used by', '用于')}</th><th>${t('Status', '状态')}</th><th>${t('Source', '来源')}</th><th></th></tr></thead><tbody>
       ${secrets.data.entries.map(secret => html`<tr><td class="mono">${secret.name}</td><td>${secret.usedBy.map(use => html`<${Badge}>${use}<//> `)}</td>
@@ -354,7 +359,7 @@ function DrawingAppEndpoint({ form, profiles }) {
     actions=${html`<${FromProvider} profiles=${profiles.filter(profile => profile.api !== 'google-generative-ai')} onPick=${pick} />
       <button class="ghost" onClick=${() => listModels({ id: 'drawing', name: 'drawing', api: 'openai-completions', baseUrl: curSettings.baseUrl, apiKeyEnv: tokenEnv }, setModels)}>${t('List models', '获取模型列表')}</button>
       <a class="button ghost tiny" href="#/apps">${t('Manage in Apps ↗', '在应用页管理 ↗')}</a>`}>
-    <p class="muted small">${t('Configures apps.drawing (OpenAI-compatible /images/generations and /images/edits). You can also enable, configure, or hot-reload Drawing on the Apps page.', '编辑 apps.drawing（兼容 OpenAI 的 /images/generations 与 /images/edits 接口）。也可以在「应用与账号」页启停、配置和热重载画图应用。')}</p>
+    <p class="muted small">${t('OpenAI-compatible image generation and editing endpoint.', '兼容 OpenAI 格式的生图与修图接口。')}</p>
     <div class="fields">
       <div class="field field-bool">
         <div class="field-label"><label for="drawing-app-enabled">${t('Enabled', '启用画图应用')}</label></div>
@@ -415,7 +420,7 @@ export function ModelsPage({ subtab = '' }) {
   const reviewTargets = assignments ? [{ label: t('Review', '复盘'), model: assignments.review.thinking, source: assignments.review.thinkingSource }] : [];
   const summaryTargets = assignments ? ['main', 'review'].map(owner => ({ label: owner === 'main' ? t('Primary context', '主思考上下文') : t('Review context', '复盘上下文'), model: { ...assignments[owner].compaction, thinkingLevel: assignments[owner].compactionThinkingLevel }, source: assignments[owner].compactionSource })) : [];
   return html`
-    <${PageHeader} title=${t('Models & credentials', '模型与凭据')} eyebrow="MODELS & CONNECTIONS" description=${t('Configure thinking, review, compaction, embedding, drawing endpoints, and local private credentials for all models and apps.', '配置主思考、记忆复盘、上下文压缩、Embedding、绘画接口，以及所有模型与应用的本地私密凭据。')}>
+    <${PageHeader} title=${t('Models & credentials', '模型与凭据')} eyebrow="MODELS & CONNECTIONS" description=${t('Configure AI models and API keys.', '管理 AI 模型与 API 密钥。')}>
       <a class="button ghost" href="#/apps">${t('Apps & accounts ↗', '应用与账号 ↗')}</a>
       <a class="button ghost" href="#/analytics">${t('Cost & cache ↗', '用量与缓存 ↗')}</a>
       <a class="button ghost" href="#/workbench/eval">${t('Behavioral eval ↗', '行为评测 ↗')}</a>
@@ -426,7 +431,7 @@ export function ModelsPage({ subtab = '' }) {
     <div hidden=${tab !== 'providers'}><${Providers} profiles=${profiles} secrets=${secrets.data.entries} form=${form} assignments=${assignments} compatKeysByApi=${compatKeysByApi} /></div>
     <div hidden=${tab !== 'main'}><${ModelEditor} form=${form} profiles=${list} resolvedUse=${mainUse} compatKeysByApi=${compatKeysByApi} /></div>
     <div hidden=${tab !== 'review'} class="stack">
-      <${ModelRole} form=${form} profiles=${list} path="review.model" title=${t('Memory review', '记忆复盘')} help=${t('Follows the primary model unless configured independently. Reviews share her persona and memory and cannot send messages.', '默认跟随主模型，也可以独立配置。复盘共享她的人格与记忆，不能发送消息。')} targets=${reviewTargets} resolvedUse=${reviewUse} compatKeysByApi=${compatKeysByApi} />
+      <${ModelRole} form=${form} profiles=${list} path="review.model" title=${t('Memory review', '记忆复盘')} help=${t('Follows the primary model unless configured independently. Reviews share their persona and memory and cannot send messages.', '默认跟随主模型，也可以独立配置。复盘共享 TA 的人格与记忆，不能发送消息。')} targets=${reviewTargets} resolvedUse=${reviewUse} compatKeysByApi=${compatKeysByApi} />
       <${Card} title=${t('Review context', '复盘上下文')}><div class="fields">
         <${ConfigField} form=${form} path="review.limits.contextTokens" type="int" label=${t('Context window used (tokens)', '使用的上下文窗口（tokens）')} placeholder=${form.get('limits.contextTokens') ?? form.effective.limits?.contextTokens} help=${t('Unset follows the primary context cap.', '不设置则跟随主思考窗口上限。')} />
         <${ConfigField} form=${form} path="review.limits.outputReserveTokens" type="int" label=${t('Output reserve (tokens)', '输出预留（tokens）')} placeholder=${form.get('limits.outputReserveTokens') ?? form.effective.limits?.outputReserveTokens} help=${t('Unset follows the primary output reserve.', '不设置则跟随主思考输出预留。')} />
@@ -441,7 +446,7 @@ export function ModelsPage({ subtab = '' }) {
     </div>
     <div hidden=${tab !== 'embedding'}>
     <${Endpoint} form=${form} profiles=${list} section="embedding" testable title=${t('Embedding (recall by meaning)', 'Embedding（按语义想起）')}
-      help=${t('An OpenAI-compatible /embeddings endpoint. Each threshold belongs to the model and must be calibrated again for another; these were set for qwen3-vl-embedding.', '兼容 OpenAI 的 /embeddings 接口。每个阈值都取决于模型，换模型需要重新校准；当前默认值按 qwen3-vl-embedding 校准。')}
+      help=${t('OpenAI-compatible embeddings endpoint for semantic recall. Thresholds depend on the chosen embedding model.', '兼容 OpenAI 格式的向量嵌入接口，用于按语义回忆。阈值需与所选模型匹配。')}
       fields=${[
         { path: 'threshold', type: 'number', step: 0.01, label: t('Spontaneous recall threshold', '自动想起阈值') },
         { path: 'searchThreshold', type: 'number', step: 0.01, label: t('Deliberate recall threshold', '主动回忆阈值') },
@@ -449,7 +454,7 @@ export function ModelsPage({ subtab = '' }) {
         { path: 'stickerThreshold', type: 'number', step: 0.01, label: t('Sticker suggestion threshold', '表情推荐阈值') },
         { path: 'stickerLimit', type: 'int', label: t('Stickers per observation', '每次推荐的表情数') },
         { path: 'timeoutMs', type: 'ms', label: t('Timeout (ms)', '超时（毫秒）') },
-        { path: 'selfNames', type: 'list', label: t('Names people call her', '别人对她的称呼'), help: t('One per line; these are left out when matching, so being named does not match every memory that names her.', '每行一个；匹配时会忽略这些称呼，避免消息因为提到她就匹配上所有提到她的记忆。') },
+        { path: 'selfNames', type: 'list', label: t('Names people call them', '别人对 TA 的称呼'), help: t('One per line; ignored during matching so being named does not match every memory.', '每行一个；匹配时会忽略这些称呼，避免消息因为提到 TA 就命中所有记忆。') },
       ]} />
     </div><div hidden=${tab !== 'drawing'}>
     <${DrawingAppEndpoint} form=${form} profiles=${list} />

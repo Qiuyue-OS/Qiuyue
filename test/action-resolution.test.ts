@@ -540,7 +540,9 @@ test('the offline CLI lists, inspects and resolves under the lease, and restrict
     return output;
   };
   const help = await cli('help');
-  for (const name of ['actions unknown', 'actions show', 'actions resolve', verified.reasonCode, rejected.reasonCode]) assert.ok(help.includes(name));
+  for (const name of ['actions unknown', 'actions show', 'actions resolve']) assert.ok(help.includes(name));
+  const resolveHelp = await cli('actions', 'resolve', '--help');
+  for (const name of [verified.reasonCode, rejected.reasonCode]) assert.ok(resolveHelp.includes(name));
   for (const flag of ['--status', '--reason', '--evidence', '--limit', '--offset']) {
     await assert.rejects(cli('status', flag, 'input'), /only available for actions/);
   }

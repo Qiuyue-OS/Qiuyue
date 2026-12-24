@@ -67,7 +67,7 @@ test('CLI help renders Qiuyue OS branding and new offline OS subcommands (EN and
   assert.match(enHelp, /Qiuyue OS/);
   assert.match(enHelp, /tasks \[list\]/);
   assert.match(enHelp, /tasks cancel <thought\|review\|compaction>/);
-  assert.match(enHelp, /apps jobs/);
+  assert.match(enHelp, /apps list\|status\|jobs/);
   assert.match(enHelp, /backup inspect/);
   assert.match(enHelp, /restore <dir> \[--dry-run\] \[--yes\]/);
   assert.match(enHelp, /apps install/);
@@ -80,7 +80,7 @@ test('CLI help renders Qiuyue OS branding and new offline OS subcommands (EN and
   assert.match(zhHelp, /秋月 OS/);
   assert.match(zhHelp, /tasks \[list\]/);
   assert.match(zhHelp, /tasks cancel <thought\|review\|compaction>/);
-  assert.match(zhHelp, /apps jobs/);
+  assert.match(zhHelp, /apps list\|status\|jobs/);
   assert.match(zhHelp, /backup inspect/);
   assert.match(zhHelp, /restore/);
 
