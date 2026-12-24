@@ -623,6 +623,24 @@ test('the persona and the system prompt are checked before saving, and the opera
   assert.ok(existsSync(join(dir, 'system-prompt.md')), 'going back to the built-in prompt leaves the operator file on disk');
 }));
 
+test('a stale prompt editor cannot remove a newer override or reactivate a template after reset', () => page(async (call, dir) => {
+  const text = 'First {{persona}}\n<!-- current-context -->\n';
+  const update = (text: string, hash: string) => call('/api/prompt', { method: 'PUT', body: { text, hash } });
+  const reset = (hash: string) => call('/api/prompt', { method: 'DELETE', body: { hash } });
+  const initial = (await call('/api/prompt')).body;
+  const first = await update(text, initial.hash);
+  const current = (await call('/api/prompt')).body;
+  assert.equal((await reset(initial.hash)).status, 409);
+  assert.equal((await call('/api/prompt')).body.override, text);
+  const result = await reset(current.hash);
+  assert.equal(result.status, 200);
+  assert.equal((await update('Stale ' + text, current.hash)).status, 409);
+  assert.equal((await call('/api/prompt')).body.override, undefined);
+  assert.equal(readFileSync(join(dir, 'system-prompt.md'), 'utf8'), text);
+  assert.deepEqual(first.body.prompt, current);
+  assert.deepEqual(result.body.prompt, (await call('/api/prompt')).body);
+}));
+
 test('credentials are masked, stored separately, version-checked, and cannot be read through history', async () => page(async (call, dir) => {
   const before = await call('/api/secrets');
   assert.equal(before.body.entries.find((item: any) => item.name === 'MODEL_API_KEY').value, '••••1234');

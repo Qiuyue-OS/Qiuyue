@@ -1,7 +1,7 @@
 import { useSection, useUnsavedChanges } from '../navigation.js';
-import { api, Badge, Card, ContextNote, DiffView, failed, html, Loading, Modal, PageHeader, Tabs, t, time, toast, useAsync, useMemo, useOperation, useState } from '../lib.js';
+import { api, Badge, Card, ContextNote, DiffView, html, Loading, Modal, PageHeader, Tabs, t, time, toast, useAsync, useMemo, useState } from '../lib.js';
 import { Markdown } from '../markdown.js';
-import { History } from '../history.js';
+import { History, useFileReview } from '../history.js';
 import { CorrectMemoryModal, ForgetMemoryModal, MemoryDetailModal, memoryKindLabel, memoryKindTone, RetireMemoryModal, scopeLabel } from '../memory-modals.js';
 import { PromptWorkspace } from './prompt.js';
 import { PersonaPacks } from './persona-packs.js';
@@ -11,23 +11,23 @@ function PersonaFile({ identityName, refresh }) {
   const file = useAsync(() => api('/api/persona'));
   const [text, setText] = useState(null);
   const [review, setReview] = useState(false);
-  const [busy, run] = useOperation();
   const [result, setResult] = useState(null);
   const dirty = text !== null && text !== file.data?.text;
   useUnsavedChanges(dirty);
+  const change = useFileReview('/api/persona', file, () => setReview(false), () => {
+    if (!dirty) setText(null);
+    setResult(null);
+  });
   if (!file.data) return html`<${Loading} state=${file} />`;
   const value = text ?? file.data.text;
-  const save = () => run('save', async () => {
-    try {
-      const saved = await api('/api/persona', { method: 'PUT', timeout: 30_000, body: { text: value, hash: file.data.hash } });
-      if (!saved?.hash) throw new Error(t('Check the saved file before trying again.', '请先核对已保存的文件。'));
-      file.set({ ...file.data, text: value.replace(/\r\n?/g, '\n'), hash: saved.hash });
-      setResult(saved);
-      setReview(false);
-      setText(current => current === value ? null : current);
-      refresh?.();
-      toast(t('Persona saved. Restart the daemon to use it.', '人格已保存，重启常驻进程后生效。'), 'ok');
-    } catch (error) { failed(error); }
+  const save = () => change.save(async () => {
+    const saved = await api('/api/persona', { method: 'PUT', timeout: 30_000, body: { text: value, hash: file.data.hash } });
+    if (!saved?.hash) throw new Error(t('Check the saved file before trying again.', '请先核对已保存的文件。'));
+    file.set({ ...file.data, text: value.replace(/\r\n?/g, '\n'), hash: saved.hash });
+    setResult(saved);
+    setText(current => current === value ? null : current);
+    refresh?.();
+    toast(t('Persona saved. Restart the daemon to use it.', '人格已保存，重启常驻进程后生效。'), 'ok');
   });
   return html`<div class="editor-layout">
     <div class="stack">
@@ -49,10 +49,11 @@ function PersonaFile({ identityName, refresh }) {
       <//>
       <${History} kind="persona" current=${value} onLoad=${setText} saved=${file.data.hash} />
     </aside>
-    ${review ? html`<${Modal} busy=${Boolean(busy)} wide title=${t('Save core persona', '保存核心人格')} onClose=${() => setReview(false)}
-      footer=${html`<button class="ghost" disabled=${Boolean(busy)} onClick=${() => setReview(false)}>${t('Cancel', '取消')}</button><button class="primary" disabled=${Boolean(busy)} onClick=${save}>${t('Save', '保存')}</button>`}>
+    ${review ? html`<${Modal} busy=${change.busy} wide title=${t('Save core persona', '保存核心人格')} onClose=${change.close}
+      footer=${html`<button class="ghost" disabled=${change.busy} onClick=${change.close}>${t('Cancel', '取消')}</button><button class="primary" disabled=${change.blocked} onClick=${save}>${t('Save', '保存')}</button>`}>
       <p class="note warn">${t('The next start begins a fresh working context. Memories, development, and continuing state are kept.', '下次启动时工作上下文会重新开始。记忆、发展和持续状态都保留。')}</p>
       <${DiffView} before=${file.data.text} after=${value} />
+      ${change.warning}
     <//>` : null}
   </div>`;
 }

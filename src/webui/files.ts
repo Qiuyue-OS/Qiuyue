@@ -63,7 +63,7 @@ export class OperatorFiles {
       return loadConfig(path);
     } finally { for (const path of files) rmSync(path, { force: true }); }
   }
-  private guard(path: string, baseHash?: string) {
+  private guard(path: string | undefined, baseHash?: string) {
     if (baseHash !== undefined && hash(readText(path)) !== baseHash) throw new ConflictError('This file changed on disk after the page loaded it. Reload to see the current version before saving.');
   }
   guardConfig(baseHash?: string) { this.guard(this.configPath, baseHash); }
@@ -102,21 +102,27 @@ export class OperatorFiles {
   savePrompt(text: string, baseHash?: string) {
     text = normalized(text);
     checkSystemPrompt(text);
-    const raw = this.raw();
+    const config = this.configText();
+    const raw = this.raw(config);
     const file = typeof raw.systemPromptFile === 'string' && raw.systemPromptFile ? raw.systemPromptFile : 'system-prompt.md';
     const path = resolve(this.base, file);
-    if (raw.systemPromptFile) this.guard(path, baseHash);
+    // Reset removes the reference but leaves the old override on disk. The
+    // editor must still match the active template before reattaching it.
+    this.guard(this.promptPath(raw), baseHash);
     const next = { ...raw, systemPromptFile: file };
     this.check(next, { prompt: text });
-    this.replace('prompt', path, text);
-    if (!raw.systemPromptFile) this.replace('config', this.configPath, JSON.stringify(next, null, 2) + '\n');
+    this.replace('prompt', path, text, raw.systemPromptFile ? baseHash : undefined);
+    if (!raw.systemPromptFile) this.replace('config', this.configPath, JSON.stringify(next, null, 2) + '\n', hash(config));
     writeAtomic(this.promptBasePath, this.prompt().builtin);
   }
   /** Go back to the built-in prompt. The operator's file stays on disk and in history; only the reference goes. */
-  resetPrompt() {
-    const { systemPromptFile: _dropped, ...raw } = this.raw();
+  resetPrompt(baseHash?: string) {
+    const config = this.configText();
+    const current = this.raw(config);
+    this.guard(this.promptPath(current), baseHash);
+    const { systemPromptFile: _dropped, ...raw } = current;
     this.check(raw);
-    this.replace('config', this.configPath, JSON.stringify(raw, null, 2) + '\n');
+    this.replace('config', this.configPath, JSON.stringify(raw, null, 2) + '\n', hash(config));
   }
   credentials() {
     let file: unknown;

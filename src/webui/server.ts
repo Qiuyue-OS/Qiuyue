@@ -1105,8 +1105,14 @@ export class WebUi {
       return { ...this.after(), hash: savedHash };
     });
     this.on('GET', '/api/prompt', () => this.files.prompt());
-    this.on('PUT', '/api/prompt', ({ body }) => { this.files.savePrompt(String(body.text ?? ''), body.hash); return this.after(); });
-    this.on('DELETE', '/api/prompt', () => { this.files.resetPrompt(); return this.after(); });
+    this.on('PUT', '/api/prompt', ({ body }) => {
+      this.files.savePrompt(String(body.text ?? ''), body.hash);
+      return { ...this.after(), prompt: this.files.prompt() };
+    });
+    this.on('DELETE', '/api/prompt', ({ body }) => {
+      this.files.resetPrompt(body.hash);
+      return { ...this.after(), prompt: this.files.prompt() };
+    });
     this.on('GET', '/api/context/breakdown', ({ url }) => {
       const current = this.current();
       return this.reader.contextBreakdown({

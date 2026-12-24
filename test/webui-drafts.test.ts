@@ -9,6 +9,7 @@ import { GalleryPage } from '../src/webui/public/pages/gallery.js';
 import { AppsPage } from '../src/webui/public/pages/apps.js';
 import { ConfigPage } from '../src/webui/public/pages/config.js';
 import { ModelsPage } from '../src/webui/public/pages/models.js';
+import { PromptWorkspace } from '../src/webui/public/pages/prompt.js';
 
 const raw = {
   identity: { name: 'Before' },
@@ -16,7 +17,8 @@ const raw = {
   policies: { conversations: {} },
 };
 
-async function editor(t: TestContext, page: typeof ConfigPage | typeof ModelsPage | typeof GalleryPage | typeof AppsPage, request: (url: string, init: RequestInit) => Promise<Response>) {
+async function editor(t: TestContext, page: typeof ConfigPage | typeof ModelsPage | typeof GalleryPage | typeof AppsPage | typeof PromptWorkspace,
+  request: (url: string, init: RequestInit) => Promise<Response>, overview = {}) {
   const { document, window } = parseHTML('<html><body><main></main></body></html>');
   const root = document.querySelector('main')!;
   const globals = { document, window, addEventListener() {}, removeEventListener() {} };
@@ -48,11 +50,44 @@ async function editor(t: TestContext, page: typeof ConfigPage | typeof ModelsPag
     el.dispatchEvent(new window.Event('input'));
   });
   const click = async (selector: string) => update(() => field(selector).click());
-  await update(() => render(html`<${page} overview=${{}} />`, root));
+  await update(() => render(html`<${page} overview=${overview} />`, root));
   return { root, update, enter, field, click };
 }
 const name = '[id="field-identity.name"]';
 const policies = '[id="field-policies.conversations"]';
+
+test('prompt review keeps the draft on conflict, shows the updated diff and uses the save receipt', async t => {
+  const builtin = '{{persona}}\n<!-- current-context -->\n';
+  const saved = 'Edited\n' + builtin;
+  const hashes: string[] = [];
+  let reads = 0;
+  const { root, enter, field, click } = await editor(t, PromptWorkspace, async (url, init) => {
+    if (url.startsWith('/api/history')) return Response.json([]);
+    assert.equal(url, '/api/prompt');
+    if (init.method === 'GET') {
+      if (++reads === 1) return Response.json({ builtin, hash: 'a' });
+      if (reads === 2) return Response.json({ builtin, override: 'Other\n' + builtin, hash: 'b' });
+      return Response.json({ error: 'Failed read after save' }, { status: 503 });
+    }
+    hashes.push(JSON.parse(String(init.body)).hash);
+    if (hashes.length === 1) return Response.json({ error: 'version conflict' }, { status: 409 });
+    return Response.json({ context: null, prompt: { builtin, override: saved, hash: 'c' } });
+  });
+  await enter('textarea.editor', saved);
+  await click('.editor-actions .primary');
+  await click('.modal-foot .primary');
+  assert.equal(field('.modal-foot .primary').disabled, true);
+  await click('.modal-body [role="alert"] button');
+  assert.equal(root.querySelector('.modal'), null);
+  assert.equal(field('textarea.editor').value, saved);
+  await click('.editor-actions .primary');
+  assert.match(field('.modal').textContent!, /Other/);
+  await click('.modal-foot .primary');
+  assert.equal(reads, 2);
+  assert.deepEqual(hashes, ['a', 'b']);
+  assert.equal(field('textarea.editor').value, saved);
+  assert.equal(field('.editor-actions .primary').disabled, true);
+});
 
 test('invalid JSON in an advanced field blocks saving the previous value and is reset by discard', async t => {
   const { enter, field, click, update } = await editor(t, ConfigPage, async () => assert.fail('Unexpected request'));
