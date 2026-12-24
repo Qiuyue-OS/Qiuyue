@@ -4,6 +4,21 @@ All notable changes to **Qiuyue OS** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.2] - 2026-12-24
+
+Hotfix release resolving Windows desktop first-launch startup failure (`WebUI exited before signaling readiness.`) and self-hosting landing page web fonts.
+
+### Fixed
+
+- **Windows Desktop First-Launch Failure** — Simplified canonicalized `data_dir` and `runtime_dir` paths in the Tauri launcher (`dunce`) so Windows `\\?\` extended-length prefixes are no longer passed to bundled Node.js, Explorer, WebView2, or autostart entries.
+- **Windows CLI Entrypoint & Path Normalization** — Hardened `isMainModule()`, `sameConfigPath()`, and `controlEndpoint()` to strip Windows `\\?\` / `\\?\UNC\` verbatim prefixes and compare Windows paths case-insensitively.
+- **Desktop Startup Diagnostics & Boot Sequencing** — Flush stderr and report real process exit codes (including Windows NTSTATUS hex codes) on startup failures, keep draining WebUI stdout after readiness to prevent `EPIPE`, and grant exact-port Tauri capabilities before publishing `loginUrl` off the UI thread.
+
+### Changed
+
+- **Website Hosting & Self-Hosted Fonts** — Migrated landing page URLs to `qiuyue-os.github.io` and self-hosted variable WOFF2 fonts for reliable China and global access.
+- **Windows Rust CI Coverage** — Added `windows-latest` to the `desktop-rust` CI matrix.
+
 ## [0.1.1] - 2026-12-24
 
 Visual & brand refresh, autonomous life enabled by default, 5 built-in bilingual starter personas, WebUI polish, and migration to the `Qiuyue-OS` organization.
@@ -68,6 +83,7 @@ First source release candidate of Qiuyue OS.
 - Hardened offline Life Snapshot restores and hot backups to strictly exclude credentials and reject sensitive custom headers.
 - Refreshed bilingual READMEs with light/dark vector architecture diagrams and Qiuyue mascot artwork.
 
+[0.1.2]: https://github.com/Qiuyue-OS/Qiuyue/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/Qiuyue-OS/Qiuyue/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/Qiuyue-OS/Qiuyue/compare/v0.1.0-rc.1...v0.1.0
 [0.1.0-rc.1]: https://github.com/Qiuyue-OS/Qiuyue/releases/tag/v0.1.0-rc.1
