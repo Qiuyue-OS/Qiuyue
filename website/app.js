@@ -176,7 +176,6 @@ function renderPlayground(animate = false) {
         <div class="xray-section-label">${escapeHtml(sc.actionLabel)}</div>
         <span class="action-chip">${escapeHtml(sc.actionChip)}</span>
       </div>
-      <p class="xray-note">${escapeHtml(sc.note)}</p>
     `;
   }
 }
