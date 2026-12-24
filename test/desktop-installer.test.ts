@@ -26,6 +26,10 @@ test('the one-click installer verifies the replacement before moving a marked ru
   const activate = installer.indexOf('Rename "$PayloadDir\\runtime" "$INSTDIR\\runtime"');
   const restore = installer.indexOf('Rename "$PayloadDir\\old-runtime" "$INSTDIR\\runtime"');
   assert.ok(extract > 0 && extract < validate && validate < swap && swap < activate && activate < restore);
+  for (const file of ['index.html', 'login.js', 'main.js', 'style.css']) {
+    const entry = installer.indexOf('IfFileExists "$PayloadDir\\runtime\\dist\\webui\\public\\' + file + '" 0 missing_panel');
+    assert.ok(extract < entry && entry < swap, 'check ' + file + ' before modifying the previous runtime');
+  }
   const install = installer.slice(0, installer.indexOf('Function un.onInit'));
   assert.doesNotMatch(install, /RMDir\s+\/r\s+"\$(?:INSTDIR|APPDATA|LOCALAPPDATA)/i);
   assert.match(install, /RunAsUser[^\n]*\n\s+Pop \$0\s+\$\{If\} \$0 != 0/);

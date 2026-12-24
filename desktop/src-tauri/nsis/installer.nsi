@@ -335,6 +335,8 @@ LangString QyRetry ${LANG_SIMPCHINESE} "请查看下方原因，关闭秋月 OS 
 LangString QyRetry ${LANG_ENGLISH} "Check the message below, close Qiuyue OS and run setup again."
 LangString QyIncomplete ${LANG_SIMPCHINESE} "文件未能完整写入。请检查安装包、文件夹权限和可用空间。"
 LangString QyIncomplete ${LANG_ENGLISH} "Incomplete files. Check your download, folder permissions and free space."
+LangString QyPanelMissing ${LANG_SIMPCHINESE} "控制面板文件缺失。请重新下载安装包后再试。"
+LangString QyPanelMissing ${LANG_ENGLISH} "Control panel files are missing. Download the installer again and retry."
 LangString QyShortcut ${LANG_SIMPCHINESE} "部分快捷方式未能创建。可从安装目录运行 ${MAINBINARYNAME}.exe。"
 LangString QyShortcut ${LANG_ENGLISH} "A shortcut is missing. Open ${MAINBINARYNAME}.exe in the install folder."
 
@@ -348,9 +350,14 @@ Function ShowInstallProgress
 FunctionEnd
 
 Function FinishInstallProgress
-  ; NSIS fills the progress bar on abort. Only the failure message should remain.
-  IfAbort 0 +2
+  ; NSIS fills the progress bar and enables Cancel instead of Next on
+  ; failure. Hide the inactive exit button and any false full bar.
+  IfAbort failed
+  ShowWindow $mui.Button.Cancel ${SW_HIDE}
+  Return
+  failed:
     ShowWindow $mui.InstFilesPage.ProgressBar ${SW_HIDE}
+    ShowWindow $mui.Button.Next ${SW_HIDE}
 FunctionEnd
 
 Function .onInit
@@ -534,6 +541,12 @@ Section Install
   IfFileExists "$PayloadDir\${MAINBINARYNAME}.exe" 0 incomplete
   IfFileExists "$PayloadDir\runtime\dist\cli.js" 0 incomplete
   IfFileExists "$PayloadDir\runtime\runtime-manifest.json" 0 incomplete
+  ; The service can start with a broken login or panel. Check both entry
+  ; points before replacing a working installation.
+  IfFileExists "$PayloadDir\runtime\dist\webui\public\index.html" 0 missing_panel
+  IfFileExists "$PayloadDir\runtime\dist\webui\public\login.js" 0 missing_panel
+  IfFileExists "$PayloadDir\runtime\dist\webui\public\main.js" 0 missing_panel
+  IfFileExists "$PayloadDir\runtime\dist\webui\public\style.css" 0 missing_panel
   ${If} $PayloadDir != $INSTDIR
     ; Tauri's sole resource root is runtime/. Never touch AppData or userdata.
     SetOutPath "$INSTDIR"
@@ -662,6 +675,10 @@ Section Install
     ${EndIf}
   ${EndIf}
   Goto complete
+
+  missing_panel:
+    StrCpy $AbortHint "$(QyPanelMissing)"
+    Goto incomplete
 
   ; A locked file must not leave a half-swapped pair. Preserve the staging
   ; directory on failure so even an unsuccessful rollback is recoverable.
