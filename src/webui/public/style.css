@@ -2731,10 +2731,21 @@ button.feed-more { background: none; border: 0; box-shadow: none; padding: 6px 0
   align-items: center;
   justify-content: space-between;
   gap: 12px;
+  margin: 0;
   padding: 12px 16px;
   cursor: pointer;
   user-select: none;
   list-style: none;
+}
+.health-fold-body { margin-top: 8px; }
+.health-fold-body > .card { padding: 14px 16px; }
+.health-fold-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 10px;
 }
 .health-fold > summary.health-fold-summary::-webkit-details-marker { display: none; }
 .health-fold > summary.health-fold-summary strong::before {
@@ -3634,6 +3645,8 @@ button.feed-more { background: none; border: 0; box-shadow: none; padding: 6px 0
 .chron-more summary { color: var(--accent); cursor: pointer; }
 .chron-more blockquote, .chron-before { border-left: 2px solid var(--line-strong); padding: 4px 14px; margin: 10px 0 0; color: var(--muted); }
 .chron-art { margin: 4px 0 0; display: grid; align-items: center; grid-template-columns: minmax(130px, 38%) minmax(0, 1fr); gap: 24px; }
+.chron-art-preview { display: block; width: 100%; padding: 0; border: 0; background: transparent; box-shadow: none; cursor: zoom-in; }
+.chron-art-preview:hover:not(:disabled) { border-color: transparent; background: transparent; color: inherit; }
 .chron-art img { display: block; width: 100%; object-fit: contain; max-height: 370px; border-radius: var(--radius-sm); }
 .chron-export { display: grid; gap: 16px; }
 .chron-export p { margin: 0; }

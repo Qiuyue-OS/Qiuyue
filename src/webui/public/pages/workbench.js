@@ -339,6 +339,154 @@ function HotBackupModal({ onClose, onDone }) {
   <//>`;
 }
 
+function RestoreSnapshotModal({ snapshot, daemonRunning, onClose, onRestored }) {
+  const [confirmed, setConfirmed] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+
+  const preview = useAsync(
+    signal => daemonRunning
+      ? Promise.resolve(null)
+      : api('/api/backups/restore', { method: 'POST', body: { id: snapshot.id, dryRun: true }, signal }),
+    [snapshot.id, daemonRunning],
+  );
+
+  const plan = preview.data;
+  const canRestore = !daemonRunning && confirmed && !busy && Boolean(plan) && !preview.error;
+
+  const executeRestore = async () => {
+    if (!canRestore) return;
+    setBusy(true);
+    setError('');
+    try {
+      const result = await api('/api/backups/restore', {
+        method: 'POST',
+        body: { id: snapshot.id, dryRun: false, confirm: true },
+      });
+      toast(t('Life Snapshot restored. Start the daemon when ready.', '生命快照已恢复，确认无误后可启动常驻进程。'), 'ok');
+      onRestored(result);
+    } catch (err) {
+      setError(err.message);
+      failed(err);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return html`<${Modal} title=${t('Restore Life Snapshot', '恢复生命快照')} wide onClose=${() => { if (!busy) onClose(); }}
+    footer=${html`
+      <button class="ghost" disabled=${busy} onClick=${onClose}>${t('Cancel', '取消')}</button>
+      <button class="danger" disabled=${!canRestore} onClick=${executeRestore}>
+        ${busy ? t('Restoring…', '正在恢复…') : t('Confirm restore', '确认恢复快照')}
+      </button>
+    `}>
+    <div class="stack-sm">
+      ${daemonRunning ? html`<div class="note warn" role="alert">
+        ${t(
+          'The daemon is currently running. Stop the daemon first (from the top bar or Overview) before restoring a Life Snapshot so the live SQLite database is never corrupted.',
+          '常驻进程正在运行。恢复生命快照必须在停机状态下执行，请先停止常驻进程再继续，以免损坏运行中的数据库。',
+        )}
+      </div>` : html`<div class="note warn">
+        ${t(
+          'Restoring replaces your current life database, config.json, persona, system prompt, gallery drawings, and app data with this snapshot. A pre-restore safety backup of your current state is created automatically first, and credentials.json is strictly preserved.',
+          '恢复将使用此快照覆盖当前记忆数据库、config.json、人设、提示词、作品画廊与应用数据。系统会先自动备份当前状态（pre-restore-*），且绝不覆盖 credentials.json 凭据文件。',
+        )}
+      </div>`}
+
+      ${error ? html`<div class="note error" role="alert">${error}</div>` : null}
+
+      <div class="mem-facts-grid">
+        <div><span>${t('Snapshot ID', '快照目录')}</span><strong class="mono">${snapshot.id}</strong></div>
+        <div><span>${t('Created at', '创建时间')}</span><strong>${fullDate(snapshot.createdAt)}</strong></div>
+        <div><span>${t('Format & size', '格式与体积')}</span><strong>${snapshot.version ? `Snapshot v${snapshot.version}` : '—'} · ${snapshot.totalBytes != null ? formatBytes(snapshot.totalBytes) : '—'}</strong></div>
+        <div><span>${t('Database size', '数据库大小')}</span><strong>${snapshot.databaseBytes != null ? formatBytes(snapshot.databaseBytes) : '—'}</strong></div>
+      </div>
+
+      ${!daemonRunning ? (preview.loading && !plan ? html`<${Loading} state=${preview} />` : preview.error ? html`
+        <div class="note error" role="alert">${preview.error.message}</div>
+      ` : plan ? html`<div class="stack-sm">
+        <div class="compact-list-item">
+          <div class="small"><strong>${t('Restore preview (dry-run verified)', '恢复预演（校验通过）')}</strong></div>
+          <div class="small muted" style="margin-top:4px">
+            ${t(
+              `${plan.files?.length ?? 0} core file(s) · ${plan.drawings?.count ?? 0} drawing(s) · ${plan.appsData?.instances?.length ?? 0} app instance data folder(s)`,
+              `${plan.files?.length ?? 0} 个核心文件 · ${plan.drawings?.count ?? 0} 件画廊文件 · ${plan.appsData?.instances?.length ?? 0} 个应用数据目录`,
+            )}
+          </div>
+          ${plan.missingApps?.length ? html`<div class="small warn-text" style="margin-top:6px">
+            ${t('Missing external apps to install after restore:', '恢复后需安装以下外部应用包：')} <span class="mono">${plan.missingApps.join(', ')}</span>
+          </div>` : null}
+          ${plan.warnings?.length ? html`<ul class="small muted" style="margin:6px 0 0;padding-left:18px">
+            ${plan.warnings.map((w, idx) => html`<li key=${idx}>${w}</li>`)}
+          </ul>` : null}
+        </div>
+        <label class="check" style="align-items:flex-start">
+          <input type="checkbox" checked=${confirmed} disabled=${busy} onChange=${event => setConfirmed(event.currentTarget.checked)} />
+          <span class="small">${t(
+            'I confirm the daemon is stopped and understand that current memories, configuration, and app data will be backed up first and then replaced by this snapshot.',
+            '我已确认常驻进程已停止，知晓系统会先自动备份当前状态，再用此生命快照覆盖当前的记忆、配置与应用数据。',
+          )}</span>
+        </label>
+      </div>` : null) : null}
+    </div>
+  <//>`;
+}
+
+function LifeSnapshotsCard({ backupsState, daemonRunning, onSelectRestore, lastRestore, onDismissRestore }) {
+  const items = backupsState.data?.items ?? [];
+  const backupsDir = backupsState.data?.backupsDir ?? '';
+
+  return html`<${Card}
+    title=${t('Life Snapshots', '生命快照列表')}
+    subtitle=${backupsDir ? html`<span class="mono">${backupsDir}</span>` : t('Browse verified hot backups and restore safely when the daemon is stopped.', '查看已有的在线热备份与安全快照，停机后可直接一键恢复。')}
+    actions=${html`
+      <${Badge} kind=${items.length ? 'info' : ''}>${t(`${items.length} snapshot(s)`, `共 ${items.length} 份`)}<//>
+      <button type="button" class="ghost tiny" disabled=${backupsState.loading} onClick=${backupsState.reload}>${t('Refresh', '刷新')}</button>
+    `}>
+    ${lastRestore ? html`<div class="note ok" style="margin-bottom:12px">
+      <div class="row between wrap" style="gap:8px">
+        <strong>${t('Snapshot restored successfully', '生命快照已恢复完成')}</strong>
+        <button type="button" class="ghost tiny" onClick=${onDismissRestore}>${t('Dismiss', '收起')}</button>
+      </div>
+      <div class="small" style="margin-top:4px">
+        ${t('SQLite integrity verified. Start the daemon when you are ready to resume.', '已完成恢复并通过 SQLite 完整性校验。确认无误后可启动常驻进程。')}
+        ${lastRestore.safetyBackupDir ? html` <span class="muted">${t('Safety backup:', '恢复前自动备份：')} <span class="mono">${lastRestore.safetyBackupDir}</span></span>` : null}
+      </div>
+    </div>` : null}
+
+    ${!backupsState.data ? html`<${Loading} state=${backupsState} />` : !items.length ? html`
+      <p class="muted small" style="margin:0">${t('No Life Snapshots found yet. Click “Hot backup…” above to create your first snapshot.', '当前备份目录下还没有生命快照。可点击上方「在线热备份…」创建第一份快照。')}</p>
+    ` : html`<div class="compact-list">
+      ${items.map(snap => html`<div key=${snap.id} class="compact-list-item">
+        <div class="row between wrap" style="gap:8px">
+          <div class="row wrap small" style="gap:6px;min-width:0">
+            <strong class="mono">${snap.id}</strong>
+            ${snap.version ? html`<${Badge} kind="info">v${snap.version}<//>` : null}
+            ${snap.kind === 'safety' ? html`<${Badge}>${t('Safety backup', '安全备份')}<//>` : null}
+            <${Badge} kind=${snap.valid && snap.integrityOk ? 'ok' : 'bad'}>
+              ${snap.valid && snap.integrityOk ? t('Verified', '校验通过') : t('Invalid', '校验失败')}
+            <//>
+          </div>
+          <button type="button" class="ghost tiny"
+            disabled=${!snap.valid}
+            title=${!snap.valid ? t('This snapshot failed integrity verification and cannot be restored.', '该快照校验未通过，无法恢复。') : daemonRunning ? t('Stop the daemon first to restore this snapshot.', '停机后可恢复此快照（点击查看说明）') : t('Preview and restore this snapshot offline', '预演并恢复此生命快照')}
+            onClick=${() => onSelectRestore(snap)}>
+            ${t('Restore…', '恢复快照…')}
+          </button>
+        </div>
+        <div class="row wrap small muted" style="gap:10px;margin-top:4px">
+          <span class="mono">${fullDate(snap.createdAt)}</span>
+          ${snap.totalBytes != null ? html`<span>${t('Total', '总计')} ${formatBytes(snap.totalBytes)}</span>` : null}
+          ${snap.databaseBytes != null ? html`<span>${t('DB', '数据库')} ${formatBytes(snap.databaseBytes)}</span>` : null}
+          ${snap.drawings ? html`<span>${t(`${snap.drawings.count} drawing(s)`, `${snap.drawings.count} 张画作`)}</span>` : null}
+          ${snap.appsData ? html`<span>${t(`${snap.appsData.instances?.length ?? 0} app data`, `${snap.appsData.instances?.length ?? 0} 个应用数据`)}</span>` : null}
+        </div>
+        ${snap.error ? html`<div class="small error" style="margin-top:4px">${snap.error}</div>` : null}
+      </div>`)}
+    </div>`}
+  <//>`;
+}
+
 const taskTargetLabel = target => ({
   thought: t('Thought', '当前思考'),
   review: t('Memory review', '记忆复盘'),
@@ -352,7 +500,7 @@ const appHealthBadge = state => ({
   unloaded: { kind: 'warn', label: t('Unloaded', '未加载') },
 })[state] ?? { kind: '', label: state };
 
-function KernelTasksCard({ tasksState }) {
+function KernelTasksCard({ tasksState, embedded = false }) {
   const [confirmTarget, setConfirmTarget] = useState(null);
   const [cancelling, setCancelling] = useState(false);
 
@@ -415,15 +563,21 @@ function KernelTasksCard({ tasksState }) {
     },
   ];
 
-  return html`<${Card}
-    title=${t('Kernel tasks & background jobs', '内核任务与后台作业')}
-    subtitle=${t('Inspect cognitive tasks, rest schedule, pending event queues, and per-app background jobs.', '查看内核认知任务、休息状态、待处理事件队列与各应用后台作业。')}
-    actions=${html`
+  const headerActions = html`
       <${Badge} kind=${tasks.running ? 'ok' : ''}>${tasks.running ? t('Kernel live', '内核在线') : t('Offline snapshot', '离线快照')}<//>
       ${tasks.paused ? html`<${Badge} kind="warn">${t('Paused', '已暂停')}<//>` : null}
       ${tasks.maintenance ? html`<${Badge} kind="info">${t('Maintenance', '维护中')}<//>` : null}
       <button class="ghost tiny" disabled=${tasksState.loading} onClick=${tasksState.reload}>${t('Refresh', '刷新')}</button>
-    `}>
+    `;
+
+  return html`<${Card}
+    title=${embedded ? undefined : t('Kernel tasks & background jobs', '内核任务与后台作业')}
+    subtitle=${embedded ? undefined : t('Inspect cognitive tasks, rest schedule, pending event queues, and per-app background jobs.', '查看内核认知任务、休息状态、待处理事件队列与各应用后台作业。')}
+    actions=${embedded ? undefined : headerActions}>
+    ${embedded ? html`<div class="health-fold-toolbar">
+      <span class="muted small">${t('Inspect cognitive tasks, rest schedule, pending event queues, and per-app background jobs.', '查看内核认知任务、休息状态、待处理事件队列与各应用后台作业。')}</span>
+      <div class="row wrap" style="gap:6px">${headerActions}</div>
+    </div>` : null}
     <div class="kernel-task-grid">
       ${taskRows.map(task => html`<div key=${task.id} class=${`kernel-task-tile ${task.active ? 'is-active' : ''}`}>
         <div class="row between wrap" style="gap:6px">
@@ -596,7 +750,7 @@ function ActionDetailModal({ id, daemonRunning, onClose, onRefresh }) {
   <//>`;
 }
 
-function UnknownActionsCard({ summary, daemonRunning, onRefresh }) {
+function UnknownActionsCard({ summary, daemonRunning, onRefresh, embedded = false }) {
   const [offset, setOffset] = useState(0);
   const [selected, setSelected] = useState(null);
   const [lookup, setLookup] = useState('');
@@ -608,8 +762,9 @@ function UnknownActionsCard({ summary, daemonRunning, onRefresh }) {
   useEffect(() => {
     if (offset && summary.count <= offset) setOffset(Math.max(0, Math.ceil(summary.count / limit) - 1) * limit);
   }, [summary.count, offset]);
-  return html`<${Card} title=${t('Unresolved unknown actions', '未确认外部行动')}
-    subtitle=${t('Check the remote state before repeating any action.', '请先核实远端状态，切勿盲目重试。')}>
+  return html`<${Card} title=${embedded ? undefined : t('Unresolved unknown actions', '未确认外部行动')}
+    subtitle=${embedded ? undefined : t('Check the remote state before repeating any action.', '请先核实远端状态，切勿盲目重试。')}>
+    ${embedded ? html`<div class="health-fold-toolbar"><span class="muted small">${t('Check the remote state before repeating any action.', '请先核实远端状态，切勿盲目重试。')}</span></div>` : null}
     ${!data ? html`<${Loading} state=${page} />` : data.items.length ? html`<div class="compact-list">
       ${data.items.map(action => html`<div key=${action.id} class="compact-list-item">
         <div class="row between wrap">
@@ -638,12 +793,15 @@ function UnknownActionsCard({ summary, daemonRunning, onRefresh }) {
   <//>`;
 }
 
-function HealthDiagnostics({ daemonRunning }) {
+function HealthDiagnostics({ daemonRunning, refresh }) {
   const state = useAsync(signal => api('/api/health', { signal }));
   const tasksState = useAsync(signal => api('/api/tasks', { signal }));
+  const backupsState = useAsync(signal => api('/api/backups', { signal }));
   const [inspectMemoryId, setInspectMemoryId] = useState(null);
   const [backupOpen, setBackupOpen] = useState(false);
   const [lastBackup, setLastBackup] = useState(null);
+  const [restoreTarget, setRestoreTarget] = useState(null);
+  const [lastRestore, setLastRestore] = useState(null);
   const data = state.data;
 
   if (!data) return html`<${Loading} state=${state} />`;
@@ -659,7 +817,7 @@ function HealthDiagnostics({ daemonRunning }) {
     ? data.embeddingIndex.indexedCount / data.embeddingIndex.recallableTotal
     : null;
 
-  const recheckAll = () => Promise.all([state.reload(), tasksState.reload()]);
+  const recheckAll = () => Promise.all([state.reload(), tasksState.reload(), backupsState.reload()]);
   const appsHealth = data.apps;
   const backupAppsData = lastBackup?.manifest?.appsData;
   const backupInstalledApps = Array.isArray(lastBackup?.manifest?.installedApps) ? lastBackup.manifest.installedApps : null;
@@ -673,7 +831,7 @@ function HealthDiagnostics({ daemonRunning }) {
       </div>
       <div class="row wrap">
         <button class="primary tiny" disabled=${!daemonRunning} title=${daemonRunning ? '' : t('Start the daemon to run an online hot backup', '请先启动常驻进程以执行在线热备份')} onClick=${() => setBackupOpen(true)}>${t('Hot backup…', '在线热备份…')}</button>
-        <button class="ghost tiny" disabled=${state.loading || tasksState.loading} onClick=${recheckAll}>${t('Re-check', '重新检查')}</button>
+        <button class="ghost tiny" disabled=${state.loading || tasksState.loading || backupsState.loading} onClick=${recheckAll}>${t('Re-check', '重新检查')}</button>
       </div>
     </div>
 
@@ -702,6 +860,13 @@ function HealthDiagnostics({ daemonRunning }) {
       </div>
       ${lastBackup.pruned?.length ? html`<p class="muted small" style="margin:10px 0 0">${t(`Rotated & pruned ${lastBackup.pruned.length} older backup(s).`, `已按保留策略清理 ${lastBackup.pruned.length} 份旧备份。`)}</p>` : null}
     <//>` : null}
+
+    <${LifeSnapshotsCard}
+      backupsState=${backupsState}
+      daemonRunning=${daemonRunning}
+      onSelectRestore=${setRestoreTarget}
+      lastRestore=${lastRestore}
+      onDismissRestore=${() => setLastRestore(null)} />
 
     <div class="stats">
       <${StatTile} label=${t('Database footprint', '数据库体积')} value=${formatBytes(data.db.totalBytes)}
@@ -736,7 +901,7 @@ function HealthDiagnostics({ daemonRunning }) {
             <strong>${t('Kernel tasks & background jobs', '内核任务与后台作业')}</strong>
             <${Badge} kind=${hasActiveTask ? 'info' : 'ok'}>${hasActiveTask ? t('Active', '运行中') : t('Idle', '空闲')}<//>
           </summary>
-          <div style="margin-top:10px"><${KernelTasksCard} tasksState=${tasksState} /></div>
+          <div class="health-fold-body"><${KernelTasksCard} tasksState=${tasksState} embedded /></div>
         </details>
 
         ${appsHealth ? html`<details class="health-fold" open=${hasAppIssue}>
@@ -748,8 +913,11 @@ function HealthDiagnostics({ daemonRunning }) {
               ${appsHealth.restartRequired > 0 ? html`<${Badge} kind="warn">${appsHealth.restartRequired} ${t('restart required', '待重启')}<//>` : null}
             </span>
           </summary>
-          <div style="margin-top:10px"><${Card}
-            actions=${html`<a class="button ghost tiny" href="#/apps">${t('Manage apps ↗', '管理应用 ↗')}</a>`}>
+          <div class="health-fold-body"><${Card}>
+            <div class="health-fold-toolbar">
+              <span class="muted small">${t('Live runtime and reload status per configured app instance.', '各已配置应用实例的实时运行与重载状态。')}</span>
+              <a class="button ghost tiny" href="#/apps">${t('Manage apps ↗', '管理应用 ↗')}</a>
+            </div>
             ${appsHealth.items?.length ? html`<div class="compact-list">
               ${appsHealth.items.map(app => {
                 const badge = appHealthBadge(app.state);
@@ -775,7 +943,7 @@ function HealthDiagnostics({ daemonRunning }) {
             <strong>${t('Unconfirmed actions', '未确认行动')}</strong>
             <${Badge} kind=${hasUnknown ? 'bad' : 'ok'}>${data.unknownActions.count}<//>
           </summary>
-          <div style="margin-top:10px"><${UnknownActionsCard} summary=${data.unknownActions} daemonRunning=${daemonRunning} onRefresh=${state.reload} /></div>
+          <div class="health-fold-body"><${UnknownActionsCard} summary=${data.unknownActions} daemonRunning=${daemonRunning} onRefresh=${state.reload} embedded /></div>
         </details>
 
         <details class="health-fold" open=${hasScopeWarn}>
@@ -783,7 +951,7 @@ function HealthDiagnostics({ daemonRunning }) {
             <strong>${t('Development scope capacities', '发展范围容量水位')}</strong>
             <${Badge} kind=${hasScopeWarn ? 'warn' : 'ok'}>${data.scopeUsage.nearCapCount} / ${data.scopeUsage.totalScopes}<//>
           </summary>
-          <div style="margin-top:10px"><${Card}>
+          <div class="health-fold-body"><${Card}>
             ${data.scopeUsage.scopes.length ? html`<div class="scope-health-list">
               ${data.scopeUsage.scopes.slice(0, 12).map(s => html`<div key=${`${s.kind}:${s.scope}`} class="scope-health-row">
                 <div class="row between wrap small">
@@ -805,7 +973,7 @@ function HealthDiagnostics({ daemonRunning }) {
             <strong>${t('Semantic index & aging memories', '语义索引与长期零回忆经历')}</strong>
             <${Badge} kind=${hasIndexWarn || hasAgingWarn ? 'warn' : 'ok'}>${indexedRatio == null ? t('No memories to index', '暂无可索引的记忆') : percent(indexedRatio, 0) + t(' indexed', ' 已索引')}<//>
           </summary>
-          <div class="grid2" style="margin-top:10px">
+          <div class="grid2 health-fold-body">
             <${Card} title=${t('Embedding index & rejected memories', '语义索引与被拒记忆')}
               actions=${html`<${Badge} kind=${data.embeddingIndex.enabled ? (data.embeddingIndex.unindexedCount ? 'warn' : 'ok') : ''}>${data.embeddingIndex.enabled ? t('On', '已开启') : t('Off', '未开启')}<//>`}>
               <div class="row between small">
@@ -847,11 +1015,16 @@ function HealthDiagnostics({ daemonRunning }) {
     })()}
 
     ${inspectMemoryId ? html`<${MemoryDetailModal} id=${inspectMemoryId} onClose=${() => setInspectMemoryId(null)} onSelectMemory=${setInspectMemoryId} />` : null}
-    ${backupOpen ? html`<${HotBackupModal} onClose=${() => setBackupOpen(false)} onDone=${res => { setBackupOpen(false); setLastBackup(res); }} />` : null}
+    ${backupOpen ? html`<${HotBackupModal} onClose=${() => setBackupOpen(false)} onDone=${res => { setBackupOpen(false); setLastBackup(res); void backupsState.reload(); }} />` : null}
+    ${restoreTarget ? html`<${RestoreSnapshotModal}
+      snapshot=${restoreTarget}
+      daemonRunning=${daemonRunning}
+      onClose=${() => setRestoreTarget(null)}
+      onRestored=${res => { setRestoreTarget(null); setLastRestore(res); void recheckAll(); refresh?.(); }} />` : null}
   </div>`;
 }
 
-export function WorkbenchPage({ overview, live, subtab }) {
+export function WorkbenchPage({ overview, live, subtab, refresh }) {
   const revision = useForgetRevision(overview, live);
   const [tab, setTab] = useSection('workbench', subtab, ['health', 'eval', 'replay']);
 
@@ -862,7 +1035,7 @@ export function WorkbenchPage({ overview, live, subtab }) {
       ['eval', t('Evaluation & history', '行为评测')],
       ['replay', t('Replay drafts & export', '回放样本')],
     ]} />
-    ${tab === 'health' ? html`<${HealthDiagnostics} key=${revision} daemonRunning=${Boolean(overview?.daemon?.running)} />` : null}
+    ${tab === 'health' ? html`<${HealthDiagnostics} key=${revision} daemonRunning=${Boolean(overview?.daemon?.running)} refresh=${refresh} />` : null}
     ${tab === 'eval' ? html`<${EvalWorkbench} />` : null}
     ${tab === 'replay' ? html`<${ReplayWorkbench} />` : null}
   `;

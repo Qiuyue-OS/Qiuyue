@@ -722,3 +722,40 @@ test('voice-tts target resolution supports Discord channel_id alongside Telegram
     /createMessage/,
   );
 });
+
+test('voice-tts viewLibrary emits same-origin audio stream url only when the clip file exists', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'qiuyue-voice-view-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const store = new Store(':memory:');
+  t.after(() => store.close());
+
+  const appsDir = join(dir, 'apps');
+  const dataDir = join(dir, 'data');
+  await installPackagedApp(appsDir, 'voice-tts');
+  const cfg = makeAppTestConfig({
+    appsDirectory: appsDir,
+    appsDataDirectory: dataDir,
+    apps: { voice_studio: { app: 'voice-tts', enabled: true } },
+  });
+  const host = new AppHost();
+  const registry = new AppRegistry({ appsDirectory: appsDir });
+  const mgr = new AppManager({ config: cfg, registry, host, store });
+  await mgr.start();
+  t.after(async () => { await mgr.stop(); });
+
+  const uuidOk = '11111111-1111-4111-8111-111111111111';
+  const uuidMissing = '22222222-2222-4222-8222-222222222222';
+  const instDir = join(dataDir, 'voice_studio');
+  mkdirSync(instDir, { recursive: true });
+  writeFileSync(join(instDir, `${uuidOk}.mp3`), Buffer.from('ID3\x03\x00\x00\x00\x00\x00\x00test'));
+  store.setSetting('app:voice_studio:library', [
+    { id: `voice:${uuidOk}`, text: 'Available clip', voice: 'alloy', model: 'gpt-4o-mini-tts', format: 'mp3', mimeType: 'audio/mpeg', ext: 'mp3', bytes: 14, speed: 1, createdAt: 1000, uses: [] },
+    { id: `voice:${uuidMissing}`, text: 'Missing clip', voice: 'alloy', model: 'gpt-4o-mini-tts', format: 'mp3', mimeType: 'audio/mpeg', ext: 'mp3', bytes: 14, speed: 1, createdAt: 900, uses: [] },
+  ]);
+
+  const view = host.manage('voice_studio', 'view', {}, true, 'voice-tts') as { items: Array<{ id: string; url?: string; mediaRef?: string }> };
+  assert.equal(view.items.length, 2);
+  assert.equal(view.items[0]!.url, `/api/apps/voice_studio/voice/${encodeURIComponent(`voice:${uuidOk}`)}`);
+  assert.equal(view.items[0]!.mediaRef, `voice:${uuidOk}`);
+  assert.equal(view.items[1]!.url, undefined);
+});

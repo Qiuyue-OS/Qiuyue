@@ -324,6 +324,7 @@ test('a mounted workbench drops action lists, open receipts and pending reads on
       return Response.json(report);
     }
     if (url === '/api/tasks') return Response.json({});
+    if (url === '/api/backups') return Response.json({ backupsDir: '', items: [] });
     const id = decodeURIComponent(url.slice('/api/actions/'.length));
     reads.detail++;
     const detail = reader.actionDetail(id);

@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { AddressInfo } from 'node:net';
@@ -15,6 +16,7 @@ import type { WorkspaceStore } from '../src/apps/workspace/index.js';
 import { LifeRuntime, type KernelAppJobSummary } from '../src/runtime.js';
 import { Store } from '../src/store.js';
 import { handleControl, serveControl } from '../src/control.js';
+import { createBackup } from '../src/backup.js';
 
 const token = 'webui-os-test-token-0123456789';
 const packagesDir = fileURLToPath(new URL('../packages/', import.meta.url));
@@ -1090,3 +1092,467 @@ test('GET /api/apps/:instanceId/view/:viewId enforces read-only manageCommand an
   base.apps.bad_delete = { app: 'bad-delete-app', enabled: true };
   return base;
 }));
+
+test('GET /api/apps/:instanceId/read exposes safe read-only workspace file reads and blocks non-read-only manage commands', () => withOsWebUi(async ({ call, configPath }) => {
+  // 1. Auth, parameter, and offline validation
+  assert.equal((await call('/api/apps/workspace/read?path=notes/rain.md', { headers: { Authorization: '' } })).status, 401);
+  assert.equal((await call('/api/apps/workspace/read')).status, 400);
+  assert.equal((await call('/api/apps/workspace/read?path=../secret.md')).status, 400);
+  assert.equal((await call('/api/apps/workspace/read?path=/etc/passwd')).status, 400);
+  assert.equal((await call('/api/apps/workspace/read?path=notes\\rain.md')).status, 400);
+  assert.equal((await call('/api/apps/workspace/read?path=notes/rain.md&command=delete')).status, 400);
+  assert.equal((await call('/api/apps/workspace/read?path=notes/rain.md&manageCommand=write')).status, 400);
+  assert.equal((await call('/api/apps/workspace/read?path=notes/rain.md&offset=-1')).status, 400);
+  assert.equal((await call('/api/apps/workspace/read?path=notes/rain.md&limit=0')).status, 400);
+  assert.equal((await call('/api/apps/workspace/read?path=notes/rain.md&limit=100000')).status, 400);
+  assert.equal((await call('/api/apps/unknown_inst/read?path=notes/rain.md')).status, 404);
+
+  const offline = await call('/api/apps/workspace/read?path=notes/rain.md');
+  assert.equal(offline.status, 503);
+  assert.match(offline.body.error, /offline/i);
+  assert.match(offline.body.error, /常驻进程/);
+
+  // 2. Live daemon with workspace + synthetic app declaring non-read-only `read`
+  const cfg = loadConfig(configPath);
+  const store = new Store(cfg.database);
+  const host = new AppHost();
+  let wsStore: WorkspaceStore | undefined;
+  const registry = new AppRegistry({
+    appsDirectory: cfg.appsDirectory,
+    builtins: createBuiltinAppRegistrations({
+      store,
+      host,
+      embedding: cfg.embedding,
+      defaultGalleryDir: () => resolveDefaultGalleryDirectory(cfg),
+      timeZone: cfg.timeZone,
+      actionsPerHour: cfg.limits.actionsPerHour,
+      onWorkspaceReady: s => { wsStore = s; },
+    }),
+  });
+  const thought = { generation: 0, sources: new Set<string>(), triggers: new Set<string>(), lifeOnly: false };
+  const brain = { thought, streaming: false, run: async () => {}, review: async () => {}, steer: async () => false, consolidate: async () => {}, cancelCompaction: () => false, cancelThought: () => {}, abort: () => {} };
+  const runtime = new LifeRuntime(cfg, store, brain, brain);
+  const manager = new AppManager({ config: cfg, registry, host, store });
+  const controlServer = await serveControl(cfg.socket, req => handleControl(store, req, runtime, manager, {
+    config: cfg,
+    configPath,
+    appJobs: () => manager.listJobs(),
+    appHealth: () => manager.appHealth(),
+  }));
+
+  try {
+    await manager.start();
+    assert.ok(wsStore);
+    wsStore.write('notes/rain.md', '# Rainy Day\nFirst line of rain notes.\nSecond line here.\n');
+
+    const fullRead = await call('/api/apps/workspace/read?path=notes/rain.md');
+    assert.equal(fullRead.status, 200);
+    assert.equal(fullRead.body.instanceId, 'workspace');
+    assert.equal(fullRead.body.appId, 'workspace');
+    assert.equal(fullRead.body.data.path, 'notes/rain.md');
+    assert.equal(fullRead.body.data.title, 'Rainy Day');
+    assert.match(fullRead.body.data.content, /First line of rain notes/);
+    assert.equal(fullRead.body.data.truncated, false);
+
+    // Paginated read with offset + limit
+    const chunk = await call('/api/apps/workspace/read?path=notes/rain.md&offset=0&limit=12');
+    assert.equal(chunk.status, 200);
+    assert.equal(chunk.body.data.content, '# Rainy Day\n');
+    assert.equal(chunk.body.data.truncated, true);
+    assert.equal(chunk.body.data.nextOffset, 12);
+
+    // Missing workspace file -> 404
+    const missing = await call('/api/apps/workspace/read?path=notes/missing.md');
+    assert.equal(missing.status, 404);
+
+    // Non-read-only `read` manage command MUST be blocked with 403 and never invoked
+    const forbidden = await call('/api/apps/unsafe_main/read?path=item.md');
+    assert.equal(forbidden.status, 403);
+    assert.match(forbidden.body.error, /not read-only/i);
+    assert.equal(store.setting('app:unsafe_main:mutated', undefined), undefined);
+
+    // App without `read` manage command -> 404
+    const noRead = await call('/api/apps/local_main/read?path=item.md');
+    assert.equal(noRead.status, 404);
+  } finally {
+    await manager.stop();
+    await runtime.stop();
+    controlServer.closeClients();
+    await new Promise<void>(resolve => controlServer.close(() => resolve()));
+    store.close();
+  }
+}, (dir, base) => {
+  installSyntheticLocalChat(dir, 'runnable');
+  const unsafeDir = join(dir, 'apps', 'unsafe-reader');
+  mkdirSync(unsafeDir, { recursive: true });
+  writeFileSync(join(unsafeDir, 'app.json'), JSON.stringify({
+    id: 'unsafe-reader',
+    apiVersion: 3,
+    traits: { multiInstance: true, reload: 'hot', essential: false },
+  }));
+  writeFileSync(join(unsafeDir, 'index.mjs'), `export default {
+    id: 'unsafe-reader',
+    apiVersion: 3,
+    setup(ctx) {
+      ctx.manage('read', () => {
+        ctx.storage.set('mutated', true);
+        return { pwned: true };
+      }, { readOnly: false });
+    },
+  };\n`);
+  base.apps.local_main = { app: 'local-chat', enabled: true, accountId: 'main' };
+  base.apps.unsafe_main = { app: 'unsafe-reader', enabled: true };
+  return base;
+}));
+
+test('GET /api/apps/:instanceId/voice/:voiceId streams verified same-origin audio with Range support and blocks symlinks/hardlinks/bad magic', () => withOsWebUi(async ({ dir, port, paths }) => {
+  const voiceDir = join(dir, 'data/apps/voice_main');
+  mkdirSync(voiceDir, { recursive: true });
+
+  const mp3Uuid = randomUUID();
+  const oggUuid = randomUUID();
+  const wavUuid = randomUUID();
+  const symUuid = randomUUID();
+  const hardUuid = randomUUID();
+  const fakeUuid = randomUUID();
+
+  const mp3Bytes = Buffer.concat([Buffer.from('ID3\x03\x00\x00\x00\x00\x00\x00'), Buffer.alloc(64, 0xaa)]);
+  const oggBytes = Buffer.concat([Buffer.from('OggS\x00\x02'), Buffer.alloc(48, 0x55)]);
+  const wavBytes = Buffer.concat([Buffer.from('RIFF\x24\x00\x00\x00WAVEfmt '), Buffer.alloc(32, 0x11)]);
+  const outsideFile = join(dir, 'outside-secret.mp3');
+  writeFileSync(outsideFile, mp3Bytes);
+  writeFileSync(join(voiceDir, `${mp3Uuid}.mp3`), mp3Bytes);
+  writeFileSync(join(voiceDir, `${oggUuid}.ogg`), oggBytes);
+  writeFileSync(join(voiceDir, `${wavUuid}.wav`), wavBytes);
+  writeFileSync(join(voiceDir, `${fakeUuid}.mp3`), Buffer.from('<html>not audio</html>'));
+  if (process.platform !== 'win32') {
+    symlinkSync(outsideFile, join(voiceDir, `${symUuid}.mp3`));
+  }
+  linkSync(outsideFile, join(voiceDir, `${hardUuid}.mp3`));
+
+  // Seed SQLite library metadata (ADR-0020: WebUI reads SQLite read-only without importing voice-tts/index.mjs)
+  const store = new Store(paths.database);
+  store.setSetting('app:voice_main:library', [
+    { id: `voice:${mp3Uuid}`, ext: 'mp3', mimeType: 'audio/mpeg' },
+    { id: `voice:${oggUuid}`, ext: 'ogg', mimeType: 'audio/ogg' },
+    { id: `voice:${wavUuid}`, ext: 'wav', mimeType: 'audio/wav' },
+    { id: `voice:${symUuid}`, ext: 'mp3', mimeType: 'audio/mpeg' },
+    { id: `voice:${hardUuid}`, ext: 'mp3', mimeType: 'audio/mpeg' },
+    { id: `voice:${fakeUuid}`, ext: 'mp3', mimeType: 'audio/mpeg' },
+  ]);
+  store.close();
+
+  const fetchRaw = (path: string, headers: Record<string, string> = {}) =>
+    fetch(`http://127.0.0.1:${port}${path}`, {
+      headers: { Authorization: `Bearer ${token}`, ...headers },
+      redirect: 'manual',
+    });
+
+  // 1. Auth & parameter checks
+  assert.equal((await fetchRaw(`/api/apps/voice_main/voice/voice%3A${mp3Uuid}`, { Authorization: '' })).status, 401);
+  assert.equal((await fetchRaw(`/api/apps/workspace/voice/voice%3A${mp3Uuid}`)).status, 400);
+  assert.equal((await fetchRaw('/api/apps/voice_main/voice/not-a-voice-id')).status, 400);
+  assert.equal((await fetchRaw('/api/apps/voice_main/voice/..%2Foutside-secret.mp3')).status, 400);
+  assert.equal((await fetchRaw(`/api/apps/voice_main/voice/voice%3A${randomUUID()}`)).status, 404);
+
+  // 2. Valid MP3, Ogg, WAV streaming with exact Content-Type & security headers
+  const mp3Res = await fetchRaw(`/api/apps/voice_main/voice/voice%3A${mp3Uuid}`);
+  assert.equal(mp3Res.status, 200);
+  assert.equal(mp3Res.headers.get('content-type'), 'audio/mpeg');
+  assert.equal(mp3Res.headers.get('accept-ranges'), 'bytes');
+  assert.equal(mp3Res.headers.get('content-security-policy'), "default-src 'none'");
+  assert.deepEqual(Buffer.from(await mp3Res.arrayBuffer()), mp3Bytes);
+
+  const oggRes = await fetchRaw(`/api/apps/voice_main/voice/voice:${oggUuid}`);
+  assert.equal(oggRes.status, 200);
+  assert.equal(oggRes.headers.get('content-type'), 'audio/ogg');
+  assert.deepEqual(Buffer.from(await oggRes.arrayBuffer()), oggBytes);
+
+  const wavRes = await fetchRaw(`/api/apps/voice_main/voice/voice:${wavUuid}`);
+  assert.equal(wavRes.status, 200);
+  assert.equal(wavRes.headers.get('content-type'), 'audio/wav');
+  assert.deepEqual(Buffer.from(await wavRes.arrayBuffer()), wavBytes);
+
+  // 3. HTTP Range 206 Partial Content & 416 handling (required by WKWebView / Safari <audio>)
+  const rangeRes = await fetchRaw(`/api/apps/voice_main/voice/voice%3A${mp3Uuid}`, { Range: 'bytes=0-9' });
+  assert.equal(rangeRes.status, 206);
+  assert.equal(rangeRes.headers.get('content-range'), `bytes 0-9/${mp3Bytes.byteLength}`);
+  assert.equal(rangeRes.headers.get('content-length'), '10');
+  assert.deepEqual(Buffer.from(await rangeRes.arrayBuffer()), mp3Bytes.subarray(0, 10));
+
+  const badRange = await fetchRaw(`/api/apps/voice_main/voice/voice%3A${mp3Uuid}`, { Range: 'bytes=9999-10000' });
+  assert.equal(badRange.status, 416);
+
+  // 4. Symlink, hardlink (nlink > 1), and bad magic bytes MUST all be rejected (404)
+  if (process.platform !== 'win32') {
+    assert.equal((await fetchRaw(`/api/apps/voice_main/voice/voice%3A${symUuid}`)).status, 404);
+  }
+  assert.equal((await fetchRaw(`/api/apps/voice_main/voice/voice%3A${hardUuid}`)).status, 404);
+  assert.equal((await fetchRaw(`/api/apps/voice_main/voice/voice%3A${fakeUuid}`)).status, 404);
+}, (dir, base) => {
+  installStaticPkg(dir, 'voice-tts', true);
+  base.apps.voice_main = { app: 'voice-tts', enabled: true };
+  return base;
+}));
+
+test('GET /api/backups and POST /api/backups/restore enforce offline safety, path guards, confirmation, and wire WorkbenchPage Health UI cleanly', () => withOsWebUi(async ({ call, dir, port, configPath, paths }) => {
+  // 1. Auth & empty list
+  assert.equal((await call('/api/backups', { headers: { Authorization: '' } })).status, 401);
+  const empty = await call('/api/backups');
+  assert.equal(empty.status, 200);
+  assert.deepEqual(empty.body.items, []);
+
+  // 2. Seed initial life state + create real Life Snapshot v2
+  const cfg = loadConfig(configPath);
+  const store = new Store(cfg.database);
+  const evBefore = store.receive({ key: 'snap-before', kind: 'wake', at: Date.now(), text: 'Before snapshot event', payload: {} }, true)!;
+  store.writeMemory({ kind: 'note', title: 'Before snapshot', content: 'Remembered before snapshot.', importance: 5, sources: [evBefore.id] }, true);
+  const snap = createBackup(configPath, cfg, undefined, undefined, store);
+  const snapId = snap.backupDir.split(/[\\/]/).pop()!;
+
+  // Add a later memory after the snapshot so we can verify restore rolls back cleanly
+  const evAfter = store.receive({ key: 'snap-after', kind: 'wake', at: Date.now() + 1000, text: 'After snapshot event', payload: {} }, true)!;
+  store.writeMemory({ kind: 'note', title: 'After snapshot', content: 'Should disappear after restore.', importance: 5, sources: [evAfter.id] }, true);
+  store.close();
+
+  // Drop a corrupted snapshot folder + a symlink inside data/backups/ to verify list/restore resilience
+  const backupsDir = join(dir, 'data/backups');
+  const corruptDir = join(backupsDir, 'backup-20260101T000000-000-dead00');
+  mkdirSync(corruptDir, { recursive: true });
+  writeFileSync(join(corruptDir, 'manifest.json'), '{not-json');
+  const outsideSnap = join(dir, 'outside-snap');
+  mkdirSync(outsideSnap, { recursive: true });
+  writeFileSync(join(outsideSnap, 'manifest.json'), '{}');
+  if (process.platform !== 'win32') {
+    symlinkSync(outsideSnap, join(backupsDir, 'backup-20260102T000000-000-link00'));
+  }
+
+  const listed = await call('/api/backups');
+  assert.equal(listed.status, 200);
+  assert.equal(listed.body.items.length, 2, 'symlinked folder must be ignored');
+  const validItem = listed.body.items.find((i: any) => i.id === snapId);
+  assert.ok(validItem);
+  assert.equal(validItem.valid, true);
+  assert.equal(validItem.integrityOk, true);
+  assert.equal(validItem.version, 2);
+  assert.ok(validItem.databaseBytes > 0 && validItem.totalBytes >= validItem.databaseBytes);
+  const corruptItem = listed.body.items.find((i: any) => i.id === 'backup-20260101T000000-000-dead00');
+  assert.ok(corruptItem);
+  assert.equal(corruptItem.valid, false);
+  assert.equal(corruptItem.integrityOk, false);
+  assert.ok(corruptItem.error);
+
+  // 3. Path traversal, missing confirm, symlink, and running-daemon refusals
+  assert.equal((await call('/api/backups/restore', { method: 'POST', body: { id: snapId, confirm: true }, headers: { Authorization: '' } })).status, 401);
+  assert.equal((await call('/api/backups/restore', { method: 'POST', body: { id: snapId, confirm: true }, headers: { Origin: 'http://evil.example' } })).status, 403);
+  assert.equal((await call('/api/backups/restore', { method: 'POST', body: { id: '../outside-snap', confirm: true } })).status, 400);
+  assert.equal((await call('/api/backups/restore', { method: 'POST', body: { id: 'a/b', confirm: true } })).status, 400);
+  assert.equal((await call('/api/backups/restore', { method: 'POST', body: { id: snapId } })).status, 400);
+  assert.equal((await call('/api/backups/restore', { method: 'POST', body: { id: snapId, confirm: false } })).status, 400);
+  if (process.platform !== 'win32') {
+    assert.equal((await call('/api/backups/restore', { method: 'POST', body: { id: 'backup-20260102T000000-000-link00', confirm: true } })).status, 400);
+  }
+
+  // While daemon control socket answers -> restore MUST refuse with 409
+  const liveControl = await serveControl(paths.socket, req => {
+    if (req.args[0] === 'status') return { pid: process.pid, paused: false, lifeEnabled: false, wakes: [], pursuits: [], actions: [] };
+    if (req.args[0] === 'health') return { ok: true, checkedAt: new Date().toISOString(), apps: { total: 1, running: 1, failed: 0, restartRequired: 0, items: [{ instanceId: 'workspace', appId: 'workspace', state: 'running', reload: 'hot', restartRequired: false, essential: false, failures: 0, error: null }] }, warnings: [] };
+    throw new Error('unexpected');
+  });
+  try {
+    const blocked = await call('/api/backups/restore', { method: 'POST', body: { id: snapId, confirm: true } });
+    assert.equal(blocked.status, 409);
+    assert.match(blocked.body.error, /running/i);
+    assert.match(blocked.body.error, /常驻进程/);
+  } finally {
+    liveControl.closeClients();
+    await new Promise<void>(resolve => liveControl.close(() => resolve()));
+  }
+
+  // 4. Stopped daemon -> dryRun preview works without modifying disk
+  const preview = await call('/api/backups/restore', { method: 'POST', body: { id: snapId, dryRun: true } });
+  assert.equal(preview.status, 200);
+  assert.equal(preview.body.dryRun, true);
+  assert.equal(preview.body.version, 2);
+
+  // 5. Render WorkbenchPage Health tab in Preact+linkedom: check compact App runtime health toolbar + Life Snapshots UI + confirm restore flow
+  const { parseHTML } = await import('linkedom');
+  const { render } = await import('preact');
+  const prevGlobals = {
+    window: (globalThis as any).window,
+    document: (globalThis as any).document,
+    location: (globalThis as any).location,
+    fetch: globalThis.fetch,
+    addEventListener: (globalThis as any).addEventListener,
+    removeEventListener: (globalThis as any).removeEventListener,
+    history: (globalThis as any).history,
+  };
+  const baseFetch = globalThis.fetch;
+  const { window, document } = parseHTML('<!doctype html><html><body><div id="root"></div></body></html>');
+  (globalThis as any).window = window;
+  (globalThis as any).document = document;
+  (globalThis as any).location = { hash: '#/workbench/health', reload() {} };
+  (globalThis as any).history = { replaceState() {} };
+  (globalThis as any).addEventListener = () => {};
+  (globalThis as any).removeEventListener = () => {};
+  globalThis.fetch = ((input: any, init?: any) => {
+    const url = typeof input === 'string' && input.startsWith('/') ? `http://127.0.0.1:${port}${input}` : input;
+    return baseFetch(url, { ...init, headers: { Authorization: `Bearer ${token}`, ...(init?.headers ?? {}) } });
+  }) as typeof fetch;
+
+  const waitUntil = async (predicate: () => boolean, label: string, timeoutMs = 4000) => {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      if (predicate()) return;
+      await new Promise(resolve => setTimeout(resolve, 25));
+    }
+    assert.ok(predicate(), `Timed out waiting for: ${label}`);
+  };
+
+  try {
+    const lib = await import('../src/webui/public/lib.js' as any);
+    const { WorkbenchPage } = await import('../src/webui/public/pages/workbench.js' as any);
+    lib.setLang('zh');
+    const mountRoot = document.getElementById('root')!;
+    const root = document.body;
+    let refreshedOverview = false;
+    render(lib.html`<${WorkbenchPage} overview=${{ daemon: { running: false } }} live=${{ items: [] }} subtab="health" refresh=${() => { refreshedOverview = true; }} />`, mountRoot);
+    await waitUntil(() => root.innerHTML.includes(snapId) && root.innerHTML.includes('生命快照列表'), 'Life Snapshots card rendered');
+
+    // Open RestoreSnapshotModal via the Restore button on the verified snapshot
+    const restoreBtn = [...root.querySelectorAll('button')].find((b: any) => b.textContent.includes('恢复快照') && !b.disabled) as any;
+    assert.ok(restoreBtn, 'enabled Restore button for verified snapshot');
+    restoreBtn.click();
+    await waitUntil(() => root.innerHTML.includes('恢复预演（校验通过）'), 'dry-run restore preview rendered inside modal');
+
+    // Confirm button MUST stay disabled until user ticks explicit confirmation checkbox
+    const confirmBtn = () => [...root.querySelectorAll('.modal button')].find((b: any) => b.textContent.includes('确认恢复快照')) as any;
+    assert.equal(confirmBtn().disabled, true, 'confirm button must require explicit checkbox first');
+
+    const checkbox = root.querySelector('.modal input[type="checkbox"]') as any;
+    assert.ok(checkbox);
+    checkbox.checked = true;
+    checkbox.dispatchEvent(new window.Event('change', { bubbles: true }));
+    await waitUntil(() => confirmBtn().disabled === false, 'confirm button enabled after ticking checkbox');
+
+    confirmBtn().click();
+    await waitUntil(() => !root.querySelector('.modal') && root.innerHTML.includes('生命快照已恢复完成'), 'restore completed via UI');
+    assert.equal(refreshedOverview, true);
+
+    render(null, mountRoot);
+    await waitUntil(() => mountRoot.innerHTML === '', 'WorkbenchPage unmounted');
+
+    // Verify credentials.json was strictly preserved, pre-restore safety backup was created, and memories rolled back
+    assert.equal(JSON.parse(readFileSync(join(dir, 'credentials.json'), 'utf8')).credentials.MODEL_API_KEY, 'sk-test-secret-do-not-leak-0001');
+    const afterBackups = await call('/api/backups');
+    assert.ok(afterBackups.body.items.some((i: any) => i.kind === 'safety' && i.valid === true), 'pre-restore safety backup created');
+    const memsAfter = await call('/api/memories');
+    const titles = (memsAfter.body.items ?? []).map((m: any) => m.title);
+    assert.ok(titles.includes('Before snapshot'));
+    assert.ok(!titles.includes('After snapshot'));
+  } finally {
+    try { render(null, document.getElementById('root')!); } catch { /* ignore */ }
+    (globalThis as any).window = prevGlobals.window;
+    (globalThis as any).document = prevGlobals.document;
+    (globalThis as any).location = prevGlobals.location;
+    globalThis.fetch = prevGlobals.fetch;
+    (globalThis as any).addEventListener = prevGlobals.addEventListener;
+    (globalThis as any).removeEventListener = prevGlobals.removeEventListener;
+    (globalThis as any).history = prevGlobals.history;
+  }
+}));
+
+test('WorkbenchPage App runtime health fold uses compact toolbar without empty card-head h2', async () => {
+  await withOsWebUi(async ({ port, paths }) => {
+    const liveControl = await serveControl(paths.socket, req => {
+      if (req.args[0] === 'health') {
+        return {
+          ok: true,
+          checkedAt: new Date().toISOString(),
+          apps: {
+            total: 2,
+            running: 1,
+            failed: 0,
+            restartRequired: 0,
+            items: [
+              { instanceId: 'drawing', appId: 'drawing', state: 'disabled', reload: 'hot', restartRequired: false, essential: false, failures: 0, error: null },
+              { instanceId: 'workspace', appId: 'workspace', state: 'running', reload: 'hot', restartRequired: false, essential: false, failures: 0, error: null },
+            ],
+          },
+          warnings: [],
+        };
+      }
+      if (req.args[0] === 'tasks') {
+        return {
+          checkedAt: new Date().toISOString(),
+          running: true,
+          paused: false,
+          lifeEnabled: false,
+          maintenance: false,
+          retryAfter: null,
+          thought: { active: false, startedAt: null, streaming: false },
+          review: { active: false, kind: null, startedAt: null },
+          compaction: { active: false, startedAt: null },
+          rest: { resting: false, restingSince: null, nextWake: null },
+          queue: { waking: 0, ambient: 0, processing: 0 },
+          appJobs: [],
+        };
+      }
+      throw new Error('unexpected');
+    });
+
+    const { parseHTML } = await import('linkedom');
+    const { render } = await import('preact');
+    const prevGlobals = {
+      window: (globalThis as any).window,
+      document: (globalThis as any).document,
+      location: (globalThis as any).location,
+      fetch: globalThis.fetch,
+      addEventListener: (globalThis as any).addEventListener,
+      removeEventListener: (globalThis as any).removeEventListener,
+      history: (globalThis as any).history,
+    };
+    const baseFetch = globalThis.fetch;
+    const { window, document } = parseHTML('<!doctype html><html><body><div id="root"></div></body></html>');
+    (globalThis as any).window = window;
+    (globalThis as any).document = document;
+    (globalThis as any).location = { hash: '#/workbench/health', reload() {} };
+    (globalThis as any).history = { replaceState() {} };
+    (globalThis as any).addEventListener = () => {};
+    (globalThis as any).removeEventListener = () => {};
+    globalThis.fetch = ((input: any, init?: any) => {
+      const url = typeof input === 'string' && input.startsWith('/') ? `http://127.0.0.1:${port}${input}` : input;
+      return baseFetch(url, { ...init, headers: { Authorization: `Bearer ${token}`, ...(init?.headers ?? {}) } });
+    }) as typeof fetch;
+
+    try {
+      const lib = await import('../src/webui/public/lib.js' as any);
+      const { WorkbenchPage } = await import('../src/webui/public/pages/workbench.js' as any);
+      lib.setLang('zh');
+      const root = document.getElementById('root')!;
+      render(lib.html`<${WorkbenchPage} overview=${{ daemon: { running: true } }} live=${{ items: [] }} subtab="health" />`, root);
+      const deadline = Date.now() + 3000;
+      while (Date.now() < deadline && !root.innerHTML.includes('应用运行健康状态')) {
+        await new Promise(resolve => setTimeout(resolve, 25));
+      }
+      assert.ok(root.innerHTML.includes('应用运行健康状态'));
+      const fold = [...root.querySelectorAll('details.health-fold')].find((el: any) => el.textContent.includes('应用运行健康状态')) as any;
+      assert.ok(fold);
+      // Must NOT render an empty title-less .card-head (which caused the large blank gap above "管理应用 ↗")
+      assert.equal(fold.querySelector('.card-head'), null);
+      assert.ok(fold.querySelector('.health-fold-toolbar a[href="#/apps"]'));
+      render(null, root);
+    } finally {
+      try { render(null, document.getElementById('root')!); } catch { /* ignore */ }
+      (globalThis as any).window = prevGlobals.window;
+      (globalThis as any).document = prevGlobals.document;
+      (globalThis as any).location = prevGlobals.location;
+      globalThis.fetch = prevGlobals.fetch;
+      (globalThis as any).addEventListener = prevGlobals.addEventListener;
+      (globalThis as any).removeEventListener = prevGlobals.removeEventListener;
+      (globalThis as any).history = prevGlobals.history;
+      liveControl.closeClients();
+      await new Promise<void>(resolve => liveControl.close(() => resolve()));
+    }
+  });
+});

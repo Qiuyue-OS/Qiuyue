@@ -351,6 +351,40 @@ test('instance CRUD endpoints create, update (permissions & snowluma.features), 
   assert.deepEqual(updatedQq.body.instance.tools.deny, ['delete_msg', 'send_poke']);
   configHash = updatedQq.body.hash;
 
+  // Enabling essential external chat app (`discord_main`) without its required credential is blocked (400)
+  const missingDiscordKey = await call('/api/apps/instances/discord_main', {
+    method: 'PUT',
+    body: {
+      enabled: true,
+      accountId: '1234567890123456789',
+      tools: { allow: ['getChannelMessages', 'createMessage'], deny: [] },
+      hash: configHash,
+    },
+  });
+  assert.equal(missingDiscordKey.status, 400);
+  assert.match(missingDiscordKey.body.error, /DISCORD_BOT_TOKEN/);
+  assert.match(missingDiscordKey.body.error, /草稿/);
+
+  // Saving as disabled draft (`enabled: false`) still works without credentials
+  const draftDiscord = await call('/api/apps/instances/discord_main', {
+    method: 'PUT',
+    body: {
+      enabled: false,
+      accountId: '1234567890123456789',
+      tools: { allow: ['getChannelMessages', 'createMessage'], deny: [] },
+      hash: configHash,
+    },
+  });
+  assert.equal(draftDiscord.status, 200);
+  configHash = draftDiscord.body.hash;
+
+  // Once DISCORD_BOT_TOKEN is saved in credentials, enabling `discord_main` succeeds cleanly
+  const secretsBefore = await call('/api/secrets');
+  assert.equal((await call('/api/secrets', {
+    method: 'PUT',
+    body: { name: 'DISCORD_BOT_TOKEN', value: 'discord-test-bot-token-value', revision: secretsBefore.body.revision },
+  })).status, 200);
+
   // Update `discord_main` with valid 64-bit Snowflake & tool allowlist
   const updatedDiscord = await call('/api/apps/instances/discord_main', {
     method: 'PUT',
@@ -1075,5 +1109,215 @@ test('GET /api/apps detects env-only fallback credentials on disabled singletons
     else process.env.MODEL_API_KEY = prevModelKey;
     if (prevDeepseekKey === undefined) delete process.env.DEEPSEEK_API_KEY;
     else process.env.DEEPSEEK_API_KEY = prevDeepseekKey;
+  }
+});
+
+test('POST/PUT /api/apps/instances blocks enabling essential chat platforms with missing or malformed credentials while allowing drafts', () => withAppsPage(async ({ call, dir }) => {
+  installExternalPackage(dir, 'qq-bot', true);
+  installExternalPackage(dir, 'local-chat', true);
+  let configHash = (await call('/api/apps')).body.configHash;
+
+  // 1. Creating enabled Telegram without TELEGRAM_BOT_TOKEN -> 400 bilingual actionable error
+  const tgMissing = await call('/api/apps/instances', {
+    method: 'POST',
+    body: { instanceId: 'tg_alt', app: 'telegram', enabled: true, accountId: '987654321', hash: configHash },
+  });
+  assert.equal(tgMissing.status, 400);
+  assert.match(tgMissing.body.error, /TELEGRAM_BOT_TOKEN/);
+  assert.match(tgMissing.body.error, /enabled: false/);
+  assert.match(tgMissing.body.error, /草稿/);
+
+  // 2. Creating disabled Telegram draft succeeds
+  const tgDraft = await call('/api/apps/instances', {
+    method: 'POST',
+    body: { instanceId: 'tg_alt', app: 'telegram', enabled: false, accountId: '987654321', hash: configHash },
+  });
+  assert.equal(tgDraft.status, 200);
+  configHash = tgDraft.body.hash;
+
+  // 3. Setting malformed TELEGRAM_BOT_TOKEN (missing id:token colon format) still blocks enabling with 400
+  let rev = (await call('/api/secrets')).body.revision;
+  assert.equal((await call('/api/secrets', {
+    method: 'PUT',
+    body: { name: 'TELEGRAM_BOT_TOKEN', value: 'not-an-id-token', revision: rev },
+  })).status, 200);
+  const tgBadFormat = await call('/api/apps/instances/tg_alt', {
+    method: 'PUT',
+    body: { enabled: true, hash: configHash },
+  });
+  assert.equal(tgBadFormat.status, 400);
+  assert.match(tgBadFormat.body.error, /id:token/);
+
+  // 4. Setting valid id:token unlocks enabling Telegram
+  rev = (await call('/api/secrets')).body.revision;
+  assert.equal((await call('/api/secrets', {
+    method: 'PUT',
+    body: { name: 'TELEGRAM_BOT_TOKEN', value: '123456789:AAH_valid_bot_token_001', revision: rev },
+  })).status, 200);
+  const tgEnabled = await call('/api/apps/instances/tg_alt', {
+    method: 'PUT',
+    body: { enabled: true, hash: configHash },
+  });
+  assert.equal(tgEnabled.status, 200);
+  configHash = tgEnabled.body.hash;
+
+  // 5. QQ Bot requires QQ_BOT_SECRET when enabled, allows draft when disabled
+  const qqMissing = await call('/api/apps/instances', {
+    method: 'POST',
+    body: { instanceId: 'qqbot_main', app: 'qq-bot', enabled: true, accountId: '102030405', hash: configHash },
+  });
+  assert.equal(qqMissing.status, 400);
+  assert.match(qqMissing.body.error, /QQ_BOT_SECRET/);
+
+  const qqDraft = await call('/api/apps/instances', {
+    method: 'POST',
+    body: { instanceId: 'qqbot_main', app: 'qq-bot', enabled: false, accountId: '102030405', hash: configHash },
+  });
+  assert.equal(qqDraft.status, 200);
+  configHash = qqDraft.body.hash;
+
+  // 6. Local Chat (`tokenOptional: true`) can be created enabled without any credential
+  const localCreated = await call('/api/apps/instances', {
+    method: 'POST',
+    body: { instanceId: 'local_main', app: 'local-chat', enabled: true, accountId: 'main', hash: configHash },
+  });
+  assert.equal(localCreated.status, 200);
+}));
+
+test('App packages API reports bundled updates, upgrades from bundled-apps, and refuses uninstalling packages with active/referenced instances', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'qiuyue-webui-pkg-ops-'));
+  const bundledDir = join(dir, 'bundled-apps');
+  const writeBundledPkg = (id: string, version: string, multiInstance = true) => {
+    const pkgDir = join(bundledDir, id);
+    mkdirSync(pkgDir, { recursive: true });
+    writeFileSync(join(pkgDir, 'app.json'), JSON.stringify({
+      id,
+      apiVersion: 3,
+      name: `Pkg ${id}`,
+      version,
+      category: 'utility',
+      traits: { multiInstance, reload: 'hot', essential: false },
+    }, null, 2));
+    writeFileSync(join(pkgDir, 'index.mjs'), `export default { version: ${JSON.stringify(version)}, setup() {} };\n`);
+  };
+  writeBundledPkg('demo-tool', '1.0.0');
+  writeBundledPkg('side-tool', '1.0.0');
+
+  const base = JSON.parse(readFileSync(new URL('../config.example.json', import.meta.url), 'utf8'));
+  writeFileSync(join(dir, base.personaFile), 'Qiuyue.\n');
+  const configPath = join(dir, 'config.json');
+  writeFileSync(configPath, JSON.stringify(base, null, 2) + '\n');
+  writeFileSync(join(dir, 'credentials.json'), JSON.stringify({ version: 1, credentials: { MODEL_API_KEY: 'sk-test' }, changes: [] }));
+
+  const app = new WebUi(configPath, token, WebUi.paths(configPath), { bundledAppsDir: bundledDir });
+  const server = await app.listen('127.0.0.1', 0);
+  const port = (server.address() as AddressInfo).port;
+  const call: CallFn = async (path, init = {}) => {
+    const response = await fetch(`http://127.0.0.1:${port}${path}`, {
+      method: init.method ?? 'GET',
+      redirect: 'manual',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        ...(init.method && init.method !== 'GET' ? { 'Content-Type': 'application/json' } : {}),
+        ...init.headers,
+      },
+      body: init.body === undefined ? (init.method && init.method !== 'GET' ? '{}' : undefined) : JSON.stringify(init.body),
+    });
+    const text = await response.text();
+    let body: unknown = text;
+    try { body = JSON.parse(text); } catch { /* ignore */ }
+    return { status: response.status, body };
+  };
+
+  try {
+    // 1. Install demo-tool v1.0.0 from bundled-apps
+    const inst = await call('/api/apps/packages/install', { method: 'POST', body: { source: 'demo-tool' } });
+    assert.equal(inst.status, 200);
+    assert.equal(inst.body.installed.manifest.version, '1.0.0');
+
+    let pkgs = await call('/api/apps/packages');
+    assert.equal(pkgs.status, 200);
+    let demoPkg = pkgs.body.installed.find((p: any) => p.id === 'demo-tool');
+    assert.equal(demoPkg.bundledVersion, '1.0.0');
+    assert.equal(demoPkg.updateAvailable, false);
+
+    // 2. Ship bundled v1.2.0 -> both /api/apps/packages and /api/apps report updateAvailable: true
+    writeBundledPkg('demo-tool', '1.2.0');
+    pkgs = await call('/api/apps/packages');
+    demoPkg = pkgs.body.installed.find((p: any) => p.id === 'demo-tool');
+    assert.equal(demoPkg.bundledVersion, '1.2.0');
+    assert.equal(demoPkg.updateAvailable, true);
+
+    const appsBefore = await call('/api/apps');
+    const demoTpl = appsBefore.body.templates.find((tpl: any) => tpl.id === 'demo-tool');
+    assert.equal(demoTpl.bundledVersion, '1.2.0');
+    assert.equal(demoTpl.updateAvailable, true);
+
+    // 3. Auth/validation checks on upgrade & delete
+    assert.equal((await call('/api/apps/packages/upgrade', { method: 'POST', body: {}, headers: { Authorization: '' } })).status, 401);
+    assert.equal((await call('/api/apps/packages/upgrade', { method: 'POST', body: { target: 'workspace' } })).status, 400);
+    assert.equal((await call('/api/apps/packages/upgrade', { method: 'POST', body: { target: '../bad' } })).status, 400);
+    assert.equal((await call('/api/apps/packages/workspace', { method: 'DELETE', body: {} })).status, 400);
+
+    // 4. Upgrade demo-tool via POST /api/apps/packages/upgrade -> updates to 1.2.0 cleanly
+    const upgraded = await call('/api/apps/packages/upgrade', { method: 'POST', body: { target: 'demo-tool' } });
+    assert.equal(upgraded.status, 200);
+    assert.equal(upgraded.body.failed.length, 0);
+    assert.equal(upgraded.body.upgraded.length, 1);
+    assert.equal(upgraded.body.upgraded[0].manifest.version, '1.2.0');
+
+    pkgs = await call('/api/apps/packages');
+    demoPkg = pkgs.body.installed.find((p: any) => p.id === 'demo-tool');
+    assert.equal(demoPkg.manifest.version, '1.2.0');
+    assert.equal(demoPkg.bundledVersion, '1.2.0');
+    assert.equal(demoPkg.updateAvailable, false);
+
+    // 5. Create an enabled instance referencing demo-tool -> DELETE /api/apps/packages/demo-tool MUST refuse with 409 (even with force: true)
+    let configHash = (await call('/api/apps')).body.configHash;
+    const createdInst = await call('/api/apps/instances', {
+      method: 'POST',
+      body: { instanceId: 'demo_one', app: 'demo-tool', enabled: true, hash: configHash },
+    });
+    assert.equal(createdInst.status, 200);
+    configHash = createdInst.body.hash;
+
+    const delEnabled = await call('/api/apps/packages/demo-tool', { method: 'DELETE', body: {} });
+    assert.equal(delEnabled.status, 409);
+    assert.match(delEnabled.body.error, /demo_one/);
+
+    const delEnabledForce = await call('/api/apps/packages/demo-tool', { method: 'DELETE', body: { force: true } });
+    assert.equal(delEnabledForce.status, 409);
+
+    // 6. Disable instance (still referenced in config.json) -> DELETE without force refused (409)
+    const disabledInst = await call('/api/apps/instances/demo_one', {
+      method: 'PUT',
+      body: { enabled: false, hash: configHash },
+    });
+    assert.equal(disabledInst.status, 200);
+    configHash = disabledInst.body.hash;
+
+    const delDisabled = await call('/api/apps/packages/demo-tool', { method: 'DELETE', body: {} });
+    assert.equal(delDisabled.status, 409);
+
+    // 7. Remove instance entry -> DELETE /api/apps/packages/demo-tool succeeds (200), preserving data/apps/
+    mkdirSync(join(dir, 'data/apps/demo_one'), { recursive: true });
+    writeFileSync(join(dir, 'data/apps/demo_one/keep.txt'), 'preserve me\n');
+    const delInst = await call('/api/apps/instances/demo_one', { method: 'DELETE', body: { hash: configHash } });
+    assert.equal(delInst.status, 200);
+
+    const delPkg = await call('/api/apps/packages/demo-tool', { method: 'DELETE', body: {} });
+    assert.equal(delPkg.status, 200);
+    assert.equal(delPkg.body.removed.id, 'demo-tool');
+    assert.equal(delPkg.body.removed.removedLockEntry, true);
+    assert.equal(readFileSync(join(dir, 'data/apps/demo_one/keep.txt'), 'utf8'), 'preserve me\n');
+
+    // Removing again returns 404
+    const delAgain = await call('/api/apps/packages/demo-tool', { method: 'DELETE', body: {} });
+    assert.equal(delAgain.status, 404);
+  } finally {
+    app.close();
+    server.closeAllConnections();
+    server.close();
+    rmSync(dir, { recursive: true, force: true });
   }
 });

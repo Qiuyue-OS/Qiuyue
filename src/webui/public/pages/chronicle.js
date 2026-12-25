@@ -203,7 +203,7 @@ function GrowthEntry({ item, onInspect, clock }) {
   </div>`;
 }
 
-function EntryBody({ item, onInspect, clock }) {
+function EntryBody({ item, onInspect, onPreviewDrawing, clock }) {
   switch (item.kind) {
     case 'rest': return html`<${RestEntry} item=${item} clock=${clock} />`;
     case 'life_wake': return html`<div>
@@ -223,9 +223,9 @@ function EntryBody({ item, onInspect, clock }) {
       </div>`;
     }
     case 'drawing': return html`<figure class="chron-art">
-      ${item.available ? html`<a href=${`/api/gallery/${encodeURIComponent(item.id)}/image`} target="_blank" rel="noopener noreferrer">
+      ${item.available ? html`<button type="button" class="chron-art-preview" onClick=${() => onPreviewDrawing(item)} aria-label=${t('Enlarge image', '放大查看图片')}>
         <img loading="lazy" decoding="async" src=${item.thumbnailUrl} alt=${item.description || item.title || t('Drawing', '画作')} />
-      </a>` : html`<span class="muted">${t('Original file unavailable', '原图暂不可用')}</span>`}
+      </button>` : html`<span class="muted">${t('Original file unavailable', '原图暂不可用')}</span>`}
       <figcaption>
         <h3>${item.title || t('Untitled work', '未命名作品')}</h3>
         ${item.description ? html`<p>${item.description}</p>` : null}
@@ -242,7 +242,7 @@ function EntryBody({ item, onInspect, clock }) {
   }
 }
 
-function Timeline({ items, clock, onInspect }) {
+function Timeline({ items, clock, onInspect, onPreviewDrawing }) {
   const labels = { rest: t('Rest', '休息'), life_wake: t('Life wake', '生活唤醒'), online: t('Online activity', '线上探索'),
     drawing: t('Gallery', '画廊创作'), pursuit: t('Pursuit', '跨天追求'), social: t('Social', '社交互动'), diary: t('Diary', '日记') };
   return html`<ol class="chron-timeline">
@@ -254,7 +254,7 @@ function Timeline({ items, clock, onInspect }) {
       <span class="chron-marker"><${Icon} name=${icon[item.kind]} /></span>
       <article>
         <header><strong>${item.kind === 'growth' ? memoryKindLabel(item.memoryKind) : labels[item.kind]}</strong><${Origin} item=${item} /></header>
-        <${EntryBody} item=${item} onInspect=${onInspect} clock=${clock} />
+        <${EntryBody} item=${item} onInspect=${onInspect} onPreviewDrawing=${onPreviewDrawing} clock=${clock} />
       </article>
     </li>`)}
   </ol>`;
@@ -335,6 +335,7 @@ export function ChroniclePage({ subtab, live, overview }) {
 
 function ChronicleView({ subtab, includeFiction, setIncludeFiction, filter, setFilter, newest, setNewest }) {
   const [inspect, setInspect] = useState(null);
+  const [previewDrawing, setPreviewDrawing] = useState(null);
   const [exporting, setExporting] = useState(false);
   const days = useAsync(signal => api('/api/chronicle/days?limit=60', { signal }), []);
   const state = useAsync(signal => {
@@ -345,6 +346,7 @@ function ChronicleView({ subtab, includeFiction, setIncludeFiction, filter, setF
   const refresh = () => { state.reload(); days.reload(); };
   useEffect(() => {
     setInspect(null);
+    setPreviewDrawing(null);
     setExporting(false);
     const visible = () => { if (!document.hidden) refresh(); };
     document.addEventListener('visibilitychange', visible);
@@ -376,7 +378,7 @@ function ChronicleView({ subtab, includeFiction, setIncludeFiction, filter, setF
           <button class="tiny ghost" onClick=${() => setNewest(value => !value)}>${newest ? t('↓ Newest first', '↓ 从晚到早') : t('↑ Oldest first', '↑ 从早到晚')}</button>
         </div>
         <${HourStrip} items=${items} clock=${clock} />
-        <${Timeline} items=${items} clock=${clock} onInspect=${setInspect} />
+        <${Timeline} items=${items} clock=${clock} onInspect=${setInspect} onPreviewDrawing=${setPreviewDrawing} />
       ` : report.items.length || !includeFiction ? html`
         <${EmptyState} icon=${html`<${Icon} name="search" />`} title=${t('No entries match these filters', '当前筛选下没有记录')}
           action=${html`<button onClick=${() => { setFilter('all'); setIncludeFiction(true); }}>${t('Show everything', '查看全部')}</button>`} />
@@ -386,6 +388,7 @@ function ChronicleView({ subtab, includeFiction, setIncludeFiction, filter, setF
           : t('Autonomous life is off. You can turn it on in Overview or start a local chat.', '自主生活已关闭。可以在总览开启「自主生活」，也可以去本地对话聊几句。')}
         action=${!report.lifeEnabled ? html`<a class="button" href="#/overview">${t('Go to Overview', '前往总览')}</a>` : null} />`}
       ${exporting ? html`<${ExportModal} report=${report} includeFiction=${includeFiction} onClose=${() => setExporting(false)} />` : null}
+      ${previewDrawing ? html`<${Modal} title=${previewDrawing.title || t('Drawing', '画作')} wide class="feed-lightbox" onClose=${() => setPreviewDrawing(null)} footer=${html`<a class="button ghost" href=${`/api/gallery/${encodeURIComponent(previewDrawing.id)}/image?download=true`} download>${t('Download original', '下载原图')}</a>`}><img src=${`/api/gallery/${encodeURIComponent(previewDrawing.id)}/image`} alt=${previewDrawing.description || previewDrawing.title || t('Drawing', '画作')} /><//>` : null}
       ${inspect ? html`<${MemoryDetailModal} id=${inspect} onClose=${() => setInspect(null)} onSelectMemory=${setInspect} />` : null}
     `}
   </div>`;

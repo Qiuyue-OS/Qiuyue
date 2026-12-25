@@ -31,6 +31,7 @@ import {
   manifestCredentialFields,
   normalizeToolPermissions,
   permitsCatalogOperation,
+  validAppId,
   type ResolvedAppTraits,
 } from '../app-manifest.js';
 import type { AppRegistryEntry } from '../app-registry.js';
@@ -38,7 +39,7 @@ import { BUILTIN_APP_IDS } from '../apps/index.js';
 import { defaultWebSearchTokenEnv, WEB_SEARCH_PROVIDER_TOKEN_ENVS } from '../apps/web-search/index.js';
 import type { DeferredTool } from '../prompts.js';
 import { itemizeSystemPrompt, maskInlineData } from '../prompt-itemization.js';
-import { createCredentialGuard } from '../backup.js';
+import { createCredentialGuard, inspectBackup, restoreBackup } from '../backup.js';
 import { decodeCardBase64, MAX_CARD_BYTES } from '../persona-card-container.js';
 import { exportPersonaPack, importPersonaCard } from '../persona-card.js';
 import { loadStarterPersonas } from '../starter-personas.js';
@@ -49,13 +50,20 @@ import {
   isPlaceholderModelId,
   summarizeLocalChatInstances,
 } from '../init.js';
-import { installAppPackage, listAvailableBuiltinPackages, listInstalledPackages } from '../app-pkg.js';
+import {
+  installAppPackage,
+  listAvailableBuiltinPackages,
+  listInstalledPackages,
+  removeAppPackage,
+  upgradeAppPackages,
+} from '../app-pkg.js';
 import { ui } from '../ui-language.js';
 import { LiveMirror, ManagedDaemon, ServiceJobs, alive, busyReasons, changedSince, processStartedAt, serviceCommand, serviceState } from './daemon.js';
 import {
   DesktopSettingsStore,
   ReleaseUpdateChecker,
   buildChildProxyEnv,
+  compareSemver,
   createDesktopRuntimeMeta,
   desktopProxyController,
   detectFfmpegCached,
@@ -146,7 +154,12 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 }
 
 const INSTANCE_PATH_ID_RE = /^[a-z][a-z0-9_-]{0,63}$/;
+const SAFE_SNAPSHOT_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+const MAX_APP_READ_LIMIT = 65_536;
+const VOICE_AUDIO_LIMIT = 12_000_000;
+const VOICE_AUDIO_EXTS = new Set(['mp3', 'ogg', 'wav', 'flac']);
 const KERNEL_TASK_TARGETS = new Set<KernelTaskTarget>(['thought', 'review', 'compaction']);
+const BUILTIN_APP_ID_SET = new Set<string>(BUILTIN_APP_IDS);
 const DAEMON_OFFLINE_CODES = new Set(['ENOENT', 'ECONNREFUSED']);
 
 function isDaemonOfflineError(error: unknown): boolean {
@@ -240,6 +253,74 @@ function readLocalMedia(directory: string, name: string, limit: number) {
   } finally { closeSync(fd); }
 }
 
+function detectVerifiedAudioMime(data: Buffer, ext: string): string | undefined {
+  if (!data.byteLength || !VOICE_AUDIO_EXTS.has(ext)) return;
+  const header = data.toString('latin1', 0, Math.min(12, data.byteLength));
+  if (ext === 'wav' && data.byteLength >= 12 && header.startsWith('RIFF') && header.endsWith('WAVE')) return 'audio/wav';
+  if (ext === 'ogg' && header.startsWith('OggS')) return 'audio/ogg';
+  if (ext === 'flac' && header.startsWith('fLaC')) return 'audio/flac';
+  if (ext === 'mp3' && (header.startsWith('ID3') || (data.byteLength >= 2 && data[0] === 0xff && (data[1]! & 0xe0) === 0xe0))) {
+    return 'audio/mpeg';
+  }
+  return undefined;
+}
+
+function sendBinaryMedia(request: IncomingMessage, response: ServerResponse, media: LocalChatMedia) {
+  const total = media.data.byteLength;
+  const baseHeaders: Record<string, string> = {
+    'Content-Security-Policy': "default-src 'none'",
+    'Accept-Ranges': 'bytes',
+  };
+  const rangeHeader = request.headers.range;
+  if (typeof rangeHeader === 'string' && rangeHeader.trim()) {
+    const match = /^bytes=(\d*)-(\d*)$/.exec(rangeHeader.trim());
+    if (!match || (!match[1] && !match[2])) {
+      return send(response, 416, '', 'text/plain; charset=utf-8', {
+        ...baseHeaders,
+        'Content-Range': `bytes */${total}`,
+      });
+    }
+    let start: number;
+    let end: number;
+    if (!match[1]) {
+      const suffix = Number(match[2]);
+      if (!Number.isSafeInteger(suffix) || suffix <= 0) {
+        return send(response, 416, '', 'text/plain; charset=utf-8', {
+          ...baseHeaders,
+          'Content-Range': `bytes */${total}`,
+        });
+      }
+      start = Math.max(0, total - suffix);
+      end = total - 1;
+    } else {
+      start = Number(match[1]);
+      end = match[2] ? Math.min(Number(match[2]), total - 1) : total - 1;
+    }
+    if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || start >= total || start > end) {
+      return send(response, 416, '', 'text/plain; charset=utf-8', {
+        ...baseHeaders,
+        'Content-Range': `bytes */${total}`,
+      });
+    }
+    const slice = media.data.subarray(start, end + 1);
+    return send(response, 206, slice, media.mimeType, {
+      ...baseHeaders,
+      'Content-Range': `bytes ${start}-${end}/${total}`,
+      'Content-Length': String(slice.byteLength),
+    });
+  }
+  return send(response, 200, media.data, media.mimeType, {
+    ...baseHeaders,
+    'Content-Length': String(total),
+  });
+}
+
+function isPackageUpdateAvailable(installedVersion: string | undefined, bundledVersion: string | undefined): boolean {
+  if (!bundledVersion) return false;
+  if (!installedVersion) return true;
+  return compareSemver(bundledVersion, installedVersion) > 0;
+}
+
 /** Use the original Voice TTS asset without caching a second copy or accepting a filesystem path. */
 function localVoiceClip(db: DatabaseSync, config: Config, instanceId: string, ref: string) {
   const uuid = LOCAL_VOICE_REF.exec(ref)?.[1];
@@ -254,14 +335,10 @@ function localVoiceClip(db: DatabaseSync, config: Config, instanceId: string, re
     if (!instance.enabled || instance.app !== 'voice-tts' || !INSTANCE_PATH_ID_RE.test(id)) continue;
     const library = readSetting<{ id: string; ext: string }[]>(db, `app:${id}:library`, []);
     const ext = library.find(clip => clip.id === ref)?.ext;
-    if (!ext || !['mp3', 'ogg', 'wav', 'flac'].includes(ext)) continue;
-    const data = readLocalMedia(localMediaDirectory(config.appsDataDirectory, [id]), `${uuid}.${ext}`, 12_000_000);
-    if (!data) continue;
-    const header = data.toString('latin1', 0, 12);
-    if (ext === 'wav' && header.startsWith('RIFF') && header.endsWith('WAVE')) return new LocalChatMedia(data, 'audio/wav');
-    if (ext === 'ogg' && header.startsWith('OggS')) return new LocalChatMedia(data, 'audio/ogg');
-    if (ext === 'flac' && header.startsWith('fLaC')) return new LocalChatMedia(data, 'audio/flac');
-    if (ext === 'mp3' && (header.startsWith('ID3') || (data[0] === 0xff && (data[1]! & 0xe0) === 0xe0))) return new LocalChatMedia(data, 'audio/mpeg');
+    if (!ext || !VOICE_AUDIO_EXTS.has(ext)) continue;
+    const data = readLocalMedia(localMediaDirectory(config.appsDataDirectory, [id]), `${uuid}.${ext}`, VOICE_AUDIO_LIMIT);
+    const mimeType = data && detectVerifiedAudioMime(data, ext);
+    if (data && mimeType) return new LocalChatMedia(data, mimeType);
   }
 }
 
@@ -340,6 +417,54 @@ function resolveInstanceTokenEnv(
     return defaultWebSearchTokenEnv(mergedSettings.provider);
   }
   return SINGLETON_FALLBACK_TOKENS[appId] ?? null;
+}
+
+function assertEssentialInstanceCredentials(
+  entry: AppRegistryEntry,
+  instanceId: string,
+  payload: Record<string, unknown>,
+  credentials: ReturnType<OperatorFiles['credentials']>,
+): void {
+  const enabled = typeof payload.enabled === 'boolean' ? payload.enabled : true;
+  if (!enabled) return;
+
+  const account = entry.traits.account;
+  if (account?.tokenOptional) return;
+
+  const effectiveEssential = typeof payload.essential === 'boolean' ? payload.essential : entry.traits.essential;
+  const rawSettings = isPlainObject(payload.settings) ? payload.settings : {};
+  const mergedSettings = mergeAppSettings(entry.manifest.defaults, rawSettings);
+  const explicitOrAccountTokenEnv =
+    (typeof payload.tokenEnv === 'string' && payload.tokenEnv.trim() ? payload.tokenEnv.trim() : undefined)
+    ?? account?.defaultTokenEnv;
+
+  const requiresCredential = Boolean(
+    (account && explicitOrAccountTokenEnv && (effectiveEssential || account.tokenFormat !== undefined || account.required))
+    || (effectiveEssential && resolveInstanceTokenEnv(entry.id, entry, payload, mergedSettings)),
+  );
+  if (!requiresCredential) return;
+
+  const tokenEnv = explicitOrAccountTokenEnv ?? resolveInstanceTokenEnv(entry.id, entry, payload, mergedSettings);
+  if (!tokenEnv) return;
+
+  const token = credentials.get(tokenEnv)?.trim() ?? '';
+  const appLabel = entry.manifest.name ?? entry.id;
+  if (!token) {
+    throw new HttpError(
+      400,
+      `Cannot enable "${instanceId}" (${appLabel}): required credential ${tokenEnv} is not set. `
+      + `Configure ${tokenEnv} under Models & Keys -> Credentials first, or save this instance with enabled: false as a draft. / `
+      + `无法启用「${instanceId}」（${appLabel}）：尚未设置必需凭据 ${tokenEnv}。请先前往「模型与凭据 → 密钥管理」填写 ${tokenEnv}，或先关闭「启用」以草稿方式保存。`,
+    );
+  }
+  if (account?.tokenFormat === 'id-token' && !/^[0-9]+:[A-Za-z0-9_-]+$/.test(token)) {
+    throw new HttpError(
+      400,
+      `Cannot enable "${instanceId}" (${appLabel}): credential ${tokenEnv} must use the "id:token" format. `
+      + `Update ${tokenEnv} under Models & Keys -> Credentials first, or save this instance with enabled: false as a draft. / `
+      + `无法启用「${instanceId}」（${appLabel}）：凭据 ${tokenEnv} 格式无效（需为 id:token 格式）。请先在「密钥管理」修正 ${tokenEnv}，或先关闭「启用」以草稿方式保存。`,
+    );
+  }
 }
 
 function buildAppInstancePayload(
@@ -759,11 +884,21 @@ export class WebUi {
         baseDir,
         typeof raw.appsDirectory === 'string' && raw.appsDirectory.trim() ? raw.appsDirectory.trim() : 'apps',
       );
+      const available = listAvailableBuiltinPackages(undefined, this.desktopMeta.bundledAppsDir ?? undefined);
+      const availableById = new Map(available.map(item => [item.id, item]));
+      const installed = listInstalledPackages(appsDir).map(item => {
+        const bundled = availableById.get(item.id);
+        return {
+          ...item,
+          bundledVersion: bundled?.version ?? null,
+          updateAvailable: isPackageUpdateAvailable(item.manifest?.version, bundled?.version),
+        };
+      });
       return {
         appsDir,
         bundledOffline: Boolean(this.desktopMeta.bundledAppsDir),
-        installed: listInstalledPackages(appsDir),
-        available: listAvailableBuiltinPackages(),
+        installed,
+        available,
       };
     });
     this.on('POST', '/api/apps/packages/install', async ({ body }) => {
@@ -780,6 +915,7 @@ export class WebUi {
       // and strip all management token env vars before invoking external tools (tar/git/npm).
       const result = await installAppPackage(body.source.trim(), {
         appsDir,
+        ...(this.desktopMeta.bundledAppsDir ? { bundledAppsDir: this.desktopMeta.bundledAppsDir } : {}),
         allowSourceBuild: false,
         stripEnvKeys: this.managementTokenEnvNames(raw),
       });
@@ -788,6 +924,128 @@ export class WebUi {
         appsDir,
         installed: result,
       };
+    });
+    this.on('POST', '/api/apps/packages/upgrade', async ({ body }) => {
+      if (!isPlainObject(body)) {
+        throw new HttpError(400, 'Request body must be a JSON object.');
+      }
+      const rawTarget = body.targets ?? body.target ?? body.id ?? 'all';
+      let targets: 'all' | string[];
+      if (rawTarget === 'all') {
+        targets = 'all';
+      } else if (typeof rawTarget === 'string') {
+        const id = rawTarget.trim();
+        if (!id || !validAppId(id)) throw new HttpError(400, `Invalid app package ID "${rawTarget}".`);
+        if (BUILTIN_APP_ID_SET.has(id)) {
+          throw new HttpError(400, `Cannot upgrade built-in system app "${id}". / 内置系统应用「${id}」无需单独升级。`);
+        }
+        targets = [id];
+      } else if (Array.isArray(rawTarget) && rawTarget.length > 0 && rawTarget.length <= 50) {
+        const parsed: string[] = [];
+        for (const item of rawTarget) {
+          if (typeof item !== 'string') throw new HttpError(400, 'Package upgrade targets must be app ID strings.');
+          const id = item.trim();
+          if (id === 'all' && rawTarget.length === 1) {
+            parsed.push('all');
+            continue;
+          }
+          if (!validAppId(id)) throw new HttpError(400, `Invalid app package ID "${item}".`);
+          if (BUILTIN_APP_ID_SET.has(id)) {
+            throw new HttpError(400, `Cannot upgrade built-in system app "${id}". / 内置系统应用「${id}」无需单独升级。`);
+          }
+          parsed.push(id);
+        }
+        targets = parsed.length === 1 && parsed[0] === 'all' ? 'all' : parsed;
+      } else {
+        throw new HttpError(400, 'target must be "all", a valid app ID, or a non-empty array of app IDs.');
+      }
+
+      const { raw, config } = this.current();
+      const baseDir = dirname(this.files.configPath);
+      const appsDir = config?.appsDirectory ?? resolve(
+        baseDir,
+        typeof raw.appsDirectory === 'string' && raw.appsDirectory.trim() ? raw.appsDirectory.trim() : 'apps',
+      );
+      const report = await upgradeAppPackages(targets, {
+        appsDir,
+        ...(this.desktopMeta.bundledAppsDir ? { bundledAppsDir: this.desktopMeta.bundledAppsDir } : {}),
+        allowSourceBuild: false,
+        stripEnvKeys: this.managementTokenEnvNames(raw),
+      });
+      this.inspected = undefined;
+      return {
+        appsDir,
+        ...report,
+      };
+    });
+    this.on('DELETE', '/api/apps/packages/:id', async ({ params, body }) => {
+      const appId = decoded(params[0]!);
+      if (!appId || !validAppId(appId)) {
+        throw new HttpError(400, 'Invalid app package ID.');
+      }
+      if (BUILTIN_APP_ID_SET.has(appId)) {
+        throw new HttpError(400, `Cannot uninstall built-in system app "${appId}". / 无法卸载内置系统应用「${appId}」。`);
+      }
+      const { raw, config } = this.current();
+      const baseDir = dirname(this.files.configPath);
+      const appsDir = config?.appsDirectory ?? resolve(
+        baseDir,
+        typeof raw.appsDirectory === 'string' && raw.appsDirectory.trim() ? raw.appsDirectory.trim() : 'apps',
+      );
+      const rawAppsObj: Record<string, unknown> = isPlainObject(raw.apps) ? raw.apps : {};
+      const enabledInstances: string[] = [];
+      const disabledInstances: string[] = [];
+      for (const [instanceId, rawEntry] of Object.entries(rawAppsObj)) {
+        if (typeof rawEntry === 'boolean') {
+          if (instanceId === appId) (rawEntry ? enabledInstances : disabledInstances).push(instanceId);
+        } else if (isPlainObject(rawEntry)) {
+          const entryApp = typeof rawEntry.app === 'string' && rawEntry.app.trim() ? rawEntry.app.trim() : instanceId;
+          if (entryApp === appId) {
+            const isEnabled = typeof rawEntry.enabled === 'boolean' ? rawEntry.enabled : true;
+            (isEnabled ? enabledInstances : disabledInstances).push(instanceId);
+          }
+        }
+      }
+      let liveRunning: string[] = [];
+      try {
+        const liveStatus = await callControl(this.paths.socket, { args: ['apps', 'status'] }) as AppManagerStatus;
+        liveRunning = (liveStatus?.apps ?? [])
+          .filter(app => app.appId === appId && app.state === 'running')
+          .map(app => app.instanceId);
+      } catch {
+        // Offline daemon: config check above still guards enabled instances.
+      }
+      const activeEnabled = [...new Set([...enabledInstances, ...liveRunning])].sort();
+      if (activeEnabled.length > 0) {
+        throw new HttpError(
+          409,
+          `Cannot uninstall app package "${appId}": enabled or running instance(s) [${activeEnabled.join(', ')}] are still using it. Disable and remove those instances first. / `
+          + `无法卸载应用包「${appId}」：以下实例仍在启用或运行中（${activeEnabled.join(', ')}），请先停用并删除对应实例后再卸载。`,
+        );
+      }
+      const force = isPlainObject(body) && body.force === true;
+      if (disabledInstances.length > 0 && !force) {
+        disabledInstances.sort();
+        throw new HttpError(
+          409,
+          `Cannot uninstall app package "${appId}": disabled instance(s) [${disabledInstances.join(', ')}] still reference it in config.json. Remove those instances first so the next restart stays valid. / `
+          + `无法卸载应用包「${appId}」：配置中仍有已停用实例（${disabledInstances.join(', ')}）引用此包，请先删除对应实例后再卸载。`,
+        );
+      }
+      try {
+        const removed = removeAppPackage(appId, {
+          appsDir,
+          configuredApps: rawAppsObj as Record<string, any>,
+          force,
+        });
+        this.inspected = undefined;
+        return { appsDir, removed };
+      } catch (error) {
+        const message = errorText(error);
+        if (message.includes('is not installed')) throw new HttpError(404, message);
+        if (message.includes('still referenced by instance')) throw new HttpError(409, message);
+        throw error;
+      }
     });
     this.on('POST', '/api/onboarding/model', ({ body }) => {
       if (!existsSync(this.files.configPath)) {
@@ -1019,6 +1277,74 @@ export class WebUi {
       }
       return this.control(['tasks', 'cancel', target]);
     });
+    this.on('GET', '/api/backups', () => this.listLifeSnapshots());
+    this.on('POST', '/api/backups/restore', async ({ body }) => {
+      if (!isPlainObject(body)) throw new HttpError(400, 'Request body must be a JSON object.');
+      const id = typeof body.id === 'string' ? body.id.trim() : '';
+      if (!id || !SAFE_SNAPSHOT_ID_RE.test(id) || id === '.' || id === '..' || id.includes('..')) {
+        throw new HttpError(400, 'Invalid snapshot ID. / 无效的生命快照名称。');
+      }
+      if (body.dryRun !== undefined && typeof body.dryRun !== 'boolean') {
+        throw new HttpError(400, 'dryRun must be a boolean.');
+      }
+      const dryRun = body.dryRun === true;
+      if (!dryRun && body.confirm !== true) {
+        throw new HttpError(
+          400,
+          'Explicit confirmation (confirm: true) is required before restoring a Life Snapshot. / 执行生命快照恢复前必须显式确认（confirm: true）。',
+        );
+      }
+
+      const backupsDir = this.backupsDirectory();
+      if (!existsSync(backupsDir)) {
+        throw new HttpError(404, 'Backup directory does not exist. / 备份目录不存在。');
+      }
+      const rootStat = lstatSync(backupsDir);
+      if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
+        throw new HttpError(400, 'Backup directory is unsafe or not a directory.');
+      }
+      const realRoot = realpathSync(backupsDir);
+      const candidate = join(realRoot, id);
+      if (!existsSync(candidate)) {
+        throw new HttpError(404, `Life Snapshot "${id}" was not found. / 未找到生命快照「${id}」。`);
+      }
+      const snapStat = lstatSync(candidate);
+      if (snapStat.isSymbolicLink() || !snapStat.isDirectory()) {
+        throw new HttpError(400, 'Snapshot path must be a regular directory.');
+      }
+      const realSnap = realpathSync(candidate);
+      if (dirname(realSnap) !== realRoot) {
+        throw new HttpError(400, 'Snapshot path escapes the backup directory.');
+      }
+
+      // Strict offline gate: never touch or replace SQLite while the daemon is running or transitioning.
+      const daemon = await this.probeDaemon();
+      const managedActive = this.managedDaemon?.state().ActiveState === 'active';
+      const activeServiceJob = Boolean(this.jobs.job);
+      if (daemon.running || managedActive || activeServiceJob) {
+        throw new HttpError(
+          409,
+          'The daemon is currently running. Stop the daemon first before restoring a Life Snapshot so SQLite is never corrupted. / 常驻进程正在运行，请先停止常驻进程后再恢复生命快照，避免损坏运行中的数据库。',
+        );
+      }
+
+      try {
+        const result = restoreBackup(realSnap, this.files.configPath, {
+          dryRun,
+          preBackupDir: realRoot,
+        });
+        if (!dryRun) {
+          this.inspected = undefined;
+        }
+        return result;
+      } catch (error) {
+        const message = errorText(error);
+        if (/daemon|lease|already running|Another offline operation/i.test(message)) {
+          throw new HttpError(409, message);
+        }
+        throw new HttpError(400, message);
+      }
+    });
     this.on('POST', '/api/backup', ({ body }) => {
       const args = ['backup'];
       if (body.out !== undefined && body.out !== null && String(body.out).trim() !== '') {
@@ -1189,22 +1515,33 @@ export class WebUi {
       const metadata = Object.fromEntries(discoveredEntries.map(entry => [entry.id, entry.manifest]));
       const errors = Object.fromEntries(diagnostics.map(diag => [diag.id, diag.error]));
 
-      const templates = discoveredEntries.map(entry => ({
-        id: entry.id,
-        origin: entry.origin,
-        manifest: entry.manifest,
-        traits: entry.traits,
-        category: entry.manifest.category ?? 'utility',
-        provides: entry.manifest.provides ?? [],
-        requires: entry.manifest.requires ?? [],
-        permissions: entry.manifest.permissions ?? null,
-        views: entry.manifest.views ?? [],
-        hasCatalog: Boolean(entry.catalog),
-        catalogActionCount: entry.catalog?.actions.length ?? 0,
-        catalogSource: entry.catalog?.source ?? null,
-        ...(entry.catalogError ? { catalogError: entry.catalogError } : {}),
-        directory: entry.directory ?? null,
-      }));
+      const availablePackages = listAvailableBuiltinPackages(undefined, this.desktopMeta.bundledAppsDir ?? undefined);
+      const availableById = new Map(availablePackages.map(item => [item.id, item]));
+      const templates = discoveredEntries.map(entry => {
+        const bundled = entry.origin === 'external' ? availableById.get(entry.id) : undefined;
+        const bundledVersion = bundled?.version ?? null;
+        const updateAvailable = entry.origin === 'external'
+          ? isPackageUpdateAvailable(entry.manifest.version, bundled?.version)
+          : false;
+        return {
+          id: entry.id,
+          origin: entry.origin,
+          manifest: entry.manifest,
+          traits: entry.traits,
+          category: entry.manifest.category ?? 'utility',
+          provides: entry.manifest.provides ?? [],
+          requires: entry.manifest.requires ?? [],
+          permissions: entry.manifest.permissions ?? null,
+          views: entry.manifest.views ?? [],
+          hasCatalog: Boolean(entry.catalog),
+          catalogActionCount: entry.catalog?.actions.length ?? 0,
+          catalogSource: entry.catalog?.source ?? null,
+          ...(entry.catalogError ? { catalogError: entry.catalogError } : {}),
+          directory: entry.directory ?? null,
+          bundledVersion,
+          updateAvailable,
+        };
+      });
 
       const rawAppsObj: Record<string, unknown> = isPlainObject(raw.apps) ? raw.apps : {};
       const inspected = config ? this.continuity(config) : null;
@@ -1460,7 +1797,9 @@ export class WebUi {
       if (Object.hasOwn(currentApps, instanceId)) {
         throw new HttpError(409, `App instance "${instanceId}" already exists.`);
       }
-      currentApps[instanceId] = buildAppInstancePayload(entry.id, undefined, body, true);
+      const nextInstancePayload = buildAppInstancePayload(entry.id, undefined, body, true);
+      assertEssentialInstanceCredentials(entry, instanceId, nextInstancePayload, this.files.credentials());
+      currentApps[instanceId] = nextInstancePayload;
       const nextRaw = { ...raw, apps: currentApps };
       const saved = this.files.saveConfig(nextRaw, typeof body.hash === 'string' ? body.hash : undefined);
       this.inspected = undefined;
@@ -1506,7 +1845,9 @@ export class WebUi {
         throw new HttpError(400, discoveryError ? `App "${appId}" failed discovery: ${discoveryError}` : `Unknown app "${appId}".`);
       }
 
-      currentApps[instanceId] = buildAppInstancePayload(entry.id, existing, body, !existsInConfig);
+      const nextInstancePayload = buildAppInstancePayload(entry.id, existing, body, !existsInConfig);
+      assertEssentialInstanceCredentials(entry, instanceId, nextInstancePayload, this.files.credentials());
+      currentApps[instanceId] = nextInstancePayload;
       const nextRaw = { ...raw, apps: currentApps };
       const saved = this.files.saveConfig(nextRaw, typeof body.hash === 'string' ? body.hash : undefined);
       this.inspected = undefined;
@@ -1675,6 +2016,101 @@ export class WebUi {
       }
     };
 
+    const readAppInstanceItem = async ({ params, url }: { params: string[]; url: URL }) => {
+      const instanceId = decoded(params[0]!);
+      if (!instanceId) throw new HttpError(400, 'Invalid app instance ID.');
+      if (url.searchParams.has('command') || url.searchParams.has('manageCommand')) {
+        throw new HttpError(400, 'Arbitrary management commands are not allowed; this endpoint only invokes read-only "read".');
+      }
+
+      const { entry } = resolveStaticInstance(instanceId);
+      const rawPath = url.searchParams.get('path') ?? url.searchParams.get('id') ?? '';
+      if (!rawPath || rawPath.length > 256 || /[\0\r\n\\]/.test(rawPath) || rawPath.startsWith('/')) {
+        throw new HttpError(400, 'A safe relative path parameter is required.');
+      }
+      if (rawPath.split('/').some(seg => !seg || seg === '.' || seg === '..' || seg.includes('..'))) {
+        throw new HttpError(400, 'path must not contain traversal or empty segments.');
+      }
+
+      const readArgs: Record<string, unknown> = { path: rawPath };
+      if (url.searchParams.has('offset')) {
+        const rawOffset = url.searchParams.get('offset') ?? '';
+        const offset = Number(rawOffset);
+        if (!rawOffset.trim() || !Number.isSafeInteger(offset) || offset < 0 || offset > 10_000_000) {
+          throw new HttpError(400, 'offset must be a non-negative integer.');
+        }
+        readArgs.offset = offset;
+      }
+      if (url.searchParams.has('limit')) {
+        const rawLimit = url.searchParams.get('limit') ?? '';
+        const limit = Number(rawLimit);
+        if (!rawLimit.trim() || !Number.isSafeInteger(limit) || limit < 1 || limit > MAX_APP_READ_LIMIT) {
+          throw new HttpError(400, `limit must be an integer between 1 and ${MAX_APP_READ_LIMIT}.`);
+        }
+        readArgs.limit = limit;
+      }
+
+      try {
+        // Strictly passes `--read-only` and hardcoded command `read` so non-read-only commands can never execute.
+        const data = await callControl(this.paths.socket, {
+          args: ['apps', 'manage', '--read-only', '--expect-app', entry.id, instanceId, 'read', JSON.stringify(readArgs)],
+        });
+        return { instanceId, appId: entry.id, data };
+      } catch (error) {
+        if (isDaemonOfflineError(error)) {
+          throw new HttpError(
+            503,
+            'The daemon is offline. Start the daemon to read app items. / 常驻进程当前未运行，请先启动常驻进程后再读取内容。',
+          );
+        }
+        const message = errorText(error);
+        if (message.includes('is not read-only')) {
+          throw new HttpError(403, message);
+        }
+        if (message.includes('Unknown management command') || message.includes('does not exist')) {
+          throw new HttpError(404, message);
+        }
+        rethrowManageConflict(error);
+      }
+    };
+
+    const readVoiceTtsAudio = ({ params }: { params: string[] }) => {
+      const { instanceId, entry, config, raw } = resolveStaticInstance(decoded(params[0]!));
+      if (entry.id !== 'voice-tts') {
+        throw new HttpError(400, `App instance "${instanceId}" (${entry.id}) is not a voice-tts instance.`);
+      }
+      const voiceId = decoded(params[1]!);
+      const uuid = voiceId ? LOCAL_VOICE_REF.exec(voiceId)?.[1] : undefined;
+      if (!voiceId || !uuid) {
+        throw new HttpError(400, 'Invalid voice clip ID (expected voice:<uuid>).');
+      }
+      const missing = new HttpError(404, 'Voice clip not found.');
+      if (!existsSync(this.paths.database)) throw missing;
+
+      let db: DatabaseSync | undefined;
+      try {
+        db = new DatabaseSync(this.paths.database, { readOnly: true });
+        const library = readSetting<{ id: string; ext: string }[]>(db, `app:${instanceId}:library`, []);
+        const clip = library.find(item => item.id === voiceId);
+        if (!clip || !VOICE_AUDIO_EXTS.has(clip.ext)) throw missing;
+
+        const appsDataDir = config?.appsDataDirectory ?? resolve(
+          dirname(this.files.configPath),
+          typeof raw.appsDataDirectory === 'string' && raw.appsDataDirectory.trim() ? raw.appsDataDirectory.trim() : 'data/apps',
+        );
+        const dir = localMediaDirectory(appsDataDir, [instanceId]);
+        const data = readLocalMedia(dir, `${uuid}.${clip.ext}`, VOICE_AUDIO_LIMIT);
+        const mimeType = data && detectVerifiedAudioMime(data, clip.ext);
+        if (!data || !mimeType) throw missing;
+        return new LocalChatMedia(data, mimeType);
+      } catch (error) {
+        if (error instanceof HttpError) throw error;
+        throw missing;
+      } finally {
+        db?.close();
+      }
+    };
+
     const localChat = (encodedId: string) => {
       const { instanceId, entry, enabled, raw, config } = resolveStaticInstance(decoded(encodedId));
       if (entry.id !== 'local-chat') {
@@ -1785,6 +2221,8 @@ export class WebUi {
     this.on('DELETE', '/api/apps/instances/:instanceId', deleteAppInstanceConfig);
     this.on('GET', '/api/apps/:appId/catalog', ({ params }) => loadCatalog(decoded(params[0]!)));
     this.on('GET', '/api/apps/:instanceId/view/:viewId', viewAppInstance);
+    this.on('GET', '/api/apps/:instanceId/read', readAppInstanceItem);
+    this.on('GET', '/api/apps/:instanceId/voice/:voiceId', readVoiceTtsAudio);
     this.on('POST', '/api/apps/:instanceId/local-chat', sendLocalChat);
     this.on('GET', '/api/adapters/:driver/catalog', ({ params }) => loadCatalog(decoded(params[0]!)));
 
@@ -2121,6 +2559,96 @@ export class WebUi {
       db?.close();
     }
   }
+  private backupsDirectory() {
+    return resolve(dirname(this.files.configPath), 'data', 'backups');
+  }
+  private listLifeSnapshots() {
+    const backupsDir = this.backupsDirectory();
+    if (!existsSync(backupsDir)) {
+      return { backupsDir, items: [] };
+    }
+    const rootStat = lstatSync(backupsDir);
+    if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
+      throw new HttpError(400, 'Backup directory is unsafe or not a directory.');
+    }
+    const items: Array<{
+      id: string;
+      kind: 'backup' | 'safety';
+      path: string;
+      version: 1 | 2 | null;
+      createdAt: string;
+      valid: boolean;
+      integrityOk: boolean;
+      error: string | null;
+      databaseBytes: number | null;
+      totalBytes: number | null;
+      files: string[];
+      drawings: { count: number; bytes: number } | null;
+      appsData: { instances: string[]; count: number; bytes: number } | null;
+      installedApps: { id: string; version?: string; category?: string }[];
+      excluded: string[];
+    }> = [];
+    for (const name of readdirSync(backupsDir)) {
+      if (!SAFE_SNAPSHOT_ID_RE.test(name) || name.includes('..')) continue;
+      const fullPath = join(backupsDir, name);
+      let stat;
+      try { stat = lstatSync(fullPath); } catch { continue; }
+      if (stat.isSymbolicLink() || !stat.isDirectory()) continue;
+      const isNamedSnapshot = name.startsWith('backup-') || name.startsWith('pre-restore-');
+      if (!isNamedSnapshot && !existsSync(join(fullPath, 'manifest.json'))) continue;
+      const kind: 'backup' | 'safety' = name.startsWith('pre-restore-') ? 'safety' : 'backup';
+      try {
+        const info = inspectBackup(fullPath);
+        let extraBytes = 0;
+        try { extraBytes += statSync(join(info.snapshotDir, 'manifest.json')).size; } catch { /* ignore */ }
+        for (const rel of info.files) {
+          try { extraBytes += statSync(join(info.snapshotDir, ...rel.split('/'))).size; } catch { /* ignore */ }
+        }
+        items.push({
+          id: name,
+          kind,
+          path: info.snapshotDir,
+          version: info.version,
+          createdAt: info.createdAt,
+          valid: true,
+          integrityOk: true,
+          error: null,
+          databaseBytes: info.databaseBytes,
+          totalBytes: info.databaseBytes + info.drawings.bytes + info.appsData.bytes + extraBytes,
+          files: info.files,
+          drawings: info.drawings,
+          appsData: info.appsData,
+          installedApps: info.installedApps,
+          excluded: info.manifest.excluded,
+        });
+      } catch (error) {
+        items.push({
+          id: name,
+          kind,
+          path: fullPath,
+          version: null,
+          createdAt: new Date(stat.mtimeMs).toISOString(),
+          valid: false,
+          integrityOk: false,
+          error: errorText(error),
+          databaseBytes: null,
+          totalBytes: null,
+          files: [],
+          drawings: null,
+          appsData: null,
+          installedApps: [],
+          excluded: [],
+        });
+      }
+    }
+    items.sort((a, b) => {
+      const ta = Date.parse(a.createdAt);
+      const tb = Date.parse(b.createdAt);
+      if (Number.isFinite(ta) && Number.isFinite(tb) && tb !== ta) return tb - ta;
+      return b.id.localeCompare(a.id);
+    });
+    return { backupsDir, items };
+  }
   private drawingDirectory() {
     let dir = 'data/drawings';
     try {
@@ -2408,7 +2936,7 @@ export class WebUi {
         const body = method === 'GET' ? {} : await readBody(request, limit);
         const result = await route.handler({ url, body, params: match.slice(1) });
         if (result instanceof LocalChatMedia) {
-          return send(response, 200, result.data, result.mimeType, { 'Content-Security-Policy': "default-src 'none'" });
+          return sendBinaryMedia(request, response, result);
         }
         return send(response, 200, JSON.stringify(result ?? null));
       }

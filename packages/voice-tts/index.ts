@@ -957,6 +957,7 @@ export class VoiceTtsService {
         subtitle: `${item.voice} · ${item.format}${item.durationSeconds !== undefined ? ` · ${item.durationSeconds}s` : ''}`,
         meta: `${item.model} · ${item.bytes}B · sent ${item.useCount}x`,
         mediaRef: item.voiceId,
+        ...(item.available ? { url: `/api/apps/${encodeURIComponent(this.ctx.instanceId)}/voice/${encodeURIComponent(item.voiceId)}` } : {}),
         createdAt: item.createdAt,
       })),
       total: listed.total,
@@ -1195,7 +1196,7 @@ export function setup(ctx: AppContext) {
     instructions: `When a short spoken message fits the moment or someone asks for a voice clip and you want to, synthesize it with ${toolRef('speak')}, listen back when your model supports audio, and decide whether to send it with ${toolRef('send')}.`,
   });
 
-  ctx.manage?.('view', args => service.viewLibrary(args));
+  ctx.manage?.('view', args => service.viewLibrary(args), { readOnly: true });
 }
 
 export default defineApp({ ...manifest, apiVersion: 3, setup });

@@ -147,6 +147,16 @@ fn detect_env_proxy() -> Option<String> {
     None
 }
 
+fn format_proxy_host_port(scheme: &str, host: &str, port: &str) -> String {
+    let trimmed_host = host.trim();
+    let trimmed_port = port.trim();
+    if trimmed_host.contains(':') && !trimmed_host.starts_with('[') && !trimmed_host.ends_with(']') {
+        format!("{scheme}://[{trimmed_host}]:{trimmed_port}")
+    } else {
+        format!("{scheme}://{trimmed_host}:{trimmed_port}")
+    }
+}
+
 #[allow(dead_code)]
 pub fn parse_macos_scutil_proxy(output: &str) -> Option<String> {
     let mut https_enable = false;
@@ -155,6 +165,9 @@ pub fn parse_macos_scutil_proxy(output: &str) -> Option<String> {
     let mut http_enable = false;
     let mut http_host = String::new();
     let mut http_port = String::new();
+    let mut socks_enable = false;
+    let mut socks_host = String::new();
+    let mut socks_port = String::new();
 
     for line in output.lines() {
         let trimmed = line.trim();
@@ -168,14 +181,20 @@ pub fn parse_macos_scutil_proxy(output: &str) -> Option<String> {
             "HTTPEnable" => http_enable = v == "1",
             "HTTPProxy" => http_host = v.to_string(),
             "HTTPPort" => http_port = v.to_string(),
+            "SOCKSEnable" => socks_enable = v == "1",
+            "SOCKSProxy" => socks_host = v.to_string(),
+            "SOCKSPort" => socks_port = v.to_string(),
             _ => {}
         }
     }
     if https_enable && !https_host.is_empty() && !https_port.is_empty() {
-        return normalize_proxy_url(&format!("http://{https_host}:{https_port}"));
+        return normalize_proxy_url(&format_proxy_host_port("http", &https_host, &https_port));
     }
     if http_enable && !http_host.is_empty() && !http_port.is_empty() {
-        return normalize_proxy_url(&format!("http://{http_host}:{http_port}"));
+        return normalize_proxy_url(&format_proxy_host_port("http", &http_host, &http_port));
+    }
+    if socks_enable && !socks_host.is_empty() && !socks_port.is_empty() {
+        return normalize_proxy_url(&format_proxy_host_port("socks5", &socks_host, &socks_port));
     }
     None
 }
@@ -211,5 +230,32 @@ mod tests {
             parse_macos_scutil_proxy(sample),
             Some("http://127.0.0.1:7890".to_string())
         );
+    }
+
+    #[test]
+    fn parses_macos_scutil_socks_proxy_and_respects_precedence() {
+        let socks_only = "<dictionary> {\n  HTTPEnable : 0\n  HTTPSEnable : 0\n  SOCKSEnable : 1\n  SOCKSProxy : 127.0.0.1\n  SOCKSPort : 1080\n}\n";
+        assert_eq!(
+            parse_macos_scutil_proxy(socks_only),
+            Some("socks5://127.0.0.1:1080".to_string())
+        );
+
+        let socks_ipv6 = "<dictionary> {\n  SOCKSEnable : 1\n  SOCKSProxy : ::1\n  SOCKSPort : 10808\n}\n";
+        assert_eq!(
+            parse_macos_scutil_proxy(socks_ipv6),
+            Some("socks5://[::1]:10808".to_string())
+        );
+
+        let http_and_socks = "<dictionary> {\n  HTTPEnable : 1\n  HTTPProxy : 127.0.0.1\n  HTTPPort : 7890\n  SOCKSEnable : 1\n  SOCKSProxy : 127.0.0.1\n  SOCKSPort : 1080\n}\n";
+        assert_eq!(
+            parse_macos_scutil_proxy(http_and_socks),
+            Some("http://127.0.0.1:7890".to_string())
+        );
+
+        let socks_disabled = "<dictionary> {\n  SOCKSEnable : 0\n  SOCKSProxy : 127.0.0.1\n  SOCKSPort : 1080\n}\n";
+        assert_eq!(parse_macos_scutil_proxy(socks_disabled), None);
+
+        let socks_missing_port = "<dictionary> {\n  SOCKSEnable : 1\n  SOCKSProxy : 127.0.0.1\n}\n";
+        assert_eq!(parse_macos_scutil_proxy(socks_missing_port), None);
     }
 }

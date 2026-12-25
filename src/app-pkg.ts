@@ -131,6 +131,8 @@ export interface InstallAppPackageOptions {
   readonly appsDir?: string;
   /** Checkout root used to discover first-party packages under `packages/<id>/`. Defaults to this checkout. */
   readonly repoRoot?: string;
+  /** Optional explicit pre-built bundled-apps directory override (used by desktop/WebUI runtime). */
+  readonly bundledAppsDir?: string;
   /** Optional build output directory override for first-party package builds. */
   readonly outputDir?: string;
   /** Forwarded to first-party packages when a static catalog is intentionally omitted. */
@@ -497,7 +499,11 @@ function dependenciesSatisfied(dir: string, dependencies?: Readonly<Record<strin
   return true;
 }
 
-function bundledAppsDirForRoot(repoRoot: string): string | undefined {
+function bundledAppsDirForRoot(repoRoot: string, explicitBundledDir?: string): string | undefined {
+  if (explicitBundledDir?.trim()) {
+    const resolvedExplicit = resolve(explicitBundledDir.trim());
+    if (existsSync(resolvedExplicit)) return resolvedExplicit;
+  }
   const resolvedRoot = resolve(repoRoot);
   return resolveBundledAppsDir(resolvedRoot, resolvedRoot === DEFAULT_REPO_ROOT ? process.env : {});
 }
@@ -536,11 +542,14 @@ function collectPackageSummariesFromDir(dir: string, seen: Set<string>, out: Bui
 }
 
 /** List all first-party App packages shipped under bundled-apps or `<repoRoot>/packages/<id>/` without executing code. */
-export function listAvailableBuiltinPackages(repoRoot = DEFAULT_REPO_ROOT): BuiltinPackageSummary[] {
+export function listAvailableBuiltinPackages(
+  repoRoot = DEFAULT_REPO_ROOT,
+  explicitBundledDir?: string,
+): BuiltinPackageSummary[] {
   const resolvedRoot = resolve(repoRoot);
   const results: BuiltinPackageSummary[] = [];
   const seen = new Set<string>();
-  const bundledDir = bundledAppsDirForRoot(resolvedRoot);
+  const bundledDir = bundledAppsDirForRoot(resolvedRoot, explicitBundledDir);
   if (bundledDir) {
     collectPackageSummariesFromDir(bundledDir, seen, results);
   }
@@ -712,7 +721,7 @@ function isUrlLike(value: string): boolean {
   return /^(?:git\+)?[a-z][a-z0-9+.-]*:\/\//i.test(value) || value.startsWith('ext::');
 }
 
-function resolvePackageSource(source: string, repoRoot: string): ResolvedSource {
+function resolvePackageSource(source: string, repoRoot: string, explicitBundledDir?: string): ResolvedSource {
   if (typeof source !== 'string' || !source.trim()) {
     throw new Error('App package source must be a non-empty string.');
   }
@@ -771,7 +780,7 @@ function resolvePackageSource(source: string, repoRoot: string): ResolvedSource 
     if (BUILTIN_APP_ID_SET.has(trimmed)) {
       throw new Error(`"${trimmed}" is a built-in system app and cannot be installed as an external package.`);
     }
-    const bundledDir = bundledAppsDirForRoot(repoRoot);
+    const bundledDir = bundledAppsDirForRoot(repoRoot, explicitBundledDir);
     if (bundledDir && existsSync(join(bundledDir, trimmed, 'app.json'))) {
       return { kind: 'builtin-package', id: trimmed, ref: trimmed };
     }
@@ -783,7 +792,7 @@ function resolvePackageSource(source: string, repoRoot: string): ResolvedSource 
     if (existsSync(localCandidate) && statSync(localCandidate).isDirectory() && existsSync(join(localCandidate, 'app.json'))) {
       return { kind: 'local', path: localCandidate, ref: localCandidate };
     }
-    const available = listAvailableBuiltinPackages(repoRoot).map(item => item.id).join(', ');
+    const available = listAvailableBuiltinPackages(repoRoot, explicitBundledDir).map(item => item.id).join(', ');
     throw new Error(
       `Unknown app package "${trimmed}".${available ? ` Available first-party packages: ${available}.` : ''}`,
     );
@@ -1269,7 +1278,7 @@ async function installFromBuiltinPackage(
     throw new Error(`Refusing to install app "${id}": expected app ID "${options.expectedId}".`);
   }
 
-  const bundledDir = bundledAppsDirForRoot(repoRoot);
+  const bundledDir = bundledAppsDirForRoot(repoRoot, options.bundledAppsDir);
   if (bundledDir) {
     const prebuiltDir = join(bundledDir, id);
     if (
@@ -1361,7 +1370,7 @@ export async function installAppPackage(
 ): Promise<InstallAppPackageResult> {
   const repoRoot = resolve(options.repoRoot ?? DEFAULT_REPO_ROOT);
   const appsDir = resolve(options.appsDir ?? join(repoRoot, 'apps'));
-  const resolved = resolvePackageSource(source, repoRoot);
+  const resolved = resolvePackageSource(source, repoRoot, options.bundledAppsDir);
 
   switch (resolved.kind) {
     case 'builtin-package':
@@ -1565,10 +1574,14 @@ export async function upgradeAppPackages(
     }
 
     const lockEntry = lockfile.apps[id];
+    const bundledDir = bundledAppsDirForRoot(repoRoot, options.bundledAppsDir);
     let upgradeSource: string | undefined;
     if (lockEntry) {
       upgradeSource = lockEntry.source.ref;
-    } else if (existsSync(join(repoRoot, 'packages', id, 'app.json'))) {
+    } else if (
+      (bundledDir && existsSync(join(bundledDir, id, 'app.json')))
+      || existsSync(join(repoRoot, 'packages', id, 'app.json'))
+    ) {
       upgradeSource = id;
     }
 

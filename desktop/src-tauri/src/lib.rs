@@ -56,6 +56,36 @@ fn show_launch_error(app: &AppHandle, message: String) {
         .show(move |_| handle.exit(1));
 }
 
+#[allow(dead_code)]
+fn parse_macos_apple_languages(output: &str) -> Option<bool> {
+    for line in output.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed == "(" || trimmed == ")" {
+            continue;
+        }
+        let cleaned = trimmed
+            .trim_end_matches(',')
+            .trim()
+            .trim_matches('"')
+            .trim()
+            .to_ascii_lowercase();
+        if !cleaned.is_empty() {
+            return Some(cleaned.starts_with("zh"));
+        }
+    }
+    None
+}
+
+#[allow(dead_code)]
+fn parse_macos_apple_locale(output: &str) -> Option<bool> {
+    let cleaned = output.trim().trim_matches('"').trim().to_ascii_lowercase();
+    if cleaned.is_empty() {
+        None
+    } else {
+        Some(cleaned.starts_with("zh"))
+    }
+}
+
 fn detect_zh_locale() -> bool {
     for key in ["LC_ALL", "LC_MESSAGES", "LANG", "LANGUAGE"] {
         if let Ok(val) = std::env::var(key) {
@@ -72,6 +102,32 @@ fn detect_zh_locale() -> bool {
         if let Ok(key) = RegKey::predef(HKEY_CURRENT_USER).open_subkey("Control Panel\\International") {
             if let Ok(locale) = key.get_value::<String, _>("LocaleName") {
                 return locale.to_ascii_lowercase().starts_with("zh");
+            }
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use std::process::Command;
+        if let Ok(output) = Command::new("defaults")
+            .args(["read", "-g", "AppleLanguages"])
+            .output()
+        {
+            if output.status.success() {
+                let text = String::from_utf8_lossy(&output.stdout);
+                if let Some(is_zh) = parse_macos_apple_languages(&text) {
+                    return is_zh;
+                }
+            }
+        }
+        if let Ok(output) = Command::new("defaults")
+            .args(["read", "-g", "AppleLocale"])
+            .output()
+        {
+            if output.status.success() {
+                let text = String::from_utf8_lossy(&output.stdout);
+                if let Some(is_zh) = parse_macos_apple_locale(&text) {
+                    return is_zh;
+                }
             }
         }
     }
@@ -605,5 +661,28 @@ mod tests {
         assert!(is_allowed_webview_url(&Url::parse("http://127.0.0.1:12345/login").unwrap(), Some(12345)));
         assert!(!is_allowed_webview_url(&Url::parse("http://127.0.0.1:9999/evil").unwrap(), Some(12345)));
         assert!(!is_allowed_webview_url(&Url::parse("https://example.com/").unwrap(), Some(12345)));
+    }
+
+    #[test]
+    fn parses_macos_apple_languages_and_locale_for_zh_detection() {
+        let zh_cn = "(\n    \"zh-Hans-CN\",\n    \"en-CN\"\n)\n";
+        assert_eq!(parse_macos_apple_languages(zh_cn), Some(true));
+
+        let zh_tw = "(\n    \"zh-Hant-TW\",\n    \"en-US\"\n)\n";
+        assert_eq!(parse_macos_apple_languages(zh_tw), Some(true));
+
+        let zh_unquoted = "(\n    zh-Hans,\n    en\n)\n";
+        assert_eq!(parse_macos_apple_languages(zh_unquoted), Some(true));
+
+        let en_primary = "(\n    \"en-US\",\n    \"zh-Hans-CN\"\n)\n";
+        assert_eq!(parse_macos_apple_languages(en_primary), Some(false));
+
+        assert_eq!(parse_macos_apple_languages("(\n)\n"), None);
+        assert_eq!(parse_macos_apple_languages(""), None);
+
+        assert_eq!(parse_macos_apple_locale("zh_CN\n"), Some(true));
+        assert_eq!(parse_macos_apple_locale("zh_Hant_TW"), Some(true));
+        assert_eq!(parse_macos_apple_locale("en_US\n"), Some(false));
+        assert_eq!(parse_macos_apple_locale("   "), None);
     }
 }

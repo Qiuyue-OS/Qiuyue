@@ -1,4 +1,5 @@
 import { Badge, Card, duration, html, Modal, t, time, useState } from './lib.js';
+import { openExternalUrl } from './desktop-bridge.js';
 import { Icon } from './icons.js';
 import { feedItems, imageUrl, isSettled, outcomeLabel } from './feed-model.js';
 import { ReplayCaptureModal } from './replay-capture.js';
@@ -138,7 +139,9 @@ export function ActivityFeed({ items, compact = false, onExpand, connected = fal
       const entry = html`<${FeedEntry} key=${view.item.id} view=${view} onPreview=${setPreview} onSaveReplay=${setReplaySeed} />`;
       return separate ? [html`<li class="feed-day" key=${`day:${day}`}><span>${day}</span><span></span></li>`, entry] : [entry];
     })}</ol>` : html`<div class="feed-empty"><${Icon} name=${filter === 'messages' ? 'chat' : 'moon'} /><h3>${items.length ? t('A quiet moment here', '这里暂时很安静') : t('Waiting for a new moment', '等待新的故事发生')}</h3><p>${items.length ? t('No events match this view. Try another filter or include routine activity.', '还没有符合筛选的动态，可以切换分类或显示过程记录。') : t('Conversations and everyday moments will appear here as they happen.', '收到的消息、说过的话和生活中的小事，都会出现在这里。')}</p></div>`}
-    ${preview ? html`<${Modal} title=${t('Chat image', '聊天图片')} wide class="feed-lightbox" onClose=${() => setPreview(null)} footer=${html`<a href=${preview.url} target="_blank" rel="noopener noreferrer">${t('Open original image', '打开原图')} ↗</a>`}><img src=${preview.url} alt=${preview.label} referrerPolicy="no-referrer" /><//>` : null}
+    ${preview ? html`<${Modal} title=${t('Chat image', '聊天图片')} wide class="feed-lightbox" onClose=${() => setPreview(null)} footer=${/^https?:\/\//i.test(preview.url)
+      ? html`<button type="button" class="link" onClick=${event => { event.stopPropagation(); openExternalUrl(preview.url); }}>${t('Open original image', '打开原图')} ↗</button>`
+      : html`<a class="button ghost" href=${`${preview.url}?download=true`} download>${t('Download original', '下载原图')}</a>`}><img src=${preview.url} alt=${preview.label} referrerPolicy="no-referrer" /><//>` : null}
     ${replaySeed ? html`<${ReplayCaptureModal} seed=${replaySeed} onClose=${() => setReplaySeed(null)} />` : null}
   <//>`;
 }

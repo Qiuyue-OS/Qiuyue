@@ -73,7 +73,7 @@ function mountChronicle(t: TestContext, request: (url: string, options: RequestI
     await act(() => { button.click(); });
     await act(() => setImmediate());
   };
-  return { root, window, show, click };
+  return { root, mount, window, show, click };
 }
 
 test('the Shanghai calendar includes midnight through the last millisecond, counts cards and respects fiction filters', async t => {
@@ -954,4 +954,47 @@ test('an empty installation can browse and export without creating a database', 
   assert.deepEqual(reader.chronicle({ day }).items, []);
   assert.match(reader.exportChronicle({ day }).body, /A quiet day/);
   assert.equal(existsSync(path), false);
+});
+
+test('chronicle drawing previews open an in-page lightbox instead of target=_blank and activity feed external image links use desktop openExternalUrl', async t => {
+  const { reader, store, drawing } = fixture(t);
+  t.mock.timers.enable({ apis: ['Date'], now: halfPast });
+  const work = await drawing(halfPast);
+  store.receive({ key: 'gen-lightbox', kind: 'app:drawing:drawing', text: 'prompt', at: halfPast, payload: { data: { drawingId: work.id } } });
+
+  const { root, mount, show, click, window } = mountChronicle(t, url => {
+    if (url.startsWith('/api/chronicle/days')) return Response.json(reader.chronicleDays());
+    return Response.json(reader.chronicle({ day }));
+  });
+  await show();
+  assert.equal(root.querySelector('.chron-art a[target="_blank"]'), null, 'chronicle drawing must not use target=_blank');
+  await click('.chron-art-preview');
+  assert.ok(root.querySelector('.feed-lightbox img')?.getAttribute('src')?.includes('/api/gallery/'));
+  assert.ok(root.querySelector('.feed-lightbox a[download]'));
+
+  // ActivityFeed external chat image lightbox routes through Tauri IPC open_external_url on desktop
+  const invoked: Array<{ cmd: string; args: unknown }> = [];
+  (window as any).__TAURI_INTERNALS__ = {
+    invoke: async (cmd: string, args: unknown) => {
+      invoked.push({ cmd, args });
+      return null;
+    },
+  };
+  const { ActivityFeed } = await import('../src/webui/public/activity-feed.js' as any);
+  await act(() => {
+    render(html`<${ActivityFeed} items=${[{
+      id: 'ext-img-1',
+      at: halfPast,
+      type: 'environment',
+      title: 'Message',
+      sender: 'Lin',
+      state: 'processed',
+      message: { direction: 'incoming', parts: [{ kind: 'image', url: 'https://cdn.example.com/photo.png', text: 'Photo' }] },
+    }]} />`, mount);
+  });
+  await act(() => setImmediate());
+  await click('.feed-picture');
+  assert.equal(root.querySelector('.feed-lightbox a[target="_blank"]'), null, 'activity feed lightbox must not use raw target=_blank');
+  await click('.feed-lightbox .modal-foot button.link');
+  assert.deepEqual(invoked, [{ cmd: 'open_external_url', args: { url: 'https://cdn.example.com/photo.png' } }]);
 });

@@ -34,4 +34,15 @@ test('the one-click installer verifies the replacement before moving a marked ru
   assert.doesNotMatch(install, /RMDir\s+\/r\s+"\$(?:INSTDIR|APPDATA|LOCALAPPDATA)/i);
   assert.match(install, /RunAsUser[^\n]*\n\s+Pop \$0\s+\$\{If\} \$0 != 0/);
   assert.doesNotMatch(install, /^\s*Sleep\s+/m, 'progress must not depend on a timer');
+
+  // Uninstaller optional "Delete app data" must remove %APPDATA%\QiuyueOS (matching paths.rs default_os_data_dir),
+  // never the unused %APPDATA%\${BUNDLEID} folder.
+  const uninstall = installer.slice(installer.indexOf('Section Uninstall'));
+  assert.match(uninstall, /RmDir\s+\/r\s+"\$APPDATA\\QiuyueOS"/i);
+  assert.doesNotMatch(uninstall, /RmDir\s+\/r\s+"\$APPDATA\\\$\{BUNDLEID\}"/i);
+});
+
+test('Linux deb packaging lets Tauri auto-generate runtime dependencies instead of overriding with an empty list', () => {
+  const debDepends = config.bundle?.linux?.deb?.depends;
+  assert.equal(Array.isArray(debDepends) && debDepends.length === 0, false, 'bundle.linux.deb.depends must not be []');
 });
