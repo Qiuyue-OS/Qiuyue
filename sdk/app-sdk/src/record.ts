@@ -87,6 +87,19 @@ export const recordDay = (at: number, timeZone: string): string => {
 
 export const recordOffset = (at: number, timeZone: string): string => recordParts(at, timeZone).offset;
 
+/** Format the standard timezone-aware legend line for a rendered chat record page. */
+export function formatChatRecordLegend(params: {
+  conversation: string;
+  people: readonly string[];
+  timeZone?: string;
+  referenceAt?: number;
+}): string {
+  const tz = params.timeZone || DEFAULT_TIME_ZONE;
+  const offset = recordOffset(params.referenceAt ?? Date.now(), tz);
+  const people = params.people.length ? params.people.join(', ') : 'none';
+  return `Conversation: ${params.conversation}. People: ${people}; "me" is you. Times are ${offset} (${tz}). #xxxxxxxx refs can be cited as sources and opened with read_event or view_event_image.`;
+}
+
 /** UTC timestamp for 00:00:00.000 of the calendar day containing `at` in `timeZone` (DST-safe). */
 export function dayStartMs(at: number, timeZone: string = DEFAULT_TIME_ZONE): number {
   const p = recordParts(at, timeZone);

@@ -59,6 +59,7 @@ export {
   clipRecordText,
   dayStartMs,
   emojiLabel,
+  formatChatRecordLegend,
   isValidTimeZone,
   recordClock,
   recordDay,

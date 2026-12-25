@@ -8,6 +8,7 @@ import {
   clipRecordText,
   dayStartMs,
   emojiLabel,
+  formatChatRecordLegend,
   isValidTimeZone,
   recordClock,
   recordDay,
@@ -28,6 +29,7 @@ export {
   clipRecordText,
   dayStartMs,
   emojiLabel,
+  formatChatRecordLegend,
   isValidTimeZone,
   recordOffset,
   recordParts,
@@ -56,10 +58,12 @@ class GenericChatRecordSession implements ChatRecordSession {
   }
   legend(page: ChatRecordPage): string {
     if (!page.lines.length) return '';
-    const people = [...this.people].map(([ref, name]) => `${name}=${ref}`).join(', ');
-    const tz = this.ctx.timeZone ?? DEFAULT_TIME_ZONE;
-    const offset = recordOffset(page.last ?? Date.now(), tz);
-    return `Conversation: ${this.ctx.conversation}. People: ${people || 'none'}; "me" is you. Times are ${offset} (${tz}). #xxxxxxxx refs can be cited as sources and opened with read_event or view_event_image.`;
+    return formatChatRecordLegend({
+      conversation: this.ctx.conversation,
+      people: [...this.people].map(([ref, name]) => `${name}=${ref}`),
+      timeZone: this.ctx.timeZone,
+      referenceAt: page.last,
+    });
   }
   render(events: EnvironmentEvent[], actions: Action[], today = ''): ChatRecordPage {
     const tz = this.ctx.timeZone ?? DEFAULT_TIME_ZONE;
@@ -115,10 +119,7 @@ export class ChatRecord {
   }
 
   private legendFor(page: ChatRecordPage, referenceAt: number): string {
-    const raw = withRecordTimeZone(this.timeZone, () => this.session.legend(page));
-    if (!raw || this.timeZone === DEFAULT_TIME_ZONE) return raw;
-    const offset = recordOffset(page.last ?? referenceAt, this.timeZone);
-    return raw.replace('Times are +08:00.', `Times are ${offset} (${this.timeZone}).`);
+    return withRecordTimeZone(this.timeZone, () => this.session.legend({ ...page, last: page.last ?? referenceAt }));
   }
 
   /** Events an observation brings from this conversation, under a heading naming it; a date is given only when it is not today. */

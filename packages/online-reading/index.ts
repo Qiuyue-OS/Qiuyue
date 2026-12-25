@@ -96,13 +96,11 @@ export const chatShareParameters = {
     type: 'string',
     minLength: 1,
     maxLength: 64,
-    description: 'Optional platform disambiguator (e.g. discord, telegram, qq, or another chat app platform)',
+    description: 'Optional platform disambiguator (e.g. discord, telegram, qqbot, local, or another chat app platform)',
   },
   channel_id: { type: 'string', pattern: '^[1-9][0-9]{16,20}$', description: 'Target Discord channel, thread, or DM channel ID (Snowflake)' },
   chat_id: { anyOf: [{ type: 'integer' }, { type: 'string', minLength: 1, maxLength: 128 }], description: 'Target Telegram chat ID or @username' },
   message_thread_id: { type: 'integer', minimum: 1, description: 'Optional Telegram forum topic ID (only valid with chat_id)' },
-  group_id: { type: 'integer', minimum: 1, description: 'Target QQ group ID' },
-  user_id: { type: 'integer', minimum: 1, description: 'Target QQ friend user ID' },
   instance: { type: 'string', minLength: 1, maxLength: 64, description: 'Chat app instance ID (optional when only one matching instance can send the share)' },
 };
 

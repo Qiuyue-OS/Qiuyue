@@ -151,7 +151,7 @@
     {
       "name": "share",
       "category": "sharing",
-      "summary": "Share a Bilibili video into any connected chat app supporting messaging.sendLink (canonical link, or signed mini-app card on QQ when supported).",
+      "summary": "Share a Bilibili video into any connected chat app supporting messaging.sendLink as one standalone message.",
       "readOnly": false,
       "inputSchema": {
         "type": "object",
@@ -172,7 +172,7 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 64,
-            "description": "Optional platform disambiguator (e.g. discord, telegram, qq, or another chat app platform)"
+            "description": "Optional platform disambiguator (e.g. discord, telegram, qqbot, local, or another chat app platform)"
           },
           "channel_id": {
             "type": "string",
@@ -197,16 +197,6 @@
             "minimum": 1,
             "description": "Optional Telegram forum topic ID (only valid with chat_id)"
           },
-          "group_id": {
-            "type": "integer",
-            "minimum": 1,
-            "description": "Target QQ group ID"
-          },
-          "user_id": {
-            "type": "integer",
-            "minimum": 1,
-            "description": "Target QQ friend user ID"
-          },
           "instance": {
             "type": "string",
             "minLength": 1,
@@ -216,8 +206,7 @@
         },
         "required": [
           "input"
-        ],
-        "additionalProperties": false
+        ]
       }
     }
   ]

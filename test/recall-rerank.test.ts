@@ -100,7 +100,7 @@ test('ChatRerankClient posts enable_thinking=false, parses select/describe respo
     const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
     seen.push({ url: String(input), headers: (init?.headers ?? {}) as Record<string, string>, body });
     const userMsg = ((body.messages as { content: string }[])[1]?.content) ?? '';
-    if (userMsg.includes('=== 候选记忆')) {
+    if (userMsg.includes('=== Candidate Memories')) {
       return new Response(JSON.stringify({
         choices: [{ message: { content: '["a1b2c3d4", "ffffffff"]' } }],
         usage: { prompt_tokens: 320, prompt_tokens_details: { cached_tokens: 120 } },
@@ -141,7 +141,7 @@ test('ChatRerankClient posts enable_thinking=false, parses select/describe respo
     sources: [],
   };
   const selected = await client.select({
-    chatContext: '[前文] 小明: 昨晚去KTV了\n[当前消息] 小红: 夜曲练得怎么样',
+    chatContext: '[Before] 小明: 昨晚去KTV了\n[Current] 小红: 夜曲练得怎么样',
     suppliedPeople: ['小红'],
     candidates: [{ memory, people: ['小明'], snippet: '练夜曲的副歌又破音了', similarity: 0.72, source: 'both' }],
     limit: 3,
@@ -156,10 +156,10 @@ test('ChatRerankClient posts enable_thinking=false, parses select/describe respo
   assert.equal(seen[0]!.body.enable_thinking, false);
   assert.equal(seen[0]!.body.temperature, 0);
   const promptText = (seen[0]!.body.messages as { content: string }[])[1]!.content;
-  assert.match(promptText, /当前时间：12-06 12:30/);
-  assert.match(promptText, /摘要: 聊到练歌或夜曲副歌破音时想起/);
+  assert.match(promptText, /Current time: 12-06 12:30/);
+  assert.match(promptText, /Cue: 聊到练歌或夜曲副歌破音时想起/);
   assert.match(promptText, /vec=0\.72\+lex/);
-  assert.match(promptText, /已在视野中的发言人印象：小红/);
+  assert.match(promptText, /Speaker impressions already in view \(do not re-select\): 小红/);
 
   const described = await client.describe([{
     id: memory.id,
@@ -200,7 +200,7 @@ test('all chat rerankers share the selection prompt while keeping endpoint think
     importance: 6, subjects: [], conversations: [], fictional: false, active: true, createdAt: 1000, sources: [],
   };
   const req: RerankRequest = {
-    chatContext: '[当前消息] 小红: 周五几点排练？', suppliedPeople: [], limit: 4,
+    chatContext: '[Current] 小红: 周五几点排练？', suppliedPeople: [], limit: 4,
     candidates: [{ memory, people: [], snippet: memory.content, source: 'lexical' }],
   };
   const config = rerankConfig({ baseUrl: 'https://api.deepseek.com/v1/', model: 'deepseek-flash' }).embedding.rerank!;
@@ -213,8 +213,8 @@ test('all chat rerankers share the selection prompt while keeping endpoint think
   assert.deepEqual((await client.select(req)).selectedIds, [memory.id]);
   await client.describe([{ ...memory, people: [] }]);
   const system = (index: number) => seen[index]!.messages[0]!.content;
-  assert.match(system(0), /最少一组记忆/);
-  assert.match(system(1), /记忆索引线索/);
+  assert.match(system(0), /minimal set of memories/);
+  assert.match(system(1), /recall-index cues/);
   for (const body of seen) {
     assert.deepEqual(body.thinking, { type: 'disabled' });
     assert.equal('enable_thinking' in body, false);
@@ -403,7 +403,7 @@ test('two-stage recall fuses vector + lexical + non-supplied/folded impressions,
 
     recall.start(); await recall.idle();
 
-    // Recent preceding message within 10 minutes should be included in chatContext as [前文].
+    // Recent preceding message within 10 minutes should be included in chatContext as [Before].
     store.receive(qqEvent({ key: 'ctx-prev', kind: 'message', at: t0 + 60_000, text: '昨晚聊完小八之后', groupId: 100, actorId: 7, payload: { sender: { nickname: '小七' } } }, store), true)!;
     const msg = store.receive(qqEvent({ key: 'ctx-now', kind: 'message', at: t0 + 90_000, text: '小八最近也在玩XYZZY吗，还有杭州那首夜曲', groupId: 100, actorId: 7, payload: { sender: { nickname: '小七' } } }, store))!;
     await recall.idle();
@@ -411,8 +411,8 @@ test('two-stage recall fuses vector + lexical + non-supplied/folded impressions,
     const view = await memoriesInViewAsync(cfg, store, recall, [msg], t0 + 90_000);
     assert.equal(calls.length, 1);
     const req = calls[0]!;
-    assert.match(req.chatContext, /\[前文\] 小七: 昨晚聊完小八之后/);
-    assert.match(req.chatContext, /\[当前消息\] 小七: 小八最近也在玩XYZZY吗/);
+    assert.match(req.chatContext, /\[Before\] 小七: 昨晚聊完小八之后/);
+    assert.match(req.chatContext, /\[Current\] 小七: 小八最近也在玩XYZZY吗/);
     assert.ok(req.suppliedPeople.includes('小七'));
     const candidateIds = new Set(req.candidates.map(c => c.memory.id));
     assert.equal(candidateIds.has(impA1.id), false, 'already-supplied impression must be excluded from Stage-1 candidates');
@@ -453,7 +453,7 @@ test('a rerank reply that is not a selection fails the call, so recall falls bac
     importance: 6, subjects: [], conversations: [], fictional: false, active: true, createdAt: Date.UTC(2026, 11, 5, 12, 0, 0), sources: [],
   };
   const request = {
-    chatContext: '[当前消息] 小红: 夜曲练得怎么样', suppliedPeople: [], limit: 3,
+    chatContext: '[Current] 小红: 夜曲练得怎么样', suppliedPeople: [], limit: 3,
     candidates: [{ memory, people: [], snippet: '练夜曲的副歌又破音了', similarity: 0.72, source: 'vector' as const }],
   };
   // What an endpoint returns when reasoning used up max_tokens, when it refuses, and when it ignores the format.
@@ -742,7 +742,7 @@ test('replay passes preceding 10-minute chat context and memory descriptions to 
     const indexer = new SemanticRecall(cfg, store, embedder);
     indexer.start(); await indexer.idle(); await indexer.stop();
 
-    // Preceding message 2 minutes before trigger (should be injected as [前文]).
+    // Preceding message 2 minutes before trigger (should be injected as [Before]).
     store.receive(qqEvent({ key: 'rp-prev', kind: 'message', at: start + 86_400_000 - 120_000, text: '刚才说到唱歌来着', groupId: 100, actorId: 8, payload: { sender: { nickname: '小八' } } }, store), true)!;
     // Trigger 1: relevant -> reranker picks song.
     const ask = store.receive(qqEvent({ key: 'rp-ask', kind: 'message', at: start + 86_400_000, text: '夜曲怎么样了', groupId: 100, actorId: 8, payload: { sender: { nickname: '小八' } } }, store), true)!;
@@ -755,7 +755,7 @@ test('replay passes preceding 10-minute chat context and memory descriptions to 
       model: 'qwen3.6-flash',
       async select(req) {
         seenReqs.push(req);
-        if (req.chatContext.includes('[当前消息] 小八: 夜曲怎么样了')) return { selectedIds: [song.id], latencyMs: 3 };
+        if (req.chatContext.includes('[Current] 小八: 夜曲怎么样了')) return { selectedIds: [song.id], latencyMs: 3 };
         return { selectedIds: [], latencyMs: 3 };
       },
     };
@@ -765,7 +765,7 @@ test('replay passes preceding 10-minute chat context and memory descriptions to 
     ], reranker);
 
     assert.equal(seenReqs.length, 2);
-    assert.match(seenReqs[0]!.chatContext, /\[前文\] 小八: 刚才说到唱歌来着/);
+    assert.match(seenReqs[0]!.chatContext, /\[Before\] 小八: 刚才说到唱歌来着/);
     assert.equal(seenReqs[0]!.candidates.find(c => c.memory.id === song.id)?.memory.description, '聊到夜曲练歌时想起');
     assert.equal(report.results[0]!.outcome, 'recalled');
     assert.equal(report.results[1]!.recalled, 0);

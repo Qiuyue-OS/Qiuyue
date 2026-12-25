@@ -114,7 +114,7 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 64,
-            "description": "Optional platform disambiguator (e.g. discord, telegram, qq, or another chat app platform)"
+            "description": "Optional platform disambiguator (e.g. discord, telegram, qqbot, local, or another chat app platform)"
           },
           "instance": {
             "type": "string",
@@ -126,16 +126,6 @@
             "type": "string",
             "pattern": "^[1-9][0-9]{16,20}$",
             "description": "Target Discord channel, thread, or DM channel ID (Snowflake)"
-          },
-          "group_id": {
-            "type": "integer",
-            "minimum": 1,
-            "description": "Target QQ group ID"
-          },
-          "user_id": {
-            "type": "integer",
-            "minimum": 1,
-            "description": "Target QQ friend user ID"
           },
           "chat_id": {
             "anyOf": [
@@ -163,8 +153,7 @@
         },
         "required": [
           "voiceId"
-        ],
-        "additionalProperties": false
+        ]
       }
     }
   ]

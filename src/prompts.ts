@@ -45,7 +45,7 @@ export function systemPromptParts(
   const after = offset < 0 ? '' : prompt.slice(offset + marker.length);
   const persona = offset < 0 ? '' : config.persona;
   const notes = platformGuidance(platformNotes);
-  const guidance = activities.length ? '\n\nOnline activity guidance from enabled plugins. These are possibilities, not assignments; choose according to your persona, interests, and current situation. Autonomous life still follows the life-mode switch. Each entry lists its currently available activity tools.' : '';
+  const guidance = activities.length ? '\n\nOnline activity guidance from enabled apps. These are possibilities, not assignments; choose according to your persona, interests, and current situation. Autonomous life still follows the life-mode switch. Each entry lists its currently available activity tools.' : '';
   const entries = activities.map(({ plugin, activity, tools, instructions }) =>
     `\n\n### ${activity} (${plugin})\nAvailable tools: ${tools.join(', ')}\n${instructions}`);
   const directory = onDemand(deferred);

@@ -188,7 +188,7 @@ export function createTools(config: Config, store: Store, context: () => Thought
     tool('retire_memory', 'Retire a habit, practice, or impression that no longer holds. It leaves everyday use; its history remains.', Type.Object({ id: string('Memory ID', 100) }), args => store.retireMemory(args.id)),
     {
       name: 'read_chat_record', label: 'read_chat_record',
-      description: "Read the complete record of a group or private chat in time order: everyone's messages, your own, reactions, recalls, and pokes, as they happened. Without from, it starts where your last review stopped; only a review's reading moves that point forward. from reads forward from any time. query or person instead returns the latest items containing a phrase or written by one person. Results are folded out of working context when the thought ends; read again whenever needed. It looks back over what happened; new messages come to you as observations by themselves, so it is not a way to watch for them.",
+      description: "Read the complete record of a group or private chat in time order: everyone's messages, your own, reactions, and recalls, as they happened. Without from, it starts where your last review stopped; only a review's reading moves that point forward. from reads forward from any time. query or person instead returns the latest items containing a phrase or written by one person. Results are folded out of working context when the thought ends; read again whenever needed. It looks back over what happened; new messages come to you as observations by themselves, so it is not a way to watch for them.",
       parameters: Type.Object({ conversation: string('Conversation reference from an event; platform:account:group|private|channel|thread:id. ', 1024), from: Type.Optional(string('ISO time with timezone to read forward from', 100)), query: Type.Optional(Type.String({ minLength: 1, maxLength: 100 })), person: Type.Optional(Type.String({ description: 'Use self for your own actions, or a canonical person reference from an event', maxLength: 1024 })), limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 500 })) }),
       replay: 'never', executionMode: 'sequential',
       execute: async (_callId, args: any, signal) => {
@@ -204,7 +204,7 @@ export function createTools(config: Config, store: Store, context: () => Thought
         if (page.through !== undefined && context().reviewing) store.markReviewed(args.conversation, page.through);
         // Reading on past the end would only wait for what comes anyway, which is how a conversation falls into polling.
         const caughtUp = page.next === undefined && !context().reviewing;
-        return { content: [{ type: 'text', text: caughtUp ? `${page.text}\nNewer messages come to you by themselves; you need not read again to wait for them. If you just want to read along, as people lurk (潜水) in a group, end your thought without a tool call.` : page.text }], details: {} };
+        return { content: [{ type: 'text', text: caughtUp ? `${page.text}\nNewer messages come to you by themselves; you need not read again to wait for them. If you just want to read along, as people lurk in a group, end your thought without a tool call.` : page.text }], details: {} };
       },
     },
     runtime.tool('set_activity', 'Change or clear the current activity when it actually changes.', Type.Object({ activity: Type.String({ maxLength: 2000 }) }), args => {
@@ -222,7 +222,7 @@ export function createTools(config: Config, store: Store, context: () => Thought
       title: string('Activity and associated people or groups', 1000),
       kind: Type.Union([Type.Literal('life'), Type.Literal('commitment')]),
       at: string('ISO time with timezone, for example 2026-10-28T09:00:00+08:00', 100),
-      rest: Type.Optional(Type.Boolean({ description: 'You rest until this activity, as when going to sleep or taking a nap: no free-time wake comes before it, and group chat reaches you only where someone mentions, replies to, or pokes you, or matches watch' })),
+      rest: Type.Optional(Type.Boolean({ description: 'You rest until this activity, as when going to sleep or taking a nap: no free-time wake comes before it, and group chat reaches you only where someone mentions or replies to you, or matches watch' })),
       watch: Type.Optional(Type.Object({
         people: Type.Optional(Type.Array(string('Canonical person reference (format <platform>:user:<id>)', 256), { maxItems: 10 })),
         conversations: Type.Optional(Type.Array(string('Canonical conversation reference (format <platform>:<account>:<type>:<id>)', 512), { maxItems: 10 })),

@@ -31,7 +31,7 @@ const stateCheckedTools = new Set(['set_activity', 'update_pursuit']);
 const SNOWBALL_WINDOW = 6;
 const SNOWBALL_THRESHOLD = 4;
 /** Primary communicative chat actions that are never capped in runtime_data.actualActions. */
-const PRIMARY_CHAT_ACTION = /(?:^|__)(?:send$|send_|createMessage|sendMessage|add_reaction|set_group_reaction|.*poke)/;
+const PRIMARY_CHAT_ACTION = /(?:^|__)(?:send$|send_|createMessage|sendMessage|sendGroupMessage|sendC2CMessage|sendChannelMessage|sendDirectMessage|createReaction|add_reaction)/;
 
 export interface Brain {
   readonly streaming: boolean;

@@ -3,6 +3,7 @@ import {
   actionOperation,
   clipRecordText,
   eventRef,
+  formatChatRecordLegend,
   parsePersonRef,
   personRef,
   recordClock,
@@ -93,9 +94,13 @@ class TelegramChatRecordSession implements ChatRecordSession {
     if (!page.lines.length) return '';
     const people = [...this.names]
       .filter(([id]) => id !== this.ctx.identity.accountId)
-      .map(([id, name]) => `${name}=${personRef('telegram', id)}`)
-      .join(', ');
-    return `Conversation: ${this.ctx.conversation}. People: ${people || 'none'}; "me" is you. Times are +08:00. #xxxxxxxx refs can be cited as sources and opened with read_event or view_event_image.`;
+      .map(([id, name]) => `${name}=${personRef('telegram', id)}`);
+    return formatChatRecordLegend({
+      conversation: this.ctx.conversation,
+      people,
+      timeZone: this.ctx.timeZone,
+      referenceAt: page.last,
+    });
   }
 
   private name(userId: string, hinted?: string): string {

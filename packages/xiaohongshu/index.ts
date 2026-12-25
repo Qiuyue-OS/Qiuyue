@@ -334,7 +334,7 @@ export function setup(ctx: AppContext) {
     stale: true,
     available: apps => canShareInChat(apps),
     chatTarget: (args, apps) => chatShareChat(apps, args),
-    description: 'Share a Xiaohongshu note into any connected chat app supporting messaging.sendLink: its share link is sent alone as one message, the way a note arrives when someone shares it. The note URL in browse and read results does not open for anyone else; this link does. Pass the note ID, note URL, or xhslink.com short link, and specify exactly one target: conversation (canonical ref), channel_id (Discord), chat_id (Telegram), group_id (QQ group), or user_id (QQ private); omit instance when only one matching chat app instance can send. Anything you want to say about the note is a separate chat message, before or after this one, or nothing.',
+    description: 'Share a Xiaohongshu note into any connected chat app supporting messaging.sendLink: its share link is sent alone as one message, the way a note arrives when someone shares it. The note URL in browse and read results does not open for anyone else; this link does. Pass the note ID, note URL, or xhslink.com short link, and specify the target conversation (canonical ref, preferred), channel_id (Discord), or chat_id (Telegram); omit instance when only one matching chat app instance can send. Anything you want to say about the note is a separate chat message, before or after this one, or nothing.',
     parameters: {
       type: 'object',
       properties: {
@@ -342,7 +342,6 @@ export function setup(ctx: AppContext) {
         ...chatShareParameters,
       },
       required: ['id'],
-      additionalProperties: false,
     },
     execute: (args, call) => reader.share(args, call),
   });

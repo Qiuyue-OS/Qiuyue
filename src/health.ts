@@ -235,7 +235,7 @@ export function inspectHealth(config: Config, store: Store, options: HealthOptio
   const toolLoops24h = Number(db.prepare("SELECT count(*) AS n FROM trace WHERE at >= ? AND kind='tool_loop_detected'").get(anomalySince)?.n ?? 0);
   const actionCounts24h = db.prepare('SELECT kind, count(*) AS n FROM actions WHERE created_at >= ? GROUP BY kind ORDER BY n DESC').all(anomalySince) as { kind: string; n: number }[];
   const totalActions24h = actionCounts24h.reduce((sum, row) => sum + Number(row.n), 0);
-  const sendActionPattern = /(?:^|__)(?:send$|send_|createMessage|sendMessage|add_reaction|set_group_reaction|.*poke)/;
+  const sendActionPattern = /(?:^|__)(?:send$|send_|createMessage|sendMessage|sendGroupMessage|sendC2CMessage|sendChannelMessage|sendDirectMessage|createReaction|add_reaction)/;
   const dominantNonSendTools: DominantToolAnomaly[] = [];
   if (totalActions24h > 0) {
     for (const row of actionCounts24h) {

@@ -707,7 +707,7 @@ export function setup(ctx: AppContext) {
     stale: true,
     available: apps => canShareInChat(apps),
     chatTarget: (args, apps) => chatShareChat(apps, args),
-    description: 'Share a song link into any connected chat app supporting messaging.sendLink as one standalone message (title, artist, and canonical link). Specify a track id or URL and exactly one target: conversation (canonical ref), channel_id (Discord), chat_id (Telegram), group_id (QQ group), or user_id (QQ private); omit instance when only one matching chat app instance can send. Share only songs you actually checked, and send any personal comment as a separate chat message.',
+    description: 'Share a song link into any connected chat app supporting messaging.sendLink as one standalone message (title, artist, and canonical link). Specify a track id or URL and target conversation (canonical ref, preferred), channel_id (Discord), or chat_id (Telegram); omit instance when only one matching chat app instance can send. Share only songs you actually checked, and send any personal comment as a separate chat message.',
     parameters: {
       type: 'object',
       properties: {
@@ -715,7 +715,6 @@ export function setup(ctx: AppContext) {
         ...chatShareParameters,
       },
       required: ['id'],
-      additionalProperties: false,
     },
     execute: (args, call) => client.share(args, call),
   });

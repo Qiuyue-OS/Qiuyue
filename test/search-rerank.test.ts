@@ -87,7 +87,7 @@ test('standard search reranking reorders only fused deliberate results, preservi
   } finally { await recall.stop(); store.close(); }
 });
 
-test('dashscope search reranking uses the nested request and response format and honors uiLanguage', async () => {
+test('dashscope search reranking uses the nested request and response format and stays English regardless of uiLanguage', async () => {
   const store = new Store(':memory:');
   const a = store.writeMemory({
     kind: 'experience', title: '甲', content: '甲练习夜曲，记录今天的进度。', importance: 9,
@@ -109,9 +109,9 @@ test('dashscope search reranking uses the nested request and response format and
     assert.equal(posts[0]!.url, dashscopeUrl);
     assert.equal(posts[0]!.body.model, 'qwen3-rerank');
     assert.deepEqual(posts[0]!.body.parameters, { top_n: 2, return_documents: false });
-    assert.match(posts[0]!.body.input.query, /^今天是\d{4}-\d{2}-\d{2}。\n夜曲$/);
+    assert.match(posts[0]!.body.input.query, /^Today is \d{4}-\d{2}-\d{2}\.\n夜曲$/);
     assert.equal(posts[0]!.body.input.documents.length, 2);
-    assert.ok(posts[0]!.body.input.documents.some((doc: string) => doc.includes(' | 经历 | 小林、阿明 | ')));
+    assert.ok(posts[0]!.body.input.documents.some((doc: string) => doc.includes(' | experience | 小林, 阿明 | ')));
   } finally { await recall.stop(); store.close(); }
 });
 

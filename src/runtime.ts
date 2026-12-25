@@ -350,7 +350,7 @@ export class LifeRuntime {
     // One observation by events would be several times the size of the same chat as a record, and would come in batches.
     this.store.setAside(held.map(event => event.id));
     const tz = this.config.timeZone;
-    const lines = chats.map(chat => `${chat.conversation}: ${chat.messages} messages${chat.notices ? ` and ${chat.notices} notices such as reactions and pokes` : ''} from ${recordTime(chat.from, tz)}`);
+    const lines = chats.map(chat => `${chat.conversation}: ${chat.messages} messages${chat.notices ? ` and ${chat.notices} notices such as reactions` : ''} from ${recordTime(chat.from, tz)}`);
     this.store.receive({ key: `rest:${held[0]!.id}`, kind: 'rest_backlog', at: now, text: `While you rested from ${recordTime(since, tz)} to ${recordTime(now, tz)}, group chat not addressed to you waited: ${lines.join('; ')}. Its record follows.`, payload: { since, until: now, chats } });
   }
   /** Compact an oversized working context once per idle period, so a later observation does not wait for it. */

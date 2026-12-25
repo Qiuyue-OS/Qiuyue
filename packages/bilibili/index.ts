@@ -476,7 +476,7 @@ export function setup(ctx: AppContext) {
     stale: true,
     available: apps => canShareInChat(apps),
     chatTarget: (args, apps) => chatShareChat(apps, args),
-    description: 'Share a Bilibili video into any connected chat app supporting messaging.sendLink as one standalone message (canonical link, or a signed mini-app card on QQ when get_mini_app_ark is enabled). Pass a BV/av ID, video URL, or b23.tv link, and specify exactly one target: conversation (canonical ref), channel_id (Discord), chat_id (Telegram), group_id (QQ group), or user_id (QQ private); omit instance when only one matching chat app instance can send. Share only videos you actually read or saw, choosing a fitting audience and timing. If you want to add a brief reaction alongside it, send a separate chat message.',
+    description: 'Share a Bilibili video into any connected chat app supporting messaging.sendLink as one standalone message. Pass a BV/av ID, video URL, or b23.tv link, and specify the target conversation (canonical ref, preferred), channel_id (Discord), or chat_id (Telegram); omit instance when only one matching chat app instance can send. Share only videos you actually read or saw, choosing a fitting audience and timing. If you want to add a brief reaction alongside it, send a separate chat message.',
     parameters: {
       type: 'object',
       properties: {
@@ -484,14 +484,13 @@ export function setup(ctx: AppContext) {
         ...chatShareParameters,
       },
       required: ['input'],
-      additionalProperties: false,
     },
     execute: (args, call) => reader.share(args, call),
   });
   ctx.activity({
     activity: 'Share a Bilibili video in a chat',
     tools: ['share'],
-    instructions: `When sharing a Bilibili video in a chat, prefer ${toolRef('share')} so it sends a clean canonical standalone link (or a signed Bilibili mini-app card on QQ when supported). Share only videos you actually read or saw, choosing a fitting audience and timing; if you want to add a brief reaction, send it separately with your chat message tool. Keep sharing occasional and natural rather than routine.`,
+    instructions: `When sharing a Bilibili video in a chat, prefer ${toolRef('share')} so it sends a clean canonical standalone link via messaging.sendLink. Share only videos you actually read or saw, choosing a fitting audience and timing; if you want to add a brief reaction, send it separately with your chat message tool. Keep sharing occasional and natural rather than routine.`,
   });
 }
 

@@ -13,13 +13,13 @@ import {
   displayImageUrl,
   displayTextParts,
   eventRef,
+  formatChatRecordLegend,
   parseConversationRef,
   parsePersonRef,
   permitsOperation,
   personRef,
   recordClock,
   recordDay,
-  recordOffset,
   requireConversationRef,
   validateAppCatalog,
   type Action,
@@ -576,12 +576,13 @@ class LocalChatRecordSession implements ChatRecordSession {
   legend(page: ChatRecordPage): string {
     if (!page.lines.length) return '';
     const people = [...this.names]
-      .map(([id, name]) => `${name}=${personRef('local', id)}`)
-      .join(', ');
-    const tz = this.ctx.timeZone || DEFAULT_TIME_ZONE;
-    const offset = recordOffset(page.last ?? Date.now(), tz);
-    const zoneText = tz === DEFAULT_TIME_ZONE ? offset : `${offset} (${tz})`;
-    return `Conversation: ${this.ctx.conversation}. People: ${people || 'none'}; "me" is you. Times are ${zoneText}. #xxxxxxxx refs can be cited as sources and opened with read_event or view_event_image.`;
+      .map(([id, name]) => `${name}=${personRef('local', id)}`);
+    return formatChatRecordLegend({
+      conversation: this.ctx.conversation,
+      people,
+      timeZone: this.ctx.timeZone,
+      referenceAt: page.last,
+    });
   }
 
   private name(userId: string, hinted?: string): string {
@@ -736,7 +737,8 @@ export function createLocalChatApp(): AppDefinition {
       const accountId = account.accountId;
       const settings = resolveSettings(ctx.settings);
       const staticCatalog = loadLocalChatStaticCatalog();
-      const mentionName = settings.identityName ?? (ctx.uiLanguage === 'zh' ? '数字生命' : 'Digital Life');
+      const residentName = settings.identityName ?? 'Digital Life';
+      const mentionName = residentName;
 
       const uploads = localUploads(ctx);
       ctx.manage?.('purge_orphan_uploads', uploads.purge);
@@ -988,7 +990,7 @@ export function createLocalChatApp(): AppDefinition {
               conversation,
               direction: 'outgoing',
               senderId: accountId,
-              senderName: 'Digital Life',
+              senderName: residentName,
               text: rawText,
               at,
               ...(replyTo ? { replyTo } : {}),
@@ -1330,7 +1332,7 @@ export function createLocalChatApp(): AppDefinition {
             : (mediaLabels.join(' ') || '[message]');
           const subtitle = msg.direction === 'incoming'
             ? `${msg.senderName} (${msg.senderId})`
-            : 'Digital Life';
+            : (msg.senderName || residentName);
           const metaParts = [
             msg.direction === 'incoming' ? 'incoming · social' : 'outgoing',
             `room:${msg.roomId}`,

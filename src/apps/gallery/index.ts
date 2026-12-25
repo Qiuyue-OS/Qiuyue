@@ -360,7 +360,7 @@ export function createGalleryApp(deps: GalleryAppDeps): AppDefinition {
       ctx.tool({
         name: 'view_drawing',
         description:
-          'View one of your saved images, its original prompt, creation context and actual usage outcomes. Works even after its original chat record expires. A prompt says what was requested; only the attached image shows the result. Use its permanent ID in existing message image files, Qzone images or add_custom_face.',
+          'View one of your saved images, its original prompt, creation context and actual usage outcomes. Works even after its original chat record expires. A prompt says what was requested; only the attached image shows the result. Pass its permanent drawing:<uuid> ID to chat or media tools that accept image references.',
         parameters: {
           type: 'object',
           required: ['id'],

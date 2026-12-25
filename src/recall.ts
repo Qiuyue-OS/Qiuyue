@@ -340,11 +340,11 @@ export class SemanticRecall implements SemanticSource {
   }
   private formatRerankLine(event: EnvironmentEvent, faces: Record<string, string>): string {
     const who = ownEvent(event)
-      ? '我'
-      : (event.source?.actorName ?? (event.source?.actor ? this.store.latestActorName(event.source.actor) : undefined) ?? '某人');
+      ? 'me'
+      : (event.source?.actorName ?? (event.source?.actor ? this.store.latestActorName(event.source.actor) : undefined) ?? 'someone');
     let text = event.text.replace(/\s+/g, ' ').trim();
     const quoted = this.quotedText(event, faces);
-    if (quoted) text = `[回复:"${safeSlice(quoted, 50)}"] ${text.replace(/\[Quoted message -?\d+\]/g, '').trim()}`;
+    if (quoted) text = `[Reply:"${safeSlice(quoted, 50)}"] ${text.replace(/\[Quoted message -?\d+\]/g, '').trim()}`;
     return `${safeSlice(who, 24)}: ${safeSlice(text, 160)}`;
   }
   private buildRerankChatContext(messageEvents: EnvironmentEvent[]): string {
@@ -358,10 +358,10 @@ export class SemanticRecall implements SemanticSource {
     const lines: string[] = [];
     for (const [conv, firstAt] of earliestByConv) {
       for (const prev of this.store.recentMessages(conv, firstAt, firstAt - CONTEXT_LOOKBACK_MS, CONTEXT_PREV_MESSAGES)) {
-        lines.push(`[前文] ${this.formatRerankLine(prev, faces)}`);
+        lines.push(`[Before] ${this.formatRerankLine(prev, faces)}`);
       }
     }
-    for (const event of messageEvents) lines.push(`[当前消息] ${this.formatRerankLine(event, faces)}`);
+    for (const event of messageEvents) lines.push(`[Current] ${this.formatRerankLine(event, faces)}`);
     return lines.join('\n');
   }
   private recallQueries(events: EnvironmentEvent[]): Float32Array[] {
