@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, unlinkSync } from 'node:fs';
+import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, realpathSync, renameSync, rmSync, unlinkSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
@@ -287,16 +287,25 @@ function readUpload(directory: string, token: string, staged = false) {
   const extension = UPLOAD_TOKEN.exec(token)?.[1]?.toLowerCase();
   if (!extension) throw new Error('Invalid image token.');
   const file = join(directory, token);
-  const stat = lstatSync(file, { throwIfNoEntry: false });
+  const stat = lstatSync(file, { bigint: true, throwIfNoEntry: false });
   if (!stat) throw new Error('Image token not found or expired.');
-  if (!stat.isFile() || stat.nlink !== 1 || realpathSync(file) !== file) throw new Error('Unsafe image file.');
+  if (!stat.isFile() || stat.nlink !== 1n || realpathSync(file) !== file) throw new Error('Unsafe image file.');
   const fd = openSync(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
   try {
-    const opened = fstatSync(fd);
-    if (opened.ino !== stat.ino || opened.dev !== stat.dev || !opened.isFile() || opened.size > MAX_IMAGE_BYTES
-      || (staged && Date.now() - opened.mtimeMs > STAGING_TTL)) throw new Error('Invalid or expired image.');
-    const data = readFileSync(fd);
-    if (data.byteLength !== opened.size || !imageMatches(data, extension)) throw new Error('Invalid image signature.');
+    const opened = fstatSync(fd, { bigint: true });
+    if (!opened.isFile() || opened.nlink !== 1n || opened.dev !== stat.dev || opened.ino !== stat.ino
+      || opened.size !== stat.size || opened.mtimeNs !== stat.mtimeNs || opened.ctimeNs !== stat.ctimeNs
+      || opened.size < 0n || opened.size > BigInt(MAX_IMAGE_BYTES)
+      || (staged && BigInt(Date.now()) - opened.mtimeMs > BigInt(STAGING_TTL))) throw new Error('Invalid or expired image.');
+    const data = Buffer.alloc(Number(opened.size));
+    for (let offset = 0; offset < data.length;) {
+      const count = readSync(fd, data, offset, data.length - offset, offset);
+      if (!count) throw new Error('Invalid image signature.');
+      offset += count;
+    }
+    const after = fstatSync(fd, { bigint: true });
+    if (after.size !== opened.size || after.mtimeNs !== opened.mtimeNs || after.ctimeNs !== opened.ctimeNs
+      || after.nlink !== 1n || !imageMatches(data, extension)) throw new Error('Invalid image signature.');
     return { data, mimeType: 'image/' + (extension === 'jpg' ? 'jpeg' : extension) };
   } finally {
     closeSync(fd);

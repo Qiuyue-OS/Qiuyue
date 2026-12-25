@@ -739,6 +739,65 @@ test('a thumbnail replaced after inspection cannot supply different bytes to the
   assert.match(body, /Evening light/);
 });
 
+test('thumbnail inspection distinguishes 64-bit NTFS-style inodes that collide in IEEE-754 Number', async t => {
+  const { reader, drawing, library } = fixture(t);
+  const work = await drawing(halfPast);
+  const file = join(library.dir, 'thumbnails', `${work.id.slice(8)}.webp`);
+  const beforeIno = 0x0040_0000_0001_2344n;
+  const afterIno = 0x0040_0000_0001_2345n;
+  assert.notEqual(beforeIno, afterIno);
+  assert.equal(Number(beforeIno), Number(afterIno));
+  const realLstat = fs.lstatSync;
+  const realOpen = fs.openSync;
+  const realFstat = fs.fstatSync;
+  const realClose = fs.closeSync;
+  const withIno = <T extends fs.Stats | fs.BigIntStats>(stat: T, ino: bigint, bigint?: boolean): T =>
+    Object.assign(Object.create(Object.getPrototypeOf(stat)), stat, { ino: bigint ? ino : Number(ino) });
+  let targetFd: number | undefined;
+  let fstatIno = afterIno;
+  let inspected = 0;
+  let checkedFd = 0;
+  t.mock.method(fs, 'lstatSync', (path: fs.PathLike, options?: fs.StatSyncOptions) => {
+    const result = realLstat(path, options);
+    if (result && path === file) {
+      inspected++;
+      return withIno(result, beforeIno, options?.bigint);
+    }
+    return result;
+  });
+  t.mock.method(fs, 'openSync', (path: fs.PathLike, flags: fs.OpenMode, mode?: fs.Mode | null) => {
+    const fd = realOpen(path, flags, mode);
+    if (path === file) targetFd = fd;
+    return fd;
+  });
+  t.mock.method(fs, 'fstatSync', (fd: number, options?: fs.StatOptions) => {
+    const result = realFstat(fd, options);
+    if (fd === targetFd) {
+      checkedFd++;
+      return withIno(result, fstatIno, options?.bigint);
+    }
+    return result;
+  });
+  t.mock.method(fs, 'closeSync', (fd: number) => {
+    if (fd === targetFd) targetFd = undefined;
+    realClose(fd);
+  });
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+
+  const rejected = reader.exportChronicle({ day, includeImages: true }).body;
+  assert.equal(inspected, 1);
+  assert.equal(checkedFd, 1);
+  assert.doesNotMatch(rejected, /data:image/);
+  assert.match(rejected, /Evening light/);
+
+  fstatIno = beforeIno;
+  const accepted = reader.exportChronicle({ day, includeImages: true }).body;
+  assert.equal(inspected, 2);
+  assert.equal(checkedFd, 3);
+  assert.match(accepted, /data:image\/webp;base64,/);
+});
+
 test('a missing thumbnail never exposes the original WebP in a shareable document', async t => {
   const { reader, drawing, library } = fixture(t);
   const first = await drawing(halfPast);

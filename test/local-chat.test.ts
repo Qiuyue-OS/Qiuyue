@@ -1321,6 +1321,86 @@ test('local-chat refuses symlinked staging, image files and preview paths', { sk
   assert.deepEqual(readFileSync(outside), bytes);
 });
 
+test('local-chat media preview and upload loader distinguish 64-bit NTFS-style inodes that collide in IEEE-754 Number', async t => {
+  const { path, request, dataDirectory, store, host } = await localWebUi(t);
+  const bytes = await picture().png().toBuffer();
+  const { token } = await (await request(path + '/uploads', { mimeType: 'image/png', dataBase64: bytes.toString('base64') })).json();
+  assert.equal((await request(path, { uploadTokens: [token] })).status, 200);
+  const target = join(fs.realpathSync(dataDirectory), 'uploads', token);
+  const event = allEvents(store)[0]!;
+  const beforeIno = 0x0040_0000_0001_2344n;
+  const afterIno = 0x0040_0000_0001_2345n;
+  assert.notEqual(beforeIno, afterIno);
+  assert.equal(Number(beforeIno), Number(afterIno));
+  const realLstat = fs.lstatSync;
+  const realOpen = fs.openSync;
+  const realFstat = fs.fstatSync;
+  const realClose = fs.closeSync;
+  const withPatch = <T extends fs.Stats | fs.BigIntStats>(stat: T, patch: Record<string, unknown>): T =>
+    Object.assign(Object.create(Object.getPrototypeOf(stat)), stat, patch);
+  let targetFd: number | undefined;
+  let fstatIno = afterIno;
+  let growOnSecondFstat = false;
+  let fstatCallsForFd = 0;
+  let inspected = 0;
+  let checkedFd = 0;
+  t.mock.method(fs, 'lstatSync', (filePath: fs.PathLike, options?: fs.StatSyncOptions) => {
+    const result = realLstat(filePath, options);
+    if (result && filePath === target) {
+      inspected++;
+      return withPatch(result, { ino: options?.bigint ? beforeIno : Number(beforeIno) });
+    }
+    return result;
+  });
+  t.mock.method(fs, 'openSync', (filePath: fs.PathLike, flags: fs.OpenMode, mode?: fs.Mode | null) => {
+    const fd = realOpen(filePath, flags, mode);
+    if (filePath === target) {
+      targetFd = fd;
+      fstatCallsForFd = 0;
+    }
+    return fd;
+  });
+  t.mock.method(fs, 'fstatSync', (fd: number, options?: fs.StatOptions) => {
+    const result = realFstat(fd, options);
+    if (fd === targetFd) {
+      checkedFd++;
+      fstatCallsForFd++;
+      const patch: Record<string, unknown> = { ino: options?.bigint ? fstatIno : Number(fstatIno) };
+      if (growOnSecondFstat && fstatCallsForFd >= 2) {
+        patch.size = options?.bigint ? (result.size as bigint) + 1n : Number(result.size) + 1;
+      }
+      return withPatch(result, patch);
+    }
+    return result;
+  });
+  t.mock.method(fs, 'closeSync', (fd: number) => {
+    if (fd === targetFd) targetFd = undefined;
+    realClose(fd);
+  });
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+
+  // Distinct 64-bit BigInt inodes that collide in Number must be rejected by both readLocalMedia and readUpload.
+  assert.equal((await request(path + '/media/' + token)).status, 404);
+  assert.equal(inspected, 1);
+  assert.equal(checkedFd, 1);
+  assert.equal(await host.images(event)[0]!.load(), undefined);
+  assert.equal(inspected, 2);
+  assert.equal(checkedFd, 2);
+
+  // Matching 64-bit BigInt inodes above MAX_SAFE_INTEGER still load cleanly.
+  fstatIno = beforeIno;
+  const ok = await request(path + '/media/' + token);
+  assert.equal(ok.status, 200);
+  assert.deepEqual(Buffer.from(await ok.arrayBuffer()), bytes);
+  assert.deepEqual(await host.images(event)[0]!.load(), { data: bytes, mimeType: 'image/png' });
+
+  // A file that grows during read must be rejected on post-read fstat verification.
+  growOnSecondFstat = true;
+  assert.equal((await request(path + '/media/' + token)).status, 404);
+  assert.equal(await host.images(event)[0]!.load(), undefined);
+});
+
 test('local-chat resolves drawing thumbnails and previews only sent, unredacted voice clips', async t => {
   const { path, request, host, store, root } = await localWebUi(t);
   const id = crypto.randomUUID();

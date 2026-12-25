@@ -219,14 +219,24 @@ function stageLocalImage(root: string, instanceId: string, body: unknown) {
 
 function readLocalMedia(directory: string, name: string, limit: number) {
   const path = join(directory, name);
-  const stat = lstatSync(path);
-  if (!stat.isFile() || stat.nlink !== 1 || realpathSync(path) !== path) return;
+  const stat = lstatSync(path, { bigint: true });
+  if (!stat.isFile() || stat.nlink !== 1n || realpathSync(path) !== path) return;
   const fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
   try {
-    const opened = fstatSync(fd);
-    if (!opened.isFile() || opened.ino !== stat.ino || opened.dev !== stat.dev || opened.size > limit) return;
-    const data = readFileSync(fd);
-    if (data.byteLength === opened.size) return data;
+    const opened = fstatSync(fd, { bigint: true });
+    if (!opened.isFile() || opened.nlink !== 1n || opened.dev !== stat.dev || opened.ino !== stat.ino
+      || opened.size !== stat.size || opened.mtimeNs !== stat.mtimeNs || opened.ctimeNs !== stat.ctimeNs
+      || opened.size < 0n || opened.size > BigInt(limit)) return;
+    const data = Buffer.alloc(Number(opened.size));
+    for (let offset = 0; offset < data.length;) {
+      const count = readSync(fd, data, offset, data.length - offset, offset);
+      if (!count) return;
+      offset += count;
+    }
+    const after = fstatSync(fd, { bigint: true });
+    if (after.size !== opened.size || after.mtimeNs !== opened.mtimeNs || after.ctimeNs !== opened.ctimeNs
+      || after.nlink !== 1n) return;
+    return data;
   } finally { closeSync(fd); }
 }
 

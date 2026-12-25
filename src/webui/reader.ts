@@ -1894,21 +1894,26 @@ function chronicleThumbnail(library: DrawingLibrary, id: string, remaining: numb
       if (!lstatSync(path).isDirectory() || realpathSync(path) !== path) return;
     }
     const file = resolve(directory, `${uuid}.webp`);
-    const info = lstatSync(file);
-    if (!info.isFile() || info.nlink !== 1 || realpathSync(file) !== file) return;
+    const info = lstatSync(file, { bigint: true });
+    if (!info.isFile() || info.nlink !== 1n || realpathSync(file) !== file) return;
     const fd = openSync(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
     try {
-      const opened = fstatSync(fd);
-      if (!opened.isFile() || opened.nlink !== 1 || opened.dev !== info.dev || opened.ino !== info.ino
-        || opened.size < 12 || prefix.length + 4 * Math.ceil(opened.size / 3) > remaining) return;
+      const opened = fstatSync(fd, { bigint: true });
+      if (!opened.isFile() || opened.nlink !== 1n || opened.dev !== info.dev || opened.ino !== info.ino
+        || opened.size !== info.size || opened.mtimeNs !== info.mtimeNs || opened.ctimeNs !== info.ctimeNs
+        || opened.size < 12n || opened.size > BigInt(remaining)) return;
+      const size = Number(opened.size);
+      if (prefix.length + 4 * Math.ceil(size / 3) > remaining) return;
       // A file that grows after fstat must never enlarge the allocation or the read.
-      const data = Buffer.alloc(opened.size);
+      const data = Buffer.alloc(size);
       for (let offset = 0; offset < data.length;) {
         const count = readSync(fd, data, offset, data.length - offset, offset);
         if (!count) return;
         offset += count;
       }
-      if (fstatSync(fd).size !== data.length || data.toString('latin1', 0, 4) !== 'RIFF' || data.toString('latin1', 8, 12) !== 'WEBP') return;
+      const after = fstatSync(fd, { bigint: true });
+      if (after.size !== opened.size || after.mtimeNs !== opened.mtimeNs || after.ctimeNs !== opened.ctimeNs
+        || after.nlink !== 1n || data.toString('latin1', 0, 4) !== 'RIFF' || data.toString('latin1', 8, 12) !== 'WEBP') return;
       return prefix + data.toString('base64');
     } finally { closeSync(fd); }
   } catch { /* A missing or unreadable preview leaves a text-only entry. */ }
