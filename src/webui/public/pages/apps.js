@@ -1098,6 +1098,8 @@ function LocalChatComposer({ roomId, group, instance, onSent, sending, setSendin
   const [addressed, setAddressed] = useState(saved?.addressed ?? false);
   const [text, setText] = useState(saved?.text ?? '');
   const [images, setImages] = useState(saved?.images ?? []);
+  const [dragging, setDragging] = useState(false);
+  const textareaRef = useRef(null);
   // Drafts exist only inside this instance's open view. Keep each sender
   // and attachment with its room, separate from the server's message history.
   useLayoutEffect(() => {
@@ -1105,6 +1107,12 @@ function LocalChatComposer({ roomId, group, instance, onSent, sending, setSendin
     else drafts.delete(roomId);
     onDirty(drafts.size > 0);
   }, [roomId, senderName, speaker, people, addressed, text, images, drafts, onDirty]);
+  useLayoutEffect(() => {
+    const el = textareaRef.current;
+    if (!el || typeof el.scrollHeight !== 'number' || !el.style) return;
+    el.style.height = 'auto';
+    if (el.scrollHeight > 0) el.style.height = `${Math.min(168, Math.max(44, el.scrollHeight))}px`;
+  }, [text, roomId]);
   const picker = useRef(null);
   const busy = useRef(false);
   const disabled = reading || sending;
@@ -1166,12 +1174,10 @@ function LocalChatComposer({ roomId, group, instance, onSent, sending, setSendin
     } catch (err) { setError(err.message); }
     finally { busy.current = false; setSending(false); }
   };
-  return html`<form class="local-chat-composer" onSubmit=${send}
-    onDragOver=${event => event.preventDefault()}
-    onDrop=${event => { event.preventDefault(); attach(event.dataTransfer?.files); }}>
-    <div class="row between wrap">
-      <span class="small mono muted local-chat-target">${group ? t('Group', '群聊') : t('Private', '私聊')} · ${roomId}</span>
-    </div>
+  return html`<form class=${`local-chat-composer${dragging ? ' is-dragging' : ''}`} onSubmit=${send}
+    onDragOver=${event => { event.preventDefault(); if (!dragging) setDragging(true); }}
+    onDragLeave=${event => { if (event.currentTarget === event.target) setDragging(false); }}
+    onDrop=${event => { event.preventDefault(); setDragging(false); attach(event.dataTransfer?.files); }}>
     ${group ? html`<div class="local-chat-group">
       <div class="row between wrap">
         <div class="local-chat-speakers" role="group" aria-label=${t('Speaker', '选择发言人')}>
@@ -1180,7 +1186,7 @@ function LocalChatComposer({ roomId, group, instance, onSent, sending, setSendin
             ${entry.senderName || '…'} <span class="mono">(${entry.senderId})</span>
           </button>`)}
         </div>
-        <label class="row small"><input type="checkbox" name="addressed" checked=${addressed} disabled=${disabled}
+        <label class="row small local-chat-mention-toggle"><input type="checkbox" name="addressed" checked=${addressed} disabled=${disabled}
           onChange=${event => setAddressed(event.currentTarget.checked)} />${t('@Mention', '@TA（点名）')}</label>
       </div>
       <div class="local-chat-identity">
@@ -1191,12 +1197,16 @@ function LocalChatComposer({ roomId, group, instance, onSent, sending, setSendin
       </div>
       <p class="small muted">${t('Unmentioned messages may stay quiet; @mention gets priority.', '不 @TA 时可能安静旁观；@TA 会优先回应。')}</p>
     </div>` : null}
-    ${error ? html`<p class="note error small" role="alert">${error}</p>` : null}
+    ${error ? html`<p class="note error small local-chat-composer-error" role="alert">${error}</p>` : null}
+    ${images.length ? html`<div class="local-chat-attachments">
+      ${images.map((image, index) => html`<div key=${index}>
+        <img src=${image.url} alt=${image.filename} />
+        <button type="button" class="tiny" aria-label=${t(`Remove ${image.filename}`, `移除 ${image.filename}`)}
+          disabled=${disabled} onClick=${() => { setImages(images.filter((_, i) => i !== index)); setError(''); }}>×</button>
+      </div>`)}
+    </div>` : null}
     <div class=${`local-chat-composer-fields${group ? ' group' : ''}`}>
-      ${!group ? html`<input type="text" value=${senderName} maxlength="64" disabled=${disabled}
-        placeholder=${t('Sender name (optional)', '发送者昵称（可选）')} aria-label=${t('Sender name', '发送者昵称')}
-        onInput=${event => setSenderName(event.currentTarget.value)} />` : null}
-      <textarea rows="2" value=${text} maxlength="4000" disabled=${sending}
+      <textarea ref=${textareaRef} rows="2" value=${text} maxlength="4000" disabled=${sending}
         placeholder=${t('Write a message, drop an image or paste here…', '输入消息、拖入图片或在这里粘贴…')}
         aria-label=${t('Local chat message', '本地对话消息')}
         onpaste=${event => {
@@ -1206,23 +1216,27 @@ function LocalChatComposer({ roomId, group, instance, onSent, sending, setSendin
         onInput=${event => { setText(event.currentTarget.value); if (error) setError(''); }}
         onKeyDown=${event => { if ((event.metaKey || event.ctrlKey) && event.key === 'Enter' && !event.isComposing) send(event); }}></textarea>
     </div>
-    ${images.length ? html`<div class="local-chat-attachments">
-      ${images.map((image, index) => html`<div key=${index}>
-        <img src=${image.url} alt=${image.filename} />
-        <button type="button" class="tiny" aria-label=${t(`Remove ${image.filename}`, `移除 ${image.filename}`)}
-          disabled=${disabled} onClick=${() => { setImages(images.filter((_, i) => i !== index)); setError(''); }}>×</button>
-      </div>`)}
-    </div>` : null}
-    <div class="row between wrap">
-      <input ref=${picker} type="file" accept="image/png,image/jpeg,image/gif,image/webp" hidden multiple
-        onChange=${event => { attach(event.currentTarget.files); event.currentTarget.value = ''; }} />
-      <button class="ghost tiny" type="button" disabled=${disabled || images.length >= 4} onClick=${() => picker.current.click()}>
-        <${Icon} name="attachment" />${t('Add images', '选图')} ${images.length}/4
-      </button>
-      <span class="small muted">${t('5 MB each · Ctrl/⌘ + Enter to send', '每张 5 MB · Ctrl/⌘ + Enter 发送')}</span>
-      <button type="submit" class="primary tiny" disabled=${disabled || (!text.trim() && !images.length)}>
-        ${sending ? t('Sending…', '发送中…') : t('Send message', '发送消息')}
-      </button>
+    <div class="local-chat-composer-bar">
+      <div class="local-chat-composer-tools">
+        <input ref=${picker} type="file" accept="image/png,image/jpeg,image/gif,image/webp" hidden multiple
+          onChange=${event => { attach(event.currentTarget.files); event.currentTarget.value = ''; }} />
+        <button class="ghost tiny local-chat-attach-btn" type="button" disabled=${disabled || images.length >= 4} onClick=${() => picker.current.click()}>
+          <${Icon} name="attachment" /><span>${t('Add images', '选图')} ${images.length}/4</span>
+        </button>
+        <span class="local-chat-target">${group ? t('Group', '群聊') : t('Private', '私聊')} · <span class="mono">${roomId}</span></span>
+        ${!group ? html`<label class="local-chat-sender-pill" title=${t('Sender name (optional)', '发送者昵称（可选）')}>
+          <${Icon} name="persona" />
+          <input type="text" value=${senderName} maxlength="64" disabled=${disabled}
+            placeholder=${t('Sender', '昵称')} aria-label=${t('Sender name', '发送者昵称')}
+            onInput=${event => setSenderName(event.currentTarget.value)} />
+        </label>` : null}
+      </div>
+      <div class="local-chat-composer-submit">
+        <span class="local-chat-hint">${t('5 MB each · Ctrl/⌘ + Enter', '每张 5 MB · Ctrl/⌘ + Enter')}</span>
+        <button type="submit" class="primary tiny local-chat-send-btn" disabled=${disabled || (!text.trim() && !images.length)}>
+          ${sending ? t('Sending…', '发送中…') : t('Send message', '发送消息')}
+        </button>
+      </div>
     </div>
   </form>`;
 }
@@ -1267,53 +1281,55 @@ function ThoughtXray({ live, onMemory }) {
   const labels = { habits: t('Habit', '习惯'), practices: t('Practice', '惯例'), impressions: t('Impression', '印象') };
   const openMemory = memory => html`<button type="button" class="link" onClick=${() => onMemory(memory.id)}>${memory.title}</button>`;
   return html`<aside class="thought-xray" id="thought-xray" aria-label=${t('Thought X-Ray', '思考透视窗')}>
-    <header>
-      <div class="row"><${Icon} name="pulse" /><strong>${t('Thought X-Ray', '思考透视窗')}</strong></div>
-      <p class="muted small">${t('Last 5 thoughts', '最近 5 轮思考')}</p>
+    <header class="thought-xray-head">
+      <div class="thought-xray-title"><${Icon} name="pulse" /><strong>${t('Thought X-Ray', '思考透视窗')}</strong></div>
+      <p class="thought-xray-count muted small">${t('Last 5 thoughts', '最近 5 轮思考')}</p>
     </header>
-    ${live?.connected ? html`<${ContextBudgetStrip} live=${live} />` : null}
-    ${!cards.length ? html`<p class="thought-xray-empty small" role="status">${live?.connected
-      ? t('Send a message to see which memories come to mind when a thought starts.', '发一条消息，等 TA 开始思考，就能看到哪些记忆被唤醒。')
-      : t('Connection lost. Thought X-Ray will refresh after reconnecting.', '连接已断开，思考透视窗将在重连后刷新。')}</p>` : null}
-    ${cards.map(card => {
-      const [tone, label] = results[card.outcome] ?? ['info', t('Thinking…', '正在思考…')];
-      return html`<article class="thought-xray-card" data-outcome=${card.outcome ?? 'prepared'} key=${card.runId}>
-        <div class="row between wrap">
-          <${Badge} kind=${tone}>${label}<//>
-          <time class="mono muted small">${time(card.at)}</time>
-        </div>
-        ${card.conversations.length ? html`<p class="mono muted small">${card.conversations.join(' · ')}</p>` : null}
-        <section class="thought-xray-recall">
-          <h4>${t('Spontaneous recall', '自动唤醒的记忆')}</h4>
-          ${card.recalled.length ? card.recalled.map(memory => html`<div key=${memory.id}>
-            <div class="row between wrap">
-              ${openMemory(memory)}
-              ${memory.similarity != null ? html`<span class="mono muted small" title=${t('Similarity', '相似度')}>${Math.round(memory.similarity * 100)}%</span>` : null}
+    <div class="thought-xray-body">
+      ${live?.connected ? html`<${ContextBudgetStrip} live=${live} />` : null}
+      ${!cards.length ? html`<p class="thought-xray-empty small" role="status">${live?.connected
+        ? t('Send a message to see which memories come to mind when a thought starts.', '发一条消息，等 TA 开始思考，就能看到哪些记忆被唤醒。')
+        : t('Connection lost. Thought X-Ray will refresh after reconnecting.', '连接已断开，思考透视窗将在重连后刷新。')}</p>` : null}
+      ${cards.map(card => {
+        const [tone, label] = results[card.outcome] ?? ['info', t('Thinking…', '正在思考…')];
+        return html`<article class="thought-xray-card" data-outcome=${card.outcome ?? 'prepared'} key=${card.runId}>
+          <div class="row between wrap">
+            <${Badge} kind=${tone}>${label}<//>
+            <time class="mono muted small">${time(card.at)}</time>
+          </div>
+          ${card.conversations.length ? html`<p class="mono muted small">${card.conversations.join(' · ')}</p>` : null}
+          <section class="thought-xray-recall">
+            <h4>${t('Spontaneous recall', '自动唤醒的记忆')}</h4>
+            ${card.recalled.length ? card.recalled.map(memory => html`<div key=${memory.id}>
+              <div class="row between wrap">
+                ${openMemory(memory)}
+                ${memory.similarity != null ? html`<span class="mono muted small" title=${t('Similarity', '相似度')}>${Math.round(memory.similarity * 100)}%</span>` : null}
+              </div>
+              ${memory.matchedLine ? html`<p class="muted small">${memory.matchedLine}</p>` : null}
+            </div>`) : html`<span class="muted small">${t('No recall shown', '暂无召回记录')}</span>`}
+          </section>
+          <section>
+            <h4>${t('Active development', '在场生效的自我成长')}</h4>
+            <div class="row wrap">
+              ${card.growth.map(entry => html`<span class="thought-xray-chip" key=${entry.id}>${labels[entry.kind]} · ${entry.title}</span>`)}
+              ${card.pursuits.map(entry => html`<span class="thought-xray-chip" key=${entry.id}>${t('Pursuit', '追求')} · ${entry.title}</span>`)}
+              ${!card.growth.length && !card.pursuits.length ? html`<span class="muted small">${t('None shown', '暂无生效条目')}</span>` : null}
             </div>
-            ${memory.matchedLine ? html`<p class="muted small">${memory.matchedLine}</p>` : null}
-          </div>`) : html`<span class="muted small">${t('No recall shown', '暂无召回记录')}</span>`}
-        </section>
-        <section>
-          <h4>${t('Active development', '在场生效的自我成长')}</h4>
-          <div class="row wrap">
-            ${card.growth.map(entry => html`<span class="thought-xray-chip" key=${entry.id}>${labels[entry.kind]} · ${entry.title}</span>`)}
-            ${card.pursuits.map(entry => html`<span class="thought-xray-chip" key=${entry.id}>${t('Pursuit', '追求')} · ${entry.title}</span>`)}
-            ${!card.growth.length && !card.pursuits.length ? html`<span class="muted small">${t('None shown', '暂无生效条目')}</span>` : null}
-          </div>
-          ${card.impressionIndexCount ? html`<span class="muted small">${t(`${card.impressionIndexCount} indexed impressions`, `另有 ${card.impressionIndexCount} 条印象索引`)}</span>` : null}
-        </section>
-        <section>
-          <h4>${t('Actions & new memories', '本轮动作与新写入记忆')}</h4>
-          <div class="row wrap">
-            ${card.actionKinds.length ? card.actionKinds.map(name => html`<code class="thought-xray-chip">${name}</code>`)
-              : html`<span class="muted small">${card.outcome ? t('No tools used', '未调用工具') : t('Waiting for the result…', '等待本轮结果…')}</span>`}
-          </div>
-          ${card.memoriesWritten.map(memory => html`<div class="row" key=${memory.id}><${Icon} name="memory" />${openMemory(memory)}</div>`)}
-          ${card.outcome && !card.memoriesWritten.length ? html`<span class="muted small">${t('No new memories', '未写入新记忆')}</span>` : null}
-        </section>
-        ${card.outcome ? html`<footer class="small mono muted">${t(`${card.requestCount} model request${card.requestCount === 1 ? '' : 's'}`, `${card.requestCount} 次模型请求`)} · ${card.durationMs} ms</footer>` : null}
-      </article>`;
-    })}
+            ${card.impressionIndexCount ? html`<span class="muted small">${t(`${card.impressionIndexCount} indexed impressions`, `另有 ${card.impressionIndexCount} 条印象索引`)}</span>` : null}
+          </section>
+          <section>
+            <h4>${t('Actions & new memories', '本轮动作与新写入记忆')}</h4>
+            <div class="row wrap">
+              ${card.actionKinds.length ? card.actionKinds.map(name => html`<code class="thought-xray-chip">${name}</code>`)
+                : html`<span class="muted small">${card.outcome ? t('No tools used', '未调用工具') : t('Waiting for the result…', '等待本轮结果…')}</span>`}
+            </div>
+            ${card.memoriesWritten.map(memory => html`<div class="row" key=${memory.id}><${Icon} name="memory" />${openMemory(memory)}</div>`)}
+            ${card.outcome && !card.memoriesWritten.length ? html`<span class="muted small">${t('No new memories', '未写入新记忆')}</span>` : null}
+          </section>
+          ${card.outcome ? html`<footer class="small mono muted">${t(`${card.requestCount} model request${card.requestCount === 1 ? '' : 's'}`, `${card.requestCount} 次模型请求`)} · ${card.durationMs} ms</footer>` : null}
+        </article>`;
+      })}
+    </div>
   </aside>`;
 }
 
@@ -1592,36 +1608,61 @@ function AppView({ instance, onClose, live, overview, refresh, onReloaded, revis
     </article>`;
   };
 
-  const content = html`
-    ${views.length > 1 ? html`<div class="segmented" role="tablist" aria-label=${t('App views', '应用视图')}>
-      ${views.map(v => html`<button key=${v.id} type="button" role="tab" aria-selected=${v.id === activeView?.id}
-        class=${v.id === activeView?.id ? 'active' : ''}
-        onClick=${() => setActiveViewId(v.id)}>
-        ${t(v.title, v.titleZh ?? v.title)}
-      </button>`)}
-    </div>` : null}
+  const showInlineGuide = isLocalChat && !items.length && !appliedQuery && !(!payload && (viewState.loading || viewState.error));
+  const localChatGuide = variant => html`<details class=${`local-chat-guide ${variant}`}>
+    <summary>${t('Try four ways to chat', '四步体验本地对话')}</summary>
+    <ol class="small">
+      <li><button type="button" class="link" onClick=${() => selectRoom(defaultRoom)}>${t(`Share a photo and a favorite drink in ${defaultRoom}.`, `在「${defaultRoom}」私聊发图，聊聊喜欢的饮品。`)}</button></li>
+      <li><button type="button" class="link" onClick=${() => selectRoom(secondaryRoom)}>${t(`Ask about your preference in ${secondaryRoom} to explore shared memory.`, `切到「${secondaryRoom}」追问刚才的偏好，体验跨房间记忆。`)}</button></li>
+      <li><button type="button" class="link" onClick=${() => {
+        const room = roomOptions.find(isGroupRoom);
+        if (room) selectRoom(room); else addGroup();
+      }}>${t('Chat as Alice and Bob. Wait for silence, then try a mention.', '用 Alice 和 Bob 在群里闲聊，观察主动沉默，再试试 @TA。')}</button></li>
+      <li><button type="button" class="link" onClick=${() => setXrayOpen(true)}>${t('Open Thought X-Ray to inspect recall and actions.', '打开思考透视窗，查看唤醒的记忆和本轮行动。')}</button></li>
+    </ol>
+  </details>`;
 
-    ${viewDescription && !isLocalChat ? html`<p class="muted small">${viewDescription}</p>` : null}
+  const filterForm = html`<form class="row wrap app-view-toolbar" hidden=${isLocalChat && !showFilter && !appliedQuery} onSubmit=${applyFilter}>
+    <div class="search-field" style="flex:1;min-width:180px">
+      <${Icon} name="search" />
+      <input type="search" value=${queryInput}
+        placeholder=${t('Search items…', '搜索条目…')}
+        onInput=${event => setQueryInput(event.currentTarget.value)} />
+    </div>
+    ${isLocalChat ? html`<input type="text" class="mono app-view-room-input" value=${roomInput}
+      placeholder=${t('Room ID or *', '房间 ID 或 *')} aria-label=${t('Room ID', '房间 ID')}
+      onInput=${event => setRoomInput(event.currentTarget.value)} />` : null}
+    <button type="submit" class="ghost tiny" disabled=${sending}>${t('Filter', '筛选')}</button>
+    ${appliedQuery ? html`<button type="button" class="ghost tiny" onClick=${() => { setQueryInput(''); setAppliedQuery(''); }}>${t('Clear', '清除')}</button>` : null}
+    <div class="row wrap small muted" style="gap:6px">
+      <${Badge} kind="info">${t(`${total} ${total === 1 ? 'item' : 'items'}`, `共 ${total} 条`)}<//>
+      ${totalBytes !== null ? html`<${Badge}>${formatBytes(totalBytes)}<//>` : null}
+    </div>
+  </form>`;
 
-    <form class="row wrap app-view-toolbar" hidden=${isLocalChat && !showFilter && !appliedQuery} onSubmit=${applyFilter}>
-      <div class="search-field" style="flex:1;min-width:180px">
-        <${Icon} name="search" />
-        <input type="search" value=${queryInput}
-          placeholder=${t('Search items…', '搜索条目…')}
-          onInput=${event => setQueryInput(event.currentTarget.value)} />
+  const emptyStateNode = html`<${EmptyState} compact icon=${html`<${Icon} name=${categoryIcon(instance.category)} />`}
+    title=${appliedQuery ? t('No matching items', '没有匹配的条目') : t('No items recorded yet', '暂无内容记录')}
+    description=${appliedQuery
+      ? t('Try another search term or clear the filter.', '尝试其他关键词或清除筛选条件。')
+      : isLocalChat
+        ? appliedRoom === '*' ? t('Select a room above to send a message.', '请选择一个房间发送消息。')
+          : t('Send a message below to start a conversation.', '在下方发送一条消息即可开始对话。')
+        : t('Items saved by this app instance will appear here automatically.', '该应用实例保存的数据条目会在此展示。')} />`;
+
+  const reloadErrorCard = html`<div class="card error-card">
+    <div class="row between wrap" style="gap:8px">
+      <p class="error" style="margin:0">${viewState.error?.message}</p>
+      <div class="row" style="gap:6px">
+        <button type="button" class="primary tiny" disabled=${reloadingInstance} onClick=${handleHotReloadInstance}>
+          <${Icon} name="refresh" />${reloadingInstance ? t('Reloading…', '重载中…') : t('Hot-reload', '热重载生效')}
+        </button>
+        <button type="button" class="ghost tiny" onClick=${viewState.reload}>${t('Retry', '重试')}</button>
       </div>
-      ${isLocalChat ? html`<input type="text" class="mono app-view-room-input" value=${roomInput}
-        placeholder=${t('Room ID or *', '房间 ID 或 *')} aria-label=${t('Room ID', '房间 ID')}
-        onInput=${event => setRoomInput(event.currentTarget.value)} />` : null}
-      <button type="submit" class="ghost tiny" disabled=${sending}>${t('Filter', '筛选')}</button>
-      ${appliedQuery ? html`<button type="button" class="ghost tiny" onClick=${() => { setQueryInput(''); setAppliedQuery(''); }}>${t('Clear', '清除')}</button>` : null}
-      <div class="row wrap small muted" style="gap:6px">
-        <${Badge} kind="info">${t(`${total} ${total === 1 ? 'item' : 'items'}`, `共 ${total} 条`)}<//>
-        ${totalBytes !== null ? html`<${Badge}>${formatBytes(totalBytes)}<//>` : null}
-      </div>
-    </form>
+    </div>
+  </div>`;
 
-    ${isLocalChat && roomOptions.length ? html`<div class="local-chat-rooms row between wrap" style="gap:8px">
+  const localChatContent = html`
+    ${roomOptions.length ? html`<div class="local-chat-rooms">
       <div class="kind-pills" role="group" aria-label=${t('Local chat rooms', '本地对话房间')}>
         <button type="button" class=${`kind-pill ${appliedRoom === '*' ? 'active' : ''}`}
           disabled=${sending} onClick=${() => selectRoom('*')}>
@@ -1635,71 +1676,97 @@ function AppView({ instance, onClose, live, overview, refresh, onReloaded, revis
           ${t('+ Group', '+ 模拟群聊')}
         </button>
       </div>
-      <button type="button" class="ghost tiny" aria-pressed=${showFilter || Boolean(appliedQuery)} onClick=${() => setShowFilter(v => !v)} title=${t('Search & filter', '搜索与筛选')}>
-        <${Icon} name="search" />${t('Search', '搜索')}
-      </button>
+      ${!showInlineGuide ? localChatGuide('is-menu') : null}
     </div>` : null}
 
-    ${replyStatus ? html`<div class=${`local-chat-status tone-${replyStatus.tone || 'neutral'}`} role="status" aria-live="polite" data-reply-kind=${replyStatus.kind}>
-      <div class="row wrap" style="gap:8px;min-width:0">
-        <span class=${`dot ${replyStatus.tone === 'muted' ? '' : replyStatus.tone}`}></span>
-        <strong>${replyStatus.label}</strong>
-        <span class="small">${replyStatus.detail}</span>
-      </div>
-      ${replyStatus.kind === 'paused' && overview?.daemon?.running && live?.connected !== false ? html`
-        <button type="button" class="primary tiny" disabled=${resuming} onClick=${handleResume}>
-          ${resuming ? t('Resuming…', '恢复中…') : t('Resume thinking', '恢复思考')}
-        </button>
-      ` : null}
-    </div>` : null}
+    ${filterForm}
 
-    ${!payload && viewState.error && isLocalChat && viewState.error.status === 409 && overview?.daemon?.running ? html`
-      <div class="card error-card">
-        <div class="row between wrap" style="gap:8px">
-          <p class="error" style="margin:0">${viewState.error.message}</p>
-          <div class="row" style="gap:6px">
-            <button type="button" class="primary tiny" disabled=${reloadingInstance} onClick=${handleHotReloadInstance}>
-              <${Icon} name="refresh" />${reloadingInstance ? t('Reloading…', '重载中…') : t('Hot-reload', '热重载生效')}
-            </button>
-            <button type="button" class="ghost tiny" onClick=${viewState.reload}>${t('Retry', '重试')}</button>
-          </div>
+    ${replyStatus ? html`<div class="local-chat-status-wrap">
+      <div class=${`local-chat-status tone-${replyStatus.tone || 'neutral'}`} role="status" aria-live="polite" data-reply-kind=${replyStatus.kind}>
+        <div class="row wrap" style="gap:8px;min-width:0">
+          <span class=${`dot ${replyStatus.tone === 'muted' ? '' : replyStatus.tone}`}></span>
+          <strong>${replyStatus.label}</strong>
+          <span class="small">${replyStatus.detail}</span>
         </div>
+        ${replyStatus.kind === 'paused' && overview?.daemon?.running && live?.connected !== false ? html`
+          <button type="button" class="primary tiny" disabled=${resuming} onClick=${handleResume}>
+            ${resuming ? t('Resuming…', '恢复中…') : t('Resume thinking', '恢复思考')}
+          </button>
+        ` : null}
       </div>
-    ` : !payload && (viewState.loading || viewState.error) ? html`<${Loading} state=${viewState} />` : !items.length ? html`
-      <${EmptyState} compact icon=${html`<${Icon} name=${categoryIcon(instance.category)} />`}
-        title=${appliedQuery ? t('No matching items', '没有匹配的条目') : t('No items recorded yet', '暂无内容记录')}
-        description=${appliedQuery
-          ? t('Try another search term or clear the filter.', '尝试其他关键词或清除筛选条件。')
-          : isLocalChat
-            ? appliedRoom === '*' ? t('Select a room above to send a message.', '请选择一个房间发送消息。')
-              : t('Send a message below to start a conversation.', '在下方发送一条消息即可开始对话。')
-            : t('Items saved by this app instance will appear here automatically.', '该应用实例保存的数据条目会在此展示。')} />` : html`
-      <div ref=${chatStreamRef} class=${`app-view-container layout-${activeView?.layout ?? 'list'}${isLocalChat ? ' local-chat-stream' : ''}`}>
-        ${displayItems.map(renderItem)}
-      </div>`}
+    </div>` : null}
 
-    ${isLocalChat && appliedRoom !== '*' ? html`<${LocalChatComposer} key=${appliedRoom} roomId=${appliedRoom} group=${group}
-      drafts=${drafts} onDirty=${setDirty} reading=${reading} setReading=${setReading}
-      instance=${instance} sending=${sending} setSending=${setSending} error=${sendError} setError=${setSendError} onSent=${messageSent} />` : null}
+    <div class="local-chat-stage">
+      ${!payload && viewState.error && viewState.error.status === 409 && overview?.daemon?.running
+        ? html`<div class="local-chat-stage-notice">${reloadErrorCard}</div>`
+        : !payload && (viewState.loading || viewState.error)
+          ? html`<div class="local-chat-stage-notice"><${Loading} state=${viewState} /></div>`
+          : !items.length
+            ? html`<div class="local-chat-empty-wrap">
+                ${emptyStateNode}
+                ${showInlineGuide ? localChatGuide('is-inline') : null}
+              </div>`
+            : html`<div ref=${chatStreamRef} class=${`app-view-container layout-${activeView?.layout ?? 'list'} local-chat-stream`}>
+                <div class="local-chat-stream-inner">
+                  ${displayItems.map(renderItem)}
+                </div>
+              </div>`}
+    </div>
 
-    ${isLocalChat ? html`<details class="local-chat-guide">
-      <summary>${t('Try four ways to chat', '四步体验本地对话')}</summary>
-      <ol class="small">
-        <li><button class="link" onClick=${() => selectRoom(defaultRoom)}>${t(`Share a photo and a favorite drink in ${defaultRoom}.`, `在「${defaultRoom}」私聊发图，聊聊喜欢的饮品。`)}</button></li>
-        <li><button class="link" onClick=${() => selectRoom(secondaryRoom)}>${t(`Ask about your preference in ${secondaryRoom} to explore shared memory.`, `切到「${secondaryRoom}」追问刚才的偏好，体验跨房间记忆。`)}</button></li>
-        <li><button class="link" onClick=${() => {
-          const room = roomOptions.find(isGroupRoom);
-          if (room) selectRoom(room); else addGroup();
-        }}>${t('Chat as Alice and Bob. Wait for silence, then try a mention.', '用 Alice 和 Bob 在群里闲聊，观察主动沉默，再试试 @TA。')}</button></li>
-        <li><button class="link" onClick=${() => setXrayOpen(true)}>${t('Open Thought X-Ray to inspect recall and actions.', '打开思考透视窗，查看唤醒的记忆和本轮行动。')}</button></li>
-      </ol>
-    </details>` : null}
+    ${appliedRoom !== '*' ? html`<div class="local-chat-dock">
+      <div class="local-chat-dock-inner">
+        <${LocalChatComposer} key=${appliedRoom} roomId=${appliedRoom} group=${group}
+          drafts=${drafts} onDirty=${setDirty} reading=${reading} setReading=${setReading}
+          instance=${instance} sending=${sending} setSending=${setSending} error=${sendError} setError=${setSendError} onSent=${messageSent} />
+      </div>
+    </div>` : null}
   `;
 
+  const genericContent = html`
+    ${views.length > 1 ? html`<div class="segmented" role="tablist" aria-label=${t('App views', '应用视图')}>
+      ${views.map(v => html`<button key=${v.id} type="button" role="tab" aria-selected=${v.id === activeView?.id}
+        class=${v.id === activeView?.id ? 'active' : ''}
+        onClick=${() => setActiveViewId(v.id)}>
+        ${t(v.title, v.titleZh ?? v.title)}
+      </button>`)}
+    </div>` : null}
+
+    ${viewDescription ? html`<p class="muted small">${viewDescription}</p>` : null}
+
+    ${filterForm}
+
+    ${!payload && (viewState.loading || viewState.error) ? html`<${Loading} state=${viewState} />` : !items.length ? emptyStateNode : html`
+      <div class=${`app-view-container layout-${activeView?.layout ?? 'list'}`}>
+        ${displayItems.map(renderItem)}
+      </div>`}
+  `;
+
+  const localChatHeaderActions = isLocalChat ? html`
+    <button type="button" class="ghost tiny local-chat-tab-chat" aria-pressed=${!xrayOpen} onClick=${() => setXrayOpen(false)}>
+      <${Icon} name="chat" /><span>${t('Chat', '对话')}</span>
+    </button>
+    <button type="button" class="ghost tiny local-chat-head-btn" aria-pressed=${showFilter || Boolean(appliedQuery)}
+      onClick=${() => setShowFilter(!showFilter)} title=${t('Search & filter', '搜索与筛选')} aria-label=${t('Search', '搜索')}>
+      <${Icon} name="search" /><span class="local-chat-head-label">${t('Search', '搜索')}</span>
+    </button>
+    <button type="button" class="ghost tiny local-chat-head-btn" disabled=${viewState.loading}
+      onClick=${viewState.reload} title=${t('Refresh', '刷新')} aria-label=${t('Refresh', '刷新')}>
+      <${Icon} name="refresh" /><span class="local-chat-head-label">${t('Refresh', '刷新')}</span>
+    </button>
+    <button type="button" class="ghost tiny local-chat-xray-toggle" aria-expanded=${xrayOpen} aria-controls="thought-xray"
+      onClick=${() => setXrayOpen(!xrayOpen)}>
+      <${Icon} name="pulse" /><span>${t('Thought X-Ray', '思考透视')}</span>
+    </button>
+    <span class="local-chat-head-sep" aria-hidden="true"></span>
+  ` : null;
+
   return html`<${Modal} wide class=${isLocalChat ? 'local-chat-modal' : ''}
-    title=${isLocalChat ? `${viewTitle} · ${instance.instanceId}` : `${instance.name} (${instance.instanceId}) · ${viewTitle}`}
+    title=${isLocalChat ? viewTitle : `${instance.name} (${instance.instanceId}) · ${viewTitle}`}
+    ariaLabel=${isLocalChat ? `${viewTitle} · ${instance.instanceId}` : undefined}
+    headerBadge=${isLocalChat ? html`<span class="local-chat-instance-badge mono">${instance.instanceId}</span>` : null}
+    headerActions=${localChatHeaderActions}
     onClose=${preview ? () => setPreview(null) : memoryId ? () => setMemoryId('') : closeView}
-    footer=${html`
+    footer=${isLocalChat ? null : html`
       <span class="spacer"></span>
       <button type="button" class="ghost" disabled=${viewState.loading} onClick=${viewState.reload}>
         <${Icon} name="refresh" />${t('Refresh', '刷新')}
@@ -1707,22 +1774,11 @@ function AppView({ instance, onClose, live, overview, refresh, onReloaded, revis
       <button type="button" class="primary" onClick=${closeView}>${t('Close', '关闭')}</button>
     `}>
     ${isLocalChat ? html`
-      <div class="local-chat-tabs">
-        <span class="spacer"></span>
-        <button type="button" class="ghost tiny local-chat-tab-chat" aria-pressed=${!xrayOpen} onClick=${() => setXrayOpen(false)}>
-          <${Icon} name="chat" />${t('Chat', '对话')}
-        </button>
-        <button type="button" class="ghost tiny local-chat-xray-toggle" aria-expanded=${xrayOpen} aria-controls="thought-xray"
-          onClick=${() => setXrayOpen(!xrayOpen)}>
-          <${Icon} name="pulse" />${t('Thought X-Ray', '思考透视')}
-          <span aria-hidden="true">${xrayOpen ? '−' : '+'}</span>
-        </button>
-      </div>
       <div class=${`local-chat-layout${xrayOpen ? ' with-xray' : ''}`}>
-        <div class="local-chat-room">${content}</div>
+        <div class="local-chat-room">${localChatContent}</div>
         ${xrayOpen ? html`<${ThoughtXray} key=${revision} live=${live} onMemory=${setMemoryId} />` : null}
       </div>
-    ` : content}
+    ` : genericContent}
   <//>
   ${!invalidated && preview ? html`<${Modal} wide class="feed-lightbox" title=${t('Chat image', '聊天图片')} onClose=${() => setPreview(null)}>
     <img src=${preview.url} alt=${preview.label} />

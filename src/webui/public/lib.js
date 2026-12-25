@@ -252,7 +252,7 @@ export function EmptyState({ icon, title, description, action, compact = false }
 }
 const openDialogs = [];
 let previousOverflow;
-export function Modal({ title, onClose, children, footer, wide, busy = false, class: extra = '' }) {
+export function Modal({ title, ariaLabel, headerBadge, headerActions, onClose, children, footer, wide, busy = false, class: extra = '' }) {
   const dialog = useRef(null);
   const close = useRef();
   close.current = () => { if (!busy) onClose?.(); };
@@ -286,8 +286,12 @@ export function Modal({ title, onClose, children, footer, wide, busy = false, cl
     };
   }, []);
   return html`<div class=${`modal-back ${extra}`.trim()} onClick=${event => { if (event.target === event.currentTarget) close.current(); }}>
-    <div ref=${dialog} tabIndex="-1" class=${`modal ${wide ? 'wide' : ''}`} role="dialog" aria-modal="true" aria-label=${title}>
-      <header class="card-head"><h2>${title}</h2><button class="ghost icon" disabled=${busy} onClick=${() => close.current()} aria-label=${t('Close', '关闭')}>✕</button></header>
+    <div ref=${dialog} tabIndex="-1" class=${`modal ${wide ? 'wide' : ''}`} role="dialog" aria-modal="true" aria-label=${ariaLabel ?? title}>
+      <header class="card-head">
+        ${headerBadge ? html`<div class="modal-head-title"><h2>${title}</h2>${headerBadge}</div>` : html`<h2>${title}</h2>`}
+        ${headerActions ? html`<div class="modal-head-actions">${headerActions}<button type="button" class="ghost icon modal-close-btn" disabled=${busy} onClick=${() => close.current()} aria-label=${t('Close', '关闭')}>✕</button></div>`
+          : html`<button type="button" class="ghost icon" disabled=${busy} onClick=${() => close.current()} aria-label=${t('Close', '关闭')}>✕</button>`}
+      </header>
       <div class="modal-body" inert=${busy ? '' : undefined} aria-busy=${busy}>${children}</div>
       ${footer ? html`<footer class="modal-foot">${footer}</footer>` : null}
     </div></div>`;

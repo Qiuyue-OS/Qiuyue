@@ -638,3 +638,52 @@ test('chat renders trusted images and voice, shows memory evidence, and invalida
   assert.doesNotMatch(root.textContent!, /Night sky|Memory evidence|Have tea|Photo caption|New note/);
   assert.equal(root.querySelector('.local-chat-media'), null);
 });
+
+test('local chat workbench uses unified header, symmetric inline sender bar, and repositions guide once messages exist', async t => {
+  let viewItems: unknown[] = [];
+  let reloads = 0;
+  const requests: [string, any][] = [];
+  const { root, show, click, dispatch } = mountChat(t, async (url, options) => {
+    if (options.method === 'POST') {
+      requests.push([url, JSON.parse(String(options.body))]);
+      return Response.json({ messageId: 'm-sent', conversation: 'local:desk:private:main' });
+    }
+    if (url.startsWith('/api/context/')) return Response.json({ available: false });
+    reloads++;
+    return Response.json({ data: { items: viewItems, rooms: ['main', 'lounge'], roomDetails: [] } });
+  });
+  await show();
+  // Unified header with badge and action controls; redundant modal footer removed.
+  assert.equal(root.querySelector('.local-chat-modal .modal-foot'), null);
+  assert.equal(root.querySelector('.local-chat-instance-badge')?.textContent, 'local_main');
+  assert.ok(root.querySelector('.modal-head-actions .local-chat-xray-toggle'));
+  assert.ok(root.querySelector('.modal-head-actions .modal-close-btn'));
+  // Empty state renders inline guide inside empty-wrap and no separate side-by-side sender box in fields.
+  assert.ok(root.querySelector('.local-chat-empty-wrap .local-chat-guide.is-inline'));
+  assert.equal(root.querySelector('.local-chat-composer-fields input'), null);
+  const senderInput = root.querySelector<HTMLInputElement>('.local-chat-composer-bar .local-chat-sender-pill input')!;
+  assert.ok(senderInput);
+  senderInput.value = 'Qiuyue Friend';
+  await dispatch('.local-chat-composer-bar .local-chat-sender-pill input', 'input');
+  const textarea = root.querySelector<HTMLTextAreaElement>('.local-chat-composer textarea')!;
+  textarea.value = 'Hello redesigned workbench';
+  await dispatch('.local-chat-composer textarea', 'input');
+  await dispatch('.local-chat-composer', 'submit');
+  assert.deepEqual(requests, [
+    ['/api/apps/local_main/local-chat', { roomId: 'main', roomType: 'private', senderName: 'Qiuyue Friend', text: 'Hello redesigned workbench' }],
+  ]);
+  // Header Search button toggles toolbar; Refresh reloads view; X-Ray header + body render cleanly.
+  assert.equal(root.querySelector<HTMLElement>('.app-view-toolbar')?.hidden, true);
+  await click('.modal-head-actions button[aria-label="Search"]');
+  assert.equal(root.querySelector<HTMLElement>('.app-view-toolbar')?.hidden, false);
+  const beforeReload = reloads;
+  viewItems = [{ id: 'm1', roomId: 'main', direction: 'incoming', title: 'Hello redesigned workbench', subtitle: 'Qiuyue Friend' }];
+  await click('.modal-head-actions button[aria-label="Refresh"]');
+  assert.ok(reloads > beforeReload);
+  assert.equal(root.querySelector('.local-chat-empty-wrap'), null);
+  assert.ok(root.querySelector('.local-chat-rooms .local-chat-guide.is-menu'));
+  assert.equal(root.querySelectorAll('.local-chat-guide li button').length, 4);
+  await click('.local-chat-xray-toggle');
+  assert.ok(root.querySelector('.thought-xray-head'));
+  assert.ok(root.querySelector('.thought-xray-body'));
+});

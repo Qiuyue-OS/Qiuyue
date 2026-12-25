@@ -215,7 +215,8 @@ test('switching Local Chat rooms restores only the draft for that room, and clos
   assert.equal(field().value, 'Draft for main');
   await select('lounge');
   assert.equal(field().value, 'Draft for lounge');
-  await act(() => root.querySelector<HTMLButtonElement>('.modal-foot .primary')!.click());
+  assert.equal(root.querySelector('.local-chat-modal .modal-foot'), null);
+  await act(() => root.querySelector<HTMLButtonElement>('.local-chat-modal .modal-close-btn')!.click());
   assert.equal(closed, 0);
   await act(() => document.querySelector<HTMLButtonElement>('.confirm-choice .modal-foot .ghost')!.click());
   assert.equal(closed, 0);
