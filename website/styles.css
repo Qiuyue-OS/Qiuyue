@@ -289,9 +289,9 @@ summary { min-height: 32px; cursor: pointer; color: var(--ink); }
 .first-guide { display: inline-block; margin-top: 8px; color: var(--accent); text-underline-offset: 4px; }
 .note { margin-bottom: 12px; line-height: 1.85; color: var(--muted); }
 .note a { color: var(--accent); white-space: nowrap; }
-.code { position: relative; padding: 46px 18px 16px; border: 1px solid var(--line); border-radius: 10px; background: var(--wash); }
-.code pre { overflow-x: auto; font: 14px/1.9 var(--mono); color: var(--ink); white-space: pre; }
-.copy { position: absolute; top: 8px; right: 8px; display: inline-flex; align-items: center; gap: 6px; min-height: 32px; padding: 0 10px; border: 1px solid var(--line-strong); border-radius: 7px; background: var(--white); font-size: 14px; color: var(--muted); }
+.code { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 12px; padding: 14px 12px 14px 18px; border: 1px solid var(--line); border-radius: 10px; background: var(--wash); }
+.code pre { min-width: 0; overflow-x: auto; font: 14px/1.85 var(--mono); color: var(--ink); white-space: pre; }
+.copy { display: inline-flex; align-items: center; gap: 5px; min-height: 30px; margin-top: -2px; padding: 0 10px; border: 1px solid var(--line-strong); border-radius: 7px; background: var(--white); font-size: 13px; color: var(--muted); white-space: nowrap; transition: color .2s, border-color .2s; }
 .copy:hover { color: var(--ink); border-color: var(--ink); }
 .doc-links { display: flex; flex-wrap: wrap; gap: 8px 28px; margin-top: 40px; font-size: 14px; }
 .doc-links a { color: var(--accent); text-underline-offset: 5px; }
@@ -351,7 +351,7 @@ summary { min-height: 32px; cursor: pointer; color: var(--ink); }
   .hero { padding: 28px 0 72px; }
   .hero-head { position: relative; grid-template-columns: minmax(0, 1fr); gap: 0; }
   .hero-copy { padding-bottom: 22px; }
-  h1 { margin: 10px 0 4px; font-size: clamp(34px, 10.4vw, 52px); }
+  h1 { margin: 10px 0 4px; font-size: clamp(30px, 10vw, 52px); }
   html[data-lang="en"] h1 { font-size: clamp(32px, 9.2vw, 48px); }
   h1 span { display: block; }
   .tagline { font-size: 18px; }
@@ -412,6 +412,12 @@ summary { min-height: 32px; cursor: pointer; color: var(--ink); }
   .get > .card { padding: 18px 16px; }
   .foot nav { margin-left: 0; width: 100%; }
   .lightbox { width: calc(100% - 16px - var(--safe-x)); max-height: calc(100% - 16px - var(--safe-y)); border-radius: 10px; }
+}
+
+@media (max-width: 560px) {
+  .code { grid-template-columns: minmax(0, 1fr); gap: 10px; padding: 12px 14px 10px; }
+  .code pre { font-size: 13px; line-height: 1.8; }
+  .copy { justify-self: end; margin-top: 0; }
 }
 
 @media (max-width: 420px) {
