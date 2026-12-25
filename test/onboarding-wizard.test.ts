@@ -8,9 +8,12 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { parseHTML } from 'linkedom';
 import { h, render } from 'preact';
 import { builtinModels } from '@earendil-works/pi-ai/providers/all';
+import { inflateSync } from 'node:zlib';
 import { initializeInstallation } from '../src/init.js';
 import type { ModelConfig } from '../src/model-config.js';
-import { catalogVisionProviders, PREFERRED_DEFAULT_MODELS } from '../src/webui/providers.js';
+import { RED_PNG_BASE64 } from '../src/probe.js';
+import { loadStarterPersonas } from '../src/starter-personas.js';
+import { catalogVisionProviders, PREFERRED_DEFAULT_MODELS, VISION_PROBE_PNG_BASE64 } from '../src/webui/providers.js';
 import { WebUi } from '../src/webui/server.js';
 import { OnboardingWizard } from '../src/webui/public/onboarding-wizard.js';
 import { openStarterChat, shouldOpenSetup } from '../src/webui/public/setup-flow.js';
@@ -31,6 +34,8 @@ async function fill(selector: string, value: string) {
   input.dispatchEvent(new window.Event('input'));
   await delay(0);
 }
+
+let mainBooted = false;
 
 async function withWizard(existing: boolean | ModelConfig, run: (ui: {
   root: HTMLElement;
@@ -100,8 +105,22 @@ async function withWizard(existing: boolean | ModelConfig, run: (ui: {
         refresh: flow.refresh ?? (async () => {}), onComplete: flow.onComplete ?? (() => {}), onSkip() {},
       }), root);
       await until(() => calls.includes('GET /api/secrets 200') && !root.querySelector('button.preset-tile:disabled'));
-    } else {
+    } else if (!mainBooted) {
+      mainBooted = true;
       await import('../src/webui/public/main.js');
+      await until(() => !!root.querySelector('#wizard-name'));
+    } else {
+      const overview = await (await request(base + '/api/overview', {
+        headers: { Authorization: 'Bearer wizard-test' },
+      })).json();
+      render(h(OnboardingWizard, {
+        overview,
+        refresh: flow.refresh ?? (async () => (await request(base + '/api/overview', {
+          headers: { Authorization: 'Bearer wizard-test' },
+        })).json()),
+        onComplete: flow.onComplete ?? (() => {}),
+        onSkip() {},
+      }), root);
       await until(() => !!root.querySelector('#wizard-name'));
     }
     await run({ root, click, calls, configPath: config, personaPath: join(dir, 'persona.md') });
@@ -139,11 +158,15 @@ test('overview refresh keeps the selected wizard language through first initiali
     assert.equal(readFileSync(personaPath, 'utf8'), '我的人设\n');
     await click('Ollama');
     assert.equal(root.querySelector<HTMLInputElement>('#wizard-api-key')!.value, 'ollama');
-    // Chinese locale puts domestic vision providers first in the featured preset grid.
+    // Chinese locale puts standard domestic open platforms first and labels plan-only endpoints honestly.
     const zhTiles = [...root.querySelectorAll('.preset-tile strong')].map(el => el.textContent);
-    assert.equal(zhTiles[0], '智谱 Z.AI');
-    assert.ok(zhTiles.slice(0, 5).includes('通义千问'));
-    assert.ok(zhTiles.slice(0, 5).includes('DeepSeek'));
+    assert.equal(zhTiles[0], 'DeepSeek');
+    assert.deepEqual(zhTiles.slice(0, 5), ['DeepSeek', 'Kimi', '阿里云百炼', '智谱开放平台', '硅基流动']);
+    assert.ok(!zhTiles.includes('智谱 Z.AI'));
+    assert.ok(!zhTiles.includes('通义千问'));
+    const moreTexts = [...root.querySelectorAll('#wizard-more-provider option')].map(opt => opt.textContent ?? '');
+    assert.ok(moreTexts.some(text => text.includes('智谱 Coding 套餐')));
+    assert.ok(moreTexts.some(text => text.includes('通义 Token Plan（团队）')));
   }));
 
 test('a persona conflict stays a conflict on retry until the operator explicitly reloads', () =>
@@ -403,8 +426,9 @@ test('wizard loads dynamic pi-ai vision providers, supports extra catalog provid
 });
 test('an unused starter model does not override the language preset when setup resumes', async () => {
   await withWizard(true, async ({ root }) => {
-    assert.equal(root.querySelector('.preset-tile.is-selected strong')?.textContent, '智谱 Z.AI');
-    assert.equal(root.querySelector('#wizard-key-hint code')?.textContent, 'ZAI_CODING_CN_API_KEY');
+    assert.equal(root.querySelector('.preset-tile.is-selected strong')?.textContent, 'DeepSeek');
+    assert.equal(root.querySelector('#wizard-key-hint code')?.textContent, 'DEEPSEEK_API_KEY');
+    assert.equal(root.querySelector('#wizard-endpoint-hint code')?.textContent, 'https://api.deepseek.com');
   }, { lang: 'zh' });
   await withWizard(true, async ({ root }) => {
     assert.equal(root.querySelector('.preset-tile.is-selected strong')?.textContent, 'OpenAI');
@@ -412,6 +436,7 @@ test('an unused starter model does not override the language preset when setup r
   }, { lang: 'zh', starterKey: true });
   await withWizard(true, async ({ root }) => {
     assert.equal(root.querySelector('#wizard-key-hint code')?.textContent, 'OPENAI_API_KEY');
+    assert.equal(root.querySelector('#wizard-endpoint-hint code')?.textContent, 'https://api.openai.com/v1');
   });
   await withWizard({
     provider: 'openai', apiKeyEnv: 'MODEL_API_KEY', id: 'REPLACE_WITH_A_VISION_MODEL_FROM_MODELS_COMMAND',
@@ -488,13 +513,21 @@ test('an acknowledged start needs a fresh ready status and the configured local 
     assert.equal(starts, 1, 'reconcile the daemon before retrying');
   }, { refresh: live, onComplete: () => { completions++; } });
 });
-test('desktop resumes incomplete setup but allows direct repair links and existing ready profiles', () => {
-  const profile = { desktop: { desktop: true }, onboarding: { configExists: true, configValid: true, personaExists: true } };
-  assert.equal(shouldOpenSetup(profile, ''), true);
-  assert.equal(shouldOpenSetup(profile, '#/config/raw'), false);
-  assert.equal(shouldOpenSetup({ ...profile, onboarding: { configExists: true, configValid: false } }, ''), false);
-  assert.equal(shouldOpenSetup({ ...profile, onboarding: { ...profile.onboarding, modelReady: true } }, ''), false);
-  assert.equal(shouldOpenSetup({ ...profile, desktop: { desktop: false } }, ''), false);
+test('setup wizard opens for incomplete desktop and standalone/Docker profiles while respecting direct links and ready profiles', () => {
+  const desktopProfile = { desktop: { desktop: true }, onboarding: { configExists: true, configValid: true, personaExists: true, modelReady: false } };
+  assert.equal(shouldOpenSetup(desktopProfile, ''), true);
+  assert.equal(shouldOpenSetup(desktopProfile, '#/config/raw'), false);
+  assert.equal(shouldOpenSetup({ ...desktopProfile, onboarding: { configExists: true, configValid: false } }, ''), false);
+  assert.equal(shouldOpenSetup({ ...desktopProfile, onboarding: { ...desktopProfile.onboarding, modelReady: true } }, ''), false);
+
+  // Docker / standalone WebUI should also enter the 3-step wizard when uninitialized or before the model is ready.
+  const standaloneIncomplete = { desktop: { desktop: false }, onboarding: { configExists: true, configValid: true, personaExists: true, modelReady: false } };
+  assert.equal(shouldOpenSetup(standaloneIncomplete, ''), true);
+  assert.equal(shouldOpenSetup({ desktop: { desktop: false }, onboarding: { configExists: false } }, ''), true);
+  assert.equal(shouldOpenSetup({ onboarding: { configExists: false } }, ''), true);
+  assert.equal(shouldOpenSetup(standaloneIncomplete, '#/overview'), false);
+  assert.equal(shouldOpenSetup({ desktop: { desktop: false }, onboarding: { configExists: true, configValid: true, personaExists: true, modelReady: true } }, ''), false);
+  assert.equal(shouldOpenSetup({ onboarding: { ready: true } }, ''), false);
 });
 
 test('the existing custom API, header and model limits survive a key-only wizard change', () => {
@@ -560,6 +593,236 @@ test('all preferred and bootstrap onboarding default models exist as vision mode
       resolved.defaultModel,
       `bootstrap defaultModel for ${bootstrap.id} must match catalogVisionProviders()`,
     );
+    assert.equal(
+      bootstrap.apiKeyEnv,
+      resolved.apiKeyEnv,
+      `bootstrap apiKeyEnv for ${bootstrap.id} must match catalogVisionProviders()`,
+    );
+    assert.equal(
+      bootstrap.baseUrl,
+      resolved.baseUrl,
+      `bootstrap baseUrl for ${bootstrap.id} must match catalogVisionProviders()`,
+    );
+  }
+});
+
+test('vision probe PNGs in providers.ts and probe.ts are valid >=32x32 PNG files', () => {
+  const pngSig = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  const crc32 = (buf: Buffer) => {
+    let c = 0xffffffff;
+    for (const byte of buf) {
+      c ^= byte;
+      for (let bit = 0; bit < 8; bit++) c = (c >>> 1) ^ (0xedb88320 & -(c & 1));
+    }
+    return (c ^ 0xffffffff) >>> 0;
+  };
+  for (const [label, b64] of [
+    ['VISION_PROBE_PNG_BASE64', VISION_PROBE_PNG_BASE64],
+    ['RED_PNG_BASE64', RED_PNG_BASE64],
+  ] as const) {
+    const buf = Buffer.from(b64, 'base64');
+    assert.ok(buf.length <= 256, `${label} should stay compact (${buf.length} bytes)`);
+    assert.ok(buf.subarray(0, 8).equals(pngSig), `${label} must start with valid PNG signature`);
+    let offset = 8;
+    let width = 0;
+    let height = 0;
+    let bitDepth = 0;
+    let colorType = -1;
+    let sawIend = false;
+    const idatChunks: Buffer[] = [];
+    while (offset < buf.length) {
+      const length = buf.readUInt32BE(offset);
+      const type = buf.subarray(offset + 4, offset + 8).toString('ascii');
+      const data = buf.subarray(offset + 8, offset + 8 + length);
+      const storedCrc = buf.readUInt32BE(offset + 8 + length);
+      assert.equal(storedCrc, crc32(buf.subarray(offset + 4, offset + 8 + length)), `${label} chunk ${type} CRC must be valid`);
+      if (type === 'IHDR') {
+        assert.equal(length, 13, `${label} IHDR must be 13 bytes`);
+        width = data.readUInt32BE(0);
+        height = data.readUInt32BE(4);
+        bitDepth = data[8]!;
+        colorType = data[9]!;
+      } else if (type === 'IDAT') {
+        idatChunks.push(data);
+      } else if (type === 'IEND') {
+        sawIend = true;
+      }
+      offset += 12 + length;
+    }
+    assert.equal(offset, buf.length, `${label} must have no trailing garbage`);
+    assert.ok(width >= 32 && height >= 32, `${label} must be >= 32x32, got ${width}x${height}`);
+    assert.equal(bitDepth, 8, `${label} should use 8-bit depth`);
+    assert.equal(colorType, 2, `${label} should use truecolor RGB`);
+    assert.ok(sawIend, `${label} must terminate with IEND`);
+    const raw = inflateSync(Buffer.concat(idatChunks));
+    assert.equal(raw.length, height * (1 + width * 3), `${label} IDAT must inflate to exact RGB scanlines`);
+  }
+});
+
+test('Chinese open-platform tiles expose editable Base URL, display active endpoints, and preserve R02 key isolation', async () => {
+  await withWizard(true, async ({ root, click, configPath }) => {
+    await until(() => !!root.querySelector('#wizard-more-provider'));
+    // Selecting standard Chinese open-platform first-class tiles populates Base URL, provider, key env, and host hint.
+    for (const [label, expectedUrl, expectedHost, expectedProvider, expectedEnv] of [
+      ['阿里云百炼', 'https://dashscope.aliyuncs.com/compatible-mode/v1', 'dashscope.aliyuncs.com', 'dashscope', 'DASHSCOPE_API_KEY'],
+      ['智谱开放平台', 'https://open.bigmodel.cn/api/paas/v4', 'open.bigmodel.cn', 'zhipu', 'ZHIPU_API_KEY'],
+      ['硅基流动', 'https://api.siliconflow.cn/v1', 'api.siliconflow.cn', 'siliconflow', 'SILICONFLOW_API_KEY'],
+    ] as const) {
+      await click(label);
+      assert.equal(root.querySelector<HTMLInputElement>('#wizard-base-url')!.value, expectedUrl);
+      assert.equal(root.querySelector<HTMLInputElement>('#wizard-provider-name')!.value, expectedProvider);
+      assert.equal(root.querySelector('#wizard-key-hint code')?.textContent, expectedEnv);
+      assert.equal(root.querySelector('#wizard-endpoint-hint code')?.textContent, expectedHost);
+      await fill('#wizard-api-key', 'ephemeral-open-key');
+    }
+
+    // Editing Base URL on an open-platform tile clears unsaved key (R02) and updates host hint.
+    await fill('#wizard-base-url', 'https://proxy.example.org/v1');
+    assert.equal(root.querySelector<HTMLInputElement>('#wizard-api-key')!.value, '');
+    assert.equal(root.querySelector('#wizard-endpoint-hint code')?.textContent, 'proxy.example.org');
+
+    // Selecting plan-specific providers from "More providers" displays their exact plan endpoint URL.
+    const more = root.querySelector<HTMLSelectElement>('#wizard-more-provider')!;
+    const zaiOpt = [...more.querySelectorAll('option')].find(opt => opt.value === 'zai-coding-cn')!;
+    assert.match(zaiOpt.textContent ?? '', /智谱 Coding 套餐/);
+    zaiOpt.selected = true;
+    more.dispatchEvent(new window.Event('change'));
+    await until(() => root.querySelector('#wizard-endpoint-hint code')?.textContent === 'https://open.bigmodel.cn/api/coding/paas/v4');
+    assert.equal(root.querySelector('#wizard-key-hint code')?.textContent, 'ZAI_CODING_CN_API_KEY');
+
+    const qwenOpt = [...more.querySelectorAll('option')].find(opt => opt.value === 'qwen-token-plan-cn')!;
+    assert.match(qwenOpt.textContent ?? '', /通义 Token Plan（团队）/);
+    qwenOpt.selected = true;
+    more.dispatchEvent(new window.Event('change'));
+    await until(() => root.querySelector('#wizard-endpoint-hint code')?.textContent === 'https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1');
+    assert.equal(root.querySelector('#wizard-key-hint code')?.textContent, 'QWEN_TOKEN_PLAN_TEAM_CN_API_KEY');
+
+    // Saving an Alibaba DashScope model persists clean provider/baseUrl/apiKeyEnv.
+    await click('阿里云百炼');
+    await fill('#wizard-model-id', 'qwen-vl-max');
+    await fill('#wizard-api-key', 'sk-dashscope-test');
+    await click('保存并继续');
+    await until(() => !!root.querySelector('.wizard-summary'));
+    const saved = JSON.parse(readFileSync(configPath, 'utf8'));
+    assert.equal(saved.model.provider, 'dashscope');
+    assert.equal(saved.model.baseUrl, 'https://dashscope.aliyuncs.com/compatible-mode/v1');
+    assert.equal(saved.model.apiKeyEnv, 'DASHSCOPE_API_KEY');
+    assert.equal(saved.model.id, 'qwen-vl-max');
+  }, { lang: 'zh' });
+
+  // Reopening setup in zh hydrates a saved Alibaba DashScope model back onto the top-level 阿里云百炼 tile.
+  await withWizard({
+    provider: 'dashscope',
+    api: 'openai-completions',
+    baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+    id: 'qwen-vl-max',
+    input: ['text', 'image'],
+    apiKeyEnv: 'DASHSCOPE_API_KEY',
+    contextWindow: 128000,
+    maxTokens: 8192,
+  }, async ({ root }) => {
+    assert.equal(root.querySelector('.preset-tile.is-selected strong')?.textContent, '阿里云百炼');
+    assert.equal(root.querySelector('#wizard-key-hint code')?.textContent, 'DASHSCOPE_API_KEY');
+    assert.equal(root.querySelector('#wizard-endpoint-hint code')?.textContent, 'dashscope.aliyuncs.com');
+  }, { lang: 'zh' });
+});
+
+test('step 1 embeds all 5 starter personas, links name and persona on selection, and stays editable', () =>
+  withWizard(false, async ({ root, click, configPath, personaPath }) => {
+    const { starters } = loadStarterPersonas();
+    const zhStarters = starters.filter(item => item.language === 'zh');
+    const enStarters = starters.filter(item => item.language === 'en');
+    assert.equal(zhStarters.length, 5);
+    assert.equal(enStarters.length, 5);
+
+    await until(() => root.querySelectorAll('.wizard-starter-tile').length === 5);
+    await click('简体中文');
+    await until(() => root.querySelectorAll('.wizard-starter-tile').length === 5 && root.textContent!.includes('林澄'));
+
+    // Selecting a starter fills its recommended name and persona; switching language translates untouched starter draft.
+    await click('林澄');
+    assert.equal(root.querySelector<HTMLInputElement>('#wizard-name')!.value, '林澄');
+    await click('English');
+    await until(() => root.querySelector<HTMLInputElement>('#wizard-name')!.value === 'Lin Cheng');
+    await click('简体中文');
+    await until(() => root.querySelector<HTMLInputElement>('#wizard-name')!.value === '林澄');
+
+    // User can still rename freely without losing the chosen starter persona.
+    await fill('#wizard-name', '阿澄');
+    await click('下一步');
+    await until(() => !!root.querySelector('.preset-tile'));
+
+    const savedConfig = JSON.parse(readFileSync(configPath, 'utf8'));
+    assert.equal(savedConfig.identity.name, '阿澄');
+    const expectedLinCheng = zhStarters.find(item => item.id === 'lin-cheng')!;
+    assert.equal(readFileSync(personaPath, 'utf8').trim(), expectedLinCheng.persona.trim());
+  }));
+
+test('standalone/Docker wizard hides desktop proxy controls and handles external service step 3 cleanly', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'wizard-standalone-'));
+  const config = join(dir, 'config.json');
+  await initializeInstallation({ configPath: config, lang: 'en', installLocalChat: false });
+  const app = new WebUi(config, 'wizard-standalone', WebUi.paths(config), { desktop: false });
+  const server = await app.listen('127.0.0.1', 0);
+  const base = 'http://127.0.0.1:' + (server.address() as AddressInfo).port;
+  const { document, window } = parseHTML('<html><body><div id="app"></div></body></html>');
+  const root = document.getElementById('app')!;
+  const request = globalThis.fetch;
+  const session = new Map<string, string>();
+  const globals = {
+    sessionStorage: {
+      getItem(key: string) { return session.get(key) ?? null; },
+      setItem(key: string, value: string) { session.set(key, value); },
+      removeItem(key: string) { session.delete(key); },
+    },
+    window, document, location: { hash: '' }, matchMedia: () => ({ matches: false }),
+    addEventListener() {}, removeEventListener() {}, EventSource: class { close() {} },
+    fetch: async (path: string, options: RequestInit) => {
+      assert.ok(path.startsWith('/api/'));
+      return request(base + path, {
+        ...options, headers: { ...options.headers, Authorization: 'Bearer wizard-standalone' },
+      });
+    },
+  };
+  const original = Object.getOwnPropertyDescriptors(globalThis);
+  Object.assign(globalThis, globals);
+  let completed: unknown = null;
+  try {
+    setLang('en');
+    const overview = await (await request(base + '/api/overview', { headers: { Authorization: 'Bearer wizard-standalone' } })).json();
+    assert.equal(overview.desktop.desktop, false);
+    assert.equal(overview.service, null);
+    assert.equal(shouldOpenSetup(overview, ''), true);
+    render(h(OnboardingWizard, {
+      overview,
+      refresh: async () => (await request(base + '/api/overview', { headers: { Authorization: 'Bearer wizard-standalone' } })).json(),
+      onComplete: (opts: unknown) => { completed = opts; },
+      onSkip() {},
+    }), root);
+    await until(() => !!root.querySelector('#wizard-api-key') && !root.querySelector('button.preset-tile:disabled'));
+    // Desktop-only proxy section is not shown in standalone/Docker mode.
+    assert.equal(root.querySelector('#wizard-proxy'), null);
+
+    await fill('#wizard-api-key', 'sk-standalone-test');
+    const saveBtn = [...root.querySelectorAll('button')].find(btn => btn.textContent?.includes('Save & continue'))!;
+    saveBtn.click();
+    await until(() => !!root.querySelector('.wizard-summary'));
+    assert.match(root.textContent!, /Managed externally/);
+    assert.match(root.textContent!, /docker compose up -d/);
+    const finishBtn = [...root.querySelectorAll('button')].find(btn => btn.textContent?.includes('open panel'))!;
+    finishBtn.click();
+    await until(() => completed !== null);
+    assert.deepEqual(completed, { openLocalChat: false });
+  } finally {
+    render(null, root);
+    await app.closeAsync();
+    server.closeAllConnections();
+    await new Promise<void>(done => server.close(() => done()));
+    for (const key of Object.keys(globals)) {
+      if (original[key]) Object.defineProperty(globalThis, key, original[key]!);
+      else Reflect.deleteProperty(globalThis, key);
+    }
+    rmSync(dir, { recursive: true, force: true });
   }
 });
 

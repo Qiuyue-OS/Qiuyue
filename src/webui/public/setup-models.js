@@ -4,9 +4,11 @@
  * come dynamically from `GET /api/catalog`.
  */
 const PROVIDER_COPY = {
-  'zai-coding-cn': { labelEn: 'Z.AI (GLM)', labelZh: '智谱 Z.AI' },
+  'zai-coding-cn': { labelEn: 'Z.AI Coding Plan', labelZh: '智谱 Coding 套餐' },
   'moonshotai-cn': { labelEn: 'Moonshot Kimi', labelZh: 'Kimi' },
-  'qwen-token-plan-cn': { labelEn: 'Qwen (CN)', labelZh: '通义千问' },
+  'qwen-token-plan-cn': { labelEn: 'Qwen Token Plan Team', labelZh: '通义 Token Plan（团队）' },
+  'qwen-token-plan-individual-cn': { labelEn: 'Qwen Token Plan Individual', labelZh: '通义 Token Plan（个人）' },
+  'kimi-coding': { labelEn: 'Kimi For Coding', labelZh: 'Kimi Coding 套餐' },
   'minimax-cn': { labelEn: 'MiniMax', labelZh: 'MiniMax' },
   deepseek: { labelEn: 'DeepSeek', labelZh: 'DeepSeek' },
   google: { labelEn: 'Google Gemini', labelZh: 'Gemini' },
@@ -19,16 +21,16 @@ const PROVIDER_COPY = {
   groq: { labelEn: 'Groq', labelZh: 'Groq' },
 };
 
-/** Locale-aware featured provider order (built-in catalog IDs). */
+/** Locale-aware featured provider order (built-in catalog + open-platform preset IDs). */
 export const FEATURED_ORDER_ZH = [
-  'zai-coding-cn',
-  'moonshotai-cn',
-  'qwen-token-plan-cn',
-  'minimax-cn',
   'deepseek',
-  'google',
+  'moonshotai-cn',
+  'dashscope',
+  'zhipu',
+  'siliconflow',
+  'minimax-cn',
   'openai',
-  'openrouter',
+  'google',
 ];
 
 export const FEATURED_ORDER_EN = [
@@ -42,17 +44,17 @@ export const FEATURED_ORDER_EN = [
 
 /** Synchronous bootstrap fallback used only before `GET /api/catalog` resolves. */
 export const BOOTSTRAP_BUILTIN_PROVIDERS = [
-  { id: 'zai-coding-cn', name: 'Z.AI', apiKeyEnv: 'ZAI_API_KEY', visionCount: 2, defaultModel: 'glm-5.4', directCn: true, featuredRank: 7 },
-  { id: 'moonshotai-cn', name: 'Moonshot AI', apiKeyEnv: 'MOONSHOT_API_KEY', visionCount: 6, defaultModel: 'kimi-k3.1-pro', directCn: true, featuredRank: 5 },
-  { id: 'qwen-token-plan-cn', name: 'Qwen', apiKeyEnv: 'DASHSCOPE_API_KEY', visionCount: 13, defaultModel: 'qwen4-max', directCn: true, featuredRank: 6 },
-  { id: 'minimax-cn', name: 'MiniMax', apiKeyEnv: 'MINIMAX_API_KEY', visionCount: 5, defaultModel: 'MiniMax-M4', directCn: true, featuredRank: 8 },
-  { id: 'deepseek', name: 'DeepSeek', apiKeyEnv: 'DEEPSEEK_API_KEY', visionCount: 1, defaultModel: 'deepseek-flash', directCn: true, featuredRank: 4 },
-  { id: 'openai', name: 'OpenAI', apiKeyEnv: 'OPENAI_API_KEY', visionCount: 39, defaultModel: 'gpt-6.1-terra', directCn: false, featuredRank: 1 },
-  { id: 'anthropic', name: 'Anthropic', apiKeyEnv: 'ANTHROPIC_API_KEY', visionCount: 18, defaultModel: 'claude-sonnet-5-6', directCn: false, featuredRank: 2 },
-  { id: 'google', name: 'Google', apiKeyEnv: 'GEMINI_API_KEY', visionCount: 25, defaultModel: 'gemini-helium', directCn: false, featuredRank: 0 },
-  { id: 'openrouter', name: 'OpenRouter', apiKeyEnv: 'OPENROUTER_API_KEY', visionCount: 331, defaultModel: 'deepseek/deepseek-v4.1-flash', directCn: false, featuredRank: 3 },
-  { id: 'xai', name: 'xAI', apiKeyEnv: 'XAI_API_KEY', visionCount: 4, defaultModel: 'grok-4.7', directCn: false, featuredRank: 10 },
-  { id: 'mistral', name: 'Mistral', apiKeyEnv: 'MISTRAL_API_KEY', visionCount: 19, defaultModel: 'mistral-5-flash', directCn: false, featuredRank: null },
+  { id: 'zai-coding-cn', name: 'Z.AI Coding CN', baseUrl: 'https://open.bigmodel.cn/api/coding/paas/v4', apiKeyEnv: 'ZAI_CODING_CN_API_KEY', visionCount: 2, defaultModel: 'glm-5.4', directCn: true, featuredRank: 7 },
+  { id: 'moonshotai-cn', name: 'Moonshot AI CN', baseUrl: 'https://api.moonshot.cn/v1', apiKeyEnv: 'MOONSHOT_API_KEY', visionCount: 6, defaultModel: 'kimi-k3.1-pro', directCn: true, featuredRank: 5 },
+  { id: 'qwen-token-plan-cn', name: 'Qwen Token Plan Team CN', baseUrl: 'https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1', apiKeyEnv: 'QWEN_TOKEN_PLAN_TEAM_CN_API_KEY', visionCount: 13, defaultModel: 'qwen4-max', directCn: true, featuredRank: 6 },
+  { id: 'minimax-cn', name: 'MiniMax CN', baseUrl: 'https://api.minimaxi.com/anthropic', apiKeyEnv: 'MINIMAX_CN_API_KEY', visionCount: 5, defaultModel: 'MiniMax-M4', directCn: true, featuredRank: 8 },
+  { id: 'deepseek', name: 'DeepSeek', baseUrl: 'https://api.deepseek.com', apiKeyEnv: 'DEEPSEEK_API_KEY', visionCount: 1, defaultModel: 'deepseek-flash', directCn: true, featuredRank: 4 },
+  { id: 'openai', name: 'OpenAI', baseUrl: 'https://api.openai.com/v1', apiKeyEnv: 'OPENAI_API_KEY', visionCount: 39, defaultModel: 'gpt-6.1-terra', directCn: false, featuredRank: 1 },
+  { id: 'anthropic', name: 'Anthropic', baseUrl: 'https://api.anthropic.com', apiKeyEnv: 'ANTHROPIC_API_KEY', visionCount: 18, defaultModel: 'claude-sonnet-5-6', directCn: false, featuredRank: 2 },
+  { id: 'google', name: 'Google', baseUrl: 'https://generativelanguage.googleapis.com/v1beta', apiKeyEnv: 'GEMINI_API_KEY', visionCount: 25, defaultModel: 'gemini-helium', directCn: false, featuredRank: 0 },
+  { id: 'openrouter', name: 'OpenRouter', baseUrl: 'https://openrouter.ai/api/v1', apiKeyEnv: 'OPENROUTER_API_KEY', visionCount: 331, defaultModel: 'deepseek/deepseek-v4.1-flash', directCn: false, featuredRank: 3 },
+  { id: 'xai', name: 'xAI', baseUrl: 'https://api.x.ai/v1', apiKeyEnv: 'XAI_API_KEY', visionCount: 4, defaultModel: 'grok-4.7', directCn: false, featuredRank: 10 },
+  { id: 'mistral', name: 'Mistral', baseUrl: 'https://api.mistral.ai', apiKeyEnv: 'MISTRAL_API_KEY', visionCount: 19, defaultModel: 'mistral-5-flash', directCn: false, featuredRank: null },
 ];
 
 export const CREDENTIAL_ENV_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
@@ -89,7 +91,7 @@ export const SPECIAL_CUSTOM_PRESETS = [
   },
 ];
 
-/** One-click endpoint templates inside the Custom OpenAI-Compatible preset. */
+/** One-click endpoint templates inside the Custom OpenAI-Compatible preset (also promoted to top-level Chinese cards). */
 export const CUSTOM_ENDPOINT_TEMPLATES = [
   {
     id: 'dashscope',
@@ -116,6 +118,22 @@ export const CUSTOM_ENDPOINT_TEMPLATES = [
     baseUrl: 'https://api.siliconflow.cn/v1',
   },
 ];
+
+/** Standard OpenAI-compatible open-platform presets promoted alongside built-in catalog cards. */
+export const OPEN_PLATFORM_PRESETS = CUSTOM_ENDPOINT_TEMPLATES.map(tpl => ({
+  id: tpl.id,
+  labelEn: tpl.labelEn,
+  labelZh: tpl.labelZh,
+  tagEn: 'CN',
+  tagZh: '直连',
+  provider: tpl.provider,
+  api: 'openai-completions',
+  baseUrl: tpl.baseUrl,
+  defaultModel: '',
+  apiKeyEnv: tpl.apiKeyEnv,
+  directCn: true,
+  custom: true,
+}));
 
 function formatEnvFromStem(raw) {
   const stem = String(raw ?? '')
@@ -180,6 +198,7 @@ export function toBuiltinPreset(entry) {
     tagEn: entry.directCn ? 'CN' : undefined,
     tagZh: entry.directCn ? '直连' : undefined,
     provider: entry.id,
+    baseUrl: entry.baseUrl || '',
     defaultModel: entry.defaultModel,
     apiKeyEnv: entry.apiKeyEnv,
     visionCount: entry.visionCount,

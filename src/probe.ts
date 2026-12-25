@@ -23,8 +23,8 @@ import {
   type ModelConfig,
 } from './model.js';
 
-/** Valid 2x2 solid red PNG (96 bytes) for verifying base64 vision input. */
-const RED_PNG_BASE64 = 'iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAEklEQVQImWO4Iyd3R06OAUIBACGmBGH6Pla+AAAAAElFTkSuQmCC';
+/** Valid 32x32 solid red RGB PNG (96 bytes) for verifying base64 vision input. */
+export const RED_PNG_BASE64 = 'iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAIAAAD8GO2jAAAAJ0lEQVR42u3NsQkAAAjAsP7/tF7hIASyp6lTCQQCgUAgEAgEgi/BAjLD/C5w/SM9AAAAAElFTkSuQmCC';
 
 export interface ProbeCheckResult {
   status: 'pass' | 'fail' | 'skip';

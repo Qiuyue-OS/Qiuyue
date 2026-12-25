@@ -18,11 +18,12 @@ function savedStep() {
 
 export function shouldOpenSetup(overview, hash) {
   const setup = overview?.onboarding;
-  if (!overview?.desktop?.desktop || !setup) return false;
+  if (!setup) return false;
   const step = savedStep();
   // Respect a link from the panel, particularly the repair editor.
   if (hash && !step) return false;
-  if (!setup.configExists) return true;
+  if (setup.ready && (setup.hasEnabledLocalChat || !overview?.desktop?.desktop)) return false;
+  if (setup.configExists === false) return true;
   if (setup.configValid === false || setup.personaExists === false) return false;
   if (setup.ready && setup.hasEnabledLocalChat) return false;
   return Boolean(step || !setup.modelReady);

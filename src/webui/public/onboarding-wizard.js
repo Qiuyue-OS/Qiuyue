@@ -5,7 +5,7 @@ import { useUnsavedChanges } from './navigation.js';
 import { MoonScene } from './moon-scene.js';
 import { initialStepFor, openStarterChat, writeSavedWizardStep } from './setup-flow.js';
 import {
-  BOOTSTRAP_BUILTIN_PROVIDERS, CREDENTIAL_ENV_RE, SPECIAL_CUSTOM_PRESETS, CUSTOM_ENDPOINT_TEMPLATES,
+  BOOTSTRAP_BUILTIN_PROVIDERS, CREDENTIAL_ENV_RE, OPEN_PLATFORM_PRESETS, SPECIAL_CUSTOM_PRESETS, CUSTOM_ENDPOINT_TEMPLATES,
   FEATURED_ORDER_ZH, FEATURED_ORDER_EN, deriveCustomApiKeyEnv, normalizeBaseUrl, toBuiltinPreset, validEndpoint,
 } from './setup-models.js';
 
@@ -16,7 +16,7 @@ function detectInitialLang(overview) {
 }
 
 function defaultPresetForLang(lang) {
-  return lang === 'zh' ? 'zai-coding-cn' : 'openai';
+  return lang === 'zh' ? 'deepseek' : 'openai';
 }
 
 export function clearWizardProgress() {
@@ -36,6 +36,11 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
   });
   const [customPersona, setCustomPersona] = useState('');
   const [showPersonaEdit, setShowPersonaEdit] = useState(false);
+  const [starters, setStarters] = useState([]);
+  const [selectedStarterId, setSelectedStarterId] = useState(() => (
+    overview?.onboarding?.configExists ? '' : 'default'
+  ));
+  const [starterPersonaApplied, setStarterPersonaApplied] = useState(false);
 
   // Snapshots loaded before editing so PUT preserves 409 conflict checks and unrelated keys.
   const [configSnap, setConfigSnap] = useState(null);
@@ -119,13 +124,13 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
   }, [busy, step, testResult, error]);
 
   const allPresets = useMemo(
-    () => [...builtinCatalogProviders, ...SPECIAL_CUSTOM_PRESETS],
+    () => [...builtinCatalogProviders, ...OPEN_PLATFORM_PRESETS, ...SPECIAL_CUSTOM_PRESETS],
     [builtinCatalogProviders],
   );
 
-  const { featuredBuiltinPresets, extraBuiltinPresets } = useMemo(() => {
+  const { featuredPresets, extraBuiltinPresets } = useMemo(() => {
     const order = lang === 'zh' ? FEATURED_ORDER_ZH : FEATURED_ORDER_EN;
-    const byId = new Map(builtinCatalogProviders.map(item => [item.id, item]));
+    const byId = new Map([...builtinCatalogProviders, ...OPEN_PLATFORM_PRESETS].map(item => [item.id, item]));
     const featured = [];
     const seen = new Set();
     for (const id of order) {
@@ -136,12 +141,23 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
       }
     }
     const extra = builtinCatalogProviders.filter(item => !seen.has(item.id));
-    return { featuredBuiltinPresets: featured, extraBuiltinPresets: extra };
+    return { featuredPresets: featured, extraBuiltinPresets: extra };
   }, [builtinCatalogProviders, lang]);
 
   const featuredGridPresets = useMemo(
-    () => [...featuredBuiltinPresets, ...SPECIAL_CUSTOM_PRESETS],
-    [featuredBuiltinPresets],
+    () => [...featuredPresets, ...SPECIAL_CUSTOM_PRESETS],
+    [featuredPresets],
+  );
+
+  const langStarters = useMemo(() => (
+    starters
+      .filter(item => item.language === lang)
+      .sort((a, b) => Number(b.id === 'default') - Number(a.id === 'default'))
+  ), [starters, lang]);
+
+  const selectedStarter = useMemo(
+    () => langStarters.find(item => item.id === selectedStarterId) ?? null,
+    [langStarters, selectedStarterId],
   );
 
   const preset = useMemo(
@@ -166,13 +182,14 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
     ? configSnap.raw.model
     : null;
 
+  const usesDerivedKeyEnv = preset.custom && preset.id !== 'ollama';
   const effectiveProvider = preset.custom ? (customProviderName.trim() || preset.provider) : preset.provider;
   const effectiveBaseUrl = preset.custom ? normalizeBaseUrl(customBaseUrl) : normalizeBaseUrl(builtinBaseUrl);
   const effectiveApi = preset.custom ? customApi : '';
-  const derivedCustomApiKeyEnv = preset.id === 'custom'
+  const derivedCustomApiKeyEnv = usesDerivedKeyEnv
     ? deriveCustomApiKeyEnv(customProviderName, customBaseUrl)
     : preset.apiKeyEnv;
-  const effectiveApiKeyEnv = preset.id === 'custom'
+  const effectiveApiKeyEnv = usesDerivedKeyEnv
     ? (customKeyEnvOverride.trim() || derivedCustomApiKeyEnv)
     : activeApiKeyEnv;
   const hasSavedEnvKey = Boolean(savedKeyMap.get(effectiveApiKeyEnv));
@@ -190,9 +207,37 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
   const step2WaitingForSnapshots = !modelSnapshotsLoaded && (overview?.onboarding?.configExists || createdFiles.current);
   const step2Locked = Boolean(busy || step2WaitingForSnapshots);
   const locked = Boolean(busy || fetchingRemoteModels);
-  const unsaved = Boolean(dirtyProxy || (apiKey.trim() && !(preset.id === 'ollama' && apiKey === 'ollama')) ||
-    (step === 1 && showPersonaEdit && customPersona !== (personaSnap?.text ?? '')));
+  const hasExistingInstallation = Boolean(configSnap || overview?.onboarding?.configExists || createdFiles.current);
+  const personaDraftUnsaved = Boolean(
+    step === 1 && (
+      (showPersonaEdit && (
+        hasExistingInstallation
+          ? customPersona !== (personaSnap?.text ?? '')
+          : Boolean(customPersona.trim() && !(selectedStarterId === 'default' && selectedStarter && customPersona.trim() === selectedStarter.persona.trim()))
+      ))
+      || (starterPersonaApplied && hasExistingInstallation)
+    ),
+  );
+  const unsaved = Boolean(dirtyProxy || (apiKey.trim() && !(preset.id === 'ollama' && apiKey === 'ollama')) || personaDraftUnsaved);
   useUnsavedChanges(unsaved);
+
+  const displayedEndpoint = useMemo(() => {
+    if (!preset.custom) {
+      const url = builtinBaseUrl.trim() || preset.baseUrl || '';
+      if (!url) return null;
+      return {
+        label: builtinBaseUrl.trim() ? t('Gateway', '自定义网关') : t('Endpoint', '请求地址'),
+        value: url,
+      };
+    }
+    const trimmed = customBaseUrl.trim();
+    if (!trimmed || !validEndpoint(trimmed)) return null;
+    try {
+      return { label: t('Request host', '请求域名'), value: new URL(trimmed).host };
+    } catch {
+      return null;
+    }
+  }, [preset.custom, preset.baseUrl, builtinBaseUrl, customBaseUrl, lang]);
 
   if (getLang() !== lang) setLang(lang);
 
@@ -210,8 +255,20 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
     const normalizedBase = normalizeBaseUrl(m.baseUrl);
     const localOllama = m.provider === 'ollama-local'
       && /^https?:\/\/(?:127\.0\.0\.1|localhost):11434(?:\/|$)/.test(normalizedBase);
+    const openPlatform = OPEN_PLATFORM_PRESETS.find(item =>
+      item.provider === m.provider
+      && (m.api || item.api) === item.api
+      && normalizeBaseUrl(item.baseUrl) === normalizedBase,
+    );
+    const openPlatformFeatured = Boolean(
+      openPlatform && (raw.uiLanguage === 'zh' ? FEATURED_ORDER_ZH : FEATURED_ORDER_EN).includes(openPlatform.id),
+    );
     if (localOllama || (m.api && m.baseUrl)) {
-      const matched = SPECIAL_CUSTOM_PRESETS.find(item => item.id === (localOllama ? 'ollama' : 'custom'));
+      const matched = localOllama
+        ? SPECIAL_CUSTOM_PRESETS.find(item => item.id === 'ollama')
+        : openPlatformFeatured
+          ? openPlatform
+          : SPECIAL_CUSTOM_PRESETS.find(item => item.id === 'custom');
       const hydratedProvider = String(m.provider || matched.provider);
       const hydratedBaseUrl = String(m.baseUrl);
       setPresetId(matched.id);
@@ -310,6 +367,8 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
       const persona = await api('/api/persona');
       setPersonaSnap(persona);
       setCustomPersona(persona.text);
+      setSelectedStarterId('');
+      setStarterPersonaApplied(false);
       setShowPersonaEdit(true);
     } catch (err) {
       setError(err.message);
@@ -321,7 +380,15 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
     await loadModelSnapshots({ hydrate: !hydratedOnceRef.current && draftSeqRef.current === 0, replace: conflict });
   });
 
+  const fetchStarterPersonas = async () => {
+    try {
+      const data = await api('/api/persona/starters');
+      if (Array.isArray(data?.starters)) setStarters(data.starters);
+    } catch { /* starter picker degrades gracefully if unavailable */ }
+  };
+
   useEffect(() => {
+    void fetchStarterPersonas();
     if (overview?.onboarding?.configExists) {
       void loadModelSnapshots({ hydrate: true });
     } else {
@@ -374,10 +441,19 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
 
   const handleSelectLanguage = nextLang => {
     if (locked || nextLang === lang) return;
+    const prevStarter = starters.find(item => item.language === lang && item.id === selectedStarterId);
+    const nextStarter = starters.find(item => item.language === nextLang && item.id === selectedStarterId);
     setWizardLang(nextLang);
-    if (!overview?.onboarding?.configExists) {
-      if (nextLang === 'zh' && name === 'Qiuyue') setName('秋月');
-      if (nextLang === 'en' && name === '秋月') setName('Qiuyue');
+    if (!overview?.onboarding?.configExists && !createdFiles.current) {
+      if (prevStarter && nextStarter && name === prevStarter.name) {
+        setName(nextStarter.name);
+      } else {
+        if (nextLang === 'zh' && name === 'Qiuyue') setName('秋月');
+        if (nextLang === 'en' && name === '秋月') setName('Qiuyue');
+      }
+      if (prevStarter && nextStarter && customPersona === prevStarter.persona) {
+        setCustomPersona(nextStarter.persona);
+      }
       if (draftSeqRef.current === 0) {
         const nextDefault = allPresets.find(item => item.id === defaultPresetForLang(nextLang));
         if (nextDefault) {
@@ -387,6 +463,46 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
         }
       }
     }
+  };
+
+  const handleSelectStarter = item => {
+    if (locked) return;
+    const apply = () => {
+      setError('');
+      setErrorField('');
+      setSelectedStarterId(item.id);
+      setName(item.name);
+      if (!hasExistingInstallation && item.id === 'default') {
+        setStarterPersonaApplied(false);
+        setCustomPersona(showPersonaEdit ? item.persona : '');
+      } else {
+        setStarterPersonaApplied(true);
+        setCustomPersona(item.persona);
+      }
+    };
+    if (hasExistingInstallation && !personaSnap) {
+      void perform('persona', async () => {
+        setError('');
+        try {
+          const persona = await api('/api/persona');
+          setPersonaSnap(persona);
+          apply();
+        } catch (err) {
+          setError(err.message);
+        }
+      });
+      return;
+    }
+    apply();
+  };
+
+  const handleKeepExistingPersona = () => {
+    if (locked) return;
+    setSelectedStarterId('');
+    setStarterPersonaApplied(false);
+    if (personaSnap) setCustomPersona(personaSnap.text);
+    setError('');
+    setErrorField('');
   };
 
   const handleSelectPreset = nextId => {
@@ -471,7 +587,7 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
       setErrorField('wizard-base-url');
       throw new Error(t('Enter an HTTP or HTTPS endpoint without login details.', '请填写以 http:// 或 https:// 开头、且不含登录信息的接口地址。'));
     }
-    if (preset.id === 'custom' && !CREDENTIAL_ENV_RE.test(effectiveApiKeyEnv)) {
+    if (usesDerivedKeyEnv && !CREDENTIAL_ENV_RE.test(effectiveApiKeyEnv)) {
       setErrorField('wizard-api-key-env');
       throw new Error(t('Credential name must use environment variable syntax (e.g. COMPUTRIX_API_KEY).', '凭据名称须使用环境变量格式（例如 COMPUTRIX_API_KEY）。'));
     }
@@ -608,6 +724,13 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
       setErrorField('');
       const freshInit = !overview?.onboarding?.configExists && !configSnap && !createdFiles.current;
       let personaBase = personaSnap;
+      const wantsPersonaWrite = Boolean(
+        (showPersonaEdit || starterPersonaApplied)
+        && customPersona.trim()
+        && customPersona !== personaBase?.text
+        && (customPersona.trim() + '\n') !== personaBase?.text
+        && !(freshInit && selectedStarterId === 'default' && selectedStarter && customPersona.trim() === selectedStarter.persona.trim()),
+      );
       if (freshInit) {
         const initialized = await api('/api/onboarding/init', {
           method: 'POST', timeout: 60_000,
@@ -618,7 +741,7 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
           },
         });
         createdFiles.current = true;
-        if (showPersonaEdit && initialized?.createdPersonaHash) {
+        if (wantsPersonaWrite && initialized?.createdPersonaHash) {
           personaBase = { hash: initialized.createdPersonaHash };
           setPersonaSnap(personaBase);
         }
@@ -647,7 +770,7 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
           setConfigSnap({ ...configSnap, raw: nextRaw, hash: saved.hash, identityName: saved.identityName });
         }
       }
-      if (showPersonaEdit && customPersona.trim() && customPersona !== personaBase?.text) {
+      if (wantsPersonaWrite) {
         if (!personaBase?.hash) {
           throw new Error(t('A persona already exists. Reload it before editing.', '已有人设文件，请先重新加载再编辑。'));
         }
@@ -659,11 +782,12 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
         if (!saved?.hash) throw new Error(t('Check the saved persona in the panel.', '请在面板中核对已保存的人设。'));
         setPersonaSnap({ text, hash: saved.hash });
         setCustomPersona(text);
+        setStarterPersonaApplied(false);
       }
       await refresh?.();
       setStep(2);
     } catch (err) {
-      if (err.status === 409 && !showPersonaEdit) setConflict(true);
+      if (err.status === 409 && !showPersonaEdit && !starterPersonaApplied) setConflict(true);
       if (!configSnap) {
         const latest = await refresh?.();
         if (!createdFiles.current && latest?.onboarding?.configExists) {
@@ -835,6 +959,28 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
     }
   });
 
+  const handleFinishExternal = () => perform('wake', async () => {
+    setError('');
+    try {
+      if (!overview.onboarding?.hasEnabledLocalChat) {
+        setLaunchStage('install');
+        const result = await api('/api/onboarding/local-chat', {
+          method: 'POST', timeout: 60_000,
+          body: { hash: configSnap?.hash ?? overview.config?.hash },
+        });
+        if (!result?.instanceId) {
+          throw new Error(t('Local Chat is not enabled. Check Apps in the panel.', '本地对话尚未启用，请到面板的「应用与账号」检查。'));
+        }
+        await refresh?.();
+      }
+      clearWizardProgress();
+      onComplete?.({ openLocalChat: false });
+    } catch (err) {
+      if (err.status === 409) setConflict(true);
+      setError(err?.message ?? String(err));
+    }
+  });
+
   const handleSkip = async () => {
     if (locked) return;
     if (unsaved && !await confirmAction(t('Leave setup and discard unsaved input?', '离开向导并放弃未保存的输入？'), t('Discard and leave', '放弃并离开'), true)) return;
@@ -890,6 +1036,24 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
             </button>`)}
         </div>
       </div>
+      ${langStarters.length ? html`
+        <div class="wizard-field">
+          <div class="row between wrap">
+            <span id="starter-label">${t('Starter persona (optional)', '预设人设（可选）')}</span>
+            ${hasExistingInstallation && selectedStarterId ? html`
+              <button type="button" class="link small" disabled=${locked} onClick=${handleKeepExistingPersona}>
+                ${t('Keep existing persona', '保留现有人设')}
+              </button>` : null}
+          </div>
+          <div class="wizard-starters" role="group" aria-labelledby="starter-label">
+            ${langStarters.map(item => html`
+              <button key=${item.id} type="button" class=${`wizard-starter-tile ${selectedStarterId === item.id ? 'is-selected' : ''}`}
+                aria-pressed=${selectedStarterId === item.id} disabled=${locked} onClick=${() => handleSelectStarter(item)}>
+                <strong>${item.name}${item.id === 'default' ? html` <small>${t('Default', '默认')}</small>` : null}</strong>
+                ${item.tagline ? html`<span>${item.tagline}</span>` : null}
+              </button>`)}
+          </div>
+        </div>` : null}
       <div class="wizard-field">
         <label for="wizard-name">${t('Name', '名字')}</label>
         <input id="wizard-name" type="text" maxlength="80" autocomplete="off" disabled=${locked}
@@ -902,11 +1066,12 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
       <div class="wizard-field persona-option">
         <button type="button" class="link" disabled=${locked} aria-expanded=${showPersonaEdit} onClick=${() => {
           if (!showPersonaEdit && !personaSnap && (configSnap || overview?.onboarding?.configExists)) return loadPersona();
+          if (!showPersonaEdit && !customPersona.trim() && selectedStarter?.persona) setCustomPersona(selectedStarter.persona);
           setShowPersonaEdit(v => !v);
         }}>
           <${Icon} name="writing" />
           ${busy === 'persona' ? t('Reading persona…', '正在读取人设…') : showPersonaEdit
-            ? t('Skip persona editing', '跳过人设编辑') : t('Write a custom persona (optional)', '自定义人设（可选）')}
+            ? t('Hide persona editor', '收起人设编辑') : t('Write or edit custom persona (optional)', '自定义人设（可选）')}
         </button>
         ${showPersonaEdit ? html`
           <textarea rows="5" aria-label=${t('Persona', '人设')} disabled=${locked} value=${customPersona}
@@ -915,9 +1080,11 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
             <button type="button" class="link small" disabled=${locked} onClick=${loadPersona}>
               ${t('Reload persona and discard draft', '重新加载人设并放弃草稿')}
             </button>` : null}`
-          : html`<span class="muted small">${overview?.onboarding?.configExists
-            ? t('Your existing persona will be kept.', '保留现有人设。')
-            : t('Start with the default. You can edit it in the panel.', '默认使用初始人设，之后可以在面板修改。')}</span>`}
+          : html`<span class="muted small">${starterPersonaApplied && selectedStarter
+            ? t(`Using starter “${selectedStarter.name}”. Click above to view or customize.`, `已选用「${selectedStarter.name}」预设人设，点击上方可查看或继续修改。`)
+            : overview?.onboarding?.configExists
+              ? t('Your existing persona will be kept.', '保留现有人设。')
+              : t('Start with the selected preset, or customize it here or later in the panel.', '将使用所选预设，也可在此或稍后在面板中修改。')}</span>`}
       </div>
       ${feedback}
     </div>
@@ -945,7 +1112,7 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
         ${fieldError('wizard-base-url')}
       </div>
       <details class="endpoint-options" open=${customApi !== preset.api || Boolean(customKeyEnvOverride) || errorField === 'wizard-api-key-env'}>
-        <summary>${preset.id === 'custom'
+        <summary>${usesDerivedKeyEnv
           ? t('Provider label, API format & key name', '服务商标识、接口格式与凭据名')
           : t('Provider label and API format', '服务商标识与接口格式')} · ${customProviderName || preset.provider}</summary>
         <div class="wizard-pair">
@@ -962,7 +1129,7 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
             </select>
           </div>
         </div>
-        ${preset.id === 'custom' ? html`
+        ${usesDerivedKeyEnv ? html`
           <div class="wizard-field">
             <label for="wizard-api-key-env">${t('Credential name (optional)', '凭据名称（可选）')}</label>
             <input id="wizard-api-key-env" class="mono" spellcheck="false" disabled=${step2Locked}
@@ -1026,6 +1193,10 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
               </option>`)}
             </select>
           </div>` : null}
+        ${displayedEndpoint ? html`
+          <span class="wizard-endpoint-hint small muted" id="wizard-endpoint-hint">
+            ${displayedEndpoint.label} · <code>${displayedEndpoint.value}</code>
+          </span>` : null}
       </div>
       ${preset.custom ? customEndpoint() : null}
       <div class="wizard-pair">
@@ -1067,10 +1238,9 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
             ${remoteModelList.length ? html`<datalist id="wizard-remote-models">${remoteModelList.map(id => html`<option key=${id} value=${id} />`)}</datalist>` : null}
           `}
           ${fieldError('wizard-model-id')}
-          ${!preset.custom && builtinBaseUrl ? html`<span class="small muted">${t('Gateway', '网关')} · ${builtinBaseUrl}</span>` : null}
         </div>
       </div>
-      ${proxyFields()}
+      ${overview?.desktop?.desktop ? proxyFields() : null}
       ${currentTest?.ok ? html`<p role="status" class="wizard-progress note ok">✓ ${currentTest.reply}</p>` : null}
       ${feedback}
     </div>
@@ -1090,10 +1260,13 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
     const model = configSnap?.raw?.model;
     const verified = currentTest?.ok && currentTest.vision && currentTest.secretRevision === secretsSnap?.revision;
     const running = overview.daemon?.running && overview.status?.ready;
+    const externalService = overview.service === null && !overview.daemon?.running;
     return html`
       <div class="wizard-body">
         <h1 tabIndex="-1" id="wizard-title">${t('Start your digital life', '启动数字生命')}</h1>
-        <p class="muted">${t('Check the settings, then start the service and open Local Chat.', '核对已保存的设置，启动服务后会打开本地对话。')}</p>
+        <p class="muted">${externalService
+          ? t('Your configuration is saved. Start the daemon from Docker or your terminal, then open the panel.', '配置已保存。请在 Docker 或终端中启动常驻进程，然后进入控制面板开始对话。')
+          : t('Check the settings, then start the service and open Local Chat.', '核对已保存的设置，启动服务后会打开本地对话。')}</p>
         ${snapshotNote}
         <dl class="wizard-summary">
           <div><dt><${Icon} name="persona" />${t('Name', '名字')}</dt><dd>${overview.identityName || name}</dd></div>
@@ -1106,8 +1279,11 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
           <div><dt><${Icon} name="chat" />${t('Local Chat', '本地对话')}</dt>
             <dd>${overview.onboarding?.hasEnabledLocalChat ? t('Enabled', '已启用') : t('Enable during startup', '启动时启用')}</dd></div>
           <div><dt><${Icon} name="pulse" />${t('Service', '本地服务')}</dt>
-            <dd>${running ? t('Running', '运行中') : overview.daemon?.running ? t('Starting', '正在启动') : t('Not started', '尚未启动')}</dd></div>
+            <dd>${running ? t('Running', '运行中') : overview.daemon?.running ? t('Starting', '正在启动') : externalService ? t('Managed externally', '由外部命令启动') : t('Not started', '尚未启动')}</dd></div>
         </dl>
+        ${externalService ? html`<p class="note info small">
+          ${t('Run ', '请运行 ')}<code>docker compose up -d</code>${t(' or ', ' 或 ')}<code>npm run dev -- run</code>${t(' to start the daemon.', ' 启动常驻进程。')}
+        </p>` : null}
         ${busy === 'wake' ? html`<p class="wizard-progress launch-progress" role="status">${launchLabels[launchStage]}</p>` : null}
         ${feedback}
         ${error ? html`<button type="button" class="link small" disabled=${locked} onClick=${handleSkip}>
@@ -1115,11 +1291,17 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
       </div>
       <footer class="wizard-foot">
         ${back}
-        <button type="button" class="primary" disabled=${locked || step2WaitingForSnapshots} onClick=${handleWakeAndChat}>
-          <${Icon} name=${error ? 'refresh' : 'chat'} />
-          ${busy === 'wake' ? t('Checking…', '正在连接…') : error ? t('Retry', '重试启动')
-            : running ? t('Open Local Chat', '打开本地对话') : t('Wake up & start chatting', '启动并打开本地对话')}
-        </button>
+        ${externalService ? html`
+          <button type="button" class="primary" disabled=${locked || step2WaitingForSnapshots} onClick=${handleFinishExternal}>
+            <${Icon} name="next" />
+            ${busy === 'wake' ? t('Preparing…', '正在准备…') : overview.onboarding?.hasEnabledLocalChat
+              ? t('Open control panel', '进入控制面板') : t('Enable Local Chat & open panel', '启用本地对话并进入面板')}
+          </button>` : html`
+          <button type="button" class="primary" disabled=${locked || step2WaitingForSnapshots} onClick=${handleWakeAndChat}>
+            <${Icon} name=${error ? 'refresh' : 'chat'} />
+            ${busy === 'wake' ? t('Checking…', '正在连接…') : error ? t('Retry', '重试启动')
+              : running ? t('Open Local Chat', '打开本地对话') : t('Wake up & start chatting', '启动并打开本地对话')}
+          </button>`}
       </footer>`;
   };
 

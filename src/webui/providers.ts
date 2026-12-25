@@ -118,9 +118,9 @@ export async function remoteModelEntries(profile: ProviderProfile, request: type
   throw new Error(`The model list could not be read: ${failure}.`);
 }
 
-/** 1×1 transparent PNG used to verify that custom endpoints actually accept image inputs when requireVision is set. */
-const VISION_PROBE_PNG_BASE64 =
-  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=';
+/** Valid 32x32 solid red RGB PNG (96 bytes) used to verify that custom endpoints accept image inputs when requireVision is set. */
+export const VISION_PROBE_PNG_BASE64 =
+  'iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAIAAAD8GO2jAAAAJ0lEQVR42u3NsQkAAAjAsP7/tF7hIASyp6lTCQQCgUAgEAgEgi/BAjLD/C5w/SM9AAAAAElFTkSuQmCC';
 
 /** Send one short request to a model configuration and report what came back. */
 export async function testModel(

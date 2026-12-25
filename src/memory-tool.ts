@@ -3,11 +3,17 @@ import { validateToolArguments, type ToolCall } from '@earendil-works/pi-ai';
 import type { DevelopmentLimits, MemoryInput, Store } from './store.js';
 
 /** Pi prepares arguments before schema validation. Report repairable errors together without echoing the memory body. */
-export function validatedMemoryTool(tool: AgentTool, store: Store, limits: DevelopmentLimits): AgentTool {
+export function validatedMemoryTool(tool: AgentTool, store: Store, limits: DevelopmentLimits, allowFiction = true): AgentTool {
   return {
     ...tool,
     constrainedSampling: { type: 'json_schema', strict: 'prefer' },
     prepareArguments(raw) {
+      if (!allowFiction && raw && typeof raw === 'object' && !Array.isArray(raw)) {
+        const candidate = raw as { kind?: unknown; fictional?: unknown };
+        if (candidate.kind === 'fiction' || candidate.fictional === true) {
+          throw new Error('Fictional daily life is disabled; fictional experiences and derived content cannot be saved.');
+        }
+      }
       let args = raw; const problems: string[] = [];
       try { args = validateToolArguments(tool, { type: 'toolCall', id: 'memory-validation', name: tool.name, arguments: raw as ToolCall['arguments'] }); }
       catch (error) {

@@ -307,7 +307,7 @@ function App({ initial }) {
         <${PageBoundary} key=${current.id}>
         <${Page}
           stale=${Boolean(error)}
-          onSetup=${desktop?.desktop ? () => setWizardActive(true) : undefined}
+          onSetup=${overview.onboarding ? () => setWizardActive(true) : undefined}
           detail=${route.detail}
           overview=${overview}
           live=${live}

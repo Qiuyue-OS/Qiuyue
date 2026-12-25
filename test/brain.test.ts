@@ -10,6 +10,7 @@ import { eventRef, type Store } from '../src/store.js';
 import { ChatRecord } from '../src/record.js';
 import { handleControl } from '../src/control.js';
 import { defineApp } from '../src/app-sdk.js';
+import { forReview } from '../src/tools.js';
 
 /** A private message from person 7. */
 const say = (store: Store, text: string) => store.receive(qqEvent({ key: crypto.randomUUID(), kind: 'message', at: Date.now(), text, actorId: 7, payload: { message_type: 'private', message: [{ type: 'text', data: { text } }] } }, store))!;
@@ -506,6 +507,59 @@ test('fictional daily life is allowed by default for update_pursuit and remember
     assert.equal(disabled.store.pursuits()[0]?.title, '整理真实歌单笔记');
     assert.equal(disabled.store.pursuits()[0]?.fictional, false);
     assert.equal(disabled.store.search('旧唱片店').length, 0);
+  } finally { disabled.store.close(); }
+});
+
+test('remember and update_pursuit tool schemas omit fiction fields when allowFiction is false and expose them when true', async () => {
+  const allowed = fixture();
+  try {
+    assert.equal(allowed.cfg.life.allowFiction, true);
+    const rememberAllowed = allowed.tools.current().find(tool => tool.name === 'remember')!;
+    const pursuitAllowed = allowed.tools.current().find(tool => tool.name === 'update_pursuit')!;
+    const rememberAllowedSchema = rememberAllowed.parameters as { properties: Record<string, any> };
+    const pursuitAllowedSchema = pursuitAllowed.parameters as { properties: Record<string, any>; required?: string[] };
+    const allowedKinds = (rememberAllowedSchema.properties.kind.anyOf as Array<{ const: string }>).map(item => item.const);
+    assert.ok(allowedKinds.includes('fiction'));
+    assert.ok('fictional' in rememberAllowedSchema.properties);
+    assert.match(rememberAllowed.description, /Use fiction for permitted fictional life/);
+    assert.ok('fictional' in pursuitAllowedSchema.properties);
+    assert.ok(pursuitAllowedSchema.required?.includes('fictional'));
+  } finally { allowed.store.close(); }
+
+  const disabled = fixture();
+  try {
+    disabled.cfg.life.allowFiction = false;
+    disabled.restart();
+    disabled.store.setSetting('lifeEnabled', true);
+    const rememberDisabled = disabled.tools.current().find(tool => tool.name === 'remember')!;
+    const reviewRememberDisabled = forReview(disabled.tools).current().find(tool => tool.name === 'remember')!;
+    const pursuitDisabled = disabled.tools.current().find(tool => tool.name === 'update_pursuit')!;
+    for (const rememberTool of [rememberDisabled, reviewRememberDisabled]) {
+      const schema = rememberTool.parameters as { properties: Record<string, any> };
+      const kinds = (schema.properties.kind.anyOf as Array<{ const: string }>).map(item => item.const);
+      assert.ok(!kinds.includes('fiction'));
+      assert.ok(!('fictional' in schema.properties));
+      assert.doesNotMatch(rememberTool.description, /\bfiction\b|\bfictional\b/i);
+      assert.match(rememberTool.description, /Use note for personal diary entries and notes\./);
+    }
+    const pursuitSchema = pursuitDisabled.parameters as { properties: Record<string, any>; required?: string[] };
+    assert.ok(!('fictional' in pursuitSchema.properties));
+    assert.ok(!(pursuitSchema.required ?? []).includes('fictional'));
+    assert.doesNotMatch(pursuitDisabled.description, /\bfiction\b|\bfictional\b/i);
+
+    // Omitting fictional when allowFiction=false succeeds and records fictional=false.
+    event(disabled.store, 'Quiet evening');
+    disabled.faux.setResponses([
+      answer(call('update_pursuit', {
+        title: '整理真实歌单笔记',
+        progress: '列好了本周听过的专辑',
+      })),
+      answer('Done'),
+    ]);
+    await disabled.brain.run(disabled.store.claim(10)!);
+    assert.equal(disabled.store.pursuits().length, 1);
+    assert.equal(disabled.store.pursuits()[0]?.title, '整理真实歌单笔记');
+    assert.equal(disabled.store.pursuits()[0]?.fictional, false);
   } finally { disabled.store.close(); }
 });
 
