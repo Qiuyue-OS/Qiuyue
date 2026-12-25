@@ -90,6 +90,11 @@ export function PromptWorkspace({ live, overview, active = true, detail, refresh
         <${Card} title=${t('Template checks', '模板校验')}>
           <ul class="needs">${checks.map(([ok, label]) => html`<li class=${ok === null ? '' : ok ? 'ok' : 'bad'}>${ok === null ? '·' : ok ? '✓' : '✗'} ${label}</li>`)}</ul>
         <//>
+        ${data.layers?.templates?.length ? html`<${Card} title=${t('Built-in prompt layers', '内置提示词分层')}>
+          <ul class="needs">${data.layers.templates.map(item => html`<li key=${item.id}>
+            <span class="mono small">${item.id}</span> · <span class="muted small">${item.editableByOperator ? t('Policy', '策略层') : t('Kernel / read-only', '内核只读')} · ${item.chars}</span>
+          </li>`)}</ul>
+        <//>` : null}
         <${History} kind="prompt" current=${value} onLoad=${text => { setText(text); setView('edit'); }} saved=${data.hash} />
       </aside>
     </div>

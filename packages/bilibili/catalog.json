@@ -17,7 +17,7 @@
     {
       "name": "browse",
       "category": "discovery",
-      "summary": "Search Bilibili videos by query or browse generic popular videos (previews only).",
+      "summary": "Search Bilibili videos by query or omit query to browse generic popular videos (previews only; open with read).",
       "readOnly": true,
       "inputSchema": {
         "type": "object",
@@ -39,7 +39,7 @@
     {
       "name": "following",
       "category": "discovery",
-      "summary": "Check recent videos posted by Bilibili creators you follow (requires login cookie).",
+      "summary": "Check recent videos posted by Bilibili creators you follow (requires login cookie; pass nextOffset for older updates; previews only).",
       "readOnly": true,
       "inputSchema": {
         "type": "object",
@@ -56,7 +56,7 @@
     {
       "name": "read",
       "category": "reading",
-      "summary": "Read a Bilibili video's description, subtitles, and sampled comments by BV/av ID, URL, or b23.tv link.",
+      "summary": "Read a Bilibili video's description, a chunk of subtitles, and sampled comments by BV/av ID, URL, or b23.tv link. Resumes cursor unless restart:true. Use view_event_media/view_event_image with sourceId to watch video or view cover.",
       "readOnly": true,
       "inputSchema": {
         "type": "object",
@@ -80,8 +80,9 @@
     {
       "name": "history",
       "category": "reading",
-      "summary": "Browse local Bilibili reading history or cached favorites with reading cursors and last confirmed states.",
+      "summary": "Browse local Bilibili reading history or cached favorites (navigation state, not live account listing or new evidence).",
       "readOnly": true,
+      "review": true,
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -99,7 +100,7 @@
     {
       "name": "keep",
       "category": "interactions",
-      "summary": "Favorite or unfavorite a discovered Bilibili video on the logged-in account.",
+      "summary": "Favorite (saved:true) or unfavorite (saved:false) a discovered Bilibili video on the logged-in account (note stays local; verify unknown outcomes before retrying).",
       "readOnly": false,
       "inputSchema": {
         "type": "object",
@@ -127,7 +128,7 @@
     {
       "name": "like",
       "category": "interactions",
-      "summary": "Like or unlike a discovered Bilibili video on the logged-in account.",
+      "summary": "Like (liked:true) or unlike (liked:false) a discovered Bilibili video on the logged-in account (verify unknown outcomes before retrying).",
       "readOnly": false,
       "inputSchema": {
         "type": "object",
@@ -151,7 +152,7 @@
     {
       "name": "share",
       "category": "sharing",
-      "summary": "Share a Bilibili video into any connected chat app supporting messaging.sendLink as one standalone message.",
+      "summary": "Share a Bilibili video you read or saw into any connected chat app supporting messaging.sendLink as one standalone message; specify target conversation (preferred), channel_id (Discord), or chat_id (Telegram), and send any comment separately.",
       "readOnly": false,
       "inputSchema": {
         "type": "object",

@@ -16,6 +16,7 @@
       "category": "discovery",
       "summary": "Discover permitted remote MCP tools via tools/list, refresh the local cache, and return their descriptions, read-only flags, and input schemas.",
       "readOnly": true,
+      "review": true,
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -57,6 +58,7 @@
       "category": "resources",
       "summary": "List available read-only resources from the remote MCP server via resources/list.",
       "readOnly": true,
+      "review": true,
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -75,6 +77,7 @@
       "category": "resources",
       "summary": "Read a remote MCP resource by URI via resources/read and persist provenance via mcp_resource.",
       "readOnly": true,
+      "review": true,
       "inputSchema": {
         "type": "object",
         "properties": {

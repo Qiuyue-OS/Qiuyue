@@ -1,22 +1,53 @@
-import { readFileSync } from 'node:fs';
 import type { AppActivity } from './app-sdk.js';
+import {
+  PROMPT_TEMPLATE_SPECS,
+  loadPromptTemplate,
+  renderPromptTemplate,
+  validatePromptRegistry,
+  type PromptTemplateId,
+  type PromptTemplateSpec,
+} from './prompts/registry.js';
+
+export {
+  PROMPT_TEMPLATE_SPECS,
+  loadPromptTemplate,
+  renderPromptTemplate,
+  validatePromptRegistry,
+  type PromptTemplateId,
+  type PromptTemplateSpec,
+};
 
 export interface PromptConfig {
   persona: string;
-  life: { allowFiction: boolean };
+  /** Optional full system prompt override (legacy `systemPromptFile` compatibility). */
   systemPrompt?: string;
+  /** Optional operator behavioral policy override (`systemPolicyFile`), injected into the read-only kernel protocol. */
+  systemPolicy?: string;
+  life: { allowFiction: boolean };
 }
+
 export interface ActivityPrompt extends AppActivity { plugin: string; instructions: string }
 export interface DeferredTool { name: string; summary: string }
 
-export const builtinSystemPrompt = readFileSync(new URL('./prompts/system.md', import.meta.url), 'utf8');
-// Separates operator instructions from generated runtime state.
-const currentContext = '\n<!-- current-context -->';
-/** An operator's template must keep the places the program fills and splits. */
-export function checkSystemPrompt(template: string) {
-  if (!template.includes('{{persona}}')) throw new Error('The system prompt must keep {{persona}}, where the persona file goes.');
-  if (!template.trimEnd().includes(currentContext)) throw new Error('The system prompt is missing its current-context boundary.');
+validatePromptRegistry();
+
+export const builtinKernelProtocol = loadPromptTemplate('kernel/protocol.md');
+export const builtinPolicyPrompt = loadPromptTemplate('kernel/policy.default.md');
+
+/** Combine the read-only kernel protocol with an operator-configurable behavioral policy block. */
+export function assembleSystemTemplate(protocol: string, policy: string): string {
+  return renderPromptTemplate(protocol, { policy: policy.trim() });
 }
+
+export const builtinSystemPrompt = assembleSystemTemplate(builtinKernelProtocol, builtinPolicyPrompt);
+
+const currentContext = /\r?\n<!-- current-context -->[ \t]*(?=\r?\n|$)/;
+
+export function checkSystemPrompt(template: string) {
+  if (!template.includes('{{persona}}')) throw new Error('The system prompt template must include {{persona}}.');
+  if (!currentContext.test(template.trimEnd())) throw new Error('The system prompt template must include <!-- current-context --> on its own line.');
+}
+
 checkSystemPrompt(builtinSystemPrompt);
 
 /** The tools a model must ask for before it can call them, each by its name and what it does (ADR-0023). */
@@ -36,7 +67,12 @@ export function systemPromptParts(
   deferred: readonly DeferredTool[] = [],
   platformNotes: readonly string[] = [],
 ) {
-  const template = (config.systemPrompt ?? builtinSystemPrompt).trimEnd();
+  const effectiveTemplate = config.systemPrompt !== undefined
+    ? config.systemPrompt
+    : config.systemPolicy !== undefined
+      ? assembleSystemTemplate(builtinKernelProtocol, config.systemPolicy)
+      : builtinSystemPrompt;
+  const template = effectiveTemplate.trimEnd();
   const prompt = template.replace(currentContext, '')
     .replace(/<!-- allow-fiction -->(.*?)<!-- \/allow-fiction -->/gs, (_match, text: string) => config.life.allowFiction ? text : '');
   const marker = '{{persona}}';

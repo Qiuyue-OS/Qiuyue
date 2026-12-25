@@ -4,7 +4,14 @@ import { dirname, join, resolve } from 'node:path';
 import { Credentials, credentialPaths } from '../credentials.js';
 import { loadConfig, type Config } from '../config.js';
 import { replaceFileAtomic } from '../platform-io.js';
-import { builtinSystemPrompt, checkSystemPrompt } from '../prompts.js';
+import {
+  PROMPT_TEMPLATE_SPECS,
+  builtinKernelProtocol,
+  builtinPolicyPrompt,
+  builtinSystemPrompt,
+  checkSystemPrompt,
+  loadPromptTemplate,
+} from '../prompts.js';
 
 export type HistoryKind = 'config' | 'persona' | 'prompt';
 const kept: Record<HistoryKind, { count: number; ext: string }> = { config: { count: 50, ext: 'json' }, persona: { count: 200, ext: 'md' }, prompt: { count: 100, ext: 'md' } };
@@ -96,7 +103,17 @@ export class OperatorFiles {
     const override = path ? readText(path) : undefined;
     const base = existsSync(this.promptBasePath) ? readFileSync(this.promptBasePath, 'utf8') : undefined;
     const builtin = builtinSystemPrompt;
-    return { path, file: raw.systemPromptFile as string | undefined, builtin, override, hash: hash(override ?? ''), base, builtinChanged: override !== undefined && base !== undefined && base !== builtin };
+    const layers = {
+      protocol: builtinKernelProtocol,
+      defaultPolicy: builtinPolicyPrompt,
+      templates: PROMPT_TEMPLATE_SPECS.map(spec => ({
+        id: spec.id,
+        layer: spec.layer,
+        editableByOperator: spec.editableByOperator,
+        chars: loadPromptTemplate(spec.id).length,
+      })),
+    };
+    return { path, file: raw.systemPromptFile as string | undefined, builtin, override, hash: hash(override ?? ''), base, builtinChanged: override !== undefined && base !== undefined && base !== builtin, layers };
   }
   /** Save the operator's template; the first save also points systemPromptFile at it. The built-in version it was written against is kept, to tell later when that changes. */
   savePrompt(text: string, baseHash?: string) {

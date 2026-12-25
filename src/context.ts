@@ -2,8 +2,9 @@ import { createHash } from 'node:crypto';
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import { describeMedia, EVENT_MEDIA_VIEWER, isMedia, labelsEventMedia, mediaIn, mediaTokens, type MediaContent } from './media.js';
 import { getCurrentSystemMessage, getCurrentSystemPrompt, getCurrentTools, type AssistantMessage, type ImageContent, type Message, type SystemMessage, type TextContent, type ToolCall, type ToolResultMessage, type UserMessage } from '@earendil-works/pi-ai';
+import { RUNTIME_FRAMES } from './prompts/runtime-frames.js';
 
-export const SUMMARY_PREFIX = 'Earlier exchanges have been consolidated into a continuity summary';
+export const SUMMARY_PREFIX = RUNTIME_FRAMES.summaryPrefix;
 export const IMAGE_TOKENS = 2000;
 
 /** Framing and references are part of the saved summary's limit, not extra generation space. */
@@ -220,7 +221,7 @@ export function portableMessages(messages: AgentMessage[], options?: { flattenTo
 }
 export const portableSummaryMessages = portableMessages;
 
-const FOLDED = '[Folded when the thought ended;';
+const FOLDED: string = RUNTIME_FRAMES.foldedMediaPrefix;
 /** The note left where media was: what it was and, when it came from an event, how to perceive it again. */
 function foldedMedia(block: MediaContent, label: unknown, prefix = FOLDED): TextContent {
   const again = typeof label === 'object' && label !== null && (label as TextContent).type === 'text' && labelsEventMedia((label as TextContent).text);

@@ -9,11 +9,12 @@ import {
   type MediaLocation,
 } from '../../src/app-sdk.js';
 import manifestJson from './app.json' with { type: 'json' };
+import catalog from './catalog.json' with { type: 'json' };
 import {
   PlatformNetwork,
+  catalogOperation,
   canShareInChat,
   chatShareChat,
-  chatShareParameters,
   chatShareTarget,
   resolveCredentialEnv,
   sendChatLink,
@@ -621,21 +622,8 @@ export function setup(ctx: AppContext) {
   });
 
   ctx.tool({
-    name: 'search',
-    readOnly: true,
+    ...catalogOperation(catalog, 'search'),
     experienceKind: 'discovery',
-    description: `Search public music tracks or artists (iTunes Search API by default; optionally netease when customApiBaseUrl is configured). Results are metadata previews only; use ${toolRef('read')} to fetch lyrics and access the 30-second audio preview.`,
-    parameters: {
-      type: 'object',
-      properties: {
-        query: { type: 'string', minLength: 1, maxLength: 200, description: 'Song title, artist name, or keywords' },
-        entity: { type: 'string', enum: ['song', 'artist'], description: 'Search songs (default) or artists' },
-        limit: { type: 'integer', minimum: 1, maximum: 20, description: 'Maximum items to return' },
-        source: { type: 'string', enum: ['itunes', 'netease'], description: 'Music catalog source (default: itunes; netease requires customApiBaseUrl)' },
-      },
-      required: ['query'],
-      additionalProperties: false,
-    },
     async execute(args, call) {
       const result = await client.search(args, call.signal);
       call.signal.throwIfAborted();
@@ -644,19 +632,8 @@ export function setup(ctx: AppContext) {
   });
 
   ctx.tool({
-    name: 'read',
-    readOnly: true,
+    ...catalogOperation(catalog, 'read'),
     experienceKind: 'reading',
-    description: 'Read a song’s metadata and full lyrics (from LRCLIB or configured NetEase service) by track id (e.g. itunes:123456) or by title and artist. When a 30-second audio preview is available, call view_event_media with the returned sourceId (index 0) to listen to the 30-second snippet yourself. Lyrics and 30-second previews are not the full song.',
-    parameters: {
-      type: 'object',
-      properties: {
-        id: { type: 'string', minLength: 1, maxLength: 500, description: `Track ID from ${toolRef('search')} (itunes:... or netease:...) or track URL` },
-        title: { type: 'string', minLength: 1, maxLength: 200, description: 'Song title (used when id is omitted)' },
-        artist: { type: 'string', minLength: 1, maxLength: 150, description: 'Optional artist name to refine lookup by title' },
-      },
-      additionalProperties: false,
-    },
     async execute(args, call) {
       const { track, payload } = await client.read(args, call.signal);
       call.signal.throwIfAborted();
@@ -667,34 +644,12 @@ export function setup(ctx: AppContext) {
   });
 
   ctx.tool({
-    name: 'history',
-    readOnly: true,
-    review: true,
-    description: 'Browse your local music discovery history or local favorites cache (favoritesOnly:true), including saved notes and original reading sourceId. Local navigation state only, not a synced music account.',
-    parameters: {
-      type: 'object',
-      properties: {
-        favoritesOnly: { type: 'boolean', description: 'When true, list only locally saved favorite tracks' },
-        offset: { type: 'integer', minimum: 0, description: 'Pagination offset' },
-      },
-      additionalProperties: false,
-    },
+    ...catalogOperation(catalog, 'history'),
     execute: ({ favoritesOnly = false, offset = 0 }) => client.history.list(favoritesOnly, offset),
   });
 
   ctx.tool({
-    name: 'keep',
-    description: 'Save (saved:true) or remove (saved:false) a discovered track in your local music favorites cache, with an optional personal note. This updates local app storage only and does not modify any external music account.',
-    parameters: {
-      type: 'object',
-      properties: {
-        id: { type: 'string', minLength: 1, maxLength: 200, description: `Track ID from ${toolRef('search')} or ${toolRef('read')}` },
-        saved: { type: 'boolean', description: 'true to save in local favorites, false to remove' },
-        note: { type: 'string', maxLength: 1000, description: 'Optional personal note (stored locally)' },
-      },
-      required: ['id', 'saved'],
-      additionalProperties: false,
-    },
+    ...catalogOperation(catalog, 'keep'),
     execute: ({ id, saved, note }) => ({
       ...client.history.keep(id, saved, note),
       scope: 'Local music favorites cache only; no external music account was modified.',
@@ -702,39 +657,24 @@ export function setup(ctx: AppContext) {
   });
 
   ctx.tool({
-    name: 'share',
+    ...catalogOperation(catalog, 'share'),
     experienceKind: 'share',
     stale: true,
     available: apps => canShareInChat(apps),
     chatTarget: (args, apps) => chatShareChat(apps, args),
-    description: 'Share a song link into any connected chat app supporting messaging.sendLink as one standalone message (title, artist, and canonical link). Specify a track id or URL and target conversation (canonical ref, preferred), channel_id (Discord), or chat_id (Telegram); omit instance when only one matching chat app instance can send. Share only songs you actually checked, and send any personal comment as a separate chat message.',
-    parameters: {
-      type: 'object',
-      properties: {
-        id: { type: 'string', minLength: 1, maxLength: 500, description: 'Track ID (itunes:... or netease:...) or Apple Music / NetEase song URL' },
-        ...chatShareParameters,
-      },
-      required: ['id'],
-    },
     execute: (args, call) => client.share(args, call),
   });
 
   ctx.activity({
-    activity: 'Explore music, read lyrics, or listen to 30-second track previews',
-    tools: ['search', 'read'],
-    instructions: `Follow your own musical tastes and curiosity. Search results are metadata only; use ${toolRef('read')} for lyrics and to expose a 30-second audio preview on sourceId (listen with view_event_media if your model supports audio). Be honest about provenance: reading lyrics is not hearing the song, and a 30-second preview is a snippet rather than the full track. Keep memorable finds in memory with remember (citing sourceId) or track multi-day song goals with update_pursuit.`,
-  });
-
-  ctx.activity({
-    activity: 'Revisit songs in your local music history and favorites cache',
-    tools: ['history', 'keep'],
-    instructions: 'Local music history and favorites help you remember songs you explored or want to return to. They are local navigation state only, not a synced external account or new external evidence.',
+    activity: 'Explore music, read lyrics, listen to 30-second previews, or revisit local favorites',
+    tools: ['search', 'read', 'history', 'keep'],
+    instructions: `Follow your own musical tastes. ${toolRef('search')} returns metadata only; use ${toolRef('read')} for lyrics and a 30-second preview (listen via view_event_media if supported; neither lyrics nor a 30s snippet is the full song). ${toolRef('history')} and ${toolRef('keep')} are local navigation caches; use remember (citing sourceId) or update_pursuit for lasting finds.`,
   });
 
   ctx.activity({
     activity: 'Share a song link in a chat',
     tools: ['share'],
-    instructions: `When a song genuinely fits a conversation or reminds you of a friend, use ${toolRef('share')} to send the song link cleanly as its own message; send any thoughts about it in a separate chat message. Keep sharing occasional and natural.`,
+    instructions: `When a checked song genuinely fits, use ${toolRef('share')} to send its link alone via messaging.sendLink and put any thoughts in a separate chat message; keep sharing occasional.`,
   });
 
   ctx.manage?.('view', args => client.history.view(args));

@@ -3,6 +3,7 @@ import { getCurrentSystemMessage, isContextOverflow, isRecoverableLength, normal
 import type { Config } from './config.js';
 import type { CredentialReader } from './credentials.js';
 import { errorText } from './domain.js';
+import { RUNTIME_FRAMES, renderCompactionTaskPrompt } from './prompts/runtime-frames.js';
 import type { Store } from './store.js';
 import { ensureCurrent, type ThoughtContext } from './tools.js';
 import {
@@ -130,7 +131,7 @@ export interface CompactionHost {
 const GATEWAY_OVERFLOW = /ContextWindowExceededError|context window exceeded for given call/i;
 /** HTTP 413 / request body byte-size overflow from gateways, proxies, or providers (distinct from token-window overflow). */
 const PAYLOAD_TOO_LARGE = /^(?:[\w -]+ API error \(413\):|413(?:\s|:|$))|request_too_large|request entity too large|payload too large|entity too large/i;
-const OMITTED_PAYLOAD_TOO_LARGE = '[Omitted after the provider rejected the request size (HTTP 413);';
+const OMITTED_PAYLOAD_TOO_LARGE: string = RUNTIME_FRAMES.omittedPayloadTooLargePrefix;
 
 export function isPayloadTooLarge(message: AssistantMessage): boolean {
   return message.stopReason === 'error' && PAYLOAD_TOO_LARGE.test(message.errorMessage ?? '');
@@ -275,7 +276,13 @@ export class ContextCompactor {
     const outputLimit = summaryLimit - reserve;
     if (outputLimit < 64) throw new Error('The summary token limit is too small to retain the required source references.');
     const target = Math.floor(outputLimit * 0.6);
-    const instructions = `Internal working context consolidation: Produce a brief continuity summary for the same digital life, aiming for about ${target} tokens (keep it concise and well within the budget); output stops at ${outputLimit}. Summarize only the first ${removed.length} older messages after the system message${pinned.length ? ' and the retained review prompt' : ''}. An existing summary among them is material to condense, not a prefix to keep: the limit covers it too, so merge it in and shorten it, dropping what is settled, superseded, or already saved with remember. Put the most important first; if output stops early, only the end is lost. If recent exchanges follow, use them only to correct outdated judgments; their originals are retained separately. Do not call tools or take external action. Preserve people, times, group or private settings, changes in relationship impressions and their evidence, current topics, unfinished matters, and actual action outcomes. Distinguish reported claims, inferences, fiction, success, failure, and unknown outcomes. Old state may be outdated; follow later runtime_data. Update outdated judgments in existing summaries. Use read_context to retrieve originals when needed; older records include ${ids.slice(-12).join(', ')}. Retain relevant source IDs and necessary ctx: record IDs in the summary.`;
+    const instructions = renderCompactionTaskPrompt({
+      target,
+      outputLimit,
+      removedCount: removed.length,
+      hasPinned: pinned.length > 0,
+      recentIds: ids.slice(-12),
+    });
     const directive: Message = { role: 'user', content: instructions, timestamp: Date.now() };
     // Reuse the complete warm prefix when it fits both token and binary-size limits; drop recent exchanges otherwise.
     let request: AgentMessage[] = [system, ...pinned, ...removed, ...kept, directive];

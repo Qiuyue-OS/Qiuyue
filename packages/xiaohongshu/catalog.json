@@ -16,7 +16,7 @@
     {
       "name": "browse",
       "category": "discovery",
-      "summary": "Browse Xiaohongshu recommendations or search for a topic (previews only).",
+      "summary": "Browse Xiaohongshu recommendations or search for a topic (page 1 only; previews only; open with read).",
       "readOnly": true,
       "inputSchema": {
         "type": "object",
@@ -38,7 +38,7 @@
     {
       "name": "read",
       "category": "reading",
-      "summary": "Read a Xiaohongshu note by ID, URL, or xhslink.com short link with attached images and comments.",
+      "summary": "Read a Xiaohongshu note by ID, URL, or xhslink.com short link with attached images and sampled comments (resumes cursor unless restart:true; use view_event_media with sourceId to watch video notes).",
       "readOnly": true,
       "inputSchema": {
         "type": "object",
@@ -62,8 +62,9 @@
     {
       "name": "history",
       "category": "reading",
-      "summary": "Browse local Xiaohongshu reading history or cached favorites with last confirmed account states.",
+      "summary": "Browse local Xiaohongshu reading history or cached favorites (navigation state, not live account listing or new evidence).",
       "readOnly": true,
+      "review": true,
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -81,7 +82,7 @@
     {
       "name": "keep",
       "category": "interactions",
-      "summary": "Favorite or unfavorite a discovered Xiaohongshu note on the logged-in account.",
+      "summary": "Favorite (saved:true) or unfavorite (saved:false) a discovered Xiaohongshu note on the logged-in account (note stays local; verify unknown outcomes before retrying).",
       "readOnly": false,
       "inputSchema": {
         "type": "object",
@@ -109,7 +110,7 @@
     {
       "name": "like",
       "category": "interactions",
-      "summary": "Like or unlike a discovered Xiaohongshu note on the logged-in account.",
+      "summary": "Like (liked:true) or unlike (liked:false) a discovered Xiaohongshu note on the logged-in account (verify unknown outcomes before retrying).",
       "readOnly": false,
       "inputSchema": {
         "type": "object",
@@ -133,7 +134,7 @@
     {
       "name": "share",
       "category": "sharing",
-      "summary": "Share a Xiaohongshu note into any connected chat app supporting messaging.sendLink as its standalone share link.",
+      "summary": "Share a Xiaohongshu note you read into any connected chat app supporting messaging.sendLink as one standalone share link (browse/read URLs do not open for others); specify target conversation (preferred), channel_id (Discord), or chat_id (Telegram), and send any comment separately.",
       "readOnly": false,
       "inputSchema": {
         "type": "object",

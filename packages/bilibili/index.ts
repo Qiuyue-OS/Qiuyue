@@ -1,13 +1,14 @@
 import { createHash } from 'node:crypto';
 import { defineApp, parseConversationRef, type AppCall, type AppContext, type AppManifest, type MediaLocation } from '../../src/app-sdk.js';
 import manifestJson from './app.json' with { type: 'json' };
+import catalog from './catalog.json' with { type: 'json' };
 import {
   registerOnlineReading,
+  catalogOperation,
   PlatformNetwork,
   ReadingHistory,
   canShareInChat,
   chatShareChat,
-  chatShareParameters,
   chatShareTarget,
   resolveCredentialEnv,
   sendChatLink,
@@ -442,55 +443,32 @@ export function setup(ctx: AppContext) {
     ctx.account?.accountId,
   );
   registerOnlineReading(ctx, reader, {
-    browse: `Find Bilibili videos by your own query, or omit query to browse generic popular videos (not a personalized feed). Use ${toolRef('following')} to check new videos from creators you follow. Items may include category and durationSeconds.`,
-    read: 'Read a Bilibili BV/av ID, video URL or b23.tv link: description, one chunk of subtitles and a sample of comments. Reading does not play the video; to watch and hear it yourself, call view_event_media with the returned sourceId, which plays a long video in parts. Cover images can be inspected with view_event_image using the returned sourceId and cover URL.',
-    activity: `Browse Bilibili for something that interests you, or continue something kept in ${toolRef('history')}; stop, keep it to yourself, or share a genuine find`,
-    browseGuidance: `Searching by your own topics or checking ${toolRef('following')} usually fits your interests better than the generic popular chart, which is not personalized.`,
+    catalog,
+    extraTools: ['following'],
+    activity: `Browse Bilibili videos or followed creators, or continue from ${toolRef('history')}`,
+    browseGuidance: `Searching by your own topics or checking ${toolRef('following')} usually fits your interests better than the generic popular chart.`,
   });
   ctx.tool({
-    name: 'following',
-    readOnly: true,
+    ...catalogOperation(catalog, 'following'),
     experienceKind: 'discovery',
-    description: `Check recent videos posted by Bilibili creators you follow (requires a logged-in ${cookieEnv}). Pass nextOffset from a previous call to load older updates. Results are previews, not read experiences; open a video with ${toolRef('read')}.`,
-    parameters: {
-      type: 'object',
-      properties: {
-        offset: { type: 'string', pattern: '^\\d{1,32}$', description: `Optional pagination cursor returned as nextOffset by a previous ${toolRef('following')} call` },
-      },
-      additionalProperties: false,
-    },
     async execute({ offset }: { offset?: string }, call) {
       const result = await reader.following(offset, call.signal);
       call.signal.throwIfAborted();
       return call.record('discovery', result);
     },
   });
-  ctx.activity({
-    activity: 'Check new videos from Bilibili creators you follow',
-    tools: ['following'],
-    instructions: `Check ${toolRef('following')} occasionally when curious about updates from creators you follow; items are previews until opened with ${toolRef('read')}. Updates are seen only when you check, not pushed.`,
-  });
   ctx.tool({
-    name: 'share',
+    ...catalogOperation(catalog, 'share'),
     experienceKind: 'share',
     stale: true,
     available: apps => canShareInChat(apps),
     chatTarget: (args, apps) => chatShareChat(apps, args),
-    description: 'Share a Bilibili video into any connected chat app supporting messaging.sendLink as one standalone message. Pass a BV/av ID, video URL, or b23.tv link, and specify the target conversation (canonical ref, preferred), channel_id (Discord), or chat_id (Telegram); omit instance when only one matching chat app instance can send. Share only videos you actually read or saw, choosing a fitting audience and timing. If you want to add a brief reaction alongside it, send a separate chat message.',
-    parameters: {
-      type: 'object',
-      properties: {
-        input: { type: 'string', minLength: 1, maxLength: 2000, description: 'Bilibili BV/av ID, video URL, or b23.tv link' },
-        ...chatShareParameters,
-      },
-      required: ['input'],
-    },
     execute: (args, call) => reader.share(args, call),
   });
   ctx.activity({
     activity: 'Share a Bilibili video in a chat',
     tools: ['share'],
-    instructions: `When sharing a Bilibili video in a chat, prefer ${toolRef('share')} so it sends a clean canonical standalone link via messaging.sendLink. Share only videos you actually read or saw, choosing a fitting audience and timing; if you want to add a brief reaction, send it separately with your chat message tool. Keep sharing occasional and natural rather than routine.`,
+    instructions: `Use ${toolRef('share')} to send a Bilibili video you actually read or saw as one standalone link via messaging.sendLink; send any brief reaction in a separate chat message, and keep sharing occasional.`,
   });
 }
 

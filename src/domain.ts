@@ -1,5 +1,6 @@
 import { parseConversationRef } from './identity.js';
 import { errorText, isHeartbeat, type Action, type EnvironmentEvent } from '@qiuyue-os/app-sdk';
+import { RUNTIME_FRAMES } from './prompts/runtime-frames.js';
 
 export { errorText, isHeartbeat, type Action, type EnvironmentEvent };
 
@@ -40,10 +41,7 @@ export interface RestWatch {
   keywords?: string[];
 }
 /** Wakes the program schedules when autonomous life first starts. Their titles instruct the model and are not shown as activities. */
-export const OPENING_LIFE_WAKES = {
-  firstStart: 'Consider what you want to do and schedule your next activity; you may also rest.',
-  switchedOn: 'Plan your own life according to your current persona and interests.',
-} as const;
+export const OPENING_LIFE_WAKES = RUNTIME_FRAMES.openingLifeWakes;
 export interface Wake {
   id: string;
   title: string;

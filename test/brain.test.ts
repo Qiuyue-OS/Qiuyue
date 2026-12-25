@@ -970,13 +970,15 @@ test('configurable timeZone flows through observations, runtime_data, chat recor
     assert.equal(runtimeTimeZone, 'America/New_York');
     assert.ok(obsText.includes('times -04:00'));
     assert.ok(obsText.includes('Local time: 2026-10-01 Thursday 09:00 (America/New_York).'));
-    assert.ok(obsText.includes('Calendar context (for awareness only): 2026-10-01 (Thursday, Autumn; National Day (国庆节)).'));
+    assert.ok(obsText.includes('Calendar context (for awareness only): 2026-10-01 (Thursday, Autumn; National Day).'));
     assert.ok(obsText.includes('Send demo track to Xiaoyu'));
     assert.ok(!obsText.includes('Far future concert'));
 
-    // Verify lunar markers (Spring Festival 2026-02-17, Mid-Autumn 2026-09-25) and Southern Hemisphere season.
-    assert.ok(calendarCues(Date.parse('2026-02-17T04:00:00Z'), 'Asia/Shanghai').markers.some(m => m.includes('Spring Festival')));
-    assert.ok(calendarCues(Date.parse('2026-09-25T04:00:00Z'), 'Asia/Shanghai').markers.some(m => m.includes('Mid-Autumn')));
+    // Verify pure-English lunar markers (Spring Festival 2026-02-17, Mid-Autumn 2026-09-25), calendarMarkers modes, and Southern Hemisphere season.
+    assert.deepEqual(calendarCues(Date.parse('2026-02-17T04:00:00Z'), 'Asia/Shanghai').markers, ['Spring Festival']);
+    assert.deepEqual(calendarCues(Date.parse('2026-09-25T04:00:00Z'), 'Asia/Shanghai').markers, ['Mid-Autumn Festival']);
+    assert.deepEqual(calendarCues(Date.parse('2026-10-01T13:00:00Z'), 'America/New_York', 'international').markers, []);
+    assert.deepEqual(calendarCues(Date.parse('2026-10-01T13:00:00Z'), 'America/New_York', 'none').markers, []);
     assert.equal(calendarCues(Date.parse('2026-01-15T00:00:00Z'), 'Australia/Sydney').season, 'Summer');
 
     // ChatRecord formats timestamps in the configured timezone.

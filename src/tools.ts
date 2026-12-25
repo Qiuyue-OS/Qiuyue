@@ -14,6 +14,7 @@ import { mediaCarriage } from './model-config.js';
 import type { Api, Model } from '@earendil-works/pi-ai';
 import { validatedMemoryTool } from './memory-tool.js';
 import { loadsToolsOnDemand, type ModelOwner } from './model.js';
+import { RUNTIME_FRAMES } from './prompts/runtime-frames.js';
 export { ensureCurrent, type ThoughtContext } from './tool-runtime.js';
 
 const string = (description: string, maxLength = 6000) => Type.String({ description, minLength: 1, maxLength });
@@ -157,7 +158,7 @@ export function createTools(config: Config, store: Store, context: () => Thought
       store.noteRecalled('deliberate', memories.map(memory => ({ id: memory.id })), context().reviewing ? { reviewing: true } : {});
       return memories;
     }),
-    validatedMemoryTool(tool('remember', `Supply kind and content. In a conversation that is enough to keep something as it is said: sources default to the messages in front of you, title to the opening of the content, and importance to 5; give any of them yourself when it should be otherwise. A memory review always gives sources, the events from the record that show what it saves, for a revision too. Content budgets: an experience tells one thing that happened in at most ${config.memory.experienceChars} characters, under a title that names it, with the events of that thing as its sources; a habit, practice, or impression entry says one thing in at most ${config.development.entryChars} characters, and the entries of one kind in one scope, or about one person, share ${config.development.scopeChars}, excluding the version replaced with supersedes. Characters are Unicode code points, including spaces and punctuation. Keep some room below the limit. Of what you keep about a person, the entries you gave the most importance come with each thought, up to ${config.development.personChars} characters, and the others are listed by title, so give each a title you would look for it by. You may also give a brief optional description (30–80 characters of recall cues: people, nicknames, abbreviations, key topics) to help spontaneous recall surface it. An impression entry says one thing about a person or about the two of you, such as a trait, a preference, who a nickname means, where they live, or what they asked of you; save detailed episodes as experiences. Save experiences, understandings, diary entries, or your own development, based on real sources. For every memory kind, put supporting source IDs only in the sources field. Never put source IDs or references such as #xxxxxxxx in content. Copy IDs into sources exactly as read; short #xxxxxxxx references from read_chat_record are valid there without expansion. Never reconstruct a full ID or invent one. Use supersedes to preserve revisions. ${rememberFictionGuidance} For development, habit is a way of acting or expressing yourself that you keep, and practice is what the people around you do in which situations; both hold everywhere unless scope is conversation:<canonical ref> for what belongs to that group alone. impression is your current understanding of one person and your relationship with them, including what they want from you and how they talk with you (scope person:<platform>:user:<id>; several entries per person, each revised alone with supersedes); what you saw in one person alone goes there, not in a habit or practice. Each habit, practice, or thing you know of a person is an entry of its own, so that it can be revised, checked against its evidence, and retired alone: to change one, supersede that entry with the evidence for the change and leave the others as they are. The result of a revision lists the memories that rested on the old version and left everyday recall with it (withdrawn), and the plans, pursuits, or activity under way that cite it (cites); revise or finish those that no longer hold.`, rememberParams, args => {
+    validatedMemoryTool(Object.assign(tool('remember', `Save or revise a memory or development entry. Supply kind and content (in conversation, sources default to messages in view, title to the opening, importance to 5; reviews must pass explicit record sources). Budgets (Unicode code points): experience ≤${config.memory.experienceChars}; each habit, practice, or impression entry says one thing in at most ${config.development.entryChars} characters and shares ≤${config.development.scopeChars} per kind+scope (excluding supersedes); top-importance impressions up to ${config.development.personChars} chars load in full, rest appear in impressionIndex. Put verbatim source IDs / #xxxxxxxx refs ONLY in sources—never inside content. ${rememberFictionGuidance} Scopes: global (default for habit/practice), conversation:<ref>, or person:<platform>:user:<id> (impression). Revise one entry via supersedes; use find_tools on remember for full field guidance.`, rememberParams, args => {
       // What it wrote is in the call; what the revision reached is all the result adds.
       const reach = args.supersedes ? store.revisionReach(args.supersedes) : undefined;
       // Kept as it is said, a memory rests on what the thought is looking at: of those events, the ones from the person or chat it is about, or all of them (ADR-0028).
@@ -184,6 +185,20 @@ export function createTools(config: Config, store: Store, context: () => Thought
       const handedOn = context().reviewing && !revisiting && reach?.cites.length;
       if (handedOn) (context().handedOn ??= []).push({ memory, reach });
       return { id: memory.id, kind: memory.kind, ...(memory.scope ? { scope: memory.scope } : {}), ...(memory.supersedes ? { supersedes: memory.supersedes } : {}), ...(memory.fictional ? { fictional: true } : {}), ...(reach?.withdrawn.length ? revisiting ? { stillRestingOnOldVersion: reach.withdrawn } : { withdrawn: reach.withdrawn } : {}), ...(reach?.cites.length ? { cites: reach.cites } : {}), ...(handedOn ? { citesHandedOn: 'Your conversations hear of these when this review ends and revise or finish them; a review cannot.' } : {}) };
+    }), {
+      documentation: () => ({
+        kinds: {
+          experience: `Single episode with its event IDs in sources (≤${config.memory.experienceChars} chars).`,
+          understanding: 'Synthesized non-development takeaway backed by sources.',
+          note: 'Short personal diary entry or reflection kept in memory (use workspace files for long structured notes/drafts).',
+          ...(allowFiction ? { fiction: 'Permitted fictional daily life entry.' } : {}),
+          habit: `Personal way of acting or expressing yourself (≤${config.development.entryChars} chars; global unless clearly group-specific).`,
+          practice: `Lasting peer norm or shared slang/joke in a group (≤${config.development.entryChars} chars).`,
+          impression: `One lasting fact, trait, nickname, preference, request, or dynamic about one person (scope person:<platform>:user:<id>; ≤${config.development.entryChars} chars; top ${config.development.personChars} chars load in full).`,
+        },
+        sourceHygiene: 'Copy source IDs verbatim into sources (#xxxxxxxx refs from read_chat_record are valid without expansion). Never place source IDs or #xxxxxxxx inside content.',
+        revisions: 'Use supersedes to update one entry while leaving sibling entries intact. The result lists withdrawn dependents and active plans/pursuits/activities that cite the replaced version.',
+      }),
     }), store, limits, allowFiction),
     tool('retire_memory', 'Retire a habit, practice, or impression that no longer holds. It leaves everyday use; its history remains.', Type.Object({ id: string('Memory ID', 100) }), args => store.retireMemory(args.id)),
     {
@@ -204,7 +219,7 @@ export function createTools(config: Config, store: Store, context: () => Thought
         if (page.through !== undefined && context().reviewing) store.markReviewed(args.conversation, page.through);
         // Reading on past the end would only wait for what comes anyway, which is how a conversation falls into polling.
         const caughtUp = page.next === undefined && !context().reviewing;
-        return { content: [{ type: 'text', text: caughtUp ? `${page.text}\nNewer messages come to you by themselves; you need not read again to wait for them. If you just want to read along, as people lurk in a group, end your thought without a tool call.` : page.text }], details: {} };
+        return { content: [{ type: 'text', text: caughtUp ? `${page.text}\n${RUNTIME_FRAMES.caughtUpChatRecordNote}` : page.text }], details: {} };
       },
     },
     runtime.tool('set_activity', 'Change or clear the current activity when it actually changes.', Type.Object({ activity: Type.String({ maxLength: 2000 }) }), args => {
@@ -264,7 +279,7 @@ export function createTools(config: Config, store: Store, context: () => Thought
       execute: async (callId, args, signal, onUpdate) => {
         const target = plugins.chatTarget(item.name, args);
         if (target && conversationPolicyMode(config.policies, target) === 'observe-only') {
-          throw new Error(`Blocked by operator conversation policy: ${target} is configured as observe-only, so outgoing social actions there are not permitted.`);
+          throw new Error(RUNTIME_FRAMES.observeOnlyPolicyError(target));
         }
         return item.execute(callId, args, signal, onUpdate);
       },

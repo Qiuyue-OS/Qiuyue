@@ -4,6 +4,7 @@ import { createModelBackend, initialThinkingLevel, modelBudget, modelRoute, mode
 import { createInitialSystemMessage, getCurrentTools, toToolDeclaration, type AssistantMessage, type Model } from '@earendil-works/pi-ai';
 import type { Config } from './config.js';
 import { systemInstructions } from './prompts.js';
+import { RUNTIME_FRAMES } from './prompts/runtime-frames.js';
 import { startsRunAction, toolExecution, type Monitor } from './monitor.js';
 import type { Action, EnvironmentEvent, Memory, Observation } from './domain.js';
 import { eventChat, ambientEvent, ownEvent } from './domain.js';
@@ -945,7 +946,7 @@ export class PiBrain implements Brain {
     this.store.log('tool_loop_detected', { runId: this.runId, tool, recentSilentUses, window: SNOWBALL_WINDOW });
     return {
       block: true,
-      reason: `Blocked: ${tool} has been called repeatedly across recent silent chat turns without any chat action. Do not invoke it to acknowledge messages or end a thought; reply without calling any tool to stay silent.`,
+      reason: RUNTIME_FRAMES.snowballBlockReason(tool),
       terminate: true,
     };
   }
@@ -968,7 +969,7 @@ export class PiBrain implements Brain {
       this.skipped = true; this.preemptions++;
       this.store.log('thought_preempted', { runId: this.runId, phase: 'acting', chat });
     }
-    return { block: true, reason: `Not sent: a new message arrived in ${chat} after you decided this. It follows as a new observation; decide again with it in view.` };
+    return { block: true, reason: RUNTIME_FRAMES.staleBlockReason(chat) };
   }
   /** Block an identical repeated call within the same thought and observation window so no tool can loop or snowball (ADR-0024). */
   private skipRepeated(callId: string, tool: string, args: unknown): BeforeToolCallResult | undefined {
@@ -977,7 +978,7 @@ export class PiBrain implements Brain {
     const key = `${tool}:${stableJson(args)}`;
     if (!this.repeatedCalls.has(key)) return;
     this.noopCalls.add(callId);
-    return { block: true, reason: 'Already called with the same arguments in this thought; end your thought without a tool call if nothing else to do.', terminate: true };
+    return { block: true, reason: RUNTIME_FRAMES.repeatedBlockReason, terminate: true };
   }
   /** `ended`: the thought came to its own end, so lookups that led to nothing else leave with it. */
   private fold(everything = true, ended = false) {

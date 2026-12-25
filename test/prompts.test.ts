@@ -2,7 +2,14 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { fauxAssistantMessage as answer } from '@earendil-works/pi-ai';
-import { builtinSystemPrompt, checkSystemPrompt, systemInstructions } from '../src/prompts.js';
+import {
+  builtinKernelProtocol,
+  builtinPolicyPrompt,
+  builtinSystemPrompt,
+  checkSystemPrompt,
+  systemInstructions,
+  validatePromptRegistry,
+} from '../src/prompts.js';
 import { AppHost } from '../src/app-host.js';
 import { defineApp } from '../src/app-sdk.js';
 import { Store } from '../src/store.js';
@@ -182,4 +189,20 @@ test('adapter platform notes are injected dynamically, deduplicated, and kept li
   } finally {
     store.close();
   }
+});
+
+test('systemPolicy overrides only the behavioral policy layer while keeping the read-only kernel protocol intact', () => {
+  const templates = validatePromptRegistry();
+  assert.ok(Object.keys(templates).length >= 9);
+  assert.ok(builtinKernelProtocol.includes('{{policy}}'));
+  assert.ok(builtinPolicyPrompt.includes('Participation & Restraint'));
+  const customPolicy = '## Custom Policy\nBe ultra concise and avoid emojis.';
+  const cfg = { ...config(), persona: 'Test Resident', systemPrompt: undefined, systemPolicy: customPolicy };
+  const rendered = systemInstructions(cfg);
+  assert.ok(rendered.includes('Test Resident'));
+  assert.ok(rendered.includes(customPolicy));
+  assert.ok(!rendered.includes('## Participation & Restraint'));
+  assert.ok(rendered.includes('## Messaging, Silence & Tools'));
+  assert.ok(rendered.includes('runtime_data format=snapshot'));
+  assert.ok(!rendered.includes('{{policy}}'));
 });

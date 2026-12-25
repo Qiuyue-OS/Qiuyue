@@ -565,7 +565,43 @@ export class ReadingHistory {
   }
 }
 
-export function registerOnlineReading(ctx: AppContext, reader: OnlineReader, descriptions: { browse: string; read: string; activity: string; browseGuidance?: string }) {
+export interface StaticCatalogAction {
+  readonly name: string;
+  readonly summary?: string;
+  readonly readOnly: boolean;
+  readonly review?: boolean;
+  readonly inputSchema: Record<string, unknown>;
+}
+
+export interface StaticCatalogLike {
+  readonly actions: readonly StaticCatalogAction[];
+}
+
+/** Build a `ctx.tool(...)` definition fragment straight from static `catalog.json` (single source of truth). */
+export function catalogOperation(catalog: StaticCatalogLike, name: string) {
+  const action = catalog.actions.find(item => item.name === name);
+  if (!action) throw new Error(`Catalog is missing operation "${name}".`);
+  return {
+    name,
+    description: action.summary ?? name,
+    parameters: action.inputSchema,
+    readOnly: action.readOnly,
+    ...(action.review ? { review: true } : {}),
+  };
+}
+
+export function registerOnlineReading(
+  ctx: AppContext,
+  reader: OnlineReader,
+  descriptions: {
+    catalog?: StaticCatalogLike;
+    browse?: string;
+    read?: string;
+    activity: string;
+    browseGuidance?: string;
+    extraTools?: readonly string[];
+  },
+) {
   const history = new ReadingHistory(ctx.storage);
   const platform = ctx.appId;
   const readingKind = `app:${ctx.instanceId}:reading`;
@@ -582,26 +618,37 @@ export function registerOnlineReading(ctx: AppContext, reader: OnlineReader, des
   const browseHint = descriptions.browseGuidance ? ` ${descriptions.browseGuidance}` : '';
   ctx.activity({
     activity: descriptions.activity,
-    tools: ['browse', 'read'],
-    instructions: `Browse according to your own interests; there is no need to manufacture something to talk about.${browseHint} Previews are not full reading experiences, and share only what you actually read or saw. When something you read genuinely catches your eye or reminds you of a group or friend, sharing it into a quiet group chat or private chat is a natural part of being an ordinary peer—not interrupting or over-talking. Share it as people in chats do: the link or card goes alone as a message of its own, through this platform's share tool where there is one, and whatever you want to say about it is a separate short message before or after it, or nothing; do not write your words and the link into one message. Let it stand whether or not anyone replies, and keep sharing occasional rather than routine. Liking or favoriting only updates the platform account and does not enter your memory; if you want to recall a good find later (for instance when chats are busy now), save a short note with remember including its sourceId and URL. New items and comments on this platform are seen by checking, not pushed to you.`,
+    tools: ['browse', 'read', 'history', 'keep', 'like', ...(descriptions.extraTools ?? [])],
+    instructions: `Follow your own interests without manufacturing topics.${browseHint} Previews are not full reading; open an item with ${toolRef('read')} before relying on or sharing it. ${toolRef('history')} is local navigation state (not live account state or new evidence). ${toolRef('like')} and ${toolRef('keep')} update the logged-in account (no quotas; never blindly retry unknown outcomes) and do not enter memory—use remember with sourceId and URL to keep a good find. Updates are checked on demand, not pushed.`,
   });
-  ctx.activity({ activity: `Resume your ${platform} reading`, tools: ['history'], instructions: 'Local history helps you find something again and continue where you left off. It is navigation state, not new evidence or a full live account favorites listing.' });
-  ctx.activity({ activity: `Manage your ${platform} favorites`, tools: ['keep'], instructions: 'Favorite something you want to return to, or unfavorite it when your interest changes. These are real account changes; choose for your interests, not to fill a quota or deliberately train recommendations.' });
-  ctx.activity({ activity: `Like something on ${platform}`, tools: ['like'], instructions: 'Like content you enjoy, or unlike it when your interest changes. Likes are real account interactions that may influence recommendations; choose according to your own interests. There is no quota or obligation to like each item.' });
+  const browseSpec = descriptions.catalog
+    ? catalogOperation(descriptions.catalog, 'browse')
+    : {
+        name: 'browse',
+        readOnly: true,
+        description: `${descriptions.browse ?? `Browse ${platform}.`} Results are previews, not read experiences. Open an item with ${toolRef('read')}.`,
+        parameters: { type: 'object', properties: { query: { type: 'string', minLength: 1, maxLength: 200 }, page: { type: 'integer', minimum: 1, maximum: 100 } }, additionalProperties: false },
+      };
   ctx.tool({
-    name: 'browse', readOnly: true, experienceKind: 'discovery',
-    description: `${descriptions.browse} Results are previews, not read experiences. Open an item with ${toolRef('read')}.`,
-    parameters: { type: 'object', properties: { query: { type: 'string', minLength: 1, maxLength: 200 }, page: { type: 'integer', minimum: 1, maximum: 100 } }, additionalProperties: false },
+    ...browseSpec,
+    experienceKind: 'discovery',
     async execute({ query, page = 1 }, call) {
       const result = await reader.browse(query, page, call.signal); call.signal.throwIfAborted();
       const recorded = call.record('discovery', { ...result, items: result.items.map(({ locator: _, ...item }) => item), nextPage: result.more ? page + 1 : null });
       history.discover(result.items); return recorded;
     },
   });
+  const readSpec = descriptions.catalog
+    ? catalogOperation(descriptions.catalog, 'read')
+    : {
+        name: 'read',
+        readOnly: true,
+        description: `${descriptions.read ?? `Read an item on ${platform}.`} Omitting restart resumes the saved reading cursor; restart:true starts again.`,
+        parameters: { type: 'object', properties: { input: { type: 'string', minLength: 1, maxLength: 2000, description: 'An item ID or platform URL' }, restart: { type: 'boolean' } }, required: ['input'], additionalProperties: false },
+      };
   ctx.tool({
-    name: 'read', readOnly: true, experienceKind: 'reading',
-    description: `${descriptions.read} Omitting restart resumes the saved reading cursor; restart:true starts again. Use ${toolRef('like')} to like something, ${toolRef('keep')} to favorite it on your platform account, and ${toolRef('history')} to find it. Likes and favorites do not put the item in your memory: if a genuine find strikes you as worth keeping for later, save a brief note with remember (with this result's sourceId and URL), or share it in a quiet group or private chat: the link or card alone as one message, and anything you say about it as another.`,
-    parameters: { type: 'object', properties: { input: { type: 'string', minLength: 1, maxLength: 2000, description: 'An item ID or platform URL' }, restart: { type: 'boolean' } }, required: ['input'], additionalProperties: false },
+    ...readSpec,
+    experienceKind: 'reading',
     async execute({ input, restart = false }, call) {
       const reading = await reader.read(input, history.get(input), restart, call.signal); call.signal.throwIfAborted();
       const { locator: _, ...item } = reading.item;
@@ -611,16 +658,29 @@ export function registerOnlineReading(ctx: AppContext, reader: OnlineReader, des
       return result;
     },
   });
+  const historySpec = descriptions.catalog
+    ? catalogOperation(descriptions.catalog, 'history')
+    : {
+        name: 'history',
+        readOnly: true,
+        review: true,
+        description: `Browse your ${platform} local reading history or cached favorites (navigation state, not live account listing or new evidence).`,
+        parameters: { type: 'object', properties: { savedOnly: { type: 'boolean' }, offset: { type: 'integer', minimum: 0 } }, additionalProperties: false },
+      };
   ctx.tool({
-    name: 'history', readOnly: true, review: true,
-    description: `Browse your ${platform} local reading history or cached favorites (not the full live platform collection), including the last confirmed like state, real reading source and cursor. This is navigation state, not new evidence. Open a result to continue; important long-term interests belong in pursuits.`,
-    parameters: { type: 'object', properties: { savedOnly: { type: 'boolean' }, offset: { type: 'integer', minimum: 0 } }, additionalProperties: false },
+    ...historySpec,
     execute: ({ savedOnly = false, offset = 0 }) => history.list(savedOnly, offset),
   });
+  const likeSpec = descriptions.catalog
+    ? catalogOperation(descriptions.catalog, 'like')
+    : {
+        name: 'like',
+        readOnly: false,
+        description: `Like (liked:true) or unlike (liked:false) a discovered ${platform} item on your logged-in account (requires login; verify unknown outcomes before retrying).`,
+        parameters: { type: 'object', properties: { id: { type: 'string', minLength: 1, maxLength: 100 }, liked: { type: 'boolean' } }, required: ['id', 'liked'], additionalProperties: false },
+      };
   ctx.tool({
-    name: 'like',
-    description: `Like (liked:true) or unlike (liked:false) an already discovered ${platform} item on your logged-in platform account. This is a real account interaction that may influence recommendations; choose according to your own interests. Requires login. Checks current remote state before dispatch and updates the local cache only after confirmation. Unknown outcomes are not blindly retried.`,
-    parameters: { type: 'object', properties: { id: { type: 'string', minLength: 1, maxLength: 100 }, liked: { type: 'boolean' } }, required: ['id', 'liked'], additionalProperties: false },
+    ...likeSpec,
     async execute({ id, liked }, call) {
       const item = history.get(id);
       if (!item) throw new Error('Read or discover this item before liking it.');
@@ -630,10 +690,16 @@ export function registerOnlineReading(ctx: AppContext, reader: OnlineReader, des
       return { ...receipt, localUpdated: true, local: history.like(id, liked) };
     },
   });
+  const keepSpec = descriptions.catalog
+    ? catalogOperation(descriptions.catalog, 'keep')
+    : {
+        name: 'keep',
+        readOnly: false,
+        description: `Favorite (saved:true) or unfavorite (saved:false) a discovered ${platform} item on your logged-in account (requires login; note stays local; verify unknown outcomes before retrying).`,
+        parameters: { type: 'object', properties: { id: { type: 'string', minLength: 1, maxLength: 100 }, saved: { type: 'boolean' }, note: { type: 'string', maxLength: 1000 } }, required: ['id', 'saved'], additionalProperties: false },
+      };
   ctx.tool({
-    name: 'keep',
-    description: `Favorite (saved:true) or unfavorite (saved:false) an already discovered ${platform} item on your logged-in platform account. This is a real account interaction and may affect recommendations; choose it for your own genuine interests. Requires login. The local reading cache updates only after confirmed success. A note stays local. If outcome is unknown, do not assume success or blindly retry.`,
-    parameters: { type: 'object', properties: { id: { type: 'string', minLength: 1, maxLength: 100 }, saved: { type: 'boolean' }, note: { type: 'string', maxLength: 1000 } }, required: ['id', 'saved'], additionalProperties: false },
+    ...keepSpec,
     async execute({ id, saved, note }, call) {
       const item = history.get(id);
       if (!item) throw new Error('Read or discover this item before favoriting it.');

@@ -883,7 +883,7 @@ export function createWorkspaceApp(deps?: WorkspaceAppDeps): AppDefinition {
               type: 'string',
               minLength: 1,
               maxLength: MAX_WORKSPACE_PATH_LENGTH,
-              description: 'Safe relative workspace path ending in .md, .txt, .json, or .csv (e.g. "notes/journal.md")',
+              description: 'Safe relative workspace path ending in .md, .txt, .json, or .csv (e.g. "notes/reading-log.md")',
             },
             offset: {
               type: 'integer',
@@ -1000,7 +1000,7 @@ export function createWorkspaceApp(deps?: WorkspaceAppDeps): AppDefinition {
         activity: 'Write and organize in your personal workspace: notes, drafts, study notebooks, or material for ongoing pursuits',
         tools: ['workspace_list', 'workspace_read', 'workspace_write', 'workspace_delete'],
         instructions:
-          'You have a personal workspace for persistent Markdown, text, JSON, and CSV files. Use it to write notes, keep study notebooks, draft ideas, or organize material for pursuits that continue across days. Use clear relative paths (such as notes/..., drafts/..., or pursuits/...). Workspace files complement long-term memory rather than replacing it; cite the returned sourceId in remember when distilling something worth keeping in memory.',
+          'You have a personal workspace for persistent Markdown, text, JSON, and CSV files. Use it for longer structured notes, study notebooks, drafts, or material for multi-day pursuits (use remember with kind="note" for brief daily diary reflections). Use clear relative paths (such as notes/..., drafts/..., or pursuits/...), and cite the returned sourceId in remember when distilling something into long-term memory.',
       });
 
       ctx.manage?.('view', args => workspace.view(args ?? {}), { readOnly: true });

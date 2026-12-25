@@ -17,7 +17,8 @@ import {
   type UserChatTarget,
 } from '../../src/app-sdk.js';
 import manifestJson from './app.json' with { type: 'json' };
-import { resolveCredentialEnv } from '../online-reading/index.js';
+import catalog from './catalog.json' with { type: 'json' };
+import { catalogOperation, resolveCredentialEnv } from '../online-reading/index.js';
 
 const manifest = manifestJson as AppManifest;
 const DEFAULT_API_KEY_ENV = 'VOICE_TTS_API_KEY';
@@ -1126,64 +1127,23 @@ export function setup(ctx: AppContext) {
     : []);
 
   ctx.tool({
-    name: 'speak',
+    ...catalogOperation(catalog, 'speak'),
     experienceKind: 'ready',
-    description: `Synthesize a custom voice audio clip asynchronously via the configured OpenAI-compatible TTS endpoint. Returns a voice:<uuid> ID immediately while synthesis runs in the background; when done, a ready observation arrives with the clip saved in ${toolRef('library')}. Listen back (via view_event_media if your model supports audio) before deciding whether to send it with ${toolRef('send')}.`,
-    parameters: {
-      type: 'object',
-      properties: {
-        text: { type: 'string', minLength: 1, maxLength: 2000, description: 'Spoken text to synthesize' },
-        voice: { type: 'string', minLength: 1, maxLength: 120, description: 'Optional voice/speaker ID overriding the configured default' },
-        speed: { type: 'number', minimum: 0.25, maximum: 4, description: 'Optional playback speed (0.25 to 4.0)' },
-        format: { type: 'string', enum: ['mp3', 'ogg', 'wav'], description: 'Optional audio format overriding the configured default' },
-        instructions: { type: 'string', minLength: 1, maxLength: 500, description: 'Optional style or tone instructions for endpoints that support them' },
-      },
-      required: ['text'],
-      additionalProperties: false,
-    },
     execute: args => service.speak(args),
   });
 
   ctx.tool({
-    name: 'library',
-    readOnly: true,
-    review: true,
-    description: 'List or search saved synthesized voice clips (text, duration, voice, timestamp, and usage history).',
-    parameters: {
-      type: 'object',
-      properties: {
-        query: { type: 'string', maxLength: 200, description: 'Optional keyword filter matching text, voice, model, or voiceId' },
-        voice: { type: 'string', maxLength: 120, description: 'Optional exact voice/speaker filter' },
-        limit: { type: 'integer', minimum: 1, maximum: 50, description: 'Maximum clips to return (default 10)' },
-        offset: { type: 'integer', minimum: 0, description: 'Pagination offset (default 0)' },
-      },
-      additionalProperties: false,
-    },
+    ...catalogOperation(catalog, 'library'),
     execute: args => service.listLibrary(args),
   });
 
   ctx.tool({
-    name: 'send',
+    ...catalogOperation(catalog, 'send'),
     experienceKind: 'send',
     stale: true,
     endsThought: true,
     available: apps => canSendVoice(apps),
     chatTarget: (args, apps) => voiceSendChat(apps, args),
-    description: `Send a saved voice:<uuid> clip from ${toolRef('library')} to any connected chat app supporting messaging.sendVoice. Specify the target conversation (canonical ref, preferred), channel_id (Discord), or chat_id (Telegram). Omit instance when only one matching chat app instance is available.`,
-    parameters: {
-      type: 'object',
-      properties: {
-        voiceId: { type: 'string', pattern: VOICE_ID_PATTERN.source, description: `Saved voice:<uuid> ID from ${toolRef('speak')} or ${toolRef('library')}` },
-        conversation: { type: 'string', minLength: 1, maxLength: 256, description: 'Canonical conversation reference (e.g. "<platform>:<accountId>:<type>:<id>") for any chat app providing messaging.sendVoice' },
-        platform: { type: 'string', minLength: 1, maxLength: 64, description: 'Optional platform disambiguator (e.g. discord, telegram, qqbot, local, or another chat app platform)' },
-        instance: { type: 'string', minLength: 1, maxLength: 64, description: 'Optional chat app instance ID when multiple instances can send voice' },
-        channel_id: { type: 'string', pattern: '^[1-9][0-9]{16,20}$', description: 'Target Discord channel, thread, or DM channel ID (Snowflake)' },
-        chat_id: { anyOf: [{ type: 'integer' }, { type: 'string', minLength: 1, maxLength: 128 }], description: 'Target Telegram chat ID or @username' },
-        message_thread_id: { type: 'integer', minimum: 1, description: 'Optional Telegram forum topic ID' },
-        caption: { type: 'string', maxLength: 1024, description: 'Optional message caption' },
-      },
-      required: ['voiceId'],
-    },
     execute: (args, call) => service.send(args, call),
   });
 

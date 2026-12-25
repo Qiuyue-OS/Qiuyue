@@ -4,7 +4,10 @@ import { fileURLToPath } from 'node:url';
 
 for (const dir of ['prompts', 'webui/public', 'starter-personas']) {
   if (dir === 'starter-personas' && !existsSync(new URL('../src/starter-personas/', import.meta.url))) continue;
-  cpSync(new URL(`../src/${dir}/`, import.meta.url), new URL(`../dist/${dir}/`, import.meta.url), { recursive: true });
+  cpSync(new URL(`../src/${dir}/`, import.meta.url), new URL(`../dist/${dir}/`, import.meta.url), {
+    recursive: true,
+    ...(dir === 'prompts' ? { filter: src => !src.endsWith('.ts') } : {}),
+  });
 }
 
 function copyAppStaticAssets(srcDir, distDir) {

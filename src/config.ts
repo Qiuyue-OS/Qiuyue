@@ -118,6 +118,8 @@ export interface Config {
   persona: string;
   /** The operator's own system prompt template from systemPromptFile, in place of the built-in one. */
   systemPrompt?: string;
+  /** Optional operator-tunable behavioral policy from systemPolicyFile, layered inside the read-only kernel protocol. */
+  systemPolicy?: string;
   /** The management web page, a process apart from the daemon (ADR-0020); service is the systemd user unit it may restart, or null. */
   webui: { host: string; port: number; tokenEnv: string; service: string | null };
   /** Directory containing installed external App packages (`apps/<appId>/`). */
@@ -134,7 +136,13 @@ export interface Config {
   /** Omitted fields follow the main model and its context policy; model overrides are complete configurations. */
   review?: { model?: ModelConfig; limits?: { contextTokens?: number; outputReserveTokens?: number } };
   /** freeTime: a quiet stretch, drawn between quietMinMs and quietMaxMs each time, offers a life wake at least gapMs from any other, at most perDay a day (ADR-0015). */
-  life: { enabled: boolean; allowFiction: boolean; minWakeMs: number; freeTime: { enabled: boolean; quietMinMs: number; quietMaxMs: number; gapMs: number; perDay: number } };
+  life: {
+    enabled: boolean;
+    allowFiction: boolean;
+    calendarMarkers?: 'default' | 'cn' | 'international' | 'none';
+    minWakeMs: number;
+    freeTime: { enabled: boolean; quietMinMs: number; quietMaxMs: number; gapMs: number; perDay: number };
+  };
   limits: { batchSize: number; debounceMs: number; maxDelayMs: number; groupDebounceMs?: number; groupMaxDelayMs?: number; ambientDelayMs: number; maxPreemptions: number; tickMs: number; modelCallsPerDay: number | null; actionsPerHour: number | null; runTimeoutMs: number | null; maxTurnsPerRun: number | null; maxImages: number; maxMedia: number; maxMediaBytes: number; maxMediaSeconds: number; maxVideoStills: number; contextTokens: number; outputReserveTokens: number; contextSafetyTokens: number };
   compaction: { model?: ModelConfig; contextTokens?: number; keepRecentTokens: number; summaryMaxTokens: number; retries: number; idleRatio: number; idleAfterMs: number };
   memory: { retentionDays: number; recallLimit: number; recentEvents: number; reflectionEveryEvents: number; reflectionMaxHours: number; experienceChars: number; revisitBatch: number };
@@ -474,6 +482,9 @@ export function loadConfig(path: string): Config {
   if (raw.systemPromptFile !== undefined && (typeof raw.systemPromptFile !== 'string' || !raw.systemPromptFile.trim())) {
     throw new Error('systemPromptFile must be a non-empty file path when set.');
   }
+  if (raw.systemPolicyFile !== undefined && (typeof raw.systemPolicyFile !== 'string' || !raw.systemPolicyFile.trim())) {
+    throw new Error('systemPolicyFile must be a non-empty file path when set.');
+  }
 
   if (raw.appsDirectory !== undefined && (typeof raw.appsDirectory !== 'string' || !raw.appsDirectory.trim())) {
     throw new Error('appsDirectory must be a non-empty directory path.');
@@ -511,6 +522,7 @@ export function loadConfig(path: string): Config {
     socket: resolve(base, raw.socket ?? 'data/control.sock'),
     persona,
     ...(raw.systemPromptFile === undefined ? {} : { systemPrompt: readFileSync(resolve(base, raw.systemPromptFile), 'utf8') }),
+    ...(raw.systemPolicyFile === undefined ? {} : { systemPolicy: readFileSync(resolve(base, raw.systemPolicyFile), 'utf8') }),
     webui: webuiSettings(raw),
     appsDirectory,
     appsDataDirectory,
@@ -529,6 +541,7 @@ export function loadConfig(path: string): Config {
     life: {
       enabled: true,
       allowFiction: true,
+      calendarMarkers: 'default',
       minWakeMs: 60_000,
       ...raw.life,
       freeTime: {
@@ -619,6 +632,10 @@ export function loadConfig(path: string): Config {
   if (!isValidTimeZone(config.timeZone)) throw new Error(`Invalid timeZone "${String(config.timeZone)}": use an IANA timezone name such as Asia/Shanghai.`);
   if (!config.persona.trim()) throw new Error('The persona content in personaFile must not be empty.');
   if (config.systemPrompt !== undefined) checkSystemPrompt(config.systemPrompt);
+  if (config.systemPolicy !== undefined && !config.systemPolicy.trim()) throw new Error('The policy content in systemPolicyFile must not be empty.');
+  if (config.life.calendarMarkers !== undefined && !['default', 'cn', 'international', 'none'].includes(config.life.calendarMarkers)) {
+    throw new Error('life.calendarMarkers must be default, cn, international, or none.');
+  }
 
   for (const field of ['id', 'provider', 'apiKeyEnv'] as const) {
     if (typeof config.model[field] !== 'string' || !config.model[field]) throw new Error(`model.${field} must not be empty.`);

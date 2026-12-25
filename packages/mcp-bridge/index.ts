@@ -20,8 +20,21 @@ import {
   type AppQuotaStatus,
 } from '../../src/app-sdk.js';
 import manifestJson from './app.json' with { type: 'json' };
+import catalog from './catalog.json' with { type: 'json' };
 
 const manifest = manifestJson as AppManifest;
+
+function mcpOperation(name: string) {
+  const action = catalog.actions.find(item => item.name === name);
+  if (!action) throw new Error(`MCP bridge catalog is missing operation "${name}".`);
+  return {
+    name,
+    description: action.summary,
+    parameters: action.inputSchema,
+    readOnly: action.readOnly,
+    ...(action.review ? { review: true } : {}),
+  };
+}
 
 export const MCP_PROTOCOL_VERSION = '2025-03-26';
 export const MAX_RESPONSE_BYTES = 4 * 1024 * 1024; // 4 MiB hard cap per HTTP response / stdio line
@@ -2828,89 +2841,24 @@ export function setup(ctx: AppContext, options?: McpBridgeServiceOptions) {
   const toolRef = (op: string) => `${ctx.instanceId}__${op}`;
 
   ctx.tool({
-    name: 'list_tools',
-    readOnly: true,
-    review: true,
-    description:
-      `Discover permitted remote MCP tools via tools/list, apply operator allowTools/denyTools filters, refresh the cached directory, and return each tool's description, readOnly flag, and inputSchema.`,
-    parameters: {
-      type: 'object',
-      properties: {
-        refresh: {
-          type: 'boolean',
-          description: 'Fetch a fresh tool list from the remote MCP server (default true; pass false to use cached tools if available)',
-        },
-      },
-      additionalProperties: false,
-    },
+    ...mcpOperation('list_tools'),
     execute: (args, call) => service.listTools(args ?? {}, call),
   });
 
   ctx.tool({
-    name: 'call_tool',
-    readOnly: false,
+    ...mcpOperation('call_tool'),
     experienceKind: 'mcp_call',
-    description:
-      `Invoke a permitted remote MCP tool by name and JSON arguments. Operator-declared read-only tools (and tools with annotations.readOnlyHint when trustReadOnlyHint is enabled) record provenance via mcp_read; all other tools run through the OS action ledger under ADR-0008 unknown-outcome guarantees (do not blindly retry unknown outcomes).`,
-    parameters: {
-      type: 'object',
-      properties: {
-        name: {
-          type: 'string',
-          minLength: 1,
-          maxLength: 256,
-          description: `Exact remote MCP tool name discovered via ${toolRef('list_tools')}`,
-        },
-        arguments: {
-          type: 'object',
-          description: 'JSON object of arguments passed to the remote MCP tool (default {})',
-        },
-      },
-      required: ['name'],
-      additionalProperties: false,
-    },
     execute: (args, call) => service.callTool(args, call),
   });
 
   ctx.tool({
-    name: 'list_resources',
-    readOnly: true,
-    review: true,
-    description: 'List available read-only resources exposed by the remote MCP server via resources/list.',
-    parameters: {
-      type: 'object',
-      properties: {
-        cursor: {
-          type: 'string',
-          minLength: 1,
-          maxLength: 512,
-          description: 'Optional pagination cursor from a previous list_resources result',
-        },
-      },
-      additionalProperties: false,
-    },
+    ...mcpOperation('list_resources'),
     execute: (args, call) => service.listResources(args ?? {}, call),
   });
 
   ctx.tool({
-    name: 'read_resource',
-    readOnly: true,
-    review: true,
+    ...mcpOperation('read_resource'),
     experienceKind: 'mcp_resource',
-    description: 'Read a remote MCP resource by URI via resources/read and record provenance (sourceId).',
-    parameters: {
-      type: 'object',
-      properties: {
-        uri: {
-          type: 'string',
-          minLength: 1,
-          maxLength: 2048,
-          description: `Resource URI from ${toolRef('list_resources')}`,
-        },
-      },
-      required: ['uri'],
-      additionalProperties: false,
-    },
     execute: (args, call) => service.readResource(args, call),
   });
 

@@ -13,7 +13,7 @@
     {
       "name": "speak",
       "category": "synthesis",
-      "summary": "Synthesize a custom voice audio clip asynchronously via the configured OpenAI-compatible TTS endpoint.",
+      "summary": "Synthesize a custom voice audio clip asynchronously via the configured OpenAI-compatible TTS endpoint. Returns voice:<uuid> immediately while synthesis runs; listen via view_event_media once ready before deciding to send.",
       "readOnly": false,
       "inputSchema": {
         "type": "object",
@@ -63,6 +63,7 @@
       "category": "library",
       "summary": "List or search saved synthesized voice clips with duration, voice, timestamp, and usage history.",
       "readOnly": true,
+      "review": true,
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -94,7 +95,7 @@
     {
       "name": "send",
       "category": "sharing",
-      "summary": "Send a saved voice:<uuid> clip to any connected chat app supporting messaging.sendVoice.",
+      "summary": "Send a saved voice:<uuid> clip from library to any connected chat app supporting messaging.sendVoice; specify target conversation (preferred), channel_id (Discord), or chat_id (Telegram).",
       "readOnly": false,
       "inputSchema": {
         "type": "object",

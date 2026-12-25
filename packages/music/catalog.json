@@ -15,7 +15,7 @@
     {
       "name": "search",
       "category": "discovery",
-      "summary": "Search public music tracks or artists via iTunes Search API or configured NetEase API.",
+      "summary": "Search public music tracks or artists via iTunes Search API or configured NetEase API (metadata previews only; use read for lyrics and 30s audio preview).",
       "readOnly": true,
       "inputSchema": {
         "type": "object",
@@ -58,7 +58,7 @@
     {
       "name": "read",
       "category": "reading",
-      "summary": "Read a song's metadata, lyrics, and audio preview availability by track ID or title/artist.",
+      "summary": "Read a song's metadata and lyrics (LRCLIB or configured NetEase) by track ID or title/artist. When a 30-second preview is available, listen via view_event_media with sourceId (index 0); lyrics and 30s snippets are not the full song.",
       "readOnly": true,
       "inputSchema": {
         "type": "object",
@@ -88,8 +88,9 @@
     {
       "name": "history",
       "category": "reading",
-      "summary": "Browse local music discovery history or local favorites cache.",
+      "summary": "Browse local music discovery history or local favorites cache (favoritesOnly:true). Local navigation state only, not a synced external account.",
       "readOnly": true,
+      "review": true,
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -109,7 +110,7 @@
     {
       "name": "keep",
       "category": "library",
-      "summary": "Save or remove a discovered track in the local music favorites cache with an optional note.",
+      "summary": "Save (saved:true) or remove (saved:false) a discovered track in the local music favorites cache with an optional note (local storage only).",
       "readOnly": false,
       "inputSchema": {
         "type": "object",
@@ -140,7 +141,7 @@
     {
       "name": "share",
       "category": "sharing",
-      "summary": "Share a song link into any connected chat app supporting messaging.sendLink as one standalone message.",
+      "summary": "Share a checked song link into any connected chat app supporting messaging.sendLink as one standalone message; specify target conversation (preferred), channel_id (Discord), or chat_id (Telegram), and send any personal comment separately.",
       "readOnly": false,
       "inputSchema": {
         "type": "object",

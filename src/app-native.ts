@@ -26,6 +26,7 @@ import {
 } from './platform.js';
 import type { PluginTool } from './tool-runtime.js';
 import { sanitizeToolSchema } from './schema.js';
+import { RUNTIME_FRAMES } from './prompts/runtime-frames.js';
 import type { ToolRuntime } from './tool-runtime.js';
 
 /** Omit repeated prose from model tool declarations without removing any parameter or constraint. */
@@ -312,7 +313,7 @@ export function bindNativeCatalog(options: BindNativeCatalogOptions): BoundNativ
                     text: JSON.stringify({
                       truncated: true,
                       preview,
-                      note: 'Result truncated to 12000 characters. Request a smaller limit or narrower filter to read more.',
+                      note: RUNTIME_FRAMES.nativeTruncationNote,
                     }),
                   }],
                   details: {},
@@ -334,7 +335,7 @@ export function bindNativeCatalog(options: BindNativeCatalogOptions): BoundNativ
                     sourceId: recorded.sourceId,
                     truncated: true,
                     preview,
-                    note: `Result truncated to 12000 characters. Use read_event with id "${recorded.sourceId}" and offset to read more.`,
+                    note: RUNTIME_FRAMES.nativeRecordedTruncationNote(recorded.sourceId),
                   }),
                 }],
                 details: {},

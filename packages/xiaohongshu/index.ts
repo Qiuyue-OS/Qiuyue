@@ -1,13 +1,14 @@
 import { isIP } from 'node:net';
 import { defineApp, type AppCall, type AppContext, type AppManifest, type MediaLocation } from '../../src/app-sdk.js';
 import manifestJson from './app.json' with { type: 'json' };
+import catalog from './catalog.json' with { type: 'json' };
 import {
   registerOnlineReading,
+  catalogOperation,
   PlatformNetwork,
   ReadingHistory,
   canShareInChat,
   chatShareChat,
-  chatShareParameters,
   chatShareTarget,
   resolveCredentialEnv,
   sendChatLink,
@@ -323,32 +324,22 @@ export function setup(ctx: AppContext) {
     toolRef('browse'),
   );
   registerOnlineReading(ctx, reader, {
-    browse: `Browse Xiaohongshu recommendations or search for a topic. This service returns one bounded batch; only page 1 is supported. Each item may include noteType ("normal" image/text notes deliver text and actual pictures in ${toolRef('read')}; "video" notes deliver text, subtitles where there are some, comments and the cover, and the video can then be watched).`,
-    read: 'Read a discovered Xiaohongshu note ID, full note URL, or xhslink.com short link: text, sampled comments and actual images together in one response. imageDelivery identifies attached, failed and omitted images; no extra viewing call is needed for attached images. Reading a video note is not watching it; to watch and hear it yourself, call view_event_media with the returned sourceId.',
-    activity: `Browse Xiaohongshu pictures and notes that interest you, or revisit something kept in ${toolRef('history')}; stop, keep it to yourself, or share a genuine find`,
+    catalog,
+    activity: `Browse Xiaohongshu pictures and notes, or revisit ${toolRef('history')}`,
     browseGuidance: 'Search by topics you genuinely enjoy, or occasionally browse recommendations without a query.',
   });
   ctx.tool({
-    name: 'share',
+    ...catalogOperation(catalog, 'share'),
     experienceKind: 'share',
     stale: true,
     available: apps => canShareInChat(apps),
     chatTarget: (args, apps) => chatShareChat(apps, args),
-    description: 'Share a Xiaohongshu note into any connected chat app supporting messaging.sendLink: its share link is sent alone as one message, the way a note arrives when someone shares it. The note URL in browse and read results does not open for anyone else; this link does. Pass the note ID, note URL, or xhslink.com short link, and specify the target conversation (canonical ref, preferred), channel_id (Discord), or chat_id (Telegram); omit instance when only one matching chat app instance can send. Anything you want to say about the note is a separate chat message, before or after this one, or nothing.',
-    parameters: {
-      type: 'object',
-      properties: {
-        id: { type: 'string', minLength: 1, maxLength: 2000, description: 'Xiaohongshu note ID, note URL, or xhslink.com short link' },
-        ...chatShareParameters,
-      },
-      required: ['id'],
-    },
     execute: (args, call) => reader.share(args, call),
   });
   ctx.activity({
     activity: 'Share a Xiaohongshu note in a chat',
     tools: ['share'],
-    instructions: `To share a Xiaohongshu note in a chat, use ${toolRef('share')}; do not paste the note URL from browse or read results yourself, since it does not open for others. Share only notes you actually read, choosing a fitting audience and timing; anything you want to say about it goes in your own chat message, sent separately. Keep sharing occasional and natural rather than routine.`,
+    instructions: `Use ${toolRef('share')} to send a Xiaohongshu note you actually read as one standalone share link (browse/read URLs do not open for others); send any brief reaction separately, and keep sharing occasional.`,
   });
 }
 

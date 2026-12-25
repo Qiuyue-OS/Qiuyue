@@ -5,6 +5,7 @@ import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import { validateSource, type ConversationType, type PlatformIdentity } from './identity.js';
 import { conversationPolicyMode, isHeartbeat, isIgnoredActor, type Action, type EnvironmentEvent, type LifeSettings, type Memory, type MemoryKind, type PoliciesConfig, type Pursuit, type RestWatch, type Wake } from './domain.js';
 import { DEFAULT_TIME_ZONE } from './record-format.js';
+import { RUNTIME_FRAMES } from './prompts/runtime-frames.js';
 import { setPrivateMode } from './platform-io.js';
 import { contextRecordId, persistableMessage, type ContextCheckpoint } from './context.js';
 import {
@@ -632,7 +633,7 @@ export class Store {
     const settings = this.settings(); if (settings.paused) return;
     this.transaction(() => {
       for (const wake of this.wakes()) if (wake.status === 'pending' && wake.dueAt <= now && (wake.kind !== 'life' || settings.lifeEnabled)) {
-        const event = this.receive({ key: wake.id, kind: 'wake', at: now, text: `Activity due (decide whether it is still appropriate now): ${wake.title}`, payload: { wakeId: wake.id, wakeKind: wake.kind, dueAt: wake.dueAt } });
+        const event = this.receive({ key: wake.id, kind: 'wake', at: now, text: RUNTIME_FRAMES.dueActivityWake(wake.title), payload: { wakeId: wake.id, wakeKind: wake.kind, dueAt: wake.dueAt } });
         if (event) this.db.prepare('INSERT OR IGNORE INTO sources VALUES (?,?)').run(event.id, wake.id);
         this.db.prepare("UPDATE wakes SET status='queued' WHERE id=?").run(wake.id);
       }
