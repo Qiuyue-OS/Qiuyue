@@ -1,359 +1,552 @@
-import { translator } from './i18n.js';
+import { COPY } from './i18n.js';
 
-const $ = selector => document.querySelector(selector);
-const all = selector => [...document.querySelectorAll(selector)];
+const $ = (selector, root = document) => root.querySelector(selector);
+const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
 const root = document.documentElement;
-const translate = translator(document);
-const language = $('#language');
-const hero = $('.hero');
-let strings;
-let drink = null;
-let entry = 0;
-let voice = 'qiuyue';
+const reduceMotion = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
+const phone = typeof matchMedia === 'function' ? matchMedia('(max-width: 760px)') : { matches: false };
+
+/* On a phone the thing that changed can be below the fold. */
+function reveal(element, block = 'nearest') {
+  if (!phone.matches || !element?.getBoundingClientRect) return;
+  const box = element.getBoundingClientRect();
+  if (box.top < 64 || box.bottom > innerHeight) {
+    element.scrollIntoView({ block, behavior: reduceMotion ? 'auto' : 'smooth' });
+  }
+}
+
+const el = (tag, className, ...children) => {
+  const element = document.createElement(tag);
+  if (className) element.className = className;
+  element.append(...children);
+  return element;
+};
+
+const svgUse = id => {
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  svg.setAttribute('aria-hidden', 'true');
+  const use = document.createElementNS(ns, 'use');
+  use.setAttribute('href', `#${id}`);
+  svg.append(use);
+  return svg;
+};
 
 function remember(key, value) {
   try { localStorage.setItem('qiuyue.site.' + key, value); } catch {}
 }
 
-function setTheme(theme) {
-  root.dataset.theme = theme;
-  $('#theme').setAttribute('aria-label', strings.theme[theme]);
-  $('meta[name="theme-color"]').content = drink || theme === 'dark' ? '#142344' : '#fff3e5';
-  $('#architecture').href = `assets/architecture-${root.dataset.lang}-${theme}.svg`;
-}
-
-function renderStory() {
-  const selected = strings.drinks[drink];
-  const [from, to] = all('.route > span');
-  from.setAttribute('aria-current', selected ? 'false' : 'step');
-  to.setAttribute('aria-current', selected ? 'step' : 'false');
-  $('.afternoon').hidden = Boolean(selected);
-  $('.evening').hidden = !selected;
-  $('.scenery').setAttribute('aria-label', selected?.scene ?? strings.afternoon);
-  if (selected) {
-    const finish = document.createElement('strong');
-    finish.textContent = selected.finish;
-    $('#answer').replaceChildren(selected.reply + ' ', finish);
-    $('#quote').textContent = selected.quote;
-    $('#memory img').src = $(`[data-pick="${drink}"] img`).src;
-    hero.dataset.drink = drink;
-  } else {
-    delete hero.dataset.drink;
+/* Chinese may break between any two characters; keep each clause together. */
+function setPhrases(element, text, lang) {
+  if (lang !== 'zh') {
+    element.textContent = text;
+    return;
   }
-  setTheme(root.dataset.theme);
+  const parts = text.split(/(?<=[，。；：、？！·])|(?=「)/);
+  const nodes = [];
+  for (const part of parts) {
+    if (!part.trim()) continue;
+    if (part[0] === ' ') nodes.push(' ');
+    nodes.push(el('span', 'nb', part.trim()));
+    if (part[part.length - 1] === ' ') nodes.push(' ');
+  }
+  element.replaceChildren(...nodes);
 }
 
-function choose(choice) {
-  drink = choice;
-  renderStory();
-  $('#story-status').textContent = choice ? strings.tonight + $('#answer').textContent : strings.afternoon;
-  (choice ? $('#again-button') : $('[data-pick]')).focus({ preventScroll: true });
-}
+/* ---------- state ---------- */
+let lang = root.dataset.lang === 'en' ? 'en' : 'zh';
+let spec = COPY[lang];
+let activeFocus = 'online';
+let activeRound = 'joke';
+let currentOS = 'windows';
 
-// Keep the daylight image painted until the selected night image has decoded.
-// A late load must never change a subsequent choice.
-for (const button of all('[data-pick]')) {
-  const choice = button.dataset.pick;
-  const scene = $(`[data-scene="${choice}"]`);
-  const source = scene.previousElementSibling;
-  const prepare = () => {
-    if (scene.hasAttribute('src')) return;
-    source.srcset = source.dataset.srcset;
-    scene.src = scene.dataset.src;
+/* ---------- tab lists: click plus arrow keys ---------- */
+function tabs(list, select) {
+  const items = $$('[role="tab"]', list);
+  const activate = (tab, focus) => {
+    for (const item of items) {
+      item.setAttribute('aria-selected', String(item === tab));
+      item.tabIndex = item === tab ? 0 : -1;
+    }
+    if (focus) tab.focus();
+    select(tab);
   };
-  button.addEventListener('pointerenter', prepare);
-  button.addEventListener('focus', prepare);
-  button.addEventListener('pointerdown', prepare);
-  button.addEventListener('click', () => {
-    if (drink) return;
-    prepare();
-    choose(choice);
-  });
-  scene.addEventListener('load', () => scene.classList.add('ready'));
-  scene.addEventListener('error', () => {
-    // A missing portrait file can still fall back to the full frame.
-    scene.classList.remove('ready');
-    if (source.hasAttribute('srcset')) source.removeAttribute('srcset');
-    else scene.removeAttribute('src');
+  for (const tab of items) tab.addEventListener('click', () => activate(tab));
+  list.addEventListener('keydown', event => {
+    const index = items.indexOf(document.activeElement);
+    if (index < 0) return;
+    const step = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[event.key];
+    const next = step ? items[(index + step + items.length) % items.length]
+      : event.key === 'Home' ? items[0] : event.key === 'End' ? items.at(-1) : null;
+    if (!next) return;
+    event.preventDefault();
+    activate(next, true);
   });
 }
 
-$('#again-button').addEventListener('click', () => choose(null));
-$('#again').addEventListener('click', event => openDialog($('#memory'), event.currentTarget));
-$('#change').addEventListener('click', () => {
-  $('#memory').close();
-  choose(null);
+/* ---------- sticky top bar ---------- */
+const topBar = $('[data-top]');
+const paintTopBar = () => topBar.classList.toggle('scrolled', (typeof scrollY === 'number' ? scrollY : 0) > 8);
+if (typeof addEventListener === 'function') addEventListener('scroll', paintTopBar, { passive: true });
+paintTopBar();
+
+/* ---------- life record: a row lights up its entry ---------- */
+const dayCard = $('#day-card');
+const dayList = $('[data-day-list]');
+
+function renderDayList() {
+  const evidenceWasOpen = $('.evidence', dayList)?.open ?? false;
+  const items = spec.dayEntries.map(item => {
+    const timeEl = el('time', '', item.time);
+    if (item.endTime) timeEl.append(el('span', '', item.endTime));
+    const dot = el('span', item.tone ? `dot ${item.tone}` : 'dot', svgUse(item.icon));
+    const kindHead = el('p', 'entry-kind', el('b', item.tone || '', item.kind), el('span', '', item.origin));
+    const titleEl = el('p', 'entry-title', item.title);
+    if (item.badge) titleEl.append(' ', el('small', '', item.badge));
+    const textEl = el('p', 'entry-text');
+    if (item.tag) textEl.append(el('span', 'tag tag-info', item.tag), item.text);
+    else textEl.textContent = item.text;
+    const body = el('div', 'entry-body', kindHead, titleEl, textEl);
+    if (item.evidenceSummary) {
+      const details = el('details', 'evidence',
+        el('summary', '', item.evidenceSummary),
+        el('blockquote', '', el('span', '', item.evidenceMeta), item.evidenceText));
+      details.open = evidenceWasOpen;
+      body.append(details);
+    }
+    const li = el('li', item.id === activeFocus ? 'entry on' : 'entry', timeEl, dot, body);
+    li.dataset.entry = item.id;
+    return li;
+  });
+  dayList.replaceChildren(...items);
+}
+
+tabs($('#life .rows'), tab => {
+  activeFocus = tab.dataset.focus;
+  dayCard.setAttribute('aria-labelledby', tab.id);
+  $('[data-row-desc]').textContent = $('span', tab).textContent;
+  for (const entry of $$('.entry', dayCard)) {
+    const chosen = entry.dataset.entry === activeFocus;
+    entry.classList.toggle('on', chosen);
+    if (chosen) reveal(entry, 'center');
+  }
 });
 
-const pages = [
-  { time: '21:08' },
-  { time: '17:36', image: 'assets/coast/stars.webp' },
-  { time: '22:14', image: 'assets/coast/home.webp' },
-];
-
-function renderDiary() {
-  const [date, title, text, alt] = strings.entries[entry];
-  const { time, image } = pages[entry];
-  $('.entry-date span').textContent = date;
-  $('.entry-date time').textContent = time;
-  $('.entry h3').textContent = title;
-  $('.entry-text').textContent = text;
-  $('.paper').alt = alt;
-  const painting = $('.painting');
-  painting.hidden = !image;
-  if (image) painting.src = image;
-  $('.page-count').textContent = `0${entry + 1} / 0${pages.length}`;
+/* ---------- group chat: each message opens the thought it belongs to ---------- */
+const picks = $$('#group button[data-round]');
+function renderRound(name) {
+  activeRound = name;
+  for (const round of $$('#xray .round')) round.hidden = round.dataset.round !== name;
+  for (const other of picks) other.setAttribute('aria-pressed', String(other.dataset.round === name));
+  $('[data-round-of]').textContent = spec.roundOf[name];
 }
-
-for (const button of all('[data-turn]')) {
-  button.addEventListener('click', () => {
-    entry = (entry + Number(button.dataset.turn) + pages.length) % pages.length;
-    renderDiary();
+for (const pick of picks) {
+  pick.addEventListener('click', () => {
+    renderRound(pick.dataset.round);
+    reveal($('#xray'));
   });
 }
 
-function markPressed(group, active) {
-  for (const item of group) item.setAttribute('aria-pressed', String(item === active));
-}
+/* ---------- one memory: trace, correct, retire, forget, as the console does them ---------- */
+const memo = $('[data-memo]');
+let versions = [spec.memory.original];
+let retired = false;
+let gone = false;
+let openPanel = 'source';
+let statusKey = '';
 
-function renderVoice() {
-  const [name, role, line] = strings.voices[voice];
-  $('.personas').dataset.persona = voice;
-  const image = $('.portrait img');
-  const path = `assets/coast/${voice}.webp`;
-  if (image.getAttribute('src') !== path) image.src = path;
-  $('.portrait strong').textContent = name;
-  $('.portrait figcaption span').textContent = role;
-  $('.voice b').textContent = name;
-  $('.voice span').textContent = line;
-  const lang = root.dataset.lang;
-  const pack = voice === 'shen-zhou' ? 'night-owl-sound' : voice;
-  const template = voice === 'qiuyue'
-    ? (lang === 'en' ? 'persona.example.md' : 'persona.example.zh.md')
-    : `src/starter-personas/${pack}.${lang}.qiuyue-persona.json`;
-  $('#persona-file').href = 'https://github.com/Qiuyue-OS/Qiuyue/blob/main/' + template;
-  $('#persona-file span').textContent = strings.personaLink(name);
-  markPressed(all('[data-voice]'), $(`[data-voice="${voice}"]`));
-}
+const part = name => $(`[data-panel="${name}"]`, memo);
+const trigger = name => $(`[data-act="${name}"]`, memo);
+const editor = $('[data-editor]', memo);
+const status = $('[data-status]', memo);
+const tag = (kind, text) => el('span', `tag tag-${kind}`, text);
 
-for (const button of all('[data-voice]')) {
-  button.addEventListener('click', () => {
-    voice = button.dataset.voice;
-    renderVoice();
-  });
-}
-
-// Native dialogs handle modality, Escape, and tab containment. Focus the
-// opener first so browsers that don't focus clicked buttons can restore it.
-function openDialog(dialog, opener) {
-  if (dialog.open) return;
-  opener.focus({ preventScroll: true });
-  dialog.showModal();
-  dialog.scrollTop = 0;
-}
-
-for (const dialog of all('dialog')) {
-  dialog.querySelector('.close').addEventListener('click', () => dialog.close());
-  dialog.addEventListener('click', event => {
-    if (event.target !== dialog) return;
-    const { left, top, right, bottom } = dialog.getBoundingClientRect();
-    if (event.clientX < left || event.clientX > right || event.clientY < top || event.clientY > bottom) {
-      dialog.close();
-    }
-  });
-}
-
-const gallery = $('#gallery');
-const zoom = $('#zoom');
-const viewer = $('.viewer');
-const video = $('#gallery video');
-
-function screenshot(view) {
-  if (view === 'group') return `assets/coast/group-${root.dataset.lang}.webp`;
-  if (view === 'memories') return `assets/coast/people-${root.dataset.lang}.webp`;
-  return mediaPath(view === 'chat' ? 'preview-local-chat' : 'preview-chronicle', 'png');
-}
-
-function mediaPath(name, extension) {
-  const suffix = root.dataset.lang === 'zh' ? '-zh' : '';
-  return `assets/${name}${suffix}.${extension}`;
-}
-
-function setZoom(active) {
-  viewer.classList.toggle('enlarged', active);
-  viewer.scrollLeft = viewer.scrollTop = 0;
-  zoom.setAttribute('aria-pressed', String(active));
-  zoom.setAttribute('aria-label', active ? strings.shrink : strings.enlarge);
-  zoom.querySelector('use').setAttribute('href', active ? '#icon-shrink' : '#icon-magnify');
-}
-
-function showView(view) {
-  const diagram = view === 'architecture';
-  const movie = view === 'video';
-  const caption = strings.captions[view];
-  video.pause();
-  video.hidden = !movie;
-  viewer.hidden = zoom.hidden = movie;
-  $('.gallery-tools .switcher').hidden = diagram;
-  $('#gallery-heading').textContent = diagram ? strings.architecture : strings.gallery;
-  $('#caption').textContent = caption;
-  setZoom(false);
-  markPressed(all('[data-view]'), $(`[data-view="${view}"]`));
-
-  if (movie) {
-    if (video.canPlayType('video/mp4')) {
-      video.poster = mediaPath('preview-chronicle', 'png');
-      video.src = mediaPath('demo-overview', 'mp4');
-      return;
-    }
-    // Browsers without an H.264 decoder can still open the same silent walkthrough.
-    video.hidden = true;
-    viewer.hidden = false;
+function records() {
+  const m = spec.memory;
+  const rows = [];
+  for (let k = versions.length - 1; k > 0; k--) {
+    rows.push(['info', m.kindLabel, m.impressionRow(k === versions.length - 1 ? m.currentSuffix : m.historySuffix, versions[k])]);
+    rows.push(['plain', 'operator_correction', versions[k]]);
   }
-  const shot = $('#screenshot');
-  shot.alt = caption;
-  shot.src = diagram ? $('#architecture').href
-    : movie ? mediaPath('demo-overview', 'gif') : screenshot(view);
+  rows.push(['info', m.kindLabel, m.impressionRow(versions.length > 1 ? m.historySuffix : '', versions[0])]);
+  rows.push(['plain', 'message', m.sourceRecordText]);
+  for (let k = versions.length - 1; k > 0; k--) rows.push(['plain', 'memory_revision', m.revisionNote]);
+  return rows;
 }
 
-for (const opener of all('[data-gallery], #architecture')) {
-  opener.addEventListener('click', event => {
-    if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
-    event.preventDefault();
-    showView(opener.dataset.gallery || 'architecture');
-    openDialog(gallery, opener);
+function sourcesOfCurrent() {
+  const m = spec.memory;
+  const k = versions.length - 1;
+  const correction = el('li', '',
+    el('p', 'source-head', tag('plain', 'operator_correction'), el('span', '', m.correctionRecordLabel)),
+    el('p', 'source-text', versions[k]));
+  const previous = el('li', '',
+    el('p', 'source-head', tag('info', m.kindLabel), el('b', '', m.person), tag('warn', m.historicalTag)),
+    el('p', 'source-text', versions[k - 1]),
+    ...(m.ids[k - 1] ? [el('code', '', m.ids[k - 1])] : []));
+  return [correction, previous];
+}
+
+function renderMemory() {
+  const m = spec.memory;
+  const current = versions.length - 1;
+  $('[data-content]', memo).textContent = versions[current];
+  const state = $('[data-state]', memo);
+  state.textContent = retired ? m.stateRetired : m.stateActive;
+  state.className = `tag tag-${retired ? 'warn' : 'ok'}`;
+  memo.classList.toggle('is-retired', retired);
+  trigger('correct').hidden = retired;
+  trigger('retire').hidden = retired;
+
+  $('[data-source-id]', memo).textContent = m.sourceId;
+  $('[data-sources="0"]', memo).hidden = current > 0;
+  const later = $('[data-sources="n"]', memo);
+  later.hidden = current === 0;
+  later.replaceChildren(...(current ? sourcesOfCurrent() : []));
+  $('[data-source-count]', memo).textContent = current ? '(2)' : '(1)';
+  $('[data-memory-id]', memo).hidden = !m.ids[current];
+  if (m.ids[current]) $('[data-memory-id] code', memo).textContent = m.ids[current];
+
+  const rows = records();
+  $('[data-forget-r0]', memo).textContent = m.impressionRow('', versions[0]);
+  $('[data-forget-r1]', memo).textContent = m.sourceRecordText;
+  $('[data-records="0"]', memo).hidden = current > 0;
+  const list = $('[data-records="n"]', memo);
+  list.hidden = current === 0;
+  list.replaceChildren(...(current ? rows.map(([kind, label, text]) => el('li', '', tag(kind, label), el('span', '', text))) : []));
+  $('[data-forget-count]', memo).textContent = m.forgetCount(rows.length);
+  $('[data-gone-text]', memo).textContent = m.goneText(rows.length);
+
+  $('[data-history]', memo).hidden = current === 0;
+  $('[data-versions]', memo).replaceChildren(...versions.map((text, k) => k === current
+    ? el('p', 'version', tag('ok', retired ? m.latestTag : m.currentTag), el('span', '', text))
+    : el('p', 'version old', tag('plain', m.oldTag), el('del', '', text))).reverse());
+
+  $('[data-memo-live]', memo).hidden = gone;
+  $('[data-gone]', memo).hidden = !gone;
+  $('[data-foot]', memo).hidden = !(current || retired || gone);
+  status.textContent = statusKey === 'corrected' ? m.statusCorrected : statusKey === 'retired' ? m.statusRetired : '';
+}
+
+function showPanel(name) {
+  openPanel = name;
+  for (const panel of $$('[data-panel]', memo)) panel.hidden = panel.dataset.panel !== name;
+  for (const button of $$('[data-act]', memo)) button.setAttribute('aria-expanded', String(button.dataset.act === name));
+  if (name === 'correct') {
+    editor.value = versions.at(-1);
+    paintDiff();
+    editor.focus({ preventScroll: true });
+  }
+  if (name) reveal(part(name));
+}
+
+function paintDiff() {
+  const before = versions.at(-1);
+  const after = editor.value.trim();
+  const changed = after !== before;
+  $('[data-diff]', memo).replaceChildren(...(changed ? [el('del', '', before), el('ins', '', after)] : []));
+  $('[data-save]', memo).disabled = !after || !changed;
+}
+
+for (const button of $$('[data-act]', memo)) {
+  button.addEventListener('click', () => {
+    statusKey = '';
+    status.textContent = '';
+    showPanel(openPanel === button.dataset.act ? null : button.dataset.act);
   });
 }
-for (const button of all('[data-view]')) button.addEventListener('click', () => showView(button.dataset.view));
-gallery.addEventListener('close', () => video.pause());
-zoom.addEventListener('click', () => setZoom(!viewer.classList.contains('enlarged')));
-viewer.addEventListener('click', () => setZoom(!viewer.classList.contains('enlarged')));
+for (const button of $$('[data-cancel]', memo)) {
+  button.addEventListener('click', () => {
+    const name = openPanel;
+    showPanel(null);
+    if (name) trigger(name).focus({ preventScroll: true });
+  });
+}
+editor.addEventListener('input', paintDiff);
+part('correct').addEventListener('submit', event => {
+  event.preventDefault();
+  const next = editor.value.trim();
+  if (!next || next === versions.at(-1)) return;
+  versions.push(next);
+  statusKey = 'corrected';
+  showPanel(null);
+  renderMemory();
+  trigger('correct').focus({ preventScroll: true });
+});
+$('[data-confirm="retire"]', memo).addEventListener('click', () => {
+  retired = true;
+  statusKey = 'retired';
+  showPanel(null);
+  renderMemory();
+});
+$('[data-confirm="forget"]', memo).addEventListener('click', () => {
+  gone = true;
+  statusKey = '';
+  showPanel(null);
+  renderMemory();
+});
+$('[data-reset]', memo).addEventListener('click', () => {
+  versions = [spec.memory.original];
+  retired = false;
+  gone = false;
+  statusKey = '';
+  showPanel('source');
+  renderMemory();
+  trigger('source').focus({ preventScroll: true });
+});
 
-$('#ecosystem').addEventListener('click', event => {
+/* ---------- install ---------- */
+function pickOS(os) {
+  currentOS = os;
+  for (const button of $$('[data-os]')) button.setAttribute('aria-pressed', String(button.dataset.os === os));
+  $('[data-dl-label]').textContent = spec.os[os].label;
+  $('[data-file]').innerHTML = spec.os[os].file;
+  $('[data-first]').innerHTML = spec.os[os].first;
+}
+for (const button of $$('[data-os]')) button.addEventListener('click', () => pickOS(button.dataset.os));
+
+const agent = navigator.userAgent || '';
+const onPhone = /Android|iPhone|iPad|iPod/i.test(agent);
+currentOS = /Windows/i.test(agent) ? 'windows'
+  : /Macintosh|Mac OS X/i.test(agent) && !onPhone ? 'mac'
+  : /Linux|X11/i.test(agent) && !onPhone ? 'linux'
+  : 'windows';
+$('[data-phone]').hidden = !onPhone;
+
+tabs($('.get-server .segment'), tab => {
+  for (const panel of $$('[data-panel-way]')) panel.hidden = panel.dataset.panelWay !== tab.dataset.way;
+});
+
+async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    const box = document.createElement('textarea');
+    box.value = text;
+    box.style.position = 'fixed';
+    box.style.opacity = '0';
+    document.body.append(box);
+    box.select();
+    let done = false;
+    try { done = document.execCommand('copy'); } catch {}
+    box.remove();
+    return done;
+  }
+}
+const copyTimers = new WeakMap();
+for (const button of $$('[data-copy]')) {
+  button.addEventListener('click', async () => {
+    const code = button.parentElement.querySelector('[data-code]');
+    const done = await copyText(code.textContent);
+    if (!done && typeof getSelection === 'function') getSelection().selectAllChildren(code);
+    $('use', button).setAttribute('href', done ? '#i-check' : '#i-copy');
+    $('span', button).textContent = done ? spec.copy.copied : spec.copy.fallback;
+    clearTimeout(copyTimers.get(button));
+    copyTimers.set(button, setTimeout(() => {
+      $('use', button).setAttribute('href', '#i-copy');
+      $('span', button).textContent = spec.copy.idle;
+    }, 1800));
+  });
+}
+
+/* ---------- enlarge the screenshot ---------- */
+const lightbox = $('[data-lightbox]');
+const lbImage = $('[data-lb-img]');
+const lbFit = $('[data-lb-fit]');
+let lbActual = false;
+function setFit(actual) {
+  lbActual = actual;
+  lbImage.parentElement.classList.toggle('actual', actual);
+  lbFit.setAttribute('aria-pressed', String(actual));
+  lbFit.textContent = actual ? spec.lightbox.fit : spec.lightbox.actual;
+}
+for (const button of $$('[data-zoom]')) {
+  button.addEventListener('click', () => {
+    const figure = button.closest('.window');
+    const shown = $('img', figure);
+    lbImage.src = shown.currentSrc || shown.src;
+    lbImage.alt = shown.alt;
+    $('[data-lb-caption]').textContent = $('figcaption span', figure).textContent;
+    setFit(false);
+    lightbox.showModal();
+    lbImage.parentElement.scrollTo?.(0, 0);
+  });
+}
+lbFit.addEventListener('click', () => setFit(!lbActual));
+$('[data-lb-close]').addEventListener('click', () => lightbox.close());
+lightbox.addEventListener('click', event => { if (event.target === lightbox) lightbox.close(); });
+
+/* ---------- bilingual rendering ---------- */
+const docLinks = $$('[data-doc]').map(a => [a, a.getAttribute('href')]);
+const languageLink = $('#language');
+
+function renderPersonas() {
+  const list = $('[data-personas]');
+  list.replaceChildren(...spec.personas.map(p => {
+    const li = el('li', '',
+      el('h3', '', p.name),
+      el('p', '', p.tagline),
+      el('p', 'chips', ...p.tags.map(t => el('span', 'chip', t))));
+    li.dataset.persona = p.id;
+    return li;
+  }));
+}
+
+function renderApps() {
+  for (const li of $$('[data-app]')) {
+    const [name, desc, builtin] = spec.apps[li.dataset.app];
+    const children = [el('b', '', name)];
+    if (builtin) children.push(el('em', '', spec.builtinBadge));
+    children.push(el('span', '', desc));
+    li.replaceChildren(...children);
+  }
+}
+
+function applyLanguage(nextLang) {
+  const prevOriginal = spec.memory.original;
+  lang = nextLang === 'en' ? 'en' : 'zh';
+  spec = COPY[lang];
+
+  root.dataset.lang = lang;
+  root.lang = spec.htmlLang;
+
+  // Keep user-edited memory versions if already modified; update default original text cleanly.
+  if (versions[0] === prevOriginal) {
+    versions[0] = spec.memory.original;
+  }
+
+  // Document & SEO metadata
+  document.title = spec.pageTitle;
+  const setMeta = (selector, value) => { const m = $(selector); if (m) m.content = value; };
+  setMeta('meta[name="description"]', spec.pageDesc);
+  setMeta('meta[property="og:locale"]', spec.ogLocale);
+  setMeta('meta[property="og:locale:alternate"]', spec.ogLocaleAlt);
+  setMeta('meta[property="og:title"]', spec.pageTitle);
+  setMeta('meta[property="og:description"]', spec.pageDesc);
+  setMeta('meta[property="og:image"]', spec.ogImage);
+  setMeta('meta[property="og:image:alt"]', spec.ogImageAlt);
+  setMeta('meta[name="twitter:title"]', spec.pageTitle);
+  setMeta('meta[name="twitter:description"]', spec.pageDesc);
+  setMeta('meta[name="twitter:image"]', spec.ogImage);
+  setMeta('meta[name="twitter:image:alt"]', spec.ogImageAlt);
+
+  // Language switcher link (preserves hash)
+  const other = lang === 'en' ? 'zh' : 'en';
+  const url = new URL(location.href);
+  url.searchParams.set('lang', other);
+  languageLink.href = url.pathname + url.search + url.hash;
+  languageLink.lang = spec.langSwitchLang;
+  languageLink.hreflang = other;
+  languageLink.textContent = spec.langSwitchLabel;
+  languageLink.setAttribute('aria-label', spec.langSwitchAria);
+
+  // Plain text, aria-labels, multi-span headings, clause-wrapped paragraphs
+  for (const node of $$('[data-t]')) {
+    const val = spec.text[node.dataset.t];
+    if (val !== undefined) node.textContent = val;
+  }
+  for (const node of $$('[data-aria]')) {
+    const val = spec.aria[node.dataset.aria];
+    if (val !== undefined) node.setAttribute('aria-label', val);
+  }
+  for (const node of $$('[data-lines]')) {
+    const parts = spec.lines[node.dataset.lines];
+    if (!parts) continue;
+    const nodes = [];
+    parts.forEach((part, i) => {
+      if (i > 0 && lang === 'en') nodes.push(' ');
+      nodes.push(el('span', '', part));
+    });
+    node.replaceChildren(...nodes);
+  }
+  for (const node of $$('[data-phrases]')) {
+    const val = spec.phrases[node.dataset.phrases];
+    if (val !== undefined) setPhrases(node, val, lang);
+  }
+
+  // Hero images (desktop + mobile) and mascot alt
+  const heroMobile = $('[data-hero-mobile]');
+  heroMobile.setAttribute('srcset', spec.heroMobile.srcset);
+  heroMobile.setAttribute('width', String(spec.heroMobile.width));
+  heroMobile.setAttribute('height', String(spec.heroMobile.height));
+  const heroDesktop = $('[data-hero-desktop]');
+  heroDesktop.setAttribute('src', spec.heroDesktop.src);
+  heroDesktop.setAttribute('width', String(spec.heroDesktop.width));
+  heroDesktop.setAttribute('height', String(spec.heroDesktop.height));
+  heroDesktop.dataset.uiDesktop = String(spec.heroDesktop.uiWidth);
+  heroDesktop.dataset.uiPhone = String(spec.heroMobile.uiWidth);
+  heroDesktop.alt = spec.heroDesktop.alt;
+  $('[data-mascot-img]').alt = spec.mascotAlt;
+
+  // Life record timeline & active mobile description
+  renderDayList();
+  const activeTab = $(`#life [data-focus="${activeFocus}"]`);
+  if (activeTab) $('[data-row-desc]').textContent = $('span', activeTab).textContent;
+
+  // Group chat thought x-ray chips & round heading
+  for (const key of ['quiet', 'joke']) {
+    $(`[data-xray-chips="${key}"]`).replaceChildren(...spec.xrayChips[key].map(c => el('span', 'chip', c)));
+  }
+  renderRound(activeRound);
+
+  // Memory card
+  renderMemory();
+  if (openPanel === 'correct') {
+    if (editor.value === prevOriginal) editor.value = spec.memory.original;
+    paintDiff();
+  }
+
+  // Personas & Apps
+  renderPersonas();
+  renderApps();
+
+  // Install block & localized docs links
+  pickOS(currentOS);
+  $('[data-docker-note]').innerHTML = spec.dockerNoteHtml;
+  $('[data-code="docker"]').textContent = spec.dockerCmd;
+  $('[data-source-note]').innerHTML = spec.sourceNoteHtml;
+  $('[data-code="source"]').textContent = spec.sourceCmd;
+  for (const [a, zhHref] of docLinks) {
+    a.href = lang === 'en' ? zhHref.replace('.zh.md', '.md') : zhHref;
+  }
+
+  // Lightbox button label
+  setFit(lbActual);
+  if (lightbox.open) {
+    $('[data-lb-caption]').textContent = spec.text.heroCaption;
+    lbImage.src = heroDesktop.currentSrc || heroDesktop.src;
+    lbImage.alt = heroDesktop.alt;
+  }
+
+  root.dataset.i18nReady = '1';
+}
+
+languageLink.addEventListener('click', event => {
   if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
   event.preventDefault();
-  openDialog($('#directory'), event.currentTarget);
-});
-for (const button of all('[data-filter]')) {
-  button.addEventListener('click', () => {
-    markPressed(all('[data-filter]'), button);
-    const filter = button.dataset.filter;
-    for (const app of all('[data-cat]')) app.hidden = filter !== 'all' && filter !== app.dataset.cat;
-  });
-}
-
-// All options remain reachable with Tab. Arrow keys also work within the
-// compact choice groups. Only the installation panels are actual tabs.
-for (const group of all('.tabs, .voices, .switcher')) {
-  group.addEventListener('keydown', event => {
-    const buttons = [...group.querySelectorAll('button')];
-    const current = buttons.indexOf(event.target);
-    if (current < 0) return;
-    const index = {
-      Home: 0, End: buttons.length - 1,
-      ArrowLeft: (current + buttons.length - 1) % buttons.length,
-      ArrowRight: (current + 1) % buttons.length,
-    }[event.key];
-    if (index === undefined) return;
-    event.preventDefault();
-    buttons[index].focus();
-    buttons[index].click();
-  });
-}
-const tabs = all('[role="tab"]');
-for (const button of tabs) {
-  button.addEventListener('click', () => {
-    for (const tab of tabs) {
-      const active = tab === button;
-      tab.setAttribute('aria-selected', String(active));
-      tab.tabIndex = active ? 0 : -1;
-      document.getElementById(tab.getAttribute('aria-controls')).hidden = !active;
-    }
-  });
-}
-
-const os = $('#os');
-// A Mac's browser may report Intel on Apple Silicon, so show both options.
-const platform = navigator.userAgentData?.platform || navigator.platform;
-if (/mac/i.test(platform)) os.value = 'mac';
-else if (/linux/i.test(platform) && !/android/i.test(navigator.userAgent)) os.value = 'linux';
-
-function showInstaller() {
-  $('#filename').textContent = strings.platform[os.value];
-}
-os.addEventListener('change', showInstaller);
-
-const copyTimers = new WeakMap();
-async function copyCommand(button) {
-  const code = document.getElementById(button.dataset.copy);
-  let copied = false;
-  try {
-    await navigator.clipboard.writeText(code.textContent);
-    copied = true;
-  } catch {
-    const selection = window.getSelection();
-    const range = document.createRange();
-    range.selectNodeContents(code);
-    selection.removeAllRanges();
-    selection.addRange(range);
-    try { copied = document.execCommand('copy'); } catch {}
-    if (copied) selection.removeAllRanges();
-  }
-  const message = copied ? strings.copied : strings.select;
-  $('#copy-status').textContent = message;
-  button.textContent = message;
-  clearTimeout(copyTimers.get(button));
-  copyTimers.set(button, setTimeout(() => { button.textContent = strings.copy; }, 2200));
-}
-for (const button of all('[data-copy]')) button.addEventListener('click', () => copyCommand(button));
-
-function applyLanguage(lang) {
-  strings = translate(lang);
-  const en = lang === 'en';
-  const next = en ? 'zh' : 'en';
+  const next = lang === 'en' ? 'zh' : 'en';
   const url = new URL(location.href);
   url.searchParams.set('lang', next);
-  language.href = url;
-  language.lang = language.hreflang = next;
-  language.textContent = en ? '中文' : 'EN';
-  language.setAttribute('aria-label', en ? '切换到中文' : 'EN · Switch to English');
-
-  $('#story-status').textContent = '';
-  renderStory();
-  renderDiary();
-  renderVoice();
-  showInstaller();
-  $('.snapshot').href = screenshot('group');
-  $('.diary [data-gallery]').href = screenshot('chronicle');
-  $('#code-docker').textContent = (en ? '' : 'QIUYUE_LANG=zh ') + 'docker compose up -d qiuyue-webui\ndocker compose logs -f qiuyue-webui';
-  $('#code-source').textContent = 'nvm install && nvm use\nnpm ci\nnpm run dev -- init' + (en ? '' : ' --lang zh') + ' --config config.json';
-  for (const button of all('[data-copy]')) button.textContent = strings.copy;
-}
-
-language.addEventListener('click', event => {
-  if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
-  event.preventDefault();
-  const lang = language.hreflang;
-  const url = new URL(location.href);
-  url.searchParams.set('lang', lang);
-  remember('lang', lang);
+  remember('lang', next);
   try { history.replaceState(history.state, '', url.href); } catch {}
-  applyLanguage(lang);
-});
-$('#theme').addEventListener('click', () => {
-  const next = root.dataset.theme === 'dark' ? 'light' : 'dark';
-  setTheme(next);
-  remember('theme', next);
+  applyLanguage(next);
 });
 
-applyLanguage(root.dataset.lang);
-
-// Keep links to the original architecture and ecosystem sections useful now
-// that these details live in the two viewers.
-function followFragment() {
-  if (location.hash === '#architecture' || location.hash === '#ecosystem') {
-    document.getElementById(location.hash.slice(1)).click();
-  }
+// Preserve compatibility with legacy inbound anchor links (e.g. README #playground).
+const LEGACY_HASH = {
+  '#playground': '#product',
+  '#preview': '#product',
+  '#why': '#life',
+  '#mascot': '#persona',
+  '#quickstart': '#start',
+  '#ecosystem': '#apps',
+};
+function followLegacyHash() {
+  const target = LEGACY_HASH[location.hash];
+  if (target) $(target)?.scrollIntoView?.({ behavior: 'auto' });
 }
-window.addEventListener('hashchange', followFragment);
-followFragment();
+if (typeof addEventListener === 'function') addEventListener('hashchange', followLegacyHash);
+
+applyLanguage(lang);
+followLegacyHash();
