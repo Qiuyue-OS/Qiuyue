@@ -1,416 +1,495 @@
 <!doctype html>
-<html lang="zh-CN" data-lang="zh" data-theme="light">
+<html lang="zh-CN" data-lang="zh">
 <head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <title>秋月 OS · Qiuyue OS — 换个窗口，秋月还记得。</title>
-  <meta name="description" content="用开源的秋月 OS 在电脑上创建数字生命。和秋月从群聊聊到私聊，翻翻她的日记，或写下你自己的人设。">
-  <meta name="theme-color" content="#fff3e5">
-  <link rel="canonical" href="https://qiuyue-os.github.io/">
-  <link rel="alternate" hreflang="zh-CN" href="https://qiuyue-os.github.io/?lang=zh">
-  <link rel="alternate" hreflang="en" href="https://qiuyue-os.github.io/?lang=en">
-  <link rel="alternate" hreflang="x-default" href="https://qiuyue-os.github.io/">
-  <meta property="og:type" content="website">
-  <meta property="og:locale" content="zh_CN">
-  <meta property="og:locale:alternate" content="en_US">
-  <meta property="og:site_name" content="Qiuyue OS">
-  <meta property="og:url" content="https://qiuyue-os.github.io/">
-  <meta property="og:title" content="秋月 OS · Qiuyue OS — 换个窗口，秋月还记得。">
-  <meta property="og:description" content="用开源的秋月 OS 在电脑上创建数字生命。和秋月从群聊聊到私聊，翻翻她的日记，或写下你自己的人设。">
-  <meta property="og:image" content="https://qiuyue-os.github.io/assets/coast/share-zh.jpg">
-  <meta property="og:image:width" content="1280">
-  <meta property="og:image:height" content="640">
-  <meta property="og:image:alt" content="秋月坐在沿海电车窗边，远处是一片晴朗的海。">
-  <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:title" content="秋月 OS · Qiuyue OS — 换个窗口，秋月还记得。">
-  <meta name="twitter:description" content="用开源的秋月 OS 在电脑上创建数字生命。和秋月从群聊聊到私聊，翻翻她的日记，或写下你自己的人设。">
-  <meta name="twitter:image" content="https://qiuyue-os.github.io/assets/coast/share-zh.jpg">
-  <meta name="twitter:image:alt" content="秋月坐在沿海电车窗边，远处是一片晴朗的海。">
-  <link rel="icon" type="image/svg+xml" href="assets/favicon.svg">
-  <link rel="modulepreload" href="i18n.js">
-  <link rel="stylesheet" href="fonts.css">
-  <link rel="stylesheet" href="styles.css">
-  <link rel="stylesheet" href="train.css">
-  <script>
-    // Pick the locale before first paint, including when browser storage is blocked.
-    (() => {
-      const root = document.documentElement;
-      const query = new URLSearchParams(location.search).get('lang');
-      let saved, theme;
-      try {
-        saved = localStorage.getItem('qiuyue.site.lang');
-        theme = localStorage.getItem('qiuyue.site.theme');
-      } catch {}
-      const fallback = navigator.language.toLowerCase().startsWith('zh') ? 'zh' : 'en';
-      const language = [query, saved].find(value => value === 'en' || value === 'zh') || fallback;
-      root.lang = language === 'zh' ? 'zh-CN' : 'en';
-      root.dataset.lang = language;
-      if (theme === 'dark' || (theme !== 'light' && matchMedia('(prefers-color-scheme: dark)').matches)) {
-        root.dataset.theme = 'dark';
-      }
-    })();
-  </script>
-  <script type="module" src="app.js"></script>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>秋月 OS — 开源的数字生命系统</title>
+<meta name="description" content="在你的电脑上养一个数字生命：没人找时忙自己的事，在群里像朋友一样接话，聊过的事记得住。人设由你写，日子由 TA 过。">
+<meta name="theme-color" content="#fcfbf9">
+<link rel="canonical" href="https://qiuyue-os.github.io/">
+<link rel="alternate" hreflang="zh-CN" href="https://qiuyue-os.github.io/?lang=zh">
+<link rel="alternate" hreflang="en" href="https://qiuyue-os.github.io/?lang=en">
+<link rel="alternate" hreflang="x-default" href="https://qiuyue-os.github.io/">
+<meta property="og:type" content="website">
+<meta property="og:locale" content="zh_CN">
+<meta property="og:locale:alternate" content="en_US">
+<meta property="og:site_name" content="Qiuyue OS">
+<meta property="og:url" content="https://qiuyue-os.github.io/">
+<meta property="og:title" content="秋月 OS — 开源的数字生命系统">
+<meta property="og:description" content="在你的电脑上养一个数字生命：没人找时忙自己的事，在群里像朋友一样接话，聊过的事记得住。人设由你写，日子由 TA 过。">
+<meta property="og:image" content="https://qiuyue-os.github.io/assets/social-preview-zh.png">
+<meta property="og:image:width" content="1280">
+<meta property="og:image:height" content="640">
+<meta property="og:image:alt" content="秋月 OS：开源的数字生命系统，所有 App 里的同一个 TA，过着属于自己的日子。">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="秋月 OS — 开源的数字生命系统">
+<meta name="twitter:description" content="在你的电脑上养一个数字生命：没人找时忙自己的事，在群里像朋友一样接话，聊过的事记得住。人设由你写，日子由 TA 过。">
+<meta name="twitter:image" content="https://qiuyue-os.github.io/assets/social-preview-zh.png">
+<meta name="twitter:image:alt" content="秋月 OS：开源的数字生命系统，所有 App 里的同一个 TA，过着属于自己的日子。">
+<link rel="icon" type="image/svg+xml" href="assets/favicon.svg">
+<link rel="modulepreload" href="i18n.js">
+<link rel="stylesheet" href="fonts.css">
+<link rel="stylesheet" href="styles.css">
+<noscript><style>html[data-lang="en"] body { visibility: visible !important; }</style></noscript>
+<script>
+  // Pick the locale before first paint, including when browser storage is blocked.
+  (() => {
+    const root = document.documentElement;
+    const query = new URLSearchParams(location.search).get('lang');
+    let saved;
+    try { saved = localStorage.getItem('qiuyue.site.lang'); } catch {}
+    const fallback = navigator.language.toLowerCase().startsWith('zh') ? 'zh' : 'en';
+    const language = [query, saved].find(value => value === 'en' || value === 'zh') || fallback;
+    root.lang = language === 'zh' ? 'zh-CN' : 'en';
+    root.dataset.lang = language;
+  })();
+</script>
+<script type="module" src="app.js"></script>
 </head>
 <body id="top">
-<a class="skip" href="#title" data-en="Skip to the story">跳至正文</a>
-<svg aria-hidden="true" class="sprites" xmlns="http://www.w3.org/2000/svg">
-  <symbol id="icon-git" viewBox="0 0 24 24"><path d="M12 2C6.48 2 2 6.58 2 12.23c0 4.52 2.87 8.35 6.84 9.7.5.1.68-.22.68-.49 0-.24-.01-.88-.01-1.73-2.78.62-3.37-1.37-3.37-1.37-.45-1.18-1.11-1.49-1.11-1.49-.91-.64.07-.63.07-.63 1 .07 1.53 1.05 1.53 1.05.9 1.57 2.35 1.12 2.92.86.09-.66.35-1.12.63-1.38-2.22-.26-4.55-1.14-4.55-5.08 0-1.12.39-2.04 1.03-2.76-.1-.26-.45-1.3.1-2.71 0 0 .84-.28 2.75 1.05A9.3 9.3 0 0 1 12 6.84c.85 0 1.71.12 2.51.35 1.91-1.33 2.75-1.05 2.75-1.05.55 1.41.2 2.45.1 2.71.64.72 1.03 1.64 1.03 2.76 0 3.95-2.34 4.82-4.57 5.07.36.32.68.94.68 1.9 0 1.37-.01 2.48-.01 2.82 0 .27.18.59.69.49A10.22 10.22 0 0 0 22 12.23C22 6.58 17.52 2 12 2Z"/></symbol>
-  <symbol id="icon-screen" viewBox="0 0 24 24"><rect width="20" height="15" x="2" y="3" rx="2.5"/><path d="M2 7.5h20M8 21h8m-4-3v3"/><path d="M5 5.2h.01m2.5 0h.01"/></symbol>
-  <symbol id="icon-discord" viewBox="0 0 28 24"><path fill-rule="evenodd" d="M23.66 3.3A23 23 0 0 0 18 1.55l-.75 1.52a21 21 0 0 0-6.5 0L10 1.55A23 23 0 0 0 4.34 3.3C1.44 7.6.05 12.25.6 17.72a24.1 24.1 0 0 0 7.1 3.58l1.46-2.36c-.81-.33-1.61-.73-2.39-1.2l.59-.42a16.3 16.3 0 0 0 13.28 0l.59.42c-.78.47-1.58.87-2.39 1.2l1.46 2.36a24.1 24.1 0 0 0 7.1-3.58c.55-5.47-.84-10.12-3.74-14.42ZM9.45 15.40a2.48 2.87 0 1 1 0-5.74 2.48 2.87 0 1 1 0 5.74Zm9.1 0a2.48 2.87 0 1 1 0-5.74 2.48 2.87 0 1 1 0 5.74Z"/></symbol>
-  <symbol id="icon-telegram" viewBox="0 0 24 24"><circle cx="12" cy="12" r="12"/><path fill="#fff" d="M5.1 11.7 18 6.6q1.1-.5.95.85l-2.1 10q-.2 1-1.3.5l-4.4-3.3q-.55-.4.1-1l4.5-4.15q.45-.55-.35-.15l-6.07 3.84q-.56.33-1.3.13l-3-.93q-.85-.26.07-.69Z"/></symbol>
-  <symbol id="icon-loop" viewBox="0 0 24 24"><path d="M4.3 9A8.3 8.3 0 1 1 4 15M4 3.5V9h5.5"/></symbol>
-  <symbol id="icon-out" viewBox="0 0 24 24"><path d="M6 18 18 6M6.5 6H18v11.5"/></symbol>
-  <symbol id="icon-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
-  <symbol id="icon-magnify" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="7.5"/><path d="m16 16 5 5m-14-11h7m-3.5-3.5v7"/></symbol>
-  <symbol id="icon-shrink" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="7.5"/><path d="m16 16 5 5m-14-11h7"/></symbol>
-  <symbol id="icon-download" viewBox="0 0 24 24"><path d="M12 3v12M7 10l5 5 5-5M4 15v5h16v-5"/></symbol>
-  <symbol id="icon-railcar" viewBox="0 0 42 30">
- <path d="M17 8 12 4l9-3 9 3-5 4" fill="none" stroke="currentColor" stroke-width="1.6"/>
- <path fill-rule="evenodd" d="M5 7h31c2.3 0 3.8 1.7 3.8 3.9V22c0 1-.7 1.8-1.9 1.8H4c-1.2 0-2-.9-2-2V10.6C2 8.6 3.5 7 5 7zm.3 3v6h4v-6zm6.3 0v6h5v-6zm7 0v6h5v-6zm7 0v6h5v-6zm7 0v6h4v-6zM5 19v1.5h31V19z"/>
- <rect x="7" y="23" width="6" height="4" rx="2"/><rect x="28" y="23" width="6" height="4" rx="2"/><rect x="0" y="27.4" width="42" height="1.4" rx=".5"/>
-</symbol>
-  <symbol id="icon-touch" viewBox="0 0 24 24"><path d="M11.5 12V6a1.75 1.75 0 0 0-3.5 0v9l-2-2a1.74 1.74 0 0 0-2.5 2.4l4.6 5.2a4.5 4.5 0 0 0 3.5 1.4h4.1c3.6 0 5.4-2.6 5.4-5.2V13c0-1.6-1.6-2.5-3-1.7 0-1.9-2-2.7-3.3-1.7-.5-1.35-2-1.8-3.3-.8M4.3 8.1A5.7 5.7 0 1 1 15.5 6"/></symbol>
-  <symbol id="icon-doc" viewBox="0 0 24 24"><path d="M12 6c-3-2-6-2.4-10-1.5V19c4-1 7-.5 10 1 3-1.5 6-2 10-1V4.5C18 3.6 15 4 12 6v14"/></symbol>
-  <symbol id="icon-rewind" viewBox="0 0 24 24"><path d="M3 11a9 9 0 1 1 2.3 7M3 5.5V11h5.5M12 7v5l3.6 2.4"/></symbol>
-  <symbol id="icon-chevron" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
-  <symbol id="icon-arrow" viewBox="0 0 24 24"><path d="M4 12h16m-6-6 6 6-6 6"/></symbol>
-  <symbol id="icon-down" viewBox="0 0 24 24"><path d="M12 3v17m-7-7 7 7 7-7"/></symbol>
-  <symbol id="icon-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.4 1.4m11.2 11.2L19 19M5 19l1.4-1.4M17.6 6.4 19 5"/></symbol>
-  <symbol id="icon-moon" viewBox="0 0 24 24"><path d="M20.5 15.5A9 9 0 0 1 8.5 3.6a9 9 0 1 0 12 11.9Z"/><path d="M17 3v5m-2.5-2.5h5"/></symbol>
-  <symbol id="icon-pen" viewBox="0 0 24 24"><path d="m3.5 20.5 1-5 12-12a2.8 2.8 0 0 1 4 4l-12 12-5 1ZM14 6l4 4M5 15l4 4M13 20h8"/></symbol>
-  <symbol id="icon-talk" viewBox="0 0 24 24"><path d="M21 11c0 5-4 8-9 8a11 11 0 0 1-3.7-.65L3 20l1.6-4.9C3.6 14 3 12.6 3 11c0-5 4-8 9-8s9 3 9 8Z"/><path d="M8 11h.1m3.9 0h.1m3.9 0h.1" stroke-width="2.6"/></symbol>
-  <symbol id="icon-spark" viewBox="0 0 50 50"><path d="M2 30Q15 29 16 10Q17 28 30 30Q17 32 16 49Q15 32 2 30M26 12Q34 11 35 0Q36 11 44 12Q36 13 35 24Q34 13 26 12"/></symbol>
+<a class="skip" href="#product" data-t="skip">跳到产品界面</a>
+
+<svg class="sprite" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+  <symbol id="i-logo" viewBox="0 0 64 64"><rect width="64" height="64" rx="16" fill="#B44D19"/><path d="M43 10a22 22 0 1 0 10 35A21 21 0 0 1 43 10Z" fill="#FFE9A8"/></symbol>
+  <symbol id="i-git" viewBox="0 0 24 24"><path d="M12 2C6.48 2 2 6.58 2 12.23c0 4.52 2.87 8.35 6.84 9.7.5.1.68-.22.68-.49 0-.24-.01-.88-.01-1.73-2.78.62-3.37-1.37-3.37-1.37-.45-1.18-1.11-1.49-1.11-1.49-.91-.64.07-.63.07-.63 1 .07 1.53 1.05 1.53 1.05.9 1.57 2.35 1.12 2.92.86.09-.66.35-1.12.63-1.38-2.22-.26-4.55-1.14-4.55-5.08 0-1.12.39-2.04 1.03-2.76-.1-.26-.45-1.3.1-2.71 0 0 .84-.28 2.75 1.05a9.3 9.3 0 0 1 5.02 0c1.91-1.33 2.75-1.05 2.75-1.05.55 1.41.2 2.45.1 2.71.64.72 1.03 1.64 1.03 2.76 0 3.95-2.34 4.82-4.57 5.07.36.32.68.94.68 1.9 0 1.37-.01 2.48-.01 2.82 0 .27.18.59.69.49A10.22 10.22 0 0 0 22 12.23C22 6.58 17.52 2 12 2Z"/></symbol>
+  <symbol id="i-expand" viewBox="0 0 24 24"><path d="M14 5h5v5M19 5l-6 6M10 19H5v-5M5 19l6-6"/></symbol>
+  <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+  <symbol id="i-down" viewBox="0 0 24 24"><path d="M12 4v11m-5-4.5 5 5 5-5M5 20h14"/></symbol>
+  <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M5 12h14m-5-5 5 5-5 5"/></symbol>
+  <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8.5" y="8.5" width="11" height="11" rx="2"/><path d="M5.5 15.5H5a1 1 0 0 1-1-1V6a2 2 0 0 1 2-2h8.5a1 1 0 0 1 1 1v.5"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7.5"/></symbol>
+  <symbol id="i-reset" viewBox="0 0 24 24"><path d="M5 9a7.5 7.5 0 1 1-.4 5M5 4v5h5"/></symbol>
+  <symbol id="i-moon" viewBox="0 0 24 24"><path d="M19.5 14.5A8 8 0 0 1 9.5 4.5a8 8 0 1 0 10 10Z"/></symbol>
+  <symbol id="i-chat" viewBox="0 0 24 24"><path d="M5 5h14a1 1 0 0 1 1 1v9.5a1 1 0 0 1-1 1h-8L6.5 20v-3.5H5a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1Z"/></symbol>
+  <symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M4 12h16M12 4c2.3 2.2 3.4 4.9 3.4 8s-1.1 5.8-3.4 8c-2.3-2.2-3.4-4.9-3.4-8S9.7 6.2 12 4Z"/></symbol>
+  <symbol id="i-bookmark" viewBox="0 0 24 24"><path d="M7 4h10v16l-5-3.5L7 20Z"/></symbol>
+  <symbol id="i-book" viewBox="0 0 24 24"><path d="M12 7c-1.8-1.5-4.3-2-7-1.5v12c2.7-.5 5.2 0 7 1.5 1.8-1.5 4.3-2 7-1.5v-12c-2.7-.5-5.2 0-7 1.5Zm0 0v12"/></symbol>
+  <symbol id="i-spark" viewBox="0 0 24 24"><path d="M12 4c.6 4.6 3.4 7.4 8 8-4.6.6-7.4 3.4-8 8-.6-4.6-3.4-7.4-8-8 4.6-.6 7.4-3.4 8-8Z"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4 4"/></symbol>
+  <symbol id="i-folder" viewBox="0 0 24 24"><path d="M4 6.5h5l2 2h9V18a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1Z"/></symbol>
+  <symbol id="i-plug" viewBox="0 0 24 24"><path d="M9 4v4m6-4v4M7 8h10v3a5 5 0 0 1-10 0Zm5 8v4"/></symbol>
 </svg>
 
+<header class="top" data-top>
+  <div class="wrap top-row">
+    <a class="brand" href="#top" aria-label="秋月 OS 首页" data-aria="brandAria"><svg aria-hidden="true"><use href="#i-logo"/></svg><span data-t="brand">秋月 OS</span></a>
+    <nav class="top-nav" aria-label="页面导航" data-aria="navAria">
+      <a href="#life" data-t="navLife">自主生活</a>
+      <a href="#group" data-t="navGroup">群聊</a>
+      <a href="#memory" data-t="navMemory">记忆</a>
+      <a href="#persona" data-t="navPersona">人设</a>
+      <a href="#apps" data-t="navApps">接入</a>
+    </nav>
+    <div class="top-end">
+      <a class="top-git" href="https://github.com/Qiuyue-OS/Qiuyue" target="_blank" rel="noopener noreferrer" aria-label="GitHub 仓库" data-aria="gitAria"><svg aria-hidden="true" class="fill"><use href="#i-git"/></svg><span>GitHub</span></a>
+      <a class="lang-switch" id="language" href="?lang=en" lang="en" hreflang="en" aria-label="Switch to English">EN</a>
+      <a class="btn btn-small btn-primary" href="#start" data-t="navDownload">下载</a>
+    </div>
+  </div>
+</header>
+
 <main id="main">
-  <section class="hero" id="playground" aria-labelledby="title">
-    <div class="scenery" role="img" aria-label="午后，秋月坐在沿海电车的窗边，手里拿着手机。">
-      <picture>
-        <source media="(max-aspect-ratio: 4/5), (max-width: 540px)" srcset="assets/coast/day-mobile.webp">
-        <img src="assets/coast/day.webp" width="1585" height="992" fetchpriority="high" alt="">
-      </picture>
-      <picture>
-        <source media="(max-aspect-ratio: 4/5), (max-width: 540px)" data-srcset="assets/coast/tea-mobile.webp">
-        <img data-scene="tea" data-src="assets/coast/tea.webp" width="1585" height="992" alt="">
-      </picture>
-      <picture>
-        <source media="(max-aspect-ratio: 4/5), (max-width: 540px)" data-srcset="assets/coast/soda-mobile.webp">
-        <img data-scene="soda" data-src="assets/coast/soda.webp" width="1585" height="992" alt="">
-      </picture>
-    </div>
-    <header class="masthead">
-      <a class="brand" href="#top"><img src="assets/favicon.svg" alt="" width="36" height="36"><span class="zh">秋月</span><span class="en">Qiuyue</span> <b>OS</b></a>
-      <nav class="primary" aria-label="项目入口" data-label-en="Explore Qiuyue OS">
-        <a href="#preview" data-gallery="chronicle" aria-haspopup="dialog">
-          <svg aria-hidden="true"><use href="#icon-screen"/></svg><span class="zh">真实界面</span><span class="en">WebUI</span>
-        </a>
-        <a href="#quickstart">
-          <span class="zh">安装</span><span class="en">Install</span><span class="more zh">与文档</span><span class="more en">&amp; docs</span><svg aria-hidden="true"><use href="#icon-chevron"/></svg>
-        </a>
-      </nav>
-      <nav class="preferences" aria-label="项目与偏好设置" data-label-en="Project and preferences">
-        <a href="https://github.com/Qiuyue-OS/Qiuyue" aria-label="GitHub" target="_blank" rel="noopener noreferrer"><svg aria-hidden="true" class="solid"><use href="#icon-git"/></svg><span>GitHub</span></a>
-        <a id="language" href="?lang=en" lang="en" hreflang="en" aria-label="EN · Switch to English"><span class="zh">EN</span><span class="en">中文</span></a>
-        <button type="button" id="theme" aria-label="切换深色主题"><svg aria-hidden="true"><use href="#icon-moon"/></svg><svg aria-hidden="true"><use href="#icon-sun"/></svg></button>
-      </nav>
-    </header>
-
-    <div class="intro">
-      <h1 id="title" tabindex="-1">
-        <span class="zh"><span>换个窗口<i>，</i><svg aria-hidden="true" class="solid"><use href="#icon-spark"/></svg></span><span>秋月<em>还记得</em><i>。</i></span></span>
-        <span class="en"><span>Switch apps.<svg aria-hidden="true" class="solid"><use href="#icon-spark"/></svg></span> <span>She <em>remembers.</em></span></span>
-      </h1>
-      <p class="lead zh">用 <strong>秋月 OS</strong> 在电脑上创建数字生命。<br>换个应用，和她接着聊。</p>
-      <p class="lead en"><strong>Qiuyue OS</strong> gives a digital life a home on your computer. Keep talking across apps.</p>
-      <div class="story">
-        <div class="route">
-          <span aria-current="step"><svg aria-hidden="true" class="solid"><use href="#icon-discord"/></svg><span class="zh">Discord 群聊</span><span class="en">Discord group</span></span>
-          <div class="track" aria-hidden="true"><svg aria-hidden="true" class="solid"><use href="#icon-railcar"/></svg></div>
-          <span><svg aria-hidden="true" class="solid"><use href="#icon-telegram"/></svg><span class="zh">Telegram 私聊</span><span class="en">Telegram DM</span></span>
+<section class="hero" aria-labelledby="h1">
+  <div class="wrap">
+    <div class="hero-head">
+      <div class="hero-copy">
+        <p class="eyebrow" data-t="eyebrow">秋月 OS</p>
+        <h1 id="h1" data-lines="h1"><span>开源的</span><span>数字生命系统</span></h1>
+        <p class="tagline" data-t="tagline">人设由你写，日子由 TA 过。</p>
+        <p class="lead phrases" data-phrases="lead"><span class="nb">在你的电脑上养一个数字生命：</span><span class="nb">没人找时忙自己的事，</span><span class="nb">在群里像朋友一样接话，</span><span class="nb">聊过的事记得住。</span></p>
+        <div class="actions">
+          <a class="btn btn-primary" href="#start"><svg aria-hidden="true"><use href="#i-down"/></svg><span data-t="ctaDownload">下载</span></a>
+          <a class="btn btn-line" href="#product"><span data-t="ctaProduct">查看产品</span><svg aria-hidden="true"><use href="#i-arrow"/></svg></a>
         </div>
-        <div class="exchange">
-          <div class="afternoon">
-            <p class="dialogue"><b class="zh">秋月</b><b class="en">Qiuyue</b><span class="zh">看着这片海，最想喝点什么？</span><span class="en">Sea view, sunshine… what’ll you have?</span></p>
-            <div class="choices" role="group" aria-label="选一杯饮料" data-label-en="Choose a drink">
-              <button type="button" data-pick="tea">
-                <img src="assets/coast/jasmine.webp" width="174" height="186" alt="">
-                <span><b class="zh">热茉莉花茶</b><b class="en">Jasmine tea</b><small class="zh">不加糖</small><small class="en">No sugar</small></span><svg aria-hidden="true"><use href="#icon-chevron"/></svg>
-              </button>
-              <button type="button" data-pick="soda">
-                <img src="assets/coast/orange.webp" width="174" height="186" alt="">
-                <span><b class="zh">橘子汽水</b><b class="en">Orange soda</b><small class="zh">冰块加满</small><small class="en">Extra ice</small></span><svg aria-hidden="true"><use href="#icon-chevron"/></svg>
-              </button>
-            </div>
-            <p class="hint"><svg aria-hidden="true"><use href="#icon-touch"/></svg><span class="zh">选一句回复，看看晚上会聊到什么</span><span class="en">Choose a drink to see what happens tonight.</span></p>
-          </div>
-
-          <div class="evening" hidden>
-            <p class="dialogue"><b data-en="You">你</b><span data-en="I got my acceptance letter!">我收到录取通知啦！</span></p>
-            <p class="dialogue"><b data-en="Qiuyue">秋月</b><span id="answer"></span></p>
-            <div class="actions">
-              <button type="button" class="button" id="again-button"><svg aria-hidden="true"><use href="#icon-loop"/></svg><span data-en="Try another">换个回答</span></button>
-              <button type="button" class="text-link" id="again" aria-controls="memory" aria-haspopup="dialog"><svg aria-hidden="true"><use href="#icon-rewind"/></svg><span data-en="Read your reply">回看下午的原话</span></button>
-            </div>
-          </div>
-        </div>
-        <p class="sr-only" id="story-status" role="status" aria-atomic="true"></p>
+        <p class="meta phrases" data-phrases="meta"><span class="nb">MIT 开源 ·</span> <span class="nb">Windows / macOS / Linux ·</span> <span class="nb">需自备能看图的模型</span></p>
       </div>
-    </div>
-    <a class="read-on" href="#why"><svg aria-hidden="true"><use href="#icon-down"/></svg><span class="zh">翻开秋月的日记</span><span class="en">Open Qiuyue’s diary</span></a>
-  </section>
-
-  <section class="chapter diary" id="why" aria-labelledby="diary-heading">
-    <div class="spread">
-      <div class="chapter-copy">
-        <p class="eyebrow"><svg aria-hidden="true"><use href="#icon-doc"/></svg><span data-en="A life of her own">自主生活</span></p>
-        <h2 id="diary-heading">
-          <span class="zh">没人找她时，<br>秋月在忙什么？</span>
-          <span class="en">What does she do<br>between chats?</span>
-        </h2>
-        <p data-en="When the chat goes quiet, Qiuyue can make plans of her own. This week, she’s painting the cover for her next single.">聊天安静下来，秋月会自己安排时间。
-这几天，她在给新歌画封面。</p>
-        <a class="text-link" href="assets/preview-chronicle-zh.png" data-gallery="chronicle" aria-haspopup="dialog"><svg aria-hidden="true"><use href="#icon-screen"/></svg><span data-en="See her Life Chronicle">看看她的一天</span><svg aria-hidden="true"><use href="#icon-arrow"/></svg></a>
-      </div>
-      <div class="journal">
-        <article class="book" aria-live="polite" aria-atomic="true">
-          <picture>
-            <source media="(max-resolution: 1dppx), (max-width: 430px) and (max-resolution: 2dppx)" srcset="assets/coast/journal-small.webp">
-            <img class="paper" loading="lazy" fetchpriority="low" width="1435" height="820" src="assets/coast/journal.webp" alt="一本摊开的日记。左页的水彩画里，小鱼提着一盏金色的灯。">
-          </picture>
-          <img class="painting" width="645" height="675" alt="" hidden>
-          <div class="entry">
-            <p class="entry-date"><span>星期一</span> <time>21:08</time></p>
-            <h3>一盏小灯</h3>
-            <p class="entry-text">纪录片里的深海鱼，出门还自带小灯。忍不住画了一条，想把它放到新歌的封面上。</p>
-          </div>
-        </article>
-        <div class="turns">
-          <button type="button" data-turn="-1" aria-label="上一篇日记" data-label-en="Previous entry"><svg aria-hidden="true"><use href="#icon-arrow"/></svg></button>
-          <span class="page-count">01 / 03</span>
-          <button type="button" data-turn="1"><span data-en="Next entry">翻一页</span><svg aria-hidden="true"><use href="#icon-arrow"/></svg></button>
-        </div>
-      </div>
-    </div>
-  </section>
-
-  <section class="chapter personas" id="mascot" aria-labelledby="persona-heading" data-persona="qiuyue">
-    <div class="spread">
-      <figure class="portrait">
-        <img loading="lazy" fetchpriority="low" src="assets/coast/qiuyue.webp" width="720" height="720" alt="">
-        <figcaption><strong>秋月</strong><span>虚拟独立歌手</span><svg aria-hidden="true" class="solid"><use href="#icon-spark"/></svg></figcaption>
-      </figure>
-      <div class="chapter-copy">
-        <p class="eyebrow"><svg aria-hidden="true"><use href="#icon-pen"/></svg><span data-en="Make them your own">人设创作</span></p>
-        <h2 id="persona-heading" data-en="Same rain, different voices.">同一场雨，三种回答。</h2>
-        <p data-en="Write a persona or import a character card. Try the same line with three of the built-in characters.">你可以自己写人设，也能导入角色卡。
-先听听这三位预设角色怎么说。</p>
-        <div class="voices" role="group" aria-label="选择人设" data-label-en="Choose a persona">
-          <button type="button" data-voice="qiuyue" aria-pressed="true" data-en="Qiuyue">秋月</button>
-          <button type="button" data-voice="lin-cheng" aria-pressed="false" data-en="Lin Cheng">林澄</button>
-          <button type="button" data-voice="shen-zhou" aria-pressed="false" data-en="Shen Zhou">沈昼</button>
-        </div>
-        <div class="lines">
-          <p class="dialogue"><b data-en="You">你</b><span data-en="It’s raining outside.">窗外下雨了。</span></p>
-          <p class="dialogue voice" aria-live="polite" aria-atomic="true"><b>秋月</b><span>听，雨棚上那位鼓手，今天还挺稳的。</span></p>
-        </div>
-        <a class="text-link" id="persona-file" href="https://github.com/Qiuyue-OS/Qiuyue/blob/main/persona.example.zh.md" target="_blank" rel="noopener noreferrer"><span>读读秋月的人设</span><svg aria-hidden="true"><use href="#icon-out"/></svg></a>
-      </div>
-    </div>
-  </section>
-
-  <section class="chapter company" id="preview" aria-labelledby="group-heading">
-    <div class="spread">
-      <div class="chapter-copy">
-        <p class="eyebrow"><svg aria-hidden="true"><use href="#icon-talk"/></svg><span data-en="In the group chat">群聊里的秋月</span></p>
-        <h2 id="group-heading">
-          <span class="zh">有时接一句，<br>有时听你们聊。</span>
-          <span class="en">She knows when<br>to chime in.</span>
-        </h2>
-        <div class="conversation">
-          <p class="dialogue"><b data-en="Lin">小林</b><span data-en="Meet at the station at eight?">明早八点，车站见？</span></p>
-          <p class="dialogue"><b data-en="Mei">阿遥</b><span data-en="I’ll wait by the south exit.">行，我在南口等你。</span></p>
-          <p class="pause"><span data-en="Qiuyue listens">秋月在听</span></p>
-          <p class="dialogue"><b data-en="Lin">小林</b><span data-en="Now to break up with my bed…">得先和我的被窝分个手。</span></p>
-          <p class="dialogue"><b data-en="Qiuyue">秋月</b><span data-en="You’ll be back together in one snooze.">你俩的冷静期又是五分钟吧。</span></p>
-        </div>
-      </div>
-      <figure class="webui">
-        <a class="snapshot" href="assets/coast/group-zh.webp" data-gallery="group" aria-haspopup="dialog" aria-label="放大本地对话界面" data-label-en="Enlarge the Local Chat screenshot">
-          <img class="zh" loading="lazy" fetchpriority="low" width="2420" height="1736" src="assets/coast/group-zh.webp" alt="">
-          <img class="en" loading="lazy" fetchpriority="low" width="2420" height="1736" src="assets/coast/group-en.webp" alt="">
-          <span><svg aria-hidden="true"><use href="#icon-magnify"/></svg></span>
-        </a>
-        <figcaption><span data-en="WebUI · Local Chat">WebUI · 本地对话</span><button type="button" class="text-link" data-gallery="group" aria-haspopup="dialog"><span data-en="Explore the interface">查看真实界面</span><svg aria-hidden="true"><use href="#icon-arrow"/></svg></button></figcaption>
+      <figure class="mascot">
+        <img src="assets/qiuyue-mascot.webp" width="376" height="760" alt="秋月，秋月 OS 的看板娘：浅紫色长发，戴着耳机" data-mascot-img>
+        <figcaption data-t="mascotCaption">看板娘 秋月</figcaption>
       </figure>
     </div>
-  </section>
 
-  <section class="chapter install" id="quickstart" aria-labelledby="install-heading">
-    <div class="spread">
-      <div class="chapter-copy">
-        <p class="eyebrow"><svg aria-hidden="true"><use href="#icon-download"/></svg><span data-en="Get started">开始使用</span></p>
-        <h2 id="install-heading">
-          <span class="zh">在你的电脑上，<br>和秋月打个招呼。</span>
-          <span class="en">Say hello on your own computer.</span>
-        </h2>
-        <p data-en="Choose a name, connect a model that can see images, then say hello in Local Chat.">取个名字，连接支持图片输入的模型，就能在「本地对话」里聊上第一句。</p>
-        <a class="text-link" href="#docs"><svg aria-hidden="true"><use href="#icon-doc"/></svg><span data-en="Guides and resources">文档与资源</span><svg aria-hidden="true"><use href="#icon-down"/></svg></a>
+    <figure class="window product" id="product">
+      <picture>
+        <source media="(max-width: 760px)" srcset="assets/chronicle-zh-mobile.webp" width="1068" height="1659" data-hero-mobile>
+        <img src="assets/chronicle-zh-desktop.webp" width="2470" height="1921" fetchpriority="high" data-ui-desktop="950" data-ui-phone="356" data-hero-desktop alt="秋月 OS 生活记录页实机界面：秋月的一天，2026 年 12 月 23 日，当日速览、跨天追求和从早到晚的记录。">
+      </picture>
+      <figcaption><span data-t="heroCaption">「生活记录」实机界面</span><button type="button" class="zoom" data-zoom><svg aria-hidden="true"><use href="#i-expand"/></svg><span data-t="zoomLabel">放大</span></button></figcaption>
+    </figure>
+  </div>
+</section>
+
+<section class="sec" id="life" aria-labelledby="h-life">
+  <div class="wrap split">
+    <div class="split-copy">
+      <p class="label"><b>01</b><span data-t="lifeLabel">自主生活</span></p>
+      <h2 id="h-life" data-lines="lifeHeading"><span>没人找时，</span><span>TA 忙自己的。</span></h2>
+      <p class="body phrases" data-phrases="lifeBody"><span class="nb">看什么、</span><span class="nb">追什么、</span><span class="nb">什么时候睡，</span><span class="nb">照着你写的人设，</span><span class="nb">由 TA 自己拿主意。</span><span class="nb">做过的事按时间记在</span><span class="nb">「生活记录」里。</span></p>
+      <div class="rows" role="tablist" aria-label="在生活记录里看" data-aria="lifeTabsAria" aria-orientation="vertical">
+        <button type="button" role="tab" id="lt-online" aria-selected="true" aria-controls="day-card" data-focus="online"><b data-t="lifeTabOnlineTitle">找东西看</b><span data-t="lifeTabOnlineDesc">读网页、刷订阅和视频</span></button>
+        <button type="button" role="tab" id="lt-pursuit" aria-selected="false" aria-controls="day-card" data-focus="pursuit" tabindex="-1"><b data-t="lifeTabPursuitTitle">追好几天的事</b><span data-t="lifeTabPursuitDesc">一部剧、一本书、一个爱好，记着做到哪了</span></button>
+        <button type="button" role="tab" id="lt-diary" aria-selected="false" aria-controls="day-card" data-focus="diary" tabindex="-1"><b data-t="lifeTabDiaryTitle">写日记</b><span data-t="lifeTabDiaryDesc">用自己的话记下在意的事</span></button>
+        <button type="button" role="tab" id="lt-rest" aria-selected="false" aria-controls="day-card" data-focus="rest" tabindex="-1"><b data-t="lifeTabRestTitle">到点睡觉</b><span data-t="lifeTabRestDesc">群消息先攒着，醒来翻一遍；被 @ 照样叫得醒</span></button>
       </div>
-      <div class="methods">
-        <div class="tabs" role="tablist" aria-label="安装方式" data-label-en="Installation method">
-          <button type="button" role="tab" id="desktop-tab" aria-selected="true" aria-controls="desktop" data-en="Desktop">桌面端</button>
-          <button type="button" role="tab" id="docker-tab" tabindex="-1" aria-selected="false" aria-controls="docker">Docker</button>
-          <button type="button" role="tab" id="source-tab" tabindex="-1" aria-selected="false" aria-controls="source" data-en="Source">源码</button>
-        </div>
-        <div id="desktop" role="tabpanel" aria-labelledby="desktop-tab">
-          <div class="platform">
-            <label for="os" data-en="Your computer">选择系统</label>
-            <select id="os">
-              <option value="windows">Windows · x64</option>
-              <option value="mac">macOS</option>
-              <option value="linux">Linux · x64</option>
-            </select>
+      <p class="row-desc" data-row-desc aria-hidden="true">读网页、刷订阅和视频</p>
+    </div>
+
+    <div class="card day" id="day-card" role="tabpanel" aria-labelledby="lt-online">
+      <div class="card-head"><strong data-t="dayCardTitle">秋月的一天</strong><span data-t="dayCardDate">2026-12-23 · 星期三</span></div>
+      <ol class="day-list" data-day-list>
+        <li class="entry" data-entry="rest">
+          <time>07:30</time><span class="dot tone-rest"><svg aria-hidden="true"><use href="#i-moon"/></svg></span>
+          <div class="entry-body">
+            <p class="entry-kind"><b class="tone-rest">休息</b><span>真实经历</span></p>
+            <p class="entry-title">补看了 1 个群的 26 条消息</p>
+            <p class="entry-text">2026-12-22 23:40 – 07:30</p>
           </div>
-          <p id="filename">Windows x64 · setup.exe</p>
-          <div class="actions">
-            <a class="button" href="https://github.com/Qiuyue-OS/Qiuyue/releases/latest" target="_blank" rel="noopener noreferrer"><svg aria-hidden="true"><use href="#icon-download"/></svg><span data-en="Get Qiuyue OS">前往下载</span><svg aria-hidden="true"><use href="#icon-out"/></svg></a>
-            <a class="text-link" data-doc href="https://github.com/Qiuyue-OS/Qiuyue/blob/main/docs/desktop.zh.md" target="_blank" rel="noopener noreferrer"><span data-en="Desktop guide">桌面安装指南</span><svg aria-hidden="true"><use href="#icon-out"/></svg></a>
+        </li>
+        <li class="entry" data-entry="chat">
+          <time>08:12</time><span class="dot"><svg aria-hidden="true"><use href="#i-chat"/></svg></span>
+          <div class="entry-body">
+            <p class="entry-kind"><b>社交互动</b><span>真实经历</span></p>
+            <p class="entry-title">周末小分队</p>
+            <p class="entry-text">收到 1 条消息 · 没有回复记录</p>
           </div>
-          <details>
-            <summary data-en="Portable builds and first launch">便携版与首次启动</summary>
-            <p data-en="Look for portable.zip on Windows or portable.tar.gz on macOS and Linux. Keep the userdata folder when upgrading.">在发布页选择 Windows 的 portable.zip，或 macOS 和 Linux 的 portable.tar.gz。升级便携版时保留 userdata 目录。</p>
-            <a class="text-link" href="assets/first-launch.svg" target="_blank" rel="noopener noreferrer"><span data-en="Windows and macOS first-launch screens">Windows 与 macOS 首次启动图解</span><svg aria-hidden="true"><use href="#icon-out"/></svg></a>
-          </details>
+        </li>
+        <li class="entry on" data-entry="online">
+          <time>10:05</time><span class="dot tone-online"><svg aria-hidden="true"><use href="#i-globe"/></svg></span>
+          <div class="entry-body">
+            <p class="entry-kind"><b class="tone-online">线上探索</b><span>真实经历</span></p>
+            <p class="entry-title">深海鱼为什么会发光</p>
+            <p class="entry-text"><span class="tag tag-info">web-reader</span>阅读</p>
+          </div>
+        </li>
+        <li class="entry" data-entry="pursuit">
+          <time>14:10</time><span class="dot tone-pursuit"><svg aria-hidden="true"><use href="#i-bookmark"/></svg></span>
+          <div class="entry-body">
+            <p class="entry-kind"><b class="tone-pursuit">跨天追求</b><span>真实经历</span></p>
+            <p class="entry-title">追完那部深海纪录片 <small>推进</small></p>
+            <p class="entry-text">看到第三集，热泉边上的虾挤得跟早高峰一样。</p>
+          </div>
+        </li>
+        <li class="entry" data-entry="diary">
+          <time>21:30</time><span class="dot tone-diary"><svg aria-hidden="true"><use href="#i-book"/></svg></span>
+          <div class="entry-body">
+            <p class="entry-kind"><b class="tone-diary">日记</b><span>真实经历</span></p>
+            <p class="entry-title">会发光的鱼</p>
+            <p class="entry-text">看到一种鱼自己带灯，有点喜欢。小林早上说要汇报，晚上问问。</p>
+          </div>
+        </li>
+        <li class="entry" data-entry="evening">
+          <time>22:03<span>22:08</span></time><span class="dot"><svg aria-hidden="true"><use href="#i-chat"/></svg></span>
+          <div class="entry-body">
+            <p class="entry-kind"><b>社交互动</b><span>真实经历</span></p>
+            <p class="entry-title">周末小分队</p>
+            <p class="entry-text">收到 2 条消息 · 发出 3 条回复</p>
+          </div>
+        </li>
+        <li class="entry" data-entry="impression">
+          <time>22:30</time><span class="dot tone-diary"><svg aria-hidden="true"><use href="#i-spark"/></svg></span>
+          <div class="entry-body">
+            <p class="entry-kind"><b class="tone-diary">印象</b><span>真实经历</span></p>
+            <p class="entry-title">小林 <small>新增</small></p>
+            <p class="entry-text">嘴上喊累，其实想有人接一句玩笑。</p>
+            <details class="evidence">
+              <summary>外部证据 · 1</summary>
+              <blockquote><span>12-23 22:03 · 周末小分队 · 小林</span>终于到家了 累瘫</blockquote>
+            </details>
+          </div>
+        </li>
+      </ol>
+    </div>
+  </div>
+</section>
+
+<section class="sec" id="group" aria-labelledby="h-group">
+  <div class="wrap">
+    <div class="head">
+      <p class="label"><b>02</b><span data-t="groupLabel">群聊</span></p>
+      <h2 id="h-group" data-lines="groupHeading"><span>会接梗，</span><span>也知道什么时候别插嘴。</span></h2>
+      <p class="body phrases" data-phrases="groupBody"><span class="nb">不是 @ 一下才开口的问答机，</span><span class="nb">也不会条条都回。</span><span class="nb">每一轮是回了还是主动沉默，</span><span class="nb">「思考透视」里看得到。</span></p>
+    </div>
+    <div class="duo">
+      <div class="card chat">
+        <div class="card-head"><strong data-t="chatCardTitle">本地对话</strong><span class="tag tag-accent" data-t="chatCardTag">群聊 · trip</span></div>
+        <div class="stream">
+          <button type="button" class="msg" data-round="quiet" aria-pressed="false" aria-controls="xray">
+            <span class="who" data-t="chatMsg1Who">小林</span><span class="bubble" data-t="chatMsg1Text">明早八点，车站见？</span>
+          </button>
+          <button type="button" class="msg-note" data-round="quiet" aria-pressed="false" aria-controls="xray" data-t="chatSilenceNote">秋月 主动保持沉默</button>
+          <button type="button" class="msg" data-round="joke" aria-pressed="true" aria-controls="xray">
+            <span class="who" data-t="chatMsg2Who">阿遥</span><span class="bubble" data-t="chatMsg2Text">行，得先和我的被窝分个手。</span>
+          </button>
+          <button type="button" class="msg mine" data-round="joke" aria-pressed="true" aria-controls="xray">
+            <span class="who" data-t="chatMsg3Who">秋月</span><span class="bubble" data-t="chatMsg3Text">你俩的冷静期又是五分钟吧</span>
+          </button>
         </div>
-        <div id="docker" role="tabpanel" aria-labelledby="docker-tab" hidden>
-          <p><a href="docker-compose.yml" download="docker-compose.yml" data-en="Save docker-compose.yml">下载 docker-compose.yml</a><span data-en=" to an empty folder and run"> 到空目录，在该目录执行</span></p>
-          <div class="command"><pre><code id="code-docker">QIUYUE_LANG=zh docker compose up -d qiuyue-webui
-docker compose logs -f qiuyue-webui</code></pre><button type="button" data-copy="code-docker">复制</button></div>
-          <p data-en="Copy the login token and press Ctrl+C. Open 127.0.0.1:8848, save the model and key, then run docker compose up -d.">复制登录令牌，按 Ctrl+C 退出日志。打开 127.0.0.1:8848，保存模型和密钥，再运行 docker compose up -d。</p>
-          <a class="text-link" data-doc href="https://github.com/Qiuyue-OS/Qiuyue/blob/main/README.zh.md#快速开始" target="_blank" rel="noopener noreferrer"><span data-en="Docker and remote access">Docker 与远程访问</span><svg aria-hidden="true"><use href="#icon-out"/></svg></a>
+        <p class="card-hint" data-t="chatHint">点一条消息，看那一轮的思考</p>
+      </div>
+
+      <div class="card xray" id="xray" aria-live="polite">
+        <div class="card-head"><strong data-t="xrayTitle">思考透视</strong><span data-round-of>阿遥的消息这一轮</span></div>
+        <div class="round" data-round="quiet" hidden>
+          <p class="round-result"><span class="tag tag-plain" data-t="xrayQuietTag">主动保持沉默（Silence）</span></p>
+          <section><h4 data-t="xrayRecallHeading">自动唤醒的记忆</h4><p class="muted" data-t="xrayNoRecall">暂无召回记录</p></section>
+          <section><h4 data-t="xrayGrowthHeading">在场生效的自我成长</h4><p class="chips" data-xray-chips="quiet"><span class="chip">习惯 · 先接梗，再关心</span><span class="chip">印象 · 小林</span><span class="chip">追求 · 追完那部深海纪录片</span></p></section>
+          <section><h4 data-t="xrayActionsHeading">本轮动作与新写入记忆</h4><p class="muted" data-t="xrayNoTools">未调用工具</p><p class="muted" data-t="xrayNoWrites">未写入新记忆</p></section>
         </div>
-        <div id="source" role="tabpanel" aria-labelledby="source-tab" hidden>
-          <p><a href="https://github.com/Qiuyue-OS/Qiuyue" target="_blank" rel="noopener noreferrer" data-en="Clone the repository">克隆仓库</a><span data-en=", then run these commands in its root with Node.js from .nvmrc.">，在项目根目录使用 .nvmrc 指定的 Node.js 版本。</span></p>
-          <div class="command"><pre><code id="code-source">nvm install &amp;&amp; nvm use
-npm ci
-npm run dev -- init --lang zh --config config.json</code></pre><button type="button" data-copy="code-source">复制</button></div>
-          <p><a data-doc href="https://github.com/Qiuyue-OS/Qiuyue/blob/main/README.zh.md#快速开始" target="_blank" rel="noopener noreferrer" data-en="Configure the model and credentials">配置模型与密钥</a><span data-en=", then start the service.">后启动服务。</span></p>
-          <div class="command"><pre><code id="code-run">npm run dev -- validate --config config.json
+        <div class="round" data-round="joke">
+          <p class="round-result"><span class="tag tag-ok" data-t="xrayActedTag">已回应</span></p>
+          <section><h4 data-t="xrayRecallHeading">自动唤醒的记忆</h4><p class="muted" data-t="xrayNoRecall">暂无召回记录</p></section>
+          <section><h4 data-t="xrayGrowthHeading">在场生效的自我成长</h4><p class="chips" data-xray-chips="joke"><span class="chip">习惯 · 先接梗，再关心</span><span class="chip">追求 · 追完那部深海纪录片</span></p></section>
+          <section><h4 data-t="xrayActionsHeading">本轮动作与新写入记忆</h4><p class="chips"><code class="chip">local_main__send_message</code></p><p class="muted" data-t="xrayNoWrites">未写入新记忆</p></section>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="sec" id="memory" aria-labelledby="h-mem">
+  <div class="wrap">
+    <div class="head">
+      <p class="label"><b>03</b><span data-t="memLabel">记忆</span></p>
+      <h2 id="h-mem" data-lines="memHeading"><span>记得的事，</span><span>你看得到，也改得了。</span></h2>
+      <p class="body phrases" data-phrases="memBody"><span class="nb">记得谁、</span><span class="nb">记得什么，</span><span class="nb">都能翻出来：</span><span class="nb">点开看当时的原话，</span><span class="nb">记错了改掉，</span><span class="nb">不想留的删掉。</span><span class="nb">换个聊天软件还是同一个 TA，</span><span class="nb">同一个人的两个账号，</span><span class="nb">在这里关联一下就认得。</span></p>
+    </div>
+
+    <div class="mem-grid">
+    <div class="card memo" data-memo>
+      <div class="card-head person">
+        <span class="avatar" aria-hidden="true" data-t="memoAvatar">小</span>
+        <strong data-t="memoPerson">小林</strong><span data-t="memoRole">当前印象</span>
+      </div>
+      <div class="memo-body" data-memo-live>
+        <p class="memo-meta"><span class="tag tag-info" data-t="memoKind">印象</span><span class="tag tag-ok" data-state>生效中</span><span data-t="memoImportance">重要度 6/10</span><time data-when>2026-12-23 22:30</time></p>
+        <p class="memo-content" data-content>嘴上喊累，其实想有人接一句玩笑。</p>
+        <div class="memo-actions">
+          <button type="button" data-act="source" aria-expanded="true" aria-controls="mp-source" data-t="actSource">溯源</button>
+          <button type="button" data-act="correct" aria-expanded="false" aria-controls="mp-correct" data-t="actCorrect">修正</button>
+          <button type="button" data-act="retire" aria-expanded="false" aria-controls="mp-retire" data-t="actRetire">停用</button>
+          <button type="button" class="danger" data-act="forget" aria-expanded="false" aria-controls="mp-forget" data-t="actForget">删除</button>
+        </div>
+        <p class="memo-status" role="status" data-status></p>
+
+        <div class="panel" id="mp-source" data-panel="source">
+          <p class="panel-title"><span data-t="sourcePanelTitle">依据来源</span> <span data-source-count>(1)</span></p>
+          <ul class="sources" data-sources="0">
+            <li><p class="source-head"><span class="tag tag-plain">message</span><b data-t="sourceActor">小林</b><span data-t="sourceConv">周末小分队</span><time>12-23 22:03</time></p><p class="source-text" data-t="sourceText">终于到家了 累瘫</p><code data-source-id>e:0df4593e-6f24-496f-92bf-45345c4c8163</code></li>
+          </ul>
+          <ul class="sources" data-sources="n" hidden></ul>
+          <dl class="facts"><div data-memory-id><dt data-t="factMemoryId">记忆 ID</dt><dd><code>m:bee887bb-0e4c-4a5a-adaf-48928c15e96d</code></dd></div><div><dt data-t="factRecallCounts">回忆次数</dt><dd data-t="factRecallValue">自然想起 0 · 主动检索 0</dd></div></dl>
+        </div>
+
+        <form class="panel" id="mp-correct" data-panel="correct" hidden>
+          <p class="panel-note" data-t="correctNote">保存后会生成新版本并保留旧记录（会中断当前思考）。</p>
+          <label class="sr-only" for="mc-text" data-t="correctLabel">修正后的内容</label>
+          <textarea id="mc-text" rows="3" maxlength="200" data-editor></textarea>
+          <div class="diff" data-diff></div>
+          <p class="panel-actions"><button type="button" class="btn btn-line btn-small" data-cancel data-t="btnCancel">取消</button><button type="submit" class="btn btn-primary btn-small" data-save disabled data-t="btnSaveCorrection">保存修正</button></p>
+        </form>
+
+        <div class="panel" id="mp-retire" data-panel="retire" hidden>
+          <p class="panel-title" data-t="retireTitle">停用条目: 小林</p>
+          <p class="panel-note" data-t="retireNote">停用后不再影响日常对话，历史记录会保留。</p>
+          <p class="panel-actions"><button type="button" class="btn btn-line btn-small" data-cancel data-t="btnCancel">取消</button><button type="button" class="btn btn-primary btn-small" data-confirm="retire" data-t="btnConfirmRetire">确认停用</button></p>
+        </div>
+
+        <div class="panel panel-danger" id="mp-forget" data-panel="forget" hidden>
+          <p class="panel-title" data-t="forgetTitle">遗忘记忆: 小林</p>
+          <p class="panel-warn" data-t="forgetWarn">此操作也清除依据的原始来源及其派生内容，可能影响其他记忆、活动和承诺。</p>
+          <p class="panel-note" data-forget-count>将级联删除以下 2 条记录（含依赖索引与理解）：</p>
+          <ul class="records" data-records="0">
+            <li><span class="tag tag-info" data-t="memoKind">印象</span><span data-forget-r0>小林：嘴上喊累，其实想有人接一句玩笑。</span></li>
+            <li><span class="tag tag-plain">message</span><span data-forget-r1>小林：终于到家了 累瘫</span></li>
+          </ul>
+          <ul class="records" data-records="n" hidden></ul>
+          <p class="panel-actions"><button type="button" class="btn btn-line btn-small" data-cancel data-t="btnCancel">取消</button><button type="button" class="btn btn-danger btn-small" data-confirm="forget" data-t="btnConfirmForget">确认全部删除</button></p>
+        </div>
+
+        <div class="history" data-history hidden>
+          <p class="panel-title" data-t="historyTitle">历史版本对比</p>
+          <div data-versions></div>
+        </div>
+      </div>
+      <div class="memo-gone" data-gone hidden><p role="status" data-gone-text>已删除 2 条记录。</p></div>
+      <div class="card-foot" data-foot hidden><button type="button" class="reset" data-reset><svg aria-hidden="true"><use href="#i-reset"/></svg><span data-t="btnReset">重置</span></button></div>
+    </div>
+
+    <div class="card recall-card">
+      <div class="card-head"><h3 data-t="recallHeading">回话前想起了什么，也看得见。</h3><span class="tag tag-accent" data-t="recallTag">私聊 · 小林</span></div>
+      <div class="stream">
+        <p class="msg"><span class="who" data-t="recallMsg1Who">小林</span><span class="bubble" data-t="recallMsg1Text">加班到现在，我感觉自己已经被压成一张 A4 纸了</span></p>
+        <div class="recalled">
+          <p class="recalled-label" data-t="xrayRecallHeading">自动唤醒的记忆</p>
+          <p class="recalled-title"><span data-t="recallMemTitle">小林爱喝的茶</span><b>82%</b></p>
+          <p class="recalled-line" data-t="recallMemLine">小林喜欢热茉莉花茶，不加糖，喝第一口之前会先闻一闻。</p>
+        </div>
+        <p class="msg mine"><span class="who" data-t="recallMsg2Who">秋月</span><span class="bubble" data-t="recallMsg2Text">快泡壶茉莉花茶把自己舒展开，记得先闻三秒再喝</span></p>
+      </div>
+      <p class="recall-note phrases" data-phrases="recallNote"><span class="nb">私聊里说一句加班累瘫了，</span><span class="nb">TA 回话前自动想起了你爱喝的茶。</span><span class="nb">每一轮想起什么、</span><span class="nb">做了什么，</span><span class="nb">都列在</span><span class="nb">「思考透视」里。</span></p>
+      <p class="card-hint"><span data-t="recallActionLabel">本轮动作</span> <code>local_main__send_message</code></p>
+    </div>
+    </div>
+  </div>
+</section>
+
+<section class="sec" id="persona" aria-labelledby="h-persona">
+  <div class="wrap split">
+    <div class="split-copy head">
+      <p class="label"><b>04</b><span data-t="personaLabel">人设</span></p>
+      <h2 id="h-persona" data-lines="personaHeading"><span>人设由你写。</span></h2>
+      <p class="body phrases" data-phrases="personaBody"><span class="nb">五套现成人设可以直接用，</span><span class="nb">也能导入角色卡，</span><span class="nb">或从空白写起。</span><span class="nb">日常养成的习惯和印象单独存放，</span><span class="nb">不会改掉你写的底色。</span></p>
+    </div>
+    <ul class="card personas" data-personas>
+      <li data-persona="default"><h3>秋月</h3><p>明快真诚、略带小倔强的虚拟独立女歌手，爱哼歌写词也爱接熟人梗</p><p class="chips"><span class="chip">默认</span><span class="chip">女性角色</span><span class="chip">活泼</span><span class="chip">虚拟歌手</span></p></li>
+      <li data-persona="chaotic-indie-buff"><h3>夏柚</h3><p>爱挖独立游戏与冷门老片的直球酷妹，接梗快、敢吐槽，但也懂何时收嘴</p><p class="chips"><span class="chip">女性角色</span><span class="chip">活泼</span><span class="chip">爱接梗</span><span class="chip">游戏与电影</span><span class="chip">群聊气氛</span></p></li>
+      <li data-persona="lin-cheng"><h3>林澄</h3><p>住在临海小城的慢热插画爱好者，随和真诚、熟了之后干脆爱吐槽</p><p class="chips"><span class="chip">慢热</span><span class="chip">随和</span><span class="chip">插画与生活</span><span class="chip">群聊友好</span><span class="chip">经典模板</span></p></li>
+      <li data-persona="night-owl-sound"><h3>沈昼</h3><p>熬夜折腾老设备与采样的夜猫子，话少、冷幽默、反感假客套</p><p class="chips"><span class="chip">男性角色</span><span class="chip">克制</span><span class="chip">冷幽默</span><span class="chip">夜猫子</span><span class="chip">声音与数码</span></p></li>
+      <li data-persona="warm-tea-archive"><h3>姜禾</h3><p>守着老街书茶小铺的温润姑娘，松弛细心、有俏皮也有清晰底线</p><p class="chips"><span class="chip">女性角色</span><span class="chip">温和</span><span class="chip">慢节奏</span><span class="chip">私聊陪伴</span><span class="chip">有边界</span></p></li>
+    </ul>
+  </div>
+</section>
+
+<section class="sec" id="apps" aria-labelledby="h-apps">
+  <div class="wrap">
+    <div class="head">
+      <p class="label"><b>05</b><span data-t="appsLabel">接入</span></p>
+      <h2 id="h-apps" data-lines="appsHeading"><span>接进你常用的地方。</span></h2>
+      <p class="body phrases" data-phrases="appsBody"><span class="nb">本地对话装好就能用；</span><span class="nb">QQ、</span><span class="nb">Discord、</span><span class="nb">Telegram、</span><span class="nb">B 站、</span><span class="nb">YouTube、</span><span class="nb">小红书、</span><span class="nb">RSS 等应用按需添加，</span><span class="nb">也可以用 App SDK 写自己的。</span></p>
+    </div>
+    <div class="apps">
+      <div class="card app-group" data-category="chat">
+        <div class="card-head"><strong><svg aria-hidden="true"><use href="#i-chat"/></svg><span data-t="catChat">聊天</span></strong></div>
+        <ul>
+          <li data-app="local-chat"><b>本地对话</b><span>直接在本地私聊或模拟群聊</span></li>
+          <li data-app="qq-bot"><b>QQ 官方机器人</b><span>群聊、单聊与频道</span></li>
+          <li data-app="telegram"><b>Telegram</b><span>机器人账号</span></li>
+          <li data-app="discord"><b>Discord</b><span>机器人账号</span></li>
+        </ul>
+      </div>
+      <div class="card app-group" data-category="social">
+        <div class="card-head"><strong><svg aria-hidden="true"><use href="#i-globe"/></svg><span data-t="catSocial">线上生活</span></strong></div>
+        <ul>
+          <li data-app="bilibili"><b>B 站</b><span>搜索、看关注动态、分段看视频</span></li>
+          <li data-app="xiaohongshu"><b>小红书</b><span>图文一起读、分段看视频笔记</span></li>
+          <li data-app="youtube"><b>YouTube</b><span>公开频道、章节与字幕</span></li>
+          <li data-app="rss"><b>RSS 订阅</b><span>订阅源与文章分页阅读</span></li>
+          <li data-app="music"><b>音乐与歌词</b><span>搜歌、读歌词、记听歌记录</span></li>
+        </ul>
+      </div>
+      <div class="card app-group" data-category="creative">
+        <div class="card-head"><strong><svg aria-hidden="true"><use href="#i-spark"/></svg><span data-t="catCreative">创作</span></strong></div>
+        <ul>
+          <li data-app="drawing"><b>图像生成</b><em>内置</em><span>生成图片，或照参考图改图</span></li>
+          <li data-app="gallery"><b>作品画廊</b><em>内置</em><span>保存、检索和复用自己的画</span></li>
+          <li data-app="voice-tts"><b>自定义语音合成</b><span>合成语音，发到聊天里</span></li>
+        </ul>
+      </div>
+      <div class="card app-group" data-category="utility">
+        <div class="card-head"><strong><svg aria-hidden="true"><use href="#i-search"/></svg><span data-t="catUtility">工具</span></strong></div>
+        <ul>
+          <li data-app="web-search"><b>联网搜索</b><em>内置</em><span>搜公开网页，后端可换</span></li>
+          <li data-app="web-reader"><b>网页阅读</b><em>内置</em><span>读公开网页的正文</span></li>
+        </ul>
+      </div>
+      <div class="card app-group" data-category="workspace">
+        <div class="card-head"><strong><svg aria-hidden="true"><use href="#i-folder"/></svg><span data-t="catWorkspace">工作区</span></strong></div>
+        <ul>
+          <li data-app="workspace"><b>个人工作区</b><em>内置</em><span>笔记、草稿与跨天持续的事</span></li>
+        </ul>
+      </div>
+      <div class="card app-group" data-category="bridge">
+        <div class="card-head"><strong><svg aria-hidden="true"><use href="#i-plug"/></svg><span data-t="catBridge">桥接</span></strong></div>
+        <ul>
+          <li data-app="mcp-bridge"><b>MCP 桥接</b><span>接入外部 MCP 服务端的工具</span></li>
+        </ul>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="sec" id="start" aria-labelledby="h-start">
+  <div class="wrap">
+    <div class="head">
+      <p class="label"><b>06</b><span data-t="startLabel">开始使用</span></p>
+      <h2 id="h-start" data-lines="startHeading"><span>三步开始。</span></h2>
+    </div>
+    <ol class="steps">
+      <li class="card"><i>1</i><b data-t="step1Title">起个名字</b><span class="phrases" data-phrases="step1Desc"><span class="nb">选语言、</span><span class="nb">填名字，</span><span class="nb">人设之后随时改。</span></span></li>
+      <li class="card"><i>2</i><b data-t="step2Title">接一个能看图的模型</b><span class="phrases" data-phrases="step2Desc"><span class="nb">智谱、</span><span class="nb">Kimi、</span><span class="nb">通义千问、</span><span class="nb">DeepSeek、</span><span class="nb">Gemini、</span><span class="nb">OpenAI 等，</span><span class="nb">或本地 Ollama。</span></span></li>
+      <li class="card"><i>3</i><b data-t="step3Title">打个招呼</b><span class="phrases" data-phrases="step3Desc"><span class="nb">打开本地对话就能聊，</span><span class="nb">不用先注册任何聊天账号。</span></span></li>
+    </ol>
+
+    <div class="get">
+      <div class="card get-desktop">
+        <h3 data-t="desktopHeading">桌面版</h3>
+        <div class="segment" role="group" aria-label="选择系统" data-aria="osAria">
+          <button type="button" data-os="windows" aria-pressed="true">Windows</button>
+          <button type="button" data-os="mac" aria-pressed="false">macOS</button>
+          <button type="button" data-os="linux" aria-pressed="false">Linux</button>
+        </div>
+        <a class="btn btn-primary btn-wide" href="https://github.com/Qiuyue-OS/Qiuyue/releases/latest" target="_blank" rel="noopener noreferrer"><svg aria-hidden="true"><use href="#i-down"/></svg><span data-dl-label>去下载 Windows 版</span></a>
+        <p class="file" data-file>认准文件名结尾 <code>win-x64-setup.exe</code>，免安装版选 <code>win-x64-portable.zip</code></p>
+        <p class="phone-note" data-phone hidden data-t="phoneNote">安装包要在电脑上下载。</p>
+        <details>
+          <summary data-t="firstRunSummary">第一次打开被系统拦住？</summary>
+          <p data-first>弹出“Windows 已保护你的电脑”时，点<b>更多信息</b>，核对应用文件名后点<b>仍要运行</b>。安装包没有代码签名，请只用官方 Release 里的文件。</p>
+          <a class="first-guide" href="assets/first-launch.svg" target="_blank" rel="noopener noreferrer" data-t="firstGuideLink">查看 Windows / macOS 首次打开图解 ↗</a>
+        </details>
+      </div>
+      <div class="card get-server">
+        <h3 data-t="serverHeading">服务器与源码</h3>
+        <div class="segment" role="tablist" aria-label="部署方式" data-aria="wayAria">
+          <button type="button" role="tab" id="way-tab-docker" aria-selected="true" aria-controls="way-docker" data-way="docker">Docker</button>
+          <button type="button" role="tab" id="way-tab-source" aria-selected="false" aria-controls="way-source" data-way="source" tabindex="-1" data-t="waySource">源码</button>
+        </div>
+        <div id="way-docker" role="tabpanel" aria-labelledby="way-tab-docker" data-panel-way="docker">
+          <p class="note" data-docker-note>适合 NAS、VPS，24 小时挂着。把 <a data-compose download="docker-compose.yml" href="docker-compose.yml">docker-compose.yml</a> 放进空目录：</p>
+          <div class="code"><pre><code data-code="docker">QIUYUE_LANG=zh docker compose up -d qiuyue-webui
+docker compose logs -f qiuyue-webui   # 复制登录令牌
+# 打开 http://127.0.0.1:8848 ，填好模型后：
+docker compose up -d</code></pre><button type="button" class="copy" data-copy><svg aria-hidden="true"><use href="#i-copy"/></svg><span data-t="btnCopy">复制</span></button></div>
+        </div>
+        <div id="way-source" role="tabpanel" aria-labelledby="way-tab-source" data-panel-way="source" hidden>
+          <p class="note" data-source-note>需要 <code>.nvmrc</code> 指定的 Node.js 版本和一个能看图的模型。</p>
+          <div class="code"><pre><code data-code="source">git clone https://github.com/Qiuyue-OS/Qiuyue && cd Qiuyue
+nvm install && nvm use && npm ci
+npm run dev -- init --lang zh --config config.json
+# 填好模型（config.json）和密钥（credentials.json）
 npm run build
-npm start -- run --config config.json</code></pre><button type="button" data-copy="code-run">复制</button></div>
-          <p data-en="Start the WebUI in a second terminal.">另开终端启动管理页。</p>
-          <div class="command"><pre><code id="code-webui">npm start -- webui --config config.json</code></pre><button type="button" data-copy="code-webui">复制</button></div>
+npm start -- run --config config.json
+npm start -- webui --config config.json   # 另开一个终端</code></pre><button type="button" class="copy" data-copy><svg aria-hidden="true"><use href="#i-copy"/></svg><span data-t="btnCopy">复制</span></button></div>
         </div>
-        <span id="copy-status" role="status" class="sr-only"></span>
       </div>
     </div>
-  </section>
+    <p class="doc-links">
+      <a data-doc href="https://github.com/Qiuyue-OS/Qiuyue/blob/main/docs/desktop.zh.md" target="_blank" rel="noopener noreferrer" data-t="linkInstallGuide">安装指南</a>
+      <a href="https://github.com/Qiuyue-OS/Qiuyue" target="_blank" rel="noopener noreferrer">GitHub</a>
+      <a href="https://github.com/Qiuyue-OS/Qiuyue/discussions" target="_blank" rel="noopener noreferrer" data-t="linkDiscussions">社区讨论</a>
+    </p>
+  </div>
+</section>
 </main>
 
-<footer id="docs" class="resources">
-  <div class="footer-content">
-    <div class="signature">
-      <a class="brand" href="#top"><img src="assets/favicon.svg" width="36" height="36" alt=""><span data-en="Qiuyue">秋月</span> <b>OS</b></a>
-      <a class="text-link" href="https://github.com/Qiuyue-OS/Qiuyue" target="_blank" rel="noopener noreferrer"><svg aria-hidden="true" class="solid"><use href="#icon-git"/></svg> GitHub <svg aria-hidden="true"><use href="#icon-out"/></svg></a>
-    </div>
-    <nav aria-label="使用文档" data-label-en="Documentation">
-      <h2 data-en="Guides">使用指南</h2>
-      <a data-doc href="https://github.com/Qiuyue-OS/Qiuyue/blob/main/docs/desktop.zh.md" target="_blank" rel="noopener noreferrer" data-en="Desktop">桌面安装</a>
-      <a data-doc href="https://github.com/Qiuyue-OS/Qiuyue/blob/main/docs/usage.zh.md" target="_blank" rel="noopener noreferrer" data-en="System guide">使用与运维</a>
-      <a data-doc href="https://github.com/Qiuyue-OS/Qiuyue/blob/main/docs/online-life.zh.md" target="_blank" rel="noopener noreferrer" data-en="Online life">线上生活</a>
-      <a data-doc href="https://github.com/Qiuyue-OS/Qiuyue/blob/main/docs/apps.zh.md" target="_blank" rel="noopener noreferrer" data-en="Apps">应用指南</a>
-    </nav>
-    <nav aria-label="开发资源" data-label-en="Developer resources">
-      <h2 data-en="Build">开发资源</h2>
-      <a id="ecosystem" href="https://github.com/Qiuyue-OS/Qiuyue/tree/main/packages" aria-haspopup="dialog" target="_blank" rel="noopener noreferrer" data-en="App directory">应用目录</a>
-      <a id="architecture" href="assets/architecture-zh-light.svg" aria-haspopup="dialog" target="_blank" rel="noopener noreferrer" data-en="Architecture">系统架构</a>
-      <a href="https://github.com/Qiuyue-OS/Qiuyue/blob/main/sdk/app-sdk/README.md" target="_blank" rel="noopener noreferrer">App SDK</a>
-      <a data-doc href="https://github.com/Qiuyue-OS/Qiuyue/blob/main/docs/benchmark.zh.md" target="_blank" rel="noopener noreferrer" data-en="Benchmark">社交评测</a>
-    </nav>
-    <nav aria-label="开源项目" data-label-en="Open source">
-      <h2 data-en="Project">开源项目</h2>
-      <a href="https://github.com/Qiuyue-OS/Qiuyue/releases/latest" target="_blank" rel="noopener noreferrer" data-en="Releases">最新发布</a>
-      <a href="https://github.com/Qiuyue-OS/Qiuyue/discussions" target="_blank" rel="noopener noreferrer" data-en="Discussions">社区讨论</a>
-      <a href="https://github.com/Qiuyue-OS/Qiuyue/blob/main/ROADMAP.md" target="_blank" rel="noopener noreferrer" data-en="Roadmap">路线图</a>
-      <a href="https://github.com/Qiuyue-OS/Qiuyue/blob/main/GLOSSARY.md" target="_blank" rel="noopener noreferrer" data-en="Glossary">术语表</a>
-    </nav>
-    <div class="colophon">
-      <a href="https://github.com/Qiuyue-OS/Qiuyue/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">MIT License</a>
-      <a href="https://github.com/Qiuyue-OS/Qiuyue/blob/main/SECURITY.md" target="_blank" rel="noopener noreferrer" data-en="Security">安全政策</a>
-      <a href="#top" class="to-top"><span data-en="Back to the train">回到电车</span><svg aria-hidden="true"><use href="#icon-down"/></svg></a>
+<footer class="foot" id="docs">
+  <div class="wrap">
+    <div class="foot-row">
+      <a class="brand" href="#top"><svg aria-hidden="true"><use href="#i-logo"/></svg><span data-t="brand">秋月 OS</span></a>
+      <nav aria-label="项目链接" data-aria="footerNavAria">
+        <a data-doc href="https://github.com/Qiuyue-OS/Qiuyue/blob/main/docs/usage.zh.md" target="_blank" rel="noopener noreferrer" data-t="footDocs">使用文档</a>
+        <a data-doc href="https://github.com/Qiuyue-OS/Qiuyue/blob/main/docs/apps.zh.md" target="_blank" rel="noopener noreferrer" data-t="footApps">应用与账号</a>
+        <a href="https://github.com/Qiuyue-OS/Qiuyue/blob/main/sdk/app-sdk/README.md" target="_blank" rel="noopener noreferrer">App SDK</a>
+        <a href="https://github.com/Qiuyue-OS/Qiuyue/blob/main/CHANGELOG.md" target="_blank" rel="noopener noreferrer" data-t="footChangelog">更新日志</a>
+        <a href="https://github.com/Qiuyue-OS/Qiuyue/blob/main/SECURITY.md" target="_blank" rel="noopener noreferrer" data-t="footSecurity">安全策略</a>
+        <a href="https://github.com/Qiuyue-OS/Qiuyue/blob/main/LICENSE" target="_blank" rel="noopener noreferrer" data-t="footLicense">MIT 许可</a>
+      </nav>
     </div>
   </div>
 </footer>
 
-<dialog id="memory" aria-labelledby="memory-heading">
-  <header>
-    <h2 id="memory-heading" data-en="Earlier this afternoon">下午的那句话</h2>
-    <button type="button" class="close" aria-label="回到夜晚" data-label-en="Back to tonight"><svg aria-hidden="true"><use href="#icon-close"/></svg></button>
-  </header>
-  <div class="inside">
-    <p class="byline"><svg aria-hidden="true" class="solid"><use href="#icon-discord"/></svg><span data-en="Discord group · You">Discord 群聊 · 你</span></p>
-    <blockquote><img width="174" height="186" alt=""><span id="quote"></span></blockquote>
-    <button type="button" class="button" id="change"><svg aria-hidden="true"><use href="#icon-loop"/></svg><span data-en="Choose another drink">回到下午重选</span></button>
-  </div>
-</dialog>
-
-<dialog id="gallery" aria-labelledby="gallery-heading">
-  <header>
-    <h2 id="gallery-heading" data-en="Inside Qiuyue OS">秋月 OS 真实界面</h2>
-    <button type="button" class="close" aria-label="关闭预览" data-label-en="Close preview"><svg aria-hidden="true"><use href="#icon-close"/></svg></button>
-  </header>
-  <div class="gallery-tools">
-    <div class="switcher" role="group" aria-label="切换界面" data-label-en="Choose a view">
-      <button type="button" data-view="chronicle" aria-pressed="true" data-en="Chronicle">TA 的一天</button>
-      <button type="button" data-view="group" aria-pressed="false" data-en="Group">模拟群聊</button>
-      <button type="button" data-view="chat" aria-pressed="false" data-en="Thought X-Ray">思考透视</button>
-      <button type="button" data-view="memories" aria-pressed="false" data-en="Memories">记忆与人物</button>
-      <button type="button" data-view="video" aria-pressed="false" data-en="Video">演示视频</button>
-    </div>
-    <button type="button" id="zoom" aria-pressed="false" aria-label="放大截图"><svg aria-hidden="true"><use href="#icon-magnify"/></svg></button>
-  </div>
-  <figure>
-    <div class="viewer" tabindex="0" role="region" aria-label="界面大图" data-label-en="Screenshot">
-      <img id="screenshot" alt="">
-    </div>
-    <video controls muted preload="none" playsinline hidden aria-label="秋月 OS 界面演示" data-label-en="Qiuyue OS walkthrough"></video>
-    <figcaption id="caption" aria-live="polite"></figcaption>
-  </figure>
-</dialog>
-
-<dialog id="directory" aria-labelledby="directory-heading">
-  <header>
-    <h2 id="directory-heading" data-en="App directory">应用目录</h2>
-    <button type="button" class="close" aria-label="关闭应用目录" data-label-en="Close directory"><svg aria-hidden="true"><use href="#icon-close"/></svg></button>
-  </header>
-  <div class="inside">
-    <div class="switcher" role="group" aria-label="筛选应用" data-label-en="Filter apps">
-      <button type="button" data-filter="all" aria-pressed="true" data-en="All">全部</button>
-      <button type="button" data-filter="chat" aria-pressed="false" data-en="Chat">聊天</button>
-      <button type="button" data-filter="media" aria-pressed="false" data-en="Online life">线上生活</button>
-      <button type="button" data-filter="bridge" aria-pressed="false" data-en="Bridge">桥接</button>
-    </div>
-    <div class="app-list">
-      <a data-cat="chat" data-doc href="https://github.com/Qiuyue-OS/Qiuyue/blob/main/packages/local-chat/README.zh.md" target="_blank" rel="noopener noreferrer" data-en="Local Chat">本地对话</a>
-      <a data-cat="chat" data-doc href="https://github.com/Qiuyue-OS/Qiuyue/blob/main/packages/discord/README.zh.md" target="_blank" rel="noopener noreferrer">Discord</a>
-      <a data-cat="chat" data-doc href="https://github.com/Qiuyue-OS/Qiuyue/blob/main/packages/telegram/README.zh.md" target="_blank" rel="noopener noreferrer">Telegram</a>
-      <a data-cat="chat" data-doc href="https://github.com/Qiuyue-OS/Qiuyue/blob/main/packages/qq-bot/README.zh.md" target="_blank" rel="noopener noreferrer">QQ Bot</a>
-      <a data-cat="media" data-doc href="https://github.com/Qiuyue-OS/Qiuyue/blob/main/docs/online-life.zh.md" target="_blank" rel="noopener noreferrer">RSS</a>
-      <a data-cat="media" data-doc href="https://github.com/Qiuyue-OS/Qiuyue/blob/main/docs/online-life.zh.md" target="_blank" rel="noopener noreferrer">YouTube</a>
-      <a data-cat="media" data-doc href="https://github.com/Qiuyue-OS/Qiuyue/blob/main/docs/online-life.zh.md" target="_blank" rel="noopener noreferrer" data-en="Bilibili">哔哩哔哩</a>
-      <a data-cat="media" data-doc href="https://github.com/Qiuyue-OS/Qiuyue/blob/main/docs/online-life.zh.md" target="_blank" rel="noopener noreferrer" data-en="Xiaohongshu">小红书</a>
-      <a data-cat="media" data-doc href="https://github.com/Qiuyue-OS/Qiuyue/blob/main/docs/online-life.zh.md" target="_blank" rel="noopener noreferrer" data-en="Music">音乐</a>
-      <a data-cat="media" data-doc href="https://github.com/Qiuyue-OS/Qiuyue/blob/main/docs/online-life.zh.md" target="_blank" rel="noopener noreferrer" data-en="Voice">语音合成</a>
-      <a data-cat="bridge" data-doc href="https://github.com/Qiuyue-OS/Qiuyue/blob/main/packages/mcp-bridge/README.zh.md" target="_blank" rel="noopener noreferrer">MCP Bridge</a>
-    </div>
-    <a class="text-link" href="https://github.com/Qiuyue-OS/qiuyue-app-template" target="_blank" rel="noopener noreferrer"><span data-en="Start with the App template">从模板创建应用</span><svg aria-hidden="true"><use href="#icon-out"/></svg></a>
-    <details>
-      <summary data-en="Install and evaluate from source">从源码安装与评测</summary>
-      <div class="command"><pre><code id="code-app">npm run app:install -- discord</code></pre><button type="button" data-copy="code-app">复制</button></div>
-      <div class="command"><pre><code id="code-eval">npm run --silent dev -- models eval main --config config.json --runs 3</code></pre><button type="button" data-copy="code-eval">复制</button></div>
-    </details>
-  </div>
+<dialog class="lightbox" data-lightbox aria-label="放大查看" data-aria="lightboxAria">
+  <div class="lb-bar"><p data-lb-caption></p><button type="button" data-lb-fit aria-pressed="false" data-t="lbActual">原始大小</button><button type="button" data-lb-close aria-label="关闭" data-aria="lbCloseAria"><svg aria-hidden="true"><use href="#i-close"/></svg></button></div>
+  <div class="lb-scroll"><img data-lb-img alt=""></div>
 </dialog>
 </body>
 </html>
