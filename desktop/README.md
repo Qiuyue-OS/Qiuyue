@@ -28,6 +28,7 @@ npm install
 npx tauri dev
 # or full release build + portable archive:
 # node ../scripts/stage-desktop-runtime.mjs --build
+# node ../scripts/build-nsis-ui.mjs --windows-only   # auto-run by Tauri beforeBundleCommand on Windows
 # npx tauri build
 # node ../scripts/pack-desktop-portable.mjs
 ```

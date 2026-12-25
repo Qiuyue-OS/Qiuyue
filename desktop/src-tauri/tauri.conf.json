@@ -4,6 +4,7 @@
   "version": "0.1.3",
   "identifier": "io.qiuyue.os",
   "build": {
+    "beforeBundleCommand": "node ../scripts/build-nsis-ui.mjs --windows-only",
     "frontendDist": "../ui"
   },
   "app": {
@@ -26,6 +27,10 @@
       "resources/runtime": "runtime"
     },
     "windows": {
+      "webviewInstallMode": {
+        "type": "embedBootstrapper",
+        "silent": true
+      },
       "nsis": {
         "template": "nsis/installer.nsi",
         "installerIcon": "icons/icon.ico",

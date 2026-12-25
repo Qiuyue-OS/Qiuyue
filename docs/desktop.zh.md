@@ -13,9 +13,9 @@
 | **macOS (Intel)** | `QiuyueOS-*-macos-x64.dmg` | `QiuyueOS-*-macos-x64-portable.tar.gz` |
 | **Linux (x64)** | `QiuyueOS-*-linux-x64.AppImage` / `.deb` | `QiuyueOS-*-linux-x64-portable.tar.gz` |
 
-> 在 **Windows** 上双击 `QiuyueOS-*-win-x64-setup.exe`，默认安装到 `%LOCALAPPDATA%\Qiuyue OS`。进度页显示环境检查、目录准备、文件写入和注册。正常完成后会打开秋月 OS。快捷方式或自动启动失败时，按提示从安装目录打开 `qiuyue-os-desktop.exe`。
+> 在 **Windows** 上双击 `QiuyueOS-*-win-x64-setup.exe`，会打开无向导的极简单进度条安装窗（免 UAC），默认安装到 `%LOCALAPPDATA%\Qiuyue OS`，完成后自动关闭并打开秋月 OS。若快捷方式或自动启动失败，会弹窗给出安装目录，可手动运行 `qiuyue-os-desktop.exe`。
 >
-> 原地升级沿用已有安装目录。若安装中断，关闭运行中的客户端，检查安装包、可用空间和目录权限后重新运行。若提示缺少 WebView2，检查网络连接或先安装 WebView2 运行时。
+> 原地升级沿用已有安装目录并保留 `%APPDATA%\QiuyueOS` 数据；若卸载时选择删除本地数据，会再次确认后再清理 `%APPDATA%\QiuyueOS`。安装包已内置 WebView2 引导程序，旧版 Windows 10 缺少运行时会自动在线安装；若安装中断，会弹出错误提示，关闭运行中的客户端并检查网络、可用空间与目录权限后重新运行即可。
 >
 > 使用便携版压缩包时，请先**完整解压到普通文件夹**再双击启动，不要在压缩软件预览窗口内直接打开。
 

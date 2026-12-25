@@ -1,19 +1,27 @@
-; Qiuyue OS Windows One-Click Zero-Wizard NSIS Installer Template
+; Qiuyue OS Windows One-Click Compact NSIS Installer Template
 ; Based directly on Tauri v2 (tauri-bundler 2.11.1 / tauri-v2.13.1) `installer.nsi`.
 ;
 ; Behavior:
 ; - Current-user install (`%LOCALAPPDATA%\Qiuyue OS`) with zero UAC elevation prompt.
 ; - Zero language-selector popup (`displayLanguageSelector: false`, auto-detects OS language).
 ; - Zero wizard pages (skips Welcome / License / Reinstall / Directory / Start Menu / Finish):
-;   double-clicking goes straight to the single `MUI_PAGE_INSTFILES` progress bar,
-;   writes shortcuts and uninstaller information, then launches Qiuyue OS. A missing
-;   shortcut leaves the install location visible for manual recovery.
+;   double-clicking opens a compact icon + single-line status + green progress bar window
+;   (`ChangeUI` from `compact-ui.rc` -> `compact-ui.dll`), writes shortcuts and uninstaller
+;   metadata, auto-closes, and launches Qiuyue OS via `RunAsUser`.
+; - Non-silent error reporting: because the details log box is removed, every abort path
+;   (WebView2 install failure, running app / bundled Node close failure, extraction or panel
+;   validation failure) surfaces a localized `MessageBox MB_ICONSTOP` interactively (or
+;   writes to console in `/S` and `/P` modes) and exits cleanly with exit code 2.
 ; - Safe in-place upgrades: restores previous install directory (unless `/D=` is passed),
-;   closes running Qiuyue OS + bundled Node runtime via Restart Manager, extracts the
-;   replacement alongside a marked runtime, and leaves profile data in `%APPDATA%\QiuyueOS`.
-; - Full CLI compatibility: `/S` (silent, no auto-launch unless `/R`), `/P` (passive, no
-;   auto-launch unless `/R`), `/UPDATE`, `/NS` (no shortcuts), `/NOAUTORUN` (skip interactive
-;   auto-launch), `/R`, `/ARGS`, `/D=<path>`, and `/DELETEAPPDATA` (uninstaller).
+;   closes running Qiuyue OS + bundled Node runtime via Restart Manager (checking return
+;   codes), stages and validates the replacement beside a marked runtime before swapping,
+;   and preserves user data in `%APPDATA%\QiuyueOS`.
+; - Aligned uninstaller: interactive uninstall asks confirmation and defaults to preserving
+;   `%APPDATA%\QiuyueOS` (explicit warning before deletion); `/DELETEAPPDATA` deletes it
+;   non-interactively.
+; - Full CLI / `tauri-plugin-updater` compatibility: `/S` (silent, no auto-launch unless `/R`),
+;   `/P` (passive, no auto-launch unless `/R`), `/UPDATE`, `/NS` (no shortcuts), `/NOAUTORUN`
+;   (skip interactive auto-launch), `/R`, `/ARGS`, `/D=<path>`, and `/DELETEAPPDATA`.
 
 Target {{installer_target}}
 Unicode {{unicode}}
@@ -49,6 +57,9 @@ ManifestDPIAwareness PerMonitorV2
 !include "Win\COM.nsh"
 !include "Win\Propkey.nsh"
 !include "Win\RestartManager.nsh"
+
+!define /ifndef WM_COMMAND 0x0111
+!define /ifndef IDCANCEL 2
 
 ; The tauri directory, i.e. the one holding `tauri.conf.json`. Defined here
 ; rather than with the other defines below because the installer hooks are
@@ -95,6 +106,8 @@ ManifestDPIAwareness PerMonitorV2
 !define UNINSTALLERSIGNCOMMAND "{{uninstaller_sign_cmd}}"
 !define ESTIMATEDSIZE "{{estimated_size}}"
 !define STARTMENUFOLDER "{{start_menu_folder}}"
+; Matches `default_os_data_dir()` in `desktop/src-tauri/src/paths.rs` (`%APPDATA%\QiuyueOS`).
+!define QIUYUE_USER_DATA_DIR "$APPDATA\QiuyueOS"
 
 ; Command line arguments without the executable path
 Var InstallerArgs
@@ -105,12 +118,14 @@ Var UpdateMode     ; /UPDATE
 Var NoShortcutMode ; /NS
 Var NoAutorunMode  ; /NOAUTORUN
 Var LaunchOnFinish
-Var InstallHeading
-Var InstallHint
-Var FinishHint
+Var WindowTitle
+Var InstallStatus
+Var AbortReason
 Var AbortHint
+Var AbortDialogText
 Var PayloadDir
 Var StageOwned
+Var DeleteAppDataCheckboxState
 
 ; Start menu folder used by shortcuts.nsh and the uninstaller
 Var AppStartMenuFolder
@@ -156,6 +171,8 @@ Var CmdLineInstallDir
 ; Release any lingering bundled Node.js runtime process (`runtime\node\node.exe`)
 ; from the same `$INSTDIR` after `CheckIfAppIsRunning` closes the main binary,
 ; so upgrading or uninstalling never hits a Windows file-lock error on `node.exe`.
+; Checks both Restart Manager permission flags and `RmShutdown` return code so
+; failures report a localized runtime error instead of a generic file-copy abort.
 !macro StopBundledRuntimeIfRunning executablePath
   ${If} ${FileExists} "${executablePath}"
     !insertmacro RestartManager_StartSession $RestartManagerSession
@@ -164,7 +181,24 @@ Var CmdLineInstallDir
       ${If} $0 = 0
         System::Call 'RSTRTMGR::RmGetList(p $RestartManagerSession, *i .r1, *i .r2, p 0, *i .r3) i .r0'
         ${If} $0 = ${ERROR_MORE_DATA}
+          IntOp $0 $3 & ${RmRebootReasonPermissionDenied}
+          ${If} $0 <> 0
+            !insertmacro RestartManager_EndSession $RestartManagerSession
+            StrCpy $AbortReason "$(QyRuntimePermError)"
+            ${If} ${Silent}
+              !insertmacro WriteErrorToConsole "$(QyRuntimePermError)$\n"
+            ${EndIf}
+            Abort "$(QyRuntimePermError)"
+          ${EndIf}
           System::Call 'RSTRTMGR::RmShutdown(p $RestartManagerSession, i ${RmForceShutdown}, p 0) i .r0'
+          ${If} $0 <> 0
+            !insertmacro RestartManager_EndSession $RestartManagerSession
+            StrCpy $AbortReason "$(QyRuntimeKillFailed)"
+            ${If} ${Silent}
+              !insertmacro WriteErrorToConsole "$(QyRuntimeKillFailed)$\n"
+            ${EndIf}
+            Abort "$(QyRuntimeKillFailed)"
+          ${EndIf}
         ${EndIf}
       ${EndIf}
       !insertmacro RestartManager_EndSession $RestartManagerSession
@@ -172,9 +206,37 @@ Var CmdLineInstallDir
   ${EndIf}
 !macroend
 
+; Surface any abort reason cleanly when the compact dialog has no details log box,
+; then trigger `IDCANCEL` so NSIS runs `.onInstFailed` and exits with code 2.
+!macro ReportCompactAbortAndClose
+  ShowWindow $mui.InstFilesPage.ProgressBar ${SW_HIDE}
+  ${If} $AbortReason == ""
+    System::Call 'user32::GetWindowTextW(p $mui.InstFilesPage.Text, t.r0, i 1024)'
+    StrCpy $AbortReason $0
+  ${EndIf}
+  ${If} $AbortReason != ""
+  ${AndIf} $AbortHint != ""
+    StrCpy $AbortDialogText "$AbortReason$\r$\n$\r$\n$AbortHint"
+  ${ElseIf} $AbortReason != ""
+    StrCpy $AbortDialogText "$AbortReason"
+  ${ElseIf} $AbortHint != ""
+    StrCpy $AbortDialogText "$(QyInterrupted)$\r$\n$\r$\n$AbortHint"
+  ${Else}
+    StrCpy $AbortDialogText "$(QyInterrupted)$\r$\n$\r$\n$(QyRetry)"
+  ${EndIf}
+  ${If} ${Silent}
+  ${OrIf} $PassiveMode = 1
+    !insertmacro WriteErrorToConsole "$AbortDialogText$\n"
+  ${Else}
+    MessageBox MB_ICONSTOP|MB_OK "$AbortDialogText"
+  ${EndIf}
+  System::Call 'user32::PostMessageW(p $HWNDPARENT, i ${WM_COMMAND}, p ${IDCANCEL}, p 0)'
+!macroend
+
 Name "${PRODUCTNAME}"
-BrandingText "${PRODUCTNAME}  v${VERSION}"
-ShowInstDetails show
+BrandingText " "
+ShowInstDetails nevershow
+ShowUninstDetails nevershow
 OutFile "${OUTFILE}"
 AutoCloseWindow true
 
@@ -229,23 +291,6 @@ VIAddVersionKey "ProductVersion" "${VERSION}"
   !endif
 !endif
 
-; Enable header images for installer and uninstaller pages when either image is configured.
-!if "${HEADERIMAGE}" != ""
-  !define MUI_HEADERIMAGE
-!else if "${UNINSTALLERHEADERIMAGE}" != ""
-  !define MUI_HEADERIMAGE
-!endif
-
-; Installer header image
-!if "${HEADERIMAGE}" != ""
-  !define MUI_HEADERIMAGE_BITMAP "${HEADERIMAGE}"
-!endif
-
-; Uninstaller header image
-!if "${UNINSTALLERHEADERIMAGE}" != ""
-  !define MUI_HEADERIMAGE_UNBITMAP "${UNINSTALLERHEADERIMAGE}"
-!endif
-
 ; Uninstaller icon, unless an installer hook already defined one
 !if "${UNINSTALLERICON}" != ""
   !ifndef MUI_UNICON
@@ -268,30 +313,25 @@ VIAddVersionKey "ProductVersion" "${VERSION}"
 !define MUI_PAGE_CUSTOMFUNCTION_PRE Skip
 !insertmacro MUI_PAGE_STARTMENU Application $AppStartMenuFolder
 
-; Keep the one-click flow. The native log contains real milestones, not
-; thousands of dependency paths. Leave native progress and error dialogs intact.
-!define MUI_PAGE_HEADER_TEXT "$InstallHeading"
-!define MUI_PAGE_HEADER_SUBTEXT "$InstallHint"
-!define MUI_INSTFILESPAGE_FINISHHEADER_TEXT "$(QyInstalled)"
-!define MUI_INSTFILESPAGE_FINISHHEADER_SUBTEXT "$FinishHint"
-!define MUI_INSTFILESPAGE_ABORTHEADER_TEXT "$(QyInterrupted)"
-!define MUI_INSTFILESPAGE_ABORTHEADER_SUBTEXT "$AbortHint"
+; Compact single progress bar install page (`compact-ui.dll`).
 !define MUI_PAGE_CUSTOMFUNCTION_SHOW ShowInstallProgress
 !define MUI_PAGE_CUSTOMFUNCTION_LEAVE FinishInstallProgress
 !insertmacro MUI_PAGE_INSTFILES
-!undef MUI_INSTFILESPAGE_ABORTHEADER_TEXT
-!undef MUI_INSTFILESPAGE_ABORTHEADER_SUBTEXT
 
-; Uninstaller Pages
-; 1. Confirm uninstall page (with optional unchecked "Delete app data" checkbox)
-!include "pages\uninstall-confirm.nsh"
-!define MUI_PAGE_CUSTOMFUNCTION_SHOW un.ConfirmShow
-!define MUI_PAGE_CUSTOMFUNCTION_LEAVE un.ConfirmLeave
-!define MUI_PAGE_CUSTOMFUNCTION_PRE un.SkipIfPassive
-!insertmacro MUI_UNPAGE_CONFIRM
-
-; 2. Uninstalling Page
+; Compact single progress bar uninstall page (interactive confirmation runs in `un.onInit`).
+!define MUI_PAGE_CUSTOMFUNCTION_SHOW un.ShowUninstallProgress
+!define MUI_PAGE_CUSTOMFUNCTION_LEAVE un.FinishUninstallProgress
 !insertmacro MUI_UNPAGE_INSTFILES
+
+; Override only `IDD_INST` (105) and `IDD_INSTFILES` (106) AFTER `MUI_INTERFACE` has run
+; `ChangeUI all modern.exe`, keeping `IDD_VERIFY` and other NSIS defaults intact.
+!ifdef TAURIDIR
+  ChangeUI IDD_INST "${TAURIDIR}\nsis\compact-ui.dll"
+  ChangeUI IDD_INSTFILES "${TAURIDIR}\nsis\compact-ui.dll"
+!else
+  ChangeUI IDD_INST "compact-ui.dll"
+  ChangeUI IDD_INSTFILES "compact-ui.dll"
+!endif
 
 ; Languages
 {{#each languages}}
@@ -303,66 +343,81 @@ LangString choowHowToInstall 0 ""
   !include "{{this}}"
 {{/each}}
 
-LangString QyInstall ${LANG_SIMPCHINESE} "正在安装秋月 OS ${VERSION}"
-LangString QyInstall ${LANG_ENGLISH} "Installing Qiuyue OS ${VERSION}"
-LangString QyUpgrade ${LANG_SIMPCHINESE} "正在更新秋月 OS 至 ${VERSION}"
-LangString QyUpgrade ${LANG_ENGLISH} "Updating Qiuyue OS to ${VERSION}"
-LangString QyOpen ${LANG_SIMPCHINESE} "安装完成后将打开秋月 OS，首次使用可在应用中设置模型。"
-LangString QyOpen ${LANG_ENGLISH} "Qiuyue OS will open when ready. Set up your model on first launch."
-LangString QyManual ${LANG_SIMPCHINESE} "安装完成后，可从下方目录打开秋月 OS。"
-LangString QyManual ${LANG_ENGLISH} "When ready, open Qiuyue OS from the folder below."
-LangString QyExisting ${LANG_SIMPCHINESE} "将保留已有配置、凭据和记忆。"
-LangString QyExisting ${LANG_ENGLISH} "Your settings, keys and memories will be kept."
+LangString QySetupTitle ${LANG_SIMPCHINESE} "秋月 OS 安装"
+LangString QySetupTitle ${LANG_ENGLISH} "Qiuyue OS Setup"
+LangString QyUpgradeTitle ${LANG_SIMPCHINESE} "秋月 OS 更新"
+LangString QyUpgradeTitle ${LANG_ENGLISH} "Qiuyue OS Update"
+LangString QyUninstallTitle ${LANG_SIMPCHINESE} "秋月 OS 卸载"
+LangString QyUninstallTitle ${LANG_ENGLISH} "Qiuyue OS Uninstall"
+LangString QyInstallStatus ${LANG_SIMPCHINESE} "正在安装，请稍候..."
+LangString QyInstallStatus ${LANG_ENGLISH} "Installing, please wait..."
+LangString QyUpgradeStatus ${LANG_SIMPCHINESE} "正在更新，请稍候..."
+LangString QyUpgradeStatus ${LANG_ENGLISH} "Updating, please wait..."
+LangString QyUninstallStatus ${LANG_SIMPCHINESE} "正在卸载，请稍候..."
+LangString QyUninstallStatus ${LANG_ENGLISH} "Uninstalling, please wait..."
 LangString QyBusy ${LANG_SIMPCHINESE} "另一个秋月 OS 安装程序正在运行，请先完成那次安装。"
 LangString QyBusy ${LANG_ENGLISH} "Another Qiuyue OS installer is running. Finish that installation first."
-LangString QyFolder ${LANG_SIMPCHINESE} "安装目录"
-LangString QyFolder ${LANG_ENGLISH} "Install folder"
-LangString QyCheck ${LANG_SIMPCHINESE} "1 / 4   检查桌面运行环境"
-LangString QyCheck ${LANG_ENGLISH} "1 / 4   Checking desktop requirements"
-LangString QyPrepare ${LANG_SIMPCHINESE} "2 / 4   准备安装目录，检查运行中的应用"
-LangString QyPrepare ${LANG_ENGLISH} "2 / 4   Preparing the folder and checking for running apps"
-LangString QyCopy ${LANG_SIMPCHINESE} "3 / 4   写入应用、本地服务和内置应用包"
-LangString QyCopy ${LANG_ENGLISH} "3 / 4   Copying the app, local service and built-in packages"
-LangString QyRegister ${LANG_SIMPCHINESE} "4 / 4   注册应用并设置启动入口"
-LangString QyRegister ${LANG_ENGLISH} "4 / 4   Registering the app and launch options"
-LangString QyInstalled ${LANG_SIMPCHINESE} "秋月 OS 已安装"
-LangString QyInstalled ${LANG_ENGLISH} "Qiuyue OS installed"
-LangString QyInterrupted ${LANG_SIMPCHINESE} "安装未完成"
-LangString QyInterrupted ${LANG_ENGLISH} "Installation incomplete"
-LangString QyWebViewRetry ${LANG_SIMPCHINESE} "请检查网络连接，或安装 Microsoft Edge WebView2 运行时后重试。"
+LangString QyInterrupted ${LANG_SIMPCHINESE} "安装未完成。"
+LangString QyInterrupted ${LANG_ENGLISH} "Installation could not be completed."
+LangString QyWebViewRetry ${LANG_SIMPCHINESE} "请检查网络连接，或先安装 Microsoft Edge WebView2 运行时后重试。"
 LangString QyWebViewRetry ${LANG_ENGLISH} "Check your connection or install Microsoft Edge WebView2 Runtime, then retry."
-LangString QyRetry ${LANG_SIMPCHINESE} "请查看下方原因，关闭秋月 OS 后重新运行安装程序。"
-LangString QyRetry ${LANG_ENGLISH} "Check the message below, close Qiuyue OS and run setup again."
-LangString QyIncomplete ${LANG_SIMPCHINESE} "文件未能完整写入。请检查安装包、文件夹权限和可用空间。"
-LangString QyIncomplete ${LANG_ENGLISH} "Incomplete files. Check your download, folder permissions and free space."
-LangString QyPanelMissing ${LANG_SIMPCHINESE} "控制面板文件缺失。请重新下载安装包后再试。"
-LangString QyPanelMissing ${LANG_ENGLISH} "Control panel files are missing. Download the installer again and retry."
-LangString QyShortcut ${LANG_SIMPCHINESE} "部分快捷方式未能创建。可从安装目录运行 ${MAINBINARYNAME}.exe。"
-LangString QyShortcut ${LANG_ENGLISH} "A shortcut is missing. Open ${MAINBINARYNAME}.exe in the install folder."
+LangString QyRetry ${LANG_SIMPCHINESE} "请关闭秋月 OS 后重新运行安装程序。"
+LangString QyRetry ${LANG_ENGLISH} "Close Qiuyue OS and run the installer again."
+LangString QyUninstallRetry ${LANG_SIMPCHINESE} "请关闭秋月 OS 后重新尝试卸载。"
+LangString QyUninstallRetry ${LANG_ENGLISH} "Close Qiuyue OS and run the uninstaller again."
+LangString QyIncomplete ${LANG_SIMPCHINESE} "文件未能完整写入。请检查安装包、文件夹权限和磁盘可用空间。"
+LangString QyIncomplete ${LANG_ENGLISH} "Files could not be written completely. Check your download, folder permissions, and free disk space."
+LangString QyPanelMissing ${LANG_SIMPCHINESE} "控制面板文件缺失，已保留原有版本。请重新下载安装包后再试。"
+LangString QyPanelMissing ${LANG_ENGLISH} "Control panel files are missing; your previous installation was kept. Download the installer again and retry."
+LangString QyRuntimePermError ${LANG_SIMPCHINESE} "权限不足，无法关闭秋月 OS 后台服务进程（node.exe）。请手动关闭后重试。"
+LangString QyRuntimePermError ${LANG_ENGLISH} "Insufficient permissions to close the Qiuyue OS background runtime (node.exe). Close it manually and retry."
+LangString QyRuntimeKillFailed ${LANG_SIMPCHINESE} "未能关闭秋月 OS 后台服务进程（node.exe）。请退出托盘程序或在任务管理器结束相关 node.exe 后重试。"
+LangString QyRuntimeKillFailed ${LANG_ENGLISH} "Could not close the Qiuyue OS background runtime (node.exe). Quit from the system tray or end the lingering node.exe process and retry."
+LangString QyShortcut ${LANG_SIMPCHINESE} "部分快捷方式未能创建，可直接从安装目录运行 ${MAINBINARYNAME}.exe："
+LangString QyShortcut ${LANG_ENGLISH} "A shortcut could not be created. Start ${MAINBINARYNAME}.exe directly from:"
+LangString QyLaunchError ${LANG_SIMPCHINESE} "秋月 OS 已安装，但未能自动打开。请手动运行："
+LangString QyLaunchError ${LANG_ENGLISH} "Qiuyue OS was installed but could not open automatically. Start it here:"
+LangString QyUninstallConfirm ${LANG_SIMPCHINESE} "确定要卸载秋月 OS 吗？"
+LangString QyUninstallConfirm ${LANG_ENGLISH} "Uninstall Qiuyue OS?"
+LangString QyUninstallDeleteData ${LANG_SIMPCHINESE} "是否同时删除秋月 OS 本地用户数据？$\r$\n$\r$\n目录：${QIUYUE_USER_DATA_DIR}$\r$\n包含人设、长期记忆、配置与凭据。选择“否”将保留所有数据，重装后可继续使用。"
+LangString QyUninstallDeleteData ${LANG_ENGLISH} "Also delete local Qiuyue OS user data?$\r$\n$\r$\nFolder: ${QIUYUE_USER_DATA_DIR}$\r$\nThis includes your persona, long-term memories, settings, and credentials. Choose No to keep all data for future installs."
 
-LangString QyLaunchError ${LANG_SIMPCHINESE} "未能自动打开秋月 OS。请手动运行下方文件。"
-LangString QyLaunchError ${LANG_ENGLISH} "Qiuyue OS was installed but could not open. Start it using the file below."
+Caption "$(QySetupTitle)"
+UninstallCaption "$(QyUninstallTitle)"
 
 Function ShowInstallProgress
-  ; No step precedes this page in a one-click install.
+  ; Keep all hidden wizard buttons off-screen even if NSIS sets PF_BACK_SHOW.
   ShowWindow $mui.Button.Back ${SW_HIDE}
-  SetCtlColors $mui.Header.Text "A44216" "FFFFFF"
+  ShowWindow $mui.Button.Next ${SW_HIDE}
+  ShowWindow $mui.Button.Cancel ${SW_HIDE}
+  System::Call 'user32::SetWindowTextW(p $HWNDPARENT, w "$WindowTitle")'
 FunctionEnd
 
 Function FinishInstallProgress
-  ; NSIS fills the progress bar and enables Cancel instead of Next on
-  ; failure. Hide the inactive exit button and any false full bar.
-  IfAbort failed
+  IfAbort 0 done
+  !insertmacro ReportCompactAbortAndClose
+  done:
+FunctionEnd
+
+Function un.ShowUninstallProgress
+  ShowWindow $mui.Button.Back ${SW_HIDE}
+  ShowWindow $mui.Button.Next ${SW_HIDE}
   ShowWindow $mui.Button.Cancel ${SW_HIDE}
-  Return
-  failed:
-    ShowWindow $mui.InstFilesPage.ProgressBar ${SW_HIDE}
-    ShowWindow $mui.Button.Next ${SW_HIDE}
+  System::Call 'user32::SetWindowTextW(p $HWNDPARENT, w "$(QyUninstallTitle)")'
+FunctionEnd
+
+Function un.FinishUninstallProgress
+  IfAbort 0 done
+  !insertmacro ReportCompactAbortAndClose
+  done:
 FunctionEnd
 
 Function .onInit
   StrCpy $WixUninstallKey ""
   StrCpy $ExistingVersionKind ""
+  StrCpy $AbortReason ""
+  StrCpy $AbortHint ""
+  StrCpy $StageOwned 0
   !if "${STARTMENUFOLDER}" != ""
     StrCpy $AppStartMenuFolder "${STARTMENUFOLDER}"
   !endif
@@ -430,7 +485,7 @@ Function .onInit
   ${If} $1 = 183
     ${If} ${Silent}
     ${OrIf} $PassiveMode = 1
-      !insertmacro WriteErrorToConsole "$(QyBusy)"
+      !insertmacro WriteErrorToConsole "$(QyBusy)$\n"
     ${Else}
       MessageBox MB_ICONINFORMATION|MB_OK "$(QyBusy)"
     ${EndIf}
@@ -448,15 +503,12 @@ Function .onInit
   ${ElseIf} $NoAutorunMode <> 1
     StrCpy $LaunchOnFinish 1
   ${EndIf}
-  StrCpy $InstallHeading "$(QyInstall)"
-  StrCpy $InstallHint "$(QyManual)"
-  ${If} $LaunchOnFinish = 1
-    StrCpy $InstallHint "$(QyOpen)"
-  ${EndIf}
-  StrCpy $FinishHint "$(QyFolder)  $INSTDIR"
+
+  StrCpy $WindowTitle "$(QySetupTitle)"
+  StrCpy $InstallStatus "$(QyInstallStatus)"
   ${If} ${FileExists} "$INSTDIR\runtime\runtime-manifest.json"
-    StrCpy $InstallHeading "$(QyUpgrade)"
-    StrCpy $InstallHint "$(QyExisting)"
+    StrCpy $WindowTitle "$(QyUpgradeTitle)"
+    StrCpy $InstallStatus "$(QyUpgradeStatus)"
   ${EndIf}
 
   ; Abort downgrades if they are disabled
@@ -467,6 +519,7 @@ Function .onInit
       Pop $VersionCompareResult
       ${If} $VersionCompareResult = -1
         ${If} ${Silent}
+        ${OrIf} $PassiveMode = 1
           !insertmacro WriteErrorToConsole "$(silentDowngrades)"
         ${Else}
           MessageBox MB_ICONSTOP "$(silentDowngrades)"
@@ -478,11 +531,11 @@ Function .onInit
 FunctionEnd
 
 Section -Prepare
+  StrCpy $AbortReason ""
   StrCpy $AbortHint "$(QyWebViewRetry)"
-  DetailPrint "$(QyCheck)"
-  SetDetailsPrint listonly
-  DetailPrint "         $(QyFolder)  $INSTDIR"
-  SetDetailsPrint both
+  ; Keep textonly active through `webview2.nsh` so its status/abort text updates `IDC_INTROTEXT`.
+  SetDetailsPrint textonly
+  DetailPrint "$InstallStatus"
 SectionEnd
 
 ; Sections run in the order they are declared,
@@ -496,13 +549,15 @@ Var InstalledFileCount
 Var InstalledDirCount
 
 Section Install
+  StrCpy $AbortReason ""
   StrCpy $AbortHint "$(QyRetry)"
-  DetailPrint "$(QyPrepare)"
-  SetDetailsPrint none
+  ; Keep textonly active through process checks so upstream `process.nsh` `Abort` text
+  ; updates `IDC_INTROTEXT` and is captured by `ReportCompactAbortAndClose`.
+  SetDetailsPrint textonly
+  DetailPrint "$InstallStatus"
   ClearErrors
   SetOutPath $INSTDIR
   IfErrors incomplete
-  SetDetailsPrint both
 
   !ifmacrodef NSIS_HOOK_PREINSTALL
     !insertmacro NSIS_HOOK_PREINSTALL
@@ -513,7 +568,6 @@ Section Install
 
   ; Stage an upgrade next to the installed payload. If extracting the new
   ; files is interrupted, the working runtime has not yet been touched.
-  DetailPrint "$(QyCopy)"
   SetDetailsPrint none
   StrCpy $PayloadDir $INSTDIR
   ClearErrors
@@ -572,9 +626,6 @@ Section Install
   {{/each}}
 
   IfErrors incomplete
-  SetDetailsPrint both
-  DetailPrint "$(QyRegister)"
-  SetDetailsPrint none
 
   ; Create file associations
   {{#each file_associations as |association| ~}}
@@ -642,10 +693,6 @@ Section Install
   !endif
 
   IfErrors incomplete
-  ; GetSize writes a technical status, so restore the current phase.
-  SetDetailsPrint textonly
-  DetailPrint "$(QyRegister)"
-  SetDetailsPrint none
   ; Create Start Menu shortcut (respects `/NS` and `/UPDATE`)
   !insertmacro MUI_STARTMENU_WRITE_BEGIN Application
     Call CreateOrUpdateStartMenuShortcut
@@ -654,7 +701,7 @@ Section Install
   ; Create Desktop shortcut (respects `/NS` and `/UPDATE`)
   Call CreateOrUpdateDesktopShortcut
 
-  SetDetailsPrint both
+  SetDetailsPrint textonly
   !ifmacrodef NSIS_HOOK_POSTINSTALL
     !insertmacro NSIS_HOOK_POSTINSTALL
   !endif
@@ -665,19 +712,19 @@ Section Install
   ${AndIf} $UpdateMode <> 1
     ${IfNot} ${FileExists} "$DESKTOP\${PRODUCTNAME}.lnk"
     ${OrIfNot} ${FileExists} "$SMPROGRAMS\$AppStartMenuFolder\${PRODUCTNAME}.lnk"
-      StrCpy $FinishHint "$(QyShortcut)"
-      DetailPrint "$(QyShortcut)"
-      DetailPrint "$INSTDIR\${MAINBINARYNAME}.exe"
-      ${IfNot} ${Silent}
-      ${AndIf} $PassiveMode <> 1
-        SetAutoClose false
+      ${If} ${Silent}
+      ${OrIf} $PassiveMode = 1
+        !insertmacro WriteErrorToConsole "$(QyShortcut) $INSTDIR\${MAINBINARYNAME}.exe$\n"
+      ${Else}
+        MessageBox MB_ICONEXCLAMATION|MB_OK "$(QyShortcut)$\r$\n$INSTDIR\${MAINBINARYNAME}.exe"
       ${EndIf}
     ${EndIf}
   ${EndIf}
   Goto complete
 
   missing_panel:
-    StrCpy $AbortHint "$(QyPanelMissing)"
+    StrCpy $AbortReason "$(QyPanelMissing)"
+    StrCpy $AbortHint ""
     Goto incomplete
 
   ; A locked file must not leave a half-swapped pair. Preserve the staging
@@ -689,10 +736,14 @@ Section Install
   restore_runtime:
     Rename "$PayloadDir\old-runtime" "$INSTDIR\runtime"
   incomplete:
-    SetDetailsPrint both
-    DetailPrint "$(QyIncomplete)"
     SetDetailsPrint textonly
-    Abort "$(QyInterrupted)"
+    ${If} $AbortReason == ""
+      StrCpy $AbortReason "$(QyIncomplete)"
+    ${EndIf}
+    ${If} ${Silent}
+      !insertmacro WriteErrorToConsole "$AbortReason$\n"
+    ${EndIf}
+    Abort "$AbortReason"
   complete:
 SectionEnd
 
@@ -730,6 +781,12 @@ Function .onInstSuccess
 FunctionEnd
 
 Function un.onInit
+  StrCpy $PassiveMode 0
+  StrCpy $UpdateMode 0
+  StrCpy $DeleteAppDataCheckboxState 0
+  StrCpy $AbortReason ""
+  StrCpy $AbortHint ""
+
   !insertmacro SetContext
 
   !if "${INSTALLMODE}" == "both"
@@ -749,11 +806,26 @@ Function un.onInit
     StrCpy $UpdateMode 1
   ${EndIf}
 
-  ; Delete app data without user interaction (e.g. in silent or passive mode),
-  ; also pre-checks the `Delete app data` check box in interactive mode
+  ; Delete app data without user interaction (e.g. in silent or passive mode)
   ${GetOptions} $InstallerArgs "/DELETEAPPDATA" $DeleteAppDataCheckboxState
   ${IfNot} ${Errors}
     StrCpy $DeleteAppDataCheckboxState 1
+  ${EndIf}
+
+  ; Interactive uninstall confirms before opening the compact progress window,
+  ; and defaults to keeping `%APPDATA%\QiuyueOS` (MB_DEFBUTTON2) to protect memories.
+  ${IfNot} ${Silent}
+  ${AndIf} $PassiveMode <> 1
+  ${AndIf} $UpdateMode <> 1
+    MessageBox MB_YESNO|MB_ICONQUESTION "$(QyUninstallConfirm)" IDYES un_confirm_ok
+      Abort
+    un_confirm_ok:
+    ${If} $DeleteAppDataCheckboxState <> 1
+    ${AndIf} ${FileExists} "${QIUYUE_USER_DATA_DIR}\*.*"
+      MessageBox MB_YESNO|MB_ICONWARNING|MB_DEFBUTTON2 "$(QyUninstallDeleteData)" IDNO un_keep_data
+        StrCpy $DeleteAppDataCheckboxState 1
+      un_keep_data:
+    ${EndIf}
   ${EndIf}
 FunctionEnd
 
@@ -764,6 +836,10 @@ Var DeepLinkCommand
 {{/if}}
 
 Section Uninstall
+  StrCpy $AbortReason ""
+  StrCpy $AbortHint "$(QyUninstallRetry)"
+  SetDetailsPrint textonly
+  DetailPrint "$(QyUninstallStatus)"
 
   !ifmacrodef NSIS_HOOK_PREUNINSTALL
     !insertmacro NSIS_HOOK_PREUNINSTALL
@@ -771,6 +847,8 @@ Section Uninstall
 
   !insertmacro CheckIfAppIsRunning "$INSTDIR\${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
   !insertmacro StopBundledRuntimeIfRunning "$INSTDIR\runtime\node\node.exe"
+
+  SetDetailsPrint none
 
   ; Delete main executable
   Delete "$INSTDIR\${MAINBINARYNAME}.exe"
@@ -854,8 +932,8 @@ Section Uninstall
     DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${PRODUCTNAME}"
   ${EndIf}
 
-  ; Delete app data if the checkbox is selected
-  ; and if not updating
+  ; Delete app data if confirmed by the user or `/DELETEAPPDATA`, and not updating.
+  ; Aligns with `default_os_data_dir()` (`%APPDATA%\QiuyueOS`).
   ${If} $DeleteAppDataCheckboxState = 1
   ${AndIf} $UpdateMode <> 1
     ; Clear the install location $INSTDIR from registry
@@ -872,15 +950,12 @@ Section Uninstall
     RmDir /r "$LOCALAPPDATA\${BUNDLEID}"
   ${EndIf}
 
+  SetDetailsPrint textonly
   !ifmacrodef NSIS_HOOK_POSTUNINSTALL
     !insertmacro NSIS_HOOK_POSTUNINSTALL
   !endif
 
-  ; Auto close if passive mode or updating
-  ${If} $PassiveMode = 1
-  ${OrIf} $UpdateMode = 1
-    SetAutoClose true
-  ${EndIf}
+  SetAutoClose true
 SectionEnd
 
 !if "${INSTALLMODE}" == "both"
@@ -919,8 +994,4 @@ FunctionEnd
 
 Function Skip
   Abort
-FunctionEnd
-
-Function un.SkipIfPassive
-  ${IfThen} $PassiveMode = 1  ${|} Abort ${|}
 FunctionEnd

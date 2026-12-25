@@ -37,9 +37,135 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { APPS as ZERO_DEP_OFFICIAL_APPS, packageApp } from '../packages/build.mjs';
 
-const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const scriptPath = fileURLToPath(import.meta.url);
+const repoRoot = resolve(dirname(scriptPath), '..');
 const defaultOutDir = join(repoRoot, 'desktop', 'src-tauri', 'resources', 'runtime');
 const STAGE_MARKER_FILE = 'runtime-manifest.json';
+
+const PRUNABLE_NON_RUNTIME_DIRS = new Set(['.yarn', 'test', 'tests', '__tests__']);
+const PRUNABLE_FILE_SUFFIXES = ['.map', '.d.ts', '.d.mts', '.d.cts'];
+
+function collectManifestStringValues(value, out) {
+  if (typeof value === 'string') {
+    out.push(value);
+  } else if (Array.isArray(value)) {
+    for (const item of value) collectManifestStringValues(item, out);
+  } else if (value && typeof value === 'object') {
+    for (const entry of Object.values(value)) collectManifestStringValues(entry, out);
+  }
+}
+
+/** Collect top-level directory names referenced by a package's runtime entry fields. */
+function referencedTopLevelDirs(pkgDir) {
+  const referenced = new Set();
+  const pkgJsonPath = join(pkgDir, 'package.json');
+  if (!existsSync(pkgJsonPath)) return referenced;
+  try {
+    const manifest = JSON.parse(readFileSync(pkgJsonPath, 'utf8'));
+    const paths = [];
+    for (const field of ['main', 'module', 'bin', 'exports', 'imports', 'browser']) {
+      if (manifest[field] !== undefined) collectManifestStringValues(manifest[field], paths);
+    }
+    for (const raw of paths) {
+      const normalized = raw.replace(/\\/g, '/').replace(/^\.\//, '').replace(/^\/+/, '');
+      const firstSeg = normalized.split('/')[0];
+      if (firstSeg) referenced.add(firstSeg);
+    }
+  } catch {
+    // If package.json cannot be parsed, avoid pruning any directory inside this package.
+    for (const dir of PRUNABLE_NON_RUNTIME_DIRS) referenced.add(dir);
+  }
+  return referenced;
+}
+
+function measureDirStats(dirPath) {
+  let files = 0;
+  let bytes = 0;
+  for (const entry of readdirSync(dirPath, { withFileTypes: true })) {
+    const full = join(dirPath, entry.name);
+    const stat = lstatSync(full);
+    if (stat.isDirectory()) {
+      const nested = measureDirStats(full);
+      files += nested.files;
+      bytes += nested.bytes;
+    } else {
+      files += 1;
+      bytes += stat.size;
+    }
+  }
+  return { files, bytes };
+}
+
+function prunePackageFiles(dirPath, stats) {
+  for (const entry of readdirSync(dirPath, { withFileTypes: true })) {
+    const full = join(dirPath, entry.name);
+    const stat = lstatSync(full);
+    if (stat.isSymbolicLink()) continue;
+    if (stat.isDirectory()) {
+      if (entry.name === 'node_modules') {
+        const nested = pruneStagedNodeModules(full);
+        stats.removedFiles += nested.removedFiles;
+        stats.removedBytes += nested.removedBytes;
+      } else {
+        prunePackageFiles(full, stats);
+      }
+      continue;
+    }
+    const lower = entry.name.toLowerCase();
+    if (PRUNABLE_FILE_SUFFIXES.some(suffix => lower.endsWith(suffix))) {
+      rmSync(full, { force: true });
+      stats.removedFiles += 1;
+      stats.removedBytes += stat.size;
+    }
+  }
+}
+
+/**
+ * Conservatively strip build/dev-only files from staged third-party `node_modules`
+ * (`*.map`, `*.d.ts`/`*.d.mts`/`*.d.cts`, and unreferenced package-level `test`/`tests`/`__tests__`/`.yarn` dirs)
+ * to shrink installer payload size and Windows Defender extraction overhead without touching runtime JS/native addons.
+ */
+export function pruneStagedNodeModules(nodeModulesDir) {
+  const stats = { removedFiles: 0, removedBytes: 0 };
+  if (!existsSync(nodeModulesDir)) return stats;
+
+  const packageDirs = [];
+  for (const entry of readdirSync(nodeModulesDir, { withFileTypes: true })) {
+    if (entry.name.startsWith('.')) continue;
+    const full = join(nodeModulesDir, entry.name);
+    const stat = lstatSync(full);
+    if (!stat.isDirectory() || stat.isSymbolicLink()) continue;
+    if (entry.name.startsWith('@')) {
+      if (entry.name === '@qiuyue-os') continue;
+      for (const scoped of readdirSync(full, { withFileTypes: true })) {
+        const scopedFull = join(full, scoped.name);
+        const scopedStat = lstatSync(scopedFull);
+        if (scopedStat.isDirectory() && !scopedStat.isSymbolicLink()) {
+          packageDirs.push(scopedFull);
+        }
+      }
+    } else {
+      packageDirs.push(full);
+    }
+  }
+
+  for (const pkgDir of packageDirs) {
+    const keepDirs = referencedTopLevelDirs(pkgDir);
+    for (const entry of readdirSync(pkgDir, { withFileTypes: true })) {
+      const full = join(pkgDir, entry.name);
+      const stat = lstatSync(full);
+      if (stat.isSymbolicLink()) continue;
+      if (stat.isDirectory() && PRUNABLE_NON_RUNTIME_DIRS.has(entry.name) && !keepDirs.has(entry.name)) {
+        const sub = measureDirStats(full);
+        rmSync(full, { recursive: true, force: true });
+        stats.removedFiles += sub.files;
+        stats.removedBytes += sub.bytes;
+      }
+    }
+    prunePackageFiles(pkgDir, stats);
+  }
+  return stats;
+}
 
 const STARTER_FILES = [
   'package.json',
@@ -284,6 +410,10 @@ async function main() {
     cpSync(stagedSdkDir, installedSdkDir, { recursive: true });
     rmSync(join(stagingDir, 'sdk'), { recursive: true, force: true });
     rmSync(join(stagingDir, 'package-lock.json'), { force: true });
+    const pruned = pruneStagedNodeModules(join(stagingDir, 'node_modules'));
+    console.log(
+      `Pruned ${pruned.removedFiles} non-runtime files (${(pruned.removedBytes / 1024 / 1024).toFixed(2)} MiB) from staged node_modules.`,
+    );
 
     // 3. Pre-build all zero-dependency official App packages into bundled-apps/
     const bundledAppsDir = join(stagingDir, 'bundled-apps');
@@ -364,7 +494,9 @@ async function main() {
   }
 }
 
-main().catch(err => {
-  console.error(err instanceof Error ? err.message : String(err));
-  process.exitCode = 1;
-});
+if (resolve(process.argv[1] ?? '') === resolve(scriptPath)) {
+  main().catch(err => {
+    console.error(err instanceof Error ? err.message : String(err));
+    process.exitCode = 1;
+  });
+}

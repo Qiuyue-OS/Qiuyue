@@ -1,10 +1,131 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
+import { parseCompactUiRc, verifyCompactUiPe } from '../scripts/build-nsis-ui.mjs';
+import { pruneStagedNodeModules } from '../scripts/stage-desktop-runtime.mjs';
 
-const root = new URL('../desktop/src-tauri/', import.meta.url);
-const config = JSON.parse(readFileSync(new URL('tauri.conf.json', root), 'utf8'));
-const installer = readFileSync(new URL(config.bundle.windows.nsis.template, root), 'utf8');
+const repoRoot = new URL('../', import.meta.url);
+const tauriRoot = new URL('../desktop/src-tauri/', import.meta.url);
+const config = JSON.parse(readFileSync(new URL('tauri.conf.json', tauriRoot), 'utf8'));
+const installer = readFileSync(new URL(config.bundle.windows.nsis.template, tauriRoot), 'utf8');
+const compactRc = readFileSync(new URL('nsis/compact-ui.rc', tauriRoot), 'utf8');
+const pathsRs = readFileSync(new URL('src/paths.rs', tauriRoot), 'utf8');
+const releaseWorkflow = readFileSync(new URL('.github/workflows/desktop-release.yml', repoRoot), 'utf8');
+
+function buildDlgTemplateEx(width: number, height: number, controlIds: number[]): Buffer {
+  const chunks: Buffer[] = [];
+  const header = Buffer.alloc(26);
+  header.writeUInt16LE(1, 0); // dlgVer
+  header.writeUInt16LE(0xffff, 2); // signature
+  header.writeUInt32LE(0, 4); // helpID
+  header.writeUInt32LE(0, 8); // exStyle
+  header.writeUInt32LE(0x80c80848, 12); // style (includes DS_SETFONT 0x40)
+  header.writeUInt16LE(controlIds.length, 16);
+  header.writeInt16LE(0, 18); // x
+  header.writeInt16LE(0, 20); // y
+  header.writeInt16LE(width, 22);
+  header.writeInt16LE(height, 24);
+  chunks.push(header);
+  // menu (0), class (0), title (0)
+  chunks.push(Buffer.from([0, 0, 0, 0, 0, 0]));
+  // DS_SETFONT: pointsize(8), weight(0), italic(0), charset(1), "MS Shell Dlg\0"
+  const fontHdr = Buffer.alloc(6);
+  fontHdr.writeUInt16LE(8, 0);
+  fontHdr.writeUInt16LE(0, 2);
+  fontHdr.writeUInt8(0, 4);
+  fontHdr.writeUInt8(1, 5);
+  chunks.push(fontHdr, Buffer.from('MS Shell Dlg\0', 'utf16le'));
+
+  let totalLen = chunks.reduce((sum, c) => sum + c.length, 0);
+  for (const id of controlIds) {
+    const pad = (4 - (totalLen % 4)) % 4;
+    if (pad) {
+      chunks.push(Buffer.alloc(pad));
+      totalLen += pad;
+    }
+    const item = Buffer.alloc(24);
+    item.writeUInt32LE(0x50000000, 8); // style
+    item.writeUInt32LE(id, 20);
+    // class ordinal 0xFFFF 0x0082 (Static), empty title (0x0000), extraCount (0x0000)
+    const tail = Buffer.from([0xff, 0xff, 0x82, 0x00, 0x00, 0x00, 0x00, 0x00]);
+    chunks.push(item, tail);
+    totalLen += item.length + tail.length;
+  }
+  return Buffer.concat(chunks);
+}
+
+function buildMinimalResourcePe(dialogs: Array<{ id: number; data: Buffer }>): Buffer {
+  const peOffset = 0x80;
+  const optHeaderSize = 0xe0;
+  const rsrcRva = 0x1000;
+  const rsrcRawPtr = 0x200;
+
+  // Build 3-level RT_DIALOG (5) resource directory
+  const typeDirSize = 16 + 8; // 1 entry (RT_DIALOG)
+  const nameDirOff = typeDirSize;
+  const nameDirSize = 16 + dialogs.length * 8;
+  const langDirsOff = nameDirOff + nameDirSize;
+  const langDirSize = 16 + 8;
+  const dataEntriesOff = langDirsOff + dialogs.length * langDirSize;
+  let dataCursor = (dataEntriesOff + dialogs.length * 16 + 3) & ~3;
+
+  const dataOffsets: number[] = [];
+  for (const d of dialogs) {
+    dataOffsets.push(dataCursor);
+    dataCursor = (dataCursor + d.data.length + 3) & ~3;
+  }
+  const rsrcBuf = Buffer.alloc(dataCursor);
+
+  // Level 1: Type directory (RT_DIALOG = 5)
+  rsrcBuf.writeUInt16LE(1, 14); // NumberOfIdEntries
+  rsrcBuf.writeUInt32LE(5, 16); // RT_DIALOG
+  rsrcBuf.writeUInt32LE((0x80000000 | nameDirOff) >>> 0, 20);
+
+  // Level 2: Name directory (dialog IDs)
+  rsrcBuf.writeUInt16LE(dialogs.length, nameDirOff + 14);
+  dialogs.forEach((d, idx) => {
+    const entryOff = nameDirOff + 16 + idx * 8;
+    const langOff = langDirsOff + idx * langDirSize;
+    const dataEntryOff = dataEntriesOff + idx * 16;
+    rsrcBuf.writeUInt32LE(d.id, entryOff);
+    rsrcBuf.writeUInt32LE((0x80000000 | langOff) >>> 0, entryOff + 4);
+
+    // Level 3: Lang directory (0x0409)
+    rsrcBuf.writeUInt16LE(1, langOff + 14);
+    rsrcBuf.writeUInt32LE(0x0409, langOff + 16);
+    rsrcBuf.writeUInt32LE(dataEntryOff, langOff + 20);
+
+    // IMAGE_RESOURCE_DATA_ENTRY
+    rsrcBuf.writeUInt32LE(rsrcRva + dataOffsets[idx]!, dataEntryOff);
+    rsrcBuf.writeUInt32LE(d.data.length, dataEntryOff + 4);
+    d.data.copy(rsrcBuf, dataOffsets[idx]!);
+  });
+
+  const rawSize = (rsrcBuf.length + 0x1ff) & ~0x1ff;
+  const image = Buffer.alloc(rsrcRawPtr + rawSize);
+  image.writeUInt16LE(0x5a4d, 0); // MZ
+  image.writeUInt32LE(peOffset, 0x3c);
+  image.writeUInt32LE(0x00004550, peOffset); // PE\0\0
+  image.writeUInt16LE(0x014c, peOffset + 4); // IMAGE_FILE_MACHINE_I386
+  image.writeUInt16LE(1, peOffset + 6); // NumberOfSections
+  image.writeUInt16LE(optHeaderSize, peOffset + 20);
+  const optOff = peOffset + 24;
+  image.writeUInt16LE(0x010b, optOff); // PE32
+  image.writeUInt32LE(16, optOff + 92); // NumberOfRvaAndSizes
+  image.writeUInt32LE(rsrcRva, optOff + 96 + 16); // Resource Directory RVA
+  image.writeUInt32LE(rsrcBuf.length, optOff + 96 + 20); // Resource Directory Size
+
+  const secOff = optOff + optHeaderSize;
+  image.write('.rsrc', secOff, 'ascii');
+  image.writeUInt32LE(rsrcBuf.length, secOff + 8);
+  image.writeUInt32LE(rsrcRva, secOff + 12);
+  image.writeUInt32LE(rawSize, secOff + 16);
+  image.writeUInt32LE(rsrcRawPtr, secOff + 20);
+  rsrcBuf.copy(image, rsrcRawPtr);
+  return image;
+}
 
 test('every desktop resource is inside the directory swapped during a Windows upgrade', () => {
   // If the bundle gains a second root, its files also need to be activated
@@ -17,6 +138,90 @@ test('every desktop resource is inside the directory swapped during a Windows up
   assert.equal(config.bundle.resources['resources/runtime'], 'runtime');
   assert.equal(config.bundle.windows.nsis.installMode, 'currentUser');
   assert.deepEqual(new Set(config.bundle.windows.nsis.languages), new Set(['English', 'SimpChinese']));
+});
+
+test('tauri.conf.json and CI configure embedded WebView2 bootstrapper and compact NSIS UI build', () => {
+  assert.deepEqual(config.bundle.windows.webviewInstallMode, {
+    type: 'embedBootstrapper',
+    silent: true,
+  });
+  assert.equal(config.bundle.windows.nsis.displayLanguageSelector, false);
+  assert.match(
+    String(config.build.beforeBundleCommand),
+    /node\s+\.\.\/scripts\/build-nsis-ui\.mjs\s+--windows-only/,
+  );
+  assert.match(
+    releaseWorkflow,
+    /if:\s*matrix\.platform == 'win32'[\s\S]*?node scripts\/build-nsis-ui\.mjs/,
+  );
+});
+
+test('compact-ui.rc defines a compact icon-plus-progress window with all mandatory NSIS controls', () => {
+  const { dialogs } = parseCompactUiRc(compactRc);
+  const inst = dialogs.get(105);
+  const instFiles = dialogs.get(106);
+  assert.ok(inst && instFiles);
+
+  // Compact outer window proportions (~380x125px @ 96 DPI in DLUs)
+  assert.ok(inst.width >= 200 && inst.width <= 270, `unexpected IDD_INST width: ${inst.width}`);
+  assert.ok(inst.height >= 48 && inst.height <= 70, `unexpected IDD_INST height: ${inst.height}`);
+
+  // Left icon references IDI_ICON2 (103) on a non-1039 ID so MUI2 never paints a white header box over it.
+  const icon = inst.controls.find((c: { kind: string }) => c.kind === 'ICON');
+  assert.ok(icon, 'IDD_INST must display the app icon');
+  assert.equal(icon.iconId, 103);
+  assert.notEqual(icon.id, 1039);
+
+  // Child rect fits cleanly beside the icon and matches IDD_INSTFILES dimensions.
+  const childRect = inst.controls.find((c: { id: number }) => c.id === 1018);
+  assert.ok(childRect);
+  assert.ok(childRect.x > icon.x + icon.width);
+  assert.equal(childRect.width, instFiles.width);
+  assert.equal(childRect.height, instFiles.height);
+
+  // Mandatory wizard buttons and branding label stay hidden in IDD_INST.
+  for (const hiddenId of [1, 2, 3, 1028]) {
+    const ctl = inst.controls.find((c: { id: number }) => c.id === hiddenId);
+    assert.ok(ctl, `missing mandatory IDD_INST control ${hiddenId}`);
+    assert.match(ctl.styleText, /\bNOT\s+WS_VISIBLE\b/);
+  }
+
+  // IDD_INSTFILES shows only single-line status text + smooth progress bar and hides details controls.
+  const statusText = instFiles.controls.find((c: { id: number }) => c.id === 1006);
+  const progressBar = instFiles.controls.find((c: { id: number }) => c.id === 1004);
+  assert.ok(statusText && progressBar);
+  assert.equal(progressBar.className, 'msctls_progress32');
+  assert.doesNotMatch(statusText.styleText, /\bNOT\s+WS_VISIBLE\b/);
+  assert.doesNotMatch(progressBar.styleText, /\bNOT\s+WS_VISIBLE\b/);
+  for (const hiddenId of [1016, 1027]) {
+    const ctl = instFiles.controls.find((c: { id: number }) => c.id === hiddenId);
+    assert.ok(ctl, `missing mandatory IDD_INSTFILES control ${hiddenId}`);
+    assert.match(ctl.styleText, /\bNOT\s+WS_VISIBLE\b/);
+  }
+});
+
+test('verifyCompactUiPe validates compiled PE32 RT_DIALOG resources and rejects incomplete dialogs', () => {
+  const validPe = buildMinimalResourcePe([
+    { id: 105, data: buildDlgTemplateEx(252, 58, [1050, 1018, 3, 1, 2, 1028]) },
+    { id: 106, data: buildDlgTemplateEx(194, 30, [1006, 1004, 1027, 1016]) },
+  ]);
+  const verified = verifyCompactUiPe(validPe);
+  assert.equal(verified.inst.width, 252);
+  assert.equal(verified.inst.height, 58);
+  assert.equal(verified.instFiles.width, 194);
+  assert.equal(verified.instFiles.height, 30);
+
+  const missingShowDetails = buildMinimalResourcePe([
+    { id: 105, data: buildDlgTemplateEx(252, 58, [1050, 1018, 3, 1, 2, 1028]) },
+    { id: 106, data: buildDlgTemplateEx(194, 30, [1006, 1004, 1016]) },
+  ]);
+  assert.throws(() => verifyCompactUiPe(missingShowDetails), /1027/);
+
+  const missingVerStr = buildMinimalResourcePe([
+    { id: 105, data: buildDlgTemplateEx(252, 58, [1050, 1018, 3, 1, 2]) },
+    { id: 106, data: buildDlgTemplateEx(194, 30, [1006, 1004, 1027, 1016]) },
+  ]);
+  assert.throws(() => verifyCompactUiPe(missingVerStr), /1028/);
 });
 
 test('the one-click installer verifies the replacement before moving a marked runtime', () => {
@@ -45,4 +250,108 @@ test('the one-click installer verifies the replacement before moving a marked ru
 test('Linux deb packaging lets Tauri auto-generate runtime dependencies instead of overriding with an empty list', () => {
   const debDepends = config.bundle?.linux?.deb?.depends;
   assert.equal(Array.isArray(debDepends) && debDepends.length === 0, false, 'bundle.linux.deb.depends must not be []');
+});
+
+test('installer.nsi applies compact ChangeUI after MUI pages, never aborts silently, checks Node shutdown, and aligns uninstall data', () => {
+  assert.match(installer, /^ShowInstDetails nevershow$/m);
+  assert.match(installer, /^ShowUninstDetails nevershow$/m);
+  assert.match(installer, /^AutoCloseWindow true$/m);
+
+  // ChangeUI must run AFTER MUI_PAGE_* / MUI_UNPAGE_* so MUI_INTERFACE does not overwrite it with modern.exe.
+  const instPageIdx = installer.indexOf('!insertmacro MUI_PAGE_INSTFILES');
+  const uninstPageIdx = installer.indexOf('!insertmacro MUI_UNPAGE_INSTFILES');
+  const changeInstIdx = installer.indexOf('ChangeUI IDD_INST "${TAURIDIR}\\nsis\\compact-ui.dll"');
+  const changeInstFilesIdx = installer.indexOf('ChangeUI IDD_INSTFILES "${TAURIDIR}\\nsis\\compact-ui.dll"');
+  assert.ok(instPageIdx > 0 && uninstPageIdx > instPageIdx);
+  assert.ok(changeInstIdx > uninstPageIdx && changeInstFilesIdx > changeInstIdx);
+
+  // Non-silent abort reporting on both install and uninstall compact pages.
+  assert.match(installer, /!macro ReportCompactAbortAndClose[\s\S]*GetWindowTextW[\s\S]*MessageBox MB_ICONSTOP\|MB_OK "\$AbortDialogText"[\s\S]*PostMessageW\(p \$HWNDPARENT, i \$\{WM_COMMAND\}, p \$\{IDCANCEL\}, p 0\)/);
+  assert.match(installer, /Function FinishInstallProgress[\s\S]*!insertmacro ReportCompactAbortAndClose/);
+  assert.match(installer, /Function un\.FinishUninstallProgress[\s\S]*!insertmacro ReportCompactAbortAndClose/);
+
+  // Keep textonly print mode before webview2.nsh and process checks so upstream `Abort` updates IDC_INTROTEXT.
+  const prepareSec = installer.slice(installer.indexOf('Section -Prepare'), installer.indexOf('!include "webview2.nsh"'));
+  assert.match(prepareSec, /SetDetailsPrint textonly/);
+  const preProcessBlock = installer.slice(
+    installer.indexOf('Section Install'),
+    installer.indexOf('!insertmacro StopBundledRuntimeIfRunning'),
+  );
+  assert.match(preProcessBlock, /SetDetailsPrint textonly/);
+  assert.doesNotMatch(preProcessBlock, /SetDetailsPrint none/);
+
+  // StopBundledRuntimeIfRunning must verify permission flags and RmShutdown return code before continuing.
+  const stopMacro = installer.slice(
+    installer.indexOf('!macro StopBundledRuntimeIfRunning'),
+    installer.indexOf('!macro ReportCompactAbortAndClose'),
+  );
+  assert.match(stopMacro, /RmRebootReasonPermissionDenied/);
+  assert.match(stopMacro, /RSTRTMGR::RmShutdown[\s\S]*\$\{If\} \$0 <> 0[\s\S]*Abort "\$\(QyRuntimeKillFailed\)"/);
+
+  // Uninstall data directory matches `desktop/src-tauri/src/paths.rs` (`%APPDATA%\QiuyueOS`) and defaults to Keep.
+  assert.match(pathsRs, /let app_folder = "QiuyueOS";/);
+  assert.match(installer, /!define QIUYUE_USER_DATA_DIR "\$APPDATA\\QiuyueOS"/);
+  assert.match(installer, /MessageBox MB_YESNO\|MB_ICONWARNING\|MB_DEFBUTTON2 "\$\(QyUninstallDeleteData\)"/);
+  assert.match(installer, /RmDir \/r "\$APPDATA\\QiuyueOS"/);
+
+  // Preserve full CLI and `tauri-plugin-updater` flag compatibility.
+  for (const flag of ['/P', '/NS', '/UPDATE', '/NOAUTORUN', '/R', '/ARGS', '/DELETEAPPDATA']) {
+    assert.ok(installer.includes(`"${flag}"`), `installer.nsi must preserve CLI flag ${flag}`);
+  }
+  assert.match(installer, /StrCpy \$CmdLineInstallDir \$INSTDIR/);
+});
+
+test('pruneStagedNodeModules removes sourcemaps, declarations, and unreferenced test/.yarn dirs safely', () => {
+  const tmp = mkdtempSync(join(tmpdir(), 'qiuyue-prune-test-'));
+  try {
+    const nm = join(tmp, 'node_modules');
+
+    // Own SDK must stay completely untouched.
+    mkdirSync(join(nm, '@qiuyue-os', 'app-sdk', 'dist'), { recursive: true });
+    writeFileSync(join(nm, '@qiuyue-os', 'app-sdk', 'dist', 'index.js'), 'export {};\n');
+    writeFileSync(join(nm, '@qiuyue-os', 'app-sdk', 'dist', 'index.d.ts'), 'export {};\n');
+    writeFileSync(join(nm, '@qiuyue-os', 'app-sdk', 'dist', 'index.js.map'), '{}');
+
+    // Third-party package with sourcemaps, .d.ts, unreferenced test/ and .yarn/.
+    mkdirSync(join(nm, '@mixmark-io', 'domino', 'lib'), { recursive: true });
+    mkdirSync(join(nm, '@mixmark-io', 'domino', 'test'), { recursive: true });
+    mkdirSync(join(nm, '@mixmark-io', 'domino', '.yarn', 'plugins'), { recursive: true });
+    writeFileSync(join(nm, '@mixmark-io', 'domino', 'package.json'), JSON.stringify({ main: './lib' }));
+    writeFileSync(join(nm, '@mixmark-io', 'domino', 'lib', 'index.js'), 'module.exports = {};\n');
+    writeFileSync(join(nm, '@mixmark-io', 'domino', 'lib', 'index.js.map'), '{}');
+    writeFileSync(join(nm, '@mixmark-io', 'domino', 'lib', 'index.d.ts'), 'export {};\n');
+    writeFileSync(join(nm, '@mixmark-io', 'domino', 'test', 'html5lib-tests.json'), '[]');
+    writeFileSync(join(nm, '@mixmark-io', 'domino', '.yarn', 'plugins', 'ver.cjs'), '//');
+
+    // Package whose runtime entry points into `test/` must keep `test/`.
+    mkdirSync(join(nm, 'weird-pkg', 'test'), { recursive: true });
+    writeFileSync(join(nm, 'weird-pkg', 'package.json'), JSON.stringify({ main: './test/entry.js' }));
+    writeFileSync(join(nm, 'weird-pkg', 'test', 'entry.js'), 'module.exports = 1;\n');
+    writeFileSync(join(nm, 'weird-pkg', 'test', 'entry.d.mts'), 'export {};\n');
+
+    // Native addon must stay intact.
+    mkdirSync(join(nm, 'sharp', 'lib'), { recursive: true });
+    writeFileSync(join(nm, 'sharp', 'package.json'), JSON.stringify({ main: './lib/index.js' }));
+    writeFileSync(join(nm, 'sharp', 'lib', 'libvips-42.dll'), 'binary');
+
+    const stats = pruneStagedNodeModules(nm);
+    assert.equal(stats.removedFiles, 5);
+    assert.ok(stats.removedBytes > 0);
+
+    // Preserved files
+    assert.ok(existsSync(join(nm, '@qiuyue-os', 'app-sdk', 'dist', 'index.d.ts')));
+    assert.ok(existsSync(join(nm, '@qiuyue-os', 'app-sdk', 'dist', 'index.js.map')));
+    assert.ok(existsSync(join(nm, '@mixmark-io', 'domino', 'lib', 'index.js')));
+    assert.ok(existsSync(join(nm, 'weird-pkg', 'test', 'entry.js')));
+    assert.ok(existsSync(join(nm, 'sharp', 'lib', 'libvips-42.dll')));
+
+    // Pruned files & dirs
+    assert.ok(!existsSync(join(nm, '@mixmark-io', 'domino', 'lib', 'index.js.map')));
+    assert.ok(!existsSync(join(nm, '@mixmark-io', 'domino', 'lib', 'index.d.ts')));
+    assert.ok(!existsSync(join(nm, '@mixmark-io', 'domino', 'test')));
+    assert.ok(!existsSync(join(nm, '@mixmark-io', 'domino', '.yarn')));
+    assert.ok(!existsSync(join(nm, 'weird-pkg', 'test', 'entry.d.mts')));
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
 });

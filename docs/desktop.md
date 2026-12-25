@@ -13,9 +13,9 @@ Download the latest release from [GitHub Releases](https://github.com/Qiuyue-OS/
 | **macOS (Intel)** | `QiuyueOS-*-macos-x64.dmg` | `QiuyueOS-*-macos-x64-portable.tar.gz` |
 | **Linux (x64)** | `QiuyueOS-*-linux-x64.AppImage` / `.deb` | `QiuyueOS-*-linux-x64-portable.tar.gz` |
 
-> Double-click the **Windows installer** to install for the current user in `%LOCALAPPDATA%\Qiuyue OS`. One progress page shows prerequisite checks, folder preparation, file copying and registration. Setup normally opens Qiuyue OS. If a shortcut or automatic launch fails, open `qiuyue-os-desktop.exe` in the folder shown.
+> Double-click the **Windows installer** to launch a zero-wizard compact progress window (no UAC prompt), installing for the current user into `%LOCALAPPDATA%\Qiuyue OS`, then automatically closing and opening Qiuyue OS. If a shortcut or automatic launch fails, a dialog shows the exact path to `qiuyue-os-desktop.exe`.
 >
-> Updates reuse the existing install folder. If interrupted, close the client, check the download, permissions and free space, then rerun setup. If WebView2 is missing, check your connection or install the WebView2 Runtime first.
+> Updates reuse the existing install folder and preserve `%APPDATA%\QiuyueOS`; interactive uninstall asks before removing `%APPDATA%\QiuyueOS` (defaulting to Keep). The installer embeds the WebView2 bootstrapper for older Windows 10 systems without WebView2; any error pops up an explicit message instead of closing silently.
 >
 > Extract portable archives completely into a regular folder before launching.
 

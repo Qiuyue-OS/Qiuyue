@@ -79,6 +79,10 @@ jobs:
           npm run build
           node scripts/stage-desktop-runtime.mjs --platform ${{ matrix.platform }} --arch ${{ matrix.arch }}
 
+      - name: Build & verify compact Windows NSIS UI resource
+        if: matrix.platform == 'win32'
+        run: node scripts/build-nsis-ui.mjs --force
+
       - name: Install Tauri CLI in desktop/
         working-directory: desktop
         run: npm install --no-audit --no-fund

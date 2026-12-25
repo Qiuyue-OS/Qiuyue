@@ -1,0 +1,128 @@
+// Qiuyue OS Compact One-Click NSIS Dialog Resource Script
+//
+// Compiled on Windows to `desktop/src-tauri/nsis/compact-ui.dll` by
+// `scripts/build-nsis-ui.mjs` (using Windows SDK `rc.exe` + MSVC `link.exe /DLL /NOENTRY`,
+// or MinGW `windres` / LLVM `llvm-rc`), then loaded by `installer.nsi` via:
+//   ChangeUI IDD_INST      "${TAURIDIR}\nsis\compact-ui.dll"
+//   ChangeUI IDD_INSTFILES "${TAURIDIR}\nsis\compact-ui.dll"
+//
+// Self-contained Win32 style constants are defined directly below so compilation never
+// depends on external `INCLUDE` environment variables or `vcvarsall.bat`.
+//
+// Layout (~380x125 px @ 96 DPI, scaling natively via PerMonitorV2 DLUs):
+//   [ App Icon (32x32 @ 96 DPI) ]  Installing, please wait...
+//                                  [=================>        ]
+//
+// All NSIS-mandatory control IDs checked by `makensis` `TOK_CHANGEUI`
+// (`IDOK`, `IDCANCEL`, `IDC_BACK`, `IDC_CHILDRECT`, `IDC_VERSTR` in IDD_INST 105;
+//  `IDC_PROGRESS`, `IDC_LIST1`, `IDC_SHOWDETAILS` in IDD_INSTFILES 106) are preserved;
+// non-progress controls stay hidden (`NOT WS_VISIBLE | WS_DISABLED`).
+
+// Standard Win32 window & control styles
+#ifndef WS_POPUP
+#define WS_POPUP                0x80000000L
+#endif
+#ifndef WS_CHILD
+#define WS_CHILD                0x40000000L
+#endif
+#ifndef WS_MINIMIZEBOX
+#define WS_MINIMIZEBOX          0x00020000L
+#endif
+#ifndef WS_VISIBLE
+#define WS_VISIBLE              0x10000000L
+#endif
+#ifndef WS_DISABLED
+#define WS_DISABLED             0x08000000L
+#endif
+#ifndef WS_CAPTION
+#define WS_CAPTION              0x00C00000L
+#endif
+#ifndef WS_SYSMENU
+#define WS_SYSMENU              0x00080000L
+#endif
+#ifndef WS_GROUP
+#define WS_GROUP                0x00020000L
+#endif
+#ifndef WS_TABSTOP
+#define WS_TABSTOP              0x00010000L
+#endif
+
+// Dialog box styles
+#ifndef DS_FIXEDSYS
+#define DS_FIXEDSYS             0x00000008L
+#endif
+#ifndef DS_CONTROL
+#define DS_CONTROL              0x00000400L
+#endif
+#ifndef DS_CENTER
+#define DS_CENTER               0x00000800L
+#endif
+
+// Static control styles
+#ifndef SS_BLACKRECT
+#define SS_BLACKRECT            0x00000004L
+#endif
+#ifndef SS_LEFTNOWORDWRAP
+#define SS_LEFTNOWORDWRAP       0x0000000CL
+#endif
+#ifndef SS_NOPREFIX
+#define SS_NOPREFIX             0x00000080L
+#endif
+#ifndef SS_ENDELLIPSIS
+#define SS_ENDELLIPSIS          0x00004000L
+#endif
+
+// Progress bar & ListView styles
+#ifndef PBS_SMOOTH
+#define PBS_SMOOTH              0x00000001L
+#endif
+#ifndef LVS_REPORT
+#define LVS_REPORT              0x00000001L
+#endif
+#ifndef LVS_SINGLESEL
+#define LVS_SINGLESEL           0x00000004L
+#endif
+#ifndef LVS_NOCOLUMNHEADER
+#define LVS_NOCOLUMNHEADER      0x00004000L
+#endif
+
+// NSIS Contrib/UIs/resource.h identifiers
+#define IDOK                    1
+#define IDCANCEL                2
+#define IDC_BACK                3
+#define IDI_ICON2               103
+#define IDD_INST                105
+#define IDD_INSTFILES           106
+#define IDC_PROGRESS            1004
+#define IDC_INTROTEXT           1006
+#define IDC_LIST1               1016
+#define IDC_CHILDRECT           1018
+#define IDC_SHOWDETAILS         1027
+#define IDC_VERSTR              1028
+// Distinct from MUI2's 1039 so MUI_GUIINIT_OUTERDIALOG does not paint a white box behind the icon.
+#define IDC_COMPACT_ICON        1050
+
+// LANG_ENGLISH (0x09), SUBLANG_ENGLISH_US (0x01) — matches NSIS modern.rc
+LANGUAGE 0x09, 0x01
+
+IDD_INST DIALOGEX 0, 0, 252, 58
+STYLE DS_FIXEDSYS | DS_CENTER | WS_MINIMIZEBOX | WS_POPUP | WS_CAPTION | WS_SYSMENU
+FONT 8, "MS Shell Dlg", 0, 0, 0x1
+BEGIN
+    ICON            IDI_ICON2, IDC_COMPACT_ICON, 14, 18, 21, 20, WS_GROUP
+    CONTROL         "", IDC_CHILDRECT, "Static", SS_BLACKRECT | NOT WS_VISIBLE | WS_GROUP, 44, 14, 194, 30
+    PUSHBUTTON      "", IDC_BACK, 0, 0, 1, 1, NOT WS_VISIBLE | WS_DISABLED
+    PUSHBUTTON      "", IDOK, 0, 0, 1, 1, NOT WS_VISIBLE | WS_DISABLED
+    PUSHBUTTON      "", IDCANCEL, 0, 0, 1, 1, NOT WS_VISIBLE | WS_DISABLED
+    LTEXT           "", IDC_VERSTR, 0, 0, 1, 1, NOT WS_VISIBLE | WS_DISABLED
+END
+
+IDD_INSTFILES DIALOGEX 0, 0, 194, 30
+STYLE DS_FIXEDSYS | DS_CONTROL | WS_CHILD
+FONT 8, "MS Shell Dlg", 0, 0, 0x1
+BEGIN
+    CONTROL         "", IDC_INTROTEXT, "Static", SS_LEFTNOWORDWRAP | SS_NOPREFIX | SS_ENDELLIPSIS, 0, 2, 194, 10
+    CONTROL         "", IDC_PROGRESS, "msctls_progress32", WS_CHILD | WS_VISIBLE | PBS_SMOOTH, 0, 16, 194, 11
+    PUSHBUTTON      "", IDC_SHOWDETAILS, 0, 0, 1, 1, NOT WS_VISIBLE | NOT WS_TABSTOP | WS_DISABLED
+    CONTROL         "", IDC_LIST1, "SysListView32", LVS_REPORT | LVS_SINGLESEL | LVS_NOCOLUMNHEADER | NOT WS_VISIBLE | WS_DISABLED, 0, 0, 100, 10
+END
