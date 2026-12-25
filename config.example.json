@@ -16,7 +16,7 @@
   "review": {},
   "life": {
     "enabled": true,
-    "allowFiction": false,
+    "allowFiction": true,
     "minWakeMs": 60000,
     "freeTime": {
       "enabled": true,

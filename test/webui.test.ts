@@ -608,8 +608,8 @@ test('the persona and the system prompt are checked before saving, and the opera
   assert.equal(readFileSync(join(dir, 'system-prompt.md'), 'utf8'), template);
   const config = loadConfig(join(dir, 'config.json'));
   assert.equal(config.systemPrompt, template);
-  assert.equal(systemInstructions(config), 'You are:\nQiuyue, who likes snow.\n\nOld part.\nNew part.');
-  assert.equal(systemInstructions({ ...config, life: { ...config.life, allowFiction: true } }), 'You are:\nQiuyue, who likes snow.\n\nOld part.\nNew part. Fiction.');
+  assert.equal(systemInstructions(config), 'You are:\nQiuyue, who likes snow.\n\nOld part.\nNew part. Fiction.');
+  assert.equal(systemInstructions({ ...config, life: { ...config.life, allowFiction: false } }), 'You are:\nQiuyue, who likes snow.\n\nOld part.\nNew part.');
   const preview = await call('/api/prompt/preview', { method: 'POST', body: { template: 'Hi {{persona}}\n<!-- current-context -->\n' } });
   assert.equal(preview.body.pluginSource, 'builtin');
   assert.ok(preview.body.text.startsWith('Hi Qiuyue, who likes snow.\n'));
@@ -925,7 +925,7 @@ test('the working context identity follows the persona, prompt, and tools, while
     const original = identity(base);
     assert.equal(identity({ ...base, limits: { ...base.limits, batchSize: 3 }, memory: { ...base.memory, recallLimit: 2 } }), original);
     assert.equal(identity({ ...base, model: { ...base.model, thinkingLevel: 'low' } }), original);
-    assert.notEqual(identity({ ...base, life: { ...base.life, allowFiction: true } }), original);
+    assert.notEqual(identity({ ...base, life: { ...base.life, allowFiction: false } }), original);
     assert.notEqual(identity({
       ...base,
       apps: {
@@ -1411,4 +1411,40 @@ test('overview and config APIs surface identityName and validate identity.name e
     assert.equal(put.status, 400);
   }
   assert.ok(loadConfig(join(dir, 'config.json')));
+}));
+
+test('config API and broken-config prompt preview default allowFiction to true while honoring explicit false', () => page(async (call, dir) => {
+  const template = 'Hi {{persona}}\n<!-- current-context -->\nBody.<!-- allow-fiction --> Fiction.<!-- /allow-fiction -->';
+  const cfgPath = join(dir, 'config.json');
+  const initial = await call('/api/config');
+  assert.equal(initial.status, 200);
+  assert.equal(initial.body.effective.life.allowFiction, true);
+
+  // Removing life.allowFiction from config.json still resolves effective.life.allowFiction = true.
+  const { allowFiction: _removed, ...lifeWithoutAllowFiction } = initial.body.raw.life;
+  const savedUnset = await call('/api/config', {
+    method: 'PUT',
+    body: { raw: { ...initial.body.raw, life: lifeWithoutAllowFiction }, hash: initial.body.hash },
+  });
+  assert.equal(savedUnset.status, 200);
+  assert.equal(savedUnset.body.effective.life.allowFiction, true);
+  assert.match((await call('/api/prompt/preview', { method: 'POST', body: { template } })).body.text, /Body\. Fiction\./);
+
+  // Explicit false disables fictional daily life in both effective config and preview.
+  const savedFalse = await call('/api/config', {
+    method: 'PUT',
+    body: { raw: { ...initial.body.raw, life: { ...lifeWithoutAllowFiction, allowFiction: false } }, hash: savedUnset.body.hash },
+  });
+  assert.equal(savedFalse.status, 200);
+  assert.equal(savedFalse.body.effective.life.allowFiction, false);
+  assert.doesNotMatch((await call('/api/prompt/preview', { method: 'POST', body: { template } })).body.text, /Fiction\./);
+
+  // When config.json cannot load (e.g., blank model.id), prompt preview falls back to true when omitted and false when explicit false.
+  const brokenUnset = { ...initial.body.raw, model: { ...initial.body.raw.model, id: '' }, life: lifeWithoutAllowFiction };
+  writeFileSync(cfgPath, JSON.stringify(brokenUnset, null, 2) + '\n');
+  assert.match((await call('/api/prompt/preview', { method: 'POST', body: { template } })).body.text, /Body\. Fiction\./);
+
+  const brokenFalse = { ...brokenUnset, life: { ...lifeWithoutAllowFiction, allowFiction: false } };
+  writeFileSync(cfgPath, JSON.stringify(brokenFalse, null, 2) + '\n');
+  assert.doesNotMatch((await call('/api/prompt/preview', { method: 'POST', body: { template } })).body.text, /Fiction\./);
 }));

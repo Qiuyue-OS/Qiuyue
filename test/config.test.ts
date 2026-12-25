@@ -66,6 +66,8 @@ test('config.example.json loads cleanly and validates unified apps, multi-instan
   assert.equal(example.persona, readFileSync(new URL('../persona.example.md', import.meta.url), 'utf8'));
   assert.equal(example.identity?.name, 'Qiuyue');
   assert.equal(residentDisplayName(example), 'Qiuyue');
+  assert.equal(example.life.enabled, true);
+  assert.equal(example.life.allowFiction, true);
   assert.equal(example.apps.discord_main, undefined);
   assert.equal(example.apps.telegram_main, undefined);
   assert.equal(example.apps.qq_main, undefined);
@@ -768,5 +770,35 @@ test('static credential checks follow the installed account trait and never load
     manifest.traits.account.tokenFormat = 'invalid';
     writeFileSync(manifestFile, JSON.stringify(manifest));
     assert.ok(appCredentials(cfg).warnings.some(p => p.includes('tokenFormat')));
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('life.allowFiction defaults to true when omitted and preserves explicit false', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'qiuyue-life-fiction-default-'));
+  try {
+    const base = JSON.parse(readFileSync(new URL('../config.example.json', import.meta.url), 'utf8'));
+    writeFileSync(join(dir, base.personaFile), 'Qiuyue');
+    const file = join(dir, 'config.json');
+    const load = (raw: Record<string, unknown>) => {
+      writeFileSync(file, JSON.stringify(raw));
+      return loadConfig(file);
+    };
+
+    const { life: _omittedLife, ...withoutLife } = base;
+    assert.equal(load(withoutLife).life.allowFiction, true);
+    assert.equal(load(withoutLife).life.enabled, true);
+
+    const { allowFiction: _omittedAllowFiction, ...lifeWithoutAllowFiction } = base.life;
+    assert.equal(load({ ...base, life: lifeWithoutAllowFiction }).life.allowFiction, true);
+
+    assert.equal(load({ ...base, life: { ...base.life, allowFiction: false } }).life.allowFiction, false);
+    assert.equal(load({ ...base, life: { ...base.life, allowFiction: true } }).life.allowFiction, true);
+
+    for (const invalid of [null, 'false', 0]) {
+      assert.throws(
+        () => load({ ...base, life: { ...base.life, allowFiction: invalid } }),
+        /Switches must be boolean values/,
+      );
+    }
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

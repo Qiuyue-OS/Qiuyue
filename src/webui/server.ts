@@ -1149,7 +1149,7 @@ export class WebUi {
       platformNotes = platformNotes.map(clean);
       deferredTools = deferredTools.map(({ name, summary }) => ({ name: clean(name), summary: clean(summary) }));
       const prompt = itemizeSystemPrompt({
-        persona: clean(persona), life: { allowFiction: Boolean(config?.life.allowFiction ?? raw.life?.allowFiction) },
+        persona: clean(persona), life: { allowFiction: Boolean(config?.life.allowFiction ?? raw.life?.allowFiction ?? true) },
         systemPrompt: template === undefined ? undefined : clean(template),
       }, activities, deferredTools, platformNotes, contextWindow(config));
       return {

@@ -318,7 +318,7 @@ test('a life wake sees the local weekday, how recent plans went, and something t
   t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-10-29T13:30:00Z') }); // Thursday 21:30 in Asia/Shanghai
   const f = fixture();
   try {
-    f.cfg.life.allowFiction = true; f.restart();
+    assert.equal(f.cfg.life.allowFiction, true);
     f.store.setSetting('lifeEnabled', true);
     const source = event(f.store, 'Morning');
     const past = f.store.schedule('Practiced scales on the balcony', 'life', Date.parse('2026-10-29T04:00:00Z')); f.store.finishWake(past.id, 'done');
@@ -368,6 +368,7 @@ test('the first life wake of a day sketches the day, which starts at 05:00 rathe
   t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-10-29T01:00:00Z') }); // 09:00 in Asia/Shanghai
   const f = fixture();
   try {
+    f.cfg.life.allowFiction = false; f.restart();
     f.store.setSetting('lifeEnabled', true);
     // Drawing until 02:00 still belongs to the day before.
     const late = f.store.schedule('Stayed up drawing', 'life', Date.parse('2026-10-28T18:00:00Z')); f.store.finishWake(late.id, 'done');
@@ -375,7 +376,7 @@ test('the first life wake of a day sketches the day, which starts at 05:00 rathe
     f.faux.setResponses([context => { request = JSON.stringify(context); prompt = JSON.stringify(context.messages.findLast(message => JSON.stringify(message).includes('New environment observations'))); return answer('Rest'); }]);
     f.store.schedule('Free time', 'life', Date.now()); f.store.enqueueDue(); await f.brain.run(f.store.claim(10)!);
     assert.ok(prompt.includes('first life wake today') && prompt.includes('Stayed up drawing'));
-    // Fictional daily life is off in this configuration, and it is morning.
+    // Fictional daily life is explicitly off in this configuration, and it is morning.
     assert.ok(!prompt.includes('did not plan') && !prompt.includes("today's diary"));
     assert.ok(!request.includes('Save fictional daily life'));
   } finally { f.store.close(); }
@@ -402,7 +403,7 @@ test('a free-time wake opens like any life wake, says when no pursuits are under
 test('pursuits carry across days and fresh contexts, stay fictional once fictional, and need life mode to advance', async () => {
   const f = fixture();
   try {
-    f.cfg.life.allowFiction = true;
+    assert.equal(f.cfg.life.allowFiction, true);
     event(f.store, 'Hello');
     f.faux.setResponses([answer(call('update_pursuit', { title: 'Learning a hard song', progress: 'Just started', fictional: true })), answer('Rest')]);
     await f.brain.run(f.store.claim(10)!);
@@ -424,6 +425,88 @@ test('pursuits carry across days and fresh contexts, stay fictional once fiction
     const row = f.store.db.prepare('SELECT * FROM pursuits WHERE id=?').get(pursuit!.id)!;
     assert.equal(row.status, 'done'); assert.equal(row.progress, 'Finally hit the high note'); assert.equal(row.fictional, 1);
   } finally { f.store.close(); }
+});
+
+test('fictional daily life is allowed by default for update_pursuit and remember, while explicit allowFiction=false still blocks both', async () => {
+  const allowed = fixture();
+  try {
+    assert.equal(allowed.cfg.life.allowFiction, true);
+    allowed.store.setSetting('lifeEnabled', true);
+    event(allowed.store, 'Quiet evening');
+    let firstRequest = '';
+    allowed.faux.setResponses([
+      context => {
+        firstRequest = JSON.stringify(context);
+        return answer([
+          call('update_pursuit', {
+            title: '写给日常和朋友们的迷你专辑草稿',
+            progress: '刚把今年的年度歌单列完存进 notes/2026年度歌单.md',
+            fictional: true,
+          }),
+          call('remember', {
+            kind: 'fiction',
+            title: '傍晚散步',
+            content: '路过旧唱片店听到一段喜欢的吉他前奏',
+            importance: 4,
+          }),
+        ]);
+      },
+      answer('Noted'),
+    ]);
+    await allowed.brain.run(allowed.store.claim(10)!);
+    assert.ok(firstRequest.includes('Save fictional daily life with remember as fiction'));
+    assert.ok(firstRequest.includes('\\"allowFiction\\":true'));
+    assert.equal(allowed.store.pursuits().length, 1);
+    assert.equal(allowed.store.pursuits()[0]?.title, '写给日常和朋友们的迷你专辑草稿');
+    assert.equal(allowed.store.pursuits()[0]?.fictional, true);
+    assert.equal(allowed.store.search('旧唱片店').filter(m => m.fictional).length, 1);
+  } finally { allowed.store.close(); }
+
+  const disabled = fixture();
+  try {
+    disabled.cfg.life.allowFiction = false;
+    disabled.restart();
+    disabled.store.setSetting('lifeEnabled', true);
+    event(disabled.store, 'Quiet evening');
+    let disabledRequest = '';
+    let toolResultsText = '';
+    disabled.faux.setResponses([
+      context => {
+        disabledRequest = JSON.stringify(context);
+        return answer([
+          call('update_pursuit', {
+            title: '写给日常和朋友们的迷你专辑草稿',
+            progress: '刚把今年的年度歌单列完存进 notes/2026年度歌单.md',
+            fictional: true,
+          }),
+          call('remember', {
+            kind: 'fiction',
+            title: '傍晚散步',
+            content: '路过旧唱片店听到一段喜欢的吉他前奏',
+            importance: 4,
+          }),
+          call('update_pursuit', {
+            title: '整理真实歌单笔记',
+            progress: '先列好今年实际听过的曲目',
+            fictional: false,
+          }),
+        ]);
+      },
+      context => {
+        toolResultsText = JSON.stringify(context.messages.filter(message => message.role === 'toolResult'));
+        return answer('Understood');
+      },
+    ]);
+    await disabled.brain.run(disabled.store.claim(10)!);
+    assert.ok(!disabledRequest.includes('Save fictional daily life with remember as fiction'));
+    assert.ok(disabledRequest.includes('\\"allowFiction\\":false'));
+    assert.match(toolResultsText, /Fictional daily life is disabled; fictional pursuits cannot be kept\./);
+    assert.match(toolResultsText, /Fictional daily life is disabled; fictional experiences and derived content cannot be saved\./);
+    assert.equal(disabled.store.pursuits().length, 1);
+    assert.equal(disabled.store.pursuits()[0]?.title, '整理真实歌单笔记');
+    assert.equal(disabled.store.pursuits()[0]?.fictional, false);
+    assert.equal(disabled.store.search('旧唱片店').length, 0);
+  } finally { disabled.store.close(); }
 });
 
 test('memory maintenance continues with life mode disabled and runs apart from the main brain', async () => {

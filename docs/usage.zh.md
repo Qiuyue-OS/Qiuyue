@@ -96,7 +96,7 @@
 
 ### 自主生活 (`life`)
 
-`enabled` 决定首次启动时是否开启自主生活（默认开启，之后用状态页的开关或 `life off` 控制），`allowFiction` 允许虚构日常。自主生活开启时，`freeTime` 会在聊天安静一段时间（每次在 `quietMinMs` 到 `quietMaxMs` 之间随机）后提供一次 life wake，与其他 life wake 至少相隔 `gapMs`，每天最多 `perDay` 次。按配置的 `timeZone` 每天首次生活唤醒会附带轻量、非强制性的日历提示（日期、星期、节气/节假日提示，以及未来 48 小时内到期的未完成承诺）。数字生命可在 `schedule_activity` 上标记 `rest: true` 暂缓空闲唤醒和未点名群聊，并可附带条件唤醒 `watch`（`people`、`conversations`、`keywords`），收到匹配事件时携休息期间的群聊记录提前醒来（[ADR-0016](adr/0016-hold-group-chat-while-resting.md)）。
+`enabled` 决定首次启动时是否开启自主生活（默认开启，之后用状态页的开关或 `life off` 控制），`allowFiction` 允许虚构日常（默认开启）。自主生活开启时，`freeTime` 会在聊天安静一段时间（每次在 `quietMinMs` 到 `quietMaxMs` 之间随机）后提供一次 life wake，与其他 life wake 至少相隔 `gapMs`，每天最多 `perDay` 次。按配置的 `timeZone` 每天首次生活唤醒会附带轻量、非强制性的日历提示（日期、星期、节气/节假日提示，以及未来 48 小时内到期的未完成承诺）。数字生命可在 `schedule_activity` 上标记 `rest: true` 暂缓空闲唤醒和未点名群聊，并可附带条件唤醒 `watch`（`people`、`conversations`、`keywords`），收到匹配事件时携休息期间的群聊记录提前醒来（[ADR-0016](adr/0016-hold-group-chat-while-resting.md)）。
 
 ### 限额 (`limits`)
 
