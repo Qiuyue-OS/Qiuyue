@@ -35,7 +35,7 @@ import {
 } from '../app-manifest.js';
 import type { AppRegistryEntry } from '../app-registry.js';
 import { BUILTIN_APP_IDS } from '../apps/index.js';
-import { defaultWebSearchTokenEnv } from '../apps/web-search/index.js';
+import { defaultWebSearchTokenEnv, WEB_SEARCH_PROVIDER_TOKEN_ENVS } from '../apps/web-search/index.js';
 import type { DeferredTool } from '../prompts.js';
 import { itemizeSystemPrompt, maskInlineData } from '../prompt-itemization.js';
 import { createCredentialGuard } from '../backup.js';
@@ -2014,7 +2014,9 @@ export class WebUi {
       return { removed: true, id };
     });
     this.on('POST', '/api/test/embedding', ({ body }) => {
-      return testEmbedding({ enabled: true, apiKeyEnv: 'MODEL_API_KEY', threshold: 0.65, searchThreshold: 0.55, limit: 3, stickerThreshold: 0.65, stickerLimit: 3, timeoutMs: 15_000, selfNames: [], ...body.embedding }, this.files.credentials().get);
+      const rawEmb = isPlainObject(body.embedding) ? body.embedding : {};
+      const apiKeyEnv = typeof rawEmb.apiKeyEnv === 'string' && rawEmb.apiKeyEnv.trim() ? rawEmb.apiKeyEnv.trim() : 'MODEL_API_KEY';
+      return testEmbedding({ enabled: true, threshold: 0.65, searchThreshold: 0.55, limit: 3, stickerThreshold: 0.65, stickerLimit: 3, timeoutMs: 15_000, selfNames: [], ...rawEmb, apiKeyEnv }, this.files.credentials().get);
     });
 
     this.on('GET', '/api/secrets', () => this.secrets());
@@ -2026,6 +2028,29 @@ export class WebUi {
       this.allKnownSecrets(current, credentials);
       credentials.set(body.name, body.value === null || body.value === '' ? null : body.value, body.revision);
       if (body.value) this.#seenSecrets.add(body.value);
+      this.inspected = undefined;
+      return this.secrets();
+    });
+    this.on('DELETE', '/api/secrets', ({ body }) => {
+      if (typeof body.name !== 'string' || !body.name) throw new HttpError(400, 'A credential name is required.');
+      if (typeof body.revision !== 'string') throw new HttpError(400, 'Reload the credential list before saving.');
+      const current = this.current();
+      const { usedBy: allUsedBy } = this.credentialUsage(current, { forDisplay: false });
+      const { usedBy } = this.credentialUsage(current, { forDisplay: true });
+      const credentials = this.files.credentials();
+      this.allKnownSecrets(current, credentials, allUsedBy);
+      if (body.revision !== credentials.revision) {
+        throw new CredentialConflictError('Credentials changed since this page loaded. Reload before saving.');
+      }
+      const existing = credentials.list([body.name]).find(item => item.name === body.name);
+      if (existing?.source === 'environment') {
+        throw new HttpError(400, `${body.name} is managed by the external environment; change it there and restart.`);
+      }
+      const activeUsers = [...new Set(usedBy.get(body.name) ?? [])];
+      if (existing?.set && activeUsers.length > 0) {
+        throw new HttpError(400, `Disable ${body.name} before removing it, or remove its references first.`);
+      }
+      credentials.remove(body.name, body.revision);
       this.inspected = undefined;
       return this.secrets();
     });
@@ -2196,12 +2221,24 @@ export class WebUi {
     const { config, error } = this.current();
     return { context: config ? this.continuity(config) : null, error: error ?? null };
   }
-  private credentialUsage({ raw, config } = this.current()) {
+  private credentialUsage({ raw, config } = this.current(), options: { forDisplay?: boolean } = {}) {
+    const forDisplay = options.forDisplay === true;
     const usedBy = new Map<string, string[]>();
     const use = (name: unknown, by: string) => { if (typeof name === 'string' && name) usedBy.set(name, [...usedBy.get(name) ?? [], by]); };
-    for (const [section, field] of coreCredentialFields) use((config as any)?.[section]?.[field] ?? raw[section]?.[field], section);
-    use(config?.embedding?.rerank?.apiKeyEnv ?? raw.embedding?.rerank?.apiKeyEnv, 'embedding.rerank');
-    use(config?.embedding?.searchRerank?.apiKeyEnv ?? raw.embedding?.searchRerank?.apiKeyEnv, 'embedding.searchRerank');
+    const embeddingEnabled = config ? config.embedding.enabled : raw.embedding?.enabled === true;
+    const rerankEnabled = embeddingEnabled && (config ? Boolean(config.embedding.rerank?.enabled) : raw.embedding?.rerank?.enabled === true);
+    const searchRerankEnabled = embeddingEnabled && (config ? Boolean(config.embedding.searchRerank?.enabled) : raw.embedding?.searchRerank?.enabled === true);
+    for (const [section, field] of coreCredentialFields) {
+      if (forDisplay && section === 'embedding' && !embeddingEnabled) continue;
+      if (forDisplay && section === 'webui' && this.desktopMeta.desktop) continue;
+      use((config as any)?.[section]?.[field] ?? raw[section]?.[field], section);
+    }
+    if (!forDisplay || rerankEnabled) {
+      use(config?.embedding?.rerank?.apiKeyEnv ?? raw.embedding?.rerank?.apiKeyEnv, 'embedding.rerank');
+    }
+    if (!forDisplay || searchRerankEnabled) {
+      use(config?.embedding?.searchRerank?.apiKeyEnv ?? raw.embedding?.searchRerank?.apiKeyEnv, 'embedding.searchRerank');
+    }
     if (config) {
       for (const owner of ['main', 'review'] as const) {
         const assigned = modelUse(config, owner);
@@ -2216,7 +2253,7 @@ export class WebUi {
     const appsMap = config?.apps ?? (raw.apps && typeof raw.apps === 'object' && !Array.isArray(raw.apps) ? raw.apps : {});
     const registry = createConfigAppRegistry(appsDirectory);
     const refsByName = new Map<string, { appId: string; instanceId?: string; origin: 'builtin' | 'external' | 'unknown'; source: string; field?: string }[]>();
-    for (const ref of appCredentialReferences({ appsDirectory, apps: appsMap }, registry)) {
+    for (const ref of appCredentialReferences({ appsDirectory, apps: appsMap }, registry, { enabledOnly: forDisplay })) {
       use(ref.name, `app:${ref.instanceId ?? ref.appId}`);
       const list = refsByName.get(ref.name) ?? [];
       list.push({
@@ -2237,20 +2274,38 @@ export class WebUi {
     if (this.token) this.#seenSecrets.add(this.token);
     return [...this.#seenSecrets].sort((a, b) => b.length - a.length);
   }
-  private allKnownSecrets(current = this.current(), credentials = this.files.credentials(), usedBy = this.credentialUsage(current).usedBy) {
-    const names = new Set([...this.managementTokenEnvNames(current.raw), ...Object.values(SINGLETON_FALLBACK_TOKENS), ...usedBy.keys()]);
+  private allKnownSecrets(current = this.current(), credentials = this.files.credentials(), usedBy = this.credentialUsage(current, { forDisplay: false }).usedBy) {
+    const names = new Set([
+      ...this.managementTokenEnvNames(current.raw),
+      ...Object.values(SINGLETON_FALLBACK_TOKENS),
+      ...Object.values(WEB_SEARCH_PROVIDER_TOKEN_ENVS),
+      ...usedBy.keys(),
+    ]);
     for (const name of explicitAppCredentialNames(current.raw.apps)) names.add(name);
     return this.rememberSecrets(credentials.valuesForRedaction(names));
   }
   private secrets() {
     const current = this.current();
-    const { usedBy, refsByName } = this.credentialUsage(current);
+    const { usedBy: allUsedBy } = this.credentialUsage(current, { forDisplay: false });
+    const { usedBy, refsByName } = this.credentialUsage(current, { forDisplay: true });
     const credentials = this.files.credentials();
-    this.allKnownSecrets(current, credentials, usedBy);
+    this.allKnownSecrets(current, credentials, allUsedBy);
+    const webuiTokenEnv = current.config?.webui.tokenEnv ?? (typeof current.raw.webui?.tokenEnv === 'string' ? current.raw.webui.tokenEnv : 'WEBUI_TOKEN');
+    const displayNames = new Set(usedBy.keys());
+    const setCandidates = new Set([
+      ...allUsedBy.keys(),
+      ...Object.values(SINGLETON_FALLBACK_TOKENS),
+      ...Object.values(WEB_SEARCH_PROVIDER_TOKEN_ENVS),
+    ]);
+    // Retain configured non-empty secrets (including env-only keys on disabled features) so operators can still inspect them.
+    for (const name of setCandidates) {
+      if (this.desktopMeta.desktop && name === webuiTokenEnv) continue;
+      if (credentials.get(name)) displayNames.add(name);
+    }
     return {
       file: credentials.paths.file,
       revision: credentials.revision,
-      entries: credentials.list([...usedBy.keys()]).map(item => ({
+      entries: credentials.list([...displayNames]).map(item => ({
         ...item,
         usedBy: [...new Set(usedBy.get(item.name) ?? [])],
         appRefs: refsByName.get(item.name) ?? [],

@@ -897,9 +897,20 @@ test('page connection tests and model listings immediately use the same file cre
   } finally { endpoint.closeAllConnections(); await new Promise<void>(done => endpoint.close(() => done())); }
 }));
 
-test('providers start from the endpoints already configured and are checked when saved', () => page(async call => {
+test('providers start from enabled configured endpoints (skipping disabled templates) and are checked when saved', () => page(async (call, dir) => {
+  // Fresh config.example.json has embedding and drawing disabled, so no phantom api.openai.com provider is seeded.
+  const emptySeed = await call('/api/providers');
+  assert.deepEqual(emptySeed.body.providers, []);
+
+  // Once an enabled endpoint exists (e.g. enabled drawing or custom model), it seeds with a stable ID until saved.
+  const cfgPath = join(dir, 'config.json');
+  const raw = JSON.parse(readFileSync(cfgPath, 'utf8'));
+  raw.apps.drawing = { app: 'drawing', enabled: true, tokenEnv: 'DRAW_KEY', settings: { baseUrl: 'https://draw.example/v1', model: 'img-1', timeoutMs: 300000, dir: 'data/drawings' } };
+  writeFileSync(cfgPath, JSON.stringify(raw, null, 2) + '\n');
+
   const listed = await call('/api/providers');
-  assert.ok(listed.body.providers.length >= 1);
+  assert.equal(listed.body.providers.length, 1);
+  assert.equal(listed.body.providers[0].name, 'draw.example');
   assert.deepEqual((await call('/api/providers')).body.providers.map((item: any) => item.id), listed.body.providers.map((item: any) => item.id), 'seeded IDs stay put until saved');
   const bad = await call('/api/providers', { method: 'PUT', body: { providers: [{ id: 'a', name: 'A', api: 'openai-completions', baseUrl: 'https://user:pw@example.com/v1', apiKeyEnv: 'KEY' }] } });
   assert.equal(bad.status, 400);
@@ -1447,4 +1458,146 @@ test('config API and broken-config prompt preview default allowFiction to true w
   const brokenFalse = { ...brokenUnset, life: { ...lifeWithoutAllowFiction, allowFiction: false } };
   writeFileSync(cfgPath, JSON.stringify(brokenFalse, null, 2) + '\n');
   assert.doesNotMatch((await call('/api/prompt/preview', { method: 'POST', body: { template } })).body.text, /Fiction\./);
+}));
+
+test('DELETE /api/secrets removes disabled or unused file keys, guards active/env keys, and preserves standalone WEBUI_TOKEN missing status and disabled-feature non-empty secrets', () => page(async (call, dir, port) => {
+  const prevDeepseek = process.env.DEEPSEEK_API_KEY;
+  process.env.DEEPSEEK_API_KEY = 'env-disabled-search-secret-9999';
+  try {
+    // Seed legacy null keys (as upgraded from v0.1.3) plus an unused saved key alongside active MODEL_API_KEY.
+    writeFileSync(join(dir, 'credentials.json'), JSON.stringify({
+      version: 1,
+      credentials: {
+        MODEL_API_KEY: 'sk-active-model-1234',
+        LEGACY_NULL_KEY: null,
+        UNUSED_SAVED_KEY: 'sk-unused-secret-5678',
+      },
+      changes: [],
+    }, null, 2) + '\n');
+
+    const before = await call('/api/secrets');
+    assert.equal(before.status, 200);
+    const byName = new Map<string, any>(before.body.entries.map((entry: any) => [entry.name, entry]));
+
+    // Standalone WebUI surfaces WEBUI_TOKEN as missing (neutral not set), not disabled.
+    assert.equal(byName.get('WEBUI_TOKEN')?.source, 'missing');
+    assert.equal(byName.get('WEBUI_TOKEN')?.set, false);
+    assert.deepEqual(byName.get('WEBUI_TOKEN')?.usedBy, ['webui']);
+
+    // Configured non-empty env secret on disabled web-search remains visible (masked) while unset disabled refs stay hidden.
+    assert.equal(byName.get('DEEPSEEK_API_KEY')?.source, 'environment');
+    assert.equal(byName.get('DEEPSEEK_API_KEY')?.set, true);
+    assert.equal(byName.get('DEEPSEEK_API_KEY')?.value, '••••9999');
+    assert.deepEqual(byName.get('DEEPSEEK_API_KEY')?.usedBy, []);
+
+    // Active set key in use cannot be directly removed without disabling first.
+    const rejectActive = await call('/api/secrets', { method: 'DELETE', body: { name: 'MODEL_API_KEY', revision: before.body.revision } });
+    assert.equal(rejectActive.status, 400);
+
+    // Env-managed key cannot be removed.
+    const rejectEnv = await call('/api/secrets', { method: 'DELETE', body: { name: 'DEEPSEEK_API_KEY', revision: before.body.revision } });
+    assert.equal(rejectEnv.status, 400);
+
+    // Stale revision fails with 409.
+    const rejectStale = await call('/api/secrets', { method: 'DELETE', body: { name: 'LEGACY_NULL_KEY', revision: 'stale-rev' } });
+    assert.equal(rejectStale.status, 409);
+
+    // Removing a legacy null entry succeeds and removes the row completely.
+    const removedNull = await call('/api/secrets', { method: 'DELETE', body: { name: 'LEGACY_NULL_KEY', revision: before.body.revision } });
+    assert.equal(removedNull.status, 200);
+    assert.equal(removedNull.body.entries.some((e: any) => e.name === 'LEGACY_NULL_KEY'), false);
+
+    // Removing an unused set file key also succeeds.
+    const removedUnused = await call('/api/secrets', { method: 'DELETE', body: { name: 'UNUSED_SAVED_KEY', revision: removedNull.body.revision } });
+    assert.equal(removedUnused.status, 200);
+    assert.equal(removedUnused.body.entries.some((e: any) => e.name === 'UNUSED_SAVED_KEY'), false);
+
+    // Render ModelsPage Credentials tab in Preact+linkedom to verify neutral "not set", warn "disabled", and Remove button.
+    const disabledActive = await call('/api/secrets', { method: 'PUT', body: { name: 'MODEL_API_KEY', value: null, revision: removedUnused.body.revision } });
+    assert.equal(disabledActive.status, 200);
+
+    const { parseHTML } = await import('linkedom');
+    const { render } = await import('preact');
+    const prevGlobals = {
+      window: (globalThis as any).window,
+      document: (globalThis as any).document,
+      location: (globalThis as any).location,
+      fetch: globalThis.fetch,
+      addEventListener: (globalThis as any).addEventListener,
+      removeEventListener: (globalThis as any).removeEventListener,
+      history: (globalThis as any).history,
+    };
+    const baseFetch = globalThis.fetch;
+    const { window, document } = parseHTML('<!doctype html><html><body><div id="root"></div></body></html>');
+    (globalThis as any).window = window;
+    (globalThis as any).document = document;
+    (globalThis as any).location = { hash: '#/models/credentials', reload() {} };
+    (globalThis as any).history = { replaceState() {} };
+    (globalThis as any).addEventListener = () => {};
+    (globalThis as any).removeEventListener = () => {};
+    globalThis.fetch = ((input: any, init?: any) => {
+      const url = typeof input === 'string' && input.startsWith('/') ? `http://127.0.0.1:${port}${input}` : input;
+      return baseFetch(url, {
+        ...init,
+        headers: { Authorization: `Bearer ${token}`, ...(init?.headers ?? {}) },
+      });
+    }) as typeof fetch;
+
+    const waitUntil = async (predicate: () => boolean, label: string, timeoutMs = 3000) => {
+      const deadline = Date.now() + timeoutMs;
+      while (Date.now() < deadline) {
+        if (predicate()) return;
+        await new Promise(resolve => setTimeout(resolve, 20));
+      }
+      assert.ok(predicate(), `Timed out waiting for: ${label}`);
+    };
+
+    try {
+      const lib = await import('../src/webui/public/lib.js' as any);
+      const { ModelsPage } = await import('../src/webui/public/pages/models.js' as any);
+      lib.setLang('en');
+      const root = document.getElementById('root')!;
+      render(lib.html`<${ModelsPage} subtab="credentials" overview=${{ onboarding: { configExists: true } }} />`, root);
+      await waitUntil(() => Boolean(root.querySelector('.credential-table')), 'credential table rendered');
+
+      const rows = [...root.querySelectorAll('.credential-table tbody tr')];
+      const webuiRow = rows.find((tr: any) => tr.textContent.includes('WEBUI_TOKEN')) as any;
+      assert.ok(webuiRow, 'WEBUI_TOKEN row rendered');
+      const webuiBadge = webuiRow.querySelector('td:nth-child(3) .badge') as any;
+      assert.equal(webuiBadge.textContent.trim(), 'not set');
+      assert.equal(webuiBadge.className.includes('warn'), false, 'missing credential must render neutral badge, not warn');
+      assert.equal([...webuiRow.querySelectorAll('button')].some((b: any) => b.textContent.trim() === 'Remove'), false);
+
+      const modelRow = rows.find((tr: any) => tr.textContent.includes('MODEL_API_KEY')) as any;
+      assert.ok(modelRow, 'MODEL_API_KEY row rendered');
+      const modelBadge = modelRow.querySelector('td:nth-child(3) .badge') as any;
+      assert.equal(modelBadge.textContent.trim(), 'disabled');
+      assert.equal(modelBadge.className.includes('warn'), true, 'disabled file credential keeps warn badge');
+      const removeBtn = [...modelRow.querySelectorAll('button')].find((b: any) => b.textContent.trim() === 'Remove') as any;
+      assert.ok(removeBtn, 'disabled file credential exposes Remove button');
+      removeBtn.click();
+      await waitUntil(() => Boolean(document.querySelector('.modal')), 'confirm modal opened');
+      const confirmBtn = [...document.querySelectorAll('.modal button')].find((b: any) => b.textContent.trim() === 'Remove') as any;
+      assert.ok(confirmBtn);
+      confirmBtn.click();
+      await waitUntil(() => {
+        const updatedRow = [...root.querySelectorAll('.credential-table tbody tr')].find((tr: any) => tr.textContent.includes('MODEL_API_KEY')) as any;
+        return updatedRow?.querySelector('td:nth-child(3) .badge')?.textContent?.trim() === 'not set';
+      }, 'MODEL_API_KEY reverted to missing/not set after removal from file');
+      const onDisk = JSON.parse(readFileSync(join(dir, 'credentials.json'), 'utf8'));
+      assert.equal(Object.hasOwn(onDisk.credentials, 'MODEL_API_KEY'), false);
+    } finally {
+      try { render(null, document.getElementById('root')!); } catch { /* ignore */ }
+      (globalThis as any).window = prevGlobals.window;
+      (globalThis as any).document = prevGlobals.document;
+      (globalThis as any).location = prevGlobals.location;
+      globalThis.fetch = prevGlobals.fetch;
+      (globalThis as any).addEventListener = prevGlobals.addEventListener;
+      (globalThis as any).removeEventListener = prevGlobals.removeEventListener;
+      (globalThis as any).history = prevGlobals.history;
+    }
+  } finally {
+    if (prevDeepseek === undefined) delete process.env.DEEPSEEK_API_KEY;
+    else process.env.DEEPSEEK_API_KEY = prevDeepseek;
+  }
 }));

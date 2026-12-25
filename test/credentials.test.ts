@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { Credentials, CredentialConflictError, appCredentialReferences, credentialNames, credentialPaths } from '../src/credentials.js';
+import { Credentials, CredentialConflictError, appCredentialReferences, credentialNames, credentialPaths, redactionSecrets } from '../src/credentials.js';
 import { loadUiLanguage, ui } from '../src/ui-language.js';
 import { loadConfig } from '../src/config.js';
 import { installStaticPackageApp } from './packaged-apps.js';
@@ -142,6 +142,7 @@ test('credential discovery covers core fields, built-in apps, and external SDK v
     ...base,
     apps: {
       ...base.apps,
+      'web-search': { app: 'web-search', enabled: true },
       discord_main: { app: 'discord', enabled: false, accountId: '1234567890123456789', tokenEnv: 'DISCORD_BOT_TOKEN' },
       telegram_main: { app: 'telegram', enabled: false, accountId: '123456789', tokenEnv: 'TELEGRAM_BOT_TOKEN' },
       discord_alt: { app: 'discord', enabled: false, accountId: '987654321012345678', tokenEnv: 'DISCORD_ALT_TOKEN' },
@@ -152,6 +153,7 @@ test('credential discovery covers core fields, built-in apps, and external SDK v
 
   const cfg = loadConfig(path);
   const refs = appCredentialReferences(cfg);
+  const enabledRefs = appCredentialReferences(cfg, undefined, { enabledOnly: true });
   const names = credentialNames(cfg);
 
   // Core + built-in + external default, overridden tokenEnv, and configSchema credential fields all discovered statically
@@ -171,4 +173,51 @@ test('credential discovery covers core fields, built-in apps, and external SDK v
   }
   assert.ok(refs.some(ref => ref.appId === 'ext-media' && ref.instanceId === 'ext_one' && ref.name === 'EXT_ONE_API_KEY' && ref.source === 'settings-field'));
   assert.ok(refs.some(ref => ref.appId === 'ext-media' && ref.instanceId === 'ext_two' && ref.name === 'EXT_TWO_TOKEN' && ref.source === 'instance-token'));
+
+  // Display-scoped discovery (`enabledOnly: true`) excludes disabled apps while keeping enabled apps' refs.
+  assert.ok(enabledRefs.some(ref => ref.appId === 'web-search' && ref.name === 'DEEPSEEK_API_KEY'));
+  assert.ok(enabledRefs.some(ref => ref.appId === 'ext-media' && ref.instanceId === 'ext_one' && ref.name === 'EXT_ONE_API_KEY'));
+  assert.equal(enabledRefs.some(ref => ref.instanceId === 'discord_main'), false);
+  assert.equal(enabledRefs.some(ref => ref.instanceId === 'ext_two'), false);
+}));
+
+test('Credentials.remove deletes stored entries with revision checks, rejects env-managed keys, and keeps redaction intact', () => fixture(paths => {
+  const dir = dirname(paths.file);
+  writeFileSync(paths.file, JSON.stringify({
+    version: 1,
+    credentials: { LEGACY_NULL_KEY: null, UNUSED_KEY: 'unused-secret-value-777', ENV_KEY: null },
+    changes: [],
+  }, null, 2) + '\n');
+  const initial = new Credentials(paths, { ENV_KEY: 'external-env-secret' });
+
+  // External env-managed keys cannot be removed via file operations.
+  assert.throws(() => initial.remove('ENV_KEY', initial.revision), /external environment/);
+  // Stale revision is rejected with CredentialConflictError.
+  assert.throws(() => initial.remove('LEGACY_NULL_KEY', 'stale-revision'), CredentialConflictError);
+  // Missing keys cannot be removed.
+  assert.throws(() => initial.remove('NOT_IN_FILE', initial.revision), /not stored in the credential file/);
+
+  // Removing a legacy null entry deletes it cleanly and records an audit change.
+  initial.remove('LEGACY_NULL_KEY', initial.revision);
+  const afterNull = new Credentials(paths, {});
+  assert.equal(afterNull.list().some(item => item.name === 'LEGACY_NULL_KEY'), false);
+  const savedAfterNull = JSON.parse(readFileSync(paths.file, 'utf8'));
+  assert.equal(Object.hasOwn(savedAfterNull.credentials, 'LEGACY_NULL_KEY'), false);
+  assert.equal(savedAfterNull.changes.at(-1)?.action, 'remove');
+  assert.equal(savedAfterNull.changes.at(-1)?.name, 'LEGACY_NULL_KEY');
+
+  // Removing an unused key clears it from disk while redaction helpers still cover disabled fallback envs.
+  const base = JSON.parse(readFileSync(new URL('../config.example.json', import.meta.url), 'utf8'));
+  writeFileSync(join(dir, base.personaFile), 'Qiuyue');
+  const cfgPath = join(dir, 'config.json');
+  writeFileSync(cfgPath, JSON.stringify(base));
+  const cfg = loadConfig(cfgPath);
+  const secrets = redactionSecrets(cfg, new Credentials(paths, { DEEPSEEK_API_KEY: 'env-deepseek-secret-999' }));
+  assert.ok(secrets.includes('unused-secret-value-777'));
+  assert.ok(secrets.includes('env-deepseek-secret-999'));
+
+  afterNull.remove('UNUSED_KEY', afterNull.revision);
+  const afterUnused = new Credentials(paths, {});
+  assert.equal(afterUnused.get('UNUSED_KEY'), undefined);
+  assert.equal(afterUnused.list().some(item => item.name === 'UNUSED_KEY'), false);
 }));

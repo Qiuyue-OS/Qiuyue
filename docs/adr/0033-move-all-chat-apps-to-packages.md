@@ -23,7 +23,7 @@ Following the pure-neutral-core adapter model (similar to Koishi), **all** chat 
 - `drawing` (creative, `defaultEnabled: false`)
 - `gallery` (creative, `defaultEnabled: true`)
 - `web-reader` (utility, `defaultEnabled: true`)
-- `web-search` (utility, `defaultEnabled: true`)
+- `web-search` (utility, originally `defaultEnabled: true`; *later revised to `defaultEnabled: false` so fresh installations do not pre-bind a provider-specific search API key*)
 
 `builtinDisplayProjectors` and `builtinRecordFormatters` in `src/apps/index.ts` are empty arrays; active installed chat apps supply their own display projectors and chat record formatters via `ctx.display(...)` and `ctx.recordFormatter(...)`. Offline views without loaded chat code fall back cleanly to `GenericChatRecordSession`.
 
@@ -49,8 +49,8 @@ Following the pure-neutral-core adapter model (similar to Koishi), **all** chat 
 
 ### 5. Platform-neutral defaults, validation warning, and eval suite
 
-- `config.example.json` configures only the 4 built-in singleton apps (`drawing` disabled; `gallery`, `web-reader`, and `web-search` enabled) and zero pre-configured chat instances, avoiding credential prompts for an unwanted platform and allowing `loadConfig('config.example.json')` to succeed cleanly before any chat package is installed.
-- `credentials.example.json` retains only core entries (`MODEL_API_KEY`, `DEEPSEEK_API_KEY`, `WEBUI_TOKEN`).
+- `config.example.json` configures only the built-in singleton apps (`drawing` and `web-search` disabled by default without pre-bound third-party endpoints or API keys; `gallery`, `web-reader`, and `workspace` enabled) and zero pre-configured chat instances, avoiding credential prompts for an unwanted platform and allowing `loadConfig('config.example.json')` to succeed cleanly before any chat package is installed.
+- `credentials.example.json` starts with an empty `"credentials": {}` map (revised from pre-populated `null` placeholders so fresh installations do not display spurious disabled entries before an operator configures credentials).
 - `cli validate` succeeds (`valid: true`) when no `category === 'chat'` instance is enabled, emitting a bilingual warning directing operators to run `npm run app:install -- <discord|telegram|snowluma>` and add an instance via `config.json` or WebUI **Apps → + Add Instance**.
 - `src/eval.ts` replaces its mock Discord app with a minimal, platform-neutral in-memory synthetic chat app (`app: "chat"`, `instanceId: "chat_main"`, `platform: "chat"`, `conversation: "chat:self:group:general"`, operations `send_message`, `add_reaction`, `get_message`, and deferred `get_pinned_messages`).
 

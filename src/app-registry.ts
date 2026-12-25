@@ -299,7 +299,11 @@ export class AppRegistry {
    * Statically discover credential environment variable references across discovered apps
    * and configured app instances (`defaultTokenEnv`, configured `tokenEnv`, and `credential: true` schema fields).
    */
-  credentialReferences(instances: Record<string, boolean | InstanceCredentialHint> = {}): AppCredentialReference[] {
+  credentialReferences(
+    instances: Record<string, boolean | InstanceCredentialHint> = {},
+    options: { enabledOnly?: boolean } = {},
+  ): AppCredentialReference[] {
+    const enabledOnly = options.enabledOnly === true;
     const refs: AppCredentialReference[] = [];
     const seen = new Set<string>();
     const add = (ref: AppCredentialReference) => {
@@ -317,6 +321,7 @@ export class AppRegistry {
       const entry = this.entries.get(appId);
       if (!entry) continue;
       configuredApps.add(appId);
+      if (enabledOnly && hint.enabled === false) continue;
 
       const tokenEnv = hint.tokenEnv ?? entry.traits.account?.defaultTokenEnv;
       if (typeof tokenEnv === 'string' && tokenEnv) {
@@ -341,6 +346,7 @@ export class AppRegistry {
     // so WebUI / offline credential discovery can surface them without executing app code.
     for (const entry of this.list()) {
       if (configuredApps.has(entry.id)) continue;
+      if (enabledOnly && (entry.traits.multiInstance || entry.manifest.defaultEnabled !== true)) continue;
       if (entry.traits.account?.defaultTokenEnv) {
         add({
           name: entry.traits.account.defaultTokenEnv,

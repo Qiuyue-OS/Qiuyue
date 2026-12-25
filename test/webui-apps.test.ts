@@ -540,6 +540,14 @@ test('GET /api/secrets auto-discovers credentials across built-in and external m
     body: { instanceId: 'voice_main', app: 'voice-tts', enabled: true, tokenEnv: 'MY_VOICE_TOKEN', hash },
   });
   assert.equal(voice.status, 200);
+  hash = voice.body.hash;
+
+  // Explicitly enabling web-search (without provider override) retains backward-compatible DEEPSEEK_API_KEY discovery.
+  const searchOn = await call('/api/apps/instances/web-search', {
+    method: 'PUT',
+    body: { enabled: true, hash },
+  });
+  assert.equal(searchOn.status, 200);
 
   const secretsRes = await call('/api/secrets');
   assert.equal(secretsRes.status, 200);
@@ -548,13 +556,14 @@ test('GET /api/secrets auto-discovers credentials across built-in and external m
   assert.ok(!rawJson.includes('SESSDATA=raw-secret-bili-cookie-8888'));
 
   const byName = new Map<string, any>(secretsRes.body.entries.map((entry: any) => [entry.name, entry]));
-  // Built-in apps
+  // Enabled apps surface in /api/secrets
   assert.ok(byName.get('SNOWLUMA_TOKEN')?.usedBy.includes('app:qq_main'));
   assert.equal(byName.get('SNOWLUMA_TOKEN')?.set, true);
   assert.equal(byName.get('SNOWLUMA_TOKEN')?.value, '••••7777');
-  assert.ok(byName.get('TELEGRAM_BOT_TOKEN')?.usedBy.includes('app:telegram_main'));
-  assert.ok(byName.get('DISCORD_BOT_TOKEN')?.usedBy.includes('app:discord_main'));
   assert.ok(byName.get('DEEPSEEK_API_KEY')?.usedBy.includes('app:web-search'));
+  // Disabled apps without stored secrets do not pollute /api/secrets
+  assert.equal(byName.get('TELEGRAM_BOT_TOKEN'), undefined);
+  assert.equal(byName.get('DISCORD_BOT_TOKEN'), undefined);
 
   // External multi-instance apps
   assert.ok(byName.get('BILIBILI_COOKIE')?.usedBy.includes('app:bili_main'));

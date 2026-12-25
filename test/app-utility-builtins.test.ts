@@ -171,7 +171,7 @@ test('all 4 singleton utility/creative manifests validate via AppRegistry and va
           origin: 'builtin',
           apiVersion: 3,
           category: 'utility',
-          defaultEnabled: true,
+          defaultEnabled: false,
           traits: { multiInstance: false, reload: 'hot', essential: false },
         },
       ],
@@ -286,7 +286,7 @@ test('all 4 singleton apps instantiate via AppManager/AppHost with unprefixed to
 
     await manager.stop();
 
-    // Unconfigured singletons: defaultEnabled: true apps auto-participate while drawing (defaultEnabled: false) stays off.
+    // Unconfigured singletons: defaultEnabled: true apps auto-participate while drawing and web-search (defaultEnabled: false) stay off.
     const defaultHost = new AppHost();
     const defaultManager = new AppManager({
       config: {
@@ -302,8 +302,9 @@ test('all 4 singleton apps instantiate via AppManager/AppHost with unprefixed to
     await defaultManager.start();
     const defaultRuntime = new ToolRuntime(makeBaseConfig(), store, () => thought, defaultHost);
     const defaultTools = defaultHost.bind(defaultRuntime)([]).map(tool => tool.name);
-    assert.deepEqual(defaultTools, ['search_drawings', 'view_drawing', 'update_drawing', 'read_webpage', 'search_web']);
+    assert.deepEqual(defaultTools, ['search_drawings', 'view_drawing', 'update_drawing', 'read_webpage']);
     assert.equal(defaultTools.includes('imagen'), false);
+    assert.equal(defaultTools.includes('search_web'), false);
     await defaultManager.stop();
   } finally {
     store.close();

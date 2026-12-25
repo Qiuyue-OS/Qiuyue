@@ -178,7 +178,7 @@ export const WEB_SEARCH_MANIFEST: AppManifest = {
     'Search the public web through DeepSeek, self-hosted SearXNG, Tavily, Bocha, or Brave Search with configurable result counts, recency/category filters, and rate-limit protection.',
   category: 'utility',
   contextVersion: '2',
-  defaultEnabled: true,
+  defaultEnabled: false,
   traits: {
     multiInstance: false,
     reload: 'hot',

@@ -9,7 +9,7 @@ import {
   type InstanceCredentialHint,
 } from './app-registry.js';
 import { createStaticBuiltinRegistrations } from './apps/index.js';
-import { defaultWebSearchTokenEnv } from './apps/web-search/index.js';
+import { defaultWebSearchTokenEnv, WEB_SEARCH_PROVIDER_TOKEN_ENVS } from './apps/web-search/index.js';
 
 export type CredentialReader = (name: string) => string | undefined;
 export type RedactionSecrets = readonly string[] | (() => readonly string[]);
@@ -20,7 +20,7 @@ export function redactKnownValues(text: string, secrets: readonly string[]) {
 }
 export const environmentCredential: CredentialReader = name => process.env[name];
 export type CredentialPaths = { file: string };
-type Change = { name: string; at: number; action: 'set' | 'disable' | 'migrate' };
+type Change = { name: string; at: number; action: 'set' | 'disable' | 'remove' | 'migrate' };
 type SavedCredentials = { version: 1; credentials: Record<string, string | null>; changes: Change[] };
 export class CredentialConflictError extends Error {}
 const readText = (path: string) => (existsSync(path) ? readFileSync(path, 'utf8') : '');
@@ -91,7 +91,7 @@ export class Credentials {
               !change
               || typeof change.name !== 'string'
               || !Number.isSafeInteger(change.at)
-              || !['set', 'disable', 'migrate'].includes(change.action),
+              || !['set', 'disable', 'remove', 'migrate'].includes(change.action),
           )
         ) {
           throw new Error();
@@ -174,6 +174,27 @@ export class Credentials {
       JSON.stringify({ version: 1, credentials, changes: [...this.#saved.changes, change].slice(-100) }, null, 2) + '\n',
     );
   }
+
+  /** Remove a stored entry (such as a disabled or unused key) from the credential file. */
+  remove(name: string, revision: string) {
+    checkCredentialName(name);
+    if (this.source(name) === 'environment') {
+      throw new Error(`${name} is managed by the external environment; change it there and restart.`);
+    }
+    if (revision !== this.revision || readText(this.paths.file) !== this.#fileText) {
+      throw new CredentialConflictError('Credentials changed since this page loaded. Reload before saving.');
+    }
+    if (!Object.hasOwn(this.#saved.credentials, name)) {
+      throw new Error(`${name} is not stored in the credential file.`);
+    }
+    const credentials = { ...this.#saved.credentials };
+    delete credentials[name];
+    const change: Change = { name, at: Date.now(), action: 'remove' };
+    writePrivate(
+      this.paths.file,
+      JSON.stringify({ version: 1, credentials, changes: [...this.#saved.changes, change].slice(-100) }, null, 2) + '\n',
+    );
+  }
 }
 
 export interface CredentialConfigShape {
@@ -205,10 +226,11 @@ function credentialRegistry(appsDirectory?: string) {
 export function appCredentialReferences(
   config: Pick<CredentialConfigShape, 'appsDirectory' | 'apps'>,
   registry?: AppRegistry,
+  options: { enabledOnly?: boolean } = {},
 ): AppCredentialReference[] {
   const effectiveRegistry = registry ?? credentialRegistry(config.appsDirectory);
   const instances = config.apps ?? {};
-  const refs = effectiveRegistry.credentialReferences(instances);
+  const refs = effectiveRegistry.credentialReferences(instances, options);
   const seen = new Set(refs.map(ref => `${ref.name}\0${ref.appId}\0${ref.instanceId ?? ''}\0${ref.source}\0${ref.field ?? ''}`));
 
   // Include built-in non-account singletons' default token env fallback (e.g. drawing -> MODEL_API_KEY, web-search -> provider default).
@@ -216,12 +238,15 @@ export function appCredentialReferences(
     const raw = instances[appId];
     const hint: InstanceCredentialHint | undefined =
       typeof raw === 'boolean' ? { enabled: raw } : (raw ?? undefined);
+    const defaultEnabled = effectiveRegistry.get(appId)?.manifest.defaultEnabled === true;
+    const enabled = hint === undefined ? defaultEnabled : hint.enabled !== false;
+    const includeFallback = options.enabledOnly ? enabled : (hint === undefined || hint.enabled !== false);
     const fallbackEnv =
       appId === 'web-search'
         ? defaultWebSearchTokenEnv(hint?.settings?.provider)
         : defaultFallbackEnv;
     const hasExplicit = refs.some(ref => ref.appId === appId && (ref.instanceId === appId || ref.instanceId === undefined));
-    if (!hasExplicit && (hint === undefined || hint.enabled !== false)) {
+    if (!hasExplicit && includeFallback) {
       const entry: AppCredentialReference = {
         name: fallbackEnv,
         appId,
@@ -265,7 +290,12 @@ export function explicitAppCredentialNames(apps: unknown): string[] {
 }
 
 function redactionNames(config: CredentialConfigShape, registry?: AppRegistry) {
-  return [...credentialNames(config, registry), ...explicitAppCredentialNames(config.apps)];
+  return [
+    ...credentialNames(config, registry),
+    ...explicitAppCredentialNames(config.apps),
+    ...Object.values(SINGLETON_FALLBACK_TOKEN_ENVS),
+    ...Object.values(WEB_SEARCH_PROVIDER_TOKEN_ENVS),
+  ];
 }
 
 /** In-process filters only. Authentication must keep using the effective credential reader. */

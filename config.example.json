@@ -68,9 +68,6 @@
   },
   "embedding": {
     "enabled": false,
-    "baseUrl": "https://api.openai.com/v1",
-    "model": "REPLACE_WITH_AN_EMBEDDING_MODEL",
-    "apiKeyEnv": "MODEL_API_KEY",
     "threshold": 0.65,
     "searchThreshold": 0.55,
     "limit": 3,
@@ -80,7 +77,6 @@
     "selfNames": [],
     "rerank": {
       "enabled": false,
-      "model": "REPLACE_WITH_A_FAST_CHAT_MODEL",
       "timeoutMs": 2000,
       "candidates": 18,
       "disableThinking": true,
@@ -108,10 +104,7 @@
     "drawing": {
       "app": "drawing",
       "enabled": false,
-      "tokenEnv": "MODEL_API_KEY",
       "settings": {
-        "baseUrl": "https://api.openai.com/v1",
-        "model": "REPLACE_WITH_AN_IMAGE_MODEL",
         "timeoutMs": 300000,
         "dir": "data/drawings"
       }
@@ -127,13 +120,7 @@
     },
     "web-search": {
       "app": "web-search",
-      "enabled": true,
-      "tokenEnv": "DEEPSEEK_API_KEY",
-      "settings": {
-        "searchUrl": "https://api.deepseek.com/v1/tools/search",
-        "timeoutMs": 15000,
-        "maxBytes": 2000000
-      }
+      "enabled": false
     },
     "workspace": true
   }

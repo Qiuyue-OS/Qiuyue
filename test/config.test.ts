@@ -73,7 +73,11 @@ test('config.example.json loads cleanly and validates unified apps, multi-instan
   assert.equal(example.apps.qq_main, undefined);
   assert.equal(example.apps.gallery?.enabled, true);
   assert.equal(example.apps['web-reader']?.enabled, true);
-  assert.equal(example.apps['web-search']?.enabled, true);
+  assert.equal(example.apps['web-search']?.enabled, false);
+  assert.equal(example.apps.drawing?.enabled, false);
+  assert.equal(example.embedding.enabled, false);
+  assert.equal(example.embedding.apiKeyEnv, '');
+  assert.equal(example.embedding.rerank?.apiKeyEnv, '');
   assert.equal(example.embedding.searchRerank, undefined);
 
   const dir = mkdtempSync(join(tmpdir(), 'qiuyue-apps-config-'));
@@ -390,9 +394,12 @@ test('embedding is off by default and, when on, needs an endpoint, a model, and 
     const on = { enabled: true, baseUrl: 'https://llm.example/v1', model: 'embedder' };
     delete base.embedding;
     assert.deepEqual(load({}).embedding, {
-      enabled: false, baseUrl: '', model: '', apiKeyEnv: 'MODEL_API_KEY', threshold: 0.65, searchThreshold: 0.55, limit: 3, stickerThreshold: 0.65, stickerLimit: 3, timeoutMs: 15_000, selfNames: [],
-      rerank: { enabled: false, baseUrl: '', model: '', apiKeyEnv: 'MODEL_API_KEY', timeoutMs: 2_000, candidates: 18, disableThinking: true, generateDescriptions: true },
+      enabled: false, baseUrl: '', model: '', apiKeyEnv: '', threshold: 0.65, searchThreshold: 0.55, limit: 3, stickerThreshold: 0.65, stickerLimit: 3, timeoutMs: 15_000, selfNames: [],
+      rerank: { enabled: false, baseUrl: '', model: '', apiKeyEnv: '', timeoutMs: 2_000, candidates: 18, disableThinking: true, generateDescriptions: true },
     });
+    assert.equal(load(on).embedding.apiKeyEnv, 'MODEL_API_KEY');
+    assert.equal(load(on).embedding.rerank?.apiKeyEnv, 'MODEL_API_KEY');
+    assert.throws(() => load({ ...on, apiKeyEnv: '' }), /environment variable/);
     assert.equal(load({ ...on, selfNames: ['秋月'] }).embedding.selfNames[0], '秋月');
     for (const baseUrl of ['', 'ftp://llm.example', 'https://user:pass@llm.example/v1', 'https://llm.example/v1?key=1']) assert.throws(() => load({ ...on, baseUrl }), /embedding.baseUrl/);
     assert.throws(() => load({ ...on, model: ' ' }), /embedding.model/);

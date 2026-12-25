@@ -213,12 +213,13 @@ test('switching between Ollama, catalog providers and custom endpoints clears ke
     await click('Ollama');
     await click('Custom');
     assert.equal(key().value, '');
-    assert.match(root.textContent!, /CUSTOM_VISION_API_KEY/);
-    assert.equal(root.querySelector<HTMLInputElement>('#wizard-provider-name')!.value, 'custom-vision');
-    assert.equal(root.querySelector<HTMLInputElement>('#wizard-base-url')!.value, 'https://dashscope.aliyuncs.com/compatible-mode/v1');
+    assert.match(root.textContent!, /CUSTOM_API_KEY/);
+    assert.equal(root.querySelector<HTMLInputElement>('#wizard-provider-name')!.value, 'custom');
+    assert.equal(root.querySelector<HTMLInputElement>('#wizard-base-url')!.value, '');
     await fill('#wizard-api-key', 'custom-provider-key');
     await fill('#wizard-provider-name', 'other-provider');
     assert.equal(key().value, '');
+    assert.equal(root.querySelector('#wizard-key-hint code')?.textContent, 'OTHER_PROVIDER_API_KEY');
   }));
 
 test('the Ollama wizard sends a real image, rejects a text-only model and saves the verified vision model', () =>
@@ -380,8 +381,9 @@ test('wizard loads dynamic pi-ai vision providers, supports extra catalog provid
     await click('Fetch models');
     await until(() => root.querySelectorAll('#wizard-remote-models option').length === 2);
     assert.equal(fetchedBody.apiKey, 'sf-temp-key');
+    assert.equal(fetchedBody.provider.name, 'siliconflow');
     assert.equal(fetchedBody.provider.baseUrl, 'https://api.siliconflow.cn/v1');
-    assert.equal(fetchedBody.provider.apiKeyEnv, 'CUSTOM_VISION_API_KEY');
+    assert.equal(fetchedBody.provider.apiKeyEnv, 'SILICONFLOW_API_KEY');
 
     await click('Test connection');
     await until(() => !!root.querySelector('.error'));
@@ -560,3 +562,63 @@ test('all preferred and bootstrap onboarding default models exist as vision mode
     );
   }
 });
+
+test('custom endpoint wizard derives credential names from provider label, hostname, quick-fill templates, or manual override with R02 key clearing', () =>
+  withWizard(true, async ({ root, click, configPath }) => {
+    await click('Custom');
+    assert.equal(root.querySelector('#wizard-key-hint code')?.textContent, 'CUSTOM_API_KEY');
+
+    // Deriving from Base URL hostname when provider label stays generic "custom".
+    await fill('#wizard-base-url', 'https://api.computrix.ai/v1');
+    assert.equal(root.querySelector('#wizard-key-hint code')?.textContent, 'COMPUTRIX_API_KEY');
+    assert.equal(root.querySelector<HTMLInputElement>('#wizard-api-key-env')!.placeholder, 'COMPUTRIX_API_KEY');
+
+    // Loopback IP falls back cleanly to CUSTOM_API_KEY.
+    await fill('#wizard-base-url', 'http://127.0.0.1:4000/v1');
+    assert.equal(root.querySelector('#wizard-key-hint code')?.textContent, 'CUSTOM_API_KEY');
+
+    // Quick-fill templates populate provider + matching credential name and clear unsaved key.
+    for (const [label, expectedProvider, expectedEnv] of [
+      ['Alibaba DashScope', 'dashscope', 'DASHSCOPE_API_KEY'],
+      ['Zhipu BigModel', 'zhipu', 'ZHIPU_API_KEY'],
+      ['SiliconFlow', 'siliconflow', 'SILICONFLOW_API_KEY'],
+    ] as const) {
+      await fill('#wizard-api-key', 'ephemeral-secret');
+      const btn = [...root.querySelectorAll('.wizard-quick-endpoints button')].find(el => el.textContent?.trim() === label) as HTMLButtonElement | undefined;
+      assert.ok(btn, `Expected quick-fill button ${label}`);
+      btn.click();
+      await delay(0);
+      assert.equal(root.querySelector<HTMLInputElement>('#wizard-api-key')!.value, '', 'quick-fill must clear unsaved key (R02)');
+      assert.equal(root.querySelector<HTMLInputElement>('#wizard-provider-name')!.value, expectedProvider);
+      assert.equal(root.querySelector('#wizard-key-hint code')?.textContent, expectedEnv);
+    }
+
+    // Entering a custom provider label ("computrix") derives COMPUTRIX_API_KEY.
+    await fill('#wizard-base-url', 'https://api.computrix.ai/v1');
+    await fill('#wizard-provider-name', 'computrix');
+    assert.equal(root.querySelector('#wizard-key-hint code')?.textContent, 'COMPUTRIX_API_KEY');
+
+    // Manual credential name override takes precedence, clears unsaved key (R02), validates syntax, and reverts when cleared.
+    await fill('#wizard-api-key', 'key-before-override');
+    await fill('#wizard-api-key-env', '123-BAD');
+    assert.equal(root.querySelector<HTMLInputElement>('#wizard-api-key')!.value, '');
+    await fill('#wizard-model-id', 'computrix-vision-1');
+    await fill('#wizard-api-key', 'sk-computrix-secret');
+    await click('Save & continue');
+    assert.match(root.textContent!, /environment variable syntax/i);
+
+    await fill('#wizard-api-key-env', 'MY_CUSTOM_GATEWAY_KEY');
+    assert.equal(root.querySelector<HTMLInputElement>('#wizard-api-key')!.value, '', 'changing credential name must clear unsaved key (R02)');
+    assert.equal(root.querySelector('#wizard-key-hint code')?.textContent, 'MY_CUSTOM_GATEWAY_KEY');
+
+    // Clearing the override resumes automatic derivation from provider label ("computrix" -> COMPUTRIX_API_KEY).
+    await fill('#wizard-api-key-env', '');
+    assert.equal(root.querySelector('#wizard-key-hint code')?.textContent, 'COMPUTRIX_API_KEY');
+
+    await fill('#wizard-api-key', 'sk-computrix-secret');
+    await click('Save & continue');
+    await until(() => !!root.querySelector('.wizard-summary'));
+    const saved = JSON.parse(readFileSync(configPath, 'utf8'));
+    assert.equal(saved.model.provider, 'computrix');
+    assert.equal(saved.model.apiKeyEnv, 'COMPUTRIX_API_KEY');
+  }));

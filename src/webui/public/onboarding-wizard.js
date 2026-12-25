@@ -5,8 +5,8 @@ import { useUnsavedChanges } from './navigation.js';
 import { MoonScene } from './moon-scene.js';
 import { initialStepFor, openStarterChat, writeSavedWizardStep } from './setup-flow.js';
 import {
-  BOOTSTRAP_BUILTIN_PROVIDERS, SPECIAL_CUSTOM_PRESETS, CUSTOM_ENDPOINT_TEMPLATES,
-  FEATURED_ORDER_ZH, FEATURED_ORDER_EN, normalizeBaseUrl, toBuiltinPreset, validEndpoint,
+  BOOTSTRAP_BUILTIN_PROVIDERS, CREDENTIAL_ENV_RE, SPECIAL_CUSTOM_PRESETS, CUSTOM_ENDPOINT_TEMPLATES,
+  FEATURED_ORDER_ZH, FEATURED_ORDER_EN, deriveCustomApiKeyEnv, normalizeBaseUrl, toBuiltinPreset, validEndpoint,
 } from './setup-models.js';
 
 function detectInitialLang(overview) {
@@ -52,9 +52,10 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
   const [fetchingRemoteModels, setFetchingRemoteModels] = useState(false);
   const [modelId, setModelId] = useState(initialBootstrap.defaultModel);
   const [builtinBaseUrl, setBuiltinBaseUrl] = useState('');
-  const [customBaseUrl, setCustomBaseUrl] = useState('https://dashscope.aliyuncs.com/compatible-mode/v1');
+  const [customBaseUrl, setCustomBaseUrl] = useState('');
   const [customApi, setCustomApi] = useState('openai-completions');
-  const [customProviderName, setCustomProviderName] = useState('custom-vision');
+  const [customProviderName, setCustomProviderName] = useState('custom');
+  const [customKeyEnvOverride, setCustomKeyEnvOverride] = useState('');
   const [activeApiKeyEnv, setActiveApiKeyEnv] = useState(initialBootstrap.apiKeyEnv);
   const [apiKey, setApiKey] = useState('');
   const [revealKey, setRevealKey] = useState(false);
@@ -168,14 +169,20 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
   const effectiveProvider = preset.custom ? (customProviderName.trim() || preset.provider) : preset.provider;
   const effectiveBaseUrl = preset.custom ? normalizeBaseUrl(customBaseUrl) : normalizeBaseUrl(builtinBaseUrl);
   const effectiveApi = preset.custom ? customApi : '';
-  const hasSavedEnvKey = Boolean(savedKeyMap.get(activeApiKeyEnv));
+  const derivedCustomApiKeyEnv = preset.id === 'custom'
+    ? deriveCustomApiKeyEnv(customProviderName, customBaseUrl)
+    : preset.apiKeyEnv;
+  const effectiveApiKeyEnv = preset.id === 'custom'
+    ? (customKeyEnvOverride.trim() || derivedCustomApiKeyEnv)
+    : activeApiKeyEnv;
+  const hasSavedEnvKey = Boolean(savedKeyMap.get(effectiveApiKeyEnv));
 
   // Blank-key reuse is ONLY permitted when the saved model on disk is already bound to this
   // exact (provider, baseUrl, api, apiKeyEnv) target — matching the server's exact invariant (R02).
   const targetMatchesSavedCredential = Boolean(
     savedModel
     && String(savedModel.provider ?? '').trim() === effectiveProvider
-    && String(savedModel.apiKeyEnv ?? '').trim() === activeApiKeyEnv
+    && String(savedModel.apiKeyEnv ?? '').trim() === effectiveApiKeyEnv
     && String(savedModel.api ?? '').trim() === effectiveApi
     && normalizeBaseUrl(savedModel.baseUrl) === effectiveBaseUrl,
   );
@@ -205,18 +212,28 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
       && /^https?:\/\/(?:127\.0\.0\.1|localhost):11434(?:\/|$)/.test(normalizedBase);
     if (localOllama || (m.api && m.baseUrl)) {
       const matched = SPECIAL_CUSTOM_PRESETS.find(item => item.id === (localOllama ? 'ollama' : 'custom'));
+      const hydratedProvider = String(m.provider || matched.provider);
+      const hydratedBaseUrl = String(m.baseUrl);
       setPresetId(matched.id);
       setBuiltinBaseUrl('');
-      setCustomBaseUrl(String(m.baseUrl));
-      setCustomProviderName(String(m.provider || matched.provider));
+      setCustomBaseUrl(hydratedBaseUrl);
+      setCustomProviderName(hydratedProvider);
       setCustomApi(m.api || matched.api);
-      setActiveApiKeyEnv(localOllama ? matched.apiKeyEnv : savedEnv || matched.apiKeyEnv);
+      if (localOllama) {
+        setCustomKeyEnvOverride('');
+        setActiveApiKeyEnv(matched.apiKeyEnv);
+      } else {
+        const derived = deriveCustomApiKeyEnv(hydratedProvider, hydratedBaseUrl);
+        setCustomKeyEnvOverride(savedEnv && savedEnv !== derived ? savedEnv : '');
+        setActiveApiKeyEnv(savedEnv || derived);
+      }
       setModelId(m.id && !String(m.id).startsWith('REPLACE_WITH_') ? String(m.id) : matched.defaultModel);
     } else {
       const matched = builtinList.find(item => item.provider === m.provider);
       if (matched) {
         setPresetId(matched.id);
         setBuiltinBaseUrl(typeof m.baseUrl === 'string' && m.baseUrl.trim() ? m.baseUrl.trim() : '');
+        setCustomKeyEnvOverride('');
         setActiveApiKeyEnv(savedEnv || matched.apiKeyEnv);
         setModelId(m.id && !String(m.id).startsWith('REPLACE_WITH_') ? String(m.id) : matched.defaultModel);
       }
@@ -382,6 +399,7 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
     setModelId(next.defaultModel);
     // Explicitly clear any preserved gateway URL and reset to the chosen preset's standard credential name.
     setBuiltinBaseUrl('');
+    setCustomKeyEnvOverride('');
     setActiveApiKeyEnv(next.apiKeyEnv);
     if (next.custom) {
       setCustomBaseUrl(next.baseUrl);
@@ -399,11 +417,13 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
   };
 
   const handleApplyCustomTemplate = tpl => {
-    if (step2Locked || tpl.baseUrl === customBaseUrl) return;
+    if (step2Locked) return;
+    if (tpl.baseUrl === customBaseUrl && tpl.provider === customProviderName && customApi === 'openai-completions' && !customKeyEnvOverride) return;
     setRevealKey(false);
     setCustomBaseUrl(tpl.baseUrl);
+    setCustomProviderName(tpl.provider || 'custom');
     setCustomApi('openai-completions');
-    setActiveApiKeyEnv('CUSTOM_VISION_API_KEY');
+    setCustomKeyEnvOverride('');
     setApiKey('');
     setRemoteModelList([]);
     bumpDraft();
@@ -413,7 +433,6 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
     if (value === customBaseUrl) return;
     setRevealKey(false);
     setCustomBaseUrl(value);
-    setActiveApiKeyEnv(preset.apiKeyEnv);
     setApiKey('');
     setRemoteModelList([]);
     bumpDraft();
@@ -423,7 +442,15 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
     if (value === customProviderName) return;
     setRevealKey(false);
     setCustomProviderName(value);
-    setActiveApiKeyEnv(preset.apiKeyEnv);
+    setApiKey('');
+    setRemoteModelList([]);
+    bumpDraft();
+  };
+
+  const handleCustomKeyEnvInput = value => {
+    if (value === customKeyEnvOverride) return;
+    setRevealKey(false);
+    setCustomKeyEnvOverride(value);
     setApiKey('');
     setRemoteModelList([]);
     bumpDraft();
@@ -443,6 +470,10 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
     if (preset.custom && !validEndpoint(customBaseUrl.trim())) {
       setErrorField('wizard-base-url');
       throw new Error(t('Enter an HTTP or HTTPS endpoint without login details.', '请填写以 http:// 或 https:// 开头、且不含登录信息的接口地址。'));
+    }
+    if (preset.id === 'custom' && !CREDENTIAL_ENV_RE.test(effectiveApiKeyEnv)) {
+      setErrorField('wizard-api-key-env');
+      throw new Error(t('Credential name must use environment variable syntax (e.g. COMPUTRIX_API_KEY).', '凭据名称须使用环境变量格式（例如 COMPUTRIX_API_KEY）。'));
     }
     if (requireModel && !modelId.trim()) {
       setErrorField('wizard-model-id');
@@ -480,7 +511,7 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
             name: effectiveProvider,
             api: effectiveApi,
             baseUrl: base,
-            apiKeyEnv: activeApiKeyEnv,
+            apiKeyEnv: effectiveApiKeyEnv,
           },
           providerId: effectiveProvider,
           ...(trimmedKey
@@ -540,12 +571,12 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
         input: sameCustomEndpoint && Array.isArray(preserved.input) ? [...new Set([...preserved.input, 'text', 'image'])] : ['text', 'image'],
         contextWindow: preserved.contextWindow ?? 128000,
         maxTokens: preserved.maxTokens ?? 8192,
-        apiKeyEnv: activeApiKeyEnv,
+        apiKeyEnv: effectiveApiKeyEnv,
       };
     }
     const visibleGatewayUrl = builtinBaseUrl.trim();
     if (!preserved.api && preserved.provider === preset.provider && normalizeBaseUrl(preserved.baseUrl) === effectiveBaseUrl) {
-      return { ...preserved, id: trimmedId, apiKeyEnv: activeApiKeyEnv };
+      return { ...preserved, id: trimmedId, apiKeyEnv: effectiveApiKeyEnv };
     }
     delete preserved.api;
     delete preserved.baseUrl;
@@ -562,7 +593,7 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
       provider: preset.provider,
       id: trimmedId,
       ...(visibleGatewayUrl ? { baseUrl: visibleGatewayUrl } : {}),
-      apiKeyEnv: activeApiKeyEnv,
+      apiKeyEnv: effectiveApiKeyEnv,
     };
   };
 
@@ -913,8 +944,10 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
           onInput=${e => handleCustomBaseUrlInput(e.currentTarget.value)} placeholder="https://api.example.com/v1" />
         ${fieldError('wizard-base-url')}
       </div>
-      <details class="endpoint-options" open=${customApi !== preset.api}>
-        <summary>${t('Provider label and API format', '服务商标识与接口格式')} · ${customProviderName || preset.provider}</summary>
+      <details class="endpoint-options" open=${customApi !== preset.api || Boolean(customKeyEnvOverride) || errorField === 'wizard-api-key-env'}>
+        <summary>${preset.id === 'custom'
+          ? t('Provider label, API format & key name', '服务商标识、接口格式与凭据名')
+          : t('Provider label and API format', '服务商标识与接口格式')} · ${customProviderName || preset.provider}</summary>
         <div class="wizard-pair">
           <div class="wizard-field">
             <label for="wizard-provider-name">${t('Provider label', '服务商标识')}</label>
@@ -929,6 +962,16 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
             </select>
           </div>
         </div>
+        ${preset.id === 'custom' ? html`
+          <div class="wizard-field">
+            <label for="wizard-api-key-env">${t('Credential name (optional)', '凭据名称（可选）')}</label>
+            <input id="wizard-api-key-env" class="mono" spellcheck="false" disabled=${step2Locked}
+              value=${customKeyEnvOverride} placeholder=${derivedCustomApiKeyEnv}
+              aria-invalid=${errorField === 'wizard-api-key-env'}
+              aria-describedby=${errorField === 'wizard-api-key-env' ? 'wizard-api-key-env-error' : undefined}
+              onInput=${e => handleCustomKeyEnvInput(e.currentTarget.value)} />
+            ${fieldError('wizard-api-key-env')}
+          </div>` : null}
       </details>
     </div>`;
 
@@ -1001,7 +1044,7 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
           <span class="muted small" id="wizard-key-hint">
             ${hasSavedEnvKey && !targetMatchesSavedCredential ? t('Endpoint changed. Enter the new key.', '接口已改变，请填写对应密钥。')
               : preset.id === 'ollama' ? t('For local Ollama, keep the default.', '本机 Ollama 可保留默认值。') : null}
-            <code>${activeApiKeyEnv}</code>
+            <code>${effectiveApiKeyEnv}</code>
           </span>
           ${fieldError('wizard-api-key')}
         </div>

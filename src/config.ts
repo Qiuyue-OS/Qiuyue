@@ -492,6 +492,16 @@ export function loadConfig(path: string): Config {
   const apps = readApps(raw.apps, registry, base);
   const identity = readIdentity(raw.identity);
 
+  const rawEmbeddingEnabled = raw.embedding?.enabled === true;
+  const rawRerank = isPlainObject(raw.embedding?.rerank) ? raw.embedding.rerank : undefined;
+  const rawRerankEnabled = rawRerank?.enabled === true;
+  const defaultEmbeddingApiKeyEnv = rawEmbeddingEnabled ? 'MODEL_API_KEY' : '';
+  const effectiveEmbeddingApiKeyEnv = raw.embedding?.apiKeyEnv !== undefined ? raw.embedding.apiKeyEnv : defaultEmbeddingApiKeyEnv;
+  const defaultRerankApiKeyEnv =
+    typeof effectiveEmbeddingApiKeyEnv === 'string' && effectiveEmbeddingApiKeyEnv
+      ? effectiveEmbeddingApiKeyEnv
+      : (rawEmbeddingEnabled || rawRerankEnabled ? 'MODEL_API_KEY' : '');
+
   const config: Config = {
     ...(identity === undefined ? {} : { identity }),
     credentialsFile: credentialPaths(path, raw.credentialsFile).file,
@@ -582,7 +592,7 @@ export function loadConfig(path: string): Config {
       enabled: false,
       baseUrl: '',
       model: '',
-      apiKeyEnv: 'MODEL_API_KEY',
+      apiKeyEnv: defaultEmbeddingApiKeyEnv,
       threshold: 0.65,
       searchThreshold: 0.55,
       limit: 3,
@@ -595,12 +605,12 @@ export function loadConfig(path: string): Config {
         enabled: false,
         baseUrl: raw.embedding?.rerank?.baseUrl ?? raw.embedding?.baseUrl ?? '',
         model: '',
-        apiKeyEnv: raw.embedding?.rerank?.apiKeyEnv ?? raw.embedding?.apiKeyEnv ?? 'MODEL_API_KEY',
+        apiKeyEnv: defaultRerankApiKeyEnv,
         timeoutMs: 2_000,
         candidates: 18,
         disableThinking: true,
         generateDescriptions: true,
-        ...(isPlainObject(raw.embedding?.rerank) ? raw.embedding.rerank : {}),
+        ...(rawRerank ?? {}),
       },
     },
   };
@@ -615,7 +625,9 @@ export function loadConfig(path: string): Config {
   }
   validateModelConfig(config.model);
 
-  for (const name of coreCredentialFields.map(([section, field]) => (config as Record<string, any>)[section]?.[field])) {
+  for (const [section, field] of coreCredentialFields) {
+    const name = (config as Record<string, any>)[section]?.[field];
+    if (section === 'embedding' && config.embedding.enabled !== true && name === '') continue;
     if (typeof name !== 'string' || !CREDENTIAL_ENV_PATTERN.test(name)) {
       throw new Error('Credential settings must be environment variable names.');
     }
@@ -738,7 +750,7 @@ export function loadConfig(path: string): Config {
   if (allowedParams !== undefined && (!Array.isArray(allowedParams) || allowedParams.some(name => typeof name !== 'string' || !name || /\s/.test(name)))) {
     throw new Error('embedding.rerank.allowed_openai_params must be an array of non-empty parameter names without whitespace.');
   }
-  if (typeof rerank.apiKeyEnv !== 'string' || !CREDENTIAL_ENV_PATTERN.test(rerank.apiKeyEnv)) {
+  if (typeof rerank.apiKeyEnv !== 'string' || ((rerank.enabled || rerank.apiKeyEnv !== '') && !CREDENTIAL_ENV_PATTERN.test(rerank.apiKeyEnv))) {
     throw new Error('Credential settings must be environment variable names.');
   }
   if (!Number.isSafeInteger(rerank.timeoutMs) || rerank.timeoutMs <= 0) {

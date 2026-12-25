@@ -1354,3 +1354,81 @@ test('desktop loopback overrides can repair invalid WebUI settings without falli
   assert.equal((await read('browser-only')).status, 401);
   assert.equal((await (await read('shell-only')).json()).text, raw);
 });
+
+test('fresh desktop init and custom provider onboarding leave only COMPUTRIX_API_KEY in credentials and computrix in providers (hiding WEBUI_TOKEN, DEEPSEEK_API_KEY, MODEL_API_KEY, and ghost api.openai.com)', async () => {
+  const dir = tempDir('qiuyue-desktop-fresh-creds-');
+  const configPath = join(dir, 'config.json');
+  const prevWebuiToken = process.env.WEBUI_TOKEN;
+  process.env.WEBUI_TOKEN = 'host-shell-webui-token-ignored-in-desktop';
+  const sessionToken = 'desktop-fresh-creds-session-token';
+  const app = new WebUi(configPath, sessionToken, WebUi.paths(configPath), { desktop: true, managed: true });
+  const server = await app.listen('127.0.0.1', 0);
+  const addr = server.address() as { port: number };
+  const base = `http://127.0.0.1:${addr.port}`;
+  const headers = { Authorization: `Bearer ${sessionToken}`, 'Content-Type': 'application/json' };
+
+  try {
+    // 1. Run Step 1 onboarding init (without external local-chat install to keep offline unit test fast).
+    const initRes = await fetch(`${base}/api/onboarding/init`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ lang: 'zh', name: '秋月', installLocalChat: false }),
+    });
+    assert.equal(initRes.status, 200);
+
+    const credsDisk = JSON.parse(readFileSync(join(dir, 'credentials.json'), 'utf8'));
+    assert.deepEqual(credsDisk, { version: 1, credentials: {}, changes: [] });
+
+    // Before picking a model: no ghost api.openai.com provider, no DEEPSEEK_API_KEY, and WEBUI_TOKEN is hidden in desktop mode.
+    const providersBefore = await (await fetch(`${base}/api/providers`, { headers })).json() as any;
+    assert.deepEqual(providersBefore.providers, []);
+    const secretsBefore = await (await fetch(`${base}/api/secrets`, { headers })).json() as any;
+    assert.deepEqual(secretsBefore.entries.map((e: any) => e.name), ['MODEL_API_KEY']);
+    assert.equal(secretsBefore.entries[0].source, 'missing');
+    assert.equal(secretsBefore.entries[0].set, false);
+
+    // 2. Step 2 onboarding saves custom provider "computrix" with COMPUTRIX_API_KEY.
+    const cfgSnap = await (await fetch(`${base}/api/config`, { headers })).json() as any;
+    const saveRes = await fetch(`${base}/api/onboarding/model`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        model: {
+          provider: 'computrix',
+          id: 'computrix-vision-1',
+          api: 'openai-completions',
+          baseUrl: 'https://api.computrix.ai/v1',
+          input: ['text', 'image'],
+          contextWindow: 128000,
+          maxTokens: 8192,
+          apiKeyEnv: 'COMPUTRIX_API_KEY',
+        },
+        hash: cfgSnap.hash,
+        apiKey: 'sk-computrix-fresh-9876',
+        secretRevision: secretsBefore.revision,
+      }),
+    });
+    assert.equal(saveRes.status, 200);
+
+    // 3. Credentials table now contains ONLY COMPUTRIX_API_KEY; Providers contains ONLY computrix.
+    const secretsAfter = await (await fetch(`${base}/api/secrets`, { headers })).json() as any;
+    assert.deepEqual(secretsAfter.entries.map((e: any) => e.name), ['COMPUTRIX_API_KEY']);
+    assert.equal(secretsAfter.entries[0].set, true);
+    assert.equal(secretsAfter.entries[0].source, 'file');
+    assert.equal(secretsAfter.entries[0].value, '••••9876');
+    assert.deepEqual(
+      [...secretsAfter.entries[0].usedBy].sort(),
+      ['compaction:main', 'compaction:review', 'model', 'provider:computrix', 'review.model'],
+    );
+
+    const providersAfter = await (await fetch(`${base}/api/providers`, { headers })).json() as any;
+    assert.deepEqual(providersAfter.providers.map((p: any) => p.name), ['computrix']);
+  } finally {
+    if (prevWebuiToken === undefined) delete process.env.WEBUI_TOKEN;
+    else process.env.WEBUI_TOKEN = prevWebuiToken;
+    await app.closeAsync();
+    server.closeAllConnections();
+    await new Promise<void>(resolveClose => server.close(() => resolveClose()));
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

@@ -37,13 +37,13 @@
 | `drawing` | `creative` | 否 | `hot` | 否 | `MODEL_API_KEY` | 基于 OpenAI 兼容接口的异步文生图与参考图编辑（`imagen`） |
 | `gallery` | `creative` | 否 | `hot` | 是 | — | 持久化作品库（`search_drawings`、`view_drawing`、`update_drawing`）、语义/关键词检索与 `drawing:<uuid>` 媒体解析 |
 | `web-reader` | `utility` | 否 | `hot` | 是 | — | 带 SSRF 防护的公开网页正文 Markdown 提取（`read_webpage`），支持 `offset` 分页与正文配图提取 |
-| `web-search` | `utility` | 否 | `hot` | 是 | `DEEPSEEK_API_KEY` / 按后端默认 | 多后端公开联网检索（`search_web`），支持 DeepSeek、自建 SearXNG、Tavily、博查与 Brave Search |
+| `web-search` | `utility` | 否 | `hot` | 否 | 按所选后端默认（如 `DEEPSEEK_API_KEY`、`TAVILY_API_KEY`、`BOCHA_API_KEY`、`BRAVE_API_KEY`） | 多后端公开联网检索（`search_web`），支持 DeepSeek、自建 SearXNG、Tavily、博查与 Brave Search |
 | `workspace` | `workspace` | 否 | `hot` | 是 | — | 隔离个人工作区（`workspace_list`、`workspace_read`、`workspace_write`、`workspace_delete`），存放 Markdown/文本/JSON/CSV 笔记、草稿与跨日追求资料，并暴露只读 WebUI `files` 视图 |
 
 - **`drawing`**（`defaultEnabled: false`）：提供 `imagen` 异步文生图（`/images/generations`）与参考图编辑/再创作（`/images/edits`，最多 5 张来自作品库或事件的参考图，支持可选 `aspect_ratio`/`size` 与 `transparent_background`）。使用 `tokenEnv`（默认 `MODEL_API_KEY`，可选回退 `settings.apiKeyEnv`）与 `settings`：`baseUrl`、`model`、`timeoutMs`（默认 `300000`）、`dir`（默认 `"data/drawings"`）。完成或失败的任务作为自源 `drawing` 事件进入队列，即使停用作品库工具也会写入作品目录。
 - **`gallery`**（`defaultEnabled: true`）：提供 `search_drawings`（只读、复盘可用）、`view_drawing`（只读、复盘可用，通过 `call.attachImageData` 直接附带本地图片字节）与 `update_drawing`（含 `reference: true` 角色/画风参考锚点标记），同时注册 `resolveMedia` / `mediaPreviewUrl` / `imageViewer` 解析永久 `drawing:<uuid>` 引用及带版本校验的运营管理操作（`update`、`delete`）。省略 `apps.gallery.settings.dir` 时，**`gallery` 自动继承 `apps.drawing.settings.dir`**（缺省回退 `data/drawings`）；停用 `drawing` 后仍可正常浏览、检索、查看和复用既有作品。
 - **`web-reader`**（`defaultEnabled: true`）：提供只读 `read_webpage`，经 SSRF 防护的 `publicFetch` 与 `@mozilla/readability` + `linkedom` + `turndown` 提取干净 Markdown，支持 `offset` 分页、纯文本/JSON 直读及可供 `view_event_image` 查看的去重正文图片 URL。设置项：`timeoutMs`（默认 `15000`）、`maxBytes`（默认 `2000000`）。
-- **`web-search`**（`defaultEnabled: true`）：提供只读 `search_web`，支持在 `settings.provider` 中切换 `"deepseek"`（默认）、`"searxng"`（自建 JSON API）、`"tavily"`、`"bocha"` 或 `"brave"`，并提供 `maxResults`（默认 `8`，上限 `20`）、可选 `language`、`timeoutMs`（`15000`）、`maxBytes`（`2000000`）、`requestGapMs`（`1000`）、`requestsPerDay`（`200`）与 `cooldownMs`（`900000`）限流冷却保护。`deepseek` 请求 `settings.searchUrl`（默认 `"https://api.deepseek.com/v1/tools/search"`），`searxng` 请求 `settings.baseUrl`（默认 `"http://127.0.0.1:8080"`，支持本机/内网地址且不跟随重定向），`tavily`/`bocha`/`brave` 固定请求官方 HTTPS 接口。凭据按 `tokenEnv` → `settings.searchKeyEnv` → 后端默认值（`DEEPSEEK_API_KEY` / `SEARXNG_API_KEY` / `TAVILY_API_KEY` / `BOCHA_API_KEY` / `BRAVE_API_KEY`）解析；自建 `searxng` 鉴权可选。缺少必需凭据时工具仍保持可见并在调用时返回缺省提示，`validate` 会在启用状态下给出警告。
+- **`web-search`**（`defaultEnabled: false`）：启用后提供只读 `search_web`，支持在 `settings.provider` 中切换 `"deepseek"`（兼容默认）、`"searxng"`（自建 JSON API）、`"tavily"`、`"bocha"` 或 `"brave"`，并提供 `maxResults`（默认 `8`，上限 `20`）、可选 `language`、`timeoutMs`（`15000`）、`maxBytes`（`2000000`）、`requestGapMs`（`1000`）、`requestsPerDay`（`200`）与 `cooldownMs`（`900000`）限流冷却保护。`deepseek` 请求 `settings.searchUrl`（默认 `"https://api.deepseek.com/v1/tools/search"`），`searxng` 请求 `settings.baseUrl`（默认 `"http://127.0.0.1:8080"`，支持本机/内网地址且不跟随重定向），`tavily`/`bocha`/`brave` 固定请求官方 HTTPS 接口。凭据按 `tokenEnv` → `settings.searchKeyEnv` → 后端默认值（`DEEPSEEK_API_KEY` / `SEARXNG_API_KEY` / `TAVILY_API_KEY` / `BOCHA_API_KEY` / `BRAVE_API_KEY`）解析；自建 `searxng` 鉴权可选。启用状态下缺少必需凭据时工具仍保持可见并在调用时返回缺省提示，`validate` 会在启用状态下给出警告。
 - **`workspace`**（`defaultEnabled: true`）：提供 `workspace_list`（只读、复盘可用）、`workspace_read`（只读、复盘可用，分页读取 UTF-8 文本并返回 `sourceId`）、`workspace_write`（支持 `overwrite` 与 `append`）与 `workspace_delete`（自动清理空子目录）。所有 `.md`、`.txt`、`.json`、`.csv` 文件严格隔离在 `data/apps/workspace/` 内（禁止符号链接、`..` 与点文件，最大路径深度 4，默认限额 `maxFileBytes: 131072`、`maxFiles: 500`、`maxTotalBytes: 20971520`），并声明只读 WebUI `files` 视图（`manage('view')` 与 `manage('read')`）。
 
 ### 规范会话与人物标识
@@ -313,13 +313,7 @@ npm run build:apps -- local-chat discord telegram qq-bot mcp-bridge
     },
     "web-search": {
       "app": "web-search",
-      "enabled": true,
-      "tokenEnv": "DEEPSEEK_API_KEY",
-      "settings": {
-        "searchUrl": "https://api.deepseek.com/v1/tools/search",
-        "timeoutMs": 15000,
-        "maxBytes": 2000000
-      }
+      "enabled": false
     },
     "workspace": true
   }
@@ -333,7 +327,7 @@ npm run build:apps -- local-chat discord telegram qq-bot mcp-bridge
   - **所有工具一律命名为 `<instanceId>__<op>`**，不存在单实例省略前缀的特例（因此日后增加第二个账号绝不会重命名第一个账号的工具或使工作上下文失效）。超长或含非标识符字符的原生操作名会确定性回退为 64 字符清洗/SHA-256 名称。
   - 示例：`qq_main__send_group_msg`、`qq_main__search_stickers`、`qq_main__view_face`、`qq_main__share_qzone_post`、`qq_main__read_chat_file`、`telegram_main__sendMessage`、`discord_main__createMessage`、`bili_main__read`、`bili_alt__like`、`xhs_main__share`、`music_main__search`、`voice_main__speak`。
 - **单例应用（`traits.multiInstance: false`）：**
-  - 实例键名必须等于应用 ID（`/^[a-z][a-z0-9-]{0,63}$/`），支持布尔简写（`"gallery": true`、`"workspace": true`）。声明 `defaultEnabled: true` 的单例（`gallery`、`web-reader`、`web-search`、`workspace`）在未显式停用时自动按默认设置启用。
+  - 实例键名必须等于应用 ID（`/^[a-z][a-z0-9-]{0,63}$/`），支持布尔简写（`"gallery": true`、`"workspace": true`）。声明 `defaultEnabled: true` 的单例（`gallery`、`web-reader`、`workspace`）在未显式停用时自动按默认设置启用；`drawing` 与 `web-search` 声明 `defaultEnabled: false`，需按需开启。
   - 工具名不加前缀：`imagen`、`search_drawings`、`view_drawing`、`update_drawing`、`read_webpage`、`search_web`、`workspace_list`、`workspace_read`、`workspace_write`、`workspace_delete`。
 
 ### 操作权限（`tools.allow` 与 `tools.deny`）

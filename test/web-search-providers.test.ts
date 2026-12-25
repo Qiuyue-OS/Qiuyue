@@ -114,7 +114,7 @@ test('built-in web-search manifest supports searxng provider with paging, catego
   assert.equal(entry.origin, 'builtin');
   assert.equal(entry.manifest.apiVersion, 3);
   assert.equal(entry.manifest.category, 'utility');
-  assert.equal(entry.manifest.defaultEnabled, true);
+  assert.equal(entry.manifest.defaultEnabled, false);
   assert.equal(entry.traits.multiInstance, false);
   assert.equal(entry.traits.reload, 'hot');
   assert.equal(h.host.reviewAllowed('search_web'), false, 'search_web is not exposed to memory review');

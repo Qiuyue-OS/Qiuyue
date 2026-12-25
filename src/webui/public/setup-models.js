@@ -55,6 +55,12 @@ export const BOOTSTRAP_BUILTIN_PROVIDERS = [
   { id: 'mistral', name: 'Mistral', apiKeyEnv: 'MISTRAL_API_KEY', visionCount: 19, defaultModel: 'mistral-5-flash', directCn: false, featuredRank: null },
 ];
 
+export const CREDENTIAL_ENV_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+const GENERIC_CUSTOM_PROVIDERS = new Set(['custom', 'custom-vision', 'openai-compatible', 'default']);
+const GENERIC_HOST_PREFIXES = new Set(['www', 'api', 'open', 'gateway', 'proxy', 'relay', 'router', 'llm', 'ai', 'chat', 'models', 'v1', 'v2']);
+const MULTI_PART_TLDS = new Set(['co.uk', 'com.cn', 'net.cn', 'org.cn', 'gov.cn', 'edu.cn', 'com.hk', 'co.jp', 'com.tw', 'com.au']);
+
 /** Non-catalog local & arbitrary OpenAI-compatible presets kept alongside dynamic providers. */
 export const SPECIAL_CUSTOM_PRESETS = [
   {
@@ -74,11 +80,11 @@ export const SPECIAL_CUSTOM_PRESETS = [
     id: 'custom',
     labelEn: 'Custom',
     labelZh: '自定义接口',
-    provider: 'custom-vision',
+    provider: 'custom',
     api: 'openai-completions',
     defaultModel: '',
-    baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
-    apiKeyEnv: 'CUSTOM_VISION_API_KEY',
+    baseUrl: '',
+    apiKeyEnv: 'CUSTOM_API_KEY',
     custom: true,
   },
 ];
@@ -89,21 +95,81 @@ export const CUSTOM_ENDPOINT_TEMPLATES = [
     id: 'dashscope',
     labelEn: 'Alibaba DashScope',
     labelZh: '阿里云百炼',
+    provider: 'dashscope',
+    apiKeyEnv: 'DASHSCOPE_API_KEY',
     baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
   },
   {
     id: 'zhipu',
     labelEn: 'Zhipu BigModel',
     labelZh: '智谱开放平台',
+    provider: 'zhipu',
+    apiKeyEnv: 'ZHIPU_API_KEY',
     baseUrl: 'https://open.bigmodel.cn/api/paas/v4',
   },
   {
     id: 'siliconflow',
     labelEn: 'SiliconFlow',
     labelZh: '硅基流动',
+    provider: 'siliconflow',
+    apiKeyEnv: 'SILICONFLOW_API_KEY',
     baseUrl: 'https://api.siliconflow.cn/v1',
   },
 ];
+
+function formatEnvFromStem(raw) {
+  const stem = String(raw ?? '')
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '');
+  if (!stem) return null;
+  const normalized = /^[0-9]/.test(stem) ? `CUSTOM_${stem}` : stem;
+  if (!CREDENTIAL_ENV_RE.test(normalized)) return null;
+  return normalized.endsWith('_API_KEY') ? normalized : `${normalized}_API_KEY`;
+}
+
+function hostStem(baseUrl) {
+  const trimmed = String(baseUrl ?? '').trim();
+  if (!trimmed) return null;
+  let parsed;
+  try { parsed = new URL(trimmed); } catch { return null; }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (!host || host === 'localhost' || /^\d+(?:\.\d+){3}$/.test(host) || host.includes(':')) return null;
+  const labels = host.split('.').filter(Boolean);
+  if (labels.length === 0) return null;
+  let core = labels;
+  if (labels.length >= 3 && MULTI_PART_TLDS.has(labels.slice(-2).join('.'))) {
+    core = labels.slice(0, -2);
+  } else if (labels.length >= 2) {
+    core = labels.slice(0, -1);
+  }
+  const meaningful = core.filter(label => !GENERIC_HOST_PREFIXES.has(label));
+  const picked = meaningful[0] ?? core[core.length - 1];
+  if (!picked || GENERIC_HOST_PREFIXES.has(picked) || GENERIC_CUSTOM_PROVIDERS.has(picked)) return null;
+  return picked;
+}
+
+/** Derive a valid credential env var name from a custom provider label or endpoint hostname. */
+export function deriveCustomApiKeyEnv(providerName, baseUrl) {
+  const provider = String(providerName ?? '').trim();
+  if (provider && !GENERIC_CUSTOM_PROVIDERS.has(provider.toLowerCase())) {
+    const fromProvider = formatEnvFromStem(provider);
+    if (fromProvider) return fromProvider;
+  }
+  const normalizedBase = normalizeBaseUrl(baseUrl);
+  if (normalizedBase) {
+    const tpl = CUSTOM_ENDPOINT_TEMPLATES.find(item => normalizeBaseUrl(item.baseUrl) === normalizedBase);
+    if (tpl?.apiKeyEnv) return tpl.apiKeyEnv;
+    const fromHost = hostStem(baseUrl);
+    if (fromHost) {
+      const formatted = formatEnvFromStem(fromHost);
+      if (formatted) return formatted;
+    }
+  }
+  return 'CUSTOM_API_KEY';
+}
 
 export function toBuiltinPreset(entry) {
   const copy = PROVIDER_COPY[entry.id];

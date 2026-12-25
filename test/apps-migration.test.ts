@@ -926,10 +926,11 @@ test('pure migrateConfigObject, dryRun preview, config.example.json compatibilit
   assert.equal((converted.config.apps as Record<string, any>).telegram_main, undefined);
   assert.equal((converted.config.apps as Record<string, any>).qq_main, undefined);
   assert.equal((converted.config.apps as Record<string, any>).drawing.enabled, false);
-  assert.equal((converted.config.apps as Record<string, any>).drawing.tokenEnv, 'MODEL_API_KEY');
+  assert.equal((converted.config.apps as Record<string, any>).drawing.tokenEnv, undefined);
   assert.equal((converted.config.apps as Record<string, any>).gallery, true);
   assert.equal((converted.config.apps as Record<string, any>)['web-reader'].enabled, true);
-  assert.equal((converted.config.apps as Record<string, any>)['web-search'].tokenEnv, 'DEEPSEEK_API_KEY');
+  assert.equal((converted.config.apps as Record<string, any>)['web-search'].enabled, false);
+  assert.equal((converted.config.apps as Record<string, any>)['web-search'].tokenEnv, undefined);
 
   // 2. drawing.enabled && plugins.drawing === false -> disabled; web.enabled === false -> both web apps disabled
   const disabledCombos = migrateConfigObject({

@@ -34,7 +34,7 @@ export class ProviderProfiles {
     if (existsSync(this.path)) return JSON.parse(readFileSync(this.path, 'utf8')).providers;
     const seen = new Map<string, ProviderProfile>();
     const add = (name: string, api: ProviderProfile['api'], baseUrl: unknown, apiKeyEnv: unknown, compat?: Record<string, unknown>) => {
-      if (typeof baseUrl !== 'string' || !baseUrl || typeof apiKeyEnv !== 'string') return;
+      if (typeof baseUrl !== 'string' || !baseUrl || typeof apiKeyEnv !== 'string' || !apiKeyEnv) return;
       const key = `${new URL(baseUrl).href.replace(/\/+$/, '')}|${api}|${apiKeyEnv}`;
       // Stable until saved, so an edit made from one listing still finds its entry.
       if (!seen.has(key)) seen.set(key, { id: `seed-${hash(key).slice(0, 12)}`, name, api, baseUrl, apiKeyEnv, ...(compat ? { compat } : {}) });
@@ -43,9 +43,13 @@ export class ProviderProfiles {
       try { if (model?.api) add(model.provider ?? name, model.api, model.baseUrl, model.apiKeyEnv ?? 'MODEL_API_KEY', model.compat); }
       catch { /* an invalid endpoint does not hide the others */ }
     }
-    try { add(`${new URL(raw.embedding?.baseUrl).host}`, 'openai-completions', raw.embedding?.baseUrl, raw.embedding?.apiKeyEnv); } catch { /* likewise */ }
+    if (raw.embedding?.enabled === true) {
+      try { add(`${new URL(raw.embedding?.baseUrl).host}`, 'openai-completions', raw.embedding?.baseUrl, raw.embedding?.apiKeyEnv || 'MODEL_API_KEY'); } catch { /* likewise */ }
+    }
     const drawing = raw.apps?.drawing && typeof raw.apps.drawing === 'object' ? raw.apps.drawing : undefined;
-    try { add(`${new URL(drawing?.settings?.baseUrl).host}`, 'openai-completions', drawing?.settings?.baseUrl, drawing?.tokenEnv ?? drawing?.settings?.apiKeyEnv ?? 'MODEL_API_KEY'); } catch { /* likewise */ }
+    if (drawing && drawing.enabled !== false) {
+      try { add(`${new URL(drawing?.settings?.baseUrl).host}`, 'openai-completions', drawing?.settings?.baseUrl, drawing?.tokenEnv ?? drawing?.settings?.apiKeyEnv ?? 'MODEL_API_KEY'); } catch { /* likewise */ }
+    }
     return [...seen.values()];
   }
   save(providers: ProviderProfile[]) {

@@ -320,7 +320,7 @@ function Endpoint({ form, profiles, section, title, help, fields, testable }) {
       <${ConfigField} form=${form} path=${`${section}.enabled`} type="bool" label=${t('On', '启用')} />
       <${ConfigField} form=${form} path=${`${section}.baseUrl`} label=${t('Base URL', '接口地址')} />
       <div class="field"><div class="field-label"><label>${t('Model', '模型')}</label></div><input list=${`${section}-models`} value=${form.get(`${section}.model`) ?? ''} placeholder=${form.effective[section]?.model ?? ''} onInput=${event => form.set(`${section}.model`, event.currentTarget.value || undefined)} spellcheck="false" /><${ModelList} id=${`${section}-models`} models=${models} value=${form.get(`${section}.model`)} /></div>
-      <${ConfigField} form=${form} path=${`${section}.apiKeyEnv`} label=${t('Credential name', '凭据名称')} />
+      <${ConfigField} form=${form} path=${`${section}.apiKeyEnv`} placeholder="MODEL_API_KEY" label=${t('Credential name', '凭据名称')} />
       ${fields.map(field => html`<${ConfigField} form=${form} ...${{ ...field, path: `${section}.${field.path}` }} />`)}
     </div>
   <//>`;
@@ -348,6 +348,17 @@ function Secrets({ secrets, refresh, active, editing, setOpen }) {
         : t(`Saved ${name}. Restart to apply.`, `已保存 ${name}，重启后生效。`), 'ok');
     } catch (err) { setError(err); }
   });
+  const remove = name => run('remove', async () => {
+    setError(null);
+    try {
+      const saved = await api('/api/secrets', { method: 'DELETE', timeout: 30_000, body: { name, revision: secrets.data.revision } });
+      if (!saved?.revision || !Array.isArray(saved.entries)) throw new Error(t('Check the saved credential before trying again.', '请核对凭据状态后再决定是否重试。'));
+      secrets.set(saved);
+      if (editing?.name === name) setEditing(null);
+      refresh?.();
+      toast(t(`Removed ${name} from the credential file.`, `已从凭据文件中移除 ${name}。`), 'ok');
+    } catch (err) { setError(err); }
+  });
   const loadLatest = () => run('reload', async () => {
     try {
       const next = await api('/api/secrets');
@@ -368,10 +379,14 @@ function Secrets({ secrets, refresh, active, editing, setOpen }) {
     ${!editing ? warning : null}
     <table class="table credential-table"><thead><tr><th>${t('Name', '名称')}</th><th>${t('Used by', '用于')}</th><th>${t('Status', '状态')}</th><th>${t('Source', '来源')}</th><th></th></tr></thead><tbody>
       ${secrets.data.entries.map(secret => html`<tr><td class="mono">${secret.name}</td><td>${secret.usedBy.map(use => html`<${Badge}>${use}<//> `)}</td>
-        <td>${secret.set ? html`<span class="mono">${secret.value}</span>` : html`<${Badge} kind="warn">${secret.source === 'file' ? t('disabled', '已停用') : t('not set', '未设置')}<//>`}</td>
+        <td>${secret.set ? html`<span class="mono">${secret.value}</span>`
+          : secret.source === 'file'
+            ? html`<${Badge} kind="warn">${t('disabled', '已停用')}<//>`
+            : html`<${Badge}>${t('not set', '未设置')}<//>`}</td>
         <td>${({ environment: t('External environment', '外部环境'), file: t('Credential file', '凭据文件'), missing: '—' })[secret.source]}</td>
-        <td class="nowrap">${secret.writable ? html`<button class="ghost tiny" onClick=${() => setEditing(secret)}>${secret.set ? t('Replace', '更换') : t('Set', '设置')}</button>
-          ${secret.set ? html`<button class="ghost tiny danger" onClick=${async () => await confirmAction(t(`Disable ${secret.name}?`, `停用 ${secret.name}？`), t('Disable', '停用'), true) && write(secret.name, null)}>${t('Disable', '停用')}</button>` : null}` : html`<span class="muted small">${t('Read-only', '只读')}</span>`}</td></tr>`)}
+        <td class="nowrap">${secret.writable ? html`<button class="ghost tiny" disabled=${Boolean(busy)} onClick=${() => setEditing(secret)}>${secret.set ? t('Replace', '更换') : t('Set', '设置')}</button>
+          ${secret.set ? html`<button class="ghost tiny danger" disabled=${Boolean(busy)} onClick=${async () => await confirmAction(t(`Disable ${secret.name}?`, `停用 ${secret.name}？`), t('Disable', '停用'), true) && write(secret.name, null)}>${t('Disable', '停用')}</button>` : null}
+          ${secret.source === 'file' && (!secret.set || secret.usedBy.length === 0) ? html`<button class="ghost tiny danger" disabled=${Boolean(busy)} onClick=${async () => await confirmAction(t(`Remove ${secret.name} from the credential file?`, `从凭据文件中移除 ${secret.name}？`), t('Remove', '移除'), true) && remove(secret.name)}>${t('Remove', '移除')}</button>` : null}` : html`<span class="muted small">${t('Read-only', '只读')}</span>`}</td></tr>`)}
     </tbody></table>
   <//>` : null}
     ${editing ? html`<${Modal} busy=${Boolean(busy)} title=${editing.fresh ? t('Add a credential', '添加凭据') : editing.name} onClose=${() => setEditing(null)}
