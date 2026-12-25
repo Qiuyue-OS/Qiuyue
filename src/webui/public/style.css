@@ -400,7 +400,27 @@ button.nav-trigger { display: none; }
 .connection-state { display: inline-flex; align-items: center; gap: 8px; white-space: nowrap; font-size: 12px; color: var(--muted); }
 .topbar-right { flex-shrink: 0; gap: 6px; }
 .topbar-right a { text-decoration: none; }
-.topbar-right .sync-button, .panel-identity .nav-trigger { min-width: 36px; min-height: 36px; color: var(--muted); }
+.panel-identity .nav-trigger { min-width: 36px; min-height: 36px; color: var(--muted); }
+.topbar-right .restart-badge {
+  min-height: 30px;
+  padding: 3px 10px;
+  gap: 5px;
+  border-radius: 99px;
+  border: 1px solid color-mix(in srgb, var(--warn) 30%, transparent);
+  background: var(--warn-soft);
+  color: var(--warn);
+  font-size: 12px;
+  font-weight: 500;
+  box-shadow: none;
+  white-space: nowrap;
+}
+.topbar-right .restart-badge .ui-icon { width: 13px; height: 13px; }
+.topbar-right .restart-badge:hover:not(:disabled) {
+  border-color: var(--warn);
+  background: color-mix(in srgb, var(--warn) 16%, var(--warn-soft));
+  color: var(--warn);
+}
+.topbar-right .restart-badge:focus-visible { outline: 2px solid var(--warn); outline-offset: 2px; }
 .topbar-right .theme-trigger { min-height: 34px; border-color: var(--line); }
 .content {
   display: flex;
@@ -2445,7 +2465,6 @@ button.feed-more { background: none; border: 0; box-shadow: none; padding: 6px 0
   .overview-head .tabs button { padding-inline: 9px; }
 }
 @media (max-width: 380px) {
-  .topbar .sync-button { display: none; }
   .nav-dialog .modal > .card-head h2 { font-size: 17px; }
 }
 @media (prefers-reduced-motion: reduce) {

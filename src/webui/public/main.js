@@ -1,8 +1,9 @@
 import { Fragment, render } from 'preact';
 import { useErrorBoundary, useLayoutEffect } from 'preact/hooks';
 import { canLeavePage } from './navigation.js';
-import { api, Badge, failed, getLang, html, Modal, setLang, t, Toasts, useCallback, useEffect, useOperation, useRef, useState } from './lib.js';
+import { api, Badge, failed, getLang, html, Modal, setLang, t, toast, Toasts, useCallback, useEffect, useRef, useState } from './lib.js';
 import { runtimeState } from './runtime-state.js';
+import { changedFilesLabel, pendingRestartTitle, ServiceActionModal, useServiceAction } from './service-actions.js';
 import { Appearance } from './appearance.js';
 import { isDesktopShell, openDataDir, openExternalUrl } from './desktop-bridge.js';
 import { setIdentityName } from './feed-model.js';
@@ -171,7 +172,7 @@ function PageBoundary({ children }) {
   </section>`;
 }
 
-function App({ initial }) {
+export function App({ initial }) {
   const [route, setRoute] = useState(parseRoute);
   const { overview, error, refresh } = useOverview(initial);
   const [wizardActive, setWizardActive] = useState(() => shouldOpenSetup(initial, location.hash));
@@ -180,7 +181,7 @@ function App({ initial }) {
   const [updateDismissed, setUpdateDismissed] = useState(false);
   const live = useLive();
   const [menuOpen, setMenuOpen] = useState(false);
-  const [refreshing, run] = useOperation();
+  const [restartOpen, setRestartOpen] = useState(false);
 
   // The first click can arrive before passive effects run. Subscribe as
   // part of mounting the controls, including on a restored history entry.
@@ -254,12 +255,33 @@ function App({ initial }) {
   const current = flat.find(item => item.id === route.id) ?? flat[0];
   const Page = current.Page;
   const state = runtimeState(overview, live, Boolean(error));
+  const { locked: restartLocked, act: actService } = useServiceAction({
+    overview,
+    refresh,
+    state,
+    stale: Boolean(error),
+    onStarted: () => setRestartOpen(false),
+  });
   const pending = overview.daemon.running && overview.daemon.changed.length > 0;
   const desktop = overview.desktop;
   const local = overview.onboarding?.localChatInstances?.find(instance => instance.enabled);
   const home = current.id === 'overview';
   const panelLabel = home ? t('Control panel', '控制面板') : overview.identityName || t('Qiuyue OS', '秋月 OS');
-  const refreshLabel = refreshing ? t('Refreshing…', '正在刷新…') : t('Refresh status', '刷新运行状态');
+  const restartTitle = pending ? pendingRestartTitle(overview.daemon.changed, Boolean(overview.service)) : '';
+  const handlePendingRestart = () => {
+    if (overview.service) {
+      setRestartOpen(true);
+      return;
+    }
+    const files = changedFilesLabel(overview.daemon.changed);
+    toast(
+      files
+        ? t(`This service is managed externally. Restart it manually to apply changes to ${files}.`, `当前服务由外部托管，请在外部手动重启以应用 ${files} 的修改。`)
+        : t('This service is managed externally. Restart it manually to apply changes.', '当前服务由外部托管，请在外部手动重启以应用修改。'),
+      'warn',
+    );
+    if (current.id !== 'overview') location.hash = '#/overview';
+  };
 
   return html`<div class="shell">
     <aside class="side">
@@ -282,11 +304,10 @@ function App({ initial }) {
         <div class="row topbar-right">
           ${!overview.config.valid && overview.onboarding?.configExists
             ? html`<a href="#/config/raw"><${Badge} kind="bad">${t('Check config', '修复配置')}<//></a>`
-            : pending ? html`<a href="#/overview"><${Badge} kind="warn">${t('Restart needed', '待重启')}<//></a>` : null}
+            : pending ? html`<button type="button" class="restart-badge" title=${restartTitle} aria-label=${restartTitle}
+                onClick=${handlePendingRestart}><${Icon} name="refresh" />${t('Restart needed', '待重启')}</button>` : null}
           ${local && overview.onboarding.localChatInstalled && state.ready && !['apps', 'overview'].includes(current.id)
             ? html`<a class="button ghost top-chat" href=${`#/apps/view:${local.instanceId}`}><${Icon} name="chat" />${t('Local chat', '本地对话')}</a>` : null}
-          <button class="icon ghost sync-button" type="button" title=${refreshLabel} aria-label=${refreshLabel}
-            disabled=${Boolean(refreshing)} onClick=${() => run('refresh', refresh)}><${Icon} name="refresh" /></button>
           <${Appearance} />
         </div>
       </header>
@@ -322,6 +343,13 @@ function App({ initial }) {
     ${menuOpen ? html`<${Modal} class="nav-dialog" title=${t('Qiuyue OS', '秋月 OS')} onClose=${() => setMenuOpen(false)}>
       <div class="mobile-navigation"><${Navigation} groups=${groups} current=${current} desktop=${desktop} onSelect=${() => setMenuOpen(false)} /></div>
     <//>` : null}
+    ${restartOpen && overview.service && overview.daemon.running ? html`<${ServiceActionModal}
+      action="restart"
+      overview=${overview}
+      locked=${restartLocked}
+      onClose=${() => setRestartOpen(false)}
+      onConfirm=${whenIdle => actService('restart', whenIdle)}
+    />` : null}
     <${Toasts} />
   </div>`;
 }
@@ -350,7 +378,7 @@ function OpenFailure({ error }) {
   </main>`;
 }
 
-const root = document.getElementById('app');
+const root = globalThis.document?.getElementById('app');
 async function start() {
   setLang(globalThis.navigator?.language?.toLowerCase().startsWith('zh') ? 'zh' : 'en');
   render(html`<main class="panel-boot" role="status">${t('Opening Qiuyue OS…', '正在打开秋月 OS…')}</main>`, root);
@@ -365,4 +393,4 @@ async function start() {
     render(html`<${OpenFailure} error=${error} />`, root);
   }
 }
-void start();
+if (root) void start();

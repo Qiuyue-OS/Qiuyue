@@ -2,15 +2,14 @@ import { wakeLabel } from '../feed-model.js';
 import { runtimeState } from '../runtime-state.js';
 import { MoonScene } from '../moon-scene.js';
 import { useSection } from '../navigation.js';
-import { ago, api, Badge, Card, ContextNote, duration, EmptyState, failed, html, Loading, Modal, number, Tabs, t, time, toast, Toggle, useAsync, useEffect, useOperation, useState } from '../lib.js';
+import { ago, api, Badge, Card, ContextNote, duration, EmptyState, failed, html, Loading, number, Tabs, t, time, toast, Toggle, useAsync, useEffect, useOperation, useState } from '../lib.js';
+import { fileLabel, reasonLabel, ServiceActionModal, useServiceAction } from '../service-actions.js';
 import { Icon } from '../icons.js';
 import { ActivityFeed } from '../activity-feed.js';
 import { ReplayCaptureModal } from '../replay-capture.js';
 import { computeOverallReplyStatus } from '../reply-status.js';
 import { AppViewModal, notifyAppReload } from './apps.js';
 
-const reasonLabel = reason => ({ thinking: t('a thought is under way', '正在思考'), reviewing: t('a memory review is under way', '正在整理记忆（review）'), calling: t('a model call is starting', '正在发起模型调用'), unknown: t('their state could not be read', '暂时读不到 TA 的状态') })[reason] ?? reason;
-const fileLabel = name => ({ config: 'config.json', persona: t('persona file', '人格文件'), prompt: t('system prompt file', '系统提示词文件'), credentials: t('credentials', '凭据文件') })[name] ?? name;
 function recentActions(actions, liveItems) {
   const live = new Map(liveItems.map(item => [item.id, item]));
   return (actions ?? []).slice(0, 12).map(action => live.get(action.id) ?? ({
@@ -21,18 +20,9 @@ function recentActions(actions, liveItems) {
 
 function ServiceControls({ overview, refresh, state, stale }) {
   const [confirm, setConfirm] = useState(null);
-  const [busy, run] = useOperation();
+  const { busy, locked, act } = useServiceAction({ overview, refresh, state, stale, onStarted: () => setConfirm(null) });
+  const [cancelling, runCancel] = useOperation();
   const { job, daemon, service, onboarding } = overview;
-  const waiting = ['waiting', 'running'].includes(job?.state);
-  const locked = Boolean(busy || waiting || stale || state.transitioning);
-  const act = (action, whenIdle = true) => run(action, async () => {
-    setConfirm(null);
-    try {
-      const result = await api('/api/service', { method: 'POST', body: { action, whenIdle }, timeout: 35_000 });
-      if (action === 'start' && !result?.started) throw new Error(t('Start not confirmed. Check service status.', '尚未确认启动，请查看服务状态。'));
-    } catch (error) { failed(error); }
-    finally { await refresh?.(); }
-  });
   if (!service) return html`<a class="button ghost" href="#/config/webui">${t('External service', '外部管理服务')} <${Icon} name="next" /></a>`;
   const startable = overview.config.valid && onboarding?.modelReady !== false && onboarding?.personaExists !== false;
   return html`
@@ -40,20 +30,19 @@ function ServiceControls({ overview, refresh, state, stale }) {
       ? html`<button disabled=${locked} class=${daemon.changed.length ? 'primary' : ''} onClick=${() => setConfirm('restart')}><${Icon} name="refresh" />${t('Restart…', '重启…')}</button>
         <button class="ghost danger" disabled=${locked} onClick=${() => setConfirm('stop')}><${Icon} name="stop" />${t('Stop…', '停止…')}</button>`
       : startable ? html`<button class="primary" disabled=${locked} onClick=${() => act('start')}><${Icon} name="play" />${busy === 'start' || state.transitioning ? t('Starting…', '启动中…') : t('Start service', '启动服务')}</button>` : null}
-    ${job?.state === 'waiting' ? html`<button disabled=${Boolean(busy || stale)}
-      onClick=${() => run('cancel', async () => {
+    ${job?.state === 'waiting' ? html`<button disabled=${Boolean(busy || cancelling || stale)}
+      onClick=${() => runCancel('cancel', async () => {
         try { await api('/api/service/job', { method: 'DELETE', timeout: 20_000 }); }
         catch (err) { failed(err); }
         finally { await refresh?.(); }
       })}>${t('Cancel waiting', '取消等待')}</button>` : null}
-    ${confirm ? html`<${Modal} title=${confirm === 'restart' ? t('Restart the service', '重启服务') : t('Stop the service', '停止服务')} onClose=${() => setConfirm(null)}
-      footer=${html`<button class="ghost" onClick=${() => setConfirm(null)}>${t('Cancel', '取消')}</button>
-        <button class="ghost danger" disabled=${locked} onClick=${() => act(confirm, false)}>${t('Interrupt now', '立即中断并执行')}</button>
-        <button class="primary" disabled=${locked} onClick=${() => act(confirm, true)}>${t('When idle', '等空闲后执行')}</button>`}>
-      <p>${t('Waiting lets current thinking and memory review finish first.', '等空闲后执行，可以让当前思考和记忆整理先完成。')}</p>
-      ${overview.busy?.length ? html`<p class="note warn">${t('Busy with ', '当前正在')}${overview.busy.map(reasonLabel).join(t(', ', '、'))}</p>` : null}
-      ${confirm === 'restart' ? html`<${ContextNote} context=${overview.context} />` : null}
-    <//>` : null}`;
+    <${ServiceActionModal}
+      action=${confirm}
+      overview=${overview}
+      locked=${locked}
+      onClose=${() => setConfirm(null)}
+      onConfirm=${whenIdle => act(confirm, whenIdle)}
+    />`;
 }
 
 function JobNote({ job }) {
