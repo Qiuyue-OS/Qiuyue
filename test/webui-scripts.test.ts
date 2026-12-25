@@ -67,3 +67,9 @@ test('WebUI chrome uses Qiuyue OS brand and decouples resident display name from
   assert.doesNotMatch(memoriesSrc, /Qiuyue|秋月/);
   assert.match(memoriesSrc, /identityName/);
 });
+
+test('Pricing rates input uses deepseek/deepseek-v4.1-flash as the model placeholder', () => {
+  const analyticsSrc = readFileSync(join(publicDir, 'pages/analytics.js'), 'utf8');
+  assert.match(analyticsSrc, /placeholder="deepseek\/deepseek-v4\.1-flash"/);
+  assert.doesNotMatch(analyticsSrc, /anthropic\/claude-sonnet-4-5/);
+});

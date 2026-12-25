@@ -357,7 +357,7 @@ function PricingEditor({ pricingState, observedModels, onSaved }) {
         description=${t('Enter a model name or provider/model below to fetch a quote or enter rates manually.', '在下方输入模型名或「供应商/模型」，即可自动获取或手动填写单价。')} />`}
 
       <form class="row wrap pricing-add" onSubmit=${event => { event.preventDefault(); addModel(newKey); }}>
-        <input class="mono" aria-label=${t('Model ID or provider/model', '模型 ID 或供应商/模型')} disabled=${!!busy} maxlength="200" value=${newKey} placeholder="anthropic/claude-sonnet-4-5" onInput=${event => setNewKey(event.currentTarget.value)} spellcheck="false" />
+        <input class="mono" aria-label=${t('Model ID or provider/model', '模型 ID 或供应商/模型')} disabled=${!!busy} maxlength="200" value=${newKey} placeholder="deepseek/deepseek-v4.1-flash" onInput=${event => setNewKey(event.currentTarget.value)} spellcheck="false" />
         <button type="button" disabled=${!!busy || !usd || !newKey.trim()} onClick=${() => lookup([newKey.trim()])}>${t('Fetch rate', '获取单价')}</button>
         <button type="submit" disabled=${!!busy || !newKey.trim()}>${t('Add manually', '手动添加')}</button>
       </form>

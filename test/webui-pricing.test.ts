@@ -124,3 +124,22 @@ test('pricing normalizes any Claude family and legacy 3.x minor versions without
     { key: 'anthropic/claude-sonnet-4-20250515', error: 'not_found' },
   ]);
 });
+
+test('pricing lookup resolves DeepSeek V4.1 Flash via provider/model or bare model ID', async () => {
+  const pricing = { prompt: '0.00000013', completion: '0.00000059', input_cache_read: '0.000000002' };
+  const { results } = await lookupPricing(
+    ['deepseek/deepseek-v4.1-flash', 'deepseek-v4.1-flash'],
+    {},
+    [],
+    () => undefined,
+    async () => Response.json({ data: [
+      { id: 'deepseek/deepseek-v4.1-flash', pricing },
+      { id: 'deepseek/deepseek-v4.1-flash:batch', pricing: { prompt: '0.00000005', completion: '0.00000015' } },
+      { id: 'deepseek/deepseek-v4.1-flash-1214', pricing: { prompt: '0.000000013', completion: '0.00000021' } },
+    ] }),
+  );
+  assert.deepEqual(results, [
+    { key: 'deepseek/deepseek-v4.1-flash', source: 'openrouter', modelId: 'deepseek/deepseek-v4.1-flash', rate: { input: 0.13, output: 0.59, cacheRead: 0.002 } },
+    { key: 'deepseek-v4.1-flash', source: 'openrouter', modelId: 'deepseek/deepseek-v4.1-flash', rate: { input: 0.13, output: 0.59, cacheRead: 0.002 } },
+  ]);
+});
