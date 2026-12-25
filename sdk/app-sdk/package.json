@@ -1,19 +1,28 @@
 {
   "name": "@qiuyue-os/app-sdk",
   "version": "0.1.0",
-  "description": "App SDK v3 types and stateless runtime helpers for building Qiuyue OS Apps.",
+  "description": "TypeScript SDK for building pluggable chat, media, and MCP Apps for Qiuyue OS — an open-source Digital Life OS.",
   "keywords": [
     "qiuyue",
     "qiuyue-os",
     "digital-life",
+    "ai-agent",
+    "ai-companion",
+    "autonomous-agent",
+    "mcp",
+    "discord-bot",
+    "telegram-bot",
+    "qq-bot",
+    "chatbot",
     "app-sdk",
-    "plugin-sdk"
+    "plugin-sdk",
+    "typescript"
   ],
   "license": "MIT",
   "publishConfig": {
     "access": "public"
   },
-  "homepage": "https://github.com/Qiuyue-OS/Qiuyue/tree/main/sdk/app-sdk#readme",
+  "homepage": "https://qiuyue-os.github.io",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/Qiuyue-OS/Qiuyue.git",

@@ -6,8 +6,7 @@
   <img src="docs/assets/hero-light.svg" alt="Qiuyue OS — One mind across your apps, with a life of their own" width="100%" />
 </picture>
 
-<br />
-<br />
+<h1>Qiuyue OS — An Open-Source Digital Life Across Your Apps</h1>
 
 [![Checks](https://github.com/Qiuyue-OS/Qiuyue/actions/workflows/ci.yml/badge.svg)](https://github.com/Qiuyue-OS/Qiuyue/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/Qiuyue-OS/Qiuyue?color=b44d19)](https://github.com/Qiuyue-OS/Qiuyue/releases/latest)
@@ -18,8 +17,8 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-f7b23f)](LICENSE)
 
 <p>
-  <strong>One mind across all your apps — with a life of their own.</strong><br />
-  You write the persona; they live the days. Not a separate cloned bot in every chat window — one continuous attention moving across Discord, Telegram, QQ, media, and their diary.<br />
+  <strong>You write the persona; they live the days.</strong><br />
+  Not a separate cloned bot in every chat window — one continuous attention moving across Discord, Telegram, QQ, media, and their diary.<br />
   When chats go quiet they explore their interests, stick with ongoing projects, and rest; in group chats they riff like a real friend and know when to stay out of it.
 </p>
 
@@ -42,7 +41,7 @@
 
 ## What it is
 
-Most AI bots spin up an isolated copy in every chat room and freeze the moment you stop typing. **Qiuyue OS** hosts one continuous digital life per instance: you write who they are in `persona.md`, and their memories, habits, and unfinished days persist across restarts.
+Most chat bots and single-app AI companions spin up an isolated copy in every window and freeze the moment you stop typing. **Qiuyue OS** hosts one continuous digital life per instance: you write who they are in `persona.md`, and their memories, habits, and unfinished days persist across restarts.
 
 - **One mind across all your apps.** Discord, Telegram, QQ, local chat, YouTube, RSS, drawing, and their diary all share the same person and one thread of attention. What they watch in the afternoon carries naturally into your group chat at night — no recapping required.
 - **A life of their own between your messages.** When the chats go quiet they don’t freeze. They browse feeds and videos, stick with multi-day projects (following a series, reading a book, working on a small hobby), keep a diary, and decide when to rest.

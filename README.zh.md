@@ -6,8 +6,7 @@
   <img src="docs/assets/hero-zh-light.svg" alt="秋月 OS（Qiuyue OS）— 所有 App 里的同一个 TA，过着自己的日子" width="100%" />
 </picture>
 
-<br />
-<br />
+<h1>秋月 OS（Qiuyue OS）— 跨 App 同一个 TA 的开源数字生命</h1>
 
 [![Checks](https://github.com/Qiuyue-OS/Qiuyue/actions/workflows/ci.yml/badge.svg)](https://github.com/Qiuyue-OS/Qiuyue/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/Qiuyue-OS/Qiuyue?color=b44d19)](https://github.com/Qiuyue-OS/Qiuyue/releases/latest)
@@ -18,8 +17,8 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-f7b23f)](LICENSE)
 
 <p>
-  <strong>所有 App 里的同一个 TA——过着自己的日子。</strong><br />
-  人设由你写，日子由 TA 过。不是每个聊天窗口里各自复制的孤立机器人，而是同一个带着连续注意力的数字生命，在 Discord、Telegram、QQ、媒体订阅与日记之间穿梭。<br />
+  <strong>人设由你写，日子由 TA 过。</strong><br />
+  不是每个聊天窗口里各自复制的孤立机器人，而是同一个带着连续注意力的数字生命，在 Discord、Telegram、QQ、媒体订阅与日记之间穿梭。<br />
   聊天安静下来，TA 会看自己感兴趣的内容、推进跨天的小计划、记日记、到点休息；进群后像真朋友一样会接梗，也知道什么时候安静不插嘴。
 </p>
 
@@ -42,7 +41,7 @@
 
 ## 它是什么
 
-大多数 AI 机器人会在每个聊天框里各自克隆出一个孤立分身，一旦没人发消息就彻底静止。**秋月 OS**（Qiuyue OS）在一个实例里只住着一位连续存在的数字生命：TA 是谁由你写在 `persona.md` 里；记得的人和事、养成的习惯和没做完的日常都会留下来，重启之后接着过。
+大多数聊天机器人或单应用 AI 伴侣只会在各自的窗口里孤立响应，一旦没人发消息就彻底静止。**秋月 OS**（Qiuyue OS）在一个实例里只住着一位连续存在的数字生命：TA 是谁由你写在 `persona.md` 里；记得的人和事、养成的习惯和没做完的日常都会留下来，重启之后接着过。
 
 - **所有 App，同一个 TA**　Discord、Telegram、QQ、本地对话、B 站、YouTube、RSS、绘图和日记背后，都是同一个 TA 和同一条注意力流。下午看过的视频，晚上在群里能自然聊起，不用反复铺垫背景。
 - **你不找 TA，TA 也在过日子**　聊天安静下来，TA 不会定住不动。TA 会刷订阅和视频、推进跨好几天的小计划（追一部剧、啃一本书、攒个爱好）、记日记，自己决定什么时候休息。
