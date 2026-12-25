@@ -1,7 +1,7 @@
 import { render } from 'preact';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { html } from 'htm/preact';
-export { html, useCallback, useEffect, useMemo, useRef, useState };
+export { html, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState };
 
 let lang = 'en';
 export const getLang = () => lang;
@@ -251,17 +251,91 @@ export function EmptyState({ icon, title, description, action, compact = false }
   </div>`;
 }
 const openDialogs = [];
-let previousOverflow;
+let savedPageScroll = null;
+
+// Compensate for classic (layout-taking) viewport scrollbars when locking page
+// scroll so opening/closing any modal causes zero horizontal reflow or shift.
+function measureScrollbarGap(applyOverflow) {
+  const root = document.documentElement;
+  const view = document.defaultView ?? globalThis;
+  const rectWidth = () => {
+    const width = root?.getBoundingClientRect?.().width;
+    return Number.isFinite(width) && width > 0 ? width : 0;
+  };
+  const beforeWidth = rectWidth();
+  const innerWidth = view?.innerWidth ?? globalThis.innerWidth;
+  const fallback = Number.isFinite(innerWidth) && Number.isFinite(root?.clientWidth) && root.clientWidth > 0
+    ? Math.max(0, innerWidth - root.clientWidth)
+    : 0;
+  applyOverflow();
+  const afterWidth = rectWidth();
+  const raw = beforeWidth > 0 && afterWidth > 0 ? Math.max(0, afterWidth - beforeWidth) : fallback;
+  return raw >= 0.01 ? Math.round(raw * 1000) / 1000 : 0;
+}
+
+function lockPageScroll() {
+  const root = document.documentElement;
+  const body = document.body;
+  savedPageScroll = {
+    overflow: body.style.overflow,
+    paddingRight: body.style.paddingRight,
+    scrollbarVar: root.style.getPropertyValue('--modal-scrollbar-width'),
+  };
+  const gap = measureScrollbarGap(() => {
+    body.style.overflow = 'hidden';
+  });
+  if (gap > 0) {
+    const value = `${gap}px`;
+    root.style.setProperty('--modal-scrollbar-width', value);
+    body.style.paddingRight = savedPageScroll.paddingRight
+      ? `calc(${savedPageScroll.paddingRight} + ${value})`
+      : value;
+  } else {
+    root.style.removeProperty('--modal-scrollbar-width');
+  }
+}
+
+function unlockPageScroll() {
+  if (!savedPageScroll) return;
+  const root = document.documentElement;
+  const body = document.body;
+  body.style.overflow = savedPageScroll.overflow;
+  body.style.paddingRight = savedPageScroll.paddingRight;
+  if (savedPageScroll.scrollbarVar) root.style.setProperty('--modal-scrollbar-width', savedPageScroll.scrollbarVar);
+  else root.style.removeProperty('--modal-scrollbar-width');
+  savedPageScroll = null;
+}
+
 export function Modal({ title, ariaLabel, headerBadge, headerActions, onClose, children, footer, wide, busy = false, class: extra = '' }) {
   const dialog = useRef(null);
+  const hostRef = useRef(null);
+  const focusedRef = useRef(false);
   const close = useRef();
   close.current = () => { if (!busy) onClose?.(); };
-  useEffect(() => {
+
+  const overlay = html`<div class=${`modal-back ${extra}`.trim()} onClick=${event => { if (event.target === event.currentTarget) close.current(); }}>
+    <div ref=${dialog} tabIndex="-1" class=${`modal ${wide ? 'wide' : ''}`} role="dialog" aria-modal="true" aria-label=${ariaLabel ?? title}>
+      <header class="card-head">
+        ${headerBadge ? html`<div class="modal-head-title"><h2>${title}</h2>${headerBadge}</div>` : html`<h2>${title}</h2>`}
+        ${headerActions ? html`<div class="modal-head-actions">${headerActions}<button type="button" class="ghost icon modal-close-btn" disabled=${busy} onClick=${() => close.current()} aria-label=${t('Close', '关闭')}>✕</button></div>`
+          : html`<button type="button" class="ghost icon" disabled=${busy} onClick=${() => close.current()} aria-label=${t('Close', '关闭')}>✕</button>`}
+      </header>
+      <div class="modal-body" inert=${busy ? '' : undefined} aria-busy=${busy}>${children}</div>
+      ${footer ? html`<footer class="modal-foot">${footer}</footer>` : null}
+    </div></div>`;
+
+  // Mount every modal in a top-level portal on document.body so ancestor
+  // stacking contexts (e.g. .activity-hero isolation, .topbar sticky z-index)
+  // can never trap the backdrop below unrelated page controls.
+  useLayoutEffect(() => {
     const previous = document.activeElement;
-    if (!openDialogs.length) previousOverflow = document.body.style.overflow;
+    if (!openDialogs.length) lockPageScroll();
     openDialogs.push(dialog);
-    document.body.style.overflow = 'hidden';
-    dialog.current?.focus({ preventScroll: true });
+    const host = document.createElement('div');
+    host.className = 'modal-portal';
+    document.body.appendChild(host);
+    hostRef.current = host;
+    focusedRef.current = false;
     const key = event => {
       if (openDialogs.at(-1) !== dialog || !dialog.current || event.defaultPrevented) return;
       if (event.key === 'Escape') { event.preventDefault(); close.current(); }
@@ -279,22 +353,33 @@ export function Modal({ title, ariaLabel, headerBadge, headerActions, onClose, c
     addEventListener('keydown', key);
     return () => {
       removeEventListener('keydown', key);
+      if (hostRef.current) {
+        render(null, hostRef.current);
+        hostRef.current.remove();
+        hostRef.current = null;
+      }
       const top = openDialogs.at(-1) === dialog;
-      openDialogs.splice(openDialogs.indexOf(dialog), 1);
-      if (!openDialogs.length) document.body.style.overflow = previousOverflow;
+      const index = openDialogs.indexOf(dialog);
+      if (index >= 0) openDialogs.splice(index, 1);
+      if (!openDialogs.length) unlockPageScroll();
       if (top && previous?.isConnected) previous.focus({ preventScroll: true });
     };
   }, []);
-  return html`<div class=${`modal-back ${extra}`.trim()} onClick=${event => { if (event.target === event.currentTarget) close.current(); }}>
-    <div ref=${dialog} tabIndex="-1" class=${`modal ${wide ? 'wide' : ''}`} role="dialog" aria-modal="true" aria-label=${ariaLabel ?? title}>
-      <header class="card-head">
-        ${headerBadge ? html`<div class="modal-head-title"><h2>${title}</h2>${headerBadge}</div>` : html`<h2>${title}</h2>`}
-        ${headerActions ? html`<div class="modal-head-actions">${headerActions}<button type="button" class="ghost icon modal-close-btn" disabled=${busy} onClick=${() => close.current()} aria-label=${t('Close', '关闭')}>✕</button></div>`
-          : html`<button type="button" class="ghost icon" disabled=${busy} onClick=${() => close.current()} aria-label=${t('Close', '关闭')}>✕</button>`}
-      </header>
-      <div class="modal-body" inert=${busy ? '' : undefined} aria-busy=${busy}>${children}</div>
-      ${footer ? html`<footer class="modal-foot">${footer}</footer>` : null}
-    </div></div>`;
+
+  useLayoutEffect(() => {
+    const host = hostRef.current;
+    if (!host) return;
+    if (!host.isConnected) document.body.appendChild(host);
+    render(overlay, host);
+    if (!focusedRef.current) {
+      focusedRef.current = true;
+      if (openDialogs.at(-1) === dialog && dialog.current && !dialog.current.contains(document.activeElement)) {
+        dialog.current.focus({ preventScroll: true });
+      }
+    }
+  });
+
+  return null;
 }
 // The desktop dialog plugin replaces window.confirm with an asynchronous
 // function. A Promise is truthy even when the operator later cancels, and

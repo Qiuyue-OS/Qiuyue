@@ -577,18 +577,19 @@ test('GET /api/secrets auto-discovers credentials across built-in and external m
 
 function mountView(t: TestContext) {
   const { window, document } = parseHTML('<html><body><main></main></body></html>');
-  const root = document.querySelector('main')!;
+  const mount = document.querySelector('main')!;
+  const root = document.body;
   const globals = { window, document, addEventListener() {}, removeEventListener() {} };
   const previous = Object.getOwnPropertyDescriptors(globalThis);
   Object.assign(globalThis, globals);
   t.after(() => {
-    render(null, root);
+    render(null, mount);
     for (const key of Object.keys(globals)) {
       if (previous[key]) Object.defineProperty(globalThis, key, previous[key]!);
       else Reflect.deleteProperty(globalThis, key);
     }
   });
-  return { window, root };
+  return { window, mount, root };
 }
 
 test('switching from wildcard to allowlist keeps default-denied operations off until explicitly selected', t => withAppsPage(async ({ call, dir, port, configPath }) => {
@@ -603,7 +604,7 @@ test('switching from wildcard to allowlist keeps default-denied operations off u
   assert.ok(preview.tools.includes('qq_main__send_group_msg'));
   assert.ok(!preview.tools.includes('qq_main__delete_msg'));
 
-  const { root, window } = mountView(t);
+  const { mount, root, window } = mountView(t);
   const request = globalThis.fetch;
   t.mock.method(globalThis, 'fetch', (url: string, init?: RequestInit) => url.startsWith('/')
     ? request(`http://127.0.0.1:${port}${url}`, { ...init, headers: { Authorization: `Bearer ${token}`, ...init?.headers } })
@@ -619,7 +620,7 @@ test('switching from wildcard to allowlist keeps default-denied operations off u
     button('Save permissions').click();
     await t.waitFor(() => assert.ok(!root.querySelector('.modal')));
   };
-  render(html`<${AppsPage} />`, root);
+  render(html`<${AppsPage} />`, mount);
   await t.waitFor(() => assert.ok(root.textContent?.includes('qq_main')));
   await open();
   assert.ok(!checkbox().checked && checkbox().disabled);
@@ -641,7 +642,7 @@ test('switching from wildcard to allowlist keeps default-denied operations off u
 }));
 
 test('resuming thinking and forgetting preserve the selected Local Chat room and unsent draft while clearing private views', async t => {
-  const { window, root } = mountView(t);
+  const { window, mount, root } = mountView(t);
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const dir = mkdtempSync(join(tmpdir(), 'local-chat-forget-'));
   const database = join(dir, 'life.sqlite');
@@ -675,7 +676,7 @@ test('resuming thinking and forgetting preserve the selected Local Chat room and
       ? [{ type: 'system', id: 'trace:' + forgetRevision.lastForgetTraceId, title: 'memory_forgotten' }]
       : [{ type: 'system', title: 'thought_xray', text: JSON.stringify({ stage: 'prepared', runId: 'r1', recalled: [memory] }) }];
     const live = { connected: true, status, items };
-    await act(() => { render(html`<${AppViewModal} instance=${instance} live=${live} overview=${overview} />`, root); });
+    await act(() => { render(html`<${AppViewModal} instance=${instance} live=${live} overview=${overview} />`, mount); });
     await act(() => setImmediate());
   };
   const click = async (selector: string) => act(async () => { root.querySelector<HTMLElement>(selector)!.click(); await setImmediate(); });
@@ -725,7 +726,7 @@ test('resuming thinking and forgetting preserve the selected Local Chat room and
 });
 
 test('a mounted RSS view drops cards and ignores stale reads across live and offline forgets', async t => {
-  const { root } = mountView(t);
+  const { mount, root } = mountView(t);
   const instance = { instanceId: 'rss_main', appId: 'rss', name: 'RSS', views: [
     { id: 'feeds', title: 'Feeds', layout: 'list' }, { id: 'history', title: 'History', layout: 'cards' },
   ] };
@@ -745,7 +746,7 @@ test('a mounted RSS view drops cards and ignores stale reads across live and off
   const show = async (forgetSeq: number, lastForgetTraceId: number, liveId?: number) => {
     const live = { connected: Boolean(liveId), items: liveId ? [{ id: 'trace:' + liveId, type: 'system', title: 'memory_forgotten' }] : [] };
     const overview = { forgetRevision: { dbId: 'rss', forgetSeq, lastForgetTraceId } };
-    await act(() => { render(html`<${AppViewModal} instance=${instance} live=${live} overview=${overview} />`, root); });
+    await act(() => { render(html`<${AppViewModal} instance=${instance} live=${live} overview=${overview} />`, mount); });
     await act(() => setImmediate());
   };
   await show(0, 0);
@@ -834,13 +835,14 @@ test('AppsPage, ConfigPage, and ModelsPage render cleanly in both English and Ch
     const { AppsPage } = await import('../src/webui/public/pages/apps.js' as any);
     const { ConfigPage } = await import('../src/webui/public/pages/config.js' as any);
     const { ModelsPage } = await import('../src/webui/public/pages/models.js' as any);
-    const root = document.getElementById('root')!;
+    const mountRoot = document.getElementById('root')!;
+    const root = document.body;
 
     for (const lang of ['en', 'zh'] as const) {
       lib.setLang(lang);
 
       // 1. Render AppsPage & verify cards, category bar, templates, and modals
-      render(lib.html`<${AppsPage} />`, root);
+      render(lib.html`<${AppsPage} />`, mountRoot);
       await waitUntil(() => root.innerHTML.includes('qq_main'), `${lang}: qq_main card rendered`);
       const htmlText = root.innerHTML;
       assert.ok(htmlText.includes('telegram_main'), `${lang}: telegram_main card rendered`);
@@ -890,26 +892,26 @@ test('AppsPage, ConfigPage, and ModelsPage render cleanly in both English and Ch
       assert.ok(root.innerHTML.includes('bilibili'), `${lang}: external bilibili template selectable in Add Instance wizard`);
 
       // Unmount AppsPage cleanly (clears polling interval)
-      render(null, root);
-      await waitUntil(() => root.innerHTML === '', `${lang}: AppsPage unmounted`);
+      render(null, mountRoot);
+      await waitUntil(() => mountRoot.innerHTML === '', `${lang}: AppsPage unmounted`);
 
       // 2. Render ConfigPage & verify callout + appsDirectory + no legacy adapters JSON field
-      render(lib.html`<${ConfigPage} />`, root);
+      render(lib.html`<${ConfigPage} />`, mountRoot);
       await waitUntil(() => root.innerHTML.includes('field-appsDirectory'), `${lang}: ConfigPage loaded`);
       assert.ok(root.innerHTML.includes('#/apps'), `${lang}: ConfigPage links to #/apps`);
       assert.ok(root.innerHTML.includes('field-appsDataDirectory'), `${lang}: appsDataDirectory field rendered`);
       assert.ok(root.innerHTML.includes('field-appReloadTimeoutMs'), `${lang}: appReloadTimeoutMs field rendered`);
       assert.ok(!root.innerHTML.includes('field-adapters'), `${lang}: legacy adapters field removed`);
-      render(null, root);
-      await waitUntil(() => root.innerHTML === '', `${lang}: ConfigPage unmounted`);
+      render(null, mountRoot);
+      await waitUntil(() => mountRoot.innerHTML === '', `${lang}: ConfigPage unmounted`);
 
       // 3. Render ModelsPage with subtab="credentials" & verify app credentials appear
-      render(lib.html`<${ModelsPage} subtab="credentials" />`, root);
+      render(lib.html`<${ModelsPage} subtab="credentials" />`, mountRoot);
       await waitUntil(() => root.innerHTML.includes('BILIBILI_COOKIE'), `${lang}: ModelsPage credentials loaded`);
       assert.ok(root.innerHTML.includes('app:bili_main'), `${lang}: app instance usage badge shown`);
       assert.ok(!root.innerHTML.includes('raw-secret-bili-cookie'), `${lang}: raw secret never rendered`);
-      render(null, root);
-      await waitUntil(() => root.innerHTML === '', `${lang}: ModelsPage unmounted`);
+      render(null, mountRoot);
+      await waitUntil(() => mountRoot.innerHTML === '', `${lang}: ModelsPage unmounted`);
     }
   } finally {
     try { render(null, document.getElementById('root')!); } catch { /* ignore */ }
@@ -1014,8 +1016,9 @@ test('GET /api/apps detects env-only fallback credentials on disabled singletons
         const lib = await import('../src/webui/public/lib.js' as any);
         const { AppsPage } = await import('../src/webui/public/pages/apps.js' as any);
         lib.setLang('en');
-        const root = document.getElementById('root')!;
-        render(lib.html`<${AppsPage} />`, root);
+        const mountRoot = document.getElementById('root')!;
+        const root = document.body;
+        render(lib.html`<${AppsPage} />`, mountRoot);
         await waitUntil(() => root.innerHTML.includes('voice_main'), 'voice_main card rendered');
 
         const voiceCard = [...root.querySelectorAll('.app-card')].find((el: any) => el.textContent.includes('voice_main')) as any;

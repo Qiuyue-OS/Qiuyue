@@ -381,11 +381,13 @@ button.nav-trigger { display: none; }
 .workspace { min-width: 0; display: flex; flex-direction: column; }
 
 .topbar {
+  --topbar-pad-x: 32px;
   position: sticky;
   top: 0;
   z-index: 12;
   min-height: 56px;
-  padding: 9px 32px;
+  padding: 9px calc(var(--topbar-pad-x) + var(--modal-scrollbar-width, 0px)) 9px var(--topbar-pad-x);
+  margin-right: calc(-1 * var(--modal-scrollbar-width, 0px));
   display: flex;
   justify-content: space-between;
   align-items: center;
@@ -1366,7 +1368,6 @@ ul.plain { display: flex; flex-direction: column; gap: 12px; }
 .editor-layout { display: grid; grid-template-columns: minmax(0, 1fr) 280px; gap: 20px; align-items: start; }
 .editor-surface { padding: 0; overflow: hidden; }
 .editor-surface > .card-head { background: var(--panel-2); border-bottom: 1px solid var(--line); padding: 14px 20px; margin: 0; }
-.editor-surface .modal .card-head { flex-flow: row nowrap; align-items: center; }
 .editor-surface textarea.editor { border: 0; border-radius: 0; padding: 20px 22px; box-shadow: none; }
 .editor-status { display: flex; justify-content: space-between; gap: 12px; padding: 9px 20px; border-top: 1px solid var(--line); font-size: 11px; color: var(--muted); background: var(--panel-2); }
 .editor-actions { padding: 14px 20px; border-top: 1px solid var(--line); display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
@@ -1482,6 +1483,7 @@ details summary { cursor: pointer; color: var(--muted); margin: 6px 0; font-size
   align-items: center;
   justify-content: center;
   overflow: auto;
+  overscroll-behavior: contain;
 }
 .modal {
   width: min(620px, 100%);
@@ -1544,7 +1546,7 @@ details summary { cursor: pointer; color: var(--muted); margin: 6px 0; font-size
 .toasts {
   position: fixed;
   top: 6px;
-  left: 50%;
+  left: calc((100% - var(--modal-scrollbar-width, 0px)) / 2);
   transform: translateX(-50%);
   pointer-events: none;
   z-index: 40;
@@ -1552,7 +1554,7 @@ details summary { cursor: pointer; color: var(--muted); margin: 6px 0; font-size
   flex-direction: column;
   align-items: center;
   gap: 8px;
-  width: min(480px, calc(100% - 40px));
+  width: min(480px, calc(100% - 40px - var(--modal-scrollbar-width, 0px)));
 }
 .toast { padding: 12px 16px; background: var(--panel); border: 1px solid var(--line); border-left: 4px solid var(--info); border-radius: 10px; box-shadow: var(--shadow-modal); overflow-wrap: anywhere; font-size: 13px; }
 .toast.ok { border-left-color: var(--ok); }
@@ -2316,7 +2318,7 @@ button.feed-more { background: none; border: 0; box-shadow: none; padding: 6px 0
   .side { padding-inline: 10px; }
   .brand { font-size: 18px; gap: 9px; }
   .content { padding: 24px 24px 48px; }
-  .topbar { padding-inline: 24px; }
+  .topbar { --topbar-pad-x: 24px; }
   .editor-layout { grid-template-columns: minmax(0, 1fr) 236px; }
   .people-split { grid-template-columns: 268px minmax(0, 1fr); }
   .diary-day-group { grid-template-columns: 152px minmax(0, 1fr); gap: 16px; }
@@ -2366,7 +2368,7 @@ button.feed-more { background: none; border: 0; box-shadow: none; padding: 6px 0
   .app-card-foot button.danger { margin-left: auto; }
   .pricing-add input { flex-basis: 100%; }
   .pricing-add button { flex: 1; }
-  .topbar { padding: 7px 12px; min-height: 50px; gap: 6px; }
+  .topbar { --topbar-pad-x: 12px; padding-block: 7px; min-height: 50px; gap: 6px; }
   .topbar-right { gap: 4px; }
   .panel-identity { gap: 9px; }
   .topbar .appearance-label, .topbar .top-chat { display: none; }

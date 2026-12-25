@@ -48,20 +48,21 @@ test('opening instructions have display labels, while resident plans keep their 
 
 function mount(t: TestContext) {
   const { window, document } = parseHTML('<html><body><main></main></body></html>');
-  const root = document.querySelector('main')!;
+  const mountNode = document.querySelector('main')!;
+  const root = document.body;
   const globals = { document, window, addEventListener() {}, removeEventListener() {} };
   const previous = Object.keys(globals).map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const);
   Object.assign(globalThis, globals);
   t.mock.timers.enable({ apis: ['setTimeout'] });
   t.after(() => {
-    render(null, root);
+    render(null, mountNode);
     for (const [key, descriptor] of previous) {
       if (descriptor) Object.defineProperty(globalThis, key, descriptor);
       else Reflect.deleteProperty(globalThis, key);
     }
   });
   const show = async (page: ReturnType<typeof html>) => {
-    await act(() => { render(html`<div>${page}<${Toasts} /></div>`, root); });
+    await act(() => { render(html`<div>${page}<${Toasts} /></div>`, mountNode); });
     await act(() => setImmediate());
   };
   const click = async (text: string) => {

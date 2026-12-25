@@ -20,12 +20,13 @@ const raw = {
 async function editor(t: TestContext, page: typeof ConfigPage | typeof ModelsPage | typeof GalleryPage | typeof AppsPage | typeof PromptWorkspace,
   request: (url: string, init: RequestInit) => Promise<Response>, overview = {}) {
   const { document, window } = parseHTML('<html><body><main></main></body></html>');
-  const root = document.querySelector('main')!;
+  const mount = document.querySelector('main')!;
+  const root = document.body;
   const globals = { document, window, addEventListener() {}, removeEventListener() {} };
   const original = Object.getOwnPropertyDescriptors(globalThis);
   Object.assign(globalThis, globals);
   t.after(() => {
-    render(null, root);
+    render(null, mount);
     for (const key of Object.keys(globals)) {
       if (original[key]) Object.defineProperty(globalThis, key, original[key]!);
       else Reflect.deleteProperty(globalThis, key);
@@ -50,7 +51,7 @@ async function editor(t: TestContext, page: typeof ConfigPage | typeof ModelsPag
     el.dispatchEvent(new window.Event('input'));
   });
   const click = async (selector: string) => update(() => field(selector).click());
-  await update(() => render(html`<${page} overview=${overview} />`, root));
+  await update(() => render(html`<${page} overview=${overview} />`, mount));
   return { root, update, enter, field, click };
 }
 const name = '[id="field-identity.name"]';

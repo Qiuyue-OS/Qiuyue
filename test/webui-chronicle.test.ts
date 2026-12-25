@@ -50,20 +50,21 @@ function fixture(t: TestContext) {
 
 function mountChronicle(t: TestContext, request: (url: string, options: RequestInit) => Response | Promise<Response>) {
   const { window, document } = parseHTML('<html><body><main></main></body></html>');
-  const root = document.querySelector('main')!;
+  const mount = document.querySelector('main')!;
+  const root = document.body;
   const globals = { document, window, addEventListener() {}, removeEventListener() {} };
   const previous = Object.keys(globals).map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const);
   Object.assign(globalThis, globals);
   t.mock.method(globalThis, 'fetch', request);
   t.after(() => {
-    render(null, root);
+    render(null, mount);
     for (const [key, descriptor] of previous) {
       if (descriptor) Object.defineProperty(globalThis, key, descriptor);
       else Reflect.deleteProperty(globalThis, key);
     }
   });
   const show = async (live: unknown = {}, overview: unknown = {}) => {
-    await act(() => { render(html`<${ChroniclePage} subtab=${day} live=${live} overview=${overview} />`, root); });
+    await act(() => { render(html`<${ChroniclePage} subtab=${day} live=${live} overview=${overview} />`, mount); });
     await act(() => setImmediate());
   };
   const click = async (selector: string) => {

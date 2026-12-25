@@ -494,7 +494,8 @@ test('group status separates debounce, rest, addressing and silence from other r
 
 function mountChat(t: TestContext, fetch: (url: string, options: RequestInit) => Promise<Response>) {
   const { window, document } = parseHTML('<html><body><main></main></body></html>');
-  const root = document.querySelector('main')!;
+  const mount = document.querySelector('main')!;
+  const root = document.body;
   class Reader {
     result = '';
     onload?: () => void;
@@ -506,7 +507,7 @@ function mountChat(t: TestContext, fetch: (url: string, options: RequestInit) =>
   t.mock.method(globalThis, 'fetch', fetch);
   t.mock.timers.enable({ apis: ['setTimeout'] });
   t.after(() => {
-    render(null, root);
+    render(null, mount);
     for (const [key, descriptor] of previous) {
       if (descriptor) Object.defineProperty(globalThis, key, descriptor);
       else Reflect.deleteProperty(globalThis, key);
@@ -517,7 +518,7 @@ function mountChat(t: TestContext, fetch: (url: string, options: RequestInit) =>
     views: [{ id: 'messages', title: 'Messages', layout: 'list' }],
   };
   const show = async (items: unknown[] = []) => {
-    await act(() => { render(html`<${AppViewModal} instance=${instance} live=${{ connected: true, items }} />`, root); });
+    await act(() => { render(html`<${AppViewModal} instance=${instance} live=${{ connected: true, items }} />`, mount); });
     await act(() => setImmediate());
   };
   const click = async (selector: string) => {

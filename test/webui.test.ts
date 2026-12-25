@@ -123,7 +123,8 @@ test('LiveMirror drops X-Ray before notifying listeners of a disconnect and resu
 
 test('the open Local Chat X-Ray clears cards and memory details on daemon and SSE disconnects until a fresh snapshot', async t => {
   const { document, window } = parseHTML('<html><body><div id="app"></div></body></html>');
-  const root = document.getElementById('app')!;
+  const app = document.getElementById('app')!;
+  const root = document.body;
   let source: TestStream;
   class TestStream {
     constructor() { source = this; }
@@ -139,7 +140,7 @@ test('the open Local Chat X-Ray clears cards and memory details on daemon and SS
   const previous = Object.getOwnPropertyDescriptors(globalThis);
   Object.assign(globalThis, globals);
   t.after(() => {
-    render(null, root);
+    render(null, app);
     for (const key of Object.keys(globals)) {
       if (previous[key]) Object.defineProperty(globalThis, key, previous[key]!);
       else Reflect.deleteProperty(globalThis, key);
@@ -296,12 +297,13 @@ test('a mounted workbench drops action lists, open receipts and pending reads on
   const pending = store.beginAction('later', 'send', { text: 'Later argument' }, [later.id]).action;
   store.finishAction(pending.id, 'unknown', { message: 'Later receipt' });
   const { window, document } = parseHTML('<html><body><main></main></body></html>');
-  const root = document.querySelector('main')!;
+  const mountNode = document.querySelector('main')!;
+  const root = document.body;
   const globals = { window, document, addEventListener() {}, removeEventListener() {} };
   const previous = Object.getOwnPropertyDescriptors(globalThis);
   Object.assign(globalThis, globals);
   t.after(() => {
-    render(null, root);
+    render(null, mountNode);
     for (const key of Object.keys(globals)) {
       if (previous[key]) Object.defineProperty(globalThis, key, previous[key]!);
       else Reflect.deleteProperty(globalThis, key);
@@ -334,7 +336,7 @@ test('a mounted workbench drops action lists, open receipts and pending reads on
   const show = async (forgetRevision = reader.forgetRevision(), liveId?: number) => {
     const overview = { daemon: { running: Boolean(liveId) }, status: null, forgetRevision };
     const live = { connected: Boolean(liveId), items: liveId ? [{ id: 'trace:' + liveId, type: 'system', title: 'memory_forgotten' }] : [] };
-    await act(() => { render(html`<${WorkbenchPage} overview=${overview} live=${live} subtab="health" />`, root); });
+    await act(() => { render(html`<${WorkbenchPage} overview=${overview} live=${live} subtab="health" />`, mountNode); });
     await act(() => setImmediate());
   };
   const open = async (id: string) => {

@@ -691,13 +691,14 @@ test('AppsPage, WorkbenchPage, and Overview render OS categories, capability/per
     const { AppsPage } = await import('../src/webui/public/pages/apps.js' as any);
     const { WorkbenchPage } = await import('../src/webui/public/pages/workbench.js' as any);
     const { Overview } = await import('../src/webui/public/pages/overview.js' as any);
-    const root = document.getElementById('root')!;
+    const mountRoot = document.getElementById('root')!;
+    const root = document.body;
 
     for (const lang of ['en', 'zh'] as const) {
       lib.setLang(lang);
 
       // 1. AppsPage: 8 OS categories, capability/permission badges, declarative View modal, local-chat ADR-0003 composer
-      render(lib.html`<${AppsPage} />`, root);
+      render(lib.html`<${AppsPage} />`, mountRoot);
       await waitUntil(() => root.innerHTML.includes('local_main'), `${lang}: AppsPage loaded`);
 
       for (const expectedCat of lang === 'zh'
@@ -766,8 +767,8 @@ test('AppsPage, WorkbenchPage, and Overview render OS categories, capability/per
       sendBtn.click();
       await waitUntil(() => root.innerHTML.includes(testMsg), `${lang}: sent local-chat message rendered in view`);
 
-      render(null, root);
-      await waitUntil(() => root.innerHTML === '', `${lang}: AppsPage unmounted`);
+      render(null, mountRoot);
+      await waitUntil(() => mountRoot.innerHTML === '', `${lang}: AppsPage unmounted`);
 
       // 2. WorkbenchPage Health tab: Kernel Tasks (with active task Cancel modal), App Runtime Health, and Life Snapshot v2 backup result
       let cancelResolved = false;
@@ -781,7 +782,7 @@ test('AppsPage, WorkbenchPage, and Overview render OS categories, capability/per
         };
       });
 
-      render(lib.html`<${WorkbenchPage} overview=${{ daemon: { running: true } }} subtab="health" />`, root);
+      render(lib.html`<${WorkbenchPage} overview=${{ daemon: { running: true } }} subtab="health" />`, mountRoot);
       await waitUntil(
         () => Boolean(root.querySelector('.kernel-task-tile.is-active'))
           && root.innerHTML.includes(lang === 'zh' ? '应用运行健康状态' : 'App runtime health'),
@@ -815,8 +816,8 @@ test('AppsPage, WorkbenchPage, and Overview render OS categories, capability/per
         () => root.innerHTML.includes('Snapshot v2') || root.innerHTML.includes('快照 v2'),
         `${lang}: Life Snapshot v2 backup result rendered`,
       );
-      render(null, root);
-      await waitUntil(() => root.innerHTML === '', `${lang}: WorkbenchPage unmounted`);
+      render(null, mountRoot);
+      await waitUntil(() => mountRoot.innerHTML === '', `${lang}: WorkbenchPage unmounted`);
 
       // 3. Overview: Embodiment / Kernel Phase badge
       const nowAt = Date.now();
@@ -852,12 +853,12 @@ test('AppsPage, WorkbenchPage, and Overview render OS categories, capability/per
             }],
           }}
           refresh=${() => {}} />`,
-        root,
+        mountRoot,
       );
       const phaseExpected = lang === 'zh' ? '运行中 · 思考中' : 'Running · Thinking';
       await waitUntil(() => root.innerHTML.includes(phaseExpected), `${lang}: Overview embodiment phase badge rendered`);
-      render(null, root);
-      await waitUntil(() => root.innerHTML === '', `${lang}: Overview unmounted`);
+      render(null, mountRoot);
+      await waitUntil(() => mountRoot.innerHTML === '', `${lang}: Overview unmounted`);
 
       // 4. Overview: First-run onboarding card, Local chat shortcut, and explicit silent reply-status strip
       render(
@@ -909,7 +910,7 @@ test('AppsPage, WorkbenchPage, and Overview render OS categories, capability/per
             items: [],
           }}
           refresh=${() => {}} />`,
-        root,
+        mountRoot,
       );
       await waitUntil(
         () => Boolean(root.querySelector('.onboarding-card'))
@@ -917,8 +918,8 @@ test('AppsPage, WorkbenchPage, and Overview render OS categories, capability/per
           && root.innerHTML.includes(lang === 'zh' ? '本次选择不回复' : 'Chose not to reply'),
         `${lang}: Overview rendered onboarding card, local-chat shortcut, and silent status strip`,
       );
-      render(null, root);
-      await waitUntil(() => root.innerHTML === '', `${lang}: Overview onboarding unmounted`);
+      render(null, mountRoot);
+      await waitUntil(() => mountRoot.innerHTML === '', `${lang}: Overview onboarding unmounted`);
     }
   } finally {
     try { render(null, document.getElementById('root')!); } catch { /* ignore */ }
