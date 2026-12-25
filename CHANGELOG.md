@@ -4,6 +4,23 @@ All notable changes to **Qiuyue OS** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.3] - 2026-12-25
+
+Desktop and WebUI usability release featuring a one-click zero-wizard Windows installer, streamlined navigation and onboarding, hardened desktop recovery, and refreshed bilingual documentation previews.
+
+### Changed
+
+- **One-Click Zero-Wizard Windows Installer** — Converted the Windows NSIS installer to a current-user zero-wizard flow with real extraction progress, automatic launch on completion, and safe previous-runtime protection.
+- **WebUI Copy Diet, Navigation Redesign & Onboarding Overhaul** — Streamlined copy across WebUI, CLI, and TUI, reorganized sidebar navigation (`Daily / Manage / Maintain`), redesigned Onboarding Step 2 as a locale-aware provider preset picker, consolidated runtime controls and next steps, added searchable settings (including desktop settings), and enabled damaged-profile repair before loading the overview.
+- **Desktop Tray, Startup & Recovery Reliability** — Localized the desktop tray menu, safeguarded first-run resumption with Local Chat verification, hardened startup navigation and sign-in recovery, and preserved starter-profile locale across resumes.
+- **Refreshed Documentation & Discovery Assets** — Regenerated all EN/ZH README WebUI screenshots and 14.5s walkthrough demos from the redesigned UI, aligned desktop and panel guides with setup, repair, and navigation, added semantic `<h1>` headings to bilingual READMEs, and expanded `@qiuyue-os/app-sdk` npm keywords and metadata.
+
+### Fixed
+
+- Stripped unnamed tool calls before brain replay and persistence.
+- Preserved unsent Local Chat room drafts, browser-history tab routing, and persona/prompt latest-file conflict checks.
+- Hardened installer panel validation before runtime replacement and stabilized Windows RSS quota timing tests.
+
 ## [0.1.2] - 2026-12-24
 
 Hotfix release resolving Windows desktop first-launch startup failure (`WebUI exited before signaling readiness.`) and self-hosting landing page web fonts.
@@ -83,6 +100,7 @@ First source release candidate of Qiuyue OS.
 - Hardened offline Life Snapshot restores and hot backups to strictly exclude credentials and reject sensitive custom headers.
 - Refreshed bilingual READMEs with light/dark vector architecture diagrams and Qiuyue mascot artwork.
 
+[0.1.3]: https://github.com/Qiuyue-OS/Qiuyue/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/Qiuyue-OS/Qiuyue/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/Qiuyue-OS/Qiuyue/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/Qiuyue-OS/Qiuyue/compare/v0.1.0-rc.1...v0.1.0

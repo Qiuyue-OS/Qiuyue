@@ -1,6 +1,6 @@
 [package]
 name = "qiuyue-os-desktop"
-version = "0.1.2"
+version = "0.1.3"
 description = "Qiuyue OS — Lightweight Tauri v2 Desktop Client"
 authors = ["Qiuyue OS Contributors"]
 edition = "2021"
