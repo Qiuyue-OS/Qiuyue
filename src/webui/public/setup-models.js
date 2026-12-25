@@ -43,16 +43,16 @@ export const FEATURED_ORDER_EN = [
 /** Synchronous bootstrap fallback used only before `GET /api/catalog` resolves. */
 export const BOOTSTRAP_BUILTIN_PROVIDERS = [
   { id: 'zai-coding-cn', name: 'Z.AI', apiKeyEnv: 'ZAI_API_KEY', visionCount: 2, defaultModel: 'glm-5.4', directCn: true, featuredRank: 7 },
-  { id: 'moonshotai-cn', name: 'Moonshot AI', apiKeyEnv: 'MOONSHOT_API_KEY', visionCount: 6, defaultModel: 'kimi-k2.6', directCn: true, featuredRank: 5 },
-  { id: 'qwen-token-plan-cn', name: 'Qwen', apiKeyEnv: 'DASHSCOPE_API_KEY', visionCount: 13, defaultModel: 'qwen3.7-plus', directCn: true, featuredRank: 6 },
-  { id: 'minimax-cn', name: 'MiniMax', apiKeyEnv: 'MINIMAX_API_KEY', visionCount: 5, defaultModel: 'MiniMax-M3.1-Flash', directCn: true, featuredRank: 8 },
+  { id: 'moonshotai-cn', name: 'Moonshot AI', apiKeyEnv: 'MOONSHOT_API_KEY', visionCount: 6, defaultModel: 'kimi-k3.1-pro', directCn: true, featuredRank: 5 },
+  { id: 'qwen-token-plan-cn', name: 'Qwen', apiKeyEnv: 'DASHSCOPE_API_KEY', visionCount: 13, defaultModel: 'qwen4-max', directCn: true, featuredRank: 6 },
+  { id: 'minimax-cn', name: 'MiniMax', apiKeyEnv: 'MINIMAX_API_KEY', visionCount: 5, defaultModel: 'MiniMax-M4', directCn: true, featuredRank: 8 },
   { id: 'deepseek', name: 'DeepSeek', apiKeyEnv: 'DEEPSEEK_API_KEY', visionCount: 1, defaultModel: 'deepseek-flash', directCn: true, featuredRank: 4 },
-  { id: 'openai', name: 'OpenAI', apiKeyEnv: 'OPENAI_API_KEY', visionCount: 39, defaultModel: 'gpt-4.1-mini', directCn: false, featuredRank: 1 },
-  { id: 'anthropic', name: 'Anthropic', apiKeyEnv: 'ANTHROPIC_API_KEY', visionCount: 18, defaultModel: 'claude-sonnet-4-5', directCn: false, featuredRank: 2 },
-  { id: 'google', name: 'Google', apiKeyEnv: 'GEMINI_API_KEY', visionCount: 25, defaultModel: 'gemini-2.5-flash', directCn: false, featuredRank: 0 },
-  { id: 'openrouter', name: 'OpenRouter', apiKeyEnv: 'OPENROUTER_API_KEY', visionCount: 331, defaultModel: 'google/gemini-2.5-flash', directCn: false, featuredRank: 3 },
-  { id: 'xai', name: 'xAI', apiKeyEnv: 'XAI_API_KEY', visionCount: 4, defaultModel: 'grok-4.3', directCn: false, featuredRank: 10 },
-  { id: 'mistral', name: 'Mistral', apiKeyEnv: 'MISTRAL_API_KEY', visionCount: 19, defaultModel: 'ministral-14b-latest', directCn: false, featuredRank: null },
+  { id: 'openai', name: 'OpenAI', apiKeyEnv: 'OPENAI_API_KEY', visionCount: 39, defaultModel: 'gpt-6.1-terra', directCn: false, featuredRank: 1 },
+  { id: 'anthropic', name: 'Anthropic', apiKeyEnv: 'ANTHROPIC_API_KEY', visionCount: 18, defaultModel: 'claude-sonnet-5-6', directCn: false, featuredRank: 2 },
+  { id: 'google', name: 'Google', apiKeyEnv: 'GEMINI_API_KEY', visionCount: 25, defaultModel: 'gemini-4-hydrogen', directCn: false, featuredRank: 0 },
+  { id: 'openrouter', name: 'OpenRouter', apiKeyEnv: 'OPENROUTER_API_KEY', visionCount: 331, defaultModel: 'deepseek/deepseek-v4.1-flash', directCn: false, featuredRank: 3 },
+  { id: 'xai', name: 'xAI', apiKeyEnv: 'XAI_API_KEY', visionCount: 4, defaultModel: 'grok-4.7', directCn: false, featuredRank: 10 },
+  { id: 'mistral', name: 'Mistral', apiKeyEnv: 'MISTRAL_API_KEY', visionCount: 19, defaultModel: 'mistral-5-flash', directCn: false, featuredRank: null },
 ];
 
 /** Non-catalog local & arbitrary OpenAI-compatible presets kept alongside dynamic providers. */

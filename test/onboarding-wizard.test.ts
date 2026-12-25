@@ -7,11 +7,14 @@ import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { parseHTML } from 'linkedom';
 import { h, render } from 'preact';
+import { builtinModels } from '@earendil-works/pi-ai/providers/all';
 import { initializeInstallation } from '../src/init.js';
 import type { ModelConfig } from '../src/model-config.js';
+import { catalogVisionProviders, PREFERRED_DEFAULT_MODELS } from '../src/webui/providers.js';
 import { WebUi } from '../src/webui/server.js';
 import { OnboardingWizard } from '../src/webui/public/onboarding-wizard.js';
 import { openStarterChat, shouldOpenSetup } from '../src/webui/public/setup-flow.js';
+import { BOOTSTRAP_BUILTIN_PROVIDERS } from '../src/webui/public/setup-models.js';
 import { setLang } from '../src/webui/public/lib.js';
 
 async function until(done: () => boolean) {
@@ -187,8 +190,8 @@ test('switching between Ollama, catalog providers and custom endpoints clears ke
     };
     const key = () => root.querySelector<HTMLInputElement>('#wizard-api-key')!;
     for (const [label, model] of [
-      ['OpenAI', { provider: 'openai', id: 'gpt-4.1-mini', apiKeyEnv: 'OPENAI_API_KEY' }],
-      ['Google Gemini', { provider: 'google', id: 'gemini-2.5-flash', apiKeyEnv: 'GEMINI_API_KEY' }],
+      ['OpenAI', { provider: 'openai', id: 'gpt-6.1-terra', apiKeyEnv: 'OPENAI_API_KEY' }],
+      ['Google Gemini', { provider: 'google', id: 'gemini-4-hydrogen', apiKeyEnv: 'GEMINI_API_KEY' }],
     ] as const) {
       await click(label);
       await fill('#wizard-api-key', 'unsaved-cloud-key');
@@ -525,4 +528,35 @@ test('an HTTP 200 failed local-chat reload stops setup before starting or openin
   assert.deepEqual(paths, ['/api/secrets', '/api/onboarding/local-chat']);
   await assert.rejects(openStarterChat({ ...options, secretRevision: 'old' }), /settings or keys changed/);
   assert.deepEqual(paths, ['/api/secrets', '/api/onboarding/local-chat', '/api/secrets']);
+});
+
+test('all preferred and bootstrap onboarding default models exist as vision models in pi-ai and stay in sync', async () => {
+  const registry = builtinModels();
+  const providers = await catalogVisionProviders();
+  const byId = new Map(providers.map(provider => [provider.id, provider]));
+
+  for (const [providerId, preferred] of Object.entries(PREFERRED_DEFAULT_MODELS)) {
+    const visionIds = new Set(
+      registry.getModels(providerId)
+        .filter(model => Array.isArray(model.input) && model.input.includes('image'))
+        .map(model => model.id),
+    );
+    assert.ok(preferred.length > 0, `${providerId} must list at least one preferred vision model`);
+    for (const modelId of preferred) {
+      assert.ok(visionIds.has(modelId), `${providerId}/${modelId} must exist as a vision model in pi-ai`);
+    }
+    const resolved = byId.get(providerId);
+    assert.ok(resolved, `${providerId} must be exposed by catalogVisionProviders()`);
+    assert.equal(resolved.defaultModel, preferred[0], `${providerId} should resolve its primary preferred model`);
+  }
+
+  for (const bootstrap of BOOTSTRAP_BUILTIN_PROVIDERS) {
+    const resolved = byId.get(bootstrap.id);
+    assert.ok(resolved, `bootstrap provider ${bootstrap.id} must exist in catalogVisionProviders()`);
+    assert.equal(
+      bootstrap.defaultModel,
+      resolved.defaultModel,
+      `bootstrap defaultModel for ${bootstrap.id} must match catalogVisionProviders()`,
+    );
+  }
 });

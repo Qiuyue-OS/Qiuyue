@@ -174,16 +174,27 @@ const FEATURED_VISION_ORDER = [
   'opencode',
   'xai',
 ];
-const PREFERRED_DEFAULT_MODELS: Record<string, readonly string[]> = {
-  google: ['gemini-2.5-flash', 'gemini-2.5-pro'],
-  openai: ['gpt-4.1-mini', 'gpt-4.1', 'gpt-4o-mini'],
-  anthropic: ['claude-sonnet-4-5', 'claude-haiku-4-5'],
-  openrouter: ['google/gemini-2.5-flash', 'anthropic/claude-sonnet-4-5'],
+export const PREFERRED_DEFAULT_MODELS: Record<string, readonly string[]> = {
+  google: ['gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-flash-latest'],
+  openai: ['gpt-6.1-terra', 'gpt-6-luna', 'gpt-6.2-sol'],
+  anthropic: ['claude-sonnet-5-6', 'claude-haiku-5-5', 'claude-sonnet-5-5'],
+  openrouter: ['deepseek/deepseek-v4.1-flash', 'google/gemini-4-hydrogen', 'anthropic/claude-sonnet-5.6'],
   deepseek: ['deepseek-flash'],
-  'moonshotai-cn': ['kimi-k2.6', 'kimi-k3'],
-  'qwen-token-plan-cn': ['qwen3.7-plus', 'qwen3.6-flash', 'deepseek-v4.1-flash'],
+  'moonshotai-cn': ['kimi-k3.1-pro', 'kimi-k2.6'],
+  moonshotai: ['kimi-k3.1-pro', 'kimi-k2.6'],
+  'qwen-token-plan-cn': ['qwen4-max', 'qwen3.8-flash', 'deepseek-v4.1-flash'],
+  'qwen-token-plan': ['qwen4-max', 'qwen3.8-flash', 'deepseek-v4.1-flash'],
+  'qwen-token-plan-individual-cn': ['qwen4-max', 'qwen3.8-flash', 'deepseek-v4.1-flash'],
+  'qwen-token-plan-individual': ['qwen4-max', 'qwen3.8-flash', 'deepseek-v4.1-flash'],
   'zai-coding-cn': ['glm-5.4', 'glm-5.3-flash'],
-  'minimax-cn': ['MiniMax-M3.1-Flash', 'MiniMax-M3'],
+  zai: ['glm-5.4', 'glm-5.3-flash'],
+  'minimax-cn': ['MiniMax-M4', 'MiniMax-M3.1-Flash'],
+  minimax: ['MiniMax-M4', 'MiniMax-M3.1-Flash'],
+  opencode: ['deepseek-v4.1-flash', 'claude-sonnet-5-6', 'gemini-4-hydrogen'],
+  'opencode-go': ['deepseek-v4.1-flash', 'claude-haiku-5-5'],
+  xai: ['grok-4.7', 'grok-4.6', 'grok-4.3'],
+  mistral: ['mistral-5-flash', 'mistral-large-latest', 'mistral-small-latest'],
+  'vercel-ai-gateway': ['deepseek/deepseek-v4.1-flash', 'google/gemini-4-hydrogen', 'anthropic/claude-sonnet-5.6'],
 };
 
 function isConcreteHttpUrl(url: unknown): url is string {
