@@ -191,7 +191,7 @@ test('switching between Ollama, catalog providers and custom endpoints clears ke
     const key = () => root.querySelector<HTMLInputElement>('#wizard-api-key')!;
     for (const [label, model] of [
       ['OpenAI', { provider: 'openai', id: 'gpt-6.1-terra', apiKeyEnv: 'OPENAI_API_KEY' }],
-      ['Google Gemini', { provider: 'google', id: 'gemini-4-hydrogen', apiKeyEnv: 'GEMINI_API_KEY' }],
+      ['Google Gemini', { provider: 'google', id: 'gemini-helium', apiKeyEnv: 'GEMINI_API_KEY' }],
     ] as const) {
       await click(label);
       await fill('#wizard-api-key', 'unsaved-cloud-key');

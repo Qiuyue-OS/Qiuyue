@@ -175,7 +175,7 @@ const FEATURED_VISION_ORDER = [
   'xai',
 ];
 export const PREFERRED_DEFAULT_MODELS: Record<string, readonly string[]> = {
-  google: ['gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-flash-latest'],
+  google: ['gemini-helium', 'gemini-4-hydrogen', 'gemini-3.8-flash'],
   openai: ['gpt-6.1-terra', 'gpt-6-luna', 'gpt-6.2-sol'],
   anthropic: ['claude-sonnet-5-6', 'claude-haiku-5-5', 'claude-sonnet-5-5'],
   openrouter: ['deepseek/deepseek-v4.1-flash', 'google/gemini-4-hydrogen', 'anthropic/claude-sonnet-5.6'],

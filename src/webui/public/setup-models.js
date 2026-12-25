@@ -49,7 +49,7 @@ export const BOOTSTRAP_BUILTIN_PROVIDERS = [
   { id: 'deepseek', name: 'DeepSeek', apiKeyEnv: 'DEEPSEEK_API_KEY', visionCount: 1, defaultModel: 'deepseek-flash', directCn: true, featuredRank: 4 },
   { id: 'openai', name: 'OpenAI', apiKeyEnv: 'OPENAI_API_KEY', visionCount: 39, defaultModel: 'gpt-6.1-terra', directCn: false, featuredRank: 1 },
   { id: 'anthropic', name: 'Anthropic', apiKeyEnv: 'ANTHROPIC_API_KEY', visionCount: 18, defaultModel: 'claude-sonnet-5-6', directCn: false, featuredRank: 2 },
-  { id: 'google', name: 'Google', apiKeyEnv: 'GEMINI_API_KEY', visionCount: 25, defaultModel: 'gemini-4-hydrogen', directCn: false, featuredRank: 0 },
+  { id: 'google', name: 'Google', apiKeyEnv: 'GEMINI_API_KEY', visionCount: 25, defaultModel: 'gemini-helium', directCn: false, featuredRank: 0 },
   { id: 'openrouter', name: 'OpenRouter', apiKeyEnv: 'OPENROUTER_API_KEY', visionCount: 331, defaultModel: 'deepseek/deepseek-v4.1-flash', directCn: false, featuredRank: 3 },
   { id: 'xai', name: 'xAI', apiKeyEnv: 'XAI_API_KEY', visionCount: 4, defaultModel: 'grok-4.7', directCn: false, featuredRank: 10 },
   { id: 'mistral', name: 'Mistral', apiKeyEnv: 'MISTRAL_API_KEY', visionCount: 19, defaultModel: 'mistral-5-flash', directCn: false, featuredRank: null },
