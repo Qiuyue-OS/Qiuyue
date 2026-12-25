@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>秋月 OS — 开源的数字生命系统</title>
+<title>秋月 OS — 开源的数字生命操作系统</title>
 <meta name="description" content="在你的电脑上养一个数字生命：没人找时忙自己的事，在群里像朋友一样接话，聊过的事记得住。人设由你写，日子由 TA 过。">
 <meta name="theme-color" content="#fcfbf9">
 <link rel="canonical" href="https://qiuyue-os.github.io/">
@@ -15,17 +15,17 @@
 <meta property="og:locale:alternate" content="en_US">
 <meta property="og:site_name" content="Qiuyue OS">
 <meta property="og:url" content="https://qiuyue-os.github.io/">
-<meta property="og:title" content="秋月 OS — 开源的数字生命系统">
+<meta property="og:title" content="秋月 OS — 开源的数字生命操作系统">
 <meta property="og:description" content="在你的电脑上养一个数字生命：没人找时忙自己的事，在群里像朋友一样接话，聊过的事记得住。人设由你写，日子由 TA 过。">
 <meta property="og:image" content="https://qiuyue-os.github.io/assets/social-preview-zh.png">
 <meta property="og:image:width" content="1280">
 <meta property="og:image:height" content="640">
-<meta property="og:image:alt" content="秋月 OS：开源的数字生命系统，所有 App 里的同一个 TA，过着属于自己的日子。">
+<meta property="og:image:alt" content="秋月 OS：开源的数字生命操作系统，所有 App 里的同一个 TA，过着属于自己的日子。">
 <meta name="twitter:card" content="summary_large_image">
-<meta name="twitter:title" content="秋月 OS — 开源的数字生命系统">
+<meta name="twitter:title" content="秋月 OS — 开源的数字生命操作系统">
 <meta name="twitter:description" content="在你的电脑上养一个数字生命：没人找时忙自己的事，在群里像朋友一样接话，聊过的事记得住。人设由你写，日子由 TA 过。">
 <meta name="twitter:image" content="https://qiuyue-os.github.io/assets/social-preview-zh.png">
-<meta name="twitter:image:alt" content="秋月 OS：开源的数字生命系统，所有 App 里的同一个 TA，过着属于自己的日子。">
+<meta name="twitter:image:alt" content="秋月 OS：开源的数字生命操作系统，所有 App 里的同一个 TA，过着属于自己的日子。">
 <link rel="icon" type="image/svg+xml" href="assets/favicon.svg">
 <link rel="modulepreload" href="i18n.js">
 <link rel="stylesheet" href="fonts.css">
@@ -35,11 +35,19 @@
   // Pick the locale before first paint, including when browser storage is blocked.
   (() => {
     const root = document.documentElement;
-    const query = new URLSearchParams(location.search).get('lang');
-    let saved;
-    try { saved = localStorage.getItem('qiuyue.site.lang'); } catch {}
-    const fallback = navigator.language.toLowerCase().startsWith('zh') ? 'zh' : 'en';
-    const language = [query, saved].find(value => value === 'en' || value === 'zh') || fallback;
+    const query = (new URLSearchParams(location.search).get('lang') || '').trim().toLowerCase();
+    let saved = '';
+    try { saved = (localStorage.getItem('qiuyue.site.lang') || '').trim().toLowerCase(); } catch {}
+    const preferred = Array.isArray(navigator.languages) && navigator.languages.length
+      ? navigator.languages
+      : (navigator.language ? [navigator.language] : []);
+    let detected = 'en';
+    for (const raw of preferred) {
+      const tag = String(raw || '').trim().toLowerCase();
+      if (tag === 'zh' || tag.startsWith('zh-') || tag.startsWith('zh_')) { detected = 'zh'; break; }
+      if (tag === 'en' || tag.startsWith('en-') || tag.startsWith('en_')) { detected = 'en'; break; }
+    }
+    const language = [query, saved].find(value => value === 'en' || value === 'zh') || detected;
     root.lang = language === 'zh' ? 'zh-CN' : 'en';
     root.dataset.lang = language;
   })();
@@ -94,7 +102,7 @@
     <div class="hero-head">
       <div class="hero-copy">
         <p class="eyebrow" data-t="eyebrow">秋月 OS</p>
-        <h1 id="h1" data-lines="h1"><span>开源的</span><span>数字生命系统</span></h1>
+        <h1 id="h1" data-lines="h1"><span>开源的</span><span>数字生命操作系统</span></h1>
         <p class="tagline" data-t="tagline">人设由你写，日子由 TA 过。</p>
         <p class="lead phrases" data-phrases="lead"><span class="nb">在你的电脑上养一个数字生命：</span><span class="nb">没人找时忙自己的事，</span><span class="nb">在群里像朋友一样接话，</span><span class="nb">聊过的事记得住。</span></p>
         <div class="actions">

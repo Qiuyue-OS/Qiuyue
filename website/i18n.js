@@ -6,10 +6,10 @@ export const COPY = {
     htmlLang: 'zh-CN',
     ogLocale: 'zh_CN',
     ogLocaleAlt: 'en_US',
-    pageTitle: '秋月 OS — 开源的数字生命系统',
+    pageTitle: '秋月 OS — 开源的数字生命操作系统',
     pageDesc: '在你的电脑上养一个数字生命：没人找时忙自己的事，在群里像朋友一样接话，聊过的事记得住。人设由你写，日子由 TA 过。',
     ogImage: 'https://qiuyue-os.github.io/assets/social-preview-zh.png',
-    ogImageAlt: '秋月 OS：开源的数字生命系统，所有 App 里的同一个 TA，过着属于自己的日子。',
+    ogImageAlt: '秋月 OS：开源的数字生命操作系统，所有 App 里的同一个 TA，过着属于自己的日子。',
     langSwitchLabel: 'EN',
     langSwitchAria: 'Switch to English',
     langSwitchLang: 'en',
@@ -156,7 +156,7 @@ export const COPY = {
     },
 
     lines: {
-      h1: ['开源的', '数字生命系统'],
+      h1: ['开源的', '数字生命操作系统'],
       lifeHeading: ['没人找时，', 'TA 忙自己的。'],
       groupHeading: ['会接梗，', '也知道什么时候别插嘴。'],
       memHeading: ['记得的事，', '你看得到，也改得了。'],

@@ -33,13 +33,18 @@ function openSite(language: 'zh' | 'en' = 'zh', hash = '#product') {
   }
   const location = new URL(base + '?lang=' + language + hash);
   const history = { replaceState(_: unknown, __: string, href: string) { location.href = href; } };
+  const localStorageWrites: Array<[string, string]> = [];
+  const localStorage = {
+    getItem: () => null,
+    setItem(key: string, value: string) { localStorageWrites.push([key, value]); },
+  };
   runInNewContext(app, {
-    document, window, URL, location, history,
+    document, window, URL, location, history, localStorage,
     navigator: { userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)', platform: 'Win32' },
     matchMedia: () => ({ matches: false }),
     setTimeout, clearTimeout,
   });
-  return { get, document, location, click: (selector: string) => get(selector).click() };
+  return { get, document, location, localStorageWrites, click: (selector: string) => get(selector).click() };
 }
 
 function published(relative: string) {
@@ -48,20 +53,29 @@ function published(relative: string) {
   assert.ok(existsSync(new URL(url.href.slice(base.length), site)), `Missing asset: ${relative}`);
 }
 
-test('language links work on first paint, even when storage is unavailable', () => {
+test('language links work on first paint, follow navigator.languages, and do not write storage on auto-detect', () => {
   const { document } = parseHTML(html);
   const script = document.querySelector('head script:not([src])')!.textContent!;
-  const boot = (search: string, saved?: string, blocked = false, navLang = 'zh-CN') => {
+  const boot = (
+    search: string,
+    saved?: string,
+    blocked = false,
+    navLang = 'zh-CN',
+    navLangs?: string[],
+  ) => {
+    let wrote = false;
     const localStorage = {
       getItem(key: string) {
         if (blocked) throw new Error('Storage disabled');
         return key === 'qiuyue.site.lang' ? saved : undefined;
       },
+      setItem() { wrote = true; },
     };
     runInNewContext(script, {
       location: { search }, document, URLSearchParams, localStorage,
-      navigator: { language: navLang },
+      navigator: { language: navLang, languages: navLangs },
     });
+    assert.equal(wrote, false, 'Auto-detection must never write to localStorage');
     return { lang: document.documentElement.lang, dataLang: document.documentElement.dataset.lang };
   };
   assert.deepEqual(boot('?lang=en', 'zh'), { lang: 'en', dataLang: 'en' });
@@ -69,6 +83,16 @@ test('language links work on first paint, even when storage is unavailable', () 
   assert.deepEqual(boot('?lang=invalid', 'en'), { lang: 'en', dataLang: 'en' });
   assert.deepEqual(boot('', undefined, false, 'zh-CN'), { lang: 'zh-CN', dataLang: 'zh' });
   assert.deepEqual(boot('', undefined, false, 'en-US'), { lang: 'en', dataLang: 'en' });
+  // navigator.languages ordered preference matching
+  assert.deepEqual(boot('', undefined, false, 'en-US', ['en-US', 'en']), { lang: 'en', dataLang: 'en' });
+  assert.deepEqual(boot('', undefined, false, 'zh-CN', ['zh-CN', 'zh']), { lang: 'zh-CN', dataLang: 'zh' });
+  assert.deepEqual(boot('', undefined, false, 'en-GB', ['en-GB', 'zh-CN']), { lang: 'en', dataLang: 'en' });
+  assert.deepEqual(boot('', undefined, false, 'zh-TW', ['zh-TW', 'en-US']), { lang: 'zh-CN', dataLang: 'zh' });
+  assert.deepEqual(boot('', undefined, false, 'ja-JP', ['ja-JP']), { lang: 'en', dataLang: 'en' });
+  assert.deepEqual(boot('', undefined, false, 'ja-JP', ['ja-JP', 'zh-HK']), { lang: 'zh-CN', dataLang: 'zh' });
+  // Saved manual preference overrides browser languages, while ?lang= overrides saved preference
+  assert.deepEqual(boot('', 'zh', false, 'en-US', ['en-US', 'en']), { lang: 'zh-CN', dataLang: 'zh' });
+  assert.deepEqual(boot('?lang=en', 'zh', false, 'zh-CN', ['zh-CN', 'zh']), { lang: 'en', dataLang: 'en' });
 });
 
 test('the static site preserves SEO infrastructure, minimal assets, and localized links', () => {
@@ -112,6 +136,25 @@ test('the static site preserves SEO infrastructure, minimal assets, and localize
     const css = readFileSync(new URL(href, site), 'utf8');
     for (const match of css.matchAll(/url\(['"]?([^)'"]+)/g)) published(match[1]!);
     assert.doesNotMatch(css, /@import/);
+  }
+
+  // Chinese title consistency ("开源的数字生命操作系统") and code block non-overlapping grid layout.
+  assert.equal(document.title, '秋月 OS — 开源的数字生命操作系统');
+  assert.equal(get('#h1').textContent, '开源的数字生命操作系统');
+  assert.equal(get('meta[property="og:title"]').getAttribute('content'), '秋月 OS — 开源的数字生命操作系统');
+  assert.equal(get('meta[name="twitter:title"]').getAttribute('content'), '秋月 OS — 开源的数字生命操作系统');
+  assert.doesNotMatch(html, /数字生命系统/);
+  assert.doesNotMatch(readFileSync(new URL('i18n.js', site), 'utf8'), /数字生命系统/);
+
+  const mainCss = readFileSync(new URL('styles.css', site), 'utf8');
+  const codeRule = /\.code\s*\{([^}]+)\}/.exec(mainCss)?.[1] ?? '';
+  assert.match(codeRule, /display:\s*grid/, '.code must reserve a dedicated track for the copy button');
+  const padMatch = /padding:\s*(\d+)px/.exec(codeRule);
+  assert.ok(padMatch && Number(padMatch[1]) <= 20, `.code top padding must stay compact (got ${padMatch?.[0]})`);
+  const copyRule = /\.copy\s*\{([^}]+)\}/.exec(mainCss)?.[1] ?? '';
+  assert.doesNotMatch(copyRule, /position:\s*absolute/, '.copy must not float over code text');
+  for (const codeEl of document.querySelectorAll('.code [data-code]')) {
+    assert.doesNotMatch(codeEl.textContent!, /^\s*\n/, 'code block must not start with a blank line');
   }
 
   // Canonical and hreflang alternates stay intact.
@@ -206,7 +249,7 @@ test('starter personas and app catalog match the repository in both zh and en', 
 
 test('interactive life tabs, group chat x-ray, memory card lifecycle, install switcher, and lightbox work in zh and en', () => {
   for (const language of ['zh', 'en'] as const) {
-    const { document, get, click, location } = openSite(language);
+    const { document, get, click, location, localStorageWrites } = openSite(language);
 
     // Life record tabs
     click('#lt-diary');
@@ -289,11 +332,13 @@ test('interactive life tabs, group chat x-ray, memory card lifecycle, install sw
     click('[data-lb-close]');
     assert.equal(get('[data-lightbox]').hasAttribute('open'), false);
 
-    // Language switch updates URL while keeping hash
+    // Auto-initialization never persists language; manual toggle persists to localStorage and keeps hash.
+    assert.equal(localStorageWrites.length, 0);
     click('#language');
     const toggled = language === 'zh' ? 'en' : 'zh';
     assert.equal(location.searchParams.get('lang'), toggled);
     assert.equal(location.hash, '#product');
     assert.equal(document.documentElement.dataset.lang, toggled);
+    assert.deepEqual(localStorageWrites, [['qiuyue.site.lang', toggled]]);
   }
 });
