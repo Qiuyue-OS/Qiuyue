@@ -20,7 +20,7 @@ The live site is hosted at [https://qiuyue-os.github.io/](https://qiuyue-os.gith
 
 ## Syncing Assets
 
-Shared visual assets (architecture SVGs, screenshots, mascot, and favicon) are mirrored from `docs/assets/` and `src/webui/public/favicon.svg` so `website/` can be deployed directly as a standalone static publish directory. Web fonts (JetBrains Mono, Newsreader, Outfit, and Plus Jakarta Sans, SIL OFL 1.1) are self-hosted directly under `website/assets/fonts/` and wired via `website/fonts.css` with zero external font requests.
+Shared diagrams, product captures, and the favicon mirror `docs/assets/` and `src/webui/public/favicon.svg`. The train illustrations, diary pages, portraits, bilingual share cards, and additional WebUI captures live in `assets/coast/` and are independent of the sync script. The [self-hosted fonts](assets/fonts/LICENSE.md) include Simplified Chinese subsets for this page.
 
 After updating diagrams or screenshots under `docs/assets/` or the root `docker-compose.yml` offered for download, run
 

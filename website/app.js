@@ -1,693 +1,359 @@
-import { COPY } from './i18n.js';
+import { translator } from './i18n.js';
 
-const state = {
-  lang: document.documentElement.dataset.lang === 'en' ? 'en' : 'zh',
-  theme: document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light',
-  phase: 'focusing',
-  activeNode: 1,
-  scenario: 'memory',
-  focusedRoomIdx: null,
-  preview: 'demo',
-  appFilter: 'all',
-  qsTab: 'desktop',
-};
+const $ = selector => document.querySelector(selector);
+const all = selector => [...document.querySelectorAll(selector)];
+const root = document.documentElement;
+const translate = translator(document);
+const language = $('#language');
+const hero = $('.hero');
+let strings;
+let drink = null;
+let entry = 0;
+let voice = 'qiuyue';
 
-const PHASE_STREAM_MAP = {
-  focusing: 1,
-  silence: 0,
-  pursuit: 3,
-  resting: -1,
-};
-
-const NODE_TO_PHASE = {
-  0: 'silence',
-  1: 'focusing',
-  2: 'focusing',
-  3: 'pursuit',
-  4: 'pursuit',
-  5: 'pursuit',
-};
-
-const $ = (sel, root = document) => root.querySelector(sel);
-const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
-
-function escapeHtml(str) {
-  return String(str)
-    .replaceAll('&', '&amp;')
-    .replaceAll('<', '&lt;')
-    .replaceAll('>', '&gt;')
-    .replaceAll('"', '&quot;');
+function remember(key, value) {
+  try { localStorage.setItem('qiuyue.site.' + key, value); } catch {}
 }
 
-/* ---------- 1. Observatory Radial Ticks & Phase Control ---------- */
-
-function buildObservatoryTicks() {
-  const host = $('#obs-ticks');
-  if (!host) return;
-  const ns = 'http://www.w3.org/2000/svg';
-  const radius = 126;
-  for (let deg = 0; deg < 360; deg += 6) {
-    const rad = (deg * Math.PI) / 180;
-    const major = deg % 30 === 0;
-    const len = major ? 10 : 4.5;
-    const line = document.createElementNS(ns, 'line');
-    line.setAttribute('x1', (Math.cos(rad) * radius).toFixed(2));
-    line.setAttribute('y1', (Math.sin(rad) * radius).toFixed(2));
-    line.setAttribute('x2', (Math.cos(rad) * (radius + len)).toFixed(2));
-    line.setAttribute('y2', (Math.sin(rad) * (radius + len)).toFixed(2));
-    line.setAttribute('class', major ? 'obs-tick is-major' : 'obs-tick');
-    line.setAttribute('stroke-width', major ? '1.3' : '0.9');
-    host.appendChild(line);
-  }
+function setTheme(theme) {
+  root.dataset.theme = theme;
+  $('#theme').setAttribute('aria-label', strings.theme[theme]);
+  $('meta[name="theme-color"]').content = drink || theme === 'dark' ? '#142344' : '#fff3e5';
+  $('#architecture').href = `assets/architecture-${root.dataset.lang}-${theme}.svg`;
 }
 
-function renderObservatory() {
-  const dict = COPY[state.lang];
-  const card = $('#observatory-card');
-  const badge = $('#obs-phase-badge');
-  const note = $('#obs-note');
-  if (!card) return;
-
-  const activeIdx = state.phase === 'resting' ? -1 : state.activeNode;
-  card.dataset.phase = state.phase;
-  if (badge) {
-    badge.textContent = (activeIdx >= 0 && dict.obsNodeBadges?.[activeIdx])
-      || dict.obsBadges[state.phase];
-  }
-  if (note) {
-    note.innerHTML = (activeIdx >= 0 && dict.obsNodeNotes?.[activeIdx])
-      || dict.obsNotes[state.phase];
-  }
-
-  $$('[data-phase-btn]').forEach((btn) => {
-    const active = btn.dataset.phaseBtn === state.phase;
-    btn.classList.toggle('is-active', active);
-    btn.setAttribute('aria-selected', String(active));
-  });
-
-  $$('.stream-path').forEach((path, i) => {
-    const active = i === activeIdx;
-    path.classList.toggle('is-active', active);
-    path.setAttribute('stroke', active ? 'url(#obs-stream)' : 'url(#obs-stream-muted)');
-    path.setAttribute('stroke-width', active ? '2.1' : '1.3');
-  });
-
-  const mainPulse = $('#obs-main-pulse');
-  const mainMotion = $('#obs-main-pulse-motion');
-  if (mainPulse && mainMotion) {
-    if (activeIdx >= 0) {
-      const activeStream = $(`#stream-${activeIdx}`);
-      const d = activeStream?.getAttribute('d');
-      mainPulse.style.display = '';
-      mainPulse.dataset.stream = String(activeIdx);
-      if (d && mainMotion.getAttribute('path') !== d) {
-        mainMotion.setAttribute('path', d);
-      }
-    } else {
-      mainPulse.style.display = 'none';
-    }
-  }
-
-  $$('.obs-node').forEach((node) => {
-    const active = Number(node.dataset.node) === activeIdx;
-    node.classList.toggle('is-active', active);
-    node.setAttribute('aria-pressed', String(active));
-  });
-}
-
-/* ---------- 2. Interactive Thought X-Ray Playground ---------- */
-
-function renderPlayground(animate = false) {
-  const dict = COPY[state.lang];
-  const sc = dict.scenarios[state.scenario];
-  if (!sc) return;
-
-  $$('[data-scenario]').forEach((tab) => {
-    const active = tab.dataset.scenario === state.scenario;
-    tab.classList.toggle('is-active', active);
-    tab.setAttribute('aria-selected', String(active));
-  });
-
-  const roomsEl = $('#sim-rooms');
-  const badgeEl = $('#sim-channel-badge');
-  const msgsEl = $('#sim-messages');
-  const footEl = $('#sim-footnote');
-  const outcomeEl = $('#xray-outcome');
-  const metaEl = $('#xray-meta');
-  const bodyEl = $('#xray-body');
-
-  const defaultRoomIdx = Math.max(0, sc.rooms.indexOf(sc.activeRoom));
-  const activeRoomIdx = state.focusedRoomIdx !== null && state.focusedRoomIdx < sc.rooms.length
-    ? state.focusedRoomIdx
-    : defaultRoomIdx;
-  const multiRoom = sc.rooms.length > 1;
-
-  if (roomsEl) {
-    roomsEl.innerHTML = sc.rooms
-      .map((r, idx) => {
-        const active = idx === activeRoomIdx;
-        if (!multiRoom) {
-          return `<span class="room-pill is-static is-active">${escapeHtml(r)}</span>`;
-        }
-        return `<button type="button" class="room-pill ${active ? 'is-active' : ''}" data-room-idx="${idx}" aria-pressed="${active}">${escapeHtml(r)}</button>`;
-      })
-      .join('');
-  }
-  if (badgeEl) badgeEl.textContent = sc.channelBadge;
-  if (footEl) footEl.textContent = sc.footnote;
-
-  if (msgsEl) {
-    let segmentIdx = -1;
-    msgsEl.innerHTML = sc.messages
-      .map((m, i) => {
-        if (m.type === 'divider') segmentIdx += 1;
-        const msgRoomIdx = segmentIdx >= 0 ? segmentIdx : 0;
-        const focusCls = multiRoom && state.focusedRoomIdx !== null
-          ? (msgRoomIdx === state.focusedRoomIdx ? 'is-room-focused' : 'is-room-muted')
-          : '';
-        const delay = animate ? `style="animation-delay:${i * 120}ms"` : '';
-        if (m.type === 'divider') {
-          return `<div class="chat-divider ${focusCls}" data-room-segment="${msgRoomIdx}">${escapeHtml(m.text)}</div>`;
-        }
-        if (m.type === 'silence') {
-          return `<div class="chat-msg is-silence ${focusCls}" data-room-segment="${msgRoomIdx}" ${delay}>${escapeHtml(m.text)}</div>`;
-        }
-        const cls = m.type === 'agent' ? 'is-agent' : 'is-user';
-        return `
-          <div class="chat-msg ${cls} ${focusCls}" data-room-segment="${msgRoomIdx}" ${delay}>
-            <div class="chat-msg-meta">
-              <span>${escapeHtml(m.sender)}</span>
-              <span>${escapeHtml(m.time)}</span>
-            </div>
-            <p class="chat-msg-text">${escapeHtml(m.text)}</p>
-          </div>
-        `;
-      })
-      .join('');
-  }
-
-  if (outcomeEl) {
-    outcomeEl.textContent = sc.outcome;
-    outcomeEl.classList.toggle('is-warn', Boolean(sc.outcomeWarn));
-  }
-  if (metaEl) metaEl.textContent = sc.meta;
-
-  if (bodyEl) {
-    const recallBlock = sc.recalled
-      ? `
-        <div>
-          <div class="xray-section-label">${escapeHtml(sc.recallLabel)}</div>
-          <div class="memory-hit">
-            <div class="memory-hit-top">
-              <span class="memory-hit-title">${escapeHtml(sc.recalled.title)}</span>
-              <span class="memory-hit-score">${escapeHtml(sc.recalled.score)}</span>
-            </div>
-            <p class="memory-hit-text">${escapeHtml(sc.recalled.summary)}</p>
-          </div>
-        </div>
-      `
-      : '';
-
-    bodyEl.innerHTML = `
-      ${recallBlock}
-      <div>
-        <div class="xray-section-label">${escapeHtml(sc.growthLabel)}</div>
-        <div class="tag-row">
-          ${sc.growthTags.map((t) => `<span class="xray-tag">${escapeHtml(t)}</span>`).join('')}
-        </div>
-      </div>
-      <div>
-        <div class="xray-section-label">${escapeHtml(sc.actionLabel)}</div>
-        <span class="action-chip">${escapeHtml(sc.actionChip)}</span>
-      </div>
-    `;
-  }
-}
-
-/* ---------- 3. Architecture SVG & Preview Showcase ---------- */
-
-function renderArchitecture() {
-  const img = $('#arch-svg');
-  if (!img) return;
-  const langKey = state.lang === 'zh' ? 'zh' : 'en';
-  const themeKey = state.theme === 'dark' ? 'dark' : 'light';
-  img.src = `assets/architecture-${langKey}-${themeKey}.svg`;
-  img.alt = COPY[state.lang].archAlt;
-}
-
-function renderPreview() {
-  const dict = COPY[state.lang];
-  const item = dict.previews[state.preview] || dict.previews.demo || dict.previews.chronicle;
-  const img = $('#preview-img');
-  const imgTrigger = $('#preview-img-trigger');
-  const videoWrap = $('#preview-video-wrap');
-  const video = $('#preview-video');
-  const videoSrc = $('#preview-video-src');
-  const videoFallback = $('#preview-video-fallback');
-  const zoomBtn = $('#preview-zoom-btn');
-  const text = $('#preview-caption-text');
-
-  const isVideo = item.kind === 'video';
-  if (videoWrap) videoWrap.hidden = !isVideo;
-  if (imgTrigger) imgTrigger.hidden = isVideo;
-  if (zoomBtn) zoomBtn.hidden = isVideo;
-
-  if (isVideo && video && videoSrc) {
-    if (videoSrc.getAttribute('src') !== item.videoSrc) {
-      videoSrc.setAttribute('src', item.videoSrc);
-      if (item.poster) video.poster = item.poster;
-      if (videoFallback && item.gifSrc) videoFallback.src = item.gifSrc;
-      video.load();
-    }
-    video.play?.().catch(() => {});
+function renderStory() {
+  const selected = strings.drinks[drink];
+  const [from, to] = all('.route > span');
+  from.setAttribute('aria-current', selected ? 'false' : 'step');
+  to.setAttribute('aria-current', selected ? 'step' : 'false');
+  $('.afternoon').hidden = Boolean(selected);
+  $('.evening').hidden = !selected;
+  $('.scenery').setAttribute('aria-label', selected?.scene ?? strings.afternoon);
+  if (selected) {
+    const finish = document.createElement('strong');
+    finish.textContent = selected.finish;
+    $('#answer').replaceChildren(selected.reply + ' ', finish);
+    $('#quote').textContent = selected.quote;
+    $('#memory img').src = $(`[data-pick="${drink}"] img`).src;
+    hero.dataset.drink = drink;
   } else {
-    video?.pause?.();
-    if (img) {
-      img.src = item.src;
-      img.alt = item.title;
+    delete hero.dataset.drink;
+  }
+  setTheme(root.dataset.theme);
+}
+
+function choose(choice) {
+  drink = choice;
+  renderStory();
+  $('#story-status').textContent = choice ? strings.tonight + $('#answer').textContent : strings.afternoon;
+  (choice ? $('#again-button') : $('[data-pick]')).focus({ preventScroll: true });
+}
+
+// Keep the daylight image painted until the selected night image has decoded.
+// A late load must never change a subsequent choice.
+for (const button of all('[data-pick]')) {
+  const choice = button.dataset.pick;
+  const scene = $(`[data-scene="${choice}"]`);
+  const source = scene.previousElementSibling;
+  const prepare = () => {
+    if (scene.hasAttribute('src')) return;
+    source.srcset = source.dataset.srcset;
+    scene.src = scene.dataset.src;
+  };
+  button.addEventListener('pointerenter', prepare);
+  button.addEventListener('focus', prepare);
+  button.addEventListener('pointerdown', prepare);
+  button.addEventListener('click', () => {
+    if (drink) return;
+    prepare();
+    choose(choice);
+  });
+  scene.addEventListener('load', () => scene.classList.add('ready'));
+  scene.addEventListener('error', () => {
+    // A missing portrait file can still fall back to the full frame.
+    scene.classList.remove('ready');
+    if (source.hasAttribute('srcset')) source.removeAttribute('srcset');
+    else scene.removeAttribute('src');
+  });
+}
+
+$('#again-button').addEventListener('click', () => choose(null));
+$('#again').addEventListener('click', event => openDialog($('#memory'), event.currentTarget));
+$('#change').addEventListener('click', () => {
+  $('#memory').close();
+  choose(null);
+});
+
+const pages = [
+  { time: '21:08' },
+  { time: '17:36', image: 'assets/coast/stars.webp' },
+  { time: '22:14', image: 'assets/coast/home.webp' },
+];
+
+function renderDiary() {
+  const [date, title, text, alt] = strings.entries[entry];
+  const { time, image } = pages[entry];
+  $('.entry-date span').textContent = date;
+  $('.entry-date time').textContent = time;
+  $('.entry h3').textContent = title;
+  $('.entry-text').textContent = text;
+  $('.paper').alt = alt;
+  const painting = $('.painting');
+  painting.hidden = !image;
+  if (image) painting.src = image;
+  $('.page-count').textContent = `0${entry + 1} / 0${pages.length}`;
+}
+
+for (const button of all('[data-turn]')) {
+  button.addEventListener('click', () => {
+    entry = (entry + Number(button.dataset.turn) + pages.length) % pages.length;
+    renderDiary();
+  });
+}
+
+function markPressed(group, active) {
+  for (const item of group) item.setAttribute('aria-pressed', String(item === active));
+}
+
+function renderVoice() {
+  const [name, role, line] = strings.voices[voice];
+  $('.personas').dataset.persona = voice;
+  const image = $('.portrait img');
+  const path = `assets/coast/${voice}.webp`;
+  if (image.getAttribute('src') !== path) image.src = path;
+  $('.portrait strong').textContent = name;
+  $('.portrait figcaption span').textContent = role;
+  $('.voice b').textContent = name;
+  $('.voice span').textContent = line;
+  const lang = root.dataset.lang;
+  const pack = voice === 'shen-zhou' ? 'night-owl-sound' : voice;
+  const template = voice === 'qiuyue'
+    ? (lang === 'en' ? 'persona.example.md' : 'persona.example.zh.md')
+    : `src/starter-personas/${pack}.${lang}.qiuyue-persona.json`;
+  $('#persona-file').href = 'https://github.com/Qiuyue-OS/Qiuyue/blob/main/' + template;
+  $('#persona-file span').textContent = strings.personaLink(name);
+  markPressed(all('[data-voice]'), $(`[data-voice="${voice}"]`));
+}
+
+for (const button of all('[data-voice]')) {
+  button.addEventListener('click', () => {
+    voice = button.dataset.voice;
+    renderVoice();
+  });
+}
+
+// Native dialogs handle modality, Escape, and tab containment. Focus the
+// opener first so browsers that don't focus clicked buttons can restore it.
+function openDialog(dialog, opener) {
+  if (dialog.open) return;
+  opener.focus({ preventScroll: true });
+  dialog.showModal();
+  dialog.scrollTop = 0;
+}
+
+for (const dialog of all('dialog')) {
+  dialog.querySelector('.close').addEventListener('click', () => dialog.close());
+  dialog.addEventListener('click', event => {
+    if (event.target !== dialog) return;
+    const { left, top, right, bottom } = dialog.getBoundingClientRect();
+    if (event.clientX < left || event.clientX > right || event.clientY < top || event.clientY > bottom) {
+      dialog.close();
     }
+  });
+}
+
+const gallery = $('#gallery');
+const zoom = $('#zoom');
+const viewer = $('.viewer');
+const video = $('#gallery video');
+
+function screenshot(view) {
+  if (view === 'group') return `assets/coast/group-${root.dataset.lang}.webp`;
+  if (view === 'memories') return `assets/coast/people-${root.dataset.lang}.webp`;
+  return mediaPath(view === 'chat' ? 'preview-local-chat' : 'preview-chronicle', 'png');
+}
+
+function mediaPath(name, extension) {
+  const suffix = root.dataset.lang === 'zh' ? '-zh' : '';
+  return `assets/${name}${suffix}.${extension}`;
+}
+
+function setZoom(active) {
+  viewer.classList.toggle('enlarged', active);
+  viewer.scrollLeft = viewer.scrollTop = 0;
+  zoom.setAttribute('aria-pressed', String(active));
+  zoom.setAttribute('aria-label', active ? strings.shrink : strings.enlarge);
+  zoom.querySelector('use').setAttribute('href', active ? '#icon-shrink' : '#icon-magnify');
+}
+
+function showView(view) {
+  const diagram = view === 'architecture';
+  const movie = view === 'video';
+  const caption = strings.captions[view];
+  video.pause();
+  video.hidden = !movie;
+  viewer.hidden = zoom.hidden = movie;
+  $('.gallery-tools .switcher').hidden = diagram;
+  $('#gallery-heading').textContent = diagram ? strings.architecture : strings.gallery;
+  $('#caption').textContent = caption;
+  setZoom(false);
+  markPressed(all('[data-view]'), $(`[data-view="${view}"]`));
+
+  if (movie) {
+    if (video.canPlayType('video/mp4')) {
+      video.poster = mediaPath('preview-chronicle', 'png');
+      video.src = mediaPath('demo-overview', 'mp4');
+      return;
+    }
+    // Browsers without an H.264 decoder can still open the same silent walkthrough.
+    video.hidden = true;
+    viewer.hidden = false;
   }
-  if (text) text.textContent = item.text;
+  const shot = $('#screenshot');
+  shot.alt = caption;
+  shot.src = diagram ? $('#architecture').href
+    : movie ? mediaPath('demo-overview', 'gif') : screenshot(view);
+}
 
-  $$('[data-preview]').forEach((tab) => {
-    const active = tab.dataset.preview === state.preview;
-    tab.classList.toggle('is-active', active);
-    tab.setAttribute('aria-selected', String(active));
+for (const opener of all('[data-gallery], #architecture')) {
+  opener.addEventListener('click', event => {
+    if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    showView(opener.dataset.gallery || 'architecture');
+    openDialog(gallery, opener);
+  });
+}
+for (const button of all('[data-view]')) button.addEventListener('click', () => showView(button.dataset.view));
+gallery.addEventListener('close', () => video.pause());
+zoom.addEventListener('click', () => setZoom(!viewer.classList.contains('enlarged')));
+viewer.addEventListener('click', () => setZoom(!viewer.classList.contains('enlarged')));
+
+$('#ecosystem').addEventListener('click', event => {
+  if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+  event.preventDefault();
+  openDialog($('#directory'), event.currentTarget);
+});
+for (const button of all('[data-filter]')) {
+  button.addEventListener('click', () => {
+    markPressed(all('[data-filter]'), button);
+    const filter = button.dataset.filter;
+    for (const app of all('[data-cat]')) app.hidden = filter !== 'all' && filter !== app.dataset.cat;
   });
 }
 
-/* ---------- 4. Ecosystem Apps & Docs Cards ---------- */
-
-function renderApps() {
-  const grid = $('#apps-grid');
-  if (!grid) return;
-  const dict = COPY[state.lang];
-  const list = dict.apps.filter(
-    (app) => state.appFilter === 'all' || app.cat === state.appFilter,
-  );
-  const cards = list.map(
-    (app) => `
-      <a class="app-card" href="${escapeHtml(app.url)}" target="_blank" rel="noopener noreferrer">
-        <div class="app-card-top">
-          <span class="app-pkg">${escapeHtml(app.id)}</span>
-          <span class="app-cat">${escapeHtml(app.catLabel)}</span>
-        </div>
-        <p class="app-desc">${escapeHtml(app.desc)}</p>
-      </a>
-    `,
-  );
-  if (state.appFilter === 'all' && dict.appCta) {
-    cards.push(`
-      <a class="app-card is-cta" href="${escapeHtml(dict.appCta.url)}" target="_blank" rel="noopener noreferrer">
-        <div class="app-card-top">
-          <span class="app-pkg">${escapeHtml(dict.appCta.id)}</span>
-          <span class="app-cat">${escapeHtml(dict.appCta.catLabel)}</span>
-        </div>
-        <p class="app-desc">${escapeHtml(dict.appCta.desc)}</p>
-      </a>
-    `);
-  }
-  grid.innerHTML = cards.join('');
-
-  $$('[data-filter]').forEach((btn) => {
-    const active = btn.dataset.filter === state.appFilter;
-    btn.classList.toggle('is-active', active);
-    btn.setAttribute('aria-selected', String(active));
+// All options remain reachable with Tab. Arrow keys also work within the
+// compact choice groups. Only the installation panels are actual tabs.
+for (const group of all('.tabs, .voices, .switcher')) {
+  group.addEventListener('keydown', event => {
+    const buttons = [...group.querySelectorAll('button')];
+    const current = buttons.indexOf(event.target);
+    if (current < 0) return;
+    const index = {
+      Home: 0, End: buttons.length - 1,
+      ArrowLeft: (current + buttons.length - 1) % buttons.length,
+      ArrowRight: (current + 1) % buttons.length,
+    }[event.key];
+    if (index === undefined) return;
+    event.preventDefault();
+    buttons[index].focus();
+    buttons[index].click();
+  });
+}
+const tabs = all('[role="tab"]');
+for (const button of tabs) {
+  button.addEventListener('click', () => {
+    for (const tab of tabs) {
+      const active = tab === button;
+      tab.setAttribute('aria-selected', String(active));
+      tab.tabIndex = active ? 0 : -1;
+      document.getElementById(tab.getAttribute('aria-controls')).hidden = !active;
+    }
   });
 }
 
-function renderDocs() {
-  const grid = $('#docs-grid');
-  if (!grid) return;
-  grid.innerHTML = COPY[state.lang].docs
-    .map(
-      (doc) => `
-      <a class="doc-card" href="${escapeHtml(doc.url)}" target="_blank" rel="noopener noreferrer">
-        <div class="doc-card-head">
-          <strong>${escapeHtml(doc.title)}</strong>
-          <span class="arrow" aria-hidden="true">↗</span>
-        </div>
-        <p>${escapeHtml(doc.desc)}</p>
-      </a>
-    `,
-    )
-    .join('');
+const os = $('#os');
+// A Mac's browser may report Intel on Apple Silicon, so show both options.
+const platform = navigator.userAgentData?.platform || navigator.platform;
+if (/mac/i.test(platform)) os.value = 'mac';
+else if (/linux/i.test(platform) && !/android/i.test(navigator.userAgent)) os.value = 'linux';
+
+function showInstaller() {
+  $('#filename').textContent = strings.platform[os.value];
 }
+os.addEventListener('change', showInstaller);
 
-/* ---------- 5. Quick Start Tabs & OS Detection ---------- */
-
-function renderQuickStart() {
-  const dict = COPY[state.lang];
-  const dockerEl = $('#code-docker');
-  const sourceEl = $('#code-source');
-  if (dockerEl) dockerEl.textContent = dict.dockerCmd;
-  if (sourceEl) sourceEl.textContent = dict.sourceCmd;
-
-  $$('[data-qs]').forEach((tab) => {
-    const active = tab.dataset.qs === state.qsTab;
-    tab.classList.toggle('is-active', active);
-    tab.setAttribute('aria-selected', String(active));
-  });
-
-  $$('[data-qs-panel]').forEach((panel) => {
-    panel.hidden = panel.dataset.qsPanel !== state.qsTab;
-  });
-}
-
-function highlightDetectedOS() {
-  const ua = `${navigator.userAgent || ''} ${navigator.platform || ''}`.toLowerCase();
-  let detected = null;
-  if (ua.includes('win')) detected = 'win';
-  else if (ua.includes('mac')) detected = ua.includes('intel') ? 'mac-intel' : 'mac-arm';
-  else if (ua.includes('linux')) detected = 'linux';
-
-  if (!detected) return;
-  $$('[data-os]').forEach((card) => {
-    const match = card.dataset.os === detected;
-    card.classList.toggle('is-detected', match);
-    const badge = $('.detected-badge', card);
-    if (badge) badge.hidden = !match;
-  });
-}
-
-/* ---------- 6. Bilingual i18n & Theme Sync ---------- */
-
-function applyLanguage(lang, persist = true) {
-  state.lang = lang === 'en' ? 'en' : 'zh';
-  const dict = COPY[state.lang];
-
-  document.documentElement.dataset.lang = state.lang;
-  document.documentElement.lang = state.lang === 'zh' ? 'zh-CN' : 'en';
-  document.title = dict.pageTitle;
-  const descMeta = $('meta[name="description"]');
-  if (descMeta) descMeta.setAttribute('content', dict.pageDesc);
-
-  if (persist) {
-    try { localStorage.setItem('qiuyue.site.lang', state.lang); } catch {}
-  }
-
-  $$('[data-lang-set]').forEach((btn) => {
-    btn.setAttribute('aria-pressed', String(btn.dataset.langSet === state.lang));
-  });
-
-  $$('[data-i18n]').forEach((el) => {
-    const key = el.dataset.i18n;
-    if (typeof dict[key] === 'string') el.textContent = dict[key];
-  });
-
-  $$('[data-i18n-html]').forEach((el) => {
-    const key = el.dataset.i18nHtml;
-    if (typeof dict[key] === 'string') el.innerHTML = dict[key];
-  });
-
-  const sdkLink = $('#sdk-doc-link');
-  const benchLink = $('#bench-doc-link');
-  if (sdkLink) sdkLink.href = dict.links.sdk;
-  if (benchLink) benchLink.href = dict.links.benchmark;
-
-  const mascotLinks = $('#mascot-links');
-  const tplZh = $('#mascot-tpl-zh');
-  const tplEn = $('#mascot-tpl-en');
-  if (mascotLinks && tplZh && tplEn) {
-    const primary = state.lang === 'en' ? tplEn : tplZh;
-    const secondary = state.lang === 'en' ? tplZh : tplEn;
-    primary.className = 'btn btn-secondary';
-    secondary.className = 'btn btn-ghost';
-    mascotLinks.append(primary, secondary);
-  }
-
-  renderObservatory();
-  renderPlayground(false);
-  renderArchitecture();
-  renderPreview();
-  renderApps();
-  renderQuickStart();
-  renderDocs();
-}
-
-function applyTheme(theme, persist = true) {
-  state.theme = theme === 'dark' ? 'dark' : 'light';
-  document.documentElement.dataset.theme = state.theme;
-  const meta = $('meta[name="theme-color"]');
-  if (meta) meta.setAttribute('content', state.theme === 'dark' ? '#1c1411' : '#fff7ee');
-  if (persist) {
-    try { localStorage.setItem('qiuyue.site.theme', state.theme); } catch {}
-  }
-  renderArchitecture();
-}
-
-/* ---------- 7. Lightbox, Clipboard & Navigation Polish ---------- */
-
-function openLightbox(src, caption) {
-  const lb = $('#lightbox');
-  const img = $('#lightbox-img');
-  const cap = $('#lightbox-caption');
-  if (!lb || !img) return;
-  img.src = src;
-  img.alt = caption || '';
-  if (cap) cap.textContent = caption || '';
-  lb.hidden = false;
-  document.body.style.overflow = 'hidden';
-  $('#lightbox-close')?.focus();
-}
-
-function closeLightbox() {
-  const lb = $('#lightbox');
-  if (!lb || lb.hidden) return;
-  lb.hidden = true;
-  document.body.style.overflow = '';
-}
-
-async function copyText(text, btn) {
+const copyTimers = new WeakMap();
+async function copyCommand(button) {
+  const code = document.getElementById(button.dataset.copy);
   let copied = false;
-  if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
-    try {
-      await navigator.clipboard.writeText(text);
-      copied = true;
-    } catch {
-      // Fallback below for non-HTTPS or restricted clipboard contexts.
-    }
+  try {
+    await navigator.clipboard.writeText(code.textContent);
+    copied = true;
+  } catch {
+    const selection = window.getSelection();
+    const range = document.createRange();
+    range.selectNodeContents(code);
+    selection.removeAllRanges();
+    selection.addRange(range);
+    try { copied = document.execCommand('copy'); } catch {}
+    if (copied) selection.removeAllRanges();
   }
-  if (!copied) {
-    const ta = document.createElement('textarea');
-    ta.value = text;
-    ta.setAttribute('readonly', '');
-    ta.style.position = 'fixed';
-    ta.style.top = '-9999px';
-    ta.style.opacity = '0';
-    document.body.appendChild(ta);
-    ta.select();
-    try { document.execCommand('copy'); } catch {}
-    ta.remove();
-  }
-  clearTimeout(btn._copyTimer);
-  const orig = COPY[state.lang].copy;
-  btn.textContent = COPY[state.lang].copied;
-  btn._copyTimer = setTimeout(() => {
-    btn.textContent = COPY[state.lang].copy || orig;
-  }, 1600);
+  const message = copied ? strings.copied : strings.select;
+  $('#copy-status').textContent = message;
+  button.textContent = message;
+  clearTimeout(copyTimers.get(button));
+  copyTimers.set(button, setTimeout(() => { button.textContent = strings.copy; }, 2200));
+}
+for (const button of all('[data-copy]')) button.addEventListener('click', () => copyCommand(button));
+
+function applyLanguage(lang) {
+  strings = translate(lang);
+  const en = lang === 'en';
+  const next = en ? 'zh' : 'en';
+  const url = new URL(location.href);
+  url.searchParams.set('lang', next);
+  language.href = url;
+  language.lang = language.hreflang = next;
+  language.textContent = en ? '中文' : 'EN';
+  language.setAttribute('aria-label', en ? '切换到中文' : 'EN · Switch to English');
+
+  $('#story-status').textContent = '';
+  renderStory();
+  renderDiary();
+  renderVoice();
+  showInstaller();
+  $('.snapshot').href = screenshot('group');
+  $('.diary [data-gallery]').href = screenshot('chronicle');
+  $('#code-docker').textContent = (en ? '' : 'QIUYUE_LANG=zh ') + 'docker compose up -d qiuyue-webui\ndocker compose logs -f qiuyue-webui';
+  $('#code-source').textContent = 'nvm install && nvm use\nnpm ci\nnpm run dev -- init' + (en ? '' : ' --lang zh') + ' --config config.json';
+  for (const button of all('[data-copy]')) button.textContent = strings.copy;
 }
 
-function setupScrollEffects() {
-  const header = $('#site-header');
-  const onScroll = () => {
-    header?.classList.toggle('is-scrolled', window.scrollY > 12);
-  };
-  window.addEventListener('scroll', onScroll, { passive: true });
-  onScroll();
+language.addEventListener('click', event => {
+  if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+  event.preventDefault();
+  const lang = language.hreflang;
+  const url = new URL(location.href);
+  url.searchParams.set('lang', lang);
+  remember('lang', lang);
+  try { history.replaceState(history.state, '', url.href); } catch {}
+  applyLanguage(lang);
+});
+$('#theme').addEventListener('click', () => {
+  const next = root.dataset.theme === 'dark' ? 'light' : 'dark';
+  setTheme(next);
+  remember('theme', next);
+});
 
-  const revealImmediate = () => {
-    const vh = window.innerHeight || 900;
-    $$('.reveal:not(.is-visible)').forEach((el) => {
-      const rect = el.getBoundingClientRect();
-      if (rect.top < vh + 60) el.classList.add('is-visible');
-    });
-    if (location.hash && location.hash.length > 1) {
-      const target = $(location.hash);
-      if (target) {
-        if (target.classList.contains('reveal')) target.classList.add('is-visible');
-        $$('.reveal', target).forEach((el) => el.classList.add('is-visible'));
-        let parent = target.parentElement;
-        while (parent) {
-          if (parent.classList.contains('reveal')) parent.classList.add('is-visible');
-          parent = parent.parentElement;
-        }
-      }
-    }
-  };
+applyLanguage(root.dataset.lang);
 
-  if ('IntersectionObserver' in window) {
-    const revealObs = new IntersectionObserver(
-      (entries) => {
-        for (const entry of entries) {
-          if (entry.isIntersecting) {
-            entry.target.classList.add('is-visible');
-            revealObs.unobserve(entry.target);
-          }
-        }
-      },
-      { threshold: 0.01, rootMargin: '0px 0px -20px 0px' },
-    );
-    $$('.reveal').forEach((el) => revealObs.observe(el));
-    revealImmediate();
-    requestAnimationFrame(revealImmediate);
-    setTimeout(revealImmediate, 350);
-    window.addEventListener('hashchange', revealImmediate);
-    window.addEventListener('scroll', revealImmediate, { passive: true });
-
-    const navLinks = $$('.nav-links a');
-    const sections = navLinks
-      .map((a) => $(a.getAttribute('href')))
-      .filter(Boolean);
-
-    const spyObs = new IntersectionObserver(
-      (entries) => {
-        for (const entry of entries) {
-          if (!entry.isIntersecting) continue;
-          const id = `#${entry.target.id}`;
-          navLinks.forEach((a) => a.classList.toggle('is-active', a.getAttribute('href') === id));
-        }
-      },
-      { rootMargin: '-25% 0px -60% 0px' },
-    );
-    sections.forEach((s) => spyObs.observe(s));
-  } else {
-    $$('.reveal').forEach((el) => el.classList.add('is-visible'));
+// Keep links to the original architecture and ecosystem sections useful now
+// that these details live in the two viewers.
+function followFragment() {
+  if (location.hash === '#architecture' || location.hash === '#ecosystem') {
+    document.getElementById(location.hash.slice(1)).click();
   }
 }
-
-/* ---------- 8. Event Bindings & Boot ---------- */
-
-function bindEvents() {
-  $$('[data-lang-set]').forEach((btn) => {
-    btn.addEventListener('click', () => applyLanguage(btn.dataset.langSet));
-  });
-
-  $('#theme-toggle')?.addEventListener('click', () => {
-    applyTheme(state.theme === 'dark' ? 'light' : 'dark');
-  });
-
-  const menuToggle = $('#menu-toggle');
-  const drawer = $('#mobile-drawer');
-  menuToggle?.addEventListener('click', () => {
-    const nextOpen = drawer.hidden;
-    drawer.hidden = !nextOpen;
-    menuToggle.setAttribute('aria-expanded', String(nextOpen));
-  });
-  $$('.mobile-nav a').forEach((a) => {
-    a.addEventListener('click', () => {
-      if (drawer) drawer.hidden = true;
-      menuToggle?.setAttribute('aria-expanded', 'false');
-    });
-  });
-
-  $$('[data-phase-btn]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      state.phase = btn.dataset.phaseBtn;
-      state.activeNode = PHASE_STREAM_MAP[state.phase] ?? -1;
-      renderObservatory();
-    });
-  });
-
-  const selectObsNode = (node) => {
-    const idx = Number(node.dataset.node);
-    if (!Number.isInteger(idx)) return;
-    state.activeNode = idx;
-    state.phase = NODE_TO_PHASE[idx] || 'focusing';
-    renderObservatory();
-  };
-
-  $$('.obs-node').forEach((node) => {
-    node.addEventListener('click', () => selectObsNode(node));
-    node.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter' || e.key === ' ') {
-        e.preventDefault();
-        selectObsNode(node);
-      }
-    });
-  });
-
-  $$('[data-scenario]').forEach((tab) => {
-    tab.addEventListener('click', () => {
-      state.scenario = tab.dataset.scenario;
-      state.focusedRoomIdx = null;
-      renderPlayground(true);
-    });
-  });
-
-  $('#sim-rooms')?.addEventListener('click', (e) => {
-    const btn = e.target.closest('button[data-room-idx]');
-    if (!btn) return;
-    const idx = Number(btn.dataset.roomIdx);
-    if (!Number.isInteger(idx)) return;
-    state.focusedRoomIdx = idx;
-    renderPlayground(false);
-  });
-
-  $('#sim-replay-btn')?.addEventListener('click', () => {
-    state.focusedRoomIdx = null;
-    renderPlayground(true);
-  });
-
-  $$('[data-preview]').forEach((tab) => {
-    tab.addEventListener('click', () => {
-      state.preview = tab.dataset.preview;
-      renderPreview();
-    });
-  });
-
-  $$('[data-filter]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      state.appFilter = btn.dataset.filter;
-      renderApps();
-    });
-  });
-
-  $$('[data-qs]').forEach((tab) => {
-    tab.addEventListener('click', () => {
-      state.qsTab = tab.dataset.qs;
-      renderQuickStart();
-    });
-  });
-
-  $$('.copy-btn').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const targetId = btn.dataset.copyTarget;
-      const text = targetId ? ($(`#${targetId}`)?.textContent || '') : (btn.dataset.copy || '');
-      if (text) copyText(text, btn);
-    });
-  });
-
-  const zoomArch = () => {
-    const img = $('#arch-svg');
-    if (img) openLightbox(img.src, COPY[state.lang].archAlt);
-  };
-  $('#arch-zoom-btn')?.addEventListener('click', zoomArch);
-  $('#arch-img-trigger')?.addEventListener('click', zoomArch);
-
-  const zoomPreview = () => {
-    const item = COPY[state.lang].previews[state.preview];
-    if (item) openLightbox(item.src, item.title);
-  };
-  $('#preview-zoom-btn')?.addEventListener('click', zoomPreview);
-  $('#preview-img-trigger')?.addEventListener('click', zoomPreview);
-
-  $('#lightbox-close')?.addEventListener('click', closeLightbox);
-  $('#lightbox-backdrop')?.addEventListener('click', closeLightbox);
-  window.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') {
-      closeLightbox();
-      if (drawer && !drawer.hidden) {
-        drawer.hidden = true;
-        menuToggle?.setAttribute('aria-expanded', 'false');
-      }
-    }
-  });
-}
-
-buildObservatoryTicks();
-highlightDetectedOS();
-bindEvents();
-applyTheme(state.theme, false);
-applyLanguage(state.lang, false);
-setupScrollEffects();
+window.addEventListener('hashchange', followFragment);
+followFragment();
