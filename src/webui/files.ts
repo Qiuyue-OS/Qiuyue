@@ -2,13 +2,15 @@ import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { Credentials, credentialPaths } from '../credentials.js';
-import { loadConfig, type Config } from '../config.js';
+import { loadConfig, policyPath, type Config } from '../config.js';
+import { createCredentialGuard } from '../credential-guard.js';
 import { replaceFileAtomic } from '../platform-io.js';
 import {
   PROMPT_TEMPLATE_SPECS,
   builtinKernelProtocol,
   builtinPolicyPrompt,
   builtinSystemPrompt,
+  effectiveSystemTemplate,
   checkSystemPrompt,
   loadPromptTemplate,
 } from '../prompts.js';
@@ -57,6 +59,11 @@ export class OperatorFiles {
   /** Load a configuration the way the daemon will, without touching the real file. */
   check(raw: Record<string, any>, overrides: { persona?: string; prompt?: string } = {}): Config {
     credentialPaths(this.configPath, raw.credentialsFile);
+    if (raw.systemPolicyFile !== undefined) {
+      let previous: unknown;
+      try { previous = this.raw().credentialsFile; } catch { /* repairing invalid JSON */ }
+      policyPath(this.configPath, raw, typeof previous === 'string' ? resolve(this.base, previous) : undefined);
+    }
     const temp = (suffix: string) => join(this.base, `.webui-check-${randomUUID()}${suffix}`);
     const files: string[] = [];
     const candidate = { ...raw };
@@ -98,9 +105,16 @@ export class OperatorFiles {
   }
   promptPath(raw = this.raw()) { return typeof raw.systemPromptFile === 'string' && raw.systemPromptFile ? resolve(this.base, raw.systemPromptFile) : undefined; }
   get promptBasePath() { return join(this.dataDir, 'prompt-base.md'); }
-  prompt() {
+  activePromptPath(raw = this.raw()) {
+    return this.promptPath(raw) ?? (typeof raw.systemPolicyFile === 'string' && raw.systemPolicyFile
+      ? resolve(this.base, raw.systemPolicyFile) : undefined);
+  }
+  prompt(clean: (text: string) => string = text => text) {
     const raw = this.raw(); const path = this.promptPath(raw);
     const override = path ? readText(path) : undefined;
+    const policy = path ? undefined : policyPath(this.configPath, raw);
+    const policyText = policy ? readFileSync(policy, 'utf8') : undefined;
+    const policyTemplate = policyText === undefined ? undefined : effectiveSystemTemplate({ systemPolicy: clean(policyText) });
     const base = existsSync(this.promptBasePath) ? readFileSync(this.promptBasePath, 'utf8') : undefined;
     const builtin = builtinSystemPrompt;
     const layers = {
@@ -113,7 +127,7 @@ export class OperatorFiles {
         chars: loadPromptTemplate(spec.id).length,
       })),
     };
-    return { path, file: raw.systemPromptFile as string | undefined, builtin, override, hash: hash(override ?? ''), base, builtinChanged: override !== undefined && base !== undefined && base !== builtin, layers };
+    return { path, file: raw.systemPromptFile as string | undefined, builtin, override, policyTemplate, hasPolicy: Boolean(raw.systemPolicyFile), hash: hash(override ?? policyText ?? ''), base, builtinChanged: override !== undefined && base !== undefined && base !== builtin, layers };
   }
   /** Save the operator's template; the first save also points systemPromptFile at it. The built-in version it was written against is kept, to tell later when that changes. */
   savePrompt(text: string, baseHash?: string) {
@@ -125,18 +139,20 @@ export class OperatorFiles {
     const path = resolve(this.base, file);
     // Reset removes the reference but leaves the old override on disk. The
     // editor must still match the active template before reattaching it.
-    this.guard(this.promptPath(raw), baseHash);
+    const policy = policyPath(this.configPath, raw);
+    if (policy && createCredentialGuard([policy])(path)) throw new Error('Choose a separate systemPolicyFile before saving a full template.');
+    this.guard(this.activePromptPath(raw), baseHash);
     const next = { ...raw, systemPromptFile: file };
     this.check(next, { prompt: text });
     this.replace('prompt', path, text, raw.systemPromptFile ? baseHash : undefined);
     if (!raw.systemPromptFile) this.replace('config', this.configPath, JSON.stringify(next, null, 2) + '\n', hash(config));
-    writeAtomic(this.promptBasePath, this.prompt().builtin);
+    writeAtomic(this.promptBasePath, builtinSystemPrompt);
   }
   /** Go back to the built-in prompt. The operator's file stays on disk and in history; only the reference goes. */
   resetPrompt(baseHash?: string) {
     const config = this.configText();
     const current = this.raw(config);
-    this.guard(this.promptPath(current), baseHash);
+    this.guard(this.activePromptPath(current), baseHash);
     const { systemPromptFile: _dropped, ...raw } = current;
     this.check(raw);
     this.replace('config', this.configPath, JSON.stringify(raw, null, 2) + '\n', hash(config));

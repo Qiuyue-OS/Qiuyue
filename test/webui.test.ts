@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { AddressInfo } from 'node:net';
@@ -19,6 +19,8 @@ import { createBackup, restoreBackup } from '../src/backup.js';
 import { builtinSystemPrompt, systemInstructions } from '../src/prompts.js';
 import { WebUi } from '../src/webui/server.js';
 import { Credentials, createRedactionSecretSource, credentialPaths, credentialNames } from '../src/credentials.js';
+import { OperatorFiles } from '../src/webui/files.js';
+import { changedSince } from '../src/webui/process.js';
 import { inspectConfig } from '../src/webui/inspect.js';
 import { ServiceJobs, LiveMirror, type LivePacket } from '../src/webui/daemon.js';
 import { html } from '../src/webui/public/lib.js';
@@ -1603,4 +1605,71 @@ test('DELETE /api/secrets removes disabled or unused file keys, guards active/en
     if (prevDeepseek === undefined) delete process.env.DEEPSEEK_API_KEY;
     else process.env.DEEPSEEK_API_KEY = prevDeepseek;
   }
+}));
+
+test('operator policy is private in config, visible in sanitized previews, and subordinate to full templates', () => page(async (call, dir) => {
+  const configPath = join(dir, 'config.json');
+  const initial = (await call('/api/config')).body;
+  const raw = { ...initial.raw, systemPolicyFile: 'policy.md' };
+  const files = new OperatorFiles(configPath);
+  const policy = 'Policy marker for the resident';
+  writeFileSync(join(dir, 'policy.md'), policy);
+  const saved = await call('/api/config', { method: 'PUT', body: { raw, hash: initial.hash } });
+  assert.equal(saved.status, 200);
+  for (const result of [saved, await call('/api/config')]) {
+    assert.ok(!JSON.stringify(result.body).includes(policy));
+    assert.ok(!Object.hasOwn(result.body.effective, 'systemPolicy'));
+  }
+  const preview = async () => (await call('/api/prompt/preview', { method: 'POST', body: {} })).body.text;
+  const config = loadConfig(configPath);
+  const inspected = inspectConfig(config);
+  assert.equal(await preview(), systemInstructions(config, inspected.activityPrompts, inspected.deferredTools, inspected.platformNotes));
+  const prompt = (await call('/api/prompt')).body;
+  assert.ok(prompt.policyTemplate.includes(policy));
+  assert.equal(files.activePromptPath(), join(dir, 'policy.md'));
+  assert.deepEqual(changedSince(1, { prompt: files.activePromptPath() }), ['prompt']);
+  assert.equal(prompt.builtin, builtinSystemPrompt);
+  const template = 'Complete template {{persona}}\n<!-- current-context -->';
+  writeFileSync(join(dir, 'policy.md'), policy + ' sk-old-value-1234');
+  assert.equal((await call('/api/prompt', { method: 'PUT', body: { hash: prompt.hash, text: template } })).status, 409);
+  const next = (await call('/api/prompt')).body;
+  assert.doesNotMatch(JSON.stringify(next) + await preview(), /sk-old-value/);
+  const full = await call('/api/prompt', { method: 'PUT', body: { hash: next.hash, text: template } });
+  assert.equal(full.status, 200);
+  assert.equal(full.body.prompt.override, template);
+  assert.equal(files.activePromptPath(), join(dir, 'system-prompt.md'));
+  assert.equal(full.body.prompt.policyTemplate, undefined);
+  assert.match(await preview(), /^Complete template/);
+  assert.ok(!(await preview()).includes(policy));
+  const reset = await call('/api/prompt', { method: 'DELETE', body: { hash: full.body.prompt.hash } });
+  assert.ok(reset.body.prompt.policyTemplate.includes(policy));
+  assert.ok((await preview()).includes(policy));
+}));
+
+test('policy paths cannot resolve to credentials by path, alias or a concurrent credential path change', () => page(async (call, dir) => {
+  const configPath = join(dir, 'config.json');
+  const original = (await call('/api/config')).body;
+  const alias = join(dir, 'copy.md');
+  linkSync(join(dir, 'credentials.json'), alias);
+  const paths = ['credentials.json', 'sub/../credentials.json', 'copy.md'];
+  if (process.platform !== 'win32') {
+    symlinkSync(alias, join(dir, 'link.md'));
+    paths.push('link.md');
+  }
+  for (const systemPolicyFile of paths) {
+    const raw = { ...original.raw, systemPolicyFile };
+    writeFileSync(configPath, JSON.stringify(raw));
+    assert.throws(() => loadConfig(configPath), /credential/i);
+    const result = await call('/api/config');
+    assert.equal(result.body.effective, null);
+    assert.doesNotMatch(JSON.stringify(result.body), /sk-old-value/);
+    assert.equal((await call('/api/prompt')).status, 400);
+  }
+  const raw = { ...original.raw, credentialsFile: 'copy.md' };
+  writeFileSync(configPath, JSON.stringify(raw));
+  const snap = (await call('/api/config')).body;
+  const response = await call('/api/config', { method: 'PUT', body: { hash: snap.hash,
+    raw: { ...original.raw, credentialsFile: 'other.json', systemPolicyFile: 'copy.md' } } });
+  assert.equal(response.status, 400);
+  assert.doesNotMatch(JSON.stringify(response.body), /sk-old-value/);
 }));

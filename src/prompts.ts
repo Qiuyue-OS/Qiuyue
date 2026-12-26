@@ -60,6 +60,11 @@ function platformGuidance(notes: readonly string[]) {
   return notes.length ? `\n\n## Platform Notes\n${notes.map(note => `- ${note}`).join('\n')}` : '';
 }
 
+export function effectiveSystemTemplate(config: Pick<PromptConfig, 'systemPrompt' | 'systemPolicy'>): string {
+  return config.systemPrompt ?? (config.systemPolicy === undefined
+    ? builtinSystemPrompt : assembleSystemTemplate(builtinKernelProtocol, config.systemPolicy));
+}
+
 /** The preview and the model share the exact same expansion and separators. */
 export function systemPromptParts(
   config: PromptConfig,
@@ -67,12 +72,7 @@ export function systemPromptParts(
   deferred: readonly DeferredTool[] = [],
   platformNotes: readonly string[] = [],
 ) {
-  const effectiveTemplate = config.systemPrompt !== undefined
-    ? config.systemPrompt
-    : config.systemPolicy !== undefined
-      ? assembleSystemTemplate(builtinKernelProtocol, config.systemPolicy)
-      : builtinSystemPrompt;
-  const template = effectiveTemplate.trimEnd();
+  const template = effectiveSystemTemplate(config).trimEnd();
   const prompt = template.replace(currentContext, '')
     .replace(/<!-- allow-fiction -->(.*?)<!-- \/allow-fiction -->/gs, (_match, text: string) => config.life.allowFiction ? text : '');
   const marker = '{{persona}}';

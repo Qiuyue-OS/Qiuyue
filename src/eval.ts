@@ -1059,11 +1059,17 @@ export function compileDeclarativeCase(spec: DeclarativeEvalCase): EvalCase {
 function buildEvalConfig(base: Config, model: ModelConfig): Config {
   const scratch = join(tmpdir(), `digital-life-eval-${process.pid}-${crypto.randomUUID()}`);
   return {
-    ...structuredClone(base),
+    // Explicit inputs keep new private configuration fields out of the fixture by default.
+    timeZone: base.timeZone,
+    uiLanguage: base.uiLanguage,
+    development: { ...base.development },
+    appReloadTimeoutMs: base.appReloadTimeoutMs,
+    webui: { host: '127.0.0.1', port: 0, tokenEnv: 'EVAL_TOKEN', service: null },
     // Use the same fictional fixture for everyone. Never send private persona or prompt files to a benchmark endpoint.
     identity: { name: EVAL_NAME },
     persona: `Friends in the group call you ${EVAL_NAME}. You enjoy music and stargazing (平时喜欢听歌和观星).`,
     systemPrompt: undefined,
+    systemPolicy: undefined,
     policies: { conversations: {}, ignoredActors: [] },
     model,
     review: { ...base.review, model },
@@ -1087,7 +1093,8 @@ function buildEvalConfig(base: Config, model: ModelConfig): Config {
       'web-reader': { app: 'web-reader', enabled: false, tools: { allow: '*', deny: [] }, settings: {} },
       'web-search': { app: 'web-search', enabled: false, tools: { allow: '*', deny: [] }, settings: {} },
     },
-    embedding: { ...base.embedding, enabled: false },
+    embedding: { enabled: false, baseUrl: '', model: '', apiKeyEnv: '', selfNames: [],
+      threshold: 0, searchThreshold: 0, limit: 0, stickerThreshold: 0, stickerLimit: 0, timeoutMs: 0 },
     life: { ...base.life, enabled: true, allowFiction: false },
     memory: { ...base.memory, recentEvents: 30 },
     limits: {
@@ -1174,7 +1181,9 @@ function reportSanitizer(config: Config, model: ModelConfig, credential: Credent
   const secrets = redactionSecrets(config, credential, [
     credential(model.apiKeyEnv),
     ...[model, config.model, config.review?.model, config.compaction.model].flatMap(item => Object.values(item?.headers ?? {})),
-    config.persona, config.systemPrompt, config.credentialsFile, config.database, config.socket,
+    config.identity?.name, config.credentialsFile, config.database, config.socket, config.appsDirectory, config.appsDataDirectory,
+    ...[config.persona, config.systemPrompt, config.systemPolicy].flatMap(text =>
+      text ? [text, ...text.split(/\r?\n/).map(line => line.trim())] : []),
   ].filter((value): value is string => Boolean(value)));
   return (text: string) => publicText(text, [...secrets, ...readRedactionSecrets(extra)]);
 }

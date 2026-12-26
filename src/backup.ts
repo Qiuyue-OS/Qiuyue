@@ -1,4 +1,6 @@
 import { randomBytes } from 'node:crypto';
+import { createCredentialGuard, isSensitiveFilename } from './credential-guard.js';
+export { createCredentialGuard } from './credential-guard.js';
 import {
   closeSync,
   copyFileSync,
@@ -151,10 +153,6 @@ function formatBackupStamp(now: Date): string {
   return `${iso.slice(0, 4)}${iso.slice(5, 7)}${iso.slice(8, 10)}T${iso.slice(11, 13)}${iso.slice(14, 16)}${iso.slice(17, 19)}-${iso.slice(20, 23)}`;
 }
 
-function isSensitiveFilename(name: string): boolean {
-  return /^(?:credentials(?:\.[^/]+)?\.json|\.env(?:\..+)?)$/i.test(name);
-}
-
 type SnapshotTree = 'drawings' | 'apps-data';
 
 // Only <instance>/.staging contains drafts. Nested directories belong to the App.
@@ -192,39 +190,6 @@ function validateSafeRelativePath(filePath: string, label: string): string[] {
     throw new Error(`${label} contains invalid path segments ("${filePath}").`);
   }
   return segments;
-}
-
-export function createCredentialGuard(credentialsFiles: string | readonly string[]): (candidate: string) => boolean {
-  const inputs = typeof credentialsFiles === 'string' ? [credentialsFiles] : credentialsFiles;
-  const protectedPaths = new Set<string>();
-  const protectedFiles = new Set<string>();
-  const identity = (path: string) => {
-    const stat = statSync(path, { bigint: true });
-    return `${stat.dev}:${stat.ino}`;
-  };
-  for (const credFile of inputs) {
-    if (!credFile) continue;
-    const resolvedCred = resolve(credFile);
-    protectedPaths.add(resolvedCred);
-    try {
-      if (existsSync(resolvedCred)) {
-        protectedPaths.add(realpathSync(resolvedCred));
-        protectedFiles.add(identity(resolvedCred));
-      }
-    } catch { /* ignore */ }
-  }
-  return (candidate: string) => {
-    const resolved = resolve(candidate);
-    if (protectedPaths.has(resolved)) return true;
-    if (isSensitiveFilename(basename(resolved))) return true;
-    try {
-      if (existsSync(resolved)) {
-        const real = realpathSync(resolved);
-        if (protectedPaths.has(real) || isSensitiveFilename(basename(real)) || protectedFiles.has(identity(real))) return true;
-      }
-    } catch { /* ignore */ }
-    return false;
-  };
 }
 
 function isSubPath(parent: string, child: string): boolean {

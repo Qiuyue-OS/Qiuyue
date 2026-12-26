@@ -30,7 +30,7 @@ export function PromptWorkspace({ live, overview, active = true, detail, refresh
   const [text, setText] = useState(null);
   const [dialog, setDialog] = useState(null);
   const [result, setResult] = useState(null);
-  const saved = prompt.data?.override ?? prompt.data?.builtin;
+  const saved = prompt.data?.override ?? prompt.data?.policyTemplate ?? prompt.data?.builtin;
   const dirty = text !== null && text !== saved;
   useUnsavedChanges(dirty);
   const change = useFileReview('/api/prompt', prompt, () => setDialog(null), () => {
@@ -56,7 +56,7 @@ export function PromptWorkspace({ live, overview, active = true, detail, refresh
     setResult(result);
     setText(current => current === text ? null : current);
     refresh?.();
-    toast(reset ? t('Back to the built-in prompt after a restart.', '重启后恢复为内置提示词。')
+    toast(reset ? t('Full override removed. Restart to apply.', '已移除整份覆盖模板，重启后生效。')
       : t('Saved. Restart the daemon to use it.', '已保存，重启常驻进程后生效。'), 'ok');
   });
 
@@ -72,6 +72,9 @@ export function PromptWorkspace({ live, overview, active = true, detail, refresh
       </div>
     </div>
 
+    ${data.hasPolicy ? html`<p class="note">${data.override === undefined
+      ? t('The editor includes systemPolicyFile. Saving creates a full template that takes precedence over that policy.', '编辑器已合入 systemPolicyFile。保存后将使用完整模板，优先于独立策略。')
+      : t('This full template takes precedence over systemPolicyFile. Removing it reactivates that policy.', '当前完整模板优先于 systemPolicyFile。移除模板后将恢复使用独立策略。')}</p>` : null}
     ${data.builtinChanged ? html`<div class="note warn">${t('The built-in prompt has changed since your template was last saved.', '你上次保存覆盖文件之后，内置提示词有了更新，覆盖文件不会自动跟上。')}
       <button class="link" onClick=${() => setDialog({ type: 'upstream' })}>${t('See upstream changes', '查看内置版本的改动')}</button></div>` : null}
     ${result ? html`<${ContextNote} context=${result.context} />` : null}
@@ -109,8 +112,8 @@ export function PromptWorkspace({ live, overview, active = true, detail, refresh
       <p class="note warn">${t('The next start begins a fresh working context.', '下次启动时工作上下文会重新开始。')}${data.override === undefined ? t(' Saved as system-prompt.md beside config.json.', ' 将保存为 config.json 旁边的 system-prompt.md。') : ''}</p>
       <${DiffView} before=${saved} after=${value} />
       ${change.warning}<//>` : null}
-    ${dialog?.type === 'reset' ? html`<${Modal} busy=${change.busy} title=${t('Use built-in prompt', '恢复内置提示词')} onClose=${change.close}
-      footer=${html`<button class="ghost" disabled=${change.busy} onClick=${change.close}>${t('Cancel', '取消')}</button><button class="danger" disabled=${change.blocked} onClick=${() => submit(true)}>${t('Use built-in', '恢复内置')}</button>`}>
+    ${dialog?.type === 'reset' ? html`<${Modal} busy=${change.busy} title=${t('Remove full template', '移除完整模板')} onClose=${change.close}
+      footer=${html`<button class="ghost" disabled=${change.busy} onClick=${change.close}>${t('Cancel', '取消')}</button><button class="danger" disabled=${change.blocked} onClick=${() => submit(true)}>${t('Remove override', '移除覆盖')}</button>`}>
       <p>${t('systemPromptFile is removed from config.json. Your file stays on disk and in the version history. The next start begins a fresh working context.', '会从 config.json 删除 systemPromptFile。你的文件仍保留在磁盘和历史版本中。下次启动时工作上下文会重新开始。')}</p>
       ${dirty ? html`<p class="note warn">${t('This also discards the unsaved template.', '恢复后将放弃当前未保存的模板草稿。')}</p>` : null}
       ${change.warning}<//>` : null}

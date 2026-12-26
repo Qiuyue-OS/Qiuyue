@@ -5,6 +5,7 @@ dist/
 config.json
 persona.md
 system-prompt.md
+system-policy.md
 data/
 docker-data/
 *.sqlite*

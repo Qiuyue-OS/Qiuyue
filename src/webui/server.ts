@@ -835,7 +835,7 @@ export class WebUi {
           error,
           embedding: { enabled: config ? config.embedding.enabled : raw.embedding?.enabled === true },
         },
-        daemon: { running, pid, startedAt, changed: changedSince(startedAt, { config: this.files.configPath, persona: personaFile, prompt: this.files.promptPath(raw), credentials: credentials.paths.file }) },
+        daemon: { running, pid, startedAt, changed: changedSince(startedAt, { config: this.files.configPath, persona: personaFile, prompt: this.files.activePromptPath(raw), credentials: credentials.paths.file }) },
         service: serviceBackend ? await serviceBackend.state() : null,
         desktop: this.desktopInfoPayload(),
         live: { connected: this.mirror.connected, message: this.mirror.message },
@@ -1374,7 +1374,7 @@ export class WebUi {
       let raw: Record<string, any> | null = null;
       try { raw = this.files.raw(text); } catch { /* the raw editor shows the text to repair */ }
       const { config, error } = raw ? this.current() : { config: undefined, error: 'The configuration is not valid JSON.' };
-      const { persona: _persona, systemPrompt: _prompt, ...effective } = config ?? ({} as Partial<Config>);
+      const { persona: _persona, systemPrompt: _prompt, systemPolicy: _policy, ...effective } = config ?? ({} as Partial<Config>);
       return {
         text,
         hash: hash(text),
@@ -1397,7 +1397,7 @@ export class WebUi {
       const config = this.files.saveConfig(body.raw, body.hash);
       // Return the same safe settings as GET, with the hash of this write.
       // A second GET could race the next edit or read another session's file.
-      const { persona: _persona, systemPrompt: _prompt, ...effective } = config;
+      const { persona: _persona, systemPrompt: _prompt, systemPolicy: _policy, ...effective } = config;
       return { hash: hash(this.files.configText()), identityName: residentDisplayName(config), context, effective };
     });
     this.on('GET', '/api/history/:kind', ({ params }) => this.files.history(this.kind(params[0]!)));
@@ -1445,14 +1445,15 @@ export class WebUi {
       const savedHash = this.files.savePersona(String(body.text ?? ''), body.hash);
       return { ...this.after(), hash: savedHash };
     });
-    this.on('GET', '/api/prompt', () => this.files.prompt());
+    const promptSnapshot = () => this.files.prompt(text => maskInlineData(redactActionText(text, this.allKnownSecrets())));
+    this.on('GET', '/api/prompt', promptSnapshot);
     this.on('PUT', '/api/prompt', ({ body }) => {
       this.files.savePrompt(String(body.text ?? ''), body.hash);
-      return { ...this.after(), prompt: this.files.prompt() };
+      return { ...this.after(), prompt: promptSnapshot() };
     });
     this.on('DELETE', '/api/prompt', ({ body }) => {
       this.files.resetPrompt(body.hash);
-      return { ...this.after(), prompt: this.files.prompt() };
+      return { ...this.after(), prompt: promptSnapshot() };
     });
     this.on('GET', '/api/context/breakdown', ({ url }) => {
       const current = this.current();
@@ -1492,6 +1493,7 @@ export class WebUi {
       const prompt = itemizeSystemPrompt({
         persona: clean(persona), life: { allowFiction: Boolean(config?.life.allowFiction ?? raw.life?.allowFiction ?? true) },
         systemPrompt: template === undefined ? undefined : clean(template),
+        systemPolicy: template === undefined && config?.systemPolicy !== undefined ? clean(config.systemPolicy) : undefined,
       }, activities, deferredTools, platformNotes, contextWindow(config));
       return {
         ...prompt, chars: prompt.totalChars, tokens: prompt.totalTokens, activities, platformNotes, pluginSource, deferredTools,

@@ -1020,3 +1020,59 @@ test('CLI exports JSON and Markdown against a local model endpoint, with a summa
   assert.match(failed, /single_message_default.*Fail.*Did not answer/);
   assert.equal(process.exitCode, 1);
 });
+
+test('main and review eval send only built-in instructions to a loopback backend, including model overrides', async t => {
+  const received: string[] = [];
+  const server = createServer(async (request, response) => {
+    const parts: Buffer[] = [];
+    for await (const part of request) parts.push(part);
+    const messages = JSON.parse(Buffer.concat(parts).toString()).messages;
+    received.push(JSON.stringify(messages));
+    const read = messages.some((m: any) => m.role === 'tool');
+    const review = messages.some((m: any) => JSON.stringify(m).includes('Time to consolidate memory'));
+    const delta = review && !read
+      ? { role: 'assistant', tool_calls: [{ id: 'read_fixture', index: 0, type: 'function',
+          function: { name: 'read_chat_record', arguments: JSON.stringify({ conversation: CONVERSATION_REF }) } }] }
+      : { role: 'assistant', content: 'Quiet.' };
+    const chunk = { id: 'eval-local', object: 'chat.completion.chunk', created: 1, model: 'eval-model',
+      choices: [{ index: 0, delta, finish_reason: 'tool_calls' in delta ? 'tool_calls' : 'stop' }] };
+    response.writeHead(200, { 'content-type': 'text/event-stream' });
+    response.end(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`);
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const model = { ...evalTestModel, baseUrl: `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`, maxRetries: 0 };
+  for (const role of ['main', 'review'] as const) {
+    for (const mode of ['policy', 'full', 'both']) {
+      received.length = 0;
+      const cfg = evalCfg();
+      cfg.model = model;
+      cfg.persona = 'private-persona-marker';
+      cfg.identity = { name: 'private-identity-marker' };
+      cfg.systemPolicy = mode === 'full' ? undefined : 'private-policy-marker\n';
+      cfg.systemPrompt = mode === 'policy' ? undefined : 'private-template-marker {{persona}}\n<!-- current-context -->';
+      const report = await evalModel({ config: cfg, role, credential: () => 'private-key-marker',
+        ...(mode === 'both' ? { modelOverride: { ...model, id: 'override-model' } } : {}),
+        caseIds: [role === 'main' ? 'silence_technical_chatter' : 'review_no_habit_from_single_tease'] });
+      assert.equal(report.ok, true);
+      assert.equal(received.length, role === 'main' ? 1 : 2);
+      for (const messages of received) {
+        assert.ok(!messages.includes('private-'), `${role} ${mode} leaked private fields`);
+        assert.ok(messages.includes('Participation & Restraint'));
+      }
+    }
+  }
+});
+
+test('evaluation reports redact policy lines and private fields even when echoed separately', async () => {
+  const cfg = evalCfg();
+  cfg.systemPolicy = 'private-policy-marker\nprivate-second-line\n';
+  cfg.identity = { name: 'private-identity-marker' };
+  const { backend } = fauxBackend(() => answer('Quiet.'));
+  const report = await evalModel({ config: cfg, backend, credential: () => 'private-key-marker', cases: [{
+    id: 'custom', category: 'custom', description: 'private-policy-marker', events: [{ text: 'fixture' }],
+    evaluate: () => ({ passed: false, failure: 'private-second-line', notes: ['private-identity-marker', 'private-key-marker'] }),
+  }] });
+  assert.doesNotMatch(JSON.stringify(report) + formatEvalMarkdown(report), /private-/);
+});

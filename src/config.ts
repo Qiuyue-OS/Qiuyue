@@ -42,6 +42,7 @@ import {
 } from './domain.js';
 import { parseConversationRef, parsePersonRef, type ConversationType } from './identity.js';
 import { atModelPath, independentModelUses, modelReadiness, validateModelConfig, type ModelConfig, type ModelPath } from './model.js';
+import { createCredentialGuard } from './credential-guard.js';
 import { checkSystemPrompt } from './prompts.js';
 import { DEFAULT_TIME_ZONE, isValidTimeZone } from './record-format.js';
 import { ui } from './ui-language.js';
@@ -439,6 +440,22 @@ export function appCredentials(
   return { problems, warnings };
 }
 
+export function policyPath(configPath: string, raw: Record<string, unknown>, previousCredentials?: string): string | undefined {
+  if (raw.systemPolicyFile === undefined) return;
+  if (typeof raw.systemPolicyFile !== 'string' || !raw.systemPolicyFile.trim() || raw.systemPolicyFile.trim() !== raw.systemPolicyFile) {
+    throw new Error('systemPolicyFile must be a non-empty file path without surrounding whitespace.');
+  }
+  const base = dirname(resolve(configPath));
+  const path = resolve(base, raw.systemPolicyFile);
+  const protectedFiles = [credentialPaths(configPath, raw.credentialsFile).file, resolve(base, 'credentials.json'), configPath];
+  if (previousCredentials) protectedFiles.push(previousCredentials);
+  if (createCredentialGuard(protectedFiles)(path)) throw new Error('systemPolicyFile must be separate from credentials and configuration.');
+  const otherInputs = [raw.personaFile, raw.systemPromptFile, raw.database ?? 'data/life.sqlite']
+    .filter((value): value is string => typeof value === 'string').map(value => resolve(base, value));
+  if (createCredentialGuard(otherInputs)(path)) throw new Error('systemPolicyFile must be separate from persona, full template and database.');
+  return path;
+}
+
 export function loadConfig(path: string): Config {
   const parsed = JSON.parse(readFileSync(path, 'utf8'));
   if (!isPlainObject(parsed)) throw new Error('Configuration must be a JSON object.');
@@ -482,9 +499,7 @@ export function loadConfig(path: string): Config {
   if (raw.systemPromptFile !== undefined && (typeof raw.systemPromptFile !== 'string' || !raw.systemPromptFile.trim())) {
     throw new Error('systemPromptFile must be a non-empty file path when set.');
   }
-  if (raw.systemPolicyFile !== undefined && (typeof raw.systemPolicyFile !== 'string' || !raw.systemPolicyFile.trim())) {
-    throw new Error('systemPolicyFile must be a non-empty file path when set.');
-  }
+  const policy = policyPath(path, raw);
 
   if (raw.appsDirectory !== undefined && (typeof raw.appsDirectory !== 'string' || !raw.appsDirectory.trim())) {
     throw new Error('appsDirectory must be a non-empty directory path.');
@@ -522,7 +537,7 @@ export function loadConfig(path: string): Config {
     socket: resolve(base, raw.socket ?? 'data/control.sock'),
     persona,
     ...(raw.systemPromptFile === undefined ? {} : { systemPrompt: readFileSync(resolve(base, raw.systemPromptFile), 'utf8') }),
-    ...(raw.systemPolicyFile === undefined ? {} : { systemPolicy: readFileSync(resolve(base, raw.systemPolicyFile), 'utf8') }),
+    ...(policy === undefined ? {} : { systemPolicy: readFileSync(policy, 'utf8') }),
     webui: webuiSettings(raw),
     appsDirectory,
     appsDataDirectory,
