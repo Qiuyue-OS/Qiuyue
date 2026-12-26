@@ -519,6 +519,9 @@ export class PiBrain implements Brain {
               }
             }
           }
+          if ('summarySources' in message && Array.isArray(message.summarySources)) {
+            for (const id of message.summarySources) if (typeof id === 'string') this.requestSources.add(id);
+          }
         }
         const recalled = new Set((selection.recalled as { id: string }[]).map(item => item.id));
         for (const { memory, similarity } of memoryView.recalled) {

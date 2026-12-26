@@ -55,7 +55,7 @@ export function mergeConsecutiveUserMessages(messages: Message[]): Message[] {
   return merged;
 }
 export function toModelMessages(messages: AgentMessage[], options?: { mergeUsers?: boolean }): Message[] {
-  const converted = messages.map(message => message.role === 'observation' || (message.role === 'user' && 'seedEventIds' in message) ? { role: 'user', content: message.content, timestamp: message.timestamp } : message) as Message[];
+  const converted = messages.map(message => message.role === 'observation' || (message.role === 'user' && ('seedEventIds' in message || 'summarySources' in message)) ? { role: 'user', content: message.content, timestamp: message.timestamp } : message) as Message[];
   return options?.mergeUsers ? mergeConsecutiveUserMessages(converted) : converted;
 }
 function contentTokens(content: unknown): number {

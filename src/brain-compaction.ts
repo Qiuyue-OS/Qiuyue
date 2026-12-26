@@ -205,6 +205,13 @@ export class ContextCompactor {
     const next = [...body, runtimeMessage(runtimeUpdate(snapshotRuntime)!)];
     const beforeTokens = estimatedContextTokens(messages); const afterTokens = estimatedContextTokens(next);
     if (afterTokens >= beforeTokens || afterTokens > limit) return messages;
+    const summarySources = 'summarySources' in job.summary && Array.isArray(job.summary.summarySources)
+      ? job.summary.summarySources.filter((id): id is string => typeof id === 'string')
+      : [];
+    if (summarySources.length) {
+      this.host.store.archiveContext([job.summary], [...new Set([...this.host.getThought().sources, ...summarySources])]);
+      this.host.pendingInputs.add(job.summary);
+    }
     this.host.meter.reset();
     this.host.setRuntimeSnapshot(snapshotRuntime, next.at(-1)!);
     this.host.syncDeclaredTools?.(next, unloaded);
@@ -212,9 +219,34 @@ export class ContextCompactor {
     return next;
   }
 
+  private seedSourcesFor(messages: readonly AgentMessage[]): Map<AgentMessage, string[]> {
+    const map = new Map<AgentMessage, string[]>();
+    let activeSeedSources: string[] | undefined;
+    for (const message of messages) {
+      if ('seedEventIds' in message && Array.isArray(message.seedEventIds)) {
+        const seedTurnSources = new Set<string>();
+        for (const id of message.seedEventIds) if (typeof id === 'string') seedTurnSources.add(id);
+        if ('seedActionIds' in message && Array.isArray(message.seedActionIds)) {
+          for (const id of message.seedActionIds) {
+            if (typeof id !== 'string') continue;
+            for (const source of this.host.store.actionById(id)?.sources ?? []) seedTurnSources.add(source);
+          }
+        }
+        activeSeedSources = [...seedTurnSources];
+        map.set(message, activeSeedSources);
+      } else if (activeSeedSources && (message.role === 'assistant' || message.role === 'toolResult')) {
+        map.set(message, activeSeedSources);
+      } else {
+        activeSeedSources = undefined;
+      }
+    }
+    return map;
+  }
+
   private prune(messages: AgentMessage[], recent: number, thought: ThoughtContext, live = messages) {
     const pruned = pruneToolResults(messages, recent);
     let pending: AgentMessage | undefined;
+    const seedSources = this.seedSourcesFor(messages);
     const originals = messages.filter((message, i) => {
       const shown = pruned.messages[i]!;
       // Background jobs work on a clone. Check ownership against the live
@@ -225,7 +257,14 @@ export class ContextCompactor {
       }
       return shown !== message;
     });
-    if (originals.length) this.host.store.archiveContext(originals, [...thought.sources]);
+    if (originals.length) {
+      this.host.store.transaction(() => {
+        for (const original of originals) {
+          const extra = seedSources.get(original);
+          this.host.store.archiveContext([original], extra?.length ? [...new Set([...thought.sources, ...extra])] : [...thought.sources]);
+        }
+      });
+    }
     return { ...pruned, pending };
   }
 
@@ -329,7 +368,29 @@ export class ContextCompactor {
         this.host.pendingInputs.add(preview);
       }
     }
-    const ids = store.archiveContext(removed, [...thought.sources]);
+    const pendingIds = background ? new Set([...this.host.pendingInputs].map(contextRecordId)) : undefined;
+    const isPending = (message: AgentMessage) => this.host.pendingInputs.has(message) || Boolean(pendingIds?.has(contextRecordId(message)));
+    const seedSources = this.seedSourcesFor(removed);
+    const carriedSources = new Set<string>();
+    const ids: string[] = [];
+    store.transaction(() => {
+      for (const message of removed) {
+        const seedExtra = seedSources.get(message);
+        if (seedExtra) {
+          if ('seedEventIds' in message && isPending(message)) {
+            for (const id of seedExtra) carriedSources.add(id);
+          }
+          ids.push(...store.archiveContext([message], [...new Set([...thought.sources, ...seedExtra])]));
+        } else {
+          const carried = 'summarySources' in message && Array.isArray(message.summarySources)
+            ? message.summarySources.filter((id): id is string => typeof id === 'string')
+            : [];
+          if (carried.length && isPending(message)) for (const id of carried) carriedSources.add(id);
+          ids.push(...store.archiveContext([message], carried.length ? [...new Set([...thought.sources, ...carried])] : [...thought.sources]));
+        }
+      }
+    });
+    const carriedList = [...carriedSources];
     // `removed` skips system messages, such as a tool loaded mid-history; count the prefix by position so it ends on a whole exchange.
     if (background) background.prefix = background.original.slice(0, messages.indexOf(removed.at(-1)!) + 1).map(contextRecordId);
     const { framing, references, reserve } = summaryEnvelope(ids);
@@ -368,7 +429,12 @@ export class ContextCompactor {
       ? { system, unloaded: [] as string[] }
       : pruneSystemTools(system, kept, deferredNames, blockedNames);
     const replacement = (text: string) => {
-      const summary: Message = { role: 'user', content: framing + text + references, timestamp: Date.now() };
+      const summary: Message & { summarySources?: string[] } = {
+        role: 'user',
+        content: framing + text + references,
+        timestamp: Date.now(),
+        ...(carriedList.length ? { summarySources: carriedList } : {}),
+      };
       const compacted = [nextSystem, ...pinned, summary, ...kept];
       const before = estimatedContextTokens(messages); const after = estimatedContextTokens(compacted);
       return after < before && after <= budget ? { summary, compacted, before, after } : undefined;
@@ -429,7 +495,8 @@ export class ContextCompactor {
     const record = { runId, owner, provider: model.provider, model: model.id, beforeTokens: result.before, afterTokens: result.after, removedMessages: removed.length, includedRecentContext, ...(truncated ? { truncated } : {}), ...(failure ? { setAside: failure } : {}), ...(unloaded.length ? { unloadedTools: unloaded } : {}), firstKeptRecordId: kept[0] ? contextRecordId(kept[0]) : undefined, summaryRecordId: contextRecordId(result.summary) };
     if (background) { background.summary = result.summary; background.record = record; }
     else {
-      store.archiveContext([result.summary], [...thought.sources]);
+      store.archiveContext([result.summary], carriedList.length ? [...new Set([...thought.sources, ...carriedList])] : [...thought.sources]);
+      if (carriedList.length) this.host.pendingInputs.add(result.summary);
       this.host.meter.reset();
       this.host.setRuntimeSnapshot(snapshotRuntime!, result.compacted.at(-1)!);
       this.host.syncDeclaredTools?.(result.compacted, unloaded);

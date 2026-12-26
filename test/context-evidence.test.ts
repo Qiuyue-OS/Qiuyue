@@ -415,3 +415,183 @@ test('reading an archived observation and delta follows the actual event and act
     dependsOn(store, dropped.id, false);
   } finally { store.close(); }
 });
+
+for (const mode of ['foreground', 'overflow'] as const) {
+  test(`seeded conversation compacted before first acceptance (${mode}) retains seed event and action sources across forget and restart`, async t => {
+    const dir = mkdtempSync(join(tmpdir(), `seed-compact-${mode}-`));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const path = join(dir, 'life.sqlite');
+    const store = new Store(path, true);
+    const f = fixture(undefined, store);
+    try {
+      store.setSetting('lifeEnabled', true);
+      f.cfg.memory.recentEvents = 1;
+      f.cfg.compaction.keepRecentTokens = 200;
+      f.cfg.compaction.summaryMaxTokens = 350;
+      f.cfg.limits.outputReserveTokens = 4096;
+      f.cfg.limits.contextSafetyTokens = 500;
+      const secretMarker = 'ORCHID-SEED-SECRET-99';
+      const secretEv = event(store, `Confidential note: ${secretMarker}`, 200);
+      store.acknowledge(store.claim(10)!.batchId);
+      const secretMem = store.writeMemory({
+        kind: 'experience', title: 'Secret orchid', content: `Secret password is ${secretMarker}`, importance: 7, sources: [secretEv.id],
+      }, false);
+      const unrelatedEv = event(store, 'Completely unrelated garden note', 300);
+      store.acknowledge(store.claim(10)!.batchId);
+      const unrelatedMem = store.writeMemory({
+        kind: 'experience', title: 'Garden', content: 'Unrelated garden detail', importance: 5, sources: [unrelatedEv.id],
+      }, false);
+
+      // Seed a successful chat action in group 100 that rested on secretMem.
+      // Keep foreground seed under buildSeedTurns's 15% seedBudget; in overflow use >1000-token seed toolResult
+      // to also exercise pre-compaction pruneToolResults archiving of seeded tool results!
+      const seedTrigger = event(store, 'Can you remind me what we noted? ' + '梅'.repeat(200), 100);
+      store.acknowledge(store.claim(10)!.batchId);
+      const sent = store.beginAction(
+        `seed-action-${mode}`, 'qq_main__send_group_msg',
+        { group_id: 100, message: textMsg(`Remembered ${secretMarker} ` + '兰'.repeat(mode === 'foreground' ? 600 : 1200)) },
+        [seedTrigger.id, secretMem.id], [seedTrigger.id], null, seedTrigger.source!.conversation!, true,
+      );
+      store.finishAction(sent.action.id, 'success', { message_id: 9001 });
+      // Spacer outside group 100 so recentEvents=1 does not re-introduce seedTrigger or secretEv.
+      event(store, 'Spacer message', 400);
+      store.acknowledge(store.claim(10)!.batchId);
+
+      // Fresh brain loads seeded turns into a new context (no saved checkpoint).
+      f.cfg.limits.contextTokens = 200_000;
+      f.restart();
+      // For foreground compaction, size the budget so seedTurns (~1500 tokens < 15% of ~14.5k budget) is kept,
+      // while [system + seedTurns + Turn1 + snapshot] exceeds budget and [system + summary + Turn1 + snapshot] fits.
+      if (mode === 'foreground') {
+        const systemTok = estimatedContextTokens(f.brain.agent.state.messages);
+        f.cfg.limits.contextTokens = f.cfg.limits.outputReserveTokens + f.cfg.limits.contextSafetyTokens + systemTok + 3200;
+      }
+      const turn1Ev = event(store, 'Turn 1 heavy prompt ' + '风'.repeat(mode === 'foreground' ? 1500 : 100), 500);
+
+      let summarySawSecret = false;
+      let wireHadSummarySourcesField = false;
+      let archivedSeedToolResultId: string | undefined;
+      let summaryId: string | undefined;
+      f.faux.setResponses([
+        ...(mode === 'overflow' ? [() => answer('', { stopReason: 'error', errorMessage: 'prompt is too long: 213462 tokens > 200000 maximum' })] : []),
+        ctx => {
+          summarySawSecret = JSON.stringify(ctx.messages).includes(secretMarker);
+          return answer(`Earlier summary: sent ${secretMarker} in group 100.`);
+        },
+        ctx => {
+          wireHadSummarySourcesField = ctx.messages.some(m => 'summarySources' in (m as unknown as Record<string, unknown>));
+          assert.ok(JSON.stringify(ctx.messages).includes(secretMarker), 'main decision sees compacted summary');
+          return decide();
+        },
+        answer('Done'),
+      ]);
+      await f.brain.run(store.claim(10)!);
+      assert.equal(summarySawSecret, true);
+      assert.equal(wireHadSummarySourcesField, false, 'summarySources internal metadata must never leak to wire messages');
+      assert.equal(store.logs(100).some(l => l.kind === 'context_compacted'), true);
+      // Both seedTrigger and secretMem must cascade to activity/wake/pursuit; unrelatedMem must NOT!
+      dependsOn(store, seedTrigger.id, true);
+      dependsOn(store, secretMem.id, true);
+      dependsOn(store, unrelatedMem.id, false);
+      // Verify archived seed toolResult and summary in context_records carry secretMem without tainting unrelated records.
+      const archivedRows = store.db.prepare('SELECT id, message, source_ids FROM context_records').all() as { id: string; message: string; source_ids: string }[];
+      const seedToolRow = archivedRows.find(r => r.message.includes('toolResult') && r.message.includes(secretMarker));
+      const summaryRow = archivedRows.find(r => r.message.includes('Earlier summary: sent ' + secretMarker));
+      assert.ok(seedToolRow, 'seeded toolResult must be archived');
+      assert.ok(summaryRow, 'continuity summary must be archived');
+      archivedSeedToolResultId = seedToolRow.id;
+      summaryId = summaryRow.id;
+      assert.ok(JSON.parse(seedToolRow.source_ids).includes(secretMem.id));
+      assert.ok(JSON.parse(summaryRow.source_ids).includes(secretMem.id));
+
+      // A subsequent independent thought must NOT over-inherit secretMem from the already-accepted summary!
+      f.cfg.limits.contextTokens = 200_000;
+      f.restart();
+      event(store, 'Independent later topic', 600);
+      f.faux.setResponses([
+        answer(call('schedule_activity', { title: 'Independent plan', kind: 'life', at: new Date(Date.now() + 2 * 86_400_000).toISOString() })),
+        answer('Done'),
+      ]);
+      await f.brain.run(store.claim(10)!);
+      const independent = store.wakes().find(w => w.title === 'Independent plan')!;
+      assert.ok(!store.forgetPlan(secretMem.id).includes(independent.id), 'independent plan must not be over-forgotten');
+
+      // Reading archived seedToolResult or archived summary via read_context in a fresh thought must cite secretMem.
+      const readCtxEv = event(store, 'Look back at archived summary', 700);
+      f.faux.setResponses([
+        answer([call('read_context', { id: archivedSeedToolResultId! }), call('read_context', { id: summaryId! })]),
+        answer(call('schedule_activity', { title: 'Archive-derived plan', kind: 'life', at: new Date(Date.now() + 3 * 86_400_000).toISOString() })),
+        answer('Done'),
+      ]);
+      await f.brain.run(store.claim(10)!);
+      const archiveDerived = store.wakes().find(w => w.title === 'Archive-derived plan')!;
+      assert.ok(store.forgetPlan(secretMem.id).includes(archiveDerived.id));
+      assert.ok(!store.forgetPlan(unrelatedMem.id).includes(archiveDerived.id));
+      assert.ok(readCtxEv.id && turn1Ev.id);
+
+      // Forgetting secretMem clears derived activity/wake/pursuit & archive-derived plan, preserves independent plan, and leaves zero leak on reopen!
+      store.forget(secretMem.id);
+      assert.equal(store.settings().activity, '');
+      assert.deepEqual(store.wakes().map(w => w.id), [independent.id]);
+      assert.deepEqual(store.pursuits(), []);
+      assert.ok(store.memory(unrelatedMem.id), 'unrelated memory stays intact');
+    } finally { store.close(); }
+    await verifyReopen(path);
+  });
+}
+
+test('cancelled request after seed compaction does not prematurely commit summarySources or count recalls', async () => {
+  const f = fixture();
+  const { store } = f;
+  try {
+    store.setSetting('lifeEnabled', true);
+    f.cfg.memory.recentEvents = 1;
+    f.cfg.compaction.keepRecentTokens = 200;
+    f.cfg.compaction.summaryMaxTokens = 350;
+    const secretEv = event(store, 'Secret cancel marker', 200);
+    store.acknowledge(store.claim(10)!.batchId);
+    const secretMem = store.writeMemory({ kind: 'experience', title: 'Secret', content: 'Cancel secret', importance: 7, sources: [secretEv.id] }, false);
+    const seedEv = event(store, 'Trigger seed', 100);
+    store.acknowledge(store.claim(10)!.batchId);
+    const sent = store.beginAction('seed-cancel', 'qq_main__send_group_msg', { group_id: 100, message: textMsg('Cancel secret') }, [seedEv.id, secretMem.id], [seedEv.id], null, seedEv.source!.conversation!, true);
+    store.finishAction(sent.action.id, 'success', { message_id: 9002 });
+    event(store, 'Spacer', 400);
+    store.acknowledge(store.claim(10)!.batchId);
+    f.restart();
+    event(store, 'Overflow then abort', 500);
+    f.faux.setResponses([
+      () => answer('', { stopReason: 'error', errorMessage: 'prompt is too long: 213462 tokens > 200000 maximum' }),
+      () => answer('Summary carrying Cancel secret'),
+      () => { f.brain.cancelThought(); return answer('', { stopReason: 'aborted' }); },
+    ]);
+    await assert.rejects(() => f.brain.run(store.claim(10)!));
+    assert.equal(f.brain.thought.sources.has(secretMem.id), false, 'aborted request must not commit summarySources');
+    assert.equal(store.recalls(secretMem.id), undefined, 'aborted request must not count recalls');
+  } finally { store.close(); }
+});
+
+test('legacy working_context checkpoint without pendingInputs or summarySources restores cleanly without wiping user data', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'legacy-ckpt-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, 'life.sqlite');
+  const store = new Store(path, true);
+  const f = fixture(undefined, store);
+  try {
+    const ev = event(store, 'Existing user memory', 100);
+    f.faux.setResponses([answer('Acknowledged')]);
+    await f.brain.run(store.claim(10)!);
+    const kept = store.writeMemory({ kind: 'note', title: 'User note', content: 'Must not be wiped', importance: 6, sources: [ev.id] }, false);
+    // Simulate a legacy checkpoint row lacking pendingInputs and summarySources fields.
+    store.db.prepare("UPDATE working_context SET data=json_remove(data, '$.pendingInputs') WHERE id=1").run();
+    f.restart();
+    event(store, 'Next turn after legacy restore', 100);
+    let sawHistory = false;
+    f.faux.setResponses([ctx => {
+      sawHistory = JSON.stringify(ctx.messages).includes('Existing user memory');
+      return answer('Still here');
+    }]);
+    await f.brain.run(store.claim(10)!);
+    assert.equal(sawHistory, true, 'legacy checkpoint restores prior conversation history');
+    assert.ok(store.memory(kept.id), 'existing user memories remain untouched');
+  } finally { store.close(); }
+});
