@@ -29,42 +29,49 @@ export class LiveMirror {
   private listeners = new Set<(packet: LivePacket) => void>();
   private stop: () => void;
   private readonly follow: () => () => void;
+  private followId = 0;
   private refreshing = false;
   constructor(socket: string, private keep = 300, profile?: ControlProfile) {
-    this.follow = () => followDisplay(socket, packet => {
-      if (packet.type === 'snapshot') {
-        this.status = packet.status; this.items = new Map(packet.items.slice(-this.keep).map(item => [item.id, item]));
-        // The first snapshot arrives just before followDisplay reports the connection.
-        if (this.connected) this.broadcast(this.snapshot());
-      } else if (packet.type === 'event' && this.connected) {
-        const { change } = packet;
-        if (change.type === 'status') this.status = change.status;
-        else {
-          this.items.delete(change.item.id); this.items.set(change.item.id, change.item);
-          if (this.items.size > this.keep) this.items.delete(this.items.keys().next().value!);
+    this.follow = () => {
+      const id = ++this.followId;
+      return followDisplay(socket, packet => {
+        if (id !== this.followId) return;
+        if (packet.type === 'snapshot') {
+          this.status = packet.status; this.items = new Map(packet.items.slice(-this.keep).map(item => [item.id, item]));
+          // The first snapshot arrives just before followDisplay reports the connection.
+          if (this.connected) this.broadcast(this.snapshot());
+        } else if (packet.type === 'event' && this.connected) {
+          const { change } = packet;
+          if (change.type === 'status') this.status = change.status;
+          else {
+            this.items.delete(change.item.id); this.items.set(change.item.id, change.item);
+            if (this.items.size > this.keep) this.items.delete(this.items.keys().next().value!);
+          }
+          this.broadcast({ type: 'change', change });
         }
-        this.broadcast({ type: 'change', change });
-      }
-    }, (connected, message) => {
-      const wasConnected = this.connected;
-      this.refreshing = false;
-      this.connected = connected; this.message = message;
-      if (wasConnected && connected) return; // The new baseline was already broadcast above.
-      if (!connected) {
-        this.items.clear();
-        this.status = undefined;
-        if (wasConnected) {
-          // Offline forget can invalidate the entire display. Cancel the follower's
-          // retry after its close handler finishes and start without its replay cursor.
-          queueMicrotask(this.stop);
-          const retry = setTimeout(() => { this.stop = this.follow(); }, 1000);
-          this.stop = () => clearTimeout(retry);
+      }, (connected, message) => {
+        if (id !== this.followId) return;
+        const wasConnected = this.connected;
+        this.refreshing = false;
+        this.connected = connected; this.message = message;
+        if (wasConnected && connected) return; // The new baseline was already broadcast above.
+        if (!connected) {
+          this.items.clear();
+          this.status = undefined;
+          if (wasConnected) {
+            // Offline forget can invalidate the entire display. Cancel the follower's
+            // retry after its close handler finishes and start without its replay cursor.
+            const previousStop = this.stop;
+            queueMicrotask(previousStop);
+            const retry = setTimeout(() => { this.stop = this.follow(); }, 1000);
+            this.stop = () => clearTimeout(retry);
+          }
+        } else {
+          this.broadcast(this.snapshot());
         }
-      } else {
-        this.broadcast(this.snapshot());
-      }
-      this.broadcast({ type: 'connection', connected, message });
-    }, 1000, profile);
+        this.broadcast({ type: 'connection', connected, message });
+      }, 1000, profile);
+    };
     this.stop = this.follow();
   }
   snapshot(): LivePacket { return { type: 'snapshot', connected: this.connected, message: this.message, status: this.status, items: [...this.items.values()] }; }
@@ -81,7 +88,7 @@ export class LiveMirror {
     return () => { this.listeners.delete(listener); };
   }
   private broadcast(packet: LivePacket) { for (const listener of this.listeners) { try { listener(packet); } catch {} } }
-  close() { this.stop(); this.listeners.clear(); }
+  close() { this.followId++; this.stop(); this.listeners.clear(); }
 }
 
 export async function serviceState(unit: string) {

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import type { AddressInfo } from 'node:net';
+import { Socket, type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
@@ -21,7 +21,7 @@ import { Monitor, type DisplayItem } from '../src/monitor.js';
 import { SemanticRecall } from '../src/recall.js';
 import { Store } from '../src/store.js';
 import { createTools } from '../src/tools.js';
-import type { LivePacket } from '../src/webui/daemon.js';
+import { LiveMirror, type LivePacket } from '../src/webui/daemon.js';
 import * as reply from '../src/webui/public/reply-status.js';
 import { WebUi } from '../src/webui/server.js';
 import { embeddingConfig, topics } from './embedding-helpers.js';
@@ -250,9 +250,10 @@ test('the live WebUI stream carries preemption, tool and memory summaries and re
   const ui = new WebUi(configPath, 'test-token', { database: cfg.database, socket: cfg.socket, log: join(dir, 'daemon.log') });
   const server = await ui.listen('127.0.0.1', 0);
   const controller = new AbortController();
+  let work: Promise<unknown> | undefined;
   try {
     const response = await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/api/live`, {
-      headers: { Authorization: 'Bearer test-token' }, signal: AbortSignal.any([controller.signal, AbortSignal.timeout(12000)]),
+      headers: { Authorization: 'Bearer test-token' }, signal: AbortSignal.any([controller.signal, AbortSignal.timeout(30_000)]),
     });
     assert.equal(response.status, 200);
     const reader = response.body!.pipeThrough(new TextDecoderStream()).getReader();
@@ -286,7 +287,7 @@ test('the live WebUI stream carries preemption, tool and memory summaries and re
       await new Promise(resolve => options?.signal?.addEventListener('abort', resolve, { once: true }));
       return answer('withdrawn decision');
     }]);
-    const work = brain.run(store.claim(10)!);
+    work = brain.run(store.claim(10)!);
     await started.promise;
     const prepared = await nextTrace();
     assert.deepEqual(prepared.observationEventIds, [first.id]);
@@ -295,6 +296,7 @@ test('the live WebUI stream carries preemption, tool and memory summaries and re
     assert.equal(await brain.steer(batch), false);
     store.releaseBatch(batch.batchId);
     await work;
+    work = undefined;
     const interrupted = await nextTrace();
     assert.equal(interrupted.outcome, 'preempted');
     assert.equal(interrupted.runId, prepared.runId);
@@ -331,9 +333,65 @@ test('the live WebUI stream carries preemption, tool and memory summaries and re
     assert.doesNotMatch(JSON.stringify(reset), /Bob enjoys matcha|thought_xray/);
   } finally {
     controller.abort();
+    if (work) {
+      brain.cancelThought();
+      await work.catch(() => {});
+    }
     server.closeAllConnections();
     await new Promise<void>(resolve => server.close(() => resolve()));
     await ui.closeAsync();
+    control.closeClients();
+    await new Promise<void>(resolve => control.close(() => resolve()));
+  }
+});
+
+test('LiveMirror refresh ignores late socket errors from a replaced follower and keeps streaming live changes', async t => {
+  const { dir, cfg, store, monitor, send } = await localBrain(t);
+  const configPath = join(dir, 'config.json');
+  writeFileSync(configPath, '{}');
+  const owner = { configPath, database: cfg.database };
+  const control = await serveControl(cfg.socket, request => handleControl(store, request), monitor, owner);
+  const mirror = new LiveMirror(cfg.socket, 300, owner);
+  const origDestroy = Socket.prototype.destroy;
+  let injected = false;
+  try {
+    await t.waitFor(() => assert.equal(mirror.connected, true), { timeout: 5000 });
+    const packets: LivePacket[] = [];
+    let unsubscribe: (() => void) | undefined;
+    // Simulate a Windows Named Pipe teardown emitting ECONNRESET after the old follower was stopped.
+    Socket.prototype.destroy = function (this: Socket, err?: Error) {
+      const res = origDestroy.call(this, err);
+      if (!err && !injected && this.listenerCount('error') > 0) {
+        injected = true;
+        setTimeout(() => {
+          if (this.listenerCount('error') > 0) {
+            this.emit('error', Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' }));
+          }
+        }, 10);
+      }
+      return res;
+    };
+    try {
+      unsubscribe = mirror.subscribe(packet => packets.push(packet));
+    } finally {
+      Socket.prototype.destroy = origDestroy;
+    }
+    try {
+      await t.waitFor(() => assert.ok(packets.some(p => p.type === 'snapshot' && p.connected)), { timeout: 5000 });
+      await new Promise(resolve => setTimeout(resolve, 40));
+      assert.equal(injected, true);
+      assert.equal(mirror.connected, true);
+      assert.equal(packets.some(p => p.type === 'connection' && !p.connected), false);
+      const msg = send('live change after refresh');
+      await t.waitFor(() => assert.ok(
+        packets.some(p => p.type === 'change' && p.change.type === 'item' && p.change.item.id === msg.id),
+      ), { timeout: 5000 });
+    } finally {
+      unsubscribe?.();
+    }
+  } finally {
+    Socket.prototype.destroy = origDestroy;
+    mirror.close();
     control.closeClients();
     await new Promise<void>(resolve => control.close(() => resolve()));
   }

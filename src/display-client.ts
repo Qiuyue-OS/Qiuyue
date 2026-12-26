@@ -16,6 +16,7 @@ export function followDisplay(path: string, receive: (packet: DisplayPacket) => 
       if (stopped) { client.destroy(); return; }
       client.write(JSON.stringify({ args: ['subscribe'], cursor }) + '\n');
       client.on('data', chunk => {
+        if (stopped) return;
         input += chunk;
         if (Buffer.byteLength(input) > 2_000_000) { client.destroy(new Error('Live record exceeds the receive limit')); return; }
         let newline: number;
@@ -39,8 +40,11 @@ export function followDisplay(path: string, receive: (packet: DisplayPacket) => 
         }
       });
     });
-    client.setTimeout(6000, () => { if (!ready) client.destroy(new Error('Live subscription handshake timed out')); });
-    client.on('error', error => connection(false, ui(`${(error as NodeJS.ErrnoException).code ?? error.message}; waiting for daemon, reconnecting`, `${(error as NodeJS.ErrnoException).code ?? error.message}；等待常驻进程，自动重连中`)));
+    client.setTimeout(6000, () => { if (!stopped && !ready) client.destroy(new Error('Live subscription handshake timed out')); });
+    client.on('error', error => {
+      if (stopped) return;
+      connection(false, ui(`${(error as NodeJS.ErrnoException).code ?? error.message}; waiting for daemon, reconnecting`, `${(error as NodeJS.ErrnoException).code ?? error.message}；等待常驻进程，自动重连中`));
+    });
     client.on('close', () => {
       if (stopped) return;
       if (ready) connection(false, ui('Daemon disconnected; reconnecting', '常驻进程连接断开，自动重连中'));

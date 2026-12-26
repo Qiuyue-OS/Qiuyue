@@ -3008,6 +3008,7 @@ export class WebUi {
   /** Server-sent events from the shared live subscription; a viewer too slow to keep up is let go. */
   private live(request: IncomingMessage, response: ServerResponse) {
     response.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-store', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
+    response.flushHeaders();
     this.streams.add(response);
     const unsubscribe = this.mirror.subscribe(packet => {
       if (response.writableLength > 2_000_000) { response.destroy(); return; }

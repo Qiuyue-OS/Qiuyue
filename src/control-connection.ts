@@ -39,11 +39,13 @@ export function connectControl(
   let input = '';
   const refuse = () => socket.destroy(new ControlProfileError());
   const identify = (chunk: string) => {
+    if (socket.destroyed) return;
     input += chunk;
     if (input.length > 64_000) return refuse();
-    if (!input.includes('\n')) return;
+    const newline = input.indexOf('\n');
+    if (newline < 0) return;
     try {
-      const { owner } = JSON.parse(input);
+      const { owner } = JSON.parse(input.slice(0, newline));
       if (!owner || typeof owner.configPath !== 'string' || !owner.configPath.trim()
         || !sameConfigPath(profile.configPath, owner.configPath)
         || typeof owner.database !== 'string' || !owner.database.trim() || !sameConfigPath(profile.database, owner.database)) {
