@@ -94,7 +94,7 @@ node --input-type=module -e "import { Credentials } from './dist/credentials.js'
 
 日常运行只常驻活跃记忆的向量。更换嵌入模型会清除不兼容的向量并重建活跃索引。显式调用 `recall` 并指定 `historical: true` 搜索时，系统还会检索缓存的历史版本，并可能从新到旧向已配置的嵌入服务发送缺少向量的历史正文，每次最多 4 批，每批最多 10 行。历史较多时，完整的语义覆盖需要多次查询。没有向量的历史版本仍可按文字搜索。健康诊断只统计活跃索引任务。
 
-如需让数字生命按大家正在聊的内容想起记忆，将 `enabled` 设为 `true`，并把 `baseUrl` 和 `model` 指向兼容 OpenAI 的 embeddings 接口。自动回忆结合了语义相似度、淡忘加权、当前会话/参与者上下文增强与 45 秒短连发聚合。各个阈值都取决于模型：`threshold`（消息让它想起什么）、`searchThreshold`（主动 `recall` 时的几个关键词，得分通常更低）和 `stickerThreshold`（描述与大家所说相符的已存 QQ 表情，最多 `stickerLimit` 个，配合自适应阈值、防复读冷却以及在 `snowluma` 实例启用 `settings.features.stickers` 时的主动检索工具 `<instanceId>__search_stickers`）分别按 `qwen3-vl-embedding` 校准为 `0.65`、`0.55` 和 `0.65`，其他模型需要自行校准。在 `selfNames` 中列出别人对数字生命的称呼，避免一条消息因为提到它就匹配上所有提到它的记忆。不启用时，思考不会自动想起记忆，而主动调用 `recall` 仍支持基于 `Intl.Segmenter` 的中文与分词检索。
+如需让数字生命按大家正在聊的内容想起记忆，将 `enabled` 设为 `true`，并把 `baseUrl` 和 `model` 指向兼容 OpenAI 的 embeddings 接口。自动回忆结合了语义相似度、淡忘加权、当前会话/参与者上下文增强与 45 秒短连发聚合。各个阈值都取决于模型：`threshold`（消息让它想起什么）、`searchThreshold`（主动 `recall` 时的几个关键词，得分通常更低）和 `stickerThreshold`（描述与大家所说相符的已存 QQ 表情，最多 `stickerLimit` 个，配合自适应阈值、防复读冷却以及在第三方 `snowluma` 实例启用 `settings.features.stickers` 时的主动检索工具 `<instanceId>__search_stickers`）分别按 `qwen3-vl-embedding` 校准为 `0.65`、`0.55` 和 `0.65`，其他模型需要自行校准。在 `selfNames` 中列出别人对数字生命的称呼，避免一条消息因为提到它就匹配上所有提到它的记忆。不启用时，思考不会自动想起记忆，而主动调用 `recall` 仍支持基于 `Intl.Segmenter` 的中文与分词检索。
 
 将 `embedding.rerank.enabled` 设为 `true` 可对自动回忆的候选记忆做二次精排：填写 `model`（若使用与向量接口不同的兼容 OpenAI 聊天接口，可同时指定 `baseUrl` 与 `apiKeyEnv`，否则默认继承 `embedding`）。所有聊天精排模型共用同一份记忆挑选提示词。`disableThinking` 为 `true`（默认）时，请求默认发送 `enable_thinking: false`（`api.deepseek.com` 默认发送 `thinking: { "type": "disabled" }`）；如果所用网关需要另一种字段，可将 `thinkingFormat` 显式设为 `"thinking"` 或 `"enable_thinking"`。精排会向该接口发送近期聊天上下文和候选记忆片段；开启 `generateDescriptions` 后，后台还会向同一接口发送缺少摘要的记忆正文以补写摘要。
 
@@ -176,7 +176,7 @@ node --input-type=module -e "import { Credentials } from './dist/credentials.js'
 | `memory show <ID>` | 查看记忆及其来源 |
 | `person link\|unlink\|list` | 管理由运营者确认的跨平台人物标识关联 |
 
-执行 `npm start -- help` 可查看全部命令，包括记忆修正和删除。修改核心配置或需重启类应用（`snowluma`、`telegram`、`discord`）后需重启常驻进程。
+执行 `npm start -- help` 可查看全部命令，包括记忆修正和删除。修改核心配置或需重启类应用（`qq-bot`、`telegram`、`discord`）后需重启常驻进程。
 
 ### 生命快照备份与离线恢复
 
@@ -196,7 +196,7 @@ npm start -- restore data/backups/<快照目录> --yes --config config.json
 
 `restore` 在写入磁盘前会校验快照的 `PRAGMA integrity_check` 并拒绝在常驻进程持有 SQLite 租约时执行；若目标已有配置或数据库，会先自动创建恢复前安全备份，替换 `life.sqlite` 前清理陈旧 `-wal`/`-shm` 伴生文件，恢复后复核数据库完整性，列出恢复后配置引用但尚未安装的应用包，且**绝不**覆盖或删除 `credentialsFile`。同时向后兼容 `v1` 与 `v2` 快照清单。
 
-若设置了独立策略，快照及恢复前安全备份会保存 `system-policy/<文件名>`，并在清单中记录 `policySha256`。迁移时使用配置目录内的相对路径。检查会拒绝策略缺失、摘要不匹配或目标冲突的快照。旧快照若只保存了策略路径，请在原环境找回对应版本的策略文件，使用新版重新备份。没有策略配置的旧快照继续适用。回退到不支持此清单项的旧程序前，请保留旧程序可读的备份及单独的策略文件。
+若设置了独立策略，快照及恢复前安全备份会保存 `system-policy/<文件名>`，并在清单中记录 `policySha256`。跨系统迁移时，建议在配置目录内使用正斜杠（`/`）相对路径；快照中无歧义的便携 Windows 反斜杠相对路径会在恢复时规范化，跨机绝对路径、越界路径或有歧义路径则直接拒绝且不修改磁盘。检查会拒绝策略缺失、摘要不匹配或目标冲突的快照。旧快照若只保存了策略路径，请在原环境找回对应版本的策略文件，使用新版重新备份。没有策略配置的旧快照继续适用。回退到不支持此清单项的旧程序前，请保留旧程序可读的备份及单独的策略文件。
 
 配置写了 `systemPromptFile`，快照就必须包含对应的完整模板，即使同时设置了独立策略。热备份、检查、预演和恢复都会核对文件名和必需的模板标记。如果旧快照漏掉了模板，请先在来源端找回原文件，再重新备份。
 
@@ -249,7 +249,7 @@ npm start -- webui --config config.json
 - **管理**含「应用与账号」「模型与凭据」「人格与提示词」和「运行配置」。在主模型旁可直接设置或更换密钥。配置项支持按名称和字段名搜索。时长可选毫秒、秒、分钟或小时，保存为毫秒。原始 JSON 修改先应用到草稿，再检查并保存。文件版本冲突时可保留草稿核对，或放弃后加载最新配置。
 - **维护**含「用量与费用」和「诊断与评测」。前者提供 24 小时、7 天和 30 天趋势及计费单价（`data/webui/pricing.json`）。后者可查看应用健康、内核任务和未确认行动，取消进行中的思考、复盘或压缩，创建 Life Snapshot v2 在线热备份并查看应用数据与安装清单。评测历史和回放草稿分别保存在 `data/webui/eval-history.json` 和 `data/webui/replay-drafts.json`。
 - 右上角**外观**提供暖柿、月夜、暮紫、晴岚、秋枫五套主题、六组强调色和自定义 HEX 颜色，支持浅色、深色和跟随系统。偏好保存在浏览器中，立即生效。小屏通过左上角菜单切页，主要标签页支持刷新和后退。
-- **保存：** 每次保存都按常驻进程的方式校验配置；如果文件在网页读取后被其他地方改过，会拒绝保存；配置、人格和提示词的历史版本保存在 `data/webui/history`。凭据不保存旧值，只在凭据文件中记录最近 100 次变更的名称、时间和操作。可热重载应用的设置可在「应用与账号」页通过「重载」应用，需重启类应用（`snowluma`、`telegram`、`discord`）和核心设置仍在重启常驻进程后生效。网页显示实际运行版本、待应用修改和重载结果。保存前请查看对工作上下文的影响。
+- **保存：** 每次保存都按常驻进程的方式校验配置；如果文件在网页读取后被其他地方改过，会拒绝保存；配置、人格和提示词的历史版本保存在 `data/webui/history`。凭据不保存旧值，只在凭据文件中记录最近 100 次变更的名称、时间和操作。可热重载应用的设置可在「应用与账号」页通过「重载」应用，需重启类应用（`qq-bot`、`telegram`、`discord`）和核心设置仍在重启常驻进程后生效。网页显示实际运行版本、待应用修改和重载结果。保存前请查看对工作上下文的影响。
 - **系统提示词**的预览会使用生效的模板，并屏蔽已知密钥。首次保存会在配置旁写入完整模板 `system-prompt.md` 并设置 `systemPromptFile`。完整模板优先生效，原策略文件会保留。内置模板有更新时，页面会提示。
 - **重启：** 把 `webui.service` 设为常驻进程的 systemd 用户服务名（例如 `qiuyue-digital-life.service`），就能在网页上启动、停止和重启它。重启可以等到没有思考和记忆整理在进行时再执行。
 - **日志：** 「运行总览 → 日志与追踪」只有在常驻进程的输出写入数据库旁的 `runtime.log` 时才会显示其内容，例如 `npm start -- run --config config.json >> data/runtime.log 2>&1`，或在服务单元中做同样的重定向。其下的运行记录来自数据库，无需设置。
@@ -273,8 +273,8 @@ npm start -- webui --config config.json
 所有预装系统应用与已安装应用包均由 `config.json` 的四个顶层字段统一管理：`appsDirectory`（默认 `"apps"`）、`appsDataDirectory`（默认 `"data/apps"`）、`appReloadTimeoutMs`（默认 `120000`）与 `apps`。
 
 - **预装系统单例应用（`src/apps/`，5 个）：** `drawing`、`gallery`、`web-reader`、`web-search` 与 `workspace`（[ADR-0033](adr/0033-move-all-chat-apps-to-packages.md)、[ADR-0034](adr/0034-digital-life-operating-system-architecture.md)）。
-- **可安装应用包（`packages/`）：** 聊天平台（`local-chat`、`discord`、`telegram`、`qq-bot`）、生活/媒体应用（`bilibili`、`xiaohongshu`、`music`、`voice-tts`）与受控 MCP 桥接（`mcp-bridge`），可通过 `apps install|upgrade|remove|packages` 或 `npm run app:install -- <id...>` 管理（可用 `--list` 查看全部包，自定义目录加 `--dir <路径>`）。
+- **可安装应用包（`packages/`，11 个官方包）：** 聊天平台（`local-chat`、`discord`、`telegram`、`qq-bot`）、生活/媒体应用（`bilibili`、`xiaohongshu`、`rss`、`youtube`、`music`、`voice-tts`）与受控 MCP 桥接（`mcp-bridge`），可通过 `apps install|upgrade|remove|packages` 或 `npm run app:install -- <id...>` 管理（可用 `--list` 查看全部包，自定义目录加 `--dir <路径>`）。
 - **应用包指南：** 接入配置、权限与媒体详情见 [`packages/local-chat/README.zh.md`](../packages/local-chat/README.zh.md)、[`packages/discord/README.zh.md`](../packages/discord/README.zh.md)、[`packages/telegram/README.zh.md`](../packages/telegram/README.zh.md)、[`packages/qq-bot/README.zh.md`](../packages/qq-bot/README.zh.md) 与 [`packages/mcp-bridge/README.zh.md`](../packages/mcp-bridge/README.zh.md)（所有官方应用包均为 MIT 许可且零外部运行时依赖；第三方应用如独立仓库 `qiuyue-app-snowluma` 通过 `apps install` 从外部安装，见 [ADR-0035](adr/0035-remove-snowluma-and-add-official-qq-bot.md) 与 [`THIRD_PARTY_NOTICES.md`](../THIRD_PARTY_NOTICES.md)）。
 - **离线迁移：** 使用旧版 `adapters`、`plugins`、`extensions`、`web`、`drawing` 或 `snowluma` 顶层键的安装，需先停止常驻进程和管理网页，使用 `npm run app:install -- <id...>` 安装旧配置引用到的官方聊天平台应用（`discord`、`telegram`；若含旧 `snowluma` 配置，请先构建独立 `qiuyue-app-snowluma` 并通过 `apps install` 安装其 `dist/`），用 `npm run dev -- apps migrate --dry-run --config config.json` 预览后执行 `npm run dev -- apps migrate --config config.json`（自动生成 `0600` 备份并完整保留 SQLite 历史），再启动新版。
 
-完整配置、工具命名、权限、App SDK v3 开发与[停机迁移说明](apps.zh.md#offline-migration)见[应用与账号说明](apps.zh.md)；B 站、小红书、音乐与歌词、语音合成以及内置多后端联网搜索的详细说明见[外部线上生活](online-life.zh.md)。
+完整配置、工具命名、权限、App SDK v3 开发与[停机迁移说明](apps.zh.md#offline-migration)见[应用与账号说明](apps.zh.md)；B 站、小红书、RSS、YouTube、音乐与歌词、语音合成以及内置多后端联网搜索的详细说明见[外部线上生活](online-life.zh.md)。

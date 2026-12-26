@@ -20,6 +20,7 @@ credentials.json.*.tmp
 config.json.*.tmp
 persona.md.*.tmp
 system-prompt.md.*.tmp
+system-policy.md.*.tmp
 .webui-check-*
 /output/
 
