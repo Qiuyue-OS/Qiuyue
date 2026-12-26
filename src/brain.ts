@@ -415,7 +415,8 @@ export class PiBrain implements Brain {
         this.display(monitor => monitor.preparingRequest());
         ensureCurrent(store, this.thought, signal);
         this.pendingRecalls.clear();
-        const memoryView = await this.resolveThinkingMemoryView(signal);
+        const memoryView = await this.resolveThinkingMemoryView(signal)
+          ?? memoriesInView(this.config, store, this.recall, this.observations);
         ensureCurrent(store, this.thought, signal);
         const secrets = readRedactionSecrets(this.secrets);
         const route = modelRoute(currentModel);
@@ -457,7 +458,7 @@ export class PiBrain implements Brain {
         const shown = shownRuntimeSnapshot(this.runtimeSnapshot, messages, runtime);
         let view: RuntimeSnapshot;
         let update: RuntimeSnapshot | undefined;
-        let xrayRuntime = runtime;
+        let visible = runtime;
         if (shown) {
           const cycleRuntimeBudget = Math.floor(budget * 0.25);
           const remainingBudget = Math.max(0, cycleRuntimeBudget - runtimeContextTokens(messages));
@@ -475,12 +476,7 @@ export class PiBrain implements Brain {
             const droppedRecalled = new Set(bounded.droppedRecalledIds);
             const droppedIndex = new Set(bounded.droppedIndexIds);
             const droppedImpressions = new Set(bounded.droppedImpressionIds);
-            for (const id of droppedRecalled) {
-              this.pendingRecalls.delete(id);
-              this.thought.sources.delete(id);
-            }
-            for (const id of [...droppedIndex, ...droppedImpressions]) this.thought.sources.delete(id);
-            xrayRuntime = {
+            visible = {
               ...runtime,
               recalled: (runtime.recalled as { id: string }[]).filter(item => !droppedRecalled.has(item.id)),
               impressionIndex: (runtime.impressionIndex as { id: string }[]).filter(item => !droppedIndex.has(item.id)),
@@ -491,7 +487,6 @@ export class PiBrain implements Brain {
           view = runtime;
           update = runtimeUpdate(view);
         }
-        this.xray?.prepare(xrayRuntime, this.observations, this.pendingRecalls);
         if (update) messages.push(runtimeMessage(update));
         this.runtimeSnapshot = view;
         const fitted = await fitRequestImages(messages, DEFAULT_MAX_REQUEST_IMAGE_BYTES, currentModel, signal);
@@ -506,6 +501,19 @@ export class PiBrain implements Brain {
         const shrunk = await this.compactor.shrink(messages, limit, budget, currentModel, runtime, signal);
         messages = shrunk.messages;
         if (shrunk.measured.tokens > budget) throw new Error('Required state or the latest observation exceeds the context budget; reduce the batch size or organize pending items.');
+        // A compaction replaces the candidate delta with a complete, separately budgeted snapshot.
+        // Add only presented evidence. Earlier tools and observations may have cited the same ID.
+        const snapshot = this.runtimeSnapshot !== view || !shown;
+        if (snapshot) visible = this.runtimeSnapshot;
+        for (const key of ['recalled', 'myHabits', 'practices', 'impressions', 'impressionIndex']) {
+          for (const item of visible[key] as { id: string }[]) this.thought.sources.add(item.id);
+        }
+        if (snapshot) for (const event of visible.recentEvents as { id: string }[]) this.thought.sources.add(event.id);
+        const recalled = new Set((visible.recalled as { id: string }[]).map(item => item.id));
+        for (const { memory, similarity } of memoryView.recalled) {
+          if (recalled.has(memory.id) && !this.broughtToMind.has(memory.id)) this.pendingRecalls.set(memory.id, similarity);
+        }
+        this.xray?.prepare(visible, this.observations, this.pendingRecalls);
         store.log('context_budget', { runId: this.runId, owner, ...shrunk.measured, inputBudget: budget, outputReserveTokens: modelUse(config, owner).limits.outputReserveTokens, safetyTokens: config.limits.contextSafetyTokens });
         ensureCurrent(store, this.thought, signal);
         // A preemption that came during preparation ends the thought before its call; what preparation did is kept.
@@ -737,12 +745,10 @@ export class PiBrain implements Brain {
     return buildRuntimeSnapshot({
       config: this.config, store: this.store, recall: this.recall, observations: this.observations, secrets,
       contextTokens: this.contextTokens, inputBudget: inputBudget ?? this.budget(this.agent.state.model).budget,
-      thought: this.thought, broughtToMind: this.broughtToMind,
       actionPerKindCap: kind => this.isPrimaryChatAction(kind) ? undefined : 2,
       ...(shownEventIds ? { shownEventIds } : {}),
-      ...(thinking ? { pendingRecalls: this.pendingRecalls, shown: this.runtimeSnapshot } : {}),
+      ...(thinking ? { shown: this.runtimeSnapshot } : {}),
       ...(memoryView ? { memoryView } : {}),
-      thinking,
     });
   }
   private message(observation: Observation) {

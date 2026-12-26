@@ -294,7 +294,7 @@ export function snapshotForTail(runtime: RuntimeSnapshot, tail: readonly AgentMe
   return next;
 }
 
-/** The runtime state for a model call; thinking stages fresh recollections to be counted once a turn completes. */
+/** Build candidates without changing the evidence of the thought. Only the final request establishes what was shown. */
 export function buildRuntimeSnapshot(params: {
   config: Config;
   store: Store;
@@ -305,14 +305,10 @@ export function buildRuntimeSnapshot(params: {
   observations: EnvironmentEvent[];
   contextTokens: number;
   inputBudget?: number;
-  thought: ThoughtContext;
-  broughtToMind: ReadonlySet<string>;
-  pendingRecalls?: Map<string, number>;
   memoryView?: { recalled: Recollection[]; development: Memory[]; listed: Memory[] };
   actionPerKindCap?: (kind: string) => number | undefined;
-  thinking?: boolean;
 }): RuntimeSnapshot {
-  const { config, store, recall, observations, contextTokens, thought, broughtToMind, pendingRecalls, memoryView, actionPerKindCap, thinking = false } = params;
+  const { config, store, recall, observations, contextTokens, memoryView, actionPerKindCap } = params;
   const { secrets = [] } = params;
   const budget = params.inputBudget ?? contextTokens;
   // Filter free text before clipping it, without changing IDs used for recall and forgetting.
@@ -390,19 +386,6 @@ export function buildRuntimeSnapshot(params: {
     }
     if (dropIndex < 0) break;
     runtime.impressions.splice(dropIndex, 1);
-  }
-  // Plans and actions must be withdrawn or redacted when a memory in view is forgotten (ADR-0017).
-  for (const entry of runtime.recentEvents) thought.sources.add(entry.id);
-  for (const entry of runtime.recalled) thought.sources.add(entry.id);
-  for (const entry of runtime.myHabits) thought.sources.add(entry.id);
-  for (const entry of runtime.practices) thought.sources.add(entry.id);
-  for (const entry of runtime.impressions) thought.sources.add(entry.id);
-  for (const entry of runtime.impressionIndex) thought.sources.add(entry.id);
-  if (thinking && pendingRecalls) {
-    // Staged per prepared request and committed once a turn succeeds, so failed or aborted retries do not inflate counts.
-    const keptRecalled = new Set(runtime.recalled.map(item => item.id));
-    const fresh = recalled.filter(item => keptRecalled.has(item.memory.id) && !broughtToMind.has(item.memory.id));
-    for (const item of fresh) pendingRecalls.set(item.memory.id, item.similarity);
   }
   runtimePrimaryImpressions.set(runtime, primaryImpressions);
   return runtime;

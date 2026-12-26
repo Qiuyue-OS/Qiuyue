@@ -740,3 +740,88 @@ test('P2: SemanticRecall loads only active memory vectors, evicts on retire/supe
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+for (const pressure of [false, true]) test(`deliberate recall remains evidence for activity, plan and pursuit after later runtime trimming (pressure=${pressure})`, async () => {
+  const store = new Store(':memory:', true);
+  store.bindPlatformAccount('qq_main', { platform: 'qq', accountId: '900' });
+  const cfg = embeddingConfig({ threshold: 0.7 });
+  const recall = new SemanticRecall(cfg, store, topics());
+  const f = fixture(undefined, store, recall);
+  f.cfg.embedding = cfg.embedding;
+  f.cfg.development.personChars = 40;
+  f.cfg.limits.outputReserveTokens = 4096;
+  f.cfg.limits.contextTokens = 60_000 + f.cfg.limits.outputReserveTokens + f.cfg.limits.contextSafetyTokens;
+  try {
+    // Each item has independent evidence outside the recent window. Only the first two facts fit in full.
+    const fact = (title: string, importance: number) => store.writeMemory({
+      kind: 'impression', title, content: title.padEnd(20, '.'), importance, scope: 'person:qq:user:7',
+      sources: [fromPerson(store, 7, title).id],
+    }, false);
+    const primary = fact('primary', 10);
+    const secondary = fact('secondary', 8);
+    const listed = fact('listed', 6);
+    const memory = (content: string) => store.writeMemory({
+      kind: 'experience', content, title: 'Music', importance: 7, sources: [fromPerson(store, 7, content).id],
+    }, false);
+    const piece = memory('夜曲 rehearsal');
+    const candidate = memory('夜曲 recording');
+    for (let i = 0; i < 35; i++) fromPerson(store, 8, 'Older conversation');
+    store.acknowledge(store.claim(50)!.batchId);
+    recall.start();
+    await recall.idle();
+    for (let i = 0; i < (pressure ? 16 : 1); i++) {
+      store.setActivity('茶'.repeat(1000) + i, []);
+      fromPerson(store, 8, 'Weather ' + i);
+      await recall.idle();
+      f.faux.setResponses([answer('quiet ' + i)]);
+      await f.brain.run(store.claim(10)!);
+    }
+    assert.equal(runtimeContextTokens(f.brain.agent.state.messages) > 15_000, pressure);
+    const trigger = fromPerson(store, 7, '夜曲');
+    await recall.idle();
+    assert.ok(recall.recall([trigger]).some(hit => hit.memory.id === candidate.id));
+    const read = [piece, secondary, listed];
+    const marker = 'Practise the rehearsal bridge';
+    f.faux.setResponses([
+      answer(read.map(m => call('recall', { id: m.id }))),
+      context => {
+        const results = JSON.stringify(context.messages.filter(m => m.role === 'toolResult'));
+        const runtime = JSON.stringify(updates(context.messages));
+        for (const m of read) {
+          assert.ok(results.includes(m.id));
+          assert.equal(runtime.includes(m.id), !pressure);
+        }
+        assert.equal(runtime.includes(candidate.id), !pressure);
+        assert.ok(runtime.includes(primary.id));
+        return answer([
+          call('set_activity', { activity: marker }),
+          call('schedule_activity', { title: marker, kind: 'life', at: new Date(Date.now() + 86_400_000).toISOString() }),
+          call('update_pursuit', { title: marker, progress: 'Started', fictional: false }),
+        ]);
+      },
+      answer('done'),
+    ]);
+    await f.brain.run(store.claim(10)!);
+    assert.equal(store.logs(500).some(log => log.kind === 'context_compacted'), false);
+    const dependencies = ['state:activity', store.wakes()[0]!.id, store.pursuits()[0]!.id];
+    for (const item of [...read, primary, candidate]) {
+      const plan = store.forgetPlan(item.id);
+      for (const id of dependencies) assert.equal(plan.includes(id), item !== candidate || !pressure, item.content);
+    }
+    store.forget(piece.id);
+    assert.equal(store.settings().activity, '');
+    assert.deepEqual(store.wakes(), []);
+    assert.deepEqual(store.pursuits(), []);
+    f.restart();
+    fromPerson(store, 8, 'Hello');
+    await recall.idle();
+    f.faux.setResponses([context => {
+      assert.ok(!JSON.stringify(context).includes(marker));
+      return answer('done');
+    }]);
+    await f.brain.run(store.claim(10)!);
+  } finally {
+    await recall.stop();
+    store.close();
+  }
+});
