@@ -167,8 +167,16 @@ export function createTools(config: Config, store: Store, context: () => Thought
           for (const id of record.message.eventIds) sources.add(id);
           for (const id of record.message.recordEventIds ?? []) sources.add(id);
           for (const id of record.message.recordActionSources ?? []) sources.add(id);
-        } else if ('seedEventIds' in record.message && Array.isArray(record.message.seedEventIds)) {
-          for (const id of record.message.seedEventIds) sources.add(id);
+        } else if (('seedEventIds' in record.message && Array.isArray(record.message.seedEventIds)) || ('seedActionIds' in record.message && Array.isArray(record.message.seedActionIds))) {
+          if ('seedEventIds' in record.message && Array.isArray(record.message.seedEventIds)) {
+            for (const id of record.message.seedEventIds) if (typeof id === 'string') sources.add(id);
+          }
+          if ('seedActionIds' in record.message && Array.isArray(record.message.seedActionIds)) {
+            for (const id of record.message.seedActionIds) {
+              if (typeof id !== 'string') continue;
+              for (const source of store.actionById(id)?.sources ?? []) sources.add(source);
+            }
+          }
         } else if ('summarySources' in record.message && Array.isArray(record.message.summarySources)) {
           for (const source of record.sources) sources.add(source);
           for (const id of record.message.summarySources) if (typeof id === 'string') sources.add(id);

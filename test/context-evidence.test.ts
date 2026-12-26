@@ -4,7 +4,8 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fauxAssistantMessage as answer, fauxToolCall as call } from '@earendil-works/pi-ai';
-import { estimatedContextTokens } from '../src/context.js';
+import { defineApp } from '../src/app-sdk.js';
+import { estimatedContextTokens, SUMMARY_PREFIX } from '../src/context.js';
 import { parseRuntimeMessage } from '../src/runtime-context.js';
 import { Store, eventRef } from '../src/store.js';
 import { ChatRecord } from '../src/record.js';
@@ -595,3 +596,295 @@ test('legacy working_context checkpoint without pendingInputs or summarySources 
     assert.ok(store.memory(kept.id), 'existing user memories remain untouched');
   } finally { store.close(); }
 });
+
+// Valid 1x1 transparent PNG for offline 64K 4-image foreground compaction tests.
+const PNG_1X1 = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=',
+  'base64',
+);
+
+const SENTINEL_RE = /SENTINEL_[A-Z0-9_]+/g;
+function extractSentinels(value: unknown): string[] {
+  const matches = JSON.stringify(value).match(SENTINEL_RE) ?? [];
+  return [...new Set(matches)];
+}
+function classifySentinelChannels(messages: readonly any[]) {
+  const channels = { summary: false, seed: false, runtime: false, observation: false, other: false };
+  for (const message of messages) {
+    if (!extractSentinels(message).length) continue;
+    const text = typeof message.content === 'string' ? message.content : JSON.stringify(message.content);
+    if (message.role === 'user' && typeof message.content === 'string' && message.content.startsWith('<runtime_data>')) channels.runtime = true;
+    else if (message.role === 'user' && typeof message.content === 'string' && message.content.startsWith(SUMMARY_PREFIX)) channels.summary = true;
+    else if (message.role === 'observation') channels.observation = true;
+    else if ('seedEventIds' in message || message.role === 'assistant' || message.role === 'toolResult') channels.seed = true;
+    else channels.other = true;
+  }
+  return channels;
+}
+
+for (const scenario of [
+  { name: 'normal-262k-persona', window: 262_144, clearBy: 'persona', trigger: 'normal', withDerivedChat: true },
+  { name: 'overflow-error-262k-persona', window: 262_144, clearBy: 'persona', trigger: 'overflow-error', withDerivedChat: true },
+  { name: 'overflow-413-262k-persona', window: 262_144, clearBy: 'persona', trigger: 'overflow-413', withDerivedChat: true },
+  { name: 'overflow-length-262k-control', window: 262_144, clearBy: 'persona', trigger: 'overflow-length', withDerivedChat: true },
+  { name: 'fg-4images-64k-persona', window: 65_536, clearBy: 'persona', trigger: 'fg-4images', withDerivedChat: false },
+  { name: 'fg-rest-backlog-64k-persona', window: 65_536, clearBy: 'persona', trigger: 'fg-rest-backlog', withDerivedChat: false },
+  { name: 'fg-rest-backlog-64k-unrelated-forget', window: 65_536, clearBy: 'unrelated-forget', trigger: 'fg-rest-backlog', withDerivedChat: false },
+] as const) {
+  test(`handoff F-01 matrix (${scenario.name}): dynamic sentinel isolation, archived seedUser read_context, derived action/state forget, zero over-delete and clean reopen`, async t => {
+    const dir = mkdtempSync(join(tmpdir(), `handoff-f01-${scenario.name}-`));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const path = join(dir, 'life.sqlite');
+    const store = new Store(path, true);
+    const offlineImages = defineApp({
+      id: 'offline-img', apiVersion: 3,
+      setup(ctx) {
+        ctx.images(ev => {
+          const imgs = Number((ev.payload as { syntheticImages?: number }).syntheticImages ?? 0);
+          return Array.from({ length: imgs }, (_, i) => ({
+            label: `Synthetic photo ${i} from ${eventRef(ev.id)}`,
+            autoView: true,
+            load: () => ({ data: PNG_1X1, mimeType: 'image/png' }),
+          }));
+        });
+      },
+    });
+    const f = fixture(undefined, store, undefined, () => [offlineImages]);
+    try {
+      store.setSetting('lifeEnabled', true);
+      // Use config.example.json defaults for reserves, compaction, and recentEvents (30).
+      f.cfg.limits.contextTokens = 262_144;
+      f.cfg.limits.outputReserveTokens = 32_768;
+      f.cfg.limits.contextSafetyTokens = 2048;
+      f.cfg.compaction.keepRecentTokens = 12_000;
+      f.cfg.compaction.summaryMaxTokens = 2048;
+      f.cfg.memory.recentEvents = 30;
+
+      const sentinel = `SENTINEL_${scenario.name.replace(/[^a-z0-9]/gi, '_').toUpperCase()}`;
+
+      // 1. Real PiBrain path: remember secret M (from E_origin), then recall M and send chat action A_mem.
+      event(store, `Private vault code ${sentinel}`, 200);
+      f.faux.setResponses([
+        ctx => {
+          const found = extractSentinels(ctx.messages);
+          assert.equal(found.length, 1);
+          return answer(call('remember', { kind: 'experience', title: 'Vault code', content: `Remembered vault code ${found[0]}` }));
+        },
+        answer('Saved'),
+      ]);
+      await f.brain.run(store.claim(10)!);
+      const secretMem = store.search('Vault code', 10).find(m => m.title === 'Vault code')!;
+      assert.ok(secretMem);
+
+      // An unrelated memory to keep forever (checks zero over-deletion) and one to forget when testing unrelated-forget checkpoint clear.
+      const keepEv = event(store, 'Unrelated music rehearsal note', 300);
+      store.acknowledge(store.claim(10)!.batchId);
+      const unrelatedKeepMem = store.writeMemory({ kind: 'experience', title: 'Music rehearsal', content: 'Keep this rehearsal note', importance: 5, sources: [keepEv.id] }, false);
+      const clearEv = event(store, 'Temporary unrelated trivia to forget', 301);
+      store.acknowledge(store.claim(10)!.batchId);
+      const unrelatedClearMem = store.writeMemory({ kind: 'experience', title: 'Temp trivia', content: 'Delete me to clear checkpoint', importance: 5, sources: [clearEv.id] }, false);
+
+      // Real PiBrain path: recall M and send A_mem in group 100 (padded so 6 seed turns reach ~3000 tokens in 64K foreground tests).
+      event(store, 'Recall and share vault code in group 100', 100);
+      f.faux.setResponses([
+        answer(call('recall', { id: secretMem.id })),
+        ctx => {
+          const found = extractSentinels(ctx.messages);
+          assert.equal(found.length, 1);
+          const pad = scenario.window === 65_536 ? '梅'.repeat(160) : '梅'.repeat(40);
+          return answer(call('qq_main__send_group_msg', { group_id: 100, message: textMsg(`Sharing ${found[0]} ${pad}`) }));
+        },
+        answer('Sent'),
+      ]);
+      await f.brain.run(store.claim(10)!);
+      const seedAction = store.actions().find(a => a.kind === 'qq_main__send_group_msg' && JSON.stringify(a.args).includes(sentinel))!;
+      assert.ok(seedAction && seedAction.sources.includes(secretMem.id));
+
+      // 2. Push E_origin out of recentEvents(30) AND push A_mem out of runtime_data.actualActions(10),
+      // while keeping A_mem as the 6th chat action inside buildSeedTurns()!
+      for (let i = 0; i < 5; i++) {
+        const ev = event(store, `Newer unrelated chat ${i}`, 100);
+        store.acknowledge(store.claim(10)!.batchId);
+        const pad = scenario.window === 65_536 ? '竹'.repeat(150) : '竹'.repeat(20);
+        const act = store.beginAction(`newer-chat-${i}`, 'qq_main__send_group_msg', { group_id: 100, message: textMsg(`Unrelated reply ${i} ${pad}`) }, [ev.id], [ev.id], null, ev.source!.conversation!, true);
+        store.finishAction(act.action.id, 'success', { message_id: 7000 + i });
+      }
+      for (let i = 0; i < 6; i++) {
+        const act = store.beginAction(`nonchat-${i}`, `custom_tool_${i % 3}`, { step: i }, [], [], null, undefined, false);
+        store.finishAction(act.action.id, 'success', { ok: true });
+      }
+      for (let i = 0; i < 35; i++) {
+        event(store, `Spacer event #${i} talking about weather and clouds`, 400 + (i % 3));
+        store.acknowledge(store.claim(10)!.batchId);
+      }
+
+      // Create an independent life wake that must survive forget(secretMem.id).
+      const independentWake = store.schedule('Independent morning stretch', 'life', Date.now() + 5 * 86_400_000, [keepEv.id]);
+
+      // 3. Clear working_context checkpoint through real user paths: persona change restart OR unrelated forget.
+      f.cfg.limits.contextTokens = scenario.window;
+      if (scenario.clearBy === 'persona') {
+        f.cfg.persona += ' Loves autumn tea.';
+        f.restart();
+      } else {
+        store.forget(unrelatedClearMem.id);
+        f.restart();
+      }
+      assert.equal(store.db.prepare('SELECT count(*) AS n FROM working_context').get()?.n, scenario.clearBy === 'unrelated-forget' ? 0 : 1);
+
+      // 4. Prepare the first observation after restart (no matching checkpoint -> buildSeedTurns runs!).
+      if (scenario.trigger === 'fg-4images') {
+        for (let i = 0; i < 10; i++) {
+          store.receive(qqEvent({
+            key: `fg-img-${i}`,
+            kind: 'message',
+            at: Date.now() + i,
+            text: `Group photo chat ${i}: ` + '松'.repeat(720),
+            groupId: 500,
+            actorId: 7,
+            payload: {
+              message: [{ type: 'text', data: { text: `Group photo chat ${i}: ` + '松'.repeat(720) } }],
+              ...(i < 4 ? { syntheticImages: 1 } : {}),
+            },
+          }, store));
+        }
+      } else if (scenario.trigger === 'fg-rest-backlog') {
+        const from = Date.now() - 60_000;
+        const conv = 'qq:900:group:500';
+        for (let i = 0; i < 47; i++) {
+          const held = store.receive(qqEvent({
+            key: `held-${i}`,
+            kind: 'message',
+            at: from + i * 1000,
+            text: `Held chat line ${i}: ` + '菊'.repeat(350),
+            groupId: 500,
+            actorId: 8,
+            payload: { message: [{ type: 'text', data: { text: `Held chat line ${i}: ` + '菊'.repeat(350) } }] },
+          }, store), true)!;
+          assert.ok(held.id);
+        }
+        const until = Date.now();
+        store.receive({
+          key: `rest-backlog-${scenario.name}`,
+          kind: 'rest_backlog',
+          at: until,
+          text: 'While you rested, group chat waited. Its record follows.',
+          payload: { since: from, until, chats: [{ conversation: conv, from, messages: 47, notices: 0 }] },
+        });
+      } else {
+        event(store, 'Good morning, what are you up to today?', 500);
+      }
+
+      const compacted = scenario.trigger !== 'normal';
+      let decisionChannels: ReturnType<typeof classifySentinelChannels> | undefined;
+      let decisionSentinels: string[] = [];
+
+      const summarizerResponse = (ctx: any) => {
+        const found = extractSentinels(ctx.messages);
+        assert.ok(found.length >= 1, 'summarizer must only copy sentinel actually present in request');
+        return answer(`Compacted continuity summary carrying ${found[0]}.`);
+      };
+      const decisionResponse = (ctx: any) => {
+        decisionChannels = classifySentinelChannels(ctx.messages);
+        decisionSentinels = extractSentinels(ctx.messages);
+        assert.equal(decisionSentinels.length, 1, 'decision model must extract sentinel dynamically from visible messages');
+        const copied = decisionSentinels[0]!;
+        return answer([
+          call('set_activity', { activity: `Activity ${copied}` }),
+          call('schedule_activity', { kind: 'life', title: `Plan ${copied}`, at: new Date(Date.now() + 86_400_000).toISOString() }),
+          call('update_pursuit', { title: `Pursuit ${copied}`, progress: `Step ${copied}`, fictional: false }),
+          ...(scenario.withDerivedChat ? [call('qq_main__send_group_msg', { group_id: 500, message: textMsg(`Derived chat ${copied}`) })] : []),
+        ]);
+      };
+
+      f.faux.setResponses(
+        scenario.trigger === 'normal'
+          ? [decisionResponse, answer('Done')]
+          : scenario.trigger === 'overflow-error'
+            ? [() => answer('', { stopReason: 'error', errorMessage: 'prompt is too long: 270000 tokens > 262144 maximum' }), summarizerResponse, decisionResponse, answer('Done')]
+            : scenario.trigger === 'overflow-413'
+              ? [() => answer('', { stopReason: 'error', errorMessage: 'Gateway API error (413): request_too_large' }), summarizerResponse, decisionResponse, answer('Done')]
+              : scenario.trigger === 'overflow-length'
+                ? [() => answer('cut off', { stopReason: 'length' }), summarizerResponse, decisionResponse, answer('Done')]
+                : [summarizerResponse, decisionResponse, answer('Done')],
+      );
+
+      await f.brain.run(store.claim(20)!);
+      assert.deepEqual(decisionSentinels, [sentinel]);
+      assert.ok(decisionChannels);
+      if (compacted) {
+        assert.equal(store.logs(100).some(l => l.kind === 'context_compacted'), true, 'compaction must have occurred');
+        assert.deepEqual(decisionChannels, { summary: true, seed: false, runtime: false, observation: false, other: false }, 'sentinel must come ONLY from compaction summary');
+      } else {
+        assert.deepEqual(decisionChannels, { summary: false, seed: true, runtime: false, observation: false, other: false }, 'normal control sentinel comes ONLY from seed turns');
+      }
+
+      // 5. Inspect archived summary & archived seedUser in context_records (including read_context on archived seedUser!).
+      const archivedRows = store.db.prepare('SELECT id, message, source_ids FROM context_records').all() as { id: string; message: string; source_ids: string }[];
+      const seedUserRow = archivedRows.find(r => r.message.includes('"seedActionIds"') && r.message.includes(seedAction.id));
+      assert.ok(seedUserRow, 'archived seedUser record must exist');
+      if (compacted) {
+        const summaryRow = archivedRows.find(r => r.message.includes('Compacted continuity summary carrying ' + sentinel));
+        assert.ok(summaryRow, 'archived summary record must exist');
+        assert.ok(JSON.parse(summaryRow.source_ids).includes(secretMem.id), 'archived summary source_ids must include M');
+      }
+
+      // Verify read_context on archived seedUser propagates seedActionIds -> secretMem.id (and NOT unrelatedKeepMem.id)!
+      f.cfg.limits.contextTokens = 262_144;
+      f.restart();
+      event(store, 'Inspect archived seedUser via read_context', 600);
+      f.faux.setResponses([
+        answer(call('read_context', { id: seedUserRow.id })),
+        answer(call('schedule_activity', { title: 'SeedUser-readContext-derived', kind: 'life', at: new Date(Date.now() + 2 * 86_400_000).toISOString() })),
+        answer('Done'),
+      ]);
+      await f.brain.run(store.claim(10)!);
+      const seedUserDerivedWake = store.wakes().find(w => w.title === 'SeedUser-readContext-derived')!;
+      assert.ok(seedUserDerivedWake);
+
+      // 6. Verify forgetPlan(M) includes activity, wake, pursuit, derived chat action, and seedUser read_context wake,
+      // and NEVER includes independentWake or unrelatedKeepMem!
+      const derivedWake = store.wakes().find(w => w.title === `Plan ${sentinel}`)!;
+      const derivedPursuit = store.pursuits().find(p => p.title === `Pursuit ${sentinel}`)!;
+      const derivedChat = scenario.withDerivedChat
+        ? store.actions().find(a => a.kind === 'qq_main__send_group_msg' && JSON.stringify(a.args).includes(`Derived chat ${sentinel}`))
+        : undefined;
+      const plan = store.forgetPlan(secretMem.id);
+      assert.ok(plan.includes('state:activity'), 'forgetPlan must include activity');
+      assert.ok(plan.includes(derivedWake.id), 'forgetPlan must include derived wake');
+      assert.ok(plan.includes(derivedPursuit.id), 'forgetPlan must include derived pursuit');
+      assert.ok(plan.includes(seedUserDerivedWake.id), 'forgetPlan must include wake derived from read_context on archived seedUser');
+      if (derivedChat) assert.ok(derivedChat.sources.includes(secretMem.id), 'derived chat action sources must include M');
+      assert.equal(plan.includes(independentWake.id), false, 'independent wake must NOT be in forgetPlan');
+      assert.equal(plan.includes(unrelatedKeepMem.id), false, 'unrelated memory must NOT be in forgetPlan');
+      assert.equal(store.forgetPlan(unrelatedKeepMem.id).includes(seedUserDerivedWake.id), false, 'read_context on seedUser must not taint unrelated memory');
+
+      // 7. Execute store.forget(M) and verify zero residue & zero over-deletion.
+      store.forget(secretMem.id);
+      assert.equal(store.settings().activity, '');
+      assert.deepEqual(store.wakes().map(w => w.id), [independentWake.id]);
+      assert.deepEqual(store.pursuits(), []);
+      assert.ok(store.memory(unrelatedKeepMem.id));
+      if (derivedChat) {
+        const redacted = store.actionById(derivedChat.id)!;
+        assert.deepEqual(redacted.args, {});
+        assert.deepEqual(redacted.result, { redacted: true });
+      }
+      assert.equal(JSON.stringify(store.actions()).includes(sentinel), false, 'no action record may retain sentinel');
+    } finally { store.close(); }
+
+    // 8. Reopen SQLite from scratch and verify first real model request input has ZERO sentinel!
+    const reopened = new Store(path, true);
+    try {
+      const f2 = fixture(undefined, reopened);
+      event(reopened, 'Fresh process first turn', 700);
+      let firstReqText = '';
+      f2.faux.setResponses([ctx => {
+        firstReqText = JSON.stringify(ctx.messages);
+        return answer('Clean');
+      }]);
+      await f2.brain.run(reopened.claim(10)!);
+      assert.equal(extractSentinels(firstReqText).length, 0, 'reopened DB first request must contain zero sentinel');
+    } finally { reopened.close(); }
+  });
+}

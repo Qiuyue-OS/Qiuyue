@@ -6,7 +6,7 @@ import { Store } from '../src/store.js';
 import { handleControl } from '../src/control.js';
 import { EmbeddingClient, SemanticRecall, adaptiveThreshold, contextBoost, fadingPenalty, memoriesInView, memoryLines, queryText } from '../src/recall.js';
 import type { Embedder } from '../src/embedding.js';
-import { event, fixture } from './helpers.js';
+import { deferred, event, fixture } from './helpers.js';
 import { topics, embeddingConfig } from './embedding-helpers.js';
 
 const updates = (messages: Message[]) => messages.flatMap(message => message.role === 'user' && typeof message.content === 'string' && message.content.startsWith('<runtime_data>')
@@ -941,6 +941,212 @@ test('HISTORY_BATCHES backlog reports incomplete historical index across multi-b
     assert.equal(turn3RepeatBlocked, false);
   } finally {
     await recall.stop();
+    store.close();
+  }
+});
+
+for (const order of ['forward', 'reverse'] as const) {
+  for (const cut of ['before-save', 'mid-backfill'] as const) {
+    test(`handoff F-02 deterministic gate (${order}, ${cut}): real PiBrain parallel historical queries hit both targets on turn 1, embed each once, and isolate single-waiter abort`, async () => {
+      const store = new Store(':memory:');
+      const cfg = embeddingConfig({ minSimilarity: 0.5 });
+      cfg.embedding.model = 'embed-v1';
+      // Strictly orthogonal 4D vectors with zero lexical overlap between queries and memories.
+      const vectorOf = (text: string) => {
+        if (/alpha_old|query_one/i.test(text)) return Float32Array.from([1, 0, 0, 0]);
+        if (/beta_old|query_two/i.test(text)) return Float32Array.from([0, 1, 0, 0]);
+        if (/alpha_new/i.test(text)) return Float32Array.from([0, 0, 1, 0]);
+        return Float32Array.from([0, 0, 0, 1]);
+      };
+
+      // 1. Create M1 and M2 under embed-v1 and supersede both so they become historical.
+      const r1 = new SemanticRecall(cfg, store, { model: 'embed-v1', embed: async texts => texts.map(vectorOf) });
+      const m1 = remember(store, 'M1', 'alpha_old unique archive', 'experience');
+      store.writeMemory({ kind: 'experience', title: 'M1-new', content: 'alpha_new replacement', importance: 6, sources: m1.sources, supersedes: m1.id }, false);
+      const m2 = remember(store, 'M2', 'beta_old unique archive', 'experience');
+      store.writeMemory({ kind: 'experience', title: 'M2-new', content: 'beta_new replacement', importance: 6, sources: m2.sources, supersedes: m2.id }, false);
+      // Acknowledge setup events so recall.observe does not embed setup chat lines.
+      while (true) { const b = store.claim(50); if (!b) break; store.acknowledge(b.batchId); }
+      r1.start();
+      await r1.idle();
+      await r1.stop();
+
+      // Confirm zero lexical hits for both pure-semantic queries.
+      assert.deepEqual(store.search('query_one', 8, [], true), []);
+      assert.deepEqual(store.search('query_two', 8, [], true), []);
+
+      // 2. Switch to embed-v2 with deterministic event gates (zero sleep racing).
+      cfg.embedding.model = 'embed-v2';
+      const firstQuery = order === 'forward' ? 'query_one' : 'query_two';
+      const secondQuery = order === 'forward' ? 'query_two' : 'query_one';
+      const embedCounts = new Map<string, number>();
+      let activeTools = 0, peakConcurrentTools = 0;
+
+      const gateReached = deferred();
+      const releaseFill = deferred();
+      const secondQueryEmbedded = deferred();
+      const firstQueryStarted = deferred();
+      let observedM2PersistedAtCut = false;
+      let observedM1MissingAtCut = false;
+
+      const v2Embedder: Embedder = {
+        model: 'embed-v2',
+        async embed(texts, signal) {
+          signal?.throwIfAborted();
+          const isM1 = texts.some(t => t.startsWith('M1：'));
+          const isM2 = texts.some(t => t.startsWith('M2：'));
+          if (isM1) embedCounts.set('M1', (embedCounts.get('M1') ?? 0) + 1);
+          if (isM2) embedCounts.set('M2', (embedCounts.get('M2') ?? 0) + 1);
+
+          if (texts.length === 1 && texts[0] === firstQuery) {
+            firstQueryStarted.resolve();
+            return [vectorOf(firstQuery)];
+          }
+          if (texts.length === 1 && texts[0] === secondQuery) {
+            // Ensure first query has reached the target backfill point before second query enters fillHistoricalIndex!
+            await gateReached.promise;
+            observedM2PersistedAtCut = store.memoryVectors('embed-v2', { memoryIds: [m2.id] }).length > 0;
+            observedM1MissingAtCut = store.memoryVectors('embed-v2', { memoryIds: [m1.id] }).length === 0;
+            secondQueryEmbedded.resolve();
+            return [vectorOf(secondQuery)];
+          }
+          if (cut === 'before-save' && isM2) {
+            // Hold BEFORE saving M2 (missingHistoricalMemories order is [M2, M1]).
+            gateReached.resolve();
+            await releaseFill.promise;
+          } else if (cut === 'mid-backfill' && isM1) {
+            // M2 has already been persisted to memory_vectors; hold mid-embed of M1!
+            gateReached.resolve();
+            await releaseFill.promise;
+          }
+          signal?.throwIfAborted();
+          return texts.map(vectorOf);
+        },
+      };
+
+      const r2 = new SemanticRecall(cfg, store, v2Embedder);
+      const f = fixture(undefined, store, r2);
+      f.cfg.embedding = cfg.embedding;
+      f.brain.agent.subscribe(ev => {
+        if (ev.type === 'tool_execution_start' && ev.toolName === 'recall') {
+          activeTools++;
+          peakConcurrentTools = Math.max(peakConcurrentTools, activeTools);
+        } else if (ev.type === 'tool_execution_end' && ev.toolName === 'recall') {
+          activeTools--;
+        }
+      });
+
+      try {
+        r2.start();
+        await r2.idle();
+        event(store, 'Parallel historical semantic search');
+        let rOneIds: string[] = [], rTwoIds: string[] = [];
+        f.faux.setResponses([
+          answer([
+            call('recall', { query: firstQuery, historical: true }, { id: 'c1' }),
+            call('recall', { query: secondQuery, historical: true }, { id: 'c2' }),
+          ]),
+          ctx => {
+            const firstRes = ctx.messages.find(m => m.role === 'toolResult' && m.toolCallId === 'c1');
+            const secondRes = ctx.messages.find(m => m.role === 'toolResult' && m.toolCallId === 'c2');
+            const firstIds = firstRes?.role === 'toolResult' && firstRes.content[0]?.type === 'text' ? JSON.parse(firstRes.content[0].text).map((x: any) => x.id) : [];
+            const secondIds = secondRes?.role === 'toolResult' && secondRes.content[0]?.type === 'text' ? JSON.parse(secondRes.content[0].text).map((x: any) => x.id) : [];
+            rOneIds = order === 'forward' ? firstIds : secondIds;
+            rTwoIds = order === 'forward' ? secondIds : firstIds;
+            return answer('Done');
+          },
+        ]);
+
+        const runPromise = f.brain.run(store.claim(10)!);
+        await firstQueryStarted.promise;
+        await secondQueryEmbedded.promise;
+        // Let the second query enter fillHistoricalIndex and wait on the shared promise before releasing the gate.
+        await new Promise<void>(resolve => setImmediate(resolve));
+        releaseFill.resolve();
+        await runPromise;
+
+        assert.ok(peakConcurrentTools >= 2, 'PiBrain must run both recall calls concurrently');
+        if (cut === 'before-save') {
+          assert.equal(observedM2PersistedAtCut, false, 'before-save cut: M2 must not be persisted yet');
+          assert.equal(observedM1MissingAtCut, true, 'before-save cut: M1 must not be persisted yet');
+        } else {
+          assert.equal(observedM2PersistedAtCut, true, 'mid-backfill cut: M2 must already be persisted');
+          assert.equal(observedM1MissingAtCut, true, 'mid-backfill cut: M1 must still be mid-embed');
+        }
+        assert.deepEqual(rOneIds, [m1.id], 'Q1 must hit M1 on first turn');
+        assert.deepEqual(rTwoIds, [m2.id], 'Q2 must hit M2 on first turn');
+        assert.equal(embedCounts.get('M1'), 1, 'M1 must be embedded exactly once');
+        assert.equal(embedCounts.get('M2'), 1, 'M2 must be embedded exactly once');
+      } finally {
+        releaseFill.resolve();
+        await r2.stop();
+        store.close();
+      }
+    });
+  }
+}
+
+test('handoff F-02: aborting one concurrent recall tool waiter mid-backfill does not disrupt peer recall tool waiter', async () => {
+  const store = new Store(':memory:');
+  const cfg = embeddingConfig({ minSimilarity: 0.5 });
+  cfg.embedding.model = 'embed-v1';
+  const vectorOf = (text: string) => {
+    if (/alpha_old|query_one/i.test(text)) return Float32Array.from([1, 0, 0, 0]);
+    if (/beta_old|query_two/i.test(text)) return Float32Array.from([0, 1, 0, 0]);
+    return Float32Array.from([0, 0, 1, 0]);
+  };
+  const r1 = new SemanticRecall(cfg, store, { model: 'embed-v1', embed: async texts => texts.map(vectorOf) });
+  const m1 = remember(store, 'M1', 'alpha_old abort test', 'experience');
+  store.writeMemory({ kind: 'experience', title: 'M1-new', content: 'newer 1', importance: 6, sources: m1.sources, supersedes: m1.id }, false);
+  const m2 = remember(store, 'M2', 'beta_old abort test', 'experience');
+  store.writeMemory({ kind: 'experience', title: 'M2-new', content: 'newer 2', importance: 6, sources: m2.sources, supersedes: m2.id }, false);
+  while (true) { const b = store.claim(50); if (!b) break; store.acknowledge(b.batchId); }
+  r1.start(); await r1.idle(); await r1.stop();
+
+  cfg.embedding.model = 'embed-v2';
+  const m1GateReached = deferred();
+  const releaseM1 = deferred();
+  const embedCounts = new Map<string, number>();
+  const r2 = new SemanticRecall(cfg, store, {
+    model: 'embed-v2',
+    async embed(texts, signal) {
+      signal?.throwIfAborted();
+      if (texts.some(t => t.startsWith('M1：'))) {
+        embedCounts.set('M1', (embedCounts.get('M1') ?? 0) + 1);
+        m1GateReached.resolve();
+        await releaseM1.promise;
+      } else if (texts.some(t => t.startsWith('M2：'))) {
+        embedCounts.set('M2', (embedCounts.get('M2') ?? 0) + 1);
+      }
+      signal?.throwIfAborted();
+      return texts.map(vectorOf);
+    },
+  });
+  const f = fixture(undefined, store, r2);
+  f.cfg.embedding = cfg.embedding;
+  try {
+    r2.start();
+    await r2.idle();
+    f.brain.thought.lifeOnly = false;
+    const recallTool = f.tools.current().find(t => t.name === 'recall')!;
+    const ac1 = new AbortController();
+    const ac2 = new AbortController();
+    // Waiter 1 starts backfill (M2 saved, pauses on M1); Waiter 2 joins mid-backfill; Waiter 1 aborts!
+    const p1 = recallTool.execute('w1', { query: 'query_two', historical: true }, ac1.signal);
+    await m1GateReached.promise;
+    const p2 = recallTool.execute('w2', { query: 'query_one', historical: true }, ac2.signal);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    ac1.abort();
+    await assert.rejects(p1);
+    releaseM1.resolve();
+    const res2 = await p2;
+    const parsed2 = JSON.parse((res2.content[0] as { text: string }).text);
+    assert.deepEqual(parsed2.map((x: any) => x.id), [m1.id], 'surviving waiter still hits M1 after peer abort');
+    assert.equal(embedCounts.get('M1'), 1);
+    assert.equal(embedCounts.get('M2'), 1);
+  } finally {
+    releaseM1.resolve();
+    await r2.stop();
     store.close();
   }
 });
