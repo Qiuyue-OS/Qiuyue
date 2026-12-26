@@ -127,6 +127,8 @@ npm run build:apps -- local-chat discord telegram qq-bot mcp-bridge
 
 `packages/build.mjs` 会校验 `app.json`（`apiVersion: 3`）与 `catalog.json`，使用 esbuild 打包为 Node 24 ESM，并在存在 `LICENSE` 文件时一并复制；显式指定自带 `build.mjs` 的包时会自动委托执行。手动复制到既有目录且避免嵌套时，请使用 `mkdir -p apps/<id> && cp -R output/apps/<id>/. apps/<id>/`（若产物 `package.json` 声明了 `dependencies`，再执行 `npm --prefix apps/<id> install --omit=dev`）。
 
+发布前，先构建内核和全部官方应用，再执行 `node scripts/check-app-upgrades.mjs /path/to/previous/output/apps`，传入上一版本干净构建的产物目录。该检查在临时目录安装旧版，比较所有随包文件（含共用代码），并验证新版版本号、离线升级与锁文件完整性。有变化的官方应用包需要更高的版本号才能出现在桌面端更新列表中。
+
 ## 静态离线契约与特征声明
 
 `apps/<appId>/` 下的每个外部应用目录包含：
