@@ -287,3 +287,140 @@ test('late activity growth defers only the unaffordable new schema, including af
   await f.brain.run(f.store.claim(1)!);
   assert.equal(f.store.actions().length, 0);
 });
+
+for (const mode of ['no-restart', 'restart', 'pause-resume', 'idle-compact', 'restart-with-send15'] as const) {
+  test(`final-turn (maxTurnsPerRun=16) find_tools loaded receipt stays consistent across ${mode} without duplicate dispatch`, async t => {
+    const fileTool = 'telegram_main__getFile';
+    const { f, requests } = await telegram(t, '*');
+    f.cfg.limits.maxTurnsPerRun = 16;
+    if (mode === 'idle-compact') {
+      f.faux.setResponses([answer('Warmup before long turn')]);
+      await f.brain.run(f.store.claim(20)!);
+      event(f.store, 'Start 16-turn thought');
+    }
+    f.faux.setResponses([
+      ...Array.from({ length: 14 }, (_, i) => answer(call('set_activity', { activity: `step-${i + 1}` }))),
+      mode === 'restart-with-send15'
+        ? answer([
+            call('telegram_main__sendMessage', { chat_id: 777, text: 'turn-15 hello' }),
+            call('set_activity', { activity: 'step-15' }),
+          ])
+        : answer(call('set_activity', { activity: 'step-15' })),
+      answer(call('find_tools', { names: [fileTool] }, { id: 'load_turn16' })),
+    ]);
+    await f.brain.run(f.store.claim(20)!);
+    assert.equal(f.faux.state.callCount, mode === 'idle-compact' ? 17 : 16);
+    assert.ok(getCurrentTools(f.brain.agent.state.messages.filter(m => m.role !== 'observation') as Message[]).some(tool => tool.name === fileTool));
+
+    if (mode === 'restart' || mode === 'restart-with-send15') {
+      f.restart();
+    } else if (mode === 'pause-resume') {
+      f.store.setSetting('paused', true);
+      f.store.bumpGeneration(true);
+      f.store.setSetting('paused', false);
+      f.store.bumpGeneration(true);
+    } else if (mode === 'idle-compact') {
+      f.cfg.compaction.idleRatio = 0.001;
+      f.cfg.compaction.keepRecentTokens = 2000;
+      f.faux.setResponses([answer('Idle summary keeping recent turns')]);
+      await f.brain.consolidate();
+    }
+
+    event(f.store, 'Use loaded tool on next thought');
+    let declaredOnNext = false;
+    let directCallOk = false;
+    f.faux.setResponses([
+      ctx => {
+        declaredOnNext = getCurrentTools(ctx.messages).some(tool => tool.name === fileTool);
+        // Ensure no duplicate toolsAdded declarations for the same tool across consecutive thoughts.
+        const addedEntries = ctx.messages
+          .filter((m): m is Extract<Message, { role: 'system' }> => m.role === 'system')
+          .flatMap(m => m.toolsAdded ?? [])
+          .filter(tool => tool.name === fileTool);
+        assert.equal(addedEntries.length, 1, 'tool must be declared once without duplicates');
+        return answer(call(fileTool, { file_id: 'file-1' }, { id: 'use_file' }));
+      },
+      ctx => {
+        const res = ctx.messages.find(m => m.role === 'toolResult' && m.toolCallId === 'use_file');
+        directCallOk = Boolean(res?.role === 'toolResult' && !res.isError);
+        return answer('Done');
+      },
+    ]);
+    await f.brain.run(f.store.claim(20)!);
+    assert.equal(declaredOnNext, true, 'loaded tool must be declared on the next thought');
+    assert.equal(directCallOk, true, 'direct call must succeed without re-running find_tools');
+    assert.equal(requests.filter(r => r.method === 'getFile').length, 1);
+    assert.equal(
+      requests.filter(r => r.method === 'sendMessage').length,
+      mode === 'restart-with-send15' ? 1 : 0,
+      'earlier sendMessage must never duplicate across restart',
+    );
+  });
+}
+
+test('final-turn find_tools respects permission tightening and insufficient context budget across restart', async t => {
+  const fileTool = 'telegram_main__getFile';
+  // 1. Permission tightening after final-turn load: restarting with getFile denied removes it cleanly.
+  {
+    const f = fixture();
+    t.after(() => f.store.close());
+    f.cfg.model = {
+      provider: 'test', id: 'perm-tighten', api: 'openai-completions', baseUrl: 'https://model.example/v1',
+      apiKeyEnv: 'TEST_KEY', input: ['text', 'image'], contextWindow: 128_000, maxTokens: 32_768,
+    };
+    f.cfg.limits.contextTokens = 128_000;
+    f.cfg.limits.maxTurnsPerRun = 1;
+    f.cfg.apps.telegram_main!.enabled = true;
+    f.cfg.apps.telegram_main!.tools = { allow: '*', deny: ['deleteMessage'] };
+    f.restart();
+    event(f.store, 'Load getFile on turn 1');
+    f.faux.setResponses([answer(call('find_tools', { names: [fileTool] }))]);
+    await f.brain.run(f.store.claim(20)!);
+    assert.ok(f.tools.declared().some(tool => tool.name === fileTool));
+    // Tighten permissions to deny getFile and restart.
+    f.cfg.apps.telegram_main!.tools = { allow: '*', deny: ['deleteMessage', 'getFile'] };
+    f.cfg.limits.maxTurnsPerRun = 4;
+    f.restart();
+    event(f.store, 'Try denied tool after restart');
+    let declaredAfterDeny = true;
+    let deniedCallErrored = false;
+    f.faux.setResponses([
+      ctx => {
+        declaredAfterDeny = getCurrentTools(ctx.messages).some(tool => tool.name === fileTool);
+        return answer(call(fileTool, { file_id: 'file-denied' }, { id: 'try_denied' }));
+      },
+      ctx => {
+        const res = ctx.messages.find(m => m.role === 'toolResult' && m.toolCallId === 'try_denied');
+        deniedCallErrored = Boolean(res?.role === 'toolResult' && res.isError);
+        return answer('Done');
+      },
+    ]);
+    await f.brain.run(f.store.claim(20)!);
+    assert.equal(declaredAfterDeny, false, 'denied tool must not stay declared after permission tightening');
+    assert.equal(deniedCallErrored, true);
+    assert.equal(f.store.actions().length, 0);
+  }
+  // 2. Insufficient context budget on final turn: deferred tool stays deferred and undeclared after restart.
+  {
+    const { f, requests } = await telegram(t, ['answerInlineQuery', 'getChatMember'], 64_000);
+    f.cfg.limits.maxTurnsPerRun = 1;
+    f.faux.setResponses([answer(call('find_tools', { names: [heavy, small] }))]);
+    await f.brain.run(f.store.claim(20)!);
+    f.restart();
+    event(f.store, 'Check final-turn budget deferral after restart');
+    let namesAfterRestart: string[] = [];
+    let receiptStatuses: [string, string][] = [];
+    f.faux.setResponses([
+      ctx => {
+        namesAfterRestart = getCurrentTools(ctx.messages).map(tool => tool.name);
+        receiptStatuses = lookup(ctx.messages).tools.map((item: any) => [item.name, item.status]);
+        return answer('Done');
+      },
+    ]);
+    await f.brain.run(f.store.claim(20)!);
+    assert.deepEqual(receiptStatuses, [[heavy, 'deferred'], [small, 'loaded']]);
+    assert.equal(namesAfterRestart.includes(heavy), false, 'over-budget deferred tool must not be declared after restart');
+    assert.equal(namesAfterRestart.includes(small), true, 'fitting tool from same final turn must stay declared after restart');
+    assert.equal(requests.length, 0);
+  }
+});

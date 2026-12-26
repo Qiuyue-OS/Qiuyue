@@ -654,9 +654,10 @@ export class PiBrain implements Brain {
         this.recordPendingRecalls();
         const sanitized = hasInvalid ? stripInvalidToolCalls(this.agent.state.messages) : undefined;
         const cleanMessages = sanitized?.changed ? sanitized.messages : this.agent.state.messages;
+        const committedMessages = this.withDeclaredToolUpdate(cleanMessages);
         if (!hasInvalid) this.meter.observe(this.pendingRequest, event.message, this.pendingRoute);
-        store.archiveContext(cleanMessages, [...this.thought.sources]);
-        this.completed = { messages: cleanMessages.slice(), seen: [...this.seen], sources: [...this.thought.sources], pendingInputs: this.pendingIndexes(cleanMessages), compactions: this.compactions.length, anchor: hasInvalid ? undefined : this.meter.anchor, turns: (this.completed?.turns ?? 0) + 1 };
+        store.archiveContext(committedMessages, [...this.thought.sources]);
+        this.completed = { messages: committedMessages.slice(), seen: [...this.seen], sources: [...this.thought.sources], pendingInputs: this.pendingIndexes(committedMessages), compactions: this.compactions.length, anchor: hasInvalid ? undefined : this.meter.anchor, turns: (this.completed?.turns ?? 0) + 1 };
         store.log('thought_turn_completed', { runId: this.runId, callId: this.lastCallId, owner, toolCalls: event.toolResults.length, usage: event.message.usage });
       }
     });
@@ -926,6 +927,13 @@ export class PiBrain implements Brain {
     if (changed) { this.resetContext(); this.contextGeneration = -1; }
     return changed;
   }
+  /** Append Pi's system tool-declaration delta when newly loaded tools have not yet entered the transcript (e.g. final turn at maxTurnsPerRun). */
+  private withDeclaredToolUpdate(messages: AgentMessage[]): AgentMessage[] {
+    const present = new Set(getCurrentTools(toModelMessages(messages)).map(tool => tool.name));
+    const added = this.tools.declared().filter(tool => !present.has(tool.name)).map(toToolDeclaration);
+    if (!added.length) return messages;
+    return [...messages, { role: 'system', content: '', toolsAdded: added, timestamp: Date.now() }];
+  }
   private pendingIndexes(messages: AgentMessage[]) {
     return this.pendingInputs.size ? messages.flatMap((m, i) => this.pendingInputs.has(m) ? [i] : []) : undefined;
   }
@@ -1088,6 +1096,9 @@ export class PiBrain implements Brain {
       if (!this.preempted && this.owner === 'main' && !this.thought.lifeOnly) {
         this.recordChatThought(this.thoughtActedChat, this.thoughtSnowballTools);
       }
+      // Commit any final-turn tool declarations before folding, background compaction, and checkpointing.
+      this.agent.state.messages = this.withDeclaredToolUpdate(this.agent.state.messages);
+      this.agent.state.tools = this.declaredTools();
       // The next thought decides again, so a preempted one leaves what it was looking at for it to fold.
       this.fold(!this.preempted, !this.preempted);
       if (this.compactor.hasReadySummary) this.agent.state.messages = this.compactor.applyBackground(this.agent.state.messages, this.runtimeContext(), undefined, this.budget(this.agent.state.model).budget);

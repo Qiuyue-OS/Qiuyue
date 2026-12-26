@@ -622,6 +622,19 @@ export function pruneSystemTools(
       }
     } else if (message.role === 'toolResult') {
       activeInKept.add(message.toolName);
+      if (message.toolName === 'find_tools' && !message.isError) {
+        const block = message.content[0];
+        if (block?.type === 'text') {
+          try {
+            const parsed = JSON.parse(block.text) as { tools?: { name?: unknown; status?: unknown }[] };
+            if (Array.isArray(parsed.tools)) {
+              for (const item of parsed.tools) {
+                if (item?.status === 'loaded' && typeof item.name === 'string') activeInKept.add(item.name);
+              }
+            }
+          } catch {}
+        }
+      }
     }
   }
   const unloaded: string[] = [];
