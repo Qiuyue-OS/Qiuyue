@@ -88,3 +88,47 @@ test('a final length stop does not claim recovery, enter error backoff or repeat
     assert.equal(runtime.inspectTasks().retryAfter, null);
   } finally { await runtime.stop(); f.store.close(); }
 });
+
+for (const order of ['failure-first', 'failure-last', 'retry'] as const) {
+  test(`only a successful read of the failed conversation clears a revisit error (${order})`, async () => {
+    const { f, source, item, runtime } = maintenance();
+    const other = event(f.store, 'other chat', 200);
+    f.store.acknowledge(f.store.claim(1)!.batchId);
+    const chat = source.source!.conversation!, otherChat = other.source!.conversation!;
+    const invalid = call('read_chat_record', { conversation: chat, from: 'bad-date' });
+    const valid = call('read_chat_record', { conversation: otherChat });
+    try {
+      f.reviewFaux.setResponses([
+        answer(call('recall', { id: item.id })),
+        answer(order === 'failure-last' ? [valid, invalid] : [invalid, valid]),
+        ctx => {
+          const reads = ctx.messages.filter(m => m.role === 'toolResult' && m.toolName === 'read_chat_record');
+          assert.equal(reads.filter(m => m.role === 'toolResult' && m.isError).length, 1);
+          return order === 'retry' ? answer(call('read_chat_record', { conversation: chat })) : answer('Done');
+        },
+        answer('Done'),
+      ]);
+      runtime.start(); await runtime.idle();
+      assert.equal(f.store.recalls(item.id)?.deliberate, 1);
+      assert.ok(f.store.reviewMark(otherChat) > other.at);
+      assert.equal(f.store.reviewMark(chat) > source.at, order === 'retry');
+      assert.equal(f.store.revisitDue(1, 600).length, order === 'retry' ? 0 : 1);
+      assert.equal(f.store.logs(100).some(l => l.kind === 'revisit_finished'), order === 'retry');
+      assert.equal(f.store.logs(100).some(l => l.kind === 'review_stopped'), order !== 'retry');
+    } finally { await runtime.stop(); f.store.close(); }
+  });
+}
+
+test('reading a different event cannot clear an unresolved event lookup', async () => {
+  const { f, source, item, runtime } = maintenance();
+  try {
+    f.reviewFaux.setResponses([
+      answer(call('recall', { id: item.id })),
+      answer([call('read_event', { id: 'e:missing' }), call('read_event', { id: source.id })]),
+      answer('Done'),
+    ]);
+    runtime.start(); await runtime.idle();
+    assert.equal(f.store.revisitDue(1, 600).length, 1);
+    assert.ok(f.store.logs(100).some(l => l.kind === 'review_stopped'));
+  } finally { await runtime.stop(); f.store.close(); }
+});

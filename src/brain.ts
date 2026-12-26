@@ -1,7 +1,7 @@
 import { environmentCredential, readRedactionSecrets, redactKnownValues, redactionSecrets, type CredentialReader, type RedactionSecrets } from './credentials.js';
 import { Agent, type AgentMessage, type AgentTool, type BeforeToolCallResult, type StreamFn } from '@earendil-works/pi-agent-core';
 import { createModelBackend, initialThinkingLevel, modelBudget, modelRoute, modelUse, requiresThoughtSignatures, shouldMergeConsecutiveUsers, withMedia, withToolLoader, type ModelOwner } from './model.js';
-import { createInitialSystemMessage, getCurrentSystemPrompt, getCurrentTools, isContextOverflow, toToolDeclaration, type AssistantMessage, type Model } from '@earendil-works/pi-ai';
+import { createInitialSystemMessage, getCurrentSystemPrompt, getCurrentTools, isContextOverflow, toToolDeclaration, type AssistantMessage, type Model, type ToolResultMessage } from '@earendil-works/pi-ai';
 import type { Config } from './config.js';
 import { systemInstructions } from './prompts.js';
 import { RUNTIME_FRAMES } from './prompts/runtime-frames.js';
@@ -34,6 +34,26 @@ const stateCheckedTools = new Set(['set_activity', 'update_pursuit']);
 /** Cross-thought sliding window and silent-only use threshold for blocking runaway non-chat tool loops (ADR-0024). */
 const SNOWBALL_WINDOW = 6;
 const SNOWBALL_THRESHOLD = 4;
+
+/** A corrected page request can repair the same lookup. Split ID batches
+ * repair only the memories actually returned, never an unrelated read. */
+function reviewTargets(result: ToolResultMessage, args: Record<string, unknown>): unknown[] {
+  switch (result.toolName) {
+    case 'read_chat_record': return [[args.conversation, args.person, args.query]];
+    case 'read_event':
+    case 'read_context':
+    case 'inspect_actions': return [args.id];
+    case 'view_event_image':
+    case 'view_event_media': return [[args.id, args.index ?? 0, args.url]];
+    case 'recall': {
+      const ids = [args.id, ...(Array.isArray(args.ids) ? args.ids : [])].filter(id => typeof id === 'string' && id);
+      if (ids.length) return result.isError ? ids : recalledEntries(result).map(entry => entry.id);
+      if (args.scope) return [{ scope: args.scope }];
+      break;
+    }
+  }
+  return [args];
+}
 
 export interface Brain {
   readonly streaming: boolean;
@@ -256,7 +276,7 @@ export class PiBrain implements Brain {
   /** Tool calls already completed since the latest observation in this thought, to stop in-thought repeat loops. */
   private repeatedCalls = new Set<string>();
   private inFlightCalls = new Set<string>();
-  private failedReviewReads = new Set<string>();
+  private failedReviewReads = new Map<string, string>();
   /** Next contiguous offset, zero for a preview only, null once the whole memory was presented. */
   private readThrough = new Map<string, number | null>();
   /** Tool call IDs in this thought that were no-ops or blocked repeats, folded out when the thought ends (ADR-0024). */
@@ -593,12 +613,16 @@ export class PiBrain implements Brain {
         }
       }
       if (event.type === 'turn_end' && event.message.role === 'assistant' && !['error', 'aborted'].includes(event.message.stopReason)) {
-        if (this.thought.reviewing) for (const result of event.toolResults) {
-          if (!isLookup(this.tools, result.toolName) || this.noopCalls.has(result.toolCallId)) continue;
-          if (result.isError) this.failedReviewReads.add(result.toolName);
-          else this.failedReviewReads.delete(result.toolName);
-        }
         const toolCalls = event.message.content.filter(block => block.type === 'toolCall');
+        // Pi returns results in call order, even when parallel tools finish out of order.
+        if (this.thought.reviewing) for (const [index, result] of event.toolResults.entries()) {
+          if (!isLookup(this.tools, result.toolName) || this.noopCalls.has(result.toolCallId)) continue;
+          for (const target of reviewTargets(result, toolCalls[index]?.arguments ?? {})) {
+            const key = stableJson([result.toolName, target]);
+            if (result.isError) this.failedReviewReads.set(key, result.toolName);
+            else this.failedReviewReads.delete(key);
+          }
+        }
         const hasInvalid = toolCalls.some(block => !isValidToolName(block.name));
         const hasValid = toolCalls.some(block => isValidToolName(block.name));
         const hasText = event.message.content.some(block => block.type === 'text' && block.text.trim().length > 0);
@@ -1090,7 +1114,7 @@ export class PiBrain implements Brain {
     if (!last || last.stopReason !== 'stop' || last.content.some(block => block.type === 'toolCall') || isContextOverflow(last, this.contextTokens)) {
       throw new Error('Review stopped before a complete decision consumed the final results.');
     }
-    if (this.failedReviewReads.size) throw new Error(`Unresolved review lookups: ${[...this.failedReviewReads].join(', ')}`);
+    if (this.failedReviewReads.size) throw new Error(`Unresolved review lookups: ${[...new Set(this.failedReviewReads.values())].join(', ')}`);
     for (const event of this.observations) {
       const ids = event.payload.revisit;
       if (Array.isArray(ids) && ids.some(id => this.readThrough.get(id) !== null)) throw new Error('Review stopped with unread memories.');

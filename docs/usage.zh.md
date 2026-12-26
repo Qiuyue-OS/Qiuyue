@@ -108,7 +108,7 @@ node --input-type=module -e "import { Credentials } from './dist/credentials.js'
 
 `recall` 先读 `id`，再按 `ids` 的顺序查阅，每次合计最多 16 个不同 ID。重复项和缺失项会跳过，全部缺失时报错。指定 ID 时优先按 ID 查阅，包括历史版本。未指定 ID 时先看 `scope`，再看 `query`。`subjects` 和 `historical` 仅用于搜索。
 
-通常返回数组。输入空间不足时，分页结果包含 `memories` 与 `remainingIds`，剩余 ID 可分成更小的批次。如果某条记忆的 `nextOffset` 非空，单独传入该条的 `id`，将 `nextOffset` 作为 `offset` 继续查阅，单位为 Unicode 码点。同批并行查阅共享可用空间。模型实际看到结果并作出决定后，才会记录查阅来源和次数。
+通常返回数组。输入空间不足时，分页结果包含 `memories` 与 `remainingIds`，剩余 ID 可分成更小的批次。如果某条记忆的 `nextOffset` 非空，单独传入该条的 `id`，将 `nextOffset` 作为 `offset` 继续查阅，单位为 Unicode 码点。同批并行查阅共享可用空间。模型实际看到结果并作出决定后，才会记录查阅来源和次数。裁剪后的预览只关联实际展示的片段。复访时仍需按 ID 读完该条记忆。查阅聊天记录失败后，应重试对应的会话。读到另一会话的记录不会清除原先的错误。
 
 `memory.revisitBatch` 控制一批回看的旧经历数量（默认 4，设为 0 则停用）。大批次可分多次调用。复盘中断或回看有未读项时，任务保留，等待十分钟后再尝试。已完成的写入仍然有效。
 
