@@ -267,6 +267,23 @@ export class ContextCompactor {
     const { model, stream } = this.host.summaryBackend ?? { model: ownerModel, stream: this.host.stream };
     const { window } = modelBudget(model, use.compactionContextTokens, config.compaction.summaryMaxTokens, config.limits.contextSafetyTokens);
     const summaryLimit = config.compaction.summaryMaxTokens;
+    // A single long observation can accumulate several state changes without any
+    // older exchange to summarize. Keep its calls, receipts and tool declarations intact.
+    if (!background && messages.filter(isRuntimeMessage).length > 1) {
+      const body = messages.filter(message => !isRuntimeMessage(message));
+      const latest = body.findLastIndex(message => message.role === 'observation');
+      if (latest >= 0 && latest === body.findIndex(message => message.role !== 'system')) {
+        const state = snapshotForTail(runtime, body, budget, budget - estimatedContextTokens(body));
+        const next = [...body, runtimeMessage(runtimeUpdate(state)!)];
+        const after = estimatedContextTokens(next);
+        if (after <= budget && after < estimatedContextTokens(messages)) {
+          ensureCurrent(store, thought, signal);
+          this.host.meter.reset();
+          this.host.setRuntimeSnapshot(state);
+          return next;
+        }
+      }
+    }
     let snapshotRuntime: RuntimeSnapshot;
     const { system, pinned, removed, kept } = compactionSplit(
       messages, Math.min(keepRecentTokens ?? config.compaction.keepRecentTokens, budget), budget, summaryLimit + 100,

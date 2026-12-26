@@ -913,3 +913,28 @@ test('snapshot and delta trimming retain the highest ranked secondary impression
     assert.equal(impressions.length, 3);
   } finally { store.close(); }
 });
+
+test('overflow can replace obsolete deltas inside the only observation without losing its tool exchanges', async () => {
+  const f = fixture();
+  try {
+    const latest = fromPerson(f.store, 7, 'Only observation');
+    f.faux.setResponses([
+      answer(call('set_activity', { activity: 'old '.repeat(400) })),
+      answer(call('set_activity', { activity: 'Current task' })),
+      { ...answer(''), stopReason: 'error', errorMessage: 'prompt is too long: 213462 tokens > 200000 maximum' },
+      context => {
+        const states = updates(context.messages);
+        assert.equal(states.length, 1);
+        assert.equal(states[0]!.format, 'snapshot');
+        assert.equal((states[0]!.settings as { activity: string }).activity, 'Current task');
+        assert.equal(context.messages.filter(m => m.role === 'toolResult').length, 2);
+        assert.match(JSON.stringify(context.messages), /Only observation/);
+        return answer('Recovered');
+      },
+    ]);
+    await f.brain.run(f.store.claim(10)!);
+    assert.equal(f.store.event(latest.id)?.status, 'processed');
+    assert.equal(f.store.logs(100).filter(log => log.kind === 'context_overflow_recovered').length, 1);
+    assert.equal(f.store.logs(100).filter(log => log.kind === 'context_summary_completed').length, 0);
+  } finally { f.store.close(); }
+});
