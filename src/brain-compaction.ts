@@ -32,7 +32,7 @@ import { isRuntimeMessage, isRuntimeSnapshotMessage, runtimeUpdate, type Runtime
 import { recordTime } from './record.js';
 import { waitFor } from './async.js';
 import { initialThinkingLevel, modelBudget, modelRoute, modelUse, requiresThoughtSignatures, shouldMergeConsecutiveUsers, type ModelOwner } from './model-config.js';
-import { runtimeMessage } from './brain-observation.js';
+import { runtimeMessage, snapshotForTail } from './brain-observation.js';
 
 export interface ModelRequest {
   callId: string;
@@ -167,7 +167,7 @@ export class ContextCompactor {
   }
 
   /** Replace only the snapshotted prefix. The current tail may have grown or had images folded since then. */
-  applyBackground(messages: AgentMessage[], runtime: RuntimeSnapshot, records = this.host.getCompactions()): AgentMessage[] {
+  applyBackground(messages: AgentMessage[], runtime: RuntimeSnapshot, records = this.host.getCompactions(), budget?: number): AgentMessage[] {
     const job = this.background;
     if (!job?.summary) return messages;
     this.background = undefined;
@@ -196,11 +196,14 @@ export class ContextCompactor {
       : tail;
     // Retained deltas before the fresh snapshot are superseded; dropping them prevents dead prefix weight and duplicate upserts.
     const bodyTail = cleanedTail.filter(message => !isRuntimeMessage(message));
-    const next = [system, job.summary, ...bodyTail, runtimeMessage(runtimeUpdate(runtime)!)];
+    const snapshotRuntime = budget !== undefined
+      ? snapshotForTail(runtime, bodyTail, budget)
+      : snapshotForTail(runtime, bodyTail, this.host.config.limits.contextTokens);
+    const next = [system, job.summary, ...bodyTail, runtimeMessage(runtimeUpdate(snapshotRuntime)!)];
     const beforeTokens = estimatedContextTokens(messages); const afterTokens = estimatedContextTokens(next);
     if (afterTokens >= beforeTokens) return messages;
     this.host.meter.reset();
-    this.host.setRuntimeSnapshot(runtime);
+    this.host.setRuntimeSnapshot(snapshotRuntime);
     this.host.syncDeclaredTools?.(next, unloaded);
     records.push({ ...job.record, beforeTokens, afterTokens, background: true, ...(unloaded.length ? { unloadedTools: unloaded } : {}) });
     return next;
@@ -219,7 +222,7 @@ export class ContextCompactor {
           catch { ensureCurrent(this.host.store, this.host.getThought(), signal); }
         }
         ensureCurrent(this.host.store, this.host.getThought(), signal);
-        messages = this.applyBackground(messages, runtime);
+        messages = this.applyBackground(messages, runtime, undefined, budget);
       }
     }
     let measured = this.host.meter.measure(messages, route);
@@ -233,8 +236,9 @@ export class ContextCompactor {
     measured = this.host.meter.measure(messages, route);
     if (pruned.changed) this.host.store.log('context_pruned', { runId: this.host.getRunId(), results: pruned.changed, beforeTokens: before, afterTokens: measured.tokens });
     if (measured.tokens > limit) {
-      // A delta may depend on a base that compaction removes. Replace any trailing delta with a complete current snapshot.
-      const snapshot = runtimeMessage(runtimeUpdate(runtime)!);
+      // A delta may depend on a base that compaction removes. Replace any trailing delta with a deduplicated complete snapshot.
+      const snapshotRuntime = snapshotForTail(runtime, messages, budget);
+      const snapshot = runtimeMessage(runtimeUpdate(snapshotRuntime)!);
       const latest = messages.at(-1);
       const candidate = latest?.role === 'user' && latest.content === snapshot.content
         ? messages
@@ -243,7 +247,7 @@ export class ContextCompactor {
           : [...messages, snapshot];
       try {
         messages = await this.compact(candidate, budget, model, signal);
-        this.host.setRuntimeSnapshot(runtime);
+        this.host.setRuntimeSnapshot(snapshotRuntime);
       } catch (error) {
         // Below the full budget, compaction only makes room ahead of time; the request can go on without it.
         if (measured.tokens > budget || signal?.aborted) throw error;
@@ -438,7 +442,7 @@ export class ContextCompactor {
         store.archiveContext(shrunk.filter((message, index) => pruned.messages[index] !== message), [...this.host.getThought().sources]);
       }
       shrunk = pruned.messages;
-      const runtime = this.host.runtimeContext(false);
+      const runtime = snapshotForTail(this.host.runtimeContext(false), shrunk, budget);
       const snapshot = runtimeMessage(runtimeUpdate(runtime)!);
       const tail = shrunk.at(-1);
       const candidate = tail?.role === 'user' && tail.content === snapshot.content
@@ -519,7 +523,7 @@ export class ContextCompactor {
       // A running request owns its transcript until its next boundary. Idle completion can commit now.
       if (this.background === job && !params.isBusy()) {
         const records: Record<string, unknown>[] = [];
-        const messages = this.applyBackground(params.getMessages(), this.host.runtimeContext(), records);
+        const messages = this.applyBackground(params.getMessages(), this.host.runtimeContext(), records, budget);
         if (records.length) params.saveIdleContext(messages, records);
       }
     })().catch(error => { if (this.background === job) this.background = undefined; throw error; });

@@ -13,13 +13,14 @@ import { containsSensitiveHeaderPattern, redactActionRecord } from './store/conv
 import { DEFAULT_MAX_REQUEST_IMAGE_BYTES, fitRequestImages, normalizeImageBlocks } from './image.js';
 import { ensureCurrent, FIND_TOOLS, isLookup, type ThoughtContext, type ToolSet } from './tools.js';
 import { stillViewer } from './tool-runtime.js';
-import { contextRecordId, foldNoopCalls, foldReplies, isValidToolName, portableMessages, stripInvalidToolCalls, TokenMeter, toModelMessages, type ContextCheckpoint } from './context.js';
+import { contextRecordId, foldEarlierImages, foldImages, foldNoopCalls, foldReplies, IMAGE_TOKENS, isValidToolName, portableMessages, stripInvalidToolCalls, TokenMeter, toModelMessages, type ContextCheckpoint } from './context.js';
 import { applyRuntimeUpdate, boundRuntimeDelta, runtimeContextTokens, runtimeUpdate, type RuntimeSnapshot } from './runtime-context.js';
 import { memoriesInView, memoriesInViewAsync, type Recollection, type SemanticRecall } from './recall.js';
 import {
   buildObservationMessage,
   buildRuntimeSnapshot,
   buildSeedTurns,
+  observedEventIds,
   runtimeMessage,
   shownRuntimeSnapshot,
   snapshotPrimaryImpressions,
@@ -98,7 +99,7 @@ function historyRedactor(secrets: readonly string[]) {
       // A saved action preview may end in the middle of its JSON string.
       return redactActionRecord(value, values);
     }
-    if (typeof value === 'string' && /^(?:activity|title|progress|text|content|matchedLine)$/.test(field)) return redactKnownValues(value, values);
+    if (typeof value === 'string' && /^(?:activity|title|progress|text|content|matchedLine|by)$/.test(field)) return redactKnownValues(value, values);
     return value;
   });
   const inspection = (text: string) => {
@@ -420,7 +421,7 @@ export class PiBrain implements Brain {
         const route = modelRoute(currentModel);
         this.refreshContextSecrets(context.messages, route, secrets);
         const { budget } = this.budget(currentModel);
-        const runtime = this.runtimeContext(true, memoryView, secrets, budget);
+        const runtime = this.runtimeContext(true, memoryView, secrets, budget, observedEventIds(context.messages));
         let messages = [...context.messages];
         const sanitized = stripInvalidToolCalls(messages);
         if (sanitized.changed) {
@@ -439,6 +440,19 @@ export class PiBrain implements Brain {
         if (earlier.changed) {
           this.meter.rebase(messages, before => { const at = before.indexOf(messages[latest]!); const cut = at < 0 ? before.length : at; return [...foldEarlier(before.slice(0, cut)).messages, ...before.slice(cut)]; }, modelRoute(currentModel));
           messages = [...earlier.messages, ...messages.slice(latest)];
+        }
+        const latestAfterReplyFold = messages.findLastIndex(message => message.role === 'observation');
+        if (latestAfterReplyFold > 0) {
+          const imageViewer = (label: string) => this.tools.plugins.imageViewer(label) ?? stillViewer(label);
+          const maxVisualTokens = Math.min(Math.floor(budget * 0.25), Math.max(config.limits.maxImages, 4) * IMAGE_TOKENS);
+          const imageFoldOpts = { latestObservation: latestAfterReplyFold, maxVisualTokens, maxBinaryBytes: DEFAULT_MAX_REQUEST_IMAGE_BYTES, imageViewer };
+          const earlyImages = foldEarlierImages(messages, imageFoldOpts);
+          if (earlyImages.changed || earlyImages.media) {
+            const foldedOriginals = new Set<AgentMessage>(messages.filter((msg, idx) => msg !== earlyImages.messages[idx]));
+            this.meter.rebase(messages, before => before.map(msg => foldedOriginals.has(msg) ? foldImages([msg], imageViewer).messages[0]! : msg), route);
+            messages = earlyImages.messages;
+            store.log('context_folded', { runId: this.runId, images: earlyImages.changed, ...(earlyImages.media ? { media: earlyImages.media } : {}), early: true });
+          }
         }
         const shown = shownRuntimeSnapshot(this.runtimeSnapshot, messages, runtime);
         let view: RuntimeSnapshot;
@@ -719,12 +733,13 @@ export class PiBrain implements Brain {
     }
     flush();
   }
-  private runtimeContext(thinking = false, memoryView?: { recalled: Recollection[]; development: Memory[]; listed: Memory[] }, secrets = readRedactionSecrets(this.secrets), inputBudget?: number): RuntimeSnapshot {
+  private runtimeContext(thinking = false, memoryView?: { recalled: Recollection[]; development: Memory[]; listed: Memory[] }, secrets = readRedactionSecrets(this.secrets), inputBudget?: number, shownEventIds?: ReadonlySet<string>): RuntimeSnapshot {
     return buildRuntimeSnapshot({
       config: this.config, store: this.store, recall: this.recall, observations: this.observations, secrets,
       contextTokens: this.contextTokens, inputBudget: inputBudget ?? this.budget(this.agent.state.model).budget,
       thought: this.thought, broughtToMind: this.broughtToMind,
       actionPerKindCap: kind => this.isPrimaryChatAction(kind) ? undefined : 2,
+      ...(shownEventIds ? { shownEventIds } : {}),
       ...(thinking ? { pendingRecalls: this.pendingRecalls, shown: this.runtimeSnapshot } : {}),
       ...(memoryView ? { memoryView } : {}),
       thinking,
@@ -904,7 +919,7 @@ export class PiBrain implements Brain {
       }
       // The next thought decides again, so a preempted one leaves what it was looking at for it to fold.
       this.fold(!this.preempted, !this.preempted);
-      if (this.compactor.hasReadySummary) this.agent.state.messages = this.compactor.applyBackground(this.agent.state.messages, this.runtimeContext());
+      if (this.compactor.hasReadySummary) this.agent.state.messages = this.compactor.applyBackground(this.agent.state.messages, this.runtimeContext(), undefined, this.budget(this.agent.state.model).budget);
       this.store.saveContext(this.checkpoint(), [...this.seen], this.compactions);
       this.seen.clear();
     }

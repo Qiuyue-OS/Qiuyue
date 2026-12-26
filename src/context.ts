@@ -397,6 +397,26 @@ export function inlineBinaryBytes(messages: readonly AgentMessage[]): number {
   }
   return total;
 }
+
+/** Total estimated token cost of inline images and media across a message list. */
+export function inlineVisualTokens(messages: readonly AgentMessage[]): number {
+  let total = 0;
+  for (const message of messages) {
+    if (!Array.isArray(message.content)) continue;
+    for (const block of message.content) {
+      if (block.type === 'image') total += IMAGE_TOKENS;
+      else if (isMedia(block)) total += mediaTokens(block);
+    }
+  }
+  return total;
+}
+
+function hasInlineVisual(message: AgentMessage): boolean {
+  return (message.role === 'observation' || message.role === 'toolResult' || message.role === 'user')
+    && Array.isArray(message.content)
+    && message.content.some(block => block.type === 'image' || isMedia(block));
+}
+
 /**
  * Replace every image in observations and tool results with a note; the label before each names its event and index, or the face it shows.
  * Audio, video and documents go the same way (ADR-0029): their note says what they were, as the label before it says where they came from.
@@ -408,8 +428,8 @@ export function foldImages(
 ): { messages: AgentMessage[]; changed: number; media: number } {
   let changed = 0; let media = 0;
   const folded = messages.map(message => {
-    if ((message.role !== 'observation' && message.role !== 'toolResult' && message.role !== 'user') || !Array.isArray(message.content) || !message.content.some(block => block.type === 'image' || isMedia(block))) return message;
-    return { ...message, content: message.content.map((block, index, blocks) => {
+    if (!hasInlineVisual(message)) return message;
+    return { ...message, content: (message.content as any[]).map((block, index, blocks) => {
       if (isMedia(block)) { media++; return foldedMedia(block, blocks[index - 1], prefix); }
       if (block.type !== 'image') return block;
       changed++; const label = blocks[index - 1];
@@ -417,6 +437,64 @@ export function foldImages(
     }) };
   });
   return { messages: folded as AgentMessage[], changed, media };
+}
+
+/**
+ * Fold earlier inline images/media strictly before `latestObservation` so steered turns and repeated photo preemptions
+ * cannot accumulate unbounded visual payloads and force unnecessary compaction or dropped summaries:
+ * 1. Messages before the last completed assistant turn have already been seen by the model and are folded immediately.
+ * 2. If total inline visual tokens or binary bytes still exceed budget, oldest messages before `latestObservation` are
+ *    folded first while always preserving `latestObservation` (and keeping a recent single preempted image within budget, ADR-0002).
+ */
+export function foldEarlierImages(
+  messages: AgentMessage[],
+  options: {
+    latestObservation: number;
+    maxVisualTokens: number;
+    maxBinaryBytes: number;
+    imageViewer?: (label: string) => string | undefined;
+  },
+): { messages: AgentMessage[]; changed: number; media: number } {
+  const { latestObservation, maxVisualTokens, maxBinaryBytes, imageViewer } = options;
+  if (latestObservation <= 0) return { messages, changed: 0, media: 0 };
+  const result = messages.slice();
+  let changed = 0;
+  let media = 0;
+
+  const foldAt = (index: number) => {
+    const target = result[index]!;
+    if (!hasInlineVisual(target)) return false;
+    const folded = foldImages([target], imageViewer);
+    if (!folded.changed && !folded.media) return false;
+    result[index] = folded.messages[0]!;
+    changed += folded.changed;
+    media += folded.media;
+    return true;
+  };
+
+  // Pass 1: fold images/media from turns already answered by an assistant before the newest observation.
+  let lastAssistant = -1;
+  for (let i = latestObservation - 1; i >= 0; i--) {
+    if (result[i]?.role === 'assistant') { lastAssistant = i; break; }
+  }
+  for (let i = 0; i < lastAssistant; i++) {
+    foldAt(i);
+  }
+
+  // Pass 2: if remaining inline visual payload still exceeds visual budget, fold oldest earlier messages before latestObservation.
+  let visualTokens = inlineVisualTokens(result);
+  let binaryBytes = inlineBinaryBytes(result);
+  for (let i = Math.max(0, lastAssistant); i < latestObservation && (visualTokens > maxVisualTokens || binaryBytes > maxBinaryBytes); i++) {
+    if (!hasInlineVisual(result[i]!)) continue;
+    const beforeTok = inlineVisualTokens([result[i]!]);
+    const beforeBytes = inlineBinaryBytes([result[i]!]);
+    if (foldAt(i)) {
+      visualTokens -= beforeTok;
+      binaryBytes -= beforeBytes;
+    }
+  }
+
+  return changed || media ? { messages: result, changed, media } : { messages, changed: 0, media: 0 };
 }
 export interface ContextCheckpoint {
   identity: string;

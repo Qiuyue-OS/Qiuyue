@@ -11,7 +11,8 @@ import {
 } from '../src/runtime-context.js';
 import { SemanticRecall } from '../src/recall.js';
 import type { Embedder } from '../src/embedding.js';
-import { estimatedContextTokens } from '../src/context.js';
+import { estimatedContextTokens, foldEarlierImages, IMAGE_TOKENS, inlineBinaryBytes, inlineVisualTokens } from '../src/context.js';
+import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import { deferred, fixture, qqEvent, textMsg } from './helpers.js';
 
 function updates(messages: Message[]) {
@@ -316,6 +317,155 @@ test('P0: background and foreground compaction strip pre-snapshot deltas and pre
     // Sanity check runtimeContextTokens helper matches message token sum.
     assert.ok(runtimeContextTokens(f.brain.agent.state.messages) > 0);
     assert.ok(estimatedContextTokens(f.brain.agent.state.messages) > runtimeContextTokens(f.brain.agent.state.messages));
+  } finally {
+    f.store.close();
+  }
+});
+
+test('P1: recentEvents compacts source metadata, preserves distinguishable speakers/chats, and deduplicates events already shown in observations', async () => {
+  const f = fixture();
+  try {
+    f.store.bindPlatformAccount('qq_main', { platform: 'qq', accountId: '900' });
+    // Two different users with the SAME display name in two different groups, plus own event.
+    const e1 = f.store.receive(qqEvent({
+      key: 'ev-1', kind: 'message', at: Date.now() - 30_000, text: 'Hello from group 100', groupId: 100, actorId: 11,
+      payload: { message_type: 'group', sender: { nickname: 'Alex' }, message: [{ type: 'text', data: { text: 'Hello from group 100' } }] },
+    }, f.store))!;
+    const e2 = f.store.receive(qqEvent({
+      key: 'ev-2', kind: 'message', at: Date.now() - 20_000, text: 'Hello from group 200', groupId: 200, actorId: 22,
+      payload: { message_type: 'group', sender: { nickname: 'Alex' }, message: [{ type: 'text', data: { text: 'Hello from group 200' } }] },
+    }, f.store))!;
+    f.store.acknowledge(f.store.claim(10)!.batchId);
+
+    // Current observation event e3 arrives; e1 & e2 are historical (not in observations), e3 IS in current observation.
+    const e3 = fromPerson(f.store, 7, 'Current live message');
+    let snap: any;
+    f.faux.setResponses([context => {
+      snap = updates(context.messages as Message[]).at(-1);
+      return answer('Quiet');
+    }]);
+    await f.brain.run(f.store.claim(10)!);
+
+    const recent = snap.recentEvents as any[];
+    assert.deepEqual(recent.map(item => item.id), [e1.id, e2.id], 'current observation event e3 must be deduplicated from recentEvents');
+    assert.equal(recent[0].source, undefined, 'bulky canonical source wrapper must be stripped');
+    assert.equal(recent[0].chat, 'qq:900:group:100');
+    assert.equal(recent[1].chat, 'qq:900:group:200');
+    assert.notEqual(recent[0].by, recent[1].by, 'same-nickname speakers must remain distinguishable by canonical actor ref');
+    assert.match(recent[0].by, /Alex.*qq:user:11/);
+    assert.match(recent[1].by, /Alex.*qq:user:22/);
+    assert.equal(recent[0].truncated, undefined);
+    assert.ok(!recent.some(item => item.id === e3.id));
+
+    // Also verify post-compaction snapshot deduplicates recentEvents against retained observations in the tail.
+    f.cfg.compaction.summaryMaxTokens = 300;
+    f.cfg.compaction.keepRecentTokens = 200;
+    for (let i = 0; i < 3; i++) {
+      fromPerson(f.store, 7, `Fill history turn ${i} `.repeat(260));
+      f.faux.setResponses([answer(`Reply ${i} `.repeat(30))]);
+      await f.brain.run(f.store.claim(10)!);
+    }
+    let postCompactSnap: any;
+    f.faux.setResponses([
+      answer('Compact summary.'),
+      context => {
+        postCompactSnap = updates(context.messages as Message[]).at(-1);
+        return answer('After compact');
+      },
+    ]);
+    f.cfg.limits.contextTokens = f.cfg.limits.outputReserveTokens + f.cfg.limits.contextSafetyTokens + estimatedContextTokens(f.brain.agent.state.messages) - 100;
+    const e4 = fromPerson(f.store, 7, 'Latest kept observation after compaction');
+    await f.brain.run(f.store.claim(10)!);
+    assert.equal(f.store.logs(50).filter(log => log.kind === 'context_compacted').length, 1, 'foreground compaction must commit');
+    const postRecent = (postCompactSnap?.recentEvents ?? []) as any[];
+    assert.ok(!postRecent.some(item => item.id === e4.id), 'post-compaction snapshot must not duplicate latest kept observation event in recentEvents');
+    assert.ok(postRecent.every(item => item.source === undefined), 'post-compaction recentEvents must stay compact');
+  } finally {
+    f.store.close();
+  }
+});
+
+test('P1: foldEarlierImages folds answered turn images and overflows during multi-image preemptions while keeping current visual input and single-preemption view', async () => {
+  const mkImgObs = (idx: number, count: number, bytesEach = 100): AgentMessage => ({
+    role: 'observation',
+    batchId: `b:${idx}`,
+    eventIds: [`e:${idx}`],
+    lifeOnly: false,
+    timestamp: idx,
+    content: [
+      { type: 'text', text: `Observation ${idx}` },
+      ...Array.from({ length: count }, (_, j) => ([
+        { type: 'text' as const, text: `The following is image ${j} from event e:${idx}` },
+        { type: 'image' as const, data: 'A'.repeat(bytesEach), mimeType: 'image/png' },
+      ])).flat(),
+    ],
+  });
+  const sys: AgentMessage = { role: 'system', content: 'Instructions', timestamp: 0 };
+
+  // Case 1: Single preempted observation within budget stays intact (ADR-0002).
+  const singlePreempt: AgentMessage[] = [sys, mkImgObs(1, 1), { role: 'observation', batchId: 'b:2', eventIds: ['e:2'], lifeOnly: false, timestamp: 2, content: [{ type: 'text', text: 'Follow up' }] }];
+  const keptSingle = foldEarlierImages(singlePreempt, { latestObservation: 2, maxVisualTokens: 4 * IMAGE_TOKENS, maxBinaryBytes: 1_000_000 });
+  assert.equal(keptSingle.changed, 0, 'single preempted image within budget must remain visible');
+
+  // Case 2: Steered observation after a completed assistant turn folds already-seen earlier images immediately.
+  const steered: AgentMessage[] = [sys, mkImgObs(1, 2), answer('Noted first photo'), mkImgObs(2, 2)];
+  const foldedSteered = foldEarlierImages(steered, { latestObservation: 3, maxVisualTokens: 8 * IMAGE_TOKENS, maxBinaryBytes: 1_000_000 });
+  assert.equal(foldedSteered.changed, 2, 'images before the last assistant turn must fold');
+  assert.equal(inlineVisualTokens(foldedSteered.messages), 2 * IMAGE_TOKENS, 'latest observation images stay intact');
+  assert.match(JSON.stringify(foldedSteered.messages[1]), /view_event_image/);
+
+  // Case 3: Repeated multi-image preemptions without any assistant reply fold oldest first once visual budget is exceeded.
+  const burst: AgentMessage[] = [sys, mkImgObs(1, 4), mkImgObs(2, 4), mkImgObs(3, 4), mkImgObs(4, 4)];
+  const foldedBurst = foldEarlierImages(burst, { latestObservation: 4, maxVisualTokens: 4 * IMAGE_TOKENS, maxBinaryBytes: 1_000_000 });
+  assert.equal(foldedBurst.changed, 12, 'oldest 3 preempted multi-image observations must fold to keep visual tokens in budget');
+  assert.equal(inlineVisualTokens(foldedBurst.messages), 4 * IMAGE_TOKENS);
+  assert.ok(inlineBinaryBytes([foldedBurst.messages[4]!]) === 400, 'latest observation visual input must be preserved');
+
+  // Case 4: End-to-end PiBrain multi-image preemption burst does not trigger unnecessary compaction or overflow.
+  const f = fixture();
+  try {
+    f.store.bindPlatformAccount('qq_main', { platform: 'qq', accountId: '900' });
+    f.cfg.limits.maxImages = 4;
+    // Establish initial working context so subsequent injected preempted observations are not reset.
+    fromPerson(f.store, 7, 'Warm up turn');
+    f.faux.setResponses([answer('Ready')]);
+    await f.brain.run(f.store.claim(10)!);
+
+    // Inject 4 consecutive unanswered multi-image observations (16 images = 32k tok) before a new observation arrives.
+    const mkTaggedImgObs = (idx: number, tag: string, count: number): AgentMessage => ({
+      role: 'observation',
+      batchId: `b:tag:${idx}`,
+      eventIds: [`e:tag:${idx}`],
+      lifeOnly: false,
+      timestamp: Date.now() + idx,
+      content: [
+        { type: 'text', text: `Observation ${idx}` },
+        ...Array.from({ length: count }, (_, j) => ([
+          { type: 'text' as const, text: `The following is image ${j} from event e:tag:${idx}` },
+          { type: 'image' as const, data: tag.repeat(100), mimeType: 'image/png' },
+        ])).flat(),
+      ],
+    });
+    f.brain.agent.state.messages.push(mkTaggedImgObs(1, 'A', 4));
+    f.brain.agent.state.messages.push(mkTaggedImgObs(2, 'B', 4));
+    f.brain.agent.state.messages.push(mkTaggedImgObs(3, 'C', 4));
+    f.brain.agent.state.messages.push(mkTaggedImgObs(4, 'D', 4));
+    fromPerson(f.store, 7, 'Check the latest photo');
+    let sentImages = 0;
+    let sentJson = '';
+    f.faux.setResponses([context => {
+      sentImages = inlineVisualTokens(context.messages as AgentMessage[]) / IMAGE_TOKENS;
+      sentJson = JSON.stringify(context.messages);
+      return answer('Got it');
+    }]);
+    await f.brain.run(f.store.claim(10)!);
+    assert.equal(sentImages, 4, `expected early folding to cap inline images to 4, got ${sentImages}`);
+    assert.ok(!sentJson.includes('A'.repeat(100)), 'oldest stacked images must be folded');
+    assert.ok(!sentJson.includes('B'.repeat(100)), 'second oldest stacked images must be folded');
+    assert.ok(!sentJson.includes('C'.repeat(100)), 'third oldest stacked images must be folded');
+    assert.ok(sentJson.includes('D'.repeat(100)), 'most recent preempted image observation within budget must be preserved');
+    assert.ok(f.store.logs(50).some(log => log.kind === 'context_folded' && (log.data as any).early === true && (log.data as any).images === 12));
+    assert.equal(f.store.logs(50).filter(log => log.kind === 'context_compacted').length, 0, 'must avoid unnecessary compaction');
   } finally {
     f.store.close();
   }

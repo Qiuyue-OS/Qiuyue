@@ -219,12 +219,88 @@ export function primaryImpressionIds(development: readonly Memory[]): Set<string
   return new Set([...best.values()].map(memory => memory.id));
 }
 
+/** Compact recent event summary for snapshot runtime_data: drops bulky canonical source wrappers while preserving distinguishing event identity, chat, speaker, time, and text. */
+function compactRecentEvent(event: EnvironmentEvent, clean: (text: string) => string, timeZone?: string) {
+  const raw = clean(event.text);
+  const truncated = raw.length > 300;
+  const text = truncated ? raw.slice(0, 300) : raw;
+  const src = event.source;
+  const by = src?.own
+    ? undefined
+    : src?.actorName
+      ? (src.actor ? `${clean(src.actorName)} (${src.actor})` : clean(src.actorName))
+      : src?.actor;
+  return {
+    id: event.id,
+    kind: event.kind,
+    at: recordTime(event.at, timeZone),
+    ...(src?.conversation ? { chat: src.conversation } : {}),
+    ...(src?.own ? { own: true } : by ? { by } : {}),
+    ...(src?.addressed ? { addressed: true } : {}),
+    text,
+    ...(truncated ? { truncated: true } : {}),
+  };
+}
+
+/** Event IDs already shown verbatim in observation messages of a working context. */
+export function observedEventIds(messages: readonly AgentMessage[]): Set<string> {
+  const ids = new Set<string>();
+  for (const message of messages) {
+    if (message.role !== 'observation') continue;
+    for (const id of message.eventIds) ids.add(id);
+  }
+  return ids;
+}
+
+/**
+ * Prepare a complete post-compaction snapshot for a retained tail:
+ * deduplicates recentEvents against observations already in `tail`, then enforces the snapshot serialized token budget.
+ */
+export function snapshotForTail(runtime: RuntimeSnapshot, tail: readonly AgentMessage[], budget: number): RuntimeSnapshot {
+  const seen = observedEventIds(tail);
+  const snapshotBudget = Math.floor(budget * 0.2);
+  const next: RuntimeSnapshot = {
+    ...runtime,
+    recentEvents: ((runtime.recentEvents ?? []) as { id: string }[]).filter(entry => !seen.has(entry.id)),
+    recalled: [...((runtime.recalled ?? []) as { id: string }[])],
+    impressionIndex: [...((runtime.impressionIndex ?? []) as { id: string }[])],
+    impressions: [...((runtime.impressions ?? []) as { id: string; scope?: string }[])],
+  };
+  const primary = snapshotPrimaryImpressions(runtime);
+  const cost = () => serializedRuntimeTokens({ format: 'snapshot', ...next });
+  const recentEvents = next.recentEvents as { id: string }[];
+  while (cost() > snapshotBudget && recentEvents.length) recentEvents.shift();
+  const recalled = next.recalled as { id: string }[];
+  while (cost() > snapshotBudget && recalled.length) recalled.pop();
+  const impressionIndex = next.impressionIndex as { id: string }[];
+  while (cost() > snapshotBudget && impressionIndex.length) impressionIndex.pop();
+  const impressions = next.impressions as { id: string; scope?: string }[];
+  const protectedIds = new Set<string>(primary ?? []);
+  if (!protectedIds.size) {
+    const scopes = new Set<string>();
+    for (const item of impressions) {
+      if (item.scope && !scopes.has(item.scope)) {
+        scopes.add(item.scope);
+        protectedIds.add(item.id);
+      }
+    }
+  }
+  while (cost() > snapshotBudget) {
+    const dropIndex = impressions.findLastIndex(item => !protectedIds.has(item.id));
+    if (dropIndex < 0) break;
+    impressions.splice(dropIndex, 1);
+  }
+  if (primary) runtimePrimaryImpressions.set(next, primary);
+  return next;
+}
+
 /** The runtime state for a model call; thinking stages fresh recollections to be counted once a turn completes. */
 export function buildRuntimeSnapshot(params: {
   config: Config;
   store: Store;
   secrets?: readonly string[];
   shown?: RuntimeSnapshot;
+  shownEventIds?: ReadonlySet<string>;
   recall?: SemanticRecall;
   observations: EnvironmentEvent[];
   contextTokens: number;
@@ -242,7 +318,15 @@ export function buildRuntimeSnapshot(params: {
   // Filter free text before clipping it, without changing IDs used for recall and forgetting.
   const clean = (text: string) => redactKnownValues(redactHeaderFragments(text), secrets);
   const settings = store.settings();
-  const recent = store.recent(config.memory.recentEvents);
+  const excludedEvents = new Set<string>(params.shownEventIds ?? []);
+  for (const obs of observations) excludedEvents.add(obs.id);
+  const recent: EnvironmentEvent[] = [];
+  const seenRecent = new Set<string>();
+  for (const event of store.recent(config.memory.recentEvents)) {
+    if (excludedEvents.has(event.id) || seenRecent.has(event.id)) continue;
+    seenRecent.add(event.id);
+    recent.push(event);
+  }
   const { recalled, development, listed } = memoryView ?? memoriesInView(config, store, recall, observations);
   // When each was formed, so a judgment from last night's review reads as that rather than as settled.
   const entries = (kind: MemoryKind) => development
@@ -266,10 +350,7 @@ export function buildRuntimeSnapshot(params: {
     allowFiction: config.life.allowFiction,
     activeCommitmentsAndPlans: store.wakes().map(wake => ({ ...wake, title: clean(wake.title) })),
     pursuits: store.pursuits().map(item => ({ ...item, title: clean(item.title), progress: clean(item.progress) })),
-    recentEvents: recent.map(event => {
-      const text = clean(event.text);
-      return { id: event.id, kind: event.kind, at: event.at, ...(event.source ? { source: event.source } : {}), text: text.slice(0, 400), truncated: text.length > 400 };
-    }),
+    recentEvents: recent.map(event => compactRecentEvent(event, clean, config.timeZone)),
     recalled: recalled.map(item => compactRecalledMemory(item, clean)),
     actualActions: runtimeActions(store, params.shown, secrets, actionPerKindCap),
     myHabits: entries('habit'),
