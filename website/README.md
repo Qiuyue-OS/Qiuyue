@@ -22,6 +22,10 @@ Then open `http://127.0.0.1:4173` (Chinese canonical entry; auto-detects browser
 node scripts/build-website-en.mjs
 ```
 
+The generator writes LF line endings and one final newline. Run it after editing the Chinese entry or translation data, then run the website test below.
+
+修改中文入口或翻译数据后，请运行上面的命令重新生成英文页，再运行下方的官网测试。生成页统一使用 LF，文件末尾只保留一个换行。
+
 - `robots.txt` & `sitemap.xml` — explicit crawl permissions for search engines and AI retrieval bots, plus bilingual `hreflang` sitemap entries (`/` and `/en/`) and `llms*.txt`.
 - `llms.txt` & `llms-full.txt` — `llmstxt.org`-compliant index and structured bilingual Markdown reference for RAG, AI search, and coding assistants.
 

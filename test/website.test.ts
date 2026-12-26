@@ -389,6 +389,11 @@ test('static English entry website/en/index.html stays in sync, serves full Engl
     renderEnglishHtml(html),
     'website/en/index.html is out of sync; run `node scripts/build-website-en.mjs`',
   );
+  assert.ok(enHtml.endsWith('</html>\n'), 'The English page must end with a single LF.');
+  for (const ending of ['', '\n', '\r\n\r\n']) {
+    assert.equal(renderEnglishHtml(html.trimEnd() + ending), enHtml);
+  }
+  assert.equal(renderEnglishHtml(html.replace(/\r?\n/g, '\r\n')), enHtml);
 
   // Boot script on /en/ stays English regardless of browser language or saved zh, unless ?lang=zh is explicit.
   const { document: enBootDoc } = parseHTML(enHtml);

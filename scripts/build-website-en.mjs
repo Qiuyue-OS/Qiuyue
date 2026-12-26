@@ -159,7 +159,7 @@ function renderDayEntriesHtml(entries, activeFocus = 'online') {
 }
 
 export function renderEnglishHtml(zhHtml, spec = COPY.en) {
-  const { document } = parseHTML(zhHtml);
+  const { document } = parseHTML(zhHtml.replace(/\r\n?/g, '\n'));
   const root = document.documentElement;
 
   root.setAttribute('lang', spec.htmlLang);
@@ -328,7 +328,7 @@ export function renderEnglishHtml(zhHtml, spec = COPY.en) {
     if (href) a.setAttribute('href', href.replace('.zh.md', '.md'));
   }
 
-  return `${document.toString()}\n`;
+  return `${document.toString().trimEnd()}\n`;
 }
 
 export function buildWebsiteEn() {
