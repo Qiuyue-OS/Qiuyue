@@ -2230,3 +2230,112 @@ test('hot backup excludes both running and edited credentials paths and refuses 
     assert.throws(() => createBackup(configPath, cfg, undefined, undefined, store), /invalid configuration/);
   } finally { store.close(); rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('policy-only and layered snapshots survive relocation and restore the previous policy from safety backup', t => {
+  for (const full of [false, true]) {
+    const { dir, configPath } = setupWorkspace();
+    const target = mkdtempSync(join(tmpdir(), 'policy-target-'));
+    t.after(() => { for (const root of [dir, target]) rmSync(root, { recursive: true, force: true }); });
+    const raw = JSON.parse(readFileSync(configPath, 'utf8'));
+    if (!full) delete raw.systemPromptFile;
+    raw.systemPolicyFile = 'settings/policy.md';
+    mkdirSync(join(dir, 'settings'));
+    writeFileSync(join(dir, raw.systemPolicyFile), 'original policy');
+    writeFileSync(configPath, JSON.stringify(raw));
+    const cfg = loadConfig(configPath);
+    const store = new Store(cfg.database);
+    const { backupDir } = createBackup(configPath, cfg, undefined, undefined, store);
+    store.close();
+    const inspected = inspectBackup(backupDir);
+    assert.ok(inspected.files.includes('system-policy/policy.md'));
+    assert.equal(inspected.files.includes('system-prompt/system-prompt.md'), full);
+    const dest = join(target, 'config.json');
+    const plan = restoreBackup(backupDir, dest, { dryRun: true });
+    assert.ok(plan.files.some(item => item.source === 'system-policy/policy.md' && item.target === join(target, raw.systemPolicyFile)));
+    assert.deepEqual(readdirSync(target), []);
+    restoreBackup(backupDir, dest);
+    assert.equal(loadConfig(dest).systemPolicy, 'original policy');
+    assert.equal(loadConfig(dest).systemPrompt, cfg.systemPrompt);
+    assertPosixMode(join(target, raw.systemPolicyFile), 0o600);
+    assert.ok(!existsSync(join(target, 'credentials.json')));
+    writeFileSync(join(target, raw.systemPolicyFile), 'newer policy');
+    const { safetyBackupDir } = restoreBackup(backupDir, dest);
+    assert.equal(loadConfig(dest).systemPolicy, 'original policy');
+    assert.ok(inspectBackup(safetyBackupDir!).files.includes('system-policy/policy.md'));
+    restoreBackup(safetyBackupDir!, dest);
+    assert.equal(loadConfig(dest).systemPolicy, 'newer policy');
+  }
+});
+
+test('invalid or incomplete policy snapshots are rejected before replacing any files', t => {
+  const { dir, configPath, cfg } = setupWorkspace();
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const store = new Store(cfg.database);
+  const legacy = createBackup(configPath, cfg, undefined, undefined, store);
+  const raw = JSON.parse(readFileSync(configPath, 'utf8'));
+  raw.systemPolicyFile = 'policy.md';
+  writeFileSync(join(legacy.backupDir, 'config.json'), JSON.stringify(raw));
+  writeFileSync(join(dir, 'policy.md'), 'first policy');
+  writeFileSync(configPath, JSON.stringify(raw));
+  const current = createBackup(configPath, loadConfig(configPath), undefined, undefined, store);
+  store.setActivity('unchanged', []);
+  store.close();
+  const credentials = readFileSync(cfg.credentialsFile);
+  const reject = (snapshot: string, pattern: RegExp) => {
+    for (const dryRun of [true, false]) assert.throws(() => restoreBackup(snapshot, configPath, { dryRun }), pattern);
+    assert.deepEqual(readFileSync(cfg.credentialsFile), credentials);
+    assert.equal(readFileSync(join(dir, 'policy.md'), 'utf8'), 'first policy');
+    assert.ok(!readdirSync(join(dir, 'data/backups')).some(file => file.startsWith('pre-restore-')));
+  };
+  reject(legacy.backupDir, /missing.*systemPolicyFile.*new snapshot/i);
+  const snapshot = current.backupDir;
+  const policy = join(snapshot, 'system-policy', 'policy.md');
+  writeFileSync(policy, 'other policy');
+  reject(snapshot, /policy.*integrity/i);
+  writeFileSync(policy, 'first policy');
+  for (const name of ['../policy.md', 'persona.md', 'config.json', 'data/life.sqlite', 'data/apps/unsafe/policy.md',
+    'data/life.sqlite-wal', 'data/control.sock', 'credentials.json', 'alias.md']) {
+    if (name === 'alias.md') linkSync(cfg.credentialsFile, join(dir, name));
+    writeFileSync(join(snapshot, 'config.json'), JSON.stringify({ ...raw, systemPolicyFile: name }));
+    reject(snapshot, /policy|credential|escapes|conflicting|overlap/i);
+  }
+  writeFileSync(join(snapshot, 'config.json'), JSON.stringify(raw));
+  rmSync(policy);
+  reject(snapshot, /missing/i);
+  const after = new Store(cfg.database);
+  assert.equal(after.settings().activity, 'unchanged');
+  after.close();
+});
+
+test('policy restore failure leaves the original file and database intact and releases locks', t => {
+  const { dir, configPath } = setupWorkspace();
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, 'policy.md');
+  writeFileSync(path, 'snapshot policy');
+  const raw = JSON.parse(readFileSync(configPath, 'utf8'));
+  writeFileSync(configPath, JSON.stringify({ ...raw, systemPolicyFile: 'policy.md' }));
+  const cfg = loadConfig(configPath);
+  const store = new Store(cfg.database);
+  const { backupDir } = createBackup(configPath, cfg, undefined, undefined, store);
+  store.setActivity('unchanged', []);
+  store.close();
+  writeFileSync(path, 'current policy');
+  const rename = fs.renameSync;
+  let failAt = path;
+  t.mock.method(fs, 'renameSync', (from: fs.PathLike, to: fs.PathLike) => {
+    if (to === failAt) throw new Error('synthetic replacement failure');
+    rename(from, to);
+  });
+  syncBuiltinESMExports();
+  try {
+    for (failAt of [path, cfg.database]) {
+      assert.throws(() => restoreBackup(backupDir, configPath), /synthetic replacement failure/);
+      assert.equal(readFileSync(path, 'utf8'), 'current policy');
+      assert.equal(daemonLeaseHeld(cfg.database), false);
+      assert.equal(existsSync(cfg.database + '.restore.lock'), false);
+      const after = new Store(cfg.database);
+      assert.equal(after.settings().activity, 'unchanged');
+      after.close();
+    }
+  } finally { t.mock.restoreAll(); syncBuiltinESMExports(); }
+});

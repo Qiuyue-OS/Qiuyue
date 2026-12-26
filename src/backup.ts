@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { createCredentialGuard, isSensitiveFilename } from './credential-guard.js';
 export { createCredentialGuard } from './credential-guard.js';
 import {
@@ -23,7 +23,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { loadAppManifestFromDir } from './app-manifest.js';
 import { discoverExternalAppDirs } from './app-registry.js';
 import { BUILTIN_APP_IDS } from './apps/index.js';
-import { resolveDrawingsDirectory, type Config } from './config.js';
+import { policyPath, resolveDrawingsDirectory, type Config } from './config.js';
 import { rejectCredentialHeaders } from './model-config.js';
 import { lockDatabase } from './store/database-lock.js';
 import { pendingAppForgetSeq } from './store/memory.js';
@@ -54,6 +54,8 @@ export interface BackupManifestV1 {
 
 export interface BackupManifest {
   version: 2;
+  /** Required when files contains the independent policy slot. */
+  policySha256?: string;
   createdAt: string;
   configFile: string;
   database: { file: string; bytes: number; method: 'vacuum-into' };
@@ -610,6 +612,34 @@ function copySafeFile(src: string, dest: string, isCredential: (path: string) =>
   return true;
 }
 
+function policyDigest(file: string): string {
+  const bytes = readFileSync(file);
+  if (!bytes.toString('utf8').trim()) throw new Error('The system policy file is empty.');
+  return createHash('sha256').update(bytes).digest('hex');
+}
+
+/** A configured policy is a required input even when a complete template currently overrides it. */
+function backupPolicy(
+  raw: Record<string, unknown>, configPath: string, destination: string, files: string[],
+  isCredential: (path: string) => boolean, backedUpPaths?: Set<string>,
+): string | undefined {
+  const src = policyPath(configPath, raw);
+  if (!src) return;
+  const base = dirname(configPath);
+  resolveTargetInsideBase(base, src, 'systemPolicyFile');
+  assertNoSymlinkBetween(base, src, 'systemPolicyFile');
+  const name = basename(src);
+  const rel = `system-policy/${name}`;
+  const dest = join(destination, 'system-policy', name);
+  if (!isSafePathSegment(name) || isCredential(src) || !copySafeFile(src, dest, isCredential)) {
+    throw new Error('Cannot safely back up systemPolicyFile. Check the file and its credential separation.');
+  }
+  setPrivateMode(dirname(dest), 0o700);
+  files.push(rel);
+  backedUpPaths?.add(src);
+  return policyDigest(dest);
+}
+
 function syncStagedFile(path: string): void {
   // Windows requires write access for fsync. Keep the staged contents intact.
   const fd = openSync(path, 'r+');
@@ -620,13 +650,14 @@ function syncStagedFile(path: string): void {
   }
 }
 
-function copyFileAtomicPrivate(src: string, dest: string): void {
+function copyFileAtomicPrivate(src: string, dest: string, expectedPolicyDigest?: string): void {
   const dir = dirname(dest);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const temp = join(dir, `.${basename(dest)}.restore-${randomBytes(4).toString('hex')}.tmp`);
   try {
     copyFileSync(src, temp);
     setPrivateMode(temp, 0o600);
+    if (expectedPolicyDigest && policyDigest(temp) !== expectedPolicyDigest) throw new Error('System policy integrity check failed.');
     syncStagedFile(temp);
     renameSync(temp, dest);
     setPrivateMode(dest, 0o600);
@@ -692,7 +723,7 @@ function assertAppForgetCleanup(source: DatabaseSync | string, appsDataDirs: rea
 
 /**
  * Create an online-safe hot Life Snapshot (v2) using SQLite `VACUUM INTO`, plus config.json,
- * personaFile, optional systemPromptFile, drawings/, appsDataDirectory (`apps-data/` with
+ * personaFile, optional systemPromptFile and systemPolicyFile, drawings/, appsDataDirectory (`apps-data/` with
  * WAL-safe `VACUUM INTO` for `.sqlite`/`.db` files), and static `installedApps` inventory.
  * Strictly excludes credentialsFile and sensitive secret files.
  */
@@ -784,6 +815,7 @@ export function createBackup(
       }
     }
 
+    const policySha256 = backupPolicy(rawConfig, resolvedConfigPath, backupDir, files, isCredential);
     const drawings = copyDrawingsRecursive(drawingsDir, join(backupDir, 'drawings'), isCredential);
     const appsData = copyAppsDataRecursive(appsDataDir, join(backupDir, 'apps-data'), isCredential);
     // Direct callers may have no daemon lease. Check the captured state as well
@@ -798,6 +830,7 @@ export function createBackup(
       version: 2,
       createdAt: now.toISOString(),
       configFile: basename(resolvedConfigPath),
+      ...(policySha256 ? { policySha256 } : {}),
       database: { file: 'life.sqlite', bytes: dbBytes, method: 'vacuum-into' },
       files,
       drawings,
@@ -868,11 +901,9 @@ function parseManifest(raw: unknown): AnyBackupManifest {
     const segments = validateSafeRelativePath(rel, 'manifest.files entry');
     const slot = segments.length === 1 && segments[0] === 'config.json'
       ? 'config'
-      : segments.length === 2 && segments[0] === 'persona'
-        ? 'persona'
-        : segments.length === 2 && segments[0] === 'system-prompt'
-          ? 'system-prompt'
-          : undefined;
+      : segments.length === 2 && ['persona', 'system-prompt', 'system-policy'].includes(segments[0]!)
+        ? segments[0]
+        : undefined;
     if (!slot) {
       throw new Error(`Unsupported or unsafe entry in manifest.files: "${rel}".`);
     }
@@ -890,6 +921,12 @@ function parseManifest(raw: unknown): AnyBackupManifest {
   }
   if (!Array.isArray(raw.excluded) || raw.excluded.some(item => typeof item !== 'string')) {
     throw new Error('Invalid snapshot manifest.json: excluded must be an array of strings.');
+  }
+
+  if (seenSlots.has('system-policy') || raw.policySha256 !== undefined) {
+    if (version !== 2 || !seenSlots.has('system-policy') || typeof raw.policySha256 !== 'string' || !/^[a-f0-9]{64}$/.test(raw.policySha256)) {
+      throw new Error('Invalid system policy integrity metadata in snapshot manifest.');
+    }
   }
 
   if (version === 1) {
@@ -936,6 +973,7 @@ function parseManifest(raw: unknown): AnyBackupManifest {
 
   return {
     version: 2,
+    ...(typeof raw.policySha256 === 'string' ? { policySha256: raw.policySha256 } : {}),
     createdAt: raw.createdAt,
     configFile: raw.configFile,
     database: { file: raw.database.file, bytes: raw.database.bytes, method: 'vacuum-into' },
@@ -1072,8 +1110,8 @@ export function inspectBackup(snapshotDir: string): BackupInspection {
   let rawManifest: unknown;
   try {
     rawManifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
-  } catch (error) {
-    throw new Error(`Invalid JSON in snapshot manifest.json: ${error instanceof Error ? error.message : String(error)}`);
+  } catch {
+    throw new Error('Invalid JSON in snapshot manifest.json.');
   }
   const manifest = parseManifest(rawManifest);
 
@@ -1104,6 +1142,17 @@ export function inspectBackup(snapshotDir: string): BackupInspection {
   // Older hot backups could include a newly configured credential path under a
   // different file name. Map it into the portable tree without opening the original.
   const raw = manifest.files.includes('config.json') ? readSnapshotConfig(resolvedSnapshotDir) : {};
+  const policyFile = manifest.files.find(file => file.startsWith('system-policy/'));
+  if (raw.systemPolicyFile !== undefined || policyFile) {
+    if (!policyFile) throw new Error('Snapshot is missing systemPolicyFile. Create a new snapshot with the policy file before restoring.');
+    if (typeof raw.systemPolicyFile !== 'string' || !raw.systemPolicyFile.trim() || raw.systemPolicyFile.trim() !== raw.systemPolicyFile
+      || basename(raw.systemPolicyFile) !== basename(policyFile)) {
+      throw new Error('Snapshot system policy does not match systemPolicyFile in config.json.');
+    }
+    if (manifest.version !== 2 || policyDigest(join(resolvedSnapshotDir, policyFile)) !== manifest.policySha256) {
+      throw new Error('Snapshot system policy integrity check failed.');
+    }
+  }
   const credentialPath = (source: string, subtree: string) => {
     const file = typeof raw.credentialsFile === 'string' ? raw.credentialsFile : 'credentials.json';
     if (isAbsolute(source) !== isAbsolute(file)) return undefined;
@@ -1516,6 +1565,9 @@ function createPreRestoreSafetyBackup(params: {
       }
     }
 
+    const policySha256 = existingRawConfig
+      ? backupPolicy(existingRawConfig, configPath, safetyDir, files, isCredential, backedUpPaths)
+      : undefined;
     const targetFiles: string[] = [];
     const targetFilesRoot = join(safetyDir, 'target-files');
     for (const item of plannedFiles) {
@@ -1578,6 +1630,7 @@ function createPreRestoreSafetyBackup(params: {
         version: 2,
         createdAt: now.toISOString(),
         configFile: basename(configPath),
+        ...(policySha256 ? { policySha256 } : {}),
         database: { file: 'life.sqlite', bytes: dbBytes, method: 'vacuum-into' },
         files,
         drawings,
@@ -1597,6 +1650,7 @@ function createPreRestoreSafetyBackup(params: {
             kind: 'pre-restore-safety-backup',
             createdAt: now.toISOString(),
             configFile: basename(configPath),
+            ...(policySha256 ? { policySha256 } : {}),
             files,
             drawings,
             appsData,
@@ -1957,6 +2011,8 @@ export function restoreBackup(
         ? snapshotRawConfig.systemPromptFile.trim()
         : basename(rel);
       target = resolveTargetInsideBase(configBase, rawPrompt, 'systemPromptFile');
+    } else if (rel.startsWith('system-policy/')) {
+      target = resolveTargetInsideBase(configBase, snapshotRawConfig.systemPolicyFile as string, 'systemPolicyFile');
     } else {
       throw new Error(`Unsupported file entry in snapshot: "${rel}".`);
     }
@@ -1973,6 +2029,21 @@ export function restoreBackup(
   const configuredDb = resolveExistingDatabasePath(existingRawConfig, configBase);
   const existingDbPath = configuredDb !== targetDatabase ? configuredDb : undefined;
   const databases = existingDbPath ? [targetDatabase, existingDbPath] : [targetDatabase];
+  const policy = plannedFiles.find(item => item.source.startsWith('system-policy/'));
+  if (policy) {
+    // In addition to normal planned-file conflicts, guard omitted optional slots and the old profile's live paths.
+    const reserved = databases.flatMap(db => [db, db + '-wal', db + '-shm', db + '-journal']);
+    for (const raw of [snapshotRawConfig, existingRawConfig]) {
+      if (!raw) continue;
+      for (const name of [raw.personaFile, raw.systemPromptFile, raw.socket ?? 'data/control.sock']) {
+        if (typeof name === 'string' && name.trim()) reserved.push(resolve(configBase, name));
+      }
+    }
+    if (createCredentialGuard(reserved)(policy.target) || isSameOrInside(inspection.snapshotDir, policy.target)
+      || isSameOrInside(targetAppsDir, policy.target) || isSameOrInside(resolve(configBase, 'data/backups'), policy.target)) {
+      throw new Error('Conflicting systemPolicyFile restore destination.');
+    }
+  }
   // No restored file or directory may replace a lock inode while it is held.
   const lockFiles = databases.flatMap(db => [
     { source: 'daemon lease lock', target: db + DATABASE_LEASE_SUFFIX },
@@ -2160,10 +2231,28 @@ export function restoreBackup(
     clearDaemonLeaseInStagedDb(stagedDbPath);
     verifySqliteIntegrity(stagedDbPath, 'Staged restored database', true);
     syncStagedFile(stagedDbPath);
+    // Publish the verified policy under the same locks. If replacing the database fails, put back
+    // the previous policy atomically (or remove the newly created file on a fresh migration).
+    let previousPolicy: string | undefined;
+    if (policy && inspection.manifest.version === 2) {
+      ensurePrivateSubdir(dirname(policy.target), configBase);
+      if (existsSync(policy.target)) {
+        const saved = safetyBackupDir && join(safetyBackupDir,
+          existingRawConfig?.systemPolicyFile && resolve(configBase, String(existingRawConfig.systemPolicyFile)) === policy.target
+            ? '' : 'target-files', policy.source);
+        if (!saved || !existsSync(saved)) throw new Error('Missing pre-restore system policy safety copy.');
+        previousPolicy = saved;
+      }
+      copyFileAtomicPrivate(join(inspection.snapshotDir, policy.source), policy.target, inspection.manifest.policySha256);
+    }
     try {
       removeSqliteSidecars(targetDatabase);
       renameSync(stagedDbPath, targetDatabase);
     } catch (error) {
+      if (policy) {
+        if (previousPolicy) copyFileAtomicPrivate(previousPolicy, policy.target);
+        else rmSync(policy.target, { force: true });
+      }
       const code = (error as NodeJS.ErrnoException).code;
       if (process.platform === 'win32' && (code === 'EPERM' || code === 'EBUSY' || code === 'EACCES')) {
         throw new Error(
@@ -2178,7 +2267,7 @@ export function restoreBackup(
 
     // Restore config.json, personaFile, and systemPromptFile atomically with 0600 mode.
     for (const item of plannedFiles) {
-      if (item.target === targetDatabase) continue;
+      if (item.target === targetDatabase || item === policy) continue;
       const srcPath = join(inspection.snapshotDir, ...item.source.split('/'));
       ensurePrivateSubdir(dirname(item.target), configBase);
       copyFileAtomicPrivate(srcPath, item.target);
