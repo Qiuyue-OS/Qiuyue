@@ -168,7 +168,7 @@ async function createAllRuntimeInstances(rootDir: string, store: Store) {
   return { cfg, host, instances, packageInstances };
 }
 
-test('prompt template registry is complete, stays pure English without legacy/persona leaks, and matches copy-assets/dist', async () => {
+test('prompt template registry is complete, stays pure English without legacy/persona leaks, and matches copy-assets', () => {
   const templates = validatePromptRegistry();
   const diskTemplates = walkFiles(join(REPO_ROOT, 'src', 'prompts'), rel => rel.endsWith('.md'));
   const registeredTemplates = PROMPT_TEMPLATE_SPECS.map(spec => spec.id).sort();
@@ -191,25 +191,6 @@ test('prompt template registry is complete, stays pure English without legacy/pe
   assert.match(copyAssets, /'prompts'/);
   assert.match(copyAssets, /recursive:\s*true/);
   assert.match(copyAssets, /\.endsWith\(['"]\.ts['"]\)/);
-
-  const distPromptsDir = join(REPO_ROOT, 'dist', 'prompts');
-  if (existsSync(distPromptsDir)) {
-    const distMarkdown = walkFiles(distPromptsDir, rel => rel.endsWith('.md'));
-    const distTs = walkFiles(distPromptsDir, rel => rel.endsWith('.ts') && !rel.endsWith('.d.ts'));
-    assert.deepEqual(distMarkdown, registeredTemplates, 'dist/prompts/ must mirror every registered Markdown template.');
-    assert.deepEqual(distTs, [], 'scripts/copy-assets.mjs must not copy raw .ts sources into dist/prompts/.');
-    for (const id of registeredTemplates) {
-      assert.equal(
-        readFileSync(join(distPromptsDir, id), 'utf8'),
-        readFileSync(join(REPO_ROOT, 'src', 'prompts', id), 'utf8'),
-        `dist/prompts/${id} diverged from src/prompts/${id}. Run npm run build.`,
-      );
-    }
-    const distRegistry = await import(pathToFileURL(join(distPromptsDir, 'registry.js')).href) as {
-      validatePromptRegistry: () => Record<string, string>;
-    };
-    assert.deepEqual(Object.keys(distRegistry.validatePromptRegistry()).sort(), registeredTemplates);
-  }
 });
 
 test('LLM-facing core prompt modules, recall pipeline, and static package catalogs stay pure English and free of stale terms', () => {

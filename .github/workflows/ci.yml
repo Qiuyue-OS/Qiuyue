@@ -19,6 +19,7 @@ jobs:
       - run: npm test
         timeout-minutes: 10
       - run: npm run build
+      - run: npm run test:built-prompts
       - run: npm run build:apps
 
   desktop-rust:

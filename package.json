@@ -33,6 +33,7 @@
     "build": "npm run build:sdk && tsc -p tsconfig.json && node scripts/copy-assets.mjs",
     "check": "npm run build:sdk && tsc --noEmit && tsc -p packages/tsconfig.json && tsc -p test/tsconfig.json",
     "test": "tsx --test test/*.test.ts",
+    "test:built-prompts": "node --test test/compiled-prompts.test.mjs",
     "dev": "tsx src/cli.ts",
     "start": "node dist/cli.js",
     "build:apps": "node packages/build.mjs",

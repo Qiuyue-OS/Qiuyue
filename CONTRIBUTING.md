@@ -30,8 +30,11 @@ npm ci
 npm run check
 npm test
 npm run build
+npm run test:built-prompts
 npm run build:apps
 ```
+
+The compiled prompt check runs with plain Node against a fresh `dist/`. It verifies the packaged Markdown files against their sources and renders prompts through the compiled modules. Run it again after rebuilding if you change prompt templates or the asset copier.
 
 All first-party chat and online-life apps live under `packages/` (MIT-licensed, zero isolated runtime dependencies), are type-checked by `npm run check`, bundled by `npm run build:apps`, and installed locally into `apps/` with `npm run app:install -- <id...>`. See [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) and [`docs/apps.md`](docs/apps.md) for external third-party apps built on `@qiuyue-os/app-sdk`.
 

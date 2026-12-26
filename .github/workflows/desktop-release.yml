@@ -73,11 +73,11 @@ jobs:
         with:
           workspaces: desktop/src-tauri -> target
 
-      - name: Build Qiuyue OS kernel & stage bundled Node 24 runtime
-        run: |
-          npm ci
-          npm run build
-          node scripts/stage-desktop-runtime.mjs --platform ${{ matrix.platform }} --arch ${{ matrix.arch }}
+      - run: npm ci
+      - run: npm run build
+      - run: npm run test:built-prompts
+      - name: Stage bundled Node 24 runtime
+        run: node scripts/stage-desktop-runtime.mjs --platform ${{ matrix.platform }} --arch ${{ matrix.arch }}
 
       - name: Build & verify compact Windows NSIS UI resource
         if: matrix.platform == 'win32'
