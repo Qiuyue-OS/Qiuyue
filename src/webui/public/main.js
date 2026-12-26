@@ -18,7 +18,7 @@ import { PersonaPage } from './pages/persona.js';
 import { AnalyticsPage } from './pages/analytics.js';
 import { WorkbenchPage } from './pages/workbench.js';
 import { ModelsPage } from './pages/models.js';
-import { AppsPage } from './pages/apps.js';
+import { AppsPage, AppViewModal, buildLocalChatInstance } from './pages/apps.js';
 import { ConfigPage } from './pages/config.js';
 
 const navGroups = () => [
@@ -81,13 +81,13 @@ function parseRoute() {
   return { id: head, subtab: parts[1] || '', detail: parts[2] || '' };
 }
 
-function disconnected(message = '') {
-  return { connected: false, message, status: undefined, items: [] };
+function disconnected(message = '', state = 'disconnected') {
+  return { connected: false, state, message, status: undefined, items: [] };
 }
 
 /** The overview, polled, and the daemon's live view, pushed: every page reads both. */
 function useLive() {
-  const [live, setLive] = useState(disconnected);
+  const [live, setLive] = useState(() => disconnected('', typeof EventSource === 'function' ? 'connecting' : 'disconnected'));
   useEffect(() => {
     if (typeof EventSource !== 'function') return;
     const source = new EventSource('/api/live');
@@ -97,10 +97,10 @@ function useLive() {
       if (!packet?.type) return;
       setLive(current => {
         // Only a connected snapshot establishes a new baseline after either link drops.
-        if (packet.type === 'connection') return packet.connected ? current : disconnected(packet.message);
+        if (packet.type === 'connection') return packet.connected ? current : disconnected(packet.message, 'disconnected');
         if (packet.type === 'snapshot') return packet.connected
-          ? { connected: true, message: packet.message, status: packet.status, items: packet.items }
-          : disconnected(packet.message);
+          ? { connected: true, state: 'connected', message: packet.message, status: packet.status, items: packet.items }
+          : disconnected(packet.message, 'disconnected');
         if (!current.connected || !packet.change) return current;
         const { change } = packet;
         if (change.type === 'status') return { ...current, status: change.status };
@@ -110,7 +110,7 @@ function useLive() {
         return { ...current, items: items.slice(-300) };
       });
     };
-    source.onerror = () => setLive(disconnected(t('Page connection lost; reconnecting', '网页连接中断，正在重连')));
+    source.onerror = () => setLive(disconnected(t('Page connection lost; reconnecting', '网页连接中断，正在重连'), 'reconnecting'));
     return () => source.close();
   }, []);
   return live;
@@ -182,6 +182,7 @@ export function App({ initial }) {
   const live = useLive();
   const [menuOpen, setMenuOpen] = useState(false);
   const [restartOpen, setRestartOpen] = useState(false);
+  const [localChatOpen, setLocalChatOpen] = useState(false);
 
   // The first click can arrive before passive effects run. Subscribe as
   // part of mounting the controls, including on a restored history entry.
@@ -202,6 +203,7 @@ export function App({ initial }) {
       }
       previous = location.hash;
       setMenuOpen(false);
+      setLocalChatOpen(false);
       setRoute(next);
     };
     addEventListener('hashchange', change);
@@ -264,9 +266,11 @@ export function App({ initial }) {
   });
   const pending = overview.daemon.running && overview.daemon.changed.length > 0;
   const desktop = overview.desktop;
-  const local = overview.onboarding?.localChatInstances?.find(instance => instance.enabled);
-  const home = current.id === 'overview';
-  const panelLabel = home ? t('Control panel', '控制面板') : overview.identityName || t('Qiuyue OS', '秋月 OS');
+  const localChatInstance = buildLocalChatInstance(overview.onboarding);
+  const openLocalChat = () => {
+    if (localChatInstance && state.ready) setLocalChatOpen(true);
+  };
+  const panelLabel = overview.identityName || t('Qiuyue OS', '秋月 OS');
   const restartTitle = pending ? pendingRestartTitle(overview.daemon.changed, Boolean(overview.service)) : '';
   const handlePendingRestart = () => {
     if (overview.service) {
@@ -297,17 +301,23 @@ export function App({ initial }) {
         <div class="row panel-identity">
           <button class="icon ghost nav-trigger" type="button" aria-expanded=${menuOpen}
             aria-label=${t('Open navigation', '打开导航')} onClick=${() => setMenuOpen(true)}><${Icon} name="menu" /></button>
-          <a href="#/overview" class="identity-name">${panelLabel}</a>
-          ${!home || error || !live.connected ? html`<span class="connection-state"><span class=${`dot ${state.tone}`}></span>${state.label}</span>`
-          : html`<span class="connection-state"><span class="dot ok"></span>${t('Live updates', '实时更新中')}</span>`}
+          <a href="#/overview" class="identity-name" title=${panelLabel}>${panelLabel}</a>
+          <span class="connection-state" data-runtime-tone=${state.tone || 'neutral'}>
+            <span class=${`dot ${state.tone}`.trim()} aria-hidden="true"></span>
+            <span>${state.label}</span>
+          </span>
+          ${state.liveNotice ? html`<span class="live-notice" role="status" title=${state.liveNotice.title} aria-label=${state.liveNotice.label}>
+            <${Icon} name="alert" />
+            <span class="live-notice-text">${state.liveNotice.label}</span>
+          </span>` : null}
         </div>
         <div class="row topbar-right">
           ${!overview.config.valid && overview.onboarding?.configExists
             ? html`<a href="#/config/raw"><${Badge} kind="bad">${t('Check config', '修复配置')}<//></a>`
             : pending ? html`<button type="button" class="restart-badge" title=${restartTitle} aria-label=${restartTitle}
                 onClick=${handlePendingRestart}><${Icon} name="refresh" />${t('Restart needed', '待重启')}</button>` : null}
-          ${local && overview.onboarding.localChatInstalled && state.ready && !['apps', 'overview'].includes(current.id)
-            ? html`<a class="button ghost top-chat" href=${`#/apps/view:${local.instanceId}`}><${Icon} name="chat" />${t('Local chat', '本地对话')}</a>` : null}
+          ${localChatInstance && state.ready
+            ? html`<button type="button" class="ghost top-chat" onClick=${openLocalChat}><${Icon} name="chat" />${t('Local chat', '本地对话')}</button>` : null}
           <${Appearance} />
         </div>
       </header>
@@ -334,6 +344,7 @@ export function App({ initial }) {
           live=${live}
           refresh=${refresh}
           subtab=${route.subtab}
+          onOpenLocalChat=${openLocalChat}
           autoOpenLocalChat=${current.id === 'overview' && autoOpenLocalChat}
           onConsumedAutoOpenLocalChat=${() => setAutoOpenLocalChat(false)}
         />
@@ -343,6 +354,13 @@ export function App({ initial }) {
     ${menuOpen ? html`<${Modal} class="nav-dialog" title=${t('Qiuyue OS', '秋月 OS')} onClose=${() => setMenuOpen(false)}>
       <div class="mobile-navigation"><${Navigation} groups=${groups} current=${current} desktop=${desktop} onSelect=${() => setMenuOpen(false)} /></div>
     <//>` : null}
+    ${localChatOpen && localChatInstance ? html`<${AppViewModal}
+      instance=${localChatInstance}
+      overview=${overview}
+      live=${live}
+      refresh=${refresh}
+      onClose=${() => setLocalChatOpen(false)}
+    />` : null}
     ${restartOpen && overview.service && overview.daemon.running ? html`<${ServiceActionModal}
       action="restart"
       overview=${overview}

@@ -8,7 +8,7 @@ import { Icon } from '../icons.js';
 import { ActivityFeed } from '../activity-feed.js';
 import { ReplayCaptureModal } from '../replay-capture.js';
 import { computeOverallReplyStatus } from '../reply-status.js';
-import { AppViewModal, notifyAppReload } from './apps.js';
+import { AppViewModal, buildLocalChatInstance, notifyAppReload } from './apps.js';
 
 function recentActions(actions, liveItems) {
   const live = new Map(liveItems.map(item => [item.id, item]));
@@ -287,7 +287,7 @@ function Metrics({ status, current, context }) {
   </div>`;
 }
 
-export function Overview({ overview, live, refresh, subtab, stale, onSetup, autoOpenLocalChat = false, onConsumedAutoOpenLocalChat }) {
+export function Overview({ overview, live, refresh, subtab, stale, onSetup, onOpenLocalChat, autoOpenLocalChat = false, onConsumedAutoOpenLocalChat }) {
   const [tab, setTab] = useSection('overview', subtab, ['now', 'timeline', 'logs']);
   const [hideOnboarding, setHideOnboarding] = useState(false);
   const [localChatOpen, setLocalChatOpen] = useState(false);
@@ -303,25 +303,12 @@ export function Overview({ overview, live, refresh, subtab, stale, onSetup, auto
     finally { await refresh?.(); }
   });
   const onboarding = overview.onboarding;
-  const primaryLocalChat = onboarding?.localChatInstalled
-    ? (onboarding.localChatInstances?.find(inst => inst.enabled) ?? null)
-    : null;
-  const localChatInstance = primaryLocalChat ? {
-    instanceId: primaryLocalChat.instanceId,
-    appId: 'local-chat',
-    name: t('Local Chat', '本地对话'),
-    category: 'chat',
-    enabled: primaryLocalChat.enabled,
-    accountId: primaryLocalChat.accountId,
-    account: primaryLocalChat.accountId ? { platform: 'local', accountId: primaryLocalChat.accountId } : null,
-    settings: {
-      defaultRoom: primaryLocalChat.defaultRoom || 'main',
-      defaultSenderName: primaryLocalChat.defaultSenderName || '',
-    },
-    views: onboarding?.localChatViews?.length
-      ? onboarding.localChatViews
-      : [{ id: 'messages', title: 'Messages', titleZh: '对话记录', layout: 'list' }],
-  } : null;
+  const localChatInstance = buildLocalChatInstance(onboarding);
+  const openLocalChat = () => {
+    if (!localChatInstance || !ready) return;
+    if (onOpenLocalChat) onOpenLocalChat();
+    else setLocalChatOpen(true);
+  };
   const needsSetup = Boolean(onboarding && (!onboarding.modelReady || !onboarding.hasEnabledChat ||
     !onboarding.configValid || !onboarding.personaExists || (!daemon.running && !overview.service) ||
     (onboarding.ready && !onboarding.hasEvents)));
@@ -334,13 +321,15 @@ export function Overview({ overview, live, refresh, subtab, stale, onSetup, auto
     : state.transitioning ? t('Waiting for the service to finish.', '正在等待服务完成操作。')
       : !daemon.running ? t('You can still edit settings and browse saved records.', '仍可修改设置、查看已保存的记录。')
         : paused ? t('Thinking is paused. New messages are still saved.', '思考已暂停，新消息仍会保存。')
-          : !live.connected ? t('Waiting for live updates.', '正在等待实时动态恢复。')
-            : activity || (busy ? t('Thinking', '正在思考') : overview.activity?.reviewing
-              ? t('Reviewing recent experiences', '正在整理最近的经历') : t('No current activity.', '当前没有进行中的活动。'));
+          : !ready ? t('Waiting for the service to become ready.', '正在等待服务就绪。')
+            : !live.connected ? t('Waiting for live updates.', '正在等待实时动态恢复。')
+              : activity || (busy ? t('Thinking', '正在思考') : overview.activity?.reviewing
+                ? t('Reviewing recent experiences', '正在整理最近的经历') : t('No current activity.', '当前没有进行中的活动。'));
 
   useEffect(() => {
     if (autoOpenLocalChat && localChatInstance && ready) {
-      setLocalChatOpen(true);
+      if (onOpenLocalChat) onOpenLocalChat();
+      else setLocalChatOpen(true);
       onConsumedAutoOpenLocalChat?.();
     }
   }, [autoOpenLocalChat, Boolean(localChatInstance), ready]);
@@ -367,12 +356,13 @@ export function Overview({ overview, live, refresh, subtab, stale, onSetup, auto
           <div class="hero-copy">
             <div class="row wrap hero-name">
               <h2>${overview.identityName || t('Digital Life', '数字生命')}</h2>
-              <${Badge} kind=${state.tone}><span class=${`dot ${state.tone}`}></span>${state.detail}<//>
+              <${Badge} kind=${state.tone}><span class=${`dot ${state.tone}`.trim()}></span>${state.detail}<//>
+              ${state.liveNotice ? html`<${Badge} kind="warn" title=${state.liveNotice.title}><${Icon} name="alert" />${state.liveNotice.label}<//>` : null}
             </div>
             <p>${summary}</p>
             ${busy ? html`<p class="small">${t(`${duration(Date.now() - busy.since)} · ${busy.requestCount ?? 0} requests · ${busy.completedTools ?? 0} tools`, `已进行 ${duration(Date.now() - busy.since)} · ${busy.requestCount ?? 0} 次请求 · ${busy.completedTools ?? 0} 次工具调用`)}</p>` : null}
             <div class="hero-controls row wrap">
-              ${localChatInstance && daemon.running ? html`<button type="button" class="primary hero-shortcut-primary" disabled=${!ready} onClick=${() => setLocalChatOpen(true)}><${Icon} name="chat" />${t('Local chat', '本地对话')}</button>` : null}
+              ${localChatInstance && daemon.running ? html`<button type="button" class="primary hero-shortcut-primary" disabled=${!ready} onClick=${openLocalChat}><${Icon} name="chat" />${t('Local chat', '本地对话')}</button>` : null}
               ${daemon.running ? html`<button disabled=${!ready || Boolean(changing) || paused == null} onClick=${() => control([paused ? 'resume' : 'pause'])}>
                 <${Icon} name=${paused ? 'play' : 'pause'} />${changing && changing !== 'life' ? t('Updating…', '正在切换…') : paused ? t('Resume thinking', '恢复思考') : t('Pause thinking', '暂停思考')}</button>` : null}
               <${ServiceControls} overview=${overview} refresh=${refresh} state=${state} stale=${stale} />
@@ -417,5 +407,5 @@ export function Overview({ overview, live, refresh, subtab, stale, onSetup, auto
 
     ${tab === 'timeline' ? html`<${ActivityFeed} items=${live.items} connected=${live.connected} />` : null}
     <div hidden=${tab !== 'logs'}><${Logs} key=${overview.forgetRevision?.forgetSeq} /></div>
-    ${localChatOpen && localChatInstance ? html`<${AppViewModal} instance=${localChatInstance} overview=${overview} live=${live} refresh=${refresh} onClose=${() => setLocalChatOpen(false)} />` : null}`;
+    ${!onOpenLocalChat && localChatOpen && localChatInstance ? html`<${AppViewModal} instance=${localChatInstance} overview=${overview} live=${live} refresh=${refresh} onClose=${() => setLocalChatOpen(false)} />` : null}`;
 }

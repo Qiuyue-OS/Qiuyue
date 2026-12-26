@@ -2243,6 +2243,29 @@ function WorkspaceFileModal({ instanceId, file, overview, onClose }) {
 }
 
 /** Declarative App View modal (`GET /api/apps/:instanceId/view/:viewId`) + Local Chat composer. */
+export function buildLocalChatInstance(onboarding) {
+  const primary = onboarding?.localChatInstalled
+    ? (onboarding.localChatInstances?.find(inst => inst.enabled) ?? null)
+    : null;
+  if (!primary) return null;
+  return {
+    instanceId: primary.instanceId,
+    appId: 'local-chat',
+    name: t('Local Chat', '本地对话'),
+    category: 'chat',
+    enabled: primary.enabled,
+    accountId: primary.accountId,
+    account: primary.accountId ? { platform: 'local', accountId: primary.accountId } : null,
+    settings: {
+      defaultRoom: primary.defaultRoom || 'main',
+      defaultSenderName: primary.defaultSenderName || '',
+    },
+    views: onboarding?.localChatViews?.length
+      ? onboarding.localChatViews
+      : [{ id: 'messages', title: 'Messages', titleZh: '对话记录', layout: 'list' }],
+  };
+}
+
 export function AppViewModal(props) {
   const revision = useForgetRevision(props.overview, props.live);
   return html`<${AppView} key=${props.instance.instanceId} ...${props} revision=${revision} />`;

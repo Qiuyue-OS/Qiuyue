@@ -31,14 +31,54 @@ test('service controls distinguish a starting process, a disconnected feed and s
   const starting = { ...overview, status: { ready: false } };
   assert.equal(runtimeState(starting, live).ready, false);
   assert.equal(runtimeState(starting, live).label, 'Starting');
+  assert.equal(runtimeState(starting, { ...live, connected: false }).liveNotice, null);
+
   const disconnected = { ...live, connected: false };
+  const reconnecting = { ...live, connected: false, state: 'reconnecting', message: 'Page connection lost; reconnecting' };
+  const connecting = { ...live, connected: false, state: 'connecting' };
   assert.equal(runtimeState(overview, disconnected).ready, false);
+  assert.equal(runtimeState(overview, disconnected).label, 'Starting');
+  assert.equal(runtimeState(overview, disconnected).liveNotice, null);
+  assert.equal(runtimeState(overview, reconnecting).liveNotice?.label, 'Reconnecting');
+
   const online = { ...overview, status: { ready: true, paused: false } };
-  assert.equal(runtimeState(online, disconnected).ready, true, 'a verified command socket still works');
-  assert.equal(runtimeState(online, disconnected).label, 'Live feed disconnected');
-  assert.equal(runtimeState(online, live, true).ready, false);
-  assert.equal(runtimeState({ ...online, job: { action: 'restart', state: 'running' } }, live).ready, false);
+  const onlineDisconnected = runtimeState(online, disconnected);
+  assert.equal(onlineDisconnected.ready, true, 'a verified command socket still works');
+  assert.equal(onlineDisconnected.label, 'Running');
+  assert.equal(onlineDisconnected.tone, 'ok');
+  assert.equal(onlineDisconnected.detail, 'Running');
+  assert.equal(onlineDisconnected.liveDisconnected, true);
+  assert.equal(onlineDisconnected.liveNotice?.label, 'Live feed disconnected');
+
+  assert.equal(runtimeState({ ...online, live: { connected: true, message: '' } }, connecting).liveNotice, null);
+  assert.equal(runtimeState({ ...online, live: { connected: false, message: 'waiting for daemon' } }, connecting).liveNotice?.label, 'Live feed disconnected');
+
+  const staleState = runtimeState(online, disconnected, true);
+  assert.equal(staleState.ready, false);
+  assert.equal(staleState.label, 'Status unavailable');
+  assert.equal(staleState.liveNotice, null);
+
+  const restarting = runtimeState({ ...online, job: { action: 'restart', state: 'running' } }, disconnected);
+  assert.equal(restarting.ready, false);
+  assert.equal(restarting.label, 'Restarting');
+  assert.equal(restarting.liveNotice, null);
+
+  const stopped = runtimeState({ ...online, daemon: { running: false, changed: [] } }, disconnected);
+  assert.equal(stopped.ready, false);
+  assert.equal(stopped.label, 'Stopped');
+  assert.equal(stopped.liveNotice, null);
+
   assert.equal(runtimeState(online, { ...live, status: { paused: true } }).label, 'Paused');
+  assert.equal(runtimeState(online, { ...live, status: { paused: true } }).liveNotice, null);
+
+  const pausedOnline = { ...overview, status: { ready: true, paused: true } };
+  const pausedDisconnected = runtimeState(pausedOnline, disconnected);
+  assert.equal(pausedDisconnected.ready, true);
+  assert.equal(pausedDisconnected.label, 'Paused');
+  assert.equal(pausedDisconnected.tone, 'warn');
+  assert.equal(pausedDisconnected.liveDisconnected, true);
+  assert.equal(pausedDisconnected.liveNotice?.label, 'Live feed disconnected');
+  assert.equal(runtimeState(pausedOnline, reconnecting).liveNotice?.label, 'Reconnecting');
 });
 
 test('opening instructions have display labels, while resident plans keep their wording', () => {

@@ -12,13 +12,22 @@ type OverviewFixture = {
   identityName: string;
   config: { valid: boolean; hash?: string };
   daemon: { running: boolean; changed: string[] };
-  service: { unit?: string; ActiveState?: string } | null;
+  service: { unit?: string; ActiveState?: string; lastError?: string } | null;
+  live?: { connected: boolean; message: string };
   activity: Record<string, unknown>;
-  status?: Record<string, unknown>;
+  status?: Record<string, unknown> | null;
   busy?: string[];
   context?: { continues?: boolean; reasons?: string[] } | null;
   onboarding?: Record<string, unknown>;
   job?: Record<string, unknown> | null;
+};
+
+type FakeEventSourceInstance = {
+  url: string;
+  onmessage: ((event: { data: string }) => void) | null;
+  onerror: (() => void) | null;
+  closed: boolean;
+  close(): void;
 };
 
 function makeOverview(overrides: Partial<OverviewFixture> = {}): OverviewFixture {
@@ -28,11 +37,22 @@ function makeOverview(overrides: Partial<OverviewFixture> = {}): OverviewFixture
     config: { valid: true, hash: 'h1' },
     daemon: { running: true, changed: ['config', 'persona'] },
     service: { unit: 'qiuyue.service', ActiveState: 'active' },
+    live: { connected: true, message: '' },
     activity: {},
     status: { ready: true, paused: false, lifeEnabled: true },
     busy: [],
     context: { continues: true },
-    onboarding: { configValid: true, configExists: true, personaExists: true, modelReady: true, hasEnabledChat: true, hasEvents: true },
+    onboarding: {
+      configValid: true,
+      configExists: true,
+      personaExists: true,
+      modelReady: true,
+      hasEnabledChat: true,
+      hasEvents: true,
+      localChatInstalled: true,
+      localChatInstances: [{ instanceId: 'local_main', enabled: true, accountId: 'main', defaultRoom: 'main', defaultSenderName: 'Operator' }],
+      localChatViews: [{ id: 'messages', title: 'Messages', titleZh: '对话记录', layout: 'list' }],
+    },
     job: null,
     ...overrides,
   };
@@ -53,12 +73,26 @@ async function mountShell(
   const { document, window } = parseHTML('<html><body><div id="mount"></div></body></html>');
   const root = document.getElementById('mount')!;
   const location = new URL(`http://localhost/${hash}`);
+  const sources: FakeEventSourceInstance[] = [];
+  class FakeEventSource implements FakeEventSourceInstance {
+    url: string;
+    onmessage: ((event: { data: string }) => void) | null = null;
+    onerror: (() => void) | null = null;
+    closed = false;
+    constructor(url: string) {
+      this.url = url;
+      sources.push(this);
+    }
+    close() {
+      this.closed = true;
+    }
+  }
   const globals = {
     window,
     document,
     location,
     navigator: { language: initial.lang },
-    EventSource: class { close() {} },
+    EventSource: FakeEventSource,
     matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
     addEventListener: window.addEventListener.bind(window),
     removeEventListener: window.removeEventListener.bind(window),
@@ -73,6 +107,25 @@ async function mountShell(
     const url = String(input);
     if (onFetch) return await onFetch(url, init);
     if (url === '/api/overview') return Response.json(initial);
+    if (url === '/api/apps') {
+      return Response.json({
+        configHash: initial.config.hash ?? 'h1',
+        templates: [],
+        instances: [{
+          instanceId: 'local_main',
+          appId: 'local-chat',
+          name: 'Local Chat',
+          category: 'chat',
+          configured: true,
+          enabled: true,
+          views: [{ id: 'messages', title: 'Messages', titleZh: '对话记录', layout: 'list' }],
+        }],
+        diagnostics: [],
+      });
+    }
+    if (url === '/api/secrets') return Response.json({ revision: 1, entries: [] });
+    if (url === '/api/apps/packages') return Response.json({ packages: [] });
+    if (url.includes('/view/')) return Response.json({ data: { items: [] } });
     if (url === '/api/persona') return Response.json({ path: 'persona.md', text: 'Hello' });
     if (url === '/api/prompt') return Response.json({ builtin: '{{persona}}' });
     if (url.startsWith('/api/history') || url === '/api/development') return Response.json([]);
@@ -91,19 +144,47 @@ async function mountShell(
     await setImmediate();
   });
   await act(() => setImmediate());
-  const clickElement = async (el: Element | null, label: string) => {
-    assert.ok(el, `Expected element: ${label}`);
+  const flush = async (operation: () => void | Promise<void>) => {
     await act(async () => {
-      (el as HTMLButtonElement).click();
+      await operation();
       await setImmediate();
     });
     await act(() => setImmediate());
+  };
+  const clickElement = async (el: Element | null, label: string) => {
+    assert.ok(el, `Expected element: ${label}`);
+    await flush(() => { (el as HTMLButtonElement).click(); });
   };
   const clickButton = async (text: string) => {
     const button = [...document.querySelectorAll('button')].find(b => b.textContent?.trim() === text);
     await clickElement(button ?? null, `button "${text}"`);
   };
-  return { document, root, location, clickElement, clickButton };
+  const navigate = async (nextHash: string) => {
+    await flush(() => {
+      location.hash = nextHash;
+      window.dispatchEvent(new window.Event('hashchange'));
+    });
+  };
+  const refresh = async () => {
+    await flush(() => {
+      document.dispatchEvent(new window.Event('visibilitychange'));
+    });
+  };
+  const emitLive = async (packet: Record<string, unknown>) => {
+    const source = sources.at(-1);
+    assert.ok(source, 'Expected an active EventSource instance');
+    await flush(() => {
+      source.onmessage?.({ data: JSON.stringify(packet) });
+    });
+  };
+  const emitLiveError = async () => {
+    const source = sources.at(-1);
+    assert.ok(source, 'Expected an active EventSource instance');
+    await flush(() => {
+      source.onerror?.();
+    });
+  };
+  return { document, root, location, clickElement, clickButton, navigate, refresh, emitLive, emitLiveError };
 }
 
 test('topbar removes the redundant sync-button while keeping nav-trigger and restart-badge styles', () => {
@@ -256,4 +337,208 @@ test('topbar hides pending-restart badge when no files changed since daemon star
 
   assert.equal(root.querySelector('.topbar .sync-button'), null);
   assert.equal(root.querySelector('.topbar .restart-badge'), null);
+});
+
+test('topbar always shows identity name and true runtime state across overview subtabs and other pages', async t => {
+  const pausedOverview = makeOverview({
+    lang: 'zh',
+    identityName: '秋月',
+    daemon: { running: true, changed: [] },
+    status: { ready: true, paused: true, lifeEnabled: true },
+  });
+  const { root, navigate, emitLive } = await mountShell(t, {
+    hash: '#/overview',
+    initial: pausedOverview,
+  });
+
+  await emitLive({ type: 'snapshot', connected: true, message: '', status: { paused: true, lifeEnabled: true }, items: [] });
+
+  const assertConsistentPaused = (context: string) => {
+    const name = root.querySelector('.topbar .identity-name');
+    const status = root.querySelector('.topbar .connection-state');
+    assert.equal(name?.textContent?.trim(), '秋月', `${context}: topbar must always show identity name`);
+    assert.equal(name?.getAttribute('title'), '秋月');
+    assert.equal(status?.textContent?.trim(), '已暂停', `${context}: topbar must show paused instead of Live updates`);
+    assert.ok(status?.querySelector('.dot.warn'), `${context}: topbar dot must be warn when paused`);
+    assert.equal(status?.querySelector('.dot.ok'), null, `${context}: topbar must not show green dot when paused`);
+    assert.equal(root.querySelector('.topbar .live-notice'), null, `${context}: connected SSE shows no secondary notice`);
+  };
+
+  assertConsistentPaused('overview/now');
+  assert.match(root.querySelector('.activity-hero .hero-name')?.textContent ?? '', /秋月.*已暂停/);
+
+  await navigate('#/overview/timeline');
+  assertConsistentPaused('overview/timeline');
+  await navigate('#/overview/logs');
+  assertConsistentPaused('overview/logs');
+  await navigate('#/chronicle');
+  assertConsistentPaused('chronicle');
+  await navigate('#/apps');
+  assertConsistentPaused('apps');
+
+  await emitLive({ type: 'change', change: { type: 'status', status: { paused: false, lifeEnabled: true } } });
+  await navigate('#/overview');
+  assert.equal(root.querySelector('.topbar .identity-name')?.textContent?.trim(), '秋月');
+  assert.equal(root.querySelector('.topbar .connection-state')?.textContent?.trim(), '运行中');
+  assert.ok(root.querySelector('.topbar .connection-state .dot.ok'));
+  assert.doesNotMatch(root.querySelector('.topbar')?.textContent ?? '', /控制面板|实时更新中/);
+  assert.match(root.querySelector('.activity-hero .hero-name')?.textContent ?? '', /运行中 · 空闲/);
+});
+
+test('SSE disconnect and reconnect notices stay independent from paused/running state and disappear on recovery', async t => {
+  const pausedOverview = makeOverview({
+    lang: 'zh',
+    identityName: '秋月',
+    daemon: { running: true, changed: [] },
+    status: { ready: true, paused: true, lifeEnabled: true },
+  });
+  const { root, navigate, emitLive, emitLiveError } = await mountShell(t, {
+    hash: '#/overview',
+    initial: pausedOverview,
+  });
+
+  await emitLive({ type: 'snapshot', connected: true, message: '', status: { paused: true }, items: [] });
+  assert.equal(root.querySelector('.topbar .live-notice'), null);
+
+  // Page SSE drop while paused: primary stays 已暂停, secondary shows 实时重连中 on topbar and Overview Hero
+  await emitLiveError();
+  assert.equal(root.querySelector('.topbar .connection-state')?.textContent?.trim(), '已暂停');
+  assert.equal(root.querySelector('.topbar .live-notice')?.textContent?.trim(), '实时重连中');
+  assert.match(root.querySelector('.topbar .live-notice')?.getAttribute('title') ?? '', /网页连接中断/);
+  assert.match(root.querySelector('.activity-hero .hero-name')?.textContent ?? '', /已暂停.*实时重连中/);
+
+  // Daemon mirror disconnect while paused on another page: still shows both 已暂停 and 动态未连接
+  await navigate('#/chronicle');
+  await emitLive({ type: 'snapshot', connected: false, message: 'daemon socket closed', status: undefined, items: [] });
+  assert.equal(root.querySelector('.topbar .connection-state')?.textContent?.trim(), '已暂停');
+  assert.equal(root.querySelector('.topbar .live-notice')?.textContent?.trim(), '动态未连接');
+  assert.equal(root.querySelector('.topbar .live-notice')?.getAttribute('title'), 'daemon socket closed');
+
+  // Recovery clears secondary notice immediately while keeping 已暂停
+  await emitLive({ type: 'snapshot', connected: true, message: '', status: { paused: true }, items: [] });
+  assert.equal(root.querySelector('.topbar .connection-state')?.textContent?.trim(), '已暂停');
+  assert.equal(root.querySelector('.topbar .live-notice'), null);
+
+  // Switch to running and drop daemon live stream: primary stays 运行中, secondary shows 动态未连接, then clears on recovery
+  await emitLive({ type: 'change', change: { type: 'status', status: { paused: false } } });
+  await emitLive({ type: 'connection', connected: false, message: 'live stream dropped' });
+  await navigate('#/overview');
+  // Polled overview still reports paused:true unless refreshed; verify with running overview below via fresh mount.
+  assert.equal(root.querySelector('.topbar .live-notice')?.textContent?.trim(), '动态未连接');
+});
+
+test('SSE disconnect while running keeps Running primary state, and error/loading/stopped states keep true semantics', async t => {
+  let mode: 'running' | 'error' | 'starting' | 'stopped' = 'running';
+  const base = makeOverview({
+    lang: 'en',
+    identityName: '',
+    daemon: { running: true, changed: [] },
+    status: { ready: true, paused: false, lifeEnabled: true },
+  });
+  const { root, emitLive, emitLiveError, refresh } = await mountShell(t, {
+    hash: '#/overview',
+    initial: base,
+    onFetch: async url => {
+      if (url === '/api/overview') {
+        if (mode === 'error') return Response.json({ error: 'Backend offline' }, { status: 503 });
+        if (mode === 'starting') return Response.json({ ...base, status: { ready: false, paused: false } });
+        if (mode === 'stopped') return Response.json({ ...base, daemon: { running: false, changed: [] }, status: null });
+        return Response.json(base);
+      }
+      return Response.json({ items: [], entries: [] });
+    },
+  });
+
+  // Fallback identity name is Qiuyue OS even on Overview (never Control panel)
+  assert.equal(root.querySelector('.topbar .identity-name')?.textContent?.trim(), 'Qiuyue OS');
+  await emitLive({ type: 'snapshot', connected: true, message: '', status: { paused: false }, items: [] });
+  assert.equal(root.querySelector('.topbar .connection-state')?.textContent?.trim(), 'Running');
+  assert.equal(root.querySelector('.topbar .live-notice'), null);
+
+  // Running + SSE disconnected -> Running + Live feed disconnected
+  await emitLive({ type: 'connection', connected: false, message: 'stream closed' });
+  assert.equal(root.querySelector('.topbar .connection-state')?.textContent?.trim(), 'Running');
+  assert.ok(root.querySelector('.topbar .connection-state .dot.ok'));
+  assert.equal(root.querySelector('.topbar .live-notice')?.textContent?.trim(), 'Live feed disconnected');
+  assert.match(root.querySelector('.activity-hero .hero-name')?.textContent ?? '', /Running.*Live feed disconnected/);
+
+  // Poll error -> Status unavailable, no duplicate SSE pill, refresh-error banner visible
+  mode = 'error';
+  await emitLiveError();
+  await refresh();
+  assert.equal(root.querySelector('.topbar .connection-state')?.textContent?.trim(), 'Status unavailable');
+  assert.equal(root.querySelector('.topbar .live-notice'), null);
+  assert.match(root.querySelector('.refresh-error')?.textContent ?? '', /Backend offline/);
+
+  // Loading / starting -> Starting, no SSE pill, Local chat hidden
+  mode = 'starting';
+  await refresh();
+  assert.equal(root.querySelector('.topbar .connection-state')?.textContent?.trim(), 'Starting');
+  assert.equal(root.querySelector('.topbar .live-notice'), null);
+  assert.equal(root.querySelector('.topbar .top-chat'), null);
+
+  // Stopped -> Stopped, no SSE pill, Local chat hidden
+  mode = 'stopped';
+  await refresh();
+  assert.equal(root.querySelector('.topbar .connection-state')?.textContent?.trim(), 'Stopped');
+  assert.equal(root.querySelector('.topbar .live-notice'), null);
+  assert.equal(root.querySelector('.topbar .top-chat'), null);
+
+  // Back to running + live reconnected -> Running, Local chat restored, no SSE pill
+  mode = 'running';
+  await refresh();
+  await emitLive({ type: 'snapshot', connected: true, message: '', status: { paused: false }, items: [] });
+  assert.equal(root.querySelector('.topbar .connection-state')?.textContent?.trim(), 'Running');
+  assert.equal(root.querySelector('.topbar .live-notice'), null);
+  assert.ok(root.querySelector('.topbar .top-chat'));
+});
+
+test('Local chat button stays visible across Overview, Apps, and other pages when ready and opens modal in place', async t => {
+  const initial = makeOverview({
+    lang: 'zh',
+    daemon: { running: true, changed: [] },
+    status: { ready: true, paused: false, lifeEnabled: true },
+  });
+  const { document, root, location, navigate, clickElement, emitLive } = await mountShell(t, {
+    hash: '#/overview',
+    initial,
+  });
+  await emitLive({ type: 'snapshot', connected: true, message: '', status: { paused: false, lifeEnabled: true }, items: [] });
+
+  for (const hash of ['#/overview', '#/chronicle', '#/apps']) {
+    await navigate(hash);
+    const chatBtn = root.querySelector<HTMLButtonElement>('.topbar .top-chat');
+    assert.ok(chatBtn, `${hash}: topbar Local chat button must stay visible when ready`);
+    assert.equal(chatBtn.tagName, 'BUTTON');
+    assert.match(chatBtn.textContent ?? '', /本地对话/);
+
+    await clickElement(chatBtn, `${hash} .top-chat`);
+    assert.equal(location.hash, hash, `${hash}: opening Local chat from topbar must not jump routes`);
+    const modal = document.querySelector('[role="dialog"]');
+    assert.ok(modal, `${hash}: clicking topbar Local chat must open the modal`);
+    assert.ok(modal.querySelector('.local-chat-composer'), `${hash}: modal must render Local Chat composer`);
+
+    const closeBtn = modal.querySelector<HTMLButtonElement>('.modal-close-btn, button[aria-label="关闭"], button[aria-label="Close"]');
+    await clickElement(closeBtn, `${hash} modal close`);
+    assert.equal(Boolean(document.querySelector('[role="dialog"]')), false, `${hash}: modal must close cleanly`);
+    assert.equal(location.hash, hash, `${hash}: closing Local chat must keep current route`);
+  }
+});
+
+test('Local chat button preserves unready protection when daemon is stopped, starting, or not installed', async t => {
+  const cases: Array<[string, Partial<OverviewFixture>]> = [
+    ['stopped', { daemon: { running: false, changed: [] }, status: null }],
+    ['starting', { daemon: { running: true, changed: [] }, status: { ready: false, paused: false } }],
+    ['restarting', { daemon: { running: true, changed: [] }, status: { ready: true, paused: false }, job: { action: 'restart', state: 'running' } }],
+    ['not installed', { daemon: { running: true, changed: [] }, status: { ready: true, paused: false }, onboarding: { configValid: true, configExists: true, personaExists: true, modelReady: true, localChatInstalled: false, localChatInstances: [] } }],
+  ];
+  for (const [label, overrides] of cases) {
+    await t.test(label, async st => {
+      const { root } = await mountShell(st, {
+        hash: '#/overview',
+        initial: makeOverview(overrides),
+      });
+      assert.equal(root.querySelector('.topbar .top-chat'), null, `${label}: topbar must hide Local chat`);
+    });
+  }
 });
