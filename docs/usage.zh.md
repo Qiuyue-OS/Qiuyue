@@ -104,6 +104,14 @@ node --input-type=module -e "import { Credentials } from './dist/credentials.js'
 
 记忆复盘在累计达到 `memory.reflectionEveryEvents` 条实质性已处理事件（排除环境/连接类事件），或距上次复盘超过 `memory.reflectionMaxHours`（默认 `24` 小时）且存在未读实质聊天记录时触发，并对每个会话采用有界的 7 天回看窗口，避免暂停期间静默漏掉复盘范围。
 
+### 查阅记忆与回看旧经历
+
+`recall` 先读 `id`，再按 `ids` 的顺序查阅，每次合计最多 16 个不同 ID。重复项和缺失项会跳过，全部缺失时报错。指定 ID 时优先按 ID 查阅，包括历史版本。未指定 ID 时先看 `scope`，再看 `query`。`subjects` 和 `historical` 仅用于搜索。
+
+通常返回数组。输入空间不足时，分页结果包含 `memories` 与 `remainingIds`，剩余 ID 可分成更小的批次。如果某条记忆的 `nextOffset` 非空，单独传入该条的 `id`，将 `nextOffset` 作为 `offset` 继续查阅，单位为 Unicode 码点。同批并行查阅共享可用空间。模型实际看到结果并作出决定后，才会记录查阅来源和次数。
+
+`memory.revisitBatch` 控制一批回看的旧经历数量（默认 4，设为 0 则停用）。大批次可分多次调用。复盘中断或回看有未读项时，任务保留，等待十分钟后再尝试。已完成的写入仍然有效。
+
 ### 图像生成 (`apps.drawing`)
 
 如需让数字生命通过 `imagen` 生成或基于参考图修改、再创作图片（包括写实照片、插画、表情包和示意图，支持可选 `aspect_ratio` / `size`、最多 5 张作品库或聊天/动态事件里的参考图，以及可选透明背景），将 `apps.drawing.enabled` 设为 `true`，把 `apps.drawing.settings.baseUrl` 和 `apps.drawing.settings.model` 指向兼容 OpenAI 的 `/images/generations` 与 `/images/edits` 接口，凭据名称由 `apps.drawing.tokenEnv` 指定（默认 `MODEL_API_KEY`）。生成一张图要半分钟以上，完成后会作为一条观察回到数字生命那里；请求超过 `settings.timeoutMs` 即放弃。生成的图片保存在 `settings.dir`（默认是配置文件旁的 `data/drawings`，由 `apps.gallery` 自动继承），由作品库长期保存，不随聊天记忆过期清理。`drawing` 支持热重载，修改后执行 `apps reload drawing` 即可生效。生成次数不设上限，请自行留意接口额度。
@@ -116,14 +124,14 @@ node --input-type=module -e "import { Credentials } from './dist/credentials.js'
 
 ### 限额 (`limits`)
 
-示例配置中四项预算均为 `null`（不限制），填入正整数即启用。
+示例配置不限制每日调用次数、每小时行动次数和运行时长（`null`）。每轮默认最多调用模型 16 次，旧配置省略 `maxTurnsPerRun` 时也采用该默认值。显式填写 `null` 仍不限制次数，填写正整数可自定义上限。
 
 | 键 | 启用后 |
 | --- | --- |
 | `modelCallsPerDay` | 当天（按配置的 `timeZone` 自然日 0 点起算，默认 `Asia/Shanghai`）模型调用达到该次数后停止思考，压缩与记忆复盘的调用也计入；事件照常接收并等待。 |
 | `actionsPerHour` | 一小时内超出的对外行动会被拒绝，并告知数字生命。 |
 | `runTimeoutMs` | 一轮思考超过该时长即中止。 |
-| `maxTurnsPerRun` | 一轮思考达到该模型调用次数后结束。 |
+| `maxTurnsPerRun` | 每轮思考或复盘分别计数，前台压缩和重试也占用当轮次数。最后一批工具可执行完毕，行动回执会保留。 |
 
 `debounceMs`（默认 1200）和 `maxDelayMs`（默认 4000）控制聊天安静多久后才开始思考（0 表示立即开始）。可选的 `groupDebounceMs` 和 `groupMaxDelayMs` 省略时默认沿用 `debounceMs` / `maxDelayMs`；设大一些（如 `8000` / `20000`）可合并未点名的普通群聊，同时保持私聊与直接点名快速响应。`maxPreemptions`（默认 2）是连续几次允许新的、直接对数字生命说的消息让它重新决定，0 表示关闭。
 

@@ -104,6 +104,14 @@ For **deliberate recall**, enable `embedding.enabled` and add an `embedding.sear
 
 Memory review triggers after `memory.reflectionEveryEvents` substantive processed events (excluding ambient/transport traffic) or once `memory.reflectionMaxHours` (default `24`) has elapsed with unread substantive chat messages, scanning a bounded 7-day lookback per conversation so paused periods do not silently lose review coverage.
 
+### Reading memories and revisiting older entries
+
+`recall` reads exact IDs in order, starting with `id` and then `ids`. It skips duplicates and missing entries, accepts up to 16 distinct IDs per call, and reports an error if none exist. Exact IDs take precedence over `scope`, which takes precedence over `query`. The `subjects` and `historical` options apply to searches. An exact ID can retrieve an older version.
+
+The usual result is an array. When the available input window is tight, a page contains `memories` and `remainingIds`. Pass the remaining IDs in smaller batches. If an entry has a non-null `nextOffset`, continue that entry alone with its `id` and `offset` in Unicode code points. Parallel lookups share the available space. Only a decision that receives a result adds its evidence and counts the read.
+
+`memory.revisitBatch` controls how many old experiences to revisit at once (default 4, 0 disables revisits). Larger batches can take multiple calls. An interrupted review or a revisit with unread entries stays due and waits ten minutes before another attempt. Completed writes stand.
+
 ### Image generation (`apps.drawing`)
 
 To let the digital life generate or edit images with `imagen`, including photorealistic photos, illustrations, stickers, diagrams, optional `aspect_ratio` / `size`, and reference-guided edits or new compositions (up to 5 reference images from the gallery or from chat/feed events, plus optional transparent backgrounds), set `apps.drawing.enabled` to `true`, point `apps.drawing.settings.baseUrl` and `apps.drawing.settings.model` at an OpenAI-compatible `/images/generations` and `/images/edits` endpoint, and name its credential via `apps.drawing.tokenEnv` (default `MODEL_API_KEY`). Generation takes half a minute or more, so an image comes back to the digital life as an observation when it is done, and requests give up after `settings.timeoutMs`. Generated images are kept in `settings.dir` (`data/drawings` beside the configuration by default, inherited automatically by `apps.gallery`) long term in the gallery, independently of chat-memory retention. Because `drawing` is hot-reloadable, changes apply via `apps reload drawing`. There is no limit on how often it generates images; watch the endpoint's quota.
@@ -116,14 +124,14 @@ To let the digital life generate or edit images with `imagen`, including photore
 
 ### Limits (`limits`)
 
-Four budgets are off (`null`) in the example; a positive integer turns one on.
+The example leaves the daily, hourly and timeout limits off (`null`). Each run defaults to 16 model calls, including on older installations that omit `maxTurnsPerRun`. An explicit `null` keeps that limit off. A positive integer sets a custom limit.
 
 | Key | When set |
 | --- | --- |
 | `modelCallsPerDay` | Thinking stops for the rest of the day (from 00:00 in `timeZone`, default `Asia/Shanghai`) after this many model calls, counting compaction and memory review. Events are still received and wait. |
 | `actionsPerHour` | A further external action within the hour is refused, and the digital life is told so. |
 | `runTimeoutMs` | A thought is aborted after this long. |
-| `maxTurnsPerRun` | A thought ends after this many model calls. |
+| `maxTurnsPerRun` | Each thought or review has its own allowance. Foreground summaries and retries count toward it. The final tool batch can finish, and its action receipts are retained. |
 
 `debounceMs` (default 1200) and `maxDelayMs` (default 4000) control how long chats stay quiet before a thought starts (0 starts at once). Optional `groupDebounceMs` and `groupMaxDelayMs` default to `debounceMs` and `maxDelayMs` when omitted; setting higher values (such as `8000` and `20000`) batches unaddressed group chatter while keeping private chats and directly addressed mentions responsive. `maxPreemptions` (default 2) is how many times in a row a newer message addressed to the digital life may make it decide again; 0 turns that off.
 

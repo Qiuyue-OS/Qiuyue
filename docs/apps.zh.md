@@ -452,6 +452,8 @@ export default defineApp({
 `AppTool` 可声明：
 
 - `readOnly: true`（禁止执行写入动作）与 `review: true`（允许记忆复盘调用该只读工具；工具默认不对复盘开放）。
+- 独立的只读查询可同时声明 `readOnly: true` 和 `executionMode: 'parallel'`。会修改阅读进度、缓存、限额或共享历史的工具应保留默认的 `'sequential'`。同批中只要有一个串行工具，整批就按顺序执行。并行请求即使错峰完成，也按调用顺序返回结果。旧版 v3 宿主会忽略这个可选字段，TypeScript 应使用更新后的 SDK 类型声明它。
+- 声明并行的调用方只能通过 `call.apps.query` 查询同样声明并行的目标。需要其他目标时请让调用方保持串行。复盘还要求目标允许复盘查阅。在 setup 中保留 `ctx.recordAction` 引用不会给只读工具或复盘授予写权限。生命周期任务仍可正常调用行动接口。
 - `defer: true` 与 `documentation()`：将低频工具后置到 `find_tools` 按需加载（[ADR-0023](adr/0023-load-seldom-used-tools-on-demand.md)）。处于活动状态的 `ctx.activity` 所列出的工具永不后置。
 - `experienceKind`：将 `call.record(kind, ...)` 关联到生活唤醒展示的最近实际执行时间。
 - 聊天动作动态钩子（仅限非 `readOnly` 工具）：`available(apps)` 按对端实例与权限动态控制可见性、`chatTarget(args, apps)` 返回 `{ instance, type, id }` 用于抢占转向、会话策略与动作归属（经由聊天实例发送的工具应返回 `apps.chatTarget(instanceId, operation, args)`，即该聊天应用自己的解析结果）、`stale: true`（需配合 `chatTarget`）在目标会话收到新点名消息时跳过过期发送、`endsThought: true` 在社交动作成功后结束当轮思考。
