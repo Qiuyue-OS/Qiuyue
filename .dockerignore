@@ -7,6 +7,7 @@
 !src/
 !packages/
 !scripts/
+!test/compiled-prompts.test.mjs
 !config.example.json
 !credentials.example.json
 !persona.example.md
@@ -32,11 +33,19 @@ docker-data/
 **/config.json.*
 **/credentials.json
 **/credentials.json.*
+**/providers.json
+**/providers.json.*
 **/persona.md
 **/persona.md.*
 **/system-prompt.md*
+**/system-policy.md*
 **/*.sqlite*
 **/*.sock
 **/*.bak
+**/*.tmp
+**/*.lock
+**/*.before-identities-*
+**/*.pre-apps-migration.*
+**/.webui-check-*
 **/*.pem
 **/*.key

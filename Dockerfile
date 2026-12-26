@@ -9,10 +9,11 @@ COPY tsconfig.json ./
 COPY src/ ./src/
 COPY packages/ ./packages/
 COPY scripts/ ./scripts/
-RUN npm run build && npm run build:apps
+COPY test/compiled-prompts.test.mjs ./test/compiled-prompts.test.mjs
+RUN npm run build && npm run test:built-prompts && npm run build:apps
 
 # The SDK is already compiled. The root postinstall needs the dev-only TypeScript compiler.
-RUN npm ci --omit=dev --ignore-scripts
+RUN npm ci --omit=dev --ignore-scripts && npm run test:built-prompts
 
 FROM node:24-bookworm-slim AS runtime
 WORKDIR /app
@@ -25,7 +26,8 @@ RUN if [ "$INSTALL_FFMPEG" = "1" ]; then \
 RUN install -d -m 0700 -o node -g node /data
 
 COPY --from=builder /app/node_modules/ ./node_modules/
-COPY --from=builder /app/sdk/ ./sdk/
+COPY --from=builder /app/sdk/app-sdk/package.json /app/sdk/app-sdk/LICENSE /app/sdk/app-sdk/README.md ./sdk/app-sdk/
+COPY --from=builder /app/sdk/app-sdk/dist/ ./sdk/app-sdk/dist/
 COPY --from=builder /app/dist/ ./dist/
 COPY --from=builder /app/output/apps/ /app/bundled-apps/
 COPY package.json config.example.json credentials.example.json persona.example*.md LICENSE THIRD_PARTY_NOTICES.md ./
