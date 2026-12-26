@@ -139,7 +139,7 @@ export function createTools(config: Config, store: Store, context: () => Thought
         for (const source of action.sources) context().sources.add(source);
         return actionSummary(action, 500, secrets);
       });
-    }),
+    }, { executionMode: 'parallel' }),
     tool('read_context', 'Read original working exchanges from before compaction or pruning in chunks.', Type.Object({ id: string('Working record ID starting with ctx:', 100), offset: Type.Optional(Type.Integer({ minimum: 0 })) }), args => {
       const record = store.contextRecord(args.id); if (!record) throw new Error('The working record does not exist, has expired, or has been deleted.');
       const text = JSON.stringify(record.message); const offset = args.offset ?? 0;
@@ -168,23 +168,29 @@ export function createTools(config: Config, store: Store, context: () => Thought
         }
       }
       return { id: record.id, text: text.slice(offset, offset + 8000), nextOffset: offset + 8000 < text.length ? offset + 8000 : null };
-    }),
+    }, { executionMode: 'parallel' }),
     tool('read_event', 'Read an original experience record in chunks.', Type.Object({ id: string('Event source ID', 100), offset: Type.Optional(Type.Integer({ minimum: 0 })) }), args => {
       const event = store.event(store.resolve(args.id)); if (!event) throw new Error('The experience does not exist or has been deleted.');
       const text = JSON.stringify(event); const offset = args.offset ?? 0;
       if (offset < text.length) context().sources.add(event.id);
       return { id: event.id, text: text.slice(offset, offset + 8000), nextOffset: offset + 8000 < text.length ? offset + 8000 : null };
-    }),
-    tool('recall', `Search for long-term understandings, important experiences, or personal notes${recall ? ', by meaning and by exact words such as names, handles, or account IDs' : ''}; historical versions are available. Or read without searching: id reads one memory in full, such as one runtime_data lists by title, and scope reads everything you keep in one place, person:<canonical person ref> for all you know of someone.`, Type.Object({ query: Type.Optional(Type.String({ maxLength: 500 })), id: Type.Optional(string('ID of one memory to read in full', 100)), scope: Type.Optional(string('person:<canonical person ref>, conversation:<canonical conversation ref>, or global', 1024)), subjects: Type.Optional(Type.Array(Type.String())), historical: Type.Optional(Type.Boolean()) }), async (args, signal) => {
-      const one = args.id ? store.memory(args.id) : undefined;
-      if (args.id && !one) throw new Error('That memory does not exist or has been forgotten.');
-      if (!args.id && !args.scope && !args.query?.trim()) throw new Error('Give a query to search for, an id to read, or a scope to read.');
-      const memories = one ? [one] : args.scope ? store.development([args.scope]) : recall ? await recall.search(args.query, config.memory.recallLimit, args.subjects ?? [], args.historical ?? false, signal) : store.search(args.query, config.memory.recallLimit, args.subjects ?? [], args.historical ?? false);
+    }, { executionMode: 'parallel' }),
+    tool('recall', `Search for long-term understandings, important experiences, or personal notes${recall ? ', by meaning and by exact words such as names, handles, or account IDs' : ''}; historical versions are available. Or read without searching: id or ids reads one or more memories in full (such as ones runtime_data lists by title or a revisit lists), and scope reads everything you keep in one place, person:<canonical person ref> for all you know of someone.`, Type.Object({ query: Type.Optional(Type.String({ maxLength: 500 })), id: Type.Optional(string('ID of one memory to read in full', 100)), ids: Type.Optional(Type.Array(string('Memory ID to read in full', 100), { minItems: 1, maxItems: 16, description: 'Read several memories in full in one call' })), scope: Type.Optional(string('person:<canonical person ref>, conversation:<canonical conversation ref>, or global', 1024)), subjects: Type.Optional(Type.Array(Type.String())), historical: Type.Optional(Type.Boolean()) }), async (args, signal) => {
+      const requestedIds = [...new Set([...(args.id ? [args.id] : []), ...(args.ids ?? [])])];
+      const byId = requestedIds.length > 0;
+      const foundById = byId
+        ? requestedIds.map(id => store.memory(id)).filter((memory): memory is NonNullable<typeof memory> => memory !== undefined)
+        : undefined;
+      if (byId && !foundById!.length) {
+        throw new Error(requestedIds.length === 1 ? 'That memory does not exist or has been forgotten.' : 'None of those memories exist or they have been forgotten.');
+      }
+      if (!byId && !args.scope && !args.query?.trim()) throw new Error('Give a query to search for, an id to read, or a scope to read.');
+      const memories = byId ? foundById! : args.scope ? store.development([args.scope]) : recall ? await recall.search(args.query, config.memory.recallLimit, args.subjects ?? [], args.historical ?? false, signal) : store.search(args.query, config.memory.recallLimit, args.subjects ?? [], args.historical ?? false);
       ensureCurrent(store, context(), signal);
       for (const memory of memories) context().sources.add(memory.id);
       store.noteRecalled('deliberate', memories.map(memory => ({ id: memory.id })), context().reviewing ? { reviewing: true } : {});
-      if (one || context().reviewing) return memories;
-      // Conversation search/scope lookups omit raw source UUID arrays to avoid context bloat; recall({ id }) returns full provenance.
+      if (byId || context().reviewing) return memories;
+      // Conversation search/scope lookups omit raw source UUID arrays to avoid context bloat; recall({ id / ids }) returns full provenance.
       return memories.map(memory => {
         const { sources, description: _description, ...rest } = memory as typeof memory & { matchedLine?: string };
         return {
@@ -192,7 +198,7 @@ export function createTools(config: Config, store: Store, context: () => Thought
           ...(sources.length ? { sourceCount: sources.length } : {}),
         };
       });
-    }),
+    }, { executionMode: 'parallel' }),
     validatedMemoryTool(Object.assign(tool('remember', `Save or revise a memory or development entry. Supply kind and content (in conversation, sources default to messages in view, title to the opening, importance to 5; reviews must pass explicit record sources). Budgets (Unicode code points): experience ≤${config.memory.experienceChars}; each habit, practice, or impression entry says one thing in at most ${config.development.entryChars} characters and shares ≤${config.development.scopeChars} per kind+scope (excluding supersedes); top-importance impressions up to ${config.development.personChars} chars load in full, rest appear in impressionIndex. Put verbatim source IDs / #xxxxxxxx refs ONLY in sources—never inside content. ${rememberFictionGuidance} Scopes: global (default for habit/practice), conversation:<ref>, or person:<platform>:user:<id> (impression). Revise one entry via supersedes; use find_tools on remember for full field guidance.`, rememberParams, args => {
       // What it wrote is in the call; what the revision reached is all the result adds.
       const reach = args.supersedes ? store.revisionReach(args.supersedes) : undefined;

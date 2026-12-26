@@ -1804,6 +1804,9 @@ function buildAppInstanceCore(options: CreateAppInstanceOptions) {
             ? registeredToolsByBare.get(entry.tool.insertBefore)!.toolName
             : entry.tool.insertBefore
           : undefined;
+        const executionMode = entry.tool.readOnly === true && entry.tool.executionMode === 'parallel'
+          ? 'parallel'
+          : 'sequential';
         return {
           ...runtime.tool(entry.toolName, entry.tool.description, entry.schema, async (args, signal) => {
             const collector = { images: [] as { type: 'image'; data: string; mimeType: string }[], labels: [] as string[] };
@@ -1819,7 +1822,7 @@ function buildAppInstanceCore(options: CreateAppInstanceOptions) {
               response.content.push(image);
             }
             return response;
-          }),
+          }, { executionMode }),
           available: () => {
             if (!permitsOperation(permissions, entry.bareName)) return false;
             if (!entry.tool.available) return true;

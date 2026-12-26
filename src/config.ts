@@ -580,7 +580,7 @@ export function loadConfig(path: string): Config {
       modelCallsPerDay: null,
       actionsPerHour: null,
       runTimeoutMs: null,
-      maxTurnsPerRun: null,
+      maxTurnsPerRun: 16,
       maxImages: 4,
       maxMedia: 4,
       maxMediaBytes: 12_000_000,

@@ -522,6 +522,8 @@ export interface AppTool {
   description: string;
   parameters: JsonSchema;
   readOnly?: boolean;
+  /** Opt pure read-only tools into parallel batch execution; ignored unless `readOnly: true` (defaults to `'sequential'`). */
+  executionMode?: 'sequential' | 'parallel';
   /** Seldom-used tool loaded on demand via `find_tools` where supported (ADR-0023). */
   defer?: boolean;
   /** Detailed documentation returned by `find_tools`. */

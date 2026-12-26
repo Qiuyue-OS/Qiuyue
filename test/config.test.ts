@@ -68,6 +68,7 @@ test('config.example.json loads cleanly and validates unified apps, multi-instan
   assert.equal(residentDisplayName(example), 'Qiuyue');
   assert.equal(example.life.enabled, true);
   assert.equal(example.life.allowFiction, true);
+  assert.equal(example.limits.maxTurnsPerRun, 16);
   assert.equal(example.apps.discord_main, undefined);
   assert.equal(example.apps.telegram_main, undefined);
   assert.equal(example.apps.qq_main, undefined);
@@ -291,8 +292,14 @@ test('context budgets use tokens with validated reserves and bounded compaction 
     const defaults = load(base);
     assert.equal(defaults.limits.contextTokens, 262144);
     assert.equal(defaults.limits.outputReserveTokens, 32768);
+    assert.equal(defaults.limits.maxTurnsPerRun, 16);
     delete base.limits.outputReserveTokens;
+    delete base.limits.maxTurnsPerRun;
     assert.equal(load(base).limits.outputReserveTokens, 32768);
+    assert.equal(load(base).limits.maxTurnsPerRun, 16);
+    assert.equal(load({ ...base, limits: { ...base.limits, maxTurnsPerRun: null } }).limits.maxTurnsPerRun, null);
+    assert.equal(load({ ...base, limits: { ...base.limits, maxTurnsPerRun: 24 } }).limits.maxTurnsPerRun, 24);
+    assert.throws(() => load({ ...base, limits: { ...base.limits, maxTurnsPerRun: 0 } }), /maxTurnsPerRun/);
     assert.equal(defaults.compaction.keepRecentTokens, 12000);
     assert.equal(defaults.compaction.summaryMaxTokens, 2048);
     assert.throws(() => load({ ...base, limits: { ...base.limits, contextTokens: 5000 } }), /output reserve and safety margin/);

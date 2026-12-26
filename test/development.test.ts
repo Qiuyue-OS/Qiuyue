@@ -531,6 +531,52 @@ test('going back over old memories runs batch after batch until none are left, r
   } finally { await runtime.stop(); f.store.close(); }
 });
 
+test('recall batch ids reads multiple memories in one call with full provenance during revisit and conversation', async () => {
+  const f = fixture(); const runtime = new LifeRuntime(f.cfg, f.store, f.brain, f.reviewer);
+  const DAY = 86_400_000; const now = Date.now();
+  try {
+    const store = f.store; store.bindPlatformAccount('qq_main', { platform: 'qq', accountId: String(900) });
+    f.cfg.memory.reflectionEveryEvents = 10_000; f.cfg.memory.experienceChars = 30; f.cfg.memory.revisitBatch = 4; f.cfg.compaction.idleAfterMs = 0;
+    const e1 = say(store, 7, '上午练琴很顺利', { at: now - 4 * DAY });
+    const e2 = say(store, 8, '下午去公园散步了', { at: now - 3 * DAY });
+    store.acknowledge(store.claim(10)!.batchId);
+    const aged = (memory: { id: string }, days: number) => { store.db.prepare('UPDATE memories SET created_at=? WHERE id=?').run(now - days * DAY, memory.id); return memory; };
+    const first = aged(store.writeMemory({ kind: 'experience', title: 'Morning practice', content: '上午练琴很顺利，大家在群里加油打气还聊了很久，顺便约了周末一起去排练室合奏', importance: 5, sources: [e1.id] }, false), 4);
+    const second = aged(store.writeMemory({ kind: 'experience', title: 'Park walk', content: '下午去公园散步了，拍照留念并约了周末再去湖边喝咖啡聊最近的新歌', importance: 5, sources: [e2.id] }, false), 3);
+
+    // 1. Direct recall({ ids }) in conversation returns full provenance, deduplicates IDs, skips forgotten/missing IDs, and records sources & deliberate recalls.
+    f.brain.thought.lifeOnly = false;
+    const recallTool = f.tools.current().find(tool => tool.name === 'recall')!;
+    const raw = await recallTool.execute('batch-1', { ids: [first.id, 'm:missing', second.id, first.id] });
+    const parsed = JSON.parse((raw.content[0] as { text: string }).text) as Array<{ id: string; sources: string[]; content: string }>;
+    assert.deepEqual(parsed.map(m => m.id), [first.id, second.id]);
+    assert.deepEqual(parsed[0]!.sources, [e1.id]);
+    assert.deepEqual(parsed[1]!.sources, [e2.id]);
+    assert.ok(f.brain.thought.sources.has(first.id) && f.brain.thought.sources.has(second.id));
+    await assert.rejects(recallTool.execute('batch-missing', { ids: ['m:missing-1', 'm:missing-2'] }), /None of those memories exist/);
+
+    // 2. Revisit prompt guides batch recall via ids and lets the reviewer read both due memories in one call.
+    let prompt = '';
+    let batchResult = '';
+    f.reviewFaux.setResponses([
+      context => {
+        prompt = JSON.stringify(context.messages.at(-2) ?? '');
+        return answer(call('recall', { ids: [first.id, second.id] }));
+      },
+      context => {
+        batchResult = JSON.stringify(context.messages.at(-1) ?? '');
+        return answer('Both accurate as kept.');
+      },
+    ]);
+    runtime.start(); await runtime.idle();
+    assert.equal(f.reviewFaux.state.callCount, 2);
+    assert.match(prompt, /`recall` using `ids`/);
+    assert.ok(batchResult.includes(first.id) && batchResult.includes(second.id));
+    assert.ok(batchResult.includes(e1.id) && batchResult.includes(e2.id));
+    assert.deepEqual(store.logs(80).find(log => log.kind === 'revisit_finished')?.data, { memories: [first.id, second.id] });
+  } finally { await runtime.stop(); f.store.close(); }
+});
+
 test('review waits for a quiet moment and lists the chats it has not read', async () => {
   const f = fixture(); const runtime = new LifeRuntime(f.cfg, f.store, f.brain, f.reviewer);
   try {

@@ -146,19 +146,30 @@ test('an explicitly configured daily budget still stops dispatch before claiming
   } finally { await runtime.stop(); f.store.close(); }
 });
 
-test('unlimited turns continue beyond twelve model calls until the agent chooses to finish', async () => {
+test('default maxTurnsPerRun caps runaway thoughts at 16 while explicit null remains unlimited', async () => {
   const f = fixture();
   try {
-    assert.equal(f.cfg.limits.maxTurnsPerRun, null);
-    event(f.store, 'Continue an activity requiring multiple steps');
+    assert.equal(f.cfg.limits.maxTurnsPerRun, 16);
+    event(f.store, 'Runaway multi-step activity');
     f.faux.setResponses([
-      ...Array.from({ length: 14 }, (_, index) => answer(call('set_activity', { activity: `Completed step ${index + 1}` }))),
+      ...Array.from({ length: 18 }, (_, index) => answer(call('set_activity', { activity: `Capped step ${index + 1}` }))),
+      answer('Should not reach'),
+    ]);
+    await f.brain.run(f.store.claim(10)!);
+    assert.equal(f.faux.state.callCount, 16);
+    assert.equal(f.store.settings().activity, 'Capped step 16');
+    assert.equal(f.store.processedCount(), 1);
+
+    f.cfg.limits.maxTurnsPerRun = null;
+    event(f.store, 'Continue an unlimited activity requiring multiple steps');
+    f.faux.setResponses([
+      ...Array.from({ length: 17 }, (_, index) => answer(call('set_activity', { activity: `Unlimited step ${index + 1}` }))),
       answer('Activity completed'),
     ]);
     await f.brain.run(f.store.claim(10)!);
-    assert.equal(f.faux.state.callCount, 15);
-    assert.equal(f.store.settings().activity, 'Completed step 14');
-    assert.equal(f.store.processedCount(), 1);
+    assert.equal(f.faux.state.callCount, 34);
+    assert.equal(f.store.settings().activity, 'Unlimited step 17');
+    assert.equal(f.store.processedCount(), 2);
   } finally { f.store.close(); }
 });
 
@@ -1304,5 +1315,112 @@ test('restarting from a checkpoint poisoned with an unnamed tool call sanitizes 
     assert.ok(f.store.logs().some(log => log.kind === 'invalid_tool_calls_stripped' && (log.data as { phase?: string }).phase === 'restore'));
     const reloaded = f.store.loadContext(identity)!;
     assert.doesNotMatch(JSON.stringify(reloaded.messages), /call_poison_persisted|"name":""|"toolName":""/);
+  } finally { f.store.close(); }
+});
+
+test('selective parallel execution overlaps pure read-only batches while keeping write and mixed batches strictly sequential', async () => {
+  const { defineApp } = await import('../src/app-sdk.js');
+  const order: string[] = [];
+  let inFlight = 0;
+  let maxConcurrent = 0;
+  const gate1 = deferred();
+  const gate2 = deferred();
+  const mixedGate = deferred();
+
+  const probeApp = defineApp({
+    id: 'parallel-probe',
+    apiVersion: 3,
+    setup(ctx) {
+      ctx.tool({
+        name: 'probe_read',
+        description: 'Pure read-only parallel probe.',
+        parameters: { type: 'object', properties: { tag: { type: 'string' } }, required: ['tag'] },
+        readOnly: true,
+        executionMode: 'parallel',
+        async execute(args: { tag: string }) {
+          order.push(`start:${args.tag}`);
+          inFlight++;
+          maxConcurrent = Math.max(maxConcurrent, inFlight);
+          if (args.tag === 'p1') {
+            await gate1.promise;
+          } else if (args.tag === 'p2') {
+            gate1.resolve();
+            await gate2.promise;
+          } else if (args.tag === 'mixed-read') {
+            await mixedGate.promise;
+          }
+          inFlight--;
+          order.push(`end:${args.tag}`);
+          return { tag: args.tag };
+        },
+      });
+      // Non-readOnly tool attempting executionMode: 'parallel' MUST be forced sequential by AppHost.
+      ctx.tool({
+        name: 'probe_write',
+        description: 'Write probe that must remain sequential.',
+        parameters: { type: 'object', properties: { tag: { type: 'string' } }, required: ['tag'] },
+        readOnly: false,
+        executionMode: 'parallel',
+        async execute(args: { tag: string }) {
+          order.push(`start:${args.tag}`);
+          return { tag: args.tag };
+        },
+      });
+    },
+  });
+
+  const f = fixture(undefined, undefined, undefined, () => [probeApp]);
+  try {
+    const toolsByName = new Map(f.tools.current().map(tool => [tool.name, tool]));
+    assert.equal(toolsByName.get('recall')?.executionMode, 'parallel');
+    assert.equal(toolsByName.get('read_event')?.executionMode, 'parallel');
+    assert.equal(toolsByName.get('read_context')?.executionMode, 'parallel');
+    assert.equal(toolsByName.get('inspect_actions')?.executionMode, 'parallel');
+    assert.equal(toolsByName.get('probe_read')?.executionMode, 'parallel');
+    assert.equal(toolsByName.get('probe_write')?.executionMode, 'sequential');
+    assert.equal(toolsByName.get('remember')?.executionMode, 'sequential');
+    assert.equal(toolsByName.get('read_chat_record')?.executionMode, 'sequential');
+    assert.equal(toolsByName.get('qq_main__send_group_msg')?.executionMode, 'sequential');
+
+    // 1. Pure read-only batch runs in parallel (p2 starts before p1 completes, unlocking p1) and preserves call result order.
+    event(f.store, 'Check two sources in parallel');
+    const results: string[] = [];
+    f.faux.setResponses([
+      answer([
+        call('probe_read', { tag: 'p1' }, { id: 'call_p1' }),
+        call('probe_read', { tag: 'p2' }, { id: 'call_p2' }),
+      ]),
+      context => {
+        for (const msg of context.messages.slice(-2)) {
+          if (msg.role === 'toolResult') results.push(msg.toolCallId);
+        }
+        return answer('Read both');
+      },
+    ]);
+    gate2.resolve();
+    await f.brain.run(f.store.claim(10)!);
+    assert.equal(maxConcurrent, 2, 'pure read-only batch should overlap both calls concurrently');
+    assert.deepEqual(results, ['call_p1', 'call_p2']);
+
+    // 2. Mixed batch (parallel read + sequential write) runs strictly sequentially.
+    order.length = 0;
+    inFlight = 0;
+    maxConcurrent = 0;
+    event(f.store, 'Read then write');
+    f.faux.setResponses([
+      answer([
+        call('probe_read', { tag: 'mixed-read' }, { id: 'call_mr' }),
+        call('probe_write', { tag: 'mixed-write' }, { id: 'call_mw' }),
+      ]),
+      answer('Done'),
+    ]);
+    const mixedRun = f.brain.run(f.store.claim(10)!);
+    // Give the event loop a tick; mixed-write MUST NOT start while mixed-read is still awaiting mixedGate.
+    await new Promise(resolve => setTimeout(resolve, 25));
+    assert.deepEqual(order, ['start:mixed-read']);
+    mixedGate.resolve();
+    await mixedRun;
+    assert.deepEqual(order, ['start:mixed-read', 'end:mixed-read', 'start:mixed-write']);
+    assert.equal(maxConcurrent, 1);
   } finally { f.store.close(); }
 });

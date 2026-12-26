@@ -9,7 +9,8 @@ import { publicAddress, publicFetch } from '../../web.js';
 export const DEFAULT_WEB_READER_TIMEOUT_MS = 15_000;
 export const DEFAULT_WEB_READER_MAX_BYTES = 2_000_000;
 
-const CHUNK_CHARS = 20_000;
+export const DEFAULT_WEB_READER_CHUNK_CHARS = 12_000;
+const CHUNK_CHARS = DEFAULT_WEB_READER_CHUNK_CHARS;
 const MAX_IMAGES = 50;
 
 export const WEB_READER_MANIFEST: AppManifest = {
@@ -330,6 +331,7 @@ export function createWebReaderApp(deps?: WebReaderAppDeps): AppDefinition {
           },
         },
         readOnly: true,
+        executionMode: 'parallel',
         experienceKind: 'reading',
         execute: async (args: { url: string; offset?: number }, call) =>
           call.record('reading', await web.read(args.url, call.signal, args.offset ?? 0)),

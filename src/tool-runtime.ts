@@ -336,14 +336,31 @@ export class ToolRuntime {
     if (!definition) throw new Error(`Unknown native interface: ${name}`);
     return definition;
   }
-  tool(name: string, description: string, parameters: TSchema, execute: (args: any, signal?: AbortSignal) => Promise<ToolResult> | ToolResult): AgentTool {
-    return { name, label: name, description, parameters, executionMode: 'sequential', replay: 'never', execute: async (_callId, args, signal) => {
-      this.check(signal);
-      return await execute(args, signal) as AgentToolResult<any>;
-    } };
+  tool(
+    name: string,
+    description: string,
+    parameters: TSchema,
+    execute: (args: any, signal?: AbortSignal) => Promise<ToolResult> | ToolResult,
+    options?: { executionMode?: 'sequential' | 'parallel' },
+  ): AgentTool {
+    return {
+      name, label: name, description, parameters,
+      executionMode: options?.executionMode ?? 'sequential',
+      replay: 'never',
+      execute: async (_callId, args, signal) => {
+        this.check(signal);
+        return await execute(args, signal) as AgentToolResult<any>;
+      },
+    };
   }
-  jsonTool(name: string, description: string, parameters: TSchema, execute: (args: any, signal?: AbortSignal) => Promise<unknown> | unknown): AgentTool {
-    return this.tool(name, description, parameters, async (args, signal) => jsonResult(await execute(args, signal)));
+  jsonTool(
+    name: string,
+    description: string,
+    parameters: TSchema,
+    execute: (args: any, signal?: AbortSignal) => Promise<unknown> | unknown,
+    options?: { executionMode?: 'sequential' | 'parallel' },
+  ): AgentTool {
+    return this.tool(name, description, parameters, async (args, signal) => jsonResult(await execute(args, signal)), options);
   }
   record(kind: string, result: unknown, origin?: 'self' | 'external', messageRefs?: { conversation: string; messageId: string }[]) {
     this.check();

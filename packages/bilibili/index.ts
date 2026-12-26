@@ -450,6 +450,7 @@ export function setup(ctx: AppContext) {
   });
   ctx.tool({
     ...catalogOperation(catalog, 'following'),
+    executionMode: 'parallel',
     experienceKind: 'discovery',
     async execute({ offset }: { offset?: string }, call) {
       const result = await reader.following(offset, call.signal);

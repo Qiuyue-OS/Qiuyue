@@ -442,7 +442,7 @@ export function setup(ctx: AppContext) {
   ctx.history.subscribeForgotten?.(entries);
 
   ctx.tool({
-    ...operation('browse'), experienceKind: 'discovery',
+    ...operation('browse'), executionMode: 'parallel', experienceKind: 'discovery',
     async execute({ query }, call) {
       const result = await client.browse(query?.trim(), call.signal);
       call.signal.throwIfAborted();
@@ -461,7 +461,7 @@ export function setup(ctx: AppContext) {
   });
 
   ctx.tool({
-    ...operation('read'), experienceKind: 'read',
+    ...operation('read'), executionMode: 'parallel', experienceKind: 'read',
     async execute(args, call) {
       const id = videoId(args);
       const lookup = () => entries().find(item => item.id === id);
@@ -501,7 +501,7 @@ export function setup(ctx: AppContext) {
     const items = filtered.slice(offset, offset + Math.min(limit, 100)).map(({ previewSources, noteSourceIds, ...item }) => item);
     return { items, total: filtered.length, nextOffset: offset + items.length < filtered.length ? offset + items.length : null };
   }
-  ctx.tool({ ...operation('history'), execute: args => history(args) });
+  ctx.tool({ ...operation('history'), executionMode: 'parallel', execute: args => history(args) });
   ctx.manage?.('view', (args): AppDeclarativeViewData => {
     const { items, total } = history({ limit: 50, ...args });
     return { total, items: items.map(item => ({

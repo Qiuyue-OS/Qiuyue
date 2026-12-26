@@ -867,6 +867,7 @@ export function createWorkspaceApp(deps?: WorkspaceAppDeps): AppDefinition {
           },
         },
         readOnly: true,
+        executionMode: 'parallel',
         review: true,
         execute: (args: { prefix?: string; query?: string } = {}) => workspace.list(args),
       });
@@ -899,6 +900,7 @@ export function createWorkspaceApp(deps?: WorkspaceAppDeps): AppDefinition {
           },
         },
         readOnly: true,
+        executionMode: 'parallel',
         review: true,
         experienceKind: 'read',
         execute: (args: { path: string; offset?: number; limit?: number }, call) => {

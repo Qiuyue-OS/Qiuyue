@@ -608,6 +608,7 @@ export function registerOnlineReading(
       };
   ctx.tool({
     ...browseSpec,
+    executionMode: 'parallel',
     experienceKind: 'discovery',
     async execute({ query, page = 1 }, call) {
       const result = await reader.browse(query, page, call.signal); call.signal.throwIfAborted();
@@ -625,6 +626,7 @@ export function registerOnlineReading(
       };
   ctx.tool({
     ...readSpec,
+    executionMode: 'parallel',
     experienceKind: 'reading',
     async execute({ input, restart = false }, call) {
       const reading = await reader.read(input, history.get(input), restart, call.signal); call.signal.throwIfAborted();
@@ -646,6 +648,7 @@ export function registerOnlineReading(
       };
   ctx.tool({
     ...historySpec,
+    executionMode: 'parallel',
     execute: ({ savedOnly = false, offset = 0 }) => history.list(savedOnly, offset),
   });
   const likeSpec = descriptions.catalog

@@ -245,18 +245,25 @@ test('WebReader paginates long articles, handles JSON and plain text, preserves 
     assert.equal(first.result.siteName, 'Studio');
     assert.equal(first.result.offset, 0);
     assert.equal(first.result.truncated, true);
-    assert.equal(first.result.text.length, 20_000);
-    assert.equal(first.result.nextOffset, 20_000);
-    assert.ok(first.result.totalChars > 20_000);
+    assert.equal(first.result.text.length, 12_000);
+    assert.equal(first.result.nextOffset, 12_000);
+    assert.ok(first.result.totalChars > 24_000);
     assert.deepEqual(first.result.images, [`${base}/pic.jpg`]);
     assert.ok(f.brain.thought.sources.has(first.sourceId));
 
     const secondRaw = await readTool.execute('read-2', { url: `${base}/article`, offset: first.result.nextOffset });
     const second = JSON.parse((secondRaw.content[0] as { text: string }).text);
-    assert.equal(second.result.offset, 20_000);
-    assert.equal(second.result.truncated, false);
-    assert.equal(second.result.nextOffset, null);
-    assert.equal(second.result.text.length, first.result.totalChars - 20_000);
+    assert.equal(second.result.offset, 12_000);
+    assert.equal(second.result.truncated, true);
+    assert.equal(second.result.text.length, 12_000);
+    assert.equal(second.result.nextOffset, 24_000);
+
+    const thirdRaw = await readTool.execute('read-3', { url: `${base}/article`, offset: second.result.nextOffset });
+    const third = JSON.parse((thirdRaw.content[0] as { text: string }).text);
+    assert.equal(third.result.offset, 24_000);
+    assert.equal(third.result.truncated, false);
+    assert.equal(third.result.nextOffset, null);
+    assert.equal(third.result.text.length, first.result.totalChars - 24_000);
 
     // Article image URL recorded in the reading event works seamlessly with view_event_image.
     const viewImage = f.tools.current().find(tool => tool.name === 'view_event_image')!;

@@ -450,13 +450,14 @@ export function setup(ctx: AppContext) {
 
   ctx.tool({
     ...operation('feeds'),
+    executionMode: 'parallel',
     execute() {
       const status = statuses();
       return { feeds: settings.feeds.map(feed => ({ ...feed, ...status[feedKeys.get(feed.id)!] })) };
     },
   });
   ctx.tool({
-    ...operation('browse'), experienceKind: 'discovery',
+    ...operation('browse'), executionMode: 'parallel', experienceKind: 'discovery',
     async execute({ feed_id, tag, query }, call) {
       const selected = settings.feeds.filter(feed => (!feed_id || feed.id === feed_id) && (!tag || tag === feed.tag));
       if (!selected.length) throw new Error('No matching RSS feeds. Check feeds or configure settings.feeds.');
@@ -509,7 +510,7 @@ export function setup(ctx: AppContext) {
   });
 
   ctx.tool({
-    ...operation('read'), experienceKind: 'read',
+    ...operation('read'), executionMode: 'parallel', experienceKind: 'read',
     async execute(args, call) {
       const input = inputOf(args);
       const url = publicUrl(input);
@@ -596,7 +597,7 @@ export function setup(ctx: AppContext) {
       .map(({ article, body, pageSourceId, sliceSourceIds, readRevision, noteSourceIds, ...item }) => ({ ...article, ...item }));
     return { items, total: filtered.length, nextOffset: offset + items.length < filtered.length ? offset + items.length : null };
   }
-  ctx.tool({ ...operation('history'), execute: args => history(args) });
+  ctx.tool({ ...operation('history'), executionMode: 'parallel', execute: args => history(args) });
   ctx.manage?.('view', (args): AppDeclarativeViewData => {
     const { items, total } = history({ limit: 50, ...args });
     return { total, items: items.map(item => ({

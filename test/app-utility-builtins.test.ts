@@ -1198,14 +1198,15 @@ test('web-reader fetches and parses mock HTTP HTML/JSON/text pages via AppHost a
     assert.equal(first.result.title, 'Cloud Study');
     assert.equal(first.result.siteName, 'Atelier');
     assert.equal(first.result.truncated, true);
-    assert.equal(first.result.nextOffset, 20_000);
+    assert.equal(first.result.text.length, 12_000);
+    assert.equal(first.result.nextOffset, 12_000);
     assert.deepEqual(first.result.images, [`${base}/pic.jpg`]);
     assert.ok(!first.result.text.includes('window.bad'));
     assert.ok(!first.result.text.includes('127.0.0.1'));
 
     // Second page chunk with offset.
     const second = parseJsonResult(await readTool.execute('r2', { url: `${base}/article`, offset: first.result.nextOffset }));
-    assert.equal(second.result.offset, 20_000);
+    assert.equal(second.result.offset, 12_000);
     assert.equal(second.result.truncated, false);
     assert.equal(second.result.nextOffset, null);
 

@@ -375,7 +375,7 @@ export class PiBrain implements Brain {
         cacheRetention: options?.cacheRetention ?? use.thinking.cacheRetention ?? 'short',
         maxTokens: Math.min(modelUse(config, owner).limits.outputReserveTokens, target.maxTokens),
       }),
-      getApiKey: () => credential(use.thinking.apiKeyEnv), toolExecution: 'sequential', steeringMode: 'all',
+      getApiKey: () => credential(use.thinking.apiKeyEnv), toolExecution: 'parallel', steeringMode: 'all',
       convertToLlm: messages => toModelMessages(messages, { mergeUsers }),
       // What a thought has loaded is declared from its next turn on; Pi writes the change into the transcript.
       prepareNextTurnWithContext: ({ context }) => ({ context: { ...context, tools: this.declaredTools() } }),
