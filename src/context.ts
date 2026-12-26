@@ -54,7 +54,7 @@ export function mergeConsecutiveUserMessages(messages: Message[]): Message[] {
   return merged;
 }
 export function toModelMessages(messages: AgentMessage[], options?: { mergeUsers?: boolean }): Message[] {
-  const converted = messages.map(message => message.role === 'observation' ? { role: 'user', content: message.content, timestamp: message.timestamp } : message) as Message[];
+  const converted = messages.map(message => message.role === 'observation' || (message.role === 'user' && 'seedEventIds' in message) ? { role: 'user', content: message.content, timestamp: message.timestamp } : message) as Message[];
   return options?.mergeUsers ? mergeConsecutiveUserMessages(converted) : converted;
 }
 function contentTokens(content: unknown): number {
@@ -634,25 +634,43 @@ export function pruneSystemTools(
   return { system: { ...system, toolsAdded: nextTools }, unloaded };
 }
 
-export function compactionSplit(messages: AgentMessage[], recentTokens: number, inputBudget: number, summaryTokens: number, reviewing = false): { system: SystemMessage; pinned: AgentMessage[]; removed: AgentMessage[]; kept: AgentMessage[] } {
+export function compactionSplit(
+  messages: AgentMessage[], recentTokens: number, inputBudget: number, summaryTokens: number, reviewing = false,
+  replacement?: {
+    supersedes: (message: AgentMessage) => boolean;
+    snapshot: (tail: AgentMessage[], available: number) => AgentMessage;
+  },
+): { system: SystemMessage; pinned: AgentMessage[]; removed: AgentMessage[]; kept: AgentMessage[] } {
   const system = getCurrentSystemMessage(toModelMessages(messages))!;
-  // A review has one permanent prompt, rather than new observations that advance the protected tail.
-  // Keep that prompt verbatim while allowing its completed intermediate exchanges to be summarized.
+  // A review has one permanent prompt rather than new observations that advance the protected tail.
   const pinned = reviewing ? messages.filter(message => message.role === 'observation') : [];
   const blocks = exchangeBlocks(reviewing ? messages.filter(message => message.role !== 'observation') : messages);
   const latestObservation = blocks.findLastIndex(block => block[0]?.role === 'observation');
-  let start = blocks.length;
-  let tokens = 0;
-  // Always preserve the latest observation and its following exchanges, including the latest snapshot.
-  while (start > 0 && (tokens < recentTokens || start > latestObservation && latestObservation >= 0 || start > blocks.length - 2)) {
-    tokens += blocks[--start]!.reduce((sum, message) => sum + messageTokens(message), 0);
+  const room = inputBudget - estimatedContextTokens([system, ...pinned]) - summaryTokens;
+  // Keep the original prefix for archiving and summarization. Only charge the tail for what will survive.
+  const body = replacement ? blocks.map(block => replacement.supersedes(block[0]!) ? [] : block) : blocks;
+  const lastExchange = body.findLastIndex(block => block.length > 0);
+  const latestRequired = replacement ? lastExchange : blocks.length - 2;
+  const protectedStart = Math.max(0, latestObservation < 0 ? latestRequired : Math.min(latestObservation, latestRequired));
+  let start = protectedStart;
+  const cost = (block: AgentMessage[]) => block.reduce((sum, message) => sum + messageTokens(message), 0);
+  let tokens = body.slice(start).reduce((sum, block) => sum + cost(block), 0);
+  const rebuild = () => {
+    const kept = body.slice(start).flat();
+    const snapshot = replacement?.snapshot([...pinned, ...kept], room - tokens);
+    if (snapshot) kept.push(snapshot);
+    return { kept, total: tokens + (snapshot ? messageTokens(snapshot) : 0) };
+  };
+  let tail = rebuild();
+  const target = Math.min(room, recentTokens) - (tail.total - tokens);
+  while (start > 0 && tokens < target) tokens += cost(body[--start]!);
+  if (start < protectedStart) tail = rebuild();
+  while (start < protectedStart && tail.total > room) {
+    tokens -= cost(body[start++]!);
+    tail = rebuild();
   }
-  const fixed = estimatedContextTokens([system, ...pinned]) + summaryTokens;
-  while (start < blocks.length - 2 && fixed + tokens > inputBudget && (reviewing || start < latestObservation)) {
-    tokens -= blocks[start++]!.reduce((sum, message) => sum + messageTokens(message), 0);
-  }
-  if (fixed + tokens > inputBudget) throw new Error('Required state, the latest observation, or complete tool exchanges exceed the context budget; reduce the batch size or organize pending items.');
-  return { system, pinned, removed: blocks.slice(0, start).flat(), kept: blocks.slice(start).flat() };
+  if (tail.total > room) throw new Error('Required state, the latest observation, or complete tool exchanges exceed the context budget; reduce the batch size or organize pending items.');
+  return { system, pinned, removed: blocks.slice(0, start).flat(), kept: tail.kept };
 }
 
 /** Prune only old, large results when called under pressure; retain IDs, outcome metadata and paired calls. */

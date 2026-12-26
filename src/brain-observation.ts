@@ -12,7 +12,7 @@ import type { Store } from './store.js';
 import { prepareModelImage } from './image.js';
 import type { ThoughtContext, ToolSet } from './tools.js';
 import { estimateTokens, IMAGE_TOKENS, OBSERVATION_PREFIX } from './context.js';
-import { actionSummary, runtimeActions, serializedRuntimeTokens, type RuntimeSnapshot } from './runtime-context.js';
+import { actionSummary, runtimeActions, rankRuntimeImpressions, trimRuntime, serializedRuntimeTokens, type RuntimeSnapshot } from './runtime-context.js';
 import { ChatRecord, DEFAULT_TIME_ZONE, observationText, recordOffset, recordTime } from './record.js';
 import { memoriesInView, type Recollection, type SemanticRecall } from './recall.js';
 import type { OnlineActivity } from './app-host.js';
@@ -199,26 +199,6 @@ function compactRecalledMemory(item: Recollection, clean: (text: string) => stri
   };
 }
 
-const runtimePrimaryImpressions = new WeakMap<RuntimeSnapshot, ReadonlySet<string>>();
-
-/** Primary (highest-importance) impression IDs tracked for a runtime snapshot without adding JSON wire fields. */
-export function snapshotPrimaryImpressions(snapshot: RuntimeSnapshot): ReadonlySet<string> | undefined {
-  return runtimePrimaryImpressions.get(snapshot);
-}
-
-/** Highest-importance (newest on tie) impression ID per person scope, matching developmentInView selection order (ADR-0026). */
-export function primaryImpressionIds(development: readonly Memory[]): Set<string> {
-  const best = new Map<string, Memory>();
-  for (const memory of development) {
-    if (memory.kind !== 'impression' || !memory.scope) continue;
-    const prev = best.get(memory.scope);
-    if (!prev || memory.importance > prev.importance || (memory.importance === prev.importance && memory.createdAt > prev.createdAt)) {
-      best.set(memory.scope, memory);
-    }
-  }
-  return new Set([...best.values()].map(memory => memory.id));
-}
-
 /** Compact recent event summary for snapshot runtime_data: drops bulky canonical source wrappers while preserving distinguishing event identity, chat, speaker, time, and text. */
 function compactRecentEvent(event: EnvironmentEvent, clean: (text: string) => string, timeZone?: string) {
   const raw = clean(event.text);
@@ -246,8 +226,11 @@ function compactRecentEvent(event: EnvironmentEvent, clean: (text: string) => st
 export function observedEventIds(messages: readonly AgentMessage[]): Set<string> {
   const ids = new Set<string>();
   for (const message of messages) {
-    if (message.role !== 'observation') continue;
-    for (const id of message.eventIds) ids.add(id);
+    if (message.role === 'observation') {
+      for (const id of message.eventIds) ids.add(id);
+    } else if (message.role === 'user' && 'seedEventIds' in message && Array.isArray(message.seedEventIds)) {
+      for (const id of message.seedEventIds) ids.add(id);
+    }
   }
   return ids;
 }
@@ -256,42 +239,18 @@ export function observedEventIds(messages: readonly AgentMessage[]): Set<string>
  * Prepare a complete post-compaction snapshot for a retained tail:
  * deduplicates recentEvents against observations already in `tail`, then enforces the snapshot serialized token budget.
  */
-export function snapshotForTail(runtime: RuntimeSnapshot, tail: readonly AgentMessage[], budget: number): RuntimeSnapshot {
+export function snapshotForTail(runtime: RuntimeSnapshot, tail: readonly AgentMessage[], budget: number, available = budget): RuntimeSnapshot {
   const seen = observedEventIds(tail);
-  const snapshotBudget = Math.floor(budget * 0.2);
-  const next: RuntimeSnapshot = {
-    ...runtime,
-    recentEvents: ((runtime.recentEvents ?? []) as { id: string }[]).filter(entry => !seen.has(entry.id)),
-    recalled: [...((runtime.recalled ?? []) as { id: string }[])],
-    impressionIndex: [...((runtime.impressionIndex ?? []) as { id: string }[])],
-    impressions: [...((runtime.impressions ?? []) as { id: string; scope?: string }[])],
-  };
-  const primary = snapshotPrimaryImpressions(runtime);
-  const cost = () => serializedRuntimeTokens({ format: 'snapshot', ...next });
-  const recentEvents = next.recentEvents as { id: string }[];
-  while (cost() > snapshotBudget && recentEvents.length) recentEvents.shift();
-  const recalled = next.recalled as { id: string }[];
-  while (cost() > snapshotBudget && recalled.length) recalled.pop();
-  const impressionIndex = next.impressionIndex as { id: string }[];
-  while (cost() > snapshotBudget && impressionIndex.length) impressionIndex.pop();
-  const impressions = next.impressions as { id: string; scope?: string }[];
-  const protectedIds = new Set<string>(primary ?? []);
-  if (!protectedIds.size) {
-    const scopes = new Set<string>();
-    for (const item of impressions) {
-      if (item.scope && !scopes.has(item.scope)) {
-        scopes.add(item.scope);
-        protectedIds.add(item.id);
-      }
-    }
-  }
-  while (cost() > snapshotBudget) {
-    const dropIndex = impressions.findLastIndex(item => !protectedIds.has(item.id));
-    if (dropIndex < 0) break;
-    impressions.splice(dropIndex, 1);
-  }
-  if (primary) runtimePrimaryImpressions.set(next, primary);
-  return next;
+  const snapshotBudget = Math.min(available, Math.floor(budget * 0.2));
+  const recentEvents = ((runtime.recentEvents ?? []) as { id: string }[]).filter(event => {
+    if (seen.has(event.id)) return false;
+    seen.add(event.id);
+    return true;
+  });
+  const fits = (candidate: RuntimeSnapshot) => serializedRuntimeTokens({ format: 'snapshot', ...candidate, recentEvents }) <= snapshotBudget;
+  while (recentEvents.length && !fits(runtime)) recentEvents.shift();
+  const { visible } = trimRuntime(runtime, fits);
+  return { ...visible, recentEvents };
 }
 
 /** Build candidates without changing the evidence of the thought. Only the final request establishes what was shown. */
@@ -300,36 +259,23 @@ export function buildRuntimeSnapshot(params: {
   store: Store;
   secrets?: readonly string[];
   shown?: RuntimeSnapshot;
-  shownEventIds?: ReadonlySet<string>;
   recall?: SemanticRecall;
   observations: EnvironmentEvent[];
-  contextTokens: number;
-  inputBudget?: number;
   memoryView?: { recalled: Recollection[]; development: Memory[]; listed: Memory[] };
   actionPerKindCap?: (kind: string) => number | undefined;
 }): RuntimeSnapshot {
-  const { config, store, recall, observations, contextTokens, memoryView, actionPerKindCap } = params;
+  const { config, store, recall, observations, memoryView, actionPerKindCap } = params;
   const { secrets = [] } = params;
-  const budget = params.inputBudget ?? contextTokens;
   // Filter free text before clipping it, without changing IDs used for recall and forgetting.
   const clean = (text: string) => redactKnownValues(redactHeaderFragments(text), secrets);
   const settings = store.settings();
-  const excludedEvents = new Set<string>(params.shownEventIds ?? []);
-  for (const obs of observations) excludedEvents.add(obs.id);
-  const recent: EnvironmentEvent[] = [];
-  const seenRecent = new Set<string>();
-  for (const event of store.recent(config.memory.recentEvents)) {
-    if (excludedEvents.has(event.id) || seenRecent.has(event.id)) continue;
-    seenRecent.add(event.id);
-    recent.push(event);
-  }
+  // The final cut determines which events still have an observation in view.
+  const recent = store.recent(config.memory.recentEvents);
   const { recalled, development, listed } = memoryView ?? memoriesInView(config, store, recall, observations);
   // When each was formed, so a judgment from last night's review reads as that rather than as settled.
   const entries = (kind: MemoryKind) => development
     .filter(memory => memory.kind === kind)
     .map(memory => compactDevelopmentEntry(memory, clean));
-  const primaryImpressions = primaryImpressionIds(development);
-  const impressionRank = new Map(development.filter(m => m.kind === 'impression').map(m => [m.id, { importance: m.importance, createdAt: m.createdAt }]));
   const runtime = {
     platformAccounts: store.setting('platformAccounts', {}),
     now: new Date().toISOString(),
@@ -354,40 +300,7 @@ export function buildRuntimeSnapshot(params: {
     impressions: entries('impression'),
     impressionIndex: listed.map(memory => ({ id: memory.id, scope: memory.scope, title: clean(memory.title) })),
   };
-  // Enforce a serialized-cost budget on what will actually be emitted (snapshot includes recentEvents; deltas omit them).
-  const isDelta = params.shown !== undefined;
-  const runtimeBudget = Math.floor(budget * 0.2);
-  const emittedTokens = () => {
-    if (!isDelta) return serializedRuntimeTokens({ format: 'snapshot', ...runtime });
-    const { recentEvents: _ignored, ...withoutRecent } = runtime;
-    return serializedRuntimeTokens(withoutRecent);
-  };
-  if (!isDelta) {
-    while (emittedTokens() > runtimeBudget && runtime.recentEvents.length) runtime.recentEvents.shift();
-  }
-  while (emittedTokens() > runtimeBudget && runtime.recalled.length) runtime.recalled.pop();
-  while (emittedTokens() > runtimeBudget && runtime.impressionIndex.length) runtime.impressionIndex.pop();
-  // Trim secondary impressions (lowest importance first) while preserving every present person's primary entry (ADR-0026).
-  while (emittedTokens() > runtimeBudget) {
-    let dropIndex = -1;
-    let lowestImp = Infinity;
-    let oldestAt = Infinity;
-    for (let i = 0; i < runtime.impressions.length; i++) {
-      const entry = runtime.impressions[i]!;
-      if (primaryImpressions.has(entry.id)) continue;
-      const rank = impressionRank.get(entry.id);
-      const imp = rank?.importance ?? 0;
-      const at = rank?.createdAt ?? 0;
-      if (imp < lowestImp || (imp === lowestImp && at < oldestAt)) {
-        lowestImp = imp;
-        oldestAt = at;
-        dropIndex = i;
-      }
-    }
-    if (dropIndex < 0) break;
-    runtime.impressions.splice(dropIndex, 1);
-  }
-  runtimePrimaryImpressions.set(runtime, primaryImpressions);
+  rankRuntimeImpressions(runtime, development, listed);
   return runtime;
 }
 
@@ -657,7 +570,8 @@ export function buildSeedTurns(params: { config: Config; store: Store; tools: To
     }
     if (!freshEvents.length) continue;
     const seedOffset = recordOffset(freshEvents.at(-1)!.at, config.timeZone);
-    const userMsg: Message = {
+    const userMsg: Message & { seedEventIds: string[] } = {
+      seedEventIds: freshEvents.map(event => event.id),
       role: 'user',
       content: [{ type: 'text', text: `${RUNTIME_FRAMES.seedConversationHeader(seedOffset)}\n${observationText(store, freshEvents, {}, 500, tools.plugins.recordFormatters(), config.timeZone)}` }],
       timestamp: freshEvents.at(-1)!.at,

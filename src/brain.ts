@@ -20,10 +20,9 @@ import {
   buildObservationMessage,
   buildRuntimeSnapshot,
   buildSeedTurns,
-  observedEventIds,
+  snapshotForTail,
   runtimeMessage,
   shownRuntimeSnapshot,
-  snapshotPrimaryImpressions,
   stableJson,
 } from './brain-observation.js';
 import { ContextCompactor, foldThoughtMessages, type ModelRequest } from './brain-compaction.js';
@@ -422,7 +421,7 @@ export class PiBrain implements Brain {
         const route = modelRoute(currentModel);
         this.refreshContextSecrets(context.messages, route, secrets);
         const { budget } = this.budget(currentModel);
-        const runtime = this.runtimeContext(true, memoryView, secrets, budget, observedEventIds(context.messages));
+        const runtime = this.runtimeContext(true, memoryView, secrets);
         let messages = [...context.messages];
         const sanitized = stripInvalidToolCalls(messages);
         if (sanitized.changed) {
@@ -461,30 +460,18 @@ export class PiBrain implements Brain {
         let visible = runtime;
         if (shown) {
           const cycleRuntimeBudget = Math.floor(budget * 0.25);
-          const remainingBudget = Math.max(0, cycleRuntimeBudget - runtimeContextTokens(messages));
-          const primaryIds = snapshotPrimaryImpressions(runtime);
+          const remainingBudget = Math.max(0, Math.min(Math.floor(budget * 0.2), cycleRuntimeBudget - runtimeContextTokens(messages)));
           const bounded = boundRuntimeDelta({
             current: runtime,
             shown,
             holding: ids => store.activeMemories(ids),
             remainingBudget,
-            ...(primaryIds ? { primaryImpressionIds: primaryIds } : {}),
           });
           view = bounded.view;
           update = bounded.update;
-          if (bounded.droppedRecalledIds.length || bounded.droppedIndexIds.length || bounded.droppedImpressionIds.length) {
-            const droppedRecalled = new Set(bounded.droppedRecalledIds);
-            const droppedIndex = new Set(bounded.droppedIndexIds);
-            const droppedImpressions = new Set(bounded.droppedImpressionIds);
-            visible = {
-              ...runtime,
-              recalled: (runtime.recalled as { id: string }[]).filter(item => !droppedRecalled.has(item.id)),
-              impressionIndex: (runtime.impressionIndex as { id: string }[]).filter(item => !droppedIndex.has(item.id)),
-              impressions: (runtime.impressions as { id: string }[]).filter(item => !droppedImpressions.has(item.id)),
-            };
-          }
+          visible = bounded.visible;
         } else {
-          view = runtime;
+          view = snapshotForTail(runtime, messages, budget);
           update = runtimeUpdate(view);
         }
         if (update) messages.push(runtimeMessage(update));
@@ -741,12 +728,10 @@ export class PiBrain implements Brain {
     }
     flush();
   }
-  private runtimeContext(thinking = false, memoryView?: { recalled: Recollection[]; development: Memory[]; listed: Memory[] }, secrets = readRedactionSecrets(this.secrets), inputBudget?: number, shownEventIds?: ReadonlySet<string>): RuntimeSnapshot {
+  private runtimeContext(thinking = false, memoryView?: { recalled: Recollection[]; development: Memory[]; listed: Memory[] }, secrets = readRedactionSecrets(this.secrets)): RuntimeSnapshot {
     return buildRuntimeSnapshot({
       config: this.config, store: this.store, recall: this.recall, observations: this.observations, secrets,
-      contextTokens: this.contextTokens, inputBudget: inputBudget ?? this.budget(this.agent.state.model).budget,
       actionPerKindCap: kind => this.isPrimaryChatAction(kind) ? undefined : 2,
-      ...(shownEventIds ? { shownEventIds } : {}),
       ...(thinking ? { shown: this.runtimeSnapshot } : {}),
       ...(memoryView ? { memoryView } : {}),
     });

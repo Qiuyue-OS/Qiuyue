@@ -1,6 +1,6 @@
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import { textTokens } from './context.js';
-import type { Action } from './domain.js';
+import type { Action, Memory } from './domain.js';
 import type { Store } from './store.js';
 import { redactActionPayload } from './store/conversations.js';
 
@@ -97,7 +97,7 @@ export function runtimeUpdate(current: RuntimeSnapshot, previous?: RuntimeSnapsh
  * even when what is said no longer calls it to mind, since its earlier upsert is still in the context; an action keeps its latest outcome.
  */
 export function carry(current: RuntimeSnapshot, shown: RuntimeSnapshot, holding: (memoryIds: string[]) => Set<string>): RuntimeSnapshot {
-  const view: RuntimeSnapshot = { ...current };
+  const view: RuntimeSnapshot = { ...current, recentEvents: shown.recentEvents };
   const held = holding(lasting.flatMap(key => ((shown[key] ?? []) as Entry[]).map(item => item.id)));
   for (const key of lasting) {
     const before = (shown[key] ?? []) as Entry[];
@@ -169,19 +169,81 @@ export function runtimeContextTokens(messages: readonly AgentMessage[]): number 
   return total;
 }
 
-export interface BoundedDeltaResult {
-  view: RuntimeSnapshot;
-  update: RuntimeSnapshot | undefined;
+// Keep ranking metadata off the wire. Ranking determines what leaves, never the order of the surviving entries.
+const impressionOrder = new WeakMap<RuntimeSnapshot, { primary: Set<string>; rank: Map<string, number> }>();
+export function rankRuntimeImpressions(runtime: RuntimeSnapshot, development: Memory[], listed: Memory[]) {
+  const ranked = (entries: Memory[]) => entries.filter(entry => entry.kind === 'impression')
+    .sort((a, b) => b.importance - a.importance || b.createdAt - a.createdAt);
+  const whole = ranked(development);
+  const scopes = new Set<string>();
+  const primary = new Set<string>();
+  for (const item of whole) {
+    if (item.scope && !scopes.has(item.scope)) {
+      scopes.add(item.scope);
+      primary.add(item.id);
+    }
+  }
+  const rank = new Map([...whole, ...ranked(listed)].map((item, index) => [item.id, index]));
+  impressionOrder.set(runtime, { primary, rank });
+}
+
+interface TrimmedRuntime {
+  visible: RuntimeSnapshot;
   droppedRecalledIds: string[];
   droppedIndexIds: string[];
   droppedImpressionIds: string[];
 }
 
-/**
- * Carry runtime state forward while bounding newly appended delta tokens against the remaining cycle budget.
- * Never alters previously published messages or drops removals, settings, actions, commitments, pursuits, habits,
- * practices, or a present person's primary impression entry (ADR-0017, ADR-0025, ADR-0026).
- */
+/** Both full snapshots and incremental requests shed the same optional entries in the same order.
+ * A delta cannot evict an entry already shown, nor may either path discard someone's primary impression. */
+export function trimRuntime(
+  current: RuntimeSnapshot,
+  fits: (candidate: RuntimeSnapshot) => boolean,
+  shown?: RuntimeSnapshot,
+  primaryImpressionIds?: ReadonlySet<string>,
+): TrimmedRuntime {
+  const result: TrimmedRuntime = { visible: current, droppedRecalledIds: [], droppedIndexIds: [], droppedImpressionIds: [] };
+  if (fits(current)) return result;
+  const order = impressionOrder.get(current);
+  const primary = new Set(primaryImpressionIds ?? order?.primary);
+  if (!primary.size) {
+    // Unranked historical inputs keep the first full entry in each scope.
+    const scopes = new Set<string>();
+    for (const item of (current.impressions ?? []) as (Entry & { scope?: string })[]) {
+      if (item.scope && !scopes.has(item.scope)) {
+        scopes.add(item.scope);
+        primary.add(item.id);
+      }
+    }
+  }
+  const visible: RuntimeSnapshot = { ...current };
+  result.visible = visible;
+  const groups = [
+    ['recalled', result.droppedRecalledIds],
+    ['impressionIndex', result.droppedIndexIds],
+    ['impressions', result.droppedImpressionIds],
+  ] as const;
+  for (const [key, dropped] of groups) {
+    const entries = [...((current[key] ?? []) as Entry[])];
+    const existing = new Set(((shown?.[key] ?? []) as Entry[]).map(item => item.id));
+    const optional = entries.filter(item => !existing.has(item.id) && !(key === 'impressions' && primary.has(item.id)));
+    if (order && key !== 'recalled') optional.sort((a, b) => (order.rank.get(a.id) ?? Infinity) - (order.rank.get(b.id) ?? Infinity));
+    visible[key] = entries;
+    for (const item of optional.reverse()) {
+      entries.splice(entries.indexOf(item), 1);
+      dropped.push(item.id);
+      if (fits(visible)) return result;
+    }
+  }
+  return result;
+}
+
+export interface BoundedDeltaResult extends TrimmedRuntime {
+  view: RuntimeSnapshot;
+  update: RuntimeSnapshot | undefined;
+}
+
+/** Charge only the serialized delta, never the accumulated baseline or snapshot-only recent events. */
 export function boundRuntimeDelta(params: {
   current: RuntimeSnapshot;
   shown: RuntimeSnapshot;
@@ -190,75 +252,13 @@ export function boundRuntimeDelta(params: {
   primaryImpressionIds?: ReadonlySet<string>;
 }): BoundedDeltaResult {
   const { current, shown, holding, remainingBudget, primaryImpressionIds } = params;
-  const fullView = carry(current, shown, holding);
-  const fullUpdate = runtimeUpdate(fullView, shown);
-  if (!fullUpdate || serializedRuntimeTokens(fullUpdate) <= remainingBudget) {
-    return { view: fullView, update: fullUpdate, droppedRecalledIds: [], droppedIndexIds: [], droppedImpressionIds: [] };
-  }
-
-  const shownIds = (key: string) => new Set(((shown[key] ?? []) as Entry[]).map(item => item.id));
-  const shownRecalled = shownIds('recalled');
-  const shownIndex = shownIds('impressionIndex');
-  const shownImpressions = shownIds('impressions');
-
-  const trimmedCurrent: RuntimeSnapshot = {
-    ...current,
-    recalled: [...((current.recalled ?? []) as Entry[])],
-    impressionIndex: [...((current.impressionIndex ?? []) as Entry[])],
-    impressions: [...((current.impressions ?? []) as Entry[])],
-  };
-
-  const droppedRecalledIds: string[] = [];
-  const droppedIndexIds: string[] = [];
-  const droppedImpressionIds: string[] = [];
-
-  const recompute = () => {
-    const view = carry(trimmedCurrent, shown, holding);
-    const update = runtimeUpdate(view, shown);
-    return { view, update, tokens: update ? serializedRuntimeTokens(update) : 0 };
-  };
-
-  let state = recompute();
-
-  // 1. Shed lowest-ranked newly recalled entries first.
-  const recalled = trimmedCurrent.recalled as Entry[];
-  while (state.update && state.tokens > remainingBudget) {
-    const idx = recalled.findLastIndex(item => !shownRecalled.has(item.id));
-    if (idx < 0) break;
-    const [removed] = recalled.splice(idx, 1);
-    droppedRecalledIds.push(removed!.id);
-    state = recompute();
-  }
-
-  // 2. Shed trailing newly added impressionIndex entries (still reachable via recall({ scope })).
-  const impressionIndex = trimmedCurrent.impressionIndex as Entry[];
-  while (state.update && state.tokens > remainingBudget) {
-    const idx = impressionIndex.findLastIndex(item => !shownIndex.has(item.id));
-    if (idx < 0) break;
-    const [removed] = impressionIndex.splice(idx, 1);
-    droppedIndexIds.push(removed!.id);
-    state = recompute();
-  }
-
-  // 3. Shed newly added secondary impressions while keeping each person's primary entry (ADR-0026).
-  const impressions = trimmedCurrent.impressions as (Entry & { scope?: string })[];
-  const protectedIds = new Set<string>(primaryImpressionIds ?? []);
-  if (!protectedIds.size) {
-    const seenScopes = new Set<string>();
-    for (const item of impressions) {
-      if (item.scope && !seenScopes.has(item.scope)) {
-        seenScopes.add(item.scope);
-        protectedIds.add(item.id);
-      }
-    }
-  }
-  while (state.update && state.tokens > remainingBudget) {
-    const idx = impressions.findLastIndex(item => !shownImpressions.has(item.id) && !protectedIds.has(item.id));
-    if (idx < 0) break;
-    const [removed] = impressions.splice(idx, 1);
-    droppedImpressionIds.push(removed!.id);
-    state = recompute();
-  }
-
-  return { view: state.view, update: state.update, droppedRecalledIds, droppedIndexIds, droppedImpressionIds };
+  let held: Set<string> | undefined;
+  let view = current;
+  let update: RuntimeSnapshot | undefined;
+  const trimmed = trimRuntime(current, candidate => {
+    view = carry(candidate, shown, ids => held ??= holding(ids));
+    update = runtimeUpdate(view, shown);
+    return !update || serializedRuntimeTokens(update) <= remainingBudget;
+  }, shown, primaryImpressionIds);
+  return { ...trimmed, view, update };
 }

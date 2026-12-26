@@ -1034,6 +1034,9 @@ test('a fresh main working context seeds recent successful chat actions as alter
       const seededAssistant = context.messages[2]!;
       const seededResult = context.messages[3]!;
       assert.match(seededUser, /Remember to study for math/);
+      assert.doesNotMatch(seededUser, /seedEventIds/);
+      assert.equal(JSON.stringify(context.messages).split('Remember to study for math').length - 1, 1);
+      assert.ok(!JSON.stringify(snapshots(context.messages)).includes('Remember to study for math'));
       assert.equal(seededAssistant.role, 'assistant');
       assert.ok(seededAssistant.content.some(block => block.type === 'toolCall' && block.name === 'qq_main__send_group_msg' && JSON.stringify((block.arguments as any).message) === JSON.stringify(textMsg('Go cram now'))));
       assert.equal(seededResult.role, 'toolResult');

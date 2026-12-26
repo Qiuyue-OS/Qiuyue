@@ -8,7 +8,9 @@ import {
   parseRuntimeMessage,
   runtimeContextTokens,
   serializedRuntimeTokens,
+  runtimeUpdate,
 } from '../src/runtime-context.js';
+import { buildRuntimeSnapshot, snapshotForTail, runtimeMessage } from '../src/brain-observation.js';
 import { SemanticRecall } from '../src/recall.js';
 import type { Embedder } from '../src/embedding.js';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -16,6 +18,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   contextRecordId,
+  compactionSplit,
   estimatedContextTokens,
   extractPendingImages,
   foldEarlierImages,
@@ -288,6 +291,10 @@ test('P0: background and foreground compaction strip pre-snapshot deltas and pre
     assert.match(JSON.stringify(afterBg), /Concurrent message from User 7/);
     assert.match(JSON.stringify(afterBg), /Concurrent reply to User 7/);
     const snapAfterBg = parseRuntimeMessage(bgRuntimeMsgs[0]!)!;
+    const keptIds = new Set(f.brain.agent.state.messages.flatMap(m => m.role === 'observation' ? m.eventIds : []));
+    const moved = f.store.recent(30).filter(e => !keptIds.has(e.id)).map(e => e.id);
+    assert.ok(moved.length && keptIds.size);
+    assert.deepEqual((snapAfterBg.recentEvents as { id: string }[]).map(e => e.id), moved);
     assert.ok((snapAfterBg.impressions as { id: string }[]).some(item => item.id === imp7.id));
 
     // Next turn with User 7 speaking again (even after restart!) must NOT re-upsert imp7.
@@ -376,8 +383,9 @@ test('P1: recentEvents compacts source metadata, preserves distinguishable speak
     // Also verify post-compaction snapshot deduplicates recentEvents against retained observations in the tail.
     f.cfg.compaction.summaryMaxTokens = 300;
     f.cfg.compaction.keepRecentTokens = 200;
+    const displaced = [e1.id, e2.id, e3.id];
     for (let i = 0; i < 3; i++) {
-      fromPerson(f.store, 7, `Fill history turn ${i} `.repeat(260));
+      displaced.push(fromPerson(f.store, 7, `Fill history turn ${i} `.repeat(260)).id);
       f.faux.setResponses([answer(`Reply ${i} `.repeat(30))]);
       await f.brain.run(f.store.claim(10)!);
     }
@@ -395,6 +403,7 @@ test('P1: recentEvents compacts source metadata, preserves distinguishable speak
     assert.equal(f.store.logs(50).filter(log => log.kind === 'context_compacted').length, 1, 'foreground compaction must commit');
     const postRecent = (postCompactSnap?.recentEvents ?? []) as any[];
     assert.ok(!postRecent.some(item => item.id === e4.id), 'post-compaction snapshot must not duplicate latest kept observation event in recentEvents');
+    assert.deepEqual(postRecent.map(item => item.id), displaced);
     assert.ok(postRecent.every(item => item.source === undefined), 'post-compaction recentEvents must stay compact');
   } finally {
     f.store.close();
@@ -824,4 +833,83 @@ for (const pressure of [false, true]) test(`deliberate recall remains evidence f
     await recall.stop();
     store.close();
   }
+});
+
+test('overflow recovery restores displaced events in order and keeps the latest observation once after restart', async () => {
+  const f = fixture();
+  try {
+    const older: string[] = [];
+    for (let i = 0; i < 3; i++) {
+      older.push(fromPerson(f.store, 7, ('History ' + i + ' ').repeat(240)).id);
+      f.faux.setResponses([answer('Earlier ' + i)]);
+      await f.brain.run(f.store.claim(10)!);
+    }
+    const latest = fromPerson(f.store, 8, 'Latest at overflow');
+    f.faux.setResponses([
+      { ...answer(''), stopReason: 'error', errorMessage: 'prompt is too long: 213462 tokens > 200000 maximum' },
+      answer('Short summary'),
+      answer('Recovered'),
+    ]);
+    await f.brain.run(f.store.claim(10)!);
+    assert.ok(f.store.logs(50).some(l => l.kind === 'context_overflow_recovered'));
+    f.restart();
+    fromPerson(f.store, 8, 'Restart check');
+    f.faux.setResponses([context => {
+      const data = updates(context.messages);
+      assert.equal(data.length, 1);
+      assert.deepEqual((data[0]!.recentEvents as { id: string }[]).map(e => e.id), older);
+      assert.equal(JSON.stringify(context.messages).split(latest.text).length - 1, 1);
+      return answer('Done');
+    }]);
+    await f.brain.run(f.store.claim(10)!);
+  } finally { f.store.close(); }
+});
+
+test('rebuilding a snapshot charges the retained exchanges once, without superseded runtime deltas', () => {
+  const system: AgentMessage = { role: 'system', content: 'Fixed', timestamp: 1 };
+  const old: AgentMessage = { role: 'user', content: 'older'.repeat(800), timestamp: 2 };
+  const latest: AgentMessage = { role: 'observation', batchId: 'b', eventIds: ['e:latest'], lifeOnly: false, timestamp: 3, content: [{ type: 'text', text: 'Current' }] };
+  const obsolete = runtimeMessage({ format: 'delta', settings: { activity: 'prior'.repeat(3000) } });
+  const action = answer(call('set_activity', { activity: 'reading' }, { id: 'a' }));
+  const receipt: AgentMessage = { role: 'toolResult', toolCallId: 'a', toolName: 'set_activity', content: [{ type: 'text', text: 'ok' }], isError: false, timestamp: 4 };
+  const state = { settings: { activity: 'reading' }, recentEvents: [{ id: 'e:old' }, { id: 'e:latest' }] };
+  const input = [system, old, latest, obsolete, action, receipt];
+  const split = (budget: number) => compactionSplit(input, 0, budget, 100, false, {
+    supersedes: isRuntimeMessage,
+    snapshot: (tail, available) => runtimeMessage(runtimeUpdate(snapshotForTail(state, tail, budget, available))!),
+  });
+  const { removed, kept } = split(800);
+  assert.deepEqual(removed, [old]);
+  assert.deepEqual(kept.slice(0, -1), [latest, action, receipt]);
+  assert.deepEqual(parseRuntimeMessage(kept.at(-1)!)!.recentEvents, [{ id: 'e:old' }]);
+  assert.ok(estimatedContextTokens([system, ...kept]) + 100 <= 800);
+  assert.throws(() => split(140), /exceed the context budget/);
+});
+
+test('snapshot and delta trimming retain the highest ranked secondary impression regardless of insertion order', () => {
+  const { cfg, store } = fixture();
+  try {
+    const src = fromPerson(store, 7, 'external');
+    const fact = (importance: number) => store.writeMemory({
+      kind: 'impression', title: 'Fact', content: 'Detail ' + importance, scope: 'person:qq:user:7', importance, sources: [src.id],
+    }, false);
+    const primary = fact(9);
+    const weak = fact(1);
+    const strong = fact(8);
+    const current = buildRuntimeSnapshot({
+      store, config: cfg, observations: [src], memoryView: { development: [primary, weak, strong], listed: [], recalled: [] },
+    });
+    const impressions = current.impressions as { id: string }[];
+    const desired = { ...current, impressions: impressions.filter(entry => entry.id !== weak.id) };
+    const shown = { ...current, impressions: [] };
+    const delta = boundRuntimeDelta({
+      current, shown, holding: ids => new Set(ids),
+      remainingBudget: serializedRuntimeTokens(runtimeUpdate(desired, shown)!),
+    });
+    const snapshot = snapshotForTail(current, [], 5 * serializedRuntimeTokens(runtimeUpdate(desired)!));
+    assert.deepEqual(snapshot.impressions, desired.impressions);
+    assert.deepEqual(delta.view.impressions, desired.impressions);
+    assert.deepEqual(snapshotForTail(current, [], 0).impressions, [impressions[0]]);
+    assert.equal(impressions.length, 3);
+  } finally { store.close(); }
 });
