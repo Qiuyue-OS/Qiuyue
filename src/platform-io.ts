@@ -13,7 +13,7 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs';
-import { dirname, join, resolve, win32 } from 'node:path';
+import { dirname, join, posix, resolve, win32 } from 'node:path';
 
 const NAMED_PIPE_RE = /^\\\\[.?]\\pipe\\/i;
 const WINDOWS_RETRYABLE_RENAME_CODES = new Set(['EPERM', 'EBUSY', 'EACCES']);
@@ -38,7 +38,7 @@ function canonicalPath(path: string, platform: NodeJS.Platform = process.platfor
     ? resolve(path)
     : platform === 'win32'
       ? win32.resolve(path)
-      : resolve(path);
+      : posix.resolve(path);
   let real = resolved;
   if (platform === process.platform) {
     try {

@@ -1,5 +1,5 @@
 import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from 'node:fs';
-import { basename, dirname, join, resolve, win32 } from 'node:path';
+import { basename, dirname, join, posix, resolve, win32 } from 'node:path';
 import { stripWindowsVerbatimPrefix } from './platform-io.js';
 
 export function isSensitiveFilename(name: string): boolean {
@@ -40,8 +40,8 @@ export function createCredentialGuard(
   const protectedPaths = new Set<string>();
   const protectedFiles = new Set<string>();
   const onHostPlatform = platform === process.platform;
-  const resolvePath = (path: string) => (onHostPlatform ? resolve(path) : platform === 'win32' ? win32.resolve(path) : resolve(path));
-  const baseName = (path: string) => (platform === 'win32' ? win32.basename(path) : basename(path));
+  const resolvePath = (path: string) => (onHostPlatform ? resolve(path) : platform === 'win32' ? win32.resolve(path) : posix.resolve(path));
+  const baseName = (path: string) => (platform === 'win32' ? win32.basename(path) : onHostPlatform ? basename(path) : posix.basename(path));
   const pathKey = (path: string) => {
     const stripped = stripWindowsVerbatimPrefix(path, platform);
     return platform === 'win32' ? stripped.toLowerCase() : stripped;

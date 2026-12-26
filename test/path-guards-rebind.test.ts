@@ -50,6 +50,10 @@ test('sameLexicalPath and configPathKey enforce Windows verbatim/case equivalenc
     configPathKey('\\\\?\\C:\\Users\\Demo\\config.json', 'win32'),
     configPathKey('c:\\users\\demo\\CONFIG.JSON', 'win32'),
   );
+  assert.notEqual(
+    configPathKey('/tmp/Demo/config.json', 'linux'),
+    configPathKey('/tmp/demo/config.json', 'linux'),
+  );
 
   // Symlink vs real path must NOT compare lexically equal (prevents bypassing parent-symlink guards).
   const dir = mkdtempSync(join(tmpdir(), 'qiuyue-lexical-'));
@@ -69,26 +73,37 @@ test('createCredentialGuard handles platform path equivalence, uncreated paths, 
   const dir = mkdtempSync(join(tmpdir(), 'qiuyue-cred-guard-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
 
-  // 1. POSIX case-sensitive filesystem: distinct casing for custom non-sensitive names stays distinct.
+  // 1. POSIX case-sensitive path semantics (portable unit check across all host OSes).
+  const posixLower = '/var/lib/qiuyue/custom.dat';
+  const posixUpper = '/var/lib/qiuyue/Custom.dat';
+  const posixGuard = createCredentialGuard([posixLower], 'linux');
+  assert.equal(posixGuard(posixLower), true);
+  assert.equal(posixGuard(posixUpper), false, 'uncreated different-case custom file stays distinct on POSIX');
+
+  // Real-disk existing files: distinct only on case-sensitive filesystems; case-folded/same-inode on NTFS/case-insensitive volumes.
   const customLower = join(dir, 'custom.dat');
   const customUpper = join(dir, 'Custom.dat');
-  const posixGuard = createCredentialGuard([customLower], 'linux');
-  assert.equal(posixGuard(customLower), true);
-  assert.equal(posixGuard(customUpper), false, 'uncreated different-case custom file stays distinct on POSIX');
-
   writeFileSync(customLower, 'secret-bytes');
   writeFileSync(customUpper, 'ordinary-note');
-  const posixExistingGuard = createCredentialGuard([customLower]);
-  assert.equal(posixExistingGuard(customLower), true);
-  assert.equal(posixExistingGuard(customUpper), false, 'distinct existing files with different case stay distinct on POSIX');
+  const fsIsCaseSensitive = readFileSync(customLower, 'utf8') === 'secret-bytes';
+  if (process.platform === 'linux') {
+    assert.equal(fsIsCaseSensitive, true, 'expected case-sensitive filesystem on Linux');
+  }
+  const existingGuard = createCredentialGuard([customLower]);
+  assert.equal(existingGuard(customLower), true);
+  if (process.platform === 'win32' || !fsIsCaseSensitive) {
+    assert.equal(existingGuard(customUpper), true, 'case-insensitive host filesystem treats different casing as the same protected file');
+  } else {
+    assert.equal(existingGuard(customUpper), false, 'distinct existing files with different case stay distinct on POSIX');
+  }
 
   // 2. Real file identity (symlink + hardlink) blocks access under any alias.
   const hardAlias = join(dir, 'hard-alias.md');
   const symAlias = join(dir, 'sym-alias.md');
   linkSync(customLower, hardAlias);
   symlinkSync(customLower, symAlias);
-  assert.equal(posixExistingGuard(hardAlias), true);
-  assert.equal(posixExistingGuard(symAlias), true);
+  assert.equal(existingGuard(hardAlias), true);
+  assert.equal(existingGuard(symAlias), true);
 
   // 3. Uncreated path through a symlinked parent directory still matches its real target.
   const realSecretsDir = join(dir, 'real-secrets');
@@ -105,8 +120,10 @@ test('createCredentialGuard handles platform path equivalence, uncreated paths, 
   assert.equal(isSensitiveFilename('.ENV'), true);
   assert.equal(isSensitiveFilename('.env.local'), true);
   assert.equal(isSensitiveFilename('credentials.sub\\prod.json'), false);
-  assert.equal(posixGuard(join(dir, 'Credentials.JSON')), true);
-  assert.equal(posixGuard(join(dir, '.ENV')), true);
+  assert.equal(posixGuard('/var/lib/qiuyue/Credentials.JSON'), true);
+  assert.equal(posixGuard('/var/lib/qiuyue/.ENV'), true);
+  assert.equal(existingGuard(join(dir, 'Credentials.JSON')), true);
+  assert.equal(existingGuard(join(dir, '.ENV')), true);
 
   // 5. Windows platform equivalence: case-insensitive + \\?\ verbatim + slash variants for uncreated paths.
   const winGuard = createCredentialGuard(['\\\\?\\C:\\Users\\Demo\\Qiuyue\\vault.dat'], 'win32');
@@ -119,7 +136,7 @@ test('createCredentialGuard handles platform path equivalence, uncreated paths, 
   // 6. Content fallback: v1 credential JSON document is rejected even under an arbitrary filename.
   const rotated = join(dir, 'renamed-old-key.txt');
   writeFileSync(rotated, JSON.stringify({ version: 1, credentials: { MODEL_API_KEY: 'synthetic' }, changes: [] }));
-  assert.throws(() => readOperatorText(rotated, posixExistingGuard), /separate from credentials/i);
+  assert.throws(() => readOperatorText(rotated, existingGuard), /separate from credentials/i);
 });
 
 test('fs-guards validates snapshot directories and enforces TOCTOU/symlink/hardlink/size bounds on file reads', t => {
