@@ -13,6 +13,7 @@ import { containsSensitiveHeaderPattern, legacyChatDelivery, redactActionRecord 
 import { DEFAULT_MAX_REQUEST_IMAGE_BYTES, fitRequestImages, normalizeImageBlocks } from './image.js';
 import { ensureCurrent, FIND_TOOLS, isLookup, type ThoughtContext, type ToolSet } from './tools.js';
 import { stillViewer } from './tool-runtime.js';
+import { postponeLoads } from './tool-discovery.js';
 import { contextRecordId, estimatedContextTokens, foldEarlierImages, foldImages, foldNoopCalls, foldReplies, IMAGE_TOKENS, isValidToolName, portableMessages, pruneToolResults, stripInvalidToolCalls, TokenMeter, toModelMessages, type ContextCheckpoint } from './context.js';
 import { applyRuntimeUpdate, boundRuntimeDelta, parseRuntimeMessage, runtimeContextTokens, runtimeEvidence, runtimeUpdate, type RuntimeSnapshot } from './runtime-context.js';
 import { memoriesInView, memoriesInViewAsync, type Recollection, type SemanticRecall } from './recall.js';
@@ -557,13 +558,14 @@ export class PiBrain implements Brain {
         return this.remainingCalls() === 0 ? { action: 'end' } : undefined;
       },
     });
-    tools.loading.setBudget(() => {
+    const discoveryRoom = () => {
       // Pi appends the declaration delta only after this batch. Count earlier loads in the
       // same reply as well as the assistant call and results already in the transcript.
       const { model, messages } = this.agent.state;
       const header = createInitialSystemMessage(getCurrentSystemPrompt(toModelMessages(messages)), tools.declared().map(toToolDeclaration))!;
       return this.budget(model).budget - estimatedContextTokens([header, ...messages.filter(message => message.role !== 'system')]);
-    });
+    };
+    tools.loading.setBudget(discoveryRoom);
     this.agent.subscribe(event => {
       this.display(monitor => monitor.agentEvent(event));
       if (event.type === 'message_start' && event.message.role === 'observation') {
@@ -629,6 +631,18 @@ export class PiBrain implements Brain {
         }
         if (!this.skipped) this.preemptions = 0;
         ensureCurrent(store, this.thought);
+        const lookups = event.toolResults.filter(result => result.toolName === FIND_TOOLS && !result.isError);
+        const added = lookups.some(result => (result.details as { loaded?: boolean } | undefined)?.loaded);
+        if (event.toolResults.length > 1 && added && discoveryRoom() < 0) {
+          // Keep the other results intact. Only declarations already in the transcript survive.
+          const declared = new Set(getCurrentTools(toModelMessages(this.agent.state.messages)).map(tool => tool.name));
+          tools.loading.restore(declared);
+          postponeLoads(lookups, declared);
+          for (const result of lookups) {
+            this.otherCalls.delete(result.toolCallId);
+            this.lookupCalls.add(result.toolCallId);
+          }
+        }
         this.recordPendingRecalls();
         const sanitized = hasInvalid ? stripInvalidToolCalls(this.agent.state.messages) : undefined;
         const cleanMessages = sanitized?.changed ? sanitized.messages : this.agent.state.messages;

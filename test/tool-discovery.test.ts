@@ -167,3 +167,34 @@ test('documentation pages preserve native details without loading a tool or cros
   assert.deepEqual(declared(), [heavy, 'telegram_main__getChat']);
   assert.deepEqual(f.store.actions(), []);
 });
+
+test('a later large result in the same batch can still defer a pending declaration before the next request', async t => {
+  const f = fixture();
+  t.after(() => f.store.close());
+  f.cfg.model = {
+    provider: 'test', id: 'other-results', api: 'openai-completions', baseUrl: 'https://model.example/v1',
+    apiKeyEnv: 'TEST_KEY', input: ['text', 'image'], contextWindow: 128_000, maxTokens: 32_768,
+  };
+  f.cfg.apps.telegram_main!.enabled = true;
+  f.cfg.apps.discord_main!.enabled = true;
+  f.cfg.memory.recentEvents = 0;
+  f.restart();
+  const large = event(f.store, '字'.repeat(8000));
+  f.store.acknowledge(f.store.claim(20)!.batchId);
+  event(f.store, 'Look up an old event');
+  f.faux.setResponses([
+    answer([call('find_tools', { names: [heavy] }), call('read_event', { id: large.id })]),
+    context => {
+      const result = lookup(context.messages);
+      assert.equal(result.tools[0].status, 'deferred');
+      assert.match(result.hint, /budget/i);
+      assert.ok(!getCurrentTools(context.messages).some(tool => tool.name === heavy));
+      const record = context.messages.findLast(m => m.role === 'toolResult' && m.toolName === 'read_event');
+      assert.ok(record?.role === 'toolResult' && record.content[0]?.type === 'text' && record.content[0].text.includes('字'.repeat(6000)));
+      return answer('Done.');
+    },
+  ]);
+  await f.brain.run(f.store.claim(20)!);
+  assert.equal(f.faux.state.callCount, 2);
+  assert.ok(!f.tools.declared().some(tool => tool.name === heavy));
+});

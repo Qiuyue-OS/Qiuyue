@@ -1,4 +1,4 @@
-import { toToolDeclaration } from '@earendil-works/pi-ai';
+import { toToolDeclaration, type ToolResultMessage } from '@earendil-works/pi-ai';
 import { estimateTokens } from './context.js';
 import type { PluginTool, ToolResult } from './tool-runtime.js';
 
@@ -17,6 +17,23 @@ interface Match {
 const PAGE_CHARS = 4000;
 // Leave room for the tool result envelope and the next runtime update.
 const NEXT_TURN_RESERVE = 512;
+
+/** Later tool results can consume space that was free when find_tools ran.
+ * Correct only this turn's lookup replies before Pi archives or replays them. */
+export function postponeLoads(results: ToolResultMessage[], declared: ReadonlySet<string>) {
+  for (const result of results) {
+    const block = result.content[0];
+    if (block?.type !== 'text') continue;
+    const reply = JSON.parse(block.text) as { tools: Match[]; hint?: string; note?: string };
+    for (const item of reply.tools) {
+      if (!declared.has(item.name)) item.status = 'deferred';
+    }
+    delete reply.note;
+    reply.hint = 'Other results used the remaining input budget. No new tools loaded. Ask for one name separately after compaction.';
+    block.text = JSON.stringify(reply);
+    result.details = {};
+  }
+}
 
 /** The declaration includes the full schema. Keep bulky reference material out of the same turn. */
 function reference(tool: PluginTool, offset: number | undefined, room: number) {
