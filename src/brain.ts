@@ -1,7 +1,7 @@
 import { environmentCredential, readRedactionSecrets, redactKnownValues, redactionSecrets, type CredentialReader, type RedactionSecrets } from './credentials.js';
 import { Agent, type AgentMessage, type AgentTool, type BeforeToolCallResult, type StreamFn } from '@earendil-works/pi-agent-core';
 import { createModelBackend, initialThinkingLevel, modelBudget, modelRoute, modelUse, requiresThoughtSignatures, shouldMergeConsecutiveUsers, withMedia, withToolLoader, type ModelOwner } from './model.js';
-import { createInitialSystemMessage, getCurrentTools, isContextOverflow, toToolDeclaration, type AssistantMessage, type Model } from '@earendil-works/pi-ai';
+import { createInitialSystemMessage, getCurrentSystemPrompt, getCurrentTools, isContextOverflow, toToolDeclaration, type AssistantMessage, type Model } from '@earendil-works/pi-ai';
 import type { Config } from './config.js';
 import { systemInstructions } from './prompts.js';
 import { RUNTIME_FRAMES } from './prompts/runtime-frames.js';
@@ -556,6 +556,13 @@ export class PiBrain implements Brain {
         }
         return this.remainingCalls() === 0 ? { action: 'end' } : undefined;
       },
+    });
+    tools.loading.setBudget(() => {
+      // Pi appends the declaration delta only after this batch. Count earlier loads in the
+      // same reply as well as the assistant call and results already in the transcript.
+      const { model, messages } = this.agent.state;
+      const header = createInitialSystemMessage(getCurrentSystemPrompt(toModelMessages(messages)), tools.declared().map(toToolDeclaration))!;
+      return this.budget(model).budget - estimatedContextTokens([header, ...messages.filter(message => message.role !== 'system')]);
     });
     this.agent.subscribe(event => {
       this.display(monitor => monitor.agentEvent(event));

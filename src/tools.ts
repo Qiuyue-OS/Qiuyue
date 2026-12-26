@@ -16,6 +16,7 @@ import type { Api, Model } from '@earendil-works/pi-ai';
 import { validatedMemoryTool } from './memory-tool.js';
 import { loadsToolsOnDemand, type ModelOwner } from './model.js';
 import { RUNTIME_FRAMES } from './prompts/runtime-frames.js';
+import { findTools } from './tool-discovery.js';
 export { ensureCurrent, type ThoughtContext } from './tool-runtime.js';
 
 const string = (description: string, maxLength = 6000) => Type.String({ description, minLength: 1, maxLength });
@@ -34,6 +35,8 @@ export interface ToolSet {
     restore(declared: Iterable<string>): void;
     /** Load one deferred tool; false when it is not one or is loaded already. */
     add(name: string): boolean;
+    /** Space for new declarations and the lookup result in this brain's next request. */
+    setBudget(remaining: () => number): void;
   };
   /** The same tools narrowed to those a filter keeps, loading on their own for the model that will use them. */
   only(keep: (tool: AgentTool) => boolean, owner: ModelOwner): ToolSet;
@@ -356,6 +359,7 @@ export function createTools(config: Config, store: Store, context: () => Thought
   function view(visible: (tool: AgentTool) => boolean, owner: ModelOwner): ToolSet {
     const enabled = loadsToolsOnDemand(config, owner);
     const loaded = new Set<string>();
+    let remaining = () => Infinity;
     const all = () => withPlugins(builtins, [finder]).filter(visible).map(enforcePolicy);
     /** The instructions name each activity's tools, and a model calls a tool it has been told of by name without asking for it first, so those are never deferred. */
     const deferrable = (tools: AgentTool[]) => {
@@ -365,31 +369,14 @@ export function createTools(config: Config, store: Store, context: () => Thought
     };
     const add = (name: string) => enabled && !loaded.has(name) && deferrable(all()).has(name) && !!loaded.add(name);
     const finder = runtime.tool(FIND_TOOLS, enabled
-      ? 'Make tools listed in your instructions as loaded on demand callable, and read any tool\'s detailed documentation: results, examples, and constraints. Pass every name you need at once. A tool loaded here is callable from your next step and stays available.'
+      ? 'Load tools on demand and read documentation. List names in priority order. Loaded tools are callable next step. Deferred tools did not fit. For longer documentation, ask for one name with documentationOffset.'
       : 'Read a tool\'s detailed documentation by name: results, examples, and constraints. Every tool is already callable.',
-    Type.Object({ names: Type.Array(string('Tool name', 100), { minItems: 1, maxItems: 8 }) }), args => {
+    Type.Object({
+      names: Type.Array(string('Tool name', 100), { minItems: 1, maxItems: 8 }),
+      documentationOffset: Type.Optional(Type.Integer({ minimum: 0, description: 'Read documentation for one name without loading it. Start at 0 and follow nextOffset.' })),
+    }), args => {
       const tools = all();
-      const found: Record<string, unknown>[] = []; const unknown: { name: string; similar: string[] }[] = [];
-      for (const asked of new Set<string>(args.names)) {
-        // A native operation may be asked for without its account's prefix where only one account offers it.
-        const bare = tools.filter(item => item.name.endsWith(`__${asked}`));
-        const match = tools.find(item => item.name === asked) ?? (bare.length === 1 ? bare[0] : undefined);
-        if (!match) {
-          const word = asked.toLowerCase().replace(/^.*__/, '');
-          unknown.push({ name: asked, similar: tools.filter(item => item.name.toLowerCase().includes(word)).slice(0, 5).map(item => item.name) });
-          continue;
-        }
-        const documentation = (match as PluginTool).documentation?.();
-        found.push({ name: match.name, status: add(match.name) ? 'loaded' : 'available', description: match.description, ...(documentation === undefined ? {} : { documentation }) });
-      }
-      const loadedNow = found.some(item => item.status === 'loaded');
-      const result = {
-        tools: found,
-        ...(unknown.length ? { unknown, hint: 'An unknown tool does not exist or the operator has not enabled it.' } : {}),
-        ...(loadedNow ? { note: 'Loaded tools are callable from your next step and stay available.' } : {}),
-      };
-      // A load is declared where it happened, so that call is not a lookup that can leave its thought (ADR-0024).
-      return { content: [{ type: 'text', text: JSON.stringify(result) }], details: loadedNow ? { loaded: true } : {} };
+      return findTools(args, tools, deferrable(tools), loaded, remaining());
     });
     return {
       plugins, current: all,
@@ -397,6 +384,7 @@ export function createTools(config: Config, store: Store, context: () => Thought
       deferred: () => { const tools = all(); const waiting = deferrable(tools); return tools.filter(item => waiting.has(item.name)).map(item => ({ name: item.name, summary: item.description.split('\n', 1)[0]!.replace(/^\[[^\]]+\]\s+/, '').slice(0, 120) })); },
       loading: {
         enabled, add,
+        setBudget: read => { remaining = read; },
         restore: declared => { const waiting = deferrable(all()); loaded.clear(); for (const name of declared) if (waiting.has(name)) loaded.add(name); },
       },
       only: (keep, reviewer) => view(item => visible(item) && keep(item), reviewer),

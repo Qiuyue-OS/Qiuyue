@@ -91,6 +91,8 @@ npm run app:install -- <id...> [--dir /path/to/apps]
 - **`telegram`：** 启动时通过 `getMe` 核验身份。每个账号默认预先声明 8 个常用操作，其余已获许可的操作通过 `find_tools` 按需加载（[ADR-0023](adr/0023-load-seldom-used-tools-on-demand.md)）。将 `model.deferredTools` 设为 `never` 会使每次请求携带所有已获许可的工具定义，可能耗尽输入预算。长轮询在推进已保存 offset 前先持久化每条更新，并与 `getUpdates`、`setWebhook`、`deleteWebhook`、`close`、`logOut` 串行化。下载媒体需启用 `getFile` 权限，含 Bot Token 的下载地址不会离开应用内部。支持本地 `{ "file", "filename", "contentType" }` 上传与 `drawing:<uuid>` 引用。
 - **`qq-bot`：** 使用 `accountId`（AppID）与 `tokenEnv`（AppSecret，默认 `QQ_BOT_SECRET`）对接腾讯官方 QQ 机器人开放平台（及兼容 QQ Bot API v2 的网关），支持 OAuth2 `getAppAccessToken` 换票刷新与可选 `authMode: "static"`、WebSocket 长连接（默认）与本地 Ed25519 Webhook 回调（`receive: "webhook"`）、自动被动 `msg_id` 回填与持久化递增 `msg_seq`、富媒体上传（`file_data` / multipart `file_image`）及可选无 shell 的 `silkEncoder` 语音转码。独立使用 `platform: "qqbot"`，可与外部安装的第三方 `platform: "qq"` 应用（如独立仓库 `qiuyue-app-snowluma`）无冲突并存。
 
+在按需加载模式下，Telegram 1.0.2 预先声明 `getChat`、`sendMessage`、`sendPhoto`、`sendSticker`、`sendVoice`、`sendDocument`、`sendVideo`、`setMessageReaction` 中已获许可的操作。已安装官方 1.0.1 时，在管理页选择「一键更新官方应用」，或运行 `npm start -- apps upgrade telegram --config config.json`，随后重启守护进程。只升级内核会保留原有的已安装目录。
+
 ### 线上生活与媒体应用
 
 以下六个应用均声明 `multiInstance: true`、`reload: "hot"` 与 `essential: false`（无独立运行时 npm 依赖），通过 `requires` 消费标准 `messaging.*` 能力，并暴露声明式只读 WebUI `views`：
@@ -236,6 +238,12 @@ npm run build:apps -- local-chat discord telegram qq-bot mcp-bridge
 - `frequent` 列出预先声明的 bare 操作名；其余操作在支持的模型上按需后置到 `find_tools`（[ADR-0023](adr/0023-load-seldom-used-tools-on-demand.md)）。
 - `actions` 声明每个操作的 `name`、`readOnly`、`inputSchema`（`type: "object"`），以及可选 `recordResult`（布尔值，默认 `true`；在 `readOnly` 操作上设为 `false` 可直接返回实时查询结果，不再复制写入独立的 `events` 记录）、`category`、`summary`、`stream`、`invariants`、`returns`、`returnsSchema` 与 `examples`。
 - 离线 `validate` 与 WebUI「接口权限」面板均直接读取 `catalog.json`，无需执行应用代码。
+
+### 输入预算与按需加载
+
+`model.deferredTools` 为 `auto` 时，可按优先级向 `find_tools` 传入最多 8 个已获许可的工具名。多个账号提供同名操作时，应使用 `telegram_main__getChatMember` 这样的完整名称。显式拒绝项和目录 `defaultDeny` 等权限规则继续生效。内核按当前对话、完整声明、结果及运行时更新余量估算下一次请求。某个大工具可能仍为 `deferred`，排在后面的小工具仍可加载。下一步只调用标记为 `loaded` 或 `available` 的工具。可以在压缩后单独重试未加载的名称。如果单个声明仍放不下，操作者可精简初始工具集或选用更大的窗口。设为 `in-place-only` 时，不支持增量声明的路由和 `never` 一样会预先声明全部获准工具。
+
+查找结果不会一次带回超长文档。如需查阅，可向 `find_tools` 传入 `{"names":["telegram_main__answerInlineQuery"],"documentationOffset":0}`，按 `documentation.nextOffset` 继续读取，直到返回 null。依次拼接 `documentation.text` 即可还原原始 JSON。单独查文档不会加载工具，省略 `documentationOffset` 才会尝试加载。原有 App SDK v3 目录和 `documentation()` 回调无需修改。旧内核可能一次返回全部文档，也缺少预算检查。请同时升级内核与应用包。
 
 ## 配置、工具命名、权限与凭据
 
