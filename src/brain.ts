@@ -14,7 +14,7 @@ import { DEFAULT_MAX_REQUEST_IMAGE_BYTES, fitRequestImages, normalizeImageBlocks
 import { ensureCurrent, FIND_TOOLS, isLookup, type ThoughtContext, type ToolSet } from './tools.js';
 import { stillViewer } from './tool-runtime.js';
 import { contextRecordId, foldEarlierImages, foldImages, foldNoopCalls, foldReplies, IMAGE_TOKENS, isValidToolName, portableMessages, stripInvalidToolCalls, TokenMeter, toModelMessages, type ContextCheckpoint } from './context.js';
-import { applyRuntimeUpdate, boundRuntimeDelta, runtimeContextTokens, runtimeUpdate, type RuntimeSnapshot } from './runtime-context.js';
+import { applyRuntimeUpdate, boundRuntimeDelta, parseRuntimeMessage, runtimeContextTokens, runtimeUpdate, type RuntimeSnapshot } from './runtime-context.js';
 import { memoriesInView, memoriesInViewAsync, type Recollection, type SemanticRecall } from './recall.js';
 import {
   buildObservationMessage,
@@ -276,6 +276,10 @@ export class PiBrain implements Brain {
   private observations: EnvironmentEvent[] = [];
   private contextGeneration = -1;
   private runtimeSnapshot?: RuntimeSnapshot;
+  // An idle replacement or a rejected request can persist inputs before a decision uses them.
+  // Track the actual messages, so a later cut cannot transfer discarded candidates.
+  private pendingInputs = new Set<AgentMessage>();
+  private requestSources = new Set<string>();
   private checkedSecrets: readonly string[] = [];
   private readonly meter = new TokenMeter();
   private identity: string;
@@ -343,7 +347,7 @@ export class PiBrain implements Brain {
       getThought: () => this.thought,
       getRunId: () => this.runId,
       getCompactions: () => this.compactions,
-      setRuntimeSnapshot: snapshot => { this.runtimeSnapshot = snapshot; },
+      setRuntimeSnapshot: (snapshot, message) => { this.runtimeSnapshot = snapshot; this.pendingInputs.add(message); },
       startRequest: (target, purpose, attempt) => this.startRequest(target, purpose, attempt),
       finishRequest: (response, aborted) => this.finishRequest(response, aborted),
       recordRequestFinished: (request, response, aborted) => this.recordRequestFinished(request, response, aborted),
@@ -472,7 +476,11 @@ export class PiBrain implements Brain {
           view = snapshotForTail(runtime, messages, budget);
           update = runtimeUpdate(view);
         }
-        if (update) messages.push(runtimeMessage(update));
+        if (update) {
+          const frame = runtimeMessage(update);
+          this.pendingInputs.add(frame);
+          messages.push(frame);
+        }
         this.runtimeSnapshot = view;
         const fitted = await fitRequestImages(messages, DEFAULT_MAX_REQUEST_IMAGE_BYTES, currentModel, signal);
         if (fitted.changed) {
@@ -486,14 +494,18 @@ export class PiBrain implements Brain {
         const shrunk = await this.compactor.shrink(messages, limit, budget, currentModel, runtime, signal);
         messages = shrunk.messages;
         if (shrunk.measured.tokens > budget) throw new Error('Required state or the latest observation exceeds the context budget; reduce the batch size or organize pending items.');
-        // A compaction replaces the candidate delta with a complete, separately budgeted snapshot.
-        // Add only presented evidence. Earlier tools and observations may have cited the same ID.
-        const snapshot = this.runtimeSnapshot !== view || !shown;
-        if (snapshot) visible = this.runtimeSnapshot;
-        for (const key of ['recalled', 'myHabits', 'practices', 'impressions', 'impressionIndex']) {
-          for (const item of visible[key] as { id: string }[]) this.thought.sources.add(item.id);
+        if (this.runtimeSnapshot !== view || !shown) visible = this.runtimeSnapshot;
+        // Re-selected memories already present in the prefix are still relevant to this thought.
+        this.requestSources.clear();
+        this.stageEvidence(visible, false);
+        for (const message of this.pendingInputs) {
+          if (!messages.includes(message)) continue;
+          const data = parseRuntimeMessage(message);
+          if (data) this.stageEvidence(data, true);
+          if ('seedEventIds' in message && Array.isArray(message.seedEventIds)) {
+            for (const id of message.seedEventIds) this.requestSources.add(id);
+          }
         }
-        if (snapshot) for (const event of visible.recentEvents as { id: string }[]) this.thought.sources.add(event.id);
         const recalled = new Set((visible.recalled as { id: string }[]).map(item => item.id));
         for (const { memory, similarity } of memoryView.recalled) {
           if (recalled.has(memory.id) && !this.broughtToMind.has(memory.id)) this.pendingRecalls.set(memory.id, similarity);
@@ -549,7 +561,17 @@ export class PiBrain implements Brain {
         this.thought.lifeOnly &&= event.message.lifeOnly;
         store.log('observation_entered', { runId: this.runId, batchId: event.message.batchId });
       }
-      if (event.type === 'message_end' && event.message.role === 'assistant') { this.lastAssistant = event.message; this.finishRequest(event.message); this.phase = 'acting'; this.batch = event.message.content.flatMap(block => block.type === 'toolCall' && isValidToolName(block.name) ? [block.name] : []); }
+      if (event.type === 'message_end' && event.message.role === 'assistant') {
+        this.lastAssistant = event.message;
+        this.finishRequest(event.message);
+        if (event.message.stopReason !== 'error' && event.message.stopReason !== 'aborted') {
+          // Commit before any tool runs. Never remove evidence a previous turn explicitly read.
+          for (const source of this.requestSources) this.thought.sources.add(source);
+          this.pendingInputs.clear();
+        }
+        this.phase = 'acting';
+        this.batch = event.message.content.flatMap(block => block.type === 'toolCall' && isValidToolName(block.name) ? [block.name] : []);
+      }
       if (event.type === 'tool_execution_end') this.xray?.endTool(event.toolCallId, event.result?.details);
       if (event.type === 'tool_execution_start') {
         if (isValidToolName(event.toolName)) {
@@ -618,6 +640,14 @@ export class PiBrain implements Brain {
     return { window, budget };
   }
   private get contextTokens() { return this.budget(this.agent.state.model).window; }
+
+  private stageEvidence(data: RuntimeSnapshot, firstPresentation: boolean) {
+    for (const key of ['recalled', 'myHabits', 'practices', 'impressions', 'impressionIndex', 'recentEvents']) {
+      if (key === 'recentEvents' && !firstPresentation) continue;
+      const items = data[key] as { id: string }[] | { upsert: { id: string }[] } | undefined;
+      if (items) for (const item of Array.isArray(items) ? items : items.upsert) this.requestSources.add(item.id);
+    }
+  }
 
   private recordPendingRecalls() {
     if (!this.pendingRecalls.size) return;
@@ -757,7 +787,7 @@ export class PiBrain implements Brain {
     this.tools.loading.restore([]);
     this.agent.reset(); this.agent.state.tools = this.declaredTools();
     this.agent.state.messages = [createInitialSystemMessage(this.instructions(), this.tools.declared().map(toToolDeclaration))!];
-    this.meter.reset(); this.thought.sources.clear(); this.runtimeSnapshot = undefined;
+    this.meter.reset(); this.thought.sources.clear(); this.runtimeSnapshot = undefined; this.pendingInputs.clear();
     this.recentChatThoughts = []; this.loopingTools.clear();
   }
   /** Called only while the runtime has stopped dispatch and drained both brains. */
@@ -776,6 +806,9 @@ export class PiBrain implements Brain {
       generation: this.contextGeneration,
       messages: this.agent.state.messages.slice(),
       sources: [...this.thought.sources],
+      ...(this.pendingInputs.size ? {
+        pendingInputs: this.agent.state.messages.flatMap((m, i) => this.pendingInputs.has(m) ? [i] : []),
+      } : {}),
       anchor: this.meter.anchor,
       sessionId: this.sessionId,
       route: modelRoute(this.agent.state.model),
@@ -791,6 +824,11 @@ export class PiBrain implements Brain {
     this.agent.reset(); this.agent.state.tools = this.declaredTools();
     this.runtimeSnapshot = undefined;
     this.agent.state.messages = restoredMessages;
+    this.pendingInputs.clear();
+    for (const index of checkpoint.pendingInputs ?? []) {
+      const message = checkpoint.messages[index];
+      if (message?.role === 'user' && restoredMessages.includes(message)) this.pendingInputs.add(message);
+    }
     for (const message of restoredMessages) {
       if (message.role === 'user' && typeof message.content === 'string' && message.content.startsWith('<runtime_data>')) {
         const data = JSON.parse(message.content.slice('<runtime_data>'.length, message.content.lastIndexOf('</runtime_data>'))) as RuntimeSnapshot;
@@ -835,6 +873,10 @@ export class PiBrain implements Brain {
     if (saved) {
       const sanitized = stripInvalidToolCalls(saved.messages);
       if (sanitized.changed) {
+        if (saved.pendingInputs?.length) {
+          const pending = new Set(saved.pendingInputs.map(i => saved.messages[i]));
+          saved.pendingInputs = sanitized.messages.flatMap((m, i) => pending.has(m) ? [i] : []);
+        }
         saved.messages = sanitized.messages;
         saved.anchor = undefined;
         this.meter.reset();
@@ -856,6 +898,7 @@ export class PiBrain implements Brain {
           config: this.config, store: this.store, tools: this.tools, model: this.agent.state.model,
           budget: this.budget(this.agent.state.model).budget, secrets,
         });
+        for (const message of seeded) if (message.role === 'user') this.pendingInputs.add(message);
         if (seeded.length) this.agent.state.messages = [...this.agent.state.messages, ...seeded];
       }
     }

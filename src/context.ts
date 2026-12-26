@@ -580,6 +580,8 @@ export interface ContextCheckpoint {
   generation: number;
   messages: AgentMessage[];
   sources: string[];
+  /** Synthetic inputs awaiting their first accepted decision, indexed in messages before any handoff. */
+  pendingInputs?: number[];
   anchor?: TokenAnchor;
   /** Stable session ID for provider prompt-cache affinity; rotated on reset or cross-model handoff. */
   sessionId?: string;

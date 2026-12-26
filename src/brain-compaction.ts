@@ -115,7 +115,7 @@ export interface CompactionHost {
   getThought(): ThoughtContext;
   getRunId(): string;
   getCompactions(): Record<string, unknown>[];
-  setRuntimeSnapshot(snapshot: RuntimeSnapshot): void;
+  setRuntimeSnapshot(snapshot: RuntimeSnapshot, message: AgentMessage): void;
   startRequest(model: Model<any>, purpose: 'compaction', attempt: number): ModelRequest;
   finishRequest(response?: AssistantMessage, aborted?: boolean): void;
   recordRequestFinished(request: ModelRequest, response?: AssistantMessage, aborted?: boolean): void;
@@ -203,7 +203,7 @@ export class ContextCompactor {
     const beforeTokens = estimatedContextTokens(messages); const afterTokens = estimatedContextTokens(next);
     if (afterTokens >= beforeTokens || afterTokens > limit) return messages;
     this.host.meter.reset();
-    this.host.setRuntimeSnapshot(snapshotRuntime);
+    this.host.setRuntimeSnapshot(snapshotRuntime, next.at(-1)!);
     this.host.syncDeclaredTools?.(next, unloaded);
     records.push({ ...job.record, beforeTokens, afterTokens, background: true, ...(unloaded.length ? { unloadedTools: unloaded } : {}) });
     return next;
@@ -279,7 +279,7 @@ export class ContextCompactor {
         if (after <= budget && after < estimatedContextTokens(messages)) {
           ensureCurrent(store, thought, signal);
           this.host.meter.reset();
-          this.host.setRuntimeSnapshot(state);
+          this.host.setRuntimeSnapshot(state, next.at(-1)!);
           return next;
         }
       }
@@ -396,7 +396,7 @@ export class ContextCompactor {
     else {
       store.archiveContext([result.summary], [...thought.sources]);
       this.host.meter.reset();
-      this.host.setRuntimeSnapshot(snapshotRuntime!);
+      this.host.setRuntimeSnapshot(snapshotRuntime!, result.compacted.at(-1)!);
       this.host.syncDeclaredTools?.(result.compacted, unloaded);
       this.host.getCompactions().push(record);
     }
@@ -521,7 +521,8 @@ export class ContextCompactor {
       if (job.meter.measure(pruned.messages, modelRoute(model)).tokens <= limit) {
         this.background = undefined;
         meter.reset();
-        params.saveIdleContext(pruned.messages, []);
+        // Use the live, unchanged input objects so pending presentation survives a prune-only pass.
+        params.saveIdleContext(pruned.messages.map((item, i) => item === original[i] ? currentMessages[i]! : item), []);
         return;
       }
       await this.compact(pruned.messages, runtime, budget, model, job.controller.signal, job);
