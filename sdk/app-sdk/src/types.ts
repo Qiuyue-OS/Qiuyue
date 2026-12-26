@@ -65,6 +65,20 @@ export interface AppDeclarativeView {
   descriptionZh?: string;
   layout: AppDeclarativeViewLayout;
   manageCommand: string;
+  /** Optional read-only `ctx.manage` command (e.g. `"read_media"`) returning an `AppMediaDescriptor` for `item.mediaId`. */
+  mediaCommand?: string;
+}
+
+/** Read-only descriptor returned by a view's `mediaCommand` handler for host-verified WebUI media playback. */
+export interface AppMediaDescriptor {
+  /** Safe canonical relative path inside the instance's `ctx.dataDirectory` (no leading `/`, `..`, backslashes, or symlinks). */
+  path: string;
+  /** Media kind verified by the host via magic-byte inspection before streaming. */
+  kind: 'audio';
+  /** Expected file extension matching the verified audio format (`mp3`, `ogg`, `wav`, `flac`). */
+  ext: string;
+  /** Optional declared MIME type (always verified against actual file magic bytes by the host). */
+  mimeType?: string;
 }
 
 /** Standard item shape returned by read-only `manage('view', ...)` handlers for declarative WebUI views. */
@@ -75,6 +89,8 @@ export interface AppDeclarativeViewItem {
   meta?: string;
   url?: string;
   mediaRef?: string;
+  /** Opaque media ID scoped to this view and resolved by `view.mediaCommand` (keeps WebUI HTTP routes out of app code). */
+  mediaId?: string;
   createdAt?: number | string;
 }
 

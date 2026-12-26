@@ -1,6 +1,6 @@
 import { CredentialConflictError, Credentials, appCredentialReferences, coreCredentialFields, createRedactionSecretSource, explicitAppCredentialNames, redactKnownValues } from '../credentials.js';
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
-import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, lstatSync, openSync, readdirSync, readFileSync, readSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { sameConfigPath, setPrivateMode } from '../platform-io.js';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -84,9 +84,7 @@ import { ConflictError, OperatorFiles, hash, historyKinds, type HistoryKind } fr
 import {
   SnapshotPathError,
   backupsDirectoryForConfig,
-  isRealDirectoryPath,
   isSafeSnapshotId,
-  readVerifiedRegularFile,
   resolveSafeSnapshotDir,
 } from './fs-guards.js';
 import { inspectConfig } from './inspect.js';
@@ -96,6 +94,21 @@ import { LifeReader, type AnalyticsWindow } from './reader.js';
 import { EvalHistoryStore, PricingStore, ReplayDraftStore, toReplayCases } from './workbench.js';
 import { loginPage } from './login.js';
 import { drawingIdPattern, validateDrawingPatch, validateDrawingQuery, type DrawingQuery } from '../apps/gallery/store.js';
+import {
+  BinaryMedia,
+  INSTANCE_PATH_ID_RE,
+  LOCAL_VOICE_REF_RE,
+  UnsafeMediaDirectoryError,
+  findAudioMediaView,
+  hasAuthorizedLocalChatVoiceRef,
+  isLegacyVoiceCompatApp,
+  isValidAppMediaId,
+  localMediaDirectory,
+  readLegacyLocalChatVoiceFallback,
+  readLegacyVoiceCompatClip,
+  readLocalMedia,
+  readVerifiedAppAudio,
+} from './app-media.js';
 
 const publicDir = resolve(fileURLToPath(new URL('./public/', import.meta.url)));
 const modulesDir = resolve(fileURLToPath(new URL('../../node_modules/', import.meta.url)));
@@ -169,10 +182,7 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-const INSTANCE_PATH_ID_RE = /^[a-z][a-z0-9_-]{0,63}$/;
 const MAX_APP_READ_LIMIT = 65_536;
-const VOICE_AUDIO_LIMIT = 12_000_000;
-const VOICE_AUDIO_EXTS = new Set(['mp3', 'ogg', 'wav', 'flac']);
 const KERNEL_TASK_TARGETS = new Set<KernelTaskTarget>(['thought', 'review', 'compaction']);
 const BUILTIN_APP_ID_SET = new Set<string>(BUILTIN_APP_IDS);
 const DAEMON_OFFLINE_CODES = new Set(['ENOENT', 'ECONNREFUSED']);
@@ -184,12 +194,8 @@ function isDaemonOfflineError(error: unknown): boolean {
 // The management process handles bytes only. It never loads the Local Chat package
 // or sends image data through the control socket (ADR-0020).
 const LOCAL_IMAGE_TOKEN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.(png|jpe?g|webp|gif)$/i;
-const LOCAL_VOICE_REF = /^voice:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
 const LOCAL_IMAGE_LIMIT = 5 * 1024 * 1024;
 const LOCAL_UPLOAD_ROUTE = /^\/api\/apps\/[^/]+\/local-chat\/uploads$/;
-class LocalChatMedia {
-  constructor(readonly data: Buffer, readonly mimeType: string) {}
-}
 
 function localImageType(data: Buffer) {
   if (data.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex'))) return 'image/png';
@@ -198,18 +204,13 @@ function localImageType(data: Buffer) {
   if (data.toString('latin1', 0, 4) === 'RIFF' && data.toString('latin1', 8, 12) === 'WEBP') return 'image/webp';
 }
 
-function localMediaDirectory(root: string, parts: string[], create = false): string {
-  if (create) mkdirSync(root, { recursive: true, mode: 0o700 });
-  if (!lstatSync(root).isDirectory()) throw new HttpError(400, 'Unsafe app data directory.');
-  let directory = realpathSync(root);
-  for (const part of parts) {
-    directory = join(directory, part);
-    if (create && !lstatSync(directory, { throwIfNoEntry: false })) mkdirSync(directory, { mode: 0o700 });
-    if (!isRealDirectoryPath(directory)) {
-      throw new HttpError(400, 'Unsafe app media directory.');
-    }
+function safeMediaDirectory(root: string, parts: string[], create = false): string {
+  try {
+    return localMediaDirectory(root, parts, create);
+  } catch (error) {
+    if (error instanceof UnsafeMediaDirectoryError) throw new HttpError(400, error.message);
+    throw error;
   }
-  return directory;
 }
 
 function stageLocalImage(root: string, instanceId: string, body: unknown) {
@@ -226,7 +227,7 @@ function stageLocalImage(root: string, instanceId: string, body: unknown) {
   if (!data.length || data.toString('base64') !== dataBase64 || localImageType(data) !== mimeType) {
     throw new HttpError(400, 'Invalid image data or MIME type mismatch.');
   }
-  const staging = localMediaDirectory(root, [instanceId, '.staging'], true);
+  const staging = safeMediaDirectory(root, [instanceId, '.staging'], true);
   setPrivateMode(staging, 0o700);
   const expired = Date.now() - 10 * 60_000;
   for (const name of readdirSync(staging)) {
@@ -245,23 +246,7 @@ function stageLocalImage(root: string, instanceId: string, body: unknown) {
   return { token, mimeType, bytes: data.byteLength, filename: filename?.trim() || token };
 }
 
-function readLocalMedia(directory: string, name: string, limit: number) {
-  return readVerifiedRegularFile(join(directory, name), { maxBytes: limit });
-}
-
-function detectVerifiedAudioMime(data: Buffer, ext: string): string | undefined {
-  if (!data.byteLength || !VOICE_AUDIO_EXTS.has(ext)) return;
-  const header = data.toString('latin1', 0, Math.min(12, data.byteLength));
-  if (ext === 'wav' && data.byteLength >= 12 && header.startsWith('RIFF') && header.endsWith('WAVE')) return 'audio/wav';
-  if (ext === 'ogg' && header.startsWith('OggS')) return 'audio/ogg';
-  if (ext === 'flac' && header.startsWith('fLaC')) return 'audio/flac';
-  if (ext === 'mp3' && (header.startsWith('ID3') || (data.byteLength >= 2 && data[0] === 0xff && (data[1]! & 0xe0) === 0xe0))) {
-    return 'audio/mpeg';
-  }
-  return undefined;
-}
-
-function sendBinaryMedia(request: IncomingMessage, response: ServerResponse, media: LocalChatMedia) {
+function sendBinaryMedia(request: IncomingMessage, response: ServerResponse, media: BinaryMedia) {
   const total = media.data.byteLength;
   const baseHeaders: Record<string, string> = {
     'Content-Security-Policy': "default-src 'none'",
@@ -341,27 +326,6 @@ function officialPackageUpdates(bundledDir: string | null, appsDir: string, inst
     return { bundledVersion, integrityOk, updateAvailable: newer && integrityOk === true };
   };
   return { available, info };
-}
-
-/** Use the original Voice TTS asset without caching a second copy or accepting a filesystem path. */
-function localVoiceClip(db: DatabaseSync, config: Config, instanceId: string, ref: string) {
-  const uuid = LOCAL_VOICE_REF.exec(ref)?.[1];
-  const account = config.apps[instanceId]?.accountId;
-  if (!uuid || !account) return;
-  type Message = { direction: string; id: string; conversation: string; media?: { ref: string }[] };
-  const messages = readSetting<Message[]>(db, `app:${instanceId}:messages`, []);
-  const sent = db.prepare("SELECT 1 FROM actions WHERE status='success' AND json_extract(result,'$.message_id')=? AND conversation=?");
-  if (!messages.some(item => item.direction === 'outgoing' && item.conversation?.startsWith(`local:${account}:`)
-    && item.media?.some(media => media.ref === ref) && sent.get(item.id, item.conversation))) return;
-  for (const [id, instance] of Object.entries(config.apps)) {
-    if (!instance.enabled || instance.app !== 'voice-tts' || !INSTANCE_PATH_ID_RE.test(id)) continue;
-    const library = readSetting<{ id: string; ext: string }[]>(db, `app:${id}:library`, []);
-    const ext = library.find(clip => clip.id === ref)?.ext;
-    if (!ext || !VOICE_AUDIO_EXTS.has(ext)) continue;
-    const data = readLocalMedia(localMediaDirectory(config.appsDataDirectory, [id]), `${uuid}.${ext}`, VOICE_AUDIO_LIMIT);
-    const mimeType = data && detectVerifiedAudioMime(data, ext);
-    if (data && mimeType) return new LocalChatMedia(data, mimeType);
-  }
 }
 
 function normalizeModelBaseUrl(url: unknown): string {
@@ -2187,41 +2151,87 @@ export class WebUi {
       }
     };
 
-    const readVoiceTtsAudio = ({ params }: { params: string[] }) => {
+    const appsDataDirectoryFor = (config: Config | undefined, raw: Record<string, any>) => config?.appsDataDirectory ?? resolve(
+      dirname(this.files.configPath),
+      typeof raw.appsDataDirectory === 'string' && raw.appsDataDirectory.trim() ? raw.appsDataDirectory.trim() : 'data/apps',
+    );
+
+    const readDescriptorViaDaemon = async (
+      instanceId: string,
+      appId: string,
+      mediaCommand: string,
+      mediaId: string,
+      appsDataDir: string,
+    ): Promise<BinaryMedia> => {
+      let descriptor: unknown;
+      try {
+        descriptor = await this.callDaemon({
+          args: ['apps', 'manage', '--read-only', '--expect-app', appId, instanceId, mediaCommand, JSON.stringify({ id: mediaId })],
+        });
+      } catch (error) {
+        if (isDaemonOfflineError(error)) {
+          throw new HttpError(
+            503,
+            'The daemon is offline. Start it to stream app media. / 请启动常驻进程后播放应用媒体。',
+          );
+        }
+        const message = errorText(error);
+        if (message.includes('is not read-only')) throw new HttpError(403, message);
+        if (message.includes('Unknown management command') || message.includes('does not exist')) throw new HttpError(404, message);
+        rethrowManageConflict(error);
+      }
+      const media = readVerifiedAppAudio(appsDataDir, instanceId, descriptor);
+      if (!media) throw new HttpError(404, 'Media item not found.');
+      return media;
+    };
+
+    const readAppViewMedia = async ({ params, url }: { params: string[]; url: URL }) => {
+      if (url.searchParams.has('command') || url.searchParams.has('manageCommand') || url.searchParams.has('mediaCommand')) {
+        throw new HttpError(400, 'Arbitrary management commands are not allowed; views use only manifest-declared commands.');
+      }
+      const instanceId = decoded(params[0]!);
+      const viewId = decoded(params[1]!);
+      const mediaId = decoded(params[2]!);
+      if (!instanceId) throw new HttpError(400, 'Invalid app instance ID.');
+      if (!viewId || !VIEW_ID_PATTERN.test(viewId)) throw new HttpError(400, 'Invalid view ID.');
+      if (!isValidAppMediaId(mediaId)) throw new HttpError(400, 'Invalid media ID.');
+
+      const { entry, config, raw } = resolveStaticInstance(instanceId);
+      const view = (entry.manifest.views ?? []).find(candidate => candidate.id === viewId);
+      if (!view) throw new HttpError(404, `View "${viewId}" is not declared by app "${entry.id}".`);
+      if (!view.mediaCommand) throw new HttpError(404, `View "${viewId}" does not declare read-only media access.`);
+      if (!MANAGE_COMMAND_PATTERN.test(view.mediaCommand) || !VIEW_MANAGE_COMMAND_PATTERN.test(view.mediaCommand)) {
+        throw new HttpError(400, `Manifest mediaCommand "${view.mediaCommand}" for view "${viewId}" is not an allowed read-only command.`);
+      }
+      return readDescriptorViaDaemon(instanceId, entry.id, view.mediaCommand, mediaId, appsDataDirectoryFor(config, raw));
+    };
+
+    // Legacy `/api/apps/:instanceId/voice/:voiceId` route: delegates to the generic read-only
+    // media contract whenever declared & online, and isolates pre-mediaCommand / offline compatibility.
+    const readLegacyVoiceRoute = async ({ params }: { params: string[] }) => {
       const { instanceId, entry, config, raw } = resolveStaticInstance(decoded(params[0]!));
-      if (entry.id !== 'voice-tts') {
-        throw new HttpError(400, `App instance "${instanceId}" (${entry.id}) is not a voice-tts instance.`);
+      const audioView = findAudioMediaView(entry);
+      const isLegacyVoice = isLegacyVoiceCompatApp(entry);
+      if (!audioView && !isLegacyVoice) {
+        throw new HttpError(400, `App instance "${instanceId}" (${entry.id}) does not expose voice audio.`);
       }
       const voiceId = decoded(params[1]!);
-      const uuid = voiceId ? LOCAL_VOICE_REF.exec(voiceId)?.[1] : undefined;
-      if (!voiceId || !uuid) {
+      if (!voiceId || !LOCAL_VOICE_REF_RE.test(voiceId)) {
         throw new HttpError(400, 'Invalid voice clip ID (expected voice:<uuid>).');
       }
-      const missing = new HttpError(404, 'Voice clip not found.');
-      if (!existsSync(this.paths.database)) throw missing;
-
-      let db: DatabaseSync | undefined;
-      try {
-        db = new DatabaseSync(this.paths.database, { readOnly: true });
-        const library = readSetting<{ id: string; ext: string }[]>(db, `app:${instanceId}:library`, []);
-        const clip = library.find(item => item.id === voiceId);
-        if (!clip || !VOICE_AUDIO_EXTS.has(clip.ext)) throw missing;
-
-        const appsDataDir = config?.appsDataDirectory ?? resolve(
-          dirname(this.files.configPath),
-          typeof raw.appsDataDirectory === 'string' && raw.appsDataDirectory.trim() ? raw.appsDataDirectory.trim() : 'data/apps',
-        );
-        const dir = localMediaDirectory(appsDataDir, [instanceId]);
-        const data = readLocalMedia(dir, `${uuid}.${clip.ext}`, VOICE_AUDIO_LIMIT);
-        const mimeType = data && detectVerifiedAudioMime(data, clip.ext);
-        if (!data || !mimeType) throw missing;
-        return new LocalChatMedia(data, mimeType);
-      } catch (error) {
-        if (error instanceof HttpError) throw error;
-        throw missing;
-      } finally {
-        db?.close();
+      const appsDataDir = appsDataDirectoryFor(config, raw);
+      if (audioView?.mediaCommand && MANAGE_COMMAND_PATTERN.test(audioView.mediaCommand) && VIEW_MANAGE_COMMAND_PATTERN.test(audioView.mediaCommand)) {
+        try {
+          return await readDescriptorViaDaemon(instanceId, entry.id, audioView.mediaCommand, voiceId, appsDataDir);
+        } catch (error) {
+          if (!(error instanceof HttpError && error.status === 503 && isLegacyVoice)) throw error;
+        }
       }
+      const legacy = isLegacyVoice
+        ? readLegacyVoiceCompatClip({ databasePath: this.paths.database, appsDataDir, instanceId, voiceId })
+        : undefined;
+      if (!legacy) throw new HttpError(404, 'Voice clip not found.');
+      return legacy;
     };
 
     const localChat = (encodedId: string) => {
@@ -2242,19 +2252,33 @@ export class WebUi {
       return stageLocalImage(root, instanceId, body);
     });
 
-    this.on('GET', '/api/apps/:instanceId/local-chat/media/:file', ({ params }) => {
+    this.on('GET', '/api/apps/:instanceId/local-chat/media/:file', async ({ params }) => {
       const { root, instanceId, config } = localChat(params[0]!);
       const file = decoded(params[1]!);
       const account = config?.apps[instanceId]?.accountId;
       const missing = new HttpError(404, 'Local media not found.');
-      if (!file || !account || !config || (!LOCAL_IMAGE_TOKEN.test(file) && !LOCAL_VOICE_REF.test(file))) throw missing;
+      if (!file || !account || !config || (!LOCAL_IMAGE_TOKEN.test(file) && !LOCAL_VOICE_REF_RE.test(file))) throw missing;
       let db: DatabaseSync | undefined;
       try {
         // Offline forget can remove evidence before the next App startup. Always
         // require the original event as well as the private file, even then.
         db = new DatabaseSync(this.paths.database, { readOnly: true });
-        if (LOCAL_VOICE_REF.test(file)) {
-          const clip = localVoiceClip(db, config, instanceId, file);
+        if (LOCAL_VOICE_REF_RE.test(file)) {
+          if (!hasAuthorizedLocalChatVoiceRef(db, config, instanceId, file)) throw missing;
+          const registry = createConfigAppRegistry(config.appsDirectory);
+          for (const [id, inst] of Object.entries(config.apps)) {
+            if (!inst.enabled) continue;
+            const targetEntry = registry.get(inst.app);
+            const audioView = targetEntry && findAudioMediaView(targetEntry);
+            if (!targetEntry || !audioView?.mediaCommand) continue;
+            try {
+              return await readDescriptorViaDaemon(id, targetEntry.id, audioView.mediaCommand, file, config.appsDataDirectory);
+            } catch (error) {
+              if (error instanceof HttpError && (error.status === 404 || error.status === 409 || error.status === 503)) continue;
+              throw error;
+            }
+          }
+          const clip = readLegacyLocalChatVoiceFallback(db, config, file);
           if (!clip) throw missing;
           return clip;
         }
@@ -2262,11 +2286,11 @@ export class WebUi {
         if (!owner || !db.prepare(`SELECT 1 FROM events e, json_each(e.payload, '$.images') image
           WHERE e.source_key=? AND json_extract(e.source,'$.instance')=? AND json_extract(image.value,'$.ref')=?`)
           .get(`adapter:local:${account}:msg:${owner.messageId}`, instanceId, `local-upload:${instanceId}:${file}`)) throw missing;
-        const data = readLocalMedia(localMediaDirectory(root, [instanceId, 'uploads']), file, LOCAL_IMAGE_LIMIT);
+        const data = readLocalMedia(safeMediaDirectory(root, [instanceId, 'uploads']), file, LOCAL_IMAGE_LIMIT);
         const mimeType = data && localImageType(data);
         const ext = extname(file).slice(1).toLowerCase();
         if (!data || mimeType !== 'image/' + (ext === 'jpg' ? 'jpeg' : ext)) throw missing;
-        return new LocalChatMedia(data, mimeType);
+        return new BinaryMedia(data, mimeType);
       } catch { throw missing; }
       finally { db?.close(); }
     });
@@ -2333,9 +2357,10 @@ export class WebUi {
     this.on('PUT', '/api/apps/instances/:instanceId', updateAppInstanceConfig);
     this.on('DELETE', '/api/apps/instances/:instanceId', deleteAppInstanceConfig);
     this.on('GET', '/api/apps/:appId/catalog', ({ params }) => loadCatalog(decoded(params[0]!)));
+    this.on('GET', '/api/apps/:instanceId/view/:viewId/media/:mediaId', readAppViewMedia);
     this.on('GET', '/api/apps/:instanceId/view/:viewId', viewAppInstance);
     this.on('GET', '/api/apps/:instanceId/read', readAppInstanceItem);
-    this.on('GET', '/api/apps/:instanceId/voice/:voiceId', readVoiceTtsAudio);
+    this.on('GET', '/api/apps/:instanceId/voice/:voiceId', readLegacyVoiceRoute);
     this.on('POST', '/api/apps/:instanceId/local-chat', sendLocalChat);
     this.on('GET', '/api/adapters/:driver/catalog', ({ params }) => loadCatalog(decoded(params[0]!)));
 
@@ -2969,7 +2994,7 @@ export class WebUi {
           : LOCAL_UPLOAD_ROUTE.test(url.pathname) ? 8 * 1024 * 1024 : undefined;
         const body = method === 'GET' ? {} : await readBody(request, limit);
         const result = await route.handler({ url, body, params: match.slice(1) });
-        if (result instanceof LocalChatMedia) {
+        if (result instanceof BinaryMedia) {
           return sendBinaryMedia(request, response, result);
         }
         return send(response, 200, JSON.stringify(result ?? null));

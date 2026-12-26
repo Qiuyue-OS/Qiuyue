@@ -723,7 +723,7 @@ test('voice-tts target resolution supports Discord channel_id alongside Telegram
   );
 });
 
-test('voice-tts viewLibrary emits same-origin audio stream url only when the clip file exists', async t => {
+test('voice-tts viewLibrary emits declarative mediaId without WebUI routes and exposes read-only read_media descriptor only when clip exists', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'qiuyue-voice-view-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const store = new Store(':memory:');
@@ -753,9 +753,20 @@ test('voice-tts viewLibrary emits same-origin audio stream url only when the cli
     { id: `voice:${uuidMissing}`, text: 'Missing clip', voice: 'alloy', model: 'gpt-4o-mini-tts', format: 'mp3', mimeType: 'audio/mpeg', ext: 'mp3', bytes: 14, speed: 1, createdAt: 900, uses: [] },
   ]);
 
-  const view = host.manage('voice_studio', 'view', {}, true, 'voice-tts') as { items: Array<{ id: string; url?: string; mediaRef?: string }> };
+  const view = host.manage('voice_studio', 'view', {}, true, 'voice-tts') as { items: Array<{ id: string; url?: string; mediaId?: string; mediaRef?: string }> };
   assert.equal(view.items.length, 2);
-  assert.equal(view.items[0]!.url, `/api/apps/voice_studio/voice/${encodeURIComponent(`voice:${uuidOk}`)}`);
+  assert.equal(view.items[0]!.url, undefined, 'app code must not hardcode WebUI HTTP routes');
+  assert.equal(view.items[0]!.mediaId, `voice:${uuidOk}`);
   assert.equal(view.items[0]!.mediaRef, `voice:${uuidOk}`);
   assert.equal(view.items[1]!.url, undefined);
+  assert.equal(view.items[1]!.mediaId, undefined);
+
+  // Read-only mediaCommand returns relative descriptor only for existing clips and refuses traversal/invalid IDs
+  const desc = host.manage('voice_studio', 'read_media', { id: `voice:${uuidOk}` }, true, 'voice-tts') as { path: string; kind: string; ext: string; mimeType: string };
+  assert.deepEqual(desc, { path: `${uuidOk}.mp3`, kind: 'audio', ext: 'mp3', mimeType: 'audio/mpeg' });
+  assert.equal(host.manage('voice_studio', 'read_media', { id: `voice:${uuidMissing}` }, true, 'voice-tts'), null);
+  assert.equal(host.manage('voice_studio', 'read_media', { id: '../outside.mp3' }, true, 'voice-tts'), null);
+
+  // read_media stays an operator-only manage command, never expanding model tool permissions
+  assert.deepEqual(registry.catalog('voice-tts')?.actions.map(a => a.name), ['speak', 'library', 'send']);
 });

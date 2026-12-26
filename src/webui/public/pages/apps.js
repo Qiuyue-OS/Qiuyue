@@ -1877,12 +1877,26 @@ export function safeAudioUrl(value) {
   if (!trimmed) return '';
   if (trimmed.startsWith('/api/apps/')) {
     if (/[\\\s?#]/.test(trimmed) || /(?:^|\/)\.\.(?:\/|$)|%2e|%2f|%5c/i.test(trimmed)) return '';
+    // Generic declarative view media route (preferred) and isolated legacy voice-tts audio route.
+    if (/^\/api\/apps\/[A-Za-z0-9_-]{1,64}\/view\/[a-z][a-z0-9_-]{0,63}\/media\/[A-Za-z0-9._:%-]{1,128}$/.test(trimmed)) {
+      return trimmed;
+    }
     if (/^\/api\/apps\/[A-Za-z0-9_-]{1,64}\/voice\/[A-Za-z0-9:%_-]{1,128}$/.test(trimmed)) {
       return trimmed;
     }
     return '';
   }
   return safeExternalUrl(trimmed);
+}
+
+/** Resolve a declarative view audio URL from `item.mediaId` + `view.mediaCommand`, falling back to legacy `item.url`. */
+export function appViewAudioUrl(instanceId, view, item) {
+  const mediaId = typeof item?.mediaId === 'string' ? item.mediaId.trim() : '';
+  if (mediaId && view?.id && view?.mediaCommand) {
+    if (/[\\/\s?#]/.test(mediaId) || mediaId === '.' || mediaId === '..' || mediaId.includes('..')) return '';
+    return safeAudioUrl(`/api/apps/${encodeURIComponent(instanceId)}/view/${encodeURIComponent(view.id)}/media/${encodeURIComponent(mediaId)}`);
+  }
+  return safeAudioUrl(item?.url);
 }
 
 function formatPermissionSummary(permissions) {
@@ -2598,7 +2612,7 @@ function AppView({ instance, onClose, live, overview, refresh, onReloaded, revis
 
   const renderItem = item => {
     const href = safeExternalUrl(item.url);
-    const audioSrc = safeAudioUrl(item.url);
+    const audioSrc = appViewAudioUrl(instance.instanceId, activeView, item);
     const stamp = formatViewTimestamp(item.createdAt ?? item.updatedAt);
     const layout = activeView?.layout ?? 'list';
 

@@ -53,7 +53,7 @@ const HOSTNAME_PATTERN = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[
 const WILDCARD_DOMAIN_PATTERN = /^\*\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/i;
 const ALLOWED_PERMISSION_KEYS = new Set(['network', 'history', 'peerCapabilities', 'credentials']);
 const ALLOWED_CREDENTIAL_TRAIT_KEYS = new Set(['aliasField', 'defaultEnv', 'providerField', 'providerDefaultEnvs', 'precedence', 'policy']);
-const ALLOWED_VIEW_KEYS = new Set(['id', 'title', 'titleZh', 'description', 'descriptionZh', 'layout', 'manageCommand']);
+const ALLOWED_VIEW_KEYS = new Set(['id', 'title', 'titleZh', 'description', 'descriptionZh', 'layout', 'manageCommand', 'mediaCommand']);
 const VALID_JSON_TYPES = new Set(['object', 'array', 'string', 'number', 'integer', 'boolean', 'null']);
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -425,6 +425,9 @@ export function validateAppManifest(value: unknown, expectedId?: string): AppMan
       if (typeof rawView.manageCommand !== 'string' || !VIEW_MANAGE_COMMAND_PATTERN.test(rawView.manageCommand)) {
         throw new Error(`${viewLabel}.manageCommand must match ${VIEW_MANAGE_COMMAND_PATTERN} (only read-only "view" or "read" commands are allowed).`);
       }
+      if (rawView.mediaCommand !== undefined && (typeof rawView.mediaCommand !== 'string' || !VIEW_MANAGE_COMMAND_PATTERN.test(rawView.mediaCommand))) {
+        throw new Error(`${viewLabel}.mediaCommand must match ${VIEW_MANAGE_COMMAND_PATTERN} (only read-only "view" or "read" commands are allowed).`);
+      }
       return {
         id: rawView.id,
         title: rawView.title.trim(),
@@ -433,6 +436,7 @@ export function validateAppManifest(value: unknown, expectedId?: string): AppMan
         ...(rawView.descriptionZh !== undefined ? { descriptionZh: rawView.descriptionZh } : {}),
         layout: rawView.layout as AppDeclarativeViewLayout,
         manageCommand: rawView.manageCommand,
+        ...(rawView.mediaCommand !== undefined ? { mediaCommand: rawView.mediaCommand } : {}),
       };
     });
   }

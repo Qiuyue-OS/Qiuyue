@@ -150,6 +150,7 @@ export {
   type AppManifest,
   type AppManifestPermissions,
   type AppMediaAsset,
+  type AppMediaDescriptor,
   type AppNativeCatalog,
   type AppPermissions,
   type AppPublishEvent,

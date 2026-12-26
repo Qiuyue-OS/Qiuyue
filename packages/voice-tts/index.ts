@@ -9,6 +9,7 @@ import {
   type AppCall,
   type AppContext,
   type AppDeclarativeViewData,
+  type AppMediaDescriptor,
   type AppEvent,
   type AppInspector,
   type AppManifest,
@@ -958,10 +959,26 @@ export class VoiceTtsService {
         subtitle: `${item.voice} · ${item.format}${item.durationSeconds !== undefined ? ` · ${item.durationSeconds}s` : ''}`,
         meta: `${item.model} · ${item.bytes}B · sent ${item.useCount}x`,
         mediaRef: item.voiceId,
-        ...(item.available ? { url: `/api/apps/${encodeURIComponent(this.ctx.instanceId)}/voice/${encodeURIComponent(item.voiceId)}` } : {}),
+        ...(item.available ? { mediaId: item.voiceId } : {}),
         createdAt: item.createdAt,
       })),
       total: listed.total,
+    };
+  }
+
+  /** Read-only media descriptor for WebUI declarative audio playback (never constructs WebUI HTTP routes). */
+  describeMedia(args: { id?: unknown } = {}): AppMediaDescriptor | null {
+    this.recoverPending();
+    const id = typeof args?.id === 'string' ? args.id.trim() : '';
+    const match = VOICE_ID_PATTERN.exec(id);
+    if (!match) return null;
+    const clip = this.getLibrary().find(item => item.id === id);
+    if (!clip || !this.clipFileAvailable(clip)) return null;
+    return {
+      path: `${match[1]}.${clip.ext}`,
+      kind: 'audio',
+      ext: clip.ext,
+      mimeType: clip.mimeType,
     };
   }
 
@@ -1154,6 +1171,7 @@ export function setup(ctx: AppContext) {
   });
 
   ctx.manage?.('view', args => service.viewLibrary(args), { readOnly: true });
+  ctx.manage?.('read_media', args => service.describeMedia(args), { readOnly: true });
 }
 
 export default defineApp({ ...manifest, apiVersion: 3, setup });

@@ -18,6 +18,7 @@ import {
   accountIdGuidance,
   AppsPage,
   AppViewModal,
+  appViewAudioUrl,
   externalServiceHint,
   generateShortObjectId,
   requiresCredentialToEnable,
@@ -1458,6 +1459,17 @@ test('apps.js pure helpers validate safeAudioUrl, accountIdGuidance, object auto
     safeAudioUrl('/api/apps/voice-tts/voice/voice:12345678-1234-1234-1234-123456789abc'),
     '/api/apps/voice-tts/voice/voice:12345678-1234-1234-1234-123456789abc',
   );
+  assert.equal(
+    safeAudioUrl('/api/apps/sound_main/view/clips/media/clip%3A123'),
+    '/api/apps/sound_main/view/clips/media/clip%3A123',
+  );
+  assert.equal(
+    appViewAudioUrl('sound_main', { id: 'clips', mediaCommand: 'read_media' }, { mediaId: 'clip:123' }),
+    '/api/apps/sound_main/view/clips/media/clip%3A123',
+  );
+  assert.equal(appViewAudioUrl('sound_main', { id: 'clips', mediaCommand: 'read_media' }, { mediaId: '../secret' }), '');
+  assert.equal(appViewAudioUrl('sound_main', { id: 'clips', mediaCommand: 'read_media' }, { mediaId: 'a/b' }), '');
+  assert.equal(appViewAudioUrl('sound_main', { id: 'clips' }, { mediaId: 'clip:123' }), '', 'without mediaCommand, mediaId must not invent a URL');
   assert.equal(safeAudioUrl('https://audio.example.com/preview.m4a'), 'https://audio.example.com/preview.m4a');
   for (const bad of [
     '/api/apps/../secrets',
@@ -1804,6 +1816,39 @@ test('Voice TTS AppView renders <audio> for same-origin /api/apps/:id/voice/:voi
   assert.equal(players[0]!.getAttribute('src'), safeSrc);
   assert.equal(players[0]!.getAttribute('preload'), 'none');
   assert.ok(players[0]!.hasAttribute('controls'));
+});
+
+test('generic audio AppView renders <audio> from declarative mediaCommand + mediaId without app-specific routing and drops unsafe mediaIds', async t => {
+  const { mount, root } = mountView(t);
+  setLang('en');
+  t.mock.method(globalThis, 'fetch', async () => Response.json({
+    data: {
+      items: [
+        { id: 'c1', title: 'Generic clip', subtitle: 'ogg', mediaId: 'clip:alpha-1' },
+        { id: 'c2', title: 'Traversal mediaId', mediaId: '../secrets' },
+        { id: 'c3', title: 'Slash mediaId', mediaId: 'sub/clip' },
+        { id: 'c4', title: 'Unavailable clip' },
+      ],
+      total: 4,
+    },
+  }));
+
+  const instance = {
+    instanceId: 'radio_main',
+    appId: 'custom-radio',
+    name: 'Custom Radio',
+    category: 'creative',
+    views: [{ id: 'clips', title: 'Clips', layout: 'audio', manageCommand: 'view', mediaCommand: 'read_media' }],
+  };
+  await act(async () => {
+    render(html`<${AppViewModal} instance=${instance} />`, mount);
+    await setImmediate();
+  });
+  await t.waitFor(() => assert.ok(root.textContent?.includes('Generic clip')));
+
+  const players = [...root.querySelectorAll<HTMLAudioElement>('audio.app-view-audio-player')];
+  assert.equal(players.length, 1, 'only validated mediaId should render <audio>');
+  assert.equal(players[0]!.getAttribute('src'), '/api/apps/radio_main/view/clips/media/clip%3Aalpha-1');
 });
 
 test('AppsPage renders official package update banner, upgrades packages, and handles uninstall confirmation & 409 conflicts', async t => {

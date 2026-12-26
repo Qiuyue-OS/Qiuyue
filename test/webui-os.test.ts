@@ -8,7 +8,9 @@ import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import type { AddressInfo } from 'node:net';
 import { fileURLToPath } from 'node:url';
+import { validateAppManifest } from '../src/app-manifest.js';
 import { loadConfig, resolveDefaultGalleryDirectory } from '../src/config.js';
+import { installPackagedApp } from './packaged-apps.js';
 import { runCli } from '../src/cli.js';
 import { Monitor } from '../src/monitor.js';
 import { WebUi } from '../src/webui/server.js';
@@ -1308,6 +1310,164 @@ test('GET /api/apps/:instanceId/voice/:voiceId streams verified same-origin audi
   assert.equal((await fetchRaw(`/api/apps/voice_main/voice/voice%3A${fakeUuid}`)).status, 404);
 }, (dir, base) => {
   installStaticPkg(dir, 'voice-tts', true);
+  base.apps.voice_main = { app: 'voice-tts', enabled: true };
+  return base;
+}));
+
+test('generic read-only view media contract streams verified audio for any app, blocks traversal/URLs/symlinks/hardlinks/non-readonly commands, and preserves legacy voice routes', () => withOsWebUi(async ({ dir, port, configPath, paths }) => {
+  const fetchRaw = (path: string, headers: Record<string, string> = {}) =>
+    fetch(`http://127.0.0.1:${port}${path}`, {
+      headers: { Authorization: `Bearer ${token}`, ...headers },
+      redirect: 'manual',
+    });
+
+  // 1. Manifest validation strictly allows only read-only view/read mediaCommand
+  assert.throws(() => validateAppManifest({
+    id: 'bad-media-cmd',
+    apiVersion: 3,
+    views: [{ id: 'clips', title: 'Clips', layout: 'audio', manageCommand: 'view', mediaCommand: 'delete_media' }],
+  }), /mediaCommand must match/);
+
+  // 2. Install real runnable voice-tts bundle + prepare synthetic audio files + attack fixtures
+  await installPackagedApp(join(dir, 'apps'), 'voice-tts');
+  const soundDir = join(dir, 'data/apps/sound_main');
+  const voiceDir = join(dir, 'data/apps/voice_main');
+  mkdirSync(join(soundDir, 'clips'), { recursive: true });
+  mkdirSync(voiceDir, { recursive: true });
+
+  const mp3Bytes = Buffer.concat([Buffer.from('ID3\x03\x00\x00\x00\x00\x00\x00'), Buffer.alloc(64, 0xaa)]);
+  const oggBytes = Buffer.concat([Buffer.from('OggS\x00\x02'), Buffer.alloc(48, 0x55)]);
+  const outsideFile = join(dir, 'outside-secret.mp3');
+  writeFileSync(outsideFile, mp3Bytes);
+  writeFileSync(join(soundDir, 'clips', 'intro.mp3'), mp3Bytes);
+  writeFileSync(join(soundDir, 'clips', 'bad.mp3'), Buffer.from('<html>spoofed</html>'));
+  if (process.platform !== 'win32') {
+    symlinkSync(outsideFile, join(soundDir, 'clips', 'sym.mp3'));
+  }
+  linkSync(outsideFile, join(soundDir, 'clips', 'hard.mp3'));
+
+  const voiceUuid = randomUUID();
+  writeFileSync(join(voiceDir, `${voiceUuid}.ogg`), oggBytes);
+
+  // Daemon offline -> generic view media returns 503
+  assert.equal((await fetchRaw('/api/apps/sound_main/view/clips/media/intro')).status, 503);
+
+  // 3. Spin up real control socket serving read-only manage commands
+  const cfg = loadConfig(configPath);
+  const store = new Store(cfg.database);
+  store.setSetting('app:voice_main:library', [
+    { id: `voice:${voiceUuid}`, text: 'Hello', voice: 'alloy', model: 'gpt-4o-mini-tts', format: 'ogg', mimeType: 'audio/ogg', ext: 'ogg', bytes: oggBytes.byteLength, speed: 1, createdAt: 1000, uses: [] },
+  ]);
+  const host = new AppHost();
+  const registry = new AppRegistry({
+    appsDirectory: cfg.appsDirectory,
+    builtins: createBuiltinAppRegistrations({ store, host, defaultGalleryDir: () => resolveDefaultGalleryDirectory(cfg) }),
+  });
+  const thought = { generation: 0, sources: new Set<string>(), triggers: new Set<string>(), lifeOnly: false };
+  const brain = { thought, streaming: false, run: async () => {}, review: async () => {}, steer: async () => false, consolidate: async () => {}, cancelCompaction: () => false, cancelThought: () => false, abort: () => {} };
+  const runtime = new LifeRuntime(cfg, store, brain, brain);
+  const manager = new AppManager({ config: cfg, registry, host, store });
+  const controlServer = await serveControl(cfg.socket, req => handleControl(store, req, runtime, manager, { config: cfg, configPath }));
+
+  try {
+    await manager.start();
+    // Auth, parameter, and declaration guards
+    assert.equal((await fetchRaw('/api/apps/sound_main/view/clips/media/intro', { Authorization: '' })).status, 401);
+    assert.equal((await fetchRaw('/api/apps/sound_main/view/clips/media/intro?mediaCommand=read_media')).status, 400);
+    assert.equal((await fetchRaw('/api/apps/sound_main/view/clips/media/..%2Foutside')).status, 400);
+    assert.equal((await fetchRaw('/api/apps/sound_main/view/unknown/media/intro')).status, 404);
+    assert.equal((await fetchRaw('/api/apps/sound_main/view/plain/media/intro')).status, 404);
+    assert.equal((await fetchRaw('/api/apps/sound_main/view/mutating/media/intro')).status, 403);
+    assert.equal((await fetchRaw('/api/apps/sound_main/view/clips/media/missing')).status, 404);
+
+    // Valid generic audio streaming + Range 206 & 416 (for a completely non-voice-tts app!)
+    const okRes = await fetchRaw('/api/apps/sound_main/view/clips/media/intro');
+    assert.equal(okRes.status, 200);
+    assert.equal(okRes.headers.get('content-type'), 'audio/mpeg');
+    assert.equal(okRes.headers.get('accept-ranges'), 'bytes');
+    assert.equal(okRes.headers.get('content-security-policy'), "default-src 'none'");
+    assert.deepEqual(Buffer.from(await okRes.arrayBuffer()), mp3Bytes);
+
+    const rangeRes = await fetchRaw('/api/apps/sound_main/view/clips/media/intro', { Range: 'bytes=0-11' });
+    assert.equal(rangeRes.status, 206);
+    assert.equal(rangeRes.headers.get('content-range'), `bytes 0-11/${mp3Bytes.byteLength}`);
+    assert.deepEqual(Buffer.from(await rangeRes.arrayBuffer()), mp3Bytes.subarray(0, 12));
+    assert.equal((await fetchRaw('/api/apps/sound_main/view/clips/media/intro', { Range: 'bytes=9999-10000' })).status, 416);
+
+    // Malicious/buggy descriptors returned by an app MUST NEVER read arbitrary files or URLs
+    for (const badId of ['traversal', 'absolute', 'http-url', 'file-url', 'symlink', 'hardlink', 'bad-magic', 'wrong-ext']) {
+      if (badId === 'symlink' && process.platform === 'win32') continue;
+      assert.equal((await fetchRaw(`/api/apps/sound_main/view/clips/media/${badId}`)).status, 404, `must block ${badId}`);
+    }
+
+    // Live voice-tts streams via BOTH generic /view/library/media/:id AND legacy /voice/:voiceId (via read_media!)
+    const genericVoice = await fetchRaw(`/api/apps/voice_main/view/library/media/voice%3A${voiceUuid}`);
+    assert.equal(genericVoice.status, 200);
+    assert.equal(genericVoice.headers.get('content-type'), 'audio/ogg');
+    assert.deepEqual(Buffer.from(await genericVoice.arrayBuffer()), oggBytes);
+
+    const legacyVoiceOnline = await fetchRaw(`/api/apps/voice_main/voice/voice%3A${voiceUuid}`);
+    assert.equal(legacyVoiceOnline.status, 200);
+    assert.equal(legacyVoiceOnline.headers.get('content-type'), 'audio/ogg');
+    assert.deepEqual(Buffer.from(await legacyVoiceOnline.arrayBuffer()), oggBytes);
+
+    // Instance ownership mismatch (--expect-app): sound_main is not voice-tts, and legacy /voice/:id rejects non-audio apps
+    assert.equal((await fetchRaw(`/api/apps/workspace/voice/voice%3A${voiceUuid}`)).status, 400);
+  } finally {
+    controlServer.close();
+    await manager.stop();
+    store.close();
+  }
+
+  // 4. Legacy pre-mediaCommand voice-tts@1.0.1 manifest still serves /voice/:voiceId via isolated legacy boundary
+  const voiceManifestPath = join(dir, 'apps/voice-tts/app.json');
+  const voiceManifest = JSON.parse(readFileSync(voiceManifestPath, 'utf8'));
+  voiceManifest.version = '1.0.1';
+  delete voiceManifest.views[0].mediaCommand;
+  writeFileSync(voiceManifestPath, JSON.stringify(voiceManifest, null, 2));
+  const legacyOldPkg = await fetchRaw(`/api/apps/voice_main/voice/voice%3A${voiceUuid}`);
+  assert.equal(legacyOldPkg.status, 200);
+  assert.equal(legacyOldPkg.headers.get('content-type'), 'audio/ogg');
+  assert.deepEqual(Buffer.from(await legacyOldPkg.arrayBuffer()), oggBytes);
+}, (dir, base) => {
+  // Install real built voice-tts package (with read_media) and a custom non-voice-tts sound-board package
+  const soundPkgDir = join(dir, 'apps', 'sound-board');
+  mkdirSync(soundPkgDir, { recursive: true });
+  writeFileSync(join(soundPkgDir, 'app.json'), JSON.stringify({
+    id: 'sound-board',
+    apiVersion: 3,
+    version: '1.0.0',
+    name: 'Sound Board',
+    category: 'creative',
+    traits: { multiInstance: true, reload: 'hot', essential: false },
+    views: [
+      { id: 'clips', title: 'Clips', layout: 'audio', manageCommand: 'view', mediaCommand: 'read_media' },
+      { id: 'plain', title: 'Plain', layout: 'list', manageCommand: 'view' },
+      { id: 'mutating', title: 'Mutating', layout: 'audio', manageCommand: 'view', mediaCommand: 'read_mutating' },
+    ],
+  }, null, 2));
+  writeFileSync(join(soundPkgDir, 'index.mjs'), `export default {
+    id: 'sound-board',
+    apiVersion: 3,
+    setup(ctx) {
+      ctx.manage('view', () => ({ items: [{ id: 'intro', title: 'Intro', mediaId: 'intro' }], total: 1 }), { readOnly: true });
+      ctx.manage('read_media', ({ id }) => {
+        if (id === 'intro') return { path: 'clips/intro.mp3', kind: 'audio', ext: 'mp3', mimeType: 'audio/mpeg' };
+        if (id === 'traversal') return { path: '../outside-secret.mp3', kind: 'audio', ext: 'mp3' };
+        if (id === 'absolute') return { path: '/etc/passwd', kind: 'audio', ext: 'mp3' };
+        if (id === 'http-url') return { path: 'https://evil.example/a.mp3', kind: 'audio', ext: 'mp3' };
+        if (id === 'file-url') return { path: 'file:///etc/passwd', kind: 'audio', ext: 'mp3' };
+        if (id === 'symlink') return { path: 'clips/sym.mp3', kind: 'audio', ext: 'mp3' };
+        if (id === 'hardlink') return { path: 'clips/hard.mp3', kind: 'audio', ext: 'mp3' };
+        if (id === 'bad-magic') return { path: 'clips/bad.mp3', kind: 'audio', ext: 'mp3' };
+        if (id === 'wrong-ext') return { path: 'clips/intro.mp3', kind: 'audio', ext: 'ogg' };
+        return null;
+      }, { readOnly: true });
+      ctx.manage('read_mutating', () => ({ path: 'clips/intro.mp3', kind: 'audio', ext: 'mp3' }), { readOnly: false });
+    },
+  };\n`);
+  installStaticPkg(dir, 'voice-tts', false);
+  base.apps.sound_main = { app: 'sound-board', enabled: true };
   base.apps.voice_main = { app: 'voice-tts', enabled: true };
   return base;
 }));

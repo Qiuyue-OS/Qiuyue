@@ -24,7 +24,8 @@
       "description": "Synthesized voice clips saved locally on this instance.",
       "descriptionZh": "此实例本地保存的合成语音片段。",
       "layout": "audio",
-      "manageCommand": "view"
+      "manageCommand": "view",
+      "mediaCommand": "read_media"
     }
   ],
   "defaults": {
