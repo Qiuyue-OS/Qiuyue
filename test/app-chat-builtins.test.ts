@@ -292,6 +292,7 @@ test('TELEGRAM_MANIFEST and DISCORD_MANIFEST plus static catalogs validate offli
   const tgEntry = registry.get('telegram')!;
   assert.equal(tgEntry.origin, 'builtin');
   assert.equal(tgEntry.manifest.apiVersion, 3);
+  assert.equal(tgEntry.manifest.version, '1.0.2');
   assert.equal(tgEntry.manifest.category, 'chat');
   assert.equal(tgEntry.manifest.defaultEnabled, false);
   assert.equal(tgEntry.manifest.catalogFile, 'catalog.json');
@@ -327,6 +328,7 @@ test('TELEGRAM_MANIFEST and DISCORD_MANIFEST plus static catalogs validate offli
   const methodNames = [...declarations.matchAll(/^    ([a-zA-Z0-9_]+)(?:\(|: ApiMethods<F>)/gm)].map(m => m[1]);
   assert.equal(methodNames.length, 187);
   assert.deepEqual(tgCatalog.actions.map(a => a.name).sort(), methodNames.sort());
+  assert.deepEqual(tgCatalog.frequent, ['getChat', 'sendMessage', 'sendPhoto', 'sendSticker', 'sendVoice', 'sendDocument', 'sendVideo', 'setMessageReaction']);
   const sendMediaGroup = tgCatalog.actions.find(a => a.name === 'sendMediaGroup')!;
   assert.equal(Check(sendMediaGroup.inputSchema as any, { chat_id: '-100123', media: [{ type: 'photo', media: { file: '/tmp/photo.png' }, caption: 'ok' }] }), true);
   assert.equal(Check(sendMediaGroup.inputSchema as any, { chat_id: '-100123', media: [{ type: 'not_real', media: 'id' }] }), false);

@@ -9,6 +9,7 @@ import {
 
 interface RawTelegramCatalog {
   source: Record<string, string>;
+  frequent: string[];
   definitions: Record<string, JsonSchema>;
   actions: AppCatalogAction[];
 }
@@ -57,7 +58,7 @@ export function loadTelegramStaticCatalog(): AppCatalogFile {
       ...action,
       inputSchema: completeSchema(action.inputSchema, raw.definitions ?? {}),
     }));
-    cachedCatalog = validateAppCatalog({ source, actions }, 'telegram/catalog.json');
+    cachedCatalog = validateAppCatalog({ source, frequent: raw.frequent, actions }, 'telegram/catalog.json');
   }
   return structuredClone(cachedCatalog);
 }

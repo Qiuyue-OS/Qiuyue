@@ -7,6 +7,16 @@
     "license": "MIT",
     "coverage": "Every ApiMethods member in @grammyjs/types 5.0.0, including deprecated aliases."
   },
+  "frequent": [
+    "getChat",
+    "sendMessage",
+    "sendPhoto",
+    "sendSticker",
+    "sendVoice",
+    "sendDocument",
+    "sendVideo",
+    "setMessageReaction"
+  ],
   "definitions": {
     "AcceptedGiftTypes": {
       "description": "This object describes the types of gifts that can be gifted to a user or a chat.",

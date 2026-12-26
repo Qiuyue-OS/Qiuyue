@@ -39,7 +39,9 @@ const actions = methods.map(({ name, summary }) => {
   if (inputSchema.type !== 'object') throw new Error(`Non-object Telegram input: ${name}`);
   return { name, summary, inputSchema, readOnly: name.startsWith('get') && name !== 'getUpdates', invariants: name === 'getUpdates' ? ['Calling getUpdates controls the update offset and may acknowledge pending updates. The adapter serializes it with background polling.'] : [] };
 });
-const result = { source: { name: '@grammyjs/types', repository: 'https://github.com/grammyjs/types', package: '@grammyjs/types', version: pkg.version, license: 'MIT', coverage: 'Every ApiMethods member in @grammyjs/types 5.0.0, including deprecated aliases.' }, definitions: Object.fromEntries(Object.entries(definitions).sort(([a], [b]) => a.localeCompare(b, 'en'))), actions };
+// Declare common chat tools up front and keep the rest of the API available through find_tools.
+const frequent = ['getChat', 'sendMessage', 'sendPhoto', 'sendSticker', 'sendVoice', 'sendDocument', 'sendVideo', 'setMessageReaction'];
+const result = { source: { name: '@grammyjs/types', repository: 'https://github.com/grammyjs/types', package: '@grammyjs/types', version: pkg.version, license: 'MIT', coverage: 'Every ApiMethods member in @grammyjs/types 5.0.0, including deprecated aliases.' }, frequent, definitions: Object.fromEntries(Object.entries(definitions).sort(([a], [b]) => a.localeCompare(b, 'en'))), actions };
 mkdirSync(new URL('../packages/telegram/', import.meta.url), { recursive: true });
 writeFileSync(new URL('../packages/telegram/LICENSE', import.meta.url), readFileSync(new URL('../node_modules/@grammyjs/types/LICENSE', import.meta.url)));
 writeFileSync(new URL('../packages/telegram/catalog.json', import.meta.url), JSON.stringify(result, null, 2) + '\n');

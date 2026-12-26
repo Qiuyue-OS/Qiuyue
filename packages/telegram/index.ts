@@ -47,7 +47,7 @@ export const TELEGRAM_MANIFEST: AppManifest = {
   id: 'telegram',
   apiVersion: 3,
   name: 'Telegram',
-  version: '1.0.1',
+  version: '1.0.2',
   description: 'Connect a Telegram Bot via the Telegram Bot API (HTTP, multipart uploads, and optional long polling).',
   category: 'chat',
   apiVersionLabel: `@grammyjs/types ${TELEGRAM_CATALOG_VERSION}`,
@@ -330,6 +330,7 @@ export function createTelegramApp(deps?: TelegramAppDeps): AppDefinition {
         version: `@grammyjs/types ${catalog.source?.version ?? TELEGRAM_CATALOG_VERSION}`,
         ...(catalog.source ? { source: catalog.source } : {}),
         actions: catalog.actions,
+        frequent: catalog.frequent,
         staleActions: TELEGRAM_SOCIAL_ACTIONS,
         endsThoughtActions: TELEGRAM_SOCIAL_ACTIONS,
         promptNotes: [

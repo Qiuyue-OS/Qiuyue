@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { fauxAssistantMessage as answer, fauxText, fauxThinking, fauxToolCall as call, getCurrentSystemPrompt, getCurrentTools, toToolDeclaration, type Message } from '@earendil-works/pi-ai';
 import { deferred, fixture, event, normalizeQqInbound, textMsg } from './helpers.js';
 import { LifeRuntime } from '../src/runtime.js';
-import { textTokens, toModelMessages } from '../src/context.js';
+import { estimateTokens, textTokens, toModelMessages } from '../src/context.js';
 import { digest } from '../src/store.js';
 import type { ContextCheckpoint } from '../src/context.js';
 
@@ -274,6 +274,48 @@ test('a thought that only looked things up leaves her note and none of the looku
     f.faux.setResponses([context => { assert.match(JSON.stringify(context.messages), /Nothing here for me\..*Answering.*Done\./); return answer('Continue'); }]);
     await f.brain.run(f.store.claim(10)!);
   } finally { f.store.close(); }
+});
+
+test('Telegram fits beside QQ and Discord, shrinks upfront schemas, and loads a permitted rare tool on the next request', async t => {
+  const f = fixture();
+  t.after(() => f.store.close());
+  f.cfg.apps.telegram_main!.enabled = true;
+  f.cfg.apps.discord_main!.enabled = true;
+  f.cfg.model = {
+    provider: 'test', id: 'mixed-chat', api: 'openai-completions', baseUrl: 'https://model.example/v1',
+    apiKeyEnv: 'TEST_KEY', input: ['text', 'image'], contextWindow: 128_000, maxTokens: 32_768,
+  };
+  f.restart();
+  const telegram = (messages: Message[]) => getCurrentTools(messages)
+    .map(tool => tool.name).filter(name => name.startsWith('telegram_main__')).sort();
+  const rare = 'telegram_main__getChatMember', denied = 'telegram_main__deleteMessage';
+  const upfrontTokens = estimateTokens(
+    f.tools.declared().filter(tool => tool.name.startsWith('telegram_main__')).map(toToolDeclaration),
+  );
+  const requests: string[][] = [];
+  event(f.store);
+  f.faux.setResponses([
+    context => {
+      requests.push(telegram(context.messages));
+      return answer(call('find_tools', { names: [rare, denied] }));
+    },
+    context => { requests.push(telegram(context.messages)); return answer('Ready.'); },
+  ]);
+  await f.brain.run(f.store.claim(20)!);
+  const common = ['getChat', 'sendDocument', 'sendMessage', 'sendPhoto', 'sendSticker', 'sendVideo', 'sendVoice', 'setMessageReaction']
+    .map(name => 'telegram_main__' + name);
+  assert.deepEqual(requests, [common, [...common, rare].sort()]);
+  assert.equal(f.store.actions().length, 0);
+
+  f.cfg.model.deferredTools = 'never';
+  f.restart();
+  const allTelegram = f.tools.declared().filter(tool => tool.name.startsWith('telegram_main__'));
+  const upfront = allTelegram.map(tool => tool.name);
+  assert.ok(upfront.includes(rare));
+  assert.ok(!upfront.includes(denied));
+  assert.equal(f.tools.deferred().length, 0);
+  const allTokens = estimateTokens(allTelegram.map(toToolDeclaration));
+  assert.ok(upfrontTokens < allTokens * 0.15, `expected deferred Telegram upfront schema tokens (${upfrontTokens}) to be <15% of full (${allTokens})`);
 });
 
 test('asking find_tools about a tool that is already callable leaves with its thought', async () => {

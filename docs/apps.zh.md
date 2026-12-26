@@ -88,7 +88,7 @@ npm run app:install -- <id...> [--dir /path/to/apps]
 
 - **`local-chat`：** 无需任何外部聊天平台账号即可在本地直接对话，将房间映射为规范私聊（`local:<accountId>:private:<roomId>`）。经 CLI（`apps manage <id> send`）或 WebUI **本地对话**抽屉发送的消息严格属于普通**社交请求**，绝非运行控制指令（[ADR-0003](adr/0003-separate-runtime-control-from-social-requests.md)）。支持 `drawing:<uuid>` / `voice:<uuid>` 媒体引用及跨应用能力分享。
 - **`discord`：** 启动时通过 `GET /users/@me` 与 Gateway `READY` 双重核验机器人身份。预先声明 16 个高频操作，其余操作通过 `find_tools` 按需加载（[ADR-0023](adr/0023-load-seldom-used-tools-on-demand.md)）。支持 `files: ["drawing:<uuid>"]` / `voice:<uuid>` multipart 上传及 Discord CDN 图片、音频、视频与 PDF 感知。
-- **`telegram`：** 启动时通过 `getMe` 核验身份。长轮询在推进已保存 offset 前先持久化每条更新，并与 `getUpdates`、`setWebhook`、`deleteWebhook`、`close`、`logOut` 串行化。下载媒体需启用 `getFile` 权限，含 Bot Token 的下载地址不会离开应用内部。支持本地 `{ "file", "filename", "contentType" }` 上传与 `drawing:<uuid>` 引用。
+- **`telegram`：** 启动时通过 `getMe` 核验身份。每个账号默认预先声明 8 个常用操作，其余已获许可的操作通过 `find_tools` 按需加载（[ADR-0023](adr/0023-load-seldom-used-tools-on-demand.md)）。将 `model.deferredTools` 设为 `never` 会使每次请求携带所有已获许可的工具定义，可能耗尽输入预算。长轮询在推进已保存 offset 前先持久化每条更新，并与 `getUpdates`、`setWebhook`、`deleteWebhook`、`close`、`logOut` 串行化。下载媒体需启用 `getFile` 权限，含 Bot Token 的下载地址不会离开应用内部。支持本地 `{ "file", "filename", "contentType" }` 上传与 `drawing:<uuid>` 引用。
 - **`qq-bot`：** 使用 `accountId`（AppID）与 `tokenEnv`（AppSecret，默认 `QQ_BOT_SECRET`）对接腾讯官方 QQ 机器人开放平台（及兼容 QQ Bot API v2 的网关），支持 OAuth2 `getAppAccessToken` 换票刷新与可选 `authMode: "static"`、WebSocket 长连接（默认）与本地 Ed25519 Webhook 回调（`receive: "webhook"`）、自动被动 `msg_id` 回填与持久化递增 `msg_seq`、富媒体上传（`file_data` / multipart `file_image`）及可选无 shell 的 `silkEncoder` 语音转码。独立使用 `platform: "qqbot"`，可与外部安装的第三方 `platform: "qq"` 应用（如独立仓库 `qiuyue-app-snowluma`）无冲突并存。
 
 ### 线上生活与媒体应用
