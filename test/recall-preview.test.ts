@@ -247,3 +247,136 @@ test('a model handoff that must flatten calls links an unread page without copyi
   await brain.run(store.claim(1)!);
   assert.ok(store.forgetPlan(id).includes('state:activity'));
 });
+
+for (const order of ['small-first', 'huge-first'] as const) {
+  test(`overflow retry shortens ALL parallel pending recalls before compactionSplit (${order}), preserves exact counts, sources, and read_context originals`, async t => {
+    const f = fixture();
+    const { store } = f;
+    t.after(() => store.close());
+    f.cfg.limits.contextTokens = 36_000;
+    f.cfg.limits.outputReserveTokens = 2048;
+    f.cfg.limits.contextSafetyTokens = 500;
+    f.cfg.compaction.keepRecentTokens = 200;
+    f.cfg.compaction.summaryMaxTokens = 300;
+    f.cfg.memory.recentEvents = 1;
+    f.restart();
+
+    const makeMem = (title: string, content: string, group: number) =>
+      store.writeMemory({ kind: 'note', title, content, importance: 5, sources: [event(store, `src-${title}`, group).id] }, false);
+    const m1 = makeMem('Small', 'M1-START ' + '茶'.repeat(1200) + ' M1-END', 201);
+    const m2a = makeMem('HugeHead', 'M2A-HEAD ' + '琴'.repeat(2500) + ' M2A-END', 202);
+    const m2mid = makeMem('HugeMid', 'M2MID-HIDDEN ' + '雨'.repeat(2500) + ' M2MID-END', 203);
+    const m2b = makeMem('HugeTail', 'M2B-START ' + '风'.repeat(2500) + ' M2B-TAIL', 204);
+    store.acknowledge(store.claim(20)!.batchId);
+    // Warm up one older exchange so compaction has history to summarize.
+    event(store, 'Warmup ' + '山'.repeat(800), 300);
+    f.faux.setResponses([answer('Warmup done')]);
+    await f.brain.run(store.claim(10)!);
+
+    event(store, 'Recall both in parallel', 100);
+    const callSmall = call('recall', { id: m1.id }, { id: 'r_small' });
+    const callHugeBatch = call('recall', { ids: [m2a.id, m2mid.id, m2b.id] }, { id: 'r_huge' });
+    let summarySawAnyRecall = false;
+    let smallPreviewText = '';
+    let hugePreviewText = '';
+    let ctxSmall = '';
+    let ctxHuge = '';
+
+    f.faux.setResponses([
+      answer(order === 'small-first' ? [callSmall, callHugeBatch] : [callHugeBatch, callSmall]),
+      () => {
+        // Tighten budget right before overflow retry so unshortened r_huge alone would blow compactionSplit room!
+        f.cfg.limits.contextTokens = 16_000;
+        return answer('', { stopReason: 'error', errorMessage: 'prompt is too long: 25000 tokens > 16000 maximum' });
+      },
+      ctx => {
+        const serialized = JSON.stringify(ctx.messages);
+        summarySawAnyRecall = serialized.includes('M1-START') || serialized.includes('M2A-HEAD') || serialized.includes('M2MID-HIDDEN');
+        return answer('Summary of warmup.');
+      },
+      ctx => {
+        const rSmall = ctx.messages.find(m => m.role === 'toolResult' && m.toolCallId === 'r_small');
+        const rHuge = ctx.messages.find(m => m.role === 'toolResult' && m.toolCallId === 'r_huge');
+        smallPreviewText = rSmall?.role === 'toolResult' && rSmall.content[0]?.type === 'text' ? rSmall.content[0].text : '';
+        hugePreviewText = rHuge?.role === 'toolResult' && rHuge.content[0]?.type === 'text' ? rHuge.content[0].text : '';
+        // Rejected first attempt must not have counted anything yet.
+        assert.equal(store.recalls(m1.id), undefined);
+        assert.equal(store.recalls(m2a.id), undefined);
+        assert.equal(store.recalls(m2mid.id), undefined);
+        assert.equal(store.recalls(m2b.id), undefined);
+        ctxSmall = smallPreviewText.match(/ctx:[0-9a-f]+/)?.[0] ?? '';
+        ctxHuge = hugePreviewText.match(/ctx:[0-9a-f]+/)?.[0] ?? '';
+        return answer(call('set_activity', { activity: 'Used shortened parallel recalls' }));
+      },
+      answer('Done'),
+    ]);
+    await f.brain.run(store.claim(10)!);
+
+    assert.equal(store.logs(100).some(l => l.kind === 'context_overflow_recovered'), true, 'must recover regardless of call order');
+    assert.equal(summarySawAnyRecall, false, 'pending parallel recalls must stay out of summary');
+    assert.match(smallPreviewText, /"preview":true/);
+    assert.match(hugePreviewText, /"preview":true/);
+    assert.ok(hugePreviewText.includes('M2A-HEAD') && hugePreviewText.includes('M2B-TAIL') && !hugePreviewText.includes('M2MID-HIDDEN'));
+    // Exact counts & attribution: visible ends counted & cited; hidden middle NEVER counted or cited!
+    assert.equal(store.recalls(m1.id)?.deliberate, 1);
+    assert.equal(store.recalls(m2a.id)?.deliberate, 1);
+    assert.equal(store.recalls(m2mid.id), undefined);
+    assert.equal(store.recalls(m2b.id)?.deliberate, 1);
+    assert.equal(store.forgetPlan(m1.id).includes('state:activity'), true);
+    assert.equal(store.forgetPlan(m2a.id).includes('state:activity'), true);
+    assert.equal(store.forgetPlan(m2b.id).includes('state:activity'), true);
+    assert.equal(store.forgetPlan(m2mid.id).includes('state:activity'), false);
+    // Both original full records are readable via read_context!
+    assert.ok(ctxSmall && ctxHuge);
+    f.cfg.limits.contextTokens = 64_000;
+    event(store, 'Read back both originals', 100);
+    let readSmallOk = false, readHugeOk = false;
+    f.faux.setResponses([
+      answer([call('read_context', { id: ctxSmall }, { id: 'rc_s' }), call('read_context', { id: ctxHuge }, { id: 'rc_h' })]),
+      ctx => {
+        const s = ctx.messages.find(m => m.role === 'toolResult' && m.toolCallId === 'rc_s');
+        const h = ctx.messages.find(m => m.role === 'toolResult' && m.toolCallId === 'rc_h');
+        readSmallOk = Boolean(s?.role === 'toolResult' && !s.isError && JSON.stringify(s.content).includes('M1-END'));
+        readHugeOk = Boolean(h?.role === 'toolResult' && !h.isError && JSON.stringify(h.content).includes('M2A-HEAD'));
+        return answer('Read originals');
+      },
+    ]);
+    await f.brain.run(store.claim(10)!);
+    assert.equal(readSmallOk, true);
+    assert.equal(readHugeOk, true);
+  });
+}
+
+test('overflow retry with parallel huge recalls and zero prior history recovers by shortening previews without requiring a summary', async t => {
+  const f = fixture();
+  const { store } = f;
+  t.after(() => store.close());
+  f.cfg.limits.contextTokens = 26_000;
+  f.cfg.limits.outputReserveTokens = 2048;
+  f.cfg.limits.contextSafetyTokens = 500;
+  f.cfg.memory.recentEvents = 0;
+  f.restart();
+  const m1 = store.writeMemory({ kind: 'note', title: 'First', content: 'NOHIST1-' + '茶'.repeat(3000), importance: 5, sources: [event(store, 'o1', 201).id] }, false);
+  const m2 = store.writeMemory({ kind: 'note', title: 'Second', content: 'NOHIST2-' + '琴'.repeat(3000), importance: 5, sources: [event(store, 'o2', 202).id] }, false);
+  store.acknowledge(store.claim(20)!.batchId);
+
+  event(store, 'Fresh session parallel recall', 100);
+  let bothPreview = false;
+  f.faux.setResponses([
+    answer([call('recall', { id: m1.id }, { id: 'p1' }), call('recall', { id: m2.id }, { id: 'p2' })]),
+    answer('', { stopReason: 'error', errorMessage: 'prompt is too long: 30000 tokens > 26000 maximum' }),
+    ctx => {
+      const r1 = ctx.messages.find(m => m.role === 'toolResult' && m.toolCallId === 'p1');
+      const r2 = ctx.messages.find(m => m.role === 'toolResult' && m.toolCallId === 'p2');
+      const t1 = r1?.role === 'toolResult' && r1.content[0]?.type === 'text' ? r1.content[0].text : '';
+      const t2 = r2?.role === 'toolResult' && r2.content[0]?.type === 'text' ? r2.content[0].text : '';
+      bothPreview = t1.includes('"preview":true') && t2.includes('"preview":true');
+      return answer('Recovered without summary');
+    },
+  ]);
+  await f.brain.run(store.claim(10)!);
+  assert.equal(bothPreview, true);
+  assert.equal(store.logs(100).some(l => l.kind === 'context_overflow_recovered'), true);
+  assert.equal(store.recalls(m1.id)?.deliberate, 1);
+  assert.equal(store.recalls(m2.id)?.deliberate, 1);
+});

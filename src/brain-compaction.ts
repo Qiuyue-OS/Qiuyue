@@ -245,14 +245,14 @@ export class ContextCompactor {
 
   private prune(messages: AgentMessage[], recent: number, thought: ThoughtContext, live = messages) {
     const pruned = pruneToolResults(messages, recent);
-    let pending: AgentMessage | undefined;
+    const pendingList: AgentMessage[] = [];
     const seedSources = this.seedSourcesFor(messages);
     const originals = messages.filter((message, i) => {
       const shown = pruned.messages[i]!;
       // Background jobs work on a clone. Check ownership against the live
       // message, and keep both candidates until a decision accepts one.
       if (message.role === 'toolResult' && this.host.pendingInputs.has(live[i]!)) {
-        pending ??= shown;
+        pendingList.push(shown);
         if (shown !== message) this.host.pendingInputs.add(shown);
       }
       return shown !== message;
@@ -265,7 +265,7 @@ export class ContextCompactor {
         }
       });
     }
-    return { ...pruned, pending };
+    return { ...pruned, pending: pendingList[0], pendingList };
   }
 
   /** Bring the context under limit: prune old tool results first, and summarize older exchanges only if that is not enough. */
@@ -310,7 +310,7 @@ export class ContextCompactor {
   }
 
   private async compact(
-    { messages, pending }: { messages: AgentMessage[]; pending?: AgentMessage },
+    { messages, pending, pendingList = pending ? [pending] : [] }: { messages: AgentMessage[]; pending?: AgentMessage; pendingList?: AgentMessage[] },
     runtime: RuntimeSnapshot,
     budget: number,
     ownerModel: Model<any>,
@@ -327,10 +327,31 @@ export class ContextCompactor {
     const { model, stream } = this.host.summaryBackend ?? { model: ownerModel, stream: this.host.stream };
     const { window } = modelBudget(model, use.compactionContextTokens, config.compaction.summaryMaxTokens, config.limits.contextSafetyTokens);
     const summaryLimit = config.compaction.summaryMaxTokens;
+    // On an overflow retry, shorten every pending recall result BEFORE splitting
+    // so parallel large recalls neither fail compactionSplit prematurely nor survive unshortened.
+    const shortened = new Map<AgentMessage, AgentMessage>();
+    const shortenedOriginals: AgentMessage[] = [];
+    if (keepRecentTokens === 0 && pendingList.length) {
+      for (const item of pendingList) {
+        if (item.role !== 'toolResult') continue;
+        const text = recallPreview(item, contextRecordId(item), 100);
+        const block = item.content[0];
+        if (text && block?.type === 'text' && text.length < block.text.length) {
+          shortened.set(item, { ...item, content: [{ type: 'text' as const, text }] });
+          shortenedOriginals.push(item);
+        }
+      }
+    }
+    const workingMessages = shortened.size ? messages.map(message => shortened.get(message) ?? message) : messages;
+    const effectivePending = pending ? (shortened.get(pending) ?? pending) : undefined;
+    const commitShortened = () => {
+      if (shortenedOriginals.length) store.archiveContext(shortenedOriginals, []);
+      for (const preview of shortened.values()) this.host.pendingInputs.add(preview);
+    };
     // A single long observation can accumulate several state changes without any
     // older exchange to summarize. Keep its calls, receipts and tool declarations intact.
-    if (!background && messages.filter(isRuntimeMessage).length > 1) {
-      const body = messages.filter(message => !isRuntimeMessage(message));
+    if (!background && (workingMessages.filter(isRuntimeMessage).length > 1 || shortened.size > 0)) {
+      const body = workingMessages.filter(message => !isRuntimeMessage(message));
       const latest = body.findLastIndex(message => message.role === 'observation');
       if (latest >= 0 && latest === body.findIndex(message => message.role !== 'system')) {
         const state = snapshotForTail(runtime, body, budget, budget - estimatedContextTokens(body));
@@ -338,6 +359,7 @@ export class ContextCompactor {
         const after = estimatedContextTokens(next);
         if (after <= budget && after < estimatedContextTokens(messages)) {
           ensureCurrent(store, thought, signal);
+          commitShortened();
           this.host.meter.reset();
           this.host.setRuntimeSnapshot(state, next.at(-1)!);
           return next;
@@ -346,10 +368,10 @@ export class ContextCompactor {
     }
     let snapshotRuntime: RuntimeSnapshot;
     const { system, pinned, removed, kept } = compactionSplit(
-      messages, Math.min(keepRecentTokens ?? config.compaction.keepRecentTokens, budget), budget, summaryLimit + 100,
+      workingMessages, Math.min(keepRecentTokens ?? config.compaction.keepRecentTokens, budget), budget, summaryLimit + 100,
       owner === 'review', {
         supersedes: isRuntimeMessage,
-        pending,
+        pending: effectivePending,
         snapshot: (tail, available) => {
           snapshotRuntime = snapshotForTail(runtime, tail, budget, available);
           return runtimeMessage(runtimeUpdate(snapshotRuntime)!);
@@ -357,17 +379,6 @@ export class ContextCompactor {
       },
     );
     if (!removed.length) throw new Error('No older exchanges can be safely compacted; reduce the latest input or increase the context budget.');
-    // An overflow retry may have almost no history before the pending exchange.
-    // Shorten its excerpts rather than putting unaccepted material in the summary.
-    if (keepRecentTokens === 0 && pending?.role === 'toolResult') {
-      const text = recallPreview(pending, contextRecordId(pending), 100);
-      const block = pending.content[0];
-      if (text && block?.type === 'text' && text.length < block.text.length) {
-        const preview = { ...pending, content: [{ type: 'text' as const, text }] };
-        kept[kept.indexOf(pending)] = preview;
-        this.host.pendingInputs.add(preview);
-      }
-    }
     const pendingIds = background ? new Set([...this.host.pendingInputs].map(contextRecordId)) : undefined;
     const isPending = (message: AgentMessage) => this.host.pendingInputs.has(message) || Boolean(pendingIds?.has(contextRecordId(message)));
     const seedSources = this.seedSourcesFor(removed);
@@ -408,7 +419,7 @@ export class ContextCompactor {
     // Reuse the complete warm prefix when it fits both token and binary-size limits; drop recent exchanges otherwise.
     let request: AgentMessage[] = [system, ...pinned, ...removed, ...kept, directive];
     const fits = (candidate: AgentMessage[]) => meter.measure(candidate, modelRoute(model)).tokens + summaryLimit + config.limits.contextSafetyTokens <= window;
-    let includedRecentContext = !pending && !options?.excludeRecent && inlineBinaryBytes(request) <= DEFAULT_MAX_REQUEST_IMAGE_BYTES && fits(request);
+    let includedRecentContext = !effectivePending && !options?.excludeRecent && inlineBinaryBytes(request) <= DEFAULT_MAX_REQUEST_IMAGE_BYTES && fits(request);
     if (!includedRecentContext) request = [system, ...pinned, ...removed, directive];
     if (options?.excludeRecent && inlineBinaryBytes(request) > 0) {
       request = foldImages(request, this.host.imageViewer, OMITTED_PAYLOAD_TOO_LARGE).messages;
@@ -495,6 +506,7 @@ export class ContextCompactor {
     const record = { runId, owner, provider: model.provider, model: model.id, beforeTokens: result.before, afterTokens: result.after, removedMessages: removed.length, includedRecentContext, ...(truncated ? { truncated } : {}), ...(failure ? { setAside: failure } : {}), ...(unloaded.length ? { unloadedTools: unloaded } : {}), firstKeptRecordId: kept[0] ? contextRecordId(kept[0]) : undefined, summaryRecordId: contextRecordId(result.summary) };
     if (background) { background.summary = result.summary; background.record = record; }
     else {
+      commitShortened();
       store.archiveContext([result.summary], carriedList.length ? [...new Set([...thought.sources, ...carriedList])] : [...thought.sources]);
       if (carriedList.length) this.host.pendingInputs.add(result.summary);
       this.host.meter.reset();
