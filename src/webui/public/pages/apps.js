@@ -653,8 +653,29 @@ function InlineSecretControl({
   </div>`;
 }
 
+// The enclosing save/create action must know when a visible draft cannot be
+// represented by the last valid settings object, including in nested fields.
+function useJsonValidation() {
+  const [errors, setErrors] = useState(new Set());
+  const report = (field, invalid) => setErrors(previous => {
+    if (previous.has(field) === invalid) return previous;
+    const next = new Set(previous);
+    if (invalid) next.add(field);
+    else next.delete(field);
+    return next;
+  });
+  return { invalid: errors.size > 0, report, clear: () => setErrors(new Set()) };
+}
+
+function objectArray(text) {
+  try {
+    const rows = JSON.parse(text);
+    if (Array.isArray(rows) && rows.every(row => row && typeof row === 'object' && !Array.isArray(row))) return rows;
+  } catch { /* Keep the verbatim input until the operator fixes it. */ }
+}
+
 /** Visual row editor for `type: "array"` with `items: { type: "object", properties: ... }` (e.g. RSS feeds, YouTube channels). */
-function ObjectArrayField({ appId = '', fieldId, fieldKey, prop, value, unset, fallback, onChange }) {
+function ObjectArrayField({ validation, appId = '', fieldId, fieldKey, prop, value, unset, fallback, onChange }) {
   const [jsonMode, setJsonMode] = useState(false);
   const [jsonDraft, setJsonDraft] = useState(undefined);
   const autoIdsRef = useRef(new Map());
@@ -751,31 +772,11 @@ function ObjectArrayField({ appId = '', fieldId, fieldKey, prop, value, unset, f
     commitRows(nextRows);
   };
 
-  let jsonInvalid = false;
-  if (jsonMode && jsonDraft !== undefined && jsonDraft.trim()) {
-    try {
-      const parsed = JSON.parse(jsonDraft);
-      if (!Array.isArray(parsed)) jsonInvalid = true;
-    } catch { jsonInvalid = true; }
-  }
-
+  const jsonInvalid = jsonDraft !== undefined && !objectArray(jsonDraft);
   const toggleJsonMode = () => {
-    if (jsonMode) {
-      if (jsonDraft !== undefined) {
-        try {
-          const parsed = jsonDraft.trim() ? JSON.parse(jsonDraft) : [];
-          if (!Array.isArray(parsed)) return;
-          commitRows(parsed);
-          setJsonDraft(undefined);
-        } catch {
-          return;
-        }
-      }
-      setJsonMode(false);
-    } else {
-      setJsonDraft(JSON.stringify(rows, null, 2));
-      setJsonMode(true);
-    }
+    if (jsonInvalid) return;
+    setJsonDraft(undefined);
+    setJsonMode(!jsonMode);
   };
 
   return html`<div class="schema-array-editor" data-array-field=${fieldKey}>
@@ -791,26 +792,18 @@ function ObjectArrayField({ appId = '', fieldId, fieldKey, prop, value, unset, f
     ${jsonMode ? html`
       <textarea id=${fieldId} rows="6" class=${`mono ${jsonInvalid ? 'invalid' : ''}`}
         value=${jsonDraft ?? JSON.stringify(rows, null, 2)}
+        aria-invalid=${jsonInvalid}
         onInput=${event => {
           const txt = event.currentTarget.value;
           setJsonDraft(txt);
-          if (!txt.trim()) { commitRows([]); return; }
-          try {
-            const parsed = JSON.parse(txt);
-            if (Array.isArray(parsed)) commitRows(parsed);
-          } catch { /* wait until valid JSON */ }
+          const parsed = objectArray(txt);
+          validation.report(fieldId, !parsed);
+          if (parsed) commitRows(parsed);
         }}
         onBlur=${() => {
-          if (jsonDraft === undefined) return;
-          try {
-            const parsed = jsonDraft.trim() ? JSON.parse(jsonDraft) : [];
-            if (Array.isArray(parsed)) {
-              commitRows(parsed);
-              setJsonDraft(undefined);
-            }
-          } catch { /* keep invalid JSON draft for user to fix */ }
+          if (!jsonInvalid) setJsonDraft(undefined);
         }}></textarea>
-      ${jsonInvalid ? html`<div class="field-help warn">${t('Enter a valid JSON array of objects.', '请输入合法的 JSON 对象数组。')}</div>` : null}
+      ${jsonInvalid ? html`<div class="field-help warn">${t('Enter a JSON array of objects. Use [] to clear the list.', '请输入合法的 JSON 对象数组，清空列表请输入 []。')}</div>` : null}
     ` : html`
       <div class="schema-array-rows">
         ${rows.length ? rows.map((row, index) => html`
@@ -893,7 +886,7 @@ function localizedSchemaMeta(appId, key, prop, _parentKey) {
 }
 
 /** Recursively renders JSON Schema properties (`configSchema` + `defaults`) as native controls. */
-function SchemaFields({ appId = '', schema, defaults, value, onChange, secretMap, secretRevision = '', onSecretSaved, onReloadSecrets, prefix = 'schema', parentKey = '' }) {
+function SchemaFields({ validation, appId = '', schema, defaults, value, onChange, secretMap, secretRevision = '', onSecretSaved, onReloadSecrets, prefix = 'schema', parentKey = '' }) {
   const [draftTexts, setDraftTexts] = useState({});
   if (!schema || typeof schema !== 'object' || !schema.properties) return null;
   const entries = Object.entries(schema.properties);
@@ -951,7 +944,7 @@ function SchemaFields({ appId = '', schema, defaults, value, onChange, secretMap
             ${numHint ? html`<span class="muted small nowrap">${numHint}</span>` : null}
           </div>`;
         } else if (type === 'array' && prop.items?.type === 'object' && prop.items?.properties) {
-          control = html`<${ObjectArrayField}
+          control = html`<${ObjectArrayField} validation=${validation}
             appId=${appId}
             fieldId=${fieldId}
             fieldKey=${key}
@@ -1010,13 +1003,16 @@ function SchemaFields({ appId = '', schema, defaults, value, onChange, secretMap
           if (draft !== undefined && draft.trim()) {
             try { JSON.parse(draft); } catch { invalid = true; }
           }
-          control = html`<textarea id=${fieldId} rows="4" class=${`mono ${invalid ? 'invalid' : ''}`}
+          control = html`<textarea id=${fieldId} rows="4" aria-invalid=${invalid} class=${`mono ${invalid ? 'invalid' : ''}`}
             value=${draft ?? currentJson}
             onInput=${event => {
               const txt = event.currentTarget.value;
               setDraftTexts(prev => ({ ...prev, [key]: txt }));
-              if (!txt.trim()) { setKey(key, undefined); return; }
-              try { setKey(key, JSON.parse(txt)); } catch { /* wait until valid JSON */ }
+              try {
+                const parsed = txt.trim() ? JSON.parse(txt) : undefined;
+                validation.report(fieldId, false);
+                setKey(key, parsed);
+              } catch { validation.report(fieldId, true); }
             }}
             onBlur=${() => {
               const txt = draftTexts[key];
@@ -1046,7 +1042,7 @@ function SchemaFields({ appId = '', schema, defaults, value, onChange, secretMap
       return html`<fieldset key=${key} class="app-schema-group">
         <legend>${meta.title}</legend>
         ${meta.description ? html`<p class="muted small" style="margin:0 0 10px">${meta.description}</p>` : null}
-        <${SchemaFields}
+        <${SchemaFields} validation=${validation}
           appId=${appId}
           schema=${prop}
           defaults=${defaultObj[key] ?? {}}
@@ -1314,6 +1310,7 @@ function InstanceEditorModal({
       ? 'default'
       : instance.essentialOverride ? 'true' : 'false',
   );
+  const validation = useJsonValidation();
   const [settings, setSettings] = useState(() => structuredClone(instance.rawSettings ?? {}));
   const [secretOpenTrigger, setSecretOpenTrigger] = useState(0);
   const [operation, perform] = useOperation();
@@ -1345,6 +1342,7 @@ function InstanceEditorModal({
   };
 
   const save = () => perform('save', async () => {
+    if (validation.invalid) return;
     if (accountError) { setError(accountError); return; }
     if (enabled && missingRequiredCred) {
       setError(t(
@@ -1390,7 +1388,7 @@ function InstanceEditorModal({
       ${instance.hasCatalog ? html`<button class="ghost" disabled=${saving} onClick=${() => { onClose(); onOpenPermissions(instance); }}><${Icon} name="shield" />${t('Tool permissions…', '接口权限…')}</button>` : null}
       <span class="spacer"></span>
       <button class="ghost" disabled=${saving} onClick=${onClose}>${t('Cancel', '取消')}</button>
-      <button class="primary" disabled=${saving || Boolean(accountError) || (enabled && missingRequiredCred)} onClick=${save}>
+      <button class="primary" disabled=${saving || validation.invalid || Boolean(accountError) || (enabled && missingRequiredCred)} onClick=${save}>
         ${saving ? t('Saving…', '保存中…') : !enabled && !instance.enabled ? t('Save draft', '保存草稿') : t('Save settings', '保存设置')}
       </button>
     `}>
@@ -1478,7 +1476,7 @@ function InstanceEditorModal({
     ${manifest?.configSchema ? html`
       <div class="app-modal-section">
         <h3>${t('App settings', '应用参数设置')}</h3>
-        <${SchemaFields}
+        <${SchemaFields} validation=${validation}
           appId=${instance.appId}
           schema=${manifest.configSchema}
           defaults=${manifest.defaults ?? {}}
@@ -1517,6 +1515,7 @@ function AddInstanceModal({
   const [accountId, setAccountId] = useState('');
   const [tokenEnv, setTokenEnv] = useState(() => template?.traits?.account?.defaultTokenEnv ?? '');
   const [essentialMode, setEssentialMode] = useState('default');
+  const validation = useJsonValidation();
   const [settings, setSettings] = useState(() => structuredClone(template?.manifest?.defaults ?? {}));
   const [secretOpenTrigger, setSecretOpenTrigger] = useState(0);
   const [operation, perform] = useOperation();
@@ -1526,6 +1525,7 @@ function AddInstanceModal({
   const pickTemplate = nextAppId => {
     if (nextAppId === selectedAppId) return;
     const next = multiTemplates.find(tpl => tpl.id === nextAppId);
+    validation.clear();
     setSelectedAppId(nextAppId);
     setInstanceId(next ? suggestInstanceId(next.id, takenIds, next.manifest) : '');
     setAccountId('');
@@ -1556,7 +1556,7 @@ function AddInstanceModal({
   };
 
   const submit = () => perform('save', async () => {
-    if (!template || idError || accountError) return;
+    if (validation.invalid || !template || idError || accountError) return;
     if (enabled && missingRequiredCred) {
       setError(t(
         `Set ${effectiveTokenEnv} first to enable this instance, or turn off "Enable immediately" to save as a disabled draft.`,
@@ -1601,7 +1601,7 @@ function AddInstanceModal({
     onClose=${onClose}
     footer=${html`
       <button class="ghost" disabled=${saving} onClick=${onClose}>${t('Cancel', '取消')}</button>
-      <button class="primary" disabled=${saving || !template || Boolean(idError) || Boolean(accountError) || (enabled && missingRequiredCred)} onClick=${submit}>
+      <button class="primary" disabled=${saving || validation.invalid || !template || Boolean(idError) || Boolean(accountError) || (enabled && missingRequiredCred)} onClick=${submit}>
         ${saving ? t('Creating…', '创建中…') : !enabled ? t('Save as draft', '保存为草稿') : t('Create instance', '创建实例')}
       </button>
     `}>
@@ -1731,7 +1731,7 @@ function AddInstanceModal({
         ${template.manifest.configSchema ? html`
           <div class="app-modal-section">
             <h3>${t('3. Settings', '3. 应用参数设置')}</h3>
-            <${SchemaFields}
+            <${SchemaFields} key=${template.id} validation=${validation}
               appId=${template.id}
               schema=${template.manifest.configSchema}
               defaults=${template.manifest.defaults ?? {}}

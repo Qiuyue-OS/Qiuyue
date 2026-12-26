@@ -1943,6 +1943,16 @@ test('SchemaFields renders visual object-array row editor for RSS/YouTube with a
   await inputValue(ytTitleInput, 'Demo Channel');
   assert.equal(ytEditor.querySelector<HTMLInputElement>('#add-youtube-channels-0-id')!.value, '', 'YouTube UC channel ID must not auto-generate fake IDs');
 
+  const toggleJson = ytEditor.querySelector<HTMLButtonElement>('.schema-array-head button')!;
+  await act(async () => { toggleJson.click(); await setImmediate(); });
+  const channels = ytEditor.querySelector('textarea')!;
+  await inputValue(channels, '[1]');
+  assert.equal(root.querySelector<HTMLButtonElement>('.modal-foot .primary')!.disabled, true);
+  await act(async () => { toggleJson.click(); await setImmediate(); });
+  assert.equal(ytEditor.querySelector('textarea')!.value, '[1]', 'invalid draft survives attempts to switch to visual mode');
+  await inputValue(channels, '[]');
+  assert.equal(root.querySelector<HTMLButtonElement>('.modal-foot .primary')!.disabled, false);
+
   // Pick RSS -> visual feeds editor with add/edit/remove rows, auto-ID, and Advanced JSON toggle
   const rssTile = [...root.querySelectorAll<HTMLButtonElement>('.app-picker-tile')].find(el => el.textContent?.includes('rss'))!;
   await act(async () => { rssTile.click(); await setImmediate(); });
@@ -1981,6 +1991,18 @@ test('SchemaFields renders visual object-array row editor for RSS/YouTube with a
   const jsonArea = rssEditor.querySelector<HTMLTextAreaElement>('textarea')!;
   assert.ok(jsonArea);
   const parsedFeeds = JSON.parse(jsonArea.value);
+  const create = () => root.querySelector<HTMLButtonElement>('.modal-foot .primary')!;
+  const originalConfig = readFileSync(configPath, 'utf8');
+  for (const invalid of ['[{', '', '[1]', '{}', '[null]']) {
+    await inputValue(jsonArea, invalid);
+    await act(async () => { jsonArea.dispatchEvent(new window.Event('blur')); await setImmediate(); });
+    assert.equal(create().disabled, true, 'invalid object arrays cannot be submitted');
+    assert.equal(jsonArea.value, invalid);
+    assert.equal(jsonArea.getAttribute('aria-invalid'), 'true');
+    assert.equal(readFileSync(configPath, 'utf8'), originalConfig);
+  }
+  await inputValue(jsonArea, JSON.stringify(parsedFeeds));
+  assert.equal(create().disabled, false);
   assert.deepEqual(parsedFeeds, [{ title: 'Hacker News', url: 'https://hnrss.org/frontpage', id: 'hacker_news' }]);
 
   await act(async () => {
@@ -1998,6 +2020,24 @@ test('SchemaFields renders visual object-array row editor for RSS/YouTube with a
   assert.deepEqual(savedCfg.apps.rss_main.settings.feeds, [
     { title: 'Hacker News', url: 'https://hnrss.org/frontpage', id: 'hacker_news' },
   ]);
+  const card = [...root.querySelectorAll('.app-card')].find(el => el.textContent?.includes('rss_main'))!;
+  await act(async () => { card.querySelector<HTMLButtonElement>('.app-card-foot button')!.click(); await setImmediate(); });
+  const editor = root.querySelector('[data-array-field="feeds"]')!;
+  await act(async () => { editor.querySelector<HTMLButtonElement>('.schema-array-head button')!.click(); await setImmediate(); });
+  const draft = editor.querySelector('textarea')!;
+  const before = readFileSync(configPath, 'utf8');
+  for (const invalid of ['[{', '', '[{']) {
+    await inputValue(draft, invalid);
+    assert.equal(create().disabled, true);
+    await act(async () => { create().click(); await setImmediate(); });
+    assert.equal(readFileSync(configPath, 'utf8'), before);
+    assert.equal(draft.value, invalid);
+  }
+  await inputValue(draft, '[]');
+  assert.equal(create().disabled, false);
+  await act(async () => { create().click(); await setImmediate(); });
+  await waitUntil(() => !root.querySelector('.modal'), 'explicit empty RSS list persisted', root);
+  assert.deepEqual(JSON.parse(readFileSync(configPath, 'utf8')).apps.rss_main.settings.feeds, []);
   render(null, mount);
 }));
 
