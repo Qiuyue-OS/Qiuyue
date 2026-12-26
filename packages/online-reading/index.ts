@@ -1,6 +1,7 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import {
   ActionNotDispatchedError,
+  catalogOperation,
   parseConversationRef,
   type AppActionResult,
   type AppCall,
@@ -12,6 +13,7 @@ import {
   type UserChatTarget,
 } from '../../src/app-sdk.js';
 
+export { catalogOperation };
 export type AppStorage = AppContext['storage'];
 export const networkDefaults = { timeoutMs: 20_000, requestGapMs: 1500, requestsPerDay: 120, cooldownMs: 900_000 };
 export type NetworkSettings = typeof networkDefaults;
@@ -565,36 +567,11 @@ export class ReadingHistory {
   }
 }
 
-export interface StaticCatalogAction {
-  readonly name: string;
-  readonly summary?: string;
-  readonly readOnly: boolean;
-  readonly review?: boolean;
-  readonly inputSchema: Record<string, unknown>;
-}
-
-export interface StaticCatalogLike {
-  readonly actions: readonly StaticCatalogAction[];
-}
-
-/** Build a `ctx.tool(...)` definition fragment straight from static `catalog.json` (single source of truth). */
-export function catalogOperation(catalog: StaticCatalogLike, name: string) {
-  const action = catalog.actions.find(item => item.name === name);
-  if (!action) throw new Error(`Catalog is missing operation "${name}".`);
-  return {
-    name,
-    description: action.summary ?? name,
-    parameters: action.inputSchema,
-    readOnly: action.readOnly,
-    ...(action.review ? { review: true } : {}),
-  };
-}
-
 export function registerOnlineReading(
   ctx: AppContext,
   reader: OnlineReader,
   descriptions: {
-    catalog?: StaticCatalogLike;
+    catalog?: Parameters<typeof catalogOperation>[0];
     browse?: string;
     read?: string;
     activity: string;

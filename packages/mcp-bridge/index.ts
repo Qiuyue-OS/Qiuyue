@@ -6,6 +6,7 @@ import { request as httpsRequest } from 'node:https';
 import { isIP } from 'node:net';
 import {
   ActionNotDispatchedError,
+  catalogOperation,
   NativeApiError,
   defineApp,
   errorText,
@@ -23,18 +24,6 @@ import manifestJson from './app.json' with { type: 'json' };
 import catalog from './catalog.json' with { type: 'json' };
 
 const manifest = manifestJson as AppManifest;
-
-function mcpOperation(name: string) {
-  const action = catalog.actions.find(item => item.name === name);
-  if (!action) throw new Error(`MCP bridge catalog is missing operation "${name}".`);
-  return {
-    name,
-    description: action.summary,
-    parameters: action.inputSchema,
-    readOnly: action.readOnly,
-    ...(action.review ? { review: true } : {}),
-  };
-}
 
 export const MCP_PROTOCOL_VERSION = '2025-03-26';
 export const MAX_RESPONSE_BYTES = 4 * 1024 * 1024; // 4 MiB hard cap per HTTP response / stdio line
@@ -2841,23 +2830,23 @@ export function setup(ctx: AppContext, options?: McpBridgeServiceOptions) {
   const toolRef = (op: string) => `${ctx.instanceId}__${op}`;
 
   ctx.tool({
-    ...mcpOperation('list_tools'),
+    ...catalogOperation(catalog, 'list_tools'),
     execute: (args, call) => service.listTools(args ?? {}, call),
   });
 
   ctx.tool({
-    ...mcpOperation('call_tool'),
+    ...catalogOperation(catalog, 'call_tool'),
     experienceKind: 'mcp_call',
     execute: (args, call) => service.callTool(args, call),
   });
 
   ctx.tool({
-    ...mcpOperation('list_resources'),
+    ...catalogOperation(catalog, 'list_resources'),
     execute: (args, call) => service.listResources(args ?? {}, call),
   });
 
   ctx.tool({
-    ...mcpOperation('read_resource'),
+    ...catalogOperation(catalog, 'read_resource'),
     experienceKind: 'mcp_resource',
     execute: (args, call) => service.readResource(args, call),
   });

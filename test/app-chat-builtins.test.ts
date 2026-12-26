@@ -306,7 +306,7 @@ test('TELEGRAM_MANIFEST and DISCORD_MANIFEST plus static catalogs validate offli
   assert.equal(dcEntry.origin, 'builtin');
   assert.equal(dcEntry.manifest.apiVersion, 3);
   assert.equal(dcEntry.manifest.name, 'Discord');
-  assert.equal(dcEntry.manifest.version, '1.0.0');
+  assert.equal(dcEntry.manifest.version, '1.0.1');
   assert.equal(dcEntry.manifest.category, 'chat');
   assert.equal(dcEntry.manifest.apiVersionLabel, DISCORD_API_VERSION);
   assert.equal(dcEntry.manifest.defaultEnabled, false);

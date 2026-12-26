@@ -1,7 +1,7 @@
 {
   "id": "bilibili",
   "apiVersion": 3,
-  "version": "1.0.0",
+  "version": "1.0.1",
   "name": "Bilibili",
   "description": "Search videos, check followed creators' video feeds, read descriptions, available subtitles, and comments, watch videos in segments with saved offsets, like/favorite on a logged-in account, and share videos to Discord, Telegram, or QQ chats (signed mini-app cards on QQ when supported).",
   "category": "social",

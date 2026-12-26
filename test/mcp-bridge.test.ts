@@ -115,7 +115,7 @@ test('mcp-bridge static manifest, catalog, configSchema, import hygiene, and opt
   assert.equal(manifest.id, 'mcp-bridge');
   assert.equal(manifest.apiVersion, 3);
   assert.equal(manifest.name, 'MCP Bridge');
-  assert.equal(manifest.version, '1.0.0');
+  assert.equal(manifest.version, '1.0.1');
   assert.equal(manifest.category, 'bridge');
   assert.equal(manifest.defaultEnabled, false);
   assert.equal(manifest.catalogFile, 'catalog.json');

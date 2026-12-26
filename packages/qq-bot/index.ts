@@ -100,7 +100,7 @@ export const QQ_BOT_MANIFEST: AppManifest = {
   id: 'qq-bot',
   apiVersion: 3,
   name: 'QQ Bot',
-  version: '1.0.0',
+  version: '1.0.1',
   description: 'Connect a Tencent Official QQ Bot (or QQ Bot API v2 compatible gateway) across QQ Groups, C2C private chats, and QQ Guilds via WebSocket or Ed25519 Webhook.',
   category: 'chat',
   apiVersionLabel: QQ_BOT_API_VERSION,

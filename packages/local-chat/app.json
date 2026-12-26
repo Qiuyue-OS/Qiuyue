@@ -2,7 +2,7 @@
   "id": "local-chat",
   "apiVersion": 3,
   "name": "Local Chat",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Local private and simulated group chats with image support.",
   "category": "chat",
   "apiVersionLabel": "local-chat-v1",

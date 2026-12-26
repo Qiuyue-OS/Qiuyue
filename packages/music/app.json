@@ -1,7 +1,7 @@
 {
   "id": "music",
   "apiVersion": 3,
-  "version": "1.0.0",
+  "version": "1.0.1",
   "name": "Music & Lyrics",
   "description": "Search tracks and artists, read plain and synced lyrics, maintain local listening and favorite caches, expose 30-second audio previews via ctx.media over zero-auth iTunes Search and LRCLIB APIs (with optional self-hosted NetEaseCloudMusicApi), and share track links to Discord, Telegram, or QQ chats.",
   "category": "social",

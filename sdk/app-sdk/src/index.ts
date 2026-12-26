@@ -25,6 +25,7 @@ export {
   VALID_VIEW_LAYOUTS,
   VIEW_ID_PATTERN,
   VIEW_MANAGE_COMMAND_PATTERN,
+  catalogOperation,
   formatAppToolName,
   permitsOperation,
   validAppId,

@@ -1323,6 +1323,27 @@ test('App packages API reports bundled updates, upgrades from bundled-apps, and 
     assert.equal(demoPkg.bundledVersion, '1.2.0');
     assert.equal(demoPkg.updateAvailable, false);
 
+    // Upgrade legacy installations from this release's real self-contained bundles.
+    const { packageApp } = await import('../packages/build.mjs');
+    const changed = ['discord', 'telegram', 'qq-bot', 'local-chat', 'voice-tts', 'music', 'bilibili', 'xiaohongshu', 'mcp-bridge', 'youtube'];
+    for (const id of changed) {
+      writeBundledPkg(id, '1.0.0');
+      await install(id);
+      await packageApp(id, join(bundledDir, id));
+    }
+    const ready = (await call('/api/apps/packages')).body.installed.filter((pkg: any) => pkg.updateAvailable);
+    assert.deepEqual(ready.map((pkg: any) => pkg.id).sort(), changed.slice().sort());
+    const migrated = await upgrade(ready.map((pkg: any) => ({
+      id: pkg.id, currentVersion: pkg.manifest.version, bundledVersion: pkg.bundledVersion,
+    })));
+    assert.equal(migrated.status, 200);
+    assert.deepEqual(migrated.body.failed, []);
+    for (const id of changed) {
+      const dest = join(dir, 'apps', id);
+      assert.equal(JSON.parse(readFileSync(join(dest, 'app.json'), 'utf8')).version, '1.0.1');
+      assert.deepEqual(readFileSync(join(dest, 'index.mjs')), readFileSync(join(bundledDir, id, 'index.mjs')));
+    }
+
     // 5. Create an enabled instance referencing demo-tool -> DELETE /api/apps/packages/demo-tool MUST refuse with 409 (even with force: true)
     let configHash = (await call('/api/apps')).body.configHash;
     const createdInst = await call('/api/apps/instances', {

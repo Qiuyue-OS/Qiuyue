@@ -552,3 +552,16 @@ export function validateAppCatalog(value: unknown, label = 'catalog.json'): AppC
     actions,
   });
 }
+
+/** Build a `ctx.tool(...)` definition fragment straight from static `catalog.json` (single source of truth). */
+export function catalogOperation(catalog: { readonly actions: readonly (Pick<AppCatalogAction, 'name' | 'summary' | 'readOnly' | 'inputSchema'> & { review?: boolean })[] }, name: string) {
+  const action = catalog.actions.find(item => item.name === name);
+  if (!action) throw new Error(`Catalog is missing operation "${name}".`);
+  return {
+    name,
+    description: action.summary ?? name,
+    parameters: action.inputSchema,
+    readOnly: action.readOnly,
+    ...(action.review ? { review: true } : {}),
+  };
+}

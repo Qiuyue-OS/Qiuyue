@@ -1,7 +1,7 @@
 {
   "id": "mcp-bridge",
   "apiVersion": 3,
-  "version": "1.0.0",
+  "version": "1.0.1",
   "name": "MCP Bridge",
   "description": "Connect external HTTP or stdio MCP servers as managed tools under Qiuyue OS permissions, SSRF guards, quotas, and action tracking.",
   "category": "bridge",

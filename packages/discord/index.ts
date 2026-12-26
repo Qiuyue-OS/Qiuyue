@@ -66,7 +66,7 @@ export const DISCORD_MANIFEST: AppManifest = {
   id: 'discord',
   apiVersion: 3,
   name: 'Discord',
-  version: '1.0.0',
+  version: '1.0.1',
   description: 'Connect a Discord Bot via Gateway v10 and REST API v10.',
   category: 'chat',
   apiVersionLabel: DISCORD_API_VERSION,
