@@ -100,15 +100,16 @@ export function replaceFileAtomic(
   tempPath: string,
   destPath: string,
   platform: NodeJS.Platform = process.platform,
+  rename: (oldPath: string, newPath: string) => void = renameSync,
 ): void {
   if (platform !== 'win32') {
-    renameSync(tempPath, destPath);
+    rename(tempPath, destPath);
     return;
   }
   const maxAttempts = 6;
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     try {
-      renameSync(tempPath, destPath);
+      rename(tempPath, destPath);
       return;
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code ?? '';

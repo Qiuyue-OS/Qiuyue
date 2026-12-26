@@ -12,13 +12,12 @@ import {
   readdirSync,
   readFileSync,
   realpathSync,
-  renameSync,
   rmSync,
   statSync,
   writeFileSync,
   type Stats,
 } from 'node:fs';
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep, win32 } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { loadAppManifestFromDir } from './app-manifest.js';
 import { discoverExternalAppDirs } from './app-registry.js';
@@ -29,7 +28,7 @@ import { rejectCredentialHeaders } from './model-config.js';
 import { lockDatabase } from './store/database-lock.js';
 import { pendingAppForgetSeq } from './store/memory.js';
 import { assertIdleEndpoint } from './control-connection.js';
-import { setPrivateMode } from './platform-io.js';
+import { isNamedPipe, replaceFileAtomic, sameConfigPath, setPrivateMode, stripWindowsVerbatimPrefix } from './platform-io.js';
 import { acquireDatabaseLeaseLock, checkDatabaseDaemonLease, DATABASE_LEASE_SUFFIX, type Store } from './store.js';
 
 export interface InstalledAppInventoryEntry {
@@ -199,8 +198,131 @@ function validateSafeRelativePath(filePath: string, label: string): string[] {
   return segments;
 }
 
+const WINDOWS_DRIVE_PREFIX_RE = /^[A-Za-z]:/;
+
+/**
+ * Normalize an unambiguous portable Windows backslash relative path (e.g. `prompts\policy.md`,
+ * `.\system-policy.md`, `data\life.sqlite`) into a canonical POSIX relative path (`prompts/policy.md`).
+ * Leaves existing POSIX paths without backslashes unchanged; explicitly rejects cross-machine Windows
+ * drive/UNC/root-backslash paths, mixed separators, empty segments, trailing backslashes, and traversal.
+ */
+function normalizePortableSnapshotPath(
+  rawPath: string,
+  label: string,
+  options: { allowNamedPipe?: boolean; forbidOuterWhitespace?: boolean } = {},
+): { value: string; normalized: boolean } {
+  if (typeof rawPath !== 'string' || !rawPath.trim() || rawPath.includes('\0')) {
+    throw new Error(`Invalid ${label} path.`);
+  }
+  if (options.forbidOuterWhitespace && rawPath.trim() !== rawPath) {
+    throw new Error(`Invalid ${label} path.`);
+  }
+  const trimmed = rawPath.trim();
+  if (isNamedPipe(trimmed)) {
+    if (options.allowNamedPipe && process.platform === 'win32') {
+      return { value: trimmed, normalized: false };
+    }
+    throw new Error(`${label} ("${rawPath}") uses a Windows named pipe and cannot be restored portably on this platform.`);
+  }
+  if (WINDOWS_DRIVE_PREFIX_RE.test(trimmed)) {
+    if (process.platform !== 'win32' || !win32.isAbsolute(trimmed)) {
+      throw new Error(`${label} ("${rawPath}") uses a Windows drive path and cannot be restored portably.`);
+    }
+    return { value: trimmed, normalized: false };
+  }
+  if (trimmed.startsWith('\\\\') || trimmed.startsWith('//')) {
+    throw new Error(`${label} ("${rawPath}") uses a UNC or network path and cannot be restored portably.`);
+  }
+  if (trimmed.startsWith('\\')) {
+    throw new Error(`${label} ("${rawPath}") uses a root-relative Windows path and cannot be restored portably.`);
+  }
+  if (!trimmed.includes('\\')) {
+    return { value: trimmed, normalized: false };
+  }
+  if (trimmed.includes('/')) {
+    throw new Error(`${label} ("${rawPath}") mixes "/" and "\\" path separators.`);
+  }
+  if (trimmed.endsWith('\\') || trimmed.includes('\\\\')) {
+    throw new Error(`${label} ("${rawPath}") contains invalid backslash path segments.`);
+  }
+  const parts = trimmed.split('\\');
+  let start = 0;
+  while (start < parts.length && parts[start] === '.') start++;
+  const segments = parts.slice(start);
+  if (segments.length === 0 || segments.some(seg => !isSafePathSegment(seg))) {
+    throw new Error(`${label} ("${rawPath}") contains unsafe or ambiguous relative path segments.`);
+  }
+  return { value: segments.join('/'), normalized: true };
+}
+
+function normalizeSnapshotConfigPaths(
+  raw: Record<string, unknown>,
+  configBytes: Buffer | undefined,
+): { raw: Record<string, unknown>; configBytes: Buffer | undefined } {
+  const next: Record<string, unknown> = structuredClone(raw);
+  let changed = false;
+
+  const normalizeTop = (
+    key: string,
+    label: string,
+    options?: { allowNamedPipe?: boolean; forbidOuterWhitespace?: boolean; skipValue?: string },
+  ) => {
+    const val = next[key];
+    if (typeof val !== 'string') return;
+    if (options?.skipValue !== undefined && val.trim() === options.skipValue) return;
+    if (!val.trim()) return;
+    const res = normalizePortableSnapshotPath(val, label, options);
+    if (res.normalized) {
+      next[key] = res.value;
+      changed = true;
+    }
+  };
+
+  normalizeTop('personaFile', 'personaFile');
+  normalizeTop('systemPromptFile', 'systemPromptFile', { forbidOuterWhitespace: true });
+  normalizeTop('systemPolicyFile', 'systemPolicyFile', { forbidOuterWhitespace: true });
+  normalizeTop('database', 'database', { skipValue: ':memory:' });
+  normalizeTop('socket', 'socket', { allowNamedPipe: true });
+  normalizeTop('credentialsFile', 'credentialsFile');
+  normalizeTop('appsDirectory', 'appsDirectory');
+  normalizeTop('appsDataDirectory', 'appsDataDirectory');
+
+  const apps = isPlainObject(next.apps) ? next.apps : undefined;
+  for (const appId of ['gallery', 'drawing'] as const) {
+    const entry = apps && isPlainObject(apps[appId]) ? apps[appId] : undefined;
+    const settings = entry && isPlainObject(entry.settings) ? entry.settings : undefined;
+    if (settings && typeof settings.dir === 'string' && settings.dir.trim()) {
+      const res = normalizePortableSnapshotPath(settings.dir, `apps.${appId}.settings.dir`);
+      if (res.normalized) {
+        settings.dir = res.value;
+        changed = true;
+      }
+    }
+  }
+  const legacyDrawing = isPlainObject(next.drawing) ? next.drawing : undefined;
+  if (legacyDrawing && typeof legacyDrawing.dir === 'string' && legacyDrawing.dir.trim()) {
+    const res = normalizePortableSnapshotPath(legacyDrawing.dir, 'drawing.dir');
+    if (res.normalized) {
+      legacyDrawing.dir = res.value;
+      changed = true;
+    }
+  }
+
+  return {
+    raw: next,
+    configBytes: changed ? Buffer.from(JSON.stringify(next, null, 2) + '\n', 'utf8') : configBytes,
+  };
+}
+
+function hasConfigPath(paths: ReadonlySet<string>, candidate: string): boolean {
+  for (const existing of paths) {
+    if (sameConfigPath(existing, candidate)) return true;
+  }
+  return false;
+}
+
 function isSubPath(parent: string, child: string): boolean {
-  const rel = relative(resolve(parent), resolve(child));
+  const rel = relative(stripWindowsVerbatimPrefix(resolve(parent)), stripWindowsVerbatimPrefix(resolve(child)));
   if (rel === '') return true;
   return rel !== '..' && !rel.startsWith(`..${sep}`) && !rel.startsWith('../') && !isAbsolute(rel);
 }
@@ -362,7 +484,7 @@ function resolveTargetInsideBase(configBase: string, rawPath: string, label: str
   }
   const resolvedBase = resolve(configBase);
   const target = resolve(resolvedBase, rawPath.trim());
-  if (!isSubPath(resolvedBase, target) || (!allowBaseItself && target === resolvedBase)) {
+  if (!isSubPath(resolvedBase, target) || (!allowBaseItself && sameConfigPath(target, resolvedBase))) {
     throw new Error(`${label} ("${rawPath}") escapes target directory "${resolvedBase}".`);
   }
   return target;
@@ -672,7 +794,7 @@ function copyFileAtomicPrivate(src: string | Buffer, dest: string, validate?: (s
     setPrivateMode(temp, 0o600);
     validate?.(temp);
     syncStagedFile(temp);
-    renameSync(temp, dest);
+    replaceFileAtomic(temp, dest);
     setPrivateMode(dest, 0o600);
   } finally {
     rmSync(temp, { force: true });
@@ -1017,7 +1139,7 @@ function validateSnapshotPrompts(resolvedSnapshotDir: string, manifest: AnyBacku
     if (basename(ref) !== basename(template)) throw new Error('Snapshot template does not match systemPromptFile.');
     // Compare the portable references without opening any paths from the source machine.
     for (const other of [raw.systemPolicyFile, raw.credentialsFile ?? 'credentials.json']) {
-      if (typeof other === 'string' && resolve(resolvedSnapshotDir, ref) === resolve(resolvedSnapshotDir, other)) {
+      if (typeof other === 'string' && sameConfigPath(resolve(resolvedSnapshotDir, ref), resolve(resolvedSnapshotDir, other))) {
         throw new Error('Snapshot systemPromptFile must be separate from policy and credentials.');
       }
     }
@@ -1032,6 +1154,11 @@ function validateSnapshotPrompts(resolvedSnapshotDir: string, manifest: AnyBacku
     if (typeof raw.systemPolicyFile !== 'string' || !raw.systemPolicyFile.trim() || raw.systemPolicyFile.trim() !== raw.systemPolicyFile
       || basename(raw.systemPolicyFile) !== basename(policyFile)) {
       throw new Error('Snapshot system policy does not match systemPolicyFile in config.json.');
+    }
+    if (!isAbsolute(raw.systemPolicyFile)) resolveTargetInsideBase(resolvedSnapshotDir, raw.systemPolicyFile, 'systemPolicyFile');
+    const credRef = typeof raw.credentialsFile === 'string' ? raw.credentialsFile : 'credentials.json';
+    if (sameConfigPath(resolve(resolvedSnapshotDir, raw.systemPolicyFile), resolve(resolvedSnapshotDir, credRef))) {
+      throw new Error('Snapshot systemPolicyFile must be separate from credentials.');
     }
     if (manifest.version !== 2 || policyDigest(join(resolvedSnapshotDir, policyFile)) !== manifest.policySha256) {
       throw new Error('Snapshot system policy integrity check failed.');
@@ -1076,7 +1203,7 @@ function inspectSnapshotTree(
       if (stat.isSymbolicLink()) {
         throw new Error(`Snapshot ${label} must not contain symbolic links: ${fullPath}`);
       }
-      if (isSensitiveFilename(entry) || fullPath === options.credentialPath) {
+      if (isSensitiveFilename(entry) || (options.credentialPath !== undefined && sameConfigPath(fullPath, options.credentialPath))) {
         throw new Error(`Snapshot ${label} must not contain credential file: ${fullPath}`);
       }
       if (stat.isDirectory()) {
@@ -1190,7 +1317,10 @@ function inspectContents(snapshotDir: string) {
 
   // Older hot backups could include a newly configured credential path under a
   // different file name. Map it into the portable tree without opening the original.
-  const raw = configBytes ? parseSnapshotConfig(configBytes) : {};
+  const parsedRaw = configBytes ? parseSnapshotConfig(configBytes) : {};
+  const normalizedSnapshot = configBytes ? normalizeSnapshotConfigPaths(parsedRaw, configBytes) : { raw: parsedRaw, configBytes };
+  const raw = normalizedSnapshot.raw;
+  configBytes = normalizedSnapshot.configBytes;
   validateSnapshotPrompts(resolvedSnapshotDir, manifest, raw);
   const credentialPath = (source: string, subtree: string) => {
     const file = typeof raw.credentialsFile === 'string' ? raw.credentialsFile : 'credentials.json';
@@ -1495,7 +1625,7 @@ function createPreRestoreSafetyBackup(params: {
     const trimmed = rawPath.trim();
     const candidate = resolve(resolvedBase, trimmed);
     if (usingFallback) {
-      if (!isSubPath(resolvedBase, candidate) || candidate === resolvedBase) {
+      if (!isSubPath(resolvedBase, candidate) || sameConfigPath(candidate, resolvedBase)) {
         throw new Error(`Pre-restore fallback ${label} ("${trimmed}") escapes target directory "${resolvedBase}".`);
       }
       assertNoSymlinkBetween(resolvedBase, candidate, `Pre-restore fallback ${label}`);
@@ -1553,7 +1683,7 @@ function createPreRestoreSafetyBackup(params: {
     if (
       lstatIfExists(resolvedTargetDatabase)?.isFile()
       && !isCredential(resolvedTargetDatabase)
-      && !backedUpPaths.has(resolvedTargetDatabase)
+      && !hasConfigPath(backedUpPaths, resolvedTargetDatabase)
     ) {
       const targetDbDir = join(safetyDir, 'target-database');
       const targetDbName = basename(resolvedTargetDatabase);
@@ -1602,7 +1732,7 @@ function createPreRestoreSafetyBackup(params: {
     const targetFilesRoot = join(safetyDir, 'target-files');
     for (const item of plannedFiles) {
       const resolvedTarget = resolve(item.target);
-      if (backedUpPaths.has(resolvedTarget) || isCredential(resolvedTarget)) continue;
+      if (hasConfigPath(backedUpPaths, resolvedTarget) || isCredential(resolvedTarget)) continue;
       const stat = lstatIfExists(resolvedTarget);
       if (!stat) continue;
       if (stat.isSymbolicLink() || !stat.isFile()) {
@@ -1629,7 +1759,7 @@ function createPreRestoreSafetyBackup(params: {
     });
     let targetDrawings: { count: number; bytes: number } | undefined;
     if (
-      resolvedTargetDrawingsDir !== drawingsDir
+      !sameConfigPath(resolvedTargetDrawingsDir, drawingsDir)
       && hasNonCredentialFiles(resolvedTargetDrawingsDir, isCredential)
     ) {
       targetDrawings = copyDrawingsRecursive(
@@ -1643,7 +1773,7 @@ function createPreRestoreSafetyBackup(params: {
     if (
       isV2
       && resolvedTargetAppsDataDir !== undefined
-      && resolvedTargetAppsDataDir !== appsDataDir
+      && !sameConfigPath(resolvedTargetAppsDataDir, appsDataDir)
       && hasNonCredentialFiles(resolvedTargetAppsDataDir, isCredential, 'apps-data')
     ) {
       targetAppsData = copyAppsDataRecursive(
@@ -1952,8 +2082,10 @@ export function restoreBackup(
 
   const socket = effectiveConfigForPaths.socket ?? 'data/control.sock';
   if (typeof socket !== 'string' || !socket.trim() || socket.includes('\0')) throw new Error('Invalid control socket path.');
-  const targetSocket = resolve(configBase, socket);
-  if (options.expectedSocket !== undefined && targetSocket !== options.expectedSocket) {
+  const targetSocket = isNamedPipe(socket.trim()) && process.platform === 'win32'
+    ? socket.trim()
+    : resolve(configBase, socket);
+  if (options.expectedSocket !== undefined && !sameConfigPath(targetSocket, options.expectedSocket)) {
     throw new Error('The control socket changed during restore. Preview again.');
   }
   const targetDatabase = resolveTargetInsideBase(
@@ -1965,7 +2097,7 @@ export function restoreBackup(
     throw new Error(`Refusing to overwrite protected credential file with database: ${targetDatabase}`);
   }
   assertNoSymlinkBetween(configBase, targetDatabase, 'database');
-  if (resolve(targetDatabase) === resolve(inspection.databasePath)) {
+  if (sameConfigPath(targetDatabase, inspection.databasePath)) {
     throw new Error('Target database path must not be the same file as the snapshot database.');
   }
 
@@ -2014,7 +2146,7 @@ export function restoreBackup(
     if (existingRawConfig) {
       const existingAppsDataDir = resolve(configBase, resolveRawAppsDataPath(existingRawConfig));
       if (
-        resolve(existingAppsDataDir) !== resolve(targetAppsDataDir)
+        !sameConfigPath(existingAppsDataDir, targetAppsDataDir)
         && isSameOrInside(targetDrawingsDir, existingAppsDataDir)
       ) {
         throw new Error(
@@ -2070,7 +2202,7 @@ export function restoreBackup(
       ]
     : [['drawings directory', targetDrawingsDir]];
   const configuredDb = resolveExistingDatabasePath(existingRawConfig, configBase);
-  const existingDbPath = configuredDb !== targetDatabase ? configuredDb : undefined;
+  const existingDbPath = configuredDb && !sameConfigPath(configuredDb, targetDatabase) ? configuredDb : undefined;
   const databases = existingDbPath ? [targetDatabase, existingDbPath] : [targetDatabase];
   const policy = plannedFiles.find(item => item.source.startsWith('system-policy/'));
   // A safety snapshot must be restorable in the opposite direction too. Check both roles
@@ -2119,7 +2251,7 @@ export function restoreBackup(
       throw new Error(`Refusing to overwrite protected credential file: ${resolvedTarget}`);
     }
     for (const prev of seenPlannedTargets) {
-      if (prev.target === resolvedTarget) {
+      if (sameConfigPath(prev.target, resolvedTarget)) {
         throw new Error(
           `Conflicting restore destination "${resolvedTarget}": both "${prev.source}" and "${item.source}" resolve to the same target path.`,
         );
@@ -2159,7 +2291,7 @@ export function restoreBackup(
   const targetDatabaseExists = existsSync(targetDatabase);
   const safetyRawConfig = existingRawConfig ?? snapshotRawConfig;
   const safetyAppsDataDir = resolve(configBase, resolveRawAppsDataPath(safetyRawConfig));
-  const safetyDataDirs = inspection.version === 2 && targetAppsDataDir !== safetyAppsDataDir
+  const safetyDataDirs = inspection.version === 2 && !sameConfigPath(targetAppsDataDir, safetyAppsDataDir)
     ? [safetyAppsDataDir, targetAppsDataDir] : [safetyAppsDataDir];
   const needsSafetyBackup =
     targetDatabaseExists
@@ -2309,7 +2441,7 @@ export function restoreBackup(
         if (existsSync(item.target)) {
           const active = existingRawConfig?.[field];
           saved = safetyBackupDir && join(safetyBackupDir,
-            typeof active === 'string' && resolve(configBase, active) === item.target ? '' : 'target-files', item.source);
+            typeof active === 'string' && sameConfigPath(resolve(configBase, active), item.target) ? '' : 'target-files', item.source);
           if (!saved || !existsSync(saved)) throw new Error(`Missing pre-restore ${field} safety copy.`);
         }
         copyFileAtomicPrivate(join(inspection.snapshotDir, item.source), item.target, staged => {
@@ -2322,7 +2454,7 @@ export function restoreBackup(
         published.push({ target: item.target, ...(saved ? { saved } : {}) });
       }
       removeSqliteSidecars(targetDatabase);
-      renameSync(stagedDbPath, targetDatabase);
+      replaceFileAtomic(stagedDbPath, targetDatabase);
     } catch (error) {
       for (const { target, saved } of published.reverse()) {
         if (saved) copyFileAtomicPrivate(saved, target);
@@ -2342,7 +2474,7 @@ export function restoreBackup(
 
     // Restore config.json and personaFile atomically with 0600 mode.
     for (const item of plannedFiles) {
-      if (item.target === targetDatabase || item === policy || item === template) continue;
+      if (sameConfigPath(item.target, targetDatabase) || item === policy || item === template) continue;
       const srcPath = join(inspection.snapshotDir, ...item.source.split('/'));
       ensurePrivateSubdir(dirname(item.target), configBase);
       copyFileAtomicPrivate(item.source === 'config.json' && configBytes ? configBytes : srcPath, item.target);
