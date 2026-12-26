@@ -252,7 +252,9 @@ test('stopped WebUI rebinds across database/socket config save, portable cross-O
   storeC.writeMemory({ kind: 'fiction', title: 'Gamma-CrossOS', content: 'From Windows-style snapshot.', importance: 5, sources: [] }, true);
   const snapDir = createBackup(snapConfig, snapCfg, join(dir, 'data', 'backups'), undefined, storeC).backupDir;
   storeC.close();
-  // Rewrite snapshot config.json to unambiguous Windows backslash relative paths.
+  // Rewrite snapshot manifest + config.json to simulate a Windows-origin snapshot with backslash relative paths.
+  const snapManifest = JSON.parse(readFileSync(join(snapDir, 'manifest.json'), 'utf8'));
+  writeFileSync(join(snapDir, 'manifest.json'), JSON.stringify({ ...snapManifest, platform: 'win32' }, null, 2) + '\n');
   writeFileSync(
     join(snapDir, 'config.json'),
     JSON.stringify(

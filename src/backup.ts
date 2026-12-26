@@ -17,7 +17,7 @@ import {
   writeFileSync,
   type Stats,
 } from 'node:fs';
-import { basename, dirname, isAbsolute, join, relative, resolve, sep, win32 } from 'node:path';
+import { basename, dirname, isAbsolute, join, posix, relative, resolve, sep, win32 } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { loadAppManifestFromDir } from './app-manifest.js';
 import { discoverExternalAppDirs } from './app-registry.js';
@@ -45,6 +45,8 @@ export interface BackupAppsDataSummary {
 
 export interface BackupManifestV1 {
   version: 1;
+  /** Originating OS platform (`process.platform`) when recorded, used to disambiguate cross-OS paths. */
+  platform?: NodeJS.Platform;
   createdAt: string;
   configFile: string;
   database: { file: string; bytes: number; method: 'vacuum-into' };
@@ -55,6 +57,8 @@ export interface BackupManifestV1 {
 
 export interface BackupManifest {
   version: 2;
+  /** Originating OS platform (`process.platform`) when created, used to disambiguate cross-OS paths. */
+  platform?: NodeJS.Platform;
   /** Required when files contains the independent policy slot. */
   policySha256?: string;
   createdAt: string;
@@ -199,36 +203,101 @@ function validateSafeRelativePath(filePath: string, label: string): string[] {
 }
 
 const WINDOWS_DRIVE_PREFIX_RE = /^[A-Za-z]:/;
+const MANIFEST_PLATFORM_RE = /^[a-z0-9_-]{1,32}$/i;
+
+export interface SnapshotPathNormalizationContext {
+  hostPlatform?: NodeJS.Platform;
+  originPlatform?: NodeJS.Platform;
+  provenWindowsOrigin?: boolean;
+  allowNamedPipe?: boolean;
+  forbidOuterWhitespace?: boolean;
+}
+
+export interface NormalizedSnapshotPathEntry {
+  label: string;
+  raw: string;
+  normalized: string;
+}
+
+function hasProvenWindowsSlot(manifest: AnyBackupManifest, raw: Record<string, unknown>): boolean {
+  const checks: ReadonlyArray<readonly [string, string]> = [
+    ['systemPolicyFile', 'system-policy/'],
+    ['systemPromptFile', 'system-prompt/'],
+    ['personaFile', 'persona/'],
+  ];
+  for (const [field, prefix] of checks) {
+    const val = raw[field];
+    if (typeof val !== 'string' || !val.includes('\\') || val.includes('/')) continue;
+    const trimmed = val.trim();
+    if (!trimmed || WINDOWS_DRIVE_PREFIX_RE.test(trimmed) || trimmed.startsWith('\\')) continue;
+    const slot = manifest.files.find(file => file.startsWith(prefix));
+    if (!slot) continue;
+    const slotName = posix.basename(slot);
+    // Since manifest.files forbids backslashes, a pure-backslash relative path whose
+    // win32 basename matches slotName while its POSIX basename does not cannot originate on POSIX.
+    if (posix.basename(trimmed) !== slotName && win32.basename(trimmed) === slotName) {
+      return true;
+    }
+  }
+  return false;
+}
 
 /**
- * Normalize an unambiguous portable Windows backslash relative path (e.g. `prompts\policy.md`,
- * `.\system-policy.md`, `data\life.sqlite`) into a canonical POSIX relative path (`prompts/policy.md`).
- * Leaves existing POSIX paths without backslashes unchanged; explicitly rejects cross-machine Windows
- * drive/UNC/root-backslash paths, mixed separators, empty segments, trailing backslashes, and traversal.
+ * Validate and, when restoring a Windows-origin snapshot onto POSIX, normalize unambiguous
+ * portable backslash relative paths (e.g. `prompts\policy.md`, `.\system-policy.md`,
+ * `data\life.sqlite`) into canonical POSIX relative paths (`prompts/policy.md`).
+ *
+ * Preserves same-platform Windows paths (including verbatim/UNC/pipe/mixed separators) and
+ * same-family POSIX paths (including legal literal-backslash filenames and directories)
+ * without silent redirection; rejects cross-OS incompatible, alien absolute, or ambiguous paths.
  */
-function normalizePortableSnapshotPath(
+export function normalizePortableSnapshotPath(
   rawPath: string,
   label: string,
-  options: { allowNamedPipe?: boolean; forbidOuterWhitespace?: boolean } = {},
+  context: SnapshotPathNormalizationContext = {},
 ): { value: string; normalized: boolean } {
   if (typeof rawPath !== 'string' || !rawPath.trim() || rawPath.includes('\0')) {
     throw new Error(`Invalid ${label} path.`);
   }
-  if (options.forbidOuterWhitespace && rawPath.trim() !== rawPath) {
+  if (context.forbidOuterWhitespace && rawPath.trim() !== rawPath) {
     throw new Error(`Invalid ${label} path.`);
   }
+  const hostPlatform = context.hostPlatform ?? process.platform;
+  const originPlatform = context.originPlatform;
   const trimmed = rawPath.trim();
-  if (isNamedPipe(trimmed)) {
-    if (options.allowNamedPipe && process.platform === 'win32') {
+
+  if (hostPlatform === 'win32') {
+    if (originPlatform !== undefined && originPlatform !== 'win32') {
+      if (trimmed.includes('\\')) {
+        throw new Error(`${label} ("${rawPath}") contains literal backslashes from a POSIX snapshot and cannot be restored faithfully on Windows.`);
+      }
+      if (trimmed.startsWith('/')) {
+        throw new Error(`${label} ("${rawPath}") uses an absolute POSIX path and cannot be restored portably on Windows.`);
+      }
       return { value: trimmed, normalized: false };
     }
+    if (WINDOWS_DRIVE_PREFIX_RE.test(trimmed) && !win32.isAbsolute(trimmed)) {
+      throw new Error(`${label} ("${rawPath}") uses a drive-relative Windows path and cannot be restored safely.`);
+    }
+    if (isNamedPipe(trimmed) && !context.allowNamedPipe) {
+      throw new Error(`${label} ("${rawPath}") uses a Windows named pipe and cannot be used for ${label}.`);
+    }
+    return { value: trimmed, normalized: false };
+  }
+
+  // Host is POSIX (linux / darwin / etc.)
+  if (originPlatform !== undefined && originPlatform !== 'win32') {
+    if (isNamedPipe(trimmed)) {
+      throw new Error(`${label} ("${rawPath}") uses a Windows named pipe and cannot be restored portably on this platform.`);
+    }
+    return { value: trimmed, normalized: false };
+  }
+
+  if (isNamedPipe(trimmed)) {
     throw new Error(`${label} ("${rawPath}") uses a Windows named pipe and cannot be restored portably on this platform.`);
   }
   if (WINDOWS_DRIVE_PREFIX_RE.test(trimmed)) {
-    if (process.platform !== 'win32' || !win32.isAbsolute(trimmed)) {
-      throw new Error(`${label} ("${rawPath}") uses a Windows drive path and cannot be restored portably.`);
-    }
-    return { value: trimmed, normalized: false };
+    throw new Error(`${label} ("${rawPath}") uses a Windows drive path and cannot be restored portably.`);
   }
   if (trimmed.startsWith('\\\\') || trimmed.startsWith('//')) {
     throw new Error(`${label} ("${rawPath}") uses a UNC or network path and cannot be restored portably.`);
@@ -245,6 +314,11 @@ function normalizePortableSnapshotPath(
   if (trimmed.endsWith('\\') || trimmed.includes('\\\\')) {
     throw new Error(`${label} ("${rawPath}") contains invalid backslash path segments.`);
   }
+  if (originPlatform === undefined && !context.provenWindowsOrigin) {
+    throw new Error(
+      `${label} ("${rawPath}") contains backslashes without snapshot platform metadata; cannot determine whether it is a Windows relative path or a literal POSIX filename.`,
+    );
+  }
   const parts = trimmed.split('\\');
   let start = 0;
   while (start < parts.length && parts[start] === '.') start++;
@@ -258,9 +332,28 @@ function normalizePortableSnapshotPath(
 function normalizeSnapshotConfigPaths(
   raw: Record<string, unknown>,
   configBytes: Buffer | undefined,
-): { raw: Record<string, unknown>; configBytes: Buffer | undefined } {
+  manifest: AnyBackupManifest,
+  hostPlatform: NodeJS.Platform = process.platform,
+): {
+  raw: Record<string, unknown>;
+  configBytes: Buffer | undefined;
+  normalizedPaths: NormalizedSnapshotPathEntry[];
+} {
   const next: Record<string, unknown> = structuredClone(raw);
-  let changed = false;
+  const normalizedPaths: NormalizedSnapshotPathEntry[] = [];
+  const originPlatform = manifest.platform;
+  const provenWindowsOrigin = originPlatform === undefined && hasProvenWindowsSlot(manifest, raw);
+
+  const normalizeField = (
+    val: string,
+    label: string,
+    options?: { allowNamedPipe?: boolean; forbidOuterWhitespace?: boolean },
+  ) => normalizePortableSnapshotPath(val, label, {
+    hostPlatform,
+    originPlatform,
+    provenWindowsOrigin,
+    ...options,
+  });
 
   const normalizeTop = (
     key: string,
@@ -271,10 +364,10 @@ function normalizeSnapshotConfigPaths(
     if (typeof val !== 'string') return;
     if (options?.skipValue !== undefined && val.trim() === options.skipValue) return;
     if (!val.trim()) return;
-    const res = normalizePortableSnapshotPath(val, label, options);
+    const res = normalizeField(val, label, options);
     if (res.normalized) {
+      normalizedPaths.push({ label, raw: val.trim(), normalized: res.value });
       next[key] = res.value;
-      changed = true;
     }
   };
 
@@ -292,25 +385,26 @@ function normalizeSnapshotConfigPaths(
     const entry = apps && isPlainObject(apps[appId]) ? apps[appId] : undefined;
     const settings = entry && isPlainObject(entry.settings) ? entry.settings : undefined;
     if (settings && typeof settings.dir === 'string' && settings.dir.trim()) {
-      const res = normalizePortableSnapshotPath(settings.dir, `apps.${appId}.settings.dir`);
+      const res = normalizeField(settings.dir, `apps.${appId}.settings.dir`);
       if (res.normalized) {
+        normalizedPaths.push({ label: `apps.${appId}.settings.dir`, raw: settings.dir.trim(), normalized: res.value });
         settings.dir = res.value;
-        changed = true;
       }
     }
   }
   const legacyDrawing = isPlainObject(next.drawing) ? next.drawing : undefined;
   if (legacyDrawing && typeof legacyDrawing.dir === 'string' && legacyDrawing.dir.trim()) {
-    const res = normalizePortableSnapshotPath(legacyDrawing.dir, 'drawing.dir');
+    const res = normalizeField(legacyDrawing.dir, 'drawing.dir');
     if (res.normalized) {
+      normalizedPaths.push({ label: 'drawing.dir', raw: legacyDrawing.dir.trim(), normalized: res.value });
       legacyDrawing.dir = res.value;
-      changed = true;
     }
   }
 
   return {
     raw: next,
-    configBytes: changed ? Buffer.from(JSON.stringify(next, null, 2) + '\n', 'utf8') : configBytes,
+    configBytes: normalizedPaths.length > 0 ? Buffer.from(JSON.stringify(next, null, 2) + '\n', 'utf8') : configBytes,
+    normalizedPaths,
   };
 }
 
@@ -957,6 +1051,7 @@ export function createBackup(
 
     const manifest: BackupManifest = {
       version: 2,
+      platform: process.platform,
       createdAt: now.toISOString(),
       configFile: basename(resolvedConfigPath),
       ...(policySha256 ? { policySha256 } : {}),
@@ -1002,6 +1097,13 @@ function parseManifest(raw: unknown): AnyBackupManifest {
   const version = raw.version;
   if (version !== 1 && version !== 2) {
     throw new Error(`Unsupported snapshot manifest version: ${String(version)} (expected 1 or 2).`);
+  }
+  let platform: NodeJS.Platform | undefined;
+  if (raw.platform !== undefined) {
+    if (typeof raw.platform !== 'string' || !MANIFEST_PLATFORM_RE.test(raw.platform)) {
+      throw new Error('Invalid snapshot manifest.json: platform must be a valid platform identifier.');
+    }
+    platform = raw.platform as NodeJS.Platform;
   }
   if (typeof raw.createdAt !== 'string' || !raw.createdAt.trim()) {
     throw new Error('Invalid snapshot manifest.json: createdAt must be a non-empty string.');
@@ -1061,6 +1163,7 @@ function parseManifest(raw: unknown): AnyBackupManifest {
   if (version === 1) {
     return {
       version: 1,
+      ...(platform !== undefined ? { platform } : {}),
       createdAt: raw.createdAt,
       configFile: raw.configFile,
       database: { file: raw.database.file, bytes: raw.database.bytes, method: 'vacuum-into' },
@@ -1102,6 +1205,7 @@ function parseManifest(raw: unknown): AnyBackupManifest {
 
   return {
     version: 2,
+    ...(platform !== undefined ? { platform } : {}),
     ...(typeof raw.policySha256 === 'string' ? { policySha256: raw.policySha256 } : {}),
     createdAt: raw.createdAt,
     configFile: raw.configFile,
@@ -1318,9 +1422,12 @@ function inspectContents(snapshotDir: string) {
   // Older hot backups could include a newly configured credential path under a
   // different file name. Map it into the portable tree without opening the original.
   const parsedRaw = configBytes ? parseSnapshotConfig(configBytes) : {};
-  const normalizedSnapshot = configBytes ? normalizeSnapshotConfigPaths(parsedRaw, configBytes) : { raw: parsedRaw, configBytes };
+  const normalizedSnapshot = configBytes
+    ? normalizeSnapshotConfigPaths(parsedRaw, configBytes, manifest)
+    : { raw: parsedRaw, configBytes, normalizedPaths: [] };
   const raw = normalizedSnapshot.raw;
   configBytes = normalizedSnapshot.configBytes;
+  const normalizedPaths = normalizedSnapshot.normalizedPaths;
   validateSnapshotPrompts(resolvedSnapshotDir, manifest, raw);
   const credentialPath = (source: string, subtree: string) => {
     const file = typeof raw.credentialsFile === 'string' ? raw.credentialsFile : 'credentials.json';
@@ -1377,7 +1484,7 @@ function inspectContents(snapshotDir: string) {
     appsData,
     installedApps: manifest.version === 2 ? manifest.installedApps.map(entry => ({ ...entry })) : [],
   };
-  return { inspection, raw, configBytes };
+  return { inspection, raw, configBytes, normalizedPaths };
 }
 
 function resolveRawDrawingsPath(rawConfig: Record<string, unknown>): string {
@@ -1788,6 +1895,7 @@ function createPreRestoreSafetyBackup(params: {
     if (dbBytes !== undefined) {
       const manifest: BackupManifest = {
         version: 2,
+        platform: process.platform,
         createdAt: now.toISOString(),
         configFile: basename(configPath),
         ...(policySha256 ? { policySha256 } : {}),
@@ -1808,6 +1916,7 @@ function createPreRestoreSafetyBackup(params: {
         JSON.stringify(
           {
             kind: 'pre-restore-safety-backup',
+            platform: process.platform,
             createdAt: now.toISOString(),
             configFile: basename(configPath),
             ...(policySha256 ? { policySha256 } : {}),
@@ -2039,7 +2148,7 @@ export function restoreBackup(
     throw new Error('options.now must be a valid Date.');
   }
 
-  const { inspection, raw: snapshotRawConfig, configBytes } = inspectContents(snapshotDir);
+  const { inspection, raw: snapshotRawConfig, configBytes, normalizedPaths } = inspectContents(snapshotDir);
   const resolvedConfigPath = resolve(configPath);
   const configBase = dirname(resolvedConfigPath);
   if (isSensitiveFilename(basename(resolvedConfigPath))) {
@@ -2064,6 +2173,44 @@ export function restoreBackup(
   }
 
   if (existingRawConfig) checkSnapshotConfig(existingRawConfig);
+  if (normalizedPaths.length > 0) {
+    const existingConfiguredPaths = new Set<string>();
+    if (existingRawConfig) {
+      const recordExisting = (value: unknown) => {
+        if (typeof value === 'string' && value.trim()) {
+          existingConfiguredPaths.add(resolve(configBase, value.trim()));
+        }
+      };
+      for (const key of [
+        'personaFile',
+        'systemPromptFile',
+        'systemPolicyFile',
+        'database',
+        'socket',
+        'credentialsFile',
+        'appsDirectory',
+        'appsDataDirectory',
+      ]) {
+        recordExisting(existingRawConfig[key]);
+      }
+      const existingApps = isPlainObject(existingRawConfig.apps) ? existingRawConfig.apps : undefined;
+      for (const appId of ['gallery', 'drawing'] as const) {
+        const entry = existingApps && isPlainObject(existingApps[appId]) ? existingApps[appId] : undefined;
+        const settings = entry && isPlainObject(entry.settings) ? entry.settings : undefined;
+        recordExisting(settings?.dir);
+      }
+      const existingLegacyDrawing = isPlainObject(existingRawConfig.drawing) ? existingRawConfig.drawing : undefined;
+      recordExisting(existingLegacyDrawing?.dir);
+    }
+    for (const entry of normalizedPaths) {
+      const literalPath = resolve(configBase, entry.raw);
+      if (lstatIfExists(literalPath) !== undefined || hasConfigPath(existingConfiguredPaths, literalPath)) {
+        throw new Error(
+          `Conflicting target path for ${entry.label}: literal POSIX entry "${entry.raw}" already exists or is configured alongside normalized target "${entry.normalized}".`,
+        );
+      }
+    }
+  }
   const effectiveConfigForPaths = Object.keys(snapshotRawConfig).length > 0
     ? snapshotRawConfig
     : (existingRawConfig ?? {});
