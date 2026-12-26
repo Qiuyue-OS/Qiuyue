@@ -6,6 +6,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.1.4] - 2026-12-27
+
+Release introducing the compact Windows NSIS installer UI, locked cross-platform desktop builds, standalone system policy snapshots, declarative app credential and view-media contracts (`@qiuyue-os/app-sdk` `0.2.0`), ten upgraded official App bundles, bilingual website English entry with self-hosted fonts, and WebUI/memory reliability improvements.
+
 ### Added
 
 - **Compact Windows NSIS Installer UI, Desktop Lockfile & Hardened Staging** — Added a custom compact icon-plus-progress Windows installer UI (`compact-ui.rc` / `build-nsis-ui.mjs`), embedded WebView2 bootstrapper handling, Restart Manager runtime shutdown checks, conservative staging pruning (`pruneStagedNodeModules`) with portable runtime manifest verification, and a reproducible `desktop/package-lock.json` (`npm ci`) for locked Tauri CLI builds.
@@ -25,6 +29,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - **Cross-Platform Paths, Snapshots & Control Ownership** — Normalized portable backslash snapshot paths, preserved same-platform paths via manifest origin with target-conflict guards and retryable atomic replace, unified platform path/credential/filesystem guards (`src/credential-guard.ts`, `src/webui/fs-guards.ts`, `scripts/main-module.mjs`), fixed post-stop Life Snapshot restore 409 conflicts and cross-path profile rebinding, verified control-socket ownership before mutating commands or `logs --follow`, and rejected prompt/policy path role conflicts before writing.
 - **Memory Recall, Evidence Lineage, Tools & Revisit Runtime** — Preserved pending seed evidence and `seedActionIds` across pre-acceptance compaction, pruning, and `read_context` handoffs; shared bounded historical backfill across parallel recall queries with remaining-backlog reporting; shortened all parallel pending recalls before overflow compaction splits; persisted final-turn tool declarations and loaded `find_tools` receipts across compaction; prevented in-place `remember` argument mutation and keyed in-flight deduplication by call ID; allowed sequential read-only cursor continuation across turns while guarding repeats and writes; advanced revisit read progress when `read_context` presents a full archived recall; stripped inline base64 images from `context_records`; and kept Unicode characters intact across `web-reader` pages.
 - **WebUI Schema Reset, Credentials & Platform Hygiene** — Cleared invalid field drafts on SchemaFields reset (`↺`), tightened 375×568 narrow-screen Local Chat layout, fixed declarative credential fallback ordering, isolated evaluation prompts from operator persona/policy configs, prevented provider/draft switches from overwriting unrelated secret keys, restricted official package upgrades to explicitly confirmed unmodified official bundles, fixed 64-bit NTFS BigInt inode checks, ignored temporary policy save files, and hardened desktop tray shutdown reconciliation and release-note CJK formatting.
+- **Windows Path Guards & Live SSE Streaming** — Ignored stale `LiveMirror` display-follower errors during refresh races and called `flushHeaders` on SSE streams, applied target-platform path semantics in `src/credential-guard.ts`, guarded POSIX drive-prefix paths during Windows snapshot restores, and normalized uninstall 409 conflict path-separator messages across platforms.
 
 ## [0.1.3] - 2026-12-25
 
@@ -122,7 +127,8 @@ First source release candidate of Qiuyue OS.
 - Hardened offline Life Snapshot restores and hot backups to strictly exclude credentials and reject sensitive custom headers.
 - Refreshed bilingual READMEs with light/dark vector architecture diagrams and Qiuyue mascot artwork.
 
-[Unreleased]: https://github.com/Qiuyue-OS/Qiuyue/compare/v0.1.3...HEAD
+[Unreleased]: https://github.com/Qiuyue-OS/Qiuyue/compare/v0.1.4...HEAD
+[0.1.4]: https://github.com/Qiuyue-OS/Qiuyue/compare/v0.1.3...v0.1.4
 [0.1.3]: https://github.com/Qiuyue-OS/Qiuyue/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/Qiuyue-OS/Qiuyue/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/Qiuyue-OS/Qiuyue/compare/v0.1.0...v0.1.1
