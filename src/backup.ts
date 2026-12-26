@@ -274,6 +274,9 @@ export function normalizePortableSnapshotPath(
       if (trimmed.startsWith('/')) {
         throw new Error(`${label} ("${rawPath}") uses an absolute POSIX path and cannot be restored portably on Windows.`);
       }
+      if (WINDOWS_DRIVE_PREFIX_RE.test(trimmed)) {
+        throw new Error(`${label} ("${rawPath}") uses a Windows drive-prefixed path from a POSIX snapshot and cannot be restored safely on Windows.`);
+      }
       return { value: trimmed, normalized: false };
     }
     if (WINDOWS_DRIVE_PREFIX_RE.test(trimmed) && !win32.isAbsolute(trimmed)) {
