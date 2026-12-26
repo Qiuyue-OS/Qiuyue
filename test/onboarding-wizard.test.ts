@@ -424,6 +424,31 @@ test('wizard loads dynamic pi-ai vision providers, supports extra catalog provid
     assert.ok(root.textContent!.includes('ZAI_CODING_CN_API_KEY'));
   });
 });
+test('wizard language changes refresh endpoint labels without rebuilding a manual provider draft', () =>
+  withWizard(true, async ({ root, click }) => {
+    const hint = () => root.querySelector('#wizard-endpoint-hint')!.textContent!;
+    await click('上一步');
+    await click('English');
+    await click('简体中文');
+    await click('下一步');
+    await until(() => !!root.querySelector('#wizard-endpoint-hint'));
+    assert.match(hint(), /请求地址/);
+    await click('硅基流动');
+    const fields = { '#wizard-base-url': 'https://proxy.example.org/v1', '#wizard-provider-name': 'customproxy',
+      '#wizard-model-id': 'manual-vision', '#wizard-api-key': 'temporary-input' };
+    for (const [key, value] of Object.entries(fields)) await fill(key, value);
+    for (const [back, language, next, expected] of [['上一步', 'English', 'Continue', 'Request host'], ['Back', '简体中文', '下一步', '请求域名']] as const) {
+      await click(back);
+      await click(language);
+      await click(next);
+      await until(() => !!root.querySelector('#wizard-base-url'));
+      assert.ok(hint().includes(expected));
+      assert.ok(hint().includes('proxy.example.org'));
+      assert.equal(root.querySelector('.preset-tile.is-selected strong')?.textContent, language === 'English' ? 'SiliconFlow' : '硅基流动');
+      for (const [key, value] of Object.entries(fields)) assert.equal(root.querySelector<HTMLInputElement>(key)!.value, value);
+    }
+  }, { lang: 'zh' }));
+
 test('an unused starter model does not override the language preset when setup resumes', async () => {
   await withWizard(true, async ({ root }) => {
     assert.equal(root.querySelector('.preset-tile.is-selected strong')?.textContent, 'DeepSeek');

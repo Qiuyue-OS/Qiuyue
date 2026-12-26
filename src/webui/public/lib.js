@@ -9,6 +9,20 @@ export const setLang = value => { lang = value; document.documentElement.lang = 
 /** Every string in both languages, as the daemon's own ui() does. */
 export const t = (en, zh) => lang === 'zh' ? zh : en;
 
+/** Keep the parser's position, without copying fragments of configuration into a translated error. */
+export function jsonError(error) {
+  const message = error.message;
+  if (getLang() !== 'zh') return message;
+  const offset = /\bposition (\d+)/i.exec(message)?.[1];
+  const location = /\bline (\d+) column (\d+)/i.exec(message);
+  const where = [location && `第 ${location[1]} 行，第 ${location[2]} 列`, offset && `位置 ${offset}`].filter(Boolean).join('，');
+  const hint = /property name/i.test(message) ? '属性名要用双引号，末项后不要加逗号。'
+    : /expected ':'/i.test(message) ? '属性名后需要冒号。'
+    : /unexpected end|unterminated/i.test(message) ? '请补全内容并检查引号和括号是否成对。'
+    : '请检查双引号、逗号和括号。';
+  return `JSON 格式有误${where ? `（${where}）` : ''}。${hint}`;
+}
+
 // Short reads should recover from a stalled connection. Long jobs (eval, backup,
 // package installs, reloads) have their own budgets and must not be replayed.
 export async function api(path, { method = 'GET', body, signal, timeout = method === 'GET' ? 20_000 : 0 } = {}) {

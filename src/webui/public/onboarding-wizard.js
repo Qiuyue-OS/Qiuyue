@@ -30,6 +30,8 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
 
   const [step, setStepState] = useState(() => initialStepFor(overview));
   const [lang, setWizardLang] = useState(initialLang);
+  // Sync before computing any localized labels, including memoized endpoints.
+  if (getLang() !== lang) setLang(lang);
   const [name, setName] = useState(() => {
     if (overview?.onboarding?.configExists && overview?.identityName) return overview.identityName;
     return initialLang === 'zh' ? '秋月' : 'Qiuyue';
@@ -145,9 +147,12 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
         seen.add(id);
       }
     }
+    // Open-platform presets have no fallback entry in the built-in provider menu.
+    const selected = OPEN_PLATFORM_PRESETS.find(item => item.id === presetId);
+    if (selected && !seen.has(selected.id)) featured.push(selected);
     const extra = builtinCatalogProviders.filter(item => !seen.has(item.id));
     return { featuredPresets: featured, extraBuiltinPresets: extra };
-  }, [builtinCatalogProviders, lang]);
+  }, [builtinCatalogProviders, lang, presetId]);
 
   const featuredGridPresets = useMemo(
     () => [...featuredPresets, ...SPECIAL_CUSTOM_PRESETS],
@@ -243,8 +248,6 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
       return null;
     }
   }, [preset.custom, preset.baseUrl, builtinBaseUrl, customBaseUrl, lang]);
-
-  if (getLang() !== lang) setLang(lang);
 
   const hydrateDraftFromModel = (raw, secrets, builtinList) => {
     const model = raw.model;

@@ -938,6 +938,13 @@ test('AppsPage, ConfigPage, and ModelsPage render cleanly in both English and Ch
       addBtn.click();
       await waitUntil(() => root.innerHTML.includes('add-instance-id'), `${lang}: Add Instance wizard rendered`);
       assert.ok(root.innerHTML.includes('bilibili'), `${lang}: external bilibili template selectable in Add Instance wizard`);
+      [...root.querySelectorAll<HTMLButtonElement>('.app-picker-tile')]
+        .find(tile => tile.querySelector('.mono')?.textContent === 'discord')!.click();
+      await waitUntil(() => !!root.querySelector('#add-discord-intents'), `${lang}: Discord settings`);
+      const help = (key: string) => root.querySelector('#add-discord-' + key)!.closest('.field')!.querySelector('.field-help')!.textContent!;
+      assert.match(help('apiBaseUrl'), lang === 'zh' ? /默认.*https:\/\/discord.com/ : /defaults to https:\/\/discord.com/);
+      assert.match(help('intents'), lang === 'zh' ? /默认.*65025/ : /default 65025/);
+      assert.match(help('maxFileBytes'), lang === 'zh' ? /附件.*字节/ : /bytes.*attachment/);
       const bili = [...root.querySelectorAll<HTMLButtonElement>('.app-picker-tile')]
         .find(tile => tile.querySelector('.mono')?.textContent === 'bilibili')!;
       bili.click();

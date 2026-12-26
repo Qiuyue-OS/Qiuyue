@@ -1,6 +1,6 @@
 import { credentialTarget } from '../credential-target.js';
 import { useSection, useUnsavedChanges } from '../navigation.js';
-import { api, Badge, Card, confirmAction, ConfigField, failed, html, Loading, PageHeader, Modal, SaveBar, Tabs, t, toast, useAsync, useConfigDraft, useEffect, useMemo, useOperation, useRef, useState } from '../lib.js';
+import { api, Badge, Card, confirmAction, ConfigField, failed, html, jsonError, Loading, PageHeader, Modal, SaveBar, Tabs, t, toast, useAsync, useConfigDraft, useEffect, useMemo, useOperation, useRef, useState } from '../lib.js';
 
 const apis = [['openai-completions', 'OpenAI Chat Completions'], ['openai-responses', 'OpenAI Responses'], ['anthropic-messages', 'Anthropic Messages'], ['google-generative-ai', 'Gemini (native)'], ['google-interactions', 'Gemini (Interactions)']];
 const gemini = api => api === 'google-generative-ai' || api === 'google-interactions';
@@ -95,7 +95,11 @@ function ProviderEditor({ profile, secrets, compatKeysByApi, onSave, onClose, bu
       setCompat(cleaned ? JSON.stringify(cleaned, null, 2) : '');
     } catch { /* leave invalid JSON for user to edit */ }
   };
-  const parsed = () => { if (!compat.trim()) return undefined; return JSON.parse(compat); };
+  const parsed = () => {
+    if (!compat.trim()) return undefined;
+    try { return JSON.parse(compat); }
+    catch (error) { throw new Error(jsonError(error)); }
+  };
   const save = () => { try { const { compat: _old, ...rest } = draft; const value = parsed(); onSave({ ...rest, ...(value ? { compat: value } : {}) }); } catch (error) { failed(error); } };
   return html`<${Modal} busy=${busy} title=${profile.name ? t(`Provider: ${profile.name}`, `供应商：${profile.name}`) : t('New provider', '新供应商')} onClose=${onClose}
     footer=${html`<button class="ghost" disabled=${busy} onClick=${() => listModels(draft, setModels)}>${t('Test: list models', '测试：获取模型列表')}</button><button class="primary" disabled=${busy} onClick=${save}>${busy ? t('Saving…', '保存中…') : t('Save provider', '保存供应商')}</button>`}>

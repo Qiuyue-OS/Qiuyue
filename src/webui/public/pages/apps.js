@@ -19,6 +19,7 @@ import {
   formatBytes,
   fullDate,
   html,
+  jsonError,
   Loading,
   Modal,
   PageHeader,
@@ -356,12 +357,13 @@ function localizeManifest(appId, manifest) {
 }
 
 const SCHEMA_ZH_COMMON = {
-  timeoutMs: ['请求超时（毫秒）'],
-  requestGapMs: ['最小请求间隔（毫秒）'],
-  requestsPerDay: ['每日请求上限（UTC）'],
+  // An empty localized description means the label already says it all.
+  timeoutMs: ['请求超时（毫秒）', ''],
+  requestGapMs: ['最小请求间隔（毫秒）', ''],
+  requestsPerDay: ['每日请求上限（UTC）', ''],
   cooldownMs: ['限流冷却时间（毫秒）'],
   maxResults: ['单次最多返回条数'],
-  maxBytes: ['单次最大响应字节数'],
+  maxBytes: ['单次最大响应字节数', ''],
   maxFileBytes: ['最大文件字节数'],
   maxMediaBytes: ['最大媒体字节数'],
   maxStreamBytes: ['流式响应最大字节数'],
@@ -381,6 +383,8 @@ const SCHEMA_ZH_BY_APP = {
     webhookHost: ['Webhook 监听主机', '仅 receive="webhook" 时使用，默认 127.0.0.1（推荐通过反代或隧道暴露 HTTPS）。'],
     webhookPort: ['Webhook 监听端口', '仅 receive="webhook" 时使用，默认 8090。'],
     webhookPath: ['Webhook 回调路径', '仅 receive="webhook" 时使用，默认 /webhook。'],
+    webhookRequireSignedValidation: ['要求回调验证签名', '开启后拒绝未签名的 OpCode 13 请求。腾讯标准回调注册默认关闭此项，仍校验令牌格式和时间戳。'],
+    maxFileBytes: ['上传大小上限', '单个附件或富媒体文件的最大字节数。'],
     allowProactive: ['允许主动消息', '开启（默认）后在无有效被动 msg_id 时允许发送主动消息；关闭后无有效被动窗口将拒绝发送以防消耗月度主动额度。'],
     passiveWindowMs: ['被动回复有效窗口（毫秒）', '自动回填最近收到的 msg_id 的最大时间窗口（默认 300000 毫秒 / 5 分钟）。'],
     allowGuildIds: ['允许感知的频道 ID 白名单', '留空表示感知全部已加入频道；群聊与单聊不受此白名单限制。'],
@@ -388,26 +392,30 @@ const SCHEMA_ZH_BY_APP = {
     nonSilkVoiceFallback: ['非 SILK 语音降级策略', '未配置转码命令或转码失败时：file 降级为普通音频文件（file_type=4）发送，error 明确报错提示需要 SILK。'],
   },
   telegram: {
-    url: ['Telegram API 地址'],
+    url: ['Telegram API 地址', '默认为 https://api.telegram.org。'],
+    maxFileBytes: ['上传大小上限', '单个本地文件的最大字节数。'],
     receive: ['更新接收方式', 'polling 为长轮询拉取，manual 由显式 getUpdates 调用拉取。'],
-    pollTimeoutSeconds: ['长轮询超时（秒）'],
+    pollTimeoutSeconds: ['长轮询超时（秒）', 'getUpdates 默认等待 30 秒。'],
   },
   discord: {
-    apiBaseUrl: ['REST API 根地址'],
-    gatewayUrl: ['Gateway WebSocket 地址'],
-    intents: ['Gateway Intents 位掩码'],
+    apiBaseUrl: ['REST API 根地址', '默认使用 https://discord.com/api/v10。'],
+    gatewayUrl: ['Gateway WebSocket 地址', '默认使用 wss://gateway.discord.gg/?v=10&encoding=json。'],
+    intents: ['Gateway Intents 位掩码', '默认值 65025，订阅服务器、消息、回应、输入状态及消息内容（MESSAGE_CONTENT）。'],
+    maxFileBytes: ['上传大小上限', '单个附件的最大字节数。'],
     allowGuildIds: ['允许感知的服务器 ID 白名单', '留空表示感知全部已加入服务器；私信始终感知。'],
   },
   drawing: {
-    baseUrl: ['图像接口 Base URL'],
-    model: ['图像生成模型 ID'],
-    dir: ['画作保存目录'],
-    apiKeyEnv: ['API 凭据名称（可选回退）'],
+    baseUrl: ['图像接口地址', '填写兼容 OpenAI 的 HTTP 或 HTTPS 根地址，不含凭据、查询参数或片段。'],
+    model: ['图像生成模型 ID', '用于 /images/generations 和 /images/edits。'],
+    dir: ['画作保存目录', '保存生成的原图和缩略图。'],
+    apiKeyEnv: ['API 凭据名称（可选回退）', '实例未设置 tokenEnv 时使用。'],
   },
   gallery: {
-    dir: ['作品库目录（可选覆盖）'],
+    dir: ['作品库目录（可选覆盖）', '默认使用 apps.drawing.settings.dir，未设置时使用 data/drawings。'],
   },
   'web-search': {
+    cooldownMs: ['限流冷却时间（毫秒）', '收到 HTTP 403、412 或 429 时暂停请求。'],
+    maxResults: ['单次最多返回条数', '可填 1 至 20，同时作为每次搜索的默认条数。'],
     provider: ['搜索后端', '可选 deepseek（默认）、searxng（自建 JSON API）、tavily、bocha 或 brave。'],
     searchUrl: ['DeepSeek 搜索接口 URL', '仅 provider 为 deepseek 时使用（公开 HTTP/HTTPS 搜索接口）。'],
     baseUrl: ['SearXNG 服务地址', '仅 provider 为 searxng 时使用（支持本机或内网地址，不跟随重定向）；tavily、bocha、brave 固定请求官方 HTTPS 接口。'],
@@ -442,12 +450,16 @@ const SCHEMA_ZH_BY_APP = {
     maxTotalBytes: ['工作区总容量上限（字节）', '工作区所有文件合并占用的最大字节数（默认 20971520）。'],
   },
   'local-chat': {
+    identityName: ['本地 @ 提及名称', '命令行直接发送时可用此名称点名。面板也识别已设置的显示名。'],
     defaultRoom: ['默认房间 ID', '未显式指定 roomId 时使用的默认本地会话房间名。'],
     defaultSenderId: ['默认发送者 ID', '发送本地聊天消息时使用的身份标识。'],
     defaultSenderName: ['默认发送者昵称', '发送本地聊天消息时显示的名字。'],
     maxHistory: ['本地保留消息条数', '单个实例在本地存储中保留的最近消息上限。'],
   },
   'mcp-bridge': {
+    allowedResourceUriPrefixes: ['允许读取的资源 URI 前缀', 'resources/read 按前缀区分大小写，如 memo://guide/。未设置时不限，空列表禁止读取。桌面、剪贴板和文件服务还需核对 readOnlyTools。'],
+    timeoutMs: ['请求超时（毫秒）', '每次 JSON-RPC 请求可等待 1000 至 300000 毫秒。'],
+    requestsPerDay: ['24 小时请求上限', '按最近 24 小时滚动统计 MCP 请求。'],
     transport: ['传输协议', '可选 http（Streamable HTTP）或 stdio（本地子进程，禁用 shell 拼接）。'],
     endpoint: ['MCP HTTP 地址', '远端 MCP JSON-RPC 接口 URL（仅 http 模式使用）。'],
     allowLocalEndpoint: ['允许本机 / 内网地址', '默认关闭。连接本机或局域网 MCP 服务时开启。'],
@@ -908,10 +920,10 @@ function localizedSchemaMeta(appId, key, prop, parentKey) {
     const zhFeat = SCHEMA_ZH_BY_APP[appId]?.features;
     return { title: t(prop.title ?? 'Features', zhFeat?.[0] ?? '功能开关'), description: zhFeat?.[1] ? t(prop.description ?? '', zhFeat[1]) : (prop.description ?? '') };
   }
-  const zh = SCHEMA_ZH_BY_APP[appId]?.[key] ?? SCHEMA_ZH_COMMON[key];
+  const zh = SCHEMA_ZH_BY_APP[appId]?.[key] ?? (Object.hasOwn(APP_ZH_META, appId) ? SCHEMA_ZH_COMMON[key] : undefined);
   return {
     title: zh?.[0] ? t(prop?.title ?? key, zh[0]) : (prop?.title ?? key),
-    description: zh?.[1] ? t(prop?.description ?? '', zh[1]) : (prop?.description ?? ''),
+    description: zh?.[1] !== undefined ? t(prop?.description ?? '', zh[1]) : (prop?.description ?? ''),
   };
 }
 
@@ -1031,7 +1043,10 @@ function SchemaFields({ validation, primaryCredential, appId = '', schema, defau
           const draft = draftTexts[key];
           let invalid = false;
           if (draft !== undefined && draft.trim()) {
-            try { JSON.parse(draft); } catch { invalid = true; }
+            try { JSON.parse(draft); } catch (error) {
+              invalid = true;
+              extraHelp = html`<div role="alert" class="field-help warn">${jsonError(error)}</div>`;
+            }
           }
           control = html`<textarea id=${fieldId} rows="4" aria-invalid=${invalid} class=${`mono ${invalid ? 'invalid' : ''}`}
             value=${draft ?? currentJson}

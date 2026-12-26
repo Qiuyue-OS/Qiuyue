@@ -4,7 +4,7 @@ import test, { type TestContext } from 'node:test';
 import { parseHTML } from 'linkedom';
 import { render } from 'preact';
 import { act } from 'preact/test-utils';
-import { html } from '../src/webui/public/lib.js';
+import { html, setLang } from '../src/webui/public/lib.js';
 import { canLeavePage } from '../src/webui/public/navigation.js';
 import { GalleryPage } from '../src/webui/public/pages/gallery.js';
 import { AppsPage } from '../src/webui/public/pages/apps.js';
@@ -58,6 +58,28 @@ async function editor(t: TestContext, page: typeof ConfigPage | typeof ModelsPag
 }
 const name = '[id="field-identity.name"]';
 const policies = '[id="field-policies.conversations"]';
+
+test('raw JSON diagnostics follow the UI language, retain the parser location and clear on correction', async t => {
+  const Repair = () => html`<${ConfigPage} repairOnly />`;
+  const { root, enter, update } = await editor(t, Repair, async () => assert.fail('Unexpected write'));
+  const apply = () => update(() => root.querySelector('textarea.editor')!.closest('.card')!.querySelector<HTMLButtonElement>('button.primary')!.click());
+  for (const lang of ['zh', 'en']) {
+    setLang(lang);
+    try {
+      await enter('textarea.editor', '{\n "name": 1,\n}');
+      await apply();
+      const alert = root.querySelector('[role="alert"]')!.textContent!;
+      if (lang === 'zh') {
+        assert.match(alert, /第 3 行.*第 1 列/);
+        assert.match(alert, /双引号|逗号/);
+        assert.doesNotMatch(alert, /Expected/);
+      } else assert.match(alert, /line 3 column 1/);
+      await enter('textarea.editor', '{"name": 1}');
+      await apply();
+      assert.ok(!root.querySelector('[role="alert"]'));
+    } finally { setLang('en'); }
+  }
+});
 
 test('the recovery editor opens raw JSON and can switch to fields without a mounted router', async t => {
   const Repair = () => html`<${ConfigPage} repairOnly />`;
@@ -303,6 +325,21 @@ test('editing permissions keeps app drafts mounted, writes only tools and advanc
   assert.equal(settings.settings?.nested.label, 'Sunset');
   assert.equal(field('#edit-account').value, 'evening');
   assert.match(root.textContent!, /Conflict/);
+});
+
+test('Chinese app editors preserve third-party metadata even for familiar field names', async t => {
+  const properties = { timeoutMs: { title: 'Custom deadline', type: 'integer', description: 'Vendor-specific instructions' } };
+  const template = { id: 'vendor', manifest: { id: 'vendor', name: 'Vendor', configSchema: { properties } } };
+  const instance = { instanceId: 'vendor', appId: 'vendor', name: 'Vendor', configured: true, enabled: false };
+  const { click, root } = await editor(t, AppsPage, async url => Response.json(url === '/api/apps'
+    ? { instances: [instance], templates: [template] } : {}));
+  setLang('zh');
+  try {
+    await click('.app-card-foot button');
+    const field = root.querySelector('#edit-vendor-timeoutMs')!.closest('.field')!;
+    assert.match(field.textContent!, /Custom deadline/);
+    assert.match(field.textContent!, /Vendor-specific instructions/);
+  } finally { setLang('en'); }
 });
 
 test('application polling does not cancel a slow initial load or flag a disabled app as missing a key', async t => {

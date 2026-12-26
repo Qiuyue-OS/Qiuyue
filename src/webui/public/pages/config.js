@@ -1,7 +1,7 @@
 import { useSection, useUnsavedChanges } from '../navigation.js';
 import { Icon } from '../icons.js';
 import { DesktopSettings } from '../desktop-settings.js';
-import { api, Card, confirmAction, ConfigField, html, Loading, PageHeader, SaveBar, t, Tabs, toast, useConfigDraft, useState } from '../lib.js';
+import { api, Card, confirmAction, ConfigField, html, jsonError, Loading, PageHeader, SaveBar, t, Tabs, toast, useConfigDraft, useState } from '../lib.js';
 
 /** The configuration sections that have no page of their own; apps, accounts, and model endpoints live on theirs. */
 const generalSections = () => [
@@ -108,7 +108,7 @@ function RawEditor({ form, refresh }) {
   const apply = async () => {
     if (busy) return;
     let parsed;
-    try { parsed = JSON.parse(text); } catch (problem) { setError(problem.message); return; }
+    try { parsed = JSON.parse(text); } catch (problem) { setError(jsonError(problem)); return; }
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
       setError(t('Configuration must be a JSON object.', '请填写完整的 JSON 对象。'));
       return;
