@@ -36,6 +36,7 @@ import { dirname, isAbsolute, join, parse, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { APPS as ZERO_DEP_OFFICIAL_APPS, packageApp } from '../packages/build.mjs';
+import { isMainScript } from './main-module.mjs';
 
 const scriptPath = fileURLToPath(import.meta.url);
 const repoRoot = resolve(dirname(scriptPath), '..');
@@ -494,7 +495,7 @@ async function main() {
   }
 }
 
-if (resolve(process.argv[1] ?? '') === resolve(scriptPath)) {
+if (isMainScript(import.meta.url)) {
   main().catch(err => {
     console.error(err instanceof Error ? err.message : String(err));
     process.exitCode = 1;

@@ -11,6 +11,7 @@ import {
   chmodSync,
   cpSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -21,9 +22,73 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
+import { isMainScript } from './main-module.mjs';
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const tauriRoot = join(repoRoot, 'desktop', 'src-tauri');
+
+const STAGE_MANIFEST_FILE = 'runtime-manifest.json';
+
+function isRegularFile(filePath) {
+  try {
+    const stat = lstatSync(filePath);
+    return stat.isFile() && !stat.isSymbolicLink();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Verify that a staged desktop runtime directory contains both `runtime-manifest.json`
+ * (valid JSON object) and `dist/cli.js` before assembling a portable archive.
+ */
+export function assertStagedRuntimeReady(runtimeDir) {
+  const resolvedDir = resolve(runtimeDir);
+  if (!existsSync(resolvedDir) || !lstatSync(resolvedDir).isDirectory()) {
+    throw new Error(
+      `Staged desktop runtime directory not found: ${resolvedDir}. Run "node scripts/stage-desktop-runtime.mjs" first.`,
+    );
+  }
+  const manifestPath = join(resolvedDir, STAGE_MANIFEST_FILE);
+  if (!isRegularFile(manifestPath)) {
+    throw new Error(
+      `Staged desktop runtime is missing ${STAGE_MANIFEST_FILE}: ${manifestPath}. Run "node scripts/stage-desktop-runtime.mjs" first.`,
+    );
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(readFileSync(manifestPath, 'utf8'));
+  } catch (error) {
+    throw new Error(
+      `Invalid ${STAGE_MANIFEST_FILE} in ${resolvedDir}: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error(`Invalid ${STAGE_MANIFEST_FILE} in ${resolvedDir}: expected a JSON object.`);
+  }
+  const cliEntry = join(resolvedDir, 'dist', 'cli.js');
+  if (!isRegularFile(cliEntry)) {
+    throw new Error(
+      `Staged desktop runtime is missing dist/cli.js: ${cliEntry}. Run "node scripts/stage-desktop-runtime.mjs" first.`,
+    );
+  }
+  return resolvedDir;
+}
+
+/** Verify the runtime embedded inside a macOS `.app` bundle before creating the portable tarball. */
+export function assertDarwinBundleRuntimeReady(appBundleDir) {
+  const candidates = [
+    join(appBundleDir, 'Contents', 'Resources', 'runtime'),
+    join(appBundleDir, 'Contents', 'Resources', 'resources', 'runtime'),
+  ];
+  const existing = candidates.find(candidate => existsSync(candidate));
+  if (!existing) {
+    throw new Error(
+      `macOS app bundle is missing embedded runtime (${candidates.join(' or ')}). Run "node scripts/stage-desktop-runtime.mjs" before building the app bundle.`,
+    );
+  }
+  return assertStagedRuntimeReady(existing);
+}
 
 function runOrThrow(command, args, cwd = repoRoot) {
   const res = spawnSync(command, args, { cwd, stdio: 'inherit', shell: false });
@@ -98,8 +163,10 @@ function main() {
       if (!existsSync(appBundle)) {
         throw new Error(`macOS app bundle not found: ${appBundle}`);
       }
+      assertDarwinBundleRuntimeReady(appBundle);
       cpSync(appBundle, join(bundleDir, 'Qiuyue OS.app'), { recursive: true, verbatimSymlinks: true });
     } else if (platform === 'win32') {
+      assertStagedRuntimeReady(runtimeDir);
       const exeSrc = join(targetBase, 'qiuyue-os-desktop.exe');
       if (!existsSync(exeSrc)) {
         throw new Error(`Windows executable not found: ${exeSrc}`);
@@ -108,6 +175,7 @@ function main() {
       cpSync(runtimeDir, join(bundleDir, 'runtime'), { recursive: true, verbatimSymlinks: true });
       rmSync(join(bundleDir, 'runtime', '.gitkeep'), { force: true });
     } else {
+      assertStagedRuntimeReady(runtimeDir);
       const binSrc = join(targetBase, 'qiuyue-os-desktop');
       if (!existsSync(binSrc)) {
         throw new Error(`Linux executable not found: ${binSrc}`);
@@ -149,4 +217,11 @@ function main() {
   }
 }
 
-main();
+if (isMainScript(import.meta.url)) {
+  try {
+    main();
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : String(error));
+    process.exitCode = 1;
+  }
+}

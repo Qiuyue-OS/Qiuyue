@@ -1,8 +1,9 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import { parseHTML } from 'linkedom';
 import { COPY } from '../website/i18n.js';
+import { isMainScript } from './main-module.mjs';
 
 const rootDir = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const websiteDir = join(rootDir, 'website');
@@ -341,7 +342,7 @@ export function buildWebsiteEn() {
   return outPath;
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+if (isMainScript(import.meta.url)) {
   const outPath = buildWebsiteEn();
   console.log(`Generated ${outPath}`);
 }

@@ -29,6 +29,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
+import { isMainScript } from './main-module.mjs';
 
 const scriptPath = fileURLToPath(import.meta.url);
 const repoRoot = resolve(dirname(scriptPath), '..');
@@ -562,7 +563,7 @@ function main() {
   compileCompactUiDll(rcPath, outPath);
 }
 
-if (resolve(process.argv[1] ?? '') === resolve(scriptPath)) {
+if (isMainScript(import.meta.url)) {
   try {
     main();
   } catch (err) {
