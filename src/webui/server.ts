@@ -39,7 +39,9 @@ import { BUILTIN_APP_IDS } from '../apps/index.js';
 import { defaultWebSearchTokenEnv, WEB_SEARCH_PROVIDER_TOKEN_ENVS } from '../apps/web-search/index.js';
 import type { DeferredTool } from '../prompts.js';
 import { itemizeSystemPrompt, maskInlineData } from '../prompt-itemization.js';
-import { createCredentialGuard, inspectBackup, restoreBackup } from '../backup.js';
+import { createCredentialGuard } from '../credential-guard.js';
+import { SnapshotProcess } from './snapshot-process.js';
+import type { SnapshotRequest } from './snapshot-worker.js';
 import { decodeCardBase64, MAX_CARD_BYTES } from '../persona-card-container.js';
 import { exportPersonaPack, importPersonaCard } from '../persona-card.js';
 import { loadStarterPersonas } from '../starter-personas.js';
@@ -94,6 +96,7 @@ const loginAssets = new Set(['/app/style.css', '/app/favicon.svg', '/app/login.j
 const decoded = (value: string) => { try { return decodeURIComponent(value); } catch { return undefined; } };
 class HttpError extends Error { constructor(readonly status: number, message: string) { super(message); } }
 
+const REOPEN_MESSAGE = 'Profile paths changed. Close and reopen WebUI before continuing. / 数据路径已变化，请关闭并重新启动管理页进程。';
 function contextWindow(config?: Config) {
   if (!config) return null;
   const { contextTokens, outputReserveTokens, contextSafetyTokens } = config.limits;
@@ -571,13 +574,21 @@ export interface RunWebUiOptions {
 export class WebUi {
   readonly #seenSecrets = new Set<string>();
   readonly files: OperatorFiles;
-  readonly reader: LifeReader;
-  readonly mirror: LiveMirror;
-  readonly jobs: ServiceJobs;
-  readonly providers: ProviderProfiles;
-  readonly pricing: PricingStore;
-  readonly evalHistory: EvalHistoryStore;
-  readonly replayDrafts: ReplayDraftStore;
+  private profile: ReturnType<WebUi['bindProfile']>;
+  get paths() { return this.profile.paths; }
+  get reader() { return this.profile.reader; }
+  get mirror() { return this.profile.mirror; }
+  get jobs() { return this.profile.jobs; }
+  get providers() { return this.profile.providers; }
+  get pricing() { return this.profile.pricing; }
+  get evalHistory() { return this.profile.evalHistory; }
+  get replayDrafts() { return this.profile.replayDrafts; }
+  private restoring = false;
+  private reopenRequired = false;
+  private activeRequests = 0;
+  private readonly snapshots: SnapshotProcess;
+  private listing?: Promise<unknown>;
+  private readonly streams = new Set<ServerResponse>();
   readonly desktopMeta: DesktopRuntimeMeta;
   readonly desktopSettings: DesktopSettingsStore;
   readonly managedDaemon?: ManagedDaemon;
@@ -588,21 +599,10 @@ export class WebUi {
   private routes: { method: string; pattern: RegExp; handler: Handler }[] = [];
   private inspected?: { key: string; result: ReturnType<typeof inspectConfig> };
   private page?: { html: string; csp: string };
-  constructor(configPath: string, private token: string, readonly paths: Paths, options: WebUiOptions = {}) {
+  constructor(configPath: string, private token: string, paths: Paths, options: WebUiOptions = {}) {
     this.files = new OperatorFiles(configPath);
-    this.reader = new LifeReader(paths.database, () => {
-      // The chronicle only needs display settings. It also works with a stopped daemon or a broken App configuration.
-      let raw: Record<string, any> = {};
-      try { raw = this.files.raw(); } catch { /* defaults until the configuration is repaired */ }
-      return { timeZone: raw.timeZone, uiLanguage: raw.uiLanguage === 'zh' ? 'zh' : 'en',
-        identity: { name: this.identityName(undefined, raw) }, drawingDirectory: this.drawingDirectory() };
-    });
-    this.mirror = new LiveMirror(paths.socket);
-    this.jobs = new ServiceJobs(this.mirror, this.reader);
-    this.providers = new ProviderProfiles(resolve(this.files.dataDir, 'providers.json'));
-    this.pricing = new PricingStore(resolve(this.files.dataDir, 'pricing.json'));
-    this.evalHistory = new EvalHistoryStore(resolve(this.files.dataDir, 'eval-history.json'));
-    this.replayDrafts = new ReplayDraftStore(resolve(this.files.dataDir, 'replay-drafts.json'));
+    this.profile = this.bindProfile(paths);
+    this.snapshots = new SnapshotProcess(resolve(configPath));
     this.desktopMeta = createDesktopRuntimeMeta({
       configPath,
       ...(options.desktop !== undefined ? { desktop: options.desktop } : {}),
@@ -638,6 +638,54 @@ export class WebUi {
       });
     }
     this.register();
+  }
+  private async snapshotOperation(request: SnapshotRequest) {
+    const reply = await this.snapshots.run(request).catch(() => {
+      throw new HttpError(500, 'Offline snapshot process interrupted. Verify the state before retrying. / 离线快照进程中断，请先核对状态。');
+    });
+    if ('error' in reply) {
+      const busy = /daemon|lease|already running|offline operation|already in progress/i.test(reply.error);
+      throw new HttpError(busy ? 409 : 400, reply.error);
+    }
+    return reply.result;
+  }
+  private bindProfile(paths: Paths) {
+    const reader = new LifeReader(paths.database, () => {
+      // The chronicle only needs display settings. It also works with a stopped daemon or a broken App configuration.
+      let raw: Record<string, any> = {};
+      try { raw = this.files.raw(); } catch { /* defaults until the configuration is repaired */ }
+      return { timeZone: raw.timeZone, uiLanguage: raw.uiLanguage === 'zh' ? 'zh' : 'en',
+        identity: { name: this.identityName(undefined, raw) }, drawingDirectory: this.drawingDirectory() };
+    });
+    const mirror = new LiveMirror(paths.socket);
+    const data = resolve(dirname(paths.database), 'webui');
+    return {
+      paths, reader, mirror, jobs: new ServiceJobs(mirror, reader),
+      providers: new ProviderProfiles(resolve(data, 'providers.json')),
+      pricing: new PricingStore(resolve(data, 'pricing.json')),
+      evalHistory: new EvalHistoryStore(resolve(data, 'eval-history.json')),
+      replayDrafts: new ReplayDraftStore(resolve(data, 'replay-drafts.json')),
+    };
+  }
+  private detachProfile() {
+    this.inspected = undefined;
+    this.listing = undefined;
+    this.jobs.close();
+    this.mirror.close();
+    // Existing EventSource connections must discard the previous timeline and reconnect without its cursor.
+    for (const response of this.streams) response.end('data: {"type":"snapshot","connected":false,"items":[]}\n\n');
+    this.streams.clear();
+    this.reopenRequired = true;
+  }
+  private rebindAfterRestore(targetDatabase: string) {
+    this.detachProfile();
+    const paths = this.files.runtimePaths();
+    if (paths.database !== targetDatabase) throw new HttpError(409, REOPEN_MESSAGE);
+    if (paths.socket !== this.paths.socket || paths.log !== this.paths.log) {
+      this.managedDaemon?.rebind(paths.socket, paths.log);
+    }
+    this.profile = this.bindProfile(paths);
+    this.reopenRequired = false;
   }
   private managementTokenEnvNames(raw?: Record<string, any>): string[] {
     const names = new Set<string>(['WEBUI_TOKEN']);
@@ -796,10 +844,13 @@ export class WebUi {
   private on(method: string, path: string, handler: Handler) {
     this.routes.push({ method, pattern: new RegExp(`^${path.replace(/:\w+/g, '([^/]+)')}$`), handler });
   }
-  private async probeDaemon() {
+  private async probeDaemon(requireOfflineProof = false) {
     // A daemon can answer across container PID namespaces, including while
     // starting up (ready=false). A local PID alone may belong to the WebUI.
-    const status = await daemonStatus(this.paths.socket).catch(() => null);
+    const status = await daemonStatus(this.paths.socket).catch(error => {
+      if (requireOfflineProof && !isDaemonOfflineError(error)) throw new HttpError(409, 'Could not verify that the daemon is stopped.');
+      return null;
+    });
     const lease = this.reader.daemon();
     const running = Boolean(status) || (lease !== undefined && lease.pid !== process.pid
       && alive(lease.pid) && daemonLeaseHeld(this.paths.database));
@@ -1282,7 +1333,10 @@ export class WebUi {
       }
       return this.control(['tasks', 'cancel', target]);
     });
-    this.on('GET', '/api/backups', () => this.listLifeSnapshots());
+    this.on('GET', '/api/backups', () => {
+      // Share a concurrent verification pass but never cache its result for a later restore.
+      return this.listing ??= this.snapshotOperation({ operation: 'list' }).finally(() => { this.listing = undefined; });
+    });
     this.on('POST', '/api/backups/restore', async ({ body }) => {
       if (!isPlainObject(body)) throw new HttpError(400, 'Request body must be a JSON object.');
       const id = typeof body.id === 'string' ? body.id.trim() : '';
@@ -1322,32 +1376,31 @@ export class WebUi {
         throw new HttpError(400, 'Snapshot path escapes the backup directory.');
       }
 
-      // Strict offline gate: never touch or replace SQLite while the daemon is running or transitioning.
-      const daemon = await this.probeDaemon();
-      const managedActive = this.managedDaemon?.state().ActiveState === 'active';
-      const activeServiceJob = Boolean(this.jobs.job);
-      if (daemon.running || managedActive || activeServiceJob) {
-        throw new HttpError(
-          409,
-          'The daemon is currently running. Stop the daemon first before restoring a Life Snapshot so SQLite is never corrupted. / 常驻进程正在运行，请先停止常驻进程后再恢复生命快照，避免损坏运行中的数据库。',
-        );
+      if (this.jobs.pending || this.activeRequests > 1) {
+        throw new HttpError(409, 'A management operation is pending. Wait for it to finish. / 请等待当前管理操作结束。');
       }
-
+      this.restoring = true;
       try {
-        const result = restoreBackup(realSnap, this.files.configPath, {
-          dryRun,
-          preBackupDir: realRoot,
-        });
-        if (!dryRun) {
-          this.inspected = undefined;
+        const daemon = await this.probeDaemon(true);
+        const service = await this.resolveServiceBackend(this.current().raw)?.state();
+        const stopped = !service || ('ActiveState' in service && ['inactive', 'failed'].includes(String(service.ActiveState)));
+        if (daemon.running || this.jobs.pending || !stopped) {
+          throw new HttpError(409, 'The daemon is running or its stop is unconfirmed. Stop it before restoring. / 请先确认常驻进程已停止。');
         }
+        const result = await this.snapshotOperation({ operation: dryRun ? 'preview' : 'restore', id });
+        if (!('dryRun' in result) || result.dryRun !== dryRun) throw new HttpError(500, 'Unexpected offline restore response.');
+        if (!result.dryRun) this.rebindAfterRestore(result.targetDatabase);
         return result;
       } catch (error) {
-        const message = errorText(error);
-        if (/daemon|lease|already running|Another offline operation/i.test(message)) {
-          throw new HttpError(409, message);
+        const current = this.files.runtimePaths();
+        const interrupted = error instanceof HttpError && error.status === 500;
+        if (!dryRun && !this.reopenRequired && (interrupted || current.database !== this.paths.database || current.socket !== this.paths.socket)) {
+          this.detachProfile();
         }
-        throw new HttpError(400, message);
+        if (this.reopenRequired) throw new HttpError(409, REOPEN_MESSAGE);
+        throw error;
+      } finally {
+        this.restoring = false;
       }
     });
     this.on('POST', '/api/backup', ({ body }) => {
@@ -2569,93 +2622,6 @@ export class WebUi {
   private backupsDirectory() {
     return resolve(dirname(this.files.configPath), 'data', 'backups');
   }
-  private listLifeSnapshots() {
-    const backupsDir = this.backupsDirectory();
-    if (!existsSync(backupsDir)) {
-      return { backupsDir, items: [] };
-    }
-    const rootStat = lstatSync(backupsDir);
-    if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
-      throw new HttpError(400, 'Backup directory is unsafe or not a directory.');
-    }
-    const items: Array<{
-      id: string;
-      kind: 'backup' | 'safety';
-      path: string;
-      version: 1 | 2 | null;
-      createdAt: string;
-      valid: boolean;
-      integrityOk: boolean;
-      error: string | null;
-      databaseBytes: number | null;
-      totalBytes: number | null;
-      files: string[];
-      drawings: { count: number; bytes: number } | null;
-      appsData: { instances: string[]; count: number; bytes: number } | null;
-      installedApps: { id: string; version?: string; category?: string }[];
-      excluded: string[];
-    }> = [];
-    for (const name of readdirSync(backupsDir)) {
-      if (!SAFE_SNAPSHOT_ID_RE.test(name) || name.includes('..')) continue;
-      const fullPath = join(backupsDir, name);
-      let stat;
-      try { stat = lstatSync(fullPath); } catch { continue; }
-      if (stat.isSymbolicLink() || !stat.isDirectory()) continue;
-      const isNamedSnapshot = name.startsWith('backup-') || name.startsWith('pre-restore-');
-      if (!isNamedSnapshot && !existsSync(join(fullPath, 'manifest.json'))) continue;
-      const kind: 'backup' | 'safety' = name.startsWith('pre-restore-') ? 'safety' : 'backup';
-      try {
-        const info = inspectBackup(fullPath);
-        let extraBytes = 0;
-        try { extraBytes += statSync(join(info.snapshotDir, 'manifest.json')).size; } catch { /* ignore */ }
-        for (const rel of info.files) {
-          try { extraBytes += statSync(join(info.snapshotDir, ...rel.split('/'))).size; } catch { /* ignore */ }
-        }
-        items.push({
-          id: name,
-          kind,
-          path: info.snapshotDir,
-          version: info.version,
-          createdAt: info.createdAt,
-          valid: true,
-          integrityOk: true,
-          error: null,
-          databaseBytes: info.databaseBytes,
-          totalBytes: info.databaseBytes + info.drawings.bytes + info.appsData.bytes + extraBytes,
-          files: info.files,
-          drawings: info.drawings,
-          appsData: info.appsData,
-          installedApps: info.installedApps,
-          excluded: info.manifest.excluded,
-        });
-      } catch (error) {
-        items.push({
-          id: name,
-          kind,
-          path: fullPath,
-          version: null,
-          createdAt: new Date(stat.mtimeMs).toISOString(),
-          valid: false,
-          integrityOk: false,
-          error: errorText(error),
-          databaseBytes: null,
-          totalBytes: null,
-          files: [],
-          drawings: null,
-          appsData: null,
-          installedApps: [],
-          excluded: [],
-        });
-      }
-    }
-    items.sort((a, b) => {
-      const ta = Date.parse(a.createdAt);
-      const tb = Date.parse(b.createdAt);
-      if (Number.isFinite(ta) && Number.isFinite(tb) && tb !== ta) return tb - ta;
-      return b.id.localeCompare(a.id);
-    });
-    return { backupsDir, items };
-  }
   private drawingDirectory() {
     let dir = 'data/drawings';
     try {
@@ -2872,7 +2838,15 @@ export class WebUi {
       if (url.pathname.startsWith('/api/')) return send(response, 401, JSON.stringify({ error: 'Sign in with the access token first.' }));
       return this.signInPage(response, false);
     }
-    if (url.pathname.startsWith('/api/')) return this.api(request, response, url);
+    if (url.pathname.startsWith('/api/')) {
+      if (this.reopenRequired || this.restoring) {
+        const error = this.reopenRequired ? REOPEN_MESSAGE : 'A snapshot restore is in progress. / 正在执行快照恢复。';
+        return send(response, 409, JSON.stringify({ error }));
+      }
+      this.activeRequests++;
+      try { return await this.api(request, response, url); }
+      finally { this.activeRequests--; }
+    }
     if (request.method !== 'GET') return send(response, 405, 'Method not allowed.', 'text/plain; charset=utf-8');
     return this.asset(url.pathname, response);
   }
@@ -2956,12 +2930,13 @@ export class WebUi {
   /** Server-sent events from the shared live subscription; a viewer too slow to keep up is let go. */
   private live(request: IncomingMessage, response: ServerResponse) {
     response.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-store', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
+    this.streams.add(response);
     const unsubscribe = this.mirror.subscribe(packet => {
       if (response.writableLength > 2_000_000) { response.destroy(); return; }
       response.write(`data: ${JSON.stringify(packet)}\n\n`);
     });
     const heartbeat = setInterval(() => response.write(': keep-alive\n\n'), 25_000);
-    request.on('close', () => { clearInterval(heartbeat); unsubscribe(); });
+    response.on('close', () => { this.streams.delete(response); clearInterval(heartbeat); unsubscribe(); });
   }
   private asset(pathname: string, response: ServerResponse) {
     if (pathname === '/' || pathname === '/index.html') {
@@ -2994,11 +2969,13 @@ export class WebUi {
     return new Promise((done, fail) => { server.once('error', fail); server.listen(port, host, () => done(server)); });
   }
   close() {
+    this.snapshots.close();
     this.mirror.close();
     this.jobs.close();
     void this.managedDaemon?.close();
   }
   async closeAsync() {
+    this.snapshots.close();
     this.mirror.close();
     this.jobs.close();
     await this.managedDaemon?.close();

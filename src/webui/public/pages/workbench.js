@@ -796,7 +796,7 @@ function UnknownActionsCard({ summary, daemonRunning, onRefresh, embedded = fals
 function HealthDiagnostics({ daemonRunning, refresh }) {
   const state = useAsync(signal => api('/api/health', { signal }));
   const tasksState = useAsync(signal => api('/api/tasks', { signal }));
-  const backupsState = useAsync(signal => api('/api/backups', { signal }));
+  const backupsState = useAsync(signal => api('/api/backups', { signal, timeout: 0 }));
   const [inspectMemoryId, setInspectMemoryId] = useState(null);
   const [backupOpen, setBackupOpen] = useState(false);
   const [lastBackup, setLastBackup] = useState(null);

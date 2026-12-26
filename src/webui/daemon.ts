@@ -169,7 +169,20 @@ export class ManagedDaemon {
   private closing = false;
   private queue: Promise<void> = Promise.resolve();
 
-  constructor(private readonly options: ManagedDaemonOptions) {}
+  constructor(private options: ManagedDaemonOptions) {}
+
+  /** Only retarget a stopped supervisor. Keep the same executable and environment policy. */
+  rebind(socketPath: string, logPath: string) {
+    if (this.ownedPid() !== undefined || !['inactive', 'failed'].includes(this.state().ActiveState)) {
+      throw new Error('Cannot rebind a running managed daemon.');
+    }
+    this.options = { ...this.options, socketPath, logPath };
+    this.stateKind = 'inactive';
+    this.lastError = undefined;
+    this.lastExitCode = null;
+    this.lastSignal = null;
+    this.stderrTail = '';
+  }
 
   private ownedPid(): number | undefined {
     if (this.child?.pid && this.child.exitCode === null && this.child.signalCode === null) {

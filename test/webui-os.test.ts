@@ -3,10 +3,11 @@ import assert from 'node:assert/strict';
 import { copyFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import type { AddressInfo } from 'node:net';
 import { fileURLToPath } from 'node:url';
 import { loadConfig, resolveDefaultGalleryDirectory } from '../src/config.js';
+import { Monitor } from '../src/monitor.js';
 import { WebUi } from '../src/webui/server.js';
 import { AppManager } from '../src/app-manager.js';
 import { AppRegistry } from '../src/app-registry.js';
@@ -187,8 +188,9 @@ function installSyntheticBridgeApp(dir: string) {
 }
 
 async function withOsWebUi(
-  work: (ctx: { call: CallFn; dir: string; port: number; configPath: string; paths: ReturnType<typeof WebUi.paths> }) => Promise<void>,
+  work: (ctx: { app: WebUi; call: CallFn; dir: string; port: number; configPath: string; paths: ReturnType<typeof WebUi.paths> }) => Promise<void>,
   setup?: (dir: string, base: Record<string, any>) => Record<string, any>,
+  managed = false,
 ) {
   const dir = mkdtempSync(join(tmpdir(), 'qiuyue-webui-os-'));
   const base = JSON.parse(readFileSync(new URL('../config.example.json', import.meta.url), 'utf8'));
@@ -202,7 +204,7 @@ async function withOsWebUi(
     changes: [],
   }));
   const paths = WebUi.paths(configPath);
-  const app = new WebUi(configPath, token, paths);
+  const app = new WebUi(configPath, token, paths, { managed });
   const server = await app.listen('127.0.0.1', 0);
   const port = (server.address() as AddressInfo).port;
   const call: CallFn = async (path, init = {}) => {
@@ -222,7 +224,7 @@ async function withOsWebUi(
     return { status: response.status, body };
   };
   try {
-    await work({ call, dir, port, configPath, paths });
+    await work({ app, call, dir, port, configPath, paths });
   } finally {
     app.close();
     server.closeAllConnections();
@@ -1556,3 +1558,121 @@ test('WorkbenchPage App runtime health fold uses compact toolbar without empty c
     }
   });
 });
+
+test('completed stop, failed and cancelled jobs allow offline restore, pending jobs and live leases block it', t =>
+  withOsWebUi(async ({ app, call, configPath }) => {
+    const cfg = loadConfig(configPath);
+    const store = new Store(cfg.database);
+    const id = basename(createBackup(configPath, cfg, undefined, undefined, store).backupDir);
+    const restore = (confirm = false) => call('/api/backups/restore', { method: 'POST', body: { id, confirm, dryRun: !confirm } });
+    const release = store.acquireDaemon();
+    try { assert.equal((await restore(true)).status, 409); } finally { release(); store.close(); }
+    const managed = app.managedDaemon!;
+    const state = managed.state();
+    const mocked = t.mock.method(managed, 'state', () => ({ ...state, ActiveState: 'activating' as const }));
+    assert.equal((await restore()).status, 409);
+    mocked.mock.restore();
+    const stop = () => call('/api/service', { method: 'POST', body: { action: 'stop', whenIdle: true } });
+    let complete!: () => void;
+    const command = t.mock.method(managed, 'command', () => new Promise<void>(done => { complete = done; }));
+    assert.equal((await stop()).status, 200);
+    assert.equal((await restore()).status, 409);
+    complete();
+    await t.waitFor(() => assert.equal(app.jobs.job?.state, 'done'));
+    assert.equal((await restore()).status, 200);
+    command.mock.mockImplementation(async () => { throw new Error('synthetic stop failure'); });
+    await stop();
+    await t.waitFor(() => assert.equal(app.jobs.job?.state, 'failed'));
+    assert.equal((await restore()).status, 200);
+    app.jobs.start('managed', 'stop', 'require-live');
+    assert.equal((await restore()).status, 409);
+    assert.equal(app.jobs.cancel()?.state, 'cancelled');
+    const before = app.reader.forgetRevision().dbId;
+    const results = await Promise.all([restore(true), restore(true)]);
+    assert.deepEqual(results.map(r => r.status).sort(), [200, 409]);
+    assert.notEqual(app.reader.forgetRevision().dbId, before);
+  }, undefined, true));
+
+test('offline restore switches the live profile including control, SSE, managed startup, and safety rollback', async t =>
+  withOsWebUi(async ({ app, call, configPath, paths, dir, port }) => {
+    const storeA = new Store(paths.database);
+    const memoryA = storeA.writeMemory({ kind: 'fiction', title: 'Mark-A', content: 'Fixture A.', importance: 5, sources: [] }, true);
+    storeA.close();
+    const rootB = join(dir, 'fixture-B');
+    mkdirSync(rootB);
+    const raw = { ...JSON.parse(readFileSync(configPath, 'utf8')), database: 'alternate/B.sqlite', socket: 'alternate/B.sock' };
+    writeFileSync(join(rootB, raw.personaFile), 'Resident B');
+    const configB = join(rootB, 'config.json');
+    writeFileSync(configB, JSON.stringify(raw));
+    const cfg = loadConfig(configB);
+    const storeB = new Store(cfg.database);
+    const memoryB = storeB.writeMemory({ kind: 'fiction', title: 'Mark-B', content: 'Fixture B.', importance: 5, sources: [] }, true);
+    const id = basename(createBackup(configB, cfg, join(dir, 'data/backups'), undefined, storeB).backupDir);
+    storeB.close();
+    const request = (id: string, dryRun = false) => call('/api/backups/restore', { method: 'POST', body: { id, dryRun, confirm: !dryRun } });
+    const memories = async () => JSON.stringify((await call('/api/memories')).body);
+    const detail = async (id: string) => (await call('/api/memory/' + encodeURIComponent(id))).body;
+    const dbId = async () => (await call('/api/overview')).body.forgetRevision.dbId;
+    const original = await dbId();
+    const preview = await request(id, true);
+    assert.equal(preview.status, 200);
+    assert.equal(preview.body.targetDatabase, join(dir, raw.database));
+    assert.equal(existsSync(preview.body.targetDatabase), false);
+    assert.match(await memories(), /Mark-A/);
+    const live = await fetch(`http://127.0.0.1:${port}/api/live`, { headers: { Authorization: 'Bearer ' + token } });
+    const reader = live.body!.getReader();
+    await reader.read();
+    const restored = await request(id);
+    assert.equal(restored.status, 200);
+    assert.match(await memories(), /Mark-B/);
+    assert.equal(await detail(memoryA.id), null);
+    assert.ok(await detail(memoryB.id));
+    assert.notEqual(await dbId(), original);
+    assert.equal(app.paths.log, join(dir, 'alternate/runtime.log'));
+    const reset = await reader.read();
+    assert.match(new TextDecoder().decode(reset.value), /"connected":false/);
+    await reader.cancel();
+    const calls: string[] = [];
+    const target = new Store(join(dir, raw.database));
+    const monitor = new Monitor(loadConfig(configPath), target);
+    const controls = await Promise.all([paths.socket, join(dir, raw.socket)].map((socket, index) =>
+      serveControl(socket, req => {
+        const endpoint = index ? 'B' : 'A';
+        calls.push(endpoint + ':' + req.args[0]);
+        return req.args[0] === 'status' ? { pid: process.pid, ready: true, configPath } : { endpoint };
+      }, index ? monitor : undefined)));
+    try {
+      const ack = await call('/api/memory/' + encodeURIComponent(memoryB.id) + '/forget', { method: 'POST', body: { yes: false } });
+      assert.equal(ack.body.endpoint, 'B');
+      assert.equal((await call('/api/service', { method: 'POST', body: { action: 'start' } })).status, 200);
+      assert.ok(calls.includes('B:status') && !calls.some(call => call.startsWith('A:')));
+      await t.waitFor(() => assert.ok(app.mirror.connected), { timeout: 5000 });
+    } finally {
+      for (const control of controls) { control.closeClients(); await new Promise<void>(done => control.close(() => done())); }
+      monitor.close(); target.close();
+    }
+    const safety = basename(restored.body.safetyBackupDir);
+    assert.equal((await request(safety)).status, 200);
+    assert.match(await memories(), /Mark-A/);
+    assert.equal(await detail(memoryB.id), null);
+    assert.equal(app.paths.socket, paths.socket);
+  }, undefined, true));
+
+test('a failed profile rebind closes the old management surface until WebUI is reopened', t =>
+  withOsWebUi(async ({ app, call, configPath, paths, dir }) => {
+    const original = readFileSync(configPath, 'utf8');
+    writeFileSync(configPath, JSON.stringify({ ...JSON.parse(original), socket: 'data/changed.sock' }));
+    const store = new Store(paths.database);
+    const id = basename(createBackup(configPath, loadConfig(configPath), undefined, undefined, store).backupDir);
+    store.close();
+    writeFileSync(configPath, original);
+    t.mock.method(app.managedDaemon!, 'rebind', () => { throw new Error('Synthetic failure'); });
+    const result = await call('/api/backups/restore', { method: 'POST', body: { id, confirm: true } });
+    assert.equal(result.status, 409);
+    assert.match(result.body.error, /reopen WebUI/);
+    assert.equal(loadConfig(configPath).socket, join(dir, 'data/changed.sock'));
+    assert.equal((await call('/api/memories')).status, 409);
+    assert.equal((await call('/api/overview')).status, 409);
+    assert.equal((await call('/api/live')).status, 409);
+    assert.equal((await call('/api/service', { method: 'POST', body: { action: 'start' } })).status, 409);
+  }, undefined, true));

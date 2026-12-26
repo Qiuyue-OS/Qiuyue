@@ -121,3 +121,9 @@ User-facing guides (`README*.md`, `docs/usage*.md`, `docs/apps*.md`, `docs/onlin
 - **Clear contributor contract:** Kernel PRs can be reviewed against explicit platform-neutrality and OS-layering rules, while platform and capability integrations evolve cleanly in `packages/` under App SDK v3.
 - **Clean operator mental model:** Operators distinguish administering **Qiuyue OS** (models, policies, installed Apps, Life Snapshots) from curating the **resident digital life** (`persona.md`, `identity.name`, memories, gallery), and know that hosting multiple digital lives means running separate isolated OS instances.
 - **Honest incremental rollout:** Separating Waves 1–3 foundations into clean vertical milestones kept existing installations unbroken while bringing Qiuyue OS from core neutrality to a full user-space ecosystem and declarative management shell.
+
+### Revision of 2026-12-26 · Portable policy and offline restore
+
+Snapshot v2 adds a single optional `system-policy/<filename>` entry with `policySha256` for installations that configure `systemPolicyFile`. It is required whenever the backed-up configuration refers to that policy, including when a complete prompt takes precedence. Restoring an older snapshot with a missing policy would produce a configuration that cannot load or accidentally adopt an unrelated local policy. Inspection therefore refuses that combination before replacement. Existing v1 and v2 snapshots without a policy keep their previous meaning.
+
+The Management Shell requests verification and offline restore from a separate process using the same snapshot engine and locks as the CLI ([ADR-0020](0020-a-management-page-apart-from-the-daemon.md)). No external App code runs in either the management page or the snapshot process.
