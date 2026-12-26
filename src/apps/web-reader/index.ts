@@ -10,7 +10,6 @@ export const DEFAULT_WEB_READER_TIMEOUT_MS = 15_000;
 export const DEFAULT_WEB_READER_MAX_BYTES = 2_000_000;
 
 export const DEFAULT_WEB_READER_CHUNK_CHARS = 12_000;
-const CHUNK_CHARS = DEFAULT_WEB_READER_CHUNK_CHARS;
 const MAX_IMAGES = 50;
 
 export const WEB_READER_MANIFEST: AppManifest = {
@@ -275,21 +274,27 @@ export class WebReader {
       extracted = { title: '', text, images: [] };
     }
 
-    const totalChars = extracted.text.length;
-    const chunk = extracted.text.slice(offset, offset + CHUNK_CHARS);
-    const truncated = offset + chunk.length < totalChars;
+    const { text } = extracted;
+    const totalChars = text.length;
+    // Offsets count UTF-16 units. Never return half of a character on either page.
+    if (offset < totalChars && /[\uDC00-\uDFFF]/.test(text[offset]!)) {
+      throw new Error('The offset splits a character. Continue with the previous nextOffset.');
+    }
+    let end = Math.min(totalChars, offset + DEFAULT_WEB_READER_CHUNK_CHARS);
+    if (end < totalChars && /[\uD800-\uDBFF]/.test(text[end - 1]!)) end--;
+    const truncated = end < totalChars;
     return {
       url: result.url,
       title: extracted.title,
       ...(extracted.byline ? { byline: extracted.byline } : {}),
       ...(extracted.siteName ? { siteName: extracted.siteName } : {}),
       ...(extracted.excerpt ? { excerpt: extracted.excerpt } : {}),
-      text: chunk,
+      text: text.slice(offset, end),
       images: extracted.images,
       totalChars,
       offset,
       truncated,
-      nextOffset: truncated ? offset + chunk.length : null,
+      nextOffset: truncated ? end : null,
     };
   }
 }
@@ -326,7 +331,7 @@ export function createWebReaderApp(deps?: WebReaderAppDeps): AppDefinition {
             offset: {
               type: 'integer',
               minimum: 0,
-              description: 'Character offset for continuing a truncated page; 0 if omitted',
+              description: 'Use nextOffset from the previous page (up to 12000 UTF-16 units). Omit to start at 0.',
             },
           },
         },

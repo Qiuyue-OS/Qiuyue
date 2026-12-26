@@ -189,6 +189,34 @@ test('extractHtmlArticle extracts clean Markdown, metadata, and deduplicated pub
   assert.deepEqual(short.images, ['https://status.example/ok.png']);
 });
 
+test('read_webpage keeps Unicode characters intact across the 12000-unit page boundary', async t => {
+  const text = '文'.repeat(11_999) + '🌏' + 'x'.repeat(11_998) + '🎵end';
+  const f = fixture(undefined, undefined, undefined, () => [createWebReaderApp({
+    fetchUrl: async url => ({ url, type: 'text/plain', data: Buffer.from(text) }),
+  })]);
+  t.after(() => f.store.close());
+  f.brain.thought.lifeOnly = false;
+  const read = f.tools.current().find(tool => tool.name === 'read_webpage')!;
+  const page = async (offset?: number) => {
+    const raw = await read.execute('read', { url: 'https://example.test/article', ...(offset === undefined ? {} : { offset }) });
+    const { sourceId, result } = JSON.parse((raw.content[0] as { text: string }).text);
+    assert.ok(f.brain.thought.sources.has(sourceId));
+    assert.equal(result.totalChars, text.length);
+    assert.equal(result.offset, offset ?? 0);
+    assert.equal(Buffer.from(result.text).toString(), result.text);
+    return result;
+  };
+  const first = await page();
+  assert.equal(first.nextOffset, 11_999);
+  const second = await page(first.nextOffset);
+  assert.equal(second.nextOffset, 23_999);
+  const last = await page(second.nextOffset);
+  assert.equal(last.nextOffset, null);
+  assert.equal(first.text + second.text + last.text, text);
+  assert.equal((await page(text.length)).text, '');
+  await assert.rejects(page(12_000), /offset.*character/);
+});
+
 test('WebReader paginates long articles, handles JSON and plain text, preserves SSRF checks, and wires view_event_image', async t => {
   const longParagraph = 'Watercolor pigments settle gently into cotton fibers when the paper is damp. '.repeat(350);
   let route = '/article';

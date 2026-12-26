@@ -179,7 +179,7 @@ B 站、小红书和 YouTube 的阅读结果都把视频记为该来源的第 0 
   - `searxng`：调用运营者自托管的 SearXNG JSON API（`<baseUrl>/search?format=json`，支持本机或内网地址，不跟随重定向，可选 `SEARXNG_API_KEY` Bearer 鉴权，支持分类、时间范围、语言与分页）。
   - `tavily`、`bocha`、`brave`：固定请求各自官方 HTTPS 接口，支持时效过滤（Tavily 还支持 `news` 分类，Brave 支持语言映射），默认凭据名依次为 `TAVILY_API_KEY`、`BOCHA_API_KEY`、`BRAVE_API_KEY`（可由顶层 `tokenEnv` 或 `settings.searchKeyEnv` 覆盖）。
   - 内置请求间隔（`requestGapMs`）、UTC 每日预算（`requestsPerDay`，默认 `200`）、403/412/429 冷却（`cooldownMs`，默认 15 分钟）与 `call.record('search', ...)` 经历溯源。
-- **内置网页阅读（`web-reader` / `read_webpage`）**：继续通过 `publicFetch` 执行完整 SSRF 与重定向防护，使用 `@mozilla/readability` + `linkedom` + `turndown` 提取网页正文为干净 Markdown，返回 `{ url, title, byline?, siteName?, excerpt?, text, images, totalChars, offset, truncated, nextOffset }`，支持 `offset` 分页续读长文，保留 `text/plain` 与 `application/json` 文本直读，并将正文中的去重公开图片地址写入经历载荷，使 `view_event_image(id, url)` 可直接查看网页配图。
+- **内置网页阅读（`web-reader` / `read_webpage`）**：继续通过 `publicFetch` 执行完整 SSRF 与重定向防护，使用 `@mozilla/readability` + `linkedom` + `turndown` 提取网页正文为干净 Markdown，返回 `{ url, title, byline?, siteName?, excerpt?, text, images, totalChars, offset, truncated, nextOffset }`，支持 `offset` 分页续读长文，保留 `text/plain` 与 `application/json` 文本直读，并将正文中的去重公开图片地址写入经历载荷，使 `view_event_image(id, url)` 可直接查看网页配图。每页最多返回提取后正文的 12,000 个 UTF-16 代码单元。从 0 开始，把返回的 `nextOffset` 作为下一次的 `offset`，直到返回 null。为保持 Unicode 字符完整，某页可能提前一个代码单元结束。每次调用都会重新抓取网页，偏移量以当次内容为准。
 
 ### 自定义语音合成与语音库（`voice-tts`）
 
