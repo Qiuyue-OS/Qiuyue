@@ -24,7 +24,7 @@ cargo test --manifest-path desktop/src-tauri/Cargo.toml
 
 # Launch Tauri dev shell or build installers:
 cd desktop
-npm install
+npm ci
 npx tauri dev
 # or full release build + portable archive:
 # node ../scripts/stage-desktop-runtime.mjs --build

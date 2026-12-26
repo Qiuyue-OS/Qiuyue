@@ -64,6 +64,9 @@ jobs:
         with:
           node-version-file: .nvmrc
           cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            desktop/package-lock.json
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -85,7 +88,7 @@ jobs:
 
       - name: Install Tauri CLI in desktop/
         working-directory: desktop
-        run: npm install --no-audit --no-fund
+        run: npm ci --no-audit --no-fund
 
       # Only pass Apple signing/notarization variables when signing secrets are actually configured,
       # because empty APPLE_CERTIFICATE env vars cause Tauri bundler to fail importing an empty cert.
