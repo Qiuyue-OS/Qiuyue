@@ -13,7 +13,12 @@ copy.textContent = copyLabel;
 
 let running = false;
 let pollTimer;
+let copyTimer;
+let copyGeneration = 0;
 function preparing() {
+  copyGeneration++;
+  clearTimeout(copyTimer);
+  copy.textContent = copyLabel;
   boot.classList.remove('failed');
   retry.disabled = true;
   actions.hidden = details.hidden = true;
@@ -35,11 +40,15 @@ function failed(detail, guidance, heading = t('Startup status unavailable', '无
 }
 
 copy.addEventListener('click', async () => {
+  const generation = ++copyGeneration;
+  clearTimeout(copyTimer);
   try {
     await navigator.clipboard.writeText(log.textContent);
+    if (generation !== copyGeneration) return;
     copy.textContent = t('Copied', '已复制');
-    setTimeout(() => { copy.textContent = copyLabel; }, 1800);
+    copyTimer = setTimeout(() => { copy.textContent = copyLabel; }, 1800);
   } catch {
+    if (generation !== copyGeneration) return;
     details.open = true;
     log.focus();
     copy.textContent = t('Select and copy below', '请手动复制下方内容');

@@ -1,18 +1,17 @@
 mod paths;
 mod proxy;
 mod runtime;
+mod tray;
 
 use paths::{autostart_entry, is_isolated_launch, resolve_launch_layout};
 use proxy::{mark_close_notice_dismissed, read_close_notice_dismissed};
-use runtime::{fetch_daemon_overview, send_pause_toggle, DaemonOverviewSnapshot, RunningWebUi, WebUiSupervisor};
+use runtime::{RunningWebUi, WebUiSupervisor};
 use serde::Serialize;
 use std::fs::{File, OpenOptions};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 use tauri::ipc::CapabilityBuilder;
-use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
-use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager, State, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
 use tauri_plugin_autostart::ManagerExt as AutostartExt;
 use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
@@ -20,11 +19,61 @@ use tauri_plugin_opener::OpenerExt;
 
 struct AppState {
     supervisor: Mutex<WebUiSupervisor>,
-    boot_state: Mutex<BootState>,
+    boot_state: Mutex<PublishedBoot>,
     active_port: AtomicU16,
     quitting: AtomicBool,
-    last_snapshot: Mutex<Option<DaemonOverviewSnapshot>>,
+    data_dir: PathBuf,
     _profile_lock: Option<File>,
+}
+
+// Keep the session separate from the serializable splash response. Both are
+// published together, after the port-specific grant and before navigation.
+#[derive(Default)]
+struct PublishedBoot {
+    splash: BootState,
+    session: Option<RunningWebUi>,
+}
+
+impl AppState {
+    fn new(layout: paths::LaunchLayout, profile_lock: Option<File>) -> Self {
+        Self {
+            data_dir: layout.data_dir.clone(),
+            supervisor: Mutex::new(WebUiSupervisor::new(layout)),
+            boot_state: Mutex::new(PublishedBoot::default()),
+            active_port: AtomicU16::new(0),
+            quitting: AtomicBool::new(false),
+            _profile_lock: profile_lock,
+        }
+    }
+
+    fn running_webui(&self) -> Option<RunningWebUi> {
+        self.boot_state.lock().ok()?.session.clone()
+    }
+
+    fn publish(&self, session: Option<RunningWebUi>, error: Option<String>) {
+        if let Ok(mut boot) = self.boot_state.lock() {
+            if self.quitting.load(Ordering::SeqCst) && (session.is_some() || error.is_some()) {
+                return;
+            }
+            self.active_port.store(session.as_ref().map_or(0, |info| info.port), Ordering::SeqCst);
+            boot.splash.login_url = session.as_ref().map(|info| info.login_url.clone());
+            boot.splash.error = error;
+            boot.session = session;
+        }
+    }
+
+    fn claim_quit(&self) -> bool {
+        if self.quitting.swap(true, Ordering::SeqCst) {
+            return false;
+        }
+        self.publish(None, None);
+        true
+    }
+
+    fn stop_child(&self) {
+        // The supervisor takes ownership of the child and its endpoint exactly once.
+        self.supervisor.lock().unwrap_or_else(|err| err.into_inner()).stop_gracefully();
+    }
 }
 
 #[derive(Clone, Default, Serialize)]
@@ -139,6 +188,9 @@ fn tr(zh: bool, zh_text: &'static str, en_text: &'static str) -> &'static str {
 }
 
 fn show_main_window(app: &AppHandle) {
+    if app.try_state::<Arc<AppState>>().is_some_and(|s| s.quitting.load(Ordering::SeqCst)) {
+        return;
+    }
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.unminimize();
         let _ = window.show();
@@ -182,35 +234,33 @@ fn is_allowed_webview_url(url: &Url, active_port: Option<u16>) -> bool {
     }
 }
 
-fn set_boot_state(state: &Arc<AppState>, login_url: Option<String>, error: Option<String>, port: u16) {
-    state.active_port.store(port, Ordering::SeqCst);
-    if let Ok(mut guard) = state.boot_state.lock() {
-        guard.login_url = login_url;
-        guard.error = error;
-    }
-}
-
 /// Start the bundled WebUI and grant its exact-port Tauri capability before publishing
 /// `login_url` or `active_port`, so the splash poller can never navigate ahead of ACL setup.
 fn boot_and_grant(app: &AppHandle, state: &Arc<AppState>) -> Result<RunningWebUi, String> {
-    set_boot_state(state, None, None, 0);
+    state.publish(None, None);
     let mut guard = state
         .supervisor
         .lock()
         .map_err(|_| "State lock poisoned.".to_string())?;
+    if state.quitting.load(Ordering::SeqCst) {
+        return Err("Desktop is quitting.".to_string());
+    }
     let running = match guard.start() {
         Ok(running) => running,
         Err(err) => {
-            set_boot_state(state, None, Some(err.clone()), 0);
+            state.publish(None, Some(err.clone()));
             return Err(err);
         }
     };
+    if state.quitting.load(Ordering::SeqCst) {
+        return Err("Desktop is quitting.".to_string());
+    }
     if let Err(err) = grant_webui_capability(app, running.port) {
         guard.stop_gracefully();
-        set_boot_state(state, None, Some(err.clone()), 0);
+        state.publish(None, Some(err.clone()));
         return Err(err);
     }
-    set_boot_state(state, Some(running.login_url.clone()), None, running.port);
+    state.publish(Some(running.clone()), None);
     Ok(running)
 }
 
@@ -219,14 +269,14 @@ fn get_boot_state(state: State<'_, Arc<AppState>>) -> BootState {
     state
         .boot_state
         .lock()
-        .map(|guard| guard.clone())
+        .map(|guard| guard.splash.clone())
         .unwrap_or_default()
 }
 
 #[tauri::command]
 async fn retry_boot(app: AppHandle, state: State<'_, Arc<AppState>>) -> Result<(), String> {
     if state.quitting.load(Ordering::SeqCst)
-        || !state.boot_state.lock().map_err(|_| "Boot state unavailable.")?.claim_retry()
+        || !state.boot_state.lock().map_err(|_| "Boot state unavailable.")?.splash.claim_retry()
     {
         return Ok(());
     }
@@ -244,12 +294,7 @@ fn consume_session_token(window: WebviewWindow, state: State<'_, Arc<AppState>>)
         .url()
         .map_err(|e| format!("Could not inspect active URL: {e}"))?;
     let host = current_url.host_str().unwrap_or("");
-    let guard = state
-        .supervisor
-        .lock()
-        .map_err(|_| "State lock poisoned.".to_string())?;
-    let info = guard
-        .info()
+    let info = state.running_webui()
         .ok_or_else(|| "Local WebUI is not ready yet.".to_string())?;
 
     let is_loopback = host == "127.0.0.1" || host == "localhost";
@@ -257,21 +302,21 @@ fn consume_session_token(window: WebviewWindow, state: State<'_, Arc<AppState>>)
     if !is_loopback || !port_matches {
         return Err("Refusing to provide session token to an untrusted origin.".to_string());
     }
-    Ok(info.token.clone())
+    Ok(info.token)
+}
+
+fn open_folder(app: &AppHandle, data_dir: &Path) -> Result<(), String> {
+    if !data_dir.is_dir() {
+        return Err("Data directory unavailable.".into());
+    }
+    app.opener()
+        .open_path(data_dir.to_string_lossy().to_string(), None::<&str>)
+        .map_err(|e| format!("Failed to open data directory: {e}"))
 }
 
 #[tauri::command]
 fn open_data_dir(app: AppHandle, state: State<'_, Arc<AppState>>) -> Result<(), String> {
-    let data_dir = {
-        let guard = state
-            .supervisor
-            .lock()
-            .map_err(|_| "State lock poisoned.".to_string())?;
-        guard.layout().data_dir.clone()
-    };
-    app.opener()
-        .open_path(data_dir.to_string_lossy().to_string(), None::<&str>)
-        .map_err(|e| format!("Failed to open data directory: {e}"))
+    open_folder(&app, &state.data_dir)
 }
 
 #[tauri::command]
@@ -308,16 +353,14 @@ fn set_autostart(app: AppHandle, enabled: bool) -> Result<bool, String> {
 }
 
 fn perform_graceful_quit(app: &AppHandle, state: &Arc<AppState>) {
-    if state.quitting.swap(true, Ordering::SeqCst) {
+    if !state.claim_quit() {
         return;
     }
-    set_boot_state(state, None, None, 0);
+    tray::show_quitting(app);
     let app_handle = app.clone();
     let state_clone = Arc::clone(state);
     std::thread::spawn(move || {
-        if let Ok(mut guard) = state_clone.supervisor.lock() {
-            guard.stop_gracefully();
-        }
+        state_clone.stop_child();
         app_handle.exit(0);
     });
 }
@@ -388,17 +431,8 @@ pub fn run() {
                 show_launch_error(app.handle(), format!("{hint}\n{}\n{error}", layout.data_dir.display()));
                 return Ok(());
             }
-            let profile_lock = Some(lock_file);
-
             let webview_data_dir = layout.data_dir.join(".webview");
-            let shared_state = Arc::new(AppState {
-                supervisor: Mutex::new(WebUiSupervisor::new(layout)),
-                boot_state: Mutex::new(BootState::default()),
-                active_port: AtomicU16::new(0),
-                quitting: AtomicBool::new(false),
-                last_snapshot: Mutex::new(None),
-                _profile_lock: profile_lock,
-            });
+            let shared_state = Arc::new(AppState::new(layout, Some(lock_file)));
             app.manage(Arc::clone(&shared_state));
 
             // Create the main window programmatically so we enforce per-profile WebView storage
@@ -424,102 +458,7 @@ pub fn run() {
 
             let is_zh = detect_zh_locale();
 
-            // Build system tray icon & menu
-            let status_item = MenuItem::with_id(app, "status", tr(is_zh, "启动中…", "Starting…"), false, None::<&str>)?;
-            let open_item = MenuItem::with_id(app, "open", tr(is_zh, "打开秋月 OS", "Open Qiuyue OS"), true, None::<&str>)?;
-            let pause_item = MenuItem::with_id(app, "toggle_pause", tr(is_zh, "暂停思考", "Pause"), false, None::<&str>)?;
-            let autostart_enabled = app.autolaunch().is_enabled().unwrap_or(false);
-            let autostart_item = CheckMenuItem::with_id(
-                app,
-                "autostart",
-                tr(is_zh, "开机启动", "Launch at Login"),
-                true,
-                autostart_enabled,
-                None::<&str>,
-            )?;
-            let data_dir_item = MenuItem::with_id(app, "data_dir", tr(is_zh, "打开数据文件夹", "Open Data Folder"), true, None::<&str>)?;
-            let quit_item = MenuItem::with_id(app, "quit", tr(is_zh, "退出", "Quit"), true, None::<&str>)?;
-
-            let sep1 = PredefinedMenuItem::separator(app)?;
-            let sep2 = PredefinedMenuItem::separator(app)?;
-            let menu = Menu::with_items(
-                app,
-                &[
-                    &status_item,
-                    &open_item,
-                    &pause_item,
-                    &sep1,
-                    &autostart_item,
-                    &data_dir_item,
-                    &sep2,
-                    &quit_item,
-                ],
-            )?;
-
-            let state_for_menu = Arc::clone(&shared_state);
-            let autostart_for_menu = autostart_item.clone();
-            let tray_icon = app
-                .default_window_icon()
-                .cloned()
-                .ok_or_else(|| std::io::Error::other("Missing default application icon"))?;
-
-            let tray = TrayIconBuilder::with_id("qiuyue-tray")
-                .icon(tray_icon)
-                .tooltip(tr(is_zh, "秋月 OS", "Qiuyue OS"))
-                .menu(&menu)
-                .show_menu_on_left_click(false)
-                .on_tray_icon_event(|tray, event| {
-                    if let TrayIconEvent::Click {
-                        button: MouseButton::Left,
-                        button_state: MouseButtonState::Up,
-                        ..
-                    } = event
-                    {
-                        show_main_window(tray.app_handle());
-                    }
-                })
-                .on_menu_event(move |app, event| match event.id().as_ref() {
-                    "open" => show_main_window(app),
-                    "toggle_pause" => {
-                        let info_opt = state_for_menu
-                            .supervisor
-                            .lock()
-                            .ok()
-                            .and_then(|g| g.info().cloned());
-                        let is_paused = state_for_menu
-                            .last_snapshot
-                            .lock()
-                            .ok()
-                            .and_then(|g| g.as_ref().map(|s| s.paused))
-                            .unwrap_or(false);
-                        if let Some(info) = info_opt {
-                            std::thread::spawn(move || {
-                                let _ = send_pause_toggle(&info, !is_paused);
-                            });
-                        }
-                    }
-                    "autostart" => {
-                        let manager = app.autolaunch();
-                        let next = !manager.is_enabled().unwrap_or(false);
-                        let ok = if next {
-                            manager.enable().is_ok()
-                        } else {
-                            manager.disable().is_ok()
-                        };
-                        if ok {
-                            let _ = autostart_for_menu.set_checked(next);
-                        }
-                    }
-                    "data_dir" => {
-                        if let Ok(guard) = state_for_menu.supervisor.lock() {
-                            let path = guard.layout().data_dir.to_string_lossy().to_string();
-                            let _ = app.opener().open_path(path, None::<&str>);
-                        }
-                    }
-                    "quit" => perform_graceful_quit(app, &state_for_menu),
-                    _ => {}
-                })
-                .build(app)?;
+            tray::install(app, Arc::clone(&shared_state), is_zh)?;
 
             // Close-to-tray behavior with one-time beginner notice.
             let state_for_close = Arc::clone(&shared_state);
@@ -533,25 +472,19 @@ pub fn run() {
                     api.prevent_close();
                     let _ = win_clone.hide();
 
-                    let data_dir = state_for_close
-                        .supervisor
-                        .lock()
-                        .ok()
-                        .map(|g| g.layout().data_dir.clone());
-                    if let Some(dir) = data_dir {
-                        if !read_close_notice_dismissed(&dir) {
-                            mark_close_notice_dismissed(&dir);
-                            app_for_close
-                                .dialog()
-                                .message(tr(
-                                    is_zh,
-                                    "秋月 OS 仍在后台运行。可从系统托盘菜单打开窗口或退出。",
-                                    "Qiuyue OS is running in the background. Use the tray menu to reopen or quit.",
-                                ))
-                                .title(tr(is_zh, "秋月 OS", "Qiuyue OS"))
-                                .kind(MessageDialogKind::Info)
-                                .show(|_| {});
-                        }
+                    let dir = &state_for_close.data_dir;
+                    if !read_close_notice_dismissed(dir) {
+                        mark_close_notice_dismissed(dir);
+                        app_for_close
+                            .dialog()
+                            .message(tr(
+                                is_zh,
+                                "秋月 OS 仍在后台运行。可从系统托盘菜单打开窗口或退出。",
+                                "Qiuyue OS is running in the background. Use the tray menu to reopen or quit.",
+                            ))
+                            .title(tr(is_zh, "秋月 OS", "Qiuyue OS"))
+                            .kind(MessageDialogKind::Info)
+                            .show(|_| {});
                     }
                 }
             });
@@ -561,60 +494,6 @@ pub fn run() {
             let app_for_boot = app.handle().clone();
             std::thread::spawn(move || {
                 let _ = boot_and_grant(&app_for_boot, &state_for_boot);
-            });
-
-            // Background tray status poller (loopback only, every 5 seconds).
-            let state_for_poll = Arc::clone(&shared_state);
-            let status_item_poll = status_item.clone();
-            let pause_item_poll = pause_item.clone();
-            let autostart_item_poll = autostart_item.clone();
-            let app_for_poll = app.handle().clone();
-            std::thread::spawn(move || loop {
-                std::thread::sleep(Duration::from_secs(5));
-                if state_for_poll.quitting.load(Ordering::SeqCst) {
-                    break;
-                }
-                let info_opt = state_for_poll
-                    .supervisor
-                    .lock()
-                    .ok()
-                    .and_then(|g| g.info().cloned());
-                let Some(info) = info_opt else {
-                    if state_for_poll.boot_state.lock().is_ok_and(|boot| boot.error.is_some()) {
-                        let _ = status_item_poll.set_text(tr(is_zh, "启动失败", "Start failed"));
-                        let _ = pause_item_poll.set_enabled(false);
-                    }
-                    continue;
-                };
-                if let Some(snap) = fetch_daemon_overview(&info) {
-                    let default_name = tr(is_zh, "秋月 OS", "Qiuyue OS");
-                    let name = snap.identity_name.as_deref().unwrap_or(default_name);
-                    let status_text = if !snap.running {
-                        tr(is_zh, "未启动", "Stopped")
-                    } else if snap.paused {
-                        tr(is_zh, "已暂停", "Paused")
-                    } else {
-                        tr(is_zh, "运行中", "Running")
-                    };
-                    let label = format!("{name} · {status_text}");
-                    let _ = status_item_poll.set_text(&label);
-                    let _ = tray.set_tooltip(Some(&label));
-                    let _ = pause_item_poll.set_enabled(snap.running);
-                    let _ = pause_item_poll.set_text(if snap.paused {
-                        tr(is_zh, "恢复思考", "Resume")
-                    } else {
-                        tr(is_zh, "暂停思考", "Pause")
-                    });
-                    if let Ok(mut guard) = state_for_poll.last_snapshot.lock() {
-                        *guard = Some(snap);
-                    }
-                } else {
-                    let _ = status_item_poll.set_text(tr(is_zh, "暂时无法连接", "Disconnected"));
-                    let _ = pause_item_poll.set_enabled(false);
-                }
-                if let Ok(enabled) = app_for_poll.autolaunch().is_enabled() {
-                    let _ = autostart_item_poll.set_checked(enabled);
-                }
             });
 
             Ok(())
@@ -629,13 +508,58 @@ pub fn run() {
             set_autostart,
             quit_app,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running Qiuyue OS desktop application");
+        .build(tauri::generate_context!())
+        .expect("error while building Qiuyue OS desktop application")
+        .run(|app, event| {
+            match event {
+                // Hold repeated native exit requests until our own app.exit(0).
+                tauri::RunEvent::ExitRequested { code: None, api, .. } => {
+                    if let Some(state) = app.try_state::<Arc<AppState>>() {
+                        api.prevent_exit();
+                        perform_graceful_quit(app, &state);
+                    }
+                }
+                // Some system termination paths (e.g. AppKit terminate:) go
+                // directly to Exit. The event loop cannot accept more work then.
+                tauri::RunEvent::Exit => {
+                    if let Some(state) = app.try_state::<Arc<AppState>>() {
+                        state.claim_quit();
+                        state.stop_child();
+                    }
+                }
+                _ => {}
+            }
+        });
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn profile_and_published_state_are_independent_of_lifecycle_lock() {
+        let state = AppState::new(paths::LaunchLayout {
+            portable: true, data_dir: PathBuf::from("example/userdata"),
+            config_path: PathBuf::new(), node_bin: PathBuf::new(),
+            cli_entry: PathBuf::new(), bundled_apps_dir: None,
+        }, None);
+        let _startup = state.supervisor.lock().unwrap();
+        assert_eq!(state.data_dir, PathBuf::from("example/userdata"));
+        assert!(state.running_webui().is_none());
+        let info = RunningWebUi {
+            login_url: "http://127.0.0.1:52400/login".into(), port: 52400, token: "private".into(),
+        };
+        state.publish(Some(info.clone()), None);
+        assert_eq!(state.running_webui().unwrap().port, 52400);
+        assert_eq!(serde_json::to_value(&state.boot_state.lock().unwrap().splash).unwrap(),
+            serde_json::json!({"loginUrl": info.login_url, "error": null}));
+        assert!(state.claim_quit());
+        assert!(!state.claim_quit());
+        state.publish(Some(info), None);
+        assert!(state.running_webui().is_none());
+        assert!(state.boot_state.lock().unwrap().splash.login_url.is_none());
+        assert_eq!(state.active_port.load(Ordering::SeqCst), 0);
+    }
 
     #[test]
     fn a_retry_claim_requires_a_new_failure() {

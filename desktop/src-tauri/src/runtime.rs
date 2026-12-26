@@ -54,14 +54,6 @@ impl WebUiSupervisor {
         }
     }
 
-    pub fn layout(&self) -> &LaunchLayout {
-        &self.layout
-    }
-
-    pub fn info(&self) -> Option<&RunningWebUi> {
-        self.info.as_ref()
-    }
-
     pub fn start(&mut self) -> Result<RunningWebUi, String> {
         self.stop_gracefully();
 
@@ -421,16 +413,8 @@ pub fn loopback_json_request(
 
 pub fn fetch_daemon_overview(info: &RunningWebUi) -> Option<DaemonOverviewSnapshot> {
     let val = loopback_json_request(info.port, "GET", "/api/overview", &info.token, None).ok()?;
-    let running = val
-        .get("daemon")
-        .and_then(|d| d.get("running"))
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false);
-    let paused = val
-        .get("status")
-        .and_then(|s| s.get("paused"))
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false);
+    let running = val.get("daemon")?.get("running")?.as_bool()?;
+    let paused = running && val.get("status")?.get("paused")?.as_bool()?;
     let identity_name = val
         .get("identityName")
         .and_then(|v| v.as_str())
@@ -451,6 +435,34 @@ pub fn send_pause_toggle(info: &RunningWebUi, pause: bool) -> Result<(), String>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn overview_response(body: &'static str) -> Option<DaemonOverviewSnapshot> {
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = server.local_addr().unwrap().port();
+        let task = std::thread::spawn(move || {
+            let (mut socket, _) = server.accept().unwrap();
+            let mut reader = BufReader::new(&socket);
+            let mut header = String::new();
+            while !header.ends_with("\r\n\r\n") {
+                assert!(reader.read_line(&mut header).unwrap() > 0);
+            }
+            assert!(header.starts_with("GET /api/overview "));
+            write!(socket, "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{body}").unwrap();
+        });
+        let result = fetch_daemon_overview(&RunningWebUi {
+            login_url: String::new(), port, token: "test".to_owned(),
+        });
+        task.join().unwrap();
+        result
+    }
+
+    #[test]
+    fn incomplete_overview_is_not_evidence_of_running_or_stopped_state() {
+        assert!(overview_response("{}").is_none());
+        assert!(overview_response(r#"{"daemon":{"running":true},"status":null}"#).is_none());
+        assert!(!overview_response(r#"{"daemon":{"running":false}}"#).unwrap().running);
+        assert!(overview_response(r#"{"daemon":{"running":true},"status":{"paused":true}}"#).unwrap().paused);
+    }
 
     #[test]
     fn generates_unique_high_entropy_hex_tokens() {

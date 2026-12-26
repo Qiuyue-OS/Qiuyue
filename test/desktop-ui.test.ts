@@ -14,6 +14,48 @@ const boot = readFileSync(new URL('../desktop/ui/index.html', import.meta.url), 
 const bootScript = boot.match(/<script>([\s\S]*?)<\/script>/)?.[1]
   ?? readFileSync(new URL('../desktop/ui/boot.js', import.meta.url), 'utf8');
 
+for (const result of ['denied', 'success', 'late rejection', 'late success']) {
+  test(`diagnostic copy (${result}) cannot overwrite a new boot attempt`, async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const { document } = parseHTML(boot);
+    let settle!: () => void;
+    const pending = new Promise<void>((resolve, reject) => {
+      settle = () => result.endsWith('success') ? resolve() : reject(new Error('blocked'));
+    });
+    let attempt = 1;
+    const invoke = async (cmd: string) => {
+      if (cmd === 'retry_boot') { attempt++; return; }
+      return { error: `error ${attempt}` };
+    };
+    let focused = '';
+    for (const id of ['error', 'retry']) document.getElementById(id)!.addEventListener('focus', () => { focused = id; });
+    runInNewContext(bootScript, {
+      window: { __TAURI_INTERNALS__: { invoke } }, document,
+      navigator: { language: 'en', clipboard: { writeText: () => pending } },
+      setTimeout, clearTimeout, URL,
+    });
+    t.mock.timers.tick(120);
+    await setImmediate();
+    const copy = document.getElementById('copy')!;
+    const details = document.getElementById('error-details') as HTMLDetailsElement;
+    copy.click();
+    if (!result.startsWith('late')) {
+      settle();
+      await setImmediate();
+      assert.equal(copy.textContent, result === 'denied' ? 'Select and copy below' : 'Copied');
+      assert.equal(details.open, result === 'denied');
+    }
+    document.getElementById('retry')!.click();
+    await setImmediate();
+    assert.equal(document.getElementById('error')!.textContent, 'error 2');
+    settle();
+    await setImmediate();
+    assert.equal(copy.textContent, 'Copy diagnostics');
+    assert.equal(details.open, false);
+    assert.equal(focused, 'retry');
+  });
+}
+
 test('a lost splash reply leaves startup unconfirmed and Retry can open a late success without restarting', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   for (const language of ['zh-CN', 'en']) {
