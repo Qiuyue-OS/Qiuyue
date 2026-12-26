@@ -1862,6 +1862,7 @@ function buildAppInstanceCore(options: CreateAppInstanceOptions) {
             try { return Boolean(entry.tool.available(makeInspector())); }
             catch (error) { log('error', errorText(error)); return false; }
           },
+          ...(entry.tool.readOnly ? { readOnly: true } : {}),
           ...(entry.tool.defer ? { defer: true } : {}),
           ...(entry.tool.documentation ? { documentation: entry.tool.documentation } : {}),
           ...(insertBefore ? { insertBefore } : {}),
@@ -2641,10 +2642,10 @@ export class AppHost implements ToolExtensions {
       }
       return ordered.map(tool => {
         const decorated: PluginTool = this.decorate(tool, runtime, instances);
-        const { defer, documentation }: PluginTool = tool;
-        return decorated.defer === defer && decorated.documentation === documentation
+        const { defer, documentation, readOnly }: PluginTool = tool;
+        return decorated.defer === defer && decorated.documentation === documentation && decorated.readOnly === readOnly
           ? decorated
-          : { ...decorated, defer, documentation };
+          : { ...decorated, defer, documentation, readOnly };
       });
     };
 

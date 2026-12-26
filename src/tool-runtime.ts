@@ -19,6 +19,8 @@ export interface AdapterInfo {
 export interface PluginTool extends AgentTool {
   insertBefore?: string;
   available?(): boolean;
+  /** Whether the app declared this tool read-only (non-mutating, safe for review or stateful cursor continuation). */
+  readOnly?: boolean;
   /** Seldom used. Where a tool can be declared to the model mid-conversation, it is listed by name and declared when the model asks for it (ADR-0023); elsewhere it is declared from the start like any other. */
   defer?: boolean;
   /** What find_tools adds to the declaration when asked about this tool: results, examples, constraints, or parameter prose the declaration leaves out. */

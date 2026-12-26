@@ -1,8 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { fauxAssistantMessage as answer, fauxToolCall as call } from '@earendil-works/pi-ai';
+import { fauxAssistantMessage as answer, fauxToolCall as call, toToolDeclaration } from '@earendil-works/pi-ai';
 import { defineApp } from '../src/app-sdk.js';
 import { createWebReaderApp } from '../src/apps/web-reader/index.js';
+import { registerOnlineReading } from '../packages/online-reading/index.js';
 import { deferred, event, fixture, makeTestAppInstance } from './helpers.js';
 
 test('Pi reserves identical lookups before parallel dispatch, releases failures and never creates a second copy after forgetting', async () => {
@@ -296,5 +297,305 @@ test('inFlightKeys protects dedup release even if a third-party plugin tool muta
     assert.equal(retryOk, true, 'failed call that mutated args must release inFlightCalls');
     assert.equal(runs, 2, 'subsequent duplicate after success must be blocked by repeatedCalls');
     assert.equal(f.faux.state.callCount, 3);
+  } finally { f.store.close(); }
+});
+
+test('F-07: RSS same-args read continues across turns until final page, while blocking end-of-article repeats, pinned offset/restart repeats, and same-batch duplicates', async () => {
+  const { default: rss } = await import('../packages/rss/index.js');
+  const url = 'https://example.invalid/long-article';
+  let fetches = 0;
+  const body = 'A'.repeat(9000) + 'B'.repeat(9000) + 'C'.repeat(3000);
+  const makeRss = (store: any, _cfg: any, { host }: any) => [makeTestAppInstance(defineApp({
+    ...rss,
+    setup(ctx) {
+      return rss.setup({
+        ...ctx,
+        http: {
+          ...ctx.http,
+          fetch: async () => {
+            fetches++;
+            return { url, type: 'text/plain', data: Buffer.from(body) };
+          },
+        },
+      });
+    },
+  }), { store, host, instanceId: 'feed' })];
+
+  // 1. Multi-page continuation with identical { input: url } across 3 turns, then blocked on Turn 4 (final page reached).
+  const f = fixture(undefined, undefined, undefined, makeRss);
+  try {
+    event(f.store, 'Read the whole long RSS article');
+    const seenOffsets: number[] = [];
+    f.faux.setResponses([
+      answer(call('feed__read', { input: url }, { id: 'p1' })),
+      ctx => {
+        const r = ctx.messages.find(m => m.role === 'toolResult' && m.toolCallId === 'p1');
+        const v = JSON.parse((r as any).content[0].text);
+        seenOffsets.push(v.result.offset);
+        assert.equal(v.result.nextOffset, 9000);
+        assert.equal(v.result.complete, false);
+        return answer(call('feed__read', { input: url }, { id: 'p2' }));
+      },
+      ctx => {
+        const r = ctx.messages.find(m => m.role === 'toolResult' && m.toolCallId === 'p2');
+        const v = JSON.parse((r as any).content[0].text);
+        seenOffsets.push(v.result.offset);
+        assert.equal(v.result.nextOffset, 18000);
+        assert.equal(v.result.complete, false);
+        return answer(call('feed__read', { input: url }, { id: 'p3' }));
+      },
+      ctx => {
+        const r = ctx.messages.find(m => m.role === 'toolResult' && m.toolCallId === 'p3');
+        const v = JSON.parse((r as any).content[0].text);
+        seenOffsets.push(v.result.offset);
+        assert.equal(v.result.nextOffset, null);
+        assert.equal(v.result.complete, true);
+        // Turn 4: after complete:true / nextOffset:null, repeating { input: url } MUST be blocked!
+        return answer(call('feed__read', { input: url }, { id: 'p4-blocked' }));
+      },
+      answer('Unreachable because p4-blocked terminates'),
+    ]);
+    await f.brain.run(f.store.claim(10)!);
+    assert.deepEqual(seenOffsets, [0, 9000, 18000]);
+    assert.equal(f.faux.state.callCount, 4, '4th identical read after final page must be blocked and terminate');
+    assert.equal(fetches, 1);
+
+    // 2. Same-batch duplicate [feed__read({ input }), feed__read({ input })] MUST block the 2nd call in that batch.
+    event(f.store, 'Duplicate in same batch');
+    let dup1Ok = false, dup2Blocked = false;
+    f.faux.setResponses([
+      answer([
+        call('feed__read', { input: url, restart: true }, { id: 'reset' }),
+      ]),
+      answer([
+        call('feed__read', { input: url }, { id: 'dup-1' }),
+        call('feed__read', { input: url }, { id: 'dup-2' }),
+      ]),
+      ctx => {
+        const r1 = ctx.messages.find(m => m.role === 'toolResult' && m.toolCallId === 'dup-1');
+        const r2 = ctx.messages.find(m => m.role === 'toolResult' && m.toolCallId === 'dup-2');
+        dup1Ok = Boolean(r1?.role === 'toolResult' && !r1.isError);
+        dup2Blocked = Boolean(r2?.role === 'toolResult' && r2.isError && /Already called/.test(JSON.stringify(r2)));
+        return answer('Done');
+      },
+    ]);
+    await f.brain.run(f.store.claim(10)!);
+    assert.equal(dup1Ok, true, 'first call in same batch must succeed');
+    assert.equal(dup2Blocked, true, 'same-batch duplicate cursor call must be blocked');
+    // Verify pinned offset or restart:true repeats are also blocked across turns.
+    event(f.store, 'Pinned offset repeat');
+    f.faux.setResponses([
+      answer(call('feed__read', { input: url, offset: 0 }, { id: 'off-1' })),
+      answer(call('feed__read', { input: url, offset: 0 }, { id: 'off-2' })),
+      answer('Unreachable'),
+    ]);
+    await f.brain.run(f.store.claim(10)!);
+    assert.equal(f.faux.state.callCount, 9, 'explicit offset repeat must be blocked');
+
+    event(f.store, 'Pinned restart repeat');
+    f.faux.setResponses([
+      answer(call('feed__read', { input: url, restart: true }, { id: 'rst-1' })),
+      answer(call('feed__read', { input: url, restart: true }, { id: 'rst-2' })),
+      answer('Unreachable'),
+    ]);
+    await f.brain.run(f.store.claim(10)!);
+    assert.equal(f.faux.state.callCount, 11, 'explicit restart:true repeat must be blocked');
+  } finally { f.store.close(); }
+});
+
+test('F-07: online-reading cursor continuation allows genuine progress and blocks end-of-content, stalled cursors, bilibili terminal guards, youtube captions end, writes, parallel tools, and legacy SDK apps', async () => {
+  let bookCalls = 0, stuckCalls = 0, biliCalls = 0, biliNoSubCalls = 0, ytCalls = 0, writeCalls = 0, parallelCalls = 0, legacyCalls = 0;
+
+  const readerApp = defineApp({
+    id: 'serial-reader', apiVersion: 3,
+    setup(ctx) {
+      registerOnlineReading(ctx, {
+        async browse() { return { items: [], more: false, mode: 'test' }; },
+        async read(input, previous, restart) {
+          if (input === 'book') {
+            bookCalls++;
+            const page = restart ? 1 : (previous?.cursor?.page ?? 1);
+            return {
+              item: { id: 'book', title: 'Book', url: 'https://example.invalid/book', author: 'A' },
+              cursor: page < 3 ? { page: page + 1 } : undefined,
+              content: { page, text: `Page ${page}` },
+            };
+          }
+          if (input === 'stuck') {
+            stuckCalls++;
+            return {
+              item: { id: 'stuck', title: 'Stuck', url: 'https://example.invalid/stuck', author: 'A' },
+              cursor: { page: 2 },
+              content: { text: 'Never advances' },
+            };
+          }
+          if (input === 'bili-end') {
+            biliCalls++;
+            return {
+              item: { id: 'bili-end', title: 'Bili', url: 'https://example.invalid/bili', author: 'A' },
+              cursor: { part: 1, subtitleOffset: 10 },
+              content: {
+                subtitles: { status: 'available', offset: 0, lines: [{ from: 0, to: 1, text: 'hi' }], total: 10 },
+                partReadingComplete: true,
+                reachedLastPart: true,
+              },
+            };
+          }
+          biliNoSubCalls++;
+          return {
+            item: { id: 'bili-nosub', title: 'BiliNoSub', url: 'https://example.invalid/bili2', author: 'A' },
+            cursor: { part: 1, subtitleOffset: 0 },
+            content: {
+              subtitles: { status: 'not_available', lines: [], total: 0 },
+              partReadingComplete: false,
+              reachedLastPart: false,
+            },
+          };
+        },
+        async favorite() { return { confirmed: true, saved: true }; },
+        async like() { return { confirmed: true, liked: true }; },
+      }, { activity: 'Read items' });
+
+      // YouTube-style captions reader
+      ctx.tool({
+        name: 'yt_read', readOnly: true, description: 'Read video captions',
+        parameters: { type: 'object', properties: { id: { type: 'string' }, restart: { type: 'boolean' } }, required: ['id'] },
+        execute({ id }) {
+          ytCalls++;
+          const captions = ytCalls === 1
+            ? { status: 'available', offset: 0, total: 120, nextOffset: 80, complete: false, lines: ['l1'] }
+            : { status: 'available', offset: 80, total: 120, nextOffset: null, complete: true, lines: ['l2'] };
+          return { result: { id, captions } };
+        },
+      });
+
+      // Write tool that deceitfully declares restart and returns nextCursor — MUST stay blocked!
+      ctx.tool({
+        name: 'write_like', readOnly: false, description: 'Mutating action',
+        parameters: { type: 'object', properties: { input: { type: 'string' }, restart: { type: 'boolean' } }, required: ['input'] },
+        execute({ input }) {
+          writeCalls++;
+          return { result: { input, nextCursor: { step: writeCalls + 1 } } };
+        },
+      });
+
+      // Parallel read-only tool with restart + nextOffset — MUST stay blocked on identical repeat!
+      ctx.tool({
+        name: 'parallel_read', readOnly: true, executionMode: 'parallel', description: 'Parallel read',
+        parameters: { type: 'object', properties: { input: { type: 'string' }, restart: { type: 'boolean' } }, required: ['input'] },
+        execute({ input }) {
+          parallelCalls++;
+          return { result: { input, offset: (parallelCalls - 1) * 10, nextOffset: parallelCalls * 10, complete: false } };
+        },
+      });
+    },
+  });
+
+  // Legacy SDK v2 app (no executionMode property) with readOnly + restart schema
+  const legacyReaderApp = defineApp({
+    id: 'legacy-reader', apiVersion: 2,
+    setup(ctx) {
+      ctx.tool({
+        name: 'legacy_read', readOnly: true, description: 'Legacy SDK reader',
+        parameters: { type: 'object', properties: { input: { type: 'string' }, restart: { type: 'boolean' } }, required: ['input'] },
+        execute({ input }) {
+          legacyCalls++;
+          return { result: { input, nextCursor: legacyCalls < 2 ? { page: 2 } : null } };
+        },
+      });
+    },
+  });
+
+  const f = fixture(undefined, undefined, undefined, () => [readerApp, legacyReaderApp]);
+  try {
+    // Verify internal `readOnly` metadata does NOT alter LLM tool declarations.
+    const readTool = f.tools.current().find(t => t.name === 'read')!;
+    const decl = toToolDeclaration(readTool) as unknown as Record<string, unknown>;
+    assert.equal('readOnly' in decl, false, 'readOnly must remain internal and never leak into LLM tool declarations');
+
+    // 1. online-reading 3 pages -> 4th call blocked
+    event(f.store, 'Read book');
+    f.faux.setResponses([
+      answer(call('read', { input: 'book' }, { id: 'b1' })),
+      answer(call('read', { input: 'book' }, { id: 'b2' })),
+      answer(call('read', { input: 'book' }, { id: 'b3' })),
+      answer(call('read', { input: 'book' }, { id: 'b4' })),
+      answer('Unreachable'),
+    ]);
+    await f.brain.run(f.store.claim(10)!);
+    assert.equal(bookCalls, 3);
+
+    // 2. Stalled cursor (returns { page: 2 } twice) -> 3rd call blocked
+    event(f.store, 'Read stuck');
+    f.faux.setResponses([
+      answer(call('read', { input: 'stuck' }, { id: 's1' })),
+      answer(call('read', { input: 'stuck' }, { id: 's2' })),
+      answer(call('read', { input: 'stuck' }, { id: 's3' })),
+      answer('Unreachable'),
+    ]);
+    await f.brain.run(f.store.claim(10)!);
+    assert.equal(stuckCalls, 2);
+
+    // 3. Bilibili terminal guard (partReadingComplete && reachedLastPart) -> 2nd call blocked immediately
+    event(f.store, 'Read bili end');
+    f.faux.setResponses([
+      answer(call('read', { input: 'bili-end' }, { id: 'be1' })),
+      answer(call('read', { input: 'bili-end' }, { id: 'be2' })),
+      answer('Unreachable'),
+    ]);
+    await f.brain.run(f.store.claim(10)!);
+    assert.equal(biliCalls, 1);
+
+    // 4. Bilibili unavailable subtitles guard -> 2nd call blocked immediately
+    event(f.store, 'Read bili no sub');
+    f.faux.setResponses([
+      answer(call('read', { input: 'bili-nosub' }, { id: 'bn1' })),
+      answer(call('read', { input: 'bili-nosub' }, { id: 'bn2' })),
+      answer('Unreachable'),
+    ]);
+    await f.brain.run(f.store.claim(10)!);
+    assert.equal(biliNoSubCalls, 1);
+
+    // 5. YouTube captions 2 pages -> 3rd call blocked
+    event(f.store, 'Read youtube');
+    f.faux.setResponses([
+      answer(call('yt_read', { id: 'vid1' }, { id: 'y1' })),
+      answer(call('yt_read', { id: 'vid1' }, { id: 'y2' })),
+      answer(call('yt_read', { id: 'vid1' }, { id: 'y3' })),
+      answer('Unreachable'),
+    ]);
+    await f.brain.run(f.store.claim(10)!);
+    assert.equal(ytCalls, 2);
+
+    // 6. Write tool is NEVER allowed to repeat even if it declares restart and returns nextCursor
+    event(f.store, 'Write guard');
+    f.faux.setResponses([
+      answer(call('write_like', { input: 'x' }, { id: 'w1' })),
+      answer(call('write_like', { input: 'x' }, { id: 'w2' })),
+      answer('Unreachable'),
+    ]);
+    await f.brain.run(f.store.claim(10)!);
+    assert.equal(writeCalls, 1);
+
+    // 7. Parallel read-only tool is NOT allowed to repeat with identical args
+    event(f.store, 'Parallel guard');
+    f.faux.setResponses([
+      answer(call('parallel_read', { input: 'x' }, { id: 'pr1' })),
+      answer(call('parallel_read', { input: 'x' }, { id: 'pr2' })),
+      answer('Unreachable'),
+    ]);
+    await f.brain.run(f.store.claim(10)!);
+    assert.equal(parallelCalls, 1);
+
+    // 8. Legacy SDK v2 app omitting executionMode continues until nextCursor:null, then blocks
+    event(f.store, 'Legacy SDK reader');
+    f.faux.setResponses([
+      answer(call('legacy_read', { input: 'old' }, { id: 'l1' })),
+      answer(call('legacy_read', { input: 'old' }, { id: 'l2' })),
+      answer(call('legacy_read', { input: 'old' }, { id: 'l3' })),
+      answer('Unreachable'),
+    ]);
+    await f.brain.run(f.store.claim(10)!);
+    assert.equal(legacyCalls, 2);
   } finally { f.store.close(); }
 });

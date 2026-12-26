@@ -359,6 +359,7 @@ export function bindNativeCatalog(options: BindNativeCatalogOptions): BoundNativ
           return { content: [{ type: 'text', text: JSON.stringify(result) }], details: { outcome: result.outcome.status } };
         }),
         available: () => allowed(entry.toolName),
+        ...(entry.definition.readOnly ? { readOnly: true } : {}),
         ...(entry.deferred ? { defer: true } : {}),
         documentation: () => entry.definition,
       };

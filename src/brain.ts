@@ -12,7 +12,7 @@ import { Store, digest } from './store.js';
 import { containsSensitiveHeaderPattern, legacyChatDelivery, redactActionRecord } from './store/conversations.js';
 import { DEFAULT_MAX_REQUEST_IMAGE_BYTES, fitRequestImages, normalizeImageBlocks } from './image.js';
 import { ensureCurrent, FIND_TOOLS, isLookup, type ThoughtContext, type ToolSet } from './tools.js';
-import { stillViewer } from './tool-runtime.js';
+import { stillViewer, type PluginTool } from './tool-runtime.js';
 import { fitNewLoads } from './tool-discovery.js';
 import { contextRecordId, estimatedContextTokens, foldEarlierImages, foldImages, foldNoopCalls, foldReplies, IMAGE_TOKENS, isValidToolName, portableMessages, pruneToolResults, stripInvalidToolCalls, TokenMeter, toModelMessages, type ContextCheckpoint } from './context.js';
 import { applyRuntimeUpdate, boundRuntimeDelta, parseRuntimeMessage, runtimeContextTokens, runtimeEvidence, runtimeUpdate, type RuntimeSnapshot } from './runtime-context.js';
@@ -291,6 +291,10 @@ export class PiBrain implements Brain {
   private batch: string[] = [];
   /** Tool calls already completed since the latest observation in this thought, to stop in-thought repeat loops. */
   private repeatedCalls = new Set<string>();
+  /** Last observed advancing cursor for sequential read-only stateful readers, keyed by call signature. */
+  private callCursors = new Map<string, string>();
+  /** Stateful continuation keys already executed in the current assistant batch, blocking same-batch duplicates. */
+  private batchContinuationKeys = new Set<string>();
   private inFlightCalls = new Set<string>();
   private inFlightKeys = new Map<string, string>();
   private failedReviewReads = new Map<string, string>();
@@ -451,7 +455,15 @@ export class PiBrain implements Brain {
         } else if (this.isSnowballCandidate(toolCall.name)) {
           this.thoughtSnowballTools.add(toolCall.name);
         }
-        if (!this.repeatable(toolCall.name, args, result.details)) this.repeatedCalls.add(key);
+        if (!this.repeatable(toolCall.name, args, result.details)) {
+          const nextCursor = this.continuationCursor(toolCall.name, args, result);
+          if (nextCursor !== undefined && this.callCursors.get(key) !== nextCursor) {
+            this.callCursors.set(key, nextCursor);
+            this.batchContinuationKeys.add(key);
+          } else {
+            this.repeatedCalls.add(key);
+          }
+        }
         if (this.tools.plugins.endsThought(toolCall.name, result.details) || (toolCall.name === 'remember' && this.batch.some(name => this.tools.plugins.endsThought(name, undefined)))) {
           return { ...contentPatch, terminate: true };
         }
@@ -595,6 +607,8 @@ export class PiBrain implements Brain {
           this.thoughtSnowballTools.clear();
         }
         this.repeatedCalls.clear();
+        this.callCursors.clear();
+        this.batchContinuationKeys.clear();
         this.seen.add(event.message.batchId);
         for (const source of event.message.eventIds) this.thought.sources.add(source);
         for (const source of event.message.recordEventIds ?? []) this.thought.sources.add(source);
@@ -611,6 +625,7 @@ export class PiBrain implements Brain {
         // Pi can abort a prepared batch without calling afterToolCall.
         this.inFlightCalls.clear();
         this.inFlightKeys.clear();
+        this.batchContinuationKeys.clear();
         this.lastAssistant = event.message;
         this.finishRequest(event.message);
         if (event.message.stopReason !== 'error' && event.message.stopReason !== 'aborted') {
@@ -1139,7 +1154,7 @@ export class PiBrain implements Brain {
     const generation = this.store.settings().generation;
     this.prepare(generation);
     const rollback = this.checkpoint(); this.compactions = []; this.completed = undefined; this.lastAssistant = undefined; this.invalidToolTurns = 0; this.invalidToolError = undefined;
-    this.seen.clear(); this.broughtToMind.clear(); this.pendingRecalls.clear(); this.rerankCache = undefined; this.repeatedCalls.clear(); this.noopCalls.clear(); this.lookupCalls.clear(); this.otherCalls.clear(); this.thoughtActedChat = false; this.thoughtSnowballTools.clear(); this.turns = 0; this.runId = crypto.randomUUID(); this.observations = [...observation.events];
+    this.seen.clear(); this.broughtToMind.clear(); this.pendingRecalls.clear(); this.rerankCache = undefined; this.repeatedCalls.clear(); this.callCursors.clear(); this.batchContinuationKeys.clear(); this.noopCalls.clear(); this.lookupCalls.clear(); this.otherCalls.clear(); this.thoughtActedChat = false; this.thoughtSnowballTools.clear(); this.turns = 0; this.runId = crypto.randomUUID(); this.observations = [...observation.events];
     this.engaged = new Set(observation.events.filter(event => !ownEvent(event) && !ambientEvent(event)).map(eventChat).filter((chat): chat is string => chat !== undefined));
     this.stale.clear(); this.preempted = false;
     this.controller = new AbortController();
@@ -1186,6 +1201,7 @@ export class PiBrain implements Brain {
       this.display(monitor => monitor.endRun(this.preempted ? 'interrupted' : outcome));
       this.inFlightCalls.clear();
       this.inFlightKeys.clear();
+      this.batchContinuationKeys.clear();
       this.agent.clearAllQueues(); this.phase = 'idle'; this.preempted = false;
       this.xray?.settle(outcome);
       this.xray = undefined;
@@ -1208,7 +1224,7 @@ export class PiBrain implements Brain {
   async review(observation: Observation) {
     const generation = this.store.settings().generation;
     this.resetContext(); this.compactions = []; this.lastAssistant = undefined; this.invalidToolTurns = 0; this.invalidToolError = undefined;
-    this.seen.clear(); this.broughtToMind.clear(); this.pendingRecalls.clear(); this.rerankCache = undefined; this.repeatedCalls.clear(); this.noopCalls.clear(); this.lookupCalls.clear(); this.otherCalls.clear(); this.thoughtActedChat = false; this.thoughtSnowballTools.clear(); this.turns = 0; this.runId = crypto.randomUUID(); this.observations = [...observation.events];
+    this.seen.clear(); this.broughtToMind.clear(); this.pendingRecalls.clear(); this.rerankCache = undefined; this.repeatedCalls.clear(); this.callCursors.clear(); this.batchContinuationKeys.clear(); this.noopCalls.clear(); this.lookupCalls.clear(); this.otherCalls.clear(); this.thoughtActedChat = false; this.thoughtSnowballTools.clear(); this.turns = 0; this.runId = crypto.randomUUID(); this.observations = [...observation.events];
     this.engaged = new Set(); this.stale.clear(); this.preempted = false;
     this.controller = new AbortController();
     this.failedReviewReads.clear();
@@ -1235,6 +1251,7 @@ export class PiBrain implements Brain {
       for (const compacted of this.compactions) this.store.log('context_compacted', compacted);
       this.inFlightCalls.clear();
       this.inFlightKeys.clear();
+      this.batchContinuationKeys.clear();
       this.agent.clearAllQueues(); this.phase = 'idle'; this.resetContext();
     }
   }
@@ -1300,11 +1317,57 @@ export class PiBrain implements Brain {
       || (details as { repeatable?: unknown } | undefined)?.repeatable === true
       || (tool === 'read_chat_record' && !!this.thought.reviewing && !(args as { from?: unknown } | undefined)?.from);
   }
+  /** Extract an advancing cursor from a sequential read-only stateful reader so same-args continuation can proceed across turns without loosening write or same-batch dedup. */
+  private continuationCursor(toolName: string, args: unknown, result: { content: unknown; details?: unknown }): string | undefined {
+    const tool = this.tools.current().find(item => item.name === toolName) as PluginTool | undefined;
+    if (!tool || tool.readOnly !== true || tool.executionMode === 'parallel') return undefined;
+    const explicit = (result.details as { continuationCursor?: unknown } | undefined)?.continuationCursor;
+    if (explicit !== undefined) {
+      return typeof explicit === 'string' && explicit.length > 0 ? `explicit:${explicit}` : undefined;
+    }
+    const props = (tool.parameters as { properties?: Record<string, unknown> } | undefined)?.properties;
+    if (!props || !Object.prototype.hasOwnProperty.call(props, 'restart')) return undefined;
+    if (args && typeof args === 'object') {
+      const a = args as Record<string, unknown>;
+      if (a.restart === true || a.offset !== undefined || a.page !== undefined || a.cursor !== undefined) return undefined;
+    }
+    const content = Array.isArray(result.content) ? result.content : [];
+    const block = content.find((item): item is { type: 'text'; text: string } =>
+      Boolean(item) && typeof item === 'object' && (item as { type?: unknown }).type === 'text' && typeof (item as { text?: unknown }).text === 'string');
+    if (!block) return undefined;
+    let parsed: unknown;
+    try { parsed = JSON.parse(block.text); } catch { return undefined; }
+    if (!parsed || typeof parsed !== 'object') return undefined;
+    const outer = parsed as Record<string, unknown>;
+    const payload = outer.result && typeof outer.result === 'object' ? (outer.result as Record<string, unknown>) : outer;
+    if (Object.prototype.hasOwnProperty.call(payload, 'nextCursor')) {
+      if (payload.nextCursor === null || payload.nextCursor === undefined) return undefined;
+      if (payload.partReadingComplete === true && payload.reachedLastPart === true) return undefined;
+      if (Object.prototype.hasOwnProperty.call(payload, 'subtitles') && payload.subtitles && typeof payload.subtitles === 'object') {
+        const subs = payload.subtitles as { status?: unknown; lines?: unknown };
+        if (subs.status !== 'available') return undefined;
+        if (Array.isArray(subs.lines) && subs.lines.length === 0) return undefined;
+      }
+      return `cursor:${stableJson(payload.nextCursor)}`;
+    }
+    if (Object.prototype.hasOwnProperty.call(payload, 'nextOffset')) {
+      if (payload.nextOffset === null || payload.nextOffset === undefined || payload.complete === true) return undefined;
+      if (typeof payload.offset === 'number' && typeof payload.nextOffset === 'number' && payload.nextOffset <= payload.offset) return undefined;
+      return `offset:${String(payload.nextOffset)}`;
+    }
+    if (payload.captions && typeof payload.captions === 'object') {
+      const captions = payload.captions as { status?: unknown; complete?: unknown; offset?: unknown; nextOffset?: unknown };
+      if (captions.status !== 'available' || captions.complete === true || typeof captions.nextOffset !== 'number') return undefined;
+      if (typeof captions.offset === 'number' && captions.nextOffset <= captions.offset) return undefined;
+      return `captions:${captions.nextOffset}`;
+    }
+    return undefined;
+  }
   /** Pi prepares every parallel call before starting any of them. Reserve now, remember only successes (ADR-0024). */
   private skipRepeated(callId: string, tool: string, args: unknown): BeforeToolCallResult | undefined {
     if (this.repeatable(tool, args)) return;
     const key = `${tool}:${stableJson(args)}`;
-    if (!this.repeatedCalls.has(key) && !this.inFlightCalls.has(key)) {
+    if (!this.repeatedCalls.has(key) && !this.inFlightCalls.has(key) && !this.batchContinuationKeys.has(key)) {
       this.inFlightCalls.add(key);
       this.inFlightKeys.set(callId, key);
       return;
