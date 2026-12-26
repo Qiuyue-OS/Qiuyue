@@ -526,8 +526,18 @@ test('checkReleaseMetadata validates current repo in dev mode and blocks mismatc
   assert.equal(current.ok, true);
   assert.equal(current.mode, 'dev');
   const parsedChangelog = parseChangelog(readFileSync(join(repoRoot, 'CHANGELOG.md'), 'utf8'));
-  assert.equal(parsedChangelog.sections.get('Unreleased')?.hasContent, true);
-  assert.ok(parsedChangelog.links.get('Unreleased')?.includes(`v${current.version}...HEAD`));
+  const currentSection = parsedChangelog.sections.get(current.version);
+  assert.ok(currentSection?.date && currentSection.hasContent);
+  assert.ok(parsedChangelog.links.has(current.version));
+  const aheadOfCurrentTag = Boolean(
+    current.existingTagCommit && current.headCommit && current.existingTagCommit !== current.headCommit,
+  );
+  if (aheadOfCurrentTag) {
+    assert.equal(parsedChangelog.sections.get('Unreleased')?.hasContent, true);
+    assert.ok(parsedChangelog.links.get('Unreleased')?.includes(`v${current.version}...HEAD`));
+  } else if (parsedChangelog.links.has('Unreleased')) {
+    assert.ok(parsedChangelog.links.get('Unreleased')?.includes(`v${current.version}...HEAD`));
+  }
 
   const work = makeTempDir(t, 'qiuyue-release-meta-');
   const repo = join(work, 'repo');
