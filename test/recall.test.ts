@@ -685,3 +685,262 @@ test('historical lookup keeps lexical results on unavailable vectors and omits r
     assert.deepEqual(await recall.search('retained', 8), []);
   } finally { await recall.stop(); store.close(); }
 });
+
+test('concurrent historical searches after model switch share backfill, isolate single-waiter cancellation, retry transient failure and respect model switch/stop', async () => {
+  const { fauxAssistantMessage: answer, fauxToolCall: call } = await import('@earendil-works/pi-ai');
+  const { fixture } = await import('./helpers.js');
+  const store = new Store(':memory:', true);
+  const cfg = embeddingConfig({ model: 'model-v1', searchThreshold: 0.8 });
+  cfg.database = ':memory:';
+  const mOldA = remember(store, 'OldA', 'cello concerto rehearsal', 'experience');
+  const mOldB = remember(store, 'OldB', 'telescope aurora watching', 'experience');
+  store.acknowledge(store.claim(10)!.batchId);
+  store.writeMemory({ kind: 'experience', title: 'NewA', content: 'hiking trail', importance: 6, sources: mOldA.sources, supersedes: mOldA.id }, false);
+  store.writeMemory({ kind: 'experience', title: 'NewB', content: 'bakery bread', importance: 6, sources: mOldB.sources, supersedes: mOldB.id }, false);
+
+  const vectorOf = (text: string) =>
+    /cello|symphony/i.test(text) ? Float32Array.from([1, 0, 0])
+      : /telescope|stargaze/i.test(text) ? Float32Array.from([0, 1, 0])
+        : Float32Array.from([0, 0, 1]);
+
+  let recall = new SemanticRecall(cfg, store, { model: 'model-v1', embed: async texts => texts.map(vectorOf) });
+  recall.start();
+  await recall.idle();
+  await recall.stop();
+
+  // Switch to model-v2 with gated historical backfill to prove concurrent PiBrain queries await shared backfill
+  // while keeping query embedding concurrent.
+  cfg.embedding.model = 'model-v2';
+  let inFlightQueries = 0, peakQueries = 0, historicalEmbedCalls = 0;
+  let releaseFill!: () => void;
+  const fillStarted = new Promise<void>(resolve => { releaseFill = resolve; });
+  let unblockFill!: () => void;
+  const fillGate = new Promise<void>(resolve => { unblockFill = resolve; });
+  let gateArmed = true;
+
+  const v2Embedder: Embedder = {
+    model: 'model-v2',
+    async embed(texts, signal) {
+      signal?.throwIfAborted();
+      const isHistoricalDoc = texts.some(t => t.startsWith('OldA：') || t.startsWith('OldB：'));
+      if (isHistoricalDoc) {
+        historicalEmbedCalls++;
+        if (gateArmed) {
+          gateArmed = false;
+          releaseFill();
+          await fillGate;
+        }
+      } else if (texts.some(t => /symphony|stargaze/.test(t))) {
+        inFlightQueries++;
+        peakQueries = Math.max(peakQueries, inFlightQueries);
+        await new Promise(r => setTimeout(r, 15));
+        inFlightQueries--;
+      }
+      signal?.throwIfAborted();
+      return texts.map(vectorOf);
+    },
+  };
+  recall = new SemanticRecall(cfg, store, v2Embedder);
+  const f = fixture(undefined, store, recall);
+  f.cfg.embedding = cfg.embedding;
+  try {
+    recall.start();
+    await recall.idle();
+    assert.equal(recall.loadedVectorMemoryCount, 2);
+
+    // 1. Concurrent PiBrain parallel recall({ historical: true }) calls: BOTH find their pure-semantic targets!
+    event(store, 'Find both old memories by meaning');
+    let q1Ids: string[] = [], q2Ids: string[] = [];
+    f.faux.setResponses([
+      answer([
+        call('recall', { query: 'symphony', historical: true }, { id: 'q1' }),
+        call('recall', { query: 'stargaze', historical: true }, { id: 'q2' }),
+      ]),
+      ctx => {
+        const r1 = ctx.messages.find(m => m.role === 'toolResult' && m.toolCallId === 'q1');
+        const r2 = ctx.messages.find(m => m.role === 'toolResult' && m.toolCallId === 'q2');
+        q1Ids = r1?.role === 'toolResult' && r1.content[0]?.type === 'text' ? JSON.parse(r1.content[0].text).map((x: any) => x.id) : [];
+        q2Ids = r2?.role === 'toolResult' && r2.content[0]?.type === 'text' ? JSON.parse(r2.content[0].text).map((x: any) => x.id) : [];
+        return answer('Done');
+      },
+    ]);
+    const runPromise = f.brain.run(store.claim(10)!);
+    await fillStarted;
+    unblockFill();
+    await runPromise;
+    assert.ok(peakQueries >= 2, 'concurrent query embeddings stay parallel');
+    assert.ok(q1Ids.includes(mOldA.id), 'first concurrent historical query finds OldA');
+    assert.ok(q2Ids.includes(mOldB.id), 'second concurrent historical query waits for backfill and finds OldB');
+    assert.equal(historicalEmbedCalls, 2, 'each missing historical memory embedded once');
+  } finally {
+    unblockFill();
+    await recall.stop();
+  }
+
+  // 2. Single-waiter cancellation must not abort peer waiter; transient failure clears for retry; model switch & stop clean up.
+  const mOldC = remember(store, 'OldC', 'glacier kayak expedition', 'experience');
+  store.writeMemory({ kind: 'experience', title: 'NewC', content: 'city tram', importance: 6, sources: mOldC.sources, supersedes: mOldC.id }, false);
+  let failOnce = true;
+  let fillCStarted!: () => void;
+  const cStarted = new Promise<void>(r => { fillCStarted = r; });
+  let releaseC!: () => void;
+  const cGate = new Promise<void>(r => { releaseC = r; });
+  let currentModel = 'model-v3';
+  const dynamicEmbedder: Embedder = {
+    get model() { return currentModel; },
+    async embed(texts, signal) {
+      signal?.throwIfAborted();
+      if (texts.some(t => t.includes('OldC'))) {
+        if (failOnce) { failOnce = false; throw new Error('temporary 503'); }
+        fillCStarted();
+        await cGate;
+      }
+      signal?.throwIfAborted();
+      return texts.map(t => /glacier|kayak|fjord/i.test(t) ? Float32Array.from([1, 0, 0]) : Float32Array.from([0, 1, 0]));
+    },
+  };
+  cfg.embedding.model = 'model-v3';
+  const recall3 = new SemanticRecall(cfg, store, dynamicEmbedder);
+  try {
+    recall3.start();
+    await recall3.idle();
+    // Transient failure during shared backfill reports incomplete backlog and retries cleanly next time.
+    const failed = await recall3.searchWithStatus('fjord', 8, [], true);
+    assert.equal(failed.hits.length, 0);
+    assert.ok(failed.unindexedHistoricalCount > 0, 'transient backfill failure reports incomplete backlog');
+    assert.equal(failed.historicalProgressed, false);
+
+    // Waiter 1 aborts while Waiter 2 stays alive: Waiter 2 still completes and finds OldC!
+    const ac1 = new AbortController();
+    const p1 = recall3.searchWithStatus('fjord', 8, [], true, ac1.signal);
+    const p2 = recall3.searchWithStatus('fjord', 8, [], true);
+    await cStarted;
+    ac1.abort();
+    await assert.rejects(p1);
+    releaseC();
+    const res2 = await p2;
+    assert.ok(res2.hits.some(h => h.id === mOldC.id), 'peer waiter survives single-waiter cancellation');
+
+    // Model switch mid-flight does not write stale vectors; stop() settles cleanly.
+    const mOldD = remember(store, 'OldD', 'volcano observatory log', 'experience');
+    store.writeMemory({ kind: 'experience', title: 'NewD', content: 'library desk', importance: 6, sources: mOldD.sources, supersedes: mOldD.id }, false);
+    let dStarted!: () => void;
+    const dReady = new Promise<void>(r => { dStarted = r; });
+    let releaseD!: () => void;
+    const dGate = new Promise<void>(r => { releaseD = r; });
+    currentModel = 'model-v4';
+    const recall4 = new SemanticRecall(cfg, store, {
+      get model() { return currentModel; },
+      async embed(texts, signal) {
+        signal?.throwIfAborted();
+        if (texts.some(t => t.includes('OldD'))) { dStarted(); await dGate; }
+        signal?.throwIfAborted();
+        return texts.map(() => Float32Array.from([1, 0, 0]));
+      },
+    });
+    try {
+      recall4.start();
+      await recall4.idle();
+      const pendingStop = recall4.searchWithStatus('lava', 8, [], true);
+      await dReady;
+      currentModel = 'model-v5';
+      releaseD();
+      await pendingStop;
+      assert.equal(store.memoryVectors('model-v4', { memoryIds: [mOldD.id] }).length, 0, 'stale model-v4 vector not saved after switch');
+    } finally {
+      releaseD();
+      await recall4.stop();
+    }
+  } finally {
+    releaseC();
+    await recall3.stop();
+    store.close();
+  }
+});
+
+test('HISTORY_BATCHES backlog reports incomplete historical index across multi-batch, reverse-order and serial searches until drained', async () => {
+  const { fauxAssistantMessage: answer, fauxToolCall: call } = await import('@earendil-works/pi-ai');
+  const { fixture } = await import('./helpers.js');
+  const store = new Store(':memory:', true);
+  const cfg = embeddingConfig({ model: 'batch-v2', searchThreshold: 0.8 });
+  cfg.database = ':memory:';
+  const baseAt = Date.now() - 60_000;
+  // Create 6 retired historical memories (exceeding HISTORY_BATCHES=4): oldest (#0) is aurora, newest (#5) is lantern.
+  const topicsList = [
+    'aurora polar lights',
+    'botanical orchid glasshouse',
+    'ceramic kiln glaze',
+    'desert canyon dune',
+    'espresso roast grinder',
+    'lantern festival harbor',
+  ];
+  const ids: string[] = [];
+  for (let i = 0; i < topicsList.length; i++) {
+    const m = remember(store, `Hist${i}`, topicsList[i]!, 'habit');
+    store.db.prepare('UPDATE memories SET created_at=? WHERE id=?').run(baseAt + i * 1000, m.id);
+    store.retireMemory(m.id);
+    ids.push(m.id);
+  }
+  const embedder: Embedder = {
+    model: 'batch-v2',
+    async embed(texts) {
+      return texts.map(t => {
+        if (/aurora|northern/i.test(t)) return Float32Array.from([1, 0, 0]);
+        if (/lantern|harbor|pier/i.test(t)) return Float32Array.from([0, 1, 0]);
+        return Float32Array.from([0, 0, 1]);
+      });
+    },
+  };
+  const recall = new SemanticRecall(cfg, store, embedder);
+  const f = fixture(undefined, store, recall);
+  f.cfg.embedding = cfg.embedding;
+  try {
+    recall.start();
+    await recall.idle();
+    event(store, 'Find oldest aurora and newest lantern across history');
+    let turn1Oldest: any = null, turn1Newest: any = null, turn2Oldest: any = null, turn3RepeatBlocked = false;
+    f.faux.setResponses([
+      // Reverse-order concurrent search: oldest (#0) searched alongside newest (#5).
+      answer([
+        call('recall', { query: 'northern', historical: true }, { id: 'old1' }),
+        call('recall', { query: 'pier', historical: true }, { id: 'new1' }),
+      ]),
+      ctx => {
+        const rOld = ctx.messages.find(m => m.role === 'toolResult' && m.toolCallId === 'old1');
+        const rNew = ctx.messages.find(m => m.role === 'toolResult' && m.toolCallId === 'new1');
+        turn1Oldest = JSON.parse((rOld as any).content[0].text);
+        turn1Newest = JSON.parse((rNew as any).content[0].text);
+        // Repeat the exact same historical search on Turn 2 to drain remaining 2 memories!
+        return answer(call('recall', { query: 'northern', historical: true }, { id: 'old2' }));
+      },
+      ctx => {
+        const rOld2 = ctx.messages.find(m => m.role === 'toolResult' && m.toolCallId === 'old2');
+        turn2Oldest = JSON.parse((rOld2 as any).content[0].text);
+        // Once drained (unindexedHistoricalCount === 0), a 3rd identical call must be blocked by skipRepeated!
+        return answer(call('recall', { query: 'northern', historical: true }, { id: 'old3' }));
+      },
+      ctx => {
+        const rOld3 = ctx.messages.find(m => m.role === 'toolResult' && m.toolCallId === 'old3');
+        turn3RepeatBlocked = Boolean(rOld3?.role === 'toolResult' && rOld3.isError);
+        return answer('Done');
+      },
+    ]);
+    await f.brain.run(store.claim(10)!);
+    // Pass 1 indexed newest 4 (#5..#2): newest matched, oldest not yet indexed -> MUST warn incomplete (2 remaining)!
+    assert.equal(turn1Oldest.historicalIndexIncomplete, true);
+    assert.equal(turn1Oldest.unindexedHistoricalCount, 2);
+    assert.deepEqual(turn1Oldest.memories, []);
+    assert.equal(turn1Newest.historicalIndexIncomplete, true);
+    assert.equal(turn1Newest.unindexedHistoricalCount, 2);
+    assert.ok(turn1Newest.memories.some((m: any) => m.id === ids[5]));
+    // Pass 2 drained remaining 2 (#1..#0): returns normal array containing oldest (#0)!
+    assert.ok(Array.isArray(turn2Oldest), 'once drained, recall returns plain array');
+    assert.ok(turn2Oldest.some((m: any) => m.id === ids[0]), 'pure-semantic match finds oldest memory on pass 2');
+    // Pass 3 was blocked & terminated by skipRepeated (so Turn 4 handler never ran and callCount === 3).
+    assert.equal(f.faux.state.callCount, 3, 'repeating after index is complete is blocked by skipRepeated');
+    assert.equal(turn3RepeatBlocked, false);
+  } finally {
+    await recall.stop();
+    store.close();
+  }
+});

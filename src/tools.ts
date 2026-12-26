@@ -2,7 +2,7 @@ import { Type } from 'typebox';
 import type { AgentTool } from '@earendil-works/pi-agent-core';
 import { conversationPolicyMode, type Config } from './config.js';
 import { Store, entryTitle } from './store.js';
-import type { EnvironmentEvent } from './domain.js';
+import type { EnvironmentEvent, Memory } from './domain.js';
 import { actionSummary, parseRuntimeMessage, runtimeEvidence } from './runtime-context.js';
 import { readRedactionSecrets, type RedactionSecrets } from './credentials.js';
 import { redactActionRecord } from './store/conversations.js';
@@ -184,7 +184,7 @@ export function createTools(config: Config, store: Store, context: () => Thought
       if (offset < text.length) context().sources.add(event.id);
       return { id: event.id, text: text.slice(offset, offset + 8000), nextOffset: offset + 8000 < text.length ? offset + 8000 : null };
     }, { executionMode: 'parallel' }),
-    tool('recall', `Search for long-term understandings, important experiences, or personal notes${recall ? ', by meaning and by exact words such as names, handles, or account IDs' : ''}; historical versions are available. Exact id then ids (up to ${MAX_RECALL_IDS} distinct memories) take precedence over scope, then query. Scope reads one place such as person:<canonical person ref>. Results are an array or a page. Read remainingIds in smaller batches. Continue any entry with a non-null nextOffset using its id and offset.`, Type.Object({
+    runtime.tool('recall', `Search for long-term understandings, important experiences, or personal notes${recall ? ', by meaning and by exact words such as names, handles, or account IDs' : ''}; historical versions are available. Exact id then ids (up to ${MAX_RECALL_IDS} distinct memories) take precedence over scope, then query. Scope reads one place such as person:<canonical person ref>. Results are an array or a page. Read remainingIds in smaller batches. Continue any entry with a non-null nextOffset using its id and offset.`, Type.Object({
       query: Type.Optional(Type.String({ maxLength: 500 })),
       id: Type.Optional(string('ID of one memory to read in full', 100)),
       ids: Type.Optional(Type.Array(string('Memory ID to read in full', 100), { minItems: 1, maxItems: MAX_RECALL_IDS, description: 'Read several memories in one call' })),
@@ -204,7 +204,21 @@ export function createTools(config: Config, store: Store, context: () => Thought
         throw new Error(requestedIds.length === 1 ? 'That memory does not exist or has been forgotten.' : 'None of those memories exist or they have been forgotten.');
       }
       if (!byId && !args.scope && !args.query?.trim()) throw new Error('Give a query to search for, an id to read, or a scope to read.');
-      const memories = byId ? foundById! : args.scope ? store.development([args.scope]) : recall ? await recall.search(args.query, config.memory.recallLimit, args.subjects ?? [], args.historical ?? false, signal) : store.search(args.query, config.memory.recallLimit, args.subjects ?? [], args.historical ?? false);
+      let unindexedHistoricalCount = 0;
+      let historicalProgressed = false;
+      let memories: (Memory & { matchedLine?: string })[];
+      if (byId) {
+        memories = foundById!;
+      } else if (args.scope) {
+        memories = store.development([args.scope]);
+      } else if (recall) {
+        const searchResult = await recall.searchWithStatus(args.query, config.memory.recallLimit, args.subjects ?? [], args.historical ?? false, signal);
+        memories = searchResult.hits;
+        unindexedHistoricalCount = searchResult.unindexedHistoricalCount;
+        historicalProgressed = searchResult.historicalProgressed;
+      } else {
+        memories = store.search(args.query, config.memory.recallLimit, args.subjects ?? [], args.historical ?? false);
+      }
       ensureCurrent(store, context(), signal);
       const thought = context();
       // Conversation search/scope lookups omit raw source UUID arrays to avoid context bloat; recall({ id / ids }) returns full provenance.
@@ -221,7 +235,19 @@ export function createTools(config: Config, store: Store, context: () => Thought
         for (const memory of memories) thought.sources.add(memory.id);
         store.noteRecalled('deliberate', memories.map(memory => ({ id: memory.id })), thought.reviewing ? { reviewing: true } : {});
       }
-      return result;
+      if (unindexedHistoricalCount > 0) {
+        const payload = {
+          ...(Array.isArray(result) ? { memories: result } : result),
+          historicalIndexIncomplete: true,
+          unindexedHistoricalCount,
+          note: `Historical semantic index is still catching up (${unindexedHistoricalCount} older ${unindexedHistoricalCount === 1 ? 'memory' : 'memories'} not yet indexed for the current embedding model); repeat this historical search to continue indexing further back.`,
+        };
+        return {
+          content: [{ type: 'text' as const, text: JSON.stringify(payload) }],
+          details: historicalProgressed ? { repeatable: true } : {},
+        };
+      }
+      return jsonResult(result);
     }, { executionMode: 'parallel' }),
     validatedMemoryTool(Object.assign(tool('remember', `Save or revise a memory or development entry. Supply kind and content (in conversation, sources default to messages in view, title to the opening, importance to 5; reviews must pass explicit record sources). Budgets (Unicode code points): experience ≤${config.memory.experienceChars}; each habit, practice, or impression entry says one thing in at most ${config.development.entryChars} characters and shares ≤${config.development.scopeChars} per kind+scope (excluding supersedes); top-importance impressions up to ${config.development.personChars} chars load in full, rest appear in impressionIndex. Put verbatim source IDs / #xxxxxxxx refs ONLY in sources—never inside content. ${rememberFictionGuidance} Scopes: global (default for habit/practice), conversation:<ref>, or person:<platform>:user:<id> (impression). Revise one entry via supersedes; use find_tools on remember for full field guidance.`, rememberParams, args => {
       // What it wrote is in the call; what the revision reached is all the result adds.

@@ -124,6 +124,24 @@ export function queryText(text: string, faces: Record<string, string>, selfNames
   return value.replace(/\s+/g, ' ').trim();
 }
 
+function waitForAbortable(promise: Promise<void>, signal: AbortSignal): Promise<void> {
+  if (signal.aborted) return Promise.reject(signal.reason ?? new DOMException('Aborted', 'AbortError'));
+  return new Promise<void>((resolve, reject) => {
+    const onAbort = () => reject(signal.reason ?? new DOMException('Aborted', 'AbortError'));
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      () => { signal.removeEventListener('abort', onAbort); resolve(); },
+      error => { signal.removeEventListener('abort', onAbort); reject(error); },
+    );
+  });
+}
+
+export interface SearchWithStatusResult {
+  hits: (Memory & { matchedLine?: string })[];
+  unindexedHistoricalCount: number;
+  historicalProgressed: boolean;
+}
+
 /** A memory a thought calls to mind, with the line of it that matched. */
 export interface Recollection { memory: Memory; line: string; similarity: number }
 /**
@@ -157,7 +175,7 @@ export class SemanticRecall implements SemanticSource {
   /** How long a description pass that got nowhere waits before the next; doubles to an hour, and a saved description resets it. */
   private describeRetryMs = DESCRIBE_RETRY_MS;
   private includeInactive = false;
-  private fillingHistory = false;
+  private historicalFill?: { model: string; indexed: number; failed: boolean; promise: Promise<void> };
   private unsubscribe?: () => void;
   private controller = new AbortController();
   constructor(
@@ -264,9 +282,14 @@ export class SemanticRecall implements SemanticSource {
     this.index();
     this.scheduleDescribe();
   }
-  async stop() { this.unsubscribe?.(); clearTimeout(this.retry); clearTimeout(this.describeRetry); this.controller.abort(); await Promise.allSettled([this.embedding, this.indexing, this.describing]); }
+  async stop() { this.unsubscribe?.(); clearTimeout(this.retry); clearTimeout(this.describeRetry); this.controller.abort(); await Promise.allSettled([this.embedding, this.indexing, this.describing, this.historicalFill?.promise]); }
   /** Settles once arrived messages and written memories are embedded (and pending descriptions generated). */
-  async idle() { while (this.embedding || this.indexing || this.describing) await Promise.allSettled([this.embedding, this.indexing, this.describing]); }
+  async idle() { while (this.embedding || this.indexing || this.describing || this.historicalFill) await Promise.allSettled([this.embedding, this.indexing, this.describing, this.historicalFill?.promise]); }
+  /** Number of non-rejected inactive memories still lacking vectors for `model` when inactive vectors are loaded lazily. */
+  unindexedHistoricalCount(model = this.embedder.model): number {
+    if (this.includeInactive) return 0;
+    return this.store.missingHistoricalMemoryIds(model).filter(id => !this.rejected.has(id)).length;
+  }
   /** The memories the messages of a thought most call to mind: at most embedding.limit, gated at or above embedding.threshold, with gentle fading and contextual boosting, capping diary/fiction entries so they do not crowd out experiences. Revised versions and development never come up this way. */
   recall(events: EnvironmentEvent[], now = Date.now()): Recollection[] {
     const queries = this.recallQueries(events);
@@ -466,22 +489,39 @@ export class SemanticRecall implements SemanticSource {
    * which embeddings rarely place first. Text search alone answers when the endpoint cannot be reached.
    */
   async search(query: string, limit: number, subjects: string[] = [], historical = false, signal?: AbortSignal): Promise<(Memory & { matchedLine?: string })[]> {
+    return (await this.searchWithStatus(query, limit, subjects, historical, signal)).hits;
+  }
+
+  /** Deliberate search that also reports whether lazy historical semantic indexing still has remaining backlog. */
+  async searchWithStatus(query: string, limit: number, subjects: string[] = [], historical = false, signal?: AbortSignal): Promise<SearchWithStatusResult> {
     const pending = signal ? AbortSignal.any([signal, this.controller.signal]) : this.controller.signal;
     pending.throwIfAborted();
     let semantic: Recollection[] = [];
+    const history = historical && !this.includeInactive;
+    let historicalProgressed = false;
+    let unindexedHistoricalCount = 0;
     if (query.trim() && Date.now() >= this.pausedUntil) {
       try {
         const model = this.embedder.model;
         const [vector] = await this.embedder.embed([query.trim()], pending);
         pending.throwIfAborted();
-        const history = historical && !this.includeInactive;
-        if (history) await this.fillHistoricalIndex(model, pending);
+        if (history) {
+          const fill = await this.fillHistoricalIndex(model, pending);
+          historicalProgressed = fill.progressed;
+          unindexedHistoricalCount = fill.remaining;
+        }
         pending.throwIfAborted();
         if (model === this.embedder.model) {
           semantic = this.closest([unit(vector!)], this.store.searchableIds(historical), this.config.embedding.searchThreshold,
             limit, history ? this.store.historicalVectors(model) : undefined);
         }
-      } catch (error) { pending.throwIfAborted(); this.fail(error, { stage: 'search' }); }
+      } catch (error) {
+        pending.throwIfAborted();
+        this.fail(error, { stage: 'search' });
+        if (history) unindexedHistoricalCount = this.unindexedHistoricalCount();
+      }
+    } else if (history && query.trim()) {
+      unindexedHistoricalCount = this.unindexedHistoricalCount();
     }
     pending.throwIfAborted();
     // Read lexical hits after the embedding await so a forgotten memory cannot be sent to the reranker.
@@ -491,7 +531,9 @@ export class SemanticRecall implements SemanticSource {
     for (const ids of [semantic.map(item => item.memory.id), lexical.map(memory => memory.id)]) ids.forEach((id, rank) => scores.set(id, (scores.get(id) ?? 0) + 1 / (60 + rank)));
     const found = new Map<string, Memory & { matchedLine?: string }>([...lexical.map(memory => [memory.id, memory] as const), ...semantic.map(({ memory, line }) => [memory.id, { ...memory, matchedLine: line }] as const)]);
     const hits = [...scores].sort((a, b) => b[1] - a[1]).slice(0, limit).map(([id]) => found.get(id)!);
-    if (!this.searchReranker || !query.trim() || hits.length < 2) return hits;
+    if (!this.searchReranker || !query.trim() || hits.length < 2) {
+      return { hits, unindexedHistoricalCount, historicalProgressed };
+    }
 
     let ordered = hits;
     const started = performance.now();
@@ -510,11 +552,12 @@ export class SemanticRecall implements SemanticSource {
       this.store.log('search_reranked', { candidates: hits.length, firstChanged: ordered[0] !== hits[0], latencyMs: Math.round(performance.now() - started) });
     }
     // Forgetting or revising a hit while the request was in flight also affects the fallback order.
-    return ordered.flatMap(hit => {
+    const liveHits = ordered.flatMap(hit => {
       const current = this.store.memory(hit.id);
       if (!current || (!historical && !current.active)) return [];
       return hit.matchedLine && hit.content === current.content ? [{ ...current, matchedLine: hit.matchedLine }] : [current];
     });
+    return { hits: liveHits, unindexedHistoricalCount, historicalProgressed };
   }
   /** Spontaneous recall: per-query adaptive threshold around config.threshold with bounded fading and contextual boost, ranked by margin above that threshold, with at most MAX_SPONTANEOUS_NOTES diary/fiction slots. */
   private spontaneous(
@@ -739,44 +782,79 @@ export class SemanticRecall implements SemanticSource {
     this.indexing = this.indexMemories().finally(() => { this.indexing = undefined; if (this.reindex) { this.reindex = false; this.index(); } });
   }
   /** Publish only complete memories. A forget, shutdown or model change during an await invalidates the work. */
-  private async embedMemory(memory: Memory, lines: string[], model: string, signal: AbortSignal) {
+  private async embedMemory(memory: Memory, lines: string[], model: string, signal: AbortSignal): Promise<boolean> {
     const entries: Line[] = [];
     for (let start = 0; start < lines.length; start += BATCH) {
       signal.throwIfAborted();
-      if (model !== this.embedder.model || !this.store.memory(memory.id)) return;
+      if (model !== this.embedder.model || !this.store.memory(memory.id)) return false;
       const batch = lines.slice(start, start + BATCH);
       const vectors = await this.embedder.embed(batch.map(line => `${memory.title}：${line}`), signal);
       signal.throwIfAborted();
       for (const [i, line] of batch.entries()) entries.push({ line, vector: unit(vectors[i]!) });
     }
-    if (model !== this.embedder.model || !this.store.saveMemoryVectors(memory.id, model, entries)) return;
+    if (model !== this.embedder.model || !this.store.saveMemoryVectors(memory.id, model, entries)) return false;
     if (this.includeInactive || this.store.memory(memory.id)?.active) this.lines.set(memory.id, entries);
     else this.lines.delete(memory.id);
+    return true;
   }
 
-  /** Explicit historical queries alone may send missing older versions to the configured embedder. */
-  private async fillHistoricalIndex(model: string, signal: AbortSignal) {
-    if (this.fillingHistory || model !== this.embedder.model) return;
-    this.fillingHistory = true;
-    try {
+  /**
+   * Explicit historical queries alone may send missing older versions to the configured embedder.
+   * Concurrent queries share one bounded backfill bound to lifecycle shutdown, so cancelling one waiter
+   * does not abort peers and transient failures clear cleanly for the next retry.
+   */
+  private async fillHistoricalIndex(model: string, signal: AbortSignal): Promise<{ progressed: boolean; remaining: number }> {
+    signal.throwIfAborted();
+    if (model !== this.embedder.model || this.controller.signal.aborted) {
+      return { progressed: false, remaining: 0 };
+    }
+    while (this.historicalFill) {
+      const active = this.historicalFill;
+      await waitForAbortable(active.promise, signal);
+      signal.throwIfAborted();
+      if (model !== this.embedder.model || this.controller.signal.aborted) {
+        return { progressed: false, remaining: 0 };
+      }
+      if (active.model === model) {
+        return { progressed: active.indexed > 0, remaining: this.unindexedHistoricalCount(model) };
+      }
+    }
+    const job: { model: string; indexed: number; failed: boolean; promise: Promise<void> } = {
+      model,
+      indexed: 0,
+      failed: false,
+      promise: Promise.resolve(),
+    };
+    job.promise = (async () => {
       let remaining = HISTORY_BATCHES;
       for (const memory of this.store.missingHistoricalMemories(model, remaining + this.rejected.size)) {
+        if (this.controller.signal.aborted || model !== this.embedder.model) break;
         if (this.rejected.has(memory.id)) continue;
         const lines = memoryLines(memory);
         const batches = Math.ceil(lines.length / BATCH);
-        if (batches > remaining) break;
-        remaining -= batches;
-        try { await this.embedMemory(memory, lines, model, signal); }
-        catch (error) {
-          signal.throwIfAborted();
+        if (batches > remaining && remaining < HISTORY_BATCHES) break;
+        remaining = Math.max(0, remaining - batches);
+        try {
+          if (await this.embedMemory(memory, lines, model, this.controller.signal)) job.indexed++;
+        } catch (error) {
+          if (this.controller.signal.aborted) return;
           // Keep cached semantic hits and lexical fallback even if one historical item is refused.
           this.store.log('recall_error', { stage: 'historical', message: error instanceof Error ? error.name : 'Error' });
-          if (!this.rejects(error)) break;
+          if (!this.rejects(error)) { job.failed = true; break; }
           this.rejected.add(memory.id);
         }
         if (!remaining) break;
       }
-    } finally { this.fillingHistory = false; }
+    })().finally(() => {
+      if (this.historicalFill === job) this.historicalFill = undefined;
+    });
+    this.historicalFill = job;
+    await waitForAbortable(job.promise, signal);
+    signal.throwIfAborted();
+    return {
+      progressed: job.indexed > 0,
+      remaining: model === this.embedder.model ? this.unindexedHistoricalCount(model) : 0,
+    };
   }
 
   /** Embeds memories not yet embedded, until caught up, stopped, or awaiting an endpoint retry. */

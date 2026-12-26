@@ -1215,6 +1215,7 @@ export class PiBrain implements Brain {
   }
   private repeatable(tool: string, args: unknown, details?: unknown): boolean {
     return stateCheckedTools.has(tool) || this.tools.plugins.endsThought(tool, details)
+      || (details as { repeatable?: unknown } | undefined)?.repeatable === true
       || (tool === 'read_chat_record' && !!this.thought.reviewing && !(args as { from?: unknown } | undefined)?.from);
   }
   /** Pi prepares every parallel call before starting any of them. Reserve now, remember only successes (ADR-0024). */

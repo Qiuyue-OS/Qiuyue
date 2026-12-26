@@ -438,6 +438,11 @@ export class MemoryStore {
       AND NOT EXISTS (SELECT 1 FROM memory_vectors v WHERE v.memory_id=memories.id AND v.model=?)
       ORDER BY created_at DESC,rowid DESC LIMIT ?`).all(model, limit).map(row => readMemoryRow(this.db, row));
   }
+  missingHistoricalMemoryIds(model: string): string[] {
+    return this.db.prepare(`SELECT id FROM memories WHERE active=0
+      AND NOT EXISTS (SELECT 1 FROM memory_vectors v WHERE v.memory_id=memories.id AND v.model=?)
+      ORDER BY created_at DESC,rowid DESC`).all(model).map(row => String(row.id));
+  }
   /** Scan one historical memory at a time, without holding a second vector index during a search. */
   *historicalVectors(model: string) {
     const rows = this.db.prepare(`SELECT v.memory_id,v.line,v.vector FROM memory_vectors v JOIN memories m ON m.id=v.memory_id
