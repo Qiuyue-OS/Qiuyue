@@ -165,6 +165,7 @@ export interface AppRuntimeInstance {
   buildTools(runtime: ToolRuntime): PluginTool[];
   reviewTools(): readonly string[];
   chatActions(): readonly string[];
+  chatAction?(toolName: string): boolean | undefined;
   staleActions(): readonly string[];
   chatTarget(toolName: string, args: unknown, policies?: PoliciesConfig): string | undefined;
   endsThought(toolName: string, details: unknown): boolean;
@@ -658,6 +659,18 @@ function buildAppInstanceCore(options: CreateAppInstanceOptions) {
       : registeredToolsByName.has(kind) || boundCatalogs.some(cat => cat.operations.has(kind))
   );
 
+  // A target alone also covers administration. Stale/turn-ending hooks identify the
+  // App's communicative operations even when the ledger uses a different local name.
+  const chatAction = (toolName: string): boolean | undefined => {
+    const tool = registeredToolsByName.get(toolName)?.tool;
+    if (tool) return Boolean(tool.chatTarget && (tool.stale || tool.endsThought));
+    for (const catalog of boundCatalogs) {
+      const op = catalog.operations.get(toolName);
+      if (op) return !op.definition.readOnly && (op.stale || op.endsThought);
+    }
+    return undefined;
+  };
+
   const context: AppContext = {
     appId: definition.id,
     instanceId,
@@ -801,7 +814,7 @@ function buildAppInstanceCore(options: CreateAppInstanceOptions) {
       assertActive();
       const kind = formatAppToolName(instanceId, operation, traits.multiInstance);
       const key = actionOptions.key ?? `${kind}:${crypto.randomUUID()}`;
-      const attempt = store.beginAction(key, kind, args, [], [], actionsPerHour, actionOptions.conversation);
+      const attempt = store.beginAction(key, kind, args, [], [], actionsPerHour, actionOptions.conversation, chatAction(kind));
       if (attempt.fresh) {
         let dispatched = false;
         const callSignal = actionOptions.signal
@@ -1478,6 +1491,7 @@ function buildAppInstanceCore(options: CreateAppInstanceOptions) {
           [...thought.triggers],
           runtime.config.limits.actionsPerHour,
           target,
+          chatAction(entry.toolName),
         );
         if (attempt.fresh) {
           let dispatched = false;
@@ -1542,6 +1556,7 @@ function buildAppInstanceCore(options: CreateAppInstanceOptions) {
             [...thought.triggers],
             runtime.config.limits.actionsPerHour,
             conversation,
+            chatAction(entry.toolName),
           );
           if (attempt.fresh) {
             let dispatched: string | undefined;
@@ -1553,6 +1568,7 @@ function buildAppInstanceCore(options: CreateAppInstanceOptions) {
                   throw new Error('apps.perform may dispatch at most one operation per recorded action.');
                 }
                 const resolved = hostRef!.prepareDispatch(targetInstanceId, operation, actionArgs, runtime);
+                if (hostRef!.chatAction(resolved.toolName)) store.markChatDispatch(attempt.action.id);
                 dispatched = operation;
                 return resolved.run(combined);
               }, combined);
@@ -1820,6 +1836,7 @@ function buildAppInstanceCore(options: CreateAppInstanceOptions) {
     },
     reviewTools: () => reviewToolsList,
     chatActions: () => chatActionsList,
+    chatAction,
     staleActions: () => staleActionsList,
     chatTarget: (toolName, args, policies) => {
       const custom = registeredToolsByName.get(toolName);
@@ -2308,6 +2325,7 @@ export class AppHost implements ToolExtensions {
       [...thought.triggers],
       runtime.config.limits.actionsPerHour,
       targetConversation,
+      ['messaging.sendText', 'messaging.sendLink', 'messaging.sendMedia', 'messaging.sendVoice'].includes(capability),
     );
     if (attempt.fresh) {
       let entered = false;
@@ -2341,6 +2359,7 @@ export class AppHost implements ToolExtensions {
           dispatch: async (operation, params) => {
             runtime.check(capSignal);
             const prepared = this.prepareDispatch(instanceId, operation, params, runtime);
+            if (this.chatAction(prepared.toolName)) runtime.store.markChatDispatch(attempt.action.id);
             dispatchedOp = operation;
             return prepared.run(capSignal);
           },
@@ -2461,6 +2480,7 @@ export class AppHost implements ToolExtensions {
       [...thought.triggers],
       runtime.config.limits.actionsPerHour,
       targetConversation,
+      targetInstance?.chatAction?.(actionKind),
     );
     if (attempt.fresh) {
       let dispatched: string | undefined;
@@ -2622,6 +2642,15 @@ export class AppHost implements ToolExtensions {
 
   reviewAllowed(tool: string): boolean {
     return this.instances.some(instance => instance.enabled() && instance.reviewTools().includes(tool));
+  }
+
+  chatAction(tool: string): boolean | undefined {
+    for (const instance of this.instances) {
+      if (!instance.enabled()) continue;
+      const declared = instance.chatAction?.(tool);
+      if (declared !== undefined) return declared;
+    }
+    return undefined;
   }
 
   endsThought(tool: string, details: unknown): boolean {

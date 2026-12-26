@@ -212,6 +212,7 @@ export interface ToolExtensions {
   nativeExecute(name: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<unknown> | undefined;
   adapters(): readonly AdapterInfo[];
   chatTarget(tool: string, args: unknown, staleOnly?: boolean): string | undefined;
+  chatAction?(tool: string): boolean | undefined;
   images(event: EnvironmentEvent): ToolImage[];
   media(event: EnvironmentEvent): ToolMedia[];
 }
@@ -406,7 +407,7 @@ export class ToolRuntime {
   /** Non-QQ actions use the same ledger and budget; a dispatched failure cannot be assumed safe to repeat. */
   async externalAction(name: string, args: Record<string, unknown>, dispatch: () => Promise<unknown>, signal?: AbortSignal) {
     this.check(signal);
-    const attempt = this.store.beginAction(`${this.name(name)}:${crypto.randomUUID()}`, this.name(name), args, [...this.context().sources], [...this.context().triggers], this.config.limits.actionsPerHour, this.extensions.chatTarget?.(this.name(name), args));
+    const attempt = this.store.beginAction(`${this.name(name)}:${crypto.randomUUID()}`, this.name(name), args, [...this.context().sources], [...this.context().triggers], this.config.limits.actionsPerHour, this.extensions.chatTarget?.(this.name(name), args), this.extensions.chatAction?.(this.name(name)));
     if (attempt.fresh) {
       let dispatched = false;
       try { this.check(signal); dispatched = true; this.store.finishAction(attempt.action.id, 'success', await dispatch()); }
@@ -419,7 +420,7 @@ export class ToolRuntime {
   async action(name: string, args: Record<string, unknown>, perform: (dispatch: (name: string, args: Record<string, unknown>) => Promise<unknown>) => Promise<unknown>, signal?: AbortSignal, failure = errorResult, conversation?: string) {
     this.check(signal);
     const target = () => conversation ?? this.extensions.chatTarget?.(this.name(name), args);
-    const attempt = this.store.beginAction(`${this.name(name)}:${crypto.randomUUID()}`, this.name(name), args, [...this.context().sources], [...this.context().triggers], this.config.limits.actionsPerHour, target());
+    const attempt = this.store.beginAction(`${this.name(name)}:${crypto.randomUUID()}`, this.name(name), args, [...this.context().sources], [...this.context().triggers], this.config.limits.actionsPerHour, target(), this.extensions.chatAction?.(this.name(name)));
     if (attempt.fresh) {
       let dispatched: string | undefined;
       try {

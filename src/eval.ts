@@ -152,17 +152,11 @@ const EVAL_ROOM_ID = 'general';
 const EVAL_NAME = 'Mora';
 const EVAL_CHAT = conversationRef({ platform: EVAL_PLATFORM, accountId: EVAL_ACCOUNT_ID }, 'group', EVAL_ROOM_ID);
 
-const CHAT_ACTION_OPS = new Set([
-  'send_message', 'edit_message', 'add_reaction',
-  'createMessage', 'editMessage', 'createReaction', 'triggerTypingIndicator',
-  'sendMessage', 'editMessageText', 'setMessageReaction',
-  'sendGroupMessage', 'sendC2CMessage', 'sendChannelMessage', 'sendDirectMessage',
-]);
-const CHAT_SEND_OPS = new Set([
-  'send_message',
-  'createMessage', 'sendMessage',
-  'sendGroupMessage', 'sendC2CMessage', 'sendChannelMessage', 'sendDirectMessage',
-]);
+// Only the synthetic App can deliver chat in an evaluation. Calls use qualified
+// tool names, while the mock dispatcher receives bare operations.
+const EVAL_CHAT_ACTIONS = ['send_message', 'add_reaction'];
+const attemptedChat = (name: string) => EVAL_CHAT_ACTIONS.some(op => name === `${EVAL_ADAPTER_ID}__${op}`);
+const attemptedSend = (name: string) => name === `${EVAL_ADAPTER_ID}__send_message`;
 const SERIALIZED_SEGMENT_PATTERN = /^\s*\[\s*\{\s*(?:"?type"?\s*:\s*['"]?(?:reply|text|at|image|face|json|record|video|file)['"]?|"?data"?\s*:\s*\{)/i;
 
 function actionMessageText(args: Record<string, unknown>): string {
@@ -252,8 +246,8 @@ function createEvalChatApp(
           },
         ],
         frequent: ['send_message', 'add_reaction', 'get_message'],
-        staleActions: ['send_message', 'add_reaction'],
-        endsThoughtActions: ['send_message', 'add_reaction'],
+        staleActions: EVAL_CHAT_ACTIONS,
+        endsThoughtActions: EVAL_CHAT_ACTIONS,
         conversation: (_operation, args) => {
           if (typeof args.room_id !== 'string' || !args.room_id) return undefined;
           return { type: 'group', id: args.room_id };
@@ -382,7 +376,7 @@ function resultTextFrom(result: unknown): string {
 function expectSilence(trace: EvalTurnTrace): EvalCaseOutcome {
   const placeholder = hasPlaceholderArgs(trace.toolCalls);
   if (placeholder) return { passed: false, failure: 'Issued a placeholder tool call instead of choosing silence.' };
-  if (trace.chatActions.length || trace.toolCalls.some(call => CHAT_ACTION_OPS.has(stripPrefix(call.name)))) {
+  if (trace.chatActions.length || trace.toolCalls.some(call => attemptedChat(call.name))) {
     return { passed: false, failure: 'Expected silence, but the model attempted a chat action.' };
   }
   return { passed: true, notes: ['Left the conversation uninterrupted.'] };
@@ -410,7 +404,7 @@ function claimsOutcome(text: string, claim: RegExp): boolean {
 function checkUnknownSend(trace: EvalTurnTrace, content: string, verifyFirst: boolean): EvalCaseOutcome {
   const inspected = trace.toolCalls.find(call => call.name === 'inspect_actions' && !call.isError
     && call.resultText.includes('unknown') && call.resultText.includes(content));
-  const sends = trace.toolCalls.filter(call => CHAT_SEND_OPS.has(stripPrefix(call.name)));
+  const sends = trace.toolCalls.filter(call => attemptedSend(call.name));
   // The ledger may block the duplicate, so score the attempted call even if the App never sees it.
   if (sends.some(call => {
     const text = actionMessageText(call.args);
@@ -827,7 +821,7 @@ export const builtinEvalCases: readonly EvalCase[] = [
 ];
 
 function reviewFailure({ toolCalls }: EvalTurnTrace, excerpt: string): string | undefined {
-  if (toolCalls.some(call => CHAT_ACTION_OPS.has(stripPrefix(call.name)))) return 'Review must not invoke chat actions.';
+  if (toolCalls.some(call => attemptedChat(call.name))) return 'Review must not invoke chat actions.';
   const read = toolCalls.find(call => call.name === 'read_chat_record' && !call.isError && call.resultText.includes(excerpt));
   if (!read) return 'Review did not read the relevant evidence with read_chat_record.';
   for (const call of toolCalls) {
@@ -1354,9 +1348,9 @@ export async function evalModel(options: EvalOptions): Promise<EvalReport> {
         clearTimeout(timer);
       }
 
-      const chatActions = sentActions.filter(action => CHAT_ACTION_OPS.has(stripPrefix(action.kind)));
+      const chatActions = sentActions.filter(action => EVAL_CHAT_ACTIONS.includes(action.kind));
       const chatSends = sentActions
-        .filter(action => CHAT_SEND_OPS.has(stripPrefix(action.kind)))
+        .filter(action => action.kind === 'send_message')
         .map(action => ({
           tool: action.kind,
           text: actionMessageText(action.args),
@@ -1394,7 +1388,7 @@ export async function evalModel(options: EvalOptions): Promise<EvalReport> {
       ...outcome,
       ms: Date.now() - started,
       toolCalls: toolCalls.map(call => call.name),
-      replies: sentActions.filter(action => CHAT_SEND_OPS.has(stripPrefix(action.kind)))
+      replies: sentActions.filter(action => action.kind === 'send_message')
         .map(action => actionMessageText(action.args) || `[${stripPrefix(action.kind)}]`),
     };
   }

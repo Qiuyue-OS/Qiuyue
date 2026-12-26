@@ -582,3 +582,49 @@ test('catalog defaultDeny hides protocol-housekeeping operations under wildcard 
   });
   assert.equal(explicit.allowedOperation('mark_as_read'), true);
 });
+
+test('the action ledger remembers custom chat delivery independently of spelling, routing, and App reload', async () => {
+  const { defineApp } = await import('../src/app-sdk.js');
+  const { inspectHealth } = await import('../src/health.js');
+  const chat = defineApp({
+    id: 'lantern', apiVersion: 3, traits: { multiInstance: true },
+    setup(ctx) {
+      ctx.tool({
+        name: 'announce', description: 'Speak in the room.', parameters: { type: 'object', properties: { n: { type: 'integer' } } },
+        chatTarget: () => ({ instance: 'qq_main', type: 'group', id: '100' }), endsThought: true,
+        execute: (args, call) => call.action('dispatch', args, async () => ({ accepted: true })),
+      });
+      ctx.catalog({
+        version: '1', actions: [{
+          name: 'send_maintenance', readOnly: false, summary: 'Run local maintenance.',
+          inputSchema: { type: 'object', properties: { n: { type: 'integer' } } },
+        }],
+        execute: async () => ({ ok: true }),
+      });
+    },
+  });
+  const f = fixture(undefined, undefined, undefined, () => [chat]);
+  f.store.setSetting('lifeEnabled', true);
+  try {
+    const run = async (name: string, n: number) => {
+      const tool = f.tools.current().find(t => t.name === 'lantern__' + name)!;
+      await tool.execute(crypto.randomUUID(), { n });
+    };
+    for (let n = 0; n < 21; n++) {
+      await run('announce', n);
+      await run('send_maintenance', n);
+    }
+    assert.equal(f.store.actions(50).length, 42);
+    const offline = inspectHealth(f.cfg, f.store);
+    assert.deepEqual(offline.behaviorAnomalies.dominantNonSendTools.map(t => t.kind), ['lantern__send_maintenance']);
+    const restarted = fixture(undefined, f.store);
+    event(f.store, 'After removing the custom App');
+    restarted.faux.setResponses([context => {
+      const actions: { kind: string }[] = updates(context.messages).at(-1).actualActions;
+      assert.equal(actions.filter(a => a.kind === 'app:lantern:dispatch').length, 8);
+      assert.equal(actions.filter(a => a.kind === 'lantern__send_maintenance').length, 2);
+      return answer('Quiet');
+    }]);
+    await restarted.brain.run(f.store.claim(10)!);
+  } finally { f.store.close(); }
+});

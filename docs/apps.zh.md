@@ -453,6 +453,10 @@ export default defineApp({
 - `experienceKind`：将 `call.record(kind, ...)` 关联到生活唤醒展示的最近实际执行时间。
 - 聊天动作动态钩子（仅限非 `readOnly` 工具）：`available(apps)` 按对端实例与权限动态控制可见性、`chatTarget(args, apps)` 返回 `{ instance, type, id }` 用于抢占转向、会话策略与动作归属（经由聊天实例发送的工具应返回 `apps.chatTarget(instanceId, operation, args)`，即该聊天应用自己的解析结果）、`stale: true`（需配合 `chatTarget`）在目标会话收到新点名消息时跳过过期发送、`endsThought: true` 在社交动作成功后结束当轮思考。
 
+行动账本分别记录聊天行为类别和执行结果。原生写操作依据 `staleActions` 或 `endsThoughtActions` 识别。自定义工具依据 `chatTarget` 配合 `stale` 或 `endsThought` 识别。通过消息能力或 `call.apps.perform` 派发时，即使调用方另取了行动名，也可以按实际发送行为识别。分类用于运行时预览条数限制和健康诊断。仅有会话目标也可能是管理操作。
+
+运行时首次打开旧版 v2 数据库时会添加允许为空的 `actions.chat_action` 列，旧记录保持原样。工作上下文可按已安装应用的声明判断旧记录。没有声明时，兼容无前缀的旧 `send` 类型，以及同时有会话和消息 ID 的成功发送回执。上一版 v2 运行时会忽略新增列，也可以写入不带该字段的记录。此字段升级和回退均无需手工转换。
+
 在 `execute(args, call)` 内，`AppCall`（仅在当次调用期间有效）提供：
 
 - `call.signal` 与 `call.reviewing`。

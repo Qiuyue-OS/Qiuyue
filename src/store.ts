@@ -737,7 +737,8 @@ export class Store {
   lastSuccessfulAction(kind: string) { return this.conversations.lastSuccessfulAction(kind); }
   queryActions(filter: Parameters<ConversationStore['queryActions']>[0]) { return this.conversations.queryActions(filter); }
   lastExperienced(kinds: string[]) { return this.conversations.lastExperienced(kinds); }
-  beginAction(key: string, kind: string, args: Record<string, unknown>, sources: string[], triggers: string[] = [], hourlyLimit?: number | null, conversation?: string) { return this.conversations.beginAction(key, kind, args, sources, triggers, hourlyLimit, conversation); }
+  beginAction(key: string, kind: string, args: Record<string, unknown>, sources: string[], triggers: string[] = [], hourlyLimit?: number | null, conversation?: string, chatAction?: boolean) { return this.conversations.beginAction(key, kind, args, sources, triggers, hourlyLimit, conversation, chatAction); }
+  markChatDispatch(actionId: string) { this.conversations.markChatDispatch(actionId); }
   finishAction(actionId: string, status: Action['status'], result: unknown, conversation?: string) { return this.conversations.finishAction(actionId, status, result, conversation); }
   hourlyActions(now = Date.now()) { return this.conversations.hourlyActions(now); }
   dailyCalls(now = Date.now(), timeZone = this.timeZone) { return this.conversations.dailyCalls(now, timeZone); }

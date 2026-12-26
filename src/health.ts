@@ -2,6 +2,7 @@ import { existsSync, statSync } from 'node:fs';
 import type { Config } from './config.js';
 import { developmentKinds, type DevelopmentKind } from './domain.js';
 import type { Store } from './store.js';
+import { legacyChatDelivery } from './store/conversations.js';
 import { readScopeName } from './store/queries.js';
 import { characters, recallableSql } from './store/schema.js';
 
@@ -233,20 +234,26 @@ export function inspectHealth(config: Config, store: Store, options: HealthOptio
 
   const anomalySince = now - 86_400_000;
   const toolLoops24h = Number(db.prepare("SELECT count(*) AS n FROM trace WHERE at >= ? AND kind='tool_loop_detected'").get(anomalySince)?.n ?? 0);
-  const actionCounts24h = db.prepare('SELECT kind, count(*) AS n FROM actions WHERE created_at >= ? GROUP BY kind ORDER BY n DESC').all(anomalySince) as { kind: string; n: number }[];
-  const totalActions24h = actionCounts24h.reduce((sum, row) => sum + Number(row.n), 0);
-  const sendActionPattern = /(?:^|__)(?:send$|send_|createMessage|sendMessage|sendGroupMessage|sendC2CMessage|sendChannelMessage|sendDirectMessage|createReaction|add_reaction)/;
+  const counts = new Map<string, number>();
+  let totalActions24h = 0;
+  // Project receipts only for legacy rows. Modern counts do not require loading Apps or inspecting arguments.
+  for (const row of db.prepare(`SELECT kind,chat_action,conversation,status,
+    CASE WHEN chat_action IS NULL AND conversation IS NOT NULL AND status='success' THEN result END AS receipt
+    FROM actions WHERE created_at >= ?`).iterate(anomalySince)) {
+    totalActions24h++;
+    const chat = row.chat_action == null
+      ? legacyChatDelivery(String(row.kind), row.conversation, row.status, row.receipt ? JSON.parse(String(row.receipt)) : undefined)
+      : row.chat_action === 1;
+    if (!chat) counts.set(String(row.kind), (counts.get(String(row.kind)) ?? 0) + 1);
+  }
   const dominantNonSendTools: DominantToolAnomaly[] = [];
-  if (totalActions24h > 0) {
-    for (const row of actionCounts24h) {
-      const kind = String(row.kind);
-      const count = Number(row.n);
-      const share = count / totalActions24h;
-      if (!sendActionPattern.test(kind) && count >= 20 && share > 0.4) {
-        dominantNonSendTools.push({ kind, count, totalActions: totalActions24h, share: Math.round(share * 1000) / 1000 });
-      }
+  for (const [kind, count] of counts) {
+    const share = count / totalActions24h;
+    if (count >= 20 && share > 0.4) {
+      dominantNonSendTools.push({ kind, count, totalActions: totalActions24h, share: Math.round(share * 1000) / 1000 });
     }
   }
+  dominantNonSendTools.sort((a, b) => b.count - a.count);
   const repeatedSilentNotes: RepeatedSilentNoteAnomaly[] = [];
   const wcRow = db.prepare('SELECT data FROM working_context WHERE id=1').get() as { data?: string } | undefined;
   if (wcRow?.data) {

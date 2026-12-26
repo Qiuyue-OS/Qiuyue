@@ -9,7 +9,7 @@ import { startsRunAction, toolExecution, type Monitor } from './monitor.js';
 import type { Action, EnvironmentEvent, Memory, Observation } from './domain.js';
 import { eventChat, ambientEvent, ownEvent } from './domain.js';
 import { Store, digest } from './store.js';
-import { containsSensitiveHeaderPattern, redactActionRecord } from './store/conversations.js';
+import { containsSensitiveHeaderPattern, legacyChatDelivery, redactActionRecord } from './store/conversations.js';
 import { DEFAULT_MAX_REQUEST_IMAGE_BYTES, fitRequestImages, normalizeImageBlocks } from './image.js';
 import { ensureCurrent, FIND_TOOLS, isLookup, type ThoughtContext, type ToolSet } from './tools.js';
 import { stillViewer } from './tool-runtime.js';
@@ -32,8 +32,6 @@ const stateCheckedTools = new Set(['set_activity', 'update_pursuit']);
 /** Cross-thought sliding window and silent-only use threshold for blocking runaway non-chat tool loops (ADR-0024). */
 const SNOWBALL_WINDOW = 6;
 const SNOWBALL_THRESHOLD = 4;
-/** Primary communicative chat actions that are never capped in runtime_data.actualActions. */
-const PRIMARY_CHAT_ACTION = /(?:^|__)(?:send$|send_|createMessage|sendMessage|sendGroupMessage|sendC2CMessage|sendChannelMessage|sendDirectMessage|createReaction|add_reaction)/;
 
 export interface Brain {
   readonly streaming: boolean;
@@ -689,8 +687,9 @@ export class PiBrain implements Brain {
     this.checkedSecrets = Object.isFrozen(secrets) ? secrets : [...secrets];
     return changed.size > 0;
   }
-  private isPrimaryChatAction(kind: string): boolean {
-    return this.tools.plugins.endsThought(kind, undefined) || PRIMARY_CHAT_ACTION.test(kind);
+  private isPrimaryChatAction(action: Action): boolean {
+    return action.chatAction ?? this.tools.plugins.chatAction(action.kind)
+      ?? legacyChatDelivery(action.kind, action.conversation, action.status, action.result);
   }
   private isSnowballCandidate(tool: string): boolean {
     return this.owner === 'main'
@@ -731,7 +730,7 @@ export class PiBrain implements Brain {
   private runtimeContext(thinking = false, memoryView?: { recalled: Recollection[]; development: Memory[]; listed: Memory[] }, secrets = readRedactionSecrets(this.secrets)): RuntimeSnapshot {
     return buildRuntimeSnapshot({
       config: this.config, store: this.store, recall: this.recall, observations: this.observations, secrets,
-      actionPerKindCap: kind => this.isPrimaryChatAction(kind) ? undefined : 2,
+      actionPerKindCap: action => this.isPrimaryChatAction(action) ? undefined : 2,
       ...(thinking ? { shown: this.runtimeSnapshot } : {}),
       ...(memoryView ? { memoryView } : {}),
     });

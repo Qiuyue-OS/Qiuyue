@@ -32,6 +32,8 @@ export interface Action {
   result: unknown;
   createdAt: number;
   conversation?: string;
+  /** Whether this attempt was a communicative chat action. Absent on older ledger records. */
+  chatAction?: boolean;
 }
 
 export type JsonSchema = { type?: string | readonly string[]; [key: string]: unknown };

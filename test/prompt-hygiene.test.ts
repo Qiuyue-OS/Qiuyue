@@ -360,3 +360,10 @@ test('all built-in apps and all 11 official packages expose pure English, legacy
     }
   }
 });
+
+test('the kernel and synthetic eval do not maintain platform operation lists for chat accounting', () => {
+  for (const file of ['brain', 'health', 'eval', 'runtime-context']) {
+    const source = readFileSync(join(REPO_ROOT, 'src', file + '.ts'), 'utf8');
+    assert.doesNotMatch(source, /\b(?:sendGroupMessage|sendC2CMessage|sendChannelMessage|sendDirectMessage|createReaction|createMessage|sendMessage|setMessageReaction|triggerTypingIndicator)\b/, file);
+  }
+});

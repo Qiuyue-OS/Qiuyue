@@ -56,6 +56,7 @@ export function readActionRow(row: Row): Action {
     id: row.id, key: row.action_key, fingerprint: row.fingerprint, kind: row.kind, args: parse(row.args),
     sources: parse(row.source_ids), status: row.status, result: row.result ? parse(row.result) : null,
     createdAt: row.created_at, ...(row.conversation ? { conversation: row.conversation } : {}),
+    ...(row.chat_action == null ? {} : { chatAction: row.chat_action === 1 }),
   };
 }
 

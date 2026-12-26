@@ -478,6 +478,10 @@ test('QQ Bot WebSocket mode connects, receives Group/C2C/Guild events, auto-back
   await run('qqbot_main__sendGroupMessage', { group_openid: 'GRP_OPENID_1', content: 'first reply' });
   await run('qqbot_main__sendGroupMessage', { group_openid: 'GRP_OPENID_1', content: 'second reply' });
 
+  const recordedSends = store.actions().filter(action => action.kind === 'qqbot_main__sendGroupMessage');
+  assert.equal(recordedSends.length, 2);
+  assert.ok(recordedSends.every(action => action.chatAction === true));
+
   const grpSends = mock.requests.filter(r => r.path === '/v2/groups/GRP_OPENID_1/messages');
   assert.equal(grpSends.length, 2);
   const body1 = JSON.parse(grpSends[0]!.bodyText);
@@ -526,6 +530,7 @@ test('QQ Bot WebSocket mode connects, receives Group/C2C/Guild events, auto-back
     args: { conversation: `qqbot:${APP_ID}:private:USER_C2C_1`, mediaRef: 'voice:mp3-1' },
   });
   assert.equal(mp3Res.outcome.status, 'success');
+  assert.equal(store.actionById(mp3Res.outcome.id)?.chatAction, true);
 
   const c2cUploads = mock.requests.filter(r => r.path === '/v2/users/USER_C2C_1/files').map(r => JSON.parse(r.bodyText));
   assert.equal(c2cUploads[0].file_type, 3);

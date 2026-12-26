@@ -6,7 +6,7 @@ import { isMedia, mediaTokens, type ContentBlock } from './media.js';
 import { loadEventMedia, mediaLabel } from './tool-runtime.js';
 import { eventRef } from './store.js';
 import { redactActionPayload, redactHeaderFragments } from './store/conversations.js';
-import type { EnvironmentEvent, Memory, MemoryKind, Observation, Wake } from './domain.js';
+import type { Action, EnvironmentEvent, Memory, MemoryKind, Observation, Wake } from './domain.js';
 import { parseConversationRef } from './identity.js';
 import type { Store } from './store.js';
 import { prepareModelImage } from './image.js';
@@ -262,7 +262,7 @@ export function buildRuntimeSnapshot(params: {
   recall?: SemanticRecall;
   observations: EnvironmentEvent[];
   memoryView?: { recalled: Recollection[]; development: Memory[]; listed: Memory[] };
-  actionPerKindCap?: (kind: string) => number | undefined;
+  actionPerKindCap?: (action: Action) => number | undefined;
 }): RuntimeSnapshot {
   const { config, store, recall, observations, memoryView, actionPerKindCap } = params;
   const { secrets = [] } = params;
@@ -524,6 +524,7 @@ export function buildSeedTurns(params: { config: Config; store: Store; tools: To
   const actions = store.actions(40)
     .filter(action => action.status === 'success'
       && action.conversation !== undefined
+      && (action.chatAction ?? tools.plugins.chatAction(action.kind)) !== false
       && declared.has(action.kind)
       && !(action.result && typeof action.result === 'object' && (action.result as { redacted?: unknown }).redacted === true))
     .slice(0, 6)

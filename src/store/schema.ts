@@ -152,7 +152,7 @@ export function initStoreSchema(db: DatabaseSync, lifeEnabled: boolean) {
     CREATE TABLE IF NOT EXISTS tombstones(source_key TEXT PRIMARY KEY);
     CREATE TABLE IF NOT EXISTS wakes(id TEXT PRIMARY KEY, title TEXT NOT NULL, kind TEXT NOT NULL, due_at INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'pending', rest INTEGER NOT NULL DEFAULT 0, watch TEXT);
     CREATE TABLE IF NOT EXISTS pursuits(id TEXT PRIMARY KEY, title TEXT NOT NULL, progress TEXT NOT NULL, fictional INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'active', started_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
-    CREATE TABLE IF NOT EXISTS actions(id TEXT PRIMARY KEY, action_key TEXT UNIQUE NOT NULL, fingerprint TEXT NOT NULL, kind TEXT NOT NULL, args TEXT NOT NULL, source_ids TEXT NOT NULL, status TEXT NOT NULL, result TEXT, created_at INTEGER NOT NULL, conversation TEXT);
+    CREATE TABLE IF NOT EXISTS actions(id TEXT PRIMARY KEY, action_key TEXT UNIQUE NOT NULL, fingerprint TEXT NOT NULL, kind TEXT NOT NULL, args TEXT NOT NULL, source_ids TEXT NOT NULL, status TEXT NOT NULL, result TEXT, created_at INTEGER NOT NULL, conversation TEXT, chat_action INTEGER);
     CREATE INDEX IF NOT EXISTS action_fingerprint ON actions(fingerprint,status);
     CREATE TABLE IF NOT EXISTS action_triggers(action_id TEXT NOT NULL, event_id TEXT NOT NULL, PRIMARY KEY(action_id,event_id));
     CREATE TABLE IF NOT EXISTS action_resolutions(
@@ -176,7 +176,9 @@ export function initStoreSchema(db: DatabaseSync, lifeEnabled: boolean) {
     -- Keep the small model usage records together, apart from unrelated trace payloads.
     CREATE INDEX IF NOT EXISTS trace_model_requests ON trace(at,kind,data) WHERE ${modelRequestTraceSql};
   `);
-  // Additive columns on existing v2 databases (ADR-0016 watch rules, ADR-0009 recall descriptions).
+  // Additive columns on existing v2 databases. A null chat_action retains legacy receipt-based classification.
+  const actionCols = db.prepare("PRAGMA table_info('actions')").all();
+  if (!actionCols.some(col => col.name === 'chat_action')) db.exec('ALTER TABLE actions ADD COLUMN chat_action INTEGER');
   const wakeCols = db.prepare("PRAGMA table_info('wakes')").all() as { name: string }[];
   if (!wakeCols.some(col => col.name === 'watch')) db.exec('ALTER TABLE wakes ADD COLUMN watch TEXT');
   const memoryCols = db.prepare("PRAGMA table_info('memories')").all() as { name: string }[];

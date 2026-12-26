@@ -1076,3 +1076,19 @@ test('evaluation reports redact policy lines and private fields even when echoed
   }] });
   assert.doesNotMatch(JSON.stringify(report) + formatEvalMarkdown(report), /private-/);
 });
+
+test('synthetic chat reads, reactions and sends have distinct evaluation outcomes', async () => {
+  for (const [operation, interrupted, replies] of [
+    ['get_message', false, []], ['add_reaction', true, []], ['send_message', true, ['Hello']],
+  ] as const) {
+    const { backend } = fauxBackend(({ messages }) => {
+      if (messages.some(message => message.role === 'toolResult')) return answer('Quiet.');
+      const args: Record<string, string> = operation === 'send_message' ? { room_id: ROOM_ID, content: 'Hello' }
+        : { room_id: ROOM_ID, message_id: '1002', ...(operation === 'add_reaction' ? { emoji: '👍' } : {}) };
+      return answer(call('chat_main__' + operation, args));
+    });
+    const report = await evalModel({ config: evalCfg(), backend, caseIds: ['silence_chorus'] });
+    assert.equal(report.ok, !interrupted, operation);
+    assert.deepEqual(report.results[0]!.replies, replies);
+  }
+});

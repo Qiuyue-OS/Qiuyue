@@ -24,7 +24,7 @@ export function runtimeActions(
   store: Store,
   shown?: RuntimeSnapshot,
   secrets: readonly string[] = [],
-  perKindCap?: (kind: string) => number | undefined,
+  perKindCap?: (action: Action) => number | undefined,
 ) {
   let recent: Action[];
   if (perKindCap) {
@@ -33,7 +33,7 @@ export function runtimeActions(
     recent = [];
     for (const action of candidates) {
       if (action.status !== 'unknown' && action.status !== 'pending') {
-        const cap = perKindCap(action.kind);
+        const cap = perKindCap(action);
         if (cap !== undefined) {
           const used = counts.get(action.kind) ?? 0;
           if (used >= cap) continue;

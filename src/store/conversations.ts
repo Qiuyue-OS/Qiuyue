@@ -11,9 +11,16 @@ import {
   readLatestSender,
   recordFilter,
 } from './queries.js';
-import { withoutForgottenQuotes } from './quotes.js';
+import { sentMessageIds, withoutForgottenQuotes } from './quotes.js';
 import { actionFingerprint, characters, json, makeId, parse, REVIEW_BACKLOG_CAP, REVIEW_LOOKBACK_MS, type StoreNotice } from './schema.js';
 import { dayStartMs, DEFAULT_TIME_ZONE } from '../record-format.js';
+
+// Older ledgers have no behavior bit. A conversation alone could be moderation.
+// A successful delivery receipt also needs to identify a message in that conversation.
+export function legacyChatDelivery(kind: string, conversation: unknown, status: unknown, result: unknown): boolean {
+  // Preserve the legacy unqualified "send" even on rows without a conversation or receipt ID.
+  return kind === 'send' || Boolean(conversation && status === 'success' && sentMessageIds(result).length);
+}
 
 export interface StoreConversationHost {
   readonly db: DatabaseSync;
@@ -536,7 +543,7 @@ export class ConversationStore {
     return Object.fromEntries(rows.map(row => [String(row.kind), Number(row.at)]));
   }
 
-  beginAction(key: string, kind: string, args: Record<string, unknown>, sources: string[], triggers: string[] = [], hourlyLimit?: number | null, conversation?: string): { action: Action; fresh: boolean } {
+  beginAction(key: string, kind: string, args: Record<string, unknown>, sources: string[], triggers: string[] = [], hourlyLimit?: number | null, conversation?: string, chatAction?: boolean): { action: Action; fresh: boolean } {
     if (conversation) requireConversationRef(conversation);
     return this.host.transaction(() => {
       const fingerprint = actionFingerprint(kind, args);
@@ -555,11 +562,16 @@ export class ConversationStore {
       const actionId = makeId('a');
       // The fingerprint keeps the call as made; the ledger keeps it without the words of a forgotten message it quotes.
       const kept = withoutForgottenQuotes(this.db, conversation, args) ?? args;
-      this.db.prepare('INSERT INTO actions(id,action_key,fingerprint,kind,args,source_ids,status,result,created_at,conversation) VALUES (?,?,?,?,?,?,?,?,?,?)').run(actionId, key, fingerprint, kind, json(kept), json(sources), 'pending', null, Date.now(), conversation ?? null);
+      this.db.prepare('INSERT INTO actions(id,action_key,fingerprint,kind,args,source_ids,status,result,created_at,conversation,chat_action) VALUES (?,?,?,?,?,?,?,?,?,?,?)').run(actionId, key, fingerprint, kind, json(kept), json(sources), 'pending', null, Date.now(), conversation ?? null, chatAction === undefined ? null : Number(chatAction));
       for (const trigger of triggers) this.db.prepare('INSERT OR IGNORE INTO action_triggers VALUES (?,?)').run(actionId, trigger);
       const action = readActionRow(this.db.prepare('SELECT * FROM actions WHERE id=?').get(actionId)!);
       this.host.notify({ kind: 'action', action }); return { action, fresh: true };
     });
+  }
+
+  /** A wrapper can discover its actual delivery operation only immediately before dispatch. */
+  markChatDispatch(actionId: string) {
+    this.db.prepare("UPDATE actions SET chat_action=1 WHERE id=? AND status='pending'").run(actionId);
   }
 
   finishAction(actionId: string, status: Action['status'], result: unknown, conversation?: string) {

@@ -453,6 +453,10 @@ An `AppTool` may declare:
 - `experienceKind` mapping `call.record(kind, ...)` to the last actual experience timestamp shown in life wakes.
 - Dynamic chat-action hooks (only on non-`readOnly` tools): `available(apps)` to gate visibility on active peer instances and permissions, `chatTarget(args, apps)` returning `{ instance, type, id }` for steering, conversation policy, and action records (a tool that sends through a chat instance returns `apps.chatTarget(instanceId, operation, args)`, which is that app's own answer), `stale: true` (requires `chatTarget`) to skip when a newer addressed message arrived in that conversation, and `endsThought: true` for terminal social actions.
 
+The ledger records chat delivery separately from its outcome. For native writes the host uses `staleActions` or `endsThoughtActions`. For custom tools it uses `chatTarget` together with `stale` or `endsThought`. A messaging capability or a dispatch through `call.apps.perform` can also identify delivery when the calling App gives the action its own name. This classification controls the runtime preview limit and health diagnostics. A conversation target alone can also represent an administrative action.
+
+Existing v2 databases gain a nullable `actions.chat_action` column on first open by the runtime. Older records retain their original data. For these records the working context can consult the installed App. Without a declaration, the unqualified legacy `send` kind or a successful receipt with a message ID and a conversation identifies a send. The prior v2 runtime ignores this extra column and can write rows without it. No manual migration or rollback conversion is needed for this field.
+
 Inside `execute(args, call)`, `AppCall` provides (valid only during the tool call):
 
 - `call.signal` and `call.reviewing`.

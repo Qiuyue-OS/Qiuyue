@@ -1114,6 +1114,7 @@ test('call.apps.{list, allowed, query, action, perform} and ADR-0008 cross-realm
         ctx.encodeMedia(asset => ({ encodedMime: asset.mimeType, size: asset.data.byteLength }));
         ctx.catalog({
           version: 'qq-v1',
+          endsThoughtActions: ['send_group_msg'],
           actions: [
             {
               name: 'sign_card',
@@ -1356,6 +1357,7 @@ test('call.apps.{list, allowed, query, action, perform} and ADR-0008 cross-realm
     assert.deepEqual(receivedSendPayloads.at(-1)?.media, { encodedMime: 'image/png', size: 4 });
     // Stored ledger action retains stable conversation reference
     assert.equal(store.actionById(retryAfterFail.outcome.id)?.conversation, 'qq:900:group:100');
+    assert.equal(store.actionById(retryAfterFail.outcome.id)?.chatAction, true, 'apps.perform preserves the dispatched operation behavior');
 
     // 4) Cross-realm NativeApiError with definitelyFailed() === true => 'failed' with preserved response
     sendBehavior = 'native-failed-cross-realm';

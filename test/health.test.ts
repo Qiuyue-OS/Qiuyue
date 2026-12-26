@@ -197,3 +197,25 @@ test('health drops resolved, retired and forgotten embedding rejections while re
     assert.deepEqual(new LifeReader(cfg.database).health(cfg).embeddingIndex.rejectedMemories.map(m => m.memoryId), [id]);
   } finally { store.close(); rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('older v2 action ledgers keep chat receipt evidence and do not treat all conversation writes as sends', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ledger-behavior-'));
+  const cfg = config();
+  cfg.database = join(dir, 'life.sqlite');
+  const original = new Store(cfg.database);
+  try {
+    for (let i = 0; i < 20; i++) {
+      for (const kind of ['custom__announce', 'custom__send_maintenance']) {
+        const { action } = original.beginAction(kind + i, kind, { i }, [], [], null, 'chat:self:group:room');
+        original.finishAction(action.id, 'success', kind === 'custom__announce' ? { id: i } : { ok: true });
+      }
+    }
+    original.db.exec('ALTER TABLE actions DROP COLUMN chat_action');
+  } finally { original.close(); }
+  const store = new Store(cfg.database);
+  try {
+    assert.equal(store.actions(50).length, 40);
+    assert.ok(store.actions(50).every(action => action.chatAction === undefined));
+    assert.deepEqual(inspectHealth(cfg, store).behaviorAnomalies.dominantNonSendTools.map(t => t.kind), ['custom__send_maintenance']);
+  } finally { store.close(); rmSync(dir, { recursive: true, force: true }); }
+});
