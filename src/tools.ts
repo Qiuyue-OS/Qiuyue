@@ -250,24 +250,25 @@ export function createTools(config: Config, store: Store, context: () => Thought
       return jsonResult(result);
     }, { executionMode: 'parallel' }),
     validatedMemoryTool(Object.assign(tool('remember', `Save or revise a memory or development entry. Supply kind and content (in conversation, sources default to messages in view, title to the opening, importance to 5; reviews must pass explicit record sources). Budgets (Unicode code points): experience ≤${config.memory.experienceChars}; each habit, practice, or impression entry says one thing in at most ${config.development.entryChars} characters and shares ≤${config.development.scopeChars} per kind+scope (excluding supersedes); top-importance impressions up to ${config.development.personChars} chars load in full, rest appear in impressionIndex. Put verbatim source IDs / #xxxxxxxx refs ONLY in sources—never inside content. ${rememberFictionGuidance} Scopes: global (default for habit/practice), conversation:<ref>, or person:<platform>:user:<id> (impression). Revise one entry via supersedes; use find_tools on remember for full field guidance.`, rememberParams, args => {
+      const input = { ...args };
       // What it wrote is in the call; what the revision reached is all the result adds.
-      const reach = args.supersedes ? store.revisionReach(args.supersedes) : undefined;
+      const reach = input.supersedes ? store.revisionReach(input.supersedes) : undefined;
       // Kept as it is said, a memory rests on what the thought is looking at: of those events, the ones from the person or chat it is about, or all of them (ADR-0028).
       const defaulted: string[] = [];
       // A review has only its own prompt in front of it, and left without sources it would be told its memory rests on nothing of anyone's, which says nothing of what to do.
-      if (!args.sources?.length && context().reviewing && args.kind !== 'fiction' && args.fictional !== true) throw new Error('A memory review has no message in front of it to rest this on. Give in sources the events from the record that show it; for a revision, the events that show the change. Nothing was saved.');
-      if (!args.sources?.length && !context().reviewing) {
+      if (!input.sources?.length && context().reviewing && input.kind !== 'fiction' && input.fictional !== true) throw new Error('A memory review has no message in front of it to rest this on. Give in sources the events from the record that show it; for a revision, the events that show the change. Nothing was saved.');
+      if (!input.sources?.length && !context().reviewing) {
         const inView = [...context().triggers].map(eventId => store.event(eventId)).filter((event): event is EnvironmentEvent => event !== undefined);
-        const scope = typeof args.scope === 'string' ? args.scope : '';
+        const scope = typeof input.scope === 'string' ? input.scope : '';
         const about = inView.filter(event => scope.startsWith('person:') ? event.source?.actor === scope.slice('person:'.length) : scope.startsWith('conversation:') ? event.source?.conversation === scope.slice('conversation:'.length) : true);
-        args.sources = (about.length ? about : inView).map(event => event.id); defaulted.push('sources');
+        input.sources = (about.length ? about : inView).map(event => event.id); defaulted.push('sources');
       }
-      if (!args.sources) args.sources = [];
-      if (typeof args.title !== 'string' || !args.title.trim()) { args.title = entryTitle(String(args.content ?? '')); defaulted.push('title'); }
-      if (args.importance === undefined || args.importance === null) { args.importance = 5; defaulted.push('importance'); }
+      if (!input.sources) input.sources = [];
+      if (typeof input.title !== 'string' || !input.title.trim()) { input.title = entryTitle(String(input.content ?? '')); defaulted.push('title'); }
+      if (input.importance === undefined || input.importance === null) { input.importance = 5; defaulted.push('importance'); }
       // Going back over an old memory changes how it is kept more often than what it says: what rested on it stays, and the conversations are not woken for it (ADR-0027).
       const revisiting = context().revisiting === true;
-      const memory = store.writeMemory(args, config.life.allowFiction, limits, revisiting);
+      const memory = store.writeMemory(input, config.life.allowFiction, limits, revisiting);
       // What a review writes while going back over memories has just been checked against the record.
       if (revisiting) store.markRevisited([memory.id]);
       // Where each memory was written, and how much of it was left to defaults, shows whether things are kept as they are said.

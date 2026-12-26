@@ -276,6 +276,7 @@ export class PiBrain implements Brain {
   /** Tool calls already completed since the latest observation in this thought, to stop in-thought repeat loops. */
   private repeatedCalls = new Set<string>();
   private inFlightCalls = new Set<string>();
+  private inFlightKeys = new Map<string, string>();
   private failedReviewReads = new Map<string, string>();
   /** Next contiguous offset, zero for a preview only, null once the whole memory was presented. */
   private readThrough = new Map<string, number | null>();
@@ -415,7 +416,8 @@ export class PiBrain implements Brain {
       },
       // A batch ends the thought when every call in it does. Something remembered beside a message sent is part of that reply, not a reason to decide again (ADR-0028).
       afterToolCall: async ({ toolCall, args, isError, result }) => {
-        const key = `${toolCall.name}:${stableJson(args)}`;
+        const key = this.inFlightKeys.get(toolCall.id) ?? `${toolCall.name}:${stableJson(args)}`;
+        this.inFlightKeys.delete(toolCall.id);
         this.inFlightCalls.delete(key);
         if (isError) return;
         const normalized = await normalizeImageBlocks(result.content, this.agent.state.model);
@@ -589,6 +591,7 @@ export class PiBrain implements Brain {
       if (event.type === 'message_end' && event.message.role === 'assistant') {
         // Pi can abort a prepared batch without calling afterToolCall.
         this.inFlightCalls.clear();
+        this.inFlightKeys.clear();
         this.lastAssistant = event.message;
         this.finishRequest(event.message);
         if (event.message.stopReason !== 'error' && event.message.stopReason !== 'aborted') {
@@ -1117,6 +1120,7 @@ export class PiBrain implements Brain {
       this.finishRequest(undefined, this.preempted || this.controller.signal.aborted);
       this.display(monitor => monitor.endRun(this.preempted ? 'interrupted' : outcome));
       this.inFlightCalls.clear();
+      this.inFlightKeys.clear();
       this.agent.clearAllQueues(); this.phase = 'idle'; this.preempted = false;
       this.xray?.settle(outcome);
       this.xray = undefined;
@@ -1164,6 +1168,7 @@ export class PiBrain implements Brain {
       this.finishRequest();
       for (const compacted of this.compactions) this.store.log('context_compacted', compacted);
       this.inFlightCalls.clear();
+      this.inFlightKeys.clear();
       this.agent.clearAllQueues(); this.phase = 'idle'; this.resetContext();
     }
   }
@@ -1235,6 +1240,7 @@ export class PiBrain implements Brain {
     const key = `${tool}:${stableJson(args)}`;
     if (!this.repeatedCalls.has(key) && !this.inFlightCalls.has(key)) {
       this.inFlightCalls.add(key);
+      this.inFlightKeys.set(callId, key);
       return;
     }
     this.noopCalls.add(callId);
