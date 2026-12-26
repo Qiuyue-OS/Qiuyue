@@ -168,7 +168,7 @@ test('build-website-en.mjs regenerates website/en/index.html under normal and sy
   cpSync(join(REPO_ROOT, 'scripts', 'build-website-en.mjs'), join(sandboxRepo, 'scripts', 'build-website-en.mjs'));
   cpSync(join(REPO_ROOT, 'website', 'index.html'), join(sandboxRepo, 'website', 'index.html'));
   cpSync(join(REPO_ROOT, 'website', 'i18n.js'), join(sandboxRepo, 'website', 'i18n.js'));
-  symlinkSync(join(REPO_ROOT, 'node_modules'), join(sandboxRepo, 'node_modules'));
+  symlinkSync(join(REPO_ROOT, 'node_modules'), join(sandboxRepo, 'node_modules'), process.platform === 'win32' ? 'junction' : undefined);
 
   const zhHtml = readFileSync(join(sandboxRepo, 'website', 'index.html'), 'utf8');
   const expectedEn = renderEnglishHtml(zhHtml);
@@ -176,9 +176,10 @@ test('build-website-en.mjs regenerates website/en/index.html under normal and sy
 
   // 1. Importing build-website-en.mjs must NOT write targetEnPath
   writeFileSync(targetEnPath, '<!-- untouched-on-import -->\n', 'utf8');
+  const scriptUrl = pathToFileURL(join(sandboxRepo, 'scripts', 'build-website-en.mjs')).href;
   const imported = spawnSync(
     process.execPath,
-    ['--input-type=module', '-e', `import { renderEnglishHtml } from ${JSON.stringify(join(sandboxRepo, 'scripts', 'build-website-en.mjs'))}; console.log(typeof renderEnglishHtml);`],
+    ['--input-type=module', '-e', `import { renderEnglishHtml } from ${JSON.stringify(scriptUrl)}; console.log(typeof renderEnglishHtml);`],
     { cwd: sandboxRepo, encoding: 'utf8' },
   );
   assert.equal(imported.status, 0, imported.stderr);

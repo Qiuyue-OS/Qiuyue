@@ -621,96 +621,117 @@ test('static English entry website/en/index.html stays in sync, serves full Engl
 });
 
 test('robots.txt, sitemap.xml, llms.txt, and llms-full.txt are valid, consistent with the repo, and free of disclaimers', () => {
-  const robots = readFileSync(new URL('robots.txt', site), 'utf8');
-  const sitemap = readFileSync(new URL('sitemap.xml', site), 'utf8');
-  const llms = readFileSync(new URL('llms.txt', site), 'utf8');
-  const llmsFull = readFileSync(new URL('llms-full.txt', site), 'utf8');
+  const normalizeEol = (text: string) => text.replace(/\r\n?/g, '\n');
+  const rawFiles = {
+    robots: readFileSync(new URL('robots.txt', site), 'utf8'),
+    sitemap: readFileSync(new URL('sitemap.xml', site), 'utf8'),
+    llms: readFileSync(new URL('llms.txt', site), 'utf8'),
+    llmsFull: readFileSync(new URL('llms-full.txt', site), 'utf8'),
+  };
+  const crlfFiles = {
+    robots: rawFiles.robots.replace(/\r?\n/g, '\r\n'),
+    sitemap: rawFiles.sitemap.replace(/\r?\n/g, '\r\n'),
+    llms: rawFiles.llms.replace(/\r?\n/g, '\r\n'),
+    llmsFull: rawFiles.llmsFull.replace(/\r?\n/g, '\r\n'),
+  };
 
-  // robots.txt: allows search engines & AI retrieval crawlers and declares sitemap.
-  assert.match(robots, /^Sitemap:\s*https:\/\/qiuyue-os\.github\.io\/sitemap\.xml$/m);
-  assert.doesNotMatch(robots, /^Disallow:\s*\/$/m);
-  for (const bot of [
-    'Googlebot',
-    'Bingbot',
-    'Baiduspider',
-    'OAI-SearchBot',
-    'ChatGPT-User',
-    'GPTBot',
-    'Claude-SearchBot',
-    'ClaudeBot',
-    'PerplexityBot',
-    'Applebot-Extended',
-    '*',
-  ]) {
-    assert.ok(
-      robots.includes(`User-agent: ${bot}\nAllow: /`),
-      `robots.txt must explicitly allow ${bot}`,
-    );
-  }
+  const validateCrawlFiles = (files: typeof rawFiles) => {
+    const robots = normalizeEol(files.robots);
+    const sitemap = normalizeEol(files.sitemap);
+    const llms = normalizeEol(files.llms);
+    const llmsFull = normalizeEol(files.llmsFull);
 
-  // sitemap.xml: valid XML header, namespaces, canonical URLs, reciprocal hreflang, and ISO lastmod.
-  assert.match(sitemap, /^<\?xml version="1\.0" encoding="UTF-8"\?>/);
-  assert.match(sitemap, /xmlns="http:\/\/www\.sitemaps\.org\/schemas\/sitemap\/0\.9"/);
-  assert.match(sitemap, /xmlns:xhtml="http:\/\/www\.w3\.org\/1999\/xhtml"/);
-  const locs = [...sitemap.matchAll(/<loc>([^<]+)<\/loc>/g)].map(m => m[1]!);
-  assert.deepEqual(locs, [
-    'https://qiuyue-os.github.io/',
-    'https://qiuyue-os.github.io/en/',
-    'https://qiuyue-os.github.io/llms.txt',
-    'https://qiuyue-os.github.io/llms-full.txt',
-  ]);
-  for (const loc of locs) publishedSiteUrl(loc);
-  const lastmods = [...sitemap.matchAll(/<lastmod>([^<]+)<\/lastmod>/g)].map(m => m[1]!);
-  assert.equal(lastmods.length, locs.length);
-  for (const d of lastmods) assert.match(d, /^\d{4}-\d{2}-\d{2}$/);
-  assert.equal([...sitemap.matchAll(/hreflang="zh-CN" href="https:\/\/qiuyue-os\.github\.io\/"/g)].length, 2);
-  assert.equal([...sitemap.matchAll(/hreflang="en" href="https:\/\/qiuyue-os\.github\.io\/en\/"/g)].length, 2);
-  assert.equal([...sitemap.matchAll(/hreflang="x-default" href="https:\/\/qiuyue-os\.github\.io\/"/g)].length, 2);
-
-  // llms.txt: conforms to llmstxt.org (H1, blockquote summary, H2 link sections).
-  assert.match(llms, /^# Qiuyue OS \(秋月 OS\)\n\n> /);
-  assert.match(llms, /^## /m);
-  for (const requiredUrl of [
-    'https://qiuyue-os.github.io/',
-    'https://qiuyue-os.github.io/en/',
-    'https://qiuyue-os.github.io/llms-full.txt',
-    'https://github.com/Qiuyue-OS/Qiuyue',
-    'https://github.com/Qiuyue-OS/Qiuyue/blob/main/sdk/app-sdk/README.md',
-    'https://github.com/Qiuyue-OS/Qiuyue/blob/main/CHANGELOG.md',
-    'https://github.com/Qiuyue-OS/Qiuyue/blob/main/SECURITY.md',
-    'https://github.com/Qiuyue-OS/Qiuyue/blob/main/LICENSE',
-  ]) {
-    assert.ok(llms.includes(requiredUrl), `llms.txt missing canonical link: ${requiredUrl}`);
-  }
-
-  // llms-full.txt: factual consistency with 5 starter personas & 16 real Apps from repo.
-  const { starters } = loadStarterPersonas();
-  const personaIds = [...new Set(starters.map(s => s.id))];
-  assert.equal(personaIds.length, 5);
-  for (const starter of starters) {
-    assert.ok(llmsFull.includes(starter.id), `llms-full.txt missing persona id: ${starter.id}`);
-    assert.ok(llmsFull.includes(starter.name), `llms-full.txt missing persona name: ${starter.name}`);
-  }
-
-  const expectedAppIds = [
-    ...readdirSync(fileURLToPath(new URL('packages/', root))).filter(d => existsSync(new URL(`packages/${d}/app.json`, root))),
-    'drawing', 'gallery', 'web-reader', 'web-search', 'workspace',
-  ];
-  assert.equal(expectedAppIds.length, 16);
-  for (const appId of expectedAppIds) {
-    assert.ok(llmsFull.includes(`\`${appId}\``), `llms-full.txt missing app id: ${appId}`);
-  }
-
-  // Verify every GitHub /blob/main/ and qiuyue-os.github.io link in llms.txt & llms-full.txt resolves.
-  const disclaimer = /本地示例|假设|不代表|不能证明|不能说明|仅供|示意|local example|assuming|manually linked|does not prove|doesn't prove|does not represent|for illustration|placeholder/i;
-  for (const [name, content] of [['llms.txt', llms], ['llms-full.txt', llmsFull]] as const) {
-    assert.doesNotMatch(content, disclaimer, `Found defensive disclaimer in ${name}`);
-    for (const match of content.matchAll(/https:\/\/github\.com\/Qiuyue-OS\/Qiuyue\/blob\/main\/([^\s)|`]+)/g)) {
-      const relPath = match[1]!.split('#')[0]!;
-      assert.ok(existsSync(new URL(relPath, root)), `Broken GitHub repo link in ${name}: ${relPath}`);
+    // robots.txt: allows search engines & AI retrieval crawlers and declares sitemap.
+    assert.match(robots, /^Sitemap:\s*https:\/\/qiuyue-os\.github\.io\/sitemap\.xml$/m);
+    assert.doesNotMatch(robots, /^Disallow:\s*\/$/m);
+    for (const bot of [
+      'Googlebot',
+      'Bingbot',
+      'Baiduspider',
+      'OAI-SearchBot',
+      'ChatGPT-User',
+      'GPTBot',
+      'Claude-SearchBot',
+      'ClaudeBot',
+      'PerplexityBot',
+      'Applebot-Extended',
+      '*',
+    ]) {
+      assert.ok(
+        robots.includes(`User-agent: ${bot}\nAllow: /`),
+        `robots.txt must explicitly allow ${bot}`,
+      );
     }
-    for (const match of content.matchAll(/https:\/\/qiuyue-os\.github\.io\/([^\s)|`]*)/g)) {
-      publishedSiteUrl(`https://qiuyue-os.github.io/${match[1]!}`);
+
+    // sitemap.xml: valid XML header, namespaces, canonical URLs, reciprocal hreflang, and ISO lastmod.
+    assert.match(sitemap, /^<\?xml version="1\.0" encoding="UTF-8"\?>/);
+    assert.match(sitemap, /xmlns="http:\/\/www\.sitemaps\.org\/schemas\/sitemap\/0\.9"/);
+    assert.match(sitemap, /xmlns:xhtml="http:\/\/www\.w3\.org\/1999\/xhtml"/);
+    const locs = [...sitemap.matchAll(/<loc>([^<]+)<\/loc>/g)].map(m => m[1]!);
+    assert.deepEqual(locs, [
+      'https://qiuyue-os.github.io/',
+      'https://qiuyue-os.github.io/en/',
+      'https://qiuyue-os.github.io/llms.txt',
+      'https://qiuyue-os.github.io/llms-full.txt',
+    ]);
+    for (const loc of locs) publishedSiteUrl(loc);
+    const lastmods = [...sitemap.matchAll(/<lastmod>([^<]+)<\/lastmod>/g)].map(m => m[1]!);
+    assert.equal(lastmods.length, locs.length);
+    for (const d of lastmods) assert.match(d, /^\d{4}-\d{2}-\d{2}$/);
+    assert.equal([...sitemap.matchAll(/hreflang="zh-CN" href="https:\/\/qiuyue-os\.github\.io\/"/g)].length, 2);
+    assert.equal([...sitemap.matchAll(/hreflang="en" href="https:\/\/qiuyue-os\.github\.io\/en\/"/g)].length, 2);
+    assert.equal([...sitemap.matchAll(/hreflang="x-default" href="https:\/\/qiuyue-os\.github\.io\/"/g)].length, 2);
+
+    // llms.txt: conforms to llmstxt.org (H1, blockquote summary, H2 link sections).
+    assert.match(llms, /^# Qiuyue OS \(秋月 OS\)\n\n> /);
+    assert.match(llms, /^## /m);
+    for (const requiredUrl of [
+      'https://qiuyue-os.github.io/',
+      'https://qiuyue-os.github.io/en/',
+      'https://qiuyue-os.github.io/llms-full.txt',
+      'https://github.com/Qiuyue-OS/Qiuyue',
+      'https://github.com/Qiuyue-OS/Qiuyue/blob/main/sdk/app-sdk/README.md',
+      'https://github.com/Qiuyue-OS/Qiuyue/blob/main/CHANGELOG.md',
+      'https://github.com/Qiuyue-OS/Qiuyue/blob/main/SECURITY.md',
+      'https://github.com/Qiuyue-OS/Qiuyue/blob/main/LICENSE',
+    ]) {
+      assert.ok(llms.includes(requiredUrl), `llms.txt missing canonical link: ${requiredUrl}`);
     }
-  }
+
+    // llms-full.txt: factual consistency with 5 starter personas & 16 real Apps from repo.
+    const { starters } = loadStarterPersonas();
+    const personaIds = [...new Set(starters.map(s => s.id))];
+    assert.equal(personaIds.length, 5);
+    for (const starter of starters) {
+      assert.ok(llmsFull.includes(starter.id), `llms-full.txt missing persona id: ${starter.id}`);
+      assert.ok(llmsFull.includes(starter.name), `llms-full.txt missing persona name: ${starter.name}`);
+    }
+
+    const expectedAppIds = [
+      ...readdirSync(fileURLToPath(new URL('packages/', root))).filter(d => existsSync(new URL(`packages/${d}/app.json`, root))),
+      'drawing', 'gallery', 'web-reader', 'web-search', 'workspace',
+    ];
+    assert.equal(expectedAppIds.length, 16);
+    for (const appId of expectedAppIds) {
+      assert.ok(llmsFull.includes(`\`${appId}\``), `llms-full.txt missing app id: ${appId}`);
+    }
+
+    // Verify every GitHub /blob/main/ and qiuyue-os.github.io link in llms.txt & llms-full.txt resolves.
+    const disclaimer = /本地示例|假设|不代表|不能证明|不能说明|仅供|示意|local example|assuming|manually linked|does not prove|doesn't prove|does not represent|for illustration|placeholder/i;
+    for (const [name, content] of [['llms.txt', llms], ['llms-full.txt', llmsFull]] as const) {
+      assert.doesNotMatch(content, disclaimer, `Found defensive disclaimer in ${name}`);
+      for (const match of content.matchAll(/https:\/\/github\.com\/Qiuyue-OS\/Qiuyue\/blob\/main\/([^\s)|`]+)/g)) {
+        const relPath = match[1]!.split('#')[0]!;
+        assert.ok(existsSync(new URL(relPath, root)), `Broken GitHub repo link in ${name}: ${relPath}`);
+      }
+      for (const match of content.matchAll(/https:\/\/qiuyue-os\.github\.io\/([^\s)|`]*)/g)) {
+        publishedSiteUrl(`https://qiuyue-os.github.io/${match[1]!}`);
+      }
+    }
+  };
+
+  // Validate both checked-out files and simulated Windows CRLF line endings.
+  validateCrawlFiles(rawFiles);
+  validateCrawlFiles(crlfFiles);
+  assert.throws(() => validateCrawlFiles({ ...crlfFiles, robots: `${crlfFiles.robots}\r\nDisallow: /\r\n` }));
 });

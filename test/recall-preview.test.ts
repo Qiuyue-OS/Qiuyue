@@ -123,9 +123,18 @@ test('overflow retries retain the pending preview and never count the rejected r
 
 test('a preview interrupted by message withdrawal is credited only after reopening and accepting it', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'preview-restart-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  let store: Store | undefined;
+  let reopened: Store | undefined;
+  t.after(() => {
+    try {
+      if (reopened?.db.isOpen) reopened.close();
+      if (store?.db.isOpen) store.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
   const path = join(dir, 'test.sqlite');
-  const store = new Store(path, true);
+  store = new Store(path, true);
   const f = fixture(undefined, store);
   Object.assign(f.cfg.limits, { contextTokens: 32768, outputReserveTokens: 4096, contextSafetyTokens: 1000 });
   f.cfg.memory.recentEvents = 1;
@@ -138,17 +147,17 @@ test('a preview interrupted by message withdrawal is credited only after reopeni
       text: 'first', payload: { message_type: 'group', message_id: 7777 } }, store));
     f.faux.setResponses([
       async () => {
-        for (let i = 0; i < 4; i++) event(store, i + '字'.repeat(1950));
-        assert.ok(await f.brain.steer(store.claim(10)!));
+        for (let i = 0; i < 4; i++) event(store!, i + '字'.repeat(1950));
+        assert.ok(await f.brain.steer(store!.claim(10)!));
         return answer(call('recall', { id }, { id: 'lookup' }));
       },
       async ctx => {
         assert.match(lookup(ctx.messages), /Old tool result pruned/);
-        store.receive(qqEvent({ key: 'withdraw', kind: 'notice:group_recall:', at: Date.now(), groupId: 100, actorId: 7,
-          text: 'withdrawn', payload: { group_id: 100, user_id: 7, operator_id: 7, message_id: 7777 } }, store));
-        const withdrawal = store.claim(1)!;
+        store!.receive(qqEvent({ key: 'withdraw', kind: 'notice:group_recall:', at: Date.now(), groupId: 100, actorId: 7,
+          text: 'withdrawn', payload: { group_id: 100, user_id: 7, operator_id: 7, message_id: 7777 } }, store!));
+        const withdrawal = store!.claim(1)!;
         assert.equal(await f.brain.steer(withdrawal), false);
-        store.releaseBatch(withdrawal.batchId);
+        store!.releaseBatch(withdrawal.batchId);
         return answer('discarded response');
       },
     ]);
@@ -157,12 +166,11 @@ test('a preview interrupted by message withdrawal is credited only after reopeni
     assert.ok(!f.brain.thought.sources.has(id));
     assert.equal(store.pending(), 1);
   } finally { store.close(); }
-  const reopened = new Store(path, true);
-  t.after(() => reopened.close());
+  reopened = new Store(path, true);
   const next = fixture(undefined, reopened);
   next.faux.setResponses([ctx => {
     assert.match(lookup(ctx.messages), /restart-marker/);
-    assert.equal(reopened.recalls(id), undefined);
+    assert.equal(reopened!.recalls(id), undefined);
     return answer(call('set_activity', { activity: 'after reopening' }));
   }, answer('done')]);
   await next.brain.run(reopened.claim(10)!);
