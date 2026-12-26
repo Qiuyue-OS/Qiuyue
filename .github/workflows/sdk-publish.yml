@@ -1,0 +1,109 @@
+name: Publish App SDK
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+concurrency:
+  group: sdk-publish
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: '.nvmrc'
+          cache: 'npm'
+
+      - name: Verify npm CLI supports OIDC Trusted Publishing (>= 11.5.1)
+        run: |
+          NPM_VERSION="$(npm --version)"
+          echo "Detected npm ${NPM_VERSION}"
+          node -e '
+            const raw = process.argv[1].trim();
+            const match = /^(\d+)\.(\d+)\.(\d+)/.exec(raw);
+            if (!match) {
+              console.error(`Invalid npm version: ${raw}`);
+              process.exit(1);
+            }
+            const [major, minor, patch] = match.slice(1).map(Number);
+            const ok = major > 11 || (major === 11 && (minor > 5 || (minor === 5 && patch >= 1)));
+            if (!ok) {
+              console.error(`npm >= 11.5.1 is required for OIDC Trusted Publishing (found ${raw}).`);
+              process.exit(1);
+            }
+          ' "${NPM_VERSION}"
+
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: Verify release metadata (tag release)
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: node scripts/check-release-metadata.mjs --tag "${GITHUB_REF_NAME}"
+
+      - name: Verify release metadata (manual dispatch)
+        if: "!startsWith(github.ref, 'refs/tags/v')"
+        run: npm run check:release
+
+      - name: Build @qiuyue-os/app-sdk
+        run: npm run build:sdk
+
+      - name: Test @qiuyue-os/app-sdk package
+        run: ./node_modules/.bin/tsx --test test/app-sdk-package.test.ts
+
+      - name: Check whether SDK version is already published on npm
+        id: check_npm
+        run: |
+          PKG_NAME="$(node -p "JSON.parse(require('node:fs').readFileSync('sdk/app-sdk/package.json', 'utf8')).name")"
+          PKG_VERSION="$(node -p "JSON.parse(require('node:fs').readFileSync('sdk/app-sdk/package.json', 'utf8')).version")"
+          if [ -z "${PKG_NAME}" ] || [ -z "${PKG_VERSION}" ]; then
+            echo "Failed to read name/version from sdk/app-sdk/package.json" >&2
+            exit 1
+          fi
+          echo "name=${PKG_NAME}" >> "${GITHUB_OUTPUT}"
+          echo "version=${PKG_VERSION}" >> "${GITHUB_OUTPUT}"
+
+          ERR_FILE="$(mktemp)"
+          trap 'rm -f "${ERR_FILE}"' EXIT
+
+          set +e
+          PUBLISHED_VERSION="$(npm view "${PKG_NAME}@${PKG_VERSION}" version --registry=https://registry.npmjs.org 2>"${ERR_FILE}")"
+          VIEW_STATUS=$?
+          set -e
+
+          PUBLISHED_VERSION="$(printf '%s' "${PUBLISHED_VERSION}" | tr -d '[:space:]')"
+          if [ "${VIEW_STATUS}" -eq 0 ] && [ "${PUBLISHED_VERSION}" = "${PKG_VERSION}" ]; then
+            echo "${PKG_NAME}@${PKG_VERSION} is already published on https://registry.npmjs.org; skipping publish."
+            echo "already_published=true" >> "${GITHUB_OUTPUT}"
+          elif [ "${VIEW_STATUS}" -ne 0 ] && grep -q 'E404' "${ERR_FILE}"; then
+            echo "${PKG_NAME}@${PKG_VERSION} is not published yet on https://registry.npmjs.org (E404); proceeding to publish."
+            echo "already_published=false" >> "${GITHUB_OUTPUT}"
+          else
+            echo "Unexpected result checking ${PKG_NAME}@${PKG_VERSION} (exit=${VIEW_STATUS}, stdout='${PUBLISHED_VERSION}'):" >&2
+            cat "${ERR_FILE}" >&2
+            exit 1
+          fi
+
+      - name: Preview SDK tarball contents
+        if: steps.check_npm.outputs.already_published == 'false'
+        working-directory: sdk/app-sdk
+        run: npm pack --dry-run
+
+      - name: Publish @qiuyue-os/app-sdk via npm Trusted Publishing
+        if: steps.check_npm.outputs.already_published == 'false'
+        working-directory: sdk/app-sdk
+        run: npm publish --access public --provenance --registry=https://registry.npmjs.org

@@ -13,6 +13,11 @@ test('@qiuyue-os/app-sdk package manifest is publishable with zero external runt
   assert.equal(pkg.name, '@qiuyue-os/app-sdk');
   assert.equal(pkg.license, 'MIT');
   assert.equal((pkg.publishConfig as Record<string, unknown>)?.access, 'public');
+  assert.deepEqual(pkg.repository, {
+    type: 'git',
+    url: 'git+https://github.com/Qiuyue-OS/Qiuyue.git',
+    directory: 'sdk/app-sdk',
+  });
   assert.equal(pkg.type, 'module');
   assert.equal(pkg.private, undefined);
   assert.equal(pkg.dependencies, undefined);

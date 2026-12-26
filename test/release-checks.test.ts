@@ -521,6 +521,46 @@ test('desktop/package-lock.json and workflows enforce locked installs and pre-re
   assert.match(dockerYml, /node scripts\/check-release-metadata\.mjs --tag/);
 });
 
+test('sdk-publish.yml enforces npm Trusted Publishing OIDC without long-lived npm tokens', () => {
+  const sdkPublishPath = join(repoRoot, '.github', 'workflows', 'sdk-publish.yml');
+  assert.ok(existsSync(sdkPublishPath), 'Missing .github/workflows/sdk-publish.yml');
+  const sdkPublishYml = readFileSync(sdkPublishPath, 'utf8');
+
+  assert.match(sdkPublishYml, /^name:\s*Publish App SDK$/m);
+  assert.match(sdkPublishYml, /tags:\s*\n\s*-\s*['"]v\*['"]/);
+  assert.match(sdkPublishYml, /^\s*workflow_dispatch:\s*$/m);
+  assert.match(sdkPublishYml, /group:\s*sdk-publish/);
+  assert.match(sdkPublishYml, /cancel-in-progress:\s*false/);
+  assert.match(sdkPublishYml, /contents:\s*read/);
+  assert.match(sdkPublishYml, /id-token:\s*write/);
+  assert.match(sdkPublishYml, /fetch-depth:\s*0/);
+  assert.match(sdkPublishYml, /node-version-file:\s*['"]?\.nvmrc['"]?/);
+  assert.match(sdkPublishYml, /cache:\s*['"]?npm['"]?/);
+
+  // Never configure setup-node registry-url or reference long-lived npm auth tokens/secrets.
+  assert.doesNotMatch(sdkPublishYml, /registry-url\s*:/);
+  assert.doesNotMatch(sdkPublishYml, /NPM_TOKEN|NODE_AUTH_TOKEN|secrets\./);
+
+  // Enforces npm >= 11.5.1, locked install, release metadata/package checks, idempotent skip, dry-run pack, and provenance publish.
+  assert.match(sdkPublishYml, /npm --version/);
+  assert.match(sdkPublishYml, /11\.5\.1/);
+  assert.match(sdkPublishYml, /npm ci --no-audit --no-fund/);
+  assert.match(sdkPublishYml, /node scripts\/check-release-metadata\.mjs --tag "\$\{GITHUB_REF_NAME\}"/);
+  assert.match(sdkPublishYml, /npm run check:release/);
+  assert.match(sdkPublishYml, /npm run build:sdk/);
+  assert.match(sdkPublishYml, /\.\/node_modules\/\.bin\/tsx --test test\/app-sdk-package\.test\.ts/);
+  assert.match(sdkPublishYml, /npm view "\$\{PKG_NAME\}@\$\{PKG_VERSION\}" version --registry=https:\/\/registry\.npmjs\.org/);
+  assert.match(sdkPublishYml, /already_published=true/);
+  assert.match(sdkPublishYml, /already_published=false/);
+  assert.match(sdkPublishYml, /E404/);
+  assert.match(sdkPublishYml, /steps\.check_npm\.outputs\.already_published == 'false'/);
+  assert.match(sdkPublishYml, /working-directory:\s*sdk\/app-sdk\s*\n\s*run:\s*npm pack --dry-run/);
+  assert.match(
+    sdkPublishYml,
+    /working-directory:\s*sdk\/app-sdk\s*\n\s*run:\s*npm publish --access public --provenance --registry=https:\/\/registry\.npmjs\.org/,
+  );
+});
+
 test('checkReleaseMetadata validates current repo in dev mode and blocks mismatched, duplicate, or shallow releases', t => {
   const current = checkReleaseMetadata({ repoDir: repoRoot, log: () => {} });
   assert.equal(current.ok, true);
