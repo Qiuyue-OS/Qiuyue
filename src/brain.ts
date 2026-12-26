@@ -689,18 +689,21 @@ export class PiBrain implements Brain {
   }
 
   private commitLookups() {
+    const pages: { recordId: string; ids: string[] }[] = [];
     const ids = new Set<string>();
     for (const message of this.pendingInputs) {
       if (message.role !== 'toolResult' || !this.pendingRequest.includes(message)) continue;
       ensureCurrent(this.store, this.thought, this.controller.signal);
-      for (const item of recalledEntries(message)) {
+      const entries = recalledEntries(message);
+      pages.push({ recordId: contextRecordId(message), ids: entries.map(item => item.id) });
+      for (const item of entries) {
         this.thought.sources.add(item.id);
         const through = this.readThrough.get(item.id);
         if (!item.offset || through === undefined) ids.add(item.id);
         if (!item.offset || through === item.offset) this.readThrough.set(item.id, item.nextOffset ?? null);
       }
     }
-    if (ids.size) this.store.noteRecalled('deliberate', [...ids].map(id => ({ id })), this.thought.reviewing ? { reviewing: true } : {});
+    if (pages.length) this.store.acceptRecallPages(pages, ids, this.thought.reviewing);
   }
 
   private recordPendingRecalls() {

@@ -97,6 +97,7 @@ test('a new thought reading an archived batch cites only the part in its 8000-ch
     f.faux.setResponses([answer(call('recall', { ids }, { id: 'archive' })), answer('Done')]);
     await f.brain.run(f.store.claim(1)!);
     const row = f.store.visibleHistory().messages.find(m => m.message.role === 'toolResult' && m.message.toolCallId === 'archive')!;
+    assert.deepEqual(f.store.contextRecord(row.id)?.sources, ids, 'the accepted page carries its own IDs');
     event(f.store, 'Read the opening');
     f.faux.setResponses([answer(call('read_context', { id: row.id })), ctx => {
       const text = results(ctx.messages).at(-1)!.value.text;
@@ -218,6 +219,8 @@ test('unseen results retained beside a completed write are credited on first pre
     ]);
     await assert.rejects(f.brain.run(f.store.claim(1)!), /service unavailable/);
     assert.equal(f.store.recalls(ids[0]!), undefined);
+    const row = f.store.visibleHistory().messages.find(m => m.message.role === 'toolResult' && m.message.toolName === 'recall')!;
+    assert.ok(!f.store.contextRecord(row.id)?.sources.includes(ids[0]!));
     assert.ok(!f.store.forgetPlan(ids[0]!).includes('state:activity'));
     f.restart();
     event(f.store, 'resume');
@@ -227,6 +230,7 @@ test('unseen results retained beside a completed write are credited on first pre
     }, answer('complete')]);
     await f.brain.run(f.store.claim(1)!);
     assert.equal(f.store.recalls(ids[0]!)?.deliberate, 1);
+    assert.deepEqual(f.store.contextRecord(row.id)?.sources, ids);
     assert.ok(f.store.forgetPlan(ids[0]!).includes('state:activity'));
   } finally { f.store.close(); }
 });

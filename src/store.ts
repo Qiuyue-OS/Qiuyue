@@ -366,6 +366,15 @@ export class Store {
     const row = this.db.prepare('SELECT * FROM context_records WHERE id=?').get(recordId);
     return row ? { id: recordId, message: parse(row.message), sources: parse(row.source_ids) } : undefined;
   }
+  /** A lookup is archived when the tool finishes, before the next decision has accepted it.
+   * Attribute the existing record to exactly that page once presented. Never recreate a deleted record. */
+  acceptRecallPages(pages: { recordId: string; ids: string[] }[], counted: Set<string>, reviewing = false) {
+    this.transaction(() => {
+      const update = this.db.prepare('UPDATE context_records SET source_ids=? WHERE id=?');
+      for (const page of pages) update.run(json(page.ids), page.recordId);
+      this.noteRecalled('deliberate', [...counted].map(id => ({ id })), reviewing ? { reviewing: true } : {});
+    });
+  }
   /** Latest archived assistant messages by insertion order (rowid B-tree), for reusing valid thought signatures when seeding a fresh context. */
   recentAssistantMessages(limit = 200): AgentMessage[] {
     return this.db.prepare('SELECT message FROM context_records ORDER BY rowid DESC LIMIT ?').all(limit)
