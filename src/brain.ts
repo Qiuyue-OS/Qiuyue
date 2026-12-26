@@ -253,6 +253,7 @@ export class PiBrain implements Brain {
   private batch: string[] = [];
   /** Tool calls already completed since the latest observation in this thought, to stop in-thought repeat loops. */
   private repeatedCalls = new Set<string>();
+  private inFlightCalls = new Set<string>();
   /** Tool call IDs in this thought that were no-ops or blocked repeats, folded out when the thought ends (ADR-0024). */
   private noopCalls = new Set<string>();
   /** Tool call IDs in this thought that only looked something up, and those of every other call; a thought of lookups alone leaves none of them (ADR-0024). */
@@ -387,6 +388,8 @@ export class PiBrain implements Brain {
       },
       // A batch ends the thought when every call in it does. Something remembered beside a message sent is part of that reply, not a reason to decide again (ADR-0028).
       afterToolCall: async ({ toolCall, args, isError, result }) => {
+        const key = `${toolCall.name}:${stableJson(args)}`;
+        this.inFlightCalls.delete(key);
         if (isError) return;
         const normalized = await normalizeImageBlocks(result.content, this.agent.state.model);
         const contentPatch = normalized.changed ? { content: normalized.content } : undefined;
@@ -401,9 +404,7 @@ export class PiBrain implements Brain {
         } else if (this.isSnowballCandidate(toolCall.name)) {
           this.thoughtSnowballTools.add(toolCall.name);
         }
-        if (!stateCheckedTools.has(toolCall.name) && !this.tools.plugins.endsThought(toolCall.name, result.details) && !(toolCall.name === 'read_chat_record' && this.thought.reviewing && !(args as { from?: unknown } | undefined)?.from)) {
-          this.repeatedCalls.add(`${toolCall.name}:${stableJson(args)}`);
-        }
+        if (!this.repeatable(toolCall.name, args, result.details)) this.repeatedCalls.add(key);
         if (this.tools.plugins.endsThought(toolCall.name, result.details) || (toolCall.name === 'remember' && this.batch.some(name => this.tools.plugins.endsThought(name, undefined)))) {
           return { ...contentPatch, terminate: true };
         }
@@ -569,6 +570,8 @@ export class PiBrain implements Brain {
         store.log('observation_entered', { runId: this.runId, batchId: event.message.batchId });
       }
       if (event.type === 'message_end' && event.message.role === 'assistant') {
+        // Pi can abort a prepared batch without calling afterToolCall.
+        this.inFlightCalls.clear();
         this.lastAssistant = event.message;
         this.finishRequest(event.message);
         if (event.message.stopReason !== 'error' && event.message.stopReason !== 'aborted') {
@@ -965,6 +968,7 @@ export class PiBrain implements Brain {
       this.pendingRecalls.clear(); this.rerankCache = undefined;
       this.finishRequest(undefined, this.preempted || this.controller.signal.aborted);
       this.display(monitor => monitor.endRun(this.preempted ? 'interrupted' : outcome));
+      this.inFlightCalls.clear();
       this.agent.clearAllQueues(); this.phase = 'idle'; this.preempted = false;
       this.xray?.settle(outcome);
       this.xray = undefined;
@@ -994,6 +998,7 @@ export class PiBrain implements Brain {
       this.pendingRecalls.clear();
       this.finishRequest();
       for (const compacted of this.compactions) this.store.log('context_compacted', compacted);
+      this.inFlightCalls.clear();
       this.agent.clearAllQueues(); this.phase = 'idle'; this.resetContext();
     }
   }
@@ -1054,12 +1059,18 @@ export class PiBrain implements Brain {
     }
     return { block: true, reason: RUNTIME_FRAMES.staleBlockReason(chat) };
   }
-  /** Block an identical repeated call within the same thought and observation window so no tool can loop or snowball (ADR-0024). */
+  private repeatable(tool: string, args: unknown, details?: unknown): boolean {
+    return stateCheckedTools.has(tool) || this.tools.plugins.endsThought(tool, details)
+      || (tool === 'read_chat_record' && !!this.thought.reviewing && !(args as { from?: unknown } | undefined)?.from);
+  }
+  /** Pi prepares every parallel call before starting any of them. Reserve now, remember only successes (ADR-0024). */
   private skipRepeated(callId: string, tool: string, args: unknown): BeforeToolCallResult | undefined {
-    if (stateCheckedTools.has(tool) || this.tools.plugins.endsThought(tool, undefined)) return;
-    if (tool === 'read_chat_record' && this.thought.reviewing && !(args as { from?: unknown } | undefined)?.from) return;
+    if (this.repeatable(tool, args)) return;
     const key = `${tool}:${stableJson(args)}`;
-    if (!this.repeatedCalls.has(key)) return;
+    if (!this.repeatedCalls.has(key) && !this.inFlightCalls.has(key)) {
+      this.inFlightCalls.add(key);
+      return;
+    }
     this.noopCalls.add(callId);
     return { block: true, reason: RUNTIME_FRAMES.repeatedBlockReason, terminate: true };
   }

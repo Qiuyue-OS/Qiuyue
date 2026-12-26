@@ -623,7 +623,6 @@ export function setup(ctx: AppContext) {
 
   ctx.tool({
     ...catalogOperation(catalog, 'search'),
-    executionMode: 'parallel',
     experienceKind: 'discovery',
     async execute(args, call) {
       const result = await client.search(args, call.signal);
@@ -634,7 +633,6 @@ export function setup(ctx: AppContext) {
 
   ctx.tool({
     ...catalogOperation(catalog, 'read'),
-    executionMode: 'parallel',
     experienceKind: 'reading',
     async execute(args, call) {
       const { track, payload } = await client.read(args, call.signal);
@@ -647,7 +645,6 @@ export function setup(ctx: AppContext) {
 
   ctx.tool({
     ...catalogOperation(catalog, 'history'),
-    executionMode: 'parallel',
     execute: ({ favoritesOnly = false, offset = 0 }) => client.history.list(favoritesOnly, offset),
   });
 

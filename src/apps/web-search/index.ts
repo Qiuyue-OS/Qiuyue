@@ -903,7 +903,6 @@ export function createWebSearchApp(deps?: WebSearchAppDeps): AppDefinition {
           `Search the public web (provider: ${provider}). Results are titles, URLs, and short excerpts—not full webpages; open promising URLs with read_webpage before relying on their full content.`,
         parameters: searchToolParameters(provider, maxResults),
         readOnly: true,
-        executionMode: 'parallel',
         experienceKind: 'search',
         execute: async (args: WebSearchOptions, call) =>
           call.record('search', await web.execute(args, call.signal)),

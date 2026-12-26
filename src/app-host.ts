@@ -7,6 +7,7 @@
  * ADR-0023 deferred tools, ADR-0029 multimodal media hooks, scoped storage (`app:<instanceId>:*`),
  * instance-isolated data directories, and working-context fingerprinting.
  */
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { mkdirSync } from 'node:fs';
 import { Check } from 'typebox/value';
 import type { TSchema } from 'typebox';
@@ -149,6 +150,7 @@ export interface AppRuntimeInstance {
   operationToolName(operation: string): string | undefined;
   operationAllowed(operation: string): boolean;
   operationReadOnly(operation: string): boolean | undefined;
+  operationParallel?(operation: string): boolean;
   nativeDefinition(toolName: string): NativeActionDefinition | undefined;
   nativeAllowed(toolName: string): boolean;
   nativeExecute(toolName: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<unknown>;
@@ -345,6 +347,18 @@ export interface CreateAppInstanceSyncOptions extends CreateAppInstanceOptions {
   /** When activating synchronously, skip `onStart` hooks (useful for offline/mock fixtures without network). */
   readonly skipStartHooks?: boolean;
 }
+
+function parallelQuery(tool: AppTool | undefined): boolean {
+  return tool?.readOnly === true && tool.executionMode === 'parallel';
+}
+
+// setup() can capture ctx.recordAction. Keep its authority bounded by the active
+// invocation, including across awaits and after an AppCall has closed.
+const invocation = new AsyncLocalStorage<'read-only' | {
+  write: () => void;
+  signal: AbortSignal;
+  runtime: ToolRuntime;
+}>();
 
 function buildAppInstanceCore(options: CreateAppInstanceOptions) {
   const {
@@ -812,24 +826,38 @@ function buildAppInstanceCore(options: CreateAppInstanceOptions) {
     ...(semantics ? { semantics } : {}),
     recordAction: async (operation, args, dispatch, actionOptions = {}) => {
       assertActive();
+      const scope = invocation.getStore();
+      if (scope === 'read-only') throw new ActionNotDispatchedError('This read-only tool cannot perform external actions.');
+      scope?.write();
+      const instance = hostRef?.get(instanceId);
+      if (!permitsOperation(permissions, operation) || (instance?.hasOperation(operation)
+        && (!instance.operationAllowed(operation) || instance.operationReadOnly(operation)))) {
+        throw new ActionNotDispatchedError(`Operation "${operation}" is not enabled for writes.`);
+      }
       const kind = formatAppToolName(instanceId, operation, traits.multiInstance);
+      const policies = scope?.runtime.config.policies;
+      const target = instance?.chatTarget(kind, args, policies);
+      if (policies && [target, actionOptions.conversation].some(ref => ref && conversationPolicyMode(policies, ref) === 'observe-only')) {
+        throw new ActionNotDispatchedError('Outgoing action blocked by observe-only conversation policy.');
+      }
+      const conversation = target ?? actionOptions.conversation;
+      const thought = scope?.runtime.context();
       const key = actionOptions.key ?? `${kind}:${crypto.randomUUID()}`;
-      const attempt = store.beginAction(key, kind, args, [], [], actionsPerHour, actionOptions.conversation, chatAction(kind));
+      const attempt = store.beginAction(key, kind, args, [...thought?.sources ?? []], [...thought?.triggers ?? []],
+        scope ? scope.runtime.config.limits.actionsPerHour : actionsPerHour, conversation, chatAction(kind));
       if (attempt.fresh) {
         let dispatched = false;
-        const callSignal = actionOptions.signal
-          ? AbortSignal.any([controller.signal, actionOptions.signal])
-          : controller.signal;
+        const callSignal = AbortSignal.any([controller.signal, ...scope ? [scope.signal] : [], ...actionOptions.signal ? [actionOptions.signal] : []]);
         try {
           callSignal.throwIfAborted();
           dispatched = true;
           const result = await dispatch(callSignal);
-          store.finishAction(attempt.action.id, 'success', result, actionOptions.conversation);
+          store.finishAction(attempt.action.id, 'success', result, conversation);
         } catch (error) {
           const status = !dispatched || isActionNotDispatched(error) || definitelyFailed(error, operation)
             ? 'failed'
             : 'unknown';
-          store.finishAction(attempt.action.id, status, nativeErrorResult(error), actionOptions.conversation);
+          store.finishAction(attempt.action.id, status, nativeErrorResult(error), conversation);
         }
       }
       return { outcome: receipt(store.actionById(attempt.action.id)!), reused: !attempt.fresh };
@@ -1531,7 +1559,7 @@ function buildAppInstanceCore(options: CreateAppInstanceOptions) {
         query: async (targetInstanceId, operation, parameters) => {
           check();
           if (!hostRef) throw new ActionNotDispatchedError('AppHost is not attached.');
-          return hostRef.queryOperation(targetInstanceId, operation, parameters, runtime, combined);
+          return hostRef.queryOperation(targetInstanceId, operation, parameters, runtime, combined, parallelQuery(entry.tool));
         },
         action: async (targetInstanceId, operation, parameters): Promise<AppActionResult> => {
           write();
@@ -1606,7 +1634,11 @@ function buildAppInstanceCore(options: CreateAppInstanceOptions) {
     };
 
     try {
-      const result = await entry.tool.execute(args, call);
+      check();
+      const result = await invocation.run(
+        entry.tool.readOnly || thought.reviewing ? 'read-only' : { write, signal: combined, runtime },
+        () => entry.tool.execute(args, call),
+      );
       check();
       return result;
     } finally {
@@ -1698,6 +1730,7 @@ function buildAppInstanceCore(options: CreateAppInstanceOptions) {
       const catalog = findCatalogByOp(operation);
       return catalog ? catalog.allowedOperation(operation) : false;
     },
+    operationParallel: operation => parallelQuery(registeredToolsByBare.get(operation)?.tool),
     operationReadOnly: operation => {
       const custom = registeredToolsByBare.get(operation);
       if (custom) return Boolean(custom.tool.readOnly);
@@ -1711,7 +1744,9 @@ function buildAppInstanceCore(options: CreateAppInstanceOptions) {
       if (!catalog) {
         return Promise.reject(new ActionNotDispatchedError(`Unknown native operation "${toolName}" on "${instanceId}".`));
       }
-      return catalog.execute(toolName, args, signal);
+      return catalog.definition(toolName)?.readOnly
+        ? invocation.run('read-only', () => catalog.execute(toolName, args, signal))
+        : catalog.execute(toolName, args, signal);
     },
     executeCustomOperation: async (operation, args, runtime, signal, readOnlyOnly) => {
       const entry = registeredToolsByBare.get(operation);
@@ -1804,9 +1839,7 @@ function buildAppInstanceCore(options: CreateAppInstanceOptions) {
             ? registeredToolsByBare.get(entry.tool.insertBefore)!.toolName
             : entry.tool.insertBefore
           : undefined;
-        const executionMode = entry.tool.readOnly === true && entry.tool.executionMode === 'parallel'
-          ? 'parallel'
-          : 'sequential';
+        const executionMode = parallelQuery(entry.tool) ? 'parallel' : 'sequential';
         return {
           ...runtime.tool(entry.toolName, entry.tool.description, entry.schema, async (args, signal) => {
             const collector = { images: [] as { type: 'image'; data: string; mimeType: string }[], labels: [] as string[] };
@@ -2386,7 +2419,9 @@ export class AppHost implements ToolExtensions {
     args: Record<string, unknown>,
     runtime: ToolRuntime,
     signal: AbortSignal,
+    parallel = false,
   ): Promise<unknown> {
+    runtime.check(signal);
     const instance = this.get(instanceId);
     if (!instance || !instance.enabled()) {
       throw new ActionNotDispatchedError(`App instance "${instanceId}" is unavailable or disabled.`);
@@ -2401,6 +2436,12 @@ export class AppHost implements ToolExtensions {
       throw new ActionNotDispatchedError(`The operator has not enabled "${operation}" on "${instanceId}".`);
     }
     const toolName = instance.operationToolName(operation)!;
+    if (runtime.context().reviewing && !instance.reviewTools().includes(toolName)) {
+      throw new ActionNotDispatchedError(`Operation "${toolName}" is not available during memory review.`);
+    }
+    if (parallel && !instance.operationParallel?.(operation)) {
+      throw new ActionNotDispatchedError(`Operation "${toolName}" does not allow parallel queries. Use a sequential caller.`);
+    }
     const nativeDef = instance.nativeDefinition(toolName);
     if (nativeDef) {
       const result = await runtime.query(toolName, args, signal);
