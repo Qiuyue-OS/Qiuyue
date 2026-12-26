@@ -805,6 +805,11 @@ test('restoreBackup supports backward-compatible v1 manifests and preserves exis
       excluded: ['credentialsFile'],
     };
     writeFileSync(join(v1SnapDir, 'manifest.json'), JSON.stringify(v1Manifest, null, 2));
+    assert.throws(() => inspectBackup(v1SnapDir), /missing systemPromptFile/i);
+    mkdirSync(join(v1SnapDir, 'system-prompt'));
+    writeFileSync(join(v1SnapDir, 'system-prompt', 'system-prompt.md'), cfg.systemPrompt!);
+    v1Manifest.files.push('system-prompt/system-prompt.md');
+    writeFileSync(join(v1SnapDir, 'manifest.json'), JSON.stringify(v1Manifest));
 
     // Pre-populate target appsDataDirectory to verify v1 restore does NOT wipe it!
     mkdirSync(join(targetDir, 'data', 'apps', 'existing_inst'), { recursive: true });
@@ -826,6 +831,7 @@ test('restoreBackup supports backward-compatible v1 manifests and preserves exis
     assert.equal(res.restored, true);
     assert.equal(res.integrityOk, true);
     assert.equal(readFileSync(join(targetDir, 'persona.md'), 'utf8'), '# Legacy v1 Persona\n');
+    assert.equal(loadConfig(targetConfigPath).systemPrompt, cfg.systemPrompt);
     assert.equal(readFileSync(join(targetDir, 'data', 'apps', 'existing_inst', 'keep.txt'), 'utf8'), 'preserve on v1 restore');
 
     const restoredDb = new DatabaseSync(res.targetDatabase, { readOnly: true });
@@ -1246,6 +1252,7 @@ test('restoreBackup rejects escaping fallback personaFile/systemPromptFile when 
     manifest.files = manifest.files.filter((entry: string) => entry === 'config.json');
     writeFileSync(join(copyDir, 'manifest.json'), JSON.stringify(manifest));
     const snapCfg = JSON.parse(readFileSync(join(copyDir, 'config.json'), 'utf8'));
+    if (field === 'personaFile') delete snapCfg.systemPromptFile;
     snapCfg[field] = '../outside-secret.txt';
     writeFileSync(join(copyDir, 'config.json'), JSON.stringify(snapCfg));
     return copyDir;
@@ -1523,15 +1530,15 @@ test('restoreBackup rejects overlapping restore destinations in both dryRun and 
       [
         'prompt-inside-apps',
         c => {
-          c.systemPromptFile = 'data/apps/prompt.md';
+          c.systemPromptFile = 'data/apps/system-prompt.md';
         },
         /overlap with target appsDataDirectory/i,
       ],
       [
         'duplicate-planned-file',
         c => {
-          c.personaFile = 'shared.md';
-          c.systemPromptFile = 'shared.md';
+          c.personaFile = 'system-prompt.md';
+          c.systemPromptFile = 'system-prompt.md';
         },
         /Conflicting restore destination/i,
       ],
@@ -1834,7 +1841,7 @@ test('restoreBackup dryRun catches ancestor/descendant plannedFiles, directory l
   try {
     // 1. plannedFiles ancestor/descendant overlap (including against targetDatabase)
     for (const [name, mutate] of [
-      ['file-ancestor', (c: Record<string, any>) => { c.personaFile = 'notes'; c.systemPromptFile = 'notes/system.md'; }],
+      ['file-ancestor', (c: Record<string, any>) => { c.personaFile = 'notes'; c.systemPromptFile = 'notes/system-prompt.md'; }],
       ['db-ancestor', (c: Record<string, any>) => { c.database = 'data/life'; c.personaFile = 'data/life/persona.md'; }],
     ] as const) {
       const snap = makeSnap(name, mutate);
@@ -1987,7 +1994,8 @@ test('restoreBackup safety backup preserves distinct existing targetDatabase and
     dbB.exec("CREATE TABLE marker(v TEXT); INSERT INTO marker VALUES ('db-b');");
     dbB.close();
     writeFileSync(join(bothDir, 'active-persona.md'), 'active-persona');
-    writeFileSync(join(bothDir, 'active-prompt.md'), 'active-prompt');
+    const activePrompt = 'active-prompt {{persona}}\n<!-- current-context -->';
+    writeFileSync(join(bothDir, 'active-prompt.md'), activePrompt);
     writeFileSync(join(bothDir, 'persona.md'), 'doomed-persona');
     writeFileSync(join(bothDir, 'system-prompt.md'), 'doomed-prompt');
     writeFileSync(
@@ -2010,7 +2018,7 @@ test('restoreBackup safety backup preserves distinct existing targetDatabase and
     assertPosixMode(join(bothRes.safetyBackupDir, 'target-database'), 0o700);
     assertPosixMode(join(bothRes.safetyBackupDir, 'target-database', 'life.sqlite'), 0o600);
     assert.equal(readFileSync(join(bothRes.safetyBackupDir, 'persona', 'active-persona.md'), 'utf8'), 'active-persona');
-    assert.equal(readFileSync(join(bothRes.safetyBackupDir, 'system-prompt', 'active-prompt.md'), 'utf8'), 'active-prompt');
+    assert.equal(readFileSync(join(bothRes.safetyBackupDir, 'system-prompt', 'active-prompt.md'), 'utf8'), activePrompt);
     assert.equal(readFileSync(join(bothRes.safetyBackupDir, 'target-files', 'persona', 'persona.md'), 'utf8'), 'doomed-persona');
     assert.equal(readFileSync(join(bothRes.safetyBackupDir, 'target-files', 'system-prompt', 'system-prompt.md'), 'utf8'), 'doomed-prompt');
     assertPosixMode(join(bothRes.safetyBackupDir, 'target-files'), 0o700);
@@ -2310,7 +2318,83 @@ test('invalid or incomplete policy snapshots are rejected before replacing any f
   after.close();
 });
 
-test('policy restore failure leaves the original file and database intact and releases locks', t => {
+test('hot snapshots require every referenced template even after startup and alongside a policy', t => {
+  const { dir, configPath, cfg } = setupWorkspace();
+  const raw = JSON.parse(readFileSync(configPath, 'utf8'));
+  const template = join(dir, raw.systemPromptFile);
+  const store = new Store(cfg.database);
+  t.after(() => { store.close(); rmSync(dir, { recursive: true, force: true }); });
+  writeFileSync(join(dir, 'policy.md'), 'independent');
+  for (const systemPolicyFile of [undefined, 'policy.md']) {
+    writeFileSync(configPath, JSON.stringify({ ...raw, systemPolicyFile }));
+    const running = loadConfig(configPath);
+    const root = join(dir, 'snapshots');
+    const backup = () => createBackup(configPath, running, root, undefined, store);
+    const before = existsSync(root) ? readdirSync(root) : [];
+    for (const contents of [undefined, '  ', '{{persona}}', '<!-- current-context -->']) {
+      if (contents === undefined) rmSync(template);
+      else writeFileSync(template, contents);
+      assert.throws(backup, /systemPromptFile|system prompt template/i);
+      assert.deepEqual(readdirSync(root), before);
+    }
+    writeFileSync(template, cfg.systemPrompt!);
+    assert.ok(inspectBackup(backup().backupDir).files.includes('system-prompt/system-prompt.md'));
+  }
+});
+
+test('external templates must match the manifest and remain loadable between preview and restore', t => {
+  const { dir, configPath, cfg } = setupWorkspace();
+  const target = mkdtempSync(join(tmpdir(), 'template-target-'));
+  t.after(() => { for (const path of [dir, target]) rmSync(path, { recursive: true, force: true }); });
+  const store = new Store(cfg.database);
+  const { backupDir, manifest } = createBackup(configPath, cfg, undefined, undefined, store);
+  store.close();
+  const dest = join(target, 'config.json');
+  const config = join(backupDir, 'config.json');
+  const template = join(backupDir, 'system-prompt', 'system-prompt.md');
+  const raw = JSON.parse(readFileSync(config, 'utf8'));
+  const reject = () => {
+    const error = /systemPromptFile|system prompt template|system-prompt/i;
+    assert.throws(() => inspectBackup(backupDir), error);
+    for (const dryRun of [true, false]) assert.throws(() => restoreBackup(backupDir, dest, { dryRun }), error);
+    assert.deepEqual(readdirSync(target), []);
+  };
+  for (const systemPromptFile of [null, undefined, '  ', 'different.md']) {
+    writeFileSync(config, JSON.stringify({ ...raw, systemPromptFile }));
+    reject();
+  }
+  for (const field of ['systemPolicyFile', 'credentialsFile']) {
+    writeFileSync(config, JSON.stringify({ ...raw, [field]: './' + raw.systemPromptFile }));
+    reject();
+  }
+  writeFileSync(config, JSON.stringify(raw));
+  const manifestFile = join(backupDir, 'manifest.json');
+  writeFileSync(manifestFile, JSON.stringify({ ...manifest, files: manifest.files.filter(f => !f.startsWith('system-prompt/')) }));
+  reject();
+  writeFileSync(manifestFile, JSON.stringify(manifest));
+  restoreBackup(backupDir, dest, { dryRun: true });
+  for (const contents of ['', '{{persona}}', 'no insertion marker']) {
+    writeFileSync(template, contents);
+    reject();
+  }
+  rmSync(template);
+  reject();
+  writeFileSync(template, cfg.systemPrompt!);
+  restoreBackup(backupDir, dest);
+  assert.equal(loadConfig(dest).systemPrompt, cfg.systemPrompt);
+  const active = join(target, raw.systemPromptFile);
+  writeFileSync(active, 'invalid current template');
+  for (const dryRun of [true, false]) assert.throws(() => restoreBackup(backupDir, dest, { dryRun }), /system prompt template/i);
+  assert.equal(readFileSync(active, 'utf8'), 'invalid current template');
+  const previous = 'previous ' + cfg.systemPrompt;
+  writeFileSync(active, previous);
+  const { safetyBackupDir } = restoreBackup(backupDir, dest);
+  assert.equal(loadConfig(dest).systemPrompt, cfg.systemPrompt);
+  restoreBackup(safetyBackupDir!, dest);
+  assert.equal(loadConfig(dest).systemPrompt, previous);
+});
+
+test('policy or template restore failure leaves the original files and database intact and releases locks', t => {
   const { dir, configPath } = setupWorkspace();
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const path = join(dir, 'policy.md');
@@ -2323,6 +2407,9 @@ test('policy restore failure leaves the original file and database intact and re
   store.setActivity('unchanged', []);
   store.close();
   writeFileSync(path, 'current policy');
+  const full = join(dir, raw.systemPromptFile);
+  const previous = 'current ' + cfg.systemPrompt;
+  writeFileSync(full, previous);
   const rename = fs.renameSync;
   let failAt = path;
   t.mock.method(fs, 'renameSync', (from: fs.PathLike, to: fs.PathLike) => {
@@ -2331,9 +2418,10 @@ test('policy restore failure leaves the original file and database intact and re
   });
   syncBuiltinESMExports();
   try {
-    for (failAt of [path, cfg.database]) {
+    for (failAt of [path, full, cfg.database]) {
       assert.throws(() => restoreBackup(backupDir, configPath), /synthetic replacement failure/);
       assert.equal(readFileSync(path, 'utf8'), 'current policy');
+      assert.equal(readFileSync(full, 'utf8'), previous);
       assert.equal(daemonLeaseHeld(cfg.database), false);
       assert.equal(existsSync(cfg.database + '.restore.lock'), false);
       const after = new Store(cfg.database);
