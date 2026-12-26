@@ -191,19 +191,21 @@ export function App({ initial }) {
     const change = async () => {
       const next = parseRoute();
       const target = location.hash;
-      const leavingView = route.id === 'apps' && route.subtab?.startsWith('view:') && route.subtab !== next.subtab;
-      if (route.id !== next.id || leavingView) {
+      const switchingView = route.id === 'apps' && route.subtab !== next.subtab
+        && [route.subtab, next.subtab].some(tab => tab?.startsWith('view:'));
+      if (route.id !== next.id || switchingView) {
         const leave = await canLeavePage();
         if (location.hash !== target) return;
         if (!leave) {
           history.replaceState(null, '', previous || '#/overview');
           return;
         }
+        // A subtab history change leaves the in-place chat and its draft mounted.
+        setLocalChatOpen(false);
         window.scrollTo?.(0, 0);
       }
       previous = location.hash;
       setMenuOpen(false);
-      setLocalChatOpen(false);
       setRoute(next);
     };
     addEventListener('hashchange', change);
@@ -315,9 +317,10 @@ export function App({ initial }) {
           ${!overview.config.valid && overview.onboarding?.configExists
             ? html`<a href="#/config/raw"><${Badge} kind="bad">${t('Check config', '修复配置')}<//></a>`
             : pending ? html`<button type="button" class="restart-badge" title=${restartTitle} aria-label=${restartTitle}
-                onClick=${handlePendingRestart}><${Icon} name="refresh" />${t('Restart needed', '待重启')}</button>` : null}
+                onClick=${handlePendingRestart}><${Icon} name="refresh" /><span>${t('Restart needed', '待重启')}</span></button>` : null}
           ${localChatInstance && state.ready
-            ? html`<button type="button" class="ghost top-chat" onClick=${openLocalChat}><${Icon} name="chat" />${t('Local chat', '本地对话')}</button>` : null}
+            ? html`<button type="button" class="ghost top-chat" aria-label=${t('Local chat', '本地对话')}
+                title=${t('Local chat', '本地对话')} onClick=${openLocalChat}><${Icon} name="chat" /><span class="top-chat-label">${t('Local chat', '本地对话')}</span></button>` : null}
           <${Appearance} />
         </div>
       </header>

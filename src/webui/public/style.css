@@ -2440,6 +2440,9 @@ button.feed-more { background: none; border: 0; box-shadow: none; padding: 6px 0
   .gallery-filter-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
+@media (max-width: 760px) {
+  .topbar .appearance-label { display: none; }
+}
 @media (max-width: 680px) {
   .apps-filters .kind-pills { display: none; }
   .apps-filters select.app-category { display: block; width: 39%; min-height: 44px; }
@@ -2457,7 +2460,9 @@ button.feed-more { background: none; border: 0; box-shadow: none; padding: 6px 0
   .panel-identity { gap: 7px; }
   .live-notice { padding: 2px 7px; gap: 4px; font-size: 11px; }
   .topbar-right .restart-badge { padding: 3px 8px; font-size: 11.5px; }
-  .topbar .appearance-label, .topbar .top-chat { display: none; }
+  .topbar .top-chat-label { display: none; }
+  .topbar-right .top-chat { width: 40px; min-height: 40px; padding: 0; justify-content: center; }
+  .topbar-right .top-chat .ui-icon { width: 18px; height: 18px; }
   .topbar .theme-trigger { width: 36px; height: 36px; padding: 0; }
   .topbar .theme-chip { height: 16px; width: 16px; }
   .content { padding: 18px 14px 38px; gap: 14px; }
@@ -2523,6 +2528,8 @@ button.feed-more { background: none; border: 0; box-shadow: none; padding: 6px 0
 }
 
 @media (max-width: 500px) {
+  .topbar-right .restart-badge:lang(en) { width: 36px; height: 36px; justify-content: center; padding: 0; }
+  .topbar-right .restart-badge:lang(en) > span { display: none; }
   .live-notice { width: 26px; height: 26px; min-height: 26px; padding: 0; gap: 0; justify-content: center; }
   .live-notice-text { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   .hero-controls { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -2862,8 +2869,11 @@ button.feed-more { background: none; border: 0; box-shadow: none; padding: 6px 0
   text-overflow: ellipsis;
 }
 .local-chat-instance-badge {
-  display: inline-flex;
-  align-items: center;
+  max-width: 50%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  display: block;
   height: 22px;
   padding: 0 8px;
   border-radius: 6px;
@@ -2871,7 +2881,7 @@ button.feed-more { background: none; border: 0; box-shadow: none; padding: 6px 0
   border: 1px solid var(--line);
   color: var(--muted);
   font-size: 11.5px;
-  line-height: 1;
+  line-height: 20px;
   flex-shrink: 0;
 }
 .local-chat-modal .modal-head-actions {
@@ -3894,4 +3904,17 @@ button.feed-more { background: none; border: 0; box-shadow: none; padding: 6px 0
 }
 @media (max-width: 640px) {
   .schema-array-grid { grid-template-columns: 1fr; }
+}
+
+@media (max-width: 540px) {
+  .local-chat-modal .modal > .card-head {
+    flex-direction: column;
+    align-items: stretch;
+    height: auto;
+    padding: 7px 10px;
+    gap: 5px;
+  }
+  .local-chat-modal .modal-head-title { flex: none; justify-content: space-between; }
+  .local-chat-modal .modal-head-actions { justify-content: space-between; }
+  .local-chat-modal .modal-head-actions button { padding-inline: 5px; }
 }

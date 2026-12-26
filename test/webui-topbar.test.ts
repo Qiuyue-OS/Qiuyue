@@ -87,15 +87,30 @@ async function mountShell(
       this.closed = true;
     }
   }
+  // linkedom iterates a live Map. In Chromium a new listener (including
+  // a confirmation's cancellation handler) only sees the next hashchange.
+  const hashListeners = new Set<() => void>();
   const globals = {
     window,
     document,
     location,
+    history: { replaceState(_data: unknown, _title: string, url: string) { location.hash = url; } },
+    FileReader: class {
+      result = 'data:image/png;base64,AA==';
+      onload?: () => void;
+      readAsDataURL() { this.onload?.(); }
+    },
     navigator: { language: initial.lang },
     EventSource: FakeEventSource,
     matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
-    addEventListener: window.addEventListener.bind(window),
-    removeEventListener: window.removeEventListener.bind(window),
+    addEventListener(type: string, fn: () => void) {
+      if (type === 'hashchange') hashListeners.add(fn);
+      else window.addEventListener(type, fn);
+    },
+    removeEventListener(type: string, fn: () => void) {
+      if (type === 'hashchange') hashListeners.delete(fn);
+      else window.removeEventListener(type, fn);
+    },
     scrollTo() {},
   };
   const previous = Object.keys(globals).map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const);
@@ -162,7 +177,7 @@ async function mountShell(
   const navigate = async (nextHash: string) => {
     await flush(() => {
       location.hash = nextHash;
-      window.dispatchEvent(new window.Event('hashchange'));
+      for (const fn of [...hashListeners]) fn();
     });
   };
   const refresh = async () => {
@@ -184,7 +199,7 @@ async function mountShell(
       source.onerror?.();
     });
   };
-  return { document, root, location, clickElement, clickButton, navigate, refresh, emitLive, emitLiveError };
+  return { document, root, location, flush, clickElement, clickButton, navigate, refresh, emitLive, emitLiveError };
 }
 
 test('topbar removes the redundant sync-button while keeping nav-trigger and restart-badge styles', () => {
@@ -541,4 +556,64 @@ test('Local chat button preserves unready protection when daemon is stopped, sta
       assert.equal(root.querySelector('.topbar .top-chat'), null, `${label}: topbar must hide Local chat`);
     });
   }
+});
+
+
+test('topbar Local Chat keeps unsent text and pictures across same-page history and confirms route changes and pending delivery', async t => {
+  let finish!: (res: Response) => void;
+  let sent = 0;
+  const pending = new Promise<Response>(resolve => { finish = resolve; });
+  const initial = makeOverview({ lang: 'en', daemon: { running: true, changed: [] } });
+  const { root, document, location, flush, clickElement, navigate, emitLive } = await mountShell(t, {
+    initial,
+    onFetch: async url => {
+      if (url === '/api/overview') return Response.json(initial);
+      if (url.endsWith('/uploads')) return Response.json({ token: 'upload' });
+      if (url.endsWith('/local-chat')) { sent++; return pending; }
+      return Response.json({ data: { items: [] }, items: [] });
+    },
+  });
+  await emitLive({ type: 'snapshot', connected: true, status: { ready: true, paused: false }, items: [] });
+  await navigate('#/overview/logs');
+  const open = () => clickElement(root.querySelector('.top-chat'), 'Local chat');
+  const input = () => document.querySelector<HTMLTextAreaElement>('.local-chat-composer textarea');
+  const cancel = () => clickElement(document.querySelector('.confirm-choice .modal-foot .ghost'), 'cancel');
+  await open();
+  await flush(() => {
+    const el = input()!;
+    el.value = 'unsent';
+    el.dispatchEvent(new window.Event('input'));
+    const file = document.querySelector('input[type=file]')!;
+    Object.defineProperty(file, 'files', { value: [{ name: 'fixture.png', type: 'image/png', size: 1 }] });
+    file.dispatchEvent(new window.Event('change'));
+  });
+  for (const path of ['#/overview', '#/overview/timeline', '#/overview']) {
+    await navigate(path);
+    assert.equal(input()?.value, 'unsent');
+    assert.ok(document.querySelector('.local-chat-attachments img'));
+  }
+  await clickElement(document.querySelector('.modal-close-btn'), 'close');
+  assert.match(document.querySelector('.confirm-choice')!.textContent!, /discard all unsent drafts/i);
+  await cancel();
+  await flush(() => { document.querySelector('.local-chat-composer')!.dispatchEvent(new window.Event('submit')); });
+  assert.equal(sent, 1);
+  await navigate('#/apps');
+  assert.match(document.querySelector('.confirm-choice')!.textContent!, /unconfirmed/i);
+  await cancel();
+  assert.equal(location.hash, '#/overview');
+  assert.equal(input()?.value, 'unsent');
+  await flush(() => { finish(Response.json({})); });
+  assert.match(document.querySelector('.local-chat-composer-error')!.textContent!, /unconfirmed/i);
+  assert.equal(sent, 1);
+  await navigate('#/apps');
+  await clickElement(document.querySelector('.confirm-choice .modal-foot .danger'), 'discard');
+  assert.equal(input(), null);
+  assert.equal(sent, 1);
+});
+
+test('narrow layout retains a named Local Chat icon button', async t => {
+  const { root } = await mountShell(t);
+  assert.equal(root.querySelector('.top-chat')?.getAttribute('aria-label'), '本地对话');
+  const css = readFileSync(new URL('../src/webui/public/style.css', import.meta.url), 'utf8');
+  assert.doesNotMatch(css, /\.top-chat\s*\{[^}]*display:\s*none/);
 });

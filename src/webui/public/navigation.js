@@ -21,19 +21,23 @@ function warnOnUnload(event) {
   event.preventDefault();
   event.returnValue = '';
 }
-export function useUnsavedChanges(dirty) {
+export function useUnsavedChanges(dirty, warning = '') {
   useLayoutEffect(() => {
     if (!dirty) return;
-    const editor = {};
+    const editor = { warning };
     editors.add(editor);
     if (editors.size === 1) globalThis.addEventListener?.('beforeunload', warnOnUnload);
     return () => {
       editors.delete(editor);
       if (!editors.size) globalThis.removeEventListener?.('beforeunload', warnOnUnload);
     };
-  }, [dirty]);
+  }, [dirty, warning]);
 }
 
 export async function canLeavePage() {
-  return !editors.size || confirmAction(t('Discard unsaved changes and leave this page?', '放弃未保存的修改并离开此页？'), t('Discard and leave', '放弃并离开'), true);
+  if (!editors.size) return true;
+  const warnings = new Set([...editors].map(editor => editor.warning || t(
+    'Discard unsaved changes and leave this page?', '放弃未保存的修改并离开此页？',
+  )));
+  return confirmAction([...warnings].join(' '), t('Discard and leave', '放弃并离开'), true);
 }

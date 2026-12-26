@@ -2302,12 +2302,12 @@ function AppView({ instance, onClose, live, overview, refresh, onReloaded, revis
   const sending = submitting || reading;
   const drafts = useRef(new Map()).current;
   const [dirty, setDirty] = useState(false);
-  useUnsavedChanges(dirty);
+  const warning = submitting
+    ? t('Delivery is still unconfirmed. Closing discards the drafts. Check the conversation before resending.',
+      '发送结果尚未确认。关闭会放弃草稿，请先查看对话记录再决定是否重发。')
+    : t('Close Local Chat and discard all unsent drafts?', '关闭本地对话会放弃各房间未发送的草稿，确定关闭？');
+  useUnsavedChanges(dirty || sending, warning);
   const closeView = async () => {
-    const warning = submitting
-      ? t('Delivery is still unconfirmed. Closing discards the drafts. Check the conversation before resending.',
-        '发送结果尚未确认。关闭会放弃草稿，请先查看对话记录再决定是否重发。')
-      : t('Close Local Chat and discard all unsent drafts?', '关闭本地对话会放弃各房间未发送的草稿，确定关闭？');
     if ((sending || drafts.size) && !await confirmAction(warning, t('Discard and close', '放弃并关闭'), true)) return;
     onClose?.();
   };
