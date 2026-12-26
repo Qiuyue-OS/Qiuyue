@@ -11,15 +11,46 @@ import { parseHTML } from 'linkedom';
 import { loginPage } from '../src/webui/login.js';
 
 const boot = readFileSync(new URL('../desktop/ui/index.html', import.meta.url), 'utf8');
+const bootScript = boot.match(/<script>([\s\S]*?)<\/script>/)?.[1]
+  ?? readFileSync(new URL('../desktop/ui/boot.js', import.meta.url), 'utf8');
+
+test('a lost splash reply leaves startup unconfirmed and Retry can open a late success without restarting', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  for (const language of ['zh-CN', 'en']) {
+    const { document } = parseHTML(boot);
+    const calls: string[] = [], visits: string[] = [];
+    const loginUrl = 'http://127.0.0.1:55001/login';
+    const invoke = async (command: string) => {
+      calls.push(command);
+      return calls.length === 1 ? new Promise(() => {}) : { loginUrl };
+    };
+    runInNewContext(bootScript, {
+      window: { __TAURI_INTERNALS__: { invoke } }, document, navigator: { language },
+      location: { replace: (url: string) => visits.push(url) }, setTimeout, clearTimeout, URL,
+    });
+    t.mock.timers.tick(120);
+    t.mock.timers.tick(4000);
+    await setImmediate();
+    assert.equal(document.getElementById('title')!.textContent,
+      language === 'zh-CN' ? '无法确认启动状态' : 'Startup status unavailable');
+    assert.equal(document.getElementById('actions')!.hidden, false);
+    document.getElementById('retry')!.click();
+    await setImmediate();
+    assert.deepEqual(calls, ['get_boot_state', 'get_boot_state']);
+    assert.deepEqual(visits, [loginUrl]);
+    t.mock.timers.tick(10_000);
+    await setImmediate();
+    assert.equal(document.getElementById('title')!.textContent,
+      language === 'zh-CN' ? '无法打开控制面板' : 'Could not open the control panel');
+  }
+});
 
 test('the splash presents recovery when IPC is unavailable and a single retry navigates only to loopback login', async t => {
   const { document } = parseHTML(boot);
-  const source = boot.match(/<script>([\s\S]*?)<\/script>/)?.[1]
-    ?? readFileSync(new URL('../desktop/ui/boot.js', import.meta.url), 'utf8');
   const calls: string[] = [], visits: string[] = [];
   const shell: { __TAURI_INTERNALS__?: { invoke: (command: string) => Promise<unknown> } } = {};
   t.mock.timers.enable({ apis: ['setTimeout'] });
-  runInNewContext(source, {
+  runInNewContext(bootScript, {
     window: shell, document, navigator: { language: 'zh-CN' }, location: { replace: (url: string) => visits.push(url) },
     setTimeout, clearTimeout, URL,
   });

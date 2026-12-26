@@ -545,8 +545,8 @@ pub fn run() {
                                 .dialog()
                                 .message(tr(
                                     is_zh,
-                                    "秋月 OS 仍在系统托盘后台运行。点击托盘图标可回到窗口，右键可退出。",
-                                    "Qiuyue OS is still running in the tray. Click the icon to reopen, or right-click to quit.",
+                                    "秋月 OS 仍在后台运行。可从系统托盘菜单打开窗口或退出。",
+                                    "Qiuyue OS is running in the background. Use the tray menu to reopen or quit.",
                                 ))
                                 .title(tr(is_zh, "秋月 OS", "Qiuyue OS"))
                                 .kind(MessageDialogKind::Info)

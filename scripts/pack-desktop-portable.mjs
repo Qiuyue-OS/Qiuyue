@@ -38,24 +38,26 @@ function portableReadme(version, platform) {
       ? 'Double-click `Qiuyue OS.app` to start.'
       : 'Run `./qiuyue-os` to start.';
   const exeHintZh = platform === 'win32'
-    ? '直接双击 `QiuyueOS.exe` 启动。'
+    ? '双击 `QiuyueOS.exe` 启动。'
     : platform === 'darwin'
-      ? '直接双击 `Qiuyue OS.app` 启动。'
+      ? '双击 `Qiuyue OS.app` 启动。'
       : '运行 `./qiuyue-os` 启动。';
   return `Qiuyue OS Portable Edition (v${version})
 秋月 OS 便携版（v${version}）
 
 [中文说明]
-1. 请先将整个压缩包完整解压到一个普通目录（不要在压缩软件预览窗口内直接双击）。
+1. 将全部文件解压到可写的文件夹。
 2. ${exeHintZh}
-3. 同目录下的 portable.flag 会开启便携模式：你的配置、人设、凭据、记忆与已装应用全部保存在本目录的 userdata/ 文件夹内。
-4. 升级新版时，保留 userdata/ 文件夹并替换其余程序文件，或直接在界面里导出/恢复「生命快照」。
+3. 保留程序旁的 portable.flag。配置、人设、凭据、记忆和已装应用默认保存在 userdata/。
+4. 升级前退出秋月 OS，保留 userdata/，替换程序文件。
+5. 迁移时可复制整个文件夹（含凭据），或使用「生命快照」（不含凭据和应用包）。
 
 [English]
-1. Extract the full archive to a regular folder before launching.
+1. Extract the full archive to a writable folder.
 2. ${exeHint}
-3. Because portable.flag sits beside the app, all config, persona, credentials, memories, and installed apps stay inside ./userdata/.
-4. Copy the entire folder to migrate to another machine, or use Life Snapshots in the UI.
+3. Keep portable.flag beside the app. Settings, persona, credentials, memories, and installed apps default to userdata/.
+4. To upgrade, quit Qiuyue OS, keep userdata/, and replace the program files.
+5. To migrate, copy the entire folder (including credentials) or use a Life Snapshot (excludes credentials and app packages).
 `;
 }
 

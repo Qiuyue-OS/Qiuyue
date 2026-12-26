@@ -8,7 +8,7 @@ const copyLabel = t('Copy diagnostics', '复制诊断信息');
 document.documentElement.lang = t('en', 'zh-CN');
 byId('product').textContent = t('Qiuyue OS', '秋月 OS');
 byId('details-summary').textContent = t('Technical details', '技术详情');
-retry.textContent = t('Retry', '重试启动');
+retry.textContent = t('Retry', '重试');
 copy.textContent = copyLabel;
 
 let running = false;
@@ -22,14 +22,11 @@ function preparing() {
   statusLine.textContent = t('Preparing the local service…', '正在准备本地服务…');
 }
 
-function failed(detail, guidance = t(
-  'Check that the app can access its files, then retry.',
-  '请检查应用能否读取本地文件，然后重试。',
-)) {
+function failed(detail, guidance, heading = t('Startup status unavailable', '无法确认启动状态')) {
   clearTimeout(pollTimer);
   running = false;
   boot.classList.add('failed');
-  title.textContent = t('Could not start Qiuyue OS', '秋月 OS 启动失败');
+  title.textContent = heading;
   statusLine.textContent = guidance;
   log.textContent = String(detail);
   actions.hidden = details.hidden = false;
@@ -82,23 +79,29 @@ async function check(restart = false, started = Date.now()) {
       statusLine.textContent = t('Opening the control panel…', '正在打开控制面板…');
       location.replace(loginUrl(state.loginUrl));
       pollTimer = setTimeout(() => failed(t('Navigation did not complete.', '登录页未响应。'),
-        t('Retry to reconnect to the local service.', '请重试连接本地服务。')), 10_000);
+        t('Retry to reconnect to the local service.', '请重试连接本地服务。'),
+        t('Could not open the control panel', '无法打开控制面板')), 10_000);
       return;
     }
     if (state?.error) {
-      if (!restart) { failed(state.error); return; }
+      if (!restart) {
+        failed(state.error,
+          t('Check app files and data folder access, then retry.', '请检查应用文件和数据目录权限后重试。'),
+          t('Could not start Qiuyue OS', '秋月 OS 启动失败'));
+        return;
+      }
       await invoke('retry_boot', 26_000);
       return check(false);
     }
     if (Date.now() - started > 26_000) {
       failed(t('No confirmed service status.', '还未收到服务的启动结果。'),
-        t('Retry to check whether startup has completed.', '启动用时较长，重试可重新检查状态。'));
+        t('Retry to check whether startup has completed.', '点击“重试”查看启动结果。'));
       return;
     }
     pollTimer = setTimeout(() => check(false, started), 240);
   } catch (error) {
-    failed(error?.message ?? error, t('Retry the desktop connection. If needed, quit from the tray and reopen.',
-      '请重试连接。仍无法连接时，请从系统托盘退出后重新打开。'));
+    failed(error?.message ?? error, t('Retry. If that fails, quit from the tray and reopen the app.',
+      '请重试。若仍无法连接，请从托盘退出后重新打开。'));
   }
 }
 

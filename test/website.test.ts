@@ -350,6 +350,16 @@ test('interactive life tabs, group chat x-ray, memory card lifecycle, install sw
     assert.equal(get('[data-memo-live]').hidden, false);
 
     // Install OS & deploy tabs + localized commands
+    for (const os of ['windows', 'linux', 'mac']) {
+      click(`[data-os="${os}"]`);
+      assert.match(get('[data-dl-label]').textContent!, /GitHub/);
+      assert.equal(get('.get-desktop a.btn').getAttribute('href'), 'https://github.com/Qiuyue-OS/Qiuyue/releases/latest');
+      assert.match(get('[data-first]').textContent!, /SHA256SUMS\.txt/);
+      if (os === 'windows') {
+        assert.match(get('[data-file]').textContent!, /win-x64-setup\.exe.*win-x64-portable\.zip/);
+        assert.match(get('[data-file]').textContent!, language === 'zh' ? /解压全部文件/ : /extract all files/);
+      }
+    }
     click('[data-os="mac"]');
     assert.match(get('[data-file]').textContent!, /macos-arm64\.dmg/);
     click('[data-way="source"]');

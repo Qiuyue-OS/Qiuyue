@@ -210,17 +210,17 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2), de
       const createdCount = result.created.length + result.overwritten.length;
       const lines = [
         zh
-          ? `秋月 OS 初始化完成（已写入 ${createdCount} 个文件：${result.configPath}）`
-          : `Qiuyue OS initialized (${createdCount} file(s) written: ${result.configPath})`,
+          ? `秋月 OS 初始化完成，已写入 ${createdCount} 个文件。`
+          : `Qiuyue OS initialized · ${createdCount} ${createdCount === 1 ? 'file' : 'files'} written`,
         zh
-          ? `1. 配置视觉模型与密钥：编辑 ${result.credentialsPath} 或启动管理页后在「模型与凭据」中设置`
-          : `1. Add your vision model & API key in ${result.credentialsPath} (or WebUI -> Models & keys)`,
+          ? `1. 在 ${result.configPath} 设置视觉模型，在 ${result.credentialsPath} 填写密钥。也可在管理页的「模型与凭据」中设置。`
+          : `1. Set the vision model in ${result.configPath} and the API key in ${result.credentialsPath}, or use WebUI → Models & keys.`,
         zh
           ? `2. 启动常驻服务：npm run build && npm start -- run --config ${result.configPath}`
           : `2. Start the daemon: npm run build && npm start -- run --config ${result.configPath}`,
         zh
-          ? `3. 打开管理页：npm start -- webui --config ${result.configPath}`
-          : `3. Open WebUI: npm start -- webui --config ${result.configPath}`,
+          ? `3. 另开终端启动管理页：npm start -- webui --config ${result.configPath}`
+          : `3. Start WebUI in another terminal: npm start -- webui --config ${result.configPath}`,
       ];
       print(lines.join('\n'));
     }

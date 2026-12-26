@@ -307,6 +307,8 @@ test('CLI init wires flags, installs real local-chat package, and validate warni
     // Default init prints a scannable human summary; --json emits structured JSON.
     const humanSummary = await captureCli(['init', '--config', realConfigPath]);
     assert.match(humanSummary, /Qiuyue OS initialized/);
+    assert.ok(humanSummary.includes(`vision model in ${realConfigPath} and the API key in ${join(realDir, 'credentials.json')}`));
+    assert.match(humanSummary, /another terminal/);
     assert.equal(existsSync(join(realDir, 'apps/local-chat/index.mjs')), true);
     assert.equal(existsSync(join(realDir, 'apps/local-chat/app.json')), true);
     assert.equal(loadConfig(realConfigPath).apps.local_main?.enabled, true);

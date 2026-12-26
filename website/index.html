@@ -332,7 +332,7 @@
     <div class="head">
       <p class="label"><b>02</b><span data-t="groupLabel">群聊</span></p>
       <h2 id="h-group" data-lines="groupHeading"><span>会接梗，</span><span>也知道什么时候别插嘴。</span></h2>
-      <p class="body phrases" data-phrases="groupBody"><span class="nb">不是 @ 一下才开口的问答机，</span><span class="nb">也不会条条都回。</span><span class="nb">每一轮是回了还是主动沉默，</span><span class="nb">「思考透视」里看得到。</span></p>
+      <p class="body phrases" data-phrases="groupBody"><span class="nb">没被 @ 时，</span><span class="nb">TA 也会主动接话。</span><span class="nb">每一轮是回应还是沉默，</span><span class="nb">「思考透视」里看得到。</span></p>
     </div>
     <div class="duo">
       <div class="card chat">
@@ -397,7 +397,7 @@
         <p class="memo-status" role="status" data-status></p>
 
         <div class="panel" id="mp-source" data-panel="source">
-          <p class="panel-title"><span data-t="sourcePanelTitle">依据来源</span> <span data-source-count>(1)</span></p>
+          <p class="panel-title"><span data-t="sourcePanelTitle">来源</span> <span data-source-count>(1)</span></p>
           <ul class="sources" data-sources="0">
             <li><p class="source-head"><span class="tag tag-plain">message</span><b data-t="sourceActor">小林</b><span data-t="sourceConv">周末小分队</span><time>12-23 22:03</time></p><p class="source-text" data-t="sourceText">终于到家了 累瘫</p><code data-source-id>e:0df4593e-6f24-496f-92bf-45345c4c8163</code></li>
           </ul>
@@ -406,7 +406,7 @@
         </div>
 
         <form class="panel" id="mp-correct" data-panel="correct" hidden>
-          <p class="panel-note" data-t="correctNote">保存后会生成新版本并保留旧记录（会中断当前思考）。</p>
+          <p class="panel-note" data-t="correctNote">保存会中断当前思考，生成新版本并保留旧记录。</p>
           <label class="sr-only" for="mc-text" data-t="correctLabel">修正后的内容</label>
           <textarea id="mc-text" rows="3" maxlength="200" data-editor></textarea>
           <div class="diff" data-diff></div>
@@ -421,8 +421,8 @@
 
         <div class="panel panel-danger" id="mp-forget" data-panel="forget" hidden>
           <p class="panel-title" data-t="forgetTitle">遗忘记忆: 小林</p>
-          <p class="panel-warn" data-t="forgetWarn">此操作也清除依据的原始来源及其派生内容，可能影响其他记忆、活动和承诺。</p>
-          <p class="panel-note" data-forget-count>将级联删除以下 2 条记录（含依赖索引与理解）：</p>
+          <p class="panel-warn" data-t="forgetWarn">来源、索引和派生内容也会删除，可能影响其他记忆、活动和承诺。</p>
+          <p class="panel-note" data-forget-count>将删除以下 2 条记录</p>
           <ul class="records" data-records="0">
             <li><span class="tag tag-info" data-t="memoKind">印象</span><span data-forget-r0>小林：嘴上喊累，其实想有人接一句玩笑。</span></li>
             <li><span class="tag tag-plain">message</span><span data-forget-r1>小林：终于到家了 累瘫</span></li>
@@ -553,12 +553,12 @@
           <button type="button" data-os="mac" aria-pressed="false">macOS</button>
           <button type="button" data-os="linux" aria-pressed="false">Linux</button>
         </div>
-        <a class="btn btn-primary btn-wide" href="https://github.com/Qiuyue-OS/Qiuyue/releases/latest" target="_blank" rel="noopener noreferrer"><svg aria-hidden="true"><use href="#i-down"/></svg><span data-dl-label>去下载 Windows 版</span></a>
-        <p class="file" data-file>认准文件名结尾 <code>win-x64-setup.exe</code>，免安装版选 <code>win-x64-portable.zip</code></p>
-        <p class="phone-note" data-phone hidden data-t="phoneNote">安装包要在电脑上下载。</p>
+        <a class="btn btn-primary btn-wide" href="https://github.com/Qiuyue-OS/Qiuyue/releases/latest" target="_blank" rel="noopener noreferrer"><svg aria-hidden="true"><use href="#i-down"/></svg><span data-dl-label>去 GitHub 下载 Windows 版</span></a>
+        <p class="file" data-file>安装包选 <code>win-x64-setup.exe</code>。免安装版选 <code>win-x64-portable.zip</code>，解压全部文件后打开。</p>
+        <p class="phone-note" data-phone hidden data-t="phoneNote">请在电脑上打开安装包。</p>
         <details>
-          <summary data-t="firstRunSummary">第一次打开被系统拦住？</summary>
-          <p data-first>弹出“Windows 已保护你的电脑”时，点<b>更多信息</b>，核对应用文件名后点<b>仍要运行</b>。安装包没有代码签名，请只用官方 Release 里的文件。</p>
+          <summary data-t="firstRunSummary">首次打开指南</summary>
+          <p data-first>请从官方 Release 下载，未签名时先用同版 <code>SHA256SUMS.txt</code> 核对文件。看到“Windows 已保护你的电脑”时，点<b>更多信息</b>，核对文件名后选<b>仍要运行</b>。</p>
           <a class="first-guide" href="assets/first-launch.svg" target="_blank" rel="noopener noreferrer" data-t="firstGuideLink">查看 Windows / macOS 首次打开图解 ↗</a>
         </details>
       </div>

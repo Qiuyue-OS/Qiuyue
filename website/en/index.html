@@ -357,7 +357,7 @@
     <div class="head">
       <p class="label"><b>02</b><span data-t="groupLabel">Group chat</span></p>
       <h2 id="h-group" data-lines="groupHeading"><span>Joins the banter.</span> <span>Knows when to stay quiet.</span></h2>
-      <p class="body phrases" data-phrases="groupBody">Not a bot that only speaks when pinged, and not one that replies to every line. Thought X-Ray shows why each turn responded or chose silence.</p>
+      <p class="body phrases" data-phrases="groupBody">They can join in without an @mention. Thought X-Ray shows when they replied and when they chose silence.</p>
     </div>
     <div class="duo">
       <div class="card chat">
@@ -422,7 +422,7 @@
         <p class="memo-status" role="status" data-status=""></p>
 
         <div class="panel" id="mp-source" data-panel="source">
-          <p class="panel-title"><span data-t="sourcePanelTitle">Provenance &amp; sources</span> <span data-source-count="">(1)</span></p>
+          <p class="panel-title"><span data-t="sourcePanelTitle">Sources</span> <span data-source-count="">(1)</span></p>
           <ul class="sources" data-sources="0">
             <li><p class="source-head"><span class="tag tag-plain">message</span><b data-t="sourceActor">Lin</b><span data-t="sourceConv">Weekend Crew</span><time>12-23 22:03</time></p><p class="source-text" data-t="sourceText">Finally home, completely wiped</p><code data-source-id="">e:2b65f5b2-7907-4cd4-9cda-4835c22877fa</code></li>
           </ul>
@@ -431,7 +431,7 @@
         </div>
 
         <form class="panel" id="mp-correct" data-panel="correct" hidden>
-          <p class="panel-note" data-t="correctNote">Saves a new version and keeps history (interrupts any active thought).</p>
+          <p class="panel-note" data-t="correctNote">Saving interrupts any active thought and keeps both versions.</p>
           <label class="sr-only" for="mc-text" data-t="correctLabel">Corrected content</label>
           <textarea id="mc-text" rows="3" maxlength="200" data-editor=""></textarea>
           <div class="diff" data-diff=""></div>
@@ -446,8 +446,8 @@
 
         <div class="panel panel-danger" id="mp-forget" data-panel="forget" hidden>
           <p class="panel-title" data-t="forgetTitle">Forget memory: Lin</p>
-          <p class="panel-warn" data-t="forgetWarn">This also deletes the original sources and derived content and may affect other memories, activities, and commitments.</p>
-          <p class="panel-note" data-forget-count="">2 records (including dependent indexes and understandings) will be removed:</p>
+          <p class="panel-warn" data-t="forgetWarn">Sources, indexes, and derived content are deleted too. This can affect other memories, activities, and commitments.</p>
+          <p class="panel-note" data-forget-count="">2 records will be deleted</p>
           <ul class="records" data-records="0">
             <li><span class="tag tag-info" data-t="memoKind">Impression</span><span data-forget-r0="">Lin: Says they are wiped out, mostly wants someone to crack a light joke.</span></li>
             <li><span class="tag tag-plain">message</span><span data-forget-r1="">Lin: Finally home, completely wiped</span></li>
@@ -578,12 +578,12 @@
           <button type="button" data-os="mac" aria-pressed="false">macOS</button>
           <button type="button" data-os="linux" aria-pressed="false">Linux</button>
         </div>
-        <a class="btn btn-primary btn-wide" href="https://github.com/Qiuyue-OS/Qiuyue/releases/latest" target="_blank" rel="noopener noreferrer"><svg aria-hidden="true"><use href="#i-down" /></svg><span data-dl-label="">Download for Windows</span></a>
-        <p class="file" data-file="">Look for <code>win-x64-setup.exe</code>, or <code>win-x64-portable.zip</code> for the portable build.</p>
-        <p class="phone-note" data-phone="" hidden data-t="phoneNote">Download the desktop installer on a computer.</p>
+        <a class="btn btn-primary btn-wide" href="https://github.com/Qiuyue-OS/Qiuyue/releases/latest" target="_blank" rel="noopener noreferrer"><svg aria-hidden="true"><use href="#i-down" /></svg><span data-dl-label="">Windows · GitHub Releases</span></a>
+        <p class="file" data-file="">Run <code>win-x64-setup.exe</code> or extract all files from <code>win-x64-portable.zip</code> for portable use.</p>
+        <p class="phone-note" data-phone="" hidden data-t="phoneNote">Open the installer on a computer.</p>
         <details>
-          <summary data-t="firstRunSummary">Blocked on first launch?</summary>
-          <p data-first="">When “Windows protected your PC” appears, click <b>More info</b>, verify the filename, and select <b>Run anyway</b>. Builds are unsigned — only use files from official Releases.</p>
+          <summary data-t="firstRunSummary">First launch</summary>
+          <p data-first="">Use official releases only. Check unsigned files against the release’s <code>SHA256SUMS.txt</code>. If “Windows protected your PC” appears, select <b>More info</b>, verify the filename, then select <b>Run anyway</b>.</p>
           <a class="first-guide" href="../assets/first-launch.svg" target="_blank" rel="noopener noreferrer" data-t="firstGuideLink">SmartScreen &amp; Gatekeeper guide ↗</a>
         </details>
       </div>

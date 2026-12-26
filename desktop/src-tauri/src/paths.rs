@@ -247,7 +247,9 @@ pub fn resolve_launch_layout(resource_dir: Option<&Path>) -> Result<LaunchLayout
     let data_dir = canonicalize_clean(&abs_data_dir);
 
     let runtime_dir = find_runtime_dir(exe_dir, resource_dir).ok_or_else(|| {
-        "Qiuyue OS runtime files (dist/cli.js) were not found. Reinstall the application or run `npm run build` in development.".to_string()
+        crate::tr(crate::detect_zh_locale(),
+            "缺少运行文件 dist/cli.js。请重新安装，或完整解压便携版。",
+            "Missing runtime file dist/cli.js. Reinstall the app or extract the full portable archive.").to_string()
     })?;
     let runtime_dir = canonicalize_clean(&runtime_dir);
 

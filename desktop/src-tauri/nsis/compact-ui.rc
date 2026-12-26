@@ -10,7 +10,7 @@
 // depends on external `INCLUDE` environment variables or `vcvarsall.bat`.
 //
 // Layout (~380x125 px @ 96 DPI, scaling natively via PerMonitorV2 DLUs):
-//   [ App Icon (32x32 @ 96 DPI) ]  Installing, please wait...
+//   [ App Icon (32x32 @ 96 DPI) ]  Installing…
 //                                  [=================>        ]
 //
 // All NSIS-mandatory control IDs checked by `makensis` `TOK_CHANGEUI`

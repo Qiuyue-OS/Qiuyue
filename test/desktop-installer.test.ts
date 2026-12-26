@@ -252,6 +252,16 @@ test('Linux deb packaging lets Tauri auto-generate runtime dependencies instead 
   assert.equal(Array.isArray(debDepends) && debDepends.length === 0, false, 'bundle.linux.deb.depends must not be []');
 });
 
+test('both interactive uninstall prompts identify the two permanent deletion targets and the keep option', () => {
+  const prompts = [...installer.matchAll(/^LangString QyUninstallDeleteData (\S+) "(.+)"$/gm)];
+  assert.deepEqual(prompts.map(match => match[1]).sort(), ['${LANG_ENGLISH}', '${LANG_SIMPCHINESE}']);
+  for (const [, language, prompt] of prompts) {
+    assert.ok(prompt!.includes('${QIUYUE_USER_DATA_DIR}'));
+    assert.ok(prompt!.includes('$LOCALAPPDATA\\${BUNDLEID}'));
+    assert.match(prompt!, language === '${LANG_ENGLISH}' ? /permanently delete.*credentials.*No.*keep/ : /永久删除.*凭据.*否.*保留/);
+  }
+});
+
 test('installer.nsi applies compact ChangeUI after MUI pages, never aborts silently, checks Node shutdown, and aligns uninstall data', () => {
   assert.match(installer, /^ShowInstDetails nevershow$/m);
   assert.match(installer, /^ShowUninstDetails nevershow$/m);
