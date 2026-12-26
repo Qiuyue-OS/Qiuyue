@@ -41,6 +41,7 @@ test('@qiuyue-os/app-sdk sources import only relative modules and node:* built-i
 });
 
 test('src/app-sdk.ts re-exports the exact @qiuyue-os/app-sdk runtime surface', () => {
+  assert.deepEqual(Object.keys(hostSdk).sort(), Object.keys(sdk).sort());
   assert.equal(hostSdk.defineApp, sdk.defineApp);
   assert.equal(hostSdk.ActionNotDispatchedError, sdk.ActionNotDispatchedError);
   assert.equal(hostSdk.NativeApiError, sdk.NativeApiError);
@@ -48,13 +49,153 @@ test('src/app-sdk.ts re-exports the exact @qiuyue-os/app-sdk runtime surface', (
   assert.equal(hostSdk.personRef, sdk.personRef);
   assert.equal(hostSdk.validateAppManifest, sdk.validateAppManifest);
   assert.equal(hostManifest.validateAppManifest, sdk.validateAppManifest);
+  assert.equal(hostManifest.VALID_CREDENTIAL_POLICIES, sdk.VALID_CREDENTIAL_POLICIES);
+  assert.equal(hostManifest.VALID_CREDENTIAL_PRECEDENCES, sdk.VALID_CREDENTIAL_PRECEDENCES);
+  assert.deepEqual(sdk.VALID_CREDENTIAL_POLICIES, ['optional', 'essential', 'required']);
+  assert.deepEqual(sdk.VALID_CREDENTIAL_PRECEDENCES, ['token-first', 'settings-first', 'settings-over-default-token']);
   assert.equal(sdk.validateAppManifest({ id: 'sample-app', apiVersion: 3 }).id, 'sample-app');
   assert.throws(() => sdk.validateAppManifest({ id: 'Bad_ID', apiVersion: 3 }), /must match/);
   assert.equal(hostSdk.formatAppToolName, sdk.formatAppToolName);
   assert.equal(hostSdk.permitsOperation, sdk.permitsOperation);
   assert.equal(hostSdk.validateAppCatalog, sdk.validateAppCatalog);
+  assert.equal(hostSdk.catalogOperation, sdk.catalogOperation);
   assert.equal(hostSdk.sanitizeToolSchema, sdk.sanitizeToolSchema);
   assert.equal(hostSdk.recordClock, sdk.recordClock);
+  assert.equal(hostSdk.formatChatRecordLegend, sdk.formatChatRecordLegend);
   assert.equal(hostSdk.displayImageUrl, sdk.displayImageUrl);
   assert.equal(hostSdk.closestLine, sdk.closestLine);
+
+  const projected = sdk.catalogOperation({
+    actions: [{
+      name: 'lookup',
+      summary: 'Look up a record.',
+      readOnly: true,
+      review: true,
+      inputSchema: { type: 'object', properties: {} },
+    }],
+  }, 'lookup');
+  assert.deepEqual(projected, {
+    name: 'lookup',
+    description: 'Look up a record.',
+    parameters: { type: 'object', properties: {} },
+    readOnly: true,
+    review: true,
+  });
+  assert.throws(() => sdk.catalogOperation({ actions: [] }, 'missing'), /missing operation/);
+
+  const legend = sdk.formatChatRecordLegend({
+    conversation: 'local:room:demo',
+    people: ['me', 'Alice'],
+    timeZone: 'UTC',
+    referenceAt: Date.UTC(2026, 0, 1, 12, 0, 0),
+  });
+  assert.equal(
+    legend,
+    'Conversation: local:room:demo. People: me, Alice; "me" is you. Times are +00:00 (UTC). #xxxxxxxx refs can be cited as sources and opened with read_event or view_event_image.',
+  );
+
+  const credentialTrait: sdk.AppCredentialTrait = {
+    aliasField: 'apiKeyEnv',
+    defaultEnv: 'DEMO_API_KEY',
+    providerField: 'provider',
+    providerDefaultEnvs: { primary: 'DEMO_API_KEY', alt: 'DEMO_ALT_KEY' },
+    precedence: 'settings-over-default-token',
+    policy: 'essential',
+  };
+  const declarativeView: sdk.AppDeclarativeView = {
+    id: 'clips',
+    title: 'Audio Clips',
+    layout: 'audio',
+    manageCommand: 'view',
+    mediaCommand: 'read_media',
+  };
+  const manifestWithContracts = sdk.validateAppManifest({
+    id: 'media-demo',
+    apiVersion: 3,
+    traits: { credential: credentialTrait },
+    views: [declarativeView],
+    configSchema: {
+      type: 'object',
+      properties: {
+        provider: { type: 'string', enum: ['primary', 'alt'] },
+        apiKeyEnv: { type: 'string', credential: true },
+      },
+    },
+  }, 'media-demo');
+  assert.deepEqual(manifestWithContracts.traits?.credential, credentialTrait);
+  assert.equal(manifestWithContracts.views?.[0]?.mediaCommand, 'read_media');
+
+  assert.throws(
+    () => sdk.validateAppManifest({
+      id: 'bad-media',
+      apiVersion: 3,
+      views: [{ id: 'clips', title: 'Clips', layout: 'audio', manageCommand: 'view', mediaCommand: 'delete_media' }],
+    }),
+    /mediaCommand must match/,
+  );
+  assert.throws(
+    () => sdk.validateAppManifest({
+      id: 'bad-cred',
+      apiVersion: 3,
+      traits: { credential: { aliasField: 'apiKeyEnv', policy: 'optional' } },
+      configSchema: { type: 'object', properties: { apiKeyEnv: { type: 'string' } } },
+    }),
+    /credential: true/,
+  );
+
+  const viewItem: sdk.AppDeclarativeViewItem = {
+    id: 'clip-1',
+    title: 'Greeting',
+    mediaId: 'clip-1',
+  };
+  const mediaDescriptor: sdk.AppMediaDescriptor = {
+    path: 'clips/clip-1.mp3',
+    kind: 'audio',
+    ext: 'mp3',
+    mimeType: 'audio/mpeg',
+  };
+  const actionSample: sdk.Action = {
+    id: 'act-1',
+    key: 'reply-1',
+    fingerprint: 'fp-1',
+    kind: 'reply',
+    args: {},
+    sources: [],
+    status: 'success',
+    result: null,
+    createdAt: 0,
+    chatAction: true,
+  };
+  const toolSample: sdk.AppTool = {
+    name: 'read',
+    description: 'Read item',
+    parameters: { type: 'object' },
+    readOnly: true,
+    executionMode: 'parallel',
+    execute: () => null,
+  };
+  assert.equal(viewItem.mediaId, 'clip-1');
+  assert.equal(mediaDescriptor.kind, 'audio');
+  assert.equal(actionSample.chatAction, true);
+  assert.equal(toolSample.executionMode, 'parallel');
+
+  const readme = readFileSync(join(sdkRoot, 'README.md'), 'utf8');
+  for (const symbol of [
+    '`catalogOperation`',
+    '`formatChatRecordLegend`',
+    '`AppCredentialTrait`',
+    '`AppCredentialPolicy`',
+    '`AppCredentialPrecedence`',
+    '`VALID_CREDENTIAL_POLICIES`',
+    '`VALID_CREDENTIAL_PRECEDENCES`',
+    '`AppDeclarativeView`',
+    '`mediaCommand`',
+    '`AppDeclarativeViewItem`',
+    '`mediaId`',
+    '`AppMediaDescriptor`',
+    '`executionMode`',
+    '`chatAction`',
+  ]) {
+    assert.ok(readme.includes(symbol), `sdk/app-sdk/README.md must document ${symbol}`);
+  }
 });

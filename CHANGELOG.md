@@ -4,6 +4,28 @@ All notable changes to **Qiuyue OS** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **Compact Windows NSIS Installer UI, Desktop Lockfile & Hardened Staging** — Added a custom compact icon-plus-progress Windows installer UI (`compact-ui.rc` / `build-nsis-ui.mjs`), embedded WebView2 bootstrapper handling, Restart Manager runtime shutdown checks, conservative staging pruning (`pruneStagedNodeModules`) with portable runtime manifest verification, and a reproducible `desktop/package-lock.json` (`npm ci`) for locked Tauri CLI builds.
+- **Standalone System Policy Snapshots, Docker Prompt Gates & Release Checks** — Added Life Snapshot v2 verification, migration, and rollback for standalone `systemPolicyFile` files (`policySha256`), compiled prompt checks (`npm run test:built-prompts`) across CI, desktop release, and Docker builder stages (with hardened `.dockerignore` exclusions), plus executable pre-release gates for official app bundle upgrades (`npm run check:app-upgrades`) and release metadata synchronization (`npm run check:release`).
+- **Declarative App Credential Traits & Generic View Media Contract** — Added `traits.credential` (`AppCredentialTrait`, `AppCredentialPolicy`, `AppCredentialPrecedence`, `VALID_CREDENTIAL_POLICIES`, `VALID_CREDENTIAL_PRECEDENCES`) and generic read-only view media playback (`AppDeclarativeView.mediaCommand`, `AppDeclarativeViewItem.mediaId`, `AppMediaDescriptor`, `GET /api/apps/:instanceId/view/:viewId/media/:mediaId`) in `@qiuyue-os/app-sdk` and WebUI, alongside `catalogOperation`, `formatChatRecordLegend`, `Action.chatAction`, and `AppTool.executionMode`.
+- **Website English Entry, SEO/LLM Assets & Deterministic Self-Hosted Fonts** — Adopted a minimalist bilingual homepage with static `website/en/index.html` generation (`build-website-en.mjs`), JSON-LD metadata, LLM discovery docs, and verified WOFF2 CJK font subsets.
+- **WebUI Local Chat Workbench, Apps Console & Recall Performance** — Redesigned the Local Chat modal with a workbench layout, persistent narrow-screen entry, and tab-safe draft preservation; added inline App secrets, workspace file reader, voice audio playback, array forms, selective official package upgrades, batched recall lookups, paged deliberate reads, parallel read-only tool execution, and eight frequent Telegram tools.
+
+### Changed
+
+- **Fictional Daily Life & Prompt Layering** — Enabled fictional daily life by default, centralized prompt templates under `src/prompts/`, separated kernel and policy layers, removed `uiLanguage` prompt coupling, and unified platform catalogs across official packages.
+- **Official App Bundle Releases** — Updated ten modified official App bundles beyond `1.0.0` (`discord`, `local-chat`, `qq-bot` to `1.0.1`; `mcp-bridge`, `music`, `telegram`, `voice-tts` to `1.0.2`; `bilibili`, `xiaohongshu`, `youtube` to `1.0.3`, adopting `traits.credential` and generic view media), while keeping unchanged `rss` at `1.0.0`.
+- **Onboarding & Credential Defaults** — Updated default vision model presets, tightened DeepSeek provider catalog scoping, deduplicated app credential forms, improved 32×32 image probes and custom key naming, unified topbar runtime status and restart actions, and synced bilingual WebUI/desktop/cross-OS restore guides.
+
+### Fixed
+
+- **Cross-Platform Paths, Snapshots & Control Ownership** — Normalized portable backslash snapshot paths, preserved same-platform paths via manifest origin with target-conflict guards and retryable atomic replace, unified platform path/credential/filesystem guards (`src/credential-guard.ts`, `src/webui/fs-guards.ts`, `scripts/main-module.mjs`), fixed post-stop Life Snapshot restore 409 conflicts and cross-path profile rebinding, verified control-socket ownership before mutating commands or `logs --follow`, and rejected prompt/policy path role conflicts before writing.
+- **Memory Recall, Evidence Lineage, Tools & Revisit Runtime** — Preserved pending seed evidence and `seedActionIds` across pre-acceptance compaction, pruning, and `read_context` handoffs; shared bounded historical backfill across parallel recall queries with remaining-backlog reporting; shortened all parallel pending recalls before overflow compaction splits; persisted final-turn tool declarations and loaded `find_tools` receipts across compaction; prevented in-place `remember` argument mutation and keyed in-flight deduplication by call ID; allowed sequential read-only cursor continuation across turns while guarding repeats and writes; advanced revisit read progress when `read_context` presents a full archived recall; stripped inline base64 images from `context_records`; and kept Unicode characters intact across `web-reader` pages.
+- **WebUI Schema Reset, Credentials & Platform Hygiene** — Cleared invalid field drafts on SchemaFields reset (`↺`), tightened 375×568 narrow-screen Local Chat layout, fixed declarative credential fallback ordering, isolated evaluation prompts from operator persona/policy configs, prevented provider/draft switches from overwriting unrelated secret keys, restricted official package upgrades to explicitly confirmed unmodified official bundles, fixed 64-bit NTFS BigInt inode checks, ignored temporary policy save files, and hardened desktop tray shutdown reconciliation and release-note CJK formatting.
+
 ## [0.1.3] - 2026-12-25
 
 Desktop and WebUI usability release featuring a one-click zero-wizard Windows installer, streamlined navigation and onboarding, hardened desktop recovery, and refreshed bilingual documentation previews.
@@ -100,6 +122,7 @@ First source release candidate of Qiuyue OS.
 - Hardened offline Life Snapshot restores and hot backups to strictly exclude credentials and reject sensitive custom headers.
 - Refreshed bilingual READMEs with light/dark vector architecture diagrams and Qiuyue mascot artwork.
 
+[Unreleased]: https://github.com/Qiuyue-OS/Qiuyue/compare/v0.1.3...HEAD
 [0.1.3]: https://github.com/Qiuyue-OS/Qiuyue/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/Qiuyue-OS/Qiuyue/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/Qiuyue-OS/Qiuyue/compare/v0.1.0...v0.1.1

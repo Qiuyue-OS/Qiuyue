@@ -44,11 +44,11 @@ export default defineApp({
 
 ## Exports
 
-- **App authoring:** `defineApp`, `AppDefinition`, `AppManifest`, `AppContext`, `AppTool`, `AppCall`, `AppNativeCatalog`, `AppCapabilityHandler`, `AppQuota`, `AppDeclarativeView`, `AppDeclarativeViewData`, `AppDeclarativeViewItem`
+- **App authoring & traits:** `defineApp`, `AppDefinition`, `AppManifest`, `AppTraits`, `AppAccountTrait`, `AppCredentialTrait`, `AppCredentialPolicy`, `AppCredentialPrecedence`, `AppContext`, `AppTool` (with optional `executionMode`), `AppCall`, `Action` (with optional `chatAction`), `AppNativeCatalog`, `AppCapabilityHandler`, `AppQuota`, `AppDeclarativeView` (with optional `mediaCommand`), `AppDeclarativeViewData`, `AppDeclarativeViewItem` (with optional `mediaId`), `AppMediaDescriptor`
 - **Action outcome errors (ADR-0008):** `ActionNotDispatchedError`, `NativeApiError`, `isActionNotDispatched`, `isNativeApiError`, `definitelyFailed`, `nativeErrorResult`
 - **Canonical identity (ADR-0001):** `conversationRef`, `parseConversationRef`, `requireConversationRef`, `personRef`, `parsePersonRef`, `validateSource`
-- **Manifest, catalog & permissions:** `formatAppToolName`, `permitsOperation`, `validateAppManifest`, `validateAppCatalog`, `sanitizeToolSchema`
-- **Chat records & display:** `recordClock`, `recordDay`, `recordOffset`, `recordDetails`, `clipRecordText`, `emojiLabel`, `actionOperation`, `displayImageUrl`, `displayTextParts`, `sanitizeDisplayMessage`, `eventRef`, `digest`
+- **Manifest, catalog & permissions:** `catalogOperation`, `formatAppToolName`, `permitsOperation`, `validAppId`, `validateAppManifest`, `validateAppCatalog`, `sanitizeToolSchema`, `VALID_CREDENTIAL_POLICIES`, `VALID_CREDENTIAL_PRECEDENCES`
+- **Chat records & display:** `formatChatRecordLegend`, `recordClock`, `recordDay`, `recordOffset`, `recordDetails`, `clipRecordText`, `emojiLabel`, `actionOperation`, `displayImageUrl`, `displayTextParts`, `sanitizeDisplayMessage`, `eventRef`, `digest`
 - **Semantic vector helpers:** `unit`, `closestLine`, `Line`, `SemanticSource`
 
 ## License
