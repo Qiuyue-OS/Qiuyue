@@ -13,7 +13,7 @@ import { containsSensitiveHeaderPattern, legacyChatDelivery, redactActionRecord 
 import { DEFAULT_MAX_REQUEST_IMAGE_BYTES, fitRequestImages, normalizeImageBlocks } from './image.js';
 import { ensureCurrent, FIND_TOOLS, isLookup, type ThoughtContext, type ToolSet } from './tools.js';
 import { stillViewer } from './tool-runtime.js';
-import { postponeLoads } from './tool-discovery.js';
+import { fitNewLoads } from './tool-discovery.js';
 import { contextRecordId, estimatedContextTokens, foldEarlierImages, foldImages, foldNoopCalls, foldReplies, IMAGE_TOKENS, isValidToolName, portableMessages, pruneToolResults, stripInvalidToolCalls, TokenMeter, toModelMessages, type ContextCheckpoint } from './context.js';
 import { applyRuntimeUpdate, boundRuntimeDelta, parseRuntimeMessage, runtimeContextTokens, runtimeEvidence, runtimeUpdate, type RuntimeSnapshot } from './runtime-context.js';
 import { memoriesInView, memoriesInViewAsync, type Recollection, type SemanticRecall } from './recall.js';
@@ -464,26 +464,7 @@ export class PiBrain implements Brain {
             store.log('context_folded', { runId: this.runId, images: earlyImages.changed, ...(earlyImages.media ? { media: earlyImages.media } : {}), early: true });
           }
         }
-        const shown = shownRuntimeSnapshot(this.runtimeSnapshot, messages, runtime);
-        let view: RuntimeSnapshot;
-        let update: RuntimeSnapshot | undefined;
-        let visible = runtime;
-        if (shown) {
-          const cycleRuntimeBudget = Math.floor(budget * 0.25);
-          const remainingBudget = Math.max(0, Math.min(Math.floor(budget * 0.2), cycleRuntimeBudget - runtimeContextTokens(messages)));
-          const bounded = boundRuntimeDelta({
-            current: runtime,
-            shown,
-            holding: ids => store.activeMemories(ids),
-            remainingBudget,
-          });
-          view = bounded.view;
-          update = bounded.update;
-          visible = bounded.visible;
-        } else {
-          view = snapshotForTail(runtime, messages, budget);
-          update = runtimeUpdate(view);
-        }
+        const { view, update, visible } = this.runtimeFrame(messages, runtime, budget);
         if (update) {
           const frame = runtimeMessage(update);
           this.pendingInputs.add(frame);
@@ -502,10 +483,10 @@ export class PiBrain implements Brain {
         const shrunk = await this.compactor.shrink(messages, limit, budget, currentModel, runtime, signal);
         messages = shrunk.messages;
         if (shrunk.measured.tokens > budget) throw new Error('Required state or the latest observation exceeds the context budget; reduce the batch size or organize pending items.');
-        if (this.runtimeSnapshot !== view || !shown) visible = this.runtimeSnapshot;
+        const selection = this.runtimeSnapshot !== view ? this.runtimeSnapshot : visible;
         // Re-selected memories already present in the prefix are still relevant to this thought.
         this.requestSources.clear();
-        for (const item of runtimeEvidence(visible, 'selection')) this.requestSources.add(item.id);
+        for (const item of runtimeEvidence(selection, 'selection')) this.requestSources.add(item.id);
         for (const message of this.pendingInputs) {
           if (!messages.includes(message)) continue;
           const data = parseRuntimeMessage(message);
@@ -519,11 +500,11 @@ export class PiBrain implements Brain {
             }
           }
         }
-        const recalled = new Set((visible.recalled as { id: string }[]).map(item => item.id));
+        const recalled = new Set((selection.recalled as { id: string }[]).map(item => item.id));
         for (const { memory, similarity } of memoryView.recalled) {
           if (recalled.has(memory.id) && !this.broughtToMind.has(memory.id)) this.pendingRecalls.set(memory.id, similarity);
         }
-        this.xray?.prepare(visible, this.observations, this.pendingRecalls);
+        this.xray?.prepare(selection, this.observations, this.pendingRecalls);
         store.log('context_budget', { runId: this.runId, owner, ...shrunk.measured, inputBudget: budget, outputReserveTokens: modelUse(config, owner).limits.outputReserveTokens, safetyTokens: config.limits.contextSafetyTokens });
         ensureCurrent(store, this.thought, signal);
         // A preemption that came during preparation ends the thought before its call; what preparation did is kept.
@@ -559,14 +540,9 @@ export class PiBrain implements Brain {
         return this.remainingCalls() === 0 ? { action: 'end' } : undefined;
       },
     });
-    const discoveryRoom = () => {
-      // Pi appends the declaration delta only after this batch. Count earlier loads in the
-      // same reply as well as the assistant call and results already in the transcript.
-      const { model, messages } = this.agent.state;
-      const header = createInitialSystemMessage(getCurrentSystemPrompt(toModelMessages(messages)), tools.declared().map(toToolDeclaration))!;
-      return this.budget(model).budget - estimatedContextTokens([header, ...messages.filter(message => message.role !== 'system')]);
-    };
-    tools.loading.setBudget(discoveryRoom);
+    // Pi appends the declaration delta only after this batch. Count earlier
+    // loads in the same reply even before they enter the transcript.
+    tools.loading.setBudget(() => this.discoveryBudget(false)());
     this.agent.subscribe(event => {
       this.display(monitor => monitor.agentEvent(event));
       if (event.type === 'message_start' && event.message.role === 'observation') {
@@ -634,14 +610,18 @@ export class PiBrain implements Brain {
         ensureCurrent(store, this.thought);
         const lookups = event.toolResults.filter(result => result.toolName === FIND_TOOLS && !result.isError);
         const added = lookups.some(result => (result.details as { loaded?: boolean } | undefined)?.loaded);
-        if (event.toolResults.length > 1 && added && discoveryRoom() < 0) {
-          // Keep the other results intact. Only declarations already in the transcript survive.
-          const declared = new Set(getCurrentTools(toModelMessages(this.agent.state.messages)).map(tool => tool.name));
-          tools.loading.restore(declared);
-          postponeLoads(lookups, declared);
-          for (const result of lookups) {
-            this.otherCalls.delete(result.toolCallId);
-            this.lookupCalls.add(result.toolCallId);
+        if (added) {
+          // All tool results and their writes are now known. Finalize the receipts
+          // before archiving, so Pi declares only the additions that actually fit.
+          const room = this.discoveryBudget(true);
+          if (room() < 0) {
+            const prior = getCurrentTools(toModelMessages(this.agent.state.messages)).map(tool => tool.name);
+            tools.loading.restore(fitNewLoads(lookups, prior, names => room(names) >= 0));
+            for (const result of lookups) {
+              if ((result.details as { loaded?: boolean } | undefined)?.loaded) continue;
+              this.otherCalls.delete(result.toolCallId);
+              this.lookupCalls.add(result.toolCallId);
+            }
           }
         }
         this.recordPendingRecalls();
@@ -697,6 +677,35 @@ export class PiBrain implements Brain {
     return { window, budget };
   }
   private get contextTokens() { return this.budget(this.agent.state.model).window; }
+
+  /** Project the same bounded state change for declaration admission and request preparation. */
+  private runtimeFrame(messages: AgentMessage[], runtime: RuntimeSnapshot, budget: number) {
+    const shown = shownRuntimeSnapshot(this.runtimeSnapshot, messages, runtime);
+    if (!shown) {
+      const view = snapshotForTail(runtime, messages, budget);
+      return { view, update: runtimeUpdate(view), visible: view };
+    }
+    const cycleRuntimeBudget = Math.floor(budget * 0.25);
+    const remainingBudget = Math.max(0, Math.min(Math.floor(budget * 0.2), cycleRuntimeBudget - runtimeContextTokens(messages)));
+    return boundRuntimeDelta({ current: runtime, shown, holding: ids => this.store.activeMemories(ids), remainingBudget });
+  }
+
+  private discoveryBudget(includeUpdate: boolean) {
+    const { model, messages } = this.agent.state;
+    const { budget } = this.budget(model);
+    const instructions = getCurrentSystemPrompt(toModelMessages(messages));
+    const declarations = this.tools.declared().map(toToolDeclaration);
+    const body: AgentMessage[] = messages.filter(message => message.role !== 'system');
+    if (includeUpdate) {
+      const { update } = this.runtimeFrame(messages, this.runtimeContext(true), budget);
+      if (update) body.push(runtimeMessage(update));
+    }
+    return (keep?: ReadonlySet<string>) => {
+      const selected = keep ? declarations.filter(tool => keep.has(tool.name)) : declarations;
+      const header = createInitialSystemMessage(instructions, selected)!;
+      return budget - estimatedContextTokens([header, ...body]);
+    };
+  }
 
   /** Share room for the next request across the batch. Older large results can be pruned, the new exchange cannot. */
   private recallOutputBudget(response: AssistantMessage) {

@@ -198,3 +198,92 @@ test('a later large result in the same batch can still defer a pending declarati
   assert.equal(f.faux.state.callCount, 2);
   assert.ok(!f.tools.declared().some(tool => tool.name === heavy));
 });
+
+for (const order of ['first', 'last']) {
+  for (const [recallSize, activitySize, expected] of [[2600, 200, 'loaded'], [2800, 200, 'loaded'], [3050, 200, 'deferred'], [0, 1400, 'deferred']] as const) {
+    test(`find_tools ${order}: the next runtime delta fits beside a ${recallSize}-character recall and ${activitySize}-character activity`, async t => {
+      const f = fixture(), s = f.store;
+      t.after(() => s.close());
+      f.cfg.apps.telegram_main!.enabled = true;
+      f.cfg.apps.discord_main!.enabled = true;
+      f.cfg.model = {
+        provider: 'test', id: 'mixed-chat', api: 'openai-completions', baseUrl: 'https://model.example/v1',
+        apiKeyEnv: 'TEST_KEY', input: ['text', 'image'], contextWindow: 128_000, maxTokens: 32_768,
+      };
+      f.cfg.memory.recentEvents = 1;
+      f.restart();
+      const activity = '春'.repeat(activitySize);
+      const batch = [call('set_activity', { activity }, { id: 'act' })];
+      let id: string | undefined;
+      if (recallSize) {
+        id = s.writeMemory({ kind: 'note', title: 'old', content: '茶'.repeat(recallSize), importance: 4, sources: [event(s, 'independent').id] }, false).id;
+        s.acknowledge(s.claim(1)!.batchId);
+        event(s, 'filler'); s.acknowledge(s.claim(1)!.batchId);
+        batch.unshift(call('recall', { ids: [id] }, { id: 'read' }));
+      }
+      event(s, 'Find the operation');
+      const find = call('find_tools', { names: [heavy] }, { id: 'lookup' });
+      f.faux.setResponses([
+        answer(order === 'first' ? [find, ...batch] : [...batch, find]),
+        ctx => {
+          assert.equal(lookup(ctx.messages).tools[0].status, expected);
+          assert.equal(getCurrentTools(ctx.messages).some(tool => tool.name === heavy), expected === 'loaded');
+          assert.ok(JSON.stringify(ctx.messages.at(-1)).includes(activity));
+          if (id) {
+            assert.ok(JSON.stringify(ctx.messages.find(m => m.role === 'toolResult' && m.toolCallId === 'read')).includes('茶'.repeat(recallSize)));
+            assert.equal(s.recalls(id), undefined);
+          }
+          return answer('Done');
+        },
+      ]);
+      await f.brain.run(s.claim(1)!);
+      assert.equal(f.faux.state.callCount, 2);
+      assert.equal(f.tools.declared().some(tool => tool.name === heavy), expected === 'loaded');
+      assert.equal(s.settings().activity, activity);
+      if (id) {
+        assert.equal(s.recalls(id)?.deliberate, 1);
+        assert.ok(!s.forgetPlan(id).includes('state:activity'), 'the write preceded presentation');
+      }
+      const lookups = s.visibleHistory().messages.map(row => row.message).filter(m => m.role === 'toolResult' && m.toolName === 'find_tools');
+      assert.equal(lookups.length, 1);
+      assert.equal(lookup(lookups as Message[]).tools[0].status, expected);
+      assert.equal(s.visibleHistory().messages.filter(m => m.message.role === 'toolResult' && m.message.toolCallId === 'act').length, 1);
+    });
+  }
+}
+
+test('late activity growth defers only the unaffordable new schema, including after restart', async t => {
+  const f = fixture();
+  t.after(() => f.store.close());
+  f.cfg.apps.telegram_main!.enabled = true;
+  f.cfg.apps.discord_main!.enabled = true;
+  f.cfg.model = {
+    provider: 'test', id: 'mixed-chat', api: 'openai-completions', baseUrl: 'https://model.example/v1',
+    apiKeyEnv: 'TEST_KEY', input: ['text', 'image'], contextWindow: 128_000, maxTokens: 32_768,
+  };
+  f.restart();
+  const prior = 'telegram_main__getFile';
+  event(f.store, 'load a small tool');
+  f.faux.setResponses([answer(call('find_tools', { names: [prior] })), answer('ready')]);
+  await f.brain.run(f.store.claim(1)!);
+  event(f.store, 'add two more');
+  const check = (messages: Message[]) => {
+    const response = lookup(messages);
+    assert.deepEqual(response.tools.map((entry: any) => [entry.name, entry.status]), [[heavy, 'deferred'], [small, 'loaded']]);
+    const names = getCurrentTools(messages).map(t => t.name);
+    assert.ok(names.includes(prior) && names.includes(small) && !names.includes(heavy));
+    return answer('done');
+  };
+  f.faux.setResponses([
+    answer([call('find_tools', { names: [heavy, small] }), call('set_activity', { activity: '春'.repeat(1600) })]),
+    ctx => check(ctx.messages),
+  ]);
+  await f.brain.run(f.store.claim(1)!);
+  const live = f.tools.declared().map(t => t.name);
+  assert.ok(live.includes(prior) && live.includes(small) && !live.includes(heavy));
+  f.restart();
+  event(f.store, 'verify saved declarations');
+  f.faux.setResponses([ctx => check(ctx.messages)]);
+  await f.brain.run(f.store.claim(1)!);
+  assert.equal(f.store.actions().length, 0);
+});

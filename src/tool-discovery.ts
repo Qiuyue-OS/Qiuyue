@@ -15,24 +15,37 @@ interface Match {
 }
 
 const PAGE_CHARS = 4000;
-// Leave room for the tool result envelope and the next runtime update.
-const NEXT_TURN_RESERVE = 512;
 
-/** Later tool results can consume space that was free when find_tools ran.
- * Correct only this turn's lookup replies before Pi archives or replays them. */
-export function postponeLoads(results: ToolResultMessage[], declared: ReadonlySet<string>) {
-  for (const result of results) {
+/** Retain prior declarations and reprice this batch in request order. Each
+ * candidate includes its actual lookup receipt, including any deferral hint. */
+export function fitNewLoads(results: ToolResultMessage[], prior: string[], fits: (keep: ReadonlySet<string>) => boolean) {
+  const keep = new Set(prior);
+  const replies = results.flatMap(result => {
     const block = result.content[0];
-    if (block?.type !== 'text') continue;
-    const reply = JSON.parse(block.text) as { tools: Match[]; hint?: string; note?: string };
-    for (const item of reply.tools) {
-      if (!declared.has(item.name)) item.status = 'deferred';
+    if (block?.type !== 'text') return [];
+    const original = JSON.parse(block.text) as { tools: Match[]; hint?: string; note?: string };
+    return [{ result, block, original }];
+  });
+  const render = () => {
+    for (const { result, block, original } of replies) {
+      const tools = original.tools.map(item => keep.has(item.name) ? item : { ...item, status: 'deferred' });
+      const loaded = tools.some(item => item.status === 'loaded');
+      const delayed = original.tools.some(item => item.status !== 'deferred' && !keep.has(item.name));
+      const hint = delayed ? 'Other results or state changes used the input budget. Retry deferred names separately after compaction.' : original.hint;
+      block.text = JSON.stringify({ ...original, tools, hint, note: loaded ? original.note : undefined });
+      result.details = loaded ? { loaded: true } : {};
     }
-    delete reply.note;
-    reply.hint = 'Other results used the remaining input budget. No new tools loaded. Ask for one name separately after compaction.';
-    block.text = JSON.stringify(reply);
-    result.details = {};
+  };
+  for (const { original } of replies) {
+    for (const item of original.tools) {
+      if (item.status !== 'loaded') continue;
+      keep.add(item.name);
+      render();
+      if (!fits(keep)) keep.delete(item.name);
+    }
   }
+  render();
+  return keep;
 }
 
 /** The declaration includes the full schema. Keep bulky reference material out of the same turn. */
@@ -78,7 +91,7 @@ export function findTools(
   }));
   // Price complete declarations before spending any spare room on prose. A large
   // operation that cannot fit must not prevent a later, smaller one from loading.
-  let room = remaining - NEXT_TURN_RESERVE - estimateTokens({ tools: found, unknown });
+  let room = remaining - estimateTokens({ tools: found, unknown });
   const hints: string[] = [];
   if (unknown.length) hints.push('An unknown tool does not exist or the operator has not enabled it.');
   if (documentationOffset === undefined) {
