@@ -183,8 +183,8 @@ function ModelRole({ form, profiles, path, title, help, targets = [], resolvedUs
       ${test && !test.running ? test.error ? html`<p class="note error">${test.error}</p>` : html`<p class="note ok">${test.ms} ms · ${test.text || test.stopReason}</p>` : null}
     <//>
     ${independent ? html`<${ModelEditor} form=${form} profiles=${profiles} path=${path} title=${title} requireVision=${requireVision} resolvedUse=${resolvedUse} compatKeysByApi=${compatKeysByApi} help=${requireVision
-      ? t('Uses its own model, endpoint, credential, and reasoning setting. Takes effect after restart; the primary working context is retained.', '独立使用模型、端点、凭据和推理设置。重启后生效，保留主思考的工作上下文。')
-      : t('Uses its own model for summaries; text-only models are supported (images are downgraded automatically). Takes effect after restart.', '独立使用模型生成摘要；支持纯文本模型（图片会自动降级为占位说明）。重启后生效。')} />` : null}
+      ? t('Set a separate model, endpoint, key and reasoning level. Restarting keeps the primary working context.', '单独设置模型、端点、凭据和推理强度。重启后保留主思考的工作上下文。')
+      : t('Text-only models receive placeholders for images.', '纯文本模型会收到图片的占位说明。')} />` : null}
   </div>`;
 }
 
@@ -278,7 +278,7 @@ function ModelEditor({ form, profiles, path = 'model', title = t('Primary model'
         </select>
         <div class="field-help">${supportedLevels
           ? t(`Supported by this model: ${supportedLevels.join(', ')}.`, `当前模型支持：${supportedLevels.join(', ')}。`)
-          : t('Only a reasoning model can think; unsupported levels are automatically clamped.', '只有推理模型可以思考；不支持的档位会自动钳制到最接近的可用档位。')}</div>
+          : t('Reasoning models use the nearest supported level.', '推理模型会使用最接近的可用档位。')}</div>
       </div>
     </div>
     ${providers.error || catalog.error ? html`<${Loading} state=${providers.error ? providers : catalog} />` : null}
@@ -378,7 +378,7 @@ function Secrets({ secrets, refresh, active, editing, setOpen }) {
     ${error.status === 409 ? html`<button class="ghost tiny" onClick=${loadLatest} disabled=${Boolean(busy)}>${t('Load latest', '加载最新凭据状态')}</button>` : null}
   </div>` : null;
   return html`${active ? html`<${Card} title=${t('Credentials', '凭据')} actions=${html`<button onClick=${() => setEditing({ name: '', fresh: true })}>${t('Add credential', '添加凭据')}</button>`}>
-    <p class="muted small">${t('Keys stay local. Tests use changes immediately; restart the daemon to apply.', '密钥仅存本机，测试立即可用，常驻服务重启后生效。')}</p>
+    <p class="muted small">${t('Keys saved here are stored locally and available for testing immediately.', '密钥存入本地凭据文件后，测试会立即使用新值。')}</p>
     <details class="file-location"><summary>${t('Credential file', '凭据文件')}</summary><code>${secrets.data.file}</code></details>
     ${!editing ? warning : null}
     <div class="table-wrap credential-table-wrap"><table class="table credential-table"><thead><tr><th>${t('Name', '名称')}</th><th>${t('Used by', '用于')}</th><th>${t('Status', '状态')}</th><th>${t('Source', '来源')}</th><th></th></tr></thead><tbody>
@@ -500,7 +500,7 @@ export function ModelsPage({ subtab, refresh, overview }) {
   const summaryTargets = assignments ? ['main', 'review'].map(owner => ({ label: owner === 'main' ? t('Primary context', '主思考上下文') : t('Review context', '复盘上下文'), model: { ...assignments[owner].compaction, thinkingLevel: assignments[owner].compactionThinkingLevel }, source: assignments[owner].compactionSource })) : [];
   return html`
     <${PageHeader} title=${t('Models & credentials', '模型与凭据')}
-      description=${t('Test the current settings before restarting the service.', '测试使用当前填写的设置，服务重启后应用已保存的修改。')}>
+      description=${t('Tests use current settings and may incur charges. Restart to apply saved changes.', '测试使用当前设置，可能收费。保存后重启生效。')}>
       <a class="button ghost" href="#/workbench/eval">${t('Evaluate models', '模型评测')} ↗</a>
     <//>
     <${Tabs} value=${tab} onChange=${setTab} tabs=${[

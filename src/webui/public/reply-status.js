@@ -328,7 +328,7 @@ export function computeRoomReplyStatus({
     return {
       kind: 'error',
       tone: 'bad',
-      label: t('Send failed', '发送失败'),
+      label: t('Check your message', '请检查消息'),
       detail: String(sendError),
     };
   }
@@ -471,8 +471,8 @@ export function computeRoomReplyStatus({
       detail: coversRoom
         ? busyDetail(busy)
         : hasUnrepliedIncoming
-          ? t('Busy with another thought right now; your message is queued in this room.', '当前正在处理另一轮思考；你的消息已排入队列。')
-          : t('Busy with another thought in their single attention stream.', '当前正在处理同一注意力流中的另一轮思考。'),
+          ? t('Your message is queued while they finish another thought.', '正在想别的事，你的消息已排队。')
+          : t('Thinking about something else.', '正在想别的事。'),
     };
   }
 

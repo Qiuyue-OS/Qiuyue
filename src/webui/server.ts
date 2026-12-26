@@ -488,16 +488,16 @@ function assertEssentialInstanceCredentials(
     throw new HttpError(
       400,
       `Cannot enable "${instanceId}" (${appLabel}): required credential ${tokenEnv} is not set. `
-      + `Configure ${tokenEnv} under Models & Keys -> Credentials first, or save this instance with enabled: false as a draft. / `
-      + `无法启用「${instanceId}」（${appLabel}）：尚未设置必需凭据 ${tokenEnv}。请先前往「模型与凭据 → 密钥管理」填写 ${tokenEnv}，或先关闭「启用」以草稿方式保存。`,
+      + `Set it in Models & keys → Credentials, or save a draft with enabled: false. / `
+      + `无法启用「${instanceId}」（${appLabel}）：请在「模型与凭据 → 凭据」填写 ${tokenEnv}，或将实例保存为停用草稿。`,
     );
   }
   if (account?.tokenFormat === 'id-token' && !/^[0-9]+:[A-Za-z0-9_-]+$/.test(token)) {
     throw new HttpError(
       400,
       `Cannot enable "${instanceId}" (${appLabel}): credential ${tokenEnv} must use the "id:token" format. `
-      + `Update ${tokenEnv} under Models & Keys -> Credentials first, or save this instance with enabled: false as a draft. / `
-      + `无法启用「${instanceId}」（${appLabel}）：凭据 ${tokenEnv} 格式无效（需为 id:token 格式）。请先在「密钥管理」修正 ${tokenEnv}，或先关闭「启用」以草稿方式保存。`,
+      + `Correct it in Models & keys → Credentials, or save a draft with enabled: false. / `
+      + `无法启用「${instanceId}」（${appLabel}）：请在「模型与凭据 → 凭据」将 ${tokenEnv} 改为 id:token 格式，或将实例保存为停用草稿。`,
     );
   }
 }
@@ -1138,8 +1138,8 @@ export class WebUi {
       if (activeEnabled.length > 0) {
         throw new HttpError(
           409,
-          `Cannot uninstall app package "${appId}": enabled or running instance(s) [${activeEnabled.join(', ')}] are still using it. Disable and remove those instances first. / `
-          + `无法卸载应用包「${appId}」：以下实例仍在启用或运行中（${activeEnabled.join(', ')}），请先停用并删除对应实例后再卸载。`,
+          `Cannot uninstall "${appId}". Disable and delete its instances first (enabled or running: ${activeEnabled.join(', ')}). / `
+          + `无法卸载「${appId}」。请先停用并删除仍在使用它的实例（${activeEnabled.join(', ')}）。`,
         );
       }
       const force = isPlainObject(body) && body.force === true;
@@ -1147,7 +1147,7 @@ export class WebUi {
         disabledInstances.sort();
         throw new HttpError(
           409,
-          `Cannot uninstall app package "${appId}": disabled instance(s) [${disabledInstances.join(', ')}] still reference it in config.json. Remove those instances first so the next restart stays valid. / `
+          `Cannot uninstall app package "${appId}": disabled instance(s) [${disabledInstances.join(', ')}] still reference it in config.json. Remove those instances first. / `
           + `无法卸载应用包「${appId}」：配置中仍有已停用实例（${disabledInstances.join(', ')}）引用此包，请先删除对应实例后再卸载。`,
         );
       }
@@ -2141,7 +2141,7 @@ export class WebUi {
         if (isDaemonOfflineError(error)) {
           throw new HttpError(
             503,
-            'The daemon is offline. Start the daemon to inspect live app views. / 常驻进程当前未运行，请先启动常驻进程以查看应用内容。',
+            'The daemon is offline. Start it to view app content. / 请启动常驻进程后查看应用内容。',
           );
         }
         rethrowManageConflict(error);
@@ -2192,7 +2192,7 @@ export class WebUi {
         if (isDaemonOfflineError(error)) {
           throw new HttpError(
             503,
-            'The daemon is offline. Start the daemon to read app items. / 常驻进程当前未运行，请先启动常驻进程后再读取内容。',
+            'The daemon is offline. Start it to read app items. / 请启动常驻进程后读取内容。',
           );
         }
         const message = errorText(error);
@@ -2337,7 +2337,7 @@ export class WebUi {
         if (isDaemonOfflineError(error)) {
           throw new HttpError(
             503,
-            'The daemon is offline. Start the daemon to send messages through Local Chat. / 常驻进程当前未运行，请先启动常驻进程后再发送本地对话消息。',
+            'The daemon is offline. Start it to send Local Chat messages. / 请启动常驻进程后发送本地对话消息。',
           );
         }
         rethrowManageConflict(error);

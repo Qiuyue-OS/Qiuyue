@@ -24,14 +24,13 @@ export function loginPage(failed: boolean, tokenEnv: string) {
         <button type="button" id="desktop-retry" class="primary" hidden>${ui('Retry sign-in', '重试登录')}</button>
       </div>
       <div id="manual-signin">
-        <p class="login-intro">${ui('Sign in with the access token for this installation.', '请使用这台设备上的访问令牌登录。')}</p>
         <form action="/login" method="post" class="login-form">
           <label for="login-token">${ui('Access token', '访问令牌')}</label>
-          <div class="login-token-wrap"><input id="login-token" name="token" type="password" autocomplete="current-password" required maxlength="4096" spellcheck="false" autocapitalize="none" placeholder="${ui('Paste your access token', '粘贴你的访问令牌')}" aria-invalid="${failed}" aria-describedby="login-token-hint${failed ? ' login-error' : ''}">
+          <div class="login-token-wrap"><input id="login-token" name="token" type="password" autocomplete="current-password" required maxlength="4096" spellcheck="false" autocapitalize="none" aria-invalid="${failed}" aria-describedby="login-token-hint${failed ? ' login-error' : ''}">
             <button id="login-reveal" class="login-reveal" type="button" aria-controls="login-token" aria-pressed="false" data-show="${ui('Show', '显示')}" data-hide="${ui('Hide', '隐藏')}" hidden>${ui('Show', '显示')}</button>
           </div>
-          <p id="login-token-hint" class="login-hint">${ui(`Paste the value of ${name}.`, `输入 ${name} 对应的令牌值。`)}</p>
-          ${failed ? `<p id="login-error" class="login-error" role="alert">${ui('That token was not accepted. Copy its value again; the variable name itself is not a token.', '令牌不正确。请重新复制凭据的值，不要填写凭据名称。')}</p>` : ''}
+          <p id="login-token-hint" class="login-hint">${ui(`Paste the value of ${name} for this installation.`, `粘贴当前服务的 ${name} 值。`)}</p>
+          ${failed ? `<p id="login-error" class="login-error" role="alert">${ui('Invalid token. Copy the value again.', '令牌不正确，请重新复制令牌值。')}</p>` : ''}
           <button class="primary login-submit" type="submit">${ui('Sign in', '登录')}<span aria-hidden="true">→</span></button>
         </form>
         <details class="login-help"${failed ? ' open' : ''}>

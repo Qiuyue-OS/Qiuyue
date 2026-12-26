@@ -44,7 +44,7 @@ export function TokenBreakdown({ data, prompt = false }) {
     <p class="muted small">${data.basis === 'usage'
       ? t(`${number(data.measuredTokens)} from measured usage + ${number(data.estimatedTokens)} estimated since. Category estimates total ${number(totalTokens)} tokens.`,
           `已计量 ${number(data.measuredTokens)}，之后新增约 ${number(data.estimatedTokens)}。下方分类估算合计 ${number(totalTokens)} 个词元。`)
-      : t('Estimated from content. Provider token counts may differ.', '根据内容估算，实际用量以模型服务商为准。')}</p>
+      : t('Estimated from content.', '按内容估算。')}</p>
     <div class="token-stack" aria-hidden="true">${rows.map((row, index) => html`<span key=${row.id}
       title=${`${label(row)} · ${number(row.tokens)} · ${percent(row.share)}`} style=${{ width: `${row.share * 100}%`, background: color(index) }}></span>`)}</div>
     <div class="table-wrap"><table class="table">

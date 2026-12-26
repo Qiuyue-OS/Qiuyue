@@ -12,12 +12,12 @@ const generalSections = () => [
       placeholder: t('Digital Life', '数字生命'),
       help: t('Shown across the panel. The core persona is managed separately.', '在控制面板中显示，核心人格可单独编辑。'),
     },
-    { path: 'uiLanguage', type: 'select', label: t('Interface language', '界面语言'), options: [['en', 'English'], ['zh', '中文']], help: t('Restart after changing.', '修改后重启生效。') },
+    { path: 'uiLanguage', type: 'select', label: t('Interface language', '界面语言'), options: [['en', 'English'], ['zh', '中文']] },
     { path: 'timeZone', label: t('Time zone (IANA)', '时区（IANA）'), placeholder: 'Asia/Shanghai', help: t('Used for chat timestamps, calendar rhythm, and daily call limits.', '用于聊天时间、日程节律与每日调用上限统计。') },
   ]],
   ['life', t('Autonomous life', '自主生活'), [
-    { path: 'life.enabled', type: 'bool', label: t('Life on at first start', '首次启动时开启自主生活'), help: t('Only the first start reads this; afterwards use the switch on Overview.', '只在第一次启动时读取；之后用总览页的开关。') },
-    { path: 'life.allowFiction', type: 'bool', label: t('Allow fictional daily life', '允许虚构日常'), warn: t('Part of the system prompt: changing it starts a fresh context.', '属于系统提示词：修改后上下文会重新开始。') },
+    { path: 'life.enabled', type: 'bool', label: t('Life on at first start', '首次启动时开启自主生活'), help: t('After the first start, use the switch on Overview.', '以后请在「运行总览」中切换。') },
+    { path: 'life.allowFiction', type: 'bool', label: t('Allow fictional daily life', '允许虚构日常'), warn: t('Changing this starts a fresh working context.', '修改后将重建工作上下文。') },
     { path: 'life.minWakeMs', type: 'ms', label: t('Shortest wake interval (ms)', '最短唤醒间隔（毫秒）') },
     { path: 'life.freeTime.enabled', type: 'bool', label: t('Offer free time when chats go quiet', '聊天安静时提供空闲时间') },
     { path: 'life.freeTime.quietMinMs', type: 'ms', label: t('Quiet at least (ms)', '安静至少（毫秒）'), help: t('Each quiet stretch lasts a random time between these two.', '每次安静的时长在这两个值之间随机。') },
@@ -136,7 +136,7 @@ function RawEditor({ form, refresh }) {
   return html`<${Card} title=${t('Raw JSON', '原始 JSON')} actions=${html`
     ${entry ? html`<button class="ghost" disabled=${busy} onClick=${() => edit(current)}>${t('Reset text', '撤销文本修改')}</button>` : null}
     <button class="primary" onClick=${apply} disabled=${busy || !entry}>${busy ? t('Saving…', '保存中…') : form.raw ? t('Apply to draft', '应用到草稿') : t('Check and save', '检查并保存')}</button>`}>
-    <p class="muted small">${t('All fields are included. Keep any settings you still use.', '这里包含全部配置，请保留仍在使用的字段。')}</p>
+    <p class="muted small">${t('This JSON replaces the entire configuration when saved.', '保存时将用这份 JSON 替换全部配置。')}</p>
     ${error ? html`<p class="note error" role="alert">${error}</p>` : null}
     <textarea aria-label=${t('Configuration JSON', '配置 JSON')} class="mono editor" spellcheck="false" value=${text}
       disabled=${busy} onInput=${event => edit(event.currentTarget.value)}></textarea>

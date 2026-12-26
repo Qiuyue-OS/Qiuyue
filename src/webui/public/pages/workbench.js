@@ -95,7 +95,7 @@ function EvalWorkbench() {
 
   return html`<div class="stack">
     <${Card} title=${t('Run behavioral evaluation', '运行行为回归评测')}
-      subtitle=${t('Runs isolated behavioral tests with no external side effects and saves reports locally.', '在隔离环境中运行回归评测（不会发出真实消息），结果保存在本地历史中。')}
+      subtitle=${t('Tests call your configured model and may incur charges. Chat messages are simulated. Reports stay local.', '评测会调用已配置的模型，可能产生费用。聊天消息为模拟发送，报告保存在本机。')}
       actions=${html`
         <div class="segmented" role="group" aria-label=${t('Model role', '模型角色')}>
           <button type="button" class=${role === 'main' ? 'active' : ''} onClick=${() => setRole('main')}>${t('Main (main)', '主思考（main）')}</button>
@@ -139,8 +139,7 @@ function EvalWorkbench() {
       <${Card} title=${t('Saved run history', '历史评测记录')} actions=${html`<button class="ghost tiny" onClick=${historyState.reload}>${t('Refresh', '刷新')}</button>`}>
         ${!historyState.data ? html`<${Loading} state=${historyState} />` : !entries.length ? html`
           <${EmptyState} compact icon=${html`<${Icon} name="eval" />`}
-            title=${t('No eval runs recorded yet', '尚无评测记录')}
-            description=${t('Run the behavioral suite above to establish a baseline and compare models over time.', '点击上方运行评测，建立基线以便跨模型对比。')} />` : html`
+            title=${t('No eval runs recorded yet', '尚无评测记录')} />` : html`
           <div class="eval-run-list">
             ${entries.map(entry => {
               const isSelected = active?.runId === entry.runId;
@@ -173,7 +172,7 @@ function EvalWorkbench() {
           ? html`<span class="mono">${baseline.provider}/${baseline.modelId} (${percent(baseline.score, 0)}) → ${active.provider}/${active.modelId} (${percent(active.score, 0)})</span>`
           : active ? html`<span class="mono">${active.provider}/${active.modelId} · ${active.role} · ${fullDate(active.at)}</span>` : null}
         actions=${baseline ? html`<button class="ghost tiny" onClick=${() => setCompareId(null)}>${t('Exit diff', '退出对比')}</button>` : null}>
-        ${!active ? html`<p class="muted small">${t('Select a run from history to inspect per-case outcomes, tool calls, and replies.', '在左侧选择一次评测记录查看逐项结果、工具调用与回复。')}</p>`
+        ${!active ? html`<p class="muted small">${t('Select a report to see results, tool calls and replies.', '选择评测记录，查看各项结果、工具调用和回复。')}</p>`
           : baseline ? html`<div class="table-wrap" style="margin-top:0"><table class="table small">
             <thead><tr>
               <th>${t('Case', '用例')}</th>
@@ -237,7 +236,7 @@ function ReplayWorkbench() {
 
   return html`<div class="stack">
     <${Card} title=${t('Private replay dataset drafts', '私密回放样本草稿集')}
-      subtitle=${t('Save real moments from the Live Activity Feed or recent DB events, annotate expected gold memories, and export clean JSON for `qiuyue replay`.', '从实时动态或历史事件中一键收藏关键瞬间，标注期望命中的记忆 ID，导出可直接供 qiuyue replay 运行的纯 JSON。')}
+      subtitle=${t('Mark which memories each event should recall, then export JSON for `qiuyue replay`.', '为事件标注期望唤起的记忆，导出 JSON 供 qiuyue replay 使用。')}
       actions=${html`
         <button class="ghost" onClick=${() => setShowRecent(!showRecent)}>${showRecent ? t('Hide recent events', '收起近期事件') : t('Pick from recent events', '从近期事件选取')}</button>
         <button class="ghost" disabled=${!drafts.length} onClick=${copyExport}>${t('Copy JSON', '复制 JSON')}</button>
@@ -246,7 +245,7 @@ function ReplayWorkbench() {
 
       ${showRecent ? html`<div class="recent-picker">
         <div class="row between" style="margin-bottom:10px">
-          <strong class="small">${t('Recent events in life.sqlite', '数据库中的近期事件')}</strong>
+          <strong class="small">${t('Recent events', '近期事件')}</strong>
           <button class="ghost tiny" onClick=${recentState.reload}>${t('Refresh', '刷新')}</button>
         </div>
         ${!recentState.data ? html`<${Loading} state=${recentState} />` : !recentState.data.items.length ? html`<p class="muted small">${t('No recent events found.', '暂无事件记录。')}</p>` : html`
@@ -266,7 +265,7 @@ function ReplayWorkbench() {
       ${!state.data ? html`<${Loading} state=${state} />` : !drafts.length ? html`
         <${EmptyState} icon=${html`<${Icon} name="replay" />`}
           title=${t('No replay drafts saved yet', '还没有收藏回放样本')}
-          description=${t('Click "Save as replay case" on any message in the Live Activity Feed, or pick from recent events above.', '在「总览与动态」的任意消息上点击「存为回放用例」，或点击上方「从近期事件选取」。')}
+          description=${t('You can also save messages as replay cases from Overview.', '也可以在「运行总览」中将消息存为回放用例。')}
           action=${html`<button class="primary" onClick=${() => setShowRecent(true)}>${t('Browse recent events', '浏览近期事件')}</button>`} />` : html`
         <div class="replay-draft-list">
           ${drafts.map(draft => html`<article key=${draft.id} class="replay-draft-card">
@@ -325,7 +324,7 @@ function HotBackupModal({ onClose, onDone }) {
 
   return html`<${Modal} title=${t('Create online hot backup', '创建在线热备份')} onClose=${() => { if (!busy) onClose(); }}
     footer=${html`<button class="ghost" disabled=${busy} onClick=${onClose}>${t('Cancel', '取消')}</button><button class="primary" disabled=${busy} onClick=${run}>${busy ? t('Backing up…', '备份中…') : t('Create backup now', '立即创建热备份')}</button>`}>
-    <p class="note ok">${t('Creates a live backup of memories, config, persona, gallery, and app data without stopping the service. Credentials are excluded.', '在线创建完整快照（无需停机），包含记忆、配置、人设、画廊与应用数据。API 密钥与凭据文件不会包含在内。')}</p>
+    <p class="note ok">${t('Back up memories, settings, persona, gallery and app data while the service runs. API keys and credential files are excluded.', '无需停机。备份包含记忆、配置、人设、画廊和应用数据，不含 API 密钥和凭据文件。')}</p>
     <div class="fields" style="margin-top:0">
       <div class="field wide">
         <div class="field-label"><label>${t('Destination directory (optional)', '备份目录（可选）')}</label></div>
@@ -383,13 +382,13 @@ function RestoreSnapshotModal({ snapshot, daemonRunning, onClose, onRestored }) 
     <div class="stack-sm">
       ${daemonRunning ? html`<div class="note warn" role="alert">
         ${t(
-          'The daemon is currently running. Stop the daemon first (from the top bar or Overview) before restoring a Life Snapshot so the live SQLite database is never corrupted.',
-          '常驻进程正在运行。恢复生命快照必须在停机状态下执行，请先停止常驻进程再继续，以免损坏运行中的数据库。',
+          'Stop the running service before restoring this snapshot.',
+          '请先停止正在运行的常驻进程，再恢复快照。',
         )}
       </div>` : html`<div class="note warn">
         ${t(
-          'Restoring replaces your current life database, config.json, persona, system prompt, gallery drawings, and app data with this snapshot. A pre-restore safety backup of your current state is created automatically first, and credentials.json is strictly preserved.',
-          '恢复将使用此快照覆盖当前记忆数据库、config.json、人设、提示词、作品画廊与应用数据。系统会先自动备份当前状态（pre-restore-*），且绝不覆盖 credentials.json 凭据文件。',
+          'Restore first backs up the current state, then replaces the life database, config.json, persona, system prompt and policy, gallery and app data. The credential file stays unchanged.',
+          '系统会先自动备份当前状态，再用快照覆盖记忆数据库、config.json、人设、系统提示词与策略、画廊和应用数据。凭据文件保持不变。',
         )}
       </div>`}
 
@@ -423,8 +422,8 @@ function RestoreSnapshotModal({ snapshot, daemonRunning, onClose, onRestored }) 
         <label class="check" style="align-items:flex-start">
           <input type="checkbox" checked=${confirmed} disabled=${busy} onChange=${event => setConfirmed(event.currentTarget.checked)} />
           <span class="small">${t(
-            'I confirm the daemon is stopped and understand that current memories, configuration, and app data will be backed up first and then replaced by this snapshot.',
-            '我已确认常驻进程已停止，知晓系统会先自动备份当前状态，再用此生命快照覆盖当前的记忆、配置与应用数据。',
+            'I confirm the service is stopped and agree to replace the data listed above.',
+            '我已确认常驻进程已停止，同意用快照覆盖上述数据。',
           )}</span>
         </label>
       </div>` : null) : null}
@@ -438,7 +437,7 @@ function LifeSnapshotsCard({ backupsState, daemonRunning, onSelectRestore, lastR
 
   return html`<${Card}
     title=${t('Life Snapshots', '生命快照列表')}
-    subtitle=${backupsDir ? html`<span class="mono">${backupsDir}</span>` : t('Browse verified hot backups and restore safely when the daemon is stopped.', '查看已有的在线热备份与安全快照，停机后可直接一键恢复。')}
+    subtitle=${backupsDir ? html`<span class="mono">${backupsDir}</span>` : null}
     actions=${html`
       <${Badge} kind=${items.length ? 'info' : ''}>${t(`${items.length} snapshot(s)`, `共 ${items.length} 份`)}<//>
       <button type="button" class="ghost tiny" disabled=${backupsState.loading} onClick=${backupsState.reload}>${t('Refresh', '刷新')}</button>
@@ -449,7 +448,7 @@ function LifeSnapshotsCard({ backupsState, daemonRunning, onSelectRestore, lastR
         <button type="button" class="ghost tiny" onClick=${onDismissRestore}>${t('Dismiss', '收起')}</button>
       </div>
       <div class="small" style="margin-top:4px">
-        ${t('SQLite integrity verified. Start the daemon when you are ready to resume.', '已完成恢复并通过 SQLite 完整性校验。确认无误后可启动常驻进程。')}
+        ${t('Database integrity verified. You can start the service.', '数据库完整性校验通过，可启动常驻进程。')}
         ${lastRestore.safetyBackupDir ? html` <span class="muted">${t('Safety backup:', '恢复前自动备份：')} <span class="mono">${lastRestore.safetyBackupDir}</span></span>` : null}
       </div>
     </div>` : null}
@@ -725,8 +724,8 @@ function ActionDetailModal({ id, daemonRunning, onClose, onRefresh }) {
       </div>`)}
       ${unresolved ? html`<div>
         <div class="note warn" style="margin-bottom:14px">${t(
-          'Verify on the target platform first (never resends). Do not mark failed if uncertain.',
-          '请先在对应平台核实实际结果（本操作不会重发请求）。不确定或可能延迟生效时请勿标为失败。'
+          'Verify on the target platform. If the result is uncertain or pending, leave it unresolved. Recording a result does not resend the request.',
+          '请先在目标平台核实结果。结果不明或可能延迟生效时，请保留未确认状态。结案不会重发请求。'
         )}</div>
         ${!daemonRunning ? html`<p class="small muted">${t('Start the daemon or use CLI actions resolve offline.', '请启动常驻进程，或使用 CLI 的 actions resolve 命令离线结案。')}</p>` : null}
         <div class="fields">
@@ -763,8 +762,8 @@ function UnknownActionsCard({ summary, daemonRunning, onRefresh, embedded = fals
     if (offset && summary.count <= offset) setOffset(Math.max(0, Math.ceil(summary.count / limit) - 1) * limit);
   }, [summary.count, offset]);
   return html`<${Card} title=${embedded ? undefined : t('Unresolved unknown actions', '未确认外部行动')}
-    subtitle=${embedded ? undefined : t('Check the remote state before repeating any action.', '请先核实远端状态，切勿盲目重试。')}>
-    ${embedded ? html`<div class="health-fold-toolbar"><span class="muted small">${t('Check the remote state before repeating any action.', '请先核实远端状态，切勿盲目重试。')}</span></div>` : null}
+    subtitle=${embedded ? undefined : t('Check the result on the target platform before retrying.', '重试前请先在目标平台核实结果。')}>
+    ${embedded ? html`<div class="health-fold-toolbar"><span class="muted small">${t('Check the result on the target platform before retrying.', '重试前请先在目标平台核实结果。')}</span></div>` : null}
     ${!data ? html`<${Loading} state=${page} />` : data.items.length ? html`<div class="compact-list">
       ${data.items.map(action => html`<div key=${action.id} class="compact-list-item">
         <div class="row between wrap">
@@ -839,24 +838,23 @@ function HealthDiagnostics({ daemonRunning, refresh }) {
       subtitle=${html`<span class="mono">${lastBackup.backupDir}</span>`}
       actions=${html`
         ${lastBackup.manifest?.version ? html`<${Badge} kind="info">${t(`Snapshot v${lastBackup.manifest.version}`, `快照 v${lastBackup.manifest.version}`)}<//>` : null}
-        <${Badge} kind="ok">VACUUM INTO<//>
         <button class="ghost tiny" onClick=${() => setLastBackup(null)}>${t('Dismiss', '收起')}</button>
       `}>
       <div class="mem-facts-grid">
         <div><span>${t('Database snapshot', '数据库快照')}</span><strong>${lastBackup.manifest?.database?.file} · ${formatBytes(lastBackup.manifest?.database?.bytes)}</strong></div>
         <div><span>${t('Gallery drawings', '作品库备份')}</span><strong>${t(`${lastBackup.manifest?.drawings?.count ?? 0} files`, `${lastBackup.manifest?.drawings?.count ?? 0} 个文件`)} · ${formatBytes(lastBackup.manifest?.drawings?.bytes ?? 0)}</strong></div>
         ${backupAppsData ? html`<div>
-          <span>${t('App instance data (Snapshot v2)', '应用实例数据（Snapshot v2）')}</span>
+          <span>${t('App instance data', '应用实例数据')}</span>
           <strong>${t(`${backupAppsData.instances?.length ?? 0} instances · ${backupAppsData.count ?? 0} files`, `${backupAppsData.instances?.length ?? 0} 个实例 · ${backupAppsData.count ?? 0} 个文件`)} · ${formatBytes(backupAppsData.bytes ?? 0)}</strong>
           ${backupAppsData.instances?.length ? html`<span class="mono small muted">${backupAppsData.instances.join(', ')}</span>` : null}
         </div>` : null}
         ${backupInstalledApps ? html`<div>
-          <span>${t('Installed apps inventory (Snapshot v2)', '已安装应用清单（Snapshot v2）')}</span>
+          <span>${t('Installed apps', '已安装应用清单')}</span>
           <strong>${t(`${backupInstalledApps.length} installed app(s)`, `共 ${backupInstalledApps.length} 个已安装应用`)}</strong>
           ${backupInstalledApps.length ? html`<span class="mono small muted">${backupInstalledApps.map(a => a.version ? `${a.id}@${a.version}` : a.id).join(', ')}</span>` : null}
         </div>` : null}
         <div><span>${t('Operator files included', '包含配置文件')}</span><span class="mono small">${(lastBackup.manifest?.files ?? []).join(', ') || '—'}</span></div>
-        <div><span>${t('Strictly excluded', '严格排除项')}</span><span class="mono small">${(lastBackup.manifest?.excluded ?? []).join(', ') || 'credentialsFile'}</span></div>
+        <div><span>${t('Excluded', '未备份')}</span><span class="mono small">${(lastBackup.manifest?.excluded ?? []).join(', ') || 'credentialsFile'}</span></div>
       </div>
       ${lastBackup.pruned?.length ? html`<p class="muted small" style="margin:10px 0 0">${t(`Rotated & pruned ${lastBackup.pruned.length} older backup(s).`, `已按保留策略清理 ${lastBackup.pruned.length} 份旧备份。`)}</p>` : null}
     <//>` : null}

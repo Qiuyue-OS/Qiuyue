@@ -604,6 +604,10 @@ test('topbar Local Chat keeps unsent text and pictures across same-page history 
   assert.equal(input()?.value, 'unsent');
   await flush(() => { finish(Response.json({})); });
   assert.match(document.querySelector('.local-chat-composer-error')!.textContent!, /unconfirmed/i);
+  const chatText = document.querySelector('.local-chat-modal')!.textContent!;
+  assert.equal(chatText.match(/unconfirmed/gi)?.length, 1);
+  assert.doesNotMatch(chatText, /Send failed|Send a message below/i);
+  assert.equal(input()?.value, 'unsent');
   assert.equal(sent, 1);
   await navigate('#/apps');
   await clickElement(document.querySelector('.confirm-choice .modal-foot .danger'), 'discard');

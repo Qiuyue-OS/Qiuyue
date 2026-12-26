@@ -818,6 +818,7 @@ test('AppsPage, WorkbenchPage, and Overview render OS categories, capability/per
       const createBackupLabel = lang === 'zh' ? '立即创建热备份' : 'Create backup now';
       await waitUntil(() => root.innerHTML.includes(createBackupLabel), `${lang}: Hot backup modal opened`);
       const confirmBackupBtn = [...root.querySelectorAll('.modal button')].find((b: any) => b.textContent.includes(createBackupLabel)) as any;
+      assert.match(root.querySelector('.modal')!.textContent!, lang === 'zh' ? /不含 API 密钥和凭据文件/ : /API keys and credential files are excluded/);
       confirmBackupBtn.click();
       await waitUntil(
         () => root.innerHTML.includes('Snapshot v2') || root.innerHTML.includes('快照 v2'),
@@ -825,6 +826,12 @@ test('AppsPage, WorkbenchPage, and Overview render OS categories, capability/per
       );
       render(null, mountRoot);
       await waitUntil(() => mountRoot.innerHTML === '', `${lang}: WorkbenchPage unmounted`);
+
+      render(lib.html`<${WorkbenchPage} subtab="eval" />`, mountRoot);
+      const notice = mountRoot.querySelector('.card-subtitle')!.textContent!;
+      assert.match(notice, lang === 'zh' ? /调用已配置的模型.*费用/ : /configured model.*charges/);
+      assert.match(notice, lang === 'zh' ? /模拟发送.*本机/ : /simulated.*local/);
+      render(null, mountRoot);
 
       // 3. Overview: Embodiment / Kernel Phase badge
       const nowAt = Date.now();
@@ -1429,6 +1436,8 @@ test('GET /api/backups and POST /api/backups/restore enforce offline safety, pat
     assert.ok(restoreBtn, 'enabled Restore button for verified snapshot');
     restoreBtn.click();
     await waitUntil(() => root.innerHTML.includes('恢复预演（校验通过）'), 'dry-run restore preview rendered inside modal');
+    assert.match(root.querySelector('.modal')!.textContent!, /先自动备份.*覆盖.*记忆数据库.*应用数据.*凭据文件保持不变/);
+    assert.match(root.querySelector('.modal .check')!.textContent!, /确认常驻进程已停止.*同意.*覆盖/);
 
     // Confirm button MUST stay disabled until user ticks explicit confirmation checkbox
     const confirmBtn = () => [...root.querySelectorAll('.modal button')].find((b: any) => b.textContent.includes('确认恢复快照')) as any;

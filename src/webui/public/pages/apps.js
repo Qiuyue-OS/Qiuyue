@@ -325,17 +325,17 @@ const APP_ZH_META = {
   'qq-bot': ['QQ 官方机器人 (QQ Bot)', '通过腾讯官方 QQ 机器人开放平台 API（WebSocket 长连接或 Ed25519 Webhook 回调，兼容第三方 QQ Bot 网关）接入 QQ 群聊、单聊与频道。'],
   telegram: ['Telegram', '通过 Telegram Bot API HTTP、文件上传与可选长轮询接入机器人账号。'],
   discord: ['Discord', '通过 Discord Gateway v10 与 REST API v10 接入机器人账号。'],
-  drawing: ['图像生成 (Drawing)', '通过兼容 OpenAI 的接口异步生成或基于参考图编辑图片（imagen）。'],
+  drawing: ['图像生成 (Drawing)', '通过兼容 OpenAI 的接口生成图片，或基于参考图编辑图片。'],
   gallery: ['作品画廊 (Gallery)', '持久化管理数字生命自己创作的画作，支持语义/关键词检索与跨平台复用。'],
-  'web-reader': ['网页阅读 (Web Reader)', '带 SSRF 防护的公开网页正文 Markdown 提取与分页阅读（read_webpage）。'],
-  'web-search': ['联网搜索 (Web Search)', '可切换后端的公开网页搜索（search_web），支持 DeepSeek、自建 SearXNG、Tavily、博查（Bocha）与 Brave Search，内置限速、日预算与冷却保护。'],
+  'web-reader': ['网页阅读 (Web Reader)', '提取公开网页的正文、元数据和图片链接，按页阅读 Markdown。'],
+  'web-search': ['联网搜索 (Web Search)', '通过 DeepSeek、自建 SearXNG、Tavily、博查或 Brave 搜索公开网页，可设置请求频率和每日限额。'],
   bilibili: ['B 站', '搜索、查看关注 UP 主动态并阅读视频简介、字幕和评论，分段观看视频，支持登录账号点赞/收藏及分享到 Discord、Telegram 或 QQ。'],
   xiaohongshu: ['小红书', '通过已登录的 xiaohongshu-mcp 搜索、图文一起阅读、解析短链、分段观看视频笔记，支持原生点赞/收藏并向 Discord、Telegram 或 QQ 分享链接。'],
   rss: ['RSS 订阅', '浏览 RSS、Atom 和 JSON Feed，分页阅读公开文章，在本地收藏并向聊天应用分享链接。'],
   youtube: ['YouTube', '浏览公开频道，阅读视频简介、章节与字幕，在本地收藏并分享链接。可选启用搜索、热评和分段观看。'],
   music: ['音乐与歌词', '搜索歌曲与歌手、阅读歌词、维护本地听歌记录，并提供 30 秒音频试听（可选对接自建网易云接口）与跨平台聊天分享。'],
   'voice-tts': ['自定义语音合成 (Voice TTS)', '通过兼容 OpenAI 的 /audio/speech 接口异步合成自定义语音，维护本地语音库，试听后发送到 Discord、Telegram 或 QQ。'],
-  workspace: ['个人工作区 (Workspace)', '隔离的持久化个人工作区，供数字生命保存与整理 Markdown 笔记、草稿、学习笔记本与跨天持续事项文件。'],
+  workspace: ['个人工作区 (Workspace)', '在独立目录中保存和整理 Markdown 笔记、草稿和长期项目文件。'],
   'local-chat': ['本地对话 (Local Chat)', '无需外部平台，直接在本地私聊或模拟群聊。'],
   'mcp-bridge': ['MCP 桥接 (MCP Bridge)', '将外部 MCP 服务端（HTTP 或 stdio）接入为受管工具。'],
 };
@@ -436,7 +436,7 @@ const SCHEMA_ZH_BY_APP = {
     apiKeyEnv: ['TTS API 凭据名称', '在凭据页保存密钥值；无需鉴权的本地网关可留空，也可由顶层 tokenEnv 覆盖。'],
     timeoutMs: ['单次合成超时（毫秒）'],
     requestsPerDay: ['每日合成次数上限（UTC）'],
-    allowLocalBaseUrl: ['允许访问本机 / 内网 TTS 网关', '默认关闭（仅允许公网 IP 防护 SSRF）；对接本机或局域网语音网关时显式开启。'],
+    allowLocalBaseUrl: ['允许访问本机 / 内网 TTS 网关', '默认仅允许公网 IP。连接本机或局域网语音网关时开启。'],
   },
   workspace: {
     maxFileBytes: ['单文件最大字节数', '工作区单个 UTF-8 文件允许的最大字节数（默认 131072）。'],
@@ -445,14 +445,14 @@ const SCHEMA_ZH_BY_APP = {
   },
   'local-chat': {
     defaultRoom: ['默认房间 ID', '未显式指定 roomId 时使用的默认本地会话房间名。'],
-    defaultSenderId: ['默认发送者 ID', '通过本地管理桥接发送普通社交消息时的默认发送者标识。'],
-    defaultSenderName: ['默认发送者昵称', '通过本地管理桥接发送普通社交消息时的默认显示名称。'],
+    defaultSenderId: ['默认发送者 ID', '发送本地聊天消息时使用的身份标识。'],
+    defaultSenderName: ['默认发送者昵称', '发送本地聊天消息时显示的名字。'],
     maxHistory: ['本地保留消息条数', '单个实例在本地存储中保留的最近消息上限。'],
   },
   'mcp-bridge': {
     transport: ['传输协议', '可选 http（Streamable HTTP）或 stdio（本地子进程，禁用 shell 拼接）。'],
     endpoint: ['MCP HTTP 地址', '远端 MCP JSON-RPC 接口 URL（仅 http 模式使用）。'],
-    allowLocalEndpoint: ['允许本机 / 内网地址', '默认关闭以防 SSRF；连接本机或局域网 MCP 服务时显式开启。'],
+    allowLocalEndpoint: ['允许本机 / 内网地址', '默认关闭。连接本机或局域网 MCP 服务时开启。'],
     command: ['启动命令（stdio）', '本地子进程可执行文件路径或命令名（仅 stdio 模式使用，不经由 shell）。'],
     args: ['命令参数（stdio）', '传递给子进程的命令行参数列表。'],
     allowTools: ['允许的远端工具白名单', '留空表示允许所有未被拒绝的远端 MCP 工具。'],
@@ -485,7 +485,7 @@ function secretPlaceholder(envName, tokenFormat) {
   if (tokenFormat === 'id-token') return t('e.g. 123456789:AAH… (from @BotFather)', '例如 123456789:AAH…（从 @BotFather 获取）');
   if (envName === 'QQ_BOT_SECRET') return t('Paste QQ Bot AppSecret…', '粘贴 QQ 机器人 AppSecret…');
   if (envName === 'DISCORD_BOT_TOKEN') return t('Paste Discord Bot Token…', '粘贴 Discord Bot Token…');
-  return t('Paste secret value (stored locally only)…', '粘贴密钥明文（仅存本机，保存后不回显）…');
+  return t('Paste secret value…', '粘贴密钥…');
 }
 
 function credentialHint(target, tokenEnv) {
@@ -656,8 +656,8 @@ function InlineSecretControl({
           ${t('Cancel', '取消')}
         </button>
       </div>
-      ${tokenFormat === 'id-token' ? html`<div class="small muted">${t('Format: <bot_id>:<token> from @BotFather. Saved locally and never echoed back.', '格式：<机器人数字ID>:<密钥>（从 @BotFather 获取）。仅保存在本机，保存后不回显明文。')}</div>`
-        : html`<div class="small muted">${t(`Saved to local credentials.json as ${trimmedName}; plaintext is never echoed back.`, `将保存至本机 credentials.json（${trimmedName}），保存后绝不回显明文。`)}</div>`}
+      ${tokenFormat === 'id-token' ? html`<div class="small muted">${t('Use <bot_id>:<token> from @BotFather. Saved in the local credential file and masked after saving.', '使用 @BotFather 提供的 <机器人数字ID>:<密钥>。存入本地凭据文件，保存后不显示完整密钥。')}</div>`
+        : html`<div class="small muted">${t(`Stored as ${trimmedName} in the local credential file and masked in the panel.`, `以 ${trimmedName} 存入本地凭据文件，保存后不显示完整密钥。`)}</div>`}
       ${err ? html`<div class="row wrap small error" role="alert" style="gap:8px">
         <span>${err}</span>
         ${conflict ? html`<button type="button" class="ghost tiny" disabled=${Boolean(busy)} onClick=${event => { event.stopPropagation(); reloadLatest(); }}>${t('Load latest', '加载最新状态')}</button>` : null}
@@ -875,7 +875,7 @@ function ObjectArrayField({ validation, appId = '', fieldId, fieldKey, prop, val
               })}
             </div>
           </div>
-        `) : html`<div class="small muted schema-array-empty">${t('No items yet. Click below to add one.', '暂无条目，点击下方按钮添加。')}</div>`}
+        `) : html`<div class="small muted schema-array-empty">${t('No items yet.', '暂无条目。')}</div>`}
       </div>
       <div class="row wrap" style="margin-top:8px">
         <button type="button" class="ghost tiny" disabled=${maxItems !== null && rows.length >= maxItems} onClick=${event => { event.stopPropagation(); addRow(); }}>
@@ -1215,7 +1215,7 @@ function PermissionsModal({ instance, configHash: initialHash, onClose, onSaved 
 
       <div class="row wrap perm-bulk-bar">
         <button type="button" class="ghost tiny" onClick=${setAllowAll}>${defaultDeny.size ? t('Allow defaults', '允许默认接口') : t('Allow all', '全部允许')}</button>
-        <button type="button" class="ghost tiny" onClick=${setReadOnlyOnly}>${t('Read-only only', '仅允许只读')}</button>
+        <button type="button" class="ghost tiny" onClick=${setReadOnlyOnly}>${t('Allow only reads', '仅允许只读接口')}</button>
         <button type="button" class="ghost tiny danger" onClick=${setDenyAll}>${t('Deny all', '全部拒绝')}</button>
         <span class="spacer"></span>
         ${(category || needle || accessFilter !== 'all') ? html`
@@ -1242,7 +1242,7 @@ function PermissionsModal({ instance, configHash: initialHash, onClose, onSaved 
         </div>
         <select value=${accessFilter} onChange=${event => setAccessFilter(event.currentTarget.value)} aria-label=${t('Access filter', '读写与权限筛选')}>
           <option value="all">${t('All operations', '全部接口')}</option>
-          <option value="readonly">${t('Read-only only', '仅只读')}</option>
+          <option value="readonly">${t('Read-only', '只读接口')}</option>
           <option value="write">${t('Write / actions only', '仅写操作')}</option>
           <option value="allowed">${t('Allowed', '已允许')}</option>
           <option value="denied">${t('Denied', '已拒绝')}</option>
@@ -1418,15 +1418,15 @@ function InstanceEditorModal({
     ${error ? html`<p class="note error">${error}</p>` : null}
     ${enabled && missingRequiredCred ? html`<div class="note warn app-cred-guard" role="alert">
       <div>${t(
-        `Credential ${effectiveTokenEnv} is required before enabling this app — enter the secret below first, or save as a disabled draft to avoid startup failure.`,
-        `启用此应用前需先填入密钥 ${effectiveTokenEnv}，也可先保存为停用草稿（避免重启后因缺少密钥启动失败）。`,
+        `Enter ${effectiveTokenEnv} to enable this instance, or save a disabled draft.`,
+        `启用前请填写 ${effectiveTokenEnv}，也可先保存为停用草稿。`,
       )}</div>
       <div class="row wrap" style="gap:8px;margin-top:8px">
         <button type="button" class="primary tiny" onClick=${() => setSecretOpenTrigger(n => n + 1)}>
           <${Icon} name="key" />${t(`Enter ${effectiveTokenEnv}`, `填写 ${effectiveTokenEnv}`)}
         </button>
         <button type="button" class="ghost tiny" onClick=${() => { setEnabled(false); setError(''); }}>
-          ${t('Save as disabled draft', '改存为停用草稿')}
+          ${t('Switch to disabled draft', '改为停用草稿')}
         </button>
       </div>
     </div>` : null}
@@ -1471,17 +1471,17 @@ function InstanceEditorModal({
           required=${needsRequiredCred}
           openTrigger=${secretOpenTrigger}
           idPrefix=${`edit-${instance.instanceId}`} />` : null}
-        <div class="field-help">${t('Name of the secret variable (never paste the secret value into the variable name field above; use "Enter secret" to save it locally).', '此处为凭据变量名（切勿把密钥明文填进变量名框；请点击上方「填写密钥」按钮在本地安全保存）。')}</div>
+        <div class="field-help">${t('Only the name goes in config.json. Save the value separately.', 'config.json 只记录凭据名称，密钥值需单独保存。')}</div>
       </div>` : null}
 
       <div class="field">
-        <div class="field-label"><label for="edit-essential">${t('Startup policy (essential)', '启动策略（核心必需）')}</label></div>
+        <div class="field-label"><label for="edit-essential">${t('Startup policy', '启动策略')}</label></div>
         <select id="edit-essential" value=${essentialMode} onChange=${event => setEssentialMode(event.currentTarget.value)}>
           <option value="default">${t(`Default (${traits.essential ? 'essential' : 'isolated'})`, `默认（${traits.essential ? '核心必需' : '故障隔离'}）`)}</option>
           <option value="true">${t('Essential (abort boot on failure)', '核心必需（启动失败则中止进程）')}</option>
-          <option value="false">${t('Isolated (keep daemon running on failure)', '故障隔离（失败不影响其他应用）')}</option>
+          <option value="false">${t('Isolated (keep daemon running on failure)', '故障隔离（失败时服务继续运行）')}</option>
         </select>
-        <div class="field-help">${t('Prevents missing primary chat accounts from resetting working context with a degraded tool set.', '核心社交账号设为必需可避免残缺工具集意外重置工作上下文。')}</div>
+        <div class="field-help">${t('Starting without an app’s tools can reset the working context.', '若启动时缺少此应用的工具，工作上下文可能重置。')}</div>
       </div>
     </div>
 
@@ -1594,10 +1594,7 @@ function AddInstanceModal({
       const result = await api('/api/apps/instances', { method: 'POST', timeout: 30_000, body: payload });
       toast(
         !enabled
-          ? t(
-            `Saved ${payload.instanceId} as a disabled draft. Enter credentials and enable it when ready.`,
-            `已将 ${payload.instanceId} 保存为停用草稿，填好密钥并启用后即可生效。`,
-          )
+          ? t(`Saved ${payload.instanceId} as a disabled draft.`, `已保存停用草稿 ${payload.instanceId}。`)
           : result.restartRequired
             ? t(`Created ${payload.instanceId}. Restart the daemon to activate.`, `已创建实例 ${payload.instanceId}，重启常驻进程后生效。`)
             : t(`Created ${payload.instanceId}. Click Hot-reload to activate now.`, `已创建实例 ${payload.instanceId}，可点击热重载立即生效。`),
@@ -1657,28 +1654,23 @@ function AddInstanceModal({
           ${extServiceHint ? html`<p class="note warn" style="margin-bottom:12px"><strong>${t('External service required:', '需外置服务：')}</strong> ${extServiceHint}</p>` : null}
           ${enabled && missingRequiredCred ? html`<div class="note warn app-cred-guard" role="alert" style="margin-bottom:12px">
             <div>${t(
-              `Need ${effectiveTokenEnv} before enabling — enter the secret inline below, or switch to a disabled draft first (no restart needed until ready).`,
-              `需先填入密钥 ${effectiveTokenEnv} 才能启用，也可先保存为停用草稿（填好密钥并启用前无需重启）。`,
+              `Enter ${effectiveTokenEnv} to enable this instance, or save a disabled draft.`,
+              `启用前请填写 ${effectiveTokenEnv}，也可先保存为停用草稿。`,
             )}</div>
             <div class="row wrap" style="gap:8px;margin-top:8px">
               <button type="button" class="primary tiny" onClick=${() => setSecretOpenTrigger(n => n + 1)}>
                 <${Icon} name="key" />${t(`Enter ${effectiveTokenEnv}`, `填写 ${effectiveTokenEnv}`)}
               </button>
               <button type="button" class="ghost tiny" onClick=${() => { setEnabled(false); setError(''); }}>
-                ${t('Switch to disabled draft', '先存为停用草稿')}
+                ${t('Switch to disabled draft', '改为停用草稿')}
               </button>
             </div>
           </div>` : null}
-          <p class=${`note ${!enabled || template.traits.reload === 'hot' ? 'info' : 'warn'}`} style="margin-bottom:12px">
-            ${!enabled
-              ? t(
-                `Saving as a disabled draft. Tools (${instanceId.trim() || '<instanceId>'}__<op>) stay inactive until you enable it.`,
-                `将以停用草稿保存，在填写密钥并启用前不会启动或影响常驻进程。`,
-              )
-              : template.traits.reload === 'hot'
-                ? t(`Hot-reloadable app. Tools will be namespaced as ${instanceId.trim() || '<instanceId>'}__<op>.`, `支持思考间隙热重载。工具名统一采用 ${instanceId.trim() || '<instanceId>'}__<op> 命名空间。`)
-                : t(`Persistent connection app (reload: restart). Tools will be namespaced as ${instanceId.trim() || '<instanceId>'}__<op>; restart the daemon after saving.`, `常驻连接型应用（需重启生效）。工具名统一采用 ${instanceId.trim() || '<instanceId>'}__<op> 命名空间，保存后请重启常驻进程。`)}
-          </p>
+          ${enabled ? html`<p class=${`note ${template.traits.reload === 'hot' ? 'info' : 'warn'}`} style="margin-bottom:12px">
+            ${template.traits.reload === 'hot'
+              ? t('Hot-reload after saving to apply changes.', '保存后可热重载生效。')
+              : t('Restart the daemon after saving to apply changes.', '保存后需重启常驻进程生效。')}
+          </p>` : null}
 
           <div class="fields">
             <div class="field">
@@ -1688,13 +1680,12 @@ function AddInstanceModal({
                 onInput=${event => { setInstanceId(event.currentTarget.value.trim()); setError(''); }} />
               ${idError
                 ? html`<div class="field-help warn">${idError}</div>`
-                : html`<div class="field-help">${t('Lowercase letters, digits, single underscores (1–24 chars); used as tool namespace prefix.', '1–24 位小写字母、数字或单下划线，将作为该实例的工具命名空间前缀。')}</div>`}
+                : html`<div class="field-help">${t('Tool name prefix. Use 1–24 lowercase letters, digits or single underscores, starting with a letter.', '用作工具名前缀。以小写字母开头，限 1–24 位小写字母、数字或单下划线。')}</div>`}
             </div>
 
             <div class="field field-bool">
               <div class="field-label"><label for="add-enabled">${t('Enable immediately', '立即启用')}</label></div>
               <div class="field-control"><${Toggle} id="add-enabled" value=${enabled} onChange=${next => { setEnabled(next); setError(''); }} /></div>
-              <div class="field-help">${t('Turn off to save draft settings before credentials or endpoints are ready.', '若凭据或服务端点尚未就绪，可先关闭启用仅保存草稿配置。')}</div>
             </div>
 
             ${template.traits.account ? html`<div class="field">
@@ -1729,15 +1720,15 @@ function AddInstanceModal({
                 required=${needsRequiredCred}
                 openTrigger=${secretOpenTrigger}
                 idPrefix=${`add-${template.id}`} />` : null}
-              <div class="field-help">${t('Enter the secret value inline using "Enter secret" above — it stays local and is never saved in config.json.', '点击上方「填写密钥」即可就地保存密钥明文；密钥仅存本机 credentials.json，不会写入 config.json。')}</div>
+              <div class="field-help">${t('Only the name goes in config.json. Save the value separately.', 'config.json 只记录凭据名称，密钥值需单独保存。')}</div>
             </div>` : null}
 
             <div class="field">
               <div class="field-label"><label for="add-essential">${t('Startup policy', '启动策略')}</label></div>
               <select id="add-essential" value=${essentialMode} onChange=${event => setEssentialMode(event.currentTarget.value)}>
                 <option value="default">${t(`Default (${template.traits.essential ? 'essential' : 'isolated'})`, `默认（${template.traits.essential ? '核心必需' : '故障隔离'}）`)}</option>
-                <option value="true">${t('Essential', '核心必需')}</option>
-                <option value="false">${t('Isolated', '故障隔离')}</option>
+                <option value="true">${t('Essential (abort boot on failure)', '核心必需（启动失败则中止进程）')}</option>
+                <option value="false">${t('Isolated (keep daemon running on failure)', '故障隔离（失败时服务继续运行）')}</option>
               </select>
             </div>
           </div>
@@ -1978,7 +1969,7 @@ function LocalChatComposer({ roomId, group, instance, onSent, sending, setSendin
         <label>${t('Name', '昵称')}<input name="senderName" value=${person.senderName} maxlength="64" disabled=${disabled}
           onInput=${event => changePerson('senderName', event.currentTarget.value)} /></label>
       </div>
-      <p class="small muted">${t('Unmentioned messages may stay quiet; @mention gets priority.', '不 @TA 时可能安静旁观；@TA 会优先回应。')}</p>
+      <p class="small muted">${t('Mentions get priority. They may still choose to stay silent.', '@TA 的消息会优先处理，TA 也可能选择不回复。')}</p>
     </div>` : null}
     ${error ? html`<p class="note error small local-chat-composer-error" role="alert">${error}</p>` : null}
     ${images.length ? html`<div class="local-chat-attachments">
@@ -2182,8 +2173,8 @@ function WorkspaceFileModal({ instanceId, file, overview, onClose }) {
       setLoading(false);
       setError(Object.assign(
         new Error(t(
-          'The daemon is offline. Start the daemon to read workspace files.',
-          '常驻进程当前未运行，请先启动常驻进程后再阅读工作区文件。',
+          'The daemon is offline. Start it to read workspace files.',
+          '请启动常驻进程后阅读工作区文件。',
         )),
         { status: 503 },
       ));
@@ -2237,7 +2228,7 @@ function WorkspaceFileModal({ instanceId, file, overview, onClose }) {
     ${error ? html`<div class=${`note ${isOffline ? 'warn' : 'error'}`} role="alert">
       <div class="row between wrap" style="gap:8px">
         <span>${isOffline
-          ? t('The daemon is offline. Start the daemon to read workspace files.', '常驻进程当前未运行，请先启动常驻进程后再阅读工作区文件。')
+          ? t('The daemon is offline. Start it to read workspace files.', '请启动常驻进程后阅读工作区文件。')
           : error.message}</span>
         <button type="button" class="ghost tiny" onClick=${() => loadChunk(null)}>${t('Retry', '重试')}</button>
       </div>
@@ -2604,9 +2595,13 @@ function AppView({ instance, onClose, live, overview, refresh, onReloaded, revis
     </div>
   </form>`;
 
+  // The composer announces its error next to the draft. Avoid repeating it
+  // as a room status, or suggesting another send while delivery is uncertain.
+  const composerShowsError = sendError && appliedRoom !== '*' && !invalidated;
   const emptyStateNode = html`<${EmptyState} compact icon=${html`<${Icon} name=${categoryIcon(instance.category)} />`}
-    title=${appliedQuery ? t('No matching items', '没有匹配的条目') : t('No items recorded yet', '暂无内容记录')}
-    description=${appliedQuery
+    title=${disconnected ? t('Chat history will refresh on reconnect', '重连后会刷新对话记录')
+      : appliedQuery ? t('No matching items', '没有匹配的条目') : t('No items recorded yet', '暂无内容记录')}
+    description=${disconnected || composerShowsError ? null : appliedQuery
       ? t('Try another search term or clear the filter.', '尝试其他关键词或清除筛选条件。')
       : isLocalChat
         ? appliedRoom === '*' ? t('Select a room above to send a message.', '请选择一个房间发送消息。')
@@ -2645,7 +2640,7 @@ function AppView({ instance, onClose, live, overview, refresh, onReloaded, revis
 
     ${filterForm}
 
-    ${replyStatus ? html`<div class="local-chat-status-wrap">
+    ${replyStatus && !composerShowsError ? html`<div class="local-chat-status-wrap">
       <div class=${`local-chat-status tone-${replyStatus.tone || 'neutral'}`} role="status" aria-live="polite" data-reply-kind=${replyStatus.kind}>
         <div class="row wrap" style="gap:8px;min-width:0">
           <span class=${`dot ${replyStatus.tone === 'muted' ? '' : replyStatus.tone}`}></span>
@@ -2786,11 +2781,11 @@ function DeleteInstanceModal({ instance, configHash: initialHash, onClose, onDel
     `}>
     ${error ? html`<p class="note error">${error}</p>` : null}
     <p>${t(
-      `Remove "${instance.instanceId}" (${instance.name}) from config.json? Existing memories, chat records, and data/apps/${instance.instanceId}/ files are preserved on disk.`,
-      `将从 config.json 移除实例「${instance.instanceId}」（${instance.name}）。已有的记忆、聊天记录以及磁盘上的 data/apps/${instance.instanceId}/ 数据目录会完整保留。`,
+      `Remove ${instance.name} from config.json? Memories, chat history and instance files are kept.`,
+      `从 config.json 移除「${instance.name}」的实例配置？记忆、聊天记录和实例文件都会保留。`,
     )}</p>
     ${instance.reloadMode === 'restart'
-      ? html`<p class="note warn">${t('This app uses a persistent connection; restart the daemon for the removal to take effect.', '该应用为常驻连接模式，移除后需重启常驻进程生效。')}</p>`
+      ? html`<p class="note warn">${t('Restart the daemon to apply the removal.', '移除后需重启常驻进程生效。')}</p>`
       : null}
   <//>`;
 }
@@ -3022,8 +3017,8 @@ export function AppsPage({ overview, live, refresh, subtab } = {}) {
     if (writePending) return;
     const msg = instanceCount > 0
       ? t(
-        `Uninstall external app package "${pkgName}" (${pkgId})? There are ${instanceCount} configured instance(s) using it — disable and remove them first if uninstall is blocked. Your data directory (${data.appsDataDirectory}) and memories are always preserved.`,
-        `确定卸载外部应用包「${pkgName}」（${pkgId}）？当前仍有 ${instanceCount} 个已配置实例引用此包，如被拦截请先停用并删除对应实例。数据目录（${data.appsDataDirectory}）与历史记忆将完整保留。`,
+        `Uninstall external app package "${pkgName}" (${pkgId})? Disable and remove the ${instanceCount} configured instance(s) first. Memories and files in ${data.appsDataDirectory} are kept.`,
+        `确定卸载外部应用包「${pkgName}」（${pkgId}）？请先停用并删除引用此包的 ${instanceCount} 个实例。记忆和 ${data.appsDataDirectory} 中的数据会保留。`,
       )
       : t(
         `Uninstall external app package "${pkgName}" (${pkgId})? Package files under ${data.appsDirectory} will be removed, while your data directory (${data.appsDataDirectory}) and memories are preserved.`,
@@ -3036,24 +3031,18 @@ export function AppsPage({ overview, live, refresh, subtab } = {}) {
       await api(`/api/apps/packages/${encodeURIComponent(pkgId)}`, { method: 'DELETE', body: {} });
       toast(
         t(
-          `Uninstalled app package "${pkgId}". Data under data/apps/ is preserved.`,
-          `已卸载应用包「${pkgId}」，data/apps/ 下的数据目录已保留。`,
+          `Uninstalled app package "${pkgId}".`,
+          `已卸载应用包「${pkgId}」。`,
         ),
         'ok',
       );
       await Promise.all([info.reload(), packages.reload(), refresh?.()]);
     } catch (err) {
-      if (err.status === 409) {
-        const conflictMsg = t(
-          `Cannot uninstall "${pkgId}": disable and delete its instance(s) first. Your data under data/apps/ will be preserved. (${err.message})`,
-          `无法卸载「${pkgId}」：请先停用并删除对应实例后再卸载（data/apps/ 下的数据目录会完整保留）。${err.message}`,
-        );
-        setPkgError(conflictMsg);
-        toast(conflictMsg, 'error');
-      } else {
-        setPkgError(err.message);
-        failed(err);
-      }
+      const message = err.status === 409
+        ? err.message + t(` Files in ${data.appsDataDirectory}/ are kept.`, ` ${data.appsDataDirectory} 中的文件会保留。`)
+        : err.message;
+      setPkgError(message);
+      toast(message, 'error');
     } finally {
       setUninstallingPkg(null);
     }
@@ -3175,7 +3164,7 @@ export function AppsPage({ overview, live, refresh, subtab } = {}) {
         ${updatablePackages.map(pkg => `${pkg.name} (${pkg.currentVersion ?? '?'} → ${pkg.bundledVersion})`).join(t(', ', '、'))}
       </span>
       <button type="button" class="primary tiny" disabled=${writePending} onClick=${() => handleUpgradePackages()}>
-        <${Icon} name="download" />${upgradingPkg === 'all' ? t('Updating…', '更新中…') : t('Update official apps', '一键更新官方应用')}
+        <${Icon} name="download" />${upgradingPkg === 'all' ? t('Updating…', '更新中…') : t('Update official apps', '更新官方应用')}
       </button>
     </div>` : null}
     ${pkgError ? html`<div class="note error row between wrap" role="alert">

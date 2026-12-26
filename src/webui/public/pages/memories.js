@@ -266,7 +266,7 @@ function PeopleDirectory({ onInspect, onAction, onCaptureReplay, onChanged, daem
         <//>
 
         <${Card} title=${t('Cross-platform identity links', '跨平台身份关联')}
-          subtitle=${t('Link accounts of the same person to share impressions across platforms.', '关联同一人的不同平台账号，让 TA 跨平台认出 TA。')}>
+          subtitle=${t('Link accounts of the same person to share impressions across platforms.', '关联同一人的不同账号，在各平台共享对这个人的印象。')}>
           ${profile.linkedAccounts?.length ? html`<div class="compact-list" style="margin-bottom:12px">
             ${profile.linkedAccounts.map(peer => html`<div key=${peer.personRef} class="compact-list-item row between wrap">
               <span class="row wrap">
@@ -367,7 +367,7 @@ function PeopleDirectory({ onInspect, onAction, onCaptureReplay, onChanged, daem
                   </div>
                   <p class="small pre clamp" style="margin:5px 0 0">${ev.text}</p>
                 </div>`)}
-            </div>` : html`<p class="muted small">${t('No recent chat events stored.', '数据库内没有近期互动事件。')}</p>`}
+            </div>` : html`<p class="muted small">${t('No recent chat events stored.', '近期没有互动记录。')}</p>`}
           <//>
         </div>
 
@@ -507,8 +507,7 @@ export function MemoriesPage({ overview, subtab }) {
   const identityName = overview?.identityName || t('Digital Life', '数字生命');
 
   return html`
-    <${PageHeader} title=${t('Memories & people', '记忆与人物')}
-      description=${t('Read the journal, see the people they know, and search everything they remember.', '查找日记、人物印象和其他记忆。')} />
+    <${PageHeader} title=${t('Memories & people', '记忆与人物')} />
     <${Tabs} value=${tab} onChange=${setTab} tabs=${[
       ['diary', t('Diary timeline', '日记时间轴')],
       ['people', t('People & impressions', '人物与印象')],

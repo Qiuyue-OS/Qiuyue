@@ -1879,7 +1879,7 @@ button.feed-more { background: none; border: 0; box-shadow: none; padding: 6px 0
 .login-panel .brand small { color: var(--muted); }
 .login-panel h1 { font-size: 23px; }
 .login-intro { margin: 7px 0 22px; color: var(--muted); font-size: 14px; }
-.login-form { display: flex; flex-direction: column; gap: 9px; }
+.login-form { margin-top: 22px; display: flex; flex-direction: column; gap: 9px; }
 .login-form > label { font-size: 12.5px; font-weight: 600; }
 .login-token-wrap { position: relative; }
 .login-token-wrap input { height: 46px; padding-right: 68px; font-size: 13px; border-radius: 10px; }

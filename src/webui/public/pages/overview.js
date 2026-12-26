@@ -63,7 +63,7 @@ function Logs() {
   return html`<${Card} title=${t('Runtime log & trace', '运行日志与 Trace')} actions=${html`<button class="ghost" disabled=${Boolean(busy)} onClick=${load}>${busy ? t('Loading…', '加载中…') : data ? t('Refresh', '刷新') : t('Load logs', '加载日志')}</button>`}>
     ${data ? html`<details open><summary>runtime.log</summary><pre class="log">${data.text || t('(empty)', '（空）')}</pre></details>
       <details open><summary>trace (${data.trace.length})</summary><div class="table-wrap"><table class="table small"><thead><tr><th>${t('Time', '时间')}</th><th>${t('Kind', '类型')}</th><th>${t('Payload', '数据')}</th></tr></thead><tbody>${data.trace.map(row => html`<tr key=${row.id}><td class="mono nowrap">${time(row.at)}</td><td class="mono nowrap">${row.kind}</td><td class="mono clip">${row.data}</td></tr>`)}</tbody></table></div></details>`
-      : html`<p class="muted small">${t('Loads the tail of runtime.log and the latest SQLite trace rows on demand.', '按需读取 runtime.log 末尾以及最新的数据库 trace 记录。')}</p>`}
+      : html`<p class="muted small">${t('Load up to 300 recent log lines and 80 trace entries.', '可加载最近 300 行日志与 80 条追踪记录。')}</p>`}
   <//>`;
 }
 
@@ -101,11 +101,11 @@ function StoredRecentEvents({ onExpand }) {
 function nextSetupTask({ onboarding: setup, config, daemon }, ready) {
   if (!setup.configExists) return {
     action: 'create', icon: 'sliders', label: t('Set up this installation', '先创建配置和人设'),
-    hint: t('Choose a language to create the starter files.', '选择界面语言，创建初始文件并启用本地对话。'),
+    hint: t('Choose a language and a name to get started.', '选择界面语言并起个名字。'),
   };
   if (!setup.configValid || !setup.personaExists) return {
     action: 'repair', icon: 'alert', label: t('Check the configuration and persona', '检查配置和人设'),
-    hint: t('Review the saved files before starting.', '请先检查已有文件，再启动服务。'), detail: config.error,
+    detail: config.error,
   };
   if (!setup.modelReady) {
     if (setup.modelConfigured && !setup.modelKeySet) return {
@@ -113,7 +113,7 @@ function nextSetupTask({ onboarding: setup, config, daemon }, ready) {
     };
     if (!setup.modelConfigured) return {
       action: 'model', icon: 'models', label: t('Choose a vision model', '选择可看图的模型'),
-      hint: t('Your name and persona are saved. Add a model and its API key to continue.', '名字和人设已保存。选择模型并填写密钥后，即可继续。'),
+      hint: t('Enter the API key for your model.', '填写所选模型的 API 密钥。'),
     };
     return {
       action: 'model', icon: 'models', label: t('Check your models', '检查模型设置'),

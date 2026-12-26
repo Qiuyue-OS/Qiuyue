@@ -327,10 +327,7 @@ export function App({ initial }) {
       <main class="content" id="panel-content">
         ${updateInfo?.updateAvailable && !updateDismissed ? html`
           <div class="update-banner">
-            <div>
-              <strong>${t(`v${updateInfo.latestVersion} is available`, `有新版本 v${updateInfo.latestVersion}`)}</strong>
-              <span class="small muted"> ${t('(memories & settings are kept)', '（记忆和设置会保留）')}</span>
-            </div>
+            <strong>${t(`v${updateInfo.latestVersion} is available`, `有新版本 v${updateInfo.latestVersion}`)}</strong>
             <div class="row wrap" style="gap:8px">
               <button type="button" class="primary tiny" onClick=${() => openExternalUrl(updateInfo.releaseUrl)}>${t('Download update ↗', '前往下载新版 ↗')}</button>
               <button type="button" class="ghost tiny" onClick=${() => setUpdateDismissed(true)}>${t('Dismiss', '稍后')}</button>

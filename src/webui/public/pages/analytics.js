@@ -54,7 +54,7 @@ function TokenCostChart({ series, currency, hasCost }) {
         title=${t('No recorded calls in this window', '当前时间窗内暂无调用记录')}
         description=${t('Switch to 7d / 30d or wait for model activity.', '切换到 7 天 / 30 天窗口，或等待模型调用产生数据。')} />` : html`
       <div class="svg-chart-wrap">
-        <svg viewBox=${`0 0 ${W} ${H}`} class="svg-chart" role="img" aria-label=${showCost ? t('Estimated cost bar chart', '费用柱状图') : t('Token usage stacked bar chart', 'Token 堆叠柱状图')}>
+        <svg viewBox=${`0 0 ${W} ${H}`} class="svg-chart" role="img" aria-label=${showCost ? t('Estimated cost bar chart', '估算费用柱状图') : t('Token usage stacked bar chart', 'Token 堆叠柱状图')}>
           ${ticks.map(ratio => {
             const y = padT + plotH * (1 - ratio);
             const val = maxVal * ratio;
@@ -164,7 +164,7 @@ function CacheHitChart({ series, cacheHealth }) {
       <div class="chart-legend">
         <span><i class="swatch dot-ok"></i>${t('Healthy (≥55%)', '良好（≥55%）')}</span>
         <span><i class="swatch dot-warn"></i>${t('Moderate (25–55%)', '一般（25–55%）')}</span>
-        <span><i class="swatch dot-bad"></i>${t('Low (<25% warning zone)', '偏低（<25% 警戒区）')}</span>
+        <span><i class="swatch dot-bad"></i>${t('Low (<25%)', '偏低（<25%）')}</span>
       </div>
     `}
   <//>`;
@@ -302,7 +302,7 @@ function PricingEditor({ pricingState, observedModels, onSaved }) {
 
   return html`<div class="stack">
     <${Card} title=${t('Per-1M token pricing rates', '模型计费单价（每百万 tokens）')}
-      subtitle=${t('Local rates used for cost estimates.', '本地单价配置，仅用于费用估算。')}
+      subtitle=${t('Estimates use local rates. Automatic lookup checks provider or OpenRouter catalogs.', '按本地单价估算费用。自动获取会查询供应商或 OpenRouter 的价格目录。')}
       actions=${html`
         <select aria-label=${t('Currency', '币种')} disabled=${!!busy} value=${draft.currency} onChange=${changeCurrency}>
           ${['USD', 'CNY', 'EUR', 'GBP'].map(c => html`<option key=${c} value=${c}>${c}</option>`)}
@@ -406,7 +406,7 @@ export function AnalyticsPage({ subtab } = {}) {
             : t('Prompt cache-hit rate is unusually low (< 25%).', '提示词缓存命中率偏低（低于 25%）。')}</strong>
           <div class="small muted">${data.cacheHealth.baselineRate != null && data.cacheHealth.recentRate != null
             ? t(`Cache hit dropped from ${percent(data.cacheHealth.baselineRate)} to ${percent(data.cacheHealth.recentRate)}. Check gateway caching if this persists.`,
-              `缓存命中率从 ${percent(data.cacheHealth.baselineRate)} 降至 ${percent(data.cacheHealth.recentRate)}（提示词或应用变动后属正常波动，若持续偏低请检查网关缓存设置）。`)
+              `缓存命中率从 ${percent(data.cacheHealth.baselineRate)} 降至 ${percent(data.cacheHealth.recentRate)}。若持续偏低，请检查网关缓存设置。`)
             : t('Check prompt caching settings on your model gateway.', '请检查模型网关的提示词缓存设置。')}</div>
         </div>
       </div>` : null}
@@ -419,7 +419,7 @@ export function AnalyticsPage({ subtab } = {}) {
           value=${data.cost ? money(data.cost.total, data.cost.currency) : '—'}
           badge=${!data.cost ? html`<button class="link small" onClick=${() => setTab('pricing')}>${t('Set rates', '配置单价')}</button>` : html`<${Badge}>${data.cost.currency}<//>`}
           sub=${data.cost
-            ? t(`${data.cost.coveredCalls} priced calls${data.cost.unpricedCalls ? ` · ${data.cost.unpricedCalls} unpriced` : ''}`, `已计费 ${data.cost.coveredCalls} 次${data.cost.unpricedCalls ? ` · ${data.cost.unpricedCalls} 次无单价` : ''}`)
+            ? t(`${data.cost.coveredCalls} priced calls${data.cost.unpricedCalls ? ` · ${data.cost.unpricedCalls} unpriced` : ''}`, `已估算 ${data.cost.coveredCalls} 次${data.cost.unpricedCalls ? ` · ${data.cost.unpricedCalls} 次无单价` : ''}`)
             : t('Configure per-1M rates to compute spend', '设置每百万 token 单价以计算费用')} />
         <${StatTile} label=${t('Cache-hit rate', '缓存命中率')}
           kind=${data.cacheHealth.dropWarning ? 'warn' : data.cacheHealth.overallRate >= 0.55 ? 'ok' : ''}
@@ -493,7 +493,7 @@ export function AnalyticsPage({ subtab } = {}) {
             <th>${t('In / Cache / Out', '入 / 缓存 / 出')}</th>
             <th>${t('Cache hit', '命中率')}</th>
             <th>${t('Latency', '耗时')}</th>
-            <th>${t('Est. cost', '费用')}</th>
+            <th>${t('Est. cost', '估算费用')}</th>
           </tr></thead>
           <tbody>${data.topRequests.map(req => html`<tr key=${req.callId}>
             <td class="mono nowrap">${fullDate(req.at)}</td>

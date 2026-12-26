@@ -45,7 +45,7 @@ function PersonaFile({ identityName, refresh }) {
     </div>
     <aside class="stack">
       <${Card} title=${t('Core persona', '核心人格')}>
-        <p class="muted small" style="margin:0">${t('Defines their core identity. Habits and impressions evolve separately without overwriting this file.', '这里设定 TA 的底色与性格；日常养成的习惯和印象单独存放，不会改写此文件。')}</p>
+        <p class="muted small" style="margin:0">${t('You control the core persona. Habits and impressions are saved separately.', '核心人格由你设定。TA 养成的习惯和印象单独保存。')}</p>
       <//>
       <${History} kind="persona" current=${value} onLoad=${setText} saved=${file.data.hash} />
     </aside>
@@ -105,8 +105,7 @@ function Development() {
 export function PersonaPage({ subtab, detail, live, overview, refresh }) {
   const [tab, setTab] = useSection('persona', subtab, ['file', 'prompt', 'development']);
   return html`
-    <${PageHeader} title=${t('Persona & prompt', '人格与提示词')}
-      description=${t('Shape their core persona, inspect or override the system prompt template, and review self-developed habits.', '编辑核心人格和提示词，查看自主形成的习惯。')} />
+    <${PageHeader} title=${t('Persona & prompt', '人格与提示词')} />
     <${Tabs} value=${tab} onChange=${setTab} tabs=${[
       ['file', t('Core persona', '核心人格')],
       ['prompt', t('System prompt', '系统提示词')],

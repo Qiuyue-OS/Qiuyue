@@ -1091,7 +1091,7 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
               ${t('Reload persona and discard draft', '重新加载人设并放弃草稿')}
             </button>` : null}`
           : html`<span class="muted small">${starterPersonaApplied && selectedStarter
-            ? t(`Using starter “${selectedStarter.name}”. Click above to view or customize.`, `已选用「${selectedStarter.name}」预设人设，点击上方可查看或继续修改。`)
+            ? t(`Using starter “${selectedStarter.name}”.`, `已选用「${selectedStarter.name}」预设人设。`)
             : overview?.onboarding?.configExists
               ? t('Your existing persona will be kept.', '保留现有人设。')
               : t('Start with the selected preset, or customize it here or later in the panel.', '将使用所选预设，也可在此或稍后在面板中修改。')}</span>`}
@@ -1180,7 +1180,7 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
   const stepTwo = () => html`
     <div class="wizard-body">
       <h1 tabIndex="-1" id="wizard-title">${t('Choose a vision model', '选择视觉模型')}</h1>
-      <p class="muted">${t('Choose a provider and model that can read photos and stickers.', '选择支持看图的模型，让 TA 看懂照片和表情包。')}</p>
+      <p class="muted">${t('Choose a model that can read photos and stickers. Testing the connection calls the model and may incur charges.', '选择能看懂照片和表情包的模型。测试连接会调用模型，可能产生费用。')}</p>
       ${snapshotNote}
       <div class="wizard-field">
         <span id="provider-label">${t('Model provider', '模型服务商')}</span>
@@ -1275,8 +1275,8 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
       <div class="wizard-body">
         <h1 tabIndex="-1" id="wizard-title">${t('Start your digital life', '启动数字生命')}</h1>
         <p class="muted">${externalService
-          ? t('Your configuration is saved. Start the daemon from Docker or your terminal, then open the panel.', '配置已保存。请在 Docker 或终端中启动常驻进程，然后进入控制面板开始对话。')
-          : t('Check the settings, then start the service and open Local Chat.', '核对已保存的设置，启动服务后会打开本地对话。')}</p>
+          ? t('Settings saved. Start the service before chatting.', '配置已保存，启动服务后即可对话。')
+          : t('Review your settings before opening Local Chat.', '打开本地对话前，请核对已保存的设置。')}</p>
         ${snapshotNote}
         <dl class="wizard-summary">
           <div><dt><${Icon} name="persona" />${t('Name', '名字')}</dt><dd>${overview.identityName || name}</dd></div>
