@@ -10,8 +10,17 @@ import { parseHTML } from 'linkedom';
 import { render } from 'preact';
 import { act } from 'preact/test-utils';
 import { loadConfig, resolveDefaultGalleryDirectory } from '../src/config.js';
-import { html } from '../src/webui/public/lib.js';
-import { AppsPage, AppViewModal } from '../src/webui/public/pages/apps.js';
+import { html, setLang, Toasts } from '../src/webui/public/lib.js';
+import {
+  accountIdGuidance,
+  AppsPage,
+  AppViewModal,
+  externalServiceHint,
+  generateShortObjectId,
+  requiresCredentialToEnable,
+  safeAudioUrl,
+  safeExternalUrl,
+} from '../src/webui/public/pages/apps.js';
 import { inspectConfig } from '../src/webui/inspect.js';
 import { WebUi } from '../src/webui/server.js';
 import { LifeReader } from '../src/webui/reader.js';
@@ -1327,3 +1336,719 @@ test('App packages API reports bundled updates, upgrades from bundled-apps, and 
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+async function waitUntil(predicate: () => boolean, label: string, root?: Element, timeoutMs = 3000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (predicate()) return;
+    await new Promise(resolve => setTimeout(resolve, 20));
+  }
+  assert.ok(predicate(), `Timed out waiting for: ${label}${root ? `\nDOM: ${root.innerHTML.slice(0, 800)}` : ''}`);
+}
+
+test('apps.js pure helpers validate safeAudioUrl, accountIdGuidance, object auto-IDs, required creds, and external-service hints', t => {
+  mountView(t);
+  // 1. safeAudioUrl allows strict same-origin /api/apps/<id>/voice/<voiceId> and http(s) URLs, rejects traversal & unsafe schemes
+  assert.equal(
+    safeAudioUrl('/api/apps/voice_main/voice/voice%3A12345678-1234-1234-1234-123456789abc'),
+    '/api/apps/voice_main/voice/voice%3A12345678-1234-1234-1234-123456789abc',
+  );
+  assert.equal(
+    safeAudioUrl('/api/apps/voice-tts/voice/voice:12345678-1234-1234-1234-123456789abc'),
+    '/api/apps/voice-tts/voice/voice:12345678-1234-1234-1234-123456789abc',
+  );
+  assert.equal(safeAudioUrl('https://audio.example.com/preview.m4a'), 'https://audio.example.com/preview.m4a');
+  for (const bad of [
+    '/api/apps/../secrets',
+    '/api/apps/voice_main/voice/..%2fsecrets',
+    '/api/apps/voice_main/voice/%2e%2e/secrets',
+    '/api/apps/voice_main/other/clip',
+    '/api/apps/voice_main/voice/clip?foo=bar',
+    '/api/apps/voice_main/voice/clip#hash',
+    '//evil.example/a.mp3',
+    'javascript:alert(1)',
+    'data:audio/mp3;base64,AAA',
+    'file:///etc/passwd',
+    'https://user:pass@example.com/a.mp3',
+  ]) {
+    assert.equal(safeAudioUrl(bad), '', `must reject unsafe audio URL: ${bad}`);
+  }
+  assert.equal(safeExternalUrl('/api/apps/voice_main/voice/voice%3A12345678-1234-1234-1234-123456789abc'), '');
+
+  // 2. accountIdGuidance returns human-readable examples & guidance without raw regex patterns
+  for (const lang of ['en', 'zh'] as const) {
+    setLang(lang);
+    for (const [platform, pattern] of [
+      ['discord', '^[1-9][0-9]{16,20}$'],
+      ['telegram', '^[1-9][0-9]{0,19}$'],
+      ['qqbot', '^[0-9]{5,20}$'],
+      ['local', '^[a-zA-Z0-9_-]{1,32}$'],
+    ] as const) {
+      const guide = accountIdGuidance({ platform, accountIdPattern: pattern, required: true });
+      assert.ok(guide.placeholder && !guide.placeholder.includes('^') && !guide.placeholder.includes('['), `${lang}/${platform} placeholder must be human-readable`);
+      assert.ok(guide.help && !guide.help.includes(pattern), `${lang}/${platform} help must not dump raw regex`);
+      assert.ok(guide.invalidError && !guide.invalidError.includes(pattern), `${lang}/${platform} error must not dump raw regex`);
+    }
+  }
+  setLang('en');
+
+  // 3. generateShortObjectId generates compliant short IDs from title or URL and deduplicates
+  const rssIdProp = { type: 'string', pattern: '^[a-zA-Z0-9_-]{1,48}$' };
+  assert.equal(generateShortObjectId({ title: 'Hacker News', url: 'https://hnrss.org/frontpage' }, [], rssIdProp), 'hacker_news');
+  assert.equal(generateShortObjectId({ title: 'Hacker News', url: 'https://hnrss.org/frontpage' }, ['hacker_news'], rssIdProp), 'hacker_news_2');
+  assert.equal(generateShortObjectId({ title: '科技博客', url: 'https://example.org/tech/rss.xml' }, [], rssIdProp), 'example_org_tech');
+  assert.equal(generateShortObjectId({ url: 'https://www.example.com/feed.xml' }, [], rssIdProp), 'example_com');
+  assert.match(generateShortObjectId({ title: '纯中文无链接' }, [], rssIdProp), /^[a-zA-Z0-9_-]{1,48}$/);
+
+  // 4. externalServiceHint & requiresCredentialToEnable
+  assert.ok(externalServiceHint('xiaohongshu', 'social'));
+  assert.ok(externalServiceHint('mcp-bridge', 'bridge'));
+  assert.ok(externalServiceHint('custom-bridge', 'bridge'));
+  assert.equal(externalServiceHint('rss', 'social'), '');
+  assert.equal(externalServiceHint('workspace', 'workspace'), '');
+
+  assert.equal(requiresCredentialToEnable({
+    traits: { essential: true, account: { platform: 'qqbot', required: true, defaultTokenEnv: 'QQ_BOT_SECRET' } },
+    effectiveEssential: true,
+    effectiveTokenEnv: 'QQ_BOT_SECRET',
+  }), true);
+  assert.equal(requiresCredentialToEnable({
+    traits: { essential: false, account: { platform: 'local', required: true, tokenOptional: true } },
+    effectiveEssential: false,
+    effectiveTokenEnv: '',
+  }), false);
+});
+
+test('inline secret entry, human-readable guidance, and missing-secret crash guard work end-to-end in AddInstanceModal and InstanceEditorModal', t => withAppsPage(async ({ call, dir, port, configPath }) => {
+  installExternalPackage(dir, 'qq-bot', true);
+  installExternalPackage(dir, 'bilibili', true);
+
+  const { mount, root, window } = mountView(t);
+  const request = globalThis.fetch;
+  t.mock.method(globalThis, 'fetch', (url: string, init?: RequestInit) => url.startsWith('/')
+    ? request(`http://127.0.0.1:${port}${url}`, { ...init, headers: { Authorization: `Bearer ${token}`, ...init?.headers } })
+    : request(url, init));
+  setLang('en');
+
+  const inputValue = async (el: HTMLInputElement | HTMLTextAreaElement, value: string) => {
+    await act(async () => {
+      el.value = value;
+      el.dispatchEvent(new window.Event('input', { bubbles: true }));
+      await setImmediate();
+    });
+  };
+  const clickButton = async (predicate: (btn: HTMLButtonElement) => boolean, scope: ParentNode = root) => {
+    const btn = [...scope.querySelectorAll<HTMLButtonElement>('button')].find(predicate);
+    assert.ok(btn, 'expected matching button');
+    await act(async () => {
+      btn.click();
+      await setImmediate();
+    });
+    return btn;
+  };
+
+  render(html`<div><${AppsPage} /><${Toasts} /></div>`, mount);
+  await waitUntil(() => Boolean(root.textContent?.includes('qq_main')), 'qq_main rendered', root);
+
+  // 1. Open "+ Add instance" and select QQ Bot
+  await clickButton(b => Boolean(b.textContent?.includes('Add instance')), root.querySelector('.page-head')!);
+  await waitUntil(() => Boolean(root.querySelector('#add-instance-id')), '#add-instance-id rendered', root);
+  await clickButton(b => Boolean(b.classList.contains('app-picker-tile') && b.textContent?.includes('qq-bot')));
+
+  // Account ID uses human-readable example placeholder (never raw regex)
+  const addAccountInput = root.querySelector<HTMLInputElement>('#add-account-id')!;
+  assert.ok(addAccountInput);
+  assert.equal(addAccountInput.getAttribute('placeholder'), 'e.g. 102030405');
+  assert.doesNotMatch(root.querySelector('.modal')!.textContent!, /\^\[0-9\]\{5,20\}\$/);
+
+  // Missing QQ_BOT_SECRET shows crash-prevention guard banner and blocks creating enabled instance
+  assert.ok(root.querySelector('.app-cred-guard'), 'missing required credential guard must appear');
+  const createBtn = [...root.querySelectorAll<HTMLButtonElement>('.modal-foot button')].find(b => b.textContent?.includes('Create instance'))!;
+  assert.equal(createBtn.disabled, true, 'must block creating enabled essential chat app without secret');
+
+  // Switch to disabled draft -> submit succeeds and toast MUST NOT urge restarting the daemon
+  await clickButton(b => Boolean(b.textContent?.includes('Switch to disabled draft')), root.querySelector('.app-cred-guard')!);
+  const draftBtn = [...root.querySelectorAll<HTMLButtonElement>('.modal-foot button')].find(b => b.textContent?.includes('Save as draft'))!;
+  assert.equal(draftBtn.disabled, false);
+  await act(async () => { draftBtn.click(); await setImmediate(); });
+  await waitUntil(() => !root.querySelector('.modal'), 'AddInstanceModal closed after draft save', root);
+
+  const toastText = root.querySelector('.toasts')?.textContent ?? '';
+  assert.match(toastText, /disabled draft/i);
+  assert.doesNotMatch(toastText, /Restart the daemon/i, 'saving a disabled draft must never urge restarting');
+
+  const afterDraft = JSON.parse(readFileSync(configPath, 'utf8'));
+  assert.equal(afterDraft.apps.qqbot_main.enabled, false);
+
+  // 2. Open Configure (InstanceEditorModal) on qqbot_main, enable it, fill QQ_BOT_SECRET inline, never echo plaintext
+  await waitUntil(() => Boolean(root.textContent?.includes('qqbot_main')), 'qqbot_main card rendered', root);
+  const qqCard = [...root.querySelectorAll('.app-card')].find(el => el.textContent?.includes('qqbot_main'))!;
+  await clickButton(b => Boolean(b.textContent?.includes('Configure')), qqCard);
+  await waitUntil(() => Boolean(root.querySelector('#edit-enabled')), 'InstanceEditorModal opened', root);
+
+  // Toggle enabled -> guard appears and blocks save until secret is entered
+  await act(async () => {
+    const toggle = root.querySelector<HTMLInputElement>('#edit-enabled')!;
+    toggle.checked = true;
+    toggle.dispatchEvent(new window.Event('change', { bubbles: true }));
+    await setImmediate();
+  });
+  assert.ok(root.querySelector('.app-cred-guard'));
+  const editSaveBtn = () => [...root.querySelectorAll<HTMLButtonElement>('.modal-foot button')].find(b => b.textContent?.includes('Save settings'))!;
+  assert.equal(editSaveBtn().disabled, true);
+
+  // Open inline secret editor via guard button and save QQ_BOT_SECRET
+  await clickButton(b => Boolean(b.textContent?.includes('Enter QQ_BOT_SECRET')), root.querySelector('.app-cred-guard')!);
+  const secretInput = root.querySelector<HTMLInputElement>('.inline-secret-input')!;
+  assert.ok(secretInput);
+  assert.equal(secretInput.getAttribute('type'), 'password');
+  const rawSecret = 'qq-secret-value-never-echo-9988';
+  await inputValue(secretInput, rawSecret);
+  await clickButton(b => b.textContent?.trim() === 'Save secret', root.querySelector('.inline-secret-box')!);
+  await waitUntil(() => !root.querySelector('.inline-secret-box'), 'inline secret box closed', root);
+
+  // Plaintext secret MUST NOT appear anywhere in DOM; status badge refreshes to Set + masked preview
+  assert.ok(!root.innerHTML.includes(rawSecret), 'saved plaintext secret must never be echoed in DOM');
+  assert.match(root.querySelector('[data-secret-env="QQ_BOT_SECRET"]')!.textContent!, /Set/);
+  assert.match(root.querySelector('[data-secret-env="QQ_BOT_SECRET"]')!.textContent!, /9988/);
+  assert.equal(root.querySelector('.app-cred-guard'), null, 'guard must clear once required secret is set');
+
+  // Enter valid AppID and save enabled instance cleanly
+  await inputValue(root.querySelector<HTMLInputElement>('#edit-account')!, '102030405');
+  assert.equal(editSaveBtn().disabled, false);
+  await act(async () => { editSaveBtn().click(); await setImmediate(); });
+  await waitUntil(() => !root.querySelector('.modal'), 'InstanceEditorModal closed after save', root);
+
+  const savedCfg = JSON.parse(readFileSync(configPath, 'utf8'));
+  assert.equal(savedCfg.apps.qqbot_main.enabled, true);
+  assert.equal(savedCfg.apps.qqbot_main.accountId, '102030405');
+
+  // 3. Verify extra schema credential: true field (e.g. bilibili cookieEnv) also supports inline save
+  const hash = (await call('/api/apps')).body.configHash;
+  assert.equal((await call('/api/apps/instances', {
+    method: 'POST',
+    body: { instanceId: 'bili_inline', app: 'bilibili', enabled: true, settings: { cookieEnv: 'EXTRA_APP_SECRET' }, hash },
+  })).status, 200);
+  render(null, mount);
+  render(html`<div><${AppsPage} /><${Toasts} /></div>`, mount);
+  await waitUntil(() => Boolean(root.textContent?.includes('bili_inline')), 'bili_inline card rendered', root);
+  const biliCard = [...root.querySelectorAll('.app-card')].find(el => el.textContent?.includes('bili_inline'))!;
+  await clickButton(b => Boolean(b.textContent?.includes('Configure')), biliCard);
+  await waitUntil(() => Boolean(root.querySelector('[data-secret-env="EXTRA_APP_SECRET"]')), 'EXTRA_APP_SECRET control rendered', root);
+  const extraWrap = root.querySelector('[data-secret-env="EXTRA_APP_SECRET"]')!;
+  await clickButton(b => Boolean(b.textContent?.includes('Enter secret')), extraWrap);
+  const extraInput = extraWrap.querySelector<HTMLInputElement>('.inline-secret-input')!;
+  const extraRaw = 'extra-schema-secret-5566';
+  await inputValue(extraInput, extraRaw);
+  await clickButton(b => b.textContent?.trim() === 'Save secret', extraWrap);
+  await waitUntil(() => /Set/.test(root.querySelector('[data-secret-env="EXTRA_APP_SECRET"]')?.textContent ?? ''), 'EXTRA_APP_SECRET marked Set', root);
+  assert.ok(!root.innerHTML.includes(extraRaw), 'extra schema secret must never echo plaintext');
+  render(null, mount);
+}));
+
+test('Workspace AppView clicks files to read Markdown with nextOffset pagination, external link interception, and offline hint', async t => {
+  const { mount, root, window } = mountView(t);
+  setLang('en');
+  const invoked: Array<{ cmd: string; args: unknown }> = [];
+  (window as any).__TAURI_INTERNALS__ = {
+    invoke: async (cmd: string, args: unknown) => {
+      invoked.push({ cmd, args });
+      return null;
+    },
+  };
+
+  const readUrls: string[] = [];
+  let offlineMode = false;
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    if (url.startsWith('/api/apps/workspace/view/files?')) {
+      return Response.json({
+        data: {
+          items: [
+            { id: 'notes/plan.md', title: 'Study Plan', subtitle: 'notes/plan.md', meta: '120 B · .md', updatedAt: 1700000000000 },
+            { id: 'notes/raw.txt', title: 'notes/raw.txt', subtitle: 'notes/raw.txt', meta: '32 B · .txt', updatedAt: 1700000000000 },
+          ],
+          total: 2,
+          totalBytes: 152,
+        },
+      });
+    }
+    if (url.startsWith('/api/apps/workspace/read?')) {
+      readUrls.push(url);
+      if (offlineMode) {
+        return new Response(JSON.stringify({ error: 'The daemon is offline.' }), {
+          status: 503,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      const parsed = new URL(url, 'http://localhost');
+      const offset = Number(parsed.searchParams.get('offset') ?? '0');
+      if (offset === 0) {
+        return Response.json({
+          instanceId: 'workspace',
+          appId: 'workspace',
+          data: {
+            id: 'notes/plan.md',
+            path: 'notes/plan.md',
+            title: 'Study Plan',
+            content: '# Study Plan\n\nCheck [docs](https://example.org/docs) and <script>alert(1)</script>.\n\nPart 1.',
+            totalChars: 92,
+            offset: 0,
+            truncated: true,
+            nextOffset: 76,
+            bytes: 120,
+            updatedAt: 1700000000000,
+          },
+        });
+      }
+      return Response.json({
+        instanceId: 'workspace',
+        appId: 'workspace',
+        data: {
+          id: 'notes/plan.md',
+          path: 'notes/plan.md',
+          title: 'Study Plan',
+          content: '\n\n## Part 2\n\nDone!',
+          totalChars: 92,
+          offset: 76,
+          truncated: false,
+          nextOffset: null,
+          bytes: 120,
+          updatedAt: 1700000000000,
+        },
+      });
+    }
+    return Response.json({});
+  });
+
+  const instance = {
+    instanceId: 'workspace',
+    appId: 'workspace',
+    name: 'Personal Workspace',
+    category: 'workspace',
+    views: [{ id: 'files', title: 'Workspace Files', layout: 'list' }],
+  };
+  await act(async () => {
+    render(html`<${AppViewModal} instance=${instance} overview=${{ daemon: { running: true } }} />`, mount);
+    await setImmediate();
+  });
+  await t.waitFor(() => assert.ok(root.textContent?.includes('Study Plan')));
+
+  // Click file to open WorkspaceFileModal (mounted in document.body Portal)
+  const fileBtn = [...root.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.includes('Study Plan'))!;
+  await act(async () => { fileBtn.click(); await setImmediate(); });
+  await t.waitFor(() => assert.ok(root.querySelector('.workspace-reader-modal h1')));
+
+  const readerModal = root.querySelector('.workspace-reader-modal')!;
+  assert.equal(readerModal.querySelector('h1')?.textContent, 'Study Plan');
+  assert.ok(readerModal.textContent?.includes('notes/plan.md'));
+  assert.ok(readerModal.textContent?.includes('120 B'));
+  assert.equal(readerModal.querySelector('script'), null, 'raw HTML in workspace markdown must remain inert');
+
+  // External link inside rendered Markdown routes through Tauri openExternalUrl IPC
+  const mdLink = readerModal.querySelector<HTMLAnchorElement>('.workspace-reader-body a[href="https://example.org/docs"]')!;
+  assert.ok(mdLink);
+  await act(async () => { mdLink.click(); await setImmediate(); });
+  assert.deepEqual(invoked, [{ cmd: 'open_external_url', args: { url: 'https://example.org/docs' } }]);
+
+  // Click "Load more" -> fetches offset=76 and appends Part 2
+  const moreBtn = [...readerModal.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.trim() === 'Load more')!;
+  assert.ok(moreBtn);
+  await act(async () => { moreBtn.click(); await setImmediate(); });
+  await waitUntil(() => readerModal.querySelector('.workspace-reader-body h2')?.textContent === 'Part 2', 'Part 2 appended in workspace reader', readerModal);
+  assert.ok(readUrls.some(u => u.includes('path=notes%2Fplan.md') && !u.includes('offset=')));
+  assert.ok(readUrls.some(u => u.includes('path=notes%2Fplan.md') && u.includes('offset=76')));
+  assert.equal(readUrls.filter(u => u.includes('offset=76')).length, 1, 'Load more must not fire duplicate requests');
+
+  // Close reader, simulate offline 503 on second file -> clear offline hint shown
+  const closeReader = readerModal.querySelector<HTMLButtonElement>('button[aria-label="Close"]')!;
+  await act(async () => { closeReader.click(); await setImmediate(); });
+  await t.waitFor(() => assert.equal(root.querySelector('.workspace-reader-modal'), null));
+
+  offlineMode = true;
+  const rawBtn = [...root.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.includes('notes/raw.txt'))!;
+  await act(async () => { rawBtn.click(); await setImmediate(); });
+  await t.waitFor(() => assert.match(root.querySelector('.workspace-reader-modal')?.textContent ?? '', /daemon is offline/i));
+});
+
+test('Voice TTS AppView renders <audio> for same-origin /api/apps/:id/voice/:voiceId and drops unsafe URLs', async t => {
+  const { mount, root } = mountView(t);
+  setLang('en');
+  const safeSrc = '/api/apps/voice_main/voice/voice%3A12345678-1234-1234-1234-123456789abc';
+  t.mock.method(globalThis, 'fetch', async () => Response.json({
+    data: {
+      items: [
+        { id: 'v1', title: 'Greeting clip', subtitle: 'nova · mp3 · 2.5s', meta: 'tts-1 · 12KB', mediaRef: 'voice:12345678-1234-1234-1234-123456789abc', url: safeSrc },
+        { id: 'v2', title: 'Bad traversal', url: '/api/apps/../secrets' },
+        { id: 'v3', title: 'Bad scheme', url: 'javascript:alert(1)' },
+      ],
+      total: 3,
+    },
+  }));
+
+  const instance = {
+    instanceId: 'voice_main',
+    appId: 'voice-tts',
+    name: 'Voice TTS',
+    category: 'creative',
+    views: [{ id: 'library', title: 'Voice Library', layout: 'audio' }],
+  };
+  await act(async () => {
+    render(html`<${AppViewModal} instance=${instance} />`, mount);
+    await setImmediate();
+  });
+  await t.waitFor(() => assert.ok(root.textContent?.includes('Greeting clip')));
+
+  const players = [...root.querySelectorAll<HTMLAudioElement>('audio.app-view-audio-player')];
+  assert.equal(players.length, 1, 'only the strictly validated same-origin voice clip must render <audio>');
+  assert.equal(players[0]!.getAttribute('src'), safeSrc);
+  assert.equal(players[0]!.getAttribute('preload'), 'none');
+  assert.ok(players[0]!.hasAttribute('controls'));
+});
+
+test('AppsPage renders official package update banner, upgrades packages, and handles uninstall confirmation & 409 conflicts', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'qiuyue-webui-pkg-ui-'));
+  const bundledDir = join(dir, 'bundled-apps');
+  const writeBundledPkg = (id: string, version: string) => {
+    const pkgDir = join(bundledDir, id);
+    mkdirSync(pkgDir, { recursive: true });
+    writeFileSync(join(pkgDir, 'app.json'), JSON.stringify({
+      id,
+      apiVersion: 3,
+      name: `Official ${id}`,
+      version,
+      category: 'utility',
+      traits: { multiInstance: true, reload: 'hot', essential: false },
+    }, null, 2));
+    writeFileSync(join(pkgDir, 'index.mjs'), `export default { version: ${JSON.stringify(version)}, setup() {} };\n`);
+  };
+  writeBundledPkg('demo-tool', '1.0.0');
+
+  const base = JSON.parse(readFileSync(new URL('../config.example.json', import.meta.url), 'utf8'));
+  writeFileSync(join(dir, base.personaFile), 'Qiuyue.\n');
+  const configPath = join(dir, 'config.json');
+  writeFileSync(configPath, JSON.stringify(base, null, 2) + '\n');
+  writeFileSync(join(dir, 'credentials.json'), JSON.stringify({ version: 1, credentials: { MODEL_API_KEY: 'sk-test' }, changes: [] }));
+
+  const app = new WebUi(configPath, token, WebUi.paths(configPath), { bundledAppsDir: bundledDir });
+  const server = await app.listen('127.0.0.1', 0);
+  const port = (server.address() as AddressInfo).port;
+  const baseFetch = globalThis.fetch;
+  const call: CallFn = async (path, init = {}) => {
+    const response = await baseFetch(`http://127.0.0.1:${port}${path}`, {
+      method: init.method ?? 'GET',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        ...(init.method && init.method !== 'GET' ? { 'Content-Type': 'application/json' } : {}),
+      },
+      body: init.body === undefined ? (init.method && init.method !== 'GET' ? '{}' : undefined) : JSON.stringify(init.body),
+    });
+    return { status: response.status, body: await response.json() };
+  };
+
+  try {
+    // Install demo-tool v1.0.0 and then bump bundled version to 1.2.0
+    assert.equal((await call('/api/apps/packages/install', { method: 'POST', body: { source: 'demo-tool' } })).status, 200);
+    writeBundledPkg('demo-tool', '1.2.0');
+
+    // Create an enabled instance referencing demo-tool (so uninstall initially hits 409)
+    const hash = (await call('/api/apps')).body.configHash;
+    assert.equal((await call('/api/apps/instances', {
+      method: 'POST',
+      body: { instanceId: 'demo_one', app: 'demo-tool', enabled: true, hash },
+    })).status, 200);
+
+    const { mount, root } = mountView(t);
+    setLang('en');
+    t.mock.method(globalThis, 'fetch', (url: string, init?: RequestInit) => url.startsWith('/')
+      ? baseFetch(`http://127.0.0.1:${port}${url}`, { ...init, headers: { Authorization: `Bearer ${token}`, ...init?.headers } })
+      : baseFetch(url, init));
+
+    render(html`<div><${AppsPage} /><${Toasts} /></div>`, mount);
+    await waitUntil(() => Boolean(root.querySelector('.app-pkg-update-banner')), 'update banner rendered', root);
+
+    // 1. Update banner shows version jump & "Update official apps" button
+    const banner = root.querySelector('.app-pkg-update-banner')!;
+    assert.match(banner.textContent!, /1\.0\.0 → 1\.2\.0/);
+    assert.match(banner.textContent!, /Update official apps/);
+
+    // Switch to "Add Apps" catalog tab -> verify per-package Upgrade & Uninstall buttons
+    const catalogTab = [...root.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find(b => b.textContent?.includes('Add Apps'))!;
+    await act(async () => { catalogTab.click(); await setImmediate(); });
+    await waitUntil(() => Boolean(root.querySelector('.apps-template-grid')), 'catalog grid rendered', root);
+
+    const demoCard = [...root.querySelectorAll('.app-template-card')].find(el => el.textContent?.includes('demo-tool'))!;
+    assert.ok(demoCard);
+    assert.match(demoCard.textContent!, /1\.0\.0 → 1\.2\.0/);
+    assert.ok([...demoCard.querySelectorAll('button')].some(b => b.textContent?.trim() === 'Upgrade'));
+    assert.ok([...demoCard.querySelectorAll('button')].some(b => b.textContent?.trim() === 'Uninstall'));
+
+    // Built-in system apps (e.g. workspace) must NEVER render Uninstall
+    const wsCard = [...root.querySelectorAll('.app-template-card')].find(el => el.textContent?.includes('workspace'))!;
+    assert.ok(wsCard);
+    assert.ok(![...wsCard.querySelectorAll('button')].some(b => b.textContent?.trim() === 'Uninstall'));
+
+    // 2. Click "Update official apps" -> upgrades demo-tool to 1.2.0 and banner disappears
+    const upgradeAllBtn = banner.querySelector<HTMLButtonElement>('button')!;
+    await act(async () => { upgradeAllBtn.click(); await setImmediate(); });
+    await waitUntil(() => !root.querySelector('.app-pkg-update-banner'), 'update banner cleared after upgrade', root);
+    const afterUpgradeCard = [...root.querySelectorAll('.app-template-card')].find(el => el.textContent?.includes('demo-tool'))!;
+    assert.match(afterUpgradeCard.textContent!, /v1\.2\.0/);
+
+    // 3. Click "Uninstall" while demo_one exists -> confirm modal -> 409 error explains removing instances & keeping data/apps/
+    const uninstallBtn = [...afterUpgradeCard.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.trim() === 'Uninstall')!;
+    await act(async () => { uninstallBtn.click(); await setImmediate(); });
+    await waitUntil(() => Boolean(root.querySelector('.confirm-choice')), 'uninstall confirm modal opened', root);
+    const confirmBtn = [...root.querySelectorAll<HTMLButtonElement>('.confirm-choice button')].find(b => b.textContent?.includes('Uninstall package'))!;
+    await act(async () => { confirmBtn.click(); await setImmediate(); });
+    await waitUntil(() => /disable and delete its instance.*data\/apps\//i.test(root.querySelector('.note.error[role="alert"]')?.textContent ?? ''), '409 uninstall conflict alert shown', root);
+
+    // 4. Delete demo_one via API, then uninstall demo-tool -> succeeds cleanly
+    const latestHash = (await call('/api/apps')).body.configHash;
+    assert.equal((await call('/api/apps/instances/demo_one', { method: 'DELETE', body: { hash: latestHash } })).status, 200);
+    const uninstallBtn2 = [...root.querySelectorAll('.app-template-card')]
+      .find(el => el.textContent?.includes('demo-tool'))!
+      .querySelectorAll<HTMLButtonElement>('button');
+    await act(async () => {
+      [...uninstallBtn2].find(b => b.textContent?.trim() === 'Uninstall')!.click();
+      await setImmediate();
+    });
+    await waitUntil(() => Boolean(root.querySelector('.confirm-choice')), 'second uninstall confirm modal opened', root);
+    await act(async () => {
+      [...root.querySelectorAll<HTMLButtonElement>('.confirm-choice button')].find(b => b.textContent?.includes('Uninstall package'))!.click();
+      await setImmediate();
+    });
+    await waitUntil(() => {
+      const card = [...root.querySelectorAll('.app-template-card')].find(el => el.textContent?.includes('demo-tool'));
+      return !card || Boolean(card.textContent?.includes('Install'));
+    }, 'demo-tool uninstalled from templates', root);
+    render(null, mount);
+  } finally {
+    app.close();
+    server.closeAllConnections();
+    server.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('SchemaFields renders visual object-array row editor for RSS/YouTube with auto-ID & JSON fallback, plus External service badges', t => withAppsPage(async ({ dir, port, configPath }) => {
+  installExternalPackage(dir, 'rss', true);
+  installExternalPackage(dir, 'youtube', true);
+  installExternalPackage(dir, 'xiaohongshu', true);
+  installExternalPackage(dir, 'mcp-bridge', true);
+
+  const { mount, root, window } = mountView(t);
+  setLang('en');
+  const request = globalThis.fetch;
+  t.mock.method(globalThis, 'fetch', (url: string, init?: RequestInit) => url.startsWith('/')
+    ? request(`http://127.0.0.1:${port}${url}`, { ...init, headers: { Authorization: `Bearer ${token}`, ...init?.headers } })
+    : request(url, init));
+
+  const inputValue = async (el: HTMLInputElement | HTMLTextAreaElement, value: string) => {
+    await act(async () => {
+      el.value = value;
+      el.dispatchEvent(new window.Event('input', { bubbles: true }));
+      await setImmediate();
+    });
+  };
+
+  render(html`<${AppsPage} />`, mount);
+  await waitUntil(() => Boolean(root.textContent?.includes('qq_main')), 'qq_main rendered', root);
+
+  // Open "+ Add instance" wizard
+  const addBtn = [...root.querySelectorAll<HTMLButtonElement>('.page-head button')].find(b => b.textContent?.includes('Add instance'))!;
+  await act(async () => { addBtn.click(); await setImmediate(); });
+  await waitUntil(() => Boolean(root.querySelector('.app-picker-grid')), 'app-picker-grid rendered', root);
+
+  // Verify External service badges on xiaohongshu and mcp-bridge tiles
+  const xhsTile = [...root.querySelectorAll<HTMLButtonElement>('.app-picker-tile')].find(el => el.textContent?.includes('xiaohongshu'))!;
+  const mcpTile = [...root.querySelectorAll<HTMLButtonElement>('.app-picker-tile')].find(el => el.textContent?.includes('mcp-bridge'))!;
+  assert.match(xhsTile.textContent!, /External service/);
+  assert.match(mcpTile.textContent!, /External service/);
+
+  // Pick YouTube -> visual channels editor renders without faking UC channel IDs
+  const ytTile = [...root.querySelectorAll<HTMLButtonElement>('.app-picker-tile')].find(el => el.textContent?.includes('youtube'))!;
+  await act(async () => { ytTile.click(); await setImmediate(); });
+  const ytEditor = root.querySelector('.schema-array-editor[data-array-field="channels"]')!;
+  assert.ok(ytEditor, 'YouTube channels must render visual object-array editor');
+  await act(async () => {
+    [...ytEditor.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.includes('Add item'))!.click();
+    await setImmediate();
+  });
+  const ytTitleInput = ytEditor.querySelector<HTMLInputElement>('#add-youtube-channels-0-title')!;
+  await inputValue(ytTitleInput, 'Demo Channel');
+  assert.equal(ytEditor.querySelector<HTMLInputElement>('#add-youtube-channels-0-id')!.value, '', 'YouTube UC channel ID must not auto-generate fake IDs');
+
+  // Pick RSS -> visual feeds editor with add/edit/remove rows, auto-ID, and Advanced JSON toggle
+  const rssTile = [...root.querySelectorAll<HTMLButtonElement>('.app-picker-tile')].find(el => el.textContent?.includes('rss'))!;
+  await act(async () => { rssTile.click(); await setImmediate(); });
+  const rssEditor = root.querySelector('.schema-array-editor[data-array-field="feeds"]')!;
+  assert.ok(rssEditor, 'RSS feeds must render visual object-array editor');
+
+  // Add row #1 and fill Title + URL without touching ID -> auto-generates compliant short ID
+  await act(async () => {
+    [...rssEditor.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.includes('Add item'))!.click();
+    await setImmediate();
+  });
+  await inputValue(rssEditor.querySelector<HTMLInputElement>('#add-rss-feeds-0-title')!, 'Hacker News');
+  await inputValue(rssEditor.querySelector<HTMLInputElement>('#add-rss-feeds-0-url')!, 'https://hnrss.org/frontpage');
+  assert.equal(rssEditor.querySelector<HTMLInputElement>('#add-rss-feeds-0-id')!.value, 'hacker_news');
+
+  // Add row #2 with CJK title + URL -> falls back to URL slug, then remove row #2
+  await act(async () => {
+    [...rssEditor.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.includes('Add item'))!.click();
+    await setImmediate();
+  });
+  await inputValue(rssEditor.querySelector<HTMLInputElement>('#add-rss-feeds-1-title')!, '科技新闻');
+  await inputValue(rssEditor.querySelector<HTMLInputElement>('#add-rss-feeds-1-url')!, 'https://example.org/tech/rss.xml');
+  assert.equal(rssEditor.querySelector<HTMLInputElement>('#add-rss-feeds-1-id')!.value, 'example_org_tech');
+
+  await act(async () => {
+    rssEditor.querySelector<HTMLButtonElement>('button[aria-label="Remove item #2"]')!.click();
+    await setImmediate();
+  });
+  assert.equal(rssEditor.querySelectorAll('.schema-array-row').length, 1);
+
+  // Switch to Advanced JSON and verify serialized array, then switch back to Visual editor
+  await act(async () => {
+    [...rssEditor.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.includes('Advanced JSON'))!.click();
+    await setImmediate();
+  });
+  const jsonArea = rssEditor.querySelector<HTMLTextAreaElement>('textarea')!;
+  assert.ok(jsonArea);
+  const parsedFeeds = JSON.parse(jsonArea.value);
+  assert.deepEqual(parsedFeeds, [{ title: 'Hacker News', url: 'https://hnrss.org/frontpage', id: 'hacker_news' }]);
+
+  await act(async () => {
+    [...rssEditor.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.includes('Visual editor'))!.click();
+    await setImmediate();
+  });
+  assert.equal(rssEditor.querySelectorAll('.schema-array-row').length, 1);
+
+  // Submit RSS instance -> verify strict backend config save succeeds with generated ID
+  const createBtn = [...root.querySelectorAll<HTMLButtonElement>('.modal-foot button')].find(b => b.textContent?.includes('Create instance'))!;
+  await act(async () => { createBtn.click(); await setImmediate(); });
+  await waitUntil(() => !root.querySelector('.modal'), 'RSS AddInstanceModal closed', root);
+
+  const savedCfg = JSON.parse(readFileSync(configPath, 'utf8'));
+  assert.deepEqual(savedCfg.apps.rss_main.settings.feeds, [
+    { title: 'Hacker News', url: 'https://hnrss.org/frontpage', id: 'hacker_news' },
+  ]);
+  render(null, mount);
+}));
+
+test('AppView external links route through openExternalUrl() with zero raw target=_blank anchors', async t => {
+  const { mount, root, window } = mountView(t);
+  setLang('en');
+  const invoked: Array<{ cmd: string; args: unknown }> = [];
+  (window as any).__TAURI_INTERNALS__ = {
+    invoke: async (cmd: string, args: unknown) => {
+      invoked.push({ cmd, args });
+      return null;
+    },
+  };
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    if (url.includes('/view/cards')) {
+      return Response.json({
+        data: { items: [{ id: '1', title: 'Bilibili Video', url: 'https://www.bilibili.com/video/BV1xx' }], total: 1 },
+      });
+    }
+    return Response.json({
+      data: { items: [{ id: '2', title: 'RSS Entry', url: 'https://example.org/post/2' }], total: 1 },
+    });
+  });
+
+  const instance = {
+    instanceId: 'bili_main',
+    appId: 'bilibili',
+    name: 'Bilibili',
+    category: 'social',
+    views: [
+      { id: 'cards', title: 'Cards', layout: 'cards' },
+      { id: 'list', title: 'List', layout: 'list' },
+    ],
+  };
+
+  await act(async () => {
+    render(html`<${AppViewModal} instance=${instance} />`, mount);
+    await setImmediate();
+  });
+  await t.waitFor(() => assert.ok(root.textContent?.includes('Bilibili Video')));
+  assert.equal(root.querySelector('a[target="_blank"]'), null, 'cards layout must never render raw target=_blank anchors');
+
+  const openCardBtn = [...root.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.includes('Open ↗'))!;
+  await act(async () => { openCardBtn.click(); await setImmediate(); });
+
+  // Switch to list layout and verify Open ↗ also uses openExternalUrl
+  const listTab = [...root.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find(b => b.textContent?.trim() === 'List')!;
+  await act(async () => { listTab.click(); await setImmediate(); });
+  await t.waitFor(() => assert.ok(root.textContent?.includes('RSS Entry')));
+  assert.equal(root.querySelector('a[target="_blank"]'), null, 'list layout must never render raw target=_blank anchors');
+
+  const openListBtn = [...root.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.includes('Open ↗'))!;
+  await act(async () => { openListBtn.click(); await setImmediate(); });
+
+  assert.deepEqual(invoked, [
+    { cmd: 'open_external_url', args: { url: 'https://www.bilibili.com/video/BV1xx' } },
+    { cmd: 'open_external_url', args: { url: 'https://example.org/post/2' } },
+  ]);
+});
+
+test('Thought X-Ray shows friendly embedding hint with #/models/embedding link when embedding is disabled, and GET /api/overview exposes config.embedding.enabled', t => withAppsPage(async ({ call }) => {
+  // 1. Live GET /api/overview exposes config.embedding.enabled (false by default in config.example.json)
+  const overviewRes = await call('/api/overview');
+  assert.equal(overviewRes.status, 200);
+  assert.equal(overviewRes.body.config.embedding.enabled, false);
+
+  // 2. Render ThoughtXray inside Local Chat AppView with empty spontaneous recall
+  const { mount, root } = mountView(t);
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    if (url.startsWith('/api/context/')) return Response.json({ available: false });
+    return Response.json({ data: { items: [], rooms: ['main'], roomDetails: [] } });
+  });
+  const instance = {
+    instanceId: 'local_main',
+    appId: 'local-chat',
+    accountId: 'desk',
+    name: 'Local Chat',
+    views: [{ id: 'messages', title: 'Local Chat', layout: 'list' }],
+  };
+  const traceItems = [
+    { type: 'system', title: 'thought_xray', text: JSON.stringify({ stage: 'prepared', runId: 'r1', recalled: [] }) },
+    { type: 'system', title: 'thought_xray', text: JSON.stringify({ stage: 'settled', runId: 'r1', outcome: 'acted', requestCount: 1, durationMs: 42, actionKinds: [], memoriesWritten: [] }) },
+  ];
+
+  // English + embedding disabled
+  setLang('en');
+  await act(async () => {
+    render(html`<${AppViewModal} instance=${instance} live=${{ connected: true, items: traceItems }} overview=${{ daemon: { running: true }, config: { embedding: { enabled: false } } }} />`, mount);
+    await setImmediate();
+  });
+  await act(async () => {
+    root.querySelector<HTMLButtonElement>('.local-chat-xray-toggle')!.click();
+    await setImmediate();
+  });
+  const recallEn = root.querySelector('.thought-xray-recall')!;
+  assert.match(recallEn.textContent!, /Semantic search is disabled/i);
+  assert.equal(recallEn.querySelector('a')?.getAttribute('href'), '#/models/embedding');
+
+  // Chinese + embedding disabled
+  setLang('zh');
+  await act(async () => {
+    render(html`<${AppViewModal} instance=${instance} live=${{ connected: true, items: traceItems }} overview=${{ daemon: { running: true }, config: { embedding: { enabled: false } } }} />`, mount);
+    await setImmediate();
+  });
+  const recallZh = root.querySelector('.thought-xray-recall')!;
+  assert.match(recallZh.textContent!, /未启用向量检索，启用后可在此查看每轮自动唤醒的记忆/);
+  assert.match(recallZh.querySelector('a')?.textContent ?? '', /前往配置 →/);
+  assert.equal(recallZh.querySelector('a')?.getAttribute('href'), '#/models/embedding');
+
+  // Embedding enabled -> falls back to normal "No recall shown" without disabled-embedding hint
+  setLang('en');
+  await act(async () => {
+    render(html`<${AppViewModal} instance=${instance} live=${{ connected: true, items: traceItems }} overview=${{ daemon: { running: true }, config: { embedding: { enabled: true } } }} />`, mount);
+    await setImmediate();
+  });
+  const recallEnabled = root.querySelector('.thought-xray-recall')!;
+  assert.match(recallEnabled.textContent!, /No recall shown/);
+  assert.equal(recallEnabled.querySelector('a[href="#/models/embedding"]'), null);
+}));

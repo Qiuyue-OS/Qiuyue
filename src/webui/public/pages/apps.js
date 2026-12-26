@@ -1,6 +1,8 @@
 import { useLayoutEffect } from 'preact/hooks';
+import { openExternalUrl } from '../desktop-bridge.js';
 import { useSection, useUnsavedChanges } from '../navigation.js';
 import { Icon } from '../icons.js';
+import { Markdown } from '../markdown.js';
 import { MemoryDetailModal } from '../memory-modals.js';
 import { computeRoomReplyStatus, hasChatReceipt, thoughtXrayRuns } from '../reply-status.js';
 import { useForgetRevision } from './chronicle.js';
@@ -33,7 +35,188 @@ import {
 } from '../lib.js';
 
 const INSTANCE_ID_RE = /^[a-z][a-z0-9_]{0,23}$/;
+const CREDENTIAL_ENV_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
+const TELEGRAM_TOKEN_RE = /^[0-9]+:[A-Za-z0-9_-]+$/;
 const CATEGORIES = ['all', 'chat', 'social', 'creative', 'utility', 'workspace', 'embodiment', 'sense', 'bridge'];
+
+const EXTERNAL_SERVICE_HINTS = {
+  xiaohongshu: [
+    'Requires a running, signed-in xiaohongshu-mcp service.',
+    '依赖外部已部署并登录的 xiaohongshu-mcp 服务。',
+  ],
+  'mcp-bridge': [
+    'Requires an external HTTP or stdio MCP server.',
+    '依赖外部 HTTP 或 stdio MCP 服务端。',
+  ],
+};
+
+export function externalServiceHint(appId, category = '') {
+  const known = EXTERNAL_SERVICE_HINTS[appId];
+  if (known) return t(known[0], known[1]);
+  if (category === 'bridge') {
+    return t('Requires an external bridge service.', '依赖外部桥接服务。');
+  }
+  return '';
+}
+
+export function accountIdGuidance(accountTrait) {
+  const platform = accountTrait?.platform ?? '';
+  const optional = accountTrait?.required === false;
+  switch (platform) {
+    case 'discord':
+      return {
+        placeholder: t('e.g. 123456789012345678', '例如 123456789012345678'),
+        help: t(
+          '17–21 digit Discord Application / Bot ID. Open Discord Developer Portal → your app → General Information → copy Application ID.',
+          '17–21 位数字的 Discord 机器人 / 应用 ID。打开 Discord Developer Portal → 选择应用 → General Information → 复制 Application ID。',
+        ),
+        invalidError: t(
+          'Enter a 17–21 digit Discord numeric ID (e.g. 123456789012345678).',
+          '请输入 17–21 位纯数字 Discord ID（例如 123456789012345678）。',
+        ),
+      };
+    case 'telegram':
+      return {
+        placeholder: t('e.g. 123456789', '例如 123456789'),
+        help: t(
+          'Numeric Telegram Bot ID — the digits before ":" in the token from @BotFather (e.g. 123456789 in 123456789:AAH…).',
+          '纯数字 Telegram 机器人 ID，即 @BotFather 所给令牌中冒号“:”前的数字（如 123456789:AAH… 中的 123456789）。',
+        ),
+        invalidError: t(
+          'Enter the numeric Telegram Bot ID before ":" in your token (e.g. 123456789).',
+          '请输入纯数字 Telegram 机器人 ID（令牌冒号前的数字，例如 123456789）。',
+        ),
+      };
+    case 'qqbot':
+      return {
+        placeholder: t('e.g. 102030405', '例如 102030405'),
+        help: t(
+          '5–20 digit QQ Bot AppID. Open QQ Open Platform (q.qq.com) → Development Settings → copy AppID; enter AppSecret in the secret field below.',
+          '5–20 位数字的 QQ 机器人 AppID。打开 QQ 开放平台（q.qq.com）→ 开发设置 → 复制 AppID；下方密钥填入对应的 AppSecret。',
+        ),
+        invalidError: t(
+          'Enter a 5–20 digit QQ Bot AppID (e.g. 102030405).',
+          '请输入 5–20 位纯数字 QQ 机器人 AppID（例如 102030405）。',
+        ),
+      };
+    case 'qq':
+      return {
+        placeholder: t('e.g. 123456789', '例如 123456789'),
+        help: t(
+          'Numeric QQ account ID bound to this bot instance.',
+          '该机器人实例绑定的纯数字 QQ 号。',
+        ),
+        invalidError: t(
+          'Enter a valid numeric QQ account ID (e.g. 123456789).',
+          '请输入有效的纯数字 QQ 账号 ID（例如 123456789）。',
+        ),
+      };
+    case 'local':
+      return {
+        placeholder: t('e.g. main', '例如 main'),
+        help: t(
+          'Short label using letters, digits, "_" or "-" to identify this local chat profile (e.g. main).',
+          '用字母、数字、“_”或“-”组成的简短标识，用于区分本地对话身份（例如 main）。',
+        ),
+        invalidError: t(
+          'Use 1–32 letters, digits, "_" or "-" (e.g. main).',
+          '请使用 1–32 位字母、数字、“_”或“-”（例如 main）。',
+        ),
+      };
+    case 'bilibili':
+      return {
+        placeholder: t('e.g. 12345678 (optional)', '例如 12345678（可选）'),
+        help: t(
+          'Optional Bilibili UID from space.bilibili.com/<UID>. Leave blank for anonymous browsing.',
+          '可选的 B 站 UID（个人空间链接 space.bilibili.com/<UID> 中的数字）；匿名浏览可留空。',
+        ),
+        invalidError: t(
+          'Enter a numeric Bilibili UID (e.g. 12345678).',
+          '请输入纯数字 B 站 UID（例如 12345678）。',
+        ),
+      };
+    case 'xiaohongshu':
+      return {
+        placeholder: t('Optional account label', '可选账号标识'),
+        help: t(
+          'Optional identifier for your signed-in Xiaohongshu account; leave blank if using a single default account.',
+          '可选的小红书账号标识；仅使用单个默认账号时可留空。',
+        ),
+        invalidError: t(
+          'Enter a valid Xiaohongshu account identifier.',
+          '请输入有效的小红书账号标识。',
+        ),
+      };
+    default:
+      return {
+        placeholder: optional
+          ? t('Optional account identifier', '可选平台账号标识')
+          : t('Platform account identifier', '平台账号标识'),
+        help: optional
+          ? t('Leave blank for anonymous mode when supported; set to bind a specific platform account.', '支持匿名模式时可留空；填写后绑定对应的平台账号。')
+          : t(`Unique identifier for this ${platform || 'platform'} account.`, `同一 ${platform || '平台'} 下唯一的账号标识。`),
+        invalidError: t(
+          `Account ID format is not valid for platform "${platform}".`,
+          `${platform || '该平台'} 账号 ID 格式不正确，请检查输入。`,
+        ),
+      };
+  }
+}
+
+export function requiresCredentialToEnable({ traits, effectiveEssential, effectiveTokenEnv }) {
+  const account = traits?.account;
+  if (account?.tokenOptional) return false;
+  if (!effectiveTokenEnv) return false;
+  return Boolean(
+    (account && (effectiveEssential || account.tokenFormat !== undefined || account.required !== false))
+    || effectiveEssential,
+  );
+}
+
+export function generateShortObjectId(row = {}, existingIds = [], idProp = {}) {
+  const taken = new Set(existingIds.filter(Boolean).map(id => String(id).toLowerCase()));
+  const maxLen = typeof idProp?.maxLength === 'number' && idProp.maxLength >= 8 ? Math.min(idProp.maxLength, 48) : 48;
+  const pattern = typeof idProp?.pattern === 'string' && idProp.pattern ? (() => {
+    try { return new RegExp(idProp.pattern); } catch { return null; }
+  })() : null;
+
+  const slugify = raw => String(raw ?? '')
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, '_')
+    .replace(/_+/g, '_')
+    .replace(/^[_-]+|[_-]+$/g, '');
+
+  let base = slugify(row.title ?? row.name ?? '');
+  if (!base && typeof row.url === 'string' && row.url.trim()) {
+    try {
+      const parsed = new URL(row.url.trim());
+      const host = parsed.hostname.replace(/^www\./i, '');
+      const segs = parsed.pathname
+        .split('/')
+        .map(s => s.replace(/\.(xml|rss|atom|json|html?)$/i, ''))
+        .filter(s => s && !/^(feed|rss|atom|index)$/i.test(s));
+      base = slugify(segs.length ? `${host}_${segs[0]}` : host);
+    } catch {
+      base = slugify(row.url);
+    }
+  }
+  const fallbackBase = base || (Object.hasOwn(row, 'url') ? 'feed' : 'item');
+  const trimmedBase = fallbackBase.slice(0, Math.max(4, maxLen - 6)).replace(/[_-]+$/g, '') || 'item';
+
+  const matches = candidate => candidate.length <= maxLen && (!pattern || pattern.test(candidate));
+
+  if (base && !taken.has(trimmedBase.toLowerCase()) && matches(trimmedBase)) {
+    return trimmedBase;
+  }
+  for (let i = base ? 2 : 1; i < 1000; i++) {
+    const suffix = `_${i}`;
+    const candidate = `${trimmedBase.slice(0, Math.max(1, maxLen - suffix.length))}${suffix}`;
+    if (!taken.has(candidate.toLowerCase()) && matches(candidate)) {
+      return candidate;
+    }
+  }
+  return `item_${Date.now().toString(36).slice(-6)}`;
+}
 
 const categoryLabel = cat => ({
   all: t('All', '全部'),
@@ -125,7 +308,7 @@ function validateAccountIdInput(accountId, accountTrait, enabled) {
   if (accountTrait.accountIdPattern) {
     try {
       if (!new RegExp(accountTrait.accountIdPattern).test(trimmed)) {
-        return t(`Must match pattern /${accountTrait.accountIdPattern}/.`, `格式须匹配 /${accountTrait.accountIdPattern}/。`);
+        return accountIdGuidance(accountTrait).invalidError;
       }
     } catch { /* ignore invalid regex */ }
   }
@@ -281,7 +464,421 @@ const SCHEMA_ZH_BY_APP = {
     passCredentialEnvToStdio: ['向 stdio 子进程传递凭据变量', '开启后仅向本地子进程传入该实例声明的单个凭据变量。'],
     apiKeyEnv: ['MCP API 凭据名称（可选）', '用于 Bearer 鉴权的凭据变量名（无鉴权时留空/不填），可由顶层 tokenEnv 覆盖。'],
   },
+  rss: {
+    feeds: ['订阅源列表', '逐条添加公开 RSS / Atom / JSON Feed 订阅地址；短 ID 留空时会按名称或链接自动生成。'],
+    maxFeedBytes: ['单次订阅源最大字节数'],
+    maxArticleBytes: ['单篇文章最大字节数'],
+    id: ['短标识 ID', '留空将按名称或链接自动生成'],
+    title: ['名称（可选）', '便于辨认的订阅源名称'],
+    url: ['订阅地址 (URL)', '公开 HTTP/HTTPS 订阅链接'],
+    tag: ['分类标签（可选）', '例如 tech、news'],
+  },
+  youtube: {
+    channels: ['公开频道列表', '填写 24 位以 UC 开头的 YouTube 频道 ID，名称可选。'],
+    apiKeyEnv: ['YouTube API 凭据名称（可选）', '仅搜索和公开评论需要，普通浏览频道与字幕无需填写。'],
+    preferredCaptionLangs: ['字幕优先语言列表'],
+    enableYtDlp: ['允许调用 yt-dlp 分段观看视频', '仅 view_event_media 调用 PATH 中的 yt-dlp，需另行安装 yt-dlp 与 ffmpeg。'],
+    id: ['频道 ID', '24 位 UC 开头的频道 ID'],
+    title: ['频道名称（可选）', '便于辨认的频道名称'],
+  },
 };
+
+function secretPlaceholder(envName, tokenFormat) {
+  if (tokenFormat === 'id-token') return t('e.g. 123456789:AAH… (from @BotFather)', '例如 123456789:AAH…（从 @BotFather 获取）');
+  if (envName === 'QQ_BOT_SECRET') return t('Paste QQ Bot AppSecret…', '粘贴 QQ 机器人 AppSecret…');
+  if (envName === 'DISCORD_BOT_TOKEN') return t('Paste Discord Bot Token…', '粘贴 Discord Bot Token…');
+  return t('Paste secret value (stored locally only)…', '粘贴密钥明文（仅存本机，保存后不回显）…');
+}
+
+/** Inline local credential setter backed by `PUT /api/secrets` (never echoes plaintext after save). */
+function InlineSecretControl({
+  envName,
+  secretMap,
+  secretRevision = '',
+  onSecretSaved,
+  onReloadSecrets,
+  tokenFormat = '',
+  required = false,
+  openTrigger = 0,
+  idPrefix = 'secret',
+}) {
+  const trimmedName = (envName ?? '').trim();
+  const validName = Boolean(trimmedName && CREDENTIAL_ENV_RE.test(trimmedName));
+  const credInfo = validName ? secretMap?.get(trimmedName) : null;
+  const isSet = Boolean(credInfo?.set);
+  const isReadOnly = credInfo?.writable === false || credInfo?.source === 'environment';
+
+  const [open, setOpen] = useState(false);
+  const [value, setValue] = useState('');
+  const [reveal, setReveal] = useState(false);
+  const [err, setErr] = useState('');
+  const [conflict, setConflict] = useState(false);
+  const [busy, run] = useOperation();
+  const inputRef = useRef(null);
+
+  useEffect(() => {
+    setValue('');
+    setReveal(false);
+    setErr('');
+    setConflict(false);
+  }, [trimmedName]);
+
+  useEffect(() => {
+    if (openTrigger > 0 && validName && !isReadOnly) {
+      setOpen(true);
+      setTimeout(() => inputRef.current?.focus?.(), 0);
+    }
+  }, [openTrigger, validName, isReadOnly]);
+
+  if (!validName) return null;
+
+  const saveSecret = () => run('save-secret', async () => {
+    const trimmedVal = value.trim();
+    if (!trimmedVal) {
+      setErr(t('Enter a secret value first.', '请先输入密钥值。'));
+      return;
+    }
+    if (tokenFormat === 'id-token' && !TELEGRAM_TOKEN_RE.test(trimmedVal)) {
+      setErr(t(
+        'Telegram bot token must use the "id:token" format (e.g. 123456789:AAH…).',
+        'Telegram 机器人令牌须为 id:token 格式（例如 123456789:AAH…）。',
+      ));
+      return;
+    }
+    setErr('');
+    setConflict(false);
+    try {
+      let revision = secretRevision;
+      if (!revision) {
+        const latest = await api('/api/secrets');
+        revision = latest?.revision;
+        if (latest?.revision && Array.isArray(latest.entries)) onSecretSaved?.(latest);
+      }
+      if (!revision) {
+        throw new Error(t('Could not load credential revision. Reload and retry.', '无法获取凭据版本号，请刷新后重试。'));
+      }
+      const saved = await api('/api/secrets', {
+        method: 'PUT',
+        timeout: 30_000,
+        body: { name: trimmedName, value: trimmedVal, revision },
+      });
+      if (!saved?.revision || !Array.isArray(saved.entries)) {
+        throw new Error(t('Check the saved credential before trying again.', '请核对凭据状态后再决定是否重试。'));
+      }
+      onSecretSaved?.(saved, { name: trimmedName, value: trimmedVal });
+      setValue('');
+      setReveal(false);
+      setOpen(false);
+      toast(t(`Saved ${trimmedName} locally.`, `已在本地保存凭据 ${trimmedName}。`), 'ok');
+    } catch (error) {
+      if (error.status === 409) {
+        setConflict(true);
+        setErr(t(
+          'Credentials changed elsewhere. Load the latest status before saving.',
+          '凭据已在别处修改，请先加载最新状态后再保存。',
+        ));
+      } else {
+        setErr(error.message);
+      }
+    }
+  });
+
+  const reloadLatest = () => run('reload-secrets', async () => {
+    setErr('');
+    setConflict(false);
+    try {
+      const latest = await api('/api/secrets');
+      if (latest?.revision && Array.isArray(latest.entries)) onSecretSaved?.(latest);
+      await onReloadSecrets?.();
+    } catch (error) {
+      setErr(error.message);
+    }
+  });
+
+  const inputId = `${idPrefix}-inline-secret-${trimmedName}`;
+
+  return html`<div class="inline-secret-wrap" data-secret-env=${trimmedName}>
+    <div class="row wrap small inline-secret-row">
+      ${isSet
+        ? html`<${Badge} kind="ok">${t('Set', '已设置')}${credInfo?.source ? ` (${credInfo.source === 'environment' ? t('env', '环境变量') : t('file', '凭据文件')})` : ''}<//>
+          ${credInfo?.value ? html`<span class="mono muted">${credInfo.value}</span>` : null}`
+        : html`<${Badge} kind="warn">${t('Not set', '未设置')}<//>`}
+      ${!isReadOnly ? html`<button type="button" class=${`${!isSet && required ? 'primary' : 'ghost'} tiny inline-secret-trigger`}
+        disabled=${Boolean(busy)}
+        onClick=${event => {
+          event.stopPropagation();
+          const nextOpen = !open;
+          setOpen(nextOpen);
+          setErr('');
+          setConflict(false);
+          if (nextOpen) setTimeout(() => inputRef.current?.focus?.(), 0);
+        }}>
+        <${Icon} name="key" />${open ? t('Hide input', '收起') : isSet ? t('Replace secret', '更换密钥') : t('Enter secret', '填写密钥')}
+      </button>` : html`<span class="muted">${t('Managed by environment', '由外部环境变量托管')}</span>`}
+      <a href="#/models/credentials" class="small">${t('Manage credentials ↗', '凭据管理 ↗')}</a>
+    </div>
+    ${open && !isReadOnly ? html`<div class="inline-secret-box">
+      <div class="row wrap" style="gap:6px">
+        <input ref=${inputRef} id=${inputId} type=${reveal ? 'text' : 'password'}
+          class="mono inline-secret-input"
+          autocomplete="off" spellcheck="false"
+          aria-label=${t(`Secret value for ${trimmedName}`, `${trimmedName} 密钥值`)}
+          placeholder=${secretPlaceholder(trimmedName, tokenFormat)}
+          value=${value}
+          disabled=${Boolean(busy)}
+          onInput=${event => { setValue(event.currentTarget.value); if (err) setErr(''); }}
+          onKeyDown=${event => {
+            if (event.key === 'Enter') {
+              event.preventDefault();
+              saveSecret();
+            }
+          }} />
+        <button type="button" class="ghost tiny" disabled=${Boolean(busy)} onClick=${event => { event.stopPropagation(); setReveal(!reveal); }}>
+          ${reveal ? t('Hide', '隐藏') : t('Show', '显示')}
+        </button>
+        <button type="button" class="primary tiny" disabled=${Boolean(busy) || !value.trim()} onClick=${event => { event.stopPropagation(); saveSecret(); }}>
+          ${busy === 'save-secret' ? t('Saving…', '保存中…') : t('Save secret', '保存密钥')}
+        </button>
+        <button type="button" class="ghost tiny" disabled=${Boolean(busy)} onClick=${event => { event.stopPropagation(); setOpen(false); setValue(''); setReveal(false); setErr(''); setConflict(false); }}>
+          ${t('Cancel', '取消')}
+        </button>
+      </div>
+      ${tokenFormat === 'id-token' ? html`<div class="small muted">${t('Format: <bot_id>:<token> from @BotFather. Saved locally and never echoed back.', '格式：<机器人数字ID>:<密钥>（从 @BotFather 获取）。仅保存在本机，保存后不回显明文。')}</div>`
+        : html`<div class="small muted">${t(`Saved to local credentials.json as ${trimmedName}; plaintext is never echoed back.`, `将保存至本机 credentials.json（${trimmedName}），保存后绝不回显明文。`)}</div>`}
+      ${err ? html`<div class="row wrap small error" role="alert" style="gap:8px">
+        <span>${err}</span>
+        ${conflict ? html`<button type="button" class="ghost tiny" disabled=${Boolean(busy)} onClick=${event => { event.stopPropagation(); reloadLatest(); }}>${t('Load latest', '加载最新状态')}</button>` : null}
+      </div>` : null}
+    </div>` : null}
+  </div>`;
+}
+
+/** Visual row editor for `type: "array"` with `items: { type: "object", properties: ... }` (e.g. RSS feeds, YouTube channels). */
+function ObjectArrayField({ appId = '', fieldId, fieldKey, prop, value, unset, fallback, onChange }) {
+  const [jsonMode, setJsonMode] = useState(false);
+  const [jsonDraft, setJsonDraft] = useState(undefined);
+  const autoIdsRef = useRef(new Map());
+
+  const itemProps = prop.items?.properties ?? {};
+  const itemRequired = new Set(Array.isArray(prop.items?.required) ? prop.items.required : []);
+  const idProp = itemProps.id;
+  const autoIdSupported = Boolean(
+    idProp && idProp.type === 'string' && !Array.isArray(idProp.enum) && (() => {
+      if (!idProp.pattern) return true;
+      try { return new RegExp(idProp.pattern).test('feed_1'); } catch { return false; }
+    })(),
+  );
+
+  // Order fields naturally: for auto-ID schemas (like RSS feeds), put title & url before auto-generated id.
+  const propKeys = Object.keys(itemProps);
+  const orderedKeys = autoIdSupported
+    ? [...propKeys.filter(k => k !== 'id'), ...(propKeys.includes('id') ? ['id'] : [])]
+    : propKeys;
+
+  const shown = unset ? fallback : value;
+  const rows = Array.isArray(shown) ? shown.filter(item => item && typeof item === 'object' && !Array.isArray(item)) : [];
+  const maxItems = typeof prop.maxItems === 'number' ? prop.maxItems : null;
+
+  const commitRows = nextRows => onChange(nextRows);
+
+  const addRow = () => {
+    if (maxItems !== null && rows.length >= maxItems) return;
+    commitRows([...rows, {}]);
+  };
+
+  const removeRow = index => {
+    const nextMap = new Map();
+    for (const [k, v] of autoIdsRef.current.entries()) {
+      if (k < index) nextMap.set(k, v);
+      else if (k > index) nextMap.set(k - 1, v);
+    }
+    autoIdsRef.current = nextMap;
+    commitRows(rows.filter((_, i) => i !== index));
+  };
+
+  const updateRowField = (index, subKey, rawInput, subProp) => {
+    const nextRows = rows.map((row, i) => (i === index ? { ...row } : row));
+    const row = nextRows[index];
+    const subType = Array.isArray(subProp.type) ? subProp.type[0] : subProp.type;
+
+    if (subType === 'boolean') {
+      row[subKey] = Boolean(rawInput);
+    } else if (subType === 'integer' || subType === 'number') {
+      const str = String(rawInput ?? '').trim();
+      if (!str) delete row[subKey];
+      else {
+        const parsed = subType === 'number' ? Number(str) : Number.parseInt(str, 10);
+        if (Number.isFinite(parsed)) row[subKey] = parsed;
+      }
+    } else {
+      const str = String(rawInput ?? '');
+      if (subKey === 'id') {
+        const trimmed = str.trim();
+        if (!trimmed) delete row.id;
+        else row.id = trimmed;
+        autoIdsRef.current.delete(index);
+      } else if (!str.trim() && !itemRequired.has(subKey)) {
+        delete row[subKey];
+      } else {
+        row[subKey] = subKey === 'url' ? str.trim() : str;
+      }
+    }
+
+    if (autoIdSupported && subKey !== 'id') {
+      const prevAuto = autoIdsRef.current.get(index);
+      const currentId = typeof row.id === 'string' ? row.id.trim() : '';
+      if ((!currentId || (prevAuto && currentId === prevAuto)) && (row.title || row.name || row.url)) {
+        const otherIds = nextRows.map((r, i) => (i === index ? '' : r?.id)).filter(Boolean);
+        const generated = generateShortObjectId(row, otherIds, idProp);
+        row.id = generated;
+        autoIdsRef.current.set(index, generated);
+      }
+    }
+
+    commitRows(nextRows);
+  };
+
+  const ensureAutoIdOnBlur = index => {
+    if (!autoIdSupported) return;
+    const row = rows[index];
+    if (!row || (typeof row.id === 'string' && row.id.trim())) return;
+    if (!row.title && !row.name && !row.url) return;
+    const nextRows = rows.map((r, i) => (i === index ? { ...r } : r));
+    const otherIds = nextRows.map((r, i) => (i === index ? '' : r?.id)).filter(Boolean);
+    const generated = generateShortObjectId(nextRows[index], otherIds, idProp);
+    nextRows[index].id = generated;
+    autoIdsRef.current.set(index, generated);
+    commitRows(nextRows);
+  };
+
+  let jsonInvalid = false;
+  if (jsonMode && jsonDraft !== undefined && jsonDraft.trim()) {
+    try {
+      const parsed = JSON.parse(jsonDraft);
+      if (!Array.isArray(parsed)) jsonInvalid = true;
+    } catch { jsonInvalid = true; }
+  }
+
+  const toggleJsonMode = () => {
+    if (jsonMode) {
+      if (jsonDraft !== undefined) {
+        try {
+          const parsed = jsonDraft.trim() ? JSON.parse(jsonDraft) : [];
+          if (!Array.isArray(parsed)) return;
+          commitRows(parsed);
+          setJsonDraft(undefined);
+        } catch {
+          return;
+        }
+      }
+      setJsonMode(false);
+    } else {
+      setJsonDraft(JSON.stringify(rows, null, 2));
+      setJsonMode(true);
+    }
+  };
+
+  return html`<div class="schema-array-editor" data-array-field=${fieldKey}>
+    <div class="row between wrap schema-array-head">
+      <span class="small muted">
+        ${t(`${rows.length} item${rows.length === 1 ? '' : 's'}`, `共 ${rows.length} 项`)}${maxItems ? ` / ${maxItems}` : ''}
+      </span>
+      <button type="button" class="ghost tiny" onClick=${event => { event.stopPropagation(); toggleJsonMode(); }}>
+        ${jsonMode ? t('Visual editor', '切换可视化表单') : t('Advanced JSON', '切换高级 JSON 编辑')}
+      </button>
+    </div>
+
+    ${jsonMode ? html`
+      <textarea id=${fieldId} rows="6" class=${`mono ${jsonInvalid ? 'invalid' : ''}`}
+        value=${jsonDraft ?? JSON.stringify(rows, null, 2)}
+        onInput=${event => {
+          const txt = event.currentTarget.value;
+          setJsonDraft(txt);
+          if (!txt.trim()) { commitRows([]); return; }
+          try {
+            const parsed = JSON.parse(txt);
+            if (Array.isArray(parsed)) commitRows(parsed);
+          } catch { /* wait until valid JSON */ }
+        }}
+        onBlur=${() => {
+          if (jsonDraft === undefined) return;
+          try {
+            const parsed = jsonDraft.trim() ? JSON.parse(jsonDraft) : [];
+            if (Array.isArray(parsed)) {
+              commitRows(parsed);
+              setJsonDraft(undefined);
+            }
+          } catch { /* keep invalid JSON draft for user to fix */ }
+        }}></textarea>
+      ${jsonInvalid ? html`<div class="field-help warn">${t('Enter a valid JSON array of objects.', '请输入合法的 JSON 对象数组。')}</div>` : null}
+    ` : html`
+      <div class="schema-array-rows">
+        ${rows.length ? rows.map((row, index) => html`
+          <div key=${index} class="schema-array-row">
+            <div class="row between schema-array-row-head">
+              <span class="mono small muted">#${index + 1}${row.id ? ` · ${row.id}` : ''}</span>
+              <button type="button" class="ghost tiny danger"
+                aria-label=${t(`Remove item #${index + 1}`, `删除第 ${index + 1} 项`)}
+                onClick=${event => { event.stopPropagation(); removeRow(index); }}>
+                <${Icon} name="trash" />${t('Remove', '删除')}
+              </button>
+            </div>
+            <div class="schema-array-grid">
+              ${orderedKeys.map(subKey => {
+                const subProp = itemProps[subKey];
+                const subMeta = localizedSchemaMeta(appId, subKey, subProp, fieldKey);
+                const subType = Array.isArray(subProp.type) ? subProp.type[0] : subProp.type;
+                const subId = `${fieldId}-${index}-${subKey}`;
+                const subReq = itemRequired.has(subKey);
+                const subVal = row[subKey];
+                let subInvalid = false;
+                if (subType === 'string' && typeof subVal === 'string' && subVal.trim() && subProp.pattern) {
+                  try { subInvalid = !new RegExp(subProp.pattern).test(subVal.trim()); } catch { /* ignore */ }
+                }
+
+                const placeholder = subKey === 'id' && autoIdSupported
+                  ? t('Auto-generated from title or URL', '留空将按名称/链接自动生成')
+                  : subKey === 'id' && appId === 'youtube'
+                    ? t('24-char UC… channel ID', '24 位 UC 开头的频道 ID')
+                    : subKey === 'url'
+                      ? 'https://example.com/feed.xml'
+                      : subMeta.description || '';
+
+                return html`<label key=${subKey} class=${`schema-array-cell ${subKey === 'url' ? 'is-wide' : ''}`} for=${subId}>
+                  <span class="small">
+                    ${subMeta.title}${subReq && !(subKey === 'id' && autoIdSupported) ? html` <span class="error">*</span>` : null}
+                    ${subKey === 'id' && autoIdSupported ? html` <span class="muted">(${t('auto', '自动')})</span>` : null}
+                  </span>
+                  ${subType === 'boolean'
+                    ? html`<${Toggle} id=${subId} value=${Boolean(subVal)} onChange=${next => updateRowField(index, subKey, next, subProp)} />`
+                    : Array.isArray(subProp.enum)
+                      ? html`<select id=${subId} value=${subVal ?? ''} onChange=${e => updateRowField(index, subKey, e.currentTarget.value, subProp)}>
+                          ${subProp.enum.map(opt => html`<option key=${String(opt)} value=${String(opt)}>${String(opt)}</option>`)}
+                        </select>`
+                      : subType === 'integer' || subType === 'number'
+                        ? html`<input id=${subId} type="number" class="num" value=${subVal ?? ''}
+                            min=${subProp.minimum} max=${subProp.maximum} step=${subType === 'number' ? 'any' : 1}
+                            onInput=${e => updateRowField(index, subKey, e.currentTarget.value, subProp)} />`
+                        : html`<input id=${subId} type="text" spellcheck="false"
+                            class=${`${subKey === 'id' || subKey === 'url' ? 'mono' : ''} ${subInvalid ? 'invalid' : ''}`.trim()}
+                            value=${subVal ?? ''}
+                            placeholder=${placeholder}
+                            onInput=${e => updateRowField(index, subKey, e.currentTarget.value, subProp)}
+                            onBlur=${subKey === 'id' ? () => ensureAutoIdOnBlur(index) : undefined} />`}
+                </label>`;
+              })}
+            </div>
+          </div>
+        `) : html`<div class="small muted schema-array-empty">${t('No items yet. Click below to add one.', '暂无条目，点击下方按钮添加。')}</div>`}
+      </div>
+      <div class="row wrap" style="margin-top:8px">
+        <button type="button" class="ghost tiny" disabled=${maxItems !== null && rows.length >= maxItems} onClick=${event => { event.stopPropagation(); addRow(); }}>
+          <${Icon} name="plus" />${t('Add item', '添加一项')}
+        </button>
+      </div>
+    `}
+  </div>`;
+}
 
 function localizedSchemaMeta(appId, key, prop, _parentKey) {
   if (key === 'features' && prop?.type === 'object') {
@@ -296,7 +893,7 @@ function localizedSchemaMeta(appId, key, prop, _parentKey) {
 }
 
 /** Recursively renders JSON Schema properties (`configSchema` + `defaults`) as native controls. */
-function SchemaFields({ appId = '', schema, defaults, value, onChange, secretMap, prefix = 'schema', parentKey = '' }) {
+function SchemaFields({ appId = '', schema, defaults, value, onChange, secretMap, secretRevision = '', onSecretSaved, onReloadSecrets, prefix = 'schema', parentKey = '' }) {
   const [draftTexts, setDraftTexts] = useState({});
   if (!schema || typeof schema !== 'object' || !schema.properties) return null;
   const entries = Object.entries(schema.properties);
@@ -353,6 +950,16 @@ function SchemaFields({ appId = '', schema, defaults, value, onChange, secretMap
               }} />
             ${numHint ? html`<span class="muted small nowrap">${numHint}</span>` : null}
           </div>`;
+        } else if (type === 'array' && prop.items?.type === 'object' && prop.items?.properties) {
+          control = html`<${ObjectArrayField}
+            appId=${appId}
+            fieldId=${fieldId}
+            fieldKey=${key}
+            prop=${prop}
+            value=${rawVal}
+            unset=${unset}
+            fallback=${fallback}
+            onChange=${nextArr => setKey(key, nextArr)} />`;
         } else if (type === 'array' && (prop.items?.type === 'integer' || prop.items?.type === 'number' || prop.items?.type === 'string')) {
           const isNumericItem = prop.items?.type === 'integer' || prop.items?.type === 'number';
           const isIntegerItem = prop.items?.type === 'integer';
@@ -378,15 +985,16 @@ function SchemaFields({ appId = '', schema, defaults, value, onChange, secretMap
             }}></textarea>`;
         } else if (type === 'string' && prop.credential === true) {
           const envName = typeof shown === 'string' ? shown : '';
-          const credInfo = envName ? secretMap.get(envName) : null;
           control = html`<input id=${fieldId} type="text" class="mono" list="apps-secret-names" spellcheck="false"
             value=${rawVal ?? ''} placeholder=${fallback === undefined ? '' : String(fallback)}
             onInput=${event => setKey(key, event.currentTarget.value.trim() || undefined)} />`;
-          extraHelp = envName ? html`<div class="row wrap small" style="margin-top:2px">
-            ${credInfo?.set
-              ? html`<${Badge} kind="ok">${t('Credential set', '凭据已设置')} (${credInfo.source === 'environment' ? t('env', '环境变量') : t('file', '凭据文件')})<//>`
-              : html`<${Badge} kind="warn">${t('Not set', '未设置')}<//> <a href="#/models/credentials">${t('Set in Credentials ↗', '去凭据页设置 ↗')}</a>`}
-          </div>` : null;
+          extraHelp = envName ? html`<${InlineSecretControl}
+            envName=${envName}
+            secretMap=${secretMap}
+            secretRevision=${secretRevision}
+            onSecretSaved=${onSecretSaved}
+            onReloadSecrets=${onReloadSecrets}
+            idPrefix=${fieldId} />` : null;
         } else if (type === 'string') {
           control = html`<input id=${fieldId} type="text" spellcheck="false"
             value=${rawVal ?? ''} placeholder=${fallback === undefined ? '' : String(fallback)}
@@ -444,6 +1052,9 @@ function SchemaFields({ appId = '', schema, defaults, value, onChange, secretMap
           value=${currentObj[key] ?? {}}
           onChange=${nextChild => setKey(key, nextChild)}
           secretMap=${secretMap}
+          secretRevision=${secretRevision}
+          onSecretSaved=${onSecretSaved}
+          onReloadSecrets=${onReloadSecrets}
           prefix=${`${prefix}-${key}`}
           parentKey=${key} />
       </fieldset>`;
@@ -677,11 +1288,24 @@ function PermissionsModal({ instance, configHash: initialHash, onClose, onSaved 
 }
 
 /** Edit settings modal for any configured or auto-enabled App Instance. */
-function InstanceEditorModal({ instance, template, secretMap, configHash: initialHash, initialError = '', onClose, onSaved, onOpenPermissions }) {
+function InstanceEditorModal({
+  instance,
+  initialEnabled,
+  template,
+  secretMap,
+  secretRevision = '',
+  onSecretSaved,
+  onReloadSecrets,
+  configHash: initialHash,
+  initialError = '',
+  onClose,
+  onSaved,
+  onOpenPermissions,
+}) {
   const [configHash] = useState(initialHash);
   const traits = template?.traits ?? instance.traits ?? {};
   const manifest = template?.manifest;
-  const [enabled, setEnabled] = useState(Boolean(instance.enabled));
+  const [enabled, setEnabled] = useState(initialEnabled !== undefined ? Boolean(initialEnabled) : Boolean(instance.enabled));
   const [accountId, setAccountId] = useState(instance.accountId ?? '');
   const [tokenEnv, setTokenEnv] = useState(instance.rawTokenEnv ?? '');
   const [essentialMode, setEssentialMode] = useState(
@@ -690,18 +1314,41 @@ function InstanceEditorModal({ instance, template, secretMap, configHash: initia
       : instance.essentialOverride ? 'true' : 'false',
   );
   const [settings, setSettings] = useState(() => structuredClone(instance.rawSettings ?? {}));
+  const [secretOpenTrigger, setSecretOpenTrigger] = useState(0);
   const [operation, perform] = useOperation();
   const saving = Boolean(operation);
   const [error, setError] = useState(initialError);
 
+  const accountGuide = accountIdGuidance(traits.account);
   const accountError = validateAccountIdInput(accountId, traits.account, enabled);
   const fallbackTokenEnv = instance.tokenEnv ?? traits.account?.defaultTokenEnv ?? '';
   const effectiveTokenEnv = tokenEnv.trim() || fallbackTokenEnv;
   const credInfo = effectiveTokenEnv ? secretMap.get(effectiveTokenEnv) : null;
+  const effectiveCredSet = Boolean(credInfo?.set ?? (secretMap.size === 0 && instance.tokenEnv === effectiveTokenEnv && instance.tokenStatus?.set));
+  const effectiveEssential = essentialMode === 'default' ? Boolean(traits.essential) : essentialMode === 'true';
+  const needsRequiredCred = requiresCredentialToEnable({ traits, effectiveEssential, effectiveTokenEnv });
+  const missingRequiredCred = Boolean(needsRequiredCred && !effectiveCredSet);
   const showTokenEnv = Boolean(traits.account || instance.tokenEnv || instance.rawTokenEnv || manifest?.id === 'drawing' || manifest?.id === 'web-search' || Object.values(manifest?.configSchema?.properties ?? {}).some(p => p?.credential));
+  const extServiceHint = externalServiceHint(instance.appId, instance.category);
+
+  const handleSecretSaved = (saved, meta) => {
+    onSecretSaved?.(saved);
+    if (error && meta?.name === effectiveTokenEnv) setError('');
+    if (traits.account?.platform === 'telegram' && !accountId.trim() && meta?.name === effectiveTokenEnv && typeof meta?.value === 'string') {
+      const match = /^([1-9][0-9]{0,19}):/.exec(meta.value.trim());
+      if (match?.[1]) setAccountId(match[1]);
+    }
+  };
 
   const save = () => perform('save', async () => {
     if (accountError) { setError(accountError); return; }
+    if (enabled && missingRequiredCred) {
+      setError(t(
+        `Set ${effectiveTokenEnv} first to enable this instance, or turn off "Enabled" to save as a disabled draft.`,
+        `需先填入密钥 ${effectiveTokenEnv} 才能启用，或关闭「启用实例」先保存为停用草稿。`,
+      ));
+      return;
+    }
     setError('');
     try {
       const payload = {
@@ -716,10 +1363,13 @@ function InstanceEditorModal({ instance, template, secretMap, configHash: initia
         method: 'PUT', timeout: 30_000,
         body: payload,
       });
+      const savedDisabledDraft = !enabled && !instance.enabled;
       toast(
-        result.restartRequired
-          ? t(`Saved ${instance.instanceId}. Restart the daemon to apply changes.`, `已保存 ${instance.instanceId}，重启常驻进程后生效。`)
-          : t(`Saved ${instance.instanceId}. Click Hot-reload to apply now.`, `已保存 ${instance.instanceId}，可点击热重载立即生效。`),
+        savedDisabledDraft
+          ? t(`Saved ${instance.instanceId} as a disabled draft.`, `已保存停用草稿 ${instance.instanceId}。`)
+          : result.restartRequired
+            ? t(`Saved ${instance.instanceId}. Restart the daemon to apply changes.`, `已保存 ${instance.instanceId}，重启常驻进程后生效。`)
+            : t(`Saved ${instance.instanceId}. Click Hot-reload to apply now.`, `已保存 ${instance.instanceId}，可点击热重载立即生效。`),
         'ok',
       );
       await onSaved();
@@ -736,24 +1386,42 @@ function InstanceEditorModal({ instance, template, secretMap, configHash: initia
       ${instance.hasCatalog ? html`<button class="ghost" disabled=${saving} onClick=${() => { onClose(); onOpenPermissions(instance); }}><${Icon} name="shield" />${t('Tool permissions…', '接口权限…')}</button>` : null}
       <span class="spacer"></span>
       <button class="ghost" disabled=${saving} onClick=${onClose}>${t('Cancel', '取消')}</button>
-      <button class="primary" disabled=${saving || Boolean(accountError)} onClick=${save}>${saving ? t('Saving…', '保存中…') : t('Save settings', '保存设置')}</button>
+      <button class="primary" disabled=${saving || Boolean(accountError) || (enabled && missingRequiredCred)} onClick=${save}>
+        ${saving ? t('Saving…', '保存中…') : !enabled && !instance.enabled ? t('Save draft', '保存草稿') : t('Save settings', '保存设置')}
+      </button>
     `}>
     <div class="row wrap small">
       <${Badge} kind=${instance.origin === 'builtin' ? 'info' : 'accent'}>${instance.origin === 'builtin' ? t('Built-in', '内置') : t('External', '外部')}<//>
       <${Badge}>${categoryLabel(instance.category)}<//>
       <${Badge} kind=${instance.reloadMode === 'hot' ? 'ok' : 'warn'}>${instance.reloadMode === 'hot' ? t('Hot-reload', '可热重载') : t('Restart required', '需重启生效')}<//>
       ${instance.essential ? html`<${Badge} kind="info">${t('Essential', '核心')}<//>` : null}
+      ${extServiceHint ? html`<${Badge} kind="warn" title=${extServiceHint}>${t('External service', '需外置服务')}<//>` : null}
       <span class="mono muted">${t('App:', '应用模板:')} ${instance.appId}</span>
       ${instance.loadedAt ? html`<span class="muted">· ${t('Loaded ', '加载于 ')}${time(instance.loadedAt, false)}</span>` : null}
     </div>
     ${manifest?.description ? html`<p class="muted small">${manifest.description}</p>` : null}
+    ${extServiceHint ? html`<p class="note info small">${extServiceHint}</p>` : null}
     <${CapabilityPermissionBadges} compact provides=${instance.provides ?? template?.provides ?? manifest?.provides} requires=${instance.requires ?? template?.requires ?? manifest?.requires} permissions=${instance.permissions ?? template?.permissions ?? manifest?.permissions} />
     ${error ? html`<p class="note error">${error}</p>` : null}
+    ${enabled && missingRequiredCred ? html`<div class="note warn app-cred-guard" role="alert">
+      <div>${t(
+        `Credential ${effectiveTokenEnv} is required before enabling this app — enter the secret below first, or save as a disabled draft to avoid startup failure.`,
+        `启用此应用前需先填入密钥 ${effectiveTokenEnv}，也可先保存为停用草稿（避免重启后因缺少密钥启动失败）。`,
+      )}</div>
+      <div class="row wrap" style="gap:8px;margin-top:8px">
+        <button type="button" class="primary tiny" onClick=${() => setSecretOpenTrigger(n => n + 1)}>
+          <${Icon} name="key" />${t(`Enter ${effectiveTokenEnv}`, `填写 ${effectiveTokenEnv}`)}
+        </button>
+        <button type="button" class="ghost tiny" onClick=${() => { setEnabled(false); setError(''); }}>
+          ${t('Save as disabled draft', '改存为停用草稿')}
+        </button>
+      </div>
+    </div>` : null}
 
     <div class="fields">
       <div class="field field-bool">
         <div class="field-label"><label for="edit-enabled">${t('Enabled', '启用实例')}</label></div>
-        <div class="field-control"><${Toggle} id="edit-enabled" value=${enabled} onChange=${setEnabled} /></div>
+        <div class="field-control"><${Toggle} id="edit-enabled" value=${enabled} onChange=${next => { setEnabled(next); setError(''); }} /></div>
         <div class="field-help">${t('Disabled instances keep their settings and historical data without exposing tools.', '停用后保留配置与历史数据，不再提供工具或接收推送。')}</div>
       </div>
 
@@ -763,27 +1431,32 @@ function InstanceEditorModal({ instance, template, secretMap, configHash: initia
           <${Badge}>${traits.account.required !== false ? t('required', '必填') : t('optional', '可选')}<//>
         </div>
         <input id="edit-account" class=${`mono ${accountError ? 'invalid' : ''}`} spellcheck="false" value=${accountId}
-          placeholder=${traits.account.accountIdPattern ? `/${traits.account.accountIdPattern}/` : t('Account identifier', '平台账号标识')}
+          placeholder=${accountGuide.placeholder}
           onInput=${event => { setAccountId(event.currentTarget.value); setError(''); }} />
         ${accountError
           ? html`<div class="field-help warn">${accountError}</div>`
-          : html`<div class="field-help">${traits.account.required === false
-            ? t('Leave blank for anonymous mode when supported; set to bind a specific platform account.', '支持匿名模式时可留空；填写后绑定对应的平台账号。')
-            : t(`Globally unique per platform (${traits.account.platform}:<accountId>).`, `同一平台下全局唯一（${traits.account.platform}:<accountId>）。`)}</div>`}
+          : html`<div class="field-help">${accountGuide.help}</div>`}
       </div>` : null}
 
       ${showTokenEnv ? html`<div class="field">
         <div class="field-label">
           <label for="edit-token-env">${t('Credential env var (tokenEnv)', '凭据环境变量名（tokenEnv）')}</label>
           ${!tokenEnv.trim() && fallbackTokenEnv ? html`<${Badge}>${t('default', '默认')}<//>` : null}
-          ${credInfo?.set
-            ? html`<${Badge} kind="ok">${t('set', '已设置')}<//>`
-            : effectiveTokenEnv ? html`<${Badge} kind="warn">${t('missing', '未设置')}<//>` : null}
         </div>
         <input id="edit-token-env" class="mono" list="apps-secret-names" spellcheck="false" value=${tokenEnv}
           placeholder=${fallbackTokenEnv || 'APP_TOKEN'}
           onInput=${event => setTokenEnv(event.currentTarget.value)} />
-        <div class="field-help">${t('Optional top-level override naming a secret in credentials.json or process env (leave blank to follow app defaults / settings credential field).', '可选顶层凭据变量名覆盖（留空则沿用应用默认或下方参数中的凭据字段；切勿直接填密钥明文）。')} <a href="#/models/credentials">${t('Manage credentials ↗', '管理凭据 ↗')}</a></div>
+        ${effectiveTokenEnv ? html`<${InlineSecretControl}
+          envName=${effectiveTokenEnv}
+          secretMap=${secretMap}
+          secretRevision=${secretRevision}
+          onSecretSaved=${handleSecretSaved}
+          onReloadSecrets=${onReloadSecrets}
+          tokenFormat=${traits.account?.tokenFormat ?? ''}
+          required=${needsRequiredCred}
+          openTrigger=${secretOpenTrigger}
+          idPrefix=${`edit-${instance.instanceId}`} />` : null}
+        <div class="field-help">${t('Name of the secret variable (never paste the secret value into the variable name field above; use "Enter secret" to save it locally).', '此处为凭据变量名（切勿把密钥明文填进变量名框；请点击上方「填写密钥」按钮在本地安全保存）。')}</div>
       </div>` : null}
 
       <div class="field">
@@ -807,6 +1480,9 @@ function InstanceEditorModal({ instance, template, secretMap, configHash: initia
           value=${settings}
           onChange=${setSettings}
           secretMap=${secretMap}
+          secretRevision=${secretRevision}
+          onSecretSaved=${onSecretSaved}
+          onReloadSecrets=${onReloadSecrets}
           prefix=${`edit-${instance.instanceId}`} />
       </div>
     ` : null}
@@ -814,7 +1490,18 @@ function InstanceEditorModal({ instance, template, secretMap, configHash: initia
 }
 
 /** "+ Add Instance" wizard modal for instantiating any `multiInstance: true` App template. */
-function AddInstanceModal({ templates, takenIds, initialAppId, secretMap, configHash: initialHash, onClose, onCreated }) {
+function AddInstanceModal({
+  templates,
+  takenIds,
+  initialAppId,
+  secretMap,
+  secretRevision = '',
+  onSecretSaved,
+  onReloadSecrets,
+  configHash: initialHash,
+  onClose,
+  onCreated,
+}) {
   const [configHash] = useState(initialHash);
   const multiTemplates = useMemo(() => templates.filter(tpl => tpl.traits?.multiInstance), [templates]);
   const [selectedAppId, setSelectedAppId] = useState(() => initialAppId && multiTemplates.some(x => x.id === initialAppId) ? initialAppId : (multiTemplates[0]?.id ?? ''));
@@ -826,6 +1513,7 @@ function AddInstanceModal({ templates, takenIds, initialAppId, secretMap, config
   const [tokenEnv, setTokenEnv] = useState(() => template?.traits?.account?.defaultTokenEnv ?? '');
   const [essentialMode, setEssentialMode] = useState('default');
   const [settings, setSettings] = useState(() => structuredClone(template?.manifest?.defaults ?? {}));
+  const [secretOpenTrigger, setSecretOpenTrigger] = useState(0);
   const [operation, perform] = useOperation();
   const saving = Boolean(operation);
   const [error, setError] = useState('');
@@ -843,12 +1531,34 @@ function AddInstanceModal({ templates, takenIds, initialAppId, secretMap, config
   };
 
   const idError = validateInstanceIdInput(instanceId.trim(), takenIds);
+  const accountGuide = accountIdGuidance(template?.traits?.account);
   const accountError = validateAccountIdInput(accountId, template?.traits?.account, enabled);
-  const credInfo = tokenEnv.trim() ? secretMap.get(tokenEnv.trim()) : null;
+  const effectiveTokenEnv = tokenEnv.trim() || template?.traits?.account?.defaultTokenEnv || '';
+  const credInfo = effectiveTokenEnv ? secretMap.get(effectiveTokenEnv) : null;
+  const effectiveEssential = essentialMode === 'default' ? Boolean(template?.traits?.essential) : essentialMode === 'true';
+  const needsRequiredCred = requiresCredentialToEnable({ traits: template?.traits, effectiveEssential, effectiveTokenEnv });
+  const missingRequiredCred = Boolean(needsRequiredCred && !credInfo?.set);
   const showTokenEnv = Boolean(template?.traits?.account || Object.values(template?.manifest?.configSchema?.properties ?? {}).some(p => p?.credential));
+  const extServiceHint = template ? externalServiceHint(template.id, template.category) : '';
+
+  const handleSecretSaved = (saved, meta) => {
+    onSecretSaved?.(saved);
+    if (error && meta?.name === effectiveTokenEnv) setError('');
+    if (template?.traits?.account?.platform === 'telegram' && !accountId.trim() && meta?.name === effectiveTokenEnv && typeof meta?.value === 'string') {
+      const match = /^([1-9][0-9]{0,19}):/.exec(meta.value.trim());
+      if (match?.[1]) setAccountId(match[1]);
+    }
+  };
 
   const submit = () => perform('save', async () => {
     if (!template || idError || accountError) return;
+    if (enabled && missingRequiredCred) {
+      setError(t(
+        `Set ${effectiveTokenEnv} first to enable this instance, or turn off "Enable immediately" to save as a disabled draft.`,
+        `需先填入密钥 ${effectiveTokenEnv} 才能启用，或关闭「立即启用」先保存为停用草稿。`,
+      ));
+      return;
+    }
     setError('');
     try {
       const payload = {
@@ -864,9 +1574,14 @@ function AddInstanceModal({ templates, takenIds, initialAppId, secretMap, config
       };
       const result = await api('/api/apps/instances', { method: 'POST', timeout: 30_000, body: payload });
       toast(
-        result.restartRequired
-          ? t(`Created ${payload.instanceId}. Restart the daemon to activate.`, `已创建实例 ${payload.instanceId}，重启常驻进程后生效。`)
-          : t(`Created ${payload.instanceId}. Click Hot-reload to activate now.`, `已创建实例 ${payload.instanceId}，可点击热重载立即生效。`),
+        !enabled
+          ? t(
+            `Saved ${payload.instanceId} as a disabled draft. Enter credentials and enable it when ready.`,
+            `已将 ${payload.instanceId} 保存为停用草稿，填好密钥并启用后即可生效。`,
+          )
+          : result.restartRequired
+            ? t(`Created ${payload.instanceId}. Restart the daemon to activate.`, `已创建实例 ${payload.instanceId}，重启常驻进程后生效。`)
+            : t(`Created ${payload.instanceId}. Click Hot-reload to activate now.`, `已创建实例 ${payload.instanceId}，可点击热重载立即生效。`),
         'ok',
       );
       await onCreated();
@@ -881,8 +1596,8 @@ function AddInstanceModal({ templates, takenIds, initialAppId, secretMap, config
     onClose=${onClose}
     footer=${html`
       <button class="ghost" disabled=${saving} onClick=${onClose}>${t('Cancel', '取消')}</button>
-      <button class="primary" disabled=${saving || !template || Boolean(idError) || Boolean(accountError)} onClick=${submit}>
-        ${saving ? t('Creating…', '创建中…') : t('Create instance', '创建实例')}
+      <button class="primary" disabled=${saving || !template || Boolean(idError) || Boolean(accountError) || (enabled && missingRequiredCred)} onClick=${submit}>
+        ${saving ? t('Creating…', '创建中…') : !enabled ? t('Save as draft', '保存为草稿') : t('Create instance', '创建实例')}
       </button>
     `}>
     ${!multiTemplates.length ? html`<${EmptyState} compact title=${t('No multi-instance app templates available', '没有可用的多实例应用模板')}
@@ -890,23 +1605,29 @@ function AddInstanceModal({ templates, takenIds, initialAppId, secretMap, config
       <div>
         <div class="field-label" style="margin-bottom:8px"><label>${t('1. Choose an app template', '1. 选择应用模板')}</label></div>
         <div class="app-picker-grid">
-          ${multiTemplates.map(tpl => html`
-            <button key=${tpl.id} type="button"
-              class=${`app-picker-tile ${tpl.id === template?.id ? 'selected' : ''}`}
-              aria-pressed=${tpl.id === template?.id}
-              onClick=${() => pickTemplate(tpl.id)}>
-              <div class="row between" style="width:100%">
-                <strong>${tpl.manifest.name ?? tpl.id}</strong>
-                <${Badge} kind=${tpl.origin === 'builtin' ? 'info' : 'accent'}>${tpl.origin === 'builtin' ? t('Built-in', '内置') : t('External', '外部')}<//>
-              </div>
-              <div class="row wrap small muted">
-                <span class="mono">${tpl.id}</span>
-                <span>· ${categoryLabel(tpl.category)}</span>
-                <span>· ${tpl.traits.reload === 'hot' ? t('Hot-reload', '热重载') : t('Restart', '需重启')}</span>
-              </div>
-              ${tpl.manifest.description ? html`<p class="small muted clamp" style="margin:2px 0 0">${tpl.manifest.description}</p>` : null}
-            </button>
-          `)}
+          ${multiTemplates.map(tpl => {
+            const tplExtHint = externalServiceHint(tpl.id, tpl.category);
+            return html`
+              <button key=${tpl.id} type="button"
+                class=${`app-picker-tile ${tpl.id === template?.id ? 'selected' : ''}`}
+                aria-pressed=${tpl.id === template?.id}
+                onClick=${() => pickTemplate(tpl.id)}>
+                <div class="row between wrap" style="width:100%;gap:6px">
+                  <strong>${tpl.manifest.name ?? tpl.id}</strong>
+                  <div class="row wrap" style="gap:4px">
+                    ${tplExtHint ? html`<${Badge} kind="warn" title=${tplExtHint}>${t('External service', '需外置服务')}<//>` : null}
+                    <${Badge} kind=${tpl.origin === 'builtin' ? 'info' : 'accent'}>${tpl.origin === 'builtin' ? t('Built-in', '内置') : t('External', '外部')}<//>
+                  </div>
+                </div>
+                <div class="row wrap small muted">
+                  <span class="mono">${tpl.id}</span>
+                  <span>· ${categoryLabel(tpl.category)}</span>
+                  <span>· ${tpl.traits.reload === 'hot' ? t('Hot-reload', '热重载') : t('Restart', '需重启')}</span>
+                </div>
+                ${tpl.manifest.description ? html`<p class="small muted clamp" style="margin:2px 0 0">${tpl.manifest.description}</p>` : null}
+              </button>
+            `;
+          })}
         </div>
       </div>
 
@@ -914,17 +1635,37 @@ function AddInstanceModal({ templates, takenIds, initialAppId, secretMap, config
         <div class="app-modal-section">
           <h3>${t('2. Instance identity & credentials', '2. 实例标识与凭据')}</h3>
           ${error ? html`<p class="note error" style="margin-bottom:12px">${error}</p>` : null}
-          <p class=${`note ${template.traits.reload === 'hot' ? 'info' : 'warn'}`} style="margin-bottom:12px">
-            ${template.traits.reload === 'hot'
-              ? t(`Hot-reloadable app. Tools will be namespaced as ${instanceId.trim() || '<instanceId>'}__<op>.`, `支持思考间隙热重载。工具名统一采用 ${instanceId.trim() || '<instanceId>'}__<op> 命名空间。`)
-              : t(`Persistent connection app (reload: restart). Tools will be namespaced as ${instanceId.trim() || '<instanceId>'}__<op>; restart the daemon after saving.`, `常驻连接型应用（需重启生效）。工具名统一采用 ${instanceId.trim() || '<instanceId>'}__<op> 命名空间，保存后请重启常驻进程。`)}
+          ${extServiceHint ? html`<p class="note warn" style="margin-bottom:12px"><strong>${t('External service required:', '需外置服务：')}</strong> ${extServiceHint}</p>` : null}
+          ${enabled && missingRequiredCred ? html`<div class="note warn app-cred-guard" role="alert" style="margin-bottom:12px">
+            <div>${t(
+              `Need ${effectiveTokenEnv} before enabling — enter the secret inline below, or switch to a disabled draft first (no restart needed until ready).`,
+              `需先填入密钥 ${effectiveTokenEnv} 才能启用，也可先保存为停用草稿（填好密钥并启用前无需重启）。`,
+            )}</div>
+            <div class="row wrap" style="gap:8px;margin-top:8px">
+              <button type="button" class="primary tiny" onClick=${() => setSecretOpenTrigger(n => n + 1)}>
+                <${Icon} name="key" />${t(`Enter ${effectiveTokenEnv}`, `填写 ${effectiveTokenEnv}`)}
+              </button>
+              <button type="button" class="ghost tiny" onClick=${() => { setEnabled(false); setError(''); }}>
+                ${t('Switch to disabled draft', '先存为停用草稿')}
+              </button>
+            </div>
+          </div>` : null}
+          <p class=${`note ${!enabled || template.traits.reload === 'hot' ? 'info' : 'warn'}`} style="margin-bottom:12px">
+            ${!enabled
+              ? t(
+                `Saving as a disabled draft. Tools (${instanceId.trim() || '<instanceId>'}__<op>) stay inactive until you enable it.`,
+                `将以停用草稿保存，在填写密钥并启用前不会启动或影响常驻进程。`,
+              )
+              : template.traits.reload === 'hot'
+                ? t(`Hot-reloadable app. Tools will be namespaced as ${instanceId.trim() || '<instanceId>'}__<op>.`, `支持思考间隙热重载。工具名统一采用 ${instanceId.trim() || '<instanceId>'}__<op> 命名空间。`)
+                : t(`Persistent connection app (reload: restart). Tools will be namespaced as ${instanceId.trim() || '<instanceId>'}__<op>; restart the daemon after saving.`, `常驻连接型应用（需重启生效）。工具名统一采用 ${instanceId.trim() || '<instanceId>'}__<op> 命名空间，保存后请重启常驻进程。`)}
           </p>
 
           <div class="fields">
             <div class="field">
               <div class="field-label"><label for="add-instance-id">${t('Instance ID', '实例 ID')} <span class="error">*</span></label></div>
               <input id="add-instance-id" class=${`mono ${idError ? 'invalid' : ''}`} spellcheck="false"
-                value=${instanceId} placeholder="discord_main / telegram_main / qq_main"
+                value=${instanceId} placeholder="discord_main / telegram_main / qqbot_main"
                 onInput=${event => { setInstanceId(event.currentTarget.value.trim()); setError(''); }} />
               ${idError
                 ? html`<div class="field-help warn">${idError}</div>`
@@ -933,7 +1674,7 @@ function AddInstanceModal({ templates, takenIds, initialAppId, secretMap, config
 
             <div class="field field-bool">
               <div class="field-label"><label for="add-enabled">${t('Enable immediately', '立即启用')}</label></div>
-              <div class="field-control"><${Toggle} id="add-enabled" value=${enabled} onChange=${setEnabled} /></div>
+              <div class="field-control"><${Toggle} id="add-enabled" value=${enabled} onChange=${next => { setEnabled(next); setError(''); }} /></div>
               <div class="field-help">${t('Turn off to save draft settings before credentials or endpoints are ready.', '若凭据或服务端点尚未就绪，可先关闭启用仅保存草稿配置。')}</div>
             </div>
 
@@ -944,26 +1685,31 @@ function AddInstanceModal({ templates, takenIds, initialAppId, secretMap, config
               </div>
               <input id="add-account-id" class=${`mono ${accountError ? 'invalid' : ''}`} spellcheck="false"
                 value=${accountId}
-                placeholder=${template.traits.account.accountIdPattern ? `/${template.traits.account.accountIdPattern}/` : t('Account ID', '账号 ID')}
+                placeholder=${accountGuide.placeholder}
                 onInput=${event => { setAccountId(event.currentTarget.value); setError(''); }} />
               ${accountError
                 ? html`<div class="field-help warn">${accountError}</div>`
-                : html`<div class="field-help">${template.traits.account.accountIdPattern
-                  ? t(`Platform "${template.traits.account.platform}" pattern: /${template.traits.account.accountIdPattern}/`, `${template.traits.account.platform} 账号格式：/${template.traits.account.accountIdPattern}/`)
-                  : t('Optional platform account identifier.', '可选的平台账号标识。')}</div>`}
+                : html`<div class="field-help">${accountGuide.help}</div>`}
             </div>` : null}
 
             ${showTokenEnv ? html`<div class="field">
               <div class="field-label">
                 <label for="add-token-env">${t('Credential env var (tokenEnv)', '凭据环境变量名（tokenEnv）')}</label>
-                ${credInfo?.set
-                  ? html`<${Badge} kind="ok">${t('set', '已设置')}<//>`
-                  : tokenEnv.trim() ? html`<${Badge} kind="warn">${t('missing', '未设置')}<//>` : null}
               </div>
               <input id="add-token-env" class="mono" list="apps-secret-names" spellcheck="false"
                 value=${tokenEnv} placeholder=${template.traits.account?.defaultTokenEnv ?? 'APP_TOKEN'}
                 onInput=${event => setTokenEnv(event.currentTarget.value)} />
-              <div class="field-help">${t('Store the actual secret value on the Credentials page.', '凭据明文值请在「模型与凭据 → 凭据」中单独设置。')}</div>
+              ${effectiveTokenEnv ? html`<${InlineSecretControl}
+                envName=${effectiveTokenEnv}
+                secretMap=${secretMap}
+                secretRevision=${secretRevision}
+                onSecretSaved=${handleSecretSaved}
+                onReloadSecrets=${onReloadSecrets}
+                tokenFormat=${template.traits.account?.tokenFormat ?? ''}
+                required=${needsRequiredCred}
+                openTrigger=${secretOpenTrigger}
+                idPrefix=${`add-${template.id}`} />` : null}
+              <div class="field-help">${t('Enter the secret value inline using "Enter secret" above — it stays local and is never saved in config.json.', '点击上方「填写密钥」即可就地保存密钥明文；密钥仅存本机 credentials.json，不会写入 config.json。')}</div>
             </div>` : null}
 
             <div class="field">
@@ -987,6 +1733,9 @@ function AddInstanceModal({ templates, takenIds, initialAppId, secretMap, config
               value=${settings}
               onChange=${setSettings}
               secretMap=${secretMap}
+              secretRevision=${secretRevision}
+              onSecretSaved=${onSecretSaved}
+              onReloadSecrets=${onReloadSecrets}
               prefix=${`add-${template.id}`} />
           </div>
         ` : null}
@@ -995,13 +1744,27 @@ function AddInstanceModal({ templates, takenIds, initialAppId, secretMap, config
   <//>`;
 }
 
-function safeExternalUrl(value) {
+export function safeExternalUrl(value) {
   if (typeof value !== 'string' || !value.trim()) return '';
   try {
     const parsed = new URL(value);
     if (['http:', 'https:'].includes(parsed.protocol) && !parsed.username && !parsed.password) return parsed.href;
   } catch { /* ignore unsupported URLs */ }
   return '';
+}
+
+export function safeAudioUrl(value) {
+  if (typeof value !== 'string') return '';
+  const trimmed = value.trim();
+  if (!trimmed) return '';
+  if (trimmed.startsWith('/api/apps/')) {
+    if (/[\\\s?#]/.test(trimmed) || /(?:^|\/)\.\.(?:\/|$)|%2e|%2f|%5c/i.test(trimmed)) return '';
+    if (/^\/api\/apps\/[A-Za-z0-9_-]{1,64}\/voice\/[A-Za-z0-9:%_-]{1,128}$/.test(trimmed)) {
+      return trimmed;
+    }
+    return '';
+  }
+  return safeExternalUrl(trimmed);
 }
 
 function formatPermissionSummary(permissions) {
@@ -1267,9 +2030,11 @@ function LocalChatMedia({ item, instanceId, onPreview }) {
   </div>`;
 }
 
-function ThoughtXray({ live, onMemory }) {
+function ThoughtXray({ live, overview, onMemory }) {
   const items = live?.connected ? live.items : undefined;
   const cards = useMemo(() => thoughtXrayRuns(items), [items]);
+  const embeddingDisabled = overview?.config?.embedding?.enabled === false
+    || overview?.embedding?.enabled === false;
   const results = {
     acted: ['ok', t('Responded', '已回应')],
     silent: ['', t('Chose silence', '主动保持沉默（Silence）')],
@@ -1306,7 +2071,13 @@ function ThoughtXray({ live, onMemory }) {
                 ${memory.similarity != null ? html`<span class="mono muted small" title=${t('Similarity', '相似度')}>${Math.round(memory.similarity * 100)}%</span>` : null}
               </div>
               ${memory.matchedLine ? html`<p class="muted small">${memory.matchedLine}</p>` : null}
-            </div>`) : html`<span class="muted small">${t('No recall shown', '暂无召回记录')}</span>`}
+            </div>`) : embeddingDisabled ? html`<div class="thought-xray-hint small muted">
+              <span>${t(
+                'Semantic search is disabled. Enable embeddings to see spontaneous memory recall for each thought.',
+                '未启用向量检索，启用后可在此查看每轮自动唤醒的记忆。',
+              )}</span>
+              <a href="#/models/embedding">${t('Configure →', '前往配置 →')}</a>
+            </div>` : html`<span class="muted small">${t('No recall shown', '暂无召回记录')}</span>`}
           </section>
           <section>
             <h4>${t('Active development', '在场生效的自我成长')}</h4>
@@ -1333,6 +2104,144 @@ function ThoughtXray({ live, onMemory }) {
   </aside>`;
 }
 
+/** Read-only Workspace file viewer modal (`GET /api/apps/:instanceId/read?path=...`). */
+function WorkspaceFileModal({ instanceId, file, overview, onClose }) {
+  const [content, setContent] = useState('');
+  const [meta, setMeta] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [error, setError] = useState(null);
+  const seqRef = useRef(0);
+  const abortRef = useRef(null);
+  const loadingMoreRef = useRef(false);
+  const proseRef = useRef(null);
+
+  const loadChunk = async (offset = null) => {
+    const isAppend = typeof offset === 'number' && offset > 0;
+    if (isAppend && loadingMoreRef.current) return;
+    const seq = ++seqRef.current;
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+    if (isAppend) { loadingMoreRef.current = true; setLoadingMore(true); }
+    else { loadingMoreRef.current = false; setLoading(true); setError(null); }
+    try {
+      const params = new URLSearchParams({ path: file.path });
+      if (isAppend) params.set('offset', String(offset));
+      const res = await api(`/api/apps/${encodeURIComponent(instanceId)}/read?${params.toString()}`, { signal: controller.signal });
+      if (seqRef.current !== seq) return;
+      const doc = res?.data ?? {};
+      const chunk = typeof doc.content === 'string' ? doc.content : '';
+      setContent(prev => (isAppend ? prev + chunk : chunk));
+      setMeta({
+        path: doc.path ?? file.path,
+        title: doc.title ?? file.title ?? file.path,
+        bytes: doc.bytes,
+        updatedAt: doc.updatedAt,
+        totalChars: doc.totalChars,
+        truncated: Boolean(doc.truncated),
+        nextOffset: typeof doc.nextOffset === 'number' ? doc.nextOffset : null,
+      });
+      setError(null);
+    } catch (err) {
+      if (seqRef.current !== seq || controller.signal.aborted) return;
+      setError(err);
+    } finally {
+      if (seqRef.current === seq) {
+        loadingMoreRef.current = false;
+        setLoading(false);
+        setLoadingMore(false);
+      }
+    }
+  };
+
+  useEffect(() => {
+    setContent('');
+    setMeta(null);
+    if (overview?.daemon?.running === false) {
+      setLoading(false);
+      setError(Object.assign(
+        new Error(t(
+          'The daemon is offline. Start the daemon to read workspace files.',
+          '常驻进程当前未运行，请先启动常驻进程后再阅读工作区文件。',
+        )),
+        { status: 503 },
+      ));
+      return () => { abortRef.current?.abort(); };
+    }
+    void loadChunk(null);
+    return () => {
+      seqRef.current++;
+      abortRef.current?.abort();
+    };
+  }, [instanceId, file.path, overview?.daemon?.running]);
+
+  const isMarkdown = (meta?.path ?? file.path).toLowerCase().endsWith('.md');
+  const displayTitle = meta?.title || file.title || file.path;
+  const isOffline = error?.status === 503 || overview?.daemon?.running === false;
+
+  useEffect(() => {
+    const el = proseRef.current;
+    if (!el || !isMarkdown) return;
+    const handleProseClick = event => {
+      const anchor = event.target?.closest?.('a[href]');
+      if (!anchor) return;
+      const ext = safeExternalUrl(anchor.getAttribute('href'));
+      if (ext) {
+        event.preventDefault();
+        openExternalUrl(ext);
+      }
+    };
+    el.addEventListener('click', handleProseClick);
+    return () => el.removeEventListener('click', handleProseClick);
+  }, [isMarkdown, loading, Boolean(error), content]);
+
+  return html`<${Modal} wide class="workspace-reader-modal"
+    title=${displayTitle}
+    onClose=${onClose}
+    footer=${html`
+      <span class="muted small mono spacer">${meta?.path ?? file.path}</span>
+      ${meta?.truncated && meta.nextOffset !== null ? html`
+        <button type="button" class="ghost" disabled=${loadingMore} onClick=${event => { event.stopPropagation(); loadChunk(meta.nextOffset); }}>
+          ${loadingMore ? t('Loading…', '加载中…') : t('Load more', '加载更多')}
+        </button>
+      ` : null}
+      <button type="button" class="primary" onClick=${onClose}>${t('Close', '关闭')}</button>
+    `}>
+    <div class="row wrap small workspace-reader-meta">
+      <span class="os-chip mono">${meta?.path ?? file.path}</span>
+      ${meta?.bytes != null ? html`<${Badge}>${formatBytes(meta.bytes)}<//>` : null}
+      ${meta?.totalChars != null ? html`<${Badge} kind="info">${t(`${content.length} / ${meta.totalChars} chars`, `已显示 ${content.length} / ${meta.totalChars} 字`)}<//>` : null}
+      ${meta?.updatedAt ? html`<span class="muted mono">${t('Updated ', '更新于 ')}${formatViewTimestamp(meta.updatedAt)}</span>` : null}
+    </div>
+    ${error ? html`<div class=${`note ${isOffline ? 'warn' : 'error'}`} role="alert">
+      <div class="row between wrap" style="gap:8px">
+        <span>${isOffline
+          ? t('The daemon is offline. Start the daemon to read workspace files.', '常驻进程当前未运行，请先启动常驻进程后再阅读工作区文件。')
+          : error.message}</span>
+        <button type="button" class="ghost tiny" onClick=${() => loadChunk(null)}>${t('Retry', '重试')}</button>
+      </div>
+    </div>` : null}
+    ${loading ? html`<${Loading} state=${{ loading: true }} />` : !error ? html`
+      <div ref=${proseRef} class="workspace-reader-body">
+        ${content
+          ? (isMarkdown
+            ? html`<${Markdown} text=${content} />`
+            : html`<pre class="workspace-plain-content mono"><code>${content}</code></pre>`)
+          : html`<p class="muted small">${t('This file is empty.', '该文件当前为空。')}</p>`}
+      </div>
+      ${meta?.truncated && meta.nextOffset !== null ? html`
+        <div class="row between wrap workspace-reader-more">
+          <span class="small muted">${t(`Showing first ${content.length} of ${meta.totalChars} characters.`, `当前已显示前 ${content.length} / ${meta.totalChars} 字符。`)}</span>
+          <button type="button" class="ghost tiny" disabled=${loadingMore} onClick=${event => { event.stopPropagation(); loadChunk(meta.nextOffset); }}>
+            ${loadingMore ? t('Loading…', '加载中…') : t('Load more', '加载更多')}
+          </button>
+        </div>
+      ` : null}
+    ` : null}
+  <//>`;
+}
+
 /** Declarative App View modal (`GET /api/apps/:instanceId/view/:viewId`) + Local Chat composer. */
 export function AppViewModal(props) {
   const revision = useForgetRevision(props.overview, props.live);
@@ -1342,6 +2251,7 @@ export function AppViewModal(props) {
 function AppView({ instance, onClose, live, overview, refresh, onReloaded, revision }) {
   const views = instance.views ?? [];
   const isLocalChat = instance.appId === 'local-chat';
+  const isWorkspace = instance.appId === 'workspace';
   const disconnected = isLocalChat && live?.connected === false;
   const defaultRoom = typeof instance.settings?.defaultRoom === 'string' && instance.settings.defaultRoom.trim()
     ? instance.settings.defaultRoom.trim()
@@ -1357,6 +2267,7 @@ function AppView({ instance, onClose, live, overview, refresh, onReloaded, revis
   const [groupRooms, setGroupRooms] = useState([]);
   const [xrayOpen, setXrayOpen] = useState(() => isLocalChat && Boolean(globalThis.matchMedia?.('(min-width: 1000px)').matches));
   const [preview, setPreview] = useState(null);
+  const [readingFile, setReadingFile] = useState(null);
   const [memoryId, setMemoryId] = useState('');
   const [submitting, setSending] = useState(false);
   const [reading, setReading] = useState(false);
@@ -1390,6 +2301,7 @@ function AppView({ instance, onClose, live, overview, refresh, onReloaded, revis
     detailRevision.current = revision;
     setMemoryId('');
     setPreview(null);
+    setReadingFile(null);
     setLastSentByRoom({});
     setSendError('');
   }, [disconnected, revision]);
@@ -1545,6 +2457,7 @@ function AppView({ instance, onClose, live, overview, refresh, onReloaded, revis
 
   const renderItem = item => {
     const href = safeExternalUrl(item.url);
+    const audioSrc = safeAudioUrl(item.url);
     const stamp = formatViewTimestamp(item.createdAt ?? item.updatedAt);
     const layout = activeView?.layout ?? 'list';
 
@@ -1562,7 +2475,7 @@ function AppView({ instance, onClose, live, overview, refresh, onReloaded, revis
           ${item.meta ? html`<${Badge}>${item.meta}<//>` : null}
           ${item.mediaRef ? html`<span class="os-chip mono">${item.mediaRef}</span>` : null}
         </div>
-        ${href ? html`<audio class="app-view-audio-player" controls preload="none" src=${href}></audio>` : null}
+        ${audioSrc ? html`<audio class="app-view-audio-player" controls preload="none" src=${audioSrc}></audio>` : null}
       </article>`;
     }
 
@@ -1570,7 +2483,7 @@ function AppView({ instance, onClose, live, overview, refresh, onReloaded, revis
       return html`<article key=${item.id} class=${`app-view-item app-view-${layout}-item`}>
         <div class="row between wrap" style="gap:6px;align-items:flex-start">
           <strong class="app-view-item-title">${item.title || item.id}</strong>
-          ${href ? html`<a class="button ghost tiny" href=${href} target="_blank" rel="noopener noreferrer">${t('Open ↗', '打开 ↗')}</a>` : null}
+          ${href ? html`<button type="button" class="ghost tiny" onClick=${event => { event.stopPropagation(); openExternalUrl(href); }}>${t('Open ↗', '打开 ↗')}</button>` : null}
         </div>
         ${item.subtitle ? html`<div class="small muted app-view-item-sub">${item.subtitle}</div>` : null}
         <div class="row between wrap small muted app-view-item-foot">
@@ -1584,20 +2497,28 @@ function AppView({ instance, onClose, live, overview, refresh, onReloaded, revis
     const displaySubtitle = isOutgoing && item.subtitle === 'Digital Life' && overview?.identityName
       ? overview.identityName
       : item.subtitle;
+    const workspacePath = isWorkspace ? (item.id || item.subtitle || '') : '';
+    const openWorkspaceFile = () => {
+      if (workspacePath) setReadingFile({ path: workspacePath, title: item.title || workspacePath });
+    };
 
-    return html`<article key=${item.id} class=${`app-view-item app-view-list-item${isLocalChat ? (isOutgoing ? ' is-outgoing' : ' is-incoming') : ''}`}>
+    return html`<article key=${item.id}
+      class=${`app-view-item app-view-list-item${isLocalChat ? (isOutgoing ? ' is-outgoing' : ' is-incoming') : ''}${workspacePath ? ' is-readable' : ''}`}
+      onClick=${workspacePath ? openWorkspaceFile : undefined}>
       <div class="row between wrap" style="gap:8px;align-items:flex-start">
         <div style="min-width:0;flex:1">
           <div class="row wrap" style="gap:6px">
-            ${isLocalChat && item.media?.length && !item.text && item.text !== undefined ? null : html`
-              <strong class="app-view-item-title">${isLocalChat && item.text || item.title || item.id}</strong>`}
+            ${isLocalChat && item.media?.length && !item.text && item.text !== undefined ? null : workspacePath
+              ? html`<button type="button" class="link app-view-item-title app-view-file-link" onClick=${event => { event.stopPropagation(); openWorkspaceFile(); }}>${item.title || workspacePath}</button>`
+              : html`<strong class="app-view-item-title">${isLocalChat && item.text || item.title || item.id}</strong>`}
             ${!isLocalChat && item.mediaRef ? html`<span class="os-chip mono">${item.mediaRef}</span>` : null}
           </div>
-          ${displaySubtitle ? html`<div class="small muted app-view-item-sub">${displaySubtitle}</div>` : null}
+          ${displaySubtitle ? html`<div class=${`small muted app-view-item-sub${workspacePath ? ' mono' : ''}`}>${displaySubtitle}</div>` : null}
         </div>
         <div class="row wrap" style="gap:6px;flex:none">
           ${stamp ? html`<span class="muted small mono nowrap">${stamp}</span>` : null}
-          ${href ? html`<a class="button ghost tiny" href=${href} target="_blank" rel="noopener noreferrer">${t('Open ↗', '打开 ↗')}</a>` : null}
+          ${workspacePath ? html`<button type="button" class="ghost tiny" onClick=${event => { event.stopPropagation(); openWorkspaceFile(); }}><${Icon} name="diary" />${t('Read', '阅读')}</button>` : null}
+          ${href ? html`<button type="button" class="ghost tiny" onClick=${event => { event.stopPropagation(); openExternalUrl(href); }}>${t('Open ↗', '打开 ↗')}</button>` : null}
         </div>
       </div>
       ${isLocalChat ? html`<${LocalChatMedia} item=${item} instanceId=${instance.instanceId} onPreview=${setPreview} />` : null}
@@ -1765,7 +2686,7 @@ function AppView({ instance, onClose, live, overview, refresh, onReloaded, revis
     ariaLabel=${isLocalChat ? `${viewTitle} · ${instance.instanceId}` : undefined}
     headerBadge=${isLocalChat ? html`<span class="local-chat-instance-badge mono">${instance.instanceId}</span>` : null}
     headerActions=${localChatHeaderActions}
-    onClose=${preview ? () => setPreview(null) : memoryId ? () => setMemoryId('') : closeView}
+    onClose=${preview ? () => setPreview(null) : readingFile ? () => setReadingFile(null) : memoryId ? () => setMemoryId('') : closeView}
     footer=${isLocalChat ? null : html`
       <span class="spacer"></span>
       <button type="button" class="ghost" disabled=${viewState.loading} onClick=${viewState.reload}>
@@ -1776,13 +2697,18 @@ function AppView({ instance, onClose, live, overview, refresh, onReloaded, revis
     ${isLocalChat ? html`
       <div class=${`local-chat-layout${xrayOpen ? ' with-xray' : ''}`}>
         <div class="local-chat-room">${localChatContent}</div>
-        ${xrayOpen ? html`<${ThoughtXray} key=${revision} live=${live} onMemory=${setMemoryId} />` : null}
+        ${xrayOpen ? html`<${ThoughtXray} key=${revision} live=${live} overview=${overview} onMemory=${setMemoryId} />` : null}
       </div>
     ` : genericContent}
   <//>
   ${!invalidated && preview ? html`<${Modal} wide class="feed-lightbox" title=${t('Chat image', '聊天图片')} onClose=${() => setPreview(null)}>
     <img src=${preview.url} alt=${preview.label} />
   <//>` : null}
+  ${!invalidated && readingFile ? html`<${WorkspaceFileModal}
+    instanceId=${instance.instanceId}
+    file=${readingFile}
+    overview=${overview}
+    onClose=${() => setReadingFile(null)} />` : null}
   ${!invalidated && memoryId ? html`<${MemoryDetailModal} id=${memoryId} onSelectMemory=${setMemoryId} onClose=${() => setMemoryId('')} />` : null}`;
 }
 
@@ -1836,6 +2762,9 @@ export function AppsPage({ overview, live, refresh, subtab } = {}) {
   const [reloadingTarget, setReloadingTarget] = useState(null);
   const [togglingId, setTogglingId] = useState(null);
   const [installingPkg, install] = useOperation();
+  const [upgradingPkg, setUpgradingPkg] = useState(null);
+  const [uninstallingPkg, setUninstallingPkg] = useState(null);
+  const [pkgError, setPkgError] = useState('');
   const [customPkgSource, setCustomPkgSource] = useState('');
   const [lastReloadResult, setLastReloadResult] = useState(null);
   const [editing, setEditing] = useState(null); // { instance, initialError? }
@@ -1877,7 +2806,7 @@ export function AppsPage({ overview, live, refresh, subtab } = {}) {
   }, [info.poll, modalOpen]);
 
   const reloadAllData = async () => {
-    await Promise.all([info.reload(), secrets.reload(), refresh?.()]);
+    await Promise.all([info.reload(), secrets.reload(), packages.reload(), refresh?.()]);
   };
 
   if (!info.data) return html`<${Loading} state=${info} />`;
@@ -1920,18 +2849,56 @@ export function AppsPage({ overview, live, refresh, subtab } = {}) {
   }).sort((a, b) => Number(b.category === 'chat') - Number(a.category === 'chat'));
 
   const pkgData = packages.data;
+  const installedPkgMap = new Map((pkgData?.installed ?? []).map(pkg => [pkg.id, pkg]));
   const availablePkgs = (pkgData?.available ?? []).filter(item => !item.isolatedDependencies);
   const templateIds = new Set(templates.map(tpl => tpl.id));
+  const updatablePackages = (() => {
+    const byId = new Map();
+    for (const tpl of templates) {
+      if (tpl.origin !== 'external') continue;
+      const pkg = installedPkgMap.get(tpl.id);
+      const updateAvailable = Boolean(tpl.updateAvailable || pkg?.updateAvailable);
+      const bundledVersion = tpl.bundledVersion ?? pkg?.bundledVersion ?? null;
+      if (updateAvailable && bundledVersion) {
+        byId.set(tpl.id, {
+          id: tpl.id,
+          name: tpl.manifest.name ?? tpl.id,
+          currentVersion: tpl.manifest.version ?? pkg?.manifest?.version ?? null,
+          bundledVersion,
+        });
+      }
+    }
+    for (const pkg of pkgData?.installed ?? []) {
+      if (!pkg.updateAvailable || !pkg.bundledVersion || byId.has(pkg.id)) continue;
+      const loc = localizeApp(pkg.id, pkg.manifest?.name ?? pkg.id, pkg.manifest?.description ?? '');
+      byId.set(pkg.id, {
+        id: pkg.id,
+        name: loc.name,
+        currentVersion: pkg.manifest?.version ?? null,
+        bundledVersion: pkg.bundledVersion,
+      });
+    }
+    return [...byId.values()];
+  })();
   const unifiedCatalog = [
-    ...templates.map(tpl => ({
-      kind: 'template',
-      id: tpl.id,
-      name: tpl.manifest.name ?? tpl.id,
-      description: tpl.manifest.description || '',
-      category: tpl.category,
-      origin: tpl.origin,
-      tpl,
-    })),
+    ...templates.map(tpl => {
+      const pkg = installedPkgMap.get(tpl.id);
+      const currentVersion = tpl.manifest?.version ?? pkg?.manifest?.version ?? null;
+      const bundledVersion = tpl.bundledVersion ?? pkg?.bundledVersion ?? null;
+      const updateAvailable = tpl.origin === 'external' && Boolean((tpl.updateAvailable || pkg?.updateAvailable) && bundledVersion);
+      return {
+        kind: 'template',
+        id: tpl.id,
+        name: tpl.manifest.name ?? tpl.id,
+        description: tpl.manifest.description || '',
+        category: tpl.category,
+        origin: tpl.origin,
+        currentVersion,
+        bundledVersion,
+        updateAvailable,
+        tpl,
+      };
+    }),
     ...availablePkgs
       .filter(pkg => !templateIds.has(pkg.id))
       .map(pkg => {
@@ -1969,11 +2936,12 @@ export function AppsPage({ overview, live, refresh, subtab } = {}) {
   const credWarnings = data.inspected?.credentials?.warnings ?? [];
   const enabled = instances.filter(inst => inst.enabled && !inst.removedFromConfig).length;
   const disabled = instances.filter(inst => !inst.enabled && !inst.removedFromConfig).length;
-  const writePending = Boolean(installingPkg || togglingId || reloadingTarget || info.error);
+  const writePending = Boolean(installingPkg || upgradingPkg || uninstallingPkg || togglingId || reloadingTarget || info.error);
 
   const installSource = source => install(source.trim(), async () => {
     const target = source.trim();
     if (!target || writePending) return;
+    setPkgError('');
     try {
       const res = await api('/api/apps/packages/install', { method: 'POST', body: { source: target } });
       toast(t(`Installed "${res.installed.id}". You can now add an instance.`, `已安装「${res.installed.id}」，现在可添加实例。`), 'ok');
@@ -1983,6 +2951,80 @@ export function AppsPage({ overview, live, refresh, subtab } = {}) {
       failed(err);
     }
   });
+
+  const handleUpgradePackages = async target => {
+    if (writePending) return;
+    setPkgError('');
+    setUpgradingPkg(target);
+    try {
+      const res = await api('/api/apps/packages/upgrade', { method: 'POST', body: { target } });
+      const upgraded = Array.isArray(res?.upgraded) ? res.upgraded : [];
+      const failedList = Array.isArray(res?.failed) ? res.failed : [];
+      if (failedList.length > 0) {
+        const detail = failedList.map(item => `${item.id}: ${item.error}`).join('; ');
+        setPkgError(t(`Some app updates failed: ${detail}`, `部分应用包更新失败：${detail}`));
+        toast(t(`Update failed for ${failedList.length} package(s).`, `有 ${failedList.length} 个应用包更新失败。`), 'error');
+      } else if (upgraded.length > 0) {
+        const names = upgraded.map(item => item.id).join(t(', ', '、'));
+        toast(
+          t(
+            `Updated ${upgraded.length} official app package(s): ${names}. Hot-reload or restart to apply.`,
+            `已更新 ${upgraded.length} 个官方应用包：${names}。热重载或重启服务后生效。`,
+          ),
+          'ok',
+        );
+      } else {
+        toast(t('All official app packages are already up to date.', '所有官方应用包均已是最新版本。'), 'info');
+      }
+      await Promise.all([info.reload(), packages.reload(), refresh?.()]);
+    } catch (err) {
+      setPkgError(err.message);
+      failed(err);
+    } finally {
+      setUpgradingPkg(null);
+    }
+  };
+
+  const handleUninstallPackage = async (pkgId, pkgName, instanceCount) => {
+    if (writePending) return;
+    const msg = instanceCount > 0
+      ? t(
+        `Uninstall external app package "${pkgName}" (${pkgId})? There are ${instanceCount} configured instance(s) using it — disable and remove them first if uninstall is blocked. Your data directory (${data.appsDataDirectory}) and memories are always preserved.`,
+        `确定卸载外部应用包「${pkgName}」（${pkgId}）？当前仍有 ${instanceCount} 个已配置实例引用此包，如被拦截请先停用并删除对应实例。数据目录（${data.appsDataDirectory}）与历史记忆将完整保留。`,
+      )
+      : t(
+        `Uninstall external app package "${pkgName}" (${pkgId})? Package files under ${data.appsDirectory} will be removed, while your data directory (${data.appsDataDirectory}) and memories are preserved.`,
+        `确定卸载外部应用包「${pkgName}」（${pkgId}）？将移除 ${data.appsDirectory} 下的应用包文件，数据目录（${data.appsDataDirectory}）与历史记忆将完整保留。`,
+      );
+    if (!await confirmAction(msg, t('Uninstall package', '卸载应用包'), true)) return;
+    setPkgError('');
+    setUninstallingPkg(pkgId);
+    try {
+      await api(`/api/apps/packages/${encodeURIComponent(pkgId)}`, { method: 'DELETE', body: {} });
+      toast(
+        t(
+          `Uninstalled app package "${pkgId}". Data under data/apps/ is preserved.`,
+          `已卸载应用包「${pkgId}」，data/apps/ 下的数据目录已保留。`,
+        ),
+        'ok',
+      );
+      await Promise.all([info.reload(), packages.reload(), refresh?.()]);
+    } catch (err) {
+      if (err.status === 409) {
+        const conflictMsg = t(
+          `Cannot uninstall "${pkgId}": disable and delete its instance(s) first. Your data under data/apps/ will be preserved. (${err.message})`,
+          `无法卸载「${pkgId}」：请先停用并删除对应实例后再卸载（data/apps/ 下的数据目录会完整保留）。${err.message}`,
+        );
+        setPkgError(conflictMsg);
+        toast(conflictMsg, 'error');
+      } else {
+        setPkgError(err.message);
+        failed(err);
+      }
+    } finally {
+      setUninstallingPkg(null);
+    }
+  };
 
   const handleToggleEnabled = async (inst, nextEnabled) => {
     if (writePending) return;
@@ -2006,7 +3048,7 @@ export function AppsPage({ overview, live, refresh, subtab } = {}) {
     } catch (err) {
       // If enabling failed due to missing required accountId or settings, open the editor immediately with the message.
       if (nextEnabled && err.status === 400) {
-        setEditing({ instance: { ...inst, enabled: true }, initialError: err.message });
+        setEditing({ instance: inst, initialEnabled: true, initialError: err.message });
       } else {
         failed(err);
       }
@@ -2089,8 +3131,22 @@ export function AppsPage({ overview, live, refresh, subtab } = {}) {
     </p>` : null}
     ${credProblems.map(text => html`<p key=${text} class="note error">${text} <a href="#/models/credentials">${t('Fix credentials ↗', '前往设置凭据 ↗')}</a></p>`)}
     ${diagnostics.map(diag => html`<p key=${`${diag.origin}:${diag.id}`} class="note error"><strong>${t('App discovery issue', '应用发现异常')} (${diag.id}):</strong> ${diag.error}</p>`)}
+    ${updatablePackages.length ? html`<div class="note info row between wrap app-pkg-update-banner" role="status">
+      <span>
+        <strong>${t(`${updatablePackages.length} official app update${updatablePackages.length === 1 ? '' : 's'} available`, `检测到 ${updatablePackages.length} 个官方应用可更新`)}</strong>
+        ${' · '}
+        ${updatablePackages.map(pkg => `${pkg.name} (${pkg.currentVersion ?? '?'} → ${pkg.bundledVersion})`).join(t(', ', '、'))}
+      </span>
+      <button type="button" class="primary tiny" disabled=${writePending} onClick=${() => handleUpgradePackages('all')}>
+        <${Icon} name="download" />${upgradingPkg === 'all' ? t('Updating…', '更新中…') : t('Update official apps', '一键更新官方应用')}
+      </button>
+    </div>` : null}
+    ${pkgError ? html`<div class="note error row between wrap" role="alert">
+      <span>${pkgError}</span>
+      <button type="button" class="ghost tiny" onClick=${() => setPkgError('')}>${t('Dismiss', '关闭')}</button>
+    </div>` : null}
 
-    <${Tabs} value=${activeTab} onChange=${next => { setActiveTab(next); setCategory('all'); }} tabs=${[
+    <${Tabs} value=${activeTab} onChange=${next => { setActiveTab(next); setCategory('all'); setPkgError(''); }} tabs=${[
       ['active', t('My apps', '当前应用'), instances.length],
       ['catalog', t('Add Apps', '添加应用'), unifiedCatalog.length],
     ]} />
@@ -2118,6 +3174,12 @@ export function AppsPage({ overview, live, refresh, subtab } = {}) {
         const canDelete = Boolean(inst.configured && (inst.traits?.multiInstance || inst.origin === 'unknown'));
         const canHotReloadCard = canHotReload && inst.reloadMode === 'hot' && !inst.removedFromConfig;
         const missingCred = Boolean(inst.enabled && inst.tokenEnv && !inst.traits?.account?.tokenOptional && !inst.tokenStatus?.set);
+        const extHint = externalServiceHint(inst.appId, inst.category);
+        const tplMeta = templateMap.get(inst.appId);
+        const pkgMeta = installedPkgMap.get(inst.appId);
+        const pkgUpdateVer = tplMeta?.origin === 'external' && (tplMeta.updateAvailable || pkgMeta?.updateAvailable)
+          ? (tplMeta.bundledVersion ?? pkgMeta?.bundledVersion)
+          : null;
 
         return html`<article key=${inst.instanceId} class=${`app-card ${!inst.enabled ? 'is-disabled' : ''} ${inst.error ? 'has-error' : ''}`.trim()}>
           <div class="app-info">
@@ -2129,6 +3191,8 @@ export function AppsPage({ overview, live, refresh, subtab } = {}) {
           </div>
           <div class="row wrap app-badge-row">
             <${Badge} kind=${badge.kind}>${badge.text}<//>
+            ${extHint ? html`<${Badge} kind="warn" title=${extHint}>${t('External service', '需外置服务')}<//>` : null}
+            ${pkgUpdateVer ? html`<${Badge} kind="info">${inst.version ?? '?'} → ${pkgUpdateVer}<//>` : null}
             ${inst.pending && !inst.restartRequired ? html`<${Badge} kind="warn">${t('Pending reload', '待热重载')}<//>` : null}
             ${missingCred ? html`<a href="#/models/credentials"><${Badge} kind="warn">${t('Credential missing', '缺少凭据')}: ${inst.tokenEnv}<//></a>` : null}
           </div>
@@ -2182,35 +3246,54 @@ export function AppsPage({ overview, live, refresh, subtab } = {}) {
       ${packages.error ? html`<${Loading} state=${packages} />` : null}
       ${filteredCatalog.length ? html`<div class="apps-template-grid">
         ${filteredCatalog.map(item => {
+          const extHint = externalServiceHint(item.id, item.category);
           if (item.kind === 'template') {
             const tpl = item.tpl;
             const instanceCount = instances.filter(inst => inst.appId === tpl.id && !inst.removedFromConfig).length;
+            const isExternal = tpl.origin === 'external';
             return html`<div key=${tpl.id} class="app-template-card">
-              <div class="row between wrap">
-                <div class="row" style="gap:8px">
+              <div class="row between wrap" style="gap:6px">
+                <div class="row" style="gap:8px;min-width:0">
                   <${Icon} name=${categoryIcon(tpl.category)} />
                   <strong>${item.name}</strong>
                 </div>
-                <${Badge} kind=${instanceCount ? 'ok' : ''}>${instanceCount ? t(`${instanceCount} instance(s)`, `${instanceCount} 个实例`) : categoryLabel(tpl.category)}<//>
+                <div class="row wrap" style="gap:4px">
+                  ${extHint ? html`<${Badge} kind="warn" title=${extHint}>${t('External service', '需外置服务')}<//>` : null}
+                  ${item.updateAvailable ? html`<${Badge} kind="info">${item.currentVersion ?? '?'} → ${item.bundledVersion}<//>` : null}
+                  <${Badge} kind=${instanceCount ? 'ok' : ''}>${instanceCount ? t(`${instanceCount} instance(s)`, `${instanceCount} 个实例`) : categoryLabel(tpl.category)}<//>
+                </div>
               </div>
               <p class="small muted clamp" style="margin:6px 0 10px">${item.description || t('No description provided.', '暂无说明。')}</p>
               ${tpl.catalogError ? html`<p class="note error small" style="margin:0 0 8px">${tpl.catalogError}</p>` : null}
-              <div class="row between wrap" style="margin-top:auto">
-                <span class="mono small muted">${tpl.id}</span>
-                ${tpl.traits.multiInstance
-                  ? html`<button type="button" class="primary tiny" onClick=${() => setAddingAppId(tpl.id)}><${Icon} name="plus" />${t('Add instance', '添加实例')}</button>`
-                  : html`<button type="button" class="ghost tiny" onClick=${() => handleConfigureSingleton(tpl)}>${instanceCount ? t('Configure', '配置') : t('Enable', '启用')}</button>`}
+              <div class="row between wrap app-template-actions" style="margin-top:auto;gap:6px">
+                <span class="mono small muted">${tpl.id}${isExternal && item.currentVersion ? ` · v${item.currentVersion}` : ''}</span>
+                <div class="row wrap" style="gap:6px">
+                  ${item.updateAvailable ? html`<button type="button" class="primary tiny" disabled=${writePending}
+                    onClick=${() => handleUpgradePackages(tpl.id)}>
+                    ${upgradingPkg === tpl.id ? t('Updating…', '升级中…') : t('Upgrade', '升级')}
+                  </button>` : null}
+                  ${isExternal ? html`<button type="button" class="ghost tiny danger" disabled=${writePending}
+                    onClick=${() => handleUninstallPackage(tpl.id, item.name, instanceCount)}>
+                    ${uninstallingPkg === tpl.id ? t('Removing…', '卸载中…') : t('Uninstall', '卸载应用包')}
+                  </button>` : null}
+                  ${tpl.traits.multiInstance
+                    ? html`<button type="button" class="primary tiny" disabled=${writePending} onClick=${() => setAddingAppId(tpl.id)}><${Icon} name="plus" />${t('Add instance', '添加实例')}</button>`
+                    : html`<button type="button" class="ghost tiny" disabled=${writePending} onClick=${() => handleConfigureSingleton(tpl)}>${instanceCount ? t('Configure', '配置') : t('Enable', '启用')}</button>`}
+                </div>
               </div>
             </div>`;
           }
           const pkg = item.pkg;
           return html`<div key=${pkg.id} class="app-template-card">
-            <div class="row between wrap">
-              <div class="row" style="gap:8px">
+            <div class="row between wrap" style="gap:6px">
+              <div class="row" style="gap:8px;min-width:0">
                 <${Icon} name=${categoryIcon(pkg.category)} />
                 <strong>${item.name}</strong>
               </div>
-              <${Badge} kind="info">${pkgData?.bundledOffline ? t('Ready offline', '可一键安装') : categoryLabel(pkg.category)}<//>
+              <div class="row wrap" style="gap:4px">
+                ${extHint ? html`<${Badge} kind="warn" title=${extHint}>${t('External service', '需外置服务')}<//>` : null}
+                <${Badge} kind="info">${pkgData?.bundledOffline ? t('Ready offline', '可一键安装') : categoryLabel(pkg.category)}<//>
+              </div>
             </div>
             <p class="small muted clamp" style="margin:6px 0 10px">${item.description || t('Official Qiuyue OS App package.', '秋月 OS 官方应用包。')}</p>
             <div class="row between wrap" style="margin-top:auto">
@@ -2262,14 +3345,21 @@ export function AppsPage({ overview, live, refresh, subtab } = {}) {
       takenIds=${takenIds}
       initialAppId=${addingAppId}
       secretMap=${secretMap}
+      secretRevision=${secrets.data?.revision ?? ''}
+      onSecretSaved=${saved => secrets.set(saved)}
+      onReloadSecrets=${() => secrets.reload()}
       configHash=${data.configHash}
       onClose=${() => setAddingAppId(null)}
       onCreated=${reloadAllData} />` : null}
 
     ${editing ? html`<${InstanceEditorModal}
       instance=${editing.instance}
+      initialEnabled=${editing.initialEnabled}
       template=${templateMap.get(editing.instance.appId)}
       secretMap=${secretMap}
+      secretRevision=${secrets.data?.revision ?? ''}
+      onSecretSaved=${saved => secrets.set(saved)}
+      onReloadSecrets=${() => secrets.reload()}
       configHash=${data.configHash}
       initialError=${editing.initialError ?? ''}
       onClose=${() => setEditing(null)}

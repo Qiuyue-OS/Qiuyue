@@ -829,7 +829,12 @@ export class WebUi {
         lang: config?.uiLanguage ?? (raw.uiLanguage === 'zh' ? 'zh' : 'en'),
         identityName: this.identityName(config, raw),
         configPath: this.files.configPath,
-        config: { valid: Boolean(config), hash: configHash, error },
+        config: {
+          valid: Boolean(config),
+          hash: configHash,
+          error,
+          embedding: { enabled: config ? config.embedding.enabled : raw.embedding?.enabled === true },
+        },
         daemon: { running, pid, startedAt, changed: changedSince(startedAt, { config: this.files.configPath, persona: personaFile, prompt: this.files.promptPath(raw), credentials: credentials.paths.file }) },
         service: serviceBackend ? await serviceBackend.state() : null,
         desktop: this.desktopInfoPayload(),
