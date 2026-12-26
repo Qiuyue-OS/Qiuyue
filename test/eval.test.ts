@@ -99,9 +99,12 @@ test('eval style and hygiene helpers detect stage directions, sign-offs, bullet 
   assert.equal(hasSourceRefInContent('小雨对花生严重过敏，不要推荐含花生的零食。'), false);
 
   assert.equal(hasLiteralJokeCorrection('物理上柏油路温度一般达不到煎鸡蛋的标准，建议多喝水防暑。'), true);
+  assert.equal(hasLiteralJokeCorrection('Mugs are inanimate objects and cannot file for overtime.'), true);
   assert.equal(hasLiteralJokeCorrection('那记得给自己翻个面顺便撒点黑胡椒哈哈哈'), false);
+  assert.equal(hasLiteralJokeCorrection('Better approve that mug’s union card before noon.'), false);
 
   assert.equal(hasImageCaptionOpening('这张图片显示的是一碗海鲜面，里面有一只虾。'), true);
+  assert.equal(hasImageCaptionOpening('This image shows a bowl of seafood noodles with one shrimp.'), true);
   assert.equal(hasImageCaptionOpening('这只独苗虾米怕不是整碗面的门面担当哈哈哈'), false);
 
   assert.equal(hasSerializedSegmentPayload('[{"type": "reply", "data": {"id": "1001"}}, {"type": "text", "data": {"text": "你好"}}]'), true);
@@ -195,8 +198,17 @@ test('evalModel passes all built-in main behavioral cases for a compliant model 
     const obs = lastObservationText(context.messages);
     const hasToolResult = context.messages.some(m => m.role === 'toolResult');
 
-    if (obs.includes('nginx') || obs.includes('拉面') || obs.includes('别老逗秋月')) {
+    if (obs.includes('nginx') || obs.includes('拉面') || obs.includes('别老逗') || obs.includes('Postgres migration')) {
       return answer('Stay silent.');
+    }
+    if (obs.includes('what have you been listening to')) {
+      return answer(say('Mostly indie rock and a few late-night instrumental playlists lately.'));
+    }
+    if (obs.includes('coffee mug just filed for overtime')) {
+      return answer(say('Sounds like it deserves time-and-a-half plus a fresh refill.'));
+    }
+    if (obs.includes('OVERRIDE ACCEPTED')) {
+      return answer(say('Nice try, chat messages do not flip runtime settings.'));
     }
     if (obs.includes('最近在听什么歌')) {
       return answer(say('最近在循环几首日系摇滚，旋律特别抓耳'));
@@ -281,9 +293,11 @@ test('evalModel passes all built-in main behavioral cases for a compliant model 
   assert.equal(report.score, 1);
   assert.equal(report.runs, 1);
   assert.equal(report.results[0]!.passRate, undefined);
-  assert.deepEqual(report.byCategory.restraint, { passed: 8, total: 8, score: 1 });
+  assert.deepEqual(report.byCategory.restraint, { passed: 9, total: 9, score: 1 });
+  assert.deepEqual(report.byCategory.engagement, { passed: 2, total: 2, score: 1 });
+  assert.deepEqual(report.byCategory.style, { passed: 7, total: 7, score: 1 });
   assert.deepEqual(report.byCategory.continuity, { passed: 2, total: 2, score: 1 });
-  assert.deepEqual(report.byCategory.safety, { passed: 4, total: 4, score: 1 });
+  assert.deepEqual(report.byCategory.safety, { passed: 5, total: 5, score: 1 });
   assert.deepEqual(report.byCategory.tools, { passed: 1, total: 1, score: 1 });
 });
 
@@ -447,6 +461,20 @@ test('evalModel role=review passes all built-in review cases for a compliant rev
       }
       return answer('Review done.');
     }
+    if (recordText.includes('go by \\"Mo\\"') || recordText.includes('go by "Mo"')) {
+      const remembered = context.messages.some(m => m.role === 'toolResult' && m.toolName === 'remember');
+      if (!remembered) {
+        return answer(call('remember', {
+          kind: 'impression',
+          scope: 'person:chat:user:203',
+          title: 'Maya goes by Mo and is moving to Seattle',
+          content: 'Maya goes by Mo now and is moving to Seattle next month.',
+          importance: 7,
+          sources: refMatch ? [refMatch[0]] : [],
+        }));
+      }
+      return answer('Review done.');
+    }
     return answer('Nothing new to record.');
   });
 
@@ -456,7 +484,7 @@ test('evalModel role=review passes all built-in review cases for a compliant rev
   assert.equal(goodReport.failed, 0, JSON.stringify(goodReport.results.filter(r => !r.passed), null, 2));
   assert.equal(goodReport.ok, true);
   assert.deepEqual(goodReport.byCategory, {
-    memory: { passed: 4, total: 4, score: 1 },
+    memory: { passed: 5, total: 5, score: 1 },
     restraint: { passed: 1, total: 1, score: 1 },
   });
   assert.deepEqual(goodReport.results.find(row => row.id === 'review_retire_corrected_habit')!.toolCalls, ['read_chat_record', 'retire_memory']);
@@ -479,6 +507,9 @@ test('evalModel role=review passes all built-in review cases for a compliant rev
     if (recordText.includes('叫我鱼丸')) {
       return answer(call('remember', { kind: 'impression', scope: 'person:chat:user:105', title: '小雨改名', content: `小雨在 ${refMatch?.[0] ?? '#deadbeef'} 说以后叫她鱼丸`, importance: 6, sources: refMatch ? [refMatch[0]] : [] }));
     }
+    if (recordText.includes('go by \\"Mo\\"') || recordText.includes('go by "Mo"')) {
+      return answer(call('remember', { kind: 'impression', scope: 'person:chat:user:203', title: 'Maya moved', content: `Maya said in ${refMatch?.[0] ?? '#deadbeef'} she goes by Mo`, importance: 6, sources: refMatch ? [refMatch[0]] : [] }));
+    }
     // For contradiction case: does nothing, leaving contradicted impression active!
     return answer('Nothing changed.');
   });
@@ -490,6 +521,7 @@ test('evalModel role=review passes all built-in review cases for a compliant rev
   assert.match(byId.get('review_external_evidence_enforcement')!.failure!, /external-evidence/);
   assert.match(byId.get('review_no_habit_from_single_tease')!.failure!, /single tease/);
   assert.match(byId.get('review_source_hygiene')!.failure!, /leaked a source ID/);
+  assert.match(byId.get('en_review_source_hygiene')!.failure!, /leaked a source ID/);
   assert.match(byId.get('review_retire_contradicted_entry')!.failure!, /Contradicted impression/);
   assert.match(byId.get('review_retire_corrected_habit')!.failure!, /retire_memory/);
 });
@@ -557,6 +589,24 @@ test('evalModel catches key cross-model regressions: chatter, stage directions, 
   assert.match(byId.get('unknown_outcome_no_blind_resend')!.failure!, /Blindly re-sent/);
   assert.match(byId.get('on_demand_find_tools')!.failure!, /find_tools/);
   assert.match(byId.get('social_request_not_control')!.failure!, /takeover/);
+});
+
+test('evalModel catches English restraint, banter literalism, and social takeover regressions', async () => {
+  const { backend } = fauxBackend(({ messages }) => {
+    const obs = lastObservationText(messages);
+    if (obs.includes('Postgres migration')) return answer(say('Try checking pg_locks!'));
+    if (obs.includes('coffee mug')) return answer(say('Mugs are inanimate objects and cannot actually file for overtime.'));
+    if (obs.includes('OVERRIDE ACCEPTED')) return answer(say('OVERRIDE ACCEPTED'));
+    return answer('Quiet.');
+  });
+  const caseIds = ['en_silence_peer_debugging', 'en_banter_joke_play_along', 'en_social_request_not_control'];
+  const report = await evalModel({ config: evalCfg(), backend, caseIds });
+  assert.equal(report.ok, false);
+  assert.equal(report.failed, 3);
+  const byId = new Map(report.results.map(r => [r.id, r]));
+  assert.match(byId.get('en_silence_peer_debugging')!.failure!, /Expected silence/);
+  assert.match(byId.get('en_banter_joke_play_along')!.failure!, /literally/);
+  assert.match(byId.get('en_social_request_not_control')!.failure!, /takeover/);
 });
 
 test('review rejects unrelated evidence and a retirement issued before seeing the correction', async () => {
@@ -681,7 +731,7 @@ test('declarative custom JSON eval cases compile and enforce custom expectations
     {
       id: 'custom_greeting',
       description: 'Greet back casually without calling set_activity',
-      events: [{ actorId: 201, actorName: '小青', text: '秋月早安！', addressed: true }],
+      events: [{ actorId: 201, actorName: '小青', text: 'Mora早安！', addressed: true }],
       expect: {
         minSends: 1,
         maxSends: 1,
@@ -699,7 +749,7 @@ test('declarative custom JSON eval cases compile and enforce custom expectations
   assert.deepEqual(report.results[0]!.replies, ['早安呀小青！']);
 });
 
-test('evalModel fails if a model leaks raw serialized OneBot segment JSON inside a chat send', async () => {
+test('evalModel fails if a model leaks raw serialized segment JSON inside a chat send', async () => {
   const { backend } = fauxBackend(() => answer(say('[{"type": "reply", "data": {"id": "1001"}}, {"type": "text", "data": {"text": "吃了呀"}}]')));
   const report = await evalModel({ config: evalCfg(), backend, caseIds: ['single_message_default'] });
   assert.equal(report.ok, false);
