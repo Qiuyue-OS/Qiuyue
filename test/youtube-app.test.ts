@@ -104,7 +104,12 @@ test('YouTube static contract, anonymous Atom channel previews, key guidance and
   assert.equal(manifest.apiVersion, 3);
   assert.equal(manifest.defaultInstancePrefix, 'yt');
   assert.equal(manifest.defaultEnabled, false);
-  assert.deepEqual(manifest.traits, { multiInstance: true, essential: false, reload: 'hot' });
+  assert.deepEqual(manifest.traits, {
+    multiInstance: true,
+    essential: false,
+    reload: 'hot',
+    credential: { aliasField: 'apiKeyEnv', precedence: 'token-first', policy: 'optional' },
+  });
   assert.deepEqual(manifest.requires, ['messaging.sendLink']);
   assert.equal(manifest.views?.[0]?.layout, 'cards');
   assert.equal(manifest.views?.[0]?.manageCommand, 'view');

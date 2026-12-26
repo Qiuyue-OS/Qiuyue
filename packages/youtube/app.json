@@ -1,7 +1,7 @@
 {
   "id": "youtube",
   "apiVersion": 3,
-  "version": "1.0.2",
+  "version": "1.0.3",
   "name": "YouTube",
   "description": "Browse public channels, read descriptions, chapters and captions, bookmark videos locally and share links. Search, comments and video playback are optional.",
   "category": "social",
@@ -11,7 +11,12 @@
   "traits": {
     "multiInstance": true,
     "reload": "hot",
-    "essential": false
+    "essential": false,
+    "credential": {
+      "aliasField": "apiKeyEnv",
+      "precedence": "token-first",
+      "policy": "optional"
+    }
   },
   "requires": [
     "messaging.sendLink"

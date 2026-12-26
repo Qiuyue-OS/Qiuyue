@@ -198,7 +198,7 @@ npm run build:apps -- local-chat discord telegram qq-bot mcp-bridge
   - `peerCapabilities?: string[]`：限制可通过 `call.apps.invokeCapability` 调用的对端能力 ID。
   - `credentials?: string[]`：限制 `ctx.credential(name)` 可读取的凭据变量名（实例自身的 `ctx.tokenEnv` 始终放行）。
   - 省略 `permissions` 时保持向后兼容的非限制行为。
-- `views` 声明可选的静态只读 WebUI 视图（`{ id, title, titleZh?, description?, descriptionZh?, layout: "list" | "grid" | "audio" | "cards", manageCommand }`），通过 `GET /api/apps/:instanceId/view/:viewId` 渲染而永不在 `webui` 中执行应用代码（[ADR-0020](adr/0020-a-management-page-apart-from-the-daemon.md)）。
+- `views` 声明可选的静态只读 WebUI 视图（`{ id, title, titleZh?, description?, descriptionZh?, layout: "list" | "grid" | "audio" | "cards", manageCommand, mediaCommand? }`），通过 `GET /api/apps/:instanceId/view/:viewId` 渲染而永不在 `webui` 中执行应用代码（[ADR-0020](adr/0020-a-management-page-apart-from-the-daemon.md)）。音频视图可额外声明只读 `mediaCommand`（仅允许 `view*` / `read*`），为携带 `mediaId` 的条目返回 `{ path, kind: "audio", ext, mimeType? }` 描述；WebUI 通过 `GET /api/apps/:instanceId/view/:viewId/media/:mediaId` 在 `data/apps/<instanceId>/` 内完成路径边界、符号链接、硬链接与魔数校验后受控流式播放（应用代码无需硬编码 WebUI 路由，也不引入任意文件或 URL 读取）。
 - `defaultInstancePrefix` 为 WebUI 添加实例向导提供默认前缀建议（如 `"local"`、`"mcp"`）；`extraOperations` 声明由 `ctx.tool()` 注册的非目录操作名，供 `tools.allow`/`tools.deny` 离线校验。
 - `configSchema.properties` 中标注 `"credential": true` 的顶层字符串属性声明凭据**环境变量/键名**（绝不填密钥明文），供凭据自动发现与脱敏使用。
 - 加载时以静态 `app.json` 为准：若可执行模块同时声明了清单字段或 `traits`，必须与 `app.json` 一致。
@@ -211,6 +211,7 @@ npm run build:apps -- local-chat discord telegram qq-bot mcp-bridge
 | `reload` | `'hot' \| 'restart'` | `'hot'` | `'hot'` 允许通过 `apps reload` 在思考间隙热重载（[ADR-0021](adr/0021-reload-scoped-plugins-between-thoughts.md)）；`'restart'` 标记持有持久连接、长轮询或独占消费流的应用（`qq-bot`、`telegram`、`discord`），拒绝热重载以避免新旧实例争抢事件流。 |
 | `essential` | `boolean` | 声明 `account` 且 `reload === 'restart'` 时默认 `true`，否则 `false` | 为 `true` 时，实例启动失败会干净中止常驻进程启动，避免在缺失主社交账号的情况下继续运行并意外重置工作上下文；为 `false` 时，启动错误隔离在该实例内。可在 `config.json` 按实例覆写 `essential`。 |
 | `account` | `{ platform, accountIdPattern?, required?, defaultTokenEnv?, tokenOptional?, tokenFormat? }` | `undefined` | 将实例绑定到外部或本地平台身份。`required` 默认 `true`（`bilibili`、`xiaohongshu` 等支持匿名/登录双模的应用设为 `false`）；`tokenOptional: true` 标记无需凭据的本地账号（如 `local-chat`）。已启用实例填写 `accountId` 时，`${platform}:${accountId}` 全局必须唯一。 静态校验可通过 `tokenFormat` 要求非空值（`non-empty`）或数字 ID、冒号和 URL 安全令牌（`id-token`）。 |
+| `credential` | `{ aliasField?, defaultEnv?, providerField?, providerDefaultEnvs?, precedence?, policy? }` | `undefined` | 正式声明 WebUI 与校验逻辑如何解析实例凭据键名与启用策略，避免按应用 ID 硬编码：`aliasField` 将顶层 `credential: true` 设置字段关联为 `tokenEnv` 别名；`defaultEnv` 或 `providerField` + `providerDefaultEnvs` 声明默认凭据名；`precedence` 指定 `'token-first'`（默认）、`'settings-first'` 或 `'settings-over-default-token'` 优先级；`policy` 声明 `'optional'`、`'essential'` 或 `'required'` 启用策略。 |
 
 ### `catalog.json`
 
@@ -684,10 +685,10 @@ npm start -- validate --config config.json
 
 独立于主进程的管理界面（`npm start -- webui --config config.json`）通过统一的**「应用与账号」（Apps）**页面管理全部预装系统应用与已安装应用包：
 
-- **离线安全接口（[ADR-0020](adr/0020-a-management-page-apart-from-the-daemon.md)）：** 基于 `GET /api/apps`（汇总全部内置应用、`appsDirectory` 已发现包及其静态 `provides`/`requires`/`permissions`/`views`、已配置实例与实时运行态）、`GET /api/apps/:appId/catalog`（内置与外部统一的静态目录读取接口）、`GET /api/apps/:instanceId/view/:viewId`（按清单锁定只读视图，仅透传白名单查询参数给 `apps manage`）、`POST /api/apps/:instanceId/local-chat`（面向已启用 `local-chat` 实例的鉴权同源社交发送接口，严格遵守 ADR-0003）与 `POST /api/apps/reload`，WebUI 永不 import 或执行外部 `index.mjs` 代码。
+- **离线安全接口（[ADR-0020](adr/0020-a-management-page-apart-from-the-daemon.md)）：** 基于 `GET /api/apps`（汇总全部内置应用、`appsDirectory` 已发现包及其静态 `provides`/`requires`/`permissions`/`views`、已配置实例与实时运行态）、`GET /api/apps/:appId/catalog`（内置与外部统一的静态目录读取接口）、`GET /api/apps/:instanceId/view/:viewId`（按清单锁定只读视图，仅透传白名单查询参数给 `apps manage`）、`GET /api/apps/:instanceId/view/:viewId/media/:mediaId`（经 `view.mediaCommand` 宿主校验并支持 Range 的只读音频流式接口，同时在单一兼容边界内保留旧版 `/api/apps/:instanceId/voice/:voiceId` 音频链接）、`POST /api/apps/:instanceId/local-chat`（面向已启用 `local-chat` 实例的鉴权同源社交发送接口，严格遵守 ADR-0003）与 `POST /api/apps/reload`，WebUI 永不 import 或执行外部 `index.mjs` 代码。
 - 在**当前应用**列表中查看运行状态、账号、待生效修改和错误。可按聊天、线上生活、创作、工具、工作区、具身、感知和桥接筛选，也可搜索名称或账号。打开**配置**查看声明的能力、权限和自动生成的表单。支持热重载的应用可以单独或一起重载。
 - **声明式应用视图弹窗与本地对话抽屉：** 声明了静态 `views` 的运行中实例（如 `workspace`、`local-chat`、`mcp-bridge`、`bilibili`、`xiaohongshu`、`rss`、`youtube`、`music` 与 `voice-tts`）提供「查看内容」按钮，安全渲染 `list`、`cards`、`grid` 或 `audio` 视图并支持搜索刷新；本地对话中的消息属于普通社交请求。在同一窗口切换房间会保留各自的草稿，关闭并放弃后清除。 就绪后，任何页面都可从顶栏打开本地对话，窄屏显示聊天图标。在同一页面的子标签间后退会保留弹窗、文字及附件。离开页面或关闭时请确认是否放弃草稿，发送结果未确认时先核对记录再决定是否重发。
 - **「+ 添加实例」向导：** 选择任意多实例应用（`local-chat`、`qq-bot`、`telegram`、`discord`、`bilibili`、`xiaohongshu`、`rss`、`youtube`、`music`、`voice-tts`、`mcp-bridge` 或自定义外部应用），填写实例 ID、可选 `accountId` 与 `tokenEnv`，并根据 `app.json` 的 `configSchema` 动态填写设置。
-  - RSS、YouTube 等对象数组可以逐条编辑。高级 JSON 必须是有效的对象数组。清空列表请填写 `[]`，草稿无效时无法提交。
+  - RSS、YouTube 等对象数组可以逐条编辑。高级 JSON 必须是有效的对象数组；点击字段旁的恢复默认（`↺`）会立即清除该字段的无效草稿与错误标记，不影响其他字段。清空列表请填写 `[]`，草稿无效时无法提交。
 - **跨平台统一「接口权限」面板：** 本地对话、QQ、Telegram、Discord、B 站、小红书、音乐与歌词、自定义语音合成、MCP Bridge 及任意带 `catalog.json` 的应用共用同一套权限面板，支持按分类、只读属性、关键词筛选及批量允许/禁用。
 - **凭据自动聚合：** 「模型与凭据」页自动从所有已配置实例的 `tokenEnv`、`traits.account.defaultTokenEnv` 及 `credential: true` Schema 字段收集凭据引用，无需针对特定平台硬编码。

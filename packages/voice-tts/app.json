@@ -1,7 +1,7 @@
 {
   "id": "voice-tts",
   "apiVersion": 3,
-  "version": "1.0.1",
+  "version": "1.0.2",
   "name": "Voice TTS",
   "description": "Asynchronously synthesize custom speech over OpenAI-compatible /audio/speech endpoints (OpenAI TTS, Fish Speech, GPT-SoVITS, CosyVoice), maintain a local voice library, audition clips via view_event_media, and send them to Discord, Telegram, or QQ chats.",
   "category": "creative",
@@ -11,7 +11,12 @@
   "traits": {
     "multiInstance": true,
     "reload": "hot",
-    "essential": false
+    "essential": false,
+    "credential": {
+      "aliasField": "apiKeyEnv",
+      "precedence": "token-first",
+      "policy": "optional"
+    }
   },
   "requires": [
     "messaging.sendVoice"

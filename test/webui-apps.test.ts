@@ -1360,15 +1360,29 @@ test('App packages API reports bundled updates, upgrades from bundled-apps, and 
     })));
     assert.equal(migrated.status, 200);
     assert.deepEqual(migrated.body.failed, []);
-    const updatedFrom101 = ['bilibili', 'telegram', 'xiaohongshu', 'youtube'];
+    const expectedVersions: Record<string, string> = {
+      discord: '1.0.1',
+      telegram: '1.0.2',
+      'qq-bot': '1.0.1',
+      'local-chat': '1.0.1',
+      'voice-tts': '1.0.2',
+      music: '1.0.2',
+      bilibili: '1.0.3',
+      xiaohongshu: '1.0.3',
+      'mcp-bridge': '1.0.2',
+      youtube: '1.0.3',
+    };
     for (const id of changed) {
       const dest = join(dir, 'apps', id);
-      const expected = updatedFrom101.includes(id) ? '1.0.2' : '1.0.1';
-      assert.equal(JSON.parse(readFileSync(join(dest, 'app.json'), 'utf8')).version, expected);
+      assert.equal(JSON.parse(readFileSync(join(dest, 'app.json'), 'utf8')).version, expectedVersions[id]);
       assert.deepEqual(readFileSync(join(dest, 'index.mjs')), readFileSync(join(bundledDir, id, 'index.mjs')));
     }
 
-    // A profile from the preceding release already has 1.0.1 everywhere except RSS.
+    // A profile from an earlier 1.0.1 release upgrades every package bumped past 1.0.1 while leaving RSS at 1.0.0.
+    const updatedFrom101 = Object.entries(expectedVersions)
+      .filter(([, version]) => version !== '1.0.1')
+      .map(([id]) => id)
+      .sort();
     for (const id of updatedFrom101) {
       writeBundledPkg(id, '1.0.1');
       await install(id);
@@ -1378,13 +1392,13 @@ test('App packages API reports bundled updates, upgrades from bundled-apps, and 
     await install('rss');
     const additions = (await call('/api/apps/packages')).body.installed.filter((pkg: any) => pkg.updateAvailable);
     assert.deepEqual(additions.map((pkg: any) => pkg.id).sort(), updatedFrom101);
-    const selected = additions.map((pkg: any) => ({ id: pkg.id, currentVersion: '1.0.1', bundledVersion: '1.0.2' }));
+    const selected = additions.map((pkg: any) => ({ id: pkg.id, currentVersion: '1.0.1', bundledVersion: expectedVersions[pkg.id] }));
     const updateOne = await upgrade([selected[0]]);
     assert.equal(updateOne.status, 200);
     assert.equal(updateOne.body.upgraded.length, 1);
     const updateRest = await upgrade(selected.slice(1));
     assert.equal(updateRest.status, 200);
-    assert.equal(updateRest.body.upgraded.length, 3);
+    assert.equal(updateRest.body.upgraded.length, selected.length - 1);
     const finished = (await call('/api/apps/packages')).body.installed;
     assert.deepEqual(finished.filter((pkg: any) => pkg.updateAvailable), []);
     assert.equal(finished.find((pkg: any) => pkg.id === 'rss').manifest.version, '1.0.0');

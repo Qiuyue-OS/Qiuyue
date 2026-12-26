@@ -1,7 +1,7 @@
 {
   "id": "mcp-bridge",
   "apiVersion": 3,
-  "version": "1.0.1",
+  "version": "1.0.2",
   "name": "MCP Bridge",
   "description": "Connect external HTTP or stdio MCP servers as managed tools under Qiuyue OS permissions, SSRF guards, quotas, and action tracking.",
   "category": "bridge",
@@ -12,7 +12,12 @@
   "traits": {
     "multiInstance": true,
     "reload": "hot",
-    "essential": false
+    "essential": false,
+    "credential": {
+      "aliasField": "apiKeyEnv",
+      "precedence": "settings-first",
+      "policy": "optional"
+    }
   },
   "permissions": {
     "history": "none"
