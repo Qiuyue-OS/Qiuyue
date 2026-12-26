@@ -1,4 +1,10 @@
-import { credentialTarget } from '../credential-target.js';
+import {
+  CREDENTIAL_ENV_RE,
+  credentialTarget,
+  requiresCredentialToEnable,
+  trimCredentialName,
+} from '../credential-target.js';
+export { requiresCredentialToEnable };
 import { useLayoutEffect } from 'preact/hooks';
 import { openExternalUrl } from '../desktop-bridge.js';
 import { useSection, useUnsavedChanges } from '../navigation.js';
@@ -37,7 +43,6 @@ import {
 } from '../lib.js';
 
 const INSTANCE_ID_RE = /^[a-z][a-z0-9_]{0,23}$/;
-const CREDENTIAL_ENV_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const TELEGRAM_TOKEN_RE = /^[0-9]+:[A-Za-z0-9_-]+$/;
 const CATEGORIES = ['all', 'chat', 'social', 'creative', 'utility', 'workspace', 'embodiment', 'sense', 'bridge'];
 
@@ -163,13 +168,6 @@ export function accountIdGuidance(accountTrait) {
         ),
       };
   }
-}
-
-export function requiresCredentialToEnable({ traits, effectiveEssential, effectiveTokenEnv, policy = undefined }) {
-  if (!effectiveTokenEnv) return false;
-  if (policy) return policy === 'required' || (policy === 'essential' && effectiveEssential);
-  const account = traits?.account;
-  return Boolean(account && !account.tokenOptional && (effectiveEssential || account.tokenFormat !== undefined || account.required));
 }
 
 export function generateShortObjectId(row = {}, existingIds = [], idProp = {}) {
@@ -499,29 +497,134 @@ function secretPlaceholder(envName, tokenFormat) {
 }
 
 function credentialHint(target, tokenEnv) {
-  if (target.legacyYoutube) return t(
+  if (target.legacySettingsOnly) return t(
     'This version uses settings.apiKeyEnv. Upgrade to use tokenEnv.',
     '当前版本只读 settings.apiKeyEnv，升级后才使用顶层名称。',
   );
-  if (tokenEnv.trim() && target.effective && tokenEnv.trim() !== target.effective) {
+  const trimmed = trimCredentialName(tokenEnv);
+  if (trimmed && target.effective && trimmed !== target.effective) {
     return t(`App settings take priority. Saving the key updates ${target.effective}.`, `应用设置优先，保存密钥时将写入 ${target.effective}。`);
   }
   return '';
 }
 
+function hasCredentialFields({ traits, manifest, target, instance }) {
+  return Boolean(
+    traits?.account
+    || instance?.tokenEnv
+    || instance?.rawTokenEnv
+    || manifest?.traits?.credential
+    || target?.field
+    || target?.fallback
+    || Object.values(manifest?.configSchema?.properties ?? {}).some(p => p?.credential),
+  );
+}
+
+function applySecretSaveSideEffects({ saved, meta, onSecretSaved, effectiveTokenEnv, error, setError, accountTrait, accountId, setAccountId }) {
+  onSecretSaved?.(saved);
+  if (error && meta?.name === effectiveTokenEnv) setError('');
+  if (accountTrait?.platform === 'telegram' && !accountId.trim() && meta?.name === effectiveTokenEnv && typeof meta?.value === 'string') {
+    const match = /^([1-9][0-9]{0,19}):/.exec(meta.value.trim());
+    if (match?.[1]) setAccountId(match[1]);
+  }
+}
+
+function MissingCredentialGuard({ envName, onEnterSecret, onSwitchToDraft, style = '' }) {
+  return html`<div class="note warn app-cred-guard" role="alert" style=${style || undefined}>
+    <div>${t(
+      `Enter ${envName} to enable this instance, or save a disabled draft.`,
+      `启用前请填写 ${envName}，也可先保存为停用草稿。`,
+    )}</div>
+    <div class="row wrap" style="gap:8px;margin-top:8px">
+      <button type="button" class="primary tiny" onClick=${onEnterSecret}>
+        <${Icon} name="key" />${t(`Enter ${envName}`, `填写 ${envName}`)}
+      </button>
+      <button type="button" class="ghost tiny" onClick=${onSwitchToDraft}>
+        ${t('Switch to disabled draft', '改为停用草稿')}
+      </button>
+    </div>
+  </div>`;
+}
+
+function InstanceAccountField({ id, label, accountTrait, accountId, setAccountId, accountError, accountGuide, onClearError }) {
+  if (!accountTrait) return null;
+  const required = accountTrait.required !== false;
+  return html`<div class="field">
+    <div class="field-label">
+      <label for=${id}>${label} (${accountTrait.platform})${required ? html` <span class="error">*</span>` : ''}</label>
+      <${Badge}>${required ? t('required', '必填') : t('optional', '可选')}<//>
+    </div>
+    <input id=${id} class=${`mono ${accountError ? 'invalid' : ''}`} spellcheck="false" value=${accountId}
+      placeholder=${accountGuide.placeholder}
+      onInput=${event => { setAccountId(event.currentTarget.value); onClearError?.(); }} />
+    ${accountError
+      ? html`<div class="field-help warn">${accountError}</div>`
+      : html`<div class="field-help">${accountGuide.help}</div>`}
+  </div>`;
+}
+
+function InstanceCredentialField({
+  id,
+  idPrefix,
+  tokenEnv,
+  setTokenEnv,
+  target,
+  hint,
+  showDefaultBadge = false,
+  tokenFormat = '',
+  required = false,
+  openTrigger = 0,
+  secretCtx,
+  onSecretSaved,
+}) {
+  const effectiveTokenEnv = target.effective;
+  return html`<div class="field">
+    <div class="field-label">
+      <label for=${id}>${t('Credential env var (tokenEnv)', '凭据环境变量名（tokenEnv）')}</label>
+      ${showDefaultBadge && !trimCredentialName(tokenEnv) && target.fallback ? html`<${Badge}>${t('default', '默认')}<//>` : null}
+    </div>
+    <input id=${id} class="mono" list="apps-secret-names" spellcheck="false" value=${tokenEnv}
+      readOnly=${target.legacySettingsOnly} placeholder=${target.fallback || 'APP_TOKEN'}
+      onInput=${event => setTokenEnv(event.currentTarget.value)} />
+    ${hint ? html`<div class="field-help warn">${hint}</div>` : null}
+    ${effectiveTokenEnv ? html`<${InlineSecretControl}
+      key=${target.key}
+      envName=${effectiveTokenEnv}
+      secretCtx=${{ ...secretCtx, onSecretSaved: onSecretSaved ?? secretCtx?.onSecretSaved }}
+      tokenFormat=${tokenFormat}
+      required=${required}
+      openTrigger=${openTrigger}
+      idPrefix=${idPrefix} />` : null}
+    <div class="field-help">${t('Only the name goes in config.json. Save the value separately.', 'config.json 只记录凭据名称，密钥值需单独保存。')}</div>
+  </div>`;
+}
+
+function StartupPolicyField({ id, essentialMode, setEssentialMode, defaultEssential, showHelp = false }) {
+  return html`<div class="field">
+    <div class="field-label"><label for=${id}>${t('Startup policy', '启动策略')}</label></div>
+    <select id=${id} value=${essentialMode} onChange=${event => setEssentialMode(event.currentTarget.value)}>
+      <option value="default">${t(`Default (${defaultEssential ? 'essential' : 'isolated'})`, `默认（${defaultEssential ? '核心必需' : '故障隔离'}）`)}</option>
+      <option value="true">${t('Essential (abort boot on failure)', '核心必需（启动失败则中止进程）')}</option>
+      <option value="false">${t('Isolated (keep daemon running on failure)', '故障隔离（失败时服务继续运行）')}</option>
+    </select>
+    ${showHelp ? html`<div class="field-help">${t('Starting without an app’s tools can reset the working context.', '若启动时缺少此应用的工具，工作上下文可能重置。')}</div>` : null}
+  </div>`;
+}
+
 /** Inline local credential setter backed by `PUT /api/secrets` (never echoes plaintext after save). */
 function InlineSecretControl({
   envName,
-  secretMap,
-  secretRevision = '',
-  onSecretSaved,
-  onReloadSecrets,
+  secretCtx,
   tokenFormat = '',
   required = false,
   openTrigger = 0,
   idPrefix = 'secret',
 }) {
-  const trimmedName = (envName ?? '').trim();
+  const secretMap = secretCtx?.secretMap;
+  const secretRevision = secretCtx?.secretRevision ?? '';
+  const onSecretSaved = secretCtx?.onSecretSaved;
+  const onReloadSecrets = secretCtx?.onReloadSecrets;
+  const trimmedName = trimCredentialName(envName);
   const validName = Boolean(trimmedName && CREDENTIAL_ENV_RE.test(trimmedName));
   const credInfo = validName ? secretMap?.get(trimmedName) : null;
   const isSet = Boolean(credInfo?.set);
@@ -941,7 +1044,7 @@ function localizedSchemaMeta(appId, key, prop, parentKey) {
 }
 
 /** Recursively renders JSON Schema properties (`configSchema` + `defaults`) as native controls. */
-function SchemaFields({ validation, primaryCredential, appId = '', schema, defaults, value, onChange, secretMap, secretRevision = '', onSecretSaved, onReloadSecrets, prefix = 'schema', parentKey = '' }) {
+function SchemaFields({ validation, primaryCredential, appId = '', schema, defaults, value, onChange, secretCtx, prefix = 'schema', parentKey = '' }) {
   const [draftTexts, setDraftTexts] = useState({});
   const [resetTicks, setResetTicks] = useState({});
   if (!schema || typeof schema !== 'object' || !schema.properties) return null;
@@ -1053,10 +1156,7 @@ function SchemaFields({ validation, primaryCredential, appId = '', schema, defau
           // Aliases use the single editor beside tokenEnv. Independent schema keys stay editable.
           extraHelp = envName && key !== primaryCredential ? html`<${InlineSecretControl} key=${envName}
             envName=${envName}
-            secretMap=${secretMap}
-            secretRevision=${secretRevision}
-            onSecretSaved=${onSecretSaved}
-            onReloadSecrets=${onReloadSecrets}
+            secretCtx=${secretCtx}
             idPrefix=${fieldId} />` : null;
         } else if (type === 'string') {
           control = html`<input id=${fieldId} type="text" spellcheck="false"
@@ -1121,10 +1221,7 @@ function SchemaFields({ validation, primaryCredential, appId = '', schema, defau
           defaults=${defaultObj[key] ?? {}}
           value=${currentObj[key] ?? {}}
           onChange=${nextChild => setKey(key, nextChild)}
-          secretMap=${secretMap}
-          secretRevision=${secretRevision}
-          onSecretSaved=${onSecretSaved}
-          onReloadSecrets=${onReloadSecrets}
+          secretCtx=${secretCtx}
           prefix=${`${prefix}-${key}`}
           parentKey=${key} />
       </fieldset>`;
@@ -1362,16 +1459,14 @@ function InstanceEditorModal({
   instance,
   initialEnabled,
   template,
-  secretMap,
-  secretRevision = '',
-  onSecretSaved,
-  onReloadSecrets,
+  secretCtx,
   configHash: initialHash,
   initialError = '',
   onClose,
   onSaved,
   onPermissionsSaved,
 }) {
+  const secretMap = secretCtx?.secretMap;
   const [configHash, setConfigHash] = useState(initialHash);
   const [tools, setTools] = useState(instance.tools);
   const [permissionsOpen, setPermissionsOpen] = useState(false);
@@ -1402,24 +1497,19 @@ function InstanceEditorModal({
   const accountGuide = accountIdGuidance(traits.account);
   const accountError = validateAccountIdInput(accountId, traits.account, enabled);
   const target = credentialTarget(instance.appId, manifest, tokenEnv, settings, template?.providerTokenEnvs);
-  const { fallback: fallbackTokenEnv, effective: effectiveTokenEnv } = target;
+  const { effective: effectiveTokenEnv } = target;
   const hint = credentialHint(target, tokenEnv);
-  const credInfo = effectiveTokenEnv ? secretMap.get(effectiveTokenEnv) : null;
-  const effectiveCredSet = Boolean(credInfo?.set ?? (secretMap.size === 0 && instance.tokenEnv === effectiveTokenEnv && instance.tokenStatus?.set));
+  const credInfo = effectiveTokenEnv ? secretMap?.get(effectiveTokenEnv) : null;
+  const effectiveCredSet = Boolean(credInfo?.set ?? (secretMap?.size === 0 && instance.tokenEnv === effectiveTokenEnv && instance.tokenStatus?.set));
   const effectiveEssential = essentialMode === 'default' ? Boolean(traits.essential) : essentialMode === 'true';
-  const needsRequiredCred = requiresCredentialToEnable({ traits, effectiveEssential, effectiveTokenEnv, policy: template?.tokenPolicy });
+  const needsRequiredCred = requiresCredentialToEnable({ traits, manifest, appId: instance.appId, effectiveEssential, effectiveTokenEnv, policy: template?.tokenPolicy });
   const missingRequiredCred = Boolean(needsRequiredCred && !effectiveCredSet);
-  const showTokenEnv = Boolean(traits.account || instance.tokenEnv || instance.rawTokenEnv || manifest?.id === 'drawing' || manifest?.id === 'web-search' || Object.values(manifest?.configSchema?.properties ?? {}).some(p => p?.credential));
+  const showTokenEnv = hasCredentialFields({ traits, manifest, target, instance });
   const extServiceHint = externalServiceHint(instance.appId, instance.category);
 
-  const handleSecretSaved = (saved, meta) => {
-    onSecretSaved?.(saved);
-    if (error && meta?.name === effectiveTokenEnv) setError('');
-    if (traits.account?.platform === 'telegram' && !accountId.trim() && meta?.name === effectiveTokenEnv && typeof meta?.value === 'string') {
-      const match = /^([1-9][0-9]{0,19}):/.exec(meta.value.trim());
-      if (match?.[1]) setAccountId(match[1]);
-    }
-  };
+  const handleSecretSaved = (saved, meta) => applySecretSaveSideEffects({
+    saved, meta, onSecretSaved: secretCtx?.onSecretSaved, effectiveTokenEnv, error, setError, accountTrait: traits.account, accountId, setAccountId,
+  });
 
   const save = () => perform('save', async () => {
     if (validation.invalid) return;
@@ -1437,7 +1527,7 @@ function InstanceEditorModal({
         enabled,
         essential: essentialMode === 'default' ? null : essentialMode === 'true',
         ...(traits.account ? { accountId: accountId.trim() || null } : {}),
-        ...(showTokenEnv ? { tokenEnv: tokenEnv.trim() || null } : {}),
+        ...(showTokenEnv ? { tokenEnv: trimCredentialName(tokenEnv) || null } : {}),
         settings,
         hash: configHash,
       };
@@ -1485,20 +1575,10 @@ function InstanceEditorModal({
     ${extServiceHint ? html`<p class="note info small">${extServiceHint}</p>` : null}
     <${CapabilityPermissionBadges} compact provides=${instance.provides ?? template?.provides ?? manifest?.provides} requires=${instance.requires ?? template?.requires ?? manifest?.requires} permissions=${instance.permissions ?? template?.permissions ?? manifest?.permissions} />
     ${error ? html`<p class="note error">${error}</p>` : null}
-    ${enabled && missingRequiredCred ? html`<div class="note warn app-cred-guard" role="alert">
-      <div>${t(
-        `Enter ${effectiveTokenEnv} to enable this instance, or save a disabled draft.`,
-        `启用前请填写 ${effectiveTokenEnv}，也可先保存为停用草稿。`,
-      )}</div>
-      <div class="row wrap" style="gap:8px;margin-top:8px">
-        <button type="button" class="primary tiny" onClick=${() => setSecretOpenTrigger(n => n + 1)}>
-          <${Icon} name="key" />${t(`Enter ${effectiveTokenEnv}`, `填写 ${effectiveTokenEnv}`)}
-        </button>
-        <button type="button" class="ghost tiny" onClick=${() => { setEnabled(false); setError(''); }}>
-          ${t('Switch to disabled draft', '改为停用草稿')}
-        </button>
-      </div>
-    </div>` : null}
+    ${enabled && missingRequiredCred ? html`<${MissingCredentialGuard}
+      envName=${effectiveTokenEnv}
+      onEnterSecret=${() => setSecretOpenTrigger(n => n + 1)}
+      onSwitchToDraft=${() => { setEnabled(false); setError(''); }} />` : null}
 
     <div class="fields">
       <div class="field field-bool">
@@ -1507,51 +1587,36 @@ function InstanceEditorModal({
         <div class="field-help">${t('Disabled instances keep their settings and historical data without exposing tools.', '停用后保留配置与历史数据，不再提供工具或接收推送。')}</div>
       </div>
 
-      ${traits.account ? html`<div class="field">
-        <div class="field-label">
-          <label for="edit-account">${t('Platform account ID', '平台账号 ID')} (${traits.account.platform})${traits.account.required !== false ? html` <span class="error">*</span>` : ''}</label>
-          <${Badge}>${traits.account.required !== false ? t('required', '必填') : t('optional', '可选')}<//>
-        </div>
-        <input id="edit-account" class=${`mono ${accountError ? 'invalid' : ''}`} spellcheck="false" value=${accountId}
-          placeholder=${accountGuide.placeholder}
-          onInput=${event => { setAccountId(event.currentTarget.value); setError(''); }} />
-        ${accountError
-          ? html`<div class="field-help warn">${accountError}</div>`
-          : html`<div class="field-help">${accountGuide.help}</div>`}
-      </div>` : null}
+      <${InstanceAccountField}
+        id="edit-account"
+        label=${t('Platform account ID', '平台账号 ID')}
+        accountTrait=${traits.account}
+        accountId=${accountId}
+        setAccountId=${setAccountId}
+        accountError=${accountError}
+        accountGuide=${accountGuide}
+        onClearError=${() => setError('')} />
 
-      ${showTokenEnv ? html`<div class="field">
-        <div class="field-label">
-          <label for="edit-token-env">${t('Credential env var (tokenEnv)', '凭据环境变量名（tokenEnv）')}</label>
-          ${!tokenEnv.trim() && fallbackTokenEnv ? html`<${Badge}>${t('default', '默认')}<//>` : null}
-        </div>
-        <input id="edit-token-env" class="mono" list="apps-secret-names" spellcheck="false" value=${tokenEnv}
-          readOnly=${target.legacyYoutube} placeholder=${fallbackTokenEnv || 'APP_TOKEN'}
-          onInput=${event => setTokenEnv(event.currentTarget.value)} />
-        ${hint ? html`<div class="field-help warn">${hint}</div>` : null}
-        ${effectiveTokenEnv ? html`<${InlineSecretControl}
-          key=${target.key}
-          envName=${effectiveTokenEnv}
-          secretMap=${secretMap}
-          secretRevision=${secretRevision}
-          onSecretSaved=${handleSecretSaved}
-          onReloadSecrets=${onReloadSecrets}
-          tokenFormat=${traits.account?.tokenFormat ?? ''}
-          required=${needsRequiredCred}
-          openTrigger=${secretOpenTrigger}
-          idPrefix=${`edit-${instance.instanceId}`} />` : null}
-        <div class="field-help">${t('Only the name goes in config.json. Save the value separately.', 'config.json 只记录凭据名称，密钥值需单独保存。')}</div>
-      </div>` : null}
+      ${showTokenEnv ? html`<${InstanceCredentialField}
+        id="edit-token-env"
+        idPrefix=${`edit-${instance.instanceId}`}
+        tokenEnv=${tokenEnv}
+        setTokenEnv=${setTokenEnv}
+        target=${target}
+        hint=${hint}
+        showDefaultBadge=${true}
+        tokenFormat=${traits.account?.tokenFormat ?? ''}
+        required=${needsRequiredCred}
+        openTrigger=${secretOpenTrigger}
+        secretCtx=${secretCtx}
+        onSecretSaved=${handleSecretSaved} />` : null}
 
-      <div class="field">
-        <div class="field-label"><label for="edit-essential">${t('Startup policy', '启动策略')}</label></div>
-        <select id="edit-essential" value=${essentialMode} onChange=${event => setEssentialMode(event.currentTarget.value)}>
-          <option value="default">${t(`Default (${traits.essential ? 'essential' : 'isolated'})`, `默认（${traits.essential ? '核心必需' : '故障隔离'}）`)}</option>
-          <option value="true">${t('Essential (abort boot on failure)', '核心必需（启动失败则中止进程）')}</option>
-          <option value="false">${t('Isolated (keep daemon running on failure)', '故障隔离（失败时服务继续运行）')}</option>
-        </select>
-        <div class="field-help">${t('Starting without an app’s tools can reset the working context.', '若启动时缺少此应用的工具，工作上下文可能重置。')}</div>
-      </div>
+      <${StartupPolicyField}
+        id="edit-essential"
+        essentialMode=${essentialMode}
+        setEssentialMode=${setEssentialMode}
+        defaultEssential=${Boolean(traits.essential)}
+        showHelp=${true} />
     </div>
 
     ${manifest?.configSchema ? html`
@@ -1563,10 +1628,7 @@ function InstanceEditorModal({
           defaults=${manifest.defaults ?? {}}
           value=${settings}
           onChange=${setSettings}
-          secretMap=${secretMap}
-          secretRevision=${secretRevision}
-          onSecretSaved=${onSecretSaved}
-          onReloadSecrets=${onReloadSecrets}
+          secretCtx=${secretCtx}
           prefix=${`edit-${instance.instanceId}`} />
       </div>
     ` : null}
@@ -1588,14 +1650,12 @@ function AddInstanceModal({
   templates,
   takenIds,
   initialAppId,
-  secretMap,
-  secretRevision = '',
-  onSecretSaved,
-  onReloadSecrets,
+  secretCtx,
   configHash: initialHash,
   onClose,
   onCreated,
 }) {
+  const secretMap = secretCtx?.secretMap;
   const [configHash] = useState(initialHash);
   const multiTemplates = useMemo(() => templates.filter(tpl => tpl.traits?.multiInstance), [templates]);
   const [selectedAppId, setSelectedAppId] = useState(() => initialAppId && multiTemplates.some(x => x.id === initialAppId) ? initialAppId : (multiTemplates[0]?.id ?? ''));
@@ -1632,21 +1692,16 @@ function AddInstanceModal({
   const target = credentialTarget(template?.id, template?.manifest, tokenEnv, settings, template?.providerTokenEnvs);
   const effectiveTokenEnv = target.effective;
   const hint = credentialHint(target, tokenEnv);
-  const credInfo = effectiveTokenEnv ? secretMap.get(effectiveTokenEnv) : null;
+  const credInfo = effectiveTokenEnv ? secretMap?.get(effectiveTokenEnv) : null;
   const effectiveEssential = essentialMode === 'default' ? Boolean(template?.traits?.essential) : essentialMode === 'true';
-  const needsRequiredCred = requiresCredentialToEnable({ traits: template?.traits, effectiveEssential, effectiveTokenEnv, policy: template?.tokenPolicy });
+  const needsRequiredCred = requiresCredentialToEnable({ traits: template?.traits, manifest: template?.manifest, appId: template?.id, effectiveEssential, effectiveTokenEnv, policy: template?.tokenPolicy });
   const missingRequiredCred = Boolean(needsRequiredCred && !credInfo?.set);
-  const showTokenEnv = Boolean(template?.traits?.account || Object.values(template?.manifest?.configSchema?.properties ?? {}).some(p => p?.credential));
+  const showTokenEnv = hasCredentialFields({ traits: template?.traits, manifest: template?.manifest, target });
   const extServiceHint = template ? externalServiceHint(template.id, template.category) : '';
 
-  const handleSecretSaved = (saved, meta) => {
-    onSecretSaved?.(saved);
-    if (error && meta?.name === effectiveTokenEnv) setError('');
-    if (template?.traits?.account?.platform === 'telegram' && !accountId.trim() && meta?.name === effectiveTokenEnv && typeof meta?.value === 'string') {
-      const match = /^([1-9][0-9]{0,19}):/.exec(meta.value.trim());
-      if (match?.[1]) setAccountId(match[1]);
-    }
-  };
+  const handleSecretSaved = (saved, meta) => applySecretSaveSideEffects({
+    saved, meta, onSecretSaved: secretCtx?.onSecretSaved, effectiveTokenEnv, error, setError, accountTrait: template?.traits?.account, accountId, setAccountId,
+  });
 
   const submit = () => perform('save', async () => {
     if (validation.invalid || !template || idError || accountError) return;
@@ -1665,7 +1720,7 @@ function AddInstanceModal({
         enabled,
         ...(essentialMode !== 'default' ? { essential: essentialMode === 'true' } : {}),
         ...(template.traits?.account && accountId.trim() ? { accountId: accountId.trim() } : {}),
-        ...(showTokenEnv && tokenEnv.trim() ? { tokenEnv: tokenEnv.trim() } : {}),
+        ...(showTokenEnv && trimCredentialName(tokenEnv) ? { tokenEnv: trimCredentialName(tokenEnv) } : {}),
         ...(template.hasCatalog ? { tools: { allow: '*', deny: [] } } : {}),
         settings,
         hash: configHash,
@@ -1731,20 +1786,11 @@ function AddInstanceModal({
           <h3>${t('2. Instance identity & credentials', '2. 实例标识与凭据')}</h3>
           ${error ? html`<p class="note error" style="margin-bottom:12px">${error}</p>` : null}
           ${extServiceHint ? html`<p class="note warn" style="margin-bottom:12px"><strong>${t('External service required:', '需外置服务：')}</strong> ${extServiceHint}</p>` : null}
-          ${enabled && missingRequiredCred ? html`<div class="note warn app-cred-guard" role="alert" style="margin-bottom:12px">
-            <div>${t(
-              `Enter ${effectiveTokenEnv} to enable this instance, or save a disabled draft.`,
-              `启用前请填写 ${effectiveTokenEnv}，也可先保存为停用草稿。`,
-            )}</div>
-            <div class="row wrap" style="gap:8px;margin-top:8px">
-              <button type="button" class="primary tiny" onClick=${() => setSecretOpenTrigger(n => n + 1)}>
-                <${Icon} name="key" />${t(`Enter ${effectiveTokenEnv}`, `填写 ${effectiveTokenEnv}`)}
-              </button>
-              <button type="button" class="ghost tiny" onClick=${() => { setEnabled(false); setError(''); }}>
-                ${t('Switch to disabled draft', '改为停用草稿')}
-              </button>
-            </div>
-          </div>` : null}
+          ${enabled && missingRequiredCred ? html`<${MissingCredentialGuard}
+            envName=${effectiveTokenEnv}
+            style="margin-bottom:12px"
+            onEnterSecret=${() => setSecretOpenTrigger(n => n + 1)}
+            onSwitchToDraft=${() => { setEnabled(false); setError(''); }} />` : null}
           ${enabled ? html`<p class=${`note ${template.traits.reload === 'hot' ? 'info' : 'warn'}`} style="margin-bottom:12px">
             ${template.traits.reload === 'hot'
               ? t('Hot-reload after saving to apply changes.', '保存后可热重载生效。')
@@ -1767,49 +1813,34 @@ function AddInstanceModal({
               <div class="field-control"><${Toggle} id="add-enabled" value=${enabled} onChange=${next => { setEnabled(next); setError(''); }} /></div>
             </div>
 
-            ${template.traits.account ? html`<div class="field">
-              <div class="field-label">
-                <label for="add-account-id">${t('Account ID', '平台账号 ID')} (${template.traits.account.platform})${template.traits.account.required !== false ? html` <span class="error">*</span>` : ''}</label>
-                <${Badge}>${template.traits.account.required !== false ? t('required', '必填') : t('optional', '可选')}<//>
-              </div>
-              <input id="add-account-id" class=${`mono ${accountError ? 'invalid' : ''}`} spellcheck="false"
-                value=${accountId}
-                placeholder=${accountGuide.placeholder}
-                onInput=${event => { setAccountId(event.currentTarget.value); setError(''); }} />
-              ${accountError
-                ? html`<div class="field-help warn">${accountError}</div>`
-                : html`<div class="field-help">${accountGuide.help}</div>`}
-            </div>` : null}
+            <${InstanceAccountField}
+              id="add-account-id"
+              label=${t('Account ID', '平台账号 ID')}
+              accountTrait=${template.traits.account}
+              accountId=${accountId}
+              setAccountId=${setAccountId}
+              accountError=${accountError}
+              accountGuide=${accountGuide}
+              onClearError=${() => setError('')} />
 
-            ${showTokenEnv ? html`<div class="field">
-              <div class="field-label">
-                <label for="add-token-env">${t('Credential env var (tokenEnv)', '凭据环境变量名（tokenEnv）')}</label>
-              </div>
-              <input id="add-token-env" class="mono" list="apps-secret-names" spellcheck="false"
-                value=${tokenEnv} readOnly=${target.legacyYoutube} placeholder=${target.fallback || 'APP_TOKEN'}
-                onInput=${event => setTokenEnv(event.currentTarget.value)} />
-              ${hint ? html`<div class="field-help warn">${hint}</div>` : null}
-              ${effectiveTokenEnv ? html`<${InlineSecretControl} key=${target.key}
-                envName=${effectiveTokenEnv}
-                secretMap=${secretMap}
-                secretRevision=${secretRevision}
-                onSecretSaved=${handleSecretSaved}
-                onReloadSecrets=${onReloadSecrets}
-                tokenFormat=${template.traits.account?.tokenFormat ?? ''}
-                required=${needsRequiredCred}
-                openTrigger=${secretOpenTrigger}
-                idPrefix=${`add-${template.id}`} />` : null}
-              <div class="field-help">${t('Only the name goes in config.json. Save the value separately.', 'config.json 只记录凭据名称，密钥值需单独保存。')}</div>
-            </div>` : null}
+            ${showTokenEnv ? html`<${InstanceCredentialField}
+              id="add-token-env"
+              idPrefix=${`add-${template.id}`}
+              tokenEnv=${tokenEnv}
+              setTokenEnv=${setTokenEnv}
+              target=${target}
+              hint=${hint}
+              tokenFormat=${template.traits.account?.tokenFormat ?? ''}
+              required=${needsRequiredCred}
+              openTrigger=${secretOpenTrigger}
+              secretCtx=${secretCtx}
+              onSecretSaved=${handleSecretSaved} />` : null}
 
-            <div class="field">
-              <div class="field-label"><label for="add-essential">${t('Startup policy', '启动策略')}</label></div>
-              <select id="add-essential" value=${essentialMode} onChange=${event => setEssentialMode(event.currentTarget.value)}>
-                <option value="default">${t(`Default (${template.traits.essential ? 'essential' : 'isolated'})`, `默认（${template.traits.essential ? '核心必需' : '故障隔离'}）`)}</option>
-                <option value="true">${t('Essential (abort boot on failure)', '核心必需（启动失败则中止进程）')}</option>
-                <option value="false">${t('Isolated (keep daemon running on failure)', '故障隔离（失败时服务继续运行）')}</option>
-              </select>
-            </div>
+            <${StartupPolicyField}
+              id="add-essential"
+              essentialMode=${essentialMode}
+              setEssentialMode=${setEssentialMode}
+              defaultEssential=${Boolean(template.traits.essential)} />
           </div>
         </div>
 
@@ -1822,10 +1853,7 @@ function AddInstanceModal({
               defaults=${template.manifest.defaults ?? {}}
               value=${settings}
               onChange=${setSettings}
-              secretMap=${secretMap}
-              secretRevision=${secretRevision}
-              onSecretSaved=${onSecretSaved}
-              onReloadSecrets=${onReloadSecrets}
+              secretCtx=${secretCtx}
               prefix=${`add-${template.id}`} />
           </div>
         ` : null}
@@ -3455,10 +3483,12 @@ export function AppsPage({ overview, live, refresh, subtab } = {}) {
       templates=${templates}
       takenIds=${takenIds}
       initialAppId=${addingAppId}
-      secretMap=${secretMap}
-      secretRevision=${secrets.data?.revision ?? ''}
-      onSecretSaved=${saved => secrets.set(saved)}
-      onReloadSecrets=${() => secrets.reload()}
+      secretCtx=${{
+        secretMap,
+        secretRevision: secrets.data?.revision ?? '',
+        onSecretSaved: saved => secrets.set(saved),
+        onReloadSecrets: () => secrets.reload(),
+      }}
       configHash=${data.configHash}
       onClose=${() => setAddingAppId(null)}
       onCreated=${reloadAllData} />` : null}
@@ -3467,10 +3497,12 @@ export function AppsPage({ overview, live, refresh, subtab } = {}) {
       instance=${editing.instance}
       initialEnabled=${editing.initialEnabled}
       template=${templateMap.get(editing.instance.appId)}
-      secretMap=${secretMap}
-      secretRevision=${secrets.data?.revision ?? ''}
-      onSecretSaved=${saved => secrets.set(saved)}
-      onReloadSecrets=${() => secrets.reload()}
+      secretCtx=${{
+        secretMap,
+        secretRevision: secrets.data?.revision ?? '',
+        onSecretSaved: saved => secrets.set(saved),
+        onReloadSecrets: () => secrets.reload(),
+      }}
       configHash=${data.configHash}
       initialError=${editing.initialError ?? ''}
       onClose=${() => setEditing(null)}

@@ -7,6 +7,9 @@ import type {
   AppCatalogFile,
   AppCatalogSource,
   AppCategory,
+  AppCredentialPolicy,
+  AppCredentialPrecedence,
+  AppCredentialTrait,
   AppDeclarativeView,
   AppDeclarativeViewLayout,
   AppHistoryPermission,
@@ -39,10 +42,17 @@ export const VALID_APP_CATEGORIES: readonly AppCategory[] = [
 export const VALID_RELOAD_MODES: readonly AppReloadMode[] = ['hot', 'restart'];
 export const VALID_HISTORY_PERMISSIONS: readonly AppHistoryPermission[] = ['none', 'self'];
 export const VALID_VIEW_LAYOUTS: readonly AppDeclarativeViewLayout[] = ['list', 'grid', 'audio', 'cards'];
+export const VALID_CREDENTIAL_PRECEDENCES: readonly AppCredentialPrecedence[] = [
+  'token-first',
+  'settings-first',
+  'settings-over-default-token',
+];
+export const VALID_CREDENTIAL_POLICIES: readonly AppCredentialPolicy[] = ['optional', 'essential', 'required'];
 
 const HOSTNAME_PATTERN = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/i;
 const WILDCARD_DOMAIN_PATTERN = /^\*\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/i;
 const ALLOWED_PERMISSION_KEYS = new Set(['network', 'history', 'peerCapabilities', 'credentials']);
+const ALLOWED_CREDENTIAL_TRAIT_KEYS = new Set(['aliasField', 'defaultEnv', 'providerField', 'providerDefaultEnvs', 'precedence', 'policy']);
 const ALLOWED_VIEW_KEYS = new Set(['id', 'title', 'titleZh', 'description', 'descriptionZh', 'layout', 'manageCommand']);
 const VALID_JSON_TYPES = new Set(['object', 'array', 'string', 'number', 'integer', 'boolean', 'null']);
 
@@ -232,11 +242,70 @@ export function validateAppManifest(value: unknown, expectedId?: string): AppMan
         ...(rawAccount.tokenFormat !== undefined ? { tokenFormat: rawAccount.tokenFormat } : {}),
       };
     }
+    let credential: AppCredentialTrait | undefined;
+    if (rawTraits.credential !== undefined) {
+      if (!isPlainObject(rawTraits.credential)) throw new Error(`App "${id}".traits.credential must be an object.`);
+      const rawCred = rawTraits.credential;
+      for (const key of Object.keys(rawCred)) {
+        if (!ALLOWED_CREDENTIAL_TRAIT_KEYS.has(key)) {
+          throw new Error(`App "${id}".traits.credential contains unknown field "${key}".`);
+        }
+      }
+      if (rawCred.aliasField !== undefined && (typeof rawCred.aliasField !== 'string' || !rawCred.aliasField.trim())) {
+        throw new Error(`App "${id}".traits.credential.aliasField must be a non-empty string.`);
+      }
+      if (rawCred.defaultEnv !== undefined && (typeof rawCred.defaultEnv !== 'string' || !CREDENTIAL_ENV_PATTERN.test(rawCred.defaultEnv))) {
+        throw new Error(`App "${id}".traits.credential.defaultEnv must use environment variable name syntax.`);
+      }
+      if (rawCred.providerField !== undefined && (typeof rawCred.providerField !== 'string' || !rawCred.providerField.trim())) {
+        throw new Error(`App "${id}".traits.credential.providerField must be a non-empty string.`);
+      }
+      let providerDefaultEnvs: Record<string, string> | undefined;
+      if (rawCred.providerDefaultEnvs !== undefined) {
+        if (!isPlainObject(rawCred.providerDefaultEnvs)) {
+          throw new Error(`App "${id}".traits.credential.providerDefaultEnvs must be an object.`);
+        }
+        if (typeof rawCred.providerField !== 'string' || !rawCred.providerField.trim()) {
+          throw new Error(`App "${id}".traits.credential.providerDefaultEnvs requires traits.credential.providerField.`);
+        }
+        providerDefaultEnvs = {};
+        for (const [providerKey, envName] of Object.entries(rawCred.providerDefaultEnvs)) {
+          if (!providerKey.trim()) {
+            throw new Error(`App "${id}".traits.credential.providerDefaultEnvs keys must be non-empty strings.`);
+          }
+          if (typeof envName !== 'string' || !CREDENTIAL_ENV_PATTERN.test(envName)) {
+            throw new Error(`App "${id}".traits.credential.providerDefaultEnvs["${providerKey}"] must use environment variable name syntax.`);
+          }
+          providerDefaultEnvs[providerKey] = envName;
+        }
+      }
+      if (
+        rawCred.precedence !== undefined
+        && (typeof rawCred.precedence !== 'string' || !(VALID_CREDENTIAL_PRECEDENCES as readonly string[]).includes(rawCred.precedence))
+      ) {
+        throw new Error(`App "${id}".traits.credential.precedence must be one of ${VALID_CREDENTIAL_PRECEDENCES.join(', ')}.`);
+      }
+      if (
+        rawCred.policy !== undefined
+        && (typeof rawCred.policy !== 'string' || !(VALID_CREDENTIAL_POLICIES as readonly string[]).includes(rawCred.policy))
+      ) {
+        throw new Error(`App "${id}".traits.credential.policy must be one of ${VALID_CREDENTIAL_POLICIES.join(', ')}.`);
+      }
+      credential = {
+        ...(rawCred.aliasField !== undefined ? { aliasField: rawCred.aliasField.trim() } : {}),
+        ...(rawCred.defaultEnv !== undefined ? { defaultEnv: rawCred.defaultEnv } : {}),
+        ...(rawCred.providerField !== undefined ? { providerField: rawCred.providerField.trim() } : {}),
+        ...(providerDefaultEnvs !== undefined ? { providerDefaultEnvs } : {}),
+        ...(rawCred.precedence !== undefined ? { precedence: rawCred.precedence as AppCredentialPrecedence } : {}),
+        ...(rawCred.policy !== undefined ? { policy: rawCred.policy as AppCredentialPolicy } : {}),
+      };
+    }
     traits = {
       ...(rawTraits.multiInstance !== undefined ? { multiInstance: rawTraits.multiInstance } : {}),
       ...(rawTraits.reload !== undefined ? { reload: rawTraits.reload as AppReloadMode } : {}),
       ...(rawTraits.essential !== undefined ? { essential: rawTraits.essential } : {}),
       ...(account !== undefined ? { account } : {}),
+      ...(credential !== undefined ? { credential } : {}),
     };
   }
 
@@ -376,6 +445,24 @@ export function validateAppManifest(value: unknown, expectedId?: string): AppMan
       throw new Error(`App "${id}".configSchema must be an object schema with type: "object".`);
     }
     validateSchemaStructure(value.configSchema, `App "${id}".configSchema`);
+    if (traits?.credential) {
+      const properties = isPlainObject(value.configSchema.properties)
+        ? (value.configSchema.properties as Record<string, JsonSchema>)
+        : undefined;
+      if (traits.credential.aliasField) {
+        const aliasProp = properties?.[traits.credential.aliasField];
+        if (!isPlainObject(aliasProp) || aliasProp.type !== 'string' || aliasProp.credential !== true) {
+          throw new Error(
+            `App "${id}".traits.credential.aliasField "${traits.credential.aliasField}" must reference a top-level string configSchema property with credential: true.`,
+          );
+        }
+      }
+      if (traits.credential.providerField && (!properties || !Object.hasOwn(properties, traits.credential.providerField))) {
+        throw new Error(
+          `App "${id}".traits.credential.providerField "${traits.credential.providerField}" must reference a top-level configSchema property.`,
+        );
+      }
+    }
   }
 
   const manifest: AppManifest = {

@@ -1,3 +1,5 @@
+import { CREDENTIAL_ENV_RE } from './credential-target.js';
+
 /**
  * Concise display labels for well-known built-in catalog providers.
  * Actual provider list, fresh default vision models, and credential env names
@@ -57,7 +59,7 @@ export const BOOTSTRAP_BUILTIN_PROVIDERS = [
   { id: 'mistral', name: 'Mistral', baseUrl: 'https://api.mistral.ai', apiKeyEnv: 'MISTRAL_API_KEY', visionCount: 19, defaultModel: 'mistral-5-flash', directCn: false, featuredRank: null },
 ];
 
-export const CREDENTIAL_ENV_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
+export { CREDENTIAL_ENV_RE };
 
 const GENERIC_CUSTOM_PROVIDERS = new Set(['custom', 'custom-vision', 'openai-compatible', 'default']);
 const GENERIC_HOST_PREFIXES = new Set(['www', 'api', 'open', 'gateway', 'proxy', 'relay', 'router', 'llm', 'ai', 'chat', 'models', 'v1', 'v2']);

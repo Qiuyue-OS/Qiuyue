@@ -10,6 +10,8 @@ import { parseHTML } from 'linkedom';
 import { render } from 'preact';
 import { act } from 'preact/test-utils';
 import { Credentials } from '../src/credentials.js';
+import { validateAppManifest } from '../src/app-manifest.js';
+import { appCredentialPolicy, credentialTarget } from '../src/webui/public/credential-target.js';
 import { appCredentials, loadConfig, resolveDefaultGalleryDirectory } from '../src/config.js';
 import { html, setLang, Toasts } from '../src/webui/public/lib.js';
 import {
@@ -2645,4 +2647,154 @@ test('SchemaFields Reset to default synchronously clears invalid JSON drafts and
   assert.equal(root.querySelector('#edit-probe_main-extra')?.getAttribute('aria-invalid'), 'false');
   assert.equal(JSON.parse(root.querySelector<HTMLTextAreaElement>('#edit-probe_main-extra')!.value).mode, 'safe');
   assert.equal(saveButton().disabled, false, 'Save unlocks once every invalid field is reset');
+}));
+
+test('formal traits.credential declarations validate strictly and unify backend/frontend credential target and policy without app-ID hardcoding', t => withAppsPage(async ({ dir, port, call }) => {
+  // 1. Manifest validation enforces traits.credential schema & aliasField link
+  assert.throws(() => validateAppManifest({
+    id: 'bad-cred',
+    apiVersion: 3,
+    traits: { credential: { unknownKey: true } as any },
+  }), /unknown field/);
+  assert.throws(() => validateAppManifest({
+    id: 'bad-cred',
+    apiVersion: 3,
+    traits: { credential: { aliasField: 'plainField' } },
+    configSchema: { type: 'object', properties: { plainField: { type: 'string' } } },
+  }), /credential: true/);
+  assert.throws(() => validateAppManifest({
+    id: 'bad-cred',
+    apiVersion: 3,
+    traits: { credential: { providerDefaultEnvs: { alpha: 'ALPHA_KEY' } } },
+  }), /requires traits\.credential\.providerField/);
+  assert.throws(() => validateAppManifest({
+    id: 'bad-cred',
+    apiVersion: 3,
+    traits: { credential: { defaultEnv: 'bad key!' } },
+  }), /environment variable name syntax/);
+
+  // 2. Third-party app declaring traits.credential works end-to-end without any app-ID special cases
+  const customDir = join(dir, 'apps', 'custom-cloud');
+  mkdirSync(customDir, { recursive: true });
+  const customManifest = validateAppManifest({
+    id: 'custom-cloud',
+    apiVersion: 3,
+    version: '1.0.0',
+    name: 'Custom Cloud',
+    category: 'utility',
+    traits: {
+      multiInstance: true,
+      reload: 'hot',
+      essential: false,
+      credential: {
+        aliasField: 'cloudKeyEnv',
+        providerField: 'backend',
+        providerDefaultEnvs: { alpha: 'ALPHA_CLOUD_KEY', beta: 'BETA_CLOUD_KEY' },
+        precedence: 'settings-first',
+        policy: 'essential',
+      },
+    },
+    defaults: { backend: 'alpha' },
+    configSchema: {
+      type: 'object',
+      properties: {
+        backend: { type: 'string', enum: ['alpha', 'beta'], title: 'Backend' },
+        cloudKeyEnv: { type: 'string', pattern: '^[A-Za-z_][A-Za-z0-9_]*$', credential: true, title: 'Cloud Key Env' },
+      },
+    },
+  });
+  writeFileSync(join(customDir, 'app.json'), JSON.stringify(customManifest, null, 2));
+  writeFileSync(join(customDir, 'index.mjs'), 'throw new Error("ADR-0020 violation");\n');
+
+  // Shared pure strategy matches whitespace trimming, precedence, and policy
+  assert.equal(appCredentialPolicy(customManifest), 'essential');
+  assert.equal(credentialTarget('custom-cloud', customManifest, '  TOP_KEY  ', { backend: 'alpha', cloudKeyEnv: '  SET_KEY  ' }).effective, 'SET_KEY');
+  assert.equal(credentialTarget('custom-cloud', customManifest, '  TOP_KEY  ', { backend: 'alpha', cloudKeyEnv: '   ' }).effective, 'TOP_KEY');
+  assert.equal(credentialTarget('custom-cloud', customManifest, '   ', { backend: 'beta', cloudKeyEnv: '' }).effective, 'BETA_CLOUD_KEY');
+
+  // Backend enforces formal policy: essential:true without ALPHA_CLOUD_KEY is blocked (400); essential:false succeeds (200)
+  const listRes = await call('/api/apps');
+  const tpl = listRes.body.templates.find((item: any) => item.id === 'custom-cloud');
+  assert.equal(tpl.tokenPolicy, 'essential');
+  assert.deepEqual(tpl.providerTokenEnvs, { alpha: 'ALPHA_CLOUD_KEY', beta: 'BETA_CLOUD_KEY' });
+
+  const blocked = await call('/api/apps/instances', {
+    method: 'POST',
+    body: { instanceId: 'cloud_main', app: 'custom-cloud', enabled: true, essential: true, settings: { backend: 'alpha' }, hash: listRes.body.configHash },
+  });
+  assert.equal(blocked.status, 400);
+  assert.match(blocked.body.error, /ALPHA_CLOUD_KEY/);
+
+  const created = await call('/api/apps/instances', {
+    method: 'POST',
+    body: { instanceId: 'cloud_main', app: 'custom-cloud', enabled: true, essential: false, tokenEnv: 'TOP_KEY', settings: { backend: 'alpha', cloudKeyEnv: 'SET_KEY' }, hash: listRes.body.configHash },
+  });
+  assert.equal(created.status, 200);
+  const after = (await call('/api/apps')).body.instances.find((item: any) => item.instanceId === 'cloud_main');
+  assert.equal(after.tokenEnv, 'SET_KEY', 'settings-first precedence must resolve SET_KEY on backend');
+
+  // Frontend InstanceEditorModal renders single credential editor targeting SET_KEY and writes ONLY to SET_KEY (never TOP_KEY)
+  const { mount, root, window } = mountView(t);
+  const request = globalThis.fetch;
+  const writtenSecrets: string[] = [];
+  t.mock.method(globalThis, 'fetch', (url: string, init?: RequestInit) => {
+    if (url.startsWith(`http://127.0.0.1:${port}/`)) return request(url, init);
+    if (url === '/api/secrets' && init?.method === 'PUT') writtenSecrets.push(JSON.parse(String(init.body)).name);
+    return request(`http://127.0.0.1:${port}${url}`, { ...init, headers: { Authorization: `Bearer ${token}`, ...init?.headers } });
+  });
+  setLang('en');
+  render(html`<${AppsPage} />`, mount);
+  await waitUntil(() => [...root.querySelectorAll('.app-card')].some(c => c.textContent?.includes('cloud_main')), 'cloud_main loaded');
+  const card = [...root.querySelectorAll('.app-card')].find(c => c.textContent?.includes('cloud_main'))!;
+  await act(async () => { card.querySelector<HTMLButtonElement>('.app-card-foot button')!.click(); await setImmediate(); });
+
+  assert.deepEqual([...root.querySelectorAll('[data-secret-env]')].map(n => n.getAttribute('data-secret-env')), ['SET_KEY']);
+  await act(async () => { root.querySelector<HTMLButtonElement>('.inline-secret-trigger')!.click(); await setImmediate(); });
+  await act(async () => {
+    const input = root.querySelector<HTMLInputElement>('.inline-secret-input')!;
+    input.value = 'synthetic-cloud-secret';
+    input.dispatchEvent(new window.Event('input', { bubbles: true }));
+    await setImmediate();
+  });
+  await act(async () => { root.querySelector<HTMLButtonElement>('.inline-secret-box .primary')!.click(); await setImmediate(); });
+  await waitUntil(() => !root.querySelector('.inline-secret-input'), 'SET_KEY saved');
+  assert.deepEqual(writtenSecrets, ['SET_KEY']);
+
+  // Clearing cloudKeyEnv switches target to TOP_KEY; clearing tokenEnv switches to provider default (BETA_CLOUD_KEY after switching backend)
+  await act(async () => {
+    const el = root.querySelector<HTMLInputElement>('#edit-cloud_main-cloudKeyEnv')!;
+    el.value = '   ';
+    el.dispatchEvent(new window.Event('input', { bubbles: true }));
+    await setImmediate();
+  });
+  assert.deepEqual([...root.querySelectorAll('[data-secret-env]')].map(n => n.getAttribute('data-secret-env')), ['TOP_KEY']);
+  await act(async () => {
+    const el = root.querySelector<HTMLInputElement>('#edit-token-env')!;
+    el.value = '   ';
+    el.dispatchEvent(new window.Event('input', { bubbles: true }));
+    await setImmediate();
+  });
+  await act(async () => {
+    const sel = root.querySelector<HTMLSelectElement>('#edit-cloud_main-backend')!;
+    sel.querySelector<HTMLOptionElement>('option[value="beta"]')!.selected = true;
+    sel.dispatchEvent(new window.Event('change', { bubbles: true }));
+    await setImmediate();
+  });
+  assert.deepEqual([...root.querySelectorAll('[data-secret-env]')].map(n => n.getAttribute('data-secret-env')), ['BETA_CLOUD_KEY']);
+
+  // 3. Legacy compatibility boundary: YouTube 1.0.0/1.0.1 vs 1.0.2+ and Bilibili 1.0.0 anonymous + accountDefault precedence
+  const yt100 = { id: 'youtube', apiVersion: 3, version: '1.0.0', defaults: { apiKeyEnv: 'YOUTUBE_API_KEY' } } as any;
+  const yt102 = { id: 'youtube', apiVersion: 3, version: '1.0.2', defaults: { apiKeyEnv: 'YOUTUBE_API_KEY' } } as any;
+  assert.equal(credentialTarget('youtube', yt100, 'ALT_YT', { apiKeyEnv: 'SET_YT' }).effective, 'SET_YT');
+  assert.equal(credentialTarget('youtube', yt100, 'ALT_YT', { apiKeyEnv: 'SET_YT' }).legacySettingsOnly, true);
+  assert.equal(credentialTarget('youtube', yt102, 'ALT_YT', { apiKeyEnv: 'SET_YT' }).effective, 'ALT_YT');
+  assert.equal(credentialTarget('youtube', yt102, '   ', { apiKeyEnv: 'SET_YT' }).effective, 'SET_YT');
+  assert.equal(credentialTarget('youtube', yt102, '   ', { apiKeyEnv: '   ' }).effective, 'YOUTUBE_API_KEY');
+  assert.equal(credentialTarget('youtube', yt102, 'ALT_YT', { apiKeyEnv: 'SET_YT' }).legacySettingsOnly, false);
+
+  const bili100 = { id: 'bilibili', apiVersion: 3, version: '1.0.0', category: 'social', traits: { account: { platform: 'bilibili', required: false, defaultTokenEnv: 'BILIBILI_COOKIE' } } } as any;
+  assert.equal(appCredentialPolicy(bili100), 'optional');
+  assert.equal(credentialTarget('bilibili', bili100, 'BILIBILI_COOKIE', { cookieEnv: 'CUSTOM_COOKIE' }).effective, 'CUSTOM_COOKIE');
+  assert.equal(credentialTarget('bilibili', bili100, 'EXPLICIT_BILI', { cookieEnv: 'CUSTOM_COOKIE' }).effective, 'EXPLICIT_BILI');
+  assert.equal(credentialTarget('bilibili', bili100, '   ', { cookieEnv: '' }).effective, 'BILIBILI_COOKIE');
 }));

@@ -15,6 +15,8 @@ import {
   MULTI_INSTANCE_ID_PATTERN,
   PLATFORM_ID_PATTERN,
   VALID_APP_CATEGORIES,
+  VALID_CREDENTIAL_POLICIES,
+  VALID_CREDENTIAL_PRECEDENCES,
   VALID_HISTORY_PERMISSIONS,
   VALID_RELOAD_MODES,
   VALID_VIEW_LAYOUTS,
@@ -27,6 +29,7 @@ import {
   validateAppManifest,
   type AppAccountTrait,
   type AppCatalogFile,
+  type AppCredentialTrait,
   type AppManifest,
   type AppPermissions,
   type AppReloadMode,
@@ -41,6 +44,8 @@ export {
   MULTI_INSTANCE_ID_PATTERN,
   PLATFORM_ID_PATTERN,
   VALID_APP_CATEGORIES,
+  VALID_CREDENTIAL_POLICIES,
+  VALID_CREDENTIAL_PRECEDENCES,
   VALID_HISTORY_PERMISSIONS,
   VALID_RELOAD_MODES,
   VALID_VIEW_LAYOUTS,
@@ -107,6 +112,7 @@ export interface ResolvedAppTraits {
   readonly reload: AppReloadMode;
   readonly essential: boolean;
   readonly account?: ResolvedAppAccountTrait;
+  readonly credential?: AppCredentialTrait;
 }
 
 export interface SettingsValidationResult {
@@ -189,6 +195,7 @@ export function resolveAppTraits(manifest: Pick<AppManifest, 'traits'>): Resolve
     reload,
     essential,
     ...(account ? { account } : {}),
+    ...(traits?.credential ? { credential: structuredClone(traits.credential) } : {}),
   };
 }
 

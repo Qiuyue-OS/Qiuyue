@@ -60,6 +60,12 @@ export const DRAWING_MANIFEST: AppManifest = {
     multiInstance: false,
     reload: 'hot',
     essential: false,
+    credential: {
+      aliasField: 'apiKeyEnv',
+      defaultEnv: DEFAULT_DRAWING_TOKEN_ENV,
+      precedence: 'token-first',
+      policy: 'essential',
+    },
   },
   defaults: {
     baseUrl: DEFAULT_DRAWING_BASE_URL,

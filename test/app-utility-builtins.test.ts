@@ -132,6 +132,40 @@ test('all 4 singleton utility/creative manifests validate via AppRegistry and va
     });
 
     assert.deepEqual(registry.diagnostics(), []);
+    const expectedTraits: Record<string, ReturnType<typeof resolveAppTraits>> = {
+      gallery: { multiInstance: false, reload: 'hot', essential: false },
+      drawing: {
+        multiInstance: false,
+        reload: 'hot',
+        essential: false,
+        credential: {
+          aliasField: 'apiKeyEnv',
+          defaultEnv: 'MODEL_API_KEY',
+          precedence: 'token-first',
+          policy: 'essential',
+        },
+      },
+      'web-reader': { multiInstance: false, reload: 'hot', essential: false },
+      'web-search': {
+        multiInstance: false,
+        reload: 'hot',
+        essential: false,
+        credential: {
+          aliasField: 'searchKeyEnv',
+          providerField: 'provider',
+          providerDefaultEnvs: {
+            deepseek: 'DEEPSEEK_API_KEY',
+            searxng: 'SEARXNG_API_KEY',
+            tavily: 'TAVILY_API_KEY',
+            bocha: 'BOCHA_API_KEY',
+            brave: 'BRAVE_API_KEY',
+          },
+          precedence: 'token-first',
+          policy: 'optional',
+        },
+      },
+    };
+
     assert.deepEqual(
       registry.list().map(entry => ({
         id: entry.id,
@@ -148,7 +182,7 @@ test('all 4 singleton utility/creative manifests validate via AppRegistry and va
           apiVersion: 3,
           category: 'creative',
           defaultEnabled: true,
-          traits: { multiInstance: false, reload: 'hot', essential: false },
+          traits: expectedTraits.gallery,
         },
         {
           id: 'drawing',
@@ -156,7 +190,7 @@ test('all 4 singleton utility/creative manifests validate via AppRegistry and va
           apiVersion: 3,
           category: 'creative',
           defaultEnabled: false,
-          traits: { multiInstance: false, reload: 'hot', essential: false },
+          traits: expectedTraits.drawing,
         },
         {
           id: 'web-reader',
@@ -164,7 +198,7 @@ test('all 4 singleton utility/creative manifests validate via AppRegistry and va
           apiVersion: 3,
           category: 'utility',
           defaultEnabled: true,
-          traits: { multiInstance: false, reload: 'hot', essential: false },
+          traits: expectedTraits['web-reader'],
         },
         {
           id: 'web-search',
@@ -172,7 +206,7 @@ test('all 4 singleton utility/creative manifests validate via AppRegistry and va
           apiVersion: 3,
           category: 'utility',
           defaultEnabled: false,
-          traits: { multiInstance: false, reload: 'hot', essential: false },
+          traits: expectedTraits['web-search'],
         },
       ],
     );
@@ -180,7 +214,7 @@ test('all 4 singleton utility/creative manifests validate via AppRegistry and va
     // Every manifest round-trips validateAppManifest and its defaults pass its own configSchema.
     for (const manifest of [GALLERY_MANIFEST, DRAWING_MANIFEST, WEB_READER_MANIFEST, WEB_SEARCH_MANIFEST]) {
       const checked = validateAppManifest(manifest, manifest.id);
-      assert.deepEqual(resolveAppTraits(checked), { multiInstance: false, reload: 'hot', essential: false });
+      assert.deepEqual(resolveAppTraits(checked), expectedTraits[manifest.id]);
       assert.ok(checked.configSchema);
       const validDefaults = validateSettings(checked.configSchema!, checked.defaults ?? {});
       assert.equal(validDefaults.valid, true, `${manifest.id} defaults should validate: ${validDefaults.errors.join(', ')}`);

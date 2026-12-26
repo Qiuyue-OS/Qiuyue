@@ -4,10 +4,12 @@ import { writeAtomic } from './files.js';
 import { normalizeContext } from '@earendil-works/pi-ai';
 import { builtinModels } from '@earendil-works/pi-ai/providers/all';
 import { CREDENTIAL_ENV_PATTERN } from '../app-manifest.js';
+import { DRAWING_MANIFEST } from '../apps/drawing/index.js';
 import type { Config } from '../config.js';
 import { compatKeysForApi, createModelBackend, supportedThinkingLevels, validateModelConfig, type ModelConfig } from '../model.js';
 import { EmbeddingClient } from '../embedding.js';
 import { hash } from './files.js';
+import { credentialTarget, firstCredentialName, trimCredentialName } from './public/credential-target.js';
 
 export const providerApis = ['openai-completions', 'openai-responses', 'anthropic-messages', 'google-generative-ai', 'google-interactions'] as const;
 /**
@@ -34,21 +36,27 @@ export class ProviderProfiles {
     if (existsSync(this.path)) return JSON.parse(readFileSync(this.path, 'utf8')).providers;
     const seen = new Map<string, ProviderProfile>();
     const add = (name: string, api: ProviderProfile['api'], baseUrl: unknown, apiKeyEnv: unknown, compat?: Record<string, unknown>) => {
-      if (typeof baseUrl !== 'string' || !baseUrl || typeof apiKeyEnv !== 'string' || !apiKeyEnv) return;
-      const key = `${new URL(baseUrl).href.replace(/\/+$/, '')}|${api}|${apiKeyEnv}`;
+      const urlText = typeof baseUrl === 'string' ? baseUrl.trim() : '';
+      const envName = trimCredentialName(apiKeyEnv);
+      if (!urlText || !envName) return;
+      const key = `${new URL(urlText).href.replace(/\/+$/, '')}|${api}|${envName}`;
       // Stable until saved, so an edit made from one listing still finds its entry.
-      if (!seen.has(key)) seen.set(key, { id: `seed-${hash(key).slice(0, 12)}`, name, api, baseUrl, apiKeyEnv, ...(compat ? { compat } : {}) });
+      if (!seen.has(key)) seen.set(key, { id: `seed-${hash(key).slice(0, 12)}`, name, api, baseUrl: urlText, apiKeyEnv: envName, ...(compat ? { compat } : {}) });
     };
     for (const [name, model] of [['model', raw.model], ['review.model', raw.review?.model], ['compaction.model', raw.compaction?.model]] as const) {
-      try { if (model?.api) add(model.provider ?? name, model.api, model.baseUrl, model.apiKeyEnv ?? 'MODEL_API_KEY', model.compat); }
+      try { if (model?.api) add(model.provider ?? name, model.api, model.baseUrl, firstCredentialName(model.apiKeyEnv, 'MODEL_API_KEY'), model.compat); }
       catch { /* an invalid endpoint does not hide the others */ }
     }
     if (raw.embedding?.enabled === true) {
-      try { add(`${new URL(raw.embedding?.baseUrl).host}`, 'openai-completions', raw.embedding?.baseUrl, raw.embedding?.apiKeyEnv || 'MODEL_API_KEY'); } catch { /* likewise */ }
+      try { add(`${new URL(raw.embedding?.baseUrl).host}`, 'openai-completions', raw.embedding?.baseUrl, firstCredentialName(raw.embedding?.apiKeyEnv, 'MODEL_API_KEY')); } catch { /* likewise */ }
     }
     const drawing = raw.apps?.drawing && typeof raw.apps.drawing === 'object' ? raw.apps.drawing : undefined;
     if (drawing && drawing.enabled !== false) {
-      try { add(`${new URL(drawing?.settings?.baseUrl).host}`, 'openai-completions', drawing?.settings?.baseUrl, drawing?.tokenEnv ?? drawing?.settings?.apiKeyEnv ?? 'MODEL_API_KEY'); } catch { /* likewise */ }
+      try {
+        const drawingSettings = drawing.settings && typeof drawing.settings === 'object' ? drawing.settings : {};
+        const { effective } = credentialTarget('drawing', DRAWING_MANIFEST, drawing.tokenEnv, drawingSettings);
+        add(`${new URL(drawingSettings.baseUrl).host}`, 'openai-completions', drawingSettings.baseUrl, effective);
+      } catch { /* likewise */ }
     }
     return [...seen.values()];
   }

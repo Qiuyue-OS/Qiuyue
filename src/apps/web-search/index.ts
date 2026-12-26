@@ -183,6 +183,13 @@ export const WEB_SEARCH_MANIFEST: AppManifest = {
     multiInstance: false,
     reload: 'hot',
     essential: false,
+    credential: {
+      aliasField: 'searchKeyEnv',
+      providerField: 'provider',
+      providerDefaultEnvs: { ...WEB_SEARCH_PROVIDER_TOKEN_ENVS },
+      precedence: 'token-first',
+      policy: 'optional',
+    },
   },
   defaults: {
     provider: DEFAULT_WEB_SEARCH_PROVIDER,

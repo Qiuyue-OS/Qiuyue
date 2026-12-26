@@ -927,6 +927,59 @@ test('providers start from enabled configured endpoints (skipping disabled templ
   assert.deepEqual((await call('/api/providers')).body.providers, [native]);
 }));
 
+test('ProviderProfiles trims whitespace and falls back cleanly on hand-written empty tokenEnv or apiKeyEnv (R-4)', () => page(async (call, dir) => {
+  const cfgPath = join(dir, 'config.json');
+  const writeRaw = (mutator: (raw: Record<string, any>) => void) => {
+    const raw = JSON.parse(readFileSync(cfgPath, 'utf8'));
+    mutator(raw);
+    writeFileSync(cfgPath, JSON.stringify(raw, null, 2) + '\n');
+  };
+
+  // 1. Hand-written empty tokenEnv falls back to drawing.settings.apiKeyEnv
+  writeRaw(raw => {
+    raw.apps.drawing = {
+      app: 'drawing',
+      enabled: true,
+      tokenEnv: '',
+      settings: { baseUrl: 'https://draw.example/v1', model: 'img-1', timeoutMs: 300000, dir: 'data/drawings', apiKeyEnv: 'DRAW_KEY' },
+    };
+  });
+  let listed = await call('/api/providers');
+  assert.equal(listed.status, 200);
+  assert.equal(listed.body.providers.length, 1);
+  assert.equal(listed.body.providers[0].apiKeyEnv, 'DRAW_KEY');
+
+  // 2. Whitespace-only tokenEnv and apiKeyEnv fall back to MODEL_API_KEY
+  writeRaw(raw => {
+    raw.apps.drawing.tokenEnv = '   ';
+    raw.apps.drawing.settings.apiKeyEnv = '   ';
+  });
+  listed = await call('/api/providers');
+  assert.equal(listed.body.providers.length, 1);
+  assert.equal(listed.body.providers[0].apiKeyEnv, 'MODEL_API_KEY');
+
+  // 3. Whitespace-padded tokenEnv is trimmed cleanly, and custom model/embedding whitespace apiKeyEnv falls back to MODEL_API_KEY
+  writeRaw(raw => {
+    raw.apps.drawing.tokenEnv = '  CUSTOM_DRAW_KEY  ';
+    raw.embedding = { enabled: true, baseUrl: 'https://embed.example/v1', model: 'emb-1', apiKeyEnv: '   ' };
+    raw.model = {
+      provider: 'custom-chat',
+      id: 'chat-1',
+      api: 'openai-completions',
+      baseUrl: 'https://chat.example/v1',
+      apiKeyEnv: '   ',
+      input: ['text', 'image'],
+      contextWindow: 128000,
+      maxTokens: 4096,
+    };
+  });
+  listed = await call('/api/providers');
+  const byHost = new Map(listed.body.providers.map((item: any) => [item.name, item.apiKeyEnv]));
+  assert.equal(byHost.get('draw.example'), 'CUSTOM_DRAW_KEY');
+  assert.equal(byHost.get('embed.example'), 'MODEL_API_KEY');
+  assert.equal(byHost.get('custom-chat'), 'MODEL_API_KEY');
+}));
+
 test('the working context identity follows the persona, prompt, and tools, while preserving continuity across model changes', () => {
   const dir = mkdtempSync(join(tmpdir(), 'qiuyue-identity-'));
   try {

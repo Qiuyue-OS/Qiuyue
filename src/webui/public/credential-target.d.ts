@@ -1,4 +1,24 @@
-import type { AppManifest } from '@qiuyue-os/app-sdk';
+import type { AppCredentialPolicy, AppManifest, AppTraits } from '@qiuyue-os/app-sdk';
+
+export const CREDENTIAL_ENV_RE: RegExp;
+
+export function trimCredentialName(value: unknown): string;
+
+export function firstCredentialName(...values: unknown[]): string;
+
+export function appCredentialPolicy(
+  manifest: AppManifest | undefined,
+  id?: string,
+): AppCredentialPolicy;
+
+export function requiresCredentialToEnable(options: {
+  traits?: AppTraits;
+  manifest?: AppManifest;
+  appId?: string;
+  effectiveEssential?: boolean;
+  effectiveTokenEnv?: unknown;
+  policy?: AppCredentialPolicy;
+}): boolean;
 
 export function credentialTarget(
   id: string,
@@ -6,4 +26,12 @@ export function credentialTarget(
   tokenEnv: unknown,
   settings: Record<string, unknown>,
   providerKeys?: Readonly<Record<string, string>>,
-): { field?: string; fallback: string; effective: string; legacyYoutube: boolean; key: string };
+): {
+  field?: string;
+  fallback: string;
+  effective: string;
+  legacyYoutube: boolean;
+  legacySettingsOnly: boolean;
+  policy: AppCredentialPolicy;
+  key: string;
+};

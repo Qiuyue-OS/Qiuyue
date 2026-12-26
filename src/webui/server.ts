@@ -37,8 +37,7 @@ import {
 } from '../app-manifest.js';
 import type { AppRegistryEntry } from '../app-registry.js';
 import { BUILTIN_APP_IDS } from '../apps/index.js';
-import { credentialTarget } from './public/credential-target.js';
-import { WEB_SEARCH_PROVIDER_TOKEN_ENVS } from '../apps/web-search/index.js';
+import { appCredentialPolicy, credentialTarget, requiresCredentialToEnable } from './public/credential-target.js';
 import type { DeferredTool } from '../prompts.js';
 import { itemizeSystemPrompt, maskInlineData } from '../prompt-itemization.js';
 import { createCredentialGuard, assertNotCredentialDocument, readOperatorText } from '../credential-guard.js';
@@ -400,10 +399,19 @@ function isHealthAppsReport(value: unknown): value is HealthAppsReport {
     && Array.isArray(value.items);
 }
 
-const SINGLETON_FALLBACK_TOKENS: Readonly<Record<string, string>> = Object.freeze({
-  drawing: 'MODEL_API_KEY',
-  'web-search': 'DEEPSEEK_API_KEY',
-});
+function declaredFallbackCredentialNames(entries: readonly AppRegistryEntry[]): string[] {
+  const names = new Set<string>();
+  for (const entry of entries) {
+    const credTrait = entry.manifest.traits?.credential;
+    if (credTrait?.defaultEnv && CREDENTIAL_ENV_PATTERN.test(credTrait.defaultEnv)) {
+      names.add(credTrait.defaultEnv);
+    }
+    for (const envName of Object.values(credTrait?.providerDefaultEnvs ?? {})) {
+      if (CREDENTIAL_ENV_PATTERN.test(envName)) names.add(envName);
+    }
+  }
+  return [...names];
+}
 
 function mergeAppSettings(
   defaults: Record<string, unknown> | undefined,
@@ -428,7 +436,7 @@ function resolveInstanceTokenEnv(
   rawObj: Record<string, unknown>,
   mergedSettings: Record<string, unknown>,
 ): string | null {
-  const target = credentialTarget(appId, entry?.manifest, rawObj.tokenEnv, mergedSettings, WEB_SEARCH_PROVIDER_TOKEN_ENVS);
+  const target = credentialTarget(appId, entry?.manifest, rawObj.tokenEnv, mergedSettings, entry?.manifest.traits?.credential?.providerDefaultEnvs);
   if (target.effective) return target.effective;
   if (entry) {
     for (const field of manifestCredentialFields(entry.manifest)) {
@@ -437,20 +445,6 @@ function resolveInstanceTokenEnv(
     }
   }
   return null;
-}
-
-// Essential controls startup failure handling. Credential fields may only
-// unlock optional operations, e.g. YouTube search on an anonymous reader.
-function appTokenPolicy(entry: AppRegistryEntry) {
-  const account = entry.traits.account;
-  if (account?.tokenOptional) return 'optional';
-  if (account?.tokenFormat || account?.required) return 'required';
-  // Older optional social accounts predate the explicit tokenOptional flag.
-  if (account && account.tokenOptional === undefined && entry.manifest.category === 'social'
-    && (entry.id === 'bilibili' || entry.id === 'xiaohongshu') && account.platform === entry.id
-    && /^1\.0\.[01]$/.test(entry.manifest.version ?? '')) return 'optional';
-  if (account || entry.id === 'drawing') return 'essential';
-  return 'optional';
 }
 
 function assertEssentialInstanceCredentials(
@@ -463,12 +457,16 @@ function assertEssentialInstanceCredentials(
   if (!enabled) return;
 
   const account = entry.traits.account;
-  const policy = appTokenPolicy(entry);
   const essential = typeof payload.essential === 'boolean' ? payload.essential : entry.traits.essential;
-  if (policy === 'optional' || (policy === 'essential' && !essential)) return;
   const settings = mergeAppSettings(entry.manifest.defaults, isPlainObject(payload.settings) ? payload.settings : {});
   const tokenEnv = resolveInstanceTokenEnv(entry.id, entry, payload, settings);
-  if (!tokenEnv) return;
+  if (!requiresCredentialToEnable({
+    traits: entry.traits,
+    manifest: entry.manifest,
+    appId: entry.id,
+    effectiveEssential: essential,
+    effectiveTokenEnv: tokenEnv,
+  }) || !tokenEnv) return;
 
   const token = credentials.get(tokenEnv)?.trim() ?? '';
   const appLabel = entry.manifest.name ?? entry.id;
@@ -1636,13 +1634,14 @@ export class WebUi {
       const { info: updateInfo } = officialPackageUpdates(this.desktopMeta.bundledAppsDir, appsDirectory);
       const templates = discoveredEntries.map(entry => {
         const update = updateInfo(entry.id, entry.manifest.version);
+        const providerTokenEnvs = entry.manifest.traits?.credential?.providerDefaultEnvs;
         return {
           id: entry.id,
           origin: entry.origin,
           manifest: entry.manifest,
           traits: entry.traits,
-          tokenPolicy: appTokenPolicy(entry),
-          ...(entry.id === 'web-search' ? { providerTokenEnvs: WEB_SEARCH_PROVIDER_TOKEN_ENVS } : {}),
+          tokenPolicy: appCredentialPolicy(entry.manifest, entry.id),
+          ...(providerTokenEnvs ? { providerTokenEnvs } : {}),
           category: entry.manifest.category ?? 'utility',
           provides: entry.manifest.provides ?? [],
           requires: entry.manifest.requires ?? [],
@@ -1665,7 +1664,7 @@ export class WebUi {
       const credRefs = appCredentialReferences({ appsDirectory, apps: config?.apps ?? (rawAppsObj as Record<string, any>) }, registry);
       const credNames = new Set<string>([
         ...credRefs.map(ref => ref.name),
-        ...Object.values(SINGLETON_FALLBACK_TOKENS),
+        ...declaredFallbackCredentialNames(discoveredEntries),
       ]);
       for (const value of Object.values(rawAppsObj)) {
         if (isPlainObject(value) && typeof value.tokenEnv === 'string' && CREDENTIAL_ENV_PATTERN.test(value.tokenEnv)) {
@@ -2587,10 +2586,10 @@ export class WebUi {
       if (typeof body.name !== 'string' || !body.name) throw new HttpError(400, 'A credential name is required.');
       if (typeof body.revision !== 'string') throw new HttpError(400, 'Reload the credential list before saving.');
       const current = this.current();
-      const { usedBy: allUsedBy } = this.credentialUsage(current, { forDisplay: false });
+      const allUsage = this.credentialUsage(current, { forDisplay: false });
       const { usedBy } = this.credentialUsage(current, { forDisplay: true });
       const credentials = this.files.credentials();
-      this.allKnownSecrets(current, credentials, allUsedBy);
+      this.allKnownSecrets(current, credentials, allUsage);
       if (body.revision !== credentials.revision) {
         throw new CredentialConflictError('Credentials changed since this page loaded. Reload before saving.');
       }
@@ -2821,7 +2820,7 @@ export class WebUi {
       refsByName.set(ref.name, list);
     }
     try { for (const profile of this.providers.list(raw)) use(profile.apiKeyEnv, `provider:${profile.name}`); } catch { /* unreadable providers add no names */ }
-    return { usedBy, refsByName };
+    return { usedBy, refsByName, fallbackNames: declaredFallbackCredentialNames(registry.list()) };
   }
   /** Keep raw redaction values separate from the masked credential metadata returned to the browser. */
   private rememberSecrets(values: Iterable<string>) {
@@ -2829,30 +2828,28 @@ export class WebUi {
     if (this.token) this.#seenSecrets.add(this.token);
     return [...this.#seenSecrets].sort((a, b) => b.length - a.length);
   }
-  private allKnownSecrets(current = this.current(), credentials = this.files.credentials(), usedBy = this.credentialUsage(current, { forDisplay: false }).usedBy) {
-    const names = new Set([
+  private allKnownSecrets(current = this.current(), credentials = this.files.credentials(), usage = this.credentialUsage(current, { forDisplay: false })) {
+    const names = new Set<string>([
       ...this.managementTokenEnvNames(current.raw),
-      ...Object.values(SINGLETON_FALLBACK_TOKENS),
-      ...Object.values(WEB_SEARCH_PROVIDER_TOKEN_ENVS),
-      ...usedBy.keys(),
+      ...usage.fallbackNames,
+      ...usage.usedBy.keys(),
     ]);
     for (const name of explicitAppCredentialNames(current.raw.apps)) names.add(name);
     return this.rememberSecrets(credentials.valuesForRedaction(names));
   }
   private secrets() {
     const current = this.current();
-    const { usedBy: allUsedBy } = this.credentialUsage(current, { forDisplay: false });
+    const allUsage = this.credentialUsage(current, { forDisplay: false });
     const { usedBy, refsByName } = this.credentialUsage(current, { forDisplay: true });
     const credentials = this.files.credentials();
-    this.allKnownSecrets(current, credentials, allUsedBy);
+    this.allKnownSecrets(current, credentials, allUsage);
     const hidden = this.desktopMeta.desktop
       ? new Set(this.managementTokenEnvNames(current.raw).filter(name => !usedBy.has(name)))
       : new Set<string>();
-    const displayNames = new Set(usedBy.keys());
-    const setCandidates = new Set([
-      ...allUsedBy.keys(),
-      ...Object.values(SINGLETON_FALLBACK_TOKENS),
-      ...Object.values(WEB_SEARCH_PROVIDER_TOKEN_ENVS),
+    const displayNames = new Set<string>(usedBy.keys());
+    const setCandidates = new Set<string>([
+      ...allUsage.usedBy.keys(),
+      ...allUsage.fallbackNames,
     ]);
     // Retain configured non-empty secrets (including env-only keys on disabled features) so operators can still inspect them.
     for (const name of setCandidates) {

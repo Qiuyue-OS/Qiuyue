@@ -41,6 +41,8 @@ export type AppCategory = 'chat' | 'social' | 'creative' | 'utility' | 'embodime
 export type AppReloadMode = 'hot' | 'restart';
 export type AppHistoryPermission = 'none' | 'self';
 export type AppDeclarativeViewLayout = 'list' | 'grid' | 'audio' | 'cards';
+export type AppCredentialPrecedence = 'token-first' | 'settings-first' | 'settings-over-default-token';
+export type AppCredentialPolicy = 'optional' | 'essential' | 'required';
 
 /** Optional static least-privilege permissions declared in `app.json`. Omitting `permissions` keeps legacy unrestricted behavior. */
 export interface AppManifestPermissions {
@@ -98,6 +100,22 @@ export interface AppAccountTrait {
   tokenFormat?: 'non-empty' | 'id-token';
 }
 
+/** Declares credential alias, fallback, precedence, and enablement policy in `app.json`. */
+export interface AppCredentialTrait {
+  /** Top-level `configSchema.properties` key that aliases instance `tokenEnv` (must declare `credential: true`). */
+  aliasField?: string;
+  /** Default credential environment variable name when neither `tokenEnv` nor `aliasField` is set. */
+  defaultEnv?: string;
+  /** Optional `configSchema.properties` key selecting a provider for `providerDefaultEnvs`. */
+  providerField?: string;
+  /** Mapping from provider values to default credential environment variable names. */
+  providerDefaultEnvs?: Record<string, string>;
+  /** Resolution order between top-level `tokenEnv` and `settings[aliasField]` (defaults to `'token-first'`). */
+  precedence?: AppCredentialPrecedence;
+  /** Whether a credential is required when enabling an instance (`'optional'`, `'essential'`, or `'required'`). */
+  policy?: AppCredentialPolicy;
+}
+
 /** Declarative runtime traits governing instantiation, reloadability, startup criticality, and identity. */
 export interface AppTraits {
   /**
@@ -115,6 +133,8 @@ export interface AppTraits {
   essential?: boolean;
   /** External account trait; when an instance sets accountId, `${platform}:${accountId}` must be globally unique. */
   account?: AppAccountTrait;
+  /** Optional declarative credential resolution and enablement policy. */
+  credential?: AppCredentialTrait;
 }
 
 /** Bound platform account identity for an App Instance. */
