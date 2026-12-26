@@ -231,6 +231,14 @@ function renderMemory() {
   status.textContent = statusKey === 'corrected' ? m.statusCorrected : statusKey === 'retired' ? m.statusRetired : '';
 }
 
+function focusMemoryControl(control) {
+  control.focus({ preventScroll: true });
+  const box = control.getBoundingClientRect?.();
+  if (box && (box.top < $('[data-top]').getBoundingClientRect().bottom + 6 || box.bottom > window.innerHeight - 6)) {
+    control.scrollIntoView?.({ block: 'center', behavior: 'instant' });
+  }
+}
+
 function showPanel(name) {
   openPanel = name;
   for (const panel of $$('[data-panel]', memo)) panel.hidden = panel.dataset.panel !== name;
@@ -238,7 +246,7 @@ function showPanel(name) {
   if (name === 'correct') {
     editor.value = versions.at(-1);
     paintDiff();
-    editor.focus({ preventScroll: true });
+    focusMemoryControl(editor);
   }
   if (name) reveal(part(name));
 }
@@ -262,7 +270,7 @@ for (const button of $$('[data-cancel]', memo)) {
   button.addEventListener('click', () => {
     const name = openPanel;
     showPanel(null);
-    if (name) trigger(name).focus({ preventScroll: true });
+    if (name) focusMemoryControl(trigger(name));
   });
 }
 editor.addEventListener('input', paintDiff);
@@ -274,19 +282,21 @@ part('correct').addEventListener('submit', event => {
   statusKey = 'corrected';
   showPanel(null);
   renderMemory();
-  trigger('correct').focus({ preventScroll: true });
+  focusMemoryControl(trigger('correct'));
 });
 $('[data-confirm="retire"]', memo).addEventListener('click', () => {
   retired = true;
   statusKey = 'retired';
   showPanel(null);
   renderMemory();
+  focusMemoryControl(trigger('source'));
 });
 $('[data-confirm="forget"]', memo).addEventListener('click', () => {
   gone = true;
   statusKey = '';
   showPanel(null);
   renderMemory();
+  focusMemoryControl($('[data-reset]', memo));
 });
 $('[data-reset]', memo).addEventListener('click', () => {
   versions = [spec.memory.original];
@@ -295,7 +305,7 @@ $('[data-reset]', memo).addEventListener('click', () => {
   statusKey = '';
   showPanel('source');
   renderMemory();
-  trigger('source').focus({ preventScroll: true });
+  focusMemoryControl(trigger('source'));
 });
 
 /* ---------- install ---------- */
@@ -389,6 +399,17 @@ const docLinks = $$('[data-doc]').map(a => {
 });
 const languageLink = $('#language');
 
+function syncLanguageLink() {
+  const url = new URL(location.href);
+  const toEnglish = lang === 'zh';
+  if (toEnglish) url.searchParams.delete('lang');
+  else url.searchParams.set('lang', 'zh');
+  const path = staticLang === 'en'
+    ? (toEnglish ? './' : '../')
+    : (toEnglish ? 'en/' : url.pathname);
+  languageLink.href = path + url.search + url.hash;
+}
+
 function renderPersonas() {
   const list = $('[data-personas]');
   list.replaceChildren(...spec.personas.map(p => {
@@ -442,16 +463,9 @@ function applyLanguage(nextLang) {
   setMeta('meta[name="twitter:image:alt"]', spec.ogImageAlt);
 
   // Language switcher link (preserves hash; links static entry points cleanly)
-  const other = lang === 'en' ? 'zh' : 'en';
-  if (staticLang === 'en') {
-    languageLink.href = other === 'zh' ? `../?lang=zh${location.hash}` : `./${location.hash}`;
-  } else {
-    const url = new URL(location.href);
-    url.searchParams.set('lang', other);
-    languageLink.href = other === 'en' ? `en/${location.hash}` : url.pathname + url.search + url.hash;
-  }
+  syncLanguageLink();
   languageLink.lang = spec.langSwitchLang;
-  languageLink.hreflang = other === 'zh' ? 'zh-CN' : 'en';
+  languageLink.hreflang = lang === 'en' ? 'zh-CN' : 'en';
   languageLink.textContent = spec.langSwitchLabel;
   languageLink.setAttribute('aria-label', spec.langSwitchAria);
 
@@ -539,6 +553,7 @@ function applyLanguage(nextLang) {
 }
 
 languageLink.addEventListener('click', event => {
+  syncLanguageLink();
   if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
   const next = lang === 'en' ? 'zh' : 'en';
   remember('lang', next);
@@ -551,6 +566,9 @@ languageLink.addEventListener('click', event => {
   url.searchParams.set('lang', next);
   try { history.replaceState(history.state, '', url.href); } catch {}
   applyLanguage(next);
+  // The translated sections above the fragment may have different heights.
+  const hash = LEGACY_HASH[url.hash] || url.hash;
+  if (hash) document.getElementById(hash.slice(1))?.scrollIntoView?.({ behavior: 'instant' });
 });
 
 // Preserve compatibility with legacy inbound anchor links (e.g. README #playground).
@@ -566,7 +584,17 @@ function followLegacyHash() {
   const target = LEGACY_HASH[location.hash];
   if (target) $(target)?.scrollIntoView?.({ behavior: 'auto' });
 }
-if (typeof addEventListener === 'function') addEventListener('hashchange', followLegacyHash);
+if (typeof addEventListener === 'function') {
+  addEventListener('hashchange', () => {
+    syncLanguageLink();
+    followLegacyHash();
+  });
+  addEventListener('popstate', () => {
+    const requested = new URL(location.href).searchParams.get('lang');
+    if ((requested === 'zh' || requested === 'en') && requested !== lang) applyLanguage(requested);
+    else syncLanguageLink();
+  });
+}
 
 applyLanguage(lang);
 followLegacyHash();

@@ -48,12 +48,68 @@ function openSite(language: 'zh' | 'en' = 'zh', hash = '#product', entry: 'root'
   };
   runInNewContext(app, {
     document, window, URL, location, history, localStorage,
+    addEventListener: window.addEventListener.bind(window),
     navigator: { userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)', platform: 'Win32' },
     matchMedia: () => ({ matches: false }),
     setTimeout, clearTimeout,
   });
-  return { get, document, location, localStorageWrites, click: (selector: string) => get(selector).click() };
+  return { get, document, location, localStorageWrites, click: (selector: string) => get(selector).click(),
+    navigate(event: string, href: string) {
+      location.href = new URL(href, location).href;
+      window.dispatchEvent(new window.Event(event));
+    } };
 }
+
+test('both static pages link directly to desktop downloads and retain the setup deep link', () => {
+  for (const page of [html, enHtml]) {
+    const { document } = parseHTML(page);
+    for (const link of ['[data-t="navDownload"]', '[data-t="ctaDownload"]']) {
+      assert.equal(document.querySelector(link)!.closest('a')!.getAttribute('href'), '#download');
+    }
+    assert.equal(document.querySelectorAll('#download').length, 1);
+    assert.equal(document.querySelectorAll('#download [data-os]').length, 3);
+    assert.ok(document.querySelector('#download [data-dl-label]'));
+    assert.ok(document.querySelector('#start .steps'));
+  }
+});
+
+test('language links follow fragment navigation and history without losing other parameters', () => {
+  const en = openSite('en', '#start', 'en');
+  en.navigate('hashchange', '?ref=a&ref=b#download');
+  assert.equal(en.get('#language').getAttribute('href'), '../?ref=a&ref=b&lang=zh#download');
+  en.navigate('popstate', '#memory');
+  assert.equal(en.get('#language').getAttribute('href'), '../?ref=a&ref=b&lang=zh#memory');
+  const root = openSite();
+  root.navigate('hashchange', '?lang=zh&ref=a#download');
+  assert.equal(root.get('#language').getAttribute('href'), 'en/?ref=a#download');
+  root.click('#language');
+  assert.equal(root.location.hash, '#download');
+  assert.equal(root.location.searchParams.get('ref'), 'a');
+  root.navigate('popstate', '?lang=zh&ref=a#start');
+  assert.equal(root.document.documentElement.dataset.lang, 'zh');
+  assert.equal(root.get('#language').getAttribute('href'), 'en/?ref=a#start');
+});
+
+test('retiring and forgetting move focus to a visible next action and keep the status message', () => {
+  for (const lang of ['zh', 'en'] as const) {
+    const { document, click, get } = openSite(lang);
+    const focus: string[] = [];
+    for (const sel of ['[data-act="source"]', '[data-reset]']) {
+      get(sel).addEventListener('focus', () => {
+        assert.equal(get(sel).closest('[hidden]'), null);
+        focus.push(sel);
+      });
+    }
+    click('[data-act="retire"]');
+    click('[data-confirm="retire"]');
+    assert.ok(get('[role="status"][data-status]').textContent);
+    click('[data-act="forget"]');
+    click('[data-confirm="forget"]');
+    assert.ok(document.querySelector('[data-gone]:not([hidden]) [role="status"]')?.textContent);
+    click('[data-reset]');
+    assert.deepEqual(focus, ['[data-act="source"]', '[data-reset]', '[data-act="source"]']);
+  }
+});
 
 function published(relative: string, fromBase = base) {
   const url = new URL(relative, fromBase);
