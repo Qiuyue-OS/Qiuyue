@@ -42,7 +42,7 @@ import {
 } from './domain.js';
 import { parseConversationRef, parsePersonRef, type ConversationType } from './identity.js';
 import { atModelPath, independentModelUses, modelReadiness, validateModelConfig, type ModelConfig, type ModelPath } from './model.js';
-import { createCredentialGuard } from './credential-guard.js';
+import { createCredentialGuard, readOperatorText } from './credential-guard.js';
 import { checkSystemPrompt } from './prompts.js';
 import { DEFAULT_TIME_ZONE, isValidTimeZone } from './record-format.js';
 import { ui } from './ui-language.js';
@@ -475,7 +475,9 @@ export function loadConfig(path: string): Config {
   // Inspect the bundled example without ever reading an operator's private persona.
   // A copied configuration always uses its declared path, including a missing-file error.
   const bundledExample = resolve(path) === fileURLToPath(new URL('../config.example.json', import.meta.url));
-  const persona = readFileSync(resolve(base, bundledExample && raw.personaFile === 'persona.md' ? 'persona.example.md' : raw.personaFile), 'utf8');
+  const credentialsFile = credentialPaths(path, raw.credentialsFile).file;
+  const protectedFile = createCredentialGuard([credentialsFile, path]);
+  const persona = readOperatorText(resolve(base, bundledExample && raw.personaFile === 'persona.md' ? 'persona.example.md' : raw.personaFile), protectedFile);
 
   for (const field of ['review', 'compaction'] as const) {
     if (raw[field] !== undefined && (!raw[field] || typeof raw[field] !== 'object' || Array.isArray(raw[field]))) {
@@ -530,14 +532,14 @@ export function loadConfig(path: string): Config {
 
   const config: Config = {
     ...(identity === undefined ? {} : { identity }),
-    credentialsFile: credentialPaths(path, raw.credentialsFile).file,
+    credentialsFile,
     uiLanguage: raw.uiLanguage ?? 'en',
     timeZone: raw.timeZone ?? DEFAULT_TIME_ZONE,
     database: resolve(base, raw.database ?? 'data/life.sqlite'),
     socket: resolve(base, raw.socket ?? 'data/control.sock'),
     persona,
-    ...(raw.systemPromptFile === undefined ? {} : { systemPrompt: readFileSync(resolve(base, raw.systemPromptFile), 'utf8') }),
-    ...(policy === undefined ? {} : { systemPolicy: readFileSync(policy, 'utf8') }),
+    ...(raw.systemPromptFile === undefined ? {} : { systemPrompt: readOperatorText(resolve(base, raw.systemPromptFile), protectedFile) }),
+    ...(policy === undefined ? {} : { systemPolicy: readOperatorText(policy, protectedFile) }),
     webui: webuiSettings(raw),
     appsDirectory,
     appsDataDirectory,

@@ -39,7 +39,7 @@ import { BUILTIN_APP_IDS } from '../apps/index.js';
 import { defaultWebSearchTokenEnv, WEB_SEARCH_PROVIDER_TOKEN_ENVS } from '../apps/web-search/index.js';
 import type { DeferredTool } from '../prompts.js';
 import { itemizeSystemPrompt, maskInlineData } from '../prompt-itemization.js';
-import { createCredentialGuard } from '../credential-guard.js';
+import { createCredentialGuard, assertNotCredentialDocument, readOperatorText } from '../credential-guard.js';
 import { SnapshotProcess } from './snapshot-process.js';
 import type { SnapshotRequest } from './snapshot-worker.js';
 import { decodeCardBase64, MAX_CARD_BYTES } from '../persona-card-container.js';
@@ -1485,7 +1485,7 @@ export class WebUi {
       if (protectedFile(path) || !stat.isFile() || stat.size > 512_000) {
         throw new HttpError(400, 'Cannot export this persona file.');
       }
-      const persona = readFileSync(path, 'utf8');
+      const persona = readOperatorText(path, protectedFile);
       if (body.hash !== undefined && body.hash !== hash(persona)) throw new ConflictError('Reload the persona before exporting.');
       const pack = exportPersonaPack({
         name: this.identityName(undefined, raw), persona, tags: body.tags as string[] | undefined, creatorNotes: body.creatorNotes,
@@ -1523,6 +1523,8 @@ export class WebUi {
       const { raw, config } = this.current();
       const persona = typeof body.persona === 'string' ? body.persona : config?.persona ?? this.files.persona().text;
       const template = typeof body.template === 'string' ? body.template : config?.systemPrompt;
+      assertNotCredentialDocument(persona);
+      if (template !== undefined) assertNotCredentialDocument(template);
       let activities: ActivityPrompt[] = [], platformNotes: string[] = [], pluginSource: 'running' | 'builtin' | 'unavailable' = 'unavailable';
       let deferredTools: DeferredTool[] = [];
       try {

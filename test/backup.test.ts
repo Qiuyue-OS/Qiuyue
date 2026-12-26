@@ -2203,9 +2203,11 @@ test('hot backup excludes both running and edited credentials paths and refuses 
     writeFileSync(newFile, readFileSync(cfg.credentialsFile), { mode: 0o600 });
     linkSync(newFile, join(instance, 'alias.json'));
     raw.credentialsFile = 'data/apps/configuration/tokens.json';
-    raw.personaFile = 'operator.json';
     writeFileSync(configPath, JSON.stringify(raw));
     assert.equal(loadConfig(configPath).credentialsFile, newFile);
+    raw.personaFile = 'operator.json';
+    writeFileSync(configPath, JSON.stringify(raw));
+    assert.throws(() => loadConfig(configPath), /credential/i);
     const { backupDir } = createBackup(configPath, cfg, undefined, undefined, store);
     assert.ok(!existsSync(join(backupDir, 'apps-data/configuration/tokens.json')));
     assert.ok(!existsSync(join(backupDir, 'apps-data/configuration/alias.json')));
@@ -2216,6 +2218,7 @@ test('hot backup excludes both running and edited credentials paths and refuses 
     writeFileSync(join(backupDir, 'apps-data/configuration/tokens.json'), 'old synthetic credentials');
     assert.throws(() => inspectBackup(backupDir), /credential file/);
 
+    raw.personaFile = 'persona.md';
     for (const header of ['X-Api-Key', 'Authorization', 'x-auth-token', 'coOKie']) {
       for (const section of [raw, raw.review, raw.compaction]) {
         const previous = section.model;
@@ -2338,4 +2341,25 @@ test('policy restore failure leaves the original file and database intact and re
       after.close();
     }
   } finally { t.mock.restoreAll(); syncBuiltinESMExports(); }
+});
+
+test('restore preflight refuses credential-shaped operator documents in a snapshot or a destination', t => {
+  const { dir, configPath, cfg } = setupWorkspace();
+  t.after(() => rmSync(dir, { force: true, recursive: true }));
+  const store = new Store(cfg.database);
+  const { backupDir } = createBackup(configPath, cfg, undefined, undefined, store);
+  store.close();
+  const marker = 'synthetic-old-fixture-key';
+  const old = JSON.stringify({ changes: [], credentials: { KEY: marker }, version: 1 }, null, 2);
+  const persona = join(backupDir, 'persona', 'persona.md');
+  const text = readFileSync(persona);
+  writeFileSync(persona, old);
+  assert.throws(() => inspectBackup(backupDir), /credential/i);
+  writeFileSync(persona, text);
+  writeFileSync(join(dir, 'system-prompt.md'), old);
+  for (const dryRun of [true, false]) {
+    assert.throws(() => restoreBackup(backupDir, configPath, { dryRun }), (e: Error) => /credential/i.test(e.message) && !e.message.includes(marker));
+  }
+  assert.equal(readFileSync(join(dir, 'system-prompt.md'), 'utf8'), old);
+  assert.ok(!readdirSync(join(dir, 'data/backups')).some(name => name.startsWith('pre-restore-')));
 });

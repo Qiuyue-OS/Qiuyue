@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, wri
 import { dirname, join, resolve } from 'node:path';
 import { Credentials, credentialPaths } from '../credentials.js';
 import { loadConfig, policyPath, type Config } from '../config.js';
-import { createCredentialGuard } from '../credential-guard.js';
+import { createCredentialGuard, readOperatorText } from '../credential-guard.js';
 import { replaceFileAtomic } from '../platform-io.js';
 import {
   PROMPT_TEMPLATE_SPECS,
@@ -92,7 +92,11 @@ export class OperatorFiles {
     if (typeof raw.personaFile !== 'string' || !raw.personaFile.trim()) throw new Error('The personaFile configuration must be a non-empty file path.');
     return resolve(this.base, raw.personaFile);
   }
-  persona() { const path = this.personaPath(); const text = readText(path); return { path, text, hash: hash(text) }; }
+  private document(path: string) {
+    const credentials = credentialPaths(this.configPath, this.raw().credentialsFile);
+    return existsSync(path) ? readOperatorText(path, createCredentialGuard([credentials.file, this.configPath])) : '';
+  }
+  persona() { const path = this.personaPath(); const text = this.document(path); return { path, text, hash: hash(text) }; }
   savePersona(text: string, baseHash?: string) {
     text = normalized(text);
     if (!text.trim()) throw new Error('The persona content in personaFile must not be empty.');
@@ -111,11 +115,11 @@ export class OperatorFiles {
   }
   prompt(clean: (text: string) => string = text => text) {
     const raw = this.raw(); const path = this.promptPath(raw);
-    const override = path ? readText(path) : undefined;
+    const override = path ? this.document(path) : undefined;
     const policy = path ? undefined : policyPath(this.configPath, raw);
-    const policyText = policy ? readFileSync(policy, 'utf8') : undefined;
+    const policyText = policy ? this.document(policy) : undefined;
     const policyTemplate = policyText === undefined ? undefined : effectiveSystemTemplate({ systemPolicy: clean(policyText) });
-    const base = existsSync(this.promptBasePath) ? readFileSync(this.promptBasePath, 'utf8') : undefined;
+    const base = existsSync(this.promptBasePath) ? this.document(this.promptBasePath) : undefined;
     const builtin = builtinSystemPrompt;
     const layers = {
       protocol: builtinKernelProtocol,
@@ -172,7 +176,7 @@ export class OperatorFiles {
     if (!/^\d+-[0-9a-f]{12}\.\w+$/.test(id)) throw new Error('Unknown version.');
     const path = join(this.historyDir(kind), id);
     if (!existsSync(path)) throw new Error('Unknown version.');
-    return readFileSync(path, 'utf8');
+    return kind === 'config' ? readText(path) : this.document(path);
   }
   /** Keep the text a file held before and after a save, so edits made outside the page are kept too. */
   private snapshot(kind: HistoryKind, text: string) {
@@ -186,7 +190,7 @@ export class OperatorFiles {
     for (const old of this.history(kind).slice(kept[kind].count)) rmSync(join(dir, old.id), { force: true });
   }
   private replace(kind: HistoryKind, path: string, text: string, baseHash?: string) {
-    const previous = readText(path);
+    const previous = kind === 'config' ? readText(path) : this.document(path);
     if (previous === text) return;
     if (previous) this.snapshot(kind, previous);
     this.guard(path, baseHash);

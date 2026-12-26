@@ -1673,3 +1673,50 @@ test('policy paths cannot resolve to credentials by path, alias or a concurrent 
   assert.equal(response.status, 400);
   assert.doesNotMatch(JSON.stringify(response.body), /sk-old-value/);
 }));
+
+test('credential rotation cannot turn an old v1 store into policy, persona or template text', () => page(async (call, dir) => {
+  const file = join(dir, 'config.json');
+  const marker = 'synthetic-retired-key';
+  const old = join(dir, 'primary.json');
+  const original = { ...JSON.parse(readFileSync(file, 'utf8')), credentialsFile: 'primary.json' };
+  writeFileSync(old, JSON.stringify({ version: 1, credentials: { KEY: marker }, changes: [] }));
+  writeFileSync(join(dir, 'new.json'), JSON.stringify({ version: 1, credentials: {}, changes: [] }));
+  writeFileSync(file, JSON.stringify(original));
+  const updated = { ...original, credentialsFile: 'new.json' };
+  const rotate = await call('/api/config', { method: 'PUT', body: { raw: updated, hash: (await call('/api/config')).body.hash } });
+  assert.equal(rotate.status, 200);
+  const rotatedText = readFileSync(file, 'utf8');
+  const cfg = loadConfig(file);
+  const store = new Store(cfg.database);
+  store.close();
+  linkSync(old, join(dir, 'alias.md'));
+  const aliases = ['primary.json', 'alias.md'];
+  if (process.platform !== 'win32') {
+    symlinkSync(old, join(dir, 'link.txt'));
+    aliases.push('link.txt');
+  }
+  for (const field of ['systemPolicyFile', 'systemPromptFile', 'personaFile']) {
+    for (const alias of aliases) {
+      const raw = { ...updated, [field]: alias };
+      const save = await call('/api/config', { method: 'PUT', body: { raw, hash: rotate.body.hash } });
+      assert.equal(save.status, 400);
+      assert.ok(!JSON.stringify(save).includes(marker));
+      // A hand edit or restart must not depend on the running page remembering the old credential.
+      writeFileSync(file, JSON.stringify(raw));
+      assert.throws(() => loadConfig(file), /credential/i);
+      const read = await call(field === 'personaFile' ? '/api/persona' : '/api/prompt');
+      assert.equal(read.status, 400);
+      assert.ok(!JSON.stringify(read).includes(marker));
+      const preview = await call('/api/prompt/preview', { method: 'POST', body: {} });
+      assert.ok(!JSON.stringify(preview).includes(marker));
+      assert.throws(() => createBackup(file, cfg), /credential|symbolic link/i);
+      writeFileSync(file, rotatedText);
+    }
+  }
+  for (const text of ['Use the word "credentials" in explanations.', '{"version":1,"topic":"credentials"}']) {
+    writeFileSync(join(dir, 'text.md'), text);
+    writeFileSync(file, JSON.stringify({ ...updated, systemPolicyFile: 'text.md' }));
+    assert.equal(loadConfig(file).systemPolicy, text);
+    assert.ok((await call('/api/prompt')).body.policyTemplate.includes(text));
+  }
+}));

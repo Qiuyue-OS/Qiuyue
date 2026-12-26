@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { createCredentialGuard, isSensitiveFilename } from './credential-guard.js';
+import { createCredentialGuard, isSensitiveFilename, assertNotCredentialDocument, readOperatorText } from './credential-guard.js';
 export { createCredentialGuard } from './credential-guard.js';
 import {
   closeSync,
@@ -605,9 +605,12 @@ function scanInstalledApps(appsDir: string): InstalledAppInventoryEntry[] {
 function copySafeFile(src: string, dest: string, isCredential: (path: string) => boolean): boolean {
   if (!existsSync(src) || isCredential(src)) return false;
   const stat = lstatSync(src);
-  if (!stat.isFile() || stat.isSymbolicLink()) return false;
+  if (stat.isSymbolicLink()) throw new Error('Cannot back up an operator document via a symbolic link.');
+  if (!stat.isFile()) return false;
+  const bytes = readFileSync(src);
+  assertNotCredentialDocument(bytes.toString('utf8'));
   mkdirSync(dirname(dest), { recursive: true, mode: 0o700 });
-  copyFileSync(src, dest);
+  writeFileSync(dest, bytes, { mode: 0o600 });
   setPrivateMode(dest, 0o600);
   return true;
 }
@@ -1137,6 +1140,7 @@ export function inspectBackup(snapshotDir: string): BackupInspection {
     if (stat.isSymbolicLink() || !stat.isFile()) {
       throw new Error(`Snapshot entry must be a regular file: ${rel}`);
     }
+    readOperatorText(full);
   }
 
   // Older hot backups could include a newly configured credential path under a
@@ -2080,6 +2084,7 @@ export function restoreBackup(
       if (!leafStat.isFile()) {
         throw new Error(`Restore destination for "${item.source}" is not a regular file: ${resolvedTarget}`);
       }
+      if (inspection.files.includes(item.source)) readOperatorText(resolvedTarget);
     }
     for (const [dirLabel, dirPath] of managedDirs) {
       if (isSameOrInside(dirPath, resolvedTarget) || isSameOrInside(resolvedTarget, dirPath)) {

@@ -1,4 +1,4 @@
-import { existsSync, realpathSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { basename, resolve } from 'node:path';
 
 export function isSensitiveFilename(name: string): boolean {
@@ -36,4 +36,24 @@ export function createCredentialGuard(credentialsFiles: string | readonly string
     } catch { /* ignore */ }
     return false;
   };
+}
+
+/** A former credentialsFile can have any name after rotation. Recognize the whole v1
+ * document, never words in prose, and never forward JSON parser excerpts. */
+export function assertNotCredentialDocument(text: string): void {
+  const trimmed = text.trimStart();
+  if (!trimmed.startsWith('{')) return;
+  let value: unknown;
+  try { value = JSON.parse(trimmed); } catch { return; }
+  if (value && typeof value === 'object' && 'version' in value && value.version === 1 &&
+    'credentials' in value && value.credentials && typeof value.credentials === 'object' && !Array.isArray(value.credentials)) {
+    throw new Error('Choose a text file separate from credentials.');
+  }
+}
+
+export function readOperatorText(path: string, protectedFile?: (path: string) => boolean): string {
+  if (protectedFile?.(path)) throw new Error('Choose a text file separate from credentials.');
+  const text = readFileSync(path, 'utf8');
+  assertNotCredentialDocument(text);
+  return text;
 }
