@@ -594,17 +594,24 @@ test('logs --follow emits valid live UTF-8 NDJSON and stopping the viewer leaves
   writeFileSync(join(dir, raw.personaFile), 'Qiuyue'); writeFileSync(join(dir, 'config.json'), JSON.stringify(raw));
   const store = new Store(':memory:'); const monitor = new Monitor(config(), store);
   const server = await serveControl(path, request => handleControl(store, request), monitor);
+  // Node and tsx load the CLI before it can connect. Bound startup separately and
+  // start the subscription deadline when this private server accepts the viewer.
+  const connected = once(server, 'connection', { signal: AbortSignal.timeout(15_000) });
   const child = spawn(process.execPath, ['--import', 'tsx', fileURLToPath(new URL('../src/cli.ts', import.meta.url)), 'logs', '--follow', '--config', join(dir, 'config.json')], { stdio: ['ignore', 'pipe', 'pipe'] });
+  const exited = once(child, 'exit');
   let output = ''; let errors = ''; child.stdout.setEncoding('utf8'); child.stderr.setEncoding('utf8');
   child.stdout.on('data', chunk => { output += chunk; }); child.stderr.on('data', chunk => { errors += chunk; });
   try {
+    const started = await Promise.race([connected.then(() => true), exited.then(() => false)]);
+    assert.ok(started, `CLI exited before connecting: ${errors}`);
     await waitFor(() => output.includes('"ready"'), `CLI handshake: ${errors}`);
     event(store, 'CLI 实时中文消息'); monitor.flush();
     await waitFor(() => output.includes('CLI 实时中文消息'), 'CLI live record');
-    const exited = once(child, 'exit'); child.kill('SIGINT');
+    assert.ok(child.kill('SIGINT'), 'CLI must still be following when the viewer stops it');
     const [code] = await exited; if (process.platform !== 'win32') assert.equal(code, 0);
     const packets = output.trim().split('\n').map(line => JSON.parse(line));
     assert.ok(packets.some(packet => packet.type === 'snapshot'));
+    assert.ok(packets.some(packet => packet.type === 'ready'));
     assert.ok(packets.some(packet => packet.type === 'event'));
     assert.equal(existsSync(raw.database), false);
     assert.equal((await callControl(path, { args: ['status'] }) as { pendingEvents: number }).pendingEvents, 1);
