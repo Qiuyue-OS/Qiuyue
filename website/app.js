@@ -54,6 +54,9 @@ function setPhrases(element, text, lang) {
 }
 
 /* ---------- state ---------- */
+const staticLang = root.dataset.staticLang === 'en' ? 'en' : 'zh';
+const assetBase = root.dataset.assetBase || '';
+const assetUrl = path => (path.startsWith('http') || path.startsWith('/') ? path : assetBase + path);
 let lang = root.dataset.lang === 'en' ? 'en' : 'zh';
 let spec = COPY[lang];
 let activeFocus = 'online';
@@ -378,7 +381,12 @@ $('[data-lb-close]').addEventListener('click', () => lightbox.close());
 lightbox.addEventListener('click', event => { if (event.target === lightbox) lightbox.close(); });
 
 /* ---------- bilingual rendering ---------- */
-const docLinks = $$('[data-doc]').map(a => [a, a.getAttribute('href')]);
+const docLinks = $$('[data-doc]').map(a => {
+  const href = a.getAttribute('href');
+  const enHref = href.replace(/\.zh\.md$/, '.md');
+  const zhHref = enHref.replace(/\.md$/, '.zh.md');
+  return [a, zhHref, enHref];
+});
 const languageLink = $('#language');
 
 function renderPersonas() {
@@ -420,6 +428,8 @@ function applyLanguage(nextLang) {
   document.title = spec.pageTitle;
   const setMeta = (selector, value) => { const m = $(selector); if (m) m.content = value; };
   setMeta('meta[name="description"]', spec.pageDesc);
+  setMeta('meta[property="og:site_name"]', spec.ogSiteName);
+  setMeta('meta[property="og:url"]', spec.canonicalUrl);
   setMeta('meta[property="og:locale"]', spec.ogLocale);
   setMeta('meta[property="og:locale:alternate"]', spec.ogLocaleAlt);
   setMeta('meta[property="og:title"]', spec.pageTitle);
@@ -431,13 +441,17 @@ function applyLanguage(nextLang) {
   setMeta('meta[name="twitter:image"]', spec.ogImage);
   setMeta('meta[name="twitter:image:alt"]', spec.ogImageAlt);
 
-  // Language switcher link (preserves hash)
+  // Language switcher link (preserves hash; links static entry points cleanly)
   const other = lang === 'en' ? 'zh' : 'en';
-  const url = new URL(location.href);
-  url.searchParams.set('lang', other);
-  languageLink.href = url.pathname + url.search + url.hash;
+  if (staticLang === 'en') {
+    languageLink.href = other === 'zh' ? `../?lang=zh${location.hash}` : `./${location.hash}`;
+  } else {
+    const url = new URL(location.href);
+    url.searchParams.set('lang', other);
+    languageLink.href = other === 'en' ? `en/${location.hash}` : url.pathname + url.search + url.hash;
+  }
   languageLink.lang = spec.langSwitchLang;
-  languageLink.hreflang = other;
+  languageLink.hreflang = other === 'zh' ? 'zh-CN' : 'en';
   languageLink.textContent = spec.langSwitchLabel;
   languageLink.setAttribute('aria-label', spec.langSwitchAria);
 
@@ -467,11 +481,11 @@ function applyLanguage(nextLang) {
 
   // Hero images (desktop + mobile) and mascot alt
   const heroMobile = $('[data-hero-mobile]');
-  heroMobile.setAttribute('srcset', spec.heroMobile.srcset);
+  heroMobile.setAttribute('srcset', assetUrl(spec.heroMobile.srcset));
   heroMobile.setAttribute('width', String(spec.heroMobile.width));
   heroMobile.setAttribute('height', String(spec.heroMobile.height));
   const heroDesktop = $('[data-hero-desktop]');
-  heroDesktop.setAttribute('src', spec.heroDesktop.src);
+  heroDesktop.setAttribute('src', assetUrl(spec.heroDesktop.src));
   heroDesktop.setAttribute('width', String(spec.heroDesktop.width));
   heroDesktop.setAttribute('height', String(spec.heroDesktop.height));
   heroDesktop.dataset.uiDesktop = String(spec.heroDesktop.uiWidth);
@@ -504,11 +518,13 @@ function applyLanguage(nextLang) {
   // Install block & localized docs links
   pickOS(currentOS);
   $('[data-docker-note]').innerHTML = spec.dockerNoteHtml;
+  const composeLink = $('[data-docker-note] [data-compose]');
+  if (composeLink) composeLink.setAttribute('href', assetUrl('docker-compose.yml'));
   $('[data-code="docker"]').textContent = spec.dockerCmd;
   $('[data-source-note]').innerHTML = spec.sourceNoteHtml;
   $('[data-code="source"]').textContent = spec.sourceCmd;
-  for (const [a, zhHref] of docLinks) {
-    a.href = lang === 'en' ? zhHref.replace('.zh.md', '.md') : zhHref;
+  for (const [a, zhHref, enHref] of docLinks) {
+    a.href = lang === 'en' ? enHref : zhHref;
   }
 
   // Lightbox button label
@@ -524,11 +540,15 @@ function applyLanguage(nextLang) {
 
 languageLink.addEventListener('click', event => {
   if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
-  event.preventDefault();
   const next = lang === 'en' ? 'zh' : 'en';
+  remember('lang', next);
+  if (staticLang === 'en') {
+    // Allow navigation back to the canonical root URL (../?lang=zh) or clean ./ on /en/.
+    return;
+  }
+  event.preventDefault();
   const url = new URL(location.href);
   url.searchParams.set('lang', next);
-  remember('lang', next);
   try { history.replaceState(history.state, '', url.href); } catch {}
   applyLanguage(next);
 });

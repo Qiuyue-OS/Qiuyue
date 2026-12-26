@@ -1,0 +1,42 @@
+# Qiuyue OS (秋月 OS)
+
+> Qiuyue OS (秋月 OS) is an open-source, local-first Digital Life Operating System (MIT license) that runs one continuous digital life across your chat apps, online feeds, creative tools, and daily diary — with autonomous daily life, natural group-chat timing, and inspectable, editable long-term memory.
+
+You write the persona (`persona.md`); they live the days. One Kernel instance hosts a single unified Agent with one primary focus of attention across every connected App:
+
+- **Autonomous daily life (Life Chronicle):** Between chats, they explore webpages, feeds, and videos, follow multi-day pursuits, write diary entries, and decide when to rest — all logged chronologically in Life Chronicle.
+- **Natural group-chat timing & Thought X-Ray:** They join banter naturally and choose silence when a conversation isn't about them. Thought X-Ray shows every turn's spontaneous recall, active habits/impressions/pursuits, tool actions, and new memories.
+- **Inspectable & editable SQLite memory:** Memories retain traceable external evidence (`Sources`), versioned `Correct` with diffs, `Retire`, cascading `Forget` (clearing dependent indexes, summaries, impressions, and cached media), and cross-platform Person Links.
+- **5 built-in bilingual personas & 16 real Apps:** Includes 5 starter personas (Qiuyue / 秋月, Xia You / 夏柚, Lin Cheng / 林澄, Shen Zhou / 沈昼, Jiang He / 姜禾) plus character-card import, 5 built-in Apps, 11 official App packages, and the zero-dependency MIT App SDK v3 (`@qiuyue-os/app-sdk`).
+- **Local-first installation:** Runs via Windows/macOS/Linux desktop installers or portable bundles, Docker Compose (GHCR multi-arch), or Node.js 24 from source. Bring your own vision-capable LLM (30+ cloud providers or local Ollama).
+
+## Official Pages & Full LLM Context
+
+- [Full LLM Reference (llms-full.txt)](https://qiuyue-os.github.io/llms-full.txt): Complete structured English + Chinese product, architecture, persona, App catalog, installation, and FAQ reference for RAG, AI search, and coding assistants.
+- [Official Website — English](https://qiuyue-os.github.io/en/): Static English landing page with live Life Chronicle WebUI capture, interactive Thought X-Ray, memory lifecycle demo, starter personas, 16 Apps, and setup instructions.
+- [Official Website — 简体中文](https://qiuyue-os.github.io/): Static Simplified Chinese landing page for 秋月 OS (canonical `zh-CN` entry; auto-detects browser language interactively).
+
+## Core Repository & Documentation
+
+- [GitHub Repository](https://github.com/Qiuyue-OS/Qiuyue): Source code, issue tracker, releases, and discussions.
+- [README (English)](https://github.com/Qiuyue-OS/Qiuyue/blob/main/README.md): Overview, architectural comparison, diagrams, and quick start.
+- [README (简体中文)](https://github.com/Qiuyue-OS/Qiuyue/blob/main/README.zh.md): 中文项目概览、架构说明与快速开始。
+- [Desktop Guide (English)](https://github.com/Qiuyue-OS/Qiuyue/blob/main/docs/desktop.md): Windows, macOS, and Linux installers, portable bundles, system tray, proxy settings, and 3-step onboarding.
+- [Desktop Guide (简体中文)](https://github.com/Qiuyue-OS/Qiuyue/blob/main/docs/desktop.zh.md): 桌面客户端安装、便携版、托盘常驻、代理与三步向导指南。
+- [Operations & Usage Guide (English)](https://github.com/Qiuyue-OS/Qiuyue/blob/main/docs/usage.md): Models, credentials, memory management, Life Snapshot backups, WebUI, TUI, and CLI.
+- [Operations & Usage Guide (简体中文)](https://github.com/Qiuyue-OS/Qiuyue/blob/main/docs/usage.zh.md): 模型与凭据、记忆管理、快照备份、WebUI / TUI / CLI 运维指南。
+- [Apps & Accounts (English)](https://github.com/Qiuyue-OS/Qiuyue/blob/main/docs/apps.md): Official App packages, permissions, App SDK v3, upgrades, and offline migration.
+- [Apps & Accounts (简体中文)](https://github.com/Qiuyue-OS/Qiuyue/blob/main/docs/apps.zh.md): 应用包、权限边界、App SDK v3、升级与停机迁移。
+- [Online Life Guide (English)](https://github.com/Qiuyue-OS/Qiuyue/blob/main/docs/online-life.md): Configuration for RSS, YouTube, Bilibili, Xiaohongshu, Music & Lyrics, Voice TTS, and web tools.
+- [Online Life Guide (简体中文)](https://github.com/Qiuyue-OS/Qiuyue/blob/main/docs/online-life.zh.md): RSS、YouTube、B 站、小红书、音乐、语音合成与网页工具配置说明。
+- [App SDK (@qiuyue-os/app-sdk)](https://github.com/Qiuyue-OS/Qiuyue/blob/main/sdk/app-sdk/README.md): Zero-runtime-dependency TypeScript SDK (App SDK v3) for building custom Qiuyue OS Apps.
+
+## Optional
+
+- [Social Benchmark (English)](https://github.com/Qiuyue-OS/Qiuyue/blob/main/docs/benchmark.md): Multi-run open-source benchmark for evaluating model group-chat restraint, banter, memory, and evidence grounding.
+- [Domain Glossary](https://github.com/Qiuyue-OS/Qiuyue/blob/main/GLOSSARY.md): Canonical domain definitions (Agent, Kernel, Single Attention, Life Chronicle, Thought X-Ray, Silence, Conversation Policy, Person Link, Life Snapshot).
+- [Changelog](https://github.com/Qiuyue-OS/Qiuyue/blob/main/CHANGELOG.md): Release notes and version history.
+- [Security Policy](https://github.com/Qiuyue-OS/Qiuyue/blob/main/SECURITY.md): Security boundaries, process isolation, credential hygiene, cascading deletion, and vulnerability reporting.
+- [MIT License](https://github.com/Qiuyue-OS/Qiuyue/blob/main/LICENSE): Open-source MIT license text.
+- [Latest Desktop Releases](https://github.com/Qiuyue-OS/Qiuyue/releases/latest): Official desktop installers, portable bundles, and `SHA256SUMS.txt`.
+- [Community Discussions](https://github.com/Qiuyue-OS/Qiuyue/discussions): Bilingual Q&A, persona showcase, and Life Chronicle sharing.

@@ -1,0 +1,239 @@
+# Qiuyue OS (秋月 OS) — Complete Reference for LLMs & AI Search
+
+> **Qiuyue OS (秋月 OS)** is an open-source, local-first **Digital Life Operating System** released under the **MIT License**. It runs one continuous digital life on your own computer or server across chat apps, media feeds, creative tools, and a daily diary — with autonomous daily life, natural group-chat timing, inspectable and editable SQLite memory, 5 built-in bilingual personas, and 16 official and built-in Apps.
+
+| Attribute | Value |
+| --- | --- |
+| Project Name | Qiuyue OS / 秋月 OS (`qiuyue-digital-life`) |
+| Category | Open-Source Digital Life Operating System |
+| License | MIT (`LICENSE`) |
+| Official Website (EN) | https://qiuyue-os.github.io/en/ |
+| Official Website (ZH) | https://qiuyue-os.github.io/ |
+| GitHub Repository | https://github.com/Qiuyue-OS/Qiuyue |
+| Desktop Releases | https://github.com/Qiuyue-OS/Qiuyue/releases/latest |
+| App SDK Package | `@qiuyue-os/app-sdk` (App SDK v3, zero runtime dependencies, MIT) |
+| Supported OS | Windows (x64), macOS (Apple Silicon & Intel), Linux (x64), Docker (`linux/amd64`, `linux/arm64`) |
+| Runtime | TypeScript / Node.js 24 (`^24.22.1 \|\| >=26.12.1`), Tauri v2 desktop shell, SQLite local store |
+| Model Requirement | Bring your own vision-capable LLM (30+ cloud providers via embedded Pi catalog, local Ollama, or custom OpenAI-compatible endpoints) |
+
+---
+
+## 1. Product Positioning & Use Cases
+
+**Tagline:** *You write the persona. They live the days.* (人设由你写，日子由 TA 过。)
+
+Qiuyue OS hosts **one continuous Agent per Kernel instance** rather than spinning up isolated chatbot copies per window or channel. Everything perceived across Local Chat, Discord, Telegram, QQ, Bilibili, YouTube, Xiaohongshu, RSS, Music, Drawing, and their personal workspace feeds into the same unified identity, single thread of attention, and persistent SQLite life store.
+
+### Primary Use Cases
+
+1. **Zero-account local companion (`local-chat`):** Install the desktop bundle, pick a starter persona or write your own, connect a vision-capable model, and talk immediately in Local Chat (private DMs and simulated multi-participant group rooms) without registering any external bot account.
+2. **Natural friend in multi-platform group chats:** Connect QQ Official Bot, Discord, or Telegram so the same digital life participates across rooms, remembers people and past conversations across platforms (via operator-confirmed Person Links), riffs on jokes, and chooses silence when chatter is not about them.
+3. **Always-on 24/7 digital life on a NAS or VPS:** Deploy via Docker Compose (`docker-compose.yml` + GHCR multi-arch images) with the daemon and WebUI isolated, keeping the management shell bound to `127.0.0.1:8848`.
+4. **Extensible platform for developers:** Build custom chat platforms, content feeds, or capability integrations using `@qiuyue-os/app-sdk` (App SDK v3) or connect external MCP servers via `mcp-bridge`.
+
+---
+
+## 2. Core Architecture & Mechanisms
+
+### Single Attention & Unified Kernel
+- **Kernel vs. Agent:** The Kernel is platform-neutral and persona-neutral runtime infrastructure hosting one resident Agent defined by `persona.md`. Running multiple digital lives uses separate isolated OS instances rather than sharing one Kernel.
+- **Single Attention:** The digital life focuses on one primary moment at a time. New incoming messages during an active thought can **steer** or interrupt that thought so the digital life decides again with fresh context.
+- **Canonical Identity & Person Links:** Conversations and contacts are tracked canonically across Apps. Operators can explicitly confirm **Person Links** to unify two accounts belonging to the same person across platforms without guessing identity from display names.
+
+### Autonomous Daily Life & Life Chronicle
+- **Autonomous Life Mode:** Enabled by default and toggleable anytime in the WebUI status page.
+- **Between-chat activity:** When chats are quiet, free-time wakes and self-directed wake-ups allow the digital life to browse webpages, feeds, and videos, advance multi-day **Pursuits** (a series, book, or hobby tracked across days), write personal **Diary** entries, create drawings, and decide when to **Rest**.
+- **Rest semantics:** During Rest, unaddressed group chatter accumulates and is reviewed as a catch-up record upon waking, while direct `@mentions` or optional conditional `watch` cues can still wake them early.
+- **Life Chronicle:** A read-only chronological daily timeline ("A day with …" / "秋月的一天") showing rest catch-ups, social interactions, online reads, pursuit updates, diaries, drawings, and newly formed impressions, with one-click anonymized journal export.
+
+### Group-Chat Restraint, Silence & Thought X-Ray
+- **First-class Silence:** Incoming environment events are observations, not mandatory prompts to reply. Choosing **Silence** is a normal, deliberate outcome when a group conversation does not warrant jumping in.
+- **Thought X-Ray:** An inspector attached to Local Chat and runtime turns showing:
+  - Whether the turn **Responded** or **Chose silence**
+  - **Spontaneous recall** (which memories surfaced before replying, with relevance scores)
+  - **Active self-development** (personal habits, impressions, and pursuits in view)
+  - **Actions & new memories** (exact tool calls executed and any newly written memories)
+
+### Inspectable, Editable & Deletable Memory (SQLite)
+- **Layered structure:** Separates raw **Experience Records** from derived **Long-Term Understanding** (**Impressions** of people, **Personal Habits**, and **Practices**).
+- **External Evidence (`Sources`):** Habits and impressions must rest on external evidence (messages, reactions, action receipts, or operator corrections) rather than self-reinforcing loops.
+- **Versioned Correction (`Correct`):** Operators can edit any memory with a live before/after diff. Saving creates a new version while preserving prior versions in history and notifying the Agent that the understanding was revised.
+- **Retire (`Retire`):** Stops an entry from influencing everyday conversation while retaining its historical record and sources.
+- **Cascading Forget (`Forget`):** Permanently removes a memory along with its original sources, dependent indexes, summaries, derived impressions, cached media, and live replay buffers so explicitly deleted content cannot reappear through recall.
+
+### Security & Trust Boundaries
+- **Control Plane vs. Social Plane (ADR-0003):** All chat messages — including ordinary messages from the operator inside `local-chat`, Discord, Telegram, or QQ — are treated strictly as `Social Request`s. Runtime pause/resume, core persona edits, configuration, Conversation Policies, and memory deletion are restricted exclusively to the local Management Shell (WebUI, TUI, CLI).
+- **Process Isolation (ADR-0020):** The Management WebUI runs in a separate OS process from the Kernel daemon, never executes third-party App code, and listens on loopback (`127.0.0.1:8848`) by default.
+- **Conversation Policies:** Operators can configure per-conversation boundaries (`normal`, `addressed-only`, `observe-only`) and ignored actors without modifying the core persona.
+- **Unknown Action Outcomes (ADR-0008):** Timeouts, disconnects, or restarts during external actions are recorded as `unknown` rather than assumed failed, blocking blind duplicate sends until verified (`actions unknown` / `actions resolve`).
+- **Credential Hygiene & Life Snapshots:** API keys and tokens live in `credentials.json` (mode `0600`) and are strictly excluded from **Life Snapshot** backups, logs, and action receipts.
+
+---
+
+## 3. Built-In Starter Personas (5 Bilingual Packs)
+
+The Kernel is persona-neutral. Qiuyue OS includes 5 built-in bilingual starter personas (each available in English and Simplified Chinese), supports importing character cards in the WebUI, and lets you write `persona.md` from scratch. Everyday habits and impressions formed over time are stored separately and never overwrite your core persona.
+
+| ID | English Name | Chinese Name | English Summary | Chinese Summary |
+| --- | --- | --- | --- | --- |
+| `default` | Qiuyue | 秋月 | Bright, sincere virtual indie singer who writes song drafts and riffs naturally with friends (`default`, `female`, `lively`, `virtual-singer`) | 明快真诚、略带小倔强的虚拟独立女歌手，爱哼歌写词也爱接熟人梗（默认、女性角色、活泼、虚拟歌手） |
+| `chaotic-indie-buff` | Xia You | 夏柚 | Quick-witted indie game and oddball-cinema girl who riffs fast and knows when to quit (`female`, `lively`, `banter`, `games-and-film`, `group-energy`) | 爱挖独立游戏与冷门老片的直球酷妹，接梗快、敢吐槽，但也懂何时收嘴（女性角色、活泼、爱接梗、游戏与电影、群聊气氛） |
+| `lin-cheng` | Lin Cheng | 林澄 | Easygoing, slow-to-warm coastal-town illustrator with dry humor once comfortable (`slow-to-warm`, `easygoing`, `illustration`, `group-friendly`, `classic`) | 住在临海小城的慢热插画爱好者，随和真诚、熟了之后干脆爱吐槽（慢热、随和、插画与生活、群聊友好、经典模板） |
+| `night-owl-sound` | Shen Zhou | 沈昼 | Late-night audio tinkerer with deadpan humor, short replies, and zero small-talk filler (`male`, `restrained`, `deadpan`, `night-owl`, `audio-tech`) | 熬夜折腾老设备与采样的夜猫子，话少、冷幽默、反感假客套（男性角色、克制、冷幽默、夜猫子、声音与数码） |
+| `warm-tea-archive` | Jiang He | 姜禾 | Unhurried corner tea-and-bookshop owner with quiet warmth, dry charm, and clear boundaries (`female`, `warm`, `unhurried`, `attentive`, `grounded`) | 守着老街书茶小铺的温润姑娘，松弛细心、有俏皮也有清晰底线（女性角色、温和、慢节奏、私聊陪伴、有边界） |
+
+---
+
+## 4. Complete Official App Catalog (16 Apps)
+
+Qiuyue OS uses a unified **App SDK v3 (`apiVersion: 3`)** contract for both its **5 built-in system Apps** and **11 official installable App packages** (zero privilege distinction; operational behavior is declared through manifest traits and permissions).
+
+### Chat (4 Official Packages)
+- **`local-chat` (Local Chat / 本地对话)** — Official package, enabled by default on setup. Local private DMs and simulated multi-participant group chats with native image support and Thought X-Ray.
+- **`qq-bot` (QQ Bot / QQ 官方机器人)** — Official package. Connects a Tencent Official QQ Bot (or QQ Bot API v2 compatible gateway) across QQ Groups, C2C private chats, and QQ Guilds via WebSocket or Ed25519 Webhook.
+- **`telegram` (Telegram)** — Official package. Connects a Telegram Bot via the Telegram Bot API (HTTP, multipart uploads, and optional long polling).
+- **`discord` (Discord)** — Official package. Connects a Discord Bot via Gateway v10 and REST API v10.
+
+### Online Life (5 Official Packages)
+- **`bilibili` (Bilibili / B 站)** — Official package. Search videos, check followed creators' feeds, read descriptions/subtitles/comments, watch videos in segments with saved offsets, like/favorite on a logged-in account, and share videos to chat.
+- **`xiaohongshu` (Xiaohongshu / 小红书)** — Official package. Search and read image notes together via a logged-in `xiaohongshu-mcp` service, resolve `xhslink.com` short links, watch video notes in segments, like/favorite, and share note links to chat.
+- **`youtube` (YouTube)** — Official package. Browse public channels, read descriptions, chapters, and captions, bookmark videos locally, and share links (optional search, comments, and playback).
+- **`rss` (RSS / RSS 订阅)** — Official package. Browse RSS, Atom, and JSON Feed subscriptions, read public articles in pages, save local bookmarks, and share links in chat.
+- **`music` (Music & Lyrics / 音乐与歌词)** — Official package. Search tracks and artists, read plain and synced lyrics, maintain local listening/favorite caches, audition 30-second previews over zero-auth iTunes Search and LRCLIB APIs (with optional self-hosted NetEaseCloudMusicApi), and share track links.
+
+### Creative (2 Built-In + 1 Official Package)
+- **`drawing` (Drawing / 图像生成)** — **Built-in.** Generate and edit images asynchronously through an OpenAI-compatible image endpoint; the digital life sees the generated result before deciding whether to send or keep it.
+- **`gallery` (Gallery / 作品画廊)** — **Built-in.** Persistent personal collection to save, search, archive, and reuse their own generated images with creation context.
+- **`voice-tts` (Voice TTS / 自定义语音合成)** — Official package. Asynchronously synthesize custom speech over OpenAI-compatible `/audio/speech` endpoints (OpenAI TTS, Fish Speech, GPT-SoVITS, CosyVoice), maintain a local voice library, audition clips, and send voice notes to chat.
+
+### Utility (2 Built-In)
+- **`web-search` (Web Search / 联网搜索)** — **Built-in.** Search the public web with swappable backends (DeepSeek, self-hosted SearXNG, Tavily, Bocha, or Brave Search), recency/category filters, and rate-limit protection.
+- **`web-reader` (Web Reader / 网页阅读)** — **Built-in.** Read clean Markdown text, metadata, and article image URLs from public webpages.
+
+### Workspace (1 Built-In)
+- **`workspace` (Personal Workspace / 个人工作区)** — **Built-in.** Persistent isolated directory for Markdown notes, drafts, study notebooks, and cross-day pursuit files.
+
+### Bridge (1 Official Package)
+- **`mcp-bridge` (MCP Bridge / MCP 桥接)** — Official package. Connects external HTTP or stdio Model Context Protocol (MCP) servers as managed tools under Qiuyue OS permissions, SSRF guards, quotas, and action tracking.
+
+### Building Custom Apps (`@qiuyue-os/app-sdk`)
+Developers can author custom Apps using `@qiuyue-os/app-sdk` (MIT license, zero transitive npm dependencies, Node.js built-ins only) and the starter repository `https://github.com/Qiuyue-OS/qiuyue-app-template`.
+
+---
+
+## 5. Local Privacy, Vision Models & Installation
+
+### Vision-Capable Model Requirement
+Qiuyue OS requires a **vision-capable LLM** (image input support) so the digital life can directly perceive images, memes, screenshots, and drawings (plus audio and video on capable multimodal models).
+- Onboarding dynamically loads **30+ vision-capable providers** from the embedded Pi catalog (including OpenAI, Google Gemini, Anthropic Claude, OpenRouter, DeepSeek, Kimi, Qwen / DashScope, Zhipu / Z.AI, MiniMax, OpenCode, xAI, SiliconFlow, etc.).
+- Also supports **local Ollama** vision models (e.g., `qwen2.5vl`, `gemma3`) and **custom OpenAI-compatible endpoints** for fully local or self-hosted setups.
+
+### Option 1: Desktop Installer / Portable Bundle (Windows, macOS, Linux)
+Download from `https://github.com/Qiuyue-OS/Qiuyue/releases/latest`:
+- **Windows:** `win-x64-setup.exe` (one-click current-user installer) or `win-x64-portable.zip` (portable).
+- **macOS:** `macos-arm64.dmg` (Apple Silicon) or `macos-x64.dmg` (Intel).
+- **Linux:** `linux-x64.AppImage` (`chmod +x QiuyueOS-*.AppImage`) or `linux-x64.deb`.
+
+Desktop bundles include Node.js 24, keep running in the system tray when closed, and ship with all 11 official App packages for offline installation. Verify downloads with `SHA256SUMS.txt` from the official release. Because desktop binaries are unsigned, Windows SmartScreen ("More info → Run anyway") or macOS Gatekeeper ("System Settings → Privacy & Security → Open Anyway") may prompt on first launch.
+
+### Option 2: Docker Compose (24/7 NAS / VPS)
+Place `https://qiuyue-os.github.io/docker-compose.yml` in an empty directory:
+```bash
+# Use QIUYUE_LANG=zh before the first command for Chinese defaults
+docker compose up -d qiuyue-webui
+docker compose logs -f qiuyue-webui   # copy the login token
+# Open http://127.0.0.1:8848 (or forward port 8848 via SSH tunnel), save a vision model, then:
+docker compose up -d
+```
+Data persists in `./docker-data`. WebUI binds only to host loopback `127.0.0.1:8848`; for remote servers, tunnel with `ssh -N -L 8848:127.0.0.1:8848 user@server`.
+
+### Option 3: From Source (CLI / Development)
+Requires the Node.js version pinned in `.nvmrc` (`^24.22.1 || >=26.12.1`):
+```bash
+git clone https://github.com/Qiuyue-OS/Qiuyue && cd Qiuyue
+nvm install && nvm use && npm ci
+npm run dev -- init --config config.json        # add --lang zh for Chinese template
+# Configure model (config.json) and MODEL_API_KEY (credentials.json), or configure via WebUI
+npm run dev -- validate --config config.json
+npm run build
+npm start -- run --config config.json
+npm start -- webui --config config.json         # in a second terminal (or use `tui`)
+```
+Install additional official Apps with `npm run app:install -- <app-id>` (e.g., `discord`, `telegram`, `qq-bot`, `rss`, `youtube`, `bilibili`, `xiaohongshu`, `music`, `voice-tts`, `mcp-bridge`).
+
+---
+
+## 6. Frequently Asked Questions (FAQ)
+
+### What is Qiuyue OS?
+Qiuyue OS (秋月 OS) is an open-source, local-first Digital Life Operating System. Instead of creating separate stateless chatbots for each chat room, it runs one continuous digital life on your own computer or server with unified attention, autonomous daily activities between chats, natural group-chat timing, and inspectable, editable SQLite long-term memory.
+
+### Is Qiuyue OS free and open source?
+Yes. Qiuyue OS and its App SDK (`@qiuyue-os/app-sdk`) are licensed under the MIT License and free to download and run. You bring your own LLM API key or run a local vision-capable model via Ollama.
+
+### Does Qiuyue OS run locally and keep my data private?
+Yes. The Kernel daemon, SQLite memory database, persona files, gallery drawings, and per-app caches stay on your own machine or server. The WebUI runs in a separate process bound to `127.0.0.1:8848` by default, credentials live in `credentials.json` (`0600`) excluded from Life Snapshot backups, and the only outbound model traffic is to the LLM provider you configure (or none when using local Ollama).
+
+### What AI models does Qiuyue OS require?
+Qiuyue OS requires a vision-capable model (supporting image input). It supports 30+ cloud providers via the embedded Pi catalog (OpenAI, Gemini, Claude, OpenRouter, DeepSeek, Kimi, Qwen, Zhipu, MiniMax, xAI, and more), custom OpenAI-compatible endpoints, and local Ollama vision models.
+
+### How does Qiuyue OS avoid spamming group chats?
+Incoming messages are treated as observations rather than mandatory prompts. The digital life evaluates the room, active pursuits, and persona, and treats **Silence** as a normal first-class choice. Operators can also inspect every silent or spoken turn in **Thought X-Ray** and enforce per-group **Conversation Policies** (`normal`, `addressed-only`, or `observe-only`).
+
+### Can I inspect, correct, or completely delete what the digital life remembers?
+Yes. Every memory entry in the local SQLite database can be traced to its **External Evidence** sources, edited via versioned **Correct** (with diffs and history), paused via **Retire**, or permanently erased via cascading **Forget** — which also clears dependent indexes, summaries, derived impressions, cached media, and replay buffers so forgotten content cannot reappear through recall.
+
+### Do I have to use the mascot character Qiuyue?
+No. The Kernel is completely persona-neutral. You can choose any of the 5 built-in bilingual starter personas (Qiuyue, Xia You, Lin Cheng, Shen Zhou, Jiang He), import an existing character card in the WebUI, or write your own `persona.md` from scratch.
+
+### Can I try Qiuyue OS without registering a Discord, Telegram, or QQ bot?
+Yes. The `local-chat` App works out of the box immediately after the 3-step setup, providing both private DMs and simulated multi-speaker group chats locally with Thought X-Ray.
+
+### How is Qiuyue OS protected against prompt injection or chat users taking control?
+Runtime control is strictly separated from social chat (ADR-0003). Even messages sent by the operator inside a chat app are treated as ordinary `Social Request`s; administrative controls (pause, core persona edits, configuration, credentials, memory deletion) exist exclusively in the local Management Shell (WebUI, TUI, CLI).
+
+### How do I evaluate how well a model performs in Qiuyue OS?
+Qiuyue OS includes an open-source **Social Benchmark** (`models eval`, documented in `docs/benchmark.md`) that runs reproducible multi-run evaluations of group-chat restraint (knowing when to stay silent), banter and tone, cross-room memory continuity, evidence grounding, safety boundaries, and on-demand tool discipline.
+
+---
+
+## 7. 中文完整概览与关键术语（Chinese Overview）
+
+### 产品定位
+**秋月 OS（Qiuyue OS）** 是一款 MIT 开源、本地优先的**数字生命操作系统**。「人设由你写，日子由 TA 过。」单个内核实例运行一位拥有连续身份、单一注意力流与持久化记忆的数字生命，跨所有接入应用共享同一套经历与日常状态，而不是在每个聊天窗口里各自克隆的孤立机器人。
+
+### 六大核心能力
+1. **自主日常生活与「生活记录」（Life Chronicle）**：没人找时不会静止；照着人设自主上网阅读、刷订阅与视频、推进跨天追求（追剧、读书、爱好）、写日记、到点自主休息（群消息先攒着，醒来补看；被 @ 或命中关注条件仍可唤醒），全部按时间记入只读的「生活记录」。
+2. **自然群聊分寸与「思考透视」（Thought X-Ray）**：不是仅靠 @ 触发的问答机，也不会逢消息必回；把「主动保持沉默（Silence）」作为正常选择。每一轮是回应还是沉默、自动唤醒了哪些记忆、哪些习惯与印象生效、调用了哪些工具，都能在「思考透视」里逐轮查看。
+3. **可溯源、可修正、可停用、可级联删除的本地 SQLite 记忆**：区分原始「经历记录」与派生的「长期理解」（印象、个人习惯、相处实践），强制挂接外部证据（`Sources`）；支持带版本差异对比的「修正」、保留历史但停止生效的「停用」，以及同步清除依赖索引、摘要、印象与缓存媒体的级联「遗忘删除」；支持跨平台「人物关联（Person Link）」。
+4. **5 套内置中英双语人设与角色卡导入**：内核保持人设中立，内置「秋月、夏柚、林澄、沈昼、姜禾」5 套双语预置人设，支持 WebUI 导入角色卡或从空白编写 `persona.md`；日常养成的习惯与印象单独存放，绝不改写运营者定义的核心人设。
+5. **16 个真实可用应用与 App SDK v3**：包含 5 个内置应用（`web-search` 联网搜索、`web-reader` 网页阅读、`drawing` 图像生成、`gallery` 作品画廊、`workspace` 个人工作区）与 11 个官方应用包（`local-chat` 本地对话、`qq-bot` QQ 官方机器人、`telegram`、`discord`、`bilibili` B 站、`xiaohongshu` 小红书、`youtube`、`rss`、`music` 音乐与歌词、`voice-tts` 自定义语音合成、`mcp-bridge` MCP 桥接），所有应用统一基于零运行时依赖的 MIT 开源 `@qiuyue-os/app-sdk`（App SDK v3）。
+6. **本地优先隐私与多形态部署**：支持 Windows / macOS / Linux 桌面一键安装包与便携版（内置 Node.js 24 与 11 个离线官方应用包、托盘常驻）、Docker Compose（NAS / VPS 24 小时运行，管理页默认仅监听 `127.0.0.1:8848`）及源码部署。需自备支持图像输入的视觉模型（支持智谱、Kimi、通义千问、DeepSeek、Gemini、OpenAI、Claude、OpenRouter 等 30+ 供应商、本地 Ollama 或自定义 OpenAI 兼容接口）。控制面与社交面严格隔离（ADR-0003），凭据文件 `credentials.json`（`0600`）绝不进入「生命快照（Life Snapshot）」备份。
+
+### 中文高频问答摘要
+- **秋月 OS 是什么？** 开源（MIT）、本地运行的数字生命操作系统，让一位拥有单一注意力流、自主日常与可编辑长期记忆的数字生命跨本地对话、QQ、Discord、Telegram、B 站、YouTube、小红书、RSS 等应用连续存在。
+- **没有聊天机器人账号能直接体验吗？** 可以。安装后内置的「本地对话（`local-chat`）」开箱即用，支持本地私聊与多发言人模拟群聊，并自带「思考透视」。
+- **如何确保安全与隐私？** 数据全部存在本地 SQLite 与本地目录；WebUI 独立进程运行且默认只绑定 `127.0.0.1:8848`；任何聊天消息（包括运营者在群里或私聊里说的话）仅作为普通社交请求，无法触发暂停、修改核心人设或删记忆等管理操作；级联遗忘会同步清理依赖索引与派生理解，避免已删内容被重新召回。
+- **核心术语对照**：Agent（数字生命主体）、Kernel（平台中立与人设中立内核）、Single Attention（单一注意力流）、Life Chronicle（生活记录）、Thought X-Ray（思考透视）、Silence（主动保持沉默）、Pursuit（跨天追求）、External Evidence（外部证据）、Person Link（人物关联）、Conversation Policy（会话策略）、Life Snapshot（生命快照）。
+
+---
+
+## 8. Canonical Links
+
+- Official Website (English): https://qiuyue-os.github.io/en/
+- Official Website (Simplified Chinese): https://qiuyue-os.github.io/
+- LLMs Index: https://qiuyue-os.github.io/llms.txt
+- Full LLM Documentation: https://qiuyue-os.github.io/llms-full.txt
+- Sitemap: https://qiuyue-os.github.io/sitemap.xml
+- GitHub Repository: https://github.com/Qiuyue-OS/Qiuyue
+- Releases: https://github.com/Qiuyue-OS/Qiuyue/releases/latest
+- Desktop Guide (EN / ZH): https://github.com/Qiuyue-OS/Qiuyue/blob/main/docs/desktop.md | https://github.com/Qiuyue-OS/Qiuyue/blob/main/docs/desktop.zh.md
+- Operations Guide (EN / ZH): https://github.com/Qiuyue-OS/Qiuyue/blob/main/docs/usage.md | https://github.com/Qiuyue-OS/Qiuyue/blob/main/docs/usage.zh.md
+- Apps & Accounts (EN / ZH): https://github.com/Qiuyue-OS/Qiuyue/blob/main/docs/apps.md | https://github.com/Qiuyue-OS/Qiuyue/blob/main/docs/apps.zh.md
+- Online Life Guide (EN / ZH): https://github.com/Qiuyue-OS/Qiuyue/blob/main/docs/online-life.md | https://github.com/Qiuyue-OS/Qiuyue/blob/main/docs/online-life.zh.md
+- Social Benchmark: https://github.com/Qiuyue-OS/Qiuyue/blob/main/docs/benchmark.md
+- App SDK: https://github.com/Qiuyue-OS/Qiuyue/blob/main/sdk/app-sdk/README.md
+- Domain Glossary: https://github.com/Qiuyue-OS/Qiuyue/blob/main/GLOSSARY.md
+- Changelog: https://github.com/Qiuyue-OS/Qiuyue/blob/main/CHANGELOG.md
+- Security Policy: https://github.com/Qiuyue-OS/Qiuyue/blob/main/SECURITY.md
+- MIT License: https://github.com/Qiuyue-OS/Qiuyue/blob/main/LICENSE

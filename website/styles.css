@@ -18,7 +18,8 @@
 html[data-lang="en"] {
   --serif: 'Newsreader', 'QY Serif', Georgia, serif;
 }
-html[data-lang="en"]:not([data-i18n-ready]) body {
+html[data-lang="en"]:not([data-i18n-ready]) body,
+html[data-static-lang="en"][data-lang="zh"]:not([data-i18n-ready]) body {
   visibility: hidden;
 }
 *, *::before, *::after { box-sizing: border-box; }
@@ -111,8 +112,10 @@ html[data-lang="en"] .body { max-width: 40em; line-height: 1.75; }
 /* ---------- cards: interface fragments set as real text ---------- */
 .card { border: 1px solid var(--line); border-radius: 16px; background: var(--white); box-shadow: var(--shadow); font-size: 14px; line-height: 1.75; }
 .card-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px; min-height: 56px; padding: 10px 22px; border-bottom: 1px solid var(--line); color: var(--muted); }
-.card-head strong { display: inline-flex; align-items: center; gap: 9px; font-size: 16px; color: var(--ink); }
-.card-head strong svg { color: var(--accent); }
+.card .card-head strong,
+.card .card-head h3 { display: inline-flex; align-items: center; gap: 9px; font: 700 16px/1.75 var(--sans); letter-spacing: 0; color: var(--ink); }
+.card .card-head strong svg,
+.card .card-head h3 svg { color: var(--accent); }
 .card-hint { padding: 12px 22px; border-top: 1px solid var(--line); color: var(--muted); }
 .card-hint code { overflow-wrap: anywhere; }
 .tag, .chip { display: inline-flex; align-items: center; min-height: 26px; padding: 1px 10px; border-radius: 7px; font-size: 14px; line-height: 1.5; }
@@ -238,7 +241,7 @@ textarea { display: block; width: 100%; margin-top: 10px; padding: 12px 14px; bo
 .reset { display: inline-flex; align-items: center; gap: 7px; min-height: 36px; padding: 0 10px; border: 0; border-radius: 7px; background: none; font-size: 14px; color: var(--muted); }
 .reset:hover { color: var(--accent); }
 
-.recall-card .card-head h3 { font: 600 16px/1.6 var(--sans); letter-spacing: 0; }
+.card.recall-card .card-head h3 { font: 600 16px/1.6 var(--sans); letter-spacing: 0; }
 .recall-card .stream { gap: 12px; }
 .recall-note { padding: 14px 22px; border-top: 1px solid var(--line); color: var(--muted); line-height: 1.8; }
 .recall-note code { overflow-wrap: anywhere; }
