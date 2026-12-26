@@ -758,6 +758,8 @@ test('AppsPage, WorkbenchPage, and Overview render OS categories, capability/per
       const pillTexts = [...root.querySelectorAll('.kind-pill')].map((el: any) => el.textContent.trim());
       assert.ok(pillTexts.includes('main') && pillTexts.includes('lounge'), `${lang}: starter two-room pills rendered`);
       assert.ok(root.querySelector('.local-chat-guide'), `${lang}: dual-room walkthrough rendered`);
+      assert.match(root.querySelector('.local-chat-guide')!.textContent!,
+        lang === 'zh' ? /@TA.*优先.*是否回复/ : /mentions.*priority.*whether to reply/i);
 
       // Compose and send a local social message via the modal composer -> refreshes declarative view!
       const msgBox = root.querySelector('.local-chat-composer textarea') as any;
@@ -796,6 +798,9 @@ test('AppsPage, WorkbenchPage, and Overview render OS categories, capability/per
         `${lang}: Workbench health rendered kernel tasks & app runtime health`,
       );
       assert.ok(root.innerHTML.includes('local_main'), `${lang}: app job & app health item rendered`);
+      const idleTile = root.querySelector('.kernel-task-tile:not(.is-active)')!;
+      assert.equal(idleTile.textContent!.match(lang === 'zh' ? /空闲/g : /Idle/g)?.length, 1);
+      assert.ok(idleTile.querySelector('button')!.disabled);
 
       // Click Cancel on active thought tile -> confirm via modal -> calls POST /api/tasks/cancel
       const cancelLabel = lang === 'zh' ? '取消' : 'Cancel';

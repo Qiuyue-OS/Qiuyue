@@ -156,6 +156,16 @@ function latestFinishedRun(runs) {
   return runs.find(run => run.state && run.state !== 'running') ?? null;
 }
 
+function connectionNotice(live) {
+  // The page's reconnect notice already describes the interruption. A
+  // daemon disconnect can instead carry a separate diagnostic message.
+  if (live.state === 'reconnecting' && live.message) return { label: live.message, detail: '' };
+  return {
+    label: t('Connection lost', '连接断开'),
+    detail: live.message || t('Waiting to reconnect…', '等待重连…'),
+  };
+}
+
 /**
  * Compute an unambiguous operator-facing status across the single-attention resident.
  * Separates errors/disconnections, pause, active thinking, received/queued events,
@@ -183,8 +193,7 @@ export function computeOverallReplyStatus({ overview, live, now = Date.now() } =
     return {
       kind: 'error',
       tone: 'bad',
-      label: t('Connection lost', '连接断开'),
-      detail: live.message || t('Live telemetry stream disconnected; reconnecting…', '实时状态连接已断开，正在尝试重连…'),
+      ...connectionNotice(live),
     };
   }
   if (paused) {
@@ -260,7 +269,7 @@ export function computeOverallReplyStatus({ overview, live, now = Date.now() } =
         kind: 'silent',
         tone: 'muted',
         label: t('Chose not to reply', '本次选择不回复'),
-        detail: t('Decided not to reply.', '这轮没打算回复。'),
+        detail: '',
       };
     }
     if (lastDone.state === 'done' && Number(lastDone.actionCount ?? 0) > 0) {
@@ -353,15 +362,14 @@ export function computeRoomReplyStatus({
       kind: 'error',
       tone: 'bad',
       label: t('Service stopped', '服务未运行'),
-      detail: t('Start the daemon to send or receive messages in this room.', '请先启动常驻进程，才能在此房间收发消息。'),
+      detail: t('Start the service to chat.', '启动服务后即可收发消息。'),
     };
   }
   if (live && !connected) {
     return {
       kind: 'error',
       tone: 'bad',
-      label: t('Connection lost', '连接断开'),
-      detail: live.message || t('Live telemetry disconnected; messages may not update until reconnected.', '实时连接已断开，重连前状态可能不会自动更新。'),
+      ...connectionNotice(live),
     };
   }
 
@@ -414,8 +422,8 @@ export function computeRoomReplyStatus({
       tone: 'warn',
       label: t('Paused', '已暂停'),
       detail: hasUnrepliedIncoming
-        ? t('Your message is saved, and thinking is paused. Resume thinking when you want them to read it.', '消息已保存，但当前思考已暂停。点击「恢复思考」后会继续处理。')
-        : t('Thinking is paused. Messages you send here will be saved and handled after resuming.', '当前思考已暂停。发送的消息会先保存，恢复思考后再处理。'),
+        ? t('Message saved for when thinking resumes.', '消息已保存，恢复思考后处理。')
+        : t('New messages are saved now and processed when thinking resumes.', '新消息会先保存，恢复思考后处理。'),
     };
   }
 
@@ -425,7 +433,7 @@ export function computeRoomReplyStatus({
         kind: 'error',
         tone: 'bad',
         label: t('Reply failed', '回复发送失败'),
-        detail: parseErrorText(roomOutgoing) || t('Failed to send the reply in this room.', '本房间的回复未能成功发出。'),
+        detail: parseErrorText(roomOutgoing),
       };
     }
     if (roomOutgoing.state === 'unknown') {
@@ -433,7 +441,7 @@ export function computeRoomReplyStatus({
         kind: 'unknown',
         tone: 'warn',
         label: t('Delivery unconfirmed', '发送结果未确认'),
-        detail: t('The reply was dispatched, but its outcome has not been confirmed yet.', '回复已发起，但结果尚未确认。'),
+        detail: t('A reply was attempted. Check the conversation history.', '回复已发起，请核对对话记录。'),
       };
     }
     if (roomOutgoing.state === 'pending') {
@@ -441,7 +449,7 @@ export function computeRoomReplyStatus({
         kind: 'thinking',
         tone: 'info',
         label: t('Sending reply', '正在发送回复'),
-        detail: t('Delivering the reply to this room…', '正在将回复发送到当前房间…'),
+        detail: '',
       };
     }
   }
@@ -490,7 +498,7 @@ export function computeRoomReplyStatus({
       kind: 'replied',
       tone: 'ok',
       label: t('Replied', '已回复'),
-      detail: t('The latest message in this room is their reply.', '当前房间已收到最新回复。'),
+      detail: '',
     };
   }
 
@@ -526,14 +534,14 @@ export function computeRoomReplyStatus({
             kind: 'silent',
             tone: 'muted',
             label: isGroup ? t('Chose to stay silent', '本次选择保持沉默') : t('Chose not to reply', '本次选择不回复'),
-            detail: t('Decided not to reply.', '这轮没打算回复。'),
+            detail: '',
           };
         }
         return {
           kind: 'silent',
           tone: 'muted',
           label: t('No reply in this room', '本房间暂未回复'),
-          detail: t('Finished thinking and completed another action without sending a reply here.', '本轮思考已完成并执行了其他行动，未在本房间发送消息。'),
+          detail: t('Another action was completed.', '本轮执行了其他行动。'),
         };
       }
     }
@@ -543,8 +551,8 @@ export function computeRoomReplyStatus({
         ?? (viewIncomingAt === incomingAt ? latestViewIncoming?.addressed : undefined);
       if (conversation === groupRef && addressed === false && !resting) return {
         kind: 'received', tone: 'info',
-        label: t('Group message received · waiting for batch', '普通群聊已收到，等待合批'),
-        detail: t('Nearby messages are grouped together. They may choose to stay silent.', '相邻消息会一起进入思考，TA 也可以选择保持沉默。'),
+        label: t('Group message queued for the next batch', '已收到群消息，等待合批处理'),
+        detail: '',
       };
       return {
         kind: 'received',
@@ -578,6 +586,6 @@ export function computeRoomReplyStatus({
     kind: 'idle',
     tone: '',
     label: t('Ready', '准备就绪'),
-    detail: t(`Send a message to room "${roomId}".`, `可以在房间「${roomId}」发送消息。`),
+    detail: '',
   };
 }

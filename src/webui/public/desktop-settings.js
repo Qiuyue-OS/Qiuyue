@@ -87,7 +87,7 @@ export function DesktopSettings({ desktop, active, refresh }) {
     ${desktop.desktop ? html`<div class="stack-sm desktop-switches">
       ${inShell && active ? html`<${LaunchAtLogin} />` : null}
       <${Toggle} value=${draft.autoStartDaemon} disabled=${locked} onChange=${autoStartDaemon => change({ autoStartDaemon })}
-        label=${t('Start the service when Qiuyue OS opens', '打开秋月 OS 时自动启动服务')} />
+        label=${t('Start the runtime service when Qiuyue OS opens', '打开秋月 OS 时自动启动常驻服务')} />
     </div>` : null}
     <div class="fields">
       <div class="field">

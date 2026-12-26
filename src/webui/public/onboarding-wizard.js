@@ -1035,7 +1035,6 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
   const stepOne = () => html`
     <div class="wizard-body">
       <h1 tabIndex="-1" id="wizard-title">${t('Welcome to Qiuyue OS', '欢迎来到秋月 OS')}</h1>
-      <p class="muted">${t('Choose a language and a name for your digital life.', '选择界面语言，为你的数字生命起个名字。')}</p>
       ${snapshotNote}
       <div class="wizard-field">
         <span id="language-label">${t('Language', '界面语言')}</span>
@@ -1274,9 +1273,7 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
     return html`
       <div class="wizard-body">
         <h1 tabIndex="-1" id="wizard-title">${t('Start your digital life', '启动数字生命')}</h1>
-        <p class="muted">${externalService
-          ? t('Settings saved. Start the service before chatting.', '配置已保存，启动服务后即可对话。')
-          : t('Review your settings before opening Local Chat.', '打开本地对话前，请核对已保存的设置。')}</p>
+        ${externalService ? html`<p class="muted">${t('Settings saved. Start the service before chatting.', '配置已保存，启动服务后即可对话。')}</p>` : null}
         ${snapshotNote}
         <dl class="wizard-summary">
           <div><dt><${Icon} name="persona" />${t('Name', '名字')}</dt><dd>${overview.identityName || name}</dd></div>
@@ -1288,7 +1285,7 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
           </div>
           <div><dt><${Icon} name="chat" />${t('Local Chat', '本地对话')}</dt>
             <dd>${overview.onboarding?.hasEnabledLocalChat ? t('Enabled', '已启用') : t('Enable during startup', '启动时启用')}</dd></div>
-          <div><dt><${Icon} name="pulse" />${t('Service', '本地服务')}</dt>
+          <div><dt><${Icon} name="pulse" />${t('Runtime service', '常驻服务')}</dt>
             <dd>${running ? t('Running', '运行中') : overview.daemon?.running ? t('Starting', '正在启动') : externalService ? t('Managed externally', '由外部命令启动') : t('Not started', '尚未启动')}</dd></div>
         </dl>
         ${externalService ? html`<p class="note info small">

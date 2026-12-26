@@ -45,8 +45,8 @@ function desktopSignIn(invoke, form) {
     token.value = '';
     pending = false;
     retry.hidden = retry.disabled = false;
-    status.textContent = t('Sign-in was interrupted. Retry, or quit from the tray and reopen Qiuyue OS.',
-      '自动登录中断。请重试，仍无法连接时可从托盘退出后重新打开。');
+    status.textContent = t('Sign-in interrupted. If retrying fails, quit from the tray and reopen Qiuyue OS.',
+      '自动登录中断。若重试失败，请从托盘退出后重新打开。');
     retry.focus();
   }
   async function signIn() {

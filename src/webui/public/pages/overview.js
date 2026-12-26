@@ -377,7 +377,7 @@ export function Overview({ overview, live, refresh, subtab, stale, onSetup, onOp
         <div class="stack">
           ${showReplyStrip ? html`<div class=${`reply-status-strip tone-${replyStatus.tone || 'neutral'}`} data-reply-kind=${replyStatus.kind}>
             <strong>${replyStatus.label}</strong>
-            ${replyStatus.kind !== 'silent' ? html`<span class="small muted">${replyStatus.detail}</span>` : null}
+            ${replyStatus.detail ? html`<span class="small muted">${replyStatus.detail}</span>` : null}
           </div>` : null}
           ${tab === 'now' ? (live.items.length
             ? html`<${ActivityFeed} compact items=${live.items} connected=${live.connected} onExpand=${() => setTab('timeline')} />`

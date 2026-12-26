@@ -415,12 +415,10 @@ const SCHEMA_ZH_BY_APP = {
     searchKeyEnv: ['搜索凭据名称（可选回退）', '未设置顶层 tokenEnv 时的回退凭据名；留空按后端默认（DEEPSEEK_API_KEY / SEARXNG_API_KEY / TAVILY_API_KEY / BOCHA_API_KEY / BRAVE_API_KEY）。'],
   },
   bilibili: {
-    cookieEnv: ['B 站 Cookie 凭据名称（可选回退）', '优先使用实例顶层 tokenEnv；公开视频可匿名读取，字幕、关注动态、点赞与收藏需登录 Cookie。'],
     favoriteFolderId: ['B 站收藏夹 ID', '0 表示唯一名为“默认收藏夹”的收藏夹；也可指定账号下的收藏夹 ID，keep 仅修改该收藏夹。'],
   },
   xiaohongshu: {
     baseUrl: ['小红书服务地址', '已部署并登录的 xpzouying/xiaohongshu-mcp HTTP 地址，支持本机服务。'],
-    tokenEnv: ['服务鉴权凭据名称（可选回退）', '对应服务的 AUTH_TOKEN；优先使用实例顶层 tokenEnv，未开启鉴权可留空，切勿填浏览器 Cookie。'],
   },
   music: {
     country: ['iTunes 曲库地区', '两位大写国家或地区代码（如 CN、JP、US）。'],
@@ -494,7 +492,7 @@ function credentialHint(target, tokenEnv) {
     '当前版本只读 settings.apiKeyEnv，升级后才使用顶层名称。',
   );
   if (tokenEnv.trim() && target.effective && tokenEnv.trim() !== target.effective) {
-    return t(`Settings take priority. Saving changes ${target.effective}.`, `应用设置优先，将写入 ${target.effective}。`);
+    return t(`App settings take priority. Saving the key updates ${target.effective}.`, `应用设置优先，保存密钥时将写入 ${target.effective}。`);
   }
   return '';
 }
@@ -886,7 +884,26 @@ function ObjectArrayField({ validation, appId = '', fieldId, fieldKey, prop, val
   </div>`;
 }
 
-function localizedSchemaMeta(appId, key, prop, _parentKey) {
+function localizedSchemaMeta(appId, key, prop, parentKey) {
+  // Retained manifests can describe tokenEnv as an unconditional override.
+  if (!parentKey && prop?.credential && appId === 'bilibili' && key === 'cookieEnv') {
+    return {
+      title: t('Bilibili cookie credential name (optional)', 'B 站 Cookie 凭据名称（可选）'),
+      description: t(
+        'Used when the instance tokenEnv is blank or default. Public videos allow anonymous access. Subtitles, feeds, likes and favorites require a login cookie.',
+        '顶层 tokenEnv 留空或沿用默认值时使用此名称。公开视频可匿名读取，字幕、关注动态、点赞与收藏需登录 Cookie。',
+      ),
+    };
+  }
+  if (!parentKey && prop?.credential && appId === 'xiaohongshu' && key === 'tokenEnv') {
+    return {
+      title: t('Service credential name (optional)', '服务鉴权凭据名称（可选）'),
+      description: t(
+        'Used when the instance tokenEnv is blank or default. Name the AUTH_TOKEN credential if required. Do not enter browser cookies.',
+        '顶层 tokenEnv 留空或沿用默认值时使用此名称。仅开启鉴权时填写 AUTH_TOKEN 凭据名，请勿填写浏览器 Cookie。',
+      ),
+    };
+  }
   if (key === 'features' && prop?.type === 'object') {
     const zhFeat = SCHEMA_ZH_BY_APP[appId]?.features;
     return { title: t(prop.title ?? 'Features', zhFeat?.[0] ?? '功能开关'), description: zhFeat?.[1] ? t(prop.description ?? '', zhFeat[1]) : (prop.description ?? '') };
@@ -1969,7 +1986,6 @@ function LocalChatComposer({ roomId, group, instance, onSent, sending, setSendin
         <label>${t('Name', '昵称')}<input name="senderName" value=${person.senderName} maxlength="64" disabled=${disabled}
           onInput=${event => changePerson('senderName', event.currentTarget.value)} /></label>
       </div>
-      <p class="small muted">${t('Mentions get priority. They may still choose to stay silent.', '@TA 的消息会优先处理，TA 也可能选择不回复。')}</p>
     </div>` : null}
     ${error ? html`<p class="note error small local-chat-composer-error" role="alert">${error}</p>` : null}
     ${images.length ? html`<div class="local-chat-attachments">
@@ -2064,7 +2080,7 @@ function ThoughtXray({ live, overview, onMemory }) {
     <div class="thought-xray-body">
       ${live?.connected ? html`<${ContextBudgetStrip} live=${live} />` : null}
       ${!cards.length ? html`<p class="thought-xray-empty small" role="status">${live?.connected
-        ? t('Send a message to see which memories come to mind when a thought starts.', '发一条消息，等 TA 开始思考，就能看到哪些记忆被唤醒。')
+        ? t('No thought details yet.', '暂无思考记录。')
         : t('Connection lost. Thought X-Ray will refresh after reconnecting.', '连接已断开，思考透视窗将在重连后刷新。')}</p>` : null}
       ${cards.map(card => {
         const [tone, label] = results[card.outcome] ?? ['info', t('Thinking…', '正在思考…')];
@@ -2572,7 +2588,7 @@ function AppView({ instance, onClose, live, overview, refresh, onReloaded, revis
       <li><button type="button" class="link" onClick=${() => {
         const room = roomOptions.find(isGroupRoom);
         if (room) selectRoom(room); else addGroup();
-      }}>${t('Chat as Alice and Bob. Wait for silence, then try a mention.', '用 Alice 和 Bob 在群里闲聊，观察主动沉默，再试试 @TA。')}</button></li>
+      }}>${t('Try a group chat. Mentions get priority. Your digital life decides whether to reply.', '试试模拟群聊。@TA 的消息优先处理，是否回复由 TA 决定。')}</button></li>
       <li><button type="button" class="link" onClick=${() => setXrayOpen(true)}>${t('Open Thought X-Ray to inspect recall and actions.', '打开思考透视窗，查看唤醒的记忆和本轮行动。')}</button></li>
     </ol>
   </details>`;
@@ -2600,13 +2616,11 @@ function AppView({ instance, onClose, live, overview, refresh, onReloaded, revis
   const composerShowsError = sendError && appliedRoom !== '*' && !invalidated;
   const emptyStateNode = html`<${EmptyState} compact icon=${html`<${Icon} name=${categoryIcon(instance.category)} />`}
     title=${disconnected ? t('Chat history will refresh on reconnect', '重连后会刷新对话记录')
-      : appliedQuery ? t('No matching items', '没有匹配的条目') : t('No items recorded yet', '暂无内容记录')}
+      : appliedQuery ? t('No matching items', '没有匹配的条目')
+      : isLocalChat ? t('No messages yet', '暂无消息') : t('No items recorded yet', '暂无内容记录')}
     description=${disconnected || composerShowsError ? null : appliedQuery
       ? t('Try another search term or clear the filter.', '尝试其他关键词或清除筛选条件。')
-      : isLocalChat
-        ? appliedRoom === '*' ? t('Select a room above to send a message.', '请选择一个房间发送消息。')
-          : t('Send a message below to start a conversation.', '在下方发送一条消息即可开始对话。')
-        : t('Items saved by this app instance will appear here automatically.', '该应用实例保存的数据条目会在此展示。')} />`;
+      : isLocalChat && appliedRoom === '*' ? t('Select a room to send a message.', '请选择一个房间发送消息。') : null} />`;
 
   const reloadErrorCard = html`<div class="card error-card">
     <div class="row between wrap" style="gap:8px">
@@ -2645,7 +2659,7 @@ function AppView({ instance, onClose, live, overview, refresh, onReloaded, revis
         <div class="row wrap" style="gap:8px;min-width:0">
           <span class=${`dot ${replyStatus.tone === 'muted' ? '' : replyStatus.tone}`}></span>
           <strong>${replyStatus.label}</strong>
-          <span class="small">${replyStatus.detail}</span>
+          ${replyStatus.detail ? html`<span class="small">${replyStatus.detail}</span>` : null}
         </div>
         ${replyStatus.kind === 'paused' && overview?.daemon?.running && live?.connected !== false ? html`
           <button type="button" class="primary tiny" disabled=${resuming} onClick=${handleResume}>
@@ -3154,8 +3168,7 @@ export function AppsPage({ overview, live, refresh, subtab } = {}) {
     ${credProblems.map(text => html`<p key=${text} class="note error">${text} <a href="#/models/credentials">${t('Fix credentials ↗', '前往设置凭据 ↗')}</a></p>`)}
     ${diagnostics.map(diag => html`<p key=${`${diag.origin}:${diag.id}`} class="note error"><strong>${t('App discovery issue', '应用发现异常')} (${diag.id}):</strong> ${diag.error}</p>`)}
     ${integrityIssues.size ? html`<p class="note warn app-pkg-integrity" role="status">
-      ${t('Integrity check failed. Excluded from updates. Check local files.', '完整性校验失败，已排除更新。请核对本地文件。')}
-      <code>${[...integrityIssues].join(', ')}</code>
+      <code>${[...integrityIssues].join(', ')}</code> · ${t('Integrity check failed. Excluded from updates. Check local files.', '完整性校验失败，已排除更新。请核对本地文件。')}
     </p>` : null}
     ${updatablePackages.length ? html`<div class="note info row between wrap app-pkg-update-banner" role="status">
       <span>

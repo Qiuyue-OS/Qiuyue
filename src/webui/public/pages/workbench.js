@@ -454,7 +454,9 @@ function LifeSnapshotsCard({ backupsState, daemonRunning, onSelectRestore, lastR
     </div>` : null}
 
     ${!backupsState.data ? html`<${Loading} state=${backupsState} />` : !items.length ? html`
-      <p class="muted small" style="margin:0">${t('No Life Snapshots found yet. Click “Hot backup…” above to create your first snapshot.', '当前备份目录下还没有生命快照。可点击上方「在线热备份…」创建第一份快照。')}</p>
+      <p class="muted small" style="margin:0">${daemonRunning
+        ? t('No Life Snapshots in this folder.', '当前目录下暂无生命快照。')
+        : t('No Life Snapshots in this folder. Start the service to create a hot backup.', '当前目录下暂无生命快照。启动常驻服务后可创建在线热备份。')}</p>
     ` : html`<div class="compact-list">
       ${items.map(snap => html`<div key=${snap.id} class="compact-list-item">
         <div class="row between wrap" style="gap:8px">
@@ -540,25 +542,21 @@ function KernelTasksCard({ tasksState, embedded = false }) {
       title: t('Primary thought', '主思考循环'),
       active: Boolean(thought.active),
       startedAt: thought.startedAt,
-      detail: thought.active
-        ? (thought.streaming ? t('Streaming output', '流式输出中') : t('In progress', '正在思考'))
-        : t('Idle', '空闲'),
+      detail: thought.streaming ? t('Streaming output', '流式输出中') : t('Thinking', '正在思考'),
     },
     {
       id: 'review',
       title: t('Memory review', '记忆复盘'),
       active: Boolean(review.active),
       startedAt: review.startedAt,
-      detail: review.active
-        ? (review.kind === 'revisit' ? t('Revisit pass', '旧记忆重访中') : t('Review pass', '复盘整理中'))
-        : t('Idle', '空闲'),
+      detail: review.kind === 'revisit' ? t('Revisit pass', '旧记忆重访中') : t('Review pass', '复盘整理中'),
     },
     {
       id: 'compaction',
       title: t('Context compaction', '上下文压缩'),
       active: Boolean(compaction.active),
       startedAt: compaction.startedAt,
-      detail: compaction.active ? t('Compacting prefix', '后台压缩中') : t('Idle', '空闲'),
+      detail: t('Compacting prefix', '后台压缩中'),
     },
   ];
 
@@ -571,19 +569,15 @@ function KernelTasksCard({ tasksState, embedded = false }) {
 
   return html`<${Card}
     title=${embedded ? undefined : t('Kernel tasks & background jobs', '内核任务与后台作业')}
-    subtitle=${embedded ? undefined : t('Inspect cognitive tasks, rest schedule, pending event queues, and per-app background jobs.', '查看内核认知任务、休息状态、待处理事件队列与各应用后台作业。')}
     actions=${embedded ? undefined : headerActions}>
-    ${embedded ? html`<div class="health-fold-toolbar">
-      <span class="muted small">${t('Inspect cognitive tasks, rest schedule, pending event queues, and per-app background jobs.', '查看内核认知任务、休息状态、待处理事件队列与各应用后台作业。')}</span>
-      <div class="row wrap" style="gap:6px">${headerActions}</div>
-    </div>` : null}
+    ${embedded ? html`<div class="health-fold-toolbar">${headerActions}</div>` : null}
     <div class="kernel-task-grid">
       ${taskRows.map(task => html`<div key=${task.id} class=${`kernel-task-tile ${task.active ? 'is-active' : ''}`}>
         <div class="row between wrap" style="gap:6px">
           <strong class="small">${task.title}</strong>
           <${Badge} kind=${task.active ? 'info' : ''}>${task.active ? t('Active', '执行中') : t('Idle', '空闲')}<//>
         </div>
-        <div class="small muted">${task.detail}${task.active && task.startedAt ? ` · ${duration(Date.now() - task.startedAt)}` : ''}</div>
+        ${task.active ? html`<div class="small muted">${task.detail}${task.startedAt ? ` · ${duration(Date.now() - task.startedAt)}` : ''}</div>` : null}
         <div class="row between" style="margin-top:auto">
           <span class="mono small muted">${task.active && task.startedAt ? time(task.startedAt, false) : '—'}</span>
           <button type="button" class="ghost tiny danger"
@@ -913,7 +907,6 @@ function HealthDiagnostics({ daemonRunning, refresh }) {
           </summary>
           <div class="health-fold-body"><${Card}>
             <div class="health-fold-toolbar">
-              <span class="muted small">${t('Live runtime and reload status per configured app instance.', '各已配置应用实例的实时运行与重载状态。')}</span>
               <a class="button ghost tiny" href="#/apps">${t('Manage apps ↗', '管理应用 ↗')}</a>
             </div>
             ${appsHealth.items?.length ? html`<div class="compact-list">

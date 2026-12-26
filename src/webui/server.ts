@@ -1075,7 +1075,10 @@ export class WebUi {
         const update = info(target.id, pkg?.manifest?.version);
         if (!update.updateAvailable || !pkg?.integrityOk
           || target.currentVersion !== pkg.manifest?.version || target.bundledVersion !== update.bundledVersion) {
-          throw new HttpError(409, 'The official package list or installed files changed. Refresh and review the updates again.');
+          throw new HttpError(409, ui(
+            'The package list or local files changed. No updates applied. Review the versions and confirm again.',
+            '应用列表或本地文件已变化，本次未更新。请核对版本后重新确认。',
+          ));
         }
         targets.add(target.id);
       }

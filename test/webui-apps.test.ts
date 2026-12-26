@@ -938,6 +938,17 @@ test('AppsPage, ConfigPage, and ModelsPage render cleanly in both English and Ch
       addBtn.click();
       await waitUntil(() => root.innerHTML.includes('add-instance-id'), `${lang}: Add Instance wizard rendered`);
       assert.ok(root.innerHTML.includes('bilibili'), `${lang}: external bilibili template selectable in Add Instance wizard`);
+      const bili = [...root.querySelectorAll<HTMLButtonElement>('.app-picker-tile')]
+        .find(tile => tile.querySelector('.mono')?.textContent === 'bilibili')!;
+      bili.click();
+      await waitUntil(() => !!root.querySelector('#add-bilibili-cookieEnv'), `${lang}: Bilibili credential field`);
+      const cookie = root.querySelector<HTMLInputElement>('#add-bilibili-cookieEnv')!;
+      cookie.value = 'CUSTOM_COOKIE';
+      cookie.dispatchEvent(new window.Event('input', { bubbles: true }));
+      await waitUntil(() => !!root.querySelector('[data-secret-env="CUSTOM_COOKIE"]'), `${lang}: custom cookie target`);
+      assert.match(cookie.closest('.field')!.textContent!, lang === 'zh' ? /tokenEnv.*留空.*默认/ : /tokenEnv.*blank.*default/);
+      assert.match(root.querySelector('#add-token-env')!.closest('.field')!.textContent!,
+        lang === 'zh' ? /保存密钥时将写入 CUSTOM_COOKIE/ : /Saving the key updates CUSTOM_COOKIE/);
 
       // Unmount AppsPage cleanly (clears polling interval)
       render(null, mountRoot);

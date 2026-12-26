@@ -481,14 +481,17 @@ test('group status separates debounce, rest, addressing and silence from other r
   const waiting = check([incoming, { ...out, source: 'local:desk:private:tea' }]);
   assert.equal(waiting.kind, 'received');
   assert.match(waiting.label, /batch|合批/i);
+  assert.doesNotMatch(waiting.detail, /silent|silence|沉默|不回复/i);
   assert.doesNotMatch(check([incoming], { viewItems: [{ ...view, addressed: true }] }).label, /batch|合批/i);
   assert.equal(check([incoming], {}, { paused: true }).kind, 'paused');
   assert.equal(check([incoming, { ...run, state: 'running' }]).kind, 'thinking');
   assert.equal(check([incoming, run]).kind, 'silent');
+  assert.equal(check([incoming, run]).detail, '', 'the silence label already conveys the outcome');
   assert.equal(check([incoming, run], { viewItems: [] }).kind, 'silent');
   assert.equal(check([incoming, run, out]).kind, 'replied');
   assert.equal(check([incoming, { ...out, state: 'unknown' }]).kind, 'unknown');
   assert.equal(check([incoming, { ...out, state: 'failed' }]).kind, 'error');
+  assert.equal(check([incoming, { ...out, state: 'failed', text: 'HTTP 503' }]).detail, 'HTTP 503');
   assert.match(check([incoming, { id: 'embodiment:state', embodiment: { resting: true } }]).detail, /rest|休息/i);
 });
 
@@ -574,6 +577,7 @@ test('group composer switches identities, isolates private drafts and stages sel
   await dispatch(textarea, 'input');
   await click('.local-chat-add-group');
   assert.equal(root.querySelector<HTMLTextAreaElement>(textarea)!.value, '');
+  assert.doesNotMatch(root.querySelector(form)!.textContent!, /priority|stay silent|优先处理|不回复/i);
   assert.equal(root.querySelectorAll('.local-chat-speakers button').length, 3);
   assert.equal(root.querySelector<HTMLInputElement>('input[name="senderId"]')?.value, 'alice');
   await click('.local-chat-speakers button:nth-child(2)');

@@ -61,6 +61,15 @@ test('reply status separates errors, disconnections, pause, thinking, received, 
     });
     assert.equal(disconnected.kind, 'error');
     assert.match(disconnected.detail, /stream dropped/);
+    const reconnecting = onlineLive({ connected: false, state: 'reconnecting', message: 'Page connection lost; reconnecting' });
+    for (const notice of [
+      computeOverallReplyStatus({ overview: onlineOverview(), live: reconnecting }),
+      computeRoomReplyStatus({ overview: onlineOverview(), live: reconnecting, instance, roomId: 'main' }),
+    ]) {
+      assert.equal(notice.kind, 'error');
+      assert.equal(notice.label, reconnecting.message);
+      assert.equal(notice.detail, '');
+    }
 
     // 2. Send error always reports error.
     const sendErr = computeRoomReplyStatus({
