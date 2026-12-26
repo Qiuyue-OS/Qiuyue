@@ -142,6 +142,8 @@ System instructions combine the [kernel protocol](../src/prompts/kernel/protocol
 
 A full template in `systemPromptFile` takes precedence over the policy. It must retain `{{persona}}` and a line containing only `<!-- current-context -->`. Both files must remain readable when both are configured. Removing the full template setting reactivates the independent policy or, if absent, the default policy. Restart the daemon after editing operator files. After changing built-in resources, run `npm run build` to copy them into `dist` and restart. Source runs only need a restart.
 
+After changing the credential path, keep the old file private. Persona, policy and template inputs reject v1 credential documents even when renamed or linked.
+
 ## Terminal management
 
 Use these commands with `npm start -- <command> --config config.json` after building:
@@ -189,6 +191,10 @@ npm start -- restore data/backups/<snapshot-dir> --yes --config config.json
 When configured, the policy is stored in `system-policy/<filename>` with a `policySha256` manifest entry in both regular and pre-restore safety backups. For migration, use relative paths inside the configuration directory. Missing policies, checksum mismatches and conflicting restore destinations stop recovery before replacement. If an older snapshot contains only the policy reference, recover the matching policy in the original installation and create a fresh snapshot with this version. Existing snapshots without that setting remain supported. Before downgrading, retain a backup readable by the older runtime and a separate copy of your policy.
 
 In WebUI, stop the daemon, wait for the stop job to finish, then preview and confirm the snapshot under Health & evaluation. A separate local process checks the list and runs each preview and restore with fresh verification. WebUI reconnects its database, control endpoint and live stream after restore. If prompted, quit and reopen the WebUI process or desktop app. If the result is uncertain, inspect the disk state and `pre-restore-*` safety backup before deciding whether to retry.
+
+Both the CLI and WebUI check the destination control endpoint at preview and confirmation. If it is busy, verify which configuration owns it. Replace missing or empty policy and template files before migrating. Use separate paths if a file serves as a policy in one configuration and a full template in the other, then preview again so the safety backup can be restored.
+
+Upgrade the daemon and management clients together. Each connection and reconnection checks the configuration and database paths. If an older daemon cannot identify its profile, stop it through the service manager that started it and launch the matching version.
 
 ### Embodiment phase telemetry
 
