@@ -7,6 +7,7 @@ import { actionSummary, parseRuntimeMessage, runtimeEvidence } from './runtime-c
 import { readRedactionSecrets, type RedactionSecrets } from './credentials.js';
 import { redactActionRecord } from './store/conversations.js';
 import { ChatRecord } from './record.js';
+import { MAX_RECALL_IDS, recalledEntries, recallPage } from './deliberate-recall.js';
 import type { SemanticRecall } from './recall.js';
 import { AppHost, type PluginTool } from './app-host.js';
 import { ensureCurrent, jsonResult, kindModality, stillLabel, ToolRuntime, watchEventMedia, watchedLabel, watchVideoStills, type ThoughtContext } from './tool-runtime.js';
@@ -146,10 +147,11 @@ export function createTools(config: Config, store: Store, context: () => Thought
       if (offset < text.length) {
         const sources = context().sources;
         const data = parseRuntimeMessage(record.message);
-        if (data) {
+        const archivedRecall = record.message.role === 'toolResult' && record.message.toolName === 'recall' ? record.message : undefined;
+        if (data || archivedRecall) {
           // A background snapshot can be archived by a different thought. Locate each
           // displayed entry in the serialized user message (its content is itself JSON).
-          for (const item of runtimeEvidence(data, 'archive')) {
+          for (const item of data ? runtimeEvidence(data, 'archive') : recalledEntries(archivedRecall!)) {
             const encoded = JSON.stringify(JSON.stringify(item)).slice(1, -1);
             const start = text.indexOf(encoded, Math.max(0, offset + 1 - encoded.length));
             if (start < 0 || start >= offset + 8000) continue;
@@ -175,8 +177,18 @@ export function createTools(config: Config, store: Store, context: () => Thought
       if (offset < text.length) context().sources.add(event.id);
       return { id: event.id, text: text.slice(offset, offset + 8000), nextOffset: offset + 8000 < text.length ? offset + 8000 : null };
     }, { executionMode: 'parallel' }),
-    tool('recall', `Search for long-term understandings, important experiences, or personal notes${recall ? ', by meaning and by exact words such as names, handles, or account IDs' : ''}; historical versions are available. Or read without searching: id or ids reads one or more memories in full (such as ones runtime_data lists by title or a revisit lists), and scope reads everything you keep in one place, person:<canonical person ref> for all you know of someone.`, Type.Object({ query: Type.Optional(Type.String({ maxLength: 500 })), id: Type.Optional(string('ID of one memory to read in full', 100)), ids: Type.Optional(Type.Array(string('Memory ID to read in full', 100), { minItems: 1, maxItems: 16, description: 'Read several memories in full in one call' })), scope: Type.Optional(string('person:<canonical person ref>, conversation:<canonical conversation ref>, or global', 1024)), subjects: Type.Optional(Type.Array(Type.String())), historical: Type.Optional(Type.Boolean()) }), async (args, signal) => {
-      const requestedIds = [...new Set([...(args.id ? [args.id] : []), ...(args.ids ?? [])])];
+    tool('recall', `Search for long-term understandings, important experiences, or personal notes${recall ? ', by meaning and by exact words such as names, handles, or account IDs' : ''}; historical versions are available. Exact id then ids (up to ${MAX_RECALL_IDS} distinct memories) take precedence over scope, then query. Scope reads one place such as person:<canonical person ref>. Results are an array or a page. Read remainingIds in smaller batches. Continue any entry with a non-null nextOffset using its id and offset.`, Type.Object({
+      query: Type.Optional(Type.String({ maxLength: 500 })),
+      id: Type.Optional(string('ID of one memory to read in full', 100)),
+      ids: Type.Optional(Type.Array(string('Memory ID to read in full', 100), { minItems: 1, maxItems: MAX_RECALL_IDS, description: 'Read several memories in one call' })),
+      offset: Type.Optional(Type.Integer({ minimum: 0, description: 'Unicode code point position for a single memory, as given by nextOffset' })),
+      scope: Type.Optional(string('person:<canonical person ref>, conversation:<canonical conversation ref>, or global', 1024)),
+      subjects: Type.Optional(Type.Array(Type.String())),
+      historical: Type.Optional(Type.Boolean()),
+    }), async (args, signal) => {
+      const requestedIds = [...new Set<string>([...(args.id ? [args.id] : []), ...(args.ids ?? [])])];
+      if (requestedIds.length > MAX_RECALL_IDS) throw new Error(`Read at most ${MAX_RECALL_IDS} distinct memory IDs per call, including id. Split the rest into smaller batches.`);
+      if (args.offset !== undefined && requestedIds.length !== 1) throw new Error('Continue one memory by id and offset.');
       const byId = requestedIds.length > 0;
       const foundById = byId
         ? requestedIds.map(id => store.memory(id)).filter((memory): memory is NonNullable<typeof memory> => memory !== undefined)
@@ -187,17 +199,22 @@ export function createTools(config: Config, store: Store, context: () => Thought
       if (!byId && !args.scope && !args.query?.trim()) throw new Error('Give a query to search for, an id to read, or a scope to read.');
       const memories = byId ? foundById! : args.scope ? store.development([args.scope]) : recall ? await recall.search(args.query, config.memory.recallLimit, args.subjects ?? [], args.historical ?? false, signal) : store.search(args.query, config.memory.recallLimit, args.subjects ?? [], args.historical ?? false);
       ensureCurrent(store, context(), signal);
-      for (const memory of memories) context().sources.add(memory.id);
-      store.noteRecalled('deliberate', memories.map(memory => ({ id: memory.id })), context().reviewing ? { reviewing: true } : {});
-      if (byId || context().reviewing) return memories;
+      const thought = context();
       // Conversation search/scope lookups omit raw source UUID arrays to avoid context bloat; recall({ id / ids }) returns full provenance.
-      return memories.map(memory => {
+      const entries = byId || thought.reviewing ? memories : memories.map(memory => {
         const { sources, description: _description, ...rest } = memory as typeof memory & { matchedLine?: string };
         return {
           ...rest,
           ...(sources.length ? { sourceCount: sources.length } : {}),
         };
       });
+      const result = recallPage(entries, thought.recallBudget ?? Infinity, args.offset);
+      if (thought.recallBudget === undefined) {
+        // A direct caller receives this result now. Pi waits for the decision that actually sees it.
+        for (const memory of memories) thought.sources.add(memory.id);
+        store.noteRecalled('deliberate', memories.map(memory => ({ id: memory.id })), thought.reviewing ? { reviewing: true } : {});
+      }
+      return result;
     }, { executionMode: 'parallel' }),
     validatedMemoryTool(Object.assign(tool('remember', `Save or revise a memory or development entry. Supply kind and content (in conversation, sources default to messages in view, title to the opening, importance to 5; reviews must pass explicit record sources). Budgets (Unicode code points): experience ≤${config.memory.experienceChars}; each habit, practice, or impression entry says one thing in at most ${config.development.entryChars} characters and shares ≤${config.development.scopeChars} per kind+scope (excluding supersedes); top-importance impressions up to ${config.development.personChars} chars load in full, rest appear in impressionIndex. Put verbatim source IDs / #xxxxxxxx refs ONLY in sources—never inside content. ${rememberFictionGuidance} Scopes: global (default for habit/practice), conversation:<ref>, or person:<platform>:user:<id> (impression). Revise one entry via supersedes; use find_tools on remember for full field guidance.`, rememberParams, args => {
       // What it wrote is in the call; what the revision reached is all the result adds.

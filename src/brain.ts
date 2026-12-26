@@ -13,9 +13,10 @@ import { containsSensitiveHeaderPattern, legacyChatDelivery, redactActionRecord 
 import { DEFAULT_MAX_REQUEST_IMAGE_BYTES, fitRequestImages, normalizeImageBlocks } from './image.js';
 import { ensureCurrent, FIND_TOOLS, isLookup, type ThoughtContext, type ToolSet } from './tools.js';
 import { stillViewer } from './tool-runtime.js';
-import { contextRecordId, foldEarlierImages, foldImages, foldNoopCalls, foldReplies, IMAGE_TOKENS, isValidToolName, portableMessages, stripInvalidToolCalls, TokenMeter, toModelMessages, type ContextCheckpoint } from './context.js';
+import { contextRecordId, estimatedContextTokens, foldEarlierImages, foldImages, foldNoopCalls, foldReplies, IMAGE_TOKENS, isValidToolName, portableMessages, pruneToolResults, stripInvalidToolCalls, TokenMeter, toModelMessages, type ContextCheckpoint } from './context.js';
 import { applyRuntimeUpdate, boundRuntimeDelta, parseRuntimeMessage, runtimeContextTokens, runtimeEvidence, runtimeUpdate, type RuntimeSnapshot } from './runtime-context.js';
 import { memoriesInView, memoriesInViewAsync, type Recollection, type SemanticRecall } from './recall.js';
+import { recalledEntries } from './deliberate-recall.js';
 import {
   buildObservationMessage,
   buildRuntimeSnapshot,
@@ -255,6 +256,8 @@ export class PiBrain implements Brain {
   private repeatedCalls = new Set<string>();
   private inFlightCalls = new Set<string>();
   private failedReviewReads = new Set<string>();
+  /** Next contiguous offset for a paged read, or null once the whole memory was presented. */
+  private readThrough = new Map<string, number | null>();
   /** Tool call IDs in this thought that were no-ops or blocked repeats, folded out when the thought ends (ADR-0024). */
   private noopCalls = new Set<string>();
   /** Tool call IDs in this thought that only looked something up, and those of every other call; a thought of lookups alone leaves none of them (ADR-0024). */
@@ -303,7 +306,7 @@ export class PiBrain implements Brain {
   private callStartedAt = 0;
   private activeRequest?: ModelRequest;
   /** The thought as it stood after its last completed turn, which a later failed call does not undo (ADR-0024). */
-  private completed?: { messages: AgentMessage[]; seen: string[]; sources: string[]; compactions: number; anchor: ContextCheckpoint['anchor']; turns: number };
+  private completed?: { messages: AgentMessage[]; seen: string[]; sources: string[]; pendingInputs?: number[]; compactions: number; anchor: ContextCheckpoint['anchor']; turns: number };
   private lastCallId?: string;
   private sessionId: string = crypto.randomUUID();
   private lastAssistant?: AssistantMessage;
@@ -571,6 +574,9 @@ export class PiBrain implements Brain {
         this.thought.lifeOnly &&= event.message.lifeOnly;
         store.log('observation_entered', { runId: this.runId, batchId: event.message.batchId });
       }
+      if (event.type === 'message_end' && event.message.role === 'toolResult' && event.message.toolName === 'recall' && !event.message.isError) {
+        this.pendingInputs.add(event.message);
+      }
       if (event.type === 'message_end' && event.message.role === 'assistant') {
         // Pi can abort a prepared batch without calling afterToolCall.
         this.inFlightCalls.clear();
@@ -579,15 +585,19 @@ export class PiBrain implements Brain {
         if (event.message.stopReason !== 'error' && event.message.stopReason !== 'aborted') {
           // Commit before any tool runs. Never remove evidence a previous turn explicitly read.
           for (const source of this.requestSources) this.thought.sources.add(source);
-          this.pendingInputs.clear();
-          if (this.thought.reviewMarks?.size && event.message.stopReason !== 'length' && !isContextOverflow(event.message, this.contextTokens)) {
-            ensureCurrent(store, this.thought, this.controller.signal);
-            for (const [chat, through] of this.thought.reviewMarks) store.markReviewed(chat, through);
-            this.thought.reviewMarks.clear();
+          if (event.message.stopReason !== 'length' && !isContextOverflow(event.message, this.contextTokens)) {
+            this.commitLookups();
+            this.pendingInputs.clear();
+            if (this.thought.reviewMarks?.size) {
+              ensureCurrent(store, this.thought, this.controller.signal);
+              for (const [chat, through] of this.thought.reviewMarks) store.markReviewed(chat, through);
+              this.thought.reviewMarks.clear();
+            }
           }
         }
         this.phase = 'acting';
         this.batch = event.message.content.flatMap(block => block.type === 'toolCall' && isValidToolName(block.name) ? [block.name] : []);
+        if (this.batch.includes('recall')) this.thought.recallBudget = this.recallOutputBudget(event.message);
       }
       if (event.type === 'tool_execution_end') this.xray?.endTool(event.toolCallId, event.result?.details);
       if (event.type === 'tool_execution_start') {
@@ -617,7 +627,7 @@ export class PiBrain implements Brain {
         const cleanMessages = sanitized?.changed ? sanitized.messages : this.agent.state.messages;
         if (!hasInvalid) this.meter.observe(this.pendingRequest, event.message, this.pendingRoute);
         store.archiveContext(cleanMessages, [...this.thought.sources]);
-        this.completed = { messages: cleanMessages.slice(), seen: [...this.seen], sources: [...this.thought.sources], compactions: this.compactions.length, anchor: hasInvalid ? undefined : this.meter.anchor, turns: (this.completed?.turns ?? 0) + 1 };
+        this.completed = { messages: cleanMessages.slice(), seen: [...this.seen], sources: [...this.thought.sources], pendingInputs: this.pendingIndexes(cleanMessages), compactions: this.compactions.length, anchor: hasInvalid ? undefined : this.meter.anchor, turns: (this.completed?.turns ?? 0) + 1 };
         store.log('thought_turn_completed', { runId: this.runId, callId: this.lastCallId, owner, toolCalls: event.toolResults.length, usage: event.message.usage });
       }
     });
@@ -665,6 +675,33 @@ export class PiBrain implements Brain {
     return { window, budget };
   }
   private get contextTokens() { return this.budget(this.agent.state.model).window; }
+
+  /** Share room for the next request across the batch. Older large results can be pruned, the new exchange cannot. */
+  private recallOutputBudget(response: AssistantMessage) {
+    const { budget } = this.budget(this.agent.state.model);
+    const input = [...this.pendingRequest, response];
+    const usage = response.usage;
+    const used = Math.max(this.meter.measure(input, this.pendingRoute).tokens, usage.input + usage.cacheRead + usage.cacheWrite + usage.output);
+    const pruned = pruneToolResults(input, 0);
+    const prefix = pruned.changed ? Math.min(used, estimatedContextTokens(pruned.messages)) : used;
+    // Leave room for the next runtime delta and the framing of every result.
+    return Math.max(0, Math.floor((budget - prefix - 256) / this.batch.length) - 32);
+  }
+
+  private commitLookups() {
+    const ids = new Set<string>();
+    for (const message of this.pendingInputs) {
+      if (message.role !== 'toolResult' || !this.pendingRequest.includes(message)) continue;
+      ensureCurrent(this.store, this.thought, this.controller.signal);
+      for (const item of recalledEntries(message)) {
+        this.thought.sources.add(item.id);
+        const through = this.readThrough.get(item.id);
+        if (!item.offset || through === undefined) ids.add(item.id);
+        if (!item.offset || through === item.offset) this.readThrough.set(item.id, item.nextOffset ?? null);
+      }
+    }
+    if (ids.size) this.store.noteRecalled('deliberate', [...ids].map(id => ({ id })), this.thought.reviewing ? { reviewing: true } : {});
+  }
 
   private recordPendingRecalls() {
     if (!this.pendingRecalls.size) return;
@@ -817,15 +854,16 @@ export class PiBrain implements Brain {
     if (changed) { this.resetContext(); this.contextGeneration = -1; }
     return changed;
   }
+  private pendingIndexes(messages: AgentMessage[]) {
+    return this.pendingInputs.size ? messages.flatMap((m, i) => this.pendingInputs.has(m) ? [i] : []) : undefined;
+  }
   private checkpoint(): ContextCheckpoint {
     return {
       identity: this.identity,
       generation: this.contextGeneration,
       messages: this.agent.state.messages.slice(),
       sources: [...this.thought.sources],
-      ...(this.pendingInputs.size ? {
-        pendingInputs: this.agent.state.messages.flatMap((m, i) => this.pendingInputs.has(m) ? [i] : []),
-      } : {}),
+      pendingInputs: this.pendingIndexes(this.agent.state.messages),
       anchor: this.meter.anchor,
       sessionId: this.sessionId,
       route: modelRoute(this.agent.state.model),
@@ -844,7 +882,7 @@ export class PiBrain implements Brain {
     this.pendingInputs.clear();
     for (const index of checkpoint.pendingInputs ?? []) {
       const message = checkpoint.messages[index];
-      if (message?.role === 'user' && restoredMessages.includes(message)) this.pendingInputs.add(message);
+      if ((message?.role === 'user' || message?.role === 'toolResult') && restoredMessages.includes(message)) this.pendingInputs.add(message);
     }
     for (const message of restoredMessages) {
       if (message.role === 'user' && typeof message.content === 'string' && message.content.startsWith('<runtime_data>')) {
@@ -954,6 +992,7 @@ export class PiBrain implements Brain {
     this.controller = new AbortController();
     // A thought cites what it had in view, not everything the working context has held since it began (ADR-0017).
     this.thought = { generation, sources: new Set(), triggers: new Set(), lifeOnly: true };
+    this.readThrough.clear();
     if (this.owner === 'main') this.xray = new ThoughtXray(this.store, this.runId, this.secrets);
     this.display(monitor => monitor.startRun(this.runId, observation));
     let outcome: 'done' | 'error' | 'interrupted' = 'done';
@@ -984,6 +1023,7 @@ export class PiBrain implements Brain {
       throw error;
     }
     finally {
+      delete this.thought.recallBudget;
       this.pendingRecalls.clear(); this.rerankCache = undefined;
       this.finishRequest(undefined, this.preempted || this.controller.signal.aborted);
       this.display(monitor => monitor.endRun(this.preempted ? 'interrupted' : outcome));
@@ -1000,6 +1040,10 @@ export class PiBrain implements Brain {
       throw new Error('Review stopped before a complete decision consumed the final results.');
     }
     if (this.failedReviewReads.size) throw new Error(`Unresolved review lookups: ${[...this.failedReviewReads].join(', ')}`);
+    for (const event of this.observations) {
+      const ids = event.payload.revisit;
+      if (Array.isArray(ids) && ids.some(id => this.readThrough.get(id) !== null)) throw new Error('Review stopped with unread memories.');
+    }
   }
 
   /** A memory review runs apart from the conversations, in a working context of its own that starts from runtime state and ends with it; nothing steers into it (ADR-0012). */
@@ -1010,6 +1054,7 @@ export class PiBrain implements Brain {
     this.engaged = new Set(); this.stale.clear(); this.preempted = false;
     this.controller = new AbortController();
     this.failedReviewReads.clear();
+    this.readThrough.clear();
     this.thought = { generation, sources: new Set(), triggers: new Set(), lifeOnly: false, reviewing: true, reviewMarks: new Map(), ...(observation.events.some(event => Array.isArray(event.payload.revisit)) ? { revisiting: true } : {}) };
     this.store.log('review_started', { runId: this.runId, eventIds: observation.events.map(event => event.id) });
     try {
@@ -1025,6 +1070,7 @@ export class PiBrain implements Brain {
       this.store.log('review_finished', { runId: this.runId, calls: this.turns });
     }
     finally {
+      delete this.thought.recallBudget;
       this.pendingRecalls.clear();
       this.finishRequest();
       for (const compacted of this.compactions) this.store.log('context_compacted', compacted);
@@ -1120,7 +1166,7 @@ export class PiBrain implements Brain {
     const completed = this.completed;
     if (!completed || this.store.settings().generation !== generation) return false;
     try {
-      this.restore({ identity: this.identity, generation, messages: completed.messages, sources: completed.sources, anchor: completed.anchor });
+      this.restore({ identity: this.identity, generation, messages: completed.messages, sources: completed.sources, pendingInputs: completed.pendingInputs, anchor: completed.anchor });
       ensureCurrent(this.store, this.thought);
       this.fold();
       this.store.saveContext(this.checkpoint(), completed.seen, this.compactions.slice(0, completed.compactions));

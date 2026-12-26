@@ -522,16 +522,20 @@ test('going back over old memories runs batch after batch until none are left, r
     assert.equal(f.reviewFaux.state.callCount, 4);
     // Turned on again it takes up the batch that stopped, and when none are left it is over for good.
     f.cfg.memory.revisitBatch = 1;
-    f.reviewFaux.setResponses([answer('Nothing to change')]);
+    f.reviewFaux.setResponses([answer(call('recall', { id: second.id })), context => {
+      assert.match(JSON.stringify(context.messages.at(-1)), /Another afternoon/);
+      return answer('Nothing to change');
+    }]);
     await runtime.tick(); await runtime.idle();
-    assert.equal(f.reviewFaux.state.callCount, 5);
+    assert.equal(f.reviewFaux.state.callCount, 6);
+    assert.equal(store.recalls(second.id)?.deliberate, 1);
     assert.equal(store.revisitPending(30), false); assert.equal(store.setting('revisitsDone', false), false);
     await runtime.tick(); await runtime.idle();
     assert.equal(store.setting('revisitsDone', false), true); assert.ok(store.logs(80).some(log => log.kind === 'revisits_done'));
     // A long experience that appears afterwards, such as one the operator writes, starts nothing.
     store.db.prepare('UPDATE memories SET created_at=? WHERE id=?').run(now - 3 * DAY, store.writeMemory({ kind: 'experience', title: 'Written by hand', content: 'h'.repeat(80), importance: 5, sources: [film.id] }, false).id);
     await runtime.tick(); await runtime.idle();
-    assert.equal(f.reviewFaux.state.callCount, 5);
+    assert.equal(f.reviewFaux.state.callCount, 6);
   } finally { await runtime.stop(); f.store.close(); }
 });
 

@@ -229,7 +229,11 @@ export class ContextCompactor {
     let measured = this.host.meter.measure(messages, route);
     const before = measured.tokens;
     if (measured.tokens <= limit) return { messages, measured };
-    const pruned = pruneToolResults(messages, Math.min(this.host.config.compaction.keepRecentTokens, budget));
+    // A continuation may need the space occupied by the previous memory page.
+    // pruneToolResults always protects the entire pending tool exchange.
+    const last = messages.findLast(message => message.role === 'assistant');
+    const paging = measured.tokens > budget && last?.content.some(block => block.type === 'toolCall' && block.name === 'recall');
+    const pruned = pruneToolResults(messages, paging ? 0 : Math.min(this.host.config.compaction.keepRecentTokens, budget));
     if (pruned.changed) {
       this.host.store.archiveContext(messages.filter((message, index) => pruned.messages[index] !== message), [...this.host.getThought().sources]);
     }

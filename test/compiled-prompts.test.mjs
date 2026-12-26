@@ -30,6 +30,7 @@ async function checkCompiledPrompts(root) {
   assert.doesNotMatch(instructions, /\{\{(?:persona|policy)\}\}/);
   assert.ok(frames.renderReviewTaskPrompt('room-{{notedSection}}', 'one note').includes('room-{{notedSection}}'));
   assert.ok(frames.renderRevisitTaskPrompt('record-1').includes('record-1'));
+  assert.match(frames.renderRevisitTaskPrompt('record-1'), /at most 16.*remainingIds.*nextOffset/);
   assert.ok(frames.renderLifeWakeSection('local-time', { localTime: '12:00', timeZone: 'UTC' }).includes('12:00'));
   assert.ok(frames.renderCompactionTaskPrompt({
     target: 100, outputLimit: 200, removedCount: 1, hasPinned: false, recentIds: ['ctx:example'],
