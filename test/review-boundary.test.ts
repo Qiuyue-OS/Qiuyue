@@ -274,7 +274,7 @@ test('F-06: read_context on an archived preview or a different memory cannot mar
     f.reviewFaux.setResponses([
       answer(call('recall', { id: item.id })),
       { ...answer(''), stopReason: 'error', errorMessage: 'prompt is too long: 25000 tokens > 24000 maximum' },
-      answer([call('read_context', { id: otherRecordId }), call('read_context', { id: previewRecordId })]),
+      answer([call('read_context', { id: otherRecordId! }), call('read_context', { id: previewRecordId! })]),
       answer('Done'),
     ]);
     runtime.start(); await runtime.idle();

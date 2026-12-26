@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { fauxAssistantMessage as answer, fauxToolCall as call, toToolDeclaration } from '@earendil-works/pi-ai';
 import { defineApp } from '../src/app-sdk.js';
 import { createWebReaderApp } from '../src/apps/web-reader/index.js';
-import { registerOnlineReading } from '../packages/online-reading/index.js';
+import { registerOnlineReading, type Reading } from '../packages/online-reading/index.js';
 import { deferred, event, fixture, makeTestAppInstance } from './helpers.js';
 
 test('Pi reserves identical lookups before parallel dispatch, releases failures and never creates a second copy after forgetting', async () => {
@@ -411,7 +411,7 @@ test('F-07: online-reading cursor continuation allows genuine progress and block
     setup(ctx) {
       registerOnlineReading(ctx, {
         async browse() { return { items: [], more: false, mode: 'test' }; },
-        async read(input, previous, restart) {
+        async read(input, previous, restart): Promise<Reading> {
           if (input === 'book') {
             bookCalls++;
             const page = restart ? 1 : (previous?.cursor?.page ?? 1);
@@ -491,9 +491,9 @@ test('F-07: online-reading cursor continuation allows genuine progress and block
     },
   });
 
-  // Legacy SDK v2 app (no executionMode property) with readOnly + restart schema
+  // Legacy-style SDK app omitting executionMode (defaults to sequential) with readOnly + restart schema
   const legacyReaderApp = defineApp({
-    id: 'legacy-reader', apiVersion: 2,
+    id: 'legacy-reader', apiVersion: 3,
     setup(ctx) {
       ctx.tool({
         name: 'legacy_read', readOnly: true, description: 'Legacy SDK reader',

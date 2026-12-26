@@ -949,7 +949,7 @@ for (const order of ['forward', 'reverse'] as const) {
   for (const cut of ['before-save', 'mid-backfill'] as const) {
     test(`handoff F-02 deterministic gate (${order}, ${cut}): real PiBrain parallel historical queries hit both targets on turn 1, embed each once, and isolate single-waiter abort`, async () => {
       const store = new Store(':memory:');
-      const cfg = embeddingConfig({ minSimilarity: 0.5 });
+      const cfg = embeddingConfig({ searchThreshold: 0.5 });
       cfg.embedding.model = 'embed-v1';
       // Strictly orthogonal 4D vectors with zero lexical overlap between queries and memories.
       const vectorOf = (text: string) => {
@@ -1088,7 +1088,7 @@ for (const order of ['forward', 'reverse'] as const) {
 
 test('handoff F-02: aborting one concurrent recall tool waiter mid-backfill does not disrupt peer recall tool waiter', async () => {
   const store = new Store(':memory:');
-  const cfg = embeddingConfig({ minSimilarity: 0.5 });
+  const cfg = embeddingConfig({ searchThreshold: 0.5 });
   cfg.embedding.model = 'embed-v1';
   const vectorOf = (text: string) => {
     if (/alpha_old|query_one/i.test(text)) return Float32Array.from([1, 0, 0, 0]);
