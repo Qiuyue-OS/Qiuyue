@@ -1,5 +1,6 @@
-import { api, Badge, EmptyState, html, Loading, Modal, PageHeader, t, toast, useAsync, useEffect, useState } from '../lib.js';
+import { api, Badge, confirmAction, EmptyState, html, Loading, Modal, PageHeader, t, toast, useAsync, useEffect, useOperation, useRef, useState } from '../lib.js';
 import { Icon } from '../icons.js';
+import { useUnsavedChanges } from '../navigation.js';
 
 const imageUrl = (id, suffix = '') => `/api/gallery/${encodeURIComponent(id)}/image${suffix}`;
 const date = value => value ? new Date(value).toLocaleString() : '—';
@@ -11,34 +12,65 @@ function DrawingDetails({ id, onClose, onChange, onSelect, canEdit }) {
   const [item, setItem] = useState();
   const [draft, setDraft] = useState();
   const [error, setError] = useState();
-  const [busy, setBusy] = useState(false);
-  const [deleting, setDeleting] = useState(false);
+  const [saved, setSaved] = useState();
+  const [operation, perform] = useOperation();
+  const busy = Boolean(operation);
+  const lastField = useRef(null);
+  const alert = useRef(null);
+  useEffect(() => {
+    if (error) alert.current?.scrollIntoView?.({ block: 'nearest' });
+  }, [error]);
+  const dirty = Boolean(saved && Object.keys(saved).some(key => draft[key] !== saved[key]));
+  useUnsavedChanges(dirty);
+  const leave = async action => {
+    if (busy) return;
+    if (dirty && !await confirmAction(t('Discard unsaved changes to this work?', '放弃这件作品未保存的修改？'), t('Discard', '放弃'), true, { focusCancel: true })) {
+      lastField.current?.focus();
+      return;
+    }
+    action();
+  };
   const load = () => api(`/api/gallery/${encodeURIComponent(id)}`).then(next => {
-    setItem(next); setDraft({ title: next.title, description: next.description, note: next.note, tags: next.tags.join(', '), favorite: next.favorite, archived: next.archived }); setError(undefined);
+    const fields = { title: next.title ?? '', description: next.description ?? '', note: next.note ?? '', tags: next.tags.join(', '),
+      favorite: Boolean(next.favorite), archived: Boolean(next.archived) };
+    setItem(next); setDraft(fields); setSaved(fields); setError(undefined);
     return true;
   }, err => { setError(err); return false; });
   useEffect(() => { load(); }, [id]);
   const field = (key, value) => setDraft(previous => ({ ...previous, [key]: value }));
-  const save = async event => {
-    event.preventDefault(); setBusy(true); setError(undefined);
+  const save = event => {
+    event.preventDefault();
+    if (canEdit) perform('save', update);
+  };
+  const update = async () => {
+    setError(undefined);
     const changes = { ...draft, tags: draft.tags.split(/[,，\n]/).map(tag => tag.trim()).filter(Boolean) };
     if (!changes.title.trim()) delete changes.title;
     try {
       await api(`/api/gallery/${encodeURIComponent(id)}`, { method: 'PUT', body: { revision: item.revision, changes } });
+      setSaved(draft);
       onChange();
       if (!await load()) return;
       toast(t('Work updated', '作品已更新'));
-    } catch (error) { setError(error); } finally { setBusy(false); }
+    } catch (error) { setError(error); }
   };
   const remove = async () => {
-    setBusy(true); setError(undefined);
-    try { await api(`/api/gallery/${encodeURIComponent(id)}`, { method: 'DELETE', body: { revision: item.revision } }); onChange(); onClose(); toast(t('Work deleted', '作品已删除')); }
-    catch (error) { setError(error); } finally { setBusy(false); }
+    if (busy || !canEdit || !await confirmAction(
+      t('Permanently deletes this artwork. Archive it instead to keep a copy.', '将永久删除原图且无法恢复；若想保留请改用「归档」。'),
+      t('Confirm deletion', '确认删除'), true, { focusCancel: true },
+    )) return;
+    perform('delete', async () => {
+      setError(undefined);
+      try { await api(`/api/gallery/${encodeURIComponent(id)}`, { method: 'DELETE', body: { revision: item.revision } }); onChange(); onClose(); toast(t('Work deleted', '作品已删除')); }
+      catch (error) { setError(error); }
+    });
   };
-  return html`<${Modal} wide class="gallery-modal" title=${item ? name(item) : t('Work details', '作品详情')} onClose=${() => { if (!busy) onClose(); }} footer=${item && !item.deletedAt ? html`<button class="danger" disabled=${busy || !canEdit} onClick=${() => setDeleting(true)}>${t('Delete', '删除作品')}</button><span class="spacer"></span><button disabled=${busy || !canEdit} type="submit" form="gallery-edit">${busy ? t('Saving…', '处理中…') : t('Save changes', '保存修改')}</button>` : null}>
-    ${error ? html`<div class="note error" role="alert">${error.message} <button class="ghost" disabled=${busy} onClick=${load}>${t('Reload details', '重新载入')}</button></div>` : null}
+  return html`<${Modal} wide class="gallery-modal" busy=${busy} title=${item ? name(item) : t('Work details', '作品详情')} onClose=${() => leave(onClose)} footer=${item && !item.deletedAt ? html`
+    <button class="danger" disabled=${busy || !canEdit} onClick=${remove}>${t('Delete', '删除作品')}</button>
+    <span class="spacer"></span>
+    <button disabled=${busy || !canEdit} type="submit" form="gallery-edit">${busy ? t('Working…', '处理中…') : t('Save changes', '保存修改')}</button>` : null}>
+    ${error ? html`<div class="note error" role="alert" ref=${alert}>${error.message} <button class="ghost" disabled=${busy} onClick=${() => leave(() => perform('reload', load))}>${t('Reload details', '重新载入')}</button></div>` : null}
     ${!item ? error ? null : html`<p class="muted">${t('Loading…', '正在载入…')}</p>` : html`
-      ${deleting ? html`<div class="note warn"><p>${t('Permanently deletes this artwork. Archive it instead to keep a copy.', '将永久删除原图且无法恢复；若想保留请改用「归档」。')}</p><div class="row"><button class="danger" disabled=${busy} onClick=${remove}>${t('Confirm deletion', '确认删除')}</button><button class="ghost" disabled=${busy} onClick=${() => setDeleting(false)}>${t('Cancel', '取消')}</button></div></div>` : null}
       <div class="gallery-detail">
         <div class="gallery-preview">
           ${item.available ? html`<img src=${imageUrl(id)} alt=${item.description || name(item)} /><a class="button ghost" href=${imageUrl(id, '?download=true')} download>${t('Download original', '下载原图')}</a>` : html`<div class="empty-state">${item.deletedAt ? t('This work has been deleted.', '作品已删除') : t('The original file is missing.', '原图文件缺失')}</div>`}
@@ -47,7 +79,7 @@ function DrawingDetails({ id, onClose, onChange, onSelect, canEdit }) {
           <code class="gallery-id">${id}</code>
         </div>
         <form id="gallery-edit" onSubmit=${save} class="gallery-form">
-          <fieldset disabled=${busy || !canEdit || Boolean(item.deletedAt)}>
+          <fieldset disabled=${busy || !canEdit || Boolean(item.deletedAt)} onFocusIn=${event => { lastField.current = event.target; }}>
             <label>${t('Title', '作品名称')}<input value=${draft.title} maxLength="160" placeholder=${t('Untitled image', '未命名作品')} onInput=${event => field('title', event.currentTarget.value)} /></label>
             <label>${t('What the image shows', '实际画面描述')}<textarea rows="4" maxLength="2000" value=${draft.description} placeholder=${t('Describe the actual image, separately from the generation prompt.', '根据实际图片填写，与创作提示词分开。')} onInput=${event => field('description', event.currentTarget.value)} /></label>
             <label>${t('Tags', '标签')}<input value=${draft.tags} placeholder=${t('Separate tags with commas', '用逗号分隔，例如：雨夜，街景，水彩')} onInput=${event => field('tags', event.currentTarget.value)} /></label>
@@ -56,7 +88,7 @@ function DrawingDetails({ id, onClose, onChange, onSelect, canEdit }) {
           </fieldset>
           ${!canEdit ? html`<p class="muted small">${t('Start the service to organize works.', '启动服务后可整理作品。')}</p>` : null}
           <details open><summary>${t('Creation prompt', '创作提示词')}</summary><p class="gallery-prose">${item.prompt || t('Unknown', '未知')}</p><p class="muted small">${t('Image model', '绘画模型')}：${item.model || t('Unknown', '未知')}${item.transparentBackground ? html` · <${Badge}>${t('Transparent background', '透明背景')}<//>` : null}</p>
-            ${item.references?.length ? html`<div class="gallery-refs"><div class="muted small">${t('Reference images', '参考图片')}</div><ul>${item.references.map((ref, idx) => html`<li key=${idx} class="small"><span>${t(`Image ${idx + 1}`, `图 ${idx + 1}`)}：</span>${ref.drawingId ? html`<button type="button" class="link" onClick=${() => onSelect?.(ref.drawingId)}>${ref.drawingId}</button>` : html`<code>${ref.eventId}${ref.url ? ` (${ref.url})` : ` #${ref.index}`}</code>`}</li>`)}</ul></div>` : null}
+            ${item.references?.length ? html`<div class="gallery-refs"><div class="muted small">${t('Reference images', '参考图片')}</div><ul>${item.references.map((ref, idx) => html`<li key=${idx} class="small"><span>${t(`Image ${idx + 1}`, `图 ${idx + 1}`)}：</span>${ref.drawingId ? html`<button type="button" class="link" onClick=${() => leave(() => onSelect?.(ref.drawingId))}>${ref.drawingId}</button>` : html`<code>${ref.eventId}${ref.url ? ` (${ref.url})` : ` #${ref.index}`}</code>`}</li>`)}</ul></div>` : null}
           </details>
         </form>
       </div>

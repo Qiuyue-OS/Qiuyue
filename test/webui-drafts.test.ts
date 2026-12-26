@@ -5,6 +5,7 @@ import { parseHTML } from 'linkedom';
 import { render } from 'preact';
 import { act } from 'preact/test-utils';
 import { html } from '../src/webui/public/lib.js';
+import { canLeavePage } from '../src/webui/public/navigation.js';
 import { GalleryPage } from '../src/webui/public/pages/gallery.js';
 import { AppsPage } from '../src/webui/public/pages/apps.js';
 import { ConfigPage } from '../src/webui/public/pages/config.js';
@@ -199,6 +200,109 @@ test('a failed gallery request has a functional retry and the empty gallery has 
   assert.equal(reads, 2);
   assert.ok(root.querySelector('.empty-box'));
   assert.ok(!root.querySelector('.gallery-pagination'));
+});
+
+const drawing = { id: 'rain', title: 'Rain', description: 'Street', tags: ['sky'], note: '', sources: [], uses: [], revision: 3,
+  favorite: false, archived: false, references: [{ drawingId: 'cloud' }] };
+const gallery = { items: [drawing], total: 1, stats: { total: 1 } };
+
+test('gallery deletion uses a separate confirmation, cancels safely and submits the displayed revision once', async t => {
+  const deletes: unknown[] = [];
+  const { click, root, update, field } = await editor(t, GalleryPage, async (url, init) => {
+    if (init.method === 'DELETE') { deletes.push(JSON.parse(String(init.body))); return Response.json({}); }
+    return Response.json(url === '/api/gallery/rain' ? drawing : gallery);
+  }, { daemon: { running: true } });
+  await click('.gallery-card');
+  await click('.gallery-modal .modal-foot .danger');
+  assert.match(field('.confirm-choice').textContent!, /Permanently/);
+  await click('.confirm-choice .modal-foot .ghost');
+  assert.equal(deletes.length, 0);
+  await click('.gallery-modal .modal-foot .danger');
+  const confirm = field('.confirm-choice .danger');
+  await update(() => { confirm.click(); confirm.click(); });
+  assert.deepEqual(deletes, [{ revision: 3 }]);
+  assert.ok(!root.querySelector('.modal'));
+});
+
+test('gallery changes survive cancelled dismissal, navigation, failed save and reload until explicitly discarded', async t => {
+  const { click, root, update, field, enter } = await editor(t, GalleryPage, async (url, init) => {
+    if (init.method === 'PUT') return Response.json({ error: 'Revision conflict' }, { status: 409 });
+    if (url === '/api/gallery/cloud') return Response.json({ ...drawing, title: 'Cloud' });
+    return Response.json(url === '/api/gallery/rain' ? drawing : gallery);
+  }, { daemon: { running: true } });
+  const desc = '#gallery-edit textarea';
+  await click('.gallery-card');
+  await enter(desc, 'New');
+  await click('.gallery-modal .card-head button');
+  assert.ok(root.querySelector('.confirm-choice'));
+  await click('.confirm-choice .modal-foot .ghost');
+  assert.equal(field(desc).value, 'New');
+  const leave = canLeavePage();
+  await click('.confirm-choice .modal-foot .ghost');
+  assert.equal(await leave, false);
+  await update(() => field('#gallery-edit').dispatchEvent(new window.Event('submit')));
+  assert.match(field('[role=alert]').textContent!, /Revision conflict/);
+  await click('[role=alert] button');
+  await click('.confirm-choice .modal-foot .ghost');
+  assert.equal(field(desc).value, 'New');
+  await enter(desc, drawing.description);
+  assert.equal(await canLeavePage(), true);
+  await enter('#gallery-edit input', 'Changed');
+  await click('.gallery-refs button');
+  await click('.confirm-choice .modal-foot .ghost');
+  assert.equal(field('#gallery-edit input').value, 'Changed');
+  await click('.gallery-refs button');
+  await click('.confirm-choice .danger');
+  assert.equal(field('#gallery-edit input').value, 'Cloud');
+  assert.equal(await canLeavePage(), true);
+});
+
+test('editing permissions keeps app drafts mounted, writes only tools and advances only to the acknowledged hash', async t => {
+  const writes: { hash: string; tools?: unknown; settings?: { nested: { label: string } } }[] = [];
+  const account = { platform: 'local' };
+  const instance = { instanceId: 'room', appId: 'local-chat', name: 'Chat', enabled: true, accountId: 'local', hasCatalog: true,
+    configured: true, traits: { account }, rawSettings: { nested: { label: 'Morning' } } };
+  const properties = { nested: { type: 'object', properties: { label: { type: 'string' } } }, options: { type: 'object' } };
+  const template = { id: 'local-chat', traits: { account }, manifest: { id: 'local-chat', name: 'Chat', configSchema: { properties } } };
+  const { enter, field, click, update, root } = await editor(t, AppsPage, async (url, init) => {
+    if (url === '/api/apps') return Response.json({ configHash: writes.length ? 'concurrent' : 'base', instances: [instance], templates: [template] });
+    if (url.endsWith('/catalog')) return Response.json({ actions: [{ name: 'post' }] });
+    if (init.method === 'PUT') {
+      writes.push(JSON.parse(String(init.body)));
+      return writes.length === 1 ? Response.json({ hash: 'permission' }) : Response.json({ error: 'Conflict' }, { status: 409 });
+    }
+    return Response.json({});
+  });
+  const button = (label: string) => update(() => [...[...root.querySelectorAll('.modal')].at(-1)!.querySelectorAll('button')]
+    .find(b => b.textContent?.trim() === label)!.click());
+  await click('.app-card-foot button');
+  await enter('#edit-account', 'evening');
+  await enter('#edit-room-nested-label', 'Sunset');
+  await enter('#edit-room-options', '{');
+  await button('Tool permissions…');
+  await button('Deny all');
+  await button('Cancel');
+  assert.equal(field('#edit-account').value, 'evening');
+  assert.equal(field('#edit-room-options').value, '{');
+  assert.equal(field('.modal-foot .primary').disabled, true);
+  assert.equal(writes.length, 0);
+  await enter('#edit-room-options', '{}');
+  await button('Tool permissions…');
+  await button('Deny all');
+  await button('Save permissions');
+  assert.deepEqual([...writes], [{ hash: 'base', tools: { allow: [], deny: [] } }]);
+  assert.equal(field('#edit-room-nested-label').value, 'Sunset');
+  await button('Tool permissions…');
+  assert.match([...root.querySelectorAll('.modal')].at(-1)!.textContent!, /0 of 1 allowed/);
+  await button('Cancel');
+  await button('Save settings');
+  assert.equal(writes.length, 2);
+  const settings = writes.at(-1)!;
+  assert.equal(settings.hash, 'permission');
+  assert.ok(!('tools' in settings));
+  assert.equal(settings.settings?.nested.label, 'Sunset');
+  assert.equal(field('#edit-account').value, 'evening');
+  assert.match(root.textContent!, /Conflict/);
 });
 
 test('application polling does not cancel a slow initial load or flag a disabled app as missing a key', async t => {

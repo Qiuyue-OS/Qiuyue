@@ -306,7 +306,7 @@ function unlockPageScroll() {
   savedPageScroll = null;
 }
 
-export function Modal({ title, ariaLabel, headerBadge, headerActions, onClose, children, footer, wide, busy = false, class: extra = '' }) {
+export function Modal({ title, ariaLabel, headerBadge, headerActions, onClose, children, footer, wide, busy = false, suspendParent = false, class: extra = '' }) {
   const dialog = useRef(null);
   const hostRef = useRef(null);
   const focusedRef = useRef(false);
@@ -329,6 +329,8 @@ export function Modal({ title, ariaLabel, headerBadge, headerActions, onClose, c
   // can never trap the backdrop below unrelated page controls.
   useLayoutEffect(() => {
     const previous = document.activeElement;
+    const parent = suspendParent && openDialogs.at(-1)?.current?.parentElement;
+    if (parent) parent.hidden = true;
     if (!openDialogs.length) lockPageScroll();
     openDialogs.push(dialog);
     const host = document.createElement('div');
@@ -362,6 +364,7 @@ export function Modal({ title, ariaLabel, headerBadge, headerActions, onClose, c
       const index = openDialogs.indexOf(dialog);
       if (index >= 0) openDialogs.splice(index, 1);
       if (!openDialogs.length) unlockPageScroll();
+      if (parent) parent.hidden = false;
       if (top && previous?.isConnected) previous.focus({ preventScroll: true });
     };
   }, []);
@@ -374,7 +377,7 @@ export function Modal({ title, ariaLabel, headerBadge, headerActions, onClose, c
     if (!focusedRef.current) {
       focusedRef.current = true;
       if (openDialogs.at(-1) === dialog && dialog.current && !dialog.current.contains(document.activeElement)) {
-        dialog.current.focus({ preventScroll: true });
+        (dialog.current.querySelector('[data-autofocus]') ?? dialog.current).focus({ preventScroll: true });
       }
     }
   });
@@ -385,7 +388,7 @@ export function Modal({ title, ariaLabel, headerBadge, headerActions, onClose, c
 // function. A Promise is truthy even when the operator later cancels, and
 // the loopback page deliberately has no native dialog permission.
 let confirmationOpen = false;
-export function confirmAction(message, label = t('Confirm', '确认'), danger = false) {
+export function confirmAction(message, label = t('Confirm', '确认'), danger = false, { focusCancel = false } = {}) {
   if (confirmationOpen) return Promise.resolve(false);
   confirmationOpen = true;
   const host = document.createElement('div');
@@ -404,7 +407,7 @@ export function confirmAction(message, label = t('Confirm', '确认'), danger = 
     const cancel = () => finish(false);
     addEventListener('hashchange', cancel);
     render(html`<${Modal} class="confirm-choice" title=${t('Confirm action', '请确认操作')} onClose=${cancel}
-      footer=${html`<button class="ghost" onClick=${cancel}>${t('Cancel', '取消')}</button>
+      footer=${html`<button class="ghost" data-autofocus=${focusCancel ? '' : undefined} onClick=${cancel}>${t('Cancel', '取消')}</button>
         <button class=${danger ? 'danger' : 'primary'} onClick=${() => finish(true)}>${label}</button>`}>
       <p>${message}</p>
     <//>`, host);

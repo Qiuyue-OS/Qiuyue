@@ -1560,6 +1560,7 @@ details summary { cursor: pointer; color: var(--muted); margin: 6px 0; font-size
 .confirm-choice.modal-back { z-index: 60; }
 .confirm-choice .modal { width: min(440px, 100%); }
 .confirm-choice .modal-body { white-space: pre-line; }
+.confirm-choice button[data-autofocus]:focus { outline: 2px solid var(--accent); outline-offset: 2px; }
 .modal.wide { width: min(980px, 100%); }
 .modal .card-head h2 { font: 600 19px/1.4 var(--sans); }
 .modal > .card-head { flex-direction: row; flex-wrap: nowrap; align-items: center; gap: 10px; }

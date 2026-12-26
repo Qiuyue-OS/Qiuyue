@@ -1190,7 +1190,7 @@ function PermissionsModal({ instance, configHash: initialHash, onClose, onSaved 
           : t(`Saved permissions for ${instance.instanceId}. Hot-reload to apply now.`, `已保存 ${instance.instanceId} 的接口权限，可点击热重载立即生效。`),
         'ok',
       );
-      await onSaved();
+      await onSaved(result.hash, tools);
       onClose();
     } catch (err) {
       setError(err.message);
@@ -1200,7 +1200,7 @@ function PermissionsModal({ instance, configHash: initialHash, onClose, onSaved 
   const source = catalog.data?.source;
   const shownAllowed = shown.filter(a => isAllowed(a.name)).length;
 
-  return html`<${Modal} wide busy=${saving}
+  return html`<${Modal} wide busy=${saving} suspendParent
     title=${`${instance.name} (${instance.instanceId}) · ${t('Tool Permissions', '接口权限')}`}
     onClose=${onClose}
     footer=${html`
@@ -1327,9 +1327,11 @@ function InstanceEditorModal({
   initialError = '',
   onClose,
   onSaved,
-  onOpenPermissions,
+  onPermissionsSaved,
 }) {
-  const [configHash] = useState(initialHash);
+  const [configHash, setConfigHash] = useState(initialHash);
+  const [tools, setTools] = useState(instance.tools);
+  const [permissionsOpen, setPermissionsOpen] = useState(false);
   const traits = template?.traits ?? instance.traits ?? {};
   const manifest = template?.manifest;
   const [enabled, setEnabled] = useState(initialEnabled !== undefined ? Boolean(initialEnabled) : Boolean(instance.enabled));
@@ -1346,6 +1348,13 @@ function InstanceEditorModal({
   const [operation, perform] = useOperation();
   const saving = Boolean(operation);
   const [error, setError] = useState(initialError);
+  const dirty = validation.invalid || enabled !== Boolean(instance.enabled) || accountId !== (instance.accountId ?? '')
+    || tokenEnv !== (instance.rawTokenEnv ?? '') || essentialMode !== String(instance.essentialOverride ?? 'default')
+    || JSON.stringify(settings) !== JSON.stringify(instance.rawSettings ?? {});
+  useUnsavedChanges(dirty);
+  const dismiss = async () => {
+    if (!dirty || await confirmAction(t('Discard unsaved settings?', '放弃未保存的设置？'), t('Discard', '放弃'), true)) onClose();
+  };
 
   const accountGuide = accountIdGuidance(traits.account);
   const accountError = validateAccountIdInput(accountId, traits.account, enabled);
@@ -1411,11 +1420,11 @@ function InstanceEditorModal({
 
   return html`<${Modal} wide busy=${saving}
     title=${`${instance.name} · ${instance.instanceId}`}
-    onClose=${onClose}
+    onClose=${dismiss}
     footer=${html`
-      ${instance.hasCatalog ? html`<button class="ghost" disabled=${saving} onClick=${() => { onClose(); onOpenPermissions(instance); }}><${Icon} name="shield" />${t('Tool permissions…', '接口权限…')}</button>` : null}
+      ${instance.hasCatalog ? html`<button class="ghost" disabled=${saving} onClick=${() => setPermissionsOpen(true)}><${Icon} name="shield" />${t('Tool permissions…', '接口权限…')}</button>` : null}
       <span class="spacer"></span>
-      <button class="ghost" disabled=${saving} onClick=${onClose}>${t('Cancel', '取消')}</button>
+      <button class="ghost" disabled=${saving} onClick=${dismiss}>${t('Cancel', '取消')}</button>
       <button class="primary" disabled=${saving || validation.invalid || Boolean(accountError) || (enabled && missingRequiredCred)} onClick=${save}>
         ${saving ? t('Saving…', '保存中…') : !enabled && !instance.enabled ? t('Save draft', '保存草稿') : t('Save settings', '保存设置')}
       </button>
@@ -1518,7 +1527,17 @@ function InstanceEditorModal({
           prefix=${`edit-${instance.instanceId}`} />
       </div>
     ` : null}
-  <//>`;
+  <//>
+  ${permissionsOpen ? html`<${PermissionsModal}
+    instance=${{ ...instance, tools }} configHash=${configHash}
+    onClose=${() => setPermissionsOpen(false)}
+    onSaved=${async (hash, savedTools) => {
+      // Advance only to our own write receipt. Reloading unrelated versions
+      // could let an older settings or credential draft overwrite a newer one.
+      if (hash) setConfigHash(hash);
+      setTools(savedTools);
+      await onPermissionsSaved();
+    }} />` : null}`;
 }
 
 /** "+ Add Instance" wizard modal for instantiating any `multiInstance: true` App template. */
@@ -3401,7 +3420,7 @@ export function AppsPage({ overview, live, refresh, subtab } = {}) {
       initialError=${editing.initialError ?? ''}
       onClose=${() => setEditing(null)}
       onSaved=${reloadAllData}
-      onOpenPermissions=${inst => setPermInstance(inst)} />` : null}
+      onPermissionsSaved=${() => Promise.all([info.reload(), refresh?.()])} />` : null}
 
     ${permInstance ? html`<${PermissionsModal}
       instance=${permInstance}
