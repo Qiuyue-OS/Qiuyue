@@ -9,7 +9,8 @@ import { setImmediate } from 'node:timers/promises';
 import { parseHTML } from 'linkedom';
 import { render } from 'preact';
 import { act } from 'preact/test-utils';
-import { loadConfig, resolveDefaultGalleryDirectory } from '../src/config.js';
+import { Credentials } from '../src/credentials.js';
+import { appCredentials, loadConfig, resolveDefaultGalleryDirectory } from '../src/config.js';
 import { html, setLang, Toasts } from '../src/webui/public/lib.js';
 import {
   accountIdGuidance,
@@ -2115,4 +2116,109 @@ test('Thought X-Ray shows friendly embedding hint with #/models/embedding link w
   const recallEnabled = root.querySelector('.thought-xray-recall')!;
   assert.match(recallEnabled.textContent!, /No recall shown/);
   assert.equal(recallEnabled.querySelector('a[href="#/models/embedding"]'), null);
+}));
+
+
+test('web-search inline key follows the unsaved provider, respects overrides and protects a shared model credential', t => withAppsPage(async ({ port, dir, configPath }) => {
+  const { mount, root, window } = mountView(t);
+  const request = globalThis.fetch;
+  t.mock.method(globalThis, 'fetch', (url: string, init?: RequestInit) =>
+    request(`http://127.0.0.1:${port}${url}`, { ...init, headers: { Authorization: `Bearer ${token}`, ...init?.headers } }));
+  const file = join(dir, 'credentials.json');
+  const original = JSON.parse(readFileSync(file, 'utf8'));
+  original.credentials.DEEPSEEK_API_KEY = 'synthetic-shared-model';
+  writeFileSync(file, JSON.stringify(original));
+  const click = async (selector: string) => {
+    const button = root.querySelector<HTMLButtonElement>(selector);
+    assert.ok(button, selector);
+    await act(async () => { button.click(); await setImmediate(); });
+  };
+  const enter = async (selector: string, value: string) => {
+    const el = root.querySelector<HTMLInputElement>(selector)!;
+    assert.ok(el, selector);
+    await act(async () => {
+      if (el.tagName === 'SELECT') el.querySelector<HTMLOptionElement>(`option[value="${value}"]`)!.selected = true;
+      else el.value = value;
+      el.dispatchEvent(new window.Event(el.tagName === 'SELECT' ? 'change' : 'input', { bubbles: true }));
+      await setImmediate();
+    });
+  };
+  setLang('en');
+  render(html`<${AppsPage} />`, mount);
+  await waitUntil(() => Boolean(root.querySelector('[id="apps-secret-names"] option[value="DEEPSEEK_API_KEY"]')), 'shared model key listed');
+  const card = [...root.querySelectorAll('.app-card')].find(el => el.textContent?.includes('web-search'))!;
+  await act(async () => { card.querySelector<HTMLButtonElement>('.app-card-foot button')!.click(); await setImmediate(); });
+  const env = () => root.querySelector('[data-secret-env]')?.getAttribute('data-secret-env');
+  assert.equal(env(), 'DEEPSEEK_API_KEY');
+  await click('.inline-secret-trigger');
+  await enter('.inline-secret-input', 'discard-me');
+  await enter('#edit-web-search-provider', 'brave');
+  assert.equal(env(), 'BRAVE_API_KEY');
+  assert.equal(root.querySelector<HTMLInputElement>('.inline-secret-input')?.value ?? '', '');
+  await enter('#edit-web-search-searchKeyEnv', 'MY_SEARCH_KEY');
+  assert.equal(env(), 'MY_SEARCH_KEY');
+  await enter('#edit-token-env', 'DEEPSEEK_API_KEY');
+  assert.equal(env(), 'DEEPSEEK_API_KEY');
+  await click('.inline-secret-trigger');
+  assert.match(root.querySelector('.inline-secret-box')!.textContent!, /model/);
+  await enter('.inline-secret-input', 'do-not-save');
+  await click('.inline-secret-box .primary');
+  await waitUntil(() => Boolean(root.querySelector('.confirm-choice')), 'shared overwrite confirmation');
+  await click('.confirm-choice .modal-foot .ghost');
+  assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), original);
+  await enter('#edit-token-env', '');
+  await enter('#edit-web-search-searchKeyEnv', '');
+  assert.equal(env(), 'BRAVE_API_KEY');
+  await click('.inline-secret-trigger');
+  await enter('.inline-secret-input', 'synthetic-brave');
+  await click('.inline-secret-box .primary');
+  await waitUntil(() => !root.querySelector('.inline-secret-input'), 'key persisted');
+  await click('.modal-foot .primary');
+  await waitUntil(() => !root.querySelector('.modal'), 'settings persisted');
+  const cfg = loadConfig(configPath);
+  assert.equal(cfg.apps['web-search']!.settings.provider, 'brave');
+  assert.equal(cfg.apps['web-search']!.tokenEnv, undefined);
+  const credentials = new Credentials({ file }, {});
+  assert.equal(credentials.get(cfg.model.apiKeyEnv), 'synthetic-shared-model');
+  assert.equal(credentials.get('BRAVE_API_KEY'), 'synthetic-brave');
+  assert.deepEqual(appCredentials(cfg, credentials.get).warnings.filter(item => item.includes('BRAVE_API_KEY')), []);
+  const updated = [...root.querySelectorAll('.app-card')].find(el => el.textContent?.includes('web-search'))!;
+  await act(async () => { updated.querySelector<HTMLButtonElement>('.app-card-foot button')!.click(); await setImmediate(); });
+  await enter('#edit-web-search-searchKeyEnv', 'SECONDARY_KEY');
+  await enter('#edit-token-env', 'EXPLICIT_KEY');
+  await click('.inline-secret-trigger');
+  await enter('.inline-secret-input', 'discard-me');
+  await enter('#edit-web-search-provider', 'tavily');
+  assert.equal(env(), 'EXPLICIT_KEY');
+  assert.equal(root.querySelector<HTMLInputElement>('.inline-secret-input')?.value ?? '', '');
+  await click('.inline-secret-trigger');
+  await enter('.inline-secret-input', 'synthetic-explicit');
+  await click('.inline-secret-box .primary');
+  await waitUntil(() => !root.querySelector('.inline-secret-input'), 'explicit key saved');
+  await click('.modal-foot .primary');
+  await waitUntil(() => !root.querySelector('.modal'), 'explicit settings persisted');
+  const explicit = loadConfig(configPath);
+  assert.equal(explicit.apps['web-search']!.tokenEnv, 'EXPLICIT_KEY');
+  const after = new Credentials({ file }, {});
+  assert.equal(after.get('EXPLICIT_KEY'), 'synthetic-explicit');
+  assert.equal(after.get('SECONDARY_KEY'), undefined);
+  assert.equal(after.get('BRAVE_API_KEY'), 'synthetic-brave');
+  assert.equal(after.get(cfg.model.apiKeyEnv), 'synthetic-shared-model');
+  assert.deepEqual(appCredentials(explicit, after.get).warnings.filter(item => /TAVILY_API_KEY|EXPLICIT_KEY/.test(item)), []);
+}, base => {
+  base.model.apiKeyEnv = 'DEEPSEEK_API_KEY';
+  base.apps['web-search'] = { enabled: true, settings: { provider: 'deepseek' } };
+  return base;
+}));
+
+test('optional authentication stays optional when SearXNG or YouTube is essential', () => withAppsPage(async ({ dir, call }) => {
+  installExternalPackage(dir, 'youtube');
+  const hash = async () => (await call('/api/apps')).body.configHash;
+  assert.equal((await call('/api/apps/instances/web-search', { method: 'PUT', body: {
+    enabled: true, essential: true, settings: { provider: 'searxng' }, hash: await hash(),
+  } })).status, 200);
+  assert.equal((await call('/api/apps/instances', { method: 'POST', body: {
+    instanceId: 'video', app: 'youtube', enabled: true, essential: true, hash: await hash(),
+  } })).status, 200);
+  assert.equal(requiresCredentialToEnable({ traits: {}, effectiveEssential: true, effectiveTokenEnv: 'YOUTUBE_API_KEY' }), false);
 }));

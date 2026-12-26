@@ -441,6 +441,16 @@ function resolveInstanceTokenEnv(
   return SINGLETON_FALLBACK_TOKENS[appId] ?? null;
 }
 
+// Essential controls startup failure handling. Credential fields may only
+// unlock optional operations, e.g. YouTube search on an anonymous reader.
+function appTokenPolicy(entry: AppRegistryEntry) {
+  const account = entry.traits.account;
+  if (account?.tokenOptional) return 'optional';
+  if (account?.tokenFormat || account?.required) return 'required';
+  if (account || entry.id === 'drawing') return 'essential';
+  return 'optional';
+}
+
 function assertEssentialInstanceCredentials(
   entry: AppRegistryEntry,
   instanceId: string,
@@ -451,22 +461,11 @@ function assertEssentialInstanceCredentials(
   if (!enabled) return;
 
   const account = entry.traits.account;
-  if (account?.tokenOptional) return;
-
-  const effectiveEssential = typeof payload.essential === 'boolean' ? payload.essential : entry.traits.essential;
-  const rawSettings = isPlainObject(payload.settings) ? payload.settings : {};
-  const mergedSettings = mergeAppSettings(entry.manifest.defaults, rawSettings);
-  const explicitOrAccountTokenEnv =
-    (typeof payload.tokenEnv === 'string' && payload.tokenEnv.trim() ? payload.tokenEnv.trim() : undefined)
-    ?? account?.defaultTokenEnv;
-
-  const requiresCredential = Boolean(
-    (account && explicitOrAccountTokenEnv && (effectiveEssential || account.tokenFormat !== undefined || account.required))
-    || (effectiveEssential && resolveInstanceTokenEnv(entry.id, entry, payload, mergedSettings)),
-  );
-  if (!requiresCredential) return;
-
-  const tokenEnv = explicitOrAccountTokenEnv ?? resolveInstanceTokenEnv(entry.id, entry, payload, mergedSettings);
+  const policy = appTokenPolicy(entry);
+  const essential = typeof payload.essential === 'boolean' ? payload.essential : entry.traits.essential;
+  if (policy === 'optional' || (policy === 'essential' && !essential)) return;
+  const settings = mergeAppSettings(entry.manifest.defaults, isPlainObject(payload.settings) ? payload.settings : {});
+  const tokenEnv = resolveInstanceTokenEnv(entry.id, entry, payload, settings);
   if (!tokenEnv) return;
 
   const token = credentials.get(tokenEnv)?.trim() ?? '';
@@ -1588,6 +1587,8 @@ export class WebUi {
           origin: entry.origin,
           manifest: entry.manifest,
           traits: entry.traits,
+          tokenPolicy: appTokenPolicy(entry),
+          ...(entry.id === 'web-search' ? { providerTokenEnvs: WEB_SEARCH_PROVIDER_TOKEN_ENVS } : {}),
           category: entry.manifest.category ?? 'utility',
           provides: entry.manifest.provides ?? [],
           requires: entry.manifest.requires ?? [],

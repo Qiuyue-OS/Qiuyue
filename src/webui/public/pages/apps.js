@@ -163,14 +163,11 @@ export function accountIdGuidance(accountTrait) {
   }
 }
 
-export function requiresCredentialToEnable({ traits, effectiveEssential, effectiveTokenEnv }) {
-  const account = traits?.account;
-  if (account?.tokenOptional) return false;
+export function requiresCredentialToEnable({ traits, effectiveEssential, effectiveTokenEnv, policy = undefined }) {
   if (!effectiveTokenEnv) return false;
-  return Boolean(
-    (account && (effectiveEssential || account.tokenFormat !== undefined || account.required !== false))
-    || effectiveEssential,
-  );
+  if (policy) return policy === 'required' || (policy === 'essential' && effectiveEssential);
+  const account = traits?.account;
+  return Boolean(account && !account.tokenOptional && (effectiveEssential || account.tokenFormat !== undefined || account.required));
 }
 
 export function generateShortObjectId(row = {}, existingIds = [], idProp = {}) {
@@ -506,6 +503,7 @@ function InlineSecretControl({
   const validName = Boolean(trimmedName && CREDENTIAL_ENV_RE.test(trimmedName));
   const credInfo = validName ? secretMap?.get(trimmedName) : null;
   const isSet = Boolean(credInfo?.set);
+  const users = [...new Set(credInfo?.usedBy ?? [])].join(', ');
   const isReadOnly = credInfo?.writable === false || credInfo?.source === 'environment';
 
   const [open, setOpen] = useState(false);
@@ -545,17 +543,18 @@ function InlineSecretControl({
       ));
       return;
     }
+    if (isSet && users && !await confirmAction(t(
+      `Replacing ${trimmedName} affects all its users: ${users}.`,
+      `更换 ${trimmedName} 将影响所有使用方：${users}。`,
+    ), t('Replace secret', '更换密钥'), true)) return;
     setErr('');
     setConflict(false);
     try {
-      let revision = secretRevision;
+      const revision = secretRevision;
       if (!revision) {
         const latest = await api('/api/secrets');
-        revision = latest?.revision;
         if (latest?.revision && Array.isArray(latest.entries)) onSecretSaved?.(latest);
-      }
-      if (!revision) {
-        throw new Error(t('Could not load credential revision. Reload and retry.', '无法获取凭据版本号，请刷新后重试。'));
+        throw new Error(t('Review the latest credential status before saving.', '请核对最新凭据状态再保存。'));
       }
       const saved = await api('/api/secrets', {
         method: 'PUT',
@@ -618,6 +617,7 @@ function InlineSecretControl({
       <a href="#/models/credentials" class="small">${t('Manage credentials ↗', '凭据管理 ↗')}</a>
     </div>
     ${open && !isReadOnly ? html`<div class="inline-secret-box">
+      ${isSet && users ? html`<div class="small warn">${t(`Used by ${users}. Replacing this key affects every user.`, `用于 ${users}。更换将影响所有使用方。`)}</div>` : null}
       <div class="row wrap" style="gap:6px">
         <input ref=${inputRef} id=${inputId} type=${reveal ? 'text' : 'password'}
           class="mono inline-secret-input"
@@ -988,7 +988,8 @@ function SchemaFields({ appId = '', schema, defaults, value, onChange, secretMap
           control = html`<input id=${fieldId} type="text" class="mono" list="apps-secret-names" spellcheck="false"
             value=${rawVal ?? ''} placeholder=${fallback === undefined ? '' : String(fallback)}
             onInput=${event => setKey(key, event.currentTarget.value.trim() || undefined)} />`;
-          extraHelp = envName ? html`<${InlineSecretControl}
+          // Search uses one editor for the effective target, including a tokenEnv override.
+          extraHelp = envName && appId !== 'web-search' ? html`<${InlineSecretControl}
             envName=${envName}
             secretMap=${secretMap}
             secretRevision=${secretRevision}
@@ -1321,12 +1322,15 @@ function InstanceEditorModal({
 
   const accountGuide = accountIdGuidance(traits.account);
   const accountError = validateAccountIdInput(accountId, traits.account, enabled);
-  const fallbackTokenEnv = instance.tokenEnv ?? traits.account?.defaultTokenEnv ?? '';
+  const provider = settings.provider ?? manifest?.defaults?.provider;
+  const fallbackTokenEnv = instance.appId === 'web-search'
+    ? settings.searchKeyEnv?.trim() || template?.providerTokenEnvs?.[provider] || ''
+    : traits.account?.defaultTokenEnv ?? instance.tokenEnv ?? '';
   const effectiveTokenEnv = tokenEnv.trim() || fallbackTokenEnv;
   const credInfo = effectiveTokenEnv ? secretMap.get(effectiveTokenEnv) : null;
   const effectiveCredSet = Boolean(credInfo?.set ?? (secretMap.size === 0 && instance.tokenEnv === effectiveTokenEnv && instance.tokenStatus?.set));
   const effectiveEssential = essentialMode === 'default' ? Boolean(traits.essential) : essentialMode === 'true';
-  const needsRequiredCred = requiresCredentialToEnable({ traits, effectiveEssential, effectiveTokenEnv });
+  const needsRequiredCred = requiresCredentialToEnable({ traits, effectiveEssential, effectiveTokenEnv, policy: template?.tokenPolicy });
   const missingRequiredCred = Boolean(needsRequiredCred && !effectiveCredSet);
   const showTokenEnv = Boolean(traits.account || instance.tokenEnv || instance.rawTokenEnv || manifest?.id === 'drawing' || manifest?.id === 'web-search' || Object.values(manifest?.configSchema?.properties ?? {}).some(p => p?.credential));
   const extServiceHint = externalServiceHint(instance.appId, instance.category);
@@ -1447,6 +1451,7 @@ function InstanceEditorModal({
           placeholder=${fallbackTokenEnv || 'APP_TOKEN'}
           onInput=${event => setTokenEnv(event.currentTarget.value)} />
         ${effectiveTokenEnv ? html`<${InlineSecretControl}
+          key=${JSON.stringify([provider, effectiveTokenEnv])}
           envName=${effectiveTokenEnv}
           secretMap=${secretMap}
           secretRevision=${secretRevision}
@@ -1536,7 +1541,7 @@ function AddInstanceModal({
   const effectiveTokenEnv = tokenEnv.trim() || template?.traits?.account?.defaultTokenEnv || '';
   const credInfo = effectiveTokenEnv ? secretMap.get(effectiveTokenEnv) : null;
   const effectiveEssential = essentialMode === 'default' ? Boolean(template?.traits?.essential) : essentialMode === 'true';
-  const needsRequiredCred = requiresCredentialToEnable({ traits: template?.traits, effectiveEssential, effectiveTokenEnv });
+  const needsRequiredCred = requiresCredentialToEnable({ traits: template?.traits, effectiveEssential, effectiveTokenEnv, policy: template?.tokenPolicy });
   const missingRequiredCred = Boolean(needsRequiredCred && !credInfo?.set);
   const showTokenEnv = Boolean(template?.traits?.account || Object.values(template?.manifest?.configSchema?.properties ?? {}).some(p => p?.credential));
   const extServiceHint = template ? externalServiceHint(template.id, template.category) : '';
@@ -3202,7 +3207,9 @@ export function AppsPage({ overview, live, refresh, subtab } = {}) {
         const badge = stateBadge(inst, data.daemonRunning);
         const canDelete = Boolean(inst.configured && (inst.traits?.multiInstance || inst.origin === 'unknown'));
         const canHotReloadCard = canHotReload && inst.reloadMode === 'hot' && !inst.removedFromConfig;
-        const missingCred = Boolean(inst.enabled && inst.tokenEnv && !inst.traits?.account?.tokenOptional && !inst.tokenStatus?.set);
+        const missingCred = inst.enabled && !inst.tokenStatus?.set && requiresCredentialToEnable({
+          traits: inst.traits, effectiveTokenEnv: inst.tokenEnv, effectiveEssential: inst.essential, policy: templateMap.get(inst.appId)?.tokenPolicy,
+        });
         const extHint = externalServiceHint(inst.appId, inst.category);
         const tplMeta = templateMap.get(inst.appId);
         const pkgMeta = installedPkgMap.get(inst.appId);
