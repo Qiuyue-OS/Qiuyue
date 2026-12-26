@@ -3,6 +3,7 @@ import { createWriteStream, existsSync, mkdirSync, type WriteStream } from 'node
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import { type ControlProfile, ControlProfileError } from '../control-connection.js';
 import { callControl } from '../control.js';
 import { followDisplay } from '../display-client.js';
 import type { DisplayChange, DisplayItem, DisplayStatus } from '../monitor.js';
@@ -29,7 +30,7 @@ export class LiveMirror {
   private stop: () => void;
   private readonly follow: () => () => void;
   private refreshing = false;
-  constructor(socket: string, private keep = 300) {
+  constructor(socket: string, private keep = 300, profile?: ControlProfile) {
     this.follow = () => followDisplay(socket, packet => {
       if (packet.type === 'snapshot') {
         this.status = packet.status; this.items = new Map(packet.items.slice(-this.keep).map(item => [item.id, item]));
@@ -63,7 +64,7 @@ export class LiveMirror {
         this.broadcast(this.snapshot());
       }
       this.broadcast({ type: 'connection', connected, message });
-    });
+    }, 1000, profile);
     this.stop = this.follow();
   }
   snapshot(): LivePacket { return { type: 'snapshot', connected: this.connected, message: this.message, status: this.status, items: [...this.items.values()] }; }
@@ -96,6 +97,7 @@ export async function serviceCommand(unit: string, action: 'start' | 'stop' | 'r
 export interface ManagedDaemonOptions {
   readonly configPath: string;
   readonly socketPath: string;
+  readonly databasePath?: string;
   readonly logPath: string;
   readonly readDaemonPid: () => number | undefined;
   readonly cliEntry?: string;
@@ -172,16 +174,21 @@ export class ManagedDaemon {
   constructor(private options: ManagedDaemonOptions) {}
 
   /** Only retarget a stopped supervisor. Keep the same executable and environment policy. */
-  rebind(socketPath: string, logPath: string) {
+  rebind(socketPath: string, logPath: string, databasePath: string) {
     if (this.ownedPid() !== undefined || !['inactive', 'failed'].includes(this.state().ActiveState)) {
       throw new Error('Cannot rebind a running managed daemon.');
     }
-    this.options = { ...this.options, socketPath, logPath };
+    this.options = { ...this.options, socketPath, logPath, databasePath };
     this.stateKind = 'inactive';
     this.lastError = undefined;
     this.lastExitCode = null;
     this.lastSignal = null;
     this.stderrTail = '';
+  }
+
+  private get profile(): ControlProfile | undefined {
+    const { configPath, databasePath } = this.options;
+    return databasePath ? { configPath, database: databasePath } : undefined;
   }
 
   private ownedPid(): number | undefined {
@@ -287,9 +294,10 @@ export class ManagedDaemon {
     let existingStatus: unknown;
     let endpointAnswered = false;
     try {
-      existingStatus = await callControl(this.options.socketPath, { args: ['status'] });
+      existingStatus = await callControl(this.options.socketPath, { args: ['status'] }, this.profile);
       endpointAnswered = true;
-    } catch {
+    } catch (error) {
+      if (this.profile && !['ENOENT', 'ECONNREFUSED'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error;
       // No live daemon on this socket; proceed to spawn our child.
     }
     if (endpointAnswered) {
@@ -417,7 +425,7 @@ export class ManagedDaemon {
         throw new Error(message);
       }
       try {
-        const status = await callControl(this.options.socketPath, { args: ['status'] });
+        const status = await callControl(this.options.socketPath, { args: ['status'] }, this.profile);
         if (
           isPlainObject(status)
           && status.pid === child.pid
@@ -447,7 +455,7 @@ export class ManagedDaemon {
     const pid = trackedChild.pid;
     let signaled = false;
     try {
-      await callControl(this.options.socketPath, { args: ['shutdown', resolve(this.options.configPath)] });
+      await callControl(this.options.socketPath, { args: ['shutdown', resolve(this.options.configPath)] }, this.profile);
       signaled = true;
     } catch {
       // Control socket may not be ready yet; fall back to OS signal on our own child only.
@@ -496,8 +504,9 @@ export class ManagedDaemon {
     // and never shut down an external daemon on a shared socket unless its identity matches this config.
     let status: unknown;
     try {
-      status = await callControl(this.options.socketPath, { args: ['status'] });
-    } catch {
+      status = await callControl(this.options.socketPath, { args: ['status'] }, this.profile);
+    } catch (error) {
+      if (error instanceof ControlProfileError) throw error;
       this.stateKind = 'inactive';
       return;
     }
@@ -509,7 +518,7 @@ export class ManagedDaemon {
 
     let externalResponded = false;
     try {
-      await callControl(this.options.socketPath, { args: ['shutdown', resolve(this.options.configPath)] });
+      await callControl(this.options.socketPath, { args: ['shutdown', resolve(this.options.configPath)] }, this.profile);
       externalResponded = true;
     } catch {
       this.stateKind = 'inactive';
@@ -521,7 +530,7 @@ export class ManagedDaemon {
       const deadline = Date.now() + (this.options.stopTimeoutMs ?? 15_000);
       while (Date.now() < deadline) {
         try {
-          await callControl(this.options.socketPath, { args: ['status'] });
+          await callControl(this.options.socketPath, { args: ['status'] }, this.profile);
           await delay(150);
         } catch {
           this.stateKind = 'inactive';

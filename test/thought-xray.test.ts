@@ -246,7 +246,7 @@ test('the live WebUI stream carries preemption, tool and memory summaries and re
   const { dir, cfg, brain, store, monitor, send, faux } = await localBrain(t);
   const configPath = join(dir, 'config.json');
   writeFileSync(configPath, '{}');
-  const control = await serveControl(cfg.socket, request => handleControl(store, request), monitor);
+  const control = await serveControl(cfg.socket, request => handleControl(store, request), monitor, { configPath, database: cfg.database });
   const ui = new WebUi(configPath, 'test-token', { database: cfg.database, socket: cfg.socket, log: join(dir, 'daemon.log') });
   const server = await ui.listen('127.0.0.1', 0);
   const controller = new AbortController();

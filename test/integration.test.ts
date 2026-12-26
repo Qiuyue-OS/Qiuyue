@@ -70,3 +70,27 @@ test('public readers refuse local/private/reserved addresses and non-HTTP protoc
   for (const address of ['192.0.78.24', '192.0.66.2']) assert.equal(publicAddress(address), true, address);
   for (const url of ['http://127.0.0.1/', 'http://[::1]/', 'file:///etc/passwd', 'https://user:secret@example.com/']) await assert.rejects(publicFetch(url, { maxBytes: 100, timeoutMs: 1000 }));
 });
+
+test('a profile-bound control request never dispatches to another database or an unidentified endpoint', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'control-owner-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, 'control.sock');
+  const profile = { configPath: join(dir, 'config.json'), database: join(dir, 'life.sqlite') };
+  const received: string[] = [];
+  for (const owner of [undefined, { configPath: profile.configPath }, { ...profile, database: join(dir, 'other.sqlite') }, profile]) {
+    const server = await serveControl(path, req => {
+      if (req.args[0] === 'status') return owner;
+      received.push(req.args[0]!);
+      return 'matched';
+    });
+    try {
+      const result = callControl(path, { args: ['pause'] }, profile);
+      if (owner === profile) assert.equal(await result, 'matched');
+      else await assert.rejects(result, /configuration/i);
+    } finally {
+      server.closeClients();
+      await new Promise<void>(done => server.close(() => done()));
+    }
+  }
+  assert.deepEqual(received, ['pause']);
+});

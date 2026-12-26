@@ -813,7 +813,7 @@ test('a new live page refreshes an idle daemon mirror after credential rotation 
   const { action } = store.beginAction('live-rotation', 'send', { text: 'Ticket 45 ' + value }, []);
   store.finishAction(action.id, 'unknown', { message: value });
   const monitor = new Monitor(cfg, store, 2000, initial.get, undefined, createRedactionSecretSource(() => cfg, initial.paths, initial));
-  const control = await serveControl(cfg.socket, request => handleControl(store, request), monitor);
+  const control = await serveControl(cfg.socket, request => handleControl(store, request), monitor, { configPath: join(dir, 'config.json'), database: cfg.database });
   const controller = new AbortController();
   const connect = async () => {
     const response = await fetch(`http://127.0.0.1:${port}/api/live`, {
@@ -1080,7 +1080,7 @@ test('capabilities show daemon versions and schema, and apply saved settings thr
       ctx.activity({ activity: 'Check the time', tools: ['clock_read'], instructions: 'Clock guidance from the active app.' });
     },
   };`);
-  const server = await serveControl(cfg.socket, request => handleControl(store, request, runtime, manager));
+  const server = await serveControl(cfg.socket, request => handleControl(store, request, runtime, manager), undefined, { configPath: join(dir, 'config.json'), database: cfg.database });
   try {
     await manager.start();
     const listed = await call('/api/apps');
@@ -1153,7 +1153,7 @@ test('gallery APIs browse offline, authenticate images, and send versioned edits
     assert.equal(image.status, 200); assert.match(image.headers.get('content-disposition')!, /attachment/); assert.deepEqual(Buffer.from(await image.arrayBuffer()), png);
     assert.equal((await call(route, { method: 'PUT', body: { revision: 1, changes: { title: 'offline' } } })).status, 409);
     assert.equal(library.get(key)?.title, '');
-    server = await serveControl(cfg.socket, request => handleControl(store, request, runtime, manager));
+    server = await serveControl(cfg.socket, request => handleControl(store, request, runtime, manager), undefined, { configPath: join(dir, 'config.json'), database: cfg.database });
     await manager.start();
     assert.equal((await call(route, { method: 'PUT', body: { revision: 1, changes: { title: '橘猫', tags: ['水彩'] } }, headers: { Origin: 'http://foreign.example' } })).status, 403);
     assert.equal((await call(route, { method: 'PUT', body: { revision: 1, changes: { title: '橘猫', tags: ['水彩'] } } })).status, 200);

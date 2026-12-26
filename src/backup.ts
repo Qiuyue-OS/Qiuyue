@@ -27,7 +27,8 @@ import { policyPath, resolveDrawingsDirectory, type Config } from './config.js';
 import { rejectCredentialHeaders } from './model-config.js';
 import { lockDatabase } from './store/database-lock.js';
 import { pendingAppForgetSeq } from './store/memory.js';
-import { setPrivateMode } from './platform-io.js';
+import { createConnection } from 'node:net';
+import { controlEndpoint, setPrivateMode } from './platform-io.js';
 import { acquireDatabaseLeaseLock, checkDatabaseDaemonLease, DATABASE_LEASE_SUFFIX, type Store } from './store.js';
 
 export interface InstalledAppInventoryEntry {
@@ -89,6 +90,7 @@ export interface BackupInspection {
 }
 
 export interface RestoreOptions {
+  expectedSocket?: string;
   dryRun?: boolean;
   preBackupDir?: string;
   now?: Date;
@@ -106,6 +108,7 @@ export interface RestorePlan {
   createdAt: string;
   configPath: string;
   targetDatabase: string;
+  targetSocket: string;
   targetDatabaseExists: boolean;
   targetConfigExists: boolean;
   targetAppsDirectory: string;
@@ -126,6 +129,7 @@ export interface RestoreResult {
   createdAt: string;
   configPath: string;
   targetDatabase: string;
+  targetSocket: string;
   targetAppsDirectory: string;
   safetyBackupDir?: string;
   files: RestorePlannedFile[];
@@ -1838,6 +1842,34 @@ function restoreTree(
   return { instances, count, bytes };
 }
 
+// Connecting without sending a command detects even a non-Qiuyue listener. Never
+// unlink the endpoint here. Only a missing address or refused connection proves it idle.
+function assertIdleEndpoint(path: string): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const socket = createConnection(controlEndpoint(path));
+    const refuse = () => {
+      socket.destroy();
+      reject(new Error('Target control socket is busy or unavailable. / 目标控制地址被占用或不可用。'));
+    };
+    socket.setTimeout(3000, refuse);
+    socket.once('connect', refuse);
+    socket.once('error', error => {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === 'ENOENT' || code === 'ECONNREFUSED') resolve();
+      else refuse();
+    });
+  });
+}
+
+/* Both administrative entry points must probe the address from this snapshot, not only the
+ * current profile. Confirmation independently checks the plan and repeats all disk guards. */
+export async function restoreOffline(snapshotDir: string, configPath: string, dryRun: boolean, preBackupDir?: string) {
+  const plan = restoreBackup(snapshotDir, configPath, { dryRun: true, preBackupDir });
+  await assertIdleEndpoint(plan.targetSocket);
+  if (dryRun) return plan;
+  return restoreBackup(snapshotDir, configPath, { dryRun: false, preBackupDir, expectedSocket: plan.targetSocket });
+}
+
 /**
  * Preview or perform an offline Life Snapshot restore (supports both v1 and v2 manifests).
  * - Never touches, overwrites, or deletes `credentialsFile`.
@@ -1917,6 +1949,12 @@ export function restoreBackup(
     throw new Error(`Refusing to overwrite protected credential file: ${resolvedConfigPath}`);
   }
 
+  const socket = effectiveConfigForPaths.socket ?? 'data/control.sock';
+  if (typeof socket !== 'string' || !socket.trim() || socket.includes('\0')) throw new Error('Invalid control socket path.');
+  const targetSocket = resolve(configBase, socket);
+  if (options.expectedSocket !== undefined && targetSocket !== options.expectedSocket) {
+    throw new Error('The control socket changed during restore. Preview again.');
+  }
   const targetDatabase = resolveTargetInsideBase(
     configBase,
     resolveRawDatabasePath(effectiveConfigForPaths),
@@ -2192,6 +2230,7 @@ export function restoreBackup(
       createdAt: inspection.createdAt,
       configPath: resolvedConfigPath,
       targetDatabase,
+      targetSocket,
       targetDatabaseExists,
       targetConfigExists,
       targetAppsDirectory: targetAppsDir,
@@ -2329,6 +2368,7 @@ export function restoreBackup(
       createdAt: inspection.createdAt,
       configPath: resolvedConfigPath,
       targetDatabase,
+      targetSocket,
       targetAppsDirectory: targetAppsDir,
       ...(safetyBackupDir !== undefined ? { safetyBackupDir } : {}),
       files: plannedFiles,

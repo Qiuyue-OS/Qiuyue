@@ -512,7 +512,7 @@ test('POST /api/apps/reload enforces offline 409 and returns structured hot vs r
     runtime,
     () => { const next = contextIdentity(cfg, tools), changed = next !== identity; identity = next; return changed; },
   );
-  const controlServer = await serveControl(cfg.socket, req => handleControl(store, req, runtime, manager));
+  const controlServer = await serveControl(cfg.socket, req => handleControl(store, req, runtime, manager, { config: cfg, configPath }));
   try {
     await manager.start();
 

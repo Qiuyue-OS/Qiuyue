@@ -7,6 +7,7 @@ import { basename, join } from 'node:path';
 import type { AddressInfo } from 'node:net';
 import { fileURLToPath } from 'node:url';
 import { loadConfig, resolveDefaultGalleryDirectory } from '../src/config.js';
+import { runCli } from '../src/cli.js';
 import { Monitor } from '../src/monitor.js';
 import { WebUi } from '../src/webui/server.js';
 import { AppManager } from '../src/app-manager.js';
@@ -422,7 +423,7 @@ test('POST /api/apps/:instanceId/local-chat enforces auth/origin/app type/enable
   const brain = { thought, streaming: false, run: async () => {}, review: async () => {}, steer: async () => false, consolidate: async () => {}, cancelCompaction: () => false, cancelThought: () => {}, abort: () => {} };
   const runtime = new LifeRuntime(cfg, store, brain, brain);
   const manager = new AppManager({ config: cfg, registry, host, store });
-  const controlServer = await serveControl(cfg.socket, req => handleControl(store, req, runtime, manager));
+  const controlServer = await serveControl(cfg.socket, req => handleControl(store, req, runtime, manager, { config: cfg, configPath }));
 
   try {
     await manager.start();
@@ -948,7 +949,7 @@ test('AppsPage, WorkbenchPage, and Overview render OS categories, capability/per
   return base;
 }));
 
-test('GET /api/apps/:instanceId/view/:viewId enforces read-only manageCommand and --read-only, checks live appId on view/local-chat, and GET /api/health merges deduplicated live warnings', () => withOsWebUi(async ({ call, paths }) => {
+test('GET /api/apps/:instanceId/view/:viewId enforces read-only manageCommand and --read-only, checks live appId on view/local-chat, and GET /api/health merges deduplicated live warnings', () => withOsWebUi(async ({ call, paths, configPath }) => {
   const recordedRequests: string[][] = [];
   const controlServer = await serveControl(paths.socket, req => {
     recordedRequests.push([...req.args]);
@@ -992,7 +993,7 @@ test('GET /api/apps/:instanceId/view/:viewId enforces read-only manageCommand an
       };
     }
     throw new Error(`Unexpected control request: ${req.args.join(' ')}`);
-  });
+  }, undefined, { configPath, database: paths.database });
 
   try {
     // 1. Non-read-only manifest manageCommands are rejected with HTTP 400 and never reach the daemon
@@ -1360,7 +1361,7 @@ test('GET /api/backups and POST /api/backups/restore enforce offline safety, pat
     if (req.args[0] === 'status') return { pid: process.pid, paused: false, lifeEnabled: false, wakes: [], pursuits: [], actions: [] };
     if (req.args[0] === 'health') return { ok: true, checkedAt: new Date().toISOString(), apps: { total: 1, running: 1, failed: 0, restartRequired: 0, items: [{ instanceId: 'workspace', appId: 'workspace', state: 'running', reload: 'hot', restartRequired: false, essential: false, failures: 0, error: null }] }, warnings: [] };
     throw new Error('unexpected');
-  });
+  }, undefined, { configPath, database: paths.database });
   try {
     const blocked = await call('/api/backups/restore', { method: 'POST', body: { id: snapId, confirm: true } });
     assert.equal(blocked.status, 409);
@@ -1465,7 +1466,7 @@ test('GET /api/backups and POST /api/backups/restore enforce offline safety, pat
 }));
 
 test('WorkbenchPage App runtime health fold uses compact toolbar without empty card-head h2', async () => {
-  await withOsWebUi(async ({ port, paths }) => {
+  await withOsWebUi(async ({ port, paths, configPath }) => {
     const liveControl = await serveControl(paths.socket, req => {
       if (req.args[0] === 'health') {
         return {
@@ -1501,7 +1502,7 @@ test('WorkbenchPage App runtime health fold uses compact toolbar without empty c
         };
       }
       throw new Error('unexpected');
-    });
+    }, undefined, { configPath, database: paths.database });
 
     const { parseHTML } = await import('linkedom');
     const { render } = await import('preact');
@@ -1639,7 +1640,7 @@ test('offline restore switches the live profile including control, SSE, managed 
       serveControl(socket, req => {
         const endpoint = index ? 'B' : 'A';
         calls.push(endpoint + ':' + req.args[0]);
-        return req.args[0] === 'status' ? { pid: process.pid, ready: true, configPath } : { endpoint };
+        return req.args[0] === 'status' ? { pid: process.pid, ready: true, configPath, database: join(dir, raw.database) } : { endpoint };
       }, index ? monitor : undefined)));
     try {
       const ack = await call('/api/memory/' + encodeURIComponent(memoryB.id) + '/forget', { method: 'POST', body: { yes: false } });
@@ -1675,4 +1676,97 @@ test('a failed profile rebind closes the old management surface until WebUI is r
     assert.equal((await call('/api/overview')).status, 409);
     assert.equal((await call('/api/live')).status, 409);
     assert.equal((await call('/api/service', { method: 'POST', body: { action: 'start' } })).status, 409);
+  }, undefined, true));
+
+test('restore checks the destination before preview and confirm, then verifies every connection after migration', t =>
+  withOsWebUi(async ({ app, call, configPath, paths, dir, port }) => {
+    const prior = readFileSync(configPath, 'utf8');
+    const target = { ...JSON.parse(prior), database: 'next/B.sqlite', socket: 'next.sock' };
+    const source = join(dir, 'source');
+    mkdirSync(source);
+    writeFileSync(join(source, target.personaFile), 'B');
+    const sourcePath = join(source, 'config.json');
+    writeFileSync(sourcePath, JSON.stringify(target));
+    const config = loadConfig(sourcePath);
+    const store = new Store(config.database);
+    const id = basename(createBackup(sourcePath, config, join(dir, 'data/backups'), undefined, store).backupDir);
+    store.close();
+    new Store(paths.database).close();
+    const otherFile = join(dir, 'third.json');
+    writeFileSync(otherFile, JSON.stringify({ ...target, database: 'third/C.sqlite' }));
+    const c = loadConfig(otherFile);
+    const other = new Store(c.database);
+    const release = other.acquireDaemon();
+    const monitor = new Monitor(c, other);
+    const subscription = t.mock.method(monitor, 'subscribe');
+    const requests: string[] = [];
+    const occupy = () => serveControl(c.socket, req => {
+      requests.push(req.args[0]!);
+      return handleControl(other, req, undefined, undefined, { config: c, configPath: otherFile, daemonReady: () => true });
+    }, monitor);
+    const stop = async (control: Awaited<ReturnType<typeof occupy>>) => {
+      control.closeClients();
+      await new Promise<void>(done => control.close(() => done()));
+    };
+    const restore = (dryRun: boolean) => call('/api/backups/restore', { method: 'POST', body: { id, dryRun, confirm: !dryRun } });
+    let control = await occupy();
+    try {
+      for (const dry of [true, false]) {
+        const rejected = await restore(dry);
+        assert.equal(rejected.status, 409);
+        assert.match(rejected.body.error, /control|socket/i);
+      }
+      for (const flag of ['--dry-run', '--yes']) {
+        await assert.rejects(runCli(['restore', join(dir, 'data/backups', id), flag, '--config', configPath], { log() {} }), /control socket/i);
+      }
+      await stop(control);
+      assert.equal((await restore(true)).status, 200);
+      control = await occupy();
+      assert.equal((await restore(false)).status, 409);
+      assert.equal(readFileSync(configPath, 'utf8'), prior);
+      assert.equal(existsSync(join(dir, target.database)), false);
+      assert.equal(existsSync(join(dir, target.database + '.restore.lock')), false);
+      await stop(control);
+      assert.equal((await restore(false)).status, 200);
+
+      // A different daemon claims the new address only after the restore succeeded.
+      control = await occupy();
+      const active = await fetch(`http://127.0.0.1:${port}/api/live`, { headers: { Authorization: 'Bearer ' + token } });
+      const events = active.body!.getReader();
+      assert.match(new TextDecoder().decode((await events.read()).value), /"connected":false/);
+      await t.waitFor(() => assert.match(app.mirror.message, /configuration|profile/i), { timeout: 5000 });
+      await events.cancel();
+      assert.equal(app.mirror.connected, false);
+      assert.equal(subscription.mock.callCount(), 0);
+      assert.ok(!JSON.stringify(await call('/api/overview')).includes(otherFile));
+      for (const [path, body] of [
+        ['/api/control', { args: ['pause'] }],
+        ['/api/memory/example/forget', { yes: false }],
+        ['/api/service', { action: 'start' }],
+        ['/api/service', { action: 'restart' }],
+        ['/api/service', { action: 'stop' }],
+      ] as const) {
+        assert.equal((await call(path, { method: 'POST', body })).status, 409, path);
+      }
+      await assert.rejects(runCli(['pause', '--config', configPath], { log() {} }), /configuration/i);
+      assert.equal(other.settings().paused, false);
+      assert.ok(requests.every(op => op === 'status'));
+      assert.equal(app.jobs.pending, false);
+      await stop(control);
+      const b = loadConfig(configPath);
+      const owner = new Store(b.database);
+      const ownMonitor = new Monitor(b, owner);
+      try {
+        control = await serveControl(b.socket, req => handleControl(owner, req, undefined, undefined,
+          { config: b, configPath, daemonReady: () => true }), ownMonitor);
+        await t.waitFor(() => assert.equal(app.mirror.connected, true), { timeout: 5000 });
+        assert.equal((await call('/api/control', { method: 'POST', body: { args: ['pause'] } })).status, 200);
+        assert.equal(owner.settings().paused, true);
+        await stop(control);
+        control = await occupy();
+        await t.waitFor(() => assert.equal(app.mirror.connected, false), { timeout: 5000 });
+        await t.waitFor(() => assert.match(app.mirror.message, /configuration|profile/i), { timeout: 5000 });
+        assert.equal(subscription.mock.callCount(), 0);
+      } finally { ownMonitor.close(); owner.close(); }
+    } finally { await stop(control); monitor.close(); release(); other.close(); }
   }, undefined, true));

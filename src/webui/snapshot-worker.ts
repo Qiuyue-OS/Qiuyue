@@ -1,7 +1,7 @@
 /** Offline entry point. Run the same inspection and lease-checked restore as the CLI outside the WebUI process. */
 import { existsSync, lstatSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
-import { inspectBackup, restoreBackup } from '../backup.js';
+import { inspectBackup, restoreOffline } from '../backup.js';
 import { errorText } from '../domain.js';
 
 const SAFE_SNAPSHOT_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
@@ -94,9 +94,9 @@ function listLifeSnapshots(backupsDir: string) {
 }
 
 export type SnapshotRequest = { operation: 'list' } | { operation: 'preview' | 'restore'; id: string };
-export type SnapshotReply = { result: ReturnType<typeof execute> } | { error: string };
+export type SnapshotReply = { result: Awaited<ReturnType<typeof execute>> } | { error: string };
 
-function execute(request: SnapshotRequest) {
+async function execute(request: SnapshotRequest) {
   const configPath = process.argv[2];
   if (!configPath) throw new Error('Missing configuration path.');
   const root = resolve(dirname(configPath), 'data', 'backups');
@@ -111,12 +111,12 @@ function execute(request: SnapshotRequest) {
   if (!lstatSync(candidate).isDirectory() || dirname(realpathSync(candidate)) !== realRoot) {
     throw new Error('Unsafe snapshot directory.');
   }
-  return restoreBackup(candidate, configPath, { dryRun: operation === 'preview', preBackupDir: realRoot });
+  return restoreOffline(candidate, configPath, operation === 'preview', realRoot);
 }
 
-process.on('message', (request: SnapshotRequest) => {
+process.on('message', async (request: SnapshotRequest) => {
   let reply: SnapshotReply;
-  try { reply = { result: execute(request) }; }
+  try { reply = { result: await execute(request) }; }
   catch (error) { reply = { error: errorText(error) }; }
   process.send?.(reply);
 });

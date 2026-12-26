@@ -1,5 +1,6 @@
 import { ui } from './ui-language.js';
 import { HStack, Markdown, ProcessTerminal, ScrollView, Text, TuiAltScreen, VStack, matchesKey, truncateToWidth, visibleWidth, type Component, type MarkdownTheme, type Terminal, type TuiMouseEvent } from '@earendil-works/pi-tui';
+import type { ControlProfile } from './control-connection.js';
 import { callControl } from './control.js';
 import { followDisplay } from './display-client.js';
 import { busyLabel, plainText, type DisplayItem, type DisplayPacket, type DisplayStatus } from './monitor.js';
@@ -340,6 +341,7 @@ export class ActivityLine implements Component {
 }
 
 export interface TuiOptions {
+  profile?: ControlProfile;
   identityName?: string;
 }
 export interface TuiSession { tui: TuiAltScreen; model: DisplayModel; close(): void }
@@ -433,7 +435,7 @@ export function createTui(path: string, terminal: Terminal = new ProcessTerminal
     else if (command === '/collapse') model.expanded.clear();
     else if ((command === '/pause' || command === '/resume' || command === '/status') && rest.length === 0 || command === '/life' && rest.length === 1 && ['on', 'off'].includes(rest[0]!)) {
       setNote(ui(`${command} submitted; waiting for confirmation…`, `${command} 已提交，等待确认……`), 0);
-      void callControl(path, { args: [command!.slice(1), ...rest] }).then(result => {
+      void callControl(path, { args: [command!.slice(1), ...rest] }, options?.profile).then(result => {
         if (stopped) return;
         if (command !== '/status') { setNote(ui(`${command} confirmed`, `${command} 已确认`)); return; }
         const status = result as { paused: boolean; lifeEnabled: boolean; pendingEvents: number; modelCallsToday: number; actionsThisHour: number };
@@ -474,7 +476,7 @@ export function createTui(path: string, terminal: Terminal = new ProcessTerminal
     model.connected = connected; model.connectionMessage = plainText(message);
     if (!connected || model.note === previous) setNote(model.connectionMessage);
     syncActivity(); tui.requestRender();
-  });
+  }, 1000, options?.profile);
   return { tui, model, close };
 }
 

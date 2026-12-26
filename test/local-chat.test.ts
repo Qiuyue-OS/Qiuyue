@@ -697,7 +697,7 @@ async function localWebUi(t: TestContext) {
   const control = await serveControl(config.socket, req => {
     frames.push(JSON.stringify(req));
     return handleControl(store, req, undefined, manager);
-  });
+  }, undefined, { configPath, database: config.database });
   deferCleanup(t, async () => {
     control.closeClients();
     await new Promise<void>(resolve => control.close(() => resolve()));

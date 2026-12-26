@@ -579,7 +579,7 @@ for (const online of [false, true]) test(`the ${online ? 'online' : 'offline'} C
   const message = `Ticket 88 ${secret} ${active}`;
   const { id } = unknown(store, 'overridden', [], [], { message });
   if (online) {
-    const server = await serveControl(config.socket, request => handleControl(store, request, undefined, undefined, { config }));
+    const server = await serveControl(config.socket, request => handleControl(store, request, undefined, undefined, { config, configPath }));
     deferCleanup(t, async () => {
       server.closeClients();
       await new Promise<void>(resolve => server.close(() => resolve()));
@@ -624,7 +624,7 @@ test('online CLI resolves using startup, hot-loaded and current credentials even
   const store = new Store(config.database);
   deferCleanup(t, () => store.close());
   const server = await serveControl(config.socket, request => handleControl(store, request, undefined, undefined, {
-    config, redactionSecrets: live,
+    config, configPath, redactionSecrets: live,
   }));
   deferCleanup(t, async () => {
     server.closeClients();

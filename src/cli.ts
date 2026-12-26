@@ -18,6 +18,7 @@ import { Store } from './store.js';
 import { createTools, forReview } from './tools.js';
 import { PiBrain } from './brain.js';
 import { LifeRuntime } from './runtime.js';
+import type { ControlProfile } from './control-connection.js';
 import { controlCommands, daemonStatus, handleControl, requestControl, serveControl } from './control.js';
 import { errorText } from './domain.js';
 import { modelReadiness, modelUse } from './model.js';
@@ -33,7 +34,7 @@ import { AppManager, type AppReloadResult } from './app-manager.js';
 import { createBuiltinAppRegistrations } from './apps/index.js';
 
 export interface CliDeps {
-  readonly runTui?: (socketPath: string, options?: { identityName?: string }) => void;
+  readonly runTui?: (socketPath: string, options?: { identityName?: string; profile?: ControlProfile }) => void;
   readonly log?: (text: string) => void;
 }
 
@@ -260,15 +261,15 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2), de
     if (!snapshotDir) {
       throw new Error(ui('restore requires a snapshot directory path.', 'restore 需要快照目录路径。'));
     }
-    const { restoreBackup } = await import('./backup.js');
+    const { restoreOffline } = await import('./backup.js');
     const resolvedSnapshot = resolve(snapshotDir);
     if (values['dry-run']) {
-      const plan = restoreBackup(resolvedSnapshot, configPath, { dryRun: true });
+      const plan = await restoreOffline(resolvedSnapshot, configPath, true);
       print(JSON.stringify(plan, null, 2));
       return;
     }
     if (!values.yes) {
-      const plan = restoreBackup(resolvedSnapshot, configPath, { dryRun: true });
+      const plan = await restoreOffline(resolvedSnapshot, configPath, true);
       print(JSON.stringify({
         ...plan,
         message: ui(
@@ -278,7 +279,7 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2), de
       }, null, 2));
       return;
     }
-    const result = restoreBackup(resolvedSnapshot, configPath, { dryRun: false });
+    const result = await restoreOffline(resolvedSnapshot, configPath, false);
     print(JSON.stringify(result, null, 2));
     return;
   }
@@ -357,8 +358,9 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2), de
   }
 
   const config = loadConfig(configPath);
+  const profile = { configPath, database: config.database };
   if (values.online) {
-    const status = await daemonStatus(config.socket);
+    const status = await daemonStatus(config.socket, profile);
     if (status?.ready !== true) throw new Error(ui('The daemon is not ready.', '常驻进程尚未就绪。'));
     // Docker retains healthcheck output. Keep the life's activity and receipts private.
     print(JSON.stringify({ ready: true }));
@@ -417,7 +419,7 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2), de
   }
   if (command === 'tui') {
     const launchTui = deps.runTui ?? (await import('./tui.js')).runTui;
-    launchTui(config.socket, { identityName: residentDisplayName(config) });
+    launchTui(config.socket, { identityName: residentDisplayName(config), profile });
     return;
   }
   if (command === 'logs' && values.follow) {
@@ -435,7 +437,7 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2), de
         lastConnection = message;
         process.stderr.write(message + '\n');
       }
-    });
+    }, 1000, profile);
     const finish = () => {
       stop();
       process.off('SIGINT', finish);
@@ -647,6 +649,7 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2), de
         daemonReady: () => daemonReady,
       }),
       monitor,
+      { configPath, database: config.database },
     );
     // Recovery must precede live collection; perception keeps running even if paused.
     store.recover();

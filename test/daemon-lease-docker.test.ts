@@ -366,7 +366,7 @@ test('WebUI uses the control endpoint across PID namespaces and ignores its own 
     const remote = { pid: 2147483000, owner: 'live-container', startedAt: Date.now() };
     store.setSetting('daemon', remote);
     const socket = await serveControl(paths.socket, request => request.args[0] === 'status'
-      ? { pid: remote.pid, ready: false } : handleControl(store, request));
+      ? { pid: remote.pid, ready: false } : handleControl(store, request), undefined, { configPath, database: paths.database });
     try {
       const online = await overview();
       assert.equal(online.daemon.running, true);
@@ -405,7 +405,7 @@ test('the Compose healthcheck fails without a socket or a ready daemon and never
     assert.equal(JSON.parse(output).activity, 'private activity');
     let ready: boolean | undefined;
     const socket = await serveControl(paths.socket, request => handleControl(store, request, undefined, undefined,
-      ready === undefined ? undefined : { daemonReady: () => ready! }));
+      ready === undefined ? undefined : { daemonReady: () => ready! }), undefined, { configPath, database: paths.database });
     try {
       await assert.rejects(probe(), { code: 1, stderr: /not ready/i });
       ready = false;

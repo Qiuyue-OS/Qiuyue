@@ -1,3 +1,4 @@
+import { connectControl, type ControlProfile } from './control-connection.js';
 import { ui } from './ui-language.js';
 import { createServer, createConnection, type Server, type Socket } from 'node:net';
 import { existsSync, mkdirSync, unlinkSync } from 'node:fs';
@@ -14,7 +15,7 @@ import type { DisplayCursor, Monitor } from './monitor.js';
 import { createBackup } from './backup.js';
 import { inspectHealth, type HealthAppInstanceSummary } from './health.js';
 
-export interface ControlRequest { args: string[]; yes?: boolean; cursor?: DisplayCursor; operator?: 'cli' | 'webui' }
+export interface ControlRequest { args: string[]; identify?: boolean; yes?: boolean; cursor?: DisplayCursor; operator?: 'cli' | 'webui' }
 export interface ControlContext {
   config?: Config;
   configPath?: string;
@@ -99,6 +100,7 @@ export function handleControl(store: Store, request: ControlRequest, runtime?: L
     return apps.request(request.args.slice(1));
   }
   if (command === 'status') {
+    if (request.identify) return { configPath: context?.configPath, database: context?.config?.database };
     const base = redactStatusActions(store.status(context?.config?.timeZone), () => controlSecrets(context));
     if (context?.daemonReady) {
       return {
@@ -224,7 +226,7 @@ export function handleControl(store: Store, request: ControlRequest, runtime?: L
   throw new Error('Unknown command. Use help to view management commands.');
 }
 
-export async function serveControl(path: string, handler: (request: ControlRequest) => unknown, monitor?: Monitor): Promise<ControlServer> {
+export async function serveControl(path: string, handler: (request: ControlRequest) => unknown, monitor?: Monitor, owner?: ControlProfile): Promise<ControlServer> {
   const endpoint = controlEndpoint(path);
   const pipe = isNamedPipe(endpoint);
   if (!pipe) {
@@ -240,7 +242,7 @@ export async function serveControl(path: string, handler: (request: ControlReque
   const clients = new Set<Socket>();
   const server = createServer(socket => {
     clients.add(socket); socket.setEncoding('utf8');
-    let input = ''; let handled = false;
+    let input = ''; let handled = false; let identified = false;
     let unsubscribe: (() => void) | undefined;
     socket.on('close', () => { unsubscribe?.(); clients.delete(socket); });
     socket.setTimeout(5000, () => socket.destroy());
@@ -254,6 +256,19 @@ export async function serveControl(path: string, handler: (request: ControlReque
       try {
         const request = JSON.parse(input.split('\n')[0]!);
         if (!Array.isArray(request.args) || request.args.some((x: unknown) => typeof x !== 'string')) throw new Error('Invalid command format.');
+        if (request.identify === true) {
+          if (identified || request.args.length !== 1 || request.args[0] !== 'status') throw new Error('Invalid ownership probe.');
+          identified = true;
+          // Embedded control servers can supply identity through their status handler instead.
+          Promise.resolve(owner ?? handler({ args: ['status'], identify: true })).then(value => {
+            if (socket.destroyed) return;
+            const profile = value as Partial<ControlProfile> | undefined;
+            input = '';
+            handled = false;
+            socket.write(JSON.stringify({ owner: { configPath: profile?.configPath, database: profile?.database } }) + '\n');
+          }, () => socket.end());
+          return;
+        }
         if (request.args[0] === 'subscribe') {
           if (!monitor) throw new Error('Live display is unavailable on this control endpoint.');
           if (request.cursor !== undefined && (typeof request.cursor?.instanceId !== 'string' || !Number.isSafeInteger(request.cursor?.seq) || request.cursor.seq < 0)) throw new Error('Invalid subscription cursor format.');
@@ -288,13 +303,13 @@ export async function serveControl(path: string, handler: (request: ControlReque
 }
 
 /** Live status only. Liveness and readiness probes must never open an offline Store. */
-export function daemonStatus(socket: string) {
-  return callControl(socket, { args: ['status'] }) as Promise<ReturnType<Store['status']> & { pid?: number; ready?: boolean; configPath?: string }>;
+export function daemonStatus(socket: string, profile?: ControlProfile) {
+  return callControl(socket, { args: ['status'] }, profile) as Promise<ReturnType<Store['status']> & { pid?: number; ready?: boolean; configPath?: string }>;
 }
 
 /** Ask the daemon, or with none running, answer from the database under the daemon lease as the daemon would. */
 export async function requestControl(config: Config, request: ControlRequest, configPath?: string): Promise<unknown> {
-  try { return await callControl(config.socket, request); }
+  try { return await callControl(config.socket, request, configPath ? { configPath, database: config.database } : undefined); }
   catch (error) { if (!['ENOENT', 'ECONNREFUSED'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error; }
   // Only a life that already exists answers: opening the store would otherwise create one and use up its first-start settings.
   if (!existsSync(config.database)) throw new Error(ui('No daemon is running and no life database exists yet; start the daemon first.', '没有运行中的常驻进程，也还没有数字生命的数据库；请先启动常驻进程。'));
@@ -303,24 +318,22 @@ export async function requestControl(config: Config, request: ControlRequest, co
   finally { store.close(); }
 }
 
-export function callControl(path: string, request: ControlRequest): Promise<unknown> {
-  const endpoint = controlEndpoint(path);
+export function callControl(path: string, request: ControlRequest, profile?: ControlProfile): Promise<unknown> {
   return new Promise((resolve, reject) => {
-    const socket = createConnection(endpoint); let output = '';
-    // Large action receipts can split a multibyte character across chunks.
-    socket.setEncoding('utf8');
     const timeoutMs = request.args[0] === 'apps' && request.args[1] === 'reload'
-      ? 910_000
-      : request.args[0] === 'backup'
-        ? 60_000
-        : 6000;
-    socket.setTimeout(timeoutMs, () => socket.destroy(new Error('Management request timed out.')));
-    socket.on('connect', () => socket.write(JSON.stringify(request) + '\n'));
-    socket.on('error', reject);
-    socket.on('data', chunk => { output += chunk; });
-    socket.on('end', () => {
-      try { const response = JSON.parse(output); if (!response.ok) throw new Error(response.error); resolve(response.result); }
-      catch (error) { reject(error); }
+      ? 910_000 : request.args[0] === 'backup' ? 60_000 : 6000;
+    const socket = connectControl(path, profile, client => {
+      let output = '';
+      client.setTimeout(timeoutMs);
+      client.on('data', chunk => { output += chunk; });
+      client.on('end', () => {
+        try { const response = JSON.parse(output); if (!response.ok) throw new Error(response.error); resolve(response.result); }
+        catch (error) { reject(error); }
+      });
+      client.write(JSON.stringify(request) + '\n');
     });
+    socket.setTimeout(6000, () => socket.destroy(new Error('Management request timed out.')));
+    socket.on('error', reject);
+    socket.on('close', () => reject(new Error('Management connection closed before confirmation.')));
   });
 }

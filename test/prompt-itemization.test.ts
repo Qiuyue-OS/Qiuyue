@@ -182,7 +182,7 @@ test('WebUI uses static catalogs offline and live tool summaries on the socket, 
   const manager = new AppManager({ config: loadConfig(configPath), host, registry: new AppRegistry(), store });
   manager.connect({ maintain: (_, change) => change() }, undefined, () => activities,
     () => [...directory, { name: 'dig', summary: 'Use ' + secret + ' sk-HIDDEN_KEY' }]);
-  control = await serveControl(paths.socket, request => handleControl(store!, request, undefined, manager));
+  control = await serveControl(paths.socket, request => handleControl(store!, request, undefined, manager), undefined, { configPath, database: paths.database });
   const live = await request('/api/prompt/preview', { template });
   assert.equal(live.pluginSource, 'running');
   assert.deepEqual(live.activities, activities);

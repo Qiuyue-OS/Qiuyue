@@ -11,7 +11,8 @@ import { createConfigAppRegistry, loadConfig, residentDisplayName, webuiSettings
 import { modelBudget, modelReadiness, modelUse, resolveModel } from '../model.js';
 import { probeModel } from '../probe.js';
 import { builtinEvalCases, builtinReviewEvalCases, evalModel } from '../eval.js';
-import { actionPage, callControl, daemonStatus } from '../control.js';
+import { ControlProfileError } from '../control-connection.js';
+import { actionPage, callControl, daemonStatus, type ControlRequest } from '../control.js';
 import { daemonLeaseHeld } from '../store.js';
 import { actionResolutionConflict, redactActionRecord, redactActionText, redactStatusActions, validateActionResolution } from '../store/conversations.js';
 import { canonicalLinkPair } from '../store/person-links.js';
@@ -642,6 +643,7 @@ export class WebUi {
       this.managedDaemon = new ManagedDaemon({
         configPath: this.files.configPath,
         socketPath: this.paths.socket,
+        databasePath: this.paths.database,
         logPath: this.paths.log,
         readDaemonPid: () => this.reader.daemon()?.pid,
         spawnEnv: () => {
@@ -662,7 +664,7 @@ export class WebUi {
       throw new HttpError(500, 'Offline snapshot process interrupted. Verify the state before retrying. / 离线快照进程中断，请先核对状态。');
     });
     if ('error' in reply) {
-      const busy = /daemon|lease|already running|offline operation|already in progress/i.test(reply.error);
+      const busy = /control socket|daemon|lease|already running|offline operation|already in progress/i.test(reply.error);
       throw new HttpError(busy ? 409 : 400, reply.error);
     }
     return reply.result;
@@ -675,10 +677,11 @@ export class WebUi {
       return { timeZone: raw.timeZone, uiLanguage: raw.uiLanguage === 'zh' ? 'zh' : 'en',
         identity: { name: this.identityName(undefined, raw) }, drawingDirectory: this.drawingDirectory() };
     });
-    const mirror = new LiveMirror(paths.socket);
+    const owner = { configPath: this.files.configPath, database: paths.database };
+    const mirror = new LiveMirror(paths.socket, 300, owner);
     const data = resolve(dirname(paths.database), 'webui');
     return {
-      paths, reader, mirror, jobs: new ServiceJobs(mirror, reader),
+      paths, owner, reader, mirror, jobs: new ServiceJobs(mirror, reader),
       providers: new ProviderProfiles(resolve(data, 'providers.json')),
       pricing: new PricingStore(resolve(data, 'pricing.json')),
       evalHistory: new EvalHistoryStore(resolve(data, 'eval-history.json')),
@@ -695,12 +698,12 @@ export class WebUi {
     this.streams.clear();
     this.reopenRequired = true;
   }
-  private rebindAfterRestore(targetDatabase: string) {
+  private rebindAfterRestore(targetDatabase: string, targetSocket: string) {
     this.detachProfile();
     const paths = this.files.runtimePaths();
-    if (paths.database !== targetDatabase) throw new HttpError(409, REOPEN_MESSAGE);
-    if (paths.socket !== this.paths.socket || paths.log !== this.paths.log) {
-      this.managedDaemon?.rebind(paths.socket, paths.log);
+    if (paths.database !== targetDatabase || paths.socket !== targetSocket) throw new HttpError(409, REOPEN_MESSAGE);
+    if (paths.socket !== this.paths.socket || paths.database !== this.paths.database) {
+      this.managedDaemon?.rebind(paths.socket, paths.log, paths.database);
     }
     this.profile = this.bindProfile(paths);
     this.reopenRequired = false;
@@ -735,8 +738,11 @@ export class WebUi {
     return residentDisplayName({ uiLanguage, ...(name !== undefined ? { identity: { name } } : {}) });
   }
   /** Only the daemon changes her state (ADR-0020): with none running the page refuses rather than open the life database itself. */
+  private callDaemon(request: ControlRequest) {
+    return callControl(this.paths.socket, request, this.profile.owner);
+  }
   private async control(args: string[], yes = false) {
-    try { return await callControl(this.paths.socket, { args, yes }); }
+    try { return await this.callDaemon({ args, yes }); }
     catch (error) {
       if (['ENOENT', 'ECONNREFUSED'].includes((error as NodeJS.ErrnoException).code ?? '')) throw new HttpError(409, 'The daemon is not running. Start it first; the page does not change the life database itself.');
       throw error;
@@ -747,7 +753,7 @@ export class WebUi {
   private async liveUnknownActions(page: ReturnType<typeof actionPage>) {
     let result: ReturnType<LifeReader['listUnknownActions']>;
     try {
-      result = await callControl(this.paths.socket, {
+      result = await this.callDaemon({
         args: ['actions', 'unknown', '--limit', String(page.limit), '--offset', String(page.offset)],
       }) as typeof result;
     } catch (error) {
@@ -765,7 +771,7 @@ export class WebUi {
   private async actionDetail(id: string) {
     let detail: ReturnType<LifeReader['actionDetail']> | null;
     try {
-      detail = await callControl(this.paths.socket, { args: ['actions', 'show', id] }) as typeof detail;
+      detail = await this.callDaemon({ args: ['actions', 'show', id] }) as typeof detail;
     } catch (error) {
       if (isDaemonOfflineError(error)) return this.reader.actionDetail(id, this.allKnownSecrets());
       throw error;
@@ -865,7 +871,8 @@ export class WebUi {
   private async probeDaemon(requireOfflineProof = false) {
     // A daemon can answer across container PID namespaces, including while
     // starting up (ready=false). A local PID alone may belong to the WebUI.
-    const status = await daemonStatus(this.paths.socket).catch(error => {
+    const status = await daemonStatus(this.paths.socket, this.profile.owner).catch(error => {
+      if (error instanceof ControlProfileError) throw error;
       if (requireOfflineProof && !isDaemonOfflineError(error)) throw new HttpError(409, 'Could not verify that the daemon is stopped.');
       return null;
     });
@@ -1068,7 +1075,7 @@ export class WebUi {
       }
       let liveRunning: string[] = [];
       try {
-        const liveStatus = await callControl(this.paths.socket, { args: ['apps', 'status'] }) as AppManagerStatus;
+        const liveStatus = await this.callDaemon({ args: ['apps', 'status'] }) as AppManagerStatus;
         liveRunning = (liveStatus?.apps ?? [])
           .filter(app => app.appId === appId && app.state === 'running')
           .map(app => app.instanceId);
@@ -1215,7 +1222,7 @@ export class WebUi {
       let reloadError: string | null = null;
       if (daemonRunning) {
         try {
-          reload = await callControl(this.paths.socket, { args: ['apps', 'reload', result.instanceId] }) as AppReloadResult;
+          reload = await this.callDaemon({ args: ['apps', 'reload', result.instanceId] }) as AppReloadResult;
         } catch (err) {
           reloadError = errorText(err);
         }
@@ -1233,6 +1240,7 @@ export class WebUi {
       try { raw = this.files.raw(); } catch { /* allow managed service even when config is invalid or missing */ }
       const serviceBackend = this.resolveServiceBackend(raw);
       if (!serviceBackend) throw new HttpError(409, 'webui.service is not set and managed daemon mode is disabled, so the page cannot start or stop the daemon.');
+      await this.probeDaemon(true);
       if (body.action === 'start') {
         await serviceBackend.command('start');
         return { started: true, mode: serviceBackend.mode };
@@ -1243,7 +1251,10 @@ export class WebUi {
         body.action,
         body.whenIdle !== false,
         undefined,
-        (_unit, action) => serviceBackend.command(action),
+        async (_unit, action) => {
+          await this.probeDaemon(true);
+          await serviceBackend.command(action);
+        },
       );
     });
     this.on('DELETE', '/api/service/job', () => this.jobs.cancel() ?? null);
@@ -1280,7 +1291,7 @@ export class WebUi {
       // The daemon cannot recognize a WebUI-only session token. Never send it over the control socket.
       const safeEvidence = redactKnownValues(redactActionText(evidence, []), this.allKnownSecrets());
       try {
-        return await callControl(this.paths.socket, {
+        return await this.callDaemon({
           args: ['actions', 'resolve', id, '--status', status, '--reason', reasonCode, '--evidence', safeEvidence],
           operator: 'webui',
         });
@@ -1299,7 +1310,7 @@ export class WebUi {
         if (page) report.unknownActions = { items: page.items, count: page.total };
       }
       try {
-        const liveHealth = await callControl(this.paths.socket, { args: ['health'] });
+        const liveHealth = await this.callDaemon({ args: ['health'] });
         if (isPlainObject(liveHealth) && isHealthAppsReport(liveHealth.apps)) {
           const apps = liveHealth.apps;
           const essentialFailed = apps.items.some(item => item.state === 'failed' && item.essential);
@@ -1324,7 +1335,7 @@ export class WebUi {
     });
     this.on('GET', '/api/tasks', async () => {
       try {
-        return await callControl(this.paths.socket, { args: ['tasks'] });
+        return await this.callDaemon({ args: ['tasks'] });
       } catch (error) {
         if (isDaemonOfflineError(error)) return this.readOfflineTasks();
         throw error;
@@ -1393,7 +1404,7 @@ export class WebUi {
         }
         const result = await this.snapshotOperation({ operation: dryRun ? 'preview' : 'restore', id });
         if (!('dryRun' in result) || result.dryRun !== dryRun) throw new HttpError(500, 'Unexpected offline restore response.');
-        if (!result.dryRun) this.rebindAfterRestore(result.targetDatabase);
+        if (!result.dryRun) this.rebindAfterRestore(result.targetDatabase, result.targetSocket);
         return result;
       } catch (error) {
         const current = this.files.runtimePaths();
@@ -1528,10 +1539,10 @@ export class WebUi {
       let activities: ActivityPrompt[] = [], platformNotes: string[] = [], pluginSource: 'running' | 'builtin' | 'unavailable' = 'unavailable';
       let deferredTools: DeferredTool[] = [];
       try {
-        activities = await callControl(this.paths.socket, { args: ['apps', 'prompts'] }) as ActivityPrompt[];
+        activities = await this.callDaemon({ args: ['apps', 'prompts'] }) as ActivityPrompt[];
         // Older daemons can still supply the contributions they know about.
-        platformNotes = await callControl(this.paths.socket, { args: ['apps', 'notes'] }).catch(() => []) as string[];
-        deferredTools = await callControl(this.paths.socket, { args: ['apps', 'deferred'] }).catch(() => []) as DeferredTool[];
+        platformNotes = await this.callDaemon({ args: ['apps', 'notes'] }).catch(() => []) as string[];
+        deferredTools = await this.callDaemon({ args: ['apps', 'deferred'] }).catch(() => []) as DeferredTool[];
         pluginSource = 'running';
       } catch {
         // Never import external app code in the management process just to render a preview.
@@ -1565,7 +1576,7 @@ export class WebUi {
       const configHash = (() => { try { return hash(this.files.configText()); } catch { return ''; } })();
       let running: AppManagerStatus | null = null;
       let runtimeError: string | undefined;
-      try { running = await callControl(this.paths.socket, { args: ['apps', 'status'] }) as AppManagerStatus; }
+      try { running = await this.callDaemon({ args: ['apps', 'status'] }) as AppManagerStatus; }
       catch (err) { runtimeError = errorText(err); }
 
       const daemonRunning = Boolean(running) || (await this.probeDaemon()).running;
@@ -2064,7 +2075,7 @@ export class WebUi {
       }
 
       try {
-        const data = await callControl(this.paths.socket, {
+        const data = await this.callDaemon({
           args: ['apps', 'manage', '--read-only', '--expect-app', entry.id, instanceId, view.manageCommand, JSON.stringify(viewArgs)],
         });
         return { instanceId, appId: entry.id, view, data };
@@ -2115,7 +2126,7 @@ export class WebUi {
 
       try {
         // Strictly passes `--read-only` and hardcoded command `read` so non-read-only commands can never execute.
-        const data = await callControl(this.paths.socket, {
+        const data = await this.callDaemon({
           args: ['apps', 'manage', '--read-only', '--expect-app', entry.id, instanceId, 'read', JSON.stringify(readArgs)],
         });
         return { instanceId, appId: entry.id, data };
@@ -2261,7 +2272,7 @@ export class WebUi {
       }
 
       try {
-        return await callControl(this.paths.socket, {
+        return await this.callDaemon({
           args: ['apps', 'manage', '--expect-app', entry.id, instanceId, 'send', JSON.stringify(payload)],
         });
       } catch (error) {
@@ -2639,7 +2650,7 @@ export class WebUi {
   }
   private async manageDrawing(command: string, id: string, body: any) {
     if (!drawingIdPattern.test(id) || !Number.isSafeInteger(body.revision)) throw new HttpError(400, 'A drawing ID and revision are required.');
-    try { return await callControl(this.paths.socket, { args: ['apps', 'manage', 'gallery', command, JSON.stringify({ id, revision: body.revision, changes: body.changes })] }); }
+    try { return await this.callDaemon({ args: ['apps', 'manage', 'gallery', command, JSON.stringify({ id, revision: body.revision, changes: body.changes })] }); }
     catch (error) {
       if (/drawing changed/i.test(errorText(error))) throw new HttpError(409, errorText(error));
       if (['ENOENT', 'ECONNREFUSED'].includes((error as NodeJS.ErrnoException).code ?? '')) throw new HttpError(409, 'Start the daemon with the gallery app to organize works. Browsing remains available.');
@@ -2928,7 +2939,7 @@ export class WebUi {
       }
       throw new HttpError(404, 'Unknown API.');
     } catch (error) {
-      const status = error instanceof HttpError ? error.status : error instanceof ConflictError || error instanceof CredentialConflictError ? 409 : 400;
+      const status = error instanceof HttpError ? error.status : error instanceof ConflictError || error instanceof CredentialConflictError || error instanceof ControlProfileError ? 409 : 400;
       send(response, status, JSON.stringify({ error: errorText(error) }));
     }
   }
