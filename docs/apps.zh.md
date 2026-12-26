@@ -557,6 +557,7 @@ npm start -- apps reload all --config config.json
 - **`apps packages [--dir <目录>]`**：静态列出 `appsDirectory` 中已安装应用包（合并 `.qiuyue-apps.lock.json` 来源记录与 SHA-256 `integrityOk` 校验结果）及 `packages/` 下全部官方可安装包。
 - **`apps install <来源...> [--dir <目录>] [--allow-missing-catalog]`**：支持从官方包 ID、本地目录、`.tgz`/`.tar.gz` 压缩包（拦截路径穿越与符号链接）或 Git 地址安装一个或多个应用包，并写入 `.qiuyue-apps.lock.json`（权限 `0600`）。
 - **`apps upgrade [ID...|all] [--dir <目录>] [--allow-missing-catalog]`**：按锁文件记录的来源升级指定或全部已安装包（对锁文件之前的官方包自动回退到 `packages/<id>`）。
+- **WebUI 官方应用更新**仅更新确认框中列出的随附预编译包。页面会核对已安装包的官方锁文件来源、完整性和新旧版本。若版本已变，请刷新后重新核对。同名第三方包、未记录来源的旧包及同版或更高版本均不会自动重装。确认过来源后可用 CLI 单独安装指定包。
 - **`apps remove <ID> [--dir <目录>] [--force]`**：删除 `<appsDir>/<ID>/` 下的包代码并更新锁文件（若 `config.json` 中仍有任何实例——含已停用实例——引用该应用，未传 `--force` 时会拒绝卸载，因为启动时会解析所有已配置应用）；绝不删除 `data/apps/<instanceId>/` 或 SQLite 历史。
 - **`apps list`**：列出所有已配置、运行中、已停用或异常的实例，包含来源（`builtin`/`external`）、版本、分类、`reload` 模式、`restartRequired`、`essential`、绑定账号、待生效修改与错误信息。
 - **`apps status`**：完整管理器快照，包含实例状态、已发现应用包、注册表诊断、待重启实例与 `lastReload`。

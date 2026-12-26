@@ -1274,8 +1274,44 @@ test('App packages API reports bundled updates, upgrades from bundled-apps, and 
     assert.equal((await call('/api/apps/packages/upgrade', { method: 'POST', body: { target: '../bad' } })).status, 400);
     assert.equal((await call('/api/apps/packages/workspace', { method: 'DELETE', body: {} })).status, 400);
 
-    // 4. Upgrade demo-tool via POST /api/apps/packages/upgrade -> updates to 1.2.0 cleanly
-    const upgraded = await call('/api/apps/packages/upgrade', { method: 'POST', body: { target: 'demo-tool' } });
+    // The WebUI confirms specific version transitions, never CLI-style blanket reinstalls.
+    const route = '/api/apps/packages/upgrade';
+    const demo = { id: 'demo-tool', currentVersion: '1.0.0', bundledVersion: '1.2.0' };
+    const upgrade = (targets: unknown[]) => call(route, { method: 'POST', body: { confirm: true, targets } });
+    const localDir = join(dir, 'local-source');
+    mkdirSync(localDir);
+    writeFileSync(join(localDir, 'index.mjs'), 'export default {};');
+    writeFileSync(join(localDir, 'app.json'), JSON.stringify({ id: 'alternate', apiVersion: 3, version: '1.0.0' }));
+    const install = async (source: string) => assert.equal((await call('/api/apps/packages/install', { method: 'POST', body: { source } })).status, 200);
+    await install(localDir);
+    writeFileSync(join(localDir, 'index.mjs'), 'export default { changed: true };');
+    writeBundledPkg('alternate', '1.2.0');
+    writeBundledPkg('newer', '2.0.0');
+    await install('newer');
+    writeBundledPkg('newer', '1.0.0');
+    await install('side-tool');
+    const lockPath = join(dir, 'apps', '.qiuyue-apps.lock.json');
+    const before = readFileSync(lockPath, 'utf8');
+    for (const body of [{}, { target: 'all' }, { targets: [demo] }, { confirm: true, targets: [] }, { confirm: true, targets: ['all'] }]) {
+      assert.equal((await call(route, { method: 'POST', body })).status, 400, JSON.stringify(body));
+    }
+    const offered = (await call('/api/apps/packages')).body.installed.filter((pkg: any) => pkg.updateAvailable);
+    assert.deepEqual(offered.map((pkg: any) => pkg.id), ['demo-tool']);
+    assert.equal((await call('/api/apps')).body.templates.find((tpl: any) => tpl.id === 'alternate').updateAvailable, false);
+    for (const stale of [
+      { ...demo, id: 'alternate' }, { ...demo, id: 'side-tool', bundledVersion: '1.0.0' },
+      { id: 'newer', currentVersion: '2.0.0', bundledVersion: '1.0.0' },
+    ]) assert.equal((await upgrade([demo, stale])).status, 409);
+    writeBundledPkg('demo-tool', '1.3.0');
+    assert.equal((await upgrade([demo])).status, 409);
+    writeBundledPkg('demo-tool', '1.2.0');
+    assert.equal((await upgrade([{ ...demo, currentVersion: '0.9.0' }])).status, 409);
+    assert.equal(readFileSync(lockPath, 'utf8'), before);
+    const upgraded = await upgrade([demo]);
+    assert.equal((await upgrade([demo])).status, 409);
+    const after = JSON.parse(readFileSync(lockPath, 'utf8'));
+    for (const id of ['alternate', 'newer', 'side-tool']) assert.deepEqual(after.apps[id], JSON.parse(before).apps[id]);
+    assert.equal(readFileSync(join(dir, 'apps/alternate/index.mjs'), 'utf8'), 'export default {};');
     assert.equal(upgraded.status, 200);
     assert.equal(upgraded.body.failed.length, 0);
     assert.equal(upgraded.body.upgraded.length, 1);
@@ -1790,6 +1826,13 @@ test('AppsPage renders official package update banner, upgrades packages, and ha
     // 2. Click "Update official apps" -> upgrades demo-tool to 1.2.0 and banner disappears
     const upgradeAllBtn = banner.querySelector<HTMLButtonElement>('button')!;
     await act(async () => { upgradeAllBtn.click(); await setImmediate(); });
+    await waitUntil(() => Boolean(root.querySelector('.confirm-choice')), 'confirm official updates', root);
+    assert.match(root.querySelector('.confirm-choice')!.textContent!, /demo-tool.*1\.0\.0.*1\.2\.0/);
+    await act(async () => { root.querySelector<HTMLButtonElement>('.confirm-choice .modal-foot .ghost')!.click(); await setImmediate(); });
+    assert.ok(root.querySelector('.app-pkg-update-banner'));
+    await act(async () => { upgradeAllBtn.click(); await setImmediate(); });
+    await waitUntil(() => Boolean(root.querySelector('.confirm-choice')), 'confirm official updates again', root);
+    await act(async () => { root.querySelector<HTMLButtonElement>('.confirm-choice .modal-foot .primary')!.click(); await setImmediate(); });
     await waitUntil(() => !root.querySelector('.app-pkg-update-banner'), 'update banner cleared after upgrade', root);
     const afterUpgradeCard = [...root.querySelectorAll('.app-template-card')].find(el => el.textContent?.includes('demo-tool'))!;
     assert.match(afterUpgradeCard.textContent!, /v1\.2\.0/);

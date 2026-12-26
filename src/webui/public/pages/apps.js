@@ -2977,10 +2977,15 @@ export function AppsPage({ overview, live, refresh, subtab } = {}) {
 
   const handleUpgradePackages = async target => {
     if (writePending) return;
+    const targets = updatablePackages.filter(pkg => target == null || pkg.id === target)
+      .map(({ id, currentVersion, bundledVersion }) => ({ id, currentVersion, bundledVersion }));
+    if (!targets.length) return;
+    const changes = targets.map(item => `${item.id} (${item.currentVersion} → ${item.bundledVersion})`).join(', ');
+    if (!await confirmAction(t(`Update these official apps? ${changes}`, `确认更新以下官方应用？${changes}`), t('Update', '更新'))) return;
     setPkgError('');
-    setUpgradingPkg(target);
+    setUpgradingPkg(target ?? 'all');
     try {
-      const res = await api('/api/apps/packages/upgrade', { method: 'POST', body: { target } });
+      const res = await api('/api/apps/packages/upgrade', { method: 'POST', body: { confirm: true, targets } });
       const upgraded = Array.isArray(res?.upgraded) ? res.upgraded : [];
       const failedList = Array.isArray(res?.failed) ? res.failed : [];
       if (failedList.length > 0) {
@@ -3002,6 +3007,7 @@ export function AppsPage({ overview, live, refresh, subtab } = {}) {
       await Promise.all([info.reload(), packages.reload(), refresh?.()]);
     } catch (err) {
       setPkgError(err.message);
+      if (err.status === 409) await reloadAllData();
       failed(err);
     } finally {
       setUpgradingPkg(null);
@@ -3160,7 +3166,7 @@ export function AppsPage({ overview, live, refresh, subtab } = {}) {
         ${' · '}
         ${updatablePackages.map(pkg => `${pkg.name} (${pkg.currentVersion ?? '?'} → ${pkg.bundledVersion})`).join(t(', ', '、'))}
       </span>
-      <button type="button" class="primary tiny" disabled=${writePending} onClick=${() => handleUpgradePackages('all')}>
+      <button type="button" class="primary tiny" disabled=${writePending} onClick=${() => handleUpgradePackages()}>
         <${Icon} name="download" />${upgradingPkg === 'all' ? t('Updating…', '更新中…') : t('Update official apps', '一键更新官方应用')}
       </button>
     </div>` : null}

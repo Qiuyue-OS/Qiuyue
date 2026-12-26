@@ -334,6 +334,10 @@ function parseSemver(input: string): ParsedSemver | null {
   };
 }
 
+export function isSemver(value: string): boolean {
+  return parseSemver(value) !== null;
+}
+
 /** Standard SemVer comparison: returns >0 when `a > b`, <0 when `a < b`, 0 when equal. */
 export function compareSemver(a: string, b: string): number {
   const pa = parseSemver(a);

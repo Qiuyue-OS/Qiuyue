@@ -57,7 +57,8 @@ import {
   listAvailableBuiltinPackages,
   listInstalledPackages,
   removeAppPackage,
-  upgradeAppPackages,
+  readAppsLockfile,
+  type AppLockEntry,
 } from '../app-pkg.js';
 import { ui } from '../ui-language.js';
 import { LiveMirror, ManagedDaemon, ServiceJobs, alive, busyReasons, changedSince, processStartedAt, serviceCommand, serviceState } from './daemon.js';
@@ -66,6 +67,7 @@ import {
   ReleaseUpdateChecker,
   buildChildProxyEnv,
   compareSemver,
+  isSemver,
   createDesktopRuntimeMeta,
   desktopProxyController,
   detectFfmpegCached,
@@ -318,10 +320,27 @@ function sendBinaryMedia(request: IncomingMessage, response: ServerResponse, med
   });
 }
 
-function isPackageUpdateAvailable(installedVersion: string | undefined, bundledVersion: string | undefined): boolean {
-  if (!bundledVersion) return false;
-  if (!installedVersion) return true;
-  return compareSemver(bundledVersion, installedVersion) > 0;
+// Only a matching first-party lock entry identifies an official installation.
+// A manifest with the same ID may instead be a fork, local directory or Git package.
+function officialPackageUpdates(bundledDir: string | null, appsDir: string) {
+  const available = listAvailableBuiltinPackages(undefined, bundledDir ?? undefined);
+  const bundled = new Map(available.filter(item => bundledDir && !item.isolatedDependencies
+    && item.directory === join(bundledDir, item.id)
+    && ['index.mjs', 'index.js'].some(file => existsSync(join(item.directory, file))))
+    .map(item => [item.id, item.version]));
+  let locks: Record<string, AppLockEntry> = {};
+  if (bundled.size) {
+    try { locks = readAppsLockfile(appsDir).apps; } catch { /* Keep the repair UI available, offer no updates. */ }
+  }
+  const info = (id: string, current?: string) => {
+    const lock = locks[id];
+    const bundledVersion = bundled.get(id) ?? null;
+    const updateAvailable = Boolean(current && bundledVersion && lock?.source.kind === 'builtin-package'
+      && lock.source.ref === id && lock.id === id && lock.version === current
+      && isSemver(current) && isSemver(bundledVersion) && compareSemver(bundledVersion, current) > 0);
+    return { bundledVersion, updateAvailable };
+  };
+  return { available, info };
 }
 
 /** Use the original Voice TTS asset without caching a second copy or accepting a filesystem path. */
@@ -940,16 +959,10 @@ export class WebUi {
         baseDir,
         typeof raw.appsDirectory === 'string' && raw.appsDirectory.trim() ? raw.appsDirectory.trim() : 'apps',
       );
-      const available = listAvailableBuiltinPackages(undefined, this.desktopMeta.bundledAppsDir ?? undefined);
-      const availableById = new Map(available.map(item => [item.id, item]));
-      const installed = listInstalledPackages(appsDir).map(item => {
-        const bundled = availableById.get(item.id);
-        return {
-          ...item,
-          bundledVersion: bundled?.version ?? null,
-          updateAvailable: isPackageUpdateAvailable(item.manifest?.version, bundled?.version),
-        };
-      });
+      const { available, info } = officialPackageUpdates(this.desktopMeta.bundledAppsDir, appsDir);
+      const installed = listInstalledPackages(appsDir).map(item => ({
+        ...item, ...info(item.id, item.manifest?.version),
+      }));
       return {
         appsDir,
         bundledOffline: Boolean(this.desktopMeta.bundledAppsDir),
@@ -982,57 +995,49 @@ export class WebUi {
       };
     });
     this.on('POST', '/api/apps/packages/upgrade', async ({ body }) => {
-      if (!isPlainObject(body)) {
-        throw new HttpError(400, 'Request body must be a JSON object.');
+      if (!isPlainObject(body) || body.confirm !== true || !Array.isArray(body.targets)
+        || !body.targets.length || body.targets.length > 50) {
+        throw new HttpError(400, 'Confirm a non-empty list of official package updates.');
       }
-      const rawTarget = body.targets ?? body.target ?? body.id ?? 'all';
-      let targets: 'all' | string[];
-      if (rawTarget === 'all') {
-        targets = 'all';
-      } else if (typeof rawTarget === 'string') {
-        const id = rawTarget.trim();
-        if (!id || !validAppId(id)) throw new HttpError(400, `Invalid app package ID "${rawTarget}".`);
-        if (BUILTIN_APP_ID_SET.has(id)) {
-          throw new HttpError(400, `Cannot upgrade built-in system app "${id}". / 内置系统应用「${id}」无需单独升级。`);
+      const targets = new Set<string>();
+      const { raw, config } = this.current();
+      const appsDir = config?.appsDirectory ?? resolve(dirname(this.files.configPath),
+        typeof raw.appsDirectory === 'string' && raw.appsDirectory.trim() ? raw.appsDirectory.trim() : 'apps');
+      const bundledAppsDir = this.desktopMeta.bundledAppsDir;
+      if (!bundledAppsDir) throw new HttpError(409, 'Official packages are not available offline.');
+      const { info } = officialPackageUpdates(bundledAppsDir, appsDir);
+      const installed = new Map(listInstalledPackages(appsDir).map(item => [item.id, item]));
+      for (const target of body.targets) {
+        if (!isPlainObject(target) || typeof target.id !== 'string' || !validAppId(target.id)
+          || target.id === 'all' || BUILTIN_APP_ID_SET.has(target.id) || targets.has(target.id)
+          || typeof target.currentVersion !== 'string' || typeof target.bundledVersion !== 'string') {
+          throw new HttpError(400, 'Each update needs a distinct official app ID and both versions.');
         }
-        targets = [id];
-      } else if (Array.isArray(rawTarget) && rawTarget.length > 0 && rawTarget.length <= 50) {
-        const parsed: string[] = [];
-        for (const item of rawTarget) {
-          if (typeof item !== 'string') throw new HttpError(400, 'Package upgrade targets must be app ID strings.');
-          const id = item.trim();
-          if (id === 'all' && rawTarget.length === 1) {
-            parsed.push('all');
-            continue;
-          }
-          if (!validAppId(id)) throw new HttpError(400, `Invalid app package ID "${item}".`);
-          if (BUILTIN_APP_ID_SET.has(id)) {
-            throw new HttpError(400, `Cannot upgrade built-in system app "${id}". / 内置系统应用「${id}」无需单独升级。`);
-          }
-          parsed.push(id);
+        const pkg = installed.get(target.id);
+        const update = info(target.id, pkg?.manifest?.version);
+        if (!update.updateAvailable || !pkg?.integrityOk
+          || target.currentVersion !== pkg.manifest?.version || target.bundledVersion !== update.bundledVersion) {
+          throw new HttpError(409, 'The official package list or installed files changed. Refresh and review the updates again.');
         }
-        targets = parsed.length === 1 && parsed[0] === 'all' ? 'all' : parsed;
-      } else {
-        throw new HttpError(400, 'target must be "all", a valid app ID, or a non-empty array of app IDs.');
+        targets.add(target.id);
       }
 
-      const { raw, config } = this.current();
-      const baseDir = dirname(this.files.configPath);
-      const appsDir = config?.appsDirectory ?? resolve(
-        baseDir,
-        typeof raw.appsDirectory === 'string' && raw.appsDirectory.trim() ? raw.appsDirectory.trim() : 'apps',
-      );
-      const report = await upgradeAppPackages(targets, {
-        appsDir,
-        ...(this.desktopMeta.bundledAppsDir ? { bundledAppsDir: this.desktopMeta.bundledAppsDir } : {}),
-        allowSourceBuild: false,
-        stripEnvKeys: this.managementTokenEnvNames(raw),
-      });
+      // Validate the entire selection before writing. Install only from the bundled
+      // directory, never from a lockfile URL/path or the CLI's "all" expansion.
+      const upgraded = [];
+      const failed = [];
+      for (const id of targets) {
+        try {
+          upgraded.push(await installAppPackage(id, {
+            appsDir, bundledAppsDir, expectedId: id,
+            allowSourceBuild: false, stripEnvKeys: this.managementTokenEnvNames(raw),
+          }));
+        } catch (error) {
+          failed.push({ id, error: errorText(error) });
+        }
+      }
       this.inspected = undefined;
-      return {
-        appsDir,
-        ...report,
-      };
+      return { appsDir, upgraded, failed, skipped: [] };
     });
     this.on('DELETE', '/api/apps/packages/:id', async ({ params, body }) => {
       const appId = decoded(params[0]!);
@@ -1575,14 +1580,9 @@ export class WebUi {
       const metadata = Object.fromEntries(discoveredEntries.map(entry => [entry.id, entry.manifest]));
       const errors = Object.fromEntries(diagnostics.map(diag => [diag.id, diag.error]));
 
-      const availablePackages = listAvailableBuiltinPackages(undefined, this.desktopMeta.bundledAppsDir ?? undefined);
-      const availableById = new Map(availablePackages.map(item => [item.id, item]));
+      const { info: updateInfo } = officialPackageUpdates(this.desktopMeta.bundledAppsDir, appsDirectory);
       const templates = discoveredEntries.map(entry => {
-        const bundled = entry.origin === 'external' ? availableById.get(entry.id) : undefined;
-        const bundledVersion = bundled?.version ?? null;
-        const updateAvailable = entry.origin === 'external'
-          ? isPackageUpdateAvailable(entry.manifest.version, bundled?.version)
-          : false;
+        const { bundledVersion, updateAvailable } = updateInfo(entry.id, entry.manifest.version);
         return {
           id: entry.id,
           origin: entry.origin,
