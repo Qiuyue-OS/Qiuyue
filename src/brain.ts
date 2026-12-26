@@ -1,7 +1,7 @@
 import { environmentCredential, readRedactionSecrets, redactKnownValues, redactionSecrets, type CredentialReader, type RedactionSecrets } from './credentials.js';
 import { Agent, type AgentMessage, type AgentTool, type BeforeToolCallResult, type StreamFn } from '@earendil-works/pi-agent-core';
 import { createModelBackend, initialThinkingLevel, modelBudget, modelRoute, modelUse, requiresThoughtSignatures, shouldMergeConsecutiveUsers, withMedia, withToolLoader, type ModelOwner } from './model.js';
-import { createInitialSystemMessage, getCurrentTools, toToolDeclaration, type AssistantMessage, type Model } from '@earendil-works/pi-ai';
+import { createInitialSystemMessage, getCurrentTools, isContextOverflow, toToolDeclaration, type AssistantMessage, type Model } from '@earendil-works/pi-ai';
 import type { Config } from './config.js';
 import { systemInstructions } from './prompts.js';
 import { RUNTIME_FRAMES } from './prompts/runtime-frames.js';
@@ -254,6 +254,7 @@ export class PiBrain implements Brain {
   /** Tool calls already completed since the latest observation in this thought, to stop in-thought repeat loops. */
   private repeatedCalls = new Set<string>();
   private inFlightCalls = new Set<string>();
+  private failedReviewReads = new Set<string>();
   /** Tool call IDs in this thought that were no-ops or blocked repeats, folded out when the thought ends (ADR-0024). */
   private noopCalls = new Set<string>();
   /** Tool call IDs in this thought that only looked something up, and those of every other call; a thought of lookups alone leaves none of them (ADR-0024). */
@@ -348,6 +349,7 @@ export class PiBrain implements Brain {
       getThought: () => this.thought,
       getRunId: () => this.runId,
       getCompactions: () => this.compactions,
+      canSummarize: () => this.remainingCalls() > 1,
       setRuntimeSnapshot: (snapshot, message) => { this.runtimeSnapshot = snapshot; this.pendingInputs.add(message); },
       startRequest: (target, purpose, attempt) => this.startRequest(target, purpose, attempt),
       finishRequest: (response, aborted) => this.finishRequest(response, aborted),
@@ -549,7 +551,7 @@ export class PiBrain implements Brain {
           }
           this.invalidToolTurns = 0;
         }
-        return config.limits.maxTurnsPerRun !== null && this.turns >= config.limits.maxTurnsPerRun ? { action: 'end' } : undefined;
+        return this.remainingCalls() === 0 ? { action: 'end' } : undefined;
       },
     });
     this.agent.subscribe(event => {
@@ -578,6 +580,11 @@ export class PiBrain implements Brain {
           // Commit before any tool runs. Never remove evidence a previous turn explicitly read.
           for (const source of this.requestSources) this.thought.sources.add(source);
           this.pendingInputs.clear();
+          if (this.thought.reviewMarks?.size && event.message.stopReason !== 'length' && !isContextOverflow(event.message, this.contextTokens)) {
+            ensureCurrent(store, this.thought, this.controller.signal);
+            for (const [chat, through] of this.thought.reviewMarks) store.markReviewed(chat, through);
+            this.thought.reviewMarks.clear();
+          }
         }
         this.phase = 'acting';
         this.batch = event.message.content.flatMap(block => block.type === 'toolCall' && isValidToolName(block.name) ? [block.name] : []);
@@ -590,6 +597,11 @@ export class PiBrain implements Brain {
         }
       }
       if (event.type === 'turn_end' && event.message.role === 'assistant' && !['error', 'aborted'].includes(event.message.stopReason)) {
+        if (this.thought.reviewing) for (const result of event.toolResults) {
+          if (!isLookup(this.tools, result.toolName) || this.noopCalls.has(result.toolCallId)) continue;
+          if (result.isError) this.failedReviewReads.add(result.toolName);
+          else this.failedReviewReads.delete(result.toolName);
+        }
         const toolCalls = event.message.content.filter(block => block.type === 'toolCall');
         const hasInvalid = toolCalls.some(block => !isValidToolName(block.name));
         const hasValid = toolCalls.some(block => isValidToolName(block.name));
@@ -621,9 +633,12 @@ export class PiBrain implements Brain {
   /** Read-only management preview, using this brain's actual tool permissions. */
   activityPrompts() { return this.tools.plugins.activityPrompts(new Set(this.tools.current().map(tool => tool.name))); }
 
+  private remainingCalls() {
+    return Math.max(0, (this.config.limits.maxTurnsPerRun ?? Infinity) - this.turns);
+  }
   private chargeCall() {
+    if (!this.remainingCalls()) throw new Error('The turn limit for this reasoning run has been reached.');
     this.turns++;
-    if (this.config.limits.maxTurnsPerRun !== null && this.turns > this.config.limits.maxTurnsPerRun) throw new Error('The turn limit for this reasoning run has been reached.');
     return this.store.chargeCall(this.runId, this.config.limits.modelCallsPerDay, this.config.timeZone);
   }
   private startRequest(model: Model<any>, purpose: 'thought' | 'review' | 'compaction', attempt?: number): ModelRequest {
@@ -912,6 +927,7 @@ export class PiBrain implements Brain {
     else { this.resetContext(); this.thought.sources.clear(); this.contextGeneration = -1; }
   }
   private recoverOverflow() {
+    if (!this.remainingCalls()) return;
     const model = this.agent.state.model;
     return this.compactor.recoverOverflow({
       last: this.lastAssistant,
@@ -921,7 +937,10 @@ export class PiBrain implements Brain {
       budget: this.budget(model),
       messages: this.agent.state.messages,
       applyShrunk: shrunk => { this.agent.state.messages = shrunk; this.lastAssistant = undefined; },
-      continueRun: () => this.agent.continue(),
+      continueRun: async () => {
+        await this.agent.continue();
+        return !this.agent.state.errorMessage && !this.preempted && !this.controller.signal.aborted;
+      },
     });
   }
 
@@ -975,6 +994,14 @@ export class PiBrain implements Brain {
     }
   }
 
+  private requireCompletedReview() {
+    const last = this.lastAssistant;
+    if (!last || last.stopReason !== 'stop' || last.content.some(block => block.type === 'toolCall') || isContextOverflow(last, this.contextTokens)) {
+      throw new Error('Review stopped before a complete decision consumed the final results.');
+    }
+    if (this.failedReviewReads.size) throw new Error(`Unresolved review lookups: ${[...this.failedReviewReads].join(', ')}`);
+  }
+
   /** A memory review runs apart from the conversations, in a working context of its own that starts from runtime state and ends with it; nothing steers into it (ADR-0012). */
   async review(observation: Observation) {
     const generation = this.store.settings().generation;
@@ -982,7 +1009,8 @@ export class PiBrain implements Brain {
     this.seen.clear(); this.broughtToMind.clear(); this.pendingRecalls.clear(); this.rerankCache = undefined; this.repeatedCalls.clear(); this.noopCalls.clear(); this.lookupCalls.clear(); this.otherCalls.clear(); this.thoughtActedChat = false; this.thoughtSnowballTools.clear(); this.turns = 0; this.runId = crypto.randomUUID(); this.observations = [...observation.events];
     this.engaged = new Set(); this.stale.clear(); this.preempted = false;
     this.controller = new AbortController();
-    this.thought = { generation, sources: new Set(), triggers: new Set(), lifeOnly: false, reviewing: true, ...(observation.events.some(event => Array.isArray(event.payload.revisit)) ? { revisiting: true } : {}) };
+    this.failedReviewReads.clear();
+    this.thought = { generation, sources: new Set(), triggers: new Set(), lifeOnly: false, reviewing: true, reviewMarks: new Map(), ...(observation.events.some(event => Array.isArray(event.payload.revisit)) ? { revisiting: true } : {}) };
     this.store.log('review_started', { runId: this.runId, eventIds: observation.events.map(event => event.id) });
     try {
       const message = await this.message(observation);
@@ -992,6 +1020,8 @@ export class PiBrain implements Brain {
       if (this.agent.state.errorMessage) throw new Error(this.agent.state.errorMessage);
       if (this.invalidToolError) throw new Error(this.invalidToolError);
       this.controller.signal.throwIfAborted();
+      ensureCurrent(this.store, this.thought);
+      this.requireCompletedReview();
       this.store.log('review_finished', { runId: this.runId, calls: this.turns });
     }
     finally {

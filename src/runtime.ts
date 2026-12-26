@@ -143,6 +143,7 @@ export class LifeRuntime {
   private reviewing?: Promise<void>;
   /** Not before this does the next batch of old memories start: at once after one that finished, later after one that did not. */
   private revisitAfter = 0;
+  private reviewAfter = 0;
   /** Without a reviewer, no review runs. */
   constructor(readonly config: Config, readonly store: Store, readonly brain: Brain, readonly reviewer?: Brain, private random = Math.random) {}
   start() {
@@ -225,7 +226,7 @@ export class LifeRuntime {
   /** Review waits for a quiet moment, unless the backlog has grown well past its threshold. Counts substantive processed events (excluding ambient/transport) or triggers on reflectionMaxHours when unread chat exists. One runs at a time, apart from the conversations (ADR-0012). */
   private startReview(idle: boolean, now: number) {
     const reviewer = this.reviewer;
-    if (!reviewer || this.reviewing) return;
+    if (!reviewer || this.reviewing || now < this.reviewAfter) return;
     const count = this.store.substantiveProcessedCount();
     const watermark = this.store.setting<number>('reflectionWatermark');
     const every = this.config.memory.reflectionEveryEvents;
@@ -242,13 +243,14 @@ export class LifeRuntime {
     // What she kept as it was said had only that moment to go on; the review has the record (ADR-0028).
     const noted = this.store.notedSince(this.store.setting<number>('notedReviewedAt', 0)).map(memory => `${memory.id} (${memory.kind}: ${memory.title})`).join('; ');
     const text = buildReviewPrompt(chats, noted);
-    const key = timeDue ? `maintenance:time:${now}` : `maintenance:${watermark}:${count}`;
+    const key = timeDue ? `maintenance:time:${now}` : `maintenance:${watermark}:${count}:${now}`;
     // Perceived by the review alone, so no thought claims it.
     const event = this.store.receive({ key, kind: 'memory_maintenance', at: now, text, payload: { backlog } }, true);
-    this.store.setSetting('reflectionWatermark', count);
-    this.store.setSetting('notedReviewedAt', now);
-    this.store.setSetting('lastReviewAt', now);
-    if (event) this.review(reviewer, event, 'review');
+    if (event) this.review(reviewer, event, 'review', () => this.store.transaction(() => {
+      this.store.setSetting('reflectionWatermark', count);
+      this.store.setSetting('notedReviewedAt', now);
+      this.store.setSetting('lastReviewAt', now);
+    }));
   }
   /**
    * Going back over old memories is done once (ADR-0028): batch follows batch in any quiet moment with no review under way, and
@@ -279,7 +281,12 @@ export class LifeRuntime {
     const reviewState = { kind, startedAt: Date.now(), cancelled: false };
     this.activeReview = reviewState;
     const timeout = this.config.limits.runTimeoutMs === null ? undefined : setTimeout(() => reviewer.abort(), this.config.limits.runTimeoutMs);
-    this.reviewing = reviewer.review({ batchId: `review:${event.id}`, events: [event] }).then(finished).catch(error => {
+    this.reviewing = reviewer.review({ batchId: `review:${event.id}`, events: [event] }).then(() => {
+      if (reviewState.cancelled) throw new Error('Review cancelled.');
+      finished?.();
+    }).catch(error => {
+      if (kind === 'review') this.reviewAfter = Date.now() + 600_000;
+      else this.revisitAfter = Date.now() + 600_000;
       this.store.log('review_stopped', { message: errorText(error), ...(reviewState.cancelled ? { reason: 'task_cancelled' } : {}) });
     }).finally(() => {
       if (timeout !== undefined) clearTimeout(timeout);

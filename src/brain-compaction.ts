@@ -115,6 +115,7 @@ export interface CompactionHost {
   getThought(): ThoughtContext;
   getRunId(): string;
   getCompactions(): Record<string, unknown>[];
+  canSummarize(): boolean;
   setRuntimeSnapshot(snapshot: RuntimeSnapshot, message: AgentMessage): void;
   startRequest(model: Model<any>, purpose: 'compaction', attempt: number): ModelRequest;
   finishRequest(response?: AssistantMessage, aborted?: boolean): void;
@@ -350,6 +351,8 @@ export class ContextCompactor {
         requestInfo = { callId: store.chargeCall(runId, config.limits.modelCallsPerDay), runId, owner, purpose: 'compaction', provider: model.provider, model: model.id, api: model.api, startedAt: Date.now(), attempt };
         store.log('model_request_started', requestInfo);
       } else {
+        // A foreground summary must leave at least one call for the actual decision.
+        if (!this.host.canSummarize()) break;
         requestInfo = this.host.startRequest(model, 'compaction', attempt);
         this.host.notifyCompacting();
       }
@@ -417,7 +420,7 @@ export class ContextCompactor {
     budget: { window: number; budget: number };
     messages: AgentMessage[];
     applyShrunk: (shrunk: AgentMessage[]) => void;
-    continueRun: () => Promise<void>;
+    continueRun: () => Promise<boolean>;
   }): Promise<boolean> {
     const { last, preempted, signal, model, budget: { window, budget }, messages: current, applyShrunk, continueRun } = params;
     if (!last || preempted || signal.aborted) return false;
@@ -466,6 +469,8 @@ export class ContextCompactor {
     const after = estimatedContextTokens(shrunk);
     const afterBytes = serializedPayloadBytes(shrunk);
     if (after >= before && (!payloadTooLarge || afterBytes >= beforeBytes)) return false;
+    applyShrunk(shrunk);
+    if (!await continueRun()) return false;
     store.log('context_overflow_recovered', {
       runId: this.host.getRunId(),
       owner,
@@ -475,8 +480,6 @@ export class ContextCompactor {
       afterTokens: after,
       ...(payloadTooLarge ? { beforeBytes, afterBytes, ...(foldedImages ? { foldedImages } : {}), ...(foldedMedia ? { foldedMedia } : {}) } : {}),
     });
-    applyShrunk(shrunk);
-    await continueRun();
     return true;
   }
 

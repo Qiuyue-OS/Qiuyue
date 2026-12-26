@@ -208,11 +208,15 @@ test('only a review moves the review point, by reading on or jumping ahead, whil
       answer(call('read_chat_record', { conversation: "qq:900:group:100", limit: 2 })),
       context => {
         assert.match(JSON.stringify(context.messages.at(-1)), /line 0.*line 1/);
-        assert.equal(f.store.reviewMark("qq:900:group:100"), t + 1001);
-        assert.deepEqual(f.store.reviewBacklog().find(item => item.conversation === "qq:900:group:100")?.messages, 4);
+        assert.ok(f.store.reviewMark("qq:900:group:100") < t, 'the model has not yet accepted this page');
         return answer(call('read_chat_record', { conversation: "qq:900:group:100", from: new Date(t + 3000).toISOString(), limit: 1 }));
       },
-      answer('Skipped ahead'),
+      context => {
+        assert.match(JSON.stringify(context.messages.at(-1)), /line 3/);
+        assert.equal(f.store.reviewMark("qq:900:group:100"), t + 1001);
+        assert.deepEqual(f.store.reviewBacklog().find(item => item.conversation === "qq:900:group:100")?.messages, 4);
+        return answer('Skipped ahead');
+      },
     ]);
     await f.reviewer.review({ batchId: 'review', events: [review] });
     assert.equal(f.store.reviewMark("qq:900:group:100"), t + 3001);

@@ -256,11 +256,16 @@ export function createTools(config: Config, store: Store, context: () => Thought
         const limit = args.limit ?? config.development.recordLines;
         if (args.query || args.person) return { content: [{ type: 'text', text: record.matches(limit, { query: args.query, person: args.person }, evidence) }], details: {} };
         if (args.from && (!/(Z|[+-]\d{2}:\d{2})$/.test(args.from) || !Number.isFinite(Date.parse(args.from)))) throw new Error('from must be an ISO time with a timezone.');
-        const mark = store.reviewMark(args.conversation);
+        // Multiple pages in one batch share a provisional cursor. Persist only after a decision sees them.
+        const pending = context().reviewMarks;
+        const mark = pending?.get(args.conversation) ?? store.reviewMark(args.conversation);
         const from = args.from ? Date.parse(args.from) : mark;
         const page = record.page(from, limit, evidence);
         // Only a review moves the review point, a jump ahead included, since skipping is its choice; a conversation looking back would make it skip lines unread (ADR-0012).
-        if (page.through !== undefined && context().reviewing) store.markReviewed(args.conversation, page.through);
+        if (page.through !== undefined && context().reviewing) {
+          if (pending) pending.set(args.conversation, Math.max(mark, page.through));
+          else store.markReviewed(args.conversation, page.through);
+        }
         // Reading on past the end would only wait for what comes anyway, which is how a conversation falls into polling.
         const caughtUp = page.next === undefined && !context().reviewing;
         return { content: [{ type: 'text', text: caughtUp ? `${page.text}\n${RUNTIME_FRAMES.caughtUpChatRecordNote}` : page.text }], details: {} };
