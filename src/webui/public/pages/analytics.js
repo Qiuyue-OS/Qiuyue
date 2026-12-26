@@ -473,12 +473,12 @@ export function AnalyticsPage({ subtab } = {}) {
           </tr></thead>
           <tbody>${modelGroups.map(row => html`<tr>
             <td><strong>${purposeName(row.purpose === 'compaction' ? 'compaction' : row.owner === 'review' ? 'review' : 'thought')}</strong><div class="mono muted">${row.provider}/${row.model}</div></td>
-            <td class="mono">${number(row.calls)}<div class="muted">${row.errors ? t(`${row.errors} errors`, `${row.errors} 次错误`) : t(`${row.success} ok`, `${row.success} 次成功`)}</div></td>
-            <td class="mono">${row.measuredCalls ? number(row.input) : '—'}</td>
-            <td class="mono">${row.measuredCalls ? `${number(row.cacheRead)} / ${number(row.cacheWrite)}` : '—'}</td>
-            <td class="mono">${row.measuredCalls ? number(row.output) : '—'}${row.reasoning !== null ? html`<div class="muted">${t('reasoning', '推理')}: ${number(row.reasoning)}</div>` : null}</td>
-            <td class="mono">${percent(row.cacheHitRate)}</td>
-            <td class="mono">${row.estimatedCost != null ? money(row.estimatedCost, data.currency) : html`<button class="link small" onClick=${() => setTab('pricing')}>${t('Set rate', '设单价')}</button>`}</td>
+            <td class="mono nowrap">${number(row.calls)}<div class="muted">${row.errors ? t(`${row.errors} errors`, `${row.errors} 次错误`) : t(`${row.success} ok`, `${row.success} 次成功`)}</div></td>
+            <td class="mono nowrap">${row.measuredCalls ? number(row.input) : '—'}</td>
+            <td class="mono nowrap">${row.measuredCalls ? `${number(row.cacheRead)} / ${number(row.cacheWrite)}` : '—'}</td>
+            <td class="mono nowrap">${row.measuredCalls ? number(row.output) : '—'}${row.reasoning !== null ? html`<div class="muted">${t('reasoning', '推理')}: ${number(row.reasoning)}</div>` : null}</td>
+            <td class="mono nowrap">${percent(row.cacheHitRate)}</td>
+            <td class="mono nowrap">${row.estimatedCost != null ? money(row.estimatedCost, data.currency) : html`<button class="link small" onClick=${() => setTab('pricing')}>${t('Set rate', '设单价')}</button>`}</td>
           </tr>`)}</tbody>
         </table></div>` : html`<p class="muted small">${t('No classified model attempts in this time window.', '当前时间窗内尚无按用途记录的模型请求。')}</p>`}
       <//>
@@ -497,13 +497,13 @@ export function AnalyticsPage({ subtab } = {}) {
           </tr></thead>
           <tbody>${data.topRequests.map(req => html`<tr key=${req.callId}>
             <td class="mono nowrap">${fullDate(req.at)}</td>
-            <td><${Badge} kind=${purposeTone(req.purpose)}>${purposeName(req.purpose)}<//></td>
+            <td class="nowrap"><${Badge} kind=${purposeTone(req.purpose)}>${purposeName(req.purpose)}<//></td>
             <td class="mono">${req.provider}/${req.model}</td>
-            <td class="mono"><strong>${number(req.totalTokens)}</strong></td>
-            <td class="mono muted">${compactNumber(req.input)} / ${compactNumber(req.cacheRead)} / ${compactNumber(req.output)}</td>
-            <td class="mono">${percent(req.cacheHitRate)}</td>
-            <td class="mono muted">${req.durationMs != null ? duration(req.durationMs) : '—'}</td>
-            <td class="mono">${req.estimatedCost != null ? money(req.estimatedCost, data.currency) : '—'}</td>
+            <td class="mono nowrap"><strong>${number(req.totalTokens)}</strong></td>
+            <td class="mono muted nowrap">${compactNumber(req.input)} / ${compactNumber(req.cacheRead)} / ${compactNumber(req.output)}</td>
+            <td class="mono nowrap">${percent(req.cacheHitRate)}</td>
+            <td class="mono muted nowrap">${req.durationMs != null ? duration(req.durationMs) : '—'}</td>
+            <td class="mono nowrap">${req.estimatedCost != null ? money(req.estimatedCost, data.currency) : '—'}</td>
           </tr>`)}</tbody>
         </table></div>` : html`<p class="muted small">${t('No measured requests yet.', '还没有记录到带 token 用量的请求。')}</p>`}
       <//>

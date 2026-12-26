@@ -132,12 +132,12 @@ function Providers({ profiles, secrets, form, assignments, compatKeysByApi }) {
   ].filter(([, section]) => safeSame(profile, section)).map(([name]) => name);
   return html`<${Card} title=${t('Providers', '模型供应商')} actions=${html`<button onClick=${() => setEditing({ id: crypto.randomUUID(), name: '', api: 'openai-completions', baseUrl: '', apiKeyEnv: 'MODEL_API_KEY' })}>${t('Add provider', '添加供应商')}</button>`}>
     <p class="muted small">${t('Save reusable API endpoints to quick-fill model settings.', '保存常用中转站或自定义端点，配置模型时可一键填入。')}</p>
-    ${list.length ? html`<table class="table"><thead><tr><th>${t('Name', '名称')}</th><th>API</th><th>${t('Base URL', '接口地址')}</th><th>${t('Key', '密钥')}</th><th>${t('Used by', '使用中')}</th><th></th></tr></thead><tbody>
-      ${list.map(profile => html`<tr><td><strong>${profile.name}</strong></td><td class="small">${profile.api}</td><td class="mono small">${profile.baseUrl}</td>
-        <td class="mono small">${profile.apiKeyEnv} ${secrets.find(secret => secret.name === profile.apiKeyEnv)?.set ? html`<${Badge} kind="ok">✓<//>` : html`<${Badge} kind="warn">${t('missing', '缺失')}<//>`}</td>
-        <td>${uses(profile).map(name => html`<${Badge} kind="info">${name}<//> `)}</td>
+    ${list.length ? html`<div class="table-wrap"><table class="table"><thead><tr><th>${t('Name', '名称')}</th><th>API</th><th>${t('Base URL', '接口地址')}</th><th>${t('Key', '密钥')}</th><th>${t('Used by', '使用中')}</th><th></th></tr></thead><tbody>
+      ${list.map(profile => html`<tr><td class="nowrap"><strong>${profile.name}</strong></td><td class="small nowrap">${profile.api}</td><td class="mono small">${profile.baseUrl}</td>
+        <td class="mono small"><div class="row wrap badge-group"><span>${profile.apiKeyEnv}</span>${secrets.find(secret => secret.name === profile.apiKeyEnv)?.set ? html`<${Badge} kind="ok">✓<//>` : html`<${Badge} kind="warn">${t('missing', '缺失')}<//>`}</div></td>
+        <td><div class="row wrap badge-group">${uses(profile).map(name => html`<${Badge} kind="info">${name}<//>`)}</div></td>
         <td class="nowrap"><button class="ghost tiny" onClick=${() => setEditing(profile)}>${t('Edit', '编辑')}</button><button class="ghost tiny danger" onClick=${async () => await confirmAction(t(`Remove ${profile.name}?`, `删除 ${profile.name}？`), t('Remove', '删除'), true) && save(list.filter(item => item.id !== profile.id))}>${t('Remove', '删除')}</button></td></tr>`)}
-    </tbody></table>` : html`<p class="muted">${t('No providers yet.', '还没有供应商。')}</p>`}
+    </tbody></table></div>` : html`<p class="muted">${t('No providers yet.', '还没有供应商。')}</p>`}
     ${editing ? html`<${ProviderEditor} busy=${Boolean(busy)} profile=${editing} secrets=${secrets} compatKeysByApi=${compatKeysByApi} onClose=${() => setEditing(null)} onSave=${profile => save(list.some(item => item.id === profile.id) ? list.map(item => item.id === profile.id ? profile : item) : [...list, profile])} />` : null}
   <//>`;
 }
@@ -377,17 +377,17 @@ function Secrets({ secrets, refresh, active, editing, setOpen }) {
     <p class="muted small">${t('Keys stay local. Tests use changes immediately; restart the daemon to apply.', '密钥仅存本机，测试立即可用，常驻服务重启后生效。')}</p>
     <details class="file-location"><summary>${t('Credential file', '凭据文件')}</summary><code>${secrets.data.file}</code></details>
     ${!editing ? warning : null}
-    <table class="table credential-table"><thead><tr><th>${t('Name', '名称')}</th><th>${t('Used by', '用于')}</th><th>${t('Status', '状态')}</th><th>${t('Source', '来源')}</th><th></th></tr></thead><tbody>
-      ${secrets.data.entries.map(secret => html`<tr><td class="mono">${secret.name}</td><td>${secret.usedBy.map(use => html`<${Badge}>${use}<//> `)}</td>
-        <td>${secret.set ? html`<span class="mono">${secret.value}</span>`
+    <div class="table-wrap credential-table-wrap"><table class="table credential-table"><thead><tr><th>${t('Name', '名称')}</th><th>${t('Used by', '用于')}</th><th>${t('Status', '状态')}</th><th>${t('Source', '来源')}</th><th></th></tr></thead><tbody>
+      ${secrets.data.entries.map(secret => html`<tr><td class="mono nowrap">${secret.name}</td><td><div class="row wrap badge-group">${secret.usedBy.map(use => html`<${Badge}>${use}<//>`)}</div></td>
+        <td class="nowrap">${secret.set ? html`<span class="mono">${secret.value}</span>`
           : secret.source === 'file'
             ? html`<${Badge} kind="warn">${t('disabled', '已停用')}<//>`
             : html`<${Badge}>${t('not set', '未设置')}<//>`}</td>
-        <td>${({ environment: t('External environment', '外部环境'), file: t('Credential file', '凭据文件'), missing: '—' })[secret.source]}</td>
+        <td class="nowrap">${({ environment: t('External environment', '外部环境'), file: t('Credential file', '凭据文件'), missing: '—' })[secret.source]}</td>
         <td class="nowrap">${secret.writable ? html`<button class="ghost tiny" disabled=${Boolean(busy)} onClick=${() => setEditing(secret)}>${secret.set ? t('Replace', '更换') : t('Set', '设置')}</button>
           ${secret.set ? html`<button class="ghost tiny danger" disabled=${Boolean(busy)} onClick=${async () => await confirmAction(t(`Disable ${secret.name}?`, `停用 ${secret.name}？`), t('Disable', '停用'), true) && write(secret.name, null)}>${t('Disable', '停用')}</button>` : null}
           ${secret.source === 'file' && (!secret.set || secret.usedBy.length === 0) ? html`<button class="ghost tiny danger" disabled=${Boolean(busy)} onClick=${async () => await confirmAction(t(`Remove ${secret.name} from the credential file?`, `从凭据文件中移除 ${secret.name}？`), t('Remove', '移除'), true) && remove(secret.name)}>${t('Remove', '移除')}</button>` : null}` : html`<span class="muted small">${t('Read-only', '只读')}</span>`}</td></tr>`)}
-    </tbody></table>
+    </tbody></table></div>
   <//>` : null}
     ${editing ? html`<${Modal} busy=${Boolean(busy)} title=${editing.fresh ? t('Add a credential', '添加凭据') : editing.name} onClose=${() => setEditing(null)}
       footer=${html`<button class="ghost" disabled=${Boolean(busy)} onClick=${() => setEditing(null)}>${t('Cancel', '取消')}</button><button class="primary" disabled=${Boolean(busy) || !editing.name || !value.trim()} onClick=${() => write(editing.name, value)}>${busy === 'save' ? t('Saving…', '保存中…') : t('Save', '保存')}</button>`}>

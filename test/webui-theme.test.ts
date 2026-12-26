@@ -116,6 +116,68 @@ test('modal backdrop stacking order sits above every page chrome layer and compe
   assert.doesNotMatch(css, /@media\s*\(max-width:\s*(?:1180|680)px\)[^}]*\.topbar\s*\{[^}]*\bpadding(?:-inline)?\s*:/);
 });
 
+test('shared WebUI alignment invariants prevent badge stacking, asymmetric zero padding, and modal/table drift', () => {
+  const { css, rules } = readStyleSheet();
+  const collectStyleRules = (list: Iterable<CSSRule>): CSSStyleRule[] => {
+    const out: CSSStyleRule[] = [];
+    for (const rule of list) {
+      if ('selectorText' in rule) out.push(rule as CSSStyleRule);
+      else if ('cssRules' in rule && rule.cssRules) out.push(...collectStyleRules(Array.from(rule.cssRules as ArrayLike<CSSRule>)));
+    }
+    return out;
+  };
+  const styleRules = collectStyleRules(rules);
+  const bySelector = (selector: string) => styleRules.filter(rule => rule.selectorText === selector);
+
+  // 1. Badges and table headers stay horizontal single-line so CJK labels (写操作 / 只读 / 记忆复盘) never stack vertically.
+  const badgeRule = bySelector('.badge')[0];
+  assert.ok(badgeRule, 'expected .badge rule');
+  assert.equal(badgeRule.style.getPropertyValue('white-space'), 'nowrap');
+  assert.equal(badgeRule.style.getPropertyValue('overflow-wrap'), '');
+
+  const tableThRule = bySelector('.table th')[0];
+  assert.ok(tableThRule, 'expected .table th rule');
+  assert.equal(tableThRule.style.getPropertyValue('white-space'), 'nowrap');
+
+  // 2. Modal footers, card heads, and 2-column form labels enforce clean alignment.
+  const modalFootRule = bySelector('.modal-foot')[0];
+  assert.ok(modalFootRule, 'expected .modal-foot rule');
+  assert.equal(modalFootRule.style.getPropertyValue('align-items'), 'center');
+
+  const cardHeadRule = bySelector('.card-head')[0];
+  assert.ok(cardHeadRule, 'expected .card-head rule');
+  assert.equal(cardHeadRule.style.getPropertyValue('align-items'), 'center');
+
+  const fieldLabelRule = bySelector('.field-label')[0];
+  assert.ok(fieldLabelRule, 'expected .field-label rule');
+  assert.equal(fieldLabelRule.style.getPropertyValue('min-height'), '26px');
+
+  // 3. Direct-child search cap never shrinks .search-field inputs inside PermissionsModal.
+  assert.equal(styleRules.some(rule => /^\.filters\s+input\[type=["']?search["']?\]$/.test(rule.selectorText)), false, '.filters must not cap nested .search-field inputs');
+  assert.ok(styleRules.some(rule => /^\.filters\s*>\s*input\[type=["']?search["']?\]$/.test(rule.selectorText)), '.filters > input[type=search] caps only direct search inputs');
+
+  // 4. Desktop settings tools keep symmetric button padding (no zero-start padding collision on hover)
+  //    and Config secondary sidebar removes redundant .toc-links while aligning group labels and buttons.
+  assert.doesNotMatch(css, /\.desktop-settings\s+\.desktop-tools\s+button:first-child\s*\{[^}]*padding-inline-start:\s*0/);
+  assert.equal(bySelector('.toc-links').length, 0, '.toc-links rules must be removed with redundant sidebar links');
+  const tocGroupRule = bySelector('.toc-group-label')[0];
+  const tocBtnRule = bySelector('.toc button')[0];
+  assert.ok(tocGroupRule && tocBtnRule);
+  assert.match(tocGroupRule.style.getPropertyValue('padding'), /12px/);
+  assert.match(tocBtnRule.style.getPropertyValue('padding'), /12px/);
+
+  // 5. Segmented controls inside modals do not leave an empty trailing track gap.
+  const modalSeg = bySelector('.modal-body > .segmented')[0];
+  assert.ok(modalSeg);
+  assert.equal(modalSeg.style.getPropertyValue('align-self'), 'flex-start');
+  const themeSegBtn = bySelector('.theme-dialog .segmented button')[0];
+  assert.ok(themeSegBtn);
+  assert.match(themeSegBtn.style.getPropertyValue('flex'), /^1(\s|$)/);
+
+  // 6. Unified form-control min-height uses zero-specificity :where(...) so mobile overrides win.
+  assert.match(css, /:where\(input:not\(\[type=checkbox\][^)]*\),\s*select\)\s*\{[^}]*min-height:\s*38px/);
+});
+
 test('modals portal directly onto document.body so topbar, KPI metrics, and switches never pierce the backdrop', async t => {
   const { document, app } = mountDom(t);
   const { Appearance } = await import('../src/webui/public/appearance.js');

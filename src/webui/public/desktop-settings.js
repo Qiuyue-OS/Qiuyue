@@ -114,8 +114,8 @@ export function DesktopSettings({ desktop, active, refresh }) {
       <button class="primary" disabled=${locked || conflict} onClick=${save}>${busy === 'save' ? t('Saving…', '保存中…') : t('Save desktop settings', '保存桌面设置')}</button>
     </div>` : null}
     <div class="row wrap desktop-tools">
-      ${inShell ? html`<button type="button" class="ghost" onClick=${() => openDataDir().catch(failed)}>${t('Open data folder', '打开数据目录')}</button>` : null}
-      <button type="button" class="ghost" disabled=${locked} onClick=${check}>${busy === 'check' ? t('Checking…', '检查中…') : t('Check for updates', '检查更新')}</button>
+      ${inShell ? html`<button type="button" onClick=${() => openDataDir().catch(failed)}>${t('Open data folder', '打开数据目录')}</button>` : null}
+      <button type="button" disabled=${locked} onClick=${check}>${busy === 'check' ? t('Checking…', '检查中…') : t('Check for updates', '检查更新')}</button>
       ${inShell ? html`<button type="button" class="ghost danger" disabled=${locked} onClick=${quit}>${t('Quit Qiuyue OS…', '退出秋月 OS…')}</button>` : null}
     </div>
     ${update ? html`<div class=${`note ${update.error ? 'warn' : 'ok'}`} role="status">

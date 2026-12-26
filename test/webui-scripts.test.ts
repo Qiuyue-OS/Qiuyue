@@ -46,7 +46,7 @@ test('Apps page replaces legacy plugins.js and removes raw adapters editor from 
   assert.match(configSrc, /appsDirectory/);
   assert.match(configSrc, /appsDataDirectory/);
   assert.match(configSrc, /appReloadTimeoutMs/);
-  assert.match(configSrc, /#\/apps/);
+  assert.doesNotMatch(configSrc, /toc-links/, 'ConfigPage secondary sidebar must not duplicate primary navigation links');
 });
 
 test('WebUI chrome uses Qiuyue OS brand and decouples resident display name from hardcoded character copy', () => {

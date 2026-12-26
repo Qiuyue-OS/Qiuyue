@@ -112,6 +112,11 @@ test('the desktop quit action waits for an explicit decision even when the platf
   });
   await act(() => render(html`<${DesktopSettings} desktop=${{ desktop: true, proxy: { mode: 'system' }, settings: {} }} active />`, root));
   await act(() => setImmediate());
+  const toolButtons = [...document.querySelectorAll<HTMLButtonElement>('.desktop-tools button')];
+  assert.equal(toolButtons.length, 3);
+  assert.equal(toolButtons[0]!.classList.contains('ghost'), false, 'Open data folder uses a standard bordered button aligned with form controls');
+  assert.equal(toolButtons[1]!.classList.contains('ghost'), false, 'Check for updates uses a standard bordered button matching Open data folder');
+  assert.ok(toolButtons[2]!.classList.contains('ghost') && toolButtons[2]!.classList.contains('danger'), 'Quit keeps ghost danger styling');
   const quit = () => click('.desktop-tools .danger');
   await quit();
   assert.deepEqual(ipc, ['get_autostart']);

@@ -193,11 +193,6 @@ export function ConfigPage({ overview, refresh, subtab, repairOnly = false }) {
             ${advanced.map(([id, title]) => html`<button key=${id} class=${selected === id ? 'active' : ''} aria-pressed=${selected === id} onClick=${() => setSection(id)}>${title}</button>`)}
           </div>
         </details>
-        ${repairOnly ? null : html`<div class="toc-links">
-          <a href="#/persona">${t('Core persona', '核心人格')} <${Icon} name="next" /></a>
-          <a href="#/apps">${t('Apps & accounts', '应用与账号')} <${Icon} name="next" /></a>
-          <a href="#/models">${t('Models & keys', '模型与凭据')} <${Icon} name="next" /></a>
-        </div>`}
       </nav>
       <div class="stack config-results">
         ${needle ? html`<div class="row between" role="status">

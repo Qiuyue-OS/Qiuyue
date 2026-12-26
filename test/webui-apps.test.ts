@@ -899,6 +899,10 @@ test('AppsPage, ConfigPage, and ModelsPage render cleanly in both English and Ch
       biliPermBtn.click();
       await waitUntil(() => root.innerHTML.includes('bili_main__read'), `${lang}: external bilibili catalog operations rendered`);
       assert.ok(root.innerHTML.includes('Bilibili App'), `${lang}: catalog source provenance rendered`);
+      assert.ok(root.querySelector('.perm-table'), `${lang}: permissions table renders with .perm-table alignment class`);
+      assert.ok(root.querySelector('.perm-table .perm-check-cell input[type="checkbox"]'), `${lang}: checkbox cell aligns via .perm-check-cell`);
+      assert.ok(root.querySelector('.perm-table .perm-op-name'), `${lang}: operation name + frequent badge align via .perm-op-name`);
+      assert.ok(root.querySelector('.perm-table td.nowrap .badge'), `${lang}: access badge renders inside nowrap cell`);
 
       // Close permissions modal, then open Configure on `qq_main` to verify snowluma.settings.features toggles!
       const closeBtn = root.querySelector('.modal button[aria-label]') as any;
@@ -929,19 +933,21 @@ test('AppsPage, ConfigPage, and ModelsPage render cleanly in both English and Ch
       render(null, mountRoot);
       await waitUntil(() => mountRoot.innerHTML === '', `${lang}: AppsPage unmounted`);
 
-      // 2. Render ConfigPage & verify callout + appsDirectory + no legacy adapters JSON field
+      // 2. Render ConfigPage & verify appsDirectory + no redundant top-level nav links in secondary sidebar
       render(lib.html`<${ConfigPage} />`, mountRoot);
       await waitUntil(() => root.innerHTML.includes('field-appsDirectory'), `${lang}: ConfigPage loaded`);
-      assert.ok(root.innerHTML.includes('#/apps'), `${lang}: ConfigPage links to #/apps`);
+      assert.equal(root.querySelector('.toc-links'), null, `${lang}: ConfigPage secondary sidebar must not duplicate primary sidebar links`);
+      assert.equal(root.querySelector('.toc a[href="#/persona"], .toc a[href="#/apps"], .toc a[href="#/models"]'), null, `${lang}: ConfigPage .toc must not repeat Persona/Apps/Models links`);
       assert.ok(root.innerHTML.includes('field-appsDataDirectory'), `${lang}: appsDataDirectory field rendered`);
       assert.ok(root.innerHTML.includes('field-appReloadTimeoutMs'), `${lang}: appReloadTimeoutMs field rendered`);
       assert.ok(!root.innerHTML.includes('field-adapters'), `${lang}: legacy adapters field removed`);
       render(null, mountRoot);
       await waitUntil(() => mountRoot.innerHTML === '', `${lang}: ConfigPage unmounted`);
 
-      // 3. Render ModelsPage with subtab="credentials" & verify app credentials appear
+      // 3. Render ModelsPage with subtab="credentials" & verify app credentials appear inside full-width .table-wrap
       render(lib.html`<${ModelsPage} subtab="credentials" />`, mountRoot);
       await waitUntil(() => root.innerHTML.includes('BILIBILI_COOKIE'), `${lang}: ModelsPage credentials loaded`);
+      assert.ok(root.querySelector('.table-wrap > .credential-table'), `${lang}: credential table is wrapped in .table-wrap for full card width`);
       assert.ok(root.innerHTML.includes('app:bili_main'), `${lang}: app instance usage badge shown`);
       assert.ok(!root.innerHTML.includes('raw-secret-bili-cookie'), `${lang}: raw secret never rendered`);
       render(null, mountRoot);

@@ -639,10 +639,10 @@ function PermissionsModal({ instance, configHash: initialHash, onClose, onSaved 
       <div class="small muted">${t(`Showing ${shown.length} operations (${shownAllowed} allowed).`, `当前显示 ${shown.length} 个接口（已允许 ${shownAllowed} 个）。`)}</div>
 
       <div class="table-wrap perm-table-wrap">
-        <table class="table small">
+        <table class="table small perm-table">
           <thead>
             <tr>
-              <th style="width:36px"></th>
+              <th aria-label=${t('Allow', '允许')}></th>
               <th>${t('Operation', '接口名')}</th>
               <th>${t('Access', '类型')}</th>
               <th>${t('Category', '分类')}</th>
@@ -654,11 +654,11 @@ function PermissionsModal({ instance, configHash: initialHash, onClose, onSaved 
               const checked = isAllowed(action.name);
               const qualified = instance.traits?.multiInstance ? `${instance.instanceId}__${action.name}` : action.name;
               return html`<tr key=${action.name} class=${checked ? '' : 'perm-row-denied'}>
-                <td><input type="checkbox" aria-label=${action.name} checked=${checked} disabled=${tools.allow === '*' && defaultDeny.has(action.name)} onChange=${event => toggleOne(action.name, event.currentTarget.checked)} /></td>
+                <td class="perm-check-cell"><input type="checkbox" aria-label=${action.name} checked=${checked} disabled=${tools.allow === '*' && defaultDeny.has(action.name)} onChange=${event => toggleOne(action.name, event.currentTarget.checked)} /></td>
                 <td class="mono nowrap">
-                  <div><strong>${action.name}</strong>${frequentSet.has(action.name) ? html` <${Badge} kind="accent">${t('frequent', '高频')}<//>` : null}</div>
-                  ${defaultDeny.has(action.name) && html`<${Badge} kind="warn">${t('Off by default', '默认禁用')}<//>`}
-                  ${instance.traits?.multiInstance ? html`<div class="muted" style="font-size:11px">${qualified}</div>` : null}
+                  <div class="perm-op-name"><strong>${action.name}</strong>${frequentSet.has(action.name) ? html`<${Badge} kind="accent">${t('frequent', '高频')}<//>` : null}</div>
+                  ${defaultDeny.has(action.name) ? html`<div class="perm-op-meta"><${Badge} kind="warn">${t('Off by default', '默认禁用')}<//></div>` : null}
+                  ${instance.traits?.multiInstance ? html`<div class="muted perm-op-qualified">${qualified}</div>` : null}
                 </td>
                 <td class="nowrap">
                   ${action.readOnly
