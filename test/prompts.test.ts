@@ -7,15 +7,38 @@ import {
   builtinPolicyPrompt,
   builtinSystemPrompt,
   checkSystemPrompt,
+  renderPromptTemplate,
   systemInstructions,
   validatePromptRegistry,
 } from '../src/prompts.js';
+import { renderReviewTaskPrompt } from '../src/prompts/runtime-frames.js';
 import { AppHost } from '../src/app-host.js';
 import { defineApp } from '../src/app-sdk.js';
 import { Store } from '../src/store.js';
 import { createTools } from '../src/tools.js';
 import type { SemanticRecall } from '../src/recall.js';
 import { config, createPlugins, event, fixture, makeTestAppInstance } from './helpers.js';
+
+test('prompt placeholders expand once in the original template, independent of key order', () => {
+  const literal = "{{next}} $& $$ $1 $` $' \\ \n{{field}}";
+  const template = '{{field}} {{next}} {{field}}';
+  for (const values of [{ field: literal, next: 'SECOND' }, { next: 'SECOND', field: literal }]) {
+    assert.equal(renderPromptTemplate(template, values), `${literal} SECOND ${literal}`);
+  }
+  assert.equal(
+    renderPromptTemplate('{{a.b+}}{{empty}}{{missing}} {{toString}}', { 'a.b+': 'ok', empty: '' }),
+    'ok{{missing}} {{toString}}',
+  );
+});
+
+test('the review template preserves placeholder-like chat text and includes notes exactly once', () => {
+  const chats = 'room-{{notedSection}}-$&';
+  const noted = 'one note with {{chatsSection}} and $$';
+  const prompt = renderReviewTaskPrompt(chats, noted);
+  assert.ok(prompt.includes(chats));
+  assert.equal(prompt.split(noted).length - 1, 1);
+  assert.ok(renderReviewTaskPrompt(chats, '').includes(chats));
+});
 
 test('activity instructions are literal additions to built-in and custom templates', () => {
   const cfg = config();

@@ -43,12 +43,8 @@ export function loadPromptTemplate(id: PromptTemplateId): string {
 
 /** Literal single-pass placeholder replacement immune to String.prototype.replace `$&` / `$$` patterns. */
 export function renderPromptTemplate(template: string, values: Readonly<Record<string, string>>): string {
-  let out = template;
-  for (const [key, value] of Object.entries(values)) {
-    const token = `{{${key}}}`;
-    if (out.includes(token)) out = out.split(token).join(value);
-  }
-  return out;
+  return template.replace(/\{\{([^{}]*)\}\}/g, (token: string, key: string) =>
+    Object.hasOwn(values, key) ? values[key]! : token);
 }
 
 /** Parse `<!-- section:name -->` blocks from a multi-section prompt file. */
