@@ -33,6 +33,8 @@ node --input-type=module -e "import { Credentials } from './dist/credentials.js'
 
 `model` runs everyday thinking and actions. Optional `review.model` and `compaction.model` accept the same complete model configuration, including custom endpoint capabilities, credential name, and thinking level. `model` and `review.model` must understand images; `compaction.model` may be text-only (images are downgraded to text placeholders automatically). They share one persona, long-term memory, and continuing state.
 
+In first-run onboarding and built-in catalog selection, default vision models are chosen strictly from models actually present in the embedded Pi catalog (never fabricating unavailable IDs): `google` defaults to `gemini-helium`, aggregator gateways (`openrouter`, `vercel-ai-gateway`) default to `deepseek/deepseek-v4.1-flash` (`opencode` uses `deepseek-v4.1-flash`), and direct `deepseek` prefers `deepseek-v4.1-flash` when available as a vision model in the catalog and otherwise falls back to `deepseek-flash`.
+
 ### Custom endpoints
 
 Custom endpoints support `openai-completions`, `openai-responses`, `anthropic-messages`, Gemini's native `google-generative-ai` API, and Gemini's Interactions API as `google-interactions`. Custom endpoints automatically inherit model-intrinsic metadata from Pi's built-in catalog by matching `model.baseModel`, exact `model.id`, provider-stripped ID, or longest catalog-ID prefix (for example `thinkingLevelMap`, image resize limits, and intrinsic `compat` such as `forceAdaptiveThinking`, `thinkingFormat`, or `requiresReasoningContentOnAssistantMessages`), without assuming gateway-dependent flags like mid-conversation tool additions or strict mode. Explicit fields in `config.json` always take precedence.

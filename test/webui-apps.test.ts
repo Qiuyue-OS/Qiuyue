@@ -2448,3 +2448,201 @@ test('instance status follows configured credential fields and honors legacy pac
   assert.equal(yt.tokenEnv, 'SETTING');
   assert.equal(yt.rawTokenEnv, 'ALT');
 }));
+
+test('SchemaFields Reset to default synchronously clears invalid JSON drafts and errors across ObjectArrayField, plain/nested JSON, Permissions roundtrip, and 409 guard without clearing sibling drafts', t => withAppsPage(async ({ dir, port, configPath }) => {
+  installExternalPackage(dir, 'rss', true);
+  // Install a synthetic app with plain + nested generic JSON fields to verify sibling draft isolation.
+  const probeDir = join(dir, 'apps', 'schema-probe');
+  mkdirSync(probeDir, { recursive: true });
+  writeFileSync(join(probeDir, 'app.json'), JSON.stringify({
+    id: 'schema-probe',
+    apiVersion: 3,
+    version: '1.0.0',
+    name: 'Schema Probe',
+    category: 'utility',
+    traits: { multiInstance: true, reload: 'hot', essential: false },
+    defaults: {
+      extra: { mode: 'safe' },
+      nested: { alpha: { a: 1 }, beta: { b: 2 } },
+    },
+    configSchema: {
+      type: 'object',
+      properties: {
+        extra: { type: 'object', title: 'Extra JSON' },
+        nested: {
+          type: 'object',
+          title: 'Nested Group',
+          properties: {
+            alpha: { type: 'object', title: 'Nested Alpha' },
+            beta: { type: 'object', title: 'Nested Beta' },
+          },
+        },
+      },
+    },
+  }, null, 2));
+  writeFileSync(join(probeDir, 'index.mjs'), 'throw new Error("ADR-0020 violation");\n');
+
+  const rawCfg = JSON.parse(readFileSync(configPath, 'utf8'));
+  rawCfg.apps.rss_main = {
+    app: 'rss',
+    enabled: false,
+    settings: {
+      timeoutMs: 25000,
+      feeds: [{ id: 'hn', title: 'Hacker News', url: 'https://hnrss.org/frontpage' }],
+    },
+  };
+  rawCfg.apps.probe_main = {
+    app: 'schema-probe',
+    enabled: false,
+    settings: {
+      extra: { mode: 'custom' },
+      nested: { alpha: { a: 10 } },
+    },
+  };
+  writeFileSync(configPath, JSON.stringify(rawCfg, null, 2));
+
+  const { mount, root, window } = mountView(t);
+  const request = globalThis.fetch;
+  let putRequests = 0;
+  t.mock.method(globalThis, 'fetch', (url: string, init?: RequestInit) => {
+    if (url.startsWith(`http://127.0.0.1:${port}/`)) return request(url, init);
+    if (url.startsWith('/api/apps/instances/') && init?.method === 'PUT') putRequests++;
+    return request(`http://127.0.0.1:${port}${url}`, { ...init, headers: { Authorization: `Bearer ${token}`, ...init?.headers } });
+  });
+
+  const enterText = async (selector: string, value: string) => {
+    const el = root.querySelector<HTMLInputElement | HTMLTextAreaElement>(selector)!;
+    assert.ok(el, `missing input ${selector}`);
+    await act(async () => {
+      el.value = value;
+      el.dispatchEvent(new window.Event('input', { bubbles: true }));
+      await setImmediate();
+    });
+  };
+  const clickBtn = async (button: HTMLButtonElement | null | undefined, label: string) => {
+    assert.ok(button, `missing button: ${label}`);
+    await act(async () => {
+      button.click();
+      await setImmediate();
+    });
+  };
+
+  setLang('en');
+  render(html`<${AppsPage} />`, mount);
+  await waitUntil(() => [...root.querySelectorAll('.app-card')].some(c => c.textContent?.includes('rss_main')), 'rss_main card loaded');
+
+  // --- Part 1: RSS ObjectArrayField invalid JSON -> Permissions roundtrip -> Reset -> Visual editor -> 409 guard -> Save & reload ---
+  const openCard = async (instanceId: string) => {
+    const card = [...root.querySelectorAll('.app-card')].find(c => c.textContent?.includes(instanceId))!;
+    assert.ok(card, `card ${instanceId}`);
+    await clickBtn(card.querySelector<HTMLButtonElement>('.app-card-foot button'), `Configure ${instanceId}`);
+    await waitUntil(() => Boolean(root.querySelector('.modal')), `modal for ${instanceId}`);
+  };
+
+  await openCard('rss_main');
+  await enterText('#edit-rss_main-timeoutMs', '30000');
+
+  const feedsField = () => root.querySelector<HTMLElement>('[data-array-field="feeds"]')!.closest('.field')!;
+  const saveButton = () => root.querySelector<HTMLButtonElement>('.modal-foot button.primary')!;
+
+  await clickBtn([...feedsField().querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.includes('Advanced JSON')), 'Advanced JSON');
+  await enterText('#edit-rss_main-feeds', '[{"');
+  assert.equal(root.querySelector('#edit-rss_main-feeds')?.getAttribute('aria-invalid'), 'true');
+  assert.equal(saveButton().disabled, true, 'invalid JSON must block Save');
+
+  // Cannot switch back to Visual editor while invalid, and cannot submit
+  await clickBtn([...feedsField().querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.includes('Visual editor')), 'blocked Visual editor');
+  assert.ok(root.querySelector('#edit-rss_main-feeds'), 'must stay in JSON mode while invalid');
+  await clickBtn(saveButton(), 'disabled Save');
+  assert.equal(putRequests, 0, 'invalid JSON must not submit');
+
+  // Open PermissionsModal, save permissions, return to editor: invalid draft & sibling timeoutMs must survive
+  const permBtn = [...root.querySelectorAll<HTMLButtonElement>('.modal-foot button')].find(b => b.textContent?.includes('Tool permissions'));
+  await clickBtn(permBtn, 'Tool permissions');
+  await waitUntil(() => root.querySelectorAll('.modal').length === 2, 'PermissionsModal opened');
+  const permModal = root.querySelectorAll('.modal')[1]!;
+  await waitUntil(() => Boolean(permModal.querySelector('tbody input[type="checkbox"]')), 'catalog loaded in PermissionsModal');
+  await clickBtn(permModal.querySelector<HTMLButtonElement>('.modal-foot button.primary'), 'Save permissions');
+  await waitUntil(() => root.querySelectorAll('.modal').length === 1, 'PermissionsModal closed');
+  assert.equal(root.querySelector<HTMLTextAreaElement>('#edit-rss_main-feeds')?.value, '[{"', 'invalid draft kept across Permissions roundtrip');
+  assert.equal(root.querySelector<HTMLInputElement>('#edit-rss_main-timeoutMs')?.value, '30000', 'sibling field kept across Permissions roundtrip');
+  assert.equal(saveButton().disabled, true, 'Save remains blocked before Reset');
+
+  // Click Reset to default (↺) on feeds: synchronously clears invalid draft + error, keeps timeoutMs=30000
+  const feedsResetBtn = feedsField().querySelector<HTMLButtonElement>('button[title="Reset to default"]');
+  await clickBtn(feedsResetBtn, 'Reset feeds to default');
+  assert.equal(root.querySelector<HTMLTextAreaElement>('#edit-rss_main-feeds')?.value, '[]', 'Reset synchronously restores default JSON');
+  assert.equal(root.querySelector('#edit-rss_main-feeds')?.getAttribute('aria-invalid'), 'false', 'Reset synchronously clears aria-invalid');
+  assert.equal(saveButton().disabled, false, 'Reset synchronously unlocks Save');
+  assert.equal(root.querySelector<HTMLInputElement>('#edit-rss_main-timeoutMs')?.value, '30000', 'Reset must not clear sibling field draft');
+
+  // Switch back to Visual editor succeeds immediately and shows default empty list
+  await clickBtn([...feedsField().querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.includes('Visual editor')), 'Visual editor after Reset');
+  assert.equal(root.querySelector('#edit-rss_main-feeds'), null, 'switched back to Visual editor');
+  assert.match(feedsField().textContent ?? '', /No items yet/);
+
+  // External config change before Save must still trigger 409 conflict protection
+  const externalEdit = JSON.parse(readFileSync(configPath, 'utf8'));
+  externalEdit.identity = { name: 'ExternalConcurrentChange' };
+  writeFileSync(configPath, JSON.stringify(externalEdit, null, 2));
+  await clickBtn(saveButton(), 'Save with stale hash');
+  await waitUntil(() => Boolean(root.querySelector('.modal .note.error')), '409 conflict surfaced');
+  assert.ok(root.querySelector('.modal'), '409 keeps modal open without losing draft');
+  assert.equal(loadConfig(configPath).apps.rss_main!.settings.timeoutMs, 25000, '409 must not overwrite external config');
+
+  // Close (confirm discard) and reopen on fresh hash, reset feeds, save & reload
+  const closeBtn = [...root.querySelectorAll<HTMLButtonElement>('.modal-foot button')].find(b => b.textContent?.trim() === 'Cancel');
+  await clickBtn(closeBtn, 'Cancel after 409');
+  await waitUntil(() => Boolean(root.querySelector('.confirm-choice')), 'unsaved discard confirm');
+  await clickBtn(root.querySelector<HTMLButtonElement>('.confirm-choice .modal-foot .primary, .confirm-choice .modal-foot .danger'), 'Confirm discard');
+  await waitUntil(() => !root.querySelector('.modal'), 'editor closed');
+
+  // Reload page state (remount AppsPage), reopen rss_main, enter invalid JSON, reset, save & verify persistence
+  await act(async () => { render(null, mount); await setImmediate(); });
+  await act(async () => { render(html`<${AppsPage} />`, mount); await setImmediate(); });
+  await waitUntil(() => [...root.querySelectorAll('.app-card')].some(c => c.textContent?.includes('rss_main')), 'refreshed');
+  await openCard('rss_main');
+  await clickBtn([...feedsField().querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.includes('Advanced JSON')), 'Advanced JSON 2');
+  await enterText('#edit-rss_main-feeds', '[{"bad');
+  assert.equal(saveButton().disabled, true);
+  await clickBtn(feedsField().querySelector<HTMLButtonElement>('button[title="Reset to default"]'), 'Reset feeds 2');
+  assert.equal(saveButton().disabled, false);
+  await clickBtn(saveButton(), 'Save reset rss_main');
+  await waitUntil(() => !root.querySelector('.modal'), 'rss_main saved');
+  const savedRaw = JSON.parse(readFileSync(configPath, 'utf8'));
+  assert.equal(savedRaw.apps.rss_main.settings.feeds, undefined, 'reset feeds omitted from raw settings');
+  assert.deepEqual(loadConfig(configPath).apps.rss_main!.settings.feeds, [], 'reloaded feeds resolves to default []');
+
+  // --- Part 2: Plain + nested generic JSON fields (including initially-unset nested.beta) preserve sibling drafts ---
+  await openCard('probe_main');
+  await enterText('#edit-probe_main-extra', '{bad-extra');
+  await enterText('#edit-probe_main-nested-alpha', '{bad-alpha');
+  await enterText('#edit-probe_main-nested-beta', '{bad-beta');
+  assert.equal(root.querySelector('#edit-probe_main-extra')?.getAttribute('aria-invalid'), 'true');
+  assert.equal(root.querySelector('#edit-probe_main-nested-alpha')?.getAttribute('aria-invalid'), 'true');
+  assert.equal(root.querySelector('#edit-probe_main-nested-beta')?.getAttribute('aria-invalid'), 'true');
+  assert.equal(saveButton().disabled, true);
+
+  // Reset ONLY nested.alpha -> nested.beta (initially unset!) and extra stay invalid & untouched
+  const fieldFor = (id: string) => root.querySelector<HTMLElement>(`#${id}`)!.closest('.field')!;
+  await clickBtn(fieldFor('edit-probe_main-nested-alpha').querySelector<HTMLButtonElement>('button[title="Reset to default"]'), 'Reset nested.alpha');
+  assert.equal(root.querySelector('#edit-probe_main-nested-alpha')?.getAttribute('aria-invalid'), 'false');
+  assert.equal(JSON.parse(root.querySelector<HTMLTextAreaElement>('#edit-probe_main-nested-alpha')!.value).a, 1);
+  assert.equal(root.querySelector<HTMLTextAreaElement>('#edit-probe_main-nested-beta')?.value, '{bad-beta', 'sibling nested.beta draft preserved');
+  assert.equal(root.querySelector('#edit-probe_main-nested-beta')?.getAttribute('aria-invalid'), 'true');
+  assert.equal(root.querySelector<HTMLTextAreaElement>('#edit-probe_main-extra')?.value, '{bad-extra', 'parent-level extra draft preserved');
+  assert.equal(saveButton().disabled, true, 'Save stays disabled while other fields are invalid');
+
+  // Reset initially-unset nested.beta and top-level extra -> Save unlocks!
+  const betaReset = fieldFor('edit-probe_main-nested-beta').querySelector<HTMLButtonElement>('button[title="Reset to default"]');
+  assert.ok(betaReset, 'Reset button must appear on unset field with invalid JSON draft');
+  await clickBtn(betaReset, 'Reset nested.beta');
+  assert.equal(root.querySelector('#edit-probe_main-nested-beta')?.getAttribute('aria-invalid'), 'false');
+  assert.equal(JSON.parse(root.querySelector<HTMLTextAreaElement>('#edit-probe_main-nested-beta')!.value).b, 2);
+  assert.equal(saveButton().disabled, true, 'still blocked by top-level extra');
+
+  await clickBtn(fieldFor('edit-probe_main-extra').querySelector<HTMLButtonElement>('button[title="Reset to default"]'), 'Reset extra');
+  assert.equal(root.querySelector('#edit-probe_main-extra')?.getAttribute('aria-invalid'), 'false');
+  assert.equal(JSON.parse(root.querySelector<HTMLTextAreaElement>('#edit-probe_main-extra')!.value).mode, 'safe');
+  assert.equal(saveButton().disabled, false, 'Save unlocks once every invalid field is reset');
+}));

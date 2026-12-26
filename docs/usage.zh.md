@@ -33,6 +33,8 @@ node --input-type=module -e "import { Credentials } from './dist/credentials.js'
 
 `model` 负责日常思考与行动。可选的 `review.model` 和 `compaction.model` 接受同样的完整模型配置，包括自定义端点能力、凭据名称和思考强度。`model` 与 `review.model` 须支持图片输入；`compaction.model` 支持纯文本模型（上下文中的图片会在发送摘要请求时自动降级为占位说明）。三者共享同一人格、长期记忆和持续状态。
 
+在首次引导与内置供应商目录选择中，默认视觉模型严格按嵌入的 Pi 模型目录实际存在的条目选取，不会虚构目录中不存在的模型 ID：`google` 默认选用 `gemini-helium`，聚合渠道（`openrouter`、`vercel-ai-gateway`）默认选用 `deepseek/deepseek-v4.1-flash`（`opencode` 为 `deepseek-v4.1-flash`），而 `deepseek` 官方直连在目录支持视觉版 `deepseek-v4.1-flash` 时优先选用，否则保留可用的直连视觉回落模型 `deepseek-flash`。
+
 ### 自定义端点
 
 自定义端点支持 `openai-completions`、`openai-responses`、`anthropic-messages`、Gemini 原生的 `google-generative-ai`，以及 Gemini Interactions API（`google-interactions`）。自定义端点会按 `model.baseModel`、精确 `model.id`、去除供应商前缀的 ID 或最长目录 ID 前缀自动继承 Pi 内置目录中的**模型固有元数据**（如 `thinkingLevelMap`、图片缩放限制，以及 `forceAdaptiveThinking`、`thinkingFormat`、`requiresReasoningContentOnAssistantMessages` 等模型固有 `compat`），同时不会把依赖网关行为的选项（如对话中增量工具声明或严格模式）泄漏到未知网关。`config.json` 中显式填写的字段始终优先。

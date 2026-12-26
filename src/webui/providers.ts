@@ -258,8 +258,19 @@ async function discoverProviderApiKeyEnv(provider: { id: string; auth?: { apiKey
     ?? fallbackApiKeyEnv(provider.id);
 }
 
-function pickDefaultVisionModel(providerId: string, visionModels: readonly { id: string }[]): string {
-  for (const preferred of PREFERRED_DEFAULT_MODELS[providerId] ?? []) {
+/**
+ * Model IDs preferred dynamically whenever present as vision models in the
+ * embedded Pi catalog, without fabricating unavailable IDs.
+ */
+const CATALOG_PREFERRED_WHEN_AVAILABLE: Readonly<Record<string, readonly string[]>> = {
+  deepseek: ['deepseek-v4.1-flash'],
+};
+
+export function pickDefaultVisionModel(providerId: string, visionModels: readonly { id: string }[]): string {
+  for (const preferred of [
+    ...(CATALOG_PREFERRED_WHEN_AVAILABLE[providerId] ?? []),
+    ...(PREFERRED_DEFAULT_MODELS[providerId] ?? []),
+  ]) {
     if (visionModels.some(item => item.id === preferred)) return preferred;
   }
   const general = visionModels.find(item => !/deep-research|computer-use/i.test(item.id));

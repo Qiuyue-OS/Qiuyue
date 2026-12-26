@@ -13,7 +13,7 @@ import { initializeInstallation } from '../src/init.js';
 import type { ModelConfig } from '../src/model-config.js';
 import { RED_PNG_BASE64 } from '../src/probe.js';
 import { loadStarterPersonas } from '../src/starter-personas.js';
-import { catalogVisionProviders, PREFERRED_DEFAULT_MODELS, VISION_PROBE_PNG_BASE64 } from '../src/webui/providers.js';
+import { catalogVisionProviders, pickDefaultVisionModel, PREFERRED_DEFAULT_MODELS, VISION_PROBE_PNG_BASE64 } from '../src/webui/providers.js';
 import { WebUi } from '../src/webui/server.js';
 import { OnboardingWizard } from '../src/webui/public/onboarding-wizard.js';
 import { openStarterChat, shouldOpenSetup } from '../src/webui/public/setup-flow.js';
@@ -629,6 +629,38 @@ test('all preferred and bootstrap onboarding default models exist as vision mode
       `bootstrap baseUrl for ${bootstrap.id} must match catalogVisionProviders()`,
     );
   }
+});
+
+test('DeepSeek direct selects v4.1-flash when available in catalog, falls back to real deepseek-flash without fabricating IDs, and keeps Google/aggregator defaults', async () => {
+  // Prefer v4.1-flash automatically once a catalog exposes it with vision support.
+  assert.equal(
+    pickDefaultVisionModel('deepseek', [{ id: 'deepseek-flash' }, { id: 'deepseek-v4.1-flash' }]),
+    'deepseek-v4.1-flash',
+  );
+  // Fall back strictly to available catalog entries when v4.1-flash is absent.
+  assert.equal(
+    pickDefaultVisionModel('deepseek', [{ id: 'deepseek-flash' }]),
+    'deepseek-flash',
+  );
+
+  const registry = builtinModels();
+  const providers = await catalogVisionProviders();
+  const byId = new Map(providers.map(provider => [provider.id, provider]));
+
+  const deepseekVisionIds = registry.getModels('deepseek')
+    .filter(model => Array.isArray(model.input) && model.input.includes('image'))
+    .map(model => model.id);
+  const expectedDirectDeepseek = deepseekVisionIds.includes('deepseek-v4.1-flash')
+    ? 'deepseek-v4.1-flash'
+    : 'deepseek-flash';
+  assert.ok(deepseekVisionIds.includes(expectedDirectDeepseek), 'direct deepseek default must exist in catalog');
+  assert.equal(byId.get('deepseek')?.defaultModel, expectedDirectDeepseek);
+
+  // Google and aggregator channels keep their configured preferred models.
+  assert.equal(byId.get('google')?.defaultModel, 'gemini-helium');
+  assert.equal(byId.get('openrouter')?.defaultModel, 'deepseek/deepseek-v4.1-flash');
+  assert.equal(byId.get('vercel-ai-gateway')?.defaultModel, 'deepseek/deepseek-v4.1-flash');
+  assert.equal(byId.get('opencode')?.defaultModel, 'deepseek-v4.1-flash');
 });
 
 test('vision probe PNGs in providers.ts and probe.ts are valid >=32x32 PNG files', () => {

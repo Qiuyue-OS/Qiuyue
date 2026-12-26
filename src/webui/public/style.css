@@ -3949,6 +3949,15 @@ button.feed-more { background: none; border: 0; box-shadow: none; padding: 6px 0
   .local-chat-room .app-view-container.local-chat-stream { padding-block: 8px; }
 }
 
+@media (max-height: 600px) {
+  .local-chat-group { padding: 5px 10px; gap: 4px; }
+  .local-chat-composer-error { margin: 6px 10px 0; padding: 6px 10px; line-height: 1.35; }
+  .local-chat-attachments { padding: 6px 10px 2px; gap: 6px; }
+  .local-chat-attachments img { width: 42px; height: 42px; }
+  .local-chat-composer-fields textarea { padding-block: 5px; }
+  .local-chat-composer-bar { padding: 4px 8px 6px 10px; }
+}
+
 @media (max-width: 540px) {
   .local-chat-modal .modal > .card-head {
     flex-direction: column;

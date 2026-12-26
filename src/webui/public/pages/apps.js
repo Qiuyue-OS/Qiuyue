@@ -687,7 +687,12 @@ function useJsonValidation() {
     else next.delete(field);
     return next;
   });
-  return { invalid: errors.size > 0, report, clear: () => setErrors(new Set()) };
+  return {
+    invalid: errors.size > 0,
+    has: field => errors.has(field),
+    report,
+    clear: () => setErrors(new Set()),
+  };
 }
 
 function objectArray(text) {
@@ -698,10 +703,18 @@ function objectArray(text) {
 }
 
 /** Visual row editor for `type: "array"` with `items: { type: "object", properties: ... }` (e.g. RSS feeds, YouTube channels). */
-function ObjectArrayField({ validation, appId = '', fieldId, fieldKey, prop, value, unset, fallback, onChange }) {
+function ObjectArrayField({ validation, appId = '', fieldId, fieldKey, prop, value, unset, fallback, onChange, resetTick = 0 }) {
   const [jsonMode, setJsonMode] = useState(false);
-  const [jsonDraft, setJsonDraft] = useState(undefined);
+  // Key local JSON drafts by resetTick so clicking "Reset to default" synchronously drops stale/invalid text.
+  const [jsonDraftState, setJsonDraftState] = useState(null);
+  const jsonDraft = jsonDraftState && jsonDraftState.tick === resetTick ? jsonDraftState.text : undefined;
+  const setJsonDraft = text => setJsonDraftState(text === undefined ? null : { tick: resetTick, text });
   const autoIdsRef = useRef(new Map());
+  const lastResetTickRef = useRef(resetTick);
+  if (lastResetTickRef.current !== resetTick) {
+    lastResetTickRef.current = resetTick;
+    autoIdsRef.current = new Map();
+  }
 
   const itemProps = prop.items?.properties ?? {};
   const itemRequired = new Set(Array.isArray(prop.items?.required) ? prop.items.required : []);
@@ -930,6 +943,7 @@ function localizedSchemaMeta(appId, key, prop, parentKey) {
 /** Recursively renders JSON Schema properties (`configSchema` + `defaults`) as native controls. */
 function SchemaFields({ validation, primaryCredential, appId = '', schema, defaults, value, onChange, secretMap, secretRevision = '', onSecretSaved, onReloadSecrets, prefix = 'schema', parentKey = '' }) {
   const [draftTexts, setDraftTexts] = useState({});
+  const [resetTicks, setResetTicks] = useState({});
   if (!schema || typeof schema !== 'object' || !schema.properties) return null;
   const entries = Object.entries(schema.properties);
   const requiredSet = new Set(Array.isArray(schema.required) ? schema.required : []);
@@ -941,6 +955,18 @@ function SchemaFields({ validation, primaryCredential, appId = '', schema, defau
     if (nextVal === undefined) delete next[key];
     else next[key] = nextVal;
     onChange(next);
+  };
+
+  const resetField = (key, fieldId) => {
+    setDraftTexts(prev => {
+      if (!Object.hasOwn(prev, key)) return prev;
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
+    setResetTicks(prev => ({ ...prev, [key]: (prev[key] ?? 0) + 1 }));
+    validation.report(fieldId, false);
+    setKey(key, undefined);
   };
 
   const scalarEntries = entries.filter(([, prop]) => !(prop?.type === 'object' && prop?.properties));
@@ -994,6 +1020,7 @@ function SchemaFields({ validation, primaryCredential, appId = '', schema, defau
             value=${rawVal}
             unset=${unset}
             fallback=${fallback}
+            resetTick=${resetTicks[key] ?? 0}
             onChange=${nextArr => setKey(key, nextArr)} />`;
         } else if (type === 'array' && (prop.items?.type === 'integer' || prop.items?.type === 'number' || prop.items?.type === 'string')) {
           const isNumericItem = prop.items?.type === 'integer' || prop.items?.type === 'number';
@@ -1069,11 +1096,12 @@ function SchemaFields({ validation, primaryCredential, appId = '', schema, defau
             }}></textarea>`;
         }
 
+        const hasFieldDraft = Object.hasOwn(draftTexts, key) || Boolean(validation.has?.(fieldId));
         return html`<div key=${key} class=${`field ${type === 'boolean' ? 'field-bool' : ''} ${type === 'array' || type === 'object' ? 'wide' : ''}`.trim()}>
           <div class="field-label">
             <label for=${fieldId}>${meta.title}${isReq ? html` <span class="error">*</span>` : null}</label>
-            ${unset && fallback !== undefined ? html`<${Badge}>${t('default', '默认')}<//>` : null}
-            ${!unset && fallback !== undefined ? html`<button type="button" class="ghost tiny" title=${t('Reset to default', '恢复默认')} onClick=${() => setKey(key, undefined)}>↺</button>` : null}
+            ${unset && !hasFieldDraft && fallback !== undefined ? html`<${Badge}>${t('default', '默认')}<//>` : null}
+            ${(!unset || hasFieldDraft) && fallback !== undefined ? html`<button type="button" class="ghost tiny" title=${t('Reset to default', '恢复默认')} onClick=${() => resetField(key, fieldId)}>↺</button>` : null}
           </div>
           <div class="field-control">${control}</div>
           ${extraHelp}
