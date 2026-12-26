@@ -2895,40 +2895,24 @@ export function AppsPage({ overview, live, refresh, subtab } = {}) {
   const installedPkgMap = new Map((pkgData?.installed ?? []).map(pkg => [pkg.id, pkg]));
   const availablePkgs = (pkgData?.available ?? []).filter(item => !item.isolatedDependencies);
   const templateIds = new Set(templates.map(tpl => tpl.id));
-  const updatablePackages = (() => {
-    const byId = new Map();
-    for (const tpl of templates) {
-      if (tpl.origin !== 'external') continue;
-      const pkg = installedPkgMap.get(tpl.id);
-      const updateAvailable = Boolean(tpl.updateAvailable || pkg?.updateAvailable);
-      const bundledVersion = tpl.bundledVersion ?? pkg?.bundledVersion ?? null;
-      if (updateAvailable && bundledVersion) {
-        byId.set(tpl.id, {
-          id: tpl.id,
-          name: tpl.manifest.name ?? tpl.id,
-          currentVersion: tpl.manifest.version ?? pkg?.manifest?.version ?? null,
-          bundledVersion,
-        });
-      }
-    }
-    for (const pkg of pkgData?.installed ?? []) {
-      if (!pkg.updateAvailable || !pkg.bundledVersion || byId.has(pkg.id)) continue;
-      const loc = localizeApp(pkg.id, pkg.manifest?.name ?? pkg.id, pkg.manifest?.description ?? '');
-      byId.set(pkg.id, {
-        id: pkg.id,
-        name: loc.name,
-        currentVersion: pkg.manifest?.version ?? null,
-        bundledVersion: pkg.bundledVersion,
-      });
-    }
-    return [...byId.values()];
-  })();
+  // The polled templates form one snapshot for the banner, buttons and confirmation.
+  // Combining them with older package flags can re-offer an edited or removed app.
+  const updatablePackages = templates
+    .filter(tpl => tpl.origin === 'external' && tpl.updateAvailable && tpl.integrityOk === true)
+    .map(tpl => ({
+      id: tpl.id, name: tpl.manifest.name ?? tpl.id, currentVersion: tpl.manifest.version, bundledVersion: tpl.bundledVersion,
+    }));
+  const updates = new Map(updatablePackages.map(item => [item.id, item]));
+  const integrityIssues = new Set([
+    ...templates.filter(tpl => tpl.integrityOk === false).map(tpl => tpl.id),
+    ...(pkgData?.installed ?? []).filter(pkg => pkg.integrityOk === false && !updates.has(pkg.id)).map(pkg => pkg.id),
+  ]);
   const unifiedCatalog = [
     ...templates.map(tpl => {
       const pkg = installedPkgMap.get(tpl.id);
       const currentVersion = tpl.manifest?.version ?? pkg?.manifest?.version ?? null;
       const bundledVersion = tpl.bundledVersion ?? pkg?.bundledVersion ?? null;
-      const updateAvailable = tpl.origin === 'external' && Boolean((tpl.updateAvailable || pkg?.updateAvailable) && bundledVersion);
+      const updateAvailable = updates.has(tpl.id);
       return {
         kind: 'template',
         id: tpl.id,
@@ -2943,7 +2927,7 @@ export function AppsPage({ overview, live, refresh, subtab } = {}) {
       };
     }),
     ...availablePkgs
-      .filter(pkg => !templateIds.has(pkg.id))
+      .filter(pkg => !templateIds.has(pkg.id) && !installedPkgMap.has(pkg.id))
       .map(pkg => {
         const zhMeta = APP_ZH_META[pkg.id];
         return {
@@ -3180,6 +3164,10 @@ export function AppsPage({ overview, live, refresh, subtab } = {}) {
     </p>` : null}
     ${credProblems.map(text => html`<p key=${text} class="note error">${text} <a href="#/models/credentials">${t('Fix credentials ↗', '前往设置凭据 ↗')}</a></p>`)}
     ${diagnostics.map(diag => html`<p key=${`${diag.origin}:${diag.id}`} class="note error"><strong>${t('App discovery issue', '应用发现异常')} (${diag.id}):</strong> ${diag.error}</p>`)}
+    ${integrityIssues.size ? html`<p class="note warn app-pkg-integrity" role="status">
+      ${t('Integrity check failed. Excluded from updates. Check local files.', '完整性校验失败，已排除更新。请核对本地文件。')}
+      <code>${[...integrityIssues].join(', ')}</code>
+    </p>` : null}
     ${updatablePackages.length ? html`<div class="note info row between wrap app-pkg-update-banner" role="status">
       <span>
         <strong>${t(`${updatablePackages.length} official app update${updatablePackages.length === 1 ? '' : 's'} available`, `检测到 ${updatablePackages.length} 个官方应用可更新`)}</strong>
@@ -3226,11 +3214,7 @@ export function AppsPage({ overview, live, refresh, subtab } = {}) {
           traits: inst.traits, effectiveTokenEnv: inst.tokenEnv, effectiveEssential: inst.essential, policy: templateMap.get(inst.appId)?.tokenPolicy,
         });
         const extHint = externalServiceHint(inst.appId, inst.category);
-        const tplMeta = templateMap.get(inst.appId);
-        const pkgMeta = installedPkgMap.get(inst.appId);
-        const pkgUpdateVer = tplMeta?.origin === 'external' && (tplMeta.updateAvailable || pkgMeta?.updateAvailable)
-          ? (tplMeta.bundledVersion ?? pkgMeta?.bundledVersion)
-          : null;
+        const pkgUpdateVer = updates.get(inst.appId)?.bundledVersion;
 
         return html`<article key=${inst.instanceId} class=${`app-card ${!inst.enabled ? 'is-disabled' : ''} ${inst.error ? 'has-error' : ''}`.trim()}>
           <div class="app-info">

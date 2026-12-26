@@ -560,7 +560,7 @@ npm start -- apps reload all --config config.json
 - **`apps packages [--dir <目录>]`**：静态列出 `appsDirectory` 中已安装应用包（合并 `.qiuyue-apps.lock.json` 来源记录与 SHA-256 `integrityOk` 校验结果）及 `packages/` 下全部官方可安装包。
 - **`apps install <来源...> [--dir <目录>] [--allow-missing-catalog]`**：支持从官方包 ID、本地目录、`.tgz`/`.tar.gz` 压缩包（拦截路径穿越与符号链接）或 Git 地址安装一个或多个应用包，并写入 `.qiuyue-apps.lock.json`（权限 `0600`）。
 - **`apps upgrade [ID...|all] [--dir <目录>] [--allow-missing-catalog]`**：按锁文件记录的来源升级指定或全部已安装包（对锁文件之前的官方包自动回退到 `packages/<id>`）。
-- **WebUI 官方应用更新**仅更新确认框中列出的随附预编译包。页面会核对已安装包的官方锁文件来源、完整性和新旧版本。若版本已变，请刷新后重新核对。同名第三方包、未记录来源的旧包及同版或更高版本均不会自动重装。确认过来源后可用 CLI 单独安装指定包。
+- **WebUI 官方应用更新**仅更新确认框中列出的随附预编译包。页面会核对已安装包的官方锁文件来源、完整性和新旧版本。若版本已变，请刷新后重新核对。同名第三方包、未记录来源的旧包及同版或更高版本均不会自动重装。确认过来源后可用 CLI 单独安装指定包。 完整性校验失败的包会单独列出并排除，其他包仍可更新。请先保留本地改动，再核对安装来源。
 - 更新主程序后，请在应用页确认可更新的应用包，再按提示热重载或重启。旧包仍保留旧代码，包括不提供试听链接的 Voice TTS、未修复大文件标识的本地对话，以及使用旧时区说明的聊天记录。源码安装可运行 `npm run app:install -- voice-tts local-chat discord telegram`，只列出要升级的官方包。
 - B 站、小红书和 YouTube 从 1.0.0 或 1.0.1 升到 1.0.2。B 站的 Cookie 和小红书服务的认证令牌是可选项，标为核心必需也可无密钥启动。需要登录的操作仍需相应授权。
 - **`apps remove <ID> [--dir <目录>] [--force]`**：删除 `<appsDir>/<ID>/` 下的包代码并更新锁文件（若 `config.json` 中仍有任何实例——含已停用实例——引用该应用，未传 `--force` 时会拒绝卸载，因为启动时会解析所有已配置应用）；绝不删除 `data/apps/<instanceId>/` 或 SQLite 历史。

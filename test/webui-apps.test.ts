@@ -1346,6 +1346,27 @@ test('App packages API reports bundled updates, upgrades from bundled-apps, and 
       assert.deepEqual(readFileSync(join(dest, 'index.mjs')), readFileSync(join(bundledDir, id, 'index.mjs')));
     }
 
+    // A profile from the preceding release already has 1.0.1 everywhere except RSS.
+    for (const id of ['bilibili', 'xiaohongshu', 'youtube']) {
+      writeBundledPkg(id, '1.0.1');
+      await install(id);
+      await packageApp(id, join(bundledDir, id));
+    }
+    await packageApp('rss', join(bundledDir, 'rss'));
+    await install('rss');
+    const additions = (await call('/api/apps/packages')).body.installed.filter((pkg: any) => pkg.updateAvailable);
+    assert.deepEqual(additions.map((pkg: any) => pkg.id).sort(), ['bilibili', 'xiaohongshu', 'youtube']);
+    const selected = additions.map((pkg: any) => ({ id: pkg.id, currentVersion: '1.0.1', bundledVersion: '1.0.2' }));
+    const updateOne = await upgrade([selected[0]]);
+    assert.equal(updateOne.status, 200);
+    assert.equal(updateOne.body.upgraded.length, 1);
+    const updateRest = await upgrade(selected.slice(1));
+    assert.equal(updateRest.status, 200);
+    assert.equal(updateRest.body.upgraded.length, 2);
+    const finished = (await call('/api/apps/packages')).body.installed;
+    assert.deepEqual(finished.filter((pkg: any) => pkg.updateAvailable), []);
+    assert.equal(finished.find((pkg: any) => pkg.id === 'rss').manifest.version, '1.0.0');
+
     // 5. Create an enabled instance referencing demo-tool -> DELETE /api/apps/packages/demo-tool MUST refuse with 409 (even with force: true)
     let configHash = (await call('/api/apps')).body.configHash;
     const createdInst = await call('/api/apps/instances', {
@@ -1809,6 +1830,29 @@ test('AppsPage renders official package update banner, upgrades packages, and ha
     assert.equal((await call('/api/apps/packages/install', { method: 'POST', body: { source: 'demo-tool' } })).status, 200);
     writeBundledPkg('demo-tool', '1.2.0');
 
+    // A local edit after listing must block stale confirmation, but must not prevent
+    // updating other verified apps on the next read.
+    writeBundledPkg('edited', '1.0.0');
+    assert.equal((await call('/api/apps/packages/install', { method: 'POST', body: { source: 'edited' } })).status, 200);
+    writeBundledPkg('edited', '1.2.0');
+    const prior = (await call('/api/apps/packages')).body.installed;
+    const targets = prior.filter((pkg: any) => pkg.updateAvailable).map((pkg: any) => ({
+      id: pkg.id, currentVersion: pkg.manifest.version, bundledVersion: pkg.bundledVersion,
+    }));
+    assert.deepEqual(targets.map((item: any) => item.id).sort(), ['demo-tool', 'edited']);
+    const path = join(dir, 'apps/edited/index.mjs');
+    const modified = readFileSync(path, 'utf8') + '\n// kept local edit';
+    writeFileSync(path, modified);
+    const post = (items: any[]) => call('/api/apps/packages/upgrade', { method: 'POST', body: { confirm: true, targets: items } });
+    assert.equal((await post(targets)).status, 409);
+    assert.equal((await post(targets.filter((item: any) => item.id === 'edited'))).status, 409);
+    const listed = (await call('/api/apps/packages')).body.installed;
+    const templates = (await call('/api/apps')).body.templates;
+    for (const items of [listed, templates]) {
+      assert.deepEqual(items.filter((item: any) => item.updateAvailable).map((item: any) => item.id), ['demo-tool']);
+      assert.equal(items.find((item: any) => item.id === 'edited').integrityOk, false);
+    }
+
     // Create an enabled instance referencing demo-tool (so uninstall initially hits 409)
     const hash = (await call('/api/apps')).body.configHash;
     assert.equal((await call('/api/apps/instances', {
@@ -1829,6 +1873,8 @@ test('AppsPage renders official package update banner, upgrades packages, and ha
     const banner = root.querySelector('.app-pkg-update-banner')!;
     assert.match(banner.textContent!, /1\.0\.0 → 1\.2\.0/);
     assert.match(banner.textContent!, /Update official apps/);
+    assert.doesNotMatch(banner.textContent!, /edited/);
+    assert.match(root.querySelector('.app-pkg-integrity')!.textContent!, /edited/);
 
     // Switch to "Add Apps" catalog tab -> verify per-package Upgrade & Uninstall buttons
     const catalogTab = [...root.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find(b => b.textContent?.includes('Add Apps'))!;
@@ -1840,6 +1886,10 @@ test('AppsPage renders official package update banner, upgrades packages, and ha
     assert.match(demoCard.textContent!, /1\.0\.0 → 1\.2\.0/);
     assert.ok([...demoCard.querySelectorAll('button')].some(b => b.textContent?.trim() === 'Upgrade'));
     assert.ok([...demoCard.querySelectorAll('button')].some(b => b.textContent?.trim() === 'Uninstall'));
+
+    const editedCard = [...root.querySelectorAll('.app-template-card')].find(el => el.textContent?.includes('edited'))!;
+    assert.ok(editedCard);
+    assert.ok(![...editedCard.querySelectorAll('button')].some(b => b.textContent?.trim() === 'Upgrade'));
 
     // Built-in system apps (e.g. workspace) must NEVER render Uninstall
     const wsCard = [...root.querySelectorAll('.app-template-card')].find(el => el.textContent?.includes('workspace'))!;
@@ -1859,6 +1909,10 @@ test('AppsPage renders official package update banner, upgrades packages, and ha
     await waitUntil(() => !root.querySelector('.app-pkg-update-banner'), 'update banner cleared after upgrade', root);
     const afterUpgradeCard = [...root.querySelectorAll('.app-template-card')].find(el => el.textContent?.includes('demo-tool'))!;
     assert.match(afterUpgradeCard.textContent!, /v1\.2\.0/);
+    assert.equal(readFileSync(path, 'utf8'), modified);
+    const installedAfter = (await call('/api/apps/packages')).body.installed;
+    assert.deepEqual(installedAfter.find((item: any) => item.id === 'edited').lock, prior.find((item: any) => item.id === 'edited').lock);
+    assert.match(root.querySelector('.app-pkg-integrity')!.textContent!, /edited/);
 
     // 3. Click "Uninstall" while demo_one exists -> confirm modal -> 409 error explains removing instances & keeping data/apps/
     const uninstallBtn = [...afterUpgradeCard.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.trim() === 'Uninstall')!;
