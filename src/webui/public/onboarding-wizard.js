@@ -41,6 +41,11 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
     overview?.onboarding?.configExists ? '' : 'default'
   ));
   const [starterPersonaApplied, setStarterPersonaApplied] = useState(false);
+  const nameBeforeStarter = useRef(null);
+  const undoStarterName = () => {
+    if (nameBeforeStarter.current !== null) setName(nameBeforeStarter.current);
+    nameBeforeStarter.current = null;
+  };
 
   // Snapshots loaded before editing so PUT preserves 409 conflict checks and unrelated keys.
   const [configSnap, setConfigSnap] = useState(null);
@@ -340,6 +345,7 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
       applyFreshSecrets(secrets);
       setConflict(false);
       if (replace) {
+        nameBeforeStarter.current = null;
         setName(cfg.identityName || cfg.raw.identity?.name || name);
         setWizardLang(cfg.raw.uiLanguage === 'zh' ? 'zh' : 'en');
         hydrateDraftFromModel(cfg.raw, secrets, builtinList);
@@ -367,6 +373,7 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
       const persona = await api('/api/persona');
       setPersonaSnap(persona);
       setCustomPersona(persona.text);
+      undoStarterName();
       setSelectedStarterId('');
       setStarterPersonaApplied(false);
       setShowPersonaEdit(true);
@@ -471,6 +478,7 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
       setError('');
       setErrorField('');
       setSelectedStarterId(item.id);
+      nameBeforeStarter.current ??= name;
       setName(item.name);
       if (!hasExistingInstallation && item.id === 'default') {
         setStarterPersonaApplied(false);
@@ -500,6 +508,7 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
     if (locked) return;
     setSelectedStarterId('');
     setStarterPersonaApplied(false);
+    undoStarterName();
     if (personaSnap) setCustomPersona(personaSnap.text);
     setError('');
     setErrorField('');
@@ -784,6 +793,7 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
         setCustomPersona(text);
         setStarterPersonaApplied(false);
       }
+      nameBeforeStarter.current = null;
       await refresh?.();
       setStep(2);
     } catch (err) {
@@ -1058,7 +1068,7 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
         <label for="wizard-name">${t('Name', '名字')}</label>
         <input id="wizard-name" type="text" maxlength="80" autocomplete="off" disabled=${locked}
           value=${name} aria-invalid=${errorField === 'wizard-name'} aria-describedby=${errorField === 'wizard-name' ? 'wizard-name-error' : undefined}
-          onInput=${event => { setName(event.currentTarget.value); setErrorField(''); setError(''); }}
+          onInput=${event => { nameBeforeStarter.current = null; setName(event.currentTarget.value); setErrorField(''); setError(''); }}
           onKeyDown=${event => { if (event.key === 'Enter' && !event.isComposing && !locked && !step2WaitingForSnapshots) handleStep1Next(); }}
           placeholder=${t('e.g. Qiuyue', '例如：秋月')} />
         ${fieldError('wizard-name')}

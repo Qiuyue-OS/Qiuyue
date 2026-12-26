@@ -885,3 +885,31 @@ test('custom endpoint wizard derives credential names from provider label, hostn
     assert.equal(saved.model.provider, 'computrix');
     assert.equal(saved.model.apiKeyEnv, 'COMPUTRIX_API_KEY');
   }));
+
+
+test('resumed setup lets the operator go back and undo only automatic starter name changes', async () => {
+  await withWizard(true, async ({ root, click, configPath, personaPath }) => {
+    const original = readFileSync(personaPath, 'utf8');
+    assert.ok(root.querySelector('#wizard-api-key'));
+    await click('Back');
+    await until(() => root.querySelectorAll('.wizard-starter-tile').length === 5);
+    const current = () => root.querySelector<HTMLInputElement>('#wizard-name')!.value;
+    const originalName = current();
+    await click('Lin Cheng');
+    await until(() => current() === 'Lin Cheng');
+    await click('Keep existing persona');
+    assert.equal(current(), originalName);
+    await fill('#wizard-name', 'Edited before selection');
+    await click('Lin Cheng');
+    await click('Keep existing persona');
+    assert.equal(current(), 'Edited before selection');
+    await click('Lin Cheng');
+    await fill('#wizard-name', 'Handwritten');
+    await click('Keep existing persona');
+    assert.equal(current(), 'Handwritten');
+    await click('Continue');
+    await until(() => !!root.querySelector('#wizard-api-key'));
+    assert.equal(JSON.parse(readFileSync(configPath, 'utf8')).identity.name, 'Handwritten');
+    assert.equal(readFileSync(personaPath, 'utf8'), original);
+  });
+});
