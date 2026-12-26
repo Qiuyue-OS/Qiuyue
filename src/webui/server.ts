@@ -1,7 +1,7 @@
 import { CredentialConflictError, Credentials, appCredentialReferences, coreCredentialFields, createRedactionSecretSource, explicitAppCredentialNames, redactKnownValues } from '../credentials.js';
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
-import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
-import { setPrivateMode } from '../platform-io.js';
+import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { sameConfigPath, setPrivateMode } from '../platform-io.js';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { dirname, extname, join, resolve, sep } from 'node:path';
@@ -82,6 +82,14 @@ import {
   type DesktopSettings,
 } from './desktop.js';
 import { ConflictError, OperatorFiles, hash, historyKinds, type HistoryKind } from './files.js';
+import {
+  SnapshotPathError,
+  backupsDirectoryForConfig,
+  isRealDirectoryPath,
+  isSafeSnapshotId,
+  readVerifiedRegularFile,
+  resolveSafeSnapshotDir,
+} from './fs-guards.js';
 import { inspectConfig } from './inspect.js';
 import { ProviderProfiles, catalog, remoteModels, testEmbedding, testModel, type ProviderProfile } from './providers.js';
 import { lookupPricing } from './pricing-lookup.js';
@@ -163,7 +171,6 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 }
 
 const INSTANCE_PATH_ID_RE = /^[a-z][a-z0-9_-]{0,63}$/;
-const SAFE_SNAPSHOT_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const MAX_APP_READ_LIMIT = 65_536;
 const VOICE_AUDIO_LIMIT = 12_000_000;
 const VOICE_AUDIO_EXTS = new Set(['mp3', 'ogg', 'wav', 'flac']);
@@ -199,7 +206,7 @@ function localMediaDirectory(root: string, parts: string[], create = false): str
   for (const part of parts) {
     directory = join(directory, part);
     if (create && !lstatSync(directory, { throwIfNoEntry: false })) mkdirSync(directory, { mode: 0o700 });
-    if (!lstatSync(directory).isDirectory() || realpathSync(directory) !== directory) {
+    if (!isRealDirectoryPath(directory)) {
       throw new HttpError(400, 'Unsafe app media directory.');
     }
   }
@@ -240,26 +247,7 @@ function stageLocalImage(root: string, instanceId: string, body: unknown) {
 }
 
 function readLocalMedia(directory: string, name: string, limit: number) {
-  const path = join(directory, name);
-  const stat = lstatSync(path, { bigint: true });
-  if (!stat.isFile() || stat.nlink !== 1n || realpathSync(path) !== path) return;
-  const fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
-  try {
-    const opened = fstatSync(fd, { bigint: true });
-    if (!opened.isFile() || opened.nlink !== 1n || opened.dev !== stat.dev || opened.ino !== stat.ino
-      || opened.size !== stat.size || opened.mtimeNs !== stat.mtimeNs || opened.ctimeNs !== stat.ctimeNs
-      || opened.size < 0n || opened.size > BigInt(limit)) return;
-    const data = Buffer.alloc(Number(opened.size));
-    for (let offset = 0; offset < data.length;) {
-      const count = readSync(fd, data, offset, data.length - offset, offset);
-      if (!count) return;
-      offset += count;
-    }
-    const after = fstatSync(fd, { bigint: true });
-    if (after.size !== opened.size || after.mtimeNs !== opened.mtimeNs || after.ctimeNs !== opened.ctimeNs
-      || after.nlink !== 1n) return;
-    return data;
-  } finally { closeSync(fd); }
+  return readVerifiedRegularFile(join(directory, name), { maxBytes: limit });
 }
 
 function detectVerifiedAudioMime(data: Buffer, ext: string): string | undefined {
@@ -713,7 +701,8 @@ export class WebUi {
     this.reopenRequired = true;
   }
   private matchesProfile(target: Pick<Paths, 'database' | 'socket'>) {
-    return target.database === this.paths.database && target.socket === this.paths.socket;
+    return sameConfigPath(target.database, this.paths.database)
+      && sameConfigPath(target.socket, this.paths.socket);
   }
   private assertBoundProfile() {
     if (this.reopenRequired || !this.matchesProfile(this.files.runtimePaths())) throw new HttpError(409, REOPEN_MESSAGE);
@@ -726,7 +715,9 @@ export class WebUi {
   private rebindProfile(targetDatabase: string, targetSocket: string) {
     this.detachProfile();
     const paths = this.files.runtimePaths();
-    if (paths.database !== targetDatabase || paths.socket !== targetSocket) throw new HttpError(409, REOPEN_MESSAGE);
+    if (!sameConfigPath(paths.database, targetDatabase) || !sameConfigPath(paths.socket, targetSocket)) {
+      throw new HttpError(409, REOPEN_MESSAGE);
+    }
     if (!this.matchesProfile(paths)) {
       this.managedDaemon?.rebind(paths.socket, paths.log, paths.database);
     }
@@ -742,7 +733,10 @@ export class WebUi {
     try {
       await this.requireStopped();
       await assertIdleEndpoint(target.socket).catch(error => { throw new HttpError(409, errorText(error)); });
-      for (const db of new Set([this.paths.database, target.database])) this.requireIdleDatabase(db);
+      const databases = sameConfigPath(this.paths.database, target.database)
+        ? [this.paths.database]
+        : [this.paths.database, target.database];
+      for (const db of databases) this.requireIdleDatabase(db);
       const result = commit();
       try { this.rebindProfile(target.database, target.socket); }
       catch { throw new HttpError(409, REOPEN_MESSAGE); }
@@ -1417,7 +1411,7 @@ export class WebUi {
     this.on('POST', '/api/backups/restore', async ({ body }) => {
       if (!isPlainObject(body)) throw new HttpError(400, 'Request body must be a JSON object.');
       const id = typeof body.id === 'string' ? body.id.trim() : '';
-      if (!id || !SAFE_SNAPSHOT_ID_RE.test(id) || id === '.' || id === '..' || id.includes('..')) {
+      if (!isSafeSnapshotId(id)) {
         throw new HttpError(400, 'Invalid snapshot ID. / 无效的生命快照名称。');
       }
       if (body.dryRun !== undefined && typeof body.dryRun !== 'boolean') {
@@ -1431,26 +1425,11 @@ export class WebUi {
         );
       }
 
-      const backupsDir = this.backupsDirectory();
-      if (!existsSync(backupsDir)) {
-        throw new HttpError(404, 'Backup directory does not exist. / 备份目录不存在。');
-      }
-      const rootStat = lstatSync(backupsDir);
-      if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
-        throw new HttpError(400, 'Backup directory is unsafe or not a directory.');
-      }
-      const realRoot = realpathSync(backupsDir);
-      const candidate = join(realRoot, id);
-      if (!existsSync(candidate)) {
-        throw new HttpError(404, `Life Snapshot "${id}" was not found. / 未找到生命快照「${id}」。`);
-      }
-      const snapStat = lstatSync(candidate);
-      if (snapStat.isSymbolicLink() || !snapStat.isDirectory()) {
-        throw new HttpError(400, 'Snapshot path must be a regular directory.');
-      }
-      const realSnap = realpathSync(candidate);
-      if (dirname(realSnap) !== realRoot) {
-        throw new HttpError(400, 'Snapshot path escapes the backup directory.');
+      try {
+        resolveSafeSnapshotDir(this.backupsDirectory(), id);
+      } catch (error) {
+        if (error instanceof SnapshotPathError) throw new HttpError(error.status, error.message);
+        throw error;
       }
 
       if (this.jobs.pending || this.activeRequests > 1) {
@@ -1466,7 +1445,7 @@ export class WebUi {
       } catch (error) {
         const current = this.files.runtimePaths();
         const interrupted = error instanceof HttpError && error.status === 500;
-        if (!dryRun && !this.reopenRequired && (interrupted || current.database !== this.paths.database || current.socket !== this.paths.socket)) {
+        if (!dryRun && !this.reopenRequired && (interrupted || !this.matchesProfile(current))) {
           this.detachProfile();
         }
         if (this.reopenRequired) throw new HttpError(409, REOPEN_MESSAGE);
@@ -1521,7 +1500,7 @@ export class WebUi {
       const candidate = this.files.check(body.raw);
       const baseHash = body.hash ?? hash(existsSync(this.files.configPath) ? this.files.configText() : '');
       const { config, context } = await this.switchProfile(candidate, () => {
-        const reader = candidate.database === this.paths.database ? this.reader : new LifeReader(candidate.database);
+        const reader = sameConfigPath(candidate.database, this.paths.database) ? this.reader : new LifeReader(candidate.database);
         const context = this.continuity(candidate, reader);
         return { config: this.files.saveConfig(body.raw, baseHash), context };
       });
@@ -2695,7 +2674,7 @@ export class WebUi {
     }
   }
   private backupsDirectory() {
-    return resolve(dirname(this.files.configPath), 'data', 'backups');
+    return backupsDirectoryForConfig(this.files.configPath);
   }
   private drawingDirectory() {
     let dir = 'data/drawings';

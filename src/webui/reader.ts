@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
-import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readSync, realpathSync, statSync } from 'node:fs';
+import { existsSync, statSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { isRealDirectoryPath, readVerifiedRegularFile } from './fs-guards.js';
 import { alive } from './process.js';
 import { developmentKinds, isDevelopment, OPENING_LIFE_WAKES, type DevelopmentKind, type Memory, type MemoryKind, type RestWatch, type Wake } from '../domain.js';
 import { residentDisplayName, type Config } from '../config.js';
@@ -1894,31 +1895,17 @@ function chronicleThumbnail(library: DrawingLibrary, id: string, remaining: numb
   try {
     const root = resolve(library.dir), directory = resolve(root, 'thumbnails');
     for (const path of [root, directory]) {
-      if (!lstatSync(path).isDirectory() || realpathSync(path) !== path) return;
+      if (!isRealDirectoryPath(path)) return;
     }
     const file = resolve(directory, `${uuid}.webp`);
-    const info = lstatSync(file, { bigint: true });
-    if (!info.isFile() || info.nlink !== 1n || realpathSync(file) !== file) return;
-    const fd = openSync(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
-    try {
-      const opened = fstatSync(fd, { bigint: true });
-      if (!opened.isFile() || opened.nlink !== 1n || opened.dev !== info.dev || opened.ino !== info.ino
-        || opened.size !== info.size || opened.mtimeNs !== info.mtimeNs || opened.ctimeNs !== info.ctimeNs
-        || opened.size < 12n || opened.size > BigInt(remaining)) return;
-      const size = Number(opened.size);
-      if (prefix.length + 4 * Math.ceil(size / 3) > remaining) return;
-      // A file that grows after fstat must never enlarge the allocation or the read.
-      const data = Buffer.alloc(size);
-      for (let offset = 0; offset < data.length;) {
-        const count = readSync(fd, data, offset, data.length - offset, offset);
-        if (!count) return;
-        offset += count;
-      }
-      const after = fstatSync(fd, { bigint: true });
-      if (after.size !== opened.size || after.mtimeNs !== opened.mtimeNs || after.ctimeNs !== opened.ctimeNs
-        || after.nlink !== 1n || data.toString('latin1', 0, 4) !== 'RIFF' || data.toString('latin1', 8, 12) !== 'WEBP') return;
-      return prefix + data.toString('base64');
-    } finally { closeSync(fd); }
+    const data = readVerifiedRegularFile(file, {
+      minBytes: 12,
+      maxBytes: remaining,
+      nonBlock: true,
+      validateSize: size => prefix.length + 4 * Math.ceil(size / 3) <= remaining,
+    });
+    if (!data || data.toString('latin1', 0, 4) !== 'RIFF' || data.toString('latin1', 8, 12) !== 'WEBP') return;
+    return prefix + data.toString('base64');
   } catch { /* A missing or unreadable preview leaves a text-only entry. */ }
 }
 

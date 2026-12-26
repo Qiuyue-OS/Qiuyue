@@ -1,39 +1,83 @@
-import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
-import { basename, resolve } from 'node:path';
+import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { basename, dirname, join, resolve, win32 } from 'node:path';
+import { stripWindowsVerbatimPrefix } from './platform-io.js';
 
 export function isSensitiveFilename(name: string): boolean {
-  return /^(?:credentials(?:\.[^/]+)?\.json|\.env(?:\..+)?)$/i.test(name);
+  return /^(?:credentials(?:\.[^/\\]+)?\.json|\.env(?:\..+)?)$/i.test(name);
 }
 
-export function createCredentialGuard(credentialsFiles: string | readonly string[]): (candidate: string) => boolean {
+function resolveThroughExistingAncestor(resolved: string): string {
+  const trailing: string[] = [];
+  let cursor = resolved;
+  while (true) {
+    let exists = false;
+    try {
+      lstatSync(cursor);
+      exists = true;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code !== 'ENOENT' && code !== 'ENOTDIR') return resolved;
+    }
+    if (exists) break;
+    const parent = dirname(cursor);
+    if (parent === cursor) return resolved;
+    trailing.unshift(basename(cursor));
+    cursor = parent;
+  }
+  try {
+    const realAncestor = realpathSync(cursor);
+    return trailing.length > 0 ? join(realAncestor, ...trailing) : realAncestor;
+  } catch {
+    return resolved;
+  }
+}
+
+export function createCredentialGuard(
+  credentialsFiles: string | readonly string[],
+  platform: NodeJS.Platform = process.platform,
+): (candidate: string) => boolean {
   const inputs = typeof credentialsFiles === 'string' ? [credentialsFiles] : credentialsFiles;
   const protectedPaths = new Set<string>();
   const protectedFiles = new Set<string>();
+  const onHostPlatform = platform === process.platform;
+  const resolvePath = (path: string) => (onHostPlatform ? resolve(path) : platform === 'win32' ? win32.resolve(path) : resolve(path));
+  const baseName = (path: string) => (platform === 'win32' ? win32.basename(path) : basename(path));
+  const pathKey = (path: string) => {
+    const stripped = stripWindowsVerbatimPrefix(path, platform);
+    return platform === 'win32' ? stripped.toLowerCase() : stripped;
+  };
   const identity = (path: string) => {
     const stat = statSync(path, { bigint: true });
     return `${stat.dev}:${stat.ino}`;
   };
   for (const credFile of inputs) {
     if (!credFile) continue;
-    const resolvedCred = resolve(credFile);
-    protectedPaths.add(resolvedCred);
-    try {
-      if (existsSync(resolvedCred)) {
-        protectedPaths.add(realpathSync(resolvedCred));
-        protectedFiles.add(identity(resolvedCred));
-      }
-    } catch { /* ignore */ }
+    const resolvedCred = resolvePath(credFile);
+    protectedPaths.add(pathKey(resolvedCred));
+    if (onHostPlatform) {
+      protectedPaths.add(pathKey(resolveThroughExistingAncestor(resolvedCred)));
+      try {
+        if (existsSync(resolvedCred)) {
+          const real = realpathSync(resolvedCred);
+          protectedPaths.add(pathKey(real));
+          protectedFiles.add(identity(real));
+        }
+      } catch { /* ignore */ }
+    }
   }
   return (candidate: string) => {
-    const resolved = resolve(candidate);
-    if (protectedPaths.has(resolved)) return true;
-    if (isSensitiveFilename(basename(resolved))) return true;
-    try {
-      if (existsSync(resolved)) {
-        const real = realpathSync(resolved);
-        if (protectedPaths.has(real) || isSensitiveFilename(basename(real)) || protectedFiles.has(identity(real))) return true;
-      }
-    } catch { /* ignore */ }
+    const resolved = resolvePath(candidate);
+    if (protectedPaths.has(pathKey(resolved))) return true;
+    if (isSensitiveFilename(baseName(resolved))) return true;
+    if (onHostPlatform) {
+      if (protectedPaths.has(pathKey(resolveThroughExistingAncestor(resolved)))) return true;
+      try {
+        if (existsSync(resolved)) {
+          const real = realpathSync(resolved);
+          if (protectedPaths.has(pathKey(real)) || isSensitiveFilename(baseName(real)) || protectedFiles.has(identity(real))) return true;
+        }
+      } catch { /* ignore */ }
+    }
     return false;
   };
 }

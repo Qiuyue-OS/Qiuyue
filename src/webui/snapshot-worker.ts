@@ -1,10 +1,9 @@
 /** Offline entry point. Run the same inspection and lease-checked restore as the CLI outside the WebUI process. */
-import { existsSync, lstatSync, readdirSync, realpathSync, statSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { existsSync, lstatSync, readdirSync, statSync } from 'node:fs';
+import { join } from 'node:path';
 import { inspectBackup, restoreOffline } from '../backup.js';
 import { errorText } from '../domain.js';
-
-const SAFE_SNAPSHOT_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+import { backupsDirectoryForConfig, isSafeSnapshotId, resolveSafeSnapshotDir } from './fs-guards.js';
 
 function listLifeSnapshots(backupsDir: string) {
   if (!existsSync(backupsDir)) {
@@ -32,7 +31,7 @@ function listLifeSnapshots(backupsDir: string) {
     excluded: string[];
   }> = [];
   for (const name of readdirSync(backupsDir)) {
-    if (!SAFE_SNAPSHOT_ID_RE.test(name) || name.includes('..')) continue;
+    if (!isSafeSnapshotId(name)) continue;
     const fullPath = join(backupsDir, name);
     let stat;
     try { stat = lstatSync(fullPath); } catch { continue; }
@@ -99,19 +98,14 @@ export type SnapshotReply = { result: Awaited<ReturnType<typeof execute>> } | { 
 async function execute(request: SnapshotRequest) {
   const configPath = process.argv[2];
   if (!configPath) throw new Error('Missing configuration path.');
-  const root = resolve(dirname(configPath), 'data', 'backups');
+  const root = backupsDirectoryForConfig(configPath);
   if (request.operation === 'list') return listLifeSnapshots(root);
   const { id, operation } = request;
-  if (!id || !SAFE_SNAPSHOT_ID_RE.test(id) || id.includes('..') || (operation !== 'preview' && operation !== 'restore')) {
+  if (!isSafeSnapshotId(id) || (operation !== 'preview' && operation !== 'restore')) {
     throw new Error('Invalid snapshot operation.');
   }
-  if (!lstatSync(root).isDirectory()) throw new Error('Unsafe backup directory.');
-  const realRoot = realpathSync(root);
-  const candidate = join(realRoot, id);
-  if (!lstatSync(candidate).isDirectory() || dirname(realpathSync(candidate)) !== realRoot) {
-    throw new Error('Unsafe snapshot directory.');
-  }
-  return restoreOffline(candidate, configPath, operation === 'preview', realRoot);
+  const { realRoot, snapshotDir } = resolveSafeSnapshotDir(root, id);
+  return restoreOffline(snapshotDir, configPath, operation === 'preview', realRoot);
 }
 
 process.on('message', async (request: SnapshotRequest) => {

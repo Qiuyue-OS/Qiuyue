@@ -53,10 +53,23 @@ function canonicalPath(path: string, platform: NodeJS.Platform = process.platfor
   return stripWindowsVerbatimPrefix(real, platform);
 }
 
+export function sameLexicalPath(
+  a: string,
+  b: string,
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  const sa = stripWindowsVerbatimPrefix(a, platform);
+  const sb = stripWindowsVerbatimPrefix(b, platform);
+  return platform === 'win32' ? sa.toLowerCase() === sb.toLowerCase() : sa === sb;
+}
+
+export function configPathKey(path: string, platform: NodeJS.Platform = process.platform): string {
+  const canonical = canonicalPath(path, platform);
+  return platform === 'win32' ? canonical.toLowerCase() : canonical;
+}
+
 export function sameConfigPath(a: string, b: string, platform: NodeJS.Platform = process.platform): boolean {
-  const ra = canonicalPath(a, platform);
-  const rb = canonicalPath(b, platform);
-  return platform === 'win32' ? ra.toLowerCase() === rb.toLowerCase() : ra === rb;
+  return configPathKey(a, platform) === configPathKey(b, platform);
 }
 
 export function isNamedPipe(endpoint: string): boolean {
