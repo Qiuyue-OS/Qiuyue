@@ -17,7 +17,7 @@ import { postponeLoads } from './tool-discovery.js';
 import { contextRecordId, estimatedContextTokens, foldEarlierImages, foldImages, foldNoopCalls, foldReplies, IMAGE_TOKENS, isValidToolName, portableMessages, pruneToolResults, stripInvalidToolCalls, TokenMeter, toModelMessages, type ContextCheckpoint } from './context.js';
 import { applyRuntimeUpdate, boundRuntimeDelta, parseRuntimeMessage, runtimeContextTokens, runtimeEvidence, runtimeUpdate, type RuntimeSnapshot } from './runtime-context.js';
 import { memoriesInView, memoriesInViewAsync, type Recollection, type SemanticRecall } from './recall.js';
-import { recalledEntries } from './deliberate-recall.js';
+import { recalledEntries } from './recall-presentation.js';
 import {
   buildObservationMessage,
   buildRuntimeSnapshot,
@@ -257,7 +257,7 @@ export class PiBrain implements Brain {
   private repeatedCalls = new Set<string>();
   private inFlightCalls = new Set<string>();
   private failedReviewReads = new Set<string>();
-  /** Next contiguous offset for a paged read, or null once the whole memory was presented. */
+  /** Next contiguous offset, zero for a preview only, null once the whole memory was presented. */
   private readThrough = new Map<string, number | null>();
   /** Tool call IDs in this thought that were no-ops or blocked repeats, folded out when the thought ends (ADR-0024). */
   private noopCalls = new Set<string>();
@@ -355,6 +355,7 @@ export class PiBrain implements Brain {
       getCompactions: () => this.compactions,
       canSummarize: () => this.remainingCalls() > 1,
       setRuntimeSnapshot: (snapshot, message) => { this.runtimeSnapshot = snapshot; this.pendingInputs.add(message); },
+      pendingInputs: this.pendingInputs,
       startRequest: (target, purpose, attempt) => this.startRequest(target, purpose, attempt),
       finishRequest: (response, aborted) => this.finishRequest(response, aborted),
       recordRequestFinished: (request, response, aborted) => this.recordRequestFinished(request, response, aborted),
@@ -716,11 +717,22 @@ export class PiBrain implements Brain {
       if (message.role !== 'toolResult' || !this.pendingRequest.includes(message)) continue;
       ensureCurrent(this.store, this.thought, this.controller.signal);
       const entries = recalledEntries(message);
-      pages.push({ recordId: contextRecordId(message), ids: entries.map(item => item.id) });
+      const shown = entries.map(item => item.id);
+      // The original was archived at tool completion. The preview has its own
+      // record ID and must not inherit unrelated sources from this whole turn.
+      if (entries.some(item => item.preview)) this.store.archiveContext([message], shown);
+      pages.push({ recordId: contextRecordId(message), ids: shown });
       for (const item of entries) {
         this.thought.sources.add(item.id);
         const through = this.readThrough.get(item.id);
-        if (!item.offset || through === undefined) ids.add(item.id);
+        if (item.preview) {
+          if (through === undefined) {
+            ids.add(item.id);
+            this.readThrough.set(item.id, 0);
+          }
+          continue;
+        }
+        if (through === undefined || (!item.offset && through !== 0)) ids.add(item.id);
         if (!item.offset || through === item.offset) this.readThrough.set(item.id, item.nextOffset ?? null);
       }
     }
@@ -898,14 +910,20 @@ export class PiBrain implements Brain {
     const handoff = Boolean(checkpoint.route && checkpoint.route !== currentRoute);
     const flattenToolCalls = handoff && requiresThoughtSignatures(this.agent.state.model);
     const sanitized = stripInvalidToolCalls(checkpoint.messages);
-    const restoredMessages = handoff ? portableMessages(sanitized.messages, { flattenToolCalls }) : sanitized.messages;
+    const pending = new Set((checkpoint.pendingInputs ?? []).map(index => checkpoint.messages[index]));
+    // A flattened user note cannot carry a pending tool result. Keep the archive
+    // address so a later read_context can cite exactly the part it returns.
+    const portable = flattenToolCalls && pending.size ? sanitized.messages.map(message =>
+      message.role === 'toolResult' && message.toolName === 'recall' && pending.has(message)
+        ? { ...message, content: [{ type: 'text' as const, text: `[Unread recall. Use read_context ${contextRecordId(message)} to read it.]` }] }
+        : message) : sanitized.messages;
+    const restoredMessages = handoff ? portableMessages(portable, { flattenToolCalls }) : sanitized.messages;
     this.tools.loading.restore(getCurrentTools(toModelMessages(restoredMessages)).map(tool => tool.name));
     this.agent.reset(); this.agent.state.tools = this.declaredTools();
     this.runtimeSnapshot = undefined;
     this.agent.state.messages = restoredMessages;
     this.pendingInputs.clear();
-    for (const index of checkpoint.pendingInputs ?? []) {
-      const message = checkpoint.messages[index];
+    for (const message of pending) {
       if ((message?.role === 'user' || message?.role === 'toolResult') && restoredMessages.includes(message)) this.pendingInputs.add(message);
     }
     for (const message of restoredMessages) {

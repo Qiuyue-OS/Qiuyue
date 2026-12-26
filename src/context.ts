@@ -3,6 +3,7 @@ import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import { describeMedia, EVENT_MEDIA_VIEWER, isMedia, labelsEventMedia, mediaIn, mediaTokens, type MediaContent } from './media.js';
 import { getCurrentSystemMessage, getCurrentSystemPrompt, getCurrentTools, type AssistantMessage, type ImageContent, type Message, type SystemMessage, type TextContent, type ToolCall, type ToolResultMessage, type UserMessage } from '@earendil-works/pi-ai';
 import { RUNTIME_FRAMES } from './prompts/runtime-frames.js';
+import { recallPreview } from './recall-presentation.js';
 
 export const SUMMARY_PREFIX = RUNTIME_FRAMES.summaryPrefix;
 export const IMAGE_TOKENS = 2000;
@@ -640,6 +641,8 @@ export function compactionSplit(
   messages: AgentMessage[], recentTokens: number, inputBudget: number, summaryTokens: number, reviewing = false,
   replacement?: {
     supersedes: (message: AgentMessage) => boolean;
+    /** Earliest unpresented lookup. A newer observation may have arrived after it. */
+    pending?: AgentMessage;
     snapshot: (tail: AgentMessage[], available: number) => AgentMessage;
   },
 ): { system: SystemMessage; pinned: AgentMessage[]; removed: AgentMessage[]; kept: AgentMessage[] } {
@@ -652,7 +655,9 @@ export function compactionSplit(
   // Keep the original prefix for archiving and summarization. Only charge the tail for what will survive.
   const body = replacement ? blocks.map(block => replacement.supersedes(block[0]!) ? [] : block) : blocks;
   const lastExchange = body.findLastIndex(block => block.length > 0);
-  const latestRequired = replacement ? lastExchange : blocks.length - 2;
+  const pending = replacement?.pending;
+  const firstPending = pending ? body.findIndex(block => block.includes(pending)) : -1;
+  const latestRequired = firstPending >= 0 ? firstPending : replacement ? lastExchange : blocks.length - 2;
   const protectedStart = Math.max(0, latestObservation < 0 ? latestRequired : Math.min(latestObservation, latestRequired));
   let start = protectedStart;
   const cost = (block: AgentMessage[]) => block.reduce((sum, message) => sum + messageTokens(message), 0);
@@ -691,8 +696,10 @@ export function pruneToolResults(messages: AgentMessage[], recentTokens: number)
     const id = contextRecordId(message);
     const text = message.content.filter(block => block.type === 'text').map(block => block.text).join('\n');
     if (text.includes('[Old tool result pruned;')) return message;
-    const metadata = text.match(/(?:sourceId|actionId|outcome|status|reused|truncated)[^\n]{0,250}/g)?.slice(-8).join('\n') ?? '';
     changed++;
+    const preview = recallPreview(message, id);
+    if (preview) return { ...message, content: [{ type: 'text' as const, text: preview }] };
+    const metadata = text.match(/(?:sourceId|actionId|outcome|status|reused|truncated)[^\n]{0,250}/g)?.slice(-8).join('\n') ?? '';
     return { ...message, content: [{ type: 'text' as const, text: `${text.slice(0, 500)}\n[Old tool result pruned; use read_context to read the full result ${id}]\n${metadata}\n${text.slice(-500)}` }] };
   });
   return { messages: pruned, changed };

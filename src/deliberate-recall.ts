@@ -1,17 +1,10 @@
-import type { ToolResultMessage } from '@earendil-works/pi-ai';
+import type { RecallEntry } from './recall-presentation.js';
 import { estimateTokens } from './context.js';
 
 export const MAX_RECALL_IDS = 16;
 
-interface Entry {
-  id: string;
-  content: string;
-  offset?: number;
-  nextOffset?: number | null;
-}
-
 /** Keep the original array contract when possible. Never slice serialized JSON or split a code point. */
-export function recallPage(entries: Entry[], budget: number, offset = 0) {
+export function recallPage(entries: RecallEntry[], budget: number, offset = 0) {
   if (!offset && estimateTokens(entries) <= budget) return entries;
   if (!entries.length) return [];
   const page = (count: number) => ({
@@ -40,19 +33,4 @@ export function recallPage(entries: Entry[], budget: number, offset = 0) {
   }
   if (low === offset) throw new Error('Insufficient space for a memory page. Retry one id alone in a fresh context.');
   return chunk(low);
-}
-
-/** Read from the presented text, including archived results whose private details were stripped. */
-export function recalledEntries(message: ToolResultMessage): Entry[] {
-  if (message.toolName !== 'recall' || message.isError) return [];
-  const block = message.content[0];
-  if (block?.type !== 'text') return [];
-  try {
-    const value = JSON.parse(block.text);
-    const entries = Array.isArray(value) ? value : value?.memories;
-    return Array.isArray(entries) ? entries.filter(item => typeof item?.id === 'string' && typeof item.content === 'string') : [];
-  } catch {
-    // A pruned historical reply is a pointer to its original, not the original page.
-    return [];
-  }
 }

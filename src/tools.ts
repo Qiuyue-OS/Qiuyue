@@ -7,7 +7,8 @@ import { actionSummary, parseRuntimeMessage, runtimeEvidence } from './runtime-c
 import { readRedactionSecrets, type RedactionSecrets } from './credentials.js';
 import { redactActionRecord } from './store/conversations.js';
 import { ChatRecord } from './record.js';
-import { MAX_RECALL_IDS, recalledEntries, recallPage } from './deliberate-recall.js';
+import { MAX_RECALL_IDS, recallPage } from './deliberate-recall.js';
+import { recalledEntries } from './recall-presentation.js';
 import type { SemanticRecall } from './recall.js';
 import { AppHost, type PluginTool } from './app-host.js';
 import { ensureCurrent, jsonResult, kindModality, stillLabel, ToolRuntime, watchEventMedia, watchedLabel, watchVideoStills, type ThoughtContext } from './tool-runtime.js';

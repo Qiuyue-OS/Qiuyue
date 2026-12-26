@@ -29,6 +29,7 @@ import {
 } from './context.js';
 import { DEFAULT_MAX_REQUEST_IMAGE_BYTES } from './image.js';
 import { isRuntimeMessage, runtimeUpdate, type RuntimeSnapshot } from './runtime-context.js';
+import { recallPreview } from './recall-presentation.js';
 import { recordTime } from './record.js';
 import { waitFor } from './async.js';
 import { initialThinkingLevel, modelBudget, modelRoute, modelUse, requiresThoughtSignatures, shouldMergeConsecutiveUsers, type ModelOwner } from './model-config.js';
@@ -117,6 +118,7 @@ export interface CompactionHost {
   getCompactions(): Record<string, unknown>[];
   canSummarize(): boolean;
   setRuntimeSnapshot(snapshot: RuntimeSnapshot, message: AgentMessage): void;
+  readonly pendingInputs: Set<AgentMessage>;
   startRequest(model: Model<any>, purpose: 'compaction', attempt: number): ModelRequest;
   finishRequest(response?: AssistantMessage, aborted?: boolean): void;
   recordRequestFinished(request: ModelRequest, response?: AssistantMessage, aborted?: boolean): void;
@@ -210,6 +212,23 @@ export class ContextCompactor {
     return next;
   }
 
+  private prune(messages: AgentMessage[], recent: number, thought: ThoughtContext, live = messages) {
+    const pruned = pruneToolResults(messages, recent);
+    let pending: AgentMessage | undefined;
+    const originals = messages.filter((message, i) => {
+      const shown = pruned.messages[i]!;
+      // Background jobs work on a clone. Check ownership against the live
+      // message, and keep both candidates until a decision accepts one.
+      if (message.role === 'toolResult' && this.host.pendingInputs.has(live[i]!)) {
+        pending ??= shown;
+        if (shown !== message) this.host.pendingInputs.add(shown);
+      }
+      return shown !== message;
+    });
+    if (originals.length) this.host.store.archiveContext(originals, [...thought.sources]);
+    return { ...pruned, pending };
+  }
+
   /** Bring the context under limit: prune old tool results first, and summarize older exchanges only if that is not enough. */
   async shrink(messages: AgentMessage[], limit: number, budget: number, model: Model<any>, runtime: RuntimeSnapshot, signal?: AbortSignal): Promise<{ messages: AgentMessage[]; measured: TokenMeasurement }> {
     const route = modelRoute(model);
@@ -233,16 +252,13 @@ export class ContextCompactor {
     // pruneToolResults always protects the entire pending tool exchange.
     const last = messages.findLast(message => message.role === 'assistant');
     const paging = measured.tokens > budget && last?.content.some(block => block.type === 'toolCall' && block.name === 'recall');
-    const pruned = pruneToolResults(messages, paging ? 0 : Math.min(this.host.config.compaction.keepRecentTokens, budget));
-    if (pruned.changed) {
-      this.host.store.archiveContext(messages.filter((message, index) => pruned.messages[index] !== message), [...this.host.getThought().sources]);
-    }
+    const pruned = this.prune(messages, paging ? 0 : Math.min(this.host.config.compaction.keepRecentTokens, budget), this.host.getThought());
     messages = pruned.messages;
     measured = this.host.meter.measure(messages, route);
     if (pruned.changed) this.host.store.log('context_pruned', { runId: this.host.getRunId(), results: pruned.changed, beforeTokens: before, afterTokens: measured.tokens });
     if (measured.tokens > limit) {
       try {
-        messages = await this.compact(messages, runtime, budget, model, signal);
+        messages = await this.compact(pruned, runtime, budget, model, signal);
       } catch (error) {
         // Below the full budget, compaction only makes room ahead of time; the request can go on without it.
         if (measured.tokens > budget || signal?.aborted) throw error;
@@ -255,7 +271,7 @@ export class ContextCompactor {
   }
 
   private async compact(
-    messages: AgentMessage[],
+    { messages, pending }: { messages: AgentMessage[]; pending?: AgentMessage },
     runtime: RuntimeSnapshot,
     budget: number,
     ownerModel: Model<any>,
@@ -294,6 +310,7 @@ export class ContextCompactor {
       messages, Math.min(keepRecentTokens ?? config.compaction.keepRecentTokens, budget), budget, summaryLimit + 100,
       owner === 'review', {
         supersedes: isRuntimeMessage,
+        pending,
         snapshot: (tail, available) => {
           snapshotRuntime = snapshotForTail(runtime, tail, budget, available);
           return runtimeMessage(runtimeUpdate(snapshotRuntime)!);
@@ -301,6 +318,17 @@ export class ContextCompactor {
       },
     );
     if (!removed.length) throw new Error('No older exchanges can be safely compacted; reduce the latest input or increase the context budget.');
+    // An overflow retry may have almost no history before the pending exchange.
+    // Shorten its excerpts rather than putting unaccepted material in the summary.
+    if (keepRecentTokens === 0 && pending?.role === 'toolResult') {
+      const text = recallPreview(pending, contextRecordId(pending), 100);
+      const block = pending.content[0];
+      if (text && block?.type === 'text' && text.length < block.text.length) {
+        const preview = { ...pending, content: [{ type: 'text' as const, text }] };
+        kept[kept.indexOf(pending)] = preview;
+        this.host.pendingInputs.add(preview);
+      }
+    }
     const ids = store.archiveContext(removed, [...thought.sources]);
     // `removed` skips system messages, such as a tool loaded mid-history; count the prefix by position so it ends on a whole exchange.
     if (background) background.prefix = background.original.slice(0, messages.indexOf(removed.at(-1)!) + 1).map(contextRecordId);
@@ -319,7 +347,7 @@ export class ContextCompactor {
     // Reuse the complete warm prefix when it fits both token and binary-size limits; drop recent exchanges otherwise.
     let request: AgentMessage[] = [system, ...pinned, ...removed, ...kept, directive];
     const fits = (candidate: AgentMessage[]) => meter.measure(candidate, modelRoute(model)).tokens + summaryLimit + config.limits.contextSafetyTokens <= window;
-    let includedRecentContext = !options?.excludeRecent && inlineBinaryBytes(request) <= DEFAULT_MAX_REQUEST_IMAGE_BYTES && fits(request);
+    let includedRecentContext = !pending && !options?.excludeRecent && inlineBinaryBytes(request) <= DEFAULT_MAX_REQUEST_IMAGE_BYTES && fits(request);
     if (!includedRecentContext) request = [system, ...pinned, ...removed, directive];
     if (options?.excludeRecent && inlineBinaryBytes(request) > 0) {
       request = foldImages(request, this.host.imageViewer, OMITTED_PAYLOAD_TOO_LARGE).messages;
@@ -458,13 +486,10 @@ export class ContextCompactor {
     const afterFoldBytes = serializedPayloadBytes(shrunk);
     const binaryDropSufficient = payloadTooLarge && (foldedImages > 0 || foldedMedia > 0) && afterFoldBytes <= beforeBytes * 0.7;
     if (!binaryDropSufficient) {
-      const pruned = pruneToolResults(shrunk, Math.min(2000, Math.floor(config.compaction.keepRecentTokens / 2)));
-      if (pruned.changed) {
-        store.archiveContext(shrunk.filter((message, index) => pruned.messages[index] !== message), [...this.host.getThought().sources]);
-      }
+      const pruned = this.prune(shrunk, Math.min(2000, Math.floor(config.compaction.keepRecentTokens / 2)), this.host.getThought());
       shrunk = pruned.messages;
       try {
-        shrunk = await this.compact(shrunk, this.host.runtimeContext(false), budget, model, signal, undefined, 0, { excludeRecent: payloadTooLarge });
+        shrunk = await this.compact(pruned, this.host.runtimeContext(false), budget, model, signal, undefined, 0, { excludeRecent: payloadTooLarge });
       } catch (error) {
         if (signal.aborted) throw error;
         ensureCurrent(store, this.host.getThought(), signal);
@@ -521,10 +546,7 @@ export class ContextCompactor {
     this.background = job;
     job.promise = (async () => {
       ensureCurrent(store, job.thought, job.controller.signal);
-      const pruned = pruneToolResults(original, Math.min(config.compaction.keepRecentTokens, budget));
-      if (pruned.changed) {
-        store.archiveContext(original.filter((message, index) => pruned.messages[index] !== message), [...job.thought.sources]);
-      }
+      const pruned = this.prune(original, Math.min(config.compaction.keepRecentTokens, budget), job.thought, currentMessages);
       if (job.meter.measure(pruned.messages, modelRoute(model)).tokens <= limit) {
         this.background = undefined;
         meter.reset();
@@ -532,7 +554,7 @@ export class ContextCompactor {
         params.saveIdleContext(pruned.messages.map((item, i) => item === original[i] ? currentMessages[i]! : item), []);
         return;
       }
-      await this.compact(pruned.messages, runtime, budget, model, job.controller.signal, job);
+      await this.compact(pruned, runtime, budget, model, job.controller.signal, job);
       // A running request owns its transcript until its next boundary. Idle completion can commit now.
       if (this.background === job && !params.isBusy()) {
         const records: Record<string, unknown>[] = [];

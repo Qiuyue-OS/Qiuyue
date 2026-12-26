@@ -1,0 +1,249 @@
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test, { type TestContext } from 'node:test';
+import { createModels, fauxAssistantMessage as answer, fauxToolCall as call, type Message } from '@earendil-works/pi-ai';
+import { PiBrain } from '../src/brain.js';
+import { createTools } from '../src/tools.js';
+import { Store } from '../src/store.js';
+import { event, fixture, qqEvent } from './helpers.js';
+
+function pressure(t: TestContext, bodies: string[]) {
+  const f = fixture(), store = f.store;
+  t.after(() => store.close());
+  Object.assign(f.cfg.limits, { contextTokens: 32768, outputReserveTokens: 4096, contextSafetyTokens: 1000 });
+  f.cfg.memory.recentEvents = 1;
+  const ids = bodies.map((content, i) => store.writeMemory({
+    kind: 'note', title: 'Old ' + i, content, importance: 5, sources: [event(store, 'independent ' + i).id],
+  }, false).id);
+  store.acknowledge(store.claim(20)!.batchId);
+  event(store, 'filler'); store.acknowledge(store.claim(1)!.batchId);
+  event(store, 'first');
+  const steer = async () => {
+    for (let i = 0; i < 4; i++) event(store, i + '字'.repeat(1950));
+    assert.ok(await f.brain.steer(store.claim(10)!));
+    return answer(call('recall', { ids }, { id: 'lookup' }));
+  };
+  return { f, store, ids, steer };
+}
+
+function lookup(messages: Message[]) {
+  const result = messages.find(m => m.role === 'toolResult' && m.toolCallId === 'lookup');
+  assert.ok(result?.role === 'toolResult' && !result.isError && result.content[0]?.type === 'text');
+  return result.content[0].text;
+}
+
+for (const size of [4000, 11800]) test(`a steered recall of ${size} characters cites the text used by an activity across forget and restart`, async t => {
+  const marker = 'synthetic-orchid';
+  const { f, store, ids, steer } = pressure(t, [marker + '茶'.repeat(size)]);
+  const id = ids[0]!;
+  f.faux.setResponses([
+    steer,
+    ctx => {
+      const text = lookup(ctx.messages);
+      assert.ok(text.includes(marker));
+      assert.equal(text.includes('[Old tool result pruned;'), size === 11800);
+      assert.equal(store.recalls(id), undefined);
+      return answer(call('set_activity', { activity: 'derived from ' + marker }));
+    },
+    answer('done'),
+  ]);
+  await f.brain.run(store.claim(1)!);
+  assert.equal(store.settings().activity, 'derived from ' + marker);
+  assert.ok(f.brain.thought.sources.has(id));
+  assert.equal(store.recalls(id)?.deliberate, 1);
+  assert.ok(store.forget(id).includes('state:activity'));
+  f.restart();
+  event(store, 'unrelated');
+  f.faux.setResponses([ctx => { assert.ok(!JSON.stringify(ctx.messages).includes(marker)); return answer('done'); }]);
+  await f.brain.run(store.claim(1)!);
+  assert.equal(store.settings().activity, '');
+});
+
+test('a pruned batch cites both displayed ends but never the hidden middle, even when archived', async t => {
+  const { f, store, ids, steer } = pressure(t, ['first-marker' + '琴'.repeat(3900), 'hidden-marker' + '雨'.repeat(3900), '茶'.repeat(3900) + 'last-marker']);
+  const visible = [ids[0]!, ids[2]!];
+  f.faux.setResponses([
+    steer,
+    ctx => {
+      const text = lookup(ctx.messages);
+      assert.match(text, /Old tool result pruned/);
+      assert.match(text, /first-marker/);
+      assert.match(text, /last-marker/);
+      assert.doesNotMatch(text, /hidden-marker/);
+      return answer(call('set_activity', { activity: 'based on preview' }));
+    },
+    answer('done'),
+  ]);
+  await f.brain.run(store.claim(1)!);
+  assert.deepEqual(ids.map(id => store.recalls(id)?.deliberate ?? 0), [1, 0, 1]);
+  const preview = store.visibleHistory().messages.find(m => m.message.role === 'toolResult' && m.message.toolCallId === 'lookup' && JSON.stringify(m.message.content).includes('Old tool result pruned'));
+  assert.ok(preview);
+  assert.deepEqual(store.contextRecord(preview.id)?.sources, visible);
+  event(store, 'read the saved preview');
+  f.faux.setResponses([answer(call('read_context', { id: preview.id })), ctx => {
+    assert.match(JSON.stringify(ctx.messages.at(-1)), /first-marker/);
+    return answer(call('set_activity', { activity: 'based on archived preview' }));
+  }, answer('done')]);
+  await f.brain.run(store.claim(1)!);
+  assert.deepEqual(ids.filter(id => store.forgetPlan(id).includes('state:activity')), visible);
+  store.forget(ids[1]!);
+  assert.equal(store.settings().activity, 'based on archived preview');
+  store.forget(ids[2]!);
+  assert.equal(store.settings().activity, '');
+});
+
+test('overflow retries retain the pending preview and never count the rejected request or the summary', async t => {
+  const { f, store, ids, steer } = pressure(t, ['overflow-marker' + '茶'.repeat(11_800)]);
+  const id = ids[0]!;
+  f.faux.setResponses([
+    steer,
+    ctx => {
+      assert.match(lookup(ctx.messages), /overflow-marker/);
+      return answer('', { stopReason: 'error', errorMessage: 'prompt is too long: 213462 tokens > 200000 maximum' });
+    },
+    ctx => {
+      assert.equal(store.recalls(id), undefined);
+      assert.ok(!JSON.stringify(ctx.messages).includes('overflow-marker'), 'pending material must stay out of the summary');
+      return answer('Earlier messages');
+    },
+    ctx => {
+      assert.match(lookup(ctx.messages), /overflow-marker/);
+      assert.equal(store.recalls(id), undefined);
+      return answer(call('set_activity', { activity: 'using the retried preview' }));
+    },
+    answer('done'),
+  ]);
+  await f.brain.run(store.claim(1)!);
+  assert.ok(store.logs(100).some(log => log.kind === 'context_overflow_recovered'));
+  assert.equal(store.recalls(id)?.deliberate, 1);
+  assert.ok(store.forgetPlan(id).includes('state:activity'));
+});
+
+test('a preview interrupted by message withdrawal is credited only after reopening and accepting it', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'preview-restart-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, 'test.sqlite');
+  const store = new Store(path, true);
+  const f = fixture(undefined, store);
+  Object.assign(f.cfg.limits, { contextTokens: 32768, outputReserveTokens: 4096, contextSafetyTokens: 1000 });
+  f.cfg.memory.recentEvents = 1;
+  const { id } = store.writeMemory({ kind: 'note', title: 'Earlier', content: 'restart-marker' + '茶'.repeat(11800),
+    importance: 5, sources: [event(store, 'old').id] }, false);
+  try {
+    store.acknowledge(store.claim(1)!.batchId);
+    event(store, 'filler'); store.acknowledge(store.claim(1)!.batchId);
+    store.receive(qqEvent({ key: 'message', kind: 'message', at: Date.now(), groupId: 100, actorId: 7,
+      text: 'first', payload: { message_type: 'group', message_id: 7777 } }, store));
+    f.faux.setResponses([
+      async () => {
+        for (let i = 0; i < 4; i++) event(store, i + '字'.repeat(1950));
+        assert.ok(await f.brain.steer(store.claim(10)!));
+        return answer(call('recall', { id }, { id: 'lookup' }));
+      },
+      async ctx => {
+        assert.match(lookup(ctx.messages), /Old tool result pruned/);
+        store.receive(qqEvent({ key: 'withdraw', kind: 'notice:group_recall:', at: Date.now(), groupId: 100, actorId: 7,
+          text: 'withdrawn', payload: { group_id: 100, user_id: 7, operator_id: 7, message_id: 7777 } }, store));
+        const withdrawal = store.claim(1)!;
+        assert.equal(await f.brain.steer(withdrawal), false);
+        store.releaseBatch(withdrawal.batchId);
+        return answer('discarded response');
+      },
+    ]);
+    await f.brain.run(store.claim(1)!);
+    assert.equal(store.recalls(id), undefined);
+    assert.ok(!f.brain.thought.sources.has(id));
+    assert.equal(store.pending(), 1);
+  } finally { store.close(); }
+  const reopened = new Store(path, true);
+  t.after(() => reopened.close());
+  const next = fixture(undefined, reopened);
+  next.faux.setResponses([ctx => {
+    assert.match(lookup(ctx.messages), /restart-marker/);
+    assert.equal(reopened.recalls(id), undefined);
+    return answer(call('set_activity', { activity: 'after reopening' }));
+  }, answer('done')]);
+  await next.brain.run(reopened.claim(10)!);
+  assert.equal(reopened.recalls(id)?.deliberate, 1);
+  assert.ok(reopened.forgetPlan(id).includes('state:activity'));
+  next.restart();
+  event(reopened, 'unrelated decision');
+  next.faux.setResponses([answer(call('set_activity', { activity: 'unrelated' })), answer('done')]);
+  await next.brain.run(reopened.claim(1)!);
+  assert.equal(reopened.recalls(id)?.deliberate, 1);
+  assert.ok(!reopened.forgetPlan(id).includes('state:activity'));
+});
+
+for (const finishReading of [false, true]) test(`a revisit needs the full entry after a preview (finish=${finishReading})`, async t => {
+  const f = fixture(), store = f.store;
+  t.after(() => store.close());
+  Object.assign(f.cfg.limits, { contextTokens: 27000, outputReserveTokens: 4096, contextSafetyTokens: 1000 });
+  f.cfg.memory.recentEvents = 1;
+  const { id } = store.writeMemory({ kind: 'experience', title: 'Old', content: 'review-marker' + '琴'.repeat(11800),
+    importance: 4, sources: [event(store, 'first').id] }, false);
+  store.acknowledge(store.claim(1)!.batchId);
+  const review = store.receive({ kind: 'memory_maintenance', key: 'review', at: Date.now(), text: 'review', payload: { revisit: [id] } }, true)!;
+  f.reviewFaux.setResponses([
+    async () => {
+      for (let i = 0; i < 4; i++) event(store, i + '字'.repeat(1950));
+      assert.ok(await f.reviewer.steer(store.claim(10)!));
+      return answer(call('recall', { id }, { id: 'lookup' }));
+    },
+    ctx => {
+      const preview = lookup(ctx.messages);
+      assert.match(preview, /review-marker/);
+      assert.match(preview, /Old tool result pruned/);
+      if (!finishReading) return answer('stop early');
+      f.cfg.limits.contextTokens = 64000;
+      return answer(call('recall', { ids: [id] }, { id: 'whole' }));
+    },
+    ctx => {
+      const whole = ctx.messages.find(m => m.role === 'toolResult' && m.toolCallId === 'whole');
+      assert.ok(whole?.role === 'toolResult' && whole.content[0]?.type === 'text');
+      assert.equal(JSON.parse(whole.content[0].text)[0].content, store.memory(id)!.content);
+      return answer('read');
+    },
+  ]);
+  const run = f.reviewer.review({ batchId: 'review', events: [review] });
+  if (finishReading) await run;
+  else await assert.rejects(run, /unread memories/);
+  assert.equal(store.recalls(id)?.deliberate, 1);
+  assert.equal(store.logs(100).some(log => log.kind === 'review_finished'), finishReading);
+});
+
+test('a model handoff that must flatten calls links an unread page without copying uncredited excerpts', async t => {
+  const { f, store, ids } = pressure(t, ['handoff-marker' + '茶'.repeat(8000)]);
+  const id = ids[0]!;
+  f.cfg.limits.maxTurnsPerRun = 1;
+  f.faux.setResponses([answer([call('recall', { id }), call('set_activity', { activity: 'before reading' })])]);
+  await f.brain.run(store.claim(1)!);
+  assert.equal(store.recalls(id), undefined);
+  const models = createModels(), original = f.faux.getModel();
+  models.setProvider(f.faux.provider);
+  let brain: PiBrain;
+  const tools = createTools(f.cfg, store, () => brain.thought, undefined, f.plugins);
+  brain = new PiBrain(f.cfg, store, tools, {
+    model: { ...original, api: 'google-generative-ai', id: 'gemini-3-test', reasoning: true },
+    stream: (_model, ctx, opts) => models.streamSimple(original, ctx, { ...opts, cacheRetention: 'none' }),
+  });
+  f.cfg.limits.maxTurnsPerRun = 4;
+  event(store, 'after switching models');
+  f.faux.setResponses([
+    ctx => {
+      const text = JSON.stringify(ctx.messages);
+      assert.ok(!text.includes('handoff-marker'));
+      const record = text.match(/read_context (ctx:[a-f0-9]{64})/);
+      assert.ok(record);
+      return answer(call('read_context', { id: record[1]! }));
+    },
+    ctx => {
+      assert.match(JSON.stringify(ctx.messages.at(-1)), /handoff-marker/);
+      return answer(call('set_activity', { activity: 'read after handoff' }));
+    },
+    answer('done'),
+  ]);
+  await brain.run(store.claim(1)!);
+  assert.ok(store.forgetPlan(id).includes('state:activity'));
+});
