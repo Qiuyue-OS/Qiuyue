@@ -12,7 +12,7 @@ import type { Store } from './store.js';
 import { prepareModelImage } from './image.js';
 import type { ThoughtContext, ToolSet } from './tools.js';
 import { estimateTokens, IMAGE_TOKENS, OBSERVATION_PREFIX } from './context.js';
-import { actionSummary, runtimeActions, type RuntimeSnapshot } from './runtime-context.js';
+import { actionSummary, runtimeActions, serializedRuntimeTokens, type RuntimeSnapshot } from './runtime-context.js';
 import { ChatRecord, DEFAULT_TIME_ZONE, observationText, recordOffset, recordTime } from './record.js';
 import { memoriesInView, type Recollection, type SemanticRecall } from './recall.js';
 import type { OnlineActivity } from './app-host.js';
@@ -155,6 +155,70 @@ export function shownRuntimeSnapshot(previous: RuntimeSnapshot | undefined, mess
   return seen.length ? { ...previous, actualActions: [...((previous.actualActions ?? []) as unknown[]), ...seen] } : previous;
 }
 
+/** Compact YYYY-MM-DD date tag for runtime_data memories so timestamps stay informative without repeating full ISO strings. */
+export function compactMemoryDate(timestamp: number): string {
+  return new Date(timestamp).toISOString().slice(0, 10);
+}
+
+/** Compact development entry for runtime_data, preserving ID, non-global scope, distinct title, content, and date (ADR-0025/0026). */
+function compactDevelopmentEntry(memory: Memory, clean: (text: string) => string) {
+  const title = clean(memory.title);
+  const content = clean(memory.content);
+  const prefix = title.endsWith('…') ? title.slice(0, -1).trim() : title.trim();
+  const redundantTitle = Boolean(prefix) && content.trim().startsWith(prefix);
+  return {
+    id: memory.id,
+    ...(memory.scope && memory.scope !== 'global' ? { scope: memory.scope } : {}),
+    ...(redundantTitle ? {} : { title }),
+    content,
+    createdAt: compactMemoryDate(memory.createdAt),
+  };
+}
+
+/** Compact spontaneous recall entry: strips raw source UUID arrays and redundant matchedLine copies while keeping id, social context, and provenance cues. */
+function compactRecalledMemory(item: Recollection, clean: (text: string) => string) {
+  const { memory, line } = item;
+  const rawContent = clean(memory.content);
+  const truncated = rawContent.length > 2000;
+  const content = truncated ? rawContent.slice(0, 2000) : rawContent;
+  const title = clean(memory.title);
+  const cleanLine = clean(line).trim();
+  const keepMatchedLine = Boolean(cleanLine && cleanLine !== content.trim() && cleanLine !== rawContent.trim());
+  return {
+    id: memory.id,
+    kind: memory.kind,
+    title,
+    content,
+    createdAt: compactMemoryDate(memory.createdAt),
+    ...(memory.scope ? { scope: memory.scope } : {}),
+    ...(memory.conversations.length ? { conversations: memory.conversations } : {}),
+    ...(memory.fictional ? { fictional: true } : {}),
+    ...(memory.sources.length ? { sourceCount: memory.sources.length } : {}),
+    ...(truncated ? { truncated: true } : {}),
+    ...(keepMatchedLine ? { matchedLine: cleanLine } : {}),
+  };
+}
+
+const runtimePrimaryImpressions = new WeakMap<RuntimeSnapshot, ReadonlySet<string>>();
+
+/** Primary (highest-importance) impression IDs tracked for a runtime snapshot without adding JSON wire fields. */
+export function snapshotPrimaryImpressions(snapshot: RuntimeSnapshot): ReadonlySet<string> | undefined {
+  return runtimePrimaryImpressions.get(snapshot);
+}
+
+/** Highest-importance (newest on tie) impression ID per person scope, matching developmentInView selection order (ADR-0026). */
+export function primaryImpressionIds(development: readonly Memory[]): Set<string> {
+  const best = new Map<string, Memory>();
+  for (const memory of development) {
+    if (memory.kind !== 'impression' || !memory.scope) continue;
+    const prev = best.get(memory.scope);
+    if (!prev || memory.importance > prev.importance || (memory.importance === prev.importance && memory.createdAt > prev.createdAt)) {
+      best.set(memory.scope, memory);
+    }
+  }
+  return new Set([...best.values()].map(memory => memory.id));
+}
+
 /** The runtime state for a model call; thinking stages fresh recollections to be counted once a turn completes. */
 export function buildRuntimeSnapshot(params: {
   config: Config;
@@ -164,6 +228,7 @@ export function buildRuntimeSnapshot(params: {
   recall?: SemanticRecall;
   observations: EnvironmentEvent[];
   contextTokens: number;
+  inputBudget?: number;
   thought: ThoughtContext;
   broughtToMind: ReadonlySet<string>;
   pendingRecalls?: Map<string, number>;
@@ -173,15 +238,18 @@ export function buildRuntimeSnapshot(params: {
 }): RuntimeSnapshot {
   const { config, store, recall, observations, contextTokens, thought, broughtToMind, pendingRecalls, memoryView, actionPerKindCap, thinking = false } = params;
   const { secrets = [] } = params;
+  const budget = params.inputBudget ?? contextTokens;
   // Filter free text before clipping it, without changing IDs used for recall and forgetting.
   const clean = (text: string) => redactKnownValues(redactHeaderFragments(text), secrets);
   const settings = store.settings();
   const recent = store.recent(config.memory.recentEvents);
   const { recalled, development, listed } = memoryView ?? memoriesInView(config, store, recall, observations);
   // When each was formed, so a judgment from last night's review reads as that rather than as settled.
-  const entries = (kind: MemoryKind) => development.filter(memory => memory.kind === kind).map(memory => ({
-    id: memory.id, scope: memory.scope, title: clean(memory.title), content: clean(memory.content), createdAt: new Date(memory.createdAt).toISOString(),
-  }));
+  const entries = (kind: MemoryKind) => development
+    .filter(memory => memory.kind === kind)
+    .map(memory => compactDevelopmentEntry(memory, clean));
+  const primaryImpressions = primaryImpressionIds(development);
+  const impressionRank = new Map(development.filter(m => m.kind === 'impression').map(m => [m.id, { importance: m.importance, createdAt: m.createdAt }]));
   const runtime = {
     platformAccounts: store.setting('platformAccounts', {}),
     now: new Date().toISOString(),
@@ -202,29 +270,60 @@ export function buildRuntimeSnapshot(params: {
       const text = clean(event.text);
       return { id: event.id, kind: event.kind, at: event.at, ...(event.source ? { source: event.source } : {}), text: text.slice(0, 400), truncated: text.length > 400 };
     }),
-    recalled: recalled.map(({ memory: { description: _description, ...memory }, line }) => {
-      const content = clean(memory.content);
-      return { ...memory, title: clean(memory.title), content: content.slice(0, 2000), truncated: content.length > 2000, matchedLine: clean(line) };
-    }),
+    recalled: recalled.map(item => compactRecalledMemory(item, clean)),
     actualActions: runtimeActions(store, params.shown, secrets, actionPerKindCap),
     myHabits: entries('habit'),
     practices: entries('practice'),
     impressions: entries('impression'),
     impressionIndex: listed.map(memory => ({ id: memory.id, scope: memory.scope, title: clean(memory.title) })),
   };
-  // Commitments, current activity, pursuits, and development are never selected by probabilistic recall.
-  while (estimateTokens(runtime) > contextTokens / 4 && runtime.recentEvents.length) runtime.recentEvents.shift();
-  while (estimateTokens(runtime) > contextTokens / 4 && runtime.recalled.length) runtime.recalled.pop();
+  // Enforce a serialized-cost budget on what will actually be emitted (snapshot includes recentEvents; deltas omit them).
+  const isDelta = params.shown !== undefined;
+  const runtimeBudget = Math.floor(budget * 0.2);
+  const emittedTokens = () => {
+    if (!isDelta) return serializedRuntimeTokens({ format: 'snapshot', ...runtime });
+    const { recentEvents: _ignored, ...withoutRecent } = runtime;
+    return serializedRuntimeTokens(withoutRecent);
+  };
+  if (!isDelta) {
+    while (emittedTokens() > runtimeBudget && runtime.recentEvents.length) runtime.recentEvents.shift();
+  }
+  while (emittedTokens() > runtimeBudget && runtime.recalled.length) runtime.recalled.pop();
+  while (emittedTokens() > runtimeBudget && runtime.impressionIndex.length) runtime.impressionIndex.pop();
+  // Trim secondary impressions (lowest importance first) while preserving every present person's primary entry (ADR-0026).
+  while (emittedTokens() > runtimeBudget) {
+    let dropIndex = -1;
+    let lowestImp = Infinity;
+    let oldestAt = Infinity;
+    for (let i = 0; i < runtime.impressions.length; i++) {
+      const entry = runtime.impressions[i]!;
+      if (primaryImpressions.has(entry.id)) continue;
+      const rank = impressionRank.get(entry.id);
+      const imp = rank?.importance ?? 0;
+      const at = rank?.createdAt ?? 0;
+      if (imp < lowestImp || (imp === lowestImp && at < oldestAt)) {
+        lowestImp = imp;
+        oldestAt = at;
+        dropIndex = i;
+      }
+    }
+    if (dropIndex < 0) break;
+    runtime.impressions.splice(dropIndex, 1);
+  }
   // Plans and actions must be withdrawn or redacted when a memory in view is forgotten (ADR-0017).
   for (const entry of runtime.recentEvents) thought.sources.add(entry.id);
   for (const entry of runtime.recalled) thought.sources.add(entry.id);
-  for (const entry of development) thought.sources.add(entry.id);
-  for (const entry of listed) thought.sources.add(entry.id);
+  for (const entry of runtime.myHabits) thought.sources.add(entry.id);
+  for (const entry of runtime.practices) thought.sources.add(entry.id);
+  for (const entry of runtime.impressions) thought.sources.add(entry.id);
+  for (const entry of runtime.impressionIndex) thought.sources.add(entry.id);
   if (thinking && pendingRecalls) {
     // Staged per prepared request and committed once a turn succeeds, so failed or aborted retries do not inflate counts.
-    const fresh = recalled.slice(0, runtime.recalled.length).filter(item => !broughtToMind.has(item.memory.id));
+    const keptRecalled = new Set(runtime.recalled.map(item => item.id));
+    const fresh = recalled.filter(item => keptRecalled.has(item.memory.id) && !broughtToMind.has(item.memory.id));
     for (const item of fresh) pendingRecalls.set(item.memory.id, item.similarity);
   }
+  runtimePrimaryImpressions.set(runtime, primaryImpressions);
   return runtime;
 }
 

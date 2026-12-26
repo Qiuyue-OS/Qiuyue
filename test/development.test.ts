@@ -274,7 +274,7 @@ test('of what is known of a person the most important comes with a thought, and 
     f.faux.setResponses([context => {
       const delta = updates(context.messages as Message[]).at(-1);
       assert.equal(delta.format, 'delta');
-      assert.deepEqual(delta.impressions, { upsert: [{ id: moved.id, scope: 'person:qq:user:7', title: 'Where he lives', content: 'Moved to Beijing', createdAt: new Date(moved.createdAt).toISOString() }], removedIds: [] });
+      assert.deepEqual(delta.impressions, { upsert: [{ id: moved.id, scope: 'person:qq:user:7', title: 'Where he lives', content: 'Moved to Beijing', createdAt: new Date(moved.createdAt).toISOString().slice(0, 10) }], removedIds: [] });
       assert.deepEqual(delta.impressionIndex, { upsert: [], removedIds: [city.id] });
       return answer('Seen');
     }]);
@@ -301,7 +301,7 @@ test('development reaches each thought by scope and people present, and chat rec
       context => {
         const snapshot = updates(context.messages as Message[]).at(-1);
         assert.deepEqual(snapshot.myHabits.map((item: { id: string }) => item.id), [habit.id]);
-        assert.equal(snapshot.myHabits[0].createdAt, new Date(habit.createdAt).toISOString());
+        assert.equal(snapshot.myHabits[0].createdAt, new Date(habit.createdAt).toISOString().slice(0, 10));
         assert.deepEqual(snapshot.practices.map((item: { id: string }) => item.id), [practice.id]);
         assert.deepEqual(snapshot.impressions.map((item: { id: string }) => item.id), [impression.id]);
         assert.deepEqual(snapshot.recalled, []);

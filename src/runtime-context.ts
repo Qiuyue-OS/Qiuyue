@@ -1,3 +1,5 @@
+import type { AgentMessage } from '@earendil-works/pi-agent-core';
+import { textTokens } from './context.js';
 import type { Action } from './domain.js';
 import type { Store } from './store.js';
 import { redactActionPayload } from './store/conversations.js';
@@ -125,4 +127,138 @@ export function applyRuntimeUpdate(previous: RuntimeSnapshot | undefined, update
     current[key] = [...items.values()];
   }
   return current;
+}
+
+const RUNTIME_OPEN = '<runtime_data>';
+const RUNTIME_CLOSE = '</runtime_data>';
+
+export function isRuntimeMessage(message: AgentMessage): boolean {
+  return message.role === 'user'
+    && typeof message.content === 'string'
+    && message.content.startsWith(RUNTIME_OPEN)
+    && message.content.endsWith(RUNTIME_CLOSE);
+}
+
+export function parseRuntimeMessage(message: AgentMessage): RuntimeSnapshot | undefined {
+  if (!isRuntimeMessage(message)) return undefined;
+  const raw = message.content as string;
+  try {
+    const parsed = JSON.parse(raw.slice(RUNTIME_OPEN.length, -RUNTIME_CLOSE.length));
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed as RuntimeSnapshot : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export function isRuntimeSnapshotMessage(message: AgentMessage): boolean {
+  const parsed = parseRuntimeMessage(message);
+  return parsed !== undefined && parsed.format !== 'delta';
+}
+
+/** Exact token cost of a serialized <runtime_data> message (matching messageTokens). */
+export function serializedRuntimeTokens(payload: RuntimeSnapshot): number {
+  return 12 + textTokens(`${RUNTIME_OPEN}\n${JSON.stringify(payload)}\n${RUNTIME_CLOSE}`);
+}
+
+/** Total serialized tokens currently occupied by all <runtime_data> messages in a working context. */
+export function runtimeContextTokens(messages: readonly AgentMessage[]): number {
+  let total = 0;
+  for (const message of messages) {
+    if (isRuntimeMessage(message)) total += 12 + textTokens(message.content as string);
+  }
+  return total;
+}
+
+export interface BoundedDeltaResult {
+  view: RuntimeSnapshot;
+  update: RuntimeSnapshot | undefined;
+  droppedRecalledIds: string[];
+  droppedIndexIds: string[];
+  droppedImpressionIds: string[];
+}
+
+/**
+ * Carry runtime state forward while bounding newly appended delta tokens against the remaining cycle budget.
+ * Never alters previously published messages or drops removals, settings, actions, commitments, pursuits, habits,
+ * practices, or a present person's primary impression entry (ADR-0017, ADR-0025, ADR-0026).
+ */
+export function boundRuntimeDelta(params: {
+  current: RuntimeSnapshot;
+  shown: RuntimeSnapshot;
+  holding: (memoryIds: string[]) => Set<string>;
+  remainingBudget: number;
+  primaryImpressionIds?: ReadonlySet<string>;
+}): BoundedDeltaResult {
+  const { current, shown, holding, remainingBudget, primaryImpressionIds } = params;
+  const fullView = carry(current, shown, holding);
+  const fullUpdate = runtimeUpdate(fullView, shown);
+  if (!fullUpdate || serializedRuntimeTokens(fullUpdate) <= remainingBudget) {
+    return { view: fullView, update: fullUpdate, droppedRecalledIds: [], droppedIndexIds: [], droppedImpressionIds: [] };
+  }
+
+  const shownIds = (key: string) => new Set(((shown[key] ?? []) as Entry[]).map(item => item.id));
+  const shownRecalled = shownIds('recalled');
+  const shownIndex = shownIds('impressionIndex');
+  const shownImpressions = shownIds('impressions');
+
+  const trimmedCurrent: RuntimeSnapshot = {
+    ...current,
+    recalled: [...((current.recalled ?? []) as Entry[])],
+    impressionIndex: [...((current.impressionIndex ?? []) as Entry[])],
+    impressions: [...((current.impressions ?? []) as Entry[])],
+  };
+
+  const droppedRecalledIds: string[] = [];
+  const droppedIndexIds: string[] = [];
+  const droppedImpressionIds: string[] = [];
+
+  const recompute = () => {
+    const view = carry(trimmedCurrent, shown, holding);
+    const update = runtimeUpdate(view, shown);
+    return { view, update, tokens: update ? serializedRuntimeTokens(update) : 0 };
+  };
+
+  let state = recompute();
+
+  // 1. Shed lowest-ranked newly recalled entries first.
+  const recalled = trimmedCurrent.recalled as Entry[];
+  while (state.update && state.tokens > remainingBudget) {
+    const idx = recalled.findLastIndex(item => !shownRecalled.has(item.id));
+    if (idx < 0) break;
+    const [removed] = recalled.splice(idx, 1);
+    droppedRecalledIds.push(removed!.id);
+    state = recompute();
+  }
+
+  // 2. Shed trailing newly added impressionIndex entries (still reachable via recall({ scope })).
+  const impressionIndex = trimmedCurrent.impressionIndex as Entry[];
+  while (state.update && state.tokens > remainingBudget) {
+    const idx = impressionIndex.findLastIndex(item => !shownIndex.has(item.id));
+    if (idx < 0) break;
+    const [removed] = impressionIndex.splice(idx, 1);
+    droppedIndexIds.push(removed!.id);
+    state = recompute();
+  }
+
+  // 3. Shed newly added secondary impressions while keeping each person's primary entry (ADR-0026).
+  const impressions = trimmedCurrent.impressions as (Entry & { scope?: string })[];
+  const protectedIds = new Set<string>(primaryImpressionIds ?? []);
+  if (!protectedIds.size) {
+    const seenScopes = new Set<string>();
+    for (const item of impressions) {
+      if (item.scope && !seenScopes.has(item.scope)) {
+        seenScopes.add(item.scope);
+        protectedIds.add(item.id);
+      }
+    }
+  }
+  while (state.update && state.tokens > remainingBudget) {
+    const idx = impressions.findLastIndex(item => !shownImpressions.has(item.id) && !protectedIds.has(item.id));
+    if (idx < 0) break;
+    const [removed] = impressions.splice(idx, 1);
+    droppedImpressionIds.push(removed!.id);
+    state = recompute();
+  }
+
+  return { view: state.view, update: state.update, droppedRecalledIds, droppedIndexIds, droppedImpressionIds };
 }

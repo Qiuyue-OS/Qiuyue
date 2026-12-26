@@ -156,7 +156,15 @@ export function createTools(config: Config, store: Store, context: () => Thought
       ensureCurrent(store, context(), signal);
       for (const memory of memories) context().sources.add(memory.id);
       store.noteRecalled('deliberate', memories.map(memory => ({ id: memory.id })), context().reviewing ? { reviewing: true } : {});
-      return memories;
+      if (one || context().reviewing) return memories;
+      // Conversation search/scope lookups omit raw source UUID arrays to avoid context bloat; recall({ id }) returns full provenance.
+      return memories.map(memory => {
+        const { sources, description: _description, ...rest } = memory as typeof memory & { matchedLine?: string };
+        return {
+          ...rest,
+          ...(sources.length ? { sourceCount: sources.length } : {}),
+        };
+      });
     }),
     validatedMemoryTool(Object.assign(tool('remember', `Save or revise a memory or development entry. Supply kind and content (in conversation, sources default to messages in view, title to the opening, importance to 5; reviews must pass explicit record sources). Budgets (Unicode code points): experience ≤${config.memory.experienceChars}; each habit, practice, or impression entry says one thing in at most ${config.development.entryChars} characters and shares ≤${config.development.scopeChars} per kind+scope (excluding supersedes); top-importance impressions up to ${config.development.personChars} chars load in full, rest appear in impressionIndex. Put verbatim source IDs / #xxxxxxxx refs ONLY in sources—never inside content. ${rememberFictionGuidance} Scopes: global (default for habit/practice), conversation:<ref>, or person:<platform>:user:<id> (impression). Revise one entry via supersedes; use find_tools on remember for full field guidance.`, rememberParams, args => {
       // What it wrote is in the call; what the revision reached is all the result adds.

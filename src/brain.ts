@@ -14,7 +14,7 @@ import { DEFAULT_MAX_REQUEST_IMAGE_BYTES, fitRequestImages, normalizeImageBlocks
 import { ensureCurrent, FIND_TOOLS, isLookup, type ThoughtContext, type ToolSet } from './tools.js';
 import { stillViewer } from './tool-runtime.js';
 import { contextRecordId, foldNoopCalls, foldReplies, isValidToolName, portableMessages, stripInvalidToolCalls, TokenMeter, toModelMessages, type ContextCheckpoint } from './context.js';
-import { applyRuntimeUpdate, carry, runtimeUpdate, type RuntimeSnapshot } from './runtime-context.js';
+import { applyRuntimeUpdate, boundRuntimeDelta, runtimeContextTokens, runtimeUpdate, type RuntimeSnapshot } from './runtime-context.js';
 import { memoriesInView, memoriesInViewAsync, type Recollection, type SemanticRecall } from './recall.js';
 import {
   buildObservationMessage,
@@ -22,6 +22,7 @@ import {
   buildSeedTurns,
   runtimeMessage,
   shownRuntimeSnapshot,
+  snapshotPrimaryImpressions,
   stableJson,
 } from './brain-observation.js';
 import { ContextCompactor, foldThoughtMessages, type ModelRequest } from './brain-compaction.js';
@@ -190,8 +191,8 @@ class ThoughtXray {
     if (this.prepared || this.forgotten) return;
     this.prepared = true;
     // Keep the JSON below the live display's string limit even in large contexts.
-    const entries = (key: string) => (runtime[key] as (Memory & { matchedLine?: string })[]).slice(0, 12);
-    const title = (item: { id: string; title: string }) => ({ id: item.id, title: this.summary(item.title) });
+    const entries = (key: string) => (runtime[key] as (Partial<Memory> & { id: string; matchedLine?: string })[]).slice(0, 12);
+    const title = (item: { id: string; title?: string }) => ({ id: item.id, title: this.summary(item.title ?? this.store.memory(item.id)?.title ?? '') });
     this.emit({
       stage: 'prepared', runId: this.runId,
       observationEventIds: observations.map(event => event.id),
@@ -418,8 +419,8 @@ export class PiBrain implements Brain {
         const secrets = readRedactionSecrets(this.secrets);
         const route = modelRoute(currentModel);
         this.refreshContextSecrets(context.messages, route, secrets);
-        const runtime = this.runtimeContext(true, memoryView, secrets);
-        this.xray?.prepare(runtime, this.observations, this.pendingRecalls);
+        const { budget } = this.budget(currentModel);
+        const runtime = this.runtimeContext(true, memoryView, secrets, budget);
         let messages = [...context.messages];
         const sanitized = stripInvalidToolCalls(messages);
         if (sanitized.changed) {
@@ -440,8 +441,43 @@ export class PiBrain implements Brain {
           messages = [...earlier.messages, ...messages.slice(latest)];
         }
         const shown = shownRuntimeSnapshot(this.runtimeSnapshot, messages, runtime);
-        const view = shown ? carry(runtime, shown, ids => store.activeMemories(ids)) : runtime;
-        const update = runtimeUpdate(view, shown);
+        let view: RuntimeSnapshot;
+        let update: RuntimeSnapshot | undefined;
+        let xrayRuntime = runtime;
+        if (shown) {
+          const cycleRuntimeBudget = Math.floor(budget * 0.25);
+          const remainingBudget = Math.max(0, cycleRuntimeBudget - runtimeContextTokens(messages));
+          const primaryIds = snapshotPrimaryImpressions(runtime);
+          const bounded = boundRuntimeDelta({
+            current: runtime,
+            shown,
+            holding: ids => store.activeMemories(ids),
+            remainingBudget,
+            ...(primaryIds ? { primaryImpressionIds: primaryIds } : {}),
+          });
+          view = bounded.view;
+          update = bounded.update;
+          if (bounded.droppedRecalledIds.length || bounded.droppedIndexIds.length || bounded.droppedImpressionIds.length) {
+            const droppedRecalled = new Set(bounded.droppedRecalledIds);
+            const droppedIndex = new Set(bounded.droppedIndexIds);
+            const droppedImpressions = new Set(bounded.droppedImpressionIds);
+            for (const id of droppedRecalled) {
+              this.pendingRecalls.delete(id);
+              this.thought.sources.delete(id);
+            }
+            for (const id of [...droppedIndex, ...droppedImpressions]) this.thought.sources.delete(id);
+            xrayRuntime = {
+              ...runtime,
+              recalled: (runtime.recalled as { id: string }[]).filter(item => !droppedRecalled.has(item.id)),
+              impressionIndex: (runtime.impressionIndex as { id: string }[]).filter(item => !droppedIndex.has(item.id)),
+              impressions: (runtime.impressions as { id: string }[]).filter(item => !droppedImpressions.has(item.id)),
+            };
+          }
+        } else {
+          view = runtime;
+          update = runtimeUpdate(view);
+        }
+        this.xray?.prepare(xrayRuntime, this.observations, this.pendingRecalls);
         if (update) messages.push(runtimeMessage(update));
         this.runtimeSnapshot = view;
         const fitted = await fitRequestImages(messages, DEFAULT_MAX_REQUEST_IMAGE_BYTES, currentModel, signal);
@@ -450,7 +486,6 @@ export class PiBrain implements Brain {
           store.log('context_images_resized', { runId: this.runId, owner, beforeBytes: fitted.beforeBytes, afterBytes: fitted.afterBytes, resized: fitted.resized });
         }
         ensureCurrent(store, this.thought, signal);
-        const { budget } = this.budget(currentModel);
         // Main thoughts use the full budget while idle compaction runs separately.
         // Reviews have no idle period, so still make room on their first request.
         const limit = owner === 'review' && first ? Math.floor(budget * config.compaction.idleRatio) : budget;
@@ -684,10 +719,11 @@ export class PiBrain implements Brain {
     }
     flush();
   }
-  private runtimeContext(thinking = false, memoryView?: { recalled: Recollection[]; development: Memory[]; listed: Memory[] }, secrets = readRedactionSecrets(this.secrets)): RuntimeSnapshot {
+  private runtimeContext(thinking = false, memoryView?: { recalled: Recollection[]; development: Memory[]; listed: Memory[] }, secrets = readRedactionSecrets(this.secrets), inputBudget?: number): RuntimeSnapshot {
     return buildRuntimeSnapshot({
       config: this.config, store: this.store, recall: this.recall, observations: this.observations, secrets,
-      contextTokens: this.contextTokens, thought: this.thought, broughtToMind: this.broughtToMind,
+      contextTokens: this.contextTokens, inputBudget: inputBudget ?? this.budget(this.agent.state.model).budget,
+      thought: this.thought, broughtToMind: this.broughtToMind,
       actionPerKindCap: kind => this.isPrimaryChatAction(kind) ? undefined : 2,
       ...(thinking ? { pendingRecalls: this.pendingRecalls, shown: this.runtimeSnapshot } : {}),
       ...(memoryView ? { memoryView } : {}),
