@@ -1,0 +1,646 @@
+<!DOCTYPE html>
+<html data-i18n-ready="1" data-asset-base="../" lang="en" data-lang="en" data-static-lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Qiuyue OS — Open-Source Digital Life OS</title>
+<meta name="description" content="Run a digital life on your own computer: they pursue their own interests between chats, join group conversations like a friend, and remember what you talked about.">
+<meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1">
+<meta name="theme-color" content="#fcfbf9">
+<link rel="canonical" href="https://qiuyue-os.github.io/en/">
+<link rel="alternate" hreflang="zh-CN" href="https://qiuyue-os.github.io/">
+<link rel="alternate" hreflang="en" href="https://qiuyue-os.github.io/en/">
+<link rel="alternate" hreflang="x-default" href="https://qiuyue-os.github.io/">
+<link rel="alternate" type="text/markdown" href="https://qiuyue-os.github.io/llms.txt" title="Qiuyue OS LLMs.txt">
+<link rel="alternate" type="text/markdown" href="https://qiuyue-os.github.io/llms-full.txt" title="Qiuyue OS Full Documentation for LLMs">
+<meta property="og:type" content="website">
+<meta property="og:locale" content="en_US">
+<meta property="og:locale:alternate" content="zh_CN">
+<meta property="og:site_name" content="Qiuyue OS">
+<meta property="og:url" content="https://qiuyue-os.github.io/en/">
+<meta property="og:title" content="Qiuyue OS — Open-Source Digital Life OS">
+<meta property="og:description" content="Run a digital life on your own computer: they pursue their own interests between chats, join group conversations like a friend, and remember what you talked about.">
+<meta property="og:image" content="https://qiuyue-os.github.io/assets/social-preview.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="1280">
+<meta property="og:image:height" content="640">
+<meta property="og:image:alt" content="Qiuyue OS: Open-source Digital Life OS — one mind across every app, with a life of their own.">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Qiuyue OS — Open-Source Digital Life OS">
+<meta name="twitter:description" content="Run a digital life on your own computer: they pursue their own interests between chats, join group conversations like a friend, and remember what you talked about.">
+<meta name="twitter:image" content="https://qiuyue-os.github.io/assets/social-preview.png">
+<meta name="twitter:image:alt" content="Qiuyue OS: Open-source Digital Life OS — one mind across every app, with a life of their own.">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "Organization",
+      "@id": "https://qiuyue-os.github.io/#organization",
+      "name": "Qiuyue-OS",
+      "alternateName": "秋月 OS",
+      "url": "https://qiuyue-os.github.io/",
+      "logo": {
+        "@type": "ImageObject",
+        "url": "https://qiuyue-os.github.io/assets/favicon.svg"
+      },
+      "sameAs": [
+        "https://github.com/Qiuyue-OS",
+        "https://github.com/Qiuyue-OS/Qiuyue",
+        "https://www.npmjs.com/package/@qiuyue-os/app-sdk"
+      ]
+    },
+    {
+      "@type": "WebSite",
+      "@id": "https://qiuyue-os.github.io/#website",
+      "name": "Qiuyue OS",
+      "alternateName": [
+        "秋月 OS",
+        "Qiuyue Digital Life OS"
+      ],
+      "url": "https://qiuyue-os.github.io/",
+      "inLanguage": [
+        "zh-CN",
+        "en"
+      ],
+      "publisher": {
+        "@id": "https://qiuyue-os.github.io/#organization"
+      }
+    },
+    {
+      "@type": "WebPage",
+      "@id": "https://qiuyue-os.github.io/en/#webpage",
+      "url": "https://qiuyue-os.github.io/en/",
+      "name": "Qiuyue OS — Open-Source Digital Life OS",
+      "description": "Run a digital life on your own computer: they pursue their own interests between chats, join group conversations like a friend, and remember what you talked about.",
+      "inLanguage": "en",
+      "isPartOf": {
+        "@id": "https://qiuyue-os.github.io/#website"
+      },
+      "about": {
+        "@id": "https://qiuyue-os.github.io/#software"
+      },
+      "primaryImageOfPage": {
+        "@type": "ImageObject",
+        "url": "https://qiuyue-os.github.io/assets/chronicle-en-desktop.webp",
+        "width": 2470,
+        "height": 1921
+      }
+    },
+    {
+      "@type": [
+        "SoftwareApplication",
+        "SoftwareSourceCode"
+      ],
+      "@id": "https://qiuyue-os.github.io/#software",
+      "name": "Qiuyue OS",
+      "alternateName": [
+        "秋月 OS",
+        "Qiuyue Digital Life OS"
+      ],
+      "description": "Open-source, local-first Digital Life OS hosting one continuous mind across chat apps, media feeds, and a daily Life Chronicle — with natural group-chat silence, Thought X-Ray, inspectable and editable SQLite memory, 5 bilingual starter personas, and 16 official and built-in Apps.",
+      "applicationCategory": "UtilitiesApplication",
+      "applicationSubCategory": "Digital Life Operating System",
+      "operatingSystem": "Windows, macOS, Linux",
+      "license": "https://opensource.org/license/mit",
+      "isAccessibleForFree": true,
+      "offers": {
+        "@type": "Offer",
+        "price": "0",
+        "priceCurrency": "USD"
+      },
+      "url": "https://qiuyue-os.github.io/en/",
+      "codeRepository": "https://github.com/Qiuyue-OS/Qiuyue",
+      "downloadUrl": "https://github.com/Qiuyue-OS/Qiuyue/releases/latest",
+      "installUrl": "https://qiuyue-os.github.io/en/#start",
+      "releaseNotes": "https://github.com/Qiuyue-OS/Qiuyue/blob/main/CHANGELOG.md",
+      "programmingLanguage": "TypeScript",
+      "runtimePlatform": "Node.js 24, Tauri v2, Docker",
+      "inLanguage": [
+        "en",
+        "zh-CN"
+      ],
+      "screenshot": [
+        {
+          "@type": "ImageObject",
+          "url": "https://qiuyue-os.github.io/assets/chronicle-en-desktop.webp",
+          "width": 2470,
+          "height": 1921,
+          "caption": "Qiuyue OS Life Chronicle live WebUI (desktop)"
+        },
+        {
+          "@type": "ImageObject",
+          "url": "https://qiuyue-os.github.io/assets/chronicle-en-mobile.webp",
+          "width": 1068,
+          "height": 1827,
+          "caption": "Qiuyue OS Life Chronicle live WebUI (mobile)"
+        },
+        {
+          "@type": "ImageObject",
+          "url": "https://qiuyue-os.github.io/assets/social-preview.png",
+          "width": 1280,
+          "height": 640,
+          "caption": "Qiuyue OS: Open-source Digital Life OS"
+        }
+      ],
+      "featureList": [
+        "Autonomous daily life and chronological Life Chronicle (online reading, multi-day pursuits, diary, self-directed rest)",
+        "Natural group-chat timing and first-class Silence with per-turn Thought X-Ray inspection",
+        "Inspectable and editable local SQLite long-term memory with external evidence provenance, versioned diffs, retire, cascading forget, and cross-platform Person Links",
+        "5 built-in bilingual starter personas, character-card import, and separate habit/impression growth that preserves core persona",
+        "16 real Apps (5 built-in + 11 official packages) and zero-dependency MIT App SDK v3 (@qiuyue-os/app-sdk)",
+        "Local-first deployment via Windows/macOS/Linux desktop bundles, Docker Compose, or Node.js 24 source with BYO vision-capable LLM or local Ollama"
+      ],
+      "author": {
+        "@id": "https://qiuyue-os.github.io/#organization"
+      },
+      "publisher": {
+        "@id": "https://qiuyue-os.github.io/#organization"
+      }
+    }
+  ]
+}
+</script>
+<link rel="icon" type="image/svg+xml" href="../assets/favicon.svg">
+<link rel="modulepreload" href="../i18n.js">
+<link rel="stylesheet" href="../fonts.css">
+<link rel="stylesheet" href="../styles.css">
+<noscript><style>html[data-lang] body { visibility: visible !important; }</style></noscript>
+<script>
+  // Pick the locale before first paint, including when browser storage is blocked.
+  (() => {
+    const root = document.documentElement;
+    const staticLang = root.dataset.staticLang === 'en' ? 'en' : 'zh';
+    const query = (new URLSearchParams(location.search).get('lang') || '').trim().toLowerCase();
+    let language = staticLang;
+    if (staticLang === 'en') {
+      language = query === 'zh' || query === 'en' ? query : 'en';
+    } else {
+      let saved = '';
+      try { saved = (localStorage.getItem('qiuyue.site.lang') || '').trim().toLowerCase(); } catch {}
+      const preferred = Array.isArray(navigator.languages) && navigator.languages.length
+        ? navigator.languages
+        : (navigator.language ? [navigator.language] : []);
+      let detected = 'en';
+      for (const raw of preferred) {
+        const tag = String(raw || '').trim().toLowerCase();
+        if (tag === 'zh' || tag.startsWith('zh-') || tag.startsWith('zh_')) { detected = 'zh'; break; }
+        if (tag === 'en' || tag.startsWith('en-') || tag.startsWith('en_')) { detected = 'en'; break; }
+      }
+      language = [query, saved].find(value => value === 'en' || value === 'zh') || detected;
+    }
+    root.lang = language === 'zh' ? 'zh-CN' : 'en';
+    root.dataset.lang = language;
+    if (language !== staticLang) delete root.dataset.i18nReady;
+  })();
+</script>
+<script type="module" src="../app.js"></script>
+</head>
+<body id="top">
+<a class="skip" href="#product" data-t="skip">Skip to product view</a>
+
+<svg class="sprite" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+  <symbol id="i-logo" viewBox="0 0 64 64"><rect width="64" height="64" rx="16" fill="#B44D19" /><path d="M43 10a22 22 0 1 0 10 35A21 21 0 0 1 43 10Z" fill="#FFE9A8" /></symbol>
+  <symbol id="i-git" viewBox="0 0 24 24"><path d="M12 2C6.48 2 2 6.58 2 12.23c0 4.52 2.87 8.35 6.84 9.7.5.1.68-.22.68-.49 0-.24-.01-.88-.01-1.73-2.78.62-3.37-1.37-3.37-1.37-.45-1.18-1.11-1.49-1.11-1.49-.91-.64.07-.63.07-.63 1 .07 1.53 1.05 1.53 1.05.9 1.57 2.35 1.12 2.92.86.09-.66.35-1.12.63-1.38-2.22-.26-4.55-1.14-4.55-5.08 0-1.12.39-2.04 1.03-2.76-.1-.26-.45-1.3.1-2.71 0 0 .84-.28 2.75 1.05a9.3 9.3 0 0 1 5.02 0c1.91-1.33 2.75-1.05 2.75-1.05.55 1.41.2 2.45.1 2.71.64.72 1.03 1.64 1.03 2.76 0 3.95-2.34 4.82-4.57 5.07.36.32.68.94.68 1.9 0 1.37-.01 2.48-.01 2.82 0 .27.18.59.69.49A10.22 10.22 0 0 0 22 12.23C22 6.58 17.52 2 12 2Z" /></symbol>
+  <symbol id="i-expand" viewBox="0 0 24 24"><path d="M14 5h5v5M19 5l-6 6M10 19H5v-5M5 19l6-6" /></symbol>
+  <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18" /></symbol>
+  <symbol id="i-down" viewBox="0 0 24 24"><path d="M12 4v11m-5-4.5 5 5 5-5M5 20h14" /></symbol>
+  <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M5 12h14m-5-5 5 5-5 5" /></symbol>
+  <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8.5" y="8.5" width="11" height="11" rx="2" /><path d="M5.5 15.5H5a1 1 0 0 1-1-1V6a2 2 0 0 1 2-2h8.5a1 1 0 0 1 1 1v.5" /></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7.5" /></symbol>
+  <symbol id="i-reset" viewBox="0 0 24 24"><path d="M5 9a7.5 7.5 0 1 1-.4 5M5 4v5h5" /></symbol>
+  <symbol id="i-moon" viewBox="0 0 24 24"><path d="M19.5 14.5A8 8 0 0 1 9.5 4.5a8 8 0 1 0 10 10Z" /></symbol>
+  <symbol id="i-chat" viewBox="0 0 24 24"><path d="M5 5h14a1 1 0 0 1 1 1v9.5a1 1 0 0 1-1 1h-8L6.5 20v-3.5H5a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1Z" /></symbol>
+  <symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" /><path d="M4 12h16M12 4c2.3 2.2 3.4 4.9 3.4 8s-1.1 5.8-3.4 8c-2.3-2.2-3.4-4.9-3.4-8S9.7 6.2 12 4Z" /></symbol>
+  <symbol id="i-bookmark" viewBox="0 0 24 24"><path d="M7 4h10v16l-5-3.5L7 20Z" /></symbol>
+  <symbol id="i-book" viewBox="0 0 24 24"><path d="M12 7c-1.8-1.5-4.3-2-7-1.5v12c2.7-.5 5.2 0 7 1.5 1.8-1.5 4.3-2 7-1.5v-12c-2.7-.5-5.2 0-7 1.5Zm0 0v12" /></symbol>
+  <symbol id="i-spark" viewBox="0 0 24 24"><path d="M12 4c.6 4.6 3.4 7.4 8 8-4.6.6-7.4 3.4-8 8-.6-4.6-3.4-7.4-8-8 4.6-.6 7.4-3.4 8-8Z" /></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5" /><path d="m16 16 4 4" /></symbol>
+  <symbol id="i-folder" viewBox="0 0 24 24"><path d="M4 6.5h5l2 2h9V18a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1Z" /></symbol>
+  <symbol id="i-plug" viewBox="0 0 24 24"><path d="M9 4v4m6-4v4M7 8h10v3a5 5 0 0 1-10 0Zm5 8v4" /></symbol>
+</svg>
+
+<header class="top" data-top="">
+  <div class="wrap top-row">
+    <a class="brand" href="#top" aria-label="Qiuyue OS home" data-aria="brandAria"><svg aria-hidden="true"><use href="#i-logo" /></svg><span data-t="brand">Qiuyue OS</span></a>
+    <nav class="top-nav" aria-label="Page navigation" data-aria="navAria">
+      <a href="#life" data-t="navLife">Daily life</a>
+      <a href="#group" data-t="navGroup">Group chat</a>
+      <a href="#memory" data-t="navMemory">Memory</a>
+      <a href="#persona" data-t="navPersona">Personas</a>
+      <a href="#apps" data-t="navApps">Apps</a>
+    </nav>
+    <div class="top-end">
+      <a class="top-git" href="https://github.com/Qiuyue-OS/Qiuyue" target="_blank" rel="noopener noreferrer" aria-label="GitHub repository" data-aria="gitAria"><svg aria-hidden="true" class="fill"><use href="#i-git" /></svg><span>GitHub</span></a>
+      <a class="lang-switch" id="language" href="../" lang="zh-CN" hreflang="zh-CN" aria-label="切换到中文">中文</a>
+      <a class="btn btn-small btn-primary" href="#start" data-t="navDownload">Download</a>
+    </div>
+  </div>
+</header>
+
+<main id="main">
+<section class="hero" aria-labelledby="h1">
+  <div class="wrap">
+    <div class="hero-head">
+      <div class="hero-copy">
+        <p class="eyebrow" data-t="eyebrow">QIUYUE OS</p>
+        <h1 id="h1" data-lines="h1"><span>An open-source</span> <span>Digital Life OS</span></h1>
+        <p class="tagline" data-t="tagline">You write the persona. They live the days.</p>
+        <p class="lead phrases" data-phrases="lead">Run a digital life on your own computer: they pursue their own interests between chats, join group conversations like a friend, and remember what you have talked about.</p>
+        <div class="actions">
+          <a class="btn btn-primary" href="#start"><svg aria-hidden="true"><use href="#i-down" /></svg><span data-t="ctaDownload">Download</span></a>
+          <a class="btn btn-line" href="#product"><span data-t="ctaProduct">Live UI</span><svg aria-hidden="true"><use href="#i-arrow" /></svg></a>
+        </div>
+        <p class="meta phrases" data-phrases="meta">MIT open source · Windows / macOS / Linux · Bring a vision-capable model</p>
+      </div>
+      <figure class="mascot">
+        <img src="../assets/qiuyue-mascot.webp" width="376" height="760" alt="Qiuyue, the mascot of Qiuyue OS: long lilac hair, wearing headphones" data-mascot-img="">
+        <figcaption data-t="mascotCaption">Mascot · Qiuyue</figcaption>
+      </figure>
+    </div>
+
+    <figure class="window product" id="product">
+      <picture>
+        <source media="(max-width: 760px)" srcset="../assets/chronicle-en-mobile.webp" width="1068" height="1827" data-hero-mobile="">
+        <img src="../assets/chronicle-en-desktop.webp" width="2470" height="1921" fetchpriority="high" data-ui-desktop="950" data-ui-phone="356" data-hero-desktop="" alt="Qiuyue OS Life Chronicle live WebUI: A day with Qiuyue, Wednesday, December 23, 2026 — day at a glance, ongoing pursuits, and timeline from morning to night.">
+      </picture>
+      <figcaption><span data-t="heroCaption">Life Chronicle · Live WebUI</span><button type="button" class="zoom" data-zoom=""><svg aria-hidden="true"><use href="#i-expand" /></svg><span data-t="zoomLabel">Enlarge</span></button></figcaption>
+    </figure>
+  </div>
+</section>
+
+<section class="sec" id="life" aria-labelledby="h-life">
+  <div class="wrap split">
+    <div class="split-copy">
+      <p class="label"><b>01</b><span data-t="lifeLabel">Autonomous life</span></p>
+      <h2 id="h-life" data-lines="lifeHeading"><span>When no one writes,</span> <span>they have their own day.</span></h2>
+      <p class="body phrases" data-phrases="lifeBody">What they read, what they follow across days, and when they rest follow the persona you wrote. Everything they do is logged in order under Life Chronicle.</p>
+      <div class="rows" role="tablist" aria-label="Explore in Life Chronicle" data-aria="lifeTabsAria" aria-orientation="vertical">
+        <button type="button" role="tab" id="lt-online" aria-selected="true" aria-controls="day-card" data-focus="online"><b data-t="lifeTabOnlineTitle">Explore online</b><span data-t="lifeTabOnlineDesc">Browse web pages, feeds, and videos</span></button>
+        <button type="button" role="tab" id="lt-pursuit" aria-selected="false" aria-controls="day-card" data-focus="pursuit" tabindex="-1"><b data-t="lifeTabPursuitTitle">Ongoing pursuits</b><span data-t="lifeTabPursuitDesc">A series, a book, or a hobby — tracked across days</span></button>
+        <button type="button" role="tab" id="lt-diary" aria-selected="false" aria-controls="day-card" data-focus="diary" tabindex="-1"><b data-t="lifeTabDiaryTitle">Write a diary</b><span data-t="lifeTabDiaryDesc">Record what stood out in their own words</span></button>
+        <button type="button" role="tab" id="lt-rest" aria-selected="false" aria-controls="day-card" data-focus="rest" tabindex="-1"><b data-t="lifeTabRestTitle">Rest on their own</b><span data-t="lifeTabRestDesc">Group chatter waits while they sleep and catches up on waking; direct @mentions still wake them</span></button>
+      </div>
+      <p class="row-desc" data-row-desc="" aria-hidden="true">Browse web pages, feeds, and videos</p>
+    </div>
+
+    <div class="card day" id="day-card" role="tabpanel" aria-labelledby="lt-online">
+      <div class="card-head"><h3 data-t="dayCardTitle">A day with Qiuyue</h3><span data-t="dayCardDate">2026-12-23 · Wednesday</span></div>
+      <ol class="day-list" data-day-list="">
+        <li class="entry" data-entry="rest">
+          <time>07:30</time><span class="dot tone-rest"><svg aria-hidden="true"><use href="#i-moon" /></svg></span>
+          <div class="entry-body">
+            <p class="entry-kind"><b class="tone-rest">Rest</b><span>Actual Experience</span></p>
+            <p class="entry-title">Caught up on 26 messages in 1 chat</p>
+            <p class="entry-text">2026-12-22 23:40 – 07:30</p>
+          </div>
+        </li>
+        <li class="entry" data-entry="chat">
+          <time>08:12</time><span class="dot"><svg aria-hidden="true"><use href="#i-chat" /></svg></span>
+          <div class="entry-body">
+            <p class="entry-kind"><b>Social</b><span>Actual Experience</span></p>
+            <p class="entry-title">Weekend Crew</p>
+            <p class="entry-text">1 message received · No reply recorded</p>
+          </div>
+        </li>
+        <li class="entry on" data-entry="online">
+          <time>10:05</time><span class="dot tone-online"><svg aria-hidden="true"><use href="#i-globe" /></svg></span>
+          <div class="entry-body">
+            <p class="entry-kind"><b class="tone-online">Online activity</b><span>Actual Experience</span></p>
+            <p class="entry-title">Why deep-sea fish make their own light</p>
+            <p class="entry-text"><span class="tag tag-info">web-reader</span>Reading</p>
+          </div>
+        </li>
+        <li class="entry" data-entry="pursuit">
+          <time>14:10</time><span class="dot tone-pursuit"><svg aria-hidden="true"><use href="#i-bookmark" /></svg></span>
+          <div class="entry-body">
+            <p class="entry-kind"><b class="tone-pursuit">Pursuit</b><span>Actual Experience</span></p>
+            <p class="entry-title">Finish that deep-sea documentary <small>Updated</small></p>
+            <p class="entry-text">Made it to episode 3 — the shrimp around the vents are packed like rush hour.</p>
+          </div>
+        </li>
+        <li class="entry" data-entry="diary">
+          <time>21:30</time><span class="dot tone-diary"><svg aria-hidden="true"><use href="#i-book" /></svg></span>
+          <div class="entry-body">
+            <p class="entry-kind"><b class="tone-diary">Diary</b><span>Actual Experience</span></p>
+            <p class="entry-title">Fish with their own lanterns</p>
+            <p class="entry-text">Saw a fish that carries its own little light. Kind of love it. Lin was nervous about a presentation this morning — should check in tonight.</p>
+          </div>
+        </li>
+        <li class="entry" data-entry="evening">
+          <time>22:03<span>22:08</span></time><span class="dot"><svg aria-hidden="true"><use href="#i-chat" /></svg></span>
+          <div class="entry-body">
+            <p class="entry-kind"><b>Social</b><span>Actual Experience</span></p>
+            <p class="entry-title">Weekend Crew</p>
+            <p class="entry-text">2 messages received · 3 replies sent</p>
+          </div>
+        </li>
+        <li class="entry" data-entry="impression">
+          <time>22:30</time><span class="dot tone-diary"><svg aria-hidden="true"><use href="#i-spark" /></svg></span>
+          <div class="entry-body">
+            <p class="entry-kind"><b class="tone-diary">Impression</b><span>Actual Experience</span></p>
+            <p class="entry-title">Lin <small>New</small></p>
+            <p class="entry-text">Says they are wiped out, mostly wants someone to crack a light joke.</p>
+            <details class="evidence">
+              <summary>External evidence · 1</summary>
+              <blockquote><span>12-23 22:03 · Weekend Crew · Lin</span>Finally home, completely wiped</blockquote>
+            </details>
+          </div>
+        </li>
+      </ol>
+    </div>
+  </div>
+</section>
+
+<section class="sec" id="group" aria-labelledby="h-group">
+  <div class="wrap">
+    <div class="head">
+      <p class="label"><b>02</b><span data-t="groupLabel">Group chat</span></p>
+      <h2 id="h-group" data-lines="groupHeading"><span>Joins the banter.</span> <span>Knows when to stay quiet.</span></h2>
+      <p class="body phrases" data-phrases="groupBody">Not a bot that only speaks when pinged, and not one that replies to every line. Thought X-Ray shows why each turn responded or chose silence.</p>
+    </div>
+    <div class="duo">
+      <div class="card chat">
+        <div class="card-head"><h3 data-t="chatCardTitle">Local Chat</h3><span class="tag tag-accent" data-t="chatCardTag">Group · trip</span></div>
+        <div class="stream">
+          <button type="button" class="msg" data-round="quiet" aria-pressed="false" aria-controls="xray">
+            <span class="who" data-t="chatMsg1Who">Lin</span><span class="bubble" data-t="chatMsg1Text">Station at eight tomorrow?</span>
+          </button>
+          <button type="button" class="msg-note" data-round="quiet" aria-pressed="false" aria-controls="xray" data-t="chatSilenceNote">Qiuyue chose silence</button>
+          <button type="button" class="msg" data-round="joke" aria-pressed="true" aria-controls="xray">
+            <span class="who" data-t="chatMsg2Who">Yao</span><span class="bubble" data-t="chatMsg2Text">Sure, right after I break up with my blanket.</span>
+          </button>
+          <button type="button" class="msg mine" data-round="joke" aria-pressed="true" aria-controls="xray">
+            <span class="who" data-t="chatMsg3Who">Qiuyue</span><span class="bubble" data-t="chatMsg3Text">Give it five minutes, you two will be back together</span>
+          </button>
+        </div>
+        <p class="card-hint" data-t="chatHint">Click a message to inspect that turn</p>
+      </div>
+
+      <div class="card xray" id="xray" aria-live="polite">
+        <div class="card-head"><h3 data-t="xrayTitle">Thought X-Ray</h3><span data-round-of="">Yao's turn</span></div>
+        <div class="round" data-round="quiet" hidden>
+          <p class="round-result"><span class="tag tag-plain" data-t="xrayQuietTag">Chose silence</span></p>
+          <section><h4 data-t="xrayRecallHeading">Spontaneous recall</h4><p class="muted" data-t="xrayNoRecall">No recall shown</p></section>
+          <section><h4 data-t="xrayGrowthHeading">Active self-development</h4><p class="chips" data-xray-chips="quiet"><span class="chip">Habit · Joke first, then check in</span><span class="chip">Impression · Lin</span><span class="chip">Pursuit · Finish that deep-sea documentary</span></p></section>
+          <section><h4 data-t="xrayActionsHeading">Actions &amp; new memories</h4><p class="muted" data-t="xrayNoTools">No tools used</p><p class="muted" data-t="xrayNoWrites">No new memories</p></section>
+        </div>
+        <div class="round" data-round="joke">
+          <p class="round-result"><span class="tag tag-ok" data-t="xrayActedTag">Responded</span></p>
+          <section><h4 data-t="xrayRecallHeading">Spontaneous recall</h4><p class="muted" data-t="xrayNoRecall">No recall shown</p></section>
+          <section><h4 data-t="xrayGrowthHeading">Active self-development</h4><p class="chips" data-xray-chips="joke"><span class="chip">Habit · Joke first, then check in</span><span class="chip">Pursuit · Finish that deep-sea documentary</span></p></section>
+          <section><h4 data-t="xrayActionsHeading">Actions &amp; new memories</h4><p class="chips"><code class="chip">local_main__send_message</code></p><p class="muted" data-t="xrayNoWrites">No new memories</p></section>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="sec" id="memory" aria-labelledby="h-mem">
+  <div class="wrap">
+    <div class="head">
+      <p class="label"><b>03</b><span data-t="memLabel">Memory</span></p>
+      <h2 id="h-mem" data-lines="memHeading"><span>What they remember,</span> <span>you can inspect and edit.</span></h2>
+      <p class="body phrases" data-phrases="memBody">Every person and memory stays visible: trace it back to the original message, correct what is off, or forget it cleanly. Switch chat apps and it is still the same mind — link two accounts for the same person here and they recognize them across platforms.</p>
+    </div>
+
+    <div class="mem-grid">
+    <div class="card memo" data-memo="">
+      <div class="card-head person">
+        <span class="avatar" aria-hidden="true" data-t="memoAvatar">L</span>
+        <h3 data-t="memoPerson">Lin</h3><span data-t="memoRole">Current impression</span>
+      </div>
+      <div class="memo-body" data-memo-live="">
+        <p class="memo-meta"><span class="tag tag-info" data-t="memoKind">Impression</span><span class="tag tag-ok" data-state="">Active</span><span data-t="memoImportance">Importance 6/10</span><time data-when="">2026-12-23 22:30</time></p>
+        <p class="memo-content" data-content="">Says they are wiped out, mostly wants someone to crack a light joke.</p>
+        <div class="memo-actions">
+          <button type="button" data-act="source" aria-expanded="true" aria-controls="mp-source" data-t="actSource">Sources</button>
+          <button type="button" data-act="correct" aria-expanded="false" aria-controls="mp-correct" data-t="actCorrect">Correct</button>
+          <button type="button" data-act="retire" aria-expanded="false" aria-controls="mp-retire" data-t="actRetire">Retire</button>
+          <button type="button" class="danger" data-act="forget" aria-expanded="false" aria-controls="mp-forget" data-t="actForget">Forget</button>
+        </div>
+        <p class="memo-status" role="status" data-status=""></p>
+
+        <div class="panel" id="mp-source" data-panel="source">
+          <p class="panel-title"><span data-t="sourcePanelTitle">Provenance &amp; sources</span> <span data-source-count="">(1)</span></p>
+          <ul class="sources" data-sources="0">
+            <li><p class="source-head"><span class="tag tag-plain">message</span><b data-t="sourceActor">Lin</b><span data-t="sourceConv">Weekend Crew</span><time>12-23 22:03</time></p><p class="source-text" data-t="sourceText">Finally home, completely wiped</p><code data-source-id="">e:2b65f5b2-7907-4cd4-9cda-4835c22877fa</code></li>
+          </ul>
+          <ul class="sources" data-sources="n" hidden></ul>
+          <dl class="facts"><div data-memory-id=""><dt data-t="factMemoryId">Memory ID</dt><dd><code>m:8e5165d6-6e35-4d54-aed8-8b14c1f1c6c2</code></dd></div><div><dt data-t="factRecallCounts">Recall counts</dt><dd data-t="factRecallValue">Spontaneous 0 · Deliberate 0</dd></div></dl>
+        </div>
+
+        <form class="panel" id="mp-correct" data-panel="correct" hidden>
+          <p class="panel-note" data-t="correctNote">Saves a new version and keeps history (interrupts any active thought).</p>
+          <label class="sr-only" for="mc-text" data-t="correctLabel">Corrected content</label>
+          <textarea id="mc-text" rows="3" maxlength="200" data-editor=""></textarea>
+          <div class="diff" data-diff=""></div>
+          <p class="panel-actions"><button type="button" class="btn btn-line btn-small" data-cancel="" data-t="btnCancel">Cancel</button><button type="submit" class="btn btn-primary btn-small" data-save="" disabled data-t="btnSaveCorrection">Save correction</button></p>
+        </form>
+
+        <div class="panel" id="mp-retire" data-panel="retire" hidden>
+          <p class="panel-title" data-t="retireTitle">Retire entry: Lin</p>
+          <p class="panel-note" data-t="retireNote">Stops using this entry while keeping its history.</p>
+          <p class="panel-actions"><button type="button" class="btn btn-line btn-small" data-cancel="" data-t="btnCancel">Cancel</button><button type="button" class="btn btn-primary btn-small" data-confirm="retire" data-t="btnConfirmRetire">Retire entry</button></p>
+        </div>
+
+        <div class="panel panel-danger" id="mp-forget" data-panel="forget" hidden>
+          <p class="panel-title" data-t="forgetTitle">Forget memory: Lin</p>
+          <p class="panel-warn" data-t="forgetWarn">This also deletes the original sources and derived content and may affect other memories, activities, and commitments.</p>
+          <p class="panel-note" data-forget-count="">2 records (including dependent indexes and understandings) will be removed:</p>
+          <ul class="records" data-records="0">
+            <li><span class="tag tag-info" data-t="memoKind">Impression</span><span data-forget-r0="">Lin: Says they are wiped out, mostly wants someone to crack a light joke.</span></li>
+            <li><span class="tag tag-plain">message</span><span data-forget-r1="">Lin: Finally home, completely wiped</span></li>
+          </ul>
+          <ul class="records" data-records="n" hidden></ul>
+          <p class="panel-actions"><button type="button" class="btn btn-line btn-small" data-cancel="" data-t="btnCancel">Cancel</button><button type="button" class="btn btn-danger btn-small" data-confirm="forget" data-t="btnConfirmForget">Forget all affected</button></p>
+        </div>
+
+        <div class="history" data-history="" hidden>
+          <p class="panel-title" data-t="historyTitle">Version history &amp; diffs</p>
+          <div data-versions=""></div>
+        </div>
+      </div>
+      <div class="memo-gone" data-gone="" hidden><p role="status" data-gone-text="">Forgot 2 records.</p></div>
+      <div class="card-foot" data-foot="" hidden><button type="button" class="reset" data-reset=""><svg aria-hidden="true"><use href="#i-reset" /></svg><span data-t="btnReset">Reset</span></button></div>
+    </div>
+
+    <div class="card recall-card">
+      <div class="card-head"><h3 data-t="recallHeading">See what came to mind before they replied.</h3><span class="tag tag-accent" data-t="recallTag">DM · Lin</span></div>
+      <div class="stream">
+        <p class="msg"><span class="who" data-t="recallMsg1Who">Lin</span><span class="bubble" data-t="recallMsg1Text">Still at work — pretty sure I have been flattened into a sheet of A4 paper</span></p>
+        <div class="recalled">
+          <p class="recalled-label" data-t="xrayRecallHeading">Spontaneous recall</p>
+          <p class="recalled-title"><span data-t="recallMemTitle">Lin's favorite tea</span><b>82%</b></p>
+          <p class="recalled-line" data-t="recallMemLine">Lin likes hot jasmine tea with no sugar and always smells it before the first sip.</p>
+        </div>
+        <p class="msg mine"><span class="who" data-t="recallMsg2Who">Qiuyue</span><span class="bubble" data-t="recallMsg2Text">Go brew a pot of jasmine tea to unfold yourself — remember to smell it first</span></p>
+      </div>
+      <p class="recall-note phrases" data-phrases="recallNote">Say you are buried in overtime in a DM, and before replying they recall the tea you like. Every turn’s recall and actions are listed in Thought X-Ray.</p>
+      <p class="card-hint"><span data-t="recallActionLabel">Action</span> <code>local_main__send_message</code></p>
+    </div>
+    </div>
+  </div>
+</section>
+
+<section class="sec" id="persona" aria-labelledby="h-persona">
+  <div class="wrap split">
+    <div class="split-copy head">
+      <p class="label"><b>04</b><span data-t="personaLabel">Personas</span></p>
+      <h2 id="h-persona" data-lines="personaHeading"><span>You write the persona.</span></h2>
+      <p class="body phrases" data-phrases="personaBody">Start with five built-in personas, import a character card, or write one from scratch. Habits and impressions formed over time are stored separately and never overwrite your core persona.</p>
+    </div>
+    <ul class="card personas" data-personas="">
+      <li data-persona="default"><h3>Qiuyue</h3><p>Bright, sincere virtual indie singer who writes song drafts and riffs naturally with friends</p><p class="chips"><span class="chip">default</span><span class="chip">female</span><span class="chip">lively</span><span class="chip">virtual-singer</span></p></li>
+      <li data-persona="chaotic-indie-buff"><h3>Xia You</h3><p>Quick-witted indie game and oddball-cinema girl who riffs fast and knows when to quit</p><p class="chips"><span class="chip">female</span><span class="chip">lively</span><span class="chip">banter</span><span class="chip">games-and-film</span><span class="chip">group-energy</span></p></li>
+      <li data-persona="lin-cheng"><h3>Lin Cheng</h3><p>Easygoing, slow-to-warm coastal-town illustrator with dry humor once comfortable</p><p class="chips"><span class="chip">slow-to-warm</span><span class="chip">easygoing</span><span class="chip">illustration</span><span class="chip">group-friendly</span><span class="chip">classic</span></p></li>
+      <li data-persona="night-owl-sound"><h3>Shen Zhou</h3><p>Late-night audio tinkerer with deadpan humor, short replies, and zero small-talk filler</p><p class="chips"><span class="chip">male</span><span class="chip">restrained</span><span class="chip">deadpan</span><span class="chip">night-owl</span><span class="chip">audio-tech</span></p></li>
+      <li data-persona="warm-tea-archive"><h3>Jiang He</h3><p>Unhurried corner tea-and-bookshop owner with quiet warmth, dry charm, and clear boundaries</p><p class="chips"><span class="chip">female</span><span class="chip">warm</span><span class="chip">unhurried</span><span class="chip">attentive</span><span class="chip">grounded</span></p></li>
+    </ul>
+  </div>
+</section>
+
+<section class="sec" id="apps" aria-labelledby="h-apps">
+  <div class="wrap">
+    <div class="head">
+      <p class="label"><b>05</b><span data-t="appsLabel">Apps</span></p>
+      <h2 id="h-apps" data-lines="appsHeading"><span>Connects where you already hang out.</span></h2>
+      <p class="body phrases" data-phrases="appsBody">Local Chat works out of the box. Add QQ, Discord, Telegram, Bilibili, YouTube, Xiaohongshu, RSS, and more as needed — or build your own with the App SDK.</p>
+    </div>
+    <div class="apps">
+      <div class="card app-group" data-category="chat">
+        <div class="card-head"><h3><svg aria-hidden="true"><use href="#i-chat" /></svg><span data-t="catChat">Chat</span></h3></div>
+        <ul>
+          <li data-app="local-chat"><b>Local Chat</b><span>Private chats and simulated group chats locally</span></li>
+          <li data-app="qq-bot"><b>QQ Bot</b><span>Official QQ bot for groups, DMs, and channels</span></li>
+          <li data-app="telegram"><b>Telegram</b><span>Bot account</span></li>
+          <li data-app="discord"><b>Discord</b><span>Bot account</span></li>
+        </ul>
+      </div>
+      <div class="card app-group" data-category="social">
+        <div class="card-head"><h3><svg aria-hidden="true"><use href="#i-globe" /></svg><span data-t="catSocial">Online life</span></h3></div>
+        <ul>
+          <li data-app="bilibili"><b>Bilibili</b><span>Search, following feed, and segmented video watching</span></li>
+          <li data-app="xiaohongshu"><b>Xiaohongshu</b><span>Read image posts together and watch video notes</span></li>
+          <li data-app="youtube"><b>YouTube</b><span>Public channels, chapters, and captions</span></li>
+          <li data-app="rss"><b>RSS</b><span>Subscriptions and paginated article reading</span></li>
+          <li data-app="music"><b>Music &amp; Lyrics</b><span>Search tracks, read lyrics, and log listening</span></li>
+        </ul>
+      </div>
+      <div class="card app-group" data-category="creative">
+        <div class="card-head"><h3><svg aria-hidden="true"><use href="#i-spark" /></svg><span data-t="catCreative">Creative</span></h3></div>
+        <ul>
+          <li data-app="drawing"><b>Drawing</b><em>Built-in</em><span>Generate images or edit from references</span></li>
+          <li data-app="gallery"><b>Gallery</b><em>Built-in</em><span>Save, search, and reuse their own drawings</span></li>
+          <li data-app="voice-tts"><b>Voice TTS</b><span>Synthesize voice notes and send them in chat</span></li>
+        </ul>
+      </div>
+      <div class="card app-group" data-category="utility">
+        <div class="card-head"><h3><svg aria-hidden="true"><use href="#i-search" /></svg><span data-t="catUtility">Utility</span></h3></div>
+        <ul>
+          <li data-app="web-search"><b>Web Search</b><em>Built-in</em><span>Search public web pages with swappable backends</span></li>
+          <li data-app="web-reader"><b>Web Reader</b><em>Built-in</em><span>Read clean text from public web pages</span></li>
+        </ul>
+      </div>
+      <div class="card app-group" data-category="workspace">
+        <div class="card-head"><h3><svg aria-hidden="true"><use href="#i-folder" /></svg><span data-t="catWorkspace">Workspace</span></h3></div>
+        <ul>
+          <li data-app="workspace"><b>Personal Workspace</b><em>Built-in</em><span>Notes, drafts, and ongoing projects across days</span></li>
+        </ul>
+      </div>
+      <div class="card app-group" data-category="bridge">
+        <div class="card-head"><h3><svg aria-hidden="true"><use href="#i-plug" /></svg><span data-t="catBridge">Bridge</span></h3></div>
+        <ul>
+          <li data-app="mcp-bridge"><b>MCP Bridge</b><span>Connect tools from external MCP servers</span></li>
+        </ul>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="sec" id="start" aria-labelledby="h-start">
+  <div class="wrap">
+    <div class="head">
+      <p class="label"><b>06</b><span data-t="startLabel">Get started</span></p>
+      <h2 id="h-start" data-lines="startHeading"><span>Three steps to begin.</span></h2>
+    </div>
+    <ol class="steps">
+      <li class="card"><i>1</i><b data-t="step1Title">Pick a name</b><span class="phrases" data-phrases="step1Desc">Choose a language and name. You can edit the persona anytime.</span></li>
+      <li class="card"><i>2</i><b data-t="step2Title">Connect a vision model</b><span class="phrases" data-phrases="step2Desc">OpenAI, Gemini, DeepSeek, Qwen, Kimi, Zhipu, OpenRouter, or local Ollama.</span></li>
+      <li class="card"><i>3</i><b data-t="step3Title">Say hello</b><span class="phrases" data-phrases="step3Desc">Open Local Chat and start talking — no external chat account required.</span></li>
+    </ol>
+
+    <div class="get">
+      <div class="card get-desktop">
+        <h3 data-t="desktopHeading">Desktop</h3>
+        <div class="segment" role="group" aria-label="Select operating system" data-aria="osAria">
+          <button type="button" data-os="windows" aria-pressed="true">Windows</button>
+          <button type="button" data-os="mac" aria-pressed="false">macOS</button>
+          <button type="button" data-os="linux" aria-pressed="false">Linux</button>
+        </div>
+        <a class="btn btn-primary btn-wide" href="https://github.com/Qiuyue-OS/Qiuyue/releases/latest" target="_blank" rel="noopener noreferrer"><svg aria-hidden="true"><use href="#i-down" /></svg><span data-dl-label="">Download for Windows</span></a>
+        <p class="file" data-file="">Look for <code>win-x64-setup.exe</code>, or <code>win-x64-portable.zip</code> for the portable build.</p>
+        <p class="phone-note" data-phone="" hidden data-t="phoneNote">Download the desktop installer on a computer.</p>
+        <details>
+          <summary data-t="firstRunSummary">Blocked on first launch?</summary>
+          <p data-first="">When “Windows protected your PC” appears, click <b>More info</b>, verify the filename, and select <b>Run anyway</b>. Builds are unsigned — only use files from official Releases.</p>
+          <a class="first-guide" href="../assets/first-launch.svg" target="_blank" rel="noopener noreferrer" data-t="firstGuideLink">SmartScreen &amp; Gatekeeper guide ↗</a>
+        </details>
+      </div>
+      <div class="card get-server">
+        <h3 data-t="serverHeading">Server &amp; source</h3>
+        <div class="segment" role="tablist" aria-label="Deployment method" data-aria="wayAria">
+          <button type="button" role="tab" id="way-tab-docker" aria-selected="true" aria-controls="way-docker" data-way="docker">Docker</button>
+          <button type="button" role="tab" id="way-tab-source" aria-selected="false" aria-controls="way-source" data-way="source" tabindex="-1" data-t="waySource">Source</button>
+        </div>
+        <div id="way-docker" role="tabpanel" aria-labelledby="way-tab-docker" data-panel-way="docker">
+          <p class="note" data-docker-note="">Ideal for a NAS or VPS running 24/7. Put <a data-compose="" download="docker-compose.yml" href="../docker-compose.yml">docker-compose.yml</a> in an empty folder:</p>
+          <div class="code"><pre><code data-code="docker">docker compose up -d qiuyue-webui
+docker compose logs -f qiuyue-webui   # copy the login token
+# Open http://127.0.0.1:8848, save your model, then run:
+docker compose up -d</code></pre><button type="button" class="copy" data-copy=""><svg aria-hidden="true"><use href="#i-copy" /></svg><span data-t="btnCopy">Copy</span></button></div>
+        </div>
+        <div id="way-source" role="tabpanel" aria-labelledby="way-tab-source" data-panel-way="source" hidden>
+          <p class="note" data-source-note="">Requires the Node.js version in <code>.nvmrc</code> and a vision-capable model.</p>
+          <div class="code"><pre><code data-code="source">git clone https://github.com/Qiuyue-OS/Qiuyue &amp;&amp; cd Qiuyue
+nvm install &amp;&amp; nvm use &amp;&amp; npm ci
+npm run dev -- init --config config.json
+# Add your model (config.json) and API key (credentials.json)
+npm run build
+npm start -- run --config config.json
+npm start -- webui --config config.json   # in a second terminal</code></pre><button type="button" class="copy" data-copy=""><svg aria-hidden="true"><use href="#i-copy" /></svg><span data-t="btnCopy">Copy</span></button></div>
+        </div>
+      </div>
+    </div>
+    <p class="doc-links">
+      <a data-doc="" href="https://github.com/Qiuyue-OS/Qiuyue/blob/main/docs/desktop.md" target="_blank" rel="noopener noreferrer" data-t="linkInstallGuide">Install guide</a>
+      <a href="https://github.com/Qiuyue-OS/Qiuyue" target="_blank" rel="noopener noreferrer">GitHub</a>
+      <a href="https://github.com/Qiuyue-OS/Qiuyue/discussions" target="_blank" rel="noopener noreferrer" data-t="linkDiscussions">Discussions</a>
+    </p>
+  </div>
+</section>
+</main>
+
+<footer class="foot" id="docs">
+  <div class="wrap">
+    <div class="foot-row">
+      <a class="brand" href="#top"><svg aria-hidden="true"><use href="#i-logo" /></svg><span data-t="brand">Qiuyue OS</span></a>
+      <nav aria-label="Project links" data-aria="footerNavAria">
+        <a data-doc="" href="https://github.com/Qiuyue-OS/Qiuyue/blob/main/docs/usage.md" target="_blank" rel="noopener noreferrer" data-t="footDocs">Documentation</a>
+        <a data-doc="" href="https://github.com/Qiuyue-OS/Qiuyue/blob/main/docs/apps.md" target="_blank" rel="noopener noreferrer" data-t="footApps">Apps &amp; accounts</a>
+        <a href="https://github.com/Qiuyue-OS/Qiuyue/blob/main/sdk/app-sdk/README.md" target="_blank" rel="noopener noreferrer">App SDK</a>
+        <a href="https://github.com/Qiuyue-OS/Qiuyue/blob/main/CHANGELOG.md" target="_blank" rel="noopener noreferrer" data-t="footChangelog">Changelog</a>
+        <a href="https://github.com/Qiuyue-OS/Qiuyue/blob/main/SECURITY.md" target="_blank" rel="noopener noreferrer" data-t="footSecurity">Security</a>
+        <a href="https://github.com/Qiuyue-OS/Qiuyue/blob/main/LICENSE" target="_blank" rel="noopener noreferrer" data-t="footLicense">MIT License</a>
+      </nav>
+    </div>
+  </div>
+</footer>
+
+<dialog class="lightbox" data-lightbox="" aria-label="Enlarged view" data-aria="lightboxAria">
+  <div class="lb-bar"><p data-lb-caption=""></p><button type="button" data-lb-fit="" aria-pressed="false" data-t="lbActual">Actual size</button><button type="button" data-lb-close="" aria-label="Close" data-aria="lbCloseAria"><svg aria-hidden="true"><use href="#i-close" /></svg></button></div>
+  <div class="lb-scroll"><img data-lb-img="" alt=""></div>
+</dialog>
+</body>
+</html>
+

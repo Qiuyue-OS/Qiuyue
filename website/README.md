@@ -12,7 +12,18 @@ python3 -m http.server -d website 4173
 npx --yes serve website -l 4173
 ```
 
-Then open `http://127.0.0.1:4173` (add `?lang=en` or `?lang=zh` to force a language).
+Then open `http://127.0.0.1:4173` (Chinese canonical entry; auto-detects browser language) or `http://127.0.0.1:4173/en/` (static English entry; add `?lang=en` or `?lang=zh` to override on `/`).
+
+## Static English Entry & SEO / LLM Files
+
+- `en/index.html` — static English entry page deterministically generated from `index.html` + `i18n.js` so search engines and non-JS LLM crawlers receive complete English HTML, metadata, and JSON-LD without maintaining a second copy by hand. Regenerate with:
+
+```bash
+node scripts/build-website-en.mjs
+```
+
+- `robots.txt` & `sitemap.xml` — explicit crawl permissions for search engines and AI retrieval bots, plus bilingual `hreflang` sitemap entries (`/` and `/en/`) and `llms*.txt`.
+- `llms.txt` & `llms-full.txt` — `llmstxt.org`-compliant index and structured bilingual Markdown reference for RAG, AI search, and coding assistants.
 
 ## Deployment
 

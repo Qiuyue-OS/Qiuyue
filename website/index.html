@@ -1,23 +1,27 @@
 <!doctype html>
-<html lang="zh-CN" data-lang="zh">
+<html lang="zh-CN" data-lang="zh" data-static-lang="zh">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>秋月 OS — 开源的数字生命操作系统</title>
 <meta name="description" content="在你的电脑上养一个数字生命：没人找时忙自己的事，在群里像朋友一样接话，聊过的事记得住。人设由你写，日子由 TA 过。">
+<meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1">
 <meta name="theme-color" content="#fcfbf9">
 <link rel="canonical" href="https://qiuyue-os.github.io/">
-<link rel="alternate" hreflang="zh-CN" href="https://qiuyue-os.github.io/?lang=zh">
-<link rel="alternate" hreflang="en" href="https://qiuyue-os.github.io/?lang=en">
+<link rel="alternate" hreflang="zh-CN" href="https://qiuyue-os.github.io/">
+<link rel="alternate" hreflang="en" href="https://qiuyue-os.github.io/en/">
 <link rel="alternate" hreflang="x-default" href="https://qiuyue-os.github.io/">
+<link rel="alternate" type="text/markdown" href="https://qiuyue-os.github.io/llms.txt" title="Qiuyue OS LLMs.txt">
+<link rel="alternate" type="text/markdown" href="https://qiuyue-os.github.io/llms-full.txt" title="Qiuyue OS Full Documentation for LLMs">
 <meta property="og:type" content="website">
 <meta property="og:locale" content="zh_CN">
 <meta property="og:locale:alternate" content="en_US">
-<meta property="og:site_name" content="Qiuyue OS">
+<meta property="og:site_name" content="秋月 OS">
 <meta property="og:url" content="https://qiuyue-os.github.io/">
 <meta property="og:title" content="秋月 OS — 开源的数字生命操作系统">
 <meta property="og:description" content="在你的电脑上养一个数字生命：没人找时忙自己的事，在群里像朋友一样接话，聊过的事记得住。人设由你写，日子由 TA 过。">
 <meta property="og:image" content="https://qiuyue-os.github.io/assets/social-preview-zh.png">
+<meta property="og:image:type" content="image/png">
 <meta property="og:image:width" content="1280">
 <meta property="og:image:height" content="640">
 <meta property="og:image:alt" content="秋月 OS：开源的数字生命操作系统，所有 App 里的同一个 TA，过着属于自己的日子。">
@@ -26,30 +30,143 @@
 <meta name="twitter:description" content="在你的电脑上养一个数字生命：没人找时忙自己的事，在群里像朋友一样接话，聊过的事记得住。人设由你写，日子由 TA 过。">
 <meta name="twitter:image" content="https://qiuyue-os.github.io/assets/social-preview-zh.png">
 <meta name="twitter:image:alt" content="秋月 OS：开源的数字生命操作系统，所有 App 里的同一个 TA，过着属于自己的日子。">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "Organization",
+      "@id": "https://qiuyue-os.github.io/#organization",
+      "name": "Qiuyue-OS",
+      "alternateName": "秋月 OS",
+      "url": "https://qiuyue-os.github.io/",
+      "logo": {
+        "@type": "ImageObject",
+        "url": "https://qiuyue-os.github.io/assets/favicon.svg"
+      },
+      "sameAs": [
+        "https://github.com/Qiuyue-OS",
+        "https://github.com/Qiuyue-OS/Qiuyue",
+        "https://www.npmjs.com/package/@qiuyue-os/app-sdk"
+      ]
+    },
+    {
+      "@type": "WebSite",
+      "@id": "https://qiuyue-os.github.io/#website",
+      "name": "秋月 OS",
+      "alternateName": ["Qiuyue OS", "Qiuyue Digital Life OS"],
+      "url": "https://qiuyue-os.github.io/",
+      "inLanguage": ["zh-CN", "en"],
+      "publisher": { "@id": "https://qiuyue-os.github.io/#organization" }
+    },
+    {
+      "@type": "WebPage",
+      "@id": "https://qiuyue-os.github.io/#webpage",
+      "url": "https://qiuyue-os.github.io/",
+      "name": "秋月 OS — 开源的数字生命操作系统",
+      "description": "在你的电脑上养一个数字生命：没人找时忙自己的事，在群里像朋友一样接话，聊过的事记得住。人设由你写，日子由 TA 过。",
+      "inLanguage": "zh-CN",
+      "isPartOf": { "@id": "https://qiuyue-os.github.io/#website" },
+      "about": { "@id": "https://qiuyue-os.github.io/#software" },
+      "primaryImageOfPage": {
+        "@type": "ImageObject",
+        "url": "https://qiuyue-os.github.io/assets/chronicle-zh-desktop.webp",
+        "width": 2470,
+        "height": 1921
+      }
+    },
+    {
+      "@type": ["SoftwareApplication", "SoftwareSourceCode"],
+      "@id": "https://qiuyue-os.github.io/#software",
+      "name": "秋月 OS",
+      "alternateName": ["Qiuyue OS", "Qiuyue Digital Life OS"],
+      "description": "开源、本地优先的数字生命操作系统：单一注意力流跨 App 运行，具备自主生活记录、自然群聊分寸与思考透视、可溯源可修正可级联删除的 SQLite 长期记忆、5 套双语预置人设及 16 个官方与内置应用。",
+      "applicationCategory": "UtilitiesApplication",
+      "applicationSubCategory": "Digital Life Operating System",
+      "operatingSystem": "Windows, macOS, Linux",
+      "license": "https://opensource.org/license/mit",
+      "isAccessibleForFree": true,
+      "offers": {
+        "@type": "Offer",
+        "price": "0",
+        "priceCurrency": "USD"
+      },
+      "url": "https://qiuyue-os.github.io/",
+      "codeRepository": "https://github.com/Qiuyue-OS/Qiuyue",
+      "downloadUrl": "https://github.com/Qiuyue-OS/Qiuyue/releases/latest",
+      "installUrl": "https://qiuyue-os.github.io/#start",
+      "releaseNotes": "https://github.com/Qiuyue-OS/Qiuyue/blob/main/CHANGELOG.md",
+      "programmingLanguage": "TypeScript",
+      "runtimePlatform": "Node.js 24, Tauri v2, Docker",
+      "inLanguage": ["zh-CN", "en"],
+      "screenshot": [
+        {
+          "@type": "ImageObject",
+          "url": "https://qiuyue-os.github.io/assets/chronicle-zh-desktop.webp",
+          "width": 2470,
+          "height": 1921,
+          "caption": "秋月 OS 生活记录页实机界面（桌面端）"
+        },
+        {
+          "@type": "ImageObject",
+          "url": "https://qiuyue-os.github.io/assets/chronicle-zh-mobile.webp",
+          "width": 1068,
+          "height": 1659,
+          "caption": "秋月 OS 生活记录页实机界面（移动端）"
+        },
+        {
+          "@type": "ImageObject",
+          "url": "https://qiuyue-os.github.io/assets/social-preview-zh.png",
+          "width": 1280,
+          "height": 640,
+          "caption": "秋月 OS：开源的数字生命操作系统"
+        }
+      ],
+      "featureList": [
+        "自主日常生活与时间轴「生活记录」（线上探索、跨天追求、写日记、自主休息）",
+        "自然群聊接梗与主动保持沉默，配合「思考透视」查看每轮召回、习惯与动作",
+        "本地 SQLite 长期记忆：支持外部证据溯源、版本对比修正、停用、级联删除与跨平台账号关联",
+        "内置 5 套中英双语预置人设、角色卡导入与独立存放的日常习惯演化",
+        "16 个真实可用应用（5 个内置应用 + 11 个官方应用包）及零依赖 MIT 开源 App SDK v3",
+        "本地优先运行：支持桌面安装包/便携版、Docker Compose 与 Node.js 24 源码部署，可接入云端或本地 Ollama 视觉模型"
+      ],
+      "author": { "@id": "https://qiuyue-os.github.io/#organization" },
+      "publisher": { "@id": "https://qiuyue-os.github.io/#organization" }
+    }
+  ]
+}
+</script>
 <link rel="icon" type="image/svg+xml" href="assets/favicon.svg">
 <link rel="modulepreload" href="i18n.js">
 <link rel="stylesheet" href="fonts.css">
 <link rel="stylesheet" href="styles.css">
-<noscript><style>html[data-lang="en"] body { visibility: visible !important; }</style></noscript>
+<noscript><style>html[data-lang] body { visibility: visible !important; }</style></noscript>
 <script>
   // Pick the locale before first paint, including when browser storage is blocked.
   (() => {
     const root = document.documentElement;
+    const staticLang = root.dataset.staticLang === 'en' ? 'en' : 'zh';
     const query = (new URLSearchParams(location.search).get('lang') || '').trim().toLowerCase();
-    let saved = '';
-    try { saved = (localStorage.getItem('qiuyue.site.lang') || '').trim().toLowerCase(); } catch {}
-    const preferred = Array.isArray(navigator.languages) && navigator.languages.length
-      ? navigator.languages
-      : (navigator.language ? [navigator.language] : []);
-    let detected = 'en';
-    for (const raw of preferred) {
-      const tag = String(raw || '').trim().toLowerCase();
-      if (tag === 'zh' || tag.startsWith('zh-') || tag.startsWith('zh_')) { detected = 'zh'; break; }
-      if (tag === 'en' || tag.startsWith('en-') || tag.startsWith('en_')) { detected = 'en'; break; }
+    let language = staticLang;
+    if (staticLang === 'en') {
+      language = query === 'zh' || query === 'en' ? query : 'en';
+    } else {
+      let saved = '';
+      try { saved = (localStorage.getItem('qiuyue.site.lang') || '').trim().toLowerCase(); } catch {}
+      const preferred = Array.isArray(navigator.languages) && navigator.languages.length
+        ? navigator.languages
+        : (navigator.language ? [navigator.language] : []);
+      let detected = 'en';
+      for (const raw of preferred) {
+        const tag = String(raw || '').trim().toLowerCase();
+        if (tag === 'zh' || tag.startsWith('zh-') || tag.startsWith('zh_')) { detected = 'zh'; break; }
+        if (tag === 'en' || tag.startsWith('en-') || tag.startsWith('en_')) { detected = 'en'; break; }
+      }
+      language = [query, saved].find(value => value === 'en' || value === 'zh') || detected;
     }
-    const language = [query, saved].find(value => value === 'en' || value === 'zh') || detected;
     root.lang = language === 'zh' ? 'zh-CN' : 'en';
     root.dataset.lang = language;
+    if (language !== staticLang) delete root.dataset.i18nReady;
   })();
 </script>
 <script type="module" src="app.js"></script>
@@ -90,7 +207,7 @@
     </nav>
     <div class="top-end">
       <a class="top-git" href="https://github.com/Qiuyue-OS/Qiuyue" target="_blank" rel="noopener noreferrer" aria-label="GitHub 仓库" data-aria="gitAria"><svg aria-hidden="true" class="fill"><use href="#i-git"/></svg><span>GitHub</span></a>
-      <a class="lang-switch" id="language" href="?lang=en" lang="en" hreflang="en" aria-label="Switch to English">EN</a>
+      <a class="lang-switch" id="language" href="en/" lang="en" hreflang="en" aria-label="Switch to English">EN</a>
       <a class="btn btn-small btn-primary" href="#start" data-t="navDownload">下载</a>
     </div>
   </div>
@@ -143,7 +260,7 @@
     </div>
 
     <div class="card day" id="day-card" role="tabpanel" aria-labelledby="lt-online">
-      <div class="card-head"><strong data-t="dayCardTitle">秋月的一天</strong><span data-t="dayCardDate">2026-12-23 · 星期三</span></div>
+      <div class="card-head"><h3 data-t="dayCardTitle">秋月的一天</h3><span data-t="dayCardDate">2026-12-23 · 星期三</span></div>
       <ol class="day-list" data-day-list>
         <li class="entry" data-entry="rest">
           <time>07:30</time><span class="dot tone-rest"><svg aria-hidden="true"><use href="#i-moon"/></svg></span>
@@ -219,7 +336,7 @@
     </div>
     <div class="duo">
       <div class="card chat">
-        <div class="card-head"><strong data-t="chatCardTitle">本地对话</strong><span class="tag tag-accent" data-t="chatCardTag">群聊 · trip</span></div>
+        <div class="card-head"><h3 data-t="chatCardTitle">本地对话</h3><span class="tag tag-accent" data-t="chatCardTag">群聊 · trip</span></div>
         <div class="stream">
           <button type="button" class="msg" data-round="quiet" aria-pressed="false" aria-controls="xray">
             <span class="who" data-t="chatMsg1Who">小林</span><span class="bubble" data-t="chatMsg1Text">明早八点，车站见？</span>
@@ -236,7 +353,7 @@
       </div>
 
       <div class="card xray" id="xray" aria-live="polite">
-        <div class="card-head"><strong data-t="xrayTitle">思考透视</strong><span data-round-of>阿遥的消息这一轮</span></div>
+        <div class="card-head"><h3 data-t="xrayTitle">思考透视</h3><span data-round-of>阿遥的消息这一轮</span></div>
         <div class="round" data-round="quiet" hidden>
           <p class="round-result"><span class="tag tag-plain" data-t="xrayQuietTag">主动保持沉默（Silence）</span></p>
           <section><h4 data-t="xrayRecallHeading">自动唤醒的记忆</h4><p class="muted" data-t="xrayNoRecall">暂无召回记录</p></section>
@@ -266,7 +383,7 @@
     <div class="card memo" data-memo>
       <div class="card-head person">
         <span class="avatar" aria-hidden="true" data-t="memoAvatar">小</span>
-        <strong data-t="memoPerson">小林</strong><span data-t="memoRole">当前印象</span>
+        <h3 data-t="memoPerson">小林</h3><span data-t="memoRole">当前印象</span>
       </div>
       <div class="memo-body" data-memo-live>
         <p class="memo-meta"><span class="tag tag-info" data-t="memoKind">印象</span><span class="tag tag-ok" data-state>生效中</span><span data-t="memoImportance">重要度 6/10</span><time data-when>2026-12-23 22:30</time></p>
@@ -367,7 +484,7 @@
     </div>
     <div class="apps">
       <div class="card app-group" data-category="chat">
-        <div class="card-head"><strong><svg aria-hidden="true"><use href="#i-chat"/></svg><span data-t="catChat">聊天</span></strong></div>
+        <div class="card-head"><h3><svg aria-hidden="true"><use href="#i-chat"/></svg><span data-t="catChat">聊天</span></h3></div>
         <ul>
           <li data-app="local-chat"><b>本地对话</b><span>直接在本地私聊或模拟群聊</span></li>
           <li data-app="qq-bot"><b>QQ 官方机器人</b><span>群聊、单聊与频道</span></li>
@@ -376,7 +493,7 @@
         </ul>
       </div>
       <div class="card app-group" data-category="social">
-        <div class="card-head"><strong><svg aria-hidden="true"><use href="#i-globe"/></svg><span data-t="catSocial">线上生活</span></strong></div>
+        <div class="card-head"><h3><svg aria-hidden="true"><use href="#i-globe"/></svg><span data-t="catSocial">线上生活</span></h3></div>
         <ul>
           <li data-app="bilibili"><b>B 站</b><span>搜索、看关注动态、分段看视频</span></li>
           <li data-app="xiaohongshu"><b>小红书</b><span>图文一起读、分段看视频笔记</span></li>
@@ -386,7 +503,7 @@
         </ul>
       </div>
       <div class="card app-group" data-category="creative">
-        <div class="card-head"><strong><svg aria-hidden="true"><use href="#i-spark"/></svg><span data-t="catCreative">创作</span></strong></div>
+        <div class="card-head"><h3><svg aria-hidden="true"><use href="#i-spark"/></svg><span data-t="catCreative">创作</span></h3></div>
         <ul>
           <li data-app="drawing"><b>图像生成</b><em>内置</em><span>生成图片，或照参考图改图</span></li>
           <li data-app="gallery"><b>作品画廊</b><em>内置</em><span>保存、检索和复用自己的画</span></li>
@@ -394,20 +511,20 @@
         </ul>
       </div>
       <div class="card app-group" data-category="utility">
-        <div class="card-head"><strong><svg aria-hidden="true"><use href="#i-search"/></svg><span data-t="catUtility">工具</span></strong></div>
+        <div class="card-head"><h3><svg aria-hidden="true"><use href="#i-search"/></svg><span data-t="catUtility">工具</span></h3></div>
         <ul>
           <li data-app="web-search"><b>联网搜索</b><em>内置</em><span>搜公开网页，后端可换</span></li>
           <li data-app="web-reader"><b>网页阅读</b><em>内置</em><span>读公开网页的正文</span></li>
         </ul>
       </div>
       <div class="card app-group" data-category="workspace">
-        <div class="card-head"><strong><svg aria-hidden="true"><use href="#i-folder"/></svg><span data-t="catWorkspace">工作区</span></strong></div>
+        <div class="card-head"><h3><svg aria-hidden="true"><use href="#i-folder"/></svg><span data-t="catWorkspace">工作区</span></h3></div>
         <ul>
           <li data-app="workspace"><b>个人工作区</b><em>内置</em><span>笔记、草稿与跨天持续的事</span></li>
         </ul>
       </div>
       <div class="card app-group" data-category="bridge">
-        <div class="card-head"><strong><svg aria-hidden="true"><use href="#i-plug"/></svg><span data-t="catBridge">桥接</span></strong></div>
+        <div class="card-head"><h3><svg aria-hidden="true"><use href="#i-plug"/></svg><span data-t="catBridge">桥接</span></h3></div>
         <ul>
           <li data-app="mcp-bridge"><b>MCP 桥接</b><span>接入外部 MCP 服务端的工具</span></li>
         </ul>

@@ -4,6 +4,8 @@
 export const COPY = {
   zh: {
     htmlLang: 'zh-CN',
+    canonicalUrl: 'https://qiuyue-os.github.io/',
+    ogSiteName: '秋月 OS',
     ogLocale: 'zh_CN',
     ogLocaleAlt: 'en_US',
     pageTitle: '秋月 OS — 开源的数字生命操作系统',
@@ -369,6 +371,8 @@ npm start -- webui --config config.json   # 另开一个终端`,
 
   en: {
     htmlLang: 'en',
+    canonicalUrl: 'https://qiuyue-os.github.io/en/',
+    ogSiteName: 'Qiuyue OS',
     ogLocale: 'en_US',
     ogLocaleAlt: 'zh_CN',
     pageTitle: 'Qiuyue OS — Open-Source Digital Life OS',

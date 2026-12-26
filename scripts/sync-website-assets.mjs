@@ -2,6 +2,7 @@ import { copyFileSync, existsSync, mkdirSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import sharp from 'sharp';
+import { buildWebsiteEn } from './build-website-en.mjs';
 
 const rootDir = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const websiteAssetsDir = join(rootDir, 'website', 'assets');
@@ -38,4 +39,5 @@ await sharp(mascotSrc)
   .toFile(join(websiteAssetsDir, 'qiuyue-mascot.webp'));
 
 copyFileSync(join(rootDir, 'docker-compose.yml'), join(rootDir, 'website', 'docker-compose.yml'));
-console.log(`Synced ${copied} assets, qiuyue-mascot.webp, and docker-compose.yml into website/`);
+buildWebsiteEn();
+console.log(`Synced ${copied} assets, qiuyue-mascot.webp, docker-compose.yml, and website/en/index.html`);

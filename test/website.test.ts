@@ -6,18 +6,22 @@ import { runInNewContext } from 'node:vm';
 import { buildSync } from 'esbuild';
 import { parseHTML } from 'linkedom';
 import { loadStarterPersonas } from '../src/starter-personas.js';
+import { renderEnglishHtml } from '../scripts/build-website-en.mjs';
 
 const site = new URL('../website/', import.meta.url);
 const root = new URL('../', import.meta.url);
 const html = readFileSync(new URL('index.html', site), 'utf8');
+const enHtml = readFileSync(new URL('en/index.html', site), 'utf8');
 const base = 'https://pages.example/Qiuyue/';
+const origin = 'https://qiuyue-os.github.io/';
 const app = buildSync({
   entryPoints: [fileURLToPath(new URL('app.js', site))],
   bundle: true, format: 'iife', write: false,
 }).outputFiles[0]!.text;
 
-function openSite(language: 'zh' | 'en' = 'zh', hash = '#product') {
-  const { document, window } = parseHTML(html);
+function openSite(language: 'zh' | 'en' = 'zh', hash = '#product', entry: 'root' | 'en' = 'root') {
+  const sourceHtml = entry === 'en' ? enHtml : html;
+  const { document, window } = parseHTML(sourceHtml);
   const get = (selector: string) => {
     const el = document.querySelector<HTMLElement>(selector);
     assert.ok(el, selector);
@@ -31,7 +35,10 @@ function openSite(language: 'zh' | 'en' = 'zh', hash = '#product') {
       close() { dialog.removeAttribute('open'); (dialog as unknown as { open: boolean }).open = false; },
     });
   }
-  const location = new URL(base + '?lang=' + language + hash);
+  const pageUrl = entry === 'en'
+    ? (language === 'en' ? `${base}en/${hash}` : `${base}en/?lang=zh${hash}`)
+    : `${base}?lang=${language}${hash}`;
+  const location = new URL(pageUrl);
   const history = { replaceState(_: unknown, __: string, href: string) { location.href = href; } };
   const localStorageWrites: Array<[string, string]> = [];
   const localStorage = {
@@ -47,15 +54,24 @@ function openSite(language: 'zh' | 'en' = 'zh', hash = '#product') {
   return { get, document, location, localStorageWrites, click: (selector: string) => get(selector).click() };
 }
 
-function published(relative: string) {
-  const url = new URL(relative, base);
+function published(relative: string, fromBase = base) {
+  const url = new URL(relative, fromBase);
   assert.ok(url.href.startsWith(base), `Asset escapes the publishing directory: ${relative}`);
-  assert.ok(existsSync(new URL(url.href.slice(base.length), site)), `Missing asset: ${relative}`);
+  const relPath = url.href.slice(base.length).split('#')[0]!.split('?')[0]!;
+  const target = relPath === '' || relPath.endsWith('/') ? `${relPath}index.html` : relPath;
+  assert.ok(existsSync(new URL(target, site)), `Missing asset: ${relative} -> ${target}`);
+}
+
+function publishedSiteUrl(siteUrl: string) {
+  assert.ok(siteUrl.startsWith(origin), `Expected canonical site URL under ${origin}: ${siteUrl}`);
+  const rel = siteUrl.slice(origin.length).split('#')[0]!.split('?')[0]!;
+  const target = rel === '' || rel.endsWith('/') ? `${rel}index.html` : rel;
+  assert.ok(existsSync(new URL(target, site)), `Site URL does not map to a file in website/: ${siteUrl}`);
 }
 
 test('language links work on first paint, follow navigator.languages, and do not write storage on auto-detect', () => {
   const { document } = parseHTML(html);
-  const script = document.querySelector('head script:not([src])')!.textContent!;
+  const script = document.querySelector('head script:not([src]):not([type])')!.textContent!;
   const boot = (
     search: string,
     saved?: string,
@@ -102,6 +118,11 @@ test('the static site preserves SEO infrastructure, minimal assets, and localize
     'BingSiteAuth.xml',
     'google6703d08259b33ed3.html',
     'docker-compose.yml',
+    'robots.txt',
+    'sitemap.xml',
+    'llms.txt',
+    'llms-full.txt',
+    'en/index.html',
     'assets/favicon.svg',
     'assets/first-launch.svg',
     'assets/qiuyue-mascot.webp',
@@ -157,10 +178,10 @@ test('the static site preserves SEO infrastructure, minimal assets, and localize
     assert.doesNotMatch(codeEl.textContent!, /^\s*\n/, 'code block must not start with a blank line');
   }
 
-  // Canonical and hreflang alternates stay intact.
+  // Canonical and hreflang alternates point to real static canonical URLs.
   assert.equal(get('link[rel="canonical"]').getAttribute('href'), 'https://qiuyue-os.github.io/');
-  assert.equal(get('link[rel="alternate"][hreflang="zh-CN"]').getAttribute('href'), 'https://qiuyue-os.github.io/?lang=zh');
-  assert.equal(get('link[rel="alternate"][hreflang="en"]').getAttribute('href'), 'https://qiuyue-os.github.io/?lang=en');
+  assert.equal(get('link[rel="alternate"][hreflang="zh-CN"]').getAttribute('href'), 'https://qiuyue-os.github.io/');
+  assert.equal(get('link[rel="alternate"][hreflang="en"]').getAttribute('href'), 'https://qiuyue-os.github.io/en/');
   assert.equal(get('link[rel="alternate"][hreflang="x-default"]').getAttribute('href'), 'https://qiuyue-os.github.io/');
 
   // Check both ZH and EN metadata, assets, repo links, and absence of defensive disclaimers.
@@ -340,5 +361,267 @@ test('interactive life tabs, group chat x-ray, memory card lifecycle, install sw
     assert.equal(location.hash, '#product');
     assert.equal(document.documentElement.dataset.lang, toggled);
     assert.deepEqual(localStorageWrites, [['qiuyue.site.lang', toggled]]);
+  }
+});
+
+test('static English entry website/en/index.html stays in sync, serves full English HTML without JS, and works interactively', () => {
+  // Deterministic single-source generation prevents drift from index.html + i18n.js.
+  assert.equal(
+    enHtml,
+    renderEnglishHtml(html),
+    'website/en/index.html is out of sync; run `node scripts/build-website-en.mjs`',
+  );
+
+  // Boot script on /en/ stays English regardless of browser language or saved zh, unless ?lang=zh is explicit.
+  const { document: enBootDoc } = parseHTML(enHtml);
+  const enBootScript = enBootDoc.querySelector('head script:not([src]):not([type])')!.textContent!;
+  const bootEn = (search: string, saved?: string, navLang = 'zh-CN') => {
+    enBootDoc.documentElement.setAttribute('data-i18n-ready', '1');
+    let wrote = false;
+    runInNewContext(enBootScript, {
+      location: { search },
+      document: enBootDoc,
+      URLSearchParams,
+      localStorage: { getItem: () => saved, setItem() { wrote = true; } },
+      navigator: { language: navLang, languages: [navLang] },
+    });
+    assert.equal(wrote, false);
+    return {
+      lang: enBootDoc.documentElement.lang,
+      dataLang: enBootDoc.documentElement.dataset.lang,
+      ready: enBootDoc.documentElement.dataset.i18nReady ?? '',
+    };
+  };
+  assert.deepEqual(bootEn('', 'zh', 'zh-CN'), { lang: 'en', dataLang: 'en', ready: '1' });
+  assert.deepEqual(bootEn('?lang=en', 'zh', 'zh-CN'), { lang: 'en', dataLang: 'en', ready: '1' });
+  assert.deepEqual(bootEn('?lang=zh', 'en', 'en-US'), { lang: 'zh-CN', dataLang: 'zh', ready: '' });
+
+  // Static HTML audit (without running any JS!) on both / and /en/.
+  const disclaimer = /本地示例|假设|不代表|不能证明|不能说明|仅供|示意|local example|assuming|manually linked|does not prove|doesn't prove|does not represent|for illustration|placeholder/i;
+  for (const [entry, rawHtml, expected] of [
+    ['root', html, {
+      htmlLang: 'zh-CN',
+      canonical: 'https://qiuyue-os.github.io/',
+      ogLocale: 'zh_CN',
+      ogLocaleAlt: 'en_US',
+      ogImage: 'https://qiuyue-os.github.io/assets/social-preview-zh.png',
+      h1: '开源的数字生命操作系统',
+      fromBase: base,
+      switchHref: 'en/',
+    }],
+    ['en', enHtml, {
+      htmlLang: 'en',
+      canonical: 'https://qiuyue-os.github.io/en/',
+      ogLocale: 'en_US',
+      ogLocaleAlt: 'zh_CN',
+      ogImage: 'https://qiuyue-os.github.io/assets/social-preview.png',
+      h1: 'An open-source Digital Life OS',
+      fromBase: `${base}en/`,
+      switchHref: '../',
+    }],
+  ] as const) {
+    const { document } = parseHTML(rawHtml);
+    assert.equal(document.documentElement.lang, expected.htmlLang);
+    assert.equal(document.querySelector('link[rel="canonical"]')?.getAttribute('href'), expected.canonical);
+    assert.equal(document.querySelector('link[rel="alternate"][hreflang="zh-CN"]')?.getAttribute('href'), 'https://qiuyue-os.github.io/');
+    assert.equal(document.querySelector('link[rel="alternate"][hreflang="en"]')?.getAttribute('href'), 'https://qiuyue-os.github.io/en/');
+    assert.equal(document.querySelector('link[rel="alternate"][hreflang="x-default"]')?.getAttribute('href'), 'https://qiuyue-os.github.io/');
+
+    const robotsMeta = document.querySelector('meta[name="robots"]')?.getAttribute('content') ?? '';
+    assert.match(robotsMeta, /\bindex\b/);
+    assert.match(robotsMeta, /\bfollow\b/);
+    assert.match(robotsMeta, /max-image-preview:large/);
+
+    const mdAlternates = [...document.querySelectorAll('link[rel="alternate"][type="text/markdown"]')].map(l => l.getAttribute('href'));
+    assert.ok(mdAlternates.includes('https://qiuyue-os.github.io/llms.txt'), `Missing llms.txt link in ${entry}`);
+    assert.ok(mdAlternates.includes('https://qiuyue-os.github.io/llms-full.txt'), `Missing llms-full.txt link in ${entry}`);
+
+    assert.equal(document.querySelector('meta[property="og:url"]')?.getAttribute('content'), expected.canonical);
+    assert.equal(document.querySelector('meta[property="og:locale"]')?.getAttribute('content'), expected.ogLocale);
+    assert.equal(document.querySelector('meta[property="og:locale:alternate"]')?.getAttribute('content'), expected.ogLocaleAlt);
+    assert.equal(document.querySelector('meta[property="og:image"]')?.getAttribute('content'), expected.ogImage);
+    assert.equal(document.querySelector('meta[property="og:image:width"]')?.getAttribute('content'), '1280');
+    assert.equal(document.querySelector('meta[property="og:image:height"]')?.getAttribute('content'), '640');
+    assert.ok((document.querySelector('meta[property="og:image:alt"]')?.getAttribute('content') ?? '').length > 10);
+    assert.equal(document.querySelector('meta[name="twitter:card"]')?.getAttribute('content'), 'summary_large_image');
+    assert.equal(document.querySelector('meta[name="twitter:image"]')?.getAttribute('content'), expected.ogImage);
+    assert.equal(document.querySelector('#language')?.getAttribute('href'), expected.switchHref);
+
+    // Relative assets resolve cleanly inside website/ without escaping or 404.
+    for (const el of document.querySelectorAll('[src], [srcset], link[rel=stylesheet], link[rel=modulepreload], link[rel=icon], a[download], a.first-guide, a#language')) {
+      for (const attr of ['src', 'srcset', 'href']) {
+        const val = el.getAttribute(attr);
+        if (val && !val.startsWith('http') && !val.startsWith('#')) published(val, expected.fromBase);
+      }
+    }
+    for (const a of document.querySelectorAll('a[href*="/blob/main/"]')) {
+      const relPath = a.getAttribute('href')!.split('/blob/main/')[1]!.split('#')[0]!;
+      assert.ok(existsSync(new URL(relPath, root)), `Broken static repo link (${entry}): ${relPath}`);
+    }
+
+    // Semantic HTML landmarks and heading hierarchy (exactly 1 h1, zero skipped heading levels).
+    assert.equal(document.querySelectorAll('h1').length, 1);
+    assert.equal(document.querySelector('h1')?.textContent?.trim(), expected.h1);
+    assert.ok(document.querySelector('header'));
+    assert.ok(document.querySelector('main'));
+    assert.ok(document.querySelector('footer'));
+    const levels = [...document.querySelectorAll('h1, h2, h3, h4, h5, h6')].map(h => Number(h.tagName.slice(1)));
+    assert.equal(levels[0], 1);
+    for (let i = 1; i < levels.length; i++) {
+      assert.ok(levels[i]! <= levels[i - 1]! + 1, `Skipped heading level in ${entry}: h${levels[i - 1]} -> h${levels[i]}`);
+    }
+
+    // JSON-LD structured data validation (strict Schema.org @graph, zero unbacked FAQPage).
+    const ldScripts = [...document.querySelectorAll('script[type="application/ld+json"]')];
+    assert.equal(ldScripts.length, 1);
+    const ld = JSON.parse(ldScripts[0]!.textContent!) as { '@context': string; '@graph': Array<Record<string, unknown>> };
+    assert.equal(ld['@context'], 'https://schema.org');
+    assert.ok(Array.isArray(ld['@graph']));
+    const hasType = (node: Record<string, unknown>, t: string) =>
+      node['@type'] === t || (Array.isArray(node['@type']) && node['@type'].includes(t));
+    const org = ld['@graph'].find(n => hasType(n, 'Organization'));
+    const websiteNode = ld['@graph'].find(n => hasType(n, 'WebSite'));
+    const webpage = ld['@graph'].find(n => hasType(n, 'WebPage'));
+    const software = ld['@graph'].find(n => hasType(n, 'SoftwareApplication'));
+    assert.ok(org && websiteNode && webpage && software, `Missing core JSON-LD graph nodes in ${entry}`);
+    assert.equal(ld['@graph'].some(n => hasType(n, 'FAQPage')), false, 'Do not emit hidden FAQPage schema without visible FAQ');
+    assert.equal(webpage.url, expected.canonical);
+    assert.equal(webpage.inLanguage, expected.htmlLang);
+    assert.equal(software.codeRepository, 'https://github.com/Qiuyue-OS/Qiuyue');
+    assert.equal(software.downloadUrl, 'https://github.com/Qiuyue-OS/Qiuyue/releases/latest');
+    assert.equal((software.offers as { price: string }).price, '0');
+    assert.equal(software.isAccessibleForFree, true);
+    assert.equal(software.license, 'https://opensource.org/license/mit');
+    assert.ok(Array.isArray(software.featureList) && software.featureList.length >= 5);
+    assert.ok(Array.isArray(software.screenshot) && software.screenshot.length >= 2);
+    for (const shot of software.screenshot as Array<{ url: string }>) {
+      publishedSiteUrl(shot.url);
+    }
+
+    // Static visible copy has zero defensive disclaimers.
+    const visibleText = document.body.textContent!
+      + ' ' + [...document.querySelectorAll('[alt], [aria-label]')].map(e => e.getAttribute('alt') || e.getAttribute('aria-label')).join(' ');
+    assert.doesNotMatch(visibleText, disclaimer);
+
+    // Static English entry must contain no leaked Chinese text outside the language switcher.
+    if (entry === 'en') {
+      const clone = document.body.cloneNode(true) as HTMLElement;
+      clone.querySelector('#language')?.remove();
+      const nonSwitcherText = clone.textContent!
+        + ' ' + [...clone.querySelectorAll('[alt], [aria-label]')].map(e => e.getAttribute('alt') || e.getAttribute('aria-label')).join(' ');
+      assert.doesNotMatch(nonSwitcherText, /[\u4e00-\u9fff]/, 'Found untranslated Chinese text in static website/en/index.html');
+      assert.equal(document.querySelectorAll('[data-persona]').length, 5);
+      assert.equal(document.querySelectorAll('[data-app]').length, 16);
+    }
+  }
+
+  // Interactive check on /en/ (including asset base preservation and language switcher link).
+  const enRun = openSite('en', '#memory', 'en');
+  assert.equal(enRun.get('[data-hero-desktop]').getAttribute('src'), '../assets/chronicle-en-desktop.webp');
+  assert.equal(enRun.get('[data-hero-mobile]').getAttribute('srcset'), '../assets/chronicle-en-mobile.webp');
+  assert.equal(enRun.get('[data-compose]').getAttribute('href'), '../docker-compose.yml');
+  assert.equal(enRun.get('#language').getAttribute('href'), '../?lang=zh#memory');
+  enRun.click('#language');
+  assert.deepEqual(enRun.localStorageWrites, [['qiuyue.site.lang', 'zh']]);
+
+  // Explicit /en/?lang=zh resolves Chinese doc links and relative assets cleanly.
+  const enZhRun = openSite('zh', '#start', 'en');
+  assert.equal(enZhRun.get('[data-hero-desktop]').getAttribute('src'), '../assets/chronicle-zh-desktop.webp');
+  assert.match(enZhRun.get('a[data-doc]').getAttribute('href')!, /\.zh\.md$/);
+  assert.equal(enZhRun.get('#language').getAttribute('href'), './#start');
+});
+
+test('robots.txt, sitemap.xml, llms.txt, and llms-full.txt are valid, consistent with the repo, and free of disclaimers', () => {
+  const robots = readFileSync(new URL('robots.txt', site), 'utf8');
+  const sitemap = readFileSync(new URL('sitemap.xml', site), 'utf8');
+  const llms = readFileSync(new URL('llms.txt', site), 'utf8');
+  const llmsFull = readFileSync(new URL('llms-full.txt', site), 'utf8');
+
+  // robots.txt: allows search engines & AI retrieval crawlers and declares sitemap.
+  assert.match(robots, /^Sitemap:\s*https:\/\/qiuyue-os\.github\.io\/sitemap\.xml$/m);
+  assert.doesNotMatch(robots, /^Disallow:\s*\/$/m);
+  for (const bot of [
+    'Googlebot',
+    'Bingbot',
+    'Baiduspider',
+    'OAI-SearchBot',
+    'ChatGPT-User',
+    'GPTBot',
+    'Claude-SearchBot',
+    'ClaudeBot',
+    'PerplexityBot',
+    'Applebot-Extended',
+    '*',
+  ]) {
+    assert.ok(
+      robots.includes(`User-agent: ${bot}\nAllow: /`),
+      `robots.txt must explicitly allow ${bot}`,
+    );
+  }
+
+  // sitemap.xml: valid XML header, namespaces, canonical URLs, reciprocal hreflang, and ISO lastmod.
+  assert.match(sitemap, /^<\?xml version="1\.0" encoding="UTF-8"\?>/);
+  assert.match(sitemap, /xmlns="http:\/\/www\.sitemaps\.org\/schemas\/sitemap\/0\.9"/);
+  assert.match(sitemap, /xmlns:xhtml="http:\/\/www\.w3\.org\/1999\/xhtml"/);
+  const locs = [...sitemap.matchAll(/<loc>([^<]+)<\/loc>/g)].map(m => m[1]!);
+  assert.deepEqual(locs, [
+    'https://qiuyue-os.github.io/',
+    'https://qiuyue-os.github.io/en/',
+    'https://qiuyue-os.github.io/llms.txt',
+    'https://qiuyue-os.github.io/llms-full.txt',
+  ]);
+  for (const loc of locs) publishedSiteUrl(loc);
+  const lastmods = [...sitemap.matchAll(/<lastmod>([^<]+)<\/lastmod>/g)].map(m => m[1]!);
+  assert.equal(lastmods.length, locs.length);
+  for (const d of lastmods) assert.match(d, /^\d{4}-\d{2}-\d{2}$/);
+  assert.equal([...sitemap.matchAll(/hreflang="zh-CN" href="https:\/\/qiuyue-os\.github\.io\/"/g)].length, 2);
+  assert.equal([...sitemap.matchAll(/hreflang="en" href="https:\/\/qiuyue-os\.github\.io\/en\/"/g)].length, 2);
+  assert.equal([...sitemap.matchAll(/hreflang="x-default" href="https:\/\/qiuyue-os\.github\.io\/"/g)].length, 2);
+
+  // llms.txt: conforms to llmstxt.org (H1, blockquote summary, H2 link sections).
+  assert.match(llms, /^# Qiuyue OS \(秋月 OS\)\n\n> /);
+  assert.match(llms, /^## /m);
+  for (const requiredUrl of [
+    'https://qiuyue-os.github.io/',
+    'https://qiuyue-os.github.io/en/',
+    'https://qiuyue-os.github.io/llms-full.txt',
+    'https://github.com/Qiuyue-OS/Qiuyue',
+    'https://github.com/Qiuyue-OS/Qiuyue/blob/main/sdk/app-sdk/README.md',
+    'https://github.com/Qiuyue-OS/Qiuyue/blob/main/CHANGELOG.md',
+    'https://github.com/Qiuyue-OS/Qiuyue/blob/main/SECURITY.md',
+    'https://github.com/Qiuyue-OS/Qiuyue/blob/main/LICENSE',
+  ]) {
+    assert.ok(llms.includes(requiredUrl), `llms.txt missing canonical link: ${requiredUrl}`);
+  }
+
+  // llms-full.txt: factual consistency with 5 starter personas & 16 real Apps from repo.
+  const { starters } = loadStarterPersonas();
+  const personaIds = [...new Set(starters.map(s => s.id))];
+  assert.equal(personaIds.length, 5);
+  for (const starter of starters) {
+    assert.ok(llmsFull.includes(starter.id), `llms-full.txt missing persona id: ${starter.id}`);
+    assert.ok(llmsFull.includes(starter.name), `llms-full.txt missing persona name: ${starter.name}`);
+  }
+
+  const expectedAppIds = [
+    ...readdirSync(fileURLToPath(new URL('packages/', root))).filter(d => existsSync(new URL(`packages/${d}/app.json`, root))),
+    'drawing', 'gallery', 'web-reader', 'web-search', 'workspace',
+  ];
+  assert.equal(expectedAppIds.length, 16);
+  for (const appId of expectedAppIds) {
+    assert.ok(llmsFull.includes(`\`${appId}\``), `llms-full.txt missing app id: ${appId}`);
+  }
+
+  // Verify every GitHub /blob/main/ and qiuyue-os.github.io link in llms.txt & llms-full.txt resolves.
+  const disclaimer = /本地示例|假设|不代表|不能证明|不能说明|仅供|示意|local example|assuming|manually linked|does not prove|doesn't prove|does not represent|for illustration|placeholder/i;
+  for (const [name, content] of [['llms.txt', llms], ['llms-full.txt', llmsFull]] as const) {
+    assert.doesNotMatch(content, disclaimer, `Found defensive disclaimer in ${name}`);
+    for (const match of content.matchAll(/https:\/\/github\.com\/Qiuyue-OS\/Qiuyue\/blob\/main\/([^\s)|`]+)/g)) {
+      const relPath = match[1]!.split('#')[0]!;
+      assert.ok(existsSync(new URL(relPath, root)), `Broken GitHub repo link in ${name}: ${relPath}`);
+    }
+    for (const match of content.matchAll(/https:\/\/qiuyue-os\.github\.io\/([^\s)|`]*)/g)) {
+      publishedSiteUrl(`https://qiuyue-os.github.io/${match[1]!}`);
+    }
   }
 });
