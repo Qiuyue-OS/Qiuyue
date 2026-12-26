@@ -448,6 +448,10 @@ function appTokenPolicy(entry: AppRegistryEntry) {
   const account = entry.traits.account;
   if (account?.tokenOptional) return 'optional';
   if (account?.tokenFormat || account?.required) return 'required';
+  // Older optional social accounts predate the explicit tokenOptional flag.
+  if (account && account.tokenOptional === undefined && entry.manifest.category === 'social'
+    && (entry.id === 'bilibili' || entry.id === 'xiaohongshu') && account.platform === entry.id
+    && /^1\.0\.[01]$/.test(entry.manifest.version ?? '')) return 'optional';
   if (account || entry.id === 'drawing') return 'essential';
   return 'optional';
 }

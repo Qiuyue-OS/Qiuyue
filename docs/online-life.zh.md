@@ -119,6 +119,7 @@ npm run dev -- apps reload all --config config.json
 - `channels` 默认为 `[]`，最多添加 50 个频道 ID，格式为 `UC` 后接 22 个英文字母、数字、连字符或下划线，可选填标题。`yt_main__browse` 读取各频道的公开 Atom 源 `https://www.youtube.com/feeds/videos.xml?channel_id=<id>`。传入 `query` 时改用 [Data API 搜索](https://developers.google.com/youtube/v3/docs/search/list)，需要密钥。
 - `yt_main__read` 接受 11 位视频 `id` 或 YouTube 观看页（含移动版）、Shorts、`youtu.be` 的 `url`，读取公开元数据、简介、可用章节和带时间戳的字幕。优先选择人工字幕。`preferredCaptionLangs` 最多接受 8 个语言代码，默认值见示例。每次最多读 80 行或约 10,000 字，再次调用续读，传 `restart: true` 可重读。没有可用字幕时会给出警告，字幕进度保持未完成。观看页要求登录时，应用会尝试获取公开的 oEmbed 元数据。如沿用缓存的简介预览，`descriptionSource` 会标为 `cached-preview`。
 - 如需搜索或每次阅读时获取最多 8 条[公开热评](https://developers.google.com/youtube/v3/docs/commentThreads/list)，将 YouTube Data API v3 密钥存入「模型与密钥」或守护进程的环境变量，然后重载实例。`apiKeyEnv` 只填写凭据名。传 `comments: false` 可跳过评论。评论获取失败不影响其余阅读结果。
+- YouTube 1.0.2 的搜索和评论先使用实例顶层 `tokenEnv`，省略时读 `settings.apiKeyEnv`（默认 `YOUTUBE_API_KEY`）。旧包只读后者，升级前请核对已保存的顶层名称。指定的密钥缺失时不会尝试其他密钥，浏览公开频道无需密钥。
 - 阅读文字无法看到视频画面或听到声音。可用 `view_event_image` 查看封面。视频播放默认关闭。如需分段观看，请自行安装 `yt-dlp` 和 `ffmpeg` 并确保守护进程的 `PATH` 能找到它们，设置 `enableYtDlp: true` 后重载。详见[观看视频](#观看视频)。
 
 #### 本地记录、分享与请求限制

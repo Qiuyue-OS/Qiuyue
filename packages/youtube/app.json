@@ -1,7 +1,7 @@
 {
   "id": "youtube",
   "apiVersion": 3,
-  "version": "1.0.1",
+  "version": "1.0.2",
   "name": "YouTube",
   "description": "Browse public channels, read descriptions, chapters and captions, bookmark videos locally and share links. Search, comments and video playback are optional.",
   "category": "social",
@@ -86,7 +86,7 @@
         "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
         "credential": true,
         "title": "YouTube Data API key name",
-        "description": "Optional credential name for search and public comments. Store its value in Models & Keys or the environment."
+        "description": "Optional search and comment key. Instance tokenEnv takes precedence."
       },
       "preferredCaptionLangs": {
         "type": "array",

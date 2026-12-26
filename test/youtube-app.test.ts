@@ -52,7 +52,7 @@ const response = (url: string, body: unknown) => ({
 
 async function harness(
   t: TestContext, fetchUrl: typeof publicFetch,
-  options: { settings?: Record<string, unknown>; chat?: boolean; credential?: (name: string) => string | undefined } = {},
+  options: { tokenEnv?: string; settings?: Record<string, unknown>; chat?: boolean; credential?: (name: string) => string | undefined } = {},
 ) {
   const dir = mkdtempSync(join(tmpdir(), 'qiuyue-youtube-'));
   const appsDirectory = join(dir, 'apps');
@@ -61,7 +61,7 @@ async function harness(
   const cfg = makeAppTestConfig({
     appsDirectory, appsDataDirectory: join(dir, 'data'),
     apps: {
-      yt_main: { app: 'youtube', enabled: true, settings: { channels: [{ id: channelId }], ...options.settings } },
+      yt_main: { app: 'youtube', enabled: true, ...(options.tokenEnv ? { tokenEnv: options.tokenEnv } : {}), settings: { channels: [{ id: channelId }], ...options.settings } },
       ...(options.chat ? { local_main: { app: 'local-chat', accountId: 'default' } } : {}),
     },
   });
@@ -586,4 +586,33 @@ test('YouTube quota stops repeated requests after 429, including fallback reques
   await assert.rejects(h.run('browse'), /cooldown/);
   assert.equal(calls, 1);
   assert.equal(h.thought.sources.size, 0);
+});
+
+
+test('YouTube uses the instance override for both API paths and never falls through to another key', async t => {
+  const lookedUp: string[] = [], requests: string[] = [];
+  let disabled = false;
+  const h = await harness(t, async (url, opts) => {
+    if (url === watch) {
+      assert.equal(opts.headers, undefined);
+      return response(url, player([]));
+    }
+    requests.push(new URL(url).pathname);
+    assert.equal(opts.headers?.['X-Goog-Api-Key'], 'fixture-instance');
+    return response(url, { items: [] });
+  }, {
+    tokenEnv: 'YT_INSTANCE',
+    settings: { apiKeyEnv: 'YT_FALLBACK' },
+    credential: name => {
+      lookedUp.push(name);
+      return name === 'YT_INSTANCE' ? (disabled ? undefined : 'fixture-instance') : 'unrelated';
+    },
+  });
+  await h.run('browse', { query: 'demo' });
+  await h.run('read', { id });
+  assert.deepEqual(requests, ['/youtube/v3/search', '/youtube/v3/commentThreads']);
+  disabled = true;
+  await assert.rejects(h.run('browse', { query: 'again' }), /YT_INSTANCE/);
+  assert.deepEqual(lookedUp, ['YT_INSTANCE', 'YT_INSTANCE', 'YT_INSTANCE']);
+  assert.equal(requests.length, 2);
 });

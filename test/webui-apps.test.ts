@@ -1341,7 +1341,8 @@ test('App packages API reports bundled updates, upgrades from bundled-apps, and 
     assert.deepEqual(migrated.body.failed, []);
     for (const id of changed) {
       const dest = join(dir, 'apps', id);
-      assert.equal(JSON.parse(readFileSync(join(dest, 'app.json'), 'utf8')).version, '1.0.1');
+      const expected = ['bilibili', 'xiaohongshu', 'youtube'].includes(id) ? '1.0.2' : '1.0.1';
+      assert.equal(JSON.parse(readFileSync(join(dest, 'app.json'), 'utf8')).version, expected);
       assert.deepEqual(readFileSync(join(dest, 'index.mjs')), readFileSync(join(bundledDir, id, 'index.mjs')));
     }
 
@@ -2262,3 +2263,27 @@ test('optional authentication stays optional when SearXNG or YouTube is essentia
   } })).status, 200);
   assert.equal(requiresCredentialToEnable({ traits: {}, effectiveEssential: true, effectiveTokenEnv: 'YOUTUBE_API_KEY' }), false);
 }));
+
+
+test('optional social credentials allow essential instances with both old and current manifests', async t => {
+  for (const legacy of [true, false]) await t.test(legacy ? 'retained 1.0.1' : 'current', () => withAppsPage(async ({ call, dir }) => {
+    for (const id of ['bilibili', 'xiaohongshu']) {
+      installExternalPackage(dir, id);
+      const path = join(dir, 'apps', id, 'app.json');
+      const manifest = JSON.parse(readFileSync(path, 'utf8'));
+      if (legacy) {
+        manifest.version = '1.0.1';
+        delete manifest.traits.account.tokenOptional;
+        writeFileSync(path, JSON.stringify(manifest));
+      } else assert.equal(manifest.traits.account.tokenOptional, true);
+      const data = (await call('/api/apps')).body;
+      assert.equal(data.templates.find((item: any) => item.id === id).tokenPolicy, 'optional');
+      const instanceId = id + '_free';
+      const body = { instanceId, app: id, enabled: true, essential: true, settings: {}, hash: data.configHash };
+      assert.equal((await call('/api/apps/instances', { method: 'POST', body })).status, 200);
+      assert.equal((await call('/api/apps/instances/' + instanceId, {
+        method: 'PUT', body: { enabled: true, essential: true, hash: (await call('/api/apps')).body.configHash },
+      })).status, 200);
+    }
+  }));
+});

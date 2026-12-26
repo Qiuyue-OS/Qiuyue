@@ -245,6 +245,7 @@ async function locateVideo(id: string, seconds: number | undefined, settings: Se
 }
 
 function youtubeClient(ctx: AppContext, settings: Settings) {
+  const apiKeyEnv = ctx.tokenEnv ?? settings.apiKeyEnv;
   const quota = ctx.quota?.('requests', {
     limit: settings.requestsPerDay, windowMs: 86_400_000, minGapMs: settings.requestGapMs, cooldownMs: settings.cooldownMs,
   });
@@ -283,8 +284,8 @@ function youtubeClient(ctx: AppContext, settings: Settings) {
     const warnings: string[] = [];
     const videos = new Map<string, Video>();
     if (query) {
-      const key = ctx.credential(settings.apiKeyEnv)?.trim();
-      if (!key) throw new Error(`Set ${settings.apiKeyEnv} in Models & Keys or the environment for YouTube search, or omit query to browse configured channels without a key.`);
+      const key = ctx.credential(apiKeyEnv)?.trim();
+      if (!key) throw new Error(`Set ${apiKeyEnv} in Models & Keys or the environment for YouTube search, or omit query to browse configured channels without a key.`);
       const results = await api('search', { q: query, type: 'video', maxResults: '20' }, key, signal);
       for (const entry of results.slice(0, 20)) {
         const id = entry.id?.videoId, snippet = entry.snippet;
@@ -366,7 +367,7 @@ function youtubeClient(ctx: AppContext, settings: Settings) {
     } else {
       warnings.push('Captions unavailable. No public caption track was found.');
     }
-    const key = withComments && ctx.credential(settings.apiKeyEnv)?.trim();
+    const key = withComments && ctx.credential(apiKeyEnv)?.trim();
     const comments = key ? await optional('Comments unavailable or disabled', async () => {
       const threads = await api('commentThreads', { videoId: id, order: 'relevance', maxResults: '8', textFormat: 'plainText' }, key, signal);
       return threads.slice(0, 8).flatMap(thread => {
