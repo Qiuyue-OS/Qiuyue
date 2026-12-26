@@ -96,6 +96,54 @@ class GenericChatRecordSession implements ChatRecordSession {
   }
 }
 
+/** Only events displayed in their own right can be omitted from recentEvents. */
+export interface RecordEvidence {
+  events: Set<string>;
+  actionSources: Set<string>;
+}
+
+// Cite the selected records, not every event in the conversation. Most formatters
+// emit one chronological line per item, with optional standalone date separators.
+// An App may merge reactions or suppress echoes. In that case only trust record
+// headers matched against this query's own rows, never references inside chat text.
+function citeRecord(
+  evidence: RecordEvidence | undefined, events: EnvironmentEvent[], actions: Action[], lines: string[], timeZone: string, omitted = 0,
+) {
+  if (!evidence || omitted === lines.length) return;
+  const body = lines.flatMap((line, index) => /^[-—]+ \d{4}-\d{2}-\d{2} [-—]+$/.test(line) ? [] : [{ line, index }]);
+  if (body.length === events.length + actions.length) {
+    if (!omitted) {
+      for (const event of events) evidence.events.add(event.id);
+      for (const action of actions) for (const id of action.sources) evidence.actionSources.add(id);
+      return;
+    }
+    const items = [
+      ...events.map(event => ({ at: event.at, ids: [event.id], target: evidence.events })),
+      ...actions.map(action => ({ at: action.createdAt, ids: action.sources, target: evidence.actionSources })),
+    ].sort((a, b) => a.at - b.at);
+    for (const [i, item] of items.entries()) {
+      if (body[i]!.index >= omitted) for (const id of item.ids) item.target.add(id);
+    }
+    return;
+  }
+  const refs = new Set<string>();
+  const captions: { clock: string; index: number }[] = [];
+  for (const { line, index } of body) {
+    const header = /^(?:\d{4}-\d{2}-\d{2} )?(?:(\d{2}:\d{2}:\d{2}) )?(#[0-9a-f]{8}|a:[0-9a-f-]+|me:)\s*/i.exec(line);
+    if (header?.[2] === 'me:' && header[1]) captions.push({ clock: header[1], index });
+    else if (header && index >= omitted) refs.add(header[2]!);
+  }
+  for (const event of events) if (refs.has(eventRef(event.id))) evidence.events.add(event.id);
+  // Some formatters suppress incoming echoes and label sends by time and speaker
+  // alone. Match them only if every send has a corresponding caption in order.
+  const captioned = captions.length === actions.length && actions.every((a, i) => recordClock(a.createdAt, timeZone) === captions[i]!.clock);
+  for (const [i, action] of actions.entries()) {
+    if (refs.has(action.id) || (captioned && captions[i]!.index >= omitted)) {
+      for (const id of action.sources) evidence.actionSources.add(id);
+    }
+  }
+}
+
 /** Render one conversation faithfully and in order; what to learn from it is left to the reader. */
 export class ChatRecord {
   private readonly session: ChatRecordSession;
@@ -130,31 +178,37 @@ export class ChatRecord {
   }
 
   /** Read forward from a time; reports the time of the first item not included. */
-  page(from: number, limit: number): { text: string; next?: number; through?: number } {
+  page(from: number, limit: number, evidence?: RecordEvidence): { text: string; next?: number; through?: number } {
     const { events, actions, complete } = this.store.conversationRecord(this.conversation, from, limit);
     const page = withRecordTimeZone(this.timeZone, () => this.session.render(events, actions));
     const next = page.last === undefined ? undefined : page.last + 1;
     const header = page.lines.length ? `${this.session.title()}, from ${recordTime(from, this.timeZone)}:` : `${this.session.title()}: nothing from ${recordTime(from, this.timeZone)} on.`;
     const footer = complete ? 'This is the end of the record so far.' : `More follows: read_chat_record with from="${recordTime(next!, this.timeZone)}".`;
-    return { text: [header, this.legendFor(page, from), ...page.lines, footer].filter(Boolean).join('\n'), next: complete ? undefined : next, through: next };
+    const text = [header, this.legendFor(page, from), ...page.lines, footer].filter(Boolean).join('\n');
+    citeRecord(evidence, events, actions, page.lines, this.timeZone);
+    return { text, next: complete ? undefined : next, through: next };
   }
 
   /** Everything from one time through another, as it happened. Beyond budget tokens, the earliest lines are left out and counted. */
-  span(from: number, until: number, budget: number): { text: string; omitted: number } {
+  span(from: number, until: number, budget: number, evidence?: RecordEvidence): { text: string; omitted: number } {
     const { events, actions } = this.store.conversationRecord(this.conversation, from, Number.MAX_SAFE_INTEGER, until);
     const { lines } = withRecordTimeZone(this.timeZone, () => this.session.render(events, actions));
     let omitted = 0; let tokens = lines.reduce((sum, line) => sum + textTokens(line) + 1, 0);
     while (omitted < lines.length && tokens > budget) tokens -= textTokens(lines[omitted++]!) + 1;
     const kept = lines.slice(omitted);
-    return { text: [`${this.session.title()}, from ${recordTime(from, this.timeZone)} through ${recordTime(until, this.timeZone)}:`, this.legendFor({ lines: kept }, until), ...(kept.length ? kept : ['(nothing)'])].filter(Boolean).join('\n'), omitted };
+    const text = [`${this.session.title()}, from ${recordTime(from, this.timeZone)} through ${recordTime(until, this.timeZone)}:`, this.legendFor({ lines: kept }, until), ...(kept.length ? kept : ['(nothing)'])].filter(Boolean).join('\n');
+    citeRecord(evidence, events, actions, lines, this.timeZone, omitted);
+    return { text, omitted };
   }
 
   /** The latest items containing a phrase or written by one person, in order. */
-  matches(limit: number, match: { query?: string; person?: string }): string {
+  matches(limit: number, match: { query?: string; person?: string }, evidence?: RecordEvidence): string {
     const { events, actions } = this.store.conversationMatches(this.conversation, limit, match);
     const page = withRecordTimeZone(this.timeZone, () => this.session.render(events, actions));
     const what = [match.query && `containing "${match.query}"`, match.person && `from ${match.person}`].filter(Boolean).join(' and ');
-    return [`${this.session.title()}: latest items ${what}.`, this.legendFor(page, Date.now()), ...(page.lines.length ? page.lines : ['(none)'])].filter(Boolean).join('\n');
+    const text = [`${this.session.title()}: latest items ${what}.`, this.legendFor(page, Date.now()), ...(page.lines.length ? page.lines : ['(none)'])].filter(Boolean).join('\n');
+    citeRecord(evidence, events, actions, page.lines, this.timeZone);
+    return text;
   }
 }
 

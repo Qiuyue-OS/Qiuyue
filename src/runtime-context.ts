@@ -66,6 +66,21 @@ type ArrayUpdate = { upsert: Entry[]; removedIds: string[] };
 const collections = new Set(['recentEvents', 'recalled', 'actualActions', 'activeCommitmentsAndPlans', 'pursuits', 'myHabits', 'practices', 'impressions', 'impressionIndex']);
 /** Memories runtime_data has brought stay in the working context until compaction, so a delta removes one only when it no longer holds. */
 const lasting = ['recalled', 'myHabits', 'practices', 'impressions', 'impressionIndex'];
+
+/** Only displayed entries carry evidence. A delta's removedIds reveal no record. */
+export function* runtimeEvidence(data: RuntimeSnapshot, scope: 'selection' | 'presentation' | 'archive'): Generator<Entry> {
+  const fields = [...lasting];
+  if (scope !== 'selection') fields.push('recentEvents');
+  // An explicit archive lookup reads prior receipts. Automatic status reminders
+  // must not propagate the entire ledger's sources through successive thoughts.
+  if (scope === 'archive') fields.push('actualActions');
+  for (const key of fields) {
+    const items = data[key] as Entry[] | ArrayUpdate | undefined;
+    const entries = Array.isArray(items) ? items : items?.upsert;
+    if (Array.isArray(entries)) for (const item of entries) if (typeof item?.id === 'string') yield item;
+  }
+}
+
 /** Recent events come with the observations that bring them; only a snapshot, which stands in for compacted exchanges, lists them. */
 const snapshotOnly = new Set(['recentEvents']);
 function stableValue(value: unknown): string {

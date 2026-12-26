@@ -3,7 +3,7 @@ import type { AgentTool } from '@earendil-works/pi-agent-core';
 import { conversationPolicyMode, type Config } from './config.js';
 import { Store, entryTitle } from './store.js';
 import type { EnvironmentEvent } from './domain.js';
-import { actionSummary } from './runtime-context.js';
+import { actionSummary, parseRuntimeMessage, runtimeEvidence } from './runtime-context.js';
 import { readRedactionSecrets, type RedactionSecrets } from './credentials.js';
 import { redactActionRecord } from './store/conversations.js';
 import { ChatRecord } from './record.js';
@@ -132,20 +132,47 @@ export function createTools(config: Config, store: Store, context: () => Thought
         const action = store.actionById(args.id); if (!action) throw new Error('Action does not exist.');
         const safeAction = redactActionRecord(action, secrets);
         const text = JSON.stringify(safeAction); const offset = args.offset ?? 0;
+        if (offset < text.length) for (const source of action.sources) context().sources.add(source);
         return { id: action.id, text: text.slice(offset, offset + 8000), nextOffset: offset + 8000 < text.length ? offset + 8000 : null };
       }
-      return store.actions().map(action => actionSummary(action, 500, secrets));
+      return store.actions().map(action => {
+        for (const source of action.sources) context().sources.add(source);
+        return actionSummary(action, 500, secrets);
+      });
     }),
     tool('read_context', 'Read original working exchanges from before compaction or pruning in chunks.', Type.Object({ id: string('Working record ID starting with ctx:', 100), offset: Type.Optional(Type.Integer({ minimum: 0 })) }), args => {
       const record = store.contextRecord(args.id); if (!record) throw new Error('The working record does not exist, has expired, or has been deleted.');
-      for (const source of record.sources) context().sources.add(source);
       const text = JSON.stringify(record.message); const offset = args.offset ?? 0;
+      if (offset < text.length) {
+        const sources = context().sources;
+        const data = parseRuntimeMessage(record.message);
+        if (data) {
+          // A background snapshot can be archived by a different thought. Locate each
+          // displayed entry in the serialized user message (its content is itself JSON).
+          for (const item of runtimeEvidence(data, 'archive')) {
+            const encoded = JSON.stringify(JSON.stringify(item)).slice(1, -1);
+            const start = text.indexOf(encoded, Math.max(0, offset + 1 - encoded.length));
+            if (start < 0 || start >= offset + 8000) continue;
+            if (item.id.startsWith('a:')) {
+              for (const source of store.actionById(item.id)?.sources ?? []) sources.add(source);
+            } else sources.add(item.id);
+          }
+        } else if (record.message.role === 'observation') {
+          for (const id of record.message.eventIds) sources.add(id);
+          for (const id of record.message.recordEventIds ?? []) sources.add(id);
+          for (const id of record.message.recordActionSources ?? []) sources.add(id);
+        } else if ('seedEventIds' in record.message && Array.isArray(record.message.seedEventIds)) {
+          for (const id of record.message.seedEventIds) sources.add(id);
+        } else {
+          for (const source of record.sources) sources.add(source);
+        }
+      }
       return { id: record.id, text: text.slice(offset, offset + 8000), nextOffset: offset + 8000 < text.length ? offset + 8000 : null };
     }),
     tool('read_event', 'Read an original experience record in chunks.', Type.Object({ id: string('Event source ID', 100), offset: Type.Optional(Type.Integer({ minimum: 0 })) }), args => {
       const event = store.event(store.resolve(args.id)); if (!event) throw new Error('The experience does not exist or has been deleted.');
-      context().sources.add(event.id);
       const text = JSON.stringify(event); const offset = args.offset ?? 0;
+      if (offset < text.length) context().sources.add(event.id);
       return { id: event.id, text: text.slice(offset, offset + 8000), nextOffset: offset + 8000 < text.length ? offset + 8000 : null };
     }),
     tool('recall', `Search for long-term understandings, important experiences, or personal notes${recall ? ', by meaning and by exact words such as names, handles, or account IDs' : ''}; historical versions are available. Or read without searching: id reads one memory in full, such as one runtime_data lists by title, and scope reads everything you keep in one place, person:<canonical person ref> for all you know of someone.`, Type.Object({ query: Type.Optional(Type.String({ maxLength: 500 })), id: Type.Optional(string('ID of one memory to read in full', 100)), scope: Type.Optional(string('person:<canonical person ref>, conversation:<canonical conversation ref>, or global', 1024)), subjects: Type.Optional(Type.Array(Type.String())), historical: Type.Optional(Type.Boolean()) }), async (args, signal) => {
@@ -217,12 +244,15 @@ export function createTools(config: Config, store: Store, context: () => Thought
       execute: async (_callId, args: any, signal) => {
         ensureCurrent(store, context(), signal);
         const record = new ChatRecord(store, args.conversation, await plugins.emojiNames(undefined, signal), undefined, action => plugins.actionCaption(action), plugins.recordFormatters(), config.timeZone);
+        ensureCurrent(store, context(), signal);
+        const sources = context().sources;
+        const evidence = { events: sources, actionSources: sources };
         const limit = args.limit ?? config.development.recordLines;
-        if (args.query || args.person) return { content: [{ type: 'text', text: record.matches(limit, { query: args.query, person: args.person }) }], details: {} };
+        if (args.query || args.person) return { content: [{ type: 'text', text: record.matches(limit, { query: args.query, person: args.person }, evidence) }], details: {} };
         if (args.from && (!/(Z|[+-]\d{2}:\d{2})$/.test(args.from) || !Number.isFinite(Date.parse(args.from)))) throw new Error('from must be an ISO time with a timezone.');
         const mark = store.reviewMark(args.conversation);
         const from = args.from ? Date.parse(args.from) : mark;
-        const page = record.page(from, limit);
+        const page = record.page(from, limit, evidence);
         // Only a review moves the review point, a jump ahead included, since skipping is its choice; a conversation looking back would make it skip lines unread (ADR-0012).
         if (page.through !== undefined && context().reviewing) store.markReviewed(args.conversation, page.through);
         // Reading on past the end would only wait for what comes anyway, which is how a conversation falls into polling.

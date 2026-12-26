@@ -13,7 +13,7 @@ import { prepareModelImage } from './image.js';
 import type { ThoughtContext, ToolSet } from './tools.js';
 import { estimateTokens, IMAGE_TOKENS, OBSERVATION_PREFIX } from './context.js';
 import { actionSummary, runtimeActions, rankRuntimeImpressions, trimRuntime, serializedRuntimeTokens, type RuntimeSnapshot } from './runtime-context.js';
-import { ChatRecord, DEFAULT_TIME_ZONE, observationText, recordOffset, recordTime } from './record.js';
+import { ChatRecord, type RecordEvidence, DEFAULT_TIME_ZONE, observationText, recordOffset, recordTime } from './record.js';
 import { memoriesInView, type Recollection, type SemanticRecall } from './recall.js';
 import type { OnlineActivity } from './app-host.js';
 import { mediaCarriage } from './model-config.js';
@@ -24,6 +24,9 @@ export interface ObservationMessage {
   batchId: string;
   content: ContentBlock[];
   eventIds: string[];
+  /** Historical lines displayed alongside the observation, never additional triggers. */
+  recordEventIds?: string[];
+  recordActionSources?: string[];
   lifeOnly: boolean;
   timestamp: number;
 }
@@ -228,6 +231,7 @@ export function observedEventIds(messages: readonly AgentMessage[]): Set<string>
   for (const message of messages) {
     if (message.role === 'observation') {
       for (const id of message.eventIds) ids.add(id);
+      for (const id of message.recordEventIds ?? []) ids.add(id);
     } else if (message.role === 'user' && 'seedEventIds' in message && Array.isArray(message.seedEventIds)) {
       for (const id of message.seedEventIds) ids.add(id);
     }
@@ -310,6 +314,7 @@ export function buildRestRecord(params: {
   tools: ToolSet;
   contextTokens: number;
   payload: Record<string, unknown>;
+  evidence?: RecordEvidence;
   faces: Record<string, string>;
   timeZone?: string;
 }): string {
@@ -318,7 +323,7 @@ export function buildRestRecord(params: {
   const items = chats.reduce((sum, chat) => sum + chat.messages + chat.notices, 0) || 1;
   return chats.map(chat => {
     const share = Math.floor(contextTokens / 4 * (chat.messages + chat.notices) / items);
-    const { text, omitted } = new ChatRecord(store, chat.conversation, faces, undefined, action => tools.plugins.actionCaption(action), tools.plugins.recordFormatters(), timeZone).span(chat.from, until, share);
+    const { text, omitted } = new ChatRecord(store, chat.conversation, faces, undefined, action => tools.plugins.actionCaption(action), tools.plugins.recordFormatters(), timeZone).span(chat.from, until, share, params.evidence);
     return omitted ? `${text}\n${RUNTIME_FRAMES.restOverflowNote(omitted, recordTime(chat.from, timeZone))}` : text;
   }).join('\n\n');
 }
@@ -443,7 +448,8 @@ export async function buildObservationMessage(params: {
   if (observation.events.some(event => event.kind === 'wake' && event.payload.wakeKind === 'life')) {
     content.push({ type: 'text', text: buildLifeContext({ config, store, tools, thought }) });
   }
-  for (const rest of rests) content.push({ type: 'text', text: buildRestRecord({ store, tools, contextTokens, payload: rest.payload, faces, timeZone: config.timeZone }) });
+  const evidence: RecordEvidence = { events: new Set(), actionSources: new Set() };
+  for (const rest of rests) content.push({ type: 'text', text: buildRestRecord({ store, tools, contextTokens, evidence, payload: rest.payload, faces, timeZone: config.timeZone }) });
   for (const text of tools.plugins.observation(observation.events, thought)) content.push({ type: 'text', text });
   /** What the observation holds so far besides its images, which are counted as they are admitted. */
   const held = () => estimateTokens(content.filter(item => item.type === 'text')) + content.reduce((sum, item) => sum + (isMedia(item) ? mediaTokens(item) : 0), 0);
@@ -499,6 +505,8 @@ export async function buildObservationMessage(params: {
     role: 'observation',
     batchId: observation.batchId,
     eventIds: observation.events.map(event => event.id),
+    ...(evidence.events.size ? { recordEventIds: [...evidence.events] } : {}),
+    ...(evidence.actionSources.size ? { recordActionSources: [...evidence.actionSources] } : {}),
     lifeOnly: observation.events.every(event => event.kind === 'wake' && event.payload.wakeKind === 'life'),
     content,
     timestamp: Date.now(),
@@ -543,7 +551,8 @@ export function buildSeedTurns(params: { config: Config; store: Store; tools: To
   }
   const emittedEvents = new Set<string>();
   const usedCallIds = new Set<string>();
-  const turns: AgentMessage[][] = [];
+  type SeedInput = Message & { seedEventIds: string[]; seedActionIds: string[] };
+  const turns: [SeedInput, AssistantMessage, ...ToolResultMessage[]][] = [];
   for (const action of actions) {
     // Only reuse a signature for the exact arguments that the model will see.
     const args = redactActionPayload(action.args, secrets) as ToolCall['arguments'];
@@ -563,7 +572,8 @@ export function buildSeedTurns(params: { config: Config; store: Store; tools: To
     if (!freshEvents.length && turns.length) {
       // Same-batch action with no intervening incoming events: append to the previous seeded assistant turn.
       const previous = turns.at(-1)!;
-      const assistant = previous[1] as AssistantMessage;
+      previous[0].seedActionIds.push(action.id);
+      const assistant = previous[1];
       assistant.content = [...assistant.content, callBlock];
       assistant.timestamp = action.createdAt;
       previous.push(resultMsg);
@@ -571,7 +581,8 @@ export function buildSeedTurns(params: { config: Config; store: Store; tools: To
     }
     if (!freshEvents.length) continue;
     const seedOffset = recordOffset(freshEvents.at(-1)!.at, config.timeZone);
-    const userMsg: Message & { seedEventIds: string[] } = {
+    const userMsg: SeedInput = {
+      seedActionIds: [action.id],
       seedEventIds: freshEvents.map(event => event.id),
       role: 'user',
       content: [{ type: 'text', text: `${RUNTIME_FRAMES.seedConversationHeader(seedOffset)}\n${observationText(store, freshEvents, {}, 500, tools.plugins.recordFormatters(), config.timeZone)}` }],

@@ -14,7 +14,7 @@ import { DEFAULT_MAX_REQUEST_IMAGE_BYTES, fitRequestImages, normalizeImageBlocks
 import { ensureCurrent, FIND_TOOLS, isLookup, type ThoughtContext, type ToolSet } from './tools.js';
 import { stillViewer } from './tool-runtime.js';
 import { contextRecordId, foldEarlierImages, foldImages, foldNoopCalls, foldReplies, IMAGE_TOKENS, isValidToolName, portableMessages, stripInvalidToolCalls, TokenMeter, toModelMessages, type ContextCheckpoint } from './context.js';
-import { applyRuntimeUpdate, boundRuntimeDelta, parseRuntimeMessage, runtimeContextTokens, runtimeUpdate, type RuntimeSnapshot } from './runtime-context.js';
+import { applyRuntimeUpdate, boundRuntimeDelta, parseRuntimeMessage, runtimeContextTokens, runtimeEvidence, runtimeUpdate, type RuntimeSnapshot } from './runtime-context.js';
 import { memoriesInView, memoriesInViewAsync, type Recollection, type SemanticRecall } from './recall.js';
 import {
   buildObservationMessage,
@@ -497,13 +497,18 @@ export class PiBrain implements Brain {
         if (this.runtimeSnapshot !== view || !shown) visible = this.runtimeSnapshot;
         // Re-selected memories already present in the prefix are still relevant to this thought.
         this.requestSources.clear();
-        this.stageEvidence(visible, false);
+        for (const item of runtimeEvidence(visible, 'selection')) this.requestSources.add(item.id);
         for (const message of this.pendingInputs) {
           if (!messages.includes(message)) continue;
           const data = parseRuntimeMessage(message);
-          if (data) this.stageEvidence(data, true);
+          if (data) for (const item of runtimeEvidence(data, 'presentation')) this.requestSources.add(item.id);
           if ('seedEventIds' in message && Array.isArray(message.seedEventIds)) {
             for (const id of message.seedEventIds) this.requestSources.add(id);
+            if ('seedActionIds' in message && Array.isArray(message.seedActionIds)) {
+              for (const id of message.seedActionIds) {
+                for (const source of store.actionById(id)?.sources ?? []) this.requestSources.add(source);
+              }
+            }
           }
         }
         const recalled = new Set((visible.recalled as { id: string }[]).map(item => item.id));
@@ -557,6 +562,8 @@ export class PiBrain implements Brain {
         this.repeatedCalls.clear();
         this.seen.add(event.message.batchId);
         for (const source of event.message.eventIds) this.thought.sources.add(source);
+        for (const source of event.message.recordEventIds ?? []) this.thought.sources.add(source);
+        for (const source of event.message.recordActionSources ?? []) this.thought.sources.add(source);
         this.thought.triggers = new Set(event.message.eventIds);
         this.thought.lifeOnly &&= event.message.lifeOnly;
         store.log('observation_entered', { runId: this.runId, batchId: event.message.batchId });
@@ -640,14 +647,6 @@ export class PiBrain implements Brain {
     return { window, budget };
   }
   private get contextTokens() { return this.budget(this.agent.state.model).window; }
-
-  private stageEvidence(data: RuntimeSnapshot, firstPresentation: boolean) {
-    for (const key of ['recalled', 'myHabits', 'practices', 'impressions', 'impressionIndex', 'recentEvents']) {
-      if (key === 'recentEvents' && !firstPresentation) continue;
-      const items = data[key] as { id: string }[] | { upsert: { id: string }[] } | undefined;
-      if (items) for (const item of Array.isArray(items) ? items : items.upsert) this.requestSources.add(item.id);
-    }
-  }
 
   private recordPendingRecalls() {
     if (!this.pendingRecalls.size) return;
