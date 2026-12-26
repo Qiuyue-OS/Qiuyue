@@ -2000,7 +2000,13 @@ test('AppsPage renders official package update banner, upgrades packages, and ha
     await waitUntil(() => Boolean(root.querySelector('.confirm-choice')), 'uninstall confirm modal opened', root);
     const confirmBtn = [...root.querySelectorAll<HTMLButtonElement>('.confirm-choice button')].find(b => b.textContent?.includes('Uninstall package'))!;
     await act(async () => { confirmBtn.click(); await setImmediate(); });
-    await waitUntil(() => /disable and delete its instance.*data\/apps\//i.test(root.querySelector('.note.error[role="alert"]')?.textContent ?? ''), '409 uninstall conflict alert shown', root);
+    const expectedAppsDataDir = join(dir, 'data', 'apps');
+    await waitUntil(() => {
+      const alertText = root.querySelector('.note.error[role="alert"]')?.textContent ?? '';
+      return /disable and delete its instance/i.test(alertText)
+        && alertText.includes(expectedAppsDataDir)
+        && /data[\\/]apps/i.test(alertText);
+    }, '409 uninstall conflict alert shown', root);
 
     // 4. Delete demo_one via API, then uninstall demo-tool -> succeeds cleanly
     const latestHash = (await call('/api/apps')).body.configHash;

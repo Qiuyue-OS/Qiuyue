@@ -3169,7 +3169,7 @@ export function AppsPage({ overview, live, refresh, subtab } = {}) {
       await Promise.all([info.reload(), packages.reload(), refresh?.()]);
     } catch (err) {
       const message = err.status === 409
-        ? err.message + t(` Files in ${data.appsDataDirectory}/ are kept.`, ` ${data.appsDataDirectory} 中的文件会保留。`)
+        ? err.message + t(` Files in ${data.appsDataDirectory} are kept.`, ` ${data.appsDataDirectory} 中的文件会保留。`)
         : err.message;
       setPkgError(message);
       toast(message, 'error');
