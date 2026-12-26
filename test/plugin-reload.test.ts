@@ -797,7 +797,8 @@ test('the reload CLI waits for completion and exits unsuccessfully when the runn
   writeFileSync(join(h.dir, 'persona.md'), h.cfg.persona);
   const { persona: _p, ...rawCfg } = h.cfg;
   writeFileSync(configPath, JSON.stringify({ ...rawCfg, socket, personaFile: 'persona.md' }));
-  const server = await serveControl(socket, request => handleControl(h.store, request, h.runtime, h.manager));
+  const server = await serveControl(socket, request => handleControl(h.store, request, h.runtime, h.manager),
+    undefined, { configPath, database: h.cfg.database });
   const reload = () => promisify(execFile)(process.execPath, [
     '--import', 'tsx',
     fileURLToPath(new URL('../src/cli.ts', import.meta.url)),

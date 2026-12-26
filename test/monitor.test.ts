@@ -593,7 +593,8 @@ test('logs --follow emits valid live UTF-8 NDJSON and stopping the viewer leaves
   raw.socket = path; raw.database = join(dir, 'must-not-create.sqlite');
   writeFileSync(join(dir, raw.personaFile), 'Qiuyue'); writeFileSync(join(dir, 'config.json'), JSON.stringify(raw));
   const store = new Store(':memory:'); const monitor = new Monitor(config(), store);
-  const server = await serveControl(path, request => handleControl(store, request), monitor);
+  const server = await serveControl(path, request => handleControl(store, request), monitor,
+    { configPath: join(dir, 'config.json'), database: raw.database });
   // Node and tsx load the CLI before it can connect. Bound startup separately and
   // start the subscription deadline when this private server accepts the viewer.
   const connected = once(server, 'connection', { signal: AbortSignal.timeout(15_000) });
