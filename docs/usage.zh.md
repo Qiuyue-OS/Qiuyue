@@ -98,6 +98,8 @@
 
 `enabled` 决定首次启动时是否开启自主生活（默认开启，之后用状态页的开关或 `life off` 控制），`allowFiction` 允许虚构日常（默认开启）。自主生活开启时，`freeTime` 会在聊天安静一段时间（每次在 `quietMinMs` 到 `quietMaxMs` 之间随机）后提供一次 life wake，与其他 life wake 至少相隔 `gapMs`，每天最多 `perDay` 次。按配置的 `timeZone` 每天首次生活唤醒会附带轻量、非强制性的日历提示（日期、星期、节气/节假日提示，以及未来 48 小时内到期的未完成承诺）。数字生命可在 `schedule_activity` 上标记 `rest: true` 暂缓空闲唤醒和未点名群聊，并可附带条件唤醒 `watch`（`people`、`conversations`、`keywords`），收到匹配事件时携休息期间的群聊记录提前醒来（[ADR-0016](adr/0016-hold-group-chat-while-resting.md)）。
 
+`life.calendarMarkers` 控制当天第一次生活唤醒的节日提示，不随界面语言变化。`default` 和 `cn` 包含国际节日和中国节日，`international` 只保留国际节日，`none` 关闭节日提示。日期、星期和季节仍按 `timeZone` 提供。
+
 ### 限额 (`limits`)
 
 示例配置中四项预算均为 `null`（不限制），填入正整数即启用。
@@ -122,7 +124,9 @@
 
 在 `persona.md` 中描述数字生命的身份、世界观、性格和初始偏好。示例人设（[中文](../persona.example.zh.md) · [English](../persona.example.md)）提供可逐段删改的完整角色，以及常见表达和相处习惯的写法。这些是可发展的初始倾向，不是所有人物都必须遵守的表达模板；平台活动和使用说明由各应用提供，不必写进人设。
 
-内置系统提示词位于 [`src/prompts/system.md`](../src/prompts/system.md)，随运行时代码维护，与运营者的 `personaFile` 分开。提示词在启动时读取一次，`npm run build` 会将它复制到 `dist`。修改后重新构建并重启常驻进程；开发模式只需重启。如需修改提示词而不改动仓库文件，可将 `systemPromptFile` 指向自己的副本（可在[管理网页](#管理网页)中创建和编辑）。该文件会替代内置提示词，必须保留 `{{persona}}` 占位符和 `<!-- current-context -->` 一行，同样在重启后生效。
+系统指令由[内核协议](../src/prompts/kernel/protocol.md)和[默认行为策略](../src/prompts/kernel/policy.default.md)组成，`personaFile` 单独提供人设。要只替换行为策略，在配置目录下创建非空 UTF-8 文件 `system-policy.md`，并在配置根级设置 `"systemPolicyFile": "system-policy.md"`。让策略文件与凭据、人设、数据库和完整模板分开，避免使用链接或应用数据目录。
+
+`systemPromptFile` 指定的完整模板优先于独立策略，必须保留 `{{persona}}` 和独占一行的 `<!-- current-context -->`。同时设置两个文件时，两者都必须可读。删除完整模板的配置项后，系统使用独立策略，未指定时使用默认策略。编辑运营者文件后请重启常驻进程。修改内置资源后还需执行 `npm run build` 将其复制到 `dist`，直接运行源码时只需重启。
 
 ## 终端管理
 
@@ -152,7 +156,7 @@
 
 ### 生命快照备份与离线恢复
 
-`backup` 会生成便携、可校验的 **Life Snapshot v2** 目录，包含 `manifest.json`、`life.sqlite`（`VACUUM INTO`）、`config.json`、`personaFile`、`systemPromptFile`、`drawings/`、按实例备份的 `apps-data/`（对其中的 SQLite 如 `stickers.sqlite` 同样采用 WAL 安全备份），以及静态扫描的 `installedApps` 清单。
+`backup` 会生成便携、可校验的 **Life Snapshot v2** 目录，包含 `manifest.json`、`life.sqlite`（`VACUUM INTO`）、`config.json`、`personaFile`、`systemPromptFile`、`systemPolicyFile`、`drawings/`、按实例备份的 `apps-data/`（对其中的 SQLite 如 `stickers.sqlite` 同样采用 WAL 安全备份），以及静态扫描的 `installedApps` 清单。
 
 热备份会排除运行配置和磁盘配置中指定的凭据文件。如果配置在备份过程中改变，请重新备份。模型认证信息应通过 `apiKeyEnv` 引用。配置校验和备份会拒绝 `Authorization`、`X-Api-Key`、`Cookie` 等常用敏感请求头。不要把密钥写入自定义请求头、其他配置字段或应用数据。请将快照作为私有数据保管。
 
@@ -167,6 +171,10 @@ npm start -- restore data/backups/<快照目录> --yes --config config.json
 ```
 
 `restore` 在写入磁盘前会校验快照的 `PRAGMA integrity_check` 并拒绝在常驻进程持有 SQLite 租约时执行；若目标已有配置或数据库，会先自动创建恢复前安全备份，替换 `life.sqlite` 前清理陈旧 `-wal`/`-shm` 伴生文件，恢复后复核数据库完整性，列出恢复后配置引用但尚未安装的应用包，且**绝不**覆盖或删除 `credentialsFile`。同时向后兼容 `v1` 与 `v2` 快照清单。
+
+若设置了独立策略，快照及恢复前安全备份会保存 `system-policy/<文件名>`，并在清单中记录 `policySha256`。迁移时使用配置目录内的相对路径。检查会拒绝策略缺失、摘要不匹配或目标冲突的快照。旧快照若只保存了策略路径，请在原环境找回对应版本的策略文件，使用新版重新备份。没有策略配置的旧快照继续适用。回退到不支持此清单项的旧程序前，请保留旧程序可读的备份及单独的策略文件。
+
+在管理页的「诊断与评测」中先停机，等停止任务结束，再预演并确认恢复。列表检查、预演与确认由独立本地进程执行，每次恢复前都会重新校验。恢复后管理页重新连接到快照指定的数据库和控制端点，实时订阅也会重连。若提示需重开，请退出并重新启动管理页进程或桌面应用。若结果未确认，先检查磁盘状态和 `pre-restore-*` 安全备份，再决定是否重试。
 
 ### 具身状态遥测
 
@@ -210,7 +218,7 @@ npm start -- webui --config config.json
 - **维护**含「用量与费用」和「诊断与评测」。前者提供 24 小时、7 天和 30 天趋势及计费单价（`data/webui/pricing.json`）。后者可查看应用健康、内核任务和未确认行动，取消进行中的思考、复盘或压缩，创建 Life Snapshot v2 在线热备份并查看应用数据与安装清单。评测历史和回放草稿分别保存在 `data/webui/eval-history.json` 和 `data/webui/replay-drafts.json`。
 - 右上角**外观**提供暖柿、月夜、暮紫、晴岚、秋枫五套主题、六组强调色和自定义 HEX 颜色，支持浅色、深色和跟随系统。偏好保存在浏览器中，立即生效。小屏通过左上角菜单切页，主要标签页支持刷新和后退。
 - **保存：** 每次保存都按常驻进程的方式校验配置；如果文件在网页读取后被其他地方改过，会拒绝保存；配置、人格和提示词的历史版本保存在 `data/webui/history`。凭据不保存旧值，只在凭据文件中记录最近 100 次变更的名称、时间和操作。可热重载应用的设置可在「应用与账号」页通过「重载」应用，需重启类应用（`snowluma`、`telegram`、`discord`）和核心设置仍在重启常驻进程后生效。网页显示实际运行版本、待应用修改和重载结果。保存前请查看对工作上下文的影响。
-- **系统提示词：** 保存时写入 `config.json` 旁的 `system-prompt.md`（不在 git 中），并设置 `systemPromptFile`；不设置时使用内置提示词。内置提示词在你保存之后有更新时，网页会提示。
+- **系统提示词**的预览会使用生效的模板，并屏蔽已知密钥。首次保存会在配置旁写入完整模板 `system-prompt.md` 并设置 `systemPromptFile`。完整模板优先生效，原策略文件会保留。内置模板有更新时，页面会提示。
 - **重启：** 把 `webui.service` 设为常驻进程的 systemd 用户服务名（例如 `qiuyue-digital-life.service`），就能在网页上启动、停止和重启它。重启可以等到没有思考和记忆整理在进行时再执行。
 - **日志：** 「运行总览 → 日志与追踪」只有在常驻进程的输出写入数据库旁的 `runtime.log` 时才会显示其内容，例如 `npm start -- run --config config.json >> data/runtime.log 2>&1`，或在服务单元中做同样的重定向。其下的运行记录来自数据库，无需设置。
 - **凭据：** 网页会自动发现核心模型、embedding、WebUI 与所有已配置应用实例声明的凭据（`tokenEnv`、`traits.account.defaultTokenEnv` 以及 Schema 中的 `credential: true` 字段），展示掩码和来源；外部环境提供的凭据只读，新值只写入 `credentialsFile`。连接测试按与常驻进程相同的优先级读取最新文件；可热重载应用的凭据可通过重载对应实例生效，需重启类应用与核心模块的凭据仍需重启常驻进程，修改网页登录令牌还需重启管理网页。

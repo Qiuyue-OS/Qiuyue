@@ -10,13 +10,13 @@
 
 在仓库根目录使用 [`.nvmrc`](../.nvmrc) 指定的 Node.js 版本，首次运行前执行 `npm ci`。若尚无配置，可以用 `npm run dev -- init --no-local-chat` 生成初始文件。按[模型配置指南](usage.zh.md#模型)选好支持图片输入和工具调用的模型，通过指定环境变量或凭据文件提供模型凭据。也可以使用本地模型端点。无需启动守护进程或接入聊天账号。
 
-下面的命令将 24 个主对话用例各运行 3 次，生成可直接发布到 GitHub 的 Markdown 报告。
+下面的命令将 28 个主对话用例各运行 3 次，生成可直接发布到 GitHub 的 Markdown 报告。
 
 ```sh
 npm run --silent dev -- models eval main --config config.json --runs 3 --format markdown --out output/main.md
 ```
 
-另行运行 5 个记忆复盘用例。配置了 `review.model` 时使用该模型，否则沿用 `model`。
+另行运行 6 个记忆复盘用例。配置了 `review.model` 时使用该模型，否则沿用 `model`。
 
 ```sh
 npm run --silent dev -- models eval review --config config.json --runs 3 --format markdown --out output/review.md
@@ -43,7 +43,7 @@ npm run --silent dev -- models eval review --config config.json --runs 3 --forma
 
 每次尝试得 0 或 1 分。即使是沉默用例，超时、模型报错或最终回复被截断也算失败。`--runs` 接受 1 到 5 的整数。总分为**通过次数除以全部尝试次数**，四舍五入到小数点后三位。`byCategory` 在每个分类内按同一规则计算。每次尝试权重相同，用例较多的分类对总分影响更大。
 
-每例运行 3 次时，完整主对话套件有 72 次尝试，复盘套件有 15 次。JSON 的 `passed`、`failed` 和 `total` 统计尝试次数。每个用例仍只有一行明细，多次运行时附带 `runsPassed`、`runsTotal`、`passRate`。例如，运行两次、通过一次时，通过率为 0.5，该行的 `passed` 为 `false`。只有每次都通过才算整例通过。用例耗时为各次尝试之和。示例记录取第一次失败的尝试，全部通过时取第一次成功的尝试。
+每例运行 3 次时，完整主对话套件有 84 次尝试，复盘套件有 18 次。JSON 的 `passed`、`failed` 和 `total` 统计尝试次数。每个用例仍只有一行明细，多次运行时附带 `runsPassed`、`runsTotal`、`passRate`。例如，运行两次、通过一次时，通过率为 0.5，该行的 `passed` 为 `false`。只有每次都通过才算整例通过。用例耗时为各次尝试之和。示例记录取第一次失败的尝试，全部通过时取第一次成功的尝试。
 
 风格用例要求只发一条消息，长度上限为 100 个 Unicode 码点。晒图用例也允许保持沉默。虽然[运行时能自动补全来源](adr/0028-keep-a-thing-when-it-is-said.md)，过敏信息用例仍要求模型主动引用来源。
 
@@ -88,6 +88,8 @@ npm run --silent dev -- models eval main --cases cases.json --runs 2 --format js
 ## 公开成绩的适用范围
 
 每次尝试都使用全新的内存 SQLite 数据库、同一份合成人设、内置系统提示词和唯一的模拟应用 `chat_main`，不会向真实聊天平台发送消息。图片通过模拟附件提示呈现，只评估群聊表达，不评估图像识别能力。**模型请求仍会发到所配置的端点**，可能产生费用。一次工具操作序列可能需要多次模型调用。
+
+主模型和复盘评测都忽略运营者的 `personaFile`、`systemPromptFile` 和 `systemPolicyFile`，临时切换评测模型时也一样。两个套件各跑三轮共 102 次尝试。需要调用工具的用例可能发起多次模型请求，实际费用取决于请求和用量。
 
 发布对比结果时，请附上 Markdown 报告、仓库提交版本、角色、用例范围、运行次数、模型版本、API、思考档位、采样参数和工具延迟加载设置。尽量固定比较条件，单独标明自定义套件。JSON 保留经过过滤的示例回复和工具名供排查，Markdown 省略这些记录。请只使用合成输入和可公开的模型别名、用例 ID，分享前再检查报告。
 

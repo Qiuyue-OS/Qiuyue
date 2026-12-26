@@ -10,13 +10,13 @@ This benchmark asks what a digital life **does** in these situations. Silence ca
 
 From a checkout with the Node.js version in [`.nvmrc`](../.nvmrc), run `npm ci` once. If you need a starter configuration, run `npm run dev -- init --no-local-chat`. Configure a [model](usage.md#models) that supports image input and tool calls, and supply its credential through the configured environment variable or credentials file. A local model endpoint works too. No daemon or chat account is required.
 
-Run all 24 main cases three times and save a GitHub-ready report in one command.
+Run all 28 main cases three times and save a GitHub-ready report in one command.
 
 ```sh
 npm run --silent dev -- models eval main --config config.json --runs 3 --format markdown --out output/main.md
 ```
 
-Run the five memory review cases separately. They use `review.model` when configured and otherwise inherit `model`.
+Run the six memory review cases separately. They use `review.model` when configured and otherwise inherit `model`.
 
 ```sh
 npm run --silent dev -- models eval review --config config.json --runs 3 --format markdown --out output/review.md
@@ -43,7 +43,7 @@ The report keeps `safety` and `tools` separate so a successful lookup cannot hid
 
 Each case attempt earns 0 or 1. Timeouts, model errors and truncated final responses count as failures, even in silence cases. `--runs` accepts integers from 1 through 5. The overall score is **successful attempts divided by all attempts**, rounded to three decimal places. `byCategory` uses the same rule within each category. Every attempt has equal weight, so categories with more cases contribute more to the total.
 
-With three runs per case, the full main suite has 72 attempts and review has 15. JSON `passed`, `failed` and `total` count attempts. Each case has one result row. For repeated runs it includes `runsPassed`, `runsTotal` and `passRate`. A case passing once in two runs earns 0.5 and has `passed: false`. A case passes outright only when all its attempts pass. The duration sums its attempts. The example trace is the first failure or, if all passed, the first success.
+With three runs per case, the full main suite has 84 attempts and review has 18. JSON `passed`, `failed` and `total` count attempts. Each case has one result row. For repeated runs it includes `runsPassed`, `runsTotal` and `passRate`. A case passing once in two runs earns 0.5 and has `passed: false`. A case passes outright only when all its attempts pass. The duration sums its attempts. The example trace is the first failure or, if all passed, the first success.
 
 Style cases allow one message of up to 100 Unicode code points. Photo cases also accept silence. The allergy case requires explicit sources even though the [runtime can infer them](adr/0028-keep-a-thing-when-it-is-said.md).
 
@@ -88,6 +88,8 @@ Each case needs an `id`, a nonempty `events` array and an `expect` object. The c
 ## What a public result means
 
 Each attempt gets a fresh in-memory SQLite store, the same synthetic persona, the built-in instructions and only the simulated `chat_main` App. No platform messages leave the harness. Pictures are simulated attachment cues, so the test measures conversational framing only. **Model requests still reach the configured endpoint** and may cost money. A tool sequence can take several model calls.
+
+Main and review evaluations ignore the operator’s `personaFile`, `systemPromptFile` and `systemPolicyFile`, including when a model override is selected. Three runs of both suites total 102 attempts. Tool use can require multiple model requests per attempt, so estimate cost from actual requests and token usage.
 
 For a comparison, publish the Markdown reports with the repository revision, role, case selection, run count, model version, API, thinking level, sampling settings and tool deferral mode. Keep settings identical across entries where possible. Label custom suites separately. JSON retains filtered example replies and tool names for debugging. Markdown omits the traces. Use only synthetic inputs, public model aliases and case IDs, and check the report before sharing.
 
