@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { runInNewContext } from 'node:vm';
@@ -68,6 +69,23 @@ function publishedSiteUrl(siteUrl: string) {
   const target = rel === '' || rel.endsWith('/') ? `${rel}index.html` : rel;
   assert.ok(existsSync(new URL(target, site)), `Site URL does not map to a file in website/: ${siteUrl}`);
 }
+
+test('the self-hosted Chinese title uses a WOFF2 subset covering the published headings', () => {
+  const css = readFileSync(new URL('fonts.css', site), 'utf8');
+  const serif = css.match(/@font-face\s*\{[^}]*font-family:\s*'QY Serif';[^}]*\}/)?.[0];
+  assert.ok(serif);
+  assert.match(serif, /src:\s*url\('assets\/fonts\/song-sc\.woff2'\) format\('woff2'\);/);
+  const bytes = readFileSync(new URL('assets/fonts/song-sc.woff2', site));
+  assert.equal(bytes.toString('ascii', 0, 4), 'wOF2');
+  assert.equal(bytes.readUInt32BE(8), bytes.length);
+  const font = createRequire(import.meta.url)('fontkit').create(bytes);
+  assert.equal(font.postscriptName, 'NotoSerifCJKsc-Regular');
+  const { document } = openSite('zh');
+  const headings = document.querySelectorAll('h1, h2, .tagline, .personas h3, .get h3');
+  const chars = new Set([...headings].map(node => node.textContent).join(''));
+  assert.ok(chars.has('操') && chars.has('作'));
+  assert.deepEqual([...chars].filter(char => !font.hasGlyphForCodePoint(char.codePointAt(0))), []);
+});
 
 test('language links work on first paint, follow navigator.languages, and do not write storage on auto-detect', () => {
   const { document } = parseHTML(html);

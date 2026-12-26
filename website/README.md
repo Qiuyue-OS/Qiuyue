@@ -40,3 +40,7 @@ node scripts/sync-website-assets.mjs
 ```
 
 The [self-hosted fonts](assets/fonts/LICENSE.md) include Simplified Chinese subsets generated for the characters used on this page.
+
+When updating the Chinese headings, keep the existing glyphs and the font's name and license. If the updated subset is an OpenType file, encode it with `python -m fontTools.ttLib.woff2 compress subset.otf -o website/assets/fonts/song-sc.woff2` (FontTools with Brotli). Run `node --import tsx --test test/website.test.ts` from the project root to verify the WOFF2 file and heading coverage.
+
+更新中文标题时，请保留已有字形、字体名称和许可。若新子集为 OpenType 文件，用上面的 FontTools 命令导出 WOFF2，再从项目根目录运行官网测试，检查文件格式和标题用字。
