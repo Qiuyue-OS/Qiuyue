@@ -132,3 +132,188 @@ test('reading a different event cannot clear an unresolved event lookup', async 
     assert.ok(f.store.logs(100).some(l => l.kind === 'review_stopped'));
   } finally { await runtime.stop(); f.store.close(); }
 });
+
+function extractContextId(context: { messages: readonly any[] }): string {
+  for (let i = context.messages.length - 1; i >= 0; i--) {
+    const msg = context.messages[i];
+    if (msg?.role !== 'toolResult' || msg.toolName !== 'recall') continue;
+    const text = msg.content?.[0]?.text ?? '';
+    const match = /ctx:[0-9a-f]+/.exec(text);
+    if (match) return match[0];
+  }
+  throw new Error('Expected a recall preview citing a ctx: record ID');
+}
+
+function longRevisitSetup(contentLen: number) {
+  const f = fixture();
+  f.cfg.memory.reflectionEveryEvents = 1000;
+  f.cfg.memory.revisitBatch = 4;
+  f.cfg.compaction.idleAfterMs = 0;
+  f.cfg.limits.contextTokens = 24_000;
+  f.cfg.limits.outputReserveTokens = 1000;
+  f.cfg.limits.contextSafetyTokens = 500;
+  const source = event(f.store, 'long revisit entry');
+  f.store.acknowledge(f.store.claim(1)!.batchId);
+  const item = f.store.writeMemory({
+    kind: 'experience',
+    title: 'Long revisit experience',
+    content: 'HEAD-'.padEnd(200, 'a') + 'M'.repeat(contentLen) + '-TAIL'.padStart(200, 'z'),
+    importance: 6,
+    sources: [source.id],
+  }, false);
+  f.store.db.prepare('UPDATE memories SET created_at=? WHERE id=?').run(Date.now() - 3 * 86_400_000, item.id);
+  return { f, source, item, runtime: new LifeRuntime(f.cfg, f.store, f.brain, f.reviewer) };
+}
+
+test('F-06: revisit advances when read_context reads the full archived recall after an overflow preview', async () => {
+  const { f, item, runtime } = longRevisitSetup(1200);
+  try {
+    let ctxId = '';
+    f.reviewFaux.setResponses([
+      answer(call('recall', { id: item.id })),
+      { ...answer(''), stopReason: 'error', errorMessage: 'prompt is too long: 25000 tokens > 24000 maximum' },
+      ctx => {
+        ctxId = extractContextId(ctx);
+        return answer(call('read_context', { id: ctxId }));
+      },
+      ctx => {
+        const res = ctx.messages.findLast((m: any) => m.role === 'toolResult' && m.toolName === 'read_context');
+        const payload = JSON.parse((res as any).content[0].text);
+        assert.equal(payload.id, ctxId);
+        assert.equal(payload.nextOffset, null);
+        return answer('Done');
+      },
+    ]);
+    runtime.start(); await runtime.idle();
+    assert.deepEqual(f.store.revisitDue(4, 600), []);
+    assert.equal(f.store.logs(100).some(l => l.kind === 'revisit_finished'), true);
+    assert.equal(f.store.logs(100).some(l => l.kind === 'review_stopped'), false);
+    assert.equal(f.store.recalls(item.id)?.deliberate, 1);
+  } finally { await runtime.stop(); f.store.close(); }
+});
+
+test('F-06: partial read_context fragment does not complete revisit, while reading all chunks does without double counting', async () => {
+  // 9200-char note makes JSON.stringify(record.message) > 8000 chars (requires 2 read_context chunks).
+  const first = longRevisitSetup(9000);
+  try {
+    first.f.reviewFaux.setResponses([
+      answer(call('recall', { id: first.item.id })),
+      { ...answer(''), stopReason: 'error', errorMessage: 'prompt is too long: 25000 tokens > 24000 maximum' },
+      ctx => answer(call('read_context', { id: extractContextId(ctx) })),
+      ctx => {
+        const res = ctx.messages.findLast((m: any) => m.role === 'toolResult' && m.toolName === 'read_context');
+        const payload = JSON.parse((res as any).content[0].text);
+        assert.equal(typeof payload.nextOffset, 'number');
+        return answer('Stopping after only the first fragment');
+      },
+    ]);
+    first.runtime.start(); await first.runtime.idle();
+    assert.deepEqual(first.f.store.revisitDue(4, 600).map(r => r.memory.id), [first.item.id]);
+    assert.equal(first.f.store.logs(100).some(l => l.kind === 'review_stopped'), true);
+    assert.equal(first.f.store.logs(100).some(l => l.kind === 'revisit_finished'), false);
+  } finally { await first.runtime.stop(); first.f.store.close(); }
+
+  const second = longRevisitSetup(9000);
+  try {
+    let ctxId = '';
+    second.f.reviewFaux.setResponses([
+      answer(call('recall', { id: second.item.id })),
+      { ...answer(''), stopReason: 'error', errorMessage: 'prompt is too long: 25000 tokens > 24000 maximum' },
+      ctx => {
+        ctxId = extractContextId(ctx);
+        return answer(call('read_context', { id: ctxId }));
+      },
+      ctx => {
+        const res = ctx.messages.findLast((m: any) => m.role === 'toolResult' && m.toolName === 'read_context');
+        const payload = JSON.parse((res as any).content[0].text);
+        assert.equal(typeof payload.nextOffset, 'number');
+        return answer(call('read_context', { id: ctxId, offset: payload.nextOffset }));
+      },
+      ctx => {
+        const res = ctx.messages.findLast((m: any) => m.role === 'toolResult' && m.toolName === 'read_context');
+        const payload = JSON.parse((res as any).content[0].text);
+        assert.equal(payload.nextOffset, null);
+        return answer('Done after reading all chunks');
+      },
+    ]);
+    second.runtime.start(); await second.runtime.idle();
+    assert.deepEqual(second.f.store.revisitDue(4, 600), []);
+    assert.equal(second.f.store.logs(100).some(l => l.kind === 'revisit_finished'), true);
+    assert.equal(second.f.store.logs(100).some(l => l.kind === 'review_stopped'), false);
+    assert.equal(second.f.store.recalls(second.item.id)?.deliberate, 1);
+  } finally { await second.runtime.stop(); second.f.store.close(); }
+});
+
+test('F-06: read_context on an archived preview or a different memory cannot mark the revisit target complete', async () => {
+  const { f, source, item, runtime } = longRevisitSetup(1200);
+  const other = f.store.writeMemory({
+    kind: 'note',
+    title: 'Other memory',
+    content: 'Unrelated content '.repeat(80),
+    importance: 5,
+    sources: [source.id],
+  }, false);
+  // Pre-archive a recall result for `other` and a preview-only recall record for `item`.
+  const [otherRecordId] = f.store.archiveContext([{
+    role: 'toolResult',
+    toolCallId: 'pre-other',
+    toolName: 'recall',
+    content: [{ type: 'text', text: JSON.stringify([{ id: other.id, kind: other.kind, title: other.title, content: other.content }]) }],
+    isError: false,
+    timestamp: Date.now() - 1000,
+  }], [other.id]);
+  const [previewRecordId] = f.store.archiveContext([{
+    role: 'toolResult',
+    toolCallId: 'pre-preview',
+    toolName: 'recall',
+    content: [{ type: 'text', text: JSON.stringify({ memories: [{ id: item.id, content: 'short excerpt', preview: true }], note: '[preview]' }) }],
+    isError: false,
+    timestamp: Date.now() - 1000,
+  }], [item.id]);
+  try {
+    f.reviewFaux.setResponses([
+      answer(call('recall', { id: item.id })),
+      { ...answer(''), stopReason: 'error', errorMessage: 'prompt is too long: 25000 tokens > 24000 maximum' },
+      answer([call('read_context', { id: otherRecordId }), call('read_context', { id: previewRecordId })]),
+      answer('Done'),
+    ]);
+    runtime.start(); await runtime.idle();
+    assert.deepEqual(f.store.revisitDue(4, 600).map(r => r.memory.id), [item.id]);
+    assert.equal(f.store.logs(100).some(l => l.kind === 'review_stopped'), true);
+    assert.equal(f.store.logs(100).some(l => l.kind === 'revisit_finished'), false);
+  } finally { await runtime.stop(); f.store.close(); }
+});
+
+for (const failureMode of ['error', 'length', 'limit'] as const) {
+  test(`F-06: failed or unpresented read_context (${failureMode}) does not mark revisit complete`, async () => {
+    const { f, item, runtime } = longRevisitSetup(1200);
+    try {
+      if (failureMode === 'limit') f.cfg.limits.maxTurnsPerRun = 3;
+      f.reviewFaux.setResponses(
+        failureMode === 'error'
+          ? [
+              answer(call('recall', { id: item.id })),
+              { ...answer(''), stopReason: 'error', errorMessage: 'prompt is too long: 25000 tokens > 24000 maximum' },
+              answer(call('read_context', { id: 'ctx:nonexistent0000' })),
+              answer('Done'),
+            ]
+          : failureMode === 'length'
+            ? [
+                answer(call('recall', { id: item.id })),
+                { ...answer(''), stopReason: 'error', errorMessage: 'prompt is too long: 25000 tokens > 24000 maximum' },
+                ctx => answer(call('read_context', { id: extractContextId(ctx) })),
+                { ...answer('truncated'), stopReason: 'length' },
+              ]
+            : [
+                answer(call('recall', { id: item.id })),
+                { ...answer(''), stopReason: 'error', errorMessage: 'prompt is too long: 25000 tokens > 24000 maximum' },
+                ctx => answer(call('read_context', { id: extractContextId(ctx) })),
+              ],
+      );
+      runtime.start(); await runtime.idle();
+      assert.deepEqual(f.store.revisitDue(4, 600).map(r => r.memory.id), [item.id]);
+      assert.equal(f.store.logs(100).some(l => l.kind === 'review_stopped'), true);
+      assert.equal(f.store.logs(100).some(l => l.kind === 'revisit_finished'), false);
+    } finally { await runtime.stop(); f.store.close(); }
+  });
+}

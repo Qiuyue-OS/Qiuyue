@@ -17,7 +17,7 @@ import { fitNewLoads } from './tool-discovery.js';
 import { contextRecordId, estimatedContextTokens, foldEarlierImages, foldImages, foldNoopCalls, foldReplies, IMAGE_TOKENS, isValidToolName, portableMessages, pruneToolResults, stripInvalidToolCalls, TokenMeter, toModelMessages, type ContextCheckpoint } from './context.js';
 import { applyRuntimeUpdate, boundRuntimeDelta, parseRuntimeMessage, runtimeContextTokens, runtimeEvidence, runtimeUpdate, type RuntimeSnapshot } from './runtime-context.js';
 import { memoriesInView, memoriesInViewAsync, type Recollection, type SemanticRecall } from './recall.js';
-import { recalledEntries } from './recall-presentation.js';
+import { recalledEntries, type RecallEntry } from './recall-presentation.js';
 import {
   buildObservationMessage,
   buildRuntimeSnapshot,
@@ -53,6 +53,22 @@ function reviewTargets(result: ToolResultMessage, args: Record<string, unknown>)
     }
   }
   return [args];
+}
+
+function addInterval(ranges: [number, number][], start: number, end: number) {
+  ranges.push([start, end]);
+  ranges.sort((a, b) => a[0] - b[0]);
+  let write = 0;
+  for (let i = 1; i < ranges.length; i++) {
+    const prev = ranges[write]!, cur = ranges[i]!;
+    if (cur[0] <= prev[1]) prev[1] = Math.max(prev[1], cur[1]);
+    else ranges[++write] = cur;
+  }
+  ranges.length = write + 1;
+}
+
+function coversInterval(ranges: readonly [number, number][], start: number, end: number): boolean {
+  return ranges.some(([a, b]) => a <= start && end <= b);
 }
 
 export interface Brain {
@@ -280,6 +296,8 @@ export class PiBrain implements Brain {
   private failedReviewReads = new Map<string, string>();
   /** Next contiguous offset, zero for a preview only, null once the whole memory was presented. */
   private readThrough = new Map<string, number | null>();
+  /** Presented byte-slice ranges of archived recall records read via read_context during a review. */
+  private readContextProgress = new Map<string, { ranges: [number, number][]; applied: Set<number> }>();
   /** Tool call IDs in this thought that were no-ops or blocked repeats, folded out when the thought ends (ADR-0024). */
   private noopCalls = new Set<string>();
   /** Tool call IDs in this thought that only looked something up, and those of every other call; a thought of lookups alone leaves none of them (ADR-0024). */
@@ -585,7 +603,8 @@ export class PiBrain implements Brain {
         this.thought.lifeOnly &&= event.message.lifeOnly;
         store.log('observation_entered', { runId: this.runId, batchId: event.message.batchId });
       }
-      if (event.type === 'message_end' && event.message.role === 'toolResult' && event.message.toolName === 'recall' && !event.message.isError) {
+      if (event.type === 'message_end' && event.message.role === 'toolResult' && !event.message.isError
+        && (event.message.toolName === 'recall' || (this.thought.reviewing && event.message.toolName === 'read_context'))) {
         this.pendingInputs.add(event.message);
       }
       if (event.type === 'message_end' && event.message.role === 'assistant') {
@@ -750,33 +769,78 @@ export class PiBrain implements Brain {
     return Math.max(0, Math.floor((budget - prefix - 256) / this.batch.length) - 32);
   }
 
+  private advanceReadThrough(item: RecallEntry, ids: Set<string>) {
+    this.thought.sources.add(item.id);
+    const through = this.readThrough.get(item.id);
+    if (item.preview) {
+      if (through === undefined) {
+        ids.add(item.id);
+        this.readThrough.set(item.id, 0);
+      }
+      return;
+    }
+    if (through === undefined || (!item.offset && through !== 0)) ids.add(item.id);
+    if (!item.offset || through === item.offset) this.readThrough.set(item.id, item.nextOffset ?? null);
+  }
+
   private commitLookups() {
     const pages: { recordId: string; ids: string[] }[] = [];
     const ids = new Set<string>();
+    const touchedRecords = new Set<string>();
+    const pendingRecalls: ToolResultMessage[] = [];
     for (const message of this.pendingInputs) {
-      if (message.role !== 'toolResult' || !this.pendingRequest.includes(message)) continue;
+      if (message.role !== 'toolResult' || message.isError || !this.pendingRequest.includes(message)) continue;
       ensureCurrent(this.store, this.thought, this.controller.signal);
+      if (this.thought.reviewing && message.toolName === 'read_context') {
+        const block = message.content[0];
+        if (block?.type !== 'text') continue;
+        let parsed: unknown;
+        try { parsed = JSON.parse(block.text); } catch { continue; }
+        if (!parsed || typeof parsed !== 'object') continue;
+        const { id, text: slice, nextOffset } = parsed as { id?: unknown; text?: unknown; nextOffset?: unknown };
+        if (typeof id !== 'string' || typeof slice !== 'string' || !slice.length) continue;
+        const record = this.store.contextRecord(id);
+        if (!record || record.message.role !== 'toolResult' || record.message.toolName !== 'recall' || record.message.isError) continue;
+        const fullText = JSON.stringify(record.message);
+        const sliceEnd = nextOffset === null ? fullText.length : typeof nextOffset === 'number' && Number.isInteger(nextOffset) ? nextOffset : -1;
+        const sliceStart = sliceEnd - slice.length;
+        if (sliceStart < 0 || sliceEnd > fullText.length || fullText.slice(sliceStart, sliceEnd) !== slice) continue;
+        let state = this.readContextProgress.get(id);
+        if (!state) { state = { ranges: [], applied: new Set() }; this.readContextProgress.set(id, state); }
+        addInterval(state.ranges, sliceStart, sliceEnd);
+        touchedRecords.add(id);
+        continue;
+      }
+      if (message.toolName === 'recall') pendingRecalls.push(message);
+    }
+    for (const id of touchedRecords) {
+      const state = this.readContextProgress.get(id)!;
+      const record = this.store.contextRecord(id);
+      if (!record || record.message.role !== 'toolResult' || record.message.toolName !== 'recall' || record.message.isError) continue;
+      const fullText = JSON.stringify(record.message);
+      let searchFrom = 0;
+      for (const [index, item] of recalledEntries(record.message).entries()) {
+        const encoded = JSON.stringify(JSON.stringify(item)).slice(1, -1);
+        const start = fullText.indexOf(encoded, searchFrom);
+        if (start < 0) continue;
+        const end = start + encoded.length;
+        searchFrom = end;
+        if (item.preview || state.applied.has(index)) continue;
+        if (!coversInterval(state.ranges, start, end)) continue;
+        state.applied.add(index);
+        this.advanceReadThrough(item, ids);
+      }
+    }
+    for (const message of pendingRecalls) {
       const entries = recalledEntries(message);
       const shown = entries.map(item => item.id);
       // The original was archived at tool completion. The preview has its own
       // record ID and must not inherit unrelated sources from this whole turn.
       if (entries.some(item => item.preview)) this.store.archiveContext([message], shown);
       pages.push({ recordId: contextRecordId(message), ids: shown });
-      for (const item of entries) {
-        this.thought.sources.add(item.id);
-        const through = this.readThrough.get(item.id);
-        if (item.preview) {
-          if (through === undefined) {
-            ids.add(item.id);
-            this.readThrough.set(item.id, 0);
-          }
-          continue;
-        }
-        if (through === undefined || (!item.offset && through !== 0)) ids.add(item.id);
-        if (!item.offset || through === item.offset) this.readThrough.set(item.id, item.nextOffset ?? null);
-      }
+      for (const item of entries) this.advanceReadThrough(item, ids);
     }
-    if (pages.length) this.store.acceptRecallPages(pages, ids, this.thought.reviewing);
+    if (pages.length || ids.size) this.store.acceptRecallPages(pages, ids, this.thought.reviewing);
   }
 
   private recordPendingRecalls() {
@@ -1082,6 +1146,7 @@ export class PiBrain implements Brain {
     // A thought cites what it had in view, not everything the working context has held since it began (ADR-0017).
     this.thought = { generation, sources: new Set(), triggers: new Set(), lifeOnly: true };
     this.readThrough.clear();
+    this.readContextProgress.clear();
     if (this.owner === 'main') this.xray = new ThoughtXray(this.store, this.runId, this.secrets);
     this.display(monitor => monitor.startRun(this.runId, observation));
     let outcome: 'done' | 'error' | 'interrupted' = 'done';
@@ -1148,6 +1213,7 @@ export class PiBrain implements Brain {
     this.controller = new AbortController();
     this.failedReviewReads.clear();
     this.readThrough.clear();
+    this.readContextProgress.clear();
     this.thought = { generation, sources: new Set(), triggers: new Set(), lifeOnly: false, reviewing: true, reviewMarks: new Map(), ...(observation.events.some(event => Array.isArray(event.payload.revisit)) ? { revisiting: true } : {}) };
     this.store.log('review_started', { runId: this.runId, eventIds: observation.events.map(event => event.id) });
     try {
