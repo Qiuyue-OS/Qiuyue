@@ -2034,8 +2034,21 @@ export function restoreBackup(
   const existingDbPath = configuredDb !== targetDatabase ? configuredDb : undefined;
   const databases = existingDbPath ? [targetDatabase, existingDbPath] : [targetDatabase];
   const policy = plannedFiles.find(item => item.source.startsWith('system-policy/'));
-  if (policy) {
-    // In addition to normal planned-file conflicts, guard omitted optional slots and the old profile's live paths.
+  // A safety snapshot must be restorable in the opposite direction too. Check both roles
+  // before the dry-run return and before creating locks, directories or backup files.
+  const currentPolicy = existingRawConfig && policyPath(resolvedConfigPath, existingRawConfig);
+  const currentPrompt = existingRawConfig?.systemPromptFile;
+  for (const [field, file] of [['systemPolicyFile', currentPolicy], ['systemPromptFile', currentPrompt]] as const) {
+    if (file === undefined) continue;
+    if (typeof file !== 'string' || file !== file.trim()) throw new Error(`Invalid current ${field}.`);
+    const path = resolveTargetInsideBase(configBase, file, field);
+    assertNoSymlinkBetween(configBase, path, field);
+    if (!lstatIfExists(path)?.isFile() || !readOperatorText(path, isCredential).trim()) {
+      throw new Error(`Restore the missing or empty ${field} before creating a safety backup.`);
+    }
+  }
+  for (const policyFile of [currentPolicy, policy?.target]) {
+    if (!policyFile) continue;
     const reserved = databases.flatMap(db => [db, db + '-wal', db + '-shm', db + '-journal']);
     for (const raw of [snapshotRawConfig, existingRawConfig]) {
       if (!raw) continue;
@@ -2043,9 +2056,14 @@ export function restoreBackup(
         if (typeof name === 'string' && name.trim()) reserved.push(resolve(configBase, name));
       }
     }
-    if (createCredentialGuard(reserved)(policy.target) || isSameOrInside(inspection.snapshotDir, policy.target)
-      || isSameOrInside(targetAppsDir, policy.target) || isSameOrInside(resolve(configBase, 'data/backups'), policy.target)) {
-      throw new Error('Conflicting systemPolicyFile restore destination.');
+    for (const file of plannedFiles) if (file !== policy) reserved.push(file.target);
+    const excludedDirs = [inspection.snapshotDir, targetAppsDir, targetDrawingsDir, targetAppsDataDir, resolve(configBase, 'data/backups')];
+    if (existingRawConfig) {
+      excludedDirs.push(resolveRawAppsDir(existingRawConfig, configBase),
+        resolve(configBase, resolveRawDrawingsPath(existingRawConfig)), resolve(configBase, resolveRawAppsDataPath(existingRawConfig)));
+    }
+    if (createCredentialGuard(reserved)(policyFile) || excludedDirs.some(dir => isSameOrInside(dir, policyFile))) {
+      throw new Error('Conflicting systemPolicyFile restore destination. Use a separate policy file.');
     }
   }
   // No restored file or directory may replace a lock inode while it is held.

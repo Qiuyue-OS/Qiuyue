@@ -2363,3 +2363,54 @@ test('restore preflight refuses credential-shaped operator documents in a snapsh
   assert.equal(readFileSync(join(dir, 'system-prompt.md'), 'utf8'), old);
   assert.ok(!readdirSync(join(dir, 'data/backups')).some(name => name.startsWith('pre-restore-')));
 });
+
+test('preflight protects the current policy and full template before a role change or unusable safety backup', t => {
+  const a = setupWorkspace();
+  const b = setupWorkspace();
+  t.after(() => { for (const root of [a.dir, b.dir]) rmSync(root, { recursive: true, force: true }); });
+  const raw = JSON.parse(readFileSync(a.configPath, 'utf8'));
+  const active = { ...raw, systemPromptFile: undefined, systemPolicyFile: raw.systemPromptFile };
+  writeFileSync(a.configPath, JSON.stringify(active));
+  const current = join(a.dir, raw.systemPromptFile);
+  writeFileSync(current, 'policy A');
+  const store = new Store(a.cfg.database);
+  store.setActivity('initial activity', []);
+  store.close();
+  const other = new Store(b.cfg.database);
+  const snapshot = createBackup(b.configPath, b.cfg, undefined, undefined, other);
+  const separate = { ...raw, systemPromptFile: 'separate.md' };
+  writeFileSync(join(b.dir, 'separate.md'), 'template B {{persona}}\n<!-- current-context -->');
+  writeFileSync(b.configPath, JSON.stringify(separate));
+  const safe = createBackup(b.configPath, loadConfig(b.configPath), undefined, undefined, other);
+  other.close();
+  const reject = (snapshotDir: string) => {
+    const before = readFileSync(a.configPath);
+    for (const dryRun of [true, false]) {
+      assert.throws(() => restoreBackup(snapshotDir, a.configPath, { dryRun }), /policy|template|systemPromptFile/i);
+      assert.deepEqual(readFileSync(a.configPath), before);
+      assert.equal(existsSync(join(a.dir, 'data/backups')), false);
+    }
+  };
+  reject(snapshot.backupDir);
+  assert.equal(readFileSync(current, 'utf8'), 'policy A');
+  for (const field of ['systemPolicyFile', 'systemPromptFile']) {
+    writeFileSync(a.configPath, JSON.stringify({ ...raw, systemPromptFile: undefined, [field]: raw.systemPromptFile }));
+    rmSync(current);
+    reject(safe.backupDir);
+    assert.equal(existsSync(current), false);
+    writeFileSync(current, '   ');
+    reject(safe.backupDir);
+    assert.equal(readFileSync(current, 'utf8'), '   ');
+  }
+  writeFileSync(a.configPath, JSON.stringify(active));
+  writeFileSync(current, 'policy A');
+  const result = restoreBackup(safe.backupDir, a.configPath);
+  assert.ok(loadConfig(a.configPath).systemPrompt?.startsWith('template B'));
+  assert.ok(inspectBackup(result.safetyBackupDir!).integrityOk);
+  assert.ok(restoreBackup(result.safetyBackupDir!, a.configPath, { dryRun: true }).dryRun);
+  restoreBackup(result.safetyBackupDir!, a.configPath);
+  assert.equal(loadConfig(a.configPath).systemPolicy, 'policy A');
+  const restored = new Store(a.cfg.database);
+  assert.equal(restored.settings().activity, 'initial activity');
+  restored.close();
+});
