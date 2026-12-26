@@ -17,6 +17,16 @@ After the first-start steps in the [README](../README.md), use this operations m
 
 `credentials.example.json` starts with an empty `"credentials": {}` object. Add only the credentials used by features you enable—for example your model credential (`model.apiKeyEnv`, such as `OPENAI_API_KEY`, `MODEL_API_KEY`, or a custom provider key), platform tokens for enabled chat apps (`DISCORD_BOT_TOKEN`, `TELEGRAM_BOT_TOKEN`, `QQ_BOT_SECRET`), a search provider key if you enable `apps["web-search"]`, and an optional `WEBUI_TOKEN` when running standalone WebUI (the desktop app manages its own per-launch session token automatically). Keep `version` and `changes` as in the example. `credentialsFile` defaults to `credentials.json` beside the configuration; set an absolute path to keep it outside the checkout. The file is plaintext, protected by `0600` permissions. Credentials come from external environment variables first, then this file. An empty external variable or a `null` file entry explicitly disables that credential; disabled or unused file entries can also be removed from the Credentials page. `apiKeyEnv` (on models and `embedding`), per-instance `tokenEnv` on `apps.<instanceId>`, and optional app-schema `credential: true` fields (such as `searchKeyEnv`) are credential names, never secret values. `.env` files are not read. In `config.json`, optionally set `identity.name` to display your resident digital life's name in the TUI and WebUI chrome separately from the Qiuyue OS platform label; set `uiLanguage` to `zh` for Chinese, and `timeZone` to an IANA time zone (default `"Asia/Shanghai"`) to control observation timestamps, daily call budgets, and life calendar cues; restart the daemon and viewers after changing them.
 
+### Credential file rollback
+
+A removal uses the v1 audit action `"disable"` with `removed: true`, keeping the name and time without saving the value. Older versions can read it and may retain only the disable marker on their next write. Before downgrading, stop all writers and separately secure a copy of the credential file. Life Snapshots exclude it. Avoid concurrent writers from different versions.
+
+If a preview wrote `action: "remove"`, any subsequent credential save with this version converts those records. Alternatively, run this command from the current built project root, replacing the last argument with the actual credential file path. It atomically rewrites only files containing that earlier action, preserving credentials and the other audit records.
+
+```sh
+node --input-type=module -e "import { Credentials } from './dist/credentials.js'; const c = new Credentials({ file: process.argv[1] }, {}); c.prepareDowngrade(c.revision)" ./credentials.json
+```
+
 ## Models
 
 `model.thinkingLevel` controls how much a reasoning model thinks before each turn: `off` (the default), `minimal`, `low`, `medium`, `high`, `xhigh`, or `max`. A custom model also needs `model.reasoning` set to `true`. Unsupported thinking levels for a given model are automatically clamped via Pi's model metadata, and `validate` / the management page warn when clamping occurs. Built-in catalog models also accept layered overrides (`baseUrl`, `compat`, `headers`, `thinkingLevelMap`, `thinkingBudgets`, `samplingParams`, `cacheRetention`, `maxRetries`, `maxRetryDelayMs`, `deferredTools`, `mergeConsecutiveUsers`).

@@ -15,6 +15,7 @@ const raw = {
   identity: { name: 'Before' },
   model: { provider: 'example', api: 'openai-completions', id: 'old-model', apiKeyEnv: 'MODEL_API_KEY' },
   policies: { conversations: {} },
+  embedding: { enabled: false },
 };
 
 async function editor(t: TestContext, page: typeof ConfigPage | typeof ModelsPage | typeof GalleryPage | typeof AppsPage | typeof PromptWorkspace,
@@ -34,7 +35,7 @@ async function editor(t: TestContext, page: typeof ConfigPage | typeof ModelsPag
   });
   let reads = 0;
   t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
-    if (url === '/api/config' && init.method === 'GET' && !reads++) return Response.json({ raw, effective: raw, hash: 'before' });
+    if (url === '/api/config' && init.method === 'GET' && !reads++) return Response.json({ raw, effective: { ...raw, embedding: { ...raw.embedding, apiKeyEnv: '' } }, hash: 'before' });
     if (url === '/api/secrets') return Response.json({ entries: [], revision: 'rev' });
     if (url === '/api/providers') return Response.json({ providers: [] });
     if (url === '/api/catalog') return Response.json({ providers: [], models: [] });
@@ -216,4 +217,28 @@ test('application polling does not cancel a slow initial load or flag a disabled
   })));
   assert.ok(root.querySelector('.app-card'));
   assert.doesNotMatch(root.querySelector('.app-card')!.textContent!, /Credential missing/);
+});
+
+
+test('new embedding drafts list and test with the default key or the current explicit key after reset', async t => {
+  const sent: string[] = [];
+  const { root, enter, update, field } = await editor(t, ModelsPage, async (url, init) => {
+    if (url === '/api/models/resolve') return Response.json({ error: 'No assignment' }, { status: 400 });
+    const body = JSON.parse(String(init.body));
+    sent.push((body.provider ?? body.embedding).apiKeyEnv);
+    return Response.json({ models: [], dimensions: 2, ms: 0 });
+  });
+  await enter('[id="field-embedding.baseUrl"]', 'https://test.invalid/v1');
+  const card = field('[id="field-embedding.baseUrl"]').closest('.card')!;
+  const trigger = (name: string) => update(() => [...card.querySelectorAll('button')].find(b => b.textContent?.trim() === name)!.click());
+  const key = '[id="field-embedding.apiKeyEnv"]';
+  await trigger('List models');
+  await trigger('Test');
+  assert.deepEqual(sent, ['MODEL_API_KEY', 'MODEL_API_KEY']);
+  assert.match(root.textContent!, /MODEL_API_KEY/);
+  await enter(key, 'OTHER_KEY');
+  await trigger('List models');
+  await enter(key, '');
+  await trigger('List models');
+  assert.deepEqual(sent.slice(-2), ['OTHER_KEY', 'MODEL_API_KEY']);
 });

@@ -203,7 +203,8 @@ test('Credentials.remove deletes stored entries with revision checks, rejects en
   assert.equal(afterNull.list().some(item => item.name === 'LEGACY_NULL_KEY'), false);
   const savedAfterNull = JSON.parse(readFileSync(paths.file, 'utf8'));
   assert.equal(Object.hasOwn(savedAfterNull.credentials, 'LEGACY_NULL_KEY'), false);
-  assert.equal(savedAfterNull.changes.at(-1)?.action, 'remove');
+  assert.equal(savedAfterNull.changes.at(-1)?.action, 'disable');
+  assert.equal(savedAfterNull.changes.at(-1)?.removed, true);
   assert.equal(savedAfterNull.changes.at(-1)?.name, 'LEGACY_NULL_KEY');
 
   // Removing an unused key clears it from disk while redaction helpers still cover disabled fallback envs.
@@ -220,4 +221,34 @@ test('Credentials.remove deletes stored entries with revision checks, rejects en
   const afterUnused = new Credentials(paths, {});
   assert.equal(afterUnused.get('UNUSED_KEY'), undefined);
   assert.equal(afterUnused.list().some(item => item.name === 'UNUSED_KEY'), false);
+}));
+
+
+test('v1 removal audit remains readable by legacy clients across writes and explicit downgrade preparation', () => fixture(paths => {
+  const legacy = {
+    version: 1, credentials: { KEEP: 'example', EMPTY: null },
+    changes: [{ name: 'OLD', at: 12, action: 'remove' }, { name: 'KEEP', at: 34, action: 'set' }],
+  };
+  writeFileSync(paths.file, JSON.stringify(legacy));
+  const first = new Credentials(paths, {});
+  first.remove('EMPTY', first.revision);
+  const data = JSON.parse(readFileSync(paths.file, 'utf8'));
+  assert.ok(data.changes.every((item: any) => ['set', 'disable', 'migrate'].includes(item.action)));
+  assert.deepEqual(data.credentials, { KEEP: 'example' });
+  assert.deepEqual(data.changes[0], { name: 'OLD', at: 12, action: 'disable', removed: true });
+  assert.deepEqual(data.changes[1], legacy.changes[1]);
+  assert.equal(data.changes[2].removed, true);
+  const next = new Credentials(paths, {});
+  next.set('NEW', 'test', next.revision);
+  assert.deepEqual(JSON.parse(readFileSync(paths.file, 'utf8')).changes.slice(0, 3), data.changes);
+
+  writeFileSync(paths.file, JSON.stringify(legacy));
+  const rollback = new Credentials(paths, {});
+  assert.throws(() => rollback.prepareDowngrade('stale'), CredentialConflictError);
+  assert.equal(rollback.prepareDowngrade(rollback.revision), true);
+  const converted = JSON.parse(readFileSync(paths.file, 'utf8'));
+  assert.deepEqual(converted.credentials, legacy.credentials);
+  assert.deepEqual(converted.changes, data.changes.slice(0, 2));
+  const compatible = new Credentials(paths, {});
+  assert.equal(compatible.prepareDowngrade(compatible.revision), false);
 }));

@@ -17,6 +17,16 @@
 
 `credentials.example.json` 默认以空的 `"credentials": {}` 起步。只需在 `credentials.json` 中填写实际启用功能对应的凭据——例如主模型凭据（`model.apiKeyEnv`，如 `OPENAI_API_KEY`、`MODEL_API_KEY` 或自定义服务商凭据名）、已启用聊天应用的平台凭据（Discord 用 `DISCORD_BOT_TOKEN`，Telegram 用 `TELEGRAM_BOT_TOKEN`，腾讯官方 QQ 机器人用 `QQ_BOT_SECRET`）、启用 `apps["web-search"]` 后所选搜索后端的密钥，以及独立运行管理网页时可选的 `WEBUI_TOKEN`（桌面版由客户端自动生成每次启动的临时会话令牌，无需设置 `WEBUI_TOKEN`）；保留示例中的 `version` 和 `changes`。`credentialsFile` 默认指向配置旁的 `credentials.json`，可设为绝对路径放在仓库外。文件仍是明文，以 `0600` 权限保护。读取顺序为：外部环境变量 → 凭据文件；空的外部变量或文件中的 `null` 会显式停用该凭据，已停用或无引用的凭据文件条目也可在「模型与凭据 → 凭据」页直接移除。模型与 `embedding` 中的 `apiKeyEnv`、各 `apps.<instanceId>` 上的实例 `tokenEnv`，以及应用 Schema 中标记了 `credential: true` 的字段（如 `searchKeyEnv`）都是凭据名称，切勿直接填入密钥值。程序不再读取 `.env`。在 `config.json` 中，可按需设置 `identity.name` 以在 TUI 和 WebUI 中区分显示数字生命个体名称与秋月 OS 平台标识；中文界面设置 `uiLanguage: "zh"`，`timeZone` 可设为任意 IANA 时区（默认 `"Asia/Shanghai"`），用于观察时间戳、每日调用预算与生活日历提示；修改后重启常驻进程和查看界面。
 
+### 凭据文件回退
+
+删除操作在 v1 审计中记为 `action: "disable"` 并附 `removed: true`，保留原名称和时间，不记录值。旧程序可读取，在它下一次写入时可能只保留停用标记。回退前请停止所有写入进程，单独安全保存凭据文件（生命快照排除凭据），不要让两个版本同时写入。
+
+若曾使用写入 `action: "remove"` 的预览版，用当前版本完成一次正常凭据保存就会自动转换。也可以在已构建的当前版本根目录执行以下命令，将最后一个参数替换为实际凭据文件路径。命令只在存在旧格式删除记录时原子重写，保留其余凭据和审计记录。
+
+```sh
+node --input-type=module -e "import { Credentials } from './dist/credentials.js'; const c = new Credentials({ file: process.argv[1] }, {}); c.prepareDowngrade(c.revision)" ./credentials.json
+```
+
 ## 模型
 
 `model.thinkingLevel` 设置推理模型每轮思考的强度：`off`（默认）、`minimal`、`low`、`medium`、`high`、`xhigh` 或 `max`。自定义模型还需将 `model.reasoning` 设为 `true`。若当前模型不支持所选档位，系统会依据 Pi 的模型元数据自动钳制到最接近的可用档位，并在 `validate` 与管理页中给出提示。Pi 内置目录模型也支持分层覆盖（`baseUrl`、`compat`、`headers`、`thinkingLevelMap`、`thinkingBudgets`、`samplingParams`、`cacheRetention`、`maxRetries`、`maxRetryDelayMs`、`deferredTools`、`mergeConsecutiveUsers`）。

@@ -2792,7 +2792,9 @@ export class WebUi {
     const { usedBy, refsByName } = this.credentialUsage(current, { forDisplay: true });
     const credentials = this.files.credentials();
     this.allKnownSecrets(current, credentials, allUsedBy);
-    const webuiTokenEnv = current.config?.webui.tokenEnv ?? (typeof current.raw.webui?.tokenEnv === 'string' ? current.raw.webui.tokenEnv : 'WEBUI_TOKEN');
+    const hidden = this.desktopMeta.desktop
+      ? new Set(this.managementTokenEnvNames(current.raw).filter(name => !usedBy.has(name)))
+      : new Set<string>();
     const displayNames = new Set(usedBy.keys());
     const setCandidates = new Set([
       ...allUsedBy.keys(),
@@ -2801,13 +2803,13 @@ export class WebUi {
     ]);
     // Retain configured non-empty secrets (including env-only keys on disabled features) so operators can still inspect them.
     for (const name of setCandidates) {
-      if (this.desktopMeta.desktop && name === webuiTokenEnv) continue;
+      if (hidden.has(name)) continue;
       if (credentials.get(name)) displayNames.add(name);
     }
     return {
       file: credentials.paths.file,
       revision: credentials.revision,
-      entries: credentials.list([...displayNames]).map(item => ({
+      entries: credentials.list([...displayNames]).filter(item => !hidden.has(item.name)).map(item => ({
         ...item,
         usedBy: [...new Set(usedBy.get(item.name) ?? [])],
         appRefs: refsByName.get(item.name) ?? [],

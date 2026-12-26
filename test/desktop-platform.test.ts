@@ -1423,6 +1423,13 @@ test('fresh desktop init and custom provider onboarding leave only COMPUTRIX_API
 
     const providersAfter = await (await fetch(`${base}/api/providers`, { headers })).json() as any;
     assert.deepEqual(providersAfter.providers.map((p: any) => p.name), ['computrix']);
+
+    const legacy = JSON.parse(readFileSync(join(dir, 'credentials.json'), 'utf8'));
+    legacy.credentials.WEBUI_TOKEN = null;
+    writeFileSync(join(dir, 'credentials.json'), JSON.stringify(legacy));
+    const upgraded = await (await fetch(`${base}/api/secrets`, { headers })).json() as any;
+    assert.deepEqual(upgraded.entries.map((e: any) => e.name), ['COMPUTRIX_API_KEY']);
+    assert.deepEqual(JSON.parse(readFileSync(join(dir, 'credentials.json'), 'utf8')), legacy);
   } finally {
     if (prevWebuiToken === undefined) delete process.env.WEBUI_TOKEN;
     else process.env.WEBUI_TOKEN = prevWebuiToken;

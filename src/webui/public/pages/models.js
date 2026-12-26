@@ -303,7 +303,9 @@ function ModelEditor({ form, profiles, path = 'model', title = t('Primary model'
 }
 
 function Endpoint({ form, profiles, section, title, help, fields, testable }) {
-  const current = { ...form.effective[section], ...form.draft[section] };
+  // A disabled embedding has no effective key. A draft with its key cleared
+  // will use the enabled default on save, even when the old file named a key.
+  const current = { ...form.effective[section], ...form.draft[section], apiKeyEnv: form.draft[section]?.apiKeyEnv || 'MODEL_API_KEY' };
   const [models, setModels] = useTargetResult([current.baseUrl, current.apiKeyEnv, form.credentialRevision]);
   const [test, setTest] = useTargetResult([current, form.credentialRevision]);
   const pick = profile => form.set(section, { ...form.draft[section], baseUrl: profile.baseUrl, apiKeyEnv: profile.apiKeyEnv });
@@ -320,7 +322,8 @@ function Endpoint({ form, profiles, section, title, help, fields, testable }) {
       <${ConfigField} form=${form} path=${`${section}.enabled`} type="bool" label=${t('On', '启用')} />
       <${ConfigField} form=${form} path=${`${section}.baseUrl`} label=${t('Base URL', '接口地址')} />
       <div class="field"><div class="field-label"><label>${t('Model', '模型')}</label></div><input list=${`${section}-models`} value=${form.get(`${section}.model`) ?? ''} placeholder=${form.effective[section]?.model ?? ''} onInput=${event => form.set(`${section}.model`, event.currentTarget.value || undefined)} spellcheck="false" /><${ModelList} id=${`${section}-models`} models=${models} value=${form.get(`${section}.model`)} /></div>
-      <${ConfigField} form=${form} path=${`${section}.apiKeyEnv`} placeholder="MODEL_API_KEY" label=${t('Credential name', '凭据名称')} />
+      <${ConfigField} form=${form} path=${`${section}.apiKeyEnv`} placeholder="MODEL_API_KEY" label=${t('Credential name', '凭据名称')}
+        help=${t(`Listing and testing use ${current.apiKeyEnv}.`, `获取列表和测试将使用 ${current.apiKeyEnv}。`)} />
       ${fields.map(field => html`<${ConfigField} form=${form} ...${{ ...field, path: `${section}.${field.path}` }} />`)}
     </div>
   <//>`;

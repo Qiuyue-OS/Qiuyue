@@ -20,7 +20,7 @@ export function redactKnownValues(text: string, secrets: readonly string[]) {
 }
 export const environmentCredential: CredentialReader = name => process.env[name];
 export type CredentialPaths = { file: string };
-type Change = { name: string; at: number; action: 'set' | 'disable' | 'remove' | 'migrate' };
+type Change = { name: string; at: number; action: 'set' | 'disable' | 'remove' | 'migrate'; removed?: true };
 type SavedCredentials = { version: 1; credentials: Record<string, string | null>; changes: Change[] };
 export class CredentialConflictError extends Error {}
 const readText = (path: string) => (existsSync(path) ? readFileSync(path, 'utf8') : '');
@@ -99,7 +99,9 @@ export class Credentials {
         this.#saved = {
           version: 1,
           credentials: data.credentials,
-          changes: data.changes.map(({ name, at, action }: Change) => ({ name, at, action })),
+          changes: data.changes.map(({ name, at, action, removed }: Change) => ({
+            name, at, action, ...(action === 'disable' && removed === true ? { removed } : {}),
+          })),
         };
       } catch {
         throw new Error(
@@ -155,6 +157,24 @@ export class Credentials {
     });
   }
 
+  private write(revision: string, credentials: SavedCredentials['credentials'], history: Change[]) {
+    if (revision !== this.revision || readText(this.paths.file) !== this.#fileText) {
+      throw new CredentialConflictError('Credentials changed since this page loaded. Reload before saving.');
+    }
+    // Older v1 readers reject unknown actions, but accept extra metadata.
+    const changes = history.map(change => change.action === 'remove'
+      ? { name: change.name, at: change.at, action: 'disable', removed: true }
+      : change);
+    writePrivate(this.paths.file, JSON.stringify({ version: 1, credentials, changes }, null, 2) + '\n');
+  }
+
+  /** Convert early v1 deletion records without requiring an unrelated secret change. */
+  prepareDowngrade(revision: string): boolean {
+    if (!this.#saved.changes.some(change => change.action === 'remove')) return false;
+    this.write(revision, this.#saved.credentials, this.#saved.changes);
+    return true;
+  }
+
   /** Null records an explicit operator decision to disable a file credential. */
   set(name: string, value: string | null, revision: string) {
     checkCredentialName(name);
@@ -164,15 +184,9 @@ export class Credentials {
     if (value !== null && (typeof value !== 'string' || !value || /[\r\n\0]/.test(value))) {
       throw new Error('A credential must be a non-empty single line.');
     }
-    if (revision !== this.revision || readText(this.paths.file) !== this.#fileText) {
-      throw new CredentialConflictError('Credentials changed since this page loaded. Reload before saving.');
-    }
     const credentials = { ...this.#saved.credentials, [name]: value };
     const change: Change = { name, at: Date.now(), action: value === null ? 'disable' : 'set' };
-    writePrivate(
-      this.paths.file,
-      JSON.stringify({ version: 1, credentials, changes: [...this.#saved.changes, change].slice(-100) }, null, 2) + '\n',
-    );
+    this.write(revision, credentials, [...this.#saved.changes, change].slice(-100));
   }
 
   /** Remove a stored entry (such as a disabled or unused key) from the credential file. */
@@ -181,19 +195,13 @@ export class Credentials {
     if (this.source(name) === 'environment') {
       throw new Error(`${name} is managed by the external environment; change it there and restart.`);
     }
-    if (revision !== this.revision || readText(this.paths.file) !== this.#fileText) {
-      throw new CredentialConflictError('Credentials changed since this page loaded. Reload before saving.');
-    }
     if (!Object.hasOwn(this.#saved.credentials, name)) {
       throw new Error(`${name} is not stored in the credential file.`);
     }
     const credentials = { ...this.#saved.credentials };
     delete credentials[name];
     const change: Change = { name, at: Date.now(), action: 'remove' };
-    writePrivate(
-      this.paths.file,
-      JSON.stringify({ version: 1, credentials, changes: [...this.#saved.changes, change].slice(-100) }, null, 2) + '\n',
-    );
+    this.write(revision, credentials, [...this.#saved.changes, change].slice(-100));
   }
 }
 
