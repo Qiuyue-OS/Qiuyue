@@ -32,6 +32,7 @@ test('a replay asks what was in view at a past moment, with the memories held th
     const embedder = topics();
     const indexing = new SemanticRecall(cfg, store, embedder); indexing.start(); await indexing.idle(); await indexing.stop();
     const asked = said('那首夜曲你练得怎么样了', 2); const askedLater = said('夜曲练顺了吗', 6); const stranger = said('夜曲和小笼包哪个好', 2, 8); const quiet = said('在吗', 2, 8); const film = said('新番首映去了吗', 6, 8);
+    assert.equal(store.memoryVectors(embedder.model, { inactiveOnly: true }).length, 0);
     const before = store.db.prepare('SELECT count(*) AS n FROM memories').get()!.n; const eventsBefore = store.db.prepare('SELECT count(*) AS n FROM events').get()!.n;
     store.close();
     const cases: ReplayCase[] = [
@@ -80,6 +81,7 @@ test('a replay asks what was in view at a past moment, with the memories held th
     const after = new Store(path);
     try {
       assert.equal(after.db.prepare('SELECT count(*) AS n FROM memories').get()!.n, before); assert.equal(after.db.prepare('SELECT count(*) AS n FROM events').get()!.n, eventsBefore);
+      assert.equal(after.memoryVectors(embedder.model, { inactiveOnly: true }).length, 0, 'historical replay must only build missing vectors in its scratch store');
       assert.equal(after.memory(song.id)?.active, false); assert.equal(after.memory(lunch.id)?.active, true);
     } finally { after.close(); }
     await assert.rejects(replay(path, cfg, embedder, [{ id: 'gone', triggers: ['e:none'], gold: [] }]), /Case gone: event e:none does not exist/);

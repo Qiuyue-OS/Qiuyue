@@ -9,6 +9,9 @@ export { EmbeddingClient, type Embedder } from './embedding.js';
 export { ChatRerankClient, type RecallReranker } from './recall-rerank.js';
 
 const BATCH = 10;
+const MAX_MEMORY_LINES = 40;
+// One search can finish even the longest memory, but never re-embed an entire archive at once.
+const HISTORY_BATCHES = Math.ceil(MAX_MEMORY_LINES / BATCH);
 const DESCRIBE_BATCH = 8;
 /** Between description batches, so backfilling a large memory store is a trickle rather than a burst of model calls. */
 const DESCRIBE_GAP_MS = 1000;
@@ -111,7 +114,7 @@ function boundedBurstText(parts: readonly string[], maxChars: number): string {
 /** A memory's lines: one diary entry often holds several unrelated things. Headers ending in a colon and very short lines say too little alone. Some entries were written with a literal \n for line breaks. */
 export function memoryLines(memory: Pick<Memory, 'content'>): string[] {
   const lines = memory.content.split(/\r?\n|\\n/).map(line => line.trim()).filter(line => [...line].length >= 8 && !/[:：]$/.test(line));
-  return (lines.length ? lines : [memory.content.trim()]).slice(0, 40).map(line => safeSlice(line, 1000));
+  return (lines.length ? lines : [memory.content.trim()]).slice(0, MAX_MEMORY_LINES).map(line => safeSlice(line, 1000));
 }
 
 /** What a message says, for recall: placeholders for what text cannot carry and mentions go, faces read as their names, and so do the names people call the digital life, which every memory about it would match. */
@@ -154,6 +157,7 @@ export class SemanticRecall implements SemanticSource {
   /** How long a description pass that got nowhere waits before the next; doubles to an hour, and a saved description resets it. */
   private describeRetryMs = DESCRIBE_RETRY_MS;
   private includeInactive = false;
+  private fillingHistory = false;
   private unsubscribe?: () => void;
   private controller = new AbortController();
   constructor(
@@ -462,21 +466,24 @@ export class SemanticRecall implements SemanticSource {
    * which embeddings rarely place first. Text search alone answers when the endpoint cannot be reached.
    */
   async search(query: string, limit: number, subjects: string[] = [], historical = false, signal?: AbortSignal): Promise<(Memory & { matchedLine?: string })[]> {
-    signal?.throwIfAborted();
+    const pending = signal ? AbortSignal.any([signal, this.controller.signal]) : this.controller.signal;
+    pending.throwIfAborted();
     let semantic: Recollection[] = [];
     if (query.trim() && Date.now() >= this.pausedUntil) {
       try {
-        const [vector] = await this.embedder.embed([query.trim()], signal);
-        let extraLines: Map<string, Line[]> | undefined;
-        if (historical && !this.includeInactive) {
-          // Load inactive vectors on demand for historical search without retaining them in resident memory.
-          extraLines = new Map<string, Line[]>();
-          this.loadVectorRows(this.store.memoryVectors(this.embedder.model, { inactiveOnly: true }), extraLines);
+        const model = this.embedder.model;
+        const [vector] = await this.embedder.embed([query.trim()], pending);
+        pending.throwIfAborted();
+        const history = historical && !this.includeInactive;
+        if (history) await this.fillHistoricalIndex(model, pending);
+        pending.throwIfAborted();
+        if (model === this.embedder.model) {
+          semantic = this.closest([unit(vector!)], this.store.searchableIds(historical), this.config.embedding.searchThreshold,
+            limit, history ? this.store.historicalVectors(model) : undefined);
         }
-        semantic = this.closest([unit(vector!)], this.store.searchableIds(historical), this.config.embedding.searchThreshold, limit, extraLines);
-      } catch (error) { signal?.throwIfAborted(); this.fail(error, { stage: 'search' }); }
+      } catch (error) { pending.throwIfAborted(); this.fail(error, { stage: 'search' }); }
     }
-    signal?.throwIfAborted();
+    pending.throwIfAborted();
     // Read lexical hits after the embedding await so a forgotten memory cannot be sent to the reranker.
     const lexical = this.store.search(query, limit, subjects, historical);
     // Reciprocal rank fusion needs no common scale between similarity and text scores.
@@ -486,8 +493,6 @@ export class SemanticRecall implements SemanticSource {
     const hits = [...scores].sort((a, b) => b[1] - a[1]).slice(0, limit).map(([id]) => found.get(id)!);
     if (!this.searchReranker || !query.trim() || hits.length < 2) return hits;
 
-    const pending = signal ? AbortSignal.any([signal, this.controller.signal]) : this.controller.signal;
-    pending.throwIfAborted();
     let ordered = hits;
     const started = performance.now();
     try {
@@ -563,14 +568,14 @@ export class SemanticRecall implements SemanticSource {
     return out;
   }
   /** Memories among ids whose closest line is at least threshold alike to any query, most alike first. */
-  private closest(queries: Float32Array[], ids: Set<string>, threshold: number, limit: number, extraLines?: ReadonlyMap<string, Line[]>): Recollection[] {
+  private closest(queries: Float32Array[], ids: Set<string>, threshold: number, limit: number, extraLines?: Iterable<[string, Line[]]>): Recollection[] {
     const found: { id: string; line: string; similarity: number }[] = [];
     for (const [id, lines] of this.lines) {
       if (!ids.has(id)) continue;
       const best = closestLine(queries, lines);
       if (best.similarity >= threshold) found.push({ id, ...best });
     }
-    if (extraLines?.size) {
+    if (extraLines) {
       for (const [id, lines] of extraLines) {
         if (!ids.has(id) || this.lines.has(id)) continue;
         const best = closestLine(queries, lines);
@@ -733,26 +738,56 @@ export class SemanticRecall implements SemanticSource {
     if (this.indexing) { this.reindex = true; return; }
     this.indexing = this.indexMemories().finally(() => { this.indexing = undefined; if (this.reindex) { this.reindex = false; this.index(); } });
   }
+  /** Publish only complete memories. A forget, shutdown or model change during an await invalidates the work. */
+  private async embedMemory(memory: Memory, lines: string[], model: string, signal: AbortSignal) {
+    const entries: Line[] = [];
+    for (let start = 0; start < lines.length; start += BATCH) {
+      signal.throwIfAborted();
+      if (model !== this.embedder.model || !this.store.memory(memory.id)) return;
+      const batch = lines.slice(start, start + BATCH);
+      const vectors = await this.embedder.embed(batch.map(line => `${memory.title}：${line}`), signal);
+      signal.throwIfAborted();
+      for (const [i, line] of batch.entries()) entries.push({ line, vector: unit(vectors[i]!) });
+    }
+    if (model !== this.embedder.model || !this.store.saveMemoryVectors(memory.id, model, entries)) return;
+    if (this.includeInactive || this.store.memory(memory.id)?.active) this.lines.set(memory.id, entries);
+    else this.lines.delete(memory.id);
+  }
+
+  /** Explicit historical queries alone may send missing older versions to the configured embedder. */
+  private async fillHistoricalIndex(model: string, signal: AbortSignal) {
+    if (this.fillingHistory || model !== this.embedder.model) return;
+    this.fillingHistory = true;
+    try {
+      let remaining = HISTORY_BATCHES;
+      for (const memory of this.store.missingHistoricalMemories(model, remaining + this.rejected.size)) {
+        if (this.rejected.has(memory.id)) continue;
+        const lines = memoryLines(memory);
+        const batches = Math.ceil(lines.length / BATCH);
+        if (batches > remaining) break;
+        remaining -= batches;
+        try { await this.embedMemory(memory, lines, model, signal); }
+        catch (error) {
+          signal.throwIfAborted();
+          // Keep cached semantic hits and lexical fallback even if one historical item is refused.
+          this.store.log('recall_error', { stage: 'historical', message: error instanceof Error ? error.name : 'Error' });
+          if (!this.rejects(error)) break;
+          this.rejected.add(memory.id);
+        }
+        if (!remaining) break;
+      }
+    } finally { this.fillingHistory = false; }
+  }
+
   /** Embeds memories not yet embedded, until caught up, stopped, or awaiting an endpoint retry. */
   private async indexMemories(): Promise<void> {
-    nextMemory: while (!this.controller.signal.aborted) {
+    while (!this.controller.signal.aborted) {
       const memory = this.store.unindexedMemories(this.embedder.model, this.rejected.size + 1, !this.includeInactive).find(item => !this.rejected.has(item.id));
       if (!memory) return;
-      const lines = memoryLines(memory);
       try {
-        const vectors: Float32Array[] = [];
-        for (let start = 0; start < lines.length; start += BATCH) {
-          if (start && !this.store.memory(memory.id)) continue nextMemory;
-          vectors.push(...await this.embedder.embed(lines.slice(start, start + BATCH).map(line => `${memory.title}：${line}`), this.controller.signal));
-        }
-        const entries = lines.map((line, index) => ({ line, vector: unit(vectors[index]!) }));
-        if (this.controller.signal.aborted) return;
-        if (this.store.saveMemoryVectors(memory.id, this.embedder.model, entries)) {
-          const current = this.store.memory(memory.id);
-          if (current && (this.includeInactive || current.active)) this.lines.set(memory.id, entries);
-          else this.lines.delete(memory.id);
-        }
+        await this.embedMemory(memory, memoryLines(memory), this.embedder.model, this.controller.signal);
       } catch (error) {
+        if (this.controller.signal.aborted) return;
         if (this.rejects(error)) { this.rejected.add(memory.id); this.store.log('recall_error', { stage: 'memory', memoryId: memory.id, message: errorText(error) }); continue; }
         this.fail(error, { stage: 'memory', memoryId: memory.id });
         this.retryLater();

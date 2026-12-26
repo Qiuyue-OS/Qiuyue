@@ -433,6 +433,24 @@ export class MemoryStore {
   unindexedMemories(model: string, limit: number, activeOnly = true): Memory[] {
     return this.db.prepare(`SELECT * FROM memories WHERE ${activeOnly ? 'active=1 AND ' : ''}NOT EXISTS (SELECT 1 FROM memory_vectors v WHERE v.memory_id=memories.id AND v.model=?) ORDER BY created_at,rowid LIMIT ?`).all(model, limit).map(row => readMemoryRow(this.db, row));
   }
+  missingHistoricalMemories(model: string, limit: number): Memory[] {
+    return this.db.prepare(`SELECT * FROM memories WHERE active=0
+      AND NOT EXISTS (SELECT 1 FROM memory_vectors v WHERE v.memory_id=memories.id AND v.model=?)
+      ORDER BY created_at DESC,rowid DESC LIMIT ?`).all(model, limit).map(row => readMemoryRow(this.db, row));
+  }
+  /** Scan one historical memory at a time, without holding a second vector index during a search. */
+  *historicalVectors(model: string) {
+    const rows = this.db.prepare(`SELECT v.memory_id,v.line,v.vector FROM memory_vectors v JOIN memories m ON m.id=v.memory_id
+      WHERE v.model=? AND m.active=0 ORDER BY v.memory_id,v.chunk`).iterate(model);
+    let group: [string, { line: string; vector: Float32Array }[]] | undefined;
+    for (const row of rows) {
+      const id = String(row.memory_id);
+      if (group && group[0] !== id) { yield group; group = undefined; }
+      group ??= [id, []];
+      group[1].push({ line: String(row.line), vector: new Float32Array(Uint8Array.from(row.vector as Uint8Array).buffer) });
+    }
+    if (group) yield group;
+  }
   saveMemoryVectors(memoryId: string, model: string, lines: { line: string; vector: Float32Array }[]): boolean {
     return this.host.transaction(() => {
       if (!this.db.prepare('SELECT 1 FROM memories WHERE id=?').get(memoryId)) return false;

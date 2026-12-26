@@ -691,6 +691,8 @@ export class Store {
   dropOtherVectors(model: string) { return this.memories.dropOtherVectors(model); }
   memoryVectors(model: string, options?: Parameters<MemoryStore['memoryVectors']>[1]) { return this.memories.memoryVectors(model, options); }
   unindexedMemories(model: string, limit: number, activeOnly = true) { return this.memories.unindexedMemories(model, limit, activeOnly); }
+  missingHistoricalMemories(model: string, limit: number) { return this.memories.missingHistoricalMemories(model, limit); }
+  historicalVectors(model: string) { return this.memories.historicalVectors(model); }
   saveMemoryVectors(memoryId: string, model: string, lines: { line: string; vector: Float32Array }[]) { return this.memories.saveMemoryVectors(memoryId, model, lines); }
   forgetPlan(root: string) { return this.memories.forgetPlan(root); }
   forget(root: string) { return this.memories.forget(root); }

@@ -201,18 +201,18 @@ export function inspectHealth(config: Config, store: Store, options: HealthOptio
       ageMs: Math.max(0, now - Number(row.created_at)),
     }));
 
-  const totalMemories = Number(db.prepare('SELECT count(*) AS n FROM memories').get()!.n);
+  const totalMemories = Number(db.prepare('SELECT count(*) AS n FROM memories WHERE active=1').get()!.n);
   const embeddingModel = config.embedding.model;
   let indexedMemories = 0;
   let unindexedCount = 0;
   let rejectedMemoryIds: string[] = [];
   if (config.embedding.enabled && embeddingModel) {
-    indexedMemories = Number(db.prepare('SELECT count(DISTINCT memory_id) AS n FROM memory_vectors WHERE model=?').get(embeddingModel)!.n);
-    unindexedCount = Number(db.prepare('SELECT count(*) AS n FROM memories WHERE NOT EXISTS (SELECT 1 FROM memory_vectors v WHERE v.memory_id=memories.id AND v.model=?)').get(embeddingModel)!.n);
+    indexedMemories = Number(db.prepare('SELECT count(DISTINCT v.memory_id) AS n FROM memory_vectors v JOIN memories m ON m.id=v.memory_id WHERE v.model=? AND m.active=1').get(embeddingModel)!.n);
+    unindexedCount = Number(db.prepare('SELECT count(*) AS n FROM memories WHERE active=1 AND NOT EXISTS (SELECT 1 FROM memory_vectors v WHERE v.memory_id=memories.id AND v.model=?)').get(embeddingModel)!.n);
     rejectedMemoryIds = db.prepare(`SELECT DISTINCT json_extract(t.data, '$.memoryId') AS memory_id
       FROM trace t
       JOIN memories m ON m.id = json_extract(t.data, '$.memoryId')
-      WHERE t.kind='recall_error' AND json_extract(t.data, '$.stage')='memory'
+      WHERE t.kind='recall_error' AND json_extract(t.data, '$.stage')='memory' AND m.active=1
         AND NOT EXISTS (SELECT 1 FROM memory_vectors v WHERE v.memory_id=m.id AND v.model=?)
       ORDER BY memory_id`).all(embeddingModel).map(row => String(row.memory_id));
   }

@@ -173,3 +173,27 @@ test('health control command works through live socket and offline requestContro
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('health drops resolved, retired and forgotten embedding rejections while retaining active failures', async () => {
+  const { LifeReader } = await import('../src/webui/reader.js');
+  const cfg = config();
+  const dir = mkdtempSync(join(tmpdir(), 'history-health-'));
+  cfg.database = join(dir, 'life.sqlite');
+  cfg.embedding.enabled = true;
+  cfg.embedding.model = 'current';
+  const store = new Store(cfg.database);
+  try {
+    const rejected = (title: string) => {
+      const src = event(store, title);
+      const m = store.writeMemory({ kind: 'habit', scope: 'global', title, content: title, importance: 5, sources: [src.id] }, false);
+      store.log('recall_error', { stage: 'memory', memoryId: m.id, message: 'refused' });
+      return m.id;
+    };
+    const id = rejected('still missing');
+    store.retireMemory(rejected('inactive'));
+    store.forget(rejected('deleted'));
+    store.saveMemoryVectors(rejected('recovered'), 'current', [{ line: 'recovered', vector: new Float32Array([1, 0]) }]);
+    assert.deepEqual(inspectHealth(cfg, store).embeddings.rejectedMemoryIds, [id]);
+    assert.deepEqual(new LifeReader(cfg.database).health(cfg).embeddingIndex.rejectedMemories.map(m => m.memoryId), [id]);
+  } finally { store.close(); rmSync(dir, { recursive: true, force: true }); }
+});

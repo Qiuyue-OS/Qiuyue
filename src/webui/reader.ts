@@ -1343,12 +1343,15 @@ export class LifeReader {
           rejectedById.set(data.memoryId, { memoryId: data.memoryId, message: String(data.message ?? 'Rejected during embedding').slice(0, 240), at });
         }
       }
-      const rejectedMemories: HealthReport['embeddingIndex']['rejectedMemories'] = [...rejectedById.values()].slice(0, 20).map(entry => {
-        const mem = db.prepare('SELECT title, kind, active FROM memories WHERE id=?').get(entry.memoryId);
-        return mem
-          ? { ...entry, title: String(mem.title), kind: String(mem.kind), active: Boolean(mem.active) }
-          : entry;
-      });
+      const rejectedMemories: HealthReport['embeddingIndex']['rejectedMemories'] = [];
+      const rejected = db.prepare('SELECT title, kind FROM memories WHERE id=? AND active=1');
+      for (const entry of rejectedById.values()) {
+        if (indexedSet.has(entry.memoryId)) continue;
+        const mem = rejected.get(entry.memoryId);
+        if (!mem) continue;
+        rejectedMemories.push({ ...entry, title: String(mem.title), kind: String(mem.kind), active: true });
+        if (rejectedMemories.length === 20) break;
+      }
 
       // 5. 0-recall aging experiences
       const thresholdDays = 14;

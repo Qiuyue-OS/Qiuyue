@@ -569,3 +569,119 @@ test('4xx-rejected messages and in-flight embeddings are not re-queued on claim,
     assert.equal(recall.queries([slow]).length, 1);
   } finally { await recall.stop(); store.close(); }
 });
+
+test('only explicit historical searches backfill inactive versions after an embedding model change', async () => {
+  const store = new Store(':memory:');
+  const cfg = embeddingConfig({ model: 'one', searchThreshold: 0.8 });
+  cfg.database = ':memory:';
+  const { inspectHealth } = await import('../src/health.js');
+  const mapped = (model: string, calls: string[][]): Embedder => ({
+    model,
+    async embed(texts) {
+      calls.push(texts);
+      // Different embedding spaces: reusing an old vector would rank the opposite topic.
+      return texts.map(text => Float32Array.from(/cello|strings/.test(text) === (model === 'one') ? [1, 0] : [0, 1]));
+    },
+  });
+  const item = remember(store, 'Music', 'cello', 'experience');
+  let recall = new SemanticRecall(cfg, store, mapped('one', []));
+  try {
+    recall.start();
+    await recall.idle();
+    const active = store.writeMemory({ kind: 'experience', title: 'Hike', content: 'mountain', importance: 6, sources: item.sources, supersedes: item.id }, false);
+    await recall.idle();
+    assert.deepEqual(store.search('strings', 8, [], true), []);
+    assert.equal((await recall.search('strings', 8, [], true))[0]?.id, item.id);
+    await recall.stop();
+
+    cfg.embedding.model = 'two';
+    const calls: string[][] = [];
+    recall = new SemanticRecall(cfg, store, mapped('two', calls));
+    recall.start();
+    await recall.idle();
+    assert.equal(recall.loadedVectorMemoryCount, 1);
+    assert.deepEqual(await recall.search('strings', 8), []);
+    assert.deepEqual(vectorRows(store), [[active.id, 'two']]);
+    assert.ok(!calls.flat().some(text => text.includes('cello')));
+    const before = inspectHealth(cfg, store);
+    assert.equal(before.embeddings.unindexedCount, 0);
+    assert.equal(before.embeddings.totalMemories, 1);
+    assert.equal(before.embeddings.indexedMemories, 1);
+    assert.equal((await recall.search('strings', 8, [], true))[0]?.matchedLine, 'cello');
+    assert.equal((await recall.search('trail', 8))[0]?.id, active.id);
+    assert.equal(recall.loadedVectorMemoryCount, 1);
+    assert.equal(inspectHealth(cfg, store).embeddings.indexedMemories, 1);
+    await recall.stop();
+    recall = new SemanticRecall(cfg, store, mapped('two', calls));
+    recall.start();
+    await recall.idle();
+    assert.equal((await recall.search('strings', 8, [], true))[0]?.id, item.id);
+    assert.equal(calls.flat().filter(text => text.includes('cello')).length, 1);
+    assert.equal(recall.loadedVectorMemoryCount, 1);
+    store.forget(item.id);
+    assert.deepEqual(await recall.search('strings', 8, [], true), []);
+    assert.ok(!store.memoryVectors('two').some(row => row.memoryId === item.id));
+  } finally { await recall.stop(); store.close(); }
+});
+
+test('a historical search has a bounded backfill and never revives an item forgotten between batches', async () => {
+  const store = new Store(':memory:');
+  const cfg = embeddingConfig();
+  cfg.database = ':memory:';
+  const inactive = (content: string) => {
+    const item = remember(store, 'Archived', content, 'habit');
+    store.retireMemory(item.id);
+    return item;
+  };
+  const old = inactive('夜曲 archive');
+  const longest = inactive(Array.from({ length: 40 }, (_, i) => '夜曲 line number ' + i).join('\n'));
+  const embedder = topics();
+  const recall = new SemanticRecall(cfg, store, embedder);
+  try {
+    recall.start();
+    await recall.idle();
+    assert.deepEqual(embedder.calls, []);
+    await recall.search('夜曲', 8, [], true);
+    assert.equal(embedder.calls.length, 5, 'one query plus four batches');
+    assert.equal(store.memoryVectors('topics', { memoryIds: [longest.id] }).length, 40);
+    assert.equal(store.memoryVectors('topics', { memoryIds: [old.id] }).length, 0);
+    await recall.search('夜曲', 8, [], true);
+    assert.equal(store.memoryVectors('topics', { memoryIds: [old.id] }).length, 1);
+    assert.equal(recall.loadedVectorMemoryCount, 0);
+  } finally { await recall.stop(); }
+  const removed = inactive(Array.from({ length: 20 }, (_, i) => '夜曲 private detail ' + i).join('\n'));
+  const during = topics('topics', texts => {
+    if (texts.some(t => t.includes('private detail 0'))) store.forget(removed.id);
+    return undefined;
+  });
+  const next = new SemanticRecall(cfg, store, during);
+  try {
+    next.start();
+    await next.idle();
+    const hits = await next.search('夜曲', 8, [], true);
+    assert.ok(!hits.some(hit => hit.id === removed.id));
+    assert.ok(!store.memory(removed.id));
+    assert.ok(!during.calls.flat().some(text => text.includes('private detail 10')));
+    assert.deepEqual(store.memoryVectors('topics', { memoryIds: [removed.id] }), []);
+    assert.equal(next.loadedVectorMemoryCount, 0);
+  } finally { await next.stop(); store.close(); }
+});
+
+test('historical lookup keeps lexical results on unavailable vectors and omits retired items from health warnings', async () => {
+  const store = new Store(':memory:');
+  const cfg = embeddingConfig();
+  cfg.database = ':memory:';
+  const item = remember(store, 'Archive', 'retained line', 'habit');
+  store.log('recall_error', { stage: 'memory', memoryId: item.id, message: 'rejected' });
+  store.retireMemory(item.id);
+  const { inspectHealth } = await import('../src/health.js');
+  const recall = new SemanticRecall(cfg, store, topics('topics', texts => texts.includes('retained') ? undefined : new Error('offline')));
+  try {
+    recall.start();
+    await recall.idle();
+    assert.deepEqual((await recall.search('retained', 8, [], true)).map(hit => hit.id), [item.id]);
+    assert.equal(recall.loadedVectorMemoryCount, 0);
+    assert.equal(inspectHealth(cfg, store).embeddings.rejectedCount, 0);
+    assert.deepEqual(await recall.search('retained', 8), []);
+  } finally { await recall.stop(); store.close(); }
+});
