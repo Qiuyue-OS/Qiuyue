@@ -70,6 +70,12 @@ const hasWordChar = (value: string) => /[\p{L}\p{N}]/u.test(value);
 
 export interface SearchToken { term: string; weight: number }
 
+export interface MemoryVectorQuery {
+  activeOnly?: boolean;
+  inactiveOnly?: boolean;
+  memoryIds?: readonly string[];
+}
+
 /**
  * Multilingual lexical tokenizer using Node's built-in Intl.Segmenter('zh-CN', { granularity: 'word' }).
  * Filters pure punctuation/whitespace, preserves ASCII/numeric tokens and CJK word segments, combines
@@ -409,12 +415,23 @@ export class MemoryStore {
   }
   searchableIds(historical: boolean): Set<string> { return new Set(this.db.prepare(`SELECT id FROM memories${historical ? '' : ' WHERE active=1'}`).all().map(row => String(row.id))); }
   dropOtherVectors(model: string) { this.db.prepare('DELETE FROM memory_vectors WHERE model!=?').run(model); }
-  memoryVectors(model: string): { memoryId: string; line: string; vector: Float32Array }[] {
-    return this.db.prepare('SELECT * FROM memory_vectors WHERE model=? ORDER BY memory_id,chunk').all(model)
-      .map(row => ({ memoryId: String(row.memory_id), line: String(row.line), vector: new Float32Array(Uint8Array.from(row.vector as Uint8Array).buffer) }));
+  memoryVectors(model: string, options: MemoryVectorQuery = {}): { memoryId: string; line: string; vector: Float32Array }[] {
+    let rows: Record<string, any>[];
+    if (options.memoryIds) {
+      if (!options.memoryIds.length) return [];
+      const activeClause = options.activeOnly ? ' AND m.active=1' : options.inactiveOnly ? ' AND m.active=0' : '';
+      rows = this.db.prepare(`SELECT v.* FROM memory_vectors v JOIN memories m ON m.id=v.memory_id WHERE v.model=? AND v.memory_id IN (SELECT value FROM json_each(?))${activeClause} ORDER BY v.memory_id,v.chunk`).all(model, json([...options.memoryIds]));
+    } else if (options.activeOnly) {
+      rows = this.db.prepare('SELECT v.* FROM memory_vectors v JOIN memories m ON m.id=v.memory_id WHERE v.model=? AND m.active=1 ORDER BY v.memory_id,v.chunk').all(model);
+    } else if (options.inactiveOnly) {
+      rows = this.db.prepare('SELECT v.* FROM memory_vectors v JOIN memories m ON m.id=v.memory_id WHERE v.model=? AND m.active=0 ORDER BY v.memory_id,v.chunk').all(model);
+    } else {
+      rows = this.db.prepare('SELECT * FROM memory_vectors WHERE model=? ORDER BY memory_id,chunk').all(model);
+    }
+    return rows.map(row => ({ memoryId: String(row.memory_id), line: String(row.line), vector: new Float32Array(Uint8Array.from(row.vector as Uint8Array).buffer) }));
   }
-  unindexedMemories(model: string, limit: number): Memory[] {
-    return this.db.prepare(`SELECT * FROM memories WHERE NOT EXISTS (SELECT 1 FROM memory_vectors v WHERE v.memory_id=memories.id AND v.model=?) ORDER BY created_at,rowid LIMIT ?`).all(model, limit).map(row => readMemoryRow(this.db, row));
+  unindexedMemories(model: string, limit: number, activeOnly = true): Memory[] {
+    return this.db.prepare(`SELECT * FROM memories WHERE ${activeOnly ? 'active=1 AND ' : ''}NOT EXISTS (SELECT 1 FROM memory_vectors v WHERE v.memory_id=memories.id AND v.model=?) ORDER BY created_at,rowid LIMIT ?`).all(model, limit).map(row => readMemoryRow(this.db, row));
   }
   saveMemoryVectors(memoryId: string, model: string, lines: { line: string; vector: Float32Array }[]): boolean {
     return this.host.transaction(() => {

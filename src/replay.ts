@@ -131,7 +131,7 @@ export async function replay(databasePath: string, config: Config, embedder: Emb
     };
     // Without the vectors the daemon made, every memory would be embedded again, by a model it was not recalled with.
     if (memories.length && !store.memoryVectors(embedder.model).length) throw new Error(`The database holds no memory vectors for ${embedder.model}; replay with the embedding model the daemon uses.`);
-    recall.start(); await recall.idle();
+    recall.start({ includeInactive: true }); await recall.idle();
     const lines = new Map<string, Line[]>();
     for (const { memoryId, line, vector } of store.memoryVectors(embedder.model)) lines.set(memoryId, [...lines.get(memoryId) ?? [], { line, vector }]);
     // What can come to mind by itself: everything but development, which comes by scope.

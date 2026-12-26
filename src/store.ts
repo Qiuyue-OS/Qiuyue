@@ -7,7 +7,8 @@ import { conversationPolicyMode, isHeartbeat, isIgnoredActor, type Action, type 
 import { DEFAULT_TIME_ZONE } from './record-format.js';
 import { RUNTIME_FRAMES } from './prompts/runtime-frames.js';
 import { setPrivateMode } from './platform-io.js';
-import { contextRecordId, persistableMessage, type ContextCheckpoint } from './context.js';
+import { contextRecordId, extractPendingImages, persistableMessage, rehydratePendingImages, type ContextCheckpoint, type PendingImageRef } from './context.js';
+import { DEFAULT_MAX_REQUEST_IMAGE_BYTES } from './image.js';
 import {
   actionFingerprint,
   claimableSql,
@@ -371,17 +372,20 @@ export class Store {
   loadContext(identity: string): ContextCheckpoint | undefined {
     const row = this.db.prepare('SELECT * FROM working_context WHERE id=1 AND identity=? AND generation=?').get(identity, this.settings().generation);
     if (!row) return;
-    const data = parse<Omit<ContextCheckpoint, 'messages'> & { messageIds: string[] }>(row.data);
+    const data = parse<Omit<ContextCheckpoint, 'messages'> & { messageIds: string[]; pendingImages?: PendingImageRef[] }>(row.data);
     const records = data.messageIds.map(recordId => this.contextRecord(recordId));
     if (records.some(record => !record)) return;
-    return { ...data, messages: records.map(record => record!.message) };
+    const { pendingImages, ...rest } = data;
+    return { ...rest, messages: rehydratePendingImages(records.map(record => record!.message), pendingImages) };
   }
   saveContext(checkpoint: ContextCheckpoint, batches: string[] = [], compactions: Record<string, unknown>[] = []) {
     this.transaction(() => {
       if (checkpoint.generation !== this.settings().generation || this.settings().paused) throw new Error('Management state changed; the old working context cannot be saved.');
       const messageIds = this.archiveContext(checkpoint.messages, checkpoint.sources);
+      const pendingImages = extractPendingImages(checkpoint.messages, DEFAULT_MAX_REQUEST_IMAGE_BYTES);
       const { messages: _messages, ...data } = checkpoint;
-      this.db.prepare('INSERT INTO working_context VALUES (1,?,?,?,?) ON CONFLICT(id) DO UPDATE SET identity=excluded.identity,generation=excluded.generation,data=excluded.data,updated_at=excluded.updated_at').run(checkpoint.identity, checkpoint.generation, json({ ...data, messageIds }), Date.now());
+      const stored = pendingImages.length ? { ...data, messageIds, pendingImages } : { ...data, messageIds };
+      this.db.prepare('INSERT INTO working_context VALUES (1,?,?,?,?) ON CONFLICT(id) DO UPDATE SET identity=excluded.identity,generation=excluded.generation,data=excluded.data,updated_at=excluded.updated_at').run(checkpoint.identity, checkpoint.generation, json(stored), Date.now());
       for (const batch of batches) this.markObserved(batch);
       for (const compacted of compactions) this.log('context_compacted', compacted);
     });
@@ -685,8 +689,8 @@ export class Store {
   saveMemoryDescription(memoryId: string, description: string) { return this.memories.saveMemoryDescription(memoryId, description); }
   searchableIds(historical: boolean) { return this.memories.searchableIds(historical); }
   dropOtherVectors(model: string) { return this.memories.dropOtherVectors(model); }
-  memoryVectors(model: string) { return this.memories.memoryVectors(model); }
-  unindexedMemories(model: string, limit: number) { return this.memories.unindexedMemories(model, limit); }
+  memoryVectors(model: string, options?: Parameters<MemoryStore['memoryVectors']>[1]) { return this.memories.memoryVectors(model, options); }
+  unindexedMemories(model: string, limit: number, activeOnly = true) { return this.memories.unindexedMemories(model, limit, activeOnly); }
   saveMemoryVectors(memoryId: string, model: string, lines: { line: string; vector: Float32Array }[]) { return this.memories.saveMemoryVectors(memoryId, model, lines); }
   forgetPlan(root: string) { return this.memories.forgetPlan(root); }
   forget(root: string) { return this.memories.forget(root); }

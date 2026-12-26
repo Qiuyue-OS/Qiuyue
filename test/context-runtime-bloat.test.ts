@@ -11,7 +11,23 @@ import {
 } from '../src/runtime-context.js';
 import { SemanticRecall } from '../src/recall.js';
 import type { Embedder } from '../src/embedding.js';
-import { estimatedContextTokens, foldEarlierImages, IMAGE_TOKENS, inlineBinaryBytes, inlineVisualTokens } from '../src/context.js';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import {
+  contextRecordId,
+  estimatedContextTokens,
+  extractPendingImages,
+  foldEarlierImages,
+  IMAGE_TOKENS,
+  inlineBinaryBytes,
+  inlineVisualTokens,
+  persistableMessage,
+  rehydratePendingImages,
+  TokenMeter,
+} from '../src/context.js';
+import { Store } from '../src/store.js';
+import { topics, embeddingConfig } from './embedding-helpers.js';
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import { deferred, fixture, qqEvent, textMsg } from './helpers.js';
 
@@ -468,5 +484,259 @@ test('P1: foldEarlierImages folds answered turn images and overflows during mult
     assert.equal(f.store.logs(50).filter(log => log.kind === 'context_compacted').length, 0, 'must avoid unnecessary compaction');
   } finally {
     f.store.close();
+  }
+});
+
+test('P2: context_records never persists image base64 while keeping viewer pointers, live preemption/restart delivery, and legacy record compatibility', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'qiuyue-p2-images-'));
+  const dbPath = join(dir, 'life.sqlite');
+  const IMG_EVENT = 'E'.repeat(180);
+  const IMG_DRAWING = 'D'.repeat(180);
+  const IMG_STILL = 'S'.repeat(180);
+  const drawingId = 'drawing:12345678-1234-4123-8123-123456789abc';
+
+  // 1. persistableMessage strips image base64 across observation, toolResult, and array user messages with exact viewer pointers.
+  const obsWithImages: AgentMessage = {
+    role: 'observation',
+    batchId: 'b:img',
+    eventIds: ['e:img'],
+    lifeOnly: false,
+    timestamp: 10,
+    content: [
+      { type: 'text', text: 'The following is image 0 from event e:img' },
+      { type: 'image', mimeType: 'image/png', data: IMG_EVENT },
+      { type: 'text', text: `Your drawing ${drawingId}` },
+      { type: 'image', mimeType: 'image/png', data: IMG_DRAWING },
+      { type: 'text', text: 'Still at 0:05 of video 0 from event e:vid' },
+      { type: 'image', mimeType: 'image/jpeg', data: IMG_STILL },
+    ],
+  };
+  const persistedObs = persistableMessage(obsWithImages);
+  const persistedJson = JSON.stringify(persistedObs);
+  assert.ok(!persistedJson.includes(IMG_EVENT), 'event image base64 must be stripped from persistableMessage');
+  assert.ok(!persistedJson.includes(IMG_DRAWING), 'drawing image base64 must be stripped from persistableMessage');
+  assert.ok(!persistedJson.includes(IMG_STILL), 'video still base64 must be stripped from persistableMessage');
+  assert.match(persistedJson, /view it again with view_event_image\]/);
+  assert.match(persistedJson, new RegExp(`view it again with view_drawing with id ${drawingId}\\]`));
+  assert.match(persistedJson, /view it again with view_event_media\]/);
+  assert.equal(contextRecordId(obsWithImages), contextRecordId(persistedObs), 'record ID must stay identical between live and persisted forms');
+
+  const toolWithImg: AgentMessage = {
+    role: 'toolResult',
+    toolCallId: 'c1',
+    toolName: 'view_event_image',
+    isError: false,
+    timestamp: 11,
+    content: [
+      { type: 'text', text: 'The following is image 0 from event e:img' },
+      { type: 'image', mimeType: 'image/png', data: IMG_EVENT },
+    ],
+  };
+  assert.ok(!JSON.stringify(persistableMessage(toolWithImg)).includes(IMG_EVENT));
+
+  const userWithImg: AgentMessage = {
+    role: 'user',
+    timestamp: 12,
+    content: [
+      { type: 'text', text: 'The following is image 0 from event e:img' },
+      { type: 'image', mimeType: 'image/png', data: IMG_EVENT },
+    ],
+  };
+  assert.ok(!JSON.stringify(persistableMessage(userWithImg)).includes(IMG_EVENT));
+
+  // 2. extractPendingImages respects byte cap by preferring newest images, and rehydratePendingImages restores them cleanly.
+  const twoObs: AgentMessage[] = [
+    { role: 'observation', batchId: 'b:1', eventIds: ['e:1'], lifeOnly: false, timestamp: 1, content: [{ type: 'text', text: 'The following is image 0 from event e:1' }, { type: 'image', mimeType: 'image/png', data: 'X'.repeat(100) }] },
+    { role: 'observation', batchId: 'b:2', eventIds: ['e:2'], lifeOnly: false, timestamp: 2, content: [{ type: 'text', text: 'The following is image 0 from event e:2' }, { type: 'image', mimeType: 'image/png', data: 'Y'.repeat(100) }] },
+  ];
+  const capped = extractPendingImages(twoObs, 120);
+  assert.equal(capped.length, 1);
+  assert.equal(capped[0]!.msg, 1, 'byte cap must prioritize newest in-flight image');
+  const rehydrated = rehydratePendingImages(twoObs.map(persistableMessage), capped);
+  assert.ok(!JSON.stringify(rehydrated[0]).includes('X'.repeat(100)), 'older dropped pending image remains a folded note');
+  assert.ok(JSON.stringify(rehydrated[1]).includes('Y'.repeat(100)), 'newest pending image is restored');
+
+  // 3. TokenMeter handles live images via cached digest and detects byte differences.
+  const meter = new TokenMeter();
+  const sys: AgentMessage = { role: 'system', content: 'Instructions', timestamp: 0 };
+  const reply = answer('Looks nice');
+  reply.usage = { ...reply.usage, input: 1000, cacheRead: 0, cacheWrite: 0, output: 50, totalTokens: 1050 };
+  meter.observe([sys, obsWithImages], reply, 'route');
+  assert.equal(meter.measure([sys, obsWithImages, reply], 'route').basis, 'usage');
+  const changedImg: AgentMessage = { ...obsWithImages, content: [{ type: 'text', text: 'The following is image 0 from event e:img' }, { type: 'image', mimeType: 'image/png', data: 'Z'.repeat(180) }] };
+  assert.equal(meter.measure([sys, changedImg, reply], 'route').basis, 'estimate');
+
+  // 4. End-to-end preemption + restart on a real temp SQLite DB: zero image base64 in context_records, live image still reaches model!
+  const store = new Store(dbPath);
+  const f = fixture(undefined, store);
+  const calling = deferred();
+  const LIVE_BLOB = 'P'.repeat(240);
+  try {
+    fromPerson(f.store, 7, 'Warm up before image');
+    f.faux.setResponses([answer('Ready')]);
+    await f.brain.run(f.store.claim(10)!);
+
+    f.brain.agent.state.messages.push({
+      role: 'observation',
+      batchId: 'b:live-img',
+      eventIds: ['e:live-img'],
+      lifeOnly: false,
+      timestamp: Date.now(),
+      content: [
+        { type: 'text', text: 'The following is image 0 from event e:live-img' },
+        { type: 'image', mimeType: 'image/png', data: LIVE_BLOB },
+      ],
+    });
+    fromPerson(f.store, 7, 'What is in this picture?');
+    f.faux.setResponses([async (_context: unknown, options?: { signal?: AbortSignal }) => {
+      calling.resolve();
+      await new Promise(resolve => options?.signal?.addEventListener('abort', resolve));
+      return answer('unused');
+    }]);
+    const work = f.brain.run(f.store.claim(10)!);
+    await calling.promise;
+    // Preempt while in-flight (addressed mention in group triggers cancellation) so working_context saves with the unfolded image.
+    f.store.receive(qqEvent({
+      key: crypto.randomUUID(),
+      kind: 'message',
+      at: Date.now(),
+      text: '[@900] Also tell me the color',
+      groupId: 100,
+      actorId: 7,
+      addressed: true,
+      payload: { message_type: 'group', sender: { nickname: 'User7' }, message: [{ type: 'at', data: { qq: '900' } }, { type: 'text', data: { text: ' Also tell me the color' } }] },
+    }, f.store));
+    const preempting = f.store.claim(10)!;
+    assert.equal(await f.brain.steer(preempting), false);
+    f.store.releaseBatch(preempting.batchId);
+    await work;
+
+    // Crucial P2 invariant: context_records MUST contain ZERO image base64 even right after mid-thought preemption!
+    const crWithBlob = Number(f.store.db.prepare('SELECT count(*) AS n FROM context_records WHERE instr(message, ?) > 0').get(LIVE_BLOB)!.n);
+    assert.equal(crWithBlob, 0, 'context_records must never persist image base64');
+    // Restart reloads working_context and still delivers the live image to the model!
+    f.restart();
+    let sawLiveAfterRestart = false;
+    f.faux.setResponses([context => {
+      sawLiveAfterRestart = JSON.stringify(context.messages).includes(LIVE_BLOB);
+      return answer(call('qq_main__send_group_msg', { group_id: 100, message: textMsg('It is a blue cat') }));
+    }]);
+    await f.brain.run(f.store.claim(10)!);
+    assert.equal(sawLiveAfterRestart, true, 'live in-flight image must still reach the model after preemption + restart');
+
+    // After the thought finishes and folds, NEITHER context_records NOR working_context retains any image base64!
+    assert.equal(Number(f.store.db.prepare('SELECT count(*) AS n FROM context_records WHERE instr(message, ?) > 0').get(LIVE_BLOB)!.n), 0);
+    assert.equal(Number(f.store.db.prepare('SELECT count(*) AS n FROM working_context WHERE instr(data, ?) > 0').get(LIVE_BLOB)!.n), 0);
+
+    // 5. Legacy compatibility: a pre-upgrade context_records row containing inline image base64 still loads intact.
+    const LEGACY_BLOB = 'L'.repeat(160);
+    const legacyMsg: AgentMessage = {
+      role: 'observation',
+      batchId: 'b:legacy',
+      eventIds: ['e:legacy'],
+      lifeOnly: false,
+      timestamp: Date.now(),
+      content: [
+        { type: 'text', text: 'The following is image 0 from event e:legacy' },
+        { type: 'image', mimeType: 'image/png', data: LEGACY_BLOB },
+      ],
+    };
+    const legacyId = 'ctx:legacy-inline-image-row';
+    f.store.db.prepare('INSERT INTO context_records(id,at,message,source_ids) VALUES (?,?,?,?)')
+      .run(legacyId, Date.now(), JSON.stringify(legacyMsg), '[]');
+    const gen = f.store.settings().generation;
+    f.store.db.prepare('INSERT OR REPLACE INTO working_context(id,identity,generation,data,updated_at) VALUES (1,?,?,?,?)')
+      .run('legacy-ident', gen, JSON.stringify({ identity: 'legacy-ident', generation: gen, sources: [], messageIds: [legacyId] }), Date.now());
+    const loadedLegacy = f.store.loadContext('legacy-ident');
+    assert.ok(loadedLegacy, 'legacy checkpoint with inline base64 record must load');
+    assert.ok(JSON.stringify(loadedLegacy.messages).includes(LEGACY_BLOB), 'legacy inline base64 image must remain readable');
+  } finally {
+    f.store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('P2: SemanticRecall loads only active memory vectors, evicts on retire/supersede/cascade, reloads on restore, and keeps historical search working', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'qiuyue-p2-vectors-'));
+  const dbPath = join(dir, 'life.sqlite');
+  const store = new Store(dbPath);
+  store.bindPlatformAccount('qq_main', { platform: 'qq', accountId: '900' });
+  const cfg = embeddingConfig();
+  const src1 = fromPerson(store, 7, 'Night song practice and dumplings');
+  const src2 = fromPerson(store, 8, 'Group banter about anime');
+
+  // Create active memories including a base experience + dependent understanding + habit + lunch experience.
+  const baseExp = store.writeMemory({ kind: 'experience', title: 'Song v1', content: '练夜曲的副歌又破音了，有点烦', importance: 6, sources: [src1.id] }, false);
+  const dependentUnd = store.writeMemory({ kind: 'understanding', title: 'Song insight', content: '练夜曲需要放慢节奏才能稳住副歌', importance: 6, sources: [baseExp.id] }, false);
+  const habit = store.writeMemory({ kind: 'habit', scope: 'global', title: 'Song habit', content: '聊到夜曲时会多聊两句', importance: 5, sources: [src1.id] }, false);
+  const lunch = store.writeMemory({ kind: 'experience', title: 'Lunch', content: '地铁请大家吃小笼包，说下次还请', importance: 6, sources: [src2.id] }, false);
+
+  const embedder1 = topics();
+  let recall = new SemanticRecall(cfg, store, embedder1);
+  try {
+    recall.start();
+    await recall.idle();
+    assert.equal(recall.loadedVectorMemoryCount, 4, 'all 4 active memories loaded in RAM');
+    assert.equal(Number(store.db.prepare('SELECT count(DISTINCT memory_id) AS n FROM memory_vectors').get()!.n), 4);
+
+    // 1. Retiring a development entry evicts it from RAM immediately while keeping its vector row in SQLite.
+    store.retireMemory(habit.id);
+    assert.equal(recall.loadedVectorMemoryCount, 3, 'retireMemory must evict inactive vector from RAM');
+    assert.equal(Number(store.db.prepare('SELECT count(*) AS n FROM memory_vectors WHERE memory_id=?').get(habit.id)!.n), 1, 'SQLite historical vector must remain intact');
+
+    // 2. Superseding baseExp cascades active=0 onto dependentUnd; BOTH must leave RAM while replacement loads.
+    const baseExpV2 = store.writeMemory({ kind: 'experience', title: 'Song v2', content: '练夜曲的副歌终于唱顺了', importance: 7, supersedes: baseExp.id, sources: [src1.id] }, false);
+    await recall.idle();
+    assert.equal(store.memory(baseExp.id)?.active, false);
+    assert.equal(store.memory(dependentUnd.id)?.active, false, 'dependent memory must be withdrawn on supersede');
+    assert.equal(recall.loadedVectorMemoryCount, 2, 'only baseExpV2 and lunch should remain resident in RAM');
+    // Historical rows remain intact in SQLite (5 distinct memories total in memory_vectors).
+    assert.equal(Number(store.db.prepare('SELECT count(DISTINCT memory_id) AS n FROM memory_vectors').get()!.n), 5);
+
+    // 3. Restarting SemanticRecall loads ONLY the 2 active memories into RAM and never re-embeds inactive ones.
+    await recall.stop();
+    const embedder2 = topics();
+    // Add an unindexed inactive historical memory directly to verify default startup does not wastefully embed inactive rows.
+    const unindexedOld = store.writeMemory({ kind: 'experience', title: 'Old note', content: '曾经聊过一次新番首映', importance: 4, sources: [src2.id] }, false);
+    store.db.prepare('UPDATE memories SET active=0 WHERE id=?').run(unindexedOld.id);
+
+    recall = new SemanticRecall(cfg, store, embedder2);
+    recall.start();
+    await recall.idle();
+    assert.equal(recall.loadedVectorMemoryCount, 2, 'startup must load ONLY active=1 vectors into RAM');
+    assert.deepEqual(embedder2.calls, [], 'startup must not wastefully re-embed active cached or inactive unindexed memories');
+    assert.equal(store.unindexedMemories(cfg.embedding.model, 20).length, 0, 'default unindexedMemories skips inactive');
+    assert.equal(store.unindexedMemories(cfg.embedding.model, 20, false).length, 1, 'activeOnly=false still sees unindexed inactive');
+
+    // 4. Historical deliberate search STILL finds superseded/retired vectors semantically on demand without bloating resident RAM!
+    const currentOnly = await recall.search('夜曲', 8, [], false);
+    assert.ok(currentOnly.some(m => m.id === baseExpV2.id));
+    assert.ok(!currentOnly.some(m => m.id === baseExp.id), 'non-historical search must not return superseded version');
+
+    const withHistory = await recall.search('夜曲', 8, [], true);
+    assert.ok(withHistory.some(m => m.id === baseExp.id), 'historical=true search must still find superseded memory semantically');
+    assert.ok(withHistory.some(m => m.id === dependentUnd.id), 'historical=true search must still find withdrawn dependent memory');
+    assert.equal(recall.loadedVectorMemoryCount, 2, 'on-demand historical lookup must not retain inactive vectors in RAM');
+
+    // 5. Status restoration (memory_restored trace) reloads existing vector from SQLite without re-embedding!
+    const embedCallsBeforeRestore = embedder2.calls.length;
+    store.db.prepare('UPDATE memories SET active=1 WHERE id=?').run(dependentUnd.id);
+    store.log('memory_restored', { id: dependentUnd.id });
+    await recall.idle();
+    assert.equal(recall.loadedVectorMemoryCount, 3, 'memory_restored must reload vector into RAM');
+    assert.equal(embedder2.calls.length, embedCallsBeforeRestore, 'restoring a memory that already has vectors in SQLite must not re-embed');
+    const restoredHits = await recall.search('夜曲', 8, [], false);
+    assert.ok(restoredHits.some(m => m.id === dependentUnd.id), 'restored memory must be searchable as active again');
+
+    // 6. includeInactive: true mode (used by replay.ts) loads all vectors (active + inactive).
+    await recall.stop();
+    recall = new SemanticRecall(cfg, store, topics());
+    recall.start({ includeInactive: true });
+    await recall.idle();
+    assert.equal(recall.loadedVectorMemoryCount, 6, 'includeInactive mode loads active and inactive vectors for historical replay');
+  } finally {
+    await recall.stop();
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
   }
 });

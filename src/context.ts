@@ -72,14 +72,25 @@ export function estimatedContextTokens(messages: AgentMessage[]): number {
 }
 function hash(value: unknown) { return createHash('sha256').update(JSON.stringify(value)).digest('hex'); }
 const mediaDigests = new WeakMap<MediaContent, string>();
-/** Media stands in a surface by a digest taken once, so megabytes are not hashed again at every measurement. */
+const imageDigests = new WeakMap<ImageContent, string>();
+function isImageBlock(block: unknown): block is ImageContent {
+  return typeof block === 'object' && block !== null && (block as { type?: unknown }).type === 'image' && typeof (block as { data?: unknown }).data === 'string';
+}
+/** Binary blocks stand in a surface by a digest taken once, so megabytes are not hashed again at every measurement. */
 function surfaceContent(content: unknown): unknown {
-  if (!Array.isArray(content) || !content.some(isMedia)) return content;
+  if (!Array.isArray(content) || !content.some(block => isMedia(block) || isImageBlock(block))) return content;
   return content.map(block => {
-    if (!isMedia(block)) return block;
-    let digest = mediaDigests.get(block);
-    if (!digest) mediaDigests.set(block, digest = createHash('sha256').update(block.data).digest('hex'));
-    return { type: 'media', mimeType: block.mimeType, digest };
+    if (isMedia(block)) {
+      let digest = mediaDigests.get(block);
+      if (!digest) mediaDigests.set(block, digest = createHash('sha256').update(block.data).digest('hex'));
+      return { type: 'media', mimeType: block.mimeType, digest };
+    }
+    if (isImageBlock(block)) {
+      let digest = imageDigests.get(block);
+      if (!digest) imageDigests.set(block, digest = createHash('sha256').update(block.data).digest('hex'));
+      return { type: 'image', mimeType: block.mimeType, digest };
+    }
+    return block;
   });
 }
 function bodySurface(message: AgentMessage): unknown {
@@ -222,24 +233,92 @@ export function portableMessages(messages: AgentMessage[], options?: { flattenTo
 export const portableSummaryMessages = portableMessages;
 
 const FOLDED: string = RUNTIME_FRAMES.foldedMediaPrefix;
+const DRAWING_ID_RE = /drawing:[0-9a-f-]{36}/;
+const VIDEO_STILL_RE = /^Still at [\d:]+ of video \d+ from event /;
+function defaultImageViewer(label: unknown): string {
+  const text = typeof label === 'object' && label !== null && (label as TextContent).type === 'text' ? (label as TextContent).text : '';
+  const drawing = DRAWING_ID_RE.exec(text);
+  if (drawing) return `view_drawing with id ${drawing[0]}`;
+  if (VIDEO_STILL_RE.test(text)) return EVENT_MEDIA_VIEWER;
+  return 'view_event_image';
+}
+/** The note left where an image was: which viewer tool brings it back without retaining raw base64. */
+function foldedImage(label: unknown, imageViewer?: (label: string) => string | undefined, prefix = FOLDED): TextContent {
+  const custom = typeof label === 'object' && label !== null && (label as TextContent).type === 'text' ? imageViewer?.((label as TextContent).text) : undefined;
+  return { type: 'text', text: `${prefix} view it again with ${custom || defaultImageViewer(label)}]` };
+}
 /** The note left where media was: what it was and, when it came from an event, how to perceive it again. */
 function foldedMedia(block: MediaContent, label: unknown, prefix = FOLDED): TextContent {
   const again = typeof label === 'object' && label !== null && (label as TextContent).type === 'text' && labelsEventMedia((label as TextContent).text);
   return { type: 'text', text: `${prefix} it was ${describeMedia(block)}${again ? `; ${EVENT_MEDIA_VIEWER} brings it back` : ''}]` };
 }
-function withoutMediaBytes<T>(content: T[]): T[] {
-  return content.some(isMedia) ? content.map((block, index, blocks) => isMedia(block) ? foldedMedia(block, blocks[index - 1]) as T : block) : content;
+function withoutBinaryBytes<T>(content: T[]): T[] {
+  if (!content.some(block => isMedia(block) || isImageBlock(block))) return content;
+  return content.map((block, index, blocks) => {
+    if (isMedia(block)) return foldedMedia(block, blocks[index - 1]) as T;
+    if (isImageBlock(block)) return foldedImage(blocks[index - 1]) as T;
+    return block;
+  });
 }
 /**
- * Only persist visible messages; thinking blocks and tool-private details are never archived. Nor are the bytes of
- * audio and video: media is in view for the thought that perceives it, and a context restored in the middle of one
- * holds the note a finished thought would have left (ADR-0029).
+ * Only persist visible messages; thinking blocks, tool-private details, and raw binary bytes (images, audio, video, PDF)
+ * are never written to append-only `context_records` (ADR-0029). Each image or media block is stored as the folded note
+ * naming the viewer tool that retrieves it; live in-flight images needed across a mid-thought preemption/restart are held
+ * transiently on the single `working_context` row via `PendingImageRef`.
  */
 export function persistableMessage(message: AgentMessage): AgentMessage {
   if (message.role === 'assistant') return { ...message, content: message.content.filter(block => block.type !== 'thinking') };
-  if (message.role === 'toolResult') return { ...message, details: undefined, content: withoutMediaBytes(message.content) };
-  if (message.role === 'observation') { const content = withoutMediaBytes(message.content); return content === message.content ? message : { ...message, content }; }
+  if (message.role === 'toolResult') return { ...message, details: undefined, content: withoutBinaryBytes(message.content) };
+  if (message.role === 'observation') { const content = withoutBinaryBytes(message.content); return content === message.content ? message : { ...message, content }; }
+  if (message.role === 'user' && Array.isArray(message.content)) { const content = withoutBinaryBytes(message.content); return content === message.content ? message : { ...message, content }; }
   return message;
+}
+/** Transient pointer to an in-flight inline image held on the single `working_context` row until the thought ends. */
+export interface PendingImageRef { msg: number; block: number; mimeType: string; data: string }
+/** Extract still-live inline images from a working context, preferring newest blocks when bounded by `maxTotalBytes`. */
+export function extractPendingImages(messages: readonly AgentMessage[], maxTotalBytes: number): PendingImageRef[] {
+  const refs: PendingImageRef[] = [];
+  let totalBytes = 0;
+  for (let msg = 0; msg < messages.length; msg++) {
+    const message = messages[msg]!;
+    if ((message.role !== 'observation' && message.role !== 'toolResult' && message.role !== 'user') || !Array.isArray(message.content)) continue;
+    for (let block = 0; block < message.content.length; block++) {
+      const item = message.content[block];
+      if (!isImageBlock(item) || !item.data.length) continue;
+      refs.push({ msg, block, mimeType: item.mimeType, data: item.data });
+      totalBytes += item.data.length;
+    }
+  }
+  if (totalBytes <= maxTotalBytes) return refs;
+  const kept: PendingImageRef[] = [];
+  let used = 0;
+  for (let i = refs.length - 1; i >= 0; i--) {
+    const ref = refs[i]!;
+    if (used + ref.data.length > maxTotalBytes) continue;
+    kept.push(ref);
+    used += ref.data.length;
+  }
+  return kept.reverse();
+}
+/** Rehydrate transient in-flight images onto archived messages while leaving legacy inline-image records intact. */
+export function rehydratePendingImages(messages: AgentMessage[], pendingImages?: readonly PendingImageRef[]): AgentMessage[] {
+  if (!pendingImages?.length) return messages;
+  const result = messages.slice();
+  const cloned = new Set<number>();
+  for (const ref of pendingImages) {
+    if (!Number.isInteger(ref.msg) || !Number.isInteger(ref.block) || ref.msg < 0 || ref.msg >= result.length) continue;
+    const current = result[ref.msg]!;
+    if (!Array.isArray(current.content) || ref.block < 0 || ref.block >= current.content.length) continue;
+    const slot = current.content[ref.block];
+    // Only rehydrate slots persisted as folded placeholders; legacy inline-image rows stay untouched.
+    if (!slot || typeof slot !== 'object' || slot.type !== 'text' || !slot.text.startsWith(FOLDED)) continue;
+    if (!cloned.has(ref.msg)) {
+      result[ref.msg] = { ...current, content: current.content.slice() } as AgentMessage;
+      cloned.add(ref.msg);
+    }
+    (result[ref.msg]!.content as unknown[])[ref.block] = { type: 'image', mimeType: ref.mimeType, data: ref.data };
+  }
+  return result;
 }
 export function contextRecordId(message: AgentMessage): string { return `ctx:${hash(persistableMessage(message))}`; }
 /** Replace every result of one tool with a pointer to its archived original, keeping the first line as a label. */
@@ -432,8 +511,8 @@ export function foldImages(
     return { ...message, content: (message.content as any[]).map((block, index, blocks) => {
       if (isMedia(block)) { media++; return foldedMedia(block, blocks[index - 1], prefix); }
       if (block.type !== 'image') return block;
-      changed++; const label = blocks[index - 1];
-      return { type: 'text' as const, text: `${prefix} view it again with ${label?.type === 'text' && imageViewer(label.text) || 'view_event_image'}]` };
+      changed++;
+      return foldedImage(blocks[index - 1], imageViewer, prefix);
     }) };
   });
   return { messages: folded as AgentMessage[], changed, media };

@@ -153,6 +153,7 @@ export class SemanticRecall implements SemanticSource {
   private describeRetry?: ReturnType<typeof setTimeout>;
   /** How long a description pass that got nowhere waits before the next; doubles to an hour, and a saved description resets it. */
   private describeRetryMs = DESCRIBE_RETRY_MS;
+  private includeInactive = false;
   private unsubscribe?: () => void;
   private controller = new AbortController();
   constructor(
@@ -166,16 +167,85 @@ export class SemanticRecall implements SemanticSource {
   ) {}
   get model() { return this.embedder.model; }
   get rerankEnabled() { return Boolean(this.reranker && this.config.embedding.rerank?.enabled); }
+  /** Number of distinct memories whose vectors are currently resident in memory. */
+  get loadedVectorMemoryCount() { return this.lines.size; }
   async embed(texts: string[], signal?: AbortSignal): Promise<Float32Array[]> { return (await this.embedder.embed(texts, signal)).map(unit); }
   queries(events: EnvironmentEvent[]): Float32Array[] { return events.map(event => this.messages.get(event.id)).filter((vector): vector is Float32Array => vector !== undefined); }
   /** Clear pending burst aggregation buffers (used by historical replay between independent cases). */
   resetBursts() { this.bursts.clear(); }
-  start() {
+  private loadVectorRows(rows: readonly { memoryId: string; line: string; vector: Float32Array }[], target = this.lines) {
+    for (const { memoryId, line, vector } of rows) {
+      const existing = target.get(memoryId);
+      if (existing) existing.push({ line, vector });
+      else target.set(memoryId, [{ line, vector }]);
+    }
+  }
+  private pruneInactiveLines() {
+    if (!this.lines.size || this.includeInactive) return;
+    const active = this.store.activeMemories([...this.lines.keys()]);
+    for (const id of [...this.lines.keys()]) {
+      if (!active.has(id)) this.lines.delete(id);
+    }
+  }
+  /** Reconcile in-memory vectors with current active/inactive memory states without deleting stored historical vectors. */
+  syncActiveVectors(memoryIds?: readonly string[]) {
+    if (this.includeInactive) {
+      if (memoryIds?.length) {
+        for (const id of memoryIds) this.lines.delete(id);
+        this.loadVectorRows(this.store.memoryVectors(this.embedder.model, { memoryIds }));
+      }
+      this.index();
+      return;
+    }
+    if (memoryIds?.length) {
+      const active = this.store.activeMemories([...memoryIds]);
+      const toLoad: string[] = [];
+      for (const id of memoryIds) {
+        if (!active.has(id)) this.lines.delete(id);
+        else if (!this.lines.has(id)) toLoad.push(id);
+      }
+      if (toLoad.length) {
+        this.loadVectorRows(this.store.memoryVectors(this.embedder.model, { activeOnly: true, memoryIds: toLoad }));
+        if (toLoad.some(id => !this.lines.has(id))) this.index();
+      }
+      return;
+    }
+    this.pruneInactiveLines();
+    const missing = new Map<string, Line[]>();
+    this.loadVectorRows(this.store.memoryVectors(this.embedder.model, { activeOnly: true }), missing);
+    for (const [id, entries] of missing) {
+      if (!this.lines.has(id)) this.lines.set(id, entries);
+    }
+    this.index();
+  }
+  start(options?: { includeInactive?: boolean }) {
+    this.includeInactive = options?.includeInactive === true;
     this.store.dropOtherVectors(this.embedder.model);
-    for (const { memoryId, line, vector } of this.store.memoryVectors(this.embedder.model)) this.lines.set(memoryId, [...this.lines.get(memoryId) ?? [], { line, vector }]);
+    this.lines.clear();
+    this.loadVectorRows(this.store.memoryVectors(this.embedder.model, this.includeInactive ? {} : { activeOnly: true }));
     this.unsubscribe = this.store.subscribe(notice => {
       if (notice.kind === 'environment') this.observe(notice.event);
-      if (notice.kind === 'trace' && notice.name === 'memory_written') { this.index(); this.scheduleDescribe(); }
+      if (notice.kind === 'trace' && notice.name === 'memory_written') {
+        const data = notice.data as { supersedes?: string } | undefined;
+        if (!this.includeInactive && data?.supersedes) {
+          this.lines.delete(data.supersedes);
+          // Revising a memory can cascade withdrawal onto dependent memories resting on the old version.
+          this.pruneInactiveLines();
+        }
+        this.index();
+        this.scheduleDescribe();
+      }
+      if (notice.kind === 'trace' && (notice.name === 'memory_retired' || notice.name === 'development_split')) {
+        if (!this.includeInactive) {
+          const id = (notice.data as { id?: string } | undefined)?.id;
+          if (id) this.lines.delete(id);
+        }
+      }
+      if (notice.kind === 'trace' && notice.name === 'memory_restored') {
+        const data = notice.data as { id?: string; ids?: string[] } | undefined;
+        const ids = [...(data?.id ? [data.id] : []), ...(data?.ids ?? [])];
+        this.syncActiveVectors(ids.length ? ids : undefined);
+      }
       if (notice.kind === 'trace' && notice.name === 'memory_forgotten') {
         const { ids = [], redactedReplies = [] } = notice.data as { ids?: string[]; redactedReplies?: string[] };
         for (const id of [...ids, ...redactedReplies]) {
@@ -397,7 +467,13 @@ export class SemanticRecall implements SemanticSource {
     if (query.trim() && Date.now() >= this.pausedUntil) {
       try {
         const [vector] = await this.embedder.embed([query.trim()], signal);
-        semantic = this.closest([unit(vector!)], this.store.searchableIds(historical), this.config.embedding.searchThreshold, limit);
+        let extraLines: Map<string, Line[]> | undefined;
+        if (historical && !this.includeInactive) {
+          // Load inactive vectors on demand for historical search without retaining them in resident memory.
+          extraLines = new Map<string, Line[]>();
+          this.loadVectorRows(this.store.memoryVectors(this.embedder.model, { inactiveOnly: true }), extraLines);
+        }
+        semantic = this.closest([unit(vector!)], this.store.searchableIds(historical), this.config.embedding.searchThreshold, limit, extraLines);
       } catch (error) { signal?.throwIfAborted(); this.fail(error, { stage: 'search' }); }
     }
     signal?.throwIfAborted();
@@ -487,12 +563,19 @@ export class SemanticRecall implements SemanticSource {
     return out;
   }
   /** Memories among ids whose closest line is at least threshold alike to any query, most alike first. */
-  private closest(queries: Float32Array[], ids: Set<string>, threshold: number, limit: number): Recollection[] {
+  private closest(queries: Float32Array[], ids: Set<string>, threshold: number, limit: number, extraLines?: ReadonlyMap<string, Line[]>): Recollection[] {
     const found: { id: string; line: string; similarity: number }[] = [];
     for (const [id, lines] of this.lines) {
       if (!ids.has(id)) continue;
       const best = closestLine(queries, lines);
       if (best.similarity >= threshold) found.push({ id, ...best });
+    }
+    if (extraLines?.size) {
+      for (const [id, lines] of extraLines) {
+        if (!ids.has(id) || this.lines.has(id)) continue;
+        const best = closestLine(queries, lines);
+        if (best.similarity >= threshold) found.push({ id, ...best });
+      }
     }
     return found.sort((a, b) => b.similarity - a.similarity).slice(0, limit).flatMap(({ id, line, similarity }) => {
       const memory = this.store.memory(id); return memory ? [{ memory, line, similarity }] : [];
@@ -653,7 +736,7 @@ export class SemanticRecall implements SemanticSource {
   /** Embeds memories not yet embedded, until caught up, stopped, or awaiting an endpoint retry. */
   private async indexMemories(): Promise<void> {
     nextMemory: while (!this.controller.signal.aborted) {
-      const memory = this.store.unindexedMemories(this.embedder.model, this.rejected.size + 1).find(item => !this.rejected.has(item.id));
+      const memory = this.store.unindexedMemories(this.embedder.model, this.rejected.size + 1, !this.includeInactive).find(item => !this.rejected.has(item.id));
       if (!memory) return;
       const lines = memoryLines(memory);
       try {
@@ -664,7 +747,11 @@ export class SemanticRecall implements SemanticSource {
         }
         const entries = lines.map((line, index) => ({ line, vector: unit(vectors[index]!) }));
         if (this.controller.signal.aborted) return;
-        if (this.store.saveMemoryVectors(memory.id, this.embedder.model, entries)) this.lines.set(memory.id, entries);
+        if (this.store.saveMemoryVectors(memory.id, this.embedder.model, entries)) {
+          const current = this.store.memory(memory.id);
+          if (current && (this.includeInactive || current.active)) this.lines.set(memory.id, entries);
+          else this.lines.delete(memory.id);
+        }
       } catch (error) {
         if (this.rejects(error)) { this.rejected.add(memory.id); this.store.log('recall_error', { stage: 'memory', memoryId: memory.id, message: errorText(error) }); continue; }
         this.fail(error, { stage: 'memory', memoryId: memory.id });
