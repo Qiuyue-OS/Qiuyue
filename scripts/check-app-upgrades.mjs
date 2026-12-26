@@ -4,12 +4,13 @@
  * Run after `npm run build` and `npm run build:apps`. No installed user directories or credentials are needed.
  */
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { APPS } from '../packages/build.mjs';
+import { isMainScript, stripWindowsVerbatimPrefix } from './main-module.mjs';
 
 const scriptPath = fileURLToPath(import.meta.url);
 const defaultRepoRoot = resolve(dirname(scriptPath), '..');
@@ -227,33 +228,75 @@ export function resolveGitBaseline(repoDir, { baseRef = undefined } = {}) {
   return { ref: best.tag, commit: best.commit, headCommit, isShallow: false, source: 'latest-tag' };
 }
 
+function canonicalizeExistingPath(targetPath) {
+  const resolved = resolve(targetPath);
+  const real = typeof realpathSync.native === 'function' ? realpathSync.native(resolved) : realpathSync(resolved);
+  return stripWindowsVerbatimPrefix(real);
+}
+
+function formatCommandOutput(stdout, stderr) {
+  const parts = [];
+  const trimmedErr = String(stderr ?? '').trim();
+  const trimmedOut = String(stdout ?? '').trim();
+  if (trimmedErr) parts.push(`stderr:\n${trimmedErr}`);
+  if (trimmedOut) parts.push(`stdout:\n${trimmedOut}`);
+  return parts.join('\n');
+}
+
+function runCaptured(command, args, { cwd = undefined, env = process.env, label = command } = {}) {
+  const res = spawnSync(command, args, {
+    cwd,
+    env,
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+    maxBuffer: 32 * 1024 * 1024,
+  });
+  if (res.error) {
+    throw new Error(`${label} failed to execute (${command}): ${res.error.message}`);
+  }
+  if (res.status !== 0) {
+    const detail = formatCommandOutput(res.stdout, res.stderr);
+    const reason = res.signal ? `signal ${res.signal}` : `exit code ${String(res.status)}`;
+    throw new Error(`${label} failed (${reason})${detail ? `:\n${detail}` : '.'}`);
+  }
+  return {
+    stdout: String(res.stdout ?? ''),
+    stderr: String(res.stderr ?? ''),
+  };
+}
+
 function extractArchivePaths(repoDir, commit, paths, destDir) {
+  const gitEnv = { ...process.env, GIT_OPTIONAL_LOCKS: '0' };
   if (process.platform === 'win32') {
     const zipPath = join(destDir, '.baseline-archive.zip');
-    execFileSync('git', ['archive', '--format=zip', '-o', zipPath, commit, '--', ...paths], {
+    runCaptured('git', ['archive', '--format=zip', '-o', zipPath, commit, '--', ...paths], {
       cwd: repoDir,
-      env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' },
-      stdio: ['ignore', 'pipe', 'pipe'],
+      env: gitEnv,
+      label: `git archive (${commit.slice(0, 12)})`,
     });
     const src = zipPath.replaceAll("'", "''");
     const dst = destDir.replaceAll("'", "''");
-    execFileSync('powershell', [
+    runCaptured('powershell', [
       '-NoProfile',
       '-NonInteractive',
       '-Command',
       `Add-Type -AssemblyName System.IO.Compression.FileSystem; [System.IO.Compression.ZipFile]::ExtractToDirectory('${src}', '${dst}')`,
-    ], { stdio: ['ignore', 'pipe', 'pipe'] });
+    ], {
+      label: `Extract baseline archive (${commit.slice(0, 12)})`,
+    });
     rmSync(zipPath, { force: true });
     return;
   }
 
   const tarPath = join(destDir, '.baseline-archive.tar');
-  execFileSync('git', ['archive', '--format=tar', '-o', tarPath, commit, '--', ...paths], {
+  runCaptured('git', ['archive', '--format=tar', '-o', tarPath, commit, '--', ...paths], {
     cwd: repoDir,
-    env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' },
-    stdio: ['ignore', 'pipe', 'pipe'],
+    env: gitEnv,
+    label: `git archive (${commit.slice(0, 12)})`,
   });
-  execFileSync('tar', ['-xf', tarPath, '-C', destDir], { stdio: ['ignore', 'pipe', 'pipe'] });
+  runCaptured('tar', ['-xf', tarPath, '-C', destDir], {
+    label: `Extract baseline archive (${commit.slice(0, 12)})`,
+  });
   rmSync(tarPath, { force: true });
 }
 
@@ -263,18 +306,20 @@ function linkBuildTooling(hostNodeModules, baseDir) {
       `Host build tooling (esbuild/typescript) not found under ${hostNodeModules}. Run npm ci first.`,
     );
   }
+  const canonicalHostNodeModules = canonicalizeExistingPath(hostNodeModules);
   const baseNodeModules = join(baseDir, 'node_modules');
   mkdirSync(baseNodeModules, { recursive: true });
   const linkType = process.platform === 'win32' ? 'junction' : 'dir';
-  for (const entry of readdirSync(hostNodeModules, { withFileTypes: true })) {
+  for (const entry of readdirSync(canonicalHostNodeModules, { withFileTypes: true })) {
     if (entry.name === '@qiuyue-os' || entry.name.startsWith('.')) continue;
     if (!entry.isDirectory() && !entry.isSymbolicLink()) continue;
-    symlinkSync(join(hostNodeModules, entry.name), join(baseNodeModules, entry.name), linkType);
+    symlinkSync(join(canonicalHostNodeModules, entry.name), join(baseNodeModules, entry.name), linkType);
   }
   if (existsSync(join(baseDir, 'sdk', 'app-sdk', 'package.json'))) {
     mkdirSync(join(baseNodeModules, '@qiuyue-os'), { recursive: true });
     symlinkSync(join(baseDir, 'sdk', 'app-sdk'), join(baseNodeModules, '@qiuyue-os', 'app-sdk'), linkType);
   }
+  return canonicalHostNodeModules;
 }
 
 /**
@@ -282,11 +327,18 @@ function linkBuildTooling(hostNodeModules, baseDir) {
  * (when present), and build its official app bundles offline without mutating the repository.
  * @param {string} repoDir
  * @param {string} commit
- * @param {{ hostNodeModules?: string }} [options]
+ * @param {{ hostNodeModules?: string; tempParentDir?: string }} [options]
  */
-export function buildAppsFromGitRef(repoDir, commit, { hostNodeModules = resolve(defaultRepoRoot, 'node_modules') } = {}) {
-  const tempRoot = mkdtempSync(join(tmpdir(), 'qiuyue-baseline-apps-'));
+export function buildAppsFromGitRef(repoDir, commit, {
+  hostNodeModules = resolve(defaultRepoRoot, 'node_modules'),
+  tempParentDir = tmpdir(),
+} = {}) {
+  const rawTempRoot = mkdtempSync(join(tempParentDir, 'qiuyue-baseline-apps-'));
+  let tempRoot = rawTempRoot;
   try {
+    // Canonicalize symlinked temp paths (e.g. macOS `/var/folders/...` -> `/private/var/folders/...`)
+    // so historical `packages/build.mjs` entry guards comparing `import.meta.url` to `process.argv[1]` match.
+    tempRoot = canonicalizeExistingPath(rawTempRoot);
     const treeEntries = new Set(
       runGit(repoDir, ['ls-tree', '--name-only', commit]).split(/\r?\n/).filter(Boolean),
     );
@@ -295,35 +347,48 @@ export function buildAppsFromGitRef(repoDir, commit, { hostNodeModules = resolve
       throw new Error(`Baseline commit ${commit.slice(0, 12)} does not contain a packages/ directory.`);
     }
     extractArchivePaths(repoDir, commit, wanted, tempRoot);
-    if (!existsSync(join(tempRoot, 'packages', 'build.mjs'))) {
+    const buildScript = join(tempRoot, 'packages', 'build.mjs');
+    if (!existsSync(buildScript)) {
       throw new Error(`Baseline commit ${commit.slice(0, 12)} does not contain packages/build.mjs.`);
     }
 
-    linkBuildTooling(hostNodeModules, tempRoot);
+    const canonicalHostNodeModules = linkBuildTooling(hostNodeModules, tempRoot);
 
     const sdkTsconfig = join(tempRoot, 'sdk', 'app-sdk', 'tsconfig.json');
     if (existsSync(sdkTsconfig)) {
-      const tscBin = join(hostNodeModules, 'typescript', 'bin', 'tsc');
-      execFileSync(process.execPath, [tscBin, '-p', sdkTsconfig], {
+      const tscBin = join(canonicalHostNodeModules, 'typescript', 'bin', 'tsc');
+      runCaptured(process.execPath, [tscBin, '-p', sdkTsconfig], {
         cwd: tempRoot,
-        stdio: ['ignore', 'pipe', 'pipe'],
+        label: `Baseline SDK build (${commit.slice(0, 12)})`,
       });
     }
 
-    execFileSync(process.execPath, [join(tempRoot, 'packages', 'build.mjs')], {
+    const buildRun = runCaptured(process.execPath, [buildScript], {
       cwd: tempRoot,
-      stdio: ['ignore', 'pipe', 'pipe'],
+      label: `Baseline app build (${commit.slice(0, 12)})`,
     });
 
-    const outputAppsDir = join(tempRoot, 'output', 'apps');
-    if (!existsSync(outputAppsDir)) {
-      throw new Error(`Baseline build for ${commit.slice(0, 12)} did not produce output/apps/.`);
-    }
     const baselinePackages = new Set(
       readdirSync(join(tempRoot, 'packages'), { withFileTypes: true })
         .filter(entry => entry.isDirectory() && existsSync(join(tempRoot, 'packages', entry.name, 'app.json')))
         .map(entry => entry.name),
     );
+    const outputAppsDir = join(tempRoot, 'output', 'apps');
+    const builtManifests = existsSync(outputAppsDir)
+      ? readdirSync(outputAppsDir, { withFileTypes: true })
+        .filter(entry => entry.isDirectory() && existsSync(join(outputAppsDir, entry.name, 'app.json')))
+        .map(entry => entry.name)
+      : [];
+    if (!existsSync(outputAppsDir) || (baselinePackages.size > 0 && builtManifests.length === 0)) {
+      const detail = formatCommandOutput(buildRun.stdout, buildRun.stderr)
+        || 'No stdout/stderr output was produced (the build script may have exited early without running).';
+      const missingReason = existsSync(outputAppsDir)
+        ? `produced an empty output/apps/ directory (expected bundles from ${baselinePackages.size} baseline package(s))`
+        : 'did not produce output/apps/';
+      throw new Error(
+        `Baseline build for ${commit.slice(0, 12)} ${missingReason} (script: ${buildScript}).\n${detail}`,
+      );
+    }
     return {
       tempRoot,
       outputAppsDir,
@@ -396,7 +461,7 @@ export async function compareAppBundles(previousDir, currentDir, {
     );
   }
 
-  const appsDir = mkdtempSync(join(tmpdir(), 'qiuyue-check-upgrades-'));
+  const appsDir = canonicalizeExistingPath(mkdtempSync(join(tmpdir(), 'qiuyue-check-upgrades-')));
   const options = {
     appsDir,
     allowSourceBuild: false,
@@ -498,16 +563,7 @@ export async function runCheckAppUpgradesCli(argv = process.argv.slice(2), optio
   });
 }
 
-function isMainScript() {
-  if (!process.argv[1]) return false;
-  const normalize = p => {
-    const resolved = existsSync(p) ? realpathSync(p) : resolve(p);
-    return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
-  };
-  return normalize(process.argv[1]) === normalize(scriptPath);
-}
-
-if (isMainScript()) {
+if (isMainScript(import.meta.url)) {
   runCheckAppUpgradesCli().catch(error => {
     console.error(error instanceof Error ? error.message : String(error));
     process.exitCode = 1;

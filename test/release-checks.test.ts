@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import test, { type TestContext } from 'node:test';
@@ -475,6 +475,140 @@ test('buildAppsFromGitRef builds historical SDK and packages offline and catches
   });
   assert.deepEqual(ok.targets, ['alpha']);
   assert.deepEqual(ok.blocked, []);
+});
+
+test('buildAppsFromGitRef canonicalizes symlinked temp dirs (macOS /var -> /private/var) and surfaces baseline diagnostics', t => {
+  const work = makeTempDir(t, 'qiuyue-symlink-tmpdir-');
+  const repo = join(work, 'repo');
+  mkdirSync(join(repo, 'packages', 'alpha'), { recursive: true });
+  initGitRepo(repo);
+
+  writeFileSync(join(repo, 'package.json'), JSON.stringify({ name: 'demo', type: 'module' }, null, 2) + '\n');
+  writeFileSync(join(repo, 'packages', 'alpha', 'app.json'), JSON.stringify({
+    id: 'alpha',
+    apiVersion: 3,
+    name: 'Alpha',
+    version: '1.0.0',
+    category: 'utility',
+  }, null, 2) + '\n');
+  writeFileSync(join(repo, 'packages', 'alpha', 'index.ts'), 'export default { id: "alpha", apiVersion: 3 };\n');
+
+  // Replicate the exact legacy v0.1.3 (`edaa7dc`) entry guard that compares `import.meta.url`
+  // against `pathToFileURL(resolve(process.argv[1])).href` without `realpathSync`.
+  writeFileSync(join(repo, 'packages', 'build.mjs'), [
+    "import { build } from 'esbuild';",
+    "import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';",
+    "import { dirname, join, resolve } from 'node:path';",
+    "import { fileURLToPath, pathToFileURL } from 'node:url';",
+    'const root = dirname(fileURLToPath(import.meta.url));',
+    'if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {',
+    '  const out = resolve(root, "../output/apps/alpha");',
+    '  mkdirSync(out, { recursive: true });',
+    '  const res = await build({ entryPoints: [join(root, "alpha", "index.ts")], bundle: true, platform: "node", format: "esm", target: "node24", write: false });',
+    '  writeFileSync(join(out, "index.mjs"), res.outputFiles[0].text);',
+    '  writeFileSync(join(out, "app.json"), readFileSync(join(root, "alpha", "app.json"), "utf8"));',
+    '  console.log("alpha:", out);',
+    '}',
+    '',
+  ].join('\n'));
+
+  git(repo, ['add', '.']);
+  git(repo, ['commit', '-m', 'legacy build guard']);
+  const legacyCommit = git(repo, ['rev-parse', 'HEAD']);
+
+  // Simulate macOS `/var/folders/...` -> `/private/var/folders/...` symlinked temp directory.
+  const realTmp = join(work, 'private', 'var-tmp');
+  const linkTmp = join(work, 'var-tmp');
+  mkdirSync(realTmp, { recursive: true });
+  symlinkSync(realTmp, linkTmp, process.platform === 'win32' ? 'junction' : 'dir');
+
+  const hostNodeModules = resolve(repoRoot, 'node_modules');
+  const rawCanonicalTmp = typeof realpathSync.native === 'function' ? realpathSync.native(realTmp) : realpathSync(realTmp);
+  const canonicalRealTmp = process.platform === 'win32'
+    ? rawCanonicalTmp.replace(/^\\\\\?\\UNC\\/i, '\\\\').replace(/^\\\\\?\\([A-Za-z]:(?:\\|$))/, '$1')
+    : rawCanonicalTmp;
+
+  // 1. Direct API call with symlinked tempParentDir resolves realpath and builds bundles.
+  const built = buildAppsFromGitRef(repo, legacyCommit, { hostNodeModules, tempParentDir: linkTmp });
+  t.after(() => built.cleanup());
+  assert.ok(
+    built.tempRoot.toLowerCase().startsWith(canonicalRealTmp.toLowerCase()),
+    `Expected canonicalized tempRoot under ${canonicalRealTmp}, got ${built.tempRoot}`,
+  );
+  assert.ok(existsSync(join(built.outputAppsDir, 'alpha', 'app.json')));
+  assert.ok(existsSync(join(built.outputAppsDir, 'alpha', 'index.mjs')));
+
+  // 2. Subprocess call relying on OS TMPDIR/TEMP/TMP env pointing at the symlinked dir also succeeds.
+  const checkUpgradesUrl = pathToFileURL(resolve(repoRoot, 'scripts', 'check-app-upgrades.mjs')).href;
+  const sub = spawnSync(
+    process.execPath,
+    [
+      '--input-type=module',
+      '-e',
+      [
+        `import { existsSync } from 'node:fs';`,
+        `import { join } from 'node:path';`,
+        `import { buildAppsFromGitRef } from ${JSON.stringify(checkUpgradesUrl)};`,
+        `const built = buildAppsFromGitRef(${JSON.stringify(repo)}, ${JSON.stringify(legacyCommit)}, { hostNodeModules: ${JSON.stringify(hostNodeModules)} });`,
+        `try {`,
+        `  if (!existsSync(join(built.outputAppsDir, 'alpha', 'app.json'))) process.exit(2);`,
+        `  console.log(built.tempRoot);`,
+        `} finally { built.cleanup(); }`,
+      ].join('\n'),
+    ],
+    {
+      cwd: repoRoot,
+      env: { ...process.env, TMPDIR: linkTmp, TEMP: linkTmp, TMP: linkTmp },
+      encoding: 'utf8',
+    },
+  );
+  assert.equal(sub.status, 0, `stderr:\n${sub.stderr}\nstdout:\n${sub.stdout}`);
+  assert.ok(sub.stdout.trim().toLowerCase().startsWith(canonicalRealTmp.toLowerCase()));
+
+  // 3. Silent no-op baseline build (exits 0 without producing output/apps/) fails loudly with diagnostics.
+  writeFileSync(join(repo, 'packages', 'build.mjs'), 'export const noop = true;\n');
+  git(repo, ['add', 'packages/build.mjs']);
+  git(repo, ['commit', '-m', 'silent noop build']);
+  const noopCommit = git(repo, ['rev-parse', 'HEAD']);
+  assert.throws(
+    () => buildAppsFromGitRef(repo, noopCommit, { hostNodeModules, tempParentDir: linkTmp }),
+    /did not produce output\/apps\/[\s\S]*No stdout\/stderr output/,
+  );
+
+  // 4. Failing baseline build surfaces subprocess stderr in the thrown error message.
+  writeFileSync(join(repo, 'packages', 'build.mjs'), 'console.error("synthetic baseline build boom"); process.exit(1);\n');
+  git(repo, ['add', 'packages/build.mjs']);
+  git(repo, ['commit', '-m', 'failing build']);
+  const failingCommit = git(repo, ['rev-parse', 'HEAD']);
+  assert.throws(
+    () => buildAppsFromGitRef(repo, failingCommit, { hostNodeModules, tempParentDir: linkTmp }),
+    /Baseline app build[\s\S]*synthetic baseline build boom/,
+  );
+
+  // 5. Current repository `packages/build.mjs` also runs when invoked directly through a symlinked path.
+  const sandbox = join(work, 'sandbox-real');
+  const sandboxLink = join(work, 'sandbox-link');
+  mkdirSync(join(sandbox, 'packages', 'alpha'), { recursive: true });
+  cpSync(join(repoRoot, 'packages', 'build.mjs'), join(sandbox, 'packages', 'build.mjs'));
+  symlinkSync(hostNodeModules, join(sandbox, 'node_modules'), process.platform === 'win32' ? 'junction' : 'dir');
+  writeFileSync(join(sandbox, 'packages', 'alpha', 'app.json'), JSON.stringify({
+    id: 'alpha',
+    apiVersion: 3,
+    name: 'Alpha',
+    version: '1.0.0',
+    category: 'utility',
+  }, null, 2) + '\n');
+  writeFileSync(join(sandbox, 'packages', 'alpha', 'index.ts'), 'export default { id: "alpha", apiVersion: 3 };\n');
+  symlinkSync(sandbox, sandboxLink, process.platform === 'win32' ? 'junction' : 'dir');
+
+  const viaSymlink = spawnSync(process.execPath, [join(sandboxLink, 'packages', 'build.mjs'), 'alpha'], {
+    cwd: sandboxLink,
+    encoding: 'utf8',
+  });
+  assert.equal(viaSymlink.status, 0, `stderr:\n${viaSymlink.stderr}\nstdout:\n${viaSymlink.stdout}`);
+  assert.match(viaSymlink.stdout, /^alpha:/m);
+  assert.ok(existsSync(join(sandbox, 'output', 'apps', 'alpha', 'app.json')));
+  assert.ok(existsSync(join(sandbox, 'output', 'apps', 'alpha', 'index.mjs')));
 });
 
 test('desktop/package-lock.json and workflows enforce locked installs and pre-release gates', () => {

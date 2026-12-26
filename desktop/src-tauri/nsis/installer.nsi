@@ -822,7 +822,7 @@ Function un.onInit
     un_confirm_ok:
     ${If} $DeleteAppDataCheckboxState <> 1
     ${AndIf} ${FileExists} "${QIUYUE_USER_DATA_DIR}\*.*"
-      MessageBox MB_YESNO|MB_ICONWARNING|MB_DEFBUTTON2 "$(QyUninstallDeleteData)" IDNO un_keep_data
+      MessageBox MB_YESNO|MB_ICONEXCLAMATION|MB_DEFBUTTON2 "$(QyUninstallDeleteData)" IDNO un_keep_data
         StrCpy $DeleteAppDataCheckboxState 1
       un_keep_data:
     ${EndIf}

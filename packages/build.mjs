@@ -1,5 +1,5 @@
 import { build } from 'esbuild';
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -206,7 +206,23 @@ export async function buildApp(id, directory, options) {
   return packageApp(id, directory, options);
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+function isMainScript() {
+  if (!process.argv[1]) return false;
+  const normalize = p => {
+    const resolved = resolve(p);
+    let real = resolved;
+    if (existsSync(resolved)) {
+      real = typeof realpathSync.native === 'function' ? realpathSync.native(resolved) : realpathSync(resolved);
+    }
+    const stripped = process.platform === 'win32'
+      ? real.replace(/^\\\\\?\\UNC\\/i, '\\\\').replace(/^\\\\\?\\([A-Za-z]:(?:\\|$))/, '$1')
+      : real;
+    return process.platform === 'win32' ? stripped.toLowerCase() : stripped;
+  };
+  return normalize(process.argv[1]) === normalize(fileURLToPath(import.meta.url));
+}
+
+if (isMainScript()) {
   const args = process.argv.slice(2);
   const allowMissingCatalog = args.includes('--allow-missing-catalog');
   const requested = args.filter(arg => !arg.startsWith('--'));

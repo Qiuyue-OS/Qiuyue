@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { parseCompactUiRc, verifyCompactUiPe } from '../scripts/build-nsis-ui.mjs';
 import { pruneStagedNodeModules } from '../scripts/stage-desktop-runtime.mjs';
 
@@ -301,7 +302,7 @@ test('installer.nsi applies compact ChangeUI after MUI pages, never aborts silen
   // Uninstall data directory matches `desktop/src-tauri/src/paths.rs` (`%APPDATA%\QiuyueOS`) and defaults to Keep.
   assert.match(pathsRs, /let app_folder = "QiuyueOS";/);
   assert.match(installer, /!define QIUYUE_USER_DATA_DIR "\$APPDATA\\QiuyueOS"/);
-  assert.match(installer, /MessageBox MB_YESNO\|MB_ICONWARNING\|MB_DEFBUTTON2 "\$\(QyUninstallDeleteData\)"/);
+  assert.match(installer, /MessageBox MB_YESNO\|MB_ICONEXCLAMATION\|MB_DEFBUTTON2 "\$\(QyUninstallDeleteData\)"/);
   assert.match(installer, /RmDir \/r "\$APPDATA\\QiuyueOS"/);
 
   // Preserve full CLI and `tauri-plugin-updater` flag compatibility.
@@ -364,4 +365,243 @@ test('pruneStagedNodeModules removes sourcemaps, declarations, and unreferenced 
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }
+});
+
+// Exact MessageBox mode flags accepted by NSIS `makensis` (`Source/script.cpp` `TOK_MESSAGEBOX`).
+// Win32 aliases such as `MB_ICONWARNING`, `MB_ICONERROR`, `MB_ICONHAND`, `MB_ICONASTERISK`, and `MB_HELP`
+// are rejected by `makensis` with a `Usage: MessageBox ...` compile error.
+const NSIS_MESSAGEBOX_MODE_FLAGS = new Set([
+  'MB_OK',
+  'MB_OKCANCEL',
+  'MB_ABORTRETRYIGNORE',
+  'MB_RETRYCANCEL',
+  'MB_YESNO',
+  'MB_YESNOCANCEL',
+  'MB_ICONEXCLAMATION',
+  'MB_ICONINFORMATION',
+  'MB_ICONQUESTION',
+  'MB_ICONSTOP',
+  'MB_USERICON',
+  'MB_DEFBUTTON1',
+  'MB_DEFBUTTON2',
+  'MB_DEFBUTTON3',
+  'MB_DEFBUTTON4',
+  'MB_TOPMOST',
+  'MB_SETFOREGROUND',
+  'MB_RIGHT',
+  'MB_RTLREADING',
+]);
+
+const NSIS_MESSAGEBOX_RETURN_IDS = new Set([
+  'IDABORT',
+  'IDCANCEL',
+  'IDIGNORE',
+  'IDNO',
+  'IDOK',
+  'IDRETRY',
+  'IDYES',
+]);
+
+interface NsisToken {
+  raw: string;
+  quoted: boolean;
+}
+
+function tokenizeNsisLine(line: string, context: string): NsisToken[] {
+  const tokens: NsisToken[] = [];
+  let i = 0;
+  while (i < line.length) {
+    while (i < line.length && (line[i] === ' ' || line[i] === '\t')) i++;
+    if (i >= line.length) break;
+    const ch = line[i]!;
+    if (ch === ';' || ch === '#') break;
+    if (ch === '"' || ch === '\'' || ch === '`') {
+      const quote = ch;
+      const start = i;
+      i++;
+      let closed = false;
+      while (i < line.length) {
+        if (line[i] === '$' && line[i + 1] === '\\' && i + 2 < line.length) {
+          i += 3;
+          continue;
+        }
+        if (line[i] === '$' && line[i + 1] === '$') {
+          i += 2;
+          continue;
+        }
+        if (line[i] === quote) {
+          i++;
+          closed = true;
+          break;
+        }
+        i++;
+      }
+      if (!closed) {
+        throw new Error(`${context}: unterminated NSIS string starting with ${quote}`);
+      }
+      if (i < line.length && line[i] !== ' ' && line[i] !== '\t' && line[i] !== ';' && line[i] !== '#') {
+        throw new Error(`${context}: unexpected trailing characters after quoted string: ${line.slice(start, i + 8)}`);
+      }
+      tokens.push({ raw: line.slice(start, i), quoted: true });
+    } else {
+      const start = i;
+      while (i < line.length && line[i] !== ' ' && line[i] !== '\t' && line[i] !== ';' && line[i] !== '#') {
+        i++;
+      }
+      tokens.push({ raw: line.slice(start, i), quoted: false });
+    }
+  }
+  return tokens;
+}
+
+function collectLogicalNsisLines(scriptText: string): Array<{ lineNo: number; text: string }> {
+  // Strip C-style /* ... */ block comments while preserving line counts.
+  const withoutBlockComments = scriptText.replace(/\/\*[\s\S]*?\*\//g, match => match.replace(/[^\n]/g, ''));
+  const rawLines = withoutBlockComments.split(/\r?\n/);
+  const logical: Array<{ lineNo: number; text: string }> = [];
+  for (let i = 0; i < rawLines.length; i++) {
+    const startLine = i + 1;
+    let combined = rawLines[i]!;
+    while (combined.endsWith('\\') && i + 1 < rawLines.length) {
+      i++;
+      combined = `${combined.slice(0, -1)} ${rawLines[i]!.trimStart()}`;
+    }
+    logical.push({ lineNo: startLine, text: combined });
+  }
+  return logical;
+}
+
+function validateNsisMessageBoxes(scriptText: string, fileLabel: string): number {
+  const logicalLines = collectLogicalNsisLines(scriptText);
+  const declaredLabels = new Set<string>();
+  for (const { text } of logicalLines) {
+    const labelMatch = /^\s*([A-Za-z_][A-Za-z0-9_.]*):(?:\s*(?:[;#].*)?)?$/.exec(text);
+    if (labelMatch?.[1]) declaredLabels.add(labelMatch[1]);
+  }
+
+  let count = 0;
+  for (const { lineNo, text } of logicalLines) {
+    const trimmed = text.trim();
+    if (!trimmed || trimmed.startsWith(';') || trimmed.startsWith('#')) continue;
+    const context = `${fileLabel}:${lineNo}`;
+    const tokens = tokenizeNsisLine(trimmed, context);
+    if (tokens.length === 0 || tokens[0]!.quoted || tokens[0]!.raw.toLowerCase() !== 'messagebox') continue;
+
+    count++;
+    if (tokens.length < 3) {
+      throw new Error(`${context}: MessageBox requires mode and text arguments`);
+    }
+
+    const modeToken = tokens[1]!;
+    if (modeToken.quoted || !modeToken.raw) {
+      throw new Error(`${context}: MessageBox mode must be unquoted pipe-separated flags, got ${modeToken.raw}`);
+    }
+    const modeParts = modeToken.raw.split('|');
+    for (const flag of modeParts) {
+      if (!flag || !NSIS_MESSAGEBOX_MODE_FLAGS.has(flag)) {
+        throw new Error(`${context}: invalid NSIS MessageBox mode flag "${flag}" in "${modeToken.raw}"`);
+      }
+    }
+
+    const textToken = tokens[2]!;
+    if (!textToken.quoted || textToken.raw.length < 2) {
+      throw new Error(`${context}: MessageBox text must be a quoted string, got ${textToken.raw}`);
+    }
+
+    let cursor = 3;
+    if (cursor < tokens.length && !tokens[cursor]!.quoted && tokens[cursor]!.raw.toUpperCase() === '/SD') {
+      cursor++;
+      const sdReturn = tokens[cursor];
+      if (!sdReturn || sdReturn.quoted || !NSIS_MESSAGEBOX_RETURN_IDS.has(sdReturn.raw)) {
+        throw new Error(`${context}: invalid /SD return value "${sdReturn?.raw ?? ''}"`);
+      }
+      cursor++;
+    }
+
+    let pairs = 0;
+    while (cursor < tokens.length) {
+      pairs++;
+      if (pairs > 2) {
+        throw new Error(`${context}: MessageBox supports at most 2 return_check/label pairs, found extra token "${tokens[cursor]!.raw}"`);
+      }
+      const retToken = tokens[cursor]!;
+      const labelToken = tokens[cursor + 1];
+      if (retToken.quoted || (retToken.raw !== '0' && !NSIS_MESSAGEBOX_RETURN_IDS.has(retToken.raw))) {
+        throw new Error(`${context}: invalid MessageBox return_check "${retToken.raw}"`);
+      }
+      if (!labelToken || labelToken.quoted) {
+        throw new Error(`${context}: missing or quoted jump label after "${retToken.raw}"`);
+      }
+      const isRelativeJump = labelToken.raw === '0' || /^[+-][1-9]\d*$/.test(labelToken.raw);
+      if (!isRelativeJump) {
+        if (!/^[A-Za-z_][A-Za-z0-9_.]*$/.test(labelToken.raw)) {
+          throw new Error(`${context}: invalid jump label "${labelToken.raw}"`);
+        }
+        if (!declaredLabels.has(labelToken.raw)) {
+          throw new Error(`${context}: MessageBox jump label "${labelToken.raw}" is not declared in ${fileLabel}`);
+        }
+      }
+      cursor += 2;
+    }
+  }
+  return count;
+}
+
+test('all NSIS scripts under desktop/src-tauri/nsis use strictly valid makensis MessageBox syntax', () => {
+  const nsisDir = fileURLToPath(new URL('nsis/', tauriRoot));
+  const nsisFiles: string[] = [];
+  const walk = (dir: string) => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const full = join(dir, entry.name);
+      if (entry.isDirectory()) walk(full);
+      else if (/\.(?:nsi|nsh)$/i.test(entry.name)) nsisFiles.push(full);
+    }
+  };
+  walk(nsisDir);
+  assert.ok(nsisFiles.length > 0, 'Expected at least one NSIS script under desktop/src-tauri/nsis/');
+
+  let totalChecked = 0;
+  for (const filePath of nsisFiles) {
+    totalChecked += validateNsisMessageBoxes(readFileSync(filePath, 'utf8'), filePath);
+  }
+  assert.ok(totalChecked >= 7, `Expected at least 7 MessageBox instructions in installer.nsi, found ${totalChecked}`);
+
+  // Positive self-check covering NSIS `$\"` / `$\r$\n` escapes and `/SD` return checks.
+  assert.equal(
+    validateNsisMessageBoxes(
+      'MessageBox MB_YESNO|MB_ICONEXCLAMATION|MB_DEFBUTTON2 "Delete $\\"QiuyueOS$\\"?$\\r$\\nKeep by default." /SD IDNO IDNO keep\nkeep:',
+      'valid-escapes.nsi',
+    ),
+    1,
+  );
+
+  // Negative self-checks ensuring invalid Win32 aliases and malformed MessageBox calls are rejected.
+  assert.throws(
+    () => validateNsisMessageBoxes('MessageBox MB_YESNO|MB_ICONWARNING|MB_DEFBUTTON2 "Delete?" IDNO skip\nskip:', 'bad-alias.nsi'),
+    /invalid NSIS MessageBox mode flag "MB_ICONWARNING"/,
+  );
+  assert.throws(
+    () => validateNsisMessageBoxes('MessageBox MB_OK|MB_ICONERROR "Fail"', 'bad-error.nsi'),
+    /invalid NSIS MessageBox mode flag "MB_ICONERROR"/,
+  );
+  assert.throws(
+    () => validateNsisMessageBoxes('MessageBox MB_OK|MB_HELP "Help"', 'bad-help.nsi'),
+    /invalid NSIS MessageBox mode flag "MB_HELP"/,
+  );
+  assert.throws(
+    () => validateNsisMessageBoxes('MessageBox MB_OK unquoted text', 'unquoted.nsi'),
+    /MessageBox text must be a quoted string/,
+  );
+  assert.throws(
+    () => validateNsisMessageBoxes('MessageBox MB_YESNO|MB_ICONQUESTION "Sure?" /SD INVALID', 'bad-sd.nsi'),
+    /invalid \/SD return value/,
+  );
+  assert.throws(
+    () => validateNsisMessageBoxes('MessageBox MB_YESNO|MB_ICONQUESTION "Sure?" IDNO undeclared_target', 'missing-label.nsi'),
+    /not declared/,
+  );
+  assert.throws(
+    () => validateNsisMessageBoxes('MessageBox MB_YESNOCANCEL "Pick" IDYES a IDNO b IDCANCEL c\na:\nb:\nc:', 'too-many-pairs.nsi'),
+    /at most 2 return_check\/label pairs/,
+  );
 });
