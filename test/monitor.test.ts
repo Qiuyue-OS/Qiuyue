@@ -16,7 +16,7 @@ import { Store } from '../src/store.js';
 import { PiBrain } from '../src/brain.js';
 import { createTools } from './helpers.js';
 
-import { callControl, handleControl, serveControl } from '../src/control.js';
+import { callControl, handleControl, serveControl, type ControlRequest } from '../src/control.js';
 import { followDisplay } from '../src/display-client.js';
 import { DisplayModel } from '../src/tui.js';
 import { config, deferred, event, fixture, textMsg } from './helpers.js';
@@ -595,28 +595,90 @@ test('logs --follow emits valid live UTF-8 NDJSON and stopping the viewer leaves
   const store = new Store(':memory:'); const monitor = new Monitor(config(), store);
   const server = await serveControl(path, request => handleControl(store, request), monitor,
     { configPath: join(dir, 'config.json'), database: raw.database });
-  // Node and tsx load the CLI before it can connect. Bound startup separately and
-  // start the subscription deadline when this private server accepts the viewer.
-  const connected = once(server, 'connection', { signal: AbortSignal.timeout(15_000) });
-  const child = spawn(process.execPath, ['--import', 'tsx', fileURLToPath(new URL('../src/cli.ts', import.meta.url)), 'logs', '--follow', '--config', join(dir, 'config.json')], { stdio: ['ignore', 'pipe', 'pipe'] });
+  // A status probe may connect first. Charge the entire ownership handshake to
+  // the socket that actually subscribes, starting when the server accepted it.
+  const subscription = deferred<{ acceptedAt: number; identified: boolean }>();
+  let subscriptionCount = 0;
+  server.on('connection', socket => {
+    const acceptedAt = performance.now();
+    let identified = false;
+    let pending = '';
+    socket.on('data', chunk => {
+      const lines = (pending + chunk).split('\n');
+      pending = lines.pop()!;
+      for (const line of lines) {
+        const request: ControlRequest = JSON.parse(line);
+        if (request.args[0] === 'status' && request.identify === true) identified = true;
+        if (request.args[0] === 'subscribe') {
+          subscriptionCount++;
+          subscription.resolve({ acceptedAt, identified });
+        }
+      }
+    });
+  });
+  // Windows terminates the process directly instead of delivering a JS SIGINT.
+  const observer = process.platform === 'win32' ? [] : ['--import', new URL('./fixtures/observe-follow-stop.mjs', import.meta.url).href];
+  const child = spawn(process.execPath, [
+    '--import', 'tsx', ...observer, fileURLToPath(new URL('../src/cli.ts', import.meta.url)),
+    'logs', '--follow', '--config', join(dir, 'config.json'),
+  ], { stdio: ['ignore', 'pipe', 'pipe'] });
   const exited = once(child, 'exit');
+  const closed = new Promise<void>(resolve => child.once('close', () => resolve()));
   let output = ''; let errors = ''; child.stdout.setEncoding('utf8'); child.stderr.setEncoding('utf8');
   child.stdout.on('data', chunk => { output += chunk; }); child.stderr.on('data', chunk => { errors += chunk; });
+  let offset = 0;
+  const waitForPacket = (match: (packet: DisplayPacket) => boolean, label: string, ms?: number) => waitFor(() => {
+    assert.ok(child.exitCode === null && child.signalCode === null, `CLI exited while waiting for ${label}: ${errors}`);
+    for (let end; (end = output.indexOf('\n', offset)) !== -1;) {
+      const packet = JSON.parse(output.slice(offset, end));
+      offset = end + 1;
+      if (match(packet)) return true;
+    }
+    return false;
+  }, label, ms);
+  const publishAndRead = (text: string) => {
+    const record = event(store, text);
+    monitor.flush();
+    return waitForPacket(packet => packet.type === 'event' && packet.change.type === 'item'
+      && packet.change.item.id === record.id && packet.change.item.text === text, 'CLI live record');
+  };
   try {
-    const started = await Promise.race([connected.then(() => true), exited.then(() => false)]);
-    assert.ok(started, `CLI exited before connecting: ${errors}`);
-    await waitFor(() => output.includes('"ready"'), `CLI handshake: ${errors}`);
-    event(store, 'CLI 实时中文消息'); monitor.flush();
-    await waitFor(() => output.includes('CLI 实时中文消息'), 'CLI live record');
+    const viewer = await Promise.race([
+      subscription.promise,
+      exited.then(() => undefined),
+      once(AbortSignal.timeout(15_000), 'abort').then(() => undefined),
+    ]);
+    assert.ok(viewer, `CLI failed to subscribe during startup: ${errors}`);
+    assert.ok(viewer.identified, 'CLI must verify ownership on the subscription connection');
+    const remaining = 2500 - (performance.now() - viewer.acceptedAt);
+    assert.ok(remaining > 0, 'Timed out waiting for CLI handshake');
+    await waitForPacket(packet => packet.type === 'ready', 'CLI handshake', remaining);
+    await publishAndRead('CLI 实时中文消息');
+    // Only publish this after the first complete event reached stdout.
+    await publishAndRead('CLI 后续中文消息');
     assert.ok(child.kill('SIGINT'), 'CLI must still be following when the viewer stops it');
-    const [code] = await exited; if (process.platform !== 'win32') assert.equal(code, 0);
+    await waitFor(() => child.exitCode !== null || child.signalCode !== null, 'CLI shutdown');
+    const [code, signal] = await exited;
+    await closed;
+    if (process.platform === 'win32') {
+      assert.equal(signal, 'SIGINT', 'Windows must report the requested viewer termination');
+    } else {
+      assert.equal(code, 0);
+      assert.match(errors, /^follow: drained after SIGINT$/m);
+    }
     const packets = output.trim().split('\n').map(line => JSON.parse(line));
     assert.ok(packets.some(packet => packet.type === 'snapshot'));
     assert.ok(packets.some(packet => packet.type === 'ready'));
     assert.ok(packets.some(packet => packet.type === 'event'));
+    assert.equal(subscriptionCount, 1, 'Both events must arrive on the original subscription');
     assert.equal(existsSync(raw.database), false);
-    assert.equal((await callControl(path, { args: ['status'] }) as { pendingEvents: number }).pendingEvents, 1);
-  } finally { child.kill('SIGKILL'); monitor.close(); server.closeClients(); await new Promise<void>(resolve => server.close(() => resolve())); store.close(); rmSync(dir, { recursive: true, force: true }); }
+    assert.equal((await callControl(path, { args: ['status'] }) as { pendingEvents: number }).pendingEvents, 2);
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+    await closed;
+    monitor.close(); server.closeClients(); await new Promise<void>(resolve => server.close(() => resolve()));
+    store.close(); rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('forgetting while a model response is in flight prevents old content returning to the display', async () => {
