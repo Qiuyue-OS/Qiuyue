@@ -28,8 +28,8 @@ import { checkSystemPrompt } from './prompts.js';
 import { rejectCredentialHeaders } from './model-config.js';
 import { lockDatabase } from './store/database-lock.js';
 import { pendingAppForgetSeq } from './store/memory.js';
-import { createConnection } from 'node:net';
-import { controlEndpoint, setPrivateMode } from './platform-io.js';
+import { assertIdleEndpoint } from './control-connection.js';
+import { setPrivateMode } from './platform-io.js';
 import { acquireDatabaseLeaseLock, checkDatabaseDaemonLease, DATABASE_LEASE_SUFFIX, type Store } from './store.js';
 
 export interface InstalledAppInventoryEntry {
@@ -1862,25 +1862,6 @@ function restoreTree(
 
   walk(srcDir, destDir, 0);
   return { instances, count, bytes };
-}
-
-// Connecting without sending a command detects even a non-Qiuyue listener. Never
-// unlink the endpoint here. Only a missing address or refused connection proves it idle.
-function assertIdleEndpoint(path: string): Promise<void> {
-  return new Promise((resolve, reject) => {
-    const socket = createConnection(controlEndpoint(path));
-    const refuse = () => {
-      socket.destroy();
-      reject(new Error('Target control socket is busy or unavailable. / 目标控制地址被占用或不可用。'));
-    };
-    socket.setTimeout(3000, refuse);
-    socket.once('connect', refuse);
-    socket.once('error', error => {
-      const code = (error as NodeJS.ErrnoException).code;
-      if (code === 'ENOENT' || code === 'ECONNREFUSED') resolve();
-      else refuse();
-    });
-  });
 }
 
 /* Both administrative entry points must probe the address from this snapshot, not only the

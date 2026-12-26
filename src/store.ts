@@ -154,7 +154,7 @@ export function daemonLeaseHeld(file: string): boolean {
 }
 
 /** Check both protocols before offline replacement, even if the life database is missing or corrupt. */
-export function checkDatabaseDaemonLease(file: string): void {
+export function checkDatabaseDaemonLease(file: string, options: { readOnly?: boolean } = {}): void {
   if (probeLeaseLock(file)) throw new Error('Stop the daemon before restoring a snapshot.');
   if (!statSync(file, { throwIfNoEntry: false })) return;
   const busy = (pid: number) => `Stop the daemon (PID ${pid}) before restoring a snapshot.`;
@@ -166,6 +166,9 @@ export function checkDatabaseDaemonLease(file: string): void {
     pid = legacyLeaseToVerify(db, busy);
   } finally { db.close(); }
   if (pid === undefined) return;
+
+  // The management page must never take a write lock to disambiguate a legacy PID.
+  if (options.readOnly) throw new Error(busy(pid));
 
   // Close our own reader first. A failed probe must never be mistaken for
   // recoverable database corruption or create the v2 lock during a preview.

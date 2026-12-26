@@ -100,6 +100,7 @@ export interface ManagedDaemonOptions {
   readonly databasePath?: string;
   readonly logPath: string;
   readonly readDaemonPid: () => number | undefined;
+  readonly assertProfile?: () => void;
   readonly cliEntry?: string;
   readonly execPath?: string;
   readonly execArgv?: readonly string[];
@@ -248,6 +249,7 @@ export class ManagedDaemon {
   }
 
   private async restartInternal() {
+    this.options.assertProfile?.();
     await this.stopInternal();
     if (!this.closing) await this.startInternal();
   }
@@ -283,6 +285,7 @@ export class ManagedDaemon {
   }
 
   private async startInternal(): Promise<void> {
+    this.options.assertProfile?.();
     if (this.closing) {
       throw new Error('Managed daemon supervisor is shutting down.');
     }
@@ -300,6 +303,8 @@ export class ManagedDaemon {
       if (this.profile && !['ENOENT', 'ECONNREFUSED'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error;
       // No live daemon on this socket; proceed to spawn our child.
     }
+    // The disk configuration may have changed while the socket probe was in flight.
+    this.options.assertProfile?.();
     if (endpointAnswered) {
       if (!isPlainObject(existingStatus) || !this.statusMatchesThisConfig(existingStatus)) {
         this.stateKind = 'failed';

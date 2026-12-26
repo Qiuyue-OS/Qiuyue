@@ -198,6 +198,8 @@ npm start -- restore data/backups/<快照目录> --yes --config config.json
 
 升级时请同时更新常驻进程和管理端。每次连接和重连都会核对配置与数据库路径。若旧进程无法确认归属，请用原来的服务管理方式停止它，再启动同版本进程。
 
+在管理页修改 `database` 或 `socket` 前，请先停机，等停止任务结束，保存新路径后再启动。管理页会切换读取的数据库和实时连接，启动前再次核对路径。若地址或数据库被占用，请先确认归属。无法安全切换时，请重新打开管理页进程。
+
 ### 具身状态遥测
 
 内核会通过监控事件流输出规范化、去重后的生命周期阶段事件（`idle`、`thinking`、`acting`、`resting`、`paused`、`reviewing`，条目类型 `kind: "embodiment"`、`id: "embodiment:state"`），可通过 `npm start -- logs --follow --config config.json` 订阅，并在 WebUI 总览页展示为实时**状态（Phase）**徽章，同时可供外部具身或浮层客户端消费而无需轮询数据库。

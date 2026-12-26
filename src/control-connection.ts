@@ -6,6 +6,25 @@ export class ControlProfileError extends Error {
   constructor() { super('Control endpoint belongs to another or unverified configuration. / 控制地址归属不符或无法确认。'); }
 }
 
+// Connecting without sending a command detects even a non-Qiuyue listener. Never
+// unlink the endpoint here. Only a missing address or refused connection proves it idle.
+export function assertIdleEndpoint(path: string): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const socket = createConnection(controlEndpoint(path));
+    const refuse = () => {
+      socket.destroy();
+      reject(new Error('Target control socket is busy or unavailable. / 目标控制地址被占用或不可用。'));
+    };
+    socket.setTimeout(3000, refuse);
+    socket.once('connect', refuse);
+    socket.once('error', error => {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === 'ENOENT' || code === 'ECONNREFUSED') resolve();
+      else refuse();
+    });
+  });
+}
+
 /** Check ownership on this connection before sending the command or subscription.
  * A separate status probe could race a different daemon reusing the socket. */
 export function connectControl(

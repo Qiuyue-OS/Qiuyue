@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { copyFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
+import { once } from 'node:events';
+import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import type { AddressInfo } from 'node:net';
@@ -17,7 +19,7 @@ import { createBuiltinAppRegistrations } from '../src/apps/index.js';
 import type { WorkspaceStore } from '../src/apps/workspace/index.js';
 import { LifeRuntime, type KernelAppJobSummary } from '../src/runtime.js';
 import { Store } from '../src/store.js';
-import { handleControl, serveControl } from '../src/control.js';
+import { daemonStatus, handleControl, serveControl } from '../src/control.js';
 import { createBackup } from '../src/backup.js';
 
 const token = 'webui-os-test-token-0123456789';
@@ -227,7 +229,7 @@ async function withOsWebUi(
   try {
     await work({ app, call, dir, port, configPath, paths });
   } finally {
-    app.close();
+    await app.closeAsync();
     server.closeAllConnections();
     server.close();
     rmSync(dir, { recursive: true, force: true });
@@ -1592,6 +1594,129 @@ test('completed stop, failed and cancelled jobs allow offline restore, pending j
     const results = await Promise.all([restore(true), restore(true)]);
     assert.deepEqual(results.map(r => r.status).sort(), [200, 409]);
     assert.notEqual(app.reader.forgetRevision().dbId, before);
+  }, undefined, true));
+
+test('managed stop, config save and start rebind database, socket, reads and live display', async t => {
+  const model = createServer((_req, res) => { res.writeHead(503); res.end('offline fixture'); });
+  model.listen(0, '127.0.0.1');
+  await once(model, 'listening');
+  t.after(() => { model.closeAllConnections(); model.close(); });
+  await withOsWebUi(async ({ app, call, configPath, paths, dir, port }) => {
+    const service = (action: string) => call('/api/service', { method: 'POST', body: { action, whenIdle: false } });
+    const stop = async () => {
+      assert.equal((await service('stop')).status, 200);
+      await t.waitFor(() => assert.equal(app.jobs.job?.state, 'done'), { timeout: 25000 });
+    };
+    const start = async () => {
+      const result = await service('start');
+      assert.equal(result.status, 200, result.body.error);
+      const { socket, database } = loadConfig(configPath);
+      assert.equal((await daemonStatus(socket, { configPath, database })).ready, true);
+      assert.equal((await call('/api/overview')).status, 200);
+      await t.waitFor(() => assert.ok(app.mirror.connected), { timeout: 5000 });
+    };
+    const save = async (update: object) => {
+      const { raw, hash } = (await call('/api/config')).body;
+      return call('/api/config', { method: 'PUT', body: { raw: { ...raw, ...update }, hash } });
+    };
+    const marker = new Store(paths.database);
+    marker.writeMemory({ kind: 'fiction', title: 'Original-A', content: 'A', importance: 5, sources: [] }, true);
+    marker.close();
+    await start();
+    assert.match(JSON.stringify((await call('/api/memories')).body), /Original-A/);
+    const firstRevision = (await call('/api/overview')).body.forgetRevision.dbId;
+    await stop();
+    const live = await fetch(`http://127.0.0.1:${port}/api/live`, { headers: { Authorization: 'Bearer ' + token } });
+    const events = live.body!.getReader();
+    await events.read();
+    const saved = await save({ database: 'alternate/B.sqlite' });
+    assert.equal(saved.status, 200, saved.body.error);
+    assert.equal(app.paths.database, join(dir, 'alternate/B.sqlite'));
+    assert.equal(app.paths.socket, paths.socket);
+    assert.equal(app.paths.log, join(dir, 'alternate/runtime.log'));
+    assert.match(new TextDecoder().decode((await events.read()).value), /"connected":false/);
+    await events.cancel();
+    await start();
+    await assert.rejects(daemonStatus(paths.socket, { configPath, database: paths.database }), /configuration/);
+    assert.doesNotMatch(JSON.stringify((await call('/api/memories')).body), /Original-A/);
+    assert.notEqual((await call('/api/overview')).body.forgetRevision.dbId, firstRevision);
+    assert.ok(existsSync(app.paths.log));
+    const original = readFileSync(configPath, 'utf8');
+    assert.equal((await save({ socket: 'other.sock' })).status, 409);
+    assert.equal(readFileSync(configPath, 'utf8'), original);
+    await stop();
+    assert.equal((await save({ socket: 'other.sock' })).status, 200);
+    assert.equal(app.paths.socket, join(dir, 'other.sock'));
+    await start();
+    await stop();
+    // Manual edits after a save also have to be detected before launching the next child.
+    writeFileSync(configPath, JSON.stringify({ ...JSON.parse(original), database: paths.database }));
+    await start();
+    assert.deepEqual(app.paths, paths);
+    assert.match(JSON.stringify((await call('/api/memories')).body), /Original-A/);
+    await stop();
+  }, (_dir, base) => ({
+    ...base, apps: {}, life: { ...base.life, enabled: false, freeTime: { enabled: false } },
+    model: { provider: 'custom-vision', id: 'fixture-vision', api: 'openai-completions',
+      baseUrl: `http://127.0.0.1:${(model.address() as AddressInfo).port}/v1`, input: ['text', 'image'],
+      contextWindow: 128000, maxTokens: 8192, apiKeyEnv: 'MODEL_API_KEY' },
+  }), true);
+});
+
+test('a live socket or held lease blocks config switching and startup before any child is spawned', t =>
+  withOsWebUi(async ({ app, call, configPath, paths, dir }) => {
+    const previous = readFileSync(configPath, 'utf8');
+    const next = { ...JSON.parse(previous), database: 'alternate/B.sqlite', socket: 'other.sock' };
+    const save = () => call('/api/config', { method: 'PUT', body: { raw: next } });
+    const startup = t.mock.method(app.managedDaemon!, 'command', async () => {});
+    const active = new Store(join(dir, next.database));
+    const release = active.acquireDaemon();
+    try {
+      assert.equal((await save()).status, 409);
+      assert.equal(readFileSync(configPath, 'utf8'), previous);
+    } finally { release(); active.close(); }
+    const requests: string[] = [];
+    const other = await serveControl(join(dir, next.socket), req => {
+      requests.push(req.args[0]!);
+      return { ready: true };
+    }, undefined, { configPath: join(dir, 'third.json'), database: join(dir, 'third.sqlite') });
+    try {
+      assert.equal((await save()).status, 409);
+      assert.equal(readFileSync(configPath, 'utf8'), previous);
+      writeFileSync(configPath, JSON.stringify(next));
+      assert.equal((await call('/api/service', { method: 'POST', body: { action: 'start' } })).status, 409);
+      assert.equal(startup.mock.callCount(), 0);
+      assert.deepEqual(app.paths, paths);
+      assert.deepEqual(requests, []);
+    } finally {
+      other.closeClients();
+      await new Promise<void>(done => other.close(() => done()));
+    }
+    writeFileSync(configPath, previous);
+    const lock = join(dir, next.database + '.restore.lock');
+    writeFileSync(lock, 'synthetic');
+    assert.equal((await save()).status, 409);
+    assert.equal(readFileSync(configPath, 'utf8'), previous);
+    rmSync(lock);
+    assert.equal((await save()).status, 200);
+    const newlyOccupied = new Store(app.paths.database);
+    const unlock = newlyOccupied.acquireDaemon();
+    try {
+      assert.equal((await call('/api/service', { method: 'POST', body: { action: 'start' } })).status, 409);
+      assert.equal(startup.mock.callCount(), 0);
+    } finally { unlock(); newlyOccupied.close(); }
+  }, undefined, true));
+
+test('a failed config save rebind requires reopening before any managed start', t =>
+  withOsWebUi(async ({ app, call, configPath }) => {
+    const raw = { ...JSON.parse(readFileSync(configPath, 'utf8')), socket: 'other.sock' };
+    const startup = t.mock.method(app.managedDaemon!, 'command', async () => {});
+    t.mock.method(app.managedDaemon!, 'rebind', () => { throw new Error('Synthetic rebind failure'); });
+    const result = await call('/api/config', { method: 'PUT', body: { raw } });
+    assert.equal(result.status, 409);
+    assert.match(result.body.error, /reopen/i);
+    assert.equal((await call('/api/service', { method: 'POST', body: { action: 'start' } })).status, 409);
+    assert.equal(startup.mock.callCount(), 0);
   }, undefined, true));
 
 test('offline restore switches the live profile including control, SSE, managed startup, and safety rollback', async t =>

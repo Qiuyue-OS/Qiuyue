@@ -198,6 +198,8 @@ Both the CLI and WebUI check the destination control endpoint at preview and con
 
 Upgrade the daemon and management clients together. Each connection and reconnection checks the configuration and database paths. If an older daemon cannot identify its profile, stop it through the service manager that started it and launch the matching version.
 
+Stop the daemon before changing `database` or `socket` in WebUI. Wait for the stop job to finish, save the new paths, then start the daemon. WebUI reconnects its readers and live stream and checks the paths again before starting. If an address or database is occupied, check its owner before retrying. Reopen WebUI if it cannot switch safely.
+
 ### Embodiment phase telemetry
 
 The kernel emits normalized live lifecycle phase events (`idle`, `thinking`, `acting`, `resting`, `paused`, `reviewing`) as deduplicated `kind: "embodiment"` (`id: "embodiment:state"`) items on the monitor stream (`npm start -- logs --follow --config config.json`), surfaced directly as the live **Phase** badge in WebUI Overview and consumable by future embodiment or overlay clients without polling the database.

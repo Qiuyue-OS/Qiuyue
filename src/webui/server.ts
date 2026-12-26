@@ -11,9 +11,9 @@ import { createConfigAppRegistry, loadConfig, residentDisplayName, webuiSettings
 import { modelBudget, modelReadiness, modelUse, resolveModel } from '../model.js';
 import { probeModel } from '../probe.js';
 import { builtinEvalCases, builtinReviewEvalCases, evalModel } from '../eval.js';
-import { ControlProfileError } from '../control-connection.js';
+import { assertIdleEndpoint, ControlProfileError } from '../control-connection.js';
 import { actionPage, callControl, daemonStatus, type ControlRequest } from '../control.js';
-import { daemonLeaseHeld } from '../store.js';
+import { checkDatabaseDaemonLease, daemonLeaseHeld } from '../store.js';
 import { actionResolutionConflict, redactActionRecord, redactActionText, redactStatusActions, validateActionResolution } from '../store/conversations.js';
 import { canonicalLinkPair } from '../store/person-links.js';
 import { readSetting } from '../store/queries.js';
@@ -602,7 +602,7 @@ export class WebUi {
   get pricing() { return this.profile.pricing; }
   get evalHistory() { return this.profile.evalHistory; }
   get replayDrafts() { return this.profile.replayDrafts; }
-  private restoring = false;
+  private changingProfile = false;
   private reopenRequired = false;
   private activeRequests = 0;
   private readonly snapshots: SnapshotProcess;
@@ -646,6 +646,7 @@ export class WebUi {
         databasePath: this.paths.database,
         logPath: this.paths.log,
         readDaemonPid: () => this.reader.daemon()?.pid,
+        assertProfile: () => this.assertBoundProfile(),
         spawnEnv: () => {
           const settings = this.desktopSettings.read();
           const effective = this.proxyFor(settings);
@@ -698,15 +699,44 @@ export class WebUi {
     this.streams.clear();
     this.reopenRequired = true;
   }
-  private rebindAfterRestore(targetDatabase: string, targetSocket: string) {
+  private matchesProfile(target: Pick<Paths, 'database' | 'socket'>) {
+    return target.database === this.paths.database && target.socket === this.paths.socket;
+  }
+  private assertBoundProfile() {
+    if (this.reopenRequired || !this.matchesProfile(this.files.runtimePaths())) throw new HttpError(409, REOPEN_MESSAGE);
+  }
+  private requireIdleDatabase(database: string) {
+    if (existsSync(database + '.restore.lock')) throw new HttpError(409, 'Restore in progress. / 正在恢复快照。');
+    try { checkDatabaseDaemonLease(database, { readOnly: true }); }
+    catch { throw new HttpError(409, 'Database busy or unavailable. / 数据库被占用或不可用。'); }
+  }
+  private rebindProfile(targetDatabase: string, targetSocket: string) {
     this.detachProfile();
     const paths = this.files.runtimePaths();
     if (paths.database !== targetDatabase || paths.socket !== targetSocket) throw new HttpError(409, REOPEN_MESSAGE);
-    if (paths.socket !== this.paths.socket || paths.database !== this.paths.database) {
+    if (!this.matchesProfile(paths)) {
       this.managedDaemon?.rebind(paths.socket, paths.log, paths.database);
     }
     this.profile = this.bindProfile(paths);
     this.reopenRequired = false;
+  }
+  /** A saved configuration can move the same resources as a restore. Keep all readers,
+   * subscriptions and the stopped supervisor on the same verified pair of paths. */
+  private async switchProfile<T>(target: Pick<Paths, 'database' | 'socket'>, commit: () => T): Promise<T> {
+    if (this.matchesProfile(target)) return commit();
+    if (this.jobs.pending || this.activeRequests > 1) throw new HttpError(409, 'Wait for the current operation. / 请等待当前操作结束。');
+    this.changingProfile = true;
+    try {
+      await this.requireStopped();
+      await assertIdleEndpoint(target.socket).catch(error => { throw new HttpError(409, errorText(error)); });
+      for (const db of new Set([this.paths.database, target.database])) this.requireIdleDatabase(db);
+      const result = commit();
+      try { this.rebindProfile(target.database, target.socket); }
+      catch { throw new HttpError(409, REOPEN_MESSAGE); }
+      return result;
+    } finally {
+      this.changingProfile = false;
+    }
   }
   private managementTokenEnvNames(raw?: Record<string, any>): string[] {
     const names = new Set<string>(['WEBUI_TOKEN']);
@@ -786,8 +816,8 @@ export class WebUi {
     return detail;
   }
   /** Whether a start with this configuration would continue the working context saved now. */
-  private continuity(config: Config) {
-    const saved = this.reader.workingContext();
+  private continuity(config: Config, reader = this.reader) {
+    const saved = reader.workingContext();
     const credentials = new Credentials({ file: config.credentialsFile });
     const key = hash(JSON.stringify(config) + credentials.revision);
     if (this.inspected?.key !== key) this.inspected = { key, result: inspectConfig(config, credentials.get) };
@@ -882,6 +912,14 @@ export class WebUi {
     const pid = running ? status?.pid ?? lease?.pid : undefined;
     const startedAt = pid === undefined ? undefined : lease?.startedAt ?? processStartedAt(pid);
     return { status, running, pid, startedAt };
+  }
+  private async requireStopped() {
+    const daemon = await this.probeDaemon(true);
+    const service = await this.resolveServiceBackend(this.current().raw)?.state();
+    const stopped = !service || ('ActiveState' in service && ['inactive', 'failed'].includes(String(service.ActiveState)));
+    if (daemon.running || this.jobs.pending || !stopped) {
+      throw new HttpError(409, 'The daemon is running or its stop is unconfirmed. Stop it first. / 请先确认常驻进程已停止。');
+    }
   }
   private register() {
     this.on('GET', '/api/overview', async () => {
@@ -1240,8 +1278,14 @@ export class WebUi {
       try { raw = this.files.raw(); } catch { /* allow managed service even when config is invalid or missing */ }
       const serviceBackend = this.resolveServiceBackend(raw);
       if (!serviceBackend) throw new HttpError(409, 'webui.service is not set and managed daemon mode is disabled, so the page cannot start or stop the daemon.');
-      await this.probeDaemon(true);
+      if (body.action === 'start' || body.action === 'restart') {
+        const target = this.files.runtimePaths();
+        if (!this.matchesProfile(target)) await this.switchProfile(target, () => this.files.check(raw));
+      }
+      const { status } = await this.probeDaemon(true);
       if (body.action === 'start') {
+        this.assertBoundProfile();
+        if (!status) this.requireIdleDatabase(this.paths.database);
         await serviceBackend.command('start');
         return { started: true, mode: serviceBackend.mode };
       }
@@ -1253,6 +1297,7 @@ export class WebUi {
         undefined,
         async (_unit, action) => {
           await this.probeDaemon(true);
+          if (action === 'restart') this.assertBoundProfile();
           await serviceBackend.command(action);
         },
       );
@@ -1394,17 +1439,12 @@ export class WebUi {
       if (this.jobs.pending || this.activeRequests > 1) {
         throw new HttpError(409, 'A management operation is pending. Wait for it to finish. / 请等待当前管理操作结束。');
       }
-      this.restoring = true;
+      this.changingProfile = true;
       try {
-        const daemon = await this.probeDaemon(true);
-        const service = await this.resolveServiceBackend(this.current().raw)?.state();
-        const stopped = !service || ('ActiveState' in service && ['inactive', 'failed'].includes(String(service.ActiveState)));
-        if (daemon.running || this.jobs.pending || !stopped) {
-          throw new HttpError(409, 'The daemon is running or its stop is unconfirmed. Stop it before restoring. / 请先确认常驻进程已停止。');
-        }
+        await this.requireStopped();
         const result = await this.snapshotOperation({ operation: dryRun ? 'preview' : 'restore', id });
         if (!('dryRun' in result) || result.dryRun !== dryRun) throw new HttpError(500, 'Unexpected offline restore response.');
-        if (!result.dryRun) this.rebindAfterRestore(result.targetDatabase, result.targetSocket);
+        if (!result.dryRun) this.rebindProfile(result.targetDatabase, result.targetSocket);
         return result;
       } catch (error) {
         const current = this.files.runtimePaths();
@@ -1415,7 +1455,7 @@ export class WebUi {
         if (this.reopenRequired) throw new HttpError(409, REOPEN_MESSAGE);
         throw error;
       } finally {
-        this.restoring = false;
+        this.changingProfile = false;
       }
     });
     this.on('POST', '/api/backup', ({ body }) => {
@@ -1456,13 +1496,18 @@ export class WebUi {
       try { const config = this.files.check(body.raw); return { valid: true, context: this.continuity(config) }; }
       catch (error) { return { valid: false, error: errorText(error) }; }
     });
-    this.on('PUT', '/api/config', ({ body }) => {
+    this.on('PUT', '/api/config', async ({ body }) => {
       // Validate the proposed credential path and context before publishing a
       // new file. Otherwise an unreadable key file makes the response fail
       // after the bad path has already replaced the operator's configuration.
       this.files.guardConfig(body.hash);
-      const context = this.continuity(this.files.check(body.raw));
-      const config = this.files.saveConfig(body.raw, body.hash);
+      const candidate = this.files.check(body.raw);
+      const baseHash = body.hash ?? hash(existsSync(this.files.configPath) ? this.files.configText() : '');
+      const { config, context } = await this.switchProfile(candidate, () => {
+        const reader = candidate.database === this.paths.database ? this.reader : new LifeReader(candidate.database);
+        const context = this.continuity(candidate, reader);
+        return { config: this.files.saveConfig(body.raw, baseHash), context };
+      });
       // Return the same safe settings as GET, with the hash of this write.
       // A second GET could race the next edit or read another session's file.
       const { persona: _persona, systemPrompt: _prompt, systemPolicy: _policy, ...effective } = config;
@@ -2855,8 +2900,8 @@ export class WebUi {
       return this.signInPage(response, false);
     }
     if (url.pathname.startsWith('/api/')) {
-      if (this.reopenRequired || this.restoring) {
-        const error = this.reopenRequired ? REOPEN_MESSAGE : 'A snapshot restore is in progress. / 正在执行快照恢复。';
+      if (this.reopenRequired || this.changingProfile) {
+        const error = this.reopenRequired ? REOPEN_MESSAGE : 'Profile change in progress. / 正在切换配置。';
         return send(response, 409, JSON.stringify({ error }));
       }
       this.activeRequests++;
