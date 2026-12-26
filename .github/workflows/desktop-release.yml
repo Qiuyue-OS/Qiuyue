@@ -53,6 +53,8 @@ jobs:
       HAS_WIN_SIGNPATH: ${{ secrets.SIGNPATH_API_TOKEN != '' && secrets.SIGNPATH_ORGANIZATION_ID != '' && secrets.SIGNPATH_PROJECT_SLUG != '' && secrets.SIGNPATH_SIGNING_POLICY_SLUG != '' }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Install Linux Tauri dependencies
         if: matrix.platform == 'linux'
@@ -79,6 +81,8 @@ jobs:
       - run: npm ci
       - run: npm run build
       - run: npm run test:built-prompts
+      - run: npm run build:apps
+      - run: npm run check:app-upgrades
       - name: Stage bundled Node 24 runtime
         run: node scripts/stage-desktop-runtime.mjs --platform ${{ matrix.platform }} --arch ${{ matrix.arch }}
 

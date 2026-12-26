@@ -127,7 +127,7 @@ npm run build:apps -- local-chat discord telegram qq-bot mcp-bridge
 
 `packages/build.mjs` validates `app.json` (`apiVersion: 3`) and `catalog.json`, bundles `index.ts` for Node 24 ESM with esbuild, preserves `LICENSE` files when present, and delegates explicit packages with a local `build.mjs` when provided. To copy a built directory manually without nesting into an existing folder, use `mkdir -p apps/<id> && cp -R output/apps/<id>/. apps/<id>/` (and `npm --prefix apps/<id> install --omit=dev` if `output/apps/<id>/package.json` declares `dependencies`).
 
-For a release check, build the kernel and all official apps, then run `node scripts/check-app-upgrades.mjs /path/to/previous/output/apps` with a clean build of the previous release. The check installs that set in a temporary directory, compares all packaged files (including shared code), and verifies the new versions, offline upgrades and lockfile integrity. Changed official bundles need a higher version to appear in the desktop update list.
+For a release check, build the kernel and all official apps, then run `npm run check:app-upgrades` (which builds the latest reachable `v*` release tag in a temporary directory; pass `--base-ref <ref>` for a specific baseline, or pass a pre-built directory directly with `node scripts/check-app-upgrades.mjs /path/to/previous/output/apps`). The check installs that baseline in a temporary directory, compares all packaged files (including shared code), refuses shallow-clone or self-comparison no-ops, and verifies the new versions, offline upgrades and lockfile integrity. Changed official bundles need a higher version to appear in the desktop update list.
 
 ## Static offline contract and traits
 
