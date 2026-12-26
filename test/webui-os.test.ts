@@ -1433,7 +1433,18 @@ test('GET /api/backups and POST /api/backups/restore enforce offline safety, pat
     const mountRoot = document.getElementById('root')!;
     const root = document.body;
     let refreshedOverview = false;
-    render(lib.html`<${WorkbenchPage} overview=${{ daemon: { running: false } }} live=${{ items: [] }} subtab="health" refresh=${() => { refreshedOverview = true; }} />`, mountRoot);
+    const initial = (await call('/api/overview')).body;
+    let current = initial;
+    const show = (overview: typeof initial) => {
+      render(lib.html`<${WorkbenchPage} overview=${overview} live=${{ items: [] }} subtab="health" refresh=${refresh} />`, mountRoot);
+    };
+    const refresh = async () => {
+      current = (await call('/api/overview')).body;
+      refreshedOverview = true;
+      show(current);
+      return current;
+    };
+    show(initial);
     await waitUntil(() => root.innerHTML.includes(snapId) && root.innerHTML.includes('生命快照列表'), 'Life Snapshots card rendered');
 
     // Open RestoreSnapshotModal via the Restore button on the verified snapshot
@@ -1455,8 +1466,18 @@ test('GET /api/backups and POST /api/backups/restore enforce offline safety, pat
     await waitUntil(() => confirmBtn().disabled === false, 'confirm button enabled after ticking checkbox');
 
     confirmBtn().click();
+    await waitUntil(() => refreshedOverview, 'overview refreshed after restore');
+    assert.notEqual(current.forgetRevision.dbId, initial.forgetRevision.dbId);
     await waitUntil(() => !root.querySelector('.modal') && root.innerHTML.includes('生命快照已恢复完成'), 'restore completed via UI');
     assert.equal(refreshedOverview, true);
+    const receipt = () => root.querySelector('.health-panel .note.ok:not(.alert-banner)')?.textContent ?? '';
+    assert.match(receipt(), /恢复前自动备份：.*pre-restore-/s);
+    await refresh();
+    assert.match(receipt(), /pre-restore-/);
+    show({ ...current, config: { ...current.config, hash: 'other' } });
+    assert.equal(receipt(), '', 'do not carry a previous backup path into a different configuration');
+    show(current);
+    assert.equal(receipt(), '', 'a previous result cannot reappear when switching back');
 
     render(null, mountRoot);
     await waitUntil(() => mountRoot.innerHTML === '', 'WorkbenchPage unmounted');

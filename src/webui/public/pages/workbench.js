@@ -1,6 +1,6 @@
 import { useSection } from '../navigation.js';
 import {
-  ago, api, Badge, Card, confirmAction, duration, EmptyState, failed, formatBytes, fullDate, html, Loading, Modal, number, PageHeader, percent, StatTile, Tabs, t, time, toast, useAsync, useEffect, useState,
+  ago, api, Badge, Card, confirmAction, duration, EmptyState, failed, formatBytes, fullDate, html, Loading, Modal, number, PageHeader, percent, StatTile, Tabs, t, time, toast, useAsync, useEffect, useLayoutEffect, useState,
 } from '../lib.js';
 import { Icon } from '../icons.js';
 import { MemoryDetailModal, memoryKindLabel } from '../memory-modals.js';
@@ -786,7 +786,31 @@ function UnknownActionsCard({ summary, daemonRunning, onRefresh, embedded = fals
   <//>`;
 }
 
-function HealthDiagnostics({ daemonRunning, refresh }) {
+const restoreScope = overview => JSON.stringify([
+  overview?.configPath, overview?.config?.hash, overview?.forgetRevision?.dbId,
+]);
+
+// Restoring replaces the database and remounts diagnostics. Keep just this
+// tab's receipt, bound to the refreshed profile, outside that reset.
+function HealthTab({ overview, refresh, revision }) {
+  const [receipt, setReceipt] = useState(null);
+  const scope = restoreScope(overview);
+  useLayoutEffect(() => {
+    setReceipt(current => current?.scope === scope ? current : null);
+  }, [scope]);
+
+  const restored = async ({ configPath, targetDatabase, safetyBackupDir }) => {
+    setReceipt(null);
+    const next = await refresh?.();
+    if (!next?.forgetRevision?.dbId || next.configPath !== configPath) return;
+    setReceipt({ scope: restoreScope(next), targetDatabase, safetyBackupDir });
+  };
+  return html`<${HealthDiagnostics} key=${revision} daemonRunning=${Boolean(overview?.daemon?.running)}
+    lastRestore=${receipt?.scope === scope ? receipt : null}
+    onRestored=${restored} onDismissRestore=${() => setReceipt(null)} />`;
+}
+
+function HealthDiagnostics({ daemonRunning, lastRestore, onRestored, onDismissRestore }) {
   const state = useAsync(signal => api('/api/health', { signal }));
   const tasksState = useAsync(signal => api('/api/tasks', { signal }));
   const backupsState = useAsync(signal => api('/api/backups', { signal, timeout: 0 }));
@@ -794,7 +818,6 @@ function HealthDiagnostics({ daemonRunning, refresh }) {
   const [backupOpen, setBackupOpen] = useState(false);
   const [lastBackup, setLastBackup] = useState(null);
   const [restoreTarget, setRestoreTarget] = useState(null);
-  const [lastRestore, setLastRestore] = useState(null);
   const data = state.data;
 
   if (!data) return html`<${Loading} state=${state} />`;
@@ -857,8 +880,8 @@ function HealthDiagnostics({ daemonRunning, refresh }) {
       backupsState=${backupsState}
       daemonRunning=${daemonRunning}
       onSelectRestore=${setRestoreTarget}
-      lastRestore=${lastRestore}
-      onDismissRestore=${() => setLastRestore(null)} />
+      lastRestore=${lastRestore?.targetDatabase === data.db.path ? lastRestore : null}
+      onDismissRestore=${onDismissRestore} />
 
     <div class="stats">
       <${StatTile} label=${t('Database footprint', '数据库体积')} value=${formatBytes(data.db.totalBytes)}
@@ -1011,7 +1034,7 @@ function HealthDiagnostics({ daemonRunning, refresh }) {
       snapshot=${restoreTarget}
       daemonRunning=${daemonRunning}
       onClose=${() => setRestoreTarget(null)}
-      onRestored=${res => { setRestoreTarget(null); setLastRestore(res); void recheckAll(); refresh?.(); }} />` : null}
+      onRestored=${res => { setRestoreTarget(null); void recheckAll(); void onRestored(res); }} />` : null}
   </div>`;
 }
 
@@ -1026,7 +1049,7 @@ export function WorkbenchPage({ overview, live, subtab, refresh }) {
       ['eval', t('Evaluation & history', '行为评测')],
       ['replay', t('Replay drafts & export', '回放样本')],
     ]} />
-    ${tab === 'health' ? html`<${HealthDiagnostics} key=${revision} daemonRunning=${Boolean(overview?.daemon?.running)} refresh=${refresh} />` : null}
+    ${tab === 'health' ? html`<${HealthTab} key=${overview?.configPath} revision=${revision} overview=${overview} refresh=${refresh} />` : null}
     ${tab === 'eval' ? html`<${EvalWorkbench} />` : null}
     ${tab === 'replay' ? html`<${ReplayWorkbench} />` : null}
   `;
