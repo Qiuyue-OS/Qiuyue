@@ -1984,7 +1984,7 @@ function LocalChatComposer({ roomId, group, instance, onSent, sending, setSendin
     } catch (err) { setError(err.message); }
     finally { busy.current = false; setSending(false); }
   };
-  return html`<form class=${`local-chat-composer${dragging ? ' is-dragging' : ''}`} onSubmit=${send}
+  return html`<form class=${`local-chat-composer${group ? ' is-group' : ''}${dragging ? ' is-dragging' : ''}`} onSubmit=${send}
     onDragOver=${event => { event.preventDefault(); if (!dragging) setDragging(true); }}
     onDragLeave=${event => { if (event.currentTarget === event.target) setDragging(false); }}
     onDrop=${event => { event.preventDefault(); setDragging(false); attach(event.dataTransfer?.files); }}>
@@ -1992,8 +1992,8 @@ function LocalChatComposer({ roomId, group, instance, onSent, sending, setSendin
       <div class="row between wrap">
         <div class="local-chat-speakers" role="group" aria-label=${t('Speaker', '选择发言人')}>
           ${people.map((entry, i) => html`<button key=${i} type="button" class="ghost tiny" disabled=${disabled}
-            aria-pressed=${speaker === i} onClick=${() => { setSpeaker(i); setError(''); }}>
-            ${entry.senderName || '…'} <span class="mono">(${entry.senderId})</span>
+            aria-pressed=${speaker === i} title=${`${entry.senderName} (${entry.senderId})`} onClick=${() => { setSpeaker(i); setError(''); }}>
+            ${entry.senderName || '…'} <span class=${entry.senderName && !people.some(other => other !== entry && other.senderName === entry.senderName) ? 'mono speaker-id' : 'mono'}>(${entry.senderId})</span>
           </button>`)}
         </div>
         <label class="row small local-chat-mention-toggle"><input type="checkbox" name="addressed" checked=${addressed} disabled=${disabled}
@@ -2029,10 +2029,11 @@ function LocalChatComposer({ roomId, group, instance, onSent, sending, setSendin
       <div class="local-chat-composer-tools">
         <input ref=${picker} type="file" accept="image/png,image/jpeg,image/gif,image/webp" hidden multiple
           onChange=${event => { attach(event.currentTarget.files); event.currentTarget.value = ''; }} />
-        <button class="ghost tiny local-chat-attach-btn" type="button" disabled=${disabled || images.length >= 4} onClick=${() => picker.current.click()}>
-          <${Icon} name="attachment" /><span>${t('Add images', '选图')} ${images.length}/4</span>
+        <button class="ghost tiny local-chat-attach-btn" type="button" disabled=${disabled || images.length >= 4} onClick=${() => picker.current.click()}
+          aria-label=${t(`Add images ${images.length}/4`, `选图 ${images.length}/4`)}>
+          <${Icon} name="attachment" /><span><span class="attach-label">${t('Add images', '选图')} </span>${images.length}/4</span>
         </button>
-        <span class="local-chat-target">${group ? t('Group', '群聊') : t('Private', '私聊')} · <span class="mono">${roomId}</span></span>
+        <span class="local-chat-target" title=${roomId}>${group ? t('Group', '群聊') : t('Private', '私聊')} · <span class="mono">${roomId}</span></span>
         ${!group ? html`<label class="local-chat-sender-pill" title=${t('Sender name (optional)', '发送者昵称（可选）')}>
           <${Icon} name="persona" />
           <input type="text" value=${senderName} maxlength="64" disabled=${disabled}
@@ -2599,8 +2600,19 @@ function AppView({ instance, onClose, live, overview, refresh, onReloaded, revis
   };
 
   const showInlineGuide = isLocalChat && !items.length && !appliedQuery && !(!payload && (viewState.loading || viewState.error));
+  const roomStrip = useRef(null);
+  useEffect(() => {
+    const strip = roomStrip.current;
+    if (!strip) return;
+    const reveal = () => strip.querySelector('.active')?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+    reveal();
+    if (typeof ResizeObserver === 'undefined') return;
+    const resize = new ResizeObserver(reveal);
+    resize.observe(strip);
+    return () => resize.disconnect();
+  }, [appliedRoom]);
   const localChatGuide = variant => html`<details class=${`local-chat-guide ${variant}`}>
-    <summary>${t('Try four ways to chat', '四步体验本地对话')}</summary>
+    <summary><span class="full-label">${t('Try four ways to chat', '四步体验本地对话')}</span><span class="short-label">${t('Guide', '指南')}</span></summary>
     <ol class="small">
       <li><button type="button" class="link" onClick=${() => selectRoom(defaultRoom)}>${t(`Share a photo and a favorite drink in ${defaultRoom}.`, `在「${defaultRoom}」私聊发图，聊聊喜欢的饮品。`)}</button></li>
       <li><button type="button" class="link" onClick=${() => selectRoom(secondaryRoom)}>${t(`Ask about your preference in ${secondaryRoom} to explore shared memory.`, `切到「${secondaryRoom}」追问刚才的偏好，体验跨房间记忆。`)}</button></li>
@@ -2655,7 +2667,7 @@ function AppView({ instance, onClose, live, overview, refresh, onReloaded, revis
 
   const localChatContent = html`
     ${roomOptions.length ? html`<div class="local-chat-rooms">
-      <div class="kind-pills" role="group" aria-label=${t('Local chat rooms', '本地对话房间')}>
+      <div class="kind-pills" ref=${roomStrip} role="group" aria-label=${t('Local chat rooms', '本地对话房间')}>
         <button type="button" class=${`kind-pill ${appliedRoom === '*' ? 'active' : ''}`}
           disabled=${sending} onClick=${() => selectRoom('*')}>
           ${t('All rooms', '全部房间')}
@@ -2664,10 +2676,10 @@ function AppView({ instance, onClose, live, overview, refresh, onReloaded, revis
           aria-pressed=${appliedRoom === r} disabled=${sending} onClick=${() => selectRoom(r)}>
           ${r}${isGroupRoom(r) ? html`<span>${t('Group', '群聊')}</span>` : null}
         </button>`)}
-        <button type="button" class="ghost tiny local-chat-add-group" disabled=${sending} onClick=${addGroup}>
-          ${t('+ Group', '+ 模拟群聊')}
-        </button>
       </div>
+      <button type="button" class="ghost tiny local-chat-add-group" disabled=${sending} onClick=${addGroup}>
+        ${t('+ Group', '+ 模拟群聊')}
+      </button>
       ${!showInlineGuide ? localChatGuide('is-menu') : null}
     </div>` : null}
 

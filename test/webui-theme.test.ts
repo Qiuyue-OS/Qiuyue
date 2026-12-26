@@ -15,6 +15,19 @@ function readStyleSheet() {
   return { css, rules: Array.from(document.querySelector('style')!.sheet!.cssRules) };
 }
 
+test('development filters keep wide tab lists scrollable within their own row', () => {
+  const { css } = readStyleSheet();
+  assert.match(css, /\.filters > \.tabs\s*\{[^}]*max-width:\s*100%/);
+  assert.match(css, /\.tabs\s*\{[^}]*overflow-x:\s*auto/);
+});
+
+test('chat reserves reading space and provides a scroll fallback for oversized controls', () => {
+  const { css } = readStyleSheet();
+  assert.match(css, /\.local-chat-stage\s*\{[^}]*min-height:\s*[1-9]/);
+  assert.match(css, /\.local-chat-room\s*\{[^}]*overflow-y:\s*auto/);
+  assert.match(css, /\.local-chat-stream\s*\{[^}]*overflow-y:\s*auto/);
+});
+
 function mountDom(t: TestContext) {
   const { document, window } = parseHTML('<!doctype html><html><body><div id="app"></div></body></html>');
   const listeners = new Map<string, Set<(...args: any[]) => void>>();
