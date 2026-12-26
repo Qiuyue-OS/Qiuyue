@@ -1,3 +1,4 @@
+import { credentialTarget } from '../credential-target.js';
 import { useLayoutEffect } from 'preact/hooks';
 import { openExternalUrl } from '../desktop-bridge.js';
 import { useSection, useUnsavedChanges } from '../navigation.js';
@@ -459,7 +460,7 @@ const SCHEMA_ZH_BY_APP = {
     readOnlyTools: ['声明为只读的远端工具', '由运营者显式标记为只读的工具名列表；仅列表中的工具（或开启 trustReadOnlyHint 后）可跳过写入账本。'],
     trustReadOnlyHint: ['信任远端 readOnlyHint', '开启后将信任服务端声明的只读标记并跳过行动记录。'],
     passCredentialEnvToStdio: ['向 stdio 子进程传递凭据变量', '开启后仅向本地子进程传入该实例声明的单个凭据变量。'],
-    apiKeyEnv: ['MCP API 凭据名称（可选）', '用于 Bearer 鉴权的凭据变量名（无鉴权时留空/不填），可由顶层 tokenEnv 覆盖。'],
+    apiKeyEnv: ['MCP API 凭据名称（可选）', '用于 Bearer 鉴权，留空时才使用顶层 tokenEnv。'],
   },
   rss: {
     feeds: ['订阅源列表', '逐条添加公开 RSS / Atom / JSON Feed 订阅地址；短 ID 留空时会按名称或链接自动生成。'],
@@ -485,6 +486,17 @@ function secretPlaceholder(envName, tokenFormat) {
   if (envName === 'QQ_BOT_SECRET') return t('Paste QQ Bot AppSecret…', '粘贴 QQ 机器人 AppSecret…');
   if (envName === 'DISCORD_BOT_TOKEN') return t('Paste Discord Bot Token…', '粘贴 Discord Bot Token…');
   return t('Paste secret value (stored locally only)…', '粘贴密钥明文（仅存本机，保存后不回显）…');
+}
+
+function credentialHint(target, tokenEnv) {
+  if (target.legacyYoutube) return t(
+    'This version uses settings.apiKeyEnv. Upgrade to use tokenEnv.',
+    '当前版本只读 settings.apiKeyEnv，升级后才使用顶层名称。',
+  );
+  if (tokenEnv.trim() && target.effective && tokenEnv.trim() !== target.effective) {
+    return t(`Settings take priority. Saving changes ${target.effective}.`, `应用设置优先，将写入 ${target.effective}。`);
+  }
+  return '';
 }
 
 /** Inline local credential setter backed by `PUT /api/secrets` (never echoes plaintext after save). */
@@ -598,6 +610,7 @@ function InlineSecretControl({
 
   return html`<div class="inline-secret-wrap" data-secret-env=${trimmedName}>
     <div class="row wrap small inline-secret-row">
+      <code>${trimmedName}</code>
       ${isSet
         ? html`<${Badge} kind="ok">${t('Set', '已设置')}${credInfo?.source ? ` (${credInfo.source === 'environment' ? t('env', '环境变量') : t('file', '凭据文件')})` : ''}<//>
           ${credInfo?.value ? html`<span class="mono muted">${credInfo.value}</span>` : null}`
@@ -886,7 +899,7 @@ function localizedSchemaMeta(appId, key, prop, _parentKey) {
 }
 
 /** Recursively renders JSON Schema properties (`configSchema` + `defaults`) as native controls. */
-function SchemaFields({ validation, appId = '', schema, defaults, value, onChange, secretMap, secretRevision = '', onSecretSaved, onReloadSecrets, prefix = 'schema', parentKey = '' }) {
+function SchemaFields({ validation, primaryCredential, appId = '', schema, defaults, value, onChange, secretMap, secretRevision = '', onSecretSaved, onReloadSecrets, prefix = 'schema', parentKey = '' }) {
   const [draftTexts, setDraftTexts] = useState({});
   if (!schema || typeof schema !== 'object' || !schema.properties) return null;
   const entries = Object.entries(schema.properties);
@@ -981,8 +994,8 @@ function SchemaFields({ validation, appId = '', schema, defaults, value, onChang
           control = html`<input id=${fieldId} type="text" class="mono" list="apps-secret-names" spellcheck="false"
             value=${rawVal ?? ''} placeholder=${fallback === undefined ? '' : String(fallback)}
             onInput=${event => setKey(key, event.currentTarget.value.trim() || undefined)} />`;
-          // Search uses one editor for the effective target, including a tokenEnv override.
-          extraHelp = envName && appId !== 'web-search' ? html`<${InlineSecretControl}
+          // Aliases use the single editor beside tokenEnv. Independent schema keys stay editable.
+          extraHelp = envName && key !== primaryCredential ? html`<${InlineSecretControl} key=${envName}
             envName=${envName}
             secretMap=${secretMap}
             secretRevision=${secretRevision}
@@ -1319,11 +1332,9 @@ function InstanceEditorModal({
 
   const accountGuide = accountIdGuidance(traits.account);
   const accountError = validateAccountIdInput(accountId, traits.account, enabled);
-  const provider = settings.provider ?? manifest?.defaults?.provider;
-  const fallbackTokenEnv = instance.appId === 'web-search'
-    ? settings.searchKeyEnv?.trim() || template?.providerTokenEnvs?.[provider] || ''
-    : traits.account?.defaultTokenEnv ?? instance.tokenEnv ?? '';
-  const effectiveTokenEnv = tokenEnv.trim() || fallbackTokenEnv;
+  const target = credentialTarget(instance.appId, manifest, tokenEnv, settings, template?.providerTokenEnvs);
+  const { fallback: fallbackTokenEnv, effective: effectiveTokenEnv } = target;
+  const hint = credentialHint(target, tokenEnv);
   const credInfo = effectiveTokenEnv ? secretMap.get(effectiveTokenEnv) : null;
   const effectiveCredSet = Boolean(credInfo?.set ?? (secretMap.size === 0 && instance.tokenEnv === effectiveTokenEnv && instance.tokenStatus?.set));
   const effectiveEssential = essentialMode === 'default' ? Boolean(traits.essential) : essentialMode === 'true';
@@ -1446,10 +1457,11 @@ function InstanceEditorModal({
           ${!tokenEnv.trim() && fallbackTokenEnv ? html`<${Badge}>${t('default', '默认')}<//>` : null}
         </div>
         <input id="edit-token-env" class="mono" list="apps-secret-names" spellcheck="false" value=${tokenEnv}
-          placeholder=${fallbackTokenEnv || 'APP_TOKEN'}
+          readOnly=${target.legacyYoutube} placeholder=${fallbackTokenEnv || 'APP_TOKEN'}
           onInput=${event => setTokenEnv(event.currentTarget.value)} />
+        ${hint ? html`<div class="field-help warn">${hint}</div>` : null}
         ${effectiveTokenEnv ? html`<${InlineSecretControl}
-          key=${JSON.stringify([provider, effectiveTokenEnv])}
+          key=${target.key}
           envName=${effectiveTokenEnv}
           secretMap=${secretMap}
           secretRevision=${secretRevision}
@@ -1476,7 +1488,7 @@ function InstanceEditorModal({
     ${manifest?.configSchema ? html`
       <div class="app-modal-section">
         <h3>${t('App settings', '应用参数设置')}</h3>
-        <${SchemaFields} validation=${validation}
+        <${SchemaFields} validation=${validation} primaryCredential=${target.field}
           appId=${instance.appId}
           schema=${manifest.configSchema}
           defaults=${manifest.defaults ?? {}}
@@ -1538,7 +1550,9 @@ function AddInstanceModal({
   const idError = validateInstanceIdInput(instanceId.trim(), takenIds);
   const accountGuide = accountIdGuidance(template?.traits?.account);
   const accountError = validateAccountIdInput(accountId, template?.traits?.account, enabled);
-  const effectiveTokenEnv = tokenEnv.trim() || template?.traits?.account?.defaultTokenEnv || '';
+  const target = credentialTarget(template?.id, template?.manifest, tokenEnv, settings, template?.providerTokenEnvs);
+  const effectiveTokenEnv = target.effective;
+  const hint = credentialHint(target, tokenEnv);
   const credInfo = effectiveTokenEnv ? secretMap.get(effectiveTokenEnv) : null;
   const effectiveEssential = essentialMode === 'default' ? Boolean(template?.traits?.essential) : essentialMode === 'true';
   const needsRequiredCred = requiresCredentialToEnable({ traits: template?.traits, effectiveEssential, effectiveTokenEnv, policy: template?.tokenPolicy });
@@ -1702,9 +1716,10 @@ function AddInstanceModal({
                 <label for="add-token-env">${t('Credential env var (tokenEnv)', '凭据环境变量名（tokenEnv）')}</label>
               </div>
               <input id="add-token-env" class="mono" list="apps-secret-names" spellcheck="false"
-                value=${tokenEnv} placeholder=${template.traits.account?.defaultTokenEnv ?? 'APP_TOKEN'}
+                value=${tokenEnv} readOnly=${target.legacyYoutube} placeholder=${target.fallback || 'APP_TOKEN'}
                 onInput=${event => setTokenEnv(event.currentTarget.value)} />
-              ${effectiveTokenEnv ? html`<${InlineSecretControl}
+              ${hint ? html`<div class="field-help warn">${hint}</div>` : null}
+              ${effectiveTokenEnv ? html`<${InlineSecretControl} key=${target.key}
                 envName=${effectiveTokenEnv}
                 secretMap=${secretMap}
                 secretRevision=${secretRevision}
@@ -1731,7 +1746,7 @@ function AddInstanceModal({
         ${template.manifest.configSchema ? html`
           <div class="app-modal-section">
             <h3>${t('3. Settings', '3. 应用参数设置')}</h3>
-            <${SchemaFields} key=${template.id} validation=${validation}
+            <${SchemaFields} key=${template.id} validation=${validation} primaryCredential=${target.field}
               appId=${template.id}
               schema=${template.manifest.configSchema}
               defaults=${template.manifest.defaults ?? {}}

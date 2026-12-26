@@ -2287,3 +2287,91 @@ test('optional social credentials allow essential instances with both old and cu
     }
   }));
 });
+
+
+test('a drawing draft uses exactly one current key and never writes the cleared shared override', t => withAppsPage(async ({ dir, port, configPath, call }) => {
+  const { mount, root, window } = mountView(t);
+  const file = join(dir, 'credentials.json');
+  const original = JSON.parse(readFileSync(file, 'utf8'));
+  const request = globalThis.fetch;
+  const writes: string[] = [];
+  t.mock.method(globalThis, 'fetch', (url: string, init?: RequestInit) => {
+    if (url.startsWith(`http://127.0.0.1:${port}/`)) return request(url, init);
+    if (url === '/api/secrets' && init?.method === 'PUT') writes.push(JSON.parse(String(init.body)).name);
+    return request(`http://127.0.0.1:${port}${url}`, { ...init, headers: { Authorization: `Bearer ${token}`, ...init?.headers } });
+  });
+  const click = async (selector: string) => act(async () => {
+    root.querySelector<HTMLButtonElement>(selector)!.click();
+    await setImmediate();
+  });
+  const enter = async (selector: string, value: string) => act(async () => {
+    const input = root.querySelector<HTMLInputElement>(selector)!;
+    input.value = value;
+    input.dispatchEvent(new window.Event('input', { bubbles: true }));
+    await setImmediate();
+  });
+  const target = (name: string) => {
+    assert.deepEqual([...root.querySelectorAll('[data-secret-env]')].map(node => node.getAttribute('data-secret-env')), [name]);
+    assert.equal(root.querySelector<HTMLInputElement>('.inline-secret-input')?.value ?? '', '');
+  };
+  setLang('en');
+  render(html`<${AppsPage} />`, mount);
+  await waitUntil(() => !!root.querySelector('#apps-secret-names option[value="MODEL_API_KEY"]') && !!root.querySelector('.app-card'), 'draft ready');
+  const card = [...root.querySelectorAll('.app-card')].find(el => el.textContent?.includes('drawing'))!;
+  await act(async () => { card.querySelector<HTMLButtonElement>('.app-card-foot button')!.click(); await setImmediate(); });
+  target('MODEL_API_KEY');
+  await click('.inline-secret-trigger');
+  await enter('.inline-secret-input', 'discard-before-switch');
+  await enter('#edit-token-env', '');
+  target('NEW_DRAW');
+  assert.equal(root.querySelector('#edit-token-env')!.getAttribute('placeholder'), 'NEW_DRAW');
+  await click('.inline-secret-trigger');
+  await enter('.inline-secret-input', 'discard-before-default');
+  await enter('#edit-drawing-apiKeyEnv', '');
+  target('MODEL_API_KEY');
+  await click('.inline-secret-trigger');
+  await enter('.inline-secret-input', 'do-not-overwrite');
+  await click('.inline-secret-box .primary');
+  await waitUntil(() => !!root.querySelector('.confirm-choice'), 'model sharing confirmation');
+  await click('.confirm-choice .modal-foot .ghost');
+  await enter('#edit-drawing-apiKeyEnv', 'NEW_DRAW');
+  target('NEW_DRAW');
+  await click('.inline-secret-trigger');
+  await enter('.inline-secret-input', 'synthetic-new-drawing-value');
+  await click('.inline-secret-box .primary');
+  await waitUntil(() => !root.querySelector('.inline-secret-input'), 'inline key written');
+  await click('.modal-foot .primary');
+  await waitUntil(() => !root.querySelector('.modal'), 'drawing draft saved');
+  assert.deepEqual(writes, ['NEW_DRAW']);
+  assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')).credentials, { ...original.credentials, NEW_DRAW: 'synthetic-new-drawing-value' });
+  const cfg = loadConfig(configPath);
+  assert.equal(cfg.apps.drawing!.tokenEnv, undefined);
+  assert.equal(cfg.apps.drawing!.settings.apiKeyEnv, 'NEW_DRAW');
+  const app = (await call('/api/apps')).body.instances.find((x: any) => x.instanceId === 'drawing');
+  assert.equal(app.tokenEnv, 'NEW_DRAW');
+  assert.equal(app.tokenStatus.set, true);
+}, base => {
+  base.apps.drawing = { enabled: false, tokenEnv: 'MODEL_API_KEY', settings: { apiKeyEnv: 'NEW_DRAW' } };
+  return base;
+}));
+
+test('instance status follows configured credential fields and honors legacy packages', () => withAppsPage(async ({ dir, call, configPath }) => {
+  const raw = JSON.parse(readFileSync(configPath, 'utf8'));
+  for (const [id, field, override, expected] of [
+    ['bilibili', 'cookieEnv', '', 'SETTING'], ['xiaohongshu', 'tokenEnv', 'ALT', 'ALT'],
+    ['music', 'apiKeyEnv', 'ALT', 'ALT'], ['voice-tts', 'apiKeyEnv', '', 'SETTING'],
+    ['mcp-bridge', 'apiKeyEnv', 'ALT', 'SETTING'], ['youtube', 'apiKeyEnv', 'ALT', 'ALT'],
+  ] as const) {
+    installExternalPackage(dir, id);
+    raw.apps[id.replaceAll('-', '_') + '_test'] = { app: id, enabled: false, ...(override ? { tokenEnv: override } : {}), settings: { [field]: 'SETTING' } };
+    writeFileSync(configPath, JSON.stringify(raw));
+    const data = (await call('/api/apps')).body;
+    assert.equal(data.instances.find((x: any) => x.appId === id).tokenEnv, expected, id);
+  }
+  const path = join(dir, 'apps/youtube/app.json');
+  const old = JSON.parse(readFileSync(path, 'utf8'));
+  writeFileSync(path, JSON.stringify({ ...old, version: '1.0.1' }));
+  const yt = (await call('/api/apps')).body.instances.find((x: any) => x.appId === 'youtube');
+  assert.equal(yt.tokenEnv, 'SETTING');
+  assert.equal(yt.rawTokenEnv, 'ALT');
+}));

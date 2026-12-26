@@ -19,7 +19,7 @@ const raw = {
 };
 
 async function editor(t: TestContext, page: typeof ConfigPage | typeof ModelsPage | typeof GalleryPage | typeof AppsPage | typeof PromptWorkspace,
-  request: (url: string, init: RequestInit) => Promise<Response>, overview = {}) {
+  request: (url: string, init: RequestInit) => Promise<Response>, overview = {}, initial = raw) {
   const { document, window } = parseHTML('<html><body><main></main></body></html>');
   const mount = document.querySelector('main')!;
   const root = document.body;
@@ -35,7 +35,7 @@ async function editor(t: TestContext, page: typeof ConfigPage | typeof ModelsPag
   });
   let reads = 0;
   t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
-    if (url === '/api/config' && init.method === 'GET' && !reads++) return Response.json({ raw, effective: { ...raw, embedding: { ...raw.embedding, apiKeyEnv: '' } }, hash: 'before' });
+    if (url === '/api/config' && init.method === 'GET' && !reads++) return Response.json({ raw: initial, effective: { ...initial, embedding: { ...initial.embedding, apiKeyEnv: '' } }, hash: 'before' });
     if (url === '/api/secrets') return Response.json({ entries: [], revision: 'rev' });
     if (url === '/api/providers') return Response.json({ providers: [] });
     if (url === '/api/catalog') return Response.json({ providers: [], models: [] });
@@ -241,4 +241,27 @@ test('new embedding drafts list and test with the default key or the current exp
   await enter(key, '');
   await trigger('List models');
   assert.deepEqual(sent.slice(-2), ['OTHER_KEY', 'MODEL_API_KEY']);
+});
+
+
+test('the drawing model picker drops a cleared override and lists using the settings name or default', async t => {
+  for (const apiKeyEnv of ['NEW_DRAW', undefined]) await t.test(apiKeyEnv ?? 'default', async st => {
+    const sent: string[] = [];
+    const initial = { ...raw, apps: { drawing: { tokenEnv: 'OLD_DRAW', settings: { baseUrl: 'https://fixture.invalid', apiKeyEnv } } } };
+    const { root, update, enter, field } = await editor(st, ModelsPage, async (url, init) => {
+      if (url === '/api/providers/models') {
+        sent.push(JSON.parse(String(init.body)).provider.apiKeyEnv);
+        return Response.json({ models: [] });
+      }
+      return Response.json({ error: 'No assignment' }, { status: 400 });
+    }, {}, initial);
+    const key = '#drawing-app-token';
+    const button = [...field(key).closest('.card')!.querySelectorAll('button')].find(b => b.textContent?.trim() === 'List models')!;
+    await update(() => button.click());
+    await enter(key, '');
+    assert.equal(field(key).getAttribute('placeholder'), apiKeyEnv ?? 'MODEL_API_KEY');
+    await update(() => button.click());
+    assert.deepEqual(sent, ['OLD_DRAW', apiKeyEnv ?? 'MODEL_API_KEY']);
+    assert.ok(root.querySelector(key));
+  });
 });

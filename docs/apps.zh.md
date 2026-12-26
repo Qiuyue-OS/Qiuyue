@@ -345,6 +345,8 @@ npm run build:apps -- local-chat discord telegram qq-bot mcp-bridge
 
 在任意实例上设置 `tokenEnv` 指定 `credentials.json` 或外部环境变量中的凭据键名（须匹配 `/^[A-Za-z_][A-Za-z0-9_]*$/`）。省略时，绑定账号的应用默认使用 `traits.account.defaultTokenEnv`。同一应用的多个实例（如 `bili_main` 与 `bili_alt`、或两个 Discord 机器人）只需将 `tokenEnv` 指向不同凭据名（如 `DISCORD_MAIN_TOKEN` 与 `DISCORD_ALT_TOKEN`）。切勿将密钥明文写入 `config.json` 或 `app.json`。
 
+应用页显示内联保存实际写入的名称。绘图依次使用顶层 `tokenEnv`、`settings.apiKeyEnv` 和 `MODEL_API_KEY`。清空覆盖后，先核对显示的名称再保存密钥。语音和音乐也优先使用顶层覆盖。MCP 桥接优先读 `settings.apiKeyEnv`，留空才使用顶层名称。B 站和小红书沿用账号默认名时，设置中的自定义名称优先。
+
 ## 使用 App SDK v3 开发应用
 
 公共 App SDK v3 契约定义在独立零依赖子包 [`sdk/app-sdk/`](../sdk/app-sdk/)（`@qiuyue-os/app-sdk`）中，并由 [`src/app-sdk.ts`](../src/app-sdk.ts)（`qiuyue-digital-life/app-sdk`）统一重导出。内置应用（`src/apps/*`）、官方应用包（`packages/*`）与外部独立第三方应用共用完全相同的 `defineApp` 与 `AppContext` 接口。

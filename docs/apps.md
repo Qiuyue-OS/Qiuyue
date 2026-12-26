@@ -345,6 +345,8 @@ Every instance accepts `tools: { allow, deny }`, using **bare** operation names 
 
 Set `tokenEnv` on any instance to name the credential key in `credentials.json` or external environment variables (must match `/^[A-Za-z_][A-Za-z0-9_]*$/`). When omitted, account-bound apps default to `traits.account.defaultTokenEnv`. Multiple instances of the same app (such as `bili_main` and `bili_alt`, or two Discord bots) simply point `tokenEnv` at different credential names (for example `DISCORD_MAIN_TOKEN` and `DISCORD_ALT_TOKEN`). Never put secret values in `config.json` or `app.json`.
 
+The inline editor shows the key it will write. Drawing uses `tokenEnv`, then `settings.apiKeyEnv`, then `MODEL_API_KEY`. After clearing an override, check the displayed name before saving a secret. Voice and music also prefer the instance override. MCP Bridge prefers `settings.apiKeyEnv` and falls back to `tokenEnv`. Bilibili and Xiaohongshu honor a custom settings name when the instance uses the account default.
+
 ## Authoring apps with App SDK v3
 
 The public App SDK v3 contract lives in [`sdk/app-sdk/`](../sdk/app-sdk/) (`@qiuyue-os/app-sdk`, zero external runtime dependencies) and is re-exported by [`src/app-sdk.ts`](../src/app-sdk.ts) (`qiuyue-digital-life/app-sdk`). Both built-in apps (`src/apps/*`), first-party packages (`packages/*`), and standalone third-party apps use the same `defineApp` and `AppContext` interface.

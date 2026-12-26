@@ -37,7 +37,8 @@ import {
 } from '../app-manifest.js';
 import type { AppRegistryEntry } from '../app-registry.js';
 import { BUILTIN_APP_IDS } from '../apps/index.js';
-import { defaultWebSearchTokenEnv, WEB_SEARCH_PROVIDER_TOKEN_ENVS } from '../apps/web-search/index.js';
+import { credentialTarget } from './public/credential-target.js';
+import { WEB_SEARCH_PROVIDER_TOKEN_ENVS } from '../apps/web-search/index.js';
 import type { DeferredTool } from '../prompts.js';
 import { itemizeSystemPrompt, maskInlineData } from '../prompt-itemization.js';
 import { createCredentialGuard, assertNotCredentialDocument, readOperatorText } from '../credential-guard.js';
@@ -428,18 +429,15 @@ function resolveInstanceTokenEnv(
   rawObj: Record<string, unknown>,
   mergedSettings: Record<string, unknown>,
 ): string | null {
-  if (typeof rawObj.tokenEnv === 'string' && rawObj.tokenEnv.trim()) return rawObj.tokenEnv.trim();
-  if (entry?.traits.account?.defaultTokenEnv) return entry.traits.account.defaultTokenEnv;
+  const target = credentialTarget(appId, entry?.manifest, rawObj.tokenEnv, mergedSettings, WEB_SEARCH_PROVIDER_TOKEN_ENVS);
+  if (target.effective) return target.effective;
   if (entry) {
     for (const field of manifestCredentialFields(entry.manifest)) {
       const value = mergedSettings[field];
       if (typeof value === 'string' && value.trim()) return value.trim();
     }
   }
-  if (appId === 'web-search') {
-    return defaultWebSearchTokenEnv(mergedSettings.provider);
-  }
-  return SINGLETON_FALLBACK_TOKENS[appId] ?? null;
+  return null;
 }
 
 // Essential controls startup failure handling. Credential fields may only

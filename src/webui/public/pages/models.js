@@ -1,3 +1,4 @@
+import { credentialTarget } from '../credential-target.js';
 import { useSection, useUnsavedChanges } from '../navigation.js';
 import { api, Badge, Card, confirmAction, ConfigField, failed, html, Loading, PageHeader, Modal, SaveBar, Tabs, t, toast, useAsync, useConfigDraft, useEffect, useMemo, useOperation, useRef, useState } from '../lib.js';
 
@@ -123,7 +124,7 @@ function Providers({ profiles, secrets, form, assignments, compatKeysByApi }) {
   const list = profiles.data.providers;
   const drawingRaw = form.draft?.apps?.drawing;
   const drawingEndpoint = drawingRaw && typeof drawingRaw === 'object'
-    ? { baseUrl: drawingRaw.settings?.baseUrl, apiKeyEnv: drawingRaw.tokenEnv ?? drawingRaw.settings?.apiKeyEnv ?? 'MODEL_API_KEY' }
+    ? { baseUrl: drawingRaw.settings?.baseUrl, apiKeyEnv: credentialTarget('drawing', undefined, drawingRaw.tokenEnv, drawingRaw.settings).effective }
     : undefined;
   const uses = profile => [
     ['model', form.draft?.model], ['review.model', assignments?.review.thinking ?? form.draft?.review?.model],
@@ -410,7 +411,7 @@ function DrawingAppEndpoint({ form, profiles }) {
     : { app: 'drawing', enabled: typeof rawEntry === 'boolean' ? rawEntry : (effEntry?.enabled ?? false), settings: {} };
   const effSettings = effEntry?.settings ?? {};
   const curSettings = { ...effSettings, ...(entryObj.settings ?? {}) };
-  const tokenEnv = entryObj.tokenEnv ?? effEntry?.tokenEnv ?? 'MODEL_API_KEY';
+  const { effective: tokenEnv, fallback } = credentialTarget('drawing', undefined, entryObj.tokenEnv, entryObj.settings);
 
   const [models, setModels] = useTargetResult([curSettings.baseUrl, tokenEnv, form.credentialRevision]);
   const updateDrawing = patch => {
@@ -456,7 +457,7 @@ function DrawingAppEndpoint({ form, profiles }) {
       </div>
       <div class="field">
         <div class="field-label"><label for="drawing-app-token">${t('Credential env var (tokenEnv)', '凭据环境变量名（tokenEnv）')}</label></div>
-        <input id="drawing-app-token" class="mono" value=${entryObj.tokenEnv ?? ''} placeholder=${effEntry?.tokenEnv ?? 'MODEL_API_KEY'} spellcheck="false"
+        <input id="drawing-app-token" class="mono" value=${entryObj.tokenEnv ?? ''} placeholder=${fallback} spellcheck="false"
           onInput=${event => updateDrawing({ tokenEnv: event.currentTarget.value.trim() || undefined })} />
       </div>
       <div class="field">
