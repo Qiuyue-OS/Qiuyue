@@ -281,6 +281,12 @@ test('GET /api/apps exposes static provides, requires, permissions, and views wi
   assert.deepEqual(bridgeInst.permissions.network, ['api.example.com', 'loopback']);
   assert.equal(bridgeInst.views[0].id, 'tools');
 
+  const overview = await call('/api/overview');
+  assert.equal(overview.status, 200);
+  const metadata = overview.body.instanceMeta as { instanceId: string; appId: string }[];
+  assert.deepEqual(metadata.find(row => row.instanceId === 'local_main'), { instanceId: 'local_main', appId: 'local-chat' });
+  assert.deepEqual(metadata.find(row => row.instanceId === 'bili_main'), { instanceId: 'bili_main', appId: 'bilibili' });
+  assert.doesNotMatch(JSON.stringify(metadata), /tokenEnv|accountId|settings/);
   const biliInst = res.body.instances.find((i: any) => i.instanceId === 'bili_main');
   assert.deepEqual(biliInst.requires, ['messaging.sendLink']);
   assert.equal(biliInst.views[0].id, 'history');

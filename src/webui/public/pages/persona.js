@@ -1,3 +1,5 @@
+import { distinctNames } from '../feed-model.js';
+import { useForgetRevision } from './chronicle.js';
 import { useSection, useUnsavedChanges } from '../navigation.js';
 import { api, Badge, Card, ContextNote, DiffView, html, Loading, Modal, PageHeader, Tabs, t, time, toast, useAsync, useMemo, useState } from '../lib.js';
 import { Markdown } from '../markdown.js';
@@ -71,13 +73,18 @@ function Development() {
   const [inspectId, setInspectId] = useState(null);
   const [dialog, setDialog] = useState(null);
   const entries = list.data ?? [];
+  const scopeName = distinctNames(entries.map(entry => [entry.scope, scopeLabel(entry)]));
   const shown = useMemo(() => {
     const needle = query.trim().toLowerCase();
     return entries.filter(entry => (!kind || entry.kind === kind) && (!needle || `${entry.title}\n${entry.content}\n${entry.scope}\n${entry.scopeName ?? ''}`.toLowerCase().includes(needle)));
   }, [entries, kind, query]);
   if (!list.data) return html`<${Loading} state=${list} />`;
   const close = () => setDialog(null);
-  const done = () => { setDialog(null); list.reload(); };
+  const done = () => {
+    if (dialog.type === 'forget') list.set(undefined);
+    setDialog(null);
+    list.reload();
+  };
   return html`<div class="stack">
     <div class="row wrap filters">
       <${Tabs} value=${kind} onChange=${setKind} tabs=${[['', t('All', '全部'), entries.length], ...['habit', 'practice', 'impression'].map(item => [item, memoryKindLabel(item), entries.filter(entry => entry.kind === item).length])]} />
@@ -86,7 +93,7 @@ function Development() {
       <a class="link small" style="margin-left:auto" href="#/memories/people">${t('People & memories ↗', '查看记忆与人物 ↗')}</a>
     </div>
     ${shown.length ? html`<div class="dev-list">${shown.map(entry => html`<article class="dev" key=${entry.id}>
-      <header><${Badge} kind=${memoryKindTone(entry.kind)}>${memoryKindLabel(entry.kind)}<//> <strong>${entry.title}</strong> <span class="scope-tag">${scopeLabel(entry)}</span></header>
+      <header><${Badge} kind=${memoryKindTone(entry.kind)}>${memoryKindLabel(entry.kind)}<//> <strong>${entry.title}</strong> <span class="scope-tag">${scopeName(entry.scope, scopeLabel(entry))}</span></header>
       <${Folded} text=${entry.content} />
       <footer class="row wrap"><span class="muted small mono">${time(entry.createdAt)} · ${t('imp', '重要度')} ${entry.importance} · ${t(`${entry.sources.length} ${entry.sources.length === 1 ? 'source' : 'sources'}`, `${entry.sources.length} 条依据`)}</span>
         <span class="spacer"></span>
@@ -103,6 +110,7 @@ function Development() {
 }
 
 export function PersonaPage({ subtab, detail, live, overview, refresh }) {
+  const revision = useForgetRevision(overview, live);
   const [tab, setTab] = useSection('persona', subtab, ['file', 'prompt', 'development']);
   return html`
     <${PageHeader} title=${t('Persona & prompt', '人格与提示词')} />
@@ -113,5 +121,5 @@ export function PersonaPage({ subtab, detail, live, overview, refresh }) {
     ]} />
     <div hidden=${tab !== 'file'}><${PersonaFile} refresh=${refresh} identityName=${overview?.identityName} /></div>
     <div hidden=${tab !== 'prompt'}><${PromptWorkspace} refresh=${refresh} detail=${detail} active=${tab === 'prompt'} live=${live} overview=${overview} /></div>
-    <div hidden=${tab !== 'development'}><${Development} /></div>`;
+    <div hidden=${tab !== 'development'}><${Development} key=${revision} /></div>`;
 }

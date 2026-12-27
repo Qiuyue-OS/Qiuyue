@@ -1,7 +1,8 @@
+import { instanceLabel } from '../action-labels.js';
 import { api, Badge, EmptyState, html, Loading, Modal, t, Toggle, useAsync, useEffect, useMemo, useRef, useState } from '../lib.js';
 import { openExternalUrl } from '../desktop-bridge.js';
 import { Icon } from '../icons.js';
-import { MemoryDetailModal, memoryKindLabel } from '../memory-modals.js';
+import { MemoryDetailModal, memoryKindLabel, sourceKindLabel } from '../memory-modals.js';
 
 const icon = { rest: 'moon', life_wake: 'sun', online: 'social', drawing: 'gallery', pursuit: 'bookmark', social: 'chat', diary: 'diary', growth: 'spark' };
 const categories = () => [
@@ -195,7 +196,7 @@ function GrowthEntry({ item, onInspect, clock }) {
     ${item.sourcePreviews.length ? html`<details class="chron-more">
       <summary>${t('External evidence', '外部证据')} · ${item.sourcePreviews.length}</summary>
       ${item.sourcePreviews.map(source => html`<blockquote key=${source.id}>
-        <div class="muted small">${[clock.moment(source.at), source.conversationName, source.actorName || source.kind].filter(Boolean).join(' · ')}</div>
+        <div class="muted small">${[clock.moment(source.at), source.conversationName, source.actorName || sourceKindLabel(source.kind)].filter(Boolean).join(' · ')}</div>
         ${source.text}
       </blockquote>`)}
     </details>` : null}
@@ -203,7 +204,7 @@ function GrowthEntry({ item, onInspect, clock }) {
   </div>`;
 }
 
-function EntryBody({ item, onInspect, onPreviewDrawing, clock }) {
+function EntryBody({ instanceMeta, item, onInspect, onPreviewDrawing, clock }) {
   switch (item.kind) {
     case 'rest': return html`<${RestEntry} item=${item} clock=${clock} />`;
     case 'life_wake': return html`<div>
@@ -216,7 +217,7 @@ function EntryBody({ item, onInspect, onPreviewDrawing, clock }) {
       return html`<div>
         <h3>${item.title === item.operation ? op : item.title}</h3>
         <div class="row wrap small">
-          <${Badge} kind="info">${item.platform}<//><span>${op}</span>
+          <${Badge} kind="info">${instanceLabel(item.platform, instanceMeta)}<//><span>${op}</span>
           ${item.outcome ? html`<${Badge} kind="warn">${item.outcome === 'failed' ? t('Failed', '未成功') : t('Unconfirmed', '结果未确认')}<//>` : null}
           ${item.url ? html`<button type="button" class="link" onClick=${() => openExternalUrl(item.url)}>${t('Open source ↗', '打开来源 ↗')}</button>` : null}
         </div>
@@ -242,7 +243,7 @@ function EntryBody({ item, onInspect, onPreviewDrawing, clock }) {
   }
 }
 
-function Timeline({ items, clock, onInspect, onPreviewDrawing }) {
+function Timeline({ instanceMeta, items, clock, onInspect, onPreviewDrawing }) {
   const labels = { rest: t('Rest', '休息'), life_wake: t('Life wake', '生活唤醒'), online: t('Online activity', '线上探索'),
     drawing: t('Gallery', '画廊创作'), pursuit: t('Pursuit', '跨天追求'), social: t('Social', '社交互动'), diary: t('Diary', '日记') };
   return html`<ol class="chron-timeline">
@@ -254,7 +255,7 @@ function Timeline({ items, clock, onInspect, onPreviewDrawing }) {
       <span class="chron-marker"><${Icon} name=${icon[item.kind]} /></span>
       <article>
         <header><strong>${item.kind === 'growth' ? memoryKindLabel(item.memoryKind) : labels[item.kind]}</strong><${Origin} item=${item} /></header>
-        <${EntryBody} item=${item} onInspect=${onInspect} onPreviewDrawing=${onPreviewDrawing} clock=${clock} />
+        <${EntryBody} instanceMeta=${instanceMeta} item=${item} onInspect=${onInspect} onPreviewDrawing=${onPreviewDrawing} clock=${clock} />
       </article>
     </li>`)}
   </ol>`;
@@ -324,16 +325,35 @@ export function useForgetRevision(overview, live) {
   return last.current.revision;
 }
 
+// A poll can invalidate the current snapshot before SSE replaces it. Do not
+// project retained objects again, even if the next database reuses their IDs.
+export function useCurrentLive(overview, snapshot) {
+  const revision = useForgetRevision(overview, snapshot);
+  const previous = useRef({ revision });
+  const items = useMemo(() => new WeakSet(snapshot?.items ?? []), [snapshot?.items]);
+  const stale = useRef(new WeakSet());
+  if (revision !== previous.current.revision) {
+    for (const item of snapshot?.items ?? []) {
+      if (previous.current.items?.has(item)) stale.current.add(item);
+    }
+  }
+  previous.current = { revision, items };
+  const live = useMemo(() => snapshot?.items ? {
+    ...snapshot, items: snapshot.items.filter(item => !stale.current.has(item)),
+  } : snapshot, [snapshot, revision]);
+  return { revision, live };
+}
+
 export function ChroniclePage({ subtab, live, overview }) {
   const revision = useForgetRevision(overview, live);
   const [includeFiction, setIncludeFiction] = useState(true);
   const [filter, setFilter] = useState('all');
   const [newest, setNewest] = useState(false);
   // Unmount both useAsync requests and the inspectors immediately, retaining only view preferences.
-  return html`<${ChronicleView} key=${revision} ...${{ subtab, includeFiction, setIncludeFiction, filter, setFilter, newest, setNewest }} />`;
+  return html`<${ChronicleView} instanceMeta=${overview?.instanceMeta} key=${revision} ...${{ subtab, includeFiction, setIncludeFiction, filter, setFilter, newest, setNewest }} />`;
 }
 
-function ChronicleView({ subtab, includeFiction, setIncludeFiction, filter, setFilter, newest, setNewest }) {
+function ChronicleView({ instanceMeta, subtab, includeFiction, setIncludeFiction, filter, setFilter, newest, setNewest }) {
   const [inspect, setInspect] = useState(null);
   const [previewDrawing, setPreviewDrawing] = useState(null);
   const [exporting, setExporting] = useState(false);
@@ -378,7 +398,7 @@ function ChronicleView({ subtab, includeFiction, setIncludeFiction, filter, setF
           <button class="tiny ghost" onClick=${() => setNewest(value => !value)}>${newest ? t('↓ Newest first', '↓ 从晚到早') : t('↑ Oldest first', '↑ 从早到晚')}</button>
         </div>
         <${HourStrip} items=${items} clock=${clock} />
-        <${Timeline} items=${items} clock=${clock} onInspect=${setInspect} onPreviewDrawing=${setPreviewDrawing} />
+        <${Timeline} instanceMeta=${instanceMeta} items=${items} clock=${clock} onInspect=${setInspect} onPreviewDrawing=${setPreviewDrawing} />
       ` : report.items.length || !includeFiction ? html`
         <${EmptyState} icon=${html`<${Icon} name="search" />`} title=${t('No entries match these filters', '当前筛选下没有记录')}
           action=${html`<button onClick=${() => { setFilter('all'); setIncludeFiction(true); }}>${t('Show everything', '查看全部')}</button>`} />

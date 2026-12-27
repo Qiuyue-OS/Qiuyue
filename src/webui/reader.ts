@@ -7,7 +7,7 @@ import { alive } from './process.js';
 import { developmentKinds, isDevelopment, OPENING_LIFE_WAKES, type DevelopmentKind, type Memory, type MemoryKind, type RestWatch, type Wake } from '../domain.js';
 import { residentDisplayName, type Config } from '../config.js';
 import { rehydratePendingImages, type ContextCheckpoint, type PendingImageRef } from '../context.js';
-import { itemizeWorkingContext } from '../prompt-itemization.js';
+import { itemizeWorkingContext, maskInlineData } from '../prompt-itemization.js';
 import { DEFAULT_TIME_ZONE, isValidTimeZone, recordClock, recordDay } from '../record-format.js';
 import { drawingIdPattern, DrawingLibrary, type DrawingQuery } from '../apps/gallery/store.js';
 import {
@@ -26,7 +26,7 @@ import {
   type UsageGroup,
 } from '../store/queries.js';
 import { nonEphemeralEventSql, parse, programEvents, transportEventSql } from '../store/schema.js';
-import { actionPageBounds, readActionDetail, readUnknownActions, redactHeaderFragments, type UnknownActionQuery } from '../store/conversations.js';
+import { actionPageBounds, readActionDetail, readUnknownActions, redactActionText, redactHeaderFragments, type UnknownActionQuery } from '../store/conversations.js';
 import { estimateUsageCost, type PricingConfig } from './workbench.js';
 
 export type AnalyticsWindow = '24h' | '7d' | '30d';
@@ -397,6 +397,15 @@ function emptyUsageReport(now: number, window: AnalyticsWindow, pricing?: Pricin
   };
 }
 
+// A preview is narrower than a provenance read. Never forward payloads, private
+// message bodies, arbitrary App output, or the start of a clipped secret.
+function previewText(value: unknown, secrets: readonly string[]) {
+  if (typeof value !== 'string' || /^\s*[\[{]/.test(value) || /<(?:think|analysis|reasoning)\b/i.test(value)) return;
+  const clean = withoutSecrets(maskInlineData(redactActionText(value, secrets))).replace(/\s+/g, ' ').trim();
+  if (!clean || /^(?:…|\[redacted\]|<redacted>)$/i.test(clean)) return;
+  return clean.length > 96 ? clean.slice(0, 95) + '…' : clean;
+}
+
 /**
  * Reads the life database without the daemon lease and never writes to it, so the page can look while the daemon runs or after it stops.
  * Shares read-only SQL queries with Store via src/store/queries.ts; changes to memory go through management commands (ADR-0003, ADR-0020).
@@ -539,7 +548,7 @@ export class LifeReader {
     return this.read(db => readDevelopmentMemories(db), []);
   }
   /** A memory with full provenance: older versions it replaced, newer versions that replaced it, dependents citing it, and recall stats. */
-  memory(memoryId: string) {
+  memory(memoryId: string, secrets: readonly string[] = []) {
     return this.read(db => {
       const base = readMemoryDetail(db, memoryId);
       if (!base) return undefined;
@@ -553,25 +562,72 @@ export class LifeReader {
       const recallStats: RecallStats = recallRow
         ? { spontaneous: Number(recallRow.spontaneous), deliberate: Number(recallRow.deliberate), lastAt: Number(recallRow.last_at) }
         : { spontaneous: 0, deliberate: 0, lastAt: null };
-      const sources = base.sources.map(src => {
-        if (src.id.startsWith('e:')) {
-          const ev = db.prepare('SELECT conversation_ref, actor_ref, source FROM events WHERE id=?').get(src.id);
-          if (ev) {
-            const evSource = ev.source ? safeParse<Record<string, any>>(ev.source, {}) : {};
-            const conversation = ev.conversation_ref ? String(ev.conversation_ref) : undefined;
-            const actorName = typeof evSource.actorName === 'string' ? evSource.actorName : ev.actor_ref ? readLatestActorName(db, String(ev.actor_ref)) : undefined;
-            const conversationName = typeof evSource.conversationName === 'string' ? evSource.conversationName : conversation ? readConversationName(db, conversation) : undefined;
-            return { ...src, ...(conversation ? { conversation } : {}), ...(conversationName ? { conversationName } : {}), ...(actorName ? { actorName } : {}) };
-          }
-        } else if (src.id.startsWith('m:')) {
-          const mem = db.prepare('SELECT active, content FROM memories WHERE id=?').get(src.id);
-          if (mem) return { ...src, active: Boolean(mem.active), snippet: String(mem.content).slice(0, 300) };
-        }
-        return src;
+      // Resolve a canonical reference at most once per read, including misses.
+      const names = (prefix: string, lookup: (db: DatabaseSync, ref: string) => string | undefined) => {
+        const cache = new Map<string, string | undefined>();
+        if (base.memory.scope?.startsWith(prefix)) cache.set(base.memory.scope.slice(prefix.length), base.scopeName);
+        return (ref: string) => {
+          if (!cache.has(ref)) cache.set(ref, lookup(db, ref));
+          return previewText(cache.get(ref), secrets);
+        };
+      };
+      const actor = names('person:', readLatestActorName);
+      const chat = names('conversation:', readConversationName);
+      const subjectNames = Object.fromEntries(base.memory.subjects.map(ref => [ref, actor(ref)]));
+      const conversationNames = Object.fromEntries(base.memory.conversations.map(ref => [ref, chat(ref)]));
+      const extra = db.prepare(`
+        SELECT e.conversation_ref, e.actor_ref, e.source, m.active, substr(m.content,1,300) AS snippet
+        FROM json_each(?) refs
+        LEFT JOIN events e ON e.id=refs.value
+        LEFT JOIN memories m ON m.id=refs.value
+        ORDER BY refs.key`).all(JSON.stringify(base.memory.sources));
+      const sources = base.sources.map((src, index) => {
+        const row = extra[index];
+        if (!row || src.kind === 'missing') return src;
+        if (row.active != null) return { ...src, active: Boolean(row.active), snippet: String(row.snippet) };
+        const source = safeParse<Record<string, unknown>>(row.source, {}) ?? {};
+        const conversation = row.conversation_ref ? String(row.conversation_ref) : undefined;
+        const actorRef = row.actor_ref ? String(row.actor_ref) : undefined;
+        const actorName = previewText(source.actorName, secrets) ?? (actorRef && actor(actorRef));
+        const conversationName = previewText(source.conversationName, secrets) ?? (conversation && chat(conversation));
+        return { ...src, actorRef, conversation, conversationName, actorName };
       });
-      return { ...base, sources, supersededBy, dependents, recallStats };
+      return { ...base, scopeName: previewText(base.scopeName, secrets), sources, subjectNames, conversationNames, supersededBy, dependents, recallStats };
     }, undefined);
   }
+
+  /** Decorate only the daemon's dry run, in its exact order, in one read snapshot.
+   * The left joins also retain missing and older, unrecognized references. */
+  affectedItems(ids: string[], secrets: readonly string[]) {
+    return this.read(db => db.prepare(`
+      SELECT plan.value AS id,
+        CASE WHEN m.id IS NOT NULL THEN 'memory' WHEN e.id IS NOT NULL THEN 'event'
+          WHEN w.id IS NOT NULL THEN 'wake' WHEN p.id IS NOT NULL THEN 'pursuit'
+          WHEN a.key IS NOT NULL THEN 'activity' END AS entity,
+        coalesce(m.kind, e.kind, w.kind) AS kind,
+        coalesce(m.created_at, e.at, w.due_at, p.updated_at) AS at,
+        coalesce(m.title, w.title, p.title, a.value) AS title,
+        CASE WHEN e.kind='message' AND e.conversation_ref GLOB '*:*:group:*'
+          AND json_valid(e.source) AND json_extract(e.source,'$.conversationType')='group'
+          AND coalesce(json_extract(e.source,'$.ephemeral'),0)=0
+          THEN e.text END AS excerpt,
+        CASE WHEN json_valid(e.source) THEN json_extract(e.source,'$.actorName') END AS actor,
+        CASE WHEN json_valid(e.source) THEN json_extract(e.source,'$.conversationName') END AS chat
+      FROM json_each(?) plan
+      LEFT JOIN memories m ON m.id=plan.value
+      LEFT JOIN events e ON e.id=plan.value
+      LEFT JOIN wakes w ON w.id=plan.value
+      LEFT JOIN pursuits p ON p.id=plan.value
+      LEFT JOIN settings a ON plan.value='state:activity' AND a.key='activity'
+      ORDER BY plan.key`).all(JSON.stringify(ids)).map(row => ({
+        id: String(row.id), entityType: row.entity ?? undefined, kind: row.kind ?? undefined,
+        at: row.at == null ? undefined : Number(row.at),
+        title: previewText(row.entity === 'activity' ? safeParse(row.title, '') : row.title, secrets),
+        excerpt: previewText(row.excerpt, secrets),
+        actorName: previewText(row.actor, secrets), conversationName: previewText(row.chat, secrets),
+      })), ids.map(id => ({ id })));
+  }
+
   counts(): Record<string, number> { return this.read(db => readMemoryCounts(db), {}); }
 
   /** Restore replaces the file. Identify it before opening so a concurrent

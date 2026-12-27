@@ -1773,3 +1773,76 @@ test('credential rotation cannot turn an old v1 store into policy, persona or te
     assert.ok((await call('/api/prompt')).body.policyTemplate.includes(text));
   }
 }));
+
+test('WebUI annotates only the exact daemon forget plan, preserving privacy, lookup and confirmation', () => page(async (call, dir) => {
+  const configPath = join(dir, 'config.json');
+  const cfg = loadConfig(configPath);
+  const store = new Store(cfg.database);
+  const controls: boolean[] = [];
+  const control = await serveControl(cfg.socket, request => {
+    if (request.args[1] === 'forget') controls.push(Boolean(request.yes));
+    return handleControl(store, request);
+  }, undefined, { configPath, database: cfg.database });
+  try {
+    const actor = 'local:user:friend', conversation = 'local:desk:group:reading';
+    const source = {
+      platform: 'local', accountId: 'desk', instance: 'desk', conversation, conversationType: 'group',
+      conversationName: 'Book club', actor, actorName: 'Mira', messageId: '42', own: false, addressed: true, attention: 'normal',
+    } as const;
+    const message = store.receive({ key: 'sample', kind: 'message', at: 5000, source,
+      text: 'Saturday at noon. Bearer secret-not-for-display', payload: { unrelated: 'hidden-payload' } }, true)!;
+    const privateMessage = store.receive({ key: 'private', kind: 'message', at: 4000,
+      source: { ...source, messageId: '44', conversation: 'local:desk:private:friend', conversationType: 'private', conversationName: 'Private' },
+      text: 'private text must stay out of preview', payload: {} }, true)!;
+    const app = store.receive({ key: 'app', kind: 'app:notes:read', at: 3000, text: 'untrusted app result', payload: {} }, true)!;
+    const memory = store.writeMemory({ kind: 'experience', importance: 6, title: 'The next book',
+      content: 'full memory body must not enter preview', subjects: [actor], sources: [message.id, privateMessage.id, app.id] }, true);
+    const next = store.writeMemory({ kind: 'note', importance: 4, title: 'Schedule sk-old-value-1234', content: 'Book club', sources: [memory.id] }, true);
+    const wake = store.schedule('Bring the book', 'commitment', Date.now() + 86400000, [message.id]);
+    const pursuit = store.updatePursuit({ title: 'Reading', progress: 'On chapter one', fictional: false }, [message.id], true);
+    store.setActivity('Choose a book', [message.id]);
+    const plan = store.forgetPlan(memory.id);
+    const before = store.db.prepare('SELECT total_changes() AS changes').get();
+    const url = '/api/memory/' + encodeURIComponent(memory.id);
+    const detail = (await call(url)).body;
+    assert.equal(detail.subjectNames[actor], 'Mira');
+    assert.equal(detail.conversationNames[conversation], 'Book club');
+    assert.equal(detail.sources.find((row: any) => row.id === message.id).actorRef, actor);
+    const results = await call('/api/memories?query=' + encodeURIComponent(memory.id));
+    assert.deepEqual(results.body.items.map((row: any) => row.id), [memory.id]);
+    const preview = url + '/forget';
+    assert.equal((await call(preview, { method: 'POST', headers: { Authorization: '' } })).status, 401);
+    assert.equal((await call(preview, { method: 'POST', headers: { Origin: 'https://invalid.example' } })).status, 403);
+    const { status, body } = await call(preview, { method: 'POST' });
+    assert.equal(status, 200);
+    assert.deepEqual(controls, [false]);
+    assert.deepEqual(body.affectedIds, plan);
+    assert.deepEqual(body.affectedItems.map((row: any) => row.id), plan);
+    const item = (id: string) => body.affectedItems.find((row: any) => row.id === id);
+    assert.equal(item(memory.id).title, memory.title);
+    assert.equal(item(next.id).entityType, 'memory');
+    assert.match(item(message.id).excerpt, /Saturday at noon/);
+    assert.equal(item(message.id).actorName, 'Mira');
+    assert.equal(item(privateMessage.id).excerpt, undefined);
+    assert.equal(item(app.id).excerpt, undefined);
+    assert.equal(item(wake.id).title, wake.title);
+    assert.equal(item(pursuit.id).title, pursuit.title);
+    assert.equal(item('state:activity').title, 'Choose a book');
+    assert.doesNotMatch(JSON.stringify(body), /--yes|private text|secret-not-for-display|sk-old|hidden-payload|full memory body|untrusted app result/);
+    assert.deepEqual(store.db.prepare('SELECT total_changes() AS changes').get(), before);
+    assert.deepEqual(store.forgetPlan(memory.id), plan);
+    assert.equal(store.setting('forgetSeq'), 0);
+    const confirmation = await call(preview, { method: 'POST', body: { yes: true } });
+    assert.deepEqual(controls, [false, true]);
+    assert.deepEqual(confirmation.body, { forgotten: plan });
+    assert.equal(store.setting('forgetSeq'), 1);
+    assert.equal((await call(url)).body, null);
+    assert.equal(store.event(message.id), undefined);
+    assert.equal(store.memory(next.id), undefined);
+    assert.equal(store.settings().activity, '');
+  } finally {
+    control.closeClients();
+    await new Promise<void>(resolve => control.close(() => resolve()));
+    store.close();
+  }
+}));

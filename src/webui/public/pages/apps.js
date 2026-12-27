@@ -1,3 +1,4 @@
+import { distinctNames } from '../feed-model.js';
 import {
   CREDENTIAL_ENV_RE,
   credentialTarget,
@@ -10,9 +11,11 @@ import { openExternalUrl } from '../desktop-bridge.js';
 import { useSection, useUnsavedChanges } from '../navigation.js';
 import { Icon } from '../icons.js';
 import { Markdown } from '../markdown.js';
+import { actionLabel } from '../action-labels.js';
+import { TechnicalDetails, numberedFields } from '../technical-details.js';
 import { MemoryDetailModal } from '../memory-modals.js';
 import { computeRoomReplyStatus, hasChatReceipt, thoughtXrayRuns } from '../reply-status.js';
-import { useForgetRevision } from './chronicle.js';
+import { useCurrentLive } from './chronicle.js';
 import { ContextBudgetStrip } from '../token-breakdown.js';
 import {
   api,
@@ -2162,21 +2165,24 @@ function LocalChatMedia({ item, instanceId, onPreview }) {
   </div>`;
 }
 
-function ThoughtXray({ live, overview, onMemory }) {
+function ThoughtXray({ live, overview, onMemory, inspecting }) {
   const items = live?.connected ? live.items : undefined;
   const cards = useMemo(() => thoughtXrayRuns(items), [items]);
+  const names = new Map();
+  for (const item of items ?? []) if (item.source && item.sourceName) names.set(item.source, item.sourceName);
+  const chat = distinctNames(cards.flatMap(card => card.conversations.map(ref => [ref, names.get(ref)])));
   const embeddingDisabled = overview?.config?.embedding?.enabled === false
     || overview?.embedding?.enabled === false;
   const results = {
-    acted: ['ok', t('Responded', '已回应')],
-    silent: ['', t('Chose silence', '主动保持沉默（Silence）')],
-    preempted: ['warn', t('Preempted by a new message', '被新消息打断重想（Preempted）')],
+    acted: ['ok', t('Thought completed with action', '本轮已采取行动')],
+    silent: ['', t('Chose silence', '主动保持沉默')],
+    preempted: ['warn', t('Preempted by a new message', '被新消息打断重想')],
     error: ['bad', t('Execution error', '执行出错')],
     interrupted: ['warn', t('Interrupted', '已中断')],
     unknown: ['warn', t('Outcome unconfirmed', '结果待确认')],
   };
   const labels = { habits: t('Habit', '习惯'), practices: t('Practice', '惯例'), impressions: t('Impression', '印象') };
-  const openMemory = memory => html`<button type="button" class="link" onClick=${() => onMemory(memory.id)}>${memory.title}</button>`;
+  const openMemory = memory => html`<button type="button" class="link" onClick=${() => onMemory(memory.id)}>${memory.title || t('View related memory', '查看关联记忆')}</button>`;
   return html`<aside class="thought-xray" id="thought-xray" aria-label=${t('Thought X-Ray', '思考透视窗')}>
     <header class="thought-xray-head">
       <div class="thought-xray-title"><${Icon} name="pulse" /><strong>${t('Thought X-Ray', '思考透视窗')}</strong></div>
@@ -2194,7 +2200,8 @@ function ThoughtXray({ live, overview, onMemory }) {
             <${Badge} kind=${tone}>${label}<//>
             <time class="mono muted small">${time(card.at)}</time>
           </div>
-          ${card.conversations.length ? html`<p class="mono muted small">${card.conversations.join(' · ')}</p>` : null}
+          ${card.outcome === 'unknown' ? html`<a class="small" href="#/workbench/health">${t('Check action receipts →', '前往健康诊断核查回执 →')}</a>` : null}
+          ${card.conversations.length ? html`<div class="muted small">${card.conversations.map(ref => chat(ref, names.get(ref))).join(' / ')}</div>` : null}
           <section class="thought-xray-recall">
             <h4>${t('Spontaneous recall', '自动唤醒的记忆')}</h4>
             ${card.recalled.length ? card.recalled.map(memory => html`<div key=${memory.id}>
@@ -2221,14 +2228,21 @@ function ThoughtXray({ live, overview, onMemory }) {
             ${card.impressionIndexCount ? html`<span class="muted small">${t(`${card.impressionIndexCount} indexed impressions`, `另有 ${card.impressionIndexCount} 条印象索引`)}</span>` : null}
           </section>
           <section>
-            <h4>${t('Actions & new memories', '本轮动作与新写入记忆')}</h4>
+            <h4>${t('Tools invoked', '本轮发起的调用')}</h4>
             <div class="row wrap">
-              ${card.actionKinds.length ? card.actionKinds.map(name => html`<code class="thought-xray-chip">${name}</code>`)
+              ${card.actionKinds.length ? card.actionKinds.map(name => html`<span class="thought-xray-chip" key=${name}>${actionLabel(name, overview?.instanceMeta)}</span>`)
                 : html`<span class="muted small">${card.outcome ? t('No tools used', '未调用工具') : t('Waiting for the result…', '等待本轮结果…')}</span>`}
             </div>
+            ${card.memoriesWritten.length ? html`<h4>${t('New memories', '新写入的记忆')}</h4>` : null}
             ${card.memoriesWritten.map(memory => html`<div class="row" key=${memory.id}><${Icon} name="memory" />${openMemory(memory)}</div>`)}
             ${card.outcome && !card.memoriesWritten.length ? html`<span class="muted small">${t('No new memories', '未写入新记忆')}</span>` : null}
           </section>
+          <${TechnicalDetails} key=${inspecting} fields=${[
+            ...numberedFields(t('Tool', '工具名'), card.actionKinds),
+            ...numberedFields(t('Conversation', '会话标识'), card.conversations),
+            [t('Thought ID', '思考编号'), card.runId],
+            ...numberedFields(t('Event ID', '事件编号'), card.observationEventIds),
+          ]} />
           ${card.outcome ? html`<footer class="small mono muted">${t(`${card.requestCount} model request${card.requestCount === 1 ? '' : 's'}`, `${card.requestCount} 次模型请求`)} · ${card.durationMs} ms</footer>` : null}
         </article>`;
       })}
@@ -2399,8 +2413,8 @@ export function buildLocalChatInstance(onboarding) {
 }
 
 export function AppViewModal(props) {
-  const revision = useForgetRevision(props.overview, props.live);
-  return html`<${AppView} key=${props.instance.instanceId} ...${props} revision=${revision} />`;
+  const { revision, live } = useCurrentLive(props.overview, props.live);
+  return html`<${AppView} key=${props.instance.instanceId} ...${props} live=${live} revision=${revision} />`;
 }
 
 function AppView({ instance, onClose, live, overview, refresh, onReloaded, revision }) {
@@ -2466,11 +2480,13 @@ function AppView({ instance, onClose, live, overview, refresh, onReloaded, revis
     if (appliedQuery.trim()) params.set('query', appliedQuery.trim());
     if (isLocalChat && appliedRoom.trim()) params.set('roomId', appliedRoom.trim());
     const response = await api(`/api/apps/${encodeURIComponent(instance.instanceId)}/view/${encodeURIComponent(activeView.id)}?${params.toString()}`, { signal });
-    return { revision, data: response.data };
+    return { revision, viewId: activeView.id, query: appliedQuery, data: response.data };
   }, [instance.instanceId, activeView?.id, appliedQuery, appliedRoom, isLocalChat, disconnected, revision]);
 
   // useAsync keeps the last result while loading. Never display an earlier revision.
-  const payload = !invalidated && viewState.data?.revision === revision ? viewState.data.data : undefined;
+  const payload = !invalidated && viewState.data?.revision === revision
+    && (isLocalChat || (viewState.data.viewId === activeView?.id && viewState.data.query === appliedQuery))
+    ? viewState.data.data : undefined;
   const currentRoom = !isLocalChat || !payload?.roomId || payload.roomId === appliedRoom;
   const items = currentRoom && Array.isArray(payload?.items) ? payload.items : [];
   const displayItems = useMemo(() => (isLocalChat ? [...items].reverse() : items), [isLocalChat, items]);
@@ -2615,29 +2631,36 @@ function AppView({ instance, onClose, live, overview, refresh, onReloaded, revis
     const audioSrc = appViewAudioUrl(instance.instanceId, activeView, item);
     const stamp = formatViewTimestamp(item.createdAt ?? item.updatedAt);
     const layout = activeView?.layout ?? 'list';
+    const title = item.title && item.title !== item.mediaRef ? item.title
+      : layout === 'audio' ? t('Voice clip', '语音片段') : t('Untitled', '未命名条目');
+    const mediaDetails = !isLocalChat && !isWorkspace && (item.mediaRef || !item.title)
+      ? html`<${TechnicalDetails} key=${item.mediaRef ?? item.id} fields=${[
+        [t('Media reference', '媒体标识'), item.mediaRef],
+        [t('Item ID', '条目编号'), item.id !== item.mediaRef && item.id],
+      ]} />` : null;
 
     if (layout === 'audio') {
       return html`<article key=${item.id} class="app-view-item app-view-audio-item">
         <div class="row between wrap" style="gap:8px">
           <div class="row" style="gap:8px;min-width:0;flex:1">
             <span class="app-view-audio-icon" aria-hidden="true"><${Icon} name="play" /></span>
-            <strong class="app-view-item-title">${item.title || item.id}</strong>
+            <strong class="app-view-item-title">${title}</strong>
           </div>
           ${stamp ? html`<span class="muted small mono nowrap">${stamp}</span>` : null}
         </div>
         ${item.subtitle ? html`<div class="small muted">${item.subtitle}</div>` : null}
         <div class="row wrap small" style="gap:6px">
           ${item.meta ? html`<${Badge}>${item.meta}<//>` : null}
-          ${item.mediaRef ? html`<span class="os-chip mono">${item.mediaRef}</span>` : null}
         </div>
         ${audioSrc ? html`<audio class="app-view-audio-player" controls preload="none" src=${audioSrc}></audio>` : null}
+        ${mediaDetails}
       </article>`;
     }
 
     if (layout === 'cards' || layout === 'grid') {
       return html`<article key=${item.id} class=${`app-view-item app-view-${layout}-item`}>
         <div class="row between wrap" style="gap:6px;align-items:flex-start">
-          <strong class="app-view-item-title">${item.title || item.id}</strong>
+          <strong class="app-view-item-title">${title}</strong>
           ${href ? html`<button type="button" class="ghost tiny" onClick=${event => { event.stopPropagation(); openExternalUrl(href); }}>${t('Open ↗', '打开 ↗')}</button>` : null}
         </div>
         ${item.subtitle ? html`<div class="small muted app-view-item-sub">${item.subtitle}</div>` : null}
@@ -2645,6 +2668,7 @@ function AppView({ instance, onClose, live, overview, refresh, onReloaded, revis
           <span>${item.meta || ''}</span>
           ${stamp ? html`<span class="mono nowrap">${stamp}</span>` : null}
         </div>
+        ${mediaDetails}
       </article>`;
     }
 
@@ -2665,8 +2689,7 @@ function AppView({ instance, onClose, live, overview, refresh, onReloaded, revis
           <div class="row wrap" style="gap:6px">
             ${isLocalChat && item.media?.length && !item.text && item.text !== undefined ? null : workspacePath
               ? html`<button type="button" class="link app-view-item-title app-view-file-link" onClick=${event => { event.stopPropagation(); openWorkspaceFile(); }}>${item.title || workspacePath}</button>`
-              : html`<strong class="app-view-item-title">${isLocalChat && item.text || item.title || item.id}</strong>`}
-            ${!isLocalChat && item.mediaRef ? html`<span class="os-chip mono">${item.mediaRef}</span>` : null}
+              : html`<strong class="app-view-item-title">${isLocalChat ? item.text || item.title || item.id : title}</strong>`}
           </div>
           ${displaySubtitle ? html`<div class=${`small muted app-view-item-sub${workspacePath ? ' mono' : ''}`}>${displaySubtitle}</div>` : null}
         </div>
@@ -2676,6 +2699,7 @@ function AppView({ instance, onClose, live, overview, refresh, onReloaded, revis
           ${href ? html`<button type="button" class="ghost tiny" onClick=${event => { event.stopPropagation(); openExternalUrl(href); }}>${t('Open ↗', '打开 ↗')}</button>` : null}
         </div>
       </div>
+      ${mediaDetails}
       ${isLocalChat ? html`<${LocalChatMedia} item=${item} instanceId=${instance.instanceId} onPreview=${setPreview} />` : null}
       ${isLocalChat && item.roomId ? html`<div class="small muted app-view-item-meta">
         ${item.roomType === 'group' ? t('Group', '群聊') : t('Private', '私聊')} · ${item.roomId}
@@ -2775,6 +2799,7 @@ function AppView({ instance, onClose, live, overview, refresh, onReloaded, revis
         <div class="row wrap" style="gap:8px;min-width:0">
           <span class=${`dot ${replyStatus.tone === 'muted' ? '' : replyStatus.tone}`}></span>
           <strong>${replyStatus.label}</strong>
+          ${replyStatus.kind === 'unknown' ? html`<a href="#/workbench/health">${t('Check receipts', '核查回执')}</a>` : null}
           ${replyStatus.detail ? html`<span class="small">${replyStatus.detail}</span>` : null}
         </div>
         ${replyStatus.kind === 'paused' && overview?.daemon?.running && live?.connected !== false ? html`
@@ -2865,7 +2890,7 @@ function AppView({ instance, onClose, live, overview, refresh, onReloaded, revis
     ${isLocalChat ? html`
       <div class=${`local-chat-layout${xrayOpen ? ' with-xray' : ''}`}>
         <div class="local-chat-room">${localChatContent}</div>
-        ${xrayOpen ? html`<${ThoughtXray} key=${revision} live=${live} overview=${overview} onMemory=${setMemoryId} />` : null}
+        ${xrayOpen ? html`<${ThoughtXray} key=${revision} live=${live} overview=${overview} onMemory=${setMemoryId} inspecting=${Boolean(memoryId)} />` : null}
       </div>
     ` : genericContent}
   <//>

@@ -3,7 +3,7 @@ import {
   ago, api, Badge, Card, confirmAction, duration, EmptyState, failed, formatBytes, fullDate, html, Loading, Modal, number, PageHeader, percent, StatTile, Tabs, t, time, toast, useAsync, useEffect, useLayoutEffect, useState,
 } from '../lib.js';
 import { Icon } from '../icons.js';
-import { MemoryDetailModal, memoryKindLabel } from '../memory-modals.js';
+import { MemoryDetailModal, memoryKindLabel, sourceKindLabel } from '../memory-modals.js';
 import { ReplayCaptureModal } from '../replay-capture.js';
 import { useForgetRevision } from './chronicle.js';
 
@@ -252,7 +252,7 @@ function ReplayWorkbench() {
           <div class="compact-list">${recentState.data.items.slice(0, 12).map(ev => html`
             <div key=${ev.id} class="compact-list-item">
               <div class="row between wrap">
-                <span class="small"><strong>${ev.actorName || ev.kind}</strong>${ev.conversationName ? html` · <span class="muted">${ev.conversationName}</span>` : null} · <span class="mono muted">${time(ev.at, false)}</span></span>
+                <span class="small"><strong>${ev.actorName || sourceKindLabel(ev.kind)}</strong>${ev.conversationName ? html` · <span class="muted">${ev.conversationName}</span>` : null} · <span class="mono muted">${time(ev.at, false)}</span></span>
                 <button class="ghost tiny" onClick=${() => setCaptureSeed({
                   id: ev.id, triggers: [ev.id], at: ev.at, query: ev.text.slice(0, 160),
                   preview: { sender: ev.actorName, conversation: ev.conversation, conversationName: ev.conversationName, text: ev.text, eventKind: ev.kind },
@@ -999,7 +999,7 @@ function HealthDiagnostics({ daemonRunning, lastRestore, onRestored, onDismissRe
               ${data.embeddingIndex.rejectedMemories.length ? html`<h3>${t('Rejected memories', '被拒记忆')}</h3>
                 <div class="compact-list">${data.embeddingIndex.rejectedMemories.map(item => html`<div key=${item.memoryId} class="compact-list-item">
                   <div class="row between wrap">
-                    <button class="link small" onClick=${() => setInspectMemoryId(item.memoryId)}>${item.title ?? item.memoryId}</button>
+                    <button class="link small" onClick=${() => setInspectMemoryId(item.memoryId)}>${item.title || t('View related memory', '查看关联记忆')}</button>
                     <span class="muted small mono">${time(item.at, false)}</span>
                   </div>
                   <div class="small error">${item.message}</div>

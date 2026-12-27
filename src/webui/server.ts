@@ -900,6 +900,7 @@ export class WebUi {
       const context = config ? this.continuity(config) : null;
       const personaFile = (() => { try { return this.files.personaPath(raw); } catch { return undefined; } })();
       const credentials = this.files.credentials();
+      const changed = changedSince(startedAt, { config: this.files.configPath, persona: personaFile, prompt: this.files.activePromptPath(raw), credentials: credentials.paths.file });
       const onboarding = this.onboardingSummary(raw, config, {
         daemonRunning: running,
         personaPath: personaFile,
@@ -918,7 +919,10 @@ export class WebUi {
           error,
           embedding: { enabled: config ? config.embedding.enabled : raw.embedding?.enabled === true },
         },
-        daemon: { running, pid, startedAt, changed: changedSince(startedAt, { config: this.files.configPath, persona: personaFile, prompt: this.files.activePromptPath(raw), credentials: credentials.paths.file }) },
+        daemon: { running, pid, startedAt, changed },
+        // A pending config edit may give an existing tool namespace a different meaning.
+        instanceMeta: config && !changed.includes('config')
+          ? Object.entries(config.apps).map(([instanceId, instance]) => ({ instanceId, appId: instance.app })) : [],
         service: serviceBackend ? await serviceBackend.state() : null,
         desktop: this.desktopInfoPayload(),
         live: { connected: this.mirror.connected, message: this.mirror.message },
@@ -2440,7 +2444,7 @@ export class WebUi {
     this.on('GET', '/api/memory/:id', ({ params }) => {
       const id = decoded(params[0]!);
       if (!id) throw new HttpError(400, 'Invalid memory ID.');
-      return this.reader.memory(id) ?? null;
+      return this.reader.memory(id, [...this.allKnownSecrets(), this.token]) ?? null;
     });
     this.on('POST', '/api/memory/:id/correct', ({ params, body }) => {
       if (typeof body.content !== 'string' || !body.content.trim()) throw new HttpError(400, 'Correction content is required.');
@@ -2453,10 +2457,22 @@ export class WebUi {
       if (!id) throw new HttpError(400, 'Invalid memory ID.');
       return this.control(['memory', 'retire', id]);
     });
-    this.on('POST', '/api/memory/:id/forget', ({ params, body }) => {
+    this.on('POST', '/api/memory/:id/forget', async ({ params, body }) => {
       const id = decoded(params[0]!);
       if (!id) throw new HttpError(400, 'Invalid memory ID.');
-      return this.control(['memory', 'forget', id], body.yes === true);
+      const reader = this.reader;
+      const result = await this.control(['memory', 'forget', id], body.yes === true);
+      if (body.yes === true || !isPlainObject(result) || !Array.isArray(result.affectedIds)) return result;
+      if (reader !== this.reader) throw new HttpError(409, 'Database changed. Reopen the preview. / 数据库已更换，请重新预览。');
+      const { affectedIds } = result;
+      const message = 'Forgetting also removes original sources and dependent records. / 遗忘也会删除原始依据和依赖记录。';
+      try {
+        const affectedItems = reader.affectedItems(affectedIds, [...this.allKnownSecrets(), this.token]);
+        return { affectedIds, affectedItems, message };
+      } catch {
+        // Summary data is optional. A failed read must never hide the original plan.
+        return { affectedIds, message };
+      }
     });
 
     this.on('GET', '/api/providers', () => ({ providers: this.providers.list(this.files.raw()) }));

@@ -108,7 +108,7 @@ test('reply status separates errors, disconnections, pause, thinking, received, 
       live: onlineLive({ status: { paused: false, busy: { stage: 'tool', tool: 'recall', since: 100 } } }),
     });
     assert.equal(acting.kind, 'thinking');
-    assert.match(acting.detail, /recall/);
+    assert.match(acting.detail, /Search memories/);
 
     // 5. Pending / just-sent message reports received.
     const received = computeRoomReplyStatus({
@@ -269,7 +269,7 @@ test('feed-model highlights silent runs, failed runs, and local-chat send_messag
     assert.equal(failed.title, '本轮思考出现错误');
     assert.equal(failed.level, 'alert');
 
-    const localSend = presentItem({ id: 'a:1', at: 400, type: 'action', actionKind: 'local_main__send_message', title: 'local_main__send_message', text: '{"text":"你好"}', state: 'success' });
+    const localSend = presentItem({ id: 'a:1', at: 400, type: 'action', actionKind: 'local_main__send_message', title: 'local_main__send_message', text: '{"text":"你好"}', state: 'success' }, { instanceMeta: [instance] });
     assert.equal(localSend.level, 'primary');
     assert.equal(localSend.message.direction, 'outgoing');
     assert.equal(localSend.text, '你好');

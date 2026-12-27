@@ -1,3 +1,4 @@
+import { actionLabel } from './action-labels.js';
 import { t } from './lib.js';
 
 const ERROR_TRACE_NAMES = new Set(['thought_error', 'runtime_error', 'connection_error']);
@@ -7,9 +8,9 @@ export function isSilentRun(item) {
   return Boolean(item && item.state === 'done' && item.actionCount === 0);
 }
 
-function busyDetail(busy) {
+function busyDetail(busy, instances) {
   if (!busy) return t('Working on a thought…', '正在思考中…');
-  const tool = busy.tool ? ` (${busy.tool})` : '';
+  const tool = busy.tool ? ` (${actionLabel(busy.tool, instances)})` : '';
   switch (busy.stage) {
     case 'preparing':
       return t('Preparing context for this thought.', '正在整理本轮思考的上下文。');
@@ -211,7 +212,7 @@ export function computeOverallReplyStatus({ overview, live, now = Date.now() } =
       kind: 'thinking',
       tone: 'info',
       label: busyLabelShort(busy),
-      detail: busyDetail(busy),
+      detail: busyDetail(busy, overview?.instanceMeta),
     };
   }
 
@@ -307,10 +308,10 @@ function viewItemIsOutgoing(meta) {
   return typeof meta === 'string' && /^outgoing\b/.test(meta.trim());
 }
 
-function isOutgoingLocalAction(item) {
+function isOutgoingLocalAction(item, instance) {
   if (!item || item.type !== 'action') return false;
   if (item.message?.direction === 'outgoing') return true;
-  return typeof item.actionKind === 'string' && /(?:^|__)send_message$/.test(item.actionKind);
+  return instance?.appId === 'local-chat' && item.actionKind === `${instance.instanceId}__send_message`;
 }
 
 export function hasChatReceipt(sent, liveItems, viewItems) {
@@ -391,7 +392,7 @@ export function computeRoomReplyStatus({
     if (!item || item.source !== conversation) continue;
     if (item.type === 'environment' && item.eventKind === 'message' && item.message?.direction !== 'outgoing') {
       if (!roomIncoming || Number(item.at ?? 0) >= Number(roomIncoming.at ?? 0)) roomIncoming = item;
-    } else if (isOutgoingLocalAction(item)) {
+    } else if (isOutgoingLocalAction(item, instance)) {
       if (!roomOutgoing || Number(item.at ?? 0) >= Number(roomOutgoing.at ?? 0)) roomOutgoing = item;
     }
   }
@@ -462,7 +463,7 @@ export function computeRoomReplyStatus({
   if (!matchingRun && incomingCoveredByLive) {
     const card = thoughtXrayRuns(items).find(run => run.observationEventIds.includes(roomIncoming.id));
     if (card?.outcome) matchingRun = {
-      runId: card.runId, actionCount: card.outcome === 'silent' ? 0 : 1,
+      runId: card.runId, outcome: card.outcome,
       state: ({ acted: 'done', silent: 'done', preempted: 'interrupted' })[card.outcome] ?? card.outcome,
     };
   }
@@ -477,7 +478,7 @@ export function computeRoomReplyStatus({
       tone: 'info',
       label: busyLabelShort(busy),
       detail: coversRoom
-        ? busyDetail(busy)
+        ? busyDetail(busy, overview?.instanceMeta)
         : hasUnrepliedIncoming
           ? t('Your message is queued while they finish another thought.', '正在想别的事，你的消息已排队。')
           : t('Thinking about something else.', '正在想别的事。'),
@@ -529,7 +530,7 @@ export function computeRoomReplyStatus({
         };
       }
       if (matchingRun.state === 'done') {
-        if (isSilentRun(matchingRun)) {
+        if (matchingRun.outcome === 'silent' || isSilentRun(matchingRun)) {
           return {
             kind: 'silent',
             tone: 'muted',
@@ -541,7 +542,7 @@ export function computeRoomReplyStatus({
           kind: 'silent',
           tone: 'muted',
           label: t('No reply in this room', '本房间暂未回复'),
-          detail: t('Another action was completed.', '本轮执行了其他行动。'),
+          detail: t('No reply is recorded for this room in that thought.', '本轮没有这个房间的回复记录。'),
         };
       }
     }

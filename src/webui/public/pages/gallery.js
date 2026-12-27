@@ -1,3 +1,7 @@
+import { actionLabel } from '../action-labels.js';
+import { distinctNames } from '../feed-model.js';
+import { TechnicalDetails } from '../technical-details.js';
+import { useForgetRevision } from './chronicle.js';
 import { api, Badge, confirmAction, EmptyState, html, Loading, Modal, PageHeader, t, toast, useAsync, useEffect, useOperation, useRef, useState } from '../lib.js';
 import { Icon } from '../icons.js';
 import { useUnsavedChanges } from '../navigation.js';
@@ -8,7 +12,7 @@ const size = value => value < 1024 * 1024 ? `${Math.round(value / 1024)} KB` : `
 const name = item => item.title || t('Untitled image', '未命名作品');
 const outcomes = () => ({ success: t('Confirmed', '已成功'), failed: t('Failed', '失败'), unknown: t('Unconfirmed', '结果不确定'), pending: t('In progress', '进行中') });
 
-function DrawingDetails({ id, onClose, onChange, onSelect, canEdit }) {
+function DrawingDetails({ instanceMeta, id, onClose, onChange, onSelect, canEdit }) {
   const [item, setItem] = useState();
   const [draft, setDraft] = useState();
   const [error, setError] = useState();
@@ -65,6 +69,8 @@ function DrawingDetails({ id, onClose, onChange, onSelect, canEdit }) {
       catch (error) { setError(error); }
     });
   };
+  const chat = distinctNames([...(item?.sources ?? []).map(src => [src.conversation]), ...(item?.uses ?? []).map(use => [use.target])]);
+  const person = distinctNames((item?.sources ?? []).map(src => [src.person, src.name]));
   return html`<${Modal} wide class="gallery-modal" busy=${busy} title=${item ? name(item) : t('Work details', '作品详情')} onClose=${() => leave(onClose)} footer=${item && !item.deletedAt ? html`
     <button class="danger" disabled=${busy || !canEdit} onClick=${remove}>${t('Delete', '删除作品')}</button>
     <span class="spacer"></span>
@@ -76,7 +82,6 @@ function DrawingDetails({ id, onClose, onChange, onSelect, canEdit }) {
           ${item.available ? html`<img src=${imageUrl(id)} alt=${item.description || name(item)} /><a class="button ghost" href=${imageUrl(id, '?download=true')} download>${t('Download original', '下载原图')}</a>` : html`<div class="empty-state">${item.deletedAt ? t('This work has been deleted.', '作品已删除') : t('The original file is missing.', '原图文件缺失')}</div>`}
           <p class="muted small">${item.width && item.height ? `${item.width} × ${item.height} · ` : ''}${size(item.bytes)} · ${date(item.createdAt)}</p>
           ${item.timeSource === 'file' ? html`<p class="muted small">${t('Date recovered from the file; creation details are unknown.', '日期来自历史文件，原始创作信息未知。')}</p>` : null}
-          <code class="gallery-id">${id}</code>
         </div>
         <form id="gallery-edit" onSubmit=${save} class="gallery-form">
           <fieldset disabled=${busy || !canEdit || Boolean(item.deletedAt)} onFocusIn=${event => { lastField.current = event.target; }}>
@@ -88,17 +93,47 @@ function DrawingDetails({ id, onClose, onChange, onSelect, canEdit }) {
           </fieldset>
           ${!canEdit ? html`<p class="muted small">${t('Start the service to organize works.', '启动服务后可整理作品。')}</p>` : null}
           <details open><summary>${t('Creation prompt', '创作提示词')}</summary><p class="gallery-prose">${item.prompt || t('Unknown', '未知')}</p><p class="muted small">${t('Image model', '绘画模型')}：${item.model || t('Unknown', '未知')}${item.transparentBackground ? html` · <${Badge}>${t('Transparent background', '透明背景')}<//>` : null}</p>
-            ${item.references?.length ? html`<div class="gallery-refs"><div class="muted small">${t('Reference images', '参考图片')}</div><ul>${item.references.map((ref, idx) => html`<li key=${idx} class="small"><span>${t(`Image ${idx + 1}`, `图 ${idx + 1}`)}：</span>${ref.drawingId ? html`<button type="button" class="link" onClick=${() => leave(() => onSelect?.(ref.drawingId))}>${ref.drawingId}</button>` : html`<code>${ref.eventId}${ref.url ? ` (${ref.url})` : ` #${ref.index}`}</code>`}</li>`)}</ul></div>` : null}
+            ${item.references?.length ? html`<div class="gallery-refs"><div class="muted small">${t('Reference images', '参考图片')}</div><ul>${item.references.map((ref, idx) => html`<li key=${idx} class="small"><span>${t(`Image ${idx + 1}`, `图 ${idx + 1}`)}：</span>${ref.drawingId ? html`<button type="button" class="link" onClick=${() => leave(() => onSelect?.(ref.drawingId))}>${t('View referenced work', '查看参考作品')}</button>` : ref.url ? t('Image from a link', '链接图片') : t(`Event image #${ref.index ?? 0}`, `事件图片 #${ref.index ?? 0}`)}</li>`)}</ul></div>` : null}
           </details>
         </form>
       </div>
-      <div class="gallery-history"><h3>${t('Creation context', '创作来源')}</h3>${item.sources.length ? item.sources.map(source => html`<div class="gallery-source"><div class="muted small">${source.conversation || '—'} · ${source.name || source.person || ''} · ${date(source.at)}</div><p>${source.text || t('Original record is unavailable.', '原始记录不可用。')}</p></div>`) : html`<p class="muted">${t('No recorded social context.', '没有已记录的聊天来源。')}</p>`}
-        <h3>${t('Usage history', '使用记录')}</h3>${item.uses.length ? html`<div class="table-wrap"><table class="table small"><thead><tr><th>${t('Time', '时间')}</th><th>${t('Destination', '去向')}</th><th>${t('Action', '操作')}</th><th>${t('Outcome', '结果')}</th></tr></thead><tbody>${item.uses.map(use => html`<tr key=${use.id}><td>${date(use.at)}</td><td>${use.target}</td><td>${use.kind}</td><td><${Badge} kind=${use.status === 'success' ? 'ok' : use.status === 'failed' ? 'bad' : 'warn'}>${outcomes()[use.status] || use.status}<//></td></tr>`)}</tbody></table></div>` : html`<p class="muted">${t('No recorded use yet.', '还没有使用记录。')}</p>`}
-      </div>`}
+      <div class="gallery-history"><h3>${t('Creation context', '创作来源')}</h3>${item.sources.length ? item.sources.map(source => html`<div class="gallery-source"><div class="muted small">${[chat(source.conversation), person(source.person, source.name), source.at && date(source.at)].filter(Boolean).join(' · ')}</div><p>${source.text || t('Original record is unavailable.', '原始记录不可用。')}</p></div>`) : html`<p class="muted">${t('No recorded social context.', '没有已记录的聊天来源。')}</p>`}
+        <h3>${t('Usage history', '使用记录')}</h3>${item.uses.length ? html`<div class="compact-list">${item.uses.map(use => html`
+          <div key=${use.id} class="compact-list-item">
+            <div class="row between wrap small">
+              <strong>${actionLabel(use.kind, instanceMeta)}</strong>
+              <${Badge} kind=${use.status === 'success' ? 'ok' : use.status === 'failed' ? 'bad' : 'warn'}>${outcomes()[use.status] || use.status}<//>
+            </div>
+            <div class="muted small">${[use.target !== use.kind && chat(use.target), date(use.at)].filter(Boolean).join(' · ')}</div>
+            ${use.status === 'unknown' ? html`<a class="small" href="#/workbench/health">${t('Check receipts', '核查回执')}</a>` : null}
+          </div>`)}</div>` : html`<p class="muted">${t('No recorded use yet.', '还没有使用记录。')}</p>`}
+      </div>
+      <${TechnicalDetails} fields=${[
+        [t('Artwork ID', '作品编号'), id],
+        ...(item.references ?? []).flatMap((ref, i) => [
+          [t(`Reference ${i + 1}`, `参考图 ${i + 1}`), ref.drawingId ?? ref.eventId],
+          [t(`Image URL ${i + 1}`, `图片链接 ${i + 1}`), ref.url],
+        ]),
+        ...item.sources.flatMap((src, i) => [
+          [t(`Source ${i + 1}`, `来源 ${i + 1}`), src.id],
+          [t(`Conversation ${i + 1}`, `会话 ${i + 1}`), src.conversation],
+          [t(`Speaker ${i + 1}`, `发言人 ${i + 1}`), src.person],
+        ]),
+        ...item.uses.flatMap((use, i) => [
+          [t(`Action ID ${i + 1}`, `行动编号 ${i + 1}`), use.id],
+          [t(`Action ${i + 1}`, `行动名 ${i + 1}`), use.kind],
+          [t(`Destination ${i + 1}`, `去向 ${i + 1}`), use.target !== use.kind && use.target],
+        ]),
+      ]} />`}
   <//>`;
 }
 
-export function GalleryPage({ overview }) {
+export function GalleryPage({ overview, live }) {
+  const revision = useForgetRevision(overview, live);
+  return html`<${GalleryView} key=${revision} overview=${overview} />`;
+}
+
+function GalleryView({ overview }) {
   const [form, setForm] = useState({ query: '', tag: '', person: '', conversation: '', from: '', to: '', view: 'active' });
   const [filter, setFilter] = useState(form);
   const [offset, setOffset] = useState(0);
@@ -148,6 +183,6 @@ export function GalleryPage({ overview }) {
           : html`<a class="button" href="#/models/drawing">${t('Drawing settings', '设置画图模型')}</a>`} /></div>`}
       ${offset || state.data.total > 24 ? html`<div class="row between gallery-pagination"><button class="ghost" disabled=${offset === 0 || state.loading} onClick=${() => setOffset(value => Math.max(0, value - 24))}>${t('Previous', '上一页')}</button><span class="muted small">${Math.floor(offset / 24) + 1} / ${Math.max(1, Math.ceil(state.data.total / 24))}</span><button class="ghost" disabled=${state.data.nextOffset === null || state.loading} onClick=${() => setOffset(state.data.nextOffset)}>${t('Next', '下一页')}</button></div>` : null}
     `}
-    ${selected ? html`<${DrawingDetails} key=${selected} id=${selected} onClose=${() => setSelected(undefined)} onChange=${refresh} onSelect=${setSelected} canEdit=${overview.daemon.running} />` : null}
+    ${selected ? html`<${DrawingDetails} instanceMeta=${overview.instanceMeta} key=${selected} id=${selected} onClose=${() => setSelected(undefined)} onChange=${refresh} onSelect=${setSelected} canEdit=${overview.daemon.running} />` : null}
   `;
 }

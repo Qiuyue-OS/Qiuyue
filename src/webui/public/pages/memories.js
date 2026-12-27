@@ -1,3 +1,6 @@
+import { distinctNames } from '../feed-model.js';
+import { TechnicalField } from '../technical-details.js';
+import { useForgetRevision } from './chronicle.js';
 import { useSection } from '../navigation.js';
 import {
   ago, api, Badge, Card, confirmAction, editorialDate, EmptyState, failed, fullDate, html, Loading, number, PageHeader, StatTile, Tabs, t, time, toast, useAsync, useEffect, useMemo, useState,
@@ -5,7 +8,7 @@ import {
 import { Icon } from '../icons.js';
 import { Markdown } from '../markdown.js';
 import {
-  CorrectMemoryModal, ForgetMemoryModal, MemoryDetailModal, memoryKindLabel, memoryKindTone, RetireMemoryModal, scopeLabel,
+  CorrectMemoryModal, ForgetMemoryModal, MemoryDetailModal, memoryKindLabel, memoryKindTone, RetireMemoryModal, scopeLabel, sourceKindLabel,
 } from '../memory-modals.js';
 import { ReplayCaptureModal } from '../replay-capture.js';
 
@@ -101,7 +104,7 @@ function DiaryTimeline({ onInspect, onAction, version, identityName }) {
                     <div class="diary-sources">
                       <span class="muted small">${t('Grounded in:', '关联依据：')}</span>
                       ${entry.sourcePreviews.map(src => html`<span key=${src.id} class="source-pill" title=${src.text}>
-                        ${src.actorName ? `${src.actorName}: ` : ''}${src.text ? src.text.slice(0, 48) + (src.text.length > 48 ? '…' : '') : src.id}
+                        ${src.actorName ? `${src.actorName}: ` : ''}${src.text ? src.text.slice(0, 48) + (src.text.length > 48 ? '…' : '') : sourceKindLabel(src.kind)}
                       </span>`)}
                     </div>` : null}
                   <footer class="diary-card-foot row wrap">
@@ -141,10 +144,12 @@ function PeopleDirectory({ onInspect, onAction, onCaptureReplay, onChanged, daem
   }, [people, selectedRef]);
 
   const detail = useAsync(
-    () => selectedRef ? api(`/api/people/${encodeURIComponent(selectedRef)}`) : Promise.resolve(null),
+    signal => selectedRef ? api(`/api/people/${encodeURIComponent(selectedRef)}`, { signal }) : Promise.resolve(null),
     [selectedRef, version],
   );
-  const profile = detail.data;
+  const profile = detail.data?.personRef === selectedRef ? detail.data : undefined;
+  const personName = distinctNames(people.map(p => [p.personRef, p.name]));
+  const chat = distinctNames((profile?.interactions.conversations ?? []).map(c => [c.ref, c.name]));
 
   const linkPerson = async event => {
     event.preventDefault();
@@ -197,7 +202,7 @@ function PeopleDirectory({ onInspect, onAction, onCaptureReplay, onChanged, daem
               <span class="person-avatar" aria-hidden="true">${[...person.name][0] ?? '?'}</span>
               <span class="person-row-main">
                 <span class="row between">
-                  <strong class="person-name">${person.name}</strong>
+                  <strong class="person-name">${personName(person.personRef, person.name)}</strong>
                   <span class="muted small mono">${person.lastInteractionAt ? time(person.lastInteractionAt, false) : '—'}</span>
                 </span>
                 <span class="person-row-sub muted small">
@@ -223,7 +228,6 @@ function PeopleDirectory({ onInspect, onAction, onCaptureReplay, onChanged, daem
               <div class="row wrap">
                 <h2>${profile.name}</h2>
                 <${Badge} kind="info">${profile.platform}<//>
-                <code class="mono small muted">${profile.personRef}</code>
               </div>
               <div class="person-hero-stats row wrap muted small">
                 <span>${t(plural(profile.impressions.length, 'active impression', 'active impressions'), `${profile.impressions.length} 条当前印象`)}</span>
@@ -267,14 +271,15 @@ function PeopleDirectory({ onInspect, onAction, onCaptureReplay, onChanged, daem
 
         <${Card} title=${t('Cross-platform identity links', '跨平台身份关联')}
           subtitle=${t('Link accounts of the same person to share impressions across platforms.', '关联同一人的不同账号，在各平台共享对这个人的印象。')}>
+          <${TechnicalField} key=${profile.personRef} label=${t('This account', '当前账号')} value=${profile.personRef} />
           ${profile.linkedAccounts?.length ? html`<div class="compact-list" style="margin-bottom:12px">
             ${profile.linkedAccounts.map(peer => html`<div key=${peer.personRef} class="compact-list-item row between wrap">
               <span class="row wrap">
                 <${Badge} kind="info">${peer.platform}<//>
                 <button type="button" class="link" onClick=${() => setSelectedRef(peer.personRef)}><strong>${peer.name}</strong></button>
-                <code class="mono small muted">${peer.personRef}</code>
                 ${!peer.direct ? html`<${Badge}>${t('transitive', '传递关联')}<//>` : null}
               </span>
+              <${TechnicalField} label=${t('Linked account', '关联账号')} value=${peer.personRef} />
               ${peer.direct ? html`<button type="button" class="ghost tiny danger" disabled=${!daemonRunning || linkBusy} onClick=${() => unlinkPerson(peer.personRef)}>${t('Unlink', '解除关联')}</button>` : null}
             </div>`)}
           </div>` : html`<p class="muted small" style="margin-bottom:12px">${t('No linked accounts on other platforms yet.', '暂未关联其他平台的账号。')}</p>`}
@@ -353,13 +358,13 @@ function PeopleDirectory({ onInspect, onAction, onCaptureReplay, onChanged, daem
 
           <${Card} title=${t('Recent activity', '近期互动')} subtitle=${t('Conversations and recent messages observed from this person.', '参与过的会话与最近观察到的消息。')}>
             ${profile.interactions.conversations.length ? html`<div class="chips" style="margin:0 0 14px">
-              ${profile.interactions.conversations.map(conv => html`<span key=${conv.ref} class="chip small">${conv.name} <strong>${conv.count}</strong></span>`)}
+              ${profile.interactions.conversations.map(conv => html`<span key=${conv.ref} class="chip small">${chat(conv.ref, conv.name)} <strong>${conv.count}</strong></span>`)}
             </div>` : null}
             ${profile.interactions.recentEvents.length ? html`<div class="compact-list">
               ${profile.interactions.recentEvents.map(ev => html`
                 <div key=${ev.id} class="compact-list-item">
                   <div class="row wrap between">
-                    <span class="muted small">${ev.conversationName ?? ev.conversation ?? ev.kind} · <span class="mono">${time(ev.at, false)}</span></span>
+                    <span class="muted small">${chat(ev.conversation, ev.conversationName) || sourceKindLabel(ev.kind)} · <span class="mono">${time(ev.at, false)}</span></span>
                     <button class="ghost tiny hover-reveal-action" onClick=${() => onCaptureReplay({
                       id: ev.id, triggers: [ev.id], at: ev.at, query: ev.text.slice(0, 140),
                       preview: { sender: profile.name, conversation: ev.conversation, conversationName: ev.conversationName, text: ev.text, eventKind: ev.kind },
@@ -406,6 +411,7 @@ function AllMemoriesExplorer({ onInspect, onAction, version }) {
   }, [query, kind, active, fictional, scope, offset, version]);
 
   const data = state.data;
+  const scopeName = distinctNames((data?.scopes ?? []).map(item => [item.scope, scopeLabel(item)]));
   const submit = event => { event.preventDefault(); setOffset(0); setQuery(queryInput); };
 
   return html`<div class="stack">
@@ -422,7 +428,7 @@ function AllMemoriesExplorer({ onInspect, onAction, version }) {
         <select aria-label=${t('Scope filter', '范围筛选')} value=${scope} onChange=${event => { setOffset(0); setScope(event.currentTarget.value); }}>
           <option value="">${t('All scopes', '全部范围')}</option>
           <option value="__unscoped__">${t('Unscoped (experiences/notes)', '无范围限定（经历/随笔等）')}</option>
-          ${(data?.scopes ?? []).map(item => html`<option key=${item.scope} value=${item.scope}>${item.scopeName ? `${item.scopeName} (${item.count})` : `${item.scope} (${item.count})`}</option>`)}
+          ${(data?.scopes ?? []).map(item => html`<option key=${item.scope} value=${item.scope}>${scopeName(item.scope, scopeLabel(item))} (${item.count})</option>`)}
         </select>
         <select aria-label=${t('Reality filter', '虚构筛选')} value=${fictional} onChange=${event => { setOffset(0); setFictional(event.currentTarget.value); }}>
           <option value="all">${t('Actual & fiction', '全部（实际+虚构）')}</option>
@@ -462,7 +468,7 @@ function AllMemoriesExplorer({ onInspect, onAction, version }) {
                 <${Badge} kind=${memoryKindTone(entry.kind)}>${memoryKindLabel(entry.kind)}<//>
                 ${!entry.active ? html`<${Badge} kind="warn">${t('Historical', '历史')}<//>` : null}
                 ${entry.fictional ? html`<${Badge} kind="warn">${t('Fictional', '虚构')}<//>` : null}
-                ${entry.scope ? html`<span class="scope-tag">${scopeLabel(entry)}</span>` : null}
+                ${entry.scope ? html`<span class="scope-tag">${scopeName(entry.scope, scopeLabel(entry))}</span>` : null}
               </div>
               <span class="muted small mono">${fullDate(entry.createdAt)} · ${t('imp', '重要度')} ${entry.importance}</span>
             </header>
@@ -492,9 +498,15 @@ function AllMemoriesExplorer({ onInspect, onAction, version }) {
   </div>`;
 }
 
-export function MemoriesPage({ overview, subtab }) {
+export function MemoriesPage(props) {
+  const revision = useForgetRevision(props.overview, props.live);
+  return html`<${MemoriesView} key=${revision} ...${props} />`;
+}
+
+function MemoriesView({ overview, subtab }) {
   const [tab, setTab] = useSection('memories', subtab, ['diary', 'people', 'all']);
   const [version, setVersion] = useState(0);
+  const [forgotten, setForgotten] = useState(0);
   const [inspectId, setInspectId] = useState(null);
   const [actionDialog, setActionDialog] = useState(null);
   const [replaySeed, setReplaySeed] = useState(null);
@@ -502,7 +514,11 @@ export function MemoriesPage({ overview, subtab }) {
 
   const bump = () => setVersion(v => v + 1);
   const openAction = (type, entry) => { setInspectId(null); setActionDialog({ type, entry }); };
-  const finishAction = () => { setActionDialog(null); bump(); };
+  const finishAction = () => {
+    if (actionDialog.type === 'forget') setForgotten(n => n + 1);
+    setActionDialog(null);
+    bump();
+  };
 
   const identityName = overview?.identityName || t('Digital Life', '数字生命');
 
@@ -513,9 +529,9 @@ export function MemoriesPage({ overview, subtab }) {
       ['people', t('People & impressions', '人物与印象')],
       ['all', t('All memories', '全部记忆')],
     ]} />
-    ${tab === 'diary' ? html`<${DiaryTimeline} onInspect=${setInspectId} onAction=${openAction} version=${version} identityName=${identityName} />` : null}
-    ${tab === 'people' ? html`<${PeopleDirectory} onInspect=${setInspectId} onAction=${openAction} onCaptureReplay=${setReplaySeed} onChanged=${bump} daemonRunning=${Boolean(overview?.daemon?.running)} version=${version} identityName=${identityName} />` : null}
-    ${tab === 'all' ? html`<${AllMemoriesExplorer} onInspect=${setInspectId} onAction=${openAction} version=${version} />` : null}
+    ${tab === 'diary' ? html`<${DiaryTimeline} key=${forgotten} onInspect=${setInspectId} onAction=${openAction} version=${version} identityName=${identityName} />` : null}
+    ${tab === 'people' ? html`<${PeopleDirectory} key=${forgotten} onInspect=${setInspectId} onAction=${openAction} onCaptureReplay=${setReplaySeed} onChanged=${bump} daemonRunning=${Boolean(overview?.daemon?.running)} version=${version} identityName=${identityName} />` : null}
+    ${tab === 'all' ? html`<${AllMemoriesExplorer} key=${forgotten} onInspect=${setInspectId} onAction=${openAction} version=${version} />` : null}
 
     ${inspectId ? html`<${MemoryDetailModal} id=${inspectId} onClose=${() => setInspectId(null)} onSelectMemory=${setInspectId} onAction=${openAction} />` : null}
     ${actionDialog?.type === 'correct' ? html`<${CorrectMemoryModal} entry=${actionDialog.entry} onClose=${() => setActionDialog(null)} onDone=${finishAction} />` : null}

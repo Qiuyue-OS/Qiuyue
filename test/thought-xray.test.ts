@@ -534,7 +534,7 @@ test('group status separates debounce, rest, addressing and silence from other r
   const out = { type: 'action', source, state: 'success', at: 260, actionKind: 'local_main__send_message' };
   const view = { id: 'm1', roomId: 'tea', roomType: 'group', direction: 'incoming', createdAt: new Date(150).toISOString(), addressed: false };
   const check = (items: unknown[], extra: Record<string, unknown> = {}, display = {}) => status({
-    instance: { accountId: 'desk' }, roomId: 'tea', viewItems: [view], live: { connected: true, status: display, items }, ...extra,
+    instance: { instanceId: 'local_main', appId: 'local-chat', accountId: 'desk' }, roomId: 'tea', viewItems: [view], live: { connected: true, status: display, items }, ...extra,
   });
   const waiting = check([incoming, { ...out, source: 'local:desk:private:tea' }]);
   assert.equal(waiting.kind, 'received');
@@ -578,8 +578,8 @@ function mountChat(t: TestContext, fetch: (url: string, options: RequestInit) =>
     instanceId: 'local_main', appId: 'local-chat', accountId: 'desk', name: 'Local Chat',
     views: [{ id: 'messages', title: 'Messages', layout: 'list' }],
   };
-  const show = async (items: unknown[] = []) => {
-    await act(() => { render(html`<${AppViewModal} instance=${instance} live=${{ connected: true, items }} />`, mount); });
+  const show = async (items: unknown[] = [], overview = {}) => {
+    await act(() => { render(html`<${AppViewModal} instance=${instance} overview=${overview} live=${{ connected: true, items }} />`, mount); });
     await act(() => setImmediate());
   };
   const click = async (selector: string) => {
@@ -693,7 +693,13 @@ test('chat renders trusted images and voice, shows memory evidence, and invalida
   await click('.local-chat-xray-toggle');
   const card = root.querySelector('.thought-xray-card');
   assert.ok(card);
-  for (const value of ['Night sky', 'A full moon', '80%', 'Have tea', 'remember', 'New note']) assert.ok(card.textContent!.includes(value), value);
+  for (const value of ['Night sky', 'A full moon', '80%', 'Have tea', 'Save memory', 'New note']) assert.ok(card.textContent!.includes(value), value);
+  assert.doesNotMatch(card.textContent!, /remember/);
+  const details = card.querySelector<HTMLDetailsElement>('.tech-details')!;
+  assert.equal(details.hasAttribute('open'), false);
+  details.open = true;
+  await act(async () => { details.dispatchEvent(new document.defaultView!.Event('toggle')); });
+  assert.match(details.textContent!, /remember/);
   await click('.thought-xray-recall button');
   assert.match(root.textContent!, /Memory evidence/);
   forgotten = true;
@@ -749,4 +755,30 @@ test('local chat workbench uses unified header, symmetric inline sender bar, and
   await click('.local-chat-xray-toggle');
   assert.ok(root.querySelector('.thought-xray-head'));
   assert.ok(root.querySelector('.thought-xray-body'));
+});
+
+test('X-Ray labels invocations without inferring a receipt and clears retained traces across database changes', async t => {
+  const { root, show, click } = mountChat(t, async () => Response.json({ data: { items: [] } }));
+  const instanceMeta = [{ instanceId: 'desk', appId: 'local-chat' }, { instanceId: 'other', appId: 'local-chat' }];
+  const overview = { instanceMeta, forgetRevision: { dbId: 'a', forgetSeq: 1 } };
+  const rows = ['acted', 'error', 'unknown', 'interrupted', 'preempted'].flatMap((outcome, index) => [
+    { stage: 'prepared', conversations: ['local:desk:group:tea'], recalled: [{ id: 'm:old', title: 'Old note' }] },
+    { stage: 'settled', outcome, actionKinds: ['desk__send_message', 'other__send_message', 'recall', 'remember'], memoriesWritten: [] },
+  ].map(trace => ({ type: 'system', title: 'thought_xray', text: JSON.stringify({ runId: 'run-' + index, ...trace }) })));
+  await show(rows, overview);
+  await click('.local-chat-xray-toggle');
+  assert.equal(root.querySelectorAll('.thought-xray-card').length, 5);
+  for (const card of root.querySelectorAll('.thought-xray-card')) {
+    const visible = card.textContent!;
+    assert.match(visible, /Group · tea/);
+    assert.match(visible, /Old note/);
+    assert.match(visible, /Search memories.*Save memory.*No new memories/s);
+    assert.doesNotMatch(visible, /Sent|Responded|__send_message|local:desk|run-|remember/);
+    for (const { instanceId } of instanceMeta) assert.ok(visible.includes('Send message · Local Chat · ' + instanceId));
+    assert.equal(Boolean(card.querySelector('a[href="#/workbench/health"]')), card.getAttribute('data-outcome') === 'unknown');
+  }
+  await show(rows, { instanceMeta, forgetRevision: { dbId: 'b', forgetSeq: 0 } });
+  assert.doesNotMatch(root.textContent!, /Old note|Search memories/);
+  await show(rows.map(item => ({ ...item })), { instanceMeta, forgetRevision: { dbId: 'b', forgetSeq: 0 } });
+  assert.match(root.textContent!, /Old note/);
 });

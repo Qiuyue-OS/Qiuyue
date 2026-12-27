@@ -105,7 +105,7 @@ test('the feed uses occurrence time, keeps failures visible, and filters routine
 test('chat leads the feed, what she does annotates it, bookkeeping folds to a mark, and failures stand out', () => {
   const level = (overrides: Record<string, unknown>) => presentItem(item(overrides)).level;
   assert.equal(level({}), 'primary');
-  assert.equal(level({ type: 'action', title: 'qq__send_private_msg', text: '{"message":"Hi"}', eventKind: undefined, state: 'unknown' }), 'primary');
+  assert.equal(level({ type: 'action', title: 'qq__send_private_msg', text: '{"message":"Hi"}', message: { direction: 'outgoing', parts: [{ kind: 'text', text: 'Hi' }] }, eventKind: undefined, state: 'unknown' }), 'primary');
   assert.equal(level({ type: 'tool', title: 'remember', text: '{"content":"A note"}', eventKind: undefined, state: 'done' }), 'secondary');
   assert.equal(level({ type: 'assistant', text: 'Thinking aloud.', eventKind: undefined, state: 'stop' }), 'secondary');
   assert.equal(level({ eventKind: 'notice:notify:poke' }), 'secondary');
@@ -196,7 +196,7 @@ test('Telegram incoming and outgoing messages project through adapter display ho
 });
 
 test('outgoing messages in feed-model use configured resident display name or neutral fallback instead of hardcoded character name', () => {
-  const outgoingAction = item({ type: 'action', title: 'discord_main__createMessage', text: '{"content":"Hello"}', eventKind: undefined, state: 'success' });
+  const outgoingAction = item({ type: 'action', title: 'discord_main__createMessage', text: '{"content":"Hello"}', message: { direction: 'outgoing', parts: [{ kind: 'text', text: 'Hello' }] }, eventKind: undefined, state: 'success' });
   const prevDocument = (globalThis as Record<string, unknown>).document;
   (globalThis as Record<string, unknown>).document = { documentElement: { lang: 'en' } };
   try {

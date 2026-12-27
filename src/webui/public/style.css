@@ -1163,6 +1163,11 @@ textarea.invalid, [aria-invalid=true] { border-color: var(--bad); }
 }
 
 /* Provenance Modal */
+.memory-inspector .modal-body { gap: 10px; }
+.memory-inspector .mem-prose-box .markdown { margin-block: 0; }
+.memory-inspector .mem-prose-box .markdown > :first-child { margin-top: 0; }
+.memory-inspector .mem-prose-box .markdown > :last-child { margin-bottom: 0; }
+.memory-inspector .provenance-section h3 { margin-block: 4px 8px; }
 .mem-meta-strip { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .mem-prose-box {
   padding: 14px 18px;
@@ -1172,7 +1177,7 @@ textarea.invalid, [aria-invalid=true] { border-color: var(--bad); }
 }
 .mem-facts-grid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr));
   gap: 10px 16px;
   padding: 12px 14px;
   border: 1px solid var(--line);
@@ -1191,7 +1196,34 @@ textarea.invalid, [aria-invalid=true] { border-color: var(--bad); }
 }
 .provenance-excerpt { margin-top: 6px; padding-left: 10px; border-left: 2px solid var(--accent-line); }
 .version-diff { margin-bottom: 10px; }
-.forget-list { max-height: 220px; overflow: auto; padding: 10px 12px; border-radius: 8px; background: var(--panel-2); }
+/* Keep the impact list in the modal's own scroll flow. */
+.forget-heading { margin: 0; }
+.forget-list { margin: 0; padding: 0 0 0 2em; font-size: 13px; line-height: 1.6; }
+.forget-list li { padding: 8px 0; border-bottom: 1px solid var(--line); }
+.forget-list li::marker { color: var(--muted); }
+.forget-list code { display: block; user-select: all; }
+.forget-list, .provenance-item, .mem-facts-grid, .version-diff, .gallery-history, .tech-field,
+.local-chat-status, .reply-status-strip, .feed-message-head, .feed-record-meta, .thought-xray-card { overflow-wrap: anywhere; }
+.mem-meta-strip .badge, .thought-xray-card .badge, .app-view-item .badge { white-space: normal; max-width: 100%; }
+.provenance-item button.link, .thought-xray-chip { white-space: normal; min-width: 0; overflow-wrap: anywhere; text-align: start; }
+.tech-details { min-width: 0; max-width: 100%; text-align: start; }
+.tech-details > summary { width: fit-content; color: var(--muted); font-size: 12px; padding-block: 5px; }
+.tech-fields { min-width: 0; margin-top: 4px; }
+.tech-field {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  column-gap: 8px;
+  align-items: center;
+  min-width: 0;
+  padding: 6px 0;
+  border-top: 1px solid var(--line);
+  text-align: start;
+}
+.tech-field code { grid-column: 1; font-size: 12px; color: var(--text); user-select: all; white-space: pre-wrap; }
+.tech-field button { grid-column: 2; grid-row: 1 / span 2; min-height: 34px; }
+.tech-field [role="status"] { grid-column: 1 / -1; color: var(--accent); }
+.tech-field [role="status"]:empty { display: none; }
+.tech-details > summary:focus-visible, .tech-field button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .pagination-bar { margin-top: 6px; }
 
 /* ==========================================================================
@@ -1563,7 +1595,7 @@ details summary { cursor: pointer; color: var(--muted); margin: 6px 0; font-size
 .confirm-choice .modal-body { white-space: pre-line; }
 .confirm-choice button[data-autofocus]:focus { outline: 2px solid var(--accent); outline-offset: 2px; }
 .modal.wide { width: min(980px, 100%); }
-.modal .card-head h2 { font: 600 19px/1.4 var(--sans); }
+.modal .card-head h2 { overflow-wrap: anywhere; font: 600 19px/1.4 var(--sans); }
 .modal > .card-head { flex-direction: row; flex-wrap: nowrap; align-items: center; gap: 10px; }
 .modal > .card-head button.icon { flex: none; min-height: 34px; min-width: 34px; }
 .modal-body, .modal-body > * { min-width: 0; }
@@ -1706,13 +1738,11 @@ details summary { cursor: pointer; color: var(--muted); margin: 6px 0; font-size
   text-align: center;
 }
 .gallery-preview a { margin-top: 10px; }
-.gallery-id { display: block; font-size: 11px; overflow-wrap: anywhere; color: var(--muted); }
 .gallery-form fieldset { border: 0; padding: 0; margin: 0 0 16px; display: grid; gap: 12px; }
 .gallery-form label.check { flex-direction: row; align-items: center; }
 .gallery-prose { font-size: 12.5px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .gallery-refs { margin-top: 8px; }
 .gallery-refs ul { margin: 4px 0 0; padding-left: 18px; display: grid; gap: 4px; }
-.gallery-refs code { overflow-wrap: anywhere; }
 .gallery-history { border-top: 1px solid var(--line); margin-top: 20px; padding-top: 12px; }
 .gallery-history h3 { font-size: 14px; font-weight: 600; }
 .gallery-source { border-left: 2px solid var(--accent-line); padding: 3px 12px; margin-bottom: 10px; }
@@ -1759,13 +1789,8 @@ button.feed-all { border: 0; background: var(--accent-soft); color: var(--accent
 .outgoing .feed-bubble { background: var(--accent-soft); border-color: var(--accent-line); border-radius: 15px 4px 15px 15px; }
 .feed-bubble.bad { border-color: var(--bad); }
 .feed-bubble.warn { border-color: var(--warn); }
-/* Tools for one entry wait until it is pointed at; their row stays in the flow so nothing shifts. */
 .feed-actions { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; min-height: 24px; font-size: 10.5px; color: var(--muted); padding: 4px 2px 0; }
 .outgoing .feed-actions { justify-content: flex-end; }
-@media (hover: hover) {
-  .feed-actions { opacity: 0; transition: opacity 0.12s; }
-  .feed-entry:hover .feed-actions, .feed-entry:focus-within .feed-actions, .feed-actions:has(details[open]), .feed-note.alert .feed-actions { opacity: 1; }
-}
 .feed-delivery { font-size: 10.5px; }
 .feed-delivery.ok { color: var(--ok); }
 .feed-delivery.bad { color: var(--bad); }
@@ -1820,7 +1845,7 @@ button.feed-more { background: none; border: 0; box-shadow: none; padding: 6px 0
 .feed-note.bad .feed-note-icon { background: var(--bad-soft); color: var(--bad); }
 .feed-note-body { flex: 1; min-width: 0; padding-top: 3px; }
 .feed-note-head strong { font-size: 12.5px; font-weight: 600; overflow-wrap: anywhere; }
-.feed-message-head .badge, .feed-note-head .badge { font-size: 10px; padding: 1px 6px; }
+.feed-message-head .badge, .feed-note-head .badge { white-space: normal; font-size: 10px; padding: 1px 6px; }
 .feed-prose { font-size: 12.5px; color: var(--muted); line-height: 1.7; white-space: pre-wrap; overflow-wrap: anywhere; margin: 3px 0 0; max-width: 78ch; }
 .feed-facts { display: flex; flex-wrap: wrap; gap: 6px; margin: 7px 0 0; }
 .feed-facts > div { display: flex; align-items: baseline; flex-wrap: wrap; gap: 6px; padding: 2px 8px; background: var(--panel-2); border-radius: 6px; font-size: 11px; overflow-wrap: anywhere; }
@@ -1833,7 +1858,7 @@ button.feed-more { background: none; border: 0; box-shadow: none; padding: 6px 0
 
 /* A run of marks sits closer to the entry it follows than to the one it precedes, like a caption. */
 .feed-mark + .feed-chat, .feed-mark + .feed-note { margin-top: 10px; }
-.feed-mark summary { display: flex; align-items: center; gap: 8px; min-width: 0; margin: 0; padding: 3px 0; font-size: 11.5px; color: var(--muted); list-style: none; border-radius: 6px; }
+.feed-mark summary { width: auto; display: flex; align-items: center; gap: 8px; min-width: 0; margin: 0; padding: 3px 0; font-size: 11.5px; color: var(--muted); list-style: none; border-radius: 6px; }
 .feed-mark summary::-webkit-details-marker { display: none; }
 .feed-mark summary:hover, .feed-mark details[open] > summary { color: var(--text); }
 .feed-mark-dot { width: 34px; height: 14px; display: grid; place-items: center; flex: none; }
@@ -1841,6 +1866,8 @@ button.feed-more { background: none; border: 0; box-shadow: none; padding: 6px 0
 .feed-mark-title { flex: none; max-width: 70%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
 .feed-mark-text { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .feed-mark-state { flex: none; }
+.feed-mark.warn summary { flex-wrap: wrap; }
+.feed-mark.warn .feed-mark-title { white-space: normal; overflow-wrap: anywhere; }
 .feed-mark time { flex: none; }
 .feed-mark.warn .feed-mark-title, .feed-mark.warn .feed-mark-state { color: var(--warn); }
 .feed-mark.warn .feed-mark-dot::before { background: var(--warn); }
@@ -3967,9 +3994,10 @@ button.feed-more { background: none; border: 0; box-shadow: none; padding: 6px 0
     gap: 5px;
   }
   .local-chat-modal .modal-head-title { flex: none; justify-content: space-between; }
-  .local-chat-modal .modal-head-actions { justify-content: space-between; }
+  .local-chat-modal .modal-head-actions { justify-content: space-between; flex-wrap: wrap; gap: 2px; }
   .local-chat-modal .modal-head-actions button { padding-inline: 5px; }
   .local-chat-attach-btn .attach-label { display: none; }
+  .memory-inspector .mem-facts-grid > div { flex-direction: row; flex-wrap: wrap; gap: 4px 12px; }
   .local-chat-composer-bar { gap: 5px; }
   .local-chat-target { padding-inline: 4px; }
 }

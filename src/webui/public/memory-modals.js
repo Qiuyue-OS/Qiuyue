@@ -1,7 +1,9 @@
+import { distinctNames, referenceName } from './feed-model.js';
+import { TechnicalDetails, numberedFields } from './technical-details.js';
 import { api, Badge, DiffView, failed, fullDate, html, Loading, Modal, t, time, toast, useAsync, useState } from './lib.js';
 import { Markdown } from './markdown.js';
 
-export const memoryKindLabel = kind => ({
+const memoryKinds = () => ({
   experience: t('Experience', '经历'),
   note: t('Diary note', '日记随笔'),
   understanding: t('Understanding', '理解'),
@@ -9,7 +11,28 @@ export const memoryKindLabel = kind => ({
   habit: t('Habit', '习惯'),
   practice: t('Practice', '惯例'),
   impression: t('Impression', '印象'),
-})[kind] ?? kind;
+});
+export function memoryKindLabel(kind) {
+  const labels = memoryKinds();
+  return Object.hasOwn(labels, kind) ? labels[kind] : kind;
+}
+
+export function sourceKindLabel(kind = '') {
+  const labels = {
+    ...memoryKinds(),
+    message: t('Message', '消息'), operator_correction: t('Operator correction', '管理端修正'),
+    memory_revision: t('Memory revision', '记忆修订'), memory_maintenance: t('Memory review', '记忆整理'),
+    missing: t('Source deleted or unavailable', '原来源已删除或不可用'), wake: t('Wake-up', '唤醒'),
+    perception_gap: t('Perception gap', '感知缺口'), rest_backlog: t('After rest', '休息后补读'),
+    action: t('Action', '行动'), drawing: t('Artwork', '作品'),
+  };
+  if (Object.hasOwn(labels, kind)) return labels[kind];
+  if (typeof kind !== 'string') return t('Event', '事件');
+  if (kind.startsWith('notice:')) return t('Notice', '通知');
+  if (kind.startsWith('request:')) return t('Request', '请求');
+  if (kind.startsWith('app:')) return t('App event', '应用事件');
+  return t('Event', '事件');
+}
 
 export const memoryKindTone = kind => ({
   note: 'accent',
@@ -24,15 +47,33 @@ export const memoryKindTone = kind => ({
 export const scopeLabel = entry => {
   if (!entry.scope) return t('Unscoped', '无限定范围');
   if (entry.scope === 'global') return t('Everywhere (global)', '全局');
-  return entry.scopeName ? `${entry.scopeName} · ${entry.scope}` : entry.scope;
+  const ref = entry.scope.replace(/^(person|conversation):/, '');
+  return referenceName(ref, entry.scopeName);
 };
 
 /** Full provenance & version inspector for any memory (active or historical). */
-export function MemoryDetailModal({ id, onClose, onSelectMemory, onAction }) {
+export function MemoryDetailModal(props) {
+  return html`<${MemoryInspector} key=${props.id} ...${props} />`;
+}
+
+function memoryLink(entry, onSelect) {
+  const title = entry.title?.trim() || t('View related memory', '查看关联记忆');
+  return onSelect ? html`<button type="button" class="link" onClick=${() => onSelect(entry.id)}>${title}</button>` : title;
+}
+
+function MemoryInspector({ id, onClose, onSelectMemory, onAction }) {
   const detail = useAsync(signal => api(`/api/memory/${encodeURIComponent(id)}`, { signal }), [id]);
   const data = detail.data;
   const mem = data?.memory;
-  return html`<${Modal} wide title=${mem ? mem.title : t('Memory inspection', '记忆详情')} onClose=${onClose}
+  const sources = data?.sources ?? [];
+  const subjects = mem?.subjects ?? [];
+  const chats = mem?.conversations ?? [];
+  const subjectName = ref => data.subjectNames?.[ref] ?? (mem.scope === 'person:' + ref ? data.scopeName : undefined);
+  const conversationName = ref => data.conversationNames?.[ref] ?? (mem.scope === 'conversation:' + ref ? data.scopeName : undefined);
+  const person = distinctNames([...subjects.map(ref => [ref, subjectName(ref)]), ...sources.map(src => [src.actorRef, src.actorName])]);
+  const scopeShown = subjects.some(ref => mem.scope === 'person:' + ref) || chats.some(ref => mem.scope === 'conversation:' + ref);
+  const chat = distinctNames([...chats.map(ref => [ref, conversationName(ref)]), ...sources.map(src => [src.conversation, src.conversationName])]);
+  return html`<${Modal} class="memory-inspector" wide title=${mem ? mem.title : t('Memory inspection', '记忆详情')} onClose=${onClose}
     footer=${mem && onAction ? html`
       ${mem.active ? html`
         <button class="ghost" onClick=${() => onAction('correct', mem)}>${t('Correct…', '修正…')}</button>
@@ -47,7 +88,7 @@ export function MemoryDetailModal({ id, onClose, onSelectMemory, onAction }) {
         <${Badge} kind=${memoryKindTone(mem.kind)}>${memoryKindLabel(mem.kind)}<//>
         ${mem.active ? html`<${Badge} kind="ok">${t('Active', '生效中')}<//>` : html`<${Badge} kind="warn">${t('Historical', '历史版本')}<//>`}
         ${mem.fictional ? html`<${Badge} kind="warn">${t('Fictional', '虚构')}<//>` : null}
-        ${mem.scope ? html`<${Badge}>${scopeLabel({ scope: mem.scope, scopeName: data.scopeName })}<//>` : null}
+        ${mem.scope && !scopeShown ? html`<${Badge}>${scopeLabel({ scope: mem.scope, scopeName: data.scopeName })}<//>` : null}
         <span class="muted small">${t('Importance', '重要度')} <strong>${mem.importance}/10</strong></span>
         <span class="muted small">${fullDate(mem.createdAt)}</span>
       </div>
@@ -55,10 +96,9 @@ export function MemoryDetailModal({ id, onClose, onSelectMemory, onAction }) {
       <div class="mem-prose-box"><${Markdown} text=${mem.content} /></div>
 
       <div class="mem-facts-grid">
-        <div><span>${t('Memory ID', '记忆 ID')}</span><code class="mono">${mem.id}</code></div>
         <div><span>${t('Recall counts', '回忆次数')}</span><strong>${t(`Spontaneous ${data.recallStats?.spontaneous ?? 0} · Deliberate ${data.recallStats?.deliberate ?? 0}`, `自然想起 ${data.recallStats?.spontaneous ?? 0} · 主动检索 ${data.recallStats?.deliberate ?? 0}`)}${data.recallStats?.lastAt ? ` · ${time(data.recallStats.lastAt, false)}` : ''}</strong></div>
-        ${mem.subjects?.length ? html`<div><span>${t('Subjects', '相关人物/主体')}</span><span class="mono small">${mem.subjects.join(', ')}</span></div>` : null}
-        ${mem.conversations?.length ? html`<div><span>${t('Conversations', '关联会话')}</span><span class="mono small">${mem.conversations.join(', ')}</span></div>` : null}
+        ${subjects.length ? html`<div><span>${t('People', '相关人物')}</span><span>${subjects.map(ref => person(ref, subjectName(ref))).join(' / ')}</span></div>` : null}
+        ${chats.length ? html`<div><span>${t('Conversations', '关联会话')}</span><span>${chats.map(ref => chat(ref, conversationName(ref))).join(' / ')}</span></div>` : null}
       </div>
 
       ${data.supersededBy?.length ? html`
@@ -68,28 +108,34 @@ export function MemoryDetailModal({ id, onClose, onSelectMemory, onAction }) {
             <div key=${next.id} class="provenance-item">
               <div class="row wrap between">
                 <span class="row wrap"><${Badge} kind=${next.active ? 'ok' : ''}>${next.active ? t('Current', '当前') : t('Older', '旧版')}<//>
-                  <button class="link" onClick=${() => onSelectMemory?.(next.id)}>${next.title}</button></span>
+                  ${memoryLink(next, onSelectMemory)}</span>
                 <span class="muted small mono">${time(next.createdAt)}</span>
               </div>
-              <div class="mono small muted">${next.id}</div>
             </div>`)}</div>
         </div>` : null}
 
       <div class="provenance-section">
-        <h3>${t('Provenance & sources', '依据来源')} <span class="muted small">(${data.sources.length})</span></h3>
-        ${data.sources.length ? html`<div class="provenance-list">${data.sources.map(source => html`
+        <h3>${t('Provenance & sources', '依据来源')} <span class="muted small">(${sources.length})</span></h3>
+        ${sources.length ? html`<div class="provenance-list">${sources.map(source => html`
           <div key=${source.id} class="provenance-item">
             <div class="row wrap between">
               <span class="row wrap">
-                <${Badge}>${source.kind}<//>
-                ${source.actorName ? html`<strong>${source.actorName}</strong>` : null}
-                ${source.conversationName ? html`<span class="muted small">${source.conversationName}</span>` : null}
-                ${source.id.startsWith('m:') && onSelectMemory ? html`<button class="link mono small" onClick=${() => onSelectMemory(source.id)}>${source.id}</button>` : html`<code class="mono small muted">${source.id}</code>`}
+                <${Badge} kind=${source.kind === 'missing' ? 'warn' : ''}>${sourceKindLabel(source.kind)}<//>
+                ${source.active === false ? html`<${Badge}>${t('Historical', '历史版本')}<//>` : null}
+                ${source.actorName || source.actorRef ? html`<strong>${person(source.actorRef, source.actorName)}</strong>` : null}
+                ${source.conversationName || source.conversation ? html`<span class="muted small">${chat(source.conversation, source.conversationName)}</span>` : null}
               </span>
-              <span class="muted small">${source.at ? fullDate(source.at) : '—'}</span>
+              ${source.at ? html`<span class="muted small">${fullDate(source.at)}</span>` : null}
             </div>
-            ${source.text ? html`<div class="small pre provenance-excerpt">${source.text}</div>` : null}
-            ${source.snippet ? html`<div class="small muted pre provenance-excerpt">${source.snippet}</div>` : null}
+            ${source.kind === 'missing' ? null
+              : source.kind === 'memory_revision' && source.text ? html`<details class="small">
+                <summary>${t('Original revision record', '修订原始记录')}</summary>
+                <div class="pre provenance-excerpt">${source.text}</div>
+              </details>`
+              : source.id.startsWith('m:') ? html`
+                ${memoryLink({ id: source.id, title: source.text }, onSelectMemory)}
+                ${source.snippet && source.snippet !== source.text ? html`<div class="small muted pre provenance-excerpt">${source.snippet}</div>` : null}`
+              : html`<div class="pre provenance-excerpt">${source.text || t('No text available.', '暂无可显示的原文。')}</div>`}
           </div>`)}</div>` : html`<p class="muted small">${t('No external source records linked.', '没有关联的外部依据记录。')}</p>`}
       </div>
 
@@ -102,7 +148,7 @@ export function MemoryDetailModal({ id, onClose, onSelectMemory, onAction }) {
                 <span class="row wrap">
                   <${Badge} kind=${memoryKindTone(dep.kind)}>${memoryKindLabel(dep.kind)}<//>
                   ${dep.active ? null : html`<${Badge} kind="warn">${t('Historical', '历史')}<//>`}
-                  <button class="link" onClick=${() => onSelectMemory?.(dep.id)}>${dep.title}</button>
+                  ${memoryLink(dep, onSelectMemory)}
                 </span>
                 <span class="muted small">${time(dep.createdAt)}</span>
               </div>
@@ -112,11 +158,27 @@ export function MemoryDetailModal({ id, onClose, onSelectMemory, onAction }) {
       ${data.versions?.length ? html`
         <div class="provenance-section">
           <h3>${t('Version history & diffs', '历史版本对比')} <span class="muted small">(${data.versions.length})</span></h3>
-          ${data.versions.map((version, index) => html`<details class="version-diff" open=${index === 0}>
-            <summary><span class="mono small">${fullDate(version.createdAt)}</span> · ${version.title} <span class="mono small muted">(${version.id})</span></summary>
+          ${data.versions.map((version, index) => html`<details class="version-diff" key=${version.id}>
+            <summary><span class="mono small">${fullDate(version.createdAt)}</span> · ${version.title}</summary>
             <${DiffView} before=${version.content} after=${index === 0 ? mem.content : data.versions[index - 1].content} />
+            ${onSelectMemory ? html`<button type="button" class="link" onClick=${() => onSelectMemory(version.id)}>${t('View this version', '查看此版本')}</button>` : null}
           </details>`)}
         </div>` : null}
+
+      <${TechnicalDetails} fields=${[
+        [t('Memory ID', '记忆编号'), mem.id], [t('Scope', '作用域'), mem.scope],
+        ...numberedFields(t('Person', '人物标识'), subjects),
+        ...numberedFields(t('Conversation', '会话标识'), chats),
+        ...sources.flatMap((src, i) => [
+          [t(`Source ${i + 1}`, `来源 ${i + 1}`), src.id],
+          [t(`Source type ${i + 1}`, `来源类型 ${i + 1}`), src.kind],
+          [t(`Speaker ${i + 1}`, `发言人 ${i + 1}`), !subjects.includes(src.actorRef) && src.actorRef],
+          [t(`Source chat ${i + 1}`, `来源会话 ${i + 1}`), !chats.includes(src.conversation) && src.conversation],
+        ]),
+        ...numberedFields(t('Replacement', '替代版本'), data.supersededBy?.map(next => next.id)),
+        ...numberedFields(t('Derived memory', '衍生记忆'), data.dependents?.map(dep => dep.id)),
+        ...numberedFields(t('Version', '历史版本'), data.versions?.map(version => version.id)),
+      ]} />
     `}
   <//>`;
 }
@@ -159,10 +221,40 @@ export function RetireMemoryModal({ entry, onClose, onDone }) {
   <//>`;
 }
 
-export function ForgetMemoryModal({ entry, onClose, onDone }) {
+// The original plan is authoritative, even with a partial or older response.
+// Compare the actual visible fields (including minute precision), not raw timestamps.
+export function affectedRows({ affectedIds, affectedItems }) {
+  const counts = new Map();
+  const rows = affectedIds.map((id, index) => {
+    const item = affectedItems?.[index];
+    if (item?.id !== id) return { id };
+    const types = {
+      memory: memoryKindLabel(item.kind), event: sourceKindLabel(item.kind),
+      wake: item.kind === 'commitment' ? t('Commitment', '承诺') : t('Scheduled activity', '计划活动'),
+      pursuit: t('Pursuit', '追求'), activity: t('Current activity', '当前活动'),
+    };
+    if (!Object.hasOwn(types, item.entityType)) return { id };
+    const type = types[item.entityType];
+    const title = [item.title, item.excerpt].find(value => typeof value === 'string' && value.trim())?.trim();
+    const meta = [item.actorName, item.conversationName, item.at && fullDate(item.at)].filter(Boolean).join(' · ');
+    const key = type && title && !/^(?:…|\[(?:redacted|media)\]|<redacted>)$/i.test(title)
+      ? JSON.stringify([type, title, meta]) : null;
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+    return { id, type, title, meta, key };
+  });
+  return rows.map(row => ({ ...row, showId: !row.key || counts.get(row.key) > 1 }));
+}
+
+export function ForgetMemoryModal(props) {
+  return html`<${ForgetPreview} key=${props.entry.id} ...${props} />`;
+}
+
+function ForgetPreview({ entry, onClose, onDone }) {
   const plan = useAsync(signal => api(`/api/memory/${encodeURIComponent(entry.id)}/forget`, { method: 'POST', body: {}, signal }), [entry.id]);
   const [busy, setBusy] = useState(false);
+  const rows = Array.isArray(plan.data?.affectedIds) ? affectedRows(plan.data) : [];
   const forget = async () => {
+    if (busy || !rows.length) return;
     setBusy(true);
     try {
       const result = await api(`/api/memory/${encodeURIComponent(entry.id)}/forget`, { method: 'POST', body: { yes: true } });
@@ -172,10 +264,16 @@ export function ForgetMemoryModal({ entry, onClose, onDone }) {
     finally { setBusy(false); }
   };
   return html`<${Modal} title=${`${t('Forget memory', '遗忘记忆')}: ${entry.title}`} onClose=${onClose}
-    footer=${html`<button class="ghost" onClick=${onClose}>${t('Cancel', '取消')}</button><button class="danger" disabled=${busy || !plan.data} onClick=${forget}>${busy ? t('Forgetting…', '删除中…') : t('Forget all affected', '确认全部删除')}</button>`}>
+    footer=${html`<button class="ghost" onClick=${onClose}>${t('Cancel', '取消')}</button><button class="danger" disabled=${busy || !rows.length} onClick=${forget}>${busy ? t('Forgetting…', '删除中…') : t('Forget all affected', '确认全部删除')}</button>`}>
     ${!plan.data ? html`<${Loading} state=${plan} />` : html`
-      <p class="note warn">${plan.data.message}</p>
-      <p class="small">${t(`${plan.data.affectedIds.length} records (including dependent indexes/understandings) will be removed:`, `将级联删除以下 ${plan.data.affectedIds.length} 条记录（含依赖索引与理解）：`)}</p>
-      <ul class="plain mono small forget-list">${plan.data.affectedIds.map(id => html`<li key=${id}>${id}</li>`)}</ul>`}
+      <p class="note warn">${t('This permanently removes original sources and dependent records, including indexes and understandings. Other memories, activities and commitments may be affected.',
+        '将永久删除原始依据及依赖它们的记录，包括索引和理解。其他记忆、活动和承诺也可能受影响。')}</p>
+      <h3 class="forget-heading">${t(`Affected records (${rows.length})`, `将删除的记录（${rows.length}）`)}</h3>
+      <ol class="forget-list">${rows.map(row => html`<li key=${row.id}>
+        ${row.type ? html`<${Badge}>${row.type}<//> ` : null}${row.title}
+        ${row.meta ? html`<div class="small muted">${row.meta}</div>` : null}
+        ${row.showId ? html`<code>${row.id}</code>` : null}
+      </li>`)}</ol>
+      <${TechnicalDetails} fields=${numberedFields(t('Record ID', '记录编号'), plan.data.affectedIds)} />`}
   <//>`;
 }

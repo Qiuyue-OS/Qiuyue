@@ -1,3 +1,4 @@
+import { actionLabel, sendsText } from './action-labels.js';
 import { t } from './lib.js';
 
 let configuredIdentityName = '';
@@ -23,7 +24,6 @@ export function wakeLabel(text) {
 
 export function parseDetails(value) { try { return object(JSON.parse(value)); } catch { return {}; } }
 const str = value => typeof value === 'string' || typeof value === 'number' ? String(value) : '';
-const operation = value => (value ?? '').split('__').at(-1);
 export const outcomeKind = state => ({ success: 'ok', done: 'ok', running: 'info', streaming: 'info', pending: 'info', error: 'bad', failed: 'bad', unknown: 'warn', interrupted: 'warn', aborted: 'warn' })[state] ?? '';
 export const outcomeLabel = state => ({
   success: t('Succeeded', '已成功'), done: t('Done', '已完成'), running: t('In progress', '进行中'), streaming: t('Writing', '正在写'), preparing: t('Preparing', '准备中'),
@@ -40,6 +40,26 @@ export function conversationLabel(source, name) {
   }
   return source && !['Environment', '环境'].includes(source) ? source : '';
 }
+export function referenceName(ref, name) {
+  if (typeof name === 'string' && name.trim() && name !== ref) return name.trim();
+  return ref?.includes(':user:') ? ref.replace(':user:', ' · ') : conversationLabel(ref);
+}
+
+// Disambiguate names only where two different references would look identical.
+export function distinctNames(pairs) {
+  const seen = new Map();
+  for (const [ref, name] of pairs) {
+    if (!ref) continue;
+    const label = referenceName(ref, name);
+    if (!seen.has(label)) seen.set(label, ref);
+    else if (seen.get(label) !== ref) seen.set(label, null);
+  }
+  return (ref, name) => {
+    const label = referenceName(ref, name);
+    return ref && seen.get(label) === null ? `${label} · ${ref}` : label;
+  };
+}
+
 const personLabel = name => name?.replace(/^[^:]+:user:/, '') || t('Someone', '有人');
 export function imageUrl(value) {
   if (typeof value !== 'string') return;
@@ -61,14 +81,7 @@ export const isSettled = state => !state || settled.has(state);
  */
 const levelOf = view => view.tone === 'bad' && view.item.type !== 'tool' ? 'alert' : ['system', 'run', 'observation'].includes(view.item.type) ? 'minor' : 'secondary';
 const labels = () => ({
-  remember: t('Keeping a memory', '留下一段记忆'), recall: t('Looking back', '回想过往'), read_event: t('Reading an earlier event', '查看先前的经历'), read_chat_record: t('Catching up on a conversation', '翻看聊天记录'),
-  set_activity: t('Updating current activity', '更新当前活动'),
-  schedule_activity: t('Making a plan', '安排之后的事'), finish_activity: t('Wrapping up a plan', '结束一项安排'), update_pursuit: t('Progress on a pursuit', '给持续在做的事记下新进展'), finish_pursuit: t('Closing a pursuit', '结束一件持续在做的事'), retire_memory: t('Setting an old understanding aside', '放下一条不再适用的理解'), inspect_actions: t('Checking what happened', '确认行动的结果'), read_context: t('Revisiting an earlier exchange', '回看之前的思考记录'),
-  imagen: t('Creating an image', '创作一张图片'), view_drawing: t('Looking at a drawing', '查看自己的作品'), view_event_image: t('Looking at a picture', '查看聊天图片'),
-  createMessage: t('Sending a message', '发送消息'), createReaction: t('Reacting to a message', '用表情回应消息'), deleteMessage: t('Deleting a message', '删除消息'),
-  send_group_msg: t('Sending a message', '发送消息'), send_private_msg: t('Sending a message', '发送消息'), send_msg: t('Sending a message', '发送消息'), sendMessage: t('Sending a message', '发送消息'), send_message: t('Sending a message', '发送消息'),
-  set_msg_emoji_like: t('Reacting to a message', '用表情回应消息'), send_poke: t('Poking someone', '戳一戳'), group_poke: t('Poking someone', '戳一戳'), friend_poke: t('Poking someone', '戳一戳'),
-  delete_msg: t('Recalling a message', '撤回消息'), search_web: t('Searching the web', '查找网上的信息'), read_webpage: t('Reading a page', '阅读网页'),
+  thought_xray: t('Thought details', '思考透视'),
   model_request_started: t('Waiting for the model', '正在等待模型'), model_request_finished: t('Model request finished', '模型调用结束'),
   context_summary_completed: t('Working context summarized', '工作上下文已整理'), context_compacted: t('Working context organized', '工作上下文已整理'), context_pruned: t('Older results condensed', '较早的结果已精简'), context_folded: t('Older content folded', '较早的内容已收起'), context_compaction_skipped: t('Context summarization skipped', '本次跳过上下文整理'),
   review_started: t('Looking back on recent experiences', '开始整理最近的记忆'), review_finished: t('Memory review completed', '记忆整理完成'), review_stopped: t('Memory review stopped', '记忆整理已中止'),
@@ -82,21 +95,22 @@ export function presentItem(item, options) {
   const data = parseDetails(item.text);
   const event = object(item.eventData);
   const kind = item.eventKind ?? item.title;
-  const op = operation(item.actionKind ?? item.title);
+  const op = item.actionKind ?? item.title;
   const state = item.type === 'system' && ['error', 'aborted'].includes(data.status) ? data.status : item.state;
   const identityName = (typeof options?.identityName === 'string' && options.identityName.trim()) || getIdentityName();
-  const view = { item, category: 'life', icon: 'spark', title: item.title, text: '', state, tone: outcomeKind(state), source: conversationLabel(item.source, item.sourceName), quiet: Boolean(item.quiet), facts: [] };
+  const view = { item, category: 'life', icon: 'spark', title: item.title, text: '', state, tone: outcomeKind(state), source: (options?.sourceLabel ?? conversationLabel)(item.source, item.sourceName), quiet: Boolean(item.quiet), facts: [] };
   let message = item.message;
   // Older daemons still provide readable text and action arguments, without rich media.
   if (!message && item.type === 'environment' && kind === 'message') message = { direction: 'incoming', parts: [{ kind: 'text', text: item.text }] };
-  if (!message && item.type === 'action' && ['createMessage', 'sendMessage', 'send_message', 'send_group_msg', 'send_private_msg', 'send_msg'].includes(op)) {
+  if (!message && item.type === 'action' && sendsText(op, options?.instanceMeta)) {
     const text = typeof data.content === 'string' ? data.content : typeof data.message === 'string' ? data.message : typeof data.text === 'string' ? data.text : Array.isArray(data.message) ? data.message.map(part => part.type === 'text' ? part.data?.text ?? '' : `[${part.type}]`).join('') : '';
-    message = { direction: 'outgoing', parts: [{ kind: 'text', text }] };
+    if (text) message = { direction: 'outgoing', parts: [{ kind: 'text', text }] };
   }
   if (message) {
     const outgoing = message.direction === 'outgoing';
     return { ...view, level: 'primary', category: 'messages', icon: 'chat', title: outgoing ? identityName : personLabel(item.sender), message,
-      stateLabel: outgoing ? item.type === 'environment' || state === 'success' ? t('Sent', '已发送') : state === 'unknown' ? t('Delivery unconfirmed', '发送结果未确认') : state === 'failed' ? t('Not sent', '发送失败') : t('Sending', '正在发送') : undefined,
+      action: item.type === 'action' ? actionLabel(op, options?.instanceMeta) : undefined,
+      stateLabel: outgoing ? item.type === 'environment' || state === 'success' ? t('Sent', '已发送') : state === 'unknown' ? t('Delivery unconfirmed', '发送结果未确认') : state === 'failed' ? t('Not sent', '发送失败') : state === 'pending' ? t('Sending', '正在发送') : outcomeLabel(state) : undefined,
       text: message.parts.map(part => part.text).join('') };
   }
   if (item.type === 'environment') {
@@ -148,24 +162,30 @@ export function presentItem(item, options) {
   } else {
     view.category = item.type === 'system' ? 'system' : 'life';
     view.icon = item.type === 'system' ? 'pulse' : /remember|recall|memory|review/.test(op) ? 'memory' : /image|drawing|imagen/.test(op) ? 'gallery' : 'spark';
-    view.title = labels()[op] || (item.type === 'system' ? t('A runtime update', '一条运行动态') : item.type === 'action' ? t('An external action', '一次对外行动') : t('Using a capability', '正在使用一项能力'));
-    view.quiet ||= item.type === 'system' && routine.has(op) || item.type === 'tool' && /^(send_|send[A-Z]|read_|view_|get_)/.test(op);
-    view.text = str(data.message || data.error || data.title || data.activity || data.query || data.prompt || data.content || data.progress || data.text);
-    if (!Object.keys(data).length && item.text && !/^[\s]*[\[{]/.test(item.text)) view.text = item.text;
-    if (!labels()[op]) view.facts.push({ label: t('Event', '事件'), value: op });
+    const system = item.type === 'system';
+    const systemLabels = system && labels();
+    const known = system && Object.hasOwn(systemLabels, op);
+    view.title = system ? (known ? systemLabels[op] : t('A runtime update', '一条运行动态')) : actionLabel(op, options?.instanceMeta);
+    view.quiet ||= system && routine.has(op) || (item.type === 'tool' && view.title !== op && /^(read_|view_)/.test(op));
+    // A tool's arguments can repeat a private outgoing message. Only its
+    // projected chat entry should surface that body outside record details.
+    view.text = system ? str(data.message || data.error || data.title || data.activity || data.query || data.prompt || data.content || data.progress || data.text)
+      : str(data.error || data.title || data.activity || data.query || data.progress);
+    if (system && !Object.keys(data).length && item.text && !/^[\s]*[\[{]/.test(item.text)) view.text = item.text;
+    if (system && !known) view.facts.push({ label: t('Event', '事件'), value: op });
     if (data.model) view.facts.push({ label: t('Model', '模型'), value: str(data.model) });
     if (Number.isFinite(data.calls)) view.facts.push({ label: t('Requests', '调用'), value: str(data.calls) });
-    if (op === 'connection_opened') { view.icon = 'connection'; view.tone = 'ok'; view.text = t('Ready to receive new events again.', '可以继续接收新的动态了。'); }
-    if (op === 'review_finished') { view.icon = 'memory'; view.text ||= t('Recent experiences have been reviewed.', '最近的经历已经回顾完毕。'); }
+    if (system && op === 'connection_opened') { view.icon = 'connection'; view.tone = 'ok'; view.text = t('Ready to receive new events again.', '可以继续接收新的动态了。'); }
+    if (system && op === 'review_finished') { view.icon = 'memory'; view.text ||= t('Recent experiences have been reviewed.', '最近的经历已经回顾完毕。'); }
   }
   if (alerts.has(state) || /error|stopped|closed/.test(kind ?? '')) { view.quiet = false; view.tone ||= 'warn'; }
   view.level = levelOf(view);
   return view;
 }
 
-export function feedItems(items, { filter = 'all', quiet = false, compact = false, limit = compact ? 4 : 120, identityName } = {}) {
+export function feedItems(items, { filter = 'all', quiet = false, compact = false, limit = compact ? 4 : 120, identityName, instanceMeta } = {}) {
   // A short digest has no room for bookkeeping; the full feed keeps it as one-line marks.
-  const opts = identityName ? { identityName } : undefined;
+  const opts = { identityName, instanceMeta, sourceLabel: distinctNames(items.map(item => [item.source, item.sourceName])) };
   return items.map(item => presentItem(item, opts)).filter(view => (quiet || !view.quiet) && (filter === 'all' || view.category === filter) && !(compact && view.level === 'minor'))
     .sort((a, b) => b.item.at - a.item.at || b.item.id.localeCompare(a.item.id)).slice(0, limit);
 }

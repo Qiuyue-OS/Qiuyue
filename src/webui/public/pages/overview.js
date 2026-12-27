@@ -1,3 +1,5 @@
+import { sourceKindLabel } from '../memory-modals.js';
+import { useCurrentLive } from './chronicle.js';
 import { wakeLabel } from '../feed-model.js';
 import { runtimeState } from '../runtime-state.js';
 import { MoonScene } from '../moon-scene.js';
@@ -80,7 +82,7 @@ function StoredRecentEvents({ onExpand }) {
       ${items.slice(0, 6).map(ev => html`<div key=${ev.id} class="compact-list-item">
         <div class="row between wrap">
           <span class="row wrap small">
-            <strong>${ev.actorName ?? ev.kind}</strong>
+            <strong>${ev.actorName ?? sourceKindLabel(ev.kind)}</strong>
             ${ev.conversationName ? html`<span class="muted">${ev.conversationName}</span>` : null}
             <span class="mono muted">${time(ev.at, false)}</span>
           </span>
@@ -287,7 +289,11 @@ function Metrics({ status, current, context }) {
   </div>`;
 }
 
-export function Overview({ overview, live, refresh, subtab, stale, onSetup, onOpenLocalChat, autoOpenLocalChat = false, onConsumedAutoOpenLocalChat }) {
+export function Overview({ overview, live: snapshot, refresh, subtab, stale, onSetup, onOpenLocalChat, autoOpenLocalChat = false, onConsumedAutoOpenLocalChat }) {
+  const { revision, live } = useCurrentLive(overview, snapshot);
+  // The polled action arguments may still describe a record just forgotten on SSE.
+  const actionsStale = live.items.some(item => item.title === 'memory_forgotten'
+    && Number(item.id?.split(':')[1]) > (overview.forgetRevision?.lastForgetTraceId ?? 0));
   const [tab, setTab] = useSection('overview', subtab, ['now', 'timeline', 'logs']);
   const [hideOnboarding, setHideOnboarding] = useState(false);
   const [localChatOpen, setLocalChatOpen] = useState(false);
@@ -314,7 +320,7 @@ export function Overview({ overview, live, refresh, subtab, stale, onSetup, onOp
     (onboarding.ready && !onboarding.hasEvents)));
   const showOnboarding = needsSetup && !hideOnboarding;
   const replyStatus = computeOverallReplyStatus({ overview, live });
-  const showReplyStrip = ready && ['error', 'received', 'silent', 'unknown', 'interrupted'].includes(replyStatus.kind);
+  const showReplyStrip = ready && ['error', 'received', 'silent', 'unknown', 'interrupted', 'thinking'].includes(replyStatus.kind);
   const busy = current.busy;
   const activity = current.activity || status.activity;
   const summary = stale ? t('Waiting for a fresh status.', '正在等待最新状态。')
@@ -377,12 +383,13 @@ export function Overview({ overview, live, refresh, subtab, stale, onSetup, onOp
         <div class="stack">
           ${showReplyStrip ? html`<div class=${`reply-status-strip tone-${replyStatus.tone || 'neutral'}`} data-reply-kind=${replyStatus.kind}>
             <strong>${replyStatus.label}</strong>
+            ${replyStatus.kind === 'unknown' ? html`<a href="#/workbench/health">${t('Check receipts', '核查回执')}</a>` : null}
             ${replyStatus.detail ? html`<span class="small muted">${replyStatus.detail}</span>` : null}
           </div>` : null}
           ${tab === 'now' ? (live.items.length
-            ? html`<${ActivityFeed} compact items=${live.items} connected=${live.connected} onExpand=${() => setTab('timeline')} />`
-            : html`<${StoredRecentEvents} key=${overview.forgetRevision?.forgetSeq} onExpand=${() => setTab('timeline')} />`) : null}
-          ${tab === 'now' && status.actions?.length ? html`<${ActivityFeed} compact title=${t('Recent actions', '最近行动')} limit=${12} items=${recentActions(status.actions, live.items)} />` : null}
+            ? html`<${ActivityFeed} instanceMeta=${overview.instanceMeta} key=${revision} compact items=${live.items} connected=${live.connected} onExpand=${() => setTab('timeline')} />`
+            : html`<${StoredRecentEvents} key=${revision} onExpand=${() => setTab('timeline')} />`) : null}
+          ${tab === 'now' && !actionsStale && status.actions?.length ? html`<${ActivityFeed} instanceMeta=${overview.instanceMeta} key=${`recent-${revision}`} compact title=${t('Recent actions', '最近行动')} limit=${12} items=${recentActions(status.actions, live.items)} />` : null}
         </div>
         <div class="stack">
           <${Card} class="quick-status" title=${t('Service', '运行信息')} actions=${html`<a class="feed-all" href="#/workbench/health">${t('Health', '健康诊断')} <${Icon} name="next" /></a>`}>
@@ -405,7 +412,7 @@ export function Overview({ overview, live, refresh, subtab, stale, onSetup, onOp
       </div>
     </div>
 
-    ${tab === 'timeline' ? html`<${ActivityFeed} items=${live.items} connected=${live.connected} />` : null}
-    <div hidden=${tab !== 'logs'}><${Logs} key=${overview.forgetRevision?.forgetSeq} /></div>
+    ${tab === 'timeline' ? html`<${ActivityFeed} instanceMeta=${overview.instanceMeta} key=${revision} items=${live.items} connected=${live.connected} />` : null}
+    <div hidden=${tab !== 'logs'}><${Logs} key=${revision} /></div>
     ${!onOpenLocalChat && localChatOpen && localChatInstance ? html`<${AppViewModal} instance=${localChatInstance} overview=${overview} live=${live} refresh=${refresh} onClose=${() => setLocalChatOpen(false)} />` : null}`;
 }

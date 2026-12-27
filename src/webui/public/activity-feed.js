@@ -1,3 +1,4 @@
+import { TechnicalDetails, numberedFields } from './technical-details.js';
 import { Badge, Card, duration, html, Modal, t, time, useState } from './lib.js';
 import { openExternalUrl } from './desktop-bridge.js';
 import { Icon } from './icons.js';
@@ -50,6 +51,16 @@ function MessageContent({ parts, onPreview }) {
   })}</div>`;
 }
 
+function recordFields(item) {
+  return [
+    [t('Record ID', '记录编号'), item.id],
+    [t('Tool', '工具名'), item.actionKind ?? (item.type === 'tool' || item.type === 'action' ? item.title : undefined)],
+    [t('Conversation', '会话标识'), item.source],
+    [t('Thought ID', '思考编号'), item.runId],
+    ...numberedFields(t('Event ID', '事件编号'), item.eventIds),
+  ];
+}
+
 function RecordBody({ item }) {
   return html`<div class="feed-record-meta">${time(item.at)} · ${item.title}${item.state ? ` · ${item.state}` : ''}</div>
     ${item.text ? html`<pre class="tl-details">${item.text}</pre>` : null}
@@ -57,7 +68,7 @@ function RecordBody({ item }) {
 }
 
 function RecordDetails({ item }) {
-  return html`<details class="feed-details"><summary>${t('Record details', '记录详情')}</summary><${RecordBody} item=${item} /></details>`;
+  return html`<${TechnicalDetails} class="feed-details" fields=${recordFields(item)}><${RecordBody} item=${item} /><//>`;
 }
 
 function Facts({ facts }) {
@@ -74,23 +85,26 @@ function FeedEntry({ view, onPreview, onSaveReplay }) {
   const outgoing = message?.direction === 'outgoing';
   const long = view.text.length > 500;
   const seed = replaySeedFor(view);
+  const verify = view.state === 'unknown' || (item.type === 'tool' && view.state === 'error') ? html`<a href="#/workbench/health">${t('Check receipts', '核查回执')}</a>` : null;
   const timestamp = html`<time dateTime=${new Date(item.at).toISOString()} title=${time(item.at)}>${time(item.at, false)}</time>`;
   const replayBtn = seed ? html`<button type="button" class="feed-replay-btn" onClick=${() => onSaveReplay(seed)} title=${t('Save this moment to your private replay dataset', '将此刻保存为私密回放样本')}><${Icon} name="bookmark" />${t('Save as replay case', '存为回放用例')}</button>` : null;
   // An ordinary ending needs no badge; only what is unfinished or went wrong is named.
-  const stateBadge = isSettled(view.state) ? null : html`<${Badge} kind=${view.tone}>${outcomeLabel(view.state)}<//>`;
+  const stateLabel = item.type === 'tool' && view.state === 'error'
+    ? t('Tool error or unconfirmed outcome', '调用出错或结果未确认') : outcomeLabel(view.state);
+  const stateBadge = isSettled(view.state) ? null : html`<${Badge} kind=${view.tone}>${stateLabel}<//>`;
 
   if (view.level === 'primary') {
     const sent = outgoing && (item.state === 'success' || item.type === 'environment');
     return html`<li class=${`feed-entry feed-chat ${outgoing ? 'outgoing' : 'incoming'}`}>
       <div class="feed-avatar" aria-hidden="true">${outgoing ? html`<${Icon} name="moon" />` : [...view.title][0]}</div>
       <article class="feed-chat-body" aria-label=${`${view.title} · ${time(item.at)}`}>
-        <header class="feed-message-head"><strong>${view.title}</strong>${view.source ? html`<span class="feed-source">${view.source}</span>` : null}${timestamp}
+        <header class="feed-message-head"><strong>${view.title}</strong>${view.action ? html`<span class="small">${view.action}</span>` : null}${view.source ? html`<span class="feed-source">${view.source}</span>` : null}${timestamp}
           ${sent ? html`<span class="feed-delivery ok" title=${view.stateLabel} aria-label=${view.stateLabel}>✓</span>` : outgoing && view.stateLabel ? html`<span class=${`feed-delivery ${view.tone}`}>${view.stateLabel}</span>` : stateBadge}</header>
         <div class=${`feed-bubble ${view.tone === 'bad' || view.tone === 'warn' ? view.tone : ''}`}>
           <div class=${long && !expanded ? 'feed-folded' : ''}><${MessageContent} parts=${message.parts} onPreview=${onPreview} /></div>
           ${long ? html`<button class="feed-more" aria-expanded=${expanded} onClick=${() => setExpanded(!expanded)}>${expanded ? t('Show less', '收起') : t('Read the full message', '展开整条消息')}</button>` : null}
         </div>
-        <footer class="feed-actions">${replayBtn}<${RecordDetails} item=${item} /></footer>
+        <footer class="feed-actions">${verify}${replayBtn}<${RecordDetails} item=${item} /></footer>
       </article>
     </li>`;
   }
@@ -99,10 +113,11 @@ function FeedEntry({ view, onPreview, onSaveReplay }) {
     const live = ['running', 'streaming'].includes(view.state);
     const aside = [view.text, ...view.facts.map(fact => `${fact.label} ${fact.value}`), item.durationMs != null ? `${t('took', '用时')} ${duration(item.durationMs)}` : ''].filter(Boolean).join(' · ');
     return html`<li class=${`feed-entry feed-mark ${view.tone} ${live ? 'live' : ''}`}>
-      <details>
-        <summary><span class="feed-mark-dot" aria-hidden="true"></span><span class="feed-mark-title">${view.title}</span>${aside ? html`<span class="feed-mark-text">${aside}</span>` : null}${live || isSettled(view.state) ? null : html`<span class="feed-mark-state">${outcomeLabel(view.state)}</span>`}${timestamp}</summary>
-        <div class="feed-mark-more">${view.source ? html`<div class="feed-record-meta">${view.source}</div>` : null}<${RecordBody} item=${item} />${replayBtn ? html`<div class="feed-mark-tools">${replayBtn}</div>` : null}</div>
-      </details>
+      <${TechnicalDetails} fields=${recordFields(item)} summary=${html`<span class="feed-mark-dot" aria-hidden="true"></span><span class="feed-mark-title">${view.title}</span>${aside ? html`<span class="feed-mark-text">${aside}</span>` : null}${live || isSettled(view.state) ? null : html`<span class="feed-mark-state">${outcomeLabel(view.state)}</span>`}${timestamp}`}>
+        <div class="feed-mark-more">${view.source ? html`<div class="feed-record-meta">${view.source}</div>` : null}
+          <${RecordBody} item=${item} />${replayBtn ? html`<div class="feed-mark-tools">${replayBtn}</div>` : null}</div>
+      <//>
+      ${verify}
     </li>`;
   }
 
@@ -114,7 +129,7 @@ function FeedEntry({ view, onPreview, onSaveReplay }) {
       ${view.text ? html`<p class=${long && !expanded ? 'feed-prose clamp' : 'feed-prose'}>${view.text}</p>` : null}
       ${long ? html`<button class="feed-more" aria-expanded=${expanded} onClick=${() => setExpanded(!expanded)}>${expanded ? t('Show less', '收起') : t('Read more', '展开内容')}</button>` : null}
       <${Facts} facts=${view.facts} />
-      <footer class="feed-actions">${item.durationMs != null ? html`<span>${t('Took', '用时')} ${duration(item.durationMs)}</span>` : null}${replayBtn}<${RecordDetails} item=${item} /></footer>
+      <footer class="feed-actions">${item.durationMs != null ? html`<span>${t('Took', '用时')} ${duration(item.durationMs)}</span>` : null}${verify}${replayBtn}<${RecordDetails} item=${item} /></footer>
     </article>
   </li>`;
 }
@@ -124,13 +139,13 @@ function dayLabel(at) {
   return date.toDateString() === today.toDateString() ? t('Today', '今天') : date.toDateString() === yesterday.toDateString() ? t('Yesterday', '昨天') : date.toLocaleDateString(t('en-US', 'zh-CN'), { year: 'numeric', month: 'long', day: 'numeric' });
 }
 
-export function ActivityFeed({ items, compact = false, onExpand, connected = false, title, limit }) {
+export function ActivityFeed({ items, instanceMeta, compact = false, onExpand, connected = false, title, limit }) {
   const [quiet, setQuiet] = useState(false);
   const [filter, setFilter] = useState('all');
   const [preview, setPreview] = useState(null);
   const [replaySeed, setReplaySeed] = useState(null);
-  const shown = feedItems(items, { compact, quiet, filter, limit });
-  const visible = feedItems(items, { quiet, limit: Infinity });
+  const shown = feedItems(items, { compact, quiet, filter, limit, instanceMeta });
+  const visible = feedItems(items, { quiet, limit: Infinity, instanceMeta });
   let lastDay;
   return html`<${Card} class=${`activity-feed ${compact ? 'compact' : ''}`} title=${html`<span class="feed-heading"><${Icon} name="pulse" />${title ?? (compact ? t('Recent moments', '最近发生') : t('Live moments', '实时动态'))}</span>`} actions=${compact ? onExpand ? html`<button class="feed-all" onClick=${onExpand}>${t('View all', '查看全部')} <span>↗</span></button>` : null : html`<span class="feed-connection"><span class=${`dot ${connected ? 'ok' : 'warn'}`}></span>${connected ? t('Updating live', '动态实时更新中') : t('Waiting to reconnect', '等待重新连接')}</span>`}>
     ${!compact ? html`<div class="feed-toolbar"><div class="feed-filters" role="group" aria-label=${t('Filter events', '筛选动态')}>${[['all', t('All', '全部动态')], ['messages', t('Conversations', '聊天消息')], ['life', t('Life & thoughts', '生活与思考')], ['system', t('Runtime', '运行状态')]].map(([id, label]) => html`<button class=${filter === id ? 'active' : ''} aria-pressed=${filter === id} onClick=${() => setFilter(id)}>${label}<span>${visible.filter(view => id === 'all' || view.category === id).length}</span></button>`)}</div><label class="check"><input type="checkbox" checked=${quiet} onChange=${event => setQuiet(event.currentTarget.checked)} />${t('Include routine activity', '显示过程记录')}</label></div>` : null}
