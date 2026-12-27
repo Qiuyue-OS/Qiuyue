@@ -297,6 +297,67 @@ test('homepage guide links follow the chosen language on static entries and afte
   }
 });
 
+test('bilingual demos show actions, provenance and recall without tool names, enums or internal IDs', () => {
+  const debug = /[a-z0-9_]+__[a-z_]+|operator_correction|memory_revision|[em]:[0-9a-f]{8}-|data-(?:memory|source)-id|factMemoryId|记忆 ID|Memory ID|>message<|>web-reader</;
+  for (const file of ['index.html', 'en/index.html', 'i18n.js', 'app.js', 'llms.txt', 'llms-full.txt']) {
+    assert.doesNotMatch(readFileSync(new URL(file, site), 'utf8'), debug, file);
+  }
+  for (const language of ['zh', 'en'] as const) {
+    const zh = language === 'zh';
+    const { document, get, click } = openSite(language);
+    const original = zh ? '终于到家了 累瘫' : 'Finally home, completely wiped';
+    const checkDemo = (doc: Document) => {
+      const text = (selector: string) => doc.querySelector(selector)!.textContent!;
+      assert.equal(text('[data-t="xrayReply"]'), zh ? '在群里回复了阿遥' : 'Replied to Yao in the group');
+      assert.equal(text('[data-t="recallReply"]'), zh ? '已回复小林' : 'Replied to Lin');
+      assert.equal(text('[data-t="sourceText"]'), original);
+      assert.equal(text('#mp-source time'), '12-23 22:03');
+      assert.equal(text('[data-t="sourceActor"]'), zh ? '小林' : 'Lin');
+      assert.equal(text('[data-t="sourceConv"]'), zh ? '周末小分队' : 'Weekend Crew');
+      assert.equal(text('.facts dd'), zh ? '自然想起 0 · 主动检索 0' : 'Spontaneous 0 · Deliberate 0');
+      assert.equal(doc.querySelectorAll('.facts dt, .facts dd').length, 2);
+      assert.equal(doc.querySelectorAll('#mp-source code, #xray code, .recall-card code').length, 0);
+      assert.doesNotMatch(doc.body.innerHTML, debug);
+    };
+    checkDemo(parseHTML(zh ? html : enHtml).document);
+    checkDemo(document);
+    for (const edit of ['First edit', 'Second edit']) {
+      click('[data-act="correct"]');
+      const editor = get('[data-editor]') as HTMLTextAreaElement;
+      editor.value = edit;
+      editor.dispatchEvent(new document.defaultView!.Event('input'));
+      get('#mp-correct').dispatchEvent(new document.defaultView!.Event('submit', { cancelable: true }));
+      click('[data-act="source"]');
+      assert.equal(get('[data-sources="n"] .tag').textContent, zh ? '修正记录' : 'Correction');
+      assert.equal(get('[data-sources="n"] .source-text').textContent, edit);
+      click('[data-act="forget"]');
+      assert.ok(get('[data-records="n"]').textContent!.includes(original));
+      assert.ok(get('[data-records="n"]').textContent!.includes(zh ? '更新通知' : 'Update'));
+      checkDemo(document);
+    }
+    click('#language');
+    assert.equal(get('[data-content]').textContent, 'Second edit');
+    assert.equal(get('[data-sources="n"] .tag').textContent, zh ? 'Correction' : '修正记录');
+    const shareImage = origin + 'assets/social-preview' + (zh ? '' : '-zh') + '.png';
+    for (const selector of ['meta[property="og:image"]', 'meta[name="twitter:image"]']) {
+      assert.equal(get(selector).getAttribute('content'), shareImage);
+    }
+    for (const selector of ['meta[property="og:description"]', 'meta[name="twitter:description"]']) {
+      assert.doesNotMatch(get(selector).getAttribute('content')!, debug);
+    }
+    assert.doesNotMatch(document.body.innerHTML, debug);
+    click('[data-act="retire"]');
+    click('[data-confirm="retire"]');
+    click('[data-act="source"]');
+    assert.equal(get('#mp-source').hidden, false);
+    click('[data-act="forget"]');
+    click('[data-confirm="forget"]');
+    assert.match(get('[data-gone]').textContent!, /8/);
+    click('[data-reset]');
+    assert.doesNotMatch(document.body.innerHTML, debug);
+  }
+});
+
 test('retiring and forgetting move focus to a visible next action and keep the status message', () => {
   for (const lang of ['zh', 'en'] as const) {
     const { document, click, get } = openSite(lang);
@@ -352,7 +413,7 @@ test('the self-hosted Chinese title uses a WOFF2 subset covering the published h
 
 test('Chinese hero, memory and download copy is covered by the self-hosted fonts', () => {
   const { document } = openSite('zh');
-  const copy = [...document.querySelectorAll('.lead, [data-phrases="memBody"], [data-picker], .download-info, [data-download]')]
+  const copy = [...document.querySelectorAll('.lead, [data-phrases="memBody"], [data-picker], .download-info, [data-download], #xray, [data-memo], .recall-card, .chat, [data-day-list]')]
     .map(node => node.textContent).join('');
   for (const name of ['sans-sc', 'sans-bold-sc']) {
     const font = createRequire(import.meta.url)('fontkit').openSync(fileURLToPath(new URL(`assets/fonts/${name}.woff2`, site)));

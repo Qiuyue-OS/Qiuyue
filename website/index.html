@@ -294,7 +294,7 @@
           <div class="entry-body">
             <p class="entry-kind"><b class="tone-online">线上探索</b><span>真实经历</span></p>
             <p class="entry-title">深海鱼为什么会发光</p>
-            <p class="entry-text"><span class="tag tag-info">web-reader</span>阅读</p>
+            <p class="entry-text">阅读网页</p>
           </div>
         </li>
         <li class="entry" data-entry="pursuit">
@@ -347,7 +347,7 @@
     </div>
     <div class="duo">
       <div class="card chat">
-        <div class="card-head"><h3 data-t="chatCardTitle">本地对话</h3><span class="tag tag-accent" data-t="chatCardTag">群聊 · trip</span></div>
+        <div class="card-head"><h3 data-t="chatCardTitle">本地对话</h3><span class="tag tag-accent" data-t="chatCardTag">群聊 · 周末出行</span></div>
         <div class="stream">
           <button type="button" class="msg" data-round="quiet" aria-pressed="false" aria-controls="xray">
             <span class="who" data-t="chatMsg1Who">小林</span><span class="bubble" data-t="chatMsg1Text">明早八点，车站见？</span>
@@ -366,16 +366,16 @@
       <div class="card xray" id="xray" aria-live="polite">
         <div class="card-head"><h3 data-t="xrayTitle">思考透视</h3><span data-round-of>阿遥的消息这一轮</span></div>
         <div class="round" data-round="quiet" hidden>
-          <p class="round-result"><span class="tag tag-plain" data-t="xrayQuietTag">主动保持沉默（Silence）</span></p>
+          <p class="round-result"><span class="tag tag-plain" data-t="xrayQuietTag">主动保持沉默</span></p>
           <section><h4 data-t="xrayRecallHeading">自动唤醒的记忆</h4><p class="muted" data-t="xrayNoRecall">暂无召回记录</p></section>
           <section><h4 data-t="xrayGrowthHeading">在场生效的自我成长</h4><p class="chips" data-xray-chips="quiet"><span class="chip">习惯 · 先接梗，再关心</span><span class="chip">印象 · 小林</span><span class="chip">追求 · 追完那部深海纪录片</span></p></section>
-          <section><h4 data-t="xrayActionsHeading">本轮动作与新写入记忆</h4><p class="muted" data-t="xrayNoTools">未调用工具</p><p class="muted" data-t="xrayNoWrites">未写入新记忆</p></section>
+          <section><h4 data-t="xrayActionsHeading">本轮动作与新写入记忆</h4><p data-t="xrayNoReply">没有发送消息</p><p class="muted" data-t="xrayNoWrites">未写入新记忆</p></section>
         </div>
         <div class="round" data-round="joke">
           <p class="round-result"><span class="tag tag-ok" data-t="xrayActedTag">已回应</span></p>
           <section><h4 data-t="xrayRecallHeading">自动唤醒的记忆</h4><p class="muted" data-t="xrayNoRecall">暂无召回记录</p></section>
           <section><h4 data-t="xrayGrowthHeading">在场生效的自我成长</h4><p class="chips" data-xray-chips="joke"><span class="chip">习惯 · 先接梗，再关心</span><span class="chip">追求 · 追完那部深海纪录片</span></p></section>
-          <section><h4 data-t="xrayActionsHeading">本轮动作与新写入记忆</h4><p class="chips"><code class="chip">local_main__send_message</code></p><p class="muted" data-t="xrayNoWrites">未写入新记忆</p></section>
+          <section><h4 data-t="xrayActionsHeading">本轮动作与新写入记忆</h4><p data-t="xrayReply">在群里回复了阿遥</p><p class="muted" data-t="xrayNoWrites">未写入新记忆</p></section>
         </div>
       </div>
     </div>
@@ -411,10 +411,10 @@
         <div class="panel" id="mp-source" data-panel="source">
           <p class="panel-title"><span data-t="sourcePanelTitle">来源</span> <span data-source-count>(1)</span></p>
           <ul class="sources" data-sources="0">
-            <li><p class="source-head"><span class="tag tag-plain">message</span><b data-t="sourceActor">小林</b><span data-t="sourceConv">周末小分队</span><time>12-23 22:03</time></p><p class="source-text" data-t="sourceText">终于到家了 累瘫</p><code data-source-id>e:0df4593e-6f24-496f-92bf-45345c4c8163</code></li>
+            <li><p class="source-head"><b data-t="sourceActor">小林</b><span data-t="sourceConv">周末小分队</span><time>12-23 22:03</time></p><p class="source-text" data-t="sourceText">终于到家了 累瘫</p></li>
           </ul>
           <ul class="sources" data-sources="n" hidden></ul>
-          <dl class="facts"><div data-memory-id><dt data-t="factMemoryId">记忆 ID</dt><dd><code>m:bee887bb-0e4c-4a5a-adaf-48928c15e96d</code></dd></div><div><dt data-t="factRecallCounts">回忆次数</dt><dd data-t="factRecallValue">自然想起 0 · 主动检索 0</dd></div></dl>
+          <dl class="facts"><dt data-t="factRecallCounts">回忆次数</dt><dd data-t="factRecallValue">自然想起 0 · 主动检索 0</dd></dl>
         </div>
 
         <form class="panel" id="mp-correct" data-panel="correct" hidden>
@@ -437,7 +437,7 @@
           <p class="panel-note" data-forget-count>将删除以下 2 条记录</p>
           <ul class="records" data-records="0">
             <li><span class="tag tag-info" data-t="memoKind">印象</span><span data-forget-r0>小林：嘴上喊累，其实想有人接一句玩笑。</span></li>
-            <li><span class="tag tag-plain">message</span><span data-forget-r1>小林：终于到家了 累瘫</span></li>
+            <li><span class="tag tag-plain" data-t="sourceKind">群消息</span><span data-forget-r1>小林：终于到家了 累瘫</span></li>
           </ul>
           <ul class="records" data-records="n" hidden></ul>
           <p class="panel-actions"><button type="button" class="btn btn-line btn-small" data-cancel data-t="btnCancel">取消</button><button type="button" class="btn btn-danger btn-small" data-confirm="forget" data-t="btnConfirmForget">确认全部删除</button></p>
@@ -464,7 +464,7 @@
         <p class="msg mine"><span class="who" data-t="recallMsg2Who">秋月</span><span class="bubble" data-t="recallMsg2Text">快泡壶茉莉花茶把自己舒展开，记得先闻三秒再喝</span></p>
       </div>
       <p class="recall-note phrases" data-phrases="recallNote"><span class="nb">私聊里说一句加班累瘫了，</span><span class="nb">TA 回话前自动想起了你爱喝的茶。</span><span class="nb">每一轮想起什么、</span><span class="nb">做了什么，</span><span class="nb">都列在</span><span class="nb">「思考透视」里。</span></p>
-      <p class="card-hint"><span data-t="recallActionLabel">本轮动作</span> <code>local_main__send_message</code></p>
+      <p class="card-hint"><span data-t="recallActionLabel">本轮动作</span> <span class="tag tag-ok" data-t="recallReply">已回复小林</span></p>
     </div>
     </div>
   </div>

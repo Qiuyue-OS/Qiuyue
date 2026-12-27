@@ -120,7 +120,7 @@ html[data-lang="en"] .body { max-width: 40em; line-height: 1.75; }
 .card .card-head strong svg,
 .card .card-head h3 svg { color: var(--accent); }
 .card-hint { padding: 12px 22px; border-top: 1px solid var(--line); color: var(--muted); }
-.card-hint code { overflow-wrap: anywhere; }
+.recall-card .card-hint { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .tag, .chip { display: inline-flex; align-items: center; min-height: 26px; padding: 1px 10px; border-radius: 7px; font-size: 14px; line-height: 1.5; }
 .tag { font-weight: 500; }
 .tag-ok { background: #e8f3ec; color: #276541; }
@@ -220,8 +220,7 @@ button:disabled { opacity: .45; cursor: default; }
 .source-head b { color: var(--ink); }
 .source-head time { margin-left: auto; }
 .source-text { margin-top: 4px; font-size: 15px; color: var(--ink); overflow-wrap: anywhere; }
-.sources code, .facts code { color: var(--muted); overflow-wrap: anywhere; }
-.facts { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr); gap: 12px 20px; margin: 0; padding-top: 12px; border-top: 1px solid var(--line); }
+.facts { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 12px; margin: 0; padding-top: 12px; border-top: 1px solid var(--line); }
 .facts dt { color: var(--muted); }
 .facts dd { margin: 0; color: var(--ink); }
 textarea { display: block; width: 100%; margin-top: 10px; padding: 12px 14px; border: 1px solid var(--line-strong); border-radius: 10px; font: 400 16px/1.7 var(--sans); color: var(--ink); resize: vertical; }
@@ -247,7 +246,6 @@ textarea { display: block; width: 100%; margin-top: 10px; padding: 12px 14px; bo
 .card.recall-card .card-head h3 { font: 600 16px/1.6 var(--sans); letter-spacing: 0; }
 .recall-card .stream { gap: 12px; }
 .recall-note { padding: 14px 22px; border-top: 1px solid var(--line); color: var(--muted); line-height: 1.8; }
-.recall-note code { overflow-wrap: anywhere; }
 .recalled { padding: 10px 14px; border: 1px dashed #e2c0a8; border-radius: 12px; background: #fdf8f4; }
 .recalled-label { color: var(--muted); }
 .recalled-title { display: flex; justify-content: space-between; gap: 12px; font-size: 15px; font-weight: 600; color: var(--accent-deep); }
@@ -417,7 +415,7 @@ dialog::backdrop { background: rgba(28, 24, 20, .66); -webkit-backdrop-filter: b
   .memo-actions button { min-width: 0; padding: 0 4px; }
   .memo-actions .danger { margin-left: 0; }
   .panel { padding: 14px; }
-  .facts { grid-template-columns: minmax(0, 1fr); }
+  .source-head { gap: 2px 8px; }
   .source-head time { margin-left: 0; }
 
   .personas { padding: 2px 18px; }

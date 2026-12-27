@@ -74,6 +74,7 @@ test('every static guide has one address, matching article metadata and a recipr
   const headings = new Set<string>(), titles = new Set<string>(), summaries = new Set<string>();
   for (const path of pages) {
     const doc = html(path);
+    assert.doesNotMatch(doc.body.textContent!, /[a-z0-9_]+__[a-z_]+|operator_correction|memory_revision|[em]:[0-9a-f]{8}-|记忆 ID|Memory ID/);
     const english = path.startsWith('/en/');
     const lang = english ? 'en' : 'zh-CN';
     const slug = path.split('/').at(-2);

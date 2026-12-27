@@ -106,9 +106,7 @@ function renderDayList() {
     const kindHead = el('p', 'entry-kind', el('b', item.tone || '', item.kind), el('span', '', item.origin));
     const titleEl = el('p', 'entry-title', item.title);
     if (item.badge) titleEl.append(' ', el('small', '', item.badge));
-    const textEl = el('p', 'entry-text');
-    if (item.tag) textEl.append(el('span', 'tag tag-info', item.tag), item.text);
-    else textEl.textContent = item.text;
+    const textEl = el('p', 'entry-text', item.text);
     const body = el('div', 'entry-body', kindHead, titleEl, textEl);
     if (item.evidenceSummary) {
       const details = el('details', 'evidence',
@@ -169,11 +167,11 @@ function records() {
   const rows = [];
   for (let k = versions.length - 1; k > 0; k--) {
     rows.push(['info', m.kindLabel, m.impressionRow(k === versions.length - 1 ? m.currentSuffix : m.historySuffix, versions[k])]);
-    rows.push(['plain', 'operator_correction', versions[k]]);
+    rows.push(['plain', m.correctionRecordLabel, versions[k]]);
   }
   rows.push(['info', m.kindLabel, m.impressionRow(versions.length > 1 ? m.historySuffix : '', versions[0])]);
-  rows.push(['plain', 'message', m.sourceRecordText]);
-  for (let k = versions.length - 1; k > 0; k--) rows.push(['plain', 'memory_revision', m.revisionNote]);
+  rows.push(['plain', spec.text.sourceKind, m.sourceRecordText]);
+  for (let k = versions.length - 1; k > 0; k--) rows.push(['plain', m.revisionLabel, m.revisionNote]);
   return rows;
 }
 
@@ -181,12 +179,11 @@ function sourcesOfCurrent() {
   const m = spec.memory;
   const k = versions.length - 1;
   const correction = el('li', '',
-    el('p', 'source-head', tag('plain', 'operator_correction'), el('span', '', m.correctionRecordLabel)),
+    el('p', 'source-head', tag('plain', m.correctionRecordLabel)),
     el('p', 'source-text', versions[k]));
   const previous = el('li', '',
     el('p', 'source-head', tag('info', m.kindLabel), el('b', '', m.person), tag('warn', m.historicalTag)),
-    el('p', 'source-text', versions[k - 1]),
-    ...(m.ids[k - 1] ? [el('code', '', m.ids[k - 1])] : []));
+    el('p', 'source-text', versions[k - 1]));
   return [correction, previous];
 }
 
@@ -201,14 +198,11 @@ function renderMemory() {
   trigger('correct').hidden = retired;
   trigger('retire').hidden = retired;
 
-  $('[data-source-id]', memo).textContent = m.sourceId;
   $('[data-sources="0"]', memo).hidden = current > 0;
   const later = $('[data-sources="n"]', memo);
   later.hidden = current === 0;
   later.replaceChildren(...(current ? sourcesOfCurrent() : []));
   $('[data-source-count]', memo).textContent = current ? '(2)' : '(1)';
-  $('[data-memory-id]', memo).hidden = !m.ids[current];
-  if (m.ids[current]) $('[data-memory-id] code', memo).textContent = m.ids[current];
 
   const rows = records();
   $('[data-forget-r0]', memo).textContent = m.impressionRow('', versions[0]);

@@ -35,9 +35,6 @@ function renderDayEntriesHtml(entries, activeFocus = 'online') {
       ? `<b class="${escapeHtml(item.tone)}">${escapeHtml(item.kind)}</b>`
       : `<b>${escapeHtml(item.kind)}</b>`;
     const titleBadge = item.badge ? ` <small>${escapeHtml(item.badge)}</small>` : '';
-    const textInner = item.tag
-      ? `<span class="tag tag-info">${escapeHtml(item.tag)}</span>${escapeHtml(item.text)}`
-      : escapeHtml(item.text);
     const evidenceHtml = item.evidenceSummary
       ? `\n            <details class="evidence">\n              <summary>${escapeHtml(item.evidenceSummary)}</summary>\n              <blockquote><span>${escapeHtml(item.evidenceMeta)}</span>${escapeHtml(item.evidenceText)}</blockquote>\n            </details>`
       : '';
@@ -47,7 +44,7 @@ function renderDayEntriesHtml(entries, activeFocus = 'online') {
           <div class="entry-body">
             <p class="entry-kind">${kindTag}<span>${escapeHtml(item.origin)}</span></p>
             <p class="entry-title">${escapeHtml(item.title)}${titleBadge}</p>
-            <p class="entry-text">${textInner}</p>${evidenceHtml}
+            <p class="entry-text">${escapeHtml(item.text)}</p>${evidenceHtml}
           </div>
         </li>`;
   }).join('\n');
@@ -174,8 +171,6 @@ export function renderEnglishHtml(zhHtml, spec = COPY.en) {
   };
   setText('[data-state]', m.stateActive);
   setText('[data-content]', m.original);
-  setText('[data-source-id]', m.sourceId);
-  setText('[data-memory-id] code', m.ids[0]);
   setText('[data-forget-count]', m.forgetCount(2));
   setText('[data-forget-r0]', m.impressionRow('', m.original));
   setText('[data-forget-r1]', m.sourceRecordText);
