@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="zh-CN" data-lang="zh" data-i18n-ready="1">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>秋月 OS 的工作原理</title>
+<meta name="description" content="秋月 OS 的一个内核实例承载一位数字生命。聊天、阅读和绘画应用可以同时接收事件，同一个 TA 带着自己的经历在它们之间切换注意力。开启自主生活后，没人在聊天，内核也能唤醒 TA 继续自己的计划。">
+<meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1">
+<meta name="theme-color" content="#fcfbf9">
+<link rel="canonical" href="https://qiuyue-os.github.io/guides/how-it-works/">
+<link rel="alternate" hreflang="zh-CN" href="https://qiuyue-os.github.io/guides/how-it-works/">
+<link rel="alternate" hreflang="en" href="https://qiuyue-os.github.io/en/guides/how-it-works/">
+<link rel="alternate" hreflang="x-default" href="https://qiuyue-os.github.io/guides/how-it-works/">
+<link rel="alternate" type="text/markdown" href="https://qiuyue-os.github.io/llms.txt" title="Qiuyue OS LLMs.txt">
+<link rel="alternate" type="text/markdown" href="https://qiuyue-os.github.io/llms-full.txt" title="Qiuyue OS Full Documentation for LLMs">
+<meta property="og:type" content="article">
+<meta property="og:locale" content="zh_CN">
+<meta property="og:locale:alternate" content="en_US">
+<meta property="og:site_name" content="秋月 OS">
+<meta property="og:url" content="https://qiuyue-os.github.io/guides/how-it-works/">
+<meta property="og:title" content="秋月 OS 的工作原理">
+<meta property="og:description" content="秋月 OS 的一个内核实例承载一位数字生命。聊天、阅读和绘画应用可以同时接收事件，同一个 TA 带着自己的经历在它们之间切换注意力。开启自主生活后，没人在聊天，内核也能唤醒 TA 继续自己的计划。">
+<meta property="og:image" content="https://qiuyue-os.github.io/assets/social-preview-zh.png">
+<meta property="og:image:alt" content="秋月 OS：开源数字生命操作系统，所有 App 里的同一个 TA，过着属于自己的日子。">
+<meta property="og:image:width" content="1280">
+<meta property="og:image:height" content="640">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="秋月 OS 的工作原理">
+<meta name="twitter:description" content="秋月 OS 的一个内核实例承载一位数字生命。聊天、阅读和绘画应用可以同时接收事件，同一个 TA 带着自己的经历在它们之间切换注意力。开启自主生活后，没人在聊天，内核也能唤醒 TA 继续自己的计划。">
+<meta name="twitter:image" content="https://qiuyue-os.github.io/assets/social-preview-zh.png">
+<meta name="twitter:image:alt" content="秋月 OS：开源数字生命操作系统，所有 App 里的同一个 TA，过着属于自己的日子。">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "Article",
+  "url": "https://qiuyue-os.github.io/guides/how-it-works/",
+  "headline": "秋月 OS 的工作原理",
+  "description": "秋月 OS 的一个内核实例承载一位数字生命。聊天、阅读和绘画应用可以同时接收事件，同一个 TA 带着自己的经历在它们之间切换注意力。开启自主生活后，没人在聊天，内核也能唤醒 TA 继续自己的计划。",
+  "inLanguage": "zh-CN",
+  "mainEntityOfPage": "https://qiuyue-os.github.io/guides/how-it-works/",
+  "image": "https://qiuyue-os.github.io/assets/social-preview-zh.png",
+  "articleSection": "写给开发者",
+  "isPartOf": {
+    "@type": "WebSite",
+    "name": "秋月 OS",
+    "url": "https://qiuyue-os.github.io/"
+  }
+}
+</script>
+<link rel="icon" href="../../assets/favicon.svg">
+<link rel="stylesheet" href="../../fonts.css">
+<link rel="stylesheet" href="../../styles.css">
+<link rel="stylesheet" href="../../guides.css">
+</head>
+<body>
+<header class="wrap top-row">
+  <a class="brand" href="../../?lang=zh" aria-label="秋月 OS 首页"><img alt="" src="../../assets/favicon.svg" width="26" height="26">秋月 OS</a>
+  <div class="top-end">
+    <a class="lang-switch" id="language" lang="en" hreflang="en" aria-label="Switch to English" href="../../en/guides/how-it-works/">EN</a>
+    <a class="btn btn-primary btn-small" href="../../?lang=zh#download">下载选项</a>
+  </div>
+</header>
+<main>
+  <p class="label"><b>05</b>写给开发者</p>
+  <article>
+<h1>秋月 OS 的工作原理</h1>
+<p>秋月 OS 的一个内核实例承载一位数字生命。聊天、阅读和绘画应用可以同时接收事件，同一个 TA 带着自己的经历在它们之间切换注意力。开启自主生活后，没人在聊天，内核也能唤醒 TA 继续自己的计划。</p>
+<p>只想先聊聊，可以直接看<a href="../../guides/ai-companion/">桌面上手步骤</a>。下面跟着一条消息看内核怎么工作。</p>
+<h2>当阅读碰上群消息</h2>
+<ol>
+<li><strong>接收。</strong> TA 正在读一篇文章。Discord 应用收到了几句话，内核仍能记录它们。短时间内到达的内容可以合在一起理解。</li>
+<li><strong>判断。</strong> 普通消息通常在下一次判断时进入视野。如果 TA 正在参与那个会话，直接点名或回复 TA 的新消息可能让这轮思考提前结束，带着新内容重新决定。</li>
+<li><strong>行动。</strong> TA 可以接着读、保持沉默，或调用应用工具回话。应用已经开始执行的动作有自己的结果，重新思考不会倒转已经发出的消息。</li>
+</ol>
+<p>有个细节值得在<a href="https://github.com/Qiuyue-OS/Qiuyue/blob/main/docs/adr/0002-single-attention-with-continuous-perception.md">注意力设计记录</a>里看。新消息可以改变决定，但连续打断有上限，否则聊得越快，TA 越难说完一句话。</p>
+<h2>工程师从哪三层入手？</h2>
+<ul>
+<li><strong>应用层</strong>通过 <a href="https://github.com/Qiuyue-OS/Qiuyue/blob/main/sdk/app-sdk/README.md">App SDK v3</a> 提交事件，提供工具。一个应用可以支持多个账号实例。会话标识包含平台账号，保留消息来自哪个群、频道或私聊。</li>
+<li><strong>内核</strong>负责身份、注意力调度、记忆和行动记录。SQLite 在本地保存经历。模型每次读到的工作上下文容量有限，旧内容可以压缩，相关经历以后还能查阅。<a href="https://github.com/Qiuyue-OS/Qiuyue/blob/main/src/recall.ts">回想逻辑</a>让已关联的人物标识共享一份印象篇幅预算。</li>
+<li><strong>管理层</strong>包括 WebUI、终端界面和命令行。管理网页和常驻进程分别运行。暂停、恢复和修改核心人设都走管理界面。即使管理员在群里说「暂停」，也只是社交请求。</li>
+</ul>
+<h2>发送超时要重发吗？</h2>
+<p>先核实结果。平台可能已收下消息，只是回执没回来。内核保留<a href="https://github.com/Qiuyue-OS/Qiuyue/blob/main/docs/adr/0008-preserve-unknown-action-outcomes.md">结果未知</a>这一状态，便于核对目标会话和行动记录，避免重复发送。</p>
+<p><strong>怎样限制群里的参与？</strong> 用 <code>addressed-only</code> 让没点名的闲聊不触发思考，用 <code>observe-only</code> 禁止对该会话执行社交写操作。两种策略都保留感知记录，也不会把记忆分成两套。</p>
+<p>继续阅读<a href="https://github.com/Qiuyue-OS/Qiuyue/blob/main/docs/adr/0034-digital-life-operating-system-architecture.md">三层架构决策</a>、<a href="https://github.com/Qiuyue-OS/Qiuyue/blob/main/docs/apps.zh.md#%E8%A7%84%E8%8C%83%E4%BC%9A%E8%AF%9D%E4%B8%8E%E4%BA%BA%E7%89%A9%E6%A0%87%E8%AF%86">会话与人物标识</a>和<a href="../../guides/one-mind/">跨平台关联实操</a>。</p>
+  </article>
+  <nav aria-labelledby="more">
+    <h2 id="more">继续阅读</h2>
+    <a href="../digital-life-os/">什么是数字生命操作系统？</a>
+    <a href="../one-mind/">在 QQ 和 Discord 遇见同一个 AI 伙伴</a>
+    <a href="../ai-companion/">在电脑上搭建自己的 AI 伙伴</a>
+    <a href="../autonomous-life/">没人聊天时，秋月在做什么？</a>
+  </nav>
+  <footer>
+    <a href="../../?lang=zh">秋月 OS 首页</a>
+    <a href="../../?lang=zh#download">下载秋月 OS</a>
+  </footer>
+</main>
+</body>
+</html>

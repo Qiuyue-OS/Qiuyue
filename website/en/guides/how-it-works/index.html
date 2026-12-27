@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en" data-lang="en" data-i18n-ready="1">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>How Qiuyue OS works across apps</title>
+<meta name="description" content="One Qiuyue OS kernel hosts one digital life. The same companion carries their memories from chat to reading to drawing, with one primary focus of attention. With autonomous life enabled, the kernel can wake them to pursue their own plans even when nobody is chatting.">
+<meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1">
+<meta name="theme-color" content="#fcfbf9">
+<link rel="canonical" href="https://qiuyue-os.github.io/en/guides/how-it-works/">
+<link rel="alternate" hreflang="zh-CN" href="https://qiuyue-os.github.io/guides/how-it-works/">
+<link rel="alternate" hreflang="en" href="https://qiuyue-os.github.io/en/guides/how-it-works/">
+<link rel="alternate" hreflang="x-default" href="https://qiuyue-os.github.io/guides/how-it-works/">
+<link rel="alternate" type="text/markdown" href="https://qiuyue-os.github.io/llms.txt" title="Qiuyue OS LLMs.txt">
+<link rel="alternate" type="text/markdown" href="https://qiuyue-os.github.io/llms-full.txt" title="Qiuyue OS Full Documentation for LLMs">
+<meta property="og:type" content="article">
+<meta property="og:locale" content="en_US">
+<meta property="og:locale:alternate" content="zh_CN">
+<meta property="og:site_name" content="Qiuyue OS">
+<meta property="og:url" content="https://qiuyue-os.github.io/en/guides/how-it-works/">
+<meta property="og:title" content="How Qiuyue OS works across apps">
+<meta property="og:description" content="One Qiuyue OS kernel hosts one digital life. The same companion carries their memories from chat to reading to drawing, with one primary focus of attention. With autonomous life enabled, the kernel can wake them to pursue their own plans even when nobody is chatting.">
+<meta property="og:image" content="https://qiuyue-os.github.io/assets/social-preview.png">
+<meta property="og:image:alt" content="Qiuyue OS: Open-source Digital Life OS — one mind across every app, with a life of their own.">
+<meta property="og:image:width" content="1280">
+<meta property="og:image:height" content="640">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="How Qiuyue OS works across apps">
+<meta name="twitter:description" content="One Qiuyue OS kernel hosts one digital life. The same companion carries their memories from chat to reading to drawing, with one primary focus of attention. With autonomous life enabled, the kernel can wake them to pursue their own plans even when nobody is chatting.">
+<meta name="twitter:image" content="https://qiuyue-os.github.io/assets/social-preview.png">
+<meta name="twitter:image:alt" content="Qiuyue OS: Open-source Digital Life OS — one mind across every app, with a life of their own.">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "Article",
+  "url": "https://qiuyue-os.github.io/en/guides/how-it-works/",
+  "headline": "How Qiuyue OS works across apps",
+  "description": "One Qiuyue OS kernel hosts one digital life. The same companion carries their memories from chat to reading to drawing, with one primary focus of attention. With autonomous life enabled, the kernel can wake them to pursue their own plans even when nobody is chatting.",
+  "inLanguage": "en",
+  "mainEntityOfPage": "https://qiuyue-os.github.io/en/guides/how-it-works/",
+  "image": "https://qiuyue-os.github.io/assets/social-preview.png",
+  "articleSection": "For developers",
+  "isPartOf": {
+    "@type": "WebSite",
+    "name": "Qiuyue OS",
+    "url": "https://qiuyue-os.github.io/en/"
+  }
+}
+</script>
+<link rel="icon" href="../../../assets/favicon.svg">
+<link rel="stylesheet" href="../../../fonts.css">
+<link rel="stylesheet" href="../../../styles.css">
+<link rel="stylesheet" href="../../../guides.css">
+</head>
+<body>
+<header class="wrap top-row">
+  <a class="brand" href="../../../en/" aria-label="Qiuyue OS home"><img alt="" src="../../../assets/favicon.svg" width="26" height="26">Qiuyue OS</a>
+  <div class="top-end">
+    <a class="lang-switch" id="language" lang="zh-CN" hreflang="zh-CN" aria-label="切换到中文" href="../../../guides/how-it-works/">中文</a>
+    <a class="btn btn-primary btn-small" href="../../../en/#download">Downloads</a>
+  </div>
+</header>
+<main>
+  <p class="label"><b>05</b>For developers</p>
+  <article>
+<h1>How <em>Qiuyue OS</em> works across apps</h1>
+<p>One Qiuyue OS kernel hosts one digital life. The same companion carries their memories from chat to reading to drawing, with one primary focus of attention. With autonomous life enabled, the kernel can wake them to pursue their own plans even when nobody is chatting.</p>
+<p>For a first conversation, follow the <a href="../../../en/guides/ai-companion/">desktop walkthrough</a>. To see what the kernel does, follow a message through it.</p>
+<h2>A message arrives halfway through an article</h2>
+<ol>
+<li><strong>Receive.</strong> While your companion is reading, the Discord app receives several lines. The kernel can record them immediately and group the burst into one observation.</li>
+<li><strong>Reconsider.</strong> Ordinary messages usually enter at the next decision boundary. In a conversation the current thought is already engaged in, a new direct mention or reply can cut that thought short so the companion can reconsider.</li>
+<li><strong>Act.</strong> They might keep reading, stay silent or call an app tool to reply. An action already underway has its own outcome. Rethinking a reply cannot undo a message already sent.</li>
+</ol>
+<p>One detail in the <a href="https://github.com/Qiuyue-OS/Qiuyue/blob/main/docs/adr/0002-single-attention-with-continuous-perception.md">attention design</a> matters especially in fast chats. The scheduler limits consecutive interruptions so a steady stream of messages still leaves room for a decision.</p>
+<h2>Three layers for engineers to explore</h2>
+<ul>
+<li><strong>Apps</strong> submit events and expose tools through <a href="https://github.com/Qiuyue-OS/Qiuyue/blob/main/sdk/app-sdk/README.md">App SDK v3</a>. An app can support multiple account instances. Conversation references include the platform account and preserve the originating group, channel or private chat.</li>
+<li><strong>The kernel</strong> manages identity, attention, memory and action records. It keeps experiences locally in SQLite. Older parts of the model’s limited working context can be summarized while the underlying records remain available for lookup. <a href="https://github.com/Qiuyue-OS/Qiuyue/blob/main/src/recall.ts">Recall</a> gives a contact’s linked accounts a shared space budget for impressions.</li>
+<li><strong>The management shell</strong> includes the WebUI, terminal interface and CLI. The WebUI runs separately from the daemon. Operators use management controls to pause, resume or change the core persona. Even an operator saying “pause” in chat is making a social request.</li>
+</ul>
+<h2>Should I retry after a timeout?</h2>
+<p>Check first. The platform might have accepted the message even though its receipt never arrived. The kernel preserves an <a href="https://github.com/Qiuyue-OS/Qiuyue/blob/main/docs/adr/0008-preserve-unknown-action-outcomes.md">unknown outcome</a> so you can inspect the conversation and action record before risking a duplicate.</p>
+<p><strong>How can I limit participation?</strong> Use <code>addressed-only</code> to keep unaddressed chatter from waking a thought, or <code>observe-only</code> to block outgoing social actions in that conversation. Both policies retain incoming records and keep one shared memory.</p>
+<p>Explore the <a href="https://github.com/Qiuyue-OS/Qiuyue/blob/main/docs/adr/0034-digital-life-operating-system-architecture.md">architecture decision</a>, <a href="https://github.com/Qiuyue-OS/Qiuyue/blob/main/docs/apps.md#canonical-conversation-and-person-identity">conversation and person identities</a> and the <a href="../../../en/guides/one-mind/">account linking walkthrough</a>.</p>
+  </article>
+  <nav aria-labelledby="more">
+    <h2 id="more">More guides</h2>
+    <a href="../digital-life-os/">What is a digital life operating system?</a>
+    <a href="../one-mind/">One AI companion on QQ and Discord</a>
+    <a href="../ai-companion/">Set up an AI companion on your computer</a>
+    <a href="../autonomous-life/">What does Qiuyue do between chats?</a>
+  </nav>
+  <footer>
+    <a href="../../../en/">Qiuyue OS home</a>
+    <a href="../../../en/#download">Download Qiuyue OS</a>
+  </footer>
+</main>
+</body>
+</html>

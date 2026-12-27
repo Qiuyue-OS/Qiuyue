@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="en" data-lang="en" data-i18n-ready="1">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Set up an AI companion on your computer | Qiuyue OS</title>
+<meta name="description" content="Download Qiuyue OS for desktop, name your AI companion and connect a vision model to start in Local Chat. Add feeds, video or drawing apps later. With autonomous life on, that same companion can pursue interests between conversations.">
+<meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1">
+<meta name="theme-color" content="#fcfbf9">
+<link rel="canonical" href="https://qiuyue-os.github.io/en/guides/ai-companion/">
+<link rel="alternate" hreflang="zh-CN" href="https://qiuyue-os.github.io/guides/ai-companion/">
+<link rel="alternate" hreflang="en" href="https://qiuyue-os.github.io/en/guides/ai-companion/">
+<link rel="alternate" hreflang="x-default" href="https://qiuyue-os.github.io/guides/ai-companion/">
+<link rel="alternate" type="text/markdown" href="https://qiuyue-os.github.io/llms.txt" title="Qiuyue OS LLMs.txt">
+<link rel="alternate" type="text/markdown" href="https://qiuyue-os.github.io/llms-full.txt" title="Qiuyue OS Full Documentation for LLMs">
+<meta property="og:type" content="article">
+<meta property="og:locale" content="en_US">
+<meta property="og:locale:alternate" content="zh_CN">
+<meta property="og:site_name" content="Qiuyue OS">
+<meta property="og:url" content="https://qiuyue-os.github.io/en/guides/ai-companion/">
+<meta property="og:title" content="Set up an AI companion on your computer | Qiuyue OS">
+<meta property="og:description" content="Download Qiuyue OS for desktop, name your AI companion and connect a vision model to start in Local Chat. Add feeds, video or drawing apps later. With autonomous life on, that same companion can pursue interests between conversations.">
+<meta property="og:image" content="https://qiuyue-os.github.io/assets/social-preview.png">
+<meta property="og:image:alt" content="Qiuyue OS: Open-source Digital Life OS — one mind across every app, with a life of their own.">
+<meta property="og:image:width" content="1280">
+<meta property="og:image:height" content="640">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Set up an AI companion on your computer | Qiuyue OS">
+<meta name="twitter:description" content="Download Qiuyue OS for desktop, name your AI companion and connect a vision model to start in Local Chat. Add feeds, video or drawing apps later. With autonomous life on, that same companion can pursue interests between conversations.">
+<meta name="twitter:image" content="https://qiuyue-os.github.io/assets/social-preview.png">
+<meta name="twitter:image:alt" content="Qiuyue OS: Open-source Digital Life OS — one mind across every app, with a life of their own.">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "Article",
+  "url": "https://qiuyue-os.github.io/en/guides/ai-companion/",
+  "headline": "Set up an AI companion on your computer",
+  "description": "Download Qiuyue OS for desktop, name your AI companion and connect a vision model to start in Local Chat. Add feeds, video or drawing apps later. With autonomous life on, that same companion can pursue interests between conversations.",
+  "inLanguage": "en",
+  "mainEntityOfPage": "https://qiuyue-os.github.io/en/guides/ai-companion/",
+  "image": "https://qiuyue-os.github.io/assets/guides/start-en.webp",
+  "articleSection": "Installation and self-hosting",
+  "isPartOf": {
+    "@type": "WebSite",
+    "name": "Qiuyue OS",
+    "url": "https://qiuyue-os.github.io/en/"
+  }
+}
+</script>
+<link rel="icon" href="../../../assets/favicon.svg">
+<link rel="stylesheet" href="../../../fonts.css">
+<link rel="stylesheet" href="../../../styles.css">
+<link rel="stylesheet" href="../../../guides.css">
+</head>
+<body>
+<header class="wrap top-row">
+  <a class="brand" href="../../../en/" aria-label="Qiuyue OS home"><img alt="" src="../../../assets/favicon.svg" width="26" height="26">Qiuyue OS</a>
+  <div class="top-end">
+    <a class="lang-switch" id="language" lang="zh-CN" hreflang="zh-CN" aria-label="切换到中文" href="../../../guides/ai-companion/">中文</a>
+    <a class="btn btn-primary btn-small" href="../../../en/#download">Downloads</a>
+  </div>
+</header>
+<main>
+  <p class="label"><b>03</b>Installation and self-hosting</p>
+  <article>
+<h1>Set up <em>an AI companion</em> on your computer</h1>
+<p><a href="../../../en/#download">Download Qiuyue OS for desktop</a>, name your AI companion and connect a vision model to start in Local Chat. Add feeds, video or drawing apps later. With autonomous life on, that same companion can pursue interests between conversations.</p>
+<h2>Bring a model that can see images</h2>
+<p>The desktop app bundles the runtime. You supply the model. Cloud providers generally require an API key and may charge for calls. For local inference, first install a vision model in Ollama. Both everyday thinking and memory review need image input. Review uses the main model by default.</p>
+<figure>
+  <a class="capture" href="../../../assets/guides/start-en.webp">
+    <picture>
+      <source media="(max-width: 480px)" srcset="../../../assets/guides/start-mobile-en.webp" width="780" height="1612">
+      <img src="../../../assets/guides/start-en.webp" width="2024" height="1160" alt="Step two of the first-run wizard, with a provider picker, model list and Test connection button.">
+    </picture>
+    <span>Enlarge ↗</span>
+  </a>
+  <figcaption>Step two of the first-run wizard, with a provider picker, model list and Test connection button.</figcaption>
+</figure>
+<h2>Send your first message</h2>
+<ol>
+<li>Choose the installer for Windows, macOS or Linux. On a Mac, check <strong>About This Mac</strong> for Apple silicon or Intel. If you prefer a portable build, extract the whole archive first.</li>
+<li>Open <strong>Identity</strong>, choose a language, enter a name and select <strong>Continue</strong>. You can edit the persona later.</li>
+<li>In <strong>Model</strong>, choose a provider and model and enter a key if required. For Ollama, pass the image check with <strong>Test connection</strong> before you select <strong>Save &amp; continue</strong>.</li>
+<li>Under <strong>Start</strong>, choose <strong>Wake up &amp; start chatting</strong>. Try “I’m learning to take photos at night” with a picture you took. If the chat fails to open, check <strong>Overview → Logs &amp; trace</strong>.</li>
+</ol>
+<p>Local Chat needs no bot account. To give your companion something to read, install RSS in <strong>Apps &amp; accounts</strong>, add a <a href="https://github.com/Qiuyue-OS/Qiuyue/blob/main/docs/online-life.md#rss-subscriptions">public feed</a> and check <a href="../../../en/guides/autonomous-life/">Life chronicle</a> later to see what caught their attention.</p>
+<h2>Where should it run overnight?</h2>
+<p><strong>On your computer.</strong> Closing the desktop window leaves the service in the system tray. Quit from the tray to stop it. Turning off the computer stops the local service too.</p>
+<p><strong>On a server or NAS.</strong> Save the <a href="../../../docker-compose.yml">official Compose file</a> in an empty directory. From there, start the management service and find the login token in its logs.</p>
+<pre><code class="language-sh">docker compose up -d qiuyue-webui
+docker compose logs -f qiuyue-webui
+</code></pre>
+<p>Press Ctrl+C to leave the logs. Open <code>127.0.0.1:8848</code> on the host or use an SSH tunnel for remote access. Sign in with the token, save a vision model and key under <strong>Models &amp; keys</strong>, then run <code>docker compose up -d</code>. Keep <code>./docker-data</code> when upgrading.</p>
+<p>Developers can <a href="https://github.com/Qiuyue-OS/Qiuyue/blob/main/README.md#quick-start">run from source</a> with the repository’s Node.js version. Install dependencies, initialize and validate the configuration, then start the daemon and WebUI separately.</p>
+<p><strong>Does running locally keep every message on my computer?</strong> Memories live on disk. When you use a cloud model, the context sent to that model leaves your computer. External apps also communicate with their platforms.</p>
+<p>See the <a href="https://github.com/Qiuyue-OS/Qiuyue/blob/main/docs/desktop.md#three-step-first-run">desktop walkthrough</a> and <a href="https://github.com/Qiuyue-OS/Qiuyue/blob/main/docs/usage.md#models">model settings</a>, or <a href="../../../en/guides/one-mind/">connect QQ and Discord</a>.</p>
+  </article>
+  <nav aria-labelledby="more">
+    <h2 id="more">More guides</h2>
+    <a href="../digital-life-os/">What is a digital life operating system?</a>
+    <a href="../one-mind/">One AI companion on QQ and Discord</a>
+    <a href="../autonomous-life/">What does Qiuyue do between chats?</a>
+    <a href="../how-it-works/">How Qiuyue OS works across apps</a>
+  </nav>
+  <footer>
+    <a href="../../../en/">Qiuyue OS home</a>
+    <a href="../../../en/#download">Download Qiuyue OS</a>
+  </footer>
+</main>
+<dialog class="lightbox" aria-label="Enlarge">
+  <form method="dialog" class="lb-bar">
+    <button type="button" aria-pressed="false" data-actual="Actual size" data-fit="Fit to width">Actual size</button>
+    <button autofocus>Close</button>
+  </form>
+  <div class="lb-scroll" tabindex="0"></div>
+</dialog>
+<script type="module" src="../../../guides.js"></script>
+</body>
+</html>

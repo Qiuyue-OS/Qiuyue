@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="zh-CN" data-lang="zh" data-i18n-ready="1">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>在 QQ 和 Discord 遇见同一个 AI 伙伴｜秋月 OS</title>
+<meta name="description" content="把 QQ 和 Discord 接入同一个秋月 OS 实例，两边和你聊天的，都是那位在空闲时读订阅、写日记的伙伴。要让 TA 认出两边的你，还需要管理员核实并关联你的两个账号。昵称相同不会自动关联。">
+<meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1">
+<meta name="theme-color" content="#fcfbf9">
+<link rel="canonical" href="https://qiuyue-os.github.io/guides/one-mind/">
+<link rel="alternate" hreflang="zh-CN" href="https://qiuyue-os.github.io/guides/one-mind/">
+<link rel="alternate" hreflang="en" href="https://qiuyue-os.github.io/en/guides/one-mind/">
+<link rel="alternate" hreflang="x-default" href="https://qiuyue-os.github.io/guides/one-mind/">
+<link rel="alternate" type="text/markdown" href="https://qiuyue-os.github.io/llms.txt" title="Qiuyue OS LLMs.txt">
+<link rel="alternate" type="text/markdown" href="https://qiuyue-os.github.io/llms-full.txt" title="Qiuyue OS Full Documentation for LLMs">
+<meta property="og:type" content="article">
+<meta property="og:locale" content="zh_CN">
+<meta property="og:locale:alternate" content="en_US">
+<meta property="og:site_name" content="秋月 OS">
+<meta property="og:url" content="https://qiuyue-os.github.io/guides/one-mind/">
+<meta property="og:title" content="在 QQ 和 Discord 遇见同一个 AI 伙伴｜秋月 OS">
+<meta property="og:description" content="把 QQ 和 Discord 接入同一个秋月 OS 实例，两边和你聊天的，都是那位在空闲时读订阅、写日记的伙伴。要让 TA 认出两边的你，还需要管理员核实并关联你的两个账号。昵称相同不会自动关联。">
+<meta property="og:image" content="https://qiuyue-os.github.io/assets/social-preview-zh.png">
+<meta property="og:image:alt" content="秋月 OS：开源数字生命操作系统，所有 App 里的同一个 TA，过着属于自己的日子。">
+<meta property="og:image:width" content="1280">
+<meta property="og:image:height" content="640">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="在 QQ 和 Discord 遇见同一个 AI 伙伴｜秋月 OS">
+<meta name="twitter:description" content="把 QQ 和 Discord 接入同一个秋月 OS 实例，两边和你聊天的，都是那位在空闲时读订阅、写日记的伙伴。要让 TA 认出两边的你，还需要管理员核实并关联你的两个账号。昵称相同不会自动关联。">
+<meta name="twitter:image" content="https://qiuyue-os.github.io/assets/social-preview-zh.png">
+<meta name="twitter:image:alt" content="秋月 OS：开源数字生命操作系统，所有 App 里的同一个 TA，过着属于自己的日子。">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "Article",
+  "url": "https://qiuyue-os.github.io/guides/one-mind/",
+  "headline": "在 QQ 和 Discord 遇见同一个 AI 伙伴",
+  "description": "把 QQ 和 Discord 接入同一个秋月 OS 实例，两边和你聊天的，都是那位在空闲时读订阅、写日记的伙伴。要让 TA 认出两边的你，还需要管理员核实并关联你的两个账号。昵称相同不会自动关联。",
+  "inLanguage": "zh-CN",
+  "mainEntityOfPage": "https://qiuyue-os.github.io/guides/one-mind/",
+  "image": "https://qiuyue-os.github.io/assets/guides/link-zh.webp",
+  "articleSection": "One Mind Across Apps",
+  "isPartOf": {
+    "@type": "WebSite",
+    "name": "秋月 OS",
+    "url": "https://qiuyue-os.github.io/"
+  }
+}
+</script>
+<link rel="icon" href="../../assets/favicon.svg">
+<link rel="stylesheet" href="../../fonts.css">
+<link rel="stylesheet" href="../../styles.css">
+<link rel="stylesheet" href="../../guides.css">
+</head>
+<body>
+<header class="wrap top-row">
+  <a class="brand" href="../../?lang=zh" aria-label="秋月 OS 首页"><img alt="" src="../../assets/favicon.svg" width="26" height="26">秋月 OS</a>
+  <div class="top-end">
+    <a class="lang-switch" id="language" lang="en" hreflang="en" aria-label="Switch to English" href="../../en/guides/one-mind/">EN</a>
+    <a class="btn btn-primary btn-small" href="../../?lang=zh#download">下载选项</a>
+  </div>
+</header>
+<main>
+  <p class="label"><b>02</b>One Mind Across Apps</p>
+  <article>
+<h1>在 QQ 和 Discord <em>遇见同一个 AI 伙伴</em></h1>
+<p>把 QQ 和 Discord 接入同一个秋月 OS 实例，两边和你聊天的，都是那位在空闲时读订阅、写日记的伙伴。要让 TA 认出两边的你，还需要管理员核实并关联你的两个账号。昵称相同不会自动关联。</p>
+<h2>先让伙伴接入两个平台</h2>
+<p>在同一个管理页的「应用与账号」安装 <code>qq-bot</code> 和 <code>discord</code>，分别添加并启用实例。密钥只填在管理界面，别发到聊天里。</p>
+<ul>
+<li><a href="https://github.com/Qiuyue-OS/Qiuyue/blob/main/packages/qq-bot/README.zh.md#%E9%85%8D%E7%BD%AE">QQ 官方机器人</a>用 AppID 和 AppSecret。确认机器人获准进入目标群，先在群里 @ 它，检查能否收到消息。</li>
+<li><a href="https://github.com/Qiuyue-OS/Qiuyue/blob/main/packages/discord/README.zh.md#%E5%89%8D%E7%BD%AE%E5%87%86%E5%A4%87">Discord 机器人</a>用机器人的 User ID 和 Bot Token。邀请到服务器，授权查看目标频道和发言。要读取普通频道消息正文，还需开启 Message Content Intent。</li>
+</ul>
+<p>保存后重启常驻进程，使两个应用的设置生效。请同一位朋友分别发一条能送达机器人的消息，确认两边都留下了互动记录。</p>
+<h2>再关联朋友的两个账号</h2>
+<ol>
+<li>保持常驻进程运行，打开「记忆与人物 → 人物与印象」。在列表中选中朋友的 QQ 身份。</li>
+<li>和本人核对两边的身份。在「跨平台身份关联」中选择或输入另一边完整的人物标识，例如 <code>discord:user:100000000000000001</code>。请使用列表里的真实标识，别填频道号或机器人 ID。</li>
+<li>点「关联账号」，检查列表中出现了对应的 Discord 身份。关联错了，可以在这条直接关联旁点「解除关联」。</li>
+</ol>
+<figure>
+  <a class="capture" href="../../assets/guides/link-zh.webp">
+    <picture>
+      <source media="(max-width: 480px)" srcset="../../assets/guides/link-mobile-zh.webp" width="912" height="356">
+      <img src="../../assets/guides/link-zh.webp" width="1524" height="372" alt="管理页实拍。选中演示用 QQ 身份后，在跨平台身份关联中填入 Discord 人物标识。">
+    </picture>
+    <span>放大 ↗</span>
+  </a>
+  <figcaption>管理页实拍。选中演示用 QQ 身份后，在跨平台身份关联中填入 Discord 人物标识。</figcaption>
+</figure>
+<h2>用一杯茶试试</h2>
+<blockquote>
+<p><strong>QQ · 小林</strong> 我最爱喝茉莉花茶。</p>
+<p><strong>Discord · 小林</strong> 今天加班好累，想泡杯茶。</p>
+<p><strong>一种可能的回应</strong> 那包茉莉花茶还有吗？</p>
+</blockquote>
+<p>用双方都同意谈起的话题来试。在 QQ 聊过以后，先看「当前印象」里有没有这条偏好，再换到 Discord 试一次。你也可以在<a href="../../?lang=zh#memory">首页的记忆演示</a>里查看原话、修正印象。</p>
+<p><strong>关联了就一定会想起吗？</strong> 关联让两边的印象可以一起参与回想。当下话题、已有记录和可用篇幅都会影响结果，TA 也可能没接话。</p>
+<p><strong>私聊会跟着转到群里吗？</strong> 关联只确认身份，不会同步聊天记录，也不授予转述私聊的许可。能回想起来和适合说出口是两回事。需要禁止在某个会话发言时，设置<a href="https://github.com/Qiuyue-OS/Qiuyue/blob/main/docs/adr/0030-conversation-action-policies-and-ignored-actors.md">只观察策略</a> <code>observe-only</code>。该会话的事件仍会保存。</p>
+  </article>
+  <nav aria-labelledby="more">
+    <h2 id="more">继续阅读</h2>
+    <a href="../digital-life-os/">什么是数字生命操作系统？</a>
+    <a href="../ai-companion/">在电脑上搭建自己的 AI 伙伴</a>
+    <a href="../autonomous-life/">没人聊天时，秋月在做什么？</a>
+    <a href="../how-it-works/">秋月 OS 的工作原理</a>
+  </nav>
+  <footer>
+    <a href="../../?lang=zh">秋月 OS 首页</a>
+    <a href="../../?lang=zh#download">下载秋月 OS</a>
+  </footer>
+</main>
+<dialog class="lightbox" aria-label="放大">
+  <form method="dialog" class="lb-bar">
+    <button type="button" aria-pressed="false" data-actual="原始大小" data-fit="适应宽度">原始大小</button>
+    <button autofocus>关闭</button>
+  </form>
+  <div class="lb-scroll" tabindex="0"></div>
+</dialog>
+<script type="module" src="../../guides.js"></script>
+</body>
+</html>

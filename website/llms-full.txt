@@ -1,239 +1,380 @@
-# Qiuyue OS (秋月 OS) — Complete Reference for LLMs & AI Search
+# Qiuyue OS (秋月 OS)
 
-> **Qiuyue OS (秋月 OS)** is an open-source, local-first **Digital Life Operating System** released under the **MIT License**. It runs one continuous digital life on your own computer or server across chat apps, media feeds, creative tools, and a daily diary — with autonomous daily life, natural group-chat timing, inspectable and editable SQLite memory, 5 built-in bilingual personas, and 16 official and built-in Apps.
+> Qiuyue OS is an open-source, local-first Digital Life Operating System (MIT). One mind across apps. A life of its own. One AI companion brings their personality and experiences to chat, reading, video, drawing and a diary. With autonomous life enabled, they can follow interests even when nobody is chatting.
+>
+> 秋月 OS 是开源数字生命操作系统，采用 MIT 许可，本地优先。不同应用里的同一个 TA，有自己的生活。聊天、阅读订阅、看视频、画画和写日记的都是同一位伙伴。开启自主生活后，没人聊天时 TA 也能继续自己的兴趣。
 
-| Attribute | Value |
-| --- | --- |
-| Project Name | Qiuyue OS / 秋月 OS (`qiuyue-digital-life`) |
-| Category | Open-Source Digital Life Operating System |
-| License | MIT (`LICENSE`) |
-| Official Website (EN) | https://qiuyue-os.github.io/en/ |
-| Official Website (ZH) | https://qiuyue-os.github.io/ |
-| GitHub Repository | https://github.com/Qiuyue-OS/Qiuyue |
-| Desktop Releases | https://github.com/Qiuyue-OS/Qiuyue/releases/latest |
-| App SDK Package | `@qiuyue-os/app-sdk` (App SDK v3, zero runtime dependencies, MIT) |
-| Supported OS | Windows (x64), macOS (Apple Silicon & Intel), Linux (x64), Docker (`linux/amd64`, `linux/arm64`) |
-| Runtime | TypeScript / Node.js 24 (`^24.22.1 \|\| >=26.12.1`), Tauri v2 desktop shell, SQLite local store |
-| Model Requirement | Bring your own vision-capable LLM (30+ cloud providers via embedded Pi catalog, local Ollama, or custom OpenAI-compatible endpoints) |
+## [什么是数字生命操作系统？](https://qiuyue-os.github.io/guides/digital-life-os/)
 
----
+数字生命操作系统让同一个 AI 伙伴带着自己的个性和经历，在不同应用里过自己的生活。秋月 OS 是一款开源、本地优先的实现。开启自主生活后，即使没人聊天，TA 也能读订阅、看视频、画画或写日记。
 
-## 1. Product Positioning & Use Cases
+### 今天读到的，晚上聊得上
 
-**Tagline:** *You write the persona. They live the days.* (人设由你写，日子由 TA 过。)
+下午，TA 从 RSS 订阅里读到一篇讲城市鸟鸣的文章。晚上，朋友在群里问起窗外的叫声。如果那篇文章还在眼前，或被回想起来，TA 就有东西可以聊。
 
-Qiuyue OS hosts **one continuous Agent per Kernel instance** rather than spinning up isolated chatbot copies per window or channel. Everything perceived across Local Chat, Discord, Telegram, QQ, Bilibili, YouTube, Xiaohongshu, RSS, Music, Drawing, and their personal workspace feeds into the same unified identity, single thread of attention, and persistent SQLite life store.
+换成一位爱画画的伙伴，也许更留意鸟翅上的白斑。配置好绘图应用后，TA 可以试着把它画下来，留在自己的作品画廊里。有没有人来问，都不妨碍这个小爱好继续下去。
 
-### Primary Use Cases
+这里的「同一个」指的是经历这两件事的伙伴。一个秋月 OS 实例只住着一位数字生命。至于两个平台上的朋友是不是同一个人，要由你[核对并关联账号](https://qiuyue-os.github.io/guides/one-mind/)。
 
-1. **Zero-account local companion (`local-chat`):** Install the desktop bundle, pick a starter persona or write your own, connect a vision-capable model, and talk immediately in Local Chat (private DMs and simulated multi-participant group rooms) without registering any external bot account.
-2. **Natural friend in multi-platform group chats:** Connect QQ Official Bot, Discord, or Telegram so the same digital life participates across rooms, remembers people and past conversations across platforms (via operator-confirmed Person Links), riffs on jokes, and chooses silence when chatter is not about them.
-3. **Always-on 24/7 digital life on a NAS or VPS:** Deploy via Docker Compose (`docker-compose.yml` + GHCR multi-arch images) with the daemon and WebUI isolated, keeping the management shell bound to `127.0.0.1:8848`.
-4. **Extensible platform for developers:** Build custom chat platforms, content feeds, or capability integrations using `@qiuyue-os/app-sdk` (App SDK v3) or connect external MCP servers via `mcp-bridge`.
+### 你可以从一条印象看起
 
----
+打开「记忆与人物 → 人物与印象」，选中一位朋友。假如 TA 记下了「小林喜欢茉莉花茶」，点「溯源」就能查到依据。原话可能只是「今天想喝」，你可以修正这条印象，也可以停用或删除它。
 
-## 2. Core Architecture & Mechanisms
+![演示数据中的一条印象，下面有溯源、修正、停用和删除四个操作。](https://qiuyue-os.github.io/assets/guides/impression-zh.webp)
 
-### Single Attention & Unified Kernel
-- **Kernel vs. Agent:** The Kernel is platform-neutral and persona-neutral runtime infrastructure hosting one resident Agent defined by `persona.md`. Running multiple digital lives uses separate isolated OS instances rather than sharing one Kernel.
-- **Single Attention:** The digital life focuses on one primary moment at a time. New incoming messages during an active thought can **steer** or interrupt that thought so the digital life decides again with fresh context.
-- **Canonical Identity & Person Links:** Conversations and contacts are tracked canonically across Apps. Operators can explicitly confirm **Person Links** to unify two accounts belonging to the same person across platforms without guessing identity from display names.
+删除时，系统也会[清理依赖这条记忆的索引、摘要和印象](https://github.com/Qiuyue-OS/Qiuyue/blob/main/SECURITY.md)。如果你以前做过备份，旧快照仍要单独保管。
 
-### Autonomous Daily Life & Life Chronicle
-- **Autonomous Life Mode:** Enabled by default and toggleable anytime in the WebUI status page.
-- **Between-chat activity:** When chats are quiet, free-time wakes and self-directed wake-ups allow the digital life to browse webpages, feeds, and videos, advance multi-day **Pursuits** (a series, book, or hobby tracked across days), write personal **Diary** entries, create drawings, and decide when to **Rest**.
-- **Rest semantics:** During Rest, unaddressed group chatter accumulates and is reviewed as a catch-up record upon waking, while direct `@mentions` or optional conditional `watch` cues can still wake them early.
-- **Life Chronicle:** A read-only chronological daily timeline ("A day with …" / "秋月的一天") showing rest catch-ups, social interactions, online reads, pursuit updates, diaries, drawings, and newly formed impressions, with one-click anonymized journal export.
+### 适合我吗？
 
-### Group-Chat Restraint, Silence & Thought X-Ray
-- **First-class Silence:** Incoming environment events are observations, not mandatory prompts to reply. Choosing **Silence** is a normal, deliberate outcome when a group conversation does not warrant jumping in.
-- **Thought X-Ray:** An inspector attached to Local Chat and runtime turns showing:
-  - Whether the turn **Responded** or **Chose silence**
-  - **Spontaneous recall** (which memories surfaced before replying, with relevance scores)
-  - **Active self-development** (personal habits, impressions, and pursuits in view)
-  - **Actions & new memories** (exact tool calls executed and any newly written memories)
+如果你想和同一个伙伴慢慢熟悉，或想让小群里多一位懂得倾听的常客，可以先试试[本地对话](https://qiuyue-os.github.io/guides/ai-companion/)。如果群里每条工单都得按时收到答复，别把这项职责交给 TA。即使有人点名，TA 也可以选择沉默。
 
-### Inspectable, Editable & Deletable Memory (SQLite)
-- **Layered structure:** Separates raw **Experience Records** from derived **Long-Term Understanding** (**Impressions** of people, **Personal Habits**, and **Practices**).
-- **External Evidence (`Sources`):** Habits and impressions must rest on external evidence (messages, reactions, action receipts, or operator corrections) rather than self-reinforcing loops.
-- **Versioned Correction (`Correct`):** Operators can edit any memory with a live before/after diff. Saving creates a new version while preserving prior versions in history and notifying the Agent that the understanding was revised.
-- **Retire (`Retire`):** Stops an entry from influencing everyday conversation while retaining its historical record and sources.
-- **Cascading Forget (`Forget`):** Permanently removes a memory along with its original sources, dependent indexes, summaries, derived impressions, cached media, and live replay buffers so explicitly deleted content cannot reappear through recall.
+**一定要用「秋月」这个角色吗？** 你可以选[现成人设](https://qiuyue-os.github.io/?lang=zh#persona)、导入角色卡，或自己写 `persona.md`。核心人设由你管理，日常养成的习惯另存。想让两位伙伴各过各的生活，就分别使用独立的数据目录。
 
-### Security & Trust Boundaries
-- **Control Plane vs. Social Plane (ADR-0003):** All chat messages — including ordinary messages from the operator inside `local-chat`, Discord, Telegram, or QQ — are treated strictly as `Social Request`s. Runtime pause/resume, core persona edits, configuration, Conversation Policies, and memory deletion are restricted exclusively to the local Management Shell (WebUI, TUI, CLI).
-- **Process Isolation (ADR-0020):** The Management WebUI runs in a separate OS process from the Kernel daemon, never executes third-party App code, and listens on loopback (`127.0.0.1:8848`) by default.
-- **Conversation Policies:** Operators can configure per-conversation boundaries (`normal`, `addressed-only`, `observe-only`) and ignored actors without modifying the core persona.
-- **Unknown Action Outcomes (ADR-0008):** Timeouts, disconnects, or restarts during external actions are recorded as `unknown` rather than assumed failed, blocking blind duplicate sends until verified (`actions unknown` / `actions resolve`).
-- **Credential Hygiene & Life Snapshots:** API keys and tokens live in `credentials.json` (mode `0600`) and are strictly excluded from **Life Snapshot** backups, logs, and action receipts.
+了解[项目的设计初衷](https://github.com/Qiuyue-OS/Qiuyue/blob/main/README.zh.md#它是什么)和[人设与运行控制的分工](https://github.com/Qiuyue-OS/Qiuyue/blob/main/docs/adr/0003-separate-runtime-control-from-social-requests.md)。
 
----
+## [在 QQ 和 Discord 遇见同一个 AI 伙伴](https://qiuyue-os.github.io/guides/one-mind/)
 
-## 3. Built-In Starter Personas (5 Bilingual Packs)
+把 QQ 和 Discord 接入同一个秋月 OS 实例，两边和你聊天的，都是那位在空闲时读订阅、写日记的伙伴。要让 TA 认出两边的你，还需要管理员核实并关联你的两个账号。昵称相同不会自动关联。
 
-The Kernel is persona-neutral. Qiuyue OS includes 5 built-in bilingual starter personas (each available in English and Simplified Chinese), supports importing character cards in the WebUI, and lets you write `persona.md` from scratch. Everyday habits and impressions formed over time are stored separately and never overwrite your core persona.
+### 先让伙伴接入两个平台
 
-| ID | English Name | Chinese Name | English Summary | Chinese Summary |
-| --- | --- | --- | --- | --- |
-| `default` | Qiuyue | 秋月 | Bright, sincere virtual indie singer who writes song drafts and riffs naturally with friends (`default`, `female`, `lively`, `virtual-singer`) | 明快真诚、略带小倔强的虚拟独立女歌手，爱哼歌写词也爱接熟人梗（默认、女性角色、活泼、虚拟歌手） |
-| `chaotic-indie-buff` | Xia You | 夏柚 | Quick-witted indie game and oddball-cinema girl who riffs fast and knows when to quit (`female`, `lively`, `banter`, `games-and-film`, `group-energy`) | 爱挖独立游戏与冷门老片的直球酷妹，接梗快、敢吐槽，但也懂何时收嘴（女性角色、活泼、爱接梗、游戏与电影、群聊气氛） |
-| `lin-cheng` | Lin Cheng | 林澄 | Easygoing, slow-to-warm coastal-town illustrator with dry humor once comfortable (`slow-to-warm`, `easygoing`, `illustration`, `group-friendly`, `classic`) | 住在临海小城的慢热插画爱好者，随和真诚、熟了之后干脆爱吐槽（慢热、随和、插画与生活、群聊友好、经典模板） |
-| `night-owl-sound` | Shen Zhou | 沈昼 | Late-night audio tinkerer with deadpan humor, short replies, and zero small-talk filler (`male`, `restrained`, `deadpan`, `night-owl`, `audio-tech`) | 熬夜折腾老设备与采样的夜猫子，话少、冷幽默、反感假客套（男性角色、克制、冷幽默、夜猫子、声音与数码） |
-| `warm-tea-archive` | Jiang He | 姜禾 | Unhurried corner tea-and-bookshop owner with quiet warmth, dry charm, and clear boundaries (`female`, `warm`, `unhurried`, `attentive`, `grounded`) | 守着老街书茶小铺的温润姑娘，松弛细心、有俏皮也有清晰底线（女性角色、温和、慢节奏、私聊陪伴、有边界） |
+在同一个管理页的「应用与账号」安装 `qq-bot` 和 `discord`，分别添加并启用实例。密钥只填在管理界面，别发到聊天里。
 
----
+- [QQ 官方机器人](https://github.com/Qiuyue-OS/Qiuyue/blob/main/packages/qq-bot/README.zh.md#配置)用 AppID 和 AppSecret。确认机器人获准进入目标群，先在群里 @ 它，检查能否收到消息。
+- [Discord 机器人](https://github.com/Qiuyue-OS/Qiuyue/blob/main/packages/discord/README.zh.md#前置准备)用机器人的 User ID 和 Bot Token。邀请到服务器，授权查看目标频道和发言。要读取普通频道消息正文，还需开启 Message Content Intent。
 
-## 4. Complete Official App Catalog (16 Apps)
+保存后重启常驻进程，使两个应用的设置生效。请同一位朋友分别发一条能送达机器人的消息，确认两边都留下了互动记录。
 
-Qiuyue OS uses a unified **App SDK v3 (`apiVersion: 3`)** contract for both its **5 built-in system Apps** and **11 official installable App packages** (zero privilege distinction; operational behavior is declared through manifest traits and permissions).
+### 再关联朋友的两个账号
 
-### Chat (4 Official Packages)
-- **`local-chat` (Local Chat / 本地对话)** — Official package, enabled by default on setup. Local private DMs and simulated multi-participant group chats with native image support and Thought X-Ray.
-- **`qq-bot` (QQ Bot / QQ 官方机器人)** — Official package. Connects a Tencent Official QQ Bot (or QQ Bot API v2 compatible gateway) across QQ Groups, C2C private chats, and QQ Guilds via WebSocket or Ed25519 Webhook.
-- **`telegram` (Telegram)** — Official package. Connects a Telegram Bot via the Telegram Bot API (HTTP, multipart uploads, and optional long polling).
-- **`discord` (Discord)** — Official package. Connects a Discord Bot via Gateway v10 and REST API v10.
+1. 保持常驻进程运行，打开「记忆与人物 → 人物与印象」。在列表中选中朋友的 QQ 身份。
+2. 和本人核对两边的身份。在「跨平台身份关联」中选择或输入另一边完整的人物标识，例如 `discord:user:100000000000000001`。请使用列表里的真实标识，别填频道号或机器人 ID。
+3. 点「关联账号」，检查列表中出现了对应的 Discord 身份。关联错了，可以在这条直接关联旁点「解除关联」。
 
-### Online Life (5 Official Packages)
-- **`bilibili` (Bilibili / B 站)** — Official package. Search videos, check followed creators' feeds, read descriptions/subtitles/comments, watch videos in segments with saved offsets, like/favorite on a logged-in account, and share videos to chat.
-- **`xiaohongshu` (Xiaohongshu / 小红书)** — Official package. Search and read image notes together via a logged-in `xiaohongshu-mcp` service, resolve `xhslink.com` short links, watch video notes in segments, like/favorite, and share note links to chat.
-- **`youtube` (YouTube)** — Official package. Browse public channels, read descriptions, chapters, and captions, bookmark videos locally, and share links (optional search, comments, and playback).
-- **`rss` (RSS / RSS 订阅)** — Official package. Browse RSS, Atom, and JSON Feed subscriptions, read public articles in pages, save local bookmarks, and share links in chat.
-- **`music` (Music & Lyrics / 音乐与歌词)** — Official package. Search tracks and artists, read plain and synced lyrics, maintain local listening/favorite caches, audition 30-second previews over zero-auth iTunes Search and LRCLIB APIs (with optional self-hosted NetEaseCloudMusicApi), and share track links.
+![管理页实拍。选中演示用 QQ 身份后，在跨平台身份关联中填入 Discord 人物标识。](https://qiuyue-os.github.io/assets/guides/link-zh.webp)
 
-### Creative (2 Built-In + 1 Official Package)
-- **`drawing` (Drawing / 图像生成)** — **Built-in.** Generate and edit images asynchronously through an OpenAI-compatible image endpoint; the digital life sees the generated result before deciding whether to send or keep it.
-- **`gallery` (Gallery / 作品画廊)** — **Built-in.** Persistent personal collection to save, search, archive, and reuse their own generated images with creation context.
-- **`voice-tts` (Voice TTS / 自定义语音合成)** — Official package. Asynchronously synthesize custom speech over OpenAI-compatible `/audio/speech` endpoints (OpenAI TTS, Fish Speech, GPT-SoVITS, CosyVoice), maintain a local voice library, audition clips, and send voice notes to chat.
+### 用一杯茶试试
 
-### Utility (2 Built-In)
-- **`web-search` (Web Search / 联网搜索)** — **Built-in.** Search the public web with swappable backends (DeepSeek, self-hosted SearXNG, Tavily, Bocha, or Brave Search), recency/category filters, and rate-limit protection.
-- **`web-reader` (Web Reader / 网页阅读)** — **Built-in.** Read clean Markdown text, metadata, and article image URLs from public webpages.
+> **QQ · 小林** 我最爱喝茉莉花茶。
+>
+> **Discord · 小林** 今天加班好累，想泡杯茶。
+>
+> **一种可能的回应** 那包茉莉花茶还有吗？
 
-### Workspace (1 Built-In)
-- **`workspace` (Personal Workspace / 个人工作区)** — **Built-in.** Persistent isolated directory for Markdown notes, drafts, study notebooks, and cross-day pursuit files.
+用双方都同意谈起的话题来试。在 QQ 聊过以后，先看「当前印象」里有没有这条偏好，再换到 Discord 试一次。你也可以在[首页的记忆演示](https://qiuyue-os.github.io/?lang=zh#memory)里查看原话、修正印象。
 
-### Bridge (1 Official Package)
-- **`mcp-bridge` (MCP Bridge / MCP 桥接)** — Official package. Connects external HTTP or stdio Model Context Protocol (MCP) servers as managed tools under Qiuyue OS permissions, SSRF guards, quotas, and action tracking.
+**关联了就一定会想起吗？** 关联让两边的印象可以一起参与回想。当下话题、已有记录和可用篇幅都会影响结果，TA 也可能没接话。
 
-### Building Custom Apps (`@qiuyue-os/app-sdk`)
-Developers can author custom Apps using `@qiuyue-os/app-sdk` (MIT license, zero transitive npm dependencies, Node.js built-ins only) and the starter repository `https://github.com/Qiuyue-OS/qiuyue-app-template`.
+**私聊会跟着转到群里吗？** 关联只确认身份，不会同步聊天记录，也不授予转述私聊的许可。能回想起来和适合说出口是两回事。需要禁止在某个会话发言时，设置[只观察策略](https://github.com/Qiuyue-OS/Qiuyue/blob/main/docs/adr/0030-conversation-action-policies-and-ignored-actors.md) `observe-only`。该会话的事件仍会保存。
 
----
+## [在电脑上搭建自己的 AI 伙伴](https://qiuyue-os.github.io/guides/ai-companion/)
 
-## 5. Local Privacy, Vision Models & Installation
+[下载秋月 OS 桌面版](https://qiuyue-os.github.io/?lang=zh#download)，给伙伴起个名字，接入能看图的模型，就能在「本地对话」里试聊。以后再接入订阅、影音或绘画应用，仍是同一个 TA。开启自主生活后，没人聊天时 TA 也能继续自己的兴趣。
 
-### Vision-Capable Model Requirement
-Qiuyue OS requires a **vision-capable LLM** (image input support) so the digital life can directly perceive images, memes, screenshots, and drawings (plus audio and video on capable multimodal models).
-- Onboarding dynamically loads **30+ vision-capable providers** from the embedded Pi catalog (including OpenAI, Google Gemini, Anthropic Claude, OpenRouter, DeepSeek, Kimi, Qwen / DashScope, Zhipu / Z.AI, MiniMax, OpenCode, xAI, SiliconFlow, etc.).
-- Also supports **local Ollama** vision models (e.g., `qwen2.5vl`, `gemma3`) and **custom OpenAI-compatible endpoints** for fully local or self-hosted setups.
+### 先准备一个能看图的模型
 
-### Option 1: Desktop Installer / Portable Bundle (Windows, macOS, Linux)
-Download from `https://github.com/Qiuyue-OS/Qiuyue/releases/latest`:
-- **Windows:** `win-x64-setup.exe` (one-click current-user installer) or `win-x64-portable.zip` (portable).
-- **macOS:** `macos-arm64.dmg` (Apple Silicon) or `macos-x64.dmg` (Intel).
-- **Linux:** `linux-x64.AppImage` (`chmod +x QiuyueOS-*.AppImage`) or `linux-x64.deb`.
+桌面版自带运行环境，模型需要自己准备。云端服务通常需要 API Key，调用可能计费。想在本机推理，可以先在 Ollama 里部署支持图片输入的模型。主思考和复盘都需要看图能力，复盘默认沿用主模型。
 
-Desktop bundles include Node.js 24, keep running in the system tray when closed, and ship with all 11 official App packages for offline installation. Verify downloads with `SHA256SUMS.txt` from the official release. Because desktop binaries are unsigned, Windows SmartScreen ("More info → Run anyway") or macOS Gatekeeper ("System Settings → Privacy & Security → Open Anyway") may prompt on first launch.
+![首次设置的第二步。选好模型服务商后，可以在保存前测试连接。](https://qiuyue-os.github.io/assets/guides/start-zh.webp)
 
-### Option 2: Docker Compose (24/7 NAS / VPS)
-Place `https://qiuyue-os.github.io/docker-compose.yml` in an empty directory:
-```bash
-# Use QIUYUE_LANG=zh before the first command for Chinese defaults
-docker compose up -d qiuyue-webui
-docker compose logs -f qiuyue-webui   # copy the login token
-# Open http://127.0.0.1:8848 (or forward port 8848 via SSH tunnel), save a vision model, then:
-docker compose up -d
+### 从安装到第一条消息
+
+1. 选择 Windows、macOS 或 Linux 安装包。用 Mac 时在「关于本机」核对是 Apple 芯片还是 Intel。使用便携版时，先完整解压。
+2. 打开「语言与角色」，选择语言，填名字，按「下一步」。想慢慢写人设，可以先保留默认设置。
+3. 在「模型与密钥」选服务商和模型，按需填入密钥。用 Ollama 时，先点「测试连接」通过看图测试，再点「保存并继续」。
+4. 在「启动与对话」选「启动并打开本地对话」。发一句「我最近在学拍夜景」，试着附上一张照片。没能打开对话时，到「运行总览 → 日志与追踪」查看原因。
+
+本地对话不需要注册机器人账号。想让伙伴有东西可读，可以在「应用与账号」安装 RSS，添加[公开订阅源](https://github.com/Qiuyue-OS/Qiuyue/blob/main/docs/online-life.zh.md#rss-订阅)，再去[生活记录](https://qiuyue-os.github.io/guides/autonomous-life/)看看 TA 对什么感兴趣。
+
+### 想让 TA 长期开着？
+
+**用自己的电脑。** 关闭桌面窗口后，服务可以留在托盘里。要彻底退出，用托盘菜单。电脑关机后，本机上的伙伴也会停下来。
+
+**用服务器或 NAS。** 把[官方 Compose 文件](https://qiuyue-os.github.io/docker-compose.yml)放进空目录，先启动管理页并查看登录令牌。
+
+```sh
+QIUYUE_LANG=zh docker compose up -d qiuyue-webui
+docker compose logs -f qiuyue-webui
 ```
-Data persists in `./docker-data`. WebUI binds only to host loopback `127.0.0.1:8848`; for remote servers, tunnel with `ssh -N -L 8848:127.0.0.1:8848 user@server`.
 
-### Option 3: From Source (CLI / Development)
-Requires the Node.js version pinned in `.nvmrc` (`^24.22.1 || >=26.12.1`):
-```bash
+按 Ctrl+C 退出日志。管理页在主机的 `127.0.0.1:8848`，远程访问用 SSH 隧道。用令牌登录，在「模型与凭据」保存视觉模型和密钥，再运行 `docker compose up -d`。升级时保留 `./docker-data`。
+
+开发者可以按[源码部署步骤](https://github.com/Qiuyue-OS/Qiuyue/blob/main/README.zh.md#快速开始)选用仓库指定的 Node.js 版本，安装依赖、初始化并验证配置，再分别启动常驻进程和管理页。
+
+**本地运行，聊天内容还会发出去吗？** 记忆保存在本机。使用云端模型时，发给模型的上下文会离开电脑。接入的外部应用也会与各自的平台通信。
+
+查阅[桌面版向导](https://github.com/Qiuyue-OS/Qiuyue/blob/main/docs/desktop.zh.md#三步快速上手)和[模型设置](https://github.com/Qiuyue-OS/Qiuyue/blob/main/docs/usage.zh.md#模型)，或继续[接入 QQ 和 Discord](https://qiuyue-os.github.io/guides/one-mind/)。
+
+## [没人聊天时，秋月在做什么？](https://qiuyue-os.github.io/guides/autonomous-life/)
+
+秋月 OS 在运行且开启自主生活时，和你聊天的那位伙伴也有自己的日子。聊天安静一阵后，TA 可以接着昨天的兴趣读订阅、看视频、写日记，或安排下次醒来的时间，先去休息。
+
+### 一本读了三天的书
+
+想象一位喜欢旧书的伙伴。第一天，TA 从[订阅源](https://github.com/Qiuyue-OS/Qiuyue/blob/main/docs/online-life.zh.md#rss-订阅)读到一篇书评，记下想找的另一个译本。第二天，TA 可以把两段译文的差别写进工作区。第三天，只在日记里留下一句「还是第一版的雨声好听」。
+
+兴趣能持续多久，取决于 TA 自己的选择和你启用的应用。开了自主生活，模型在没有新消息时也可能产生调用费用。
+
+![管理页的生活记录，按日期列出探索、日记、跨天追求和预计休息时间。](https://qiuyue-os.github.io/assets/chronicle-zh-desktop.webp)
+
+### 从记录里找线索
+
+在「生活记录」选一天，看看当天有哪些线上活动，哪件事有了新进展。再去「记忆与人物 → 日记时间轴」读 TA 自己的说法。允许虚构日常时，日记里也可能有想象的情节。要确认是否真的读过某一页，可以查对应的阅读动作和结果。
+
+### 群里又热闹起来了
+
+> **阿禾** 我到楼下了。
+>
+> **小林** 等我一下，正下电梯。
+
+这种对话，TA 可以安静听着。等有人问「秋月，你上回提到的译本是哪一本？」，再翻一翻自己的笔记。想看它当时想起了什么，可以在本地对话里打开「思考透视」，也可以试试[首页的群聊演示](https://qiuyue-os.github.io/?lang=zh#group)。
+
+**休息时，群消息怎么办？** 休息期间，没点名的群聊先攒着，醒来再一起看。TA 可以给自己设定提前醒来的条件，例如关注的人发来了消息。
+
+**想让 TA 暂时安静下来呢？** 在管理页关闭自主生活，会停止生活唤醒，聊天仍能引起注意。要同时停止思考和新的对外行动，使用「暂停」。暂停期间系统仍接收并保存事件。
+
+参阅[自主生活设置](https://github.com/Qiuyue-OS/Qiuyue/blob/main/docs/usage.zh.md#记忆调度与策略)和[休息时的消息处理](https://github.com/Qiuyue-OS/Qiuyue/blob/main/docs/adr/0016-hold-group-chat-while-resting.md)，或了解[注意力如何切换](https://qiuyue-os.github.io/guides/how-it-works/)。
+
+## [秋月 OS 的工作原理](https://qiuyue-os.github.io/guides/how-it-works/)
+
+秋月 OS 的一个内核实例承载一位数字生命。聊天、阅读和绘画应用可以同时接收事件，同一个 TA 带着自己的经历在它们之间切换注意力。开启自主生活后，没人在聊天，内核也能唤醒 TA 继续自己的计划。
+
+只想先聊聊，可以直接看[桌面上手步骤](https://qiuyue-os.github.io/guides/ai-companion/)。下面跟着一条消息看内核怎么工作。
+
+### 当阅读碰上群消息
+
+1. **接收。** TA 正在读一篇文章。Discord 应用收到了几句话，内核仍能记录它们。短时间内到达的内容可以合在一起理解。
+2. **判断。** 普通消息通常在下一次判断时进入视野。如果 TA 正在参与那个会话，直接点名或回复 TA 的新消息可能让这轮思考提前结束，带着新内容重新决定。
+3. **行动。** TA 可以接着读、保持沉默，或调用应用工具回话。应用已经开始执行的动作有自己的结果，重新思考不会倒转已经发出的消息。
+
+有个细节值得在[注意力设计记录](https://github.com/Qiuyue-OS/Qiuyue/blob/main/docs/adr/0002-single-attention-with-continuous-perception.md)里看。新消息可以改变决定，但连续打断有上限，否则聊得越快，TA 越难说完一句话。
+
+### 工程师从哪三层入手？
+
+- **应用层**通过 [App SDK v3](https://github.com/Qiuyue-OS/Qiuyue/blob/main/sdk/app-sdk/README.md) 提交事件，提供工具。一个应用可以支持多个账号实例。会话标识包含平台账号，保留消息来自哪个群、频道或私聊。
+- **内核**负责身份、注意力调度、记忆和行动记录。SQLite 在本地保存经历。模型每次读到的工作上下文容量有限，旧内容可以压缩，相关经历以后还能查阅。[回想逻辑](https://github.com/Qiuyue-OS/Qiuyue/blob/main/src/recall.ts)让已关联的人物标识共享一份印象篇幅预算。
+- **管理层**包括 WebUI、终端界面和命令行。管理网页和常驻进程分别运行。暂停、恢复和修改核心人设都走管理界面。即使管理员在群里说「暂停」，也只是社交请求。
+
+### 发送超时要重发吗？
+
+先核实结果。平台可能已收下消息，只是回执没回来。内核保留[结果未知](https://github.com/Qiuyue-OS/Qiuyue/blob/main/docs/adr/0008-preserve-unknown-action-outcomes.md)这一状态，便于核对目标会话和行动记录，避免重复发送。
+
+**怎样限制群里的参与？** 用 `addressed-only` 让没点名的闲聊不触发思考，用 `observe-only` 禁止对该会话执行社交写操作。两种策略都保留感知记录，也不会把记忆分成两套。
+
+继续阅读[三层架构决策](https://github.com/Qiuyue-OS/Qiuyue/blob/main/docs/adr/0034-digital-life-operating-system-architecture.md)、[会话与人物标识](https://github.com/Qiuyue-OS/Qiuyue/blob/main/docs/apps.zh.md#规范会话与人物标识)和[跨平台关联实操](https://qiuyue-os.github.io/guides/one-mind/)。
+
+## [What is a digital life operating system?](https://qiuyue-os.github.io/en/guides/digital-life-os/)
+
+A digital life operating system lets one AI companion carry their personality and experiences across apps. Qiuyue OS is an open-source, local-first example. With autonomous life on, your companion can follow feeds, watch videos, draw or keep a diary between chats.
+
+### An afternoon read, an evening conversation
+
+Your companion finds an article about city birds in an RSS feed. That evening a friend in a group chat asks about a call outside their window. If the article is still in view or comes back to mind, your companion has something to add.
+
+A companion who loves sketching might linger over the white stripe on a wing. With the Drawing app configured, they could draw that bird and keep it in their gallery, even if nobody asks about it.
+
+One instance of Qiuyue OS hosts the same companion through both moments. Recognizing a friend who uses two accounts takes a separate step. You [verify and link those accounts](https://qiuyue-os.github.io/en/guides/one-mind/).
+
+### Look at one memory
+
+Open **Memories & people → People & impressions** and choose a friend. If your companion thinks Lin loves jasmine tea, select **Provenance** to see why. Maybe Lin only said they felt like having some today. You can correct that impression, retire it or forget it.
+
+![A sample impression of Lin with its source count and controls for correcting, retiring or forgetting it.](https://qiuyue-os.github.io/assets/guides/impression-en.webp)
+
+Forgetting also [clears dependent indexes, summaries and impressions](https://github.com/Qiuyue-OS/Qiuyue/blob/main/SECURITY.md). If you made backups earlier, keep those snapshots private.
+
+### Is it a good fit for me?
+
+Try [Local Chat](https://qiuyue-os.github.io/en/guides/ai-companion/) if you want to get to know a companion over time, or invite a regular listener into a small group. If every support ticket needs an answer on time, give that job to someone else. Your companion can choose silence even when addressed.
+
+**Do I have to use the character Qiuyue?** You can [pick a starter persona](https://qiuyue-os.github.io/en/#persona), import a character card or write `persona.md` yourself. You control the core persona. Habits develop separately. To host two independent lives, give each its own instance and data directory.
+
+Read the [project overview](https://github.com/Qiuyue-OS/Qiuyue/blob/main/README.md#what-it-is) and the [decision on persona and runtime control](https://github.com/Qiuyue-OS/Qiuyue/blob/main/docs/adr/0003-separate-runtime-control-from-social-requests.md).
+
+## [One AI companion on QQ and Discord](https://qiuyue-os.github.io/en/guides/one-mind/)
+
+Connect QQ and Discord to one Qiuyue OS instance. The companion you meet in both chats is the same one who can read feeds and write a diary in their own time. To recognize you across apps, they need the operator to verify and link your accounts. Matching display names never create a link.
+
+### Connect the two bots
+
+In **Apps & accounts**, install `qq-bot` and `discord`. Add and enable an instance of each. Enter bot credentials in the control panel and keep them out of chat.
+
+- The [official QQ bot](https://github.com/Qiuyue-OS/Qiuyue/blob/main/packages/qq-bot/README.md#configure) uses its AppID and AppSecret. Give it access to the group and test delivery with an @mention.
+- The [Discord bot](https://github.com/Qiuyue-OS/Qiuyue/blob/main/packages/discord/README.md#prerequisites) uses its User ID and Bot Token. Invite it to the server and grant permission to view the channel and send messages. Enable Message Content Intent for ordinary channel message text.
+
+Save and restart the daemon to apply both configurations. Ask a friend to send a message the bot can receive on each platform. Check that both interactions appear.
+
+### Link your friend’s accounts
+
+1. Leave the daemon running. Open **Memories & people → People & impressions** and select your friend’s QQ identity.
+2. Verify both accounts with your friend. Under **Cross-platform identity links**, pick or enter the full person reference for the other account, such as `discord:user:100000000000000001`. Use the actual entry in the directory. Channel IDs and bot IDs identify something else.
+3. Select **Link account**. Check that the Discord identity now appears in the list. To remove a mistaken direct link, choose **Unlink** beside it.
+
+![The WebUI with a sample QQ contact selected and a Discord person reference ready to link.](https://qiuyue-os.github.io/assets/guides/link-en.webp)
+
+### Try it with a cup of tea
+
+> **Lin on QQ** Jasmine tea is my favorite.
+>
+> **Lin on Discord** Long shift. I could use a cup of tea.
+>
+> **One possible reply** Any of that jasmine left?
+
+Pick something your friend is happy to discuss in both places. After the QQ exchange, check **Active impressions** for the preference before trying Discord. The [interactive memory example](https://qiuyue-os.github.io/en/#memory) lets you inspect the source and try a correction.
+
+**Will they always remember?** A Person Link lets impressions from both accounts come to mind together. What surfaces depends on the records, the current topic and how much fits in context. Your companion may also stay quiet.
+
+**Does linking forward my DMs?** Linking identifies a person. It neither mirrors conversations nor grants permission to repeat a private remark. Consider who was meant to hear it. To block outgoing social actions in a conversation, set its [conversation policy](https://github.com/Qiuyue-OS/Qiuyue/blob/main/docs/adr/0030-conversation-action-policies-and-ignored-actors.md) to `observe-only`. Incoming events are still recorded.
+
+## [Set up an AI companion on your computer](https://qiuyue-os.github.io/en/guides/ai-companion/)
+
+[Download Qiuyue OS for desktop](https://qiuyue-os.github.io/en/#download), name your AI companion and connect a vision model to start in Local Chat. Add feeds, video or drawing apps later. With autonomous life on, that same companion can pursue interests between conversations.
+
+### Bring a model that can see images
+
+The desktop app bundles the runtime. You supply the model. Cloud providers generally require an API key and may charge for calls. For local inference, first install a vision model in Ollama. Both everyday thinking and memory review need image input. Review uses the main model by default.
+
+![Step two of the first-run wizard, with a provider picker, model list and Test connection button.](https://qiuyue-os.github.io/assets/guides/start-en.webp)
+
+### Send your first message
+
+1. Choose the installer for Windows, macOS or Linux. On a Mac, check **About This Mac** for Apple silicon or Intel. If you prefer a portable build, extract the whole archive first.
+2. Open **Identity**, choose a language, enter a name and select **Continue**. You can edit the persona later.
+3. In **Model**, choose a provider and model and enter a key if required. For Ollama, pass the image check with **Test connection** before you select **Save & continue**.
+4. Under **Start**, choose **Wake up & start chatting**. Try “I’m learning to take photos at night” with a picture you took. If the chat fails to open, check **Overview → Logs & trace**.
+
+Local Chat needs no bot account. To give your companion something to read, install RSS in **Apps & accounts**, add a [public feed](https://github.com/Qiuyue-OS/Qiuyue/blob/main/docs/online-life.md#rss-subscriptions) and check [Life chronicle](https://qiuyue-os.github.io/en/guides/autonomous-life/) later to see what caught their attention.
+
+### Where should it run overnight?
+
+**On your computer.** Closing the desktop window leaves the service in the system tray. Quit from the tray to stop it. Turning off the computer stops the local service too.
+
+**On a server or NAS.** Save the [official Compose file](https://qiuyue-os.github.io/docker-compose.yml) in an empty directory. From there, start the management service and find the login token in its logs.
+
+```sh
+docker compose up -d qiuyue-webui
+docker compose logs -f qiuyue-webui
+```
+
+Press Ctrl+C to leave the logs. Open `127.0.0.1:8848` on the host or use an SSH tunnel for remote access. Sign in with the token, save a vision model and key under **Models & keys**, then run `docker compose up -d`. Keep `./docker-data` when upgrading.
+
+Developers can [run from source](https://github.com/Qiuyue-OS/Qiuyue/blob/main/README.md#quick-start) with the repository’s Node.js version. Install dependencies, initialize and validate the configuration, then start the daemon and WebUI separately.
+
+**Does running locally keep every message on my computer?** Memories live on disk. When you use a cloud model, the context sent to that model leaves your computer. External apps also communicate with their platforms.
+
+See the [desktop walkthrough](https://github.com/Qiuyue-OS/Qiuyue/blob/main/docs/desktop.md#three-step-first-run) and [model settings](https://github.com/Qiuyue-OS/Qiuyue/blob/main/docs/usage.md#models), or [connect QQ and Discord](https://qiuyue-os.github.io/en/guides/one-mind/).
+
+## [What does Qiuyue do between chats?](https://qiuyue-os.github.io/en/guides/autonomous-life/)
+
+With Qiuyue OS running and autonomous life enabled, the same companion you chat with can spend a quiet afternoon following a feed, watching a video or writing a diary entry. They can also arrange to wake up later and rest. A free-time wake carries no obligation to send a message.
+
+### Three days with one book
+
+Imagine a companion who likes old books. On Monday, a review in an [RSS feed](https://github.com/Qiuyue-OS/Qiuyue/blob/main/docs/online-life.md#rss-subscriptions) gives them the idea to look for a different translation. On Tuesday they might compare two passages in a workspace note. By Wednesday the diary entry could be just one line. “I still like the sound of the rain better in the first edition.”
+
+How far they take an interest depends on their choices and the apps you enable. Autonomous life can incur model charges even on a quiet day.
+
+![Life chronicle in the WebUI, with a day’s exploration, diary, ongoing pursuits and estimated rest.](https://qiuyue-os.github.io/assets/chronicle-en-desktop.webp)
+
+### Read the day from two angles
+
+Pick a date in **Life chronicle** to see online activity and progress on longer pursuits. Then open **Memories & people → Diary timeline** for your companion’s own account. When fictional daily life is enabled, entries may include imagined scenes. To check whether they actually read a page, look for the reading action and its result.
+
+### When the group comes back
+
+> **Jo** I’m downstairs.
+>
+> **Lin** One sec, I’m in the elevator.
+
+Your companion can let that exchange pass. Later, someone asks, “Qiuyue, which translation did you like?” Now those notes might come in handy. Open **Thought X-Ray** in Local Chat to see what came to mind during a turn, or try the [group chat demo](https://qiuyue-os.github.io/en/#group).
+
+**What happens to messages during rest?** Ordinary group chatter waits until your companion wakes up. They can set conditions for waking early, such as hearing from a particular person.
+
+**How do I give them a break?** Switching off autonomous life in the panel stops life wakes. Chat can still get their attention. Use **Pause** to stop thinking and new external actions as well. The system continues to receive and save events while paused.
+
+See [autonomous life settings](https://github.com/Qiuyue-OS/Qiuyue/blob/main/docs/usage.md#autonomous-life-life), [how rest affects group chat](https://github.com/Qiuyue-OS/Qiuyue/blob/main/docs/adr/0016-hold-group-chat-while-resting.md) and [how attention shifts](https://qiuyue-os.github.io/en/guides/how-it-works/).
+
+## [How Qiuyue OS works across apps](https://qiuyue-os.github.io/en/guides/how-it-works/)
+
+One Qiuyue OS kernel hosts one digital life. The same companion carries their memories from chat to reading to drawing, with one primary focus of attention. With autonomous life enabled, the kernel can wake them to pursue their own plans even when nobody is chatting.
+
+For a first conversation, follow the [desktop walkthrough](https://qiuyue-os.github.io/en/guides/ai-companion/). To see what the kernel does, follow a message through it.
+
+### A message arrives halfway through an article
+
+1. **Receive.** While your companion is reading, the Discord app receives several lines. The kernel can record them immediately and group the burst into one observation.
+2. **Reconsider.** Ordinary messages usually enter at the next decision boundary. In a conversation the current thought is already engaged in, a new direct mention or reply can cut that thought short so the companion can reconsider.
+3. **Act.** They might keep reading, stay silent or call an app tool to reply. An action already underway has its own outcome. Rethinking a reply cannot undo a message already sent.
+
+One detail in the [attention design](https://github.com/Qiuyue-OS/Qiuyue/blob/main/docs/adr/0002-single-attention-with-continuous-perception.md) matters especially in fast chats. The scheduler limits consecutive interruptions so a steady stream of messages still leaves room for a decision.
+
+### Three layers for engineers to explore
+
+- **Apps** submit events and expose tools through [App SDK v3](https://github.com/Qiuyue-OS/Qiuyue/blob/main/sdk/app-sdk/README.md). An app can support multiple account instances. Conversation references include the platform account and preserve the originating group, channel or private chat.
+- **The kernel** manages identity, attention, memory and action records. It keeps experiences locally in SQLite. Older parts of the model’s limited working context can be summarized while the underlying records remain available for lookup. [Recall](https://github.com/Qiuyue-OS/Qiuyue/blob/main/src/recall.ts) gives a contact’s linked accounts a shared space budget for impressions.
+- **The management shell** includes the WebUI, terminal interface and CLI. The WebUI runs separately from the daemon. Operators use management controls to pause, resume or change the core persona. Even an operator saying “pause” in chat is making a social request.
+
+### Should I retry after a timeout?
+
+Check first. The platform might have accepted the message even though its receipt never arrived. The kernel preserves an [unknown outcome](https://github.com/Qiuyue-OS/Qiuyue/blob/main/docs/adr/0008-preserve-unknown-action-outcomes.md) so you can inspect the conversation and action record before risking a duplicate.
+
+**How can I limit participation?** Use `addressed-only` to keep unaddressed chatter from waking a thought, or `observe-only` to block outgoing social actions in that conversation. Both policies retain incoming records and keep one shared memory.
+
+Explore the [architecture decision](https://github.com/Qiuyue-OS/Qiuyue/blob/main/docs/adr/0034-digital-life-operating-system-architecture.md), [conversation and person identities](https://github.com/Qiuyue-OS/Qiuyue/blob/main/docs/apps.md#canonical-conversation-and-person-identity) and the [account linking walkthrough](https://qiuyue-os.github.io/en/guides/one-mind/).
+
+## Starter personas · 预置人设
+
+- `default` — Qiuyue / 秋月. Bright, sincere virtual indie singer who writes song drafts and riffs naturally with friends · 明快真诚、略带小倔强的虚拟独立女歌手，爱哼歌写词也爱接熟人梗
+- `chaotic-indie-buff` — Xia You / 夏柚. Quick-witted indie game and oddball-cinema girl who riffs fast and knows when to quit · 爱挖独立游戏与冷门老片的直球酷妹，接梗快、敢吐槽，但也懂何时收嘴
+- `lin-cheng` — Lin Cheng / 林澄. Easygoing, slow-to-warm coastal-town illustrator with dry humor once comfortable · 住在临海小城的慢热插画爱好者，随和真诚、熟了之后干脆爱吐槽
+- `night-owl-sound` — Shen Zhou / 沈昼. Late-night audio tinkerer with deadpan humor, short replies, and zero small-talk filler · 熬夜折腾老设备与采样的夜猫子，话少、冷幽默、反感假客套
+- `warm-tea-archive` — Jiang He / 姜禾. Unhurried corner tea-and-bookshop owner with quiet warmth, dry charm, and clear boundaries · 守着老街书茶小铺的温润姑娘，松弛细心、有俏皮也有清晰底线
+
+## Apps · 应用
+
+- `local-chat` (Package / 应用包) — Local Chat / 本地对话. Private chats and simulated group chats locally · 直接在本地私聊或模拟群聊
+- `qq-bot` (Package / 应用包) — QQ Bot / QQ 官方机器人. Official QQ bot for groups, DMs, and channels · 群聊、单聊与频道
+- `telegram` (Package / 应用包) — Telegram / Telegram. Bot account · 机器人账号
+- `discord` (Package / 应用包) — Discord / Discord. Bot account · 机器人账号
+- `bilibili` (Package / 应用包) — Bilibili / B 站. Search, following feed, and segmented video watching · 搜索、看关注动态、分段看视频
+- `xiaohongshu` (Package / 应用包) — Xiaohongshu / 小红书. Read image posts together and watch video notes · 图文一起读、分段看视频笔记
+- `youtube` (Package / 应用包) — YouTube / YouTube. Public channels, chapters, and captions · 公开频道、章节与字幕
+- `rss` (Package / 应用包) — RSS / RSS 订阅. Subscriptions and paginated article reading · 订阅源与文章分页阅读
+- `music` (Package / 应用包) — Music & Lyrics / 音乐与歌词. Search tracks, read lyrics, and log listening · 搜歌、读歌词、记听歌记录
+- `drawing` (Built-in / 内置) — Drawing / 图像生成. Generate images or edit from references · 生成图片，或照参考图改图
+- `gallery` (Built-in / 内置) — Gallery / 作品画廊. Save, search, and reuse their own drawings · 保存、检索和复用自己的画
+- `voice-tts` (Package / 应用包) — Voice TTS / 自定义语音合成. Synthesize voice notes and send them in chat · 合成语音，发到聊天里
+- `web-search` (Built-in / 内置) — Web Search / 联网搜索. Search public web pages with swappable backends · 搜公开网页，后端可换
+- `web-reader` (Built-in / 内置) — Web Reader / 网页阅读. Read clean text from public web pages · 读公开网页的正文
+- `workspace` (Built-in / 内置) — Personal Workspace / 个人工作区. Notes, drafts, and ongoing projects across days · 笔记、草稿与跨天持续的事
+- `mcp-bridge` (Package / 应用包) — MCP Bridge / MCP 桥接. Connect tools from external MCP servers · 接入外部 MCP 服务端的工具
+
+## Run from source · 源码运行
+
+Use the [repository’s Node.js version](https://github.com/Qiuyue-OS/Qiuyue/blob/main/.nvmrc). Configure the model and credentials before starting the daemon. For Chinese defaults add `--lang zh` to the init command.
+
+使用仓库指定的 Node.js 版本。初始化时加 `--lang zh` 可选用中文默认配置。启动常驻进程前先配置模型和凭据，另开一个终端运行管理页。
+
+```sh
 git clone https://github.com/Qiuyue-OS/Qiuyue && cd Qiuyue
 nvm install && nvm use && npm ci
-npm run dev -- init --config config.json        # add --lang zh for Chinese template
-# Configure model (config.json) and MODEL_API_KEY (credentials.json), or configure via WebUI
-npm run dev -- validate --config config.json
+npm run dev -- init --config config.json
+# Add your model (config.json) and API key (credentials.json)
 npm run build
 npm start -- run --config config.json
-npm start -- webui --config config.json         # in a second terminal (or use `tui`)
+npm start -- webui --config config.json   # in a second terminal
 ```
-Install additional official Apps with `npm run app:install -- <app-id>` (e.g., `discord`, `telegram`, `qq-bot`, `rss`, `youtube`, `bilibili`, `xiaohongshu`, `music`, `voice-tts`, `mcp-bridge`).
 
----
+## Official sources · 官方资料
 
-## 6. Frequently Asked Questions (FAQ)
-
-### What is Qiuyue OS?
-Qiuyue OS (秋月 OS) is an open-source, local-first Digital Life Operating System. Instead of creating separate stateless chatbots for each chat room, it runs one continuous digital life on your own computer or server with unified attention, autonomous daily activities between chats, natural group-chat timing, and inspectable, editable SQLite long-term memory.
-
-### Is Qiuyue OS free and open source?
-Yes. Qiuyue OS and its App SDK (`@qiuyue-os/app-sdk`) are licensed under the MIT License and free to download and run. You bring your own LLM API key or run a local vision-capable model via Ollama.
-
-### Does Qiuyue OS run locally and keep my data private?
-Yes. The Kernel daemon, SQLite memory database, persona files, gallery drawings, and per-app caches stay on your own machine or server. The WebUI runs in a separate process bound to `127.0.0.1:8848` by default, credentials live in `credentials.json` (`0600`) excluded from Life Snapshot backups, and the only outbound model traffic is to the LLM provider you configure (or none when using local Ollama).
-
-### What AI models does Qiuyue OS require?
-Qiuyue OS requires a vision-capable model (supporting image input). It supports 30+ cloud providers via the embedded Pi catalog (OpenAI, Gemini, Claude, OpenRouter, DeepSeek, Kimi, Qwen, Zhipu, MiniMax, xAI, and more), custom OpenAI-compatible endpoints, and local Ollama vision models.
-
-### How does Qiuyue OS avoid spamming group chats?
-Incoming messages are treated as observations rather than mandatory prompts. The digital life evaluates the room, active pursuits, and persona, and treats **Silence** as a normal first-class choice. Operators can also inspect every silent or spoken turn in **Thought X-Ray** and enforce per-group **Conversation Policies** (`normal`, `addressed-only`, or `observe-only`).
-
-### Can I inspect, correct, or completely delete what the digital life remembers?
-Yes. Every memory entry in the local SQLite database can be traced to its **External Evidence** sources, edited via versioned **Correct** (with diffs and history), paused via **Retire**, or permanently erased via cascading **Forget** — which also clears dependent indexes, summaries, derived impressions, cached media, and replay buffers so forgotten content cannot reappear through recall.
-
-### Do I have to use the mascot character Qiuyue?
-No. The Kernel is completely persona-neutral. You can choose any of the 5 built-in bilingual starter personas (Qiuyue, Xia You, Lin Cheng, Shen Zhou, Jiang He), import an existing character card in the WebUI, or write your own `persona.md` from scratch.
-
-### Can I try Qiuyue OS without registering a Discord, Telegram, or QQ bot?
-Yes. The `local-chat` App works out of the box immediately after the 3-step setup, providing both private DMs and simulated multi-speaker group chats locally with Thought X-Ray.
-
-### How is Qiuyue OS protected against prompt injection or chat users taking control?
-Runtime control is strictly separated from social chat (ADR-0003). Even messages sent by the operator inside a chat app are treated as ordinary `Social Request`s; administrative controls (pause, core persona edits, configuration, credentials, memory deletion) exist exclusively in the local Management Shell (WebUI, TUI, CLI).
-
-### How do I evaluate how well a model performs in Qiuyue OS?
-Qiuyue OS includes an open-source **Social Benchmark** (`models eval`, documented in `docs/benchmark.md`) that runs reproducible multi-run evaluations of group-chat restraint (knowing when to stay silent), banter and tone, cross-room memory continuity, evidence grounding, safety boundaries, and on-demand tool discipline.
-
----
-
-## 7. 中文完整概览与关键术语（Chinese Overview）
-
-### 产品定位
-**秋月 OS（Qiuyue OS）** 是一款 MIT 开源、本地优先的**数字生命操作系统**。「人设由你写，日子由 TA 过。」单个内核实例运行一位拥有连续身份、单一注意力流与持久化记忆的数字生命，跨所有接入应用共享同一套经历与日常状态，而不是在每个聊天窗口里各自克隆的孤立机器人。
-
-### 六大核心能力
-1. **自主日常生活与「生活记录」（Life Chronicle）**：没人找时不会静止；照着人设自主上网阅读、刷订阅与视频、推进跨天追求（追剧、读书、爱好）、写日记、到点自主休息（群消息先攒着，醒来补看；被 @ 或命中关注条件仍可唤醒），全部按时间记入只读的「生活记录」。
-2. **自然群聊分寸与「思考透视」（Thought X-Ray）**：不是仅靠 @ 触发的问答机，也不会逢消息必回；把「主动保持沉默（Silence）」作为正常选择。每一轮是回应还是沉默、自动唤醒了哪些记忆、哪些习惯与印象生效、调用了哪些工具，都能在「思考透视」里逐轮查看。
-3. **可溯源、可修正、可停用、可级联删除的本地 SQLite 记忆**：区分原始「经历记录」与派生的「长期理解」（印象、个人习惯、相处实践），强制挂接外部证据（`Sources`）；支持带版本差异对比的「修正」、保留历史但停止生效的「停用」，以及同步清除依赖索引、摘要、印象与缓存媒体的级联「遗忘删除」；支持跨平台「人物关联（Person Link）」。
-4. **5 套内置中英双语人设与角色卡导入**：内核保持人设中立，内置「秋月、夏柚、林澄、沈昼、姜禾」5 套双语预置人设，支持 WebUI 导入角色卡或从空白编写 `persona.md`；日常养成的习惯与印象单独存放，绝不改写运营者定义的核心人设。
-5. **16 个真实可用应用与 App SDK v3**：包含 5 个内置应用（`web-search` 联网搜索、`web-reader` 网页阅读、`drawing` 图像生成、`gallery` 作品画廊、`workspace` 个人工作区）与 11 个官方应用包（`local-chat` 本地对话、`qq-bot` QQ 官方机器人、`telegram`、`discord`、`bilibili` B 站、`xiaohongshu` 小红书、`youtube`、`rss`、`music` 音乐与歌词、`voice-tts` 自定义语音合成、`mcp-bridge` MCP 桥接），所有应用统一基于零运行时依赖的 MIT 开源 `@qiuyue-os/app-sdk`（App SDK v3）。
-6. **本地优先隐私与多形态部署**：支持 Windows / macOS / Linux 桌面一键安装包与便携版（内置 Node.js 24 与 11 个离线官方应用包、托盘常驻）、Docker Compose（NAS / VPS 24 小时运行，管理页默认仅监听 `127.0.0.1:8848`）及源码部署。需自备支持图像输入的视觉模型（支持智谱、Kimi、通义千问、DeepSeek、Gemini、OpenAI、Claude、OpenRouter 等 30+ 供应商、本地 Ollama 或自定义 OpenAI 兼容接口）。控制面与社交面严格隔离（ADR-0003），凭据文件 `credentials.json`（`0600`）绝不进入「生命快照（Life Snapshot）」备份。
-
-### 中文高频问答摘要
-- **秋月 OS 是什么？** 开源（MIT）、本地运行的数字生命操作系统，让一位拥有单一注意力流、自主日常与可编辑长期记忆的数字生命跨本地对话、QQ、Discord、Telegram、B 站、YouTube、小红书、RSS 等应用连续存在。
-- **没有聊天机器人账号能直接体验吗？** 可以。安装后内置的「本地对话（`local-chat`）」开箱即用，支持本地私聊与多发言人模拟群聊，并自带「思考透视」。
-- **如何确保安全与隐私？** 数据全部存在本地 SQLite 与本地目录；WebUI 独立进程运行且默认只绑定 `127.0.0.1:8848`；任何聊天消息（包括运营者在群里或私聊里说的话）仅作为普通社交请求，无法触发暂停、修改核心人设或删记忆等管理操作；级联遗忘会同步清理依赖索引与派生理解，避免已删内容被重新召回。
-- **核心术语对照**：Agent（数字生命主体）、Kernel（平台中立与人设中立内核）、Single Attention（单一注意力流）、Life Chronicle（生活记录）、Thought X-Ray（思考透视）、Silence（主动保持沉默）、Pursuit（跨天追求）、External Evidence（外部证据）、Person Link（人物关联）、Conversation Policy（会话策略）、Life Snapshot（生命快照）。
-
----
-
-## 8. Canonical Links
-
-- Official Website (English): https://qiuyue-os.github.io/en/
-- Official Website (Simplified Chinese): https://qiuyue-os.github.io/
-- LLMs Index: https://qiuyue-os.github.io/llms.txt
-- Full LLM Documentation: https://qiuyue-os.github.io/llms-full.txt
-- Sitemap: https://qiuyue-os.github.io/sitemap.xml
-- GitHub Repository: https://github.com/Qiuyue-OS/Qiuyue
-- Releases: https://github.com/Qiuyue-OS/Qiuyue/releases/latest
-- Desktop Guide (EN / ZH): https://github.com/Qiuyue-OS/Qiuyue/blob/main/docs/desktop.md | https://github.com/Qiuyue-OS/Qiuyue/blob/main/docs/desktop.zh.md
-- Operations Guide (EN / ZH): https://github.com/Qiuyue-OS/Qiuyue/blob/main/docs/usage.md | https://github.com/Qiuyue-OS/Qiuyue/blob/main/docs/usage.zh.md
-- Apps & Accounts (EN / ZH): https://github.com/Qiuyue-OS/Qiuyue/blob/main/docs/apps.md | https://github.com/Qiuyue-OS/Qiuyue/blob/main/docs/apps.zh.md
-- Online Life Guide (EN / ZH): https://github.com/Qiuyue-OS/Qiuyue/blob/main/docs/online-life.md | https://github.com/Qiuyue-OS/Qiuyue/blob/main/docs/online-life.zh.md
-- Social Benchmark: https://github.com/Qiuyue-OS/Qiuyue/blob/main/docs/benchmark.md
-- App SDK: https://github.com/Qiuyue-OS/Qiuyue/blob/main/sdk/app-sdk/README.md
-- Domain Glossary: https://github.com/Qiuyue-OS/Qiuyue/blob/main/GLOSSARY.md
-- Changelog: https://github.com/Qiuyue-OS/Qiuyue/blob/main/CHANGELOG.md
-- Security Policy: https://github.com/Qiuyue-OS/Qiuyue/blob/main/SECURITY.md
-- MIT License: https://github.com/Qiuyue-OS/Qiuyue/blob/main/LICENSE
+- [Qiuyue OS](https://qiuyue-os.github.io/en/) · [秋月 OS](https://qiuyue-os.github.io/)
+- [Desktop downloads](https://qiuyue-os.github.io/en/#download) · [桌面版下载](https://qiuyue-os.github.io/?lang=zh#download)
+- [GitHub](https://github.com/Qiuyue-OS/Qiuyue) · [Releases](https://github.com/Qiuyue-OS/Qiuyue/releases/latest) · [Changelog](https://github.com/Qiuyue-OS/Qiuyue/blob/main/CHANGELOG.md)
+- [Project overview](https://github.com/Qiuyue-OS/Qiuyue/blob/main/README.md) · [项目介绍](https://github.com/Qiuyue-OS/Qiuyue/blob/main/README.zh.md)
+- [Desktop](https://github.com/Qiuyue-OS/Qiuyue/blob/main/docs/desktop.md) · [桌面版](https://github.com/Qiuyue-OS/Qiuyue/blob/main/docs/desktop.zh.md)
+- [Operations](https://github.com/Qiuyue-OS/Qiuyue/blob/main/docs/usage.md) · [使用手册](https://github.com/Qiuyue-OS/Qiuyue/blob/main/docs/usage.zh.md)
+- [Apps and accounts](https://github.com/Qiuyue-OS/Qiuyue/blob/main/docs/apps.md) · [应用与账号](https://github.com/Qiuyue-OS/Qiuyue/blob/main/docs/apps.zh.md)
+- [Online life](https://github.com/Qiuyue-OS/Qiuyue/blob/main/docs/online-life.md) · [线上生活](https://github.com/Qiuyue-OS/Qiuyue/blob/main/docs/online-life.zh.md)
+- [Social benchmark](https://github.com/Qiuyue-OS/Qiuyue/blob/main/docs/benchmark.md) · [社交评测](https://github.com/Qiuyue-OS/Qiuyue/blob/main/docs/benchmark.zh.md)
+- [Glossary](https://github.com/Qiuyue-OS/Qiuyue/blob/main/GLOSSARY.md) · [Kernel architecture](https://github.com/Qiuyue-OS/Qiuyue/blob/main/docs/adr/0034-digital-life-operating-system-architecture.md) · [App SDK v3](https://github.com/Qiuyue-OS/Qiuyue/blob/main/sdk/app-sdk/README.md)
+- [Security](https://github.com/Qiuyue-OS/Qiuyue/blob/main/SECURITY.md) · [MIT license](https://github.com/Qiuyue-OS/Qiuyue/blob/main/LICENSE) · [Discussions](https://github.com/Qiuyue-OS/Qiuyue/discussions)

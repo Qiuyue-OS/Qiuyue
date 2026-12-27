@@ -275,6 +275,28 @@ test('language links follow fragment navigation and history without losing other
   assert.equal(root.get('#language').getAttribute('href'), 'en/?ref=a#start');
 });
 
+test('homepage guide links follow the chosen language on static entries and after an in-place switch', () => {
+  const slugs = ['digital-life-os', 'one-mind', 'ai-companion', 'autonomous-life', 'how-it-works'];
+  function verify(document: Document, english: boolean, from: string) {
+    const links = [...document.querySelectorAll('[data-guide]')];
+    assert.equal(links.length, slugs.length);
+    for (const slug of slugs) {
+      const link = document.querySelector(`[data-guide="${slug}"]`)!;
+      assert.equal(new URL(link.getAttribute('href')!, from).href, base + (english ? 'en/' : '') + 'guides/' + slug + '/');
+      assert.equal(/\p{Script=Han}/u.test(link.textContent!), !english);
+    }
+  }
+  verify(parseHTML(html).document, false, base);
+  verify(parseHTML(enHtml).document, true, base + 'en/');
+  for (const lang of ['en', 'zh'] as const) {
+    const page = openSite(lang);
+    verify(page.document, lang === 'en', base);
+    page.click('#language');
+    verify(page.document, lang !== 'en', base);
+    verify(openSite(lang, '', 'en').document, lang === 'en', base + 'en/');
+  }
+});
+
 test('retiring and forgetting move focus to a visible next action and keep the status message', () => {
   for (const lang of ['zh', 'en'] as const) {
     const { document, click, get } = openSite(lang);

@@ -1,0 +1,62 @@
+/* Reading pages share the landing page's fonts, palette, header and image viewer. */
+body { overflow-x: visible; }
+main {
+  width: min(44rem, 100% - 44px);
+  margin: clamp(36px, 6vw, 84px) auto 0;
+  font-size: 17px;
+  line-height: 1.92;
+  overflow-wrap: anywhere;
+}
+html:lang(en) main { line-height: 1.78; }
+h1, h2 { text-wrap: balance; }
+h1:lang(zh):has(em) { text-wrap: wrap; word-break: keep-all; }
+h1 em { display: inline-block; max-width: 100%; font-style: normal; }
+main h1 { font-size: clamp(32px, 5.4vw, 50px); margin: 16px 0 22px; line-height: 1.35; }
+html[data-lang="en"] main h1 { font-size: clamp(38px, 6vw, 60px); line-height: 1.1; }
+main h2 { margin: 46px 0 16px; font-size: clamp(24px, 3.7vw, 32px); }
+article > p + p, article > ul, article > ol, li + li { margin-top: 14px; }
+article > h1 + p { color: var(--ink); font-size: 1.13em; }
+article :is(ul, ol, pre, blockquote) { margin-bottom: 20px; }
+article :is(ul, ol) { padding-inline-start: 1.5em; }
+article ol { list-style: decimal; }
+article ul { list-style: disc; }
+article li { padding-inline-start: .3em; }
+article li::marker { color: var(--accent); font: 500 .86em var(--mono); }
+article strong { color: var(--ink); }
+article code { font-size: .86em; }
+article pre { padding: 16px 20px; white-space: pre-wrap; background: var(--wash); border-radius: 10px; }
+article blockquote { margin: 24px 0; border-left: 2px solid var(--line-strong); padding-left: 22px; }
+article blockquote strong { color: var(--accent-deep); font-size: .85em; margin-right: 6px; }
+article blockquote p + p { margin-top: 8px; }
+main a { color: var(--accent-deep); text-underline-offset: 4px; text-decoration-thickness: 1px; }
+main a:hover { color: var(--accent); }
+article figure { margin: 28px 0; font-size: 14px; line-height: 1.65; color: var(--muted); }
+.capture { display: block; text-decoration: none; }
+.capture picture { display: block; border-radius: 13px; overflow: hidden; border: 1px solid var(--line); box-shadow: var(--shadow); cursor: zoom-in; }
+.capture img { width: 100%; }
+.capture span { float: right; margin-left: 12px; }
+.capture span, figcaption { margin-top: 12px; }
+figcaption { display: flow-root; }
+.lightbox .lb-bar { justify-content: end; }
+html:has(.lightbox[open]) { overflow: hidden; }
+main nav { margin: 54px 0 34px; padding-top: 32px; border-top: 1px solid var(--line); }
+main nav h2 { margin-top: 0; font-size: 26px; }
+main nav a { display: block; width: fit-content; padding: 5px 0; color: var(--text); text-decoration: none; }
+main nav a::after { content: ' →'; color: var(--accent); white-space: nowrap; }
+main footer { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 8px; padding: 22px 0 42px; font-size: 14px; border-top: 1px solid var(--line); }
+main footer a { text-decoration: none; }
+main :is(nav, footer) a:hover { text-decoration: underline; }
+
+@media (max-width: 600px) {
+  main { width: calc(100% - 36px); font-size: 16px; }
+  main h1 { font-size: clamp(28px, 8.2vw, 38px); margin: 12px 0 16px; }
+  html[data-lang="en"] main h1 { font-size: clamp(33px, 9.6vw, 44px); }
+  main h2 { margin: 36px 0 12px; }
+  article > h1 + p { font-size: 17px; }
+  article figure { margin: 22px 0; }
+  article pre { padding: 12px; }
+  article blockquote { padding-left: 14px; }
+  main nav { margin: 38px 0 26px; padding-top: 24px; }
+  main nav h2 { margin-top: 0; }
+  main nav a { padding: 8px 0; }
+}

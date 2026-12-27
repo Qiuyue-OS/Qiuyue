@@ -1,1 +1,5 @@
 website/en/index.html text eol=lf
+website/guides/*/index.html text eol=lf
+website/en/guides/*/index.html text eol=lf
+website/llms.txt text eol=lf
+website/llms-full.txt text eol=lf

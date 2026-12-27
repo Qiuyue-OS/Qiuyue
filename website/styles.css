@@ -311,6 +311,9 @@ summary { min-height: 32px; cursor: pointer; color: var(--ink); }
 .copy:hover { color: var(--ink); border-color: var(--ink); }
 .doc-links { display: flex; flex-wrap: wrap; gap: 8px 28px; margin-top: 40px; font-size: 14px; }
 .doc-links a { color: var(--accent); text-underline-offset: 5px; }
+.guide-link { display: inline-flex; align-items: center; gap: 6px; color: var(--accent); font-size: 14px; font-weight: 600; text-decoration: none; }
+.head .guide-link, .split-copy .guide-link { margin-top: 16px; padding: 4px 0; }
+.guide-link:hover span { text-decoration: underline; text-underline-offset: 5px; }
 
 /* ---------- footer ---------- */
 .foot { padding: 36px 0 44px; border-top: 1px solid var(--line); }

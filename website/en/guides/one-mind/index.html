@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="en" data-lang="en" data-i18n-ready="1">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>One AI companion on QQ and Discord | Qiuyue OS</title>
+<meta name="description" content="Connect QQ and Discord to one Qiuyue OS instance. The companion you meet in both chats is the same one who can read feeds and write a diary in their own time. To recognize you across apps, they need the operator to verify and link your accounts. Matching display names never create a link.">
+<meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1">
+<meta name="theme-color" content="#fcfbf9">
+<link rel="canonical" href="https://qiuyue-os.github.io/en/guides/one-mind/">
+<link rel="alternate" hreflang="zh-CN" href="https://qiuyue-os.github.io/guides/one-mind/">
+<link rel="alternate" hreflang="en" href="https://qiuyue-os.github.io/en/guides/one-mind/">
+<link rel="alternate" hreflang="x-default" href="https://qiuyue-os.github.io/guides/one-mind/">
+<link rel="alternate" type="text/markdown" href="https://qiuyue-os.github.io/llms.txt" title="Qiuyue OS LLMs.txt">
+<link rel="alternate" type="text/markdown" href="https://qiuyue-os.github.io/llms-full.txt" title="Qiuyue OS Full Documentation for LLMs">
+<meta property="og:type" content="article">
+<meta property="og:locale" content="en_US">
+<meta property="og:locale:alternate" content="zh_CN">
+<meta property="og:site_name" content="Qiuyue OS">
+<meta property="og:url" content="https://qiuyue-os.github.io/en/guides/one-mind/">
+<meta property="og:title" content="One AI companion on QQ and Discord | Qiuyue OS">
+<meta property="og:description" content="Connect QQ and Discord to one Qiuyue OS instance. The companion you meet in both chats is the same one who can read feeds and write a diary in their own time. To recognize you across apps, they need the operator to verify and link your accounts. Matching display names never create a link.">
+<meta property="og:image" content="https://qiuyue-os.github.io/assets/social-preview.png">
+<meta property="og:image:alt" content="Qiuyue OS: Open-source Digital Life OS — one mind across every app, with a life of their own.">
+<meta property="og:image:width" content="1280">
+<meta property="og:image:height" content="640">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="One AI companion on QQ and Discord | Qiuyue OS">
+<meta name="twitter:description" content="Connect QQ and Discord to one Qiuyue OS instance. The companion you meet in both chats is the same one who can read feeds and write a diary in their own time. To recognize you across apps, they need the operator to verify and link your accounts. Matching display names never create a link.">
+<meta name="twitter:image" content="https://qiuyue-os.github.io/assets/social-preview.png">
+<meta name="twitter:image:alt" content="Qiuyue OS: Open-source Digital Life OS — one mind across every app, with a life of their own.">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "Article",
+  "url": "https://qiuyue-os.github.io/en/guides/one-mind/",
+  "headline": "One AI companion on QQ and Discord",
+  "description": "Connect QQ and Discord to one Qiuyue OS instance. The companion you meet in both chats is the same one who can read feeds and write a diary in their own time. To recognize you across apps, they need the operator to verify and link your accounts. Matching display names never create a link.",
+  "inLanguage": "en",
+  "mainEntityOfPage": "https://qiuyue-os.github.io/en/guides/one-mind/",
+  "image": "https://qiuyue-os.github.io/assets/guides/link-en.webp",
+  "articleSection": "One Mind Across Apps",
+  "isPartOf": {
+    "@type": "WebSite",
+    "name": "Qiuyue OS",
+    "url": "https://qiuyue-os.github.io/en/"
+  }
+}
+</script>
+<link rel="icon" href="../../../assets/favicon.svg">
+<link rel="stylesheet" href="../../../fonts.css">
+<link rel="stylesheet" href="../../../styles.css">
+<link rel="stylesheet" href="../../../guides.css">
+</head>
+<body>
+<header class="wrap top-row">
+  <a class="brand" href="../../../en/" aria-label="Qiuyue OS home"><img alt="" src="../../../assets/favicon.svg" width="26" height="26">Qiuyue OS</a>
+  <div class="top-end">
+    <a class="lang-switch" id="language" lang="zh-CN" hreflang="zh-CN" aria-label="切换到中文" href="../../../guides/one-mind/">中文</a>
+    <a class="btn btn-primary btn-small" href="../../../en/#download">Downloads</a>
+  </div>
+</header>
+<main>
+  <p class="label"><b>02</b>One Mind Across Apps</p>
+  <article>
+<h1>One AI companion on QQ and Discord</h1>
+<p>Connect QQ and Discord to one Qiuyue OS instance. The companion you meet in both chats is the same one who can read feeds and write a diary in their own time. To recognize you across apps, they need the operator to verify and link your accounts. Matching display names never create a link.</p>
+<h2>Connect the two bots</h2>
+<p>In <strong>Apps &amp; accounts</strong>, install <code>qq-bot</code> and <code>discord</code>. Add and enable an instance of each. Enter bot credentials in the control panel and keep them out of chat.</p>
+<ul>
+<li>The <a href="https://github.com/Qiuyue-OS/Qiuyue/blob/main/packages/qq-bot/README.md#configure">official QQ bot</a> uses its AppID and AppSecret. Give it access to the group and test delivery with an @mention.</li>
+<li>The <a href="https://github.com/Qiuyue-OS/Qiuyue/blob/main/packages/discord/README.md#prerequisites">Discord bot</a> uses its User ID and Bot Token. Invite it to the server and grant permission to view the channel and send messages. Enable Message Content Intent for ordinary channel message text.</li>
+</ul>
+<p>Save and restart the daemon to apply both configurations. Ask a friend to send a message the bot can receive on each platform. Check that both interactions appear.</p>
+<h2>Link your friend’s accounts</h2>
+<ol>
+<li>Leave the daemon running. Open <strong>Memories &amp; people → People &amp; impressions</strong> and select your friend’s QQ identity.</li>
+<li>Verify both accounts with your friend. Under <strong>Cross-platform identity links</strong>, pick or enter the full person reference for the other account, such as <code>discord:user:100000000000000001</code>. Use the actual entry in the directory. Channel IDs and bot IDs identify something else.</li>
+<li>Select <strong>Link account</strong>. Check that the Discord identity now appears in the list. To remove a mistaken direct link, choose <strong>Unlink</strong> beside it.</li>
+</ol>
+<figure>
+  <a class="capture" href="../../../assets/guides/link-en.webp">
+    <picture>
+      <source media="(max-width: 480px)" srcset="../../../assets/guides/link-mobile-en.webp" width="912" height="410">
+      <img src="../../../assets/guides/link-en.webp" width="1524" height="372" alt="The WebUI with a sample QQ contact selected and a Discord person reference ready to link.">
+    </picture>
+    <span>Enlarge ↗</span>
+  </a>
+  <figcaption>The WebUI with a sample QQ contact selected and a Discord person reference ready to link.</figcaption>
+</figure>
+<h2>Try it with a cup of tea</h2>
+<blockquote>
+<p><strong>Lin on QQ</strong> Jasmine tea is my favorite.</p>
+<p><strong>Lin on Discord</strong> Long shift. I could use a cup of tea.</p>
+<p><strong>One possible reply</strong> Any of that jasmine left?</p>
+</blockquote>
+<p>Pick something your friend is happy to discuss in both places. After the QQ exchange, check <strong>Active impressions</strong> for the preference before trying Discord. The <a href="../../../en/#memory">interactive memory example</a> lets you inspect the source and try a correction.</p>
+<p><strong>Will they always remember?</strong> A Person Link lets impressions from both accounts come to mind together. What surfaces depends on the records, the current topic and how much fits in context. Your companion may also stay quiet.</p>
+<p><strong>Does linking forward my DMs?</strong> Linking identifies a person. It neither mirrors conversations nor grants permission to repeat a private remark. Consider who was meant to hear it. To block outgoing social actions in a conversation, set its <a href="https://github.com/Qiuyue-OS/Qiuyue/blob/main/docs/adr/0030-conversation-action-policies-and-ignored-actors.md">conversation policy</a> to <code>observe-only</code>. Incoming events are still recorded.</p>
+  </article>
+  <nav aria-labelledby="more">
+    <h2 id="more">More guides</h2>
+    <a href="../digital-life-os/">What is a digital life operating system?</a>
+    <a href="../ai-companion/">Set up an AI companion on your computer</a>
+    <a href="../autonomous-life/">What does Qiuyue do between chats?</a>
+    <a href="../how-it-works/">How Qiuyue OS works across apps</a>
+  </nav>
+  <footer>
+    <a href="../../../en/">Qiuyue OS home</a>
+    <a href="../../../en/#download">Download Qiuyue OS</a>
+  </footer>
+</main>
+<dialog class="lightbox" aria-label="Enlarge">
+  <form method="dialog" class="lb-bar">
+    <button type="button" aria-pressed="false" data-actual="Actual size" data-fit="Fit to width">Actual size</button>
+    <button autofocus>Close</button>
+  </form>
+  <div class="lb-scroll" tabindex="0"></div>
+</dialog>
+<script type="module" src="../../../guides.js"></script>
+</body>
+</html>
