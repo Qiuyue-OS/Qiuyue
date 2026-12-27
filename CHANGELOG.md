@@ -6,8 +6,19 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-27
+
+### Added
+
+- **Life** opens a single private conversation from Now, Chat and Us. Confirmed artwork shares link to their visible sources, including retained photos and earlier versions. The workbench still provides the existing room simulator, diagnostics and recovery tools.
+- **Life access** pairs a trusted browser using a single-use code. The browser can continue the same person's primary private chat, with per-session upload claims, scoped media reads and operator revocation.
+- **Desk companion** keeps a compact window on top. Optional private message alerts omit the sender and message body.
+- **Group participation** previews each policy locally and lets the operator review an exact rule before saving it. Incoming messages are still received and recorded in all modes.
+
 ### Changed
 
+- Desktop setup now previews starter personas and imported cards, explains model destinations and costs and opens Life after verifying local chat. Ready desktop profiles can switch their launch preference back to the workbench.
+- The public site introduces Qiuyue through a three-day illustrated story with sample data in Chinese and English.
 - The bilingual website now offers direct desktop installer downloads with a manual system and Mac chip picker, and highlights long-term memory across apps.
 
 ## [0.1.4] - 2026-12-27
@@ -133,7 +144,8 @@ First source release candidate of Qiuyue OS.
 - Hardened offline Life Snapshot restores and hot backups to strictly exclude credentials and reject sensitive custom headers.
 - Refreshed bilingual READMEs with light/dark vector architecture diagrams and Qiuyue mascot artwork.
 
-[Unreleased]: https://github.com/Qiuyue-OS/Qiuyue/compare/v0.1.4...HEAD
+[Unreleased]: https://github.com/Qiuyue-OS/Qiuyue/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/Qiuyue-OS/Qiuyue/compare/v0.1.4...v0.2.0
 [0.1.4]: https://github.com/Qiuyue-OS/Qiuyue/compare/v0.1.3...v0.1.4
 [0.1.3]: https://github.com/Qiuyue-OS/Qiuyue/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/Qiuyue-OS/Qiuyue/compare/v0.1.1...v0.1.2

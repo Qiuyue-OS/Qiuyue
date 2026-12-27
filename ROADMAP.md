@@ -6,7 +6,9 @@ This roadmap outlines the current status and near-term direction for **Qiuyue OS
 
 ---
 
-## Shipped (`v0.1.0` & `main`)
+## Implemented through `v0.2.0`
+
+- **Life** — Now, Chat and Us, a companion window, private alerts and limited browser access for your own devices. The workbench provides setup, group participation rules and recovery.
 
 - **Digital Life Kernel (`src/`)** — Persistent SQLite state, single cross-platform attention stream, spontaneous and deliberate recall, evidence-backed long-term memory with cascading `forget`, autonomous `Pursuit`s / `Rest` / `Free-time Wake`s (on by default), and `Unknown Action Outcome` accounting with operator CLI resolution.
 - **Process-Isolated Management Shell** — Independent WebUI (with four selectable themes, Persimmon default), TUI, and CLI communicating over a local control socket / Windows Named Pipe ([ADR-0020](docs/adr/0020-a-management-page-apart-from-the-daemon.md)).
@@ -18,7 +20,7 @@ This roadmap outlines the current status and near-term direction for **Qiuyue OS
 
 ---
 
-## Near-Term (`v0.1.x` – `v0.2`)
+## Next milestones
 
 - **Public Social Benchmark Leaderboard** — Publish reproducible multi-run scores across major cloud and local vision models using `models eval`, and invite community submissions in Discussions.
 - **Signed Desktop Releases & Package Managers** — Add official Windows/macOS code signing to remove SmartScreen/Gatekeeper warnings, and distribute via Homebrew Cask, `winget`, and `scoop`.

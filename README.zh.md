@@ -73,22 +73,11 @@
 
 ## 预览与体验
 
-不用安装，先打开 **[在线演示](https://qiuyue-os.github.io/?lang=zh#playground)** 看三个日常片段；也可以完成[桌面端 3 步向导](#快速开始)，打开**本地对话**（`local-chat`），无需任何外部聊天账号即可上手。
+在[官网](https://qiuyue-os.github.io/?lang=zh#playground)翻看一张黄昏照片如何变成专辑封面。示例故事无需登录或上传照片。
 
-- **跨房间与跨应用**　在 `main` 里随口说自己喜欢茉莉花茶，切到 `lounge` 聊天，看 TA 自然顺手拿来接梗。
-- **真正的群聊分寸**　点**新建模拟群聊**，不勾选 **@TA** 切换发言人：两人约时间时 TA 安静看着，话题变成玩笑才接一句。
-- **TA 自己的日常**　翻翻「TA 的一天」时间轴，或打开「思考透视（X-Ray）」，看看聊天安静时 TA 忙了什么、回复前想起了什么。
+完成[桌面端三步设置](docs/desktop.zh.md)后，打开**此刻**看近况，在**聊天**里发送照片，再去**我们**翻看 TA 分享过的作品和来历。无需外部聊天账号。右上角齿轮可返回管理工作台。
 
-<p align="center">
-  <a href="docs/assets/demo-overview-zh.gif"><img src="docs/assets/demo-overview-zh.gif" alt="秋月 OS 15 秒功能演示：TA 的一天、群聊分寸感与跨应用记忆" width="100%" /></a>
-</p>
-
-[![「TA 的一天」时间轴上秋月自己做的事](docs/assets/preview-chronicle-zh.png)](docs/assets/preview-chronicle-zh.png)
-
-<p align="center">
-  <a href="docs/assets/preview-local-chat-zh.png"><img src="docs/assets/preview-local-chat-zh.png" alt="本地对话里秋月接梗，右侧是秋月想起的事" width="49%" /></a>
-  <a href="docs/assets/preview-memories-zh.png"><img src="docs/assets/preview-memories-zh.png" alt="「记忆与人物」里秋月记得的人和事" width="49%" /></a>
-</p>
+[![秋月的生活界面，使用示例对话](docs/assets/life-zh.webp)](docs/usage.zh.md#生活界面)
 
 ## 认识秋月
 
@@ -112,7 +101,7 @@
 
 前往 **[GitHub Releases](https://github.com/Qiuyue-OS/Qiuyue/releases/latest)** 下载 Windows、macOS 或 Linux 安装包或便携版。两者均内置 Node.js 24，关闭窗口后会常驻系统托盘，并预置 11 个可离线安装的官方应用包。
 
-跟随[首次启动的 3 步向导](docs/desktop.zh.md)为数字生命取名、连接视觉模型，再唤醒它并打开本地对话。向导动态读取内置 Pi 目录的 30+ 家视觉供应商（涵盖 Gemini、OpenAI、Claude、OpenRouter、DeepSeek、Kimi、通义千问、智谱 Z.AI、MiniMax、OpenCode、xAI 等），同时支持本地 Ollama 与自定义 OpenAI 兼容接口。
+在[三步向导](docs/desktop.zh.md)中选择初始角色、导入角色卡或自己写人设，连接支持图片输入的模型，再点**启动并进入生活**。可以使用在线服务商、本地 Ollama 或自定义 OpenAI 兼容接口。
 
 ### 2. Docker Compose（服务器、VPS 或 NAS 全天候运行）
 
@@ -157,7 +146,7 @@ docker compose logs -f qiuyue-webui
    npm start -- run --config config.json
    ```
 
-   另开终端运行 `npm start -- webui --config config.json`。首次启动时，用终端输出的令牌登录 `http://127.0.0.1:8848`，打开**状态总览 → 本地对话**。如需终端界面，运行 `npm start -- tui --config config.json`。
+   另开终端运行 `npm start -- webui --config config.json`。首次启动时，用终端输出的令牌登录 `http://127.0.0.1:8848`，点击**进入生活**。如需终端界面，运行 `npm start -- tui --config config.json`。
 
 > 已经在使用秋月 OS？请参阅[升级既有安装](docs/apps.zh.md#升级既有安装)和[停机迁移](docs/apps.zh.md#停机迁移)。
 
