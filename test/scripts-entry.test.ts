@@ -168,6 +168,7 @@ test('build-website-en.mjs regenerates website/en/index.html under normal and sy
   cpSync(join(REPO_ROOT, 'scripts', 'build-website-en.mjs'), join(sandboxRepo, 'scripts', 'build-website-en.mjs'));
   cpSync(join(REPO_ROOT, 'website', 'index.html'), join(sandboxRepo, 'website', 'index.html'));
   cpSync(join(REPO_ROOT, 'website', 'i18n.js'), join(sandboxRepo, 'website', 'i18n.js'));
+  cpSync(join(REPO_ROOT, 'website', 'downloads.js'), join(sandboxRepo, 'website', 'downloads.js'));
   symlinkSync(join(REPO_ROOT, 'node_modules'), join(sandboxRepo, 'node_modules'), process.platform === 'win32' ? 'junction' : undefined);
 
   const zhHtml = readFileSync(join(sandboxRepo, 'website', 'index.html'), 'utf8');

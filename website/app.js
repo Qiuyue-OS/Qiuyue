@@ -1,4 +1,5 @@
-import { COPY } from './i18n.js';
+import { COPY, localizeSchema } from './i18n.js';
+import { desktopRelease, detectDesktop, latestDesktopRelease } from './downloads.js';
 
 const $ = (selector, root = document) => root.querySelector(selector);
 const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
@@ -61,7 +62,6 @@ let lang = root.dataset.lang === 'en' ? 'en' : 'zh';
 let spec = COPY[lang];
 let activeFocus = 'online';
 let activeRound = 'joke';
-let currentOS = 'windows';
 
 /* ---------- tab lists: click plus arrow keys ---------- */
 function tabs(list, select) {
@@ -309,22 +309,95 @@ $('[data-reset]', memo).addEventListener('click', () => {
 });
 
 /* ---------- install ---------- */
-function pickOS(os) {
-  currentOS = os;
-  for (const button of $$('[data-os]')) button.setAttribute('aria-pressed', String(button.dataset.os === os));
-  $('[data-dl-label]').textContent = spec.os[os].label;
-  $('[data-file]').innerHTML = spec.os[os].file;
-  $('[data-first]').innerHTML = spec.os[os].first;
-}
-for (const button of $$('[data-os]')) button.addEventListener('click', () => pickOS(button.dataset.os));
+const downloadDialog = $('[data-download-dialog]');
+downloadDialog.append($('[data-picker]').cloneNode(true));
+let release = desktopRelease($('[data-version]').textContent);
+const hints = navigator.userAgentData;
+let device = detectDesktop(navigator);
+let selected = null;
 
-const agent = navigator.userAgent || '';
-const onPhone = /Android|iPhone|iPad|iPod/i.test(agent);
-currentOS = /Windows/i.test(agent) ? 'windows'
-  : /Macintosh|Mac OS X/i.test(agent) && !onPhone ? 'mac'
-  : /Linux|X11/i.test(agent) && !onPhone ? 'linux'
-  : 'windows';
-$('[data-phone]').hidden = !onPhone;
+function renderDownloads() {
+  const { os, installer } = selected || device;
+  const copy = spec.download;
+  for (const group of $$('[data-picker] .segment')) group.hidden = false;
+  for (const button of $$('[data-os]')) button.setAttribute('aria-pressed', String(button.dataset.os === os));
+  for (const group of $$('[data-system]')) group.hidden = group.dataset.system !== os;
+  for (const prompt of $$('[data-prompt]')) {
+    prompt.hidden = !!os;
+    prompt.textContent = device.mobile ? copy.phone : copy.chooseSystem;
+  }
+  for (const link of $$('[data-installer]')) {
+    const key = link.dataset.installer;
+    link.href = release.files[key].url;
+    link.title = release.files[key].name;
+    link.setAttribute('aria-label', [copy.action, $('span', link).textContent, $('small', link).textContent, release.tag].join(' '));
+    const primary = installer ? key === installer : key !== 'deb';
+    link.classList.toggle('btn-primary', primary);
+    link.classList.toggle('btn-line', !primary);
+  }
+  for (const version of $$('[data-version]')) version.textContent = release.tag;
+  for (const notes of $$('[data-notes]')) notes.href = release.notes;
+  $('[data-first]').innerHTML = spec.os[os]?.first || copy.first;
+
+  const target = installer && $(`#download [data-installer="${installer}"]`);
+  const label = target ? target.getAttribute('aria-label') : os === 'mac' ? copy.chooseMac : spec.text.ctaDownload;
+  for (const link of $$('[data-download]')) {
+    link.setAttribute('href', target ? target.href : '#download');
+    link.setAttribute('aria-label', label);
+    link.title = label;
+    if (target) {
+      link.setAttribute('download', '');
+      link.removeAttribute('aria-haspopup');
+    } else {
+      link.removeAttribute('download');
+      link.setAttribute('aria-haspopup', 'dialog');
+    }
+  }
+  $('[data-t="navDownload"]').textContent = target ? copy.action : spec.text.navDownload;
+  $('[data-t="ctaDownload"]').textContent = target ? copy.action : label;
+  $('.download-info').hidden = !target;
+  $('[data-target]').textContent = target
+    ? [$('span', target).textContent, $('small', target).textContent, release.tag].join(' · ')
+    : '';
+}
+
+for (const link of $$('[data-download], [data-choose]')) {
+  link.addEventListener('click', event => {
+    if (link.hasAttribute('download') || !downloadDialog.showModal || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    downloadDialog.showModal();
+  });
+}
+$('[data-dismiss]').addEventListener('click', () => downloadDialog.close());
+for (const button of $$('[data-os]')) {
+  button.addEventListener('click', () => {
+    const os = button.dataset.os;
+    selected = os === 'mac' ? { os, installer: device.os === 'mac' ? device.installer : undefined } : { os, installer: os };
+    renderDownloads();
+  });
+}
+for (const link of $$('[data-installer]')) {
+  link.addEventListener('click', () => {
+    selected = { os: link.closest('[data-system]').dataset.system, installer: link.dataset.installer };
+    renderDownloads();
+    if (downloadDialog.open) downloadDialog.close();
+  });
+}
+
+if (!device.mobile && hints?.getHighEntropyValues) {
+  hints.getHighEntropyValues(['architecture', 'bitness']).catch(() => undefined).then(values => {
+    device = detectDesktop(navigator, values);
+    renderDownloads();
+  });
+}
+// Static links are usable immediately, including offline from the GitHub API.
+// Only a native link click requests a file. Never queue or replay a download.
+latestDesktopRelease(release).catch(() => release).then(latest => {
+  if (release.tag !== latest.tag) {
+    release = latest;
+    renderDownloads();
+  }
+});
 
 tabs($('.get-server .segment'), tab => {
   for (const panel of $$('[data-panel-way]')) panel.hidden = panel.dataset.panelWay !== tab.dataset.way;
@@ -450,7 +523,6 @@ function applyLanguage(nextLang) {
   const setMeta = (selector, value) => { const m = $(selector); if (m) m.content = value; };
   setMeta('meta[name="description"]', spec.pageDesc);
   setMeta('meta[property="og:site_name"]', spec.ogSiteName);
-  setMeta('meta[property="og:url"]', spec.canonicalUrl);
   setMeta('meta[property="og:locale"]', spec.ogLocale);
   setMeta('meta[property="og:locale:alternate"]', spec.ogLocaleAlt);
   setMeta('meta[property="og:title"]', spec.pageTitle);
@@ -462,10 +534,12 @@ function applyLanguage(nextLang) {
   setMeta('meta[name="twitter:image"]', spec.ogImage);
   setMeta('meta[name="twitter:image:alt"]', spec.ogImageAlt);
 
+  localizeSchema($('script[type="application/ld+json"]'), spec, COPY[staticLang].canonicalUrl);
+
   // Language switcher link (preserves hash; links static entry points cleanly)
   syncLanguageLink();
   languageLink.lang = spec.langSwitchLang;
-  languageLink.hreflang = lang === 'en' ? 'zh-CN' : 'en';
+  languageLink.setAttribute('hreflang', spec.langSwitchLang);
   languageLink.textContent = spec.langSwitchLabel;
   languageLink.setAttribute('aria-label', spec.langSwitchAria);
 
@@ -530,7 +604,7 @@ function applyLanguage(nextLang) {
   renderApps();
 
   // Install block & localized docs links
-  pickOS(currentOS);
+  renderDownloads();
   $('[data-docker-note]').innerHTML = spec.dockerNoteHtml;
   const composeLink = $('[data-docker-note] [data-compose]');
   if (composeLink) composeLink.setAttribute('href', assetUrl('docker-compose.yml'));

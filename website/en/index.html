@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Qiuyue OS — Open-Source Digital Life OS</title>
-<meta name="description" content="Run a digital life on your own computer: they pursue their own interests between chats, join group conversations like a friend, and remember what you talked about.">
+<title>Qiuyue OS – Open-Source AI Companion with Long-Term Memory</title>
+<meta name="description" content="Qiuyue OS is an open-source Digital Life OS for running an AI companion on your computer. Link accounts to carry memories across chat apps and edit them locally.">
 <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1">
 <meta name="theme-color" content="#fcfbf9">
 <link rel="canonical" href="https://qiuyue-os.github.io/en/">
@@ -18,16 +18,16 @@
 <meta property="og:locale:alternate" content="zh_CN">
 <meta property="og:site_name" content="Qiuyue OS">
 <meta property="og:url" content="https://qiuyue-os.github.io/en/">
-<meta property="og:title" content="Qiuyue OS — Open-Source Digital Life OS">
-<meta property="og:description" content="Run a digital life on your own computer: they pursue their own interests between chats, join group conversations like a friend, and remember what you talked about.">
+<meta property="og:title" content="Qiuyue OS – Open-Source AI Companion with Long-Term Memory">
+<meta property="og:description" content="Qiuyue OS is an open-source Digital Life OS for running an AI companion on your computer. Link accounts to carry memories across chat apps and edit them locally.">
 <meta property="og:image" content="https://qiuyue-os.github.io/assets/social-preview.png">
 <meta property="og:image:type" content="image/png">
 <meta property="og:image:width" content="1280">
 <meta property="og:image:height" content="640">
 <meta property="og:image:alt" content="Qiuyue OS: Open-source Digital Life OS — one mind across every app, with a life of their own.">
 <meta name="twitter:card" content="summary_large_image">
-<meta name="twitter:title" content="Qiuyue OS — Open-Source Digital Life OS">
-<meta name="twitter:description" content="Run a digital life on your own computer: they pursue their own interests between chats, join group conversations like a friend, and remember what you talked about.">
+<meta name="twitter:title" content="Qiuyue OS – Open-Source AI Companion with Long-Term Memory">
+<meta name="twitter:description" content="Qiuyue OS is an open-source Digital Life OS for running an AI companion on your computer. Link accounts to carry memories across chat apps and edit them locally.">
 <meta name="twitter:image" content="https://qiuyue-os.github.io/assets/social-preview.png">
 <meta name="twitter:image:alt" content="Qiuyue OS: Open-source Digital Life OS — one mind across every app, with a life of their own.">
 <script type="application/ld+json">
@@ -71,8 +71,8 @@
       "@type": "WebPage",
       "@id": "https://qiuyue-os.github.io/en/#webpage",
       "url": "https://qiuyue-os.github.io/en/",
-      "name": "Qiuyue OS — Open-Source Digital Life OS",
-      "description": "Run a digital life on your own computer: they pursue their own interests between chats, join group conversations like a friend, and remember what you talked about.",
+      "name": "Qiuyue OS – Open-Source AI Companion with Long-Term Memory",
+      "description": "Qiuyue OS is an open-source Digital Life OS for running an AI companion on your computer. Link accounts to carry memories across chat apps and edit them locally.",
       "inLanguage": "en",
       "isPartOf": {
         "@id": "https://qiuyue-os.github.io/#website"
@@ -98,7 +98,7 @@
         "秋月 OS",
         "Qiuyue Digital Life OS"
       ],
-      "description": "Open-source, local-first Digital Life OS hosting one continuous mind across chat apps, media feeds, and a daily Life Chronicle — with natural group-chat silence, Thought X-Ray, inspectable and editable SQLite memory, 5 bilingual starter personas, and 16 official and built-in Apps.",
+      "description": "Qiuyue OS is an open-source Digital Life OS for running an AI companion on your computer. Link accounts to carry memories across chat apps and edit them locally.",
       "applicationCategory": "UtilitiesApplication",
       "applicationSubCategory": "Digital Life Operating System",
       "operatingSystem": "Windows, macOS, Linux",
@@ -111,7 +111,7 @@
       },
       "url": "https://qiuyue-os.github.io/en/",
       "codeRepository": "https://github.com/Qiuyue-OS/Qiuyue",
-      "downloadUrl": "https://github.com/Qiuyue-OS/Qiuyue/releases/latest",
+      "downloadUrl": "https://qiuyue-os.github.io/en/#download",
       "installUrl": "https://qiuyue-os.github.io/en/#start",
       "releaseNotes": "https://github.com/Qiuyue-OS/Qiuyue/blob/main/CHANGELOG.md",
       "programmingLanguage": "TypeScript",
@@ -181,7 +181,7 @@
       const preferred = Array.isArray(navigator.languages) && navigator.languages.length
         ? navigator.languages
         : (navigator.language ? [navigator.language] : []);
-      let detected = 'en';
+      let detected = preferred.some(Boolean) ? 'en' : staticLang;
       for (const raw of preferred) {
         const tag = String(raw || '').trim().toLowerCase();
         if (tag === 'zh' || tag.startsWith('zh-') || tag.startsWith('zh_')) { detected = 'zh'; break; }
@@ -191,7 +191,16 @@
     }
     root.lang = language === 'zh' ? 'zh-CN' : 'en';
     root.dataset.lang = language;
-    if (language !== staticLang) delete root.dataset.i18nReady;
+    if (language !== staticLang) {
+      delete root.dataset.i18nReady;
+      // A missing module must not leave the static page and its links hidden.
+      document.addEventListener('DOMContentLoaded', () => {
+        if (root.dataset.i18nReady) return;
+        root.lang = staticLang === 'zh' ? 'zh-CN' : 'en';
+        root.dataset.lang = staticLang;
+        root.dataset.i18nReady = '1';
+      }, { once: true });
+    }
   })();
 </script>
 <script type="module" src="../app.js"></script>
@@ -233,7 +242,7 @@
     <div class="top-end">
       <a class="top-git" href="https://github.com/Qiuyue-OS/Qiuyue" target="_blank" rel="noopener noreferrer" aria-label="GitHub repository" data-aria="gitAria"><svg aria-hidden="true" class="fill"><use href="#i-git" /></svg><span>GitHub</span></a>
       <a class="lang-switch" id="language" href="../" lang="zh-CN" hreflang="zh-CN" aria-label="切换到中文">中文</a>
-      <a class="btn btn-small btn-primary" href="#download" data-t="navDownload">Download</a>
+      <a class="btn btn-small btn-primary" href="#download" data-download="" data-t="navDownload">Downloads</a>
     </div>
   </div>
 </header>
@@ -246,11 +255,12 @@
         <p class="eyebrow" data-t="eyebrow">QIUYUE OS</p>
         <h1 id="h1" data-lines="h1"><span>An open-source</span> <span>Digital Life OS</span></h1>
         <p class="tagline" data-t="tagline">You write the persona. They live the days.</p>
-        <p class="lead phrases" data-phrases="lead">Run a digital life on your own computer: they pursue their own interests between chats, join group conversations like a friend, and remember what you have talked about.</p>
+        <p class="lead phrases" data-phrases="lead">Run an AI companion on your own computer. They pursue their own interests between chats, join group conversations like a friend, and remember what you talked about.</p>
         <div class="actions">
-          <a class="btn btn-primary" href="#download"><svg aria-hidden="true"><use href="#i-down" /></svg><span data-t="ctaDownload">Download</span></a>
+          <a class="btn btn-primary" href="#download" data-download=""><svg aria-hidden="true"><use href="#i-down" /></svg><span data-t="ctaDownload">Choose a system</span></a>
           <a class="btn btn-line" href="#product"><span data-t="ctaProduct">Live UI</span><svg aria-hidden="true"><use href="#i-arrow" /></svg></a>
         </div>
+        <p class="download-info" hidden><span data-target=""></span><a data-choose="" href="#download" data-t="allSystems">Other systems</a></p>
         <p class="meta phrases" data-phrases="meta">MIT open source · Windows / macOS / Linux · Bring a vision-capable model</p>
       </div>
       <figure class="mascot">
@@ -401,7 +411,7 @@
     <div class="head">
       <p class="label"><b>03</b><span data-t="memLabel">Memory</span></p>
       <h2 id="h-mem" data-lines="memHeading"><span>What they remember,</span> <span>you can inspect and edit.</span></h2>
-      <p class="body phrases" data-phrases="memBody">Every person and memory stays visible: trace it back to the original message, correct what is off, or forget it cleanly. Switch chat apps and it is still the same mind — link two accounts for the same person here and they recognize them across platforms.</p>
+      <p class="body phrases" data-phrases="memBody">You mentioned on Discord that you love jasmine tea. Link your Discord and Telegram accounts, and when you mention a late shift on Telegram, your companion can recall your favorite tea. You can review, correct, or delete long-term memories on your computer.</p>
     </div>
 
     <div class="mem-grid">
@@ -572,18 +582,31 @@
 
     <div class="get">
       <div class="card get-desktop" id="download">
-        <h3 data-t="desktopHeading">Desktop</h3>
-        <div class="segment" role="group" aria-label="Select operating system" data-aria="osAria">
-          <button type="button" data-os="windows" aria-pressed="true">Windows</button>
-          <button type="button" data-os="mac" aria-pressed="false">macOS</button>
-          <button type="button" data-os="linux" aria-pressed="false">Linux</button>
+        <div data-picker="">
+          <div class="download-heading"><h3 data-t="desktopHeading">Desktop</h3><span data-version="">v0.1.4</span></div>
+          <div class="segment" role="group" aria-label="Select operating system" data-aria="osAria" hidden>
+            <button type="button" data-os="windows" aria-pressed="false">Windows</button>
+            <button type="button" data-os="mac" aria-pressed="false">macOS</button>
+            <button type="button" data-os="linux" aria-pressed="false">Linux</button>
+          </div>
+          <p class="file" data-prompt="" hidden></p>
+          <div data-system="windows">
+            <a class="btn btn-primary" data-installer="windows" download="" href="https://github.com/Qiuyue-OS/Qiuyue/releases/download/v0.1.4/QiuyueOS-0.1.4-win-x64-setup.exe"><svg aria-hidden="true"><use href="#i-down" /></svg><span>Windows x64</span><small>.exe</small></a>
+          </div>
+          <div data-system="mac">
+            <a class="btn btn-primary" data-installer="apple" download="" href="https://github.com/Qiuyue-OS/Qiuyue/releases/download/v0.1.4/QiuyueOS-0.1.4-macos-arm64.dmg"><svg aria-hidden="true"><use href="#i-down" /></svg><span data-t="appleChip">Mac · Apple silicon</span><small>.dmg</small></a>
+            <a class="btn btn-primary" data-installer="intel" download="" href="https://github.com/Qiuyue-OS/Qiuyue/releases/download/v0.1.4/QiuyueOS-0.1.4-macos-x64.dmg"><svg aria-hidden="true"><use href="#i-down" /></svg><span data-t="intelChip">Mac · Intel</span><small>.dmg</small></a>
+            <p class="file" data-t="macHelp">Open the Apple menu at the top left and choose About This Mac. For Apple M1, M2 or later, choose Apple silicon. For an Intel processor, choose Intel.</p>
+          </div>
+          <div data-system="linux">
+            <a class="btn btn-primary" data-installer="linux" download="" href="https://github.com/Qiuyue-OS/Qiuyue/releases/download/v0.1.4/QiuyueOS-0.1.4-linux-x64.AppImage"><svg aria-hidden="true"><use href="#i-down" /></svg><span>Linux x64</span><small>AppImage</small></a>
+            <a class="btn btn-line" data-installer="deb" download="" href="https://github.com/Qiuyue-OS/Qiuyue/releases/download/v0.1.4/QiuyueOS-0.1.4-linux-x64.deb"><svg aria-hidden="true"><use href="#i-down" /></svg><span>Debian / Ubuntu x64</span><small>.deb</small></a>
+          </div>
+          <a class="release-notes" data-notes="" href="https://github.com/Qiuyue-OS/Qiuyue/releases/tag/v0.1.4" target="_blank" rel="noopener noreferrer" data-t="releaseNotes">Release notes &amp; portable builds ↗</a>
         </div>
-        <a class="btn btn-primary btn-wide" href="https://github.com/Qiuyue-OS/Qiuyue/releases/latest" target="_blank" rel="noopener noreferrer"><svg aria-hidden="true"><use href="#i-down" /></svg><span data-dl-label="">Windows · GitHub Releases</span></a>
-        <p class="file" data-file="">Run <code>win-x64-setup.exe</code> or extract all files from <code>win-x64-portable.zip</code> for portable use.</p>
-        <p class="phone-note" data-phone="" hidden data-t="phoneNote">Open the installer on a computer.</p>
         <details>
           <summary data-t="firstRunSummary">First launch</summary>
-          <p data-first="">Use official releases only. Check unsigned files against the release’s <code>SHA256SUMS.txt</code>. If “Windows protected your PC” appears, select <b>More info</b>, verify the filename, then select <b>Run anyway</b>.</p>
+          <p data-first="">Check the file against <code>SHA256SUMS.txt</code> from the same release.</p>
           <a class="first-guide" href="../assets/first-launch.svg" target="_blank" rel="noopener noreferrer" data-t="firstGuideLink">SmartScreen &amp; Gatekeeper guide ↗</a>
         </details>
       </div>
@@ -637,6 +660,9 @@ npm start -- webui --config config.json   # in a second terminal</code></pre><bu
   </div>
 </footer>
 
+<dialog class="download-dialog" data-download-dialog="" aria-label="Select operating system" data-aria="osAria">
+  <button type="button" data-dismiss="" aria-label="Close" data-aria="lbCloseAria"><svg aria-hidden="true"><use href="#i-close" /></svg></button>
+</dialog>
 <dialog class="lightbox" data-lightbox="" aria-label="Enlarged view" data-aria="lightboxAria">
   <div class="lb-bar"><p data-lb-caption=""></p><button type="button" data-lb-fit="" aria-pressed="false" data-t="lbActual">Actual size</button><button type="button" data-lb-close="" aria-label="Close" data-aria="lbCloseAria"><svg aria-hidden="true"><use href="#i-close" /></svg></button></div>
   <div class="lb-scroll"><img data-lb-img="" alt=""></div>

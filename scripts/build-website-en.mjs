@@ -2,7 +2,8 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseHTML } from 'linkedom';
-import { COPY } from '../website/i18n.js';
+import { COPY, localizeSchema } from '../website/i18n.js';
+import { desktopRelease, latestDesktopRelease } from '../website/downloads.js';
 import { isMainScript } from './main-module.mjs';
 
 const rootDir = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -14,114 +15,6 @@ function escapeHtml(text) {
     .replaceAll('<', '&lt;')
     .replaceAll('>', '&gt;')
     .replaceAll('"', '&quot;');
-}
-
-function buildEnglishJsonLd(spec) {
-  return {
-    '@context': 'https://schema.org',
-    '@graph': [
-      {
-        '@type': 'Organization',
-        '@id': 'https://qiuyue-os.github.io/#organization',
-        name: 'Qiuyue-OS',
-        alternateName: '秋月 OS',
-        url: 'https://qiuyue-os.github.io/',
-        logo: {
-          '@type': 'ImageObject',
-          url: 'https://qiuyue-os.github.io/assets/favicon.svg',
-        },
-        sameAs: [
-          'https://github.com/Qiuyue-OS',
-          'https://github.com/Qiuyue-OS/Qiuyue',
-          'https://www.npmjs.com/package/@qiuyue-os/app-sdk',
-        ],
-      },
-      {
-        '@type': 'WebSite',
-        '@id': 'https://qiuyue-os.github.io/#website',
-        name: 'Qiuyue OS',
-        alternateName: ['秋月 OS', 'Qiuyue Digital Life OS'],
-        url: 'https://qiuyue-os.github.io/',
-        inLanguage: ['zh-CN', 'en'],
-        publisher: { '@id': 'https://qiuyue-os.github.io/#organization' },
-      },
-      {
-        '@type': 'WebPage',
-        '@id': 'https://qiuyue-os.github.io/en/#webpage',
-        url: 'https://qiuyue-os.github.io/en/',
-        name: spec.pageTitle,
-        description: spec.pageDesc,
-        inLanguage: 'en',
-        isPartOf: { '@id': 'https://qiuyue-os.github.io/#website' },
-        about: { '@id': 'https://qiuyue-os.github.io/#software' },
-        primaryImageOfPage: {
-          '@type': 'ImageObject',
-          url: 'https://qiuyue-os.github.io/assets/chronicle-en-desktop.webp',
-          width: spec.heroDesktop.width,
-          height: spec.heroDesktop.height,
-        },
-      },
-      {
-        '@type': ['SoftwareApplication', 'SoftwareSourceCode'],
-        '@id': 'https://qiuyue-os.github.io/#software',
-        name: 'Qiuyue OS',
-        alternateName: ['秋月 OS', 'Qiuyue Digital Life OS'],
-        description:
-          'Open-source, local-first Digital Life OS hosting one continuous mind across chat apps, media feeds, and a daily Life Chronicle — with natural group-chat silence, Thought X-Ray, inspectable and editable SQLite memory, 5 bilingual starter personas, and 16 official and built-in Apps.',
-        applicationCategory: 'UtilitiesApplication',
-        applicationSubCategory: 'Digital Life Operating System',
-        operatingSystem: 'Windows, macOS, Linux',
-        license: 'https://opensource.org/license/mit',
-        isAccessibleForFree: true,
-        offers: {
-          '@type': 'Offer',
-          price: '0',
-          priceCurrency: 'USD',
-        },
-        url: 'https://qiuyue-os.github.io/en/',
-        codeRepository: 'https://github.com/Qiuyue-OS/Qiuyue',
-        downloadUrl: 'https://github.com/Qiuyue-OS/Qiuyue/releases/latest',
-        installUrl: 'https://qiuyue-os.github.io/en/#start',
-        releaseNotes: 'https://github.com/Qiuyue-OS/Qiuyue/blob/main/CHANGELOG.md',
-        programmingLanguage: 'TypeScript',
-        runtimePlatform: 'Node.js 24, Tauri v2, Docker',
-        inLanguage: ['en', 'zh-CN'],
-        screenshot: [
-          {
-            '@type': 'ImageObject',
-            url: 'https://qiuyue-os.github.io/assets/chronicle-en-desktop.webp',
-            width: spec.heroDesktop.width,
-            height: spec.heroDesktop.height,
-            caption: 'Qiuyue OS Life Chronicle live WebUI (desktop)',
-          },
-          {
-            '@type': 'ImageObject',
-            url: 'https://qiuyue-os.github.io/assets/chronicle-en-mobile.webp',
-            width: spec.heroMobile.width,
-            height: spec.heroMobile.height,
-            caption: 'Qiuyue OS Life Chronicle live WebUI (mobile)',
-          },
-          {
-            '@type': 'ImageObject',
-            url: 'https://qiuyue-os.github.io/assets/social-preview.png',
-            width: 1280,
-            height: 640,
-            caption: 'Qiuyue OS: Open-source Digital Life OS',
-          },
-        ],
-        featureList: [
-          'Autonomous daily life and chronological Life Chronicle (online reading, multi-day pursuits, diary, self-directed rest)',
-          'Natural group-chat timing and first-class Silence with per-turn Thought X-Ray inspection',
-          'Inspectable and editable local SQLite long-term memory with external evidence provenance, versioned diffs, retire, cascading forget, and cross-platform Person Links',
-          '5 built-in bilingual starter personas, character-card import, and separate habit/impression growth that preserves core persona',
-          '16 real Apps (5 built-in + 11 official packages) and zero-dependency MIT App SDK v3 (@qiuyue-os/app-sdk)',
-          'Local-first deployment via Windows/macOS/Linux desktop bundles, Docker Compose, or Node.js 24 source with BYO vision-capable LLM or local Ollama',
-        ],
-        author: { '@id': 'https://qiuyue-os.github.io/#organization' },
-        publisher: { '@id': 'https://qiuyue-os.github.io/#organization' },
-      },
-    ],
-  };
 }
 
 function prefixRelative(value) {
@@ -192,9 +85,7 @@ export function renderEnglishHtml(zhHtml, spec = COPY.en) {
 
   // Localized JSON-LD structured data
   const jsonLdScript = document.querySelector('script[type="application/ld+json"]');
-  if (jsonLdScript) {
-    jsonLdScript.textContent = `\n${JSON.stringify(buildEnglishJsonLd(spec), null, 2)}\n`;
-  }
+  if (jsonLdScript) localizeSchema(jsonLdScript, spec);
 
   // Rewrite relative head & body asset paths for website/en/index.html
   for (const link of document.querySelectorAll('link[rel="icon"], link[rel="modulepreload"], link[rel="stylesheet"]')) {
@@ -306,11 +197,8 @@ export function renderEnglishHtml(zhHtml, spec = COPY.en) {
   }
 
   // Install section
-  setText('[data-dl-label]', spec.os.windows.label);
-  const fileEl = document.querySelector('[data-file]');
-  if (fileEl) fileEl.innerHTML = spec.os.windows.file;
   const firstEl = document.querySelector('[data-first]');
-  if (firstEl) firstEl.innerHTML = spec.os.windows.first;
+  if (firstEl) firstEl.innerHTML = spec.download.first;
 
   const dockerNote = document.querySelector('[data-docker-note]');
   if (dockerNote) {
@@ -332,8 +220,35 @@ export function renderEnglishHtml(zhHtml, spec = COPY.en) {
   return `${document.toString().trimEnd()}\n`;
 }
 
-export function buildWebsiteEn() {
-  const zhHtml = readFileSync(join(websiteDir, 'index.html'), 'utf8');
+// Keep the hand-authored Chinese page intact outside the generated links.
+export async function refreshDownloads(html) {
+  const { document } = parseHTML(html);
+  const current = desktopRelease(document.querySelector('[data-version]').textContent);
+  if (document.querySelector('[data-notes]')?.getAttribute('href') !== current.notes) {
+    throw new Error('Unexpected release notes URL');
+  }
+  const latest = await latestDesktopRelease(current);
+  for (const [key, file] of Object.entries(latest.files)) {
+    const link = document.querySelector(`[data-installer="${key}"]`);
+    if (link?.getAttribute('href') !== current.files[key].url) throw new Error(`Unexpected link for ${key}`);
+    const response = await fetch(file.url, { method: 'HEAD', signal: AbortSignal.timeout(20000) });
+    const disposition = response.headers.get('content-disposition') || '';
+    if (!response.ok || !response.url.startsWith('https://release-assets.githubusercontent.com/') ||
+        !/^attachment;/i.test(disposition) || disposition.match(/filename="?([^";]+)/i)?.[1] !== file.name) {
+      throw new Error(`Installer verification failed: ${file.name}`);
+    }
+    html = html.replace(current.files[key].url, file.url);
+  }
+  html = html.replace(current.notes, latest.notes)
+    .replace(/(<span\b[^>]*\bdata-version\b[^>]*>)[^<]+/, `$1${latest.tag}`);
+  if (parseHTML(html).document.querySelector('[data-version]')?.textContent !== latest.tag) {
+    throw new Error('Could not update the desktop version');
+  }
+  return html;
+}
+
+const zhPath = join(websiteDir, 'index.html');
+export function buildWebsiteEn(zhHtml = readFileSync(zhPath, 'utf8')) {
   const enHtml = renderEnglishHtml(zhHtml, COPY.en);
   const enDir = join(websiteDir, 'en');
   mkdirSync(enDir, { recursive: true });
@@ -343,6 +258,10 @@ export function buildWebsiteEn() {
 }
 
 if (isMainScript(import.meta.url)) {
-  const outPath = buildWebsiteEn();
+  const zhHtml = process.argv.includes('--refresh-downloads')
+    ? await refreshDownloads(readFileSync(zhPath, 'utf8'))
+    : undefined;
+  const outPath = buildWebsiteEn(zhHtml);
+  if (zhHtml) writeFileSync(zhPath, zhHtml, 'utf8');
   console.log(`Generated ${outPath}`);
 }

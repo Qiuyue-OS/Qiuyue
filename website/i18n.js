@@ -8,14 +8,27 @@ export const COPY = {
     ogSiteName: '秋月 OS',
     ogLocale: 'zh_CN',
     ogLocaleAlt: 'en_US',
-    pageTitle: '秋月 OS — 开源的数字生命操作系统',
-    pageDesc: '在你的电脑上养一个数字生命：没人找时忙自己的事，在群里像朋友一样接话，聊过的事记得住。人设由你写，日子由 TA 过。',
+    pageTitle: '秋月 OS｜开源数字生命操作系统，支持跨应用长期记忆',
+    pageDesc: '用秋月 OS 在自己的电脑上养一个 AI 伙伴。TA 能在群聊里自然接话，空闲时看订阅、写日记。关联不同应用里的账号后，TA 还能记起你之前聊过的事。',
     ogImage: 'https://qiuyue-os.github.io/assets/social-preview-zh.png',
-    ogImageAlt: '秋月 OS：开源的数字生命操作系统，所有 App 里的同一个 TA，过着属于自己的日子。',
+    ogImageAlt: '秋月 OS：开源数字生命操作系统，所有 App 里的同一个 TA，过着属于自己的日子。',
     langSwitchLabel: 'EN',
     langSwitchAria: 'Switch to English',
     langSwitchLang: 'en',
 
+    featureList: [
+      '自主日常生活与时间轴「生活记录」（线上探索、跨天追求、写日记、自主休息）',
+      '自然群聊接梗与主动保持沉默，配合「思考透视」查看每轮召回、习惯与动作',
+      '本地 SQLite 长期记忆：支持外部证据溯源、版本对比修正、停用、级联删除与跨平台账号关联',
+      '内置 5 套中英双语预置人设、角色卡导入与独立存放的日常习惯演化',
+      '16 个真实可用应用（5 个内置应用 + 11 个官方应用包）及零依赖 MIT 开源 App SDK v3',
+      '本地优先运行：支持桌面安装包/便携版、Docker Compose 与 Node.js 24 源码部署，可接入云端或本地 Ollama 视觉模型',
+    ],
+    screenshotCaptions: [
+      '秋月 OS 生活记录页实机界面（桌面端）',
+      '秋月 OS 生活记录页实机界面（移动端）',
+      '秋月 OS：开源数字生命操作系统',
+    ],
     heroDesktop: {
       src: 'assets/chronicle-zh-desktop.webp',
       width: 2470,
@@ -39,10 +52,15 @@ export const COPY = {
       navMemory: '记忆',
       navPersona: '人设',
       navApps: '接入',
-      navDownload: '下载',
+      navDownload: '下载选项',
       eyebrow: '秋月 OS',
       tagline: '人设由你写，日子由 TA 过。',
-      ctaDownload: '下载',
+      ctaDownload: '选择电脑系统',
+      allSystems: '其他系统',
+      appleChip: 'Mac · Apple 芯片',
+      intelChip: 'Mac · Intel 芯片',
+      macHelp: '点开左上角的苹果菜单，选「关于本机」。看到 Apple M1、M2 等就选 Apple 芯片，看到 Intel 就选 Intel 芯片。',
+      releaseNotes: '版本说明与便携版 ↗',
       ctaProduct: '查看产品',
       mascotCaption: '看板娘 秋月',
       heroCaption: '「生活记录」实机界面',
@@ -129,7 +147,6 @@ export const COPY = {
       step2Title: '接一个能看图的模型',
       step3Title: '打个招呼',
       desktopHeading: '桌面版',
-      phoneNote: '请在电脑上打开安装包。',
       firstRunSummary: '首次打开指南',
       firstGuideLink: '查看 Windows / macOS 首次打开图解 ↗',
       serverHeading: '服务器与源码',
@@ -158,7 +175,7 @@ export const COPY = {
     },
 
     lines: {
-      h1: ['开源的', '数字生命操作系统'],
+      h1: ['开源', '数字生命操作系统'],
       lifeHeading: ['没人找时，', 'TA 忙自己的。'],
       groupHeading: ['会接梗，', '也知道什么时候别插嘴。'],
       memHeading: ['记得的事，', '你看得到，也改得了。'],
@@ -168,11 +185,11 @@ export const COPY = {
     },
 
     phrases: {
-      lead: '在你的电脑上养一个数字生命：没人找时忙自己的事，在群里像朋友一样接话，聊过的事记得住。',
+      lead: '在你的电脑上养一个 AI 伙伴：没人找时忙自己的事，在群里像朋友一样接话，聊过的事记得住。',
       meta: 'MIT 开源 · Windows / macOS / Linux · 需自备能看图的模型',
       lifeBody: '看什么、追什么、什么时候睡，照着你写的人设，由 TA 自己拿主意。做过的事按时间记在「生活记录」里。',
       groupBody: '没被 @ 时，TA 也会主动接话。每一轮是回应还是沉默，「思考透视」里看得到。',
-      memBody: '记得谁、记得什么，都能翻出来：点开看当时的原话，记错了改掉，不想留的删掉。换个聊天软件还是同一个 TA，同一个人的两个账号，在这里关联一下就认得。',
+      memBody: '你在 QQ 里说过爱喝茉莉花茶。关联你的 QQ 和 Telegram 账号后，换到 Telegram 说加班累了，TA 也能想起你爱喝的茶。长期记忆保存在本地，可以查看原话、修正或删除。',
       recallNote: '私聊里说一句加班累瘫了，TA 回话前自动想起了你爱喝的茶。每一轮想起什么、做了什么，都列在「思考透视」里。',
       personaBody: '五套现成人设可以直接用，也能导入角色卡，或从空白写起。日常养成的习惯和印象单独存放，不会改掉你写的底色。',
       appsBody: '本地对话装好就能用；QQ、Discord、Telegram、B 站、YouTube、小红书、RSS 等应用按需添加，也可以用 App SDK 写自己的。',
@@ -326,20 +343,21 @@ export const COPY = {
       'mcp-bridge': ['MCP 桥接', '接入外部 MCP 服务端的工具'],
     },
 
+    download: {
+      action: '下载',
+      chooseMac: '选择 Mac 芯片',
+      chooseSystem: '请选择要安装的电脑系统。',
+      phone: '桌面版需在电脑上安装。请选择电脑系统。',
+      first: '请用同一版本的 <code>SHA256SUMS.txt</code> 核对文件。',
+    },
     os: {
       windows: {
-        label: '去 GitHub 下载 Windows 版',
-        file: '安装包选 <code>win-x64-setup.exe</code>。免安装版选 <code>win-x64-portable.zip</code>，解压全部文件后打开。',
-        first: '请从官方 Release 下载，未签名时先用同版 <code>SHA256SUMS.txt</code> 核对文件。看到“Windows 已保护你的电脑”时，点<b>更多信息</b>，核对文件名后选<b>仍要运行</b>。',
+        first: '免安装版请解压全部文件后打开。未签名时先用同版 <code>SHA256SUMS.txt</code> 核对文件。看到“Windows 已保护你的电脑”时，点<b>更多信息</b>，核对文件名后选<b>仍要运行</b>。',
       },
       mac: {
-        label: '去 GitHub 下载 macOS 版',
-        file: 'Apple 芯片选 <code>macos-arm64.dmg</code>，Intel 芯片选 <code>macos-x64.dmg</code>',
         first: '请从官方 Release 下载，未签名时先用同版 <code>SHA256SUMS.txt</code> 核对文件。提示无法验证开发者时，关闭提示，在<b>系统设置 → 隐私与安全性</b>中找到 Qiuyue OS，选<b>仍要打开</b>。',
       },
       linux: {
-        label: '去 GitHub 下载 Linux 版',
-        file: '选 <code>linux-x64.AppImage</code> 或 <code>linux-x64.deb</code>',
         first: 'AppImage 要先加执行权限：<code>chmod +x QiuyueOS-*.AppImage</code>。下载后可以用同一版本的 <code>SHA256SUMS.txt</code> 核对文件。',
       },
     },
@@ -375,14 +393,27 @@ npm start -- webui --config config.json   # 另开一个终端`,
     ogSiteName: 'Qiuyue OS',
     ogLocale: 'en_US',
     ogLocaleAlt: 'zh_CN',
-    pageTitle: 'Qiuyue OS — Open-Source Digital Life OS',
-    pageDesc: 'Run a digital life on your own computer: they pursue their own interests between chats, join group conversations like a friend, and remember what you talked about.',
+    pageTitle: 'Qiuyue OS – Open-Source AI Companion with Long-Term Memory',
+    pageDesc: 'Qiuyue OS is an open-source Digital Life OS for running an AI companion on your computer. Link accounts to carry memories across chat apps and edit them locally.',
     ogImage: 'https://qiuyue-os.github.io/assets/social-preview.png',
     ogImageAlt: 'Qiuyue OS: Open-source Digital Life OS — one mind across every app, with a life of their own.',
     langSwitchLabel: '中文',
     langSwitchAria: '切换到中文',
     langSwitchLang: 'zh-CN',
 
+    featureList: [
+      'Autonomous daily life and chronological Life Chronicle (online reading, multi-day pursuits, diary, self-directed rest)',
+      'Natural group-chat timing and first-class Silence with per-turn Thought X-Ray inspection',
+      'Inspectable and editable local SQLite long-term memory with external evidence provenance, versioned diffs, retire, cascading forget, and cross-platform Person Links',
+      '5 built-in bilingual starter personas, character-card import, and separate habit/impression growth that preserves core persona',
+      '16 real Apps (5 built-in + 11 official packages) and zero-dependency MIT App SDK v3 (@qiuyue-os/app-sdk)',
+      'Local-first deployment via Windows/macOS/Linux desktop bundles, Docker Compose, or Node.js 24 source with BYO vision-capable LLM or local Ollama',
+    ],
+    screenshotCaptions: [
+      'Qiuyue OS Life Chronicle live WebUI (desktop)',
+      'Qiuyue OS Life Chronicle live WebUI (mobile)',
+      'Qiuyue OS: Open-source Digital Life OS',
+    ],
     heroDesktop: {
       src: 'assets/chronicle-en-desktop.webp',
       width: 2470,
@@ -406,10 +437,15 @@ npm start -- webui --config config.json   # 另开一个终端`,
       navMemory: 'Memory',
       navPersona: 'Personas',
       navApps: 'Apps',
-      navDownload: 'Download',
+      navDownload: 'Downloads',
       eyebrow: 'QIUYUE OS',
       tagline: 'You write the persona. They live the days.',
-      ctaDownload: 'Download',
+      ctaDownload: 'Choose a system',
+      allSystems: 'Other systems',
+      appleChip: 'Mac · Apple silicon',
+      intelChip: 'Mac · Intel',
+      macHelp: 'Open the Apple menu at the top left and choose About This Mac. For Apple M1, M2 or later, choose Apple silicon. For an Intel processor, choose Intel.',
+      releaseNotes: 'Release notes & portable builds ↗',
       ctaProduct: 'Live UI',
       mascotCaption: 'Mascot · Qiuyue',
       heroCaption: 'Life Chronicle · Live WebUI',
@@ -496,7 +532,6 @@ npm start -- webui --config config.json   # 另开一个终端`,
       step2Title: 'Connect a vision model',
       step3Title: 'Say hello',
       desktopHeading: 'Desktop',
-      phoneNote: 'Open the installer on a computer.',
       firstRunSummary: 'First launch',
       firstGuideLink: 'SmartScreen & Gatekeeper guide ↗',
       serverHeading: 'Server & source',
@@ -535,11 +570,11 @@ npm start -- webui --config config.json   # 另开一个终端`,
     },
 
     phrases: {
-      lead: 'Run a digital life on your own computer: they pursue their own interests between chats, join group conversations like a friend, and remember what you have talked about.',
+      lead: 'Run an AI companion on your own computer. They pursue their own interests between chats, join group conversations like a friend, and remember what you talked about.',
       meta: 'MIT open source · Windows / macOS / Linux · Bring a vision-capable model',
       lifeBody: 'What they read, what they follow across days, and when they rest follow the persona you wrote. Everything they do is logged in order under Life Chronicle.',
       groupBody: 'They can join in without an @mention. Thought X-Ray shows when they replied and when they chose silence.',
-      memBody: 'Every person and memory stays visible: trace it back to the original message, correct what is off, or forget it cleanly. Switch chat apps and it is still the same mind — link two accounts for the same person here and they recognize them across platforms.',
+      memBody: 'You mentioned on Discord that you love jasmine tea. Link your Discord and Telegram accounts, and when you mention a late shift on Telegram, your companion can recall your favorite tea. You can review, correct, or delete long-term memories on your computer.',
       recallNote: 'Say you are buried in overtime in a DM, and before replying they recall the tea you like. Every turn’s recall and actions are listed in Thought X-Ray.',
       personaBody: 'Start with five built-in personas, import a character card, or write one from scratch. Habits and impressions formed over time are stored separately and never overwrite your core persona.',
       appsBody: 'Local Chat works out of the box. Add QQ, Discord, Telegram, Bilibili, YouTube, Xiaohongshu, RSS, and more as needed — or build your own with the App SDK.',
@@ -693,20 +728,21 @@ npm start -- webui --config config.json   # 另开一个终端`,
       'mcp-bridge': ['MCP Bridge', 'Connect tools from external MCP servers'],
     },
 
+    download: {
+      action: 'Download',
+      chooseMac: 'Choose Mac chip',
+      chooseSystem: 'Choose the operating system of the target computer.',
+      phone: 'Desktop installers run on computers. Choose your computer’s operating system.',
+      first: 'Check the file against <code>SHA256SUMS.txt</code> from the same release.',
+    },
     os: {
       windows: {
-        label: 'Windows · GitHub Releases',
-        file: 'Run <code>win-x64-setup.exe</code> or extract all files from <code>win-x64-portable.zip</code> for portable use.',
-        first: 'Use official releases only. Check unsigned files against the release’s <code>SHA256SUMS.txt</code>. If “Windows protected your PC” appears, select <b>More info</b>, verify the filename, then select <b>Run anyway</b>.',
+        first: 'For portable builds, extract all files before running. Check unsigned files against the release’s <code>SHA256SUMS.txt</code>. If “Windows protected your PC” appears, select <b>More info</b>, verify the filename, then select <b>Run anyway</b>.',
       },
       mac: {
-        label: 'macOS · GitHub Releases',
-        file: 'Choose <code>macos-arm64.dmg</code> for Apple Silicon or <code>macos-x64.dmg</code> for Intel.',
         first: 'Use official releases only. Check unsigned files against the release’s <code>SHA256SUMS.txt</code>. If macOS cannot verify the developer, dismiss the alert. Find Qiuyue OS in <b>System Settings → Privacy &amp; Security</b> and select <b>Open Anyway</b>.',
       },
       linux: {
-        label: 'Linux · GitHub Releases',
-        file: 'Choose <code>linux-x64.AppImage</code> or <code>linux-x64.deb</code>.',
         first: 'Make the AppImage executable first: <code>chmod +x QiuyueOS-*.AppImage</code>. Verify downloads against the release’s <code>SHA256SUMS.txt</code>.',
       },
     },
@@ -736,3 +772,31 @@ npm start -- webui --config config.json   # in a second terminal`,
     },
   },
 };
+
+// Use the static Chinese graph as the template for both the English build and
+// in-page language switches. Each entry keeps the canonical URL in its HTML.
+export function localizeSchema(script, spec, canonical = spec.canonicalUrl) {
+  const schema = JSON.parse(script.textContent);
+  const graph = schema['@graph'];
+  const site = graph.find(node => node['@type'] === 'WebSite');
+  const page = graph.find(node => node['@type'] === 'WebPage');
+  const software = graph.find(node => node.codeRepository);
+  for (const node of [site, software]) {
+    node.name = spec.ogSiteName;
+    node.alternateName = [spec.htmlLang === 'zh-CN' ? COPY.en.ogSiteName : COPY.zh.ogSiteName, 'Qiuyue Digital Life OS'];
+  }
+  const desktop = { '@type': 'ImageObject', url: site.url + spec.heroDesktop.src, width: spec.heroDesktop.width, height: spec.heroDesktop.height };
+  const mobile = { '@type': 'ImageObject', url: site.url + spec.heroMobile.srcset, width: spec.heroMobile.width, height: spec.heroMobile.height };
+  const share = { '@type': 'ImageObject', url: spec.ogImage, width: 1280, height: 640 };
+  Object.assign(page, {
+    '@id': canonical + '#webpage', url: canonical, name: spec.pageTitle, description: spec.pageDesc,
+    inLanguage: spec.htmlLang, primaryImageOfPage: desktop,
+  });
+  Object.assign(software, {
+    url: canonical, description: spec.pageDesc, downloadUrl: canonical + '#download', installUrl: canonical + '#start',
+    inLanguage: [spec.htmlLang, spec.langSwitchLang],
+    featureList: spec.featureList,
+    screenshot: [desktop, mobile, share].map((image, i) => ({ ...image, caption: spec.screenshotCaptions[i] })),
+  });
+  script.textContent = `\n${JSON.stringify(schema, null, 2)}\n`;
+}

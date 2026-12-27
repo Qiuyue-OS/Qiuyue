@@ -7,7 +7,7 @@ import { runInNewContext } from 'node:vm';
 import { buildSync } from 'esbuild';
 import { parseHTML } from 'linkedom';
 import { loadStarterPersonas } from '../src/starter-personas.js';
-import { renderEnglishHtml } from '../scripts/build-website-en.mjs';
+import { refreshDownloads, renderEnglishHtml } from '../scripts/build-website-en.mjs';
 
 const site = new URL('../website/', import.meta.url);
 const root = new URL('../', import.meta.url);
@@ -20,7 +20,11 @@ const app = buildSync({
   bundle: true, format: 'iife', write: false,
 }).outputFiles[0]!.text;
 
-function openSite(language: 'zh' | 'en' = 'zh', hash = '#product', entry: 'root' | 'en' = 'root') {
+const windows = { userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)', platform: 'Win32' };
+function openSite(
+  language: 'zh' | 'en' = 'zh', hash = '#product', entry: 'root' | 'en' = 'root',
+  navigator: object = windows, fetch?: (url: string) => Promise<unknown>,
+) {
   const sourceHtml = entry === 'en' ? enHtml : html;
   const { document, window } = parseHTML(sourceHtml);
   const get = (selector: string) => {
@@ -49,7 +53,7 @@ function openSite(language: 'zh' | 'en' = 'zh', hash = '#product', entry: 'root'
   runInNewContext(app, {
     document, window, URL, location, history, localStorage,
     addEventListener: window.addEventListener.bind(window),
-    navigator: { userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)', platform: 'Win32' },
+    navigator, fetch, AbortSignal,
     matchMedia: () => ({ matches: false }),
     setTimeout, clearTimeout,
   });
@@ -60,6 +64,175 @@ function openSite(language: 'zh' | 'en' = 'zh', hash = '#product', entry: 'root'
     } };
 }
 
+const releaseRoot = 'https://github.com/Qiuyue-OS/Qiuyue/releases';
+const fallbackTag = parseHTML(html).document.querySelector('[data-version]')!.textContent!;
+const suffixes: Record<string, string> = {
+  windows: 'win-x64-setup.exe', apple: 'macos-arm64.dmg', intel: 'macos-x64.dmg',
+  linux: 'linux-x64.AppImage', deb: 'linux-x64.deb',
+};
+function installerUrl(key: string, tag = fallbackTag) {
+  return `${releaseRoot}/download/${tag}/QiuyueOS-${tag.slice(1)}-${suffixes[key]}`;
+}
+
+function releaseFixture(tag: string) {
+  return {
+    tag_name: tag, draft: false, prerelease: false, html_url: releaseRoot + '/tag/' + tag,
+    assets: Object.keys(suffixes).map(key => {
+      const url = installerUrl(key, tag);
+      return { name: url.split('/').at(-1)!, browser_download_url: url, state: 'uploaded', size: 123 };
+    }),
+  };
+}
+
+function assertTarget({ document, get }: ReturnType<typeof openSite>, key?: string, tag = fallbackTag) {
+  const links = document.querySelectorAll('[data-download]');
+  assert.equal(links.length, 2);
+  for (const link of links) {
+    assert.equal(link.getAttribute('href'), key ? installerUrl(key, tag) : '#download');
+    assert.equal(link.hasAttribute('download'), !!key);
+    assert.equal(link.getAttribute('target'), null);
+    if (key) assert.ok(link.getAttribute('aria-label')?.includes(tag));
+  }
+  if (key) {
+    const active = get(`#download [data-installer="${key}"]`);
+    assert.equal(active.closest('[hidden]'), null);
+    assert.equal(active.getAttribute('href'), installerUrl(key, tag));
+    assert.ok(active.classList.contains('btn-primary'));
+    assert.ok(get('[data-target]').textContent?.includes(tag));
+  }
+}
+
+const mac = { userAgent: 'Macintosh; Intel Mac OS X 10_15_7', platform: 'MacIntel' };
+const linux = { userAgent: 'X11; Linux x86_64', platform: 'Linux x86_64' };
+const hints = (architecture: string, bitness = '64') => ({
+  getHighEntropyValues: async () => ({ architecture, bitness }),
+});
+const afterLookup = () => new Promise(resolve => setImmediate(resolve));
+
+test('desktop links agree across the header, hero and installer picker in both languages', async () => {
+  for (const [navigator, key] of [
+    [windows, 'windows'], [linux, 'linux'],
+    [{ ...mac, userAgentData: hints('arm') }, 'apple'],
+    [{ ...mac, userAgentData: hints('x86') }, 'intel'],
+  ] as const) {
+    for (const lang of ['zh', 'en'] as const) {
+      const page = openSite(lang, '#download', lang === 'en' ? 'en' : 'root', navigator);
+      await afterLookup();
+      assertTarget(page, key);
+      const url = page.location.href;
+      page.click('header [data-download]');
+      assert.equal(page.get('dialog').hasAttribute('open'), false);
+      assert.equal(page.location.href, url);
+      page.click('[data-choose]');
+      assert.equal(page.get('[data-download-dialog]').hasAttribute('open'), true);
+      page.click('dialog [data-os="linux"]');
+      assertTarget(page, 'linux');
+      page.click('dialog [data-installer="deb"]');
+      assertTarget(page, 'deb');
+      assert.equal(page.get('[data-download-dialog]').hasAttribute('open'), false);
+      if (lang === 'zh') {
+        page.click('#language');
+        assertTarget(page, 'deb');
+        assert.match(page.get('[data-download]').getAttribute('aria-label')!, /^Download Debian/);
+      }
+      page.click('#download [data-os="windows"]');
+      assertTarget(page, 'windows');
+    }
+  }
+});
+
+test('a generic Mac UA never decides the chip, and non-desktop and unsupported devices have no default installer', async () => {
+  for (const navigator of [
+    mac, { ...mac, userAgentData: { getHighEntropyValues: async () => { throw Error('denied'); } } },
+    { ...mac, maxTouchPoints: 5 }, { userAgent: 'iPhone; CPU iPhone OS like Mac OS X' },
+    { userAgent: 'Android; Linux x86_64' }, { ...linux, userAgentData: { mobile: true } },
+    { userAgent: 'Linux aarch64' }, { userAgent: 'Windows NT 10.0; ARM64' },
+    { ...linux, userAgentData: hints('arm') }, { ...windows, userAgentData: hints('x86', '32') },
+    { ...windows, userAgentData: { getHighEntropyValues: async () => ({}) } },
+    { userAgent: 'Windows NT 10.0' }, { userAgent: 'X11; FreeBSD x86_64' }, {},
+  ]) {
+    const page = openSite('zh', '', 'root', navigator);
+    await afterLookup();
+    assertTarget(page);
+    page.click('.actions [data-download]');
+    assert.ok(page.get('[data-download-dialog]').hasAttribute('open'));
+    const isMac = 'platform' in navigator && navigator.platform === 'MacIntel' && !('maxTouchPoints' in navigator);
+    assert.equal(page.get('dialog [data-system="mac"]').hidden, !isMac);
+    if (!isMac) assert.equal(page.document.querySelector('[data-os][aria-pressed="true"]'), null);
+    page.click('dialog [data-os="mac"]');
+    assertTarget(page);
+    assert.match(page.get('dialog [data-t="macHelp"]').textContent!, /关于本机.*Apple.*Intel/);
+    page.click('dialog [data-installer="apple"]');
+    assertTarget(page, 'apple');
+    page.click('#download [data-installer="intel"]');
+    assertTarget(page, 'intel');
+  }
+});
+
+test('delayed client hints and a newer release preserve manual choices and never trigger a file request', async () => {
+  const next = releaseFixture('v10.12.3');
+  const requests: string[] = [];
+  const page = openSite('en', '', 'root', { ...mac, userAgentData: hints('arm') }, async url => {
+    requests.push(url);
+    return { ok: true, json: async () => next };
+  });
+  page.click('[data-os="linux"]');
+  assertTarget(page, 'linux');
+  await afterLookup();
+  assert.deepEqual(requests, ['https://api.github.com/repos/Qiuyue-OS/Qiuyue/releases/latest']);
+  assertTarget(page, 'linux', next.tag_name);
+  for (const link of page.document.querySelectorAll('[data-installer]')) {
+    assert.equal(link.getAttribute('href'), installerUrl(link.getAttribute('data-installer')!, next.tag_name));
+  }
+  assert.equal(page.get('dialog [data-notes]').getAttribute('href'), next.html_url);
+});
+
+test('rate limits, outages, incomplete or untrusted updates keep the verified links intact', async () => {
+  const next = releaseFixture('v10.12.3');
+  const [win, ...other] = next.assets;
+  for (const data of [
+    { ...next, draft: true }, { ...next, prerelease: true }, releaseFixture('v10.12.3-rc1'),
+    { ...next, html_url: 'https://example.com/' }, { ...next, assets: other },
+    { ...next, assets: [{ ...win, browser_download_url: 'https://example.com/file.exe' }, ...other] },
+    { ...next, assets: [{ ...win, state: 'starter' }, ...other] },
+    { ...next, assets: [{ ...win, size: 0 }, ...other] },
+    { ...next, assets: [win, ...next.assets] }, releaseFixture('v0.0.0'), {}, 429, null,
+  ]) {
+    const page = openSite('zh', '', 'root', windows, async () => {
+      if (!data) throw Error('offline');
+      return { ok: data !== 429, status: 429, json: async () => data };
+    });
+    await afterLookup();
+    assertTarget(page, 'windows');
+    assert.equal(page.get('[data-notes]').getAttribute('href'), releaseRoot + '/tag/' + fallbackTag);
+  }
+});
+
+test('a static release refresh verifies each attachment before generating either language', async t => {
+  const next = releaseFixture('v10.12.3');
+  const checked: string[] = [];
+  let wrongName = false;
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    if (url.includes('api.github.com/')) return { ok: true, json: async () => next };
+    assert.equal(init.method, 'HEAD');
+    checked.push(url);
+    const name = wrongName ? 'other.exe' : url.split('/').at(-1);
+    return {
+      ok: true, url: 'https://release-assets.githubusercontent.com/asset',
+      headers: new Headers({ 'content-disposition': 'attachment; filename=' + name }),
+    };
+  });
+  const updated = await refreshDownloads(html);
+  assert.deepEqual(checked.sort(), next.assets.map(asset => asset.browser_download_url).sort());
+  for (const page of [updated, renderEnglishHtml(updated)]) {
+    assert.ok(page.includes(next.html_url));
+    assert.equal(parseHTML(page).document.querySelector('[data-version]')!.textContent, next.tag_name);
+    for (const asset of next.assets) assert.ok(page.includes(asset.browser_download_url));
+  }
+  wrongName = true;
+  await assert.rejects(refreshDownloads(html), /Installer verification failed/);
+});
+
 test('both static pages link directly to desktop downloads and retain the setup deep link', () => {
   for (const page of [html, enHtml]) {
     const { document } = parseHTML(page);
@@ -68,7 +241,15 @@ test('both static pages link directly to desktop downloads and retain the setup 
     }
     assert.equal(document.querySelectorAll('#download').length, 1);
     assert.equal(document.querySelectorAll('#download [data-os]').length, 3);
-    assert.ok(document.querySelector('#download [data-dl-label]'));
+    const links = document.querySelectorAll('[data-installer]');
+    assert.equal(links.length, 5);
+    for (const link of links) {
+      assert.equal(link.closest('[hidden]'), null);
+      assert.equal(link.getAttribute('href'), installerUrl(link.getAttribute('data-installer')!));
+      assert.equal(link.getAttribute('target'), null);
+      assert.ok(link.hasAttribute('download'));
+    }
+    assert.equal(document.querySelector('[data-notes]')?.getAttribute('href'), releaseRoot + '/tag/' + fallbackTag);
     assert.ok(document.querySelector('#start .steps'));
   }
 });
@@ -143,6 +324,17 @@ test('the self-hosted Chinese title uses a WOFF2 subset covering the published h
   assert.deepEqual([...chars].filter(char => !font.hasGlyphForCodePoint(char.codePointAt(0))), []);
 });
 
+test('Chinese hero, memory and download copy is covered by the self-hosted fonts', () => {
+  const { document } = openSite('zh');
+  const copy = [...document.querySelectorAll('.lead, [data-phrases="memBody"], [data-picker], .download-info, [data-download]')]
+    .map(node => node.textContent).join('');
+  for (const name of ['sans-sc', 'sans-bold-sc']) {
+    const font = createRequire(import.meta.url)('fontkit').openSync(fileURLToPath(new URL(`assets/fonts/${name}.woff2`, site)));
+    const chars = new Set(copy.match(/[\u3400-\u9fff]/gu));
+    assert.deepEqual([...chars].filter(char => !font.hasGlyphForCodePoint(char.codePointAt(0))), []);
+  }
+});
+
 test('language links work on first paint, follow navigator.languages, and do not write storage on auto-detect', () => {
   const { document } = parseHTML(html);
   const script = document.querySelector('head script:not([src]):not([type])')!.textContent!;
@@ -171,6 +363,9 @@ test('language links work on first paint, follow navigator.languages, and do not
   assert.deepEqual(boot('?lang=en', 'zh'), { lang: 'en', dataLang: 'en' });
   assert.deepEqual(boot('?lang=en', undefined, true), { lang: 'en', dataLang: 'en' });
   assert.deepEqual(boot('?lang=invalid', 'en'), { lang: 'en', dataLang: 'en' });
+  assert.deepEqual(boot('', undefined, false, '', []), { lang: 'zh-CN', dataLang: 'zh' });
+  assert.deepEqual(boot('', 'en', true, '', []), { lang: 'zh-CN', dataLang: 'zh' });
+  assert.deepEqual(boot('', 'en', false, '', []), { lang: 'en', dataLang: 'en' });
   assert.deepEqual(boot('', undefined, false, 'zh-CN'), { lang: 'zh-CN', dataLang: 'zh' });
   assert.deepEqual(boot('', undefined, false, 'en-US'), { lang: 'en', dataLang: 'en' });
   // navigator.languages ordered preference matching
@@ -183,6 +378,62 @@ test('language links work on first paint, follow navigator.languages, and do not
   // Saved manual preference overrides browser languages, while ?lang= overrides saved preference
   assert.deepEqual(boot('', 'zh', false, 'en-US', ['en-US', 'en']), { lang: 'zh-CN', dataLang: 'zh' });
   assert.deepEqual(boot('?lang=en', 'zh', false, 'zh-CN', ['zh-CN', 'zh']), { lang: 'en', dataLang: 'en' });
+});
+
+test('the static entry and its language and installer links stay usable if a module fails to load', () => {
+  for (const [source, search, expected] of [[html, '', 'zh'], [enHtml, '?lang=zh', 'en']] as const) {
+    const { document, window } = parseHTML(source);
+    const script = document.querySelector('head script:not([src]):not([type])')!.textContent!;
+    runInNewContext(script, { document, location: { search }, URLSearchParams, navigator: { language: 'en-US' } });
+    assert.notEqual(document.documentElement.dataset.lang, expected);
+    document.dispatchEvent(new window.Event('DOMContentLoaded'));
+    assert.equal(document.documentElement.dataset.lang, expected);
+    assert.equal(document.documentElement.dataset.i18nReady, '1');
+    assert.ok(document.querySelector('#language[href]'));
+    assert.equal(document.querySelectorAll('[data-installer][href]').length, 5);
+  }
+});
+
+test('localized search copy and page metadata agree with and without JavaScript and keep the original canonical', () => {
+  for (const entry of ['root', 'en'] as const) {
+    const source = entry === 'root' ? html : enHtml;
+    const { document } = parseHTML(source);
+    const canonical = entry === 'root' ? origin : origin + 'en/';
+    for (const lang of ['zh', 'en'] as const) {
+      const page = openSite(lang, '', entry);
+      const localized = parseHTML(lang === 'zh' ? html : enHtml).document;
+      const companion = lang === 'zh' ? /AI 伙伴/ : /AI companion/i;
+      assert.equal(page.document.title, localized.title);
+      assert.match(localized.title, lang === 'zh' ? /开源数字生命操作系统，支持跨应用长期记忆/ : /AI Companion with Long-Term Memory/);
+      assert.match(localized.querySelector('.lead')!.textContent!, companion);
+      assert.match(localized.querySelector('[data-phrases="memBody"]')!.textContent!, lang === 'zh'
+        ? /茉莉花茶.*关联.*QQ.*Telegram.*长期记忆/ : /jasmine tea.*Link.*Discord.*Telegram.*long-term memories/);
+      for (const selector of ['.lead', '[data-phrases="memBody"]', 'h1']) {
+        assert.equal(page.get(selector).textContent, localized.querySelector(selector)!.textContent);
+      }
+      assert.equal(page.get('link[rel="canonical"]').getAttribute('href'), canonical);
+      assert.equal(page.get('meta[property="og:url"]').getAttribute('content'), canonical);
+      const description = localized.querySelector('meta[name="description"]')!.getAttribute('content')!;
+      assert.match(description, companion);
+      for (const selector of ['meta[name="description"]', 'meta[property="og:description"]', 'meta[name="twitter:description"]']) {
+        assert.equal(localized.querySelector(selector)!.getAttribute('content'), description);
+        assert.equal(page.get(selector).getAttribute('content'), description);
+      }
+      const jsonLd = 'script[type="application/ld+json"]';
+      const graph = JSON.parse(page.get(jsonLd).textContent!)['@graph'];
+      const webPage = graph.find((item: Record<string, string>) => item['@type'] === 'WebPage');
+      assert.equal(webPage.url, canonical);
+      assert.equal(webPage.inLanguage, localized.documentElement.lang);
+      assert.equal(webPage.name, localized.title);
+      assert.equal(webPage.description, description);
+      assert.equal(page.get('#language').getAttribute('hreflang'), lang === 'zh' ? 'en' : 'zh-CN');
+      const link = new URL(page.get('#language').getAttribute('href')!, page.location);
+      assert.equal(link.href, lang === 'en' ? base + '?lang=zh' : base + 'en/');
+      if (entry === 'root' ? lang === 'zh' : lang === 'en') {
+        assert.deepEqual(graph, JSON.parse(document.querySelector(jsonLd)!.textContent!)['@graph']);
+      }
+    }
+  }
 });
 
 test('the static site preserves SEO infrastructure, minimal assets, and localized links', () => {
@@ -233,11 +484,11 @@ test('the static site preserves SEO infrastructure, minimal assets, and localize
     assert.doesNotMatch(css, /@import/);
   }
 
-  // Chinese title consistency ("开源的数字生命操作系统") and code block non-overlapping grid layout.
-  assert.equal(document.title, '秋月 OS — 开源的数字生命操作系统');
-  assert.equal(get('#h1').textContent, '开源的数字生命操作系统');
-  assert.equal(get('meta[property="og:title"]').getAttribute('content'), '秋月 OS — 开源的数字生命操作系统');
-  assert.equal(get('meta[name="twitter:title"]').getAttribute('content'), '秋月 OS — 开源的数字生命操作系统');
+  // Chinese title consistency and code block non-overlapping grid layout.
+  assert.equal(document.title, '秋月 OS｜开源数字生命操作系统，支持跨应用长期记忆');
+  assert.equal(get('#h1').textContent, '开源数字生命操作系统');
+  assert.equal(get('meta[property="og:title"]').getAttribute('content'), '秋月 OS｜开源数字生命操作系统，支持跨应用长期记忆');
+  assert.equal(get('meta[name="twitter:title"]').getAttribute('content'), '秋月 OS｜开源数字生命操作系统，支持跨应用长期记忆');
   assert.doesNotMatch(html, /数字生命系统/);
   assert.doesNotMatch(readFileSync(new URL('i18n.js', site), 'utf8'), /数字生命系统/);
 
@@ -262,6 +513,12 @@ test('the static site preserves SEO infrastructure, minimal assets, and localize
   const disclaimer = /本地示例|假设|不代表|不能证明|不能说明|仅供|示意|local example|assuming|manually linked|does not prove|doesn't prove|does not represent|for illustration|placeholder/i;
   for (const language of ['zh', 'en'] as const) {
     assert.equal(document.documentElement.dataset.lang, language);
+    assert.equal(document.querySelectorAll('h1').length, 1);
+    assert.equal(get('h1').textContent, language === 'zh' ? '开源数字生命操作系统' : 'An open-source Digital Life OS');
+    const graph = JSON.parse(get('script[type="application/ld+json"]').textContent!)['@graph'];
+    assert.equal(graph.find((node: Record<string, string>) => node['@type'] === 'WebPage').name, document.title);
+    assert.equal(get('meta[property="og:title"]').getAttribute('content'), document.title);
+    assert.equal(get('meta[name="twitter:title"]').getAttribute('content'), document.title);
     for (const el of document.querySelectorAll('[src], [srcset], link[rel=stylesheet], link[rel=modulepreload], link[rel=icon], a[download]')) {
       for (const attr of ['src', 'srcset', 'href']) {
         const val = el.getAttribute(attr);
@@ -408,16 +665,13 @@ test('interactive life tabs, group chat x-ray, memory card lifecycle, install sw
     // Install OS & deploy tabs + localized commands
     for (const os of ['windows', 'linux', 'mac']) {
       click(`[data-os="${os}"]`);
-      assert.match(get('[data-dl-label]').textContent!, /GitHub/);
-      assert.equal(get('.get-desktop a.btn').getAttribute('href'), 'https://github.com/Qiuyue-OS/Qiuyue/releases/latest');
+      assert.equal(get(`#download [data-os="${os}"]`).getAttribute('aria-pressed'), 'true');
+      assert.equal(get(`#download [data-system="${os}"]`).hidden, false);
       assert.match(get('[data-first]').textContent!, /SHA256SUMS\.txt/);
       if (os === 'windows') {
-        assert.match(get('[data-file]').textContent!, /win-x64-setup\.exe.*win-x64-portable\.zip/);
-        assert.match(get('[data-file]').textContent!, language === 'zh' ? /解压全部文件/ : /extract all files/);
+        assert.match(get('[data-first]').textContent!, language === 'zh' ? /解压全部文件/ : /extract all files/);
       }
     }
-    click('[data-os="mac"]');
-    assert.match(get('[data-file]').textContent!, /macos-arm64\.dmg/);
     click('[data-way="source"]');
     assert.equal(get('#way-source').hidden, false);
     assert.equal(get('#way-docker').hidden, true);
@@ -494,7 +748,7 @@ test('static English entry website/en/index.html stays in sync, serves full Engl
       ogLocale: 'zh_CN',
       ogLocaleAlt: 'en_US',
       ogImage: 'https://qiuyue-os.github.io/assets/social-preview-zh.png',
-      h1: '开源的数字生命操作系统',
+      h1: '开源数字生命操作系统',
       fromBase: base,
       switchHref: 'en/',
     }],
@@ -577,7 +831,10 @@ test('static English entry website/en/index.html stays in sync, serves full Engl
     assert.equal(webpage.url, expected.canonical);
     assert.equal(webpage.inLanguage, expected.htmlLang);
     assert.equal(software.codeRepository, 'https://github.com/Qiuyue-OS/Qiuyue');
-    assert.equal(software.downloadUrl, 'https://github.com/Qiuyue-OS/Qiuyue/releases/latest');
+    assert.equal(software.downloadUrl, expected.canonical + '#download');
+    assert.equal(webpage.name, document.title);
+    assert.equal(document.querySelector('meta[property="og:title"]')?.getAttribute('content'), document.title);
+    assert.equal(document.querySelector('meta[name="twitter:title"]')?.getAttribute('content'), document.title);
     assert.equal((software.offers as { price: string }).price, '0');
     assert.equal(software.isAccessibleForFree, true);
     assert.equal(software.license, 'https://opensource.org/license/mit');

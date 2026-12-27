@@ -14,6 +14,8 @@ npx --yes serve website -l 4173
 
 Then open `http://127.0.0.1:4173` (Chinese canonical entry; auto-detects browser language) or `http://127.0.0.1:4173/en/` (static English entry; add `?lang=en` or `?lang=zh` to override on `/`).
 
+The root prefers an explicit language parameter, then a saved choice, then browser preferences. With no preference it keeps the static Chinese page. The English entry stays English unless the URL requests Chinese. Each entry keeps its own canonical URL.
+
 ## Static English Entry & SEO / LLM Files
 
 - `en/index.html` — static English entry page deterministically generated from `index.html` + `i18n.js` so search engines and non-JS LLM crawlers receive complete English HTML, metadata, and JSON-LD without maintaining a second copy by hand. Regenerate with:
@@ -32,6 +34,19 @@ The generator writes LF line endings and one final newline. Run it after editing
 ## Deployment
 
 The live site is hosted at [https://qiuyue-os.github.io/](https://qiuyue-os.github.io/) via GitHub Pages from [`Qiuyue-OS/Qiuyue-OS.github.io`](https://github.com/Qiuyue-OS/Qiuyue-OS.github.io), which automatically syncs and publishes `Qiuyue-OS/Qiuyue/website/` with no build step (`.nojekyll` ensures GitHub Pages serves static files verbatim).
+
+### Desktop releases
+
+The [Pages workflow](https://github.com/Qiuyue-OS/Qiuyue-OS.github.io/blob/main/.github/workflows/deploy.yml) checks `main:website/` hourly. A manifest bump may precede the [desktop release](../.github/workflows/desktop-release.yml). After the stable release is public, refresh the static fallback from the repository root and include both HTML files in the next website change.
+
+```bash
+node scripts/build-website-en.mjs --refresh-downloads
+node --import tsx --test test/website.test.ts
+```
+
+The refresh checks the official latest release and follows a HEAD request for each versioned installer to verify the attachment name. A failed check leaves the existing pages intact. Retry after upload or rate limits clear. If filenames change, update `downloads.js`, the links and the tests together. Ordinary English regeneration stays offline.
+
+The static picker works without JavaScript. With JavaScript, the page makes one optional metadata request to GitHub and updates the links only for a complete, newer stable release. Until then, or if the request fails, the verified links remain usable. The browser requests an installer only when the visitor follows a file link.
 
 ## Assets
 

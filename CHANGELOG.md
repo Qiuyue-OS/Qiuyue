@@ -6,6 +6,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Changed
+
+- The bilingual website now offers direct desktop installer downloads with a manual system and Mac chip picker, and highlights long-term memory across apps.
+
 ## [0.1.4] - 2026-12-27
 
 Release introducing the compact Windows NSIS installer UI, locked cross-platform desktop builds, standalone system policy snapshots, declarative app credential and view-media contracts (`@qiuyue-os/app-sdk` `0.2.0`), ten upgraded official App bundles, bilingual website English entry with self-hosted fonts, and WebUI/memory reliability improvements.
