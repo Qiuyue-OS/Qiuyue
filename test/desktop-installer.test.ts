@@ -240,6 +240,26 @@ test('create and verify each current-user shortcut at the same path, even with n
   assert.doesNotMatch(installer, /!include "shortcuts.nsh"|!insertmacro IsShortcutTarget/);
 });
 
+test('a sharing violation migrating an old link remains retryable under /NS and /UPDATE', () => {
+  const section = installer.slice(installer.indexOf('Section Install'), installer.indexOf('Function .onInstFailed'));
+  const lastLink = section.indexOf('!insertmacro InstallShortcut LegacyPrograms');
+  const removeOld = section.indexOf('Delete "$INSTDIR\\${PRODUCTNAME}.exe"');
+  const publishName = section.indexOf('"MainBinaryName" "${MAINBINARYNAME}.exe"');
+  assert.ok(lastLink > section.indexOf('!insertmacro InstallShortcut Desktop'));
+  assert.ok(lastLink < removeOld && removeOld < publishName);
+  assert.match(section.slice(lastLink, removeOld), /\$ShortcutFailures == ""/);
+  const result = installer.slice(installer.indexOf('!macro InstallShortcut'), installer.indexOf('!macro RemoveShortcut'));
+  assert.match(result, /\$ShortcutState != "skipped"/);
+  assert.doesNotMatch(result, /\$(NoShortcutMode|UpdateMode) <> 1/);
+  const uninstall = installer.slice(installer.indexOf('Section Uninstall'));
+  for (const location of ['Programs', 'Desktop', 'LegacyPrograms']) {
+    assert.ok(uninstall.includes('!insertmacro RemoveShortcut ' + location));
+  }
+  const unlink = installer.slice(installer.indexOf('!macro RemoveShortcut'), installer.indexOf('!macro StopBundledRuntimeIfRunning'));
+  assert.match(unlink, /ClearErrors\s+Delete "\$ShortcutPath"\s+\$\{If\} \$\{Errors\}/);
+  assert.match(uninstall, /!insertmacro RemoveShortcut LegacyPrograms[\s\S]*SetErrorLevel 2\s+Abort "\$AbortReason"[\s\S]*Delete "\$INSTDIR\\uninstall.exe"/);
+});
+
 test('explicit deletion verifies the result before removing any retry entry, even without a legacy cache', () => {
   const init = installer.slice(installer.indexOf('Function un.onInit'), installer.indexOf('Section Uninstall'));
   assert.match(init, /QyUninstallDeleteData\)" IDYES un_delete_data\s+Goto un_keep_data\s+un_delete_data:\s+StrCpy \$DeleteAppDataCheckboxState 1/);

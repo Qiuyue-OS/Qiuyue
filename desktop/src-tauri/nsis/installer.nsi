@@ -170,6 +170,7 @@ Var ShortcutTemp
 Var ShortcutState
 Var ShortcutFailures
 !define QY_CSIDL_Programs 0x4002
+!define QY_CSIDL_LegacyPrograms 0x4002
 !define QY_CSIDL_Desktop 0x4010
 
 !macro ResolveShortcut location
@@ -179,7 +180,24 @@ Var ShortcutFailures
   ${If} $1 == 0
   ${AndIf} $0 != ""
     StrCpy $ShortcutDir "$0"
-    !if "${location}" == "Programs"
+    !if "${location}" == "LegacyPrograms"
+      ; Older templates also searched the skipped MUI page's default folder.
+      ; Only consider existing links there, and never traverse a junction.
+      StrCpy $ShortcutDir "$0\${PRODUCTNAME}"
+      StrCpy $0 $ShortcutDir
+      System::Call 'kernel32::GetFileAttributesW(w r0) i .r1 ?e'
+      Pop $2
+      ${If} $1 = -1
+      ${AndIf} $2 <> 2
+      ${AndIf} $2 <> 3
+        StrCpy $ShortcutDir ""
+      ${ElseIf} $1 <> -1
+        IntOp $1 $1 & 0x400
+        ${If} $1 <> 0
+          StrCpy $ShortcutDir ""
+        ${EndIf}
+      ${EndIf}
+    !else if "${location}" == "Programs"
       !if "${STARTMENUFOLDER}" != ""
         StrCpy $ShortcutDir "$0\${STARTMENUFOLDER}"
       !endif
@@ -192,18 +210,20 @@ Var ShortcutFailures
 ; Keep state in named variables across shell.nsh calls, which clobber $0-$5.
 !macro ReadShortcutFunction prefix
 Function ${prefix}ReadShortcut
-  StrCpy $ShortcutState "foreign"
+  StrCpy $ShortcutState "unknown"
   StrCpy $9 $ShortcutPath
   System::Call 'kernel32::GetFileAttributesW(w r9) i .r0 ?e'
   Pop $1
   ${If} $0 = -1
     ${If} $1 = 2 ; ERROR_FILE_NOT_FOUND
+    ${OrIf} $1 = 3 ; ERROR_PATH_NOT_FOUND
       StrCpy $ShortcutState "missing"
     ${EndIf}
     Return
   ${EndIf}
   IntOp $0 $0 & 0x410 ; directory or reparse point
   ${If} $0 <> 0
+    StrCpy $ShortcutState "foreign"
     Return
   ${EndIf}
   !insertmacro ComHlpr_CreateInProcInstance ${CLSID_ShellLink} ${IID_IShellLink} r0 ""
@@ -216,8 +236,9 @@ Function ${prefix}ReadShortcut
         ${IShellLink::GetArguments} $0 '(.r4, ${NSIS_MAX_STRLEN}).r5'
         ${If} $2 = 0
         ${AndIf} $5 = 0
-        ${AndIf} $4 == ""
-          ${If} $3 == "$INSTDIR\${MAINBINARYNAME}.exe"
+          StrCpy $ShortcutState "foreign"
+          ${If} $4 == ""
+          ${AndIf} $3 == "$INSTDIR\${MAINBINARYNAME}.exe"
             StrCpy $ShortcutState "owned"
             ${IShellLink::GetWorkingDirectory} $0 '(.r4, ${NSIS_MAX_STRLEN}).r2'
             ${If} $2 = 0
@@ -232,9 +253,10 @@ Function ${prefix}ReadShortcut
                 ${EndIf}
               ${EndIf}
             ${EndIf}
-          ${ElseIf} $3 == "$INSTDIR\${PRODUCTNAME}.exe"
+          ${ElseIf} $4 == ""
+          ${AndIf} $3 == "$INSTDIR\${PRODUCTNAME}.exe"
           ${AndIf} $OldMainBinaryName == "${PRODUCTNAME}.exe"
-            StrCpy $ShortcutState "owned"
+            StrCpy $ShortcutState "legacy"
           ${EndIf}
         ${EndIf}
       ${EndIf}
@@ -249,20 +271,25 @@ FunctionEnd
 
 Function WriteShortcut
   StrCpy $ShortcutState "failed"
-  StrCmp $ShortcutDir "" done
-  ; /NS and /UPDATE still migrate a proven old executable, never add links.
+  ; In skip modes and the historical subfolder, only migrate proven old
+  ; targets. A failed move must not be reported as an intentional skip.
   ${If} $NoShortcutMode = 1
   ${OrIf} $UpdateMode = 1
-    StrCmp $OldMainBinaryName "${PRODUCTNAME}.exe" 0 done
+  ${OrIf} $ShortcutTemp == "LegacyPrograms"
+    StrCmp $OldMainBinaryName "${PRODUCTNAME}.exe" 0 skipped
+    StrCmp $ShortcutDir "" done
     Call ReadShortcut
-    StrCmp $ShortcutState "owned" stage done
+    StrCmp $ShortcutState "legacy" stage
+    StrCmp $ShortcutState "unknown" failed skipped
   ${EndIf}
+  StrCmp $ShortcutDir "" done
   ClearErrors
   CreateDirectory "$ShortcutDir"
   IfErrors done
   Call ReadShortcut
   StrCmp $ShortcutState "ready" done
   StrCmp $ShortcutState "foreign" done
+  StrCmp $ShortcutState "unknown" done
 
   stage:
   ; Stage separately. Only replace a verified link to this installation.
@@ -273,16 +300,28 @@ Function WriteShortcut
   CreateShortcut "$PLUGINSDIR\$ShortcutTemp.lnk" "$INSTDIR\${MAINBINARYNAME}.exe" "" "$INSTDIR\${MAINBINARYNAME}.exe" 0
   IfErrors failed
   !insertmacro SetLnkAppUserModelId "$PLUGINSDIR\$ShortcutTemp.lnk"
+  ; Metadata writes can take time. Recheck before allowing replacement.
+  ${If} $ShortcutState != "missing"
+    Call ReadShortcut
+    ${If} $ShortcutState != "owned"
+    ${AndIf} $ShortcutState != "legacy"
+      Goto failed
+    ${EndIf}
+  ${EndIf}
   StrCpy $0 "$PLUGINSDIR\$ShortcutTemp.lnk"
   StrCpy $1 $ShortcutPath
   StrCpy $2 2 ; MOVEFILE_COPY_ALLOWED for redirected folders
   ${If} $ShortcutState == "owned"
+  ${OrIf} $ShortcutState == "legacy"
     StrCpy $2 3 ; also MOVEFILE_REPLACE_EXISTING
   ${EndIf}
   System::Call 'kernel32::MoveFileExW(w r0, w r1, i r2) i .r3'
   StrCmp $3 0 failed
   Call ReadShortcut
   Return
+  skipped:
+    StrCpy $ShortcutState "skipped"
+    Return
   failed:
     StrCpy $ShortcutState "failed"
   done:
@@ -293,8 +332,7 @@ FunctionEnd
   StrCpy $ShortcutTemp "${location}"
   Call WriteShortcut
   ${If} $ShortcutState != "ready"
-  ${AndIf} $NoShortcutMode <> 1
-  ${AndIf} $UpdateMode <> 1
+  ${AndIf} $ShortcutState != "skipped"
     StrCpy $ShortcutFailures "$ShortcutFailures$\r$\n$(Qy${location}) $ShortcutDir"
   ${EndIf}
   ClearErrors
@@ -306,8 +344,14 @@ FunctionEnd
     Call un.ReadShortcut
     ${If} $ShortcutState == "owned"
     ${OrIf} $ShortcutState == "ready"
+    ${OrIf} $ShortcutState == "legacy"
       !insertmacro UnpinShortcut "$ShortcutPath"
+      ClearErrors
       Delete "$ShortcutPath"
+      ${If} ${Errors}
+      ${OrIf} ${FileExists} "$ShortcutPath"
+        StrCpy $ShortcutFailures "$ShortcutFailures$\r$\n$ShortcutPath"
+      ${EndIf}
     ${EndIf}
   ${EndIf}
 !macroend
@@ -514,10 +558,14 @@ LangString QyRuntimeKillFailed ${LANG_SIMPCHINESE} "无法确认秋月 OS 后台
 LangString QyRuntimeKillFailed ${LANG_ENGLISH} "Could not confirm the Qiuyue OS runtime has stopped. Quit from the tray or restart Windows and try again."
 LangString QyPrograms ${LANG_SIMPCHINESE} "开始菜单"
 LangString QyPrograms ${LANG_ENGLISH} "Start menu"
+LangString QyLegacyPrograms ${LANG_SIMPCHINESE} "旧开始菜单"
+LangString QyLegacyPrograms ${LANG_ENGLISH} "Previous Start menu folder"
+LangString QyUnlink ${LANG_SIMPCHINESE} "以下快捷方式未能移除。请关闭占用程序并检查权限，然后重试卸载。$ShortcutFailures"
+LangString QyUnlink ${LANG_ENGLISH} "Could not remove these shortcuts. Close any app using them, check permissions and retry uninstalling.$ShortcutFailures"
 LangString QyDesktop ${LANG_SIMPCHINESE} "桌面"
 LangString QyDesktop ${LANG_ENGLISH} "Desktop"
-LangString QyShortcut ${LANG_SIMPCHINESE} "以下位置的快捷方式未能创建或验证。请检查权限和同名文件。$ShortcutFailures$\r$\n可直接运行："
-LangString QyShortcut ${LANG_ENGLISH} "Could not create or verify these shortcuts. Check permissions and file names.$ShortcutFailures$\r$\nStart the app here:"
+LangString QyShortcut ${LANG_SIMPCHINESE} "以下位置的快捷方式未能创建或验证。请检查同名文件及权限，关闭占用程序后重新安装。$ShortcutFailures$\r$\n可直接运行："
+LangString QyShortcut ${LANG_ENGLISH} "Could not create or verify these shortcuts. Check file names and permissions, close apps using the links and rerun setup.$ShortcutFailures$\r$\nStart the app here:"
 LangString QyLaunchError ${LANG_SIMPCHINESE} "秋月 OS 已安装，但未能自动打开。请手动运行："
 LangString QyLaunchError ${LANG_ENGLISH} "Qiuyue OS was installed but could not open automatically. Start it here:"
 LangString QyUninstallConfirm ${LANG_SIMPCHINESE} "确定要卸载秋月 OS 吗？"
@@ -805,17 +853,17 @@ Section Install
   !endif
 
   IfErrors incomplete
-  ; Remove old main binary if it doesn't match new main binary name
+  ; Preserve the old name until all proven old links have been migrated.
   ReadRegStr $OldMainBinaryName SHCTX "${UNINSTKEY}" "MainBinaryName"
-  ${If} $OldMainBinaryName == "${PRODUCTNAME}.exe"
-  ${AndIf} $OldMainBinaryName != "${MAINBINARYNAME}.exe"
-    Delete "$INSTDIR\${PRODUCTNAME}.exe"
+  ${If} $CmdLineInstallDir != ""
+    ; /D can select another folder. An old name from a different install
+    ; cannot authorize replacing a link or deleting an executable here.
+    ReadRegStr $0 SHCTX "${UNINSTKEY}" "UninstallString"
+    ${If} $0 != "$\"$INSTDIR\uninstall.exe$\""
+      StrCpy $OldMainBinaryName ""
+    ${EndIf}
   ${EndIf}
-
-  ; A missing previous name is normal on a first install.
   ClearErrors
-  ; Save current MAINBINARYNAME for future updates
-  WriteRegStr SHCTX "${UNINSTKEY}" "MainBinaryName" "${MAINBINARYNAME}.exe"
 
   ; Registry information for add/remove programs
   WriteRegStr SHCTX "${UNINSTKEY}" "DisplayName" "${PRODUCTNAME}"
@@ -843,6 +891,21 @@ Section Install
   StrCpy $ShortcutFailures ""
   !insertmacro InstallShortcut Programs
   !insertmacro InstallShortcut Desktop
+  !insertmacro InstallShortcut LegacyPrograms
+  ${If} $ShortcutFailures == ""
+  ${OrIf} $OldMainBinaryName != "${PRODUCTNAME}.exe"
+    ClearErrors
+    ${If} $OldMainBinaryName == "${PRODUCTNAME}.exe"
+    ${AndIf} $OldMainBinaryName != "${MAINBINARYNAME}.exe"
+      Delete "$INSTDIR\${PRODUCTNAME}.exe"
+      IfErrors incomplete
+    ${EndIf}
+    WriteRegStr SHCTX "${UNINSTKEY}" "MainBinaryName" "${MAINBINARYNAME}.exe"
+    IfErrors incomplete
+  ${Else}
+    ; A later install can retry the move after the sharing violation ends.
+    SetErrorLevel 2
+  ${EndIf}
 
   SetDetailsPrint textonly
   !ifmacrodef NSIS_HOOK_POSTINSTALL
@@ -1036,9 +1099,16 @@ Section Uninstall
     ; its working directory. Never persist consent in the install or profile.
     IfFileExists "$INSTDIR\runtime\runtime-manifest.json" 0 cleanup_failed
     ClearErrors
-    FileOpen $1 "$PLUGINSDIR\.qiuyue-delete-confirmed" w
-    IfErrors cleanup_failed
-    FileClose $1
+    ; CREATE_NEW rejects a pre-existing request, including a link.
+    StrCpy $0 "$PLUGINSDIR\.qiuyue-delete-confirmed"
+    System::Call 'kernel32::CreateFileW(w r0, i 0x40000000, i 0, p 0, i 1, i 0x80, p 0) p .r1'
+    ${If} $1 P= -1
+    ${OrIf} $1 P= 0
+      Goto cleanup_failed
+    ${EndIf}
+    System::Call 'kernel32::CloseHandle(p r1) i .r0'
+    StrCmp $0 0 cleanup_failed
+    ClearErrors
     ExecWait '"$INSTDIR\${MAINBINARYNAME}.exe" --uninstall-delete-app-data "${QIUYUE_USER_DATA_DIR}" "$LOCALAPPDATA\${BUNDLEID}"' $0
     IfErrors cleanup_failed
     StrCmp $0 "10" profile_failed
@@ -1070,9 +1140,24 @@ Section Uninstall
 
   ; Read targets before deleting the executable they reference.
   ${If} $UpdateMode <> 1
-    !insertmacro DeleteAppUserModelId
+    ReadRegStr $OldMainBinaryName SHCTX "${UNINSTKEY}" "MainBinaryName"
+    StrCpy $ShortcutFailures ""
     !insertmacro RemoveShortcut Programs
     !insertmacro RemoveShortcut Desktop
+    !insertmacro RemoveShortcut LegacyPrograms
+    ${If} $ShortcutFailures != ""
+      StrCpy $AbortReason "$(QyUnlink)"
+      StrCpy $AbortHint ""
+      ${If} ${Silent}
+        !insertmacro WriteErrorToConsole "$AbortReason$\n"
+      ${EndIf}
+      SetErrorLevel 2
+      Abort "$AbortReason"
+    ${EndIf}
+    !insertmacro DeleteAppUserModelId
+    ${If} $OldMainBinaryName == "${PRODUCTNAME}.exe"
+      Delete "$INSTDIR\${PRODUCTNAME}.exe"
+    ${EndIf}
   ${EndIf}
 
   ; Delete main executable
