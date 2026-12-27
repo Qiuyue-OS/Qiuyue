@@ -8,7 +8,7 @@ import { Appearance } from './appearance.js';
 import { isDesktopShell, openDataDir, openExternalUrl } from './desktop-bridge.js';
 import { setIdentityName } from './feed-model.js';
 import { Icon } from './icons.js';
-import { awaitingLifeStartup, openLifeAtLaunch, shouldOpenSetup } from './setup-flow.js';
+import { awaitingLifeStartup, openLifeAtLaunch, rememberSetupLanguage, setupLanguage, shouldOpenSetup, verifyLocalChatView } from './setup-flow.js';
 import { OnboardingWizard } from './onboarding-wizard.js';
 import { Overview } from './pages/overview.js';
 import { ChroniclePage } from './pages/chronicle.js';
@@ -218,8 +218,12 @@ export function App({ initial }) {
     return () => removeEventListener('hashchange', change);
   }, [route.id, route.subtab, route.detail]);
 
-  // While onboarding, the operator's unsaved language takes precedence over polling.
-  if (!wizardActive && overview.lang && overview.lang !== getLang()) setLang(overview.lang);
+  // A fresh backup browser has no profile language for polling to apply.
+  const uninitialized = overview.onboarding?.configExists === false;
+  if (!wizardActive && !uninitialized && overview.lang && overview.lang !== getLang()) setLang(overview.lang);
+  useEffect(() => {
+    if (overview.config.valid) rememberSetupLanguage(null);
+  }, [overview.config.valid]);
   useEffect(() => {
     document.title = t('Qiuyue OS · Operator Workbench', '秋月 OS · 系统工作台');
     setIdentityName(overview.identityName);
@@ -245,6 +249,7 @@ export function App({ initial }) {
         overview=${overview}
         refresh=${refresh}
         onSkip=${() => {
+          if (uninitialized) rememberSetupLanguage(getLang());
           setWizardActive(false);
           location.hash = '#/overview';
           window.scrollTo?.(0, 0);
@@ -395,7 +400,7 @@ function OpenFailure({ error }) {
     ${credentialIssue ? html`<p>${t('Repair the file or choose a valid credentialsFile path in configuration, then retry.', '请修复凭据文件，或在配置中改回有效的 credentialsFile 路径，然后重试。')}</p>` : null}
     <p class="small muted">${error.message}</p>
     <div class="row wrap">
-      <button class="primary" onClick=${start}>${t('Retry', '重试')}</button>
+      <button class="primary" onClick=${() => start()}>${t('Retry', '重试')}</button>
       ${isDesktopShell() ? html`<button onClick=${() => openDataDir().catch(failed)}>${t('Data folder', '打开数据目录')}</button>` : null}
       ${error.status === 400 ? html`<button class="ghost" onClick=${() => setRepair(true)}>${t('Repair configuration', '修复运行配置')}</button>` : null}
     </div>
@@ -404,29 +409,54 @@ function OpenFailure({ error }) {
 }
 
 const root = globalThis.document?.getElementById('app');
-async function start() {
+async function start(autoOpen = false) {
   setLang(globalThis.navigator?.language?.toLowerCase().startsWith('zh') ? 'zh' : 'en');
   render(html`<main class="panel-boot" role="status">${t('Opening Qiuyue OS…', '正在打开秋月 OS…')}</main>`, root);
+  // Navigation permanently cancels this launch attempt, even if Back clears
+  // the hash before a slow view request answers. Recovery stays in the panel.
+  const launch = autoOpen === true && !location.hash ? new AbortController() : null;
+  const cancel = () => launch?.abort();
+  if (launch) {
+    addEventListener('hashchange', cancel);
+    addEventListener('pagehide', cancel);
+  }
   try {
     let initial = await readOverview();
-    // The desktop can finish signing in before its managed service is ready.
-    // Only reread status, never start a second service or redirect a deep link.
-    const deadline = Date.now() + 6_000;
-    while (awaitingLifeStartup(initial, location.hash) && Date.now() < deadline) {
-      await new Promise(resolve => setTimeout(resolve, 500));
-      initial = await readOverview();
-    }
     try { sessionStorage.removeItem('qiuyue_auto_login_tried'); } catch { /* optional storage */ }
-    if (openLifeAtLaunch(initial, location.hash)) {
-      location.replace('/life');
-      return;
+    if (launch) {
+      const { signal } = launch;
+      const deadline = setTimeout(cancel, 6_000);
+      try {
+        // Sign-in can finish before managed startup. Only reread status.
+        while (!signal.aborted && awaitingLifeStartup(initial, location.hash)) {
+          await new Promise(resolve => setTimeout(resolve, 500));
+          if (signal.aborted || location.hash) break;
+          initial = await readOverview(signal);
+        }
+        if (!signal.aborted && openLifeAtLaunch(initial, location.hash)) {
+          await verifyLocalChatView(initial.onboarding, { signal, timeout: 3_000, reloadOnSignOut: false });
+          if (!signal.aborted && !location.hash) {
+            location.replace('/life');
+            return;
+          }
+        }
+      } catch {
+        // A failed optional read must not block the workbench or trigger a restart.
+      } finally {
+        clearTimeout(deadline);
+      }
     }
-    setLang(initial.lang);
+    setLang(initial.onboarding?.configExists === false ? setupLanguage(initial) : initial.lang);
     setIdentityName(initial.identityName);
     document.title = t('Qiuyue OS · Operator Workbench', '秋月 OS · 系统工作台');
     render(html`<${App} initial=${initial} />`, root);
   } catch (error) {
     render(html`<${OpenFailure} error=${error} />`, root);
+  } finally {
+    if (launch) {
+      removeEventListener('hashchange', cancel);
+      removeEventListener('pagehide', cancel);
+    }
   }
 }
-if (root) void start();
+if (root) void start(true);

@@ -7,14 +7,17 @@ import { act } from 'preact/test-utils';
 import { importPersonaCard } from '../src/persona-card.js';
 import { OnboardingWizard } from '../src/webui/public/onboarding-wizard.js';
 import { isLocalEndpoint } from '../src/webui/public/setup-models.js';
-import { shouldOpenSetup } from '../src/webui/public/setup-flow.js';
+import { setupLanguage, shouldOpenSetup } from '../src/webui/public/setup-flow.js';
 
-async function mount(t: TestContext, existing = false) {
+async function mount(t: TestContext, existing = false, shellLanguage?: string) {
   const { document, window } = parseHTML('<html><body><div id="root"></div></body></html>');
   const root = document.getElementById('root')!;
   const session = new Map<string, string>();
   const globals = {
-    document, window, location: { hash: '' }, addEventListener() {}, removeEventListener() {},
+    document, window, location: { hash: '' }, navigator: { language: shellLanguage ?? 'en' },
+    addEventListener: window.addEventListener.bind(window),
+    removeEventListener: window.removeEventListener.bind(window),
+    matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
     sessionStorage: {
       getItem: (key: string) => session.get(key) ?? null,
       setItem: (key: string, value: string) => session.set(key, value),
@@ -30,7 +33,9 @@ async function mount(t: TestContext, existing = false) {
     },
   };
   const previous = Object.keys(globals).map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const);
-  Object.assign(globalThis, globals);
+  for (const [key, value] of Object.entries(globals)) {
+    Object.defineProperty(globalThis, key, { configurable: true, value });
+  }
   t.after(() => {
     render(null, root);
     for (const [key, value] of previous) {
@@ -46,8 +51,8 @@ async function mount(t: TestContext, existing = false) {
   const config = { raw: { identity: { name: existing ? 'River' : 'Qiuyue' }, model }, hash: 'cfg' };
   const secrets = { revision: 'keys', entries: existing ? [{ name: 'OLLAMA_API_KEY', set: true }] : [] };
   const overview = {
-    desktop: { desktop: true }, lang: 'en', config: { hash: config.hash },
-    daemon: { running: existing }, status: { ready: existing }, service: {},
+    desktop: { desktop: true }, lang: 'en', config: { hash: config.hash, valid: existing },
+    daemon: { running: existing, changed: [] }, status: { ready: existing }, service: {}, activity: {}, counts: {},
     onboarding: {
       configExists: existing, configValid: true, personaExists: true, modelReady: false,
       hasEnabledLocalChat: true, localChatInstances: [{ enabled: true, instanceId: 'local_main' }],
@@ -62,6 +67,13 @@ async function mount(t: TestContext, existing = false) {
   t.mock.method(globalThis, 'fetch', async (path: string, init: RequestInit) => {
     const body = JSON.parse(String(init.body ?? '{}'));
     requests.push({ path, method: init.method!, body });
+    if (path === '/api/overview') return Response.json(overview);
+    if (path === '/api/desktop/updates' || path === '/api/tasks') return Response.json({});
+    if (path === '/api/health') return Response.json({
+      status: 'ok', checkedAt: 1, db: {}, memorySummary: {}, pendingEvents: {}, unknownActions: { count: 0, items: [] },
+      scopeUsage: { scopes: [] }, embeddingIndex: { rejectedMemories: [], unindexedSamples: [] }, agingExperiences: { samples: [] },
+    });
+    if (path === '/api/backups') return Response.json({ items: [] });
     if (path === '/api/persona/starters') return Response.json({ starters });
     if (path.startsWith('/api/catalog')) return Response.json({});
     if (path === '/api/persona/import-card') {
@@ -106,8 +118,9 @@ async function mount(t: TestContext, existing = false) {
     Object.defineProperty(file, 'files', { configurable: true, value: [{ name, size, contents: text, text: async () => text }] });
     await act(async () => { file.dispatchEvent(new window.Event('change')); await setImmediate(); });
   };
+  const shell = shellLanguage ? await import('../src/webui/public/main.js') : null;
   await act(() => {
-    render(h(OnboardingWizard, {
+    render(shell ? h(shell.App, { initial: overview }) : h(OnboardingWizard, {
       overview, refresh: async () => overview, onComplete: (options: unknown) => finished.push(options),
       onSkip: () => { finished.push('skip'); location.hash = '#/overview'; },
     }), root);
@@ -144,6 +157,27 @@ test('card import is reviewable and cancellable before any file write, even when
   assert.deepEqual(requests.find(r => r.method === 'PUT')?.body, { hash: 'created', text: 'Updated stargazer\n' });
   assert.deepEqual([...session.values()], ['2']);
 });
+
+for (const locale of ['zh-CN', 'en-US']) {
+  test('fresh setup keeps Chinese in backups until a valid profile loads (' + locale + ')', async t => {
+    const { root, click, overview, requests, session } = await mount(t, false, locale);
+    if (locale === 'en-US') await click('简体中文');
+    await click('从备份恢复');
+    assert.equal(location.hash, '#/workbench/health');
+    await act(async () => { window.dispatchEvent(new window.Event('hashchange')); await setImmediate(); });
+    const refresh = () => act(async () => { document.dispatchEvent(new window.Event('visibilitychange')); await setImmediate(); });
+    await refresh();
+    assert.equal(document.documentElement.lang, 'zh-CN');
+    assert.equal(setupLanguage(overview), 'zh');
+    assert.match(root.textContent!, /当前目录下暂无生命快照/);
+    overview.onboarding.configExists = overview.config.valid = true;
+    await refresh();
+    assert.equal(document.documentElement.lang, 'en');
+    assert.match(root.textContent!, /No Life Snapshots/);
+    assert.equal(session.size, 0);
+    assert.ok(requests.every(request => request.method === 'GET'));
+  });
+}
 
 test('an imported Markdown draft keeps an existing name and does not upload text before saving', async t => {
   const { root, click, upload, requests } = await mount(t, true);

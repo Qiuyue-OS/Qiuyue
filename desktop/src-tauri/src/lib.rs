@@ -453,7 +453,11 @@ pub fn run() {
             let companion = companion::Companion::new(width, height);
             let min = companion.minimum;
             app.manage(companion);
-            let window = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
+            let builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()));
+            // WebView2 needs its own drop handler to deliver files to the HTML chat composer.
+            #[cfg(windows)]
+            let builder = builder.disable_drag_drop_handler();
+            let window = builder
                 .title("Qiuyue OS")
                 .inner_size(width, height)
                 .min_inner_size(min.width, min.height)

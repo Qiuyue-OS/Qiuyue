@@ -3,6 +3,7 @@ use notify_rust::{Notification, NotificationResponse};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;
+use tauri::webview::cookie::{time::OffsetDateTime, Cookie};
 use tauri::{LogicalSize, Manager, PhysicalPosition, PhysicalSize, Url, WebviewWindow};
 
 pub(super) struct Companion {
@@ -134,13 +135,33 @@ pub(super) fn reset(window: WebviewWindow) {
     }
 }
 
+const WEBUI_HOST: &str = "127.0.0.1";
+
 fn trusted_page(label: &str, url: &Url, port: u16) -> bool {
     label == "main"
         && port != 0
         && url.scheme() == "http"
-        && url.host_str() == Some("127.0.0.1")
+        && url.host_str() == Some(WEBUI_HOST)
         && url.port_or_known_default() == Some(port)
         && matches!(url.path(), "/life" | "/life/")
+}
+
+fn operator_cookie(cookie: &Cookie<'_>, token: &str) -> bool {
+    cookie.name() == "qiuyue_webui" && cookie.value() == token
+}
+
+// WKWebView's Wry filter compares Cookie::domain() with Url::domain(), which
+// is None for an IP literal. Scope the WebView store to the cookie issued by
+// POST /login on the already verified HTTP loopback origin.
+fn wk_login_cookie(cookie: &Cookie<'_>, token: &str) -> bool {
+    operator_cookie(cookie, token)
+        && cookie.domain() == Some(WEBUI_HOST)
+        && cookie.path() == Some("/")
+        && cookie.http_only() == Some(true)
+        && cookie.secure() == Some(false)
+        && cookie
+            .expires_datetime()
+            .is_none_or(|expires| expires > OffsetDateTime::now_utc())
 }
 
 // Only called off the main thread (WebView2 cookie queries can block).
@@ -149,14 +170,24 @@ fn authorize(window: &WebviewWindow) -> Result<(), String> {
     let state = window.state::<Arc<AppState>>();
     let session = state.running_webui().ok_or("Desktop unavailable")?;
     let url = window.url().map_err(|_| "Cannot inspect window")?;
-    if !trusted_page(window.label(), &url, session.port)
-        || !window
-            .cookies_for_url(url)
-            .map_err(|_| "Cannot verify session")?
-            .iter()
-            .any(|cookie| cookie.name() == "qiuyue_webui" && cookie.value() == session.token)
-        || state.active_port.load(Ordering::SeqCst) != session.port
-    {
+    if !trusted_page(window.label(), &url, session.port) {
+        return Err("Desktop operator required".into());
+    }
+    let verified = if cfg!(target_os = "macos") {
+        window.cookies().map(|cookies| {
+            cookies
+                .iter()
+                .any(|cookie| wk_login_cookie(cookie, &session.token))
+        })
+    } else {
+        window.cookies_for_url(url).map(|cookies| {
+            cookies
+                .iter()
+                .any(|cookie| operator_cookie(cookie, &session.token))
+        })
+    }
+    .map_err(|_| "Cannot verify session")?;
+    if !verified || state.active_port.load(Ordering::SeqCst) != session.port {
         return Err("Desktop operator required".into());
     }
     Ok(())
@@ -263,6 +294,37 @@ mod tests {
             "tauri://localhost/life",
         ] {
             assert!(!trusted_page("main", &Url::parse(other).unwrap(), 52777));
+        }
+    }
+
+    #[test]
+    fn wk_store_requires_the_current_loopback_operator_cookie() {
+        let url = Url::parse("http://127.0.0.1:52777/life").unwrap();
+        assert_eq!(url.domain(), None);
+        let login = Cookie::build(("qiuyue_webui", "current"))
+            .domain(url.host_str().unwrap())
+            .path("/")
+            .http_only(true)
+            .secure(false)
+            .expires(OffsetDateTime::now_utc() + Duration::from_secs(3600))
+            .build();
+        assert!(wk_login_cookie(&login, "current"));
+        assert!(!wk_login_cookie(&login, "previous"));
+
+        let invalid: &[fn(&mut Cookie<'_>)] = &[
+            |c| c.set_name("qiuyue_life"),
+            |c| c.unset_domain(),
+            |c| c.set_domain("localhost"),
+            |c| c.set_domain("127.0.0.2"),
+            |c| c.set_path("/other"),
+            |c| c.set_http_only(false),
+            |c| c.set_secure(true),
+            |c| c.set_expires(OffsetDateTime::UNIX_EPOCH),
+        ];
+        for change in invalid {
+            let mut cookie = login.clone();
+            change(&mut cookie);
+            assert!(!wk_login_cookie(&cookie, "current"));
         }
     }
 

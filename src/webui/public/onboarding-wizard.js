@@ -3,17 +3,11 @@ import { api, Badge, confirmAction, getLang, html, setLang, t, toast, useEffect,
 
 import { useUnsavedChanges } from './navigation.js';
 import { ImportPersona, ProfileMotif } from './onboarding-persona.js';
-import { BACKUPS_ROUTE, initialStepFor, openStarterChat, writeSavedWizardStep } from './setup-flow.js';
+import { BACKUPS_ROUTE, initialStepFor, openStarterChat, setupLanguage, writeSavedWizardStep } from './setup-flow.js';
 import {
   BOOTSTRAP_BUILTIN_PROVIDERS, CREDENTIAL_ENV_RE, OPEN_PLATFORM_PRESETS, SPECIAL_CUSTOM_PRESETS, CUSTOM_ENDPOINT_TEMPLATES,
   FEATURED_ORDER_ZH, FEATURED_ORDER_EN, deriveCustomApiKeyEnv, isLocalEndpoint, normalizeBaseUrl, toBuiltinPreset, validEndpoint,
 } from './setup-models.js';
-
-function detectInitialLang(overview) {
-  if (overview?.onboarding?.configExists && overview?.lang) return overview.lang;
-  const nav = typeof navigator !== 'undefined' ? (navigator.language || '') : '';
-  return nav.toLowerCase().startsWith('zh') ? 'zh' : (overview?.lang || 'en');
-}
 
 function defaultPresetForLang(lang) {
   return lang === 'zh' ? 'deepseek' : 'openai';
@@ -24,7 +18,7 @@ export function clearWizardProgress() {
 }
 
 export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
-  const initialLang = useMemo(() => detectInitialLang(overview), []);
+  const initialLang = useMemo(() => setupLanguage(overview), []);
   const initialDefaultId = defaultPresetForLang(initialLang);
   const initialBootstrap = BOOTSTRAP_BUILTIN_PROVIDERS.find(item => item.id === initialDefaultId) ?? BOOTSTRAP_BUILTIN_PROVIDERS[0];
 

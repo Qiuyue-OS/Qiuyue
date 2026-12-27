@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { setImmediate } from 'node:timers/promises';
-import test from 'node:test';
+import test, { type TestContext } from 'node:test';
 import { parseHTML } from 'linkedom';
 import { render } from 'preact';
 import { act } from 'preact/test-utils';
@@ -16,10 +16,13 @@ test('a non-JSON 200 cannot confirm a write and a timed out request is never rep
   assert.equal(mock.mock.callCount(), 2);
 });
 
-test('the shell recovers from a failed boot, respects section links and ignores superseded polls', async t => {
+function mountShell(t: TestContext, hash = '') {
   const { document, window } = parseHTML('<html><body><div id="app"></div></body></html>');
   const root = document.getElementById('app')!;
-  const location = new URL('http://localhost/#/persona/missing');
+  const redirects: string[] = [];
+  const location = Object.assign(new URL('http://localhost/' + hash), {
+    replace(path: string) { redirects.push(path); },
+  });
   const globals = {
     window, document, location, navigator: { language: 'en' },
     EventSource: class { close() {} },
@@ -31,6 +34,18 @@ test('the shell recovers from a failed boot, respects section links and ignores 
   for (const [key, value] of Object.entries(globals)) {
     Object.defineProperty(globalThis, key, { configurable: true, value });
   }
+  t.after(() => {
+    render(null, root);
+    for (const key of Object.keys(globals)) {
+      if (original[key]) Object.defineProperty(globalThis, key, original[key]!);
+      else Reflect.deleteProperty(globalThis, key);
+    }
+  });
+  return { document, window, location, root, redirects };
+}
+
+test('the shell recovers from a failed boot, respects section links and ignores superseded polls', async t => {
+  const { document, window, location, root } = mountShell(t, '#/persona/missing');
   let calls = 0;
   let resolveDelayed!: (response: Response) => void;
   const delayed = new Promise<Response>(resolve => { resolveDelayed = resolve; });
@@ -49,13 +64,6 @@ test('the shell recovers from a failed boot, respects section links and ignores 
     if (url === '/api/prompt') return Response.json({ builtin: '{{persona}}' });
     if (url.startsWith('/api/history') || url === '/api/development') return Response.json([]);
     return Response.json({ items: [], entries: [] });
-  });
-  t.after(() => {
-    render(null, root);
-    for (const key of Object.keys(globals)) {
-      if (original[key]) Object.defineProperty(globalThis, key, original[key]!);
-      else Reflect.deleteProperty(globalThis, key);
-    }
   });
   const flush = async (operation: () => void) => {
     await act(async () => { operation(); await setImmediate(); });
@@ -94,3 +102,90 @@ test('the shell recovers from a failed boot, respects section links and ignores 
   await refresh();
   assert.doesNotMatch(root.textContent!, /Service unavailable/);
 });
+
+const chatPath = '/api/apps/desk/view/messages?roomId=night+%26+day&limit=1';
+const conversation = { instanceId: 'desk', appId: 'local-chat', view: { id: 'messages' }, data: { items: [] } };
+const ready = {
+  lang: 'en', identityName: 'Example', config: { valid: true }, daemon: { running: true, changed: [] },
+  status: { ready: true }, desktop: { desktop: true }, activity: {}, counts: {},
+  onboarding: {
+    ready: true, configExists: true, configValid: true, modelReady: true, personaExists: true, hasEvents: true,
+    hasEnabledChat: true, hasEnabledLocalChat: true, localChatInstalled: true,
+    localChatInstances: [{ enabled: false, instanceId: 'unused' }, { enabled: true, instanceId: 'desk', defaultRoom: 'night & day' }],
+    localChatViews: [{ id: 'messages' }],
+  },
+};
+
+async function launchDesktop(t: TestContext, view: (signal: AbortSignal) => Response | Promise<Response>, starting = false) {
+  const shell = mountShell(t);
+  const calls: string[] = [];
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  t.mock.method(globalThis, 'fetch', async (path: string, init: RequestInit) => {
+    calls.push(init.method + ' ' + path);
+    if (path === '/api/overview') {
+      if (starting && calls.length === 1) return Response.json({ ...ready, status: { ready: false } });
+      return Response.json(ready);
+    }
+    if (path === chatPath) return view(init.signal!);
+    return Response.json({ items: [], entries: [] });
+  });
+  t.after(() => {
+    assert.ok(calls.every(call => call.startsWith('GET ')), calls.join(', '));
+    assert.equal(calls.filter(call => call.includes('/view/')).length, 1);
+  });
+  // Exercise a fresh module boot per launch, including the navigation listeners.
+  await act(async () => { await import(`../src/webui/public/main.js?boot=${encodeURIComponent(t.name)}`); await setImmediate(); });
+  await act(() => setImmediate());
+  return { ...shell, calls };
+}
+
+test('desktop startup waits for a ready status then checks only the primary room before entering Life', async t => {
+  const { calls, redirects } = await launchDesktop(t, () => Response.json(conversation), true);
+  assert.deepEqual(calls, ['GET /api/overview']);
+  assert.deepEqual(redirects, []);
+  await act(async () => { t.mock.timers.tick(500); await setImmediate(); });
+  assert.deepEqual(calls, ['GET /api/overview', 'GET /api/overview', 'GET ' + chatPath]);
+  assert.deepEqual(redirects, ['/life']);
+});
+
+for (const [reason, view] of [
+  ['unavailable', () => Response.json({ error: 'App failed to start' }, { status: 409 })],
+  ['offline', () => { throw new TypeError('offline'); }],
+  ['wrong instance', () => Response.json({ ...conversation, instanceId: 'unused' })],
+  ['wrong App', () => Response.json({ ...conversation, appId: 'another-app' })],
+  ['invalid response', () => Response.json({ ...conversation, data: {} })],
+] as const) {
+  test('desktop keeps the workbench after a Local Chat check fails (' + reason + ')', async t => {
+    const { root, redirects } = await launchDesktop(t, view);
+    assert.deepEqual(redirects, []);
+    assert.ok(root.querySelector('.overview-head'), root.textContent!);
+  });
+}
+
+test('a stalled Local Chat check falls back once without starting the service', async t => {
+  const { root, redirects } = await launchDesktop(t, signal =>
+    new Promise<Response>((_, reject) => signal.addEventListener('abort', () => reject(signal.reason))));
+  await act(async () => { t.mock.timers.tick(3_000); await setImmediate(); });
+  assert.deepEqual(redirects, []);
+  assert.ok(root.querySelector('.overview-head'), root.textContent!);
+});
+
+for (const event of ['hashchange', 'pagehide']) {
+  test('a late Local Chat result cannot redirect after ' + event, async t => {
+    let finish!: (response: Response) => void;
+    const pending = new Promise<Response>(resolve => { finish = resolve; });
+    let request!: AbortSignal;
+    const { location, root, window, redirects } = await launchDesktop(t, signal => {
+      request = signal;
+      return pending;
+    });
+    assert.equal(request.aborted, false);
+    if (event === 'hashchange') location.hash = '#/overview';
+    window.dispatchEvent(new window.Event(event));
+    location.hash = '';
+    assert.equal(request.aborted, true);
+    await act(async () => { finish(Response.json(conversation)); await setImmediate(); });
+    assert.deepEqual(redirects, []);
+    assert.ok(root.querySelector('.overview-head'), root.textContent!);
+  });
+}

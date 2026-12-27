@@ -1,23 +1,45 @@
 import { api, t } from './lib.js';
 
-// Explicit workbench links and recovery/onboarding always take precedence.
+// This only establishes eligibility. The daemon can be ready while a
+// nonessential App failed to start, so verify its view before navigating.
 export function openLifeAtLaunch(overview, hash) {
   return !hash && Boolean(overview.desktop?.desktop && overview.desktop.settings?.openLife !== false
     && overview.onboarding?.ready && overview.onboarding.hasEnabledLocalChat && overview.config?.valid
-    && overview.status?.ready !== false && overview.service?.ActiveState !== 'activating'
-    && !overview.daemon?.changed?.length && !shouldOpenSetup(overview, hash));
+    && overview.status?.ready === true && !['activating', 'deactivating'].includes(overview.service?.ActiveState)
+    && overview.daemon?.running !== false && !overview.daemon?.changed?.length && !shouldOpenSetup(overview, hash));
 }
 
 export function awaitingLifeStartup(overview, hash) {
   const setup = overview.onboarding;
   return !hash && Boolean(overview.desktop?.desktop && overview.desktop.settings?.openLife !== false
     && setup?.modelReady && setup?.personaExists && setup?.hasEnabledLocalChat && overview.config?.valid
+    && !overview.daemon?.changed?.length && overview.service?.ActiveState !== 'deactivating'
     && (overview.service?.ActiveState === 'activating' || overview.status?.ready === false));
 }
 
 // The step is a hint only. Configuration and credential readiness live on disk.
 const WIZARD_STEP_KEY = 'qiuyue_wizard_step';
+const SETUP_LANG_KEY = 'qiuyue_setup_language';
 export const BACKUPS_ROUTE = '#/workbench/health';
+
+// Before initialization overview.lang is a placeholder. Keep the chosen
+// language for recovery in this tab without creating a profile on disk.
+export function setupLanguage(overview) {
+  if (overview?.onboarding?.configExists) return overview.lang || 'en';
+  try {
+    const lang = sessionStorage.getItem(SETUP_LANG_KEY);
+    if (lang === 'zh' || lang === 'en') return lang;
+  } catch { /* optional storage */ }
+  return globalThis.navigator?.language?.toLowerCase().startsWith('zh') ? 'zh' : (overview?.lang || 'en');
+}
+
+export function rememberSetupLanguage(lang) {
+  try {
+    if (lang) sessionStorage.setItem(SETUP_LANG_KEY, lang);
+    else sessionStorage.removeItem(SETUP_LANG_KEY);
+  } catch { /* The current page still retains its language. */ }
+}
+
 export function writeSavedWizardStep(step) {
   try {
     if (step == null) sessionStorage.removeItem(WIZARD_STEP_KEY);
@@ -113,15 +135,26 @@ export async function openStarterChat({ refresh, progress, expectedHash, secretR
   }
 
   progress('verify');
-  const chat = current.onboarding.localChatInstances?.find(instance => instance.enabled);
-  if (!chat || !current.onboarding.hasEnabledLocalChat) {
+  await verifyLocalChatView(current.onboarding);
+  return current;
+}
+
+// Read the same primary instance and room used by Life. Never install, start,
+// or send anything as part of this check, and do not retain the returned item.
+export async function verifyLocalChatView(setup, { signal, timeout, reloadOnSignOut } = {}) {
+  const chat = setup.localChatInstances?.find(instance => instance.enabled);
+  if (!chat?.instanceId || !setup.hasEnabledLocalChat) {
     throw new Error(t('Local Chat is not enabled.', '本地对话尚未启用。'));
   }
-  const view = current.onboarding.localChatViews?.[0]?.id || 'messages';
-  const query = new URLSearchParams({ roomId: chat.defaultRoom || 'main', limit: '1' });
-  const result = await api(`/api/apps/${encodeURIComponent(chat.instanceId)}/view/${encodeURIComponent(view)}?${query}`);
-  if (result?.instanceId !== chat.instanceId || result.appId !== 'local-chat' || !Array.isArray(result.data?.items)) {
+  const view = setup.localChatViews?.[0]?.id || 'messages';
+  const roomId = chat.defaultRoom || 'main';
+  const query = new URLSearchParams({ roomId, limit: '1' });
+  const result = await api(`/api/apps/${encodeURIComponent(chat.instanceId)}/view/${encodeURIComponent(view)}?${query}`, {
+    signal, timeout, reloadOnSignOut,
+  });
+  if (result?.instanceId !== chat.instanceId || result.appId !== 'local-chat'
+    || (result.view && result.view.id !== view) || !Array.isArray(result.data?.items)
+    || (result.data.roomId !== undefined && result.data.roomId !== roomId)) {
     throw new Error(t('Cannot confirm the Local Chat view. Retry or inspect Apps.', '暂时无法打开本地对话，请重试或前往「应用与账号」检查。'));
   }
-  return current;
 }

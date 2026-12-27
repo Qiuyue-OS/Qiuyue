@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { setImmediate } from 'node:timers/promises';
+import { parseHTML } from 'linkedom';
+import { render } from 'preact';
+import { act } from 'preact/test-utils';
 import { lifeActivity, lifePhase } from '../src/webui/life/preview.js';
 import { LifeAccess, lifeCookie, lifetime } from '../src/webui/life/access.js';
 import { awaitingLifeStartup, openLifeAtLaunch } from '../src/webui/public/setup-flow.js';
@@ -23,12 +26,16 @@ test('Life publishes a phase, never the activity of another conversation, and di
   assert.equal(lifeActivity({ ...data, connected: false }, true), undefined);
 });
 
-test('A desktop with a ready conversation opens Life without overriding explicit recovery links or preferences', () => {
+test('Desktop launch requires confirmed readiness and respects recovery links and preferences', () => {
   const overview = {
-    desktop: { desktop: true }, config: { valid: true }, daemon: { changed: [] },
+    desktop: { desktop: true }, config: { valid: true }, daemon: { changed: [] }, status: { ready: true },
     onboarding: { ready: true, hasEnabledLocalChat: true, configExists: true },
   };
   assert.equal(openLifeAtLaunch(overview, ''), true);
+  for (const status of [undefined, null, {}, { ready: false }, { ready: 1 }]) {
+    assert.equal(openLifeAtLaunch({ ...overview, status }, ''), false);
+  }
+  assert.equal(openLifeAtLaunch({ ...overview, service: { ActiveState: 'deactivating' } }, ''), false);
   assert.equal(openLifeAtLaunch(overview, '#/overview'), false);
   assert.equal(openLifeAtLaunch(overview, '#/config/raw'), false);
   assert.equal(openLifeAtLaunch({ ...overview, desktop: { desktop: true, settings: { openLife: false } } }, ''), false);
@@ -65,6 +72,45 @@ test('Life access is single use, scoped, revocable and time limited', () => {
   access.clear();
   assert.equal(access.redeem(pending.code, 'a', 11), undefined);
 });
+
+for (const mode of ['desktop', 'offline', 'paired', 'browser']) {
+  test('Life checks updates only for a desktop operator and stays usable (' + mode + ')', async t => {
+    const { document } = parseHTML('<html><body><div id="life"></div></body></html>');
+    const root = document.getElementById('life')!;
+    const window = Object.assign(new EventTarget(), mode === 'browser' ? {} : {
+      __TAURI_INTERNALS__: { invoke: async () => false },
+    });
+    const globals = { document, window, location: { hash: '' }, navigator: { language: 'en' } };
+    for (const [key, value] of Object.entries(globals)) {
+      const previous = Object.getOwnPropertyDescriptor(globalThis, key);
+      Object.defineProperty(globalThis, key, { configurable: true, value });
+      deferCleanup(t, () => {
+        if (previous) Object.defineProperty(globalThis, key, previous);
+        else Reflect.deleteProperty(globalThis, key);
+      });
+    }
+    deferCleanup(t, () => render(null, root));
+    const requests: string[] = [];
+    t.mock.method(globalThis, 'fetch', async (path: string, init: RequestInit) => {
+      requests.push(init.method + ' ' + path);
+      if (path === '/api/life') return Response.json({
+        revision: 'initial', name: 'River', lang: 'en', phase: 'idle', operator: mode !== 'paired',
+        configured: true, messages: [], stories: [],
+      });
+      if (path === '/api/desktop/updates' && mode !== 'offline') return Response.json({ updateAvailable: true });
+      throw new TypeError('offline');
+    });
+    await act(async () => { await import(`../src/webui/public/life/main.js?updates=${mode}`); await setImmediate(); });
+    await act(() => setImmediate());
+    await act(() => setImmediate());
+    assert.ok(root.querySelector('.life-moment'));
+    const desktop = mode === 'desktop' || mode === 'offline';
+    assert.deepEqual(requests, desktop ? ['GET /api/life', 'GET /api/desktop/updates'] : ['GET /api/life']);
+    const management = root.querySelector('.life-tools a[href="/#/overview"]');
+    assert.equal(Boolean(management), mode !== 'paired');
+    assert.equal(management?.getAttribute('data-update') === 'true', mode === 'desktop');
+  });
+}
 
 test('Life route accepts exact encoded references and ignores malformed or management paths', () => {
   assert.deepEqual(lifeRoute('#/stories/photo%2F%23%3F'), { tab: 'stories', id: 'photo/#?' });
