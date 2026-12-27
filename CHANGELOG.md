@@ -6,6 +6,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Changed
+
+- On the website, one mouse-wheel gesture moves between the full-screen illustrated story and the product overview. The navigation bar switches between light and dark colors to match the visible section.
+
 ## [0.2.0] - 2026-12-27
 
 ### Added
