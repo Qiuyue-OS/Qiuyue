@@ -28,6 +28,7 @@ const windows = { userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)', platfo
 function openSite(
   language: 'zh' | 'en' = 'zh', hash = '#product', entry: 'root' | 'en' = 'root',
   navigator: object = windows, fetch?: (url: string) => Promise<unknown>,
+  viewport?: object,
 ) {
   const sourceHtml = entry === 'en' ? enHtml : html;
   const { document, window } = parseHTML(sourceHtml);
@@ -55,7 +56,7 @@ function openSite(
     setItem(key: string, value: string) { localStorageWrites.push([key, value]); },
   };
   runInNewContext(app, {
-    document, window, URL, location, history, localStorage,
+    document, window: viewport ? Object.setPrototypeOf(viewport, window) : window, URL, location, history, localStorage,
     addEventListener: window.addEventListener.bind(window),
     navigator, fetch, AbortSignal,
     matchMedia: () => ({ matches: false }),
@@ -368,6 +369,50 @@ test('the three-day sample keeps the photo, sketch and cover local, reversible a
     assert.match(get('[data-art="sketch"] img').getAttribute('alt')!, language === 'zh' ? /blue pencil/ : /蓝色铅笔/);
     assertTarget(page, 'windows');
   }
+});
+
+test('one wheel gesture turns the introduction and the bar follows the visible section', () => {
+  const view = {
+    innerHeight: 800, scrollY: 0,
+    scrollTo({ top }: ScrollToOptions) { this.scrollY = top!; },
+    requestAnimationFrame(step: FrameRequestCallback) { step(performance.now() + 500); return 0; },
+  };
+  const { document, get } = openSite('zh', '', 'root', windows, undefined, view);
+  const win = document.defaultView!;
+  for (const [section, offset] of [['#product', 800], ['#start', 4000]] as const) {
+    const element = get(section);
+    const rect = element.getBoundingClientRect();
+    element.getBoundingClientRect = () => ({
+      ...rect, top: offset - view.scrollY, bottom: offset + view.innerHeight - view.scrollY,
+    });
+  }
+  function wheel(selector: string, deltaY: number, timeStamp: number, options = {}) {
+    const event = new win.Event('wheel', { bubbles: true, cancelable: true });
+    get(selector).dispatchEvent(Object.assign(event, { deltaX: 0, deltaY, timeStamp, ...options }));
+    return event.defaultPrevented;
+  }
+  function check(y: number, dark: boolean) {
+    win.dispatchEvent(new win.Event('scroll'));
+    assert.equal(view.scrollY, y);
+    assert.equal(get('[data-top]').classList.contains('dark'), dark);
+  }
+  check(0, false);
+  assert.equal(wheel('#playground', 90, 100, { ctrlKey: true }), false);
+  assert.equal(wheel('#playground', 5, 200, { deltaX: 20 }), false);
+  assert.ok(wheel('#playground', 90, 300));
+  check(800, true);
+  assert.ok(wheel('#product', 12, 330));
+  assert.equal(wheel('#product', 90, 900), false);
+  view.scrollY += 90;
+  assert.ok(wheel('#product', -120, 1300));
+  check(800, true);
+  assert.ok(wheel('[data-top]', -90, 1800));
+  check(0, false);
+  view.scrollY = 1600;
+  assert.equal(wheel('#life', -90, 2300), false);
+  check(1600, false);
+  view.scrollY = 4000;
+  check(4000, true);
 });
 
 test('story keyboard navigation is scoped to the story and follows the active print', () => {

@@ -87,16 +87,88 @@ function tabs(list, select) {
   });
 }
 
-/* ---------- sticky top bar ---------- */
+/* ---------- full-screen introduction and sticky top bar ---------- */
 const topBar = $('[data-top]');
-const paintTopBar = () => topBar.classList.toggle('scrolled', (typeof scrollY === 'number' ? scrollY : 0) > 8);
-if (typeof addEventListener === 'function') addEventListener('scroll', paintTopBar, { passive: true });
-paintTopBar();
+const story = $('#playground');
+const product = $('#product');
+const startSection = $('#start');
+let atProduct = false;
+
+function paintTopBar() {
+  const line = window.innerHeight / 3;
+  const coversLine = ({ top, bottom }) => top <= line && bottom > line;
+  const hero = product.getBoundingClientRect();
+  atProduct = Math.abs(hero.top) <= 1;
+  const dark = coversLine(hero) || coversLine(startSection.getBoundingClientRect());
+  topBar.classList.toggle('scrolled', window.scrollY > 8);
+  topBar.classList.toggle('dark', dark);
+}
+window.addEventListener('scroll', paintTopBar, { passive: true });
+window.addEventListener('resize', () => {
+  if (atProduct && !phone.matches) product.scrollIntoView({ behavior: 'instant' });
+  paintTopBar();
+});
+
+let turnDirection = 0;
+let lastWheel = 0;
+let turnFrame;
+
+function cancelTurn() {
+  if (turnFrame) window.cancelAnimationFrame(turnFrame);
+  turnFrame = null;
+}
+window.addEventListener('hashchange', cancelTurn);
+window.addEventListener('keydown', event => {
+  if (['PageUp', 'PageDown', 'Home', 'End', 'ArrowUp', 'ArrowDown', ' '].includes(event.key)) cancelTurn();
+});
+
+function slideBy(distance) {
+  cancelTurn();
+  const start = window.scrollY;
+  const started = window.performance.now();
+  function step(now) {
+    const progress = reduceMotion ? 1 : Math.min(1, Math.max(0, now - started) / 340);
+    const eased = progress * progress * (3 - 2 * progress);
+    window.scrollTo({ top: start + distance * eased, behavior: 'instant' });
+    turnFrame = progress < 1 ? window.requestAnimationFrame(step) : null;
+  }
+  turnFrame = window.requestAnimationFrame(step);
+}
+
+function turnIntro(event) {
+  if (phone.matches || !event.cancelable || event.defaultPrevented || event.ctrlKey || event.metaKey ||
+      event.altKey || event.shiftKey || Math.abs(event.deltaY) <= Math.abs(event.deltaX) || $('dialog[open]')) return;
+
+  // Absorb the remainder of one trackpad gesture, including its momentum.
+  const direction = Math.sign(event.deltaY);
+  if (direction === turnDirection && (turnFrame || event.timeStamp - lastWheel < 150)) {
+    lastWheel = event.timeStamp;
+    event.preventDefault();
+    return;
+  }
+
+  // Let taller content scroll. Coming back from below, land on the product first.
+  const { top, bottom } = product.getBoundingClientRect();
+  if (top > window.innerHeight + 1 || bottom <= 0) return;
+  const fromBelow = top < -1;
+  if (fromBelow) {
+    const unit = event.deltaMode === 1 ? parseFloat(getComputedStyle(product).lineHeight)
+      : event.deltaMode === 2 ? window.innerHeight : 1;
+    if (top < event.deltaY * unit) return;
+  }
+  const distance = direction > 0 || fromBelow ? top : top - window.innerHeight;
+  if (Math.abs(distance) <= 1) return;
+
+  event.preventDefault();
+  turnDirection = direction;
+  lastWheel = event.timeStamp;
+  slideBy(distance);
+}
+for (const panel of [story, product, topBar]) panel.addEventListener('wheel', turnIntro, { passive: false });
 
 /* ---------- three days at the desk ---------- */
 // Only switch between the published examples. The story never reads a file,
 // saves a choice, or submits anything to a model or chat service.
-const story = $('#playground');
 const scenes = $$('[data-scene]', story);
 const prints = $$('[data-art]', story);
 const pages = $$('[data-page]', story);
@@ -760,3 +832,4 @@ if (typeof addEventListener === 'function') {
 
 applyLanguage(lang);
 followLegacyHash();
+paintTopBar();
