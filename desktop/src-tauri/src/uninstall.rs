@@ -285,10 +285,12 @@ mod platform {
                 let wide = &row[start / 2..(start + len) / 2];
                 let name = OsString::from_wide(wide);
                 // Never let a malformed record turn join() into a new path.
-                ensure(!name
-                    .as_encoded_bytes()
-                    .iter()
-                    .any(|b| matches!(b, 0 | b'/' | b'\\' | b':')))?;
+                ensure(
+                    !name
+                        .as_encoded_bytes()
+                        .iter()
+                        .any(|b| matches!(b, 0 | b'/' | b'\\' | b':')),
+                )?;
                 if name != "." && name != ".." {
                     names.push(name);
                 }
@@ -580,9 +582,7 @@ impl Cleanup {
         self.verify_cache()?;
         let marked = self.marker.file.is_some();
         if marked {
-            clear_children(&self.profile, Some(PROFILE_LOCK), || {
-                self.verify_profile()
-            })?;
+            clear_children(&self.profile, Some(PROFILE_LOCK), || self.verify_profile())?;
             self.profile.verify()?;
             self.marker.remove()?;
         }
