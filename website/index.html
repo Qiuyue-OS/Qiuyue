@@ -6,7 +6,7 @@
 <title>秋月 OS｜不同应用里的同一个数字生命</title>
 <meta name="description" content="秋月 OS 是开源数字生命操作系统，让同一个 AI 伙伴在不同应用里延续自己的生活，从每天的经历中养成自己的习惯。">
 <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1">
-<meta name="theme-color" content="#fcfbf9">
+<meta name="theme-color" content="#faf8f2">
 <link rel="canonical" href="https://qiuyue-os.github.io/">
 <link rel="alternate" hreflang="zh-CN" href="https://qiuyue-os.github.io/">
 <link rel="alternate" hreflang="en" href="https://qiuyue-os.github.io/en/">
@@ -42,7 +42,7 @@
       "url": "https://qiuyue-os.github.io/",
       "logo": {
         "@type": "ImageObject",
-        "url": "https://qiuyue-os.github.io/assets/favicon.svg"
+        "url": "https://qiuyue-os.github.io/assets/moon.svg"
       },
       "sameAs": [
         "https://github.com/Qiuyue-OS",
@@ -136,7 +136,7 @@
   ]
 }
 </script>
-<link rel="icon" type="image/svg+xml" href="assets/favicon.svg">
+<link rel="icon" type="image/svg+xml" href="assets/moon.svg">
 <link rel="modulepreload" href="i18n.js">
 <link rel="stylesheet" href="fonts.css">
 <link rel="stylesheet" href="styles.css">
@@ -181,10 +181,11 @@
 <script type="module" src="app.js"></script>
 </head>
 <body id="top">
-<a class="skip" href="#product" data-t="skip">跳到产品界面</a>
+<a class="skip" href="#product" data-t="skip">跳到产品介绍</a>
 
 <svg class="sprite" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
-  <symbol id="i-logo" viewBox="0 0 64 64"><rect width="64" height="64" rx="16" fill="#B44D19"/><path d="M43 10a22 22 0 1 0 10 35A21 21 0 0 1 43 10Z" fill="#FFE9A8"/></symbol>
+  <symbol id="i-chevron" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></symbol>
+  <symbol id="i-compare" viewBox="0 0 24 24"><path d="M12 2v20M8 5H3v14h5M16 5h5v14h-5"/></symbol>
   <symbol id="i-git" viewBox="0 0 24 24"><path d="M12 2C6.48 2 2 6.58 2 12.23c0 4.52 2.87 8.35 6.84 9.7.5.1.68-.22.68-.49 0-.24-.01-.88-.01-1.73-2.78.62-3.37-1.37-3.37-1.37-.45-1.18-1.11-1.49-1.11-1.49-.91-.64.07-.63.07-.63 1 .07 1.53 1.05 1.53 1.05.9 1.57 2.35 1.12 2.92.86.09-.66.35-1.12.63-1.38-2.22-.26-4.55-1.14-4.55-5.08 0-1.12.39-2.04 1.03-2.76-.1-.26-.45-1.3.1-2.71 0 0 .84-.28 2.75 1.05a9.3 9.3 0 0 1 5.02 0c1.91-1.33 2.75-1.05 2.75-1.05.55 1.41.2 2.45.1 2.71.64.72 1.03 1.64 1.03 2.76 0 3.95-2.34 4.82-4.57 5.07.36.32.68.94.68 1.9 0 1.37-.01 2.48-.01 2.82 0 .27.18.59.69.49A10.22 10.22 0 0 0 22 12.23C22 6.58 17.52 2 12 2Z"/></symbol>
   <symbol id="i-expand" viewBox="0 0 24 24"><path d="M14 5h5v5M19 5l-6 6M10 19H5v-5M5 19l6-6"/></symbol>
   <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
@@ -205,25 +206,77 @@
 </svg>
 
 <header class="top" data-top>
-  <div class="wrap top-row">
-    <a class="brand" href="#top" aria-label="秋月 OS 首页" data-aria="brandAria"><svg aria-hidden="true"><use href="#i-logo"/></svg><span data-t="brand">秋月 OS</span></a>
-    <nav class="top-nav" aria-label="页面导航" data-aria="navAria">
-      <a href="#life" data-t="navLife">自主生活</a>
-      <a href="#group" data-t="navGroup">群聊</a>
-      <a href="#memory" data-t="navMemory">记忆</a>
-      <a href="#persona" data-t="navPersona">人设</a>
-      <a href="#apps" data-t="navApps">接入</a>
-    </nav>
-    <div class="top-end">
-      <a class="top-git" href="https://github.com/Qiuyue-OS/Qiuyue" target="_blank" rel="noopener noreferrer" aria-label="GitHub 仓库" data-aria="gitAria"><svg aria-hidden="true" class="fill"><use href="#i-git"/></svg><span>GitHub</span></a>
+  <div class="top-row">
+    <a class="brand" href="#top" aria-label="秋月 OS 首页" data-aria="brandAria"><img class="moon" src="assets/moon.svg" width="40" height="36" alt=""><span data-t="brand">秋月 OS</span></a>
+    <nav class="top-end" aria-label="页面导航" data-aria="navAria">
+      <a class="top-git" href="https://github.com/Qiuyue-OS/Qiuyue" target="_blank" rel="noopener noreferrer" aria-label="GitHub 仓库" data-aria="gitAria"><svg aria-hidden="true" class="fill"><use href="#i-git"/></svg></a>
       <a class="lang-switch" id="language" href="en/" lang="en" hreflang="en" aria-label="Switch to English">EN</a>
-      <a class="btn btn-small btn-primary" href="#download" data-download data-t="navDownload">下载选项</a>
-    </div>
+      <a class="top-guide" data-doc href="https://github.com/Qiuyue-OS/Qiuyue/blob/main/docs/usage.zh.md" target="_blank" rel="noopener noreferrer" data-t="navGuide">使用指南</a>
+      <a class="btn btn-small btn-line" href="#download" data-download><svg aria-hidden="true"><use href="#i-down"/></svg><span data-t="navDownload">下载桌面版</span></a>
+    </nav>
   </div>
 </header>
 
 <main id="main">
-<section class="hero" aria-labelledby="h1">
+<section class="story" id="playground" data-day="1" aria-label="互动故事，从黄昏到专辑封面" data-aria="story">
+  <div class="story-copy">
+    <div aria-live="polite" aria-atomic="true">
+      <p class="story-count"><span data-t="story">互动故事</span><span><span data-current-day>01</span> / 03</span></p>
+      <div data-scene>
+        <p class="story-title" data-lines="photo"><span>你随手拍了</span><span>一张黄昏。</span></p>
+        <p class="story-line" data-t="photoLine">第三天，秋月会发来什么？</p>
+      </div>
+      <div data-scene hidden>
+        <p class="story-title" data-lines="sketch"><span>她圈出了</span><span>一扇窗。</span></p>
+        <p class="story-line" data-t="sketchLine">「整条街，我最喜欢这盏灯。」</p>
+      </div>
+      <div data-scene hidden>
+        <p class="story-title" data-lines="cover"><span>你的黄昏，</span><span>她的封面。</span></p>
+        <p class="story-line" data-t="coverLine">「这张专辑就叫《为你留灯》。」</p>
+      </div>
+    </div>
+    <div class="story-actions">
+      <div class="story-buttons">
+        <button class="story-turn" type="button" data-turn hidden>
+          <span data-t="sendPhoto">发给秋月</span><svg aria-hidden="true"><use href="#i-arrow"/></svg>
+        </button>
+        <a class="story-get" href="#download" hidden><span data-t="getOS">下载秋月 OS</span><svg aria-hidden="true"><use href="#i-down"/></svg></a>
+      </div>
+      <a class="story-turn" href="#product" data-story-fallback data-t="storyFallback">认识秋月 OS</a>
+      <p class="story-note" data-t="storyNote">示例故事 · 无需上传或登录</p>
+    </div>
+  </div>
+
+  <div class="story-art">
+    <img class="desk" src="assets/evening-desk.webp" width="1586" height="992" alt="" fetchpriority="high">
+    <button type="button" class="print" data-art="photo" aria-haspopup="dialog" aria-label="放大黄昏原照" data-aria="openPhoto" disabled>
+      <img src="assets/evening-photo.webp" alt="黄昏时，电线划过远处的屋顶和橙粉色的天空" data-alt="photo" width="880" height="880">
+      <span class="print-caption"><span data-t="photoDate">12 月 24 日</span><img class="moon" src="assets/moon.svg" width="40" height="36" alt=""></span>
+    </button>
+    <button type="button" class="print" data-art="sketch" aria-haspopup="dialog" aria-label="放大草图，与原照对照" data-aria="openSketch" hidden>
+      <img src="assets/evening-sketch.webp" alt="秋月用蓝色铅笔勾出天际线，圈出右下角亮着的窗" data-alt="sketch" width="880" height="880">
+      <span class="print-caption"><span data-t="sketchDate">12 月 25 日</span><img class="moon" src="assets/moon.svg" width="40" height="36" alt=""></span>
+    </button>
+    <button type="button" class="print" data-art="cover" aria-haspopup="dialog" aria-label="放大专辑封面，与原照对照" data-aria="openCover" hidden>
+      <img src="assets/evening-cover.webp" alt="专辑封面上，深蓝的街区里有一扇明黄的窗" data-alt="cover" width="880" height="880">
+      <span class="print-caption"><span data-t="coverDate">12 月 26 日</span><img class="moon" src="assets/moon.svg" width="40" height="36" alt=""></span>
+    </button>
+  </div>
+  <div class="story-foot">
+    <div class="story-controls" role="group" aria-label="翻阅故事" data-aria="storyControls" hidden>
+      <button type="button" data-prev aria-label="前一天" data-aria="previousDay"><svg aria-hidden="true"><use href="#i-chevron"/></svg></button>
+      <button type="button" data-next aria-label="后一天" data-aria="nextDay"><svg aria-hidden="true"><use href="#i-chevron"/></svg></button>
+      <div class="story-pages">
+        <button type="button" data-page aria-label="第一天，你的照片" data-aria="day1" aria-current="step"></button>
+        <button type="button" data-page aria-label="第二天，秋月的草图" data-aria="day2"></button>
+        <button type="button" data-page aria-label="第三天，专辑封面" data-aria="day3"></button>
+      </div>
+    </div>
+    <a class="story-artist" href="#persona"><img src="assets/portrait.webp" width="44" height="44" alt=""><span data-t="artist">秋月 · 虚拟独立歌手</span></a>
+  </div>
+</section>
+
+<section class="hero" id="product" aria-labelledby="h1">
   <div class="wrap">
     <div class="hero-head">
       <div class="hero-copy">
@@ -233,24 +286,20 @@
         <p class="lead phrases" data-phrases="lead"><span class="nb">从 QQ 到 Discord，</span><span class="nb">陪你聊天的还是同一个 AI 伙伴，</span><span class="nb">有自己的个性和经历。</span></p>
         <div class="actions">
           <a class="btn btn-primary" href="#download" data-download><svg aria-hidden="true"><use href="#i-down"/></svg><span data-t="ctaDownload">选择电脑系统</span></a>
-          <a class="btn btn-line" href="#product"><span data-t="ctaProduct">查看产品</span><svg aria-hidden="true"><use href="#i-arrow"/></svg></a>
+          <a class="btn btn-line" href="#life"><span data-t="ctaProduct">探索功能</span><svg aria-hidden="true"><use href="#i-arrow"/></svg></a>
         </div>
         <p class="download-info" hidden><span data-target></span><a data-choose href="#download" data-t="allSystems">其他系统</a></p>
         <p class="meta phrases" data-phrases="meta"><span class="nb">MIT 开源 ·</span> <span class="nb">Windows / macOS / Linux ·</span> <span class="nb">需自备能看图的模型</span></p>
       </div>
-      <figure class="mascot">
-        <img src="assets/qiuyue-mascot.webp" width="376" height="760" alt="秋月，秋月 OS 的看板娘：浅紫色长发，戴着耳机" data-mascot-img>
-        <figcaption data-t="mascotCaption">看板娘 秋月</figcaption>
-      </figure>
     </div>
-
-    <figure class="window product" id="product">
-      <picture>
-        <source media="(max-width: 760px)" srcset="assets/chronicle-zh-mobile.webp" width="1068" height="1659" data-hero-mobile>
-        <img src="assets/chronicle-zh-desktop.webp" width="2470" height="1921" fetchpriority="high" data-ui-desktop="950" data-ui-phone="356" data-hero-desktop alt="秋月 OS 生活记录页实机界面：秋月的一天，2026 年 12 月 23 日，当日速览、跨天追求和从早到晚的记录。">
-      </picture>
-      <figcaption><span data-t="heroCaption">「生活记录」实机界面</span><button type="button" class="zoom" data-zoom><svg aria-hidden="true"><use href="#i-expand"/></svg><span data-t="zoomLabel">放大</span></button></figcaption>
-    </figure>
+    <nav class="top-nav" aria-label="探索功能" data-aria="explore">
+      <a href="#life" data-t="navLife">自主生活</a>
+      <a href="#group" data-t="navGroup">群聊</a>
+      <a href="#memory" data-t="navMemory">记忆</a>
+      <a href="#persona" data-t="navPersona">人设</a>
+      <a href="#apps" data-t="navApps">接入</a>
+      <a href="#start" data-t="startLabel">开始使用</a>
+    </nav>
   </div>
 </section>
 
@@ -259,7 +308,7 @@
     <div class="split-copy">
       <p class="label"><b>01</b><span data-t="lifeLabel">自主生活</span></p>
       <h2 id="h-life" data-lines="lifeHeading"><span>没人找时，</span><span>TA 忙自己的。</span></h2>
-      <p class="body phrases" data-phrases="lifeBody"><span class="nb">看什么、</span><span class="nb">追什么、</span><span class="nb">什么时候睡，</span><span class="nb">照着你写的人设，</span><span class="nb">由 TA 自己拿主意。</span><span class="nb">做过的事按时间记在</span><span class="nb">「生活记录」里。</span></p>
+      <p class="body phrases" data-phrases="lifeBody"><span class="nb">开启自主生活后，</span><span class="nb">TA 可以接着做昨天的事。</span><span class="nb">接好绘图模型，</span><span class="nb">秋月就能像故事里那样，</span><span class="nb">参考你发的照片画一张封面。</span><span class="nb">翻开</span><span class="nb">「生活记录」，</span><span class="nb">看看她今天做了什么。</span></p>
       <div class="rows" role="tablist" aria-label="在生活记录里看" data-aria="lifeTabsAria" aria-orientation="vertical">
         <button type="button" role="tab" id="lt-online" aria-selected="true" aria-controls="day-card" data-focus="online"><b data-t="lifeTabOnlineTitle">找东西看</b><span data-t="lifeTabOnlineDesc">读网页、刷订阅和视频</span></button>
         <button type="button" role="tab" id="lt-pursuit" aria-selected="false" aria-controls="day-card" data-focus="pursuit" tabindex="-1"><b data-t="lifeTabPursuitTitle">追好几天的事</b><span data-t="lifeTabPursuitDesc">一部剧、一本书、一个爱好，记着做到哪了</span></button>
@@ -268,6 +317,13 @@
       </div>
       <p class="row-desc" data-row-desc aria-hidden="true">读网页、刷订阅和视频</p>
       <a class="guide-link" href="guides/autonomous-life/" data-guide="autonomous-life"><span data-t="guide-autonomous-life">没人聊天时，TA 怎样过自己的一天？</span><svg aria-hidden="true"><use href="#i-arrow"/></svg></a>
+      <figure class="window product">
+        <picture>
+          <source media="(max-width: 760px)" srcset="assets/chronicle-zh-mobile.webp" width="1068" height="1659" data-hero-mobile>
+          <img src="assets/chronicle-zh-desktop.webp" width="2470" height="1921" loading="lazy" data-ui-desktop="950" data-ui-phone="356" data-hero-desktop alt="秋月 OS 生活记录页实机界面：秋月的一天，2026 年 12 月 23 日，当日速览、跨天追求和从早到晚的记录。">
+        </picture>
+        <figcaption><span data-t="heroCaption">「生活记录」实机界面</span><button type="button" class="zoom" data-zoom><svg aria-hidden="true"><use href="#i-expand"/></svg><span data-t="zoomLabel">放大</span></button></figcaption>
+      </figure>
     </div>
 
     <div class="card day" id="day-card" role="tabpanel" aria-labelledby="lt-online">
@@ -627,7 +683,7 @@ npm start -- webui --config config.json   # 另开一个终端</code></pre><butt
 <footer class="foot" id="docs">
   <div class="wrap">
     <div class="foot-row">
-      <a class="brand" href="#top"><svg aria-hidden="true"><use href="#i-logo"/></svg><span data-t="brand">秋月 OS</span></a>
+      <a class="brand" href="#top"><img class="moon" src="assets/moon.svg" width="40" height="36" alt=""><span data-t="brand">秋月 OS</span></a>
       <nav aria-label="项目链接" data-aria="footerNavAria">
         <a data-doc href="https://github.com/Qiuyue-OS/Qiuyue/blob/main/docs/usage.zh.md" target="_blank" rel="noopener noreferrer" data-t="footDocs">使用文档</a>
         <a data-doc href="https://github.com/Qiuyue-OS/Qiuyue/blob/main/docs/apps.zh.md" target="_blank" rel="noopener noreferrer" data-t="footApps">应用与账号</a>
@@ -640,6 +696,21 @@ npm start -- webui --config config.json   # 另开一个终端</code></pre><butt
   </div>
 </footer>
 
+<dialog class="art-view" data-art-view aria-labelledby="art-title">
+  <div class="art-bar">
+    <p id="art-title"></p>
+    <button type="button" data-close-art aria-label="关闭" data-aria="lbCloseAria"><svg aria-hidden="true"><use href="#i-close"/></svg></button>
+  </div>
+  <div class="art-pair" data-pair></div>
+  <div class="art-adjust" data-adjust>
+    <label for="art-mix" data-t="compareHint">拖动滑块，看看照片是怎样变成画的</label>
+    <div>
+      <span data-t="photoLabel">原照</span>
+      <input type="range" id="art-mix" min="0" max="100" value="50">
+      <span data-result-label></span>
+    </div>
+  </div>
+</dialog>
 <dialog class="download-dialog" data-download-dialog aria-label="选择系统" data-aria="osAria">
   <button type="button" data-dismiss aria-label="关闭" data-aria="lbCloseAria"><svg aria-hidden="true"><use href="#i-close"/></svg></button>
 </dialog>

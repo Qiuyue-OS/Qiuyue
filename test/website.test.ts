@@ -297,6 +297,103 @@ test('homepage guide links follow the chosen language on static entries and afte
   }
 });
 
+test('the three-day sample keeps the photo, sketch and cover local, reversible and bilingual', async () => {
+  for (const language of ['zh', 'en'] as const) {
+    const requests: string[] = [];
+    const entry = language === 'zh' ? 'root' : 'en';
+    const page = openSite(language, '#playground', entry, windows, async url => {
+      requests.push(url);
+      throw Error('offline');
+    });
+    const { get, document, click, location, localStorageWrites } = page;
+    const checkDay = (day: number, art: string) => {
+      assert.equal(get('#playground').dataset.day, String(day));
+      assert.equal(get('[data-current-day]').textContent, '0' + day);
+      assert.equal(document.querySelectorAll('[data-art]:not([hidden])').length, 1);
+      assert.equal(get('[data-art]:not([hidden])').dataset.art, art);
+      assert.equal(document.querySelectorAll('[data-scene]:not([hidden])').length, 1);
+      assert.equal(get('[data-scene]:not([hidden]) .story-title').dataset.lines, art);
+      assert.equal(document.querySelectorAll('[data-page][aria-current="step"]').length, 1);
+      assert.equal(get('[data-page][aria-current]').dataset.aria, 'day' + day);
+      assert.equal(get('[data-prev]').getAttribute('aria-disabled'), String(day === 1));
+      assert.equal(get('.story-get').hidden, day !== 3);
+    };
+    assert.match(get('.story-note').textContent!, language === 'zh' ? /示例.*无需上传/ : /Sample.*No upload/);
+    assert.equal(document.querySelector('#playground :is(form, textarea, input, [contenteditable])'), null);
+    assert.ok(get('[data-story-fallback]').hidden);
+    click('[data-prev]');
+    checkDay(1, 'photo');
+    click('[data-art="photo"]');
+    assert.ok(get('[data-art-view]').hasAttribute('open'));
+    assert.ok(get('[data-adjust]').hidden);
+    assert.equal(document.querySelectorAll('[data-pair] img').length, 1);
+    click('[data-close-art]');
+    click('[data-turn]');
+    checkDay(2, 'sketch');
+    click('[data-art="sketch"]');
+    assert.equal(get('[data-pair] img + img').dataset.alt, 'sketch');
+    click('[data-close-art]');
+    click('[data-prev]');
+    checkDay(1, 'photo');
+    click('[data-next]');
+    checkDay(2, 'sketch');
+    click('[data-turn]');
+    checkDay(3, 'cover');
+    assert.equal(get('.story-get').getAttribute('href'), '#download');
+    assert.equal(get('[data-turn]').getAttribute('aria-haspopup'), 'dialog');
+    click('[data-turn]');
+    assert.ok(get('[data-art-view]').hasAttribute('open'));
+    assert.equal(get('[data-adjust]').hidden, false);
+    assert.deepEqual([...document.querySelectorAll('[data-pair] img')].map(img => img.getAttribute('data-alt')), ['photo', 'cover']);
+    const slider = get('#art-mix') as HTMLInputElement;
+    for (const position of ['0', '74', '100']) {
+      slider.value = position;
+      slider.dispatchEvent(new document.defaultView!.Event('input'));
+      assert.equal(get('[data-pair]').style.getPropertyValue('--mix'), position + '%');
+      assert.ok(slider.getAttribute('aria-valuetext')?.includes(position + '%'));
+    }
+    click('[data-close-art]');
+    assert.equal(get('[data-art-view]').hasAttribute('open'), false);
+    click('[data-next]');
+    checkDay(1, 'photo');
+    click('[data-aria="day2"]');
+    checkDay(2, 'sketch');
+    await afterLookup();
+    assert.deepEqual(localStorageWrites, []);
+    assert.deepEqual(requests, ['https://api.github.com/repos/Qiuyue-OS/Qiuyue/releases/latest']);
+    click('#language');
+    checkDay(2, 'sketch');
+    assert.equal(location.hash, '#playground');
+    assert.match(get('[data-turn]').textContent!, language === 'zh' ? /day three/ : /第三天/);
+    assert.match(get('[data-art="sketch"] img').getAttribute('alt')!, language === 'zh' ? /blue pencil/ : /蓝色铅笔/);
+    assertTarget(page, 'windows');
+  }
+});
+
+test('story keyboard navigation is scoped to the story and follows the active print', () => {
+  const { document, get } = openSite('en', '#playground');
+  function press(selector: string, key: string) {
+    const event = new document.defaultView!.Event('keydown', { bubbles: true, cancelable: true });
+    get(selector).dispatchEvent(Object.assign(event, { key }));
+    return event.defaultPrevented;
+  }
+  assert.equal(press('[data-editor]', 'ArrowRight'), false);
+  assert.equal(get('#playground').dataset.day, '1');
+  const focused: string[] = [];
+  for (const print of document.querySelectorAll<HTMLElement>('[data-art]')) {
+    print.addEventListener('focus', () => {
+      assert.equal(print.hidden, false);
+      focused.push(print.dataset.art!);
+    });
+  }
+  assert.ok(press('[data-art="photo"]', 'ArrowRight'));
+  assert.ok(press('[data-art="sketch"]', 'End'));
+  assert.ok(press('[data-art="cover"]', 'ArrowLeft'));
+  assert.ok(press('[data-art="sketch"]', 'Home'));
+  assert.deepEqual(focused, ['sketch', 'cover', 'sketch', 'photo']);
+  assert.equal(get('[data-art-view]').hasAttribute('open'), false);
+});
+
 test('bilingual demos show actions, provenance and recall without tool names, enums or internal IDs', () => {
   const debug = /[a-z0-9_]+__[a-z_]+|operator_correction|memory_revision|[em]:[0-9a-f]{8}-|data-(?:memory|source)-id|factMemoryId|记忆 ID|Memory ID|>message<|>web-reader</;
   for (const file of ['index.html', 'en/index.html', 'i18n.js', 'app.js', 'llms.txt', 'llms-full.txt']) {
@@ -405,15 +502,15 @@ test('the self-hosted Chinese title uses a WOFF2 subset covering the published h
   const font = createRequire(import.meta.url)('fontkit').create(bytes);
   assert.equal(font.postscriptName, 'NotoSerifCJKsc-Regular');
   const { document } = openSite('zh');
-  const headings = document.querySelectorAll('h1, h2, .tagline, .personas h3, .get h3');
-  const chars = new Set([...headings].map(node => node.textContent).join(''));
+  const headings = document.querySelectorAll('h1, h2, .story-title, .story-line, .story-turn, .print-caption, .tagline, .personas h3, .get h3');
+  const chars = new Set([...headings].map(node => node.textContent!.trim()).join(''));
   assert.ok(chars.has('操') && chars.has('作'));
   assert.deepEqual([...chars].filter(char => !font.hasGlyphForCodePoint(char.codePointAt(0))), []);
 });
 
 test('Chinese hero, memory and download copy is covered by the self-hosted fonts', () => {
   const { document } = openSite('zh');
-  const copy = [...document.querySelectorAll('.lead, [data-phrases="memBody"], [data-picker], .download-info, [data-download], #xray, [data-memo], .recall-card, .chat, [data-day-list]')]
+  const copy = [...document.querySelectorAll('.story, .art-view, .lead, [data-phrases="memBody"], [data-picker], .download-info, [data-download], #xray, [data-memo], .recall-card, .chat, [data-day-list]')]
     .map(node => node.textContent).join('');
   for (const name of ['sans-sc', 'sans-bold-sc']) {
     const font = createRequire(import.meta.url)('fontkit').openSync(fileURLToPath(new URL(`assets/fonts/${name}.woff2`, site)));
@@ -477,6 +574,9 @@ test('the static entry and its language and installer links stay usable if a mod
     assert.equal(document.documentElement.dataset.lang, expected);
     assert.equal(document.documentElement.dataset.i18nReady, '1');
     assert.ok(document.querySelector('#language[href]'));
+    assert.ok(document.querySelector('#playground [data-story-fallback][href="#product"]:not([hidden])'));
+    assert.ok(document.querySelector('#playground [data-turn][hidden]'));
+    assert.ok(document.querySelector('#playground .story-controls[hidden]'));
     assert.equal(document.querySelectorAll('[data-installer][href]').length, 5);
   }
 });
@@ -529,7 +629,7 @@ test('localized search copy and page metadata agree with and without JavaScript 
   }
 });
 
-test('the static site preserves SEO infrastructure, minimal assets, and localized links', () => {
+test('the static site preserves SEO infrastructure, local story assets and localized links', () => {
   for (const infra of [
     '.nojekyll',
     '238270067dd21dbb5f8a34c6bc058f14.txt',
@@ -557,16 +657,17 @@ test('the static site preserves SEO infrastructure, minimal assets, and localize
   assert.equal(existsSync(new URL('train.css', site)), false, 'obsolete train.css must be removed');
 
   const { document, get, click } = openSite('zh');
-  for (const id of ['top', 'main', 'product', 'life', 'group', 'memory', 'persona', 'apps', 'start', 'docs']) {
+  for (const id of ['top', 'main', 'playground', 'product', 'life', 'group', 'memory', 'persona', 'apps', 'start', 'docs']) {
     get('#' + id);
   }
 
-  // Minimal asset invariant: only the mascot and hero screenshot appear in the page; zero images below first screen.
-  const imgs = [...document.querySelectorAll('main img, header img, footer img, svg image')];
-  assert.equal(imgs.length, 2);
-  assert.ok(imgs[0]!.closest('.mascot'));
-  assert.ok(imgs[1]!.closest('.product'));
-  assert.equal(document.querySelectorAll('main > section:not(.hero) img, main > section:not(.hero) picture, main > section:not(.hero) canvas').length, 0);
+  // Only the illustrated story and the localized Life Chronicle capture need images.
+  const storyAssets = [...document.querySelectorAll('#playground img:not(.moon)')].map(img => img.getAttribute('src'));
+  assert.deepEqual(storyAssets, ['evening-desk', 'evening-photo', 'evening-sketch', 'evening-cover', 'portrait']
+    .map(name => 'assets/' + name + '.webp'));
+  assert.equal(get('.desk').getAttribute('fetchpriority'), 'high');
+  assert.equal(get('.product img').getAttribute('loading'), 'lazy');
+  assert.equal(document.querySelectorAll('main > section:not(.story):not(#life) :is(img, picture, canvas)').length, 0);
 
   // Stylesheets reference only local existing assets and have zero @import.
   for (const stylesheet of document.querySelectorAll('link[rel=stylesheet]')) {

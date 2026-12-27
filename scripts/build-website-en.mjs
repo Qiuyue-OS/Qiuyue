@@ -125,11 +125,11 @@ export function renderEnglishHtml(zhHtml, spec = COPY.en) {
     if (val !== undefined) node.textContent = val;
   }
 
-  // Mascot & hero screenshots
-  const mascotImg = document.querySelector('[data-mascot-img]');
-  if (mascotImg) {
-    mascotImg.setAttribute('src', prefixRelative(mascotImg.getAttribute('src')));
-    mascotImg.setAttribute('alt', spec.mascotAlt);
+  // Keep story assets relative to the publishing root on both entries.
+  for (const image of document.querySelectorAll('.story img, img.moon')) {
+    image.setAttribute('src', prefixRelative(image.getAttribute('src')));
+    const key = image.getAttribute('data-alt');
+    if (key) image.setAttribute('alt', spec.alt[key]);
   }
   const heroMobile = document.querySelector('[data-hero-mobile]');
   if (heroMobile) {

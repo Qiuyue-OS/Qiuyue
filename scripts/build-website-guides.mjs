@@ -96,7 +96,7 @@ async function renderPage(guide, guides) {
 <title>${escape(title)}</title>
 <meta name="description" content="${escape(description)}">
 <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1">
-<meta name="theme-color" content="#fcfbf9">
+<meta name="theme-color" content="#faf8f2">
 <link rel="canonical" href="${url}">
 <link rel="alternate" hreflang="zh-CN" href="${zhUrl}">
 <link rel="alternate" hreflang="en" href="${enUrl}">
@@ -122,14 +122,14 @@ async function renderPage(guide, guides) {
 <script type="application/ld+json">
 ${JSON.stringify(schema, null, 2).replaceAll('<', '\\u003c')}
 </script>
-<link rel="icon" href="${base}assets/favicon.svg">
+<link rel="icon" href="${base}assets/moon.svg">
 <link rel="stylesheet" href="${base}fonts.css">
 <link rel="stylesheet" href="${base}styles.css">
 <link rel="stylesheet" href="${base}guides.css">
 </head>
 <body>
 <header class="wrap top-row">
-  <a class="brand" href="${home}" aria-label="${spec.aria.brandAria}"><img alt="" src="${base}assets/favicon.svg" width="26" height="26">${spec.ogSiteName}</a>
+  <a class="brand" href="${home}" aria-label="${spec.aria.brandAria}"><img alt="" class="moon" src="${base}assets/moon.svg" width="40" height="36">${spec.ogSiteName}</a>
   <div class="top-end">
     <a class="lang-switch" id="language" lang="${spec.langSwitchLang}" hreflang="${spec.langSwitchLang}" aria-label="${spec.langSwitchAria}" href="${base}${counterpart.path}">${spec.langSwitchLabel}</a>
     <a class="btn btn-primary btn-small" href="${home}#download">${spec.text.navDownload}</a>

@@ -6,7 +6,7 @@
 <title>Qiuyue OS – An AI Companion with One Mind Across Apps</title>
 <meta name="description" content="Qiuyue OS is an open-source Digital Life OS where one AI companion develops their own habits through experiences across the apps you connect.">
 <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1">
-<meta name="theme-color" content="#fcfbf9">
+<meta name="theme-color" content="#faf8f2">
 <link rel="canonical" href="https://qiuyue-os.github.io/en/">
 <link rel="alternate" hreflang="zh-CN" href="https://qiuyue-os.github.io/">
 <link rel="alternate" hreflang="en" href="https://qiuyue-os.github.io/en/">
@@ -42,7 +42,7 @@
       "url": "https://qiuyue-os.github.io/",
       "logo": {
         "@type": "ImageObject",
-        "url": "https://qiuyue-os.github.io/assets/favicon.svg"
+        "url": "https://qiuyue-os.github.io/assets/moon.svg"
       },
       "sameAs": [
         "https://github.com/Qiuyue-OS",
@@ -161,7 +161,7 @@
   ]
 }
 </script>
-<link rel="icon" type="image/svg+xml" href="../assets/favicon.svg">
+<link rel="icon" type="image/svg+xml" href="../assets/moon.svg">
 <link rel="modulepreload" href="../i18n.js">
 <link rel="stylesheet" href="../fonts.css">
 <link rel="stylesheet" href="../styles.css">
@@ -206,10 +206,11 @@
 <script type="module" src="../app.js"></script>
 </head>
 <body id="top">
-<a class="skip" href="#product" data-t="skip">Skip to product view</a>
+<a class="skip" href="#product" data-t="skip">Skip to product overview</a>
 
 <svg class="sprite" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
-  <symbol id="i-logo" viewBox="0 0 64 64"><rect width="64" height="64" rx="16" fill="#B44D19" /><path d="M43 10a22 22 0 1 0 10 35A21 21 0 0 1 43 10Z" fill="#FFE9A8" /></symbol>
+  <symbol id="i-chevron" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7" /></symbol>
+  <symbol id="i-compare" viewBox="0 0 24 24"><path d="M12 2v20M8 5H3v14h5M16 5h5v14h-5" /></symbol>
   <symbol id="i-git" viewBox="0 0 24 24"><path d="M12 2C6.48 2 2 6.58 2 12.23c0 4.52 2.87 8.35 6.84 9.7.5.1.68-.22.68-.49 0-.24-.01-.88-.01-1.73-2.78.62-3.37-1.37-3.37-1.37-.45-1.18-1.11-1.49-1.11-1.49-.91-.64.07-.63.07-.63 1 .07 1.53 1.05 1.53 1.05.9 1.57 2.35 1.12 2.92.86.09-.66.35-1.12.63-1.38-2.22-.26-4.55-1.14-4.55-5.08 0-1.12.39-2.04 1.03-2.76-.1-.26-.45-1.3.1-2.71 0 0 .84-.28 2.75 1.05a9.3 9.3 0 0 1 5.02 0c1.91-1.33 2.75-1.05 2.75-1.05.55 1.41.2 2.45.1 2.71.64.72 1.03 1.64 1.03 2.76 0 3.95-2.34 4.82-4.57 5.07.36.32.68.94.68 1.9 0 1.37-.01 2.48-.01 2.82 0 .27.18.59.69.49A10.22 10.22 0 0 0 22 12.23C22 6.58 17.52 2 12 2Z" /></symbol>
   <symbol id="i-expand" viewBox="0 0 24 24"><path d="M14 5h5v5M19 5l-6 6M10 19H5v-5M5 19l6-6" /></symbol>
   <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18" /></symbol>
@@ -230,25 +231,77 @@
 </svg>
 
 <header class="top" data-top="">
-  <div class="wrap top-row">
-    <a class="brand" href="#top" aria-label="Qiuyue OS home" data-aria="brandAria"><svg aria-hidden="true"><use href="#i-logo" /></svg><span data-t="brand">Qiuyue OS</span></a>
-    <nav class="top-nav" aria-label="Page navigation" data-aria="navAria">
-      <a href="#life" data-t="navLife">Daily life</a>
-      <a href="#group" data-t="navGroup">Group chat</a>
-      <a href="#memory" data-t="navMemory">Memory</a>
-      <a href="#persona" data-t="navPersona">Personas</a>
-      <a href="#apps" data-t="navApps">Apps</a>
-    </nav>
-    <div class="top-end">
-      <a class="top-git" href="https://github.com/Qiuyue-OS/Qiuyue" target="_blank" rel="noopener noreferrer" aria-label="GitHub repository" data-aria="gitAria"><svg aria-hidden="true" class="fill"><use href="#i-git" /></svg><span>GitHub</span></a>
+  <div class="top-row">
+    <a class="brand" href="#top" aria-label="Qiuyue OS home" data-aria="brandAria"><img class="moon" src="../assets/moon.svg" width="40" height="36" alt=""><span data-t="brand">Qiuyue OS</span></a>
+    <nav class="top-end" aria-label="Page navigation" data-aria="navAria">
+      <a class="top-git" href="https://github.com/Qiuyue-OS/Qiuyue" target="_blank" rel="noopener noreferrer" aria-label="GitHub repository" data-aria="gitAria"><svg aria-hidden="true" class="fill"><use href="#i-git" /></svg></a>
       <a class="lang-switch" id="language" href="../" lang="zh-CN" hreflang="zh-CN" aria-label="切换到中文">中文</a>
-      <a class="btn btn-small btn-primary" href="#download" data-download="" data-t="navDownload">Downloads</a>
-    </div>
+      <a class="top-guide" data-doc="" href="https://github.com/Qiuyue-OS/Qiuyue/blob/main/docs/usage.md" target="_blank" rel="noopener noreferrer" data-t="navGuide">User guide</a>
+      <a class="btn btn-small btn-line" href="#download" data-download=""><svg aria-hidden="true"><use href="#i-down" /></svg><span data-t="navDownload">Download</span></a>
+    </nav>
   </div>
 </header>
 
 <main id="main">
-<section class="hero" aria-labelledby="h1">
+<section class="story" id="playground" data-day="1" aria-label="Interactive story, from a sunset to an album cover" data-aria="story">
+  <div class="story-copy">
+    <div aria-live="polite" aria-atomic="true">
+      <p class="story-count"><span data-t="story">Interactive story</span><span><span data-current-day="">01</span> / 03</span></p>
+      <div data-scene="">
+        <p class="story-title" data-lines="photo"><span>You caught</span> <span>the last light.</span></p>
+        <p class="story-line" data-t="photoLine">What will Qiuyue send back on day three?</p>
+      </div>
+      <div data-scene="" hidden>
+        <p class="story-title" data-lines="sketch"><span>She circled</span> <span>one window.</span></p>
+        <p class="story-line" data-t="sketchLine">“Of all the lights on your street, I like this one best.”</p>
+      </div>
+      <div data-scene="" hidden>
+        <p class="story-title" data-lines="cover"><span>Your sky,</span> <span>her cover.</span></p>
+        <p class="story-line" data-t="coverLine">“Here’s my new album cover. I’m calling it Leave a Light On.”</p>
+      </div>
+    </div>
+    <div class="story-actions">
+      <div class="story-buttons">
+        <button class="story-turn" type="button" data-turn="" hidden>
+          <span data-t="sendPhoto">Send to Qiuyue</span><svg aria-hidden="true"><use href="#i-arrow" /></svg>
+        </button>
+        <a class="story-get" href="#download" hidden><span data-t="getOS">Get Qiuyue OS</span><svg aria-hidden="true"><use href="#i-down" /></svg></a>
+      </div>
+      <a class="story-turn" href="#product" data-story-fallback="" data-t="storyFallback">Meet Qiuyue OS</a>
+      <p class="story-note" data-t="storyNote">Sample story · No upload or sign-in</p>
+    </div>
+  </div>
+
+  <div class="story-art">
+    <img class="desk" src="../assets/evening-desk.webp" width="1586" height="992" alt="" fetchpriority="high">
+    <button type="button" class="print" data-art="photo" aria-haspopup="dialog" aria-label="Enlarge the original photo" data-aria="openPhoto" disabled>
+      <img src="../assets/evening-photo.webp" alt="Power lines above rooftops against a pink and orange dusk sky" data-alt="photo" width="880" height="880">
+      <span class="print-caption"><span data-t="photoDate">December 24</span><img class="moon" src="../assets/moon.svg" width="40" height="36" alt=""></span>
+    </button>
+    <button type="button" class="print" data-art="sketch" aria-haspopup="dialog" aria-label="Compare the sketch with the photo" data-aria="openSketch" hidden>
+      <img src="../assets/evening-sketch.webp" alt="Qiuyue’s blue pencil sketch of the skyline, with a lit window circled at the lower right" data-alt="sketch" width="880" height="880">
+      <span class="print-caption"><span data-t="sketchDate">December 25</span><img class="moon" src="../assets/moon.svg" width="40" height="36" alt=""></span>
+    </button>
+    <button type="button" class="print" data-art="cover" aria-haspopup="dialog" aria-label="Compare the album cover with the photo" data-aria="openCover" hidden>
+      <img src="../assets/evening-cover.webp" alt="An album cover with one yellow window glowing in a midnight-blue neighborhood" data-alt="cover" width="880" height="880">
+      <span class="print-caption"><span data-t="coverDate">December 26</span><img class="moon" src="../assets/moon.svg" width="40" height="36" alt=""></span>
+    </button>
+  </div>
+  <div class="story-foot">
+    <div class="story-controls" role="group" aria-label="Browse the story" data-aria="storyControls" hidden>
+      <button type="button" data-prev="" aria-label="Previous day" data-aria="previousDay"><svg aria-hidden="true"><use href="#i-chevron" /></svg></button>
+      <button type="button" data-next="" aria-label="Next day" data-aria="nextDay"><svg aria-hidden="true"><use href="#i-chevron" /></svg></button>
+      <div class="story-pages">
+        <button type="button" data-page="" aria-label="Day one, your photo" data-aria="day1" aria-current="step"></button>
+        <button type="button" data-page="" aria-label="Day two, Qiuyue’s sketch" data-aria="day2"></button>
+        <button type="button" data-page="" aria-label="Day three, the album cover" data-aria="day3"></button>
+      </div>
+    </div>
+    <a class="story-artist" href="#persona"><img src="../assets/portrait.webp" width="44" height="44" alt=""><span data-t="artist">Qiuyue · Virtual indie singer</span></a>
+  </div>
+</section>
+
+<section class="hero" id="product" aria-labelledby="h1">
   <div class="wrap">
     <div class="hero-head">
       <div class="hero-copy">
@@ -258,24 +311,20 @@
         <p class="lead phrases" data-phrases="lead">Whether you chat on QQ or Discord, it’s the same AI companion, shaped by their own experiences.</p>
         <div class="actions">
           <a class="btn btn-primary" href="#download" data-download=""><svg aria-hidden="true"><use href="#i-down" /></svg><span data-t="ctaDownload">Choose a system</span></a>
-          <a class="btn btn-line" href="#product"><span data-t="ctaProduct">Live UI</span><svg aria-hidden="true"><use href="#i-arrow" /></svg></a>
+          <a class="btn btn-line" href="#life"><span data-t="ctaProduct">Explore features</span><svg aria-hidden="true"><use href="#i-arrow" /></svg></a>
         </div>
         <p class="download-info" hidden><span data-target=""></span><a data-choose="" href="#download" data-t="allSystems">Other systems</a></p>
         <p class="meta phrases" data-phrases="meta">MIT open source · Windows / macOS / Linux · Bring a vision-capable model</p>
       </div>
-      <figure class="mascot">
-        <img src="../assets/qiuyue-mascot.webp" width="376" height="760" alt="Qiuyue, the mascot of Qiuyue OS: long lilac hair, wearing headphones" data-mascot-img="">
-        <figcaption data-t="mascotCaption">Mascot · Qiuyue</figcaption>
-      </figure>
     </div>
-
-    <figure class="window product" id="product">
-      <picture>
-        <source media="(max-width: 760px)" srcset="../assets/chronicle-en-mobile.webp" width="1068" height="1827" data-hero-mobile="">
-        <img src="../assets/chronicle-en-desktop.webp" width="2470" height="1921" fetchpriority="high" data-ui-desktop="950" data-ui-phone="356" data-hero-desktop="" alt="Qiuyue OS Life Chronicle live WebUI: A day with Qiuyue, Wednesday, December 23, 2026 — day at a glance, ongoing pursuits, and timeline from morning to night.">
-      </picture>
-      <figcaption><span data-t="heroCaption">Life Chronicle · Live WebUI</span><button type="button" class="zoom" data-zoom=""><svg aria-hidden="true"><use href="#i-expand" /></svg><span data-t="zoomLabel">Enlarge</span></button></figcaption>
-    </figure>
+    <nav class="top-nav" aria-label="Explore features" data-aria="explore">
+      <a href="#life" data-t="navLife">Daily life</a>
+      <a href="#group" data-t="navGroup">Group chat</a>
+      <a href="#memory" data-t="navMemory">Memory</a>
+      <a href="#persona" data-t="navPersona">Personas</a>
+      <a href="#apps" data-t="navApps">Apps</a>
+      <a href="#start" data-t="startLabel">Get started</a>
+    </nav>
   </div>
 </section>
 
@@ -284,7 +333,7 @@
     <div class="split-copy">
       <p class="label"><b>01</b><span data-t="lifeLabel">Autonomous life</span></p>
       <h2 id="h-life" data-lines="lifeHeading"><span>When no one writes,</span> <span>they have their own day.</span></h2>
-      <p class="body phrases" data-phrases="lifeBody">What they read, what they follow across days, and when they rest follow the persona you wrote. Everything they do is logged in order under Life Chronicle.</p>
+      <p class="body phrases" data-phrases="lifeBody">With autonomous life on, Qiuyue can pick up a project between chats. Connect an image model and she can draw a cover from a photo you shared, just as she did in the story. Life Chronicle shows what she did and when.</p>
       <div class="rows" role="tablist" aria-label="Explore in Life Chronicle" data-aria="lifeTabsAria" aria-orientation="vertical">
         <button type="button" role="tab" id="lt-online" aria-selected="true" aria-controls="day-card" data-focus="online"><b data-t="lifeTabOnlineTitle">Explore online</b><span data-t="lifeTabOnlineDesc">Browse web pages, feeds, and videos</span></button>
         <button type="button" role="tab" id="lt-pursuit" aria-selected="false" aria-controls="day-card" data-focus="pursuit" tabindex="-1"><b data-t="lifeTabPursuitTitle">Ongoing pursuits</b><span data-t="lifeTabPursuitDesc">A series, a book, or a hobby — tracked across days</span></button>
@@ -293,6 +342,13 @@
       </div>
       <p class="row-desc" data-row-desc="" aria-hidden="true">Browse web pages, feeds, and videos</p>
       <a class="guide-link" href="guides/autonomous-life/" data-guide="autonomous-life"><span data-t="guide-autonomous-life">A life of their own between chats</span><svg aria-hidden="true"><use href="#i-arrow" /></svg></a>
+      <figure class="window product">
+        <picture>
+          <source media="(max-width: 760px)" srcset="../assets/chronicle-en-mobile.webp" width="1068" height="1827" data-hero-mobile="">
+          <img src="../assets/chronicle-en-desktop.webp" width="2470" height="1921" loading="lazy" data-ui-desktop="950" data-ui-phone="356" data-hero-desktop="" alt="Qiuyue OS Life Chronicle live WebUI: A day with Qiuyue, Wednesday, December 23, 2026 — day at a glance, ongoing pursuits, and timeline from morning to night.">
+        </picture>
+        <figcaption><span data-t="heroCaption">Life Chronicle · Live WebUI</span><button type="button" class="zoom" data-zoom=""><svg aria-hidden="true"><use href="#i-expand" /></svg><span data-t="zoomLabel">Enlarge</span></button></figcaption>
+      </figure>
     </div>
 
     <div class="card day" id="day-card" role="tabpanel" aria-labelledby="lt-online">
@@ -652,7 +708,7 @@ npm start -- webui --config config.json   # in a second terminal</code></pre><bu
 <footer class="foot" id="docs">
   <div class="wrap">
     <div class="foot-row">
-      <a class="brand" href="#top"><svg aria-hidden="true"><use href="#i-logo" /></svg><span data-t="brand">Qiuyue OS</span></a>
+      <a class="brand" href="#top"><img class="moon" src="../assets/moon.svg" width="40" height="36" alt=""><span data-t="brand">Qiuyue OS</span></a>
       <nav aria-label="Project links" data-aria="footerNavAria">
         <a data-doc="" href="https://github.com/Qiuyue-OS/Qiuyue/blob/main/docs/usage.md" target="_blank" rel="noopener noreferrer" data-t="footDocs">Documentation</a>
         <a data-doc="" href="https://github.com/Qiuyue-OS/Qiuyue/blob/main/docs/apps.md" target="_blank" rel="noopener noreferrer" data-t="footApps">Apps &amp; accounts</a>
@@ -665,6 +721,21 @@ npm start -- webui --config config.json   # in a second terminal</code></pre><bu
   </div>
 </footer>
 
+<dialog class="art-view" data-art-view="" aria-labelledby="art-title">
+  <div class="art-bar">
+    <p id="art-title"></p>
+    <button type="button" data-close-art="" aria-label="Close" data-aria="lbCloseAria"><svg aria-hidden="true"><use href="#i-close" /></svg></button>
+  </div>
+  <div class="art-pair" data-pair=""></div>
+  <div class="art-adjust" data-adjust="">
+    <label for="art-mix" data-t="compareHint">Move the slider to see how the photo became a drawing.</label>
+    <div>
+      <span data-t="photoLabel">Photo</span>
+      <input type="range" id="art-mix" min="0" max="100" value="50">
+      <span data-result-label=""></span>
+    </div>
+  </div>
+</dialog>
 <dialog class="download-dialog" data-download-dialog="" aria-label="Select operating system" data-aria="osAria">
   <button type="button" data-dismiss="" aria-label="Close" data-aria="lbCloseAria"><svg aria-hidden="true"><use href="#i-close" /></svg></button>
 </dialog>

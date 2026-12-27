@@ -93,6 +93,100 @@ const paintTopBar = () => topBar.classList.toggle('scrolled', (typeof scrollY ==
 if (typeof addEventListener === 'function') addEventListener('scroll', paintTopBar, { passive: true });
 paintTopBar();
 
+/* ---------- three days at the desk ---------- */
+// Only switch between the published examples. The story never reads a file,
+// saves a choice, or submits anything to a model or chat service.
+const story = $('#playground');
+const scenes = $$('[data-scene]', story);
+const prints = $$('[data-art]', story);
+const pages = $$('[data-page]', story);
+const turn = $('[data-turn]', story);
+const previous = $('[data-prev]', story);
+const next = $('[data-next]', story);
+const viewer = $('[data-art-view]');
+const pair = $('[data-pair]', viewer);
+const mix = $('#art-mix', viewer);
+let day = 0;
+
+function showDay(index) {
+  if (index < 0 || index >= scenes.length) return;
+  day = index;
+  story.dataset.day = String(day + 1);
+  $('[data-current-day]', story).textContent = String(day + 1).padStart(2, '0');
+  scenes.forEach((scene, i) => {
+    scene.hidden = prints[i].hidden = i !== day;
+    if (i === day) pages[i].setAttribute('aria-current', 'step');
+    else pages[i].removeAttribute('aria-current');
+  });
+  previous.setAttribute('aria-disabled', String(day === 0));
+  const last = day === scenes.length - 1;
+  next.setAttribute('aria-label', last ? spec.aria.replay : spec.aria.nextDay);
+  $('use', next).setAttribute('href', last ? '#i-reset' : '#i-chevron');
+  $('span', turn).textContent = [spec.text.sendPhoto, spec.text.seeCover, spec.text.compare][day];
+  $('use', turn).setAttribute('href', last ? '#i-compare' : '#i-arrow');
+  $('.story-get', story).hidden = !last;
+  if (last) turn.setAttribute('aria-haspopup', 'dialog');
+  else turn.removeAttribute('aria-haspopup');
+}
+
+function revealDrawing() {
+  pair.style.setProperty('--mix', mix.value + '%');
+  mix.setAttribute('aria-valuetext', spec.text[prints[day].dataset.art + 'Label'] + ' ' + mix.value + '%');
+}
+
+function inspectPrint() {
+  const original = $('img', prints[0]).cloneNode();
+  pair.replaceChildren(original);
+  $('[data-adjust]', viewer).hidden = day === 0;
+  $('#art-title', viewer).textContent = pages[day].getAttribute('aria-label');
+  if (day > 0) {
+    pair.append($('img', prints[day]).cloneNode());
+    $('[data-result-label]', viewer).textContent = spec.text[prints[day].dataset.art + 'Label'];
+    mix.value = '50';
+    revealDrawing();
+  }
+  viewer.showModal();
+  if (day > 0) mix.focus();
+}
+
+mix.addEventListener('input', revealDrawing);
+function moveDivider(event) {
+  const box = pair.getBoundingClientRect();
+  mix.value = String(Math.round(100 * (event.clientX - box.left) / box.width));
+  revealDrawing();
+}
+pair.addEventListener('pointerdown', event => {
+  if (!day || event.button !== 0 || !event.isPrimary) return;
+  event.preventDefault();
+  pair.setPointerCapture(event.pointerId);
+  moveDivider(event);
+});
+pair.addEventListener('pointermove', event => {
+  if (pair.hasPointerCapture(event.pointerId)) moveDivider(event);
+});
+$('[data-close-art]', viewer).addEventListener('click', () => viewer.close());
+viewer.addEventListener('click', event => { if (event.target === viewer) viewer.close(); });
+for (const print of prints) {
+  print.disabled = false;
+  print.addEventListener('click', inspectPrint);
+}
+turn.addEventListener('click', () => day === scenes.length - 1 ? inspectPrint() : showDay(day + 1));
+previous.addEventListener('click', () => showDay(day - 1));
+next.addEventListener('click', () => showDay((day + 1) % scenes.length));
+pages.forEach((page, i) => page.addEventListener('click', () => showDay(i)));
+story.addEventListener('keydown', event => {
+  if (event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return;
+  const index = { ArrowLeft: day - 1, ArrowRight: day + 1, Home: 0, End: scenes.length - 1 }[event.key];
+  if (typeof index !== 'number') return;
+  event.preventDefault();
+  showDay(index);
+  if (pages.includes(event.target)) pages[day].focus();
+  if (prints.includes(event.target)) prints[day].focus();
+  if (event.target.closest('.story-get')?.hidden) turn.focus();
+});
+$('[data-story-fallback]', story).hidden = true;
+$('.story-controls', story).hidden = turn.hidden = false;
+
 /* ---------- life record: a row lights up its entry ---------- */
 const dayCard = $('#day-card');
 const dayList = $('[data-day-list]');
@@ -347,7 +441,6 @@ function renderDownloads() {
       link.setAttribute('aria-haspopup', 'dialog');
     }
   }
-  $('[data-t="navDownload"]').textContent = target ? copy.action : spec.text.navDownload;
   $('[data-t="ctaDownload"]').textContent = target ? copy.action : label;
   $('.download-info').hidden = !target;
   $('[data-target]').textContent = target
@@ -561,7 +654,11 @@ function applyLanguage(nextLang) {
     if (val !== undefined) setPhrases(node, val, lang);
   }
 
-  // Hero images (desktop + mobile) and mascot alt
+  // The same story art is used in both languages.
+  for (const image of $$('[data-alt]')) image.alt = spec.alt[image.dataset.alt];
+  showDay(day);
+
+  // Life Chronicle screenshots
   const heroMobile = $('[data-hero-mobile]');
   heroMobile.setAttribute('srcset', assetUrl(spec.heroMobile.srcset));
   heroMobile.setAttribute('width', String(spec.heroMobile.width));
@@ -573,7 +670,6 @@ function applyLanguage(nextLang) {
   heroDesktop.dataset.uiDesktop = String(spec.heroDesktop.uiWidth);
   heroDesktop.dataset.uiPhone = String(spec.heroMobile.uiWidth);
   heroDesktop.alt = spec.heroDesktop.alt;
-  $('[data-mascot-img]').alt = spec.mascotAlt;
 
   // Life record timeline & active mobile description
   renderDayList();
@@ -628,10 +724,6 @@ languageLink.addEventListener('click', event => {
   if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
   const next = lang === 'en' ? 'zh' : 'en';
   remember('lang', next);
-  if (staticLang === 'en') {
-    // Allow navigation back to the canonical root URL (../?lang=zh) or clean ./ on /en/.
-    return;
-  }
   event.preventDefault();
   const url = new URL(location.href);
   url.searchParams.set('lang', next);
@@ -642,9 +734,8 @@ languageLink.addEventListener('click', event => {
   if (hash) document.getElementById(hash.slice(1))?.scrollIntoView?.({ behavior: 'instant' });
 });
 
-// Preserve compatibility with legacy inbound anchor links (e.g. README #playground).
+// Preserve compatibility with legacy inbound anchor links.
 const LEGACY_HASH = {
-  '#playground': '#product',
   '#preview': '#product',
   '#why': '#life',
   '#mascot': '#persona',

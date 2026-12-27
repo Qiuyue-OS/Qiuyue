@@ -1,6 +1,6 @@
 # Qiuyue OS Project Website
 
-Static, zero-dependency bilingual (Chinese / English) landing page for **Qiuyue OS** with one high-DPI live WebUI capture on the first screen and native HTML/CSS/SVG product sections below.
+Static, zero-dependency bilingual (Chinese / English) landing page for **Qiuyue OS**. The first screen is a three-day interactive story using bundled example artwork. Visitors can step back, replay the story and compare the original photograph with the final cover without signing in or uploading a file.
 
 ## Local Preview
 
