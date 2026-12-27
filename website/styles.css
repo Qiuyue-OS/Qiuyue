@@ -60,10 +60,10 @@ svg.fill { fill: currentColor; stroke: none; }
   --ink: #faf8f2;
   --paper: #10172c;
   --accent: var(--gold);
-  background: #0d152db3;
+  background: var(--paper);
   box-shadow: none;
-  backdrop-filter: blur(6px);
 }
+.top.studio { background: #0d152db3; backdrop-filter: blur(6px); }
 .brand, .top-end { transition: color .2s; }
 .top-row { display: flex; align-items: center; gap: 20px; min-height: var(--top-height); }
 .brand { display: inline-flex; align-items: center; gap: .48em; color: var(--ink); font: 600 clamp(21px, 1.82vw, 32px)/1.4 var(--serif); letter-spacing: .045em; text-decoration: none; white-space: nowrap; }
@@ -388,7 +388,7 @@ h1 span { display: inline-block; }
 /* ---------- section basics ---------- */
 .sec { padding: clamp(78px, 7vw, 128px) 0; border-top: 1px solid var(--line); scroll-margin-top: var(--top-height); }
 #group, #persona { background: #f2f1ec; }
-#start { background: var(--ink); }
+#start { background: var(--ink); border-top-color: var(--ink); }
 #start .head h2, #start .label, #start .doc-links a { color: var(--paper); }
 #start .label b, #start .doc-links .guide-link { color: var(--gold); }
 #start .steps i { display: grid; place-items: center; background: var(--gold); width: 32px; height: 32px; color: var(--ink); border-radius: 50%; }
@@ -632,6 +632,70 @@ dialog::backdrop { background: rgba(11, 18, 43, .76); -webkit-backdrop-filter: b
 .lb-scroll { min-height: 0; overflow: auto; background: var(--wash); }
 .lb-scroll img { width: 100%; margin: 0 auto; }
 .lb-scroll.actual img { width: auto; max-width: none; }
+
+/* Desktop pages fill the space under the bar and can grow with their content. */
+@media (min-width: 761px) {
+  .sec {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    align-items: center;
+    min-height: calc(100svh - var(--top-height));
+    padding-block: 12px;
+  }
+  .head { margin-bottom: clamp(16px, 3svh, 48px); }
+}
+
+/* Put the introduction beside the heading to leave room for the demos. */
+@media (min-width: 1081px) and (max-height: 1320px) {
+  .sec h2 { margin-block: 10px 0; font-size: clamp(28px, 4.2svh, 40px); }
+  .sec .body { line-height: 1.7; }
+  .split .body { margin-top: 12px; }
+  .head .guide-link, .split-copy .guide-link { margin-top: 8px; }
+  :is(#memory, #apps, #group) .head { display: grid; grid-template-columns: 43% 1fr; column-gap: 5%; max-width: none; }
+  .head .body { grid-area: 1 / 2 / 3; align-self: end; max-width: none; }
+  .head .guide-link { grid-column: 2; justify-self: start; }
+
+  #life .split { grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: 36px; }
+  .rows { display: grid; grid-template-columns: 1fr 1fr; gap: 0 16px; margin-top: 12px; }
+  .rows button { padding-block: 7px; }
+  .rows span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .row-desc { display: block; margin-top: 8px; color: var(--muted); font-size: 14px; }
+  .product { margin-top: 10px; max-width: clamp(210px, 32svh, 300px); }
+  .entry { padding-top: 8px; }
+  .entry-body { display: grid; grid-template-columns: auto 1fr auto; column-gap: 12px; align-items: baseline; padding-block: 7px; line-height: 1.5; }
+  .entry-kind { display: contents; }
+  .entry-kind span { grid-area: 1 / 3; }
+  .entry-title { grid-area: 1 / 2; }
+  .entry-text, .evidence { grid-column: 1 / -1; }
+
+  .apps { gap: 14px; }
+  .app-group .card-head { min-height: 44px; padding-block: 5px; }
+  .app-group li { padding-block: 5px; line-height: 1.45; }
+  .doc-links { margin-top: 24px; }
+}
+@media (min-width: 1081px) and (max-height: 900px) {
+  .steps li, .get > .card { padding: 16px 20px; }
+  .stream { padding-block: 14px; gap: 10px; }
+  .bubble, .recall-note, .card-hint { padding-block: 8px; }
+  .app-group ul { padding-block: 0 4px; }
+}
+@media (min-width: 1081px) and (max-height: 780px) {
+  .product { max-width: clamp(210px, 28svh, 260px); }
+  .product figcaption { padding-inline: 8px; gap: 4px; }
+  .entry { padding-top: 5px; }
+  .entry-body, .app-group li { padding-block: 4px; }
+  .card-head { min-height: 44px; padding-block: 6px; }
+  .head { margin-bottom: 16px; }
+  .doc-links { margin-top: 14px; }
+  .steps li, .get > .card, .memo-body, .panel { padding-block: 12px; }
+  .steps li { display: grid; grid-template-columns: auto 1fr; gap: 4px 10px; align-content: start; align-items: center; }
+  .steps li b { margin: 0; }
+  .steps li > span { grid-column: 1 / -1; }
+  .get { margin-top: 12px; }
+  .memo-content { margin-block: 10px; padding-block: 10px; }
+  .recall-card, .recall-note { line-height: 1.5; }
+  .recall-card .stream { gap: 8px; }
+}
 
 /* ---------- tablets ---------- */
 @media (max-width: 1080px) {

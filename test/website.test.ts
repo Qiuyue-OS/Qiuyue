@@ -371,7 +371,7 @@ test('the three-day sample keeps the photo, sketch and cover local, reversible a
   }
 });
 
-test('one wheel gesture turns the introduction and the bar follows the visible section', () => {
+function openScrollingHome() {
   const view = {
     innerHeight: 800, scrollY: 0,
     scrollTo({ top }: ScrollToOptions) { this.scrollY = top!; },
@@ -379,40 +379,88 @@ test('one wheel gesture turns the introduction and the bar follows the visible s
   };
   const { document, get } = openSite('zh', '', 'root', windows, undefined, view);
   const win = document.defaultView!;
-  for (const [section, offset] of [['#product', 800], ['#start', 4000]] as const) {
-    const element = get(section);
-    const rect = element.getBoundingClientRect();
-    element.getBoundingClientRect = () => ({
-      ...rect, top: offset - view.scrollY, bottom: offset + view.innerHeight - view.scrollY,
-    });
-  }
-  function wheel(selector: string, deltaY: number, timeStamp: number, options = {}) {
+  const header = get('[data-top]');
+  const sections = [...document.querySelectorAll<HTMLElement>('main > section')];
+  const rect = header.getBoundingClientRect();
+  header.getBoundingClientRect = () => ({ ...rect, height: 80, bottom: 80 });
+  const positions = [0, 800, 1600, 2320, 3040, 3760, 4480, 5200];
+  const heights = [800, 800, 720, 720, 720, 720, 720, 720];
+  sections.forEach((section, index) => {
+    section.getBoundingClientRect = () => {
+      const top = positions[index]! + (index > 1 ? 80 : 0) - view.scrollY;
+      return { ...rect, top, bottom: top + heights[index]!, height: heights[index]! };
+    };
+  });
+  Object.defineProperty(document.documentElement, 'scrollHeight', { get: () => positions.at(-1)! + 920 });
+  let now = 0;
+  function wheel(selector: string, deltaY: number, delay = 600, options = {}) {
+    now += delay;
     const event = new win.Event('wheel', { bubbles: true, cancelable: true });
-    get(selector).dispatchEvent(Object.assign(event, { deltaX: 0, deltaY, timeStamp, ...options }));
+    get(selector).dispatchEvent(Object.assign(event, { deltaX: 0, deltaY, timeStamp: now, ...options }));
+    win.dispatchEvent(new win.Event('scroll'));
     return event.defaultPrevented;
   }
-  function check(y: number, dark: boolean) {
-    win.dispatchEvent(new win.Event('scroll'));
-    assert.equal(view.scrollY, y);
-    assert.equal(get('[data-top]').classList.contains('dark'), dark);
+  return { view, wheel, positions, heights, header, sections, get };
+}
+
+test('wheel turns through every homepage section and back, including the footer', () => {
+  const { view, wheel, positions, header, sections } = openScrollingHome();
+  for (let i = 1; i < sections.length; i++) {
+    assert.ok(wheel('#' + sections[i - 1]!.id, 90));
+    assert.equal(view.scrollY, positions[i], sections[i]!.id);
+    assert.equal(header.classList.contains('dark'), [1, 7].includes(i));
+    assert.ok(wheel('[data-top]', 12, 30));
+    assert.equal(view.scrollY, positions[i], 'trackpad momentum');
   }
-  check(0, false);
+  assert.ok(wheel('#start', 90));
+  assert.equal(view.scrollY, 5320);
+  assert.equal(wheel('#docs', 90), false);
+  for (let i = sections.length - 1; i >= 0; i--) {
+    assert.ok(wheel(i === sections.length - 1 ? '#docs' : '#' + sections[i + 1]!.id, -90));
+    assert.equal(view.scrollY, positions[i], sections[i]!.id);
+    assert.equal(header.classList.contains('dark'), [1, 7].includes(i));
+  }
+  assert.ok(wheel('#playground', 90));
+  assert.equal(view.scrollY, 800);
+});
+
+test('returning from below snaps to the product even with the pointer over the following section', () => {
+  const { view, wheel } = openScrollingHome();
+  view.scrollY = 859;
+  assert.ok(wheel('#life', -120));
+  assert.equal(view.scrollY, 800);
+  assert.ok(wheel('[data-top]', -90));
+  assert.equal(view.scrollY, 0);
+});
+
+test('a jump to a different section ends the previous wheel gesture', () => {
+  const { view, wheel } = openScrollingHome();
+  view.scrollY = 1600;
+  assert.ok(wheel('#life', -120));
+  assert.equal(view.scrollY, 800);
+  view.scrollY = 1600;
+  assert.ok(wheel('#life', -120, 100));
+  assert.equal(view.scrollY, 800);
+});
+
+test('tall sections remain readable in both directions after content expands', () => {
+  const { view, wheel, positions, heights } = openScrollingHome();
+  heights[2]! += 1000;
+  for (let i = 3; i < positions.length; i++) positions[i]! += 1000;
+  view.scrollY = 1600;
+  for (const y of [2100, 2600, 3320, 2600, 2100, 1600, 800]) {
+    assert.ok(wheel('[data-top]', Math.sign(y - view.scrollY) * 100));
+    assert.equal(view.scrollY, y);
+  }
+});
+
+test('wheel paging leaves modified, horizontal, dialog and editor input alone', () => {
+  const { wheel, get } = openScrollingHome();
   assert.equal(wheel('#playground', 90, 100, { ctrlKey: true }), false);
   assert.equal(wheel('#playground', 5, 200, { deltaX: 20 }), false);
-  assert.ok(wheel('#playground', 90, 300));
-  check(800, true);
-  assert.ok(wheel('#product', 12, 330));
-  assert.equal(wheel('#product', 90, 900), false);
-  view.scrollY += 90;
-  assert.ok(wheel('#product', -120, 1300));
-  check(800, true);
-  assert.ok(wheel('[data-top]', -90, 1800));
-  check(0, false);
-  view.scrollY = 1600;
-  assert.equal(wheel('#life', -90, 2300), false);
-  check(1600, false);
-  view.scrollY = 4000;
-  check(4000, true);
+  assert.equal(wheel('[data-editor]', 90), false);
+  get('[data-art-view]').setAttribute('open', '');
+  assert.equal(wheel('#playground', 90), false);
 });
 
 test('story keyboard navigation is scoped to the story and follows the active print', () => {

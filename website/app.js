@@ -87,30 +87,57 @@ function tabs(list, select) {
   });
 }
 
-/* ---------- full-screen introduction and sticky top bar ---------- */
+/* ---------- full-screen sections and sticky top bar ---------- */
 const topBar = $('[data-top]');
 const story = $('#playground');
 const product = $('#product');
 const startSection = $('#start');
-let atProduct = false;
+const sections = $$('main > section');
+let alignedSection;
+
+// The two illustrated sections extend behind the bar. The others start below it.
+function sectionTop(section, barHeight) {
+  return section.getBoundingClientRect().top - (section.classList.contains('sec') ? barHeight : 0);
+}
 
 function paintTopBar() {
   const line = window.innerHeight / 3;
   const coversLine = ({ top, bottom }) => top <= line && bottom > line;
-  const hero = product.getBoundingClientRect();
-  atProduct = Math.abs(hero.top) <= 1;
-  const dark = coversLine(hero) || coversLine(startSection.getBoundingClientRect());
+  const barHeight = topBar.getBoundingClientRect().height;
+  alignedSection = sections.find(section => Math.abs(sectionTop(section, barHeight)) <= 1);
+  const onProduct = coversLine(product.getBoundingClientRect());
   topBar.classList.toggle('scrolled', window.scrollY > 8);
-  topBar.classList.toggle('dark', dark);
+  topBar.classList.toggle('dark', onProduct || coversLine(startSection.getBoundingClientRect()));
+  topBar.classList.toggle('studio', onProduct);
 }
 window.addEventListener('scroll', paintTopBar, { passive: true });
 window.addEventListener('resize', () => {
-  if (atProduct && !phone.matches) product.scrollIntoView({ behavior: 'instant' });
+  if (alignedSection && !phone.matches) alignedSection.scrollIntoView({ behavior: 'instant' });
   paintTopBar();
 });
 
+function pageOffsets() {
+  const barHeight = topBar.getBoundingClientRect().height;
+  const available = window.innerHeight - barHeight;
+  if (available <= 0) return [];
+  const offsets = [];
+  for (const section of sections) {
+    const first = sectionTop(section, barHeight);
+    const last = section.getBoundingClientRect().bottom - window.innerHeight;
+    offsets.push(first);
+    // Recompute after translations and expanded details. Overlap long pages
+    // slightly and use the same stops when travelling in either direction.
+    const steps = Math.ceil((last - first) / (available * .9));
+    for (let i = 1; i <= steps; i++) offsets.push(first + (last - first) * i / steps);
+  }
+  offsets.push(root.scrollHeight - window.innerHeight - window.scrollY);
+  return offsets;
+}
+
 let turnDirection = 0;
 let lastWheel = 0;
+let lastTurn = 0;
+let turnDestination = 0;
 let turnFrame;
 
 function cancelTurn() {
@@ -135,36 +162,32 @@ function slideBy(distance) {
   turnFrame = window.requestAnimationFrame(step);
 }
 
-function turnIntro(event) {
+function turnPage(event) {
   if (phone.matches || !event.cancelable || event.defaultPrevented || event.ctrlKey || event.metaKey ||
-      event.altKey || event.shiftKey || Math.abs(event.deltaY) <= Math.abs(event.deltaX) || $('dialog[open]')) return;
+      event.altKey || event.shiftKey || Math.abs(event.deltaY) <= Math.abs(event.deltaX) ||
+      event.target.closest?.('textarea, select, [contenteditable="true"]') || $('dialog[open]')) return;
 
-  // Absorb the remainder of one trackpad gesture, including its momentum.
+  // Ignore trackpad momentum, but allow sustained wheel input to keep paging.
   const direction = Math.sign(event.deltaY);
-  if (direction === turnDirection && (turnFrame || event.timeStamp - lastWheel < 150)) {
+  const tail = Math.abs(window.scrollY - turnDestination) <= 1 && event.timeStamp - lastWheel < 150 &&
+    (event.timeStamp - lastTurn < 400 || (event.deltaMode === 0 && Math.abs(event.deltaY) < 40));
+  if (direction === turnDirection && (turnFrame || tail)) {
     lastWheel = event.timeStamp;
     event.preventDefault();
     return;
   }
 
-  // Let taller content scroll. Coming back from below, land on the product first.
-  const { top, bottom } = product.getBoundingClientRect();
-  if (top > window.innerHeight + 1 || bottom <= 0) return;
-  const fromBelow = top < -1;
-  if (fromBelow) {
-    const unit = event.deltaMode === 1 ? parseFloat(getComputedStyle(product).lineHeight)
-      : event.deltaMode === 2 ? window.innerHeight : 1;
-    if (top < event.deltaY * unit) return;
-  }
-  const distance = direction > 0 || fromBelow ? top : top - window.innerHeight;
-  if (Math.abs(distance) <= 1) return;
+  const offsets = pageOffsets();
+  const distance = direction > 0 ? offsets.find(y => y > 1) : offsets.findLast(y => y < -1);
+  if (distance === undefined) return;
 
   event.preventDefault();
   turnDirection = direction;
-  lastWheel = event.timeStamp;
+  lastWheel = lastTurn = event.timeStamp;
+  turnDestination = window.scrollY + distance;
   slideBy(distance);
 }
-for (const panel of [story, product, topBar]) panel.addEventListener('wheel', turnIntro, { passive: false });
+document.addEventListener('wheel', turnPage, { passive: false });
 
 /* ---------- three days at the desk ---------- */
 // Only switch between the published examples. The story never reads a file,
