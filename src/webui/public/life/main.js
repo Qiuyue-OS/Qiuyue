@@ -1,0 +1,176 @@
+import { render } from 'preact';
+import { html, setLang, t, useEffect, useRef, useState } from '../lib.js';
+import { LifeChat } from './chat.js';
+import { LifeStories } from './stories.js';
+import { followLife, lifeRoute, sendMessage } from './client.js';
+
+const mark = html`<svg viewBox="0 0 40 36" class="life-moon" aria-hidden="true" fill="currentColor">
+  <path d="M21 2A16 16 0 1 0 31 27 14 14 0 0 1 21 2Z"/><path d="M33 1q.5 7 7 7-6.5.5-7 7-.5-6.5-7-7 6.5-.5 7-7"/>
+</svg>`;
+const arrow = html`<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M5 19 19 5M6 5h13v13"/></svg>`;
+const openChat = id => { location.hash = id ? '#/chat/' + encodeURIComponent(id) : '#/chat'; };
+const openStory = id => { location.hash = id ? '#/stories/' + encodeURIComponent(id) : '#/stories'; };
+
+function messageLine(message) {
+  if (message.text.trim()) return message.text;
+  if (message.media.some(item => item.kind === 'voice')) return t('Voice message', '语音消息');
+  return message.media.some(item => item.kind === 'drawing') ? t('Shared a drawing', '发来一张画') : t('Picture', '图片');
+}
+
+function shortTime(at, today) {
+  const date = new Date(at);
+  const time = date.toLocaleTimeString(t('en-GB', 'zh-CN'), { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+  return date.toDateString() === today.toDateString() ? time : date.toLocaleDateString(t('en-US', 'zh-CN'), {
+    month: 'short', day: 'numeric', year: date.getFullYear() === today.getFullYear() ? undefined : 'numeric',
+  });
+}
+
+function Recent({ messages, today }) {
+  const [open, setOpen] = useState(false);
+  const toggle = useRef(null);
+  const popup = useRef(null);
+  useEffect(() => {
+    if (!open) return;
+    const outside = event => { if (!popup.current?.contains(event.target)) setOpen(false); };
+    const escape = event => { if (event.key === 'Escape') { setOpen(false); toggle.current?.focus(); } };
+    document.addEventListener('pointerdown', outside);
+    document.addEventListener('focusin', outside);
+    document.addEventListener('keydown', escape);
+    return () => {
+      document.removeEventListener('pointerdown', outside);
+      document.removeEventListener('focusin', outside);
+      document.removeEventListener('keydown', escape);
+    };
+  }, [open]);
+  const title = t('Recent messages', '最近收到');
+  const recent = messages.filter(m => m.from === 'resident').slice(-4).reverse();
+  return html`<div class="life-inbox" ref=${popup}>
+    <button class="life-tool" ref=${toggle} type="button" onClick=${() => setOpen(!open)} aria-expanded=${open} aria-label=${title} title=${title}>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 10a7 7 0 0114 0v3l2 3a1 1 0 01-1 1.5H4a1 1 0 01-1-1.5l2-3ZM9 20a3.5 3.5 0 006 0"/></svg>
+    </button>
+    ${open && html`<div class="life-recent">
+      <strong>${title}</strong>
+      ${recent.length ? recent.map(m => html`<button key=${m.id} onClick=${() => { setOpen(false); openChat(m.id); }}>
+        <span dir="auto">${messageLine(m)}</span><time>${shortTime(m.at, today)}</time>
+      </button>`) : html`<p>${t('No messages yet.', '暂时没有收到消息。')}</p>`}
+    </div>`}
+  </div>`;
+}
+
+function heading(name, phase) {
+  switch (phase) {
+    case 'paused': return t('Life paused', '已暂停运行');
+    case 'offline': return t('Offline', '暂时未连接');
+    case 'resting': return t(name + ' is resting', name + '在休息');
+    case 'thinking': return t(name + ' is thinking', name + '在想事情');
+    case 'acting': return t(name + ' is busy', name + '在忙');
+    case 'reviewing': return t(name + ' is revisiting memories', name + '在整理回忆');
+    default: return t(name + ' is here', name + '在这里');
+  }
+}
+
+function Moment({ data, today, notice }) {
+  const { name, phase, messages, configured } = data;
+  const last = messages.findLast(m => m.from === 'resident');
+  const photo = last?.media.find(item => item.kind !== 'voice');
+  const [missing, setMissing] = useState('');
+  const canReply = phase !== 'offline' && last && messages.at(-1)?.id === last.id;
+  const action = !configured ? t('Set up local chat', '设置本地对话')
+    : canReply ? t('Reply', '回一句') : messages.length ? t('Open chat', '回到聊天') : t('Say hello', '打个招呼');
+  const date = today.toLocaleDateString(t('en-US', 'zh-CN'), { month: 'long', day: 'numeric' });
+  return html`<section class="life-moment">
+    <div class="life-intro">
+      <time datetime=${today.toISOString()}>${date}　${shortTime(today, today)}</time>
+      <h1>${heading(name, phase)}</h1>
+      <p>${notice || t('Illustrated daily life', '角色日常')}</p>
+      ${configured && last ? html`
+        <button type="button" class="life-post" onClick=${() => openChat(last.id)}>
+          ${photo && photo.url !== missing && html`<img alt="" src=${photo.url} onError=${() => setMissing(photo.url)}/>`}
+          <span class="life-post-body">
+            <span class="life-post-meta">${photo?.kind === 'drawing' ? t('Shared a drawing', '发来一张画') : t('Last received', '最近收到')} · ${shortTime(last.at, today)}</span>
+            <span class="life-post-line" dir="auto">${last.text.trim() || photo?.title || messageLine(last)}</span>
+            <span class="life-cta">${action} ${arrow}</span>
+          </span>
+        </button>` : html`
+        <a class="life-cta" href=${!configured ? '/#/apps' : phase === 'offline' && !messages.length ? '/#/overview' : '#/chat'}>
+          ${configured && phase === 'offline' && !messages.length ? t('Check connection', '查看连接') : action} ${arrow}
+        </a>`}
+    </div>
+  </section>`;
+}
+
+function Life({ data, refresh }) {
+  const [route, setRoute] = useState(() => lifeRoute(location.hash));
+  const [today, setToday] = useState(() => new Date());
+  const { tab, id } = route;
+  useEffect(() => {
+    const change = () => setRoute(lifeRoute(location.hash));
+    window.addEventListener('hashchange', change);
+    const timer = setInterval(() => setToday(new Date()), 15_000);
+    return () => { clearInterval(timer); window.removeEventListener('hashchange', change); };
+  }, []);
+  const { name, phase, configured, messages, stories } = data;
+  const art = /^(秋月|qiuyue)$/i.test(name);
+  const away = ['paused', 'resting', 'offline'].includes(phase);
+  const hour = today.getHours();
+  const scene = !art || away ? 'room' : hour >= 7 && hour < 17 ? 'day' : 'studio';
+  const notice = !configured ? t('Local chat is not set up.', '尚未设置本地对话。')
+    : phase === 'paused' ? t('Messages are saved until the operator resumes life.', '仍会接收并保存消息，恢复运行后再处理。')
+    : phase === 'offline' ? t('Only saved messages are available.', '目前只能查看已保存的消息。') : '';
+  const tabs = [['now', t('Now', '此刻')], ['chat', t('Chat', '聊天')], ['stories', t('Us', '我们')]];
+  const admin = t('Open management', '返回管理工作台');
+  const onSend = async input => {
+    try { await sendMessage(data.revision, input); }
+    finally { refresh(); }
+  };
+  return html`<div class=${'life life-page-' + tab} data-scene=${scene}>
+    <header class="life-header">
+      <a class="life-brand" href="#/now" title=${name}>${mark}<span dir="auto">${name}</span></a>
+      <nav aria-label=${t('Life', '生活')}>
+        ${tabs.map(([key, label]) => html`<a key=${key} href=${'#/' + key} aria-current=${key === tab ? 'page' : undefined}>${label}</a>`)}
+      </nav>
+      <div class="life-tools">
+        <${Recent} key=${tab} messages=${messages} today=${today} />
+        <a class="life-tool" href="/#/overview" title=${admin} aria-label=${admin}>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m10 2-.7 2.3-2 .9-2.2-1.1-2 2L4.3 9l-.7 1.2L1.5 11v2l2.1.8.7 1.2-1.2 2.9 2 2 2.2-1.1 2 .9L10 22h4l.7-2.3 2-.9 2.2 1.1 2-2-1.2-2.9.7-1.2 2.1-.8v-2l-2.1-.8-.7-1.2 1.2-2.9-2-2-2.2 1.1-2-.9L14 2Z"/><circle cx="12" cy="12" r="3.6"/></svg>
+        </a>
+      </div>
+    </header>
+    <main class="life-pane">
+      ${tab === 'now' && html`<${Moment} data=${data} today=${today} notice=${notice} />`}
+      <div class="life-thread" hidden=${tab !== 'chat'}>
+        <${LifeChat} name=${name} avatarUrl=${art ? '/app/life/portrait.webp' : undefined}
+          messages=${messages} stories=${stories} focusId=${tab === 'chat' ? id : undefined}
+          canSend=${configured && phase !== 'offline'} notice=${notice} onSend=${onSend} openStory=${openStory} />
+      </div>
+      ${tab === 'stories' && html`<${LifeStories} name=${name} stories=${stories} storyId=${id} openStory=${openStory} openChat=${openChat} />`}
+    </main>
+  </div>`;
+}
+
+function Preview() {
+  const [data, setData] = useState();
+  const [state, setState] = useState('loading');
+  const subscription = useRef();
+  useEffect(() => {
+    const live = subscription.current = followLife(next => {
+      setLang(next.lang);
+      document.title = next.name + t(' · Life', ' · 生活');
+      setData(next);
+      setState('ready');
+    }, () => setState('failed'), () => setState('loading'));
+    return live.stop;
+  }, []);
+  const refresh = () => subscription.current?.refresh();
+  return html`<div hidden=${state !== 'ready'}>
+    ${data && html`<${Life} key=${data.revision} data=${data} refresh=${refresh} />`}
+  </div>
+  ${state !== 'ready' && html`<div class="life-fallback" role="status">
+    ${mark}
+    ${state === 'failed' && html`<p>${t('Could not load this life.', '暂时无法打开生活预览。')}</p>
+      <button onClick=${refresh}>${t('Retry', '重试')}</button><a href="/">${t('Open management', '返回管理工作台')}</a>`}
+  </div>`}`;
+}
+
+setLang(navigator.language?.startsWith('zh') ? 'zh' : 'en');
+render(html`<${Preview} />`, document.getElementById('life'));

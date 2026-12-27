@@ -258,6 +258,14 @@ A web page for the same work: live status, embodiment phase telemetry, and timel
 - **Credentials:** the page automatically discovers credential keys across core models, embedding, WebUI, and every configured app instance (`tokenEnv`, `traits.account.defaultTokenEnv`, and `credential: true` schema fields). It shows masked values and their sources, refuses edits to externally injected values, and saves new values only to `credentialsFile`. Connection tests read the latest files with the same precedence as the daemon. Reload affected hot-reloadable apps to apply updated credentials; restart-required apps and core consumers require a daemon restart, and changing the login token requires a management-page restart.
 - **Providers:** the page keeps provider endpoints in `data/webui/providers.json`; choosing one copies its address, API, and key variable into the selected thinking/review/compaction model, `embedding`, or `apps.drawing`. The daemon reads only `config.json`.
 
+### Life preview
+
+After signing in, choose **Life preview** (`/life`) in the sidebar. Use the gear to return to the workbench. Desktop and browser share this entry point. The preview uses your operator session and retains administrative access. Keep it private.
+
+- **Now** shows the current state and the last private message received. The background is an illustration that changes with device time and state. Residents named Qiuyue or 秋月 have character artwork. Others use the empty studio.
+- **Chat** uses the default private room and sender of the first enabled `local-chat` instance. Send text and pictures, open artwork, or play available voice clips. Messages sent during pause are saved for later. Offline access is read-only. If delivery is unconfirmed, check the conversation before sending again.
+- **Us** shows up to 24 stories of confirmed shares from the latest 200 visible messages, with at most 12 moments per story. Choose **The story behind this drawing** to see explicitly linked photos and earlier works. Open a moment to return to the chat. Unshared drafts, forgotten sources and sources outside the visible history stay out of the story.
+
 ### Model pricing
 
 Open **Usage & cost → Pricing rates** and select **Fill missing rates** for the selected time window or **Fetch rate** for one model. The WebUI checks the configured provider’s `/models` listing for OpenRouter `pricing` or LiteLLM `model_info` token rates. If no usable price is available, it downloads the [OpenRouter catalog](https://openrouter.ai/docs/guides/overview/models) without credentials and matches model IDs locally.

@@ -51,6 +51,7 @@ const navGroups = () => [
 
 function Navigation({ groups, current, desktop, onSelect }) {
   return html`<nav aria-label=${t('Main navigation', '主导航')}>
+    <a class="life-preview-link" href="/life"><${Icon} name="moon" />${t('Life preview', '生活预览')}<${Icon} name="arrow" /></a>
     ${groups.map(group => html`<${Fragment} key=${group.label}>
       <div class="nav-label">${group.label}</div>
       ${group.items.map(([id, label]) => html`

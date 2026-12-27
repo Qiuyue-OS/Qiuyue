@@ -24,6 +24,7 @@ import { AppRegistry, type BuiltinAppRegistration } from '../src/app-registry.js
 import { loadExternalAppModule } from '../src/app-loader.js';
 import { AppHost } from '../src/app-host.js';
 import { AppManager } from '../src/app-manager.js';
+import { DrawingLibrary } from '../src/apps/gallery/store.js';
 import { createBackup, restoreBackup } from '../src/backup.js';
 import { listPackageApps, packageApp } from '../packages/build.mjs';
 import { projectActionDisplay, projectEventDisplay } from '../src/display-message.js';
@@ -715,8 +716,79 @@ async function localWebUi(t: TestContext) {
     headers: { 'Content-Type': 'application/json', Authorization: 'Bearer local-test-token', ...headers },
     ...(body !== undefined ? { method: 'POST', body: JSON.stringify(body) } : {}),
   });
-  return { path, request, store, host, frames, manager, config, root: config.appsDataDirectory, dataDirectory: join(config.appsDataDirectory, 'local_main') };
+  return { path, request, store, host, frames, manager, config, configPath, root: config.appsDataDirectory, dataDirectory: join(config.appsDataDirectory, 'local_main') };
 }
+
+test('Life refuses a new sender under the same account until Local Chat loads the new settings', async t => {
+  const { request, configPath, store } = await localWebUi(t);
+  const before = await (await request('/api/life')).json();
+  const raw = JSON.parse(readFileSync(configPath, 'utf8'));
+  raw.apps.local_main.settings = { defaultSenderId: 'guest' };
+  writeFileSync(configPath, JSON.stringify(raw));
+  const after = await (await request('/api/life')).json();
+  assert.notEqual(after.revision, before.revision);
+  for (const revision of [before.revision, after.revision]) {
+    const response = await request('/api/life/messages', { revision, text: 'Whose room?' });
+    assert.equal(response.status, 409);
+  }
+  assert.equal(allEvents(store).length, 0);
+});
+
+test('Life Preview binds uploads and social sends to one private room, then invalidates data and drafts on forget', async t => {
+  const { request, host, store, frames, root, manager } = await localWebUi(t);
+  for (const route of ['/life', '/api/life', '/app/life/main.js', '/app/life/studio.webp']) {
+    assert.equal((await request(route, undefined, { Authorization: '' })).status, 401);
+  }
+  const page = await request('/life');
+  assert.match(page.headers.get('content-security-policy')!, /script-src 'self' 'sha256-/);
+  assert.match(await page.text(), /src="\/app\/life\/main.js"/);
+  assert.match((await request('/app/life/day.webp')).headers.get('content-type')!, /image\/webp/);
+  const read = async () => (await request('/api/life')).json();
+  const { revision, name, configured } = await read();
+  assert.equal(name, 'Leaf');
+  assert.equal(configured, true);
+  assert.equal(typeof revision, 'string');
+  const send = (extra: object) => request('/api/life/messages', { revision, ...extra });
+  assert.equal((await send({ text: 'hello', roomId: 'other' })).status, 400);
+  assert.equal((await send({ text: 'hello', senderId: 'other' })).status, 400);
+  assert.equal((await send({ text: 'hello', roomType: 'group' })).status, 400);
+  assert.throws(() => manager.request(['manage', '--expect-binding', 'stale', 'local_main', 'send', '{"text":"wrong"}']), /settings/);
+  assert.equal(allEvents(store).length, 0);
+  const data = await picture().png().toBuffer();
+  const upload = () => request('/api/life/uploads', { revision, mimeType: 'image/png', dataBase64: data.toString('base64') });
+  const { token } = await (await upload()).json();
+  const { messageId } = await (await send({ text: 'A window', uploadTokens: [token] })).json();
+  assert.ok(messageId);
+  assert.ok(frames.some(raw => raw.includes('--expect-binding') && !raw.includes('dataBase64')));
+  const event = store.messageById('local:desk:private:main', messageId)!;
+  assert.equal(event.source?.actor, 'local:user:owner');
+  host.manage('local_main', 'send', { roomId: 'other', text: 'elsewhere' });
+  const gallery = new DrawingLibrary(store.db, join(root, 'pictures'));
+  const id = 'drawing:' + crypto.randomUUID();
+  await gallery.save(id, data, 'png', {
+    prompt: 'hidden prompt', model: 'example', sources: [], createdAt: Date.now(),
+    references: [{ eventId: event.id, index: 0 }],
+  });
+  const { run, thought } = bindAppHost(store, host);
+  thought.sources.add(event.id);
+  const sent = await run('local_main__send_message', { text: 'Still lit', media: [id] });
+  assert.equal(sent.outcome.status, 'success');
+  const life = await read();
+  assert.deepEqual(life.messages.map((m: any) => m.text), ['A window', 'Still lit']);
+  assert.deepEqual(life.stories[0].entries, life.messages);
+  assert.doesNotMatch(JSON.stringify(life), /hidden prompt|elsewhere/);
+  const url = life.messages[0].media[0].url;
+  assert.equal((await request(url)).status, 200);
+  assert.equal((await request(life.messages[1].media[0].url)).status, 200);
+  store.forget(event.id);
+  assert.equal((await request(url)).status, 404);
+  const after = await read();
+  assert.notEqual(after.revision, revision);
+  assert.deepEqual(after.messages, []);
+  assert.deepEqual(after.stories, []);
+  assert.equal((await send({ text: 'stale' })).status, 409);
+  assert.equal((await upload()).status, 409);
+});
 
 test('authenticated WebUI stages four image formats, sends only tokens, previews retained images and purges them on forget', async t => {
   const { path, request, store, host, frames, dataDirectory } = await localWebUi(t);

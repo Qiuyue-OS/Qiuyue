@@ -347,6 +347,12 @@ button.active-chip {
   font-weight: 600;
 }
 :is(.side,.mobile-navigation) nav a:focus-visible { outline-color: var(--side-text); }
+:is(.side,.mobile-navigation) nav a.life-preview-link {
+  color: var(--side-strong);
+  background: var(--side-hover);
+  border: 1px solid var(--side-line);
+}
+.life-preview-link .ui-icon:last-child { margin-inline-start: auto; transform: rotate(-45deg); }
 .side-foot { margin-top: auto; padding-top: 14px; }
 .side-foot::before { content: ""; display: block; border-top: 1px solid var(--side-line); margin: 0 10px 10px; }
 .side-foot a, .side-foot button.ghost { font-size: 13px; width: 100%; }

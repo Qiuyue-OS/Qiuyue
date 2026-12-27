@@ -19,7 +19,7 @@ import { canonicalLinkPair } from '../store/person-links.js';
 import { readSetting } from '../store/queries.js';
 import { errorText } from '../domain.js';
 import type { ActivityPrompt } from '../app-host.js';
-import type { AppManagerStatus, AppReloadResult } from '../app-manager.js';
+import { appInstanceBinding, type AppManagerStatus, type AppReloadResult } from '../app-manager.js';
 import type { HealthAppsReport } from '../health.js';
 import type { KernelTaskNextWake, KernelTaskSnapshot, KernelTaskTarget } from '../runtime.js';
 import {
@@ -93,6 +93,7 @@ import { lookupPricing } from './pricing-lookup.js';
 import { LifeReader, type AnalyticsWindow } from './reader.js';
 import { EvalHistoryStore, PricingStore, ReplayDraftStore, toReplayCases } from './workbench.js';
 import { loginPage } from './login.js';
+import { lifePhase, primaryChat } from './life/preview.js';
 import { drawingIdPattern, validateDrawingPatch, validateDrawingQuery, type DrawingQuery } from '../apps/gallery/store.js';
 import {
   BinaryMedia,
@@ -113,7 +114,7 @@ import {
 const publicDir = resolve(fileURLToPath(new URL('./public/', import.meta.url)));
 const modulesDir = resolve(fileURLToPath(new URL('../../node_modules/', import.meta.url)));
 const vendored = new Set(['preact', 'htm', 'markdown-it']);
-const types: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml' };
+const types: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.webp': 'image/webp' };
 const cookie = 'qiuyue_webui';
 // These contain presentation only. Management modules and every API still require authentication.
 const loginAssets = new Set(['/app/style.css', '/app/favicon.svg', '/app/login.js', '/app/theme.js']);
@@ -195,7 +196,7 @@ function isDaemonOfflineError(error: unknown): boolean {
 // or sends image data through the control socket (ADR-0020).
 const LOCAL_IMAGE_TOKEN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.(png|jpe?g|webp|gif)$/i;
 const LOCAL_IMAGE_LIMIT = 5 * 1024 * 1024;
-const LOCAL_UPLOAD_ROUTE = /^\/api\/apps\/[^/]+\/local-chat\/uploads$/;
+const LOCAL_UPLOAD_ROUTE = /^\/api\/(?:apps\/[^/]+\/local-chat|life)\/uploads$/;
 
 function localImageType(data: Buffer) {
   if (data.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex'))) return 'image/png';
@@ -581,6 +582,7 @@ export class WebUi {
   private routes: { method: string; pattern: RegExp; handler: Handler }[] = [];
   private inspected?: { key: string; result: ReturnType<typeof inspectConfig> };
   private page?: { html: string; csp: string };
+  private lifePage?: { html: string; csp: string };
   constructor(configPath: string, private token: string, paths: Paths, options: WebUiOptions = {}) {
     this.files = new OperatorFiles(configPath);
     this.profile = this.bindProfile(paths);
@@ -2300,7 +2302,7 @@ export class WebUi {
     });
 
     // Only validated social fields cross the daemon boundary (ADR-0003).
-    const sendLocalChat: Handler = async ({ params, body }) => {
+    const sendLocalChat = async ({ params, body }: Parameters<Handler>[0], expectedBinding?: string) => {
       const { instanceId, entry, config, raw } = localChat(params[0]!);
       if (!isPlainObject(body)) throw new HttpError(400, 'Request body must be a JSON object.');
       const tokens = body.uploadTokens === undefined ? [] : body.uploadTokens;
@@ -2340,7 +2342,9 @@ export class WebUi {
 
       try {
         return await this.callDaemon({
-          args: ['apps', 'manage', '--expect-app', entry.id, instanceId, 'send', JSON.stringify(payload)],
+          args: ['apps', 'manage', '--expect-app', entry.id,
+            ...(expectedBinding ? ['--expect-binding', expectedBinding] : []),
+            instanceId, 'send', JSON.stringify(payload)],
         });
       } catch (error) {
         if (isDaemonOfflineError(error)) {
@@ -2352,6 +2356,52 @@ export class WebUi {
         rethrowManageConflict(error);
       }
     };
+
+    // An opt-in view for the signed-in operator. A revision binds drafts and
+    // file claims to the current private conversation, including after restore.
+    const preview = (includeHistory: boolean) => {
+      this.assertBoundProfile();
+      const { config, raw, configHash } = this.current();
+      const target = primaryChat(config);
+      const { dbId, forgetSeq, history } = this.reader.lifeSnapshot(includeHistory ? target : undefined);
+      const revision = hash(JSON.stringify([configHash, target, dbId, forgetSeq]));
+      return { target, revision, config, raw, history };
+    };
+    const requireChat = (body: unknown) => {
+      const { target, revision, config } = preview(false);
+      if (!config || !target || !isPlainObject(body) || body.revision !== revision) {
+        throw new HttpError(409, 'The conversation changed. Refresh before sending. / 对话已变化，请刷新后再发送。');
+      }
+      return { ...target, binding: appInstanceBinding(config, target.instanceId) };
+    };
+    this.on('GET', '/api/life', () => {
+      const { target, revision, config, raw, history } = preview(true);
+      return {
+        revision, name: this.identityName(config, raw),
+        lang: config?.uiLanguage ?? (raw.uiLanguage === 'zh' ? 'zh' : 'en'),
+        phase: lifePhase(this.mirror.snapshot()),
+        configured: Boolean(target),
+        ...history,
+      };
+    });
+    this.on('POST', '/api/life/uploads', ({ body }) => {
+      const { instanceId } = requireChat(body);
+      return stageLocalImage(localChat(instanceId).root, instanceId, body);
+    });
+    this.on('POST', '/api/life/messages', async ({ body, url }) => {
+      const { instanceId, roomId, senderId, binding } = requireChat(body);
+      if (Object.keys(body).some(key => !['text', 'revision', 'uploadTokens'].includes(key))) {
+        throw new HttpError(400, 'Unexpected private message field.');
+      }
+      const result = await sendLocalChat({
+        url, params: [instanceId],
+        body: { text: body.text, uploadTokens: body.uploadTokens, roomId, senderId, roomType: 'private' },
+      }, binding);
+      if (!isPlainObject(result) || result.ok !== true || typeof result.messageId !== 'string') {
+        throw new HttpError(502, 'Message delivery unconfirmed. / 暂时无法确认消息是否送达。');
+      }
+      return { messageId: result.messageId };
+    });
 
     this.on('GET', '/api/apps', listApps);
     this.on('GET', '/api/plugins', listApps);
@@ -3034,6 +3084,10 @@ export class WebUi {
     response.on('close', () => { this.streams.delete(response); clearInterval(heartbeat); unsubscribe(); });
   }
   private asset(pathname: string, response: ServerResponse) {
+    if (pathname === '/life' || pathname === '/life/') {
+      const page = this.lifePage ??= this.indexPage('life/index.html');
+      return send(response, 200, page.html, types['.html'], { 'Content-Security-Policy': page.csp });
+    }
     if (pathname === '/' || pathname === '/index.html') {
       const page = this.page ??= this.indexPage();
       return send(response, 200, page.html, types['.html'], { 'Content-Security-Policy': page.csp });
@@ -3053,8 +3107,8 @@ export class WebUi {
     send(response, 200, readFileSync(path), type, { 'Cache-Control': 'no-cache' });
   }
   /** The page allows its own scripts and the import map inlined in it, by the map's hash. */
-  private indexPage() {
-    const html = readFileSync(resolve(publicDir, 'index.html'), 'utf8');
+  private indexPage(file = 'index.html') {
+    const html = readFileSync(resolve(publicDir, file), 'utf8');
     const map = /<script type="importmap">([\s\S]*?)<\/script>/.exec(html)?.[1] ?? '';
     const digest = createHash('sha256').update(map).digest('base64');
     return { html, csp: `default-src 'self'; script-src 'self' 'sha256-${digest}'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https: http:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'` };

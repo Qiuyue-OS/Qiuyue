@@ -10,6 +10,7 @@ import { rehydratePendingImages, type ContextCheckpoint, type PendingImageRef } 
 import { itemizeWorkingContext, maskInlineData } from '../prompt-itemization.js';
 import { DEFAULT_TIME_ZONE, isValidTimeZone, recordClock, recordDay } from '../record-format.js';
 import { drawingIdPattern, DrawingLibrary, type DrawingQuery } from '../apps/gallery/store.js';
+import { readLifeHistory } from './life/history.js';
 import {
   readConversationName,
   readDaemonActivity,
@@ -420,6 +421,17 @@ export class LifeReader {
       db.exec('PRAGMA busy_timeout=2000'); return work(db);
     } finally { db.close(); }
   }
+  lifeSnapshot(target?: Parameters<typeof readLifeHistory>[1]) {
+    const dbId = this.databaseId();
+    const empty = { messages: [], stories: [] };
+    return this.read(db => {
+      // Read the forget counter in the same snapshot as the private thread.
+      // Unlike the legacy chronicle, this view needs no scan of trace records.
+      db.exec('BEGIN');
+      const forgetSeq = readSetting<number>(db, 'forgetSeq', 0);
+      return { dbId, forgetSeq, history: target ? readLifeHistory(db, target) : empty };
+    }, { dbId, forgetSeq: 0, history: empty });
+  }
   private gallery<T>(dir: string, work: (library: DrawingLibrary) => T, fallback: T) {
     return this.read(db => work(new DrawingLibrary(db, readSetting<string>(db, 'galleryDirectory') ?? dir)), fallback);
   }
@@ -632,11 +644,15 @@ export class LifeReader {
 
   /** Restore replaces the file. Identify it before opening so a concurrent
    * replacement cannot associate the old counters with the new file. */
+  private databaseId() {
+    const file = this.path === ':memory:' ? undefined : statSync(this.path, { bigint: true, throwIfNoEntry: false });
+    return file ? createHash('sha256').update(`${file.dev}:${file.ino}:${file.birthtimeNs}`).digest('hex').slice(0, 16) : '';
+  }
+
   forgetRevision() {
     const empty = { dbId: '', forgetSeq: 0, lastForgetTraceId: 0 };
-    const file = this.path === ':memory:' ? undefined : statSync(this.path, { bigint: true, throwIfNoEntry: false });
-    if (!file) return empty;
-    const dbId = createHash('sha256').update(`${file.dev}:${file.ino}:${file.birthtimeNs}`).digest('hex').slice(0, 16);
+    const dbId = this.databaseId();
+    if (!dbId) return empty;
     return this.read(db => {
       const row = db.prepare(`SELECT (SELECT value FROM settings WHERE key='forgetSeq') AS forgetSeq,
         coalesce(max(id), 0) AS lastForgetTraceId FROM trace WHERE kind='memory_forgotten'`).get()!;

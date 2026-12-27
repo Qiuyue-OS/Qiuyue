@@ -71,6 +71,12 @@ export interface AppsRuntimeConfig {
   apps: Record<string, AppInstanceEntryConfig>;
 }
 
+/** Pin a management request to the same normalized App configuration that
+ * the caller read, including its account, defaults and private data location. */
+export function appInstanceBinding(config: AppsRuntimeConfig, instanceId: string) {
+  return digest([config.appsDataDirectory, instanceId, config.apps[instanceId]]);
+}
+
 /** Thought-boundary synchronization hook (matched by `LifeRuntime.maintain`). */
 export interface AppMaintenanceGate {
   maintain<T>(signal: AbortSignal, change: () => Promise<T>): Promise<T>;
@@ -249,25 +255,30 @@ export class AppManager {
       const manageArgs = args.slice(1);
       let readOnlyOnly = false;
       let expectedAppId: string | undefined;
-      while (manageArgs[0] === '--read-only' || manageArgs[0] === '--expect-app') {
+      let expectedBinding: string | undefined;
+      const usage = 'Usage: apps manage [--read-only] [--expect-app <appId>] [--expect-binding <digest>] <instanceId> <command> [json]';
+      while (manageArgs[0] === '--read-only' || manageArgs[0] === '--expect-app' || manageArgs[0] === '--expect-binding') {
         const flag = manageArgs.shift();
         if (flag === '--read-only') {
           readOnlyOnly = true;
         } else {
           const next = manageArgs.shift();
-          if (!next) {
-            throw new Error('Usage: apps manage [--read-only] [--expect-app <appId>] <instanceId> <command> [json]');
-          }
-          expectedAppId = next;
+          if (!next) throw new Error(usage);
+          if (flag === '--expect-binding') expectedBinding = next;
+          else expectedAppId = next;
         }
       }
       const [instanceId, command, payload, ...extra] = manageArgs;
       if (!instanceId || !command || extra.length > 0) {
-        throw new Error('Usage: apps manage [--read-only] [--expect-app <appId>] <instanceId> <command> [json]');
+        throw new Error(usage);
       }
       const parsed = payload ? JSON.parse(payload) : {};
       if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
         throw new Error('Management arguments must be a JSON object.');
+      }
+      // Check at dispatch, without an asynchronous status-check/reload gap.
+      if (expectedBinding && appInstanceBinding(this.config, instanceId) !== expectedBinding) {
+        throw new Error('The running App does not match expected app settings.');
       }
       return this.host.manage(instanceId, command, parsed as Record<string, any>, readOnlyOnly, expectedAppId);
     }
