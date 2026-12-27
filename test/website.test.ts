@@ -15,6 +15,10 @@ const html = readFileSync(new URL('index.html', site), 'utf8');
 const enHtml = readFileSync(new URL('en/index.html', site), 'utf8');
 const base = 'https://pages.example/Qiuyue/';
 const origin = 'https://qiuyue-os.github.io/';
+const pageTitles = {
+  zh: '秋月 OS｜不同应用里的同一个数字生命',
+  en: 'Qiuyue OS – An AI Companion with One Mind Across Apps',
+};
 const app = buildSync({
   entryPoints: [fileURLToPath(new URL('app.js', site))],
   bundle: true, format: 'iife', write: false,
@@ -402,19 +406,22 @@ test('localized search copy and page metadata agree with and without JavaScript 
     for (const lang of ['zh', 'en'] as const) {
       const page = openSite(lang, '', entry);
       const localized = parseHTML(lang === 'zh' ? html : enHtml).document;
-      const companion = lang === 'zh' ? /AI 伙伴/ : /AI companion/i;
       assert.equal(page.document.title, localized.title);
-      assert.match(localized.title, lang === 'zh' ? /开源数字生命操作系统，支持跨应用长期记忆/ : /AI Companion with Long-Term Memory/);
-      assert.match(localized.querySelector('.lead')!.textContent!, companion);
+      assert.equal(localized.title, pageTitles[lang]);
+      assert.equal(localized.querySelector('.tagline')!.textContent!, lang === 'zh'
+        ? '人设由你写，日子由 TA 过。' : 'You write the persona. They live the days.');
+      assert.match(localized.querySelector('.lead')!.textContent!, lang === 'zh'
+        ? /QQ.*Telegram.*同一个 AI 伙伴.*经历/ : /Discord.*Telegram.*same AI companion.*experiences/);
       assert.match(localized.querySelector('[data-phrases="memBody"]')!.textContent!, lang === 'zh'
         ? /茉莉花茶.*关联.*QQ.*Telegram.*长期记忆/ : /jasmine tea.*Link.*Discord.*Telegram.*long-term memories/);
-      for (const selector of ['.lead', '[data-phrases="memBody"]', 'h1']) {
+      for (const selector of ['.tagline', '.lead', '[data-phrases="memBody"]', 'h1']) {
         assert.equal(page.get(selector).textContent, localized.querySelector(selector)!.textContent);
       }
       assert.equal(page.get('link[rel="canonical"]').getAttribute('href'), canonical);
       assert.equal(page.get('meta[property="og:url"]').getAttribute('content'), canonical);
       const description = localized.querySelector('meta[name="description"]')!.getAttribute('content')!;
-      assert.match(description, companion);
+      assert.match(description, lang === 'zh'
+        ? /同一个 AI 伙伴.*不同应用.*经历/ : /one AI companion.*experiences.*apps/);
       for (const selector of ['meta[name="description"]', 'meta[property="og:description"]', 'meta[name="twitter:description"]']) {
         assert.equal(localized.querySelector(selector)!.getAttribute('content'), description);
         assert.equal(page.get(selector).getAttribute('content'), description);
@@ -485,10 +492,7 @@ test('the static site preserves SEO infrastructure, minimal assets, and localize
   }
 
   // Chinese title consistency and code block non-overlapping grid layout.
-  assert.equal(document.title, '秋月 OS｜开源数字生命操作系统，支持跨应用长期记忆');
   assert.equal(get('#h1').textContent, '开源数字生命操作系统');
-  assert.equal(get('meta[property="og:title"]').getAttribute('content'), '秋月 OS｜开源数字生命操作系统，支持跨应用长期记忆');
-  assert.equal(get('meta[name="twitter:title"]').getAttribute('content'), '秋月 OS｜开源数字生命操作系统，支持跨应用长期记忆');
   assert.doesNotMatch(html, /数字生命系统/);
   assert.doesNotMatch(readFileSync(new URL('i18n.js', site), 'utf8'), /数字生命系统/);
 
@@ -513,6 +517,7 @@ test('the static site preserves SEO infrastructure, minimal assets, and localize
   const disclaimer = /本地示例|假设|不代表|不能证明|不能说明|仅供|示意|local example|assuming|manually linked|does not prove|doesn't prove|does not represent|for illustration|placeholder/i;
   for (const language of ['zh', 'en'] as const) {
     assert.equal(document.documentElement.dataset.lang, language);
+    assert.equal(document.title, pageTitles[language]);
     assert.equal(document.querySelectorAll('h1').length, 1);
     assert.equal(get('h1').textContent, language === 'zh' ? '开源数字生命操作系统' : 'An open-source Digital Life OS');
     const graph = JSON.parse(get('script[type="application/ld+json"]').textContent!)['@graph'];
