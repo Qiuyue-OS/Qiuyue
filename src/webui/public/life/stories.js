@@ -85,12 +85,12 @@ export function LifeStories({ name, stories, storyId, openStory, openChat }) {
         ${all ? covers.map(({ story, entry }) => html`
           <${StoryPrint} key=${story.id} entry=${entry} name=${name} storyTitle=${storyTitle(story)} onOpen=${() => openStory(story.id)} />`)
           : entries.map(entry => html`
-            <${StoryPrint} key=${entry.id} entry=${entry} name=${name} onOpen=${() => openChat(entry.id)} />`)}
+            <${StoryPrint} key=${entry.id} entry=${entry} name=${name} onOpen=${() => openChat(entry.id, selected.id)} />`)}
       </ol>` : html`<p class="story-empty" role="status">${all
         ? t(`Drawings ${name} shares in chat will appear here.`, `${name}在聊天里分享的画，会收在这里。`)
         : t('This story is no longer in the collection.', '这个故事已不在故事集里了。')}</p>`}
       ${selected && html`<div class="story-foot">
-        <button type="button" class="story-chat" onClick=${() => openChat(selected.id)}>
+        <button type="button" class="story-chat" onClick=${() => openChat(selected.id, selected.id)}>
           ${t('Back to chat', '回到聊天')}
           <svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5">
             <path d="M4 16 16 4M4 4h12v12" />

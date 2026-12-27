@@ -27,6 +27,16 @@ export class LifeAccess {
     this.sessions.clear();
   }
 
+  get hasGrants() { return Boolean(this.invitation || this.sessions.size); }
+
+  // An old grant must not revive if the operator later switches back.
+  bind(scope: string | undefined) {
+    if (this.invitation?.scope !== scope) this.invitation = undefined;
+    for (const [key, session] of this.sessions) {
+      if (session.scope !== scope) this.sessions.delete(key);
+    }
+  }
+
   private prune(now: number) {
     if (this.invitation && this.invitation.expires <= now) this.invitation = undefined;
     for (const [key, session] of this.sessions) {

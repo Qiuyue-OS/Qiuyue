@@ -6,6 +6,7 @@ import { render } from 'preact';
 import { act } from 'preact/test-utils';
 import { getLang, html, setLang } from '../src/webui/public/lib.js';
 import { LifeChat } from '../src/webui/public/life/chat.js';
+import { lifeRoute } from '../src/webui/public/life/client.js';
 
 const photo = {
   id: 'private:/#1', at: new Date(2025, 4, 3, 15, 2).getTime(), from: 'me', text: 'From the park',
@@ -103,6 +104,55 @@ test('an adjacent single-photo source opens its original and never replaces an u
   await show({ focusId: drawing.id, messages: [single, drawing], stories: [{ ...story, entries: [drawing] }] });
   assert.equal(field('.life-chat-quoted'), null);
   assert.equal(field('.life-chat-source'), null);
+});
+
+test('only chat routes accept an extra encoded story ID and malformed IDs drop the whole focus', () => {
+  const path = '#/chat/' + encodeURIComponent(photo.id);
+  assert.deepEqual(lifeRoute(path), { tab: 'chat', id: photo.id });
+  assert.deepEqual(lifeRoute(path + '/art%2F%23%3F'), { tab: 'chat', id: photo.id, storyId: 'art/#?' });
+  assert.deepEqual(lifeRoute(path + '/bad%'), { tab: 'chat' });
+  assert.deepEqual(lifeRoute('#/stories/a/b'), { tab: 'now' });
+  assert.deepEqual(lifeRoute('#/chat/a/b/c'), { tab: 'now' });
+});
+
+test('a story selects its own photo in both recent and retained messages with the same ID', async t => {
+  const { field, show, click } = mount(t);
+  const other = { ...drawing, id: 'another', media: [{ kind: 'drawing', url: '/other' }] };
+  const first = { id: other.id, title: 'Park', entries: [{ ...photo, media: [photo.media[0]] }, other] };
+  const target = { focusId: photo.id, focusStoryId: story.id, stories: [first, story] };
+  await show(target);
+  assert.equal(field('figure img').getAttribute('src'), '/benches');
+  assert.equal(field('.life-chat-thumb[aria-pressed=true] img').getAttribute('src'), '/benches');
+  assert.ok(field('.life-chat-thumb img[src="/park"]'));
+  await click('[aria-label="Close image"]');
+  await show(structuredClone(target));
+  assert.equal(field('figure'), null);
+  await show({ ...target, focusStoryId: first.id });
+  assert.equal(field('figure img').getAttribute('src'), '/park');
+  await show({ ...target, messages: [voice] });
+  assert.equal(field('figure img').getAttribute('src'), '/benches');
+  assert.equal(field('img[src="/park"]'), null);
+  await show({ ...target, messages: [voice], stories: [first] });
+  assert.equal(field('figure'), null);
+  assert.equal(field('.life-chat-break'), null);
+  assert.match(field('[role=status]').textContent!, /unavailable/);
+  await show({ focusId: photo.id, messages: [voice], stories: [first, story] });
+  assert.equal(field('figure'), null, 'an ambiguous old link cannot pick either story');
+});
+
+test('a missing story reference or revoked attachment never falls back to another recent photo', async t => {
+  const { field, show } = mount(t);
+  const target = { focusId: photo.id, focusStoryId: story.id };
+  await show(target);
+  assert.equal(field('figure img').getAttribute('src'), '/benches');
+  await show({ ...target, messages: [{ ...photo, media: [photo.media[0]] }] });
+  assert.equal(field('figure'), null);
+  assert.match(field('[role=status]').textContent!, /unavailable/);
+  await show({ ...target, stories: [{ ...story, entries: [drawing] }] });
+  assert.equal(field('figure'), null);
+  assert.match(field('[role=status]').textContent!, /unavailable/);
+  await show({ focusId: photo.id });
+  assert.equal(field('figure img').getAttribute('src'), '/park');
 });
 
 test('a retained story can open its exact older source without copying unrelated attachments or keeping forgotten data', async t => {

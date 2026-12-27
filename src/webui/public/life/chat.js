@@ -179,15 +179,34 @@ function Composer({ canSend, notice, onSend }) {
   </form>`;
 }
 
-export function LifeChat({ name, messages, stories, focusId, canSend, notice, onSend, openStory, avatarUrl }) {
+function chatFocus(messages, stories, id, storyId) {
+  if (!id) return {};
+  const recent = messages.find(item => item.id === id);
+  let entry;
+  if (storyId !== undefined) {
+    // Each story may reference a different photo from the same message.
+    entry = stories.find(story => story.id === storyId)?.entries.find(item => item.id === id);
+    if (!entry) return {};
+  } else if (!recent) {
+    // Older links without a story ID are only unambiguous with a single match.
+    const matches = stories.flatMap(story => story.entries.filter(item => item.id === id));
+    if (matches.length !== 1) return {};
+    entry = matches[0];
+  }
+  const focus = recent ?? entry;
+  const picture = entry ? entry.media.find(item => item.kind !== 'voice')
+    : focus.media.find(item => item.kind === 'drawing') || focus.media.find(item => item.kind === 'image');
+  if (entry && picture && (!picture.url?.trim() || !focus.media.some(item => item.kind === picture.kind && item.url === picture.url))) return {};
+  return { focus, older: !recent, picture };
+}
+
+export function LifeChat({ name, messages, stories, focusId, focusStoryId, canSend, notice, onSend, openStory, avatarUrl }) {
   // Keep only the selection in state. Refreshes may remove an image or its provenance.
   const [view, setView] = useState(null);
   // A retained story can outlast the recent chat window. Show just the
   // selected source with a visible break before the recent conversation.
-  const older = focusId && !messages.some(item => item.id === focusId)
-    ? stories.flatMap(story => story.entries).find(item => item.id === focusId) : undefined;
-  if (older) messages = [older, ...messages];
-  const focus = messages.find(message => message.id === focusId);
+  const { focus, older, picture } = chatFocus(messages, stories, focusId, focusStoryId);
+  if (older) messages = [focus, ...messages];
   const index = messages.findIndex(item => item.id === view?.id);
   const message = messages[index];
   const media = message?.media.find(item => item.url === view.url && item.kind !== 'voice');
@@ -205,9 +224,8 @@ export function LifeChat({ name, messages, stories, focusId, canSend, notice, on
 
   useLayoutEffect(() => {
     opener.current = null;
-    const picture = focus?.media.find(item => item.kind === 'drawing') || focus?.media.find(item => item.kind === 'image');
     setView(focus ? { id: focus.id, url: picture?.url } : null);
-  }, [focusId, focus?.id]);
+  }, [focusId, focusStoryId, focus?.id, focusStoryId && picture?.url]);
 
   const show = (id, item, button) => {
     opener.current = button;

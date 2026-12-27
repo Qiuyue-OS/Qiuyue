@@ -76,11 +76,11 @@ async function fixture(t: TestContext, maxHistory = 20) {
     writeFileSync(join(staging, token), png);
     return token;
   };
-  const draw = async (references: DrawingReference[] = []) => {
+  const draw = async (references: DrawingReference[] = [], sourceIds: string[] = []) => {
     const id = 'drawing:' + crypto.randomUUID();
     await gallery.save(id, png, 'png', {
       prompt: 'private prompt', model: 'fixture', createdAt: Date.now(), references,
-      sources: [{ id: 'private source', text: 'private source text' }],
+      sources: [{ id: 'private source', text: 'private source text' }, ...gallery.sources(sourceIds)],
     });
     gallery.update(id, { title: 'private title', note: 'private note', description: 'private description' });
     return id;
@@ -172,6 +172,48 @@ test('Life separates direct triggers in this room from unrelated context and ind
   assert.deepEqual(read(), history);
 });
 
+test('Life verifies long reply chains independently of the story length, including their original recipient', async t => {
+  const { incoming, share, read, store } = await fixture(t, 1);
+  const mine = incoming({ text: 'Mine' });
+  const guest = incoming({ text: 'Guest', senderId: 'guest' });
+  let ours = mine.source!.messageId!, theirs = guest.source!.messageId!;
+  for (let i = 1; i <= 15; i++) {
+    ours = (await share({ text: 'Mine ' + i, reply_to: ours })).id;
+    theirs = (await share({ text: 'Guest ' + i, reply_to: theirs })).id;
+  }
+  assert.deepEqual(read().messages.map(m => m.text), ['Mine', ...Array.from({ length: 15 }, (_, i) => 'Mine ' + (i + 1))]);
+  assert.equal(read({ ...target, senderId: 'guest' }).messages.at(-1)?.id, theirs);
+  store.forget(mine.id);
+  assert.deepEqual(read().messages, []);
+});
+
+test('Life scopes asynchronous drawings and their edits to the participant even after the original expires', async t => {
+  const { incoming, share, read, upload, draw, thought, store, fillOutgoing } = await fixture(t, 1);
+  const guest = incoming({ senderId: 'guest', text: 'Guest photo', uploadTokens: [upload()] });
+  const portrait = await draw([{ eventId: guest.id, index: 0 }]);
+  const completed = store.receive({
+    kind: 'app:drawing:drawing', key: 'app:drawing:event:' + portrait, at: Date.now(), text: 'Finished',
+    payload: { origin: 'self', app: 'drawing', instance: 'drawing', data: { drawingId: portrait, sources: [guest.id] } },
+  })!;
+  thought.triggers.add(completed.id);
+  const first = await share({ text: 'Your portrait', media: [portrait] });
+  thought.triggers.clear();
+  await share({ text: 'Follow-up', reply_to: first.id });
+  await share({ text: 'New version', media: [await draw([{ drawingId: portrait }])] });
+  await share({ text: 'Pair', media: [await draw(), await draw([{ eventId: completed.id, index: 0 }])] });
+  await share({ text: 'From a request', media: [await draw([], [guest.id])] });
+  assert.deepEqual(read(), { messages: [], stories: [] });
+  const other = read({ ...target, senderId: 'guest' });
+  assert.equal(other.stories.length, 4);
+  assert.deepEqual(other.stories.at(-1)?.entries.map(m => m.text), ['Guest photo', 'Your portrait']);
+  store.setAside([guest.id]);
+  store.retain(1, Date.now() + 2 * 86_400_000);
+  assert.equal(store.event(guest.id), undefined);
+  assert.deepEqual(read(), { messages: [], stories: [] });
+  await fillOutgoing();
+  assert.deepEqual(read().stories, []);
+});
+
 test('Life follows indexed uploads and previously shared drawings, excluding triggers, other rooms and private gallery metadata', async t => {
   const { incoming, share, read, upload, draw, thought } = await fixture(t, 2);
   const token = upload();
@@ -186,8 +228,10 @@ test('Life follows indexed uploads and previously shared drawings, excluding tri
   const shared = await share({ text: 'First sketch', media: [first], reply_to: photo.source!.messageId });
   const second = await draw([{ drawingId: first }]);
   const revision = await share({ media: [second] });
+  // Hiding just the guest's photo would still expose its derivative and caption.
   const separate = await draw([{ eventId: guest.id, index: 0 }, { eventId: trigger.id, index: 8 }]);
-  const single = await share({ text: 'On its own', media: [separate] });
+  await share({ text: 'Guest derivative', media: [separate] });
+  const single = await share({ text: 'On its own', media: [await draw()] });
 
   const history = read();
   const photoId = photo.source!.messageId;
@@ -202,7 +246,7 @@ test('Life follows indexed uploads and previously shared drawings, excluding tri
   assert.deepEqual(history.stories[2]?.entries[1]?.media, [
     { kind: 'drawing', url: '/api/gallery/' + encodeURIComponent(first) + '/image' },
   ]);
-  assert.doesNotMatch(JSON.stringify(history), /private|Other room|Other sender/);
+  assert.doesNotMatch(JSON.stringify(history), /private|Other room|Other sender|Guest derivative/);
   assert.ok(!JSON.stringify(history).includes(encodeURIComponent(hidden)));
 });
 
@@ -271,6 +315,47 @@ test('Life emits only same-origin, authorized media and omits invalid or no long
   assert.deepEqual(read().messages.map(m => m.text), ['Via capability']);
 });
 
+test('Life retains Local Chat link titles, trimmed URLs and explicit text after cache eviction', async t => {
+  const { host, runtime, read } = await fixture(t, 1);
+  for (const fields of [{ title: ' Title ' }, { title: 'Hidden', text: 'My caption' }, { text: ' ' }]) {
+    await host.executeCapability(target.instanceId, 'messaging.sendLink', { url: ' https://example.invalid/ ', ...fields },
+      runtime, new AbortController().signal, { callerInstanceId: 'fixture', callerAppId: 'fixture' });
+  }
+  assert.deepEqual(read().messages.map(m => m.text), ['Title\nhttps://example.invalid/', 'My caption', 'https://example.invalid/']);
+});
+
+test('Life accepts complete audited successes only, with normal recipient, reply and redaction checks', async t => {
+  const { store, share, read, draw, incoming, thought, fillOutgoing } = await fixture(t, 1);
+  const guest = incoming({ text: 'Guest', senderId: 'guest' });
+  const mine = incoming({ text: 'Mine' });
+  const art = await draw();
+  const spoof = await share({ text: 'Imitation', media: [art] });
+  store.finishAction(spoof.actionId, 'success', {
+    originalResult: store.actionById(spoof.actionId)!.result, resolution: { id: 'fabricated', afterStatus: 'success' },
+  });
+  const other = await share({ text: 'Guest only', media: [art], reply_to: guest.source!.messageId });
+  const partial = await share({ text: 'Incomplete', media: [art] });
+  store.finishAction(partial.actionId, 'unknown', { message_id: partial.id, ok: true });
+  thought.sources.add(mine.id);
+  const sent = await share({ text: 'Verified', media: [art], reply_to: mine.source!.messageId });
+  thought.sources.clear();
+  for (const { actionId } of [sent, other]) store.finishAction(actionId, 'unknown', store.actionById(actionId)!.result);
+  assert.deepEqual(read().messages.map(m => m.text), ['Mine']);
+  const decision = { status: 'success', reasonCode: 'confirmed_remote_effect', evidence: 'Private audit notes', operator: 'cli' };
+  for (const { actionId } of [sent, other, partial]) store.resolveUnknownAction({ ...decision, actionId });
+  assert.deepEqual(read().messages.map(m => m.text), ['Mine', 'Verified']);
+  await fillOutgoing();
+  await share({ text: 'Follow-up', reply_to: sent.id });
+  assert.equal(read().messages.at(-1)?.text, 'Follow-up');
+  assert.deepEqual(read().stories.map(s => s.id), [sent.id]);
+  assert.doesNotMatch(JSON.stringify(read()), /Private audit|Imitation|Guest/);
+  store.forget(mine.id);
+  assert.deepEqual(read().stories, []);
+  assert.doesNotMatch(JSON.stringify(read()), /Follow-up|Verified/);
+  store.db.exec('DROP TABLE action_resolutions');
+  assert.equal(read().messages.length, 200);
+});
+
 test('Life bounds the timeline while verifying older reply targets outside the visible window', async t => {
   const { store, incoming, share, upload, draw, read } = await fixture(t, 1);
   const guest = incoming({ senderId: 'guest', text: 'Guest' });
@@ -336,7 +421,9 @@ test('Life keeps old artwork and verified replies across busy chat windows witho
   store.retain(1, Date.now() + 2 * 86_400_000);
   assert.deepEqual(read(), history);
   store.forget(photo.id);
-  assert.deepEqual(read().stories[0]?.entries.map(m => m.text), ['First', 'Which colors?', 'Edit']);
+  // Neither share has a verified participant after the original disappears.
+  // A reply to the resident's own note cannot establish who received the edit.
+  assert.deepEqual(read().stories, []);
 });
 
 test('Life caps the retained gallery at 24 shares and each story at 12 entries independently of chat', async t => {

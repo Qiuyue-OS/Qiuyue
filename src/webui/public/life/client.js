@@ -1,10 +1,12 @@
 import { api, t } from '../lib.js';
 
 export function lifeRoute(hash) {
-  const [, tab, ref] = /^#\/(chat|stories)(?:\/([^/]+))?$/.exec(hash) ?? [];
-  if (!tab) return { tab: 'now' };
-  try { return { tab, id: ref && decodeURIComponent(ref) }; }
-  catch { return { tab }; }
+  const [, tab, ref, story] = /^#\/(chat|stories)(?:\/([^/]+)(?:\/([^/]+))?)?$/.exec(hash) ?? [];
+  if (!tab || (story && tab !== 'chat')) return { tab: 'now' };
+  try {
+    const id = ref && decodeURIComponent(ref);
+    return story ? { tab, id, storyId: decodeURIComponent(story) } : { tab, id };
+  } catch { return { tab }; }
 }
 
 // Never display an operator feed or let status polling replay a submission.

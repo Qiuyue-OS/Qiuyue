@@ -145,6 +145,16 @@ test('the compact dialog releases modal focus for the reconnect screen and retur
   assert.ok(element('dialog[open]'));
 });
 
+test('private alerts survive an unrelated config edit but stop on a change of conversation', async t => {
+  const { show, enable } = mount(t, true);
+  await show({ viewKey: 'room' });
+  await enable();
+  await show({ viewKey: 'room', revision: 'another-config' });
+  assert.equal(wantsBackgroundUpdates(), true);
+  await show({ viewKey: 'other', revision: 'another-config' });
+  assert.equal(wantsBackgroundUpdates(), false);
+});
+
 test('desktop notifications are opt-in, private, deduplicated and never consume groups or stories', async t => {
   const { show, window, enable, click, calls, chats, document, requests } = mount(t, true);
   await show();

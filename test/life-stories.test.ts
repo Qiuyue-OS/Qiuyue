@@ -34,9 +34,9 @@ function mount(t: TestContext) {
     else Reflect.deleteProperty(globalThis, 'document');
   });
   const opened: string[][] = [];
-  const messages: string[] = [];
+  const messages: string[][] = [];
   const openStory = (...ids: string[]) => opened.push(ids);
-  const openChat = (id: string) => messages.push(id);
+  const openChat = (...ids: string[]) => messages.push(ids);
   const show = (stories: unknown[], storyId?: string) => render(html`
     <${LifeStories} name="木槿" stories=${stories} storyId=${storyId} openStory=${openStory} openChat=${openChat} />
   `, root);
@@ -70,7 +70,7 @@ test('each moment leads to its own message, with local dates across New Year and
   assert.doesNotMatch(root.textContent!, /仅你们可见/);
   for (const button of prints) button.click();
   root.querySelector<HTMLButtonElement>('.story-chat')!.click();
-  assert.deepEqual(messages, [photo.id, sketch.id, drawing.id, drawing.id]);
+  assert.deepEqual(messages, [[photo.id, story.id], [sketch.id, story.id], [drawing.id, story.id], [drawing.id, story.id]]);
   root.querySelector<HTMLButtonElement>('.story-back')!.click();
   assert.deepEqual(opened, [[]]);
 });
@@ -85,7 +85,7 @@ test('a single drawing stands alone and unavailable images retain their message 
   assert.deepEqual(images(), []);
   assert.match(root.textContent!, /Image unavailable/);
   root.querySelector<HTMLButtonElement>('li button')!.click();
-  assert.deepEqual(messages, [drawing.id]);
+  assert.deepEqual(messages, [[drawing.id, story.id]]);
   show([{ ...story, entries: [{ ...drawing, media: [{ kind: 'drawing', url: '' }] }] }], story.id);
   assert.deepEqual(images(), []);
   show([{ ...story, entries: [{ ...drawing, media: [{ kind: 'drawing', url: '/replacement' }] }] }], story.id);
@@ -105,7 +105,7 @@ test('a reply to text and several pictures keep their original message boundarie
   assert.equal(prints[1]!.querySelectorAll('img').length, 2);
   prints[0]!.click();
   prints[1]!.click();
-  assert.deepEqual(messages, [request.id, photo.id]);
+  assert.deepEqual(messages, [[request.id, story.id], [photo.id, story.id]]);
 });
 
 test('an empty gallery or a missing shared message cannot expose an earlier source as a story', t => {

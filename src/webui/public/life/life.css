@@ -71,8 +71,15 @@ button:disabled { cursor: default; }
 .life-tools { gap: clamp(2px, 1.45vw, 32px); justify-content: flex-end; }
 .life-tool { justify-content: center; width: 44px; height: 44px; border-radius: 50%; }
 .life-tool:is(:hover,[aria-expanded=true]) { background: #a0a7be35; }
+.life-tool[data-update=true] { position: relative; }
+.life-tool[data-update=true]::after {
+  content: ""; position: absolute; right: 4px; top: 4px;
+  width: 8px; height: 8px; border-radius: 50%; background: var(--life-gold);
+}
 .life-tool > svg { width: clamp(23px, 1.9vw, 32px); stroke: currentColor; fill: none; stroke-width: 1.45; stroke-linejoin: round; stroke-linecap: round; }
 .life-recent {
+  max-height: calc(100dvh - 90px);
+  overflow-y: auto;
   position: absolute;
   right: var(--life-margin);
   top: 95%;

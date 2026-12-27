@@ -1,6 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { conversationRef, formatAppToolName, personRef, type EnvironmentEvent } from '@qiuyue-os/app-sdk';
-import { DrawingLibrary, galleryMediaPreviewUrl, parseDrawingEvent, type DrawingReference } from '../../apps/gallery/store.js';
+import { DrawingLibrary, galleryMediaPreviewUrl, parseDrawingEvent, type DrawingReference, type GalleryDrawing } from '../../apps/gallery/store.js';
 import { readActionRow, readEventRow, readSetting } from '../../store/queries.js';
 import { LOCAL_VOICE_REF_RE } from '../app-media.js';
 
@@ -97,10 +97,12 @@ interface CachedSend {
 
 // A drawing reference can identify one specific upload, or an earlier
 // drawing. Only a separate, verified send can make that drawing visible.
-function drawingReferences(db: DatabaseSync, visible: Map<string, Item>, projectIncoming: (row: Row) => Item | undefined) {
-  const byId = db.prepare(`SELECT rowid,* FROM events WHERE id=?
-    AND kind IN ('message','drawing','app:drawing:drawing','app:gallery:drawing')`);
-  const sources = new Map<string, { at: number; photo?: Item; drawingId?: string } | undefined>();
+function drawingProvenance(
+  db: DatabaseSync, visible: Map<string, Item>, projectIncoming: (row: Row) => Item | undefined,
+  gallery: DrawingLibrary, chat: string, actor: string,
+) {
+  const byId = db.prepare('SELECT rowid,* FROM events WHERE id=?');
+  const sources = new Map<string, { at: number; photo?: Item; drawingId?: string; conflict?: boolean } | undefined>();
   function source(eventId: string) {
     if (!sources.has(eventId)) {
       const row = byId.get(eventId);
@@ -111,18 +113,53 @@ function drawingReferences(db: DatabaseSync, visible: Map<string, Item>, project
           const original = visible.get(photo.message.id) ?? photo;
           visible.set(original.message.id, original);
           sources.set(eventId, { at: original.message.at, photo: original });
+        } else {
+          const event = readEventRow(row);
+          sources.set(eventId, { at: event.at, conflict: row.conversation_ref === chat || event.source?.conversation === chat });
         }
       } else if (row) {
         const event = readEventRow(row);
-        const saved = event.payload.origin === 'self' && parseDrawingEvent(event);
-        if (saved && saved.error === undefined) sources.set(eventId, { at: event.at, drawingId: saved.drawingId });
+        const saved = parseDrawingEvent(event);
+        if (event.payload.origin === 'self' && saved && saved.error === undefined) {
+          sources.set(eventId, { at: event.at, drawingId: saved.drawingId });
+        } else if (!saved && event.kind !== 'drawing' && !event.kind.endsWith(':drawing')) {
+          sources.set(eventId, { at: event.at });
+        }
       }
     }
     return sources.get(eventId);
   }
-  return (references: DrawingReference[] | undefined, at: number) => {
+  // A later wake or drawing completion may be the only trigger of a send.
+  // Check the work itself, including edits of unshared drawings. Private
+  // gallery context can veto a share but never supplies a visible message.
+  const allowed = new Map<string, boolean>();
+  function permits(drawing: GalleryDrawing): boolean {
+    const known = allowed.get(drawing.id);
+    if (known !== undefined) return known;
+    // Fail closed on cycles, missing inputs or excessive ancestry.
+    if (allowed.size >= historyLimit * 2) return false;
+    allowed.set(drawing.id, false);
+    if (!Array.isArray(drawing.sources) || drawing.sources.some(s => s?.conversation === chat && s.person !== actor)) return false;
+    const refs = drawing.references ?? [];
+    if (!Array.isArray(refs) || refs.length > 5) return false;
+    for (const ref of refs) {
+      let parent = ref?.drawingId;
+      if (typeof ref?.eventId === 'string') {
+        const input = source(ref.eventId);
+        if (parent || !input || input.conflict) return false;
+        parent = input.drawingId;
+      } else if (!parent) return false;
+      if (parent) {
+        const prior = gallery.get(parent);
+        if (!prior || prior.id !== parent || !permits(prior)) return false;
+      }
+    }
+    allowed.set(drawing.id, true);
+    return true;
+  }
+  function references(refs: DrawingReference[] | undefined, at: number) {
     const links: (string | LifeMessage)[] = [];
-    for (const ref of Array.isArray(references) ? references.slice(0, 5) : []) {
+    for (const ref of Array.isArray(refs) ? refs.slice(0, 5) : []) {
       if (typeof ref?.drawingId === 'string') {
         links.push(ref.drawingId);
       } else if (typeof ref?.eventId === 'string' && typeof ref.index === 'number' && Number.isInteger(ref.index)) {
@@ -134,7 +171,8 @@ function drawingReferences(db: DatabaseSync, visible: Map<string, Item>, project
       }
     }
     return links;
-  };
+  }
+  return { references, permits };
 }
 
 function outgoing(db: DatabaseSync, target: Target, chat: string, projectIncoming: (row: Row) => Item | undefined) {
@@ -142,8 +180,8 @@ function outgoing(db: DatabaseSync, target: Target, chat: string, projectIncomin
   const send = formatAppToolName(instanceId, 'send_message', true);
   const capability = `cap:${instanceId}:messaging.`;
   const actor = personRef('local', target.senderId);
-  // Only direct triggers can disqualify an unaddressed send. A missing
-  // trigger must not make a guest's response reappear after retention.
+  // Check direct triggers, not incidental context. A missing trigger must
+  // not make a guest's response reappear after retention.
   const receipts = `SELECT a.rowid, a.*, EXISTS (
       SELECT 1 FROM action_triggers t LEFT JOIN events e ON e.id=t.event_id
       WHERE t.action_id=a.id AND (e.id IS NULL OR (
@@ -153,15 +191,23 @@ function outgoing(db: DatabaseSync, target: Target, chat: string, projectIncomin
     ) AS unsafe_trigger
     FROM actions a WHERE a.conversation=? AND a.status='success'`;
   const scope = [instanceId, actor, actor, chat];
-  const newest = "AND json_extract(a.result,'$.message_id') IS NOT NULL ORDER BY a.created_at DESC,a.rowid DESC LIMIT ?";
+  // Older read-only databases may predate operator resolution. Never trust
+  // a nested receipt just because the tool returned a resolution-shaped object.
+  const audit = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='action_resolutions'").get()
+    ? db.prepare(`SELECT 1 FROM action_resolutions WHERE action_id=? AND id=?
+        AND before_status='unknown' AND after_status='success'`) : undefined;
+  const newest = `AND (json_extract(a.result,'$.message_id') IS NOT NULL OR json_extract(a.result,'$.originalResult.message_id') IS NOT NULL)
+    ORDER BY a.created_at DESC,a.rowid DESC LIMIT ?`;
   // The unique source key can verify an older message outside both the
   // visible window and the App cache without fetching the rest of the room.
   const original = db.prepare(`SELECT rowid,* FROM events WHERE source_key=? AND kind='message'
     AND conversation_ref=? AND actor_ref=? AND at<=?`);
   const sent = db.prepare(`${receipts} AND json_extract(a.result,'$.message_id')=? LIMIT 1`);
+  const resolved = audit && db.prepare(`${receipts} AND json_extract(a.result,'$.originalResult.message_id')=?
+    AND json_extract(a.result,'$.message_id') IS NULL LIMIT 1`);
   const visible = new Map<string, Item>();
   const gallery = new DrawingLibrary(db, readSetting(db, 'galleryDirectory', ''));
-  const references = drawingReferences(db, visible, projectIncoming);
+  const { references, permits } = drawingProvenance(db, visible, projectIncoming, gallery, chat, actor);
   // Voice playback requires the cached send as well as its receipt. A peer
   // App's share may also store only an internal ID in its action arguments.
   let cache: Map<string, CachedSend> | undefined;
@@ -179,7 +225,14 @@ function outgoing(db: DatabaseSync, target: Target, chat: string, projectIncomin
   // through the same receipt and recipient checks before becoming visible.
   function project(row: Row, depth = 0): Item | undefined {
     const { kind, args, result, chatAction } = readActionRow(row);
-    const receipt = result as Record<string, unknown>;
+    let receipt = result as Record<string, unknown>;
+    if (receipt.redacted) return;
+    if (receipt.message_id == null) {
+      const resolution = receipt.resolution as Record<string, unknown> | undefined;
+      if (typeof resolution?.id !== 'string' || resolution.afterStatus !== 'success'
+        || !audit?.get(String(row.id), resolution.id)) return;
+      receipt = receipt.originalResult as Record<string, unknown>;
+    }
     const { message_id: id, at } = receipt;
     if (chatAction === false || receipt.ok !== true || receipt.redacted || receipt.conversation !== chat
       || receipt.room_id !== roomId || (receipt.room_type ?? 'private') !== 'private'
@@ -191,27 +244,32 @@ function outgoing(db: DatabaseSync, target: Target, chat: string, projectIncomin
     // Local Chat echoes reply_to without verifying its recipient. Never
     // downgrade a missing or conflicting reply target to an independent send.
     const replyTo = typeof args.reply_to === 'string' ? args.reply_to.trim() : undefined;
+    let addressed = false;
     if (args.reply_to !== undefined || receipt.reply_to !== undefined) {
       if (!replyTo || replyTo !== receipt.reply_to) return;
       let parent = visible.get(replyTo);
       if (!parent) {
         const event = original.get(`adapter:local:${accountId}:msg:${replyTo}`, chat, actor, at);
         if (event) parent = projectIncoming(event);
-        else if (!row.unsafe_trigger && depth < entryLimit) {
-          const previous = sent.get(...scope, replyTo);
+        else if (!row.unsafe_trigger && depth < historyLimit) {
+          const previous = sent.get(...scope, replyTo) ?? resolved?.get(...scope, replyTo);
           if (previous && Number(previous.rowid) < sequence) parent = project(previous, depth + 1);
         }
       }
       if (!parent || parent.message.id !== replyTo || parent.message.at > at) return;
       // Quoting the resident does not identify a recipient.
       if (parent.message.from === 'resident' && (row.unsafe_trigger || parent.sequence >= sequence)) return;
+      addressed = parent.message.from === 'me';
       visible.set(replyTo, parent);
     } else if (row.unsafe_trigger) return;
 
     let body: unknown;
     if (kind === send || kind === capability + 'sendText') body = args.text;
-    else if (kind === capability + 'sendLink') body = typeof args.text === 'string' && args.text.trim() ? args.text : args.url;
-    else if (kind === capability + 'sendMedia' || kind === capability + 'sendVoice') body = args.caption;
+    else if (kind === capability + 'sendLink') {
+      const url = typeof args.url === 'string' && args.url.trim();
+      const title = typeof args.title === 'string' && args.title.trim();
+      body = typeof args.text === 'string' && args.text.trim() ? args.text : url && title ? title + '\n' + url : url;
+    } else if (kind === capability + 'sendMedia' || kind === capability + 'sendVoice') body = args.caption;
     else if (kind.startsWith('app:') && args.instance === instanceId && chatAction) {
       const entry = cached(id, at);
       if (!entry) return;
@@ -231,6 +289,9 @@ function outgoing(db: DatabaseSync, target: Target, chat: string, projectIncomin
       const url = galleryMediaPreviewUrl(ref);
       if (!url) continue;
       const drawing = gallery.get(ref);
+      // Without a verified direct recipient, suppress the entire ambiguous
+      // send (including its caption), even when the file has been deleted.
+      if (!addressed && (!drawing || drawing.id !== ref || !permits(drawing))) return;
       if (!drawing || drawing.id !== ref || drawing.deletedAt != null || !gallery.available(drawing)) continue;
       const image: LifeMedia = { kind: 'drawing', url };
       media.push(image);

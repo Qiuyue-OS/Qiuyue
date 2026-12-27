@@ -903,12 +903,16 @@ export class WebUi {
     const scope = config && target && dbId ? hash(JSON.stringify([
       dbId, target, appInstanceBinding(config, target.instanceId), config.identity,
     ])) : undefined;
+    this.lifeAccess.bind(scope);
     if (session && (scope !== session.scope || !this.lifeAccess.active(session))) {
       this.lifeAccess.revoke(session.id);
       throw new HttpError(401, 'Life access ended.');
     }
     const revision = hash(JSON.stringify([configHash, target, dbId, forgetSeq, session?.id]));
-    return { target, revision, config, raw, history, scope, drawing: drawing && !!config?.apps.drawing?.enabled };
+    // Reset private UI state on forget, identity, conversation or session
+    // change. Other edits invalidate stale writes only, not an unsent draft.
+    const viewKey = hash(JSON.stringify([scope, dbId, forgetSeq, session?.id]));
+    return { target, revision, viewKey, config, raw, history, scope, drawing: drawing && !!config?.apps.drawing?.enabled };
   }
 
   private register() {
@@ -2401,10 +2405,10 @@ export class WebUi {
       return { ...target, binding: appInstanceBinding(config, target.instanceId) };
     };
     this.on('GET', '/api/life', ({ session }) => {
-      const { target, revision, config, raw, history, drawing } = this.lifeView(true, session);
+      const { target, revision, viewKey, config, raw, history, drawing } = this.lifeView(true, session);
       const snapshot = this.mirror.snapshot();
       return {
-        revision, name: this.identityName(config, raw),
+        revision, viewKey, name: this.identityName(config, raw),
         lang: config?.uiLanguage ?? (raw.uiLanguage === 'zh' ? 'zh' : 'en'),
         phase: lifePhase(snapshot),
         activity: lifeActivity(snapshot, drawing),
@@ -3040,7 +3044,14 @@ export class WebUi {
       }
       this.activeRequests++;
       try { return await this.api(request, response, url, session); }
-      finally { this.activeRequests--; }
+      finally {
+        this.activeRequests--;
+        // A paired client may be asleep throughout a switch and switch back.
+        // Observe operator changes even when no Life page is polling.
+        if (operator && this.lifeAccess.hasGrants && request.method !== 'GET' && !url.pathname.startsWith('/api/life')) {
+          try { this.lifeView(false); } catch { this.lifeAccess.clear(); }
+        }
+      }
     }
     if (request.method !== 'GET') return send(response, 405, 'Method not allowed.', 'text/plain; charset=utf-8');
     return this.asset(url.pathname, response);

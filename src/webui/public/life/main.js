@@ -2,14 +2,18 @@ import { render } from 'preact';
 import { api, html, setLang, t, useEffect, useRef, useState } from '../lib.js';
 import { LifeChat } from './chat.js';
 import { LifeStories } from './stories.js';
-import { LifeCompanion, wantsBackgroundUpdates } from './companion.js';
+import { LifeCompanion, presence, wantsBackgroundUpdates } from './companion.js';
+import { isDesktopShell } from '../desktop-bridge.js';
 import { followLife, lifeRoute, sendMessage } from './client.js';
 
 const mark = html`<svg viewBox="0 0 40 36" class="life-moon" aria-hidden="true" fill="currentColor">
   <path d="M21 2A16 16 0 1 0 31 27 14 14 0 0 1 21 2Z"/><path d="M33 1q.5 7 7 7-6.5.5-7 7-.5-6.5-7-7 6.5-.5 7-7"/>
 </svg>`;
 const arrow = html`<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M5 19 19 5M6 5h13v13"/></svg>`;
-const openChat = id => { location.hash = id ? '#/chat/' + encodeURIComponent(id) : '#/chat'; };
+const openChat = (id, storyId) => {
+  const story = storyId ? '/' + encodeURIComponent(storyId) : '';
+  location.hash = id ? '#/chat/' + encodeURIComponent(id) + story : '#/chat';
+};
 const openStory = id => { location.hash = id ? '#/stories/' + encodeURIComponent(id) : '#/stories'; };
 
 function messageLine(message) {
@@ -74,11 +78,11 @@ function Disconnect({ signedOut }) {
   ${problem && html`<div class="life-recent" role="alert">${t('Disconnect unconfirmed. Check the device list.', '未确认是否断开，请在工作台核对设备列表。')}</div>`}`;
 }
 
-function heading(name, phase, activity) {
-  if (activity === 'drawing') return t(name + ' is drawing', name + '在画画');
-  if (activity === 'reading') return t(name + ' is reading', name + '在阅读');
-  if (activity === 'searching') return t(name + ' is looking something up', name + '在查资料');
-  switch (phase) {
+function heading(name, data) {
+  switch (presence(data)) {
+    case 'drawing': return t(name + ' is drawing', name + '在画画');
+    case 'reading': return t(name + ' is reading', name + '在阅读');
+    case 'searching': return t(name + ' is looking something up', name + '在查资料');
     case 'paused': return t('Life paused', '已暂停运行');
     case 'offline': return t('Offline', '暂时未连接');
     case 'resting': return t(name + ' is resting', name + '在休息');
@@ -101,7 +105,7 @@ function Moment({ data, today, notice }) {
   return html`<section class="life-moment">
     <div class="life-intro">
       <time datetime=${today.toISOString()}>${date}　${shortTime(today, today)}</time>
-      <h1>${heading(name, phase, data.activity)}</h1>
+      <h1>${heading(name, data)}</h1>
       <p>${notice || t('Illustrated daily life', '角色日常')}</p>
       ${configured && last ? html`
         <button type="button" class="life-post" onClick=${() => openChat(last.id)}>
@@ -138,7 +142,15 @@ function Life({ data, refresh, signedOut }) {
     : phase === 'paused' ? t('Messages are saved until the operator resumes life.', '仍会接收并保存消息，恢复运行后再处理。')
     : phase === 'offline' ? t('Only saved messages are available.', '目前只能查看已保存的消息。') : '';
   const tabs = [['now', t('Now', '此刻')], ['chat', t('Chat', '聊天')], ['stories', t('Us', '我们')]];
-  const admin = t('Open management', '返回管理工作台');
+  const [update, setUpdate] = useState(false);
+  useEffect(() => {
+    if (!data.operator || !isDesktopShell()) return;
+    const controller = new AbortController();
+    api('/api/desktop/updates', { signal: controller.signal, reloadOnSignOut: false })
+      .then(info => setUpdate(Boolean(info?.updateAvailable)), () => {});
+    return () => controller.abort();
+  }, [data.operator]);
+  const admin = update ? t('Update available in the workbench', '工作台中有新版本可用') : t('Open management', '返回管理工作台');
   const onSend = async input => {
     try { await sendMessage(data.revision, input); }
     finally { refresh(); }
@@ -152,7 +164,7 @@ function Life({ data, refresh, signedOut }) {
       <div class="life-tools">
         <${LifeCompanion} data=${data} openChat=${openChat} />
         <${Recent} key=${tab} messages=${messages} today=${today} />
-        ${data.operator ? html`<a class="life-tool" href="/#/overview" title=${admin} aria-label=${admin}>
+        ${data.operator ? html`<a class="life-tool" href="/#/overview" data-update=${update} title=${admin} aria-label=${admin}>
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m10 2-.7 2.3-2 .9-2.2-1.1-2 2L4.3 9l-.7 1.2L1.5 11v2l2.1.8.7 1.2-1.2 2.9 2 2 2.2-1.1 2 .9L10 22h4l.7-2.3 2-.9 2.2 1.1 2-2-1.2-2.9.7-1.2 2.1-.8v-2l-2.1-.8-.7-1.2 1.2-2.9-2-2-2.2 1.1-2-.9L14 2Z"/><circle cx="12" cy="12" r="3.6"/></svg>
         </a>` : html`<${Disconnect} signedOut=${signedOut} />`}
       </div>
@@ -161,7 +173,7 @@ function Life({ data, refresh, signedOut }) {
       ${tab === 'now' && html`<${Moment} data=${data} today=${today} notice=${notice} />`}
       <div class="life-thread" hidden=${tab !== 'chat'}>
         <${LifeChat} name=${name} avatarUrl=${art ? '/app/life/portrait.webp' : undefined}
-          messages=${messages} stories=${stories} focusId=${tab === 'chat' ? id : undefined}
+          messages=${messages} stories=${stories} focusId=${tab === 'chat' ? id : undefined} focusStoryId=${route.storyId}
           canSend=${configured && phase !== 'offline'} notice=${notice} onSend=${onSend} openStory=${openStory} />
       </div>
       ${tab === 'stories' && html`<${LifeStories} name=${name} stories=${stories} storyId=${id} openStory=${openStory} openChat=${openChat} />`}
@@ -192,12 +204,12 @@ function LifePage() {
   }, []);
   const refresh = () => subscription.current?.refresh();
   return html`<div hidden=${state !== 'ready'}>
-    ${data && html`<${Life} key=${data.revision} data=${data} refresh=${refresh} signedOut=${signedOut} />`}
+    ${data && html`<${Life} key=${data.viewKey ?? data.revision} data=${data} refresh=${refresh} signedOut=${signedOut} />`}
   </div>
   ${state !== 'ready' && html`<div class="life-fallback" role="status">
     ${mark}
     ${state === 'failed' && html`<p>${t('Could not load this life.', '暂时无法打开生活界面。')}</p>
-      <button onClick=${refresh}>${t('Retry', '重试')}</button>${data?.operator && html`<a href="/#/overview">${t('Open management', '返回管理工作台')}</a>`}`}
+      <button onClick=${refresh}>${t('Retry', '重试')}</button>${data?.operator !== false && html`<a href="/#/overview">${t('Open management', '返回管理工作台')}</a>`}`}
   </div>`}`;
 }
 

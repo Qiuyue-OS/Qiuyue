@@ -45,13 +45,15 @@ function claimAlerts() {
   });
 }
 
-function phaseLabel({ phase, activity }) {
-  if (!['offline', 'paused', 'resting'].includes(phase)) {
-    if (activity === 'drawing') return t('Drawing', '正在画画');
-    if (activity === 'reading') return t('Reading', '正在阅读');
-    if (activity === 'searching') return t('Looking something up', '正在查资料');
-  }
-  switch (phase) {
+export function presence({ phase, activity }) {
+  return ['offline', 'paused', 'resting'].includes(phase) ? phase : activity || phase;
+}
+
+function phaseLabel(data) {
+  switch (presence(data)) {
+    case 'drawing': return t('Drawing', '正在画画');
+    case 'reading': return t('Reading', '正在阅读');
+    case 'searching': return t('Looking something up', '正在查资料');
     case 'offline': return t('Offline', '暂时未连接');
     case 'paused': return t('Paused', '已暂停运行');
     case 'resting': return t('Resting', '正在休息');
@@ -282,5 +284,5 @@ function Controls({ data, openChat, desktop }) {
 export function LifeCompanion({ data, openChat }) {
   const desktop = isDesktopShell();
   if (desktop ? data.operator !== true : !data.configured || typeof window.Notification?.requestPermission !== 'function') return null;
-  return html`<${Controls} key=${data.revision} data=${data} openChat=${openChat} desktop=${desktop} />`;
+  return html`<${Controls} key=${data.viewKey ?? data.revision} data=${data} openChat=${openChat} desktop=${desktop} />`;
 }

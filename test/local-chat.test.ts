@@ -794,10 +794,35 @@ test('Life browser grants isolate controls, media, staging tokens, logout and pr
   assert.equal((await request('/api/life-access/revoke', { id: status.devices[0].id })).status, 200);
   assert.equal((await a('/api/life')).status, 401);
   const c = await pair();
+  const pendingCode = await issue();
+  const saved = readFileSync(configPath, 'utf8');
   const raw = JSON.parse(readFileSync(configPath, 'utf8'));
   raw.apps.local_main.settings = { defaultRoom: 'study' };
   writeFileSync(configPath, JSON.stringify(raw));
+  // The browser is asleep throughout the switch and cannot keep its old grant.
+  const switched = await (await request('/api/life-access')).json();
+  assert.deepEqual(switched.devices, []);
+  assert.equal(switched.pending, null);
+  writeFileSync(configPath, saved);
   assert.equal((await c('/api/life')).status, 401);
+  assert.equal((await redeem(pendingCode)).status, 401);
+});
+
+test('unrelated policy changes invalidate stale sends while retaining the private draft identity', async t => {
+  const { request, configPath } = await localWebUi(t);
+  const read = async () => (await request('/api/life')).json();
+  const before = await read();
+  const raw = JSON.parse(readFileSync(configPath, 'utf8'));
+  raw.policies = { conversations: { group: 'addressed-only' } };
+  writeFileSync(configPath, JSON.stringify(raw));
+  const after = await read();
+  assert.ok(after.viewKey);
+  assert.equal(before.viewKey, after.viewKey);
+  assert.notEqual(before.revision, after.revision);
+  assert.equal((await request('/api/life/messages', { revision: before.revision, text: 'stale' })).status, 409);
+  raw.apps.local_main.settings = { defaultRoom: 'other' };
+  writeFileSync(configPath, JSON.stringify(raw));
+  assert.notEqual((await read()).viewKey, before.viewKey);
 });
 
 test('Life refuses a new sender under the same account until Local Chat loads the new settings', async t => {
@@ -865,6 +890,7 @@ test('Life binds uploads and social sends to one private room, then invalidates 
   assert.equal((await request(url)).status, 404);
   const after = await read();
   assert.notEqual(after.revision, revision);
+  assert.notEqual(after.viewKey, life.viewKey);
   assert.deepEqual(after.messages, []);
   assert.deepEqual(after.stories, []);
   assert.equal((await send({ text: 'stale' })).status, 409);
