@@ -376,7 +376,7 @@ h1 span { display: inline-block; }
 #start .label b, #start .doc-links .guide-link { color: var(--gold); }
 #start .steps i { display: grid; place-items: center; background: var(--gold); width: 32px; height: 32px; color: var(--ink); border-radius: 50%; }
 .head { max-width: 680px; margin-bottom: 48px; }
-.label { display: flex; align-items: baseline; gap: 12px; font-size: 14px; letter-spacing: .1em; color: var(--muted); }
+.label { display: flex; align-items: center; gap: 12px; font-size: 14px; letter-spacing: .1em; color: var(--muted); }
 html[data-lang="en"] .label { letter-spacing: .06em; }
 .label b { display: inline-flex; gap: 10px; align-items: center; font: 500 14px var(--mono); color: var(--accent); }
 .label b::before { content: ""; width: 24px; height: 3px; border-radius: 3px; background: #efb11e; }

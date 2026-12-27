@@ -684,6 +684,9 @@ test('the static site preserves SEO infrastructure, local story assets and local
   assert.doesNotMatch(readFileSync(new URL('i18n.js', site), 'utf8'), /数字生命系统/);
 
   const mainCss = readFileSync(new URL('styles.css', site), 'utf8');
+  const labelRule = /^\.label\s*\{([^}]+)\}/m.exec(mainCss)?.[1] ?? '';
+  assert.match(labelRule, /align-items:\s*center\b/, 'section numbers and their decorative lines must be centered with the label text');
+
   const codeRule = /\.code\s*\{([^}]+)\}/.exec(mainCss)?.[1] ?? '';
   assert.match(codeRule, /display:\s*grid/, '.code must reserve a dedicated track for the copy button');
   const padMatch = /padding:\s*(\d+)px/.exec(codeRule);
