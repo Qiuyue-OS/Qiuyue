@@ -1,7 +1,8 @@
 import { render } from 'preact';
-import { html, setLang, t, useEffect, useRef, useState } from '../lib.js';
+import { api, html, setLang, t, useEffect, useRef, useState } from '../lib.js';
 import { LifeChat } from './chat.js';
 import { LifeStories } from './stories.js';
+import { LifeCompanion, wantsBackgroundUpdates } from './companion.js';
 import { followLife, lifeRoute, sendMessage } from './client.js';
 
 const mark = html`<svg viewBox="0 0 40 36" class="life-moon" aria-hidden="true" fill="currentColor">
@@ -57,7 +58,26 @@ function Recent({ messages, today }) {
   </div>`;
 }
 
-function heading(name, phase) {
+function Disconnect({ signedOut }) {
+  const [problem, setProblem] = useState(false);
+  const leave = async () => {
+    if (!window.confirm(t('Disconnect and discard drafts? You will need a new code to reconnect.', '断开连接并丢弃草稿？重新连接需要新的连接码。'))) return;
+    try {
+      await api('/api/life/logout', { method: 'POST', timeout: 10_000, reloadOnSignOut: false });
+      signedOut();
+    } catch (error) { if (error.status === 401) signedOut(); else setProblem(true); }
+  };
+  const label = t('Disconnect this browser', '断开此浏览器');
+  return html`<button type="button" class="life-tool" onClick=${leave} title=${label} aria-label=${label}>
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 3H4v18h6M9 12h12m-5-5 5 5-5 5"/></svg>
+  </button>
+  ${problem && html`<div class="life-recent" role="alert">${t('Disconnect unconfirmed. Check the device list.', '未确认是否断开，请在工作台核对设备列表。')}</div>`}`;
+}
+
+function heading(name, phase, activity) {
+  if (activity === 'drawing') return t(name + ' is drawing', name + '在画画');
+  if (activity === 'reading') return t(name + ' is reading', name + '在阅读');
+  if (activity === 'searching') return t(name + ' is looking something up', name + '在查资料');
   switch (phase) {
     case 'paused': return t('Life paused', '已暂停运行');
     case 'offline': return t('Offline', '暂时未连接');
@@ -81,7 +101,7 @@ function Moment({ data, today, notice }) {
   return html`<section class="life-moment">
     <div class="life-intro">
       <time datetime=${today.toISOString()}>${date}　${shortTime(today, today)}</time>
-      <h1>${heading(name, phase)}</h1>
+      <h1>${heading(name, phase, data.activity)}</h1>
       <p>${notice || t('Illustrated daily life', '角色日常')}</p>
       ${configured && last ? html`
         <button type="button" class="life-post" onClick=${() => openChat(last.id)}>
@@ -92,14 +112,14 @@ function Moment({ data, today, notice }) {
             <span class="life-cta">${action} ${arrow}</span>
           </span>
         </button>` : html`
-        <a class="life-cta" href=${!configured ? '/#/apps' : phase === 'offline' && !messages.length ? '/#/overview' : '#/chat'}>
-          ${configured && phase === 'offline' && !messages.length ? t('Check connection', '查看连接') : action} ${arrow}
+        <a class="life-cta" href=${!data.operator ? '#/chat' : !configured ? '/#/apps' : phase === 'offline' && !messages.length ? '/#/overview' : '#/chat'}>
+          ${data.operator && configured && phase === 'offline' && !messages.length ? t('Check connection', '查看连接') : action} ${arrow}
         </a>`}
     </div>
   </section>`;
 }
 
-function Life({ data, refresh }) {
+function Life({ data, refresh, signedOut }) {
   const [route, setRoute] = useState(() => lifeRoute(location.hash));
   const [today, setToday] = useState(() => new Date());
   const { tab, id } = route;
@@ -113,7 +133,7 @@ function Life({ data, refresh }) {
   const art = /^(秋月|qiuyue)$/i.test(name);
   const away = ['paused', 'resting', 'offline'].includes(phase);
   const hour = today.getHours();
-  const scene = !art || away ? 'room' : hour >= 7 && hour < 17 ? 'day' : 'studio';
+  const scene = !art || away ? 'room' : data.activity === 'drawing' || hour < 7 || hour >= 17 ? 'studio' : 'day';
   const notice = !configured ? t('Local chat is not set up.', '尚未设置本地对话。')
     : phase === 'paused' ? t('Messages are saved until the operator resumes life.', '仍会接收并保存消息，恢复运行后再处理。')
     : phase === 'offline' ? t('Only saved messages are available.', '目前只能查看已保存的消息。') : '';
@@ -130,10 +150,11 @@ function Life({ data, refresh }) {
         ${tabs.map(([key, label]) => html`<a key=${key} href=${'#/' + key} aria-current=${key === tab ? 'page' : undefined}>${label}</a>`)}
       </nav>
       <div class="life-tools">
+        <${LifeCompanion} data=${data} openChat=${openChat} />
         <${Recent} key=${tab} messages=${messages} today=${today} />
-        <a class="life-tool" href="/#/overview" title=${admin} aria-label=${admin}>
+        ${data.operator ? html`<a class="life-tool" href="/#/overview" title=${admin} aria-label=${admin}>
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m10 2-.7 2.3-2 .9-2.2-1.1-2 2L4.3 9l-.7 1.2L1.5 11v2l2.1.8.7 1.2-1.2 2.9 2 2 2.2-1.1 2 .9L10 22h4l.7-2.3 2-.9 2.2 1.1 2-2-1.2-2.9.7-1.2 2.1-.8v-2l-2.1-.8-.7-1.2 1.2-2.9-2-2-2.2 1.1-2-.9L14 2Z"/><circle cx="12" cy="12" r="3.6"/></svg>
-        </a>
+        </a>` : html`<${Disconnect} signedOut=${signedOut} />`}
       </div>
     </header>
     <main class="life-pane">
@@ -148,29 +169,37 @@ function Life({ data, refresh }) {
   </div>`;
 }
 
-function Preview() {
+function LifePage() {
   const [data, setData] = useState();
   const [state, setState] = useState('loading');
   const subscription = useRef();
+  const signedOut = () => {
+    subscription.current?.stop();
+    setData(undefined);
+    setState('disconnected');
+  };
+  // Release the draft's beforeunload listener and discard private content
+  // before navigating, including when another browser revoked this grant.
+  useEffect(() => { if (state === 'disconnected') location.replace('/life'); }, [state]);
   useEffect(() => {
     const live = subscription.current = followLife(next => {
       setLang(next.lang);
       document.title = next.name + t(' · Life', ' · 生活');
       setData(next);
-      setState('ready');
-    }, () => setState('failed'), () => setState('loading'));
+      setState(document.hidden ? 'loading' : 'ready');
+    }, () => setState('failed'), () => setState('loading'), wantsBackgroundUpdates, signedOut);
     return live.stop;
   }, []);
   const refresh = () => subscription.current?.refresh();
   return html`<div hidden=${state !== 'ready'}>
-    ${data && html`<${Life} key=${data.revision} data=${data} refresh=${refresh} />`}
+    ${data && html`<${Life} key=${data.revision} data=${data} refresh=${refresh} signedOut=${signedOut} />`}
   </div>
   ${state !== 'ready' && html`<div class="life-fallback" role="status">
     ${mark}
-    ${state === 'failed' && html`<p>${t('Could not load this life.', '暂时无法打开生活预览。')}</p>
-      <button onClick=${refresh}>${t('Retry', '重试')}</button><a href="/">${t('Open management', '返回管理工作台')}</a>`}
+    ${state === 'failed' && html`<p>${t('Could not load this life.', '暂时无法打开生活界面。')}</p>
+      <button onClick=${refresh}>${t('Retry', '重试')}</button>${data?.operator && html`<a href="/#/overview">${t('Open management', '返回管理工作台')}</a>`}`}
   </div>`}`;
 }
 
 setLang(navigator.language?.startsWith('zh') ? 'zh' : 'en');
-render(html`<${Preview} />`, document.getElementById('life'));
+render(html`<${LifePage} />`, document.getElementById('life'));

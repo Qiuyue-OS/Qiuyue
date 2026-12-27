@@ -265,6 +265,9 @@ test('DesktopSettingsStore restricts proxy protocols to Node 24 supported scheme
   try {
     const store = new DesktopSettingsStore(dir);
     assert.equal(store.read().proxyMode, 'system');
+    assert.equal(store.read().openLife, true);
+    store.update({ openLife: false });
+    assert.equal(new DesktopSettingsStore(dir).read().openLife, false);
 
     // Reject protocols that crash Node 24 --use-env-proxy as well as query strings
     assert.throws(() => validateProxyUrl('ftp://127.0.0.1:7890'), /Unsupported proxy protocol/);

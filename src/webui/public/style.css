@@ -347,12 +347,25 @@ button.active-chip {
   font-weight: 600;
 }
 :is(.side,.mobile-navigation) nav a:focus-visible { outline-color: var(--side-text); }
-:is(.side,.mobile-navigation) nav a.life-preview-link {
+:is(.side,.mobile-navigation) nav a.life-link {
   color: var(--side-strong);
   background: var(--side-hover);
   border: 1px solid var(--side-line);
 }
-.life-preview-link .ui-icon:last-child { margin-inline-start: auto; transform: rotate(-45deg); }
+.life-link .ui-icon:last-child { margin-inline-start: auto; transform: rotate(-45deg); }
+.life-access :is(code,strong) { overflow-wrap: anywhere; }
+.life-access .pair-code { font-size: 1.16em; user-select: all; }
+.life-access form input { flex: 1 1 12em; min-width: 0; }
+.life-access .card { display: grid; gap: 1rem; }
+.life-access .note { display: grid; justify-items: start; gap: .6rem; }
+.login-page.life-connect {
+  background: radial-gradient(ellipse at 75% 75%, #324477, transparent 65%), #11182f;
+}
+.life-connect .login-panel { background: #fcfaf4; border-radius: 22px; }
+.life-connect .login-panel h1 { font-family: Georgia, "Songti SC", "Noto Serif CJK SC", serif; }
+.life-connect .login-submit.primary { background: #141d39; border-color: #141d39; color: white; }
+.life-connect .login-submit.primary:hover { background: #2b385f; }
+.life-connect .brand-moon { color: #f7bf44; }
 .side-foot { margin-top: auto; padding-top: 14px; }
 .side-foot::before { content: ""; display: block; border-top: 1px solid var(--side-line); margin: 0 10px 10px; }
 .side-foot a, .side-foot button.ghost { font-size: 13px; width: 100%; }

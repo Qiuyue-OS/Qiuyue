@@ -2,11 +2,11 @@ import { Icon } from './icons.js';
 import { api, Badge, confirmAction, getLang, html, setLang, t, toast, useEffect, useMemo, useOperation, useRef, useState } from './lib.js';
 
 import { useUnsavedChanges } from './navigation.js';
-import { MoonScene } from './moon-scene.js';
-import { initialStepFor, openStarterChat, writeSavedWizardStep } from './setup-flow.js';
+import { ImportPersona, ProfileMotif } from './onboarding-persona.js';
+import { BACKUPS_ROUTE, initialStepFor, openStarterChat, writeSavedWizardStep } from './setup-flow.js';
 import {
   BOOTSTRAP_BUILTIN_PROVIDERS, CREDENTIAL_ENV_RE, OPEN_PLATFORM_PRESETS, SPECIAL_CUSTOM_PRESETS, CUSTOM_ENDPOINT_TEMPLATES,
-  FEATURED_ORDER_ZH, FEATURED_ORDER_EN, deriveCustomApiKeyEnv, normalizeBaseUrl, toBuiltinPreset, validEndpoint,
+  FEATURED_ORDER_ZH, FEATURED_ORDER_EN, deriveCustomApiKeyEnv, isLocalEndpoint, normalizeBaseUrl, toBuiltinPreset, validEndpoint,
 } from './setup-models.js';
 
 function detectInitialLang(overview) {
@@ -39,10 +39,14 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
   const [customPersona, setCustomPersona] = useState('');
   const [showPersonaEdit, setShowPersonaEdit] = useState(false);
   const [starters, setStarters] = useState([]);
+  const [startersUnavailable, setStartersUnavailable] = useState(false);
+  const [importing, setImporting] = useState(false);
   const [selectedStarterId, setSelectedStarterId] = useState(() => (
     overview?.onboarding?.configExists ? '' : 'default'
   ));
-  const [starterPersonaApplied, setStarterPersonaApplied] = useState(false);
+  // Visibility and edits are independent. Folding the editor must never drop a draft.
+  const [personaEdited, setPersonaEdited] = useState(false);
+  const nameEdited = useRef(false);
   const nameBeforeStarter = useRef(null);
   const undoStarterName = () => {
     if (nameBeforeStarter.current !== null) setName(nameBeforeStarter.current);
@@ -82,6 +86,7 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
 
   // Expandable Advanced section (Base URL / Provider label / Network proxy)
   const desktopProxy = overview?.desktop?.proxy;
+  const [showLocalSettings, setShowLocalSettings] = useState(false);
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [proxyMode, setProxyMode] = useState(desktopProxy?.mode || 'system');
   const [manualProxyUrl, setManualProxyUrl] = useState(desktopProxy?.manualProxyDisplay || '');
@@ -117,8 +122,14 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
   }, [step]);
 
   useEffect(() => {
+    if (showPersonaEdit && step === 1) document.getElementById('wizard-persona')?.scrollIntoView?.({ block: 'nearest' });
+  }, [showPersonaEdit, step]);
+
+  useEffect(() => {
     if (busy || !(error || testResult?.error || snapshotLoadError)) return;
     const target = document.getElementById(errorField) || document.querySelector('.wizard-shell [role="alert"]');
+    const folded = target?.closest('details:not([open])');
+    if (folded) folded.open = true;
     target?.focus?.({ preventScroll: true });
     const field = target?.closest('.wizard-field, .wizard-advanced-body');
     (field ?? target)?.scrollIntoView?.({ block: 'nearest' });
@@ -153,11 +164,6 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
     const extra = builtinCatalogProviders.filter(item => !seen.has(item.id));
     return { featuredPresets: featured, extraBuiltinPresets: extra };
   }, [builtinCatalogProviders, lang, presetId]);
-
-  const featuredGridPresets = useMemo(
-    () => [...featuredPresets, ...SPECIAL_CUSTOM_PRESETS],
-    [featuredPresets],
-  );
 
   const langStarters = useMemo(() => (
     starters
@@ -214,21 +220,17 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
     && normalizeBaseUrl(savedModel.baseUrl) === effectiveBaseUrl,
   );
   const currentKeySaved = hasSavedEnvKey && targetMatchesSavedCredential;
+  const local = isLocalEndpoint(preset.custom ? customBaseUrl : (builtinBaseUrl || preset.baseUrl));
+  const ollama = preset.id === 'ollama';
+  const online = !ollama && preset.id !== 'custom';
+  const needsLocalSettings = !local || (!currentKeySaved && !apiKey) || errorField === 'wizard-api-key' || errorField === 'wizard-base-url';
   const step2WaitingForSnapshots = !modelSnapshotsLoaded && (overview?.onboarding?.configExists || createdFiles.current);
   const step2Locked = Boolean(busy || step2WaitingForSnapshots);
   const locked = Boolean(busy || fetchingRemoteModels);
   const hasExistingInstallation = Boolean(configSnap || overview?.onboarding?.configExists || createdFiles.current);
-  const personaDraftUnsaved = Boolean(
-    step === 1 && (
-      (showPersonaEdit && (
-        hasExistingInstallation
-          ? customPersona !== (personaSnap?.text ?? '')
-          : Boolean(customPersona.trim() && !(selectedStarterId === 'default' && selectedStarter && customPersona.trim() === selectedStarter.persona.trim()))
-      ))
-      || (starterPersonaApplied && hasExistingInstallation)
-    ),
-  );
-  const unsaved = Boolean(dirtyProxy || (apiKey.trim() && !(preset.id === 'ollama' && apiKey === 'ollama')) || personaDraftUnsaved);
+  const personaDraftUnsaved = step === 1 && personaEdited && customPersona !== personaSnap?.text;
+  const unsaved = Boolean(dirtyProxy || (apiKey.trim() && !(ollama && apiKey === 'ollama')) || personaDraftUnsaved
+    || (step === 1 && nameEdited.current && name !== configSnap?.raw?.identity?.name));
   useUnsavedChanges(unsaved);
 
   const displayedEndpoint = useMemo(() => {
@@ -345,10 +347,12 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
         throw new Error(t('Repair the configuration in the panel first.', '请先进入面板修复配置文件。'));
       }
       setConfigSnap(cfg);
+      if (!nameEdited.current && nameBeforeStarter.current == null) setName(cfg.raw.identity?.name || cfg.identityName || name);
       applyFreshSecrets(secrets);
       setConflict(false);
       if (replace) {
         nameBeforeStarter.current = null;
+        nameEdited.current = false;
         setName(cfg.identityName || cfg.raw.identity?.name || name);
         setWizardLang(cfg.raw.uiLanguage === 'zh' ? 'zh' : 'en');
         hydrateDraftFromModel(cfg.raw, secrets, builtinList);
@@ -378,7 +382,7 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
       setCustomPersona(persona.text);
       undoStarterName();
       setSelectedStarterId('');
-      setStarterPersonaApplied(false);
+      setPersonaEdited(false);
       setShowPersonaEdit(true);
     } catch (err) {
       setError(err.message);
@@ -393,8 +397,10 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
   const fetchStarterPersonas = async () => {
     try {
       const data = await api('/api/persona/starters');
-      if (Array.isArray(data?.starters)) setStarters(data.starters);
-    } catch { /* starter picker degrades gracefully if unavailable */ }
+      const list = Array.isArray(data?.starters) ? data.starters : [];
+      setStarters(list);
+      setStartersUnavailable(!list.length);
+    } catch { setStartersUnavailable(true); }
   };
 
   useEffect(() => {
@@ -455,9 +461,9 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
     const nextStarter = starters.find(item => item.language === nextLang && item.id === selectedStarterId);
     setWizardLang(nextLang);
     if (!overview?.onboarding?.configExists && !createdFiles.current) {
-      if (prevStarter && nextStarter && name === prevStarter.name) {
+      if (prevStarter && nextStarter && !nameEdited.current && name === prevStarter.name) {
         setName(nextStarter.name);
-      } else {
+      } else if (!nameEdited.current && selectedStarterId === 'default') {
         if (nextLang === 'zh' && name === 'Qiuyue') setName('秋月');
         if (nextLang === 'en' && name === '秋月') setName('Qiuyue');
       }
@@ -475,44 +481,49 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
     }
   };
 
-  const handleSelectStarter = item => {
-    if (locked) return;
-    const apply = () => {
-      setError('');
-      setErrorField('');
-      setSelectedStarterId(item.id);
-      nameBeforeStarter.current ??= name;
-      setName(item.name);
-      if (!hasExistingInstallation && item.id === 'default') {
-        setStarterPersonaApplied(false);
-        setCustomPersona(showPersonaEdit ? item.persona : '');
-      } else {
-        setStarterPersonaApplied(true);
-        setCustomPersona(item.persona);
-      }
-    };
+  // Capture the revision before presenting a replacement. Never refresh it on save or retry.
+  const preparePersona = async () => {
     if (hasExistingInstallation && !personaSnap) {
-      void perform('persona', async () => {
-        setError('');
-        try {
-          const persona = await api('/api/persona');
-          setPersonaSnap(persona);
-          apply();
-        } catch (err) {
-          setError(err.message);
-        }
-      });
+      const current = await api('/api/persona');
+      setPersonaSnap(current);
+    }
+  };
+
+  const selectPersona = ({ id, name: nextName, persona }) => {
+    setError('');
+    setErrorField('');
+    setSelectedStarterId(id);
+    nameBeforeStarter.current ??= name;
+    setName(nextName);
+    setCustomPersona(persona);
+    setPersonaEdited(hasExistingInstallation || id !== 'default');
+    if (id === null) setShowPersonaEdit(true);
+  };
+
+  const handleSelectStarter = async item => {
+    if (locked) return;
+    if (item.id === selectedStarterId) {
+      if (item.id === null) setShowPersonaEdit(true);
       return;
     }
-    apply();
+    if (personaDraftUnsaved && customPersona.trim() && customPersona !== selectedStarter?.persona
+      && !await confirmAction(t('Replace your unsaved persona draft?', '替换尚未保存的人设草稿？'), t('Replace draft', '替换草稿'), true)) return;
+    if (!hasExistingInstallation || personaSnap) return selectPersona(item);
+    return perform('persona', async () => {
+      try {
+        await preparePersona();
+        selectPersona(item);
+      } catch (err) { setError(err.message); }
+    });
   };
 
   const handleKeepExistingPersona = () => {
     if (locked) return;
     setSelectedStarterId('');
-    setStarterPersonaApplied(false);
+    setPersonaEdited(false);
     undoStarterName();
-    if (personaSnap) setCustomPersona(personaSnap.text);
+    setCustomPersona(personaSnap?.text ?? '');
+    if (!personaSnap?.text) setShowPersonaEdit(false);
     setError('');
     setErrorField('');
   };
@@ -524,6 +535,7 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
     if (!next) return;
     setRevealKey(false);
     setPresetId(next.id);
+    setShowLocalSettings(false);
     setModelId(next.defaultModel);
     // Explicitly clear any preserved gateway URL and reset to the chosen preset's standard credential name.
     setBuiltinBaseUrl('');
@@ -537,8 +549,8 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
     } else {
       setShowAdvanced(false);
     }
-    // Clear transient key (auto-fill 'ollama' placeholder for local Ollama), caches & prior test result (R02).
-    setApiKey(next.id === 'ollama' ? 'ollama' : '');
+    // Never overwrite a configured Ollama key with the local placeholder.
+    setApiKey(next.id === 'ollama' && !savedKeyMap.get(next.apiKeyEnv) ? 'ollama' : '');
     setCatalogModels([]);
     setRemoteModelList([]);
     bumpDraft();
@@ -727,6 +739,7 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
 
   const handleStep1Next = () => perform('init', async () => {
     setError('');
+    let savingPersona = false;
     try {
       const trimmedName = name.trim();
       if (!trimmedName || [...trimmedName].length > 80) {
@@ -734,10 +747,15 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
         throw new Error(t('Enter a name of 1–80 characters.', '请填写 1 至 80 个字的名字。'));
       }
       setErrorField('');
+      if (personaEdited && !customPersona.trim()) {
+        setShowPersonaEdit(true);
+        setErrorField('wizard-persona');
+        throw new Error(t('Describe this personality or pick a starting profile.', '请写下人设，或选择一个初始角色。'));
+      }
       const freshInit = !overview?.onboarding?.configExists && !configSnap && !createdFiles.current;
       let personaBase = personaSnap;
       const wantsPersonaWrite = Boolean(
-        (showPersonaEdit || starterPersonaApplied)
+        personaEdited
         && customPersona.trim()
         && customPersona !== personaBase?.text
         && (customPersona.trim() + '\n') !== personaBase?.text
@@ -787,6 +805,7 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
           throw new Error(t('A persona already exists. Reload it before editing.', '已有人设文件，请先重新加载再编辑。'));
         }
         const text = customPersona.trim() + '\n';
+        savingPersona = true;
         const saved = await api('/api/persona', {
           method: 'PUT', timeout: 30_000,
           body: { text, hash: personaBase.hash },
@@ -794,13 +813,15 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
         if (!saved?.hash) throw new Error(t('Check the saved persona in the panel.', '请在面板中核对已保存的人设。'));
         setPersonaSnap({ text, hash: saved.hash });
         setCustomPersona(text);
-        setStarterPersonaApplied(false);
       }
       nameBeforeStarter.current = null;
+      nameEdited.current = false;
+      setPersonaEdited(false);
       await refresh?.();
       setStep(2);
     } catch (err) {
-      if (err.status === 409 && !showPersonaEdit && !starterPersonaApplied) setConflict(true);
+      if (err.status === 409 && !savingPersona) setConflict(true);
+      if (personaEdited) setShowPersonaEdit(true);
       if (!configSnap) {
         const latest = await refresh?.();
         if (!createdFiles.current && latest?.onboarding?.configExists) {
@@ -965,7 +986,7 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
         },
       });
       clearWizardProgress();
-      onComplete?.({ openLocalChat: true });
+      onComplete?.({ openLife: true });
     } catch (err) {
       if (err.status === 409 && err.changed) setConflict(true);
       setError(err?.message ?? String(err));
@@ -994,23 +1015,20 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
     }
   });
 
-  const handleSkip = async () => {
+  const handleSkip = async (backups = false) => {
     if (locked) return;
     if (unsaved && !await confirmAction(t('Leave setup and discard unsaved input?', '离开向导并放弃未保存的输入？'), t('Discard and leave', '放弃并离开'), true)) return;
     clearWizardProgress();
     onSkip?.();
+    if (backups) location.hash = BACKUPS_ROUTE;
   };
 
-  const steps = [
-    [t('Identity', '语言与角色'), t('Language, name and persona', '选择语言和名字')],
-    [t('Model', '模型与密钥'), t('Provider and connection', '选择模型，检查连接')],
-    [t('Start', '启动与对话'), t('Service and Local Chat', '连接本地对话')],
-  ];
+  const steps = [t('Identity', '初次见面'), t('Model', '选择模型'), t('Start', '开启生活')];
   const launchLabels = {
     check: t('Checking the saved settings…', '正在检查已保存的配置…'),
     install: t('Enabling Local Chat…', '正在启用本地对话…'),
     start: t('Starting the service…', '正在启动服务…'),
-    verify: t('Opening Local Chat…', '正在连接本地对话…'),
+    verify: t('Checking Local Chat…', '正在检查本地对话…'),
   };
   const currentTest = testResult?.seq === draftSeqRef.current ? testResult : null;
   const problem = error || currentTest?.error;
@@ -1038,70 +1056,92 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
   const stepOne = () => html`
     <div class="wizard-body">
       <h1 tabIndex="-1" id="wizard-title">${t('Welcome to Qiuyue OS', '欢迎来到秋月 OS')}</h1>
+      <p class="muted">${t('Choose a personality or write your own. Shared moments will shape their memories and habits.',
+        '选一个喜欢的角色，或亲手写下人设。往后的相处会慢慢塑造彼此的回忆和习惯。')}</p>
       ${snapshotNote}
       <div class="wizard-field">
-        <span id="language-label">${t('Language', '界面语言')}</span>
-        <div class="wizard-language" role="group" aria-labelledby="language-label">
-          ${[['zh', '简体中文'], ['en', 'English']].map(([code, title]) => html`
-            <button key=${code} type="button" aria-pressed=${lang === code} disabled=${locked} onClick=${() => handleSelectLanguage(code)}>
-              ${title}${lang === code ? html`<span aria-hidden="true">✓</span>` : null}
-            </button>`)}
+        <div class="row between wrap">
+          <span id="starter-label">${t('Starting profile', '初始角色')}</span>
+          ${hasExistingInstallation && (selectedStarterId !== '' || personaDraftUnsaved) ? html`
+            <button type="button" class="link small" disabled=${locked} onClick=${handleKeepExistingPersona}>
+              ${t('Keep existing persona', '保留现有人设')}
+            </button>` : null}
         </div>
+        <div class="wizard-starters" role="group" aria-labelledby="starter-label">
+          ${langStarters.map(item => html`
+            <button key=${item.id} type="button" class="wizard-starter-tile" title=${item.tagline}
+              aria-pressed=${selectedStarterId === item.id} disabled=${locked} onClick=${() => handleSelectStarter(item)}>
+              <${ProfileMotif} id=${item.id} />
+              <strong>${item.name}</strong>
+            </button>`)}
+          <button class="meeting-own" type="button" aria-pressed=${selectedStarterId === null} disabled=${locked}
+            onClick=${() => handleSelectStarter({ id: null, name: nameEdited.current ? name : '', persona: '' })}>
+            <${ProfileMotif} /><strong>${t('My own', '自己创作')}</strong>
+          </button>
+        </div>
+        ${startersUnavailable ? html`<span class="muted small" role="status">
+          ${t('You can use the default profile while the list is unavailable.', '暂时无法加载列表，仍可使用默认角色。')}
+          <button type="button" class="link" disabled=${locked} onClick=${fetchStarterPersonas}>${t('Retry', '重试')}</button>
+        </span>` : null}
       </div>
-      ${langStarters.length ? html`
-        <div class="wizard-field">
-          <div class="row between wrap">
-            <span id="starter-label">${t('Starter persona (optional)', '预设人设（可选）')}</span>
-            ${hasExistingInstallation && selectedStarterId ? html`
-              <button type="button" class="link small" disabled=${locked} onClick=${handleKeepExistingPersona}>
-                ${t('Keep existing persona', '保留现有人设')}
-              </button>` : null}
-          </div>
-          <div class="wizard-starters" role="group" aria-labelledby="starter-label">
-            ${langStarters.map(item => html`
-              <button key=${item.id} type="button" class=${`wizard-starter-tile ${selectedStarterId === item.id ? 'is-selected' : ''}`}
-                aria-pressed=${selectedStarterId === item.id} disabled=${locked} onClick=${() => handleSelectStarter(item)}>
-                <strong>${item.name}${item.id === 'default' ? html` <small>${t('Default', '默认')}</small>` : null}</strong>
-                ${item.tagline ? html`<span>${item.tagline}</span>` : null}
-              </button>`)}
-          </div>
-        </div>` : null}
       <div class="wizard-field">
-        <label for="wizard-name">${t('Name', '名字')}</label>
-        <input id="wizard-name" type="text" maxlength="80" autocomplete="off" disabled=${locked}
+        <label for="wizard-name">${t('Display name', '显示名字')}</label>
+        <input id="wizard-name" type="text" maxlength="160" autocomplete="off" disabled=${locked}
           value=${name} aria-invalid=${errorField === 'wizard-name'} aria-describedby=${errorField === 'wizard-name' ? 'wizard-name-error' : undefined}
-          onInput=${event => { nameBeforeStarter.current = null; setName(event.currentTarget.value); setErrorField(''); setError(''); }}
+          onInput=${event => { nameBeforeStarter.current = null; nameEdited.current = true; setName(event.currentTarget.value); setErrorField(''); setError(''); }}
           onKeyDown=${event => { if (event.key === 'Enter' && !event.isComposing && !locked && !step2WaitingForSnapshots) handleStep1Next(); }}
           placeholder=${t('e.g. Qiuyue', '例如：秋月')} />
         ${fieldError('wizard-name')}
+        ${selectedStarter && name.trim() && name.trim() !== selectedStarter.name ? html`<span class="small muted">
+          ${t('To change the name inside the persona, edit the text below too.', '如需一并修改人设中的名字，请展开下方编辑器。')}
+        </span>` : null}
       </div>
       <div class="wizard-field persona-option">
-        <button type="button" class="link" disabled=${locked} aria-expanded=${showPersonaEdit} onClick=${() => {
-          if (!showPersonaEdit && !personaSnap && (configSnap || overview?.onboarding?.configExists)) return loadPersona();
-          if (!showPersonaEdit && !customPersona.trim() && selectedStarter?.persona) setCustomPersona(selectedStarter.persona);
-          setShowPersonaEdit(v => !v);
-        }}>
-          <${Icon} name="writing" />
-          ${busy === 'persona' ? t('Reading persona…', '正在读取人设…') : showPersonaEdit
-            ? t('Hide persona editor', '收起人设编辑') : t('Write or edit custom persona (optional)', '自定义人设（可选）')}
-        </button>
+        <div class="row wrap">
+          <button type="button" class="link" disabled=${locked} aria-expanded=${showPersonaEdit} onClick=${() => {
+            if (!showPersonaEdit && !personaSnap && hasExistingInstallation) return loadPersona();
+            if (!showPersonaEdit && !personaEdited && !customPersona.trim() && selectedStarter?.persona) setCustomPersona(selectedStarter.persona);
+            setShowPersonaEdit(v => !v);
+          }}>
+            <${Icon} name="writing" />
+            ${busy === 'persona' ? t('Reading persona…', '正在读取人设…') : showPersonaEdit
+              ? t('Hide persona editor', '收起人设编辑') : t('Edit custom persona', '自定义人设')}
+          </button>
+          <button type="button" class="link" disabled=${locked} onClick=${() => setImporting(true)}>
+            <${Icon} name="attachment" />${t('Import card or text', '导入角色卡或文本')}
+          </button>
+        </div>
         ${showPersonaEdit ? html`
-          <textarea rows="5" aria-label=${t('Persona', '人设')} disabled=${locked} value=${customPersona}
-            onInput=${e => setCustomPersona(e.currentTarget.value)} placeholder=${t('Interests, personality, speaking style…', '性格、兴趣、说话方式……')}></textarea>
-          ${configSnap || overview?.onboarding?.configExists ? html`
+          <textarea rows="6" id="wizard-persona" aria-label=${t('Persona', '人设')} disabled=${locked} value=${customPersona}
+            aria-invalid=${errorField === 'wizard-persona'} aria-describedby=${errorField === 'wizard-persona' ? 'wizard-persona-error' : undefined}
+            onInput=${e => {
+              setCustomPersona(e.currentTarget.value);
+              setSelectedStarterId(null);
+              setPersonaEdited(true);
+              setErrorField('');
+              setError('');
+            }}
+            placeholder=${t('Describe their world, interests and way of speaking…', '写下角色的背景、兴趣、说话方式……')}></textarea>
+          ${fieldError('wizard-persona')}
+          ${hasExistingInstallation ? html`
             <button type="button" class="link small" disabled=${locked} onClick=${loadPersona}>
               ${t('Reload persona and discard draft', '重新加载人设并放弃草稿')}
-            </button>` : null}`
-          : html`<span class="muted small">${starterPersonaApplied && selectedStarter
-            ? t(`Using starter “${selectedStarter.name}”.`, `已选用「${selectedStarter.name}」预设人设。`)
-            : overview?.onboarding?.configExists
-              ? t('Your existing persona will be kept.', '保留现有人设。')
-              : t('Start with the selected preset, or customize it here or later in the panel.', '将使用所选预设，也可在此或稍后在面板中修改。')}</span>`}
+            </button>` : null}` : null}
+        ${hasExistingInstallation ? html`<span class="small muted">${personaDraftUnsaved
+          ? t('Continue to replace the saved persona with this draft.', '选择「下一步」将用这份草稿替换已保存的人设。')
+          : t('Your existing persona will be kept.', '保留现有人设。')}</span>` : null}
       </div>
       ${feedback}
+      ${importing ? html`<${ImportPersona} lang=${lang} replaceDraft=${personaDraftUnsaved}
+        onClose=${() => setImporting(false)} onLoad=${async card => {
+          await preparePersona();
+          selectPersona({ id: null, name: card.name ?? name, persona: card.persona });
+          setImporting(false);
+        }} />` : null}
     </div>
     <footer class="wizard-foot">
-      <span class="small muted">${overview?.onboarding?.configExists ? t('Editing this installation', '使用现有配置') : t('Saved on this device', '配置保存在本机')}</span>
+      <button type="button" class="ghost wizard-back" disabled=${locked} onClick=${() => handleSkip(true)}>
+        <${Icon} name="replay" />${t('Open backups', '从备份恢复')}</button>
       <button type="button" class="primary" disabled=${locked || step2WaitingForSnapshots} onClick=${handleStep1Next}>
         ${busy === 'init' ? t('Preparing…', '正在准备…') : t('Continue', '下一步')} <${Icon} name="arrow" />
       </button>
@@ -1179,39 +1219,7 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
       </div>
     </details>`;
 
-  const stepTwo = () => html`
-    <div class="wizard-body">
-      <h1 tabIndex="-1" id="wizard-title">${t('Choose a vision model', '选择视觉模型')}</h1>
-      <p class="muted">${t('Choose a model that can read photos and stickers. Testing the connection calls the model and may incur charges.', '选择能看懂照片和表情包的模型。测试连接会调用模型，可能产生费用。')}</p>
-      ${snapshotNote}
-      <div class="wizard-field">
-        <span id="provider-label">${t('Model provider', '模型服务商')}</span>
-        <div class=${`preset-grid ${featuredGridPresets.length <= 8 ? 'cols-4' : ''}`} role="group" aria-labelledby="provider-label">
-          ${featuredGridPresets.map(item => html`
-            <button key=${item.id} type="button" disabled=${step2Locked || fetchingRemoteModels}
-              class=${`preset-tile ${presetId === item.id ? 'is-selected' : ''}`} aria-pressed=${presetId === item.id}
-              title=${item.tagEn ? t(item.tagEn, item.tagZh) : undefined} onClick=${() => handleSelectPreset(item.id)}>
-              <strong>${t(item.labelEn, item.labelZh)}</strong>
-              ${item.id === 'ollama' ? html`<small>${t('Local', '本地')}</small>` : null}
-            </button>`)}
-        </div>
-        ${extraBuiltinPresets.length ? html`
-          <div class=${`wizard-more-row ${selectedExtraBuiltin ? 'is-selected' : ''}`}>
-            <select id="wizard-more-provider" aria-label=${t('More providers', '其他服务商')} disabled=${step2Locked || fetchingRemoteModels}
-              value=${selectedExtraBuiltin?.id || ''} onChange=${e => { if (e.currentTarget.value) handleSelectPreset(e.currentTarget.value); }}>
-              <option value="">${t('More providers…', '其他服务商…')}</option>
-              ${extraBuiltinPresets.map(item => html`<option key=${item.id} value=${item.id} selected=${selectedExtraBuiltin?.id === item.id}>
-                ${t(item.labelEn, item.labelZh)}${item.directCn ? t(' · Direct CN', ' · 直连') : ''}
-              </option>`)}
-            </select>
-          </div>` : null}
-        ${displayedEndpoint ? html`
-          <span class="wizard-endpoint-hint small muted" id="wizard-endpoint-hint">
-            ${displayedEndpoint.label} · <code>${displayedEndpoint.value}</code>
-          </span>` : null}
-      </div>
-      ${preset.custom ? customEndpoint() : null}
-      <div class="wizard-pair">
+  const keyField = () => html`
         <div class="wizard-field">
           <label for="wizard-api-key">API Key
             ${currentKeySaved ? html`<${Badge} kind="ok">${t('Saved', '已保存')}<//>` : null}
@@ -1226,11 +1234,78 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
           </div>
           <span class="muted small" id="wizard-key-hint">
             ${hasSavedEnvKey && !targetMatchesSavedCredential ? t('Endpoint changed. Enter the new key.', '接口已改变，请填写对应密钥。')
-              : preset.id === 'ollama' ? t('For local Ollama, keep the default.', '本机 Ollama 可保留默认值。') : null}
+              : ollama && local ? t('For local Ollama, keep the default.', '本机 Ollama 可保留默认值。') : null}
             <code>${effectiveApiKeyEnv}</code>
           </span>
           ${fieldError('wizard-api-key')}
+        </div>`;
+
+  const stepTwo = () => html`
+    <div class="wizard-body">
+      <h1 tabIndex="-1" id="wizard-title">${t('Choose a model', '选择模型')}</h1>
+      <p class="muted">${t('Your model needs to understand words and pictures.',
+        '选择一个既懂文字又能看图的模型，之后也可以更换。')}</p>
+      ${snapshotNote}
+      <div class="meeting-routes" role="group" aria-label=${t('How to connect', '连接方式')}>
+        <button class="meeting-way" type="button" disabled=${step2Locked || fetchingRemoteModels}
+          aria-pressed=${online} onClick=${() => { if (!online) handleSelectPreset(featuredPresets[0]?.id || builtinCatalogProviders[0].id); }}>
+          <${Icon} name="social" />${t('Online', '在线服务')}
+        </button>
+        <div class="wizard-field meeting-providers" hidden=${!online}>
+          <div class=${`preset-grid ${lang === 'zh' ? 'cols-4' : ''}`} role="group" aria-label=${t('Model provider', '模型服务商')}>
+            ${featuredPresets.map(item => html`
+              <button key=${item.id} type="button" disabled=${step2Locked || fetchingRemoteModels}
+                class=${`preset-tile ${presetId === item.id ? 'is-selected' : ''}`} aria-pressed=${presetId === item.id}
+                title=${item.tagEn ? t(item.tagEn, item.tagZh) : undefined} onClick=${() => handleSelectPreset(item.id)}>
+                <strong>${t(item.labelEn, item.labelZh)}</strong>
+              </button>`)}
+          </div>
+        ${extraBuiltinPresets.length ? html`
+          <div class=${`wizard-more-row ${selectedExtraBuiltin ? 'is-selected' : ''}`}>
+            <select id="wizard-more-provider" aria-label=${t('More providers', '其他服务商')} disabled=${step2Locked || fetchingRemoteModels}
+              value=${selectedExtraBuiltin?.id || ''} onChange=${e => { if (e.currentTarget.value) handleSelectPreset(e.currentTarget.value); }}>
+              <option value="">${t('More providers…', '其他服务商…')}</option>
+              ${extraBuiltinPresets.map(item => html`<option key=${item.id} value=${item.id} selected=${selectedExtraBuiltin?.id === item.id}>
+                ${t(item.labelEn, item.labelZh)}${item.directCn ? t(' · Direct CN', ' · 直连') : ''}
+              </option>`)}
+            </select>
+          </div>` : null}
         </div>
+        ${SPECIAL_CUSTOM_PRESETS.map(item => html`
+          <button key=${item.id} type="button" disabled=${step2Locked || fetchingRemoteModels}
+            class=${`meeting-way preset-tile ${presetId === item.id ? 'is-selected' : ''}`} aria-pressed=${presetId === item.id}
+            onClick=${() => handleSelectPreset(item.id)}>
+            <${Icon} name=${item.id === 'ollama' ? 'database' : 'sliders'} />
+            <strong>${t(item.labelEn, item.labelZh)}</strong>
+            ${item.id === 'ollama' ? html`<small>${ollama && !local ? t('Remote', '远程') : t('Local', '本地')}</small>` : null}
+          </button>`)}
+      </div>
+      ${preset.custom && !ollama ? customEndpoint() : null}
+      <div class="meeting-privacy">
+        <${Icon} name="shield" />
+        <div>
+          ${local ? (ollama
+            ? t('Start Ollama with an installed vision model. Fetch the list, pick the model and test image input before saving.',
+              '请先启动 Ollama 并安装视觉模型。获取模型列表，选好模型后先测试看图能力，再保存。')
+            : t('Use a running model server with image support. Enter its model ID and key.',
+              '请确保模型服务已启动并支持看图，再填入模型 ID 和密钥。'))
+            : online ? t('Use your provider’s API key. It’s saved locally and excluded from backups.',
+              '请使用服务商提供的 API 密钥。密钥单独保存在本机，不会随备份导出。')
+            : t('Enter the address and key from your model service. Check the destination before testing.',
+              '填写模型服务的地址和密钥。测试前请核对请求地址。')}
+          <div>${local
+            ? t('Requests go to this computer. A forwarding service can still send data out and incur charges.',
+              '请求发往本机。如果使用了转发服务，数据仍可能外发并产生费用。')
+            : t('The provider can receive messages, memories and images. Tests and ongoing use may cost money.',
+              '服务商可能收到消息、记忆和图片。测试及日常使用都可能产生费用。')}</div>
+          ${displayedEndpoint ? html`
+            <div class="wizard-endpoint-hint small" id="wizard-endpoint-hint">
+              ${displayedEndpoint.label} · <code>${displayedEndpoint.value}</code>
+            </div>` : null}
+        </div>
+      </div>
+      <div class=${ollama ? 'wizard-field' : 'wizard-pair'}>
+        ${!ollama ? keyField() : null}
         <div class="wizard-field">
           <div class="row between">
             <label for="wizard-model-id">${t('Model', '模型')}</label>
@@ -1252,6 +1327,14 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
           ${fieldError('wizard-model-id')}
         </div>
       </div>
+      ${ollama ? html`
+        <details class="wizard-advanced" open=${showLocalSettings || needsLocalSettings} onToggle=${event => setShowLocalSettings(event.currentTarget.open)}>
+          <summary>${t('Ollama address and key', 'Ollama 地址与密钥')}</summary>
+          <div class="wizard-advanced-body stack-sm">
+            ${customEndpoint()}
+            ${keyField()}
+          </div>
+        </details>` : null}
       ${overview?.desktop?.desktop ? proxyFields() : null}
       ${currentTest?.ok ? html`<p role="status" class="wizard-progress note ok">✓ ${currentTest.reply}</p>` : null}
       ${feedback}
@@ -1276,10 +1359,13 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
     return html`
       <div class="wizard-body">
         <h1 tabIndex="-1" id="wizard-title">${t('Start your digital life', '启动数字生命')}</h1>
-        ${externalService ? html`<p class="muted">${t('Settings saved. Start the service before chatting.', '配置已保存，启动服务后即可对话。')}</p>` : null}
+        <p class="muted">${externalService
+          ? t('Settings saved. Start the service before chatting.', '配置已保存，启动服务后即可对话。')
+          : t('Your settings are saved. You can pause your digital life or change these choices from the control panel.',
+            '设置已保存。之后可以在控制面板暂停运行，或重新调整这些选择。')}</p>
         ${snapshotNote}
         <dl class="wizard-summary">
-          <div><dt><${Icon} name="persona" />${t('Name', '名字')}</dt><dd>${overview.identityName || name}</dd></div>
+          <div><dt><${Icon} name="persona" />${t('Name', '名字')}</dt><dd>${configSnap?.identityName || name}</dd></div>
           <div><dt><${Icon} name="models" />${t('Vision model', '视觉模型')}</dt>
             <dd>${model?.id || '—'}
               ${verified ? html`<${Badge} kind="ok">${t('Vision verified', '视觉已验证')}<//>`
@@ -1289,14 +1375,18 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
           <div><dt><${Icon} name="chat" />${t('Local Chat', '本地对话')}</dt>
             <dd>${overview.onboarding?.hasEnabledLocalChat ? t('Enabled', '已启用') : t('Enable during startup', '启动时启用')}</dd></div>
           <div><dt><${Icon} name="pulse" />${t('Runtime service', '常驻服务')}</dt>
-            <dd>${running ? t('Running', '运行中') : overview.daemon?.running ? t('Starting', '正在启动') : externalService ? t('Managed externally', '由外部命令启动') : t('Not started', '尚未启动')}</dd></div>
+            <dd>${running && overview.status?.paused ? t('Paused', '已暂停') : running ? t('Running', '运行中') : overview.daemon?.running ? t('Starting', '正在启动') : externalService ? t('Managed externally', '由外部命令启动') : t('Not started', '尚未启动')}</dd></div>
         </dl>
+        ${!externalService && !local ? html`<p class="meeting-privacy">
+          <${Icon} name="shield" />${t('While running, this model may send context to the provider and incur charges, even between chats.',
+            '运行时，模型可能在两次聊天之间调用在线服务，发送上下文并产生费用。')}
+        </p>` : null}
         ${externalService ? html`<p class="note info small">
           ${t('Run ', '请运行 ')}<code>docker compose up -d</code>${t(' or ', ' 或 ')}<code>npm run dev -- run</code>${t(' to start the daemon.', ' 启动常驻进程。')}
         </p>` : null}
         ${busy === 'wake' ? html`<p class="wizard-progress launch-progress" role="status">${launchLabels[launchStage]}</p>` : null}
         ${feedback}
-        ${error ? html`<button type="button" class="link small" disabled=${locked} onClick=${handleSkip}>
+        ${error ? html`<button type="button" class="link small" disabled=${locked} onClick=${() => handleSkip()}>
           ${t('Check settings and logs in the panel', '进入面板检查设置与运行日志')}</button>` : null}
       </div>
       <footer class="wizard-foot">
@@ -1308,41 +1398,56 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
               ? t('Open control panel', '进入控制面板') : t('Enable Local Chat & open panel', '启用本地对话并进入面板')}
           </button>` : html`
           <button type="button" class="primary" disabled=${locked || step2WaitingForSnapshots} onClick=${handleWakeAndChat}>
-            <${Icon} name=${error ? 'refresh' : 'chat'} />
+            <${Icon} name=${error ? 'refresh' : 'spark'} />
             ${busy === 'wake' ? t('Checking…', '正在连接…') : error ? t('Retry', '重试启动')
-              : running ? t('Open Local Chat', '打开本地对话') : t('Wake up & start chatting', '启动并打开本地对话')}
+              : running ? t('Enter Life', '进入生活') : overview.desktop?.desktop
+                ? t('Start & enter Life', '启动并进入生活') : t('Wake up & start chatting', '启动并开始聊天')}
           </button>`}
       </footer>`;
   };
 
-  return html`<div class="wizard-shell">
-    <div class="wizard-card">
-      <aside class="wizard-sidebar">
-        <div class="brand">
-          <span class="brand-moon" aria-hidden="true"></span>
-          <span>${t('Qiuyue OS', '秋月 OS')}<small>DIGITAL LIFE OS</small></span>
+  const scene = selectedStarterId === 'default' ? (step === 1 ? 'day' : 'studio') : 'room';
+  return html`<div class="wizard-shell meeting" data-step=${step}>
+    <aside class="meeting-scene" data-scene=${scene}>
+      <div class="meeting-masthead">
+        <div class="meeting-brand">
+          <svg viewBox="0 0 40 36" aria-hidden="true" fill="currentColor">
+            <path d="M21 2A16 16 0 1 0 31 27 14 14 0 0 1 21 2Z"/><path d="M33 1q.5 7 7 7-6.5.5-7 7-.5-6.5-7-7 6.5-.5 7-7"/>
+          </svg>
+          ${t('Qiuyue OS', '秋月 OS')}
         </div>
-        <ol class="wizard-steps" aria-label=${t('Setup steps', '设置步骤')}>
-          ${steps.map(([label, hint], i) => html`
-            <li key=${i} aria-current=${step === i + 1 ? 'step' : undefined}
-              class=${step === i + 1 ? 'is-active' : step > i + 1 ? 'is-done' : ''}>
-              <span class="wizard-step-dot">${step > i + 1 ? '✓' : i + 1}</span>
-              <div><strong>${label}</strong><small>${hint}</small></div>
+        ${step === 1 ? html`<div class="meeting-language" role="group" aria-label=${t('Language', '界面语言')}>
+          ${[['en', 'English'], ['zh', '简体中文']].map(([code, title]) => html`
+            <button key=${code} type="button" aria-pressed=${lang === code} disabled=${locked} onClick=${() => handleSelectLanguage(code)}>
+              ${title}
+            </button>`)}
+        </div>` : null}
+      </div>
+      <div class="meeting-caption">
+        <span class="meeting-kicker">${step === 1 ? t('First meeting', '初次见面') : step === 2
+          ? t('Making a connection', '建立连接') : t('A new chapter', '新的篇章')}
+          ${overview?.desktop?.portable ? t(' · Portable', ' · 便携模式') : null}</span>
+        <div class="meeting-name" dir="auto">${name.trim() || t('A new face', '新朋友')}</div>
+        <p aria-live="polite">${step === 1 ? selectedStarter?.tagline || (hasExistingInstallation && !personaEdited
+          ? t('Continue with your saved persona or choose a new one.', '沿用已保存的人设，也可以选择新角色。')
+          : t('Give them a name and a world of their own.', '取一个名字，写下属于这个角色的世界。'))
+          : step === 2 ? t('Start with a few words, a photo, or a sticker.', '从一句问候、一张照片或一个表情包开始。')
+          : t('Open Life to say hello and see how the day unfolds.', '进入生活，打个招呼，看看今天会发生什么。')}</p>
+      </div>
+    </aside>
+    <main class="wizard-content" aria-labelledby="wizard-title" aria-busy=${Boolean(busy)}>
+      <header class="wizard-topbar">
+        <ol class="meeting-steps" aria-label=${t('Setup steps', '设置步骤')}>
+          ${steps.map((label, i) => html`
+            <li key=${i} aria-current=${step === i + 1 ? 'step' : undefined} class=${step > i + 1 ? 'done' : ''}>
+              <span>0${i + 1}</span><strong>${label}</strong>
             </li>`)}
         </ol>
-        <${MoonScene} />
-      </aside>
-      <main class="wizard-content" aria-labelledby="wizard-title" aria-busy=${Boolean(busy)}>
-        <header class="wizard-topbar">
-          <span>${t(`Step ${step} of 3`, `第 ${step} 步，共 3 步`)}
-            ${overview?.desktop?.portable ? html`<${Badge} kind="info">${t('Portable', '便携模式')}<//>` : null}
-          </span>
-          <button type="button" class="ghost" disabled=${locked} onClick=${handleSkip}>
-            ${step === 3 ? t('Open panel', '进入控制面板') : t('Set up later', '稍后设置')} <${Icon} name="next" />
-          </button>
-        </header>
-        ${step === 1 ? stepOne() : step === 2 ? stepTwo() : stepThree()}
-      </main>
-    </div>
+        <button type="button" class="ghost" disabled=${locked} onClick=${() => handleSkip()}>
+          ${step === 3 ? t('Open panel', '进入面板') : t('Set up later', '稍后设置')} <${Icon} name="next" />
+        </button>
+      </header>
+      ${step === 1 ? stepOne() : step === 2 ? stepTwo() : stepThree()}
+    </main>
   </div>`;
 }

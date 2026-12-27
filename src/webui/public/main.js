@@ -8,7 +8,7 @@ import { Appearance } from './appearance.js';
 import { isDesktopShell, openDataDir, openExternalUrl } from './desktop-bridge.js';
 import { setIdentityName } from './feed-model.js';
 import { Icon } from './icons.js';
-import { shouldOpenSetup } from './setup-flow.js';
+import { awaitingLifeStartup, openLifeAtLaunch, shouldOpenSetup } from './setup-flow.js';
 import { OnboardingWizard } from './onboarding-wizard.js';
 import { Overview } from './pages/overview.js';
 import { ChroniclePage } from './pages/chronicle.js';
@@ -20,6 +20,8 @@ import { WorkbenchPage } from './pages/workbench.js';
 import { ModelsPage } from './pages/models.js';
 import { AppsPage, AppViewModal, buildLocalChatInstance } from './pages/apps.js';
 import { ConfigPage } from './pages/config.js';
+import { LifeAccessPage } from './pages/life-access.js';
+import { ParticipationPage } from './pages/participation.js';
 
 const navGroups = () => [
   {
@@ -35,6 +37,8 @@ const navGroups = () => [
     label: t('Manage', '管理'),
     items: [
       ['apps', t('Apps & accounts', '应用与账号'), AppsPage],
+      ['participation', t('Group participation', '群聊参与'), ParticipationPage],
+      ['access', t('Life access', '生活访问'), LifeAccessPage],
       ['models', t('Models & keys', '模型与凭据'), ModelsPage],
       ['persona', t('Persona & prompt', '人格与提示词'), PersonaPage],
       ['config', t('Configuration', '运行配置'), ConfigPage],
@@ -51,7 +55,7 @@ const navGroups = () => [
 
 function Navigation({ groups, current, desktop, onSelect }) {
   return html`<nav aria-label=${t('Main navigation', '主导航')}>
-    <a class="life-preview-link" href="/life"><${Icon} name="moon" />${t('Life preview', '生活预览')}<${Icon} name="arrow" /></a>
+    <a class="life-link" href="/life"><${Icon} name="moon" />${t('Open Life', '进入生活')}<${Icon} name="arrow" /></a>
     ${groups.map(group => html`<${Fragment} key=${group.label}>
       <div class="nav-label">${group.label}</div>
       ${group.items.map(([id, label]) => html`
@@ -194,7 +198,8 @@ export function App({ initial }) {
       const target = location.hash;
       const switchingView = route.id === 'apps' && route.subtab !== next.subtab
         && [route.subtab, next.subtab].some(tab => tab?.startsWith('view:'));
-      if (route.id !== next.id || switchingView) {
+      const switchingGroup = route.id === 'participation' && (next.subtab !== route.subtab || next.detail !== route.detail);
+      if (route.id !== next.id || switchingView || switchingGroup) {
         const leave = await canLeavePage();
         if (location.hash !== target) return;
         if (!leave) {
@@ -211,7 +216,7 @@ export function App({ initial }) {
     };
     addEventListener('hashchange', change);
     return () => removeEventListener('hashchange', change);
-  }, [route.id, route.subtab]);
+  }, [route.id, route.subtab, route.detail]);
 
   // While onboarding, the operator's unsaved language takes precedence over polling.
   if (!wizardActive && overview.lang && overview.lang !== getLang()) setLang(overview.lang);
@@ -245,6 +250,7 @@ export function App({ initial }) {
           window.scrollTo?.(0, 0);
         }}
         onComplete=${opts => {
+          if (opts?.openLife) { location.replace('/life'); return; }
           setWizardActive(false);
           window.scrollTo?.(0, 0);
           if (opts?.openLocalChat) setAutoOpenLocalChat(true);
@@ -402,12 +408,23 @@ async function start() {
   setLang(globalThis.navigator?.language?.toLowerCase().startsWith('zh') ? 'zh' : 'en');
   render(html`<main class="panel-boot" role="status">${t('Opening Qiuyue OS…', '正在打开秋月 OS…')}</main>`, root);
   try {
-    const initial = await readOverview();
+    let initial = await readOverview();
+    // The desktop can finish signing in before its managed service is ready.
+    // Only reread status, never start a second service or redirect a deep link.
+    const deadline = Date.now() + 6_000;
+    while (awaitingLifeStartup(initial, location.hash) && Date.now() < deadline) {
+      await new Promise(resolve => setTimeout(resolve, 500));
+      initial = await readOverview();
+    }
+    try { sessionStorage.removeItem('qiuyue_auto_login_tried'); } catch { /* optional storage */ }
+    if (openLifeAtLaunch(initial, location.hash)) {
+      location.replace('/life');
+      return;
+    }
     setLang(initial.lang);
     setIdentityName(initial.identityName);
     document.title = t('Qiuyue OS · Operator Workbench', '秋月 OS · 系统工作台');
     render(html`<${App} initial=${initial} />`, root);
-    try { sessionStorage.removeItem('qiuyue_auto_login_tried'); } catch { /* optional storage */ }
   } catch (error) {
     render(html`<${OpenFailure} error=${error} />`, root);
   }

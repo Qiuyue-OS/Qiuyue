@@ -1,6 +1,8 @@
 import { html } from './lib.js';
 
 const paths = {
+  access: 'M5 3h14a2 2 0 012 2v11a2 2 0 01-2 2H5a2 2 0 01-2-2V5a2 2 0 012-2M8 22h8m-4-4v4M9 10l2 2 4-4',
+  participation: 'M3 11V5a2 2 0 012-2h14a2 2 0 012 2v9a2 2 0 01-2 2H9l-6 5zM8 8h8M8 12h5',
   menu: 'M3 6h18M3 12h18M3 18h18',
   pause: 'M6 5h4v14H6zM14 5h4v14h-4z',
   stop: 'M5 5h14v14H5z',

@@ -93,7 +93,8 @@ import { lookupPricing } from './pricing-lookup.js';
 import { LifeReader, type AnalyticsWindow } from './reader.js';
 import { EvalHistoryStore, PricingStore, ReplayDraftStore, toReplayCases } from './workbench.js';
 import { loginPage } from './login.js';
-import { lifePhase, primaryChat } from './life/preview.js';
+import { lifeActivity, lifePhase, primaryChat } from './life/preview.js';
+import { connectPage, LifeAccess, lifeAsset, lifeCookie, lifeMediaPath, lifetime, limitedHistory, type LifeSession } from './life/access.js';
 import { drawingIdPattern, validateDrawingPatch, validateDrawingQuery, type DrawingQuery } from '../apps/gallery/store.js';
 import {
   BinaryMedia,
@@ -145,7 +146,7 @@ function chronicleOptions(url: URL) {
     includeImages: flag('includeImages', false),
   };
 }
-type Handler = (request: { url: URL; body: any; params: string[] }) => unknown | Promise<unknown>;
+type Handler = (request: { url: URL; body: any; params: string[]; session?: LifeSession }) => unknown | Promise<unknown>;
 type Paths = { database: string; socket: string; log: string };
 
 function send(response: ServerResponse, status: number, body: string | Buffer, type = 'application/json; charset=utf-8', headers: Record<string, string> = {}) {
@@ -583,6 +584,7 @@ export class WebUi {
   private inspected?: { key: string; result: ReturnType<typeof inspectConfig> };
   private page?: { html: string; csp: string };
   private lifePage?: { html: string; csp: string };
+  private readonly lifeAccess = new LifeAccess();
   constructor(configPath: string, private token: string, paths: Paths, options: WebUiOptions = {}) {
     this.files = new OperatorFiles(configPath);
     this.profile = this.bindProfile(paths);
@@ -655,6 +657,7 @@ export class WebUi {
     };
   }
   private detachProfile() {
+    this.lifeAccess.clear();
     this.inspected = undefined;
     this.listing = undefined;
     this.jobs.close();
@@ -892,6 +895,22 @@ export class WebUi {
       throw new HttpError(409, 'The daemon is running or its stop is unconfirmed. Stop it first. / 请先确认常驻进程已停止。');
     }
   }
+  private lifeView(includeHistory: boolean, session?: LifeSession) {
+    this.assertBoundProfile();
+    const { config, raw, configHash } = this.current();
+    const target = primaryChat(config);
+    const { dbId, forgetSeq, history, drawing } = this.reader.lifeSnapshot(includeHistory ? target : undefined);
+    const scope = config && target && dbId ? hash(JSON.stringify([
+      dbId, target, appInstanceBinding(config, target.instanceId), config.identity,
+    ])) : undefined;
+    if (session && (scope !== session.scope || !this.lifeAccess.active(session))) {
+      this.lifeAccess.revoke(session.id);
+      throw new HttpError(401, 'Life access ended.');
+    }
+    const revision = hash(JSON.stringify([configHash, target, dbId, forgetSeq, session?.id]));
+    return { target, revision, config, raw, history, scope, drawing: drawing && !!config?.apps.drawing?.enabled };
+  }
+
   private register() {
     this.on('GET', '/api/overview', async () => {
       const { raw, config, configHash, error } = this.current();
@@ -942,6 +961,7 @@ export class WebUi {
         ...(body.proxyMode !== undefined ? { proxyMode: body.proxyMode as 'system' | 'manual' | 'direct' } : {}),
         ...(body.manualProxyUrl !== undefined ? { manualProxyUrl: body.manualProxyUrl as string } : {}),
         ...(body.autoStartDaemon !== undefined ? { autoStartDaemon: body.autoStartDaemon as boolean } : {}),
+        ...(body.openLife !== undefined ? { openLife: body.openLife as boolean } : {}),
         ...(body.closeToTrayNoticeDismissed !== undefined ? { closeToTrayNoticeDismissed: body.closeToTrayNoticeDismissed as boolean } : {}),
         preserveCredentials: body.preserveCredentials !== false,
       });
@@ -2357,41 +2377,58 @@ export class WebUi {
       }
     };
 
-    // An opt-in view for the signed-in operator. A revision binds drafts and
-    // file claims to the current private conversation, including after restore.
-    const preview = (includeHistory: boolean) => {
-      this.assertBoundProfile();
-      const { config, raw, configHash } = this.current();
-      const target = primaryChat(config);
-      const { dbId, forgetSeq, history } = this.reader.lifeSnapshot(includeHistory ? target : undefined);
-      const revision = hash(JSON.stringify([configHash, target, dbId, forgetSeq]));
-      return { target, revision, config, raw, history };
-    };
-    const requireChat = (body: unknown) => {
-      const { target, revision, config } = preview(false);
+    this.on('GET', '/api/life-access', () => this.lifeAccess.status(this.lifeView(false).scope));
+    this.on('POST', '/api/life-access/issue', ({ body }) => {
+      const { scope } = this.lifeView(false);
+      if (!scope) throw new HttpError(409, ui('Set up local chat first.', '请先启用本地对话。'));
+      if (typeof body?.label !== 'string' || !body.label.trim() || body.label.length > 60) {
+        throw new HttpError(400, ui('Enter a device name.', '请填写设备名称。'));
+      }
+      return this.lifeAccess.issue(scope, body.label.trim());
+    });
+    this.on('POST', '/api/life-access/revoke', ({ body }) => {
+      if (typeof body?.id !== 'string') throw new HttpError(400, 'Missing device.');
+      this.lifeAccess.revoke(body.id);
+      return { ok: true };
+    });
+    // Check the grant after reading the request body. A pairing may have
+    // been revoked or the active conversation replaced during an upload.
+    const requireChat = (body: unknown, session?: LifeSession) => {
+      const { target, revision, config } = this.lifeView(false, session);
       if (!config || !target || !isPlainObject(body) || body.revision !== revision) {
         throw new HttpError(409, 'The conversation changed. Refresh before sending. / 对话已变化，请刷新后再发送。');
       }
       return { ...target, binding: appInstanceBinding(config, target.instanceId) };
     };
-    this.on('GET', '/api/life', () => {
-      const { target, revision, config, raw, history } = preview(true);
+    this.on('GET', '/api/life', ({ session }) => {
+      const { target, revision, config, raw, history, drawing } = this.lifeView(true, session);
+      const snapshot = this.mirror.snapshot();
       return {
         revision, name: this.identityName(config, raw),
         lang: config?.uiLanguage ?? (raw.uiLanguage === 'zh' ? 'zh' : 'en'),
-        phase: lifePhase(this.mirror.snapshot()),
+        phase: lifePhase(snapshot),
+        activity: lifeActivity(snapshot, drawing),
         configured: Boolean(target),
-        ...history,
+        operator: !session,
+        ...(session ? limitedHistory(history) : history),
       };
     });
-    this.on('POST', '/api/life/uploads', ({ body }) => {
-      const { instanceId } = requireChat(body);
-      return stageLocalImage(localChat(instanceId).root, instanceId, body);
+    this.on('POST', '/api/life/uploads', ({ body, session }) => {
+      const { instanceId } = requireChat(body, session);
+      if (session && session.uploads.size >= 16) throw new HttpError(429, 'Too many pending images.');
+      const staged = stageLocalImage(localChat(instanceId).root, instanceId, body);
+      session?.uploads.set(staged.token, { revision: body.revision, expires: Date.now() + 600_000 });
+      return staged;
     });
-    this.on('POST', '/api/life/messages', async ({ body, url }) => {
-      const { instanceId, roomId, senderId, binding } = requireChat(body);
+    this.on('POST', '/api/life/messages', async ({ body, url, session }) => {
+      const { instanceId, roomId, senderId, binding } = requireChat(body, session);
       if (Object.keys(body).some(key => !['text', 'revision', 'uploadTokens'].includes(key))) {
         throw new HttpError(400, 'Unexpected private message field.');
+      }
+      if (session && body.uploadTokens !== undefined) {
+        if (!Array.isArray(body.uploadTokens) || body.uploadTokens.some((token: string) =>
+          session.uploads.get(token)?.revision !== body.revision)) throw new HttpError(403, 'Invalid image claim.');
+        for (const token of body.uploadTokens) session.uploads.delete(token);
       }
       const result = await sendLocalChat({
         url, params: [instanceId],
@@ -2978,9 +3015,23 @@ export class WebUi {
     if (!this.allowedHost(request, host)) return send(response, 421, 'Unknown host.', 'text/plain; charset=utf-8');
     if (url.pathname === '/login') return this.login(request, response);
     if (request.method === 'GET' && loginAssets.has(url.pathname)) return this.asset(url.pathname, response);
-    if (!this.authorized(request)) {
-      if (url.pathname.startsWith('/api/')) return send(response, 401, JSON.stringify({ error: 'Sign in with the access token first.' }));
-      return this.signInPage(response, false);
+    const operator = this.authorized(request);
+    const session = operator ? undefined : this.lifeAccess.find(request.headers.cookie);
+    if (url.pathname === '/life/connect' && request.method === 'POST') {
+      if (operator || this.reopenRequired || this.changingProfile) return send(response, 409, '{}');
+      return this.connectLife(request, response, session);
+    }
+    if (!operator) {
+      if (request.method === 'GET' && session && lifeAsset(url.pathname)) return this.asset(url.pathname, response);
+      if (request.method === 'GET' && (url.pathname === '/life' || url.pathname === '/life/')) {
+        return this.lifeSignIn(response, false);
+      }
+      if (!url.pathname.startsWith('/api/')) return this.signInPage(response, false);
+      if (!session) return send(response, 401, JSON.stringify({ error: 'Sign in first.' }));
+      const allowed = request.method === 'GET'
+        ? url.pathname === '/api/life' || /^\/api\/life\/media\/[0-9a-f]{64}$/.test(url.pathname)
+        : request.method === 'POST' && ['/api/life/uploads', '/api/life/messages', '/api/life/logout'].includes(url.pathname);
+      if (!allowed) return send(response, 403, JSON.stringify({ error: 'Operator access required.' }));
     }
     if (url.pathname.startsWith('/api/')) {
       if (this.reopenRequired || this.changingProfile) {
@@ -2988,11 +3039,41 @@ export class WebUi {
         return send(response, 409, JSON.stringify({ error }));
       }
       this.activeRequests++;
-      try { return await this.api(request, response, url); }
+      try { return await this.api(request, response, url, session); }
       finally { this.activeRequests--; }
     }
     if (request.method !== 'GET') return send(response, 405, 'Method not allowed.', 'text/plain; charset=utf-8');
     return this.asset(url.pathname, response);
+  }
+  private lifeSignIn(response: ServerResponse, failed: boolean) {
+    let language;
+    try { language = this.files.raw().uiLanguage; } catch { /* Use the process language until setup. */ }
+    send(response, 401, connectPage(failed, language), types['.html'], {
+      'Referrer-Policy': 'same-origin',
+      'Content-Security-Policy': "default-src 'self'; script-src 'none'; style-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+    });
+  }
+  private async connectLife(request: IncomingMessage, response: ServerResponse, previous?: LifeSession) {
+    const origin = request.headers.origin;
+    if (origin !== `http://${request.headers.host}` && origin !== `https://${request.headers.host}`) return send(response, 403, '{}');
+    if (request.headers['content-type']?.split(';')[0]?.trim() !== 'application/x-www-form-urlencoded') return send(response, 415, '{}');
+    let input = '';
+    for await (const chunk of request) {
+      input += chunk;
+      if (input.length > 512) return send(response, 413, '{}');
+    }
+    const code = new URLSearchParams(input).get('code')?.trim();
+    if (!code || !this.lifeAccess.awaiting(code) || this.reopenRequired || this.changingProfile) return this.lifeSignIn(response, true);
+    let scope;
+    try { scope = this.lifeView(false).scope; }
+    catch { return this.lifeSignIn(response, true); }
+    const value = scope && this.lifeAccess.redeem(code, scope);
+    if (!value) return this.lifeSignIn(response, true);
+    if (previous) this.lifeAccess.revoke(previous.id);
+    return send(response, 303, '', 'text/plain', {
+      Location: '/life',
+      'Set-Cookie': `${lifeCookie}=${value}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${lifetime}${origin.startsWith('https:') ? '; Secure' : ''}`,
+    });
   }
   private async login(request: IncomingMessage, response: ServerResponse) {
     if (request.method !== 'GET' && request.method !== 'POST') return send(response, 405, 'Method not allowed.', 'text/plain; charset=utf-8');
@@ -3021,7 +3102,14 @@ export class WebUi {
       'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
     });
   }
-  private async api(request: IncomingMessage, response: ServerResponse, url: URL) {
+  private visibleMedia(session: LifeSession, path: string) {
+    const { history } = this.lifeView(true, session);
+    const visible = history.messages.concat(history.stories.flatMap(story => story.entries));
+    const item = visible.flatMap(m => m.media).find(media => lifeMediaPath(media.url) === path);
+    if (!item) throw new HttpError(404, 'Image or voice clip unavailable.');
+    return item.url;
+  }
+  private async api(request: IncomingMessage, response: ServerResponse, url: URL, session?: LifeSession) {
     try {
       const method = request.method ?? 'GET';
       if (method !== 'GET') {
@@ -3029,6 +3117,18 @@ export class WebUi {
         if (!request.headers['content-type']?.includes('application/json')) throw new HttpError(415, 'Requests must send JSON.');
         const origin = request.headers.origin;
         if (origin && new URL(origin).host !== request.headers.host) throw new HttpError(403, 'Cross-site requests are refused.');
+      }
+      if (session && url.pathname === '/api/life/logout') {
+        this.lifeAccess.revoke(session.id);
+        return send(response, 200, '{"ok":true}', 'application/json', {
+          'Set-Cookie': `${lifeCookie}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0`,
+        });
+      }
+      const requestedPath = url.pathname;
+      if (session && requestedPath.startsWith('/api/life/media/')) {
+        // Only resolve an opaque reference against a fresh, scoped projection.
+        // Then use the normal attachment handlers for the original-file checks.
+        url = new URL(this.visibleMedia(session, requestedPath), url);
       }
       if (url.pathname === '/api/live' && method === 'GET') return this.live(request, response);
       if (url.pathname === '/api/chronicle/export' && method === 'GET') {
@@ -3059,8 +3159,10 @@ export class WebUi {
         const limit = url.pathname === '/api/persona/import-card' ? Math.ceil(MAX_CARD_BYTES / 3) * 4 + 8192
           : LOCAL_UPLOAD_ROUTE.test(url.pathname) ? 8 * 1024 * 1024 : undefined;
         const body = method === 'GET' ? {} : await readBody(request, limit);
-        const result = await route.handler({ url, body, params: match.slice(1) });
+        const result = await route.handler({ url, body, params: match.slice(1), session });
         if (result instanceof BinaryMedia) {
+          // An asynchronous voice lookup may have raced a forget or a revoke.
+          if (session) this.visibleMedia(session, requestedPath);
           return sendBinaryMedia(request, response, result);
         }
         return send(response, 200, JSON.stringify(result ?? null));
@@ -3068,7 +3170,7 @@ export class WebUi {
       throw new HttpError(404, 'Unknown API.');
     } catch (error) {
       const status = error instanceof HttpError ? error.status : error instanceof ConflictError || error instanceof CredentialConflictError || error instanceof ControlProfileError ? 409 : 400;
-      send(response, status, JSON.stringify({ error: errorText(error) }));
+      send(response, status, JSON.stringify({ error: session ? 'Life request unavailable.' : errorText(error) }));
     }
   }
   /** Server-sent events from the shared live subscription; a viewer too slow to keep up is let go. */

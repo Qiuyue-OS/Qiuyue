@@ -25,13 +25,13 @@ const generalSections = () => [
     { path: 'life.freeTime.gapMs', type: 'ms', label: t('Gap from other life wakes (ms)', '与其他生活唤醒的间隔（毫秒）') },
     { path: 'life.freeTime.perDay', type: 'int', label: t('Free-time wakes per day', '每天空闲唤醒次数') },
   ]],
+  ['policies', t('Conversation policies', '会话策略与过滤'), [
+    { path: 'policies.conversations', type: 'json', label: t('Per-conversation rules', '分会话参与策略'), help: t('Group participation uses an exact match first, then the most specific pattern, conversation type and finally *. The default is normal. addressed-only limits waking. Only observe-only blocks outgoing social actions.', '群聊参与优先匹配完整标识，其次是最具体的通配规则、会话类型和 *，默认为 normal。addressed-only 限制唤醒，只有 observe-only 会阻止对外发言和互动。') },
+    { path: 'policies.ignoredActors', type: 'list', label: t('Ignored accounts', '忽略的账号'), help: t('Enter one canonical person reference per line, such as telegram:user:123. Incoming messages from these accounts are saved but won’t wake thoughts, even when addressed.', '每行输入一个完整人物标识，例如 telegram:user:123。这些账号的消息仍会保存，即使点名也不会唤醒思考。') },
+  ]],
 ];
 
 const advancedSections = () => [
-  ['policies', t('Conversation policies', '会话策略与过滤'), [
-    { path: 'policies.conversations', type: 'json', label: t('Per-conversation rules', '分会话参与策略'), help: t('Set participation mode per chat or wildcard (normal / addressed-only / observe-only).', '按会话或通配符设置参与模式（normal / addressed-only / observe-only）。') },
-    { path: 'policies.ignoredActors', type: 'list', label: t('Ignored noisy actors', '静默忽略的账号（机器人等）'), help: t('Account IDs (one per line) whose messages are saved without waking thoughts.', '每行一个平台账号 ID；其消息仍会保存，但不会触发思考。') },
-  ]],
   ['limits', t('Pace and limits', '节奏与限额'), [
     { path: 'limits.batchSize', type: 'int', label: t('Events per observation', '每次观察的事件数') },
     { path: 'limits.debounceMs', type: 'ms', label: t('Quiet before thinking (ms)', '开始思考前的静默（毫秒）'), help: t('0 starts at once. Used for private chats and direct mentions.', '0 表示立即开始，用于私聊与直接 @ 提及。') },
@@ -201,7 +201,8 @@ export function ConfigPage({ overview, refresh, subtab, repairOnly = false }) {
         </div>` : null}
         ${groups.map(([id, title, filtered]) => {
           return html`<section key=${id} hidden=${needle ? !filtered.length : section !== id}>
-            <${Card} title=${title}>
+            <${Card} title=${title} actions=${id === 'policies' && html`
+              <a class="button ghost" href="#/participation"><${Icon} name="people" />${t('Group participation', '群聊参与')}</a>`}>
               <div class="fields">${filtered.sort((a, b) => Number(b.type === 'bool') - Number(a.type === 'bool'))
                 .map(field => html`<${ConfigField} key=${field.path} form=${form} ...${field} />`)}
               </div>

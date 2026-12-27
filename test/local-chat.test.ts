@@ -716,8 +716,89 @@ async function localWebUi(t: TestContext) {
     headers: { 'Content-Type': 'application/json', Authorization: 'Bearer local-test-token', ...headers },
     ...(body !== undefined ? { method: 'POST', body: JSON.stringify(body) } : {}),
   });
-  return { path, request, store, host, frames, manager, config, configPath, root: config.appsDataDirectory, dataDirectory: join(config.appsDataDirectory, 'local_main') };
+  return { origin, path, request, store, host, frames, manager, config, configPath, root: config.appsDataDirectory, dataDirectory: join(config.appsDataDirectory, 'local_main') };
 }
+
+test('Life browser grants isolate controls, media, staging tokens, logout and profile changes', async t => {
+  const { origin, request, configPath, store, host, root } = await localWebUi(t);
+  const issue = async () => {
+    const response = await request('/api/life-access/issue', { label: 'A tablet' });
+    assert.equal(response.status, 200);
+    return (await response.json()).code as string;
+  };
+  const redeem = (code: string, site = origin) => fetch(origin + '/life/connect', {
+    method: 'POST', headers: { Origin: site }, body: new URLSearchParams({ code }), redirect: 'manual',
+  });
+  const pair = async () => {
+    const code = await issue();
+    assert.equal((await redeem(code, 'https://other.example')).status, 403);
+    const response = await redeem(code);
+    assert.equal(response.status, 303);
+    assert.equal(response.headers.get('location'), '/life');
+    const cookie = response.headers.get('set-cookie')!;
+    assert.match(cookie, /^qiuyue_life=[^;]+; HttpOnly; SameSite=Strict/);
+    assert.doesNotMatch(cookie, /local-test-token/);
+    assert.equal((await redeem(code)).status, 401);
+    return (path: string, body?: unknown) => request(path, body, { Cookie: cookie.split(';')[0]!, Authorization: '' });
+  };
+  assert.equal((await fetch(origin + '/api/life-access/issue', { method: 'POST' })).status, 401);
+  const a = await pair();
+  const b = await pair();
+  assert.equal((await a('/life')).status, 200);
+  for (const path of ['/api/overview', '/api/live', '/api/life-access', '/api/chronicle', '/api/gallery', '/api/config']) {
+    assert.equal((await a(path)).status, 403, path);
+  }
+  for (const path of ['/api/life-access/issue', '/api/control', '/api/apps/local_main/local-chat', '/api/onboarding/init']) {
+    assert.equal((await a(path, {})).status, 403, path);
+  }
+  assert.equal((await a('/app/life/%2e%2e%2fmain.js')).status, 401);
+  const read = async () => (await a('/api/life')).json();
+  const { revision, operator } = await read();
+  assert.equal(operator, false);
+  assert.equal((await (await request('/api/life')).json()).operator, true);
+  const data = await picture().png().toBuffer();
+  const { token } = await (await a('/api/life/uploads', { revision, mimeType: 'image/png', dataBase64: data.toString('base64') })).json();
+  assert.ok(token);
+  const other = await (await b('/api/life')).json();
+  assert.equal((await b('/api/life/messages', { revision: other.revision, uploadTokens: [token] })).status, 403);
+  const sent = await a('/api/life/messages', { revision, uploadTokens: [token], text: 'Dusk' });
+  assert.equal(sent.status, 200);
+  assert.equal((await a('/api/life/messages', { revision, uploadTokens: [token] })).status, 403);
+  const event = store.messageById('local:desk:private:main', (await sent.json()).messageId)!;
+  const gallery = new DrawingLibrary(store.db, join(root, 'pictures'));
+  const drawing = 'drawing:' + crypto.randomUUID();
+  await gallery.save(drawing, data, 'png', {
+    prompt: 'private prompt', model: 'fixture', createdAt: Date.now(), sources: [], references: [{ eventId: event.id, index: 0 }],
+  });
+  const { run, thought } = bindAppHost(store, host);
+  thought.sources.add(event.id);
+  await run('local_main__send_message', { text: 'One light', media: [drawing] });
+  const snapshot = await read();
+  assert.deepEqual(snapshot.stories[0].entries, snapshot.messages);
+  assert.doesNotMatch(JSON.stringify(snapshot), /private prompt|api\/gallery|api\/apps|desk:private/);
+  for (const message of snapshot.messages) {
+    assert.match(message.media[0].url, /^\/api\/life\/media\/[a-f0-9]{64}$/);
+    assert.equal((await a(message.media[0].url)).status, 200);
+  }
+  assert.equal((await a('/api/gallery/' + encodeURIComponent(drawing) + '/image')).status, 403);
+  assert.equal((await a('/api/apps/local_main/local-chat/media/' + token)).status, 403);
+  assert.equal((await a('/api/life/media/' + '0'.repeat(64))).status, 404);
+  store.forget(event.id);
+  assert.equal((await a(snapshot.messages[0].media[0].url)).status, 404);
+  assert.equal((await a(snapshot.messages[1].media[0].url)).status, 404);
+  assert.equal((await a('/api/life/messages', { revision, text: 'Old' })).status, 409);
+  assert.equal((await b('/api/life/logout', {})).status, 200);
+  assert.equal((await b('/api/life')).status, 401);
+  const status = await (await request('/api/life-access')).json();
+  assert.equal(status.devices.length, 1);
+  assert.equal((await request('/api/life-access/revoke', { id: status.devices[0].id })).status, 200);
+  assert.equal((await a('/api/life')).status, 401);
+  const c = await pair();
+  const raw = JSON.parse(readFileSync(configPath, 'utf8'));
+  raw.apps.local_main.settings = { defaultRoom: 'study' };
+  writeFileSync(configPath, JSON.stringify(raw));
+  assert.equal((await c('/api/life')).status, 401);
+});
 
 test('Life refuses a new sender under the same account until Local Chat loads the new settings', async t => {
   const { request, configPath, store } = await localWebUi(t);
@@ -734,7 +815,7 @@ test('Life refuses a new sender under the same account until Local Chat loads th
   assert.equal(allEvents(store).length, 0);
 });
 
-test('Life Preview binds uploads and social sends to one private room, then invalidates data and drafts on forget', async t => {
+test('Life binds uploads and social sends to one private room, then invalidates data and drafts on forget', async t => {
   const { request, host, store, frames, root, manager } = await localWebUi(t);
   for (const route of ['/life', '/api/life', '/app/life/main.js', '/app/life/studio.webp']) {
     assert.equal((await request(route, undefined, { Authorization: '' })).status, 401);

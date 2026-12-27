@@ -12,6 +12,7 @@ export interface DesktopSettings {
   proxyMode: ProxyMode;
   manualProxyUrl: string;
   autoStartDaemon: boolean;
+  openLife: boolean;
   closeToTrayNoticeDismissed: boolean;
 }
 
@@ -20,6 +21,7 @@ export interface SanitizedDesktopSettings {
   readonly manualProxyDisplay: string;
   readonly manualProxyHasCredentials: boolean;
   readonly autoStartDaemon: boolean;
+  readonly openLife: boolean;
   readonly closeToTrayNoticeDismissed: boolean;
 }
 
@@ -52,6 +54,7 @@ const DEFAULT_SETTINGS: DesktopSettings = {
   proxyMode: 'system',
   manualProxyUrl: '',
   autoStartDaemon: true,
+  openLife: true,
   closeToTrayNoticeDismissed: false,
 };
 
@@ -151,6 +154,7 @@ export function sanitizeDesktopSettings(settings: DesktopSettings): SanitizedDes
     manualProxyDisplay: manual.display ?? '',
     manualProxyHasCredentials: manual.hasCredentials,
     autoStartDaemon: settings.autoStartDaemon,
+    openLife: settings.openLife,
     closeToTrayNoticeDismissed: settings.closeToTrayNoticeDismissed,
   };
 }
@@ -255,7 +259,7 @@ export class DesktopSettingsStore {
       const closeToTrayNoticeDismissed = typeof parsed.closeToTrayNoticeDismissed === 'boolean'
         ? parsed.closeToTrayNoticeDismissed
         : DEFAULT_SETTINGS.closeToTrayNoticeDismissed;
-      return { proxyMode, manualProxyUrl, autoStartDaemon, closeToTrayNoticeDismissed };
+      return { proxyMode, manualProxyUrl, autoStartDaemon, openLife: parsed.openLife !== false, closeToTrayNoticeDismissed };
     } catch {
       return { ...DEFAULT_SETTINGS };
     }
@@ -290,6 +294,10 @@ export class DesktopSettingsStore {
     }
     if (next.proxyMode === 'manual' && !next.manualProxyUrl) {
       throw new Error('Manual proxy mode requires a proxy URL (for example http://127.0.0.1:7890).');
+    }
+    if (patch.openLife !== undefined) {
+      if (typeof patch.openLife !== 'boolean') throw new Error('openLife must be a boolean.');
+      next.openLife = patch.openLife;
     }
     if (patch.autoStartDaemon !== undefined) {
       if (typeof patch.autoStartDaemon !== 'boolean') {

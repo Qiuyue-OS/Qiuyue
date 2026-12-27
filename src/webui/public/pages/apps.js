@@ -1457,6 +1457,22 @@ function PermissionsModal({ instance, configHash: initialHash, onClose, onSaved 
   <//>`;
 }
 
+function ParticipationLink({ app, instanceId, beforeCreate = false }) {
+  const platform = app.traits?.account?.platform;
+  const path = platform ? '/' + platform + (instanceId ? '/' + instanceId : '') : '';
+  const href = '#/participation' + path;
+  const leaveWizard = async event => {
+    event.preventDefault();
+    if (await confirmAction(t(
+      'Leave setup and discard this unsaved instance? Credentials already saved will stay on this device.',
+      '离开设置并放弃尚未保存的实例？已保存的凭据仍会留在本机。',
+    ), t('Discard and continue', '放弃并继续'), true, { focusCancel: true })) location.hash = href;
+  };
+  return html`<a class="button ghost tiny" href=${href} onClick=${beforeCreate ? leaveWizard : undefined}>
+    <${Icon} name="people" />${t('Group participation', '群聊参与')}
+  </a>`;
+}
+
 /** Edit settings modal for any configured or auto-enabled App Instance. */
 function InstanceEditorModal({
   instance,
@@ -1575,6 +1591,10 @@ function InstanceEditorModal({
       ${instance.loadedAt ? html`<span class="muted">· ${t('Loaded ', '加载于 ')}${time(instance.loadedAt, false)}</span>` : null}
     </div>
     ${manifest?.description ? html`<p class="muted small">${manifest.description}</p>` : null}
+    ${instance.category === 'chat' && html`<div class="row wrap small">
+      <${ParticipationLink} app=${instance} instanceId=${instance.instanceId} />
+      ${t('Set group rules before inviting this account. Save any account changes first.', '邀请此账号入群前，可先设置参与方式。若修改了账号，请先保存。')}
+    </div>`}
     ${extServiceHint ? html`<p class="note info small">${extServiceHint}</p>` : null}
     <${CapabilityPermissionBadges} compact provides=${instance.provides ?? template?.provides ?? manifest?.provides} requires=${instance.requires ?? template?.requires ?? manifest?.requires} permissions=${instance.permissions ?? template?.permissions ?? manifest?.permissions} />
     ${error ? html`<p class="note error">${error}</p>` : null}
@@ -1787,6 +1807,10 @@ function AddInstanceModal({
       ${template ? html`
         <div class="app-modal-section">
           <h3>${t('2. Instance identity & credentials', '2. 实例标识与凭据')}</h3>
+          ${template.category === 'chat' && html`<div class="row wrap small">
+            <${ParticipationLink} app=${template} beforeCreate />
+            ${t('You can set group rules before creating this instance.', '可以在创建实例之前设置群聊参与方式。')}
+          </div>`}
           ${error ? html`<p class="note error" style="margin-bottom:12px">${error}</p>` : null}
           ${extServiceHint ? html`<p class="note warn" style="margin-bottom:12px"><strong>${t('External service required:', '需外置服务：')}</strong> ${extServiceHint}</p>` : null}
           ${enabled && missingRequiredCred ? html`<${MissingCredentialGuard}
@@ -3283,6 +3307,7 @@ export function AppsPage({ overview, live, refresh, subtab } = {}) {
     <${PageHeader}
       title=${t('Apps & accounts', '应用与账号')}
       description=${t(`${enabled} enabled · ${disabled} off`, `已启用 ${enabled} 个，已停用 ${disabled} 个`)}>
+      <a class="button ghost" href="#/participation"><${Icon} name="people" />${t('Group participation', '群聊参与')}</a>
       ${data.daemonRunning ? html`<button disabled=${!canHotReload || writePending} onClick=${() => handleReload('all')}>
         <${Icon} name="refresh" />${reloadingTarget === 'all' ? t('Reloading…', '重载中…') : t('Hot-reload all', '全部热重载')}
       </button>` : null}
@@ -3382,6 +3407,7 @@ export function AppsPage({ overview, live, refresh, subtab } = {}) {
           </div>
 
           <div class="row wrap app-card-foot">
+            ${inst.category === 'chat' && !inst.removedFromConfig && html`<${ParticipationLink} app=${inst} instanceId=${inst.instanceId} />`}
             ${!inst.removedFromConfig ? html`
               <button type="button" class="ghost tiny" disabled=${writePending} onClick=${() => setEditing({ instance: inst })}>
                 <${Icon} name="sliders" />${t('Configure', '配置')}
@@ -3446,6 +3472,7 @@ export function AppsPage({ overview, live, refresh, subtab } = {}) {
               <div class="row between wrap app-template-actions" style="margin-top:auto;gap:6px">
                 <span class="mono small muted">${tpl.id}${isExternal && item.currentVersion ? ` · v${item.currentVersion}` : ''}</span>
                 <div class="row wrap" style="gap:6px">
+                  ${tpl.category === 'chat' && html`<${ParticipationLink} app=${tpl} />`}
                   ${item.updateAvailable ? html`<button type="button" class="primary tiny" disabled=${writePending}
                     onClick=${() => handleUpgradePackages(tpl.id)}>
                     ${upgradingPkg === tpl.id ? t('Updating…', '升级中…') : t('Upgrade', '升级')}

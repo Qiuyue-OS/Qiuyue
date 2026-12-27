@@ -9,7 +9,7 @@ export function lifeRoute(hash) {
 
 // Never display an operator feed or let status polling replay a submission.
 // Suppress stale reads that were overtaken by a send, a forget or a restore.
-export function followLife(receive, unavailable, conceal) {
+export function followLife(receive, unavailable, conceal, background = () => false, signedOut = unavailable) {
   let active;
   let timer;
   let stopped = false;
@@ -17,15 +17,19 @@ export function followLife(receive, unavailable, conceal) {
     if (stopped) return;
     clearTimeout(timer);
     active?.abort();
-    if (document.hidden) return;
+    if (document.hidden && !background()) return;
     const controller = active = new AbortController();
     try {
-      const data = await api('/api/life', { signal: controller.signal, timeout: 12_000 });
+      const data = await api('/api/life', { signal: controller.signal, timeout: 12_000, reloadOnSignOut: false });
       if (!controller.signal.aborted) receive(data);
-    } catch {
-      if (!controller.signal.aborted) unavailable();
+    } catch (error) {
+      if (controller.signal.aborted) return;
+      if (error.status === 401) {
+        stopped = true;
+        signedOut();
+      } else unavailable();
     } finally {
-      if (!controller.signal.aborted) timer = setTimeout(refresh, 4000);
+      if (!stopped && !controller.signal.aborted) timer = setTimeout(refresh, document.hidden ? 10_000 : 4000);
     }
   };
   // An operator may have switched profiles or forgotten content in another
@@ -35,7 +39,10 @@ export function followLife(receive, unavailable, conceal) {
     active?.abort();
     conceal();
   };
-  const visibility = () => document.hidden ? hide() : refresh();
+  const visibility = () => {
+    if (document.hidden) hide();
+    if (!document.hidden || background()) refresh();
+  };
   const restore = event => { if (event.persisted) refresh(); };
   document.addEventListener('visibilitychange', visibility);
   window.addEventListener('pagehide', hide);
@@ -65,7 +72,7 @@ function readImage(file) {
 
 export async function sendMessage(revision, { text, files }) {
   const uploadTokens = [];
-  const post = (route, body) => api('/api/life/' + route, { method: 'POST', timeout: 30_000, body: { ...body, revision } });
+  const post = (route, body) => api('/api/life/' + route, { method: 'POST', timeout: 30_000, reloadOnSignOut: false, body: { ...body, revision } });
   try {
     for (const file of files) {
       const dataBase64 = await readImage(file);

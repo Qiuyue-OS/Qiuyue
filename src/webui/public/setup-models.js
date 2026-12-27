@@ -228,3 +228,8 @@ export function validEndpoint(value) {
     return ['http:', 'https:'].includes(url.protocol) && !url.username && !url.password;
   } catch { return false; }
 }
+
+// This describes only the first hop. A local gateway may still forward requests.
+export function isLocalEndpoint(value) {
+  return validEndpoint(value) && ['localhost', '127.0.0.1', '[::1]'].includes(new URL(value).hostname);
+}

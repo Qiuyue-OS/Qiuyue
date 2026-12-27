@@ -1,0 +1,135 @@
+/* Keep the popover on the header's containing block, including at phone widths. */
+.life-companion { flex: none; }
+.life-companion > .life-tool { position: relative; }
+.life-companion > .life-tool[data-alerts=true]::after {
+  content: "";
+  position: absolute;
+  width: 8px;
+  height: 8px;
+  right: 13%;
+  top: 16%;
+  border-radius: 50%;
+  background: var(--life-gold);
+  box-shadow: 0 0 0 2px var(--life-ink);
+}
+.life-companion-menu {
+  position: absolute;
+  right: var(--life-margin);
+  top: 95%;
+  width: min(332px, 100vw - 2 * var(--life-margin));
+  max-height: calc(100dvh - 84px);
+  overflow: auto;
+  padding: 12px 20px 18px;
+  border: 1px solid #c4cee13d;
+  border-radius: 18px;
+  background: #171f39;
+  color: var(--life-paper);
+  box-shadow: 0 15px 50px #080f255e;
+}
+.life-companion-menu button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  min-height: 44px;
+  text-align: start;
+  font-weight: 600;
+  border-radius: 6px;
+}
+.life-companion-menu button:hover, .life-pin svg { color: #ffde79; }
+.life-companion-menu small { display: block; font: 400 14px/1.55 var(--life-sans); color: #ccd4ec; }
+.life-companion-menu p, .life-compact p { margin: 8px 0 0; font-size: 14px; color: #ffe1ba; }
+.life-pin { padding-top: 6px; }
+.life-pin small { margin-top: 5px; }
+.life-pin:has(+ button) { padding-bottom: 16px; border-bottom: 1px solid #ffffff26; margin-bottom: 7px; }
+.life-pin svg, .life-compact svg {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.life-alert-switch {
+  display: flex;
+  flex: none;
+  padding: 3px;
+  width: 40px;
+  border-radius: 30px;
+  background: #697591;
+}
+.life-alert-switch::before { content: ""; width: 16px; height: 16px; border-radius: 50%; background: white; }
+[aria-checked=true] > .life-alert-switch { background: #ffde79; justify-content: flex-end; }
+[aria-checked=true] > .life-alert-switch::before { background: var(--life-ink); }
+
+/* A modal dialog keeps every workbench and Life control behind it inert.
+   It stays inside the Life root so the existing stale-view guard covers it. */
+.life-compact {
+  --life-gold: #ffde79;
+  --compact-scene: url('./room.webp');
+  color-scheme: dark;
+  position: fixed;
+  inset: 0;
+  margin: 0;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  border: 0;
+  padding: 12px 16px max(20px, env(safe-area-inset-bottom));
+  overflow: auto;
+  color: var(--life-paper);
+  background:
+    linear-gradient(180deg, #10172c30, transparent 22%, #0c142c16 41%, #0b132ced 76%, #10172c),
+    var(--compact-scene) 72% 26% / cover no-repeat, var(--life-ink);
+}
+.life-compact::backdrop { background: var(--life-ink); }
+.life[data-scene=studio] .life-compact { --compact-scene: url('./studio.webp'); }
+.life[data-scene=day] .life-compact { --compact-scene: url('./day.webp'); }
+.life-compact[open] { display: flex; flex-direction: column; }
+.life-expand {
+  display: grid;
+  place-items: center;
+  align-self: flex-end;
+  width: 42px;
+  height: 42px;
+  flex: none;
+  border-radius: 50%;
+  background: #0e162ecc;
+  border: 1px solid #faf8f273;
+}
+.life-expand:hover { background: var(--life-ink); color: var(--life-gold); }
+.life-compact-body { margin: auto 0 0 6px; text-shadow: 0 2px 10px #07112c; }
+.life-compact h1 {
+  margin: 0;
+  font: 600 clamp(27px, 10vw, 44px)/1.25 var(--life-serif);
+  letter-spacing: .035em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.life-compact-status { display: flex; align-items: center; gap: 9px; margin-top: 3px; font-size: 15px; }
+.life-compact-status::before { content: ""; width: 19px; height: 3px; border-radius: 9px; background: var(--life-gold); }
+.life-compact-status:is([data-phase=offline], [data-phase=paused])::before { background: #cbd4ee; }
+.life-compact .life-cta { margin-top: 14px; }
+.life-compact .life-cta:hover { background: #ffebad; }
+.life-compact .life-cta svg { width: 18px; }
+@media (max-height: 345px) {
+  .life-compact { padding: 10px 12px 14px; }
+  .life-compact .life-cta { margin-top: 9px; }
+  .life-compact h1 { font-size: 26px; }
+}
+@media (max-width: 500px) {
+  .life-header:has(.life-companion) { grid-template-columns: minmax(0, 1fr) auto auto; column-gap: 8px; }
+  .life-header:has(.life-companion) nav { gap: 5px; }
+  .life-header:has(.life-companion) nav a { letter-spacing: .025em; }
+  .life-header:has(.life-companion) .life-tool { width: 34px; }
+}
+@media (max-width: 360px) {
+  .life-header:has(.life-companion) { padding-inline: 8px; column-gap: 3px; }
+  .life-header:has(.life-companion) nav { gap: 2px; }
+  .life-header:has(.life-companion) nav a { font-size: 15px; }
+}

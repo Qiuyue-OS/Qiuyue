@@ -1,0 +1,232 @@
+import assert from 'node:assert/strict';
+import test, { type TestContext } from 'node:test';
+import { setImmediate } from 'node:timers/promises';
+import { parseHTML } from 'linkedom';
+import { h, render } from 'preact';
+import { act } from 'preact/test-utils';
+import { importPersonaCard } from '../src/persona-card.js';
+import { OnboardingWizard } from '../src/webui/public/onboarding-wizard.js';
+import { isLocalEndpoint } from '../src/webui/public/setup-models.js';
+import { shouldOpenSetup } from '../src/webui/public/setup-flow.js';
+
+async function mount(t: TestContext, existing = false) {
+  const { document, window } = parseHTML('<html><body><div id="root"></div></body></html>');
+  const root = document.getElementById('root')!;
+  const session = new Map<string, string>();
+  const globals = {
+    document, window, location: { hash: '' }, addEventListener() {}, removeEventListener() {},
+    sessionStorage: {
+      getItem: (key: string) => session.get(key) ?? null,
+      setItem: (key: string, value: string) => session.set(key, value),
+      removeItem: (key: string) => session.delete(key),
+    },
+    FileReader: class {
+      result = '';
+      onload = () => {};
+      readAsDataURL(file: { contents: string }) {
+        this.result = 'data:application/json;base64,' + Buffer.from(file.contents).toString('base64');
+        this.onload();
+      }
+    },
+  };
+  const previous = Object.keys(globals).map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const);
+  Object.assign(globalThis, globals);
+  t.after(() => {
+    render(null, root);
+    for (const [key, value] of previous) {
+      if (value) Object.defineProperty(globalThis, key, value);
+      else Reflect.deleteProperty(globalThis, key);
+    }
+  });
+
+  const model = {
+    provider: 'ollama-local', baseUrl: 'http://127.0.0.1:11434/v1', api: 'openai-completions', id: 'installed',
+    input: ['text', 'image'], apiKeyEnv: 'OLLAMA_API_KEY',
+  };
+  const config = { raw: { identity: { name: existing ? 'River' : 'Qiuyue' }, model }, hash: 'cfg' };
+  const secrets = { revision: 'keys', entries: existing ? [{ name: 'OLLAMA_API_KEY', set: true }] : [] };
+  const overview = {
+    desktop: { desktop: true }, lang: 'en', config: { hash: config.hash },
+    daemon: { running: existing }, status: { ready: existing }, service: {},
+    onboarding: {
+      configExists: existing, configValid: true, personaExists: true, modelReady: false,
+      hasEnabledLocalChat: true, localChatInstances: [{ enabled: true, instanceId: 'local_main' }],
+    },
+  };
+  const requests: { path: string; method: string; body: Record<string, unknown> }[] = [];
+  const finished: unknown[] = [];
+  const starters = [
+    { id: 'default', language: 'en', name: 'Qiuyue', tagline: 'An indie singer', persona: 'Singer' },
+    { id: 'other', language: 'en', name: 'Finch', tagline: 'An illustrator', persona: 'Illustrator' },
+  ];
+  t.mock.method(globalThis, 'fetch', async (path: string, init: RequestInit) => {
+    const body = JSON.parse(String(init.body ?? '{}'));
+    requests.push({ path, method: init.method!, body });
+    if (path === '/api/persona/starters') return Response.json({ starters });
+    if (path.startsWith('/api/catalog')) return Response.json({});
+    if (path === '/api/persona/import-card') {
+      return Response.json(importPersonaCard(Buffer.from(body.dataBase64, 'base64'), { lang: body.lang }));
+    }
+    if (path === '/api/onboarding/init') {
+      config.raw.identity.name = body.name;
+      overview.onboarding.configExists = true;
+      return Response.json({ createdPersonaHash: 'created' });
+    }
+    if (path === '/api/config') return Response.json(config);
+    if (path === '/api/secrets') return Response.json(secrets);
+    if (path === '/api/persona') return Response.json({ hash: 'original', text: 'Saved persona' });
+    if (path === '/api/test/model') return Response.json({ visionProbed: true, text: 'OK' });
+    if (path === '/api/onboarding/model') {
+      overview.onboarding.modelReady = true;
+      config.raw.model = body.model;
+      return Response.json({ config, secrets });
+    }
+    if (path === '/api/service') {
+      overview.daemon.running = true;
+      overview.status.ready = true;
+      return Response.json({ started: true });
+    }
+    if (path.startsWith('/api/apps/local_main/view/messages?')) {
+      return Response.json({ instanceId: 'local_main', appId: 'local-chat', data: { items: [] } });
+    }
+    throw new Error('Unexpected request ' + path);
+  });
+  const click = async (label: string) => {
+    const button = [...document.querySelectorAll('button')].find(item => item.textContent?.includes(label));
+    assert.ok(button && !button.disabled, 'Expected active button ' + label);
+    await act(async () => { button.click(); await setImmediate(); });
+  };
+  const input = async (id: string, value: string) => {
+    const field = document.getElementById(id) as HTMLInputElement;
+    field.value = value;
+    await act(() => { field.dispatchEvent(new window.Event('input')); });
+  };
+  const upload = async (text: string, size = text.length, name = 'resident.json') => {
+    const file = document.querySelector('input[type=file]')!;
+    Object.defineProperty(file, 'files', { configurable: true, value: [{ name, size, contents: text, text: async () => text }] });
+    await act(async () => { file.dispatchEvent(new window.Event('change')); await setImmediate(); });
+  };
+  await act(() => {
+    render(h(OnboardingWizard, {
+      overview, refresh: async () => overview, onComplete: (options: unknown) => finished.push(options),
+      onSkip: () => { finished.push('skip'); location.hash = '#/overview'; },
+    }), root);
+  });
+  await act(() => setImmediate());
+  return { root, click, input, upload, requests, finished, session, overview };
+}
+
+test('card import is reviewable and cancellable before any file write, even when the editor is folded', async t => {
+  const { root, click, input, upload, requests, session } = await mount(t);
+  const card = JSON.stringify({ name: 'Nova', description: 'Stargazer', system_prompt: 'Omit this' });
+  await click('Import card or text');
+  await upload(card, 10 * 1024 * 1024 + 1);
+  assert.match(document.querySelector('[role=alert]')!.textContent!, /10 MiB/);
+  assert.equal(requests.some(r => r.method === 'POST'), false);
+  await upload(card);
+  const text = document.querySelector<HTMLTextAreaElement>('[role=dialog] textarea')!.value;
+  assert.match(text, /Stargazer/);
+  assert.doesNotMatch(text, /Omit this/);
+  assert.match(document.body.textContent!, /system_prompt/);
+  await click('Cancel');
+  assert.equal(root.querySelector<HTMLInputElement>('#wizard-name')!.value, 'Qiuyue');
+  await click('Import card or text');
+  await upload(card);
+  await click('Use this draft');
+  assert.equal(root.querySelector<HTMLInputElement>('#wizard-name')!.value, 'Nova');
+  assert.equal(root.querySelector<HTMLTextAreaElement>('#wizard-persona')!.value, text);
+  await input('wizard-persona', 'Updated stargazer');
+  await click('Hide persona editor');
+  assert.equal(requests.filter(r => r.method !== 'GET' && r.path !== '/api/persona/import-card').length, 0);
+  await click('Continue');
+  assert.deepEqual(requests.find(r => r.path === '/api/onboarding/init')?.body,
+    { installLocalChat: true, lang: 'en', name: 'Nova' });
+  assert.deepEqual(requests.find(r => r.method === 'PUT')?.body, { hash: 'created', text: 'Updated stargazer\n' });
+  assert.deepEqual([...session.values()], ['2']);
+});
+
+test('an imported Markdown draft keeps an existing name and does not upload text before saving', async t => {
+  const { root, click, upload, requests } = await mount(t, true);
+  await click('Back');
+  await click('Import card or text');
+  await upload('# A morning walk', 16, 'persona.md');
+  await click('Use this draft');
+  assert.equal(root.querySelector<HTMLInputElement>('#wizard-name')!.value, 'River');
+  assert.equal(root.querySelector<HTMLTextAreaElement>('#wizard-persona')!.value, '# A morning walk');
+  assert.ok(requests.every(r => r.method === 'GET'));
+  await click('Keep existing persona');
+  await click('Continue');
+  assert.ok(requests.every(r => r.method === 'GET'));
+});
+
+test('a blank custom persona is recoverable and the edited text survives language changes', async t => {
+  const { root, click, input, requests } = await mount(t);
+  await click('My own');
+  await input('wizard-name', 'Maple');
+  await click('Continue');
+  assert.ok(root.querySelector('#wizard-persona-error'));
+  assert.ok(requests.every(r => r.method === 'GET'));
+  await input('wizard-persona', 'Watches birds');
+  await click('简体中文');
+  assert.equal(root.querySelector<HTMLInputElement>('#wizard-name')!.value, 'Maple');
+  assert.equal(root.querySelector<HTMLTextAreaElement>('#wizard-persona')!.value, 'Watches birds');
+  await click('下一步');
+  assert.deepEqual(requests.find(r => r.method === 'PUT')?.body, { hash: 'created', text: 'Watches birds\n' });
+});
+
+test('opening backups leaves setup, clears the resume hint and only navigates to snapshot management', async t => {
+  const { click, finished, session, overview, requests } = await mount(t);
+  session.set('qiuyue_wizard_step', '1');
+  assert.equal(shouldOpenSetup(overview, '#/workbench/health'), false);
+  await click('Open backups');
+  assert.deepEqual(finished, ['skip']);
+  assert.equal(location.hash, '#/workbench/health');
+  assert.equal(session.size, 0);
+  assert.equal(shouldOpenSetup(overview, location.hash), false);
+  assert.ok(requests.every(r => r.method === 'GET'));
+});
+
+test('local guidance follows the actual destination and the desktop launch enters Life only after verifying chat', async t => {
+  const { root, click, input, requests, finished, session } = await mount(t);
+  await click('Continue');
+  assert.match(root.textContent!, /provider can receive messages, memories and images/);
+  await input('wizard-api-key', 'unsaved-remote-key');
+  await click('Ollama');
+  assert.match(root.textContent!, /Requests go to this computer/);
+  await input('wizard-base-url', 'https://localhost.example/v1');
+  assert.match(root.textContent!, /ongoing use may cost money/);
+  assert.equal(root.querySelector<HTMLInputElement>('#wizard-api-key')!.value, '');
+  await click('Online');
+  await click('Ollama');
+  await input('wizard-model-id', 'installed');
+  await click('Test connection');
+  await click('Save & continue');
+  assert.deepEqual([...session.values()], ['3']);
+  assert.deepEqual(finished, []);
+  await click('Start & enter Life');
+  assert.deepEqual(finished, [{ openLife: true }]);
+  assert.equal(session.size, 0);
+  assert.deepEqual(requests.slice(-2).map(r => r.path), ['/api/service', '/api/apps/local_main/view/messages?roomId=main&limit=1']);
+  assert.doesNotMatch(JSON.stringify(requests), /unsaved-remote-key/);
+});
+
+test('returning to a saved Ollama endpoint never replaces its credential with the local placeholder', async t => {
+  const { root, click, input, requests } = await mount(t, true);
+  await click('Online');
+  await click('Ollama');
+  assert.equal(root.querySelector<HTMLInputElement>('#wizard-api-key')!.value, '');
+  await input('wizard-model-id', 'installed');
+  await click('Test connection');
+  await click('Save & continue');
+  for (const path of ['/api/test/model', '/api/onboarding/model']) {
+    const body = requests.find(r => r.path === path)?.body;
+    assert.ok(body && !('apiKey' in body));
+    assert.equal(body.secretRevision, 'keys');
+  }
+  assert.equal(root.querySelector('.wizard-summary dd')?.textContent, 'River');
+});
+
+test('local endpoint descriptions are limited to loopback addresses without login details', () => {
+  for (const url of ['http://localhost:11434/v1', 'http://127.0.0.1:8000', 'http://[::1]/']) assert.ok(isLocalEndpoint(url));
+  for (const url of ['http://localhost.example', 'http://user@localhost', 'invalid', 'https://api.example']) assert.ok(!isLocalEndpoint(url));
+});

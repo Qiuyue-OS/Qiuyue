@@ -25,7 +25,7 @@ export function jsonError(error) {
 
 // Short reads should recover from a stalled connection. Long jobs (eval, backup,
 // package installs, reloads) have their own budgets and must not be replayed.
-export async function api(path, { method = 'GET', body, signal, timeout = method === 'GET' ? 20_000 : 0 } = {}) {
+export async function api(path, { method = 'GET', body, signal, timeout = method === 'GET' ? 20_000 : 0, reloadOnSignOut = true } = {}) {
   const send = method !== 'GET';
   const controller = new AbortController();
   const abort = () => controller.abort(signal.reason);
@@ -42,7 +42,10 @@ export async function api(path, { method = 'GET', body, signal, timeout = method
       body: send ? JSON.stringify(body ?? {}) : undefined,
       ...(signal || timeout ? { signal: controller.signal } : {}),
     });
-    if (response.status === 401) { location.reload(); throw new Error(t('Signed out', '已退出登录')); }
+    if (response.status === 401) {
+      if (reloadOnSignOut) location.reload();
+      throw Object.assign(new Error(t('Signed out', '已退出登录')), { status: 401 });
+    }
     const data = await response.json().catch(() => undefined);
     if (!response.ok) throw Object.assign(new Error(data?.error || `HTTP ${response.status}`), { status: response.status });
     if (data === undefined) throw send ? unconfirmed() : new Error(t('Unexpected response from the server.', '服务返回了无法读取的内容。'));

@@ -3,7 +3,7 @@ import type { EmbodimentPhase } from '../../monitor.js';
 import type { LivePacket } from '../daemon.js';
 import { DEFAULT_LOCAL_CHAT_APP_ID, summarizeLocalChatInstances } from '../../init.js';
 
-/** The preview always opens the same primary instance as the workbench shortcut.
+/** Life always opens the same primary instance as the workbench shortcut.
  * Config has already merged the installed manifest defaults. Browser-supplied
  * room IDs and simulated speakers have no place in this conversation. */
 export function primaryChat(config?: Config) {
@@ -30,4 +30,14 @@ export function lifePhase(packet: LivePacket): EmbodimentPhase | 'offline' {
     case 'resting': case 'thinking': case 'acting': case 'reviewing': case 'paused': return state.phase;
     default: return 'idle';
   }
+}
+
+/** Coarse, verified signals only. No room names, URLs, prompts or free text. */
+export function lifeActivity(packet: LivePacket, drawing: boolean) {
+  if (packet.type !== 'snapshot' || ['offline', 'paused', 'resting'].includes(lifePhase(packet))) return;
+  if (drawing) return 'drawing';
+  const busy = packet.status?.busy;
+  if (busy?.stage !== 'tool') return;
+  if (busy.tool === 'read_webpage') return 'reading';
+  if (busy.tool === 'search_web') return 'searching';
 }

@@ -1,7 +1,23 @@
 import { api, t } from './lib.js';
 
+// Explicit workbench links and recovery/onboarding always take precedence.
+export function openLifeAtLaunch(overview, hash) {
+  return !hash && Boolean(overview.desktop?.desktop && overview.desktop.settings?.openLife !== false
+    && overview.onboarding?.ready && overview.onboarding.hasEnabledLocalChat && overview.config?.valid
+    && overview.status?.ready !== false && overview.service?.ActiveState !== 'activating'
+    && !overview.daemon?.changed?.length && !shouldOpenSetup(overview, hash));
+}
+
+export function awaitingLifeStartup(overview, hash) {
+  const setup = overview.onboarding;
+  return !hash && Boolean(overview.desktop?.desktop && overview.desktop.settings?.openLife !== false
+    && setup?.modelReady && setup?.personaExists && setup?.hasEnabledLocalChat && overview.config?.valid
+    && (overview.service?.ActiveState === 'activating' || overview.status?.ready === false));
+}
+
 // The step is a hint only. Configuration and credential readiness live on disk.
 const WIZARD_STEP_KEY = 'qiuyue_wizard_step';
+export const BACKUPS_ROUTE = '#/workbench/health';
 export function writeSavedWizardStep(step) {
   try {
     if (step == null) sessionStorage.removeItem(WIZARD_STEP_KEY);
@@ -21,7 +37,7 @@ export function shouldOpenSetup(overview, hash) {
   if (!setup) return false;
   const step = savedStep();
   // Respect a link from the panel, particularly the repair editor.
-  if (hash && !step) return false;
+  if (hash && (!step || hash === BACKUPS_ROUTE)) return false;
   if (setup.ready && (setup.hasEnabledLocalChat || !overview?.desktop?.desktop)) return false;
   if (setup.configExists === false) return true;
   if (setup.configValid === false || setup.personaExists === false) return false;

@@ -429,8 +429,12 @@ export class LifeReader {
       // Unlike the legacy chronicle, this view needs no scan of trace records.
       db.exec('BEGIN');
       const forgetSeq = readSetting<number>(db, 'forgetSeq', 0);
-      return { dbId, forgetSeq, history: target ? readLifeHistory(db, target) : empty };
-    }, { dbId, forgetSeq: 0, history: empty });
+      // An image task outlives the initiating tool call. Keep even its prompt
+      // and reference metadata out of the Life response.
+      const drawing = Boolean(db.prepare(`SELECT 1 FROM settings, json_each(settings.value) AS work
+        WHERE settings.key='app:drawing:drawingsUnderWay' AND work.key LIKE 'drawing:%' LIMIT 1`).get());
+      return { dbId, forgetSeq, drawing, history: target ? readLifeHistory(db, target) : empty };
+    }, { dbId, forgetSeq: 0, drawing: false, history: empty });
   }
   private gallery<T>(dir: string, work: (library: DrawingLibrary) => T, fallback: T) {
     return this.read(db => work(new DrawingLibrary(db, readSetting<string>(db, 'galleryDirectory') ?? dir)), fallback);

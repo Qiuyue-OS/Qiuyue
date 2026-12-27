@@ -898,6 +898,9 @@ test('AppsPage, ConfigPage, and ModelsPage render cleanly in both English and Ch
       assert.ok(htmlText.includes(lang === 'zh' ? '应用与账号' : 'Apps &amp; accounts'), `${lang}: page heading`);
       assert.ok(htmlText.includes(lang === 'zh' ? '线上生活' : 'Social'), `${lang}: social category filter`);
       assert.ok(htmlText.includes(lang === 'zh' ? '添加应用' : 'Add Apps'), `${lang}: unified catalog tab`);
+      assert.ok(root.querySelector('.page-head a[href="#/participation"]'), 'group policy setup is available before connecting any accounts');
+      assert.ok(root.querySelector('.app-card a[href="#/participation/telegram/telegram_main"]'), 'disabled chat accounts can configure rules');
+      assert.equal(root.querySelector('.app-card a[href*="bili_main"]'), null);
 
       // Verify Permissions buttons render for all 4 catalog-bearing instances (QQ, Telegram, Discord, Bilibili)
       const permLabel = lang === 'zh' ? '接口权限' : 'Permissions';
@@ -931,6 +934,7 @@ test('AppsPage, ConfigPage, and ModelsPage render cleanly in both English and Ch
       await waitUntil(() => root.innerHTML.includes(lang === 'zh' ? '功能开关' : 'QQ Companion Features'), `${lang}: third-party features fieldset rendered`);
       assert.ok(root.innerHTML.includes('Stickers'), `${lang}: stickers toggle rendered from external app.json schema`);
       assert.ok(root.innerHTML.includes('Qzone Share'), `${lang}: qzoneShare toggle rendered from external app.json schema`);
+      assert.ok(root.querySelector('.modal a[href="#/participation/qq/qq_main"]'), 'chat settings link to the saved account');
 
       // Close edit modal, open "+ Add instance" wizard
       (root.querySelector('.modal button[aria-label]') as any)?.click();
@@ -944,6 +948,7 @@ test('AppsPage, ConfigPage, and ModelsPage render cleanly in both English and Ch
       [...root.querySelectorAll<HTMLButtonElement>('.app-picker-tile')]
         .find(tile => tile.querySelector('.mono')?.textContent === 'discord')!.click();
       await waitUntil(() => !!root.querySelector('#add-discord-intents'), `${lang}: Discord settings`);
+      assert.ok(root.querySelector('.modal a[href="#/participation/discord"]'), 'rules are available before creating an account');
       const help = (key: string) => root.querySelector('#add-discord-' + key)!.closest('.field')!.querySelector('.field-help')!.textContent!;
       assert.match(help('apiBaseUrl'), lang === 'zh' ? /默认.*https:\/\/discord.com/ : /defaults to https:\/\/discord.com/);
       assert.match(help('intents'), lang === 'zh' ? /默认.*65025/ : /default 65025/);
@@ -971,6 +976,7 @@ test('AppsPage, ConfigPage, and ModelsPage render cleanly in both English and Ch
       assert.equal(root.querySelector('.toc a[href="#/persona"], .toc a[href="#/apps"], .toc a[href="#/models"]'), null, `${lang}: ConfigPage .toc must not repeat Persona/Apps/Models links`);
       assert.ok(root.innerHTML.includes('field-appsDataDirectory'), `${lang}: appsDataDirectory field rendered`);
       assert.ok(root.innerHTML.includes('field-appReloadTimeoutMs'), `${lang}: appReloadTimeoutMs field rendered`);
+      assert.ok(root.querySelector('.config-results a[href="#/participation"]')?.textContent?.includes(lang === 'zh' ? '群聊参与' : 'Group participation'));
       assert.ok(!root.innerHTML.includes('field-adapters'), `${lang}: legacy adapters field removed`);
       render(null, mountRoot);
       await waitUntil(() => mountRoot.innerHTML === '', `${lang}: ConfigPage unmounted`);

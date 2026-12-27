@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { setImmediate } from 'node:timers/promises';
-import { lifePhase } from '../src/webui/life/preview.js';
+import { lifeActivity, lifePhase } from '../src/webui/life/preview.js';
+import { LifeAccess, lifeCookie, lifetime } from '../src/webui/life/access.js';
+import { awaitingLifeStartup, openLifeAtLaunch } from '../src/webui/public/setup-flow.js';
 import { followLife, lifeRoute, sendMessage } from '../src/webui/public/life/client.js';
 import type { LivePacket } from '../src/webui/daemon.js';
 import { deferCleanup } from './cleanup.js';
@@ -16,6 +18,52 @@ test('Life publishes a phase, never the activity of another conversation, and di
   assert.equal(lifePhase(data), 'resting');
   assert.equal(lifePhase({ ...data, connected: false }), 'offline');
   assert.equal(lifePhase({ ...data, items: [] }), 'idle');
+  assert.equal(lifeActivity(data, true), undefined);
+  assert.equal(lifeActivity({ ...data, items: [] }, true), 'drawing');
+  assert.equal(lifeActivity({ ...data, connected: false }, true), undefined);
+});
+
+test('A desktop with a ready conversation opens Life without overriding explicit recovery links or preferences', () => {
+  const overview = {
+    desktop: { desktop: true }, config: { valid: true }, daemon: { changed: [] },
+    onboarding: { ready: true, hasEnabledLocalChat: true, configExists: true },
+  };
+  assert.equal(openLifeAtLaunch(overview, ''), true);
+  assert.equal(openLifeAtLaunch(overview, '#/overview'), false);
+  assert.equal(openLifeAtLaunch(overview, '#/config/raw'), false);
+  assert.equal(openLifeAtLaunch({ ...overview, desktop: { desktop: true, settings: { openLife: false } } }, ''), false);
+  assert.equal(openLifeAtLaunch({ ...overview, desktop: { desktop: false } }, ''), false);
+  assert.equal(openLifeAtLaunch({ ...overview, daemon: { changed: ['config'] } }, ''), false);
+  assert.equal(openLifeAtLaunch({ ...overview, onboarding: { ready: false } }, ''), false);
+  const starting = { ...overview, service: { ActiveState: 'activating' },
+    onboarding: { ...overview.onboarding, modelReady: true, personaExists: true } };
+  assert.equal(awaitingLifeStartup(starting, ''), true);
+  assert.equal(awaitingLifeStartup(starting, '#/overview'), false);
+  assert.equal(openLifeAtLaunch(starting, ''), false);
+});
+
+test('Life access is single use, scoped, revocable and time limited', () => {
+  const access = new LifeAccess();
+  const first = access.issue('a', 'Old', 0);
+  const next = access.issue('a', 'New', 1);
+  assert.equal(access.redeem(first.code, 'a', 2), undefined);
+  assert.equal(access.redeem(next.code, 'b', 2), undefined);
+  assert.equal(access.redeem(next.code, 'a', next.expires), undefined);
+  const cancelled = access.issue('a', 'Cancelled', 3);
+  access.revoke('pending');
+  assert.equal(access.redeem(cancelled.code, 'a', 4), undefined);
+  const grant = access.issue('a', 'My phone', 5);
+  const value = access.redeem(grant.code, 'a', 6)!;
+  assert.ok(value);
+  assert.equal(access.redeem(grant.code, 'a', 7), undefined);
+  const cookie = lifeCookie + '=' + value;
+  assert.equal(access.find(cookie, 8)?.label, 'My phone');
+  const list = JSON.stringify(access.status('a', 9));
+  assert.ok(!list.includes(value) && !list.includes(grant.code));
+  assert.equal(access.find(cookie, 6 + lifetime * 1_000), undefined);
+  const pending = access.issue('a', 'New', 10);
+  access.clear();
+  assert.equal(access.redeem(pending.code, 'a', 11), undefined);
 });
 
 test('Life route accepts exact encoded references and ignores malformed or management paths', () => {

@@ -1,3 +1,4 @@
+mod companion;
 mod paths;
 mod proxy;
 mod runtime;
@@ -200,7 +201,7 @@ fn show_main_window(app: &AppHandle) {
     }
 }
 
-/// Grant our 6 narrow desktop commands strictly to the exact runtime loopback WebUI origin
+/// Grant narrow desktop commands strictly to the exact runtime loopback WebUI origin
 /// (`http://127.0.0.1:<port>/*`) on the `main` window, with zero raw plugin permissions exposed.
 fn grant_webui_capability(app: &AppHandle, port: u16) -> Result<(), String> {
     let cap = CapabilityBuilder::new(format!("desktop-webui-origin-{port}"))
@@ -212,6 +213,8 @@ fn grant_webui_capability(app: &AppHandle, port: u16) -> Result<(), String> {
         .permission("allow-open-external-url")
         .permission("allow-get-autostart")
         .permission("allow-set-autostart")
+        .permission("allow-life-companion")
+        .permission("allow-notify-private-message")
         .permission("allow-quit-app");
     app.add_capability(cap)
         .map_err(|e| format!("Failed to grant dynamic WebUI capability for port {port}: {e}"))
@@ -447,13 +450,21 @@ pub fn run() {
                 let area = monitor.work_area().size.to_logical::<f64>(monitor.scale_factor());
                 panel_size(area.width, area.height)
             }).unwrap_or((1220.0, 820.0));
+            let companion = companion::Companion::new(width, height);
+            let min = companion.minimum;
+            app.manage(companion);
             let window = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
                 .title("Qiuyue OS")
                 .inner_size(width, height)
-                .min_inner_size(width.min(560.0), height.min(440.0))
+                .min_inner_size(min.width, min.height)
                 .resizable(true)
                 .center()
                 .data_directory(webview_data_dir)
+                .on_page_load(|window, payload| {
+                    if matches!(payload.event(), tauri::webview::PageLoadEvent::Started) {
+                        companion::reset(window);
+                    }
+                })
                 .on_navigation(move |url| {
                     let port = state_for_nav.active_port.load(Ordering::SeqCst);
                     let active_port = (port != 0).then_some(port);
@@ -511,6 +522,8 @@ pub fn run() {
             open_external_url,
             get_autostart,
             set_autostart,
+            companion::life_companion,
+            companion::notify_private_message,
             quit_app,
         ])
         .build(tauri::generate_context!())

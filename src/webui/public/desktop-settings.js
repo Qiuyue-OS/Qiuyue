@@ -25,6 +25,7 @@ function values(desktop) {
     proxyMode: desktop.proxy?.mode ?? 'system',
     manualProxyUrl: desktop.proxy?.manualProxyDisplay ?? '',
     autoStartDaemon: desktop.settings?.autoStartDaemon !== false,
+    openLife: desktop.settings?.openLife !== false,
   };
 }
 
@@ -53,7 +54,7 @@ export function DesktopSettings({ desktop, active, refresh }) {
   const save = () => run('save', async () => {
     setError('');
     try {
-      const body = { proxyMode: draft.proxyMode, autoStartDaemon: draft.autoStartDaemon, preserveCredentials: true };
+      const body = { proxyMode: draft.proxyMode, autoStartDaemon: draft.autoStartDaemon, openLife: draft.openLife, preserveCredentials: true };
       if (draft.proxyMode === 'manual') body.manualProxyUrl = draft.manualProxyUrl.trim();
       const result = await api('/api/desktop/settings', { method: 'PUT', body, timeout: 25_000 });
       if (result?.proxy?.mode !== draft.proxyMode || result.settings?.autoStartDaemon !== draft.autoStartDaemon) {
@@ -88,6 +89,8 @@ export function DesktopSettings({ desktop, active, refresh }) {
       ${inShell && active ? html`<${LaunchAtLogin} />` : null}
       <${Toggle} value=${draft.autoStartDaemon} disabled=${locked} onChange=${autoStartDaemon => change({ autoStartDaemon })}
         label=${t('Start the runtime service when Qiuyue OS opens', '打开秋月 OS 时自动启动常驻服务')} />
+      <${Toggle} value=${draft.openLife} disabled=${locked} onChange=${openLife => change({ openLife })}
+        label=${t('Open Life at launch when local chat is ready', '启动时若本地对话已就绪，直接进入生活界面')} />
     </div>` : null}
     <div class="fields">
       <div class="field">
