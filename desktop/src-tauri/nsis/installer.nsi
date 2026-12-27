@@ -169,11 +169,14 @@ Var ShortcutPath
 Var ShortcutTemp
 Var ShortcutState
 Var ShortcutFailures
+Var InspectOnly
+Var RemovalPath
 !define QY_CSIDL_Programs 0x4002
 !define QY_CSIDL_LegacyPrograms 0x4002
 !define QY_CSIDL_Desktop 0x4010
 
 !macro ResolveShortcut location
+  StrCpy $ShortcutState "unknown"
   StrCpy $0 ""
   System::Call 'shell32::SHGetFolderPathW(p 0, i ${QY_CSIDL_${location}}, p 0, i 0, w .r0) i .r1'
   StrCpy $ShortcutDir ""
@@ -192,8 +195,9 @@ Var ShortcutFailures
       ${AndIf} $2 <> 3
         StrCpy $ShortcutDir ""
       ${ElseIf} $1 <> -1
-        IntOp $1 $1 & 0x400
-        ${If} $1 <> 0
+        IntOp $1 $1 & 0x410
+        ${If} $1 <> 0x10
+          StrCpy $ShortcutState "foreign"
           StrCpy $ShortcutDir ""
         ${EndIf}
       ${EndIf}
@@ -257,12 +261,52 @@ Function ${prefix}ReadShortcut
           ${AndIf} $3 == "$INSTDIR\${PRODUCTNAME}.exe"
           ${AndIf} $OldMainBinaryName == "${PRODUCTNAME}.exe"
             StrCpy $ShortcutState "legacy"
+          ${ElseIf} $4 == ""
+            ; A lossy Shell round trip can replace Chinese characters
+            ; with '?'. Never treat that as either a match or a wildcard.
+            ${GetFileName} "$3" $6
+            ${If} $6 == "${MAINBINARYNAME}.exe"
+            ${OrIf} $6 == "${PRODUCTNAME}.exe"
+              StrCpy $7 $3 4
+              ${If} $7 == "\\?\"
+                StrCpy $7 $3 "" 4
+              ${Else}
+                StrCpy $7 $3
+              ${EndIf}
+              System::Call 'shlwapi::StrChrW(w r7, i 63) p.r6'
+              ${If} $6 P<> 0
+                StrCpy $ShortcutState "unknown"
+              ${EndIf}
+            ${EndIf}
           ${EndIf}
         ${EndIf}
       ${EndIf}
       ${IUnknown::Release} $1 ""
     ${EndIf}
     ${IUnknown::Release} $0 ""
+  ${EndIf}
+
+  ; COM can fail both for a locked link and for an ordinary file named
+  ; *.lnk. Only a successful read disproving the MS-SHLLINK header rules
+  ; out a shortcut. A valid header alone never authorizes deletion.
+  ${If} $ShortcutState == "unknown"
+    StrCpy $9 $ShortcutPath
+    System::Call 'kernel32::CreateFileW(w r9, i 0x80000000, i 7, p 0, i 3, i 0x00200000, p 0) p.r0'
+    ${If} $0 P<> -1
+      System::Alloc 76
+      Pop $1
+      System::Call 'kernel32::ReadFile(p r0, p r1, i 76, *i .r2, p 0) i.r3'
+      ${If} $3 = 1
+        System::Call '*$1(i.r4,g.r5)'
+        ${If} $2 <> 76
+        ${OrIf} $4 <> 0x4c
+        ${OrIf} $5 != "${CLSID_ShellLink}"
+          StrCpy $ShortcutState "foreign"
+        ${EndIf}
+      ${EndIf}
+      System::Free $1
+      System::Call 'kernel32::CloseHandle(p r0)'
+    ${EndIf}
   ${EndIf}
 FunctionEnd
 !macroend
@@ -342,9 +386,21 @@ FunctionEnd
   !insertmacro ResolveShortcut ${location}
   ${If} $ShortcutDir != ""
     Call un.ReadShortcut
-    ${If} $ShortcutState == "owned"
-    ${OrIf} $ShortcutState == "ready"
-    ${OrIf} $ShortcutState == "legacy"
+  ${Else}
+    StrCpy $ShortcutPath "$(Qy${location})"
+  ${EndIf}
+  ${If} $ShortcutState == "unknown"
+    StrCpy $ShortcutFailures "$ShortcutFailures$\r$\n$ShortcutPath"
+  ${ElseIf} $ShortcutState == "owned"
+  ${OrIf} $ShortcutState == "ready"
+  ${OrIf} $ShortcutState == "legacy"
+    ${If} $InspectOnly = 1
+      StrCpy $RemovalPath $ShortcutPath
+      Call un.CheckDeleteAccess
+      ${If} ${Errors}
+        StrCpy $ShortcutFailures "$ShortcutFailures$\r$\n$ShortcutPath"
+      ${EndIf}
+    ${Else}
       !insertmacro UnpinShortcut "$ShortcutPath"
       ClearErrors
       Delete "$ShortcutPath"
@@ -560,8 +616,8 @@ LangString QyPrograms ${LANG_SIMPCHINESE} "开始菜单"
 LangString QyPrograms ${LANG_ENGLISH} "Start menu"
 LangString QyLegacyPrograms ${LANG_SIMPCHINESE} "旧开始菜单"
 LangString QyLegacyPrograms ${LANG_ENGLISH} "Previous Start menu folder"
-LangString QyUnlink ${LANG_SIMPCHINESE} "以下快捷方式未能移除。请关闭占用程序并检查权限，然后重试卸载。$ShortcutFailures"
-LangString QyUnlink ${LANG_ENGLISH} "Could not remove these shortcuts. Close any app using them, check permissions and retry uninstalling.$ShortcutFailures"
+LangString QyUnlink ${LANG_SIMPCHINESE} "以下快捷方式无法核实或移除。请关闭占用程序、检查权限或移开冲突的同名文件，再重试卸载。$ShortcutFailures"
+LangString QyUnlink ${LANG_ENGLISH} "Could not verify or remove these shortcuts. Close any app using them, check permissions and retry uninstalling.$ShortcutFailures"
 LangString QyDesktop ${LANG_SIMPCHINESE} "桌面"
 LangString QyDesktop ${LANG_ENGLISH} "Desktop"
 LangString QyShortcut ${LANG_SIMPCHINESE} "以下位置的快捷方式未能创建或验证。请检查同名文件及权限，关闭占用程序后重新安装。$ShortcutFailures$\r$\n可直接运行："
@@ -573,6 +629,12 @@ LangString QyUninstallConfirm ${LANG_ENGLISH} "Uninstall Qiuyue OS?"
 LangString QyUninstallDeleteData ${LANG_SIMPCHINESE} "同时永久删除以下目录及其中的人设、长期记忆、配置和凭据吗？$\r$\n$\r$\n${QIUYUE_USER_DATA_DIR}$\r$\n$LOCALAPPDATA\${BUNDLEID}$\r$\n$\r$\n选择“否”可保留数据，重装后继续使用。"
 LangString QyUninstallDeleteData ${LANG_ENGLISH} "Also permanently delete these folders and their contents, including your persona, long-term memories, settings, and credentials?$\r$\n$\r$\n${QIUYUE_USER_DATA_DIR}$\r$\n$LOCALAPPDATA\${BUNDLEID}$\r$\n$\r$\nChoose No to keep your data for reinstallation."
 
+LangString QyInvalidInstall ${LANG_SIMPCHINESE} "安装登记或文件不匹配，已停止卸载。请用原账户在原目录重新安装后重试。$\r$\n$INSTDIR"
+LangString QyInvalidInstall ${LANG_ENGLISH} "Installation records or files do not match. Reinstall in the original folder with the same account, then retry uninstalling.$\r$\n$INSTDIR"
+LangString QyUninstallFileFailed ${LANG_SIMPCHINESE} "卸载未完成。请关闭占用程序并检查权限，必要时在原目录重新安装后重试。$\r$\n$RemovalPath"
+LangString QyUninstallFileFailed ${LANG_ENGLISH} "Uninstall incomplete. Close apps using this file and check permissions. Reinstall in place if needed, then retry.$\r$\n$RemovalPath"
+LangString QyRegistrationFailed ${LANG_SIMPCHINESE} "无法移除安装登记。请检查权限，用原账户在原目录重新安装后重试。$\r$\n$INSTDIR"
+LangString QyRegistrationFailed ${LANG_ENGLISH} "Could not remove the installation record. Check permissions and reinstall in place with the same account, then retry.$\r$\n$INSTDIR"
 LangString QyCleanupFailed ${LANG_SIMPCHINESE} "无法确认以下数据已清理。请从托盘退出秋月 OS，核对文件夹归属、权限和链接后重试卸载。$\r$\n$FailedDataDir"
 LangString QyCleanupFailed ${LANG_ENGLISH} "Could not verify data removal. Quit Qiuyue OS from the tray, check folder ownership, permissions and links, then retry uninstalling.$\r$\n$FailedDataDir"
 
@@ -1065,12 +1127,298 @@ FunctionEnd
 Var DeepLinkCommand
 {{/if}}
 
+!macro UninstallFailed reason
+  StrCpy $AbortReason "${reason}"
+  StrCpy $AbortHint ""
+  ${If} ${Silent}
+    !insertmacro WriteErrorToConsole "$AbortReason$\n"
+  ${EndIf}
+  SetErrorLevel 2
+  Abort "$AbortReason"
+!macroend
+
+; Accept missing optional resources on a retry, but never treat access
+; errors as absence or traverse a junction in the installed payload.
+!define /math QY_PATH_LIMIT ${NSIS_MAX_STRLEN} - 1
+Function un.Attributes
+  ; Never delete the truncated prefix of a long path.
+  StrLen $0 $RemovalPath
+  ${If} $0 >= ${QY_PATH_LIMIT}
+    !insertmacro UninstallFailed "$(QyUninstallFileFailed)"
+  ${EndIf}
+  StrCpy $0 $RemovalPath
+  System::Call 'kernel32::GetFileAttributesW(w r0) i .r1 ?e'
+  Pop $2
+  ${If} $1 = -1
+  ${AndIf} $2 <> 2
+  ${AndIf} $2 <> 3
+    !insertmacro UninstallFailed "$(QyUninstallFileFailed)"
+  ${EndIf}
+FunctionEnd
+
+Function un.RequireFile
+  Call un.Attributes
+  IntOp $1 $1 & 0x410 ; directory or reparse point (also catches -1)
+  ${If} $1 <> 0
+    !insertmacro UninstallFailed "$(QyInvalidInstall)"
+  ${EndIf}
+FunctionEnd
+
+Function un.Directory
+  Call un.Attributes
+  ${If} $1 <> -1
+    IntOp $1 $1 & 0x410
+    ${If} $1 <> 0x10
+      !insertmacro UninstallFailed "$(QyInvalidInstall)"
+    ${EndIf}
+  ${EndIf}
+FunctionEnd
+
+; The self-copy in TEMP runs with the original directory in $INSTDIR.
+; Never replace that directory from the registry, or trust MainBinaryName
+; from a registration belonging to a different installation.
+Function un.VerifyInstall
+  StrCmp $INSTDIR "" invalid
+  ClearErrors
+  GetFullPathName $0 "$INSTDIR"
+  IfErrors invalid
+  StrCmp $0 $INSTDIR 0 invalid
+  ${GetRoot} "$INSTDIR" $3
+  StrCmp $3 "" invalid
+  StrCmp "$3\" $INSTDIR invalid
+  StrCmp $3 $INSTDIR invalid
+  ReadRegStr $0 HKCU "${UNINSTKEY}" "UninstallString"
+  StrCmp $0 "$\"$INSTDIR\uninstall.exe$\"" 0 invalid
+  ; Some older installations have no auxiliary values.
+  ReadRegStr $0 HKCU "${UNINSTKEY}" "InstallLocation"
+  ${If} $0 != ""
+  ${AndIf} $0 != $INSTDIR
+  ${AndIf} $0 != "$\"$INSTDIR$\""
+    Goto invalid
+  ${EndIf}
+  ReadRegStr $OldMainBinaryName HKCU "${UNINSTKEY}" "MainBinaryName"
+  ${If} $OldMainBinaryName != ""
+  ${AndIf} $OldMainBinaryName != "${MAINBINARYNAME}.exe"
+  ${AndIf} $OldMainBinaryName != "${PRODUCTNAME}.exe"
+    Goto invalid
+  ${EndIf}
+
+  StrCpy $RemovalPath "$INSTDIR\runtime\node"
+  ${While} $RemovalPath != $3
+    StrCmp $RemovalPath "" invalid
+    Call un.Directory
+    ${GetParent} "$RemovalPath" $RemovalPath
+  ${EndWhile}
+  StrCpy $RemovalPath "$INSTDIR\uninstall.exe"
+  Call un.RequireFile
+  StrCpy $RemovalPath "$INSTDIR\${MAINBINARYNAME}.exe"
+  Call un.RequireFile
+  StrCpy $RemovalPath "$INSTDIR\runtime\runtime-manifest.json"
+  Call un.RequireFile
+  StrCpy $RemovalPath "$INSTDIR\runtime\node\node.exe"
+  Call un.Attributes
+  ${If} $1 <> -1
+    Call un.RequireFile
+  ${EndIf}
+  StrCpy $RemovalPath "$INSTDIR\portable.flag"
+  Call un.Attributes
+  IntCmp $1 -1 0 invalid invalid
+  StrCpy $RemovalPath "$INSTDIR\.portable"
+  Call un.Attributes
+  IntCmp $1 -1 0 invalid invalid
+  ClearErrors
+  Return
+  invalid:
+    !insertmacro UninstallFailed "$(QyInvalidInstall)"
+FunctionEnd
+
+; Probe DELETE access without setting a disposition. A readable .lnk or
+; executable can still be held without FILE_SHARE_DELETE.
+Function un.CheckDeleteAccess
+  StrCpy $0 $RemovalPath
+  System::Call 'kernel32::GetFileAttributesW(w r0) i .r1'
+  IntOp $1 $1 & 0x411
+  IntCmp $1 0 0 blocked blocked
+  System::Call 'kernel32::CreateFileW(w r0, i 0x10000, i 7, p 0, i 3, i 0x00200000, p 0) p.r1'
+  ${If} $1 P<> -1
+    System::Call 'kernel32::CloseHandle(p r1) i.r0'
+    StrCmp $0 0 blocked
+    ClearErrors
+    Return
+  ${EndIf}
+  blocked:
+    SetErrors
+FunctionEnd
+
+Function un.Shortcuts
+  ${If} $UpdateMode <> 1
+    StrCpy $ShortcutFailures ""
+    !insertmacro RemoveShortcut Programs
+    !insertmacro RemoveShortcut Desktop
+    !insertmacro RemoveShortcut LegacyPrograms
+    ${If} $ShortcutFailures != ""
+      !insertmacro UninstallFailed "$(QyUnlink)"
+    ${EndIf}
+  ${EndIf}
+FunctionEnd
+
+Function un.ProcessFile
+  Call un.Attributes
+  IntCmp $1 -1 done
+  ${If} $InspectOnly = 1
+    Call un.CheckDeleteAccess
+    IfErrors failed
+  ${Else}
+    IntOp $1 $1 & 0x410
+    IntCmp $1 0 0 failed failed
+    ClearErrors
+    Delete "$RemovalPath"
+    IfErrors failed
+    Call un.Attributes
+    IntCmp $1 -1 done failed failed
+  ${EndIf}
+  done:
+    Return
+  failed:
+    !insertmacro UninstallFailed "$(QyUninstallFileFailed)"
+FunctionEnd
+
+; Use the exact bundle list for both the access probe and deletion. Leave
+; the manifest in place until the other resources have been processed.
+Function un.Payload
+  {{#each resources_ancestors}}
+    StrCpy $RemovalPath "$INSTDIR\\{{this}}"
+    Call un.Directory
+  {{/each}}
+  {{#each resources}}
+    StrCpy $RemovalPath "$INSTDIR\\{{this.[1]}}"
+    Call un.Resource
+  {{/each}}
+  {{#each binaries}}
+    StrCpy $RemovalPath "$INSTDIR\\{{this}}"
+    Call un.ProcessFile
+  {{/each}}
+  ${If} $UpdateMode <> 1
+  ${AndIf} $OldMainBinaryName == "${PRODUCTNAME}.exe"
+    StrCpy $RemovalPath "$INSTDIR\${PRODUCTNAME}.exe"
+    Call un.ProcessFile
+  ${EndIf}
+  StrCpy $RemovalPath "$INSTDIR\runtime\runtime-manifest.json"
+  Call un.ProcessFile
+FunctionEnd
+
+Function un.Resource
+  StrCmp $RemovalPath "$INSTDIR\runtime\runtime-manifest.json" done
+  Call un.ProcessFile
+  done:
+FunctionEnd
+
+Function un.RemoveEmptyDirectory
+  StrCpy $0 $RemovalPath
+  System::Call 'kernel32::RemoveDirectoryW(w r0) i.r1 ?e'
+  Pop $2
+  ; Missing or still containing unrelated files is expected.
+  ${If} $1 = 0
+  ${AndIf} $2 <> 2
+  ${AndIf} $2 <> 3
+  ${AndIf} $2 <> 145
+    !insertmacro UninstallFailed "$(QyUninstallFileFailed)"
+  ${EndIf}
+FunctionEnd
+
+Function un.Preflight
+  StrCpy $InspectOnly 1
+  Call un.Shortcuts
+  StrCpy $RemovalPath "$INSTDIR\${MAINBINARYNAME}.exe"
+  Call un.ProcessFile
+  StrCpy $RemovalPath "$INSTDIR\uninstall.exe"
+  Call un.ProcessFile
+  Call un.Payload
+  ; The current-user x64 registration must be removable before data is touched.
+  System::Call 'advapi32::RegOpenKeyExW(p 0x80000001, w "${UNINSTKEY}", i 0, i 0x10101, *p .r1) i.r0'
+  ${If} $0 <> 0
+    !insertmacro UninstallFailed "$(QyRegistrationFailed)"
+  ${EndIf}
+  System::Call 'advapi32::RegCloseKey(p r1)'
+  StrCpy $InspectOnly 0
+FunctionEnd
+
+; The helper consumes the empty request on claim. If it never starts or
+; rejects the context, invalidate only the object we created in PLUGINSDIR.
+; $1 is an exclusive handle, $RequestIdentity is empty on any uncertainty.
+Var IssuedRequest
+Var RequestIdentity
+Function un.RequestIdentity
+  StrCpy $RequestIdentity ""
+  System::Alloc 52 ; BY_HANDLE_FILE_INFORMATION
+  Pop $0
+  StrCmp $0 0 done
+  System::Call 'kernel32::GetFileInformationByHandle(p r1, p r0) i.r2'
+  ${If} $2 = 1
+    System::Call '*$0(i.r2,i.r3,i.r4,i,i,i,i,i.r5,i.r6,i.r7,i.r8,i.r9,i.R0)'
+    IntOp $2 $2 & 0x410
+    ${If} $2 = 0
+    ${AndIf} $6 = 0
+    ${AndIf} $7 = 0
+    ${AndIf} $8 = 1
+      ; Creation time, volume serial number and file index.
+      StrCpy $RequestIdentity "$3-$4-$5-$9-$R0"
+    ${EndIf}
+  ${EndIf}
+  System::Free $0
+  done:
+FunctionEnd
+
+Function un.InvalidateRequest
+  ; A non-empty file is never an authorization. Keep the private temp
+  ; directory responsible for removing it when NSIS exits.
+  System::Call 'kernel32::WriteFile(p r1, *i 1, i 1, *i .r2, p 0) i.r0'
+  System::Call 'kernel32::CloseHandle(p r1)'
+  ${If} $0 = 0
+  ${OrIf} $2 <> 1
+    StrCpy $FailedDataDir "$FailedDataDir$\r$\n$PLUGINSDIR"
+  ${EndIf}
+FunctionEnd
+
+Function un.RevokeRequest
+  StrCmp $IssuedRequest "" done
+  StrCpy $0 "$PLUGINSDIR\.qiuyue-delete-confirmed"
+  System::Call 'kernel32::CreateFileW(w r0, i 0x40000080, i 0, p 0, i 3, i 0x00200000, p 0) p.r1 ?e'
+  Pop $2
+  ${If} $1 P= -1
+    ${If} $2 <> 2
+    ${AndIf} $2 <> 3
+      StrCpy $FailedDataDir "$FailedDataDir$\r$\n$PLUGINSDIR"
+    ${EndIf}
+  ${Else}
+    Call un.RequestIdentity
+    ${If} $RequestIdentity == $IssuedRequest
+      Call un.InvalidateRequest
+    ${Else}
+      System::Call 'kernel32::CloseHandle(p r1)'
+    ${EndIf}
+  ${EndIf}
+  done:
+FunctionEnd
+
+!macro RequireAbsent path failed
+  StrCpy $0 "${path}"
+  System::Call 'kernel32::GetFileAttributesW(w r0) i .r1 ?e'
+  Pop $2
+  IntCmp $1 -1 0 ${failed} ${failed}
+  ${If} $2 <> 2
+  ${AndIf} $2 <> 3
+    Goto ${failed}
+  ${EndIf}
+!macroend
+
 Section Uninstall
   StrCpy $AbortReason ""
   StrCpy $AbortHint "$(QyUninstallRetry)"
   SetDetailsPrint textonly
   DetailPrint "$(QyUninstallStatus)"
 
+  Call un.VerifyInstall
   !ifmacrodef NSIS_HOOK_PREUNINSTALL
     !insertmacro NSIS_HOOK_PREUNINSTALL
   !endif
@@ -1080,6 +1428,9 @@ Section Uninstall
 
   SetDetailsPrint none
 
+  ; Shutdown can wait for user input. Check ownership again afterwards.
+  Call un.VerifyInstall
+  Call un.Preflight
   ; Leave the install and profile directories before removing anything.
   ; Run the installed binary's non-UI operation while retry is still possible.
   ClearErrors
@@ -1093,21 +1444,32 @@ Section Uninstall
     IfErrors cleanup_failed
     StrCmp $APPDATA "" cleanup_failed
     StrCmp $LOCALAPPDATA "" cleanup_failed
-    ReadRegStr $0 HKCU "${UNINSTKEY}" "UninstallString"
-    StrCmp $0 "$\"$INSTDIR\uninstall.exe$\"" 0 cleanup_failed
+    Call un.VerifyInstall
     ; A plain desktop launch (including /ARGS) has no private request in
     ; its working directory. Never persist consent in the install or profile.
-    IfFileExists "$INSTDIR\runtime\runtime-manifest.json" 0 cleanup_failed
     ClearErrors
+    !insertmacro RequireAbsent "$PLUGINSDIR\.qiuyue-delete-complete" cleanup_failed
     ; CREATE_NEW rejects a pre-existing request, including a link.
     StrCpy $0 "$PLUGINSDIR\.qiuyue-delete-confirmed"
-    System::Call 'kernel32::CreateFileW(w r0, i 0x40000000, i 0, p 0, i 1, i 0x80, p 0) p .r1'
+    System::Call 'kernel32::CreateFileW(w r0, i 0x40000080, i 0, p 0, i 1, i 0x80, p 0) p .r1'
     ${If} $1 P= -1
     ${OrIf} $1 P= 0
       Goto cleanup_failed
     ${EndIf}
+    Call un.RequestIdentity
+    StrCpy $IssuedRequest $RequestIdentity
+    ${If} $IssuedRequest == ""
+      Call un.InvalidateRequest
+      Goto cleanup_failed
+    ${EndIf}
     System::Call 'kernel32::CloseHandle(p r1) i .r0'
-    StrCmp $0 0 cleanup_failed
+    ${If} $0 = 0
+      Call un.RequestIdentity
+      ${If} $RequestIdentity == $IssuedRequest
+        Call un.InvalidateRequest
+      ${EndIf}
+      Goto cleanup_failed
+    ${EndIf}
     ClearErrors
     ExecWait '"$INSTDIR\${MAINBINARYNAME}.exe" --uninstall-delete-app-data "${QIUYUE_USER_DATA_DIR}" "$LOCALAPPDATA\${BUNDLEID}"' $0
     IfErrors cleanup_failed
@@ -1116,9 +1478,10 @@ Section Uninstall
     StrCmp $0 "0" 0 cleanup_failed
     ; An older shell might ignore this switch and exit zero. Require a
     ; positive receipt from the cleanup operation in this private directory.
+    !insertmacro RequireAbsent "$PLUGINSDIR\.qiuyue-delete-confirmed" cleanup_failed
     IfFileExists "$PLUGINSDIR\.qiuyue-delete-complete" 0 cleanup_failed
-    IfFileExists "${QIUYUE_USER_DATA_DIR}" profile_failed
-    IfFileExists "$LOCALAPPDATA\${BUNDLEID}" cache_failed
+    !insertmacro RequireAbsent "${QIUYUE_USER_DATA_DIR}" profile_failed
+    !insertmacro RequireAbsent "$LOCALAPPDATA\${BUNDLEID}" cache_failed
     Goto cleanup_done
     profile_failed:
       StrCpy $FailedDataDir "${QIUYUE_USER_DATA_DIR}"
@@ -1126,6 +1489,7 @@ Section Uninstall
     cache_failed:
       StrCpy $FailedDataDir "$LOCALAPPDATA\${BUNDLEID}"
     cleanup_failed:
+      Call un.RevokeRequest
       SetOutPath "$TEMP"
       StrCpy $AbortReason "$(QyCleanupFailed)"
       StrCpy $AbortHint ""
@@ -1138,40 +1502,18 @@ Section Uninstall
   ${EndIf}
   SetOutPath "$TEMP"
 
-  ; Read targets before deleting the executable they reference.
-  ${If} $UpdateMode <> 1
-    ReadRegStr $OldMainBinaryName SHCTX "${UNINSTKEY}" "MainBinaryName"
-    StrCpy $ShortcutFailures ""
-    !insertmacro RemoveShortcut Programs
-    !insertmacro RemoveShortcut Desktop
-    !insertmacro RemoveShortcut LegacyPrograms
-    ${If} $ShortcutFailures != ""
-      StrCpy $AbortReason "$(QyUnlink)"
-      StrCpy $AbortHint ""
-      ${If} ${Silent}
-        !insertmacro WriteErrorToConsole "$AbortReason$\n"
-      ${EndIf}
-      SetErrorLevel 2
-      Abort "$AbortReason"
-    ${EndIf}
-    !insertmacro DeleteAppUserModelId
-    ${If} $OldMainBinaryName == "${PRODUCTNAME}.exe"
-      Delete "$INSTDIR\${PRODUCTNAME}.exe"
-    ${EndIf}
-  ${EndIf}
+  ; Recheck after the helper, then remove only verified targets.
+  Call un.VerifyInstall
+  Call un.Shortcuts
+  Call un.Payload
 
   ; Delete main executable
+  StrCpy $RemovalPath "$INSTDIR\${MAINBINARYNAME}.exe"
+  ClearErrors
   Delete "$INSTDIR\${MAINBINARYNAME}.exe"
-
-  ; Delete resources
-  {{#each resources}}
-    Delete "$INSTDIR\\{{this.[1]}}"
-  {{/each}}
-
-  ; Delete external binaries
-  {{#each binaries}}
-    Delete "$INSTDIR\\{{this}}"
-  {{/each}}
+  IfErrors file_failed
+  Call un.Attributes
+  IntCmp $1 -1 0 file_failed file_failed
 
   ; Delete app associations
   {{#each file_associations as |association| ~}}
@@ -1188,39 +1530,61 @@ Section Uninstall
     ${EndIf}
   {{/each}}
 
-  ; Delete uninstaller
-  Delete "$INSTDIR\uninstall.exe"
-
-  {{#each resources_ancestors}}
-  RMDir /REBOOTOK "$INSTDIR\\{{this}}"
-  {{/each}}
-  RMDir "$INSTDIR"
-
-  ; Remove registry information for add/remove programs
-  !if "${INSTALLMODE}" == "both"
-    DeleteRegKey SHCTX "${UNINSTKEY}"
-  !else if "${INSTALLMODE}" == "perMachine"
-    DeleteRegKey HKLM "${UNINSTKEY}"
-  !else
-    DeleteRegKey HKCU "${UNINSTKEY}"
-  !endif
-
-  ; Removes the Autostart entry for ${PRODUCTNAME} from the HKCU Run key if it exists.
-  ; This ensures the program does not launch automatically after uninstallation if it exists.
-  ; If it doesn't exist, it does nothing.
-  ; We do this when not updating (to preserve the registry value on updates)
+  ; Optional values may never have been created. Leave login items for
+  ; other installations or profiles alone.
   ${If} $UpdateMode <> 1
-    DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${PRODUCTNAME}"
+    !insertmacro DeleteAppUserModelId
+    ReadRegStr $0 HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${PRODUCTNAME}"
+    ${If} $0 == "$\"$INSTDIR\${MAINBINARYNAME}.exe$\""
+    ${OrIf} $0 == "$INSTDIR\${MAINBINARYNAME}.exe"
+      ClearErrors
+      DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${PRODUCTNAME}"
+      IfErrors registration_failed
+    ${EndIf}
+    ${If} $DeleteAppDataCheckboxState = 1
+      ReadRegStr $0 HKCU "${MANUPRODUCTKEY}" ""
+      ${If} $0 == $INSTDIR
+        ClearErrors
+        DeleteRegValue HKCU "${MANUPRODUCTKEY}" ""
+        IfErrors registration_failed
+        ReadRegStr $0 HKCU "${MANUPRODUCTKEY}" "Installer Language"
+        ${IfNot} ${Errors}
+          DeleteRegValue HKCU "${MANUPRODUCTKEY}" "Installer Language"
+          IfErrors registration_failed
+        ${EndIf}
+        DeleteRegKey /ifempty HKCU "${MANUPRODUCTKEY}"
+        DeleteRegKey /ifempty HKCU "${MANUKEY}"
+      ${EndIf}
+    ${EndIf}
   ${EndIf}
 
-  ; Remove the install settings only after confirmed cleanup.
-  ${If} $DeleteAppDataCheckboxState = 1
-  ${AndIf} $UpdateMode <> 1
-    DeleteRegValue HKCU "${MANUPRODUCTKEY}" ""
-    DeleteRegValue HKCU "${MANUPRODUCTKEY}" "Installer Language"
-    DeleteRegKey /ifempty HKCU "${MANUPRODUCTKEY}"
-    DeleteRegKey /ifempty HKCU "${MANUKEY}"
-  ${EndIf}
+  ; Reinstall in place if a late failure occurs after removing payload files.
+  ReadRegStr $0 HKCU "${UNINSTKEY}" "UninstallString"
+  StrCmp $0 "$\"$INSTDIR\uninstall.exe$\"" 0 registration_failed
+  StrCpy $RemovalPath "$INSTDIR\uninstall.exe"
+  ClearErrors
+  Delete "$INSTDIR\uninstall.exe"
+  IfErrors file_failed
+  Call un.Attributes
+  IntCmp $1 -1 0 file_failed file_failed
+  ClearErrors
+  DeleteRegKey HKCU "${UNINSTKEY}"
+  IfErrors registration_failed
+
+  ; Only empty directories may go. No delayed deletion across a reinstall.
+  {{#each resources_ancestors}}
+    StrCpy $RemovalPath "$INSTDIR\\{{this}}"
+    Call un.RemoveEmptyDirectory
+  {{/each}}
+  StrCpy $RemovalPath "$INSTDIR"
+  Call un.RemoveEmptyDirectory
+  ClearErrors
+  Goto removed
+  file_failed:
+    !insertmacro UninstallFailed "$(QyUninstallFileFailed)"
+  registration_failed:
+    !insertmacro UninstallFailed "$(QyRegistrationFailed)"
+  removed:
 
   SetDetailsPrint textonly
   !ifmacrodef NSIS_HOOK_POSTUNINSTALL

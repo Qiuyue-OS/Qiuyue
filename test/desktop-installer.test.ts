@@ -251,13 +251,56 @@ test('a sharing violation migrating an old link remains retryable under /NS and 
   const result = installer.slice(installer.indexOf('!macro InstallShortcut'), installer.indexOf('!macro RemoveShortcut'));
   assert.match(result, /\$ShortcutState != "skipped"/);
   assert.doesNotMatch(result, /\$(NoShortcutMode|UpdateMode) <> 1/);
+  const unlinkCalls = installer.slice(installer.indexOf('Function un.Shortcuts'), installer.indexOf('Function un.ProcessFile'));
   const uninstall = installer.slice(installer.indexOf('Section Uninstall'));
   for (const location of ['Programs', 'Desktop', 'LegacyPrograms']) {
-    assert.ok(uninstall.includes('!insertmacro RemoveShortcut ' + location));
+    assert.ok(unlinkCalls.includes('!insertmacro RemoveShortcut ' + location));
   }
   const unlink = installer.slice(installer.indexOf('!macro RemoveShortcut'), installer.indexOf('!macro StopBundledRuntimeIfRunning'));
   assert.match(unlink, /ClearErrors\s+Delete "\$ShortcutPath"\s+\$\{If\} \$\{Errors\}/);
-  assert.match(uninstall, /!insertmacro RemoveShortcut LegacyPrograms[\s\S]*SetErrorLevel 2\s+Abort "\$AbortReason"[\s\S]*Delete "\$INSTDIR\\uninstall.exe"/);
+  assert.match(unlinkCalls, /!insertmacro RemoveShortcut LegacyPrograms[\s\S]*!insertmacro UninstallFailed "\$\(QyUnlink\)"/);
+  assert.match(installer, /!macro UninstallFailed reason[\s\S]*SetErrorLevel 2\s+Abort "\$AbortReason"\s+!macroend/);
+  assert.match(uninstall, /Call un\.Shortcuts[\s\S]*Delete "\$INSTDIR\\uninstall.exe"/);
+});
+
+test('uninstall checks the original install before touching processes, shortcuts, files or user data', () => {
+  const verify = installer.slice(installer.indexOf('Function un.VerifyInstall'), installer.indexOf('FunctionEnd', installer.indexOf('Function un.VerifyInstall')));
+  // NSIS runs a temporary copy. $INSTDIR remains the original path (including spaces).
+  // Replay the actual writer and StrCmp operands against a moved copy.
+  const written = /WriteRegStr SHCTX "\$\{UNINSTKEY\}" "UninstallString" "([^\r\n]*)"/.exec(installer);
+  const compared = /ReadRegStr (\$\d) HKCU "\$\{UNINSTKEY\}" "UninstallString"\s+StrCmp \1 "([^\r\n]*)" 0 invalid/.exec(verify);
+  assert.ok(written && compared);
+  const expand = (value: string, dir: string) => value.replaceAll('$\\"', '"').replace('$INSTDIR', dir);
+  const original = 'C:\\Users\\秋 月\\AppData\\Local\\Qiuyue OS';
+  const registered = expand(written[1]!, original);
+  assert.equal(registered, '"' + original + '\\uninstall.exe"');
+  assert.equal(expand(compared[2]!, original), registered);
+  assert.notEqual(expand(compared[2]!, 'D:\\B'), registered);
+  assert.match(verify, /invalid:\s+!insertmacro UninstallFailed "\$\(QyInvalidInstall\)"/);
+  assert.ok(verify.indexOf('UninstallString') < verify.indexOf('MainBinaryName'));
+  assert.ok(verify.includes('$INSTDIR\\uninstall.exe'));
+  assert.ok(verify.includes('$INSTDIR\\${MAINBINARYNAME}.exe'));
+  assert.ok(verify.includes('$INSTDIR\\runtime\\runtime-manifest.json'));
+  assert.doesNotMatch(verify, /\$EXE(?:PATH|DIR)/);
+  const uninstall = installer.slice(installer.indexOf('Section Uninstall'));
+  const check = uninstall.indexOf('Call un.VerifyInstall');
+  assert.ok(check >= 0 && check < uninstall.indexOf('!insertmacro NSIS_HOOK_PREUNINSTALL'));
+  assert.ok(check < uninstall.indexOf('!insertmacro CheckIfAppIsRunning'));
+  assert.doesNotMatch(uninstall.slice(0, check), /\$(?:UpdateMode|PassiveMode|DeleteAppDataCheckboxState)|\$\{Silent\}/);
+  assert.ok(uninstall.indexOf('Call un.Preflight') > check && uninstall.indexOf('Call un.Preflight') < uninstall.indexOf('ExecWait'));
+});
+
+test('blocked shortcuts prevent data cleanup while unrelated files and unrelated requests stay intact', () => {
+  const un = installer.slice(installer.indexOf('Section Uninstall'));
+  const links = installer.slice(installer.indexOf('!macro RemoveShortcut'), installer.indexOf('!macro StopBundledRuntimeIfRunning'));
+  assert.match(links, /\$ShortcutState == "unknown"[\s\S]*\$ShortcutFailures/);
+  assert.match(installer, /Function un\.Preflight[\s\S]*Call un\.Shortcuts[\s\S]*FunctionEnd/);
+  assert.match(un, /CreateFileW[\s\S]*Call un\.RequestIdentity[\s\S]*ExecWait[\s\S]*cleanup_failed:\s+Call un\.RevokeRequest/);
+  assert.match(links, /Call un\.CheckDeleteAccess\s+\$\{If\} \$\{Errors\}/);
+  assert.match(installer, /Function un\.RevokeRequest\s+StrCmp \$IssuedRequest "" done[\s\S]*?\$RequestIdentity == \$IssuedRequest\s+Call un\.InvalidateRequest/);
+  assert.match(installer, /Function un\.ProcessFile[\s\S]*?Delete "\$RemovalPath"\s+IfErrors failed\s+Call un\.Attributes\s+IntCmp \$1 -1 done failed failed/);
+  assert.doesNotMatch(un, /Delete "\$PLUGINSDIR[^"]*"/);
+  assert.match(un, /DeleteRegKey HKCU "\$\{UNINSTKEY\}"\s+IfErrors/);
 });
 
 test('explicit deletion verifies the result before removing any retry entry, even without a legacy cache', () => {
@@ -301,7 +344,8 @@ test('the one-click installer verifies the replacement before moving a marked ru
   // never the unused %APPDATA%\${BUNDLEID} folder.
   const uninstall = installer.slice(installer.indexOf('Section Uninstall'));
   assert.match(uninstall, /ExecWait .*--uninstall-delete-app-data "\$\{QIUYUE_USER_DATA_DIR\}" "\$LOCALAPPDATA\\\$\{BUNDLEID\}"/);
-  assert.match(uninstall, /IfFileExists "\$\{QIUYUE_USER_DATA_DIR\}" profile_failed\s+IfFileExists "\$LOCALAPPDATA\\\$\{BUNDLEID\}" cache_failed/);
+  assert.match(uninstall, /!insertmacro RequireAbsent "\$\{QIUYUE_USER_DATA_DIR\}" profile_failed\s+!insertmacro RequireAbsent "\$LOCALAPPDATA\\\$\{BUNDLEID\}" cache_failed/);
+  assert.match(installer, /!macro RequireAbsent path failed[\s\S]*GetFileAttributesW[\s\S]*\$2 <> 2\s+\$\{AndIf\} \$2 <> 3\s+Goto \$\{failed\}/);
   assert.doesNotMatch(uninstall, /RmDir\s+\/r\s+"\$APPDATA\\\$\{BUNDLEID\}"/i);
 });
 
