@@ -2,6 +2,8 @@ name: checks
 on: [push, pull_request]
 jobs:
   test:
+    permissions:
+      contents: read
     strategy:
       fail-fast: false
       matrix:
@@ -18,6 +20,11 @@ jobs:
       - run: npm ci
       - run: node -e "import('@qiuyue-os/app-sdk').then(m => { if (typeof m.validateAppManifest !== 'function') process.exit(1); })"
       - run: npm run check:release
+      - name: Verify static website and offline publishing scenarios
+        if: runner.os == 'Linux'
+        run: |
+          npm run website:check
+          node --test test/website-publish.test.mjs
       - run: npm run check
       - run: npm test
         timeout-minutes: 10

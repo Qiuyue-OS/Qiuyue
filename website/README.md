@@ -16,35 +16,20 @@ Then open `http://127.0.0.1:4173` (Chinese canonical entry; auto-detects browser
 
 The root prefers an explicit language parameter, then a saved choice, then browser preferences. With no preference it keeps the static Chinese page. The English entry stays English unless the URL requests Chinese. Each entry keeps its own canonical URL.
 
-## Static English Entry & SEO / LLM Files
+## Static pages and search files
 
-- `en/index.html` — static English entry page deterministically generated from `index.html` + `i18n.js` so search engines and non-JS LLM crawlers receive complete English HTML, metadata, and JSON-LD without maintaining a second copy by hand. Regenerate with:
+Edit the Chinese home, `i18n.js` or the [bilingual guide sources](../scripts/website-guides/). From the repository root, regenerate and verify the static English home, ten guide pages, both LLM references, sitemap and content inventory.
 
-```bash
-node scripts/build-website-en.mjs
+```sh
+npm run website:build
+npm run website:check
 ```
 
-The generator writes LF line endings and one final newline. Run it after editing the Chinese entry or translation data, then run the website test below.
+修改首页、翻译或双语专题源文件后，请在仓库根目录依次执行以上命令，并将生成结果与源文件一起提交。日常构建离线运行，保留已验证的桌面下载链接。
 
-修改中文入口或翻译数据后，请运行上面的命令重新生成英文页，再运行下方的官网测试。生成页统一使用 LF，文件末尾只保留一个换行。
+## Deployment and desktop releases
 
-- `robots.txt` & `sitemap.xml` — explicit crawl permissions for search engines and AI retrieval bots, plus bilingual `hreflang` sitemap entries (`/` and `/en/`) and `llms*.txt`.
-- `llms.txt` & `llms-full.txt` — `llmstxt.org`-compliant index and structured bilingual Markdown reference for RAG, AI search, and coding assistants.
-
-## Deployment
-
-The live site is hosted at [https://qiuyue-os.github.io/](https://qiuyue-os.github.io/) via GitHub Pages from [`Qiuyue-OS/Qiuyue-OS.github.io`](https://github.com/Qiuyue-OS/Qiuyue-OS.github.io), which automatically syncs and publishes `Qiuyue-OS/Qiuyue/website/` with no build step (`.nojekyll` ensures GitHub Pages serves static files verbatim).
-
-### Desktop releases
-
-The [Pages workflow](https://github.com/Qiuyue-OS/Qiuyue-OS.github.io/blob/main/.github/workflows/deploy.yml) checks `main:website/` hourly. A manifest bump may precede the [desktop release](../.github/workflows/desktop-release.yml). After the stable release is public, refresh the static fallback from the repository root and include both HTML files in the next website change.
-
-```bash
-node scripts/build-website-en.mjs --refresh-downloads
-node --import tsx --test test/website.test.ts
-```
-
-The refresh checks the official latest release and follows a HEAD request for each versioned installer to verify the attachment name. A failed check leaves the existing pages intact. Retry after upload or rate limits clear. If filenames change, update `downloads.js`, the links and the tests together. Ordinary English regeneration stays offline.
+The [Pages workflow](https://github.com/Qiuyue-OS/Qiuyue-OS.github.io/blob/main/.github/workflows/deploy.yml) checks the committed `main:website/` hourly and publishes the files verbatim at [qiuyue-os.github.io](https://qiuyue-os.github.io/). The opt-in [website workflow](../.github/workflows/website-publish.yml) refreshes both homes after a stable desktop release and validates the public site before search notifications. See [publishing and recovery](../docs/website-publishing.md) for setup, verification and manual refresh instructions.
 
 The static picker works without JavaScript. With JavaScript, the page makes one optional metadata request to GitHub and updates the links only for a complete, newer stable release. Until then, or if the request fails, the verified links remain usable. The browser requests an installer only when the visitor follows a file link.
 

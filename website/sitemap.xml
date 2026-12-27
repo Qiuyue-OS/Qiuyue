@@ -16,11 +16,81 @@
     <xhtml:link rel="alternate" hreflang="x-default" href="https://qiuyue-os.github.io/"/>
   </url>
   <url>
+    <loc>https://qiuyue-os.github.io/en/guides/ai-companion/</loc>
+    <lastmod>2026-12-27</lastmod>
+    <xhtml:link rel="alternate" hreflang="zh-CN" href="https://qiuyue-os.github.io/guides/ai-companion/"/>
+    <xhtml:link rel="alternate" hreflang="en" href="https://qiuyue-os.github.io/en/guides/ai-companion/"/>
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://qiuyue-os.github.io/guides/ai-companion/"/>
+  </url>
+  <url>
+    <loc>https://qiuyue-os.github.io/en/guides/autonomous-life/</loc>
+    <lastmod>2026-12-27</lastmod>
+    <xhtml:link rel="alternate" hreflang="zh-CN" href="https://qiuyue-os.github.io/guides/autonomous-life/"/>
+    <xhtml:link rel="alternate" hreflang="en" href="https://qiuyue-os.github.io/en/guides/autonomous-life/"/>
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://qiuyue-os.github.io/guides/autonomous-life/"/>
+  </url>
+  <url>
+    <loc>https://qiuyue-os.github.io/en/guides/digital-life-os/</loc>
+    <lastmod>2026-12-27</lastmod>
+    <xhtml:link rel="alternate" hreflang="zh-CN" href="https://qiuyue-os.github.io/guides/digital-life-os/"/>
+    <xhtml:link rel="alternate" hreflang="en" href="https://qiuyue-os.github.io/en/guides/digital-life-os/"/>
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://qiuyue-os.github.io/guides/digital-life-os/"/>
+  </url>
+  <url>
+    <loc>https://qiuyue-os.github.io/en/guides/how-it-works/</loc>
+    <lastmod>2026-12-27</lastmod>
+    <xhtml:link rel="alternate" hreflang="zh-CN" href="https://qiuyue-os.github.io/guides/how-it-works/"/>
+    <xhtml:link rel="alternate" hreflang="en" href="https://qiuyue-os.github.io/en/guides/how-it-works/"/>
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://qiuyue-os.github.io/guides/how-it-works/"/>
+  </url>
+  <url>
+    <loc>https://qiuyue-os.github.io/en/guides/one-mind/</loc>
+    <lastmod>2026-12-27</lastmod>
+    <xhtml:link rel="alternate" hreflang="zh-CN" href="https://qiuyue-os.github.io/guides/one-mind/"/>
+    <xhtml:link rel="alternate" hreflang="en" href="https://qiuyue-os.github.io/en/guides/one-mind/"/>
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://qiuyue-os.github.io/guides/one-mind/"/>
+  </url>
+  <url>
+    <loc>https://qiuyue-os.github.io/guides/ai-companion/</loc>
+    <lastmod>2026-12-27</lastmod>
+    <xhtml:link rel="alternate" hreflang="zh-CN" href="https://qiuyue-os.github.io/guides/ai-companion/"/>
+    <xhtml:link rel="alternate" hreflang="en" href="https://qiuyue-os.github.io/en/guides/ai-companion/"/>
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://qiuyue-os.github.io/guides/ai-companion/"/>
+  </url>
+  <url>
+    <loc>https://qiuyue-os.github.io/guides/autonomous-life/</loc>
+    <lastmod>2026-12-27</lastmod>
+    <xhtml:link rel="alternate" hreflang="zh-CN" href="https://qiuyue-os.github.io/guides/autonomous-life/"/>
+    <xhtml:link rel="alternate" hreflang="en" href="https://qiuyue-os.github.io/en/guides/autonomous-life/"/>
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://qiuyue-os.github.io/guides/autonomous-life/"/>
+  </url>
+  <url>
+    <loc>https://qiuyue-os.github.io/guides/digital-life-os/</loc>
+    <lastmod>2026-12-27</lastmod>
+    <xhtml:link rel="alternate" hreflang="zh-CN" href="https://qiuyue-os.github.io/guides/digital-life-os/"/>
+    <xhtml:link rel="alternate" hreflang="en" href="https://qiuyue-os.github.io/en/guides/digital-life-os/"/>
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://qiuyue-os.github.io/guides/digital-life-os/"/>
+  </url>
+  <url>
+    <loc>https://qiuyue-os.github.io/guides/how-it-works/</loc>
+    <lastmod>2026-12-27</lastmod>
+    <xhtml:link rel="alternate" hreflang="zh-CN" href="https://qiuyue-os.github.io/guides/how-it-works/"/>
+    <xhtml:link rel="alternate" hreflang="en" href="https://qiuyue-os.github.io/en/guides/how-it-works/"/>
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://qiuyue-os.github.io/guides/how-it-works/"/>
+  </url>
+  <url>
+    <loc>https://qiuyue-os.github.io/guides/one-mind/</loc>
+    <lastmod>2026-12-27</lastmod>
+    <xhtml:link rel="alternate" hreflang="zh-CN" href="https://qiuyue-os.github.io/guides/one-mind/"/>
+    <xhtml:link rel="alternate" hreflang="en" href="https://qiuyue-os.github.io/en/guides/one-mind/"/>
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://qiuyue-os.github.io/guides/one-mind/"/>
+  </url>
+  <url>
     <loc>https://qiuyue-os.github.io/llms.txt</loc>
-    <lastmod>2026-12-26</lastmod>
+    <lastmod>2026-12-27</lastmod>
   </url>
   <url>
     <loc>https://qiuyue-os.github.io/llms-full.txt</loc>
-    <lastmod>2026-12-26</lastmod>
+    <lastmod>2026-12-27</lastmod>
   </url>
 </urlset>

@@ -3,3 +3,5 @@ website/guides/*/index.html text eol=lf
 website/en/guides/*/index.html text eol=lf
 website/llms.txt text eol=lf
 website/llms-full.txt text eol=lf
+website/sitemap.xml text eol=lf
+scripts/website-content.json text eol=lf

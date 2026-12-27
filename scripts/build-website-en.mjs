@@ -1,5 +1,6 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
+import { setTimeout as pause } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { parseHTML } from 'linkedom';
 import { COPY, localizeSchema } from '../website/i18n.js';
@@ -220,18 +221,49 @@ export function renderEnglishHtml(zhHtml, spec = COPY.en) {
   return `${document.toString().trimEnd()}\n`;
 }
 
-// Keep the hand-authored Chinese page intact outside the generated links.
-export async function refreshDownloads(html) {
+export function staticRelease(html) {
   const { document } = parseHTML(html);
   const current = desktopRelease(document.querySelector('[data-version]').textContent);
-  if (document.querySelector('[data-notes]')?.getAttribute('href') !== current.notes) {
+  if (document.querySelectorAll('[data-version]').length !== 1 ||
+      document.querySelectorAll('[data-notes]').length !== 1 ||
+      document.querySelector('[data-notes]')?.getAttribute('href') !== current.notes) {
     throw new Error('Unexpected release notes URL');
   }
+  for (const [key, file] of Object.entries(current.files)) {
+    const links = document.querySelectorAll(`[data-installer="${key}"]`);
+    if (links.length !== 1 || links[0].getAttribute('href') !== file.url) throw new Error(`Unexpected link for ${key}`);
+  }
+  return current;
+}
+
+class PendingRelease extends Error {}
+
+// The hosted run can finish before /latest or the CDN reflects all uploads.
+// Only repeat safe reads on propagation delays. Rate limits stop the run.
+export async function refreshAfterPublication(html, tag, sleep = pause) {
+  for (const delay of [15_000, 45_000]) {
+    try {
+      return await refreshDownloads(html, tag);
+    } catch (error) {
+      if (!(error instanceof PendingRelease) && !error.message.startsWith('Missing or invalid release asset:')) throw error;
+      console.warn('Waiting for public desktop release assets');
+      await sleep(delay);
+    }
+  }
+  return refreshDownloads(html, tag);
+}
+
+// A delayed older event can only reconcile forward to the current stable release.
+export async function refreshDownloads(html, minimumTag) {
+  const current = staticRelease(html);
+  if (minimumTag !== undefined) desktopRelease(minimumTag);
   const latest = await latestDesktopRelease(current);
+  if (minimumTag && latest.tag.localeCompare(minimumTag, 'en', { numeric: true }) < 0) {
+    throw new PendingRelease('Latest release has not reached the published tag');
+  }
   for (const [key, file] of Object.entries(latest.files)) {
-    const link = document.querySelector(`[data-installer="${key}"]`);
-    if (link?.getAttribute('href') !== current.files[key].url) throw new Error(`Unexpected link for ${key}`);
     const response = await fetch(file.url, { method: 'HEAD', signal: AbortSignal.timeout(20000) });
+    if (response.status === 404) throw new PendingRelease(`Installer not yet public: ${file.name}`);
     const disposition = response.headers.get('content-disposition') || '';
     if (!response.ok || !response.url.startsWith('https://release-assets.githubusercontent.com/') ||
         !/^attachment;/i.test(disposition) || disposition.match(/filename="?([^";]+)/i)?.[1] !== file.name) {
@@ -241,7 +273,7 @@ export async function refreshDownloads(html) {
   }
   html = html.replace(current.notes, latest.notes)
     .replace(/(<span\b[^>]*\bdata-version\b[^>]*>)[^<]+/, `$1${latest.tag}`);
-  if (parseHTML(html).document.querySelector('[data-version]')?.textContent !== latest.tag) {
+  if (staticRelease(html).tag !== latest.tag) {
     throw new Error('Could not update the desktop version');
   }
   return html;
@@ -250,6 +282,7 @@ export async function refreshDownloads(html) {
 const zhPath = join(websiteDir, 'index.html');
 export function buildWebsiteEn(zhHtml = readFileSync(zhPath, 'utf8')) {
   const enHtml = renderEnglishHtml(zhHtml, COPY.en);
+  if (staticRelease(enHtml).tag !== staticRelease(zhHtml).tag) throw new Error('Desktop versions disagree');
   const enDir = join(websiteDir, 'en');
   mkdirSync(enDir, { recursive: true });
   const outPath = join(enDir, 'index.html');
@@ -258,8 +291,10 @@ export function buildWebsiteEn(zhHtml = readFileSync(zhPath, 'utf8')) {
 }
 
 if (isMainScript(import.meta.url)) {
+  const minimumTag = process.argv.find(arg => arg.startsWith('--minimum-tag='))?.slice('--minimum-tag='.length);
+  const refresh = process.argv.includes('--wait-for-assets') ? refreshAfterPublication : refreshDownloads;
   const zhHtml = process.argv.includes('--refresh-downloads')
-    ? await refreshDownloads(readFileSync(zhPath, 'utf8'))
+    ? await refresh(readFileSync(zhPath, 'utf8'), minimumTag)
     : undefined;
   const outPath = buildWebsiteEn(zhHtml);
   if (zhHtml) writeFileSync(zhPath, zhHtml, 'utf8');

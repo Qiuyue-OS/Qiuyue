@@ -33,6 +33,8 @@
     "build": "npm run build:sdk && tsc -p tsconfig.json && node scripts/copy-assets.mjs",
     "check": "npm run build:sdk && tsc --noEmit && tsc -p packages/tsconfig.json && tsc -p test/tsconfig.json",
     "check:release": "node scripts/check-release-metadata.mjs",
+    "website:build": "node scripts/build-website-en.mjs && node scripts/build-website-guides.mjs && node scripts/build-website-guides.mjs --check && node scripts/build-website-sitemap.mjs",
+    "website:check": "node scripts/build-website-guides.mjs --check && node scripts/build-website-sitemap.mjs --check",
     "check:app-upgrades": "node scripts/check-app-upgrades.mjs --from-git",
     "test": "tsx --test test/*.test.ts",
     "test:built-prompts": "node --test test/compiled-prompts.test.mjs",

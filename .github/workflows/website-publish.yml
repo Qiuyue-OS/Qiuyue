@@ -1,0 +1,128 @@
+# Enablement, ownership proofs and safe recovery: docs/website-publishing.md
+name: Publish website
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'website/**'
+      - 'scripts/*website*'
+      - 'scripts/*website*/**'
+      - '.github/workflows/website-publish.yml'
+  # The desktop workflow creates the release with GITHUB_TOKEN, so it cannot
+  # rely on a second release.published event. Its manual builds create drafts.
+  workflow_run:
+    workflows: [Desktop Release]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      refresh_downloads:
+        description: Verify and advance to the latest stable desktop installers
+        type: boolean
+        default: false
+      initialize:
+        description: Initialize missing notification state from the reviewed e36fba0 baseline (once)
+        type: boolean
+        default: false
+
+permissions: {}
+
+jobs:
+  prepare:
+    if: >-
+      github.repository == 'Qiuyue-OS/Qiuyue' && github.ref == 'refs/heads/main' &&
+      vars.WEBSITE_PUBLISH_ENABLED == 'true' &&
+      (github.event_name != 'workflow_run' ||
+        (github.event.workflow_run.conclusion == 'success' &&
+         github.event.workflow_run.event == 'push' &&
+         github.event.workflow_run.path == '.github/workflows/desktop-release.yml' &&
+         github.event.workflow_run.head_repository.full_name == github.repository &&
+         startsWith(github.event.workflow_run.head_branch, 'v')))
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    concurrency:
+      # A content push cannot evict a pending desktop refresh. Every refresh
+      # reconciles the latest public version even if several events coalesce.
+      group: website-prepare-${{ github.event_name == 'workflow_run' || inputs.refresh_downloads == true }}
+      cancel-in-progress: false
+    outputs:
+      tree: ${{ steps.commit.outputs.tree }}
+    steps:
+      # Never check out the upstream tag, consume its artifacts, or restore caches.
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: refs/heads/main
+          persist-credentials: false
+      - uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238 # v6.2.0
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Check published desktop attachments
+        if: github.event_name == 'workflow_run' || inputs.refresh_downloads
+        env:
+          RELEASE_TAG: ${{ github.event.workflow_run.head_branch }}
+          RELEASE_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          args=(--refresh-downloads --wait-for-assets)
+          if [[ "$GITHUB_EVENT_NAME" == workflow_run ]]; then
+            node scripts/publish-website.mjs --check-desktop-tag
+            args+=("--minimum-tag=$RELEASE_TAG")
+          fi
+          node scripts/build-website-en.mjs "${args[@]}"
+      - name: Generate static content and verify it offline
+        run: |
+          npm run website:build
+          npm run website:check
+          node --import tsx --test test/website.test.ts test/website-guides.test.ts
+          node --test test/website-publish.test.mjs
+      - name: Write generated assets to the Pages source if changed
+        id: commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git add -- ':(glob)website/**/index.html' website/llms.txt website/llms-full.txt \
+            website/sitemap.xml scripts/website-content.json
+          if ! git diff --quiet || [[ -n "$(git ls-files --others --exclude-standard -- website)" ]]; then
+            echo '::error::Generation changed files outside the reviewed website outputs'
+            exit 1
+          fi
+          if ! git diff --cached --quiet; then
+            git -c user.name='github-actions[bot]' \
+              -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+              commit -m 'build(website): refresh verified static pages and sitemap'
+            git -c credential.helper='!gh auth git-credential' push origin HEAD:refs/heads/main
+          fi
+          echo "tree=$(git rev-parse HEAD:website)" >> "$GITHUB_OUTPUT"
+
+  notify:
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    permissions:
+      contents: write
+    # Keep the slow Pages wait out of the release and preparation queues.
+    concurrency:
+      group: website-indexnow
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: refs/heads/main
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238 # v6.2.0
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: npm run website:check
+      - name: Verify deployed bytes and notify IndexNow once
+        env:
+          WEBSITE_TREE: ${{ needs.prepare.outputs.tree }}
+          WEBSITE_PUBLISH_ENABLED: ${{ vars.WEBSITE_PUBLISH_ENABLED }}
+          INITIALIZE: ${{ inputs.initialize }}
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/publish-website.mjs --publish

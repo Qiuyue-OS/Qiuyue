@@ -958,6 +958,11 @@ test('robots.txt, sitemap.xml, llms.txt, and llms-full.txt are valid, consistent
     assert.deepEqual(locs, [
       'https://qiuyue-os.github.io/',
       'https://qiuyue-os.github.io/en/',
+      ...readdirSync(site, { recursive: true, encoding: 'utf8' })
+        .map(file => file.replaceAll('\\', '/'))
+        .filter(file => file.endsWith('/index.html') && file !== 'en/index.html')
+        .map(file => origin + file.slice(0, -'index.html'.length))
+        .sort(),
       'https://qiuyue-os.github.io/llms.txt',
       'https://qiuyue-os.github.io/llms-full.txt',
     ]);

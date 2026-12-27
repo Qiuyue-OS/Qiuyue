@@ -1,0 +1,58 @@
+{
+  "/": {
+    "hash": "bd309d0865b6d10faa136c3e06791c72668a814b70f0b2bacd99a89a215cda42",
+    "lastmod": "2026-12-27"
+  },
+  "/en/": {
+    "hash": "6b9c0b91abc80c25832872e5e40e1690c68a1c8d9debec8e538124a606ba2501",
+    "lastmod": "2026-12-27"
+  },
+  "/en/guides/ai-companion/": {
+    "hash": "06fdf6264c1f211c2e376543144afb68ff55f267c09b98550ca5c2247b9747c4",
+    "lastmod": "2026-12-27"
+  },
+  "/en/guides/autonomous-life/": {
+    "hash": "a0dde88815cae70e56c3c1964a502ec69bf1e0d2c79f452f3bf58ea9e1fb4170",
+    "lastmod": "2026-12-27"
+  },
+  "/en/guides/digital-life-os/": {
+    "hash": "f245959f6f5a206cdfa8561ebcf72236916e57cc4c1e94bab5e1d5a2ec2c8fbf",
+    "lastmod": "2026-12-27"
+  },
+  "/en/guides/how-it-works/": {
+    "hash": "e4a9f31f991ddbb53db9a012727dd3f3b1eabb2aa3698189f2ad0d624e44f294",
+    "lastmod": "2026-12-27"
+  },
+  "/en/guides/one-mind/": {
+    "hash": "2dbbf7bfffba5b62f62949f73184860e46588abcfc670b4652624ec1bd11773c",
+    "lastmod": "2026-12-27"
+  },
+  "/guides/ai-companion/": {
+    "hash": "27a38d8185f0ed3d0bdd1c6f2c757b6f18410c1dfdc09ce9797af216ad5d88ac",
+    "lastmod": "2026-12-27"
+  },
+  "/guides/autonomous-life/": {
+    "hash": "9b57735a2eb7f03d851418dc2bad5ac293359d1fd7fe71c75348562dbe7cba45",
+    "lastmod": "2026-12-27"
+  },
+  "/guides/digital-life-os/": {
+    "hash": "5af9bedc3564c8ce177085e181e2832526c3553e44f887e21e13e0a8bb684c11",
+    "lastmod": "2026-12-27"
+  },
+  "/guides/how-it-works/": {
+    "hash": "88c6d8b5d87676ff401083818c9af282de3fa6a83473acb8801fc1bc9a42f822",
+    "lastmod": "2026-12-27"
+  },
+  "/guides/one-mind/": {
+    "hash": "aa1b05885ddd2bbb76e4e4f217c5d4f964027d062dbbaa19b1c563bd81df920e",
+    "lastmod": "2026-12-27"
+  },
+  "/llms.txt": {
+    "hash": "41830df36592d12867fb209e503a69fac27a2f145445221fa26989ed7ef67432",
+    "lastmod": "2026-12-27"
+  },
+  "/llms-full.txt": {
+    "hash": "60e2e2ef2006b8e4238120b03d39145fefcb7c32693a3fd85e3b9e4924b11513",
+    "lastmod": "2026-12-27"
+  }
+}
