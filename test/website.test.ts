@@ -410,11 +410,14 @@ test('localized search copy and page metadata agree with and without JavaScript 
       assert.equal(localized.title, pageTitles[lang]);
       assert.equal(localized.querySelector('.tagline')!.textContent!, lang === 'zh'
         ? '人设由你写，日子由 TA 过。' : 'You write the persona. They live the days.');
-      assert.match(localized.querySelector('.lead')!.textContent!, lang === 'zh'
-        ? /QQ.*Telegram.*同一个 AI 伙伴.*经历/ : /Discord.*Telegram.*same AI companion.*experiences/);
+      assert.equal(localized.querySelector('.lead')!.textContent, lang === 'zh'
+        ? '从 QQ 到 Discord，陪你聊天的还是同一个 AI 伙伴，有自己的个性和经历。'
+        : 'Whether you chat on QQ or Discord, it’s the same AI companion, shaped by their own experiences.');
       assert.match(localized.querySelector('[data-phrases="memBody"]')!.textContent!, lang === 'zh'
-        ? /茉莉花茶.*关联.*QQ.*Telegram.*长期记忆/ : /jasmine tea.*Link.*Discord.*Telegram.*long-term memories/);
-      for (const selector of ['.tagline', '.lead', '[data-phrases="memBody"]', 'h1']) {
+        ? /在 QQ.*茉莉花茶.*关联你的 QQ 和 Discord 账号后.*换到 Discord.*长期记忆/
+        : /on QQ.*jasmine tea.*Link your QQ and Discord accounts.*on Discord.*long-term memories/);
+      assert.match(localized.querySelector('[data-phrases="appsBody"]')!.textContent!, /QQ.*Discord.*Telegram/);
+      for (const selector of ['.tagline', '.lead', '[data-phrases="memBody"]', '[data-phrases="appsBody"]', 'h1']) {
         assert.equal(page.get(selector).textContent, localized.querySelector(selector)!.textContent);
       }
       assert.equal(page.get('link[rel="canonical"]').getAttribute('href'), canonical);

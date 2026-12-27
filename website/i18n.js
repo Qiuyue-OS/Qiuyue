@@ -185,11 +185,11 @@ export const COPY = {
     },
 
     phrases: {
-      lead: '从 QQ 到 Telegram，陪你聊天的还是同一个 AI 伙伴，有自己的个性和经历。',
+      lead: '从 QQ 到 Discord，陪你聊天的还是同一个 AI 伙伴，有自己的个性和经历。',
       meta: 'MIT 开源 · Windows / macOS / Linux · 需自备能看图的模型',
       lifeBody: '看什么、追什么、什么时候睡，照着你写的人设，由 TA 自己拿主意。做过的事按时间记在「生活记录」里。',
       groupBody: '没被 @ 时，TA 也会主动接话。每一轮是回应还是沉默，「思考透视」里看得到。',
-      memBody: '你在 QQ 里说过爱喝茉莉花茶。关联你的 QQ 和 Telegram 账号后，换到 Telegram 说加班累了，TA 也能想起你爱喝的茶。长期记忆保存在本地，可以查看原话、修正或删除。',
+      memBody: '你在 QQ 里说过爱喝茉莉花茶。关联你的 QQ 和 Discord 账号后，换到 Discord 说加班累了，TA 也能想起你爱喝的茶。长期记忆保存在本地，可以查看原话、修正或删除。',
       recallNote: '私聊里说一句加班累瘫了，TA 回话前自动想起了你爱喝的茶。每一轮想起什么、做了什么，都列在「思考透视」里。',
       personaBody: '五套现成人设可以直接用，也能导入角色卡，或从空白写起。日常养成的习惯和印象单独存放，不会改掉你写的底色。',
       appsBody: '本地对话装好就能用；QQ、Discord、Telegram、B 站、YouTube、小红书、RSS 等应用按需添加，也可以用 App SDK 写自己的。',
@@ -570,11 +570,11 @@ npm start -- webui --config config.json   # 另开一个终端`,
     },
 
     phrases: {
-      lead: 'Whether you chat on Discord or Telegram, it’s the same AI companion, shaped by their own experiences.',
+      lead: 'Whether you chat on QQ or Discord, it’s the same AI companion, shaped by their own experiences.',
       meta: 'MIT open source · Windows / macOS / Linux · Bring a vision-capable model',
       lifeBody: 'What they read, what they follow across days, and when they rest follow the persona you wrote. Everything they do is logged in order under Life Chronicle.',
       groupBody: 'They can join in without an @mention. Thought X-Ray shows when they replied and when they chose silence.',
-      memBody: 'You mentioned on Discord that you love jasmine tea. Link your Discord and Telegram accounts, and when you mention a late shift on Telegram, your companion can recall your favorite tea. You can review, correct, or delete long-term memories on your computer.',
+      memBody: 'You mentioned on QQ that you love jasmine tea. Link your QQ and Discord accounts, and when you mention a late shift on Discord, your companion can recall your favorite tea. You can review, correct, or delete long-term memories on your computer.',
       recallNote: 'Say you are buried in overtime in a DM, and before replying they recall the tea you like. Every turn’s recall and actions are listed in Thought X-Ray.',
       personaBody: 'Start with five built-in personas, import a character card, or write one from scratch. Habits and impressions formed over time are stored separately and never overwrite your core persona.',
       appsBody: 'Local Chat works out of the box. Add QQ, Discord, Telegram, Bilibili, YouTube, Xiaohongshu, RSS, and more as needed — or build your own with the App SDK.',
