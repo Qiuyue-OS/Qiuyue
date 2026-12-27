@@ -21,14 +21,27 @@
 
 **用自己的电脑。** 关闭桌面窗口后，服务可以留在托盘里。要彻底退出，用托盘菜单。电脑关机后，本机上的伙伴也会停下来。
 
-**用服务器或 NAS。** 把[官方 Compose 文件](/docker-compose.yml)放进空目录，先启动管理页并查看登录令牌。
+**在服务器或 NAS 上一键安装。** 准备好 Docker 和 curl，在主机的终端中运行下面的命令。[安装脚本](https://github.com/Qiuyue-OS/Qiuyue/blob/main/website/install.sh)会从 GitHub 容器镜像库（GHCR）自动拉取 `ghcr.io/qiuyue-os/qiuyue:latest`，支持 Linux amd64 和 arm64。
 
 ```sh
+curl -fsSL https://qiuyue-os.github.io/install.sh | sh -s -- zh
+```
+
+管理页默认只在主机的 `127.0.0.1:8848` 开放。远程部署时，在自己的电脑上运行 `ssh -N -L 8848:127.0.0.1:8848 user@server`，将 `user@server` 换成自己的用户名和服务器地址，保持连接。
+
+打开 `http://127.0.0.1:8848`，用终端里的令牌登录。按向导选好能看图的模型，按需填入密钥，点「启动并开始聊天」。配置和记忆保存在 Docker 数据卷 `qiuyue-data` 中。容器重启后，可用 `docker logs qiuyue` 查看最新的登录提示。
+
+首次安装时，如果端口 8848 已在使用，把命令末尾的 `| sh -s -- zh` 换成 `| QIUYUE_PORT=18848 sh -s -- zh`，按终端提示的地址和端口访问。再次运行安装命令会使用原来的容器和端口。
+
+**手动用 Docker Compose 部署。** 如果希望将数据保存在主机目录中，可以改用这种方式。把[官方 Compose 文件](/docker-compose.yml)放进空目录，在该目录中运行以下命令。
+
+```sh
+docker pull ghcr.io/qiuyue-os/qiuyue:latest
 QIUYUE_LANG=zh docker compose up -d qiuyue-webui
 docker compose logs -f qiuyue-webui
 ```
 
-按 Ctrl+C 退出日志。管理页在主机的 `127.0.0.1:8848`，远程访问用 SSH 隧道。用令牌登录，在「模型与凭据」保存视觉模型和密钥，再运行 `docker compose up -d`。升级时保留 `./docker-data`。
+复制本次启动的登录令牌，按 Ctrl+C 退出日志。按上面的方式登录管理页，保存模型和密钥后，回到同一目录运行 `docker compose up -d`。升级时保留 `./docker-data`。
 
 开发者可以按[源码部署步骤](https://github.com/Qiuyue-OS/Qiuyue/blob/main/README.zh.md#快速开始)选用仓库指定的 Node.js 版本，安装依赖、初始化并验证配置，再分别启动常驻进程和管理页。
 

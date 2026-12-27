@@ -677,11 +677,18 @@
           <button type="button" role="tab" id="way-tab-source" aria-selected="false" aria-controls="way-source" data-way="source" tabindex="-1" data-t="waySource">Source</button>
         </div>
         <div id="way-docker" role="tabpanel" aria-labelledby="way-tab-docker" data-panel-way="docker">
-          <p class="note" data-docker-note="">Ideal for a NAS or VPS running 24/7. Put <a data-compose="" download="docker-compose.yml" href="../docker-compose.yml">docker-compose.yml</a> in an empty folder:</p>
-          <div class="code"><pre><code data-code="docker">docker compose up -d qiuyue-webui
-docker compose logs -f qiuyue-webui   # copy the login token
-# Open http://127.0.0.1:8848, save your model, then run:
-docker compose up -d</code></pre><button type="button" class="copy" data-copy=""><svg aria-hidden="true"><use href="#i-copy" /></svg><span data-t="btnCopy">Copy</span></button></div>
+          <p class="note"><span data-t="dockerIntro">On a server or NAS with Docker and curl, run this command to pull the official image from GHCR</span> <a href="https://github.com/Qiuyue-OS/Qiuyue/pkgs/container/qiuyue" target="_blank" rel="noopener noreferrer"><code>ghcr.io/qiuyue-os/qiuyue:latest</code></a></p>
+          <div class="code"><pre><code data-code="docker" data-t="dockerCmd">curl -fsSL https://qiuyue-os.github.io/install.sh | sh</code></pre><button type="button" class="copy" data-copy=""><svg aria-hidden="true"><use href="#i-copy" /></svg><span data-t="btnCopy">Copy</span></button></div>
+          <p class="file" data-t="dockerNext">For remote access, open the SSH tunnel shown in the terminal first. Sign in at http://127.0.0.1:8848 with the printed token. Add a vision model and key in the wizard, then start chatting.</p>
+          <a class="first-guide" href="https://github.com/Qiuyue-OS/Qiuyue/blob/main/website/install.sh" target="_blank" rel="noopener noreferrer" data-t="dockerScript">Review the install script ↗</a>
+          <details>
+            <summary data-t="dockerManual">Pull the image and deploy with Compose manually</summary>
+            <p class="note"><span data-t="composeIntro">Save this file in an empty directory and run the commands there.</span> <a data-compose="" download="docker-compose.yml" href="../docker-compose.yml">docker-compose.yml</a></p>
+            <div class="code"><pre><code data-code="compose" data-t="composeCmd">docker pull ghcr.io/qiuyue-os/qiuyue:latest
+docker compose up -d qiuyue-webui
+docker compose logs -f qiuyue-webui</code></pre><button type="button" class="copy" data-copy=""><svg aria-hidden="true"><use href="#i-copy" /></svg><span data-t="btnCopy">Copy</span></button></div>
+            <p><span data-t="composeNext">Copy the token and press Ctrl+C to leave the logs. Sign in, save your model and key, then run</span> <code>docker compose up -d</code></p>
+          </details>
         </div>
         <div id="way-source" role="tabpanel" aria-labelledby="way-tab-source" data-panel-way="source" hidden>
           <p class="note" data-source-note="">Requires the Node.js version in <code>.nvmrc</code> and a vision-capable model.</p>

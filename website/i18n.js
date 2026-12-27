@@ -179,6 +179,16 @@ export const COPY = {
       firstGuideLink: '查看 Windows / macOS 首次打开图解 ↗',
       serverHeading: '服务器与源码',
       waySource: '源码',
+      dockerIntro: '服务器或 NAS 装好 Docker 和 curl 后即可一键安装。脚本会从 GHCR 自动拉取官方镜像',
+      dockerCmd: 'curl -fsSL https://qiuyue-os.github.io/install.sh | sh -s -- zh',
+      dockerNext: '远程部署请先按终端提示建立 SSH 隧道。用终端里的令牌登录 http://127.0.0.1:8848，按向导设置视觉模型和密钥，点「启动并开始聊天」。',
+      dockerScript: '查看安装脚本 ↗',
+      dockerManual: '手动拉取镜像与 Compose 部署',
+      composeIntro: '在空目录中保存以下文件，再在该目录运行命令。',
+      composeCmd: `docker pull ghcr.io/qiuyue-os/qiuyue:latest
+QIUYUE_LANG=zh docker compose up -d qiuyue-webui
+docker compose logs -f qiuyue-webui`,
+      composeNext: '复制登录令牌，按 Ctrl+C 退出日志。登录管理页并保存模型和密钥后，在同一目录运行',
       btnCopy: '复制',
       linkInstallGuide: '安装指南',
       linkDiscussions: '社区讨论',
@@ -399,11 +409,6 @@ export const COPY = {
       },
     },
 
-    dockerNoteHtml: '适合 NAS、VPS，24 小时挂着。把 <a data-compose download="docker-compose.yml" href="docker-compose.yml">docker-compose.yml</a> 放进空目录：',
-    dockerCmd: `QIUYUE_LANG=zh docker compose up -d qiuyue-webui
-docker compose logs -f qiuyue-webui   # 复制登录令牌
-# 打开 http://127.0.0.1:8848 ，填好模型后：
-docker compose up -d`,
     sourceNoteHtml: '需要 <code>.nvmrc</code> 指定的 Node.js 版本和一个能看图的模型。',
     sourceCmd: `git clone https://github.com/Qiuyue-OS/Qiuyue && cd Qiuyue
 nvm install && nvm use && npm ci
@@ -602,6 +607,16 @@ npm start -- webui --config config.json   # 另开一个终端`,
       firstGuideLink: 'SmartScreen & Gatekeeper guide ↗',
       serverHeading: 'Server & source',
       waySource: 'Source',
+      dockerIntro: 'On a server or NAS with Docker and curl, run this command to pull the official image from GHCR',
+      dockerCmd: 'curl -fsSL https://qiuyue-os.github.io/install.sh | sh',
+      dockerNext: 'For remote access, open the SSH tunnel shown in the terminal first. Sign in at http://127.0.0.1:8848 with the printed token. Add a vision model and key in the wizard, then start chatting.',
+      dockerScript: 'Review the install script ↗',
+      dockerManual: 'Pull the image and deploy with Compose manually',
+      composeIntro: 'Save this file in an empty directory and run the commands there.',
+      composeCmd: `docker pull ghcr.io/qiuyue-os/qiuyue:latest
+docker compose up -d qiuyue-webui
+docker compose logs -f qiuyue-webui`,
+      composeNext: 'Copy the token and press Ctrl+C to leave the logs. Sign in, save your model and key, then run',
       btnCopy: 'Copy',
       linkInstallGuide: 'Install guide',
       linkDiscussions: 'Discussions',
@@ -822,11 +837,6 @@ npm start -- webui --config config.json   # 另开一个终端`,
       },
     },
 
-    dockerNoteHtml: 'Ideal for a NAS or VPS running 24/7. Put <a data-compose download="docker-compose.yml" href="docker-compose.yml">docker-compose.yml</a> in an empty folder:',
-    dockerCmd: `docker compose up -d qiuyue-webui
-docker compose logs -f qiuyue-webui   # copy the login token
-# Open http://127.0.0.1:8848, save your model, then run:
-docker compose up -d`,
     sourceNoteHtml: 'Requires the Node.js version in <code>.nvmrc</code> and a vision-capable model.',
     sourceCmd: `git clone https://github.com/Qiuyue-OS/Qiuyue && cd Qiuyue
 nvm install && nvm use && npm ci

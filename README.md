@@ -103,18 +103,17 @@ Download the installer or portable bundle for Windows, macOS, or Linux from **[G
 
 In the [three-step wizard](docs/desktop.md), choose a starter persona, import a character card or write your own. Connect a vision model and select **Start & enter Life**. You can use an online provider, local Ollama or a custom OpenAI-compatible endpoint.
 
-### 2. Docker Compose (24/7 on a server, VPS, or NAS)
+### 2. Docker (server, VPS, or NAS)
 
-Save [`docker-compose.yml`](docker-compose.yml) in an empty directory and run these commands there. Compose pulls the multi-arch GHCR image, creates `./docker-data` and writes the initial configuration.
+Run this on a host with Docker and curl. The [installer](website/install.sh) pulls the [official GHCR image](https://github.com/Qiuyue-OS/Qiuyue/pkgs/container/qiuyue) `ghcr.io/qiuyue-os/qiuyue:latest`, initializes the `qiuyue-data` volume and starts the WebUI.
 
-```bash
-docker compose up -d qiuyue-webui
-docker compose logs -f qiuyue-webui
+```sh
+curl -fsSL https://qiuyue-os.github.io/install.sh | sh
 ```
 
-Copy the current login token and press `Ctrl+C` to exit the logs. The WebUI binds only to `127.0.0.1:8848` on the host. For remote access, run `ssh -N -L 8848:127.0.0.1:8848 user@server` on your computer with your username and host. Keep the tunnel open.
+For remote access, run the printed SSH command on your computer first. Sign in to the [WebUI](http://127.0.0.1:8848) with the token from the terminal. Choose a vision model in the wizard, enter a key if required and start chatting.
 
-Sign in to the [WebUI](http://127.0.0.1:8848) with the token. Save a vision model and key in **Models & keys**, then run `docker compose up -d` in the deployment directory. Keep the existing `./docker-data` when upgrading.
+You can also [deploy manually with Docker Compose](https://qiuyue-os.github.io/en/guides/ai-companion/). Existing [Compose](docker-compose.yml) deployments should keep using their original `./docker-data` directory.
 
 ### 3. From source (CLI and development)
 

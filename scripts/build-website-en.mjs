@@ -92,7 +92,7 @@ export function renderEnglishHtml(zhHtml, spec = COPY.en) {
   for (const script of document.querySelectorAll('script[src]')) {
     script.setAttribute('src', prefixRelative(script.getAttribute('src')));
   }
-  for (const el of document.querySelectorAll('.first-guide')) {
+  for (const el of document.querySelectorAll('.first-guide, [data-compose]')) {
     el.setAttribute('href', prefixRelative(el.getAttribute('href')));
   }
 
@@ -196,13 +196,6 @@ export function renderEnglishHtml(zhHtml, spec = COPY.en) {
   const firstEl = document.querySelector('[data-first]');
   if (firstEl) firstEl.innerHTML = spec.download.first;
 
-  const dockerNote = document.querySelector('[data-docker-note]');
-  if (dockerNote) {
-    dockerNote.innerHTML = spec.dockerNoteHtml;
-    const compose = dockerNote.querySelector('[data-compose]');
-    if (compose) compose.setAttribute('href', prefixRelative(compose.getAttribute('href')));
-  }
-  setText('[data-code="docker"]', spec.dockerCmd);
   const sourceNote = document.querySelector('[data-source-note]');
   if (sourceNote) sourceNote.innerHTML = spec.sourceNoteHtml;
   setText('[data-code="source"]', spec.sourceCmd);

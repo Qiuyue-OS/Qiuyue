@@ -1,14 +1,14 @@
 {
   "/": {
-    "hash": "d87524e93f8f175ca6044633e334522caeb7a788efed8e3400d7bcbf8bba6de7",
+    "hash": "58685c8ccb74fdf9fb7dcda6e24f0c17a779df1f3702a9cd6cd5af07eb6cb7e1",
     "lastmod": "2026-12-27"
   },
   "/en/": {
-    "hash": "1932df434b861682b04038d08830109233e340e2aff2decf189b317de3d00232",
+    "hash": "a4f70c885dd79828be8419053e4a908b64340aedc3e1547989109abc5be13fe6",
     "lastmod": "2026-12-27"
   },
   "/en/guides/ai-companion/": {
-    "hash": "0192ac4c0c681de56f3d052076ede43ba5a83fedcd757515d836372d4ea7ee54",
+    "hash": "04b6fc44b55aa84d5205969cc8ae320e7d7517ccd929443ec94552641fcd0307",
     "lastmod": "2026-12-27"
   },
   "/en/guides/autonomous-life/": {
@@ -28,7 +28,7 @@
     "lastmod": "2026-12-27"
   },
   "/guides/ai-companion/": {
-    "hash": "003b4b742278e69109440ef952dbae795e2c2f0be4aa9f347fe18adccb03fcc3",
+    "hash": "67e4c2791fbd70e706b8f74919846b4e24263cf35cf91d0df6dfc7a4e024fa94",
     "lastmod": "2026-12-27"
   },
   "/guides/autonomous-life/": {
@@ -52,7 +52,7 @@
     "lastmod": "2026-12-27"
   },
   "/llms-full.txt": {
-    "hash": "60e2e2ef2006b8e4238120b03d39145fefcb7c32693a3fd85e3b9e4924b11513",
+    "hash": "3c6a8011308d811d32081c157974c9e9312f1d0d0e3ffbd490d523990122bc8e",
     "lastmod": "2026-12-27"
   }
 }

@@ -1,3 +1,4 @@
+website/install.sh text eol=lf
 website/en/index.html text eol=lf
 website/guides/*/index.html text eol=lf
 website/en/guides/*/index.html text eol=lf

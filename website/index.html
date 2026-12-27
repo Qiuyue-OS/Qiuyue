@@ -652,11 +652,18 @@
           <button type="button" role="tab" id="way-tab-source" aria-selected="false" aria-controls="way-source" data-way="source" tabindex="-1" data-t="waySource">源码</button>
         </div>
         <div id="way-docker" role="tabpanel" aria-labelledby="way-tab-docker" data-panel-way="docker">
-          <p class="note" data-docker-note>适合 NAS、VPS，24 小时挂着。把 <a data-compose download="docker-compose.yml" href="docker-compose.yml">docker-compose.yml</a> 放进空目录：</p>
-          <div class="code"><pre><code data-code="docker">QIUYUE_LANG=zh docker compose up -d qiuyue-webui
-docker compose logs -f qiuyue-webui   # 复制登录令牌
-# 打开 http://127.0.0.1:8848 ，填好模型后：
-docker compose up -d</code></pre><button type="button" class="copy" data-copy><svg aria-hidden="true"><use href="#i-copy"/></svg><span data-t="btnCopy">复制</span></button></div>
+          <p class="note"><span data-t="dockerIntro">服务器或 NAS 装好 Docker 和 curl 后即可一键安装。脚本会从 GHCR 自动拉取官方镜像</span> <a href="https://github.com/Qiuyue-OS/Qiuyue/pkgs/container/qiuyue" target="_blank" rel="noopener noreferrer"><code>ghcr.io/qiuyue-os/qiuyue:latest</code></a></p>
+          <div class="code"><pre><code data-code="docker" data-t="dockerCmd">curl -fsSL https://qiuyue-os.github.io/install.sh | sh -s -- zh</code></pre><button type="button" class="copy" data-copy><svg aria-hidden="true"><use href="#i-copy"/></svg><span data-t="btnCopy">复制</span></button></div>
+          <p class="file" data-t="dockerNext">远程部署请先按终端提示建立 SSH 隧道。用终端里的令牌登录 http://127.0.0.1:8848，按向导设置视觉模型和密钥，点「启动并开始聊天」。</p>
+          <a class="first-guide" href="https://github.com/Qiuyue-OS/Qiuyue/blob/main/website/install.sh" target="_blank" rel="noopener noreferrer" data-t="dockerScript">查看安装脚本 ↗</a>
+          <details>
+            <summary data-t="dockerManual">手动拉取镜像与 Compose 部署</summary>
+            <p class="note"><span data-t="composeIntro">在空目录中保存以下文件，再在该目录运行命令。</span> <a data-compose download="docker-compose.yml" href="docker-compose.yml">docker-compose.yml</a></p>
+            <div class="code"><pre><code data-code="compose" data-t="composeCmd">docker pull ghcr.io/qiuyue-os/qiuyue:latest
+QIUYUE_LANG=zh docker compose up -d qiuyue-webui
+docker compose logs -f qiuyue-webui</code></pre><button type="button" class="copy" data-copy><svg aria-hidden="true"><use href="#i-copy"/></svg><span data-t="btnCopy">复制</span></button></div>
+            <p><span data-t="composeNext">复制登录令牌，按 Ctrl+C 退出日志。登录管理页并保存模型和密钥后，在同一目录运行</span> <code>docker compose up -d</code></p>
+          </details>
         </div>
         <div id="way-source" role="tabpanel" aria-labelledby="way-tab-source" data-panel-way="source" hidden>
           <p class="note" data-source-note>需要 <code>.nvmrc</code> 指定的 Node.js 版本和一个能看图的模型。</p>

@@ -598,6 +598,8 @@ summary { min-height: 32px; cursor: pointer; color: var(--ink); }
 .note a { color: var(--accent); white-space: nowrap; }
 .code { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 12px; padding: 14px 12px 14px 18px; border: 1px solid var(--line); border-radius: 10px; background: var(--wash); }
 .code pre { min-width: 0; overflow-x: auto; font: 14px/1.85 var(--mono); color: var(--ink); white-space: pre; }
+#way-docker .note a { white-space: normal; overflow-wrap: anywhere; }
+#way-docker pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 .copy { display: inline-flex; align-items: center; gap: 5px; min-height: 30px; margin-top: -2px; padding: 0 10px; border: 1px solid var(--line-strong); border-radius: 7px; background: var(--white); font-size: 13px; color: var(--muted); white-space: nowrap; transition: color .2s, border-color .2s; }
 .copy:hover { color: var(--ink); border-color: var(--ink); }
 .doc-links { display: flex; flex-wrap: wrap; gap: 8px 28px; margin-top: 40px; font-size: 14px; }

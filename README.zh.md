@@ -103,18 +103,17 @@
 
 在[三步向导](docs/desktop.zh.md)中选择初始角色、导入角色卡或自己写人设，连接支持图片输入的模型，再点**启动并进入生活**。可以使用在线服务商、本地 Ollama 或自定义 OpenAI 兼容接口。
 
-### 2. Docker Compose（服务器、VPS 或 NAS 全天候运行）
+### 2. Docker（服务器、VPS 或 NAS）
 
-将 [`docker-compose.yml`](docker-compose.yml) 放进空目录，在该目录运行以下命令。Compose 会拉取 GHCR 多架构镜像，自动创建 `./docker-data` 并生成初始配置。
+在装有 Docker 和 curl 的主机上运行以下命令。[安装脚本](website/install.sh)会从 GHCR 拉取[官方镜像](https://github.com/Qiuyue-OS/Qiuyue/pkgs/container/qiuyue) `ghcr.io/qiuyue-os/qiuyue:latest`，初始化 `qiuyue-data` 数据卷并启动管理页。
 
-```bash
-QIUYUE_LANG=zh docker compose up -d qiuyue-webui
-docker compose logs -f qiuyue-webui
+```sh
+curl -fsSL https://qiuyue-os.github.io/install.sh | sh -s -- zh
 ```
 
-复制本次启动的登录令牌，按 `Ctrl+C` 退出日志。管理页仅绑定宿主机的 `127.0.0.1:8848`。远程部署时，在自己的电脑上运行 `ssh -N -L 8848:127.0.0.1:8848 user@server`，替换用户名和主机名并保持连接。
+远程部署请先在自己的电脑上按提示建立 SSH 隧道。用终端显示的令牌登录 [WebUI](http://127.0.0.1:8848)，按向导设置视觉模型和密钥并启动。
 
-用令牌登录 [WebUI](http://127.0.0.1:8848)，在**模型与凭据**中保存视觉模型和密钥，再回到部署目录运行 `docker compose up -d`。升级时保留原有的 `./docker-data`。
+也可以[用 Docker Compose 手动部署](https://qiuyue-os.github.io/guides/ai-companion/)。已有 [Compose](docker-compose.yml) 部署请继续使用原来的 `./docker-data`。
 
 ### 3. 源码部署（命令行与开发）
 

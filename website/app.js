@@ -790,10 +790,6 @@ function applyLanguage(nextLang) {
 
   // Install block & localized docs links
   renderDownloads();
-  $('[data-docker-note]').innerHTML = spec.dockerNoteHtml;
-  const composeLink = $('[data-docker-note] [data-compose]');
-  if (composeLink) composeLink.setAttribute('href', assetUrl('docker-compose.yml'));
-  $('[data-code="docker"]').textContent = spec.dockerCmd;
   $('[data-source-note]').innerHTML = spec.sourceNoteHtml;
   $('[data-code="source"]').textContent = spec.sourceCmd;
   for (const [a, zhHref, enHref] of docLinks) {

@@ -21,14 +21,27 @@ Local Chat needs no bot account. To give your companion something to read, insta
 
 **On your computer.** Closing the desktop window leaves the service in the system tray. Quit from the tray to stop it. Turning off the computer stops the local service too.
 
-**On a server or NAS.** Save the [official Compose file](/docker-compose.yml) in an empty directory. From there, start the management service and find the login token in its logs.
+**Install on a server or NAS with one command.** Run this in a shell on a host with Docker and curl. The [installer](https://github.com/Qiuyue-OS/Qiuyue/blob/main/website/install.sh) pulls `ghcr.io/qiuyue-os/qiuyue:latest` from GitHub Container Registry (GHCR) for Linux amd64 or arm64.
 
 ```sh
+curl -fsSL https://qiuyue-os.github.io/install.sh | sh
+```
+
+By default the WebUI listens only on the host’s `127.0.0.1:8848`. For remote access, run `ssh -N -L 8848:127.0.0.1:8848 user@server` on your computer with your username and server address. Keep the tunnel open.
+
+Open `http://127.0.0.1:8848` and sign in with the printed token. Choose a vision model, enter a key if required and select **Wake up & start chatting**. The `qiuyue-data` Docker volume stores configuration and memories. After a container restart, use `docker logs qiuyue` to see the latest sign-in instructions.
+
+If port 8848 is busy on first install, replace the final `| sh` with `| QIUYUE_PORT=18848 sh` and use the address and port printed in the terminal. Running the installer again reuses the existing container and port.
+
+**Deploy manually with Docker Compose.** To store data in a host directory, use this method instead. Save the [official Compose file](/docker-compose.yml) in an empty directory and run these commands there.
+
+```sh
+docker pull ghcr.io/qiuyue-os/qiuyue:latest
 docker compose up -d qiuyue-webui
 docker compose logs -f qiuyue-webui
 ```
 
-Press Ctrl+C to leave the logs. Open `127.0.0.1:8848` on the host or use an SSH tunnel for remote access. Sign in with the token, save a vision model and key under **Models & keys**, then run `docker compose up -d`. Keep `./docker-data` when upgrading.
+Copy the current token and press Ctrl+C to leave the logs. Sign in as above, save your model and key and run `docker compose up -d` in the same directory. Keep `./docker-data` when upgrading.
 
 Developers can [run from source](https://github.com/Qiuyue-OS/Qiuyue/blob/main/README.md#quick-start) with the repository’s Node.js version. Install dependencies, initialize and validate the configuration, then start the daemon and WebUI separately.
 

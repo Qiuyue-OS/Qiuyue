@@ -603,7 +603,7 @@ test('the self-hosted Chinese title uses a WOFF2 subset covering the published h
 
 test('Chinese hero, memory and download copy is covered by the self-hosted fonts', () => {
   const { document } = openSite('zh');
-  const copy = [...document.querySelectorAll('.story, .art-view, .lead, [data-phrases="memBody"], [data-picker], .download-info, [data-download], #xray, [data-memo], .recall-card, .chat, [data-day-list]')]
+  const copy = [...document.querySelectorAll('.story, .art-view, .lead, [data-phrases="memBody"], [data-picker], .download-info, [data-download], #way-docker, #xray, [data-memo], .recall-card, .chat, [data-day-list]')]
     .map(node => node.textContent).join('');
   for (const name of ['sans-sc', 'sans-bold-sc']) {
     const font = createRequire(import.meta.url)('fontkit').openSync(fileURLToPath(new URL(`assets/fonts/${name}.woff2`, site)));
@@ -729,6 +729,7 @@ test('the static site preserves SEO infrastructure, local story assets and local
     'BingSiteAuth.xml',
     'google6703d08259b33ed3.html',
     'docker-compose.yml',
+    'install.sh',
     'robots.txt',
     'sitemap.xml',
     'llms.txt',
@@ -887,6 +888,28 @@ test('starter personas and app catalog match the repository in both zh and en', 
   }
 });
 
+test('Docker installs with one copy in either language and keeps the manual Compose steps separate', () => {
+  const image = 'ghcr.io/qiuyue-os/qiuyue:latest';
+  for (const entry of ['root', 'en'] as const) {
+    const lang = entry === 'root' ? 'zh' : 'en';
+    const copied: string[] = [];
+    const page = openSite(lang, '#start', entry, { ...windows, clipboard: { writeText: (s: string) => copied.push(s) } });
+    const command = (zh: boolean) => `curl -fsSL ${origin}install.sh | sh${zh ? ' -s -- zh' : ''}`;
+    const { document } = parseHTML(entry === 'root' ? html : enHtml);
+    assert.equal(document.querySelector('[data-code="docker"]')!.textContent, command(lang === 'zh'));
+    for (const zh of [lang === 'zh', lang !== 'zh']) {
+      const docker = page.get('#way-docker');
+      assert.equal(docker.querySelector('a[href$="/pkgs/container/qiuyue"]')!.textContent, image);
+      assert.equal(new URL(page.get('[data-compose]').getAttribute('href')!, page.location).href, base + 'docker-compose.yml');
+      page.click('#way-docker > .code [data-copy]');
+      assert.equal(copied.pop(), command(zh));
+      page.click('#way-docker details [data-copy]');
+      assert.equal(copied.pop(), `docker pull ${image}\n${zh ? 'QIUYUE_LANG=zh ' : ''}docker compose up -d qiuyue-webui\ndocker compose logs -f qiuyue-webui`);
+      page.click('#language');
+    }
+  }
+});
+
 test('interactive life tabs, group chat x-ray, memory card lifecycle, install switcher, and lightbox work in zh and en', () => {
   for (const language of ['zh', 'en'] as const) {
     const { document, get, click, location, localStorageWrites } = openSite(language);
@@ -964,10 +987,8 @@ test('interactive life tabs, group chat x-ray, memory card lifecycle, install sw
     assert.equal(get('#way-source').hidden, false);
     assert.equal(get('#way-docker').hidden, true);
     if (language === 'zh') {
-      assert.match(get('[data-code="docker"]').textContent!, /^QIUYUE_LANG=zh docker compose/);
       assert.match(get('[data-code="source"]').textContent!, /init --lang zh/);
     } else {
-      assert.match(get('[data-code="docker"]').textContent!, /^docker compose up -d qiuyue-webui/);
       assert.doesNotMatch(get('[data-code="source"]').textContent!, /--lang zh/);
     }
 
