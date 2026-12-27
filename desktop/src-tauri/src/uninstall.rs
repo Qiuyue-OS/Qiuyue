@@ -1,5 +1,6 @@
 //! Non-UI operation requested by the NSIS uninstaller before it removes the
 //! installed binary. Never launch the WebView, create a profile or read config.
+use std::ffi::OsString;
 use std::fs::{self, File, Metadata, OpenOptions};
 use std::io::{self, ErrorKind};
 use std::path::{Component, Path, PathBuf};
@@ -21,15 +22,20 @@ pub fn handle_request() {
     if args.next().as_deref() != Some(std::ffi::OsStr::new("--uninstall-delete-app-data")) {
         return;
     }
+    // Only the private switch participates in the handshake. Each NSIS
+    // invocation gets its own PLUGINSDIR, including after an earlier failure.
+    let cwd = match std::env::current_dir() {
+        Ok(dir) if begin_attempt(&dir).is_ok() => dir,
+        _ => std::process::exit(Failure::Context as i32),
+    };
     // Require both exact paths from the confirmation. No fallback to HOME,
     // CWD, environment overrides, the install location or registry paths.
     let result = match (
         dirs::data_dir(),
         dirs::data_local_dir(),
         std::env::current_exe(),
-        std::env::current_dir(),
     ) {
-        (Some(roaming), Some(local), Ok(exe), Ok(cwd)) => exe
+        (Some(roaming), Some(local), Ok(exe)) => exe
             .parent()
             .ok_or(Failure::Context)
             .and_then(|install| cleanup(&roaming, &local, install, &cwd, args.map(PathBuf::from))),
@@ -38,11 +44,29 @@ pub fn handle_request() {
     // NSIS checks this receipt as well as our exit code. No old executable
     // or early single-instance return can be mistaken for successful cleanup.
     let result = result.and_then(|_| {
-        File::create_new(".qiuyue-delete-complete")
+        File::create_new(cwd.join(".qiuyue-delete-complete"))
             .map(|_| ())
             .map_err(|_| Failure::Context)
     });
     std::process::exit(result.map_or_else(|failure| failure as i32, |_| 0));
+}
+
+#[cfg(windows)]
+fn begin_attempt(cwd: &Path) -> io::Result<()> {
+    // NSIS 3 allocates ns*.tmp under the current user's temporary directory.
+    // This restricts accidental invocation, not a caller running as this user.
+    ensure(checked_directory(cwd)?)?;
+    platform::check_ancestors(cwd)?;
+    let parent = cwd.parent().ok_or(ErrorKind::InvalidInput)?;
+    platform::verify(&platform::attributes(&std::env::temp_dir())?, parent, true)?;
+    let name = cwd.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+    ensure(name.starts_with("ns") && name.ends_with(".tmp"))?;
+    let request = cwd.join(".qiuyue-delete-confirmed");
+    fs::symlink_metadata(&request)?;
+    // Reserve this attempt before opening the request. A sharing violation,
+    // stale receipt or invalid context must not leave a reusable request.
+    File::create_new(cwd.join(".qiuyue-delete-started"))?;
+    Ok(())
 }
 
 fn ensure(safe: bool) -> io::Result<()> {
@@ -116,14 +140,74 @@ struct Target {
 #[cfg(windows)]
 mod platform {
     use super::*;
-    use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
-    use windows_sys::Win32::Foundation::{GENERIC_READ, GENERIC_WRITE};
+    use std::mem::{offset_of, size_of};
+    use std::os::windows::{ffi::OsStringExt, fs::OpenOptionsExt, io::AsRawHandle};
+    use windows_sys::Win32::Foundation::{ERROR_NO_MORE_FILES, GENERIC_READ, GENERIC_WRITE};
     use windows_sys::Win32::Storage::FileSystem::{
-        FileDispositionInfo, GetFileInformationByHandle, SetFileInformationByHandle,
+        FileDispositionInfo, FileIdBothDirectoryInfo, FileIdBothDirectoryRestartInfo, FileNameInfo,
+        GetFileInformationByHandle, GetFileInformationByHandleEx, SetFileInformationByHandle,
         BY_HANDLE_FILE_INFORMATION, DELETE, FILE_ATTRIBUTE_REPARSE_POINT, FILE_DISPOSITION_INFO,
-        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_LIST_DIRECTORY,
-        FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE,
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_BOTH_DIR_INFO,
+        FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE,
     };
+
+    pub(super) fn attributes(path: &Path) -> io::Result<File> {
+        OpenOptions::new()
+            .access_mode(FILE_READ_ATTRIBUTES)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path)
+    }
+
+    // FileNameInfo returns the volume-relative name, including for paths
+    // longer than MAX_PATH. Query both handles rather than resolving a link.
+    fn volume_path(file: &File) -> io::Result<PathBuf> {
+        #[repr(C)]
+        struct Name {
+            bytes: u32,
+            text: [u16; 32768],
+        }
+        let mut name = Name {
+            bytes: 0,
+            text: [0; 32768],
+        };
+        // SAFETY: Name is FILE_NAME_INFO with space for the NT path in UTF-16.
+        if unsafe {
+            GetFileInformationByHandleEx(
+                file.as_raw_handle(),
+                FileNameInfo,
+                std::ptr::from_mut(&mut name).cast(),
+                size_of::<Name>() as u32,
+            )
+        } == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        let bytes = name.bytes as usize;
+        ensure(bytes > 0 && bytes % 2 == 0 && bytes <= size_of_val(&name.text))?;
+        Ok(OsString::from_wide(&name.text[..bytes / 2]).into())
+    }
+
+    // Verify each step to the known folders too: a redirected parent can
+    // otherwise make both the leaf and its immediate parent look consistent.
+    pub(super) fn check_ancestors(path: &Path) -> io::Result<()> {
+        let mut file = attributes(path)?;
+        for current in path.ancestors() {
+            if let Some(parent) = current.parent() {
+                let parent = attributes(parent)?;
+                check_entry(&file, &parent, current)?;
+                file = parent;
+            }
+        }
+        Ok(())
+    }
+
+    fn check_entry(file: &File, parent: &File, path: &Path) -> io::Result<()> {
+        // Some filesystems expose a redirected name without a reparse
+        // attribute. Require the held object to resolve at this exact entry.
+        let name = path.file_name().ok_or(ErrorKind::InvalidInput)?;
+        ensure(info(file)?.dwVolumeSerialNumber == info(parent)?.dwVolumeSerialNumber)?;
+        ensure(volume_path(file)? == volume_path(parent)?.join(name))
+    }
 
     pub(super) fn open(path: &Path, directory: bool) -> io::Result<File> {
         // DELETE on this handle, no FILE_SHARE_DELETE for other callers. Do
@@ -133,11 +217,87 @@ mod platform {
         } else {
             GENERIC_READ | GENERIC_WRITE
         };
-        OpenOptions::new()
+        let file = OpenOptions::new()
             .access_mode(access | DELETE)
             .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
             .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
-            .open(path)
+            .open(path)?;
+        let parent = attributes(path.parent().ok_or(ErrorKind::InvalidInput)?)?;
+        check_entry(&file, &parent, path)?;
+        Ok(file)
+    }
+
+    pub(super) fn remove_child(path: &Path, verify: &dyn Fn() -> io::Result<()>) -> io::Result<()> {
+        let mut child = retry(|| {
+            verify()?;
+            let meta = plain_metadata(path)?.ok_or(ErrorKind::NotFound)?;
+            Target::capture(path.to_owned(), meta.is_dir())
+        })?;
+        if child.directory {
+            clear_children(&child, None, || child.verify())?;
+        }
+        retry(|| {
+            verify()?;
+            child.remove()
+        })
+    }
+
+    // FindFirstFileExW (including std::fs::read_dir) can reopen the directory
+    // without sharing our DELETE access. Enumerate on the pinned handle instead.
+    pub(super) fn names(file: &File, _: &Path) -> io::Result<Vec<OsString>> {
+        #[repr(align(8))]
+        struct Page([u16; 8192]);
+        let mut page = Page([0; 8192]);
+        let mut class = FileIdBothDirectoryRestartInfo;
+        let mut names = Vec::new();
+        loop {
+            // SAFETY: the live handle has FILE_LIST_DIRECTORY access. The output
+            // buffer is aligned for FILE_ID_BOTH_DIR_INFO and sized in bytes.
+            if unsafe {
+                GetFileInformationByHandleEx(
+                    file.as_raw_handle(),
+                    class,
+                    page.0.as_mut_ptr().cast(),
+                    size_of::<Page>() as u32,
+                )
+            } == 0
+            {
+                let error = io::Error::last_os_error();
+                return if error.raw_os_error() == Some(ERROR_NO_MORE_FILES as i32) {
+                    Ok(names)
+                } else {
+                    Err(error)
+                };
+            }
+            class = FileIdBothDirectoryInfo;
+            let mut row = &page.0[..];
+            loop {
+                ensure(size_of_val(row) >= size_of::<FILE_ID_BOTH_DIR_INFO>())?;
+                // SAFETY: the first row is aligned, subsequent offsets are
+                // checked below. Only read the fixed header through this view.
+                let header = unsafe { &*row.as_ptr().cast::<FILE_ID_BOTH_DIR_INFO>() };
+                let next = header.NextEntryOffset as usize;
+                let len = header.FileNameLength as usize;
+                let start = offset_of!(FILE_ID_BOTH_DIR_INFO, FileName);
+                let limit = if next == 0 { size_of_val(row) } else { next };
+                ensure(limit <= size_of_val(row) && next % 8 == 0)?;
+                ensure(len > 0 && len % 2 == 0 && len <= limit.saturating_sub(start))?;
+                let wide = &row[start / 2..(start + len) / 2];
+                let name = OsString::from_wide(wide);
+                // Never let a malformed record turn join() into a new path.
+                ensure(!name
+                    .as_encoded_bytes()
+                    .iter()
+                    .any(|b| matches!(b, 0 | b'/' | b'\\' | b':')))?;
+                if name != "." && name != ".." {
+                    names.push(name);
+                }
+                if next == 0 {
+                    break;
+                }
+                row = &row[next / 2..];
+            }
+        }
     }
 
     fn info(file: &File) -> io::Result<BY_HANDLE_FILE_INFORMATION> {
@@ -152,20 +312,24 @@ mod platform {
         Ok(data)
     }
 
+    // Use the same identity before and after a disposition. Directory
+    // timestamps can change when a late writer creates a child.
+    pub(super) type FileId = (u32, u32, u32);
+
+    pub(super) fn file_id(file: &File) -> io::Result<FileId> {
+        let data = info(file)?;
+        ensure(data.nFileIndexHigh != 0 || data.nFileIndexLow != 0)?;
+        Ok((
+            data.dwVolumeSerialNumber,
+            data.nFileIndexHigh,
+            data.nFileIndexLow,
+        ))
+    }
+
     pub(super) fn verify(file: &File, path: &Path, directory: bool) -> io::Result<()> {
-        let current = OpenOptions::new()
-            .access_mode(FILE_READ_ATTRIBUTES)
-            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
-            .open(path)?;
-        let a = info(file)?;
-        let b = info(&current)?;
-        ensure(
-            (directory || a.nNumberOfLinks == 1)
-                && (a.nFileIndexHigh != 0 || a.nFileIndexLow != 0)
-                && a.dwVolumeSerialNumber == b.dwVolumeSerialNumber
-                && a.nFileIndexHigh == b.nFileIndexHigh
-                && a.nFileIndexLow == b.nFileIndexLow,
-        )
+        let current = attributes(path)?;
+        ensure(directory || info(file)?.nNumberOfLinks == 1)?;
+        ensure(file_id(file)? == file_id(&current)?)
     }
 
     pub(super) fn remove(file: &File, _: &Path, _: bool) -> io::Result<()> {
@@ -193,6 +357,23 @@ mod platform {
     use super::*;
     use std::os::unix::fs::MetadataExt;
 
+    pub(super) fn names(_: &File, path: &Path) -> io::Result<Vec<OsString>> {
+        fs::read_dir(path)?
+            .map(|entry| entry.map(|e| e.file_name()))
+            .collect()
+    }
+
+    pub(super) fn remove_child(path: &Path, verify: &dyn Fn() -> io::Result<()>) -> io::Result<()> {
+        retry(|| {
+            verify()?;
+            if fs::symlink_metadata(path)?.is_dir() {
+                fs::remove_dir_all(path)
+            } else {
+                fs::remove_file(path)
+            }
+        })
+    }
+
     pub(super) fn open(path: &Path, directory: bool) -> io::Result<File> {
         OpenOptions::new().read(true).write(!directory).open(path)
     }
@@ -213,6 +394,12 @@ mod platform {
 }
 
 impl Target {
+    fn names(&self) -> io::Result<Vec<OsString>> {
+        self.verify()?;
+        let file = self.file.as_ref().ok_or(ErrorKind::NotFound)?;
+        platform::names(file, &self.path)
+    }
+
     fn capture(path: PathBuf, directory: bool) -> io::Result<Self> {
         let exists = if directory {
             checked_directory(&path)?
@@ -250,10 +437,26 @@ impl Target {
     fn remove(&mut self) -> io::Result<()> {
         self.verify()?;
         if let Some(file) = &self.file {
+            // Don't retry a disposition on a nonempty directory. A late
+            // arrival belongs to a new confirmation, not this pass.
+            if self.directory {
+                ensure(platform::names(file, &self.path)?.is_empty())?;
+            }
             platform::remove(file, &self.path, self.directory)?;
             self.file = None; // commit a Windows delete-on-close before checking the path
         }
         self.verify()
+    }
+
+    #[cfg(windows)]
+    fn repin_directory(&mut self, original: platform::FileId) -> io::Result<()> {
+        // A successful disposition isn't evidence that the last close
+        // removed the directory. Never trust its name alone after closing.
+        let current = Self::capture(self.path.clone(), true)?;
+        let file = current.file.as_ref().ok_or(ErrorKind::NotFound)?;
+        ensure(platform::file_id(file)? == original)?;
+        *self = current;
+        Ok(())
     }
 }
 
@@ -277,6 +480,13 @@ struct Cleanup {
 
 impl Cleanup {
     fn capture(profile: PathBuf, cache: PathBuf) -> Result<Self, Failure> {
+        #[cfg(windows)]
+        {
+            platform::check_ancestors(profile.parent().ok_or(Failure::Profile)?)
+                .map_err(|_| Failure::Profile)?;
+            platform::check_ancestors(cache.parent().ok_or(Failure::Cache)?)
+                .map_err(|_| Failure::Cache)?;
+        }
         let profile = Target::capture(profile, true).map_err(|_| Failure::Profile)?;
         let marker = Target::capture(profile.path.join(PROFILE_LOCK), false)
             .map_err(|_| Failure::Profile)?;
@@ -317,13 +527,8 @@ impl Cleanup {
             .map_err(|_| Failure::Profile)?;
         } else if self.profile.file.is_some() {
             // An initially empty directory can only be removed non-recursively.
-            ensure(
-                fs::read_dir(&self.profile.path)
-                    .map_err(|_| Failure::Profile)?
-                    .next()
-                    .is_none(),
-            )
-            .map_err(|_| Failure::Profile)?;
+            let names = self.profile.names().map_err(|_| Failure::Profile)?;
+            ensure(names.is_empty()).map_err(|_| Failure::Profile)?;
         }
         self.verify_profile().map_err(|_| Failure::Profile)
     }
@@ -346,11 +551,11 @@ impl Cleanup {
         };
         self.verify_cache()?;
         if let Some(webview) = &mut self.webview {
-            for entry in fs::read_dir(&self.cache.path)? {
-                ensure(entry?.file_name() == "EBWebView")?;
+            for name in self.cache.names()? {
+                ensure(name == "EBWebView")?;
             }
             if webview.file.is_some() {
-                clear_children(&webview.path, None, || {
+                clear_children(webview, None, || {
                     verify_profile()?;
                     self.cache.verify()?;
                     webview.verify()
@@ -375,7 +580,7 @@ impl Cleanup {
         self.verify_cache()?;
         let marked = self.marker.file.is_some();
         if marked {
-            clear_children(&self.profile.path, Some(PROFILE_LOCK), || {
+            clear_children(&self.profile, Some(PROFILE_LOCK), || {
                 self.verify_profile()
             })?;
             self.profile.verify()?;
@@ -385,14 +590,27 @@ impl Cleanup {
     }
 
     fn finish_profile(&mut self, marked: bool) -> io::Result<()> {
+        #[cfg(windows)]
+        let original = self
+            .profile
+            .file
+            .as_ref()
+            .map(platform::file_id)
+            .transpose()?;
         let result = retry(|| {
             self.verify_profile()?;
             self.profile.remove()
         });
-        if result.is_err() && marked && self.profile.file.is_some() {
+        if result.is_err() && marked {
+            #[cfg(windows)]
+            if self.profile.file.is_none() {
+                self.profile
+                    .repin_directory(original.ok_or(ErrorKind::NotFound)?)?;
+            }
             // A late writer can make the final non-recursive removal fail.
             // Restore evidence only in the directory we still hold, never
             // overwrite a newly arrived lock, and require a fresh request.
+            ensure(self.profile.file.is_some())?;
             self.verify_profile()?;
             File::create_new(&self.marker.path)?;
         }
@@ -401,26 +619,17 @@ impl Cleanup {
 }
 
 fn clear_children(
-    dir: &Path,
+    dir: &Target,
     keep: Option<&str>,
     verify: impl Fn() -> io::Result<()>,
 ) -> io::Result<()> {
     verify()?;
-    for entry in fs::read_dir(dir)? {
-        let entry = entry?;
-        if keep.is_some_and(|name| entry.file_name() == name) {
+    // Collect names before mutating the directory so pages cannot be skipped.
+    for name in dir.names()? {
+        if keep.is_some_and(|keep| name == keep) {
             continue;
         }
-        let path = entry.path();
-        let directory = entry.file_type()?.is_dir();
-        retry(|| {
-            verify()?;
-            if directory {
-                fs::remove_dir_all(&path)
-            } else {
-                fs::remove_file(&path)
-            }
-        })?;
+        platform::remove_child(&dir.path.join(name), &verify)?;
     }
     Ok(())
 }
@@ -636,6 +845,97 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
+    fn windows_pinned_enumeration_restarts_and_reads_every_page() {
+        let f = Fixture::new();
+        let webview = f.cache.join("EBWebView");
+        fs::create_dir_all(&webview).unwrap();
+        let mut expected = Vec::new();
+        for i in 0..320 {
+            let name = format!("缓存 {i:03} 🖼 {}", "x".repeat(180));
+            let path = webview.join(&name);
+            if i % 8 == 0 {
+                fs::create_dir(&path).unwrap();
+                fs::write(path.join("子目录内容"), "").unwrap();
+            } else {
+                fs::write(&path, "").unwrap();
+            }
+            expected.push(OsString::from(name));
+        }
+        expected.sort();
+        let target = Target::capture(webview, true).unwrap();
+        for _ in 0..2 {
+            let mut actual = target.names().unwrap();
+            actual.sort();
+            assert_eq!(actual, expected);
+        }
+        drop(target);
+        f.remove().unwrap();
+        assert!(!f.profile.exists() && !f.cache.exists());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_lost_handle_cannot_authorize_a_replacement() {
+        let f = Fixture::new();
+        let mut profile = Target::capture(f.profile.clone(), true).unwrap();
+        let id = platform::file_id(profile.file.as_ref().unwrap()).unwrap();
+        profile.file = None;
+        fs::write(f.profile.join("late"), "keep").unwrap();
+        profile.repin_directory(id).unwrap();
+        profile.file = None;
+        fs::rename(&f.profile, f.root.join("moved")).unwrap();
+        fs::create_dir(&f.profile).unwrap();
+        fs::write(f.profile.join("later"), "keep").unwrap();
+        assert!(profile.repin_directory(id).is_err());
+        assert!(profile.file.is_none());
+        assert!(!f.profile.join(PROFILE_LOCK).exists());
+        assert!(f.profile.join("later").is_file());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_requests_are_scoped_to_a_fresh_nsis_directory() {
+        let f = Fixture::new();
+        assert!(begin_attempt(&f.root).is_err());
+        let dir = f
+            .root
+            .with_file_name(format!("ns{:x}.tmp", rand::random::<u64>()));
+        fs::create_dir(&dir).unwrap();
+        assert!(begin_attempt(&dir).is_err());
+        let path = dir.join(".qiuyue-delete-confirmed");
+        File::create_new(&path).unwrap();
+        begin_attempt(&dir).unwrap();
+        // An early failure (e.g. a missing manifest) left the empty file
+        // unclaimed. It still cannot start a second attempt in this directory.
+        assert!(begin_attempt(&dir).is_err());
+        assert!(path.is_file());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_cache_sharing_violation_requires_fresh_consent() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let f = Fixture::new();
+        let webview = f.cache.join("EBWebView");
+        fs::create_dir_all(&webview).unwrap();
+        let path = webview.join("Cookies");
+        fs::write(&path, "session").unwrap();
+        let held = OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&path)
+            .unwrap();
+        assert_eq!(f.remove(), Err(Failure::Cache));
+        drop(held);
+        assert_eq!(f.remove(), Err(Failure::Context));
+        assert!(path.exists() && f.profile.join("data/life.sqlite").exists());
+        f.retry().unwrap();
+        assert!(!f.profile.exists() && !f.cache.exists());
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn windows_sharing_violation_preserves_retry_entry() {
         use std::os::windows::fs::OpenOptionsExt;
         let f = Fixture::new();
@@ -806,7 +1106,10 @@ mod tests {
         let mut targets = Cleanup::capture(f.profile.clone(), f.cache.clone()).unwrap();
         request.remove().unwrap();
         targets.lock_profile().unwrap();
-        clear_children(&f.profile, Some(PROFILE_LOCK), || targets.verify_profile()).unwrap();
+        clear_children(&targets.profile, Some(PROFILE_LOCK), || {
+            targets.verify_profile()
+        })
+        .unwrap();
         targets.marker.remove().unwrap();
         fs::create_dir(f.profile.join(".webview")).unwrap();
         fs::write(f.profile.join(".webview/late"), "late").unwrap();
@@ -816,6 +1119,18 @@ mod tests {
         assert!(f.profile.join(".webview/late").exists());
         assert_eq!(f.remove(), Err(Failure::Context));
         f.retry().unwrap();
+    }
+
+    #[test]
+    fn final_failure_never_replaces_a_new_lock() {
+        let f = Fixture::new();
+        let mut targets = Cleanup::capture(f.profile.clone(), f.cache.clone()).unwrap();
+        targets.lock_profile().unwrap();
+        targets.marker.remove().unwrap();
+        let marker = f.profile.join(PROFILE_LOCK);
+        fs::write(&marker, "new owner").unwrap();
+        assert!(targets.finish_profile(true).is_err());
+        assert_eq!(fs::read(&marker).unwrap(), b"new owner");
     }
 
     #[cfg(unix)]
