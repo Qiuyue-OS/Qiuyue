@@ -126,12 +126,7 @@ Var AbortDialogText
 Var PayloadDir
 Var StageOwned
 Var DeleteAppDataCheckboxState
-
-; Start menu folder used by shortcuts.nsh and the uninstaller
-Var AppStartMenuFolder
-
-; Kept for Tauri's `shortcuts.nsh` (empty when not migrating from WiX)
-Var WixUninstallKey
+Var FailedDataDir
 
 ; Kept for Tauri's built-in language files (`olderOrUnknownVersionInstalled`)
 Var ExistingVersionKind
@@ -165,8 +160,157 @@ Var CmdLineInstallDir
 !include "process.nsh"
 !include "shell.nsh"
 
-; Functions built on top of the macros above
-!include "shortcuts.nsh"
+; Resolve the current user's known folders even when the directory hasn't been
+; created yet (CSIDL_FLAG_DONT_VERIFY). Never fall back to the public desktop.
+; The config has no startMenuFolder. MUI's skipped Start Menu page would still
+; substitute $(^Name) and check Programs\Qiuyue OS instead of Programs.
+Var ShortcutDir
+Var ShortcutPath
+Var ShortcutTemp
+Var ShortcutState
+Var ShortcutFailures
+!define QY_CSIDL_Programs 0x4002
+!define QY_CSIDL_Desktop 0x4010
+
+!macro ResolveShortcut location
+  StrCpy $0 ""
+  System::Call 'shell32::SHGetFolderPathW(p 0, i ${QY_CSIDL_${location}}, p 0, i 0, w .r0) i .r1'
+  StrCpy $ShortcutDir ""
+  ${If} $1 == 0
+  ${AndIf} $0 != ""
+    StrCpy $ShortcutDir "$0"
+    !if "${location}" == "Programs"
+      !if "${STARTMENUFOLDER}" != ""
+        StrCpy $ShortcutDir "$0\${STARTMENUFOLDER}"
+      !endif
+    !endif
+  ${EndIf}
+  StrCpy $ShortcutPath "$ShortcutDir\${PRODUCTNAME}.lnk"
+!macroend
+
+; Read the stored path without resolving a broken link or launching anything.
+; Keep state in named variables across shell.nsh calls, which clobber $0-$5.
+!macro ReadShortcutFunction prefix
+Function ${prefix}ReadShortcut
+  StrCpy $ShortcutState "foreign"
+  StrCpy $9 $ShortcutPath
+  System::Call 'kernel32::GetFileAttributesW(w r9) i .r0 ?e'
+  Pop $1
+  ${If} $0 = -1
+    ${If} $1 = 2 ; ERROR_FILE_NOT_FOUND
+      StrCpy $ShortcutState "missing"
+    ${EndIf}
+    Return
+  ${EndIf}
+  IntOp $0 $0 & 0x410 ; directory or reparse point
+  ${If} $0 <> 0
+    Return
+  ${EndIf}
+  !insertmacro ComHlpr_CreateInProcInstance ${CLSID_ShellLink} ${IID_IShellLink} r0 ""
+  ${If} $0 P<> 0
+    ${IUnknown::QueryInterface} $0 '("${IID_IPersistFile}",.r1)'
+    ${If} $1 P<> 0
+      ${IPersistFile::Load} $1 '(r9, ${STGM_READ}).r2'
+      ${If} $2 = 0
+        ${IShellLink::GetPath} $0 '(.r3, ${NSIS_MAX_STRLEN}, 0, 0).r2'
+        ${IShellLink::GetArguments} $0 '(.r4, ${NSIS_MAX_STRLEN}).r5'
+        ${If} $2 = 0
+        ${AndIf} $5 = 0
+        ${AndIf} $4 == ""
+          ${If} $3 == "$INSTDIR\${MAINBINARYNAME}.exe"
+            StrCpy $ShortcutState "owned"
+            ${IShellLink::GetWorkingDirectory} $0 '(.r4, ${NSIS_MAX_STRLEN}).r2'
+            ${If} $2 = 0
+            ${AndIf} $4 == $INSTDIR
+              ; A blank icon selects the executable's default icon (older links).
+              ${IShellLink::GetIconLocation} $0 '(.r4, ${NSIS_MAX_STRLEN}, .r5).r2'
+              ${If} $2 = 0
+              ${AndIf} $5 = 0
+                ${If} $4 == ""
+                ${OrIf} $4 == "$INSTDIR\${MAINBINARYNAME}.exe"
+                  StrCpy $ShortcutState "ready"
+                ${EndIf}
+              ${EndIf}
+            ${EndIf}
+          ${ElseIf} $3 == "$INSTDIR\${PRODUCTNAME}.exe"
+          ${AndIf} $OldMainBinaryName == "${PRODUCTNAME}.exe"
+            StrCpy $ShortcutState "owned"
+          ${EndIf}
+        ${EndIf}
+      ${EndIf}
+      ${IUnknown::Release} $1 ""
+    ${EndIf}
+    ${IUnknown::Release} $0 ""
+  ${EndIf}
+FunctionEnd
+!macroend
+!insertmacro ReadShortcutFunction ""
+!insertmacro ReadShortcutFunction "un."
+
+Function WriteShortcut
+  StrCpy $ShortcutState "failed"
+  StrCmp $ShortcutDir "" done
+  ; /NS and /UPDATE still migrate a proven old executable, never add links.
+  ${If} $NoShortcutMode = 1
+  ${OrIf} $UpdateMode = 1
+    StrCmp $OldMainBinaryName "${PRODUCTNAME}.exe" 0 done
+    Call ReadShortcut
+    StrCmp $ShortcutState "owned" stage done
+  ${EndIf}
+  ClearErrors
+  CreateDirectory "$ShortcutDir"
+  IfErrors done
+  Call ReadShortcut
+  StrCmp $ShortcutState "ready" done
+  StrCmp $ShortcutState "foreign" done
+
+  stage:
+  ; Stage separately. Only replace a verified link to this installation.
+  ClearErrors
+  SetOutPath "$INSTDIR"
+  InitPluginsDir
+  IfErrors failed
+  CreateShortcut "$PLUGINSDIR\$ShortcutTemp.lnk" "$INSTDIR\${MAINBINARYNAME}.exe" "" "$INSTDIR\${MAINBINARYNAME}.exe" 0
+  IfErrors failed
+  !insertmacro SetLnkAppUserModelId "$PLUGINSDIR\$ShortcutTemp.lnk"
+  StrCpy $0 "$PLUGINSDIR\$ShortcutTemp.lnk"
+  StrCpy $1 $ShortcutPath
+  StrCpy $2 2 ; MOVEFILE_COPY_ALLOWED for redirected folders
+  ${If} $ShortcutState == "owned"
+    StrCpy $2 3 ; also MOVEFILE_REPLACE_EXISTING
+  ${EndIf}
+  System::Call 'kernel32::MoveFileExW(w r0, w r1, i r2) i .r3'
+  StrCmp $3 0 failed
+  Call ReadShortcut
+  Return
+  failed:
+    StrCpy $ShortcutState "failed"
+  done:
+FunctionEnd
+
+!macro InstallShortcut location
+  !insertmacro ResolveShortcut ${location}
+  StrCpy $ShortcutTemp "${location}"
+  Call WriteShortcut
+  ${If} $ShortcutState != "ready"
+  ${AndIf} $NoShortcutMode <> 1
+  ${AndIf} $UpdateMode <> 1
+    StrCpy $ShortcutFailures "$ShortcutFailures$\r$\n$(Qy${location}) $ShortcutDir"
+  ${EndIf}
+  ClearErrors
+!macroend
+
+!macro RemoveShortcut location
+  !insertmacro ResolveShortcut ${location}
+  ${If} $ShortcutDir != ""
+    Call un.ReadShortcut
+    ${If} $ShortcutState == "owned"
+    ${OrIf} $ShortcutState == "ready"
+      !insertmacro UnpinShortcut "$ShortcutPath"
+      Delete "$ShortcutPath"
+    ${EndIf}
+  ${EndIf}
+!macroend
 
 ; Release any lingering bundled Node.js runtime process (`runtime\node\node.exe`)
 ; from the same `$INSTDIR` after `CheckIfAppIsRunning` closes the main binary,
@@ -176,33 +320,35 @@ Var CmdLineInstallDir
 !macro StopBundledRuntimeIfRunning executablePath
   ${If} ${FileExists} "${executablePath}"
     !insertmacro RestartManager_StartSession $RestartManagerSession
-    ${If} $RestartManagerSession != ""
-      !insertmacro RestartManager_RegisterFile $RestartManagerSession "${executablePath}"
-      ${If} $0 = 0
-        System::Call 'RSTRTMGR::RmGetList(p $RestartManagerSession, *i .r1, *i .r2, p 0, *i .r3) i .r0'
-        ${If} $0 = ${ERROR_MORE_DATA}
-          IntOp $0 $3 & ${RmRebootReasonPermissionDenied}
-          ${If} $0 <> 0
-            !insertmacro RestartManager_EndSession $RestartManagerSession
-            StrCpy $AbortReason "$(QyRuntimePermError)"
-            ${If} ${Silent}
-              !insertmacro WriteErrorToConsole "$(QyRuntimePermError)$\n"
-            ${EndIf}
-            Abort "$(QyRuntimePermError)"
+    StrCmp $RestartManagerSession "" runtime_check_failed
+    !insertmacro RestartManager_RegisterFile $RestartManagerSession "${executablePath}"
+    ${If} $0 = 0
+      System::Call 'RSTRTMGR::RmGetList(p $RestartManagerSession, *i .r1, *i .r2, p 0, *i .r3) i .r0'
+      ${If} $0 = ${ERROR_MORE_DATA}
+        IntOp $0 $3 & ${RmRebootReasonPermissionDenied}
+        ${If} $0 <> 0
+          !insertmacro RestartManager_EndSession $RestartManagerSession
+          StrCpy $AbortReason "$(QyRuntimePermError)"
+          ${If} ${Silent}
+            !insertmacro WriteErrorToConsole "$(QyRuntimePermError)$\n"
           ${EndIf}
-          System::Call 'RSTRTMGR::RmShutdown(p $RestartManagerSession, i ${RmForceShutdown}, p 0) i .r0'
-          ${If} $0 <> 0
-            !insertmacro RestartManager_EndSession $RestartManagerSession
-            StrCpy $AbortReason "$(QyRuntimeKillFailed)"
-            ${If} ${Silent}
-              !insertmacro WriteErrorToConsole "$(QyRuntimeKillFailed)$\n"
-            ${EndIf}
-            Abort "$(QyRuntimeKillFailed)"
-          ${EndIf}
+          Abort "$(QyRuntimePermError)"
         ${EndIf}
+        System::Call 'RSTRTMGR::RmShutdown(p $RestartManagerSession, i ${RmForceShutdown}, p 0) i .r0'
       ${EndIf}
-      !insertmacro RestartManager_EndSession $RestartManagerSession
     ${EndIf}
+    ; Registration, enumeration and shutdown all return zero on success.
+    ; Capture the result before EndSession clobbers the scratch registers.
+    ${If} $0 <> 0
+      !insertmacro RestartManager_EndSession $RestartManagerSession
+      runtime_check_failed:
+      StrCpy $AbortReason "$(QyRuntimeKillFailed)"
+      ${If} ${Silent}
+        !insertmacro WriteErrorToConsole "$(QyRuntimeKillFailed)$\n"
+      ${EndIf}
+      Abort "$(QyRuntimeKillFailed)"
+    ${EndIf}
+    !insertmacro RestartManager_EndSession $RestartManagerSession
   ${EndIf}
 !macroend
 
@@ -305,13 +451,6 @@ VIAddVersionKey "ProductVersion" "${VERSION}"
 
 ; One-click zero-wizard installer pages:
 ; Skip Welcome, License, InstallMode, Reinstall, Directory, Start Menu, and Finish pages.
-; Keep MUI_PAGE_STARTMENU registered (always skipped) so MUI_STARTMENU_WRITE_* /
-; MUI_STARTMENU_GETFOLDER macros remain valid for shortcuts.nsh and Section Uninstall.
-!if "${STARTMENUFOLDER}" != ""
-  !define MUI_STARTMENUPAGE_DEFAULTFOLDER "${STARTMENUFOLDER}"
-!endif
-!define MUI_PAGE_CUSTOMFUNCTION_PRE Skip
-!insertmacro MUI_PAGE_STARTMENU Application $AppStartMenuFolder
 
 ; Compact single progress bar install page (`compact-ui.dll`).
 !define MUI_PAGE_CUSTOMFUNCTION_SHOW ShowInstallProgress
@@ -371,16 +510,23 @@ LangString QyPanelMissing ${LANG_SIMPCHINESE} "控制面板文件缺失，已保
 LangString QyPanelMissing ${LANG_ENGLISH} "Control panel files are missing; your previous installation was kept. Download the installer again and retry."
 LangString QyRuntimePermError ${LANG_SIMPCHINESE} "权限不足，无法关闭秋月 OS 后台服务进程（node.exe）。请手动关闭后重试。"
 LangString QyRuntimePermError ${LANG_ENGLISH} "Insufficient permissions to close the Qiuyue OS background runtime (node.exe). Close it manually and retry."
-LangString QyRuntimeKillFailed ${LANG_SIMPCHINESE} "未能关闭秋月 OS 后台服务进程（node.exe）。请退出托盘程序或在任务管理器结束相关 node.exe 后重试。"
-LangString QyRuntimeKillFailed ${LANG_ENGLISH} "Could not close the Qiuyue OS background runtime (node.exe). Quit from the system tray or end the lingering node.exe process and retry."
-LangString QyShortcut ${LANG_SIMPCHINESE} "部分快捷方式未能创建，可直接从安装目录运行 ${MAINBINARYNAME}.exe："
-LangString QyShortcut ${LANG_ENGLISH} "A shortcut could not be created. Start ${MAINBINARYNAME}.exe directly from:"
+LangString QyRuntimeKillFailed ${LANG_SIMPCHINESE} "无法确认秋月 OS 后台服务已退出。请从托盘退出，必要时重启电脑后重试。"
+LangString QyRuntimeKillFailed ${LANG_ENGLISH} "Could not confirm the Qiuyue OS runtime has stopped. Quit from the tray or restart Windows and try again."
+LangString QyPrograms ${LANG_SIMPCHINESE} "开始菜单"
+LangString QyPrograms ${LANG_ENGLISH} "Start menu"
+LangString QyDesktop ${LANG_SIMPCHINESE} "桌面"
+LangString QyDesktop ${LANG_ENGLISH} "Desktop"
+LangString QyShortcut ${LANG_SIMPCHINESE} "以下位置的快捷方式未能创建或验证。请检查权限和同名文件。$ShortcutFailures$\r$\n可直接运行："
+LangString QyShortcut ${LANG_ENGLISH} "Could not create or verify these shortcuts. Check permissions and file names.$ShortcutFailures$\r$\nStart the app here:"
 LangString QyLaunchError ${LANG_SIMPCHINESE} "秋月 OS 已安装，但未能自动打开。请手动运行："
 LangString QyLaunchError ${LANG_ENGLISH} "Qiuyue OS was installed but could not open automatically. Start it here:"
 LangString QyUninstallConfirm ${LANG_SIMPCHINESE} "确定要卸载秋月 OS 吗？"
 LangString QyUninstallConfirm ${LANG_ENGLISH} "Uninstall Qiuyue OS?"
 LangString QyUninstallDeleteData ${LANG_SIMPCHINESE} "同时永久删除以下目录及其中的人设、长期记忆、配置和凭据吗？$\r$\n$\r$\n${QIUYUE_USER_DATA_DIR}$\r$\n$LOCALAPPDATA\${BUNDLEID}$\r$\n$\r$\n选择“否”可保留数据，重装后继续使用。"
 LangString QyUninstallDeleteData ${LANG_ENGLISH} "Also permanently delete these folders and their contents, including your persona, long-term memories, settings, and credentials?$\r$\n$\r$\n${QIUYUE_USER_DATA_DIR}$\r$\n$LOCALAPPDATA\${BUNDLEID}$\r$\n$\r$\nChoose No to keep your data for reinstallation."
+
+LangString QyCleanupFailed ${LANG_SIMPCHINESE} "无法确认以下数据已清理。请从托盘退出秋月 OS，核对文件夹归属、权限和链接后重试卸载。$\r$\n$FailedDataDir"
+LangString QyCleanupFailed ${LANG_ENGLISH} "Could not verify data removal. Quit Qiuyue OS from the tray, check folder ownership, permissions and links, then retry uninstalling.$\r$\n$FailedDataDir"
 
 Caption "$(QySetupTitle)"
 UninstallCaption "$(QyUninstallTitle)"
@@ -412,15 +558,29 @@ Function un.FinishUninstallProgress
   done:
 FunctionEnd
 
+!macro AcquireSetupMutex
+  ; The current-user registration and payload must have a single writer.
+  System::Call 'kernel32::CreateMutexW(p 0, i 0, w "Local\${BUNDLEID}.Setup") p.r0 ?e'
+  Pop $1
+  ; The OS closes the returned mutex handle with the installer process.
+  ${If} $1 = 183
+  ${OrIf} $0 P= 0
+    ${If} ${Silent}
+    ${OrIf} $PassiveMode = 1
+      !insertmacro WriteErrorToConsole "$(QyBusy)$\n"
+    ${Else}
+      MessageBox MB_ICONINFORMATION|MB_OK "$(QyBusy)"
+    ${EndIf}
+    SetErrorLevel 1618
+    Abort
+  ${EndIf}
+!macroend
+
 Function .onInit
-  StrCpy $WixUninstallKey ""
   StrCpy $ExistingVersionKind ""
   StrCpy $AbortReason ""
   StrCpy $AbortHint ""
   StrCpy $StageOwned 0
-  !if "${STARTMENUFOLDER}" != ""
-    StrCpy $AppStartMenuFolder "${STARTMENUFOLDER}"
-  !endif
 
   ${GetParameters} $InstallerArgs
   ${GetOptions} $InstallerArgs "/P" $PassiveMode
@@ -478,20 +638,7 @@ Function .onInit
     !insertmacro MULTIUSER_INIT
   !endif
 
-  ; The current-user registration and payload must have a single writer.
-  System::Call 'kernel32::CreateMutexW(p 0, i 0, w "Local\${BUNDLEID}.Setup") p.r0 ?e'
-  Pop $1
-  ; The OS closes the returned mutex handle with the installer process.
-  ${If} $1 = 183
-    ${If} ${Silent}
-    ${OrIf} $PassiveMode = 1
-      !insertmacro WriteErrorToConsole "$(QyBusy)$\n"
-    ${Else}
-      MessageBox MB_ICONINFORMATION|MB_OK "$(QyBusy)"
-    ${EndIf}
-    SetErrorLevel 1618
-    Abort
-  ${EndIf}
+  !insertmacro AcquireSetupMutex
 
   StrCpy $LaunchOnFinish 0
   ${If} $PassiveMode = 1
@@ -660,9 +807,9 @@ Section Install
   IfErrors incomplete
   ; Remove old main binary if it doesn't match new main binary name
   ReadRegStr $OldMainBinaryName SHCTX "${UNINSTKEY}" "MainBinaryName"
-  ${If} $OldMainBinaryName != ""
+  ${If} $OldMainBinaryName == "${PRODUCTNAME}.exe"
   ${AndIf} $OldMainBinaryName != "${MAINBINARYNAME}.exe"
-    Delete "$INSTDIR\$OldMainBinaryName"
+    Delete "$INSTDIR\${PRODUCTNAME}.exe"
   ${EndIf}
 
   ; A missing previous name is normal on a first install.
@@ -693,13 +840,9 @@ Section Install
   !endif
 
   IfErrors incomplete
-  ; Create Start Menu shortcut (respects `/NS` and `/UPDATE`)
-  !insertmacro MUI_STARTMENU_WRITE_BEGIN Application
-    Call CreateOrUpdateStartMenuShortcut
-  !insertmacro MUI_STARTMENU_WRITE_END
-
-  ; Create Desktop shortcut (respects `/NS` and `/UPDATE`)
-  Call CreateOrUpdateDesktopShortcut
+  StrCpy $ShortcutFailures ""
+  !insertmacro InstallShortcut Programs
+  !insertmacro InstallShortcut Desktop
 
   SetDetailsPrint textonly
   !ifmacrodef NSIS_HOOK_POSTINSTALL
@@ -707,17 +850,12 @@ Section Install
   !endif
 
   SetAutoClose true
-  ; /NS and /UPDATE deliberately leave missing shortcuts alone.
-  ${If} $NoShortcutMode <> 1
-  ${AndIf} $UpdateMode <> 1
-    ${IfNot} ${FileExists} "$DESKTOP\${PRODUCTNAME}.lnk"
-    ${OrIfNot} ${FileExists} "$SMPROGRAMS\$AppStartMenuFolder\${PRODUCTNAME}.lnk"
-      ${If} ${Silent}
-      ${OrIf} $PassiveMode = 1
-        !insertmacro WriteErrorToConsole "$(QyShortcut) $INSTDIR\${MAINBINARYNAME}.exe$\n"
-      ${Else}
-        MessageBox MB_ICONEXCLAMATION|MB_OK "$(QyShortcut)$\r$\n$INSTDIR\${MAINBINARYNAME}.exe"
-      ${EndIf}
+  ${If} $ShortcutFailures != ""
+    ${If} ${Silent}
+    ${OrIf} $PassiveMode = 1
+      !insertmacro WriteErrorToConsole "$(QyShortcut)$\r$\n$INSTDIR\${MAINBINARYNAME}.exe$\n"
+    ${Else}
+      MessageBox MB_ICONEXCLAMATION|MB_OK "$(QyShortcut)$\r$\n$INSTDIR\${MAINBINARYNAME}.exe"
     ${EndIf}
   ${EndIf}
   Goto complete
@@ -780,6 +918,17 @@ Function .onInstSuccess
   ${EndIf}
 FunctionEnd
 
+!macro CheckForData path
+  StrCpy $0 "${path}"
+  System::Call 'kernel32::GetFileAttributesW(w r0) i .r1 ?e'
+  Pop $2
+  IntCmp $1 -1 0 un_ask_delete un_ask_delete
+  ${If} $2 <> 2 ; ERROR_FILE_NOT_FOUND
+  ${AndIf} $2 <> 3 ; ERROR_PATH_NOT_FOUND
+    Goto un_ask_delete
+  ${EndIf}
+!macroend
+
 Function un.onInit
   StrCpy $PassiveMode 0
   StrCpy $UpdateMode 0
@@ -793,27 +942,39 @@ Function un.onInit
     !insertmacro MULTIUSER_UNINIT
   !endif
 
-  !insertmacro MUI_UNGETLANGUAGE
+  !if "${DISPLAYLANGUAGESELECTOR}" == "true"
+    !insertmacro MUI_UNGETLANGUAGE
+  !endif
 
-  ${un.GetParameters} $InstallerArgs
-  ${GetOptions} $InstallerArgs "/P" $PassiveMode
-  ${IfNot} ${Errors}
-    StrCpy $PassiveMode 1
+  ; FileFunc GetOptions accepts prefixes (e.g. /DELETEAPPDATA=false).
+  ; Compare complete arguments, ignoring the launch payload after /ARGS.
+  System::Call 'kernel32::GetCommandLineW() p.r0'
+  System::Call 'shell32::CommandLineToArgvW(p r0, *i .r1) p.r2'
+  ${If} $2 P= 0
+    SetErrorLevel 2
+    Abort
   ${EndIf}
+  StrCpy $3 $2
+  ${While} $1 > 1
+    IntPtrOp $3 $3 + ${NSIS_PTR_SIZE}
+    IntOp $1 $1 - 1
+    System::Call '*$3(w .r4)'
+    ${If} $4 == "/ARGS"
+      ${Break}
+    ${ElseIf} $4 == "/P"
+      StrCpy $PassiveMode 1
+    ${ElseIf} $4 == "/UPDATE"
+    ${OrIf} $4 == "/REPAIR"
+      StrCpy $UpdateMode 1
+    ${ElseIf} $4 == "/DELETEAPPDATA"
+      StrCpy $DeleteAppDataCheckboxState 1
+    ${EndIf}
+  ${EndWhile}
+  System::Call 'kernel32::LocalFree(p r2)'
+  !insertmacro AcquireSetupMutex
 
-  ${GetOptions} $InstallerArgs "/UPDATE" $UpdateMode
-  ${IfNot} ${Errors}
-    StrCpy $UpdateMode 1
-  ${EndIf}
-
-  ; Delete app data without user interaction (e.g. in silent or passive mode)
-  ${GetOptions} $InstallerArgs "/DELETEAPPDATA" $DeleteAppDataCheckboxState
-  ${IfNot} ${Errors}
-    StrCpy $DeleteAppDataCheckboxState 1
-  ${EndIf}
-
-  ; Interactive uninstall confirms before opening the compact progress window,
-  ; and defaults to keeping `%APPDATA%\QiuyueOS` (MB_DEFBUTTON2) to protect memories.
+  ; Only an affirmative response authorizes deletion. A failed MessageBox
+  ; must be treated like No. The legacy cache may be the only remaining data.
   ${IfNot} ${Silent}
   ${AndIf} $PassiveMode <> 1
   ${AndIf} $UpdateMode <> 1
@@ -821,8 +982,14 @@ Function un.onInit
       Abort
     un_confirm_ok:
     ${If} $DeleteAppDataCheckboxState <> 1
-    ${AndIf} ${FileExists} "${QIUYUE_USER_DATA_DIR}\*.*"
-      MessageBox MB_YESNO|MB_ICONEXCLAMATION|MB_DEFBUTTON2 "$(QyUninstallDeleteData)" IDNO un_keep_data
+      ; Only skip the second question if both roots are positively absent.
+      !insertmacro CheckForData "${QIUYUE_USER_DATA_DIR}"
+      !insertmacro CheckForData "$LOCALAPPDATA\${BUNDLEID}"
+      Goto un_keep_data
+      un_ask_delete:
+      MessageBox MB_YESNO|MB_ICONEXCLAMATION|MB_DEFBUTTON2 "$(QyUninstallDeleteData)" IDYES un_delete_data
+        Goto un_keep_data
+      un_delete_data:
         StrCpy $DeleteAppDataCheckboxState 1
       un_keep_data:
     ${EndIf}
@@ -849,6 +1016,64 @@ Section Uninstall
   !insertmacro StopBundledRuntimeIfRunning "$INSTDIR\runtime\node\node.exe"
 
   SetDetailsPrint none
+
+  ; Leave the install and profile directories before removing anything.
+  ; Run the installed binary's non-UI operation while retry is still possible.
+  ClearErrors
+  ${If} $DeleteAppDataCheckboxState = 1
+  ${AndIf} $UpdateMode <> 1
+    SetShellVarContext current
+    StrCpy $FailedDataDir "${QIUYUE_USER_DATA_DIR}$\r$\n$LOCALAPPDATA\${BUNDLEID}"
+    InitPluginsDir
+    StrCmp $PLUGINSDIR "" cleanup_failed
+    SetOutPath "$PLUGINSDIR"
+    IfErrors cleanup_failed
+    StrCmp $APPDATA "" cleanup_failed
+    StrCmp $LOCALAPPDATA "" cleanup_failed
+    ReadRegStr $0 HKCU "${UNINSTKEY}" "UninstallString"
+    StrCmp $0 "$\"$INSTDIR\uninstall.exe$\"" 0 cleanup_failed
+    ; A plain desktop launch (including /ARGS) has no private request in
+    ; its working directory. Never persist consent in the install or profile.
+    IfFileExists "$INSTDIR\runtime\runtime-manifest.json" 0 cleanup_failed
+    ClearErrors
+    FileOpen $1 "$PLUGINSDIR\.qiuyue-delete-confirmed" w
+    IfErrors cleanup_failed
+    FileClose $1
+    ExecWait '"$INSTDIR\${MAINBINARYNAME}.exe" --uninstall-delete-app-data "${QIUYUE_USER_DATA_DIR}" "$LOCALAPPDATA\${BUNDLEID}"' $0
+    IfErrors cleanup_failed
+    StrCmp $0 "10" profile_failed
+    StrCmp $0 "11" cache_failed
+    StrCmp $0 "0" 0 cleanup_failed
+    ; An older shell might ignore this switch and exit zero. Require a
+    ; positive receipt from the cleanup operation in this private directory.
+    IfFileExists "$PLUGINSDIR\.qiuyue-delete-complete" 0 cleanup_failed
+    IfFileExists "${QIUYUE_USER_DATA_DIR}" profile_failed
+    IfFileExists "$LOCALAPPDATA\${BUNDLEID}" cache_failed
+    Goto cleanup_done
+    profile_failed:
+      StrCpy $FailedDataDir "${QIUYUE_USER_DATA_DIR}"
+      Goto cleanup_failed
+    cache_failed:
+      StrCpy $FailedDataDir "$LOCALAPPDATA\${BUNDLEID}"
+    cleanup_failed:
+      SetOutPath "$TEMP"
+      StrCpy $AbortReason "$(QyCleanupFailed)"
+      StrCpy $AbortHint ""
+      ${If} ${Silent}
+        !insertmacro WriteErrorToConsole "$AbortReason$\n"
+      ${EndIf}
+      SetErrorLevel 2
+      Abort "$AbortReason"
+    cleanup_done:
+  ${EndIf}
+  SetOutPath "$TEMP"
+
+  ; Read targets before deleting the executable they reference.
+  ${If} $UpdateMode <> 1
+    !insertmacro DeleteAppUserModelId
+    !insertmacro RemoveShortcut Programs
+    !insertmacro RemoveShortcut Desktop
+  ${EndIf}
 
   ; Delete main executable
   Delete "$INSTDIR\${MAINBINARYNAME}.exe"
@@ -886,35 +1111,6 @@ Section Uninstall
   {{/each}}
   RMDir "$INSTDIR"
 
-  ; Remove shortcuts if not updating
-  ${If} $UpdateMode <> 1
-    !insertmacro DeleteAppUserModelId
-
-    ; Remove start menu shortcut
-    !insertmacro MUI_STARTMENU_GETFOLDER Application $AppStartMenuFolder
-    !insertmacro IsShortcutTarget "$SMPROGRAMS\$AppStartMenuFolder\${PRODUCTNAME}.lnk" "$INSTDIR\${MAINBINARYNAME}.exe"
-    Pop $ShortcutTargetMatches
-    ${If} $ShortcutTargetMatches = 1
-      !insertmacro UnpinShortcut "$SMPROGRAMS\$AppStartMenuFolder\${PRODUCTNAME}.lnk"
-      Delete "$SMPROGRAMS\$AppStartMenuFolder\${PRODUCTNAME}.lnk"
-      RMDir "$SMPROGRAMS\$AppStartMenuFolder"
-    ${EndIf}
-    !insertmacro IsShortcutTarget "$SMPROGRAMS\${PRODUCTNAME}.lnk" "$INSTDIR\${MAINBINARYNAME}.exe"
-    Pop $ShortcutTargetMatches
-    ${If} $ShortcutTargetMatches = 1
-      !insertmacro UnpinShortcut "$SMPROGRAMS\${PRODUCTNAME}.lnk"
-      Delete "$SMPROGRAMS\${PRODUCTNAME}.lnk"
-    ${EndIf}
-
-    ; Remove desktop shortcuts
-    !insertmacro IsShortcutTarget "$DESKTOP\${PRODUCTNAME}.lnk" "$INSTDIR\${MAINBINARYNAME}.exe"
-    Pop $ShortcutTargetMatches
-    ${If} $ShortcutTargetMatches = 1
-      !insertmacro UnpinShortcut "$DESKTOP\${PRODUCTNAME}.lnk"
-      Delete "$DESKTOP\${PRODUCTNAME}.lnk"
-    ${EndIf}
-  ${EndIf}
-
   ; Remove registry information for add/remove programs
   !if "${INSTALLMODE}" == "both"
     DeleteRegKey SHCTX "${UNINSTKEY}"
@@ -932,22 +1128,13 @@ Section Uninstall
     DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${PRODUCTNAME}"
   ${EndIf}
 
-  ; Delete app data if confirmed by the user or `/DELETEAPPDATA`, and not updating.
-  ; Aligns with `default_os_data_dir()` (`%APPDATA%\QiuyueOS`).
+  ; Remove the install settings only after confirmed cleanup.
   ${If} $DeleteAppDataCheckboxState = 1
   ${AndIf} $UpdateMode <> 1
-    ; Clear the install location $INSTDIR from registry
-    DeleteRegKey SHCTX "${MANUPRODUCTKEY}"
-    DeleteRegKey /ifempty SHCTX "${MANUKEY}"
-
-    ; Clear the install language from registry
+    DeleteRegValue HKCU "${MANUPRODUCTKEY}" ""
     DeleteRegValue HKCU "${MANUPRODUCTKEY}" "Installer Language"
     DeleteRegKey /ifempty HKCU "${MANUPRODUCTKEY}"
     DeleteRegKey /ifempty HKCU "${MANUKEY}"
-
-    SetShellVarContext current
-    RmDir /r "$APPDATA\QiuyueOS"
-    RmDir /r "$LOCALAPPDATA\${BUNDLEID}"
   ${EndIf}
 
   SetDetailsPrint textonly
@@ -990,8 +1177,4 @@ Function GetPreviousInstallLocation
   ReadRegStr $PreviousInstallDir SHCTX "${UNINSTKEY}" "UninstallString"
   StrCpy $PreviousInstallDir $PreviousInstallDir -1 1
   ${GetParent} $PreviousInstallDir $PreviousInstallDir
-FunctionEnd
-
-Function Skip
-  Abort
 FunctionEnd

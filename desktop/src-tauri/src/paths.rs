@@ -3,6 +3,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use sha2::{Digest, Sha256};
 
+pub const PROFILE_LOCK: &str = ".qiuyue-desktop.lock";
+
 #[derive(Debug, Clone)]
 pub struct LaunchLayout {
     pub portable: bool,

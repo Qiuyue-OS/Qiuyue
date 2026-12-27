@@ -225,6 +225,42 @@ test('verifyCompactUiPe validates compiled PE32 RT_DIALOG resources and rejects 
   assert.throws(() => verifyCompactUiPe(missingVerStr), /1028/);
 });
 
+test('create and verify each current-user shortcut at the same path, even with no Start Menu subfolder', () => {
+  // With no startMenuFolder the Tauri helper writes Programs\\Qiuyue OS.lnk.
+  // A skipped MUI Start Menu page still defaults its variable to $(^Name).
+  assert.equal(config.bundle.windows.nsis.startMenuFolder, undefined);
+  assert.doesNotMatch(installer, /!insertmacro MUI_STARTMENU_(?:WRITE_BEGIN|GETFOLDER)/);
+  const install = installer.slice(installer.indexOf('Section Install'), installer.indexOf('Function .onInstFailed'));
+  assert.match(install, /!insertmacro InstallShortcut Programs.*\r?\n\s*!insertmacro InstallShortcut Desktop/);
+  const write = installer.slice(installer.indexOf('Function WriteShortcut'), installer.indexOf('FunctionEnd', installer.indexOf('Function WriteShortcut')));
+  assert.match(write, /ClearErrors\s+CreateDirectory .*\s+IfErrors/);
+  assert.match(write, /SetOutPath "\$INSTDIR"[\s\S]*CreateShortcut .*"\$INSTDIR\\\$\{MAINBINARYNAME\}\.exe" "" "\$INSTDIR\\\$\{MAINBINARYNAME\}\.exe"/);
+  assert.match(write, /Call ReadShortcut[\s\S]*CreateShortcut[\s\S]*Call ReadShortcut/);
+  assert.match(installer, /IPersistFile::Load[\s\S]*IShellLink::GetPath[\s\S]*IShellLink::GetArguments/);
+  assert.doesNotMatch(installer, /!include "shortcuts.nsh"|!insertmacro IsShortcutTarget/);
+});
+
+test('explicit deletion verifies the result before removing any retry entry, even without a legacy cache', () => {
+  const init = installer.slice(installer.indexOf('Function un.onInit'), installer.indexOf('Section Uninstall'));
+  assert.match(init, /QyUninstallDeleteData\)" IDYES un_delete_data\s+Goto un_keep_data\s+un_delete_data:\s+StrCpy \$DeleteAppDataCheckboxState 1/);
+  assert.doesNotMatch(init, /GetOptions\} .*"\/DELETEAPPDATA"/, 'GetOptions accepts prefixes such as /DELETEAPPDATA=false');
+  const section = installer.slice(installer.indexOf('Section Uninstall'));
+  const cleanup = section.indexOf('--uninstall-delete-app-data');
+  const stopped = section.indexOf('!insertmacro StopBundledRuntimeIfRunning');
+  const abort = section.indexOf('Abort "$AbortReason"', cleanup);
+  assert.ok(stopped > 0 && stopped < cleanup && cleanup < abort);
+  for (const action of ['Delete "$INSTDIR\\${MAINBINARYNAME}.exe"', 'Delete "$INSTDIR\\uninstall.exe"', 'DeleteRegKey HKCU "${UNINSTKEY}"']) {
+    assert.ok(abort < section.indexOf(action), action);
+  }
+  assert.match(section.slice(stopped, cleanup), /\$DeleteAppDataCheckboxState = 1\s+\$\{AndIf\} \$UpdateMode <> 1/);
+  assert.match(section.slice(cleanup, abort), /IfErrors [\s\S]*SetErrorLevel 2/);
+  assert.match(section.slice(cleanup, abort), /IfFileExists "\$PLUGINSDIR\\\.qiuyue-delete-complete" 0 cleanup_failed/);
+  const lib = readFileSync(new URL('src/lib.rs', tauriRoot), 'utf8');
+  const handler = lib.indexOf('uninstall::handle_request()');
+  assert.ok(handler > 0 && handler < lib.indexOf('tauri_plugin_single_instance::init'));
+  assert.doesNotMatch(section, /RMDir\s+\/r\s+/i);
+});
+
 test('the one-click installer verifies the replacement before moving a marked runtime', () => {
   const extract = installer.indexOf('{{#each resources}}');
   const validate = installer.indexOf('IfFileExists "$PayloadDir\\runtime\\dist\\cli.js"');
@@ -244,7 +280,8 @@ test('the one-click installer verifies the replacement before moving a marked ru
   // Uninstaller optional "Delete app data" must remove %APPDATA%\QiuyueOS (matching paths.rs default_os_data_dir),
   // never the unused %APPDATA%\${BUNDLEID} folder.
   const uninstall = installer.slice(installer.indexOf('Section Uninstall'));
-  assert.match(uninstall, /RmDir\s+\/r\s+"\$APPDATA\\QiuyueOS"/i);
+  assert.match(uninstall, /ExecWait .*--uninstall-delete-app-data "\$\{QIUYUE_USER_DATA_DIR\}" "\$LOCALAPPDATA\\\$\{BUNDLEID\}"/);
+  assert.match(uninstall, /IfFileExists "\$\{QIUYUE_USER_DATA_DIR\}" profile_failed\s+IfFileExists "\$LOCALAPPDATA\\\$\{BUNDLEID\}" cache_failed/);
   assert.doesNotMatch(uninstall, /RmDir\s+\/r\s+"\$APPDATA\\\$\{BUNDLEID\}"/i);
 });
 
@@ -303,7 +340,10 @@ test('installer.nsi applies compact ChangeUI after MUI pages, never aborts silen
   assert.match(pathsRs, /let app_folder = "QiuyueOS";/);
   assert.match(installer, /!define QIUYUE_USER_DATA_DIR "\$APPDATA\\QiuyueOS"/);
   assert.match(installer, /MessageBox MB_YESNO\|MB_ICONEXCLAMATION\|MB_DEFBUTTON2 "\$\(QyUninstallDeleteData\)"/);
-  assert.match(installer, /RmDir \/r "\$APPDATA\\QiuyueOS"/);
+  const cleanup = readFileSync(new URL('src/uninstall.rs', tauriRoot), 'utf8');
+  assert.match(cleanup, /dirs::data_dir\(\),\s*dirs::data_local_dir\(\)/);
+  assert.match(cleanup, /roaming\.join\("QiuyueOS"\)/);
+  assert.ok(cleanup.includes('local.join("' + config.identifier + '")'));
 
   // Preserve full CLI and `tauri-plugin-updater` flag compatibility.
   for (const flag of ['/P', '/NS', '/UPDATE', '/NOAUTORUN', '/R', '/ARGS', '/DELETEAPPDATA']) {

@@ -2,6 +2,8 @@ mod paths;
 mod proxy;
 mod runtime;
 mod tray;
+#[cfg(any(windows, test))]
+mod uninstall;
 
 use paths::{autostart_entry, is_isolated_launch, resolve_launch_layout};
 use proxy::{mark_close_notice_dismissed, read_close_notice_dismissed};
@@ -372,6 +374,9 @@ fn quit_app(app: AppHandle, state: State<'_, Arc<AppState>>) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[cfg(windows)]
+    uninstall::handle_request();
+
     let isolated = is_isolated_launch();
     let mut builder = tauri::Builder::default();
 
@@ -407,7 +412,7 @@ pub fn run() {
 
             // Acquire a per-data-dir advisory lock unconditionally so default launches and
             // explicit `--data-dir <default_dir>` launches can never double-manage the same profile.
-            let lock_path = layout.data_dir.join(".qiuyue-desktop.lock");
+            let lock_path = layout.data_dir.join(paths::PROFILE_LOCK);
             let lock_file = match OpenOptions::new()
                 .create(true)
                 .truncate(false)
