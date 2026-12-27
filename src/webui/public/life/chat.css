@@ -134,6 +134,14 @@
 }
 .life-chat .life-chat-log > div:first-child .life-chat-message { padding-top: 0; }
 .life-chat .life-chat-message.grouped { padding-top: .65em; }
+.life-chat .life-chat-break {
+  margin-top: 1.25em;
+  padding-top: .8em;
+  border-top: 1px solid #c1d1ff45;
+  color: var(--chat-muted);
+  text-align: center;
+  font-size: .8em;
+}
 .life-chat time {
   grid-column: 1 / -1;
   color: var(--chat-muted);

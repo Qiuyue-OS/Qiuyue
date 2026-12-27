@@ -105,6 +105,18 @@ test('an adjacent single-photo source opens its original and never replaces an u
   assert.equal(field('.life-chat-source'), null);
 });
 
+test('a retained story can open its exact older source without copying unrelated attachments or keeping forgotten data', async t => {
+  const { show, field, scrolled } = mount(t);
+  await show({ focusId: photo.id, messages: [voice], stories: [story] });
+  assert.match(scrolled.at(-1)!.textContent!, /From the park/);
+  assert.equal(field('figure img').getAttribute('src'), '/benches');
+  assert.equal(field('img[src="/park"]'), null);
+  assert.ok(field('.life-chat-break'));
+  await show({ focusId: photo.id, messages: [voice], stories: [] });
+  assert.equal(field('img[src="/benches"]'), null);
+  assert.equal(field('.life-chat-break'), null);
+});
+
 test('focus changes while mounted scroll to the exact message and never keep removed sources or artwork', async t => {
   const { show, scrolled, field, click } = mount(t);
   await show({ focusId: drawing.id });

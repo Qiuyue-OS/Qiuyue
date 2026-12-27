@@ -52,6 +52,19 @@ async function fixture(t: TestContext, maxHistory = 20) {
     assert.equal(outcome.status, 'success');
     return { actionId: outcome.id as string, id: outcome.result.message_id as string, at: outcome.result.at as number };
   };
+  // Extend one actual Local Chat receipt with distinct IDs at the same
+  // timestamp, exercising the rowid tie-break without 205 tool calls.
+  const fillOutgoing = async () => {
+    const sample = await share({ text: 'Line 0' });
+    const copy = store.db.prepare(`INSERT INTO actions(id,action_key,fingerprint,kind,args,source_ids,status,result,created_at,conversation,chat_action)
+      SELECT :action,:action,fingerprint,kind,json_set(args,'$.text',:text),source_ids,status,
+        json_set(result,'$.id',:message,'$.message_id',:message),created_at,conversation,chat_action FROM actions WHERE id=:sample`);
+    store.transaction(() => {
+      for (let i = 1; i < 205; i++) copy.run({
+        action: 'a:' + crypto.randomUUID(), message: 'lmsg_' + crypto.randomUUID(), sample: sample.actionId, text: 'Line ' + i,
+      });
+    });
+  };
   const incoming = (args: Record<string, unknown>) => {
     const result = host.manage(target.instanceId, 'send', args) as LocalChatManageSendResult;
     return store.messageById(result.conversation, result.messageId)!;
@@ -79,7 +92,7 @@ async function fixture(t: TestContext, maxHistory = 20) {
       return readLifeHistory(db, scope);
     } finally { db.close(); }
   };
-  return { store, gallery, thought, host, runtime, incoming, share, upload, draw, read };
+  return { store, gallery, thought, host, runtime, incoming, share, upload, draw, read, fillOutgoing };
 }
 
 test('Life uses only the selected private chat, sender and confirmed Local Chat receipts, even after cache eviction', async t => {
@@ -170,7 +183,7 @@ test('Life follows indexed uploads and previously shared drawings, excluding tri
   const hidden = await draw();
   await share({ media: [hidden], room_id: 'study' });
   const first = await draw([{ eventId: photo.id, index: 1 }, { eventId: other.id, index: 0 }, { drawingId: hidden }]);
-  const shared = await share({ text: 'First sketch', media: [first] });
+  const shared = await share({ text: 'First sketch', media: [first], reply_to: photo.source!.messageId });
   const second = await draw([{ drawingId: first }]);
   const revision = await share({ media: [second] });
   const separate = await draw([{ eventId: guest.id, index: 0 }, { eventId: trigger.id, index: 8 }]);
@@ -259,8 +272,10 @@ test('Life emits only same-origin, authorized media and omits invalid or no long
 });
 
 test('Life bounds the timeline while verifying older reply targets outside the visible window', async t => {
-  const { store, incoming, share, read } = await fixture(t, 1);
+  const { store, incoming, share, upload, draw, read } = await fixture(t, 1);
   const guest = incoming({ senderId: 'guest', text: 'Guest' });
+  const token = upload();
+  const photo = incoming({ text: 'Source', uploadTokens: [upload(), token] });
   const original = incoming({ text: '0' });
   for (let i = 1; i < 205; i++) {
     const messageId = 'lmsg_' + crypto.randomUUID();
@@ -270,7 +285,72 @@ test('Life bounds the timeline while verifying older reply targets outside the v
     });
   }
   assert.deepEqual(read().messages.map(m => m.text), Array.from({ length: 200 }, (_, i) => String(i + 5)));
-  await share({ text: 'Older message', reply_to: original.source!.messageId });
-  await share({ text: 'Older guest', reply_to: guest.source!.messageId });
-  assert.deepEqual(read().messages.slice(-2).map(m => m.text), ['204', 'Older message']);
+  const drawing = await draw([{ eventId: photo.id, index: 1 }]);
+  const sent = await share({ text: 'Older message', reply_to: original.source!.messageId, media: [drawing] });
+  await share({ text: 'Older guest', reply_to: guest.source!.messageId, media: [drawing] });
+  const { messages, stories } = read();
+  assert.deepEqual(messages.slice(-2).map(m => m.text), ['204', 'Older message']);
+  assert.deepEqual(stories.map(s => s.id), [sent.id]);
+  assert.deepEqual(stories[0]?.entries.map(m => m.text), ['Source', '0', 'Older message']);
+  assert.deepEqual(stories[0]?.entries[0]?.media, [{ kind: 'image', url: '/api/apps/local_main/local-chat/media/' + token }]);
+  store.forget(photo.id);
+  assert.deepEqual(read().stories[0]?.entries.map(m => m.text), ['0', 'Older message']);
+  store.forget(original.id);
+  assert.deepEqual(read().stories, []);
+});
+
+test('Life keeps old artwork and verified replies across busy chat windows without reviving redacted or guest sends', async t => {
+  const { store, incoming, share, upload, draw, read, thought, fillOutgoing } = await fixture(t, 1);
+  const photo = incoming({ text: 'Source', uploadTokens: [upload()] });
+  const guest = incoming({ senderId: 'guest', text: 'Guest' });
+  const base = await draw([{ eventId: photo.id, index: 0 }]);
+  const first = await share({ text: 'First', media: [base] });
+  const note = await share({ text: 'Which colors?' });
+  const guestOnly = await draw();
+  const hidden = await share({ text: 'Guest art', reply_to: guest.source!.messageId, media: [guestOnly] });
+  thought.triggers.add(guest.id);
+  await share({ text: 'Guest response', media: [guestOnly] });
+  thought.triggers.clear();
+  const unknown = await share({ text: 'Unconfirmed', media: [guestOnly] });
+  store.db.prepare("UPDATE actions SET status='unknown' WHERE id=?").run(unknown.actionId);
+  const forgotten = incoming({ text: 'Forget this' });
+  thought.sources.add(forgotten.id);
+  await share({ text: 'Redacted', media: [guestOnly] });
+  thought.sources.clear();
+  await fillOutgoing();
+  const revision = await draw([{ drawingId: base }, { drawingId: guestOnly }]);
+  await share({ text: 'Guest follow-up', reply_to: hidden.id, media: [revision] });
+  const edit = await share({ text: 'Edit', media: [revision], reply_to: note.id });
+  store.forget(forgotten.id);
+  const history = read();
+  assert.equal(history.messages.length, 200);
+  assert.deepEqual(history.messages.slice(-2).map(m => m.text), ['Line 204', 'Edit']);
+  assert.deepEqual(history.stories.map(s => s.id), [edit.id, first.id]);
+  assert.deepEqual(history.stories[0]?.entries.map(m => m.text), ['Source', 'First', 'Which colors?', 'Edit']);
+  assert.doesNotMatch(JSON.stringify(history), /Guest|Unconfirmed|Redacted|private/);
+  assert.ok(!JSON.stringify(history).includes(encodeURIComponent(guestOnly)));
+  store.db.prepare("UPDATE events SET source=json_remove(source,'$.instance','$.own') WHERE id=?").run(guest.id);
+  assert.deepEqual(read(), history);
+  // Evidence can expire even when the guest action survives retention.
+  store.setAside([guest.id]);
+  store.retain(1, Date.now() + 2 * 86_400_000);
+  assert.deepEqual(read(), history);
+  store.forget(photo.id);
+  assert.deepEqual(read().stories[0]?.entries.map(m => m.text), ['First', 'Which colors?', 'Edit']);
+});
+
+test('Life caps the retained gallery at 24 shares and each story at 12 entries independently of chat', async t => {
+  const { share, draw, read, fillOutgoing } = await fixture(t, 1);
+  const shares: string[] = [];
+  let previous: string | undefined;
+  for (let i = 0; i < 25; i++) {
+    previous = await draw(previous ? [{ drawingId: previous }] : []);
+    shares.push((await share({ media: [previous], text: 'Sketch ' + i })).id);
+  }
+  await fillOutgoing();
+  const { messages, stories } = read();
+  assert.deepEqual(messages.map(m => m.text), Array.from({ length: 200 }, (_, i) => 'Line ' + (i + 5)));
+  assert.deepEqual(stories.map(s => s.id), shares.slice(-24).reverse());
+  assert.deepEqual(stories[0]?.entries.map(m => m.id), shares.slice(-12));
+  assert.deepEqual(stories.at(-1)?.entries.map(m => m.id), shares.slice(0, 2));
 });

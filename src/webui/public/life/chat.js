@@ -182,6 +182,11 @@ function Composer({ canSend, notice, onSend }) {
 export function LifeChat({ name, messages, stories, focusId, canSend, notice, onSend, openStory, avatarUrl }) {
   // Keep only the selection in state. Refreshes may remove an image or its provenance.
   const [view, setView] = useState(null);
+  // A retained story can outlast the recent chat window. Show just the
+  // selected source with a visible break before the recent conversation.
+  const older = focusId && !messages.some(item => item.id === focusId)
+    ? stories.flatMap(story => story.entries).find(item => item.id === focusId) : undefined;
+  if (older) messages = [older, ...messages];
   const focus = messages.find(message => message.id === focusId);
   const index = messages.findIndex(item => item.id === view?.id);
   const message = messages[index];
@@ -257,9 +262,10 @@ export function LifeChat({ name, messages, stories, focusId, canSend, notice, on
         </div>`}
         ${messages.map((item, i) => html`<div key=${item.id} ref=${item === message ? target : null}
           class=${fold && item === previous ? 'life-chat-quoted' : undefined}>
+          ${older && i === 1 && html`<div class="life-chat-break">${t('Recent messages', '以下是最近的消息')}</div>`}
           ${source && item === message && html`<${Source} name=${name} source=${source}
             onClick=${image => fold ? show(source.id, image) : openStory(story.id)} />`}
-          <${Message} message=${item} previous=${fold && item === message ? null : messages[i - 1]}
+          <${Message} message=${item} previous=${(fold && item === message) || (older && i === 1) ? null : messages[i - 1]}
             name=${name} avatarUrl=${avatarUrl} show=${show}
             selected=${item === message ? media : null} story=${byId.get(item.id)} openStory=${openStory} />
         </div>`)}
