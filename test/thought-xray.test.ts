@@ -724,7 +724,7 @@ test('local chat workbench uses unified header, symmetric inline sender bar, and
   await show();
   // Unified header with badge and action controls; redundant modal footer removed.
   assert.equal(root.querySelector('.local-chat-modal .modal-foot'), null);
-  assert.equal(root.querySelector('.local-chat-instance-badge')?.textContent, 'local_main');
+  assert.equal(root.querySelector('.local-chat-instance-badge')?.textContent, 'Local Chat');
   assert.ok(root.querySelector('.modal-head-actions .local-chat-xray-toggle'));
   assert.ok(root.querySelector('.modal-head-actions .modal-close-btn'));
   // Empty state renders inline guide inside empty-wrap and no separate side-by-side sender box in fields.
@@ -770,11 +770,12 @@ test('X-Ray labels invocations without inferring a receipt and clears retained t
   assert.equal(root.querySelectorAll('.thought-xray-card').length, 5);
   for (const card of root.querySelectorAll('.thought-xray-card')) {
     const visible = card.textContent!;
-    assert.match(visible, /Group · tea/);
+    assert.match(visible, /Group chat/);
     assert.match(visible, /Old note/);
     assert.match(visible, /Search memories.*Save memory.*No new memories/s);
     assert.doesNotMatch(visible, /Sent|Responded|__send_message|local:desk|run-|remember/);
-    for (const { instanceId } of instanceMeta) assert.ok(visible.includes('Send message · Local Chat · ' + instanceId));
+    assert.doesNotMatch(visible, /desk|other|Technical details/);
+    for (const n of [1, 2]) assert.ok(visible.includes('Send message · Local Chat · Account ' + n));
     assert.equal(Boolean(card.querySelector('a[href="#/workbench/health"]')), card.getAttribute('data-outcome') === 'unknown');
   }
   await show(rows, { instanceMeta, forgetRevision: { dbId: 'b', forgetSeq: 0 } });

@@ -61,6 +61,6 @@ export function runtimeState(overview, live, stale = false) {
   if (paused) return state(t('Paused', '已暂停'), 'warn', t('Paused', '已暂停'), liveNotice);
   if (!ready) return state(t('Starting', '正在启动'), 'info', t('Starting', '正在启动'), liveReconnecting ? liveNotice : null);
   const label = t('Running', '运行中');
-  const detail = liveConnected ? `${label} · ${phases()[phase] ?? phase}` : label;
+  const detail = liveConnected && Object.hasOwn(phases(), phase) ? `${label} · ${phases()[phase]}` : label;
   return state(label, 'ok', detail, liveNotice);
 }

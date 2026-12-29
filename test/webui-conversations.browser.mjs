@@ -1,0 +1,327 @@
+// Run after npm run build. Set PLAYWRIGHT_MODULE and CHROMIUM_PATH as needed.
+// Real management assets and login, synthetic operator data and transport.
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { WebUi } from '../dist/webui/server.js';
+
+const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || 'playwright-core');
+const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH, headless: true });
+const dir = mkdtempSync(join(tmpdir(), 'conversation-browser-'));
+const configPath = join(dir, 'config.json');
+writeFileSync(configPath, '{}');
+const operator = randomUUID();
+const app = new WebUi(configPath, operator, WebUi.paths(configPath));
+const server = await app.listen('127.0.0.1', 0);
+const base = 'http://127.0.0.1:' + server.address().port;
+
+async function run(width, lang, colorScheme) {
+  const mobile = width <= 760;
+  const context = await browser.newContext({ viewport: { width, height: mobile ? width === 320 ? 640 : 812 : 870 }, colorScheme });
+  const page = await context.newPage();
+  page.setDefaultTimeout(5000);
+  await page.addInitScript(() => {
+    window.EventSource = class {
+      constructor() {
+        queueMicrotask(() => this.onmessage?.({ data: JSON.stringify({
+          type: 'snapshot', connected: true, status: {}, items: [],
+        }) }));
+      }
+      close() {}
+    };
+  });
+  const failures = [], writes = [], reads = [];
+  const txt = (en, zh) => lang === 'zh' ? zh : en;
+  const name = txt('Qiuyue', '秋月');
+  // Avoid crossing midnight when comparing the gap and group markers.
+  const now = new Date().setHours(18, 5, 0, 0);
+  const overview = {
+    lang, identityName: name, config: { valid: true, hash: 'config' }, daemon: { running: true, changed: [], startedAt: now - 500_000 },
+    status: { paused: false, lifeEnabled: true, ready: true, actions: [], memories: 12, pendingEvents: 0, modelCallsToday: 2 },
+    activity: {}, counts: {}, live: { connected: true }, forgetRevision: { dbId: 'fixture', forgetSeq: 0, lastForgetTraceId: 0 },
+    onboarding: { configValid: true, ready: true, modelReady: true, configExists: true, personaExists: true, hasEvents: true,
+      hasEnabledChat: true, localChatInstalled: true, localChatInstances: [
+        { enabled: true, instanceId: 'local_private', accountId: 'desk', defaultRoom: 'main', defaultSenderName: txt('Sky', '云舟') },
+      ] },
+  };
+  const platforms = [{ platform: 'local', label: 'Local' }, { platform: 'telegram', label: 'Telegram' }];
+  const makeRoom = (key, accountAlias, chatType, displayName, text) => {
+    const local = key === 'home' || key === 'lounge';
+    const roomId = local ? key === 'home' ? 'main' : 'lounge' : '1234567890';
+    const accountId = local ? 'desk' : 'secret_account_' + key[0];
+    const platform = local ? 'local' : 'telegram';
+    return {
+      key, platform, instanceId: local ? 'local_private' : 'private_slot_' + key[0], accountId, accountAlias, chatType, roomId,
+      conversationRef: [platform, accountId, chatType, roomId].join(':'), displayName, pinned: key === 'home', readOnly: !local,
+      capabilities: { canSend: local, canUpload: local, canXray: local }, lastAt: now - key.length * 60000,
+      snippet: { text, speakerRole: local ? 'resident' : 'peer', speakerName: txt('Xiaoman', '小满') },
+    };
+  };
+  const book = txt('Weekend reading', '周末读书会'), west = txt('West', '西岸'), east = txt('East', '东岸');
+  const rooms = [
+    makeRoom('home', '', 'private', null, txt('I kept a seat for you by the window.', '我在窗边给你留了一个座位。')),
+    makeRoom('a-group', west, 'group', book, txt('See you at the library', '周六图书馆见')),
+    makeRoom('b-group', east, 'group', book, txt('What are you reading?', '你们最近在读什么？')),
+    makeRoom('a-private', west, 'private', txt('Xiaoman', '小满'), txt('How about Saturday?', '周六怎么样？')),
+    makeRoom('b-private', east, 'private', txt('Xiaoman', '小满'), txt('Good morning', '早上好')),
+    makeRoom('lounge', '', 'group', txt('Garden', '小花园'), txt('Coffee?', '喝咖啡吗？')),
+  ];
+  const localMessages = [
+    ['owner', txt('Are you still at the bookshop?', '还在书店吗？')],
+    ['resident', txt('Yes. The rain has just stopped.', '在啊。外面的雨刚停。')],
+    ['resident', txt('The window is open.', '窗户也打开了。')],
+    ['owner', txt('I will walk over after work.', '下班后我从河边走过来。')],
+    ['resident', rooms[0].snippet.text],
+  ];
+  const moments = ['read', 'create', 'diary', 'rest'].map((category, index) => ({
+    id: 'private-record-' + index, category, at: now - (index + 1) * 3600000,
+    title: [txt('Reading about tides', '读了一篇关于潮汐的文章'), txt('A rainy alley', '雨后的小巷'),
+      txt('A page in the diary', '写下一页日记'), txt('A quiet break', '休息片刻')][index],
+    provenance: { verified: true, triggerKinds: ['life_wake'] }, detail: { recordId: 'private-record-' + index },
+  }));
+  let revision = 'r1', conflict = false, denied = false, offline = false, historyDenied = false;
+  let slow, release, stalled;
+  page.on('pageerror', error => failures.push(error.message));
+  page.on('console', msg => { if (/secret_account_|private_slot_|private-record-|raw-request/.test(msg.text())) failures.push('leak'); });
+  await context.route('**/*', async route => {
+    const req = route.request(), url = new URL(req.url()), path = url.pathname, query = url.searchParams;
+    if (url.origin !== base) { failures.push('external request'); return route.abort(); }
+    if (!path.startsWith('/api/')) return route.continue();
+    const reply = (json, status = 200) => route.fulfill({ status, json });
+    if (req.method() !== 'GET') {
+      writes.push([path, req.postDataJSON()]);
+      if (path === '/api/apps/local_private/local-chat/uploads') return reply({ token: 'local-photo.png' });
+      if (path !== '/api/apps/local_private/local-chat') { failures.push('unexpected write'); return reply({}, 400); }
+      localMessages.push(['owner', req.postDataJSON().text]);
+      return reply({ ok: true, conversation: rooms[0].conversationRef, roomType: 'private', roomId: 'main', messageId: 'sent' });
+    }
+    reads.push(path + url.search);
+    if (path === '/api/overview') return reply(overview);
+    if (path === '/api/life-feed') return reply({ revision, items: moments.filter(row => ['all', row.category].includes(query.get('category'))) });
+    if (path === '/api/conversations') {
+      if (offline || denied) return reply({ error: 'raw-request' }, denied ? 403 : 503);
+      const items = rooms.filter(room => (!query.get('q') || room.displayName?.includes(query.get('q')))
+        && ['all', room.platform].includes(query.get('platform')) && ['all', room.chatType].includes(query.get('type')));
+      return reply({ revision, platforms, items });
+    }
+    const room = rooms.find(room => path === '/api/conversations/' + room.key + '/messages');
+    if (!room) return reply({});
+    if (historyDenied) return reply({ error: 'raw-request' }, 404);
+    if (conflict && query.has('before')) {
+      conflict = false;
+      revision = 'r2';
+      return reply({ code: 'revision_mismatch' }, 409);
+    }
+    if (room.key === slow) { stalled(); await release.promise; }
+    const items = room.key === 'home' ? localMessages.map(([speakerRole, text], i) => ({
+      id: 'm' + i, at: now + i * 10000 + (i >= 3 ? 600000 : 0), speakerRole, text, media: [],
+    })) : [
+      { id: 'e:1', at: now - 20000, speakerRole: 'peer', speakerName: txt('Xiaoman', '小满'), text: room.snippet.text,
+        media: [{ available: false, url: 'https://example.invalid/secret_account_' }] },
+      { id: 'a:2', at: now, speakerRole: 'resident', text: room.accountAlias || name, delivery: { status: 'unknown', needsVerification: true } },
+    ];
+    if (room.key === 'b-private') {
+      items.unshift(...Array.from({ length: 35 }, (_, i) => ({
+        id: 'history-' + i, at: now - 200000 + i * 1000, speakerRole: 'peer', speakerName: 'Sam', text: 'Line ' + i,
+      })));
+    }
+    return reply({ revision, conversation: room, items, hasMore: !query.has('before'), nextBefore: 'older' });
+  });
+  const capture = async file => {
+    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
+    assert.ok(overflow <= 1, 'overflow ' + overflow);
+    assert.doesNotMatch(await page.locator('body').innerText(), /secret_account_|private_slot_|local_private|raw-request|Technical details|技术详情/);
+    if (process.env.SCREENSHOTS) await page.screenshot({ path: join(process.env.SCREENSHOTS, file + '-' + width + '.png') });
+  };
+  const visible = text => page.getByText(text, { exact: true }).first().waitFor();
+  const row = i => page.locator('.conversation-row').nth(i);
+  const back = () => page.locator('.conversation-back').click();
+  const input = page.locator('.thread-dock textarea');
+  try {
+    assert.ok((await context.request.post(base + '/login', { form: { token: operator } })).ok());
+    await page.goto(base + '/#/overview');
+    await page.locator('.moment').first().waitFor();
+    assert.equal(await page.locator('.moment').count(), 4);
+    assert.ok(!reads.some(path => path.startsWith('/api/events/recent')));
+    await capture('overview');
+    const feed = page.locator('.autonomous-feed');
+    await feed.evaluate(el => el.scrollIntoView({ block: 'center' }));
+    const head = await feed.locator('.feed-heading').boundingBox();
+    const all = await feed.locator('.feed-all').boundingBox();
+    assert.ok(Math.abs(head.y + head.height / 2 - all.y - all.height / 2) < 4);
+    if (mobile) await capture('recent');
+    await page.locator('.autonomous-feed .feed-all').click();
+    await page.locator('.autonomous-feed .feed-filters').waitFor();
+    const records = page.locator('.moment summary');
+    await records.nth(3).waitFor();
+    assert.equal((await feed.locator('.feed-filters').boundingBox()).x, (await records.first().boundingBox()).x);
+    await capture('activity');
+    await records.first().press('Enter');
+    await visible('private-record-0');
+    await records.nth(1).press('Space');
+    await visible('private-record-1');
+    assert.equal(await page.locator('.moment details[open]').count(), 1);
+    await capture('expanded');
+    await records.nth(1).click();
+    assert.equal(await page.locator('.moment details[open]').count(), 0);
+    await page.locator('.autonomous-feed .feed-filters button').nth(2).click();
+    await page.waitForFunction(() => document.querySelectorAll('.moment').length === 1);
+    await page.goto(base + '/#/overview');
+    await page.locator('.hero-shortcut-primary').click();
+    await input.waitFor();
+    assert.equal(await page.locator('.conversation-message.mine').count(), 2);
+    assert.equal(await page.locator('.thought-xray').count(), 0);
+    assert.equal(await page.locator('.message-author').count(), 0);
+    assert.equal(await page.locator('.thread-stamp').count(), 2);
+    assert.equal(await page.locator('.conversation-message.joined').count(), 1);
+    assert.equal(await page.locator('.thread-dock input[type=text]').count(), 0);
+    const dock = page.locator('.thread-dock');
+    const initialHeight = (await dock.boundingBox()).height;
+    if (mobile) assert.ok(initialHeight >= 60 && initialHeight <= 72, 'dock height ' + initialHeight);
+    const [picker, body, send] = await Promise.all(['.local-chat-attach-btn', 'textarea', '.local-chat-send-btn']
+      .map(selector => dock.locator(selector).boundingBox()));
+    assert.ok(picker.x < body.x && body.x < send.x && Math.abs(picker.y - send.y) < 4 && Math.abs(body.y - send.y) < 4);
+    assert.doesNotMatch(await page.locator('.thread-head').innerText(), /Account 1|账号 1/);
+    await capture('local');
+    await page.locator('.thread-head summary').press('Enter');
+    await page.locator('.message-record time').first().waitFor();
+    assert.equal(await page.locator('.message-record time').count(), localMessages.length);
+    await page.locator('.thread-head summary').press('Space');
+    await page.locator('.sender-toggle').click();
+    await dock.locator('input[type=text]').fill('Sunny');
+    await page.locator('.sender-toggle').click();
+    await visible(txt('Sending as', '发言人') + ' · Sunny');
+    await input.fill('First');
+    await input.press('Shift+Enter');
+    await input.pressSequentially('Next');
+    assert.ok((await dock.boundingBox()).height > initialHeight);
+    await input.fill('More words '.repeat(80));
+    assert.ok((await input.boundingBox()).height <= 168);
+    await input.fill('');
+    await page.locator('.sender-toggle').click();
+    await dock.locator('input[type=text]').fill(txt('Sky', '云舟'));
+    await page.locator('.sender-toggle').click();
+    assert.equal((await dock.boundingBox()).height, initialHeight);
+    await input.fill('draft only');
+    await page.locator('.thread-dock input[type=file]').setInputFiles({
+      name: 'test.png', mimeType: 'image/png', buffer: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRnkAAAAASUVORK5CYII=', 'base64'),
+    });
+    await page.locator('.local-chat-attachments img').waitFor();
+    if (mobile) await back();
+    await row(1).click();
+    await page.locator('.thread-readonly').waitFor();
+    await page.keyboard.press('Enter');
+    assert.equal(await page.locator('.thread-dock, .local-chat-composer').count(), 0);
+    assert.equal(writes.length, 0);
+    await capture('external');
+    const residentName = page.locator('.conversation-message.mine .message-author');
+    assert.equal(await residentName.innerText(), name);
+    assert.equal(await page.locator('.conversation-message:not(.mine) .message-author').innerText(), txt('Xiaoman', '小满'));
+    await page.locator('.conversation-bubble').first().click();
+    assert.equal(await page.locator('.message-record details[open]').count(), 0);
+    assert.ok(await page.locator('.message-record a[href="#/workbench/health"]').count());
+    if (mobile) await back();
+    await row(0).click();
+    await input.waitFor();
+    assert.equal(await input.inputValue(), 'draft only');
+    assert.equal(await page.locator('.local-chat-attachments img').count(), 1);
+    await input.dispatchEvent('compositionstart');
+    await input.press('Enter');
+    await input.dispatchEvent('compositionend');
+    assert.equal(writes.length, 0);
+    await input.press('Enter');
+    await page.locator('.conversation-bubble').filter({ hasText: 'draft only' }).waitFor();
+    assert.equal(writes.length, 2);
+    assert.equal(writes[1][1].roomId, 'main');
+    if (mobile) await back();
+    await row(3).click();
+    await page.locator('.thread-readonly').waitFor();
+    assert.equal(await residentName.innerText(), name);
+    await capture('private');
+    assert.equal(await page.locator('.thread-dock').count(), 0);
+    if (mobile) await back();
+    await row(4).click();
+    const stream = page.locator('.thread-stream');
+    await stream.getByText('Line 1', { exact: true }).waitFor();
+    await stream.evaluate(el => { el.scrollTop = 440; });
+    await page.locator('.thread-latest').waitFor();
+    const position = () => stream.evaluate(el => el.scrollTop);
+    const saved = await position();
+    await Promise.all([
+      page.waitForResponse(r => r.url().includes('b-private/messages')),
+      page.evaluate(() => window.dispatchEvent(new Event('online'))),
+    ]);
+    assert.ok(Math.abs(await position() - saved) < 2);
+    if (mobile) {
+      await back();
+      await row(4).click();
+      await page.locator('.thread-latest').waitFor();
+      assert.ok(Math.abs(await position() - saved) < 2);
+      await back();
+    }
+    await page.locator('.conversation-filters select').selectOption('telegram');
+    await page.locator('.conversation-types button').last().click();
+    await page.waitForFunction(() => document.querySelectorAll('.conversation-row').length === 2);
+    await page.locator('.conversation-filters input').fill('unmatched');
+    await visible(txt('No matching conversations', '没找到匹配的对话'));
+    await page.locator('.conversation-filters input').fill(book);
+    await row(1).waitFor();
+    await capture('list');
+    await row(1).click();
+    await page.locator('.conversation-bubble').filter({ hasText: east }).waitFor();
+    if (mobile) {
+      await back();
+      assert.equal(await page.locator('.conversation-filters input').inputValue(), book);
+      assert.equal(await page.locator('.conversation-filters select').inputValue(), 'telegram');
+    } else {
+      slow = 'a-group';
+      release = Promise.withResolvers();
+      const waiting = new Promise(resolve => { stalled = resolve; });
+      await row(0).click();
+      await waiting;
+      await row(1).click();
+      await page.locator('.conversation-bubble').filter({ hasText: east }).waitFor();
+      release.resolve();
+      slow = undefined;
+      assert.doesNotMatch(await page.locator('.thread-stream').innerText(), new RegExp(west));
+      conflict = true;
+      await Promise.all([page.waitForResponse(r => r.url().includes('revision=r2')), page.locator('.thread-more').click()]);
+      await page.locator('.conversation-bubble').filter({ hasText: east }).waitFor();
+      assert.equal(await page.locator('.thread-dock').count(), 0);
+      offline = true;
+      await page.locator('.conversation-filters input').fill('unavailable');
+      await page.locator('.read-notice[role=alert]').waitFor();
+      offline = false;
+      await page.locator('.read-notice button').click();
+      await visible(txt('No matching conversations', '没找到匹配的对话'));
+      historyDenied = true;
+      await page.locator('.conversation-filters input').fill('');
+      await page.locator('.read-notice[role=alert]').waitFor();
+      assert.equal(await page.locator('.conversation-message, .local-chat-composer, .conversation-row').count(), 0);
+      historyDenied = false;
+      denied = true;
+      await page.locator('.read-notice button').click();
+      await visible(txt('Operator access required.', '需要管理权限。'));
+      assert.equal(await page.locator('.conversation-row, .thread-stream, .thread-dock').count(), 0);
+    }
+    assert.deepEqual(failures, []);
+    console.log(JSON.stringify({ width, lang, colorScheme, initialHeight, writes: writes.map(([path]) => path), failures }));
+  } catch (error) {
+    console.error((await page.locator('body').innerText()).slice(-1100), failures);
+    throw error;
+  } finally { await context.close(); }
+}
+
+try {
+  await run(1440, 'zh', 'light');
+  await run(375, 'en', 'dark');
+  await run(320, 'zh', 'dark');
+} finally {
+  await browser.close();
+  app.close();
+  server.closeAllConnections();
+  server.close();
+  rmSync(dir, { recursive: true, force: true });
+}

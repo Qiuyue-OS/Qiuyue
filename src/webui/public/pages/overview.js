@@ -1,3 +1,6 @@
+import { useId } from 'preact/hooks';
+import { ReplySummary } from '../local-chat.js';
+import { TechnicalDetails } from '../technical-details.js';
 import { sourceKindLabel } from '../memory-modals.js';
 import { useCurrentLive } from './chronicle.js';
 import { wakeLabel } from '../feed-model.js';
@@ -10,18 +13,11 @@ import { useSection } from '../navigation.js';
 import { ago, api, Badge, Card, ContextNote, duration, EmptyState, failed, html, Loading, money, number, Tabs, t, time, toast, Toggle, useAsync, useEffect, useOperation, useState } from '../lib.js';
 import { fileLabel, reasonLabel, ServiceActionModal, useServiceAction } from '../service-actions.js';
 import { Icon } from '../icons.js';
+import { Moments } from '../moments.js';
 import { ActivityFeed } from '../activity-feed.js';
 import { ReplayCaptureModal } from '../replay-capture.js';
 import { computeOverallReplyStatus } from '../reply-status.js';
 import { AppViewModal, buildLocalChatInstance, notifyAppReload } from './apps.js';
-
-function recentActions(actions, liveItems) {
-  const live = new Map(liveItems.map(item => [item.id, item]));
-  return (actions ?? []).slice(0, 12).map(action => live.get(action.id) ?? ({
-    id: action.id, at: action.createdAt, type: 'action', actionKind: action.kind, title: action.kind,
-    text: JSON.stringify(action.args), state: action.status, source: action.conversation,
-  }));
-}
 
 function ServiceControls({ overview, refresh, state, stale }) {
   const [confirm, setConfirm] = useState(null);
@@ -72,17 +68,15 @@ function Logs() {
   <//>`;
 }
 
-function StoredRecentEvents({ onExpand }) {
+function StoredRecentEvents() {
   const state = useAsync(signal => api('/api/events/recent?limit=12', { signal }));
   const [seed, setSeed] = useState(null);
   if (!state.data) return html`<${Loading} state=${state} />`;
   const items = state.data?.items ?? [];
-  return html`<${Card} title=${html`<span class="feed-heading"><${Icon} name="pulse" />${items.length ? t('Recent recorded events', '近期已保存事件') : t('Recent moments', '最近发生')}</span>`}
-    actions=${items.length
-      ? html`<a class="button ghost tiny" href="#/workbench/replay">${t('Replay drafts ↗', '回放样本集 ↗')}</a>`
-      : onExpand ? html`<button class="feed-all" onClick=${onExpand}>${t('View all', '查看全部')} <span>↗</span></button>` : null}>
+  return html`<${Card} title=${html`<span class="feed-heading"><${Icon} name="pulse" />${t('Recorded events', '已保存事件')}</span>`}
+    actions=${html`<a class="button ghost tiny" href="#/workbench/replay">${t('Replay drafts ↗', '回放样本集 ↗')}</a>`}>
     ${items.length ? html`<div class="compact-list">
-      ${items.slice(0, 6).map(ev => html`<div key=${ev.id} class="compact-list-item">
+      ${items.map(ev => html`<div key=${ev.id} class="compact-list-item">
         <div class="row between wrap">
           <span class="row wrap small">
             <strong>${ev.actorName ?? sourceKindLabel(ev.kind)}</strong>
@@ -178,7 +172,7 @@ function OnboardingCard({ overview, refresh, onSetup, onDismiss, ready, stale })
         throw new Error(t('Could not confirm Local Chat setup. Check Apps before retrying.', '未确认本地对话已启用，请先到「应用与账号」核对。'));
       }
       if (result.reloadError) {
-        toast(t(`local-chat enabled (${result.instanceId}); hot-reload note: ${result.reloadError}`, `已启用本地对话（${result.instanceId}）；热重载提示：${result.reloadError}`), 'warn');
+        toast(t('Local Chat enabled. Check the reload status in Apps.', '已启用本地对话，请在应用与账号中核对重载状态。'), 'warn');
       } else if (result.reload) {
         notifyAppReload(result.reload);
       } else {
@@ -249,6 +243,7 @@ function activeIssues(overview, live) {
 }
 
 function Attention({ overview, hiddenSetup, issues }) {
+  const group = useId();
   const { config, daemon, status, context, service, onboarding } = overview;
   const unknown = (status?.actions ?? []).filter(action => action.status === 'unknown').length;
   const credentials = issues.some(issue => issue.category === 'auth') ? [] : context?.credentials?.problems ?? [];
@@ -261,23 +256,28 @@ function Attention({ overview, hiddenSetup, issues }) {
       <a href="#/config/raw">${t('Repair', '修复配置')}</a>
     </div>` : null}
     ${issues.map(issue => html`<div class="attention-item bad" key=${[issue.target, issue.category, issue.at].join('/')}>
-      <${Icon} name="alert" /><${ModelIssue} issue=${issue} desktop=${overview.desktop?.desktop} />
+      <${Icon} name="alert" /><${ModelIssue} issue=${issue} desktop=${overview.desktop?.desktop} recordGroup=${group} />
     </div>`)}
     ${!daemon.running && service?.lastError && !issues.some(issue => issue.target === 'service') ? html`<div class="attention-item bad">
-      <${Icon} name="alert" /><details><summary>${t('The service stopped unexpectedly', '服务上次没有正常启动或退出')}</summary>
-        <p class="mono">${service.lastError}</p></details><a href="#/overview/logs">${t('View logs', '查看日志')}</a>
+      <${Icon} name="alert" /><${TechnicalDetails} group=${group} summary=${t('The service stopped unexpectedly', '服务上次没有正常启动或退出')} fields=${[]}>
+        <p class="mono">${service.lastError}</p><//><a href="#/overview/logs">${t('View logs', '查看日志')}</a>
     </div>` : null}
     ${credentials.length ? html`<div class="attention-item bad"><${Icon} name="key" />
       <span>${t('Some credentials need attention.', '部分凭据需要检查。')}</span><a href="#/models/credentials">${t('Check keys', '检查凭据')}</a>
     </div>` : null}
     ${unknown ? html`<div class="attention-item"><${Icon} name="alert" />
-      <span>${t(`${unknown} recent actions need verification. Check receipts before retrying.`, `近期有 ${unknown} 项行动待确认，请先核对结果再决定是否重试。`)}</span>
+      <${TechnicalDetails} group=${group}
+        summary=${t(`${unknown} recent actions need verification. Check receipts before retrying.`, `近期有 ${unknown} 项行动待确认，请先核对结果再决定是否重试。`)}
+        fields=${status.actions.filter(action => action.status === 'unknown').flatMap((action, index) => [
+          [t(`Action ID ${index + 1}`, `行动编号 ${index + 1}`), action.id],
+          [t(`Tool ${index + 1}`, `工具名 ${index + 1}`), action.kind],
+          [t(`Conversation ${index + 1}`, `会话标识 ${index + 1}`), action.conversation],
+        ])} />
       <a href="#/workbench/health">${t('Inspect receipts', '核对记录')}</a>
     </div>` : null}
-    ${changed ? html`<div class="attention-item"><${Icon} name="refresh" /><div>
-      ${t('Restart to apply changes to ', '以下修改将在重启后生效：')}${daemon.changed.map(fileLabel).join(t(', ', '、'))}
-      ${context ? html`<details><summary>${t('Impact on context', '对上下文的影响')}</summary><${ContextNote} context=${context} /></details>` : null}
-    </div></div>` : null}
+    ${changed ? html`<div class="attention-item"><${Icon} name="refresh" /><${TechnicalDetails} group=${group}
+      summary=${t('Restart to apply changes to ', '以下修改将在重启后生效：') + daemon.changed.map(fileLabel).join(t(', ', '、'))}
+      fields=${[]}>${context ? html`<${ContextNote} context=${context} />` : t('Restart required.', '需要重启。')}<//></div>` : null}
   </section>`;
 }
 
@@ -366,7 +366,7 @@ function Metrics({ status, current, context, budget }) {
   const ratio = tokens != null && limit > 0 ? Math.min(1, tokens / limit) : null;
   const metrics = [
     ['models', t('Model calls today', '今日模型调用'), budget?.modelCallsToday ?? current.modelCallsToday ?? status.modelCallsToday, '#/analytics'],
-    ['pulse', t('Actions this hour', '本小时行动'), current.actionsThisHour ?? status.actionsThisHour, '#/overview/timeline'],
+    ['pulse', t('Actions this hour', '本小时行动'), current.actionsThisHour ?? status.actionsThisHour, '#/overview/logs'],
     ['layers', t('Pending events', '待处理事件'), current.pendingEvents ?? status.pendingEvents, '#/workbench/health'],
   ];
   return html`<div class="overview-metrics">
@@ -417,9 +417,6 @@ export function Overview({ overview, live: snapshot, refresh, subtab, stale, onS
   const replyStatus = computeOverallReplyStatus({ overview, live });
   const issues = activeIssues(overview, live);
   const hasReplyIssue = issues.some(issue => issue.target === 'main' || issue.target === 'runtime');
-  const recent = issues.length ? live.items.filter(item =>
-    !(item.type === 'system' && issues.some(issue => issue.source === item.title && issue.at === item.at))
-      && !(hasReplyIssue && item.type === 'run' && ['failed', 'error'].includes(item.state))) : live.items;
   const showReplyStrip = ready && !(replyStatus.kind === 'error' && hasReplyIssue)
     && ['error', 'received', 'silent', 'unknown', 'interrupted', 'thinking'].includes(replyStatus.kind);
   const busy = current.busy;
@@ -446,7 +443,7 @@ export function Overview({ overview, live: snapshot, refresh, subtab, stale, onS
       <h1>${t('Overview', '运行总览')}</h1>
       <${Tabs} value=${tab} onChange=${setTab} tabs=${[
         ['now', t('Now', '此刻')],
-        ['timeline', t('Live activity', '实时动态'), live.items.length || undefined],
+        ['timeline', t('All activity', '全部动态')],
         ['logs', t('Logs & trace', '日志与追踪')],
       ]} />
     </header>
@@ -454,7 +451,7 @@ export function Overview({ overview, live: snapshot, refresh, subtab, stale, onS
     <div hidden=${tab !== 'now'} class="stack overview-now">
       ${showOnboarding ? html`<${OnboardingCard} overview=${overview} refresh=${refresh} onSetup=${onSetup}
         ready=${ready} stale=${stale} onDismiss=${() => setHideOnboarding(true)} />` : null}
-      <${Attention} issues=${issues} overview=${overview} hiddenSetup=${hideOnboarding} />
+      <${Attention} key=${revision} issues=${issues} overview=${actionsStale ? { ...overview, status: {} } : overview} hiddenSetup=${hideOnboarding} />
       <${JobNote} job=${overview.job} />
 
       <section class="overview-summary">
@@ -484,14 +481,9 @@ export function Overview({ overview, live: snapshot, refresh, subtab, stale, onS
       <div class="grid2 overview-grid">
         <div class="stack">
           ${showReplyStrip ? html`<div class=${`reply-status-strip tone-${replyStatus.tone || 'neutral'}`} data-reply-kind=${replyStatus.kind}>
-            <strong>${replyStatus.label}</strong>
-            ${replyStatus.kind === 'unknown' ? html`<a href="#/workbench/health">${t('Check receipts', '核查回执')}</a>` : null}
-            ${replyStatus.kind === 'error' ? html`<a href="#/overview/logs">${t('View logs', '查看日志')}</a>` : replyStatus.detail ? html`<span class="small muted">${replyStatus.detail}</span>` : null}
+            <${ReplySummary} status=${replyStatus} busy=${busy} />
           </div>` : null}
-          ${tab === 'now' ? (live.items.length
-            ? html`<${ActivityFeed} instanceMeta=${overview.instanceMeta} key=${revision} compact items=${recent} connected=${live.connected} onExpand=${() => setTab('timeline')} />`
-            : html`<${StoredRecentEvents} key=${revision} onExpand=${() => setTab('timeline')} />`) : null}
-          ${tab === 'now' && !actionsStale && status.actions?.length ? html`<${ActivityFeed} instanceMeta=${overview.instanceMeta} key=${`recent-${revision}`} compact title=${t('Recent actions', '最近行动')} limit=${12} items=${recentActions(status.actions, live.items)} />` : null}
+          ${tab === 'now' ? html`<${Moments} key=${revision} overview=${overview} live=${live} stale=${stale} compact onExpand=${() => setTab('timeline')} />` : null}
         </div>
         <div class="stack">
           <${Card} class="quick-status" title=${t('Service', '运行信息')} actions=${html`<a class="feed-all" href="#/workbench/health">${t('Health', '健康诊断')} <${Icon} name="next" /></a>`}>
@@ -515,7 +507,9 @@ export function Overview({ overview, live: snapshot, refresh, subtab, stale, onS
       </div>
     </div>
 
-    ${tab === 'timeline' ? html`<${ActivityFeed} instanceMeta=${overview.instanceMeta} key=${revision} items=${live.items} connected=${live.connected} />` : null}
+    ${tab === 'timeline' ? html`<${Moments} key=${revision} overview=${overview} live=${live} stale=${stale} />` : null}
+    ${tab === 'logs' && !stale ? html`<${ActivityFeed} title=${t('Live diagnostics', '实时诊断')} instanceMeta=${overview.instanceMeta} key=${revision} items=${live.items} connected=${live.connected} />
+      <${StoredRecentEvents} key=${`events-${revision}`} />` : null}
     <div hidden=${tab !== 'logs'}><${Logs} key=${revision} /></div>
     ${!onOpenLocalChat && localChatOpen && localChatInstance ? html`<${AppViewModal} instance=${localChatInstance} overview=${overview} live=${live} refresh=${refresh} onClose=${() => setLocalChatOpen(false)} />` : null}`;
 }

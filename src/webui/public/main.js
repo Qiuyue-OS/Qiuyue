@@ -10,6 +10,7 @@ import { setIdentityName } from './feed-model.js';
 import { Icon } from './icons.js';
 import { awaitingLifeStartup, openLifeAtLaunch, rememberSetupLanguage, setupLanguage, shouldOpenSetup, verifyLocalChatView } from './setup-flow.js';
 import { OnboardingWizard } from './onboarding-wizard.js';
+import { ConversationsPage } from './pages/conversations.js';
 import { Overview } from './pages/overview.js';
 import { ChroniclePage } from './pages/chronicle.js';
 import { MemoriesPage } from './pages/memories.js';
@@ -28,6 +29,7 @@ const navGroups = () => [
     label: t('Daily life', '日常'),
     items: [
       ['overview', t('Overview', '运行总览'), Overview],
+      ['conversations', t('Conversations', '对话'), ConversationsPage],
       ['chronicle', t('Life chronicle', '生活记录'), ChroniclePage],
       ['memories', t('Memories & people', '记忆与人物'), MemoriesPage],
       ['gallery', t('Gallery', '作品画廊'), GalleryPage],
@@ -60,7 +62,7 @@ function Navigation({ groups, current, desktop, onSelect }) {
       <div class="nav-label">${group.label}</div>
       ${group.items.map(([id, label]) => html`
         <a key=${id} href=${`#/${id}`} onClick=${onSelect} class=${id === current.id ? 'active' : ''} aria-current=${id === current.id ? 'page' : undefined}>
-          <${Icon} name=${id} /><span>${label}</span>
+          <${Icon} name=${id === 'conversations' ? 'chat' : id} /><span>${label}</span>
         </a>`)}
     <//>`)}
   </nav>
@@ -310,7 +312,7 @@ export function App({ initial }) {
       <${Navigation} groups=${groups} current=${current} desktop=${desktop} />
     </aside>
 
-    <div class="workspace">
+    <div class=${current.id === 'conversations' ? 'workspace conversation-workspace' : 'workspace'}>
       <header class="topbar">
         <div class="row panel-identity">
           <button class="icon ghost nav-trigger" type="button" aria-expanded=${menuOpen}
@@ -330,7 +332,7 @@ export function App({ initial }) {
             ? html`<a href="#/config/raw"><${Badge} kind="bad">${t('Check config', '修复配置')}<//></a>`
             : pending ? html`<button type="button" class="restart-badge" title=${restartTitle} aria-label=${restartTitle}
                 onClick=${handlePendingRestart}><${Icon} name="refresh" /><span>${t('Restart needed', '待重启')}</span></button>` : null}
-          ${localChatInstance && state.ready
+          ${localChatInstance && state.ready && current.id !== 'conversations'
             ? html`<button type="button" class="ghost top-chat" aria-label=${t('Local chat', '本地对话')}
                 title=${t('Local chat', '本地对话')} onClick=${openLocalChat}><${Icon} name="chat" /><span class="top-chat-label">${t('Local chat', '本地对话')}</span></button>` : null}
           <${Appearance} />
@@ -356,7 +358,7 @@ export function App({ initial }) {
           live=${live}
           refresh=${refresh}
           subtab=${route.subtab}
-          onOpenLocalChat=${openLocalChat}
+          onOpenLocalChat=${current.id === 'overview' ? () => { location.hash = '#/conversations/local'; } : openLocalChat}
           autoOpenLocalChat=${current.id === 'overview' && autoOpenLocalChat}
           onConsumedAutoOpenLocalChat=${() => setAutoOpenLocalChat(false)}
         />
