@@ -477,7 +477,7 @@ export class LifeReader {
         if (kind === 'life_wake') entry.lifeWakeCount++;
         if (kind === 'social') entry.socialCount++;
         days.set(day, entry);
-      });
+      }, undefined, limit);
       return [...days.values()].sort((a, b) => b.day.localeCompare(a.day)).slice(0, limit);
     }, []);
   }
@@ -1588,7 +1588,7 @@ function evidenceReader(db: DatabaseSync) {
 }
 
 /** Share the selection and grouping rules with the date index. The index never builds cards or reads evidence. */
-function visitChronicle(db: DatabaseSync, directory: string, date: Calendar, options: ChronicleOptions, visit: Visit, range?: DayRange) {
+function visitChronicle(db: DatabaseSync, directory: string, date: Calendar, options: ChronicleOptions, visit: Visit, range?: DayRange, dayLimit?: number) {
   const bounds = range ? [range.start, range.end] : [];
   const within = (column: string) => range ? `${column} >= ? AND ${column} < ?` : '1';
   const includeFiction = options.includeFiction !== false;
@@ -1597,7 +1597,7 @@ function visitChronicle(db: DatabaseSync, directory: string, date: Calendar, opt
   visitRest(db, history, includeSocial, date, visit, range);
   const active = visitPursuits(db, history, includeFiction, visit, range);
 
-  visitEvents(db, history.activity, includeSocial, date, visit, range);
+  visitEvents(db, history.activity, includeSocial, date, visit, range, dayLimit);
 
   const library = new DrawingLibrary(db, readSetting<string>(db, 'galleryDirectory') ?? directory);
   if (library.exists()) {
@@ -1643,7 +1643,7 @@ function visitChronicle(db: DatabaseSync, directory: string, date: Calendar, opt
 // Include all three lifecycle states so SQLite can seek the existing events_pending(status, at) index.
 const chronicleEventRange = "status IN ('pending','processing','processed') AND at>=? AND at<?";
 
-function visitEvents(db: DatabaseSync, activity: Map<string, string>, social: boolean, date: Calendar, visit: Visit, range?: DayRange) {
+function visitEvents(db: DatabaseSync, activity: Map<string, string>, social: boolean, date: Calendar, visit: Visit, range?: DayRange, dayLimit = Infinity) {
   const bounds = range ? [range.start, range.end] : [];
   const incoming = `conversation_ref IS NOT NULL AND (kind='message' OR kind LIKE 'notice:%' OR kind LIKE 'request:%')
     AND ${nonEphemeralEventSql} AND NOT ${transportEventSql} AND coalesce(json_extract(source,'$.own'),0)=0`;
@@ -1654,20 +1654,29 @@ function visitEvents(db: DatabaseSync, activity: Map<string, string>, social: bo
   const outgoing = `UNION ALL SELECT id,created_at,conversation,kind,status,${receipt} FROM actions
       WHERE conversation IS NOT NULL AND status IN ('success','pending','unknown')
       AND coalesce(json_extract(result,'$.redacted'),0)=0 ${range ? 'AND created_at>=? AND created_at<?' : ''}`;
-  // Sort only the small projection. No message text or App payload is needed for social counts or the index.
-  const rows = db.prepare(`SELECT id,at,conversation_ref AS chat,kind,NULL AS outcome,0 AS receipt FROM events
-    WHERE ${range ? chronicleEventRange + ' AND' : ''} (
+  const events = (where: string) => `SELECT id,at,conversation_ref AS chat,kind,NULL AS outcome,0 AS receipt FROM events
+    WHERE ${where} AND (
       (kind='wake' AND json_extract(payload,'$.wakeKind')='life')
       OR (kind GLOB 'app:*:*' AND NOT (kind GLOB 'app:*:drawing' AND
         (kind IN ('app:drawing:drawing','app:gallery:drawing') OR coalesce(json_extract(payload,'$.app'),'') IN ('drawing','gallery'))))
-      ${social ? `OR (${incoming})` : ''})
-    ${social ? outgoing : ''} ORDER BY at,id`).iterate(...bounds, ...(social ? bounds : []));
+      ${social ? `OR (${incoming})` : ''})`;
+  // Merge ordered index scans instead of sorting all events before the picker can stop.
+  const incomingRows = range ? events(chronicleEventRange) :
+    ['pending', 'processing', 'processed'].map(status => events(`status='${status}'`)).join(' UNION ALL ');
+  const rows = db.prepare(`${incomingRows} ${social ? outgoing : ''} ORDER BY ${range ? 'at,id' : 'at DESC'}`)
+    .iterate(...bounds, ...(social ? bounds : []));
   const detail = db.prepare('SELECT text,payload FROM events WHERE id=?');
   const windows = new Map<string, Extract<ChronicleTimelineItem, { kind: 'social' }>>();
   const names = new Map<string, string>();
-  let through = range?.end ?? -Infinity;
+  let start = range?.start ?? Infinity;
   for (const row of rows) {
     const at = Number(row.at), id = String(row.id), kind = String(row.kind);
+    if (at < start) {
+      // Every qualifying event day contributes a card. Other sources can only push older days out.
+      if (--dayLimit < 0) break;
+      windows.clear();
+      start = chronicleRange(date(at), date).start;
+    }
     if (!row.outcome && (kind === 'wake' || kind.startsWith('app:'))) {
       visit(at, kind === 'wake' ? 'life_wake' : 'online', () => {
         const event = detail.get(id)!;
@@ -1683,12 +1692,10 @@ function visitEvents(db: DatabaseSync, activity: Map<string, string>, social: bo
       continue;
     }
     const conversation = String(row.chat);
-    if (at >= through) {
-      windows.clear();
-      through = chronicleRange(date(at), date).end;
-    }
     let window = windows.get(conversation);
-    if (!window || at - window.at >= 15 * 60_000) {
+    // Greedy packing from either end gives the same count of 15-minute windows.
+    // Only the picker counts backwards. Cards still start at the first interaction.
+    if (!window || Math.abs(at - window.at) >= 15 * 60_000) {
       if (range && !names.has(conversation)) names.set(conversation, readConversationName(db, conversation) ?? conversation);
       window = { kind: 'social', id: `chat:${row.id}`, at, endAt: at, title: names.get(conversation) ?? '', fictional: false,
         conversation, messages: 0, notices: 0, repliesSent: 0, otherActions: 0, unconfirmed: 0 };
@@ -1722,7 +1729,8 @@ function lifeHistory(db: DatabaseSync, range?: DayRange) {
   const hasWake = range && db.prepare("SELECT 1 FROM events WHERE kind='wake' AND at>=? AND at<? AND json_extract(payload,'$.wakeKind')='life' LIMIT 1").get(range.start, range.end);
   if (!hasPlans && !hasPursuits && !hasWake) return { scheduled, finished, activity, updates };
   const finishedCalls = new Map<string, number>();
-  const wake = db.prepare(`SELECT id,at FROM events WHERE id IN (SELECT value FROM json_each(?))
+  const wake = db.prepare(`SELECT id,at FROM events WHERE id IN
+    (SELECT value FROM json_each((SELECT source_ids FROM context_records WHERE rowid=?)))
     AND kind='wake' AND json_extract(payload,'$.wakeKind')='life' AND at<=? ORDER BY at DESC LIMIT 1`);
   const current = readSetting(db, 'activity', '');
   if (current && range) {
@@ -1730,12 +1738,25 @@ function lifeHistory(db: DatabaseSync, range?: DayRange) {
       AND e.kind='wake' AND json_extract(e.payload,'$.wakeKind')='life' ORDER BY e.at DESC LIMIT 1`).get();
     if (source) activity.set(String(source.id), current);
   }
-  // An archive can be written after midnight. Attribute activity by its source wake, never by archive time.
-  for (const row of db.prepare(`SELECT at,message,source_ids FROM context_records
-    WHERE json_extract(message,'$.toolName') IN
-      ('schedule_activity','finish_activity','update_pursuit'${hasWake ? ",'set_activity'" : ''})
-      AND json_extract(message,'$.role')='toolResult' AND json_extract(message,'$.isError')=0 ORDER BY at,rowid`).iterate()) {
+  // Read the archive once. Skip canonical observations and user messages before parsing
+  // their legacy inline images. Other key orders still go through the JSON predicates.
+  const calls: { rowid: number; id: string; plan: string }[] = [];
+  for (const row of db.prepare(`SELECT rowid,at,message FROM context_records
+    WHERE message NOT GLOB '{"role":"observation",*' AND message NOT GLOB '{"role":"user",*'
+      AND ((json_extract(message,'$.role')='toolResult' AND json_extract(message,'$.toolName') IN
+        ('schedule_activity','finish_activity','update_pursuit'${hasWake ? ",'set_activity'" : ''})
+        AND json_extract(message,'$.isError')=0)
+        ${hasPlans ? `OR (json_extract(message,'$.role')='assistant' AND instr(message,'"finish_activity"'))` : ''})
+    ORDER BY at,rowid`).iterate()) {
     const message = safeParse<Record<string, any>>(row.message, {});
+    if (message.role === 'assistant') {
+      for (const call of message.content ?? []) {
+        if (call.type === 'toolCall' && call.name === 'finish_activity') {
+          calls.push({ rowid: Number(row.rowid), id: call.id, plan: call.arguments?.id });
+        }
+      }
+      continue;
+    }
     const at = Number.isSafeInteger(message.timestamp) ? message.timestamp : Number(row.at);
     const result = safeParse<Record<string, any>>(message.content?.[0]?.text, {});
     if (!result || result.unchanged) continue;
@@ -1747,21 +1768,16 @@ function lifeHistory(db: DatabaseSync, range?: DayRange) {
       versions.set(result.updatedAt, { title: result.title, progress: result.progress });
       updates.set(result.id, versions);
     }
-    if (message.toolName === 'set_activity' && typeof result.activity === 'string') {
-      const source = wake.get(String(row.source_ids), at);
-      if (source && range && Number(source.at) >= range.start && Number(source.at) < range.end) activity.set(String(source.id), result.activity);
+    // A later archive can still cite this day's wake. An earlier result cannot.
+    if (message.toolName === 'set_activity' && typeof result.activity === 'string' && range && at >= range.start) {
+      const source = wake.get(row.rowid!, at);
+      if (source && Number(source.at) >= range.start && Number(source.at) < range.end) activity.set(String(source.id), result.activity);
     }
   }
-  // finish_activity returns the remaining plans. The paired call identifies which plan ended.
-  if (finishedCalls.size) {
-    for (const row of db.prepare(`SELECT message FROM context_records WHERE instr(message,'"finish_activity"')
-      AND json_extract(message,'$.role')='assistant'`).iterate()) {
-      const message = safeParse<Record<string, any>>(row.message, {});
-      for (const call of message.content ?? []) {
-        const at = finishedCalls.get(call.id);
-        if (at !== undefined && call.type === 'toolCall' && call.name === 'finish_activity') finished.set(call.arguments?.id, at);
-      }
-    }
+  // Resolve only successful results, in the original call insertion order.
+  for (const call of calls.sort((a, b) => a.rowid - b.rowid)) {
+    const at = finishedCalls.get(call.id);
+    if (at !== undefined) finished.set(call.plan, at);
   }
   return { scheduled, finished, activity, updates };
 }

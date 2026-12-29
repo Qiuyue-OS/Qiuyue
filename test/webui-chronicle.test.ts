@@ -5,6 +5,7 @@ import fs, { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, renameS
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { setImmediate } from 'node:timers/promises';
 import { parseHTML } from 'linkedom';
 import { render } from 'preact';
@@ -175,6 +176,53 @@ test('social windows start at the first interaction in each conversation and onl
   assert.equal(report.summary.stats.repliesSent, 1);
   assert.equal(report.summary.stats.socialConversations, 2);
   assert.equal(reader.chronicleDays()[0]?.socialCount, 3);
+});
+
+test('the date picker merges indexed streams through the last requested day, including sparse days and tied timestamps', t => {
+  const { store, reader, message } = fixture(t);
+  t.mock.timers.enable({ apis: ['Date'], now: halfPast });
+  message(midnight - 40 * 86_400_000);
+  message(midnight - 1);
+  for (const [index, minutes] of [0, 14, 15, 22, 29, 44, 44].entries()) {
+    const event = message(midnight + minutes * 60_000);
+    store.db.prepare('UPDATE events SET status=? WHERE id=?').run(['pending', 'processing', 'processed'][index % 3]!, event.id);
+  }
+  const action = store.beginAction('reply', 'chat__send_message', {}, [], [], null, chat).action;
+  store.finishAction(action.id, 'unknown', {});
+  store.receive({ key: 'future', kind: 'app:rss:read', at: midnight + 10 * 86_400_000, text: 'Later', payload: {} });
+  message(midnight + 11 * 86_400_000, 'Own', true);
+
+  const prepare = t.mock.method(DatabaseSync.prototype, 'prepare');
+  const days = reader.chronicleDays(2);
+  prepare.mock.restore();
+  assert.deepEqual(days.map(entry => entry.day), ['2026-07-12', day]);
+  assert.equal(days[1]!.socialCount, 3);
+  for (const entry of reader.chronicleDays()) assert.equal(entry.totalItems, reader.chronicle({ day: entry.day }).items.length);
+  assert.deepEqual(days, reader.chronicleDays().slice(0, 2));
+  const plans = prepare.mock.calls.flatMap(({ arguments: [sql] }) =>
+    store.db.prepare('EXPLAIN QUERY PLAN ' + sql).all().map(row => String(row.detail)));
+  assert.doesNotMatch(plans.join('\n'), /^SCAN events\b/m);
+});
+
+test('each chronicle request reads historical tool calls and results in one archive pass', t => {
+  const { store, reader } = fixture(t);
+  t.mock.timers.enable({ apis: ['Date'], now: halfPast });
+  const rest = store.schedule('Sleep', 'life', halfPast + 3_600_000, [], true);
+  const archive = (message: object) => store.db.prepare('INSERT INTO context_records VALUES (?,?,?,?)')
+    .run(randomUUID(), halfPast, JSON.stringify(message), '[]');
+  archive({ role: 'observation', content: [{ type: 'image', data: 'x'.repeat(256 * 1024) }] });
+  // Legacy archives can have different key order and a result before its paired call.
+  archive({ toolName: 'finish_activity', role: 'toolResult', isError: false, toolCallId: 'call', content: [{ text: '[]' }] });
+  archive({ content: [{ type: 'toolCall', name: 'finish_activity', id: 'call', arguments: { id: rest.id } }], role: 'assistant' });
+  const prepare = t.mock.method(DatabaseSync.prototype, 'prepare');
+  const days = reader.chronicleDays();
+  const items = reader.chronicle().items;
+  prepare.mock.restore();
+  assert.equal(days[0]!.totalItems, items.length);
+  assert.ok(items.some(item => item.kind === 'rest' && item.endAt === halfPast));
+  const plans = prepare.mock.calls.flatMap(({ arguments: [sql] }) =>
+    store.db.prepare('EXPLAIN QUERY PLAN ' + sql).all().map(row => String(row.detail)));
+  assert.equal(plans.filter(line => line.startsWith('SCAN context_records')).length, 2);
 });
 
 test('successful cross-app shares and message receipts count as replies only once in the target conversation', t => {
