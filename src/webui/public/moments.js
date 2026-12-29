@@ -20,11 +20,13 @@ function MomentRows({ group, items, compact }) {
     const day = new Date(item.at).toLocaleDateString(t('en-US', 'zh-CN'), { month: 'long', day: 'numeric', year: 'numeric' });
     const separate = !compact && day !== lastDay;
     lastDay = day;
-    const thumbnail = item.media?.available && item.media.thumbnailUrl;
+    const thumbnail = item.media?.available === true && item.media.thumbnailUrl;
+    const plan = item.provenance.triggerKinds?.includes('rest_plan');
+    const title = plan ? t('Planned rest', '休息安排') : item.title?.startsWith('app:') ? label : item.title || label;
     const summary = html`<span class="moment-summary">
       <span class="moment-icon"><${Icon} name=${icon} /></span>
-      <span class="moment-copy"><strong>${item.title || label}</strong>
-        ${item.summary && item.summary !== item.title ? html`<span>${item.summary}</span>` : null}
+      <span class="moment-copy"><strong>${title}</strong>
+        ${!plan && item.summary && item.summary !== title ? html`<span>${item.summary}</span>` : null}
       </span>
       ${typeof thumbnail === 'string' && /^\/api\/gallery\/drawing(?:%3A|:)[a-f0-9-]+\/image\?thumbnail=true$/i.test(thumbnail)
         ? html`<img src=${thumbnail} loading="lazy" alt="" />` : null}
@@ -35,7 +37,7 @@ function MomentRows({ group, items, compact }) {
       <${TechnicalDetails} summary=${summary} group=${group}
         fields=${[[t('Record ID', '记录编号'), item.detail?.recordId || item.id]]}>
         <div class="small muted">${label} · ${time(item.at)}</div>
-        ${item.detail?.text && item.detail.text !== item.summary ? html`<p>${item.detail.text}</p>` : null}
+        ${item.detail?.text && item.detail.text !== item.summary ? html`<p>${plan ? t('Plan · ', '计划 · ') : ''}${item.detail.text}</p>` : null}
       <//>
     </li>`;
   })}</ol>`;

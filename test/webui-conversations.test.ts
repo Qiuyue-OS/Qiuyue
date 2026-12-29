@@ -227,3 +227,64 @@ test('a peer with the resident name cannot change sides or inherit the resident 
   assert.equal(nodes[1]!.querySelector('.message-author')?.textContent, 'Fixture');
   assert.equal(root.querySelector('.local-chat-composer'), null);
 });
+
+test('quotes, uploads, drawings and voice stay with the selected projection and close across a forget', async t => {
+  const uuid = '12345678-1234-1234-1234-123456789abc';
+  const incoming = '/api/apps/home/local-chat/media/' + uuid + '.png';
+  const drawing = '/api/gallery/drawing%3A' + uuid + '/image?thumbnail=true';
+  const voice = '/api/apps/home/local-chat/media/voice%3A' + uuid;
+  const local = [
+    { ...message, speakerRole: 'owner', media: [
+      { kind: 'image', available: true, url: incoming },
+      { kind: 'image', available: true, url: incoming.replace('home', 'other') },
+      { kind: 'image', available: true, url: incoming + '?token=private-value' },
+    ] },
+    { ...message, id: 'out', delivery: { status: 'success' }, replyTo: { id: 'r', text: 'Earlier words', speakerName: 'Pat' },
+      media: [{ kind: 'voice', available: true, url: voice }, { kind: 'drawing', available: true, url: drawing }] },
+    { ...message, id: 'pending', delivery: { status: 'unknown' }, media: [{ kind: 'drawing', available: true, url: drawing }] },
+  ];
+  let forgotten = false;
+  const { chat, root, click, window } = mount(t, path => {
+    if (path.startsWith('/api/conversations?')) return Response.json(list);
+    const remote = path.includes('/other/');
+    return Response.json({ ...history, conversation: remote ? other : room, items: forgotten ? [] : remote
+      ? [{ ...local[1], replyTo: { id: 'r', text: '' }, media: [
+        ...local[1]!.media, { kind: 'image', available: true, url: 'https://example.invalid/secret' },
+      ] }] : local });
+  });
+  await chat();
+  assert.deepEqual([...root.querySelectorAll('.local-chat-media img')].map(el => el.getAttribute('src')), [incoming, drawing]);
+  assert.equal(root.querySelector('audio')?.getAttribute('src'), voice);
+  assert.doesNotMatch(root.innerHTML, /private-value|apps\/other\//);
+  assert.match(root.textContent!, /PatEarlier words/);
+  await click('.conversation-row:nth-child(2)');
+  assert.equal(root.querySelector('audio, .local-chat-media img'), null);
+  assert.doesNotMatch(root.innerHTML, /example.invalid|Earlier words/);
+  assert.match(root.textContent!, /Quoted message unavailable/);
+  await click('.conversation-row:first-child');
+  await click('.local-chat-image');
+  assert.ok(window.document.querySelector('.feed-lightbox img'));
+  forgotten = true;
+  await chat({ ...overview, forgetRevision: { ...overview.forgetRevision, forgetSeq: 1 } });
+  assert.equal(window.document.querySelector('.feed-lightbox, audio, .local-chat-image, .message-quote'), null);
+});
+
+test('appending in an already paged room retains the reading window, order and unsent draft', async t => {
+  let added = false;
+  const { chat, root, click, window } = mount(t, path => {
+    if (path.startsWith('/api/conversations?')) return Response.json(list);
+    if (path.includes('before=')) return Response.json({ ...history, hasMore: false, nextBefore: null, items: [
+      { ...message, id: 'previous', text: 'Earlier', at: 999 },
+    ] });
+    return Response.json({ ...history, items: added ? [message, { ...message, id: 'new', text: 'Later', at: 1001 }] : [message] });
+  });
+  await chat();
+  const textarea = root.querySelector<HTMLTextAreaElement>('.thread-dock textarea')!;
+  await act(() => { textarea.value = 'Not yet sent'; textarea.dispatchEvent(new window.Event('input')); });
+  await click('.thread-more');
+  added = true;
+  await chat({ ...overview });
+  assert.deepEqual([...root.querySelectorAll('.conversation-bubble')].map(el => el.textContent), ['Earlier', 'First', 'Later']);
+  assert.equal(root.querySelector('.thread-more'), null);
+  assert.equal(root.querySelector<HTMLTextAreaElement>('.thread-dock textarea')?.value, 'Not yet sent');
+});

@@ -114,6 +114,15 @@ details.record-row > summary:hover, details.record-row[open] > summary { color: 
 }
 .mine .message-content { align-items: end; }
 .mine .conversation-bubble { background: var(--accent-soft); border-color: var(--accent-line); border-radius: 15px 4px 15px 15px; }
+.message-quote {
+  margin: 0; padding: 5px 10px; max-width: 100%; border-inline-start: 2px solid var(--accent-line);
+  background: var(--panel-2); color: var(--muted); font-size: 12px; white-space: pre-wrap;
+}
+.message-quote strong { display: block; }
+.message-unavailable { display: inline-flex; align-items: center; gap: 5px; }
+.message-content .local-chat-media { display: flex; flex-wrap: wrap; max-width: 100%; gap: 6px; margin: 0; }
+.message-content .local-chat-media audio { width: min(230px, 62vw); }
+.mine .local-chat-media { justify-content: flex-end; }
 .message-record { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; font-size: 12px; max-width: 100%; color: var(--muted); }
 .message-record .record-row > summary { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; padding: 1px 0; }
 .message-record .record-row .tech-fields { padding: 5px 12px; border-radius: 9px; background: var(--panel); }

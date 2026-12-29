@@ -1,5 +1,5 @@
 import { useId } from 'preact/hooks';
-import { api, html, t, time, useLayoutEffect, useRef, useState } from '../lib.js';
+import { api, html, Modal, t, time, useLayoutEffect, useRef, useState } from '../lib.js';
 import { Icon } from '../icons.js';
 import { TechnicalDetails } from '../technical-details.js';
 import { useUnsavedChanges } from '../navigation.js';
@@ -30,6 +30,7 @@ function speaker(message, identity, local) {
 function snippet(room, identity) {
   const last = room.snippet;
   if (!last) return t('No messages yet', '还没有消息');
+  if (last.deliveryState === 'pending') return t('Sending…', '发送中…');
   if (waiting(last.deliveryState)) return verifyLabel();
   if (last.deliveryState === 'failed') return t('Failed to send', '发送失败');
   const summary = last.text || (last.hasMedia ? t('[Attachment]', '[附件]') : '');
@@ -129,6 +130,57 @@ function ConversationList({ filters, update, platforms, rows, selected, select, 
   </aside>`;
 }
 
+// Only accept URLs supplied with this message. Never follow a platform
+// attachment, an arbitrary same-origin route or another instance's media.
+function mediaUrl(media, room, item) {
+  if (room.platform !== 'local' || media?.available !== true || typeof media.url !== 'string') return;
+  const { url, kind } = media;
+  if (kind === 'drawing' || kind === 'voice') {
+    if (item.speakerRole !== 'resident' || item.delivery?.status !== 'success' || item.delivery.needsVerification) return;
+  }
+  if (kind === 'drawing' && /^\/api\/gallery\/drawing%3A[0-9a-f-]{36}\/image\?thumbnail=true$/i.test(url)) return url;
+  const match = /^\/api\/apps\/([a-z0-9_-]+)\/local-chat\/media\/([^/]+)$/.exec(url);
+  if (!match || match[1] !== room.instanceId) return;
+  if (kind === 'voice' && /^voice%3A[0-9a-f-]{36}$/i.test(match[2])) return url;
+  if (kind === 'image' && item.speakerRole !== 'resident' && /^[0-9a-f-]{36}\.(?:png|jpe?g|webp|gif)$/i.test(match[2])) return url;
+}
+
+function Attachment({ url, kind }) {
+  const [failed, setFailed] = useState(false);
+  const [open, setOpen] = useState(false);
+  const unavailable = () => setFailed(true);
+  if (!url || failed) return html`<span class="small muted message-unavailable">
+    <${Icon} name="attachment" />${t('Attachment unavailable', '附件不可预览')}
+  </span>`;
+  if (kind === 'voice') return html`<audio src=${url} controls preload="none"
+    aria-label=${t('Voice message', '语音消息')} onError=${unavailable}></audio>`;
+  const label = kind === 'drawing' ? t('Drawing', '画作') : t('Chat image', '聊天图片');
+  return html`<button class="local-chat-image" type="button" onClick=${() => setOpen(true)}
+    aria-label=${t(`Enlarge ${label}`, `放大查看${label}`)}>
+    <img src=${url} loading="lazy" alt=${label} onError=${unavailable} />
+  </button>
+  ${open && html`<${Modal} wide class="feed-lightbox" title=${label} onClose=${() => setOpen(false)}>
+    <img src=${url} alt=${label} onError=${unavailable} />
+  <//>`}`;
+}
+
+function MessageMedia({ item, room }) {
+  if (!Array.isArray(item.media) || !item.media.length) return null;
+  return html`<div class="local-chat-media">${item.media.map((media, i) => {
+    const url = mediaUrl(media, room, item);
+    return html`<${Attachment} key=${`${i}:${url}`} kind=${media?.kind} url=${url} />`;
+  })}</div>`;
+}
+
+function Quote({ reply }) {
+  if (!reply) return null;
+  const name = nameOf(reply.speakerName, reply.id);
+  return html`<blockquote class="message-quote">
+    ${name && html`<strong dir="auto">${name}</strong>`}
+    <span dir="auto">${reply.text || t('Quoted message unavailable', '引用内容不可用')}</span>
+  </blockquote>`;
+}
+
 function Receipt({ item, group, inspecting }) {
   const delivery = item.delivery;
   const pending = delivery?.status === 'pending' && !delivery.needsVerification;
@@ -142,6 +194,7 @@ function Receipt({ item, group, inspecting }) {
   return html`<div class="message-record">
     <${TechnicalDetails} group=${group} summary=${summary} fields=${[
       [t('Record ID', '记录编号'), item.id], [t('Speaker', '发言人标识'), item.speakerRef],
+      [t('Quoted message ID', '引用消息编号'), item.replyTo?.id],
       [t('Action ID', '行动编号'), delivery?.actionId], [t('Result', '结果'), delivery?.status],
     ]} />
     ${verify && html`<a href="#/workbench/health">${t('Check receipts', '核查回执')}</a>`}
@@ -155,7 +208,8 @@ function sameSpeaker(a, b) {
   return a.speakerRole !== 'peer' && a.speakerName === b.speakerName;
 }
 
-function Message({ item, previous, identity, group, media, local, compactNames, inspecting }) {
+function Message({ item, previous, identity, group, room, compactNames, inspecting }) {
+  const local = room.platform === 'local';
   const resident = item.speakerRole === 'resident';
   const right = local ? item.speakerRole === 'owner' : resident;
   const name = speaker(item, identity, local);
@@ -169,8 +223,10 @@ function Message({ item, previous, identity, group, media, local, compactNames, 
       ${!right && !joined && html`<${Face} name=${name} resident=${resident} />`}
       <div class="message-content">
         ${!compactNames && !joined && html`<strong class="message-author" dir="auto">${name}</strong>`}
+        <${Quote} reply=${item.replyTo} />
         ${item.text && html`<div class="conversation-bubble" dir="auto">${item.text}</div>`}
-        ${media}
+        <${MessageMedia} item=${item} room=${room} />
+        ${!item.text && !item.media?.length && !item.replyTo && !item.delivery && html`<span class="small muted">${t('Message unavailable', '消息内容不可用')}</span>`}
         <${Receipt} item=${item} group=${group} inspecting=${inspecting} />
       </div>
     </article>`;
@@ -234,7 +290,8 @@ function Thread({ row, revision, back, overview, live, refresh, reloadList, draf
   };
   const [search, setSearch] = useState(false);
   const [query, setQuery] = useState('');
-  const shown = query ? items.filter(item => item.text?.toLowerCase().includes(query.trim().toLowerCase())) : items;
+  const shown = query ? items.filter(item => [item.text, item.replyTo?.text].some(text =>
+    text?.toLowerCase().includes(query.trim().toLowerCase()))) : items;
   return html`<section class=${`conversation-thread${xray && canInspect ? ' inspecting' : ''}`} aria-label=${title}>
     <header class="thread-head">
       <button class="icon ghost conversation-back" aria-label=${t('Back to conversations', '返回对话列表')}
@@ -275,8 +332,7 @@ function Thread({ row, revision, back, overview, live, refresh, reloadList, draf
               ${page.hasMore && html`<button type="button" class="ghost tiny thread-more" disabled=${history.loading}
                 onClick=${history.more}>${t('Earlier messages', '更早的消息')}</button>`}
               ${shown.length ? shown.map((item, index) => html`<${Message} key=${item.id} item=${item} previous=${shown[index - 1]}
-                identity=${identity} group=${group} local=${local} compactNames=${compactNames} inspecting=${inspecting}
-                media=${item.media?.length ? html`<span class="small muted">${t('Attachment unavailable', '附件不可预览')}</span>` : null} />`)
+                identity=${identity} group=${group} room=${room} compactNames=${compactNames} inspecting=${inspecting} />`)
                 : html`<div class="read-notice">${query ? t('No matches in loaded messages', '已加载的消息中没有匹配内容') : t('No messages yet', '暂无消息')}</div>`}
             </div>
           </div>
