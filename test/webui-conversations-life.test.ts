@@ -1,0 +1,636 @@
+import assert from 'node:assert/strict';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { test } from 'node:test';
+import { initStoreSchema } from '../src/store/schema.js';
+import { conversationRef, personRef } from '../src/identity.js';
+import { DrawingLibrary } from '../src/apps/gallery/store.js';
+import { WebUi } from '../src/webui/server.js';
+import { encodeConversationKey } from '../src/webui/conversations-life.js';
+import { installStaticPackageApp } from './packaged-apps.js';
+
+const TOKEN = 'test-webui-token-synthetic-only';
+
+interface TestEnv {
+  dir: string;
+  configPath: string;
+  dbPath: string;
+  drawingsDir: string;
+  credsPath: string;
+  url: string;
+  webui: WebUi;
+  close: () => Promise<void>;
+  req: (path: string, init?: RequestInit & { auth?: 'operator' | 'none' | string }) => Promise<{ status: number; json: any; headers: Headers }>;
+  writeConfig: (mutate: (cfg: Record<string, any>) => void) => void;
+}
+
+function makeBaseConfig(dir: string, dbPath: string, drawingsDir: string, credsPath: string) {
+  const base = JSON.parse(readFileSync(new URL('../config.example.json', import.meta.url), 'utf8'));
+  return {
+    ...base,
+    uiLanguage: 'en',
+    database: dbPath,
+    socket: join(dir, 'control.sock'),
+    credentialsFile: credsPath,
+    personaFile: join(dir, 'persona.md'),
+    appsDirectory: join(dir, 'apps'),
+    appsDataDirectory: join(dir, 'apps-data'),
+    embedding: { ...base.embedding, enabled: false },
+    apps: {
+      local_main: {
+        app: 'local-chat',
+        enabled: true,
+        accountId: 'desk',
+        settings: { defaultRoom: 'main', defaultSenderId: 'owner', defaultSenderName: 'Owner', maxHistory: 200 },
+      },
+      qq_day: {
+        app: 'qq-bot',
+        enabled: true,
+        accountId: '10001',
+        settings: { receive: 'websocket', authMode: 'static' },
+      },
+      qq_studio: {
+        app: 'qq-bot',
+        enabled: true,
+        accountId: '10002',
+        settings: { receive: 'websocket', authMode: 'static' },
+      },
+      discord_main: {
+        app: 'discord',
+        enabled: true,
+        accountId: '200011234567890123',
+        settings: {},
+      },
+      tg_main: {
+        app: 'telegram',
+        enabled: true,
+        accountId: '30001',
+        settings: {},
+      },
+      qq_disabled: {
+        app: 'qq-bot',
+        enabled: false,
+        accountId: '99999',
+        settings: {},
+      },
+      drawing: {
+        app: 'drawing',
+        enabled: true,
+        settings: { dir: drawingsDir, baseUrl: 'https://api.openai.com/v1', model: 'gpt-image-1' },
+      },
+    },
+  };
+}
+
+async function createEnv(): Promise<TestEnv> {
+  const dir = mkdtempSync(join(tmpdir(), 'qiuyue-conv-life-'));
+  const dbPath = join(dir, 'life.sqlite');
+  const drawingsDir = join(dir, 'drawings');
+  const credsPath = join(dir, 'credentials.json');
+  const configPath = join(dir, 'config.json');
+  mkdirSync(drawingsDir, { recursive: true });
+  const appsDir = join(dir, 'apps');
+  mkdirSync(appsDir, { recursive: true });
+  for (const appId of ['local-chat', 'qq-bot', 'discord', 'telegram']) {
+    installStaticPackageApp(appsDir, appId);
+  }
+  mkdirSync(join(dir, 'apps-data'), { recursive: true });
+  writeFileSync(join(dir, 'persona.md'), '# Qiuyue\nA synthetic test persona.\n', 'utf8');
+  writeFileSync(credsPath, JSON.stringify({ version: 1, credentials: { MODEL_API_KEY: 'sk-synthetic-secret-value-999' }, changes: [] }), 'utf8');
+
+  const cfg = makeBaseConfig(dir, dbPath, drawingsDir, credsPath);
+  writeFileSync(configPath, JSON.stringify(cfg, null, 2), 'utf8');
+
+  const db = new DatabaseSync(dbPath);
+  initStoreSchema(db, true);
+  db.close();
+
+  const webui = new WebUi(configPath, TOKEN, WebUi.paths(configPath));
+  const server = await webui.listen('127.0.0.1', 0);
+  const addr = server.address() as { port: number };
+  const url = `http://127.0.0.1:${addr.port}`;
+
+  const req: TestEnv['req'] = async (path, init = {}) => {
+    const auth = init.auth ?? 'operator';
+    const headers = new Headers(init.headers);
+    if (auth === 'operator') headers.set('cookie', `qiuyue_webui=${encodeURIComponent(TOKEN)}`);
+    else if (auth !== 'none') headers.set('cookie', auth);
+    const res = await fetch(`${url}${path}`, { ...init, headers });
+    const text = await res.text();
+    let json: any = null;
+    try { json = JSON.parse(text); } catch { json = text; }
+    return { status: res.status, json, headers: res.headers };
+  };
+
+  return {
+    dir,
+    configPath,
+    dbPath,
+    drawingsDir,
+    credsPath,
+    url,
+    webui,
+    req,
+    writeConfig: mutate => {
+      const next = makeBaseConfig(dir, dbPath, drawingsDir, credsPath);
+      mutate(next);
+      writeFileSync(configPath, JSON.stringify(next, null, 2), 'utf8');
+    },
+    close: async () => {
+      webui.close();
+      server.closeAllConnections();
+      await new Promise<void>((resolve, reject) => server.close(err => (err ? reject(err) : resolve())));
+      rmSync(dir, { recursive: true, force: true });
+    },
+  };
+}
+
+function insertEvent(db: DatabaseSync, opts: {
+  id: string;
+  key?: string;
+  kind?: string;
+  at: number;
+  text: string;
+  conversation?: string | null;
+  actor?: string | null;
+  source?: Record<string, any> | null;
+  payload?: Record<string, any>;
+}) {
+  db.prepare(`
+    INSERT INTO events(id, source_key, kind, at, text, payload, status, received_at, addressed, source, conversation_ref, actor_ref, ambient_flag)
+    VALUES (?, ?, ?, ?, ?, ?, 'processed', ?, 0, ?, ?, ?, 0)
+  `).run(
+    opts.id,
+    opts.key ?? `key:${opts.id}`,
+    opts.kind ?? 'message',
+    opts.at,
+    opts.text,
+    JSON.stringify(opts.payload ?? {}),
+    opts.at,
+    opts.source === null ? null : JSON.stringify(opts.source ?? {}),
+    opts.conversation ?? null,
+    opts.actor ?? null,
+  );
+}
+
+function insertAction(db: DatabaseSync, opts: {
+  id: string;
+  kind: string;
+  at: number;
+  conversation?: string | null;
+  status: 'success' | 'failed' | 'unknown' | 'pending';
+  args?: Record<string, any>;
+  result?: Record<string, any> | null;
+  chatAction?: number | null;
+}) {
+  db.prepare(`
+    INSERT INTO actions(id, action_key, fingerprint, kind, args, source_ids, status, result, created_at, conversation, chat_action)
+    VALUES (?, ?, ?, ?, ?, '[]', ?, ?, ?, ?, ?)
+  `).run(
+    opts.id,
+    `akey:${opts.id}`,
+    `fp:${opts.id}`,
+    opts.kind,
+    JSON.stringify(opts.args ?? {}),
+    opts.status,
+    opts.result === null ? null : JSON.stringify(opts.result ?? {}),
+    opts.at,
+    opts.conversation ?? null,
+    opts.chatAction ?? 1,
+  );
+}
+
+test('empty Local Chat default DM is pinned, unconfigured/disabled excluded, non-GET 405, auth 401/403', async () => {
+  const env = await createEnv();
+  try {
+    // Anonymous -> 401
+    for (const path of ['/api/conversations', '/api/life-feed', `/api/conversations/${encodeConversationKey(['local', 'local_main', 'desk', 'private', 'main'])}/messages`]) {
+      const r = await env.req(path, { auth: 'none' });
+      assert.equal(r.status, 401, path);
+    }
+
+    // Limited Life session -> 403
+    const issued = await env.req('/api/life-access/issue', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ label: 'Phone' }),
+    });
+    assert.equal(issued.status, 200);
+    const redeemRes = await fetch(`${env.url}/life/connect`, {
+      method: 'POST',
+      redirect: 'manual',
+      headers: { 'content-type': 'application/x-www-form-urlencoded', origin: env.url },
+      body: `code=${encodeURIComponent(issued.json.code)}`,
+    });
+    assert.equal(redeemRes.status, 303);
+    const lifeCookie = redeemRes.headers.get('set-cookie')!.split(';')[0]!;
+    for (const path of ['/api/conversations', '/api/life-feed', `/api/conversations/${encodeConversationKey(['local', 'local_main', 'desk', 'private', 'main'])}/messages`]) {
+      const r = await env.req(path, { auth: lifeCookie });
+      assert.equal(r.status, 403, `Limited Life must be blocked from ${path}`);
+    }
+
+    // Non-GET -> 405
+    for (const path of ['/api/conversations', '/api/life-feed', `/api/conversations/${encodeConversationKey(['local', 'local_main', 'desk', 'private', 'main'])}/messages`]) {
+      const r = await env.req(path, { method: 'POST' });
+      assert.equal(r.status, 405, `POST ${path} must return 405`);
+    }
+
+    // Pinned Local Chat default DM with empty history
+    const list = await env.req('/api/conversations');
+    assert.equal(list.status, 200);
+    assert.equal(list.json.items.length, 1);
+    const mainItem = list.json.items[0];
+    assert.equal(mainItem.platform, 'local');
+    assert.equal(mainItem.pinned, true);
+    assert.equal(mainItem.readOnly, false);
+    assert.equal(mainItem.lastAt, null);
+    assert.equal(mainItem.snippet, null);
+    assert.deepEqual(mainItem.capabilities, { canSend: true, canUpload: true, canXray: true });
+
+    // Disabled/unknown instance key -> 404
+    const disabledKey = encodeConversationKey(['qqbot', 'qq_disabled', '99999', 'group', '108']);
+    assert.equal((await env.req(`/api/conversations/${disabledKey}/messages`)).status, 404);
+    assert.equal((await env.req('/api/conversations/not-base64!!!/messages')).status, 404);
+  } finally {
+    await env.close();
+  }
+});
+
+test('Case 1 & 2: cross-account same-name/same-ID collision, secret scrubbing, QQ dms:<id>, external read-only', async () => {
+  const env = await createEnv();
+  try {
+    const db = new DatabaseSync(env.dbPath);
+    const qqDayGroup = conversationRef({ platform: 'qqbot', accountId: '10001' }, 'group', '108');
+    const qqStudioGroup = conversationRef({ platform: 'qqbot', accountId: '10002' }, 'group', '108');
+    const qqDayDm = conversationRef({ platform: 'qqbot', accountId: '10001' }, 'private', 'dms:555');
+    const qqStudioDm = conversationRef({ platform: 'qqbot', accountId: '10002' }, 'private', 'dms:555');
+    const discordGroup = conversationRef({ platform: 'discord', accountId: '200011234567890123' }, 'channel', '777');
+    const tgGroup = conversationRef({ platform: 'telegram', accountId: '30001' }, 'group', '888');
+
+    // Identical display name & room ID across two QQ accounts with interleaved timestamps
+    insertEvent(db, {
+      id: 'e:qq1-g1', at: 1000, text: 'Day group secret=sk-synthetic-secret-value-999 https://cdn.example.com/a.png?token=TOPSECRET',
+      conversation: qqDayGroup, actor: personRef('qqbot', 'alice'),
+      source: { instance: 'qq_day', platform: 'qqbot', accountId: '10001', conversation: qqDayGroup, conversationName: 'Same Club', actorName: 'Alice', own: false, messageId: 'm1' },
+      payload: { d: { attachments: [{ filename: 'pic.png', content_type: 'image/png', url: 'https://cdn.example.com/secret.png?sig=DO_NOT_LEAK' }] } },
+    });
+    insertEvent(db, {
+      id: 'e:qq2-g1', at: 1100, text: 'Studio group message',
+      conversation: qqStudioGroup, actor: personRef('qqbot', 'bob'),
+      source: { instance: 'qq_studio', platform: 'qqbot', accountId: '10002', conversation: qqStudioGroup, conversationName: 'Same Club', actorName: 'Bob', own: false, messageId: 'm1' },
+    });
+    insertAction(db, {
+      id: 'a:qq1-unknown', kind: 'qq_day__sendGroupMessage', at: 1200, conversation: qqDayGroup, status: 'unknown',
+      args: { content: 'Unconfirmed reply sk-synthetic-secret-value-999' },
+      result: { message: 'timeout' },
+    });
+    insertEvent(db, {
+      id: 'e:qq1-dm', at: 1300, text: 'Day DM with colon roomId',
+      conversation: qqDayDm, actor: personRef('qqbot', 'alice'),
+      source: { instance: 'qq_day', platform: 'qqbot', accountId: '10001', conversation: qqDayDm, conversationName: 'Same DM', actorName: 'Alice', own: false },
+    });
+    insertEvent(db, {
+      id: 'e:qq2-dm', at: 1400, text: 'Studio DM with colon roomId',
+      conversation: qqStudioDm, actor: personRef('qqbot', 'alice'),
+      source: { instance: 'qq_studio', platform: 'qqbot', accountId: '10002', conversation: qqStudioDm, conversationName: 'Same DM', actorName: 'Alice', own: false },
+    });
+    // Cross-platform person_link must NOT merge rooms
+    db.prepare('INSERT INTO person_links(person_a, person_b, created_at) VALUES (?, ?, ?)').run(
+      personRef('discord', 'alice'), personRef('qqbot', 'alice'), 1000,
+    );
+    insertEvent(db, {
+      id: 'e:dc-1', at: 1500, text: 'Discord channel hello',
+      conversation: discordGroup, actor: personRef('discord', 'alice'),
+      source: { instance: 'discord_main', platform: 'discord', accountId: '200011234567890123', conversation: discordGroup, conversationName: 'Darkroom', actorName: 'AliceDC', own: false },
+      payload: { d: { attachments: [{ filename: 'cat.jpg', content_type: 'image/jpeg', url: 'https://cdn.discordapp.com/attachments/1/2/cat.jpg?ex=1&is=2&hm=SECRET' }] } },
+    });
+    insertEvent(db, {
+      id: 'e:tg-1', at: 1600, text: 'Telegram group hello',
+      conversation: tgGroup, actor: personRef('telegram', 'song'),
+      source: { instance: 'tg_main', platform: 'telegram', accountId: '30001', conversation: tgGroup, conversationName: 'Garden', actorName: 'Song', own: false },
+      payload: { message: { photo: [{ file_id: 'bot_secret_file_id' }] } },
+    });
+    db.close();
+
+    const list = await env.req('/api/conversations');
+    assert.equal(list.status, 200);
+    const bodyText = JSON.stringify(list.json);
+    assert.ok(!bodyText.includes('sk-synthetic-secret-value-999'), 'secret must be scrubbed');
+    assert.ok(!bodyText.includes('DO_NOT_LEAK'), 'signed URL must not leak');
+    assert.ok(!bodyText.includes('TOPSECRET'), 'query token must not leak');
+    assert.ok(!bodyText.includes('SECRET'), 'Discord HMAC must not leak');
+
+    const keys = new Set(list.json.items.map((x: any) => x.key));
+    assert.equal(keys.size, list.json.items.length, 'all composite keys must be unique');
+
+    const dayGroupKey = encodeConversationKey(['qqbot', 'qq_day', '10001', 'group', '108']);
+    const studioGroupKey = encodeConversationKey(['qqbot', 'qq_studio', '10002', 'group', '108']);
+    const dayDmKey = encodeConversationKey(['qqbot', 'qq_day', '10001', 'private', 'dms:555']);
+    const studioDmKey = encodeConversationKey(['qqbot', 'qq_studio', '10002', 'private', 'dms:555']);
+
+    // Check unknown delivery state NEVER reports success
+    const dayGroupItem = list.json.items.find((x: any) => x.key === dayGroupKey);
+    assert.equal(dayGroupItem.readOnly, true);
+    assert.equal(dayGroupItem.snippet.deliveryState, 'unknown');
+    assert.equal(dayGroupItem.snippet.text, null);
+
+    // Check strict isolation in messages endpoint
+    const dayMsgs = await env.req(`/api/conversations/${dayGroupKey}/messages`);
+    assert.equal(dayMsgs.status, 200);
+    const dayText = JSON.stringify(dayMsgs.json);
+    assert.ok(dayText.includes('Day group'));
+    assert.ok(!dayText.includes('Studio group'));
+    assert.ok(!dayText.includes('sk-synthetic-secret-value-999'));
+    assert.ok(!dayText.includes('DO_NOT_LEAK'));
+    assert.ok(!dayText.includes('TOPSECRET'));
+    assert.equal(dayMsgs.json.items[0].media[0].available, false);
+    assert.equal(dayMsgs.json.items[0].media[0].reason, 'external_media_unavailable');
+    assert.equal(dayMsgs.json.items[0].media[0].url, undefined);
+    assert.equal(dayMsgs.json.items[1].delivery.status, 'unknown');
+    assert.equal(dayMsgs.json.items[1].delivery.needsVerification, true);
+
+    const studioMsgs = await env.req(`/api/conversations/${studioGroupKey}/messages`);
+    assert.equal(studioMsgs.status, 200);
+    assert.equal(studioMsgs.json.items.length, 1);
+    assert.equal(studioMsgs.json.items[0].text, 'Studio group message');
+
+    // Colon roomId dms:555 works seamlessly without path-splitting issues
+    const dayDmMsgs = await env.req(`/api/conversations/${dayDmKey}/messages`);
+    assert.equal(dayDmMsgs.status, 200);
+    assert.equal(dayDmMsgs.json.items[0].text, 'Day DM with colon roomId');
+    const studioDmMsgs = await env.req(`/api/conversations/${studioDmKey}/messages`);
+    assert.equal(studioDmMsgs.status, 200);
+    assert.equal(studioDmMsgs.json.items[0].text, 'Studio DM with colon roomId');
+  } finally {
+    await env.close();
+  }
+});
+
+test('full /api/conversations pagination, pinned page-1-only, filter-scoped cursor & search past page 1', async () => {
+  const env = await createEnv();
+  try {
+    const db = new DatabaseSync(env.dbPath);
+    for (let i = 1; i <= 25; i++) {
+      const ref = conversationRef({ platform: 'discord', accountId: '200011234567890123' }, 'channel', String(1000 + i));
+      insertEvent(db, {
+        id: `e:bulk-${i}`, at: 1000 + i * 10, text: `msg ${i}`,
+        conversation: ref, actor: personRef('discord', 'u1'),
+        source: { instance: 'discord_main', platform: 'discord', accountId: '200011234567890123', conversation: ref, conversationName: i === 1 ? 'Ancient Needle Room' : `Room ${i}`, actorName: 'U1', own: false },
+      });
+    }
+    db.close();
+
+    // Walk all pages with limit=10
+    const p1 = await env.req('/api/conversations?limit=10');
+    assert.equal(p1.status, 200);
+    assert.equal(p1.json.items.length, 10);
+    assert.equal(p1.json.hasMore, true);
+    assert.equal(p1.json.items[0].pinned, true);
+    assert.equal(p1.json.items.filter((x: any) => x.pinned).length, 1);
+
+    const p2 = await env.req(`/api/conversations?limit=10&before=${encodeURIComponent(p1.json.nextBefore)}`);
+    assert.equal(p2.status, 200);
+    assert.equal(p2.json.items.filter((x: any) => x.pinned).length, 0, 'pinned DM must NOT repeat on page 2');
+
+    const p3 = await env.req(`/api/conversations?limit=10&before=${encodeURIComponent(p2.json.nextBefore)}`);
+    assert.equal(p3.status, 200);
+    assert.equal(p3.json.hasMore, false);
+    assert.equal(p3.json.items.filter((x: any) => x.pinned).length, 0);
+
+    const allKeys = [...p1.json.items, ...p2.json.items, ...p3.json.items].map((x: any) => x.key);
+    assert.equal(allKeys.length, 26); // 25 discord + 1 pinned local DM
+    assert.equal(new Set(allKeys).size, 26, 'no duplicate conversations across pages');
+
+    // Searching an older target past page 1 finds it immediately
+    const search = await env.req('/api/conversations?q=Ancient%20Needle');
+    assert.equal(search.status, 200);
+    assert.equal(search.json.items.length, 1);
+    assert.equal(search.json.items[0].displayName, 'Ancient Needle Room');
+
+    // Filter-scoped cursor rejects filter switch
+    const mismatch = await env.req(`/api/conversations?limit=10&platform=discord&before=${encodeURIComponent(p1.json.nextBefore)}`);
+    assert.equal(mismatch.status, 409);
+    assert.equal(mismatch.json.code, 'revision_mismatch');
+  } finally {
+    await env.close();
+  }
+});
+
+test('Case 3: zero false-409 on live appends vs deterministic 409/404 on forget, config, DB swap, same-path restore', async () => {
+  const env = await createEnv();
+  try {
+    const refA = conversationRef({ platform: 'local', accountId: 'desk' }, 'private', 'main');
+    const refB = conversationRef({ platform: 'discord', accountId: '200011234567890123' }, 'channel', '500');
+    const keyA = encodeConversationKey(['local', 'local_main', 'desk', 'private', 'main']);
+
+    const db = new DatabaseSync(env.dbPath);
+    for (let i = 1; i <= 10; i++) {
+      insertEvent(db, {
+        id: `e:a-${i}`, at: 1000 + i * 10, text: `hello ${i}`,
+        conversation: refA, actor: personRef('local', 'owner'),
+        source: { instance: 'local_main', platform: 'local', accountId: 'desk', conversation: refA, actorName: 'Owner', own: false, messageId: `lm-${i}` },
+      });
+    }
+    db.close();
+
+    // Save a backup BEFORE further changes
+    const backupPath = join(env.dir, 'backup-old.sqlite');
+    copyFileSync(env.dbPath, backupPath);
+
+    // Fetch page 1
+    const page1 = await env.req(`/api/conversations/${keyA}/messages?limit=4`);
+    assert.equal(page1.status, 200);
+    assert.equal(page1.json.hasMore, true);
+    const rev1 = page1.json.revision;
+    const cursor1 = page1.json.nextBefore;
+
+    // Normal live appends in SAME conversation AND ANOTHER conversation -> NO false-409 & revision unchanged!
+    const db2 = new DatabaseSync(env.dbPath);
+    insertEvent(db2, {
+      id: 'e:a-11', at: 5000, text: 'new message in SAME room',
+      conversation: refA, actor: personRef('local', 'owner'),
+      source: { instance: 'local_main', platform: 'local', accountId: 'desk', conversation: refA, actorName: 'Owner', own: false, messageId: 'lm-11' },
+    });
+    insertEvent(db2, {
+      id: 'e:b-1', at: 5100, text: 'new message in OTHER room',
+      conversation: refB, actor: personRef('discord', 'u1'),
+      source: { instance: 'discord_main', platform: 'discord', accountId: '200011234567890123', conversation: refB, actorName: 'U1', own: false },
+    });
+    db2.close();
+
+    const page2Live = await env.req(`/api/conversations/${keyA}/messages?limit=4&before=${encodeURIComponent(cursor1)}&revision=${encodeURIComponent(rev1)}`);
+    assert.equal(page2Live.status, 200, 'live appends must NOT trigger 409');
+    assert.equal(page2Live.json.revision, rev1, 'revision must stay stable on normal appends');
+
+    // (a) forgetSeq bump -> 409
+    const dbForget = new DatabaseSync(env.dbPath);
+    dbForget.prepare("UPDATE settings SET value='1' WHERE key='forgetSeq'").run();
+    dbForget.close();
+    const afterForget = await env.req(`/api/conversations/${keyA}/messages?limit=4&before=${encodeURIComponent(cursor1)}&revision=${encodeURIComponent(rev1)}`);
+    assert.equal(afterForget.status, 409);
+    assert.equal(afterForget.json.code, 'revision_mismatch');
+
+    // Reset forgetSeq & get a fresh cursor before backup restore test
+    const fresh1 = await env.req(`/api/conversations/${keyA}/messages?limit=4`);
+    assert.equal(fresh1.status, 200);
+    const freshCursor = fresh1.json.nextBefore;
+
+    // (b) In-place same-path, same-ID backup restore (overwrite exact file path!)
+    rmSync(env.dbPath + '-wal', { force: true });
+    rmSync(env.dbPath + '-shm', { force: true });
+    copyFileSync(backupPath, env.dbPath);
+    const afterInPlaceRestore = await env.req(`/api/conversations/${keyA}/messages?limit=4&before=${encodeURIComponent(freshCursor)}`);
+    assert.equal(afterInPlaceRestore.status, 409, 'in-place backup restore must invalidate old cursor');
+
+    // (c) Atomic rename DB swap
+    const fresh2 = await env.req(`/api/conversations/${keyA}/messages?limit=4`);
+    const freshCursor2 = fresh2.json.nextBefore;
+    const swapTmp = join(env.dir, 'swap.sqlite');
+    copyFileSync(backupPath, swapTmp);
+    rmSync(env.dbPath + '-wal', { force: true });
+    rmSync(env.dbPath + '-shm', { force: true });
+    renameSync(swapTmp, env.dbPath);
+    const afterSwap = await env.req(`/api/conversations/${keyA}/messages?limit=4&before=${encodeURIComponent(freshCursor2)}`);
+    assert.equal(afterSwap.status, 409, 'atomic DB swap must invalidate old cursor');
+
+    // (d) Disable instance -> 404
+    env.writeConfig(cfg => { cfg.apps.local_main.enabled = false; });
+    const afterDisable = await env.req(`/api/conversations/${keyA}/messages?limit=4`);
+    assert.equal(afterDisable.status, 404);
+  } finally {
+    await env.close();
+  }
+});
+
+test('Case 4: mixed drawings (chat-commissioned, async edit under life wake, spontaneous, legacy) & pre-LIMIT filtering', async () => {
+  const env = await createEnv();
+  try {
+    const db = new DatabaseSync(env.dbPath);
+    const gallery = new DrawingLibrary(db, env.drawingsDir);
+    gallery.initialize();
+
+    const chatRef = conversationRef({ platform: 'local', accountId: 'desk' }, 'private', 'main');
+    insertEvent(db, {
+      id: 'e:chat-req', at: 1000, text: 'Draw a cat for me',
+      conversation: chatRef, actor: personRef('local', 'owner'),
+      source: { instance: 'local_main', platform: 'local', accountId: 'desk', conversation: chatRef, own: false },
+    });
+    insertEvent(db, {
+      id: 'e:life-wake-1', kind: 'wake', at: 2000, text: 'Free time',
+      payload: { wakeKind: 'life', freeTime: true },
+    });
+    insertEvent(db, {
+      id: 'e:life-wake-2', kind: 'wake', at: 3000, text: 'Free time again',
+      payload: { wakeKind: 'life', freeTime: true },
+    });
+
+    const idChat = 'drawing:11111111-1111-4111-8111-111111111111';
+    const idAsyncEdit = 'drawing:22222222-2222-4222-8222-222222222222';
+    const idAuto = 'drawing:33333333-3333-4333-8333-333333333333';
+    const idLegacy = 'drawing:44444444-4444-4444-8444-444444444444';
+
+    const saveWork = (id: string, title: string, createdAt: number, sources: any[], references: any[] = []) => {
+      db.prepare('INSERT INTO gallery_drawings(id, data) VALUES (?, ?)').run(id, JSON.stringify({
+        id, title, description: `${title} desc`, prompt: 'p', tags: [], note: '', createdAt,
+        timeSource: 'generation', sources, references, favorite: false, archived: false,
+        extension: 'png', bytes: 123, revision: 1,
+      }));
+    };
+
+    // (a) Chat-commissioned drawing
+    saveWork(idChat, 'Chat Cat', 1100, [{ id: 'e:chat-req', conversation: chatRef, at: 1000 }]);
+    // (b) Async edit of chat-commissioned drawing triggered during a LIFE wake!
+    saveWork(idAsyncEdit, 'Edited Chat Cat', 3100, [{ id: 'e:life-wake-2', at: 3000 }], [{ drawingId: idChat }]);
+    // (c) Spontaneous autonomous drawing
+    saveWork(idAuto, 'After The Rain', 2100, [{ id: 'e:life-wake-1', at: 2000 }]);
+    // (d) Legacy drawing with empty sources
+    saveWork(idLegacy, 'Mystery Legacy', 2500, []);
+
+    // Flood 100 newer chat messages AFTER the autonomous drawing
+    for (let i = 0; i < 100; i++) {
+      insertEvent(db, {
+        id: `e:flood-${i}`, at: 10_000 + i, text: `chat spam ${i}`,
+        conversation: chatRef, actor: personRef('local', 'owner'),
+        source: { instance: 'local_main', platform: 'local', accountId: 'desk', conversation: chatRef, own: false },
+      });
+    }
+    // Un-evidenced historical online reading event -> must stay OUT
+    insertEvent(db, {
+      id: 'e:legacy-read', kind: 'app:rss:read', at: 11_000, text: '{}',
+      payload: { result: { title: 'Unprovenanced Article' } },
+    });
+    // Autonomous diary note (pure life-wake source) -> MUST appear
+    db.prepare(`INSERT INTO memories(id, kind, title, content, importance, subjects, conversations_json, fictional, active, created_at)
+      VALUES ('m:diary-1', 'note', 'Winter Diary', 'Quiet day', 3, '[]', '[]', 0, 1, 2200)`).run();
+    db.prepare("INSERT INTO sources(owner_id, source_id) VALUES ('m:diary-1', 'e:life-wake-1')").run();
+    // Chat-sourced diary note -> must stay OUT
+    db.prepare(`INSERT INTO memories(id, kind, title, content, importance, subjects, conversations_json, fictional, active, created_at)
+      VALUES ('m:diary-chat', 'note', 'Chat Note', 'From chat', 3, '[]', '[]', 0, 1, 2300)`).run();
+    db.prepare("INSERT INTO sources(owner_id, source_id) VALUES ('m:diary-chat', 'e:chat-req')").run();
+    db.close();
+
+    const overview = await env.req('/api/life-feed?limit=4');
+    assert.equal(overview.status, 200);
+    const ids = overview.json.items.map((x: any) => x.id);
+    assert.deepEqual(ids, ['m:diary-1', idAuto], 'ONLY spontaneous drawing and autonomous diary may appear');
+
+    const creates = await env.req('/api/life-feed?category=create&limit=20');
+    assert.equal(creates.status, 200);
+    assert.deepEqual(creates.json.items.map((x: any) => x.id), [idAuto]);
+    assert.equal(creates.json.items[0].media.thumbnailUrl, `/api/gallery/${encodeURIComponent(idAuto)}/image?thumbnail=true`);
+
+    const reads = await env.req('/api/life-feed?category=read&limit=20');
+    assert.equal(reads.status, 200);
+    assert.equal(reads.json.items.length, 0, 'un-evidenced historical reads stay out');
+  } finally {
+    await env.close();
+  }
+});
+
+test('large-history bounded query plan & fast latency on 2,000+ events', async () => {
+  const env = await createEnv();
+  try {
+    const db = new DatabaseSync(env.dbPath);
+    const rooms = [
+      conversationRef({ platform: 'discord', accountId: '200011234567890123' }, 'channel', '100'),
+      conversationRef({ platform: 'discord', accountId: '200011234567890123' }, 'channel', '200'),
+      conversationRef({ platform: 'telegram', accountId: '30001' }, 'group', '300'),
+    ];
+    db.exec('BEGIN');
+    for (let i = 0; i < 2100; i++) {
+      const ref = rooms[i % rooms.length]!;
+      const inst = ref.startsWith('discord:') ? 'discord_main' : 'tg_main';
+      insertEvent(db, {
+        id: `e:perf-${i}`, at: 100_000 + i, text: `perf msg ${i}`,
+        conversation: ref, actor: personRef(ref.split(':')[0]!, 'u1'),
+        source: { instance: inst, platform: ref.split(':')[0]!, accountId: ref.split(':')[1]!, conversation: ref, own: false },
+      });
+    }
+    db.exec('COMMIT');
+
+    const plan = db.prepare(`EXPLAIN QUERY PLAN SELECT DISTINCT conversation_ref FROM events WHERE conversation_ref>=? AND conversation_ref<? AND kind='message'`)
+      .all('discord:200011234567890123:', 'discord:200011234567890123;');
+    const detail = JSON.stringify(plan);
+    assert.ok(detail.includes('event_conversation'), `expected index scan on event_conversation, got: ${detail}`);
+    db.close();
+
+    const t0 = performance.now();
+    const list = await env.req('/api/conversations?limit=40');
+    const dtList = performance.now() - t0;
+    assert.equal(list.status, 200);
+    assert.equal(list.json.items.length, 4); // 3 populated + 1 pinned local DM
+
+    const key = encodeConversationKey(['discord', 'discord_main', '200011234567890123', 'channel', '100']);
+    const t1 = performance.now();
+    const msgs = await env.req(`/api/conversations/${key}/messages?limit=20`);
+    const dtMsgs = performance.now() - t1;
+    assert.equal(msgs.status, 200);
+    assert.equal(msgs.json.items.length, 20);
+    assert.equal(msgs.json.hasMore, true);
+    assert.ok(dtList < 2000 && dtMsgs < 2000, `bounded queries should be fast (list=${dtList}ms, msgs=${dtMsgs}ms)`);
+  } finally {
+    await env.close();
+  }
+});
