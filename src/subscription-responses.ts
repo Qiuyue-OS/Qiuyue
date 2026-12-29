@@ -60,7 +60,10 @@ export function streamSubscription(
       const response = await send(input, { ...init, body });
       if (response.status === 401) failure = REAUTH;
       else if (response.status === 429 && session.quotaExceeded()) failure = usageLimit;
-      else if (!response.ok) failure = `ChatGPT request failed (HTTP ${response.status}). Check model access and request settings.`;
+      else if (response.status === 429 || response.status === 503) {
+        session.backoff(false);
+        failure = response.status === 429 ? 'ChatGPT rate limited this request (HTTP 429). Try again later.' : temporary;
+      } else if (!response.ok) failure = `ChatGPT request failed (HTTP ${response.status}). Check model access and request settings.`;
       return response;
     },
     onProviderStreamEvent: async (event, target) => {
@@ -72,10 +75,10 @@ export function streamSubscription(
           const code = record(result?.error) ? result.error.code : event.code;
           if (code === 'subscription_sharing_usage_limit_exceeded' || code === 'subscription_sharing_workplace_individual_usage_limit_exceeded') {
             failure = usageLimit;
-            session.backoff();
+            session.backoff(true);
           } else if (code === 'subscription_sharing_usage_unavailable') {
             failure = temporary;
-            session.backoff();
+            session.backoff(false);
           } else failure = 'ChatGPT response failed.';
         }
       }

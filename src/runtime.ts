@@ -1,4 +1,5 @@
 import { CHATGPT, oauthFile, oauthStatus } from './oauth-store.js';
+import { SubscriptionChanged, subscriptionBackoff } from './subscription.js';
 import { USAGE_URL } from './oauth-openai.js';
 import type { Config } from './config.js';
 import type { Brain } from './brain.js';
@@ -178,18 +179,24 @@ export class LifeRuntime {
       this.store.applyPolicies(this.config.policies);
       // After due wakes are queued, so the wake a rest was for ends it.
       const resting = this.rest(now);
-      if ((this.config.limits.modelCallsPerDay !== null && this.store.dailyCalls(now, this.config.timeZone) >= this.config.limits.modelCallsPerDay) || now < this.retryAfter) return;
+      if (this.config.limits.modelCallsPerDay !== null && this.store.dailyCalls(now, this.config.timeZone) >= this.config.limits.modelCallsPerDay) return;
       // Life wakes wait for thoughts, while background compaction does not hold any observation.
       let pending = this.store.pendingTiming(settings.lifeEnabled && !this.work, resting, now);
       // Events received above (due wakes) are stamped after `now`; time them against a later clock.
       let checkedAt = Date.now();
       const idle = !this.work && pending.first === undefined && checkedAt - this.settledAt >= this.config.compaction.idleAfterMs;
-      this.startReview(idle, now);
-      if (idle) this.startRevisit(now);
+      const blocked = this.subscriptionPause(this.config.model.apiKeyEnv);
+      if (now < this.retryAfter) return;
+      if (this.reviewer && !this.subscriptionPause((this.config.review?.model ?? this.config.model).apiKeyEnv)) {
+        this.startReview(idle || (!!blocked && !this.work), now);
+        if (idle) this.startRevisit(now);
+      }
+      if (blocked) return;
       if (this.work && !this.brain.streaming) return;
       if (idle && settings.lifeEnabled && this.offerFreeTime(now)) { pending = this.store.pendingTiming(settings.lifeEnabled, resting, now); checkedAt = Date.now(); }
       if (!this.ready(pending, checkedAt, resting)) {
-        if (idle && !this.consolidated && !this.consolidating && pending.first === undefined) this.consolidate();
+        if (idle && !this.consolidated && !this.consolidating && pending.first === undefined
+          && !this.subscriptionPause((this.config.compaction.model ?? this.config.model).apiKeyEnv)) this.consolidate();
         return;
       }
       // Anything that wakes or steers a thought during rest brings the held chat with it.
@@ -210,13 +217,16 @@ export class LifeRuntime {
         this.work = this.brain.run(observation).catch(error => {
           // A thought the operator's change ended did not fail: its events are observed again at once, with nothing to wait out.
           const now = this.store.settings();
-          if (thoughtState.cancelled || now.paused || now.generation !== settings.generation) {
+          if (error instanceof SubscriptionChanged || thoughtState.cancelled || now.paused || now.generation !== settings.generation) {
             this.store.log('thought_interrupted', { message: errorText(error), ...(thoughtState.cancelled ? { reason: 'task_cancelled' } : {}) });
             return;
           }
-          if (this.config.model.apiKeyEnv === CHATGPT || this.config.compaction?.model?.apiKeyEnv === CHATGPT) {
-            const until = this.subscriptionCooldown();
-            if (until) { this.retryAfter = until; return; }
+          const pause = this.subscriptionPause(this.config.model.apiKeyEnv);
+          if (pause) {
+            this.store.log(pause.quota ? 'chatgpt_quota_cooldown' : 'chatgpt_unavailable', {
+              billingMode: 'subscription', retryAfter: pause.until, usageUrl: USAGE_URL,
+            });
+            return;
           }
           this.store.log('thought_error', { message: errorText(error) }); this.retryAfter = Date.now() + 30_000;
         }).finally(() => {
@@ -229,12 +239,16 @@ export class LifeRuntime {
     } catch (error) { this.store.log('runtime_error', { message: errorText(error) }); }
     finally { this.ticking = false; }
   }
-  private subscriptionCooldown() {
+  /** Re-read the selected session instead of copying account deadlines onto the whole runtime. */
+  private subscriptionPause(name: string): { quota: boolean; until?: number } | undefined {
+    if (name !== CHATGPT) return;
     try {
-      const until = oauthStatus(oauthFile(this.config.credentialsFile)).quotaUntil;
-      if (until) this.store.log('chatgpt_quota_cooldown', { billingMode: 'subscription', retryAfter: until, usageUrl: USAGE_URL });
-      return until;
-    } catch { return undefined; }
+      const file = oauthFile(this.config.credentialsFile);
+      const status = oauthStatus(file);
+      if (status.status !== 'ok') return { quota: false };
+      if (status.quotaExceeded) return { quota: true, until: status.quotaUntil };
+      return subscriptionBackoff(file);
+    } catch { return { quota: false }; }
   }
   /** Review waits for a quiet moment, unless the backlog has grown well past its threshold. Counts substantive processed events (excluding ambient/transport) or triggers on reflectionMaxHours when unread chat exists. One runs at a time, apart from the conversations (ADR-0012). */
   private startReview(idle: boolean, now: number) {
@@ -298,8 +312,8 @@ export class LifeRuntime {
       if (reviewState.cancelled) throw new Error('Review cancelled.');
       finished?.();
     }).catch(error => {
-      const subscription = (this.config.review?.model ?? this.config.model).apiKeyEnv === CHATGPT || this.config.compaction?.model?.apiKeyEnv === CHATGPT;
-      const retry = (subscription && this.subscriptionCooldown()) || Date.now() + 600_000;
+      const paused = this.subscriptionPause((this.config.review?.model ?? this.config.model).apiKeyEnv);
+      const retry = error instanceof SubscriptionChanged || paused ? 0 : Date.now() + 600_000;
       if (kind === 'review') this.reviewAfter = retry;
       else this.revisitAfter = retry;
       this.store.log('review_stopped', { message: errorText(error), ...(reviewState.cancelled ? { reason: 'task_cancelled' } : {}) });
@@ -381,7 +395,7 @@ export class LifeRuntime {
       ...base,
       running: this.started && !this.stopped,
       maintenance: this.maintenance,
-      retryAfter: this.retryAfter > now ? this.retryAfter : null,
+      retryAfter: this.subscriptionPause(this.config.model.apiKeyEnv)?.until ?? (this.retryAfter > now ? this.retryAfter : null),
       thought: {
         active: thoughtActive,
         startedAt: thoughtActive ? (this.activeThought?.startedAt ?? null) : null,

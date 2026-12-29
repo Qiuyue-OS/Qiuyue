@@ -1,4 +1,5 @@
-import { subscription } from './oauth-store.js';
+import { CHATGPT, subscription } from './oauth-store.js';
+import { bindSubscription } from './subscription.js';
 import { Type } from 'typebox';
 import {
   createInitialSystemMessage,
@@ -119,6 +120,7 @@ export async function probeModel(config: ModelConfig, options: ProbeOptions = {}
   const requireVision = options.requireVision ?? true;
   const timeoutMs = options.timeoutMs ?? 45_000;
   const resolvedInfo = resolveModelWithInfo(config, { requireVision });
+  const session = config.apiKeyEnv === CHATGPT ? bindSubscription(credential) : undefined;
   const suggestedCompat: Record<string, unknown> = {};
   const suggestedOptions: ProbeReport['suggestedOptions'] = {};
   const notes: string[] = [];
@@ -140,6 +142,7 @@ export async function probeModel(config: ModelConfig, options: ProbeOptions = {}
     context: TranscriptContext,
     callOpts: Partial<SimpleStreamOptions> = {},
   ): Promise<{ reply: AssistantMessage; model: Model<Api>; ms: number }> => {
+    session?.check();
     const { model, stream } = createModelBackend(effectiveConfig, credential, { requireVision });
     const started = Date.now();
     const reply = await stream(model, context, {
@@ -149,6 +152,7 @@ export async function probeModel(config: ModelConfig, options: ProbeOptions = {}
       signal: AbortSignal.timeout(timeoutMs),
       ...callOpts,
     }).result();
+    session?.check();
     return { reply, model, ms: Date.now() - started };
   };
 
@@ -204,6 +208,7 @@ export async function probeModel(config: ModelConfig, options: ProbeOptions = {}
     checks.basic = { status: 'fail', ms: 0, error: error instanceof Error ? error.message : String(error) };
   }
 
+  session?.check();
   if (!basicOk) {
     return {
       ok: false,
@@ -477,6 +482,7 @@ export async function probeModel(config: ModelConfig, options: ProbeOptions = {}
     checks.midConvoTools = skipped('Protocol uses top-level tool declarations (or Interactions API)');
   }
 
+  session?.check();
   const ok =
     checks.basic.status === 'pass' &&
     checks.tools.status === 'pass' &&

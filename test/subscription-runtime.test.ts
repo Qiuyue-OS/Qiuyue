@@ -14,7 +14,15 @@ import { WebUi } from '../src/webui/server.js';
 import { EmbeddingClient } from '../src/embedding.js';
 import { ImageClient } from '../src/apps/drawing/index.js';
 import { loadConfig } from '../src/config.js';
-import { config } from './helpers.js';
+import { config, createTools, event } from './helpers.js';
+
+import { PiBrain } from '../src/brain.js';
+import { LifeRuntime } from '../src/runtime.js';
+import { Store } from '../src/store.js';
+import { LifeReader } from '../src/webui/reader.js';
+import { forReview } from '../src/tools.js';
+import { evalModel, formatEvalMarkdown } from '../src/eval.js';
+import { EvalHistoryStore } from '../src/webui/workbench.js';
 
 const selected = { provider: 'openai', id: 'gpt-4.1', apiKeyEnv: CHATGPT };
 const profile = { id: 'p', name: 'openai', api: 'openai-responses' as const, baseUrl: RESOURCE, apiKeyEnv: CHATGPT };
@@ -205,4 +213,209 @@ test('custom subscription pricing uses the exact OpenAI slug independently of ca
   const unknown = await testModel({ ...custom, id: 'gpt-4.1-unpriced-example' }, 5000, credential);
   assert.equal(unknown.estimatedCost, null);
   assert.equal(unknown.billingMode, 'subscription');
+});
+
+async function brains(t: TestContext, paidReview = false) {
+  const auth = await setup(t);
+  const cfg = config();
+  cfg.credentialsFile = auth.credentialsFile;
+  cfg.database = join(auth.dir, 'life.sqlite');
+  cfg.model = selected;
+  cfg.review = { model: paidReview ? { ...selected, apiKeyEnv: 'PAID' } : selected };
+  cfg.apps.qq_main!.tools = { allow: ['send_group_msg'], deny: [] };
+  cfg.apps.gallery!.enabled = false;
+  const store = new Store(cfg.database);
+  t.after(() => store.close());
+  let sends = 0;
+  const social = { execute: async () => ({ message_id: -(++sends) }) };
+  let main!: PiBrain, reviewer!: PiBrain;
+  main = new PiBrain(cfg, store, createTools(cfg, store, social, () => main.thought), undefined, undefined, undefined, auth.credential);
+  reviewer = new PiBrain(cfg, store, forReview(createTools(cfg, store, social, () => reviewer.thought)), undefined, undefined, undefined, auth.credential, 'review');
+  const run = async () => { event(store); await main.run(store.claim(20)!); };
+  const review = () => reviewer.review({ batchId: 'r', events: [store.receive({
+    key: randomUUID(), kind: 'memory_maintenance', text: 'Review', at: Date.now(), payload: {},
+  }, true)!] });
+  const report = () => new LifeReader(cfg.database).modelUsage();
+  return { ...auth, cfg, store, main, reviewer, run, review, report, sends: () => sends };
+}
+
+test('changing the sign-in before an HTTP retry, result delivery or tool dispatch never uses the next account', async t => {
+  const f = await brains(t);
+  let calls = 0;
+  let phase = '401';
+  t.mock.method(globalThis, 'fetch', async () => {
+    calls++;
+    if (phase !== 'tool') await f.switchAccount('other');
+    if (phase === '401') { phase = 'tool'; return Response.json({}, { status: 401 }); }
+    return response('completed', '', true);
+  });
+  await assert.rejects(f.run);
+  assert.equal(calls, 1);
+  phase = 'delivery';
+  await assert.rejects(f.run);
+  assert.equal(calls, 2);
+  phase = 'tool';
+  f.main.agent.subscribe(async e => { if (e.type === 'tool_execution_start') await f.switchAccount(); });
+  await assert.rejects(f.run);
+  assert.equal(f.sends(), 0);
+  assert.equal(calls, 3);
+});
+
+test('incomplete tool calls never run or retry, and unavailable subscriptions spend no call budget', async t => {
+  const f = await brains(t);
+  let calls = 0;
+  t.mock.method(globalThis, 'fetch', async () => { calls++; return response('incomplete', 'max_output_tokens', true); });
+  await assert.rejects(f.run, /incomplete/);
+  assert.equal(f.sends(), 0);
+  const report = f.report();
+  assert.equal(report.totals.success, 0);
+  assert.equal(report.totals.errors, 1);
+  assert.equal(report.cost?.total, 0.000265);
+  await updateOAuth(f.file, doc => { doc.accounts[ACCOUNT]!.quotaUntil = Date.now() + 60_000; });
+  await assert.rejects(f.run);
+  await assert.rejects(f.review);
+  await updateOAuth(f.file, doc => { doc.accounts = {}; doc.generation = randomUUID(); });
+  await assert.rejects(f.run);
+  assert.equal(calls, 1);
+  assert.equal(f.store.dailyCalls(), 1);
+});
+
+test('a confirmed 401 retries once and a completed tool runs once, with one subscription charge', async t => {
+  const f = await brains(t);
+  let calls = 0, grants = 0;
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    if (String(url).endsWith('/oauth/token')) {
+      grants++;
+      return Response.json({ access_token: 'synthetic-replacement', refresh_token: 'synthetic-next', expires_in: 3600, scope: DIRECT_SCOPE });
+    }
+    if (++calls === 1) return Response.json({}, { status: 401 });
+    return response('completed', '', true);
+  });
+  await f.run();
+  assert.equal(f.sends(), 1);
+  assert.equal(calls, 2);
+  assert.equal(grants, 1);
+  assert.equal(f.store.dailyCalls(), 1);
+  const report = f.report();
+  assert.equal(report.cost?.total, 0.000265);
+  assert.equal(report.topRequests[0]?.billingMode, 'subscription');
+  assert.equal(report.modelGroups[0]?.success, 1);
+});
+
+test('a streamed quota failure pauses only that subscription, switching releases the pending thought', async t => {
+  const f = await brains(t, true);
+  let paid = 0, subscribed = 0;
+  t.mock.method(globalThis, 'fetch', async (_url: string, init: RequestInit) => {
+    if (new Headers(init.headers).get('authorization') === 'Bearer sk-synthetic') { paid++; return response(); }
+    return ++subscribed === 1 ? response('failed', 'subscription_sharing_usage_limit_exceeded', true) : response();
+  });
+  const runtime = new LifeRuntime(f.cfg, f.store, f.main, f.reviewer);
+  try {
+    event(f.store);
+    runtime.start();
+    await runtime.idle();
+    assert.equal(f.sends(), 0);
+    assert.ok(runtime.inspectTasks().retryAfter);
+    assert.equal(oauthStatus(f.file).status, 'ok');
+    f.cfg.memory.reflectionEveryEvents = 1;
+    for (let i = 0; i < 4; i++) {
+      const item = f.store.claim(10);
+      if (item) f.store.acknowledge(item.batchId);
+      event(f.store, 'next ' + i);
+    }
+    await runtime.tick();
+    await runtime.idle();
+    assert.equal(paid, 1);
+    assert.equal(subscribed, 1);
+    assert.equal(f.store.dailyCalls(), 2);
+    assert.equal(f.report().modelGroups.find(g => g.owner === 'review')?.billingMode, undefined);
+    await f.switchAccount('second');
+    await runtime.tick();
+    await runtime.idle();
+    assert.equal(runtime.inspectTasks().retryAfter, null);
+    assert.equal(subscribed, 2);
+  } finally { await runtime.stop(); }
+});
+
+test('evaluation history keeps subscription attribution and a multi-run eval cannot switch accounts', async t => {
+  const { credential, dir, switchAccount } = await setup(t);
+  const cfg = config();
+  cfg.model = selected;
+  const options = { credential, config: cfg, caseIds: ['silence_chorus'] };
+  let calls = 0;
+  t.mock.method(globalThis, 'fetch', async () => {
+    if (++calls === 2) await switchAccount('other');
+    return response();
+  });
+  const report = await evalModel(options);
+  const history = new EvalHistoryStore(join(dir, 'history.json'));
+  history.record('main', report);
+  assert.equal(history.list()[0]?.billingMode, 'subscription');
+  assert.match(formatEvalMarkdown(report), /subscription/);
+  await assert.rejects(evalModel({ ...options, runs: 2 }), /session changed/);
+  assert.equal(calls, 2);
+});
+
+test('short rate limits and unavailable usage are transient and never mark the plan exhausted', async t => {
+  const f = await setup(t);
+  let code = 'rate_limit_exceeded';
+  let calls = 0;
+  t.mock.method(globalThis, 'fetch', async () => {
+    calls++;
+    if (code === 'rate_limit_exceeded') return Response.json({ error: { code } }, { status: 429 });
+    return response('failed', code);
+  });
+  await assert.rejects(testModel(selected, 5000, f.credential), /rate limited/);
+  await assert.rejects(testModel(selected, 5000, f.credential), /temporarily paused/);
+  assert.equal(calls, 1);
+  assert.equal(oauthStatus(f.file).quotaExceeded, false);
+  await f.switchAccount('second');
+  code = 'subscription_sharing_usage_unavailable';
+  await assert.rejects(testModel(selected, 5000, f.credential), /temporarily unavailable/);
+  assert.equal(calls, 2);
+  assert.equal(oauthStatus(f.file).quotaExceeded, false);
+});
+
+test('background compaction uses only its selected subscription and never retries a truncated stream', async t => {
+  const f = await setup(t);
+  const cfg = config();
+  cfg.credentialsFile = f.credentialsFile;
+  cfg.database = join(f.dir, 'compact.sqlite');
+  cfg.model = { ...selected, apiKeyEnv: 'PAID' };
+  cfg.compaction.model = { ...selected, id: 'gpt-4.1-mini' };
+  cfg.compaction.contextTokens = 131072;
+  cfg.limits.contextTokens = 64000;
+  cfg.compaction.keepRecentTokens = 1500;
+  cfg.compaction.summaryMaxTokens = 512;
+  cfg.compaction.retries = 2;
+  const store = new Store(cfg.database);
+  t.after(() => store.close());
+  let main!: PiBrain;
+  const tools = createTools(cfg, store, { execute: async () => { throw new Error('Unexpected action'); } }, () => main.thought);
+  main = new PiBrain(cfg, store, tools, undefined, undefined, undefined, f.credential);
+  let summaries = 0;
+  t.mock.method(globalThis, 'fetch', async (_url: string, init: RequestInit) => {
+    const summary = JSON.parse(String(init.body)).model === cfg.compaction.model?.id;
+    const auth = new Headers(init.headers).get('authorization');
+    assert.ok(auth === (summary ? 'Bearer synthetic-first' : 'Bearer sk-synthetic'));
+    if (summary && ++summaries === 1) return response('incomplete', 'max_output_tokens');
+    return response();
+  });
+  for (let i = 0; i < 5; i++) {
+    event(store, 'context ' + i + ' repeat'.repeat(2000));
+    await main.run(store.claim(20)!);
+  }
+  cfg.compaction.idleRatio = 0.001;
+  await assert.rejects(main.consolidate(), /incomplete/);
+  assert.equal(summaries, 1);
+  await main.consolidate();
+  assert.equal(summaries, 2);
+  const report = new LifeReader(cfg.database).modelUsage();
+  const group = report.modelGroups.find(item => item.purpose === 'compaction')!;
+  assert.equal(group.billingMode, 'subscription');
+  assert.equal(group.success, 1);
+  assert.equal(group.errors, 1);
+  assert.equal(group.estimatedCost, 0.000106);
+  assert.equal(report.modelGroups.find(item => item.purpose === 'thought')?.billingMode, undefined);
+  assert.equal(report.totals.calls, 7);
 });

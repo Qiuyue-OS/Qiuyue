@@ -1,5 +1,5 @@
-import { subscription } from './oauth-store.js';
-import { modelKey } from './oauth-openai.js';
+import { CHATGPT, subscription } from './oauth-store.js';
+import { bindSubscription, type SubscriptionSession } from './subscription.js';
 import type { AgentMessage, StreamFn } from '@earendil-works/pi-agent-core';
 import { getCurrentSystemMessage, isContextOverflow, isRecoverableLength, normalizeContext, type AssistantMessage, type Message, type Model, type TextContent } from '@earendil-works/pi-ai';
 import type { Config } from './config.js';
@@ -51,6 +51,7 @@ export interface ModelRequest {
 }
 
 interface BackgroundCompaction {
+  session?: SubscriptionSession;
   identity: string;
   thought: ThoughtContext;
   runId: string;
@@ -178,6 +179,7 @@ export class ContextCompactor {
     if (!job?.summary) return messages;
     this.background = undefined;
     if (!this.matchesBackground(job, messages)) return messages;
+    try { job.session?.check(); } catch { return messages; }
     ensureCurrent(this.host.store, job.thought, job.controller.signal);
     const tail = messages.slice(job.prefix.length);
     const deferredNames = this.host.deferredToolNames?.() ?? new Set<string>();
@@ -455,8 +457,11 @@ export class ContextCompactor {
     };
     let result: ReturnType<typeof replacement>; let truncated = false; let transient = false;
     let failure = 'The history to consolidate exceeds the context budget; a continuity summary cannot be generated safely.';
+    const session = sized && use.compaction.apiKeyEnv === CHATGPT ? bindSubscription(this.host.credential) : undefined;
+    if (background) background.session = session;
     for (let attempt = 0; sized && !result && attempt <= config.compaction.retries; attempt++) {
       ensureCurrent(store, thought, signal);
+      session?.check();
       let requestInfo: ModelRequest;
       if (background) {
         if (config.limits.maxTurnsPerRun !== null && attempt >= config.limits.maxTurnsPerRun) throw new Error('The compaction call limit has been reached.');
@@ -478,7 +483,7 @@ export class ContextCompactor {
         // without busting the same-route prompt cache on the first attempt.
         const toolChoice = !sameRoute || attempt > 0 ? 'none' as const : undefined;
         const responseWork = (async () => (await stream(model, normalizeContext({ messages: toModelMessages(portable, { mergeUsers: compactionMergeUsers }) }), {
-          apiKey: await modelKey(use.compaction.apiKeyEnv, this.host.credential),
+          apiKey: session ? undefined : this.host.credential(use.compaction.apiKeyEnv),
           reasoning: effectiveCompactionLevel === 'off' ? undefined : effectiveCompactionLevel,
           sessionId: sameRoute ? this.host.getSessionId() : undefined,
           cacheRetention: use.compaction.cacheRetention ?? 'short',
@@ -487,6 +492,7 @@ export class ContextCompactor {
           maxTokens: requestMaxTokens,
         })).result())();
         response = await (background && signal ? waitFor(responseWork, signal) : responseWork);
+        session?.check();
         finish(response);
       } catch (error) { finish(); throw error; }
       ensureCurrent(store, thought, signal);
@@ -497,6 +503,8 @@ export class ContextCompactor {
       result = text ? replacement(text) : undefined;
       truncated = text !== written;
       failure = result ? '' : text ? 'The continuity summary did not reduce the context or still exceeds the budget.' : `The continuity summary was not generated completely: ${response.errorMessage ?? response.stopReason}`;
+      // The subscription transport owns the single pre-stream authentication retry.
+      if (session && transient) break;
       if (!result && transient && isOverflow(response, window) && (includedRecentContext || inlineBinaryBytes(request) > 0)) {
         includedRecentContext = false;
         const reduced = foldImages([system, ...pinned, ...removed, directive], this.host.imageViewer, OMITTED_PAYLOAD_TOO_LARGE).messages;

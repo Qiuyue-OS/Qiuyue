@@ -1,4 +1,5 @@
-import { subscription } from './oauth-store.js';
+import { CHATGPT, subscription } from './oauth-store.js';
+import { bindSubscription } from './subscription.js';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { stripVTControlCharacters } from 'node:util';
@@ -1241,6 +1242,7 @@ export async function evalModel(options: EvalOptions): Promise<EvalReport> {
   const credential = options.credential ?? environmentCredential;
   const timeoutMs = options.timeoutMs ?? 90_000;
   const backend = options.backend ?? createModelBackend(selectedModel, credential);
+  const session = selectedModel.apiKeyEnv === CHATGPT ? bindSubscription(credential) : undefined;
   const clean = reportSanitizer(options.config, selectedModel, credential, options.redactionSecrets);
 
   const defaultCases = role === 'review' ? builtinReviewEvalCases : builtinEvalCases;
@@ -1402,7 +1404,11 @@ export async function evalModel(options: EvalOptions): Promise<EvalReport> {
   let passed = 0;
   for (const item of selectedCases) {
     const attempts = [];
-    for (let i = 0; i < runs; i++) attempts.push(await runCase(item));
+    for (let i = 0; i < runs; i++) {
+      session?.check();
+      attempts.push(await runCase(item));
+      session?.check();
+    }
     const runsPassed = attempts.filter(result => result.passed).length;
     // Keep the trace and failure from the same attempt, even when a later run passes.
     const example = attempts.find(result => !result.passed) ?? attempts[0]!;
