@@ -343,7 +343,7 @@ export function createRedactionSecretSource(readConfig: () => CredentialConfigSh
   const known = new Set<string>();
   let sorted: readonly string[] = Object.freeze([]);
   let stamp: string | undefined;
-  let oauthStamp: string | undefined;
+  const oauthPath = oauthFile(paths.file);
   const remember = (credentials: Credentials) => {
     for (const { name } of credentials.list()) names.add(name);
     for (const value of credentials.valuesForRedaction(names)) known.add(value);
@@ -371,13 +371,9 @@ export function createRedactionSecretSource(readConfig: () => CredentialConfigSh
         stamp = undefined;
       }
     }
-    try {
-      const file = oauthFile(paths.file);
-      const info = statSync(file, { bigint: true, throwIfNoEntry: false });
-      const next = info && `${info.ino}:${info.mtimeNs}:${info.ctimeNs}`;
-      if (next && next !== oauthStamp) for (const token of oauthSecrets(file)) known.add(token);
-      oauthStamp = next;
-    } catch { oauthStamp = undefined; }
+    // Publishing a checkpoint and then a verified grant can reuse both the
+    // original inode and its timestamps. Observe the current private contents.
+    if (existsSync(oauthPath)) for (const token of oauthSecrets(oauthPath)) known.add(token);
     for (const name of names) {
       const value = environmentCredential(name);
       if (typeof value === 'string' && value) known.add(value);

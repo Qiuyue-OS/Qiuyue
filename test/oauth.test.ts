@@ -9,7 +9,8 @@ import { SignJWT } from 'jose';
 import { createHash, randomUUID, generateKeyPairSync } from 'node:crypto';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
-import { chmodSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+import fs, { chmodSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { execFile } from 'node:child_process';
@@ -1335,4 +1336,26 @@ test('a gate at the final Pi callback keeps a verified same-session refusal with
   assert.ok(answer.errorMessage?.includes(id));
   assert.doesNotMatch(answer.errorMessage!, /private-prose/);
   assert.equal(f.grants.length, 2);
+});
+
+test('redaction sees both grants when a same-session replacement reuses the inode and timestamps', async t => {
+  const { login, credentials, file } = await mock(t);
+  const cfg = config();
+  cfg.model = { ...model, apiKeyEnv: 'MODEL_API_KEY' };
+  cfg.credentialsFile = credentials.paths.file;
+  const secrets = createRedactionSecretSource(() => cfg, credentials.paths, credentials);
+  await login();
+  const stamp = fs.statSync(file, { bigint: true });
+  const inspect = fs.statSync;
+  t.mock.method(fs, 'statSync', (path: fs.PathLike, options?: fs.StatSyncOptions) =>
+    path === file && options?.bigint ? stamp : inspect(path, options));
+  syncBuiltinESMExports();
+  try {
+    secrets();
+    await resolveAccessToken(file, { force: true });
+    const values = secrets();
+    for (const grant of [1, 2]) for (const kind of ['access', 'refresh']) {
+      assert.ok(values.includes(`private-${kind}-${grant}`), 'both old and rotated credentials must be filtered');
+    }
+  } finally { t.mock.restoreAll(); syncBuiltinESMExports(); }
 });
