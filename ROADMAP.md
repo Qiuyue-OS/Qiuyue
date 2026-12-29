@@ -6,7 +6,9 @@ This roadmap outlines the current status and near-term direction for **Qiuyue OS
 
 ---
 
-## Implemented through `v0.2.0`
+## Implemented through `v0.3.0`
+
+- **ChatGPT sign-in** — Sign in from desktop setup, the WebUI or the CLI and see API-equivalent estimates for plan usage.
 
 - **Life** — Now, Chat and Us, a companion window, private alerts and limited browser access for your own devices. The workbench provides setup, group participation rules and recovery.
 

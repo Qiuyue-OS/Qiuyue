@@ -6,9 +6,23 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-30
+
+### Added
+
+- [**Sign in with ChatGPT**](docs/usage.md#sign-in-with-chatgpt) from desktop setup, the WebUI or the CLI. Choose models on your plan for conversations, memory review and context compaction. If you reach a plan limit, Qiuyue waits without switching to a paid API key.
+- **Usage reports** show what ChatGPT plan usage would cost at equivalent API rates. Reports flag calls with missing prices and exclude them from estimates. A link opens ChatGPT settings to check your plan limits.
+- The website offers a one-command Docker install and a link to the official container image.
+
 ### Changed
 
-- On the website, the mouse wheel pages through all homepage sections in both directions. Longer sections have extra stops so readers can see the entire section. The navigation bar switches between light and dark colors to match the visible section.
+- **Life Chronicle** previews the selected day before loading the date picker. You can start reading while archived entries load, keep your place as they appear and export the completed day.
+- The homepage scrolls through sections in both directions, with extra stops for longer sections and a navigation bar that adapts to each background.
+
+### Fixed
+
+- ChatGPT responses stream even when the content type is missing and the first event is large. Switching accounts or signing out blocks late responses and new tool calls from the previous session.
+- Desktop setup keeps the last connection test result when unsaved proxy changes block a retest. Browser launch errors no longer expose the sign-in URL.
 
 ## [0.2.0] - 2026-12-27
 
@@ -148,7 +162,8 @@ First source release candidate of Qiuyue OS.
 - Hardened offline Life Snapshot restores and hot backups to strictly exclude credentials and reject sensitive custom headers.
 - Refreshed bilingual READMEs with light/dark vector architecture diagrams and Qiuyue mascot artwork.
 
-[Unreleased]: https://github.com/Qiuyue-OS/Qiuyue/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/Qiuyue-OS/Qiuyue/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/Qiuyue-OS/Qiuyue/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/Qiuyue-OS/Qiuyue/compare/v0.1.4...v0.2.0
 [0.1.4]: https://github.com/Qiuyue-OS/Qiuyue/compare/v0.1.3...v0.1.4
 [0.1.3]: https://github.com/Qiuyue-OS/Qiuyue/compare/v0.1.2...v0.1.3
