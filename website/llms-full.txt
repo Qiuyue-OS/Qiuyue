@@ -394,6 +394,7 @@ npm start -- webui --config config.json   # in a second terminal
 ## Official sources · 官方资料
 
 - [Qiuyue OS](https://qiuyue-os.github.io/en/) · [秋月 OS](https://qiuyue-os.github.io/)
+- [Seven Moments with Qiuyue](https://qiuyue-os.github.io/en/stories/) · [秋月的七个小片段](https://qiuyue-os.github.io/stories/) — Real events, anonymized and retold · 真实记录，经脱敏转述
 - [Desktop downloads](https://qiuyue-os.github.io/en/#download) · [桌面版下载](https://qiuyue-os.github.io/?lang=zh#download)
 - [GitHub](https://github.com/Qiuyue-OS/Qiuyue) · [Releases](https://github.com/Qiuyue-OS/Qiuyue/releases/latest) · [Changelog](https://github.com/Qiuyue-OS/Qiuyue/blob/main/CHANGELOG.md)
 - [Project overview](https://github.com/Qiuyue-OS/Qiuyue/blob/main/README.md) · [项目介绍](https://github.com/Qiuyue-OS/Qiuyue/blob/main/README.zh.md)

@@ -1,5 +1,7 @@
 website/install.sh text eol=lf
 website/en/index.html text eol=lf
+website/stories/index.html text eol=lf
+website/en/stories/index.html text eol=lf
 website/guides/*/index.html text eol=lf
 website/en/guides/*/index.html text eol=lf
 website/llms.txt text eol=lf

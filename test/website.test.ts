@@ -309,9 +309,12 @@ test('language links follow fragment navigation and history without losing other
   assert.equal(root.get('#language').getAttribute('href'), 'en/?ref=a#start');
 });
 
-test('homepage guide links follow the chosen language on static entries and after an in-place switch', () => {
+test('homepage guide and story links follow the chosen language on static entries and after an in-place switch', () => {
   const slugs = ['digital-life-os', 'one-mind', 'ai-companion', 'autonomous-life', 'how-it-works'];
   function verify(document: Document, english: boolean, from: string) {
+    const stories = document.querySelector('.top-stories')!;
+    assert.equal(new URL(stories.getAttribute('href')!, from).href, base + (english ? 'en/' : '') + 'stories/');
+    assert.equal(stories.textContent, english ? 'Stories' : '真实片段');
     const links = [...document.querySelectorAll('[data-guide]')];
     assert.equal(links.length, slugs.length);
     for (const slug of slugs) {

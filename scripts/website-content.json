@@ -1,10 +1,10 @@
 {
   "/": {
-    "hash": "49d0eca808d01ae57d40de62a5470efd2147b9b6abb399a557b55b79d9942035",
+    "hash": "d8ff357ce44011f8424e60a499f8af75d42884b0585360a45b05be1315bb5ab9",
     "lastmod": "2026-12-29"
   },
   "/en/": {
-    "hash": "1a01235c468110a4fe042dcced112b1b94aaa05c685d234d82fc848286bd12c0",
+    "hash": "80004977c8fc9767d42b399ad28cd9c98d20d05aee1391392088738d0a89ac57",
     "lastmod": "2026-12-29"
   },
   "/en/guides/ai-companion/": {
@@ -27,6 +27,10 @@
     "hash": "d280c149df41dd0c12680665c1ed97dbc06082f038b1ad75645102574cf52262",
     "lastmod": "2026-12-27"
   },
+  "/en/stories/": {
+    "hash": "a11543aad1f0ec99def79d3ec5beeb8fe777b0746f0e249e70de7e2565112420",
+    "lastmod": "2026-12-29"
+  },
   "/guides/ai-companion/": {
     "hash": "67e4c2791fbd70e706b8f74919846b4e24263cf35cf91d0df6dfc7a4e024fa94",
     "lastmod": "2026-12-27"
@@ -47,12 +51,16 @@
     "hash": "5c7fbe77c1f258f2fd396bd94b393edcc69a79f5e2b29078a26fdc8bdf45dc92",
     "lastmod": "2026-12-27"
   },
+  "/stories/": {
+    "hash": "812f1ef4447a3b91bb94796e6452c069d2424aeee17d76a831ed7ea278f2aa0a",
+    "lastmod": "2026-12-29"
+  },
   "/llms.txt": {
-    "hash": "1d8aaccc85c41f5078fabb70909aaed9506429de58da2c4b2f1415748aa8bfa7",
+    "hash": "3a7caf348a80f431238019d8ea9a3ecf70cdbd04400dd83103fc3e2390e86c66",
     "lastmod": "2026-12-29"
   },
   "/llms-full.txt": {
-    "hash": "87115238aa38ccd989a585dc10162f782721f37b0a3792060124dddcfb988065",
+    "hash": "677e4ed423f950b69a442eb4eb676f5baa6f6c9c91ddc68a86679eafc13d1d64",
     "lastmod": "2026-12-29"
   }
 }

@@ -19,6 +19,7 @@ export function check(condition, message) {
 // A route must also be present in the reviewed content inventory. Never turn
 // arbitrary HTML, verification files, redirects or query strings into targets.
 export function canonicalPath(path) {
+  if (path === '/stories/' || path === '/en/stories/') return true;
   if (path === '/' || path === '/en/' || references.includes(path)) return true;
   return (/^\/(?:en\/)?guides\/[a-z0-9]+(?:-[a-z0-9]+)*\/$/.test(path) &&
     !/[/-](?:preview|draft|tmp|test|staging)(?:-|\/)/.test(path));

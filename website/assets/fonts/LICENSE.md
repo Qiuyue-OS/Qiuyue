@@ -7,7 +7,7 @@ All `.woff2` font files in this directory are distributed under the **SIL Open F
 | `jetbrains-mono-latin.woff2` | JetBrains Mono | Copyright 2020 The JetBrains Mono Project Authors (JetBrains s.r.o.) | https://github.com/JetBrains/JetBrainsMono | SIL OFL 1.1 |
 | `newsreader-latin.woff2` | Newsreader | Copyright 2020 The Newsreader Project Authors (Production Type) | https://github.com/productiontype/Newsreader | SIL OFL 1.1 |
 | `plus-jakarta-sans-latin.woff2` | Plus Jakarta Sans | Copyright 2020 The Plus Jakarta Sans Project Authors (Tokotype) | https://github.com/tokotype/PlusJakartaSans | SIL OFL 1.1 |
-| `song-sc.woff2` | Noto Serif CJK SC (subset) | © 2017–2022 Adobe | https://github.com/notofonts/noto-cjk | SIL OFL 1.1 |
+| `song-sc.woff2`, `stories-serif-sc.woff2` | Noto Serif CJK SC (subsets) | © 2017–2022 Adobe | https://github.com/notofonts/noto-cjk | SIL OFL 1.1 |
 | `sans-sc.woff2`, `sans-bold-sc.woff2` | Noto Sans CJK SC (subsets) | © 2014–2021 Adobe | https://github.com/notofonts/noto-cjk | SIL OFL 1.1 |
 
 The [complete license text](OFL.txt) accompanies these fonts.

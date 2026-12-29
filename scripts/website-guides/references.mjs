@@ -12,6 +12,7 @@ const intro = `# Qiuyue OS (秋月 OS)
 const sources = `## Official sources · 官方资料
 
 - [Qiuyue OS](${site}en/) · [秋月 OS](${site})
+- [Seven Moments with Qiuyue](${site}en/stories/) · [秋月的七个小片段](${site}stories/) — Real events, anonymized and retold · 真实记录，经脱敏转述
 - [Desktop downloads](${site}en/#download) · [桌面版下载](${site}?lang=zh#download)
 - [GitHub](${repo}) · [Releases](${repo}/releases/latest) · [Changelog](${main}CHANGELOG.md)
 - [Project overview](${main}README.md) · [项目介绍](${main}README.zh.md)

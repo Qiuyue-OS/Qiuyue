@@ -73,7 +73,7 @@ svg.fill { fill: currentColor; stroke: none; }
 .top-guide { margin-inline: .45em; }
 .top-git, .lang-switch { min-width: 34px; }
 .top-git svg { width: 1.26em; height: 1.26em; }
-.top :is(.lang-switch, .top-git, .top-guide):hover { color: var(--accent); text-decoration: underline; text-underline-offset: 5px; }
+.top :is(.lang-switch, .top-git, .top-guide, .top-stories):hover { color: var(--accent); text-decoration: underline; text-underline-offset: 5px; }
 
 /* ---------- buttons ---------- */
 .btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 46px; padding: 0 22px; border: 1px solid transparent; border-radius: 99px; font-size: 15px; font-weight: 600; text-decoration: none; white-space: nowrap; transition: background-color .2s, border-color .2s, color .2s; }
@@ -798,8 +798,10 @@ dialog::backdrop { background: rgba(11, 18, 43, .76); -webkit-backdrop-filter: b
   .copy { justify-self: end; margin-top: 0; }
 }
 
-@media (max-width: 520px) {
+@media (max-width: 560px) {
   .top-end .top-git { display: none; }
+}
+@media (max-width: 520px) {
   .brand { font-size: 17px; gap: 6px; }
   .top-guide { margin-inline: 0; }
   .top-end { gap: 8px; font-size: 13px; }
@@ -814,6 +816,13 @@ dialog::backdrop { background: rgba(11, 18, 43, .76); -webkit-backdrop-filter: b
   [data-installer] { display: grid; grid-template-columns: auto 1fr; gap: 1px 6px; }
   [data-installer] svg { grid-row: span 2; }
   [data-installer] small { margin-left: 0; }
+}
+@media (max-width: 440px) {
+  .top .btn svg { display: none; }
+  .top .btn { padding-inline: 8px; }
+}
+@media (min-width: 371px) and (max-width: 410px) {
+  .top:lang(en) .brand .moon { display: none; }
 }
 @media (max-width: 370px) {
   .top-end .top-guide { display: none; }

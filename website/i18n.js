@@ -50,6 +50,7 @@ export const COPY = {
     text: {
       skip: '跳到产品介绍',
       navGuide: '使用指南',
+      navStories: '真实片段',
       story: '互动故事',
       photoLine: '第三天，秋月会发来什么？',
       sketchLine: '「整条街，我最喜欢这盏灯。」',
@@ -482,6 +483,7 @@ npm start -- webui --config config.json   # 另开一个终端`,
     text: {
       skip: 'Skip to product overview',
       navGuide: 'User guide',
+      navStories: 'Stories',
       story: 'Interactive story',
       photoLine: 'What will Qiuyue send back on day three?',
       sketchLine: '“Of all the lights on your street, I like this one best.”',

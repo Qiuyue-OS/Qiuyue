@@ -19,10 +19,10 @@ const html = (path: string) => parseHTML(read(path + 'index.html')).document;
 const llms = read('llms.txt');
 const full = read('llms-full.txt');
 
-test('the offline guide build owns only the ten localized pages and both Markdown references', async () => {
+test('the offline guide build owns the ten guides, two story pages and both Markdown references', async () => {
   const files = await guideFiles();
   assert.deepEqual(new Set(files.keys()), new Set([
-    ...pages.map(p => p.slice(1) + 'index.html'), 'llms.txt', 'llms-full.txt',
+    ...pages.map(p => p.slice(1) + 'index.html'), 'stories/index.html', 'en/stories/index.html', 'llms.txt', 'llms-full.txt',
   ]));
   for (const [file, body] of files) {
     assert.equal(read(file), body, `Regenerate ${file} with node scripts/build-website-guides.mjs`);

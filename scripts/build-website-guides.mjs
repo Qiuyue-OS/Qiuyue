@@ -7,6 +7,7 @@ import sharp from 'sharp';
 import { COPY } from '../website/i18n.js';
 import { isMainScript } from './main-module.mjs';
 import { references } from './website-guides/references.mjs';
+import { storiesPage } from './website-guides/stories.mjs';
 
 const source = fileURLToPath(new URL('./website-guides/', import.meta.url));
 const site = fileURLToPath(new URL('../website/', import.meta.url));
@@ -166,6 +167,8 @@ export async function guideFiles() {
   const guides = ['zh', 'en'].flatMap(lang => topics.map((topic, i) => readGuide(lang, topic, i)));
   const files = new Map();
   for (const guide of guides) files.set(guide.path + 'index.html', await renderPage(guide, guides));
+  files.set('stories/index.html', storiesPage('zh'));
+  files.set('en/stories/index.html', storiesPage('en'));
   for (const [file, body] of Object.entries(references(guides))) files.set(file, body.trimEnd() + '\n');
   return files;
 }
@@ -188,5 +191,5 @@ if (isMainScript(import.meta.url)) {
       writeFileSync(target, body);
     }
   }
-  if (!process.exitCode) console.log(`${check ? 'Checked' : 'Generated'} ${files.size} website guide and LLM files.`);
+  if (!process.exitCode) console.log(`${check ? 'Checked' : 'Generated'} ${files.size} website guide, story and LLM files.`);
 }

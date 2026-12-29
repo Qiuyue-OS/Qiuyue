@@ -801,6 +801,7 @@ function applyLanguage(nextLang) {
   for (const [a, zhHref, enHref] of docLinks) {
     a.href = lang === 'en' ? enHref : zhHref;
   }
+  $('.top-stories').href = assetUrl(lang === 'en' ? 'en/stories/' : 'stories/');
   for (const link of $$('[data-guide]')) {
     link.href = assetUrl(`${lang === 'en' ? 'en/' : ''}guides/${link.dataset.guide}/`);
   }
