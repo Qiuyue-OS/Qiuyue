@@ -215,7 +215,7 @@ function Message({ item, previous, identity, group, room, compactNames, inspecti
   const name = speaker(item, identity, local);
   const date = new Date(item.at);
   const stamp = !previous || item.at - previous.at >= 600_000 || date.toDateString() !== new Date(previous.at).toDateString();
-  const joined = !stamp && sameSpeaker(previous, item);
+  const joined = compactNames && !stamp && sameSpeaker(previous, item);
   const label = `${name} · ${date.toLocaleString(t('en-US', 'zh-CN'))}`;
   return html`${stamp && html`<time class="thread-stamp" dateTime=${date.toISOString()}>${time(item.at, false)}</time>`}
     <article class=${`conversation-message${right ? ' mine' : ''}${joined ? ' joined' : ''}`}
@@ -226,7 +226,7 @@ function Message({ item, previous, identity, group, room, compactNames, inspecti
         <${Quote} reply=${item.replyTo} />
         ${item.text && html`<div class="conversation-bubble" dir="auto">${item.text}</div>`}
         <${MessageMedia} item=${item} room=${room} />
-        ${!item.text && !item.media?.length && !item.replyTo && !item.delivery && html`<span class="small muted">${t('Message unavailable', '消息内容不可用')}</span>`}
+        ${!item.text && !item.media?.length && !item.replyTo && (!item.delivery || item.delivery.status === 'success') && html`<span class="small muted">${t('Message unavailable', '消息内容不可用')}</span>`}
         <${Receipt} item=${item} group=${group} inspecting=${inspecting} />
       </div>
     </article>`;

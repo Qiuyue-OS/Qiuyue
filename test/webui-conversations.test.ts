@@ -216,14 +216,15 @@ test('private chats group one speaker until a day boundary or ten-minute gap, wi
 
 test('a peer with the resident name cannot change sides or inherit the resident identity', async t => {
   const remote = { ...other, readOnly: true };
-  const items = ['peer', 'resident', 'peer'].map((speakerRole, i) => ({
-    ...message, at: 1000 + i, id: 'm-' + i, speakerRole, speakerName: 'Fixture',
+  const items = ['peer', 'resident', 'peer', 'peer'].map((speakerRole, i) => ({
+    ...message, at: 1000 + i, id: 'm-' + i, speakerRole, speakerName: 'Fixture', speakerRef: speakerRole === 'peer' ? 'other:user:42' : null,
   }));
   const { chat, root } = mount(t, path => Response.json(path.startsWith('/api/conversations?')
     ? { ...list, items: [remote] } : { ...history, conversation: remote, items }));
   await chat();
   const nodes = [...root.querySelectorAll('.conversation-message')];
-  assert.deepEqual(nodes.map(node => node.classList.contains('mine')), [false, true, false]);
+  assert.deepEqual(nodes.map(node => node.classList.contains('mine')), [false, true, false, false]);
+  assert.equal(root.querySelectorAll('.message-author').length, 4);
   assert.equal(nodes[1]!.querySelector('.message-author')?.textContent, 'Fixture');
   assert.equal(root.querySelector('.local-chat-composer'), null);
 });
