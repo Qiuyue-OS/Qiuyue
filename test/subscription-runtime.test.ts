@@ -15,7 +15,6 @@ import { EmbeddingClient } from '../src/embedding.js';
 import { ImageClient } from '../src/apps/drawing/index.js';
 import { loadConfig } from '../src/config.js';
 import { config, createTools, event } from './helpers.js';
-
 import { PiBrain } from '../src/brain.js';
 import { LifeRuntime } from '../src/runtime.js';
 import { Store } from '../src/store.js';
@@ -298,6 +297,11 @@ test('a confirmed 401 retries once and a completed tool runs once, with one subs
   assert.equal(f.store.dailyCalls(), 1);
   const report = f.report();
   assert.equal(report.cost?.total, 0.000265);
+  const rates = { input: 4, output: 16, cacheRead: 1, cacheWrite: 0 };
+  const reader = new LifeReader(f.cfg.database);
+  const priced = reader.modelUsage(Date.now(), { pricing: { currency: 'USD', models: { 'openai/gpt-4.1': rates } } });
+  assert.equal(priced.cost?.total, 0.00053);
+  assert.equal(reader.modelUsage(Date.now(), { pricing: { currency: 'CNY', models: {} } }).cost, null);
   assert.equal(report.topRequests[0]?.billingMode, 'subscription');
   assert.equal(report.modelGroups[0]?.success, 1);
 });
@@ -315,6 +319,11 @@ test('a streamed quota failure pauses only that subscription, switching releases
     runtime.start();
     await runtime.idle();
     assert.equal(f.sends(), 0);
+    const failed = f.report();
+    assert.equal(failed.totals.errors, 1);
+    assert.equal(failed.totals.success, 0);
+    assert.equal(failed.totals.input, 90);
+    assert.equal(failed.cost?.total, 0.000265);
     assert.ok(runtime.inspectTasks().retryAfter);
     assert.equal(oauthStatus(f.file).status, 'ok');
     f.cfg.memory.reflectionEveryEvents = 1;
@@ -418,4 +427,21 @@ test('background compaction uses only its selected subscription and never retrie
   assert.equal(group.estimatedCost, 0.000106);
   assert.equal(report.modelGroups.find(item => item.purpose === 'thought')?.billingMode, undefined);
   assert.equal(report.totals.calls, 7);
+});
+
+test('unpriced subscription slugs stay unknown and small catalog estimates survive aggregation', async t => {
+  const f = await brains(t);
+  for (const [model, total] of [['new-slug', 0], ['small', 0.0000001], ['small', 0.0000001]] as const) {
+    f.store.log('model_request_finished', {
+      callId: f.store.chargeCall(randomUUID(), null), owner: 'main', purpose: 'thought', provider: 'openai',
+      api: 'openai-responses', model, billingMode: 'subscription', status: 'success',
+      usage: { input: 1, output: 0, cacheRead: 0, cacheWrite: 0, cost: { total } },
+    });
+  }
+  const report = f.report();
+  assert.equal(report.cost?.unpricedCalls, 1);
+  assert.equal(report.cost?.total, 0.0000002);
+  assert.equal(report.modelGroups.find(g => g.model === 'new-slug')?.estimatedCost, null);
+  assert.equal(report.modelGroups.find(g => g.model === 'small')?.estimatedCost, 0.0000002);
+  assert.equal(report.byPurpose.find(g => g.purpose === 'thought')?.estimatedCost, 0.0000002);
 });

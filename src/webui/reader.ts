@@ -29,7 +29,7 @@ import {
 } from '../store/queries.js';
 import { nonEphemeralEventSql, parse, programEvents, transportEventSql } from '../store/schema.js';
 import { actionPageBounds, readActionDetail, readUnknownActions, redactActionText, redactHeaderFragments, type UnknownActionQuery } from '../store/conversations.js';
-import { estimateUsageCost, type PricingConfig } from './workbench.js';
+import { estimateUsageCost, roundUsageCost, type PricingConfig } from './workbench.js';
 
 export type AnalyticsWindow = '24h' | '7d' | '30d';
 
@@ -1207,16 +1207,16 @@ export class LifeReader {
         totals.totalTokens += reqTotal;
         if (reasoning !== null) totals.reasoning = (totals.reasoning ?? 0) + reasoning;
 
-        const configuredCost = pricing ? estimateUsageCost(pricing, provider, model, { input, cacheRead, cacheWrite, output }) : null;
+        const configuredCost = pricing ? estimateUsageCost(pricing, provider, model, { input, cacheRead, cacheWrite, output }, billing.billingMode) : null;
         const catalogCost = billing.billingMode && (!pricing || pricing.currency === 'USD') && Number.isFinite(usage.cost?.total) && usage.cost.total > 0
           ? Number(usage.cost.total) : null;
         const reqCost = configuredCost ?? catalogCost;
         if (reqCost !== null) {
           coveredCalls++;
           totalCost += reqCost;
-          group.estimatedCost = Math.round(((group.estimatedCost ?? 0) + reqCost) * 1_000_000) / 1_000_000;
-          pBucket.estimatedCost = Math.round(((pBucket.estimatedCost ?? 0) + reqCost) * 1_000_000) / 1_000_000;
-          if (seriesBucket) seriesBucket.estimatedCost = Math.round(((seriesBucket.estimatedCost ?? 0) + reqCost) * 1_000_000) / 1_000_000;
+          group.estimatedCost = roundUsageCost((group.estimatedCost ?? 0) + reqCost);
+          pBucket.estimatedCost = roundUsageCost((pBucket.estimatedCost ?? 0) + reqCost);
+          if (seriesBucket) seriesBucket.estimatedCost = roundUsageCost((seriesBucket.estimatedCost ?? 0) + reqCost);
         } else {
           unpricedCalls++;
         }
@@ -1278,7 +1278,7 @@ export class LifeReader {
         .slice(0, 15);
 
       totals.cacheHitRate = cacheRate(totals.input, totals.cacheRead, totals.cacheWrite);
-      const roundedTotalCost = coveredCalls > 0 ? Math.round(totalCost * 1_000_000) / 1_000_000 : null;
+      const roundedTotalCost = coveredCalls > 0 ? roundUsageCost(totalCost) : null;
       totals.estimatedCost = roundedTotalCost;
 
       // Evaluate cache-hit rate stability / drop warnings across active buckets.

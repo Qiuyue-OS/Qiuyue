@@ -56,11 +56,18 @@ export function findPricingRate(pricing: PricingConfig, provider: string, model:
   return pricing.models[`${provider}/${model}`] ?? pricing.models[model];
 }
 
+// Rates have up to six decimals per million. A short subscription call can
+// cost less than one millionth of a currency unit.
+export function roundUsageCost(total: number) {
+  return Math.round(total * 1e12) / 1e12;
+}
+
 export function estimateUsageCost(
   pricing: PricingConfig,
   provider: string,
   model: string,
   usage: { input: number; cacheRead: number; cacheWrite: number; output: number },
+  billingMode?: 'subscription',
 ): number | null {
   const rate = findPricingRate(pricing, provider, model);
   if (!rate) return null;
@@ -69,7 +76,7 @@ export function estimateUsageCost(
       + usage.cacheRead * rate.cacheRead
       + usage.cacheWrite * rate.cacheWrite
       + usage.output * rate.output) / 1_000_000;
-  return Math.round(total * 1_000_000) / 1_000_000;
+  return billingMode === 'subscription' ? roundUsageCost(total) : Math.round(total * 1_000_000) / 1_000_000;
 }
 
 /** Operator-owned per-1M token pricing rates, stored under data/webui/pricing.json (ADR-0020). */
