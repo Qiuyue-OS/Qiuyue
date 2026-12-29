@@ -156,12 +156,13 @@ test('overview refresh keeps the selected wizard language through first initiali
     await click('下一步');
     await until(() => !!root.querySelector('.preset-tile'));
     assert.equal(readFileSync(personaPath, 'utf8'), '我的人设\n');
-    await click('Ollama');
-    assert.equal(root.querySelector<HTMLInputElement>('#wizard-api-key')!.value, 'ollama');
+    assert.deepEqual([...root.querySelectorAll('.model-choices button')].map(el => el.textContent!.trim()),
+      ['DeepSeek 官方 API', '使用 ChatGPT 订阅登录']);
+    await click('本地模型');
+    assert.equal(root.querySelector('#wizard-api-key'), null);
     // Chinese locale puts standard domestic open platforms first and labels plan-only endpoints honestly.
     const zhTiles = [...root.querySelectorAll('.preset-tile strong')].map(el => el.textContent);
-    assert.equal(zhTiles[0], 'DeepSeek');
-    assert.deepEqual(zhTiles.slice(0, 5), ['DeepSeek', 'Kimi', '阿里云百炼', '智谱开放平台', '硅基流动']);
+    assert.deepEqual(zhTiles.slice(0, 4), ['Kimi', '阿里云百炼', '智谱开放平台', '硅基流动']);
     assert.ok(!zhTiles.includes('智谱 Z.AI'));
     assert.ok(!zhTiles.includes('通义千问'));
     const moreTexts = [...root.querySelectorAll('#wizard-more-provider option')].map(opt => opt.textContent ?? '');
@@ -218,9 +219,9 @@ test('switching between Ollama, catalog providers and custom endpoints clears ke
     ] as const) {
       await click(label);
       await fill('#wizard-api-key', 'unsaved-cloud-key');
-      await click('Ollama');
-      assert.equal(key().value, 'ollama');
-      assert.match(root.textContent!, /OLLAMA_API_KEY/);
+      await click('Local models');
+      assert.equal(key(), null);
+      assert.ok(!root.querySelector<HTMLInputElement>('.local-servers input')!.checked);
       assert.equal(root.querySelector<HTMLInputElement>('#wizard-provider-name')!.value, ollama.provider);
       assert.equal(root.querySelector<HTMLInputElement>('#wizard-base-url')!.value, ollama.baseUrl);
       assert.equal(root.querySelector<HTMLInputElement>('#wizard-model-id')!.value, '');
@@ -233,7 +234,7 @@ test('switching between Ollama, catalog providers and custom endpoints clears ke
       await click('Test connection');
       assert.deepEqual(lastTest, { model, requireVision: true, apiKey: 'fresh-cloud-key' });
     }
-    await click('Ollama');
+    await click('Local models');
     await click('Custom');
     assert.equal(key().value, '');
     assert.match(root.textContent!, /CUSTOM_API_KEY/);
@@ -261,11 +262,15 @@ test('the Ollama wizard sends a real image, rejects a text-only model and saves 
       const chunk = { choices: [{ index: 0, delta: { role: 'assistant', content: 'OK' }, finish_reason: 'stop' }] };
       return new Response(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`, { headers: { 'Content-Type': 'text/event-stream' } });
     };
-    await click('Ollama');
+    await click('Local models');
     await fill('#wizard-model-id', 'text-only');
     await click('Test connection');
     await until(() => !!root.querySelector('.error'));
-    assert.match(root.querySelector('.error')!.textContent!, /vision.*images unsupported/i);
+    assert.doesNotMatch(root.querySelector('.error')!.textContent!, /images unsupported/i);
+    const details = root.querySelector<HTMLDetailsElement>('.error details')!;
+    details.open = true;
+    details.dispatchEvent(new window.Event('toggle'));
+    await until(() => /images unsupported/i.test(details.textContent!));
     await click('Save & continue');
     assert.match(root.textContent!, /last connection\/vision test failed/);
     assert.ok(!calls.some(c => c.startsWith('POST /api/onboarding/model')));
@@ -274,10 +279,11 @@ test('the Ollama wizard sends a real image, rejects a text-only model and saves 
     assert.match(root.textContent!, /Test connection.*before saving/);
     assert.ok(!calls.some(c => c.startsWith('POST /api/onboarding/model')));
     await click('Test connection');
-    await until(() => root.textContent!.includes('vision image probe verified'));
+    await until(() => root.textContent!.includes('Image accepted'));
+    assert.match(root.textContent!, /Tool calling unconfirmed/);
     assert.equal(probes.length, 2);
     for (const probe of probes) {
-      assert.equal(probe.headers.get('authorization'), 'Bearer ollama');
+      assert.equal(probe.headers.get('authorization'), null);
       assert.equal(probe.headers.get('x-project'), null);
       const payload = await probe.json();
       const image = payload.messages.at(-1).content.find((part: { type: string }) => part.type === 'image_url');
@@ -285,18 +291,18 @@ test('the Ollama wizard sends a real image, rejects a text-only model and saves 
     }
     await click('Save & continue');
     await until(() => root.textContent!.includes('Vision verified'));
-    assert.deepEqual(JSON.parse(readFileSync(configPath, 'utf8')).model, ollama);
+    assert.deepEqual(JSON.parse(readFileSync(configPath, 'utf8')).model, { ...ollama, apiKeyEnv: 'QIUYUE_LOCAL_NO_AUTH' });
     await click('Back');
-    assert.equal(root.querySelector<HTMLInputElement>('#wizard-api-key')!.placeholder, 'Leave blank to keep existing key');
+    assert.equal(root.querySelector('#wizard-api-key'), null);
     await click('Test connection');
-    await until(() => probes.length === 3 && root.textContent!.includes('vision image probe verified'));
-    assert.equal(probes[2]!.headers.get('authorization'), 'Bearer ollama');
+    await until(() => probes.length === 3 && root.textContent!.includes('Image accepted'));
+    assert.equal(probes[2]!.headers.get('authorization'), null);
   }));
 
 test('only the saved Ollama provider on the local Ollama port selects the Ollama preset', async () => {
   for (const baseUrl of [ollama.baseUrl, 'http://localhost:11434/v1/']) {
     await withWizard({ ...ollama, baseUrl, id: 'gemma3:12b' }, async ({ root }) => {
-      assert.equal(root.querySelector('.preset-tile.is-selected strong')?.textContent, 'Ollama');
+      assert.equal(root.querySelector('.preset-tile.is-selected strong')?.textContent, 'Local models');
       assert.equal(root.querySelector<HTMLInputElement>('#wizard-base-url')!.value, baseUrl);
       assert.equal(root.querySelector<HTMLInputElement>('#wizard-model-id')!.value, 'gemma3:12b');
       assert.match(root.textContent!, /OLLAMA_API_KEY/);
@@ -319,6 +325,68 @@ test('only the saved Ollama provider on the local Ollama port selects the Ollama
     });
   }
 });
+
+test('DeepSeek quick setup uses the current catalog and a matching environment key without forwarding it', () =>
+  withWizard(true, async ({ root, click, calls }) => {
+    const forward = globalThis.fetch;
+    const sent: any[] = [];
+    globalThis.fetch = async (url, init) => {
+      if (url === '/api/setup/local-probes') return Response.json({ probes: [], env: { DEEPSEEK_API_KEY: true } });
+      if (url === '/api/test/model' || url === '/api/onboarding/model') {
+        const body = JSON.parse(String(init?.body));
+        sent.push(body);
+        return url.endsWith('test/model') ? Response.json({ ok: true, vision: 'accepted', toolCalling: 'verified', latencyMs: 57 })
+          : Response.json({ config: { hash: 'saved', raw: { model: body.model } }, secrets: { revision: 's' } });
+      }
+      return forward(url, init);
+    };
+    await click('Local models');
+    await click('DeepSeek official API');
+    await until(() => !!root.querySelector('#wizard-model-id option[value="deepseek-flash"]')
+      && root.textContent!.includes('Using environment key'));
+    assert.ok(calls.includes('GET /api/catalog?provider=deepseek 200'));
+    assert.match(root.querySelector('#wizard-model-id')!.textContent!, /DeepSeek V4.1 Flash/);
+    assert.equal(root.querySelector('#wizard-api-key'), null);
+    await click('Test connection');
+    assert.match(root.textContent!, /57 ms.*Image accepted.*Tool calling verified/);
+    await click('Save & continue');
+    assert.equal(sent.length, 2);
+    for (const request of sent) {
+      assert.deepEqual(request.model, { provider: 'deepseek', id: 'deepseek-flash', apiKeyEnv: 'DEEPSEEK_API_KEY' });
+      assert.ok(request.useEnvironment && request.secretRevision && (request.configHash || request.hash));
+      assert.ok(!('apiKey' in request));
+    }
+  }));
+
+test('automatic local lists omit keys, normalize the address and ignore a previous server response', () =>
+  withWizard(true, async ({ root, click }) => {
+    const forward = globalThis.fetch;
+    const sent: any[] = [];
+    let finish!: (result: Response) => void;
+    const delayed = new Promise<Response>(resolve => { finish = resolve; });
+    globalThis.fetch = async (url, init) => {
+      if (url === '/api/providers/models') {
+        const request = JSON.parse(String(init?.body));
+        sent.push(request);
+        if (sent.length === 1) return delayed;
+        return Response.json({ models: ['new-model'], baseUrl: request.provider.baseUrl });
+      }
+      return forward(url, init);
+    };
+    await fill('#wizard-api-key', 'cloud-draft');
+    await click('Local models');
+    await click('vLLM');
+    await fill('#wizard-base-url', 'http://127.0.0.1:8000/');
+    await until(() => sent.length === 1);
+    await fill('#wizard-base-url', 'http://127.0.0.1:9000/prefix/v1/models');
+    await until(() => !!root.querySelector('option[value="new-model"]'));
+    finish(Response.json({ models: ['late-model'] }));
+    await delay(20);
+    assert.equal(root.querySelector('option[value="late-model"]'), null);
+    assert.deepEqual(sent.map(body => body.provider.baseUrl), ['http://127.0.0.1:8000/v1', 'http://127.0.0.1:9000/prefix/v1']);
+    assert.ok(sent.every(body => !('apiKey' in body) && body.provider.apiKeyEnv === 'QIUYUE_LOCAL_NO_AUTH'));
+    assert.doesNotMatch(JSON.stringify(sent), /cloud-draft/);
+  }));
 
 test('the wizard reveals inline key errors and connection results above the sticky actions', () =>
   withWizard(true, async ({ root, click }) => {
@@ -365,7 +433,7 @@ test('wizard loads dynamic pi-ai vision providers, supports extra catalog provid
     // Selecting an extra built-in provider from the catalog clears the previous key and binds its own env var.
     const more = root.querySelector<HTMLSelectElement>('#wizard-more-provider')!;
     const optionValues = [...more.querySelectorAll('option')].map(opt => opt.value);
-    assert.ok(optionValues.includes('deepseek'));
+    assert.ok(!optionValues.includes('deepseek'), 'the featured DeepSeek route is not duplicated');
     assert.ok(optionValues.includes('zai-coding-cn'));
     assert.ok(optionValues.includes('opencode'));
     assert.ok(optionValues.includes('minimax-cn'));
@@ -451,7 +519,7 @@ test('wizard language changes refresh endpoint labels without rebuilding a manua
 
 test('an unused starter model does not override the language preset when setup resumes', async () => {
   await withWizard(true, async ({ root }) => {
-    assert.equal(root.querySelector('.preset-tile.is-selected strong')?.textContent, 'DeepSeek');
+    assert.equal(root.querySelector('.model-choices [aria-pressed=true]')?.textContent?.trim(), 'DeepSeek 官方 API');
     assert.equal(root.querySelector('#wizard-key-hint code')?.textContent, 'DEEPSEEK_API_KEY');
     assert.equal(root.querySelector('#wizard-endpoint-hint code')?.textContent, 'https://api.deepseek.com');
   }, { lang: 'zh' });

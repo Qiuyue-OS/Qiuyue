@@ -178,6 +178,12 @@ export function presentItem(item, options) {
     if (system && op === 'connection_opened') { view.icon = 'connection'; view.tone = 'ok'; view.text = t('Ready to receive new events again.', '可以继续接收新的动态了。'); }
     if (system && op === 'review_finished') { view.icon = 'memory'; view.text ||= t('Recent experiences have been reviewed.', '最近的经历已经回顾完毕。'); }
   }
+  // Keep trace payloads and failed run summaries in the explicit disclosure.
+  if ((item.type === 'system' && (state === 'error' || /_stopped$|^chatgpt_/.test(kind)))
+      || (item.type === 'run' && ['error', 'failed'].includes(state))) {
+    view.text = '';
+    view.facts = [];
+  }
   if (alerts.has(state) || /error|stopped|closed/.test(kind ?? '')) { view.quiet = false; view.tone ||= 'warn'; }
   view.level = levelOf(view);
   return view;

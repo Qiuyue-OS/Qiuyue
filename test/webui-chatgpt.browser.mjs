@@ -33,6 +33,10 @@ async function checkText(locator, label) {
 // Only the server's model listing is allowed to reach fetch. Return a local
 // synthetic response at the provider boundary, keeping session checks intact.
 globalThis.fetch = async (url, options) => {
+  if (/^http:\/\/127\.0\.0\.1:(11434|1234)\/v1\/models$/.test(String(url))) {
+    assert.ok(!new Headers(options?.headers).has('authorization'));
+    return Response.json({ data: [] });
+  }
   if (String(url) !== RESOURCE + '/models' || options.method !== 'GET') {
     count.errors++;
     throw new Error('Unexpected outbound request');

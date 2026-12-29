@@ -190,7 +190,10 @@
 .meeting-import .modal-foot button { border-radius: 30px; min-height: 42px; }
 
 /* Model and launch */
-.meeting[data-step="2"] .wizard-body { padding-block: 28px; gap: 17px; }
+.meeting[data-step="2"] .wizard-body { padding-block: 22px; gap: 13px; }
+.meeting .model-guide { margin: 0; }
+.meeting .model-choices.plan-method { flex: none; }
+.meeting .server-options button { font-size: 13px; }
 .meeting-routes { display: grid; gap: 9px; grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .meeting-routes .meeting-way {
   grid-row: 1;

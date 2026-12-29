@@ -43,12 +43,21 @@ export async function api(path, { method = 'GET', body, signal, timeout = method
       body: send ? JSON.stringify(body ?? {}) : undefined,
       ...(signal || timeout ? { signal: controller.signal } : {}),
     });
+    const data = await response.json().catch(() => undefined);
     if (response.status === 401) {
       if (reloadOnSignOut) location.reload();
       throw Object.assign(new Error(t('Signed out', '已退出登录')), { status: 401 });
     }
-    const data = await response.json().catch(() => undefined);
-    if (!response.ok) throw Object.assign(new Error((!sensitive && data?.error) || `HTTP ${response.status}`), { status: response.status });
+    if (!response.ok) {
+      const error = new Error((!sensitive && data?.error) || `HTTP ${response.status}`);
+      // Only the management status controls login and revision conflicts.
+      // Never carry arbitrary OAuth response fields into the UI.
+      for (const key of ['category', 'errorCategory', 'upstreamStatus', 'target', 'billingMode', 'retryAt',
+        'quotaExceeded', 'hint', 'safeDetail', 'rawDetail', 'latencyMs', 'authOk', 'vision', 'toolCalling']) {
+        if (data?.[key] !== undefined) error[key] = data[key];
+      }
+      throw Object.assign(error, { status: response.status });
+    }
     if (data === undefined) throw send ? unconfirmed() : new Error(t('Unexpected response from the server.', '服务返回了无法读取的内容。'));
     return data;
   } catch (error) {

@@ -20,7 +20,8 @@ const raw = {
 };
 
 async function editor(t: TestContext, page: typeof ConfigPage | typeof ModelsPage | typeof GalleryPage | typeof AppsPage | typeof PromptWorkspace,
-  request: (url: string, init: RequestInit) => Promise<Response>, overview = {}, initial = raw) {
+  request: (url: string, init: RequestInit) => Promise<Response>, overview = {}, initial = raw,
+  providers: Array<{ id: string; name: string; api: string; baseUrl: string; apiKeyEnv: string }> = []) {
   const { document, window } = parseHTML('<html><body><main></main></body></html>');
   const mount = document.querySelector('main')!;
   const root = document.body;
@@ -37,8 +38,8 @@ async function editor(t: TestContext, page: typeof ConfigPage | typeof ModelsPag
   let reads = 0;
   t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
     if (url === '/api/config' && init.method === 'GET' && !reads++) return Response.json({ raw: initial, effective: { ...initial, embedding: { ...initial.embedding, apiKeyEnv: '' } }, hash: 'before' });
-    if (url === '/api/secrets') return Response.json({ entries: [], revision: 'rev' });
-    if (url === '/api/providers') return Response.json({ providers: [] });
+    if (url === '/api/secrets') return Response.json({ entries: providers.map(p => ({ name: p.apiKeyEnv, set: true, usedBy: [] })), revision: 'rev' });
+    if (url === '/api/providers') return Response.json({ providers });
     if (url === '/api/catalog') return Response.json({ providers: [], models: [] });
     return request(url, init);
   });
@@ -196,6 +197,58 @@ test('reviewing old config cannot authorize newer edits or erase edits made afte
     { hash: 'before', raw: { ...raw, identity: { name: 'Changed during check' } } },
     { hash: 'saved', raw: { ...raw, identity: { name: 'After' } } },
   ]);
+});
+
+test('leaving keyless local mode cannot pair the old URL or a new draft with a different saved credential', async t => {
+  const api = 'openai-completions';
+  const a = 'http://127.0.0.1:11434/v1', b = 'http://127.0.0.1:9050/v1';
+  const profile = { id: 'saved-b', name: 'custom', baseUrl: b, api, apiKeyEnv: 'CUSTOM_API_KEY' };
+  const initial = { ...raw, model: { provider: 'ollama-local', api, id: 'vision', baseUrl: a, apiKeyEnv: 'QIUYUE_LOCAL_NO_AUTH' } };
+  const requests: string[] = [];
+  const { root, enter, field, update } = await editor(t, ModelsPage, async (url, init) => {
+    if (url === '/api/setup/local-probes') return Response.json({ probes: [{ id: 'ollama', baseUrl: a, models: ['vision'] }] });
+    if (url === '/api/models/resolve') return Response.json({ readiness: { problems: [] }, main: {}, review: {} });
+    requests.push(url);
+    const body = JSON.parse(String(init.body));
+    const target = body.provider ?? body.model;
+    assert.equal(target.baseUrl, b);
+    assert.equal(target.apiKeyEnv, profile.apiKeyEnv);
+    return Response.json({ ok: true, models: ['vision'], checks: {} });
+  }, {}, initial, [profile]);
+  const select = (selector: string, value: string) => update(() => {
+    const el = field(selector);
+    Object.defineProperty(el, 'value', { configurable: true, value });
+    el.dispatchEvent(new window.Event('change'));
+  });
+  const buttons = () => [...root.querySelectorAll<HTMLButtonElement>('.model-editor button, .savebar button.primary')]
+    .filter(b => ['List', 'Send a test request', 'Probe capabilities', 'Review and save…'].includes(b.textContent!.trim()));
+  const blocked = () => {
+    assert.equal(buttons().length, 4);
+    assert.ok(buttons().every(button => button.disabled));
+  };
+  const base = '[id="field-model.baseUrl"]', key = '[id="field-model.apiKeyEnv"]';
+  await update(() => root.querySelectorAll('input[name="model-models-source"]')[1]!.dispatchEvent(new window.Event('change')));
+  assert.equal(field(base).value, '');
+  assert.equal(field(key).value, '');
+  await enter('#model-models-id', 'vision');
+  await enter(base, a);
+  blocked();
+  await enter(key, profile.apiKeyEnv);
+  blocked();
+  await enter(base, b);
+  assert.equal(field(key).value, '');
+  blocked();
+  assert.deepEqual(requests, []);
+  await select('.model-choice select', profile.id);
+  for (const label of ['List', 'Send a test request', 'Probe capabilities']) {
+    const action = buttons().find(button => button.textContent!.trim() === label)!;
+    assert.ok(!action.disabled);
+    await update(() => action.click());
+  }
+  assert.deepEqual(requests, ['/api/providers/models', '/api/test/model', '/api/probe/model']);
+  await enter(base, a);
+  assert.equal(field(key).value, '');
+  blocked();
 });
 
 test('late model tests do not label another endpoint as verified', async t => {

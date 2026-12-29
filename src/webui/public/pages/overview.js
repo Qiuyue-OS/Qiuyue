@@ -1,10 +1,13 @@
 import { sourceKindLabel } from '../memory-modals.js';
 import { useCurrentLive } from './chronicle.js';
 import { wakeLabel } from '../feed-model.js';
+import { ModelIssue } from '../model-feedback.js';
+import { CHATGPT } from '../setup-models.js';
+import { BACKUPS_ROUTE } from '../setup-flow.js';
 import { runtimeState } from '../runtime-state.js';
 import { MoonScene } from '../moon-scene.js';
 import { useSection } from '../navigation.js';
-import { ago, api, Badge, Card, ContextNote, duration, EmptyState, failed, html, Loading, number, Tabs, t, time, toast, Toggle, useAsync, useEffect, useOperation, useState } from '../lib.js';
+import { ago, api, Badge, Card, ContextNote, duration, EmptyState, failed, html, Loading, money, number, Tabs, t, time, toast, Toggle, useAsync, useEffect, useOperation, useState } from '../lib.js';
 import { fileLabel, reasonLabel, ServiceActionModal, useServiceAction } from '../service-actions.js';
 import { Icon } from '../icons.js';
 import { ActivityFeed } from '../activity-feed.js';
@@ -110,6 +113,9 @@ function nextSetupTask({ onboarding: setup, config, daemon }, ready) {
     detail: config.error,
   };
   if (!setup.modelReady) {
+    if (setup.modelKeyEnv === CHATGPT && !setup.modelKeySet) return {
+      action: 'plan', icon: 'key', label: t('Check your ChatGPT sign-in', '检查 ChatGPT 登录状态'),
+    };
     if (setup.modelConfigured && !setup.modelKeySet) return {
       action: 'key', icon: 'key', label: t('Add the model API key', '填写模型密钥'), hint: setup.modelKeyEnv,
     };
@@ -203,6 +209,7 @@ function OnboardingCard({ overview, refresh, onSetup, onDismiss, ready, stale })
         ` : action === 'repair' ? html`<a class="button primary" href="#/config/raw">${t('Repair config', '检查配置')}</a>
           ${!onboarding.personaExists ? html`<a class="button" href="#/persona">${t('Edit persona', '编辑人设')}</a>` : null}`
         : action === 'key' ? html`<a class="button primary" href="#/models/credentials">${t('Set key', '设置密钥')}</a>`
+        : action === 'plan' ? html`<a class="button primary" href="#/models/main">${t('Check sign-in', '检查登录')}</a>`
         : action === 'model' ? html`<a class="button primary" href="#/models">${t('Configure model', '配置模型')}</a>`
         : action === 'chat' ? html`${!onboarding.localChatError ? html`<button class="primary" disabled=${locked} onClick=${setupLocalChat}>
           ${busyAction ? t('Setting up…', '配置中…') : onboarding.localChatInstalled ? t('Enable local-chat', '启用本地对话') : t('Install & enable', '安装并启用本地对话')}</button>` : null}
@@ -219,24 +226,49 @@ function OnboardingCard({ overview, refresh, onSetup, onDismiss, ready, stale })
   </section>`;
 }
 
-function Attention({ overview, hiddenSetup }) {
+// Trace failures are recent history, not necessarily active problems. A later
+// successful thought clears main-model failures, not unrelated role failures.
+function activeIssues(overview, live) {
+  const lastRun = live.status?.lastRun ?? overview.status?.lastRun;
+  const recovered = { main: lastRun?.state === 'done' ? lastRun.at : 0, review: 0, compaction: 0 };
+  for (const item of live.items) {
+    if (item.type === 'run' && item.state === 'done') recovered.main = Math.max(recovered.main, item.at + (item.durationMs ?? 0));
+    if (item.type !== 'system') continue;
+    if (item.title === 'review_finished') recovered.review = Math.max(recovered.review, item.at);
+    if (item.title === 'context_summary_completed') recovered.compaction = Math.max(recovered.compaction, item.at);
+  }
+  const seen = new Set();
+  return (overview.runtimeErrors ?? []).filter(issue => {
+    if (issue.target === 'service' && overview.daemon.running) return false;
+    if (issue.at && issue.at < recovered[issue.target]) return false;
+    const key = [issue.target, issue.category, issue.billingMode].join('/');
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
+function Attention({ overview, hiddenSetup, issues }) {
   const { config, daemon, status, context, service, onboarding } = overview;
   const unknown = (status?.actions ?? []).filter(action => action.status === 'unknown').length;
-  const credentials = context?.credentials?.problems ?? [];
+  const credentials = issues.some(issue => issue.category === 'auth') ? [] : context?.credentials?.problems ?? [];
   const changed = daemon.running && daemon.changed.length > 0;
   const invalid = !config.valid && (hiddenSetup || !onboarding);
-  if (!invalid && !unknown && !credentials.length && !changed && (daemon.running || !service?.lastError)) return null;
+  if (!issues.length && !invalid && !unknown && !credentials.length && !changed && (daemon.running || !service?.lastError)) return null;
   return html`<section class="attention-list" aria-label=${t('Needs attention', '需要处理')}>
     ${invalid ? html`<div class="attention-item bad">
       <${Icon} name="alert" /><span>${config.error || t('Configuration is unavailable.', '配置不可用。')}</span>
       <a href="#/config/raw">${t('Repair', '修复配置')}</a>
     </div>` : null}
-    ${!daemon.running && service?.lastError ? html`<div class="attention-item bad">
+    ${issues.map(issue => html`<div class="attention-item bad" key=${[issue.target, issue.category, issue.at].join('/')}>
+      <${Icon} name="alert" /><${ModelIssue} issue=${issue} desktop=${overview.desktop?.desktop} />
+    </div>`)}
+    ${!daemon.running && service?.lastError && !issues.some(issue => issue.target === 'service') ? html`<div class="attention-item bad">
       <${Icon} name="alert" /><details><summary>${t('The service stopped unexpectedly', '服务上次没有正常启动或退出')}</summary>
         <p class="mono">${service.lastError}</p></details><a href="#/overview/logs">${t('View logs', '查看日志')}</a>
     </div>` : null}
     ${credentials.length ? html`<div class="attention-item bad"><${Icon} name="key" />
-      <span>${credentials.join(' · ')}</span><a href="#/models/credentials">${t('Check keys', '检查凭据')}</a>
+      <span>${t('Some credentials need attention.', '部分凭据需要检查。')}</span><a href="#/models/credentials">${t('Check keys', '检查凭据')}</a>
     </div>` : null}
     ${unknown ? html`<div class="attention-item"><${Icon} name="alert" />
       <span>${t(`${unknown} recent actions need verification. Check receipts before retrying.`, `近期有 ${unknown} 项行动待确认，请先核对结果再决定是否重试。`)}</span>
@@ -266,19 +298,82 @@ function Schedule({ status }) {
   <//>`;
 }
 
-function Metrics({ status, current, context }) {
+function TodayCosts({ budget }) {
+  const amount = (value, monthly) => html`<strong>${money(value, budget.currency)}</strong>
+    ${monthly != null ? html`<small>${t('Monthly est.', '月预估')} ${money(monthly, budget.currency)}</small>` : null}`;
+  return html`<div class="today-costs small">
+    <a href="#/analytics">${t('API estimate today', '今日 API 预估')} ${amount(budget.apiCostToday, budget.projectedMonthlyCost)}</a>
+    <a href="#/analytics">${t('ChatGPT plan · API equivalent today', '今日订阅 · API 等价估算')} ${amount(budget.subscriptionEquivalentToday, budget.projectedMonthlySubscriptionEquivalent)}</a>
+    ${budget.unpricedCallsToday > 0 ? html`<a href="#/analytics/pricing">${t(`${budget.unpricedCallsToday} unpriced`, `${budget.unpricedCallsToday} 次未计价`)}</a>` : null}
+    <a href="#/config/limits">${t('Set limits', '设置限额')}</a>
+  </div>`;
+}
+
+function QuickTools({ ready }) {
+  const [busy, run] = useOperation();
+  const [feedback, setFeedback] = useState('');
+  const [manual, setManual] = useState('');
+  const [created, setCreated] = useState(null);
+  const copy = () => run('copy', async () => {
+    setManual('');
+    setFeedback('');
+    try {
+      const bundle = await api('/api/diagnostics/bundle', { sensitive: true });
+      const text = JSON.stringify(bundle, null, 2);
+      try {
+        await navigator.clipboard.writeText(text);
+        setFeedback(t('Diagnostics copied.', '脱敏诊断已复制。'));
+      } catch {
+        setManual(text);
+        setFeedback(t('Select the text below and copy it.', '请选中下方文本手动复制。'));
+      }
+    } catch {
+      setFeedback(t('Could not load diagnostics. Try again.', '未能获取诊断，请重试。'));
+    }
+  });
+  const backup = () => run('backup', async () => {
+    setFeedback('');
+    try {
+      const result = await api('/api/backup', { method: 'POST', body: {} });
+      const at = Date.parse(result?.manifest?.createdAt);
+      if (!Number.isFinite(at)) throw new Error();
+      setCreated(at);
+    } catch {
+      setFeedback(t('Backup not confirmed. Check snapshots before retrying.', '备份结果未确认，请先查看快照列表。'));
+    }
+  });
+  return html`<div class="overview-tools">
+    <div class="row wrap">
+      <button class="ghost tiny" disabled=${!!busy} onClick=${copy}><${Icon} name="copy" />
+        ${busy === 'copy' ? t('Preparing…', '生成中…') : t('Copy redacted diagnostics', '复制脱敏诊断')}</button>
+      <button class="ghost tiny" disabled=${!!busy || !ready} onClick=${backup} title=${!ready ? t('Start the service first', '请先启动服务') : ''}>
+        <${Icon} name="database" />${busy === 'backup' ? t('Backing up…', '备份中…') : t('Backup now', '立即备份')}</button>
+    </div>
+    <div class="small" role="status">${feedback}
+      ${created ? html`<div>${t('Backup created', '备份已创建')} · ${time(created)}</div>` : null}
+    </div>
+    ${manual ? html`<textarea readonly rows="6" aria-label=${t('Redacted diagnostics', '脱敏诊断')} value=${manual}
+      onFocus=${event => event.currentTarget.select()} />` : null}
+    <a href=${BACKUPS_ROUTE}>${t('Migrate & restore', '迁移与恢复')} <${Icon} name="next" /></a>
+    <p class="small muted">${t('Copy the snapshot folder to data/backups on the new host, then reconnect your accounts.',
+      '将整个快照目录复制到新设备的 data/backups，恢复后重新配置凭据。')}</p>
+  </div>`;
+}
+
+function Metrics({ status, current, context, budget }) {
   const tokens = current.contextTokens;
   const limit = current.inputBudget ?? current.contextLimit;
   const ratio = tokens != null && limit > 0 ? Math.min(1, tokens / limit) : null;
   const metrics = [
-    ['models', t('Model calls today', '今日模型调用'), current.modelCallsToday ?? status.modelCallsToday, '#/analytics'],
+    ['models', t('Model calls today', '今日模型调用'), budget?.modelCallsToday ?? current.modelCallsToday ?? status.modelCallsToday, '#/analytics'],
     ['pulse', t('Actions this hour', '本小时行动'), current.actionsThisHour ?? status.actionsThisHour, '#/overview/timeline'],
     ['layers', t('Pending events', '待处理事件'), current.pendingEvents ?? status.pendingEvents, '#/workbench/health'],
   ];
   return html`<div class="overview-metrics">
     ${metrics.map(([icon, label, value, href]) => html`<a href=${href} key=${icon}>
       <span><${Icon} name=${icon} />${label}</span>
-      <strong>${number(value)}</strong>
+      <strong>${number(value)}${icon === 'models' && budget ? html` <small>${budget.modelCallsPerDayLimit === null
+        ? t('Unlimited', '不限') : t(`${number(budget.remainingCalls)} left`, `剩余 ${number(budget.remainingCalls)} 次`)}</small>` : null}</strong>
     </a>`)}
     <a href="#/persona/prompt/context" title=${context?.continues === false ? t('Restart begins a new context', '重启后将新建上下文') : undefined}>
       <span><${Icon} name="memory" />${t('Working context', '工作上下文')}</span>
@@ -320,7 +415,13 @@ export function Overview({ overview, live: snapshot, refresh, subtab, stale, onS
     (onboarding.ready && !onboarding.hasEvents)));
   const showOnboarding = needsSetup && !hideOnboarding;
   const replyStatus = computeOverallReplyStatus({ overview, live });
-  const showReplyStrip = ready && ['error', 'received', 'silent', 'unknown', 'interrupted', 'thinking'].includes(replyStatus.kind);
+  const issues = activeIssues(overview, live);
+  const hasReplyIssue = issues.some(issue => issue.target === 'main' || issue.target === 'runtime');
+  const recent = issues.length ? live.items.filter(item =>
+    !(item.type === 'system' && issues.some(issue => issue.source === item.title && issue.at === item.at))
+      && !(hasReplyIssue && item.type === 'run' && ['failed', 'error'].includes(item.state))) : live.items;
+  const showReplyStrip = ready && !(replyStatus.kind === 'error' && hasReplyIssue)
+    && ['error', 'received', 'silent', 'unknown', 'interrupted', 'thinking'].includes(replyStatus.kind);
   const busy = current.busy;
   const activity = current.activity || status.activity;
   const summary = stale ? t('Waiting for a fresh status.', '正在等待最新状态。')
@@ -353,7 +454,7 @@ export function Overview({ overview, live: snapshot, refresh, subtab, stale, onS
     <div hidden=${tab !== 'now'} class="stack overview-now">
       ${showOnboarding ? html`<${OnboardingCard} overview=${overview} refresh=${refresh} onSetup=${onSetup}
         ready=${ready} stale=${stale} onDismiss=${() => setHideOnboarding(true)} />` : null}
-      <${Attention} overview=${overview} hiddenSetup=${hideOnboarding} />
+      <${Attention} issues=${issues} overview=${overview} hiddenSetup=${hideOnboarding} />
       <${JobNote} job=${overview.job} />
 
       <section class="overview-summary">
@@ -376,7 +477,8 @@ export function Overview({ overview, live: snapshot, refresh, subtab, stale, onS
             </div>
           </div>
         </div>
-        <${Metrics} status=${status} current=${current} context=${overview.context} />
+        <${Metrics} status=${status} current=${current} context=${overview.context} budget=${overview.budget} />
+        ${overview.budget ? html`<${TodayCosts} budget=${overview.budget} />` : null}
       </section>
 
       <div class="grid2 overview-grid">
@@ -384,10 +486,10 @@ export function Overview({ overview, live: snapshot, refresh, subtab, stale, onS
           ${showReplyStrip ? html`<div class=${`reply-status-strip tone-${replyStatus.tone || 'neutral'}`} data-reply-kind=${replyStatus.kind}>
             <strong>${replyStatus.label}</strong>
             ${replyStatus.kind === 'unknown' ? html`<a href="#/workbench/health">${t('Check receipts', '核查回执')}</a>` : null}
-            ${replyStatus.detail ? html`<span class="small muted">${replyStatus.detail}</span>` : null}
+            ${replyStatus.kind === 'error' ? html`<a href="#/overview/logs">${t('View logs', '查看日志')}</a>` : replyStatus.detail ? html`<span class="small muted">${replyStatus.detail}</span>` : null}
           </div>` : null}
           ${tab === 'now' ? (live.items.length
-            ? html`<${ActivityFeed} instanceMeta=${overview.instanceMeta} key=${revision} compact items=${live.items} connected=${live.connected} onExpand=${() => setTab('timeline')} />`
+            ? html`<${ActivityFeed} instanceMeta=${overview.instanceMeta} key=${revision} compact items=${recent} connected=${live.connected} onExpand=${() => setTab('timeline')} />`
             : html`<${StoredRecentEvents} key=${revision} onExpand=${() => setTab('timeline')} />`) : null}
           ${tab === 'now' && !actionsStale && status.actions?.length ? html`<${ActivityFeed} instanceMeta=${overview.instanceMeta} key=${`recent-${revision}`} compact title=${t('Recent actions', '最近行动')} limit=${12} items=${recentActions(status.actions, live.items)} />` : null}
         </div>
@@ -406,6 +508,7 @@ export function Overview({ overview, live: snapshot, refresh, subtab, stale, onS
               <a href="#/memories/people"><${Icon} name="people" />${t('People', '人物印象')}</a>
               <a href="#/analytics"><${Icon} name="analytics" />${t('Usage', '查看用量')}</a>
             </div>
+            <${QuickTools} key=${overview.configPath} ready=${ready && overview.job?.state !== 'waiting'} />
           <//>
           <${Schedule} status=${status} />
         </div>

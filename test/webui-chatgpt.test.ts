@@ -415,6 +415,34 @@ test('wizard isolates unsaved API keys, uses display labels in order and saves t
   assert.equal(calls.filter(c => c.path === modelTest).length, 1);
 });
 
+test('primary shortcuts use the catalog default and preview ChatGPT from a non-OpenAI draft', async t => {
+  const { show, mount, click, calls } = dom(t, path => {
+    if (path === '/api/setup/local-probes') return { env: { DEEPSEEK_API_KEY: true }, probes: [] };
+    if (path === '/api/catalog') return { providers: ['openai', 'deepseek'], visionProviders: [
+      { id: 'deepseek', defaultModel: 'catalog-vision', apiKeyEnv: 'DEEPSEEK_API_KEY' },
+    ] };
+    if (path === '/api/catalog?provider=deepseek') return { models: [
+      { id: 'catalog-vision', name: 'Current vision model', input: ['text', 'image'] },
+    ] };
+    if (path === modelTest) return { ok: true, vision: 'accepted', toolCalling: 'verified', latencyMs: 31, billingMode: 'api' };
+  });
+  await show(html`<${ModelsPage} />`);
+  await click('DeepSeek official API');
+  assert.match(mount.querySelector('#model-models-id')!.textContent!, /Current vision model/);
+  await click('Send a test request');
+  assert.deepEqual(calls.find(c => c.path === modelTest)?.body, {
+    model: { id: 'catalog-vision', provider: 'deepseek', apiKeyEnv: 'DEEPSEEK_API_KEY' },
+    requireVision: true, useEnvironment: true, configHash: 'h', secretRevision: 's',
+  });
+  await click('Sign in with ChatGPT');
+  if (document.querySelector('[role="dialog"]')) await click('Got it');
+  assert.equal(mount.querySelectorAll('.chatgpt-panel').length, 1);
+  assert.ok(mount.querySelector('.plan-models option[value="a-known"]'));
+  await click('API Key');
+  assert.equal(mount.querySelector<HTMLInputElement>('#model-models-key')!.value, 'DEEPSEEK_API_KEY');
+  assert.ok(!calls.some(c => c.method === 'PUT'));
+});
+
 test('model editor retains the API draft and discards test results that cross accounts, with no credential writes', async t => {
   let active = signed('a');
   const late = deferred<any>();

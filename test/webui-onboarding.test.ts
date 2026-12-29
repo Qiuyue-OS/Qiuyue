@@ -4,7 +4,7 @@ import { setImmediate } from 'node:timers/promises';
 import { parseHTML } from 'linkedom';
 import { render } from 'preact';
 import { act } from 'preact/test-utils';
-import { html, Toasts } from '../src/webui/public/lib.js';
+import { api, html, Toasts } from '../src/webui/public/lib.js';
 import { AppViewModal } from '../src/webui/public/pages/apps.js';
 import { OPENING_LIFE_WAKES } from '../src/domain.js';
 import { wakeLabel } from '../src/webui/public/feed-model.js';
@@ -112,6 +112,106 @@ function mount(t: TestContext) {
   };
   return { root, show, click };
 }
+
+test('only management 401 reloads, upstream diagnostics and revision conflicts survive api()', async t => {
+  let reloads = 0;
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'location');
+  Object.defineProperty(globalThis, 'location', { configurable: true, value: { reload: () => { reloads++; } } });
+  t.after(() => {
+    if (original) Object.defineProperty(globalThis, 'location', original);
+    else Reflect.deleteProperty(globalThis, 'location');
+  });
+  const issue = { errorCategory: 'auth', category: 'auth', target: 'model', hint: { en: 'Key rejected', zh: '检查密钥' },
+    billingMode: 'api', retryAt: null, quotaExceeded: false, safeDetail: 'safe', rawDetail: 'safe' };
+  let status = 400, upstreamStatus = 401;
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ ...issue, upstreamStatus, status: 401, error: 'failed' }, { status }));
+  for (upstreamStatus of [401, 403]) {
+    await assert.rejects(api('/api/test/model'), { ...issue, upstreamStatus, status });
+  }
+  status = 409;
+  await assert.rejects(api('/api/test/model'), { status });
+  assert.equal(reloads, 0);
+  status = 401;
+  await assert.rejects(api('/api/test/model'), { status });
+  assert.equal(reloads, 1);
+});
+
+test('overview separates today and projected costs, including zero, unpriced calls and unlimited calls', async t => {
+  const { root, show } = mount(t);
+  const budget = { currency: 'USD', modelCallsToday: 7, modelCallsPerDayLimit: 10, remainingCalls: 3,
+    apiCostToday: 0, subscriptionEquivalentToday: 2, unpricedCallsToday: 1,
+    projectedMonthlyCost: 12, projectedMonthlySubscriptionEquivalent: null };
+  await show(html`<${Overview} overview=${{ ...overview, budget }} live=${live} />`);
+  assert.match(root.querySelector('.overview-metrics strong')!.textContent!, /7.*3 left/);
+  const cols = [...root.querySelectorAll('.today-costs a[href="#/analytics"]')];
+  assert.match(cols[0]!.textContent!, /API estimate today.*\$0.00.*\$12.00/);
+  assert.match(cols[1]!.textContent!, /ChatGPT plan.*\$2.00/);
+  assert.ok(!cols[1]!.querySelector('small'));
+  assert.match(root.querySelector('.today-costs')!.textContent!, /1 unpriced/);
+  assert.ok(root.querySelector('.today-costs a[href="#/config/limits"]'));
+  await show(html`<${Overview} overview=${{ ...overview, budget: { ...budget,
+    modelCallsPerDayLimit: null, remainingCalls: null, apiCostToday: null } }} live=${live} />`);
+  assert.match(root.querySelector('.overview-metrics')!.textContent!, /Unlimited/);
+  assert.equal(root.querySelector('.today-costs strong')!.textContent, '—');
+});
+
+test('each runtime issue has one repair path, keeps details closed and clears after recovery', async t => {
+  const { root, show } = mount(t);
+  const failed = { ...live, status: { lastRun: { id: 'last', state: 'error', at: 100, summary: 'secret-action-id' } },
+    items: [{ id: 'trace:123', type: 'system', title: 'thought_error', at: 95, state: 'error', text: 'secret-action-id' }] };
+  for (const [category, path] of Object.entries({
+    auth: 'models/credentials', quota_or_rate_limit: 'analytics', not_found: 'models/main',
+    network: 'config/desktop', server_error: 'overview/logs', unknown: 'models/main',
+  })) {
+    const issue = { category, at: 95, source: 'thought_error', target: 'main', hint: { en: 'Repair me' }, safeDetail: 'detail for troubleshooting' };
+    const state = { ...overview, desktop: { desktop: true }, runtimeErrors: [issue, issue] };
+    await show(html`<${Overview} overview=${state} live=${failed} />`);
+    assert.equal(root.querySelectorAll('.model-issue').length, 1);
+    assert.ok(root.querySelector('.model-issue a[href="#/' + path + '"]'));
+    assert.doesNotMatch(root.textContent!, /detail for troubleshooting|secret-action-id/);
+    const details = root.querySelector<HTMLDetailsElement>('details.tech-details')!;
+    await act(() => { details.open = true; details.dispatchEvent(new window.Event('toggle')); });
+    assert.match(root.textContent!, /detail for troubleshooting/);
+    const recovered = { ...live, status: { lastRun: { id: 'next', state: 'done', at: 110 } } };
+    await show(html`<${Overview} overview=${state} live=${recovered} />`);
+    assert.equal(root.querySelector('.model-issue'), null);
+  }
+});
+
+test('quick tools copy only the bundle, offer manual fallback and post one default backup', async t => {
+  const { root, show, click } = mount(t);
+  const calls: string[] = [];
+  const bundle = { version: 'test', enabledAppIds: ['gallery'] };
+  let denied = false, copied = '';
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { clipboard: {
+    async writeText(value: string) { if (denied) throw Error(); copied = value; },
+  } } });
+  t.after(() => {
+    if (original) Object.defineProperty(globalThis, 'navigator', original);
+    else Reflect.deleteProperty(globalThis, 'navigator');
+  });
+  t.mock.method(globalThis, 'fetch', async (path: string, init: RequestInit) => {
+    calls.push(init.method + ' ' + path + (init.body ?? ''));
+    if (calls.length === 1) return Response.json({ error: 'unavailable' }, { status: 503 });
+    return Response.json(path === '/api/backup' ? { manifest: { createdAt: new Date().toISOString() } } : bundle);
+  });
+  await show(html`<${Overview} overview=${overview} live=${live} />`);
+  assert.equal(calls.length, 0);
+  const feedback = () => root.querySelector('.overview-tools [role=status]')!.textContent;
+  await click('Copy redacted diagnostics');
+  assert.match(feedback()!, /Try again/);
+  await click('Copy redacted diagnostics');
+  assert.equal(copied, JSON.stringify(bundle, null, 2));
+  assert.match(feedback()!, /copied/);
+  denied = true;
+  await click('Copy redacted diagnostics');
+  assert.equal(root.querySelector<HTMLTextAreaElement>('.overview-tools textarea[readonly]')!.value, copied);
+  await click('Backup now');
+  assert.match(feedback()!, /Backup created/);
+  assert.ok(root.querySelector('.overview-tools a[href="#/workbench/health"]'));
+  assert.deepEqual(calls, [...Array(3).fill('GET /api/diagnostics/bundle'), 'POST /api/backup{}']);
+});
 
 test('first-run commands target the active configuration and quote shell metacharacters', async t => {
   const { root, show } = mount(t);

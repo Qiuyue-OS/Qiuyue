@@ -311,6 +311,7 @@ export function createPlanSession({ configHash, secretRevision, setup = false, d
         if (accessError(error)) block(error);
         else await refresh();
       }
+      if (error?.category && error.status === 400) throw error;
       throw Object.assign(new Error(planError(error)), { status: error?.status });
     } finally { if (running === current) running = undefined; }
   }

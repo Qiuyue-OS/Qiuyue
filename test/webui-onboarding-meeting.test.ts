@@ -49,7 +49,7 @@ async function mount(t: TestContext, existing = false, shellLanguage?: string) {
     input: ['text', 'image'], apiKeyEnv: 'OLLAMA_API_KEY',
   };
   const config = { raw: { identity: { name: existing ? 'River' : 'Qiuyue' }, model }, hash: 'cfg' };
-  const secrets = { revision: 'keys', entries: existing ? [{ name: 'OLLAMA_API_KEY', set: true }] : [] };
+  const secrets = { revision: 'keys', entries: existing ? [{ name: 'OLLAMA_API_KEY', set: true }, { name: 'CUSTOM_API_KEY', set: true }] : [] };
   const overview = {
     desktop: { desktop: true }, lang: 'en', config: { hash: config.hash, valid: existing },
     daemon: { running: existing, changed: [] }, status: { ready: existing }, service: {}, activity: {}, counts: {},
@@ -75,6 +75,7 @@ async function mount(t: TestContext, existing = false, shellLanguage?: string) {
     });
     if (path === '/api/backups') return Response.json({ items: [] });
     if (path === '/api/persona/starters') return Response.json({ starters });
+    if (path === '/api/setup/local-probes') return Response.json({ probes: [], env: {} });
     if (path.startsWith('/api/catalog')) return Response.json({});
     if (path === '/api/persona/import-card') {
       return Response.json(importPersonaCard(Buffer.from(body.dataBase64, 'base64'), { lang: body.lang }));
@@ -225,29 +226,56 @@ test('local guidance follows the actual destination and the desktop launch enter
   await click('Continue');
   assert.match(root.textContent!, /provider can receive messages, memories and images/);
   await input('wizard-api-key', 'unsaved-remote-key');
-  await click('Ollama');
+  await click('Local models');
   assert.match(root.textContent!, /Requests go to this computer/);
   await input('wizard-base-url', 'https://localhost.example/v1');
   assert.match(root.textContent!, /ongoing use may cost money/);
-  assert.equal(root.querySelector<HTMLInputElement>('#wizard-api-key')!.value, '');
+  assert.equal(root.querySelector('#wizard-api-key'), null);
   await click('Online');
-  await click('Ollama');
+  await click('Local models');
   await input('wizard-model-id', 'installed');
   await click('Test connection');
   await click('Save & continue');
   assert.deepEqual([...session.values()], ['3']);
   assert.deepEqual(finished, []);
   await click('Start & enter Life');
+  for (const path of ['/api/test/model', '/api/onboarding/model']) {
+    const body = requests.find(r => r.path === path)!.body;
+    assert.ok(!('apiKey' in body));
+    assert.deepEqual(body.model, { provider: 'ollama-local', id: 'installed', api: 'openai-completions',
+      baseUrl: 'http://127.0.0.1:11434/v1', apiKeyEnv: 'QIUYUE_LOCAL_NO_AUTH', input: ['text', 'image'],
+      contextWindow: 128000, maxTokens: 8192 });
+  }
   assert.deepEqual(finished, [{ openLife: true }]);
   assert.equal(session.size, 0);
   assert.deepEqual(requests.slice(-2).map(r => r.path), ['/api/service', '/api/apps/local_main/view/messages?roomId=main&limit=1']);
   assert.doesNotMatch(JSON.stringify(requests), /unsaved-remote-key/);
 });
 
+test('the wizard never borrows a saved custom key after switching from a keyless local server', async t => {
+  const { root, click, input, requests } = await mount(t, true);
+  await click('LM Studio');
+  assert.equal(root.querySelector('#wizard-api-key'), null);
+  await click('Custom');
+  assert.equal(root.querySelector<HTMLInputElement>('#wizard-base-url')!.value, '');
+  await input('wizard-base-url', 'http://127.0.0.1:1234/v1');
+  await input('wizard-model-id', 'vision');
+  assert.equal(root.querySelector('#wizard-key-hint code')?.textContent, 'CUSTOM_API_KEY');
+  await click('Fetch models');
+  await click('Test connection');
+  await click('Save & continue');
+  assert.ok(!requests.some(r => r.method === 'POST'));
+  await input('wizard-api-key', 'entered-for-this-host');
+  await input('wizard-base-url', 'http://127.0.0.1:8000/v1');
+  assert.equal(root.querySelector<HTMLInputElement>('#wizard-api-key')!.value, '');
+  await click('Test connection');
+  assert.ok(!requests.some(r => r.method === 'POST'));
+});
+
 test('returning to a saved Ollama endpoint never replaces its credential with the local placeholder', async t => {
   const { root, click, input, requests } = await mount(t, true);
   await click('Online');
-  await click('Ollama');
+  await click('Local models');
   assert.equal(root.querySelector<HTMLInputElement>('#wizard-api-key')!.value, '');
   await input('wizard-model-id', 'installed');
   await click('Test connection');

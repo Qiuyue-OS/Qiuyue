@@ -834,6 +834,28 @@ textarea.invalid, [aria-invalid=true] { border-color: var(--bad); }
 .overview-metrics a strong small { font-size: 13px; font-weight: 400; color: var(--muted); }
 .overview-metrics .meter { max-width: 168px; height: 4px; margin: 4px 8px 0 0; }
 .overview-now, .overview-grid > .stack { gap: 16px; }
+.today-costs {
+  padding: 12px clamp(16px, 2vw, 28px);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px 22px;
+  border-top: 1px solid var(--line);
+}
+.today-costs a { display: flex; gap: 3px 8px; flex-wrap: wrap; align-items: baseline; text-decoration: none; }
+.today-costs a[href="#/analytics"] { color: var(--muted); }
+.today-costs strong { color: var(--text); font-variant-numeric: tabular-nums; }
+.today-costs a:hover { text-decoration: underline; }
+.today-costs a:last-child { margin-left: auto; }
+.overview-tools { border-top: 1px solid var(--line); margin-top: 13px; padding-top: 13px; }
+.overview-tools p { margin: 4px 0 0; }
+.overview-tools > :not(:first-child, :empty) { margin-top: 9px; }
+.overview-tools textarea { width: 100%; font: 12px/1.4 var(--mono); }
+.model-issue { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.model-issue .row { gap: 4px 12px; }
+.model-issue .row > a { margin-left: auto; font-weight: 600; }
+.model-issue details { margin-top: 4px; }
+.model-check { overflow-wrap: anywhere; }
 .quick-status .card-head, .schedule .card-head { align-items: center; margin-bottom: 12px; }
 .quick-status dl { margin: 0; }
 .quick-status dl > div, .quick-links { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 6px; }
@@ -1473,6 +1495,56 @@ button.chatgpt-continue:hover:not(:disabled) { opacity: .86; }
 .model-choice .check:has(:checked) { color: var(--accent); }
 .model-choice .check input { margin-inline: 0; }
 .model-choice select { min-height: 0; font-size: 13px; padding-block: 7px; }
+.model-choices.plan-method {
+  width: 100%;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  background: transparent;
+  border: none;
+  padding: 0;
+  gap: 10px;
+}
+.model-choices.plan-method button {
+  /* Switching light and dark foregrounds together would pass through gray on gray. */
+  transition-property: border-color, box-shadow;
+  min-height: 52px;
+  text-wrap: balance;
+  padding: 9px 12px;
+  font-weight: 600;
+  color: var(--text);
+  background: var(--panel);
+  border: 1px solid var(--line-strong);
+  white-space: normal;
+  line-height: 1.35;
+}
+.model-choices button:hover, .server-options button:hover { border-color: var(--accent); }
+.model-choices.plan-method button[aria-pressed="true"] {
+  color: var(--on-accent);
+  background: var(--accent-fill);
+  border-color: var(--accent-fill);
+}
+.model-choices img { height: 18px; width: 18px; }
+.model-choices button:not([aria-pressed="true"]) img { filter: brightness(0.5); }
+.model-guide { margin-block: 8px; }
+.model-guide summary { cursor: pointer; color: var(--accent); }
+.model-guide dl { display: grid; grid-template-columns: auto 1fr; gap: 6px 14px; margin: 9px 0 0; }
+.model-guide dt { font-weight: 600; }
+.model-guide dd { margin: 0; color: var(--muted); }
+.local-config { grid-column: 1 / -1; }
+.local-servers { display: grid; gap: 8px; }
+.server-options { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+.server-options button { display: grid; gap: 3px; white-space: normal; min-width: 0; padding: 9px 5px; line-height: 1.4; }
+.server-options button[aria-pressed="true"] { color: var(--accent); background: var(--accent-soft); border-color: var(--accent); }
+.server-options small { font-weight: 400; }
+@media (max-width: 540px) {
+  .model-choices.plan-method { gap: 6px; }
+  .model-choices.plan-method button { padding: 8px 6px; font-size: 13px; }
+  .model-choices img { display: none; }
+  .server-options { grid-template-columns: repeat(2, minmax(0,1fr)); }
+  .server-options button:last-child { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 4px 10px; }
+  .overview-tools button { min-height: 36px; }
+  .today-costs a[href="#/analytics"] { width: 100%; }
+}
 .model-editor .note { margin-bottom: 14px; }
 .config-search { width: min(310px, 100%); }
 .config-results .field-help.error { color: var(--bad); }

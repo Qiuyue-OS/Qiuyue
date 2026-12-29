@@ -97,9 +97,9 @@ const MULTI_PART_TLDS = new Set(['co.uk', 'com.cn', 'net.cn', 'org.cn', 'gov.cn'
 /** Non-catalog local & arbitrary OpenAI-compatible presets kept alongside dynamic providers. */
 export const SPECIAL_CUSTOM_PRESETS = [
   {
-    id: 'ollama',
-    labelEn: 'Ollama',
-    labelZh: 'Ollama',
+    id: 'local',
+    labelEn: 'Local models',
+    labelZh: '本地模型',
     tagEn: 'Local',
     tagZh: '本地',
     provider: 'ollama-local',

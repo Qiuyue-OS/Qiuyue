@@ -1,5 +1,7 @@
 import { Icon } from './icons.js';
-import { ChatGPTPanel, Estimate, PlanMethod, PlanModels, independentKeyMessage } from './chatgpt.js';
+import { ModelCheck, ModelIssue } from './model-feedback.js';
+import { canUseEnvironment, localBase, localServers, LocalServers, LOCAL_NO_AUTH, ModelChoices, ModelGuide, sameCredentialTarget, useDiscovery, useLocalModels } from './model-setup.js';
+import { ChatGPTPanel, PlanModels, independentKeyMessage } from './chatgpt.js';
 import { useChatGPT } from './chatgpt-session.js';
 import { api, Badge, confirmAction, getLang, html, setLang, t, toast, useEffect, useMemo, useOperation, useRef, useState } from './lib.js';
 
@@ -85,7 +87,9 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
 
   // Expandable Advanced section (Base URL / Provider label / Network proxy)
   const desktopProxy = overview?.desktop?.proxy;
-  const [showLocalSettings, setShowLocalSettings] = useState(false);
+  const [localKeyed, setLocalKeyed] = useState(false);
+  const [showProviders, setShowProviders] = useState(false);
+  const [catalogLoaded, setCatalogLoaded] = useState(false);
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [proxyMode, setProxyMode] = useState(desktopProxy?.mode || 'system');
   const [manualProxyUrl, setManualProxyUrl] = useState(desktopProxy?.manualProxyDisplay || '');
@@ -160,7 +164,7 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
     // Open-platform presets have no fallback entry in the built-in provider menu.
     const selected = OPEN_PLATFORM_PRESETS.find(item => item.id === presetId);
     if (selected && !seen.has(selected.id)) featured.push(selected);
-    const extra = builtinCatalogProviders.filter(item => !seen.has(item.id));
+    const extra = builtinCatalogProviders.filter(item => item.id !== 'deepseek' && !seen.has(item.id));
     return { featuredPresets: featured, extraBuiltinPresets: extra };
   }, [builtinCatalogProviders, lang, presetId]);
 
@@ -206,38 +210,44 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
   const planReady = session?.ready() && capabilities && session.view.entries?.some(entry => entry.slug === planId)
     && !capabilities.some(item => item.id === planId && !item.input?.includes('image'));
   const currentResult = testResult?.seq === draftSeqRef.current && (!subscription || testResult.version === planVersion) ? testResult : null;
-  const usesDerivedKeyEnv = preset.custom && preset.id !== 'ollama';
+  const localMode = preset.id === 'local';
+  const keyless = localMode && !localKeyed;
+  const discovery = useDiscovery(step !== 2 ? null : localMode ? 'local' : 'catalog');
+  const usesDerivedKeyEnv = preset.custom && !localMode;
   const effectiveProvider = preset.custom ? (customProviderName.trim() || preset.provider) : preset.provider;
   const effectiveBaseUrl = preset.custom ? normalizeBaseUrl(customBaseUrl) : normalizeBaseUrl(builtinBaseUrl);
   const effectiveApi = preset.custom ? customApi : '';
   const derivedCustomApiKeyEnv = usesDerivedKeyEnv
     ? deriveCustomApiKeyEnv(customProviderName, customBaseUrl)
     : preset.apiKeyEnv;
-  const effectiveApiKeyEnv = usesDerivedKeyEnv
+  const localList = useLocalModels(step === 2 && keyless && !dirtyProxy, discovery, customBaseUrl, effectiveProvider);
+  const choices = keyless ? localList.models : remoteModelList;
+  const effectiveApiKeyEnv = keyless ? LOCAL_NO_AUTH : usesDerivedKeyEnv
     ? (customKeyEnvOverride.trim() || derivedCustomApiKeyEnv)
     : activeApiKeyEnv;
+  const useEnvironment = catalogLoaded && !preset.custom && !subscription && !apiKey.trim()
+    && canUseEnvironment(discovery, builtinCatalogProviders, {
+      provider: effectiveProvider, baseUrl: builtinBaseUrl, apiKeyEnv: effectiveApiKeyEnv,
+    });
   const hasSavedEnvKey = Boolean(savedKeyMap.get(effectiveApiKeyEnv));
 
   // Blank-key reuse is ONLY permitted when the saved model on disk is already bound to this
   // exact (provider, baseUrl, api, apiKeyEnv) target — matching the server's exact invariant (R02).
-  const targetMatchesSavedCredential = Boolean(
-    savedModel
-    && String(savedModel.provider ?? '').trim() === effectiveProvider
-    && String(savedModel.apiKeyEnv ?? '').trim() === effectiveApiKeyEnv
-    && String(savedModel.api ?? '').trim() === effectiveApi
-    && normalizeBaseUrl(savedModel.baseUrl) === effectiveBaseUrl,
-  );
+  const targetMatchesSavedCredential = sameCredentialTarget(savedModel, {
+    provider: effectiveProvider, apiKeyEnv: effectiveApiKeyEnv, api: effectiveApi,
+    baseUrl: localMode ? localBase(customBaseUrl) : preset.custom ? customBaseUrl : builtinBaseUrl,
+  });
   const currentKeySaved = hasSavedEnvKey && targetMatchesSavedCredential;
   const local = isLocalEndpoint(preset.custom ? customBaseUrl : (builtinBaseUrl || preset.baseUrl));
-  const ollama = preset.id === 'ollama';
-  const online = !ollama && preset.id !== 'custom';
-  const needsLocalSettings = !local || (!currentKeySaved && !apiKey) || errorField === 'wizard-api-key' || errorField === 'wizard-base-url';
+  const online = !localMode && preset.id !== 'custom';
+  const officialDeepSeek = preset.id === 'deepseek' && !builtinBaseUrl && effectiveApiKeyEnv === preset.apiKeyEnv;
+  const providersOpen = online && (showProviders || (!subscription && !officialDeepSeek));
   const step2WaitingForSnapshots = !modelSnapshotsLoaded && (overview?.onboarding?.configExists || createdFiles.current);
   const step2Locked = Boolean(busy || step2WaitingForSnapshots);
   const locked = Boolean(busy || fetchingRemoteModels);
   const hasExistingInstallation = Boolean(configSnap || overview?.onboarding?.configExists || createdFiles.current);
   const personaDraftUnsaved = step === 1 && personaEdited && customPersona !== personaSnap?.text;
-  const unsaved = Boolean(dirtyProxy || (apiKey.trim() && !(ollama && apiKey === 'ollama')) || personaDraftUnsaved
+  const unsaved = Boolean(dirtyProxy || apiKey.trim() || personaDraftUnsaved
     || (step === 1 && nameEdited.current && name !== configSnap?.raw?.identity?.name));
   useUnsavedChanges(unsaved);
 
@@ -273,6 +283,9 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
     const normalizedBase = normalizeBaseUrl(m.baseUrl);
     const localOllama = m.provider === 'ollama-local'
       && /^https?:\/\/(?:127\.0\.0\.1|localhost):11434(?:\/|$)/.test(normalizedBase);
+    const localServer = localServers.find(server => server.provider === m.provider);
+    const isLocalModel = localOllama || savedEnv === LOCAL_NO_AUTH
+      || (localServer && localServer.id !== 'ollama' && m.api === 'openai-completions');
     const openPlatform = OPEN_PLATFORM_PRESETS.find(item =>
       item.provider === m.provider
       && (m.api || item.api) === item.api
@@ -290,8 +303,8 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
       setBuiltinBaseUrl('');
       setModelId(matched.defaultModel);
     } else if (localOllama || (m.api && m.baseUrl)) {
-      const matched = localOllama
-        ? SPECIAL_CUSTOM_PRESETS.find(item => item.id === 'ollama')
+      const matched = isLocalModel
+        ? SPECIAL_CUSTOM_PRESETS.find(item => item.id === 'local')
         : openPlatformFeatured
           ? openPlatform
           : SPECIAL_CUSTOM_PRESETS.find(item => item.id === 'custom');
@@ -302,9 +315,11 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
       setCustomBaseUrl(hydratedBaseUrl);
       setCustomProviderName(hydratedProvider);
       setCustomApi(m.api || matched.api);
-      if (localOllama) {
+      if (isLocalModel) {
+        setLocalKeyed(savedEnv !== LOCAL_NO_AUTH);
         setCustomKeyEnvOverride('');
-        setActiveApiKeyEnv(matched.apiKeyEnv);
+        setActiveApiKeyEnv(localOllama ? matched.apiKeyEnv
+          : savedEnv && savedEnv !== LOCAL_NO_AUTH ? savedEnv : localServer?.apiKeyEnv ?? 'LOCAL_SERVER_API_KEY');
       } else {
         const derived = deriveCustomApiKeyEnv(hydratedProvider, hydratedBaseUrl);
         setCustomKeyEnvOverride(savedEnv && savedEnv !== derived ? savedEnv : '');
@@ -341,6 +356,7 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
       if (Array.isArray(data?.visionProviders) && data.visionProviders.length > 0) {
         const mapped = data.visionProviders.map(toBuiltinPreset);
         setBuiltinCatalogProviders(mapped);
+        setCatalogLoaded(true);
         return mapped;
       }
     } catch { /* fall back to bootstrap list */ }
@@ -544,16 +560,25 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
     setErrorField('');
   };
 
-  const handleSelectPreset = nextId => {
-    if (fetchingRemoteModels) return;
-    if (step2Locked || nextId === preset.id) return;
+  const handleSelectPreset = (nextId, usePlan = false, official = false) => {
+    if (fetchingRemoteModels || step2Locked) return;
+    setShowProviders(false);
+    if (nextId === preset.id && !(official && (builtinBaseUrl || activeApiKeyEnv !== preset.apiKeyEnv))) {
+      if (usePlan !== plan) {
+        selectPlan(usePlan);
+        pickPlan(null);
+        setRevealKey(false);
+        bumpDraft();
+      }
+      return;
+    }
     const next = allPresets.find(item => item.id === nextId);
     if (!next) return;
     setRevealKey(false);
-    selectPlan(false);
+    selectPlan(usePlan);
     pickPlan(null);
     setPresetId(next.id);
-    setShowLocalSettings(false);
+    setLocalKeyed(next.id === 'local' && sameCredentialTarget(savedModel, next) && savedKeyMap.get(next.apiKeyEnv));
     setModelId(next.defaultModel);
     // Explicitly clear any preserved gateway URL and reset to the chosen preset's standard credential name.
     setBuiltinBaseUrl('');
@@ -567,11 +592,26 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
     } else {
       setShowAdvanced(false);
     }
-    // Never overwrite a configured Ollama key with the local placeholder.
-    setApiKey(next.id === 'ollama' && !savedKeyMap.get(next.apiKeyEnv) ? 'ollama' : '');
+    setApiKey('');
     setCapabilities(null);
     setRemoteModelList([]);
     bumpDraft();
+  };
+
+  const changeLocalKey = keyed => {
+    setLocalKeyed(keyed);
+    setRevealKey(false);
+    setApiKey('');
+    setRemoteModelList([]);
+    bumpDraft();
+  };
+
+  const chooseLocal = server => {
+    setCustomBaseUrl(server.baseUrl);
+    setCustomProviderName(server.provider);
+    setActiveApiKeyEnv(server.apiKeyEnv);
+    setModelId('');
+    changeLocalKey(sameCredentialTarget(savedModel, { ...server, api: 'openai-completions' }) && savedKeyMap.get(server.apiKeyEnv));
   };
 
   const handleApplyCustomTemplate = tpl => {
@@ -637,7 +677,7 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
       return;
     }
     if (effectiveApiKeyEnv === CHATGPT) throw new Error(t('Choose ChatGPT under OpenAI to use a subscription.', '请在 OpenAI 下选择 ChatGPT 订阅。'));
-    if (preset.custom && !validEndpoint(customBaseUrl.trim())) {
+    if (preset.custom && (!validEndpoint(customBaseUrl.trim()) || (localMode && !localBase(customBaseUrl)))) {
       setErrorField('wizard-base-url');
       throw new Error(t('Enter an HTTP or HTTPS endpoint without login details.', '请填写以 http:// 或 https:// 开头、且不含登录信息的接口地址。'));
     }
@@ -649,7 +689,7 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
       setErrorField('wizard-model-id');
       throw new Error(t('Select or enter a model ID.', '请选择或填写模型 ID。'));
     }
-    if (!apiKey.trim() && !currentKeySaved) {
+    if (!keyless && !useEnvironment && !apiKey.trim() && !currentKeySaved) {
       setErrorField('wizard-api-key');
       throw new Error(hasSavedEnvKey && !targetMatchesSavedCredential
         ? t('The endpoint or provider changed. Please enter the API key for this endpoint.', '服务商或接口已改变，请填写对应的密钥。')
@@ -663,7 +703,7 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
     setFetchingRemoteModels(true);
     setError('');
     try {
-      const base = customBaseUrl.trim();
+      const base = localMode ? localBase(customBaseUrl) : customBaseUrl.trim();
       validateTarget({ requireModel: false });
       const snaps = (!configSnap || !secretsSnap) ? await loadModelSnapshots() : { cfg: configSnap, secrets: secretsSnap };
       const trimmedKey = apiKey.trim();
@@ -694,7 +734,8 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
       );
     } catch (err) {
       if (draftSeqRef.current !== reqSeq) return;
-      setError(err?.message ?? String(err));
+      if (err.status === 409) setConflict(true);
+      setError(err.category ? err : err.message);
     } finally {
       setFetchingRemoteModels(false);
     }
@@ -714,7 +755,7 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
       delete preserved.maxTokens;
     }
     if (preset.custom) {
-      const base = customBaseUrl.trim();
+      const base = localMode ? localBase(customBaseUrl) : customBaseUrl.trim();
       if (!base) throw new Error(t('Please enter the API Base URL.', '请填写接口地址（Base URL）。'));
       const sameCustomEndpoint =
         preserved.provider === effectiveProvider
@@ -882,6 +923,7 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
         body: {
           model,
           requireVision: true,
+          ...(useEnvironment ? { useEnvironment: true } : {}),
           ...(trimmedKey
             ? { apiKey: trimmedKey }
             : { configHash: snapCfg?.hash, secretRevision: snapSecrets?.revision }),
@@ -891,19 +933,12 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
       if (!result || result.error || result.ok === false || (subscription && result.billingMode !== 'subscription')) {
         throw new Error((!subscription && result?.error) || t('The connection could not be confirmed.', '暂时无法确认连接结果。'));
       }
-      if (preset.id === 'ollama' && !result.visionProbed) {
+      if (localMode && result.vision !== 'accepted' && !result.visionProbed) {
         throw new Error(t('The image probe was not confirmed.', '未能确认图片视觉探测结果。'));
       }
-      const visionNote = result?.visionProbed
-        ? t(' (vision image probe verified)', '（已通过视觉探测）')
-        : '';
       setTestResult({
-        ok: true,
-        vision: Boolean(result.visionProbed), version: planVersion,
-        estimate: subscription ? { billingMode: result.billingMode, currency: result.currency, estimatedCost: result.estimatedCost, priceSource: result.priceSource } : null,
-        seq: reqSeq,
-        secretRevision: trimmedKey ? null : (snapSecrets?.revision ?? null),
-        reply: `${(!subscription && result?.text) || t('Connected successfully!', '连接成功！')}${visionNote}`,
+        ok: true, vision: result.vision === 'accepted' || result.visionProbed, version: planVersion,
+        seq: reqSeq, secretRevision: trimmedKey ? null : snapSecrets?.revision, result,
       });
     } catch (err) {
       if (draftSeqRef.current !== reqSeq) return;
@@ -912,11 +947,8 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
       if (dirtyProxy) { setError(detail); return; }
       if (err.status === 409) setConflict(true);
       const looksLikeNoVision = /image|vision|multimodal|不支持.*图|图片输入|image_url/i.test(detail);
-      const error = preset.id === 'ollama' && (apiKey.trim() || currentKeySaved)
-        ? t('Make sure Ollama is running with a vision-capable model installed.', '请确认 Ollama 已启动并安装了支持看图的视觉模型。') + ' ' + detail
-        : preset.custom && looksLikeNoVision
-          ? t('This model appears to be text-only. Choose a vision-capable model.', '该模型似乎仅支持纯文本，请选择支持看图的模型。') + ' ' + detail
-          : detail;
+      const error = err.category ? err : preset.custom && looksLikeNoVision
+        ? t('This model appears to be text-only. Choose a vision-capable model.', '请选择支持看图的模型。') : detail;
       setTestResult({ ok: false, seq: reqSeq, version: planVersion, secretRevision: null, error });
     }
   });
@@ -940,10 +972,10 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
 
       const model = buildSelectedModelConfig(snapCfg.raw.model);
       const trimmedKey = subscription ? '' : apiKey.trim();
-      if (preset.id === 'ollama' && !currentTest) {
+      if (localMode && !currentTest) {
         throw new Error(t(
-          'Use Test connection to verify image input before saving this Ollama model.',
-          '请先点击「测试连接」，确认该 Ollama 模型支持看图后再保存。',
+          'Use Test connection to verify image input before saving this local model.',
+          '请先点击「测试连接」，确认本地模型支持看图后再保存。',
         ));
       }
 
@@ -955,6 +987,7 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
           model,
           hash: snapCfg.hash,
           secretRevision: snapSecrets?.revision,
+          ...(useEnvironment ? { useEnvironment: true } : {}),
           ...(trimmedKey ? { apiKey: trimmedKey } : {}),
         },
       });
@@ -1054,7 +1087,7 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
     clearWizardProgress();
     onSkip?.();
     if (backups) location.hash = BACKUPS_ROUTE;
-    if (repair) location.hash = '#/config/raw';
+    if (repair) location.hash = typeof repair === 'string' ? repair : '#/config/raw';
   };
 
   const steps = [t('Identity', '初次见面'), t('Model', '选择模型'), t('Start', '开启生活')];
@@ -1067,12 +1100,31 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
   const currentTest = currentResult;
   const problem = error || currentTest?.error;
   const fieldError = id => errorField === id && problem ? html`<p class="error small" role="alert" id=${id + '-error'}>${problem}</p>` : null;
+  const fix = action => {
+    if (action === 'auth' && localMode && keyless) {
+      changeLocalKey(true);
+      queueMicrotask(() => document.getElementById('wizard-api-key')?.focus());
+      return;
+    }
+    if (action === 'auth' && subscription) {
+      document.querySelector('.chatgpt-panel .plan-status')?.focus();
+      return;
+    }
+    if (action === 'auth' && useEnvironment) return handleSkip(false, '#/models/credentials');
+    const id = action === 'proxy' ? 'wizard-proxy' : action === 'auth' && !subscription && !useEnvironment
+      ? 'wizard-api-key' : preset.custom ? 'wizard-base-url' : 'wizard-model-id';
+    const target = document.getElementById(id);
+    const details = target?.closest('details');
+    if (details) details.open = true;
+    target?.focus();
+  };
   const feedback = html`
     ${problem && !errorField ? html`<div class="note error wizard-error" role="alert" tabIndex="-1">
       <${Icon} name="alert" />
       <div>
         ${step === 3 ? html`<strong>${launchStage === 'verify' ? t('Local Chat did not open', '暂时无法打开本地对话') : t('Setup is not complete', '还未完成启动')}</strong>` : null}
-        <p>${problem}</p>
+        ${problem.category ? html`<${ModelIssue} issue=${problem} desktop=${overview.desktop?.desktop}
+          onFix=${fix} onNavigate=${link => handleSkip(false, link)} />` : html`<p>${problem}</p>`}
       </div>
     </div>` : null}
     ${conflict ? html`<button type="button" class="ghost" disabled=${locked} onClick=${retryLoadModelSnapshots}>
@@ -1195,7 +1247,9 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
         <label for="wizard-base-url">${t('API base URL', '接口地址（Base URL）')}</label>
         <input id="wizard-base-url" type="url" disabled=${step2Locked} value=${customBaseUrl} aria-invalid=${errorField === 'wizard-base-url'}
           aria-describedby=${errorField === 'wizard-base-url' ? 'wizard-base-url-error' : undefined}
-          onInput=${e => handleCustomBaseUrlInput(e.currentTarget.value)} placeholder="https://api.example.com/v1" />
+          onInput=${e => handleCustomBaseUrlInput(e.currentTarget.value)}
+          onBlur=${() => { if (localMode && localBase(customBaseUrl)) setCustomBaseUrl(localBase(customBaseUrl)); }}
+          placeholder=${localMode ? 'http://127.0.0.1:8000/v1' : 'https://api.example.com/v1'} />
         ${fieldError('wizard-base-url')}
       </div>
       <details class="endpoint-options" open=${customApi !== preset.api || Boolean(customKeyEnvOverride) || errorField === 'wizard-api-key-env'}>
@@ -1210,7 +1264,7 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
           </div>
           <div class="wizard-field">
             <label for="wizard-api">${t('API format', '接口格式')}</label>
-            <select id="wizard-api" value=${customApi} disabled=${step2Locked || preset.id === 'ollama'} onChange=${e => changeApi(e.currentTarget.value)}>
+            <select id="wizard-api" value=${customApi} disabled=${step2Locked || localMode} onChange=${e => changeApi(e.currentTarget.value)}>
               ${[...new Set(['openai-completions', 'openai-responses', 'anthropic-messages', 'google-generative-ai', 'google-interactions', customApi])].map(api =>
                 html`<option key=${api} value=${api}>${api}</option>`)}
             </select>
@@ -1254,7 +1308,9 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
       </div>
     </details>`;
 
-  const keyField = () => html`
+  const keyField = () => useEnvironment ? html`<div class="wizard-field">
+    <span>API Key</span><span class="note ok">${t('Using environment key', '已使用环境变量中的密钥')}</span>
+  </div>` : html`
         <div class="wizard-field">
           <label for="wizard-api-key">API Key
             ${currentKeySaved ? html`<${Badge} kind="ok">${t('Saved', '已保存')}<//>` : null}
@@ -1269,7 +1325,7 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
           </div>
           <span class="muted small" id="wizard-key-hint">
             ${hasSavedEnvKey && !targetMatchesSavedCredential ? t('Endpoint changed. Enter the new key.', '接口已改变，请填写对应密钥。')
-              : ollama && local ? t('For local Ollama, keep the default.', '本机 Ollama 可保留默认值。') : null}
+              : null}
             <code>${effectiveApiKeyEnv}</code>
           </span>
           ${fieldError('wizard-api-key')}
@@ -1281,16 +1337,22 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
       <p class="muted">${t('Your model needs to understand words and pictures.',
         '选择一个既懂文字又能看图的模型，之后也可以更换。')}</p>
       ${snapshotNote}
+      <${ModelChoices} plan=${subscription} deepseek=${officialDeepSeek}
+        available=${allPresets.some(item => item.id === 'deepseek')} disabled=${step2Locked || fetchingRemoteModels}
+        onDeepSeek=${() => handleSelectPreset('deepseek', false, true)} onPlan=${() => handleSelectPreset('openai', true)} />
       <div class="meeting-routes" role="group" aria-label=${t('How to connect', '连接方式')}>
         <button class="meeting-way" type="button" disabled=${step2Locked || fetchingRemoteModels}
-          aria-pressed=${online} onClick=${() => { if (!online) handleSelectPreset(featuredPresets[0]?.id || builtinCatalogProviders[0].id); }}>
-          <${Icon} name="social" />${t('Online', '在线服务')}
+          aria-expanded=${providersOpen} aria-pressed=${providersOpen} onClick=${() => {
+            if (!online) handleSelectPreset(featuredPresets.find(item => item.id !== 'deepseek')?.id ?? 'openai');
+            else setShowProviders(!providersOpen);
+          }}>
+          <${Icon} name="social" />${t('Online services', '其他在线服务')}
         </button>
-        <div class="wizard-field meeting-providers" hidden=${!online}>
+        <div class="wizard-field meeting-providers" hidden=${!providersOpen}>
           <div class=${`preset-grid ${lang === 'zh' ? 'cols-4' : ''}`} role="group" aria-label=${t('Model provider', '模型服务商')}>
-            ${featuredPresets.map(item => html`
+            ${featuredPresets.filter(item => item.id !== 'deepseek').map(item => html`
               <button key=${item.id} type="button" disabled=${step2Locked || fetchingRemoteModels}
-                class=${`preset-tile ${presetId === item.id ? 'is-selected' : ''}`} aria-pressed=${presetId === item.id}
+                class=${`preset-tile ${!subscription && presetId === item.id ? 'is-selected' : ''}`} aria-pressed=${!subscription && presetId === item.id}
                 title=${item.tagEn ? t(item.tagEn, item.tagZh) : undefined} onClick=${() => handleSelectPreset(item.id)}>
                 <strong>${t(item.labelEn, item.labelZh)}</strong>
               </button>`)}
@@ -1310,15 +1372,14 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
           <button key=${item.id} type="button" disabled=${step2Locked || fetchingRemoteModels}
             class=${`meeting-way preset-tile ${presetId === item.id ? 'is-selected' : ''}`} aria-pressed=${presetId === item.id}
             onClick=${() => handleSelectPreset(item.id)}>
-            <${Icon} name=${item.id === 'ollama' ? 'database' : 'sliders'} />
+            <${Icon} name=${item.id === 'local' ? 'database' : 'sliders'} />
             <strong>${t(item.labelEn, item.labelZh)}</strong>
-            ${item.id === 'ollama' ? html`<small>${ollama && !local ? t('Remote', '远程') : t('Local', '本地')}</small>` : null}
           </button>`)}
       </div>
-      ${preset.custom && !ollama ? customEndpoint() : null}
-      ${openAI ? html`<${PlanMethod} selected=${subscription} disabled=${step2Locked} onChange=${next => {
-        selectPlan(next); pickPlan(null); setRevealKey(false); bumpDraft();
-      }} />` : null}
+      ${localMode ? html`<${LocalServers} discovery=${discovery} baseUrl=${customBaseUrl} onSelect=${chooseLocal}
+        keyed=${localKeyed} onKeyed=${changeLocalKey} list=${localList} disabled=${step2Locked} onFix=${fix} />` : null}
+      ${preset.custom ? customEndpoint() : null}
+      ${subscription ? html`<button class="link small" type="button" disabled=${step2Locked} onClick=${() => handleSelectPreset('openai')}>API Key</button>` : null}
       ${subscription ? html`
         <${ChatGPTPanel} session=${session} disabled=${step2Locked} onRepair=${event => { event.preventDefault(); void handleSkip(false, true); }} />
         <${PlanModels} session=${session} id="wizard-model-id" catalog=${capabilities} value=${planId}
@@ -1329,60 +1390,42 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
       <div class="meeting-privacy">
         <${Icon} name="shield" />
         <div>
-          ${local ? (ollama
-            ? t('Start Ollama with an installed vision model. Fetch the list, pick the model and test image input before saving.',
-              '请先启动 Ollama 并安装视觉模型。获取模型列表，选好模型后先测试看图能力，再保存。')
-            : t('Use a running model server with image support. Enter its model ID and key.',
-              '请确保模型服务已启动并支持看图，再填入模型 ID 和密钥。'))
-            : online ? t('Use your provider’s API key. It’s saved locally and excluded from backups.',
-              '请使用服务商提供的 API 密钥。密钥单独保存在本机，不会随备份导出。')
-            : t('Enter the address and key from your model service. Check the destination before testing.',
-              '填写模型服务的地址和密钥。测试前请核对请求地址。')}
-          <div>${local
-            ? t('Requests go to this computer. A forwarding service can still send data out and incur charges.',
-              '请求发往本机。如果使用了转发服务，数据仍可能外发并产生费用。')
+          ${local ? t('Requests go to this computer. Test a model with image support.', '请求发往本机。请选择支持看图的模型并测试。')
             : t('The provider can receive messages, memories and images. Tests and ongoing use may cost money.',
-              '服务商可能收到消息、记忆和图片。测试及日常使用都可能产生费用。')}</div>
+              '服务商可能收到消息、记忆和图片。测试及日常使用可能产生费用。')}
           ${displayedEndpoint ? html`
             <div class="wizard-endpoint-hint small" id="wizard-endpoint-hint">
               ${displayedEndpoint.label} · <code>${displayedEndpoint.value}</code>
             </div>` : null}
         </div>
       </div>
-      <div class=${ollama ? 'wizard-field' : 'wizard-pair'}>
-        ${!ollama ? keyField() : null}
+      <div class=${keyless ? 'wizard-field' : 'wizard-pair'}>
+        ${!keyless ? keyField() : null}
         <div class="wizard-field">
           <div class="row between">
             <label for="wizard-model-id">${t('Model', '模型')}</label>
             ${preset.custom ? html`
-              <button type="button" class="link small" disabled=${step2Locked || fetchingRemoteModels} onClick=${handleFetchRemoteModels}>
+              <button type="button" class="link small" disabled=${step2Locked || fetchingRemoteModels} onClick=${keyless ? localList.reload : handleFetchRemoteModels}>
                 ${fetchingRemoteModels ? t('Fetching…', '获取中…') : t('Fetch models', '获取模型列表')}
               </button>` : null}
           </div>
           ${!preset.custom && catalogModels.length ? html`
             <select key=${preset.id} id="wizard-model-id" disabled=${step2Locked} value=${modelId} onChange=${e => handleModelIdChange(e.currentTarget.value)}>
               ${!catalogModels.some(item => item.id === modelId) ? html`<option value=${modelId}>${modelId} · ${t('Not listed', '目录外')}</option>` : null}
-              ${catalogModels.map(item => html`<option key=${item.id} value=${item.id} selected=${item.id === modelId}>${item.id}</option>`)}
+              ${catalogModels.map(item => html`<option key=${item.id} value=${item.id} selected=${item.id === modelId}>${preset.id === 'deepseek' && item.name ? item.name : item.id}</option>`)}
             </select>` : html`
-            <input id="wizard-model-id" type="text" list=${remoteModelList.length ? 'wizard-remote-models' : undefined} disabled=${step2Locked}
+            <input id="wizard-model-id" type="text" list=${choices.length ? 'wizard-remote-models' : undefined} disabled=${step2Locked}
               aria-describedby=${errorField === 'wizard-model-id' ? 'wizard-model-id-error' : undefined}
               aria-invalid=${errorField === 'wizard-model-id'} value=${modelId} onInput=${e => handleModelIdChange(e.currentTarget.value)} placeholder=${t('Enter model ID', '输入模型 ID')} />
-            ${remoteModelList.length ? html`<datalist id="wizard-remote-models">${remoteModelList.map(id => html`<option key=${id} value=${id} />`)}</datalist>` : null}
+            ${choices.length ? html`<datalist id="wizard-remote-models">${choices.map(id => html`<option key=${id} value=${id} />`)}</datalist>` : null}
           `}
           ${fieldError('wizard-model-id')}
         </div>
       </div>
       `}
-      ${ollama ? html`
-        <details class="wizard-advanced" open=${showLocalSettings || needsLocalSettings} onToggle=${event => setShowLocalSettings(event.currentTarget.open)}>
-          <summary>${t('Ollama address and key', 'Ollama 地址与密钥')}</summary>
-          <div class="wizard-advanced-body stack-sm">
-            ${customEndpoint()}
-            ${keyField()}
-          </div>
-        </details>` : null}
+      <${ModelGuide} />
       ${overview?.desktop?.desktop ? proxyFields() : null}
-      ${currentTest?.ok ? html`<p role="status" class="wizard-progress note ok">✓ ${currentTest.reply} <${Estimate} result=${currentTest.estimate} /></p>` : null}
+      ${currentTest?.ok ? html`<${ModelCheck} result=${currentTest.result} />` : null}
       ${feedback}
     </div>
     <footer class="wizard-foot">
