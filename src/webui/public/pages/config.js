@@ -125,17 +125,17 @@ function RawEditor({ form, refresh }) {
     try {
       const check = await api('/api/config/check', { method: 'POST', body: { raw: parsed }, timeout: 20_000 });
       if (!check.valid) { setError(check.error); return; }
-      const result = await api('/api/config', { method: 'PUT', body: { raw: parsed, hash: form.hash }, timeout: 30_000 });
+      const result = await api('/api/config', { method: 'PUT', body: { raw: parsed, hash: form.hash, secretRevision: form.credentialRevision }, timeout: 30_000 });
       form.accept(parsed, result);
       form.buffer('raw', null);
       refresh?.();
       toast(t('Configuration repaired.', '配置已修复。'), 'ok');
-    } catch (problem) { setError(problem.message); }
+    } catch (problem) { if (!form.revisionReview.reject(problem)) setError(problem.message); }
     finally { setBusy(false); }
   };
   return html`<${Card} title=${t('Raw JSON', '原始 JSON')} actions=${html`
     ${entry ? html`<button class="ghost" disabled=${busy} onClick=${() => edit(current)}>${t('Reset text', '撤销文本修改')}</button>` : null}
-    <button class="primary" onClick=${apply} disabled=${busy || !entry}>${busy ? t('Saving…', '保存中…') : form.raw ? t('Apply to draft', '应用到草稿') : t('Check and save', '检查并保存')}</button>`}>
+    <button class="primary" onClick=${apply} disabled=${busy || !entry || form.revisionReview.blocked || form.secrets.loading}>${busy ? t('Saving…', '保存中…') : form.raw ? t('Apply to draft', '应用到草稿') : t('Check and save', '检查并保存')}</button>`}>
     <p class="muted small">${t('This JSON replaces the entire configuration when saved.', '保存时将用这份 JSON 替换全部配置。')}</p>
     ${error ? html`<p class="note error" role="alert">${error}</p>` : null}
     <textarea aria-label=${t('Configuration JSON', '配置 JSON')} class="mono editor" spellcheck="false" value=${text}

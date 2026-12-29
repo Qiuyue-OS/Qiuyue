@@ -1,9 +1,11 @@
 import { Icon } from './icons.js';
 import { ModelCheck, ModelIssue } from './model-feedback.js';
-import { canUseEnvironment, localBase, localServers, LocalServers, LOCAL_NO_AUTH, ModelChoices, ModelGuide, sameCredentialTarget, useDiscovery, useLocalModels } from './model-setup.js';
+import { canUseEnvironment, localBase, localServers, LocalServers, LOCAL_NO_AUTH, ModelChoices, ModelGuide, sameCredentialTarget, savedModelTargets, walletTarget, useDiscovery, useLocalModels } from './model-setup.js';
 import { ChatGPTPanel, PlanModels, independentKeyMessage } from './chatgpt.js';
 import { useChatGPT } from './chatgpt-session.js';
-import { api, Badge, confirmAction, getLang, html, setLang, t, toast, useEffect, useMemo, useOperation, useRef, useState } from './lib.js';
+import { DeepSeekPanel } from './deepseek-oauth.js';
+import { DEEPSEEK_KEY, DEEPSEEK_OAUTH, deepSeekModel, isDeepSeekOAuth, useDeepSeek } from './deepseek-session.js';
+import { api, RevisionNotice, useRevisionReview, Badge, confirmAction, getLang, html, setLang, t, toast, useEffect, useMemo, useOperation, useRef, useState } from './lib.js';
 
 import { useUnsavedChanges } from './navigation.js';
 import { Portrait, savePersona } from './persona-portrait.js';
@@ -67,6 +69,7 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
   const catalogModels = (capabilities ?? []).filter(item => item.input?.includes('image'));
   const [plan, selectPlan] = useState(false);
   const [planPick, pickPlan] = useState(null);
+  const [deepSeekLogin, selectDeepSeekLogin] = useState(false);
   const [remoteModelList, setRemoteModelList] = useState([]);
   const [fetchingRemoteModels, setFetchingRemoteModels] = useState(false);
   const [modelId, setModelId] = useState(initialBootstrap.defaultModel);
@@ -204,14 +207,31 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
     : null;
 
   const openAI = preset.id === 'openai';
+  const deepSeek = preset.id === 'deepseek';
+  const oauth = deepSeek && deepSeekLogin;
+  const [profiles, setProfiles] = useState(null);
+  const clearChecks = () => { bumpDraft(); setRemoteModelList([]); };
+  const review = useRevisionReview(snapshot => {
+    setConfigSnap(snapshot.config);
+    setSecretsSnap(snapshot.secrets);
+    setProfiles(snapshot.profiles.providers);
+    setConflict(false);
+  }, { providers: true, invalidate: clearChecks });
+  const account = useDeepSeek({
+    review,
+    enabled: step === 2 && deepSeek && modelSnapshotsLoaded && !conflict,
+    configHash: configSnap?.hash, secretRevision: secretsSnap?.revision,
+    onSecrets: secrets => { clearChecks(); setSecretsSnap(secrets); },
+  });
+  const oauthReady = account.ready() && catalogModels.some(item => item.id === modelId);
   const subscription = openAI && plan;
-  const session = useChatGPT({ enabled: step === 2 && subscription && modelSnapshotsLoaded && !conflict,
+  const session = useChatGPT({ enabled: step === 2 && subscription && modelSnapshotsLoaded && !conflict && !review.blocked, review,
     configHash: configSnap?.hash, secretRevision: secretsSnap?.revision, overview });
   const planVersion = session?.view.version;
   const planId = planPick ? (planPick.version === planVersion ? planPick.id : '') : isPlan(savedModel) ? savedModel.id : '';
   const planReady = session?.ready() && capabilities && session.view.entries?.some(entry => entry.slug === planId)
     && !capabilities.some(item => item.id === planId && !item.input?.includes('image'));
-  const currentResult = testResult?.seq === draftSeqRef.current && (!subscription || testResult.version === planVersion) ? testResult : null;
+  const currentResult = !review.blocked && testResult?.seq === draftSeqRef.current && (!oauth || testResult.accountVersion === account.view.version) && (!subscription || testResult.version === planVersion) ? testResult : null;
   const localMode = preset.id === 'local';
   const keyless = localMode && !localKeyed;
   const discovery = useDiscovery(step !== 2 ? null : localMode ? 'local' : 'catalog');
@@ -222,30 +242,30 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
   const derivedCustomApiKeyEnv = usesDerivedKeyEnv
     ? deriveCustomApiKeyEnv(customProviderName, customBaseUrl)
     : preset.apiKeyEnv;
-  const localList = useLocalModels(step === 2 && keyless && !dirtyProxy, discovery, customBaseUrl, effectiveProvider);
+  const localList = useLocalModels(step === 2 && keyless && !dirtyProxy, discovery, customBaseUrl, effectiveProvider,
+    configSnap?.hash, secretsSnap?.revision, review);
   const choices = keyless ? localList.models : remoteModelList;
   const effectiveApiKeyEnv = keyless ? LOCAL_NO_AUTH : usesDerivedKeyEnv
     ? (customKeyEnvOverride.trim() || derivedCustomApiKeyEnv)
     : activeApiKeyEnv;
-  const useEnvironment = catalogLoaded && !preset.custom && !subscription && !apiKey.trim()
-    && canUseEnvironment(discovery, builtinCatalogProviders, {
-      provider: effectiveProvider, baseUrl: builtinBaseUrl, apiKeyEnv: effectiveApiKeyEnv,
-    });
+  const targets = savedModelTargets(configSnap?.raw, profiles ?? []);
+  const keyTarget = { provider: effectiveProvider, apiKeyEnv: effectiveApiKeyEnv,
+    ...(effectiveApi && { api: effectiveApi }),
+    baseUrl: localMode ? localBase(customBaseUrl) : preset.custom ? customBaseUrl : builtinBaseUrl };
+  const targetMatchesSavedCredential = targets.some(saved => sameCredentialTarget(saved, keyTarget));
   const hasSavedEnvKey = Boolean(savedKeyMap.get(effectiveApiKeyEnv));
-
-  // Blank-key reuse is ONLY permitted when the saved model on disk is already bound to this
-  // exact (provider, baseUrl, api, apiKeyEnv) target — matching the server's exact invariant (R02).
-  const targetMatchesSavedCredential = sameCredentialTarget(savedModel, {
-    provider: effectiveProvider, apiKeyEnv: effectiveApiKeyEnv, api: effectiveApi,
-    baseUrl: localMode ? localBase(customBaseUrl) : preset.custom ? customBaseUrl : builtinBaseUrl,
-  });
+  const useEnvironment = catalogLoaded && profiles && !preset.custom && !subscription && !oauth && !apiKey.trim()
+    && !targets.some(saved => saved.apiKeyEnv === effectiveApiKeyEnv && !sameCredentialTarget(saved, keyTarget))
+    && canUseEnvironment(discovery, builtinCatalogProviders, keyTarget);
   const currentKeySaved = hasSavedEnvKey && targetMatchesSavedCredential;
-  const local = isLocalEndpoint(preset.custom ? customBaseUrl : (builtinBaseUrl || preset.baseUrl));
+  const local = !oauth && isLocalEndpoint(preset.custom ? customBaseUrl : (builtinBaseUrl || preset.baseUrl));
   const online = !localMode && preset.id !== 'custom';
   const officialDeepSeek = preset.id === 'deepseek' && !builtinBaseUrl && effectiveApiKeyEnv === preset.apiKeyEnv;
   const providersOpen = online && (showProviders || (!subscription && !officialDeepSeek));
   const step2WaitingForSnapshots = !modelSnapshotsLoaded && (overview?.onboarding?.configExists || createdFiles.current);
   const step2Locked = Boolean(busy || step2WaitingForSnapshots);
+  const modelLocked = review.blocked || step2Locked || fetchingRemoteModels || (subscription && !planReady) || (oauth && !oauthReady)
+    || account.view.busy || account.view.pending || account.view.fault === 'secrets';
   const locked = Boolean(busy || fetchingRemoteModels);
   const hasExistingInstallation = Boolean(configSnap || overview?.onboarding?.configExists || createdFiles.current);
   const personaDraftUnsaved = step === 1 && personaEdited && (portrait !== undefined || customPersona !== personaSnap?.text);
@@ -297,6 +317,7 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
       openPlatform && (raw.uiLanguage === 'zh' ? FEATURED_ORDER_ZH : FEATURED_ORDER_EN).includes(openPlatform.id),
     );
     selectPlan(isPlan(m));
+    selectDeepSeekLogin(isDeepSeekOAuth(m));
     pickPlan(null);
     if (isPlan(m)) {
       const matched = builtinList.find(item => item.provider === 'openai') ?? toBuiltinPreset(initialBootstrap);
@@ -334,7 +355,7 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
         setPresetId(matched.id);
         setBuiltinBaseUrl(typeof m.baseUrl === 'string' && m.baseUrl.trim() ? m.baseUrl.trim() : '');
         setCustomKeyEnvOverride('');
-        setActiveApiKeyEnv(savedEnv || matched.apiKeyEnv);
+        setActiveApiKeyEnv(isDeepSeekOAuth(m) ? DEEPSEEK_KEY : savedEnv || matched.apiKeyEnv);
         setModelId(m.id && !String(m.id).startsWith('REPLACE_WITH_') ? String(m.id) : matched.defaultModel);
       }
     }
@@ -371,16 +392,18 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
     setModelSnapshotsLoaded(false);
     setSnapshotLoadError('');
     try {
-      const [cfg, secrets, builtinList] = await Promise.all([
+      const [cfg, secrets, builtinList, providers] = await Promise.all([
         api('/api/config'),
-        api('/api/secrets'),
+        api('/api/secrets', { sensitive: true }),
         fetchBuiltinVisionProviders(),
+        api('/api/providers').catch(() => null),
       ]);
       if (request !== readSeq.current) return {};
       if (!cfg?.raw || !cfg.hash || !secrets?.revision) {
         throw new Error(t('Repair the configuration in the panel first.', '请先进入面板修复配置文件。'));
       }
       setConfigSnap(cfg);
+      setProfiles(providers?.providers ?? null);
       if (!nameEdited.current && nameBeforeStarter.current == null) setName(cfg.raw.identity?.name || cfg.identityName || name);
       applyFreshSecrets(secrets);
       setConflict(false);
@@ -578,6 +601,7 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
     if (!next) return;
     setRevealKey(false);
     selectPlan(usePlan);
+    selectDeepSeekLogin(false);
     pickPlan(null);
     setPresetId(next.id);
     setLocalKeyed(next.id === 'local' && sameCredentialTarget(savedModel, next) && savedKeyMap.get(next.apiKeyEnv));
@@ -678,6 +702,11 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
       if (!planReady) throw new Error(t('Choose an available ChatGPT model.', '请选择可用的 ChatGPT 模型。'));
       return;
     }
+    if (oauth) {
+      if (!oauthReady) throw new Error(t('Sign in and choose a vision model.', '请登录并选择视觉模型。'));
+      return;
+    }
+    if (effectiveApiKeyEnv === DEEPSEEK_OAUTH) throw new Error(t('Use DeepSeek sign-in instead.', '请使用 DeepSeek 登录。'));
     if (effectiveApiKeyEnv === CHATGPT) throw new Error(t('Choose ChatGPT under OpenAI to use a subscription.', '请在 OpenAI 下选择 ChatGPT 订阅。'));
     if (preset.custom && (!validEndpoint(customBaseUrl.trim()) || (localMode && !localBase(customBaseUrl)))) {
       setErrorField('wizard-base-url');
@@ -700,7 +729,7 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
   };
 
   const handleFetchRemoteModels = async () => {
-    if (!preset.custom || step2Locked || fetchingRemoteModels) return;
+    if (!preset.custom || step2Locked || review.blocked || fetchingRemoteModels) return;
     const reqSeq = draftSeqRef.current;
     setFetchingRemoteModels(true);
     setError('');
@@ -710,7 +739,7 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
       const snaps = (!configSnap || !secretsSnap) ? await loadModelSnapshots() : { cfg: configSnap, secrets: secretsSnap };
       const trimmedKey = apiKey.trim();
       const res = await api('/api/providers/models', {
-        method: 'POST', timeout: 65_000,
+        method: 'POST', timeout: 65_000, sensitive: true,
         body: {
           provider: {
             id: 'wizard-custom',
@@ -720,9 +749,8 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
             apiKeyEnv: effectiveApiKeyEnv,
           },
           providerId: effectiveProvider,
-          ...(trimmedKey
-            ? { apiKey: trimmedKey }
-            : { configHash: snaps.cfg?.hash, secretRevision: snaps.secrets?.revision }),
+          configHash: snaps.cfg?.hash, secretRevision: snaps.secrets?.revision,
+          ...(trimmedKey ? { apiKey: trimmedKey } : {}),
         },
       });
       if (draftSeqRef.current !== reqSeq) return;
@@ -736,7 +764,7 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
       );
     } catch (err) {
       if (draftSeqRef.current !== reqSeq) return;
-      if (err.status === 409) setConflict(true);
+      if (review.reject(err)) return;
       setError(err.category ? err : err.message);
     } finally {
       setFetchingRemoteModels(false);
@@ -744,6 +772,7 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
   };
 
   const buildSelectedModelConfig = (existingModel = {}) => {
+    if (oauth) return deepSeekModel(modelId);
     if (subscription) return planModel(planId, capabilities, existingModel);
     if (isPlan(existingModel)) existingModel = {};
     const trimmedId = modelId.trim();
@@ -807,6 +836,7 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
   };
 
   const handleStep1Next = () => perform('init', async () => {
+    if (review.blocked) return;
     setError('');
     let savingPersona = false;
     try {
@@ -863,7 +893,7 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
           ...(renamed ? { identity: { ...(configSnap.raw.identity ?? {}), name: trimmedName } } : {}),
         };
         if ((configSnap.raw.uiLanguage ?? 'en') !== lang || renamed) {
-          const saved = await api('/api/config', { method: 'PUT', timeout: 30_000, body: { raw: nextRaw, hash: configSnap.hash } });
+          const saved = await api('/api/config', { method: 'PUT', timeout: 30_000, body: { raw: nextRaw, hash: configSnap.hash, secretRevision: secretsSnap?.revision } });
           if (!saved?.hash) throw new Error(t('Check your saved settings in the panel.', '请在面板中核对已保存的设置。'));
           setConfigSnap({ ...configSnap, raw: nextRaw, hash: saved.hash, identityName: saved.identityName });
         }
@@ -885,7 +915,7 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
       await refresh?.();
       setStep(2);
     } catch (err) {
-      if (err.status === 409 && !savingPersona) setConflict(true);
+      if (!savingPersona && configSnap && review.reject(err)) return;
       if (personaEdited) setShowPersonaEdit(true);
       if (!configSnap) {
         const latest = await refresh?.();
@@ -913,29 +943,28 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
       const snapCfg = snaps.cfg;
       const snapSecrets = snaps.secrets;
       const model = buildSelectedModelConfig(snapCfg?.raw?.model);
-      const trimmedKey = subscription ? '' : apiKey.trim();
+      const trimmedKey = subscription || oauth ? '' : apiKey.trim();
       const result = subscription
         ? await session.run('/api/test/model', { model, requireVision: true, configHash: snapCfg.hash, secretRevision: snapSecrets.revision }, planVersion)
         : await api('/api/test/model', {
-        method: 'POST', timeout: 65_000,
+        method: 'POST', timeout: 65_000, sensitive: deepSeek,
         body: {
           model,
           requireVision: true,
           ...(useEnvironment ? { useEnvironment: true } : {}),
-          ...(trimmedKey
-            ? { apiKey: trimmedKey }
-            : { configHash: snapCfg?.hash, secretRevision: snapSecrets?.revision }),
+          configHash: snapCfg?.hash, secretRevision: snapSecrets?.revision,
+          ...(trimmedKey ? { apiKey: trimmedKey } : {}),
         },
       });
       if (draftSeqRef.current !== reqSeq) return;
       if (!result || result.error || result.ok === false || (subscription && result.billingMode !== 'subscription')) {
-        throw new Error((!subscription && result?.error) || t('The connection could not be confirmed.', '暂时无法确认连接结果。'));
+        throw new Error((!subscription && !deepSeek && result?.error) || t('The connection could not be confirmed.', '暂时无法确认连接结果。'));
       }
       if (localMode && result.vision !== 'accepted' && !result.visionProbed) {
         throw new Error(t('The image probe was not confirmed.', '未能确认图片视觉探测结果。'));
       }
       setTestResult({
-        ok: true, vision: result.vision === 'accepted' || result.visionProbed, version: planVersion,
+        ok: true, vision: result.vision === 'accepted' || result.visionProbed, version: planVersion, accountVersion: account.view.version,
         seq: reqSeq, secretRevision: trimmedKey ? null : snapSecrets?.revision, result,
       });
     } catch (err) {
@@ -943,11 +972,11 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
       const detail = err?.message ?? String(err);
       // A pending proxy edit prevented the request. It is not a failed model test.
       if (dirtyProxy) { setError(detail); return; }
-      if (err.status === 409) setConflict(true);
+      if (review.reject(err)) return;
       const looksLikeNoVision = /image|vision|multimodal|不支持.*图|图片输入|image_url/i.test(detail);
       const error = err.category ? err : preset.custom && looksLikeNoVision
         ? t('This model appears to be text-only. Choose a vision-capable model.', '请选择支持看图的模型。') : detail;
-      setTestResult({ ok: false, seq: reqSeq, version: planVersion, secretRevision: null, error });
+      setTestResult({ ok: false, seq: reqSeq, version: planVersion, accountVersion: account.view.version, secretRevision: null, error });
     }
   });
 
@@ -969,7 +998,7 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
       if (!snapCfg?.raw) throw new Error(t('Configuration is not ready yet.', '配置文件尚未初始化完成。'));
 
       const model = buildSelectedModelConfig(snapCfg.raw.model);
-      const trimmedKey = subscription ? '' : apiKey.trim();
+      const trimmedKey = subscription || oauth ? '' : apiKey.trim();
       if (localMode && !currentTest) {
         throw new Error(t(
           'Use Test connection to verify image input before saving this local model.',
@@ -980,7 +1009,7 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
       const saved = subscription
         ? await session.run('/api/onboarding/model', { model, hash: snapCfg.hash, secretRevision: snapSecrets.revision }, planVersion, 30_000)
         : await api('/api/onboarding/model', {
-        method: 'POST', timeout: 30_000,
+        method: 'POST', timeout: 30_000, sensitive: deepSeek,
         body: {
           model,
           hash: snapCfg.hash,
@@ -989,6 +1018,7 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
           ...(trimmedKey ? { apiKey: trimmedKey } : {}),
         },
       });
+      if (!review.active()) return;
       if (!saved?.config?.hash || !saved.config.raw || !saved.secrets?.revision) {
         throw new Error(t('Save not confirmed. Check the saved settings before retrying.', '尚未确认保存结果，请先核对面板中的配置。'));
       }
@@ -999,7 +1029,7 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
           ? { ...prev, secretRevision: saved?.secrets?.revision ?? prev.secretRevision }
           : prev
       ));
-      if (trimmedKey) setApiKey('');
+      if (trimmedKey || oauth) setApiKey('');
       setRevealKey(false);
       const latest = await refresh?.();
       if (latest?.onboarding?.modelReady === false) {
@@ -1007,8 +1037,7 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
       }
       setStep(3);
     } catch (err) {
-      if (err.status === 409) setConflict(true);
-      setError(err?.message ?? String(err));
+      if (!review.reject(err)) setError(err?.message ?? String(err));
     }
   });
 
@@ -1104,6 +1133,7 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
       queueMicrotask(() => document.getElementById('wizard-api-key')?.focus());
       return;
     }
+    if (action === 'auth' && oauth) { document.querySelector('.deepseek-account button')?.focus(); return; }
     if (action === 'auth' && subscription) {
       document.querySelector('.chatgpt-panel .plan-status')?.focus();
       return;
@@ -1117,6 +1147,7 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
     target?.focus();
   };
   const feedback = html`
+    <${RevisionNotice} review=${review} />
     ${problem && !errorField ? html`<div class="note error wizard-error" role="alert" tabIndex="-1">
       <${Icon} name="alert" />
       <div>
@@ -1230,7 +1261,7 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
     <footer class="wizard-foot">
       <button type="button" class="ghost wizard-back" disabled=${locked} onClick=${() => handleSkip(true)}>
         <${Icon} name="replay" />${t('Open backups', '从备份恢复')}</button>
-      <button type="button" class="primary" disabled=${locked || step2WaitingForSnapshots} onClick=${handleStep1Next}>
+      <button type="button" class="primary" disabled=${locked || step2WaitingForSnapshots || review.blocked} onClick=${handleStep1Next}>
         ${busy === 'init' ? t('Preparing…', '正在准备…') : t('Continue', '下一步')} <${Icon} name="arrow" />
       </button>
     </footer>`;
@@ -1380,6 +1411,9 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
       ${localMode ? html`<${LocalServers} discovery=${discovery} baseUrl=${customBaseUrl} onSelect=${chooseLocal}
         keyed=${localKeyed} onKeyed=${changeLocalKey} list=${localList} disabled=${step2Locked} onFix=${fix} />` : null}
       ${preset.custom ? customEndpoint() : null}
+      <${DeepSeekPanel} session=${account} oauth=${oauth} disabled=${step2Locked || conflict}
+        binding=${deepSeek && !oauth && !apiKey && profiles && walletTarget(keyTarget, targets, secretsSnap?.entries)}
+        onChange=${deepSeek ? next => { selectDeepSeekLogin(next); setRevealKey(false); clearChecks(); } : null} />
       ${subscription ? html`<button class="link small" type="button" disabled=${step2Locked} onClick=${() => handleSelectPreset('openai')}>API Key</button>` : null}
       ${subscription ? html`
         <${ChatGPTPanel} session=${session} disabled=${step2Locked} onRepair=${event => { event.preventDefault(); void handleSkip(false, true); }} />
@@ -1394,14 +1428,14 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
           ${local ? t('Requests go to this computer. Test a model with image support.', '请求发往本机。请选择支持看图的模型并测试。')
             : t('The provider can receive messages, memories and images. Tests and ongoing use may cost money.',
               '服务商可能收到消息、记忆和图片。测试及日常使用可能产生费用。')}
-          ${displayedEndpoint ? html`
+          ${!oauth && displayedEndpoint ? html`
             <div class="wizard-endpoint-hint small" id="wizard-endpoint-hint">
               ${displayedEndpoint.label} · <code>${displayedEndpoint.value}</code>
             </div>` : null}
         </div>
       </div>
-      <div class=${keyless ? 'wizard-field' : 'wizard-pair'}>
-        ${!keyless ? keyField() : null}
+      <div class=${keyless || oauth ? 'wizard-field' : 'wizard-pair'}>
+        ${!keyless && !oauth ? keyField() : null}
         <div class="wizard-field">
           <div class="row between">
             <label for="wizard-model-id">${t('Model', '模型')}</label>
@@ -1432,10 +1466,10 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
     <footer class="wizard-foot">
       ${back}
       <div class="row wrap">
-        <button type="button" disabled=${step2Locked || fetchingRemoteModels || (subscription && !planReady)} onClick=${handleTestModel}>
+        <button type="button" disabled=${modelLocked} onClick=${handleTestModel}>
           ${busy === 'test' ? t('Testing…', '测试中…') : t('Test connection', '测试连接')}
         </button>
-        <button type="button" class="primary" disabled=${step2Locked || fetchingRemoteModels || (subscription && !planReady)} onClick=${handleStep2Next}>
+        <button type="button" class="primary" disabled=${modelLocked} onClick=${handleStep2Next}>
           ${busy === 'save-model' ? t('Saving…', '保存中…') : t('Save & continue', '保存并继续')} <${Icon} name="arrow" />
         </button>
       </div>

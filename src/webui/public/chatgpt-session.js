@@ -65,7 +65,7 @@ export function planError(error) {
 // credentials and timers. Never expose the authorization request as render state.
 let owner;
 let nextVersion = 0;
-export function createPlanSession({ configHash, secretRevision, setup = false, directory = true, notify, request = api, open = openExternalUrl }) {
+export function createPlanSession({ configHash, secretRevision, setup = false, directory = true, review, notify, request = api, open = openExternalUrl }) {
   let disposed = false, read = 0, listing = 0, action = 0, attempt, poll, expiry;
   let previousRecovery = new Map();
   const uncertainLogout = new Set();
@@ -161,7 +161,7 @@ export function createPlanSession({ configHash, secretRevision, setup = false, d
     const current = () => !disposed && listing === seq && view.version === version;
     publish({ loading: true, listError: null });
     try {
-      const result = await post('/api/providers/models', { provider: planProvider, configHash, secretRevision }, 65_000);
+      const result = await post('/api/providers/models', { provider: planProvider, providerId: 'openai', configHash, secretRevision }, 65_000);
       if (!current()) return;
       await refresh();
       if (!current()) return;
@@ -169,7 +169,7 @@ export function createPlanSession({ configHash, secretRevision, setup = false, d
       publish({ entries: result.modelEntries.filter(entry => typeof entry.slug === 'string' && entry.slug.trim()), loading: false });
     } catch (error) {
       if (!current()) return;
-      if (accessError(error)) return block(error);
+      if (review?.reject(error) || accessError(error)) return block(error);
       await refresh();
       if (current()) publish({ entries: null, listError: planError(error), loading: false });
     }
@@ -324,11 +324,11 @@ export function createPlanSession({ configHash, secretRevision, setup = false, d
   return { view, refresh, operate, cancel, openBrowser, ready, ensure, run, dispose };
 }
 
-export function useChatGPT({ enabled, configHash, secretRevision, setup = false, directory = true, scope, overview }) {
+export function useChatGPT({ enabled, configHash, secretRevision, setup = false, directory = true, review, scope, overview }) {
   const [, render] = useState(0);
   const [restored, restore] = useState(0);
   const session = useMemo(() => enabled && (setup || configHash)
-    ? createPlanSession({ configHash, secretRevision, setup, directory, notify: () => render(n => n + 1) })
+    ? createPlanSession({ configHash, secretRevision, setup, directory, review, notify: () => render(n => n + 1) })
     : null, [enabled, configHash, secretRevision, setup, directory, scope, restored]);
   useLayoutEffect(() => {
     if (!session) return;

@@ -27,7 +27,12 @@ export function canUseEnvironment(discovery, providers, model) {
 // A credential belongs to a route, not to a model ID or a provider name alone.
 // Match persisted routes in the same way as the server, including URL paths.
 export function sameCredentialTarget(saved, model) {
-  if (!saved || !model.apiKeyEnv || !model.provider
+  if (!saved) return false;
+  const explicit = value => value.provider === 'deepseek' && !value.api && !value.baseUrl
+    ? { ...value, api: 'openai-completions', baseUrl: 'https://api.deepseek.com' } : value;
+  saved = explicit(saved);
+  model = explicit(model);
+  if (!model.apiKeyEnv || !model.provider
     || (saved.provider ?? 'openai') !== model.provider
     || (saved.apiKeyEnv ?? 'MODEL_API_KEY') !== model.apiKeyEnv
     || (saved.api || '') !== (model.api || '')) return false;
@@ -37,14 +42,40 @@ export function sameCredentialTarget(saved, model) {
   } catch { return false; }
 }
 
+export function savedModelTargets(raw, profiles) {
+  const roles = [raw?.model, raw?.review?.model, raw?.compaction?.model].filter(Boolean);
+  return [
+    ...roles.map(model => ({ provider: 'openai', apiKeyEnv: 'MODEL_API_KEY', ...model })),
+    ...profiles.map(profile => ({ ...profile, provider: profile.name })),
+  ];
+}
+
+// Checking a model and querying a wallet have different destinations. Never
+// infer permission for the fixed wallet endpoint from an editable draft.
+export function walletTarget(model, targets, entries) {
+  const { apiKeyEnv, provider } = model;
+  if (provider !== 'deepseek' || !entries?.some(item => item.name === apiKeyEnv && item.set)) return null;
+  const bound = targets.filter(target => target.apiKeyEnv === apiKeyEnv);
+  if (!bound.some(target => sameCredentialTarget(target, model))) return null;
+  const official = target => {
+    if (!target.api && target.provider !== 'deepseek') return false;
+    if (target.api && target.api !== 'openai-completions') return false;
+    if (!target.baseUrl) return !target.api;
+    try { return /^https:\/\/api\.deepseek\.com(?:\/v1)?$/.test(new URL(target.baseUrl).href.replace(/\/+$/, '')); }
+    catch { return false; }
+  };
+  if (!official(model) || !bound.every(official)) return null;
+  return { apiKeyEnv, provider, api: 'openai-completions', ...(model.baseUrl && { baseUrl: model.baseUrl }) };
+}
+
 // Automatic lookups never borrow a saved key. Keyed lookups remain explicit.
-export function useLocalModels(enabled, discovery, value, provider) {
-  const baseUrl = enabled ? localBase(value) : '';
+export function useLocalModels(enabled, discovery, value, provider, configHash, secretRevision, review) {
+  const baseUrl = enabled && !review.blocked ? localBase(value) : '';
   const fixed = baseUrl && localServers.some(server => server.baseUrl === baseUrl);
   const probe = fixed && discovery.data?.probes?.find(entry => entry.baseUrl === baseUrl);
   const [result, setResult] = useState(null);
   const [refresh, setRefresh] = useState(0);
-  const target = useMemo(() => ({ baseUrl, provider }), [baseUrl, provider, refresh]);
+  const target = useMemo(() => ({ baseUrl, provider }), [baseUrl, provider, refresh, configHash, secretRevision, review.version]);
   useEffect(() => {
     if (!baseUrl || fixed) return;
     const request = new AbortController();
@@ -52,11 +83,11 @@ export function useLocalModels(enabled, discovery, value, provider) {
       const profile = { id: 'local', name: provider, baseUrl, api: 'openai-completions', apiKeyEnv: LOCAL_NO_AUTH };
       try {
         const data = await api('/api/providers/models', {
-          method: 'POST', body: { provider: profile }, signal: request.signal, timeout: 10_000,
+          method: 'POST', body: { provider: profile, providerId: provider, configHash, secretRevision }, signal: request.signal, timeout: 10_000,
         });
         if (!request.signal.aborted) setResult({ target, models: data.models });
       } catch (error) {
-        if (!request.signal.aborted) setResult({ target, error });
+        if (!request.signal.aborted && !review.reject(error)) setResult({ target, error });
       }
     }, 450);
     return () => { clearTimeout(timer); request.abort(); };

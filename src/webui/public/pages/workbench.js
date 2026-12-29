@@ -3,7 +3,7 @@ import { isPlan } from '../setup-models.js';
 import { PlanStatus, UsageLink } from '../chatgpt.js';
 import { useChatGPT } from '../chatgpt-session.js';
 import {
-  ago, api, Badge, Card, confirmAction, duration, EmptyState, failed, formatBytes, fullDate, html, Loading, Modal, number, PageHeader, percent, StatTile, Tabs, t, time, toast, useAsync, useEffect, useLayoutEffect, useOperation, useRef, useState,
+  ago, api, RevisionNotice, useRevisionReview, Badge, Card, confirmAction, duration, EmptyState, failed, formatBytes, fullDate, html, Loading, Modal, number, PageHeader, percent, StatTile, Tabs, t, time, toast, useAsync, useEffect, useLayoutEffect, useOperation, useRef, useState,
 } from '../lib.js';
 import { Icon } from '../icons.js';
 import { MemoryDetailModal, memoryKindLabel, sourceKindLabel } from '../memory-modals.js';
@@ -28,12 +28,15 @@ function EvalWorkbench({ overview }) {
   const [selectedCases, setSelectedCases] = useState([]);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [running, execute] = useOperation();
-  const config = useAsync(signal => api('/api/config', { signal }), [overview?.config?.hash]);
+  const config = useAsync(signal => api('/api/config', { signal }));
+  const secrets = useAsync(signal => api('/api/secrets', { signal, sensitive: true }));
+  const review = useRevisionReview(snapshot => { config.set(snapshot.config); secrets.set(snapshot.secrets); });
+  const secretRevision = secrets.data?.revision;
   const raw = config.data?.raw;
   const model = role === 'review' ? raw?.review?.model ?? raw?.model : raw?.model;
-  const session = useChatGPT({ enabled: isPlan(model), configHash: config.data?.hash, scope: role, directory: false, overview });
+  const session = useChatGPT({ enabled: !review.blocked && isPlan(model) && !!secretRevision, secretRevision, review, configHash: config.data?.hash, scope: role, directory: false, overview });
   const current = useRef();
-  const version = JSON.stringify([role, config.data?.hash, session?.view.version]);
+  const version = JSON.stringify([role, config.data?.hash, secretRevision, review.version, session?.view.version]);
   current.current = version;
   useLayoutEffect(() => () => { current.current = null; }, []);
   const [activeId, setActiveId] = useState(null);
@@ -72,16 +75,16 @@ function EvalWorkbench({ overview }) {
     const picked = (selectedCases ?? []).filter(id => validIds.has(id));
     if (!picked.length) { failed(new Error(t('Select at least one eval case.', '请至少选择一个评测用例。'))); return; }
     try {
-      const body = { role, caseIds: picked };
+      const body = { role, caseIds: picked, configHash: config.data.hash, secretRevision };
       const { entry } = session ? await session.run('/api/eval/run', { ...body, model }, session.view.version, 0)
-        : await api('/api/eval/run', { method: 'POST', body });
+        : await api('/api/eval/run', { method: 'POST', sensitive: true, body });
       if (current.current !== version) return;
       await historyState.reload();
       if (current.current !== version) return;
       setActiveId(entry.runId);
       if (entries[0]) setCompareId(entries[0].runId);
       toast(t(`Eval finished: ${entry.passed}/${entry.total} passed (${percent(entry.score, 0)}).`, `评测完成：${entry.passed}/${entry.total} 通过（${percent(entry.score, 0)}）。`), entry.ok ? 'ok' : 'info');
-    } catch (error) { if (current.current === version) failed(error); }
+    } catch (error) { if (current.current === version && !review.reject(error)) failed(error); }
   });
 
   const removeRun = async runId => {
@@ -116,9 +119,11 @@ function EvalWorkbench({ overview }) {
           <button type="button" disabled=${Boolean(running)} class=${role === 'main' ? 'active' : ''} onClick=${() => setRole('main')}>${t('Main (main)', '主思考（main）')}</button>
           <button type="button" disabled=${Boolean(running)} class=${role === 'review' ? 'active' : ''} onClick=${() => setRole('review')}>${t('Review (review)', '记忆复盘（review）')}</button>
         </div>
-        <button class="primary" disabled=${Boolean(running || config.loading || !raw || (session && !session.ready()) || !casesLoadedForRole || !selectedCases.length)} onClick=${runEval}>
+        <button class="primary" disabled=${Boolean(running || review.blocked || !secretRevision || config.loading || !raw || (session && !session.ready()) || !casesLoadedForRole || !selectedCases.length)} onClick=${runEval}>
           ${running ? t('Running suite…', '评测执行中…') : t(`Run ${selectedCases.length} cases`, `运行 ${selectedCases.length} 个用例`)}
         </button>`}>
+      <${RevisionNotice} review=${review} />
+      ${secrets.error ? html`<${Loading} state=${secrets} />` : null}
       ${config.error || config.data && !raw ? html`<a href="#/config/raw">${t('Check configuration', '修复配置')}</a>` : null}
       ${session ? html`<${PlanStatus} session=${session} />
         <div class="row wrap"><a href="#/models">${t('Check ChatGPT account', '查看 ChatGPT 账号')}</a>

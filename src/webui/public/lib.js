@@ -57,6 +57,9 @@ export async function api(path, { method = 'GET', body, signal, timeout = method
         'quotaExceeded', 'hint', 'safeDetail', 'rawDetail', 'latencyMs', 'authOk', 'vision', 'toolCalling']) {
         if (data?.[key] !== undefined) error[key] = data[key];
       }
+      if (response.status === 409 && ['secret_revision_mismatch', 'credential_binding_mismatch', 'config_changed', 'session_changed'].includes(data?.code)) {
+        error.code = data.code;
+      }
       throw Object.assign(error, { status: response.status });
     }
     if (data === undefined) throw send ? unconfirmed() : new Error(t('Unexpected response from the server.', '服务返回了无法读取的内容。'));
@@ -544,12 +547,77 @@ export function ConfigField({ form, path, type = 'string', label, help, nullable
   </div>`;
 }
 
+// A conflict invalidates the whole set of results, not just the failing call.
+// Read a new snapshot without advancing the versions on an open editor. Only
+// the operator can adopt it, and adoption never resubmits the failed operation.
+export function useRevisionReview(adopt, { providers = false, invalidate } = {}) {
+  const [state, set] = useState(null);
+  const epoch = useRef(0);
+  useLayoutEffect(() => () => { epoch.current++; }, []);
+  const version = epoch.current;
+  const active = () => version === epoch.current;
+  const recover = async () => {
+    if (!active()) return;
+    const id = ++epoch.current;
+    invalidate?.();
+    set({ loading: true });
+    try {
+      const [config, secrets, account, profiles] = await Promise.all([
+        api('/api/config'), api('/api/secrets', { sensitive: true }),
+        api('/api/oauth/deepseek/status', { sensitive: true }).catch(() => null),
+        providers ? api('/api/providers') : null,
+      ]);
+      if (!config?.hash || !secrets?.revision || (account?.secretRevision && account.secretRevision !== secrets.revision)
+        || (providers && !Array.isArray(profiles?.providers))) throw new Error();
+      if (epoch.current === id) set({ config, secrets, status: account?.status, profiles });
+    } catch {
+      if (epoch.current === id) set({ failed: true });
+    }
+  };
+  const reject = error => {
+    if (![409, 422].includes(error?.status)) return false;
+    if (!state) void recover();
+    return true;
+  };
+  const acknowledge = () => {
+    if (!active() || !state || state.loading) return;
+    if (state.failed) return recover();
+    epoch.current++;
+    adopt(state);
+    set(null);
+  };
+  return { active, reject, version, blocked: Boolean(state), state, acknowledge };
+}
+
+export function RevisionNotice({ review }) {
+  const { state, acknowledge } = review;
+  const notice = useRef(null);
+  useLayoutEffect(() => {
+    if (state) notice.current?.scrollIntoView?.({ block: 'nearest' });
+  }, [Boolean(state)]);
+  if (!state) return null;
+  return html`<div ref=${notice} class="note warn row wrap between revision-notice" role="alert">
+    <span>${state.failed ? t('Could not reload the settings.', '未能读取最新设置。')
+      : t('Settings changed elsewhere. Check the endpoint and credential again. Your draft is kept.',
+        '配置或凭据已变更，草稿已保留。请重新核对接口和凭据。')}</span>
+    <button type="button" disabled=${state.loading} onClick=${acknowledge}>
+      ${state.failed ? t('Retry', '重试') : t('Load latest', '加载最新设置')}
+    </button>
+  </div>`;
+}
+
 /**
  * The configuration as one draft shared by a page's fields. Saving sends the whole file with the version it was read at,
  * so an edit made elsewhere in the meantime is refused rather than overwritten.
  */
-export function useConfigDraft() {
+export function useConfigDraft(profiles) {
+  const secrets = useAsync(signal => api('/api/secrets', { signal, sensitive: true }), [], { retainOnError: true });
   const state = useAsync(signal => api('/api/config', { signal }));
+  const revisionReview = useRevisionReview(snapshot => {
+    state.set(snapshot.config);
+    secrets.set(snapshot.secrets);
+    profiles?.set(snapshot.profiles);
+  }, { providers: Boolean(profiles) });
   const [edited, edit] = useState(null);
   // Multiline editors keep the exact text while typing. Invalid buffers must
   // never silently fall back to the previously parsed value during review.
@@ -583,6 +651,7 @@ export function useConfigDraft() {
   };
   return {
     state, raw, draft, dirty, blocked, buffers, buffer,
+    secrets, credentialRevision: secrets.data?.revision, revisionReview,
     effective: state.data?.effective ?? {}, hash: state.data?.hash, error: state.data?.error,
     get: path => getPath(draft, path),
     set: (path, value) => {
@@ -599,51 +668,45 @@ export function SaveBar({ form, onSaved, savedMessage }) {
   const [checked, setChecked] = useState(null);
   const [busy, run] = useOperation();
   const [error, setError] = useState(null);
-  const [conflict, setConflict] = useState(false);
-  const review = !form.blocked && checked?.draft === form.draft && checked?.hash === form.hash && checked?.target === form.saveTarget ? checked : null;
+  const guard = form.revisionReview;
+  const review = !form.blocked && !guard.blocked && checked?.epoch === guard.version
+    && checked?.role === form.activePath && checked?.secretRevision === form.credentialRevision && checked?.draft === form.draft && checked?.hash === form.hash && checked?.target === form.saveTarget ? checked : null;
   const discard = () => { form.discard(); setChecked(null); setError(null); };
-  if (!form.dirty && !review && !conflict) return null;
+  if (guard.blocked) return html`<div class="savebar"><${RevisionNotice} review=${guard} /></div>`;
+  if (!form.dirty && !review) return null;
   const open = () => run('check', async () => {
-    if (form.blocked) return;
+    if (form.blocked || !guard.active()) return;
     setError(null);
     try {
       const result = await api('/api/config/check', { method: 'POST', body: { raw: form.draft }, timeout: 20_000 });
-      setChecked({ ...result, draft: form.draft, hash: form.hash, target: form.saveTarget });
-    } catch (err) { setError(err); }
+      setChecked({ ...result, draft: form.draft, hash: form.hash, secretRevision: form.credentialRevision, epoch: guard.version, role: form.activePath, target: form.saveTarget });
+    } catch (err) { if (!guard.reject(err)) setError(err); }
   });
   const save = () => run('save', async () => {
     if (!review?.valid) return;
     setError(null);
     try {
       if (form.beforeSave) await form.beforeSave();
-      const result = await api('/api/config', { method: 'PUT', body: { raw: review.draft, hash: review.hash }, timeout: 30_000 });
+      if (!guard.active()) return;
+      const result = await api('/api/config', { method: 'PUT', body: { raw: review.draft, hash: review.hash, secretRevision: review.secretRevision }, timeout: 30_000 });
+      if (!guard.active()) return;
       form.accept(review.draft, result);
       setChecked(null);
       toast(savedMessage ?? t('Saved. Restart to apply.', '已保存，重启后生效。'), 'ok');
       onSaved?.(result);
     } catch (err) {
-      if (err.status === 409) setConflict(true);
-      else setError(err);
+      if (!guard.reject(err)) setError(err);
       setChecked(null);
     }
   });
-  const reload = () => run('reload', async () => {
-    if (form.dirty && !await confirmAction(t('Discard this draft and load the latest file?', '放弃本页草稿并加载最新配置？'), t('Discard and reload', '放弃并加载'), true)) return;
-    try { await form.reload(); setConflict(false); setError(null); }
-    catch (err) { setError(err); }
-  });
   return html`
     <div class="savebar"><div aria-live="polite">
-      <strong>${conflict ? t('Settings changed elsewhere', '配置已在别处修改') : form.blocked || t('Unsaved settings', '设置尚未保存')}</strong>
-      ${conflict && !error ? html`<div class="small" role="alert">${form.dirty
-        ? t('Your draft is still here. Copy any changes you want to keep before reloading.', '已保留你的草稿。加载最新配置前，请复制要保留的修改。')
-        : t('Load the latest settings to continue.', '请加载最新配置后继续。')}</div>` : null}
+      <strong>${form.blocked || t('Unsaved settings', '设置尚未保存')}</strong>
       ${error ? html`<div class="small error" role="alert">${error.message}</div>` : null}
     </div>
     <div class="row wrap">
-      ${conflict ? html`<button class="primary" disabled=${Boolean(busy)} onClick=${reload}>${t('Load latest', '加载最新配置')}</button>` : html`
-        <button class="ghost" disabled=${Boolean(busy)} onClick=${discard}>${t('Discard', '放弃')}</button>
-        <button class="primary" disabled=${Boolean(busy || form.blocked)} onClick=${open}>${busy === 'check' ? t('Checking…', '检查中…') : t('Review and save…', '检查并保存…')}</button>`}
+      <button class="ghost" disabled=${Boolean(busy)} onClick=${discard}>${t('Discard', '放弃')}</button>
+      <button class="primary" disabled=${Boolean(busy || form.blocked || form.secrets.loading)} onClick=${open}>${busy === 'check' ? t('Checking…', '检查中…') : t('Review and save…', '检查并保存…')}</button>
     </div></div>
     ${review ? html`<${Modal} wide busy=${Boolean(busy)} title=${t('Save config.json', '保存 config.json')} onClose=${() => setChecked(null)}
       footer=${html`<button class="ghost" disabled=${Boolean(busy)} onClick=${() => setChecked(null)}>${t('Cancel', '取消')}</button><button class="primary" disabled=${Boolean(busy) || !review.valid} onClick=${save}>${busy === 'save' ? t('Saving…', '保存中…') : t('Save', '保存')}</button>`}>

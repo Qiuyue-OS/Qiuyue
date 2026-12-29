@@ -107,8 +107,10 @@ test('configuration search includes desktop controls and clears unrelated select
 
 test('a conflict cannot discard back to a stale configuration or authorize a second write', async t => {
   let writes = 0;
-  const { root, enter, field, click } = await editor(t, ConfigPage, async url => {
+  const { root, enter, field, click } = await editor(t, ConfigPage, async (url, init) => {
     if (url === '/api/config/check') return Response.json({ valid: true });
+    if (url === '/api/config' && init.method === 'GET') return Response.json({ hash: 'new', raw });
+    if (url === '/api/oauth/deepseek/status') return Response.json({ status: 'signed_out' });
     writes++;
     return Response.json({ error: 'conflict' }, { status: 409 });
   });
@@ -194,8 +196,8 @@ test('reviewing old config cannot authorize newer edits or erase edits made afte
   await click('.savebar button.primary');
   await click('.modal-foot button.primary');
   assert.deepEqual(writes, [
-    { hash: 'before', raw: { ...raw, identity: { name: 'Changed during check' } } },
-    { hash: 'saved', raw: { ...raw, identity: { name: 'After' } } },
+    { hash: 'before', secretRevision: 'rev', raw: { ...raw, identity: { name: 'Changed during check' } } },
+    { hash: 'saved', secretRevision: 'rev', raw: { ...raw, identity: { name: 'After' } } },
   ]);
 });
 
@@ -210,6 +212,9 @@ test('leaving keyless local mode cannot pair the old URL or a new draft with a d
     if (url === '/api/models/resolve') return Response.json({ readiness: { problems: [] }, main: {}, review: {} });
     requests.push(url);
     const body = JSON.parse(String(init.body));
+    assert.equal(body.configHash, 'before');
+    assert.equal(body.secretRevision, 'rev');
+    if (body.provider) assert.equal(body.providerId, 'custom');
     const target = body.provider ?? body.model;
     assert.equal(target.baseUrl, b);
     assert.equal(target.apiKeyEnv, profile.apiKeyEnv);

@@ -142,7 +142,7 @@ test('recent groups, cancellation, exact edits and removal persist via the real 
   t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
     const call = init.method + ' ' + url;
     calls.push(call);
-    assert.ok(['GET /api/config', 'GET /api/events/recent?limit=150', 'POST /api/config/check', 'PUT /api/config'].includes(call), call);
+    assert.ok(['GET /api/config', 'GET /api/events/recent?limit=150', 'GET /api/secrets', 'POST /api/config/check', 'PUT /api/config'].includes(call), call);
     return request(origin + url, { ...init, headers: { Authorization: 'Bearer ' + token, ...init.headers } });
   });
   const { show, get, root, choose, review, confirm, click, window } = page(t);
@@ -162,7 +162,7 @@ test('recent groups, cancellation, exact edits and removal persist via the real 
   await choose('observe-only');
   assert.match(get('.participation-sample').textContent!, /Replies are blocked/);
   assert.equal(root.querySelector('.participation-message.self'), null);
-  assert.equal(calls.length, 2, 'changing the example must be local');
+  assert.equal(calls.length, 3, 'changing the example must be local');
   await review();
   assert.match(get('.modal').textContent!, /sample:900:group:100.*Observe only/);
   assert.match(get('.modal').textContent!, /won’t connect.*join.*send/);
@@ -185,7 +185,7 @@ test('recent groups, cancellation, exact edits and removal persist via the real 
   await confirm();
   assert.deepEqual(read(), raw);
   assert.equal(conversationPolicyMode(loadConfig(path).policies, ref), 'addressed-only');
-  assert.deepEqual(calls.sort(), ['GET /api/config', 'GET /api/events/recent?limit=150',
+  assert.deepEqual(calls.sort(), ['GET /api/config', 'GET /api/events/recent?limit=150', 'GET /api/secrets',
     'POST /api/config/check', 'POST /api/config/check', 'POST /api/config/check', 'PUT /api/config', 'PUT /api/config']);
 });
 
@@ -198,9 +198,10 @@ test('pre-access in Chinese rejects patterns, validates first, keeps an exact en
   t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
     calls.push(init.method + ' ' + url);
     if (url === '/api/events/recent?limit=150') return Response.json({ items: [{ conversation: other }] });
+    if (url === '/api/secrets') return Response.json({ revision: 's', entries: [] });
     if (init.method === 'GET') return Response.json({ raw, effective: raw, hash: 'first' });
     if (url === '/api/config/check') return Response.json({ valid, error: '请检查配置' });
-    assert.deepEqual(JSON.parse(String(init.body)), { hash: 'first', raw: { ...raw, policies: { conversations: { [target]: 'addressed-only' } } } });
+    assert.deepEqual(JSON.parse(String(init.body)), { hash: 'first', secretRevision: 's', raw: { ...raw, policies: { conversations: { [target]: 'addressed-only' } } } });
     return Response.json({ hash: 'second', effective: raw });
   });
   const props = { subtab: 'sample', detail: 'demo' };
@@ -244,6 +245,7 @@ for (const conflict of [true, false]) test(`a ${conflict ? 'conflict' : 'lost sa
   const edits: unknown[] = [];
   t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
     if (url.startsWith('/api/events')) return Response.json({ items: [] });
+    if (url === '/api/secrets') return Response.json({ revision: 's', entries: [] });
     if (init.method === 'GET') return Response.json({
       raw: { policies: { conversations: { [ref]: { mode: writes ? 'normal' : 'observe-only' } } } }, hash: 'version' + writes,
     });
@@ -257,11 +259,11 @@ for (const conflict of [true, false]) test(`a ${conflict ? 'conflict' : 'lost sa
   await choose('addressed-only');
   await review();
   await confirm();
-  assert.deepEqual(edits, [{ hash: 'version0', raw: { policies: { conversations: { [ref]: { mode: 'addressed-only' } } } } }]);
+  assert.deepEqual(edits, [{ hash: 'version0', secretRevision: 's', raw: { policies: { conversations: { [ref]: { mode: 'addressed-only' } } } } }]);
   assert.match(get('[role=alert]').textContent!, conflict ? /changed elsewhere/ : /Could not confirm/);
   await click('.participation-submit');
-  await click('.confirm-choice .danger');
-  assert.equal(get('.chosen input').value, 'normal');
+  if (!conflict) await click('.confirm-choice .danger');
+  assert.equal(get('.chosen input').value, conflict ? 'addressed-only' : 'normal');
   assert.equal(writes, 1);
 });
 
@@ -271,6 +273,7 @@ test('same-name groups stay distinct across accounts, and switching targets neve
   const edits: unknown[] = [];
   t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
     if (url.startsWith('/api/events')) return Response.json({ items: [ref, other].map(conversation => ({ conversation, conversationName: 'Cinema' })) });
+    if (url === '/api/secrets') return Response.json({ revision: 's', entries: [] });
     if (init.method === 'GET') return Response.json({ raw, hash: 'latest' });
     if (init.method === 'POST') return Response.json({ valid: true });
     edits.push(JSON.parse(String(init.body)));
@@ -298,5 +301,5 @@ test('same-name groups stay distinct across accounts, and switching targets neve
   await choose('addressed-only');
   await review();
   await confirm();
-  assert.deepEqual(edits, [{ hash: 'latest', raw: { policies: { conversations: { [ref]: 'addressed-only', [other]: 'normal' } } } }]);
+  assert.deepEqual(edits, [{ hash: 'latest', secretRevision: 's', raw: { policies: { conversations: { [ref]: 'addressed-only', [other]: 'normal' } } } }]);
 });

@@ -132,20 +132,32 @@ async function run(width, a, b) {
     await page.reload();
     await perform('Send a test request');
     await proof('bound');
+    await id.fill('vision-draft');
     // A second operator removes B while the first page still has its saved binding.
+    const { revision: secretRevision } = await (await context.request.get(base + '/api/secrets')).json();
     const { raw, hash } = await (await context.request.get(base + '/api/config')).json();
-    assert.ok((await context.request.put(base + '/api/config', { data: { hash, raw: { ...raw, model: local } } })).ok());
-    assert.ok((await context.request.put(base + '/api/providers', { data: { providers: [] } })).ok());
+    assert.ok((await context.request.put(base + '/api/config', { data: { hash, secretRevision, raw: { ...raw, model: local } } })).ok());
+    assert.ok((await context.request.put(base + '/api/providers', { data: { providers: [], secretRevision } })).ok());
     const before = [a.hits.length, b.hits.length];
     checkingConflict = true;
-    for (const [label, route] of checks) {
-      const response = page.waitForResponse(res => res.url() === base + route);
-      await action(label).click();
-      assert.equal((await response).status(), 409, route);
-      await page.locator('.model-editor:visible .model-issue').filter({ hasText: 'check the endpoint and credential' }).waitFor();
-      await page.locator('.model-editor:visible button.primary:enabled').waitFor();
-      assert.equal(await page.locator('.model-editor:visible .model-check').count(), 0);
+    // The first 409 blocks every stale control. Check the two remaining
+    // server guards directly with the same previously reviewed target.
+    const response = page.waitForResponse(res => res.url() === base + '/api/providers/models');
+    await action('List').click();
+    assert.equal((await response).status(), 409);
+    await page.locator('.revision-notice button:enabled').waitFor();
+    assert.equal(await page.locator('.model-editor:visible .model-check').count(), 0);
+    for (const [label] of checks) assert.ok(await action(label).isDisabled());
+    for (const [, route] of checks.slice(1)) {
+      const stale = await context.request.post(base + route, {
+        data: { model: raw.model, requireVision: true, configHash: hash, secretRevision },
+      });
+      assert.equal(stale.status(), 409, route);
     }
+    await page.locator('.revision-notice button').click();
+    assert.equal(await id.inputValue(), 'vision-draft');
+    assert.equal(await address.inputValue(), b.baseUrl);
+    await assertBlocked();
     await proof('conflict');
     assert.deepEqual([a.hits.length, b.hits.length], before);
     assert.ok(b.hits.every(hit => hit.matches));

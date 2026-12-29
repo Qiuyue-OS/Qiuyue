@@ -4179,3 +4179,38 @@ button.feed-more { background: none; border: 0; box-shadow: none; padding: 6px 0
   .local-chat-composer-bar { gap: 5px; }
   .local-chat-target { padding-inline: 4px; }
 }
+
+/* DeepSeek account and balance, shared by the wizard and model roles. */
+.deepseek-panel, .deepseek-account, .deepseek-balance {
+  display: grid;
+  min-width: 0;
+  gap: 8px;
+  overflow-wrap: anywhere;
+}
+.model-editor .deepseek-panel { margin-block: 12px; }
+.model-editor .deepseek-panel .plan-method { margin: 0; }
+.deepseek-account {
+  padding: 10px 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--panel-2);
+  font-size: 14px;
+}
+.deepseek-account .note { margin: 0; }
+.deepseek-account button { min-height: 36px; max-width: 100%; white-space: normal; }
+.deepseek-currency {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  border-top: 1px solid var(--line);
+  padding-top: 8px;
+  font-variant-numeric: tabular-nums;
+}
+.deepseek-currency span { color: var(--muted); }
+.deepseek-currency b { color: var(--text); font-weight: 600; }
+@media (max-width: 600px) {
+  .deepseek-currency strong { width: 100%; }
+  .deepseek-account button { min-height: 40px; }
+  .meeting:has(.deepseek-panel) .wizard-foot, .content:has(.deepseek-panel) .savebar { position: relative; bottom: auto; }
+}

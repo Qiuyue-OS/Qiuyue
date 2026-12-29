@@ -176,7 +176,7 @@ function GroupEditor({ form, overview, stale, refresh, groups, prefix, recentFai
   const mode = choice === 'inherit' ? inherited.mode : choice ?? saved?.mode ?? 'addressed-only';
   const dirty = Boolean(saved && (choice === 'inherit' || (choice && mode !== saved.mode)));
   const ignored = form.effective.policies?.ignoredActors ?? form.raw.policies?.ignoredActors ?? [];
-  const canSave = saved && (!exact || dirty) && !busy && !mustReload && !review;
+  const canSave = saved && (!exact || dirty) && !busy && !mustReload && !review && !form.secrets.loading;
   const name = form.state.data.identityName || overview?.identityName || getIdentityName();
   useUnsavedChanges(dirty || Boolean(typed) || Boolean(review));
 
@@ -194,13 +194,16 @@ function GroupEditor({ form, overview, stale, refresh, groups, prefix, recentFai
     try {
       const result = await api('/api/config/check', { method: 'POST', body: { raw }, timeout: 20_000 });
       if (!result?.valid) { setError(result?.error || t('Check the configuration.', '请检查配置。')); return; }
-      setReview({ raw, hash: form.hash, context: result.context });
-    } catch (problem) { setError(problem.message); }
+      setReview({ raw, hash: form.hash, secretRevision: form.credentialRevision, context: result.context });
+    } catch (problem) {
+      if (form.revisionReview.reject(problem)) setMustReload(true);
+      setError(problem.message);
+    }
   });
   const save = () => run('save', async () => {
     if (!review || mustReload) return;
     try {
-      const result = await api('/api/config', { method: 'PUT', body: { raw: review.raw, hash: review.hash }, timeout: 30_000 });
+      const result = await api('/api/config', { method: 'PUT', body: { raw: review.raw, hash: review.hash, secretRevision: review.secretRevision }, timeout: 30_000 });
       form.accept(review.raw, result);
       setReceipt({ hash: result.hash, startedAt: overview?.daemon?.startedAt, ref });
       setPicked(ref);
@@ -209,6 +212,7 @@ function GroupEditor({ form, overview, stale, refresh, groups, prefix, recentFai
       refresh?.();
     } catch (problem) {
       setReview(null);
+      form.revisionReview.reject(problem);
       setMustReload(true);
       setError(problem.status === 409
         ? t('Configuration changed elsewhere. Load the latest rules and review your choice again.', '配置已在别处修改。请加载最新策略并重新确认。')
@@ -216,6 +220,11 @@ function GroupEditor({ form, overview, stale, refresh, groups, prefix, recentFai
     }
   });
   const reload = () => run('reload', async () => {
+    if (form.revisionReview.blocked) {
+      form.revisionReview.acknowledge();
+      if (form.revisionReview.state.config) { setMustReload(false); setError(''); }
+      return;
+    }
     if ((dirty || typed) && !await confirmAction(t('Discard this draft and load the latest rules?', '放弃草稿并加载最新策略？'), t('Discard and reload', '放弃并加载'), true, { focusCancel: true })) return;
     try {
       await form.reload();

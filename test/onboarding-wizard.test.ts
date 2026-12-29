@@ -206,6 +206,8 @@ const ollama: ModelConfig = {
 test('switching between Ollama, catalog providers and custom endpoints clears keys and resets provider fields', () =>
   withWizard(ollama, async ({ root, click }) => {
     const forward = globalThis.fetch;
+    const { hash: configHash } = await (await forward('/api/config', { method: 'GET' })).json();
+    const { revision: secretRevision } = await (await forward('/api/secrets', { method: 'GET' })).json();
     let lastTest: unknown;
     globalThis.fetch = async (input, init) => {
       if (input !== '/api/test/model') return forward(input, init);
@@ -232,7 +234,7 @@ test('switching between Ollama, catalog providers and custom endpoints clears ke
       assert.equal(root.querySelector('#wizard-base-url'), null);
       await fill('#wizard-api-key', 'fresh-cloud-key');
       await click('Test connection');
-      assert.deepEqual(lastTest, { model, requireVision: true, apiKey: 'fresh-cloud-key' });
+      assert.deepEqual(lastTest, { model, requireVision: true, apiKey: 'fresh-cloud-key', configHash, secretRevision });
     }
     await click('Local models');
     await click('Custom');

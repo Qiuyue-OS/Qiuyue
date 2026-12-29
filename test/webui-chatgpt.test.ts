@@ -409,7 +409,7 @@ test('wizard isolates unsaved API keys, uses display labels in order and saves t
   assert.deepEqual(calls.find(c => c.path === modelTest)?.body, { model, requireVision: true, configHash: 'h', secretRevision: 's' });
   assert.deepEqual(calls.find(c => c.path === '/api/onboarding/model')?.body, { model, hash: 'h', secretRevision: 's' });
   assert.deepEqual(calls.find(c => c.path === directory)?.body, {
-    provider: { id: 'openai-plan', name: 'OpenAI', api: 'openai-responses', baseUrl: 'https://api.openai.com/v1', apiKeyEnv: CHATGPT },
+    providerId: 'openai', provider: { id: 'openai-plan', name: 'OpenAI', api: 'openai-responses', baseUrl: 'https://api.openai.com/v1', apiKeyEnv: CHATGPT },
     configHash: 'h', secretRevision: 's',
   });
   assert.equal(calls.filter(c => c.path === modelTest).length, 1);
@@ -574,7 +574,10 @@ test('eval history marks only subscription entries and does not replay the suite
   assert.doesNotMatch(lines[1]!.textContent!, /ChatGPT plan/);
   await update(() => {});
   await click('Run 1');
-  assert.equal(calls.filter(c => c.path === '/api/eval/run').length, 1);
+  const evals = calls.filter(c => c.path === '/api/eval/run');
+  assert.equal(evals.length, 1);
+  assert.equal(evals[0]!.body.secretRevision, 's');
+  assert.equal(evals[0]!.body.configHash, 'h');
 });
 
 test('initial setup can log out an inactive account by ID without reading a sibling configuration', async t => {
