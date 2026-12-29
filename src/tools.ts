@@ -118,7 +118,8 @@ export function createTools(config: Config, store: Store, context: () => Thought
     if (!reason || [...reason].length > 240) throw new Error('Give a reason of 1–240 characters.');
     const { sources, problems } = store.inspectMemoryWrite({ sources: args.sources?.length ? args.sources : [...context().triggers] });
     if (problems.length) throw new Error(problems.join('\n'));
-    return { via: 'agent', reason, sourceIds: sources };
+    // The reason can quote a private memory outside the supplied sources. Keep only validated IDs.
+    return { via: 'agent', sourceIds: sources };
   }
   /** The model the thinking process holding these tools uses; unnamed, media is fetched whatever it takes. */
   let perceiver: Pick<Model<Api>, 'api' | 'input'> | undefined;

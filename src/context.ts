@@ -164,6 +164,37 @@ function summarizeFlattenedResult(result: ToolResultMessage): string {
   return parts.join(' ') || '[empty result]';
 }
 
+const isPersonLink = (name: string) => name === 'link_person' || name === 'unlink_person';
+
+/** The model may quote an uncited private memory when explaining a link. Never log that argument. */
+export function visibleToolArguments(name: string, args: ToolCall['arguments']) {
+  if (!isPersonLink(name) || !args || typeof args !== 'object' || !('reason' in args)) return args;
+  const { reason: _reason, ...visible } = args;
+  return visible;
+}
+
+/** Pi's validation errors can repeat the entire original arguments object. */
+export function visibleToolResult(name: string, isError: boolean, content: ToolResultMessage['content']) {
+  if (!isError || !isPersonLink(name) || content[0]?.type !== 'text') return content;
+  const raw = content[0].text;
+  const text = raw.startsWith('Invalid arguments for tool ') ? 'Invalid person link arguments.' : raw.split('\n\nReceived arguments:')[0]!;
+  return text === raw ? content : [{ type: 'text' as const, text }];
+}
+
+function withoutLinkReasons(message: AgentMessage): AgentMessage {
+  if (message.role === 'toolResult') {
+    const content = visibleToolResult(message.toolName, message.isError, message.content);
+    return content === message.content ? message : { ...message, content };
+  }
+  if (message.role !== 'assistant' || !message.content.some(block => block.type === 'toolCall' && isPersonLink(block.name)
+    && (block.argumentsError || block.arguments?.reason !== undefined))) return message;
+  return { ...message, content: message.content.map(block => {
+    if (block.type !== 'toolCall' || !isPersonLink(block.name)) return block;
+    const { argumentsError: _error, ...call } = block;
+    return { ...call, arguments: visibleToolArguments(call.name, call.arguments) };
+  }) };
+}
+
 /**
  * Messages sent to another model/endpoint cannot replay provider-specific reasoning or opaque signatures.
  * When `flattenToolCalls` is set (for targets like Gemini 3+/4+ that reject unsigned historical function calls),
@@ -171,6 +202,7 @@ function summarizeFlattenedResult(result: ToolResultMessage): string {
  * system messages, observations, runtime snapshots, and action outcomes. Originals stay intact.
  */
 export function portableMessages(messages: AgentMessage[], options?: { flattenToolCalls?: boolean }): AgentMessage[] {
+  messages = messages.map(withoutLinkReasons);
   if (!options?.flattenToolCalls) {
     return messages.flatMap((message): AgentMessage[] => {
       if (message.role !== 'assistant') return [message];
@@ -268,6 +300,7 @@ function withoutBinaryBytes<T>(content: T[]): T[] {
  * transiently on the single `working_context` row via `PendingImageRef`.
  */
 export function persistableMessage(message: AgentMessage): AgentMessage {
+  message = withoutLinkReasons(message);
   if (message.role === 'assistant') return { ...message, content: message.content.filter(block => block.type !== 'thinking') };
   if (message.role === 'toolResult') return { ...message, details: undefined, content: withoutBinaryBytes(message.content) };
   if (message.role === 'observation') { const content = withoutBinaryBytes(message.content); return content === message.content ? message : { ...message, content }; }
@@ -367,11 +400,15 @@ function replyNote(message: AssistantMessage): TextContent | undefined {
 export function foldReplies(messages: AgentMessage[]): { messages: AgentMessage[]; changed: number } {
   let changed = 0;
   const seenSilentNotes = new Set<string>();
-  const folded = messages.flatMap((message): AgentMessage[] => {
-    if (message.role !== 'assistant') return [message];
+  const folded = messages.flatMap((original): AgentMessage[] => {
+    const message = withoutLinkReasons(original);
+    if (message.role !== 'assistant') {
+      if (message !== original) changed++;
+      return [message];
+    }
     const calls = message.content.filter(block => block.type === 'toolCall');
     if (calls.length) {
-      if (calls.length === message.content.length) return [message];
+      if (message === original && calls.length === message.content.length) return [message];
       changed++;
       return [{ ...message, content: calls }];
     }

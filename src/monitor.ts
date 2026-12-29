@@ -8,6 +8,7 @@ import type { AgentEvent, AgentMessage } from '@earendil-works/pi-agent-core';
 import type { Config } from './config.js';
 import { ambientEvent, type Action, type EnvironmentEvent, type Observation } from './domain.js';
 import { Store, type StoreNotice } from './store.js';
+import { visibleToolArguments, visibleToolResult } from './context.js';
 import { redactHeaderFragments } from './store/conversations.js';
 import { parseConversationRef } from './identity.js';
 import { describeMedia, isMedia } from './media.js';
@@ -433,7 +434,7 @@ export class Monitor {
     for (const record of history.messages) {
       if (record.message.role === 'assistant' && textContent(record.message)) this.put({ id: record.id, at: record.at, type: 'assistant', title: ui('Model output · not sent to a conversation', '模型输出 · 未发送到聊天'), text: textContent(record.message), state: 'done' }, false);
       // A reply folded at the end of its thought is archived again after its results (ADR-0024); its calls are shown once.
-      if (record.message.role === 'assistant') for (const block of record.message.content) if (block.type === 'toolCall' && !block.id.startsWith('seed_') && !this.items.has(`tool:${block.id}`)) this.put({ id: `tool:${block.id}`, at: record.at, type: 'tool', title: block.name, text: this.describe(block.arguments), state: 'interrupted' }, false);
+      if (record.message.role === 'assistant') for (const block of record.message.content) if (block.type === 'toolCall' && !block.id.startsWith('seed_') && !this.items.has(`tool:${block.id}`)) this.put({ id: `tool:${block.id}`, at: record.at, type: 'tool', title: block.name, text: this.describe(visibleToolArguments(block.name, block.arguments)), state: 'interrupted' }, false);
       if (record.message.role === 'toolResult' && !record.message.toolCallId.startsWith('seed_')) {
         const id = `tool:${record.message.toolCallId}`;
         const outcome = (record.message.details as { outcome?: unknown } | undefined)?.outcome;
@@ -564,7 +565,7 @@ export class Monitor {
       if (text) this.queue({ id, at: this.items.get(id)?.at ?? Date.now(), type: 'assistant', title: ui('Model output · not sent to a conversation', '模型输出 · 未发送到聊天'), text, state: event.type === 'message_end' ? event.message.stopReason : 'streaming', runId: this.runId });
       for (const block of event.message.content) if (block.type === 'toolCall') {
         const toolId = `tool:${block.id}`;
-        if (!this.items.has(toolId) || this.items.get(toolId)?.state === 'preparing') this.queue({ id: toolId, at: this.items.get(toolId)?.at ?? Date.now(), type: 'tool', title: block.name, text: this.describe(block.arguments), state: 'preparing', runId: this.runId });
+        if (!this.items.has(toolId) || this.items.get(toolId)?.state === 'preparing') this.queue({ id: toolId, at: this.items.get(toolId)?.at ?? Date.now(), type: 'tool', title: block.name, text: this.describe(visibleToolArguments(block.name, block.arguments)), state: 'preparing', runId: this.runId });
       }
     }
     if (event.type === 'tool_execution_start' || event.type === 'tool_execution_update' || event.type === 'tool_execution_end') {
@@ -586,9 +587,9 @@ export class Monitor {
       const toolError = event.type === 'tool_execution_end' && (event.isError || outcome === 'failed' || outcome === 'unknown');
       this.put({ id, at: old?.at ?? Date.now(), type: 'tool', title: event.toolName, runId: this.runId,
         startedAt, durationMs: event.type === 'tool_execution_end' ? event.durationMs ?? (startedAt === undefined ? undefined : Math.max(0, now - startedAt)) : undefined,
-        text: event.type === 'tool_execution_end' ? old?.text ?? '' : this.describe(event.args),
+        text: event.type === 'tool_execution_end' ? old?.text ?? '' : this.describe(visibleToolArguments(event.toolName, event.args)),
         state: event.type === 'tool_execution_end' ? toolError ? 'error' : 'done' : 'running',
-        details: event.type === 'tool_execution_end' ? this.describe({ result: event.result.content, durationMs: event.durationMs }) : event.type === 'tool_execution_update' ? this.describe(event.partialResult?.content ?? []) : undefined,
+        details: event.type === 'tool_execution_end' ? this.describe({ result: visibleToolResult(event.toolName, event.isError, event.result.content), durationMs: event.durationMs }) : event.type === 'tool_execution_update' ? this.describe(event.partialResult?.content ?? []) : undefined,
       }); this.refresh();
     }
   }

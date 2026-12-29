@@ -6,6 +6,8 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fauxAssistantMessage as answer, fauxToolCall as call, type Message } from '@earendil-works/pi-ai';
 import { Store } from '../src/store.js';
+import { readTraceRows } from '../src/store/queries.js';
+import { Monitor } from '../src/monitor.js';
 import { canonicalLinkPair, normalizePersonRef } from '../src/store/person-links.js';
 import { controlCommands, handleControl, requestControl } from '../src/control.js';
 import { memoriesInView, SemanticRecall } from '../src/recall.js';
@@ -167,7 +169,7 @@ test('links require observed actors, retain original private sources and expose 
     const generation = store.settings().generation;
     assert.equal((await invoke(f, 'link_person', pair)).created, true);
     assert.equal(store.settings().generation, generation);
-    assert.deepEqual(JSON.parse(String(provenance(store))), { via: 'agent', reason: pair.reason, sourceIds: [b.id] });
+    assert.deepEqual(JSON.parse(String(provenance(store))), { via: 'agent', sourceIds: [b.id] });
     assert.deepEqual(memoriesInView(f.cfg, store, undefined, [b]).development, [impression]);
     assert.equal((await invoke(f, 'recall', query))[0].id, impression.id);
     store.linkPersons(B, C);
@@ -269,10 +271,12 @@ for (const unlink of [false, true]) test(`forget scrubs link evidence ${unlink ?
     const marker = `basis-${crypto.randomUUID()}`;
     const args = { ...pair, reason: marker, sources: [impression.id, b.id] };
     await invoke(f, 'link_person', args);
-    assert.ok(String(provenance(store)).includes(marker));
+    assert.deepEqual(JSON.parse(String(provenance(store))), { via: 'agent', sourceIds: [impression.id, b.id] });
     if (unlink) await invoke(f, 'unlink_person', { ...args, sources: [src.id] });
     assert.equal(changes(store).length, unlink ? 2 : 1);
-    for (const entry of changes(store)) assert.ok(JSON.stringify(entry.data).includes(marker));
+    for (const entry of changes(store)) assert.deepEqual(entry.data, {
+      personA: A, personB: B, via: 'agent', sourceIds: entry.kind === 'person_linked' ? [impression.id, b.id] : [src.id],
+    });
     store.forget(unlink ? src.id : impression.id);
     assert.equal(provenance(store), unlink ? undefined : null);
     assert.deepEqual(store.linkedPersons(B), unlink ? [B] : [B, A]);
@@ -280,6 +284,92 @@ for (const unlink of [false, true]) test(`forget scrubs link evidence ${unlink ?
     for (const entry of changes(store)) assert.deepEqual(entry.data, { personA: A, personB: B, via: 'agent' });
   } finally { store.close(); }
 });
+
+test('rejected link arguments keep the reason out of validation errors, live tools and archived messages', async () => {
+  const f = fixture();
+  const monitor = new Monitor(f.cfg, f.store);
+  const unsubscribe = f.brain.agent.subscribe(event => monitor.agentEvent(event));
+  try {
+    const reason = `OnlyInReason-${crypto.randomUUID()}`;
+    observe(f.store, B, 'My other account', 'private', false);
+    const batch = f.store.claim(1)!;
+    monitor.startRun('rejected-link', batch);
+    f.faux.setResponses([answer(call('link_person', { refA: B, reason })), answer('Done')]);
+    await f.brain.run(batch);
+    monitor.flush();
+    assert.equal(monitor.snapshot().items.find(item => item.title === 'link_person')?.state, 'error');
+    assert.ok(!JSON.stringify(monitor.snapshot()).includes(reason));
+    assert.ok(!JSON.stringify(f.brain.agent.state.messages).includes(reason));
+    assert.ok(!f.store.db.prepare('SELECT 1 FROM context_records WHERE instr(message,?)').get(reason));
+    assert.deepEqual(changes(f.store), []);
+  } finally { unsubscribe(); monitor.close(); f.store.close(); }
+});
+
+for (const explicit of [false, true]) for (const unlink of [false, true]) {
+  test(`uncited private recall stays out of link history after forget and reopen (${explicit ? 'B only' : 'default'}, ${unlink ? 'unlink' : 'keep'})`, async t => {
+    const dir = mkdtempSync(join(tmpdir(), 'qiuyue-link-privacy-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const file = join(dir, 'life.sqlite');
+    const store = new Store(file);
+    const f = fixture(undefined, store);
+    const marker = `PrivateA-${crypto.randomUUID()}`;
+    const a = observe(store, A, marker);
+    const impression = store.writeMemory({ kind: 'impression', scope: `person:${A}`, title: 'Tea', content: marker, importance: 8, sources: [a.id] }, false);
+    const other = store.writeMemory({ kind: 'impression', scope: `person:${C}`, title: 'Music', content: 'Plays piano', importance: 6, sources: [observe(store, C, 'I play piano').id] }, false);
+    store.linkPersons(C, D);
+    const b = observe(store, B, 'I use the other account too', 'private', false);
+    const args = { refA: A, refB: B, ...(explicit ? { sources: [b.id] } : {}) };
+    const evidence = { via: 'agent', sourceIds: [b.id] };
+    const monitor = new Monitor(f.cfg, store);
+    const unsubscribe = f.brain.agent.subscribe(event => monitor.agentEvent(event));
+    try {
+      const batch = store.claim(1)!;
+      monitor.startRun('private-link', batch);
+      f.faux.setResponses([
+        answer(call('recall', { scope: `person:${A}` })),
+        ctx => {
+          const result = ctx.messages.find(message => message.role === 'toolResult' && message.toolName === 'recall');
+          assert.ok(result && JSON.stringify(result).includes(marker));
+          return answer(call('link_person', { ...args, reason: `A told me ${marker}` }));
+        },
+        ...(unlink ? [answer(call('unlink_person', { ...args, reason: `I misattributed ${marker}` }))] : []),
+        answer('Done'),
+      ]);
+      await f.brain.run(batch);
+      store.acknowledge(batch.batchId);
+      monitor.flush();
+      const items = monitor.snapshot().items.filter(item => item.title === 'link_person' || item.title === 'unlink_person');
+      assert.equal(items.length, unlink ? 2 : 1);
+      assert.ok(!JSON.stringify(items).includes(marker));
+      // The recall itself may still show A. The assistant's tool arguments must never duplicate it.
+      assert.ok(!JSON.stringify(store.recentAssistantMessages()).includes(marker));
+      assert.ok(!JSON.stringify(changes(store)).includes(marker));
+      if (!unlink) assert.deepEqual(JSON.parse(String(provenance(store))), evidence);
+      handleControl(store, { args: ['memory', 'forget', explicit ? a.id : impression.id], yes: true });
+      assert.ok(!JSON.stringify(monitor.snapshot()).includes(marker));
+    } finally { unsubscribe(); monitor.close(); store.close(); }
+
+    const reopened = new Store(file);
+    try {
+      assert.deepEqual(reopened.linkedPersons(B), unlink ? [B] : [B, A]);
+      if (unlink) assert.equal(provenance(reopened), undefined);
+      else assert.deepEqual(JSON.parse(String(provenance(reopened))), evidence);
+      assert.deepEqual(reopened.linkedPersons(C), [C, D]);
+      assert.deepEqual(reopened.memory(other.id), other);
+      assert.ok(reopened.event(b.id));
+      assert.deepEqual(reopened.search(marker, 10, [], true), []);
+      const traces = readTraceRows(reopened.db, 100).filter(row => row.kind === 'person_linked' || row.kind === 'person_unlinked');
+      assert.ok(!JSON.stringify(traces).includes(marker));
+      const agent = traces.filter(row => JSON.parse(row.data).via === 'agent');
+      assert.deepEqual(agent.map(row => row.kind), unlink ? ['person_unlinked', 'person_linked'] : ['person_linked']);
+      for (const row of agent) assert.deepEqual(JSON.parse(row.data), { personA: A, personB: B, ...evidence });
+      for (const id of [a.id, impression.id]) assert.equal(handleControl(reopened, { args: ['memory', 'show', id] }), null);
+      for (const args of [['logs'], ['person', 'list'], ['person', 'list', B]]) {
+        assert.ok(!JSON.stringify(handleControl(reopened, { args })).includes(marker));
+      }
+    } finally { reopened.close(); }
+  });
+}
 
 test('old v2 preserves manual links and restarts with the original provenance after a reverse duplicate', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'qiuyue-link-upgrade-'));
@@ -290,6 +380,7 @@ test('old v2 preserves manual links and restarts with the original provenance af
     legacy.db.exec('ALTER TABLE person_links DROP COLUMN provenance');
     legacy.close();
     const store = new Store(file);
+    const { src } = acquaintance(store);
     try {
       assert.equal(store.db.prepare('PRAGMA user_version').get()!.user_version, 2);
       assert.equal(store.db.prepare('SELECT provenance FROM person_links').get()!.provenance, null);
@@ -297,7 +388,6 @@ test('old v2 preserves manual links and restarts with the original provenance af
       assert.ok(store.unlinkPersons(D, C).removed);
       assert.ok(store.linkPersons(D, C).created);
       const f = fixture(undefined, store);
-      const { src } = acquaintance(store);
       observe(store, B, 'Hello');
       const before = changes(store).length;
       await invoke(f, 'link_person', { ...pair, sources: [src.id] });
@@ -307,7 +397,7 @@ test('old v2 preserves manual links and restarts with the original provenance af
     } finally { store.close(); }
     const reopened = new Store(file);
     try {
-      assert.equal(JSON.parse(String(provenance(reopened))).reason, pair.reason);
+      assert.deepEqual(JSON.parse(String(provenance(reopened))), { via: 'agent', sourceIds: [src.id] });
       assert.deepEqual(reopened.linkedPersons(B), [B, A]);
       assert.equal((await invoke(fixture(undefined, reopened), 'recall', query))[0].scope, `person:${A}`);
     } finally { reopened.close(); }

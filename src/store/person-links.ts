@@ -19,8 +19,12 @@ export interface PersonLink extends PersonLinkEdge {
 
 export interface PersonLinkProvenance {
   via: 'agent';
-  reason: string;
   sourceIds: string[];
+}
+
+/** Persist a fixed projection even if the caller passes extra tool arguments. */
+function linkEvidence(evidence?: PersonLinkProvenance) {
+  return evidence ? { via: evidence.via, sourceIds: evidence.sourceIds } : { via: 'operator' };
 }
 
 export function linkedPersonScopes(links: PersonLinkEdge[]): Set<string> {
@@ -52,30 +56,31 @@ export class PersonLinkStore {
   constructor(private readonly host: StorePersonLinkHost) {}
   private get db() { return this.host.db; }
 
-  link(refA: string, refB: string, provenance?: PersonLinkProvenance) {
+  link(refA: string, refB: string, evidence?: PersonLinkProvenance) {
     const [personA, personB] = canonicalLinkPair(refA, refB);
+    const provenance = linkEvidence(evidence);
     const write = () => {
-      if (provenance) {
+      if (evidence) {
         // Only an actual actor establishes an account. Message text can mention arbitrary IDs.
         const observed = this.db.prepare(`SELECT 1 FROM events WHERE actor_ref=? AND json_extract(source,'$.own')=0
           AND ${nonEphemeralEventSql} AND NOT ${transportEventSql} LIMIT 1`);
         for (const ref of [personA, personB]) if (!observed.get(ref)) throw new Error(`No observed actor for ${ref}.`);
       }
       const result = this.db.prepare('INSERT OR IGNORE INTO person_links(person_a,person_b,created_at,provenance) VALUES (?,?,?,?)')
-        .run(personA, personB, Date.now(), provenance ? json(provenance) : null);
+        .run(personA, personB, Date.now(), evidence ? json(provenance) : null);
       const created = Number(result.changes) > 0;
-      if (created) this.host.log('person_linked', { personA, personB, ...(provenance ?? { via: 'operator' }) });
+      if (created) this.host.log('person_linked', { personA, personB, ...provenance });
       return { personA, personB, created, group: this.linkedPersons(personA) };
     };
     return this.db.isTransaction ? write() : this.host.transaction(write);
   }
 
-  unlink(refA: string, refB: string, provenance?: PersonLinkProvenance) {
+  unlink(refA: string, refB: string, evidence?: PersonLinkProvenance) {
     const [personA, personB] = canonicalLinkPair(refA, refB);
     const write = () => {
       const result = this.db.prepare('DELETE FROM person_links WHERE person_a=? AND person_b=?').run(personA, personB);
       const removed = Number(result.changes) > 0;
-      if (removed) this.host.log('person_unlinked', { personA, personB, ...(provenance ?? { via: 'operator' }) });
+      if (removed) this.host.log('person_unlinked', { personA, personB, ...linkEvidence(evidence) });
       return { personA, personB, removed, stillLinked: this.linkedPersons(personA).includes(personB) };
     };
     return this.db.isTransaction ? write() : this.host.transaction(write);
