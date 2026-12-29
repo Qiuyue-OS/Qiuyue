@@ -22,7 +22,7 @@ export function ModelCheck({ result }) {
   </div>`;
 }
 
-export function ModelIssue({ issue, desktop, onFix, onNavigate }) {
+export function ModelIssue({ issue, desktop, onFix, onNavigate, recordGroup }) {
   const plan = issue.billingMode === 'subscription';
   const category = issue.quotaExceeded || issue.source === 'chatgpt_unavailable' && issue.retryAt
     ? 'quota_or_rate_limit' : issue.category ?? issue.errorCategory;
@@ -62,14 +62,17 @@ export function ModelIssue({ issue, desktop, onFix, onNavigate }) {
     label = t('Check proxy', '检查代理');
     fix = 'proxy';
   }
+  const summary = html`<span>${hint}${issue.retryAt > Date.now()
+    ? ' ' + t(`Try again after ${time(issue.retryAt)}.`, `可在 ${time(issue.retryAt)} 后重试。`) : ''}</span>`;
   return html`<div class="model-issue">
-    <div class="row wrap"><span>${hint}${issue.retryAt > Date.now()
-      ? ' ' + t(`Try again after ${time(issue.retryAt)}.`, `可在 ${time(issue.retryAt)} 后重试。`) : ''}</span>
+    <div class="row wrap">${recordGroup && issue.safeDetail
+      ? html`<${TechnicalDetails} group=${recordGroup} summary=${summary} fields=${[]}><div class="mono">${issue.safeDetail}</div><//>`
+      : summary}
       ${plan && category === 'quota_or_rate_limit' ? html`<${UsageLink} />`
         : fix && onFix ? html`<button type="button" class="link small" onClick=${() => onFix(fix)}>${label}</button>`
           : html`<a href=${link} onClick=${onNavigate && (event => { event.preventDefault(); onNavigate(link); })}>${label}</a>`}
     </div>
-    ${issue.safeDetail ? html`<${TechnicalDetails} fields=${[]}><div class="mono">${issue.safeDetail}</div><//>` : null}
+    ${!recordGroup && issue.safeDetail ? html`<${TechnicalDetails} fields=${[]}><div class="mono">${issue.safeDetail}</div><//>` : null}
   </div>`;
 }
 

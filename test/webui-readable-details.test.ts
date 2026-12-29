@@ -59,9 +59,11 @@ test('all frequent official tools match the right instance, with identical neutr
     assert.notEqual(actionLabel('alias_4__read', instanceMeta), actionLabel('alias_5__read', instanceMeta));
     for (const name of ['send', 'alias_0__read', 'alias_1__send_message', 'alias_0__x__send_message', 'obsolete__sendMessage',
       'alias_2__constructor', 'alias_3__createMessage', 'mcp_main__call_tool', 'custom__' + 'long'.repeat(60)]) {
-      assert.equal(actionLabel(name, instanceMeta), name);
+      const fallback = lang === 'en' ? 'App action' : '应用操作';
+      assert.equal(actionLabel(name, instanceMeta), fallback);
+      assert.ok(status({ overview: { instanceMeta }, live: { connected: true, status: { busy: { stage: 'tool', tool: name } } } }).detail.includes(fallback));
       const view = feed({ type: 'action', actionKind: name, text: '{"text":"private"}' }, { instanceMeta });
-      assert.equal(view.title, name);
+      assert.equal(view.title, fallback);
       assert.equal(view.message, undefined);
       assert.doesNotMatch(view.text, /private/);
     }

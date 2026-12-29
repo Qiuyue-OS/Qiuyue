@@ -80,7 +80,8 @@ function resolveInstance(id, instances) {
   const app = matches[0].appId;
   const multiple = instances.some(instance => instance?.appId === app && instance.instanceId !== id);
   const label = t(...apps[app]);
-  return { app, multiple, label: multiple ? `${label} · ${id}` : label };
+  const position = instances.filter(row => row?.appId === app).indexOf(matches[0]) + 1;
+  return { app, multiple, label: multiple ? `${label} · ${t('Account', '账号')} ${position}` : label };
 }
 
 export const instanceLabel = (id, instances) => resolveInstance(id, instances)?.label ?? id;
@@ -96,7 +97,7 @@ function appOperation(name, instances) {
 export function actionLabel(name, instances) {
   if (Object.hasOwn(core, name)) return t(...core[name]);
   const op = appOperation(name, instances);
-  if (!op) return name;
+  if (!op) return t('App action', '应用操作');
   const action = t(...op.words);
   return op.app === 'local-chat' && !op.multiple ? action : `${action} · ${op.label}`;
 }

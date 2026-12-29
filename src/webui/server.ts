@@ -104,6 +104,13 @@ import { ProviderProfiles, allowsSetupEnvironment, catalog, localProbes, remoteM
 import { diagnoseError, diagnosticBundle, safeDetail, safeTraceData } from './diagnostics.js';
 import { lookupPricing } from './pricing-lookup.js';
 import { LifeReader, type AnalyticsWindow, type ChronicleConfig } from './reader.js';
+import {
+  ConversationNotFoundError,
+  RevisionMismatchError,
+  listConversationsReadOnly,
+  readAutonomousLifeFeed,
+  readConversationMessagesReadOnly,
+} from './conversations-life.js';
 import { EvalHistoryStore, PricingStore, ReplayDraftStore, toReplayCases } from './workbench.js';
 import { loginPage } from './login.js';
 import { lifeActivity, lifePhase, primaryChat } from './life/preview.js';
@@ -1614,6 +1621,66 @@ export class WebUi {
       };
     });
     this.on('GET', '/api/events/recent', ({ url }) => ({ items: this.reader.recentEvents(Math.min(Math.max(1, Number(url.searchParams.get('limit')) || 40), 150)) }));
+    this.on('GET', '/api/conversations', ({ url }) => {
+      const { config, configHash } = this.current();
+      const secrets = this.allKnownSecrets();
+      try {
+        return listConversationsReadOnly(this.paths.database, config, configHash, {
+          platform: url.searchParams.get('platform') ?? undefined,
+          type: url.searchParams.get('type') ?? undefined,
+          q: url.searchParams.get('q') ?? undefined,
+          limit: url.searchParams.has('limit') ? Number(url.searchParams.get('limit')) : undefined,
+          before: url.searchParams.get('before') ?? undefined,
+          revision: url.searchParams.get('revision') ?? undefined,
+          secrets,
+        });
+      } catch (error) {
+        if (error instanceof RevisionMismatchError) {
+          throw new HttpError(409, error.message, { code: 'revision_mismatch', revision: error.revision });
+        }
+        throw error;
+      }
+    });
+    this.on('GET', '/api/conversations/:key/messages', ({ params, url }) => {
+      const key = decoded(params[0]!);
+      if (!key) throw new HttpError(404, 'Conversation not found.');
+      const { config, configHash } = this.current();
+      const secrets = this.allKnownSecrets();
+      try {
+        return readConversationMessagesReadOnly(this.paths.database, config, configHash, this.drawingDirectory(), key, {
+          limit: url.searchParams.has('limit') ? Number(url.searchParams.get('limit')) : undefined,
+          before: url.searchParams.get('before') ?? undefined,
+          revision: url.searchParams.get('revision') ?? undefined,
+          secrets,
+        });
+      } catch (error) {
+        if (error instanceof RevisionMismatchError) {
+          throw new HttpError(409, error.message, { code: 'revision_mismatch', revision: error.revision });
+        }
+        if (error instanceof ConversationNotFoundError) {
+          throw new HttpError(404, error.message);
+        }
+        throw error;
+      }
+    });
+    this.on('GET', '/api/life-feed', ({ url }) => {
+      const { config, configHash } = this.current();
+      const secrets = this.allKnownSecrets();
+      try {
+        return readAutonomousLifeFeed(this.paths.database, config, configHash, this.drawingDirectory(), {
+          category: url.searchParams.get('category') ?? undefined,
+          limit: url.searchParams.has('limit') ? Number(url.searchParams.get('limit')) : undefined,
+          before: url.searchParams.get('before') ?? undefined,
+          revision: url.searchParams.get('revision') ?? undefined,
+          secrets,
+        });
+      } catch (error) {
+        if (error instanceof RevisionMismatchError) {
+          throw new HttpError(409, error.message, { code: 'revision_mismatch', revision: error.revision });
+        }
+        throw error;
+      }
+    });
     this.on('GET', '/api/model-usage', ({ url }) => {
       const rawWindow = url.searchParams.get('window');
       const window: AnalyticsWindow = rawWindow === '7d' || rawWindow === '30d' ? rawWindow : '24h';
@@ -3569,6 +3636,15 @@ export class WebUi {
   private async api(request: IncomingMessage, response: ServerResponse, url: URL, session?: LifeSession) {
     try {
       const method = request.method ?? 'GET';
+      // Read-only unified conversations & autonomous life feed routes reject all non-GET methods with 405.
+      if (
+        method !== 'GET'
+        && (url.pathname === '/api/conversations'
+          || /^\/api\/conversations\/[^/]+\/messages$/.test(url.pathname)
+          || url.pathname === '/api/life-feed')
+      ) {
+        return send(response, 405, JSON.stringify({ error: 'Method not allowed.' }), 'application/json; charset=utf-8', { Allow: 'GET' });
+      }
       if (method !== 'GET') {
         // A cross-site form cannot send JSON, and a cross-site script cannot pass the origin check.
         if (!request.headers['content-type']?.includes('application/json')) throw new HttpError(415, 'Requests must send JSON.');

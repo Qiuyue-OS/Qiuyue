@@ -192,6 +192,7 @@ test('quick tools copy only the bundle, offer manual fallback and post one defau
     else Reflect.deleteProperty(globalThis, 'navigator');
   });
   t.mock.method(globalThis, 'fetch', async (path: string, init: RequestInit) => {
+    if (path === '/api/life-feed?category=all&limit=4') return Response.json({ items: [], revision: 'r' });
     calls.push(init.method + ' ' + path + (init.body ?? ''));
     if (calls.length === 1) return Response.json({ error: 'unavailable' }, { status: 503 });
     return Response.json(path === '/api/backup' ? { manifest: { createdAt: new Date().toISOString() } } : bundle);
