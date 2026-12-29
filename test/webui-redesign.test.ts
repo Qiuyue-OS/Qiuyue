@@ -270,9 +270,9 @@ test('pricing lookup uses saved providers and returns a preview without changing
   await once(provider, 'listening');
   try {
     const baseUrl = `http://127.0.0.1:${(provider.address() as AddressInfo).port}/v1`;
-    writeFileSync(join(dir, 'credentials.json'), JSON.stringify({ version: 1, credentials: { PRICING_TEST_KEY: 'local-test-key' }, changes: [] }));
     const profile = { id: 'test', name: 'anthropic', api: 'openai-completions', baseUrl, apiKeyEnv: 'PRICING_TEST_KEY' };
     assert.equal((await call('/api/providers', { method: 'PUT', body: { providers: [profile] } })).status, 200);
+    writeFileSync(join(dir, 'credentials.json'), JSON.stringify({ version: 1, credentials: { PRICING_TEST_KEY: 'local-test-key' }, changes: [] }));
     const key = 'anthropic/claude-sonnet-4-5';
     const path = '/api/pricing/lookup';
     const init = { method: 'POST', body: { models: [key], provider: { ...profile, baseUrl: 'https://ignored.example' } } };

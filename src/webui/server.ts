@@ -355,31 +355,7 @@ function officialPackageUpdates(bundledDir: string | null, appsDir: string, inst
   return { available, info };
 }
 
-function normalizeModelBaseUrl(url: unknown): string {
-  const trimmed = typeof url === 'string' ? url.trim() : '';
-  if (!trimmed) return '';
-  try {
-    const parsed = new URL(trimmed);
-    const pathname = parsed.pathname.replace(/\/+$/, '');
-    return `${parsed.protocol.toLowerCase()}//${parsed.host.toLowerCase()}${pathname}`;
-  } catch {
-    return trimmed.replace(/\/+$/, '').toLowerCase();
-  }
-}
-
-function modelTargetAllowsCredentialReuse(savedModel: unknown, candidateModel: unknown): boolean {
-  if (!isPlainObject(savedModel) || !isPlainObject(candidateModel)) return false;
-  const savedProvider = typeof savedModel.provider === 'string' ? savedModel.provider.trim() : '';
-  const candidateProvider = typeof candidateModel.provider === 'string' ? candidateModel.provider.trim() : '';
-  const savedEnv = typeof savedModel.apiKeyEnv === 'string' ? savedModel.apiKeyEnv.trim() : '';
-  const candidateEnv = typeof candidateModel.apiKeyEnv === 'string' ? candidateModel.apiKeyEnv.trim() : '';
-  if (!savedProvider || savedProvider !== candidateProvider) return false;
-  if (!savedEnv || savedEnv !== candidateEnv) return false;
-  const savedApi = typeof savedModel.api === 'string' ? savedModel.api.trim() : '';
-  const candidateApi = typeof candidateModel.api === 'string' ? candidateModel.api.trim() : '';
-  if (savedApi !== candidateApi) return false;
-  return normalizeModelBaseUrl(savedModel.baseUrl) === normalizeModelBaseUrl(candidateModel.baseUrl);
-}
+const bindingConflict = 'Saved model endpoint or credential binding changed. Reload or enter the API key for this endpoint.';
 
 function isHealthAppsReport(value: unknown): value is HealthAppsReport {
   return isPlainObject(value)
@@ -1076,6 +1052,16 @@ export class WebUi {
     return errors;
   }
 
+  /** A newly saved role is used on the next daemon start, even if the draft was never tested. */
+  private async checkModelBindings(candidate: Config) {
+    const { raw } = this.current();
+    const credentials = new Credentials({ file: candidate.credentialsFile });
+    for (const model of [candidate.model, candidate.review?.model, candidate.compaction.model]) {
+      if (!model || model.apiKeyEnv === LOCAL_NO_AUTH || model.apiKeyEnv === CHATGPT || !credentials.get(model.apiKeyEnv)) continue;
+      if (!this.providers.hasBinding(raw, model) && !await allowsSetupEnvironment(model)) throw new ConflictError(bindingConflict);
+    }
+  }
+
   /** All three model checks enforce the wizard's endpoint and credential binding. */
   private async modelCheck(body: any, operation: 'list' | 'test' | 'probe') {
     const started = Date.now();
@@ -1110,19 +1096,18 @@ export class WebUi {
       if (secretRevision !== undefined && secretRevision !== creds.revision) {
         throw new CredentialConflictError('Credentials changed since this page loaded. Reload before testing.');
       }
-      if (!anonymous && !subscription && !ephemeralKey && !environment && (configHash !== undefined || secretRevision !== undefined)) {
-        const candidate = operation !== 'list' ? target : {
+      // Revision tokens detect stale edits. Their absence never authorizes sending a stored key.
+      if (!anonymous && !subscription && !ephemeralKey && !environment) {
+        const candidate = operation !== 'list' ? body.model : {
           ...profile, provider: typeof body.providerId === 'string' && body.providerId.trim() ? body.providerId.trim() : profile.name,
         };
-        let savedModel;
-        try { savedModel = this.files.raw().model; } catch { /* No binding can be verified. */ }
-        if (!modelTargetAllowsCredentialReuse(savedModel, candidate)) {
-          throw new ConflictError('Saved model endpoint or credential binding changed. Reload or enter the API key for this endpoint.');
+        if (!this.providers.hasBinding(this.current().raw, candidate, operation === 'list' ? profile.id : undefined)) {
+          throw new ConflictError(bindingConflict);
         }
       }
       const name = typeof target.apiKeyEnv === 'string' ? target.apiKeyEnv : '';
       key = anonymous || subscription ? undefined : ephemeralKey || creds.get(name);
-      const credential = ephemeralKey ? (requested: string) => requested === name ? ephemeralKey : undefined : creds.get;
+      const credential = subscription ? creds.get : (requested: string) => requested === name ? key : undefined;
       if (operation === 'list') return await remoteModelList(profile, fetch, credential);
       if (operation === 'probe') {
         const result = await probeModel(body.model, {
@@ -1456,9 +1441,7 @@ export class WebUi {
         if (!creds.get(keyName)) {
           throw new HttpError(400, `${keyName} is not set. Enter an API key before saving.`);
         }
-        if (!environment && !modelTargetAllowsCredentialReuse(raw.model, validated.model)) {
-          throw new ConflictError('Saved model endpoint or credential binding changed. Enter the API key for this endpoint.');
-        }
+        if (!environment && !this.providers.hasBinding(raw, validated.model)) throw new ConflictError(bindingConflict);
       }
 
       this.files.saveConfig(nextRaw, baseHash);
@@ -1744,9 +1727,12 @@ export class WebUi {
         error: error ?? null,
       };
     });
-    this.on('POST', '/api/config/check', ({ body }) => {
-      try { const config = this.files.check(body.raw); return { valid: true, context: this.continuity(config) }; }
-      catch (error) { return { valid: false, error: errorText(error) }; }
+    this.on('POST', '/api/config/check', async ({ body }) => {
+      try {
+        const config = this.files.check(body.raw);
+        await this.checkModelBindings(config);
+        return { valid: true, context: this.continuity(config) };
+      } catch (error) { return { valid: false, error: errorText(error) }; }
     });
     this.on('PUT', '/api/config', async ({ body }) => {
       // Validate the proposed credential path and context before publishing a
@@ -1755,6 +1741,7 @@ export class WebUi {
       this.files.guardConfig(body.hash);
       const candidate = this.files.check(body.raw);
       const baseHash = body.hash ?? hash(existsSync(this.files.configPath) ? this.files.configText() : '');
+      await this.checkModelBindings(candidate);
       const { config, context } = await this.switchProfile(candidate, () => {
         const reader = sameConfigPath(candidate.database, this.paths.database) ? this.reader : new LifeReader(candidate.database);
         const context = this.continuity(candidate, reader);
@@ -2899,7 +2886,15 @@ export class WebUi {
       this.logins.clear();
       return logout(file, body.accountId);
     });
-    this.on('PUT', '/api/providers', ({ body }) => ({ providers: this.providers.save(body.providers) }));
+    this.on('PUT', '/api/providers', ({ body }) => {
+      const raw = this.files.raw();
+      const credentials = this.files.credentials();
+      const providers = this.providers.save(body.providers, profile => {
+        if (profile.apiKeyEnv === LOCAL_NO_AUTH || profile.apiKeyEnv === CHATGPT || !credentials.get(profile.apiKeyEnv)) return;
+        if (!this.providers.hasBinding(raw, { ...profile, provider: profile.name })) throw new ConflictError(bindingConflict);
+      });
+      return { providers };
+    });
     this.on('POST', '/api/providers/models', ({ body }) => this.modelCheck(body, 'list'));
     this.on('GET', '/api/catalog', ({ url }) => catalog(url.searchParams.get('provider') ?? undefined));
     this.on('POST', '/api/test/model', ({ body }) => this.modelCheck(body, 'test'));

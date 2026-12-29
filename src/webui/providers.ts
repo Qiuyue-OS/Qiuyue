@@ -26,6 +26,26 @@ export const providerApis = ['openai-completions', 'openai-responses', 'anthropi
  */
 export interface ProviderProfile { id: string; name: string; api: typeof providerApis[number]; baseUrl: string; apiKeyEnv: string; compat?: Record<string, unknown> }
 
+type ModelTarget = Pick<ModelConfig, 'provider' | 'apiKeyEnv' | 'api' | 'baseUrl'>;
+
+function endpoint(baseUrl?: string) {
+  return baseUrl ? new URL(baseUrl).href.replace(/\/+$/, '') : '';
+}
+
+/** The embedding and drawing editors list models by role, while seeded profiles use the host name. */
+function auxiliaryTarget(raw: Record<string, any>, role: string): ModelTarget | undefined {
+  if (role === 'embedding' && raw.embedding?.enabled === true) {
+    return { provider: role, api: 'openai-completions', baseUrl: raw.embedding.baseUrl,
+      apiKeyEnv: firstCredentialName(raw.embedding.apiKeyEnv, 'MODEL_API_KEY') };
+  }
+  const drawing = raw.apps?.drawing;
+  if (role === 'drawing' && drawing && typeof drawing === 'object' && drawing.enabled !== false) {
+    const settings = drawing.settings ?? {};
+    const { effective } = credentialTarget('drawing', DRAWING_MANIFEST, drawing.tokenEnv, settings);
+    return { provider: role, api: 'openai-completions', baseUrl: settings.baseUrl, apiKeyEnv: effective };
+  }
+}
+
 function checkProfile(profile: ProviderProfile) {
   if (typeof profile.id !== 'string' || !profile.id) throw new Error('A provider needs an ID.');
   if (typeof profile.name !== 'string' || !profile.name.trim()) throw new Error('A provider needs a name.');
@@ -41,6 +61,22 @@ function checkProfile(profile: ProviderProfile) {
 
 export class ProviderProfiles {
   constructor(private path: string) {}
+
+  /** Only persisted targets bind a credential. A model ID can change on the same endpoint. */
+  hasBinding(raw: Record<string, any>, target: ModelTarget, listingId?: string) {
+    const matches = (saved: ModelTarget) => {
+      if (saved.provider !== target.provider || saved.apiKeyEnv !== target.apiKeyEnv || saved.api !== target.api) return false;
+      try { return endpoint(saved.baseUrl) === endpoint(target.baseUrl); }
+      catch { return false; }
+    };
+    for (const model of [raw.model, raw.review?.model, raw.compaction?.model]) {
+      if (model && matches({ provider: 'openai', apiKeyEnv: 'MODEL_API_KEY', ...model })) return true;
+    }
+    const auxiliary = listingId && auxiliaryTarget(raw, listingId);
+    if (auxiliary && matches(auxiliary)) return true;
+    return this.list(raw).some(profile => matches({ ...profile, provider: profile.name }));
+  }
+
   /** The saved list; before the first save, one drawn from the endpoints the configuration already uses. */
   list(raw: Record<string, any>): ProviderProfile[] {
     if (existsSync(this.path)) return JSON.parse(readFileSync(this.path, 'utf8')).providers;
@@ -57,22 +93,20 @@ export class ProviderProfiles {
       try { if (model?.api) add(model.provider ?? name, model.api, model.baseUrl, firstCredentialName(model.apiKeyEnv, 'MODEL_API_KEY'), model.compat); }
       catch { /* an invalid endpoint does not hide the others */ }
     }
-    if (raw.embedding?.enabled === true) {
-      try { add(`${new URL(raw.embedding?.baseUrl).host}`, 'openai-completions', raw.embedding?.baseUrl, firstCredentialName(raw.embedding?.apiKeyEnv, 'MODEL_API_KEY')); } catch { /* likewise */ }
-    }
-    const drawing = raw.apps?.drawing && typeof raw.apps.drawing === 'object' ? raw.apps.drawing : undefined;
-    if (drawing && drawing.enabled !== false) {
+    for (const role of ['embedding', 'drawing']) {
       try {
-        const drawingSettings = drawing.settings && typeof drawing.settings === 'object' ? drawing.settings : {};
-        const { effective } = credentialTarget('drawing', DRAWING_MANIFEST, drawing.tokenEnv, drawingSettings);
-        add(`${new URL(drawingSettings.baseUrl).host}`, 'openai-completions', drawingSettings.baseUrl, effective);
+        const target = auxiliaryTarget(raw, role);
+        if (target?.baseUrl && target.api) add(new URL(target.baseUrl).host, target.api, target.baseUrl, target.apiKeyEnv);
       } catch { /* likewise */ }
     }
     return [...seen.values()];
   }
-  save(providers: ProviderProfile[]) {
+  save(providers: ProviderProfile[], checkBinding: (profile: ProviderProfile) => void) {
     if (!Array.isArray(providers)) throw new Error('Providers must be a list.');
-    for (const profile of providers) checkProfile(profile);
+    for (const profile of providers) {
+      checkProfile(profile);
+      checkBinding(profile);
+    }
     if (new Set(providers.map(profile => profile.id)).size !== providers.length) throw new Error('Provider IDs must be unique.');
     writeAtomic(this.path, JSON.stringify({ providers }, null, 2) + '\n');
     return providers;
@@ -195,7 +229,7 @@ export async function localProbes(request: typeof fetch = fetch, environment: No
 }
 
 /** Explicit environment reuse during setup is limited to the catalog's original endpoint and key. */
-export async function allowsSetupEnvironment(model: Record<string, unknown>) {
+export async function allowsSetupEnvironment(model: ModelTarget | Record<string, unknown>) {
   if (model.api || model.baseUrl || typeof model.apiKeyEnv !== 'string' || !setupEnvironmentKeys.includes(model.apiKeyEnv)
     || !environmentCredential(model.apiKeyEnv)?.trim()) return false;
   return (await catalogVisionProviders()).some(entry => entry.id === model.provider && entry.apiKeyEnv === model.apiKeyEnv);

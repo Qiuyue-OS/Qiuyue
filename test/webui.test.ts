@@ -891,14 +891,21 @@ test('page connection tests and model listings immediately use the same file cre
   endpoint.listen(0, '127.0.0.1'); await once(endpoint, 'listening');
   try {
     const baseUrl = `http://127.0.0.1:${(endpoint.address() as AddressInfo).port}/v1`;
+    const profile = { id: 'test', name: 'Test', api: 'openai-completions', baseUrl, apiKeyEnv: 'LIST_TEST_KEY' };
+    assert.equal((await call('/api/providers', { method: 'PUT', body: { providers: [profile] } })).status, 200);
+    const { raw, hash } = (await call('/api/config')).body;
+    raw.embedding = { ...raw.embedding, enabled: true, baseUrl, model: 'test', apiKeyEnv: profile.apiKeyEnv };
+    assert.equal((await call('/api/config', { method: 'PUT', body: { raw, hash } })).status, 200);
     const before = await call('/api/secrets');
-    const saved = await call('/api/secrets', { method: 'PUT', body: { name: 'MODEL_API_KEY', value: 'latest-file-test-key', revision: before.body.revision } });
+    const saved = await call('/api/secrets', { method: 'PUT', body: { name: profile.apiKeyEnv, value: 'latest-file-test-key', revision: before.body.revision } });
     assert.equal(saved.status, 200);
-    assert.equal((await call('/api/test/embedding', { method: 'POST', body: { embedding: { baseUrl, model: 'test', apiKeyEnv: 'MODEL_API_KEY' } } })).status, 200);
-    assert.equal((await call('/api/providers/models', { method: 'POST', body: { provider: { id: 'test', name: 'Test', api: 'openai-completions', baseUrl, apiKeyEnv: 'MODEL_API_KEY' } } })).status, 200);
+    assert.equal((await call('/api/test/embedding', { method: 'POST', body: { embedding: raw.embedding } })).status, 200);
+    for (const provider of [profile, { ...profile, id: 'embedding', name: 'embedding' }]) {
+      assert.equal((await call('/api/providers/models', { method: 'POST', body: { provider } })).status, 200);
+    }
     const startup = new Credentials(credentialPaths(join(dir, 'config.json')));
-    assert.deepEqual(authorizations, [0, 1].map(() => `Bearer ${startup.get('MODEL_API_KEY')}`));
-    assert.equal(startup.get('MODEL_API_KEY'), 'latest-file-test-key');
+    assert.deepEqual(authorizations, Array(3).fill(`Bearer ${startup.get(profile.apiKeyEnv)}`));
+    assert.equal(startup.get(profile.apiKeyEnv), 'latest-file-test-key');
   } finally { endpoint.closeAllConnections(); await new Promise<void>(done => endpoint.close(() => done())); }
 }));
 
@@ -1229,10 +1236,12 @@ test('gallery APIs browse offline, authenticate images, and send versioned edits
 
 test('model assignments round-trip through the page with readiness, inheritance and primary continuity', () => page(async (call, dir) => {
   const current = (await call('/api/config')).body;
-  const main = { provider: 'shared', id: 'daily', apiKeyEnv: 'MODEL_API_KEY', api: 'openai-completions', baseUrl: 'https://models.example/daily/v1', input: ['text', 'image'], contextWindow: 131072, maxTokens: 8192 };
+  const main = { provider: 'shared', id: 'daily', apiKeyEnv: 'DAILY_FILE_KEY', api: 'openai-completions', baseUrl: 'https://models.example/daily/v1', input: ['text', 'image'], contextWindow: 131072, maxTokens: 8192 };
   const raw = { ...current.raw, model: main };
   const saved = await call('/api/config', { method: 'PUT', body: { raw, hash: current.hash } });
   assert.equal(saved.status, 200);
+  const { revision } = (await call('/api/secrets')).body;
+  assert.equal((await call('/api/secrets', { method: 'PUT', body: { name: main.apiKeyEnv, value: 'daily-key', revision } })).status, 200);
   const config = loadConfig(join(dir, 'config.json'));
   const store = new Store(config.database);
   try {
@@ -1332,6 +1341,8 @@ test('the page probes a model endpoint using managed credentials and returns cap
   server.listen(0, '127.0.0.1'); await once(server, 'listening');
   const port = (server.address() as AddressInfo).port;
   try {
+    const profile = { id: 'probe', name: 'probe-gw', api: 'openai-completions', baseUrl: `http://127.0.0.1:${port}/v1`, apiKeyEnv: 'PROBE_KEY' };
+    assert.equal((await call('/api/providers', { method: 'PUT', body: { providers: [profile] } })).status, 200);
     const secrets = (await call('/api/secrets')).body;
     assert.equal((await call('/api/secrets', { method: 'PUT', body: { name: 'PROBE_KEY', value: 'probe-secret', revision: secrets.revision } })).status, 200);
     const probed = await call('/api/probe/model', {

@@ -46,16 +46,97 @@ async function setup(t: TestContext, managed = false) {
   });
   const base = 'http://127.0.0.1:' + (server.address() as AddressInfo).port;
   const send = fetch;
-  async function call(route: string, data?: unknown, authenticated = true) {
+  async function call(route: string, data?: unknown, authenticated = true, method = data ? 'POST' : 'GET') {
     const res = await send(base + route, {
-      method: data ? 'POST' : 'GET',
+      method,
       headers: { Authorization: authenticated ? 'Bearer ' + token : '', 'Content-Type': 'application/json' },
       body: data ? JSON.stringify(data) : undefined,
     });
     return { status: res.status, body: await res.json() as any };
   }
-  return { call, path, store, raw, credentials };
+  const put = (route: string, data: unknown) => call(route, data, true, 'PUT');
+  return { call, put, path, store, raw, credentials };
 }
+
+test('model listing, testing, probing and saving cannot move a saved key between services', async t => {
+  const original = process.env.CUSTOM_API_KEY;
+  delete process.env.CUSTOM_API_KEY;
+  t.after(() => { if (original !== undefined) process.env.CUSTOM_API_KEY = original; });
+  const { call, put, path, raw, credentials } = await setup(t);
+  const service = async () => {
+    const headers: Array<string | undefined> = [];
+    const server = createServer(async (req, res) => {
+      headers.push(req.headers.authorization);
+      if (req.url === '/v1/models') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        return res.end(JSON.stringify({ data: [{ id: 'vision' }] }));
+      }
+      let body = '';
+      for await (const chunk of req) body += chunk;
+      const { tools, messages } = JSON.parse(body);
+      const echo = tools?.some((tool: any) => tool.function.name === 'probe_echo')
+        && !messages.some((message: any) => message.role === 'tool');
+      const delta = echo ? { role: 'assistant', tool_calls: [{ index: 0, id: 'call_echo', type: 'function',
+        function: { name: 'probe_echo', arguments: '{"word":"ok","items":[{"type":"text","text":"hi"}]}' } }] }
+        : { role: 'assistant', content: 'OK' };
+      const chunk = { choices: [{ index: 0, delta, finish_reason: echo ? 'tool_calls' : 'stop' }] };
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      res.end('data: ' + JSON.stringify(chunk) + '\n\ndata: [DONE]\n\n');
+    });
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    t.after(() => { server.closeAllConnections(); server.close(); });
+    return { baseUrl: 'http://127.0.0.1:' + (server.address() as AddressInfo).port + '/v1', headers };
+  };
+  const a = await service(), b = await service();
+  const saved = { provider: 'custom', api: 'openai-completions', baseUrl: b.baseUrl, apiKeyEnv: 'CUSTOM_API_KEY',
+    id: 'vision', input: ['text', 'image'], contextWindow: 128000, maxTokens: 8192 };
+  const local = { ...saved, provider: 'ollama-local', baseUrl: a.baseUrl, apiKeyEnv: LOCAL_NO_AUTH };
+  const switched = { ...saved, baseUrl: a.baseUrl };
+  const profile = (model: typeof saved) => ({ id: 'model', name: model.provider, api: model.api, baseUrl: model.baseUrl, apiKeyEnv: model.apiKeyEnv });
+  writeFileSync(credentials, JSON.stringify({ version: 1, credentials: { CUSTOM_API_KEY: 'key-for-b' }, changes: [] }));
+  writeFileSync(path, JSON.stringify({ ...raw, model: local, review: { model: saved } }));
+  const checks = async (model: typeof saved, apiKey?: string) => {
+    const listing = await call('/api/providers/models', { provider: profile(model), apiKey });
+    const test = await call('/api/test/model', { model, apiKey });
+    const probe = await call('/api/probe/model', { model, apiKey, checkMidConvoTools: false });
+    if (listing.status === 200) assert.deepEqual(listing.body.models, ['vision']);
+    if (test.status === 200) assert.equal(test.body.ok, true);
+    if (probe.status === 200) assert.equal(probe.body.ok, true);
+    return [listing.status, test.status, probe.status];
+  };
+
+  // The Models page sends these requests without wizard revision tokens.
+  const denied = await checks(switched);
+  assert.deepEqual(a.headers, [], 'no mismatched request should reach A');
+  assert.deepEqual(denied, [409, 409, 409]);
+  assert.deepEqual(await checks(local), [200, 200, 200]);
+  assert.ok(a.headers.length >= 3 && a.headers.every(header => header === undefined));
+  assert.deepEqual(await checks(saved), [200, 200, 200]);
+  assert.ok(b.headers.length >= 3 && b.headers.every(header => header === 'Bearer key-for-b'));
+  b.headers.length = 0;
+  assert.deepEqual(await checks({ ...saved, provider: 'another' }), [409, 409, 409]);
+  assert.deepEqual(await checks({ ...saved, api: 'anthropic-messages' }), [409, 409, 409]);
+  assert.deepEqual(b.headers, []);
+  a.headers.length = 0;
+  assert.deepEqual(await checks(switched, 'fresh-for-a'), [200, 200, 200]);
+  assert.ok(a.headers.length >= 3 && a.headers.every(header => header === 'Bearer fresh-for-a'));
+  const { hash, raw: current } = (await call('/api/config')).body;
+  const secretRevision = (await call('/api/secrets')).body.revision;
+  assert.equal((await call('/api/onboarding/model', { model: switched, hash, secretRevision })).status, 409);
+  assert.equal((await call('/api/config/check', { raw: { ...current, model: switched } })).body.valid, false);
+  assert.equal((await put('/api/config', { raw: { ...current, model: switched }, hash })).status, 409);
+  assert.equal((await put('/api/providers', { providers: [profile(switched)] })).status, 409);
+  assert.deepEqual(loadConfig(path).model, local);
+  assert.deepEqual(JSON.parse(readFileSync(credentials, 'utf8')).credentials, { CUSTOM_API_KEY: 'key-for-b' });
+
+  // A leftover credential with no remaining endpoint binding is not reusable either.
+  writeFileSync(path, JSON.stringify({ ...raw, model: local }));
+  a.headers.length = 0;
+  assert.deepEqual(await checks(switched), [409, 409, 409]);
+  assert.deepEqual(a.headers, []);
+  assert.equal((await put('/api/config', { raw: { ...raw, model: switched }, hash: (await call('/api/config')).body.hash })).status, 409);
+});
 
 test('local discovery starts both loopback requests together, limits IDs and returns only environment booleans', async () => {
   const requests: string[] = [];
