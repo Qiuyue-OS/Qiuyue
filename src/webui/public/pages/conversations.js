@@ -79,6 +79,9 @@ function localTarget(overview, room) {
   return instance;
 }
 
+// Never let a reused key transfer a draft to a different instance or room.
+const draftKey = room => JSON.stringify([room.key, room.instanceId, room.conversationRef]);
+
 function ConversationList({ filters, update, platforms, rows, selected, select, data, drafts, identity, locked,
   listRef, onOpenLocalChat, localReady }) {
   const { q, type, platform } = filters;
@@ -115,7 +118,7 @@ function ConversationList({ filters, update, platforms, rows, selected, select, 
               ${room.lastAt && html`<time title=${time(room.lastAt)}>${time(room.lastAt, false)}</time>`}
             </span>
             <small>${meta}</small>
-            <span class="conversation-snippet" dir="auto">${drafts.has(room.key)
+            <span class="conversation-snippet" dir="auto">${drafts.has(draftKey(room))
               ? html`<b>${t('Draft', '草稿')}</b>` : snippet(room, identity)}</span>
           </span>
         </button>`;
@@ -249,6 +252,9 @@ function Thread({ row, revision, back, overview, live, refresh, reloadList, draf
   const header = useRef(null);
   const { sending, reading } = locks;
   const locked = sending || reading;
+  // A fresh thread can mount before a previous editor receives its receipt.
+  const pendingAtEntry = useRef(sending);
+  if (!sending) pendingAtEntry.current = false;
   const path = `/api/conversations/${encodeURIComponent(room.key)}/messages?` + new URLSearchParams({ limit: '40', revision });
   // Uploading and dispatching use the existing local endpoint. Recheck the
   // selected binding just before each step, including after a slow upload.
@@ -344,9 +350,10 @@ function Thread({ row, revision, back, overview, live, refresh, reloadList, draf
           </div>
           ${scroll.away && html`<button class="thread-latest tiny" onClick=${scroll.latest}>↓ ${t('Latest', '回到最新')}</button>`}
         </div>`}
-      ${canChat ? html`<div class="thread-dock">
+      ${pendingAtEntry.current ? html`<p class="read-notice" role="status">${t('Waiting for the send result…', '正在等待发送结果…')}</p>`
+        : canChat ? html`<div class="thread-dock">
         <${LocalChatComposer} compact editSender=${editSender} showSender=${!compactNames} roomId=${room.roomId} group=${row.group} instance=${instance}
-          draftKey=${room.key} drafts=${drafts} onDirty=${onDirty} ...${locks}
+          draftKey=${draftKey(room)} drafts=${drafts} onDirty=${onDirty} ...${locks}
           canUpload=${room.capabilities.canUpload === true} conversationRef=${room.conversationRef} verifyTarget=${verifyTarget}
           blocked=${manage} onInvalid=${invalidate} onSent=${sentMessage} error=${error} setError=${setError} />
       </div>` : page ? html`<footer class="thread-readonly"><${Icon} name="memory" />
@@ -371,14 +378,41 @@ function useNarrow() {
   return narrow;
 }
 
-function Directory({ overview, live, refresh, subtab, onOpenLocalChat, invalidate, loaded, preferences }) {
-  const [filters, update] = useState(preferences.filters);
-  const [choice, choose] = useState(preferences.choice);
+// Keep only unsent edits and their navigation guard through a failed poll.
+// Unmounting Directory aborts its reads, closes private views and retires
+// the composer. Recovery must read both the directory and the target again.
+function DraftScope({ stale, ...props }) {
   const [dirty, setDirty] = useState(false);
   const [reading, setReading] = useState(false);
   const [sending, setSending] = useState(false);
-  const locked = sending || reading;
   const drafts = useRef(new Map()).current;
+  const revision = useRef();
+  useUnsavedChanges(dirty || sending || reading, sending
+    ? t('Delivery is unconfirmed. Leave and discard drafts? Check the conversation before resending.',
+      '发送结果待核实。确定离开并放弃草稿？请先核对记录再决定是否重发。')
+    : t('Discard unsent drafts and leave conversations?', '离开对话并放弃未发送的草稿？'));
+  if (stale) return html`<p class="read-notice" role="status">${t('Waiting for a fresh status.', '正在等待最新状态。')}</p>`;
+  const checkDrafts = page => {
+    if (revision.current !== page.revision) drafts.clear();
+    revision.current = page.revision;
+    for (const room of page.items) {
+      const key = draftKey(room);
+      const draft = drafts.get(key);
+      if (draft && (!localTarget(props.overview, room) || (draft.images.length && room.capabilities.canUpload !== true))) {
+        drafts.delete(key);
+      }
+    }
+    setDirty(drafts.size > 0);
+  };
+  return html`<${Directory} ...${props} drafts=${drafts} onDirty=${setDirty} checkDrafts=${checkDrafts}
+    locks=${{ sending, setSending, reading, setReading }} />`;
+}
+
+function Directory({ overview, live, refresh, subtab, onOpenLocalChat, invalidate, loaded, preferences,
+  drafts, onDirty, checkDrafts, locks }) {
+  const [filters, update] = useState(preferences.filters);
+  const [choice, choose] = useState(preferences.choice);
+  const locked = locks.sending || locks.reading;
   const positions = useRef(new Map()).current;
   const numbers = useRef({ accounts: new Map(), rooms: new Map() }).current;
   const listRef = useRef(null);
@@ -389,10 +423,6 @@ function Directory({ overview, live, refresh, subtab, onOpenLocalChat, invalidat
   const identity = overview.identityName || t('Digital Life', '数字生命');
   const primary = buildLocalChatInstance(overview.onboarding);
   const { q, platform, type } = filters;
-  useUnsavedChanges(dirty || locked, sending
-    ? t('Delivery is unconfirmed. Leave and discard drafts? Check the conversation before resending.',
-      '发送结果待核实。确定离开并放弃草稿？请先核对记录再决定是否重发。')
-    : t('Discard unsent drafts and leave conversations?', '离开对话并放弃未发送的草稿？'));
   const params = new URLSearchParams({ platform, type, limit: '40' });
   if (q.trim()) params.set('q', q.trim());
   const data = useProjection({
@@ -402,6 +432,7 @@ function Directory({ overview, live, refresh, subtab, onOpenLocalChat, invalidat
       && new Set(page.items.map(room => room.key)).size === page.items.length,
     onInvalid: status => { if (status !== 404 || preferences.available) invalidate(status); },
     onChange: page => {
+      checkDrafts(page);
       preferences.available = true;
       platforms.current = page.platforms;
     },
@@ -449,21 +480,23 @@ function Directory({ overview, live, refresh, subtab, onOpenLocalChat, invalidat
     <${ConversationList} filters=${filters} update=${change} platforms=${platforms.current} rows=${rows}
       selected=${selected?.room.key} select=${select} data=${data} drafts=${drafts} identity=${identity} locked=${locked}
       listRef=${listRef} onOpenLocalChat=${onOpenLocalChat} localReady=${localReady} />
-    ${detail ? html`<${Thread} key=${JSON.stringify([selected.room.key, data.page.revision])}
+    ${detail ? html`<${Thread} key=${JSON.stringify([draftKey(selected.room), data.page.revision,
+      selected.room.readOnly, selected.room.capabilities?.canSend, selected.room.capabilities?.canUpload])}
       row=${selected} revision=${data.page.revision} overview=${overview} live=${live} refresh=${refresh}
       reloadList=${data.reload} identity=${identity} back=${back} drafts=${drafts} positions=${positions}
-      locks=${{ sending, setSending, reading, setReading }} onDirty=${setDirty} invalidate=${invalidate} loaded=${loaded} />`
+      locks=${locks} onDirty=${onDirty} invalidate=${invalidate} loaded=${loaded} />`
       : html`<div class="thread-placeholder"><${Icon} name="chat" />${t('Select a conversation', '选择一个对话')}</div>`}
   </div>`;
 }
 
-export function ConversationsPage({ overview, live: snapshot, stale, ...props }) {
+export function ConversationsPage({ overview, live: snapshot, accessLost, ...props }) {
   const { live, revision } = useCurrentLive(overview, snapshot);
+  if (accessLost || !overview.config.valid) return html`<${ReadNotice} error=${{ status: accessLost ? 403 : 0 }} />`;
   const scope = JSON.stringify([overview.config.hash, overview.forgetRevision?.dbId, revision]);
-  return html`<${ConversationSession} key=${scope} ...${props} overview=${overview} live=${live} stale=${stale} />`;
+  return html`<${ConversationSession} key=${scope} ...${props} overview=${overview} live=${live} />`;
 }
 
-function ConversationSession({ overview, live, stale, ...props }) {
+function ConversationSession(props) {
   const preferences = useRef({ choice: '', filters: defaults, available: false });
   const [generation, reset] = useState(0);
   const [error, setError] = useState(null);
@@ -478,7 +511,7 @@ function ConversationSession({ overview, live, stale, ...props }) {
       setError({ status });
     }
   };
-  if (stale || !overview.config.valid || error) return html`<${ReadNotice} error=${error || {}} retry=${error && reload} />`;
-  return html`<${Directory} key=${generation} preferences=${preferences.current}
-    ...${props} overview=${overview} live=${live} invalidate=${invalidate} loaded=${() => { retried.current = false; }} />`;
+  if (error) return html`<${ReadNotice} error=${error} retry=${reload} />`;
+  return html`<${DraftScope} key=${generation} preferences=${preferences.current}
+    ...${props} invalidate=${invalidate} loaded=${() => { retried.current = false; }} />`;
 }

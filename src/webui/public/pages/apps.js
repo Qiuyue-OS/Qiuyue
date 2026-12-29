@@ -2187,11 +2187,11 @@ export function AppViewModal(props) {
   return html`<${AppView} key=${props.instance.instanceId} ...${props} live=${live} revision=${revision} />`;
 }
 
-function AppView({ instance, onClose, live, overview, refresh, onReloaded, revision }) {
+function AppView({ instance, onClose, live, overview, refresh, onReloaded, revision, stale }) {
   const views = instance.views ?? [];
   const isLocalChat = instance.appId === 'local-chat';
   const isWorkspace = instance.appId === 'workspace';
-  const disconnected = isLocalChat && live?.connected === false;
+  const disconnected = isLocalChat && (stale || live?.connected === false);
   const defaultRoom = typeof instance.settings?.defaultRoom === 'string' && instance.settings.defaultRoom.trim()
     ? instance.settings.defaultRoom.trim()
     : 'main';
@@ -2258,6 +2258,11 @@ function AppView({ instance, onClose, live, overview, refresh, onReloaded, revis
     && viewState.data.room === appliedRoom && viewState.data.viewId === activeView?.id && viewState.data.query === appliedQuery
     ? viewState.data.data : undefined;
   const currentRoom = !isLocalChat || !payload?.roomId || payload.roomId === appliedRoom;
+  // The legacy modal keeps its own room drafts. After a failed overview
+  // poll, wait for its replacement room read and any outstanding send.
+  const recovering = useRef(false);
+  if (stale) recovering.current = true;
+  else if (payload && currentRoom && !sending && !viewState.loading) recovering.current = false;
   const items = currentRoom && Array.isArray(payload?.items) ? payload.items : [];
   const displayItems = useMemo(() => (isLocalChat ? [...items].reverse() : items), [isLocalChat, items]);
   const latestItemId = items[0]?.id ?? '';
@@ -2593,7 +2598,7 @@ function AppView({ instance, onClose, live, overview, refresh, onReloaded, revis
               </div>`}
     </div>
 
-    ${appliedRoom !== '*' ? html`<div class="local-chat-dock">
+    ${!recovering.current && appliedRoom !== '*' ? html`<div class="local-chat-dock">
       <div class="local-chat-dock-inner">
         <${LocalChatComposer} key=${appliedRoom} roomId=${appliedRoom} group=${group}
           drafts=${drafts} onDirty=${setDirty} reading=${reading} setReading=${setReading}
@@ -2656,7 +2661,7 @@ function AppView({ instance, onClose, live, overview, refresh, onReloaded, revis
     ${isLocalChat ? html`
       <div class=${`local-chat-layout${xrayOpen ? ' with-xray' : ''}`}>
         <div class="local-chat-room">${localChatContent}</div>
-        ${xrayOpen ? html`<${ThoughtXray} key=${revision} live=${live} overview=${overview} onMemory=${setMemoryId} inspecting=${Boolean(memoryId)} />` : null}
+        ${xrayOpen ? html`<${ThoughtXray} key=${revision} live=${stale ? null : live} overview=${overview} onMemory=${setMemoryId} inspecting=${Boolean(memoryId)} />` : null}
       </div>
     ` : genericContent}
   <//>
@@ -2711,7 +2716,7 @@ function DeleteInstanceModal({ instance, configHash: initialHash, onClose, onDel
   <//>`;
 }
 
-export function AppsPage({ overview, live, refresh, subtab, stale } = {}) {
+export function AppsPage({ overview, live, refresh, subtab, stale, accessLost } = {}) {
   const info = useAsync(signal => api('/api/apps', { signal }), [], { retainOnError: true });
   const secrets = useAsync(signal => api('/api/secrets', { signal }));
   const packages = useAsync(signal => api('/api/apps/packages', { signal }));
@@ -3356,8 +3361,9 @@ export function AppsPage({ overview, live, refresh, subtab, stale } = {}) {
       onClose=${() => setPermInstance(null)}
       onSaved=${reloadAllData} />` : null}
 
-    ${viewingInstance ? html`<${AppViewModal}
+    ${viewingInstance && !(accessLost && viewingInstance.appId === 'local-chat') ? html`<${AppViewModal}
       instance=${viewingInstance}
+      stale=${stale}
       overview=${overview}
       live=${live}
       refresh=${refresh}

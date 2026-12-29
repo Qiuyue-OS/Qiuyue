@@ -273,6 +273,7 @@ export function App({ initial }) {
   const current = flat.find(item => item.id === route.id) ?? flat[0];
   const Page = current.Page;
   const state = runtimeState(overview, live, Boolean(error));
+  const accessLost = error?.status === 401 || error?.status === 403;
   const { locked: restartLocked, act: actService } = useServiceAction({
     overview,
     refresh,
@@ -352,6 +353,7 @@ export function App({ initial }) {
         <${PageBoundary} key=${current.id}>
         <${Page}
           stale=${Boolean(error)}
+          accessLost=${accessLost}
           onSetup=${overview.onboarding ? () => setWizardActive(true) : undefined}
           detail=${route.detail}
           overview=${overview}
@@ -368,7 +370,9 @@ export function App({ initial }) {
     ${menuOpen ? html`<${Modal} class="nav-dialog" title=${t('Qiuyue OS', '秋月 OS')} onClose=${() => setMenuOpen(false)}>
       <div class="mobile-navigation"><${Navigation} groups=${groups} current=${current} desktop=${desktop} onSelect=${() => setMenuOpen(false)} /></div>
     <//>` : null}
-    ${localChatOpen && localChatInstance ? html`<${AppViewModal}
+    ${localChatOpen && localChatInstance && !accessLost ? html`<${AppViewModal}
+      key=${JSON.stringify([overview.config.hash, overview.forgetRevision?.dbId, localChatInstance.accountId])}
+      stale=${Boolean(error)}
       instance=${localChatInstance}
       overview=${overview}
       live=${live}

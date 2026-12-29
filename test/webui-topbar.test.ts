@@ -615,6 +615,43 @@ test('topbar Local Chat keeps unsent text and pictures across same-page history 
   assert.equal(sent, 1);
 });
 
+for (const status of [401, 403]) {
+  test('a denied overview destroys conversation drafts even if a later poll succeeds (' + status + ')', async t => {
+    const initial = makeOverview();
+    const conversation = {
+      key: 'desk', platform: 'local', accountId: 'main', instanceId: 'local_main', chatType: 'private',
+      roomId: 'main', conversationRef: 'local:main:private:main', pinned: true, readOnly: false,
+      capabilities: { canSend: true, canUpload: true, canXray: true },
+    };
+    let denial = 0;
+    const { root, location, flush, refresh } = await mountShell(t, {
+      hash: '#/conversations/local', initial,
+      onFetch: async path => {
+        if (path === '/api/overview') return denial ? Response.json({}, { status: denial }) : Response.json(initial);
+        if (path.startsWith('/api/conversations?')) return Response.json({ revision: 'r', platforms: [], items: [conversation] });
+        return Response.json({ revision: 'r', conversation, items: [] });
+      },
+    });
+    // Stay on this page even on 401 to exercise cleanup independently of the browser reload.
+    Object.defineProperty(location, 'reload', { value() {} });
+    const input = () => root.querySelector<HTMLTextAreaElement>('.thread-dock textarea');
+    await flush(() => {
+      input()!.value = 'Private draft';
+      input()!.dispatchEvent(new window.Event('input'));
+    });
+    denial = 503;
+    await refresh();
+    assert.equal(input(), null);
+    denial = status;
+    await refresh();
+    assert.equal(input(), null);
+    denial = 0;
+    await refresh();
+    await flush(() => {});
+    assert.equal(input()?.value, '');
+  });
+}
+
 test('narrow layout retains a named Local Chat icon button', async t => {
   const { root } = await mountShell(t);
   assert.equal(root.querySelector('.top-chat')?.getAttribute('aria-label'), '本地对话');

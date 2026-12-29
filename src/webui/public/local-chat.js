@@ -80,6 +80,7 @@ export function LocalChatComposer({ roomId, group, instance, onSent, sending, se
     busy.current = true;
     setSending(true);
     setError('');
+    const submittedDraft = drafts.get(draftKey);
     const url = `/api/apps/${encodeURIComponent(instance.instanceId)}/local-chat`;
     let submitted = false;
     try {
@@ -106,12 +107,20 @@ export function LocalChatComposer({ roomId, group, instance, onSent, sending, se
           ...(uploadTokens.length ? { uploadTokens } : {}),
         },
       });
-      if (!active.current) return;
       const kind = group ? 'group' : 'private';
       const matches = conversationRef
         ? result?.ok === true && result.conversation === conversationRef && result.roomId === roomId && result.roomType === kind
         : result?.ok !== false && (!result?.roomId || result.roomId === roomId) && (!result?.roomType || result.roomType === kind);
       if (!matches || typeof result.messageId !== 'string' || !result.messageId.trim()) throw new Error();
+      // Back or a failed status poll may retire this editor after dispatch.
+      // A matching receipt still settles exactly the draft that was submitted.
+      if (!active.current) {
+        if (submittedDraft && drafts.get(draftKey) === submittedDraft) {
+          drafts.delete(draftKey);
+          onDirty(drafts.size > 0);
+        }
+        return;
+      }
       setText('');
       setImages([]);
       await onSent(result);

@@ -51,16 +51,114 @@ function mount(t: TestContext, fetch: (path: string, init: RequestInit) => Respo
     await act(() => setImmediate());
     await act(() => setImmediate());
   };
-  const chat = (state = overview, snapshot: unknown = live) =>
-    show(html`<${ConversationsPage} overview=${state} live=${snapshot} />`);
+  const chat = (state = overview, snapshot: unknown = live, stale = false) =>
+    show(html`<${ConversationsPage} overview=${state} live=${snapshot} stale=${stale} />`);
   const click = async (selector: string) => {
     const element = root.querySelector<HTMLElement>(selector);
     assert.ok(element, selector);
     await act(async () => { element.click(); await setImmediate(); });
     await act(() => setImmediate());
   };
-  return { root, show, chat, click, window };
+  const type = (value: string) => act(() => {
+    const input = root.querySelector<HTMLTextAreaElement>('.thread-dock textarea')!;
+    input.value = value;
+    input.dispatchEvent(new window.Event('input'));
+  });
+  return { root, show, chat, click, window, type };
 }
+
+test('a transient poll failure retires the previous reads and composer until both new reads confirm the draft target', async t => {
+  const stale = deferred<Response>(), directory = deferred<Response>(), thread = deferred<Response>();
+  let loading = false;
+  const writes: string[] = [];
+  const { chat, root, window, type, click } = mount(t, (path, init) => {
+    if (init.method === 'POST') writes.push(path);
+    if (path.includes('before=')) return stale.promise;
+    if (path.startsWith('/api/conversations?')) return loading ? directory.promise : Response.json(list);
+    return loading ? thread.promise : Response.json(history);
+  });
+  await chat();
+  await type('Waiting');
+  const old = root.querySelector('form.local-chat-composer')!;
+  await click('.thread-more');
+  await chat(overview, live, true);
+  assert.equal(root.querySelector('.thread-stream, .conversation-row, .thread-dock'), null);
+  loading = true;
+  await chat();
+  await act(async () => {
+    stale.resolve(Response.json({ ...history, items: [{ ...message, text: 'Old response' }] }));
+    old.dispatchEvent(new window.Event('submit', { cancelable: true }));
+    await setImmediate();
+  });
+  assert.equal(root.querySelector('.thread-dock'), null);
+  await act(async () => { directory.resolve(Response.json(list)); await setImmediate(); });
+  assert.ok(root.querySelector('.conversation-row'));
+  assert.equal(root.querySelector('.thread-dock'), null);
+  await act(async () => { thread.resolve(Response.json(history)); await setImmediate(); });
+  assert.equal(root.querySelector<HTMLTextAreaElement>('.thread-dock textarea')?.value, 'Waiting');
+  assert.doesNotMatch(root.textContent!, /Old response/);
+  assert.deepEqual(writes, []);
+});
+
+for (const cause of ['database', 'forget', 'config', 'live forget', 'directory revision', 'account', 'room', 'instance', 'revocation']) {
+  test('a draft cannot cross ' + cause + ' while the overview is stale', async t => {
+    const target = { ...room };
+    let revision = 'r';
+    const { root, chat, type } = mount(t, path => Response.json(path.startsWith('/api/conversations?')
+      ? { ...list, items: [target], revision } : { ...history, conversation: target, revision }));
+    await chat();
+    await type('Prior binding');
+    const next = structuredClone(overview);
+    const instance = next.onboarding.localChatInstances[0]!;
+    await chat(overview, live, true);
+    if (cause === 'database') next.forgetRevision.dbId = 'replaced';
+    if (cause === 'forget') next.forgetRevision.forgetSeq++;
+    if (cause === 'config') next.config.hash = 'new';
+    if (cause === 'live forget') await chat(overview, { ...live, items: [
+      { type: 'system', title: 'memory_forgotten', id: 'trace:71' },
+    ] }, true);
+    if (cause === 'directory revision') revision = 'restored';
+    if (cause === 'account') instance.accountId = target.accountId = 'new';
+    if (cause === 'room') instance.defaultRoom = target.roomId = 'new';
+    if (cause === 'instance') instance.instanceId = target.instanceId = 'new';
+    if (cause === 'revocation') {
+      target.readOnly = true;
+      await chat();
+      assert.equal(root.querySelector('.thread-dock'), null);
+      target.readOnly = false;
+    }
+    // Even a reused opaque key must never route drafts across bindings.
+    target.conversationRef = 'local:' + target.accountId + ':private:' + target.roomId;
+    await chat(next);
+    assert.equal(root.querySelector<HTMLTextAreaElement>('.thread-dock textarea')?.value, '');
+    assert.doesNotMatch(root.textContent!, /Prior binding/);
+  });
+}
+
+test('a late matching receipt clears only the dispatched draft even if the poll recovers first', async t => {
+  const receipt = deferred<Response>();
+  const writes: string[] = [];
+  const { chat, root, window, type } = mount(t, (path, init) => {
+    if (init.method === 'POST') { writes.push(path); return receipt.promise; }
+    return Response.json(path.startsWith('/api/conversations?') ? list : history);
+  });
+  await chat();
+  await type('Send once');
+  await act(async () => {
+    root.querySelector('.local-chat-composer')!.dispatchEvent(new window.Event('submit', { cancelable: true }));
+    await setImmediate();
+  });
+  await chat(overview, live, true);
+  await chat();
+  assert.equal(root.querySelector('.thread-dock'), null);
+  await act(async () => {
+    receipt.resolve(Response.json({ ok: true, messageId: 'm1', conversation: room.conversationRef,
+      roomType: 'private', roomId: room.roomId }));
+    await setImmediate();
+  });
+  assert.equal(root.querySelector<HTMLTextAreaElement>('textarea')?.value, '');
+  assert.deepEqual(writes, ['/api/apps/home/local-chat']);
+});
 
 test('conversation keys stay opaque, a mismatched response cannot open a composer or expose history, and a new app is read-only', async t => {
   const paths: string[] = [];

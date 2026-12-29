@@ -82,7 +82,7 @@ async function run(width, lang, colorScheme) {
     provenance: { verified: true, triggerKinds: ['life_wake'] }, detail: { recordId: 'private-record-' + index },
   }));
   let revision = 'r1', conflict = false, denied = false, offline = false, historyDenied = false;
-  let slow, release, stalled;
+  let slow, release, stalled, failNextOverview = false;
   page.on('pageerror', error => failures.push(error.message));
   page.on('console', msg => { if (/secret_account_|private_slot_|private-record-|raw-request/.test(msg.text())) failures.push('leak'); });
   await context.route('**/*', async route => {
@@ -98,6 +98,10 @@ async function run(width, lang, colorScheme) {
       return reply({ ok: true, conversation: rooms[0].conversationRef, roomType: 'private', roomId: 'main', messageId: 'sent' });
     }
     reads.push(path + url.search);
+    if (path === '/api/overview' && failNextOverview) {
+      failNextOverview = false;
+      return reply({}, 503);
+    }
     if (path === '/api/overview') return reply(overview);
     if (path === '/api/life-feed') return reply({ revision, items: moments.filter(row => ['all', row.category].includes(query.get('category'))) });
     if (path === '/api/conversations') {
@@ -204,11 +208,35 @@ async function run(width, lang, colorScheme) {
     await dock.locator('input[type=text]').fill(txt('Sky', '云舟'));
     await page.locator('.sender-toggle').click();
     assert.equal((await dock.boundingBox()).height, initialHeight);
+    if (mobile) await back();
+    await row(5).click();
+    await dock.locator('.local-chat-speakers button').nth(1).click();
+    await dock.locator('input[name=addressed]').check();
+    await input.fill('group draft');
+    if (mobile) await back();
+    await row(0).click();
     await input.fill('draft only');
     await page.locator('.thread-dock input[type=file]').setInputFiles({
       name: 'test.png', mimeType: 'image/png', buffer: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRnkAAAAASUVORK5CYII=', 'base64'),
     });
     await page.locator('.local-chat-attachments img').waitFor();
+    // One failed status poll, with the event stream still connected.
+    failNextOverview = true;
+    await page.evaluate(() => window.dispatchEvent(new Event('online')));
+    await page.locator('.refresh-error').waitFor();
+    assert.equal(await page.locator('.thread-stream, .thread-dock, .conversation-row').count(), 0);
+    await page.keyboard.press('Enter');
+    await page.locator('.refresh-error button').click();
+    await input.waitFor();
+    assert.equal(await input.inputValue(), 'draft only');
+    assert.equal(await dock.locator('.local-chat-attachments img').count(), 1);
+    if (mobile) await back();
+    await row(5).click();
+    assert.equal(await input.inputValue(), 'group draft');
+    assert.equal(await dock.locator('.local-chat-attachments img').count(), 0);
+    assert.equal(await dock.locator('.local-chat-speakers button[aria-pressed=true]').getAttribute('title'), 'Bob');
+    assert.ok(await dock.locator('input[name=addressed]').isChecked());
+    await input.fill('');
     if (mobile) await back();
     await row(1).click();
     await page.locator('.thread-readonly').waitFor();
