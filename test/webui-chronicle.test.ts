@@ -218,6 +218,28 @@ test('the date picker merges indexed streams through the last requested day, inc
   assert.doesNotMatch(plans.join('\n'), /^SCAN events\b/m);
 });
 
+test('the picker reads bounded forward ranges once, including sparse and cross-day rest backlogs', t => {
+  const { store, reader, message } = fixture(t);
+  const oneDay = 86_400_000;
+  message(midnight - 100 * oneDay);
+  message(midnight - 35 * oneDay, 'Own', true);
+  for (const minutes of [0, 14, 16, 30]) message(midnight + minutes * 60_000);
+  const at = halfPast - 11 * oneDay;
+  store.receive({ key: 'catch-up', kind: 'rest_backlog', text: '', at,
+    payload: { since: at - 2 * 3_600_000, until: at, chats: [] } }, true);
+  message(midnight + 40 * oneDay, 'Own', true);
+  const prepare = t.mock.method(DatabaseSync.prototype, 'prepare');
+  const days = reader.chronicleDays(4);
+  prepare.mock.restore();
+  assert.deepEqual(days.map(item => item.day), [day, '2026-06-21', '2026-06-20', '2026-03-24']);
+  for (const entry of days) assert.equal(reader.chronicle({ day: entry.day }).items.length, entry.totalItems);
+  for (let limit = 1; limit <= 4; limit++) assert.deepEqual(reader.chronicleDays(limit), days.slice(0, limit));
+  const plans = prepare.mock.calls.flatMap(({ arguments: [sql] }) =>
+    store.db.prepare('EXPLAIN QUERY PLAN ' + sql).all().map(row => String(row.detail)));
+  assert.doesNotMatch(plans.join('\n'), /USING INDEX event_conversation /);
+  assert.ok(plans.some(line => line.includes('events_pending (status=? AND at>? AND at<?)')));
+});
+
 test('only the first chronicle request scans the archive, then the covering index supplies candidates', t => {
   const { store, reader } = fixture(t);
   t.mock.timers.enable({ apis: ['Date'], now: halfPast });
@@ -238,6 +260,25 @@ test('only the first chronicle request scans the archive, then the covering inde
     store.db.prepare('EXPLAIN QUERY PLAN ' + sql).all().map(row => String(row.detail)));
   assert.equal(plans.filter(line => line === 'SCAN context_records').length, 1);
   assert.ok(plans.some(line => line.startsWith('SCAN context_records USING COVERING INDEX')));
+});
+
+test('the picker and quiet days need no repeated activity reads, but a wake still resolves its current sources', t => {
+  const { store, reader } = fixture(t);
+  t.mock.timers.enable({ apis: ['Date'], now: halfPast });
+  store.schedule('Sleep', 'life', halfPast, [], true);
+  const wake = store.receive({ key: 'wake', kind: 'wake', at: midnight - 500, text: 'Reading', payload: { wakeKind: 'life' } })!;
+  const [id] = store.archiveContext([{ role: 'toolResult', toolName: 'set_activity', toolCallId: 'read',
+    timestamp: halfPast, isError: false, content: [{ type: 'text', text: '{"activity":"Story"}' }] }], [wake.id]);
+  const days = reader.chronicleDays();
+  const reads = t.mock.method(StatementSync.prototype, 'all');
+  assert.deepEqual(reader.chronicleDays(), days);
+  reader.chronicle({ day });
+  reads.mock.restore();
+  assert.ok(!reads.mock.calls.some(call => call.result?.some(row => row.id === id)));
+  const previous = () => reader.chronicle({ day: '2026-07-01' }).items.find(item => item.kind === 'life_wake');
+  assert.equal(previous()?.activity, 'Story');
+  store.db.prepare("UPDATE context_records SET source_ids='[]' WHERE id=?").run(id!);
+  assert.equal(previous()?.activity, undefined);
 });
 
 test('a cold day preview serves verified entries before archive inspection and a warm read includes later changes', t => {

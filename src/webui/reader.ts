@@ -2,7 +2,7 @@ import { subscription } from '../oauth-store.js';
 import { createHash } from 'node:crypto';
 import { existsSync, statSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
+import { DatabaseSync, type SQLOutputValue } from 'node:sqlite';
 import { inspectChronicleMedia, unrelatedHeader } from './chronicle-media.js';
 import { isRealDirectoryPath, readVerifiedRegularFile } from './fs-guards.js';
 import { alive } from './process.js';
@@ -141,7 +141,7 @@ export interface ChronicleReport {
 }
 
 export type ChronicleConfig = Partial<Pick<Config, 'timeZone' | 'identity' | 'uiLanguage'>> & { drawingDirectory?: string };
-type ChronicleArchive = { dbId: string; forgetSeq: number; ids: Set<string>; excluded?: Set<string> };
+type ChronicleArchive = { dbId: string; forgetSeq: number; ids: Set<string>; activities: Set<string>; excluded?: Set<string> };
 
 export interface PersonSummary {
   personRef: string;
@@ -470,7 +470,7 @@ export class LifeReader {
   private chronicleMedia(db: DatabaseSync) {
     const dbId = this.databaseId(), forgetSeq = readSetting(db, 'forgetSeq', 0);
     if (this.unrelatedMedia?.dbId !== dbId || this.unrelatedMedia.forgetSeq !== forgetSeq) {
-      this.unrelatedMedia = { dbId, forgetSeq, ids: new Set() };
+      this.unrelatedMedia = { dbId, forgetSeq, ids: new Set(), activities: new Set() };
     }
     return this.unrelatedMedia;
   }
@@ -482,8 +482,7 @@ export class LifeReader {
       db.exec('BEGIN');
       const days = new Map<string, ChronicleDay>();
       const date = calendar(config.timeZone);
-      visitChronicle(db, config.directory, date, this.chronicleMedia(db), {}, (at, kind) => {
-        const day = date(at);
+      const count = (day: string, kind: ChronicleTimelineItem['kind']) => {
         const entry = days.get(day) ?? { day, totalItems: 0, diaryCount: 0, drawingCount: 0, growthCount: 0, lifeWakeCount: 0, socialCount: 0 };
         entry.totalItems++;
         if (kind === 'diary') entry.diaryCount++;
@@ -492,7 +491,9 @@ export class LifeReader {
         if (kind === 'life_wake') entry.lifeWakeCount++;
         if (kind === 'social') entry.socialCount++;
         days.set(day, entry);
-      }, undefined, limit);
+      };
+      const index = visitEventDays(db, date, limit, count);
+      visitChronicle(db, config.directory, date, this.chronicleMedia(db), {}, (at, kind) => count(date(at), kind), index);
       return [...days.values()].sort((a, b) => b.day.localeCompare(a.day)).slice(0, limit);
     }, []);
   }
@@ -1626,18 +1627,18 @@ function evidenceReader(db: DatabaseSync) {
 }
 
 /** Share the selection and grouping rules with the date index. The index never builds cards or reads evidence. */
-function visitChronicle(db: DatabaseSync, directory: string, date: Calendar, archive: ChronicleArchive | undefined, options: ChronicleOptions, visit: Visit, range?: DayRange, dayLimit?: number) {
+function visitChronicle(db: DatabaseSync, directory: string, date: Calendar, archive: ChronicleArchive | undefined, options: ChronicleOptions, visit: Visit, window: DayRange | ReturnType<typeof visitEventDays>) {
+  const range = 'start' in window ? window : undefined;
+  const index = 'backlogs' in window ? window : undefined;
   const bounds = range ? [range.start, range.end] : [];
   const within = (column: string) => range ? `${column} >= ? AND ${column} < ?` : '1';
   const includeFiction = options.includeFiction !== false;
   const includeSocial = options.includeSocial !== false;
   const history = archive && lifeHistory(db, archive, range);
-  // For counts only, establish the oldest day that can still enter the picker.
-  // Cards keep their existing tie order (rest, pursuits, events).
-  const oldest = !range ? visitEvents(db, new Map(), includeSocial, date, visit, undefined, dayLimit) : undefined;
-  visitRest(db, history, includeSocial, date, visit, range, oldest);
+  const oldest = index?.oldest;
+  visitRest(db, history, includeSocial, date, visit, window);
   const active = history ? visitPursuits(db, history, includeFiction, visit, range) : [];
-  if (range) visitEvents(db, history?.activity ?? new Map(), includeSocial, date, visit, range);
+  if (range) visitEvents(db, history?.activity ?? new Map(), includeSocial, visit, range);
 
   const library = new DrawingLibrary(db, readSetting<string>(db, 'galleryDirectory') ?? directory);
   if (library.exists()) {
@@ -1690,39 +1691,81 @@ function eventStreams(select: (where: string) => string) {
   return ['pending', 'processing', 'processed'].map(status => select(`status='${status}'`)).join(' UNION ALL ');
 }
 
-function visitEvents(db: DatabaseSync, activity: Map<string, string>, social: boolean, date: Calendar, visit: Visit, range?: DayRange, dayLimit = Infinity) {
-  const bounds = range ? [range.start, range.end] : [];
+const chronicleActions = `conversation IS NOT NULL AND status IN ('success','pending','unknown')
+  AND coalesce(json_extract(result,'$.redacted'),0)=0`;
+const socialWindowMs = 15 * 60_000;
+
+function chronicleEvents(social: boolean) {
   const incoming = `conversation_ref IS NOT NULL AND (kind='message' OR kind LIKE 'notice:%' OR kind LIKE 'request:%')
     AND ${nonEphemeralEventSql} AND NOT ${transportEventSql} AND coalesce(json_extract(source,'$.own'),0)=0`;
+  return `(kind='wake' AND json_extract(payload,'$.wakeKind')='life')
+    OR (kind GLOB 'app:*:*' AND NOT (kind GLOB 'app:*:drawing' AND
+      (kind IN ('app:drawing:drawing','app:gallery:drawing') OR coalesce(json_extract(payload,'$.app'),'') IN ('drawing','gallery'))))
+    ${social ? `OR (${incoming})` : ''}`;
+}
+
+type BacklogRows = Record<string, SQLOutputValue>[];
+
+/** Seek over gaps using only the time indexes. Within each span of complete
+ * civil days read forwards, in the usual insertion order, including backlogs
+ * so the picker never has to walk the same event pages a second time. */
+function visitEventDays(db: DatabaseSync, date: Calendar, remaining: number, count: (day: string, kind: ChronicleTimelineItem['kind']) => void) {
+  const latest = db.prepare(`${eventStreams(where => `SELECT at FROM events WHERE ${where} AND at<:end`)}
+    UNION ALL SELECT created_at FROM actions WHERE created_at<:end ORDER BY at DESC LIMIT 1`);
+  const events = eventStreams(where => `SELECT at,conversation_ref AS chat,kind,
+      CASE WHEN kind='rest_backlog' THEN payload END AS payload FROM events
+    WHERE ${where} AND at>=:start AND at<:end AND
+      ((conversation_ref IS NULL AND kind='rest_backlog') OR ${chronicleEvents(true)})`);
+  const rows = db.prepare(`${events} UNION ALL SELECT created_at,conversation,'social',NULL FROM actions
+    WHERE created_at>=:start AND created_at<:end AND ${chronicleActions} ORDER BY at`);
+  const backlogs: BacklogRows = [];
+  let end = Number.MAX_SAFE_INTEGER;
+  while (remaining > 0) {
+    const last = latest.get({ end });
+    if (!last) return { backlogs, oldest: undefined };
+    // The span is just a batching hint. Only actual qualifying days count,
+    // including through DST, gaps, and days containing only filtered rows.
+    const start = chronicleRange(date(Number(last.at) - (Math.min(remaining, 365) - 1) * 86_400_000), date).start;
+    const windows = new Map<string, number>();
+    let day = '', through = -Infinity;
+    for (const row of rows.iterate({ start, end })) {
+      const at = Number(row.at), kind = String(row.kind);
+      if (at >= through) {
+        day = date(at);
+        through = chronicleRange(day, date).end;
+        windows.clear();
+        remaining--;
+      }
+      if (kind === 'rest_backlog') backlogs.push(row);
+      else if (kind === 'wake' || kind.startsWith('app:')) count(day, kind === 'wake' ? 'life_wake' : 'online');
+      else {
+        const chat = String(row.chat);
+        if (at - (windows.get(chat) ?? -Infinity) < socialWindowMs) continue;
+        windows.set(chat, at);
+        count(day, 'social');
+      }
+    }
+    end = start;
+  }
+  return { backlogs, oldest: end };
+}
+
+function visitEvents(db: DatabaseSync, activity: Map<string, string>, social: boolean, visit: Visit, range: DayRange) {
+  const bounds = [range.start, range.end];
   // A capability can record its caller's operation instead of the underlying send. Project only
   // delivery evidence, never the receipt payload. A bare "ok" also occurs on reactions.
-  const receipt = range ? `(coalesce(nullif(json_extract(result,'$.message_id'),''),nullif(json_extract(result,'$.messageId'),'')) IS NOT NULL
-    OR (json_extract(result,'$.ok')=1 AND json_extract(result,'$.conversation')=conversation))` : '0';
+  const receipt = `(coalesce(nullif(json_extract(result,'$.message_id'),''),nullif(json_extract(result,'$.messageId'),'')) IS NOT NULL
+    OR (json_extract(result,'$.ok')=1 AND json_extract(result,'$.conversation')=conversation))`;
   const outgoing = `UNION ALL SELECT id,created_at,conversation,kind,status,${receipt} FROM actions
-      WHERE conversation IS NOT NULL AND status IN ('success','pending','unknown')
-      AND coalesce(json_extract(result,'$.redacted'),0)=0 ${range ? 'AND created_at>=? AND created_at<?' : ''}`;
-  const events = (where: string) => `SELECT id,at,conversation_ref AS chat,kind,NULL AS outcome,0 AS receipt FROM events
-    WHERE ${where} AND (
-      (kind='wake' AND json_extract(payload,'$.wakeKind')='life')
-      OR (kind GLOB 'app:*:*' AND NOT (kind GLOB 'app:*:drawing' AND
-        (kind IN ('app:drawing:drawing','app:gallery:drawing') OR coalesce(json_extract(payload,'$.app'),'') IN ('drawing','gallery'))))
-      ${social ? `OR (${incoming})` : ''})`;
-  // Merge ordered index scans instead of sorting all events before the picker can stop.
-  const incomingRows = range ? events(chronicleEventRange) : eventStreams(events);
-  const rows = db.prepare(`${incomingRows} ${social ? outgoing : ''} ORDER BY ${range ? 'at,id' : 'at DESC'}`)
+      WHERE ${chronicleActions} AND created_at>=? AND created_at<?`;
+  const rows = db.prepare(`SELECT id,at,conversation_ref AS chat,kind,NULL AS outcome,0 AS receipt FROM events
+    WHERE ${chronicleEventRange} AND (${chronicleEvents(social)}) ${social ? outgoing : ''} ORDER BY at,id`)
     .iterate(...bounds, ...(social ? bounds : []));
   const detail = db.prepare('SELECT text,payload FROM events WHERE id=?');
   const windows = new Map<string, Extract<ChronicleTimelineItem, { kind: 'social' }>>();
   const names = new Map<string, string>();
-  let start = range?.start ?? Infinity;
   for (const row of rows) {
     const at = Number(row.at), id = String(row.id), kind = String(row.kind);
-    if (at < start) {
-      // Every qualifying event day contributes a card. Other sources can only push older days out.
-      if (--dayLimit < 0) return start;
-      windows.clear();
-      start = chronicleRange(date(at), date).start;
-    }
     if (!row.outcome && (kind === 'wake' || kind.startsWith('app:'))) {
       visit(at, kind === 'wake' ? 'life_wake' : 'online', () => {
         const event = detail.get(id)!;
@@ -1739,16 +1782,13 @@ function visitEvents(db: DatabaseSync, activity: Map<string, string>, social: bo
     }
     const conversation = String(row.chat);
     let window = windows.get(conversation);
-    // Greedy packing from either end gives the same count of 15-minute windows.
-    // Only the picker counts backwards. Cards still start at the first interaction.
-    if (!window || Math.abs(at - window.at) >= 15 * 60_000) {
-      if (range && !names.has(conversation)) names.set(conversation, readConversationName(db, conversation) ?? conversation);
+    if (!window || at - window.at >= socialWindowMs) {
+      if (!names.has(conversation)) names.set(conversation, readConversationName(db, conversation) ?? conversation);
       window = { kind: 'social', id: `chat:${row.id}`, at, endAt: at, title: names.get(conversation) ?? '', fictional: false,
         conversation, messages: 0, notices: 0, repliesSent: 0, otherActions: 0, unconfirmed: 0 };
       windows.set(conversation, window);
       visit(at, 'social', () => window!);
     }
-    if (!range) continue; // The picker needs only the window's existence, not its receipts.
     window.endAt = at;
     if (!row.outcome) {
       if (row.kind === 'message') window.messages++;
@@ -1762,7 +1802,6 @@ function visitEvents(db: DatabaseSync, activity: Map<string, string>, social: bo
       else window.otherActions++;
     }
   }
-  return dayLimit === 0 ? start : undefined;
 }
 
 function archiveSources(db: DatabaseSync, range?: DayRange) {
@@ -1811,7 +1850,9 @@ function lifeHistory(db: DatabaseSync, archive: ChronicleArchive, range?: DayRan
   const pending: number[] = [];
   if (archive.excluded) {
     for (const row of db.prepare('SELECT rowid,id FROM context_records ORDER BY id').iterate()) {
-      if (!archive.excluded.has(String(row.id)) && !unrelatedMedia.has(String(row.id))) pending.push(Number(row.rowid));
+      const id = String(row.id);
+      if (archive.excluded.has(id) || unrelatedMedia.has(id) || (!hasWake && archive.activities.has(id))) continue;
+      pending.push(Number(row.rowid));
     }
   }
   const largeRecord = db.prepare(`SELECT message FROM context_records WHERE rowid=? AND (${relevant})`);
@@ -1850,7 +1891,12 @@ function lifeHistory(db: DatabaseSync, archive: ChronicleArchive, range?: DayRan
     }
     matched.add(String(row.id));
     const message = safeParse<Record<string, any>>(raw, {});
-    if (!hasWake && message.toolName === 'set_activity') continue;
+    if (message.role === 'toolResult' && message.toolName === 'set_activity') {
+      // The content ID identifies the tool, not which wake its mutable sources cite.
+      const id = String(row.id);
+      if (archive.activities.size < 16384 && /^ctx:[a-f0-9]{64}$/.test(id)) archive.activities.add(id);
+      if (!hasWake) continue;
+    }
     if (message.role === 'assistant') {
       for (const call of message.content ?? []) {
         if (call.type === 'toolCall' && call.name === 'finish_activity') {
@@ -1918,7 +1964,8 @@ function visitPursuits(db: DatabaseSync, history: ReturnType<typeof lifeHistory>
   return active;
 }
 
-function visitRest(db: DatabaseSync, history: ReturnType<typeof lifeHistory> | undefined, social: boolean, date: Calendar, visit: Visit, range?: DayRange, oldest?: number) {
+function visitRest(db: DatabaseSync, history: ReturnType<typeof lifeHistory> | undefined, social: boolean, date: Calendar, visit: Visit, window: DayRange | ReturnType<typeof visitEventDays>) {
+  const range = 'start' in window ? window : undefined;
   const now = Date.now(), restingSince = readSetting<number | null>(db, 'restingSince', null);
   const inside = (at: number) => !range || (range.start <= at && at < range.end);
   const plans = new Map<string, { startAt: number; endAt: number }[]>();
@@ -1949,11 +1996,10 @@ function visitRest(db: DatabaseSync, history: ReturnType<typeof lifeHistory> | u
   const earlier = new Map<string, { startAt: number; endAt: number; at: number }>();
   // The runtime stamps a backlog at its end. Later ones can span this day,
   // earlier ones cannot. A preview shows only the day's actual catch-ups.
-  const since = range?.start ?? oldest;
-  const bounds = since === undefined ? [] : !history && range ? [since, range.end] : [since];
-  for (const row of db.prepare(`SELECT id,at,payload,status FROM events
-    WHERE conversation_ref IS NULL AND kind='rest_backlog' ${bounds.length ? 'AND at>=?' : ''}
-      ${bounds.length === 2 ? 'AND at<?' : ''} ORDER BY at`).iterate(...bounds)) {
+  const rows = 'backlogs' in window ? window.backlogs : db.prepare(`SELECT id,at,payload,status FROM events
+    WHERE conversation_ref IS NULL AND kind='rest_backlog' AND at>=? ${history ? '' : 'AND at<?'} ORDER BY at`)
+    .iterate(window.start, ...(history ? [] : [window.end]));
+  for (const row of rows) {
     const at = Number(row.at);
     const data = safeParse<Record<string, any>>(row.payload, {});
     const startAt = Number.isSafeInteger(data.since) ? Number(data.since) : undefined;
