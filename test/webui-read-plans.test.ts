@@ -9,6 +9,35 @@ import { Store } from '../src/store.js';
 import { LifeReader } from '../src/webui/reader.js';
 import { config } from './helpers.js';
 
+test('recent overview events merge the indexed lifecycle states and retain insertion order on ties', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'qiuyue-recent-events-'));
+  const path = join(dir, 'life.sqlite');
+  const store = new Store(path);
+  t.after(() => { store.close(); rmSync(dir, { recursive: true, force: true }); });
+  const add = store.db.prepare(`INSERT INTO events(id, source_key, kind, at, text, payload, status, source, actor_ref, conversation_ref)
+    VALUES (?, ?, 'message', ?, 'text', '{}', ?, ?, 'actor', 'chat')`);
+  add.run('old', 'old', 1, 'processed', '{"actorName":"Someone","conversationName":"Room"}');
+  add.run('first', 'first', 10, 'processed', '{}');
+  add.run('second', 'second', 10, 'pending', '{}');
+  add.run('third', 'third', 10, 'processing', '{}');
+  add.run('new', 'new', 11, 'processing', '{}');
+  add.run('transport', 'transport', 13, 'processed', '{"attention":"transport"}');
+  add.run('typing', 'typing', 12, 'pending', '{"ephemeral":true}');
+
+  const reader = new LifeReader(path);
+  const prepare = t.mock.method(DatabaseSync.prototype, 'prepare');
+  const rows = reader.recentEvents(3);
+  prepare.mock.restore();
+  assert.deepEqual(rows.map(row => row.id), ['new', 'first', 'second']);
+  assert.ok(rows.every(row => row.actorName === 'Someone' && row.conversationName === 'Room'));
+  assert.deepEqual(reader.recentEvents().map(row => row.id), ['new', 'first', 'second', 'third', 'old']);
+  const plans = prepare.mock.calls.flatMap(({ arguments: [sql] }) =>
+    store.db.prepare('EXPLAIN QUERY PLAN ' + sql).all().map(row => String(row.detail)));
+  assert.doesNotMatch(plans.join('\n'), /^SCAN events\b|^USE TEMP B-TREE FOR ORDER BY$/m);
+  assert.equal(plans.filter(line => line.includes('USING INDEX event_actor ')).length, 1);
+  assert.equal(plans.filter(line => line.includes('USING INDEX event_conversation ')).length, 1);
+});
+
 test('health and cost analytics avoid scanning unrelated action, trace and vector rows', t => {
   const dir = mkdtempSync(join(tmpdir(), 'qiuyue-read-plans-'));
   const cfg = config();

@@ -1048,13 +1048,25 @@ export class LifeReader {
   recentEvents(limit = 40) {
     return this.read(db => {
       const capped = Math.min(Math.max(1, Number(limit) || 40), 150);
-      const rows = db.prepare(`SELECT id, kind, at, text, status, conversation_ref, actor_ref, source FROM events WHERE NOT ${transportEventSql} AND ${nonEphemeralEventSql} ORDER BY at DESC LIMIT ?`).all(capped);
+      // The overview can ask for this while the live feed connects. Let LIMIT
+      // stop the index merge, preserving the original table order for ties.
+      const events = eventStreams(where => `SELECT id, kind, at, text, status, conversation_ref, actor_ref, source, rowid AS position
+        FROM events WHERE ${where} AND NOT ${transportEventSql} AND ${nonEphemeralEventSql}`);
+      const rows = db.prepare(`${events} ORDER BY at DESC, position LIMIT ?`).all(capped);
+      const names = (read: typeof readConversationName) => {
+        const cache = new Map<string, string | undefined>();
+        return (ref: string) => {
+          if (!cache.has(ref)) cache.set(ref, read(db, ref));
+          return cache.get(ref);
+        };
+      };
+      const conversationLabel = names(readConversationName), actorLabel = names(readLatestActorName);
       return rows.map(row => {
         const conversation = row.conversation_ref ? String(row.conversation_ref) : undefined;
         const actor = row.actor_ref ? String(row.actor_ref) : undefined;
         const evSource = row.source ? safeParse<Record<string, any>>(row.source, {}) : {};
-        const conversationName = typeof evSource.conversationName === 'string' ? evSource.conversationName : conversation ? readConversationName(db, conversation) : undefined;
-        const actorName = typeof evSource.actorName === 'string' ? evSource.actorName : actor ? readLatestActorName(db, actor) : undefined;
+        const conversationName = typeof evSource.conversationName === 'string' ? evSource.conversationName : conversation ? conversationLabel(conversation) : undefined;
+        const actorName = typeof evSource.actorName === 'string' ? evSource.actorName : actor ? actorLabel(actor) : undefined;
         return {
           id: String(row.id),
           kind: String(row.kind),
@@ -1653,6 +1665,12 @@ function visitChronicle(db: DatabaseSync, directory: string, date: Calendar, unr
 // Include all three lifecycle states so SQLite can seek the existing events_pending(status, at) index.
 const chronicleEventRange = "status IN ('pending','processing','processed') AND at>=? AND at<?";
 
+// A single status IN (...) can still sort the entire history. Each equality
+// lets SQLite merge one time-ordered stream from events_pending(status, at).
+function eventStreams(select: (where: string) => string) {
+  return ['pending', 'processing', 'processed'].map(status => select(`status='${status}'`)).join(' UNION ALL ');
+}
+
 function visitEvents(db: DatabaseSync, activity: Map<string, string>, social: boolean, date: Calendar, visit: Visit, range?: DayRange, dayLimit = Infinity) {
   const bounds = range ? [range.start, range.end] : [];
   const incoming = `conversation_ref IS NOT NULL AND (kind='message' OR kind LIKE 'notice:%' OR kind LIKE 'request:%')
@@ -1671,8 +1689,7 @@ function visitEvents(db: DatabaseSync, activity: Map<string, string>, social: bo
         (kind IN ('app:drawing:drawing','app:gallery:drawing') OR coalesce(json_extract(payload,'$.app'),'') IN ('drawing','gallery'))))
       ${social ? `OR (${incoming})` : ''})`;
   // Merge ordered index scans instead of sorting all events before the picker can stop.
-  const incomingRows = range ? events(chronicleEventRange) :
-    ['pending', 'processing', 'processed'].map(status => events(`status='${status}'`)).join(' UNION ALL ');
+  const incomingRows = range ? events(chronicleEventRange) : eventStreams(events);
   const rows = db.prepare(`${incomingRows} ${social ? outgoing : ''} ORDER BY ${range ? 'at,id' : 'at DESC'}`)
     .iterate(...bounds, ...(social ? bounds : []));
   const detail = db.prepare('SELECT text,payload FROM events WHERE id=?');
