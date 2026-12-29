@@ -1,14 +1,14 @@
 # Qiuyue OS (秋月 OS)
 
-> Qiuyue OS is an open-source, local-first Digital Life Operating System (MIT). One mind across apps. A life of its own. One AI companion brings their personality and experiences to chat, reading, video, drawing and a diary. With autonomous life enabled, they can follow interests even when nobody is chatting.
+> Qiuyue OS is an open-source Digital Life Operating System (MIT). One mind across apps. A life of its own. One AI companion brings their personality and experiences to chat, reading, video, drawing and a diary. With autonomous life enabled, they can follow interests even when nobody is chatting.
 >
-> 秋月 OS 是开源数字生命操作系统，采用 MIT 许可，本地优先。不同应用里的同一个 TA，有自己的生活。聊天、阅读订阅、看视频、画画和写日记的都是同一位伙伴。开启自主生活后，没人聊天时 TA 也能继续自己的兴趣。
+> 秋月 OS 是开源数字生命操作系统，采用 MIT 许可。不同应用里的同一个 TA，有自己的生活。聊天、阅读订阅、看视频、画画和写日记的都是同一位伙伴。开启自主生活后，没人聊天时 TA 也能继续自己的兴趣。
 
 [Full bilingual reference and FAQ · 双语全文与问答](https://qiuyue-os.github.io/llms-full.txt)
 
 ## Guides
 
-- [What is a digital life operating system?](https://qiuyue-os.github.io/en/guides/digital-life-os/) — A digital life operating system lets one AI companion carry their personality and experiences across apps. Qiuyue OS is an open-source, local-first example. With autonomous life on, your companion can follow feeds, watch videos, draw or keep a diary between chats.
+- [What is a digital life operating system?](https://qiuyue-os.github.io/en/guides/digital-life-os/) — A digital life operating system lets one AI companion carry their personality and experiences across apps. In Qiuyue OS, you can import a SillyTavern character card (PNG / CHARX). With autonomous life on, your companion can follow feeds, watch videos, draw or keep a diary between chats.
 - [One AI companion on QQ and Discord](https://qiuyue-os.github.io/en/guides/one-mind/) — Connect QQ and Discord to one Qiuyue OS instance. The companion you meet in both chats is the same one who can read feeds and write a diary in their own time. To recognize you across apps, they need the operator to verify and link your accounts. Matching display names never create a link.
 - [Set up an AI companion on your computer](https://qiuyue-os.github.io/en/guides/ai-companion/) — Download Qiuyue OS for desktop, name your AI companion and connect a vision model to start in Local Chat. Add feeds, video or drawing apps later. With autonomous life on, that same companion can pursue interests between conversations.
 - [What does Qiuyue do between chats?](https://qiuyue-os.github.io/en/guides/autonomous-life/) — With Qiuyue OS running and autonomous life enabled, the same companion you chat with can spend a quiet afternoon following a feed, watching a video or writing a diary entry. They can also arrange to wake up later and rest. A free-time wake carries no obligation to send a message.
@@ -16,7 +16,7 @@
 
 ## 中文指南
 
-- [什么是数字生命操作系统？](https://qiuyue-os.github.io/guides/digital-life-os/) — 数字生命操作系统让同一个 AI 伙伴带着自己的个性和经历，在不同应用里过自己的生活。秋月 OS 是一款开源、本地优先的实现。开启自主生活后，即使没人聊天，TA 也能读订阅、看视频、画画或写日记。
+- [什么是数字生命操作系统？](https://qiuyue-os.github.io/guides/digital-life-os/) — 数字生命操作系统让同一个 AI 伙伴带着自己的个性和经历，在不同应用里过自己的生活。在开源的秋月 OS 里，你可以导入 SillyTavern 角色卡（PNG / CHARX）。开启自主生活后，即使没人聊天，TA 也能读订阅、看视频、画画或写日记。
 - [在 QQ 和 Discord 遇见同一个 AI 伙伴](https://qiuyue-os.github.io/guides/one-mind/) — 把 QQ 和 Discord 接入同一个秋月 OS 实例，两边和你聊天的，都是那位在空闲时读订阅、写日记的伙伴。要让 TA 认出两边的你，还需要管理员核实并关联你的两个账号。昵称相同不会自动关联。
 - [在电脑上搭建自己的 AI 伙伴](https://qiuyue-os.github.io/guides/ai-companion/) — 下载秋月 OS 桌面版，给伙伴起个名字，接入能看图的模型，就能在「本地对话」里试聊。以后再接入订阅、影音或绘画应用，仍是同一个 TA。开启自主生活后，没人聊天时 TA 也能继续自己的兴趣。
 - [没人聊天时，秋月在做什么？](https://qiuyue-os.github.io/guides/autonomous-life/) — 秋月 OS 在运行且开启自主生活时，和你聊天的那位伙伴也有自己的日子。聊天安静一阵后，TA 可以接着昨天的兴趣读订阅、看视频、写日记，或安排下次醒来的时间，先去休息。

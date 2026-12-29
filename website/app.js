@@ -511,9 +511,14 @@ function renderDownloads() {
   }
   for (const link of $$('[data-installer]')) {
     const key = link.dataset.installer;
-    link.href = release.files[key].url;
-    link.title = release.files[key].name;
-    link.setAttribute('aria-label', [copy.action, $('span', link).textContent, $('small', link).textContent, release.tag].join(' '));
+    const file = release.files[key];
+    const label = [$('span', link).textContent, $('small', link).textContent, release.tag].join(' ');
+    link.href = file.url;
+    link.title = file.name;
+    link.setAttribute('aria-label', `${copy.action} ${label}`);
+    const mirror = $(`[data-mirror="${key}"]`, link.parentElement);
+    mirror.href = file.mirror;
+    mirror.setAttribute('aria-label', `${spec.text.quickMirror} · ${label}`);
     const primary = installer ? key === installer : key !== 'deb';
     link.classList.toggle('btn-primary', primary);
     link.classList.toggle('btn-line', !primary);
@@ -538,6 +543,7 @@ function renderDownloads() {
   }
   $('[data-t="ctaDownload"]').textContent = target ? copy.action : label;
   $('.download-info').hidden = !target;
+  $('[data-quick-mirror]').href = target ? release.files[installer].mirror : '#download';
   $('[data-target]').textContent = target
     ? [$('span', target).textContent, $('small', target).textContent, release.tag].join(' · ')
     : '';
@@ -558,9 +564,9 @@ for (const button of $$('[data-os]')) {
     renderDownloads();
   });
 }
-for (const link of $$('[data-installer]')) {
+for (const link of $$('[data-installer], [data-mirror]')) {
   link.addEventListener('click', () => {
-    selected = { os: link.closest('[data-system]').dataset.system, installer: link.dataset.installer };
+    selected = { os: link.closest('[data-system]').dataset.system, installer: link.dataset.installer || link.dataset.mirror };
     renderDownloads();
     if (downloadDialog.open) downloadDialog.close();
   });

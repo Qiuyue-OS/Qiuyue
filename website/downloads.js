@@ -15,7 +15,8 @@ export function desktopRelease(tag) {
   const files = {};
   for (const [key, suffix] of Object.entries(suffixes)) {
     const name = `QiuyueOS-${tag.slice(1)}-${suffix}`;
-    files[key] = { name, url: `${releases}/download/${tag}/${name}` };
+    const url = `${releases}/download/${tag}/${name}`;
+    files[key] = { name, url, mirror: `https://gh-proxy.org/${url}` };
   }
   return { tag, files, notes: `${releases}/tag/${tag}` };
 }

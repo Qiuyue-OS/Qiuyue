@@ -126,9 +126,9 @@
         "自主日常生活与时间轴「生活记录」（线上探索、跨天追求、写日记、自主休息）",
         "自然群聊接梗与主动保持沉默，配合「思考透视」查看每轮召回、习惯与动作",
         "本地 SQLite 长期记忆：支持外部证据溯源、版本对比修正、停用、级联删除与跨平台账号关联",
-        "内置 5 套中英双语预置人设、角色卡导入与独立存放的日常习惯演化",
+        "内置 5 套双语人设，支持导入 SillyTavern 角色卡（PNG / CHARX），日常习惯单独保存",
         "16 个真实可用应用（5 个内置应用 + 11 个官方应用包）及零依赖 MIT 开源 App SDK v3",
-        "本地优先运行：支持桌面安装包/便携版、Docker Compose 与 Node.js 24 源码部署，可接入云端或本地 Ollama 视觉模型"
+        "支持桌面安装包和便携版、Docker Compose 与 Node.js 24 源码部署，可接入云端或本地 Ollama 视觉模型"
       ],
       "author": { "@id": "https://qiuyue-os.github.io/#organization" },
       "publisher": { "@id": "https://qiuyue-os.github.io/#organization" }
@@ -227,11 +227,11 @@
         <p class="story-line" data-t="photoLine">第三天，秋月会发来什么？</p>
       </div>
       <div data-scene hidden>
-        <p class="story-title" data-lines="sketch"><span>她圈出了</span><span>一扇窗。</span></p>
+        <p class="story-title" data-lines="sketch"><span>秋月圈出了</span><span>一扇窗。</span></p>
         <p class="story-line" data-t="sketchLine">「整条街，我最喜欢这盏灯。」</p>
       </div>
       <div data-scene hidden>
-        <p class="story-title" data-lines="cover"><span>你的黄昏，</span><span>她的封面。</span></p>
+        <p class="story-title" data-lines="cover"><span>你的黄昏，</span><span>秋月的封面。</span></p>
         <p class="story-line" data-t="coverLine">「这张专辑就叫《为你留灯》。」</p>
       </div>
     </div>
@@ -288,7 +288,7 @@
           <a class="btn btn-primary" href="#download" data-download><svg aria-hidden="true"><use href="#i-down"/></svg><span data-t="ctaDownload">选择电脑系统</span></a>
           <a class="btn btn-line" href="#life"><span data-t="ctaProduct">探索功能</span><svg aria-hidden="true"><use href="#i-arrow"/></svg></a>
         </div>
-        <p class="download-info" hidden><span data-target></span><a data-choose href="#download" data-t="allSystems">其他系统</a></p>
+        <p class="download-info" hidden><span data-target></span><a data-quick-mirror href="#download" download target="_blank" rel="noopener noreferrer" data-t="quickMirror">国内加速 · gh-proxy.org</a><a data-choose href="#download" data-t="allSystems">其他系统</a></p>
         <p class="meta phrases" data-phrases="meta"><span class="nb">MIT 开源 ·</span> <span class="nb">Windows / macOS / Linux ·</span> <span class="nb">需自备能看图的模型</span></p>
       </div>
     </div>
@@ -308,7 +308,7 @@
     <div class="split-copy">
       <p class="label"><b>01</b><span data-t="lifeLabel">自主生活</span></p>
       <h2 id="h-life" data-lines="lifeHeading"><span>没人找时，</span><span>TA 忙自己的。</span></h2>
-      <p class="body phrases" data-phrases="lifeBody"><span class="nb">开启自主生活后，</span><span class="nb">TA 可以接着做昨天的事。</span><span class="nb">接好绘图模型，</span><span class="nb">秋月就能像故事里那样，</span><span class="nb">参考你发的照片画一张封面。</span><span class="nb">翻开</span><span class="nb">「生活记录」，</span><span class="nb">看看她今天做了什么。</span></p>
+      <p class="body phrases" data-phrases="lifeBody"><span class="nb">开启自主生活后，</span><span class="nb">TA 可以接着做昨天的事。</span><span class="nb">接好绘图模型，</span><span class="nb">秋月就能像故事里那样，</span><span class="nb">参考你发的照片画一张封面。</span><span class="nb">翻开</span><span class="nb">「生活记录」，</span><span class="nb">看看 TA 今天做了什么。</span></p>
       <div class="rows" role="tablist" aria-label="在生活记录里看" data-aria="lifeTabsAria" aria-orientation="vertical">
         <button type="button" role="tab" id="lt-online" aria-selected="true" aria-controls="day-card" data-focus="online"><b data-t="lifeTabOnlineTitle">找东西看</b><span data-t="lifeTabOnlineDesc">读网页、刷订阅和视频</span></button>
         <button type="button" role="tab" id="lt-pursuit" aria-selected="false" aria-controls="day-card" data-focus="pursuit" tabindex="-1"><b data-t="lifeTabPursuitTitle">追好几天的事</b><span data-t="lifeTabPursuitDesc">一部剧、一本书、一个爱好，记着做到哪了</span></button>
@@ -531,7 +531,8 @@
     <div class="split-copy head">
       <p class="label"><b>04</b><span data-t="personaLabel">人设</span></p>
       <h2 id="h-persona" data-lines="personaHeading"><span>人设由你写。</span></h2>
-      <p class="body phrases" data-phrases="personaBody"><span class="nb">五套现成人设可以直接用，</span><span class="nb">也能导入角色卡，</span><span class="nb">或从空白写起。</span><span class="nb">日常养成的习惯和印象单独存放，</span><span class="nb">不会改掉你写的底色。</span></p>
+      <p class="body"><strong data-t="personaImport">直接导入 SillyTavern 角色卡（PNG / CHARX）。</strong></p>
+      <p class="body phrases" data-phrases="personaBody"><span class="nb">也可以从空白写起，</span><span class="nb">或从五套现成人设里选一套。</span><span class="nb">日常养成的习惯和印象单独存放，</span><span class="nb">不会改掉你写的底色。</span></p>
       <a class="guide-link" href="guides/digital-life-os/" data-guide="digital-life-os"><span data-t="guide-digital-life-os">什么是数字生命操作系统？</span><svg aria-hidden="true"><use href="#i-arrow"/></svg></a>
     </div>
     <ul class="card personas" data-personas>
@@ -610,7 +611,7 @@
       <h2 id="h-start" data-lines="startHeading"><span>三步开始。</span></h2>
     </div>
     <ol class="steps">
-      <li class="card"><i>1</i><b data-t="step1Title">起个名字</b><span class="phrases" data-phrases="step1Desc"><span class="nb">选语言、</span><span class="nb">填名字，</span><span class="nb">人设之后随时改。</span></span></li>
+      <li class="card"><i>1</i><b data-t="step1Title">起个名字</b><span class="phrases" data-phrases="step1Desc"><span class="nb">选语言、</span><span class="nb">填名字，</span><span class="nb">写人设或导入 SillyTavern 角色卡，</span><span class="nb">预览后再保存。</span></span></li>
       <li class="card"><i>2</i><b data-t="step2Title">接一个能看图的模型</b><span class="phrases" data-phrases="step2Desc"><span class="nb">智谱、</span><span class="nb">Kimi、</span><span class="nb">通义千问、</span><span class="nb">DeepSeek、</span><span class="nb">Gemini、</span><span class="nb">OpenAI 等，</span><span class="nb">或本地 Ollama。</span></span></li>
       <li class="card"><i>3</i><b data-t="step3Title">打个招呼</b><span class="phrases" data-phrases="step3Desc"><span class="nb">打开本地对话就能聊，</span><span class="nb">不用先注册任何聊天账号。</span></span></li>
     </ol>
@@ -625,17 +626,23 @@
             <button type="button" data-os="linux" aria-pressed="false">Linux</button>
           </div>
           <p class="file" data-prompt hidden></p>
+          <p class="download-sources" data-t="downloadSources">GitHub 直连 · 第三方加速 gh-proxy.org</p>
           <div data-system="windows">
             <a class="btn btn-primary" data-installer="windows" download href="https://github.com/Qiuyue-OS/Qiuyue/releases/download/v0.2.0/QiuyueOS-0.2.0-win-x64-setup.exe"><svg aria-hidden="true"><use href="#i-down"/></svg><span>Windows x64</span><small>.exe</small></a>
+            <a class="btn btn-line" data-mirror="windows" download href="https://gh-proxy.org/https://github.com/Qiuyue-OS/Qiuyue/releases/download/v0.2.0/QiuyueOS-0.2.0-win-x64-setup.exe" target="_blank" rel="noopener noreferrer" data-t="mirror">国内加速</a>
           </div>
           <div data-system="mac">
             <a class="btn btn-primary" data-installer="apple" download href="https://github.com/Qiuyue-OS/Qiuyue/releases/download/v0.2.0/QiuyueOS-0.2.0-macos-arm64.dmg"><svg aria-hidden="true"><use href="#i-down"/></svg><span data-t="appleChip">Mac · Apple 芯片</span><small>.dmg</small></a>
+            <a class="btn btn-line" data-mirror="apple" download href="https://gh-proxy.org/https://github.com/Qiuyue-OS/Qiuyue/releases/download/v0.2.0/QiuyueOS-0.2.0-macos-arm64.dmg" target="_blank" rel="noopener noreferrer" data-t="mirror">国内加速</a>
             <a class="btn btn-primary" data-installer="intel" download href="https://github.com/Qiuyue-OS/Qiuyue/releases/download/v0.2.0/QiuyueOS-0.2.0-macos-x64.dmg"><svg aria-hidden="true"><use href="#i-down"/></svg><span data-t="intelChip">Mac · Intel 芯片</span><small>.dmg</small></a>
+            <a class="btn btn-line" data-mirror="intel" download href="https://gh-proxy.org/https://github.com/Qiuyue-OS/Qiuyue/releases/download/v0.2.0/QiuyueOS-0.2.0-macos-x64.dmg" target="_blank" rel="noopener noreferrer" data-t="mirror">国内加速</a>
             <p class="file" data-t="macHelp">点开左上角的苹果菜单，选「关于本机」。看到 Apple M1、M2 等就选 Apple 芯片，看到 Intel 就选 Intel 芯片。</p>
           </div>
           <div data-system="linux">
             <a class="btn btn-primary" data-installer="linux" download href="https://github.com/Qiuyue-OS/Qiuyue/releases/download/v0.2.0/QiuyueOS-0.2.0-linux-x64.AppImage"><svg aria-hidden="true"><use href="#i-down"/></svg><span>Linux x64</span><small>AppImage</small></a>
+            <a class="btn btn-line" data-mirror="linux" download href="https://gh-proxy.org/https://github.com/Qiuyue-OS/Qiuyue/releases/download/v0.2.0/QiuyueOS-0.2.0-linux-x64.AppImage" target="_blank" rel="noopener noreferrer" data-t="mirror">国内加速</a>
             <a class="btn btn-line" data-installer="deb" download href="https://github.com/Qiuyue-OS/Qiuyue/releases/download/v0.2.0/QiuyueOS-0.2.0-linux-x64.deb"><svg aria-hidden="true"><use href="#i-down"/></svg><span>Debian / Ubuntu x64</span><small>.deb</small></a>
+            <a class="btn btn-line" data-mirror="deb" download href="https://gh-proxy.org/https://github.com/Qiuyue-OS/Qiuyue/releases/download/v0.2.0/QiuyueOS-0.2.0-linux-x64.deb" target="_blank" rel="noopener noreferrer" data-t="mirror">国内加速</a>
           </div>
           <a class="release-notes" data-notes href="https://github.com/Qiuyue-OS/Qiuyue/releases/tag/v0.2.0" target="_blank" rel="noopener noreferrer" data-t="releaseNotes">版本说明与便携版 ↗</a>
         </div>

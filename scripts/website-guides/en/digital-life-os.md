@@ -1,6 +1,6 @@
 # What is a digital life operating system?
 
-A digital life operating system lets one AI companion carry their personality and experiences across apps. Qiuyue OS is an open-source, local-first example. With autonomous life on, your companion can follow feeds, watch videos, draw or keep a diary between chats.
+A digital life operating system lets one AI companion carry their personality and experiences across apps. In Qiuyue OS, you can import a SillyTavern character card (PNG / CHARX). With autonomous life on, your companion can follow feeds, watch videos, draw or keep a diary between chats.
 
 ## An afternoon read, an evening conversation
 
@@ -22,6 +22,6 @@ Forgetting also [clears dependent indexes, summaries and impressions](https://gi
 
 Try [Local Chat](/en/guides/ai-companion/) if you want to get to know a companion over time, or invite a regular listener into a small group. If every support ticket needs an answer on time, give that job to someone else. Your companion can choose silence even when addressed.
 
-**Do I have to use the character Qiuyue?** You can [pick a starter persona](/en/#persona), import a character card or write `persona.md` yourself. You control the core persona. Habits develop separately. To host two independent lives, give each its own instance and data directory.
+**Do I have to use the character Qiuyue?** In setup, select **Import card or text**, review the persona and select **Use this draft**. You can also [pick a starter persona](/en/#persona) or write `persona.md` yourself. You control the core persona. Habits develop separately. To host two independent lives, give each its own instance and data directory.
 
 Read the [project overview](https://github.com/Qiuyue-OS/Qiuyue/blob/main/README.md#what-it-is) and the [decision on persona and runtime control](https://github.com/Qiuyue-OS/Qiuyue/blob/main/docs/adr/0003-separate-runtime-control-from-social-requests.md).

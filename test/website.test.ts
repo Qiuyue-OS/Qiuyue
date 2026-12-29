@@ -7,7 +7,7 @@ import { runInNewContext } from 'node:vm';
 import { buildSync } from 'esbuild';
 import { parseHTML } from 'linkedom';
 import { loadStarterPersonas } from '../src/starter-personas.js';
-import { refreshDownloads, renderEnglishHtml } from '../scripts/build-website-en.mjs';
+import { refreshDownloads, renderEnglishHtml, staticRelease } from '../scripts/build-website-en.mjs';
 
 const site = new URL('../website/', import.meta.url);
 const root = new URL('../', import.meta.url);
@@ -70,6 +70,7 @@ function openSite(
 }
 
 const releaseRoot = 'https://github.com/Qiuyue-OS/Qiuyue/releases';
+const mirrorRoot = 'https://gh-proxy.org/';
 const fallbackTag = parseHTML(html).document.querySelector('[data-version]')!.textContent!;
 const suffixes: Record<string, string> = {
   windows: 'win-x64-setup.exe', apple: 'macos-arm64.dmg', intel: 'macos-x64.dmg',
@@ -98,6 +99,8 @@ function assertTarget({ document, get }: ReturnType<typeof openSite>, key?: stri
     assert.equal(link.getAttribute('target'), null);
     if (key) assert.ok(link.getAttribute('aria-label')?.includes(tag));
   }
+  assert.equal(get('.download-info').hidden, !key);
+  assert.equal(get('[data-quick-mirror]').getAttribute('href'), key ? mirrorRoot + installerUrl(key, tag) : '#download');
   if (key) {
     const active = get(`#download [data-installer="${key}"]`);
     assert.equal(active.closest('[hidden]'), null);
@@ -146,6 +149,24 @@ test('desktop links agree across the header, hero and installer picker in both l
   }
 });
 
+test('choosing a mirror preserves a direct GitHub download for the same installer', () => {
+  const page = openSite('zh', '#download', 'root', { userAgent: 'iPhone' });
+  page.click('header [data-download]');
+  page.click('dialog [data-os="mac"]');
+  assertTarget(page);
+  page.click('dialog [data-mirror="intel"]');
+  assertTarget(page, 'intel');
+  assert.equal(page.get('[data-download-dialog]').hasAttribute('open'), false);
+  assert.match(page.get('[data-quick-mirror]').textContent!, /国内加速.*gh-proxy\.org/);
+  page.click('#language');
+  assertTarget(page, 'intel');
+  assert.match(page.get('[data-quick-mirror]').textContent!, /China mirror.*gh-proxy\.org/);
+  assert.match(page.get('dialog [data-mirror="intel"]').getAttribute('aria-label')!, /China mirror.*Intel.*\.dmg/);
+  page.click('#download [data-os="linux"]');
+  page.click('#download [data-mirror="deb"]');
+  assertTarget(page, 'deb');
+});
+
 test('a generic Mac UA never decides the chip, and non-desktop and unsupported devices have no default installer', async () => {
   for (const navigator of [
     mac, { ...mac, userAgentData: { getHighEntropyValues: async () => { throw Error('denied'); } } },
@@ -187,7 +208,10 @@ test('delayed client hints and a newer release preserve manual choices and never
   assert.deepEqual(requests, ['https://api.github.com/repos/Qiuyue-OS/Qiuyue/releases/latest']);
   assertTarget(page, 'linux', next.tag_name);
   for (const link of page.document.querySelectorAll('[data-installer]')) {
-    assert.equal(link.getAttribute('href'), installerUrl(link.getAttribute('data-installer')!, next.tag_name));
+    const key = link.getAttribute('data-installer')!;
+    const url = installerUrl(key, next.tag_name);
+    assert.equal(link.getAttribute('href'), url);
+    assert.equal(link.parentElement!.querySelector(`[data-mirror="${key}"]`)?.getAttribute('href'), mirrorRoot + url);
   }
   assert.equal(page.get('dialog [data-notes]').getAttribute('href'), next.html_url);
 });
@@ -232,8 +256,10 @@ test('a static release refresh verifies each attachment before generating either
   for (const page of [updated, renderEnglishHtml(updated)]) {
     assert.ok(page.includes(next.html_url));
     assert.equal(parseHTML(page).document.querySelector('[data-version]')!.textContent, next.tag_name);
-    for (const asset of next.assets) assert.ok(page.includes(asset.browser_download_url));
+    for (const asset of next.assets) assert.ok(page.includes(mirrorRoot + asset.browser_download_url));
+    assert.ok(!page.includes(`/download/${fallbackTag}/`));
   }
+  assert.throws(() => staticRelease(updated.replace(mirrorRoot, 'https://example.org/')), /Unexpected mirror/);
   wrongName = true;
   await assert.rejects(refreshDownloads(html), /Installer verification failed/);
 });
@@ -248,11 +274,18 @@ test('both static pages link directly to desktop downloads and retain the setup 
     assert.equal(document.querySelectorAll('#download [data-os]').length, 3);
     const links = document.querySelectorAll('[data-installer]');
     assert.equal(links.length, 5);
+    assert.equal(document.querySelectorAll('[data-mirror]').length, 5);
+    assert.match(document.querySelector('.download-sources')!.textContent!, /GitHub.*gh-proxy\.org/);
     for (const link of links) {
       assert.equal(link.closest('[hidden]'), null);
-      assert.equal(link.getAttribute('href'), installerUrl(link.getAttribute('data-installer')!));
+      const key = link.getAttribute('data-installer')!;
+      assert.equal(link.getAttribute('href'), installerUrl(key));
       assert.equal(link.getAttribute('target'), null);
       assert.ok(link.hasAttribute('download'));
+      const mirror = link.parentElement!.querySelector(`[data-mirror="${key}"]`)!;
+      assert.equal(mirror.getAttribute('href'), mirrorRoot + installerUrl(key));
+      assert.ok(mirror.hasAttribute('download'));
+      assert.equal(mirror.getAttribute('rel'), 'noopener noreferrer');
     }
     assert.equal(document.querySelector('[data-notes]')?.getAttribute('href'), releaseRoot + '/tag/' + fallbackTag);
     assert.ok(document.querySelector('#start .steps'));
@@ -671,6 +704,24 @@ test('the static entry and its language and installer links stay usable if a mod
     assert.ok(document.querySelector('#playground [data-turn][hidden]'));
     assert.ok(document.querySelector('#playground .story-controls[hidden]'));
     assert.equal(document.querySelectorAll('[data-installer][href]').length, 5);
+  }
+});
+
+test('both homepages and search references describe SillyTavern import in neutral language', () => {
+  const card = /SillyTavern (?:角色卡|character card).*PNG \/ CHARX/;
+  const banned = /她|\b(?:she|her|hers)\b|本地优先|local-first|本地示例|不代表|不能证明/i;
+  for (const content of [html, enHtml, ...['llms.txt', 'llms-full.txt'].map(path => readFileSync(new URL(path, site), 'utf8'))]) {
+    assert.doesNotMatch(content, banned);
+    assert.match(content, card);
+  }
+  const page = openSite('zh');
+  for (const source of [html, enHtml]) {
+    const { document } = parseHTML(source);
+    const heading = document.querySelector('#persona strong')!.textContent!;
+    assert.match(heading, card);
+    assert.equal(page.get('#persona strong').textContent, heading);
+    assert.doesNotMatch(page.document.body.textContent!, banned);
+    page.click('#language');
   }
 });
 

@@ -5,9 +5,9 @@ const repo = 'https://github.com/Qiuyue-OS/Qiuyue';
 const main = repo + '/blob/main/';
 const intro = `# Qiuyue OS (秋月 OS)
 
-> Qiuyue OS is an open-source, local-first Digital Life Operating System (MIT). One mind across apps. A life of its own. One AI companion brings their personality and experiences to chat, reading, video, drawing and a diary. With autonomous life enabled, they can follow interests even when nobody is chatting.
+> Qiuyue OS is an open-source Digital Life Operating System (MIT). One mind across apps. A life of its own. One AI companion brings their personality and experiences to chat, reading, video, drawing and a diary. With autonomous life enabled, they can follow interests even when nobody is chatting.
 >
-> 秋月 OS 是开源数字生命操作系统，采用 MIT 许可，本地优先。不同应用里的同一个 TA，有自己的生活。聊天、阅读订阅、看视频、画画和写日记的都是同一位伙伴。开启自主生活后，没人聊天时 TA 也能继续自己的兴趣。`;
+> 秋月 OS 是开源数字生命操作系统，采用 MIT 许可。不同应用里的同一个 TA，有自己的生活。聊天、阅读订阅、看视频、画画和写日记的都是同一位伙伴。开启自主生活后，没人聊天时 TA 也能继续自己的兴趣。`;
 
 const sources = `## Official sources · 官方资料
 

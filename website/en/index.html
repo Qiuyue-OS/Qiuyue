@@ -147,9 +147,9 @@
         "Autonomous daily life and chronological Life Chronicle (online reading, multi-day pursuits, diary, self-directed rest)",
         "Natural group-chat timing and first-class Silence with per-turn Thought X-Ray inspection",
         "Inspectable and editable local SQLite long-term memory with external evidence provenance, versioned diffs, retire, cascading forget, and cross-platform Person Links",
-        "5 built-in bilingual starter personas, character-card import, and separate habit/impression growth that preserves core persona",
+        "Five bilingual starter personas, SillyTavern character card import (PNG / CHARX), and habits stored separately from the core persona",
         "16 real Apps (5 built-in + 11 official packages) and zero-dependency MIT App SDK v3 (@qiuyue-os/app-sdk)",
-        "Local-first deployment via Windows/macOS/Linux desktop bundles, Docker Compose, or Node.js 24 source with BYO vision-capable LLM or local Ollama"
+        "Windows, macOS and Linux desktop builds, Docker Compose or Node.js 24 with a cloud vision model or local Ollama"
       ],
       "author": {
         "@id": "https://qiuyue-os.github.io/#organization"
@@ -252,11 +252,11 @@
         <p class="story-line" data-t="photoLine">What will Qiuyue send back on day three?</p>
       </div>
       <div data-scene="" hidden>
-        <p class="story-title" data-lines="sketch"><span>She circled</span> <span>one window.</span></p>
+        <p class="story-title" data-lines="sketch"><span>They circled</span> <span>one window.</span></p>
         <p class="story-line" data-t="sketchLine">“Of all the lights on your street, I like this one best.”</p>
       </div>
       <div data-scene="" hidden>
-        <p class="story-title" data-lines="cover"><span>Your sky,</span> <span>her cover.</span></p>
+        <p class="story-title" data-lines="cover"><span>Your sky,</span> <span>their cover.</span></p>
         <p class="story-line" data-t="coverLine">“Here’s my new album cover. I’m calling it Leave a Light On.”</p>
       </div>
     </div>
@@ -313,7 +313,7 @@
           <a class="btn btn-primary" href="#download" data-download=""><svg aria-hidden="true"><use href="#i-down" /></svg><span data-t="ctaDownload">Choose a system</span></a>
           <a class="btn btn-line" href="#life"><span data-t="ctaProduct">Explore features</span><svg aria-hidden="true"><use href="#i-arrow" /></svg></a>
         </div>
-        <p class="download-info" hidden><span data-target=""></span><a data-choose="" href="#download" data-t="allSystems">Other systems</a></p>
+        <p class="download-info" hidden><span data-target=""></span><a data-quick-mirror="" href="#download" download="" target="_blank" rel="noopener noreferrer" data-t="quickMirror">China mirror · gh-proxy.org</a><a data-choose="" href="#download" data-t="allSystems">Other systems</a></p>
         <p class="meta phrases" data-phrases="meta">MIT open source · Windows / macOS / Linux · Bring a vision-capable model</p>
       </div>
     </div>
@@ -333,7 +333,7 @@
     <div class="split-copy">
       <p class="label"><b>01</b><span data-t="lifeLabel">Autonomous life</span></p>
       <h2 id="h-life" data-lines="lifeHeading"><span>When no one writes,</span> <span>they have their own day.</span></h2>
-      <p class="body phrases" data-phrases="lifeBody">With autonomous life on, Qiuyue can pick up a project between chats. Connect an image model and she can draw a cover from a photo you shared, just as she did in the story. Life Chronicle shows what she did and when.</p>
+      <p class="body phrases" data-phrases="lifeBody">With autonomous life on, Qiuyue can pick up a project between chats. Connect an image model and they can draw a cover from a photo you shared, just as they did in the story. Life Chronicle shows what they did and when.</p>
       <div class="rows" role="tablist" aria-label="Explore in Life Chronicle" data-aria="lifeTabsAria" aria-orientation="vertical">
         <button type="button" role="tab" id="lt-online" aria-selected="true" aria-controls="day-card" data-focus="online"><b data-t="lifeTabOnlineTitle">Explore online</b><span data-t="lifeTabOnlineDesc">Browse web pages, feeds, and videos</span></button>
         <button type="button" role="tab" id="lt-pursuit" aria-selected="false" aria-controls="day-card" data-focus="pursuit" tabindex="-1"><b data-t="lifeTabPursuitTitle">Ongoing pursuits</b><span data-t="lifeTabPursuitDesc">A series, a book, or a hobby — tracked across days</span></button>
@@ -556,7 +556,8 @@
     <div class="split-copy head">
       <p class="label"><b>04</b><span data-t="personaLabel">Personas</span></p>
       <h2 id="h-persona" data-lines="personaHeading"><span>You write the persona.</span></h2>
-      <p class="body phrases" data-phrases="personaBody">Start with five built-in personas, import a character card, or write one from scratch. Habits and impressions formed over time are stored separately and never overwrite your core persona.</p>
+      <p class="body"><strong data-t="personaImport">Import a SillyTavern character card (PNG / CHARX).</strong></p>
+      <p class="body phrases" data-phrases="personaBody">You can also write your own persona or choose from five starters. Habits and impressions develop separately, keeping the persona you wrote intact.</p>
       <a class="guide-link" href="guides/digital-life-os/" data-guide="digital-life-os"><span data-t="guide-digital-life-os">What is a digital life OS?</span><svg aria-hidden="true"><use href="#i-arrow" /></svg></a>
     </div>
     <ul class="card personas" data-personas="">
@@ -635,7 +636,7 @@
       <h2 id="h-start" data-lines="startHeading"><span>Three steps to begin.</span></h2>
     </div>
     <ol class="steps">
-      <li class="card"><i>1</i><b data-t="step1Title">Pick a name</b><span class="phrases" data-phrases="step1Desc">Choose a language and name. You can edit the persona anytime.</span></li>
+      <li class="card"><i>1</i><b data-t="step1Title">Pick a name</b><span class="phrases" data-phrases="step1Desc">Choose a language and name. Write a persona or import a SillyTavern card and preview it before saving.</span></li>
       <li class="card"><i>2</i><b data-t="step2Title">Connect a vision model</b><span class="phrases" data-phrases="step2Desc">OpenAI, Gemini, DeepSeek, Qwen, Kimi, Zhipu, OpenRouter, or local Ollama.</span></li>
       <li class="card"><i>3</i><b data-t="step3Title">Say hello</b><span class="phrases" data-phrases="step3Desc">Open Local Chat and start talking — no external chat account required.</span></li>
     </ol>
@@ -650,17 +651,23 @@
             <button type="button" data-os="linux" aria-pressed="false">Linux</button>
           </div>
           <p class="file" data-prompt="" hidden></p>
+          <p class="download-sources" data-t="downloadSources">GitHub · China mirror via gh-proxy.org</p>
           <div data-system="windows">
             <a class="btn btn-primary" data-installer="windows" download="" href="https://github.com/Qiuyue-OS/Qiuyue/releases/download/v0.2.0/QiuyueOS-0.2.0-win-x64-setup.exe"><svg aria-hidden="true"><use href="#i-down" /></svg><span>Windows x64</span><small>.exe</small></a>
+            <a class="btn btn-line" data-mirror="windows" download="" href="https://gh-proxy.org/https://github.com/Qiuyue-OS/Qiuyue/releases/download/v0.2.0/QiuyueOS-0.2.0-win-x64-setup.exe" target="_blank" rel="noopener noreferrer" data-t="mirror">Mirror</a>
           </div>
           <div data-system="mac">
             <a class="btn btn-primary" data-installer="apple" download="" href="https://github.com/Qiuyue-OS/Qiuyue/releases/download/v0.2.0/QiuyueOS-0.2.0-macos-arm64.dmg"><svg aria-hidden="true"><use href="#i-down" /></svg><span data-t="appleChip">Mac · Apple silicon</span><small>.dmg</small></a>
+            <a class="btn btn-line" data-mirror="apple" download="" href="https://gh-proxy.org/https://github.com/Qiuyue-OS/Qiuyue/releases/download/v0.2.0/QiuyueOS-0.2.0-macos-arm64.dmg" target="_blank" rel="noopener noreferrer" data-t="mirror">Mirror</a>
             <a class="btn btn-primary" data-installer="intel" download="" href="https://github.com/Qiuyue-OS/Qiuyue/releases/download/v0.2.0/QiuyueOS-0.2.0-macos-x64.dmg"><svg aria-hidden="true"><use href="#i-down" /></svg><span data-t="intelChip">Mac · Intel</span><small>.dmg</small></a>
+            <a class="btn btn-line" data-mirror="intel" download="" href="https://gh-proxy.org/https://github.com/Qiuyue-OS/Qiuyue/releases/download/v0.2.0/QiuyueOS-0.2.0-macos-x64.dmg" target="_blank" rel="noopener noreferrer" data-t="mirror">Mirror</a>
             <p class="file" data-t="macHelp">Open the Apple menu at the top left and choose About This Mac. For Apple M1, M2 or later, choose Apple silicon. For an Intel processor, choose Intel.</p>
           </div>
           <div data-system="linux">
             <a class="btn btn-primary" data-installer="linux" download="" href="https://github.com/Qiuyue-OS/Qiuyue/releases/download/v0.2.0/QiuyueOS-0.2.0-linux-x64.AppImage"><svg aria-hidden="true"><use href="#i-down" /></svg><span>Linux x64</span><small>AppImage</small></a>
+            <a class="btn btn-line" data-mirror="linux" download="" href="https://gh-proxy.org/https://github.com/Qiuyue-OS/Qiuyue/releases/download/v0.2.0/QiuyueOS-0.2.0-linux-x64.AppImage" target="_blank" rel="noopener noreferrer" data-t="mirror">Mirror</a>
             <a class="btn btn-line" data-installer="deb" download="" href="https://github.com/Qiuyue-OS/Qiuyue/releases/download/v0.2.0/QiuyueOS-0.2.0-linux-x64.deb"><svg aria-hidden="true"><use href="#i-down" /></svg><span>Debian / Ubuntu x64</span><small>.deb</small></a>
+            <a class="btn btn-line" data-mirror="deb" download="" href="https://gh-proxy.org/https://github.com/Qiuyue-OS/Qiuyue/releases/download/v0.2.0/QiuyueOS-0.2.0-linux-x64.deb" target="_blank" rel="noopener noreferrer" data-t="mirror">Mirror</a>
           </div>
           <a class="release-notes" data-notes="" href="https://github.com/Qiuyue-OS/Qiuyue/releases/tag/v0.2.0" target="_blank" rel="noopener noreferrer" data-t="releaseNotes">Release notes &amp; portable builds ↗</a>
         </div>

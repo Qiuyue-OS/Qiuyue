@@ -220,6 +220,8 @@ export function staticRelease(html) {
   for (const [key, file] of Object.entries(current.files)) {
     const links = document.querySelectorAll(`[data-installer="${key}"]`);
     if (links.length !== 1 || links[0].getAttribute('href') !== file.url) throw new Error(`Unexpected link for ${key}`);
+    const mirrors = document.querySelectorAll(`[data-mirror="${key}"]`);
+    if (mirrors.length !== 1 || mirrors[0].getAttribute('href') !== file.mirror) throw new Error(`Unexpected mirror for ${key}`);
   }
   return current;
 }
@@ -257,7 +259,8 @@ export async function refreshDownloads(html, minimumTag) {
         !/^attachment;/i.test(disposition) || disposition.match(/filename="?([^";]+)/i)?.[1] !== file.name) {
       throw new Error(`Installer verification failed: ${file.name}`);
     }
-    html = html.replace(current.files[key].url, file.url);
+    // The proxy URL contains the same verified GitHub URL as the direct link.
+    html = html.replaceAll(current.files[key].url, file.url);
   }
   html = html.replace(current.notes, latest.notes)
     .replace(/(<span\b[^>]*\bdata-version\b[^>]*>)[^<]+/, `$1${latest.tag}`);
