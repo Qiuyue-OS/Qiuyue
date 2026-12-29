@@ -386,11 +386,13 @@ export class ToolRuntime {
   }
   record(kind: string, result: unknown, origin?: 'self' | 'external', messageRefs?: { conversation: string; messageId: string }[]) {
     this.check();
+    const thought = this.context();
     const event = this.store.receive({
       key: `tool:${crypto.randomUUID()}`, kind, at: Date.now(), text: JSON.stringify(result),
-      payload: { result, ...(origin ? { origin } : {}), ...(messageRefs?.length ? { messageRefs } : {}) },
+      payload: { result, ...(thought.lifeOnly && !thought.reviewing ? { lifeOnly: true } : {}),
+        ...(origin ? { origin } : {}), ...(messageRefs?.length ? { messageRefs } : {}) },
     }, true)!;
-    this.context().sources.add(event.id);
+    thought.sources.add(event.id);
     return { sourceId: event.id, result };
   }
   /** Register host-verified canonical `e:...` event IDs referenced by a `recordResult: false` query into active `thought.sources` (ADR-0003). */

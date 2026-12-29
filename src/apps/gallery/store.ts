@@ -216,9 +216,9 @@ export class DrawingLibrary {
     return join(this.dir, 'thumbnails', `${uuid}.webp`);
   }
 
-  available(item: GalleryDrawing) {
+  available(item: GalleryDrawing, thumbnail = false) {
     if (item.deletedAt) return false;
-    try { return lstatSync(this.file(item.id, item.extension)).isFile(); } catch { return false; }
+    try { return lstatSync(thumbnail ? this.thumb(item.id) : this.file(item.id, item.extension)).isFile(); } catch { return false; }
   }
 
   private original(id: string, extension: string): { data: Buffer; mimeType: string } | undefined {

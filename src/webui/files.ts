@@ -5,6 +5,8 @@ import { Credentials, credentialPaths } from '../credentials.js';
 import { loadConfig, policyPath, type Config } from '../config.js';
 import { createCredentialGuard, readOperatorText } from '../credential-guard.js';
 import { replaceFileAtomic } from '../platform-io.js';
+import { MAX_CARD_BYTES, readPortraitPng } from '../persona-card-container.js';
+import { readVerifiedRegularFile } from './fs-guards.js';
 import {
   PROMPT_TEMPLATE_SPECS,
   builtinKernelProtocol,
@@ -23,7 +25,7 @@ export const hash = (text: string) => createHash('sha256').update(text).digest('
 export class ConflictError extends Error {}
 
 /** Replace a file whole, so a reader never sees half of it, and keep its permissions. */
-export function writeAtomic(path: string, text: string) {
+export function writeAtomic(path: string, text: string | Buffer) {
   const mode = existsSync(path) ? statSync(path).mode & 0o777 : 0o600;
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   const temp = `${path}.${randomUUID()}.tmp`;
@@ -97,14 +99,29 @@ export class OperatorFiles {
     return existsSync(path) ? readOperatorText(path, createCredentialGuard([credentials.file, this.configPath])) : '';
   }
   persona() { const path = this.personaPath(); const text = this.document(path); return { path, text, hash: hash(text) }; }
-  savePersona(text: string, baseHash?: string) {
+  private portraitPath() { return join(this.dataDir, 'portraits', hash(this.personaPath()) + '.png'); }
+  portrait() {
+    try {
+      const bytes = readVerifiedRegularFile(this.portraitPath(), { maxBytes: MAX_CARD_BYTES, nonBlock: true });
+      if (bytes) return readPortraitPng(bytes);
+    } catch { /* Missing or invalid portraits have no public image. */ }
+  }
+  savePersona(text: string, baseHash?: string, portrait?: Buffer | null) {
     text = normalized(text);
     if (!text.trim()) throw new Error('The persona content in personaFile must not be empty.');
     const path = this.personaPath();
     if (!baseHash) throw new ConflictError('Reload the persona before saving.');
     this.guard(path, baseHash);
     this.check(this.raw(), { persona: text });
-    this.replace('persona', path, text, baseHash);
+    if (portrait === undefined) this.replace('persona', path, text, baseHash);
+    else {
+      const image = this.portraitPath();
+      const previous = this.portrait();
+      const setImage = (data?: Buffer | null) => data ? writeAtomic(image, data) : rmSync(image, { force: true });
+      setImage(portrait);
+      try { this.replace('persona', path, text, baseHash); }
+      catch (error) { setImage(previous); throw error; }
+    }
     return hash(text);
   }
   promptPath(raw = this.raw()) { return typeof raw.systemPromptFile === 'string' && raw.systemPromptFile ? resolve(this.base, raw.systemPromptFile) : undefined; }

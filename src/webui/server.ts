@@ -51,6 +51,8 @@ import { ChronicleProcess, type ChronicleRead } from './chronicle-process.js';
 import type { SnapshotRequest } from './snapshot-worker.js';
 import { decodeCardBase64, MAX_CARD_BYTES } from '../persona-card-container.js';
 import { exportPersonaPack, importPersonaCard } from '../persona-card.js';
+import { personaCardPng } from '../persona-card-png.js';
+import { decodePortrait, portraitPreview } from './persona-avatar.js';
 import { loadStarterPersonas } from '../starter-personas.js';
 import {
   DEFAULT_LOCAL_CHAT_APP_ID,
@@ -101,6 +103,8 @@ import { LifeReader, type AnalyticsWindow, type ChronicleConfig } from './reader
 import { EvalHistoryStore, PricingStore, ReplayDraftStore, toReplayCases } from './workbench.js';
 import { loginPage } from './login.js';
 import { lifeActivity, lifePhase, primaryChat } from './life/preview.js';
+import { welcomeState } from './life/cards.js';
+import { DEFAULT_TIME_ZONE } from '../record-format.js';
 import { connectPage, LifeAccess, lifeAsset, lifeCookie, lifeMediaPath, lifetime, limitedHistory, type LifeSession } from './life/access.js';
 import { drawingIdPattern, validateDrawingPatch, validateDrawingQuery, type DrawingQuery } from '../apps/gallery/store.js';
 import {
@@ -278,6 +282,7 @@ function sendBinaryMedia(request: IncomingMessage, response: ServerResponse, med
   const baseHeaders: Record<string, string> = {
     'Content-Security-Policy': "default-src 'none'",
     'Accept-Ranges': 'bytes',
+    ...(media.filename && { 'Content-Disposition': `attachment; filename="${media.filename}"` }),
   };
   const rangeHeader = request.headers.range;
   if (typeof rangeHeader === 'string' && rangeHeader.trim()) {
@@ -1755,9 +1760,15 @@ export class WebUi {
     this.on('GET', '/api/history/:kind', ({ params }) => this.files.history(this.kind(params[0]!)));
     this.on('GET', '/api/history/:kind/:id', ({ params }) => ({ text: this.files.version(this.kind(params[0]!), params[1]!) }));
 
-    this.on('GET', '/api/persona', () => this.files.persona());
+    const avatarUrl = () => this.files.portrait() ? '/api/persona/avatar' : null;
+    this.on('GET', '/api/persona', () => ({ ...this.files.persona(), avatarUrl: avatarUrl() }));
+    this.on('GET', '/api/persona/avatar', () => {
+      const bytes = this.files.portrait();
+      if (!bytes) throw new HttpError(404, 'No portrait saved.');
+      return new BinaryMedia(bytes, 'image/png');
+    });
     this.on('GET', '/api/persona/starters', () => loadStarterPersonas());
-    this.on('POST', '/api/persona/import-card', ({ body }) => {
+    this.on('POST', '/api/persona/import-card', async ({ body }) => {
       if (!isPlainObject(body) || typeof body.filename !== 'string' || !body.filename.trim() || body.filename.length > 512
         || (body.lang !== undefined && body.lang !== 'en' && body.lang !== 'zh')
         || ['adaptForPeerChat', 'includeLorebook', 'previewVariants'].some(key => body[key] !== undefined && typeof body[key] !== 'boolean')
@@ -1765,9 +1776,18 @@ export class WebUi {
         throw new HttpError(400, 'Expected a filename and either text or dataBase64.');
       }
       const bytes = typeof body.dataBase64 === 'string' ? decodeCardBase64(body.dataBase64) : Buffer.from(body.text as string);
-      return importPersonaCard(bytes, body);
+      const draft = importPersonaCard(bytes, body);
+      if (draft.avatarDataUrl) {
+        try { draft.avatarDataUrl = await portraitPreview(draft.avatarDataUrl); }
+        catch { draft.avatarDataUrl = undefined; }
+      }
+      return draft;
     });
-    this.on('POST', '/api/persona/export-pack', ({ body }) => {
+    const privateValues = (current = this.current()) => {
+      const accounts = Object.values(current.raw.apps ?? {}).filter(isPlainObject).map(app => app.accountId);
+      return [...this.allKnownSecrets(current), ...accounts.filter((id): id is string => typeof id === 'string' && !!id)];
+    };
+    const exportPack = (body: unknown) => {
       if (!isPlainObject(body) || (body.creatorNotes !== undefined && typeof body.creatorNotes !== 'string')) {
         throw new HttpError(400, 'Invalid pack metadata.');
       }
@@ -1786,16 +1806,20 @@ export class WebUi {
         name: this.identityName(undefined, raw), persona, tags: body.tags as string[] | undefined, creatorNotes: body.creatorNotes,
       });
       const content = [pack.name, pack.persona, pack.creatorNotes, ...pack.tags].join('\n');
-      const accounts = Object.values(raw.apps ?? {}).filter(isPlainObject).map(app => app.accountId);
-      if (this.allKnownSecrets().some(secret => content.includes(secret))
-        || accounts.some(id => typeof id === 'string' && id && content.includes(id))) {
+      if ([...privateValues(), ...this.reader.savedAccountIds()].some(secret => content.includes(secret))) {
         throw new HttpError(400, 'Remove credentials and account IDs before exporting.');
       }
       return pack;
-    });
-    this.on('PUT', '/api/persona', ({ body }) => {
-      const savedHash = this.files.savePersona(String(body.text ?? ''), body.hash);
-      return { ...this.after(), hash: savedHash };
+    };
+    this.on('POST', '/api/persona/export-pack', ({ body }) => exportPack(body));
+    this.on('POST', '/api/persona/export-card-png', ({ body }) =>
+      new BinaryMedia(personaCardPng(exportPack(body)), 'image/png', 'qiuyue-card.png'));
+    this.on('PUT', '/api/persona', async ({ body }) => {
+      const configHash = hash(this.files.configText());
+      const portrait = await decodePortrait(body.avatarDataUrl);
+      this.files.guardConfig(configHash);
+      const savedHash = this.files.savePersona(String(body.text ?? ''), body.hash, portrait);
+      return { ...this.after(), hash: savedHash, avatarUrl: avatarUrl() };
     });
     const promptSnapshot = () => this.files.prompt(text => maskInlineData(redactActionText(text, this.allKnownSecrets())));
     this.on('GET', '/api/prompt', promptSnapshot);
@@ -2668,6 +2692,39 @@ export class WebUi {
         ...(session ? limitedHistory(history) : history),
       };
     });
+    this.on('GET', '/api/life/welcome', () => {
+      this.assertBoundProfile();
+      const current = this.current();
+      const { config, raw } = current;
+      const target = primaryChat(config);
+      const now = Date.now();
+      const firstEncounter = Boolean(target && this.reader.firstEncounter(target, now));
+      return {
+        ...welcomeState(now, config?.timeZone ?? DEFAULT_TIME_ZONE, this.identityName(config, raw),
+          firstEncounter ? config?.persona ?? '' : '', privateValues(current)),
+        configured: !!target, firstEncounter, avatarUrl: avatarUrl(), phase: lifePhase(this.mirror.snapshot()),
+      };
+    });
+    this.on('GET', '/api/life/away-summary', ({ url }) => {
+      this.assertBoundProfile();
+      const value = url.searchParams.get('since');
+      if (value !== null && (!/^\d+$/.test(value) || !Number.isSafeInteger(Number(value)))) {
+        throw new HttpError(400, 'Expected since in Unix milliseconds.');
+      }
+      const current = this.current();
+      return this.reader.lifeCard({ kind: 'away', target: primaryChat(current.config),
+        since: value === null ? undefined : Number(value) }, privateValues(current));
+    });
+    this.on('GET', '/api/life/share-card', ({ url }) => {
+      this.assertBoundProfile();
+      const kind = url.searchParams.get('kind');
+      if (kind === 'week') return this.reader.lifeCard({ kind }, privateValues());
+      const id = url.searchParams.get('id');
+      if (kind !== 'diary' || !id) throw new HttpError(400, 'Expected kind=week or kind=diary with an id.');
+      const card = this.reader.lifeCard({ kind, id }, privateValues());
+      if (!card) throw new HttpError(404, 'Diary unavailable for sharing.');
+      return card;
+    });
     this.on('POST', '/api/life/uploads', ({ body, session }) => {
       const { instanceId } = requireChat(body, session);
       if (session && session.uploads.size >= 16) throw new HttpError(429, 'Too many pending images.');
@@ -3432,7 +3489,8 @@ export class WebUi {
       if (drawingImage && method === 'GET') {
         const id = decodeURIComponent(drawingImage[1]!);
         if (!drawingIdPattern.test(id)) throw new HttpError(404, 'Drawing not found.');
-        const picture = this.reader.drawingImage(this.drawingDirectory(), id, url.searchParams.get('thumbnail') === 'true');
+        const thumbnail = url.searchParams.get('thumbnail');
+        const picture = this.reader.drawingImage(this.drawingDirectory(), id, thumbnail === 'only' ? 'only' : thumbnail === 'true');
         if (!picture) throw new HttpError(404, 'The image is missing or deleted.');
         const extension = picture.mimeType === 'image/jpeg' ? 'jpg' : picture.mimeType === 'image/webp' ? 'webp' : 'png';
         return send(response, 200, picture.data, picture.mimeType, url.searchParams.get('download') === 'true' ? { 'Content-Disposition': `attachment; filename="${id.slice(8)}.${extension}"` } : {});
@@ -3442,6 +3500,7 @@ export class WebUi {
         if (!match) continue;
         if (route.local) requireLocalSetup(request);
         const limit = url.pathname === '/api/persona/import-card' ? Math.ceil(MAX_CARD_BYTES / 3) * 4 + 8192
+          : url.pathname === '/api/persona' && method === 'PUT' ? Math.ceil(MAX_CARD_BYTES / 3) * 4 + 2_000_000
           : LOCAL_UPLOAD_ROUTE.test(url.pathname) ? 8 * 1024 * 1024 : undefined;
         const body = method === 'GET' ? {} : await readBody(request, limit);
         // The repair UI can fall back to default credentials on malformed JSON.

@@ -2,7 +2,7 @@ import { crc32, inflateRawSync, inflateSync } from 'node:zlib';
 
 export const MAX_CARD_BYTES = 10 * 1024 * 1024;
 const MAX_TEXT = 2 * 1024 * 1024;
-const pngSignature = Buffer.from('89504e470d0a1a0a', 'hex');
+export const pngSignature = Buffer.from('89504e470d0a1a0a', 'hex');
 const utf8 = new TextDecoder('utf-8', { fatal: true });
 
 export function decodeCardBase64(text: string, limit = MAX_CARD_BYTES): Buffer {
@@ -45,6 +45,7 @@ function pngText(type: string, data: Buffer) {
 // Keep only the raster for <img>. In particular never forward compressed metadata,
 // embedded card data or animations to the browser's PNG decoder.
 function readPng(bytes: Buffer, readCard: boolean) {
+  if (!bytes.subarray(0, 8).equals(pngSignature)) throw new Error('Expected PNG image data.');
   const raster: Buffer[] = [pngSignature];
   const chunks = new Map<string, { type: string; data: Buffer }>();
   let offset = 8, count = 0, pixels = 0, imageData = false;
@@ -77,12 +78,21 @@ function readPng(bytes: Buffer, readCard: boolean) {
       if (readCard && !card) throw new Error('No ccv3 or chara data in PNG.');
       return {
         json: card && pngText(card.type, card.data),
-        avatarDataUrl: pixels <= 16_000_000 ? 'data:image/png;base64,' + Buffer.concat(raster).toString('base64') : undefined,
+        raster: pixels <= 16_000_000 ? Buffer.concat(raster) : undefined,
       };
     }
   }
   throw new Error('Incomplete or excessive PNG chunks.');
 }
+
+export function readPortraitPng(bytes: Buffer) {
+  if (bytes.length > MAX_CARD_BYTES) throw new Error('Portrait exceeds the size limit.');
+  const { raster } = readPng(bytes, false);
+  if (!raster) throw new Error('Portrait exceeds 16 megapixels.');
+  return raster;
+}
+
+const pngUrl = (raster?: Buffer) => raster && 'data:image/png;base64,' + raster.toString('base64');
 
 type Entry = { data: Buffer; size: number; method: number; crc: number };
 
@@ -144,7 +154,7 @@ function avatar(entries: Map<string, Entry>, assets: unknown) {
   const entry = key && entries.get(key);
   if (!entry) return;
   const bytes = extract(entry);
-  if (bytes.subarray(0, 8).equals(pngSignature)) return readPng(bytes, false).avatarDataUrl;
+  if (bytes.subarray(0, 8).equals(pngSignature)) return pngUrl(readPng(bytes, false).raster);
   if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return 'data:image/jpeg;base64,' + bytes.toString('base64');
   if (bytes.toString('latin1', 0, 4) === 'RIFF' && bytes.toString('latin1', 8, 12) === 'WEBP') {
     return 'data:image/webp;base64,' + bytes.toString('base64');
@@ -158,7 +168,7 @@ export function readPersonaCard(bytes: Buffer) {
   if (bytes.subarray(0, 8).equals(pngSignature)) {
     const png = readPng(bytes, true);
     json = png.json!;
-    avatarDataUrl = png.avatarDataUrl;
+    avatarDataUrl = pngUrl(png.raster);
   } else if (bytes.toString('latin1', 0, 2) === 'PK') {
     entries = readArchive(bytes);
     const card = entries.get('card.json');

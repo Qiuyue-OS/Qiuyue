@@ -719,6 +719,31 @@ async function localWebUi(t: TestContext) {
   return { origin, path, request, store, host, frames, manager, config, configPath, root: config.appsDataDirectory, dataDirectory: join(config.appsDataDirectory, 'local_main') };
 }
 
+test('welcome and default away time follow only the primary Local Chat participant', async t => {
+  const { request, host, store } = await localWebUi(t);
+  const welcome = async () => (await request('/api/life/welcome')).json();
+  const away = async () => (await request('/api/life/away-summary')).json();
+  host.manage('local_main', 'send', { senderId: 'visitor', text: 'unrelated visitor' });
+  const greeting = await welcome();
+  assert.equal(greeting.name, 'Leaf');
+  assert.equal(greeting.tagline, 'A leaf.');
+  assert.equal(greeting.timeZone, 'Asia/Shanghai');
+  assert.equal(greeting.configured, true);
+  assert.equal(greeting.firstEncounter, true);
+  assert.equal(greeting.avatarUrl, null);
+  assert.equal((await away()).awayMs, 0);
+  const sent = host.manage('local_main', 'send', { text: 'personal first message' }) as { messageId: string };
+  const at = store.messageById('local:desk:private:main', sent.messageId)!.at;
+  host.manage('local_main', 'send', { roomId: 'other', text: 'unrelated room' });
+  assert.equal((await welcome()).firstEncounter, false);
+  const summary = await away();
+  assert.equal(summary.since, at);
+  assert.equal(summary.awayMs, summary.now - at);
+  assert.deepEqual(summary.highlights, []);
+  assert.equal(summary.hasHighlights, false);
+  assert.doesNotMatch(JSON.stringify(summary), /unrelated|personal first message/);
+});
+
 test('Life browser grants isolate controls, media, staging tokens, logout and profile changes', async t => {
   const { origin, request, configPath, store, host, root } = await localWebUi(t);
   const issue = async () => {
@@ -745,10 +770,12 @@ test('Life browser grants isolate controls, media, staging tokens, logout and pr
   const a = await pair();
   const b = await pair();
   assert.equal((await a('/life')).status, 200);
-  for (const path of ['/api/overview', '/api/live', '/api/life-access', '/api/chronicle', '/api/gallery', '/api/config']) {
+  for (const path of ['/api/overview', '/api/live', '/api/life-access', '/api/chronicle', '/api/gallery', '/api/config',
+    '/api/life/welcome', '/api/life/away-summary', '/api/life/share-card?kind=week', '/api/persona/avatar']) {
     assert.equal((await a(path)).status, 403, path);
   }
-  for (const path of ['/api/life-access/issue', '/api/control', '/api/apps/local_main/local-chat', '/api/onboarding/init']) {
+  for (const path of ['/api/life-access/issue', '/api/control', '/api/apps/local_main/local-chat', '/api/onboarding/init',
+    '/api/persona/export-card-png']) {
     assert.equal((await a(path, {})).status, 403, path);
   }
   assert.equal((await a('/app/life/%2e%2e%2fmain.js')).status, 401);

@@ -3,6 +3,7 @@ import { SubscriptionChanged, USAGE_URL } from './oauth-openai.js';
 import type { Config } from './config.js';
 import type { Brain } from './brain.js';
 import { Store, type PendingTiming } from './store.js';
+import { RuntimePresence } from './store/runtime-presence.js';
 import { errorText, OPENING_LIFE_WAKES, type EnvironmentEvent, type Wake } from './domain.js';
 import { recordTime } from './record.js';
 import { waitFor } from './async.js';
@@ -138,6 +139,7 @@ export class LifeRuntime {
   private started = false;
   private maintenance = false;
   private nextRetention = 0;
+  private readonly presence = new RuntimePresence();
   private nextFreeTime = 0;
   /** The quiet stretch being waited out: since when, and how long this one must last. */
   private quiet = { heardAt: -1, needMs: 0 };
@@ -170,8 +172,9 @@ export class LifeRuntime {
       if (settings.paused || (this.work && settings.generation !== this.brain.thought.generation)
         || (this.consolidating && !this.activeCompaction?.cancelled && settings.generation !== this.consolidationGeneration)) this.brain.abort();
       if (settings.paused || (this.reviewing && settings.generation !== this.reviewer!.thought.generation)) this.reviewer?.abort();
-      if (settings.paused) return;
       const now = Date.now();
+      this.presence.observe(this.store, now, !settings.paused);
+      if (settings.paused) return;
       if (now >= this.nextRetention) { this.store.retain(this.config.memory.retentionDays); this.nextRetention = now + 3_600_000; }
       this.store.enqueueDue(now);
       // Persist-only suppression for operator conversation policies and ignored bots (ADR-0011 / ADR-0030).
@@ -452,7 +455,13 @@ export class LifeRuntime {
     finally { this.maintenance = false; void this.tick(); }
   }
   abort() { this.brain.abort(); this.reviewer?.abort(); }
-  async stop() { this.stopped = true; if (this.timer) clearInterval(this.timer); this.abort(); await this.idle(); }
+  async stop() {
+    this.stopped = true;
+    if (this.timer) clearInterval(this.timer);
+    this.abort();
+    await this.idle();
+    this.presence.observe(this.store, Date.now(), false);
+  }
   control(command: string, value?: boolean) {
     this.store.transaction(() => {
       if (command === 'pause' || command === 'resume') this.store.setSetting('paused', command === 'pause');

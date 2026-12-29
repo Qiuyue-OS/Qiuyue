@@ -5,7 +5,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { crc32, deflateRawSync, deflateSync } from 'node:zlib';
+import sharp from 'sharp';
 import { exportPersonaPack, importPersonaCard } from '../src/persona-card.js';
+import { readPersonaCard } from '../src/persona-card-container.js';
+import { personaCardPng } from '../src/persona-card-png.js';
+import { OperatorFiles } from '../src/webui/files.js';
 import { loadStarterPersonas } from '../src/starter-personas.js';
 import { WebUi } from '../src/webui/server.js';
 
@@ -271,16 +275,111 @@ test('authenticated WebUI previews without writes, checks upload limits and expo
   assert.equal(response.status, 200);
   assert.deepEqual(pack, { ...exportPersonaPack({ ...fields, name: 'saved' }), exportedAt: pack.exportedAt });
   assert.equal((await call('export-pack', { hash: 'stale' })).status, 409);
-  for (const creatorNotes of [secret, token, 'private-id', 'local:desk:private:abc']) {
-    const failed = await call('export-pack', { creatorNotes });
-    assert.equal(failed.status, 400);
-    assert.equal((await failed.text()).includes(creatorNotes), false);
+  assert.equal((await call('export-card-png', { hash: 'stale' })).status, 409);
+  for (const creatorNotes of [secret, token, 'private-id', 'local:desk:private:abc', '/home/pat/work/file', 'api_key=private', 'a'.repeat(32_001)]) {
+    for (const route of ['export-pack', 'export-card-png']) {
+      const failed = await call(route, { creatorNotes });
+      assert.equal(failed.status, 400);
+      assert.equal((await failed.text()).includes(creatorNotes), false);
+    }
   }
   writeFileSync(persona, secret);
   assert.equal((await call('export-pack', {})).status, 400);
   linkSync(credentials, join(dir, 'alias.md'));
   writeFileSync(config, JSON.stringify({ ...raw, personaFile: 'alias.md' }));
   assert.equal((await call('export-pack', {})).status, 400);
+  assert.equal((await call('export-card-png', {})).status, 400);
+});
+
+test('portrait save validates the raster, strips metadata, persists across reads and supports explicit removal', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'persona-portrait-'));
+  const config = join(dir, 'config.json'), file = join(dir, 'persona.md');
+  const raw = JSON.parse(readFileSync(new URL('../config.example.json', import.meta.url), 'utf8'));
+  writeFileSync(config, JSON.stringify({ ...raw, apps: {}, identity: { name: '阿叶' } }));
+  writeFileSync(file, '# A\n');
+  const app = new WebUi(config, 'portrait-test-session', WebUi.paths(config));
+  const server = await app.listen('127.0.0.1', 0);
+  t.after(() => { app.close(); server.closeAllConnections(); server.close(); rmSync(dir, { recursive: true, force: true }); });
+  const url = 'http://127.0.0.1:' + (server.address() as AddressInfo).port + '/api/';
+  const call = (path: string, body?: unknown) => fetch(url + path, {
+    method: body ? path === 'persona' ? 'PUT' : 'POST' : 'GET', body: JSON.stringify(body),
+    headers: { Authorization: 'Bearer portrait-test-session', 'Content-Type': 'application/json' },
+  });
+  const avatar = () => call('persona/avatar');
+  const initial = await (await call('persona')).json();
+  const card = png(chunk('tEXt', Buffer.from('chara\0' + encode(v2))), chunk('tEXt', Buffer.from('Comment\0private marker')));
+  const draft = await (await call('persona/import-card', { filename: 'leaf.png', dataBase64: card.toString('base64') })).json();
+  assert.ok(draft.avatarDataUrl.startsWith('data:image/png;base64,'));
+  const webp = await sharp(png()).withMetadata().webp().toBuffer();
+  const charx = archive([jsonFile, { path: 'main.webp', data: webp }]);
+  const converted = await (await call('persona/import-card', { filename: 'leaf.charx', dataBase64: charx.toString('base64') })).json();
+  assert.match(converted.avatarDataUrl, /^data:image\/png;base64,/);
+  assert.equal((await sharp(Buffer.from(converted.avatarDataUrl.split(',')[1], 'base64')).metadata()).exif, undefined);
+  assert.equal(initial.avatarUrl, null);
+  assert.equal((await avatar()).status, 404);
+  const text = '# 阿叶\n\n喜欢画树叶。\n';
+  const data = (bytes: Buffer) => 'data:image/png;base64,' + bytes.toString('base64');
+  const corrupt = Buffer.from(card);
+  corrupt[20] = 99;
+  const malformed = png();
+  const invalidPixels = Buffer.concat([malformed.subarray(0, 33), chunk('IDAT', Buffer.from('bad pixels')), malformed.subarray(-12)]);
+  for (const avatarDataUrl of ['data:image/jpeg;base64,AAAA', data(Buffer.from('invalid')), data(corrupt), data(invalidPixels),
+    'data:image/png;base64,' + 'A'.repeat(14_000_000)]) {
+    assert.equal((await call('persona', { hash: initial.hash, text, avatarDataUrl })).status, 400);
+    assert.equal(readFileSync(file, 'utf8'), initial.text);
+  }
+  const saved = await (await call('persona', { hash: initial.hash, text, avatarDataUrl: draft.avatarDataUrl })).json();
+  assert.equal(saved.avatarUrl, '/api/persona/avatar');
+  assert.equal((await (await call('life/welcome')).json()).avatarUrl, saved.avatarUrl);
+  assert.equal((await call('persona', { hash: initial.hash, text, avatarDataUrl: null })).status, 409);
+  assert.equal((await call('persona', { hash: saved.hash, text, avatarDataUrl: data(card) })).status, 200);
+  assert.equal((await call('persona', { hash: saved.hash, text })).status, 200);
+  const image = await avatar();
+  assert.equal(image.headers.get('cache-control'), 'no-store');
+  assert.equal(image.headers.get('content-type'), 'image/png');
+  const bytes = Buffer.from(await image.arrayBuffer());
+  assert.deepEqual(new OperatorFiles(config).portrait(), bytes);
+  assert.deepEqual(bytes, Buffer.from(draft.avatarDataUrl.split(',')[1], 'base64'));
+  assert.doesNotMatch(bytes.toString('latin1'), /private marker|chara|tEXt/);
+  assert.equal((await sharp(bytes).metadata()).width, 1);
+  const metadata = { tags: ['画画', '绘本'], creatorNotes: '一片叶子 🍂' };
+  const result = await call('persona/export-card-png', { hash: saved.hash, ...metadata, persona: 'ignored', name: 'ignored' });
+  assert.equal(result.status, 200);
+  assert.equal(result.headers.get('content-type'), 'image/png');
+  assert.equal(result.headers.get('cache-control'), 'no-store');
+  assert.equal(result.headers.get('content-disposition'), 'attachment; filename="qiuyue-card.png"');
+  const output = Buffer.from(await result.arrayBuffer());
+  const types = [];
+  for (let at = 8; at < output.length;) {
+    const end = at + 8 + output.readUInt32BE(at);
+    types.push(output.toString('ascii', at + 4, at + 8));
+    assert.equal(crc32(output.subarray(at + 4, end)), output.readUInt32BE(end));
+    at = end + 4;
+  }
+  assert.deepEqual(types, ['IHDR', 'IDAT', 'tEXt', 'IEND']);
+  assert.equal((await sharp(output).raw().toBuffer({ resolveWithObject: true })).info.width, 640);
+  const { card: pack } = readPersonaCard(output);
+  assert.deepEqual(pack, { ...exportPersonaPack({ name: '阿叶', persona: text, ...metadata }), exportedAt: pack.exportedAt });
+  const adopted = importPersonaCard(output);
+  assert.deepEqual(adopted.warnings, []);
+  assert.deepEqual(adopted.strippedFields, []);
+  assert.equal(adopted.name, '阿叶');
+  assert.equal(adopted.persona, text);
+  assert.deepEqual(adopted.tags, metadata.tags);
+  assert.equal(adopted.creatorNotes, metadata.creatorNotes);
+  assert.equal((await (await call('persona', { hash: saved.hash, text, avatarDataUrl: null })).json()).avatarUrl, null);
+  assert.equal((await avatar()).status, 404);
+});
+
+test('every shipped persona can be adopted from PNG without warnings or publishing operator comments', () => {
+  for (const starter of loadStarterPersonas().starters) {
+    const bytes = personaCardPng(exportPersonaPack(starter));
+    const adopted = importPersonaCard(bytes);
+    assert.deepEqual(adopted.warnings, []);
+    assert.equal(adopted.name, starter.name);
+    assert.equal(adopted.persona, readPersonaCard(bytes).card.persona);
+    assert.doesNotMatch(adopted.persona, /<!--/);
+  }
 });
 
 test('bundled starter persona packs load cleanly with bilingual pairs and zero warnings', () => {

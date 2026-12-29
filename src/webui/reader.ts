@@ -12,7 +12,9 @@ import { rehydratePendingImages, type ContextCheckpoint, type PendingImageRef } 
 import { itemizeWorkingContext, maskInlineData } from '../prompt-itemization.js';
 import { DEFAULT_TIME_ZONE, dayStartMs, isValidTimeZone, recordClock, recordDay } from '../record-format.js';
 import { drawingIdPattern, DrawingLibrary, type DrawingQuery } from '../apps/gallery/store.js';
-import { readLifeHistory } from './life/history.js';
+import { withoutSecrets } from './life/share-text.js';
+import { lastInteraction, readLifeHistory, type Target } from './life/history.js';
+import { readLifeCard, savedAccountIds, type CardRequest } from './life/cards.js';
 import {
   readConversationName,
   readDaemonActivity,
@@ -29,7 +31,7 @@ import {
   type UsageGroup,
 } from '../store/queries.js';
 import { modelRequestTraceSql, nonEphemeralEventSql, parse, programEvents, transportEventSql } from '../store/schema.js';
-import { actionPageBounds, readActionDetail, readUnknownActions, redactActionText, redactHeaderFragments, type UnknownActionQuery } from '../store/conversations.js';
+import { actionPageBounds, readActionDetail, readUnknownActions, redactActionText, type UnknownActionQuery } from '../store/conversations.js';
 import { estimateUsageCost, roundUsageCost, subscriptionEstimate, type PricingConfig } from './workbench.js';
 import type { RuntimeError } from './diagnostics.js';
 
@@ -497,7 +499,19 @@ export class LifeReader {
       db.exec('PRAGMA busy_timeout=2000'); return work(db);
     } finally { db.close(); }
   }
-  lifeSnapshot(target?: Parameters<typeof readLifeHistory>[1]) {
+  firstEncounter(target: Target, now: number) {
+    return this.read(db => lastInteraction(db, target, now) === null, true);
+  }
+  savedAccountIds() { return this.read(savedAccountIds, []); }
+  lifeCard(request: CardRequest, privateValues: string[], now = Date.now()) {
+    const display = this.chronicleSettings();
+    const card = this.read(db => {
+      db.exec('BEGIN');
+      return readLifeCard(db, display, request, privateValues, now);
+    }, null);
+    return card === null ? readLifeCard(undefined, display, request, privateValues, now) : card;
+  }
+  lifeSnapshot(target?: Target) {
     const dbId = this.databaseId();
     const empty = { messages: [], stories: [] };
     return this.read(db => {
@@ -519,8 +533,14 @@ export class LifeReader {
     return this.gallery(dir, library => ({ ...library.search(query), stats: library.stats() }), { items: [], total: 0, nextOffset: null, stats: { total: 0, bytes: 0, archived: 0, missing: 0, needsDescription: 0 } });
   }
   drawing(dir: string, id: string) { return this.gallery(dir, library => library.detail(id), undefined); }
-  drawingImage(dir: string, id: string, thumbnail = false) {
-    return this.gallery(dir, library => library.get(id) ? library.image(id, thumbnail) : undefined, undefined);
+  drawingImage(dir: string, id: string, thumbnail: boolean | 'only' = false) {
+    return this.gallery(dir, library => {
+      const work = library.get(id);
+      if (!work || work.deletedAt) return;
+      if (thumbnail !== 'only') return library.image(id, thumbnail);
+      const data = shareThumbnail(library, id, 4 * 1024 * 1024);
+      if (data) return { data, mimeType: 'image/webp' };
+    }, undefined);
   }
   private chronicleSettings() {
     const config = typeof this.chronicleConfig === 'function' ? this.chronicleConfig() : this.chronicleConfig;
@@ -2154,22 +2174,6 @@ function restHours(items: ChronicleTimelineItem[], range: DayRange) {
   return Math.round(total / 36_000) / 100;
 }
 
-// Match the monitor's sensitive keys in free text as well as structured headers. Omit the rest of
-// a credential-bearing line, since cookies and authorization values can contain spaces and separators.
-const chronicleSecret = /(?:api[\s_-]?key|(?:access|refresh|auth|session|client|private)?[\s_-]?(?:key|token)|ticket|p?skey|bkn|authorization|password|secret|cookie|credential|pt4token|signature)["'\s]*[:=：]|(?:api[\s_-]?key|authorization|bearer|password|secret)\s+\S|\bsk-[\w-]{4,}/i;
-
-function withoutSecrets(value: string) {
-  return redactHeaderFragments(value.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/g, ''))
-    .replace(/(?:https?:)?\/\/[^\s<>"'，。；、）]+/gi, '…')
-    .replace(/\?[^\s<>"'，。；、）]*=[^\s<>"'，。；、）]*/g, '…')
-    .split(/\r\n?|\n/).map(line => {
-      const cut = line.search(chronicleSecret);
-      return cut < 0 ? line : line.slice(0, cut) + '…';
-    }).join('\n')
-    .replace(/(?:\b[\w-]+:)?[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}|#[a-f0-9]{8}\b/gi, '…')
-    .replace(/["']?source_?ids?["']?\s*[:=：]\s*[^,\n]*/gi, '…');
-}
-
 function shareText(report: ChronicleReport, language: Config['uiLanguage'], db?: DatabaseSync) {
   const groups = new Map<string, string>(), people = new Map<string, string>();
   const known = new Map<string, string>();
@@ -2255,10 +2259,9 @@ function escapeMarkdown(value: string) {
 
 // DrawingLibrary.image falls back to the original if a preview is missing. A shared journal
 // must never include an original (even a WebP) with its potentially identifying metadata.
-function chronicleThumbnail(library: DrawingLibrary, id: string, remaining: number) {
+function shareThumbnail(library: DrawingLibrary, id: string, maxBytes: number) {
   const uuid = drawingIdPattern.exec(id)?.[1];
   if (!uuid) return;
-  const prefix = 'data:image/webp;base64,';
   try {
     const root = resolve(library.dir), directory = resolve(root, 'thumbnails');
     for (const path of [root, directory]) {
@@ -2267,13 +2270,18 @@ function chronicleThumbnail(library: DrawingLibrary, id: string, remaining: numb
     const file = resolve(directory, `${uuid}.webp`);
     const data = readVerifiedRegularFile(file, {
       minBytes: 12,
-      maxBytes: remaining,
+      maxBytes,
       nonBlock: true,
-      validateSize: size => prefix.length + 4 * Math.ceil(size / 3) <= remaining,
     });
     if (!data || data.toString('latin1', 0, 4) !== 'RIFF' || data.toString('latin1', 8, 12) !== 'WEBP') return;
-    return prefix + data.toString('base64');
+    return data;
   } catch { /* A missing or unreadable preview leaves a text-only entry. */ }
+}
+
+function chronicleThumbnail(library: DrawingLibrary, id: string, remaining: number) {
+  const prefix = 'data:image/webp;base64,';
+  const data = shareThumbnail(library, id, Math.floor((remaining - prefix.length) / 4) * 3);
+  return data && prefix + data.toString('base64');
 }
 
 /** A whitelist of visible journal text. Evidence, watch values, raw chat, IDs and App payloads stay in the management page. */

@@ -16,7 +16,7 @@ export const INSTANCE_PATH_ID_RE = /^[a-z][a-z0-9_-]{0,63}$/;
 const SAFE_PATH_SEGMENT_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 
 export class BinaryMedia {
-  constructor(readonly data: Buffer, readonly mimeType: string) {}
+  constructor(readonly data: Buffer, readonly mimeType: string, readonly filename?: string) {}
 }
 
 export class UnsafeMediaDirectoryError extends Error {

@@ -66,6 +66,13 @@ function checkPack(data: Fields) {
   checkDraft(string(data.persona));
 }
 
+export function hasPrivateReferences(text: string) {
+  return /\b[a-z][\w-]*:(?:[\w.!~*'()%-]+:(?:private|group|channel|thread)|user):/i.test(text)
+    || /\b(?:credentialsFile|credentials\.json|life\.sqlite|accountId|local-upload|\d{5,})\b|file:\/\/|(?:discord|qq(?:bot)?|telegram):\d+/i.test(text)
+    || /(?:\b[a-z]:[\\/]|~\/|\/(?:home|Users|root|private|var|tmp|mnt|media)\/|\\\\[^\\\s]+\\)/i.test(text)
+    || /\b(?:api[_-]?key|password|(?:access|refresh|auth|session)?[_-]?token|secret|authorization|cookie|(?:user|account|chat)[_-]?id)["']?\s*[:=：]|\bBearer\s+\S+|\bsk-[\w-]{12,}/i.test(text);
+}
+
 // Only operator-authored fields cross this boundary. Reject recognizable private
 // references even in free text. The WebUI also checks its actual saved secrets.
 export function exportPersonaPack(input: PackFields) {
@@ -76,9 +83,7 @@ export function exportPersonaPack(input: PackFields) {
   } satisfies PersonaPack;
   checkPack(pack);
   const text = [pack.name, pack.persona, pack.creatorNotes, ...pack.tags].join('\n');
-  if (/\b[a-z][\w-]*:(?:[\w.!~*'()%-]+:(?:private|group|channel|thread)|user):/i.test(text)
-    || /\b(?:credentialsFile|credentials\.json|life\.sqlite|accountId)\b/i.test(text)
-    || /\b(?:api[_-]?key|password|(?:access[_-]?)?token|secret|authorization)["']?\s*[:=]|\bsk-[\w-]{12,}/i.test(text)) {
+  if (hasPrivateReferences(text)) {
     throw new Error('Remove private references or credentials before exporting this persona.');
   }
   return pack;

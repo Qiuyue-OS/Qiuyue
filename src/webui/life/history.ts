@@ -24,7 +24,7 @@ export interface LifeStory {
   entries: LifeMessage[];
 }
 
-interface Target { instanceId: string; accountId: string; roomId: string; senderId: string }
+export interface Target { instanceId: string; accountId: string; roomId: string; senderId: string }
 interface SharedDrawing { id: string; media: LifeMedia; references: (string | LifeMessage)[] }
 type Row = Record<string, unknown>;
 interface Item {
@@ -54,12 +54,25 @@ function incomingId({ source, key, payload, kind }: EnvironmentEvent, target: Ta
   return id;
 }
 
+const incomingRows = `SELECT rowid,* FROM events
+    WHERE conversation_ref=? AND actor_ref=? AND kind='message' AND json_extract(source,'$.instance')=?
+      AND at<=? ORDER BY at DESC,rowid DESC LIMIT ?`;
+
+/** The last verified incoming message can be older than the visible conversation. */
+export function lastInteraction(db: DatabaseSync, target: Target, now: number) {
+  const chat = conversationRef({ platform: 'local', accountId: target.accountId }, 'private', target.roomId);
+  const rows = db.prepare(incomingRows).iterate(chat, personRef('local', target.senderId), target.instanceId, now, -1);
+  for (const row of rows) {
+    const event = readEventRow(row);
+    if (incomingId(event, target, chat)) return event.at;
+  }
+  return null;
+}
+
 function incoming(db: DatabaseSync, target: Target, chat: string) {
   const { instanceId, senderId } = target;
   const actor = personRef('local', senderId);
-  const rows = db.prepare(`SELECT rowid,* FROM events
-    WHERE conversation_ref=? AND actor_ref=? AND kind='message' AND json_extract(source,'$.instance')=?
-    ORDER BY at DESC,rowid DESC LIMIT ?`).all(chat, actor, instanceId, historyLimit);
+  const rows = db.prepare(incomingRows).all(chat, actor, instanceId, Number.MAX_SAFE_INTEGER, historyLimit);
   const prefix = `local-upload:${instanceId}:`;
   let owners: Record<string, { messageId: string; conversation: string }> | undefined;
   function project(row: Row): Item | undefined {
