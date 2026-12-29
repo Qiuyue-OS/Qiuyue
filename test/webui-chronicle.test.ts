@@ -205,7 +205,7 @@ test('the date picker merges indexed streams through the last requested day, inc
   assert.doesNotMatch(plans.join('\n'), /^SCAN events\b/m);
 });
 
-test('each chronicle request reads historical tool calls and results in one archive pass', t => {
+test('only the first chronicle request scans the archive, then the covering index supplies candidates', t => {
   const { store, reader } = fixture(t);
   t.mock.timers.enable({ apis: ['Date'], now: halfPast });
   const rest = store.schedule('Sleep', 'life', halfPast + 3_600_000, [], true);
@@ -223,7 +223,67 @@ test('each chronicle request reads historical tool calls and results in one arch
   assert.ok(items.some(item => item.kind === 'rest' && item.endAt === halfPast));
   const plans = prepare.mock.calls.flatMap(({ arguments: [sql] }) =>
     store.db.prepare('EXPLAIN QUERY PLAN ' + sql).all().map(row => String(row.detail)));
-  assert.equal(plans.filter(line => line.startsWith('SCAN context_records')).length, 2);
+  assert.equal(plans.filter(line => line === 'SCAN context_records').length, 1);
+  assert.ok(plans.some(line => line.startsWith('SCAN context_records USING COVERING INDEX')));
+});
+
+test('a cold day preview serves verified entries before archive inspection and a warm read includes later changes', t => {
+  const { store, reader, message } = fixture(t);
+  t.mock.timers.enable({ apis: ['Date'], now: halfPast });
+  message(halfPast);
+  store.writeMemory({ kind: 'fiction', title: 'Dream', content: 'Rain', importance: 3, sources: [] }, true);
+  const rest = store.schedule('Sleep', 'life', halfPast + 3_600_000, [], true);
+  store.db.exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<1500)
+    INSERT INTO context_records SELECT 'ctx:'||printf('%064d',i),i,'{"role":"user","content":[]}','[]' FROM n`);
+  store.archiveContext([{ role: 'toolResult', toolName: 'schedule_activity', toolCallId: 'rest', timestamp: midnight - 1,
+    isError: false, content: [{ type: 'text', text: JSON.stringify(rest) }] }], []);
+  store.receive({ key: 'backlog', kind: 'rest_backlog', at: halfPast, text: '', payload: { since: midnight, until: halfPast, chats: [] } });
+  const prepare = t.mock.method(DatabaseSync.prototype, 'prepare');
+  const preview = reader.chroniclePreview({ day, includeFiction: false });
+  prepare.mock.restore();
+  assert.equal(preview.partial, true);
+  assert.deepEqual(preview.items.map(item => item.kind), ['rest', 'social']);
+  assert.equal(preview.summary.stats.restHoursEstimate, null);
+  assert.ok(!prepare.mock.calls.some(call => call.arguments[0].includes('octet_length(message)')));
+  const full = reader.chronicle({ day, includeFiction: false });
+  assert.ok(full.items.some(item => item.kind === 'rest' && item.phase === 'plan' && item.startAt === midnight - 1));
+  assert.deepEqual(reader.chroniclePreview({ day, includeFiction: false }), full);
+  const later = store.receive({ key: 'later', kind: 'wake', at: halfPast, text: 'Read', payload: { wakeKind: 'life' } })!;
+  store.archiveContext([{ role: 'toolResult', toolName: 'set_activity', toolCallId: 'reading', timestamp: halfPast,
+    isError: false, content: [{ type: 'text', text: '{"activity":"Reading"}' }] }], [later.id]);
+  const next = reader.chroniclePreview({ day });
+  assert.ok(next.items.some(item => item.kind === 'life_wake' && item.activity === 'Reading'));
+  store.forget(later.id);
+  assert.ok(!reader.chroniclePreview({ day }).items.some(item => item.kind === 'life_wake'));
+});
+
+test('the authenticated chronicle preview stays responsive during a full read and becomes complete afterwards', async t => {
+  const { dir, database, store, message } = fixture(t);
+  message(halfPast);
+  store.schedule('Sleep', 'life', halfPast, [], true);
+  store.db.exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<1500)
+    INSERT INTO context_records SELECT 'ctx:'||printf('%064d',i),i,'{"role":"user","content":[]}','[]' FROM n`);
+  const config = join(dir, 'config.json');
+  writeFileSync(config, JSON.stringify({ database, timeZone: 'Asia/Shanghai' }));
+  const token = randomUUID();
+  const web = new WebUi(config, token, WebUi.paths(config));
+  const server = await web.listen('127.0.0.1', 0);
+  t.after(() => { web.close(); server.closeAllConnections(); server.close(); });
+  const address = server.address();
+  assert.ok(address && typeof address !== 'string');
+  const get = (suffix: string, auth = true) => fetch(`http://127.0.0.1:${address.port}/api/chronicle${suffix}`,
+    { headers: auth ? { Authorization: `Bearer ${token}` } : {} });
+  const path = `?day=${day}&includeFiction=false`;
+  assert.equal((await get(path + '&preview=true', false)).status, 401);
+  assert.equal((await get(path + '&preview=bad')).status, 400);
+  const preview = await (await get(path + '&preview=true')).json();
+  assert.equal(preview.partial, true);
+  assert.deepEqual(preview.items.map((item: { kind: string }) => item.kind), ['social']);
+  const full = await (await get(path)).json();
+  assert.equal(full.partial, undefined);
+  assert.equal(full.items.length, 2);
+  assert.deepEqual(await (await get(path + '&preview=true')).json(), full);
+  assert.equal((await (await get('/days?limit=1')).json())[0].totalItems, 2);
 });
 
 test('the picker can skip old images on subsequent reads without hiding large or late activity results', t => {

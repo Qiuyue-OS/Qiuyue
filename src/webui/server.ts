@@ -44,6 +44,7 @@ import type { DeferredTool } from '../prompts.js';
 import { itemizeSystemPrompt, maskInlineData } from '../prompt-itemization.js';
 import { createCredentialGuard, assertNotCredentialDocument, readOperatorText } from '../credential-guard.js';
 import { SnapshotProcess } from './snapshot-process.js';
+import { ChronicleProcess, type ChronicleRead } from './chronicle-process.js';
 import type { SnapshotRequest } from './snapshot-worker.js';
 import { decodeCardBase64, MAX_CARD_BYTES } from '../persona-card-container.js';
 import { exportPersonaPack, importPersonaCard } from '../persona-card.js';
@@ -92,7 +93,7 @@ import {
 import { inspectConfig } from './inspect.js';
 import { ProviderProfiles, catalog, remoteModelList, testEmbedding, testModel, type ProviderProfile } from './providers.js';
 import { lookupPricing } from './pricing-lookup.js';
-import { LifeReader, type AnalyticsWindow } from './reader.js';
+import { LifeReader, type AnalyticsWindow, type ChronicleConfig } from './reader.js';
 import { EvalHistoryStore, PricingStore, ReplayDraftStore, toReplayCases } from './workbench.js';
 import { loginPage } from './login.js';
 import { lifeActivity, lifePhase, primaryChat } from './life/preview.js';
@@ -148,7 +149,7 @@ function chronicleOptions(url: URL) {
     includeImages: flag('includeImages', false),
   };
 }
-type Handler = (request: { port?: number; url: URL; body: any; params: string[]; session?: LifeSession }) => unknown | Promise<unknown>;
+type Handler = (request: { port?: number; url: URL; body: any; params: string[]; session?: LifeSession; obsolete?: () => boolean }) => unknown | Promise<unknown>;
 type Paths = { database: string; socket: string; log: string };
 
 function send(response: ServerResponse, status: number, body: string | Buffer, type = 'application/json; charset=utf-8', headers: Record<string, string> = {}) {
@@ -647,18 +648,19 @@ export class WebUi {
     return reply.result;
   }
   private bindProfile(paths: Paths) {
-    const reader = new LifeReader(paths.database, () => {
+    const display = (): ChronicleConfig => {
       // The chronicle only needs display settings. It also works with a stopped daemon or a broken App configuration.
       let raw: Record<string, any> = {};
       try { raw = this.files.raw(); } catch { /* defaults until the configuration is repaired */ }
       return { timeZone: raw.timeZone, uiLanguage: raw.uiLanguage === 'zh' ? 'zh' : 'en',
         identity: { name: this.identityName(undefined, raw) }, drawingDirectory: this.drawingDirectory() };
-    });
+    };
+    const reader = new LifeReader(paths.database, display);
     const owner = { configPath: this.files.configPath, database: paths.database };
     const mirror = new LiveMirror(paths.socket, 300, owner);
     const data = resolve(dirname(paths.database), 'webui');
     return {
-      paths, owner, reader, mirror, jobs: new ServiceJobs(mirror, reader),
+      paths, owner, reader, mirror, jobs: new ServiceJobs(mirror, reader), chronicle: new ChronicleProcess(paths.database, display),
       providers: new ProviderProfiles(resolve(data, 'providers.json')),
       pricing: new PricingStore(resolve(data, 'pricing.json')),
       evalHistory: new EvalHistoryStore(resolve(data, 'eval-history.json')),
@@ -666,6 +668,7 @@ export class WebUi {
     };
   }
   private detachProfile() {
+    this.profile.chronicle.close();
     this.logins.clear();
     this.lifeAccess.clear();
     this.inspected = undefined;
@@ -2510,8 +2513,24 @@ export class WebUi {
         offset: url.searchParams.has('offset') ? Number(url.searchParams.get('offset')) : 0,
       });
     });
-    this.on('GET', '/api/chronicle/days', ({ url }) => this.reader.chronicleDays(Number(url.searchParams.get('limit') ?? 60)));
-    this.on('GET', '/api/chronicle', ({ url }) => this.reader.chronicle(chronicleOptions(url)));
+    const history = async (read: ChronicleRead, obsolete = () => false) => {
+      const profile = this.profile;
+      if ('options' in read && read.preview && !profile.chronicle.available) {
+        return profile.reader.chroniclePreview(read.options);
+      }
+      const revision = profile.reader.chronicleRevision();
+      const result = await profile.chronicle.run(read, obsolete);
+      if (profile !== this.profile || revision !== profile.reader.chronicleRevision()) {
+        throw new HttpError(409, 'Chronicle changed during this read. Refresh to see current entries.');
+      }
+      return result;
+    };
+    this.on('GET', '/api/chronicle/days', ({ url, obsolete }) => history({ limit: Number(url.searchParams.get('limit') ?? 60) }, obsolete));
+    this.on('GET', '/api/chronicle', ({ url, obsolete }) => {
+      const preview = url.searchParams.get('preview') ?? 'false';
+      if (preview !== 'true' && preview !== 'false') throw new HttpError(400, 'Invalid preview.');
+      return history({ options: chronicleOptions(url), preview: preview === 'true' }, obsolete);
+    });
     this.on('GET', '/api/diary', ({ url }) => this.reader.diary({
       query: url.searchParams.get('query') ?? undefined,
       includeFiction: url.searchParams.get('includeFiction') !== 'false',
@@ -3229,7 +3248,7 @@ export class WebUi {
           this.oauthTarget();
           if (body.apiKey) throw new HttpError(400, 'Leave the API key empty for ChatGPT.');
         }
-        const result = await route.handler({ port: request.socket.localPort, url, body, params: match.slice(1), session });
+        const result = await route.handler({ port: request.socket.localPort, url, body, params: match.slice(1), session, obsolete: () => response.destroyed });
         if (result instanceof BinaryMedia) {
           // An asynchronous voice lookup may have raced a forget or a revoke.
           if (session) this.visibleMedia(session, requestedPath);
@@ -3290,12 +3309,14 @@ export class WebUi {
     return new Promise((done, fail) => { server.once('error', fail); server.listen(port, host, () => done(server)); });
   }
   close() {
+    this.profile.chronicle.close();
     this.snapshots.close();
     this.mirror.close();
     this.jobs.close();
     void this.managedDaemon?.close();
   }
   async closeAsync() {
+    this.profile.chronicle.close();
     this.snapshots.close();
     this.mirror.close();
     this.jobs.close();

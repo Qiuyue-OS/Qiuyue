@@ -123,6 +123,7 @@ export type ChronicleTimelineItem = {
 );
 
 export interface ChronicleReport {
+  partial?: true;
   summary: {
     day: string;
     timeZone: string;
@@ -139,7 +140,8 @@ export interface ChronicleReport {
   lifeEnabled: boolean;
 }
 
-type ChronicleConfig = Partial<Pick<Config, 'timeZone' | 'identity' | 'uiLanguage'>> & { drawingDirectory?: string };
+export type ChronicleConfig = Partial<Pick<Config, 'timeZone' | 'identity' | 'uiLanguage'>> & { drawingDirectory?: string };
+type ChronicleArchive = { dbId: string; forgetSeq: number; ids: Set<string>; excluded?: Set<string> };
 
 export interface PersonSummary {
   personRef: string;
@@ -416,7 +418,7 @@ function previewText(value: unknown, secrets: readonly string[]) {
  * Shares read-only SQL queries with Store via src/store/queries.ts; changes to memory go through management commands (ADR-0003, ADR-0020).
  */
 export class LifeReader {
-  private unrelatedMedia?: { dbId: string; forgetSeq: number; ids: Set<string> };
+  private unrelatedMedia?: ChronicleArchive;
   constructor(private path: string, private chronicleConfig: ChronicleConfig | (() => ChronicleConfig) = {}) {}
   private read<T>(work: (db: DatabaseSync) => T, fallback: T): T {
     if (!existsSync(this.path)) return fallback;
@@ -462,12 +464,15 @@ export class LifeReader {
     };
   }
 
+  chronicleRevision() {
+    return this.databaseId() + '/' + this.read(db => readSetting(db, 'forgetSeq', 0), 0);
+  }
   private chronicleMedia(db: DatabaseSync) {
     const dbId = this.databaseId(), forgetSeq = readSetting(db, 'forgetSeq', 0);
     if (this.unrelatedMedia?.dbId !== dbId || this.unrelatedMedia.forgetSeq !== forgetSeq) {
       this.unrelatedMedia = { dbId, forgetSeq, ids: new Set() };
     }
-    return this.unrelatedMedia.ids;
+    return this.unrelatedMedia;
   }
 
   chronicleDays(limit = 60): ChronicleDay[] {
@@ -496,11 +501,15 @@ export class LifeReader {
     return this.withChronicle(options, report => report);
   }
 
+  chroniclePreview(options: ChronicleOptions = {}): ChronicleReport {
+    return this.withChronicle(options, report => report, true);
+  }
+
   exportChronicle(options: ChronicleExportOptions = {}) {
     return this.withChronicle(options, (report, language, library) => formatChronicle(report, options, language, library));
   }
 
-  private withChronicle<T>(options: ChronicleOptions, view: (report: ChronicleReport, language: Config['uiLanguage'], library?: DrawingLibrary) => T): T {
+  private withChronicle<T>(options: ChronicleOptions, view: (report: ChronicleReport, language: Config['uiLanguage'], library?: DrawingLibrary) => T, preview = false): T {
     const { timeZone, identityName, directory, uiLanguage } = this.chronicleSettings();
     const date = calendar(timeZone);
     const today = date(Date.now());
@@ -512,11 +521,16 @@ export class LifeReader {
       // Model turn traces do not record the final action count of a complete thought.
       stats: { socialConversations: 0, repliesSent: 0, silentThoughts: null, onlineReads: 0, drawingsCreated: 0, diaryEntries: 0, growthUpdates: 0, restHoursEstimate: 0 },
     };
-    const report = { summary, items, today, lifeEnabled: false };
+    const report: ChronicleReport = { summary, items, today, lifeEnabled: false };
     const snapshot = this.read(db => {
       // Keep events, versions, evidence and the gallery in one read snapshot. The connection closes after the view.
       db.exec('BEGIN');
-      summary.activePursuits = visitChronicle(db, directory, date, this.chronicleMedia(db), options, (_at, _kind, item) => items.push(item()), range);
+      const archive = this.chronicleMedia(db);
+      // A pending preview must never be interpreted as an empty day or used for export.
+      if (preview && !archive.excluded && db.prepare('SELECT 1 FROM context_records WHERE rowid>1024 LIMIT 1').get()) {
+        report.partial = true;
+      }
+      summary.activePursuits = visitChronicle(db, directory, date, report.partial ? undefined : archive, options, (_at, _kind, item) => items.push(item()), range);
       items.sort((a, b) => a.at - b.at);
       const conversations = new Set<string>();
       const { stats } = summary;
@@ -531,7 +545,7 @@ export class LifeReader {
         if (item.kind === 'growth') stats.growthUpdates++;
       }
       stats.socialConversations = conversations.size;
-      stats.restHoursEstimate = restHours(items, range);
+      stats.restHoursEstimate = report.partial ? null : restHours(items, range);
       report.lifeEnabled = readSetting(db, 'lifeEnabled', false);
       const library = new DrawingLibrary(db, readSetting<string>(db, 'galleryDirectory') ?? directory);
       return { value: view(report, uiLanguage, library) };
@@ -1610,16 +1624,18 @@ function evidenceReader(db: DatabaseSync) {
 }
 
 /** Share the selection and grouping rules with the date index. The index never builds cards or reads evidence. */
-function visitChronicle(db: DatabaseSync, directory: string, date: Calendar, unrelatedMedia: Set<string>, options: ChronicleOptions, visit: Visit, range?: DayRange, dayLimit?: number) {
+function visitChronicle(db: DatabaseSync, directory: string, date: Calendar, archive: ChronicleArchive | undefined, options: ChronicleOptions, visit: Visit, range?: DayRange, dayLimit?: number) {
   const bounds = range ? [range.start, range.end] : [];
   const within = (column: string) => range ? `${column} >= ? AND ${column} < ?` : '1';
   const includeFiction = options.includeFiction !== false;
   const includeSocial = options.includeSocial !== false;
-  const history = lifeHistory(db, unrelatedMedia, range);
-  visitRest(db, history, includeSocial, date, visit, range);
-  const active = visitPursuits(db, history, includeFiction, visit, range);
-
-  visitEvents(db, history.activity, includeSocial, date, visit, range, dayLimit);
+  const history = archive && lifeHistory(db, archive, range);
+  // For counts only, establish the oldest day that can still enter the picker.
+  // Cards keep their existing tie order (rest, pursuits, events).
+  const oldest = !range ? visitEvents(db, new Map(), includeSocial, date, visit, undefined, dayLimit) : undefined;
+  visitRest(db, history, includeSocial, date, visit, range, oldest);
+  const active = history ? visitPursuits(db, history, includeFiction, visit, range) : [];
+  if (range) visitEvents(db, history?.activity ?? new Map(), includeSocial, date, visit, range);
 
   const library = new DrawingLibrary(db, readSetting<string>(db, 'galleryDirectory') ?? directory);
   if (library.exists()) {
@@ -1642,7 +1658,8 @@ function visitChronicle(db: DatabaseSync, directory: string, date: Calendar, unr
       FROM memories m WHERE m.kind IN ('note','fiction','habit','practice','impression') AND ${within('m.created_at')}
     UNION ALL SELECT m.id,m.kind,m.fictional,t.at,1${columns}
       FROM trace t JOIN memories m ON m.id=json_extract(t.data,'$.id')
-      WHERE t.kind='memory_retired' AND m.kind IN ('habit','practice','impression') AND ${within('t.at')}`).iterate(...bounds, ...bounds)) {
+      WHERE t.kind='memory_retired' AND m.kind IN ('habit','practice','impression')
+      AND ${oldest !== undefined ? 't.at>=?' : within('t.at')}`).iterate(...bounds, ...(oldest !== undefined ? [oldest] : bounds))) {
     const fictional = Boolean(row.fictional) || row.kind === 'fiction';
     if (!includeFiction && fictional) continue;
     const at = Number(row.at), memoryId = String(row.id), kind = String(row.kind);
@@ -1700,7 +1717,7 @@ function visitEvents(db: DatabaseSync, activity: Map<string, string>, social: bo
     const at = Number(row.at), id = String(row.id), kind = String(row.kind);
     if (at < start) {
       // Every qualifying event day contributes a card. Other sources can only push older days out.
-      if (--dayLimit < 0) break;
+      if (--dayLimit < 0) return start;
       windows.clear();
       start = chronicleRange(date(at), date).start;
     }
@@ -1742,12 +1759,14 @@ function visitEvents(db: DatabaseSync, activity: Map<string, string>, social: bo
       else window.otherActions++;
     }
   }
+  return dayLimit === 0 ? start : undefined;
 }
 
 /** Wakes keep only their due date and pursuits keep only their latest revision. When present,
  * use successful archived tool results for the missing timestamps, never a proposed tool call.
  * A forget clears context_records. Each result is also matched back to a surviving row below. */
-function lifeHistory(db: DatabaseSync, unrelatedMedia: Set<string>, range?: DayRange) {
+function lifeHistory(db: DatabaseSync, archive: ChronicleArchive, range?: DayRange) {
+  const unrelatedMedia = archive.ids;
   const scheduled = new Map<string, number>(), finished = new Map<string, number>();
   const activity = new Map<string, string>();
   const updates = new Map<string, Map<number, { title: string; progress: string }>>();
@@ -1769,18 +1788,29 @@ function lifeHistory(db: DatabaseSync, unrelatedMedia: Set<string>, range?: DayR
   // For large legacy records inspect only a short prefix in JS. If it cannot prove
   // the role/tool is irrelevant, use the exact same predicate as for small records.
   const large = 'octet_length(message)>65536';
+  // Classify for *all* dates and filters, including set_activity on days with no wakes.
+  // Only negative, content-addressed classifications can be reused. Each subsequent
+  // snapshot enumerates the primary-key index and reloads all other rows by rowid.
+  // A newly inserted, deleted, re-numbered or re-attributed row is therefore visible.
   const relevant = `(json_extract(message,'$.role')='toolResult' AND json_extract(message,'$.toolName') IN
-      ('schedule_activity','finish_activity','update_pursuit'${hasWake ? ",'set_activity'" : ''})
+      ('schedule_activity','finish_activity','update_pursuit','set_activity')
       AND json_extract(message,'$.isError')=0)
-      ${hasPlans ? `OR (json_extract(message,'$.role')='assistant' AND instr(message,'"finish_activity"'))` : ''}`;
+      OR (json_extract(message,'$.role')='assistant' AND instr(message,'"finish_activity"'))`;
+  const pending: number[] = [];
+  if (archive.excluded) {
+    for (const row of db.prepare('SELECT rowid,id FROM context_records ORDER BY id').iterate()) {
+      if (!archive.excluded.has(String(row.id)) && !unrelatedMedia.has(String(row.id))) pending.push(Number(row.rowid));
+    }
+  }
   const largeRecord = db.prepare(`SELECT message FROM context_records WHERE rowid=? AND (${relevant})`);
   const calls: { rowid: number; id: string; plan: string }[] = [];
   const records = db.prepare(`SELECT rowid,at,id,octet_length(message) AS bytes,
       CASE WHEN NOT (${large}) THEN message END AS message FROM context_records
-    WHERE (${large} AND id NOT IN (SELECT value FROM json_each(?)))
+    WHERE ${archive.excluded ? 'rowid IN (SELECT value FROM json_each(?)) AND' : ''}
+     ((${large} AND id NOT IN (SELECT value FROM json_each(?)))
       OR (NOT (${large}) AND message NOT GLOB '{"role":"observation",*' AND message NOT GLOB '{"role":"user",*'
-        AND (${relevant}))
-    ORDER BY at,rowid`).all(JSON.stringify([...unrelatedMedia]));
+        AND (${relevant})))`).all(...(archive.excluded ? [JSON.stringify(pending)] : []), JSON.stringify([...unrelatedMedia]));
+  records.sort((a, b) => Number(a.at) - Number(b.at) || Number(a.rowid) - Number(b.rowid));
   const candidates: [number, string][] = [];
   let bytes = 0;
   for (const row of records) {
@@ -1791,6 +1821,7 @@ function lifeHistory(db: DatabaseSync, unrelatedMedia: Set<string>, range?: DayR
   }
   if (bytes >= 8 * 1024 * 1024) inspectChronicleMedia(db.location(), candidates, unrelatedMedia);
   const header = db.prepare('SELECT substr(message,1,256) AS prefix FROM context_records WHERE rowid=?');
+  const matched = new Set<string>();
   for (const row of records) {
     let raw = row.message;
     if (raw === null) {
@@ -1805,7 +1836,9 @@ function lifeHistory(db: DatabaseSync, unrelatedMedia: Set<string>, range?: DayR
       raw = largeRecord.get(row.rowid!)?.message;
       if (!raw) continue;
     }
+    matched.add(String(row.id));
     const message = safeParse<Record<string, any>>(raw, {});
+    if (!hasWake && message.toolName === 'set_activity') continue;
     if (message.role === 'assistant') {
       for (const call of message.content ?? []) {
         if (call.type === 'toolCall' && call.name === 'finish_activity') {
@@ -1836,6 +1869,15 @@ function lifeHistory(db: DatabaseSync, unrelatedMedia: Set<string>, range?: DayR
     const at = finishedCalls.get(call.id);
     if (at !== undefined) finished.set(call.plan, at);
   }
+  if (!archive.excluded) {
+    const excluded = new Set<string>();
+    for (const row of db.prepare('SELECT id FROM context_records ORDER BY id').iterate()) {
+      const id = String(row.id);
+      if (!matched.has(id) && /^ctx:[a-f0-9]{64}$/.test(id)) excluded.add(id);
+      if (excluded.size >= 262144) break;
+    }
+    archive.excluded = excluded;
+  }
   return { scheduled, finished, activity, updates };
 }
 
@@ -1864,12 +1906,12 @@ function visitPursuits(db: DatabaseSync, history: ReturnType<typeof lifeHistory>
   return active;
 }
 
-function visitRest(db: DatabaseSync, history: ReturnType<typeof lifeHistory>, social: boolean, date: Calendar, visit: Visit, range?: DayRange) {
+function visitRest(db: DatabaseSync, history: ReturnType<typeof lifeHistory> | undefined, social: boolean, date: Calendar, visit: Visit, range?: DayRange, oldest?: number) {
   const now = Date.now(), restingSince = readSetting<number | null>(db, 'restingSince', null);
   const inside = (at: number) => !range || (range.start <= at && at < range.end);
   const plans = new Map<string, { startAt: number; endAt: number }[]>();
   // A plan can be arranged, come due and be closed on three different days. Show it once per day.
-  for (const row of db.prepare('SELECT * FROM wakes WHERE rest=1 ORDER BY due_at').iterate()) {
+  if (history) for (const row of db.prepare('SELECT * FROM wakes WHERE rest=1 ORDER BY due_at').iterate()) {
     const id = String(row.id), dueAt = Number(row.due_at), status = row.status as Wake['status'];
     const startAt = history.scheduled.get(id) ?? (status === 'pending' && dueAt > now ? restingSince ?? undefined : undefined);
     const finishedAt = history.finished.get(id);
@@ -1893,12 +1935,18 @@ function visitRest(db: DatabaseSync, history: ReturnType<typeof lifeHistory>, so
   }
   // A watch may produce several catch-ups with the same start. It does not end the rest.
   const earlier = new Map<string, { startAt: number; endAt: number; at: number }>();
-  for (const row of db.prepare("SELECT id,at,payload,status FROM events WHERE conversation_ref IS NULL AND kind='rest_backlog' ORDER BY at").iterate()) {
+  // The runtime stamps a backlog at its end. Later ones can span this day,
+  // earlier ones cannot. A preview shows only the day's actual catch-ups.
+  const since = range?.start ?? oldest;
+  const bounds = since === undefined ? [] : !history && range ? [since, range.end] : [since];
+  for (const row of db.prepare(`SELECT id,at,payload,status FROM events
+    WHERE conversation_ref IS NULL AND kind='rest_backlog' ${bounds.length ? 'AND at>=?' : ''}
+      ${bounds.length === 2 ? 'AND at<?' : ''} ORDER BY at`).iterate(...bounds)) {
     const at = Number(row.at);
     const data = safeParse<Record<string, any>>(row.payload, {});
     const startAt = Number.isSafeInteger(data.since) ? Number(data.since) : undefined;
     const endAt = Number.isSafeInteger(data.until) ? Number(data.until) : at;
-    if (startAt != null && date(startAt) !== date(at)) {
+    if (history && startAt != null && date(startAt) !== date(at)) {
       forEachRestDay(startAt, endAt, date, range, (day, point) => {
         // The runtime enters rest on its next tick, slightly after schedule_activity returned.
         // Avoid a second card for an earlier day already covered by that plan.
