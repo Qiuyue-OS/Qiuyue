@@ -898,3 +898,134 @@ test('untitled external DM peer name resolution & pre-pagination q search across
     await env.close();
   }
 });
+
+test('autonomous reading provenance aligned with 87b333ab ToolRuntime.record & cards.ts', async () => {
+  const env = await createEnv();
+  try {
+    const db = new DatabaseSync(env.dbPath);
+    const chatRef = conversationRef({ platform: 'local', accountId: 'desk' }, 'private', 'main');
+    insertEvent(db, {
+      id: 'e:chat-src', at: 1000, text: 'read this link please',
+      conversation: chatRef, actor: personRef('local', 'owner'),
+      source: { instance: 'local_main', platform: 'local', accountId: 'desk', conversation: chatRef, own: false },
+    });
+    insertEvent(db, { id: 'e:life-wake', kind: 'wake', at: 2000, text: 'Free time', payload: { wakeKind: 'life', freeTime: true } });
+
+    const insertReading = (opts: {
+      id: string;
+      key: string;
+      status?: string;
+      kind?: string;
+      at: number;
+      conversation?: string | null;
+      payload: Record<string, any>;
+    }) => {
+      db.prepare(`
+        INSERT INTO events(id, source_key, kind, at, text, payload, status, received_at, addressed, source, conversation_ref, actor_ref, ambient_flag)
+        VALUES (?, ?, ?, ?, '{}', ?, ?, ?, 0, NULL, ?, NULL, 0)
+      `).run(
+        opts.id, opts.key, opts.kind ?? 'app:web-reader:reading', opts.at,
+        JSON.stringify(opts.payload), opts.status ?? 'processed', opts.at, opts.conversation ?? null,
+      );
+    };
+
+    // Positive 1: exact 87b333ab ToolRuntime.record shape (from reader-probe.log)
+    insertReading({
+      id: 'e:read-ok-lifeonly', key: 'tool:ok-1', at: 2100,
+      payload: { lifeOnly: true, result: { title: 'Autonomous reading', offset: 0, totalChars: 1999, url: 'https://example.test/article?token=SECRET_Q' } },
+    });
+    // Positive 2: existing event_derivations autonomous reading path
+    insertReading({
+      id: 'e:read-ok-deriv', key: 'tool:ok-2', at: 2200,
+      kind: 'app:rss:read',
+      payload: { result: { title: 'Linked RSS reading' } },
+    });
+    db.prepare("INSERT INTO event_derivations(derived_id, origin_id) VALUES ('e:read-ok-deriv', 'e:life-wake')").run();
+
+    // Positive 3: URL query params / secrets inside title are scrubbed
+    insertReading({
+      id: 'e:read-scrub', key: 'tool:ok-3', at: 2300,
+      payload: { lifeOnly: true, result: { title: 'Note https://example.test/x?token=TOP_SECRET sk-synthetic-secret-value-999', offset: 0, totalChars: 500 } },
+    });
+
+    // Negative 1: chat-commanded (lifeOnly=false)
+    insertReading({
+      id: 'e:read-chat-flag', key: 'tool:neg-1', at: 2400,
+      payload: { lifeOnly: false, result: { title: 'Chat read', offset: 0, totalChars: 800 } },
+    });
+    // Negative 2: chat conversation_ref present alongside lifeOnly=true
+    insertReading({
+      id: 'e:read-chat-conv', key: 'tool:neg-2', at: 2410, conversation: chatRef,
+      payload: { lifeOnly: true, result: { title: 'Conflicting conv', offset: 0, totalChars: 800 } },
+    });
+    // Negative 3: messageRefs present alongside lifeOnly=true
+    insertReading({
+      id: 'e:read-chat-msgref', key: 'tool:neg-3', at: 2420,
+      payload: { lifeOnly: true, messageRefs: [{ conversation: chatRef, messageId: 'm1' }], result: { title: 'Conflicting msgRef', offset: 0, totalChars: 800 } },
+    });
+    // Negative 4: conflicting event_derivations (lifeOnly=true + chat origin)
+    insertReading({
+      id: 'e:read-conflict-deriv', key: 'tool:neg-4', at: 2430,
+      payload: { lifeOnly: true, result: { title: 'Conflicting deriv', offset: 0, totalChars: 800 } },
+    });
+    db.prepare("INSERT INTO event_derivations(derived_id, origin_id) VALUES ('e:read-conflict-deriv', 'e:chat-src')").run();
+    // Negative 5: conflicting triggerSources (lifeOnly=true + chat origin)
+    insertReading({
+      id: 'e:read-conflict-trig', key: 'tool:neg-5', at: 2440,
+      payload: { lifeOnly: true, triggerSources: ['e:chat-src'], result: { title: 'Conflicting trig', offset: 0, totalChars: 800 } },
+    });
+    // Negative 6: unprocessed status
+    insertReading({
+      id: 'e:read-pending', key: 'tool:neg-6', status: 'pending', at: 2450,
+      payload: { lifeOnly: true, result: { title: 'Pending read', offset: 0, totalChars: 800 } },
+    });
+    // Negative 7: error / ok: false result
+    insertReading({
+      id: 'e:read-error', key: 'tool:neg-7', at: 2460,
+      payload: { lifeOnly: true, result: { title: 'Errored read', offset: 0, totalChars: 800, error: 'timeout' } },
+    });
+    insertReading({
+      id: 'e:read-ok-false', key: 'tool:neg-8', at: 2470,
+      payload: { lifeOnly: true, result: { title: 'Failed read', offset: 0, totalChars: 800, ok: false } },
+    });
+    // Negative 8: continuation page (offset > 0)
+    insertReading({
+      id: 'e:read-continuation', key: 'tool:neg-9', at: 2480,
+      payload: { lifeOnly: true, result: { title: 'Autonomous reading', offset: 12000, totalChars: 19990 } },
+    });
+    // Negative 9: legacy un-evidenced reading (no lifeOnly, no triggerSources/event_derivations)
+    insertReading({
+      id: 'e:read-legacy', key: 'tool:neg-10', at: 2490,
+      payload: { result: { title: 'Legacy read', offset: 0, totalChars: 800 } },
+    });
+    // Flood 100 newer chat messages AFTER positive readings to prove pre-LIMIT filtering
+    for (let i = 0; i < 100; i++) {
+      insertEvent(db, {
+        id: `e:rflood-${i}`, at: 10_000 + i, text: `chat ${i}`,
+        conversation: chatRef, actor: personRef('local', 'owner'),
+        source: { instance: 'local_main', platform: 'local', accountId: 'desk', conversation: chatRef, own: false },
+      });
+    }
+    db.close();
+
+    const readFeed = await env.req('/api/life-feed?category=read&limit=30');
+    assert.equal(readFeed.status, 200);
+    assert.deepEqual(
+      readFeed.json.items.map((x: any) => x.id),
+      ['e:read-scrub', 'e:read-ok-deriv', 'e:read-ok-lifeonly'],
+    );
+    const bodyText = JSON.stringify(readFeed.json);
+    assert.ok(!bodyText.includes('SECRET_Q'), 'URL query token must not leak');
+    assert.ok(!bodyText.includes('TOP_SECRET'), 'title query token must not leak');
+    assert.ok(!bodyText.includes('sk-synthetic-secret-value-999'), 'credential must be scrubbed');
+
+    const allFeed = await env.req('/api/life-feed?limit=4');
+    assert.equal(allFeed.status, 200);
+    assert.deepEqual(
+      allFeed.json.items.map((x: any) => x.id),
+      ['e:read-scrub', 'e:read-ok-deriv', 'e:read-ok-lifeonly'],
+    );
+  } finally {
+    await env.close();
+  }
+});

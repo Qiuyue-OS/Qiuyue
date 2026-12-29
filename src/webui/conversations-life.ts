@@ -1498,49 +1498,103 @@ export function readAutonomousLifeFeed(
       }
     }
 
-    // 4. Online reading (`read`) — include ONLY if authoritative DB links prove pure `wakeKind='life'` trigger with zero chat triggers.
-    // Historical app:*:* rows without persisted triggerSources / action_triggers / event_derivations stay out cleanly.
+    // 4. Online reading (`read`) — align with 87b333ab ToolRuntime.record + src/webui/life/cards.ts:217+
+    // Accept ONLY:
+    //   (a) First successful processed page of a tool-recorded `app:*:reading` with `payload.lifeOnly === true`
+    //       (offset===0, totalChars>0, non-empty title, zero chat/conflicting provenance), OR
+    //   (b) Existing explicit `triggerSources` / `event_derivations` proving pure `wakeKind='life'` with zero chat triggers.
+    // Historical un-evidenced rows, chat-commanded reads, continuations (offset>0), errors, and conflicting evidence stay excluded.
     if (rawCategory === 'all' || rawCategory === 'read') {
       const hasDerivations = Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='event_derivations'").get());
       const evCheck = db.prepare('SELECT id, kind, conversation_ref, source, payload FROM events WHERE id=?');
       const derivOrigins = hasDerivations ? db.prepare('SELECT origin_id FROM event_derivations WHERE derived_id=?') : undefined;
+      const gallery = new DrawingLibrary(db, readSetting<string>(db, 'galleryDirectory') ?? drawingDir);
+      const isAutonomousDrawing = createAutonomousDrawingVerifier(db, gallery);
       for (const row of db.prepare(`
-        SELECT id, at, kind, text, payload FROM events
+        SELECT id, source_key, status, at, kind, text, conversation_ref, source, payload FROM events
         WHERE kind GLOB 'app:*:*'
           AND kind NOT IN ('app:drawing:drawing', 'app:gallery:drawing')
           AND coalesce(json_extract(payload, '$.app'), '') NOT IN ('drawing', 'gallery')
       `).iterate()) {
         const id = String(row.id);
+        const kind = String(row.kind);
+        const sourceKey = String(row.source_key ?? '');
+        const status = String(row.status ?? '');
+        const rowRec = row as Record<string, any>;
+        if (isChatOrSocialEventRow(rowRec)) continue;
+
         const payload = safeParse<Record<string, any>>(row.payload, {});
+        if (payload.lifeOnly === false) continue;
+        if (payload.origin === 'chat') continue;
+        if (Array.isArray(payload.messageRefs) && payload.messageRefs.length > 0) continue;
+
+        const resultObj = payload.result && typeof payload.result === 'object' && !Array.isArray(payload.result)
+          ? (payload.result as Record<string, any>)
+          : undefined;
+        if (resultObj) {
+          if (resultObj.error !== undefined && resultObj.error !== null && resultObj.error !== '') continue;
+          if (resultObj.ok === false) continue;
+          if (typeof resultObj.offset === 'number' && resultObj.offset > 0) continue;
+        }
+
+        // Gather all explicit provenance origins and fail closed on ANY missing, chat, or non-autonomous drawing origin.
         const origins: string[] = [];
-        if (Array.isArray(payload.triggerSources)) {
-          for (const s of payload.triggerSources) if (typeof s === 'string' && s) origins.push(s);
+        for (const list of [payload.triggerSources, payload.sources, payload.data?.sources]) {
+          if (!Array.isArray(list)) continue;
+          for (const s of list) {
+            if (typeof s === 'string' && s) origins.push(s);
+            else if (s && typeof s === 'object' && typeof (s as { id?: unknown }).id === 'string' && (s as { id: string }).id) {
+              origins.push((s as { id: string }).id);
+            }
+          }
         }
         if (derivOrigins) {
           for (const d of derivOrigins.all(id)) origins.push(String(d.origin_id));
         }
-        if (origins.length === 0) continue;
+
         let sawLifeWake = false;
-        let valid = true;
+        let originsValid = true;
         for (const originId of origins) {
           const ev = evCheck.get(originId) as Record<string, any> | undefined;
-          if (!ev || isChatOrSocialEventRow(ev)) { valid = false; break; }
+          if (!ev || isChatOrSocialEventRow(ev)) { originsValid = false; break; }
+          const dIds = extractEventDrawingIds(ev);
+          if (isDrawingEventRow(ev) && dIds.length === 0) { originsValid = false; break; }
+          if (dIds.some(dId => !isAutonomousDrawing(dId))) { originsValid = false; break; }
           if (isLifeWakeEventRow(ev)) sawLifeWake = true;
         }
-        if (!valid || !sawLifeWake) continue;
-        const data = payload.result ?? payload.data ?? payload;
-        const title = typeof data?.title === 'string' && data.title.trim() ? data.title.trim() : String(row.kind);
+        if (!originsValid) continue;
+
+        const isVerifiedLifeOnlyReading =
+          kind.endsWith(':reading')
+          && status === 'processed'
+          && sourceKey.startsWith('tool:')
+          && payload.lifeOnly === true
+          && resultObj !== undefined
+          && resultObj.offset === 0
+          && typeof resultObj.totalChars === 'number'
+          && Number.isFinite(resultObj.totalChars)
+          && resultObj.totalChars > 0
+          && typeof resultObj.title === 'string'
+          && resultObj.title.trim().length > 0;
+
+        const isVerifiedLinkedReading = origins.length > 0 && sawLifeWake;
+        if (!isVerifiedLifeOnlyReading && !isVerifiedLinkedReading) continue;
+
+        const data = resultObj ?? payload.data ?? payload;
+        const rawTitle = typeof data?.title === 'string' && data.title.trim() ? data.title.trim() : kind;
+        const cleanTitle = scrubText(rawTitle, secrets, 160);
+        if (!cleanTitle) continue;
         add({
           id,
           category: 'read',
           at: Number(row.at),
-          title: scrubText(title, secrets, 160),
+          title: cleanTitle,
           summary: null,
           sourceLabel: 'autonomous_life',
           provenance: { verified: true, triggerKinds: ['life_wake'] },
           detail: {
             recordId: id,
-            text: scrubText(title, secrets, 400),
+            text: scrubText(rawTitle, secrets, 400),
           },
           media: null,
         });
