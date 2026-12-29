@@ -415,6 +415,7 @@ function previewText(value: unknown, secrets: readonly string[]) {
  * Shares read-only SQL queries with Store via src/store/queries.ts; changes to memory go through management commands (ADR-0003, ADR-0020).
  */
 export class LifeReader {
+  private unrelatedMedia?: { dbId: string; forgetSeq: number; ids: Set<string> };
   constructor(private path: string, private chronicleConfig: ChronicleConfig | (() => ChronicleConfig) = {}) {}
   private read<T>(work: (db: DatabaseSync) => T, fallback: T): T {
     if (!existsSync(this.path)) return fallback;
@@ -460,6 +461,14 @@ export class LifeReader {
     };
   }
 
+  private chronicleMedia(db: DatabaseSync) {
+    const dbId = this.databaseId(), forgetSeq = readSetting(db, 'forgetSeq', 0);
+    if (this.unrelatedMedia?.dbId !== dbId || this.unrelatedMedia.forgetSeq !== forgetSeq) {
+      this.unrelatedMedia = { dbId, forgetSeq, ids: new Set() };
+    }
+    return this.unrelatedMedia.ids;
+  }
+
   chronicleDays(limit = 60): ChronicleDay[] {
     if (!Number.isSafeInteger(limit) || limit < 1) throw new Error('Invalid chronicle day limit.');
     const config = this.chronicleSettings();
@@ -467,7 +476,7 @@ export class LifeReader {
       db.exec('BEGIN');
       const days = new Map<string, ChronicleDay>();
       const date = calendar(config.timeZone);
-      visitChronicle(db, config.directory, date, {}, (at, kind) => {
+      visitChronicle(db, config.directory, date, this.chronicleMedia(db), {}, (at, kind) => {
         const day = date(at);
         const entry = days.get(day) ?? { day, totalItems: 0, diaryCount: 0, drawingCount: 0, growthCount: 0, lifeWakeCount: 0, socialCount: 0 };
         entry.totalItems++;
@@ -506,7 +515,7 @@ export class LifeReader {
     const snapshot = this.read(db => {
       // Keep events, versions, evidence and the gallery in one read snapshot. The connection closes after the view.
       db.exec('BEGIN');
-      summary.activePursuits = visitChronicle(db, directory, date, options, (_at, _kind, item) => items.push(item()), range);
+      summary.activePursuits = visitChronicle(db, directory, date, this.chronicleMedia(db), options, (_at, _kind, item) => items.push(item()), range);
       items.sort((a, b) => a.at - b.at);
       const conversations = new Set<string>();
       const { stats } = summary;
@@ -1588,12 +1597,12 @@ function evidenceReader(db: DatabaseSync) {
 }
 
 /** Share the selection and grouping rules with the date index. The index never builds cards or reads evidence. */
-function visitChronicle(db: DatabaseSync, directory: string, date: Calendar, options: ChronicleOptions, visit: Visit, range?: DayRange, dayLimit?: number) {
+function visitChronicle(db: DatabaseSync, directory: string, date: Calendar, unrelatedMedia: Set<string>, options: ChronicleOptions, visit: Visit, range?: DayRange, dayLimit?: number) {
   const bounds = range ? [range.start, range.end] : [];
   const within = (column: string) => range ? `${column} >= ? AND ${column} < ?` : '1';
   const includeFiction = options.includeFiction !== false;
   const includeSocial = options.includeSocial !== false;
-  const history = lifeHistory(db, range);
+  const history = lifeHistory(db, unrelatedMedia, range);
   visitRest(db, history, includeSocial, date, visit, range);
   const active = visitPursuits(db, history, includeFiction, visit, range);
 
@@ -1720,7 +1729,7 @@ function visitEvents(db: DatabaseSync, activity: Map<string, string>, social: bo
 /** Wakes keep only their due date and pursuits keep only their latest revision. When present,
  * use successful archived tool results for the missing timestamps, never a proposed tool call.
  * A forget clears context_records. Each result is also matched back to a surviving row below. */
-function lifeHistory(db: DatabaseSync, range?: DayRange) {
+function lifeHistory(db: DatabaseSync, unrelatedMedia: Set<string>, range?: DayRange) {
   const scheduled = new Map<string, number>(), finished = new Map<string, number>();
   const activity = new Map<string, string>();
   const updates = new Map<string, Map<number, { title: string; progress: string }>>();
@@ -1738,17 +1747,37 @@ function lifeHistory(db: DatabaseSync, range?: DayRange) {
       AND e.kind='wake' AND json_extract(e.payload,'$.wakeKind')='life' ORDER BY e.at DESC LIMIT 1`).get();
     if (source) activity.set(String(source.id), current);
   }
-  // Read the archive once. Skip canonical observations and user messages before parsing
-  // their legacy inline images. Other key orders still go through the JSON predicates.
+  // octet_length reads SQLite's record header without fetching the overflow pages.
+  // For large legacy records inspect only a short prefix in JS. If it cannot prove
+  // the role/tool is irrelevant, use the exact same predicate as for small records.
+  const large = 'octet_length(message)>65536';
+  const relevant = `(json_extract(message,'$.role')='toolResult' AND json_extract(message,'$.toolName') IN
+      ('schedule_activity','finish_activity','update_pursuit'${hasWake ? ",'set_activity'" : ''})
+      AND json_extract(message,'$.isError')=0)
+      ${hasPlans ? `OR (json_extract(message,'$.role')='assistant' AND instr(message,'"finish_activity"'))` : ''}`;
+  const largeRecord = db.prepare(`SELECT message FROM context_records WHERE rowid=? AND (${relevant})`);
   const calls: { rowid: number; id: string; plan: string }[] = [];
-  for (const row of db.prepare(`SELECT rowid,at,message FROM context_records
-    WHERE message NOT GLOB '{"role":"observation",*' AND message NOT GLOB '{"role":"user",*'
-      AND ((json_extract(message,'$.role')='toolResult' AND json_extract(message,'$.toolName') IN
-        ('schedule_activity','finish_activity','update_pursuit'${hasWake ? ",'set_activity'" : ''})
-        AND json_extract(message,'$.isError')=0)
-        ${hasPlans ? `OR (json_extract(message,'$.role')='assistant' AND instr(message,'"finish_activity"'))` : ''})
-    ORDER BY at,rowid`).iterate()) {
-    const message = safeParse<Record<string, any>>(row.message, {});
+  for (const row of db.prepare(`SELECT rowid,at,id,${large} AS large,
+      CASE WHEN ${large} THEN substr(message,1,256) ELSE message END AS message FROM context_records
+    WHERE (${large} AND id NOT IN (SELECT value FROM json_each(?)))
+      OR (NOT (${large}) AND message NOT GLOB '{"role":"observation",*' AND message NOT GLOB '{"role":"user",*'
+        AND (${relevant}))
+    ORDER BY at,rowid`).iterate(JSON.stringify([...unrelatedMedia]))) {
+    let raw = row.message;
+    if (row.large) {
+      const prefix = String(raw);
+      const tool = /^\{"role":"toolResult",(?:"toolCallId":"[^"\\]*",)?"toolName":"([^"\\]+)",/.exec(prefix)?.[1];
+      if (/^\{"role":"(?:observation|user)",/.test(prefix) || (tool && !['schedule_activity', 'finish_activity', 'update_pursuit', 'set_activity'].includes(tool))) {
+        // contextRecordId addresses the message itself. Remember only unrelated
+        // content IDs, never rowids, results, sources or a page of history.
+        const id = String(row.id);
+        if (unrelatedMedia.size < 16384 && /^ctx:[a-f0-9]{64}$/.test(id)) unrelatedMedia.add(id);
+        continue;
+      }
+      raw = largeRecord.get(row.rowid!)?.message;
+      if (!raw) continue;
+    }
+    const message = safeParse<Record<string, any>>(raw, {});
     if (message.role === 'assistant') {
       for (const call of message.content ?? []) {
         if (call.type === 'toolCall' && call.name === 'finish_activity') {

@@ -5,7 +5,7 @@ import fs, { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, renameS
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
+import { DatabaseSync, StatementSync } from 'node:sqlite';
 import { setImmediate } from 'node:timers/promises';
 import { parseHTML } from 'linkedom';
 import { render } from 'preact';
@@ -223,6 +223,32 @@ test('each chronicle request reads historical tool calls and results in one arch
   const plans = prepare.mock.calls.flatMap(({ arguments: [sql] }) =>
     store.db.prepare('EXPLAIN QUERY PLAN ' + sql).all().map(row => String(row.detail)));
   assert.equal(plans.filter(line => line.startsWith('SCAN context_records')).length, 2);
+});
+
+test('the picker can skip old images on subsequent reads without hiding large or late activity results', t => {
+  const { store, reader } = fixture(t);
+  t.mock.timers.enable({ apis: ['Date'], now: halfPast });
+  const wake = store.receive({ key: 'wake', kind: 'wake', at: halfPast, text: 'Life', payload: { wakeKind: 'life' } })!;
+  store.schedule('Rest', 'life', halfPast + 3_600_000, [], true);
+  const data = 'x'.repeat(128 * 1024);
+  const insert = store.db.prepare('INSERT INTO context_records VALUES (?,?,?,?)');
+  const mediaId = 'ctx:' + 'a'.repeat(64);
+  insert.run(mediaId, halfPast, JSON.stringify({ role: 'toolResult', toolCallId: 'image', toolName: 'view_event_image',
+    content: [{ type: 'image', data }] }), '[]');
+  const activity = (text: string) => JSON.stringify({ role: 'toolResult', content: [{ type: 'text', text: JSON.stringify({ activity: text, data }) }],
+    toolName: 'set_activity', isError: false });
+  insert.run('ctx:' + 'b'.repeat(64), halfPast, activity('Earlier'), JSON.stringify([wake.id]));
+  reader.chronicleDays();
+  const reads = t.mock.method(StatementSync.prototype, 'iterate');
+  const card = reader.chronicle().items.find(item => item.kind === 'life_wake');
+  reads.mock.restore();
+  assert.ok(card?.kind === 'life_wake' && card.activity === 'Earlier');
+  assert.ok(reads.mock.calls.some(call => call.arguments.some(value => value === JSON.stringify([mediaId]))));
+  insert.run('ctx:' + 'c'.repeat(64), midnight + 86_400_000, activity('Later'), JSON.stringify([wake.id]));
+  const updated = reader.chronicle().items.find(item => item.kind === 'life_wake');
+  assert.ok(updated?.kind === 'life_wake' && updated.activity === 'Later');
+  store.forget(wake.id);
+  assert.ok(!reader.chronicle().items.some(item => item.kind === 'life_wake'));
 });
 
 test('successful cross-app shares and message receipts count as replies only once in the target conversation', t => {
