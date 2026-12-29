@@ -124,7 +124,6 @@ export interface ConfiguredChatInstance {
 const VALID_CHAT_TYPES = new Set<ConversationType>(['private', 'group', 'channel', 'thread']);
 const LOCAL_IMAGE_TOKEN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.(png|jpe?g|webp|gif)$/i;
 const MAX_PROVENANCE_DEPTH = 64;
-const MAX_PROVENANCE_NODES = 512;
 const PLATFORM_LABELS: Readonly<Record<string, string>> = {
   local: 'Local',
   qqbot: 'QQ',
@@ -407,23 +406,48 @@ function extractActionText(args: Record<string, unknown>): string {
   return '';
 }
 
-function extractReplyToId(platform: string, payload: Record<string, any>, args?: Record<string, any>): string | undefined {
+function extractReplyInfo(
+  platform: string,
+  payload: Record<string, any>,
+  args?: Record<string, any>,
+  roomId?: string,
+): { id: string; sameChat: boolean } | undefined {
   if (args) {
-    if (typeof args.reply_to === 'string' && args.reply_to.trim()) return args.reply_to.trim();
-    if (typeof args.reply_to_message_id === 'string' || typeof args.reply_to_message_id === 'number') return String(args.reply_to_message_id);
-    const rp = args.reply_parameters as { message_id?: unknown } | undefined;
-    if (rp?.message_id != null) return String(rp.message_id);
-    const mr = args.message_reference as { message_id?: unknown } | undefined;
-    if (mr?.message_id != null) return String(mr.message_id);
+    if (typeof args.reply_to === 'string' && args.reply_to.trim()) {
+      return { id: args.reply_to.trim(), sameChat: true };
+    }
+    const rp = args.reply_parameters as { message_id?: unknown; chat_id?: unknown } | undefined;
+    if (rp?.message_id != null) {
+      const sameChat = rp.chat_id == null || !roomId || String(rp.chat_id) === roomId.split('/')[0];
+      return { id: String(rp.message_id), sameChat };
+    }
+    if (typeof args.reply_to_message_id === 'string' || typeof args.reply_to_message_id === 'number') {
+      return { id: String(args.reply_to_message_id), sameChat: true };
+    }
+    const mr = args.message_reference as { message_id?: unknown; channel_id?: unknown } | undefined;
+    if (mr?.message_id != null) {
+      const sameChat = mr.channel_id == null || !roomId || String(mr.channel_id) === roomId;
+      return { id: String(mr.message_id), sameChat };
+    }
   }
-  if (platform === 'local' && typeof payload.replyTo === 'string' && payload.replyTo) return payload.replyTo;
+  if (platform === 'local' && typeof payload.replyTo === 'string' && payload.replyTo) {
+    return { id: payload.replyTo, sameChat: true };
+  }
   const d = payload.d;
   if (d && typeof d === 'object') {
     const refId = d.referenced_message?.id ?? d.message_reference?.message_id;
-    if (refId != null) return String(refId);
+    const refChan = d.message_reference?.channel_id;
+    if (refId != null) {
+      const sameChat = refChan == null || !roomId || String(refChan) === roomId;
+      return { id: String(refId), sameChat };
+    }
   }
   const tgMsg = payload.message ?? payload.edited_message ?? payload.channel_post ?? payload.edited_channel_post;
-  if (tgMsg?.reply_to_message?.message_id != null) return String(tgMsg.reply_to_message.message_id);
+  if (tgMsg?.reply_to_message?.message_id != null) {
+    const refChat = tgMsg.reply_to_message.chat?.id;
+    const sameChat = refChat == null || !roomId || String(refChat) === roomId.split('/')[0];
+    return { id: String(tgMsg.reply_to_message.message_id), sameChat };
+  }
   return undefined;
 }
 
@@ -985,153 +1009,415 @@ export function readConversationMessagesReadOnly(
       }
     }
 
-    // Read all scoped chat events & actions for this conversation strictly within the composite 5-tuple.
+    // Per-request, strictly scoped actor-name cache (including negative cache).
+    // Created and discarded within this single read snapshot; NEVER shared across requests/sessions/forgets.
+    const actorNameCache = new Map<string, string | null>();
+    const resolveActorName = (actorRef: string): string | undefined => {
+      if (actorNameCache.has(actorRef)) return actorNameCache.get(actorRef) ?? undefined;
+      const found = readLatestActorName(db, actorRef);
+      actorNameCache.set(actorRef, found ?? null);
+      return found;
+    };
+
+    const rawEventRole = (evSource: Record<string, any>, actorRef: string | null): SpeakerRole => {
+      if (evSource.own === true) return 'resident';
+      if (inst.platform === 'local' && actorRef === `local:user:${inst.defaultSenderId ?? 'owner'}`) return 'owner';
+      return 'peer';
+    };
+
+    const anchorEventStmt = db.prepare(`
+      SELECT id, at, text, actor_ref, source, payload FROM events
+      WHERE id=? AND conversation_ref=? AND kind='message'
+    `);
+    const anchorActionStmt = db.prepare(`
+      SELECT id, created_at, kind, status, args, result, chat_action FROM actions
+      WHERE id=? AND conversation=?
+    `);
+    const countEventsAtOrBeforeStmt = db.prepare(`
+      SELECT count(*) AS n FROM events
+      WHERE conversation_ref=? AND kind='message'
+        AND (at<? OR (at=? AND id<=?))
+    `);
+    const countActionsAtOrBeforeStmt = db.prepare(`
+      SELECT count(*) AS n FROM actions
+      WHERE conversation=?
+        AND (created_at<? OR (created_at=? AND id<=?))
+    `);
+    const prefixCountAtOrBefore = (at: number, id: string) =>
+      Number(countEventsAtOrBeforeStmt.get(chatRef, at, at, id)?.n ?? 0)
+      + Number(countActionsAtOrBeforeStmt.get(chatRef, at, at, id)?.n ?? 0);
+
+    const deliveryStatusOf = (status: string): 'success' | 'failed' | 'unknown' | 'pending' =>
+      status === 'success' ? 'success' : status === 'failed' ? 'failed' : status === 'pending' ? 'pending' : 'unknown';
+
+    if (cursor) {
+      let anchorFp: string | undefined;
+      if (cursor.id.startsWith('a:')) {
+        const row = anchorActionStmt.get(cursor.id, chatRef) as Record<string, any> | undefined;
+        if (row && isChatSendAction(String(row.kind), row.chat_action)) {
+          const args = safeParse<Record<string, any>>(row.args, {});
+          const result = row.result ? safeParse<Record<string, any>>(row.result, {}) : {};
+          const text = result?.redacted ? '' : scrubText(extractActionText(args), secrets, 4000);
+          anchorFp = messageItemFingerprint({
+            id: String(row.id),
+            at: Number(row.created_at),
+            speakerRole: 'resident',
+            text,
+            deliveryStatus: deliveryStatusOf(String(row.status)),
+          });
+        }
+      } else {
+        const row = anchorEventStmt.get(cursor.id, chatRef) as Record<string, any> | undefined;
+        if (row && belongsToInstance(row.source == null ? null : String(row.source), inst.instanceId)) {
+          const evSource = row.source ? safeParse<Record<string, any>>(row.source, {}) : {};
+          const actorRef = row.actor_ref ? String(row.actor_ref) : null;
+          anchorFp = messageItemFingerprint({
+            id: String(row.id),
+            at: Number(row.at),
+            speakerRole: rawEventRole(evSource, actorRef),
+            text: scrubText(String(row.text ?? ''), secrets, 4000),
+            deliveryStatus: null,
+          });
+        }
+      }
+      if (!anchorFp) throw new RevisionMismatchError(revision, 'Conversation anchor missing; reload required.');
+      if (anchorFp !== cursor.anchorFingerprint) {
+        throw new RevisionMismatchError(revision, 'Conversation anchor changed; reload required.');
+      }
+      if (prefixCountAtOrBefore(cursor.at, cursor.id) !== cursor.prefixCountAtOrBeforeAnchor) {
+        throw new RevisionMismatchError(revision, 'Conversation history changed before anchor; reload required.');
+      }
+    }
+
+    // Bounded keyset-paginated merge of indexed events and actions (stops as soon as `limit + 1` unique items are collected).
     const gallery = new DrawingLibrary(db, readSetting<string>(db, 'galleryDirectory') ?? drawingDir);
     const ownersCache: { value?: Record<string, { messageId: string; conversation: string }> } = {};
     const voiceCache: { value?: Map<string, { id: string; conversation: string; direction: string; senderId: string; media?: { ref?: string }[] }> } = {};
 
-    const actionRows = db.prepare(`
-      SELECT id, created_at, kind, status, args, result, chat_action FROM actions
-      WHERE conversation=?
-      ORDER BY created_at DESC, rowid DESC
-    `).all(chatRef);
-
-    const sentMessageIds = new Set<string>();
-    const allItems: (ConversationMessageItem & { _fp: string })[] = [];
-
-    const byMessageId = new Map<string, { speakerName: string | null; text: string }>();
-
-    for (const row of actionRows) {
-      if (!isChatSendAction(String(row.kind), row.chat_action)) continue;
-      const args = safeParse<Record<string, any>>(row.args, {});
-      const result = row.result ? safeParse<Record<string, any>>(row.result, {}) : {};
-      const msgId = extractActionMessageId(result);
-      const status = String(row.status);
-      if (status === 'success' && msgId) sentMessageIds.add(msgId);
-      const deliveryStatus: 'success' | 'failed' | 'unknown' | 'pending' =
-        status === 'success' ? 'success' : status === 'failed' ? 'failed' : status === 'pending' ? 'pending' : 'unknown';
-      const at = Number(row.created_at);
-      const text = result?.redacted ? '' : scrubText(extractActionText(args), secrets, 4000);
-      const media = inst.platform === 'local'
-        ? localOutgoingMedia(db, inst.instanceId, chatRef, inst.accountId, msgId, status, result, gallery, voiceCache)
-        : [];
-      const replyId = extractReplyToId(platform, {}, args);
-      if (msgId) byMessageId.set(msgId, { speakerName: null, text: text.slice(0, 120) });
-      const item: ConversationMessageItem = {
-        id: String(row.id),
-        at,
-        speakerRole: 'resident',
-        speakerRef: null,
-        speakerName: null,
-        text,
-        replyTo: replyId ? { id: replyId, speakerName: null, text: '' } : null,
-        media,
-        delivery: {
-          status: deliveryStatus,
-          actionId: String(row.id),
-          needsVerification: deliveryStatus === 'unknown',
-        },
-      };
-      allItems.push({ ...item, _fp: messageItemFingerprint({ id: item.id, at: item.at, speakerRole: item.speakerRole, text: item.text, deliveryStatus }) });
-    }
-
-    const eventRows = db.prepare(`
-      SELECT id, at, text, actor_ref, source, payload FROM events
+    const batchSize = Math.min(Math.max(limit + 8, 32), 128);
+    const evStartStmt = db.prepare(`
+      SELECT rowid, id, at, text, actor_ref, source, payload FROM events
       WHERE conversation_ref=? AND kind='message'
-      ORDER BY at DESC, rowid DESC
-    `).all(chatRef);
+      ORDER BY at DESC, rowid DESC LIMIT ?
+    `);
+    const evNextStmt = db.prepare(`
+      SELECT rowid, id, at, text, actor_ref, source, payload FROM events
+      WHERE conversation_ref=? AND kind='message'
+        AND (at<? OR (at=? AND rowid<?))
+      ORDER BY at DESC, rowid DESC LIMIT ?
+    `);
+    const evAfterAnchorStmt = db.prepare(`
+      SELECT rowid, id, at, text, actor_ref, source, payload FROM events
+      WHERE conversation_ref=? AND kind='message'
+        AND at<=?
+      ORDER BY at DESC, rowid DESC LIMIT ?
+    `);
+    const actStartStmt = db.prepare(`
+      SELECT rowid, id, created_at, kind, status, args, result, chat_action FROM actions
+      WHERE conversation=?
+      ORDER BY created_at DESC, rowid DESC LIMIT ?
+    `);
+    const actNextStmt = db.prepare(`
+      SELECT rowid, id, created_at, kind, status, args, result, chat_action FROM actions
+      WHERE conversation=?
+        AND (created_at<? OR (created_at=? AND rowid<?))
+      ORDER BY created_at DESC, rowid DESC LIMIT ?
+    `);
+    const actAfterAnchorStmt = db.prepare(`
+      SELECT rowid, id, created_at, kind, status, args, result, chat_action FROM actions
+      WHERE conversation=?
+        AND created_at<=?
+      ORDER BY created_at DESC, rowid DESC LIMIT ?
+    `);
+    // Cross-page echo check uses existing partial indexes `action_message` / `action_resolved_message`.
+    const hasSentActionStmt = db.prepare(`
+      SELECT 1 FROM actions
+      WHERE status='success' AND conversation=? AND json_extract(result,'$.message_id')=?
+      LIMIT 1
+    `);
+    const hasResolvedSentActionStmt = db.prepare(`
+      SELECT 1 FROM actions
+      WHERE status='success' AND conversation=? AND json_extract(result,'$.originalResult.message_id')=?
+      LIMIT 1
+    `);
 
-    for (const row of eventRows) {
-      if (!belongsToInstance(row.source == null ? null : String(row.source), inst.instanceId)) continue;
-      const evSource = row.source ? safeParse<Record<string, any>>(row.source, {}) : {};
-      const evPayload = row.payload ? safeParse<Record<string, any>>(row.payload, {}) : {};
-      const msgId = typeof evSource.messageId === 'string' && evSource.messageId
-        ? evSource.messageId
-        : evPayload.message_id != null ? String(evPayload.message_id) : undefined;
-      const isOwn = evSource.own === true;
-      // Deduplicate own echo if matching successful send action exists.
-      if (isOwn && msgId && sentMessageIds.has(msgId)) continue;
-      const actorRef = row.actor_ref ? String(row.actor_ref) : null;
-      const isOwner = inst.platform === 'local' && !isOwn && actorRef === `local:user:${inst.defaultSenderId ?? 'owner'}`;
-      const speakerRole: SpeakerRole = isOwn ? 'resident' : isOwner ? 'owner' : 'peer';
-      const rawActorName = typeof evSource.actorName === 'string' && evSource.actorName.trim()
-        ? evSource.actorName.trim()
-        : actorRef ? readLatestActorName(db, actorRef) : undefined;
-      const speakerName = rawActorName ? scrubText(rawActorName, secrets, 80) : null;
-      const text = scrubText(String(row.text ?? ''), secrets, 4000);
-      const media = inst.platform === 'local'
-        ? localIncomingMedia(db, inst.instanceId, chatRef, msgId, evPayload, ownersCache)
-        : externalAttachmentDescriptors(inst.platform, evPayload);
-      const replyId = extractReplyToId(inst.platform, evPayload);
-      if (msgId) byMessageId.set(msgId, { speakerName, text: text.slice(0, 120) });
-      const item: ConversationMessageItem = {
-        id: String(row.id),
-        at: Number(row.at),
-        speakerRole,
-        speakerRef: actorRef,
-        speakerName,
-        text,
-        replyTo: replyId ? { id: replyId, speakerName: null, text: '' } : null,
-        media,
-        delivery: null,
-      };
-      allItems.push({ ...item, _fp: messageItemFingerprint({ id: item.id, at: item.at, speakerRole: item.speakerRole, text: item.text, deliveryStatus: null }) });
+    type RawEntry =
+      | { stream: 'event'; at: number; id: string; rowid: number; row: Record<string, any> }
+      | { stream: 'action'; at: number; id: string; rowid: number; row: Record<string, any> };
+
+    let evBuf: Record<string, any>[] = [];
+    let evIdx = 0;
+    let evDone = false;
+    let evMark: { at: number; rowid: number } | null = null;
+
+    let actBuf: Record<string, any>[] = [];
+    let actIdx = 0;
+    let actDone = false;
+    let actMark: { at: number; rowid: number } | null = null;
+
+    const refillEvents = () => {
+      if (evDone) return;
+      const rows = !evMark
+        ? (cursor ? evAfterAnchorStmt.all(chatRef, cursor.at, batchSize) : evStartStmt.all(chatRef, batchSize))
+        : evNextStmt.all(chatRef, evMark.at, evMark.at, evMark.rowid, batchSize);
+      evBuf = rows as Record<string, any>[];
+      evIdx = 0;
+      if (evBuf.length < batchSize) evDone = true;
+      if (evBuf.length > 0) {
+        const tail = evBuf[evBuf.length - 1]!;
+        evMark = { at: Number(tail.at), rowid: Number(tail.rowid) };
+      }
+    };
+    const refillActions = () => {
+      if (actDone) return;
+      const rows = !actMark
+        ? (cursor ? actAfterAnchorStmt.all(chatRef, cursor.at, batchSize) : actStartStmt.all(chatRef, batchSize))
+        : actNextStmt.all(chatRef, actMark.at, actMark.at, actMark.rowid, batchSize);
+      actBuf = rows as Record<string, any>[];
+      actIdx = 0;
+      if (actBuf.length < batchSize) actDone = true;
+      if (actBuf.length > 0) {
+        const tail = actBuf[actBuf.length - 1]!;
+        actMark = { at: Number(tail.created_at), rowid: Number(tail.rowid) };
+      }
+    };
+
+    const peekEvent = (): RawEntry | null => {
+      if (evIdx >= evBuf.length) refillEvents();
+      const row = evBuf[evIdx];
+      return row ? { stream: 'event', at: Number(row.at), id: String(row.id), rowid: Number(row.rowid), row } : null;
+    };
+    const peekAction = (): RawEntry | null => {
+      if (actIdx >= actBuf.length) refillActions();
+      const row = actBuf[actIdx];
+      return row ? { stream: 'action', at: Number(row.created_at), id: String(row.id), rowid: Number(row.rowid), row } : null;
+    };
+
+    const seenSentMessageIds = new Set<string>();
+    const isEchoOfSentAction = (msgId: string): boolean => {
+      if (seenSentMessageIds.has(msgId)) return true;
+      const found = Boolean(hasSentActionStmt.get(chatRef, msgId) || hasResolvedSentActionStmt.get(chatRef, msgId));
+      if (found) seenSentMessageIds.add(msgId);
+      return found;
+    };
+
+    // Strict binary tie-break comparator matching SQLite BINARY collation on (at, id).
+    const isStrictlyBeforeCursor = (at: number, id: string): boolean => {
+      if (!cursor) return true;
+      return at < cursor.at || (at === cursor.at && id < cursor.id);
+    };
+
+    const selectedEntries: RawEntry[] = [];
+    while (selectedEntries.length < limit + 1) {
+      const e = peekEvent();
+      const a = peekAction();
+      if (!e && !a) break;
+
+      // Pick the newer entry by (at DESC, id DESC).
+      let pick: RawEntry;
+      if (e && (!a || e.at > a.at || (e.at === a.at && e.id > a.id))) {
+        pick = e;
+        evIdx++;
+      } else {
+        pick = a!;
+        actIdx++;
+      }
+
+      if (!isStrictlyBeforeCursor(pick.at, pick.id)) continue;
+
+      if (pick.stream === 'action') {
+        if (!isChatSendAction(String(pick.row.kind), pick.row.chat_action)) continue;
+        if (String(pick.row.status) === 'success') {
+          const result = pick.row.result ? safeParse<Record<string, any>>(pick.row.result, {}) : {};
+          const msgId = extractActionMessageId(result);
+          if (msgId) seenSentMessageIds.add(msgId);
+        }
+        selectedEntries.push(pick);
+      } else {
+        if (!belongsToInstance(pick.row.source == null ? null : String(pick.row.source), inst.instanceId)) continue;
+        const evSource = pick.row.source ? safeParse<Record<string, any>>(pick.row.source, {}) : {};
+        const evPayload = pick.row.payload ? safeParse<Record<string, any>>(pick.row.payload, {}) : {};
+        const msgId = typeof evSource.messageId === 'string' && evSource.messageId
+          ? evSource.messageId
+          : evPayload.message_id != null ? String(evPayload.message_id) : undefined;
+        if (evSource.own === true && msgId && isEchoOfSentAction(msgId)) continue;
+        selectedEntries.push(pick);
+      }
     }
 
-    // Resolve quote/reply snippets strictly within this conversation's own messages.
-    for (const item of allItems) {
-      if (item.replyTo) {
-        const target = byMessageId.get(item.replyTo.id);
+    const hasMore = selectedEntries.length > limit;
+    const pageEntries = selectedEntries.slice(0, limit);
+
+    // Project ONLY the <= limit returned items (name cache, media, quotes).
+    const pageByMessageId = new Map<string, { at: number; speakerName: string | null; text: string }>();
+    const recordPageMessage = (msgId: string | undefined, at: number, speakerName: string | null, text: string) => {
+      if (!msgId) return;
+      const existing = pageByMessageId.get(msgId);
+      // Keep the latest version when the same message ID was edited.
+      if (!existing || at >= existing.at) {
+        pageByMessageId.set(msgId, { at, speakerName, text: text.slice(0, 120) });
+      }
+    };
+
+    const pageItemsWithMeta: { item: ConversationMessageItem; fp: string; replySameChat: boolean }[] = [];
+    for (const entry of pageEntries) {
+      if (entry.stream === 'action') {
+        const row = entry.row;
+        const args = safeParse<Record<string, any>>(row.args, {});
+        const result = row.result ? safeParse<Record<string, any>>(row.result, {}) : {};
+        const msgId = extractActionMessageId(result);
+        const status = String(row.status);
+        const deliveryStatus = deliveryStatusOf(status);
+        const text = result?.redacted ? '' : scrubText(extractActionText(args), secrets, 4000);
+        const media = inst.platform === 'local'
+          ? localOutgoingMedia(db, inst.instanceId, chatRef, inst.accountId, msgId, status, result, gallery, voiceCache)
+          : [];
+        const replyInfo = extractReplyInfo(platform, {}, args, roomId);
+        recordPageMessage(msgId, entry.at, null, text);
+        const item: ConversationMessageItem = {
+          id: entry.id,
+          at: entry.at,
+          speakerRole: 'resident',
+          speakerRef: null,
+          speakerName: null,
+          text,
+          replyTo: replyInfo ? { id: replyInfo.id, speakerName: null, text: '' } : null,
+          media,
+          delivery: {
+            status: deliveryStatus,
+            actionId: entry.id,
+            needsVerification: deliveryStatus === 'unknown',
+          },
+        };
+        pageItemsWithMeta.push({
+          item,
+          fp: messageItemFingerprint({ id: item.id, at: item.at, speakerRole: item.speakerRole, text: item.text, deliveryStatus }),
+          replySameChat: replyInfo?.sameChat ?? false,
+        });
+      } else {
+        const row = entry.row;
+        const evSource = row.source ? safeParse<Record<string, any>>(row.source, {}) : {};
+        const evPayload = row.payload ? safeParse<Record<string, any>>(row.payload, {}) : {};
+        const msgId = typeof evSource.messageId === 'string' && evSource.messageId
+          ? evSource.messageId
+          : evPayload.message_id != null ? String(evPayload.message_id) : undefined;
+        const actorRef = row.actor_ref ? String(row.actor_ref) : null;
+        const speakerRole = rawEventRole(evSource, actorRef);
+        const rawActorName = typeof evSource.actorName === 'string' && evSource.actorName.trim()
+          ? evSource.actorName.trim()
+          : actorRef ? resolveActorName(actorRef) : undefined;
+        const speakerName = rawActorName ? scrubText(rawActorName, secrets, 80) : null;
+        const text = scrubText(String(row.text ?? ''), secrets, 4000);
+        const media = inst.platform === 'local'
+          ? localIncomingMedia(db, inst.instanceId, chatRef, msgId, evPayload, ownersCache)
+          : externalAttachmentDescriptors(inst.platform, evPayload);
+        const replyInfo = extractReplyInfo(inst.platform, evPayload, undefined, roomId);
+        recordPageMessage(msgId, entry.at, speakerName, text);
+        const item: ConversationMessageItem = {
+          id: entry.id,
+          at: entry.at,
+          speakerRole,
+          speakerRef: actorRef,
+          speakerName,
+          text,
+          replyTo: replyInfo ? { id: replyInfo.id, speakerName: null, text: '' } : null,
+          media,
+          delivery: null,
+        };
+        pageItemsWithMeta.push({
+          item,
+          fp: messageItemFingerprint({ id: item.id, at: item.at, speakerRole: item.speakerRole, text: item.text, deliveryStatus: null }),
+          replySameChat: replyInfo?.sameChat ?? false,
+        });
+      }
+    }
+
+    // On-demand scoped quote resolution ONLY for messages on the returned page.
+    // Skips explicit cross-chat references (`replySameChat === false`) and keeps latest edited version.
+    const lookupQuoteEventStmt = db.prepare(`
+      SELECT at, text, actor_ref, source, payload FROM events
+      WHERE conversation_ref=? AND kind='message'
+        AND (json_extract(source,'$.messageId')=? OR json_extract(payload,'$.message_id')=?)
+      ORDER BY at DESC, rowid DESC LIMIT 8
+    `);
+    const lookupQuoteActionStmt = db.prepare(`
+      SELECT created_at, kind, args, result, chat_action FROM actions
+      WHERE status='success' AND conversation=? AND json_extract(result,'$.message_id')=?
+      ORDER BY created_at DESC, rowid DESC LIMIT 4
+    `);
+    const quoteCache = new Map<string, { speakerName: string | null; text: string } | null>();
+    const resolveQuote = (msgId: string): { speakerName: string | null; text: string } | null => {
+      if (quoteCache.has(msgId)) return quoteCache.get(msgId)!;
+      let best: { at: number; speakerName: string | null; text: string } | null = pageByMessageId.get(msgId) ?? null;
+
+      for (const row of lookupQuoteEventStmt.all(chatRef, msgId, msgId) as Record<string, any>[]) {
+        if (!belongsToInstance(row.source == null ? null : String(row.source), inst.instanceId)) continue;
+        const at = Number(row.at);
+        if (best && at <= best.at) break;
+        const evSource = row.source ? safeParse<Record<string, any>>(row.source, {}) : {};
+        const actorRef = row.actor_ref ? String(row.actor_ref) : null;
+        const rawActorName = typeof evSource.actorName === 'string' && evSource.actorName.trim()
+          ? evSource.actorName.trim()
+          : actorRef ? resolveActorName(actorRef) : undefined;
+        best = {
+          at,
+          speakerName: rawActorName ? scrubText(rawActorName, secrets, 80) : null,
+          text: scrubText(String(row.text ?? ''), secrets, 4000).slice(0, 120),
+        };
+        break;
+      }
+
+      for (const row of lookupQuoteActionStmt.all(chatRef, msgId) as Record<string, any>[]) {
+        if (!isChatSendAction(String(row.kind), row.chat_action)) continue;
+        const at = Number(row.created_at);
+        if (best && at <= best.at) break;
+        const result = row.result ? safeParse<Record<string, any>>(row.result, {}) : {};
+        if (result?.redacted) break;
+        const args = safeParse<Record<string, any>>(row.args, {});
+        best = {
+          at,
+          speakerName: null,
+          text: scrubText(extractActionText(args), secrets, 4000).slice(0, 120),
+        };
+        break;
+      }
+
+      const resolved = best ? { speakerName: best.speakerName, text: best.text } : null;
+      quoteCache.set(msgId, resolved);
+      return resolved;
+    };
+
+    for (const entry of pageItemsWithMeta) {
+      if (entry.item.replyTo && entry.replySameChat) {
+        const target = resolveQuote(entry.item.replyTo.id);
         if (target) {
-          item.replyTo.speakerName = target.speakerName;
-          item.replyTo.text = target.text;
+          entry.item.replyTo.speakerName = target.speakerName;
+          entry.item.replyTo.text = target.text;
         }
       }
     }
 
-    // Sort newest-first for deterministic cursor slicing.
-    allItems.sort((a, b) => b.at - a.at || b.id.localeCompare(a.id));
-
-    let sliceStart = 0;
-    if (cursor) {
-      const anchorIdx = allItems.findIndex(item => item.at === cursor!.at && item.id === cursor!.id);
-      if (anchorIdx < 0) throw new RevisionMismatchError(revision, 'Conversation anchor missing; reload required.');
-      if (allItems[anchorIdx]!._fp !== cursor.anchorFingerprint) {
-        throw new RevisionMismatchError(revision, 'Conversation anchor changed; reload required.');
-      }
-      const prefixCount = allItems.length - anchorIdx;
-      if (prefixCount !== cursor.prefixCountAtOrBeforeAnchor) {
-        throw new RevisionMismatchError(revision, 'Conversation history changed before anchor; reload required.');
-      }
-      sliceStart = anchorIdx + 1;
-    }
-
-    const pageWithExtra = allItems.slice(sliceStart, sliceStart + limit + 1);
-    const hasMore = pageWithExtra.length > limit;
-    const pageNewestFirst = pageWithExtra.slice(0, limit);
-
     let nextBefore: string | null = null;
-    if (hasMore && pageNewestFirst.length > 0) {
-      const oldest = pageNewestFirst[pageNewestFirst.length - 1]!;
-      const oldestIdx = sliceStart + pageNewestFirst.length - 1;
+    if (hasMore && pageItemsWithMeta.length > 0) {
+      const oldest = pageItemsWithMeta[pageItemsWithMeta.length - 1]!;
       nextBefore = encodeCursor({
         v: 1,
         kind: 'conv_messages',
         revision,
         scope: rawKey,
-        at: oldest.at,
-        id: oldest.id,
+        at: oldest.item.at,
+        id: oldest.item.id,
         dbChangeCounterAtIssue: fp.changeCounter,
         dbSizeAtIssue: fp.size,
         maxEventRowidAtIssue: fp.maxEventRowid,
         maxActionRowidAtIssue: fp.maxActionRowid,
-        anchorFingerprint: oldest._fp,
-        prefixCountAtOrBeforeAnchor: allItems.length - oldestIdx,
+        anchorFingerprint: oldest.fp,
+        prefixCountAtOrBeforeAnchor: prefixCountAtOrBefore(oldest.item.at, oldest.item.id),
       });
     }
 
     // Return oldest-to-newest within the page for direct chronological timeline rendering.
-    const items: ConversationMessageItem[] = pageNewestFirst.reverse().map(({ _fp: _ignored, ...rest }) => rest);
+    const items: ConversationMessageItem[] = pageItemsWithMeta.reverse().map(entry => entry.item);
     const displayName = resolveConversationDisplayName(db, chatRef, platform, instanceId, chatType, secrets);
 
     return {
@@ -1210,157 +1496,256 @@ function extractEventInlineSources(row: Record<string, any>): string[] {
   return [...ids];
 }
 
-function createAutonomousDrawingVerifier(db: DatabaseSync, gallery: DrawingLibrary) {
+/**
+ * Single unified, memoized provenance-chain verifier for ALL entity types in `/api/life-feed`.
+ *
+ * Guarantees:
+ * - Never treats `wakeKind='life'` alone as an autonomous root: scheduled wake events trace back
+ *   through `sources` / `payload.wakeId` / `source_key` to their `w:...` row and its originating sources.
+ * - Never treats a drawing completion event alone as neutral: resolves ALL underlying `drawing:...`
+ *   records, inline payload sources, and `event_derivations` recursively (so both chat-commissioned
+ *   drawing chains fail closed AND purely autonomous `selfReceipt` diaries pass!).
+ * - Per-request memoization has NO global gallery-size cap; only per-trace cycles and depth fail closed.
+ * - Indexed primary-key / `sources` / `event_derivations` lookups only (zero full-table scans).
+ */
+function createAutonomousProvenanceVerifier(db: DatabaseSync, gallery: DrawingLibrary) {
   const memo = new Map<string, boolean>();
-  const visiting = new Set<string>();
-  const eventStmt = db.prepare('SELECT id, kind, conversation_ref, source, payload FROM events WHERE id=?');
+  const eventStmt = db.prepare('SELECT id, kind, source_key, status, conversation_ref, actor_ref, source, payload FROM events WHERE id=?');
+  const memoryStmt = db.prepare('SELECT id, kind, active, fictional, conversations_json, scope FROM memories WHERE id=?');
+  const wakeStmt = db.prepare('SELECT id, kind, rest, status, watch FROM wakes WHERE id=?');
+  const pursuitStmt = db.prepare('SELECT id, fictional FROM pursuits WHERE id=?');
+  const sourcesStmt = db.prepare('SELECT source_id FROM sources WHERE owner_id=?');
+  const completionsStmt = db.prepare('SELECT id, kind, source_key, status, conversation_ref, actor_ref, source, payload FROM events WHERE source_key IN (?,?,?)');
   const hasDerivations = Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='event_derivations'").get());
-  const derivOrigins = hasDerivations ? db.prepare('SELECT origin_id FROM event_derivations WHERE derived_id=?') : undefined;
+  const derivOriginsStmt = hasDerivations ? db.prepare('SELECT origin_id FROM event_derivations WHERE derived_id=?') : undefined;
 
-  function verifyEventProvenance(eventId: string, depth: number, seenEvents: Set<string>): boolean {
-    if (depth > MAX_PROVENANCE_DEPTH || seenEvents.size >= MAX_PROVENANCE_NODES || seenEvents.has(eventId)) return false;
-    const row = eventStmt.get(eventId) as Record<string, any> | undefined;
-    if (!row) return false;
-    if (isChatOrSocialEventRow(row)) return false;
-    seenEvents.add(eventId);
-
-    // If this event represents or carries any drawing(s), every resolved drawing must itself be provably autonomous.
-    // Fail closed when a drawing event cannot be resolved to a valid drawing record.
-    const drawingIds = extractEventDrawingIds(row);
-    if (isDrawingEventRow(row) && drawingIds.length === 0) return false;
-    for (const dId of drawingIds) {
-      if (!isAutonomousDrawing(dId, depth + 1)) return false;
+  function collectTableLinks(ownerId: string, out: Set<string>): void {
+    for (const row of sourcesStmt.all(ownerId)) {
+      const s = String(row.source_id);
+      if (s) out.add(s);
     }
-
-    // Also inspect any inline provenance sources attached to this event payload.
-    for (const srcId of extractEventInlineSources(row)) {
-      if (!verifyEventProvenance(srcId, depth + 1, seenEvents)) return false;
-    }
-
-    // Also inspect persisted event_derivations origins if present.
-    if (derivOrigins) {
-      for (const origin of derivOrigins.all(eventId)) {
-        const originId = String(origin.origin_id);
-        if (!verifyEventProvenance(originId, depth + 1, seenEvents)) return false;
+    if (derivOriginsStmt) {
+      for (const row of derivOriginsStmt.all(ownerId)) {
+        const s = String(row.origin_id);
+        if (s) out.add(s);
       }
     }
+  }
 
+  function addInlineSourceValue(value: unknown, out: Set<string>): boolean {
+    for (const entry of Array.isArray(value) ? value : [value]) {
+      if (typeof entry === 'string') {
+        if (!entry) return false;
+        out.add(entry);
+        continue;
+      }
+      if (!entry || typeof entry !== 'object') return false;
+      const obj = entry as Record<string, unknown>;
+      if (obj.conversation || obj.person || obj.actor || obj.fictional) return false;
+      const ids = [obj.id, obj.eventId, obj.memoryId, obj.wakeId, obj.drawingId, obj.sourceId].filter(v => v !== undefined);
+      if (ids.length === 0) return false;
+      for (const ref of ids) {
+        if (typeof ref !== 'string' || !ref) return false;
+        out.add(ref);
+      }
+    }
     return true;
   }
 
-  function isAutonomousDrawing(drawingId: string, depth = 0): boolean {
-    if (memo.has(drawingId)) return memo.get(drawingId)!;
-    if (depth > MAX_PROVENANCE_DEPTH || memo.size >= MAX_PROVENANCE_NODES || visiting.has(drawingId)) return false;
+  function collectEventParents(row: Record<string, any>, selfDrawingId?: string): Set<string> | null {
+    if (isChatOrSocialEventRow(row)) return null;
+    if (row.actor_ref != null && String(row.actor_ref) !== '') return null;
+    const kind = String(row.kind ?? '');
+    const sourceKey = String(row.source_key ?? '');
+    const payload = safeParse<Record<string, any>>(row.payload, {});
+    if (payload.lifeOnly === false || payload.origin === 'chat') return null;
+    if (Array.isArray(payload.messageRefs) && payload.messageRefs.length > 0) return null;
 
-    const drawing = gallery.get(drawingId);
-    if (!drawing || drawing.id !== drawingId || drawing.deletedAt != null) {
-      memo.set(drawingId, false);
-      return false;
-    }
-
-    visiting.add(drawingId);
-    let ok = true;
-    let sawLifeWake = false;
-
-    if (!Array.isArray(drawing.sources) || drawing.sources.length === 0) {
-      ok = false;
-    } else {
-      for (const src of drawing.sources) {
-        if (!src || typeof src.id !== 'string' || !src.id) { ok = false; break; }
-        if (src.conversation) { ok = false; break; }
-        const ev = eventStmt.get(src.id) as Record<string, any> | undefined;
-        if (!ev) { ok = false; break; }
-        if (!verifyEventProvenance(src.id, depth + 1, new Set())) { ok = false; break; }
-        if (isLifeWakeEventRow(ev)) sawLifeWake = true;
+    const parents = new Set<string>();
+    for (const block of [payload, payload.data]) {
+      if (!block || typeof block !== 'object') continue;
+      if (block.conversation || block.person || block.actor || block.fictional) return null;
+      if (Array.isArray(block.messageRefs) && block.messageRefs.length > 0) return null;
+      for (const field of ['sources', 'triggerSources']) {
+        if (block[field] !== undefined && !addInlineSourceValue(block[field], parents)) return null;
+      }
+      for (const field of ['wakeId', 'eventId', 'memoryId', 'sourceId']) {
+        if (block[field] !== undefined && !addInlineSourceValue(block[field], parents)) return null;
       }
     }
 
-    if (ok && !sawLifeWake) ok = false;
-
-    if (ok && Array.isArray(drawing.references)) {
-      for (const ref of drawing.references) {
-        if (ref?.drawingId) {
-          if (!isAutonomousDrawing(ref.drawingId, depth + 1)) { ok = false; break; }
-        }
-        if (ref?.eventId) {
-          if (!verifyEventProvenance(ref.eventId, depth + 1, new Set())) { ok = false; break; }
-        }
-      }
+    // Wake events: never accept `wakeKind='life'` blindly when scheduled via `w:...`.
+    if (kind === 'wake') {
+      if (payload.wakeKind !== 'life') return null;
+      if (sourceKey.startsWith('w:')) parents.add(sourceKey);
     }
 
-    visiting.delete(drawingId);
-    memo.set(drawingId, ok);
+    // Drawing events: always resolve underlying drawing(s) so chat-commissioned drawings fail closed
+    // AND purely autonomous drawing completion events pass (fixes P2 #2 selfReceipt diaries).
+    const drawingIds = extractEventDrawingIds(row);
+    if (isDrawingEventRow(row) && drawingIds.length === 0) return null;
+    for (const dId of drawingIds) {
+      if (dId !== selfDrawingId) parents.add(dId);
+    }
+
+    collectTableLinks(String(row.id), parents);
+
+    // A wake event with NO parents is only accepted if it is a genuine root life wake
+    // (free-time / boot / opening wake, NOT a scheduled wake whose `w:...` link is missing).
+    if (parents.size === 0) {
+      if (kind === 'wake' && payload.wakeKind === 'life' && !payload.wakeId && !sourceKey.startsWith('w:')) {
+        return parents;
+      }
+      if (kind.endsWith(':reading') && payload.lifeOnly === true && sourceKey.startsWith('tool:')) {
+        return parents;
+      }
+      return null;
+    }
+
+    return parents;
+  }
+
+  function verifyNode(id: string, depth: number, visiting: Set<string>): boolean {
+    if (!id || typeof id !== 'string') return false;
+    const cached = memo.get(id);
+    if (cached !== undefined) return cached;
+    if (depth > MAX_PROVENANCE_DEPTH || visiting.has(id)) return false;
+
+    visiting.add(id);
+    let ok = false;
+
+    try {
+      if (id.startsWith('e:')) {
+        const row = eventStmt.get(id) as Record<string, any> | undefined;
+        if (!row) { ok = false; }
+        else {
+          const parents = collectEventParents(row);
+          if (!parents) { ok = false; }
+          else {
+            ok = true;
+            for (const p of parents) {
+              if (!verifyNode(p, depth + 1, visiting)) { ok = false; break; }
+            }
+          }
+        }
+      } else if (id.startsWith('drawing:')) {
+        const work = gallery.get(id);
+        if (!work || work.id !== id || work.deletedAt != null) { ok = false; }
+        else {
+          const parents = new Set<string>();
+          let valid = Array.isArray(work.sources) && work.sources.length > 0;
+          if (valid) {
+            for (const src of work.sources) {
+              if (!src || typeof src.id !== 'string' || !src.id || src.conversation || src.person) {
+                valid = false;
+                break;
+              }
+              parents.add(src.id);
+            }
+          }
+          if (valid && Array.isArray(work.references)) {
+            for (const ref of work.references) {
+              if (ref?.drawingId) parents.add(ref.drawingId);
+              if (ref?.eventId) parents.add(ref.eventId);
+              if (!ref?.drawingId && !ref?.eventId) {
+                valid = false;
+                break;
+              }
+            }
+          }
+          if (valid) {
+            // Merge completion receipt event sources without cycling back into this drawing ID.
+            for (const row of completionsStmt.all(id, `app:drawing:event:${id}`, `app:gallery:event:${id}`) as Record<string, any>[]) {
+              const evParents = collectEventParents(row, id);
+              if (!evParents) { valid = false; break; }
+              for (const p of evParents) parents.add(p);
+            }
+          }
+          if (valid) collectTableLinks(id, parents);
+          if (!valid || parents.size === 0) { ok = false; }
+          else {
+            ok = true;
+            for (const p of parents) {
+              if (!verifyNode(p, depth + 1, visiting)) { ok = false; break; }
+            }
+          }
+        }
+      } else if (id.startsWith('m:')) {
+        const mem = memoryStmt.get(id) as Record<string, any> | undefined;
+        if (
+          !mem
+          || mem.active !== 1
+          || mem.fictional !== 0
+          || mem.kind === 'fiction'
+          || String(mem.conversations_json ?? '') !== '[]'
+          || (mem.scope != null && String(mem.scope) !== 'global')
+        ) {
+          ok = false;
+        } else {
+          const parents = new Set<string>();
+          collectTableLinks(id, parents);
+          if (parents.size === 0) { ok = false; }
+          else {
+            ok = true;
+            for (const p of parents) {
+              if (!verifyNode(p, depth + 1, visiting)) { ok = false; break; }
+            }
+          }
+        }
+      } else if (id.startsWith('w:')) {
+        const wake = wakeStmt.get(id) as Record<string, any> | undefined;
+        if (!wake || wake.kind !== 'life') { ok = false; }
+        else {
+          const watch = wake.watch ? safeParse<Record<string, any>>(wake.watch, {}) : {};
+          const hasSocialWatch =
+            (Array.isArray(watch?.people) && watch.people.length > 0)
+            || (Array.isArray(watch?.conversations) && watch.conversations.length > 0);
+          if (hasSocialWatch) { ok = false; }
+          else {
+            const parents = new Set<string>();
+            collectTableLinks(id, parents);
+            // Require explicit verified autonomous sources for scheduled wakes (prevents un-evidenced or forgotten-source wakes passing).
+            if (parents.size === 0) { ok = false; }
+            else {
+              ok = true;
+              for (const p of parents) {
+                if (!verifyNode(p, depth + 1, visiting)) { ok = false; break; }
+              }
+            }
+          }
+        }
+      } else if (id.startsWith('p:')) {
+        const pursuit = pursuitStmt.get(id) as Record<string, any> | undefined;
+        if (!pursuit || pursuit.fictional !== 0) { ok = false; }
+        else {
+          const parents = new Set<string>();
+          collectTableLinks(id, parents);
+          if (parents.size === 0) { ok = false; }
+          else {
+            ok = true;
+            for (const p of parents) {
+              if (!verifyNode(p, depth + 1, visiting)) { ok = false; break; }
+            }
+          }
+        }
+      } else {
+        ok = false;
+      }
+    } finally {
+      visiting.delete(id);
+    }
+
+    memo.set(id, ok);
     return ok;
   }
 
-  return isAutonomousDrawing;
-}
-
-function isAutonomousWake(db: DatabaseSync, wakeId: string, verifyDrawing: (id: string) => boolean): boolean {
-  const eventStmt = db.prepare('SELECT id, kind, conversation_ref, source, payload FROM events WHERE id=?');
-  const sourcesStmt = db.prepare('SELECT source_id FROM sources WHERE owner_id=?');
-  const visited = new Set<string>();
-  let sawLifeWake = false;
-
-  const stack = [wakeId];
-  while (stack.length > 0) {
-    if (visited.size >= MAX_PROVENANCE_NODES) return false;
-    const id = stack.pop()!;
-    if (visited.has(id)) continue;
-    visited.add(id);
-
-    const children = sourcesStmt.all(id).map(r => String(r.source_id));
-    if (id === wakeId && children.length === 0) return false;
-    for (const srcId of children) {
-      if (srcId.startsWith('e:')) {
-        const ev = eventStmt.get(srcId) as Record<string, any> | undefined;
-        if (!ev) return false;
-        if (isChatOrSocialEventRow(ev)) return false;
-        const drawingIds = extractEventDrawingIds(ev);
-        if (isDrawingEventRow(ev) && drawingIds.length === 0) return false;
-        for (const dId of drawingIds) {
-          if (!verifyDrawing(dId)) return false;
-        }
-        if (isLifeWakeEventRow(ev)) sawLifeWake = true;
-      } else if (srcId.startsWith('m:')) {
-        stack.push(srcId);
-      } else {
-        return false;
-      }
-    }
-  }
-  return sawLifeWake;
-}
-
-function isAutonomousNote(db: DatabaseSync, memoryId: string): boolean {
-  const eventStmt = db.prepare('SELECT id, kind, conversation_ref, source, payload FROM events WHERE id=?');
-  const sourcesStmt = db.prepare('SELECT source_id FROM sources WHERE owner_id=?');
-  const visited = new Set<string>();
-  let sawLifeWake = false;
-
-  const stack = [memoryId];
-  while (stack.length > 0) {
-    if (visited.size >= MAX_PROVENANCE_NODES) return false;
-    const id = stack.pop()!;
-    if (visited.has(id)) continue;
-    visited.add(id);
-
-    const children = sourcesStmt.all(id).map(r => String(r.source_id));
-    if (id === memoryId && children.length === 0) return false;
-    for (const srcId of children) {
-      if (srcId.startsWith('e:')) {
-        const ev = eventStmt.get(srcId) as Record<string, any> | undefined;
-        if (!ev) return false;
-        if (isChatOrSocialEventRow(ev)) return false;
-        if (isLifeWakeEventRow(ev)) sawLifeWake = true;
-      } else if (srcId.startsWith('m:')) {
-        stack.push(srcId);
-      } else {
-        return false;
-      }
-    }
-  }
-  return sawLifeWake;
+  return {
+    verifyNode: (id: string) => verifyNode(id, 0, new Set()),
+    verifyDrawing: (drawingId: string) => drawingId.startsWith('drawing:') && verifyNode(drawingId, 0, new Set()),
+    verifyNote: (memoryId: string) => memoryId.startsWith('m:') && verifyNode(memoryId, 0, new Set()),
+    verifyWake: (wakeId: string) => wakeId.startsWith('w:') && verifyNode(wakeId, 0, new Set()),
+    verifyEvent: (eventId: string) => eventId.startsWith('e:') && verifyNode(eventId, 0, new Set()),
+  };
 }
 
 function lifeItemFingerprint(item: LifeFeedItem): string {
@@ -1420,15 +1805,16 @@ export function readAutonomousLifeFeed(
       if (!byId.has(item.id)) byId.set(item.id, item);
     };
 
-    // 1. Drawings (`create`) — strict recursive provenance check BEFORE LIMIT.
+    const gallery = new DrawingLibrary(db, readSetting<string>(db, 'galleryDirectory') ?? drawingDir);
+    const provenance = createAutonomousProvenanceVerifier(db, gallery);
+
+    // 1. Drawings (`create`) — unified provenance-chain check BEFORE LIMIT (no global 512 memo cap!).
     if (rawCategory === 'all' || rawCategory === 'create') {
-      const gallery = new DrawingLibrary(db, readSetting<string>(db, 'galleryDirectory') ?? drawingDir);
       if (gallery.exists()) {
-        const isAutonomousDrawing = createAutonomousDrawingVerifier(db, gallery);
         for (const row of db.prepare("SELECT id FROM gallery_drawings WHERE json_extract(data,'$.deletedAt') IS NULL").iterate()) {
           const id = String(row.id);
           if (!drawingIdPattern.test(id)) continue;
-          if (!isAutonomousDrawing(id)) continue;
+          if (!provenance.verifyDrawing(id)) continue;
           const work: GalleryDrawing = gallery.get(id)!;
           add({
             id,
@@ -1451,11 +1837,11 @@ export function readAutonomousLifeFeed(
       }
     }
 
-    // 2. Diaries (`diary`) — active `note` memories with pure life-wake/self source graph.
+    // 2. Diaries (`diary`) — active `note` memories verified through the full provenance chain.
     if (rawCategory === 'all' || rawCategory === 'diary') {
       for (const row of db.prepare("SELECT id, title, content, created_at FROM memories WHERE kind='note' AND active=1 ORDER BY created_at DESC, rowid DESC").iterate()) {
         const id = String(row.id);
-        if (!isAutonomousNote(db, id)) continue;
+        if (!provenance.verifyNote(id)) continue;
         add({
           id,
           category: 'diary',
@@ -1473,13 +1859,11 @@ export function readAutonomousLifeFeed(
       }
     }
 
-    // 3. Rest (`rest`) — occurred autonomous rest ONLY (exclude future/queued/pending/cancelled plans & chat-sourced wakes).
+    // 3. Rest (`rest`) — occurred autonomous rest ONLY, verified through the full provenance chain.
     if (rawCategory === 'all' || rawCategory === 'rest') {
-      const gallery = new DrawingLibrary(db, readSetting<string>(db, 'galleryDirectory') ?? drawingDir);
-      const isAutonomousDrawing = createAutonomousDrawingVerifier(db, gallery);
       for (const row of db.prepare("SELECT id, title, kind, due_at, status FROM wakes WHERE rest=1 AND kind='life' AND status='done'").iterate()) {
         const wakeId = String(row.id);
-        if (!isAutonomousWake(db, wakeId, isAutonomousDrawing)) continue;
+        if (!provenance.verifyWake(wakeId)) continue;
         const id = `rest:${wakeId}`;
         add({
           id,
@@ -1502,14 +1886,10 @@ export function readAutonomousLifeFeed(
     // Accept ONLY:
     //   (a) First successful processed page of a tool-recorded `app:*:reading` with `payload.lifeOnly === true`
     //       (offset===0, totalChars>0, non-empty title, zero chat/conflicting provenance), OR
-    //   (b) Existing explicit `triggerSources` / `event_derivations` proving pure `wakeKind='life'` with zero chat triggers.
-    // Historical un-evidenced rows, chat-commanded reads, continuations (offset>0), errors, and conflicting evidence stay excluded.
+    //   (b) Existing explicit `triggerSources` / `event_derivations` verified through the unified provenance chain.
     if (rawCategory === 'all' || rawCategory === 'read') {
       const hasDerivations = Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='event_derivations'").get());
-      const evCheck = db.prepare('SELECT id, kind, conversation_ref, source, payload FROM events WHERE id=?');
       const derivOrigins = hasDerivations ? db.prepare('SELECT origin_id FROM event_derivations WHERE derived_id=?') : undefined;
-      const gallery = new DrawingLibrary(db, readSetting<string>(db, 'galleryDirectory') ?? drawingDir);
-      const isAutonomousDrawing = createAutonomousDrawingVerifier(db, gallery);
       for (const row of db.prepare(`
         SELECT id, source_key, status, at, kind, text, conversation_ref, source, payload FROM events
         WHERE kind GLOB 'app:*:*'
@@ -1537,7 +1917,7 @@ export function readAutonomousLifeFeed(
           if (typeof resultObj.offset === 'number' && resultObj.offset > 0) continue;
         }
 
-        // Gather all explicit provenance origins and fail closed on ANY missing, chat, or non-autonomous drawing origin.
+        // Gather explicit origins and verify EVERY origin through the unified provenance chain.
         const origins: string[] = [];
         for (const list of [payload.triggerSources, payload.sources, payload.data?.sources]) {
           if (!Array.isArray(list)) continue;
@@ -1552,17 +1932,7 @@ export function readAutonomousLifeFeed(
           for (const d of derivOrigins.all(id)) origins.push(String(d.origin_id));
         }
 
-        let sawLifeWake = false;
-        let originsValid = true;
-        for (const originId of origins) {
-          const ev = evCheck.get(originId) as Record<string, any> | undefined;
-          if (!ev || isChatOrSocialEventRow(ev)) { originsValid = false; break; }
-          const dIds = extractEventDrawingIds(ev);
-          if (isDrawingEventRow(ev) && dIds.length === 0) { originsValid = false; break; }
-          if (dIds.some(dId => !isAutonomousDrawing(dId))) { originsValid = false; break; }
-          if (isLifeWakeEventRow(ev)) sawLifeWake = true;
-        }
-        if (!originsValid) continue;
+        if (origins.some(originId => !provenance.verifyNode(originId))) continue;
 
         const isVerifiedLifeOnlyReading =
           kind.endsWith(':reading')
@@ -1577,7 +1947,7 @@ export function readAutonomousLifeFeed(
           && typeof resultObj.title === 'string'
           && resultObj.title.trim().length > 0;
 
-        const isVerifiedLinkedReading = origins.length > 0 && sawLifeWake;
+        const isVerifiedLinkedReading = origins.length > 0 && provenance.verifyEvent(id);
         if (!isVerifiedLifeOnlyReading && !isVerifiedLinkedReading) continue;
 
         const data = resultObj ?? payload.data ?? payload;

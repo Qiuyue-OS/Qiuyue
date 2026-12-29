@@ -1029,3 +1029,386 @@ test('autonomous reading provenance aligned with 87b333ab ToolRuntime.record & c
     await env.close();
   }
 });
+
+test('P1 #1 & P2 #2: indirect chat-drawing diaries excluded before/after forget; selfReceipt diary preserved', async () => {
+  const env = await createEnv();
+  try {
+    const db = new DatabaseSync(env.dbPath);
+    const gallery = new DrawingLibrary(db, env.drawingsDir);
+    gallery.initialize();
+    const chatRef = conversationRef({ platform: 'local', accountId: 'desk' }, 'private', 'main');
+    const marker = 'PaperBoatQ7';
+
+    insertEvent(db, {
+      id: 'e:p1-msg', at: 1000, text: `Please draw ${marker}`,
+      conversation: chatRef, actor: personRef('local', 'owner'),
+      source: { instance: 'local_main', platform: 'local', accountId: 'desk', conversation: chatRef, own: false },
+    });
+    insertEvent(db, { id: 'e:p1-wake', kind: 'wake', at: 2000, text: 'Free time', payload: { wakeKind: 'life', freeTime: true } });
+
+    const idComm = 'drawing:10000000-0000-4000-8000-000000000001';
+    const idCommEdit = 'drawing:10000000-0000-4000-8000-000000000002';
+    const idSelf = 'drawing:10000000-0000-4000-8000-000000000003';
+    const idSelfEdit = 'drawing:10000000-0000-4000-8000-000000000004';
+    const saveWork = (id: string, title: string, createdAt: number, sources: any[], references: any[] = []) => {
+      db.prepare('INSERT INTO gallery_drawings(id, data) VALUES (?, ?)').run(id, JSON.stringify({
+        id, title, description: title, prompt: 'p', tags: [], note: '', createdAt,
+        timeSource: 'generation', sources, references, favorite: false, archived: false,
+        extension: 'png', bytes: 10, revision: 1,
+      }));
+    };
+
+    saveWork(idComm, `Commission ${marker}`, 1100, [{ id: 'e:p1-msg', conversation: chatRef, at: 1000 }]);
+    insertEvent(db, {
+      id: 'e:p1-comm-ev', key: idComm, kind: 'app:drawing:drawing', at: 1101, text: 'done',
+      payload: { origin: 'self', data: { drawingId: idComm, sources: ['e:p1-msg'] } },
+    });
+    saveWork(idCommEdit, `Edit ${marker}`, 2200, [{ id: 'e:p1-wake', at: 2000 }, { id: 'e:p1-comm-ev', at: 1101 }], [{ eventId: 'e:p1-comm-ev', index: 0 }]);
+    insertEvent(db, {
+      id: 'e:p1-comm-edit-ev', key: idCommEdit, kind: 'app:drawing:drawing', at: 2201, text: 'done',
+      payload: { origin: 'self', data: { drawingId: idCommEdit, sources: ['e:p1-wake', 'e:p1-comm-ev'] } },
+    });
+
+    saveWork(idSelf, 'Independent watercolor', 2100, [{ id: 'e:p1-wake', at: 2000 }]);
+    insertEvent(db, {
+      id: 'e:p1-self-ev', key: idSelf, kind: 'app:drawing:drawing', at: 2101, text: 'done',
+      payload: { origin: 'self', data: { drawingId: idSelf, sources: ['e:p1-wake'] } },
+    });
+    saveWork(idSelfEdit, 'Independent watercolor edit', 2300, [{ id: 'e:p1-wake', at: 2000 }], [{ eventId: 'e:p1-self-ev', index: 0 }]);
+
+    const addNote = (id: string, title: string, content: string, at: number, sources: string[]) => {
+      db.prepare(`INSERT INTO memories(id, kind, title, content, importance, subjects, conversations_json, fictional, active, created_at)
+        VALUES (?, 'note', ?, ?, 3, '[]', '[]', 0, 1, ?)`).run(id, title, content, at);
+      for (const s of sources) db.prepare('INSERT INTO sources(owner_id, source_id) VALUES (?, ?)').run(id, s);
+    };
+    addNote('m:p1-only', `Receipt ${marker}`, marker, 1200, ['e:p1-comm-ev']);
+    addNote('m:p1-mixed', `Mixed diary ${marker}`, `From chat ${marker}`, 3100, ['e:p1-wake', 'e:p1-comm-ev']);
+    addNote('m:p1-nested', `Nested diary ${marker}`, `Nested ${marker}`, 3200, ['e:p1-wake', 'm:p1-only']);
+    addNote('m:p1-edit-diary', `Edit diary ${marker}`, `Edit ${marker}`, 3300, ['e:p1-wake', 'e:p1-comm-edit-ev']);
+    addNote('m:p1-good', 'Idle diary', 'Quiet afternoon', 2400, ['e:p1-wake']);
+    addNote('m:p1-self-receipt', 'Self receipt diary', 'Loved painting that watercolor', 2500, ['e:p1-self-ev']);
+    db.close();
+
+    const checkFeed = async (stage: string) => {
+      for (const path of ['/api/life-feed?category=all&limit=4', '/api/life-feed?category=all&limit=30', '/api/life-feed?category=diary&limit=30']) {
+        const res = await env.req(path);
+        assert.equal(res.status, 200);
+        const text = JSON.stringify(res.json);
+        assert.ok(!text.includes(marker), `${stage} ${path} leaked ${marker}`);
+      }
+      const diaries = await env.req('/api/life-feed?category=diary&limit=30');
+      assert.deepEqual(diaries.json.items.map((x: any) => x.id), ['m:p1-self-receipt', 'm:p1-good'], `${stage}: selfReceipt + idle diary must pass`);
+      const art = await env.req('/api/life-feed?category=create&limit=30');
+      assert.deepEqual(art.json.items.map((x: any) => x.id), [idSelfEdit, idSelf], `${stage}: only autonomous art must pass`);
+    };
+
+    await checkFeed('before-forget');
+    const p1 = await env.req('/api/life-feed?category=all&limit=2');
+    assert.equal(p1.status, 200);
+
+    // Simulate Store.forget deleting the private chat message and bumping forgetSeq.
+    const dbForget = new DatabaseSync(env.dbPath);
+    dbForget.prepare("DELETE FROM events WHERE id='e:p1-msg'").run();
+    dbForget.prepare("UPDATE settings SET value='1' WHERE key='forgetSeq'").run();
+    dbForget.close();
+
+    const stale = await env.req(`/api/life-feed?category=all&limit=2&before=${encodeURIComponent(p1.json.nextBefore)}&revision=${encodeURIComponent(p1.json.revision)}`);
+    assert.equal(stale.status, 409);
+    await checkFeed('after-forget');
+  } finally {
+    await env.close();
+  }
+});
+
+test('P1 #2: chat-commissioned scheduled life wake excludes downstream diary, drawing, and secondary completed rest', async () => {
+  const env = await createEnv();
+  try {
+    const db = new DatabaseSync(env.dbPath);
+    const gallery = new DrawingLibrary(db, env.drawingsDir);
+    gallery.initialize();
+    const chatRef = conversationRef({ platform: 'local', accountId: 'desk' }, 'private', 'main');
+    const word = 'StarBridgeR5';
+
+    insertEvent(db, {
+      id: 'e:p2-msg', at: 1000, text: `Later draw ${word}, write a diary, and rest`,
+      conversation: chatRef, actor: personRef('local', 'owner'),
+      source: { instance: 'local_main', platform: 'local', accountId: 'desk', conversation: chatRef, own: false },
+    });
+    // Chat-commissioned life schedule -> fired wake e:p2-due
+    db.prepare("INSERT INTO wakes(id, title, kind, due_at, status, rest) VALUES ('w:p2-plan', ?, 'life', 2000, 'done', 0)").run(`Plan ${word}`);
+    db.prepare("INSERT INTO sources(owner_id, source_id) VALUES ('w:p2-plan', 'e:p2-msg')").run();
+    insertEvent(db, {
+      id: 'e:p2-due', key: 'w:p2-plan', kind: 'wake', at: 2000, text: `Activity due: Plan ${word}`,
+      payload: { wakeId: 'w:p2-plan', wakeKind: 'life', dueAt: 2000 },
+    });
+    db.prepare("INSERT INTO sources(owner_id, source_id) VALUES ('e:p2-due', 'w:p2-plan')").run();
+
+    // Downstream diary, drawing, and secondary completed rest citing e:p2-due
+    db.prepare(`INSERT INTO memories(id, kind, title, content, importance, subjects, conversations_json, fictional, active, created_at)
+      VALUES ('m:p2-diary', 'note', ?, ?, 3, '[]', '[]', 0, 1, 2100)`).run(`Plan diary ${word}`, word);
+    db.prepare("INSERT INTO sources(owner_id, source_id) VALUES ('m:p2-diary', 'e:p2-due')").run();
+    const idPlanArt = 'drawing:20000000-0000-4000-8000-000000000001';
+    db.prepare('INSERT INTO gallery_drawings(id, data) VALUES (?, ?)').run(idPlanArt, JSON.stringify({
+      id: idPlanArt, title: `Plan art ${word}`, description: word, prompt: 'p', tags: [], note: '', createdAt: 2200,
+      timeSource: 'generation', sources: [{ id: 'e:p2-due', at: 2000 }], references: [], favorite: false, archived: false,
+      extension: 'png', bytes: 10, revision: 1,
+    }));
+    db.prepare("INSERT INTO wakes(id, title, kind, due_at, status, rest) VALUES ('w:p2-rest', ?, 'life', 2300, 'done', 1)").run(`Plan rest ${word}`);
+    db.prepare("INSERT INTO sources(owner_id, source_id) VALUES ('w:p2-rest', 'e:p2-due')").run();
+
+    // Genuine free-time autonomous items (MUST remain included)
+    insertEvent(db, { id: 'e:p2-free', kind: 'wake', at: 3000, text: 'Free time', payload: { wakeKind: 'life', freeTime: true } });
+    db.prepare(`INSERT INTO memories(id, kind, title, content, importance, subjects, conversations_json, fictional, active, created_at)
+      VALUES ('m:p2-free-diary', 'note', 'Autonomous note', 'Calm evening', 3, '[]', '[]', 0, 1, 3100)`).run();
+    db.prepare("INSERT INTO sources(owner_id, source_id) VALUES ('m:p2-free-diary', 'e:p2-free')").run();
+    db.prepare("INSERT INTO wakes(id, title, kind, due_at, status, rest) VALUES ('w:p2-free-rest', 'Autonomous rest', 'life', 3200, 'done', 1)").run();
+    db.prepare("INSERT INTO sources(owner_id, source_id) VALUES ('w:p2-free-rest', 'e:p2-free')").run();
+    db.close();
+
+    for (const path of ['/api/life-feed?category=all&limit=4', '/api/life-feed?category=all&limit=30', '/api/life-feed?category=create&limit=30', '/api/life-feed?category=diary&limit=30', '/api/life-feed?category=rest&limit=30']) {
+      const res = await env.req(path);
+      assert.equal(res.status, 200);
+      assert.ok(!JSON.stringify(res.json).includes(word), `${path} must exclude chat-commissioned plan derivatives`);
+    }
+    const all = await env.req('/api/life-feed?category=all&limit=30');
+    assert.deepEqual(all.json.items.map((x: any) => x.id), ['rest:w:p2-free-rest', 'm:p2-free-diary']);
+  } finally {
+    await env.close();
+  }
+});
+
+test('P2 #1 scale: 520+ old chat-commissioned drawings do not cap or hide newer autonomous drawings', async () => {
+  const env = await createEnv();
+  try {
+    const db = new DatabaseSync(env.dbPath);
+    const gallery = new DrawingLibrary(db, env.drawingsDir);
+    gallery.initialize();
+    const chatRef = conversationRef({ platform: 'local', accountId: 'desk' }, 'private', 'main');
+    insertEvent(db, {
+      id: 'e:scale-msg', at: 1000, text: 'old commission',
+      conversation: chatRef, actor: personRef('local', 'owner'),
+      source: { instance: 'local_main', platform: 'local', accountId: 'desk', conversation: chatRef, own: false },
+    });
+    insertEvent(db, { id: 'e:scale-wake', kind: 'wake', at: 2000, text: 'Free time', payload: { wakeKind: 'life', freeTime: true } });
+
+    db.exec('BEGIN');
+    for (let i = 0; i < 520; i++) {
+      const hex = i.toString(16).padStart(12, '0');
+      const id = `drawing:30000000-0000-4000-8000-${hex}`;
+      db.prepare('INSERT INTO gallery_drawings(id, data) VALUES (?, ?)').run(id, JSON.stringify({
+        id, title: `Old chat ${i}`, description: 'old', prompt: 'p', tags: [], note: '', createdAt: 1000 + i,
+        timeSource: 'generation', sources: [{ id: 'e:scale-msg', conversation: chatRef, at: 1000 }], references: [],
+        favorite: false, archived: false, extension: 'png', bytes: 10, revision: 1,
+      }));
+    }
+    const idAuto1 = 'drawing:40000000-0000-4000-8000-000000000521';
+    const idAuto2 = 'drawing:40000000-0000-4000-8000-000000000522';
+    for (const [id, title, at] of [[idAuto1, 'Auto 521', 9000], [idAuto2, 'Auto 522', 9100]] as const) {
+      db.prepare('INSERT INTO gallery_drawings(id, data) VALUES (?, ?)').run(id, JSON.stringify({
+        id, title, description: title, prompt: 'p', tags: [], note: '', createdAt: at,
+        timeSource: 'generation', sources: [{ id: 'e:scale-wake', at: 2000 }], references: [],
+        favorite: false, archived: false, extension: 'png', bytes: 10, revision: 1,
+      }));
+    }
+    db.exec('COMMIT');
+    db.close();
+
+    for (const path of ['/api/life-feed?category=all&limit=4', '/api/life-feed?category=all&limit=30', '/api/life-feed?category=create&limit=30']) {
+      const res = await env.req(path);
+      assert.equal(res.status, 200);
+      assert.deepEqual(res.json.items.map((x: any) => x.id), [idAuto2, idAuto1], `${path} must include both drawings past #512`);
+    }
+  } finally {
+    await env.close();
+  }
+});
+
+test('P1 QQ perf: 3,000 nameless QQ C2C messages stay fast, bounded, complete (0 dup/miss), with per-request negative cache', async () => {
+  const env = await createEnv();
+  try {
+    const db = new DatabaseSync(env.dbPath);
+    const chat = conversationRef({ platform: 'qqbot', accountId: '10001' }, 'private', 'peer01');
+    const actor = personRef('qqbot', 'peer01');
+    const n = 3000;
+    db.exec('BEGIN');
+    for (let i = 0; i < n; i++) {
+      insertEvent(db, {
+        id: `e:qqc2c-${String(i).padStart(5, '0')}`,
+        at: 1_000_000 + i * 1000,
+        text: `synth message ${i}`,
+        conversation: chat,
+        actor,
+        source: { instance: 'qq_day', platform: 'qqbot', accountId: '10001', conversation: chat, actor, own: false, messageId: `q-${i}` },
+      });
+    }
+    db.exec('COMMIT');
+
+    const plan = db.prepare(`EXPLAIN QUERY PLAN SELECT rowid, id, at, text, actor_ref, source, payload FROM events WHERE conversation_ref=? AND kind='message' ORDER BY at DESC, rowid DESC LIMIT ?`).all(chat, 48);
+    assert.ok(JSON.stringify(plan).includes('event_conversation'), `expected event_conversation index scan, got ${JSON.stringify(plan)}`);
+    db.close();
+
+    const key = encodeConversationKey(['qqbot', 'qq_day', '10001', 'private', 'peer01']);
+    // Instrument DatabaseSync.prepare to assert strictly bounded SQL reads & single negative-cached name lookup.
+    let nameQueries = 0;
+    let eventRowsRead = 0;
+    let actionRowsRead = 0;
+    const origPrepare = DatabaseSync.prototype.prepare;
+    DatabaseSync.prototype.prepare = function (sql: string) {
+      const s = String(sql);
+      const stmt = origPrepare.call(this, sql);
+      const origAll = stmt.all.bind(stmt);
+      const origGet = stmt.get.bind(stmt);
+      const isName = s.includes('actorName') && s.includes('WHERE actor_ref=?');
+      const isEvData = s.includes('FROM events') && s.includes('conversation_ref=?') && !s.toLowerCase().includes('select count(*)') && !s.includes('actorName');
+      const isActData = s.includes('FROM actions') && s.includes('conversation=?') && !s.toLowerCase().includes('select count(*)');
+      stmt.all = (...args: any[]) => {
+        if (isName) nameQueries++;
+        const res = origAll(...args);
+        if (isEvData) eventRowsRead += res.length;
+        if (isActData) actionRowsRead += res.length;
+        return res;
+      };
+      stmt.get = (...args: any[]) => {
+        if (isName) nameQueries++;
+        const res = origGet(...args);
+        if (isEvData && res) eventRowsRead += 1;
+        if (isActData && res) actionRowsRead += 1;
+        return res;
+      };
+      return stmt;
+    };
+    let p1: any;
+    let p2: any;
+    let lifeRes: any;
+    let dt1 = 0;
+    let dt2 = 0;
+    try {
+      const t0 = performance.now();
+      p1 = await env.req(`/api/conversations/${key}/messages?limit=40`);
+      dt1 = performance.now() - t0;
+      assert.equal(p1.status, 200);
+      assert.equal(p1.json.items.length, 40);
+      assert.equal(p1.json.hasMore, true);
+      assert.ok(dt1 < 500, `first page of 3,000 nameless QQ C2C must be fast, got ${dt1.toFixed(1)}ms`);
+      assert.equal(p1.json.items[0].speakerName, null);
+      assert.equal(nameQueries, 1, `expected single negative-cached name lookup on page 1, got ${nameQueries}`);
+      assert.ok(eventRowsRead <= 64, `expected bounded event rows read on page 1, got ${eventRowsRead}`);
+      assert.equal(actionRowsRead, 0);
+
+      // Concurrent /api/life probe while reading page 2
+      nameQueries = 0;
+      eventRowsRead = 0;
+      actionRowsRead = 0;
+      const t1 = performance.now();
+      [p2, lifeRes] = await Promise.all([
+        env.req(`/api/conversations/${key}/messages?limit=40&before=${encodeURIComponent(p1.json.nextBefore)}&revision=${encodeURIComponent(p1.json.revision)}`),
+        env.req('/api/life'),
+      ]);
+      dt2 = performance.now() - t1;
+      assert.equal(p2.status, 200);
+      assert.equal(lifeRes.status, 200);
+      assert.ok(dt2 < 500, `second page + concurrent /api/life must be fast, got ${dt2.toFixed(1)}ms`);
+      assert.equal(nameQueries, 1, `expected single negative-cached name lookup on page 2, got ${nameQueries}`);
+      assert.ok(eventRowsRead <= 64, `expected bounded event rows read on page 2, got ${eventRowsRead}`);
+      assert.equal(actionRowsRead, 0);
+    } finally {
+      DatabaseSync.prototype.prepare = origPrepare;
+    }
+
+    // Walk ALL 3,000 rows end-to-end: exact count, 0 duplicates, 0 misses
+    const seen = new Set<string>([...p1.json.items, ...p2.json.items].map((x: any) => x.id));
+    let cur = p2.json;
+    while (cur.hasMore) {
+      const next = await env.req(`/api/conversations/${key}/messages?limit=100&before=${encodeURIComponent(cur.nextBefore)}&revision=${encodeURIComponent(cur.revision)}`);
+      assert.equal(next.status, 200);
+      for (const item of next.json.items) {
+        assert.ok(!seen.has(item.id), `duplicate item ${item.id} across pages`);
+        seen.add(item.id);
+      }
+      cur = next.json;
+    }
+    assert.equal(seen.size, n, `expected exact ${n} unique items across full pagination`);
+
+    // Verify negative cache is NOT reused across requests: once actorName appears, next request immediately reflects it.
+    const dbName = new DatabaseSync(env.dbPath);
+    dbName.prepare("UPDATE events SET source=json_set(source,'$.actorName','PeerNamed') WHERE id='e:qqc2c-02999'").run();
+    dbName.close();
+    const afterNamed = await env.req(`/api/conversations/${key}/messages?limit=40`);
+    assert.equal(afterNamed.status, 200);
+    assert.equal(afterNamed.json.items.at(-1).speakerName, 'PeerNamed');
+  } finally {
+    await env.close();
+  }
+});
+
+test('cross-page echo dedup, on-demand cross-page quotes, edited latest version & cross-chat non-binding', async () => {
+  const env = await createEnv();
+  try {
+    env.writeConfig(cfg => {
+      cfg.apps.tg_main = { app: 'telegram', enabled: true, accountId: '30001', settings: {} };
+    });
+    const db = new DatabaseSync(env.dbPath);
+    const groupA = conversationRef({ platform: 'telegram', accountId: '30001' }, 'group', '-100');
+    const groupB = conversationRef({ platform: 'telegram', accountId: '30001' }, 'group', '-200');
+    const alice = personRef('telegram', 'alice');
+
+    // Message 88 in Group A: v1 then edited v2
+    insertEvent(db, {
+      id: 'e:ga-88-v1', at: 1000, text: 'A-v1', conversation: groupA, actor: alice,
+      source: { instance: 'tg_main', platform: 'telegram', accountId: '30001', conversation: groupA, actorName: 'Alice', own: false, messageId: '88' },
+    });
+    insertEvent(db, {
+      id: 'e:ga-88-v2', at: 1100, text: 'A-v2', conversation: groupA, actor: alice,
+      source: { instance: 'tg_main', platform: 'telegram', accountId: '30001', conversation: groupA, actorName: 'Alice', own: false, messageId: '88' },
+    });
+    // Message 88 in Group B
+    insertEvent(db, {
+      id: 'e:gb-88', at: 1050, text: 'B-private', conversation: groupB, actor: alice,
+      source: { instance: 'tg_main', platform: 'telegram', accountId: '30001', conversation: groupB, actorName: 'AliceB', own: false, messageId: '88' },
+    });
+    // Cross-page echo pair: echo event older (1200) vs successful send action newer (1300) straddling limit=2 page boundary
+    insertEvent(db, {
+      id: 'e:ga-echo-90', at: 1200, text: 'Echo text 90', conversation: groupA, actor: personRef('telegram', '30001'),
+      source: { instance: 'tg_main', platform: 'telegram', accountId: '30001', conversation: groupA, own: true, messageId: '90' },
+    });
+    insertAction(db, {
+      id: 'a:ga-send-90', kind: 'tg_main__sendMessage', at: 1300, conversation: groupA, status: 'success',
+      args: { text: 'Echo text 90' }, result: { message_id: 90 },
+    });
+    // Local reply to Group A's edited message 88 -> MUST show A-v2 (not A-v1)
+    insertEvent(db, {
+      id: 'e:ga-reply-local', at: 1400, text: 'Replying to edited 88', conversation: groupA, actor: alice,
+      source: { instance: 'tg_main', platform: 'telegram', accountId: '30001', conversation: groupA, actorName: 'Alice', own: false, messageId: '91' },
+      payload: { message: { message_id: 91, reply_to_message: { message_id: 88, chat: { id: -100 } } } },
+    });
+    // Action in Group A explicitly referencing Group B's chat_id -200 message 88 -> MUST NOT bind to Group A's A-v1/A-v2!
+    insertAction(db, {
+      id: 'a:ga-reply-cross', kind: 'tg_main__sendMessage', at: 1500, conversation: groupA, status: 'success',
+      args: { text: 'Cross chat reply', reply_parameters: { chat_id: -200, message_id: 88 } },
+      result: { message_id: 92 },
+    });
+    db.close();
+
+    const keyA = encodeConversationKey(['telegram', 'tg_main', '30001', 'group', '-100']);
+    const collected: any[] = [];
+    let res = await env.req(`/api/conversations/${keyA}/messages?limit=2`);
+    assert.equal(res.status, 200);
+    collected.push(...res.json.items);
+    while (res.json.hasMore) {
+      res = await env.req(`/api/conversations/${keyA}/messages?limit=2&before=${encodeURIComponent(res.json.nextBefore)}&revision=${encodeURIComponent(res.json.revision)}`);
+      assert.equal(res.status, 200);
+      collected.push(...res.json.items);
+    }
+
+    // Echo event e:ga-echo-90 MUST be deduplicated even across page boundaries!
+    assert.ok(!collected.some(x => x.id === 'e:ga-echo-90'), 'echo event must be deduped across page boundary');
+    assert.equal(collected.filter(x => x.id === 'a:ga-send-90').length, 1);
+
+    const localReply = collected.find(x => x.id === 'e:ga-reply-local');
+    assert.equal(localReply.replyTo?.text, 'A-v2', 'quote must resolve latest edited version A-v2');
+    const crossReply = collected.find(x => x.id === 'a:ga-reply-cross');
+    assert.equal(crossReply.replyTo?.text, '', 'explicit cross-chat reply must NOT bind to Group A message 88');
+  } finally {
+    await env.close();
+  }
+});
