@@ -50,11 +50,22 @@ function fixture(t: TestContext) {
   return { dir, database, store, reader, library, message, drawing };
 }
 
-function mountChronicle(t: TestContext, request: (url: string, options: RequestInit) => Response | Promise<Response>) {
+function mountChronicle(t: TestContext, request: (url: string, options: RequestInit) => Response | Promise<Response>, manualFrames = false) {
   const { window, document } = parseHTML('<html><body><main></main></body></html>');
   const mount = document.querySelector('main')!;
   const root = document.body;
-  const globals = { document, window, addEventListener() {}, removeEventListener() {} };
+  const frames = new Map<number, () => void>();
+  let id = 0;
+  const globals = { document, window, addEventListener() {}, removeEventListener() {}, ...manualFrames && {
+    requestAnimationFrame(callback: () => void) { frames.set(++id, callback); return id; },
+    cancelAnimationFrame(frame: number) { frames.delete(frame); },
+  } };
+  const frame = async () => {
+    const pending = [...frames.values()];
+    frames.clear();
+    await act(() => pending.forEach(callback => callback()));
+    await act(() => setImmediate());
+  };
   const previous = Object.keys(globals).map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const);
   Object.assign(globalThis, globals);
   t.mock.method(globalThis, 'fetch', request);
@@ -65,8 +76,10 @@ function mountChronicle(t: TestContext, request: (url: string, options: RequestI
       else Reflect.deleteProperty(globalThis, key);
     }
   });
-  const show = async (live: unknown = {}, overview: unknown = {}) => {
-    await act(() => { render(html`<${ChroniclePage} subtab=${day} live=${live} overview=${overview} />`, mount); });
+  const show = async (live: unknown = {}, overview: unknown = {}, subtab = day) => {
+    await act(() => { render(html`<${ChroniclePage} subtab=${subtab} live=${live} overview=${overview} />`, mount); });
+    await act(() => setImmediate());
+    // The index only starts after the report commits.
     await act(() => setImmediate());
   };
   const click = async (selector: string) => {
@@ -75,7 +88,7 @@ function mountChronicle(t: TestContext, request: (url: string, options: RequestI
     await act(() => { button.click(); });
     await act(() => setImmediate());
   };
-  return { root, mount, window, show, click };
+  return { root, mount, window, show, click, frame, frames };
 }
 
 test('the Shanghai calendar includes midnight through the last millisecond, counts cards and respects fiction filters', async t => {
@@ -556,6 +569,171 @@ test('growth follows external evidence through revisions, and forgetting removes
   assert.doesNotMatch(reader.exportChronicle({ day }).body, /Pale lilac/);
 });
 
+const emptyReport = {
+  today: day, lifeEnabled: true, items: [],
+  summary: { day, timeZone: 'Asia/Shanghai', identityName: 'Luna', activePursuits: [],
+    stats: { onlineReads: 0, drawingsCreated: 0, diaryEntries: 0, growthUpdates: 0, socialConversations: 0, repliesSent: 0 } },
+};
+
+test('the server chooses today once, the preview paints before completion and the index follows independently', async t => {
+  const report = { ...emptyReport, items: [{ id: 'note', kind: 'diary', at: halfPast, title: 'A page' }],
+    summary: { ...emptyReport.summary, stats: { ...emptyReport.summary.stats, diaryEntries: 1 } } };
+  const urls: string[] = [];
+  const { root, show, click, frame } = mountChronicle(t, url => {
+    urls.push(url);
+    if (url.includes('/days')) return Response.json([{ day, totalItems: 1 }]);
+    if (url.includes('preview=true')) return Response.json({ ...report, partial: true, items: [
+      ...report.items, { id: 'rest', kind: 'rest', phase: 'interval', at: halfPast },
+    ] });
+    return Response.json({ ...report, today: '2026-07-03', partial: false });
+  }, true);
+  await show({}, {}, '');
+  const query = '/api/chronicle?includeFiction=true&includeSocial=true';
+  assert.deepEqual(urls, [query + '&preview=true']);
+  const entry = root.querySelector('.chron-diary');
+  assert.ok(entry);
+  assert.match(root.textContent!, /Loading the rest/);
+  assert.equal(root.querySelector('.chron-rest, .chron-stats, .chron-hours, .chron-section h2 span'), null);
+  assert.ok(root.querySelector('.chron-toolbar .primary[disabled]'));
+  await click('.chron-filters button:last-child');
+  await click('.chron-section button');
+  await frame();
+  assert.equal(urls.length, 1);
+  await frame();
+  assert.deepEqual(urls, [query + '&preview=true', query + '&day=' + day]);
+  assert.ok(root.querySelector('.chron-stats'));
+  assert.ok(root.querySelector('.chron-toolbar .primary:not([disabled])'));
+  assert.ok(root.querySelector('.chron-filters button:last-child[aria-pressed=true]'));
+  assert.match(root.textContent!, /Newest first/);
+  assert.equal(root.querySelectorAll('.chron-diary').length, 1);
+  assert.equal(root.querySelector('.chron-diary'), entry);
+  await frame();
+  assert.equal(urls.length, 2);
+  await frame();
+  assert.deepEqual(urls, [query + '&preview=true', query + '&day=' + day, '/api/chronicle/days?limit=60']);
+  assert.ok(root.querySelector('.chron-days'));
+});
+
+test('an empty preview is inconclusive, completion and index failures retry separately', async t => {
+  const reads = { preview: 0, full: 0, days: 0 };
+  const failure = () => Response.json({ error: 'Offline' }, { status: 503 });
+  const { root, show, click, frame } = mountChronicle(t, url => {
+    if (url.includes('/days')) return ++reads.days === 1 ? failure() : Response.json([]);
+    if (url.includes('preview=true')) { reads.preview++; return Response.json({ ...emptyReport, partial: true }); }
+    return ++reads.full === 1 ? failure() : Response.json(emptyReport);
+  }, true);
+  await show();
+  assert.doesNotMatch(root.textContent!, /quiet day|No entries|Autonomous life/);
+  await frame();
+  await frame();
+  assert.match(root.textContent!, /Could not load the rest/);
+  assert.equal(root.querySelector('.chron-stats, .empty-state'), null);
+  await frame();
+  await frame();
+  assert.match(root.querySelector('.chron-dropdown')!.textContent!, /Offline/);
+  assert.deepEqual(reads, { preview: 1, full: 1, days: 1 });
+  await click('.chron-hero button');
+  await frame();
+  await frame();
+  assert.match(root.textContent!, /A quiet day/);
+  assert.ok(root.querySelector('.chron-stats'));
+  assert.deepEqual(reads, { preview: 1, full: 2, days: 1 });
+  await click('.chron-dropdown button');
+  await frame();
+  await frame();
+  assert.deepEqual(reads, { preview: 1, full: 2, days: 2 });
+  assert.equal(root.querySelector('[role=alert]'), null);
+});
+
+test('changing fiction cancels completion and a failed replacement retains only its own preview', async t => {
+  const delayed = deferred<Response>();
+  const urls: string[] = [];
+  const { root, show, window } = mountChronicle(t, url => {
+    urls.push(url);
+    if (url.includes('/days')) return Response.json([{ day, totalItems: 42 }]);
+    const fiction = url.includes('includeFiction=true');
+    if (!url.includes('preview=true')) return fiction ? delayed.promise : Response.json({}, { status: 503 });
+    return Response.json({ ...emptyReport, partial: true,
+      items: [{ id: 'one', kind: 'diary', at: halfPast, title: fiction ? 'Old note' : 'New note' }] });
+  });
+  await show();
+  assert.match(root.textContent!, /Old note/);
+  const toggle = root.querySelector<HTMLInputElement>('.chron-filters input')!;
+  await act(() => {
+    toggle.checked = false;
+    toggle.dispatchEvent(new window.Event('change'));
+  });
+  await act(() => setImmediate());
+  await act(() => setImmediate());
+  await act(async () => { delayed.resolve(Response.json(emptyReport)); await setImmediate(); });
+  assert.match(root.textContent!, /New note/);
+  assert.match(root.textContent!, /Could not load the rest/);
+  assert.doesNotMatch(root.textContent!, /Old note|42 entries|A quiet day/);
+  assert.ok(root.querySelector('.chron-toolbar .primary[disabled]'));
+  assert.equal(root.querySelector('.chron-stats'), null);
+  const query = '/api/chronicle?includeFiction=false&includeSocial=true&day=' + day;
+  assert.deepEqual(urls.slice(2), [query + '&preview=true', query, '/api/chronicle/days?limit=60']);
+});
+
+test('only an explicit partial starts a second read, and an ordinary error never replays it', async t => {
+  const urls: string[] = [];
+  const { show, root, click } = mountChronicle(t, url => {
+    urls.push(url);
+    if (url.includes('/days')) return Response.json([]);
+    if (urls.length === 1) return Response.json({ error: 'Denied' }, { status: 403 });
+    return Response.json(urls.length === 3 ? emptyReport : { ...emptyReport, partial: false });
+  });
+  await show();
+  assert.match(root.textContent!, /Denied/);
+  const query = '/api/chronicle?includeFiction=true&includeSocial=true&day=' + day + '&preview=true';
+  const index = '/api/chronicle/days?limit=60';
+  assert.deepEqual(urls, [query, index]);
+  await click('.error-card button');
+  assert.ok(root.querySelector('.chron-stats'));
+  assert.deepEqual(urls, [query, index, query]);
+  await click('[aria-label="Refresh entries"]');
+  assert.deepEqual(urls, [query, index, query, query, index]);
+});
+
+test('navigation cancels queued work and forget or restore discards previews and late completions', async t => {
+  const urls: string[] = [];
+  const delayed = deferred<Response>();
+  let pending: AbortSignal | undefined;
+  const { show, root, mount, frame, frames } = mountChronicle(t, (url, { signal }) => {
+    urls.push(url);
+    const target = new URL(url, 'http://localhost').searchParams.get('day')!;
+    if (!url.includes('preview=true')) {
+      pending = signal!;
+      return delayed.promise;
+    }
+    return Response.json({ ...emptyReport, summary: { ...emptyReport.summary, day: target }, partial: urls.length !== 4,
+      items: [{ id: 'one', kind: 'diary', at: halfPast, title: 'Note ' + urls.length }] });
+  }, true);
+  const overview = { forgetRevision: { dbId: 'a', forgetSeq: 0 } };
+  await show({}, overview);
+  await frame();
+  await show({}, overview, '2026-07-03');
+  assert.equal(frames.size, 1);
+  await frame();
+  await frame();
+  assert.ok(pending && !pending.aborted);
+  assert.match(root.textContent!, /Note 2/);
+  const forgotten = { items: [{ type: 'system', title: 'memory_forgotten', id: 'trace:4' }] };
+  await show(forgotten, overview, '2026-07-03');
+  assert.ok(pending.aborted);
+  assert.doesNotMatch(root.textContent!, /Note 2/);
+  await act(async () => { delayed.resolve(Response.json({ ...emptyReport, summary: { ...emptyReport.summary, day: '2026-07-03' } })); await setImmediate(); });
+  assert.match(root.textContent!, /Note 4/);
+  await frame();
+  await show(forgotten, { forgetRevision: { dbId: 'b', forgetSeq: 0 } });
+  assert.doesNotMatch(root.textContent!, /Note 4/);
+  await frame();
+  await act(() => render(null, mount));
+  assert.equal(frames.size, 0);
+  assert.deepEqual(urls.map(url => url.split('&day=')[1]), [day + '&preview=true', '2026-07-03&preview=true', '2026-07-03',
+    '2026-07-03&preview=true', day + '&preview=true']);
+});
+
 test('a mounted chronicle drops open details, dates and late responses across successive forgets', async t => {
   const { store, reader, message } = fixture(t);
   t.mock.timers.enable({ apis: ['Date'], now: halfPast });
@@ -569,11 +747,9 @@ test('a mounted chronicle drops open details, dates and late responses across su
     if (url.startsWith('/api/memory/')) return Response.json(reader.memory(habit.id));
     const index = url.startsWith('/api/chronicle/days');
     const response = Response.json(index ? reader.chronicleDays() : reader.chronicle({ day }));
-    if (++reads[index ? 'days' : 'report'] === 2) {
+    if (++reads[index ? 'days' : 'report'] === 2 && !index) {
       if (signal) pending.push(signal);
-      // The calendar rejects on abort. A late report still exercises the sequence guard.
-      if (index && signal) await new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
-      else await delayed.promise;
+      await delayed.promise;
     }
     return response;
   });
@@ -588,23 +764,23 @@ test('a mounted chronicle drops open details, dates and late responses across su
   store.forget(habit.id);
   const forgotten = { connected: true, items: [...live.items, { id: 'trace:2', type: 'system', title: 'memory_forgotten' }] };
   await show(forgotten, overview);
-  assert.deepEqual(reads, { days: 2, report: 2 });
-  assert.deepEqual(pending.map(signal => signal.aborted), [false, false]);
+  assert.deepEqual(reads, { days: 1, report: 2 });
+  assert.deepEqual(pending.map(signal => signal.aborted), [false]);
   assert.equal(root.querySelector('.chron-days, [role="dialog"]'), null);
   assert.doesNotMatch(root.textContent!, /Private habit|Private story|Source-dependent detail/);
 
-  // Only the overview sees the next forget. The previous pair of responses still contains the story.
+  // Only the overview sees the next forget. The previous report still contains the story.
   store.forget(note.id);
   const updated = { ...overview, status: store.settings(), forgetRevision: reader.forgetRevision() };
   await show(forgotten, updated);
-  assert.deepEqual(reads, { days: 3, report: 3 });
-  assert.deepEqual(pending.map(signal => signal.aborted), [true, true]);
+  assert.deepEqual(reads, { days: 2, report: 3 });
+  assert.deepEqual(pending.map(signal => signal.aborted), [true]);
   assert.match(root.textContent!, /A quiet day/);
   await act(async () => { delayed.resolve(); await setImmediate(); });
   assert.doesNotMatch(root.textContent!, /Private habit|Private story|Source-dependent detail|AbortError|aborted/i);
   assert.equal(root.querySelector('.chron-days, [role="dialog"]'), null);
   await show({ ...forgotten, items: [...forgotten.items, { id: 'event', type: 'environment' }] }, updated);
-  assert.deepEqual(reads, { days: 3, report: 3 }, 'ordinary live updates do not reload the page');
+  assert.deepEqual(reads, { days: 2, report: 3 }, 'ordinary live updates do not reload the page');
 });
 
 test('refreshing a mounted chronicle aborts outstanding reads even when the selected day stays the same', async t => {
@@ -614,16 +790,21 @@ test('refreshing a mounted chronicle aborts outstanding reads even when the sele
   const { root, window, show } = mountChronicle(t, async (url, { signal }) => {
     assert.ok(signal);
     pending.push(signal);
-    if (pending.length <= 2) await new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
+    if (pending.length === 1 || pending.length === 3) await new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
     return Response.json(url.startsWith('/api/chronicle/days') ? reader.chronicleDays() : reader.chronicle({ day }));
   });
   await show();
-  assert.deepEqual(pending.map(signal => signal.aborted), [false, false]);
-  await act(async () => {
+  assert.deepEqual(pending.map(signal => signal.aborted), [false]);
+  const resume = () => act(async () => {
     window.document.dispatchEvent(new window.Event('visibilitychange'));
     await setImmediate();
   });
-  assert.deepEqual(pending.map(signal => signal.aborted), [true, true, false, false]);
+  await resume();
+  await act(() => setImmediate());
+  assert.deepEqual(pending.map(signal => signal.aborted), [true, false, false]);
+  await resume();
+  await act(() => setImmediate());
+  assert.deepEqual(pending.map(signal => signal.aborted), [true, false, true, false, false]);
   assert.match(root.textContent!, /A quiet day/);
   assert.doesNotMatch(root.textContent!, /AbortError|aborted/i);
 });
@@ -674,11 +855,12 @@ test('a mounted chronicle resets both counters after restore and removes the nex
   assert.equal(after.forgetRevision.forgetSeq, 1);
   assert.ok(after.forgetRevision.lastForgetTraceId < original.forgetRevision.lastForgetTraceId);
   await show({}, after);
-  assert.deepEqual(reads, { days: 3, report: 3 });
+  assert.deepEqual(reads, { days: 2, report: 3 });
   assert.doesNotMatch(root.textContent!, /Restored private article/);
   assert.equal(root.querySelector('.chron-days'), null);
   await act(async () => { delayed.resolve(); await setImmediate(); });
   assert.match(root.textContent!, /A quiet day/);
+  assert.deepEqual(reads, { days: 3, report: 3 });
 });
 
 test('a mounted offline chronicle sees a CLI forget of a single reading event through the overview', async t => {
@@ -720,11 +902,12 @@ test('a mounted offline chronicle sees a CLI forget of a single reading event th
   assert.deepEqual(after.counts, before.counts);
   await show(live, after);
   assert.doesNotMatch(root.textContent!, /Private article/);
-  assert.deepEqual(reads, { days: 2, report: 2 });
+  assert.equal(reads.report, 2);
   assert.equal(after.forgetRevision.dbId, before.forgetRevision.dbId);
   assert.equal(after.forgetRevision.forgetSeq, before.forgetRevision.forgetSeq + 1);
   assert.ok(after.forgetRevision.lastForgetTraceId > before.forgetRevision.lastForgetTraceId);
   await t.waitFor(() => assert.match(root.textContent!, /A quiet day/));
+  await t.waitFor(() => assert.equal(reads.days, 2));
   await show(live, before);
   await show(live, after);
   assert.deepEqual(reads, { days: 2, report: 2 }, 'a late overview cannot roll back the revision');
