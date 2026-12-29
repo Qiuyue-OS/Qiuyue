@@ -495,10 +495,10 @@ function localOutgoingMedia(
   chatRef: string,
   accountId: string,
   messageId: string | undefined,
-  at: number,
+  actionStatus: string,
   result: Record<string, any>,
   gallery: DrawingLibrary,
-  voiceCache: { value?: Map<string, { at: number; media?: { ref?: string }[] }> },
+  voiceCache: { value?: Map<string, { id: string; conversation: string; direction: string; senderId: string; media?: { ref?: string }[] }> },
 ): SafeMediaDescriptor[] {
   if (!Array.isArray(result.media)) return [];
   const items: SafeMediaDescriptor[] = [];
@@ -516,9 +516,11 @@ function localOutgoingMedia(
       }
       continue;
     }
-    if (LOCAL_VOICE_REF_RE.test(ref) && messageId) {
+    // Match outgoing voice strictly by verified success receipt + account + conversation + message ID + media ref.
+    // Never compare action.created_at (pre-dispatch) against entry.at (send time) or use approximate windows.
+    if (LOCAL_VOICE_REF_RE.test(ref) && actionStatus === 'success' && messageId) {
       if (!voiceCache.value) {
-        const cached = readSetting<{ id: string; at: number; conversation: string; direction: string; senderId: string; media?: { ref?: string }[] }[]>(
+        const cached = readSetting<{ id: string; conversation: string; direction: string; senderId: string; media?: { ref?: string }[] }[]>(
           db, `app:${instanceId}:messages`, [],
         );
         voiceCache.value = new Map(
@@ -528,7 +530,7 @@ function localOutgoingMedia(
         );
       }
       const entry = voiceCache.value.get(messageId);
-      if (entry?.at === at && entry.media?.some(item => item.ref === ref)) {
+      if (entry?.media?.some(item => item.ref === ref)) {
         items.push({
           kind: 'voice',
           url: `/api/apps/${encodeURIComponent(instanceId)}/local-chat/media/${encodeURIComponent(ref)}`,
@@ -937,7 +939,7 @@ export function readConversationMessagesReadOnly(
     // Read all scoped chat events & actions for this conversation strictly within the composite 5-tuple.
     const gallery = new DrawingLibrary(db, readSetting<string>(db, 'galleryDirectory') ?? drawingDir);
     const ownersCache: { value?: Record<string, { messageId: string; conversation: string }> } = {};
-    const voiceCache: { value?: Map<string, { at: number; media?: { ref?: string }[] }> } = {};
+    const voiceCache: { value?: Map<string, { id: string; conversation: string; direction: string; senderId: string; media?: { ref?: string }[] }> } = {};
 
     const actionRows = db.prepare(`
       SELECT id, created_at, kind, status, args, result, chat_action FROM actions
@@ -962,7 +964,7 @@ export function readConversationMessagesReadOnly(
       const at = Number(row.created_at);
       const text = result?.redacted ? '' : scrubText(extractActionText(args), secrets, 4000);
       const media = inst.platform === 'local'
-        ? localOutgoingMedia(db, inst.instanceId, chatRef, inst.accountId, msgId, at, result, gallery, voiceCache)
+        ? localOutgoingMedia(db, inst.instanceId, chatRef, inst.accountId, msgId, status, result, gallery, voiceCache)
         : [];
       const replyId = extractReplyToId(platform, {}, args);
       if (msgId) byMessageId.set(msgId, { speakerName: null, text: text.slice(0, 120) });
@@ -1114,15 +1116,88 @@ function isLifeWakeEventRow(row: Record<string, any>): boolean {
   return payload.wakeKind === 'life';
 }
 
+function isDrawingEventRow(row: Record<string, any>): boolean {
+  const kind = String(row.kind ?? '');
+  return kind === 'drawing' || kind.endsWith(':drawing');
+}
+
+function collectDrawingIdsFromValue(value: unknown, out: Set<string>, depth = 0): void {
+  if (depth > 6 || value == null) return;
+  if (typeof value === 'string') {
+    if (drawingIdPattern.test(value)) out.add(value);
+    return;
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) collectDrawingIdsFromValue(item, out, depth + 1);
+    return;
+  }
+  if (typeof value === 'object') {
+    const obj = value as Record<string, unknown>;
+    if (typeof obj.drawingId === 'string' && drawingIdPattern.test(obj.drawingId)) out.add(obj.drawingId);
+    for (const key of ['data', 'result', 'drawings', 'media', 'images']) {
+      if (obj[key] !== undefined) collectDrawingIdsFromValue(obj[key], out, depth + 1);
+    }
+  }
+}
+
+function extractEventDrawingIds(row: Record<string, any>): string[] {
+  const payload = safeParse<Record<string, any>>(row.payload, {});
+  const ids = new Set<string>();
+  collectDrawingIdsFromValue(payload, ids);
+  return [...ids];
+}
+
+function extractEventInlineSources(row: Record<string, any>): string[] {
+  const payload = safeParse<Record<string, any>>(row.payload, {});
+  const ids = new Set<string>();
+  for (const list of [payload.sources, payload.data?.sources, payload.triggerSources]) {
+    if (!Array.isArray(list)) continue;
+    for (const item of list) {
+      if (typeof item === 'string' && item) ids.add(item);
+      else if (item && typeof item === 'object' && typeof (item as { id?: unknown }).id === 'string' && (item as { id: string }).id) {
+        ids.add((item as { id: string }).id);
+      }
+    }
+  }
+  return [...ids];
+}
+
 function createAutonomousDrawingVerifier(db: DatabaseSync, gallery: DrawingLibrary) {
   const memo = new Map<string, boolean>();
   const visiting = new Set<string>();
   const eventStmt = db.prepare('SELECT id, kind, conversation_ref, source, payload FROM events WHERE id=?');
+  const hasDerivations = Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='event_derivations'").get());
+  const derivOrigins = hasDerivations ? db.prepare('SELECT origin_id FROM event_derivations WHERE derived_id=?') : undefined;
 
-  function isAutonomousEventOnly(eventId: string): boolean {
+  function verifyEventProvenance(eventId: string, depth: number, seenEvents: Set<string>): boolean {
+    if (depth > MAX_PROVENANCE_DEPTH || seenEvents.size >= MAX_PROVENANCE_NODES || seenEvents.has(eventId)) return false;
     const row = eventStmt.get(eventId) as Record<string, any> | undefined;
     if (!row) return false;
-    return !isChatOrSocialEventRow(row);
+    if (isChatOrSocialEventRow(row)) return false;
+    seenEvents.add(eventId);
+
+    // If this event represents or carries any drawing(s), every resolved drawing must itself be provably autonomous.
+    // Fail closed when a drawing event cannot be resolved to a valid drawing record.
+    const drawingIds = extractEventDrawingIds(row);
+    if (isDrawingEventRow(row) && drawingIds.length === 0) return false;
+    for (const dId of drawingIds) {
+      if (!isAutonomousDrawing(dId, depth + 1)) return false;
+    }
+
+    // Also inspect any inline provenance sources attached to this event payload.
+    for (const srcId of extractEventInlineSources(row)) {
+      if (!verifyEventProvenance(srcId, depth + 1, seenEvents)) return false;
+    }
+
+    // Also inspect persisted event_derivations origins if present.
+    if (derivOrigins) {
+      for (const origin of derivOrigins.all(eventId)) {
+        const originId = String(origin.origin_id);
+        if (!verifyEventProvenance(originId, depth + 1, seenEvents)) return false;
+      }
+    }
+
+    return true;
   }
 
   function isAutonomousDrawing(drawingId: string, depth = 0): boolean {
@@ -1147,7 +1222,7 @@ function createAutonomousDrawingVerifier(db: DatabaseSync, gallery: DrawingLibra
         if (src.conversation) { ok = false; break; }
         const ev = eventStmt.get(src.id) as Record<string, any> | undefined;
         if (!ev) { ok = false; break; }
-        if (isChatOrSocialEventRow(ev)) { ok = false; break; }
+        if (!verifyEventProvenance(src.id, depth + 1, new Set())) { ok = false; break; }
         if (isLifeWakeEventRow(ev)) sawLifeWake = true;
       }
     }
@@ -1160,7 +1235,7 @@ function createAutonomousDrawingVerifier(db: DatabaseSync, gallery: DrawingLibra
           if (!isAutonomousDrawing(ref.drawingId, depth + 1)) { ok = false; break; }
         }
         if (ref?.eventId) {
-          if (!isAutonomousEventOnly(ref.eventId)) { ok = false; break; }
+          if (!verifyEventProvenance(ref.eventId, depth + 1, new Set())) { ok = false; break; }
         }
       }
     }
@@ -1171,6 +1246,42 @@ function createAutonomousDrawingVerifier(db: DatabaseSync, gallery: DrawingLibra
   }
 
   return isAutonomousDrawing;
+}
+
+function isAutonomousWake(db: DatabaseSync, wakeId: string, verifyDrawing: (id: string) => boolean): boolean {
+  const eventStmt = db.prepare('SELECT id, kind, conversation_ref, source, payload FROM events WHERE id=?');
+  const sourcesStmt = db.prepare('SELECT source_id FROM sources WHERE owner_id=?');
+  const visited = new Set<string>();
+  let sawLifeWake = false;
+
+  const stack = [wakeId];
+  while (stack.length > 0) {
+    if (visited.size >= MAX_PROVENANCE_NODES) return false;
+    const id = stack.pop()!;
+    if (visited.has(id)) continue;
+    visited.add(id);
+
+    const children = sourcesStmt.all(id).map(r => String(r.source_id));
+    if (id === wakeId && children.length === 0) return false;
+    for (const srcId of children) {
+      if (srcId.startsWith('e:')) {
+        const ev = eventStmt.get(srcId) as Record<string, any> | undefined;
+        if (!ev) return false;
+        if (isChatOrSocialEventRow(ev)) return false;
+        const drawingIds = extractEventDrawingIds(ev);
+        if (isDrawingEventRow(ev) && drawingIds.length === 0) return false;
+        for (const dId of drawingIds) {
+          if (!verifyDrawing(dId)) return false;
+        }
+        if (isLifeWakeEventRow(ev)) sawLifeWake = true;
+      } else if (srcId.startsWith('m:')) {
+        stack.push(srcId);
+      } else {
+        return false;
+      }
+    }
+  }
+  return sawLifeWake;
 }
 
 function isAutonomousNote(db: DatabaseSync, memoryId: string): boolean {
@@ -1314,10 +1425,14 @@ export function readAutonomousLifeFeed(
       }
     }
 
-    // 3. Rest (`rest`) — autonomous rest plans / wakes.
+    // 3. Rest (`rest`) — occurred autonomous rest ONLY (exclude future/queued/pending/cancelled plans & chat-sourced wakes).
     if (rawCategory === 'all' || rawCategory === 'rest') {
-      for (const row of db.prepare("SELECT id, title, due_at, status FROM wakes WHERE rest=1 AND status IN ('done','queued','pending')").iterate()) {
-        const id = `rest:${String(row.id)}`;
+      const gallery = new DrawingLibrary(db, readSetting<string>(db, 'galleryDirectory') ?? drawingDir);
+      const isAutonomousDrawing = createAutonomousDrawingVerifier(db, gallery);
+      for (const row of db.prepare("SELECT id, title, kind, due_at, status FROM wakes WHERE rest=1 AND kind='life' AND status='done'").iterate()) {
+        const wakeId = String(row.id);
+        if (!isAutonomousWake(db, wakeId, isAutonomousDrawing)) continue;
+        const id = `rest:${wakeId}`;
         add({
           id,
           category: 'rest',
@@ -1325,9 +1440,9 @@ export function readAutonomousLifeFeed(
           title: scrubText(String(row.title || 'Rest'), secrets, 160),
           summary: null,
           sourceLabel: 'autonomous_life',
-          provenance: { verified: true, triggerKinds: ['rest_plan'] },
+          provenance: { verified: true, triggerKinds: ['life_wake'] },
           detail: {
-            recordId: String(row.id),
+            recordId: wakeId,
             text: scrubText(String(row.title || ''), secrets, 300),
           },
           media: null,

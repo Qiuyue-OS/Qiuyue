@@ -634,3 +634,166 @@ test('large-history bounded query plan & fast latency on 2,000+ events', async (
     await env.close();
   }
 });
+
+test('Bug 1, 2, 3 regressions: event-ref derived drawing, occurred autonomous rest, outgoing voice delta_ms', async () => {
+  const env = await createEnv();
+  try {
+    // Enable voice-tts static manifest so authorized voice URLs resolve via legacy fallback in temp dir.
+    const voiceDir = join(env.dir, 'apps', 'voice-tts');
+    mkdirSync(voiceDir, { recursive: true });
+    installStaticPackageApp(join(env.dir, 'apps'), 'voice-tts');
+    env.writeConfig(cfg => {
+      cfg.apps.voice_local = { app: 'voice-tts', enabled: true, settings: {} };
+    });
+
+    const db = new DatabaseSync(env.dbPath);
+    const gallery = new DrawingLibrary(db, env.drawingsDir);
+    gallery.initialize();
+
+    const chatRef = conversationRef({ platform: 'local', accountId: 'desk' }, 'private', 'main');
+    const otherRef = conversationRef({ platform: 'local', accountId: 'desk' }, 'private', 'other');
+    insertEvent(db, {
+      id: 'e:ask', at: 1000, text: 'Please draw a cat',
+      conversation: chatRef, actor: personRef('local', 'owner'),
+      source: { instance: 'local_main', platform: 'local', accountId: 'desk', conversation: chatRef, actorName: 'Owner', own: false, messageId: 'm-ask' },
+    });
+    insertEvent(db, { id: 'e:wake1', kind: 'wake', at: 2000, text: 'Free time 1', payload: { wakeKind: 'life', freeTime: true } });
+    insertEvent(db, { id: 'e:wake2', kind: 'wake', at: 3000, text: 'Free time 2', payload: { wakeKind: 'life', freeTime: true } });
+
+    const idChat = 'drawing:aaaaaaaa-1111-4111-8111-111111111111';
+    const idEventEditFromChat = 'drawing:bbbbbbbb-2222-4222-8222-222222222222';
+    const idUnresolvableEdit = 'drawing:cccccccc-3333-4333-8333-333333333333';
+    const idAuto = 'drawing:dddddddd-4444-4444-8444-444444444444';
+    const idAutoEventEdit = 'drawing:eeeeeeee-5555-4555-8555-555555555555';
+
+    const saveWork = (id: string, title: string, createdAt: number, sources: any[], references: any[] = []) => {
+      db.prepare('INSERT INTO gallery_drawings(id, data) VALUES (?, ?)').run(id, JSON.stringify({
+        id, title, description: title, prompt: 'p', tags: [], note: '', createdAt,
+        timeSource: 'generation', sources, references, favorite: false, archived: false,
+        extension: 'png', bytes: 10, revision: 1,
+      }));
+    };
+
+    // Bug 1: drawing completion events
+    saveWork(idChat, 'Chat commission', 1100, [{ id: 'e:ask', conversation: chatRef, at: 1000 }]);
+    insertEvent(db, { id: 'e:draw-chat', kind: 'drawing', at: 1101, text: 'done', payload: { origin: 'self', drawingId: idChat } });
+    saveWork(idEventEditFromChat, 'Event reference edit', 3100, [{ id: 'e:wake2', at: 3000 }, { id: 'e:draw-chat', at: 1101 }], [{ eventId: 'e:draw-chat', index: 1 }]);
+
+    insertEvent(db, { id: 'e:draw-missing', kind: 'app:drawing:drawing', at: 3150, text: 'missing', payload: { origin: 'self' } });
+    saveWork(idUnresolvableEdit, 'Unresolvable event edit', 3200, [{ id: 'e:wake2', at: 3000 }], [{ eventId: 'e:draw-missing', index: 0 }]);
+
+    saveWork(idAuto, 'Independent art', 2100, [{ id: 'e:wake1', at: 2000 }]);
+    insertEvent(db, { id: 'e:draw-auto', kind: 'app:drawing:drawing', at: 2101, text: 'done', payload: { origin: 'self', data: { drawingId: idAuto } } });
+    saveWork(idAutoEventEdit, 'Autonomous event edit', 3300, [{ id: 'e:wake2', at: 3000 }], [{ eventId: 'e:draw-auto', index: 0 }]);
+
+    // Bug 2: rest wake cases
+    const addWake = (id: string, title: string, kind: string, dueAt: number, status: string, sources: string[]) => {
+      db.prepare('INSERT INTO wakes(id, title, kind, due_at, status, rest) VALUES (?, ?, ?, ?, ?, 1)').run(id, title, kind, dueAt, status);
+      for (const s of sources) db.prepare('INSERT INTO sources(owner_id, source_id) VALUES (?, ?)').run(id, s);
+    };
+    addWake('w:chat-pending', 'Chat future rest', 'life', 9_000_000, 'pending', ['e:ask']);
+    addWake('w:chat-done', 'Chat done rest', 'life', 4000, 'done', ['e:ask']);
+    addWake('w:auto-pending', 'Auto pending rest', 'life', 9_000_001, 'pending', ['e:wake1']);
+    addWake('w:auto-queued', 'Auto queued rest', 'life', 4100, 'queued', ['e:wake1']);
+    addWake('w:auto-cancelled', 'Auto cancelled rest', 'life', 4200, 'cancelled', ['e:wake1']);
+    addWake('w:auto-nosrc', 'Auto no-source rest', 'life', 4300, 'done', []);
+    addWake('w:auto-mixed', 'Auto mixed rest', 'life', 4400, 'done', ['e:wake1', 'e:ask']);
+    addWake('w:auto-done', 'Auto occurred rest', 'life', 4500, 'done', ['e:wake1']);
+
+    // Bug 3: 6 consecutive outgoing voice + reply_to messages where action.created_at is 1..12ms earlier than result.at
+    const wavHeader = Buffer.alloc(44 + 64);
+    wavHeader.write('RIFF', 0, 'latin1');
+    wavHeader.writeUInt32LE(36 + 64, 4);
+    wavHeader.write('WAVE', 8, 'latin1');
+    wavHeader.write('fmt ', 12, 'latin1');
+    wavHeader.writeUInt32LE(16, 16);
+    wavHeader.writeUInt16LE(1, 20);
+    wavHeader.writeUInt16LE(1, 22);
+    wavHeader.writeUInt32LE(16_000, 24);
+    wavHeader.writeUInt32LE(32_000, 28);
+    wavHeader.writeUInt16LE(2, 32);
+    wavHeader.writeUInt16LE(16, 34);
+    wavHeader.write('data', 36, 'latin1');
+    wavHeader.writeUInt32LE(64, 40);
+
+    const voiceDataDir = join(env.dir, 'apps-data', 'voice_local');
+    mkdirSync(voiceDataDir, { recursive: true });
+    const library: { id: string; ext: string; mimeType: string }[] = [];
+    const cachedMsgs: any[] = [];
+    const deltas = [11, 6, 1, 4, 1, 4];
+    for (let i = 0; i < 6; i++) {
+      const uuid = `00000000-0000-4000-8000-00000000000${i}`;
+      const voiceRef = `voice:${uuid}`;
+      writeFileSync(join(voiceDataDir, `${uuid}.wav`), wavHeader);
+      library.push({ id: voiceRef, ext: 'wav', mimeType: 'audio/wav' });
+      const createdAt = 5000 + i * 100;
+      const sentAt = createdAt + deltas[i]!;
+      const msgId = `out-voice-${i}`;
+      cachedMsgs.push({
+        id: msgId, roomId: 'main', roomType: 'private', conversation: chatRef,
+        direction: 'outgoing', senderId: 'desk', senderName: 'Qiuyue', text: `Voice ${i}`,
+        at: sentAt, replyTo: 'm-ask', media: [{ ref: voiceRef, resolved: true }],
+      });
+      insertAction(db, {
+        id: `a:voice-${i}`, kind: 'local_main__send_message', at: createdAt,
+        conversation: chatRef, status: 'success',
+        args: { text: `Voice ${i}`, reply_to: 'm-ask', media: [voiceRef] },
+        result: { ok: true, message_id: msgId, at: sentAt, conversation: chatRef, room_id: 'main', room_type: 'private', reply_to: 'm-ask', media: [{ ref: voiceRef, resolved: true }] },
+      });
+    }
+    // Unknown voice action must NOT expose playable media URL
+    const unkVoice = 'voice:00000000-0000-4000-8000-000000000099';
+    insertAction(db, {
+      id: 'a:voice-unk', kind: 'local_main__send_message', at: 6000,
+      conversation: chatRef, status: 'unknown',
+      args: { text: 'Voice unknown', media: [unkVoice] },
+      result: { message: 'timeout', media: [{ ref: unkVoice, resolved: true }] },
+    });
+    // Another room message (must NOT see Room A voices)
+    insertEvent(db, {
+      id: 'e:other-msg', at: 6100, text: 'Hello other room',
+      conversation: otherRef, actor: personRef('local', 'owner'),
+      source: { instance: 'local_main', platform: 'local', accountId: 'desk', conversation: otherRef, own: false, messageId: 'm-other' },
+    });
+    db.prepare('INSERT OR REPLACE INTO settings(key, value) VALUES (?, ?)').run('app:voice_local:library', JSON.stringify(library));
+    db.prepare('INSERT OR REPLACE INTO settings(key, value) VALUES (?, ?)').run('app:local_main:messages', JSON.stringify(cachedMsgs));
+    db.close();
+
+    // Assert Bug 1 & Bug 2 on /api/life-feed
+    const feed = await env.req('/api/life-feed?limit=30');
+    assert.equal(feed.status, 200);
+    const feedIds = feed.json.items.map((x: any) => x.id);
+    assert.deepEqual(
+      feedIds,
+      ['rest:w:auto-done', idAutoEventEdit, idAuto],
+      `unexpected life-feed items: ${JSON.stringify(feedIds)}`,
+    );
+    assert.deepEqual(feed.json.items[0].provenance.triggerKinds, ['life_wake']);
+
+    // Assert Bug 3 on /api/conversations/:key/messages
+    const mainKey = encodeConversationKey(['local', 'local_main', 'desk', 'private', 'main']);
+    const msgs = await env.req(`/api/conversations/${mainKey}/messages?limit=40`);
+    assert.equal(msgs.status, 200);
+    const voiceItems = msgs.json.items.filter((x: any) => /^Voice \d+$/.test(x.text));
+    assert.equal(voiceItems.length, 6);
+    for (let i = 0; i < 6; i++) {
+      const item = voiceItems[i];
+      assert.equal(item.replyTo?.text, 'Please draw a cat');
+      assert.equal(item.media.length, 1, `Voice ${i} must include media`);
+      assert.equal(item.media[0].kind, 'voice');
+      assert.equal(item.media[0].available, true);
+      const mediaRes = await env.req(item.media[0].url);
+      assert.equal(mediaRes.status, 200, `Voice ${i} URL must return HTTP 200`);
+    }
+    const unkItem = msgs.json.items.find((x: any) => x.id === 'a:voice-unk');
+    assert.equal(unkItem.media.length, 0, 'unknown voice action must not emit media URL');
+
+    const otherKey = encodeConversationKey(['local', 'local_main', 'desk', 'private', 'other']);
+    const otherMsgs = await env.req(`/api/conversations/${otherKey}/messages?limit=40`);
+    assert.equal(otherMsgs.status, 200);
+    assert.equal(otherMsgs.json.items.length, 1);
+    assert.equal(otherMsgs.json.items[0].media.length, 0);
+  } finally {
+    await env.close();
+  }
+});
