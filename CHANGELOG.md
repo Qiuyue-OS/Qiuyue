@@ -6,6 +6,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Changed
+
+- **Life Chronicle** now counts rest backlogs alongside other events to reduce repeated reads when loading the date picker.
+
 ## [0.3.0] - 2026-12-30
 
 ### Added
