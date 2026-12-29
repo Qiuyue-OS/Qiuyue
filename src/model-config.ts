@@ -327,6 +327,9 @@ export function validateModelConfig(config: ModelConfig) {
   if (config.samplingParams !== undefined && (!config.samplingParams || typeof config.samplingParams !== 'object' || Array.isArray(config.samplingParams))) {
     throw new Error('model.samplingParams must be an object.');
   }
+  if (config.apiKeyEnv === CHATGPT && config.samplingParams && Object.keys(config.samplingParams).length) {
+    throw new Error('Remove model.samplingParams for ChatGPT subscription requests.');
+  }
   if (config.maxRetries !== undefined && (!Number.isSafeInteger(config.maxRetries) || config.maxRetries < 0 || config.maxRetries > 10)) {
     throw new Error('model.maxRetries must be an integer between 0 and 10.');
   }

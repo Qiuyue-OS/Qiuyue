@@ -1,5 +1,5 @@
 import { CHATGPT } from './oauth-store.js';
-import { subscriptionFetch } from './oauth-openai.js';
+import { streamSubscription } from './subscription-responses.js';
 import { environmentCredential, type CredentialReader } from './credentials.js';
 import {
   clampThinkingLevel,
@@ -113,18 +113,22 @@ export function createModelBackend(config: ModelConfig, credential: CredentialRe
     const headers = config.headers || options?.headers ? { ...(config.headers ?? {}), ...(options?.headers ?? {}) } : undefined;
     const samplingParams = config.samplingParams || options?.samplingParams ? { ...(config.samplingParams ?? {}), ...(options?.samplingParams ?? {}) } : undefined;
     const thinkingBudgets = config.thinkingBudgets || options?.thinkingBudgets ? { ...(config.thinkingBudgets ?? {}), ...(options?.thinkingBudgets ?? {}) } : undefined;
-    return models.streamSimple(capped, context, {
+    const request = {
       ...options,
       apiKey,
       reasoning,
       cacheRetention: options?.cacheRetention ?? defaultCacheRetention,
-      maxRetries: oauth ? 0 : options?.maxRetries ?? defaultRetries,
-      ...(oauth ? { fetch: subscriptionFetch(credential, options?.fetch) } : {}),
+      maxRetries: options?.maxRetries ?? defaultRetries,
       maxRetryDelayMs: options?.maxRetryDelayMs ?? defaultRetryDelayMs,
       ...(headers ? { headers } : {}),
       ...(samplingParams ? { samplingParams } : {}),
       ...(thinkingBudgets ? { thinkingBudgets } : {}),
-    });
+    };
+    if (!oauth) return models.streamSimple(capped, context, request);
+    if (target.provider !== model.provider || target.api !== model.api || target.baseUrl !== model.baseUrl || target.id !== model.id) {
+      throw new Error('ChatGPT requires the configured OpenAI Responses model.');
+    }
+    return streamSubscription(credential, model.id, request, safe => models.streamSimple(capped, context, safe));
   };
   return { model, stream };
 }

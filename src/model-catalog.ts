@@ -156,11 +156,13 @@ export function resolveModelWithInfo(config: ModelConfig, options: { requireVisi
     const samplingParams = sameApiTemplate?.samplingParams || config.samplingParams
       ? { ...(sameApiTemplate?.samplingParams ?? {}), ...(config.samplingParams ?? {}) }
       : undefined;
+    // A compatibility template (including baseModel or a prefix match) is not a price quote.
+    const priced = config.apiKeyEnv === CHATGPT ? builtinModels().getModel('openai', config.id) : undefined;
     model = {
       provider: config.provider, id: config.id, name: config.id,
       api: config.api, baseUrl: config.baseUrl!, input: config.input as Model<Api>['input'],
       contextWindow: config.contextWindow!, maxTokens: config.maxTokens!, reasoning: config.reasoning ?? false,
-      cost: config.apiKeyEnv === CHATGPT && template ? template.cost : { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+      cost: priced?.cost ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
       ...(mergedCompat ? { compat: mergedCompat as Model<Api>['compat'] } : {}),
       ...(thinkingLevelMap ? { thinkingLevelMap } : {}),
       ...(template?.inputLimits ? { inputLimits: template.inputLimits } : {}),

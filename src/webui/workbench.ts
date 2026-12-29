@@ -88,6 +88,7 @@ export class PricingStore {
 }
 
 export interface EvalHistoryEntry {
+  billingMode?: 'subscription';
   runId: string;
   at: number;
   role: 'main' | 'review';
@@ -131,6 +132,7 @@ export class EvalHistoryStore {
   record(role: 'main' | 'review', report: EvalReport, requestedCaseIds?: string[]): EvalHistoryEntry {
     const at = Date.now();
     const entry: EvalHistoryEntry = {
+      ...(report.billingMode === 'subscription' ? { billingMode: 'subscription' } : {}),
       runId: `eval-${at}-${randomBytes(3).toString('hex')}`,
       at,
       role,

@@ -178,7 +178,9 @@ export async function testModel(
   const reply = await stream(model, context, { maxTokens: Math.min(reasoning ? 4096 : 1024, model.maxTokens), reasoning, signal: AbortSignal.timeout(timeoutMs) }).result();
   if (reply.stopReason === 'error' || reply.stopReason === 'aborted') throw new Error(reply.errorMessage ?? `The model stopped: ${reply.stopReason}.`);
   const text = reply.content.filter(block => block.type === 'text').map(block => block.text).join('').trim();
-  return { ...subscription(config.apiKeyEnv), ms: Date.now() - started, text: text.slice(0, 500), stopReason: reply.stopReason, usage: reply.usage, visionProbed: shouldProbeImage };
+  const estimate = config.apiKeyEnv === CHATGPT
+    ? { estimatedCost: reply.usage.cost.total > 0 ? reply.usage.cost.total : null } : {};
+  return { ...subscription(config.apiKeyEnv), ...estimate, ms: Date.now() - started, text: text.slice(0, 500), stopReason: reply.stopReason, usage: reply.usage, visionProbed: shouldProbeImage };
 }
 
 export async function testEmbedding(config: Config['embedding'], credential: CredentialReader = environmentCredential) {

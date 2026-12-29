@@ -1200,6 +1200,7 @@ export function formatEvalMarkdown(report: EvalReport): string {
     '',
     `- **Model** ${markdownText(report.provider)}/${markdownText(report.id)}`,
     `- **API** ${markdownText(report.api)}`,
+    ...(report.billingMode ? ['- **Billing** subscription (API-equivalent estimate)'] : []),
     `- **Role** ${markdownText(report.role)}`,
     `- **Thinking Level** ${markdownText(report.thinkingLevel ?? 'off')}`,
     `- **Runs** ${report.runs}`,
