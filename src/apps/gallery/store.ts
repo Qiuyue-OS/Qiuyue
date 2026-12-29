@@ -218,7 +218,10 @@ export class DrawingLibrary {
 
   available(item: GalleryDrawing, thumbnail = false) {
     if (item.deletedAt) return false;
-    try { return lstatSync(thumbnail ? this.thumb(item.id) : this.file(item.id, item.extension)).isFile(); } catch { return false; }
+    try {
+      const stat = lstatSync(thumbnail ? this.thumb(item.id) : this.file(item.id, item.extension));
+      return stat.isFile() && (!thumbnail || stat.size >= 12);
+    } catch { return false; }
   }
 
   private original(id: string, extension: string): { data: Buffer; mimeType: string } | undefined {

@@ -4,13 +4,25 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
+import { createLocalChatRegistration } from '../packages/local-chat/index.js';
+import { AppHost } from '../src/app-host.js';
+import { AppManager } from '../src/app-manager.js';
+import { AppRegistry } from '../src/app-registry.js';
+import { createDrawingRegistration } from '../src/apps/drawing/index.js';
+import { createGalleryRegistration } from '../src/apps/gallery/index.js';
 import { DrawingLibrary } from '../src/apps/gallery/store.js';
+import { loadConfig } from '../src/config.js';
+import type { EnvironmentEvent } from '../src/domain.js';
+import { LifeRuntime } from '../src/runtime.js';
 import { Store } from '../src/store.js';
 import { RuntimePresence, weekMs } from '../src/store/runtime-presence.js';
 import { ToolRuntime } from '../src/tool-runtime.js';
-import { config as testConfig } from './helpers.js';
+import { createTools } from '../src/tools.js';
 import { LifeReader } from '../src/webui/reader.js';
 import { WebUi } from '../src/webui/server.js';
+import { deferCleanup } from './cleanup.js';
+import { config as testConfig } from './helpers.js';
+import { installStaticPackageApp } from './packaged-apps.js';
 
 const minute = 60_000;
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAwAAAAMCAIAAADZF8uwAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAFUlEQVQYlWP4/eMzQcQwqohhEAYBAAyyoXAZ6dyqAAAAAElFTkSuQmCC', 'base64');
@@ -21,32 +33,52 @@ function fixture(t: TestContext) {
   const store = new Store(file, true);
   const gallery = new DrawingLibrary(store.db, join(dir, 'drawings'));
   const reader = new LifeReader(file, { timeZone: 'America/New_York' });
-  t.after(() => { store.close(); rmSync(dir, { recursive: true, force: true }); });
-  const source = store.receive({ key: 'wake', kind: 'wake', at: Date.now(), text: 'private wake', payload: { wakeKind: 'life' } })!;
+  deferCleanup(t, () => { store.close(); rmSync(dir, { recursive: true, force: true }); });
+  const source = store.receive({ key: 'wake', kind: 'wake', at: Date.now(), text: 'private wake', payload: { wakeKind: 'life', freeTime: true } }, true)!;
   const note = (title: string, content: string, evidence = source.id) =>
     store.writeMemory({ title, content, kind: 'note', sources: [evidence], importance: 5 }, false);
   return { dir, file, store, reader, gallery, source, note };
 }
 
-test('away summaries and share cards use independent persisted work and hide chats, credentials, paths and account IDs', async t => {
-  const { dir, file, store, gallery, source, note } = fixture(t);
+async function webFixture(t: TestContext) {
+  const f = fixture(t);
+  const { dir, file, store, gallery } = f;
   const config = join(dir, 'config.json');
   const raw = JSON.parse(readFileSync(new URL('../config.example.json', import.meta.url), 'utf8'));
-  writeFileSync(config, JSON.stringify({ ...raw, database: file, identity: { name: 'River' }, apps: {} }));
+  installStaticPackageApp(join(dir, 'apps'), 'local-chat');
+  writeFileSync(config, JSON.stringify({ ...raw, database: file, identity: { name: 'River' }, apps: {
+    local_main: { app: 'local-chat', accountId: 'desk' },
+    drawing: { app: 'drawing', enabled: true, settings: { dir: gallery.dir, model: 'test', baseUrl: 'http://127.0.0.1:1' } },
+    gallery: true,
+  } }));
   writeFileSync(join(dir, 'persona.md'), 'Watercolours.');
   writeFileSync(join(dir, 'credentials.json'), JSON.stringify({ version: 1, credentials: { KEY: 'hidden-value' }, changes: [] }));
   store.bindPlatformAccount('old', { platform: 'chat', accountId: 'old-account' });
   const ui = new WebUi(config, 'cards-test-token', WebUi.paths(config));
   const server = await ui.listen('127.0.0.1', 0);
-  t.after(() => { ui.close(); server.closeAllConnections(); server.close(); });
+  deferCleanup(t, () => { ui.close(); server.closeAllConnections(); server.close(); });
   const origin = 'http://127.0.0.1:' + (server.address() as AddressInfo).port;
+  const request = (path: string) => fetch(origin + path, { headers: { Authorization: 'Bearer cards-test-token' } });
+  const diary = (id: string) => request('/api/life/share-card?kind=diary&id=' + encodeURIComponent(id));
+  const since = Date.now() - minute;
+  const cards = async () => {
+    const week = await request('/api/life/share-card?kind=week');
+    const away = await request('/api/life/away-summary?since=' + since);
+    assert.equal(week.status, 200);
+    assert.equal(away.status, 200);
+    return { week: await week.json(), away: await away.json() };
+  };
+  return { ...f, config: loadConfig(config), origin, request, diary, cards };
+}
+
+test('away summaries and share cards use independent persisted work and hide chats, credentials, paths and account IDs', async t => {
+  const { store, gallery, source, note, origin, request } = await webFixture(t);
   const oldId = await fetch(origin + '/api/persona/export-card-png', {
     method: 'POST', headers: { Authorization: 'Bearer cards-test-token', 'Content-Type': 'application/json' },
     body: JSON.stringify({ creatorNotes: 'old-account' }),
   });
   assert.equal(oldId.status, 400);
   assert.doesNotMatch(await oldId.text(), /old-account/);
-  const request = (path: string) => fetch(origin + path, { headers: { Authorization: 'Bearer cards-test-token' } });
   const get = async (path: string) => {
     const response = await request('/api/life/' + path);
     const value = await response.json();
@@ -70,7 +102,7 @@ test('away summaries and share cards use independent persisted work and hide cha
   store.updatePursuit({ title: 'invented', progress: 'invented', fictional: true }, [], true);
   const work = async (title: string, refs = false) => {
     const id = 'drawing:' + crypto.randomUUID();
-    await gallery.save(id, png, 'png', { createdAt: Date.now(), model: 'fixture', prompt: 'private prompt', sources: [],
+    await gallery.save(id, png, 'png', { createdAt: Date.now(), model: 'fixture', prompt: 'private prompt', sources: gallery.sources([source.id]),
       references: refs ? [{ eventId: privateMessage.id, index: 0 }] : [] });
     gallery.update(id, { title, note: 'private drawing note', archived: title === 'archived' });
     return id;
@@ -112,12 +144,235 @@ test('away summaries and share cards use independent persisted work and hide cha
   assert.deepEqual(week.themes, ['Watercolour']);
   assert.match(week.featuredDiaries[0].excerpt, /Amber light/);
   assert.deepEqual(week.drawingUrls, [url]);
-  rmSync(join(gallery.dir, 'thumbnails', id.slice('drawing:'.length) + '.webp'));
+  const thumbnail = join(gallery.dir, 'thumbnails', id.slice('drawing:'.length) + '.webp');
+  writeFileSync(thumbnail, '');
+  assert.equal((await get('share-card?kind=week')).drawingCount, 0);
+  assert.equal((await get('share-card?kind=diary&id=' + diary.id)).drawingUrl, null);
+  rmSync(thumbnail);
   assert.equal((await request(url)).status, 404);
   assert.deepEqual((await get('share-card?kind=week')).drawingUrls, []);
   assert.equal((await request('/api/life/away-summary?since=invalid')).status, 400);
   assert.equal((await request('/api/life/share-card?kind=diary')).status, 400);
   assert.equal((await request('/api/life/share-card?kind=chat')).status, 400);
+});
+
+async function drawingFixture(t: TestContext) {
+  const f = await webFixture(t);
+  const { config, gallery, store } = f;
+  const host = new AppHost();
+  const thought = { generation: store.settings().generation, lifeOnly: false, sources: new Set<string>(), triggers: new Set<string>() };
+  const registry = new AppRegistry({ builtins: [
+    createLocalChatRegistration(),
+    createDrawingRegistration({ store, host, getThoughtContext: () => thought, painter: { model: 'test', paint: async () => png } }),
+    createGalleryRegistration({ store, defaultDir: gallery.dir, isDrawingEnabled: () => true }),
+  ] });
+  const manager = new AppManager({ store, host, config, registry });
+  await manager.start();
+  deferCleanup(t, () => manager.stop());
+  const tools = createTools(config, store, () => thought, undefined, host);
+  const call = async (name: string, args: Record<string, unknown>) => {
+    const tool = tools.current().find(entry => entry.name === name)!;
+    const result = await tool.execute(crypto.randomUUID(), args);
+    const block = result.content[0]!;
+    assert.equal(block.type, 'text');
+    return JSON.parse(block.text);
+  };
+  const observe = (event: EnvironmentEvent) => {
+    thought.triggers = new Set([event.id]);
+    thought.sources = new Set([event.id]);
+    thought.lifeOnly = event.kind === 'wake' && event.payload.wakeKind === 'life';
+  };
+  const claim = (kind: string) => {
+    const batch = store.claim(20)!;
+    assert.deepEqual(batch.events.map(e => e.kind), [kind]);
+    store.acknowledge(batch.batchId);
+    const event = batch.events[0]!;
+    observe(event);
+    return event;
+  };
+  const draw = async (prompt: string) => {
+    const triggers = [...thought.triggers];
+    const { drawingId } = await call('imagen', { prompt });
+    await host.installed().find(app => app.instanceId === 'drawing')!.idle();
+    const event = claim('app:drawing:drawing');
+    const data = event.payload.data as { drawingId: string; sources: string[] };
+    assert.equal(data.drawingId, drawingId);
+    assert.deepEqual(data.sources, triggers);
+    assert.ok(gallery.available(gallery.get(drawingId)!, true));
+    return { event, drawingId };
+  };
+  const remember = async (title: string) => {
+    const { id } = await call('remember', { title, kind: 'note', content: title });
+    assert.deepEqual(new Set(store.memory(id)!.sources), thought.triggers);
+    return id as string;
+  };
+  return { ...f, host, thought, observe, call, claim, draw, remember };
+}
+
+async function expectExcluded(f: Awaited<ReturnType<typeof webFixture>>, ids: string[]) {
+  for (const id of ids) assert.equal((await f.diary(id)).status, 404, id);
+  const { week, away } = await f.cards();
+  assert.equal(week.diaryCount, 0);
+  assert.equal(week.drawingCount, 0);
+  assert.deepEqual(week.themes, []);
+  assert.deepEqual(week.featuredDiaries, []);
+  assert.deepEqual(week.drawingUrls, []);
+  assert.equal(away.hasHighlights, false);
+  assert.deepEqual(away.highlights, []);
+  assert.doesNotMatch(JSON.stringify({ week, away }), /雾港 H7/);
+}
+
+test('separate drawing batches retain chat ancestry through notes, pursuits and follow-up work, even after forget', async t => {
+  const f = await drawingFixture(t);
+  const { host, claim, draw, remember, call, store, source } = f;
+  const marker = '雾港 H7';
+  host.manage('local_main', 'send', { text: '请画一盏蓝灯，写上「' + marker + '」。' });
+  const message = claim('message');
+  const first = await draw(message.text);
+  const diary = await remember(marker);
+  const mixed = store.writeMemory({ kind: 'note', title: marker, content: marker, importance: 5, sources: [source.id, first.event.id] }, false);
+  await call('update_pursuit', { title: marker, progress: 'blue', fictional: false });
+  await draw('A second lamp');
+  const followUp = await remember('Lamp series');
+  const ids = [diary, mixed.id, followUp];
+  await expectExcluded(f, ids);
+  assert.ok(store.forget(message.id).includes(message.id));
+  assert.equal(store.event(message.id), undefined);
+  assert.ok(store.memory(diary));
+  await expectExcluded(f, ids);
+  const later = f.note('Later note', marker, first.event.id);
+  await expectExcluded(f, [...ids, later.id]);
+});
+
+test('the full drawing receipt can veto a gallery entry whose 20 saved sources omit the chat trigger', async t => {
+  const f = await drawingFixture(t);
+  f.host.manage('local_main', 'send', { text: '雾港 H7' });
+  const message = f.claim('message');
+  const wakes = Array.from({ length: 20 }, (_, i) => f.store.receive({
+    key: 'free-' + i, kind: 'wake', text: '', at: Date.now(), payload: { wakeKind: 'life', freeTime: true },
+  }, true)!.id);
+  f.thought.triggers = new Set([...wakes, message.id]);
+  const { drawingId } = await f.draw('Lamp');
+  assert.deepEqual(f.gallery.get(drawingId)!.sources.map(source => source.id), wakes);
+  const id = await f.remember('Lamp');
+  await expectExcluded(f, [id]);
+  f.store.forget(message.id);
+  await expectExcluded(f, [id]);
+});
+
+test('a chat commitment or chat-sourced life plan cannot make a drawing or journal independent', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const f = await drawingFixture(t);
+  const { host, claim, call, draw, remember, store } = f;
+  host.manage('local_main', 'send', { text: 'Draw a blue light later' });
+  const message = claim('message');
+  const ids: string[] = [];
+  for (const kind of ['commitment', 'life']) {
+    f.observe(message);
+    const plan = await call('schedule_activity', { kind, title: 'Lamp', at: new Date(Date.now() + 2 * minute).toISOString() });
+    t.mock.timers.tick(2 * minute);
+    store.enqueueDue();
+    const wake = claim('wake');
+    assert.equal(wake.payload.wakeId, plan.id);
+    ids.push(await remember('Due'));
+    await draw('A light');
+    ids.push(await remember('Painted'));
+  }
+  await expectExcluded(f, ids);
+});
+
+test('real opening, free-time and scheduled life wakes support independent work without featuring the plans', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-10-30T02:00:00Z') });
+  const f = await drawingFixture(t);
+  const { store, config, thought, call, draw, remember, claim, observe, diary, cards } = f;
+  config.limits.debounceMs = 0;
+  config.limits.tickMs = 60_000;
+  const wakes: EnvironmentEvent[] = [];
+  const runtime = new LifeRuntime(config, store, {
+    streaming: true, thought,
+    run: async batch => { wakes.push(...batch.events); store.acknowledge(batch.batchId); },
+    review: async () => {}, steer: async () => false, consolidate: async () => {},
+    abort() {}, cancelCompaction: () => false, cancelThought() {},
+  });
+  try {
+    runtime.start();
+    await runtime.idle();
+    assert.match(String(wakes[0]?.payload.wakeId), /^w:/);
+    await expectExcluded(f, []);
+    observe(wakes[0]!);
+    await call('remember', { kind: 'understanding', title: 'Light', content: 'Study the edges', importance: 8 });
+    t.mock.timers.tick(2 * 60 * minute);
+    await runtime.tick();
+    await runtime.idle();
+    assert.equal(wakes[1]?.payload.freeTime, true);
+  } finally { await runtime.stop(); }
+  observe(wakes[1]!);
+  const free = await remember('Shoreline');
+  const plan = await call('schedule_activity', { kind: 'life', title: 'Study dawn', at: new Date(Date.now() + 2 * minute).toISOString() });
+  t.mock.timers.tick(2 * minute);
+  store.enqueueDue();
+  const scheduled = claim('wake');
+  assert.equal(scheduled.payload.wakeId, plan.id);
+  await call('update_pursuit', { title: 'Watercolour', progress: 'First wash', fictional: false });
+  const { drawingId } = await draw('Dawn');
+  thought.triggers.add(scheduled.id);
+  const dawn = await remember('Painted dawn');
+  store.finishWake(plan.id, 'done');
+  const first = await diary(free), second = await diary(dawn);
+  assert.equal(first.status, 200);
+  assert.equal(second.status, 200);
+  assert.equal((await first.json()).drawingUrl, null);
+  const url = '/api/gallery/' + encodeURIComponent(drawingId) + '/image?thumbnail=only';
+  assert.equal((await second.json()).drawingUrl, url);
+  const { week, away } = await cards();
+  assert.equal(week.diaryCount, 2);
+  assert.equal(week.drawingCount, 1);
+  assert.deepEqual(week.themes, ['Watercolour']);
+  assert.deepEqual(week.drawingUrls, [url]);
+  assert.deepEqual(away.highlights.map((h: { kind: string }) => h.kind).sort(), ['diary', 'diary', 'drawing', 'pursuit', 'reflection']);
+  store.db.prepare('DELETE FROM wakes WHERE id=?').run(plan.id);
+  assert.equal((await diary(dawn)).status, 404);
+  const remaining = await cards();
+  assert.equal(remaining.week.diaryCount, 1);
+  assert.deepEqual(remaining.week.themes, []);
+  assert.equal(remaining.week.drawingCount, 0);
+});
+
+test('unverified reading, mixed embedded evidence, cycles and missing sources stay out of cards', async t => {
+  const f = await drawingFixture(t);
+  const { store, gallery, source, note, thought } = f;
+  f.host.manage('local_main', 'send', { text: 'Please read this article.' });
+  f.claim('message');
+  const tools = new ToolRuntime(f.config, store, () => thought);
+  const page = { title: 'Study of blue', offset: 0, totalChars: 12, text: 'article body' };
+  const read = () => tools.record('app:web-reader:reading', page).sourceId;
+  const social = read();
+  assert.equal(store.event(social)!.payload.lifeOnly, undefined);
+  const rejected = note('Requested page', 'Requested', social);
+  store.updatePursuit({ title: 'Requested', progress: 'Started', fictional: false }, [social], false);
+  store.updatePursuit({ title: 'Unverified', progress: 'Started', fictional: false }, [], false);
+  const mixed = store.receive({ key: 'derived', kind: 'app:feed:item', text: '', at: Date.now(),
+    payload: { data: { sources: [source.id, { eventId: social }] } } }, true)!;
+  const embedded = note('Mixed', 'Mixed', mixed.id);
+  const loop = store.receive({ key: 'loop', kind: 'wake', text: '', at: Date.now(), payload: { wakeKind: 'life', freeTime: true } }, true)!;
+  const cycle = note('Cycle', 'Cycle', loop.id);
+  store.linkEventSources(loop.id, [cycle.id]);
+  f.observe(source);
+  const derived = read();
+  store.linkEventDerivations(derived, [social]);
+  for (const sources of [[], [{ id: 'e:missing' }], [{ id: mixed.id }]]) {
+    await gallery.save('drawing:' + crypto.randomUUID(), png, 'png', { createdAt: Date.now(), model: 'fixture', prompt: 'blue', sources });
+  }
+  await expectExcluded(f, [rejected.id, embedded.id, cycle.id]);
+  const autonomous = read();
+  const independent = note('Pigments', 'Indigo', autonomous);
+  // More rejected records than either projection's limit must not crowd out
+  // the earlier independent note or inflate the week count.
+  for (let i = 0; i < 7; i++) note('Chat reading ' + i, 'Requested', social);
+  assert.equal((await f.diary(independent.id)).status, 200);
+  const { week, away } = await f.cards();
+  assert.equal(week.diaryCount, 1);
+  assert.deepEqual(away.highlights.map((h: { id: string }) => h.id).sort(), [independent.id, autonomous].sort());
 });
 
 test('week includes seven civil days across a DST change and away uses an open lower bound and closed upper bound', t => {
