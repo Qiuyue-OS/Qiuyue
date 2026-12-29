@@ -25,7 +25,7 @@ export function jsonError(error) {
 
 // Short reads should recover from a stalled connection. Long jobs (eval, backup,
 // package installs, reloads) have their own budgets and must not be replayed.
-export async function api(path, { method = 'GET', body, signal, timeout = method === 'GET' ? 20_000 : 0, reloadOnSignOut = true, sensitive = false } = {}) {
+export async function api(path, { method = 'GET', body, signal, timeout = method === 'GET' ? 20_000 : 0, reloadOnSignOut = true, sensitive = false, asBlob = false } = {}) {
   const send = method !== 'GET';
   const controller = new AbortController();
   const abort = () => controller.abort(signal.reason);
@@ -43,6 +43,7 @@ export async function api(path, { method = 'GET', body, signal, timeout = method
       body: send ? JSON.stringify(body ?? {}) : undefined,
       ...(signal || timeout ? { signal: controller.signal } : {}),
     });
+    if (asBlob && response.ok) return await response.blob();
     const data = await response.json().catch(() => undefined);
     if (response.status === 401) {
       if (reloadOnSignOut) location.reload();
@@ -71,6 +72,15 @@ export async function api(path, { method = 'GET', body, signal, timeout = method
     if (timer) clearTimeout(timer);
     signal?.removeEventListener('abort', abort);
   }
+}
+
+export function downloadFile(blob, filename) {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 // A second submit can arrive before Preact paints a disabled button (e.g.

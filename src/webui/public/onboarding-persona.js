@@ -1,7 +1,7 @@
 import { api, html, Modal, t, useOperation, useState } from './lib.js';
+import { Portrait, tooLarge } from './persona-portrait.js';
 
 // The card parser and its filtering rules live on the management server.
-// Only the returned text and name can become an editable setup draft.
 async function readCard(file, lang) {
   if (file.size > 10 * 1024 * 1024) throw new Error(t('The file exceeds 10 MiB.', '文件超过 10 MiB。'));
   if (/\.(md|txt)$/i.test(file.name)) {
@@ -35,7 +35,7 @@ export function ImportPersona({ lang, replaceDraft, onClose, onLoad }) {
   const load = (action, work) => run(action, async () => {
     setError('');
     try { await work(); }
-    catch (err) { setError(err.message); }
+    catch (err) { setError(err.status === 413 ? tooLarge() : err.message); }
   });
   return html`<${Modal} class="meeting-import" title=${t('Import a persona or character card', '导入人设或角色卡')} busy=${Boolean(busy)} onClose=${onClose}
     footer=${html`<button type="button" class="ghost" disabled=${busy} onClick=${onClose}>${t('Cancel', '取消')}</button>
@@ -53,7 +53,7 @@ export function ImportPersona({ lang, replaceDraft, onClose, onLoad }) {
     ${busy === 'read' ? html`<p role="status">${t('Reading card…', '正在读取角色卡…')}</p>` : null}
     ${error ? html`<p role="alert" class="note error">${error}</p>` : null}
     ${card ? html`
-      <h3>${card.name || t('Persona text', '人设文本')}</h3>
+      <${Portrait} draft=${card.avatarDataUrl} name=${card.name || t('Persona text', '人设文本')} />
       ${card.warnings?.length ? html`<p class="note warn">${t(
         'Some content was adapted or omitted. Check the wording and remove any private information.',
         '部分内容已调整或略去。请核对措辞，删除不希望分享的隐私信息。',

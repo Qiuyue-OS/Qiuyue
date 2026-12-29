@@ -1,3 +1,4 @@
+import { ShareCard } from '../life/share.js';
 import { instanceLabel } from '../action-labels.js';
 import { api, Badge, EmptyState, html, Loading, Modal, t, Toggle, useEffect, useLayoutEffect, useMemo, useRef, useState } from '../lib.js';
 import { openExternalUrl } from '../desktop-bridge.js';
@@ -246,7 +247,8 @@ function EntryBody({ instanceMeta, item, onInspect, onPreviewDrawing, clock }) {
       ${item.progress ? html`<p class="chron-prose">${item.progress}</p>` : null}
     </div>`;
     case 'social': return html`<div><h3>${item.title}</h3><p>${socialSummary(item)}</p></div>`;
-    case 'diary': return html`<div><h3>${item.title}</h3><p class="chron-prose">${item.content}</p></div>`;
+    case 'diary': return html`<div><h3>${item.title}</h3><p class="chron-prose">${item.content}</p>
+      ${!item.fictional && html`<${ShareCard} diaryId=${item.memoryId} />`}</div>`;
     case 'growth': return html`<${GrowthEntry} item=${item} onInspect=${onInspect} clock=${clock} />`;
   }
 }

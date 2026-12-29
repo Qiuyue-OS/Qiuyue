@@ -107,7 +107,7 @@
 }
 .life-chat .life-chat-story svg:last-child { width: .9em; height: .9em; }
 .life-chat .life-chat-conversation > .life-chat-story { margin: 0 .9em .25em; }
-.life-chat .life-chat-log {
+.life-chat .life-chat-log, .life-chat .life-chat-intro {
   flex: 1;
   min-height: 0;
   padding: .25em .6em .65em .15em;
@@ -291,7 +291,7 @@
   .life-chat .life-chat-expand,
   .life-chat .life-chat-conversation > .life-chat-story { display: none; }
   .life-chat h2 { justify-content: center; font-size: 1.1em; }
-  .life-chat .life-chat-log { padding-inline: 3px; }
+  .life-chat .life-chat-log, .life-chat .life-chat-intro { padding-inline: 3px; }
   .life-chat .life-chat-bubble { padding: .55em .85em; }
   .life-chat .life-chat-input { padding: 4px 6px; gap: .35em; }
   .life-chat .life-chat-input svg { width: 29px; height: 29px; }

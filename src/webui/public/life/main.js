@@ -1,5 +1,6 @@
 import { render } from 'preact';
 import { api, html, setLang, t, useEffect, useRef, useState } from '../lib.js';
+import { Away, useLifeCards, Week } from './cards.js';
 import { LifeChat } from './chat.js';
 import { LifeStories } from './stories.js';
 import { LifeCompanion, presence, wantsBackgroundUpdates } from './companion.js';
@@ -93,7 +94,7 @@ function heading(name, data) {
   }
 }
 
-function Moment({ data, today, notice }) {
+function Moment({ data, today, notice, summary }) {
   const { name, phase, messages, configured } = data;
   const last = messages.findLast(m => m.from === 'resident');
   const photo = last?.media.find(item => item.kind !== 'voice');
@@ -120,13 +121,25 @@ function Moment({ data, today, notice }) {
           ${data.operator && configured && phase === 'offline' && !messages.length ? t('Check connection', '查看连接') : action} ${arrow}
         </a>`}
     </div>
+    ${summary}
   </section>`;
 }
 
-function Life({ data, refresh, signedOut }) {
+function Life({ data, refresh, signedOut, visit }) {
   const [route, setRoute] = useState(() => lifeRoute(location.hash));
   const [today, setToday] = useState(() => new Date());
-  const { tab, id } = route;
+  const operator = data.operator === true;
+  const { tab, id } = !operator && route.tab === 'week' ? { tab: 'now' } : route;
+  const { welcome, summary } = useLifeCards(operator, data.revision, visit);
+  const [sent, setSent] = useState(false);
+  const firstEncounter = welcome?.firstEncounter === true && !sent && !data.messages.some(m => m.from === 'me');
+  const [dismissed, setDismissed] = useState(false);
+  const [folded, setFolded] = useState(false);
+  const recap = !dismissed && summary?.hasHighlights && html`<${Away} summary=${summary} timeZone=${welcome?.timeZone}
+    folded=${folded} toggle=${() => setFolded(!folded)} dismiss=${() => setDismissed(true)} />`;
+  const portrait = welcome?.avatarUrl === '/api/persona/avatar' ? welcome.avatarUrl + '?v=' + welcome.now : null;
+  const [missing, setMissing] = useState();
+  const avatar = portrait && portrait !== missing ? portrait : null;
   useEffect(() => {
     const change = () => setRoute(lifeRoute(location.hash));
     window.addEventListener('hashchange', change);
@@ -142,37 +155,42 @@ function Life({ data, refresh, signedOut }) {
     : phase === 'paused' ? t('Messages are saved until the operator resumes life.', '仍会接收并保存消息，恢复运行后再处理。')
     : phase === 'offline' ? t('Only saved messages are available.', '目前只能查看已保存的消息。') : '';
   const tabs = [['now', t('Now', '此刻')], ['chat', t('Chat', '聊天')], ['stories', t('Us', '我们')]];
+  if (operator) tabs.push(['week', t('Week', '本周')]);
   const [update, setUpdate] = useState(false);
   useEffect(() => {
-    if (!data.operator || !isDesktopShell()) return;
+    if (!operator || !isDesktopShell()) return;
     const controller = new AbortController();
     api('/api/desktop/updates', { signal: controller.signal, reloadOnSignOut: false })
       .then(info => setUpdate(Boolean(info?.updateAvailable)), () => {});
     return () => controller.abort();
-  }, [data.operator]);
+  }, [operator]);
   const admin = update ? t('Update available in the workbench', '工作台中有新版本可用') : t('Open management', '返回管理工作台');
   const onSend = async input => {
-    try { await sendMessage(data.revision, input); }
+    try { await sendMessage(data.revision, input); setSent(true); }
     finally { refresh(); }
   };
   return html`<div class=${'life life-page-' + tab} data-scene=${scene}>
     <header class="life-header">
-      <a class="life-brand" href="#/now" title=${name}>${mark}<span dir="auto">${name}</span></a>
+      <a class="life-brand" href="#/now" title=${name}>
+        ${avatar ? html`<img class="life-portrait" src=${avatar} alt="" onError=${() => setMissing(avatar)} />` : mark}<span dir="auto">${name}</span></a>
       <nav aria-label=${t('Life', '生活')}>
         ${tabs.map(([key, label]) => html`<a key=${key} href=${'#/' + key} aria-current=${key === tab ? 'page' : undefined}>${label}</a>`)}
       </nav>
       <div class="life-tools">
         <${LifeCompanion} data=${data} openChat=${openChat} />
         <${Recent} key=${tab} messages=${messages} today=${today} />
-        ${data.operator ? html`<a class="life-tool" href="/#/overview" data-update=${update} title=${admin} aria-label=${admin}>
+        ${operator ? html`<a class="life-tool" href="/#/overview" data-update=${update} title=${admin} aria-label=${admin}>
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m10 2-.7 2.3-2 .9-2.2-1.1-2 2L4.3 9l-.7 1.2L1.5 11v2l2.1.8.7 1.2-1.2 2.9 2 2 2.2-1.1 2 .9L10 22h4l.7-2.3 2-.9 2.2 1.1 2-2-1.2-2.9.7-1.2 2.1-.8v-2l-2.1-.8-.7-1.2 1.2-2.9-2-2-2.2 1.1-2-.9L14 2Z"/><circle cx="12" cy="12" r="3.6"/></svg>
         </a>` : html`<${Disconnect} signedOut=${signedOut} />`}
       </div>
     </header>
     <main class="life-pane">
-      ${tab === 'now' && html`<${Moment} data=${data} today=${today} notice=${notice} />`}
+      ${tab === 'now' && html`<${Moment} data=${data} today=${today} notice=${notice} summary=${recap} />`}
+      ${tab === 'week' && html`<${Week} visit=${visit} />`}
       <div class="life-thread" hidden=${tab !== 'chat'}>
-        <${LifeChat} name=${name} avatarUrl=${art ? '/app/life/portrait.webp' : undefined}
+        <${LifeChat} name=${name} avatarUrl=${avatar || (art ? '/app/life/portrait.webp' : undefined)}
+          summary=${tab === 'chat' && recap}
+          welcome=${firstEncounter && { ...welcome, phase, avatarUrl: avatar }}
           messages=${messages} stories=${stories} focusId=${tab === 'chat' ? id : undefined} focusStoryId=${route.storyId}
           canSend=${configured && phase !== 'offline'} notice=${notice} onSend=${onSend} openStory=${openStory} />
       </div>
@@ -185,6 +203,8 @@ function LifePage() {
   const [data, setData] = useState();
   const [state, setState] = useState('loading');
   const subscription = useRef();
+  const [visit, setVisit] = useState(0);
+  const returning = useRef(false);
   const signedOut = () => {
     subscription.current?.stop();
     setData(undefined);
@@ -194,17 +214,25 @@ function LifePage() {
   // before navigating, including when another browser revoked this grant.
   useEffect(() => { if (state === 'disconnected') location.replace('/life'); }, [state]);
   useEffect(() => {
+    // Revalidate access before reloading portraits or private cards on return.
     const live = subscription.current = followLife(next => {
+      if (returning.current && !document.hidden) { returning.current = false; setVisit(value => value + 1); }
       setLang(next.lang);
       document.title = next.name + t(' · Life', ' · 生活');
       setData(next);
       setState(document.hidden ? 'loading' : 'ready');
-    }, () => setState('failed'), () => setState('loading'), wantsBackgroundUpdates, signedOut);
+    }, () => setState('failed'), () => { returning.current = true; setState('loading'); }, wantsBackgroundUpdates, signedOut);
     return live.stop;
   }, []);
   const refresh = () => subscription.current?.refresh();
+  useEffect(() => {
+    if (data?.operator !== true || !window.BroadcastChannel) return;
+    const channel = new window.BroadcastChannel('qiuyue.persona');
+    channel.onmessage = () => { returning.current = true; refresh(); };
+    return () => channel.close();
+  }, [data?.operator]);
   return html`<div hidden=${state !== 'ready'}>
-    ${data && html`<${Life} key=${data.viewKey ?? data.revision} data=${data} refresh=${refresh} signedOut=${signedOut} />`}
+    ${data && html`<${Life} key=${data.viewKey ?? data.revision} data=${data} visit=${visit} refresh=${refresh} signedOut=${signedOut} />`}
   </div>
   ${state !== 'ready' && html`<div class="life-fallback" role="status">
     ${mark}

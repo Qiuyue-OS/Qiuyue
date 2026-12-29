@@ -1625,6 +1625,9 @@ ul.plain { display: flex; flex-direction: column; gap: 12px; }
 .editor-surface textarea.editor { border: 0; border-radius: 0; padding: 20px 22px; box-shadow: none; }
 .editor-status { display: flex; justify-content: space-between; gap: 12px; padding: 9px 20px; border-top: 1px solid var(--line); font-size: 11px; color: var(--muted); background: var(--panel-2); }
 .editor-actions { padding: 14px 20px; border-top: 1px solid var(--line); display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+.persona-portrait { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; padding: 10px; overflow-wrap: anywhere; }
+.persona-portrait :is(img, span) { display: grid; place-items: center; width: 64px; height: 64px; object-fit: cover; border-radius: 50%; background: #fff7ee; color: #b44d19; font: 600 26px serif; }
+.persona-portrait strong { min-width: 0; }
 .pack-tools { border-bottom: 1px solid var(--line); padding: 8px 10px; }
 .pack-tools button.ghost { padding: 6px 10px; }
 .pack-choices { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr)); gap: 10px; }

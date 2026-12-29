@@ -6,6 +6,7 @@ import { useChatGPT } from './chatgpt-session.js';
 import { api, Badge, confirmAction, getLang, html, setLang, t, toast, useEffect, useMemo, useOperation, useRef, useState } from './lib.js';
 
 import { useUnsavedChanges } from './navigation.js';
+import { Portrait, savePersona } from './persona-portrait.js';
 import { ImportPersona, ProfileMotif } from './onboarding-persona.js';
 import { BACKUPS_ROUTE, initialStepFor, openStarterChat, setupLanguage, writeSavedWizardStep } from './setup-flow.js';
 import {
@@ -43,6 +44,7 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
     overview?.onboarding?.configExists ? '' : 'default'
   ));
   // Visibility and edits are independent. Folding the editor must never drop a draft.
+  const [portrait, setPortrait] = useState();
   const [personaEdited, setPersonaEdited] = useState(false);
   const nameEdited = useRef(false);
   const nameBeforeStarter = useRef(null);
@@ -246,7 +248,7 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
   const step2Locked = Boolean(busy || step2WaitingForSnapshots);
   const locked = Boolean(busy || fetchingRemoteModels);
   const hasExistingInstallation = Boolean(configSnap || overview?.onboarding?.configExists || createdFiles.current);
-  const personaDraftUnsaved = step === 1 && personaEdited && customPersona !== personaSnap?.text;
+  const personaDraftUnsaved = step === 1 && personaEdited && (portrait !== undefined || customPersona !== personaSnap?.text);
   const unsaved = Boolean(dirtyProxy || apiKey.trim() || personaDraftUnsaved
     || (step === 1 && nameEdited.current && name !== configSnap?.raw?.identity?.name));
   useUnsavedChanges(unsaved);
@@ -411,6 +413,7 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
     try {
       const persona = await api('/api/persona');
       setPersonaSnap(persona);
+      setPortrait(undefined);
       setCustomPersona(persona.text);
       undoStarterName();
       setSelectedStarterId('');
@@ -521,23 +524,21 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
     }
   };
 
-  const selectPersona = ({ id, name: nextName, persona }) => {
+  const selectPersona = ({ id, name: nextName, persona, avatarDataUrl }) => {
     setError('');
     setErrorField('');
     setSelectedStarterId(id);
     nameBeforeStarter.current ??= name;
     setName(nextName);
     setCustomPersona(persona);
+    setPortrait(avatarDataUrl ?? null);
     setPersonaEdited(hasExistingInstallation || id !== 'default');
     if (id === null) setShowPersonaEdit(true);
   };
 
   const handleSelectStarter = async item => {
     if (locked) return;
-    if (item.id === selectedStarterId) {
-      if (item.id === null) setShowPersonaEdit(true);
-      return;
-    }
+    if (item.id !== null && item.id === selectedStarterId) return;
     if (personaDraftUnsaved && customPersona.trim() && customPersona !== selectedStarter?.persona
       && !await confirmAction(t('Replace your unsaved persona draft?', '替换尚未保存的人设草稿？'), t('Replace draft', '替换草稿'), true)) return;
     if (!hasExistingInstallation || personaSnap) return selectPersona(item);
@@ -553,6 +554,7 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
     if (locked) return;
     setSelectedStarterId('');
     setPersonaEdited(false);
+    setPortrait(undefined);
     undoStarterName();
     setCustomPersona(personaSnap?.text ?? '');
     if (!personaSnap?.text) setShowPersonaEdit(false);
@@ -824,8 +826,7 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
       const wantsPersonaWrite = Boolean(
         personaEdited
         && customPersona.trim()
-        && customPersona !== personaBase?.text
-        && (customPersona.trim() + '\n') !== personaBase?.text
+        && (portrait !== undefined || (customPersona !== personaBase?.text && (customPersona.trim() + '\n') !== personaBase?.text))
         && !(freshInit && selectedStarterId === 'default' && selectedStarter && customPersona.trim() === selectedStarter.persona.trim()),
       );
       if (freshInit) {
@@ -871,14 +872,11 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
         if (!personaBase?.hash) {
           throw new Error(t('A persona already exists. Reload it before editing.', '已有人设文件，请先重新加载再编辑。'));
         }
-        const text = customPersona.trim() + '\n';
+        const text = customPersona === personaBase.text ? customPersona : customPersona.trim() + '\n';
         savingPersona = true;
-        const saved = await api('/api/persona', {
-          method: 'PUT', timeout: 30_000,
-          body: { text, hash: personaBase.hash },
-        });
-        if (!saved?.hash) throw new Error(t('Check the saved persona in the panel.', '请在面板中核对已保存的人设。'));
-        setPersonaSnap({ text, hash: saved.hash });
+        const saved = await savePersona(text, personaBase.hash, portrait);
+        setPersonaSnap({ text, hash: saved.hash, avatarUrl: saved.avatarUrl });
+        setPortrait(undefined);
         setCustomPersona(text);
       }
       nameBeforeStarter.current = null;
@@ -1199,6 +1197,9 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
           </button>
         </div>
         ${showPersonaEdit ? html`
+          ${(portrait || (portrait === undefined && personaSnap?.avatarUrl)) && html`
+            <${Portrait} saved=${personaSnap} draft=${portrait} name=${name} disabled=${locked}
+              clear=${() => { setPortrait(null); setPersonaEdited(true); }} />`}
           <textarea rows="6" id="wizard-persona" aria-label=${t('Persona', '人设')} disabled=${locked} value=${customPersona}
             aria-invalid=${errorField === 'wizard-persona'} aria-describedby=${errorField === 'wizard-persona' ? 'wizard-persona-error' : undefined}
             onInput=${e => {
@@ -1222,7 +1223,7 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
       ${importing ? html`<${ImportPersona} lang=${lang} replaceDraft=${personaDraftUnsaved}
         onClose=${() => setImporting(false)} onLoad=${async card => {
           await preparePersona();
-          selectPersona({ id: null, name: card.name ?? name, persona: card.persona });
+          selectPersona({ ...card, id: null, name: card.name ?? name });
           setImporting(false);
         }} />` : null}
     </div>

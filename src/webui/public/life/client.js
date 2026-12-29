@@ -1,6 +1,7 @@
 import { api, t } from '../lib.js';
 
 export function lifeRoute(hash) {
+  if (hash === '#/week') return { tab: 'week' };
   const [, tab, ref, story] = /^#\/(chat|stories)(?:\/([^/]+)(?:\/([^/]+))?)?$/.exec(hash) ?? [];
   if (!tab || (story && tab !== 'chat')) return { tab: 'now' };
   try {

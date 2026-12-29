@@ -1,4 +1,5 @@
 import { html, t, useEffect, useLayoutEffect, useOperation, useRef, useState } from '../lib.js';
+import { phaseLabel } from './companion.js';
 import { useUnsavedChanges } from '../navigation.js';
 
 const imageTypes = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'];
@@ -120,11 +121,29 @@ function DraftImage({ file, remove, busy }) {
   </button>`;
 }
 
-function Composer({ canSend, notice, onSend }) {
+function Welcome({ welcome, choose, text, busy }) {
+  const { name, tagline, timeOfDay, avatarUrl } = welcome;
+  const when = { morning: t('Morning', '清晨'), afternoon: t('Afternoon', '午后'),
+    evening: t('Evening', '傍晚'), night: t('Night', '夜里') }[timeOfDay];
+  const greetings = [t(`Hi ${name}, nice to meet you!`, `${name}，很高兴认识你！`),
+    t('What have you been enjoying lately?', '最近喜欢做些什么？')];
+  return html`<section class="life-welcome">
+    <${Avatar} name=${name} avatarUrl=${avatarUrl} />
+    <small>${when} · ${phaseLabel(welcome)}</small>
+    <h3 dir="auto">${name}</h3>
+    ${tagline && html`<p dir="auto">${tagline}</p>`}
+    <div>${greetings.map(line => html`<button type="button" disabled=${busy || (text && !greetings.includes(text))}
+      onClick=${() => choose(line)}>${line}</button>`)}</div>
+  </section>`;
+}
+
+function Composer({ canSend, notice, onSend, welcome }) {
   const [text, setText] = useState('');
+  const [busy, run] = useOperation();
+  const input = useRef();
+  const choose = line => { setText(line); setError(''); input.current?.focus(); };
   const [files, setFiles] = useState([]);
   const [error, setError] = useState('');
-  const [busy, run] = useOperation();
   const picker = useRef(null);
   useUnsavedChanges(Boolean(text.trim() || files.length || busy));
   const ready = canSend && !busy && (text.trim() || files.length);
@@ -154,7 +173,10 @@ function Composer({ canSend, notice, onSend }) {
   };
   const status = notice || (!canSend && t('Sending is unavailable right now.', '暂时无法发送消息。'));
   const sendLabel = busy ? t('Sending…', '发送中…') : t('Send', '发送');
-  return html`<form class="life-chat-compose" onSubmit=${send} aria-busy=${Boolean(busy)}
+  return html`${welcome && html`<div class="life-chat-intro">
+    <${Welcome} welcome=${welcome} choose=${choose} text=${text} busy=${Boolean(busy)} />
+  </div>`}
+  <form class="life-chat-compose" onSubmit=${send} aria-busy=${Boolean(busy)}
     onDragOver=${event => event.preventDefault()} onDrop=${event => { event.preventDefault(); attach(event.dataTransfer?.files); }}>
     ${status && html`<div role="status">${status}</div>`}
     ${error && html`<div role="alert">${error}</div>`}
@@ -165,7 +187,7 @@ function Composer({ canSend, notice, onSend }) {
         onChange=${event => { attach(event.currentTarget.files); event.currentTarget.value = ''; }} />
       <button type="button" disabled=${Boolean(busy) || files.length === 4} aria-label=${t('Add images', '添加图片')}
         onClick=${() => picker.current.click()}>${icon('add')}</button>
-      <textarea rows=${Math.min(4, text.split('\n').length)} value=${text} maxlength="4000" readOnly=${Boolean(busy)}
+      <textarea ref=${input} rows=${Math.min(4, text.split('\n').length)} value=${text} maxlength="4000" readOnly=${Boolean(busy)}
         aria-label=${t('Message', '消息')} placeholder=${t('Say something…', '说点什么…')} enterkeyhint="send"
         onInput=${event => { setText(event.currentTarget.value); setError(''); }}
         onPaste=${event => {
@@ -200,7 +222,7 @@ function chatFocus(messages, stories, id, storyId) {
   return { focus, older: !recent, picture };
 }
 
-export function LifeChat({ name, messages, stories, focusId, focusStoryId, canSend, notice, onSend, openStory, avatarUrl }) {
+export function LifeChat({ name, messages, stories, focusId, focusStoryId, canSend, notice, onSend, openStory, avatarUrl, welcome, summary }) {
   // Keep only the selection in state. Refreshes may remove an image or its provenance.
   const [view, setView] = useState(null);
   // A retained story can outlast the recent chat window. Show just the
@@ -273,9 +295,10 @@ export function LifeChat({ name, messages, stories, focusId, focusStoryId, canSe
       toggle=${toggle} close=${close} closeButton=${closeButton} />`}
     <div class="life-chat-conversation">
       <h2>${icon('lock')}<span>${heading}</span></h2>
+      ${summary}
       ${focusId && !focus && html`<div role="status">${t('This message is unavailable.', '这条消息暂时无法查看。')}</div>`}
-      <div class="life-chat-log" ref=${log} role="log" aria-label=${t('Messages', '聊天记录')} tabIndex="0" onScroll=${track}>
-        ${!messages.length && html`<div class="life-chat-empty">
+      <div class="life-chat-log" hidden=${welcome && !messages.length} ref=${log} role="log" aria-label=${t('Messages', '聊天记录')} tabIndex="0" onScroll=${track}>
+        ${!welcome && !messages.length && html`<div class="life-chat-empty">
           <${Avatar} name=${name} avatarUrl=${avatarUrl} />${t('No messages yet.', '还没有消息。')}
         </div>`}
         ${messages.map((item, i) => html`<div key=${item.id} ref=${item === message ? target : null}
@@ -289,7 +312,7 @@ export function LifeChat({ name, messages, stories, focusId, focusStoryId, canSe
         </div>`)}
       </div>
       ${story && html`<${StoryLink} story=${story} openStory=${openStory} />`}
-      <${Composer} canSend=${canSend} notice=${notice} onSend=${onSend} />
+      <${Composer} canSend=${canSend} notice=${notice} onSend=${onSend} welcome=${welcome} />
     </div>
   </section>`;
 }

@@ -1,3 +1,4 @@
+import { ShareCard } from '../life/share.js';
 import { distinctNames } from '../feed-model.js';
 import { TechnicalField } from '../technical-details.js';
 import { useForgetRevision } from './chronicle.js';
@@ -110,6 +111,7 @@ function DiaryTimeline({ onInspect, onAction, version, identityName }) {
                   <footer class="diary-card-foot row wrap">
                     <span class="muted small">${t(plural(entry.sourceCount, 'source', 'sources'), `${entry.sourceCount} 条依据`)} · ${t(`recalled ${entry.recalled.spontaneous + entry.recalled.deliberate}×`, `回忆 ${entry.recalled.spontaneous + entry.recalled.deliberate} 次`)}</span>
                     <span class="spacer"></span>
+                    ${entry.active && !entry.fictional && html`<${ShareCard} diaryId=${entry.id} />`}
                     <button class="ghost tiny" onClick=${() => onInspect(entry.id)}>${t('Provenance', '溯源详情')}</button>
                     ${entry.active ? html`<button class="ghost tiny" onClick=${() => onAction('correct', entry)}>${t('Correct', '修正')}</button>` : null}
                     <button class="ghost tiny danger" onClick=${() => onAction('forget', entry)}>${t('Forget', '删除')}</button>

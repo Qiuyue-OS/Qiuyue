@@ -4,7 +4,8 @@ import { setImmediate } from 'node:timers/promises';
 import { parseHTML } from 'linkedom';
 import { h, render } from 'preact';
 import { act } from 'preact/test-utils';
-import { importPersonaCard } from '../src/persona-card.js';
+import { personaCardPng } from '../src/persona-card-png.js';
+import { exportPersonaPack, importPersonaCard } from '../src/persona-card.js';
 import { OnboardingWizard } from '../src/webui/public/onboarding-wizard.js';
 import { isLocalEndpoint } from '../src/webui/public/setup-models.js';
 import { setupLanguage, shouldOpenSetup } from '../src/webui/public/setup-flow.js';
@@ -26,7 +27,7 @@ async function mount(t: TestContext, existing = false, shellLanguage?: string) {
     FileReader: class {
       result = '';
       onload = () => {};
-      readAsDataURL(file: { contents: string }) {
+      readAsDataURL(file: { contents: string | Buffer }) {
         this.result = 'data:application/json;base64,' + Buffer.from(file.contents).toString('base64');
         this.onload();
       }
@@ -114,7 +115,7 @@ async function mount(t: TestContext, existing = false, shellLanguage?: string) {
     field.value = value;
     await act(() => { field.dispatchEvent(new window.Event('input')); });
   };
-  const upload = async (text: string, size = text.length, name = 'resident.json') => {
+  const upload = async (text: string | Buffer, size = text.length, name = 'resident.json') => {
     const file = document.querySelector('input[type=file]')!;
     Object.defineProperty(file, 'files', { configurable: true, value: [{ name, size, contents: text, text: async () => text }] });
     await act(async () => { file.dispatchEvent(new window.Event('change')); await setImmediate(); });
@@ -155,8 +156,33 @@ test('card import is reviewable and cancellable before any file write, even when
   await click('Continue');
   assert.deepEqual(requests.find(r => r.path === '/api/onboarding/init')?.body,
     { installLocalChat: true, lang: 'en', name: 'Nova' });
-  assert.deepEqual(requests.find(r => r.method === 'PUT')?.body, { hash: 'created', text: 'Updated stargazer\n' });
+  assert.deepEqual(requests.find(r => r.method === 'PUT')?.body, { hash: 'created', text: 'Updated stargazer\n', avatarDataUrl: null });
   assert.deepEqual([...session.values()], ['2']);
+});
+
+test('the wizard previews and saves a PNG portrait even with unchanged persona text', async t => {
+  const { root, click, upload, requests } = await mount(t, true);
+  await click('Back');
+  await click('Import card or text');
+  const image = personaCardPng(exportPersonaPack({ name: 'River', persona: 'Saved persona' }));
+  await upload(image, image.length, 'river.png');
+  const src = document.querySelector('.meeting-import img')?.getAttribute('src');
+  assert.match(src!, /^data:image\/png;base64,/);
+  await click('Use this draft');
+  assert.equal(root.querySelector('.persona-portrait img')?.getAttribute('src'), src);
+  await click('Continue');
+  assert.deepEqual(requests.find(r => r.method === 'PUT' && r.path === '/api/persona')?.body,
+    { hash: 'original', text: 'Saved persona', avatarDataUrl: src });
+});
+
+test('an ordinary persona edit in setup retains the portrait by omitting the field', async t => {
+  const { click, input, requests } = await mount(t, true);
+  await click('Back');
+  await click('Edit custom persona');
+  await input('wizard-persona', 'A longer description');
+  await click('Continue');
+  assert.deepEqual(requests.find(r => r.method === 'PUT' && r.path === '/api/persona')?.body,
+    { hash: 'original', text: 'A longer description\n' });
 });
 
 for (const locale of ['zh-CN', 'en-US']) {
@@ -206,7 +232,7 @@ test('a blank custom persona is recoverable and the edited text survives languag
   assert.equal(root.querySelector<HTMLInputElement>('#wizard-name')!.value, 'Maple');
   assert.equal(root.querySelector<HTMLTextAreaElement>('#wizard-persona')!.value, 'Watches birds');
   await click('下一步');
-  assert.deepEqual(requests.find(r => r.method === 'PUT')?.body, { hash: 'created', text: 'Watches birds\n' });
+  assert.deepEqual(requests.find(r => r.method === 'PUT')?.body, { hash: 'created', text: 'Watches birds\n', avatarDataUrl: null });
 });
 
 test('opening backups leaves setup, clears the resume hint and only navigates to snapshot management', async t => {

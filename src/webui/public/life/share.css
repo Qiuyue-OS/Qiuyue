@@ -1,0 +1,54 @@
+.paper-dialog {
+  width: min(560px, calc(100vw - 28px));
+  max-width: none;
+  max-height: 90vh;
+  max-height: 90dvh;
+  padding: 0;
+  overflow: hidden;
+  border: 0;
+  border-radius: 20px;
+  color-scheme: light;
+  color: #402a22;
+  background: #fbf8f3;
+  box-shadow: 0 16px 64px #28150740;
+  text-align: start;
+  text-shadow: none;
+  font: 400 16px/1.65 system-ui, sans-serif;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.paper-dialog[open] { display: flex; flex-direction: column; }
+.paper-dialog::backdrop { background: #140e0cc4; }
+.paper-dialog > header, .paper-dialog > footer {
+  flex: none;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 7px 12px 7px 20px;
+  gap: 10px;
+}
+.paper-dialog > footer { justify-content: center; padding: 14px; }
+.paper-dialog > header > button {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 42px;
+  height: 42px;
+  border: none;
+  padding: 0;
+  color: #783312;
+  background: none;
+  font: 400 26px/1 system-ui, sans-serif;
+}
+.paper-dialog > header > button:hover { background: #f7e7d8; border-radius: 50%; }
+.paper-dialog .paper-scroll { min-height: 0; overflow: auto; overscroll-behavior: contain; }
+.paper-scroll > p { margin: 16px 22px 28px; }
+.paper-scroll canvas { width: 100%; height: auto; vertical-align: middle; }
+.paper-dialog > footer .paper-action {
+  padding: 10px 26px;
+  background: #b44d19;
+  border: 0;
+  color: #fff;
+  border-radius: 24px;
+  font: 500 16px/1.5 system-ui, sans-serif;
+}

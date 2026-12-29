@@ -73,14 +73,15 @@ test('Life access is single use, scoped, revocable and time limited', () => {
   assert.equal(access.redeem(pending.code, 'a', 11), undefined);
 });
 
-for (const mode of ['desktop', 'offline', 'paired', 'browser']) {
+for (const mode of ['desktop', 'offline', 'paired', 'unclassified', 'browser']) {
   test('Life checks updates only for a desktop operator and stays usable (' + mode + ')', async t => {
     const { document } = parseHTML('<html><body><div id="life"></div></body></html>');
     const root = document.getElementById('life')!;
     const window = Object.assign(new EventTarget(), mode === 'browser' ? {} : {
       __TAURI_INTERNALS__: { invoke: async () => false },
     });
-    const globals = { document, window, location: { hash: '' }, navigator: { language: 'en' } };
+    const limited = mode === 'paired' || mode === 'unclassified';
+    const globals = { document, window, location: { hash: limited ? '#/week' : '' }, navigator: { language: 'en' } };
     for (const [key, value] of Object.entries(globals)) {
       const previous = Object.getOwnPropertyDescriptor(globalThis, key);
       Object.defineProperty(globalThis, key, { configurable: true, value });
@@ -94,7 +95,7 @@ for (const mode of ['desktop', 'offline', 'paired', 'browser']) {
     t.mock.method(globalThis, 'fetch', async (path: string, init: RequestInit) => {
       requests.push(init.method + ' ' + path);
       if (path === '/api/life') return Response.json({
-        revision: 'initial', name: 'River', lang: 'en', phase: 'idle', operator: mode !== 'paired',
+        revision: 'initial', name: 'River', lang: 'en', phase: 'idle', operator: mode === 'unclassified' ? undefined : !limited,
         configured: true, messages: [], stories: [],
       });
       if (path === '/api/desktop/updates' && mode !== 'offline') return Response.json({ updateAvailable: true });
@@ -105,9 +106,14 @@ for (const mode of ['desktop', 'offline', 'paired', 'browser']) {
     await act(() => setImmediate());
     assert.ok(root.querySelector('.life-moment'));
     const desktop = mode === 'desktop' || mode === 'offline';
-    assert.deepEqual(requests, desktop ? ['GET /api/life', 'GET /api/desktop/updates'] : ['GET /api/life']);
+    const expected = ['GET /api/life'];
+    if (desktop) expected.push('GET /api/desktop/updates');
+    if (!limited) expected.push('GET /api/life/welcome', 'GET /api/life/away-summary');
+    assert.deepEqual(requests.sort(), expected.sort());
+    assert.equal(Boolean(root.querySelector('[href="#/week"]')), !limited);
+    assert.equal(root.querySelector('.life-week, .life-welcome, .life-away, .life-portrait, .share-card'), null);
     const management = root.querySelector('.life-tools a[href="/#/overview"]');
-    assert.equal(Boolean(management), mode !== 'paired');
+    assert.equal(Boolean(management), !limited);
     assert.equal(management?.getAttribute('data-update') === 'true', mode === 'desktop');
   });
 }

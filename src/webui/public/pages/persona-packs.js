@@ -1,4 +1,5 @@
-import { api, Badge, getLang, html, Loading, Modal, Tabs, Toggle, t, useAsync, useState } from '../lib.js';
+import { Portrait, tooLarge } from '../persona-portrait.js';
+import { api, downloadFile, getLang, html, Loading, Modal, Tabs, Toggle, t, useAsync, useState } from '../lib.js';
 
 function Notes({ card, identityName }) {
   return html`
@@ -11,13 +12,13 @@ function Notes({ card, identityName }) {
     </div>` : null}`;
 }
 
-function DraftFooter({ dirty, load, text, close }) {
+function DraftFooter({ dirty, load, text, close, avatar }) {
   return html`
     <span class="spacer small muted">${dirty
       ? t('This replaces your unsaved draft. Review the diff before saving.', '这会替换未保存的草稿。保存前请核对差异。')
       : t('Review and save in the editor to apply changes.', '载入后请在编辑器中检查并保存。')}</span>
     <button class="ghost" onClick=${close}>${t('Cancel', '取消')}</button>
-    <button class="primary" disabled=${!text?.trim()} onClick=${() => load(text)}>${t('Load into editor', '载入编辑器')}</button>`;
+    <button class="primary" disabled=${!text?.trim()} onClick=${() => load(text, avatar ?? null)}>${t('Load into editor', '载入编辑器')}</button>`;
 }
 
 function Starters({ close, load, dirty, identityName }) {
@@ -91,7 +92,7 @@ function ImportCard({ close, load, dirty, identityName }) {
       const dataBase64 = await readUpload(file);
       const body = { filename: file.name, dataBase64, lang: getLang(), previewVariants: true };
       setCard(await api('/api/persona/import-card', { method: 'POST', body }));
-    } catch (err) { setError(err.message); }
+    } catch (err) { setError(err.status === 413 ? tooLarge() : err.message); }
     finally { setBusy(false); }
   };
   const key = String(adapt) + lore;
@@ -99,7 +100,7 @@ function ImportCard({ close, load, dirty, identityName }) {
   const text = edits[key] ?? variant?.persona ?? card?.persona;
   const book = card?.lorebookSummary;
   return html`<${Modal} wide title=${t('Import card', '导入角色卡')} onClose=${close}
-    footer=${html`<${DraftFooter} load=${load} dirty=${dirty} text=${text} close=${close} />`}>
+    footer=${html`<${DraftFooter} load=${load} dirty=${dirty} text=${text} avatar=${card?.avatarDataUrl} close=${close} />`}>
     <label class=${'pack-drop' + (dragging ? ' dragging' : '')}
       onDragOver=${event => { event.preventDefault(); setDragging(true); }} onDragLeave=${() => setDragging(false)}
       onDrop=${event => { event.preventDefault(); setDragging(false); open(event.dataTransfer.files[0]); }}>
@@ -110,8 +111,7 @@ function ImportCard({ close, load, dirty, identityName }) {
     ${error && html`<p class="note error" role="alert">${error}</p>`}
     ${card && html`
       <div class="row wrap pack-meta">
-        ${card.avatarDataUrl && html`<img alt="" width="60" height="60" src=${card.avatarDataUrl} />`}
-        <strong>${card.name}</strong><${Badge} kind="info">${card.sourceFormat}<//>
+        <${Portrait} draft=${card.avatarDataUrl} name=${card.name} />
         <span class="small muted">${[card.creator, card.characterVersion, ...card.tags].filter(Boolean).join(' · ')}</span>
       </div>
       <${Notes} card=${card} identityName=${identityName} />
@@ -122,7 +122,7 @@ function ImportCard({ close, load, dirty, identityName }) {
           disabled=${!card.variants.some(item => item.includeLorebook)} />
           <span class="muted small">${book.name} · ${t(`${book.enabledCount} of ${book.entryCount} enabled`, `已启用 ${book.enabledCount} / ${book.entryCount} 项`)}</span>`}
       </div>`}
-      <label>${t('Editable draft', '可编辑草稿')} · persona.md
+      <label>${t('Editable draft', '可编辑草稿')}
         <textarea class="mono pack-draft" spellcheck="false" value=${text}
           onInput=${event => setEdits({ ...edits, [key]: event.currentTarget.value })}></textarea>
       </label>
@@ -135,31 +135,39 @@ function ExportPack({ close, hash, dirty, identityName }) {
   const [tags, setTags] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const download = async () => {
+  const download = async png => {
     setBusy(true);
     try {
       const body = { hash, creatorNotes, tags: tags.split(/[,，]/).map(tag => tag.trim()).filter(Boolean) };
-      const pack = await api('/api/persona/export-pack', { method: 'POST', body });
-      const url = URL.createObjectURL(new Blob([JSON.stringify(pack, null, 2) + '\n'], { type: 'application/json' }));
-      const link = document.createElement('a');
-      link.href = url;
-      link.download = pack.name.replace(/[^\p{L}\p{N}_-]+/gu, '-') + '.qiuyue-persona.json';
-      link.click();
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      if (png) {
+        const image = await api('/api/persona/export-card-png', { method: 'POST', body, asBlob: true, timeout: 30_000 });
+        if (image.type !== 'image/png' || !image.size) throw new Error(t('Could not create the card.', '暂时无法生成领养卡。'));
+        downloadFile(image, 'qiuyue-card.png');
+      } else {
+        const pack = await api('/api/persona/export-pack', { method: 'POST', body });
+        downloadFile(new Blob([JSON.stringify(pack, null, 2) + '\n'], { type: 'application/json' }),
+          pack.name.replace(/[^\p{L}\p{N}_-]+/gu, '-') + '.qiuyue-persona.json');
+      }
       close();
-    } catch (err) { setError(err.message); }
+    } catch (err) {
+      setError(err.status === 409 ? t('The saved persona changed. Reload it before exporting.', '已保存的人设有变化，请重新加载后再导出。')
+        : err.status === 413 ? tooLarge()
+        : err.status === 400 ? t('Check the persona, tags and notes for private details, formatting codes or extra spaces.',
+          '请检查已保存的人设、标签和备注，去掉隐私信息、格式标记和多余空格。') : err.message);
+    }
     finally { setBusy(false); }
   };
-  return html`<${Modal} title=${t('Export persona pack', '导出角色包')} onClose=${close}
-    footer=${html`<button class="ghost" onClick=${close}>${t('Cancel', '取消')}</button>
-      <button class="primary" disabled=${busy} onClick=${download}>${t('Download', '下载')} .qiuyue-persona.json</button>`}>
+  return html`<${Modal} busy=${busy} title=${t('Export persona pack', '导出角色包')} onClose=${close}
+    footer=${html`<button class="ghost" disabled=${busy} onClick=${close}>${t('Cancel', '取消')}</button>
+      <button class="ghost" disabled=${busy} onClick=${() => download(false)}>${t('Download JSON', '下载 JSON')}</button>
+      <button class="primary" disabled=${busy} onClick=${() => download(true)}>${t('Export adoption card (PNG)', '导出领养卡（PNG）')}</button>`}>
     <p>${t(`Export the saved persona for ${identityName}. Configuration, memories and history stay local.`,
       `导出「${identityName}」已保存的人格。配置、记忆和历史记录保留在本地。`)}</p>
     ${dirty && html`<p class="note warn">${t('Unsaved edits will be omitted.', '不会导出未保存的修改。')}</p>`}
     <label>${t('Tags · comma separated', '标签 · 逗号分隔')}<input value=${tags} onInput=${event => setTags(event.currentTarget.value)} /></label>
-    <label>${t('Creator notes · optional, outside the model prompt', '作者备注 · 可选，不进入模型提示词')}
+    <label>${t('Creator notes · optional', '作者备注 · 可选')}
       <textarea rows="4" maxlength="32000" value=${creatorNotes} onInput=${event => setNotes(event.currentTarget.value)}></textarea></label>
-    <p class="muted small">${t('Check the persona and notes for private details before sharing.', '分享前请检查人格和备注中是否含有隐私信息。')}</p>
+    <p class="muted small">${t('The PNG uses a paper cover. Drop it into Import card to adopt this character.', 'PNG 使用纸质封面。将图片拖入「导入角色卡」即可领养。')}</p>
     ${error && html`<p class="note error" role="alert">${error}</p>`}
   <//>`;
 }
@@ -167,7 +175,7 @@ function ExportPack({ close, hash, dirty, identityName }) {
 export function PersonaPacks({ onLoad, identityName, hash, dirty }) {
   const [dialog, setDialog] = useState('');
   const close = () => setDialog('');
-  const load = text => { onLoad(text); close(); };
+  const load = (text, avatar) => { onLoad(text, avatar); close(); };
   return html`<div class="row wrap pack-tools">
     <button class="ghost" onClick=${() => setDialog('starters')}>${t('Starter templates', '预设模板')}</button>
     <button class="ghost" onClick=${() => setDialog('import')}>${t('Import card', '导入角色卡')}</button>

@@ -189,6 +189,29 @@ test('focus changes while mounted scroll to the exact message and never keep rem
   assert.match(scrolled.at(-1)!.textContent!, /From the park/);
 });
 
+test('a welcome suggestion only fills an empty draft and a failed send keeps the introduction', async t => {
+  const sent: Draft[] = [];
+  const { field, show, click, enter, submit } = mount(t, async draft => {
+    sent.push(draft);
+    throw new Error('Unconfirmed');
+  });
+  const welcome = { timeOfDay: 'morning', phase: 'idle', name: 'River', tagline: '<img onerror=run()>', firstEncounter: true };
+  await show({ welcome, messages: [] });
+  assert.equal(field('.life-welcome p').textContent, welcome.tagline);
+  assert.equal(field('[role=log] .life-welcome, .life-welcome p img, .life-chat-bubble, .life-chat-message, .life-chat-empty'), null);
+  await click('.life-welcome button');
+  assert.equal(field('textarea').value, 'Hi River, nice to meet you!');
+  assert.deepEqual(sent, []);
+  await enter('My own greeting');
+  assert.ok(field('.life-welcome button').disabled);
+  await act(async () => { submit(); await setImmediate(); });
+  assert.deepEqual(sent, [{ text: 'My own greeting', files: [] }]);
+  assert.ok(field('.life-welcome'));
+  await show({ welcome: undefined, messages: [photo] });
+  assert.equal(field('.life-welcome'), null);
+  assert.equal(field('textarea').value, 'My own greeting');
+});
+
 test('offline drafts survive navigation, composition and a pending send without a second submission', async t => {
   const attempts: Draft[] = [];
   let finish!: () => void;
