@@ -10,6 +10,11 @@ pub struct LaunchLayout {
     pub portable: bool,
     pub data_dir: PathBuf,
     pub config_path: PathBuf,
+    pub exe_dir: PathBuf,
+    pub resource_dir: Option<PathBuf>,
+}
+
+pub struct RuntimeFiles {
     pub node_bin: PathBuf,
     pub cli_entry: PathBuf,
     pub bundled_apps_dir: Option<PathBuf>,
@@ -161,12 +166,7 @@ fn find_node_binary(runtime_dir: &Path) -> Option<PathBuf> {
         runtime_dir.join("node").join("node"),
     ];
 
-    for candidate in candidates {
-        if candidate.is_file() {
-            return Some(candidate);
-        }
-    }
-    None
+    candidates.into_iter().find(|candidate| candidate.is_file())
 }
 
 fn find_runtime_dir(exe_dir: &Path, resource_dir: Option<&Path>) -> Option<PathBuf> {
@@ -206,12 +206,7 @@ fn find_runtime_dir(exe_dir: &Path, resource_dir: Option<&Path>) -> Option<PathB
         }
     }
 
-    for candidate in candidates {
-        if candidate.join("dist").join("cli.js").is_file() {
-            return Some(candidate);
-        }
-    }
-    None
+    candidates.into_iter().find(|candidate| candidate.join("dist").join("cli.js").is_file())
 }
 
 pub fn resolve_launch_layout(resource_dir: Option<&Path>) -> Result<LaunchLayout, String> {
@@ -248,11 +243,19 @@ pub fn resolve_launch_layout(resource_dir: Option<&Path>) -> Result<LaunchLayout
         .map_err(|e| format!("Failed to create data directory {}: {e}", abs_data_dir.display()))?;
     let data_dir = canonicalize_clean(&abs_data_dir);
 
-    let runtime_dir = find_runtime_dir(exe_dir, resource_dir).ok_or_else(|| {
-        crate::tr(crate::detect_zh_locale(),
-            "缺少运行文件 dist/cli.js。请重新安装，或完整解压便携版。",
-            "Missing runtime file dist/cli.js. Reinstall the app or extract the full portable archive.").to_string()
-    })?;
+    Ok(LaunchLayout {
+        portable,
+        config_path: data_dir.join("config.json"),
+        data_dir,
+        exe_dir: exe_dir.to_owned(),
+        resource_dir: resource_dir.map(Path::to_owned),
+    })
+}
+
+// Resolve on each boot attempt so an incomplete installation can be repaired
+// and retried from the splash without releasing the profile lock.
+pub fn runtime_files(layout: &LaunchLayout) -> Option<RuntimeFiles> {
+    let runtime_dir = find_runtime_dir(&layout.exe_dir, layout.resource_dir.as_deref())?;
     let runtime_dir = canonicalize_clean(&runtime_dir);
 
     let cli_entry = runtime_dir.join("dist").join("cli.js");
@@ -283,11 +286,7 @@ pub fn resolve_launch_layout(resource_dir: Option<&Path>) -> Result<LaunchLayout
         }
     };
 
-    let config_path = data_dir.join("config.json");
-    Ok(LaunchLayout {
-        portable,
-        data_dir,
-        config_path,
+    Some(RuntimeFiles {
         node_bin,
         cli_entry,
         bundled_apps_dir,

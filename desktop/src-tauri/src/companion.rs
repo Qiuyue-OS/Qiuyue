@@ -173,24 +173,29 @@ fn authorize(window: &WebviewWindow) -> Result<(), String> {
     if !trusted_page(window.label(), &url, session.port) {
         return Err("Desktop operator required".into());
     }
-    let verified = if cfg!(target_os = "macos") {
-        window.cookies().map(|cookies| {
-            cookies
-                .iter()
-                .any(|cookie| wk_login_cookie(cookie, &session.token))
-        })
-    } else {
-        window.cookies_for_url(url).map(|cookies| {
-            cookies
-                .iter()
-                .any(|cookie| operator_cookie(cookie, &session.token))
-        })
-    }
-    .map_err(|_| "Cannot verify session")?;
-    if !verified || state.active_port.load(Ordering::SeqCst) != session.port {
+    if !has_operator_cookie(window, url, &session.token)?
+        || state.active_port.load(Ordering::SeqCst) != session.port
+    {
         return Err("Desktop operator required".into());
     }
     Ok(())
+}
+
+pub(super) fn has_operator_cookie(
+    window: &WebviewWindow,
+    url: Url,
+    token: &str,
+) -> Result<bool, String> {
+    if cfg!(target_os = "macos") {
+        window
+            .cookies()
+            .map(|cookies| cookies.iter().any(|cookie| wk_login_cookie(cookie, token)))
+    } else {
+        window
+            .cookies_for_url(url)
+            .map(|cookies| cookies.iter().any(|cookie| operator_cookie(cookie, token)))
+    }
+    .map_err(|_| "Cannot verify session".into())
 }
 
 #[tauri::command]

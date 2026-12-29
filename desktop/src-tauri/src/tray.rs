@@ -1,5 +1,5 @@
 use super::{perform_graceful_quit, show_main_window, tr, AppState};
-use crate::runtime::{fetch_daemon_overview, send_pause_toggle, DaemonOverviewSnapshot};
+use crate::runtime::{fetch_daemon_overview, send_pause_toggle, DaemonOverviewSnapshot, Presence};
 use std::sync::{atomic::Ordering, Arc, Mutex};
 use std::time::Duration;
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
@@ -8,7 +8,7 @@ use tauri::{App, AppHandle, Manager, Wry};
 use tauri_plugin_autostart::ManagerExt;
 use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 
-#[derive(Clone, Default)]
+#[derive(Clone, Default, PartialEq)]
 enum Status {
     #[default]
     Starting,
@@ -27,12 +27,16 @@ impl Status {
             Self::Quitting => tr(zh, "正在退出…", "Quitting…"),
             Self::Connected(snap) => {
                 let name = snap.identity_name.as_deref().unwrap_or(tr(zh, "秋月 OS", "Qiuyue OS"));
-                let state = if !snap.running {
-                    tr(zh, "未启动", "Stopped")
-                } else if snap.paused {
-                    tr(zh, "已暂停", "Paused")
-                } else {
-                    tr(zh, "运行中", "Running")
+                let state = match snap.presence {
+                    Presence::Starting => tr(zh, "启动中…", "Starting…"),
+                    Presence::Stopping => tr(zh, "正在停止…", "Stopping…"),
+                    Presence::Stopped => tr(zh, "未启动", "Stopped"),
+                    Presence::Paused => tr(zh, "已暂停", "Paused"),
+                    Presence::Thinking => tr(zh, "正在思考", "Thinking"),
+                    Presence::Reviewing => tr(zh, "正在整理回忆", "Revisiting memories"),
+                    Presence::Resting => tr(zh, "正在休息", "Resting"),
+                    Presence::Autonomous => tr(zh, "自主生活中", "Autonomous life"),
+                    Presence::Ready => tr(zh, "就绪", "Ready"),
                 };
                 return format!("{name} · {state}");
             }
@@ -40,9 +44,23 @@ impl Status {
         .to_owned()
     }
 
+    fn poll_delay(&self, visible: bool) -> Duration {
+        let seconds = match self {
+            Self::Starting | Self::Failed => 2, // Local boot state, no HTTP.
+            Self::Connected(snap) if matches!(snap.presence, Presence::Paused | Presence::Stopped) => 15,
+            Self::Disconnected => 15,
+            _ if !visible => 12,
+            _ => 5,
+        };
+        Duration::from_secs(seconds)
+    }
+
     fn paused(&self) -> Option<bool> {
         match self {
-            Self::Connected(snap) if snap.running => Some(snap.paused),
+            Self::Connected(snap) => match snap.presence {
+                Presence::Starting | Presence::Stopping | Presence::Stopped => None,
+                presence => Some(presence == Presence::Paused),
+            },
             _ => None,
         }
     }
@@ -50,22 +68,25 @@ impl Status {
 
 #[derive(Debug, PartialEq)]
 enum Action {
+    Mini,
     Pause(bool),
     Login(bool),
     Folder,
 }
 
 enum Completion {
+    Mini(bool),
     Pause { target: bool, acknowledged: bool, observed: Status },
     Login { target: bool, acknowledged: bool, observed: Option<bool> },
     Folder(bool),
 }
 
-#[derive(Default, Clone)]
+#[derive(Default, Clone, PartialEq)]
 struct Model {
     status: Status,
     login: Option<bool>,
     changing_pause: bool,
+    toggling_mini: bool,
     changing_login: bool,
     opening_folder: bool,
     revision: u64,
@@ -76,11 +97,20 @@ impl Model {
         matches!(self.status, Status::Quitting)
     }
 
+    fn can_toggle_mini(&self) -> bool {
+        // The Life page can still be available while a daemon probe times out.
+        !self.toggling_mini && matches!(self.status, Status::Connected(_) | Status::Disconnected)
+    }
+
     fn begin(&mut self, id: &str) -> Option<Action> {
         if self.quitting() {
             return None;
         }
         let action = match id {
+            "mini" if self.can_toggle_mini() => {
+                self.toggling_mini = true;
+                Action::Mini
+            }
             "toggle_pause" if !self.changing_pause => {
                 let target = !self.status.paused()?;
                 self.changing_pause = true;
@@ -97,7 +127,7 @@ impl Model {
             }
             _ => return None,
         };
-        if action != Action::Folder {
+        if matches!(action, Action::Pause(_) | Action::Login(_)) {
             self.revision += 1;
         }
         Some(action)
@@ -121,6 +151,10 @@ impl Model {
             return None;
         }
         match result {
+            Completion::Mini(ok) => {
+                self.toggling_mini = false;
+                (!ok).then(|| tr(zh, "无法切换迷你聊天窗。", "Could not toggle Mini Chat."))
+            }
             Completion::Pause { target, acknowledged, observed } => {
                 self.revision += 1;
                 self.changing_pause = false;
@@ -196,6 +230,7 @@ struct Tray {
     icon: TrayIcon<Wry>,
     status: MenuItem<Wry>,
     open: MenuItem<Wry>,
+    mini: MenuItem<Wry>,
     pause: MenuItem<Wry>,
     login: CheckMenuItem<Wry>,
     folder: MenuItem<Wry>,
@@ -208,13 +243,19 @@ impl Tray {
     fn update<T>(&self, edit: impl FnOnce(&mut Model) -> T) -> T {
         let (result, model) = {
             let mut model = self.model.lock().unwrap();
-            (edit(&mut model), model.clone())
+            let before = model.clone();
+            let result = edit(&mut model);
+            if *model == before {
+                return result;
+            }
+            (result, model.clone())
         };
         let label = model.status.label(self.zh);
-        let _ = self.status.set_text(&label);
+        let _ = self.status.set_text(label.replace('&', "&&"));
         let _ = self.icon.set_tooltip(Some(&label));
         let active = !model.quitting();
         let _ = self.open.set_enabled(active);
+        let _ = self.mini.set_enabled(model.can_toggle_mini());
         let _ = self.quit.set_enabled(active);
         let _ = self.folder.set_enabled(active && !model.opening_folder);
         let _ = self.pause.set_enabled(active && !model.changing_pause && model.status.paused().is_some());
@@ -240,6 +281,7 @@ pub(super) fn show_quitting(app: &AppHandle) {
 
 fn run_action(app: &AppHandle, state: &AppState, action: Action) -> Completion {
     match action {
+        Action::Mini => Completion::Mini(crate::mini::toggle(app, app.state::<Tray>().zh).is_ok()),
         Action::Pause(target) => {
             // A lost reply may follow a successful change. Never resend: read
             // the actual state once, even after an HTTP error.
@@ -269,7 +311,7 @@ fn menu_event(app: &AppHandle, id: &str) {
     match id {
         "open" => return show_main_window(app),
         "quit" => return perform_graceful_quit(app, &state),
-        "toggle_pause" | "autostart" | "data_dir" => {}
+        "mini" | "toggle_pause" | "autostart" | "data_dir" => {}
         _ => return,
     }
     let Some(action) = app.state::<Tray>().update(|model| model.begin(id)) else {
@@ -301,8 +343,9 @@ fn menu_event(app: &AppHandle, id: &str) {
 }
 
 fn poll(app: AppHandle, state: Arc<AppState>) {
+    let mut delay = Duration::from_secs(1);
     loop {
-        std::thread::sleep(Duration::from_secs(5));
+        std::thread::sleep(delay);
         if state.quitting.load(Ordering::SeqCst) {
             break;
         }
@@ -314,6 +357,12 @@ fn poll(app: AppHandle, state: Arc<AppState>) {
         } else {
             Status::Starting
         };
+        let visible = ["main", "mini"].iter().any(|label| {
+            app.get_webview_window(label).is_some_and(|window| {
+                window.is_visible().unwrap_or(false) && !window.is_minimized().unwrap_or(false)
+            })
+        });
+        delay = status.poll_delay(visible);
         let login = app.autolaunch().is_enabled().ok();
         let handle = app.clone();
         let state = Arc::clone(&state);
@@ -329,6 +378,7 @@ pub(super) fn install(app: &App, state: Arc<AppState>, zh: bool) -> tauri::Resul
     let enabled = app.autolaunch().is_enabled().ok();
     let status = MenuItem::with_id(app, "status", Status::Starting.label(zh), false, None::<&str>)?;
     let open = MenuItem::with_id(app, "open", tr(zh, "打开秋月 OS", "Open Qiuyue OS"), true, None::<&str>)?;
+    let mini = MenuItem::with_id(app, "mini", tr(zh, "切换迷你聊天窗", "Toggle Mini Chat"), false, None::<&str>)?;
     let pause = MenuItem::with_id(app, "toggle_pause", tr(zh, "暂停思考", "Pause"), false, None::<&str>)?;
     let login = CheckMenuItem::with_id(
         app,
@@ -365,6 +415,7 @@ pub(super) fn install(app: &App, state: Arc<AppState>, zh: bool) -> tauri::Resul
         &[
             &status,
             &open,
+            &mini,
             &pause,
             &PredefinedMenuItem::separator(app)?,
             &login,
@@ -393,6 +444,7 @@ pub(super) fn install(app: &App, state: Arc<AppState>, zh: bool) -> tauri::Resul
         icon,
         status,
         open,
+        mini,
         pause,
         login,
         folder,
@@ -408,7 +460,43 @@ mod tests {
     use super::*;
 
     fn live(paused: bool) -> Status {
-        Status::Connected(DaemonOverviewSnapshot { running: true, paused, identity_name: Some("Test".into()) })
+        Status::Connected(DaemonOverviewSnapshot {
+            presence: if paused { Presence::Paused } else { Presence::Ready },
+            identity_name: Some("Test".into()),
+        })
+    }
+
+    #[test]
+    fn bilingual_presence_and_polling_use_only_the_resident_and_current_phase() {
+        for (presence, zh, en) in [
+            (Presence::Thinking, "正在思考", "Thinking"),
+            (Presence::Resting, "正在休息", "Resting"),
+            (Presence::Autonomous, "自主生活中", "Autonomous life"),
+            (Presence::Paused, "已暂停", "Paused"),
+            (Presence::Ready, "就绪", "Ready"),
+        ] {
+            let status = Status::Connected(DaemonOverviewSnapshot { presence, identity_name: Some("Aki".into()) });
+            assert_eq!(status.label(true), format!("Aki · {zh}"));
+            assert_eq!(status.label(false), format!("Aki · {en}"));
+        }
+        let stopped = Status::Connected(DaemonOverviewSnapshot { presence: Presence::Stopped, identity_name: None });
+        assert_eq!(stopped.label(true), "秋月 OS · 未启动");
+        assert_eq!(stopped.paused(), None);
+        let normal = live(false).poll_delay(true);
+        for delay in [live(false).poll_delay(false), live(true).poll_delay(true), stopped.poll_delay(true)] {
+            assert!(delay > normal && delay <= Duration::from_secs(15));
+        }
+    }
+
+    #[test]
+    fn mini_is_available_after_startup_and_serializes_toggles() {
+        let mut model = Model::default();
+        assert_eq!(model.begin("mini"), None);
+        model.observe(0, live(true), None);
+        assert_eq!(model.begin("mini"), Some(Action::Mini));
+        assert_eq!(model.begin("mini"), None);
+        assert_eq!(model.finish(Completion::Mini(true), false), None);
+        assert_eq!(model.begin("mini"), Some(Action::Mini));
     }
 
     #[test]

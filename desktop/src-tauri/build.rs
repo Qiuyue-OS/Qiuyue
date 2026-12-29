@@ -3,6 +3,7 @@ fn main() {
         tauri_build::AppManifest::new().commands(&[
             "get_boot_state",
             "retry_boot",
+            "open_logs_folder",
             "consume_session_token",
             "open_data_dir",
             "open_external_url",

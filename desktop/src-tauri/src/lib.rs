@@ -1,4 +1,6 @@
+mod boot;
 mod companion;
+mod mini;
 mod paths;
 mod proxy;
 mod runtime;
@@ -6,10 +8,10 @@ mod tray;
 #[cfg(any(windows, test))]
 mod uninstall;
 
+use boot::{BootState, Failure, Reason, Stage};
 use paths::{autostart_entry, is_isolated_launch, resolve_launch_layout};
 use proxy::{mark_close_notice_dismissed, read_close_notice_dismissed};
 use runtime::{RunningWebUi, WebUiSupervisor};
-use serde::Serialize;
 use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
@@ -53,12 +55,18 @@ impl AppState {
         self.boot_state.lock().ok()?.session.clone()
     }
 
-    fn publish(&self, session: Option<RunningWebUi>, error: Option<String>) {
+    fn publish(&self, session: Option<RunningWebUi>, error: Option<Failure>) {
+        if let Some(failure) = &error {
+            let _ = failure.record(&self.data_dir);
+        }
         if let Ok(mut boot) = self.boot_state.lock() {
             if self.quitting.load(Ordering::SeqCst) && (session.is_some() || error.is_some()) {
                 return;
             }
             self.active_port.store(session.as_ref().map_or(0, |info| info.port), Ordering::SeqCst);
+            if session.is_some() {
+                boot.splash.stage = Stage::Opening;
+            }
             boot.splash.login_url = session.as_ref().map(|info| info.login_url.clone());
             boot.splash.error = error;
             boot.session = session;
@@ -76,21 +84,6 @@ impl AppState {
     fn stop_child(&self) {
         // The supervisor takes ownership of the child and its endpoint exactly once.
         self.supervisor.lock().unwrap_or_else(|err| err.into_inner()).stop_gracefully();
-    }
-}
-
-#[derive(Clone, Default, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct BootState {
-    login_url: Option<String>,
-    error: Option<String>,
-}
-
-impl BootState {
-    // A retry may be delivered twice, or after the original attempt succeeded.
-    // Only an observed failure permits replacing the WebUI child.
-    fn claim_retry(&mut self) -> bool {
-        self.login_url.is_none() && self.error.take().is_some()
     }
 }
 
@@ -241,32 +234,25 @@ fn is_allowed_webview_url(url: &Url, active_port: Option<u16>) -> bool {
 
 /// Start the bundled WebUI and grant its exact-port Tauri capability before publishing
 /// `login_url` or `active_port`, so the splash poller can never navigate ahead of ACL setup.
-fn boot_and_grant(app: &AppHandle, state: &Arc<AppState>) -> Result<RunningWebUi, String> {
-    state.publish(None, None);
-    let mut guard = state
-        .supervisor
-        .lock()
-        .map_err(|_| "State lock poisoned.".to_string())?;
+fn boot_and_grant(app: &AppHandle, state: &AppState) {
+    let mut guard = state.supervisor.lock().unwrap_or_else(|err| err.into_inner());
     if state.quitting.load(Ordering::SeqCst) {
-        return Err("Desktop is quitting.".to_string());
+        return;
     }
-    let running = match guard.start() {
+    let running = match guard.start(|| {
+        state.boot_state.lock().unwrap().splash.stage = Stage::Waiting;
+    }) {
         Ok(running) => running,
-        Err(err) => {
-            state.publish(None, Some(err.clone()));
-            return Err(err);
-        }
+        Err(err) => return state.publish(None, Some(err)),
     };
     if state.quitting.load(Ordering::SeqCst) {
-        return Err("Desktop is quitting.".to_string());
+        return;
     }
-    if let Err(err) = grant_webui_capability(app, running.port) {
+    if grant_webui_capability(app, running.port).is_err() {
         guard.stop_gracefully();
-        state.publish(None, Some(err.clone()));
-        return Err(err);
+        return state.publish(None, Some(Failure::new(Stage::Waiting, Reason::Interface)));
     }
-    state.publish(Some(running.clone()), None);
-    Ok(running)
+    state.publish(Some(running), None);
 }
 
 #[tauri::command]
@@ -279,16 +265,19 @@ fn get_boot_state(state: State<'_, Arc<AppState>>) -> BootState {
 }
 
 #[tauri::command]
-async fn retry_boot(app: AppHandle, state: State<'_, Arc<AppState>>) -> Result<(), String> {
-    if state.quitting.load(Ordering::SeqCst)
-        || !state.boot_state.lock().map_err(|_| "Boot state unavailable.")?.splash.claim_retry()
+fn retry_boot(app: AppHandle, state: State<'_, Arc<AppState>>) {
+    if !state.quitting.load(Ordering::SeqCst)
+        && state.boot_state.lock().is_ok_and(|mut boot| boot.splash.claim_retry())
     {
-        return Ok(());
+        // Return immediately so the splash can follow the new attempt.
+        let state = Arc::clone(&state);
+        std::thread::spawn(move || boot_and_grant(&app, &state));
     }
-    let state_clone = Arc::clone(&state);
-    tauri::async_runtime::spawn_blocking(move || boot_and_grant(&app, &state_clone).map(|_| ()))
-        .await
-        .map_err(|e| format!("Failed joining boot task: {e}"))?
+}
+
+#[tauri::command]
+fn open_logs_folder(app: AppHandle, state: State<'_, Arc<AppState>>) -> Result<(), ()> {
+    open_folder(&app, &state.data_dir.join("data")).map_err(|_| ())
 }
 
 /// Provide the per-session WebUI token exclusively to our trusted loopback WebUI origin
@@ -513,7 +502,7 @@ pub fn run() {
             let state_for_boot = Arc::clone(&shared_state);
             let app_for_boot = app.handle().clone();
             std::thread::spawn(move || {
-                let _ = boot_and_grant(&app_for_boot, &state_for_boot);
+                boot_and_grant(&app_for_boot, &state_for_boot);
             });
 
             Ok(())
@@ -521,6 +510,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             get_boot_state,
             retry_boot,
+            open_logs_folder,
             consume_session_token,
             open_data_dir,
             open_external_url,
@@ -562,8 +552,7 @@ mod tests {
     fn profile_and_published_state_are_independent_of_lifecycle_lock() {
         let state = AppState::new(paths::LaunchLayout {
             portable: true, data_dir: PathBuf::from("example/userdata"),
-            config_path: PathBuf::new(), node_bin: PathBuf::new(),
-            cli_entry: PathBuf::new(), bundled_apps_dir: None,
+            config_path: PathBuf::new(), exe_dir: PathBuf::new(), resource_dir: None,
         }, None);
         let _startup = state.supervisor.lock().unwrap();
         assert_eq!(state.data_dir, PathBuf::from("example/userdata"));
@@ -574,24 +563,13 @@ mod tests {
         state.publish(Some(info.clone()), None);
         assert_eq!(state.running_webui().unwrap().port, 52400);
         assert_eq!(serde_json::to_value(&state.boot_state.lock().unwrap().splash).unwrap(),
-            serde_json::json!({"loginUrl": info.login_url, "error": null}));
+            serde_json::json!({"stage": "opening", "loginUrl": info.login_url, "error": null}));
         assert!(state.claim_quit());
         assert!(!state.claim_quit());
         state.publish(Some(info), None);
         assert!(state.running_webui().is_none());
         assert!(state.boot_state.lock().unwrap().splash.login_url.is_none());
         assert_eq!(state.active_port.load(Ordering::SeqCst), 0);
-    }
-
-    #[test]
-    fn a_retry_claim_requires_a_new_failure() {
-        let mut boot = BootState::default();
-        assert!(!boot.claim_retry());
-        boot.error = Some("start failed".to_string());
-        assert!(boot.claim_retry());
-        assert!(!boot.claim_retry());
-        boot.login_url = Some("http://127.0.0.1:1234/login".to_string());
-        assert!(!boot.claim_retry());
     }
 
     #[test]

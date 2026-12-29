@@ -1,4 +1,5 @@
-use crate::paths::LaunchLayout;
+use crate::boot::{Failure, Reason, Stage};
+use crate::paths::{runtime_files, LaunchLayout};
 use crate::proxy::detect_system_proxy;
 use rand::rngs::OsRng;
 use rand::RngCore;
@@ -7,7 +8,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 #[cfg(target_os = "windows")]
 use std::os::windows::process::CommandExt;
@@ -30,10 +31,22 @@ struct ReadyPayload {
     port: u16,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Presence {
+    Starting,
+    Stopping,
+    Stopped,
+    Paused,
+    Thinking,
+    Reviewing,
+    Resting,
+    Autonomous,
+    Ready,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct DaemonOverviewSnapshot {
-    pub running: bool,
-    pub paused: bool,
+    pub presence: Presence,
     pub identity_name: Option<String>,
 }
 
@@ -41,7 +54,6 @@ pub struct WebUiSupervisor {
     layout: LaunchLayout,
     child: Option<Child>,
     info: Option<RunningWebUi>,
-    stderr_tail: Arc<Mutex<Vec<u8>>>,
 }
 
 impl WebUiSupervisor {
@@ -50,19 +62,20 @@ impl WebUiSupervisor {
             layout,
             child: None,
             info: None,
-            stderr_tail: Arc::new(Mutex::new(Vec::new())),
         }
     }
 
-    pub fn start(&mut self) -> Result<RunningWebUi, String> {
+    pub fn start(&mut self, waiting: impl FnOnce()) -> Result<RunningWebUi, Failure> {
         self.stop_gracefully();
+        let runtime = runtime_files(&self.layout)
+            .ok_or_else(|| Failure::new(Stage::Starting, Reason::RuntimeMissing))?;
 
         let token = generate_session_token();
         // The management process installs a reversible proxy dispatcher. Starting
         // with an environment proxy here would make switching back to direct impossible.
-        let mut cmd = Command::new(&self.layout.node_bin);
+        let mut cmd = Command::new(&runtime.node_bin);
         cmd.arg("--no-use-env-proxy")
-            .arg(&self.layout.cli_entry)
+            .arg(&runtime.cli_entry)
             .arg("webui")
             .arg("--desktop")
             .arg("--managed")
@@ -76,7 +89,7 @@ impl WebUiSupervisor {
         if self.layout.portable {
             cmd.arg("--portable");
         }
-        if let Some(bundled) = &self.layout.bundled_apps_dir {
+        if let Some(bundled) = &runtime.bundled_apps_dir {
             cmd.arg("--bundled-apps").arg(bundled);
         }
 
@@ -100,15 +113,17 @@ impl WebUiSupervisor {
             cmd.creation_flags(CREATE_NO_WINDOW);
         }
 
-        let mut child = cmd.spawn().map_err(|e| {
-            format!(
-                "Failed to launch bundled Node.js runtime ({}): {e}",
-                self.layout.node_bin.display()
-            )
+        let mut child = cmd.spawn().map_err(|err| {
+            let kind = if err.kind() == std::io::ErrorKind::NotFound {
+                Reason::RuntimeMissing
+            } else {
+                Reason::Launch
+            };
+            Failure::new(Stage::Starting, kind)
         })?;
+        waiting();
 
         let stderr_buf = Arc::new(Mutex::new(Vec::<u8>::new()));
-        self.stderr_tail = Arc::clone(&stderr_buf);
         let (stderr_done_tx, stderr_done_rx) = std::sync::mpsc::channel::<()>();
         if let Some(mut stderr) = child.stderr.take() {
             let sink = Arc::clone(&stderr_buf);
@@ -130,12 +145,13 @@ impl WebUiSupervisor {
             let _ = stderr_done_tx.send(());
         }
 
-        let stdout = child
-            .stdout
-            .take()
-            .ok_or_else(|| "Bundled runtime stdout pipe was unavailable.".to_string())?;
+        let Some(stdout) = child.stdout.take() else {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(Failure::new(Stage::Waiting, Reason::Interface));
+        };
 
-        let (tx, rx) = std::sync::mpsc::channel::<Result<ReadyPayload, String>>();
+        let (tx, rx) = std::sync::mpsc::channel::<Option<ReadyPayload>>();
         std::thread::spawn(move || {
             let mut reader = BufReader::new(stdout);
             let mut line = String::new();
@@ -150,58 +166,27 @@ impl WebUiSupervisor {
                         }
                         let text = line.trim_end_matches(&['\r', '\n'][..]);
                         if let Some(json_str) = text.strip_prefix("QIUYUE_WEBUI_READY ") {
-                            match serde_json::from_str::<ReadyPayload>(json_str) {
-                                Ok(payload) => {
-                                    signaled = true;
-                                    let _ = tx.send(Ok(payload));
-                                }
-                                Err(err) => {
-                                    let _ = tx.send(Err(format!("Invalid WebUI readiness JSON: {err}")));
-                                    return;
-                                }
-                            }
+                            signaled = true;
+                            let _ = tx.send(serde_json::from_str(json_str).ok());
                         }
                     }
-                    Err(err) => {
-                        if !signaled {
-                            let _ = tx.send(Err(format!("Failed reading WebUI stdout: {err}")));
-                        }
-                        return;
-                    }
+                    Err(_) => break,
                 }
-            }
-            if !signaled {
-                let _ = tx.send(Err("WebUI exited before signaling readiness.".to_string()));
             }
         });
 
         let ready = match rx.recv_timeout(Duration::from_secs(20)) {
-            Ok(Ok(payload)) => payload,
-            Ok(Err(err)) => {
-                // Allow a naturally exiting process a short grace window so we report its
-                // actual exit code and flush its stderr pipe before reading the tail.
+            Ok(Some(payload)) => payload,
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
                 let status = wait_or_kill_child(&mut child, Duration::from_secs(2));
                 let _ = stderr_done_rx.recv_timeout(Duration::from_millis(500));
-                let base_err = format_exit_error(&err, status);
-                let tail = read_bounded_utf8(&stderr_buf);
-                let msg = if tail.is_empty() {
-                    base_err
-                } else {
-                    format!("{base_err}\n{tail}")
-                };
-                return Err(msg);
+                return Err(Failure::exited(&read_bounded_utf8(&stderr_buf), status.and_then(|s| s.code())));
             }
-            Err(_) => {
+            other => {
                 let _ = child.kill();
                 let _ = child.wait();
-                let _ = stderr_done_rx.recv_timeout(Duration::from_millis(500));
-                let tail = read_bounded_utf8(&stderr_buf);
-                let msg = if tail.is_empty() {
-                    "Timed out waiting for local Qiuyue OS WebUI to start.".to_string()
-                } else {
-                    format!("Timed out waiting for local Qiuyue OS WebUI to start.\n{tail}")
-                };
-                return Err(msg);
+                let kind = if other.is_err() { Reason::Timeout } else { Reason::Interface };
+                return Err(Failure::new(Stage::Waiting, kind));
             }
         };
 
@@ -209,7 +194,7 @@ impl WebUiSupervisor {
         if ready.port == 0 || ready.url.trim_end_matches('/') != base {
             let _ = child.kill();
             let _ = child.wait();
-            return Err("Unexpected local WebUI address.".to_string());
+            return Err(Failure::new(Stage::Waiting, Reason::Interface));
         }
         let running = RunningWebUi {
             login_url: format!("{base}/login"),
@@ -267,29 +252,6 @@ fn wait_or_kill_child(child: &mut Child, grace: Duration) -> Option<ExitStatus> 
     }
     let _ = child.kill();
     child.wait().ok()
-}
-
-fn format_exit_code_detail(code: i32) -> String {
-    if code < 0 {
-        format!("exit code {code} / 0x{:08x}", code as u32)
-    } else {
-        format!("exit code {code}")
-    }
-}
-
-fn format_exit_error(err: &str, status: Option<ExitStatus>) -> String {
-    let Some(status) = status else {
-        return err.to_string();
-    };
-    let detail = match status.code() {
-        Some(code) => format_exit_code_detail(code),
-        None => status.to_string(),
-    };
-    if let Some(stem) = err.strip_suffix('.') {
-        format!("{stem} ({detail}).")
-    } else {
-        format!("{err} ({detail})")
-    }
 }
 
 fn append_bounded_bytes(buf: &mut Vec<u8>, data: &[u8], limit: usize) {
@@ -357,8 +319,9 @@ pub fn loopback_json_request(
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
     let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(3))
         .map_err(|e| format!("Failed connecting to local WebUI: {e}"))?;
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(20)));
-    let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
+    let timeout = if method == "GET" { 3 } else { 20 };
+    stream.set_read_timeout(Some(Duration::from_secs(timeout))).map_err(|e| e.to_string())?;
+    stream.set_write_timeout(Some(Duration::from_secs(timeout.min(5)))).map_err(|e| e.to_string())?;
 
     let payload = body.unwrap_or("");
     let mut req = format!(
@@ -413,17 +376,42 @@ pub fn loopback_json_request(
 
 pub fn fetch_daemon_overview(info: &RunningWebUi) -> Option<DaemonOverviewSnapshot> {
     let val = loopback_json_request(info.port, "GET", "/api/overview", &info.token, None).ok()?;
-    let running = val.get("daemon")?.get("running")?.as_bool()?;
-    let paused = running && val.get("status")?.get("paused")?.as_bool()?;
-    let identity_name = val
-        .get("identityName")
-        .and_then(|v| v.as_str())
-        .map(|s| s.to_string());
-    Some(DaemonOverviewSnapshot {
-        running,
-        paused,
-        identity_name,
-    })
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_millis() as u64;
+    overview_snapshot(&val, now)
+}
+
+// Reuse the tray's authenticated read. Only project coarse presence, never
+// wake titles, activity text, model output or private conversation history.
+fn overview_snapshot(val: &serde_json::Value, now: u64) -> Option<DaemonOverviewSnapshot> {
+    let running = val["daemon"]["running"].as_bool()?;
+    let status = &val["status"];
+    let service = val["service"]["ActiveState"].as_str();
+    let busy = |reason: &str| val["busy"].as_array().is_some_and(|list| list.iter().any(|v| v == reason));
+    let presence = if service == Some("deactivating") {
+        Presence::Stopping
+    } else if service == Some("activating") || (running && status["ready"] == false) {
+        Presence::Starting
+    } else if !running {
+        Presence::Stopped
+    } else if status["paused"].as_bool()? {
+        Presence::Paused
+    } else if busy("thinking") {
+        Presence::Thinking
+    } else if busy("reviewing") {
+        Presence::Reviewing
+    } else if busy("calling") {
+        Presence::Thinking
+    } else if status["lifeEnabled"] == true {
+        let resting = status["wakes"].as_array().is_some_and(|wakes| wakes.iter().any(|wake| {
+            wake["rest"] == true && wake["status"] == "pending" && wake["dueAt"].as_u64().is_some_and(|due| due > now)
+        }));
+        if resting { Presence::Resting } else { Presence::Autonomous }
+    } else {
+        Presence::Ready
+    };
+    let identity_name = val["identityName"].as_str().map(str::trim).filter(|s| !s.is_empty())
+        .map(|name| name.chars().filter(|c| !c.is_control()).take(40).collect());
+    Some(DaemonOverviewSnapshot { presence, identity_name })
 }
 
 pub fn send_pause_toggle(info: &RunningWebUi, pause: bool) -> Result<(), String> {
@@ -447,6 +435,7 @@ mod tests {
                 assert!(reader.read_line(&mut header).unwrap() > 0);
             }
             assert!(header.starts_with("GET /api/overview "));
+            assert!(header.contains("Authorization: Bearer test\r\n"));
             write!(socket, "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{body}").unwrap();
         });
         let result = fetch_daemon_overview(&RunningWebUi {
@@ -460,8 +449,36 @@ mod tests {
     fn incomplete_overview_is_not_evidence_of_running_or_stopped_state() {
         assert!(overview_response("{}").is_none());
         assert!(overview_response(r#"{"daemon":{"running":true},"status":null}"#).is_none());
-        assert!(!overview_response(r#"{"daemon":{"running":false}}"#).unwrap().running);
-        assert!(overview_response(r#"{"daemon":{"running":true},"status":{"paused":true}}"#).unwrap().paused);
+        assert_eq!(overview_response(r#"{"daemon":{"running":false}}"#).unwrap().presence, Presence::Stopped);
+        assert_eq!(overview_response(r#"{"daemon":{"running":true},"status":{"paused":true}}"#).unwrap().presence, Presence::Paused);
+    }
+
+    #[test]
+    fn overview_distinguishes_activity_rest_pause_and_autonomy() {
+        use serde_json::json;
+        let mut data = json!({
+            "identityName": "  小月  ", "daemon": {"running":true},
+            "status": {"paused":false, "lifeEnabled":true, "wakes":[
+                {"rest": true, "status":"pending", "dueAt":200, "title":"private"}
+            ]},
+        });
+        let phase = |data: &serde_json::Value| overview_snapshot(data, 100).unwrap().presence;
+        assert_eq!(phase(&data), Presence::Resting);
+        let after = overview_snapshot(&data, 200).unwrap();
+        assert_eq!(after.presence, Presence::Autonomous);
+        assert_eq!(after.identity_name.as_deref(), Some("小月"));
+        data["status"]["lifeEnabled"] = json!(false);
+        assert_eq!(phase(&data), Presence::Ready);
+        data["busy"] = json!(["reviewing", "calling"]);
+        assert_eq!(phase(&data), Presence::Reviewing);
+        data["busy"] = json!(["thinking"]);
+        assert_eq!(phase(&data), Presence::Thinking);
+        data["status"]["paused"] = json!(true);
+        assert_eq!(phase(&data), Presence::Paused);
+        data["status"]["ready"] = json!(false);
+        assert_eq!(phase(&data), Presence::Starting);
+        data["service"] = json!({"ActiveState": "deactivating"});
+        assert_eq!(phase(&data), Presence::Stopping);
     }
 
     #[test]
@@ -498,17 +515,7 @@ mod tests {
     }
 
     #[test]
-    fn formats_exit_codes_including_negative_windows_ntstatus() {
-        assert_eq!(format_exit_code_detail(0), "exit code 0");
-        assert_eq!(format_exit_code_detail(1), "exit code 1");
-        assert_eq!(
-            format_exit_code_detail(-1073741515),
-            "exit code -1073741515 / 0xc0000135"
-        );
-    }
-
-    #[test]
-    fn waits_for_exiting_child_and_formats_real_exit_status() {
+    fn waits_for_exiting_child_and_reports_real_exit_status() {
         #[cfg(target_os = "windows")]
         let mut child = Command::new("cmd").args(["/C", "exit", "42"]).spawn().unwrap();
         #[cfg(not(target_os = "windows"))]
@@ -516,9 +523,6 @@ mod tests {
 
         let status = wait_or_kill_child(&mut child, Duration::from_secs(2));
         assert_eq!(status.and_then(|s| s.code()), Some(42));
-        assert_eq!(
-            format_exit_error("WebUI exited before signaling readiness.", status),
-            "WebUI exited before signaling readiness (exit code 42)."
-        );
+        assert!(Failure::exited("", status.and_then(|s| s.code())).diagnostics.ends_with("exit code 42"));
     }
 }

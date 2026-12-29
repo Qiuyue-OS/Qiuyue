@@ -25,7 +25,7 @@ for (const result of ['denied', 'success', 'late rejection', 'late success']) {
     let attempt = 1;
     const invoke = async (cmd: string) => {
       if (cmd === 'retry_boot') { attempt++; return; }
-      return { error: `error ${attempt}` };
+      return { error: { kind: 'exited', diagnostics: `error ${attempt}` } };
     };
     let focused = '';
     for (const id of ['error', 'retry']) document.getElementById(id)!.addEventListener('focus', () => { focused = id; });
@@ -55,6 +55,45 @@ for (const result of ['denied', 'success', 'late rejection', 'late success']) {
     assert.equal(focused, 'retry');
   });
 }
+
+test('splash progress follows the supervisor through failure, opening logs and retry', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  for (const language of ['zh-CN', 'en']) {
+    const { document } = parseHTML(boot);
+    const zh = language === 'zh-CN';
+    const text = (id: string) => document.getElementById(id)!.textContent!;
+    const calls: string[] = [], visits: string[] = [];
+    let waiting = true, retried = false;
+    const invoke = async (cmd: string) => {
+      calls.push(cmd);
+      if (cmd === 'open_logs_folder') return;
+      if (cmd === 'retry_boot') { retried = true; return; }
+      if (waiting) return { stage: 'waiting' };
+      if (retried) return { stage: 'opening', loginUrl: 'http://127.0.0.1:55002/login' };
+      return { error: { kind: 'portBusy', diagnostics: 'Waiting / PortBusy' } };
+    };
+    runInNewContext(bootScript, {
+      window: { __TAURI_INTERNALS__: { invoke } }, document, navigator: { language },
+      location: { replace: (url: string) => visits.push(url) }, setTimeout, clearTimeout, URL,
+    });
+    assert.match(text('status'), /^1 \/ 3/);
+    t.mock.timers.tick(120);
+    await setImmediate();
+    assert.match(text('status'), zh ? /2 \/ 3 · 等待接口就绪/ : /2 \/ 3 · Waiting/);
+    waiting = false;
+    t.mock.timers.tick(240);
+    await setImmediate();
+    assert.equal(text('title'), zh ? '端口被占用' : 'Port in use');
+    assert.equal(text('error'), 'Waiting / PortBusy');
+    document.getElementById('logs')!.click();
+    await setImmediate();
+    assert.equal(calls.at(-1), 'open_logs_folder');
+    document.getElementById('retry')!.click();
+    await setImmediate();
+    assert.match(text('status'), /^3 \/ 3/);
+    assert.deepEqual(visits, ['http://127.0.0.1:55002/login']);
+  }
+});
 
 test('a lost splash reply leaves startup unconfirmed and Retry can open a late success without restarting', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
@@ -105,7 +144,7 @@ test('the splash presents recovery when IPC is unavailable and a single retry na
   shell.__TAURI_INTERNALS__ = { async invoke(command) {
     calls.push(command);
     if (command === 'retry_boot') { retried = true; return null; }
-    return retried ? { loginUrl: 'http://127.0.0.1:55001/login' } : { error: 'Node runtime unavailable' };
+    return retried ? { loginUrl: 'http://127.0.0.1:55001/login' } : { error: { kind: 'runtimeMissing', diagnostics: 'RuntimeMissing' } };
   } };
   button.click();
   await tick(300);

@@ -81,6 +81,15 @@ function mount(t: TestContext, desktop = false) {
     requests: () => requests, focused: () => focused };
 }
 
+test('mini chat never presents main-window controls or requests native permissions', async t => {
+  const { show, element, ipc, calls } = mount(t, true);
+  Object.assign(ipc, { metadata: { currentWindow: { label: 'mini' } } });
+  await show();
+  assert.equal(element('.life-pin'), null);
+  assert.equal(element('[aria-label="Desk companion and alerts"]'), null);
+  assert.deepEqual(calls, []);
+});
+
 test('only the desktop operator can change native window state, Escape and chat restore the full window', async t => {
   const { show, calls, chats, click, element, dom } = mount(t, true);
   await show({ operator: false });

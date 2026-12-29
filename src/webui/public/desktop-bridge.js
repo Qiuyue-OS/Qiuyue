@@ -3,9 +3,10 @@ import { failed, t } from './lib.js';
 /** Thin browser-side bridge to Tauri v2 IPC commands; safely degrades to no-ops in ordinary browsers. */
 
 function tauriInvoke() {
-  return typeof window !== 'undefined' && typeof window.__TAURI_INTERNALS__?.invoke === 'function'
-    ? window.__TAURI_INTERNALS__.invoke
-    : null;
+  const bridge = typeof window !== 'undefined' && window.__TAURI_INTERNALS__;
+  // Only the main window has desktop permissions. The mini chat uses ordinary Life controls.
+  if (bridge?.metadata?.currentWindow?.label === 'mini') return null;
+  return typeof bridge?.invoke === 'function' ? bridge.invoke : null;
 }
 
 export function isDesktopShell() {
