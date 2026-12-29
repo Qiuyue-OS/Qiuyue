@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { closeSync, existsSync, openSync, readSync, statSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { conversationRef, parseConversationRef, type ConversationType } from '../identity.js';
+import { OPENING_LIFE_WAKES } from '../domain.js';
 import { createConfigAppRegistry, type Config } from '../config.js';
 import { DEFAULT_LOCAL_CHAT_APP_ID } from '../init.js';
 import { DrawingLibrary, drawingIdPattern, type GalleryDrawing } from '../apps/gallery/store.js';
@@ -274,6 +275,8 @@ interface PaginationCursor {
   scope: string; // serialized filter scope, conversation key, or life-feed category
   at: number;
   id: string;
+  anchorStream?: 'event' | 'action';
+  anchorRowid?: number;
   dbChangeCounterAtIssue: number;
   dbSizeAtIssue: string;
   maxEventRowidAtIssue: number;
@@ -303,6 +306,8 @@ function decodeCursor(raw: string, expectedKind: PaginationCursor['kind']): Pagi
       || typeof parsed.maxActionRowidAtIssue !== 'number' || !Number.isSafeInteger(parsed.maxActionRowidAtIssue)
       || typeof parsed.anchorFingerprint !== 'string'
       || typeof parsed.prefixCountAtOrBeforeAnchor !== 'number' || !Number.isSafeInteger(parsed.prefixCountAtOrBeforeAnchor)
+      || (parsed.anchorStream !== undefined && parsed.anchorStream !== 'event' && parsed.anchorStream !== 'action')
+      || (parsed.anchorRowid !== undefined && (typeof parsed.anchorRowid !== 'number' || !Number.isSafeInteger(parsed.anchorRowid) || parsed.anchorRowid < 1))
     ) return undefined;
     return parsed as PaginationCursor;
   } catch {
@@ -377,20 +382,31 @@ function isChatSendAction(kind: string, chatAction: unknown): boolean {
   return SEND_OP_RE.test(actionOperation(kind));
 }
 
+function safeIntMessageId(msgId: string): number | null {
+  if (!/^-?(?:0|[1-9]\d*)$/.test(msgId)) return null;
+  const n = Number(msgId);
+  return Number.isSafeInteger(n) && String(n) === msgId ? n : null;
+}
+
 function extractActionMessageId(result: unknown): string | undefined {
   if (!result || typeof result !== 'object') return undefined;
   const r = result as Record<string, unknown>;
   if (r.redacted === true) return undefined;
   if (typeof r.message_id === 'string' && r.message_id) return r.message_id;
-  if (typeof r.message_id === 'number') return String(r.message_id);
+  if (typeof r.message_id === 'number' && Number.isSafeInteger(r.message_id)) return String(r.message_id);
   if (typeof r.id === 'string' && r.id) return r.id;
-  if (typeof r.id === 'number') return String(r.id);
-  if (Array.isArray(r) && r[0]?.message_id != null) return String(r[0].message_id);
+  if (typeof r.id === 'number' && Number.isSafeInteger(r.id)) return String(r.id);
+  if (Array.isArray(r) && r[0]?.message_id != null) {
+    const first = r[0].message_id;
+    if (typeof first === 'string' && first) return first;
+    if (typeof first === 'number' && Number.isSafeInteger(first)) return String(first);
+  }
   if (r.originalResult && typeof r.originalResult === 'object') {
     const orig = r.originalResult as Record<string, unknown>;
     if (typeof orig.message_id === 'string' && orig.message_id) return orig.message_id;
-    if (typeof orig.message_id === 'number') return String(orig.message_id);
+    if (typeof orig.message_id === 'number' && Number.isSafeInteger(orig.message_id)) return String(orig.message_id);
     if (typeof orig.id === 'string' && orig.id) return orig.id;
+    if (typeof orig.id === 'number' && Number.isSafeInteger(orig.id)) return String(orig.id);
   }
   return undefined;
 }
@@ -1026,38 +1042,56 @@ export function readConversationMessagesReadOnly(
     };
 
     const anchorEventStmt = db.prepare(`
-      SELECT id, at, text, actor_ref, source, payload FROM events
+      SELECT rowid, id, at, text, actor_ref, source, payload FROM events
       WHERE id=? AND conversation_ref=? AND kind='message'
     `);
     const anchorActionStmt = db.prepare(`
-      SELECT id, created_at, kind, status, args, result, chat_action FROM actions
+      SELECT rowid, id, created_at, kind, status, args, result, chat_action FROM actions
       WHERE id=? AND conversation=?
     `);
-    const countEventsAtOrBeforeStmt = db.prepare(`
+    const countEventsBeforeStmt = db.prepare(`
+      SELECT count(*) AS n FROM events
+      WHERE conversation_ref=? AND kind='message' AND at<?
+    `);
+    const countEventsAtOrBeforeRowidStmt = db.prepare(`
       SELECT count(*) AS n FROM events
       WHERE conversation_ref=? AND kind='message'
-        AND (at<? OR (at=? AND id<=?))
+        AND (at<? OR (at=? AND rowid<=?))
     `);
-    const countActionsAtOrBeforeStmt = db.prepare(`
+    const countActionsAtOrBeforeAtStmt = db.prepare(`
+      SELECT count(*) AS n FROM actions
+      WHERE conversation=? AND created_at<=?
+    `);
+    const countActionsAtOrBeforeRowidStmt = db.prepare(`
       SELECT count(*) AS n FROM actions
       WHERE conversation=?
-        AND (created_at<? OR (created_at=? AND id<=?))
+        AND (created_at<? OR (created_at=? AND rowid<=?))
     `);
-    const prefixCountAtOrBefore = (at: number, id: string) =>
-      Number(countEventsAtOrBeforeStmt.get(chatRef, at, at, id)?.n ?? 0)
-      + Number(countActionsAtOrBeforeStmt.get(chatRef, at, at, id)?.n ?? 0);
+    // Total order descending: (at DESC, streamRank DESC [event=1, action=0], rowid DESC).
+    // Rows strictly older than or equal to anchor (at, stream, rowid):
+    const prefixCountAtOrBefore = (at: number, stream: 'event' | 'action', rowid: number) =>
+      stream === 'event'
+        ? Number(countEventsAtOrBeforeRowidStmt.get(chatRef, at, at, rowid)?.n ?? 0)
+          + Number(countActionsAtOrBeforeAtStmt.get(chatRef, at)?.n ?? 0)
+        : Number(countEventsBeforeStmt.get(chatRef, at)?.n ?? 0)
+          + Number(countActionsAtOrBeforeRowidStmt.get(chatRef, at, at, rowid)?.n ?? 0);
 
     const deliveryStatusOf = (status: string): 'success' | 'failed' | 'unknown' | 'pending' =>
       status === 'success' ? 'success' : status === 'failed' ? 'failed' : status === 'pending' ? 'pending' : 'unknown';
 
     if (cursor) {
+      if (!cursor.anchorStream || !cursor.anchorRowid) {
+        throw new RevisionMismatchError(revision, 'Conversation cursor format upgraded; reload required.');
+      }
       let anchorFp: string | undefined;
-      if (cursor.id.startsWith('a:')) {
+      let anchorRowid: number | undefined;
+      if (cursor.anchorStream === 'action') {
         const row = anchorActionStmt.get(cursor.id, chatRef) as Record<string, any> | undefined;
         if (row && isChatSendAction(String(row.kind), row.chat_action)) {
           const args = safeParse<Record<string, any>>(row.args, {});
           const result = row.result ? safeParse<Record<string, any>>(row.result, {}) : {};
           const text = result?.redacted ? '' : scrubText(extractActionText(args), secrets, 4000);
+          anchorRowid = Number(row.rowid);
           anchorFp = messageItemFingerprint({
             id: String(row.id),
             at: Number(row.created_at),
@@ -1071,6 +1105,7 @@ export function readConversationMessagesReadOnly(
         if (row && belongsToInstance(row.source == null ? null : String(row.source), inst.instanceId)) {
           const evSource = row.source ? safeParse<Record<string, any>>(row.source, {}) : {};
           const actorRef = row.actor_ref ? String(row.actor_ref) : null;
+          anchorRowid = Number(row.rowid);
           anchorFp = messageItemFingerprint({
             id: String(row.id),
             at: Number(row.at),
@@ -1080,11 +1115,13 @@ export function readConversationMessagesReadOnly(
           });
         }
       }
-      if (!anchorFp) throw new RevisionMismatchError(revision, 'Conversation anchor missing; reload required.');
+      if (!anchorFp || anchorRowid !== cursor.anchorRowid) {
+        throw new RevisionMismatchError(revision, 'Conversation anchor missing; reload required.');
+      }
       if (anchorFp !== cursor.anchorFingerprint) {
         throw new RevisionMismatchError(revision, 'Conversation anchor changed; reload required.');
       }
-      if (prefixCountAtOrBefore(cursor.at, cursor.id) !== cursor.prefixCountAtOrBeforeAnchor) {
+      if (prefixCountAtOrBefore(cursor.at, cursor.anchorStream, cursor.anchorRowid) !== cursor.prefixCountAtOrBeforeAnchor) {
         throw new RevisionMismatchError(revision, 'Conversation history changed before anchor; reload required.');
       }
     }
@@ -1106,10 +1143,9 @@ export function readConversationMessagesReadOnly(
         AND (at<? OR (at=? AND rowid<?))
       ORDER BY at DESC, rowid DESC LIMIT ?
     `);
-    const evAfterAnchorStmt = db.prepare(`
+    const evBeforeAtStmt = db.prepare(`
       SELECT rowid, id, at, text, actor_ref, source, payload FROM events
-      WHERE conversation_ref=? AND kind='message'
-        AND at<=?
+      WHERE conversation_ref=? AND kind='message' AND at<?
       ORDER BY at DESC, rowid DESC LIMIT ?
     `);
     const actStartStmt = db.prepare(`
@@ -1123,22 +1159,30 @@ export function readConversationMessagesReadOnly(
         AND (created_at<? OR (created_at=? AND rowid<?))
       ORDER BY created_at DESC, rowid DESC LIMIT ?
     `);
-    const actAfterAnchorStmt = db.prepare(`
+    const actAtOrBeforeAtStmt = db.prepare(`
       SELECT rowid, id, created_at, kind, status, args, result, chat_action FROM actions
-      WHERE conversation=?
-        AND created_at<=?
+      WHERE conversation=? AND created_at<=?
       ORDER BY created_at DESC, rowid DESC LIMIT ?
     `);
-    // Cross-page echo check uses existing partial indexes `action_message` / `action_resolved_message`.
+    // Cross-page echo check matches all adapter receipt ID fields losslessly (string + safe integer).
     const hasSentActionStmt = db.prepare(`
-      SELECT 1 FROM actions
-      WHERE status='success' AND conversation=? AND json_extract(result,'$.message_id')=?
-      LIMIT 1
-    `);
-    const hasResolvedSentActionStmt = db.prepare(`
-      SELECT 1 FROM actions
-      WHERE status='success' AND conversation=? AND json_extract(result,'$.originalResult.message_id')=?
-      LIMIT 1
+      SELECT kind, chat_action, result FROM actions
+      WHERE status='success' AND conversation=?
+        AND (
+          json_extract(result,'$.message_id')=?
+          OR json_extract(result,'$.id')=?
+          OR json_extract(result,'$.originalResult.message_id')=?
+          OR json_extract(result,'$.originalResult.id')=?
+          OR json_extract(result,'$[0].message_id')=?
+          OR (? IS NOT NULL AND (
+            json_extract(result,'$.message_id')=?
+            OR json_extract(result,'$.id')=?
+            OR json_extract(result,'$.originalResult.message_id')=?
+            OR json_extract(result,'$.originalResult.id')=?
+            OR json_extract(result,'$[0].message_id')=?
+          ))
+        )
+      LIMIT 16
     `);
 
     type RawEntry =
@@ -1148,17 +1192,23 @@ export function readConversationMessagesReadOnly(
     let evBuf: Record<string, any>[] = [];
     let evIdx = 0;
     let evDone = false;
-    let evMark: { at: number; rowid: number } | null = null;
+    let evMark: { at: number; rowid: number } | null =
+      cursor?.anchorStream === 'event' && cursor.anchorRowid
+        ? { at: cursor.at, rowid: cursor.anchorRowid }
+        : null;
 
     let actBuf: Record<string, any>[] = [];
     let actIdx = 0;
     let actDone = false;
-    let actMark: { at: number; rowid: number } | null = null;
+    let actMark: { at: number; rowid: number } | null =
+      cursor?.anchorStream === 'action' && cursor.anchorRowid
+        ? { at: cursor.at, rowid: cursor.anchorRowid }
+        : null;
 
     const refillEvents = () => {
       if (evDone) return;
       const rows = !evMark
-        ? (cursor ? evAfterAnchorStmt.all(chatRef, cursor.at, batchSize) : evStartStmt.all(chatRef, batchSize))
+        ? (cursor?.anchorStream === 'action' ? evBeforeAtStmt.all(chatRef, cursor.at, batchSize) : evStartStmt.all(chatRef, batchSize))
         : evNextStmt.all(chatRef, evMark.at, evMark.at, evMark.rowid, batchSize);
       evBuf = rows as Record<string, any>[];
       evIdx = 0;
@@ -1171,7 +1221,7 @@ export function readConversationMessagesReadOnly(
     const refillActions = () => {
       if (actDone) return;
       const rows = !actMark
-        ? (cursor ? actAfterAnchorStmt.all(chatRef, cursor.at, batchSize) : actStartStmt.all(chatRef, batchSize))
+        ? (cursor?.anchorStream === 'event' ? actAtOrBeforeAtStmt.all(chatRef, cursor.at, batchSize) : actStartStmt.all(chatRef, batchSize))
         : actNextStmt.all(chatRef, actMark.at, actMark.at, actMark.rowid, batchSize);
       actBuf = rows as Record<string, any>[];
       actIdx = 0;
@@ -1196,15 +1246,26 @@ export function readConversationMessagesReadOnly(
     const seenSentMessageIds = new Set<string>();
     const isEchoOfSentAction = (msgId: string): boolean => {
       if (seenSentMessageIds.has(msgId)) return true;
-      const found = Boolean(hasSentActionStmt.get(chatRef, msgId) || hasResolvedSentActionStmt.get(chatRef, msgId));
+      const numId = safeIntMessageId(msgId);
+      const rows = hasSentActionStmt.all(
+        chatRef,
+        msgId, msgId, msgId, msgId, msgId,
+        numId, numId, numId, numId, numId, numId,
+      ) as Record<string, any>[];
+      const found = rows.some(row => {
+        if (!isChatSendAction(String(row.kind), row.chat_action)) return false;
+        const result = row.result ? safeParse<Record<string, any>>(row.result, {}) : {};
+        return extractActionMessageId(result) === msgId;
+      });
       if (found) seenSentMessageIds.add(msgId);
       return found;
     };
 
-    // Strict binary tie-break comparator matching SQLite BINARY collation on (at, id).
-    const isStrictlyBeforeCursor = (at: number, id: string): boolean => {
-      if (!cursor) return true;
-      return at < cursor.at || (at === cursor.at && id < cursor.id);
+    // Total order descending matching SQLite index order: (at DESC, streamRank DESC [event=1, action=0], rowid DESC).
+    const isEventNewer = (e: RawEntry, a: RawEntry): boolean => {
+      if (e.at !== a.at) return e.at > a.at;
+      // Same timestamp: event (rank 1) precedes action (rank 0).
+      return true;
     };
 
     const selectedEntries: RawEntry[] = [];
@@ -1213,17 +1274,14 @@ export function readConversationMessagesReadOnly(
       const a = peekAction();
       if (!e && !a) break;
 
-      // Pick the newer entry by (at DESC, id DESC).
       let pick: RawEntry;
-      if (e && (!a || e.at > a.at || (e.at === a.at && e.id > a.id))) {
+      if (e && (!a || isEventNewer(e, a))) {
         pick = e;
         evIdx++;
       } else {
         pick = a!;
         actIdx++;
       }
-
-      if (!isStrictlyBeforeCursor(pick.at, pick.id)) continue;
 
       if (pick.stream === 'action') {
         if (!isChatSendAction(String(pick.row.kind), pick.row.chat_action)) continue;
@@ -1259,7 +1317,7 @@ export function readConversationMessagesReadOnly(
       }
     };
 
-    const pageItemsWithMeta: { item: ConversationMessageItem; fp: string; replySameChat: boolean }[] = [];
+    const pageItemsWithMeta: { item: ConversationMessageItem; fp: string; replySameChat: boolean; stream: 'event' | 'action'; rowid: number }[] = [];
     for (const entry of pageEntries) {
       if (entry.stream === 'action') {
         const row = entry.row;
@@ -1293,6 +1351,8 @@ export function readConversationMessagesReadOnly(
           item,
           fp: messageItemFingerprint({ id: item.id, at: item.at, speakerRole: item.speakerRole, text: item.text, deliveryStatus }),
           replySameChat: replyInfo?.sameChat ?? false,
+          stream: entry.stream,
+          rowid: entry.rowid,
         });
       } else {
         const row = entry.row;
@@ -1328,6 +1388,8 @@ export function readConversationMessagesReadOnly(
           item,
           fp: messageItemFingerprint({ id: item.id, at: item.at, speakerRole: item.speakerRole, text: item.text, deliveryStatus: null }),
           replySameChat: replyInfo?.sameChat ?? false,
+          stream: entry.stream,
+          rowid: entry.rowid,
         });
       }
     }
@@ -1337,20 +1399,39 @@ export function readConversationMessagesReadOnly(
     const lookupQuoteEventStmt = db.prepare(`
       SELECT at, text, actor_ref, source, payload FROM events
       WHERE conversation_ref=? AND kind='message'
-        AND (json_extract(source,'$.messageId')=? OR json_extract(payload,'$.message_id')=?)
+        AND (
+          json_extract(source,'$.messageId')=?
+          OR json_extract(payload,'$.message_id')=?
+          OR (? IS NOT NULL AND json_extract(payload,'$.message_id')=?)
+        )
       ORDER BY at DESC, rowid DESC LIMIT 8
     `);
     const lookupQuoteActionStmt = db.prepare(`
       SELECT created_at, kind, args, result, chat_action FROM actions
-      WHERE status='success' AND conversation=? AND json_extract(result,'$.message_id')=?
-      ORDER BY created_at DESC, rowid DESC LIMIT 4
+      WHERE status='success' AND conversation=?
+        AND (
+          json_extract(result,'$.message_id')=?
+          OR json_extract(result,'$.id')=?
+          OR json_extract(result,'$.originalResult.message_id')=?
+          OR json_extract(result,'$.originalResult.id')=?
+          OR json_extract(result,'$[0].message_id')=?
+          OR (? IS NOT NULL AND (
+            json_extract(result,'$.message_id')=?
+            OR json_extract(result,'$.id')=?
+            OR json_extract(result,'$.originalResult.message_id')=?
+            OR json_extract(result,'$.originalResult.id')=?
+            OR json_extract(result,'$[0].message_id')=?
+          ))
+        )
+      ORDER BY created_at DESC, rowid DESC LIMIT 8
     `);
     const quoteCache = new Map<string, { speakerName: string | null; text: string } | null>();
     const resolveQuote = (msgId: string): { speakerName: string | null; text: string } | null => {
       if (quoteCache.has(msgId)) return quoteCache.get(msgId)!;
       let best: { at: number; speakerName: string | null; text: string } | null = pageByMessageId.get(msgId) ?? null;
+      const numId = safeIntMessageId(msgId);
 
-      for (const row of lookupQuoteEventStmt.all(chatRef, msgId, msgId) as Record<string, any>[]) {
+      for (const row of lookupQuoteEventStmt.all(chatRef, msgId, msgId, numId, numId) as Record<string, any>[]) {
         if (!belongsToInstance(row.source == null ? null : String(row.source), inst.instanceId)) continue;
         const at = Number(row.at);
         if (best && at <= best.at) break;
@@ -1367,11 +1448,16 @@ export function readConversationMessagesReadOnly(
         break;
       }
 
-      for (const row of lookupQuoteActionStmt.all(chatRef, msgId) as Record<string, any>[]) {
+      for (const row of lookupQuoteActionStmt.all(
+        chatRef,
+        msgId, msgId, msgId, msgId, msgId,
+        numId, numId, numId, numId, numId, numId,
+      ) as Record<string, any>[]) {
         if (!isChatSendAction(String(row.kind), row.chat_action)) continue;
+        const result = row.result ? safeParse<Record<string, any>>(row.result, {}) : {};
+        if (extractActionMessageId(result) !== msgId) continue;
         const at = Number(row.created_at);
         if (best && at <= best.at) break;
-        const result = row.result ? safeParse<Record<string, any>>(row.result, {}) : {};
         if (result?.redacted) break;
         const args = safeParse<Record<string, any>>(row.args, {});
         best = {
@@ -1407,12 +1493,14 @@ export function readConversationMessagesReadOnly(
         scope: rawKey,
         at: oldest.item.at,
         id: oldest.item.id,
+        anchorStream: oldest.stream,
+        anchorRowid: oldest.rowid,
         dbChangeCounterAtIssue: fp.changeCounter,
         dbSizeAtIssue: fp.size,
         maxEventRowidAtIssue: fp.maxEventRowid,
         maxActionRowidAtIssue: fp.maxActionRowid,
         anchorFingerprint: oldest.fp,
-        prefixCountAtOrBeforeAnchor: prefixCountAtOrBefore(oldest.item.at, oldest.item.id),
+        prefixCountAtOrBeforeAnchor: prefixCountAtOrBefore(oldest.item.at, oldest.stream, oldest.rowid),
       });
     }
 
@@ -1508,16 +1596,23 @@ function extractEventInlineSources(row: Record<string, any>): string[] {
  * - Per-request memoization has NO global gallery-size cap; only per-trace cycles and depth fail closed.
  * - Indexed primary-key / `sources` / `event_derivations` lookups only (zero full-table scans).
  */
+const OPENING_LIFE_WAKE_TITLES = new Set<string>([
+  OPENING_LIFE_WAKES.firstStart,
+  OPENING_LIFE_WAKES.switchedOn,
+]);
+
 function createAutonomousProvenanceVerifier(db: DatabaseSync, gallery: DrawingLibrary) {
   const memo = new Map<string, boolean>();
   const eventStmt = db.prepare('SELECT id, kind, source_key, status, conversation_ref, actor_ref, source, payload FROM events WHERE id=?');
   const memoryStmt = db.prepare('SELECT id, kind, active, fictional, conversations_json, scope FROM memories WHERE id=?');
-  const wakeStmt = db.prepare('SELECT id, kind, rest, status, watch FROM wakes WHERE id=?');
+  const wakeStmt = db.prepare('SELECT id, title, kind, rest, status, watch FROM wakes WHERE id=?');
   const pursuitStmt = db.prepare('SELECT id, fictional FROM pursuits WHERE id=?');
   const sourcesStmt = db.prepare('SELECT source_id FROM sources WHERE owner_id=?');
+  const rawSourceCountStmt = db.prepare('SELECT count(*) AS n FROM sources WHERE owner_id=?');
   const completionsStmt = db.prepare('SELECT id, kind, source_key, status, conversation_ref, actor_ref, source, payload FROM events WHERE source_key IN (?,?,?)');
   const hasDerivations = Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='event_derivations'").get());
   const derivOriginsStmt = hasDerivations ? db.prepare('SELECT origin_id FROM event_derivations WHERE derived_id=?') : undefined;
+  const rawDerivCountStmt = hasDerivations ? db.prepare('SELECT count(*) AS n FROM event_derivations WHERE derived_id=?') : undefined;
 
   function collectTableLinks(ownerId: string, out: Set<string>): void {
     for (const row of sourcesStmt.all(ownerId)) {
@@ -1702,14 +1797,24 @@ function createAutonomousProvenanceVerifier(db: DatabaseSync, gallery: DrawingLi
             || (Array.isArray(watch?.conversations) && watch.conversations.length > 0);
           if (hasSocialWatch) { ok = false; }
           else {
-            const parents = new Set<string>();
-            collectTableLinks(id, parents);
-            // Require explicit verified autonomous sources for scheduled wakes (prevents un-evidenced or forgotten-source wakes passing).
-            if (parents.size === 0) { ok = false; }
-            else {
-              ok = true;
-              for (const p of parents) {
-                if (!verifyNode(p, depth + 1, visiting)) { ok = false; break; }
+            // Check raw sources/derivation row counts BEFORE any filtering or resolution so
+            // dangling, empty-string, or unparseable source rows are NEVER treated as "no sources".
+            const rawSourceCount = Number(rawSourceCountStmt.get(id)?.n ?? 0)
+              + (rawDerivCountStmt ? Number(rawDerivCountStmt.get(id)?.n ?? 0) : 0);
+            if (rawSourceCount === 0) {
+              // Option A: accept only runtime-created opening life plans (no sources, non-rest, no watch, exact constant title).
+              ok = wake.rest === 0
+                && wake.watch === null
+                && OPENING_LIFE_WAKE_TITLES.has(String(wake.title));
+            } else {
+              const parents = new Set<string>();
+              collectTableLinks(id, parents);
+              if (parents.size === 0) { ok = false; }
+              else {
+                ok = true;
+                for (const p of parents) {
+                  if (!verifyNode(p, depth + 1, visiting)) { ok = false; break; }
+                }
               }
             }
           }

@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { initStoreSchema } from '../src/store/schema.js';
+import { OPENING_LIFE_WAKES } from '../src/domain.js';
 import { conversationRef, personRef } from '../src/identity.js';
 import { DrawingLibrary } from '../src/apps/gallery/store.js';
 import { WebUi } from '../src/webui/server.js';
@@ -1408,6 +1409,259 @@ test('cross-page echo dedup, on-demand cross-page quotes, edited latest version 
     assert.equal(localReply.replyTo?.text, 'A-v2', 'quote must resolve latest edited version A-v2');
     const crossReply = collected.find(x => x.id === 'a:ga-reply-cross');
     assert.equal(crossReply.replyTo?.text, '', 'explicit cross-chat reply must NOT bind to Group A message 88');
+  } finally {
+    await env.close();
+  }
+});
+
+test('P1-1 Option A: opening life wakes (firstStart/switchedOn) accepted only with zero raw sources, non-rest, watch=NULL, exact title', async () => {
+  const env = await createEnv();
+  try {
+    const db = new DatabaseSync(env.dbPath);
+    initStoreSchema(db, true);
+    const t = Date.now() - 300_000;
+    const chatRef = conversationRef({ platform: 'local', accountId: 'desk' }, 'private', 'main');
+    const owner = personRef('local', 'owner');
+
+    const insertWake = (id: string, title: string, opts: { rest?: number; watch?: string | null; status?: string; dueAt?: number } = {}) => {
+      db.prepare('INSERT INTO wakes(id,title,kind,due_at,status,rest,watch) VALUES (?,?,?,?,?,?,?)')
+        .run(id, title, 'life', opts.dueAt ?? t, opts.status ?? 'done', opts.rest ?? 0, opts.watch ?? null);
+    };
+    const link = (ownerId: string, sourceId: string) => {
+      db.prepare('INSERT OR IGNORE INTO sources VALUES (?,?)').run(ownerId, sourceId);
+    };
+    const insertNote = (id: string, title: string, at: number, sourceId: string) => {
+      db.prepare("INSERT INTO memories(id,kind,title,content,importance,subjects,conversations_json,fictional,active,created_at,scope) VALUES (?,?,?,?,?,?,?,?,?,?,?)")
+        .run(id, 'note', title, `Body for ${title}`, 5, '[]', '[]', 0, 1, at, 'global');
+      link(id, sourceId);
+    };
+
+    // 1. Positive: firstStart opening wake -> due wake event -> diary + follow-up rest wake (done)
+    insertWake('w:open-first', OPENING_LIFE_WAKES.firstStart, { dueAt: t });
+    insertEvent(db, { id: 'e:wake-open-first', kind: 'wake', at: t + 1000, text: 'due', payload: { wakeId: 'w:open-first', wakeKind: 'life', dueAt: t } });
+    db.prepare('UPDATE events SET source_key=? WHERE id=?').run('w:open-first', 'e:wake-open-first');
+    link('e:wake-open-first', 'w:open-first');
+    insertNote('m:open-first-diary', 'FirstStartDiary', t + 2000, 'e:wake-open-first');
+    insertWake('w:open-first-rest', 'ShortRestAfterFirst', { rest: 1, dueAt: t + 3000, status: 'done' });
+    link('w:open-first-rest', 'e:wake-open-first');
+
+    // 2. Positive: switchedOn opening wake -> due wake event -> diary
+    insertWake('w:open-switch', OPENING_LIFE_WAKES.switchedOn, { dueAt: t + 4000 });
+    insertEvent(db, { id: 'e:wake-open-switch', kind: 'wake', at: t + 5000, text: 'due', payload: { wakeId: 'w:open-switch', wakeKind: 'life', dueAt: t + 4000 } });
+    db.prepare('UPDATE events SET source_key=? WHERE id=?').run('w:open-switch', 'e:wake-open-switch');
+    link('e:wake-open-switch', 'w:open-switch');
+    insertNote('m:open-switch-diary', 'SwitchedOnDiary', t + 6000, 'e:wake-open-switch');
+
+    // 3. Negative: exact OPENING_LIFE_WAKES title BUT commissioned from chat (raw sources count > 0)
+    insertEvent(db, { id: 'e:chat-src', at: t + 7000, text: 'plan something', conversation: chatRef, actor: owner, source: { platform: 'local', accountId: 'desk', instance: 'local_main', own: false, conversation: chatRef } });
+    insertWake('w:fake-chat-title', OPENING_LIFE_WAKES.firstStart, { dueAt: t + 8000 });
+    link('w:fake-chat-title', 'e:chat-src');
+    insertEvent(db, { id: 'e:wake-fake-chat', kind: 'wake', at: t + 9000, text: 'due', payload: { wakeId: 'w:fake-chat-title', wakeKind: 'life', dueAt: t + 8000 } });
+    db.prepare('UPDATE events SET source_key=? WHERE id=?').run('w:fake-chat-title', 'e:wake-fake-chat');
+    link('e:wake-fake-chat', 'w:fake-chat-title');
+    insertNote('m:bad-chat-title', 'BadChatTitleDiary', t + 10000, 'e:wake-fake-chat');
+
+    // 4. Negative: exact OPENING_LIFE_WAKES title BUT has a dangling/empty source row (raw count > 0!)
+    insertWake('w:fake-dangling', OPENING_LIFE_WAKES.firstStart, { dueAt: t + 11000 });
+    link('w:fake-dangling', '');
+    insertEvent(db, { id: 'e:wake-fake-dangling', kind: 'wake', at: t + 12000, text: 'due', payload: { wakeId: 'w:fake-dangling', wakeKind: 'life', dueAt: t + 11000 } });
+    db.prepare('UPDATE events SET source_key=? WHERE id=?').run('w:fake-dangling', 'e:wake-fake-dangling');
+    link('e:wake-fake-dangling', 'w:fake-dangling');
+    insertNote('m:bad-dangling', 'BadDanglingDiary', t + 13000, 'e:wake-fake-dangling');
+
+    // 5. Negative: exact OPENING_LIFE_WAKES title BUT rest=1
+    insertWake('w:fake-rest', OPENING_LIFE_WAKES.firstStart, { rest: 1, dueAt: t + 14000, status: 'done' });
+    insertEvent(db, { id: 'e:wake-fake-rest', kind: 'wake', at: t + 15000, text: 'due', payload: { wakeId: 'w:fake-rest', wakeKind: 'life', dueAt: t + 14000 } });
+    db.prepare('UPDATE events SET source_key=? WHERE id=?').run('w:fake-rest', 'e:wake-fake-rest');
+    link('e:wake-fake-rest', 'w:fake-rest');
+    insertNote('m:bad-rest', 'BadRestDiary', t + 16000, 'e:wake-fake-rest');
+
+    // 6. Negative: exact OPENING_LIFE_WAKES title BUT watch IS NOT NULL
+    insertWake('w:fake-watch', OPENING_LIFE_WAKES.switchedOn, { watch: JSON.stringify({ keywords: ['ping'] }), dueAt: t + 17000 });
+    insertEvent(db, { id: 'e:wake-fake-watch', kind: 'wake', at: t + 18000, text: 'due', payload: { wakeId: 'w:fake-watch', wakeKind: 'life', dueAt: t + 17000 } });
+    db.prepare('UPDATE events SET source_key=? WHERE id=?').run('w:fake-watch', 'e:wake-fake-watch');
+    link('e:wake-fake-watch', 'w:fake-watch');
+    insertNote('m:bad-watch', 'BadWatchDiary', t + 19000, 'e:wake-fake-watch');
+
+    // 7. Negative: custom title with zero sources
+    insertWake('w:fake-custom', 'Arbitrary custom life plan', { dueAt: t + 20000 });
+    insertEvent(db, { id: 'e:wake-fake-custom', kind: 'wake', at: t + 21000, text: 'due', payload: { wakeId: 'w:fake-custom', wakeKind: 'life', dueAt: t + 20000 } });
+    db.prepare('UPDATE events SET source_key=? WHERE id=?').run('w:fake-custom', 'e:wake-fake-custom');
+    link('e:wake-fake-custom', 'w:fake-custom');
+    insertNote('m:bad-custom', 'BadCustomDiary', t + 22000, 'e:wake-fake-custom');
+
+    db.close();
+
+    const all = await env.req('/api/life-feed?category=all&limit=30');
+    assert.equal(all.status, 200);
+    const ids = new Set<string>(all.json.items.map((x: any) => x.id));
+    assert.deepEqual(ids, new Set(['m:open-first-diary', 'rest:w:open-first-rest', 'm:open-switch-diary']));
+
+    const diary = await env.req('/api/life-feed?category=diary&limit=30');
+    assert.deepEqual(new Set<string>(diary.json.items.map((x: any) => x.id)), new Set(['m:open-first-diary', 'm:open-switch-diary']));
+
+    const rest = await env.req('/api/life-feed?category=rest&limit=30');
+    assert.deepEqual(rest.json.items.map((x: any) => x.id), ['rest:w:open-first-rest']);
+  } finally {
+    await env.close();
+  }
+});
+
+test('P1-2: same-second unified total order across events and actions has zero misses or duplicates across pages', async () => {
+  const env = await createEnv();
+  try {
+    const db = new DatabaseSync(env.dbPath);
+    initStoreSchema(db, true);
+    const groupRef = conversationRef({ platform: 'telegram', accountId: '30001' }, 'group', '-500');
+    const alice = personRef('telegram', '901');
+    const baseAt = 1798000000_000;
+
+    // Force earlier rowid to have lexicographically GREATER id than later rowid at the exact same timestamp!
+    insertEvent(db, {
+      id: 'e:zz-earlier-line-1', at: baseAt, text: 'line-1', conversation: groupRef, actor: alice,
+      source: { instance: 'tg_main', platform: 'telegram', accountId: '30001', conversation: groupRef, actorName: 'Lin', own: false, messageId: '1' },
+    });
+    insertEvent(db, {
+      id: 'e:aa-later-line-2', at: baseAt, text: 'line-2', conversation: groupRef, actor: alice,
+      source: { instance: 'tg_main', platform: 'telegram', accountId: '30001', conversation: groupRef, actorName: 'Lin', own: false, messageId: '2' },
+    });
+    // Also place an action at the exact same timestamp `baseAt` to test cross-stream tie breaking.
+    insertAction(db, {
+      id: 'a:mm-same-second', kind: 'tg_main__sendMessage', at: baseAt, conversation: groupRef, status: 'success',
+      args: { text: 'action-same-sec' }, result: { message_id: 999 },
+    });
+    for (let i = 3; i <= 41; i++) {
+      insertEvent(db, {
+        id: `e:msg-${String(i).padStart(3, '0')}`, at: baseAt + (i - 2) * 20_000, text: `line-${i}`, conversation: groupRef, actor: alice,
+        source: { instance: 'tg_main', platform: 'telegram', accountId: '30001', conversation: groupRef, actorName: 'Lin', own: false, messageId: String(i) },
+      });
+    }
+    db.close();
+
+    const key = encodeConversationKey(['telegram', 'tg_main', '30001', 'group', '-500']);
+    const p1 = await env.req(`/api/conversations/${key}/messages?limit=40`);
+    assert.equal(p1.status, 200);
+    assert.equal(p1.json.items.length, 40);
+    assert.equal(p1.json.hasMore, true);
+    assert.ok(p1.json.nextBefore);
+
+    const p2 = await env.req(`/api/conversations/${key}/messages?limit=40&before=${encodeURIComponent(p1.json.nextBefore)}&revision=${encodeURIComponent(p1.json.revision)}`);
+    assert.equal(p2.status, 200);
+    assert.equal(p2.json.items.length, 2);
+    assert.equal(p2.json.hasMore, false);
+
+    const allIds = [...p1.json.items, ...p2.json.items].map((x: any) => x.id);
+    assert.equal(allIds.length, 42);
+    assert.equal(new Set(allIds).size, 42);
+    assert.ok(allIds.includes('e:zz-earlier-line-1'));
+    assert.ok(allIds.includes('e:aa-later-line-2'));
+    assert.ok(allIds.includes('a:mm-same-second'));
+    // Within same timestamp, descending order is: e:aa-later-line-2 (newer rowid) -> e:zz-earlier-line-1 (older rowid) -> a:mm-same-second (action rank < event rank).
+    assert.equal(p1.json.items[0].id, 'e:aa-later-line-2');
+    assert.equal(p2.json.items[0].id, 'a:mm-same-second');
+    assert.equal(p2.json.items[1].id, 'e:zz-earlier-line-1');
+  } finally {
+    await env.close();
+  }
+});
+
+test('P1-3: Discord result.id echo dedup (both arrival orders + cross-page) and Telegram numeric/string lossless receipts', async () => {
+  const env = await createEnv();
+  try {
+    const db = new DatabaseSync(env.dbPath);
+    initStoreSchema(db, true);
+    const discordRef = conversationRef({ platform: 'discord', accountId: '200011234567890123' }, 'channel', '300111122223333444');
+    const discordBot = personRef('discord', '200011234567890123');
+    const sf1 = '500111122223333445'; // > Number.MAX_SAFE_INTEGER
+    const sf2 = '500111122223333446';
+    const sfUnknown = '500111122223333447';
+    const baseAt = Date.now() - 200_000;
+
+    // Order A: echo arrives AFTER action (Discord gateway standard)
+    insertAction(db, {
+      id: 'a:dc-1', kind: 'discord_main__createMessage', at: baseAt + 1000, conversation: discordRef, status: 'success',
+      args: { channel_id: '300111122223333444', content: 'dc-after' }, result: { id: sf1 },
+    });
+    insertEvent(db, {
+      id: 'e:dc-1-echo', at: baseAt + 1020, text: 'dc-after', conversation: discordRef, actor: discordBot,
+      source: { instance: 'discord_main', platform: 'discord', accountId: '200011234567890123', conversation: discordRef, own: true, messageId: sf1 },
+    });
+    // Order B: echo arrives BEFORE action across a page boundary
+    insertEvent(db, {
+      id: 'e:dc-2-echo', at: baseAt + 2000, text: 'dc-before', conversation: discordRef, actor: discordBot,
+      source: { instance: 'discord_main', platform: 'discord', accountId: '200011234567890123', conversation: discordRef, own: true, messageId: sf2 },
+    });
+    insertEvent(db, {
+      id: 'e:dc-mid', at: baseAt + 2500, text: 'mid', conversation: discordRef, actor: personRef('discord', '999'),
+      source: { instance: 'discord_main', platform: 'discord', accountId: '200011234567890123', conversation: discordRef, actorName: 'Peer', own: false, messageId: '500111122223333499' },
+    });
+    insertAction(db, {
+      id: 'a:dc-2', kind: 'discord_main__createMessage', at: baseAt + 3000, conversation: discordRef, status: 'success',
+      args: { channel_id: '300111122223333444', content: 'dc-before' }, result: { id: sf2 },
+    });
+    // Unknown action carrying result.id MUST stay unknown+needsVerification and MUST NOT suppress echo
+    insertAction(db, {
+      id: 'a:dc-unk', kind: 'discord_main__createMessage', at: baseAt + 4000, conversation: discordRef, status: 'unknown',
+      args: { channel_id: '300111122223333444', content: 'dc-unknown' }, result: { id: sfUnknown, partial: true },
+    });
+    insertEvent(db, {
+      id: 'e:dc-unk-echo', at: baseAt + 4020, text: 'dc-unknown', conversation: discordRef, actor: discordBot,
+      source: { instance: 'discord_main', platform: 'discord', accountId: '200011234567890123', conversation: discordRef, own: true, messageId: sfUnknown },
+    });
+
+    // Telegram numeric 88 receipt: cross-page echo suppressed + quote resolves excerpt
+    const tgRef = conversationRef({ platform: 'telegram', accountId: '30001' }, 'group', '-700');
+    const tgBot = personRef('telegram', '30001');
+    const tgPeer = personRef('telegram', '202');
+    insertAction(db, {
+      id: 'a:tg-num-88', kind: 'tg_main__sendMessage', at: baseAt + 1000, conversation: tgRef, status: 'success',
+      args: { chat_id: -700, text: 'authored-num-88' }, result: { message_id: 88 },
+    });
+    insertEvent(db, {
+      id: 'e:tg-filler', at: baseAt + 2000, text: 'filler', conversation: tgRef, actor: tgPeer,
+      source: { instance: 'tg_main', platform: 'telegram', accountId: '30001', conversation: tgRef, actorName: 'Lin', own: false, messageId: '89' },
+    });
+    insertEvent(db, {
+      id: 'e:tg-quote-88', at: baseAt + 3000, text: 'quotes-num-88', conversation: tgRef, actor: tgPeer,
+      source: { instance: 'tg_main', platform: 'telegram', accountId: '30001', conversation: tgRef, actorName: 'Lin', own: false, messageId: '90' },
+      payload: { message: { message_id: 90, reply_to_message: { chat: { id: -700 }, message_id: 88 } } },
+    });
+    insertEvent(db, {
+      id: 'e:tg-echo-88', at: baseAt + 4000, text: 'authored-num-88', conversation: tgRef, actor: tgBot,
+      source: { instance: 'tg_main', platform: 'telegram', accountId: '30001', conversation: tgRef, own: true, messageId: '88' },
+    });
+    db.close();
+
+    const dcKey = encodeConversationKey(['discord', 'discord_main', '200011234567890123', 'channel', '300111122223333444']);
+    const dcAll: any[] = [];
+    let res = await env.req(`/api/conversations/${dcKey}/messages?limit=2`);
+    assert.equal(res.status, 200);
+    dcAll.push(...res.json.items);
+    while (res.json.hasMore) {
+      res = await env.req(`/api/conversations/${dcKey}/messages?limit=2&before=${encodeURIComponent(res.json.nextBefore)}&revision=${encodeURIComponent(res.json.revision)}`);
+      assert.equal(res.status, 200);
+      dcAll.push(...res.json.items);
+    }
+    assert.equal(dcAll.filter(x => x.text === 'dc-after').length, 1);
+    assert.equal(dcAll.filter(x => x.text === 'dc-before').length, 1);
+    assert.equal(dcAll.filter(x => x.text === 'dc-unknown').length, 2, 'unknown action must not suppress own echo');
+    const unkAction = dcAll.find(x => x.id === 'a:dc-unk');
+    assert.equal(unkAction.delivery?.status, 'unknown');
+    assert.equal(unkAction.delivery?.needsVerification, true);
+
+    const tgKey = encodeConversationKey(['telegram', 'tg_main', '30001', 'group', '-700']);
+    const tgAll: any[] = [];
+    res = await env.req(`/api/conversations/${tgKey}/messages?limit=1`);
+    assert.equal(res.status, 200);
+    tgAll.push(...res.json.items);
+    while (res.json.hasMore) {
+      res = await env.req(`/api/conversations/${tgKey}/messages?limit=1&before=${encodeURIComponent(res.json.nextBefore)}&revision=${encodeURIComponent(res.json.revision)}`);
+      assert.equal(res.status, 200);
+      tgAll.push(...res.json.items);
+    }
+    assert.equal(tgAll.filter(x => x.text === 'authored-num-88').length, 1, 'numeric 88 echo must be deduped cross-page');
+    const quoteMsg = tgAll.find(x => x.id === 'e:tg-quote-88');
+    assert.equal(quoteMsg.replyTo?.text, 'authored-num-88', 'quote of numeric 88 action must resolve excerpt');
   } finally {
     await env.close();
   }
