@@ -625,6 +625,12 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
   };
 
   const validateTarget = ({ requireModel = true } = {}) => {
+    if (dirtyProxy) {
+      setShowAdvanced(true);
+      setErrorField('wizard-proxy');
+      throw new Error(t('Apply or undo the proxy change first.', '请先应用或撤销代理修改。'));
+    }
+    setErrorField('');
     if (subscription) {
       if (needsIndependentKey(configSnap?.raw)) throw new Error(independentKeyMessage());
       if (!planReady) throw new Error(t('Choose an available ChatGPT model.', '请选择可用的 ChatGPT 模型。'));
@@ -649,12 +655,6 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
         ? t('The endpoint or provider changed. Please enter the API key for this endpoint.', '服务商或接口已改变，请填写对应的密钥。')
         : t('Please enter your API key first.', '请先填写 API Key。'));
     }
-    if (dirtyProxy) {
-      setShowAdvanced(true);
-      setErrorField('wizard-proxy');
-      throw new Error(t('Apply or undo the proxy change first.', '请先应用或撤销代理修改。'));
-    }
-    setErrorField('');
   };
 
   const handleFetchRemoteModels = async () => {
@@ -908,6 +908,8 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
     } catch (err) {
       if (draftSeqRef.current !== reqSeq) return;
       const detail = err?.message ?? String(err);
+      // A pending proxy edit prevented the request. It is not a failed model test.
+      if (dirtyProxy) { setError(detail); return; }
       if (err.status === 409) setConflict(true);
       const looksLikeNoVision = /image|vision|multimodal|不支持.*图|图片输入|image_url/i.test(detail);
       const error = preset.id === 'ollama' && (apiKey.trim() || currentKeySaved)

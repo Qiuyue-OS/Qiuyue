@@ -6,6 +6,19 @@ const base = '/api/oauth/openai/';
 const eligible = status => Boolean(status?.accountId && status.status === 'ok' && status.planEnabled && !status.quotaExceeded && !status.retryAt);
 const identity = status => JSON.stringify([status?.accountId, status?.status, status?.planEnabled, status?.recovery]);
 const pending = account => account?.status === 'reauth_required' && ['refresh_unknown', 'verification_pending'].includes(account.recovery);
+// An already signed-out registration can be a valid sign-in target. Only
+// invalidate on a new logout, removal, or loss of the pending registration.
+function attemptInvalidated(attempt, previous, status) {
+  if (attempt.restart && !status.registrationPending) return true;
+  return [attempt.current, attempt.target].some(id => {
+    if (!id) return false;
+    const account = status.accounts.find(item => item.accountId === id);
+    if (!account || account.status === 'revoking') return true;
+    return account.status === 'signed_out' && (attempt.initial.get(id) !== 'signed_out'
+      || previous.accounts.find(item => item.accountId === id)?.status !== 'signed_out');
+  });
+}
+
 const accessError = error => [401, 403, 409].includes(error?.status);
 const changed = () => Object.assign(new Error(t('Settings changed. Check them before continuing.', '设置已改变，请核对后继续。')), { status: 409 });
 const unknown = () => new Error(t('Result unconfirmed. Check the current status before trying again.', '结果未确认，请先核对当前状态。'));
@@ -85,7 +98,7 @@ export function createPlanSession({ configHash, secretRevision, setup = false, d
     clearTimeout(expiry);
     attempt = undefined;
     if (owner === view) owner = undefined;
-    publish({ starting: false, waiting: false, canPaste: false, opening: false });
+    publish({ attemptId: null, starting: false, waiting: false, canPaste: false, opening: false });
   }
   function block(error) {
     action++;
@@ -125,14 +138,18 @@ export function createPlanSession({ configHash, secretRevision, setup = false, d
       if (different || resumed || !eligible(status) && eligible(view.status)) invalidate();
       // A status read has no attempt ID. A change of active account ends the
       // wait, but proves nothing about which tab or attempt made that change.
-      if (attempt && status.accountId !== attempt.current) {
-        const unexpected = attempt.target ? status.accountId !== attempt.target : attempt.accounts.includes(status.accountId);
+      const ended = attempt && (status.accountId !== attempt.current || attemptInvalidated(attempt, view.status, status));
+      if (ended && status.accountId === attempt.current) {
+        endAttempt();
+        publish({ notice: t('Sign-in is no longer pending. Check the current account.', '登录等待已结束，请核对当前账号。') });
+      } else if (ended) {
+        const unexpected = attempt.target ? status.accountId !== attempt.target : attempt.initial.has(status.accountId);
         endAttempt();
         publish({ notice: unexpected ? t('A different account is active. Review it before continuing.', '当前账号与所选账号不同，请核对后继续。')
           : t('Active account changed. Check your model choice.', '当前账号已更换，请核对模型选择。') });
       }
       publish({ status, checking, fault: null, uncertainLogout: [...uncertainLogout] });
-      if (!attempt && !view.busy && directory && eligible(status) && (force || different || resumed)) void list();
+      if (!attempt && !view.busy && directory && eligible(status) && (force || different || resumed || ended)) void list();
       schedule();
       return status;
     } catch (error) {
@@ -158,16 +175,16 @@ export function createPlanSession({ configHash, secretRevision, setup = false, d
     }
   }
 
-  async function openBrowser(first = false) {
+  async function openBrowser(id = view.attemptId, first = false) {
     const session = attempt;
-    if (!session || view.opening || disposed || view.busy) return;
+    if (!session || session.id !== id || view.opening || disposed || view.busy) return;
     publish({ opening: true });
     try {
       if (!first) {
         const status = await refresh();
         if (!status || attempt !== session || view.busy || disposed) return;
       }
-      if (session.expires <= Date.now()) return cancel(true);
+      if (session.expires <= Date.now()) return cancel(id, true);
       if (await open(session.data.authUrl, { privateUrl: true }) === false) throw unknown();
     } catch {
       if (attempt === session) publish({ notice: t('Could not open the browser. Open it again when ready.', '未能打开浏览器，可再次手动打开。') });
@@ -175,14 +192,21 @@ export function createPlanSession({ configHash, secretRevision, setup = false, d
       if (attempt === session) publish({ opening: false });
     }
   }
-  async function operate(kind, body = {}) {
+  async function operate(kind, body = {}, id = view.attemptId) {
     if (disposed || view.busy || view.fault || !view.status || owner && owner !== view) return;
-    if (Boolean(attempt) !== (kind === 'paste')) return;
+    if (Boolean(attempt) !== (kind === 'paste') || (attempt && attempt.id !== id)) return;
     const original = view.status;
+    const starting = kind === 'start' || kind === 'restart';
+    // An empty start selects the active registration if the pending one
+    // disappears. Bind that choice across both reads around the POST.
+    const implicit = starting && !body.accountId && !body.addAccount;
+    const restart = kind === 'restart';
+    if (restart && (!implicit || !original.registrationPending)) return;
+    if (implicit && !restart && (original.accountId || original.registrationPending)) return;
     const seq = ++action;
     const active = () => !disposed && action === seq;
     owner = view;
-    publish({ busy: true, starting: kind === 'start', notice: null });
+    publish({ busy: true, starting, notice: null, ...(starting ? { attemptId: seq } : {}) });
     const startTime = Date.now();
     const session = attempt;
     const target = session?.target ?? body.accountId;
@@ -193,20 +217,23 @@ export function createPlanSession({ configHash, secretRevision, setup = false, d
       const selected = status.accounts.find(a => a.accountId === target);
       const prior = original.accounts.find(a => a.accountId === target);
       if (target && (!selected || identity(selected) !== identity(prior))) return;
-      if (kind === 'start') {
+      if (starting) {
+        if (implicit && Boolean(status.registrationPending) !== restart) return;
         if (status.status === 'revoking' || selected?.status === 'revoking' || (target && view.checking.includes(target))
           || selected?.recovery === 'verification_pending' || (body.reconsent && selected?.status !== 'plan_disabled')) return;
         invalidate();
-        const data = await post(base + 'start', body);
+        const data = await post(base + 'start', restart ? {} : body);
         if (!active()) return;
         if (!validStart(data)) throw unknown();
         const latest = await refresh({ internal: true });
         if (!active() || !latest || identity(latest) !== identity(status)
+          || (implicit && Boolean(latest.registrationPending) !== restart)
           || (target && identity(latest.accounts.find(a => a.accountId === target)) !== identity(selected))) return;
-        attempt = { data, current: status.accountId, target, accounts: status.accounts.map(a => a.accountId), expires: startTime + 600_000 };
-        expiry = setTimeout(() => cancel(true), Math.max(0, attempt.expires - Date.now()));
+        const initial = new Map(status.accounts.map(a => [a.accountId, a.status]));
+        attempt = { id: seq, data, current: status.accountId, target, restart, initial, expires: startTime + 600_000 };
+        expiry = setTimeout(() => cancel(seq, true), Math.max(0, attempt.expires - Date.now()));
         publish({ busy: false, waiting: true, canPaste: data.supportsManualPaste === true });
-        void openBrowser(true);
+        void openBrowser(seq, true);
         return;
       }
       if (kind === 'logout') {
@@ -238,11 +265,11 @@ export function createPlanSession({ configHash, secretRevision, setup = false, d
         publish({ unconfirmed: true });
       }
       if (accessError(error)) return block(error);
-      publish({ notice: error?.status !== 503 && (kind === 'start' || kind === 'paste' || kind === 'verify')
+      publish({ notice: error?.status !== 503 && (starting || kind === 'paste' || kind === 'verify')
         ? t('Sign-in could not be confirmed. Check the current status.', '暂时无法确认登录结果，请核对当前状态。') : planError(error) });
     } finally {
       if (active()) {
-        publish({ busy: false, starting: false });
+        publish({ busy: false, starting: false, attemptId: attempt?.id ?? null });
         if (!attempt) {
           if (owner === view) owner = undefined;
           await refresh({ force: true });
@@ -250,7 +277,8 @@ export function createPlanSession({ configHash, secretRevision, setup = false, d
       }
     }
   }
-  function cancel(expired = false) {
+  function cancel(id = view.attemptId, expired = false) {
+    if (disposed || !id || view.attemptId !== id) return;
     action++;
     read++;
     clearTimeout(poll);
@@ -265,23 +293,26 @@ export function createPlanSession({ configHash, secretRevision, setup = false, d
     const status = await refresh();
     if (!status || view.version !== version || !ready()) throw unknown();
   }
-  let running = false;
-  async function run(path, body, version, timeout = 65_000) {
-    if (running) throw unknown();
-    running = true;
+  let running;
+  async function run(path, body, version, timeout = 65_000, targetActive = () => true) {
+    const current = () => !disposed && view.version === version && targetActive();
+    if (running?.() || !current()) throw unknown();
+    running = current;
     try {
       await ensure(version);
+      if (!current()) throw unknown();
       const result = await post(path, body, timeout);
+      if (!current()) throw unknown();
       if (path !== '/api/onboarding/model') await ensure(version);
-      if (disposed || view.version !== version) throw unknown();
+      if (!current()) throw unknown();
       return result;
     } catch (error) {
-      if (!disposed && view.version === version) {
+      if (current()) {
         if (accessError(error)) block(error);
         else await refresh();
       }
       throw Object.assign(new Error(planError(error)), { status: error?.status });
-    } finally { running = false; }
+    } finally { if (running === current) running = undefined; }
   }
   function dispose() {
     disposed = true;

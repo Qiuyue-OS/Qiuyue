@@ -43,7 +43,7 @@ globalThis.fetch = async (url, options) => {
     { visibility: 'list', slug: 'custom-model', display_name: 'Preview Model' },
   ] });
 };
-async function run(lang, width, theme) {
+async function run(lang, width, theme, partial = false) {
   const dir = mkdtempSync(join(tmpdir(), 'webui-plan-'));
   const file = join(dir, 'config.json');
   const config = () => JSON.parse(readFileSync(file, 'utf8'));
@@ -51,7 +51,7 @@ async function run(lang, width, theme) {
   writeFileSync(file, JSON.stringify({ ...config(), model: { provider: 'openai', id: 'gpt-4.1', apiKeyEnv: 'OPENAI_API_KEY' } }));
   const operator = randomUUID();
   const paths = WebUi.paths(file);
-  seedMixedUsage(paths.database);
+  seedMixedUsage(paths.database, Date.now(), partial ? 'unknown' : 'gpt-4.1');
   const app = new WebUi(file, operator, paths);
   const server = await app.listen('127.0.0.1', 0);
   const base = 'http://127.0.0.1:' + server.address().port;
@@ -82,6 +82,10 @@ async function run(lang, width, theme) {
       if (url.origin !== base) { count.errors++; return route.abort(); }
       if (unsafe.test(url.href)) count.leaks++;
       const p = url.pathname;
+      if (partial && (p.startsWith('/api/oauth/') || [ '/api/providers/models', '/api/test/model', '/api/probe/model' ].includes(p))) {
+        count.errors++;
+        return route.abort();
+      }
       if (p === '/api/test/model') {
         const request = route.request().postDataJSON();
         if (request.model.apiKeyEnv !== CHATGPT || 'apiKey' in request) count.errors++;
@@ -117,8 +121,38 @@ async function run(lang, width, theme) {
     page.on('console', msg => { if (unsafe.test(msg.text())) count.leaks++; });
     const login = await context.request.post(base + '/login', { form: { token: operator } });
     assert.ok(login.ok());
-    const priced = await context.request.put(base + '/api/pricing', { data: mixedPricing });
+    const pricing = partial ? { ...mixedPricing, currency: 'CNY' } : mixedPricing;
+    const priced = await context.request.put(base + '/api/pricing', { data: pricing });
     assert.ok(priced.ok());
+    if (partial) {
+      const report = page.waitForResponse(response => response.url() === base + '/api/model-usage?window=7d');
+      await page.goto(base + '/#/analytics');
+      const data = await (await report).json();
+      count.usageReports++;
+      assert.deepEqual(data.cost, { currency: 'CNY', total: .006, coveredCalls: 1, unpricedCalls: 1 });
+      assert.equal(data.modelGroups.find(row => row.billingMode)?.estimatedCost, null);
+      assert.equal(data.byPurpose[0].estimatedCost, .006);
+      assert.equal(data.byPurpose[0].totalTokens, 3000);
+      for (const selector of ['.plan-summary', '.purpose-tile .plan-estimate']) {
+        const text = await page.locator(selector).innerText();
+        assert.ok(text.includes(pick('ChatGPT plan usage excluded', '未计入金额')));
+        assert.doesNotMatch(text, /include ChatGPT|Includes ChatGPT|含订阅额度|含 ChatGPT/);
+      }
+      assert.equal(await page.locator('.stats .stat-value').nth(1).innerText(), '¥0.0060');
+      assert.ok((await page.locator('.purpose-tile').first().innerText()).includes('¥0.0060'));
+      assert.equal(await page.locator('.plan-usage').count(), 2);
+      for (const table of await page.locator('.plan-usage').all()) {
+        assert.equal(await table.locator('tbody tr').count(), 2);
+        assert.deepEqual(await table.locator('tbody td:last-child').allTextContents(), ['¥0.0060', '—']);
+        assert.equal(await table.locator('tbody tr').last().locator('.plan-estimate').count(), 1);
+      }
+      if (output && lang === 'zh' && width === 1366 && theme === 'light') {
+        writeFileSync(join(output, 'usage-partial-7d.json'), JSON.stringify(data, null, 2) + '\n');
+      }
+      await capture('usage-partial');
+      console.log('Passed partial pricing', lang, width, theme);
+      return;
+    }
     await page.goto(base + '/');
     const method = btn('Sign in with ChatGPT', '使用 ChatGPT 订阅登录');
     await page.locator('.plan-method button:enabled').first().waitFor();
@@ -304,8 +338,11 @@ async function run(lang, width, theme) {
   }
 }
 try {
-  for (const lang of ['en', 'zh']) for (const width of [1366, 375]) for (const theme of ['light', 'dark']) await run(lang, width, theme);
-  assert.deepEqual({ ...count, directories: 0 }, { starts: 8, opens: 8, tests: 8, saves: 8, directories: 0, review: 8, compaction: 8, usageReports: 8, usageLinks: 16, overflow: 0, leaks: 0, errors: 0 });
+  for (const lang of ['en', 'zh']) for (const width of [1366, 375]) for (const theme of ['light', 'dark']) {
+    await run(lang, width, theme, true);
+    await run(lang, width, theme);
+  }
+  assert.deepEqual({ ...count, directories: 0 }, { starts: 8, opens: 8, tests: 8, saves: 8, directories: 0, review: 8, compaction: 8, usageReports: 16, usageLinks: 16, overflow: 0, leaks: 0, errors: 0 });
   assert.ok(count.directories > 0);
 } finally {
   console.log('Offline request counts', count);

@@ -64,7 +64,7 @@ function Welcome({ enabled, focus }) {
   <//>` : null;
 }
 
-function ManualPaste({ session }) {
+function ManualPaste({ session, attemptId }) {
   const input = useRef(null);
   const [shown, setShown] = useState(false);
   useLayoutEffect(() => {
@@ -75,9 +75,10 @@ function ManualPaste({ session }) {
     return () => { clear(); window.removeEventListener?.('pagehide', clear); };
   }, [shown]);
   function submit() {
+    if (!input.current) return;
     const redirectUrl = input.current.value.trim();
     input.current.value = '';
-    if (redirectUrl) void session.operate('paste', { redirectUrl });
+    if (redirectUrl) void session.operate('paste', { redirectUrl }, attemptId);
   }
   return html`<div>
     <button type="button" class="link small" aria-expanded=${shown} onClick=${() => setShown(!shown)}>${t('Paste return address manually', '手动粘贴返回地址')}</button>
@@ -132,7 +133,7 @@ export function PlanStatus({ session, onRepair }) {
 export function ChatGPTPanel({ session, disabled, onRepair }) {
   const [choice, choose] = useState(null);
   const focus = useRef(null);
-  const { status, busy, waiting, checking = [], fault } = session?.view ?? {};
+  const { status, busy, waiting, attemptId, checking = [], fault } = session?.view ?? {};
   const accounts = status?.accounts ?? [];
   const current = accounts.find(a => a.accountId === status?.accountId);
   const selected = accounts.find(a => a.accountId === choice) ?? current;
@@ -145,7 +146,7 @@ export function ChatGPTPanel({ session, disabled, onRepair }) {
   const state = accountState(current ?? status, checking.includes(current?.accountId));
   const reconnect = selected && (selected.status === 'ok' || selected.status === 'plan_disabled');
   const verify = selected?.recovery === 'verification_pending';
-  const start = () => action('start', selected ? { accountId: selected.accountId, ...(selected.status === 'plan_disabled' ? { reconsent: true } : {}) } : {});
+  const start = () => action(!selected && status.registrationPending ? 'restart' : 'start', selected ? { accountId: selected.accountId, ...(selected.status === 'plan_disabled' ? { reconsent: true } : {}) } : {});
   return html`<section class="chatgpt-panel" aria-label=${t('ChatGPT account', 'ChatGPT 账号')}>
     <div class="row wrap between">
       <span class="plan-status" role="status" tabIndex="-1" ref=${focus}>
@@ -172,19 +173,19 @@ export function ChatGPTPanel({ session, disabled, onRepair }) {
         </button>` : null}
         ${verify && !confirming ? html`<button type="button" disabled=${locked} onClick=${() => action('verify', { accountId: selected.accountId })}>${t('Retry identity verification', '重试身份验证')}</button>` : null}
         ${canLogin && accounts.length ? html`<button type="button" class="ghost" disabled=${locked} onClick=${() => action('start', { addAccount: true })}>${t('Add account', '添加账号')}</button>` : null}
-        ${canLogin && status.registrationPending && selected ? html`<button type="button" disabled=${locked} onClick=${() => action('start', {})}>${t('Restart pending sign-in', '重新发起未完成的登录')}</button>` : null}
+        ${canLogin && status.registrationPending && selected ? html`<button type="button" disabled=${locked} onClick=${() => action('restart')}>${t('Restart pending sign-in', '重新发起未完成的登录')}</button>` : null}
         ${selected && !confirming && selected.status !== 'signed_out' && !session.view.uncertainLogout?.includes(selected.accountId) ? html`<button type="button" class="ghost danger" disabled=${locked} onClick=${() => action('logout', { accountId: selected.accountId })}>
           ${selected.status === 'revoking' ? t('Retry sign-out', '继续退出') : t('Sign out', '退出账号')}
         </button>` : null}
       </div>
     ` : null}
-    ${waiting ? html`<div class="plan-wait">
+    ${waiting ? html`<div class="plan-wait" key=${attemptId}>
       <div class="row wrap"><span>${t('Waiting for browser sign-in…', '等待在浏览器中登录…')}</span>
-        <button type="button" disabled=${locked || session.view.opening} onClick=${() => session.openBrowser()}>${t('Open browser again', '重新打开浏览器')}</button>
+        <button type="button" disabled=${locked || session.view.opening} onClick=${() => session.openBrowser(attemptId)}>${t('Open browser again', '重新打开浏览器')}</button>
       </div>
-      ${session.view.canPaste ? html`<${ManualPaste} session=${session} />` : null}
+      ${session.view.canPaste ? html`<${ManualPaste} session=${session} attemptId=${attemptId} />` : null}
     </div>` : null}
-    ${waiting || busy && session.view.starting ? html`<button type="button" class="ghost tiny" onClick=${() => session.cancel()}>${t('Stop waiting here', '停止本页等待')}</button>` : null}
+    ${waiting || busy && session.view.starting ? html`<button type="button" class="ghost tiny" onClick=${() => session.cancel(attemptId)}>${t('Stop waiting here', '停止本页等待')}</button>` : null}
     <${Welcome} enabled=${status?.status === 'ok' && status.planEnabled && !waiting} focus=${focus} />
   </section>`;
 }

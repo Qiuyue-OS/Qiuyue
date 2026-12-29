@@ -622,6 +622,8 @@ test('the operator can retry a pending registration with an empty body and reope
   await session.refresh();
   await setImmediate();
   await session.operate('start');
+  assert.equal(count(root + 'start'), 0, 'first-time login must not silently resume another registration');
+  await session.operate('restart');
   assert.deepEqual(bodies.get(root + 'start'), {});
   await session.openBrowser();
   assert.equal(state.opens, 2);
@@ -704,4 +706,252 @@ test('a plan draft or pending restart cannot masquerade as the running model rol
   await select('#model-models-id', 'z-new');
   assert.match(label(), /Selected for/);
   assert.doesNotMatch(label(), /Using/);
+});
+
+for (const when of ['before', 'during', 'waiting']) test('pending registration disappears ' + when + ' start without retargeting the current account', async t => {
+  const status = { ...signed(), registrationPending: true };
+  const { click, show, mount, calls, opens, update } = dom(t, path => {
+    if (path === statusPath) return status;
+    if (path === root + 'start') {
+      if (when === 'during') status.registrationPending = false;
+      return login();
+    }
+  });
+  await show(html`<${ModelsPage} />`);
+  await click('Sign in with ChatGPT');
+  await update(() => {});
+  if (document.querySelector('[role="dialog"]')) await click('Got it');
+  if (when === 'before') status.registrationPending = false;
+  await click('Restart pending sign-in');
+  if (when === 'waiting') {
+    assert.equal(opens(), 1);
+    status.registrationPending = false;
+    await click('Open browser again');
+  }
+  const requests = calls.filter(c => c.path === root + 'start');
+  assert.equal(requests.length, when === 'before' ? 0 : 1);
+  if (requests.length) assert.deepEqual(requests[0]?.body, {});
+  assert.equal(opens(), when === 'waiting' ? 1 : 0);
+  assert.ok(!mount.querySelector('.plan-wait'));
+  assert.equal(calls.filter(c => c.path === root + 'complete').length, 0);
+  assert.doesNotMatch(mount.textContent!, /Restart pending sign-in/);
+});
+
+for (const [id, transition] of [['a', 'revoking'], ['a', 'signed_out'], ['b', 'signed_out'], ['b', 'revoking']] as const) {
+  test('logout invalidates a waiting attempt and its detached controls: ' + id + ' ' + transition, async t => {
+    let status = signed();
+    const { click, select, show, mount, calls, opens, update } = dom(t, path => {
+      if (path === statusPath) return status;
+      if (path === root + 'start') return login();
+    });
+    await show(html`<${ModelsPage} />`);
+    await click('Sign in with ChatGPT');
+    await update(() => {});
+    if (document.querySelector('[role="dialog"]')) await click('Got it');
+    if (id === 'b') await select('.plan-actions select', id);
+    await click(id === 'a' ? 'Sign in again' : 'Switch account');
+    await click('Paste return');
+    const input = mount.querySelector<HTMLInputElement>('.plan-paste input')!;
+    input.value = paste();
+    const reopen = mount.querySelector<HTMLButtonElement>('.plan-wait .row button')!;
+    const confirm = mount.querySelector<HTMLButtonElement>('.plan-paste button')!;
+    assert.equal(opens(), 1);
+    if (id === 'a') status = signed(id, transition);
+    else status.accounts[1]!.status = transition;
+    await click('Refresh status');
+    assert.equal(Boolean(input.value), false);
+    assert.ok(!mount.querySelector('.plan-wait'));
+    if (id === 'a') status = signed(id, 'signed_out');
+    else status.accounts[1]!.status = 'signed_out';
+    await click('Refresh status');
+    await click('Continue with ChatGPT');
+    assert.equal(opens(), 2);
+    await update(() => { reopen.click(); confirm.click(); });
+    assert.equal(opens(), 2);
+    assert.equal(calls.filter(c => c.path === root + 'complete').length, 0);
+    assert.equal(calls.filter(c => c.path === root + 'start').at(-1)?.body.accountId, id);
+    assert.ok(mount.querySelector('.plan-wait'));
+  });
+}
+
+test('logout discovered during reopen or paste cancels the attempt, while a temporary refresh does not', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const { session, state, count, view, pending } = fixture(t);
+  for (const mode of ['reopen', 'paste']) {
+    state.status = signed();
+    await session.refresh();
+    await setImmediate();
+    await session.operate('start', { accountId: 'b' });
+    const initialOpens = state.opens;
+    state.status = signed('a', 'reauth_required', 'verification_pending');
+    await session.refresh();
+    assert.equal(view.waiting, true);
+    state.status = signed();
+    await session.refresh();
+    assert.equal(view.waiting, true);
+    state.status.accounts[1].status = 'signed_out';
+    if (mode === 'reopen') await session.openBrowser();
+    else await session.operate('paste', { redirectUrl: paste() });
+    await setImmediate();
+    assert.equal(view.waiting, false);
+    assert.equal(state.opens, initialOpens);
+    assert.equal(count(root + 'complete'), 0);
+    const reads = count(statusPath);
+    t.mock.timers.tick(610_000);
+    await setImmediate();
+    assert.equal(count(statusPath), reads);
+  }
+  state.status = signed();
+  await session.refresh();
+  await setImmediate();
+  await session.operate('start', { accountId: 'b' });
+  const opens = state.opens;
+  const late = deferred<any>();
+  pending.set(statusPath, () => late.promise);
+  const reopening = session.openBrowser();
+  pending.delete(statusPath);
+  state.status.accounts[1].status = 'revoking';
+  await session.refresh();
+  late.resolve(signed());
+  await reopening;
+  assert.equal(state.opens, opens);
+  assert.equal(view.waiting, false);
+});
+
+for (const resolution of ['Undo', 'Apply']) test('pending desktop proxy blocks plan test and save until ' + resolution, async t => {
+  const { show, settings, click, mount, calls, select } = dom(t, (path, body) => {
+    if (path === '/api/desktop/settings') return { proxy: { mode: 'direct' }, proxyChanged: true };
+    if (path === '/api/onboarding/model') return { config: { raw: { ...settings, model: body.model }, hash: 'next' }, secrets: { entries: [], revision: 's' } };
+  });
+  const overview = { lang: 'en', desktop: { desktop: true, proxy: { mode: 'system' } }, onboarding: { configExists: true, modelReady: false } };
+  await show(html`<${OnboardingWizard} overview=${overview} />`);
+  await click('Sign in with ChatGPT');
+  if (document.querySelector('[role="dialog"]')) await click('Got it');
+  await select('#wizard-model-id', 'z-new');
+  await select('#wizard-proxy', 'direct');
+  const counts = () => [modelTest, '/api/onboarding/model', '/api/desktop/settings'].map(path => calls.filter(c => c.path === path).length);
+  await click('Test connection');
+  assert.deepEqual(counts(), [0, 0, 0]);
+  assert.match(mount.textContent!, /Apply or undo/);
+  await click('Save & continue');
+  assert.ok(mount.querySelector('[data-step="2"]'));
+  assert.match(mount.textContent!, /Apply or undo/);
+  assert.deepEqual(counts(), [0, 0, 0]);
+  await click(resolution);
+  const writes = resolution === 'Apply' ? 1 : 0;
+  assert.deepEqual(counts(), [0, 0, writes]);
+  await click('Test connection');
+  await click('Save & continue');
+  assert.deepEqual(counts(), [1, 1, writes]);
+  assert.ok(mount.querySelector('[data-step="3"]'));
+  for (const c of calls.filter(c => c.path === modelTest || c.path === '/api/onboarding/model')) {
+    assert.equal(c.body.model.id, 'z-new');
+    assert.equal(c.body.model.apiKeyEnv, CHATGPT);
+    assert.ok(!('apiKey' in c.body));
+  }
+});
+
+for (const mode of ['key', 'plan', 'account']) for (const first of ['probe', 'test']) {
+  test('new target accepts exactly one click while an old ' + first + ' is pending: ' + mode, async t => {
+    const old = deferred<any>(), next = deferred<any>();
+    let active = signed(), requests = 0;
+    const { show, mount, click, select, update, calls } = dom(t, path => {
+      if (path === statusPath) return active;
+      if (path === '/api/catalog?provider=openai') return { models: models.map(row => ({ id: row.slug, input: ['text', 'image'] })) };
+      if (path === modelTest || path === '/api/probe/model') return ++requests === 1 ? old.promise : next.promise;
+    });
+    await show(html`<${ModelsPage} />`);
+    if (mode !== 'key') {
+      await click('Sign in with ChatGPT');
+      await update(() => {});
+      if (document.querySelector('[role="dialog"]')) await click('Got it');
+      await select('#model-models-id', 'a-known');
+    }
+    await click(first === 'test' ? 'Send a test request' : 'Probe capabilities');
+    assert.equal(requests, 1);
+    if (mode === 'account') {
+      active = signed('b');
+      await click('Refresh status');
+    } else await select('#model-models-id', 'z-new');
+    const send = mount.querySelector<HTMLButtonElement>('.model-editor .card-head button.primary')!;
+    assert.ok(!send.disabled);
+    await update(() => { send.click(); send.click(); });
+    assert.equal(requests, 2);
+    const sent = calls.filter(c => c.path === modelTest).at(-1)!.body;
+    assert.equal(sent.model.id, mode === 'account' ? 'a-known' : 'z-new');
+    assert.equal(sent.model.apiKeyEnv, mode === 'key' ? 'SAVED_KEY' : CHATGPT);
+    await update(() => old.resolve({ ok: true, ms: 99112, checks: {} }));
+    assert.ok(send.disabled);
+    await update(() => send.click());
+    assert.equal(requests, 2);
+    await update(() => next.resolve({ ...mode === 'key' ? {} : estimate, text: 'Connected', ms: 11299 }));
+    assert.match(mount.textContent!, /11299/);
+    assert.doesNotMatch(mount.textContent!, /99112|Capability probe passed/);
+    assert.equal(requests, 2);
+  });
+}
+
+test('mixed usage distinguishes a missing plan rate from zero, tiny and unknown amounts per purpose', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'partial-plan-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const database = join(dir, 'usage.db');
+  const now = Date.UTC(2026, 11, 28, 9);
+  seedMixedUsage(database, now, 'different');
+  const reader = new LifeReader(database);
+  const report = (input?: number, key = true) => reader.modelUsage(now, { window: '7d', pricing: {
+    currency: 'CNY', models: {
+      ...(key ? mixedPricing.models : {}),
+      ...(input == null ? {} : { 'openai/different': { input, output: 0, cacheRead: 0, cacheWrite: 0 } }),
+    },
+  } });
+  let data = report();
+  const { show, mount, click, calls } = dom(t, path => path.startsWith('/api/model-usage') ? data : mixedPricing);
+  await show(html`<${AnalyticsPage} overview=${{ status: { billingMode: 'subscription' } }} />`);
+  const summary = () => mount.querySelector('.plan-summary')!.textContent!;
+  const label = () => mount.querySelector('.purpose-tile .plan-estimate')!.textContent!;
+  assert.equal(data.cost?.total, .006);
+  assert.equal(data.cost?.coveredCalls, 1);
+  assert.equal(data.cost?.unpricedCalls, 1);
+  assert.equal(data.modelGroups.find(g => g.billingMode)?.estimatedCost, null);
+  assert.equal(data.byPurpose[0]!.estimatedCost, .006);
+  assert.equal(mount.querySelectorAll('.stat-value')[1]!.textContent, '¥0.0060');
+  assert.match(mount.querySelector('.purpose-tile')!.textContent!, /3\.00K.*2 calls.*¥0\.0060/);
+  for (const text of [summary(), label()]) {
+    assert.match(text, /ChatGPT plan.*excluded/i);
+    assert.doesNotMatch(text, /include/i);
+  }
+  assert.equal(mount.querySelectorAll('td .plan-estimate').length, 2);
+  for (const price of [0, .00025]) {
+    data = report(price);
+    await click('Refresh');
+    assert.equal(data.cost?.coveredCalls, 2);
+    assert.match(summary(), /Combined estimates include/);
+    assert.match(label(), /Includes ChatGPT plan/);
+    const expected = price === 0 ? '¥0.00' : '¥0.000000225';
+    for (const row of mount.querySelectorAll('td .plan-estimate')) assert.equal(row.closest('tr')!.lastElementChild!.textContent, expected);
+  }
+  data = report(undefined, false);
+  await click('Refresh');
+  assert.equal(data.cost, null);
+  assert.equal(mount.querySelectorAll('.stat-value')[1]!.textContent, '—');
+  for (const text of [summary(), label()]) assert.match(text, /ChatGPT plan.*excluded/i);
+  assert.ok(calls.every(call => call.method === 'GET' && (call.path.startsWith('/api/model-usage') || call.path === '/api/pricing')));
+});
+
+test('priced review usage never attributes a missing subscription rate to the main purpose', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'plan-by-purpose-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const db = join(dir, 'usage.db');
+  const now = Date.UTC(2026, 11, 28, 9);
+  seedMixedUsage(db, now, 'missing-price', true);
+  const pricing = { ...mixedPricing, currency: 'CNY' };
+  const data = new LifeReader(db).modelUsage(now, { window: '7d', pricing });
+  assert.deepEqual(data.cost, { total: .012, currency: 'CNY', coveredCalls: 2, unpricedCalls: 1 });
+  const { show, mount } = dom(t, path => path.startsWith('/api/model-usage') ? data : pricing);
+  await show(html`<${AnalyticsPage} />`);
+  assert.match(mount.querySelector('.plan-summary')!.textContent!, /Combined estimates include.*Unpriced usage excluded/);
+  const purposes = mount.querySelectorAll('.purpose-tile');
+  assert.match(purposes[0]!.textContent!, /2 calls.*¥0\.0060.*ChatGPT plan usage excluded/);
+  assert.match(purposes[1]!.textContent!, /1 call.*¥0\.0060.*ChatGPT plan · API-equivalent estimate/);
+  assert.ok(!purposes[2]!.querySelector('.plan-estimate'));
 });

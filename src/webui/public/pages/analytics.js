@@ -11,6 +11,23 @@ const callsLabel = count => t(`${number(count)} ${count === 1 ? 'call' : 'calls'
 // behind each bucket, but never replace its authoritative counts or amount.
 const purposeOf = row => row.purpose === 'compaction' ? 'compaction'
   : row.owner === 'review' || row.purpose === 'review' ? 'review' : 'thought';
+// Use one projection for attribution. Only modelGroups has both complete
+// billing groups and their prices. Legacy groups may have no price field.
+function planCoverage(rows, summary = false) {
+  const plans = rows.filter(subscription);
+  if (!plans.length) return null;
+  const priced = plans.some(row => Number.isFinite(row.estimatedCost));
+  const unpriced = plans.some(row => row.estimatedCost === null);
+  if (!priced) return unpriced
+    ? t('ChatGPT plan usage excluded from the estimate. API-equivalent rates unavailable.', 'ChatGPT 订阅额度缺少 API 等价估算，未计入金额。')
+    : t('ChatGPT plan usage · Estimate breakdown unavailable', 'ChatGPT 订阅额度 · 暂无分项估算');
+  const mixed = plans.length !== rows.length;
+  const label = !mixed ? planLabel() : summary
+    ? t('Combined estimates include ChatGPT plan usage at equivalent API rates.', '混合汇总含 ChatGPT 订阅额度的 API 等价估算。')
+    : t('Includes ChatGPT plan usage at API-equivalent rates', '含订阅额度的 API 等价估算');
+  return unpriced ? label + t(' · Unpriced usage excluded', ' · 未计入缺价用量') : label;
+}
+
 function Billing({ row }) {
   return subscription(row) ? html`<span class="plan-estimate">${planLabel()}</span>` : null;
 }
@@ -390,8 +407,9 @@ export function AnalyticsPage({ subtab, overview } = {}) {
 
   const data = usage.data;
   const modelGroups = data?.modelGroups?.length ? data.modelGroups : data?.groups ?? [];
-  const billingRows = [...(data?.groups ?? []), ...modelGroups, ...(data?.topRequests ?? [])];
-  const withPlan = billingRows.some(subscription);
+  const billingRows = modelGroups.length ? modelGroups : data?.topRequests ?? [];
+  const coverage = planCoverage(billingRows, true);
+  const withPlan = Boolean(coverage);
   const mixed = withPlan && billingRows.some(row => !subscription(row));
   const observedModels = [...new Set(modelGroups.map(g => `${g.provider}/${g.model}`))];
   const modelColumns = [
@@ -441,13 +459,14 @@ export function AnalyticsPage({ subtab, overview } = {}) {
       </div>` : null}
 
       ${withPlan ? html`<div class="row between wrap plan-summary">
-        <strong>${mixed ? t('Combined estimates include ChatGPT plan usage at equivalent API rates.', '混合汇总含 ChatGPT 订阅额度的 API 等价估算。') : planLabel()}</strong>
+        <strong>${coverage}</strong>
         <${UsageLink} />
       </div>` : null}
       <div class="stats">
         <${StatTile} label=${t('Total tokens', '总 Token 用量')} value=${compactNumber(data.totals.totalTokens)}
           sub=${t(`In ${compactNumber(data.totals.input)} · Cache ${compactNumber(data.totals.cacheRead)} · Out ${compactNumber(data.totals.output)}`, `入 ${compactNumber(data.totals.input)} · 缓存 ${compactNumber(data.totals.cacheRead)} · 出 ${compactNumber(data.totals.output)}`)} />
-        <${StatTile} label=${mixed ? t('Combined estimate', '合计估算') : withPlan ? t('API-equivalent estimate', 'API 等价估算') : t('Estimated cost', '估算费用')}
+        <${StatTile} label=${mixed && data.cost?.unpricedCalls ? t('Priced subtotal', '已计价小计')
+          : mixed ? t('Combined estimate', '合计估算') : withPlan ? t('API-equivalent estimate', 'API 等价估算') : t('Estimated cost', '估算费用')}
           kind=${data.cost ? 'info' : ''}
           value=${data.cost ? money(data.cost.total, data.cost.currency) : '—'}
           badge=${!data.cost ? html`<button class="link small" onClick=${() => setTab('pricing')}>${t('Set rates', '配置单价')}</button>` : html`<${Badge}>${data.cost.currency}<//>`}
@@ -475,8 +494,7 @@ export function AnalyticsPage({ subtab, overview } = {}) {
         <div class="purpose-grid">
           ${data.byPurpose.map(item => {
             const share = data.totals.totalTokens ? item.totalTokens / data.totals.totalTokens : 0;
-            const rows = modelGroups.filter(row => purposeOf(row) === item.purpose);
-            const includesPlan = rows.some(subscription);
+            const purposeCoverage = planCoverage(modelGroups.filter(row => purposeOf(row) === item.purpose));
             return html`<div key=${item.purpose} class="purpose-tile">
               <div class="row between wrap">
                 <${Badge} kind=${purposeTone(item.purpose)}>${purposeName(item.purpose)}<//>
@@ -489,8 +507,7 @@ export function AnalyticsPage({ subtab, overview } = {}) {
                 <span>${t('Cache', '缓存')} ${percent(item.cacheHitRate)}</span>
                 <span>${item.estimatedCost != null ? money(item.estimatedCost, data.currency) : '—'}</span>
               </div>
-              ${includesPlan ? html`<span class="plan-estimate">${rows.every(subscription) ? planLabel()
-                : t('Includes ChatGPT plan usage at API-equivalent rates', '含订阅额度的 API 等价估算')}</span>` : null}
+              ${purposeCoverage ? html`<span class="plan-estimate">${purposeCoverage}</span>` : null}
             </div>`;
           })}
         </div>

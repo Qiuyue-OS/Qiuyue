@@ -2,20 +2,23 @@ import assert from 'node:assert/strict';
 import { Store } from '../src/store.js';
 import type { ModelUsageReport } from '../src/webui/reader.js';
 
-// Both calls use the same model, API, owner, purpose and configured rate.
+// By default both calls use the same model, API, owner, purpose and configured rate.
 // Only the subscription call carries a billingMode in the actual trace contract.
 export const mixedPricing = { currency: 'USD', models: {
   'openai/gpt-4.1': { input: 4, cacheRead: 2, cacheWrite: 0, output: 6 },
 } };
 
-export function seedMixedUsage(database: string, now = Date.now()) {
+export function seedMixedUsage(database: string, now = Date.now(), planModel = 'gpt-4.1', withReview = false) {
   const store = new Store(database, true);
   try {
     const call = store.db.prepare('INSERT INTO calls(id, at, run_id) VALUES (?, ?, ?)');
     const trace = store.db.prepare('INSERT INTO trace(at, kind, data) VALUES (?, ?, ?)');
-    for (const [id, at] of [['key', now - 2 * 86_400_000], ['plan', now - 60_000]] as const) {
-      const item = { callId: id, provider: 'openai', model: 'gpt-4.1', api: 'openai-responses', owner: 'main', purpose: 'thought',
-        ...(id === 'plan' ? { billingMode: 'subscription' } : {}) };
+    const requests: [string, number][] = [['key', now - 2 * 86_400_000], ['plan', now - 60_000]];
+    if (withReview) requests.push(['review', now - 30_000]);
+    for (const [id, at] of requests) {
+      const item = { callId: id, provider: 'openai', model: id === 'plan' ? planModel : 'gpt-4.1', api: 'openai-responses',
+        owner: id === 'review' ? 'review' : 'main', purpose: id === 'review' ? 'review' : 'thought',
+        ...(id === 'key' ? {} : { billingMode: 'subscription' }) };
       call.run(id, at, 'run-' + id);
       trace.run(at - 130, 'model_request_started', JSON.stringify(item));
       trace.run(at, 'model_request_finished', JSON.stringify({ ...item, status: 'success', finishedAt: at,

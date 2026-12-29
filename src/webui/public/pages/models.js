@@ -26,7 +26,7 @@ function filterCompat(apiName, compat, compatKeysByApi) {
 /** Results belong to one model, endpoint and credential revision, even if
  * the operator switches away and back before an earlier request returns. */
 function useTargetResult(target) {
-  const version = useMemo(() => ({}), [JSON.stringify(target)]);
+  const version = useMemo(() => ({ busy: false }), [JSON.stringify(target)]);
   const current = useRef(version);
   current.current = version;
   const [result, setResult] = useState(null);
@@ -36,7 +36,16 @@ function useTargetResult(target) {
     setResult({ version, data });
     return true;
   };
-  return [result?.version === version ? result.data : null, set];
+  // The synchronous double-click guard must expire with the result it guards.
+  // An older completion can only release its own target's lock.
+  const execute = async work => {
+    const active = () => current.current === version;
+    if (!active() || version.busy) return;
+    version.busy = true;
+    try { await work(active); }
+    finally { version.busy = false; }
+  };
+  return [result?.version === version ? result.data : null, set, execute];
 }
 
 function ModelList({ models, id, value }) {
@@ -176,21 +185,20 @@ function useModelAssignments(draft, credentialRevision) {
   return result.key === key ? result : {};
 }
 
-function modelRequest(form, model, requireVision, probe = false) {
+function modelRequest(form, model, requireVision, active, probe = false) {
   const path = probe ? '/api/probe/model' : '/api/test/model';
   const body = { model, requireVision };
   if (!isPlan(model)) return api(path, { method: 'POST', timeout: probe ? 0 : 65_000, body });
-  return form.session.run(path, { ...body, configHash: form.hash, secretRevision: form.credentialRevision }, form.version, probe ? 180_000 : 65_000);
+  return form.session.run(path, { ...body, configHash: form.hash, secretRevision: form.credentialRevision }, form.version, probe ? 180_000 : 65_000, active);
 }
 
 function ModelRole({ form, profiles, path, title, help, targets = [], resolvedUse, compatKeysByApi }) {
   const independent = form.get(path) !== undefined;
   const requireVision = path !== 'compaction.model';
-  const [test, setTest] = useTargetResult([targets, independent, form.credentialRevision, form.version]);
-  const [, execute] = useOperation();
-  const run = target => execute('test', async () => {
+  const [test, setTest, execute] = useTargetResult([targets, independent, form.credentialRevision, form.version]);
+  const run = target => execute(async active => {
     setTest({ running: true });
-    try { setTest(await modelRequest(form, target.model, requireVision)); }
+    try { setTest(await modelRequest(form, target.model, requireVision, active)); }
     catch (error) { setTest({ error: error.message }); }
   });
   return html`<div class="stack">
@@ -245,9 +253,8 @@ function ModelEditor({ form, profiles, path = 'model', title = t('Primary model'
   const plan = subscription || form.preview === path && model.provider === 'openai';
   const prior = useRef(null);
   const target = [model, form.credentialRevision, form.version, plan];
-  const [, execute] = useOperation();
   const [models, setModels] = useTargetResult([model.provider, model.baseUrl, model.apiKeyEnv, model.api, form.credentialRevision]);
-  const [test, setTest] = useTargetResult(target);
+  const [test, setTest, execute] = useTargetResult(target);
   const [probe, setProbe] = useTargetResult(target);
   const providers = useAsync(() => custom && !subscription ? Promise.resolve(null) : api('/api/catalog'), [custom, subscription]);
   const catalog = useAsync(() => custom && !plan || !model.provider ? Promise.resolve(null) : api(`/api/catalog?provider=${encodeURIComponent(model.provider)}`), [custom, model.provider, plan]);
@@ -276,11 +283,11 @@ function ModelEditor({ form, profiles, path = 'model', title = t('Primary model'
     const { compat: _old, ...rest } = model;
     setModel({ ...rest, api: nextApi, ...(cleaned ? { compat: cleaned } : {}) });
   };
-  const run = (probe = false) => execute(probe ? 'probe' : 'test', async () => {
+  const run = (probe = false) => execute(async active => {
     if (unavailable) return;
     const set = probe ? setProbe : setTest;
     set({ running: true });
-    try { set(await modelRequest(form, model, requireVision, probe)); }
+    try { set(await modelRequest(form, model, requireVision, active, probe)); }
     catch (error) { set({ error: error.message }); }
   });
   const applyProbe = report => {
