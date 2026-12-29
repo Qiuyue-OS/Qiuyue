@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import test, { type TestContext } from 'node:test';
 import { setImmediate } from 'node:timers/promises';
 import { createDeepSeekSession } from '../src/webui/public/deepseek-session.js';
-import { savedModelTargets, walletTarget, sameCredentialTarget } from '../src/webui/public/model-setup.js';
+import { canUseEnvironment, credentialBinding, savedModelTargets, walletTarget, sameCredentialTarget } from '../src/webui/public/model-setup.js';
 import { readBalance } from '../src/webui/public/deepseek-oauth.js';
 
 const base = '/api/oauth/deepseek/';
@@ -194,6 +194,31 @@ test('wallet queries require the saved official route and reject a key shared wi
   for (const change of [{ provider: 'other' }, { api: 'anthropic-messages' }, { baseUrl: gateway.baseUrl + '/other' }, { apiKeyEnv: 'OTHER' }]) {
     assert.ok(!sameCredentialTarget(gateway, { ...gateway, ...change }));
   }
+});
+
+test('a retained DeepSeek provider and gateway must agree on the destination of a shared key', () => {
+  const direct = { provider: 'deepseek', apiKeyEnv: 'DEEPSEEK_API_KEY' };
+  const entries = [{ name: direct.apiKeyEnv, set: true }];
+  const profile = { name: 'deepseek', apiKeyEnv: direct.apiKeyEnv, api: 'openai-completions', baseUrl: 'https://API.DeepSeek.com:443/' };
+  const alias = { ...profile, name: 'alias' };
+  for (const other of [
+    { ...direct, baseUrl: 'http://127.0.0.1:7788/v1' },
+    { ...direct, baseUrl: 'https://api.deepseek.com/v1' },
+    { ...direct, api: 'anthropic-messages', baseUrl: profile.baseUrl },
+  ]) {
+    const targets = savedModelTargets({ compaction: { model: other } }, [profile]);
+    assert.equal(credentialBinding(targets, direct), 'conflict');
+    assert.equal(credentialBinding(targets, other), 'conflict');
+    assert.equal(walletTarget(direct, targets, entries), null);
+    assert.ok(!canUseEnvironment({ data: { env: { DEEPSEEK_API_KEY: true } } },
+      [{ id: 'deepseek', apiKeyEnv: direct.apiKeyEnv }], direct, credentialBinding(targets, direct)));
+    assert.equal(credentialBinding([other], other), 'matched');
+  }
+  const fixed = savedModelTargets({ model: direct, review: { model: { ...direct, apiKeyEnv: 'OTHER_KEY', baseUrl: 'http://127.0.0.1:7788/v1' } } }, [profile, alias]);
+  assert.ok(walletTarget(direct, fixed, entries));
+  assert.equal(credentialBinding(fixed, { ...profile, provider: 'alias' }), 'matched');
+  assert.equal(credentialBinding(fixed, { ...profile, provider: 'unknown' }), 'mismatch');
+  assert.equal(credentialBinding([{ ...direct, provider: 'x' }, { ...direct, provider: 'y' }], direct), 'conflict');
 });
 
 test('a reloaded page observes another attempt until terminal without claiming it as its own', async t => {

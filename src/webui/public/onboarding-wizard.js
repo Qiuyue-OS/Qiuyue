@@ -1,6 +1,6 @@
 import { Icon } from './icons.js';
 import { ModelCheck, ModelIssue } from './model-feedback.js';
-import { canUseEnvironment, localBase, localServers, LocalServers, LOCAL_NO_AUTH, ModelChoices, ModelGuide, sameCredentialTarget, savedModelTargets, walletTarget, useDiscovery, useLocalModels } from './model-setup.js';
+import { bindingConflict, credentialBinding, canUseEnvironment, localBase, localServers, LocalServers, LOCAL_NO_AUTH, ModelChoices, ModelGuide, sameCredentialTarget, savedModelTargets, walletTarget, useDiscovery, useLocalModels } from './model-setup.js';
 import { ChatGPTPanel, PlanModels, independentKeyMessage } from './chatgpt.js';
 import { useChatGPT } from './chatgpt-session.js';
 import { DeepSeekPanel } from './deepseek-oauth.js';
@@ -251,12 +251,13 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
   const targets = savedModelTargets(configSnap?.raw, profiles ?? []);
   const keyTarget = { provider: effectiveProvider, apiKeyEnv: effectiveApiKeyEnv,
     ...(effectiveApi && { api: effectiveApi }),
-    baseUrl: localMode ? localBase(customBaseUrl) : preset.custom ? customBaseUrl : builtinBaseUrl };
-  const targetMatchesSavedCredential = targets.some(saved => sameCredentialTarget(saved, keyTarget));
+    baseUrl: localMode ? localBase(customBaseUrl) : preset.custom ? customBaseUrl : builtinBaseUrl || undefined };
+  const binding = profiles && credentialBinding(targets, keyTarget);
+  const targetMatchesSavedCredential = binding === 'matched';
+  const keyConflict = !subscription && !oauth && !keyless && !apiKey.trim() && binding === 'conflict';
   const hasSavedEnvKey = Boolean(savedKeyMap.get(effectiveApiKeyEnv));
   const useEnvironment = catalogLoaded && profiles && !preset.custom && !subscription && !oauth && !apiKey.trim()
-    && !targets.some(saved => saved.apiKeyEnv === effectiveApiKeyEnv && !sameCredentialTarget(saved, keyTarget))
-    && canUseEnvironment(discovery, builtinCatalogProviders, keyTarget);
+    && canUseEnvironment(discovery, builtinCatalogProviders, keyTarget, binding);
   const currentKeySaved = hasSavedEnvKey && targetMatchesSavedCredential;
   const local = !oauth && isLocalEndpoint(preset.custom ? customBaseUrl : (builtinBaseUrl || preset.baseUrl));
   const online = !localMode && preset.id !== 'custom';
@@ -264,7 +265,7 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
   const providersOpen = online && (showProviders || (!subscription && !officialDeepSeek));
   const step2WaitingForSnapshots = !modelSnapshotsLoaded && (overview?.onboarding?.configExists || createdFiles.current);
   const step2Locked = Boolean(busy || step2WaitingForSnapshots);
-  const modelLocked = review.blocked || step2Locked || fetchingRemoteModels || (subscription && !planReady) || (oauth && !oauthReady)
+  const modelLocked = keyConflict || review.blocked || step2Locked || fetchingRemoteModels || (subscription && !planReady) || (oauth && !oauthReady)
     || account.view.busy || account.view.pending || account.view.fault === 'secrets';
   const locked = Boolean(busy || fetchingRemoteModels);
   const hasExistingInstallation = Boolean(configSnap || overview?.onboarding?.configExists || createdFiles.current);
@@ -1356,7 +1357,7 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
               onClick=${() => setRevealKey(v => !v)}>${revealKey ? t('Hide', '隐藏') : t('Show', '显示')}</button>
           </div>
           <span class="muted small" id="wizard-key-hint">
-            ${hasSavedEnvKey && !targetMatchesSavedCredential ? t('Endpoint changed. Enter the new key.', '接口已改变，请填写对应密钥。')
+            ${keyConflict ? bindingConflict() + ' ' : hasSavedEnvKey && !targetMatchesSavedCredential ? t('Endpoint changed. Enter the new key.', '接口已改变，请填写对应密钥。')
               : null}
             <code>${effectiveApiKeyEnv}</code>
           </span>
@@ -1440,7 +1441,7 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
           <div class="row between">
             <label for="wizard-model-id">${t('Model', '模型')}</label>
             ${preset.custom ? html`
-              <button type="button" class="link small" disabled=${step2Locked || fetchingRemoteModels} onClick=${keyless ? localList.reload : handleFetchRemoteModels}>
+              <button type="button" class="link small" disabled=${keyConflict || step2Locked || fetchingRemoteModels} onClick=${keyless ? localList.reload : handleFetchRemoteModels}>
                 ${fetchingRemoteModels ? t('Fetching…', '获取中…') : t('Fetch models', '获取模型列表')}
               </button>` : null}
           </div>

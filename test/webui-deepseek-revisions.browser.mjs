@@ -131,9 +131,11 @@ async function run(lang, width) {
     assert.ok(check.width <= 1 && check.clear && !unsafe(check.text), name);
     if (process.env.PROOF_DIR) await page.screenshot({ path: join(process.env.PROOF_DIR, [lang, width, name].join('-') + '.png'), fullPage: true });
   };
+  let walletRequests = 0;
   const newTab = async (path = '/#/models') => {
     const page = await context.newPage();
     page.setDefaultTimeout(8000);
+    page.on('request', req => { if (req.url().includes('/api/deepseek/balance?source=apiKey')) walletRequests++; });
     page.on('pageerror', () => errors.push('page error'));
     page.on('console', m => {
       if (unsafe(m.text()) || m.type() === 'error' && !/Failed to load resource:.*(409|422)/.test(m.text())) errors.push('console');
@@ -153,10 +155,11 @@ async function run(lang, width) {
     await reset(page).waitFor();
     assert.equal(await page.locator('.model-check,.deepseek-currency,[role=dialog]').count(), 0);
   };
-  const check409 = async response => {
+  const check409 = async (response, expected) => {
     assert.equal(response.status(), 409);
     const data = await response.json();
     assert.ok(['secret_revision_mismatch', 'credential_binding_mismatch', 'config_changed', 'session_changed'].includes(data.code));
+    if (expected) assert.equal(data.code, expected);
     counts.conflicts++;
   };
   try {
@@ -220,8 +223,51 @@ async function run(lang, width) {
     assert.deepEqual([counts.keyWallet, counts.keyCalls, first.hits.length, second.hits.length], [0, 0, 0, 0]);
     await page.close();
 
+    // Retain the official provider, then change the role to a gateway using
+    // the same key. Neither destination may borrow the ambiguous credential.
+    raw.model = direct;
+    write();
+    const rev = credentials().revision;
+    const official = { ...profile, baseUrl: 'https://api.deepseek.com' };
+    assert.ok((await send('/api/providers', { providers: [official], secretRevision: rev }, 'PUT')).ok());
     raw.model = { ...custom, baseUrl: first.baseUrl };
     write();
+    const ambiguous = await newTab();
+    const conflict = pick('This key has conflicting endpoints.', '此密钥绑定了多个接口');
+    await ambiguous.getByText(conflict).first().waitFor();
+    for (const button of [test(ambiguous), btn(ambiguous, 'List', '获取列表'), btn(ambiguous, 'Probe capabilities', '探测能力')]) {
+      assert.ok(await button.isDisabled());
+    }
+    await btn(ambiguous, 'DeepSeek official API', 'DeepSeek 官方 API').click();
+    assert.ok(await test(ambiguous).isDisabled() && await review(ambiguous).isDisabled());
+    await shot(ambiguous, 'shared-key');
+    const setup = await newTab();
+    await setup.evaluate(() => sessionStorage.setItem('qiuyue_wizard_step', '2'));
+    await setup.goto(root + '/');
+    await setup.reload();
+    await setup.locator('#wizard-key-hint').filter({ hasText: conflict }).waitFor();
+    assert.ok(await btn(setup, 'Fetch models', '获取模型列表').isDisabled());
+    await btn(setup, 'DeepSeek official API', 'DeepSeek 官方 API').click();
+    const next = btn(setup, 'Save & continue', '保存并继续');
+    assert.ok(await next.isDisabled() && await btn(setup, 'Test connection', '测试连接').isDisabled());
+    await shot(setup, 'wizard-shared-key');
+    await setup.locator('#wizard-api-key').fill('temporary');
+    assert.ok(await next.isEnabled());
+    assert.equal(walletRequests, 0);
+    await setup.close();
+    await ambiguous.close();
+
+    const current = await get('/api/config');
+    const revision = { configHash: current.hash, secretRevision: rev };
+    const mismatch = 'credential_binding_mismatch';
+    await check409(await context.request.get(root + '/api/deepseek/balance?source=apiKey&secretRevision=' + rev), mismatch);
+    await check409(await send('/api/providers/models', { provider: official, ...revision }), mismatch);
+    await check409(await send('/api/test/model', { model: direct, ...revision }), mismatch);
+    await check409(await send('/api/probe/model', { model: raw.model, ...revision }), mismatch);
+    await check409(await send('/api/onboarding/model', { model: direct, hash: current.hash, secretRevision: rev }), mismatch);
+    assert.equal((await get('/api/config')).hash, current.hash);
+    assert.deepEqual([counts.keyWallet, counts.keyCalls, first.hits.length, second.hits.length], [0, 0, 0, 0]);
+    assert.ok((await send('/api/providers', { providers: [], secretRevision: rev }, 'PUT')).ok());
     const bound = await newTab();
     await btn(bound, 'List', '获取列表').click();
     await bound.locator('#model-models option[value=vision]').waitFor({ state: 'attached' });
@@ -231,8 +277,6 @@ async function run(lang, width) {
     await bound.close();
     raw.model = direct;
     write();
-    const rev = credentials().revision;
-    const official = { ...profile, baseUrl: 'https://api.deepseek.com' };
     assert.ok((await send('/api/providers', { providers: [official], secretRevision: rev }, 'PUT')).ok());
     const provider = await newTab('/#/models/providers');
     await btn(provider, 'Edit', '编辑').click();

@@ -1,6 +1,6 @@
 import { CHATGPT, isPlan, planModel, needsIndependentKey } from '../setup-models.js';
 import { ModelIssue, ModelResult } from '../model-feedback.js';
-import { canUseEnvironment, localBase, localServers, LocalServers, LOCAL_NO_AUTH, ModelChoices, ModelGuide, sameCredentialTarget, savedModelTargets, walletTarget, useDiscovery, useLocalModels } from '../model-setup.js';
+import { bindingConflict, credentialBinding, canUseEnvironment, localBase, localServers, LocalServers, LOCAL_NO_AUTH, ModelChoices, ModelGuide, sameCredentialTarget, savedModelTargets, walletTarget, useDiscovery, useLocalModels } from '../model-setup.js';
 import { ChatGPTPanel, PlanMethod, PlanModels, UsageLink, independentKeyMessage } from '../chatgpt.js';
 import { useChatGPT } from '../chatgpt-session.js';
 import { DeepSeekPanel } from '../deepseek-oauth.js';
@@ -162,7 +162,7 @@ function ProviderEditor({ profile, form, secrets, compatKeysByApi, onSave, onClo
         ${gemini(draft.api) ? html`<div class="field-help">${geminiBaseHelp()}</div>` : null}</div>
       <div class="field"><div class="field-label"><label>${t('Credential name', '凭据名称')}</label></div><input list="secret-names" value=${draft.apiKeyEnv} onInput=${event => field('apiKeyEnv', event.currentTarget.value)} spellcheck="false" />
         <datalist id="secret-names">${secrets.map(secret => html`<option value=${secret.name} />`)}</datalist>
-        <div class="field-help">${draft.apiKeyEnv === LOCAL_NO_AUTH ? t('No key needed', '无需密钥') : isPlan(draft) ? 'ChatGPT' : secrets.find(secret => secret.name === draft.apiKeyEnv)?.set ? html`<${Badge} kind="ok">${t('set', '已设置')}<//>` : html`<${Badge} kind="warn">${t('not set — add it under credentials', '未设置——请在下方凭据中添加')}<//>`}</div></div>
+        <div class="field-help">${draft.apiKeyEnv === LOCAL_NO_AUTH ? t('No key needed', '无需密钥') : isPlan(draft) ? 'ChatGPT' : form.binding(target) === 'conflict' ? bindingConflict() : secrets.find(secret => secret.name === draft.apiKeyEnv)?.set ? html`<${Badge} kind="ok">${t('set', '已设置')}<//>` : html`<${Badge} kind="warn">${t('not set — add it under credentials', '未设置——请在下方凭据中添加')}<//>`}</div></div>
       <div class="field wide"><div class="field-label"><label>compat</label></div><textarea class="mono" rows="5" value=${compat} placeholder=${'{ "supportsDeveloperRole": false }'} onInput=${event => setCompat(event.currentTarget.value)}></textarea>
         <div class="field-help">${gemini(draft.api) ? t('Leave empty for Gemini native.', 'Gemini 原生格式请留空。') : t('Options for gateways that differ from the reference API, copied into a custom model with the endpoint.', '用于与标准接口有差异的网关，选用此供应商时会随地址一起填入自定义模型。')}</div></div>
     </fieldset>
@@ -496,7 +496,7 @@ function ModelEditor({ form, profiles, path = 'model', title = t('Primary model'
           ${!canCheck ? null : environment || credential?.writable === false ? html`<span class="small muted">${t('External', '外部管理')}</span>`
             : html`<button type="button" onClick=${() => form.editKey(credential ?? { name: keyName })}>${credential?.set ? t('Replace key', '更换密钥') : t('Set key', '填写密钥')}</button>`}
         </div>`}
-        ${!canCheck ? html`<div class="field-help">${keyName && form.canSave(model)
+        ${!canCheck ? html`<div class="field-help">${form.binding(model) === 'conflict' ? bindingConflict() : keyName && form.canSave(model)
           ? t('Save this endpoint and credential before testing.', '请先保存此接口与凭据的绑定，再测试。')
           : t('Choose a matching provider or enter a new credential name under Advanced settings.', '请选择匹配的供应商，或在高级设置中填写新的凭据名称。')}</div>` : null}
       </div>` : null}
@@ -542,18 +542,19 @@ function Endpoint({ form, profiles, section, title, help, fields, testable }) {
   // A disabled embedding has no effective key. A draft with its key cleared
   // will use the enabled default on save, even when the old file named a key.
   const current = { ...form.effective[section], ...form.draft[section], apiKeyEnv: form.draft[section]?.apiKeyEnv || 'MODEL_API_KEY' };
+  const conflict = form.binding(current) === 'conflict';
   const [models, setModels] = useTargetResult([current.baseUrl, current.apiKeyEnv, form.requestVersion]);
   const [test, setTest] = useTargetResult([current, form.requestVersion]);
   const pick = profile => form.set(section, { ...form.draft[section], baseUrl: profile.baseUrl, apiKeyEnv: profile.apiKeyEnv });
   const run = async () => {
-    if (isPlan(current)) return;
+    if (isPlan(current) || conflict) return;
     setTest({ running: true });
     try { setTest(await api(`/api/test/${section}`, { method: 'POST', body: { [section]: current } })); } catch (error) { setTest({ error: error.message }); }
   };
   return html`<${Card} title=${title} actions=${html`<${FromProvider} profiles=${profiles.filter(profile => profile.api !== 'google-generative-ai')} onPick=${pick} />
-      <button class="ghost" disabled=${isPlan(current)} onClick=${() => listModels(form, { id: section, name: section, api: 'openai-completions', baseUrl: current.baseUrl, apiKeyEnv: current.apiKeyEnv }, setModels)}>${t('List models', '获取模型列表')}</button>
-      ${testable ? html`<button disabled=${isPlan(current) || test?.running} onClick=${run}>${t('Test', '测试')}</button>` : null}`}>
-    <p class="muted small">${help}</p>
+      <button class="ghost" disabled=${isPlan(current) || conflict} onClick=${() => listModels(form, { id: section, name: section, api: 'openai-completions', baseUrl: current.baseUrl, apiKeyEnv: current.apiKeyEnv }, setModels)}>${t('List models', '获取模型列表')}</button>
+      ${testable ? html`<button disabled=${isPlan(current) || conflict || test?.running} onClick=${run}>${t('Test', '测试')}</button>` : null}`}>
+    <p class="muted small">${conflict ? bindingConflict() : help}</p>
     ${test && !test.running ? test.error ? html`<p class="note error">${test.error}</p>` : html`<p class="note ok">${t(`${test.dimensions} dimensions in ${test.ms} ms`, `${test.ms} 毫秒，${test.dimensions} 维`)}</p>` : null}
     <div class="fields">
       <${ConfigField} form=${form} path=${`${section}.enabled`} type="bool" label=${t('On', '启用')} />
@@ -642,6 +643,7 @@ function DrawingAppEndpoint({ form, profiles }) {
   const curSettings = { ...effSettings, ...(entryObj.settings ?? {}) };
   const { effective: tokenEnv, fallback } = credentialTarget('drawing', undefined, entryObj.tokenEnv, entryObj.settings);
 
+  const conflict = form.binding({ apiKeyEnv: tokenEnv }) === 'conflict';
   const [models, setModels] = useTargetResult([curSettings.baseUrl, tokenEnv, form.requestVersion]);
   const updateDrawing = patch => {
     const next = {
@@ -665,9 +667,9 @@ function DrawingAppEndpoint({ form, profiles }) {
 
   return html`<${Card} title=${t('Drawing app endpoint', '画图应用接口')}
     actions=${html`<${FromProvider} profiles=${profiles.filter(profile => profile.api !== 'google-generative-ai')} onPick=${pick} />
-      <button class="ghost" disabled=${tokenEnv === CHATGPT} onClick=${() => listModels(form, { id: 'drawing', name: 'drawing', api: 'openai-completions', baseUrl: curSettings.baseUrl, apiKeyEnv: tokenEnv }, setModels)}>${t('List models', '获取模型列表')}</button>
+      <button class="ghost" disabled=${tokenEnv === CHATGPT || conflict} onClick=${() => listModels(form, { id: 'drawing', name: 'drawing', api: 'openai-completions', baseUrl: curSettings.baseUrl, apiKeyEnv: tokenEnv }, setModels)}>${t('List models', '获取模型列表')}</button>
       <a class="button ghost tiny" href="#/apps">${t('Manage in Apps ↗', '在应用页管理 ↗')}</a>`}>
-    <p class="muted small">${t('OpenAI-compatible image generation and editing endpoint.', '兼容 OpenAI 格式的生图与修图接口。')}</p>
+    <p class="muted small">${conflict ? bindingConflict() : t('OpenAI-compatible image generation and editing endpoint.', '兼容 OpenAI 格式的生图与修图接口。')}</p>
     <div class="fields">
       <div class="field field-bool">
         <div class="field-label"><label for="drawing-app-enabled">${t('Enabled', '启用画图应用')}</label></div>
@@ -768,22 +770,28 @@ function ConfiguredModels({ subtab, refresh, overview, stale }) {
   const savedTargets = savedModelTargets(form.raw, profiles.data.providers);
   form.discovery = discovery;
   form.wallet = model => walletTarget(model, savedTargets, form.credentials);
-  form.environment = model => canUseEnvironment(discovery, catalogMeta.data?.visionProviders, model)
-    && !savedTargets.some(target => target.apiKeyEnv === model.apiKeyEnv && !sameCredentialTarget(target, model));
+  form.binding = model => credentialBinding(savedTargets, { apiKeyEnv: 'MODEL_API_KEY', provider: 'openai', ...model });
+  form.environment = model => canUseEnvironment(discovery, catalogMeta.data?.visionProviders, model, form.binding(model));
   const bound = model => {
     if (isDeepSeekOAuth(model)) return model.provider === 'deepseek' && !model.api && !model.baseUrl;
     if (isPlan(model) || model.apiKeyEnv === LOCAL_NO_AUTH || form.environment(model)) return true;
-    return savedTargets.some(saved => sameCredentialTarget(saved, { apiKeyEnv: 'MODEL_API_KEY', provider: 'openai', ...model }));
+    return form.binding(model) === 'matched';
   };
   form.canCheck = model => !revisionReview.blocked && bound(model)
     && (!isDeepSeekOAuth(model) || deepSeek.ready());
   // A new name can be bound before its key is set. An existing key may only
   // be used with its persisted target, including when saving without a test.
   form.canSave = model => !revisionReview.blocked && (bound(model) || (!isDeepSeekOAuth(model) && !!model.apiKeyEnv?.trim()
-    && !form.credentials.some(entry => entry.name === model.apiKeyEnv && entry.set)));
-  if (paths.some(path => form.get(path) && !form.canSave(form.get(path)))) {
-    form.blocked ||= t('Choose a matching credential or a new name for the endpoint.', '请为此接口选择匹配的凭据或指定新凭据名。');
-  }
+    && form.binding(model) !== 'conflict' && !form.credentials.some(entry => entry.name === model.apiKeyEnv && entry.set)));
+  const blockedPath = paths.find(path => {
+    const model = form.get(path);
+    if (!model || form.canSave(model)) return false;
+    // A repair can retain an unchanged role while removing a conflicting one.
+    return form.binding(model) !== 'conflict' || JSON.stringify(model) !== JSON.stringify(getPath(form.raw, path))
+      || credentialBinding(savedModelTargets(form.draft, profiles.data.providers), model) !== 'matched';
+  });
+  if (blockedPath) form.blocked ||= form.binding(form.get(blockedPath)) === 'conflict' ? bindingConflict()
+    : t('Choose a matching credential or a new name for the endpoint.', '请为此接口选择匹配的凭据或指定新凭据名。');
   const assignments = resolved.data;
   const available = id => session?.ready() && session.view.entries?.some(entry => entry.slug === id);
   Object.assign(form, { session, version, activePath, visionProviders: catalogMeta.data?.visionProviders, overview, stale, preview: previewActive ? preview : null, previewPlan, available });

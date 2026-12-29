@@ -88,6 +88,7 @@ async function mount(t: TestContext, existing = false, shellLanguage?: string) {
     }
     if (path === '/api/config') return Response.json(config);
     if (path === '/api/secrets') return Response.json(secrets);
+    if (path === '/api/providers') return Response.json({ providers: [] });
     if (path === '/api/persona') return Response.json({ hash: 'original', text: 'Saved persona' });
     if (path === '/api/test/model') return Response.json({ visionProbed: true, text: 'OK' });
     if (path === '/api/onboarding/model') {

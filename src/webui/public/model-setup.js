@@ -1,5 +1,6 @@
 import { api, html, t, useAsync, useEffect, useMemo, useState } from './lib.js';
-import { validEndpoint } from './setup-models.js';
+import { DEEPSEEK_OAUTH } from './deepseek-session.js';
+import { CHATGPT, validEndpoint } from './setup-models.js';
 import { ModelIssue } from './model-feedback.js';
 
 export const LOCAL_NO_AUTH = 'QIUYUE_LOCAL_NO_AUTH';
@@ -19,27 +20,42 @@ export function useDiscovery(mode) {
   return useAsync(signal => mode ? api('/api/setup/local-probes', { signal }) : null, [mode]);
 }
 
-export function canUseEnvironment(discovery, providers, model) {
-  return !model.api && !model.baseUrl && discovery.data?.env?.[model.apiKeyEnv] === true
+export function canUseEnvironment(discovery, providers, model, binding) {
+  return (binding === 'missing' || binding === 'matched') && !model.api && !model.baseUrl && discovery.data?.env?.[model.apiKeyEnv] === true
     && providers?.some(entry => entry.id === model.provider && entry.apiKeyEnv === model.apiKeyEnv);
 }
 
-// A credential belongs to a route, not to a model ID or a provider name alone.
-// Match persisted routes in the same way as the server, including URL paths.
-export function sameCredentialTarget(saved, model) {
-  if (!saved) return false;
-  const explicit = value => value.provider === 'deepseek' && !value.api && !value.baseUrl
-    ? { ...value, api: 'openai-completions', baseUrl: 'https://api.deepseek.com' } : value;
-  saved = explicit(saved);
-  model = explicit(model);
-  if (!model.apiKeyEnv || !model.provider
-    || (saved.provider ?? 'openai') !== model.provider
-    || (saved.apiKeyEnv ?? 'MODEL_API_KEY') !== model.apiKeyEnv
-    || (saved.api || '') !== (model.api || '')) return false;
-  if (!saved.baseUrl || !model.baseUrl) return !saved.baseUrl && !model.baseUrl;
+const deepSeekApi = 'https://api.deepseek.com';
+
+function normalizedTarget({ provider, api, baseUrl }) {
+  if (provider === 'deepseek' && api === undefined) {
+    api = 'openai-completions';
+    baseUrl ??= deepSeekApi;
+  }
+  return { provider, api, baseUrl: baseUrl ? new URL(baseUrl).href.replace(/\/+$/, '') : '' };
+}
+
+// Mirror ProviderProfiles.uniqueBinding. Aliases can share a fully specified
+// destination, but cannot establish a new provider or merge implicit catalogs.
+export function credentialBinding(targets, model) {
+  const references = targets.filter(target => target.apiKeyEnv === model.apiKeyEnv);
+  if (!references.length) return 'missing';
   try {
-    return new URL(saved.baseUrl).href.replace(/\/+$/, '') === new URL(model.baseUrl).href.replace(/\/+$/, '');
-  } catch { return false; }
+    const [first, ...rest] = references.map(normalizedTarget);
+    if (rest.some(item => item.baseUrl !== first.baseUrl || item.api !== first.api
+      || ((!first.api || !first.baseUrl) && item.provider !== first.provider))) return 'conflict';
+    const selected = normalizedTarget(model);
+    return selected.baseUrl === first.baseUrl && selected.api === first.api
+      && references.some(item => item.provider === selected.provider) ? 'matched' : 'mismatch';
+  } catch { return 'mismatch'; }
+}
+
+export const bindingConflict = () => t('This key has conflicting endpoints. Remove the conflict or use a separate key.',
+  '此密钥绑定了多个接口，请清理冲突绑定或换用独立密钥。');
+
+export function sameCredentialTarget(saved, model) {
+  return Boolean(saved && model.provider && model.apiKeyEnv && credentialBinding(
+    [{ provider: 'openai', apiKeyEnv: 'MODEL_API_KEY', ...saved }], model) === 'matched');
 }
 
 export function savedModelTargets(raw, profiles) {
@@ -54,18 +70,12 @@ export function savedModelTargets(raw, profiles) {
 // infer permission for the fixed wallet endpoint from an editable draft.
 export function walletTarget(model, targets, entries) {
   const { apiKeyEnv, provider } = model;
-  if (provider !== 'deepseek' || !entries?.some(item => item.name === apiKeyEnv && item.set)) return null;
-  const bound = targets.filter(target => target.apiKeyEnv === apiKeyEnv);
-  if (!bound.some(target => sameCredentialTarget(target, model))) return null;
-  const official = target => {
-    if (!target.api && target.provider !== 'deepseek') return false;
-    if (target.api && target.api !== 'openai-completions') return false;
-    if (!target.baseUrl) return !target.api;
-    try { return /^https:\/\/api\.deepseek\.com(?:\/v1)?$/.test(new URL(target.baseUrl).href.replace(/\/+$/, '')); }
-    catch { return false; }
-  };
-  if (!official(model) || !bound.every(official)) return null;
-  return { apiKeyEnv, provider, api: 'openai-completions', ...(model.baseUrl && { baseUrl: model.baseUrl }) };
+  if (provider !== 'deepseek' || [LOCAL_NO_AUTH, CHATGPT, DEEPSEEK_OAUTH, 'QIUYUE_DSH_GRANT'].includes(apiKeyEnv)) return null;
+  if (!entries?.some(item => item.name === apiKeyEnv && item.set)) return null;
+  if (credentialBinding(targets, model) !== 'matched') return null;
+  const { api, baseUrl } = normalizedTarget(model);
+  if (api !== 'openai-completions' || (baseUrl !== deepSeekApi && baseUrl !== deepSeekApi + '/v1')) return null;
+  return { apiKeyEnv, provider, api, ...(model.baseUrl && { baseUrl: model.baseUrl }) };
 }
 
 // Automatic lookups never borrow a saved key. Keyed lookups remain explicit.
