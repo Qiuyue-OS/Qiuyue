@@ -35,6 +35,10 @@ node --input-type=module -e "import { Credentials } from './dist/credentials.js'
 
 用 `auth openai status` 列出已保存的注册。默认登录会重新授权当前注册，或针对上次未完成的换码重新发起授权。用 `login --add-account` 新增注册，用 `login --account <accountId>` 选择已保存的注册，相同邮箱也可区分。只有通过 [OpenAI 身份验证](https://developers.openai.com/siwc/token-sharing-open-source/sign-in/) 才切换当前账号。`status=plan_disabled` 表示已登录但无权使用订阅。可主动执行 `login --reconsent` 再次请求同意，或配置自己的 API 密钥。普通登录不会强制重新同意。遇到 `reauth_required` 请重新登录。系统不会自动改用付费 API 密钥。
 
+首次设置时，新登录绑定所选的配置路径。已有配置丢失、符号链接失效或无法确认凭据目录属于本次初装时，请先恢复配置。尚未创建配置时，退出必须用 `--account <accountId>` 明确指定本次初装的注册。首次换码失败会保留已签发的客户端和回调路径。再次登录请发起新的浏览器授权，不要重用授权码。
+
+遇到 `status=reauth_required` 时请先看可选字段 `recovery`。若为 `verification_pending`，可重试 `auth openai login --account <accountId>`，只验证受保护的新凭据，不再发送换票请求。ID 令牌仅在待验期间私密保存。旧授权已停用，验证发现权限降低时，订阅调用仍会禁用。若为 `refresh_unknown`，表示刷新成功响应中断或无法使用。请重新登录，并在 ChatGPT 设置中检查已连接应用。此时退出无法确认未知替代令牌是否已撤销。处于 `revoking` 的注册须先完成退出才能重新授权，非当前账号也一样。
+
 将 `model`、`review.model` 或 `compaction.model` 设为账号可用的 OpenAI 模型。例如，账号目录提供对应型号时可用 `{"provider":"openai","id":"gpt-4.1","apiKeyEnv":"OPENAI_CHATGPT_OAUTH"}`。API 密钥留空。该保留名只允许向 `https://api.openai.com` 发送 `GET /v1/models` 和流式 `POST /v1/responses`。修改模型配置后需重启，登录和令牌刷新在下次请求时生效。
 
 通过管理接口 `POST /api/providers/models` 获取当前账号的[可见模型](https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference/)。`models` 按服务端顺序列出 slug，`modelEntries` 提供对应的 `slug` 和 `display_name`。切换注册后重新获取目录。内置目录不能证明账号权限。自定义模型需填写完整能力配置，指定 `api: "openai-responses"` 与 `baseUrl: "https://api.openai.com/v1"`。请移除非空的 `samplingParams`。每次请求强制 `stream=true`、`store=false`，只在收到 `response.completed` 后确认成功。嵌入、两类重排、图片生成与编辑须使用其他名称的独立 API 密钥，或关闭相关功能。

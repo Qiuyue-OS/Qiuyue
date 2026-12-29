@@ -9,8 +9,8 @@ import { SignJWT } from 'jose';
 import { createHash, randomUUID, generateKeyPairSync } from 'node:crypto';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { chmodSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -57,7 +57,7 @@ async function mock(t: TestContext) {
   const requests: { path: string; key?: string; body: string }[] = [];
   const revoked: URLSearchParams[] = [];
   const state = {
-    scope, invalid: false, rejected: 0, quota: '', retry: '', earliest: 0,
+    jwksDown: false, bodyLost: false, scope, invalid: false, rejected: 0, quota: '', retry: '', earliest: 0,
     claims: {} as Record<string, unknown>, badSignature: false, badIssuer: false, revocationStatus: 200,
     errorCode: '', errorStatus: 400, refreshIdentity: false, echo: '', omitTokens: false, badClient: false,
   };
@@ -70,6 +70,7 @@ async function mock(t: TestContext) {
       const issuer = 'https://auth.openai.com';
       return res.end(JSON.stringify({ issuer: state.badIssuer ? 'https://example.invalid' : issuer, jwks_uri: issuer + '/jwks', revocation_endpoint: issuer + '/revoke' }));
     }
+    if (req.url === '/jwks' && state.jwksDown) { res.statusCode = 503; return res.end('private-error'); }
     if (req.url === '/jwks') return res.end(JSON.stringify({ keys: [{ ...signing.publicKey.export({ format: 'jwk' }), alg: 'RS256', kid: 'test' }] }));
     if (req.url === '/revoke') {
       revoked.push(new URLSearchParams(body));
@@ -129,6 +130,10 @@ async function mock(t: TestContext) {
   t.mock.method(globalThis, 'fetch', (input: string | URL, init: RequestInit) => {
     const url = new URL(input);
     assert.ok(['https://auth.openai.com', 'https://api.openai.com'].includes(url.origin));
+    if (state.bodyLost && url.pathname.endsWith('/token')) {
+      grants.push(new URLSearchParams(String(init.body)));
+      return Promise.resolve(new Response(new ReadableStream({ start(c) { c.error(new Error('private-error')); } })));
+    }
     if (state.errorCode === 'network') throw new Error('private-refresh-1');
     assert.equal(init.redirect, 'error');
     return realFetch(base + url.pathname, init);
@@ -822,4 +827,223 @@ test('refresh cannot switch the verified subject and terminal cleanup retains th
   assert.equal(status.accountId, first.accountId);
   assert.equal(status.status, 'reauth_required');
   assert.ok(!readFileSync(file, 'utf8').includes('private-'));
+});
+
+test('missing or disconnected profiles cannot switch a configured WebUI or CLI to sibling credentials', async t => {
+  const { sessions, login, configPath, dir, file, revoked, cleanup } = await mock(t);
+  await login();
+  const sibling = join(dir, 'credentials.oauth.json');
+  const other = await sessions.start(sibling, 1555);
+  await sessions.complete(sibling, callback(other).replace(client, 'oaiapp_sibling'));
+  const app = new WebUi(configPath, 'operator', WebUi.paths(configPath));
+  const server = await app.listen('127.0.0.1', 0);
+  cleanup.defer(async () => { app.close(); server.closeAllConnections(); await server[Symbol.asyncDispose](); });
+  const base = 'http://127.0.0.1:' + (server.address() as { port: number }).port + '/api/oauth/openai/';
+  const headers = { authorization: 'Bearer operator', 'content-type': 'application/json' };
+  const current = await (await realFetch(base + 'status', { headers })).json();
+  assert.equal(current.accountId, oauthStatus(file).accountId);
+  rmSync(configPath);
+  for (const disconnected of process.platform === 'win32' ? [false] : [false, true]) {
+    if (disconnected) symlinkSync(join(dir, 'missing.json'), configPath);
+    await assert.rejects(runCli(['auth', 'openai', 'logout', '--config', configPath]), /configuration/);
+    assert.equal((await realFetch(base + 'status', { headers })).status, 400);
+    assert.equal((await realFetch(base + 'logout', { method: 'POST', headers, body: '{}' })).status, 400);
+    assert.equal(revoked.length, 0);
+    for (const path of [file, sibling]) assert.equal(oauthStatus(path).status, 'ok');
+  }
+});
+
+for (const outage of ['exchange', 'jwks']) test('new registration survives a ' + outage + ' outage without activating it', async t => {
+  const { file, state, sessions, grants } = await mock(t);
+  const first = await sessions.start(file, 1899, '/auth/callback');
+  if (outage === 'exchange') { state.errorCode = 'unavailable'; state.errorStatus = 503; }
+  else state.jwksDown = true;
+  await assert.rejects(sessions.complete(file, callback(first)));
+  assert.equal(oauthStatus(file).registrationPending, true);
+  assert.equal(oauthStatus(file).status, 'signed_out');
+  assert.ok(!readFileSync(file, 'utf8').includes('secret-code'));
+  const fresh = new OpenAILogins();
+  const retry = await fresh.start(file, 1900);
+  assert.equal(retry.redirectUri, 'http://127.0.0.1:1900/auth/callback');
+  assert.equal(new URL(retry.authUrl).searchParams.get('client_id'), client);
+  assert.equal(grants.length, 1);
+  state.errorCode = '';
+  state.jwksDown = false;
+  assert.equal((await fresh.complete(file, callback(retry, false))).status, 'ok');
+  assert.notEqual(grants[0]?.get('code'), grants[1]?.get('code'));
+});
+
+test('body loss after accepted rotation retains evidence but never reuses or confirms the predecessor', async t => {
+  const { login, state, credentials, file, grants } = await mock(t);
+  await login();
+  const original = captureSubscription(credentials.get);
+  state.bodyLost = true;
+  await assert.rejects(resolveAccessToken(file, { force: true }), /Invalid ChatGPT token response/);
+  const status = oauthStatus(file);
+  assert.equal(status.recovery, 'refresh_unknown');
+  assert.equal(status.planEnabled, false);
+  assert.equal(readOAuth(file).accounts[ACCOUNT]!.refreshToken, 'private-refresh-1');
+  assert.throws(() => assertSubscription(credentials.get, original));
+  state.bodyLost = false;
+  await assert.rejects(resolveAccessToken(file));
+  assert.equal(grants.length, 2);
+  const result = await logout(file);
+  assert.equal(result.revocation, 'unconfirmed');
+  assert.match(result.warning!, /Disconnect/);
+  assert.ok(!/private-|secret-code/.test(JSON.stringify(result) + readFileSync(file, 'utf8')));
+});
+
+for (const downgrade of [false, true]) test('JWKS interruption isolates the rotated grant and resumes only verification, downgrade=' + downgrade, async t => {
+  const { login, file, credentials, configPath, grants, state, cleanup, revoked } = await mock(t);
+  const initial = await login();
+  const old = captureSubscription(credentials.get);
+  state.refreshIdentity = state.jwksDown = true;
+  if (downgrade) state.scope = 'openid';
+  await assert.rejects(resolveAccessToken(file, { session: old, force: true }), /temporarily unavailable/);
+  const status = oauthStatus(file);
+  assert.equal(status.planEnabled, false);
+  assert.equal(status.recovery, 'verification_pending');
+  assert.throws(() => assertSubscription(credentials.get, old));
+  await assert.rejects(resolveAccessToken(file, { session: old }));
+  const pending = readOAuth(file).accounts[ACCOUNT]!;
+  assert.equal(pending.accessToken, undefined);
+  assert.equal(pending.refreshToken, 'private-refresh-2');
+  const privateId = pending.pendingRefresh!.idToken;
+  assert.ok(!JSON.stringify(status).includes(privateId));
+  assert.equal(redactKnownValues(privateId, [...credentials.valuesForRedaction([])]), '<REDACTED>');
+  state.jwksDown = false;
+  if (downgrade) {
+    const app = new WebUi(configPath, 'operator', WebUi.paths(configPath));
+    const server = await app.listen('127.0.0.1', 0);
+    cleanup.defer(async () => { app.close(); server.closeAllConnections(); await server[Symbol.asyncDispose](); });
+    const recovered = await realFetch('http://127.0.0.1:' + (server.address() as { port: number }).port + '/api/oauth/openai/complete', {
+      method: 'POST', headers: { authorization: 'Bearer operator', 'content-type': 'application/json' },
+      body: JSON.stringify({ retryVerification: true, accountId: initial.accountId }),
+    });
+    assert.equal(recovered.status, 200);
+    assert.equal((await recovered.json()).status, 'plan_disabled');
+    await assert.rejects(resolveAccessToken(file), /reconsent/);
+  } else {
+    const output: string[] = [];
+    await runCli(['auth', 'openai', 'login', '--config', configPath, '--no-browser'], { log: v => output.push(v) });
+    assert.equal(JSON.parse(output[0]!).status, 'ok');
+    assert.equal(await resolveAccessToken(file), 'private-access-2');
+  }
+  assert.throws(() => assertSubscription(credentials.get, old));
+  assert.ok(!readFileSync(file, 'utf8').includes(privateId));
+  assert.equal(grants.length, 2);
+  assert.equal((await logout(file)).revocation, 'confirmed');
+  assert.equal(revoked[0]?.get('token'), 'private-refresh-2');
+});
+
+test('logout during pending verification revokes the replacement even without JWKS', async t => {
+  const { login, state, file, revoked } = await mock(t);
+  await login();
+  state.refreshIdentity = state.jwksDown = true;
+  await assert.rejects(resolveAccessToken(file, { force: true }));
+  assert.equal((await logout(file)).revocation, 'confirmed');
+  assert.deepEqual(revoked.map(fields => fields.get('token')), ['private-refresh-2']);
+  assert.equal(oauthStatus(file).recovery, undefined);
+});
+
+test('a crashed inactive-account logout must finish before the registration can be replaced', async t => {
+  const { login, file, revoked, sessions } = await mock(t);
+  const one = await login();
+  const add = await sessions.start(file, 1455, undefined, { addAccount: true });
+  const two = await sessions.complete(file, callback(add).replace(client, 'oaiapp_other'));
+  const worker = `
+    import { logout } from './src/oauth-store.ts';
+    globalThis.fetch = async () => process.exit(0);
+    await logout(process.argv[1], process.argv[2]);
+    process.exit(1);
+  `;
+  await promisify(execFile)(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', worker, file, one.accountId!]);
+  await assert.rejects(new OpenAILogins().start(file, 1455, undefined, { accountId: one.accountId }), /logout/);
+  assert.equal(oauthStatus(file).accountId, two.accountId);
+  assert.equal((await logout(file, one.accountId)).revocation, 'confirmed');
+  assert.deepEqual(revoked.map(fields => fields.get('token')), ['private-refresh-1']);
+});
+
+test('process exit releases the guard and an interrupted private rename only cleans its own staged file', async t => {
+  const { login, file } = await mock(t);
+  await login();
+  const unknown = file + '.' + randomUUID() + '.tmp';
+  writeFileSync(unknown, 'unrelated data', { mode: 0o600 });
+  const worker = `
+    import fs from 'node:fs';
+    import { syncBuiltinESMExports } from 'node:module';
+    const rename = fs.renameSync;
+    fs.renameSync = (...args) => {
+      if (args[1] === process.argv[1] && args[0].endsWith('.tmp')) process.exit(0);
+      return rename(...args);
+    };
+    syncBuiltinESMExports();
+    const { logout } = await import('./src/oauth-store.ts');
+    globalThis.fetch = async () => { throw new Error('unexpected'); };
+    await logout(process.argv[1]);
+    process.exit(1);
+  `;
+  await promisify(execFile)(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', worker, file]);
+  const staged = () => readdirSync(dirname(file)).filter(name => name.endsWith('.tmp'));
+  assert.equal(staged().length, 2);
+  assert.equal((await logout(file)).status, 'signed_out');
+  assert.equal(staged().length, 1);
+  assert.equal(readFileSync(unknown, 'utf8'), 'unrelated data');
+});
+
+test('first setup permits login and only explicit logout bound to that configuration path', async t => {
+  const { configPath, dir, revoked } = await mock(t);
+  rmSync(configPath);
+  const output: string[] = [];
+  let result: Promise<Response> | undefined;
+  const log = (line: string) => {
+    if (!line.includes('https://auth.openai.com/')) { output.push(line); return; }
+    const authUrl = line.split('\n')[1]!;
+    const redirectUri = new URL(authUrl).searchParams.get('redirect_uri')!;
+    assert.equal(new URL(redirectUri).hostname, '127.0.0.1');
+    result = realFetch(callback({ authUrl, redirectUri }), { redirect: 'error' });
+  };
+  await runCli(['auth', 'openai', 'login', '--port', '0', '--no-browser', '--config', configPath], { log });
+  assert.equal((await result)?.status, 200);
+  const { accountId } = JSON.parse(output[0]!);
+  assert.ok(accountId);
+  const args = ['auth', 'openai', 'logout', '--config'];
+  await assert.rejects(runCli([...args, configPath], { log }), /configuration/);
+  await assert.rejects(runCli([...args, join(dir, 'other.json'), '--account', accountId], { log }), /configuration/);
+  assert.equal(revoked.length, 0);
+  await runCli([...args, configPath, '--account', accountId], { log });
+  assert.equal(JSON.parse(output.at(-1)!).revocation, 'confirmed');
+  assert.equal(revoked.length, 1);
+});
+
+test('recovery rechecks the staged signature and never exchanges the previous refresh token', async t => {
+  const { login, state, grants, file, credentials } = await mock(t);
+  await login();
+  state.refreshIdentity = state.badSignature = state.jwksDown = true;
+  await assert.rejects(resolveAccessToken(file, { force: true }), /temporarily unavailable/);
+  assert.equal(oauthStatus(file).recovery, 'verification_pending');
+  state.jwksDown = state.badSignature = false;
+  await assert.rejects(resolveAccessToken(file), /Sign in again/);
+  assert.equal(grants.length, 2);
+  assert.throws(() => captureSubscription(credentials.get));
+  assert.equal(oauthStatus(file).recovery, undefined);
+  assert.equal(oauthStatus(file).status, 'reauth_required');
+});
+
+test('exit while reading an accepted refresh body persists an unknown rotation across restart', async t => {
+  const { login, file, credentials, grants } = await mock(t);
+  await login();
+  const bound = captureSubscription(credentials.get);
+  const worker = `
+    import { resolveAccessToken } from './src/oauth-openai.ts';
+    globalThis.fetch = async () => ({ ok: true, json: () => process.exit(0) });
+    await resolveAccessToken(process.argv[1], { force: true });
+    process.exit(1);
+  `;
+  await promisify(execFile)(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', worker, file]);
+  assert.equal(oauthStatus(file).recovery, 'refresh_unknown');
+  assert.throws(() => assertSubscription(credentials.get, bound));
+  await assert.rejects(resolveAccessToken(file));
+  assert.equal(grants.length, 1);
+  assert.equal((await logout(file)).revocation, 'unconfirmed');
 });

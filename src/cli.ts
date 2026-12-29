@@ -1,6 +1,7 @@
 #!/usr/bin/env node
+import { resumeVerification } from './oauth-openai.js';
 import { credentialReady, logout, oauthStatus } from './oauth-store.js';
-import { Credentials, createRedactionSecretSource, credentialPaths, oauthPathForConfig } from './credentials.js';
+import { Credentials, createRedactionSecretSource, credentialPaths, oauthProfile } from './credentials.js';
 import { ui, loadUiLanguage } from './ui-language.js';
 import { parseArgs } from 'node:util';
 import { dirname, join, posix, resolve, win32 } from 'node:path';
@@ -199,12 +200,18 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2), de
     if (subcommand !== 'openai' || positionals.length !== 3 || !['login', 'status', 'logout'].includes(action!)) {
       throw new Error('Usage: auth openai login [--port <port>] [--no-browser] [--account <id> | --add-account] [--reconsent] | status | logout [--account <id>]');
     }
-    const file = oauthPathForConfig(configPath);
+    const { file, setupId } = oauthProfile(configPath, openaiLogout && !values.account);
     if (openaiLogin) {
+      const status = oauthStatus(file);
+      const selected = status.accounts.find(a => values.account === undefined ? a.active : a.accountId === values.account);
+      if (selected?.recovery === 'verification_pending' && !values['add-account'] && !values.reconsent) {
+        print(JSON.stringify(await resumeVerification(file, selected.accountId), null, 2));
+        return;
+      }
       const { loginOpenAI } = await import('./oauth-cli.js');
       await loginOpenAI(file, Number(values.port ?? 1455), !values['no-browser'], print, {
         accountId: values.account, addAccount: values['add-account'], reconsent: values.reconsent,
-      });
+      }, setupId);
     }
     print(JSON.stringify(action === 'logout' ? await logout(file, values.account) : oauthStatus(file), null, 2));
     return;

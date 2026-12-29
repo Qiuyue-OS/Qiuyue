@@ -237,12 +237,13 @@ export function isFfmpegAvailable(): boolean {
 }
 
 /** Credential writes always create a private file, including when replacing a permissive one. */
-export function writePrivate(path: string, text: string) {
+export function writePrivate(path: string, text: string | ((writeId: string) => string)) {
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-  const temp = `${path}.${randomUUID()}.tmp`;
+  const writeId = randomUUID();
+  const temp = `${path}.${writeId}.tmp`;
   const fd = openSync(temp, 'wx', 0o600);
   try {
-    try { writeFileSync(fd, text); } finally { closeSync(fd); }
+    try { writeFileSync(fd, typeof text === 'function' ? text(writeId) : text); } finally { closeSync(fd); }
     setPrivateMode(temp, 0o600);
     replaceFileAtomic(temp, path);
   } finally {

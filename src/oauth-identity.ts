@@ -14,15 +14,27 @@ async function metadata(key: 'jwks_uri' | 'revocation_endpoint', signal: AbortSi
   return url.href;
 }
 
-/** Never select an issuer, signing algorithm or JWKS endpoint from the untrusted JWT. */
-export async function verifyIdentity(token: unknown, clientId: string, nonce: string, refreshing: boolean) {
-  if (typeof token !== 'string' || !token) throw new Error('Missing ChatGPT ID token.');
+/** Discovery and public key retrieval can be retried without repeating a grant. */
+export class IdentityUnavailable extends Error {}
+
+async function signingKeys() {
   try {
     const signal = AbortSignal.timeout(8_000);
     const url = await metadata('jwks_uri', signal);
     const response = await fetch(url, { signal, redirect: 'error' });
     if (!response.ok) throw new Error();
-    const { payload } = await jwtVerify(token, createLocalJWKSet(await response.json()), {
+    return createLocalJWKSet(await response.json());
+  } catch {
+    throw new IdentityUnavailable('ChatGPT identity verification is temporarily unavailable.');
+  }
+}
+
+/** Never select an issuer, signing algorithm or JWKS endpoint from the untrusted JWT. */
+export async function verifyIdentity(token: unknown, clientId: string, nonce: string, refreshing: boolean) {
+  if (typeof token !== 'string' || !token) throw new Error('Missing ChatGPT ID token.');
+  const keys = await signingKeys();
+  try {
+    const { payload } = await jwtVerify(token, keys, {
       algorithms: ['RS256'], issuer: ISSUER, audience: clientId,
       requiredClaims: ['sub', 'exp', 'iat'],
     });

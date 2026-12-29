@@ -1,7 +1,7 @@
 import { rejectOAuthPath } from './credential-guard.js';
-import { CHATGPT, oauthFile, oauthSecrets } from './oauth-store.js';
+import { CHATGPT, oauthFile, oauthSecrets, readOAuth } from './oauth-store.js';
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, statSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { writePrivate } from './platform-io.js';
 import { CREDENTIAL_ENV_PATTERN } from './app-manifest.js';
@@ -50,20 +50,24 @@ export function credentialPaths(configPath: string, file: unknown = 'credentials
   return paths;
 }
 
-/** Only an installation with no configuration can use the setup default.
- * Repair-mode fallback must never switch a destructive action to another profile. */
-export function oauthPathForConfig(path: string) {
+/** An unconfigured installation may create its own registration. A missing,
+ * previously configured file must never silently select a sibling's login. */
+export function oauthProfile(path: string, requireConfig = false): { file: string; setupId?: string } {
   rejectOAuthPath(path);
-  let text: string;
-  try { text = readFileSync(path, 'utf8'); }
-  catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return oauthFile(credentialPaths(path).file);
-    throw new Error('Cannot read configuration for ChatGPT sign-in.');
+  if (!lstatSync(path, { throwIfNoEntry: false })) {
+    if (requireConfig) throw new Error('Restore the configuration before managing ChatGPT sign-in.');
+    const file = oauthFile(credentialPaths(path).file);
+    const setupId = createHash('sha256').update(resolve(path)).digest('hex');
+    if (lstatSync(file, { throwIfNoEntry: false }) && readOAuth(file).setupId !== setupId) {
+      throw new Error('Restore the configuration before selecting a ChatGPT account.');
+    }
+    return { file, setupId };
   }
+  // A dangling symlink or a failed read after lstat is never first setup.
   let raw;
-  try { raw = JSON.parse(text); } catch { /* no JSON excerpts */ }
+  try { raw = JSON.parse(readFileSync(path, 'utf8')); } catch { /* no JSON excerpts */ }
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('Repair the configuration before managing ChatGPT sign-in.');
-  return oauthFile(credentialPaths(path, raw.credentialsFile).file);
+  return { file: oauthFile(credentialPaths(path, raw.credentialsFile).file) };
 }
 
 /** One immutable view of credentials. Only names, sources and masked values leave the management API. */

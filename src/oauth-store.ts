@@ -1,8 +1,8 @@
 import { ISSUER, revokeSession } from './oauth-identity.js';
 import { createHash, randomUUID } from 'node:crypto';
-import { closeSync, lstatSync, mkdirSync, openSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { closeSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, unlinkSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { writePrivate } from './platform-io.js';
 import type { CredentialReader } from './credentials.js';
@@ -16,6 +16,16 @@ export const REAUTH = 'Sign in again with ChatGPT using qiuyue auth openai login
 
 export type CallbackPath = '/auth/openai/callback' | '/auth/callback';
 export const issuedClient = (v: unknown): v is string => typeof v === 'string' && /^oaiapp_[\w-]{1,240}$/.test(v);
+/** Only the private store retains these fields while a rotated identity is unverified. */
+export interface PendingRefresh {
+  idToken: string;
+  accessToken?: string;
+  expiresAt?: number;
+  earliestRefreshAt?: number;
+  updatedAt: number;
+  scopes: string[];
+}
+
 export interface Account {
   accountId: string;
   provider: 'openai';
@@ -28,6 +38,8 @@ export interface Account {
   nonce?: string;
   accessToken?: string;
   refreshToken?: string;
+  pendingRefresh?: PendingRefresh;
+  refreshUnknown?: true;
   expiresAt?: number;
   earliestRefreshAt?: number;
   scopes: string[];
@@ -44,6 +56,7 @@ interface Document {
   version: 2;
   accounts: { [ACCOUNT]?: Account };
   saved: Account[];
+  setupId?: string;
   extAgentHostId?: string;
   generation?: string;
   logoutRevision?: string;
@@ -60,6 +73,8 @@ export function clearTokens(a: Account, status: 'reauth_required' | 'signed_out'
   a.scopes = [];
   delete a.accessToken;
   delete a.refreshToken;
+  delete a.pendingRefresh;
+  delete a.refreshUnknown;
   delete a.expiresAt;
   delete a.earliestRefreshAt;
   delete a.nonce;
@@ -79,13 +94,7 @@ function readLock(path: string) {
   }
 }
 
-function removeIfOwned(path: string, owner: string) {
-  try { if (readLock(path) === owner) unlinkSync(path); }
-  catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
-}
-
 function deadOwner(text: string) {
-  if (!text) return false; // The exclusive creator may still be writing.
   let meta;
   try { meta = JSON.parse(text); } catch { /* report without quoting the file */ }
   if (!Number.isSafeInteger(meta?.pid) || meta.pid <= 0 || !Number.isFinite(meta.startedAt)
@@ -97,9 +106,10 @@ function deadOwner(text: string) {
   return false;
 }
 
-// Only competing reapers need arbitration. Keep an empty sidecar inode and use
-// SQLite's OS lock (released even on a crash) across the read/unlink pair.
-function recover(path: string, owner: string) {
+// The guard inode is permanent. SQLite's OS lock disappears on process exit,
+// even if the process was stopped before its first application-level write.
+// Also respect an earlier version's live owner and never delete unknown files.
+function tryLock(path: string) {
   const guard = path + '.guard';
   try { closeSync(openSync(guard, 'wx', 0o600)); }
   catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
@@ -107,34 +117,38 @@ function recover(path: string, owner: string) {
   if (!stat.isFile() || stat.size || stat.nlink !== 1) throw new Error('Unrecognized OAuth recovery file.');
   const db = new DatabaseSync(guard);
   try {
-    db.exec('PRAGMA busy_timeout=100; BEGIN EXCLUSIVE');
-    removeIfOwned(path, owner);
+    db.exec('PRAGMA busy_timeout=0; BEGIN EXCLUSIVE');
+    const legacy = readLock(path);
+    if (legacy !== undefined) {
+      if (!deadOwner(legacy) || readLock(path) !== legacy) {
+        db.close();
+        return;
+      }
+      unlinkSync(path);
+    }
+    return {
+      release: () => db.close(),
+      assertOwner() {
+        const current = lstatSync(guard);
+        if (current.dev !== stat.dev || current.ino !== stat.ino || !current.isFile() || current.nlink !== 1) {
+          throw new Error('Lost the OAuth file lock.');
+        }
+      },
+    };
   } catch (error) {
+    db.close();
     if ((error as { errcode?: number }).errcode !== 5) throw error;
-  } finally { db.close(); }
+  }
 }
 
-/** A slow or suspended owner may still be rotating tokens. Never take its lock by age. */
 export async function withFileLock<T>(path: string, fn: (assertOwner: () => void) => T | Promise<T>): Promise<T> {
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   const deadline = performance.now() + 15_000;
   while (performance.now() < deadline) {
-    let fd;
-    try { fd = openSync(path, 'wx', 0o600); }
-    catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
-      const owner = readLock(path);
-      if (owner !== undefined && deadOwner(owner)) recover(path, owner);
-      else await delay(50 + Math.random() * 100);
-      continue;
-    }
-    const owner = JSON.stringify({ pid: process.pid, startedAt: Date.now(), nonce: randomUUID() });
-    try {
-      try { writeFileSync(fd, owner); } finally { closeSync(fd); }
-      return await fn(() => {
-        if (readLock(path) !== owner) throw new Error('Lost the OAuth file lock.');
-      });
-    } finally { removeIfOwned(path, owner); }
+    const lock = tryLock(path);
+    if (!lock) { await delay(50 + Math.random() * 100); continue; }
+    try { return await fn(lock.assertOwner); }
+    finally { lock.release(); }
   }
   throw new Error('Timed out waiting for the OAuth file lock.');
 }
@@ -171,6 +185,7 @@ function parseDocument(doc: any): Document {
       } } : {},
     };
   }
+  if (doc.setupId !== undefined && (typeof doc.setupId !== 'string' || !/^[a-f0-9]{64}$/.test(doc.setupId))) throw new Error();
   if ((ACCOUNT in doc.accounts && !a) || doc.version !== 2 || !Array.isArray(doc.saved) || !hostId(doc.extAgentHostId)
     || (doc.generation !== undefined && !nonempty(doc.generation))
     || (doc.retry !== undefined && (!issuedClient(doc.retry?.clientId) || !validPath(doc.retry.callbackPath)))) throw new Error();
@@ -190,6 +205,14 @@ function parseDocument(doc: any): Document {
         && (!doc.generation || account.issuer !== ISSUER || !account.subject?.trim() || !nonempty(account.nonce)))
       || (account.status === 'ok' && (!account.scopes.includes(DIRECT_SCOPE)
         || !account.accessToken || !account.refreshToken || !account.expiresAt))) throw new Error();
+    const pending = account.pendingRefresh;
+    if ((account.refreshUnknown !== undefined && account.refreshUnknown !== true)
+      || ((pending !== undefined || account.refreshUnknown) && (account.accessToken !== undefined
+        || !['reauth_required', 'revoking'].includes(account.status)))
+      || (pending !== undefined && (account.refreshUnknown || !nonempty(pending?.idToken) || !nonempty(account.nonce)
+        || !nonempty(account.refreshToken) || account.issuer !== ISSUER || !account.subject || !Array.isArray(pending.scopes) || !pending.scopes.every(nonempty)
+        || !Number.isFinite(pending.updatedAt) || (pending.earliestRefreshAt !== undefined && !Number.isFinite(pending.earliestRefreshAt))
+        || (pending.scopes.includes(DIRECT_SCOPE) && (!nonempty(pending.accessToken) || !Number.isFinite(pending.expiresAt)))))) throw new Error();
     ids.add(account.accountId);
     clients.add(account.clientId);
   }
@@ -208,15 +231,43 @@ export function readOAuth(file: string): Document {
   }
 }
 
+/** Only remove a private staged publication whose embedded write ID matches
+ * the exclusive writer's filename. Old, partial or unrelated files stay put. */
+function cleanStaged(file: string, host: string | undefined) {
+  const prefix = basename(file) + '.';
+  for (const name of readdirSync(dirname(file))) {
+    if (!name.startsWith(prefix) || !name.endsWith('.tmp')) continue;
+    const id = name.slice(prefix.length, -4);
+    const path = join(dirname(file), name);
+    const stat = lstatSync(path, { throwIfNoEntry: false });
+    if (!stat) continue;
+    let owned = false;
+    if (stat.isFile() && stat.nlink === 1 && /^[a-f0-9-]{36}$/.test(id)
+      && (process.platform === 'win32' || (stat.uid === process.getuid?.() && (stat.mode & 0o777) === 0o600))) {
+      try {
+        const data = JSON.parse(readFileSync(path, 'utf8'));
+        owned = data?.version === 2 && data.writeId === id && parseDocument(data).extAgentHostId === host;
+      } catch { /* Never print partially written credentials. */ }
+    }
+    if (!owned) {
+      process.emitWarning('Unrecognized OAuth temporary file retained. Inspect the private credential directory.');
+      continue;
+    }
+    const current = lstatSync(path);
+    if (current.ino === stat.ino && current.dev === stat.dev && current.nlink === 1) unlinkSync(path);
+  }
+}
+
 export function updateOAuth<T>(file: string, change: (doc: Document, checkpoint: () => void) => T | Promise<T>) {
   return withFileLock(file + '.lock', async assertOwner => {
     const doc = readOAuth(file);
+    cleanStaged(file, doc.extAgentHostId);
     let original = JSON.stringify(doc);
     const checkpoint = () => {
       if (original === JSON.stringify(doc)) return;
       assertOwner();
       parseDocument(doc);
-      writePrivate(file, JSON.stringify(doc, null, 2) + '\n');
+      writePrivate(file, writeId => JSON.stringify({ ...doc, writeId }, null, 2) + '\n');
       original = JSON.stringify(doc);
     };
     const result = await change(doc, checkpoint);
@@ -239,15 +290,21 @@ export function subscriptionDelays(account?: Account) {
   };
 }
 
+function recovery(a?: Account) {
+  if (a?.status !== 'reauth_required') return;
+  if (a.pendingRefresh) return 'verification_pending' as const;
+  if (a.refreshUnknown) return 'refresh_unknown' as const;
+}
+
 export function oauthStatus(file: string) {
   const doc = readOAuth(file);
   const account = doc.accounts[ACCOUNT];
   return {
     billingMode: 'subscription' as const, status: account?.status ?? 'signed_out',
-    accountId: account?.accountId, accountLabel: account?.accountLabel, plan: account?.plan,
+    recovery: recovery(account), accountId: account?.accountId, accountLabel: account?.accountLabel, plan: account?.plan,
     clientIdPrefix: account?.clientId.slice(0, 12), planEnabled: account?.status === 'ok',
     accounts: registrations(doc).map(a => ({
-      accountId: a.accountId, accountLabel: a.accountLabel, plan: a.plan, active: a === account, status: a.status,
+      accountId: a.accountId, accountLabel: a.accountLabel, plan: a.plan, active: a === account, status: a.status, recovery: recovery(a),
     })),
     registrationPending: !!doc.retry,
     expiresAt: account?.expiresAt, earliestRefreshAt: account?.earliestRefreshAt,
@@ -268,8 +325,12 @@ export async function logout(file: string, accountId?: string) {
     // A process interrupted here can resume logout but cannot send any requests.
     account.status = 'revoking';
     checkpoint();
+    // HTTP 200 also acknowledges an already invalid token. It cannot prove
+    // revocation of a replacement whose response was lost.
+    const unknown = account.refreshUnknown;
     const confirmed = refresh && await revokeSession(account.clientId, refresh);
     clearTokens(account, 'signed_out');
+    if (unknown) return 'unconfirmed';
     return !refresh ? 'not_needed' : confirmed ? 'confirmed' : 'unconfirmed';
   });
   return {
@@ -288,7 +349,7 @@ export function subscription(name?: string) {
 
 export function oauthSecrets(file?: string) {
   if (file) try {
-    return registrations(readOAuth(file)).flatMap(a => [a.accessToken, a.refreshToken].filter(nonempty));
+    return registrations(readOAuth(file)).flatMap(a => [a.accessToken, a.refreshToken, a.pendingRefresh?.idToken, a.pendingRefresh?.accessToken].filter(nonempty));
   } catch { /* A file being repaired must not disable existing filters. */ }
   return [];
 }

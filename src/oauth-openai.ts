@@ -2,7 +2,7 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import type { CredentialReader } from './credentials.js';
 import { failure, protectResponse, quotaMessage, type Cooldown } from './oauth-response.js';
 export { USAGE_URL } from './oauth-response.js';
-import { ISSUER, verifyIdentity } from './oauth-identity.js';
+import { IdentityUnavailable, ISSUER, verifyIdentity } from './oauth-identity.js';
 import {
   ACCOUNT, CHATGPT, DIRECT_SCOPE, PLAN_DISABLED, REAUTH, RESOURCE, clearTokens, issuedClient, oauthStatus, subscriptionDelays,
   readOAuth, registrations, updateOAuth, type Account, type CallbackPath,
@@ -18,11 +18,10 @@ const terminal = new Set(['invalid_grant', 'invalid_refresh_token', 'token_expir
 class InvalidGrant extends Error {}
 export class SubscriptionChanged extends InvalidGrant {}
 class InvalidClient extends Error {}
-class InvalidCode extends Error {}
 class QuotaExceeded extends Error {}
 const validToken = (v: unknown): v is string => typeof v === 'string' && !!v && !/[\s\0]/.test(v);
 
-async function grant(fields: Record<string, string>, nonce: string, previous?: Account) {
+async function grant(fields: Record<string, string>, onAccepted?: () => void) {
   const refreshing = fields.grant_type === 'refresh_token';
   const exchange = async () => fetch(TOKEN_URL, {
     method: 'POST', redirect: 'error', signal: AbortSignal.timeout(12_000),
@@ -30,39 +29,39 @@ async function grant(fields: Record<string, string>, nonce: string, previous?: A
     body: new URLSearchParams({ ...fields, resource: RESOURCE }),
   });
   const response = await exchange().catch(() => { throw new Error('ChatGPT token service unavailable.'); });
-  const data = await response.json().catch(() => null);
   if (!response.ok) {
+    const data = await response.json().catch(() => null);
     const code = typeof data?.error === 'string' ? data.error : data?.error?.code;
     if (response.status < 500 && response.status !== 429) {
       if (refreshing && terminal.has(code)) throw new InvalidGrant(REAUTH);
-      if (!refreshing && code === 'invalid_grant') throw new InvalidCode('Authorization code expired. Start sign-in again.');
+      if (!refreshing && code === 'invalid_grant') throw new Error('Authorization code expired. Start sign-in again.');
       if (code === 'invalid_client') throw new InvalidClient('Invalid ChatGPT client configuration.');
     }
     throw new Error(`ChatGPT token request failed (HTTP ${response.status}).`);
   }
 
-  if (!data || (data.client_id !== undefined && data.client_id !== fields.client_id)
-    || (data.token_type !== undefined && String(data.token_type).toLowerCase() !== 'bearer')) {
-    throw new InvalidGrant('Invalid ChatGPT token response. ' + REAUTH);
+  // Once a successful refresh has reached us the predecessor may be spent,
+  // even when the rest of the body or signing keys never arrive.
+  onAccepted?.();
+  const data = await response.json().catch(() => null);
+  if (!data || typeof data !== 'object' || Array.isArray(data)
+    || (refreshing && !validToken(data.refresh_token))
+    || (data.client_id !== undefined && data.client_id !== fields.client_id)
+    || (data.token_type !== undefined && (typeof data.token_type !== 'string' || data.token_type.toLowerCase() !== 'bearer'))) {
+    throw new Error('Invalid ChatGPT token response. ' + REAUTH);
   }
-  const identity = refreshing && data.id_token === undefined ? undefined
-    : await verifyIdentity(data.id_token, fields.client_id!, nonce, refreshing);
-  if (identity && previous?.subject && (identity.subject !== previous.subject || identity.issuer !== previous.issuer)) {
-    throw new InvalidGrant('The selected ChatGPT account does not match the verified identity.');
-  }
-
   const scopes: string[] = typeof data.scope === 'string' ? data.scope.trim().split(/\s+/).filter(Boolean) : [];
   const enabled = scopes.includes(DIRECT_SCOPE);
   const now = Date.now();
-  const expiresAt = now + data.expires_in * 1000;
+  const expiresAt = now + Number(data.expires_in) * 1000;
   if (enabled && (!validToken(data.access_token) || !validToken(data.refresh_token)
     || !Number.isFinite(data.expires_in) || !Number.isSafeInteger(expiresAt) || expiresAt <= now)) {
-    throw new InvalidGrant('Invalid ChatGPT token response. ' + REAUTH);
+    throw new Error('Invalid ChatGPT token response. ' + REAUTH);
   }
   const raw = data.earliest_refresh_at;
   const earliest = typeof raw === 'string' && !Number.isFinite(Number(raw)) ? Date.parse(raw) : Number(raw);
   return {
-    ...identity, nonce, scopes, updatedAt: now, status: enabled ? 'ok' as const : 'plan_disabled' as const,
+    idToken: data.id_token as unknown, scopes, updatedAt: now,
     accessToken: enabled ? data.access_token as string : undefined,
     refreshToken: validToken(data.refresh_token) ? data.refresh_token : undefined,
     expiresAt: enabled ? expiresAt : undefined,
@@ -90,22 +89,32 @@ interface Pending {
   expires: number;
 }
 
+function checkSelected(a?: Account) {
+  if (a?.status === 'revoking') throw new Error('Finish ChatGPT logout before signing in.');
+  if (a?.pendingRefresh) throw new Error('Finish verifying the rotated ChatGPT identity or sign out first.');
+}
+
 export class OpenAILogins {
   private sessions = new Map<string, Pending>();
 
   clear() { this.sessions.clear(); }
 
-  async start(file: string, port: number, preferred: CallbackPath = '/auth/openai/callback', options: LoginOptions = {}) {
+  async start(file: string, port: number, preferred: CallbackPath = '/auth/openai/callback', options: LoginOptions = {}, setupId?: string) {
     if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Invalid OAuth callback port.');
     const { accountId, addAccount, reconsent } = options;
     if ((accountId !== undefined && !validToken(accountId)) || (accountId && addAccount)
       || [addAccount, reconsent].some(v => v !== undefined && typeof v !== 'boolean')) throw new Error('Invalid ChatGPT account selection.');
     for (const [key, session] of this.sessions) if (session.expires <= Date.now()) this.sessions.delete(key);
     const registration = await updateOAuth(file, doc => {
+      if (setupId) {
+        if (doc.extAgentHostId && doc.setupId !== setupId) throw new Error('ChatGPT setup profile changed.');
+        doc.setupId = setupId;
+      }
       if (doc.accounts[ACCOUNT]?.status === 'revoking') throw new Error('Finish ChatGPT logout before signing in.');
       const retry = !accountId && !addAccount ? doc.retry : undefined;
       const selected = accountId ? registrations(doc).find(a => a.accountId === accountId)
         : addAccount || retry ? undefined : doc.accounts[ACCOUNT];
+      checkSelected(selected);
       if (accountId && !selected) throw new Error('Unknown ChatGPT account.');
       if (reconsent && !selected?.subject) throw new Error('Choose a verified ChatGPT registration first.');
       doc.extAgentHostId ??= 'urn:uuid:' + randomUUID();
@@ -118,7 +127,7 @@ export class OpenAILogins {
     if (this.sessions.size >= 32) throw new Error('Too many pending ChatGPT logins.');
     const state = random(), sessionId = random(), verifier = random(), nonce = random();
     const redirectUri = `http://127.0.0.1:${port}${registration.callbackPath}`;
-    // Intentionally do not retain an ID token or put one in the printed CLI URL.
+    // Never put an ID token in the printed CLI URL, including during recovery.
     const params = new URLSearchParams({
       ...(registration.clientId ? { client_id: registration.clientId } : { client_id: 'dynamic_agent_client', agent_name_hint: 'Qiuyue OS' }),
       ...(reconsent ? { prompt: 'consent' } : {}),
@@ -149,20 +158,27 @@ export class OpenAILogins {
         throw new Error('ChatGPT account changed or login expired. Start sign-in again.');
       }
       const previous = registrations(doc).find(a => a.clientId === clientId);
+      checkSelected(previous);
+      if (doc.accounts[ACCOUNT]?.status === 'revoking') throw new Error('Finish ChatGPT logout before signing in.');
       if (previous?.accountId !== pending.accountId) throw new Error('ChatGPT client ID already registered. Select that account.');
-      const tokens = await grant({
+      // The issued registration survives code-exchange and discovery failures.
+      // Keep it separate from the active account and never persist the code.
+      if (!previous) {
+        doc.retry = { clientId, callbackPath: pending.callbackPath };
+        checkpoint();
+      }
+      const { idToken, ...tokens } = await grant({
         grant_type: 'authorization_code', client_id: clientId, code, code_verifier: pending.verifier, redirect_uri: pending.redirectUri,
-      }, pending.nonce, previous).catch(error => {
-        if (error instanceof InvalidCode && !previous) {
-          doc.retry = { clientId, callbackPath: pending.callbackPath };
-          checkpoint();
-        }
-        throw error;
       });
+      const identity = await verifyIdentity(idToken, clientId, pending.nonce, false);
+      if (previous?.subject && (identity.subject !== previous.subject || identity.issuer !== previous.issuer)) {
+        throw new InvalidGrant('The selected ChatGPT account does not match the verified identity.');
+      }
       doc.saved = registrations(doc).filter(a => a !== previous);
       doc.accounts[ACCOUNT] = {
         provider: 'openai', billingMode: 'subscription', clientId, accountId: previous?.accountId ?? randomUUID(),
-        extAgentHostId: pending.extAgentHostId, callbackPath: pending.callbackPath, ...tokens,
+        extAgentHostId: pending.extAgentHostId, callbackPath: pending.callbackPath,
+        nonce: pending.nonce, ...identity, ...tokens, status: tokens.scopes.includes(DIRECT_SCOPE) ? 'ok' : 'plan_disabled',
       };
       delete doc.retry;
       doc.generation = randomUUID();
@@ -225,24 +241,106 @@ function reusable(a: Account, force: boolean, rejected?: string) {
   return valid && (force || early || a.expiresAt! > now + EXPIRY_MARGIN_MS);
 }
 
+async function verifyRotation(account: Account) {
+  const pending = account.pendingRefresh!;
+  const identity = await verifyIdentity(pending.idToken, account.clientId, account.nonce!, true);
+  if (identity.subject !== account.subject || identity.issuer !== account.issuer) throw new InvalidGrant(REAUTH);
+  delete account.pendingRefresh;
+  Object.assign(account, identity);
+  account.scopes = pending.scopes;
+  account.updatedAt = pending.updatedAt;
+  account.status = pending.scopes.includes(DIRECT_SCOPE) ? 'ok' : 'plan_disabled';
+  if (account.status === 'ok') {
+    account.accessToken = pending.accessToken;
+    account.expiresAt = pending.expiresAt;
+    account.earliestRefreshAt = pending.earliestRefreshAt;
+  }
+}
+
+/** Recovery verifies only the protected replacement. Never submit another grant. */
+export async function resumeVerification(file: string, accountId: string) {
+  const verified = await updateOAuth(file, async doc => {
+    const account = registrations(doc).find(a => a.accountId === accountId);
+    if (account?.status !== 'reauth_required' || !account.pendingRefresh) {
+      throw new Error('No pending ChatGPT verification for the selected account.');
+    }
+    try {
+      await verifyRotation(account);
+    } catch (error) {
+      if (error instanceof IdentityUnavailable) throw error;
+      clearTokens(account, 'reauth_required');
+      return false;
+    }
+    if (doc.accounts[ACCOUNT] === account) doc.generation = randomUUID();
+    return true;
+  });
+  if (!verified) throw new InvalidGrant(REAUTH);
+  return oauthStatus(file);
+}
+
 export async function resolveAccessToken(file: string, options: { force?: boolean; rejected?: string; session?: SubscriptionSession } = {}) {
   const doc = readOAuth(file);
+  const pending = doc.accounts[ACCOUNT];
+  if (pending?.status === 'reauth_required' && (pending.refreshUnknown || pending.pendingRefresh)) {
+    // We may have observed a checkpoint during another process's normal rotation.
+    // Join its lock, then reuse only a verified result in the captured generation.
+    const waiting = options.session ?? { accountId: pending.accountId, generation: doc.generation! };
+    const current = await updateOAuth(file, value => value);
+    if (current.accounts[ACCOUNT]?.status === 'ok') {
+      const rotated = available(current, waiting);
+      if (rotated.expiresAt! <= Date.now()) throw new InvalidGrant(REAUTH);
+      return rotated.accessToken!;
+    }
+    if (options.session || !pending.pendingRefresh || current.generation !== waiting.generation) throw new InvalidGrant(REAUTH);
+    await resumeVerification(file, pending.accountId);
+    const verified = available(readOAuth(file));
+    if (verified.accountId !== pending.accountId || verified.expiresAt! <= Date.now()) throw new InvalidGrant(REAUTH);
+    return verified.accessToken!;
+  }
   const initial = available(doc, options.session);
   const session = options.session ?? { accountId: initial.accountId, generation: doc.generation! };
   const rejected = options.rejected ?? initial.accessToken;
   if (reusable(initial, !!options.force, rejected)) return initial.accessToken!;
-  const token = await updateOAuth(file, async current => {
+  const token = await updateOAuth(file, async (current, checkpoint) => {
     const a = available(current, session);
     if (reusable(a, !!options.force, rejected)) return a.accessToken!;
     try {
-      const next = await grant({ grant_type: 'refresh_token', client_id: a.clientId, refresh_token: a.refreshToken! }, a.nonce!, a);
-      Object.assign(a, next);
-      if (next.status !== 'ok') current.generation = randomUUID();
-      return next.accessToken;
+      const { idToken, refreshToken, ...tokens } = await grant({
+        grant_type: 'refresh_token', client_id: a.clientId, refresh_token: a.refreshToken!,
+      }, () => {
+        // A crash during body consumption must not turn into another use of
+        // the old rotating grant. Retain it for best-effort logout only.
+        a.refreshUnknown = true;
+        a.status = 'reauth_required';
+        a.scopes = [];
+        delete a.accessToken;
+        delete a.expiresAt;
+        delete a.earliestRefreshAt;
+        checkpoint();
+      });
+      a.refreshToken = refreshToken;
+      delete a.refreshUnknown;
+      if (idToken !== undefined) {
+        if (!validToken(idToken)) throw new InvalidGrant(REAUTH);
+        a.pendingRefresh = { ...tokens, idToken };
+        checkpoint();
+        try { await verifyRotation(a); }
+        catch (error) {
+          if (error instanceof IdentityUnavailable) throw error;
+          throw new InvalidGrant(REAUTH);
+        }
+      } else {
+        Object.assign(a, tokens);
+        a.status = tokens.scopes.includes(DIRECT_SCOPE) ? 'ok' : 'plan_disabled';
+      }
+      if (a.status !== 'ok') current.generation = randomUUID();
+      return a.accessToken;
     } catch (error) {
-      if (!(error instanceof InvalidGrant)) throw error;
-      clearTokens(a, 'reauth_required');
+      if (error instanceof InvalidGrant) clearTokens(a, 'reauth_required');
+      else if (!a.refreshUnknown && !a.pendingRefresh) throw error;
       current.generation = randomUUID();
+      checkpoint();
+      if (!(error instanceof InvalidGrant)) throw error;
     }
   });
   if (!token) {
@@ -252,6 +350,7 @@ export async function resolveAccessToken(file: string, options: { force?: boolea
     }
     throw new InvalidGrant(REAUTH);
   }
+  if (available(readOAuth(file), session).expiresAt! <= Date.now()) throw new InvalidGrant(REAUTH);
   return token;
 }
 

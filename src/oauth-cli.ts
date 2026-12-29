@@ -11,7 +11,7 @@ function openBrowser(url: string) {
   opener.unref();
 }
 
-export async function loginOpenAI(file: string, port: number, browser: boolean, print: (text: string) => void, options: LoginOptions = {}) {
+export async function loginOpenAI(file: string, port: number, browser: boolean, print: (text: string) => void, options: LoginOptions = {}, setupId?: string) {
   const logins = new OpenAILogins();
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error('Invalid OAuth callback port.');
   const server = createServer();
@@ -21,7 +21,7 @@ export async function loginOpenAI(file: string, port: number, browser: boolean, 
   });
   const address = server.address();
   if (!address || typeof address === 'string') { server.close(); throw new Error('Invalid callback listener.'); }
-  const start = await logins.start(file, address.port, '/auth/callback', options).catch(error => {
+  const start = await logins.start(file, address.port, '/auth/callback', options, setupId).catch(error => {
     server.close(); server.closeAllConnections();
     throw error;
   });
