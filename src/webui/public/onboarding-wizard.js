@@ -867,9 +867,9 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
     modelActivityRef.current = true;
     const reqSeq = draftSeqRef.current;
     setError('');
-    setTestResult(null);
     try {
       validateTarget();
+      setTestResult(null);
       const snaps = (!configSnap || !secretsSnap) ? await loadModelSnapshots() : { cfg: configSnap, secrets: secretsSnap };
       const snapCfg = snaps.cfg;
       const snapSecrets = snaps.secrets;

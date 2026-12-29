@@ -851,6 +851,52 @@ for (const resolution of ['Undo', 'Apply']) test('pending desktop proxy blocks p
   }
 });
 
+for (const plan of [false, true]) for (const failed of [false, true]) {
+  test(`proxy-blocked retest preserves the ${failed ? 'failed' : 'untested'} ${plan ? 'plan' : 'key'} draft`, async t => {
+    let tested = 0;
+    const save = '/api/onboarding/model';
+    const { show, mount, select, click, calls, settings, update, window } = dom(t, (path, body) => {
+      if (path === '/api/catalog?provider=openai') return { models: models.map(m => ({ id: m.slug, input: ['text', 'image'] })) };
+      if (path === '/api/secrets') return { revision: 's', entries: [{ name: 'SAVED_KEY', set: true }] };
+      if (path === modelTest) {
+        if (++tested === 1) return Response.json({ error: 'Test failed' }, { status: 400 });
+        return { ...(plan ? estimate : {}), text: 'OK' };
+      }
+      if (path === save) return { config: { raw: { ...settings, model: body.model }, hash: 'next' }, secrets: { entries: [], revision: 's' } };
+    });
+    if (plan) settings.model.apiKeyEnv = CHATGPT;
+    const overview = { lang: 'en', desktop: { desktop: true, proxy: { mode: 'system' } }, onboarding: { configExists: true, modelReady: false } };
+    await show(html`<${OnboardingWizard} overview=${overview} />`);
+    await update(() => {});
+    if (document.querySelector('[role="dialog"]')) await click('Got it');
+    await select('#wizard-model-id', 'z-new');
+    const key = mount.querySelector<HTMLInputElement>('#wizard-api-key');
+    if (!plan) await update(() => { key!.value = 'fixture-key'; key!.dispatchEvent(new window.Event('input')); });
+    const counts = () => [modelTest, save, '/api/desktop/settings'].map(path => calls.filter(c => c.path === path).length);
+    if (failed) await click('Test connection');
+    await select('#wizard-proxy', 'direct');
+    await click('Test connection');
+    assert.match(mount.querySelector('#wizard-proxy-error')!.textContent!, /Apply or undo/);
+    await click('Undo');
+    assert.deepEqual(counts(), [Number(failed), 0, 0]);
+    assert.ok(plan ? !key : key?.value === 'fixture-key');
+    if (failed) {
+      await click('Save & continue');
+      assert.deepEqual(counts(), [1, 0, 0]);
+      assert.ok(mount.querySelector('[data-step="2"]'));
+      assert.match(mount.textContent!, /last connection\/vision test failed/);
+      await click('Test connection');
+      assert.deepEqual(counts(), [2, 0, 0]);
+    }
+    await click('Save & continue');
+    assert.deepEqual(counts(), [failed ? 2 : 0, 1, 0]);
+    assert.ok(mount.querySelector('[data-step="3"]'));
+    const saved = calls.find(c => c.path === save)!.body;
+    assert.equal(saved.model.id, 'z-new');
+    assert.ok(plan ? !('apiKey' in saved) : saved.apiKey === 'fixture-key');
+  });
+}
+
 for (const mode of ['key', 'plan', 'account']) for (const first of ['probe', 'test']) {
   test('new target accepts exactly one click while an old ' + first + ' is pending: ' + mode, async t => {
     const old = deferred<any>(), next = deferred<any>();
