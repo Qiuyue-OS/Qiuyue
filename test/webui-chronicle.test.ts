@@ -257,6 +257,23 @@ test('a cold day preview serves verified entries before archive inspection and a
   assert.ok(!reader.chroniclePreview({ day }).items.some(item => item.kind === 'life_wake'));
 });
 
+test('an old finished pursuit alone does not defer a day with no rest plan or life wake', t => {
+  const { store, reader, message } = fixture(t);
+  t.mock.timers.enable({ apis: ['Date'], now: midnight - 3_600_000 });
+  const pursuit = store.updatePursuit({ title: 'Notes', progress: 'Done', fictional: false }, [], false);
+  store.finishPursuit(pursuit.id, 'done');
+  store.db.prepare('INSERT INTO context_records(rowid,id,at,message,source_ids) VALUES (2000,?,?,?,?)')
+    .run('old', midnight - 3_600_000, '{"role":"user","content":[]}', '[]');
+  t.mock.timers.setTime(halfPast);
+  message(halfPast);
+  const prepare = t.mock.method(DatabaseSync.prototype, 'prepare');
+  const preview = reader.chroniclePreview({ day });
+  prepare.mock.restore();
+  assert.equal(preview.partial, undefined);
+  assert.ok(!prepare.mock.calls.some(call => call.arguments[0].includes('octet_length(message)')));
+  assert.deepEqual(preview, reader.chronicle({ day }));
+});
+
 test('the authenticated chronicle preview stays responsive during a full read and becomes complete afterwards', async t => {
   const { dir, database, store, message } = fixture(t);
   message(halfPast);

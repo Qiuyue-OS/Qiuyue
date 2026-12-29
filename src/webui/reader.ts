@@ -527,7 +527,9 @@ export class LifeReader {
       db.exec('BEGIN');
       const archive = this.chronicleMedia(db);
       // A pending preview must never be interpreted as an empty day or used for export.
-      if (preview && !archive.excluded && db.prepare('SELECT 1 FROM context_records WHERE rowid>1024 LIMIT 1').get()) {
+      if (preview && !archive.excluded && archiveSources(db, range).needed &&
+          (db.prepare('SELECT 1 FROM context_records WHERE rowid>1024 LIMIT 1').get() ||
+           db.prepare('SELECT 1 FROM context_records WHERE octet_length(message)>65536 LIMIT 1').get())) {
         report.partial = true;
       }
       summary.activePursuits = visitChronicle(db, directory, date, report.partial ? undefined : archive, options, (_at, _kind, item) => items.push(item()), range);
@@ -1746,6 +1748,7 @@ function visitEvents(db: DatabaseSync, activity: Map<string, string>, social: bo
       windows.set(conversation, window);
       visit(at, 'social', () => window!);
     }
+    if (!range) continue; // The picker needs only the window's existence, not its receipts.
     window.endAt = at;
     if (!row.outcome) {
       if (row.kind === 'message') window.messages++;
@@ -1762,6 +1765,17 @@ function visitEvents(db: DatabaseSync, activity: Map<string, string>, social: bo
   return dayLimit === 0 ? start : undefined;
 }
 
+function archiveSources(db: DatabaseSync, range?: DayRange) {
+  const hasPlans = db.prepare('SELECT 1 FROM wakes WHERE rest=1 LIMIT 1').get();
+  // The saved current version is enough if the last update predates the day.
+  // Rest plans, in contrast, may have been explicitly closed long after their due date.
+  const hasPursuits = range
+    ? db.prepare('SELECT 1 FROM pursuits WHERE started_at<? AND updated_at>=? LIMIT 1').get(range.end, range.start)
+    : db.prepare('SELECT 1 FROM pursuits LIMIT 1').get();
+  const hasWake = range && db.prepare("SELECT 1 FROM events WHERE kind='wake' AND at>=? AND at<? AND json_extract(payload,'$.wakeKind')='life' LIMIT 1").get(range.start, range.end);
+  return { needed: hasPlans || hasPursuits || hasWake, hasWake };
+}
+
 /** Wakes keep only their due date and pursuits keep only their latest revision. When present,
  * use successful archived tool results for the missing timestamps, never a proposed tool call.
  * A forget clears context_records. Each result is also matched back to a surviving row below. */
@@ -1770,10 +1784,8 @@ function lifeHistory(db: DatabaseSync, archive: ChronicleArchive, range?: DayRan
   const scheduled = new Map<string, number>(), finished = new Map<string, number>();
   const activity = new Map<string, string>();
   const updates = new Map<string, Map<number, { title: string; progress: string }>>();
-  const hasPlans = db.prepare('SELECT 1 FROM wakes WHERE rest=1 LIMIT 1').get();
-  const hasPursuits = db.prepare('SELECT 1 FROM pursuits LIMIT 1').get();
-  const hasWake = range && db.prepare("SELECT 1 FROM events WHERE kind='wake' AND at>=? AND at<? AND json_extract(payload,'$.wakeKind')='life' LIMIT 1").get(range.start, range.end);
-  if (!hasPlans && !hasPursuits && !hasWake) return { scheduled, finished, activity, updates };
+  const { needed, hasWake } = archiveSources(db, range);
+  if (!needed) return { scheduled, finished, activity, updates };
   const finishedCalls = new Map<string, number>();
   const wake = db.prepare(`SELECT id,at FROM events WHERE id IN
     (SELECT value FROM json_each((SELECT source_ids FROM context_records WHERE rowid=?)))
